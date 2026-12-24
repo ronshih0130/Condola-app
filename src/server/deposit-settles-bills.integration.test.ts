@@ -141,7 +141,7 @@ for (const keeper of ["company", "owner"] as const) test(`it isn't a payment any
   assert.equal((await readEndedBills(staff)).some(b => b.lease_id === x.lease), false);
   // 月結: billed − received − from the deposit = open.
   const close = await totals();
-  assert.equal(BigInt(before.close.open) - BigInt(close.open), BigInt(2_000_000)); assert.equal(BigInt(close.deducted!) - BigInt(before.close.deducted!), BigInt(2_000_000));
+  assert.equal(BigInt(before.close.open) - BigInt(close.open), BigInt(2_000_000)); assert.equal(BigInt(close.deducted ?? 0) - BigInt(before.close.deducted ?? 0), BigInt(2_000_000));
   assert.equal(close.confirmed, before.close.confirmed); assert.equal(unexplained(close), BigInt(0)); assert.ok(!close.issues.length || !reconciles(before.close));
 });
 

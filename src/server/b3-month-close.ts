@@ -244,7 +244,8 @@ async function checksOn(client: Client, s: Session, month: string, leaseEnd = fa
       checks.undelivered = row?.undelivered ?? 0;
       return reports.missing;
     });
-    checks.totals = (await client.query<Total>(TOTALS, [...period, leaseEnd])).rows;
+    // Named only where something was taken from a deposit: every other month reads, and is kept, as before.
+    checks.totals = (await client.query<Total>(TOTALS, [...period, leaseEnd])).rows.map(({ deducted, ...total }) => BigInt(deducted ?? 0) ? { ...total, deducted } : total);
   }
   return checks;
 }

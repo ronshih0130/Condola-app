@@ -22,7 +22,7 @@ import { readTodayMonthlyTurn } from "./today-v3";
 import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
-const ORGS = Array.from({ length: 13 }, () => randomUUID()); let used = 0;
+const ORGS = Array.from({ length: 15 }, () => randomUUID()); let used = 0;
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined, db: Client, month: string;
 const q = async <T extends object = { id: string }>(sql: string, values: unknown[] = []) => (await db.query(sql, values)).rows as T[];
 const earlier = (by: number) => { const [y, m] = month.split("-").map(Number), at = new Date(Date.UTC(y, m - 1 - by, 1)); return at.toISOString().slice(0, 7); };
