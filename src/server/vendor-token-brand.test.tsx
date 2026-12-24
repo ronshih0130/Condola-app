@@ -484,15 +484,28 @@ function withoutUnsentPhotos(text: string) {
 // Spec-Change: VEN-33-AC5 and AC7, the company's repair page says what became of the LINE message and links the vendor's page.
 function withoutVen33(text: string) {
   for (const [from, to] of [
-    ['import { vendorLineMessageOn, vendorPageHref, type VendorLineMessage } from "./line/vendor-staff";\n', ""],
+    ['import { brandV3EnabledForOrg } from "./brand-v3";\n', ""],
+    ['import { vendorLineMessageOn, vendorPageHrefOn, type VendorLineMessage } from "./line/vendor-staff";\n', ""],
     [`  /** VEN-33-AC5: what became of the LINE message about this job. Absent: nothing to say. */
   lineMessage?: VendorLineMessage;
   /** VEN-33-AC7: the vendor's own page, for whoever may open it. */
   vendorHref?: string;
 `, ""],
-    [`photos: photos.rows,
-        lineMessage: state?.approved && job.link_open ? await vendorLineMessageOn(client, session.orgId, job.id) : undefined };`, "photos: photos.rows };"],
-    ["  const vendorHref = await vendorPageHref(session, job.vendor_contact_id, ticketId);\n", ""],
+    // Spec-Change: the link to the vendor's page is read in the transaction that is open anyway, with the same rights.
+    [`  const brandV3 = await brandV3EnabledForOrg(session.orgId);
+  const { vendorHref, sharing } = can(session, "tickets.update")
+`, "  const sharing = canTicketPhotos(session)\n"],
+    [`      const vendorHref = brandV3 && job.vendor_contact_id ? await vendorPageHrefOn(client, session.orgId, session.userId, job.vendor_contact_id, ticketId) : undefined;
+      if (!canTicketPhotos(session) || !(await vendorLinkEnabledOn(client, session.orgId))) return { vendorHref };
+`, "      if (!(await vendorLinkEnabledOn(client, session.orgId))) return undefined;\n"],
+    [`return { vendorHref, sharing: { approved: Boolean(state?.approved), photos: photos.rows,
+        lineMessage: state?.approved && job.link_open ? await vendorLineMessageOn(client, session.orgId, job.id) : undefined } };
+    }))
+    : {};
+`, `return { approved: Boolean(state?.approved), photos: photos.rows };
+    }))
+    : undefined;
+`],
     [`      ...(sharing ? { sharing: { approved: sharing.approved, photos: sharing.photos } } : {}),
       ...(sharing?.lineMessage ? { lineMessage: sharing.lineMessage } : {}),
       ...(vendorHref ? { vendorHref } : {}),

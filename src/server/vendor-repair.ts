@@ -2,6 +2,7 @@ import { recordVendorDispatchUsage, recordStoredFileUsage } from './usage-events
 import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-custom-role-governance";
 import { assertCustomAuthorityOn } from "./b017-custom-role-governance";
 import type { Client } from "pg";
+import { brandV3EnabledForOrg } from "./brand-v3";
 import { writeAudit } from "./audit";
 import { repairApprovalsEnabled } from "./repair-approval";
 import { assertIdentifiers } from "./repair-approval-rules";
@@ -14,7 +15,7 @@ import { assertPerm, can, canTicketPhotos } from "./perms";
 import { admitTicketArchiveAncestry } from "./record-archive-admission";
 import { portalInviteOrigin } from "./portal-invite";
 import { scheduleLineSend } from "./line/send-now";
-import { vendorLineMessageOn, vendorPageHref, type VendorLineMessage } from "./line/vendor-staff";
+import { vendorLineMessageOn, vendorPageHrefOn, type VendorLineMessage } from "./line/vendor-staff";
 import { taipeiToday } from "./money";
 import {
   PHOTO_BUCKET,
@@ -762,9 +763,11 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
     );
     if (secret?.token) link = vendorJobUrl(origin, secret.token);
   }
-  const sharing = canTicketPhotos(session)
+  const brandV3 = await brandV3EnabledForOrg(session.orgId);
+  const { vendorHref, sharing } = can(session, "tickets.update")
     ? await svc(session.userId, async (client) => withEffectiveAuthority(client, session, "tickets.update", async () => {
-      if (!(await vendorLinkEnabledOn(client, session.orgId))) return undefined;
+      const vendorHref = brandV3 && job.vendor_contact_id ? await vendorPageHrefOn(client, session.orgId, session.userId, job.vendor_contact_id, ticketId) : undefined;
+      if (!canTicketPhotos(session) || !(await vendorLinkEnabledOn(client, session.orgId))) return { vendorHref };
       const state = await maybe<{ approved: boolean }>(client,
         `SELECT sharing_approved_at IS NOT NULL AS approved FROM repair_vendor_jobs
           WHERE id = $1 AND ticket_id = $2 AND org_id = $3`,
@@ -775,11 +778,10 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
           WHERE a.ticket_id = $1 AND a.org_id = $2 AND NOT a.is_internal
             AND (a.vendor_job_id IS NULL OR a.vendor_job_id = $3) AND app.b097_photo_shown(a.id, a.vendor_job_id, a.phase)
           ORDER BY a.created_at`, [ticketId, session.orgId, job.id]);
-      return { approved: Boolean(state?.approved), photos: photos.rows,
-        lineMessage: state?.approved && job.link_open ? await vendorLineMessageOn(client, session.orgId, job.id) : undefined };
+      return { vendorHref, sharing: { approved: Boolean(state?.approved), photos: photos.rows,
+        lineMessage: state?.approved && job.link_open ? await vendorLineMessageOn(client, session.orgId, job.id) : undefined } };
     }))
-    : undefined;
-  const vendorHref = await vendorPageHref(session, job.vendor_contact_id, ticketId);
+    : {};
   return {
     job: {
       jobId: job.id,
