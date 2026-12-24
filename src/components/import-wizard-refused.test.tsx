@@ -13,7 +13,7 @@ const source = `
   import { ImportWizard } from "./src/components/import-wizard";
   import { ImportGridApp } from "./src/components/v3/m/import/import-grid";
   const table = document.documentElement.dataset.page === "table";
-  createRoot(document.getElementById("root")).render(<LocaleProvider locale="zh-TW">{table ? <ImportGridApp detailsEnabled={false} region={null} bills /> : <ImportWizard bills />}</LocaleProvider>);
+  createRoot(document.getElementById("root")).render(<LocaleProvider locale="zh-TW">{table ? <ImportGridApp detailsEnabled={false} region={null} bills /> : <ImportWizard bills brandV3={document.documentElement.dataset.brand === "v3"} />}</LocaleProvider>);
 `;
 const SEVERAL = "屋主欄一次只能填一位。如果是共同擁有，請先填其中一位；如果這是公司名稱，請先在「屋主」新增，再匯入。";
 
@@ -170,4 +170,49 @@ test("MGT-185a-AC5: the 3.0 import table says the same, in the table and on its 
   await expect(page.getByTestId("imp-lease-note")).toHaveText(["1 份已經開始的租約，押金待確認。押金不會列入帳單，租金照常出帳。產生帳單前，請在帳單預覽逐份核對。", "1 份租約不是從 1 日起租，第一個月會收整月租金。匯入後無法改為按天數計算。"]);
   assert.equal(sent.length, 2);
   assert.doesNotMatch(sent.join(), /3500|"opening/);
+});
+
+test("every row with a problem is on the page, unknown columns are named, and the owner question keeps its buttons under its text", { timeout: 180000 }, async t => {
+  const opened = await mounted(t);
+  if (!opened) return;
+  const { page, expect, script } = opened;
+  const style = readFileSync("src/app/globals.css", "utf8").replace(/@import[^;]+;/g, "");
+  const html = (brand: string) => `<!doctype html><html lang="zh-TW" data-brand="${brand}"><head><meta name="viewport" content="width=device-width"><style>${style}</style></head><body><div id="root"></div></body></html>`;
+  let brand = "v3";
+  await page.route("**/*", async route => {
+    if (!route.request().url().endsWith("/api/import")) return route.fulfill({ contentType: "text/html", body: html(brand) });
+    const body = route.request().postDataJSON() as { mode: string; rows: unknown[] };
+    if (body.mode === "preview") return route.fulfill({ json: { issues: [] } });
+    const result = { dryRun: false, fileName: "a.csv", created: { properties: body.rows.length, units: 0, rooms: 0, owners: 0, tenants: 0, leases: 0, vacant: 0 }, reused: { units: 0, tenants: 0, leases: 0 }, duplicateRows: 0, warnings: [], errors: [] };
+    return route.fulfill({ contentType: "application/x-ndjson", body: `${JSON.stringify({ type: "result", result })}\n` });
+  });
+  const line = (n: number, owner: string, rent = "20000") => [`合成物件${n}`, `台北市大安區合成路${n}號`, owner, "整層", "1F", rent, "B1-12", "0"];
+  const headers = ["物件名稱", "地址", "屋主姓名", "出租型態", "戶別／樓層", "月租", "車位編號", "期初欠款"];
+  const file = (rows: string[][]) => ({ name: "a.csv", mimeType: "text/csv", buffer: Buffer.from(csvDocument([headers, ...rows])) });
+  const shown = page.getByTestId("import-issue-row"), count = page.getByTestId("import-row-count"), run = page.getByTestId("import-run"), question = page.getByTestId("import-owner-question");
+  const good = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => line(n, `合成屋主${n}`));
+  for (brand of ["v3", ""]) {
+    await page.goto("http://127.0.0.1/m/import");
+    await page.addScriptTag({ content: script });
+    await page.getByTestId("import-to-upload").click();
+    // Rows 7 and 9 have no rent; an owner's name stands on two properties.
+    await page.getByTestId("import-file").setInputFiles(file(good.map((cells, at) => at === 6 || at === 8 ? line(at + 1, cells[2], "") : at === 1 ? line(2, "合成屋主1") : cells)));
+    await expect(shown).toHaveCount(7);
+    await expect(shown.nth(5).locator("td").first()).toHaveText("8"); await expect(shown.nth(6).locator("td").first()).toHaveText("10");
+    await expect(shown.nth(5).locator("td").nth(1)).toContainText("月租");
+    await expect(count).toHaveText(/^預覽前 5 列和所有有問題的列；紅框儲存格需修正後重新上傳/);
+    await expect(page.getByTestId("import-ignored-id")).toHaveText("檔案裡有 1 個欄位不會匯入：車位編號。");
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      const [box, text, button] = await Promise.all([question.boundingBox(), question.locator("p").first().boundingBox(), page.getByTestId("import-owner-same").boundingBox()]);
+      assert.ok(text!.width > box!.width * 0.8, `${width}: the question takes the whole width`);
+      assert.ok(button!.y >= text!.y + text!.height && button!.x + button!.width <= box!.x + box!.width, `${width}: the button is under it, inside the box`);
+    }
+    // Nothing is wrong further down: the first five rows, as before.
+    await page.getByTestId("import-restart").click();
+    await page.getByTestId("import-file").setInputFiles(file(good));
+    await expect(run).toBeEnabled(); await expect(shown).toHaveCount(5); await expect(count).toContainText("預覽前 5 列；");
+    await run.click();
+    await expect(page.getByTestId("import-result")).toContainText(brand ? "請到每位屋主的「帳務設定」設定管理費。設定後，才能產生屋主報表。" : "請到各物件設定代管費");
+  }
 });

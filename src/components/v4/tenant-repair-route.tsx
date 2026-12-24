@@ -1,8 +1,7 @@
 import { actionChangeAnswer, actionChooseVisitAgain, actionRespondTime, actionTenantRepairV3, actionWithdrawEntry } from "@/server/b088-visit-actions";
-import { tenantVisits } from "@/server/b088-visit";
 import type { TenantRepairProgress, TenantRepairView } from "@/server/b090-tenant-lease-repair";
-import { logServerError } from "@/server/errors";
 import type { HelperForm } from "@/server/helper-report";
+import { openVisits } from "@/server/tenant-open-visits";
 import type { Session } from "@/server/types";
 import type { NewRepairLabels } from "../v3/tenant/repair-new-visit";
 import type { RepairParams } from "../v3/tenant/repair-route";
@@ -10,12 +9,6 @@ import { TenantRepairListV4, TenantRepairNewV4, TenantRepairProgressV4, repairPr
 
 export { TenantRepairErrorV4 } from "./tenant-repair";
 type FormAction = (formData: FormData) => void | Promise<void>;
-
-/** When somebody comes to the tenant's own open repairs, for the list's second line. A failed read leaves the stage's own sentence. */
-async function openVisits(session: Session, leaseId: string, view: Extract<TenantRepairView, { state: "list" }>) {
-  const ids = view.visitsOn ? view.repairs.filter(r => r.stage === "reported" || r.stage === "dispatched").slice(0, 20).map(r => r.id) : [];
-  return ids.length ? tenantVisits(session, leaseId, ids).catch(error => { logServerError("b4_repair_list_visits", error); return []; }) : [];
-}
 
 /** `/t/repair` without a repair of the tenant's own: the list, or the form behind 「新增報修」 (`?new=1`, and `?new=helper` from the LINE group). */
 export async function TenantRepairStartV4({ view, session, leaseId, company, params, helper, closed, labels, ticket }: {

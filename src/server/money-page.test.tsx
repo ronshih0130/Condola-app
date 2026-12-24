@@ -840,3 +840,10 @@ test("MGT-200-AC6: a visit from 月結 keeps its month in every link and offers 
   assert.doesNotMatch(render({ tab: "yours" }), /前往月結|close=/, "without a visit from 月結 the page is unchanged");
   assert.doesNotMatch(render({ close: "2025-12", session: { ...session, role: "manager" } }), /前往月結/, "a manager can't close a month");
 });
+
+test("after-start 12/23: nothing due today is no filter, but the one that is chosen stays so that it can be left", () => {
+  const none = { ...summaryBills, counts: { ...bills.counts, due_today: 0 } };
+  assert.doesNotMatch(render({ bills: none }), /money-summary-due_today/);
+  assert.match(render({ bills: none, tab: "needs_due_today" }), /aria-pressed="true"[^>]*data-testid="money-summary-due_today"/);
+  assert.match(render({ bills: summaryBills }), /money-summary-due_today/);
+});
