@@ -28,7 +28,7 @@ const props = (extra: Partial<P> = {}): P => ({ detail: detail(), relay: relay("
 const html = (node: React.ReactNode) => renderToStaticMarkup(<AppRouterContext.Provider value={router}>{node}</AppRouterContext.Provider>).replaceAll("<!-- -->", "").replaceAll("&amp;", "&");
 const page = (extra: Partial<P> = {}) => html(<StaffRepairV4 {...props(extra)} />);
 const with_ = (value: object) => ({ job: job(value), vendors });
-const reported = { detail: detail("resolved"), relay: relay("m", "confirm_cost", true, "resolved_need_cost"), dispatch: with_({ reported: true, reportedCost: "180000", linkOpen: false }) };
+const reported = { detail: detail("resolved"), relay: relay("m", "confirm_cost", true, "resolved_need_cost"), dispatch: with_({ reported: true, reportedCost: "180000", linkOpen: false, cost: "book", savedPayer: "undecided", savedCost: null }) };
 const declined = { detail: detail("assigned"), relay: relay("m", "dispatch", true, "blocked_declined", { kind: "declined", name: "示範水電" }), dispatch: with_({}), visit: visit("none") };
 
 test("one sentence says whose turn it is, and at most one button is solid", () => {
@@ -66,6 +66,33 @@ test("what a person may not do is not offered", () => {
   const maint = page({ relay: maintenance, dispatch: null, detail: detail("in_progress", { final_cost: "180000" }) });
   assert.match(maint, /狀態：處理中/); assert.match(maint, /b4-btn pri wide" href="[^"]*sheet=progress"/); assert.doesNotMatch(maint, /1,800|派工<\/a>/);
   assert.doesNotMatch(page({ relay: maintenance, dispatch: null, detail: detail("resolved", { final_cost: "180000" }) }), /1,800/);
+});
+
+const settled = (extra: object, ticket: object = {}) => ({ ...reported, detail: detail("resolved", ticket), dispatch: with_({ reported: true, reportedCost: "180000", linkOpen: false, cost: "book", savedPayer: "undecided", savedCost: null, ...extra }) });
+const books = (html: string) => /data-testid="vendor-confirm"/.test(html);
+test("確認並記入屋主支出: only while nothing else is saved; otherwise 3.0's reason and ways out, and the way to 修繕紀錄", () => {
+  assert.ok(books(page(settled({}))));
+  for (const [cost, extra] of [["payer", { savedPayer: "tenant", savedCost: "180000" }], ["amount", { savedPayer: "owner", savedCost: "200000" }], ["amount", { savedPayer: "owner", savedCost: "0" }]] as const) {
+    const state = settled({ cost, ...extra }), view = page(state), t = makeT("zh-TW");
+    const old = html(<VendorDispatch t={t} locale="zh-TW" calendar="gregorian" ticketId={id} canDispatch={false} canConfirm currency="TWD" selectedVendorId="" vendors={[]} job={state.dispatch.job} />);
+    const words = (text: string) => [.../data-testid="vendor-confirm-why">(.*?)<\/div>/.exec(text)![1].matchAll(/<p>(.*?)<\/p>/g)].map(match => match[1]);
+    assert.equal(books(view), false); assert.deepEqual(words(view), words(old)); assert.equal(words(view).length, extra.savedCost === "0" ? 1 : 2);
+    assert.match(view, /<a class="b4-btn pri wide" href="[^"]*sheet=record">修繕紀錄/); assert.equal(view.match(/b4-btn pri/g)?.length, 1); assert.equal(view.match(/sheet=record/g)?.length, 1);
+    // Staff who may not book see neither.
+    assert.doesNotMatch(page({ ...state, can: { write: true, post: false, photos: true, progress: true } }), /vendor-confirm/);
+  }
+  assert.doesNotMatch(page(settled({ cost: "done" })), /vendor-confirm/);
+});
+
+test("a repair with an expense offers neither 確認並記入屋主支出 nor 記入支出草稿; a voided one doesn't count", () => {
+  const record = { query: { sheet: "record" } }, box = /data-testid="repair-post-expense"/;
+  for (const status of ["draft", "confirmed"]) {
+    const state = settled({ cost: "book" }, { expense_id: "e1", expense_status: status });
+    assert.equal(books(page(state)), false); const form = page({ ...state, ...record }); assert.doesNotMatch(form, box); assert.match(form, /已連結支出/);
+  }
+  const voided = settled({}, { expense_id: "e1", expense_status: "void" });
+  assert.ok(books(page(voided))); assert.match(page({ ...voided, ...record }), box);
+  assert.match(page({ ...settled({}), ...record }), box);
 });
 
 test("the link is shown only once its content is approved, and not for a vendor who declined", () => {
