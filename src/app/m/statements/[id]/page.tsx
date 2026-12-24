@@ -87,7 +87,7 @@ export default async function StatementPage({ params }: { params: Promise<{ id: 
           </>
         }
       />
-      {ledger && <OwnerNetLedgerPanel view={ledgerPanelView(ledger, { statementId: id, locale: session.locale })} locale={session.locale} negativeLabel={t("owner_owes")} />}
+      {ledger && <OwnerNetLedgerPanel view={ledgerPanelView(ledger, { statementId: id, locale: session.locale, headings: v3 })} locale={session.locale} negativeLabel={t("owner_owes")} />}
       {(transfers || replies) && <OwnerReportReplies view={repliesPanelView({ statementId: id, locale: session.locale, transfers, replies, versionNumbers, displayedVersionId: row.versionId })} locale={session.locale} staff />}
     </>
   );

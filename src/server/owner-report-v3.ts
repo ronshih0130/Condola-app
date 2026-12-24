@@ -78,7 +78,7 @@ export async function loadOwnerReport(session: Session, requested: unknown) {
       rentPayments.push({ ...payment, hasScreenshot, beforeFirst: early.some(item => item.payment === payment.paymentId) });
     }
     return { id: listed.id, rentPayments, properties: listed.properties ?? "", row: detail.statement, lines, source,
-      ledger: ledger ? ledgerPanelView(ledger, { statementId: listed.id, locale: session.locale }) : null,
+      ledger: ledger ? ledgerPanelView(ledger, { statementId: listed.id, locale: session.locale, headings: true }) : null,
       replies: transfers || replies ? repliesPanelView({ statementId: listed.id, locale: session.locale, transfers, replies, versionNumbers, displayedVersionId: versionId }) : null };
   }));
   // Late refusals (including a version change since listing) must discard
