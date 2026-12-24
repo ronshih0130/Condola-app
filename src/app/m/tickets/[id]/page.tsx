@@ -40,6 +40,8 @@ import { TicketReopenV3 } from "@/components/v3/m/tickets/ticket-reopen";
 import { repairsOpsCopy } from "@/i18n/lanes/brand-v3-repairs-ops";
 import { Suspense } from "react";
 import { PageSkeleton, Skeleton } from "@/components/v3/kit/skeleton";
+import { StaffRepairRouteV4 } from "@/components/v4/staff-repair-route";
+import { pageBrandV4 } from "@/server/brand-v4";
 
 export const dynamic = "force-dynamic";
 
@@ -81,7 +83,8 @@ async function TicketDetailBody({
     ? await loadStaffVisit(session,ticket.id).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}))
     : {value:null,failed:false};
   const visit=visitRead.value;
-  const lineNote = visit?.state === "agreed" ? await visitLineNote(session, ticket.id)
+  // PLT-55-AC16a: the tenant who doesn't know the agreed time, else the vendor.
+  const lineNote = visit?.state === "agreed" ? await visitLineNote(session, ticket.id) ?? await visitLineNote(session, ticket.id, "confirmed")
     : visit?.state === "question" ? await visitLineNote(session, ticket.id, "question") : undefined;
   const reopenedNotes = relay && canWrite && dispatch?.job ? await reopenedLineNotes(session, ticket.id) : [];
   // PLT-77-AC11. Read on its own: a repair without the visit feature still has to say it.
@@ -100,6 +103,9 @@ async function TicketDetailBody({
       console.error("b119: proxy acceptance context unavailable", error instanceof Error ? error.message : "unknown");
       return null;
     }) : null;
+  // Brand 4.0: the same reads, drawn by its own page.
+  if (relay && await pageBrandV4(session.orgId)) return <StaffRepairRouteV4 session={session} query={query} canWrite={canWrite} canPost={canPost}
+    read={{ detail, relay, dispatch, uploadRecovery, savedExpense, reopenOffer, visitRead, lineNote, reopenedNotes, visitNotice, documents, estimates, approvalNotes, estimateAnswer, proxyAcceptance }} />;
   return (
     <>
       {relay ? <>

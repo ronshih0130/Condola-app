@@ -56,7 +56,8 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     ['{visit||visitNotice?<>', '{visit?<>'],
     // Spec-Change: PLT-55-AC16, AC16c. The visit card, the estimate and the vendor's job also say what wasn't sent by LINE; v3 only.
     ['import { approvalLineNotes, reopenedLineNotes, visitLineNote } from "@/server/line/staff-note";\n', ''],
-    ['  const lineNote = visit?.state === "agreed" ? await visitLineNote(session, ticket.id)\n    : visit?.state === "question" ? await visitLineNote(session, ticket.id, "question") : undefined;\n', ''],
+    // Spec-Change: PLT-55-AC16a (VEN-33). A vendor who wasn't told that the time is confirmed gets the same place.
+    ['  // PLT-55-AC16a: the tenant who doesn\'t know the agreed time, else the vendor.\n  const lineNote = visit?.state === "agreed" ? await visitLineNote(session, ticket.id) ?? await visitLineNote(session, ticket.id, "confirmed")\n    : visit?.state === "question" ? await visitLineNote(session, ticket.id, "question") : undefined;\n', ''],
     ['  const reopenedNotes = relay && canWrite && dispatch?.job ? await reopenedLineNotes(session, ticket.id) : [];\n', ''],
     ['  const approvalNotes = estimates?.state === "ready" && estimates.rows.some(row => row.isCurrent && row.state === "pending_approval")\n    ? await approvalLineNotes(session, ticket.id) : [];\n', ''],
     [' estimates={estimates} lineNotes={approvalNotes} />', ' estimates={estimates} />'],
@@ -110,6 +111,9 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     "  // B-119 B3 (MGT-152-AC4): vendor_proxy_acceptance + brand_v3; the SQL context read owns admission and eligibility.\n  const proxyAcceptance = relay && canWrite && session.kind===\"staff\" && [\"admin\",\"manager\"].includes(session.role??\"\")\n    ? await loadProxyAcceptanceContext(session, ticket.id).catch((error: unknown) => {\n      console.error(\"b119: proxy acceptance context unavailable\", error instanceof Error ? error.message : \"unknown\");\n      return null;\n    }) : null;\n",
     "        {proxyAcceptance?.eligible ? <VendorAcceptanceHost key={`${ticket.id}:${proxyAcceptance.jobId}`} ticketId={ticket.id} jobId={proxyAcceptance.jobId}\n          vendorName={proxyAcceptance.vendorName} place={displaySampleName(ticket.place)} /> : null}\n",
     // Spec-Change: MGT-205-AC8 (CoS 2026-12-22): a reopened repair says who has to choose the visit times again; brand_v3 staff only.
+    // Brand 4.0: one line behind the company's switch, after every read; the page below it is untouched.
+    'import { StaffRepairRouteV4 } from "@/components/v4/staff-repair-route";\nimport { pageBrandV4 } from "@/server/brand-v4";\n',
+    '  // Brand 4.0: the same reads, drawn by its own page.\n  if (relay && await pageBrandV4(session.orgId)) return <StaffRepairRouteV4 session={session} query={query} canWrite={canWrite} canPost={canPost}\n    read={{ detail, relay, dispatch, uploadRecovery, savedExpense, reopenOffer, visitRead, lineNote, reopenedNotes, visitNotice, documents, estimates, approvalNotes, estimateAnswer, proxyAcceptance }} />;\n',
     // An answer whose author has left is no choice any more, so the page needs no rule of its own for it.
     'import { VisitAgainCard } from "@/components/v3/m/tickets/visit-again";\n',
     '      {relay&&canWrite&&session.kind==="staff"&&["admin","manager"].includes(session.role??"")&&!visitRead.failed&&!visit?.choice\n        ?<VisitAgainCard session={session} ticketId={ticket.id}/>:null}\n',

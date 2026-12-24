@@ -475,6 +475,7 @@ export const note = {
   payment: async (id: string, who = admin) => (await paymentLineNotes(who, [id])).get(id),
   visit: (r: Repair, who = admin) => visitLineNote(who, r.ticket),
   question: (r: Repair, who = admin) => visitLineNote(who, r.ticket, "question"),
+  confirmed: (r: Repair, who = admin) => visitLineNote(who, r.ticket, "confirmed"),
   approval: (r: Repair, who = admin) => approvalLineNotes(who, r.ticket),
   reopened: (r: Repair, who = admin) => reopenedLineNotes(who, r.ticket),
   handover: (version: string, who = admin) => handoverLineNotes(who, version),

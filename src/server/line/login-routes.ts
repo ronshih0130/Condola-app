@@ -311,9 +311,11 @@ export function createLineReadHandlers(deps: LineHandlerDeps = {}) {
      return result;
     } catch (error) {
      // Only a proof-bound B101 flow may recover to V-LINK; foreign/legacy flows keep their exact error contract.
-     try { await lineTransaction(c => vendorMatchContextOn(c, cookie(request, LINE_FLOW_COOKIE) ?? "", proof, true)); }
+     let match: Awaited<ReturnType<typeof vendorMatchContextOn>>;
+     try { match = await lineTransaction(c => vendorMatchContextOn(c, cookie(request, LINE_FLOW_COOKIE) ?? "", proof, true)); }
      catch { throw error; }
-     return { next: "/v/link?error=1" };
+     // VEN-33: somebody who came from a job goes back to it.
+     return { next: match.purpose && match.jobToken ? `${match.back}?line=error` : "/v/link?error=1" };
     }
    })();
    const res = new NextResponse(null, { status: 303, headers: { ...privateHeaders, Location: new URL(result.next, url.origin).toString() } });
@@ -322,6 +324,10 @@ export function createLineReadHandlers(deps: LineHandlerDeps = {}) {
    if ("jobClaim" in result) lineCookie(res, LINE_JOB_COOKIE, result.jobClaim);
    if ("orgId" in result && result.orgId && result.persona) portalCookies(res, { orgId: result.orgId, persona: result.persona });
    if ("subject" in result && result.subject) lineCookie(res, LINE_SUBJECT_COOKIE, result.subject, true, 900);
+   if ("cookieMaxAge" in result && result.cookieMaxAge) {
+    lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, result.cookieMaxAge); lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, result.cookieMaxAge);
+    lineCookie(res, LINE_FLOW_COOKIE, cookie(request, LINE_FLOW_COOKIE)!, true, result.cookieMaxAge);
+   }
    res.cookies.set(cookieName(LINE_PKCE_COOKIE), "", { path: "/", maxAge: 0 }); return res;
   }),
   links: (request: Request) => lineResponse(async () => { envGate(); return response(await listLineLinks(cookie(request, SESSION_COOKIE))); }),

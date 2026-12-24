@@ -7,9 +7,11 @@ import type { VendorChoice, VendorDispatchView } from "@/server/vendor-repair";
 import { VENDOR_CATEGORIES, VENDOR_CATEGORY_KEY, VENDOR_LINK_DAYS, vendorMenuLabel } from "@/server/vendor-repair-rules";
 import { vendorLinkCopy, vendorUnreachable } from "@/i18n/lanes/vendor-link";
 import { actionApproveVendorSharing } from "@/server/vendor-link-actions";
-import { VendorLinkField } from "./vendor-link-field";
+import { repairsOpsCopy } from "@/i18n/lanes/brand-v3-repairs-ops";
+import { VendorLineMessageLines } from "@/components/v3/m/vendor-line-message";
+import { VendorLinkField, VendorLinkShare } from "./vendor-link-field";
 
-function vendorOption(vendor: VendorChoice, t: T) {
+export function vendorOption(vendor: VendorChoice, t: T) {
   const tradeKey = VENDOR_CATEGORY_KEY[vendor.trade as (typeof VENDOR_CATEGORIES)[number]];
   const trade = tradeKey ? t(tradeKey) : vendor.trade;
   const menu = vendorMenuLabel({ name: vendor.name, trade, lastOn: vendor.lastOn });
@@ -50,11 +52,13 @@ export function VendorDispatch({
   const sharingCopy = vendorLinkCopy(locale);
   const awaiting = Boolean(job?.reported && !job.confirmed && !job.revoked);
   const showForm = canDispatch && (!job || job.revoked || (!job.linkOpen && !awaiting && !job.confirmed));
+  // VEN-33-AC5: once LINE has the message, the page no longer says that staff have to send the link.
+  const sent = job?.lineMessage === "sent" || job?.lineMessage === "sentFirst";
   const when = job ? formatDate(job.expiresAt, locale, calendar, dict) : "";
   return (
     <section className="card pad" data-testid="vendor-dispatch" style={{ marginTop: 16 }}>
       <h3>{t("i_vendor_dispatch")}</h3>
-      <p className="small" data-testid="vendor-record-only">{t("i_vendor_record_only")}</p>
+      {sent ? null : <p className="small" data-testid="vendor-record-only">{t("i_vendor_record_only")}</p>}
       <p className="small" data-testid="vendor-notify-tenant">{t("i_vendor_notify_tenant")}</p>
       <p className="tiny muted" data-testid="vendor-notify-via">{t("i_vendor_notify_tenant_hint")}</p>
       {job ? (
@@ -72,7 +76,7 @@ export function VendorDispatch({
       ) : null}
       {job ? (
         <p className="small" data-testid="vendor-job-summary">
-          {job.vendorName} · {job.phone}
+          {job.vendorHref ? <a href={job.vendorHref} data-testid="vendor-page">{job.vendorName}</a> : job.vendorName} · {job.phone}
           <br />
           {job.window}
           {job.notificationOff && contactNotificationCopy[locale].off && <><br />{contactNotificationCopy[locale].off}</>}
@@ -81,9 +85,11 @@ export function VendorDispatch({
       {lineNotes.map(note => <p key={note} className="alert warn" data-testid="reopened-line-note">{note}</p>)}
       {job?.linkOpen && job.link ? (
         <>
+          {job.lineMessage ? <VendorLineMessageLines locale={locale} message={job.lineMessage} vendor={job.vendorName} /> : null}
           <label className="f">{t("i_vendor_link")}</label>
-          <p className="tiny muted">{t("i_vendor_link_hint", { days: VENDOR_LINK_DAYS })}</p>
+          {sent ? null : <p className="tiny muted">{t("i_vendor_link_hint", { days: VENDOR_LINK_DAYS })}</p>}
           <VendorLinkField url={job.link} copyLabel={t("i_vendor_copy")} copiedLabel={t("i_vendor_copied")} />
+          {job.lineMessage ? <VendorLinkShare url={job.link} label={repairsOpsCopy(locale).shareLink} copiedLabel={t("i_vendor_copied")} solid={!sent} /> : null}
         </>
       ) : null}
       {canDispatch && job?.linkOpen && !job.unreachable && job.sharing ? (
