@@ -134,6 +134,18 @@ test("the company signer completes the four steps at 390 px and on a desktop", {
     await page.getByRole("heading", { level: 1, name: "手寫簽名" }).waitFor();
     assert.deepEqual(errors, []); await page.close();
   });
+  await t.test("a page that is still loading is not read, though nothing needs scrolling", async () => {
+    const { page, errors, region, next, confirm } = await toRead({ width: 390, height: 844 });
+    let show = () => {}; const held = new Promise<void>(resolve => { show = resolve; });
+    await page.route("**/page.html*", async route => { await held; await route.fallback(); });
+    await confirm(); await region.locator("iframe").waitFor(); await page.waitForTimeout(300);
+    assert.equal(await region.evaluate(el => el.scrollHeight > el.clientHeight), false, "nothing to scroll");
+    assert.equal(await next.isDisabled(), true, "not before the page is there");
+    show();
+    await next.click({ timeout: 5000 });
+    await page.getByRole("heading", { level: 1, name: "手寫簽名" }).waitFor();
+    assert.deepEqual(errors, []); await page.close();
+  });
   await t.test("a contract of one page that does not fit is still read to its end first", async () => {
     const { page, errors, region, next, confirm } = await toRead({ width: 390, height: 844 });
     await page.addStyleTag({ content: '[aria-label="閱讀租約內容"] p { padding-block: 60px; }' });
