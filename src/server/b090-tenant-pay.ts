@@ -7,7 +7,7 @@ import { tenantPaymentHistory } from "./tenant-payment-history";
 import { tenantPayRead } from "./b090-tenant-pay-reader";
 import { lateBillNote, tenantReportRedo } from "./b090-tenant-home-rules";
 import { tenantReportEditEnabledForOrg } from "./b117-report-change";
-import { payHistoryLines, tenantPayState, type OwnPendingReport, type PayHistoryLine, type StoppedBill, type TenantPayState } from "./b090-tenant-pay-rules";
+import { OWN_PENDING_LIMIT, payHistoryLines, tenantPayState, type OwnPendingReport, type PayHistoryLine, type StoppedBill, type TenantPayState } from "./b090-tenant-pay-rules";
 import { endedLeaseHome } from "../lib/tenant-pay-home";
 import type { Session } from "./types";
 
@@ -102,8 +102,9 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
     const newestRejected = history.reports.find(r => r.status === "rejected");
     const redo = tenantReportRedo(ended ? facts.pay.canReReport === true : history.turn.reReport, pay.canReport)
       ? { reason: facts.pay.redoReason !== undefined ? facts.pay.redoReason : newestRejected?.rejectionReason ?? null } : null;
-    const ownWaiting = (facts.pay.ownPending ?? []).reduce((sum, report) => sum + report.amountMinor, 0);
-    const leaseWaiting = !facts.pay.ownOnly && facts.facts.pendingMinor > ownWaiting && { leaseWaitingMinor: facts.facts.pendingMinor };
+    const own = facts.pay.ownPending ?? [], ownWaiting = own.reduce((sum, report) => sum + report.amountMinor, 0);
+    // A full list may leave some of their own out, and then nobody else may have reported at all.
+    const leaseWaiting = !facts.pay.ownOnly && own.length < OWN_PENDING_LIMIT && facts.facts.pendingMinor > ownWaiting && { leaseWaitingMinor: facts.facts.pendingMinor };
     return {
       state: "ready", ...leaseWaiting, currency: facts.bill.currency, pay, ...(detail && { detail }), ...(lateDay && { lateDay }), today: facts.pay.today, lastLast5: facts.pay.lastLast5, redo, account,
       // TEN-52-AC3: complete month totals from the v3 reader's SQL aggregate, never from the paged report list.

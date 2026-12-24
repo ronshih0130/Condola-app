@@ -440,6 +440,9 @@ test("TEN-52 / TEN-53: the view composes the v3 reader and the existing readers 
     assert.equal(await told(600_000, { ownPending: own }), undefined, "their own report stands in the list already");
     assert.equal(await told(0, { ownPending: [] }), undefined);
     assert.equal(await told(1_000_000, { ownPending: own, ownOnly: true }), undefined, "somebody who only lives there");
+    const many = Array.from({ length: 20 }, (_, n) => ({ ...own[0], id: String(n), amountMinor: 10_000 }));
+    assert.equal(await told(210_000, { ownPending: many }), undefined, "21 of their own, 20 of them listed");
+    assert.equal(await told(210_000, { ownPending: many.slice(1) }), 210_000);
     asked.length = 0;
   }
   const v = await tenantPayView(session, "l", deps());
