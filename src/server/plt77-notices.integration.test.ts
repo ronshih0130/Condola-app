@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
-import { fixture, issue, line, setup, staff, type Fixture } from "./b005-s2b-test-fixture";
+import { fixture, issue, joinedWithLine, line, setup, staff, type Fixture } from "./b005-s2b-test-fixture";
 import { query, tx, withClient } from "./db";
 import { ORG_ID } from "./ids";
 import { detachContactOn, joinVersionOn } from "./join-cancel";
@@ -21,7 +21,7 @@ const linkOf = (contact: string) => one(`SELECT l.id::text,l.status::text,l.unli
   FROM line_account_links l JOIN app.b033_line_identities i ON i.id=l.login_identity_id WHERE l.contact_id=$1 ORDER BY l.created_at DESC LIMIT 1`, [contact]);
 async function joinedByLine(kind: Fixture["kind"] = "tenant") {
   const f = await fixture(kind);
-  assert.equal(await (await line(f)).run(), 200);
+  await joinedWithLine(f);
   return { ...f, link: await linkOf(f.contact) };
 }
 

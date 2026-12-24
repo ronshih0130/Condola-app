@@ -101,6 +101,7 @@ test("OV-SH-PHONE / PLT-46-AC1: owner OFF preserves old readers, order, markup a
         ownerOverviewLayoutBypass: (orgId: string, p: string) => overviewReader.ownerOverviewLayoutBypass(orgId, p, {
           v3: () => assert.fail("no lookup off the 總覽 route"), flag: () => assert.fail("no lookup off the 總覽 route") }) },
       "@/server/mgt176-payee": { m176Enabled: async () => false },
+      "@/server/line/tenant-entry": { notificationLineHref: () => assert.fail("OFF must not read the LINE switch") },
       "@/server/b062-owner-payment-context": { isOwnerPaymentPersona: () => false },
       "@/server/nav-v3": nav, "@/components/owner-nav": ui.OwnerNav, "@/components/v3/shell/owner-shell": ui.OwnerShell,
     };
@@ -140,6 +141,7 @@ test("OV-SH-ORG / OV-SH-NOTI: ON uses session firm and actual admission; read fa
         ownerOverviewLayoutBypass: (orgId: string, p: string) => overviewReader.ownerOverviewLayoutBypass(orgId, p, {
           v3: () => assert.fail("no lookup off the 總覽 route"), flag: () => assert.fail("no lookup off the 總覽 route") }) },
       "@/server/mgt176-payee": { m176Enabled: async () => false },
+      "@/server/line/tenant-entry": { notificationLineHref: async () => undefined },
       "@/server/b062-owner-payment-context": { isOwnerPaymentPersona: () => false },
       "@/server/nav-v3": nav, "@/components/owner-nav": ui.OwnerNav, "@/components/v3/shell/owner-shell": ui.OwnerShell,
     };
@@ -185,6 +187,7 @@ test("MGT-176 payee renders owner shell with owner payments OFF", async () => {
     "@/server/b094-owner-rules": { ownerRulesAvailable: async () => false },
     "@/server/b062-owner-overview": { ownerHomeV1EnabledForOrg: async () => false, ownerOverviewLayoutBypass: async () => false },
     "@/server/mgt176-payee": { m176Enabled: async () => true },
+    "@/server/line/tenant-entry": { notificationLineHref: async () => undefined },
     "@/server/b062-owner-payment-context": { isOwnerPaymentPersona: () => true, ownerPaymentsEnabled: async () => false },
     "@/server/nav-v3": nav, "@/components/owner-nav": ui.OwnerNav, "@/components/v3/shell/owner-shell": ui.OwnerShell,
   }).default as (p: { children: React.ReactNode }) => Promise<React.ReactNode>;

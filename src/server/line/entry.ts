@@ -2,7 +2,7 @@ import { cookieName, LINE_EXTERNAL_COOKIE } from "@/lib/cookie-names";
 import { phoneCookieNames, phoneCsrfPrefix } from "./phone-return";
 import { inviteJoinPanel } from "./invite-join-panel";
 import { lineTermsRefusal } from "./line-terms";
-import { lineJoinEnabledOn, type JoinView } from "./invite-join";
+import { lineInviteJoinOn, type JoinView } from "./invite-join";
 import { lineStaffContexts, sortSwitchContexts } from "./context-order";
 import { NextResponse } from "next/server";
 import { makeT, type Locale } from "../../i18n";
@@ -12,9 +12,9 @@ import { SESSION_COOKIE } from "../auth";
 import { brandV2Enabled } from "../brand-v2";
 import { hashVendorToken } from "../vendor-repair-rules";
 import { readLineConfig } from "./config";
-import { channelOn, createLineFlow, flowOn, inviteJoinViewOn, lineTransaction, randomProof, sessionOn, type BrowserProof } from "./login-link";
+import { channelOn, createLineFlow, flowOn, inviteJoinViewOn, lineTransaction, randomProof, sessionOn, type BrowserProof, type LineFlow } from "./login-link";
 import { body, browserProof, cookie, csrfCheck, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, lineCookie, joinRecoveryCookie, lineResponse, phoneTicks, privateHeaders } from "./login-routes";
-import { rejectLine, verifyLoginToken, type LinePersona } from "./login-token";
+import { LineError, rejectLine, verifyLoginToken, type LinePersona } from "./login-token";
 import { unifiedChannelOn, parseLiffSelectors, type LiffSelectors } from "./liff-url";
 import { resolveLocalLineSecret } from "./secrets";
 import { vendorScopeOn } from "./vendor-scope";
@@ -82,13 +82,14 @@ export function lineEntryPanel(config: PortalBootstrap, locale: Locale) {
  const joinPanel = inviteJoinPanel(config, locale);
  if (joinPanel) return joinPanel;
  const t = makeT(locale), copy = lineTenantCopy(locale), esc = escapeLineHtml;
- const confirm = ["invite", "bind", "manage"].includes(config.purpose ?? "");
+ const settings = ["bind", "manage"].includes(config.purpose ?? ""), confirm = settings || config.purpose === "invite";
  return `<h1>${esc(confirm ? copy.bind : t("i_login_title"))}</h1><a id="email-login" href="/login">${esc(copy.fallback)}</a>`
   + (confirm ? `<p>${esc(config.company ?? "")}</p><form id="line-confirm" method="post" action="/api/line/bind"><label>${esc(t("i_password"))}<input name="password" type="password" autocomplete="current-password" required></label><label>${esc(t("i_mfa_code"))}<input name="secondFactor" inputmode="numeric" autocomplete="one-time-code"></label><label><input type="checkbox" name="consent" required>${esc(copy.consent)}</label><button id="line-submit" type="submit" disabled>${esc(copy.bind)}</button></form>` : "")
   + (config.purpose === "manage" ? `<button id="line-unlink" type="button">${esc(copy.unlink)}</button><button id="line-revoke" type="button">${esc(copy.revoke)}</button>` : "")
-  + `<p id="line-status" role="status" data-contact-company="${esc(copy.contactCompany)}" data-unavailable="${esc(copy.unavailable)}" data-wait="${esc(t("i_portal_invite_locked"))}" hidden>${esc(copy.unavailable)}</p>`;
+  + `<p id="line-status" role="status" data-contact-company="${esc(copy.contactCompany)}" data-unavailable="${esc(copy.unavailable)}" data-wait="${esc(t("i_portal_invite_locked"))}"${settings ? ` data-password-wrong="${esc(t("i_portal_password_wrong"))}" data-other-account="${esc(copy.otherAccount)}"` : ""} hidden>${esc(copy.unavailable)}</p>`;
 }
-export async function resolveLiffEntry(input: { selectors: LiffSelectors; admission: EntryAdmission; proof: BrowserProof; idToken?: string; sessionToken?: string; recovered?: boolean }) {
+export async function resolveLiffEntry(input: { selectors: LiffSelectors; admission: EntryAdmission; proof: BrowserProof; idToken?: string; sessionToken?: string; recovered?: boolean;
+ /** Back from LINE on a phone: the address names no role, so the attempt itself says who joins. */ phone?: true }) {
  if (input.recovered && input.selectors.kind !== "flow") rejectLine(403, "csrf");
  if (input.selectors.kind === "handoff") rejectLine(400, "invalid_request");
  let selectors = input.selectors, selected: Awaited<ReturnType<typeof resolveBoundLineEntry>> = null;
@@ -99,13 +100,21 @@ export async function resolveLiffEntry(input: { selectors: LiffSelectors; admiss
  }
  const route = selectors;
  const config = await lineTransaction(async c => {
-  const f = route.kind === "flow" ? await flowOn(c, route.flow, input.proof, false, true) : null;
-  if (f && f.persona !== route.portal) rejectLine(404, "not_found");
-  if (input.recovered && (!f || f.kind !== "invite" || f.persona !== "tenant" || f.expires_at.getTime() > Date.now()
-   || !await lineJoinEnabledOn(c, f.org_id))) rejectLine(403, "csrf");
+  let f: LineFlow | null = null;
+  try { f = route.kind === "flow" ? await flowOn(c, route.flow, input.proof, false, true) : null; } catch (error) {
+   // PLT-74-AC5: LINE was turned off for owners while the card was open.
+   if (route.kind !== "flow" || route.portal !== "owner" || !(error instanceof LineError) || error.code !== "contact_company") throw error;
+   const closed: PortalBootstrap = { unified: true, liffId: input.admission.channel.liff_id, persona: "owner", csrf: input.proof.csrf,
+    flow: route.flow, purpose: "invite", company: error.company, lineJoin: true, joinContactCompany: true };
+   return { kind: "portal" as const, config: closed };
+  }
+  const portal = input.phone && f ? f.persona : route.portal;
+  if (f && f.persona !== portal) rejectLine(404, "not_found");
+  if (input.recovered && (!f || f.kind !== "invite" || f.expires_at.getTime() > Date.now()
+   || !await lineInviteJoinOn(c, f.org_id, f.persona))) rejectLine(403, "csrf");
   const org = f?.org_id ?? (route.kind === "portal" ? route.org : "");
-  if (!input.admission.scopes.some(scope => scope.org_id === org && scope.persona === route.portal)) rejectLine(404, "not_found");
-  const ch = await channelOn(c, org, route.portal);
+  if (!input.admission.scopes.some(scope => scope.org_id === org && scope.persona === portal)) rejectLine(404, "not_found");
+  const ch = await channelOn(c, org, portal);
   if (ch.id !== input.admission.channel.id || ch.mode !== "unified" || !ch.liff_id) rejectLine(404, "not_found");
   if (route.kind === "portal" && route.portal === "vendor" && route.next?.startsWith("/v/")) {
    await vendorScopeOn(c, hashVendorToken(route.next.slice(3)), org);
@@ -115,13 +124,13 @@ export async function resolveLiffEntry(input: { selectors: LiffSelectors; admiss
   if (route.kind === "portal" && route.mode === "manage") {
    const session = await sessionOn(c, input.sessionToken);
    if (!session) rejectLine(401, "reauth_required");
-   contactId = (await c.query(`SELECT ct.id FROM contacts ct WHERE ct.org_id=$1 AND ct.archived_at IS NULL AND app.b033_contact_user(ct.org_id,ct.id,'tenant')=$2 ORDER BY ct.id LIMIT 1`, [org, session.user_id])).rows[0]?.id;
+   contactId = (await c.query(`SELECT ct.id FROM contacts ct WHERE ct.org_id=$1 AND ct.archived_at IS NULL AND app.b033_contact_user(ct.org_id,ct.id,$3)=$2 ORDER BY ct.id LIMIT 1`, [org, session.user_id, portal])).rows[0]?.id;
    if (!contactId) rejectLine(404, "not_found");
   }
   const join = route.kind === "flow" ? await inviteJoinViewOn(c, route.flow, input.proof) : {};
   // #319: keep only routing and proof metadata when the invitation no longer authorizes organization data.
   if (route.kind === "flow" && join.joinDead) {
-   const dead: PortalBootstrap = { unified: true, liffId: ch.liff_id, persona: route.portal, csrf: input.proof.csrf,
+   const dead: PortalBootstrap = { unified: true, liffId: ch.liff_id, persona: portal, csrf: input.proof.csrf,
     flow: route.flow, purpose: f?.kind, lineJoin: true, joinDead: true };
    return { kind: "portal" as const, config: dead };
   }
@@ -130,7 +139,7 @@ export async function resolveLiffEntry(input: { selectors: LiffSelectors; admiss
   // PLT-55: inside LINE only the page can ask whether this person has added the official account.
   const askFriend = possible && await friendCheckOn(c, org);
   const vendorMatch = f ? f.return_path === "/v/link" : route.portal === "vendor" && (await c.query("SELECT app.b101_enabled($1,$2) enabled", [org, brandV2Enabled()])).rows[0]?.enabled === true;
-  const bootstrap: PortalBootstrap = { unified: true, liffId: ch.liff_id, orgId: org, persona: route.portal, csrf: input.proof.csrf,
+  const bootstrap: PortalBootstrap = { unified: true, liffId: ch.liff_id, orgId: org, persona: portal, csrf: input.proof.csrf,
    flow: route.kind === "flow" ? route.flow : null, purpose: f?.kind ?? (route.kind === "portal" && route.mode === "manage" ? "manage" : "login"),
    company, contactId, verified: Boolean(f?.verified_hash), vendorMatch, ...(route.kind === "portal" && route.next ? { returnPath: route.next } : {}) };
   if (route.kind === "flow") Object.assign(bootstrap, join);
@@ -177,10 +186,11 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
    }
    const locale = cookie(request, "condola_locale") === "en" ? "en" : "zh-TW", copy = lineTenantCopy(locale);
    const fallbackPanel = `<a href="/login">${escapeLineHtml(copy.fallback)}</a><p id="line-status" role="status">${escapeLineHtml(copy.unavailable)}</p>`;
+   const incompletePanel = `<p id="line-status" role="status">${escapeLineHtml(copy.incomplete)}</p><button type="button" id="line-again" class="line-primary">${escapeLineHtml(copy.login)}</button><p><a href="/login">${escapeLineHtml(copy.fallback)}</a></p>`;
    const loadCopy = brandV3TenantHomeCopy(locale);
    const loadFailedPanel = `<p role="status">${escapeLineHtml(loadCopy.readFailed)}</p><a id="line-load-retry" class="line-primary" href="${sheet ? "/liff/sheet" : "/liff"}">${escapeLineHtml(loadCopy.retry)}</a>`;
    const joinCsrfPrefix = !deps.legacyPersona && !sheet && request.headers.get("cookie")?.includes(phoneCsrfPrefix()) ? phoneCsrfPrefix() : undefined;
-   const payload = JSON.stringify({ unified: true, ...(sheet ? { entry: "sheet" } : {}), externalStaff, fallbackPanel, loadFailedPanel, liffId, joinCsrfPrefix, ...(deps.legacyPersona ? { alias: deps.legacyPersona } : {}), csrf: proof?.csrf ?? "", ...(recovered ? { recoveredProof: true } : {}), reauthCopy: lineManageReauthCopy() }).replace(/</g, "\\u003c");
+   const payload = JSON.stringify({ unified: true, ...(sheet ? { entry: "sheet" } : {}), externalStaff, fallbackPanel, incompletePanel, loadFailedPanel, liffId, joinCsrfPrefix, ...(deps.legacyPersona ? { alias: deps.legacyPersona } : {}), csrf: proof?.csrf ?? "", ...(recovered ? { recoveredProof: true } : {}), reauthCopy: lineManageReauthCopy() }).replace(/</g, "\\u003c");
    const html = `<!doctype html><html lang="${locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="stylesheet" href="/brand/v2/theme.css"><link rel="stylesheet" href="/line-bootstrap.css"><title>${escapeLineHtml(makeT(locale)("i_login_title"))}</title></head><body><main class="auth-wrap"><div class="card pad" id="line-panel"><span class="line-entry-skeleton" aria-hidden="true"></span><span class="line-entry-skeleton short" aria-hidden="true"></span></div><noscript><div class="card pad">${fallbackPanel}</div></noscript></main><script type="application/json" id="line-bootstrap">${payload}</script><script src="/line-bootstrap.js" defer></script></body></html>`;
    const response = new NextResponse(html, { headers: { ...privateHeaders, "Content-Type": "text/html; charset=utf-8",
     // LIFF SDK (Ron 2026-11-28): allow only the LINE paths the pinned SDK loads itself (its extension scripts and
@@ -196,14 +206,14 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
    if (Object.keys(b).some(key => !["query", "csrf", "idToken", "alias", "entry"].includes(key))) rejectLine(400, "invalid_request");
    if (b.alias !== undefined && !["tenant", "owner", "vendor"].includes(b.alias)) rejectLine(400, "invalid_request");
    // Only this exact callback marker can resume without the SDK. Resolve the real
-   // handle from HttpOnly cookies and require the same browser and verified tenant invite.
+   // handle from HttpOnly cookies and require the same browser and a verified invitation.
    const slot = /^\?join=([a-f0-9]{24})$/.exec(b.query)?.[1];
    if (slot && !deps.legacyPersona && b.alias === undefined && b.idToken === undefined && b.entry === undefined) {
     const proof = browserProof(request, false, slot);
     csrfCheck(request, proof, b.csrf);
     const flow = cookie(request, phoneCookieNames(slot).flow);
     if (!flow) rejectLine(403, "csrf");
-    const result = await resolve({ selectors: { kind: "flow", portal: "tenant", flow }, admission, proof });
+    const result = await resolve({ selectors: { kind: "flow", portal: "tenant", flow }, admission, proof, phone: true });
     if (result.kind !== "portal" || result.config.purpose !== "invite" || !result.config.lineJoin
      || !result.config.verified || result.config.joinExpired || result.config.joinDead) rejectLine(404, "not_found");
     // PLT-76-AC11: both boxes were ticked in this window on the way to LINE, so the page finishes the join itself.

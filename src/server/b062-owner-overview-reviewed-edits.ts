@@ -63,6 +63,19 @@ export function withoutOwnerPaymentLinkLayoutEdits(text: string): string {
   }, text);
 }
 
+// Spec-Change: PLT-74-AC9 — reverse the exact edits that give the owner's navigation the address of the LINE settings, before the same proof.
+export const PLT74_OWNER_LAYOUT_EDITS = [
+  ["", "import { notificationLineHref } from \"@/server/line/tenant-entry\";\n"],
+  ["await ownerPaymentsEnabled(session))}", "await ownerPaymentsEnabled(session), await notificationLineHref(session.orgId, \"owner\"))}"],
+] as const;
+
+export function withoutPlt74LayoutEdits(text: string): string {
+  return PLT74_OWNER_LAYOUT_EDITS.reduce((out, [before, after]) => {
+    if (out.split(after).length - 1 !== 1) throw new Error("PLT-74 host edit must apply exactly once");
+    return out.replace(after, () => before);
+  }, text);
+}
+
 export const B062_HOST_BASE = "135bb2ea8da6cdfb2a2e280b0e9f440f070bbdda";
 export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> = {
   "src/app/o/layout.tsx": [
