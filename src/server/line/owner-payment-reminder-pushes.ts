@@ -29,15 +29,16 @@ type Admission = "reserved" | "suppressed" | "no_recipient" | "retry";
 type Ready = Extract<Context, { status: "ready" }>;
 
 const NUMBER = "[0-9〇零一二三四五六七八九十百廿卅兩壹貳貮參叁肆伍陸柒捌玖拾佰]+", BETWEEN = "[^\\p{L}\\p{N}]*";
-/** A road with a number, or a number that only an address has. 「光復大樓 3F」 is a name. */
+/** The usual ways to write a road with a number, or a number that only an address has. 「光復大樓 3F」 is a name.
+ * Not every spelling: 「中正路十二」 without 「號」 passes. */
 const ADDRESS = [
-  new RegExp(`(?:[路街巷弄段]|大道)${BETWEEN}(?:(?:no|第|[a-z])${BETWEEN})?(?:[0-9]|${NUMBER}\\s*[段巷弄號樓之])`, "iu"),
-  /[0-9]\s*[段巷弄號樓]/,
+  new RegExp(`(?:[路街巷弄段]|大道)${BETWEEN}(?:(?:no|第|門牌|臨|附|之|[a-z])${BETWEEN})?(?:[0-9]|${NUMBER}\\s*[段巷弄號号樓楼之])`, "iu"),
+  /[0-9]\s*[段巷弄號号樓楼]/,
   new RegExp(`${NUMBER}\\s*[巷弄]`),
-  /^(?=.*[0-9]).*\b(?:road|rd|street|lane|alley|avenue|ave|boulevard|blvd|section)\b/i,
+  /^(?=.*[0-9]).*\b(?:road|rd|street|lane|ln|drive|alley|avenue|ave|boulevard|blvd|section)\b/i,
 ];
-/** Something with a dot and a slash, or with a known ending. LINE makes a link of it. */
-const LINK = /[^\s.]\.\S*\/|\bwww\.|[^\s.]\.(?:com|net|org|edu|gov|tw|hk|cn|jp|sg|us|uk|io|ai|app|dev|me|co|cc|tv|info|biz|xyz|link|site|shop|store|online|page|top|ly|gl|台灣|香港)(?![a-z0-9])/i;
+/** The usual links: something with a dot and a slash, or with one of these endings, and LINE's own. Rarer endings pass. */
+const LINK = /[^\s.]\.\S*\/|\bwww\.|\bline:|\blin\.ee\b|[^\s.]\.(?:com|net|org|edu|gov|tw|hk|cn|jp|sg|us|uk|io|ai|app|dev|me|co|cc|tv|info|biz|xyz|link|site|shop|store|online|page|top|ly|gl|台灣|香港)(?![a-z0-9])/i;
 
 /** F15: the property display label is the only free-text substitution. Refuse
  * personal-data patterns, including fullwidth and formatted phone digits.

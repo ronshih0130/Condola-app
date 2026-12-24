@@ -36,9 +36,9 @@ test("OPR-AC1/AC2 F15: use only a safe property display label", () => {
   }
 });
 
-test("PLT-55 a road with a number and a link never stand in a message; a building's name does", () => {
+test("PLT-55 the usual ways to write a road with a number, and the usual links, stay out of a message; a building's name stays in", () => {
   for (const label of ["信義路五段七號三樓", "信義路五段", "中山北路二段 12 號", "民生街八巷", "市民大道三段", "和平東路１００", "十二巷之家", "光復大樓 3樓",
-    "12 Main Street", "Xinyi Rd 5", "example.com/x", "https://example.com", "www.example", "example．com", "Synthetic home.example.tw", "a.b/c"]) {
+    "12 Main Street", "Xinyi Rd 5", "example.com/x", "https://example.com", "www.example", "example．com", "Synthetic home.example.tw", "a.b/c", "lin.ee/abc", "加入 lin.ee", "line://ti/p/x", "LINE:ti", "12 Main Ln", "5 Shifu Drive", "老街一號", "光復大樓 3楼"]) {
     assert.equal(ownerReminderPropertyLabel(label), null, label);
   }
   for (const label of ["光復大樓 3F", "信義松仁", "五路財神大樓", "路易十六", "三民大樓 A 棟", "第一街區", "一品院 12F", "St. Mary 3F", "Main Street Lofts", "No.12 B", "段家大院"]) {
@@ -46,12 +46,12 @@ test("PLT-55 a road with a number and a link never stand in a message; a buildin
   }
 });
 
-test("PLT-55 one real address (the Taipei City Hall's) stays out, however it is written; its road alone is a name", () => {
+test("PLT-55 one real address (the Taipei City Hall's) stays out in each of these ways to write it; its road alone is a name", () => {
   for (const label of ["臺北市信義區市府路1號", "台北市市府路１號", "市府路 1 號", "市府路1號3樓", "市府路1號之2", "市府路1-1號", "市府路 1", "市府路1F", "市府路，1號", "市府路·1", "市府路(1)", "市府路：1", "市府路/1", "市府路 #1", "市府路No.1", "市府路 no 1", "市府路第1號",
-    "市府路 B1", "市府路一號", "市府路壹號", "市府路 第一號", "市府路\u30001號", "市府路 1 號（市政大樓）", "市政大樓 市府路1號", "市政大樓 1號", "1 Shifu Road, Taipei", "No. 1, Shifu Rd.", "Shifu Rd No 1"]) {
+    "市府路 B1", "市府路1号", "市府路一号", "市府路門牌1", "市府路臨1", "市府路附 1", "市府路之1", "市府路一號", "市府路壹號", "市府路 第一號", "市府路\u30001號", "市府路 1 號（市政大樓）", "市政大樓 市府路1號", "市政大樓 1號", "1 Shifu Road, Taipei", "No. 1, Shifu Rd.", "Shifu Rd No 1"]) {
     assert.equal(ownerReminderPropertyLabel(label), null, label);
   }
-  for (const label of ["市政大樓", "市府路", "市府路公寓 3A"]) assert.equal(ownerReminderPropertyLabel(label), label, label);
+  for (const label of ["市政大樓", "市府路", "市府路公寓 3A", "Skyline: A", "Online 3"]) assert.equal(ownerReminderPropertyLabel(label), label, label);
 });
 
 test("OPR-AC1/AC2 F15: reject address-like display labels", () => {
