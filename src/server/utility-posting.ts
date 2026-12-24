@@ -252,7 +252,7 @@ export async function utilityRunDetail(session: Session, runId: string, within?:
 }
 
 async function loadRun(client: Client, orgId: string, runId: string) {
-  const run = await maybe<{
+  const found = await maybe<{
     id: string;
     status: string;
     unit_id: string;
@@ -268,12 +268,13 @@ async function loadRun(client: Client, orgId: string, runId: string) {
     void_reason: string | null;
     inputs: unknown;
     bill_amount_minor:string|null;
+    below_price: boolean;
   }>(
     client,
     `SELECT r.id::text, r.status::text, u.id::text AS unit_id, p.id::text AS property_id, p.name AS property_name, u.label AS unit_label,
             r.currency, r.period_start::text, r.period_end::text,
             r.rate_minor_per_unit::text AS rate, r.total_usage::text AS usage, r.total_amount_minor::text AS total,
-            r.void_reason, r.inputs,b.total_amount_minor::text AS bill_amount_minor
+            r.void_reason, r.inputs,b.total_amount_minor::text AS bill_amount_minor, r.cap_override_reason IS NOT NULL AS below_price
        FROM utility_allocation_runs r
        JOIN meters m ON m.id = r.meter_id
        JOIN units u ON u.id = m.unit_id
@@ -282,7 +283,8 @@ async function loadRun(client: Client, orgId: string, runId: string) {
       WHERE r.id = $1 AND r.org_id = $2`,
     [runId, orgId],
   );
-  if (!run) return null;
+  if (!found) return null;
+  const { below_price: belowPrice, ...run } = found;
   const lines = await many<{
     id: string;
     lease_id: string | null;
@@ -349,6 +351,8 @@ async function loadRun(client: Client, orgId: string, runId: string) {
     correctionSpaces:correctionAvailable?correctionSpaces:[],
     correctionBillMajor:billMinor===null?null:String(Number(billMinor)/100),
     correctionTotalKwh:typeof total==='number'?total:null,
+    // A 試算 that isn't registered: what was typed for it (3.0).
+    ...(run.status === "draft" && taipower && { typed: { billMajor: taipower.billMinor === null ? null : String(taipower.billMinor / 100), totalKwh: typedTotal(stored, belowPrice) } }),
     lines: lines.map((line) => ({
       ...line,
       description: line.method === "even" ? "電費（平均分攤）" : utilityLineDescription(usageMilliFromText(line.usage), rateMajor),
@@ -1228,6 +1232,19 @@ async function requireTaipowerPayer(client: Client, session: Session, propertyId
 async function runInputs(client: Client, runId: string) {
   const row = await maybe<{ inputs: unknown }>(client, `SELECT inputs FROM utility_allocation_runs WHERE id = $1`, [runId]);
   return row?.inputs ?? null;
+}
+
+/**
+ * The total kWh that was typed for a run, or null for a blank one. A run keeps the rooms' sum in place of a blank total, and that sum must
+ * not come back as a typed figure: it would stay behind when a reading changes. So a total by readings counts as typed only where it made a
+ * difference: `belowPrice` is the reason that a run keeps for a bill below the price of a typed total. One that equals the rooms' sum, with
+ * no bill to compare or with none left over, comes back blank and gives the same result.
+ */
+function typedTotal(inputs: Record<string, unknown> | null, belowPrice: boolean): number | null {
+  if (typeof inputs?.totalKwh !== "number") return null;
+  const even = Array.isArray(inputs.readings) && inputs.readings.every((row) => (row as { method?: unknown })?.method === "even");
+  const shared = parseSharedRecord(inputs.sharedMeter), { publicKwhMilli, billGapMinor: gap, billGapWarn } = ownerAdjustments(inputs);
+  return even || (shared ? shared.seededTotalMilli === null : publicKwhMilli !== 0 || gap !== 0 || billGapWarn || belowPrice) ? inputs.totalKwh : null;
 }
 
 function ownerAdjustments(inputs: unknown) {
