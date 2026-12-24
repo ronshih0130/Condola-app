@@ -38,11 +38,12 @@ test("PLT-59 AC8 first case: only the same live LINE login skips password", asyn
  assert.equal(await inviteJoinBranchOn(client(true, true).db, flow, "user", { ...account, has_password: true }, "invite@example.test"), "same_line");
  assert.equal(await inviteJoinBranchOn(client().db, flow, "user", { ...account, has_password: true }, "invite@example.test"), "existing");
 });
-test("PLT-59 flow TTL: only flagged tenant invites last 15 minutes", () => {
+// Spec-Change: PLT-74-AC1, an owner joins with LINE under the same rules, so with the same 15 minutes.
+test("PLT-59 flow TTL: only flagged invites of tenants and owners last 15 minutes", () => {
  for (const kind of ["invite", "login", "bind", "unlink", "esign_identity"] as const)
   for (const persona of ["tenant", "owner", "vendor"] as const) {
    assert.equal(inviteFlowSeconds(kind, persona, false), 300);
-   assert.equal(inviteFlowSeconds(kind, persona, true), kind === "invite" && persona === "tenant" ? 900 : 300);
+   assert.equal(inviteFlowSeconds(kind, persona, true), kind === "invite" && persona !== "vendor" ? 900 : 300);
   }
 });
 test("PLT-59 flag is strict default OFF, including malformed metadata and org override", async () => {

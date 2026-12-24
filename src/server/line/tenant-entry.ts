@@ -29,12 +29,11 @@ async function lineEntryEnabled(orgId: string, persona: "tenant" | "owner") {
   "SELECT app.b033_portal_enabled($1,$2) AS enabled", [orgId, persona])).rows[0]?.enabled === true);
 }
 export const tenantLineEntryEnabled = (orgId: string) => lineEntryEnabled(orgId, "tenant");
-/** PLT-55-AC10: where the LINE row of the notifications page leads. A tenant's link opens the page that connects LINE, not the
- * sign-in, which only knows a LINE that is connected already. Without LINE for this role there is no link. */
+/** PLT-55-AC10: where the LINE row of the notifications page leads. It opens the page that connects LINE, not the sign-in,
+ * which only knows a LINE that is connected already. Without LINE for this role there is no link. */
 export async function notificationLineHref(orgId: string, persona: "tenant" | "owner"): Promise<string | undefined> {
  if (!await lineEntryEnabled(orgId, persona).catch(() => false)) return undefined;
- const org = encodeURIComponent(orgId);
- return persona === "tenant" ? `/t/liff?org=${org}&mode=manage` : `/o/liff?org=${org}`;
+ return `/${persona === "tenant" ? "t" : "o"}/liff?org=${encodeURIComponent(orgId)}&mode=manage`;
 }
 /** PLT-76-AC11: this browser is signed in as someone the invitation does not lead to. Asked before anybody ticks a box;
  * the join decides again under its own locks. It looks at the person, so an invitation without an Email counts too. */
@@ -42,7 +41,7 @@ export async function signedInElsewhere(token: string, userId: string): Promise<
  return withClient(async c => {
   const row = (await c.query<{ user_id: string | null; login: string | null; email: string | null }>(`SELECT c.user_id,u.email AS login,coalesce(i.email,c.email) AS email
    FROM invitations i JOIN contacts c ON c.org_id=i.org_id AND c.id=i.contact_id LEFT JOIN auth.users u ON u.id=c.user_id
-   WHERE i.code_hash=$1 AND i.kind='tenant'`, [hashInviteToken(token)])).rows[0];
+   WHERE i.code_hash=$1 AND i.kind IN ('tenant','owner')`, [hashInviteToken(token)])).rows[0];
   if (!row) return true;
   if (row.user_id) return row.user_id !== userId;
   const email = portalShownEmail(row.login, row.email);

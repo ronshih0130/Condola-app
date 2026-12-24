@@ -41,10 +41,10 @@ export function createLiffBootstrap(persona: LinePersona) {
       await channelOn(c, f.org_id, "vendor");
      });
      try { proof = browserProof(request); } catch (error) {
-      if (persona !== "tenant") throw error;
+      if (persona === "vendor") throw error;
       proof = browserProof(request, true); recovered = true;
      }
-     config = await lineTransaction(async c => {
+     config = await lineTransaction<Bootstrap>(async c => {
       const f = await flowOn(c, flow, proof!, false, true);
       if (f.persona !== persona) throw new LineError(404, "not_found");
       if (recovered && (f.kind !== "invite" || f.expires_at.getTime() > Date.now())) throw new LineError(403, "csrf");
@@ -56,21 +56,26 @@ export function createLiffBootstrap(persona: LinePersona) {
       if (join.joinDead) return { liffId: channel.liff_id, csrf: proof!.csrf, flow, persona, purpose: f.kind, lineJoin: true as const, joinDead: true };
       const company = (await c.query("SELECT name FROM organizations WHERE id=$1", [f.org_id])).rows[0].name;
       return { ...base, purpose: f.kind, company, ...join };
+     }).catch(error => {
+      // PLT-74-AC5: LINE was turned off for owners while the card was open.
+      if (persona !== "owner" || !(error instanceof LineError) || error.code !== "contact_company") throw error;
+      return { liffId: null, csrf: proof!.csrf, flow, persona, purpose: "invite", company: error.company, lineJoin: true as const, joinContactCompany: true };
      });
     } else {
      const org = url.searchParams.get("org");
      if (org && UUID.test(org)) {
       config = await lineTransaction(async c => {
        const channel = await channelOn(c, org, persona, true);
-       if (persona !== "tenant") {
+       const manage = persona !== "vendor" && url.searchParams.get("mode") === "manage";
+       if (persona !== "tenant" && !manage) {
         proof = { browser: randomProof(), csrf: randomProof() };
         const vendorMatch = persona === "vendor" && (await c.query("SELECT app.b101_enabled($1,$2) enabled", [org, brandV2Enabled()])).rows[0].enabled === true;
         return { ...(vendorMatch ? { vendorMatch: true } : {}), liffId: channel.liff_id, orgId: org, csrf: proof.csrf, flow: null, persona };
        }
        // A mode or org hint cannot select an account, role, contact, job or property.
        let contactId: string | undefined;
-       const purpose = url.searchParams.get("mode") === "manage" ? "manage" : "login";
-       if (purpose === "manage") {
+       const purpose = manage ? "manage" : "login";
+       if (manage) {
         const session = await sessionOn(c, cookie(request, SESSION_COOKIE));
         if (!session) throw new LineError(401, "reauth_required");
         contactId = (await c.query(`SELECT id FROM contacts WHERE org_id=$1 AND archived_at IS NULL
@@ -85,7 +90,7 @@ export function createLiffBootstrap(persona: LinePersona) {
     }
    } catch (error) {
     // Lost cookie jars and terminal handles cannot recover private flow scope or replay it (tenant B-034, vendor B-035).
-    if (error instanceof LineError && (persona === "tenant" ? [401, 403, 409, 410].includes(error.status) : persona === "vendor" && error.status === 403)) return toLogin();
+    if (error instanceof LineError && (persona === "tenant" || persona === "owner" && !flow && error.code === "reauth_required" ? [401, 403, 409, 410].includes(error.status) : persona === "vendor" && error.status === 403)) return toLogin();
     if (!(error instanceof LineError) || error.status !== 404) throw error;
     config = null; proof = null; denied = true;
    }
@@ -100,12 +105,13 @@ export function createLiffBootstrap(persona: LinePersona) {
   const status = config || vendorGeneric ? 200 : 404;
   const data = config ? `<script type="application/json" id="line-bootstrap">${JSON.stringify(config).replace(/</g, "\\u003c")}</script><script src="/line-bootstrap.js" defer></script>` : "";
   let html: string, csp: string;
-  if (persona === "tenant" || (persona === "owner" && config?.purpose === "invite")) {
+  if (persona === "tenant" || (persona === "owner" && ["invite", "bind", "manage"].includes(config?.purpose ?? ""))) {
    const copy = lineTenantCopy(locale);
    const confirm = config && ["invite", "bind", "manage"].includes(config.purpose ?? "");
    const form = confirm ? `<p>${escape(config!.company ?? "")}</p><form id="line-confirm" method="post" action="/api/line/bind"><label>${escape(t("i_password"))}<input name="password" type="password" autocomplete="current-password" required></label><label>${escape(t("i_mfa_code"))}<input name="secondFactor" inputmode="numeric" autocomplete="one-time-code"></label><label><input type="checkbox" name="consent" required>${escape(copy.consent)}</label><button id="line-submit" type="submit" disabled>${escape(copy.bind)}</button></form>` : "";
+   const settings = ["bind", "manage"].includes(config?.purpose ?? "");
    const manage = config?.purpose === "manage" ? `<button id="line-unlink" type="button">${escape(copy.unlink)}</button><button id="line-revoke" type="button">${escape(copy.revoke)}</button>` : "";
-   html = `<!doctype html><html lang="${locale}" data-brand="v2"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="stylesheet" href="/brand/v2/theme.css"><link rel="stylesheet" href="/line-bootstrap.css"><title>${escape(t("i_login_title"))}</title></head><body><main class="auth-wrap" data-line-entry="${liffPath(persona)}"><img class="brand" src="/brand/v2/logo/lockup_stacked_color.svg" width="200" height="148" alt="${escape(t("i_brand"))}"><div class="card pad"><h1>${escape(confirm ? copy.bind : t("i_login_title"))}</h1><a id="email-login" href="/login">${escape(copy.fallback)}</a>${form}${manage}<p id="line-status" role="status" data-contact-company="${escape(copy.contactCompany)}" data-unavailable="${escape(copy.unavailable)}" data-wait="${escape(t("i_portal_invite_locked"))}" hidden>${escape(copy.unavailable)}</p>${data}</div></main></body></html>`;
+   html = `<!doctype html><html lang="${locale}" data-brand="v2"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="stylesheet" href="/brand/v2/theme.css"><link rel="stylesheet" href="/line-bootstrap.css"><title>${escape(t("i_login_title"))}</title></head><body><main class="auth-wrap" data-line-entry="${liffPath(persona)}"><img class="brand" src="/brand/v2/logo/lockup_stacked_color.svg" width="200" height="148" alt="${escape(t("i_brand"))}"><div class="card pad"><h1>${escape(confirm ? copy.bind : t("i_login_title"))}</h1><a id="email-login" href="/login">${escape(copy.fallback)}</a>${form}${manage}<p id="line-status" role="status" data-contact-company="${escape(copy.contactCompany)}" data-unavailable="${escape(copy.unavailable)}" data-wait="${escape(t("i_portal_invite_locked"))}"${settings ? ` data-password-wrong="${escape(t("i_portal_password_wrong"))}" data-other-account="${escape(copy.otherAccount)}"` : ""} hidden>${escape(copy.unavailable)}</p>${data}</div></main></body></html>`;
    const joinPanel = config ? inviteJoinPanel(config, locale) : null;
    if (joinPanel) html = `<!doctype html><html lang="${locale}" data-brand="v2"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="stylesheet" href="/brand/v2/theme.css"><link rel="stylesheet" href="/line-bootstrap.css"><title>${escape(config!.joinDead ? t("i_brand") : config!.company ?? "")}</title></head><body><main class="auth-wrap" data-line-entry="${liffPath(persona)}">${joinPanel}${data}</main></body></html>`;
    csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
