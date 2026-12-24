@@ -10,12 +10,14 @@ import { FlowError, logServerError } from "../../../../server/errors";
 import { archiveScope } from "../../../../server/record-archive";
 import { mgt178CanEdit, readMgt178Lease, readMgt178Space, type Mgt178Space } from "../../../../server/mgt178-room";
 import type { Session } from "../../../../server/types";
+import { pageBrandV4 } from "../../../../server/brand-v4";
 import { AuditHistory } from "../../../audit-log";
 import { ArchiveEntryV3 } from "../archive/controls";
 import { readPropertyOverview } from "./overview-data";
 import { propertyUrgency } from "./overview-rules";
 import { Mgt178RoomError, Mgt178RoomLoading, Mgt178RoomView, mgt178Href, mgt178Today, type Mgt178Model, type Mgt178Query } from "./room-page";
 import type { Mgt178Kind } from "./room-page-rules";
+import { RoomErrorV4, RoomLoadingV4, RoomV4 } from "../../../v4/room";
 
 /** The route's own denial (perms.ts ROUTE_PERM: /m/units/room and /m/units/whole need props.edit), as the /m layout
  * sends a snapshot without it. A live role that lost access lands on the same page, never on an error card. */
@@ -25,6 +27,7 @@ const forbidden = (error: unknown) => error instanceof FlowError && error.key ==
 /** MGT-178 host entry for /m/units/room/{id} and /m/units/whole/{id}, called only with brand_v3 ON. As R41 (#549) does
  * for the property page, brand_v3 alone shows it; room_invite_v1 decides only the invite action inside the room row. */
 export async function mgt178RoomPage(session: Session, kind: Mgt178Kind, id: string, query: Mgt178Query = {}) {
+  const v4 = await pageBrandV4(session.orgId);
   let live: Session, space: Mgt178Space | null;
   try {
     // The live role (custom roles resolved), never the session snapshot (MGT-178-AC7).
@@ -33,11 +36,11 @@ export async function mgt178RoomPage(session: Session, kind: Mgt178Kind, id: str
   } catch (error) {
     if (forbidden(error)) redirect(MGT178_NOPERM);
     logServerError("mgt178_room_page", error);
-    return <Page><Mgt178RoomError locale={session.locale} href={mgt178Href(kind, id)} /></Page>;
+    return <Page>{v4 ? <RoomErrorV4 locale={session.locale} href={mgt178Href(kind, id)} /> : <Mgt178RoomError locale={session.locale} href={mgt178Href(kind, id)} />}</Page>;
   }
   if (!space) notFound();
-  return <Page><Suspense fallback={<Mgt178RoomLoading locale={session.locale} />}>
-    <RoomBody live={live} space={space} query={query} />
+  return <Page><Suspense fallback={v4 ? <RoomLoadingV4 locale={session.locale} space={space} /> : <Mgt178RoomLoading locale={session.locale} />}>
+    <RoomBody live={live} space={space} query={query} v4={v4} />
   </Suspense></Page>;
 }
 
@@ -88,18 +91,19 @@ export function mgt178CanAudit(live: Session) {
   return live.kind === "staff" && live.role === "admin" && !(live.customRole && !live.customRole.audit);
 }
 
-async function RoomBody({ live, space, query }: { live: Session; space: Mgt178Space; query: Mgt178Query }) {
+async function RoomBody({ live, space, query, v4 }: { live: Session; space: Mgt178Space; query: Mgt178Query; v4: boolean }) {
   const { kind, id } = space;
   let model;
   try { model = await readMgt178Model(live, space); }
   catch (error) {
     if (forbidden(error)) redirect(MGT178_NOPERM);
     logServerError("mgt178_room_page", error);
-    return <Mgt178RoomError locale={live.locale} href={mgt178Href(kind, id)} />;
+    return v4 ? <RoomErrorV4 locale={live.locale} space={space} href={mgt178Href(kind, id)} /> : <Mgt178RoomError locale={live.locale} href={mgt178Href(kind, id)} />;
   }
   if (!model) notFound();
   const ref = { kind: kind === "room" ? "room" as const : "unit" as const, id };
-  return <Mgt178RoomView model={model} locale={live.locale} query={query} canAudit={mgt178CanAudit(live)}
+  const View = v4 ? RoomV4 : Mgt178RoomView;
+  return <View model={model} locale={live.locale} query={query} canAudit={mgt178CanAudit(live)}
     archiveEntry={model.editable ? <ArchiveEntryV3 refValue={ref} scope={archiveScope(live)} locale={live.locale} role={live.role} /> : undefined}
     auditHistory={<AuditHistory table={kind === "room" ? "rooms" : "units"} rowId={id} cursor={query.audit} path={mgt178Href(kind, id)} preserve={{ error: query.error }} />} />;
 }
