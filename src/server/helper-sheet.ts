@@ -5,7 +5,7 @@ import { brandV3EnabledForOrg } from "./brand-v3";
 import { createTicket } from "./domain";
 import { FlowError } from "./errors";
 import { helperTenantAudience, readHelperSheet, readHelperSheetTicket } from "./helper-report";
-import { helperGroupTestEnabledForOrg } from "./helper-urgent";
+import { helperGroupTestEnabledForOrg } from "./helper-group-flag";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
 

@@ -1,2 +1,0 @@
-tsx --test --test-force-exit
-src/components/v3/m/urgent/urgent-items.test.tsx
