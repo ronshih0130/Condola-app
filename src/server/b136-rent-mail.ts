@@ -1,7 +1,7 @@
 import { dueTenantMail, dueTenantMailEn, overdueTenantMail, overdueTenantMailEn } from "./b129-reminder-copy";
 import { contactMethod, formatMailAmount, formatMailDate, spaceLabel } from "./mail-copy";
 import { replyToAddress } from "./mail";
-import { isUuid } from "./repair-rules";
+import { rentReminderPath } from "@/lib/pay-link";
 
 /** Current context returned only by the scoped, provider-start-fenced B136 SQL. */
 export type B136MailContext = {
@@ -21,11 +21,20 @@ export type B136MailContext = {
   roomLabel: string | null;
   /** TEN-64-AC7: the lease of the bill; the mail's link names it. */
   leaseId?: string | null;
+  /** TEN-68-AC1: the bill, which the link opens where the lease has several open. */
+  invoiceId?: string | null;
 };
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const monthEn = (iso: string) => MONTHS[Number(iso.slice(5, 7)) - 1];
 const dateEn = (iso: string) => `${monthEn(iso)} ${Number(iso.slice(8, 10))}, ${iso.slice(0, 4)}`;
+
+/** The bill's month and day as the approved sentences write them, in the mails and in LINE. */
+export function rentReminderDates(locale: "zh-TW" | "en", periodStart: string | null, dueDate: string) {
+  const month = periodStart || dueDate;
+  return locale === "en" ? { month: monthEn(month), due: dateEn(dueDate) }
+    : { month: String(Number(month.slice(5, 7))), due: formatMailDate(dueDate) };
+}
 
 /** The languages with an approved text. A contact in any other language gets no mail. */
 export const rentMailHasText = (locale: string | null) => locale === "zh-TW" || locale === "en";
@@ -41,17 +50,15 @@ export function renderB136RentMail(ctx: B136MailContext | null | undefined, orig
     || (ctx.periodStart !== null && !/^\d{4}-\d{2}-\d{2}$/.test(ctx.periodStart))) return null;
   try {
     // `via=n`, as in the notification center: the page opens this lease, also when the tenant has several or it has ended.
-    const path = ctx.leaseId && isUuid(ctx.leaseId) ? `/t/pay?lease=${ctx.leaseId.toLowerCase()}&via=n` : "/t/pay", month = ctx.periodStart || ctx.dueDate;
+    const path = rentReminderPath(ctx.leaseId, ctx.invoiceId) ?? "/t/pay", dates = rentReminderDates(ctx.locale === "en" ? "en" : "zh-TW", ctx.periodStart, ctx.dueDate);
     const vars = {
       address: ctx.address, space: spaceLabel(ctx.unitLabel, ctx.roomLabel), amount: formatMailAmount(ctx.balanceMinor),
-      company: ctx.company, url: new URL(path, origin).href,
+      company: ctx.company, url: new URL(path, origin).href, ...dates,
     };
     const mail = ctx.locale === "en"
       ? (ctx.kind === "rent_due" ? dueTenantMailEn : overdueTenantMailEn)({ ...vars, name: ctx.name?.trim() ?? "",
-        month: monthEn(month), due: dateEn(ctx.dueDate),
         contact: [ctx.companyPhone, ctx.companyEmail].map(part => part?.trim()).filter(Boolean).join(", ") })
       : (ctx.kind === "rent_due" ? dueTenantMail : overdueTenantMail)({ ...vars, name: ctx.name?.trim() || "租客",
-        month: String(Number(month.slice(5, 7))), due: formatMailDate(ctx.dueDate),
         contact: contactMethod(ctx.companyEmail, ctx.companyPhone) });
     return { to: ctx.email.trim(), ...mail, path, replyTo: replyToAddress(ctx.companyEmail) };
   } catch { return null; }

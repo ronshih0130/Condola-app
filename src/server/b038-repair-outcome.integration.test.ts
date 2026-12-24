@@ -8,10 +8,12 @@ import { disposableDbUrl } from "./test-disposable-db";
 import { ORG_ID, ORG2_ID } from "./ids";
 import { svc, svcOn } from "./db";
 import { resetAndSeed } from "./seed";
-import { REPAIR_TARGET_TIMEOUT_MS, runLineRepairPushes } from "./line/repair-push";
-import { bindFirstReleaseLinePolicy } from "./line/first-release-events";
+import { REPAIR_TARGET_TIMEOUT_MS } from "./line/repair-push";
+import { loadRepairPushes, ticketStatusPolicy } from "./line/test-first-release-events";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+// Spec-Change: PLT-55 — `ticket_status` left the first-release list; the sender is tested with a list that still has it.
+const { runLineRepairPushes } = loadRepairPushes(), { bindFirstReleaseLinePolicy } = ticketStatusPolicy;
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, db: Client;
 const originalFetch = globalThis.fetch;
 let fetchCalls = 0;

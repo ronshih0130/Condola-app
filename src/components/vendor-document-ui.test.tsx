@@ -54,6 +54,14 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     ['const relay = brandV3 ?', 'const relay = await brandV3EnabledForOrg(session.orgId) ?'],
     // Spec-Change: PLT-77-AC11 (stories.md). The visit card also shows when a cancelled join ended the visit; v3 only.
     ['{visit||visitNotice?<>', '{visit?<>'],
+    // Spec-Change: PLT-55-AC16, AC16c. The visit card, the estimate and the vendor's job also say what wasn't sent by LINE; v3 only.
+    ['import { approvalLineNotes, reopenedLineNotes, visitLineNote } from "@/server/line/staff-note";\n', ''],
+    ['  const lineNote = visit?.state === "agreed" ? await visitLineNote(session, ticket.id)\n    : visit?.state === "question" ? await visitLineNote(session, ticket.id, "question") : undefined;\n', ''],
+    ['  const reopenedNotes = relay && canWrite && dispatch?.job ? await reopenedLineNotes(session, ticket.id) : [];\n', ''],
+    ['  const approvalNotes = estimates?.state === "ready" && estimates.rows.some(row => row.isCurrent && row.state === "pending_approval")\n    ? await approvalLineNotes(session, ticket.id) : [];\n', ''],
+    [' estimates={estimates} lineNotes={approvalNotes} />', ' estimates={estimates} />'],
+    ['          lineNotes={reopenedNotes}\n', ''],
+    [' notice={visitNotice} lineNote={lineNote}\n', ' notice={visitNotice}\n'],
     [' locale={session.locale} notice={visitNotice}\n', ' locale={session.locale}\n'], // Spec-Change: MGT-205-AC3: after the card gained `locale` and `answer`
     // Spec-Change: PLT-77 (review 2026-12-22): the sentence about a removed approver comes from the same v3 file.
     ['import { EstimateApproverRemoved, TicketEstimatesV3 } from', 'import { TicketEstimatesV3 } from'],
@@ -70,7 +78,11 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     ['            <RepairPayerNote message={t("i_expense_payer")} />\n', ''],
     ['  // MGT-215-AC1: only the expense this repair is linked to, with the cost it was made from.\n  const savedExpense = canPost && query.expense && query.expense === ticket.expense_id && ticket.final_cost ? ticket.expense_id : null;\n', ''],
     ['            <RepairSaved stamp={canWrite && query.saved ? query.saved : null}>\n              {savedExpense ? <>\n                {t("i_repair_saved_expense", { amount: moneyLabel(ticket.final_cost!, currency, session.locale) })}{" "}\n                <Link href={`/m/expenses/${savedExpense}`} data-testid="repair-saved-expense">{t("i_repair_saved_view")}</Link>\n              </> : t("i_saved")}\n            </RepairSaved>\n', ''],
-    ['            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint", { amount: draftAmount })} />\n',
+    // Spec-Change: MGT-215-AC4 (stories.md, 2026-12-23): the box ticks itself, so its line shows the typed amount, not the stored one.
+    ['  const readonly = t("i_repair_readonly_role");\n  // One repair, one expense: with it neither 「記入支出草稿」 nor the vendor card\'s 「確認並記入屋主支出」 can do anything.\n  const hasExpense = Boolean(ticket.expense_id && ticket.expense_status !== "void");\n', '  const readonly = t("i_repair_readonly_role");\n  const draftAmount = minorToInput(ticket.final_cost) || minorToInput(ticket.estimated_cost) || "0";\n'],
+    ['          {hasExpense ? (\n', '          {ticket.expense_id && ticket.expense_status !== "void" ? (\n'],
+    ['canConfirm={canWrite && canPost && !hasExpense}', 'canConfirm={canWrite && canPost}'],
+    ['            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint")} currency={currency} locale={session.locale}\n              waitingCost={ticket.status !== "cancelled" && dispatch?.job && !dispatch.job.confirmed && !dispatch.job.revoked ? Number(dispatch.job.reportedCost) : 0} />\n',
       '            <label className="small">\n              <input type="checkbox" name="postExpense" data-testid="repair-post-expense" /> {t("i_repair_post_expense")}\n              <div className="tiny muted">{t("i_repair_expense_hint", { amount: draftAmount })}</div>\n            </label>\n'],
     [vendorDisplay.join('\n'), vendorDisplay.slice(6, 10).map(line => line.slice(2)).join('\n')],
   ]) {

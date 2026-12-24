@@ -14,7 +14,6 @@ const copy = {
     // For an earlier month: the months it covers, worded as i_report_period.
     period: "{start} 至 {end}", only: "（{period}）",
     save: "儲存變更", saved: "已儲存管理費設定。", readOnly: "只有管理員能修改帳務設定，你可以查看。",
-    /* MGT-197-AC8. */ left: "管理費 {total}，這份報表扣了 {deducted}，尚有 {left} 未扣。", leftWhy: "公司當月收到的房租不足以扣完。此筆不會自動扣在下個月，請與屋主另行處理。",
     refused: "尚未設定{owner}的管理費，無法產生報表。", link: "設定管理費", askAdmin: "請由管理員設定管理費。",
     // MGT-213-AC1 (adopted 2026-12-22): the fee's row on the report.
     ofRent: "已確認租金的 {n}%",
@@ -33,7 +32,6 @@ const copy = {
     monthField: "Starting with which month's report", monthOption: "{month} {year}",
     period: "{start} to {end}", only: " ({period})",
     save: "Save changes", saved: "Management fee saved.", readOnly: "Only admins can change billing settings. You can view them.",
-    left: "Of the {total} management fee, this report deducts {deducted}. {left} is still open.", leftWhy: "The rent the company received that month wasn't enough. The rest isn't deducted next month automatically. Please settle it with the owner.",
     refused: "No management fee is set for {owner}, so the report can't be generated.", link: "Set management fee", askAdmin: "Please ask an admin to set the management fee.",
     ofRent: "{n}% of confirmed rent",
     limited: "The management fee is limited to the rent the company received in this report, so less was deducted.",

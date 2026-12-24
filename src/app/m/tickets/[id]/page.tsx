@@ -30,6 +30,7 @@ import { VisitAnswer, VisitAnswerCard } from "@/components/v3/m/tickets/visit-an
 import { TicketVisitCard } from "@/components/v3/m/tickets/ticket-visit";
 import { vendorVisitCopy } from "@/i18n/lanes/brand-v3-vendor-visit";
 import { loadStaffVisit } from "@/server/b095-vendor-visit";
+import { approvalLineNotes, reopenedLineNotes, visitLineNote } from "@/server/line/staff-note";
 import { joinEstimateAnswer, joinVisitNotice } from "@/server/join-card";
 import { loadTicketEstimatesV3 } from "@/server/b066-estimate-versions";
 import { loadProxyAcceptanceContext } from "@/server/b119-vendor-acceptance";
@@ -69,7 +70,8 @@ async function TicketDetailBody({
   const assignedVendorName = ticket.assigned_vendor_name ? displaySampleName(ticket.assigned_vendor_name) : null;
   const currency = ticket.currency || ticket.property_currency;
   const readonly = t("i_repair_readonly_role");
-  const draftAmount = minorToInput(ticket.final_cost) || minorToInput(ticket.estimated_cost) || "0";
+  // One repair, one expense: with it neither 「記入支出草稿」 nor the vendor card's 「確認並記入屋主支出」 can do anything.
+  const hasExpense = Boolean(ticket.expense_id && ticket.expense_status !== "void");
   // MGT-215-AC1: only the expense this repair is linked to, with the cost it was made from.
   const savedExpense = canPost && query.expense && query.expense === ticket.expense_id && ticket.final_cost ? ticket.expense_id : null;
   // MGT-150 (TK-RELAY / TK-RELAY-MNT): brand_v3 only; the relay reader owns its own admission.
@@ -79,12 +81,17 @@ async function TicketDetailBody({
     ? await loadStaffVisit(session,ticket.id).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}))
     : {value:null,failed:false};
   const visit=visitRead.value;
+  const lineNote = visit?.state === "agreed" ? await visitLineNote(session, ticket.id)
+    : visit?.state === "question" ? await visitLineNote(session, ticket.id, "question") : undefined;
+  const reopenedNotes = relay && canWrite && dispatch?.job ? await reopenedLineNotes(session, ticket.id) : [];
   // PLT-77-AC11. Read on its own: a repair without the visit feature still has to say it.
   const visitNotice = brandV3 && canWrite && session.kind==="staff" ? await joinVisitNotice(session,ticket.id).catch(()=>null) : null;
   // GS-32 DOC-VOID (m-docs): vendor_docs_v3 + brand_v3 + vendor_documents; OFF renders nothing.
   const documents = relay ? await loadTicketDocuments(session, ticket.id).catch(() => null) : null;
   // B-066 m-est (CEO 2026-11-21 16:55 PST): brand_v3 plus the existing estimate/approval permissions; read only.
   const estimates = relay ? await loadTicketEstimatesV3(session, ticket.id) : null;
+  const approvalNotes = estimates?.state === "ready" && estimates.rows.some(row => row.isCurrent && row.state === "pending_approval")
+    ? await approvalLineNotes(session, ticket.id) : [];
   // PLT-77: the person who approved the current estimate may have had the join cancelled since.
   const estimateAnswer = relay ? await joinEstimateAnswer(session, ticket.id) : null;
   // B-119 B3 (MGT-152-AC4): vendor_proxy_acceptance + brand_v3; the SQL context read owns admission and eligibility.
@@ -103,7 +110,7 @@ async function TicketDetailBody({
         {proxyAcceptance?.eligible ? <VendorAcceptanceHost key={`${ticket.id}:${proxyAcceptance.jobId}`} ticketId={ticket.id} jobId={proxyAcceptance.jobId}
           vendorName={proxyAcceptance.vendorName} place={displaySampleName(ticket.place)} /> : null}
         {documents?.state === "ready" ? <TicketDocumentsV3 locale={session.locale} currency={documents.currency} documents={documents.documents} /> : null}
-        {estimates ? <TicketEstimatesV3 locale={session.locale} estimates={estimates} /> : null}
+        {estimates ? <TicketEstimatesV3 locale={session.locale} estimates={estimates} lineNotes={approvalNotes} /> : null}
         {estimateAnswer?.confirm ? <EstimateApproverRemoved locale={session.locale} /> : null}
       </> : <PageHeader
         title={`${t("i_repair_page")} #${ticket.number}`}
@@ -114,7 +121,7 @@ async function TicketDetailBody({
       {visit||visitNotice?<>{/* eslint-disable-next-line @next/next/no-css-tags */}
         <link rel="stylesheet" href="/brand/v3/ticket-visit.css"/>
         <TicketVisitCard visit={visit} ticketId={ticket.id} subject={ticket.title}
-          vendor={dispatch?.job?.vendorName??assignedVendorName} nowIso={new Date().toISOString()} locale={session.locale} notice={visitNotice}
+          vendor={dispatch?.job?.vendorName??assignedVendorName} nowIso={new Date().toISOString()} locale={session.locale} notice={visitNotice} lineNote={lineNote}
           answer={visit?<VisitAnswer session={session} ticketId={ticket.id} visit={visit}
             phone={{subject:ticket.title,vendor:dispatch?.job?.vendorName??assignedVendorName,nowIso:new Date().toISOString()}}/>:null}/></>:null}
       {relay&&canWrite&&session.kind==="staff"&&["admin","manager"].includes(session.role??"")&&!visitRead.failed&&!visit?.choice
@@ -210,10 +217,11 @@ async function TicketDetailBody({
               <div className="tiny muted">{t("i_repair_internal_hint")}</div>
             </label>
           ) : null}
-          {ticket.expense_id && ticket.expense_status !== "void" ? (
+          {hasExpense ? (
             <p data-testid="repair-expense-linked">{t("i_repair_expense_linked")}</p>
           ) : canPost && canWrite ? (
-            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint", { amount: draftAmount })} />
+            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint")} currency={currency} locale={session.locale}
+              waitingCost={ticket.status !== "cancelled" && dispatch?.job && !dispatch.job.confirmed && !dispatch.job.revoked ? Number(dispatch.job.reportedCost) : 0} />
           ) : null}
           <div style={{ marginTop: 12 }}>
             <button
@@ -256,9 +264,10 @@ async function TicketDetailBody({
       <ApprovalPanel session={session} ticketId={ticket.id} estimatesV3={estimates !== null && estimates.state !== "off"} />
       {dispatch ? (
         <VendorDispatch
+          lineNotes={reopenedNotes}
           ticketId={ticket.id}
           canDispatch={canWrite}
-          canConfirm={canWrite && canPost}
+          canConfirm={canWrite && canPost && !hasExpense}
           job={dispatch.job}
           vendors={dispatch.vendors}
           selectedVendorId={query.vendor && isUuid(query.vendor) ? query.vendor : ""}
