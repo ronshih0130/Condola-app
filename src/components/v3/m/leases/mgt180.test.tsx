@@ -272,6 +272,8 @@ function page(scenario: Scenario, calls: string[]) {
     "../../deposit/deposit": { DepositView: () => <div data-testid="deposit" /> },
     "../../settlement-r3mo/editor": { SettlementEditor: () => <div data-testid="settlement" /> },
     "../settings/audit": { AuditError: () => null, entryText: () => "" },
+    // Brand 4.0 is off here; src/server/brand-v4-lease.test.tsx tests its parts.
+    [`${S}brand-v4`]: { pageBrandV4: async () => false },
   }) as { mgt180LeasePage: (props: { session: Session; id: string; query: Record<string, string> }) => Promise<React.ReactElement | null> };
 }
 const ready = (role: string, tenants = [{ contactId: "c1", name: "陳怡君", role: "primary", ...(role === "accountant" ? {} : { phone: "+886912345678" }) }],
