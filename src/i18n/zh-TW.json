@@ -102,7 +102,6 @@
  "im_h_file": "檔案",
  "im_h_rows": "列數",
  "im_hist": "匯入紀錄",
- "im_ignored": "以下欄位不會匯入：{cols}",
  "im_issues": "問題",
  "im_line": "列",
  "im_local": "檔案只在您的瀏覽器中讀取，不會上傳到任何地方。",

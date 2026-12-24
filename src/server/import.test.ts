@@ -23,6 +23,7 @@ import {
   IMPORT_PREVIEW_BATCH,
   coerceImportRows,
   emptyIndex,
+  ignoredHeaders,
   ignoredNationalIdHeaders,
   importDateIso,
   indexTenantPhone,
@@ -164,6 +165,9 @@ test("column match accepts legacy owner headers and ignores a client org id", ()
   const idHeaders = ["物件名稱", "租客身分證字號", "月租", "National ID"];
   assert.deepEqual(ignoredNationalIdHeaders(idHeaders), ["租客身分證字號", "National ID"]);
   assert.deepEqual(ignoredNationalIdHeaders(["租客姓名", "屋主姓名"]), []);
+  // Whatever the import doesn't take is named once; the amounts still owed have a notice of their own.
+  assert.deepEqual(ignoredHeaders([...idHeaders, "車位", " 車位 ", "", "期初欠款"]), ["租客身分證字號", "National ID", "車位"]);
+  for (const locale of ["zh-TW", "en"] as const) assert.deepEqual(ignoredHeaders(templateHeaders(locale)), [], locale);
   const dropped = tableToRows([idHeaders, ["甲", "A123456789", "10000", "Z999"]], matchColumns(idHeaders));
   assert.equal(JSON.stringify(dropped).includes("A123456789"), false);
   assert.equal(JSON.stringify(dropped).includes("Z999"), false);
@@ -628,7 +632,7 @@ test("a confirmed import is one transaction and the screen posts it once", () =>
   assert.equal(wizard.match(/postImport\("commit"/g)?.length, 1);
   assert.match(wizard, /import-ignored-id/);
   // MGT-222-AC5: a row whose lease goes to another property is shown wherever it is in the file, with the sentence.
-  assert.match(wizard, /viewed\.filter\(\(row, at\) => at < PREVIEW_ROWS \|\| row\.issues\.some\(\(issue\) => issue\.key === IMPORT_NOTICE\)\)/);
+  assert.match(wizard, /viewed\.filter\(\(row, at\) => at < PREVIEW_ROWS \|\| rowHasError\(row\) \|\| row\.issues\.some\(\(issue\) => issue\.key === IMPORT_NOTICE\)\)/);
   assert.match(wizard, /t\(notice\.key, notice\.vars\)/);
   assert.match(wizard, /im_progress_n/);
   assert.match(wizard, /previewDone/);
