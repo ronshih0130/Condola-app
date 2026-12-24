@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { handoffTransaction } from "./handoff-policy";
 import { readLineConfig, type LineEnv } from "./config";
-import type { LineAnswer, LineMessage, LineTransport, PushOutcome, PushPreparation, PushRequest } from "./transport";
+import type { LineAnswer, LinePushMessage, LineTransport, PushOutcome, PushPreparation, PushRequest } from "./transport";
 import { providerUserHash } from "./webhook";
 import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim, suppressFirstReleaseLineExpiry } from "./first-release-events";
 
@@ -12,7 +12,7 @@ export type LinePush = {
   orgId: string; notificationId: string; claimId: string; channelId: string;
   persona: "tenant" | "owner" | "vendor";
   // Transient trusted service input. Never persisted in new tables or log output.
-  to: string; identityPepper: string; messages: readonly LineMessage[];
+  to: string; identityPepper: string; messages: readonly LinePushMessage[];
 };
 type Context = { event_kind: string | null; recipient_contact_id: string; link_id: string | null; line_provider_id: string;
   provider_user_hash: string | null; eligible: boolean; fallback_ready: boolean; enabled: boolean };

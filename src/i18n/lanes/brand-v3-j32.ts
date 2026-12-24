@@ -45,7 +45,7 @@ const zh = {
   noReading: "{date} 起租，本期沒有度數",
   depositNote: "押金只列在第一期帳單。",
   roundNote: "金額四捨五入到元。",
-  collapse: "收起",
+  collapse: "收起", notMade: "{n} 份未產生", madeAndLeft: "合計 {n} 份",
   // Planner refusals without an existing B-008 string (hub c6353784 MGT-169-AC6 amended items 1–8).
   reasons: {
     end_unknown: "租約已結束，但未填寫結束日期。請先在租約補上。",
@@ -95,7 +95,7 @@ const en: typeof zh = {
   noReading: "Starts {date}, no reading this period",
   depositNote: "The security deposit is only on the first bill.",
   roundNote: "Amounts are rounded to the dollar.",
-  collapse: "Close",
+  collapse: "Close", notMade: "{n} not generated", madeAndLeft: "Total: {n}",
   reasons: {
     end_unknown: "The lease has ended but has no end date. Add it on the lease first.",
     move_out_unconfirmed: "The planned move-out date has passed and the move-out isn't confirmed. Confirm it on the lease first.",

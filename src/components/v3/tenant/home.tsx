@@ -8,7 +8,7 @@ import { brandV3TenantVisitCopy, fill } from "../../../i18n/lanes/brand-v3-tenan
 import { brandV4TenantCopy } from "../../../i18n/lanes/brand-v4-tenant";
 import { mgt224Copy } from "../../../i18n/lanes/brand-v3-mgt224";
 import { tenantPaymentHistoryCopy } from "../../../i18n/tenant-payment-history";
-import { moneyLabel, signedMoneyLabel } from "../../../server/format";
+import { moneyLabel, statementSignedMoney } from "../../../server/format";
 import type { TenantBillDetail } from "../../../server/b090-tenant-bill-detail";
 import type { TenantHomeView } from "../../../server/b090-tenant-home";
 import type { TenantHomeHeadline } from "../../../server/b090-tenant-home-rules";
@@ -68,7 +68,7 @@ export function tenantHomeSentence(headline: TenantHomeHeadline, currency: strin
   }
 }
 
-// Q6-PAY-390: keep the four fixed rows in frame order for each month, without adding charges to the bill.
+// Q6-PAY-390: the charges in frame order for each month. Design 2026-12-24: a charge of NT$0 isn't listed.
 function billDisplayRows(rows: TenantBillDetail["rows"]) {
   type Kind = TenantBillDetail["rows"][number]["key"];
   const months = new Map<string, Map<Kind, number>>();
@@ -76,11 +76,33 @@ function billDisplayRows(rows: TenantBillDetail["rows"]) {
     const amounts = months.get(month) ?? new Map<Kind, number>([
       ["rent", 0], ["utility", 0], ["deposit", 0], ["other", 0],
     ]);
-    if (amountMinor !== 0) amounts.set(key, amountMinor);
+    amounts.set(key, amountMinor);
     months.set(month, amounts);
   }
   return Array.from(months).flatMap(([month, amounts]) =>
-    Array.from(amounts, ([key, amountMinor]) => ({ month, key, amountMinor })));
+    Array.from(amounts, ([key, amountMinor]) => ({ month, key, amountMinor })).filter(row => row.amountMinor !== 0));
+}
+
+/**
+ * What the charges come to. Once part of it is paid: 帳單金額, 已繳 and 還差, which add up. While a report waits, the sentence above
+ * says what is still due after it, so 還差 doesn't stand here with another amount.
+ */
+export function BillTotalRows({ detail, currency, locale, strong }: { detail: TenantBillDetail; currency: string; locale: Locale; strong?: true }) {
+  const copy = brandV3TenantHomeCopy(locale), paid = detail.totalMinor - detail.balanceMinor;
+  // Without 還差 the last row isn't the result, so it doesn't look like one.
+  const row = (label: string, amount: string) => <div className={paid > 0 && detail.pendingMinor > 0 ? "t-bill-part" : undefined}><dt>{label}</dt><dd className={strong ? "num b4-st" : "num"}>{amount}</dd></div>;
+  if (paid <= 0) return row(copy.total, moneyLabel(detail.totalMinor, currency, locale));
+  return <>{row(copy.billTotal, moneyLabel(detail.totalMinor, currency, locale))}{row(copy.paidSoFar, statementSignedMoney(-paid, currency, locale))}
+    {detail.pendingMinor > 0 ? null : row(copy.stillDue, moneyLabel(detail.balanceMinor, currency, locale))}</>;
+}
+
+/** Below what is still to be done, for 7 days: a repair was finished. A roommate's one opens the list, not the repair. */
+export function FinishedRepairs({ finished, locale, className, linkClass }: { finished: NonNullable<Ready["finished"]> | undefined; locale: Locale; className?: string; linkClass: string }) {
+  const copy = brandV3TenantHomeCopy(locale);
+  return <>{finished?.map((repair, i) => <div key={repair.id ?? `shared-${i}`} className={className} data-testid="tenant-home-repair-done">
+    <p>{copy.repairDone.replace("{repair}", () => repair.name)}</p>
+    <Link className={linkClass} href={repair.id ? `/t/repair?id=${encodeURIComponent(repair.id)}` : "/t/repair"}>{copy.viewRepair}</Link>
+  </div>)}</>;
 }
 
 /** MGT-224-AC2: how the deposit on this bill is worked out, when part of it was paid before the signing. */
@@ -120,7 +142,7 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
   // TEN-68-AC1: the month a reminder's link names comes first.
   const charges = (first: boolean) => billDisplayRows(detail.rows).filter(row => (row.month === named?.month) === first).map(row => <div key={`${row.month}-${row.key}`}>
     <dt>{detail.month ? null : `${monthOf(row.month)} · `}{copy.charges[row.key]}</dt>
-    <dd className="num">{signedMoneyLabel(row.amountMinor, currency, locale)}</dd>
+    <dd className="num">{statementSignedMoney(row.amountMinor, currency, locale)}</dd>
   </div>);
   const when = detail.othersReport ? <>{reported ? <div>{reported}</div> : null}<div>{copy.dueBy.replace("{date}", date)}</div></> : asked && !saysDate(detail) ? <div>{detail.pendingMinor > 0 ? `${billDueText(detail, currency, locale)} · ` : null}
       {/* With several months, which one is late: the total above holds months that are not due yet. */}
@@ -138,7 +160,7 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
       <dl>
         {named ? <>{charges(true)}<NamedBillRow named={named} month={monthOf(named.month)} currency={currency} locale={locale} /></> : null}
         {charges(false)}
-        <div><dt>{copy.total}</dt><dd className="num">{moneyLabel(detail.totalMinor, currency, locale)}</dd></div>
+        <BillTotalRows detail={detail} currency={currency} locale={locale} />
       </dl>
       <DepositRestLine detail={detail} currency={currency} locale={locale} />
     </details> : null}
@@ -157,7 +179,7 @@ export function TenantHomeV3({ view, locale, name, company, handover = [], lease
   const copy = brandV3TenantHomeCopy(locale), visit = brandV3TenantVisitCopy(locale);
   const { headline } = view, unsigned = headline.kind === "none" && headline.state === "unsigned";
   // TEN-54-AC3: drawing 07 only when nothing is due AND no card applies (an open repair's card replaces it).
-  const nothingToDo = (headline.kind === "paid" || headline.kind === "none") && view.repairs.length === 0 && handover.length === 0 && !signing && !intent && !view.redo;
+  const nothingToDo = (headline.kind === "paid" || headline.kind === "none") && view.repairs.length === 0 && !view.finished?.length && handover.length === 0 && !signing && !intent && !view.redo;
   return <section className="v3-tenant-home" data-testid="tenant-home-v3" data-headline={headline.kind}>
     {unsigned ? <UnsignedLease company={company} signing={signing} signed={signed} locale={locale} /> :
     <header className="v3-lead"><h1 className="t-home-lead">{headline.kind === "reported"
@@ -184,6 +206,7 @@ export function TenantHomeV3({ view, locale, name, company, handover = [], lease
       </div>;
     })}
     {handover.map(phase => <TenantHandoverCard key={phase} phase={phase} company={company} locale={locale} leaseId={leaseId} />)}
+    <FinishedRepairs finished={view.finished} locale={locale} className="t-home-card" linkClass="t-home-text" />
     {nothingToDo ? <div className="t-home-card t-home-empty" data-testid="tenant-home-empty"><Illustration name="07" /></div> : null}
   </section>;
 }

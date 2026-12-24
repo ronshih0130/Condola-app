@@ -81,7 +81,11 @@ test("the lines add up to the bill's total, and less what is paid and reported t
     const total = p.detail.rows.reduce((sum, row) => sum + row.amountMinor, 0), asked = money(total - paid - pending);
     assert.equal(total, p.detail.totalMinor); assert.equal(p.detail.balanceMinor, total - paid); assert.equal(p.balanceMinor, total - paid);
     for (const page of [p.home3, p.pay3, p.home4, p.pay4]) assert.ok([`應繳總額 ${asked} `, `還差 ${asked} `].some(words => page.slice(0, 60).includes(words)), `asks for ${asked}: ${page}`);
-    for (const page of [p.home3, p.pay3, ...(paid || pending ? [p.home4, p.pay4] : [])]) assert.ok(page.includes(`合計 ${money(total)}`), page);
+    for (const page of [p.home3, p.pay3, ...(paid || pending ? [p.home4, p.pay4] : [])]) {
+      // Spec-Change: Design 2026-12-24 — once part of it is paid: 帳單金額, 已繳 and, while no report waits, 還差.
+      const last = paid ? `帳單金額 ${money(total)} 已繳 −${money(paid)}${pending ? "" : ` 還差 ${money(total - paid)}`}` : `合計 ${money(total)}`;
+      assert.ok(page.includes(last), page);
+    }
   }
 });
 

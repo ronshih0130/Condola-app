@@ -23,6 +23,8 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
 import { hashVendorToken, newVendorToken } from "./vendor-repair-rules";
+import { pushText } from "./test-line-text";
+import type { LinePushMessage } from "./line/transport";
 
 // PLT-55 / G4, for tests only: a company that sends LINE messages right after a save. Every save goes through the real
 // function; the Worker's waitUntil and LINE's address are stand-ins. Disposable database, synthetic people.
@@ -140,7 +142,7 @@ export async function useDatabase(client: Client) {
 export async function sentBy(mode: "accepted" | "timeout" | "failed" = "accepted", env: Record<string, string> = {}, runs = 1) {
   const transport = createCapturedLineTransport({ mode });
   for (let i = 0; i < runs; i++) await runLineNow({ env: { ...switches, ...env }, transport });
-  return transport.calls.flatMap(call => call.method === "push" ? [{ to: call.request.to, text: call.request.messages[0].text, key: call.request.headers["X-Line-Retry-Key"] }] : []);
+  return transport.calls.flatMap(call => call.method === "push" ? [{ to: call.request.to, text: pushText(call.request.messages[0]), key: call.request.headers["X-Line-Retry-Key"] }] : []);
 }
 /** As if the message about this were still open. For tests that look at its text and its link only: LINE isn't asked about it yet. */
 export const asIfOpen = async (source: string, client = db) => assert.ok((await client.query(`UPDATE app.b120_handoff_deliveries d SET status='pending',reason=NULL,checked=true,
@@ -181,8 +183,8 @@ export function lineNowWorld() {
     globalThis.fetch = (async (url: string, init: RequestInit) => {
       const address = new URL(url);
       assert.deepEqual([address.origin, address.pathname.split("/").pop(), address.search], ["https://api.line.me", "push", ""], "only LINE's push address is asked");
-      const body = JSON.parse(String(init.body)) as { to: string; messages: { text: string }[] };
-      const push = { to: body.to, text: body.messages[0].text, key: (init.headers as Record<string, string>)["X-Line-Retry-Key"] };
+      const body = JSON.parse(String(init.body)) as { to: string; messages: LinePushMessage[] };
+      const push = { to: body.to, text: pushText(body.messages[0]), key: (init.headers as Record<string, string>)["X-Line-Retry-Key"] };
       line.pushes.push(push);
       const answer = await line.answer(push);
       return typeof answer === "number" ? new Response("{}", { status: answer }) : answer;
@@ -463,7 +465,7 @@ export async function answerAgain(r: Repair) {
   await settled();
 }
 export const reopenAndAnswer = async (r: Repair) => { await finishAndReopen(r); await answerAgain(r); };
-export const at = async (instant: string) => (await db.query("SELECT to_char($1::timestamptz AT TIME ZONE $2,'YYYY-MM-DD HH24:MI') t", [instant, it.timezone])).rows[0].t as string;
+export const at = async (instant: string) => (await db.query("SELECT to_char($1::timestamptz AT TIME ZONE $2,'FMMM/FMDD HH24:MI') t", [instant, it.timezone])).rows[0].t as string;
 export const sentence = (p: Push) => p.text.split("\n")[0];
 export const confirmed = async (instant: string) => `${it.property}的到場時間 ${await at(instant)} 已確認。`;
 export const toTenant = () => line.pushes.filter(p => p.to === people.get(lease.contact));

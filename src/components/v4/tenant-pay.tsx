@@ -84,7 +84,7 @@ function RecordsV4({ view, shown, company, anchorMonth, locale }: { view: Ready;
   for (const { month } of view.stopped ?? []) if (!months.some(line => line.month === month)) months.push({ month, reports: [] as PayReport[] } as (typeof months)[number]);
   months.sort((a, b) => b.month.localeCompare(a.month));
   // The line about other payments always shows where it applies: appearing only with a gap would say that somebody else has paid.
-  if (!months.length && !view.ownOnly) return null;
+  if (!months.length && !view.ownOnly && view.leaseWaitingMinor === undefined) return null;
   const dated = (r: PayReport) => {
     const day = r.paidOn ? shortDate(r.paidOn, view.today) : "";
     if (r.status === "withdrawn") return copy4.withdrawn.replace("{date}", day);
@@ -94,6 +94,7 @@ function RecordsV4({ view, shown, company, anchorMonth, locale }: { view: Ready;
   };
   const mineConfirmed = months.some(line => line.reports.some(r => r.status === "confirmed" && (!r.by || r.by === "own")));
   return <section data-testid="tenant-pay-history" data-older={view.olderMonths ? "true" : undefined}><h2 className="b4-h2">{copy.historyTitle}</h2>
+    {view.leaseWaitingMinor === undefined ? null : <p className="b4-m" data-testid="tenant-pay-lease-waiting">{copy.leaseWaiting.replace("{amount}", moneyLabel(view.leaseWaitingMinor, view.currency, locale))}</p>}
     {months.map(line => <div key={line.month} id={line.month === anchorMonth ? `pay-month-${line.month}` : undefined} data-month={line.month}><h3 className="b4-m b4-t">{payMonthLabel(line.month, view.today, locale)}</h3>
       <ul className="b4-list">{line.reports.map((r, i) => {
         const amount = moneyLabel(r.amountMinor, r.currency, locale), gone = r.status === "withdrawn" || r.status === "replaced", how = dated(r);

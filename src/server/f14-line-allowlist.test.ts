@@ -6,6 +6,7 @@ import test from "node:test";
 import ts from "typescript";
 import { providerUserHash } from "./line/webhook";
 import { load } from "./line/test-first-release-events";
+import { pushText } from "./test-line-text";
 
 const rows = (values: unknown[] = []) => ({ rows: values, rowCount: values.length });
 const env = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", BRAND_V2: "true" };
@@ -304,7 +305,7 @@ async function sendNow(row: Record<string, unknown>, context: Record<string, unk
     const result = await mod.runLineNowFor("payment", claim, { deadline: Date.now() + 8000,
       env: { ...env, B137_LINE_PUSH_ENABLED: "true", LINE_LIVE_TRANSPORT: "true", LINE_PUSH_MONTHLY_LIMIT: "50", LINE_RECIPIENT_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64") },
       resolver: async () => { calls.push("resolve"); return { to: target, identityPepper: "fixture" }; },
-      transport: { push: forbidden, ask: async request => { calls.push("ask"); sent.push(request.messages[0].text.split("\n")[0]); return "accepted"; } } });
+      transport: { push: forbidden, ask: async request => { calls.push("ask"); assert.equal(request.messages[0].type, "flex"); sent.push(pushText(request.messages[0]).split("\n")[0]); return "accepted"; } } });
     return { result, calls, sent };
   } finally { if (saved === undefined) delete process.env.CONDOLA_SITE_URL; else process.env.CONDOLA_SITE_URL = saved; }
 }
@@ -340,7 +341,7 @@ test("F14 / F15 MED2 renders only matching claims with fixed payment and TEN-56 
   // Without a category there is only the tenant's own free text, and that never goes to LINE.
   assert.deepEqual(await sendNow(VISIT, visit, { name: "Fixture", item: null }), { result: ["ended"], calls: ["context", "labels", "withhold"], sent: [] });
   assert.deepEqual((await sendNow(VISIT, visit, { name: "Fixture", item: "plumbing" })).sent,
-    ['Example Co\'s technician would like to come on 2026-12-20 at 14:00 to handle "漏水". Please confirm whether that works for you.']);
+    ['Example Co\'s technician would like to come on December 20 at 14:00 to handle "漏水". Please confirm whether that works for you.']);
   assert.deepEqual((await sendNow({ ...PAYMENT, kind: "payment_rejected" }, { ...paid, kind: "payment_rejected" })).sent,
     ["Example Co couldn't confirm your payment report for December. Please check the reason."]);
   // Several months, or none that can be named.

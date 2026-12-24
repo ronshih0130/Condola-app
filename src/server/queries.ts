@@ -1173,10 +1173,10 @@ export async function spaceRepairs(session: Session, target: { roomId: string } 
 export async function tenantRepairs(session: Session, leaseId: string) {
   session = await guardEffectiveSession(session, null);
   return tx(session.userId, async (client) =>
-    withEffectiveReadAuthority(client, session, null, async () => many<{ id: string; number: string; title: string; status: string; category: string; created_at: string }>(
+    withEffectiveReadAuthority(client, session, null, async () => many<{ id: string; number: string; title: string; status: string; category: string; created_at: string; completed_on: string | null }>(
       client,
       `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.status::text, t.category::text,
-              t.created_at::text
+              t.created_at::text, t.completed_on::text
          FROM maintenance_tickets t
         WHERE t.lease_id = $1 AND t.org_id = $2
         ORDER BY t.created_at DESC`,

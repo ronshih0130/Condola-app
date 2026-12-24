@@ -32,6 +32,7 @@ import { actionApproveVendorSharing } from "@/server/vendor-link-actions";
 import { RepairCostBooked, type BookedRepairCost } from "../repair-cost-booked";
 import { RepairCostCheck } from "../repair-cost-check";
 import { RepairPayerNote, RepairPostExpense } from "../repair-post-expense";
+import { RepairSeen } from "../repair-seen";
 import { statusKey } from "../ui";
 import { vendorOption } from "../vendor-dispatch";
 import { DispatchLink } from "../v3/m/ops-drawer";
@@ -229,7 +230,7 @@ function VendorForms({ ticket, vendors, picked, window, t }: { ticket: string; v
   if (!vendors.length) return <div className="b4-form" data-testid="vendor-empty"><p>{t("i_vendor_none")}<br /><span className="b4-m">{t("i_vendor_none_hint")}</span></p>{add}</div>;
   return <div className="b4-form"><form action={actionDispatchVendor} className="b4-form" data-testid="vendor-dispatch-form"><Hidden ticket={ticket} />
     <label className="b4-f">{t("i_vendor_pick")}<select className="b4-inp" name="vendorId" required defaultValue={vendors.some(v => v.id === picked) ? picked : ""}><option value="">{t("i_vendor_choose")}</option>{vendors.map(v => <option key={v.id} value={v.id}>{vendorOption(v, t)}</option>)}</select></label>
-    <label className="b4-f">{t("i_vendor_window")}<input className="b4-inp" name="contactWindow" required defaultValue={window} /></label>
+    <label className="b4-f">{t("i_vendor_contact_hours")}<input className="b4-inp" name="contactWindow" required data-required-message={t("i_vendor_contact_hours_empty")} defaultValue={window} /></label>
     <p className="b4-m">{t("i_vendor_record_only")}<br />{t("i_vendor_notify_tenant")}<br />{t("i_vendor_notify_tenant_hint")}</p>
     <button className="b4-btn pri wide" type="submit">{t("i_vendor_dispatch_send")}</button></form>
     <details><summary className="b4-lk">{t("i_vendor_add")}</summary>{add}</details></div>;
@@ -238,7 +239,8 @@ function VendorForms({ ticket, vendors, picked, window, t }: { ticket: string; v
 /** 修繕紀錄 (`m-record`): the 3.0 form field by field. */
 function RecordForm({ ticket, currency, canWrite, canPost, hasExpense, booked, draft, t, locale, waitingCost }: { ticket: Detail["ticket"]; currency: string; canWrite: boolean; canPost: boolean; hasExpense: boolean; /** What stands for cost and payer once they are booked, and the way to a draft. */ booked: ReactNode; draft: ReactNode; t: T; locale: Locale; waitingCost: number }) {
   const field = (label: string, name: string, value: string, extra: object = {}) => <label className="b4-f">{label}<input className="b4-inp" name={name} defaultValue={value} {...extra} /></label>;
-  return <form action={canWrite ? actionSaveRepair : undefined} data-testid="repair-record"><fieldset className="b4-form b4-plain" disabled={!canWrite}><Hidden ticket={ticket.id} />
+  return <form action={canWrite ? actionSaveRepair : undefined} autoComplete="off" data-testid="repair-record"><fieldset className="b4-form b4-plain" disabled={!canWrite}><Hidden ticket={ticket.id} />
+    <RepairSeen ticket={ticket} booked={Boolean(booked)} />
     <label className="b4-f">{t("i_status")}<select className="b4-inp" name="status" defaultValue={ticket.status}>{REPAIR_STATUSES.map(status => <option key={status} value={status}>{t(statusKey(status))}</option>)}</select></label>
     {field(`${t("i_repair_estimate")} (${currency})`, "estimated", minorToInput(ticket.estimated_cost), { inputMode: "decimal" })}
     {booked ?? <>{field(`${t("i_repair_final")} (${currency})`, "finalCost", minorToInput(ticket.final_cost), { inputMode: "decimal" })}

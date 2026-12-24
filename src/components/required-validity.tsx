@@ -18,12 +18,12 @@ function clearMessage(field: HTMLInputElement | HTMLTextAreaElement | HTMLSelect
   }
 }
 
-/** Browser locale owns the native required tooltip. Set the product message before it is shown. */
+/** Browser locale owns the native required tooltip. Set the product message before it is shown: the field's own `data-required-message`, or the general one. */
 export function RequiredValidity({ message }: { message: string }) {
   useEffect(() => {
     const onInvalid = (event: Event) => {
       if (!isField(event.target) || !event.target.validity.valueMissing) return;
-      event.target.setCustomValidity(message);
+      event.target.setCustomValidity(event.target.dataset.requiredMessage || message);
     };
     const onInput = (event: Event) => {
       if (isField(event.target)) clearMessage(event.target);

@@ -66,7 +66,8 @@ test("TEN-52-AC6 / TEN-54-AC6: home and pay disclose the same first bill", async
     const details = html.match(/<details\b[^>]*><summary[^>]*>查看明細<\/summary>([\s\S]*?)<\/details>/);
     assert.ok(details, "查看明細 expands the bill");
     assert.match(details[1].replace(/<[^>]+>/g, ""), /租金NT\$12,800.*押金NT\$48,000.*合計NT\$60,800/);
-    assert.deepEqual(detailRows(html), ["租金 NT$12,800", "電費 NT$0", "押金 NT$48,000", "其他 NT$0", "合計 NT$60,800"]);
+    // Spec-Change: Design 2026-12-24 — a charge of NT$0 isn't listed.
+    assert.deepEqual(detailRows(html), ["租金 NT$12,800", "押金 NT$48,000", "合計 NT$60,800"]);
     assert.ok(html.includes("11/5 前繳。"));
   }
 });
@@ -85,16 +86,27 @@ test("TEN-52-AC6: unpaid overdue leads keep both the days overdue and the full b
   }
 });
 
-test("TEN-52-AC6: Q6-PAY-390 keeps zero electricity and shows an actual credit after the fixed rows", async () => {
+test("TEN-52-AC6: no charge of NT$0 is listed, and an actual credit stands after the other rows", async () => {
   for (const html of await pages({ credit: true })) {
-    assert.deepEqual(detailRows(html), ["租金 NT$12,800", "電費 NT$0", "押金 NT$48,000", "其他 NT$0", "抵扣 -NT$100", "合計 NT$60,700"]);
+    assert.deepEqual(detailRows(html), ["租金 NT$12,800", "押金 NT$48,000", "抵扣 −NT$100", "合計 NT$60,700"]);
   }
 });
 
 test("TEN-54-AC6: overdue partial keeps the original total separate from the balance", async () => {
   for (const html of await pages({ paid: 1_280_000, late: true })) {
     assert.match(html, /11 月帳單尚差 NT\$48,000，已逾期 3 天。/);
-    assert.match(html.replace(/<[^>]+>/g, ""), /租金NT\$12,800.*押金NT\$48,000.*合計NT\$60,800/);
+    // Spec-Change: Design 2026-12-24 — once part of it is paid: 帳單金額, 已繳 and 還差 instead of 合計.
+    assert.deepEqual(detailRows(html), ["租金 NT$12,800", "押金 NT$48,000", "帳單金額 NT$60,800", "已繳 −NT$12,800", "還差 NT$48,000"]);
+  }
+  for (const html of await pages({ paid: 1_280_000 }, "en")) assert.match(html.replace(/<[^>]+>/g, ""), /Bill totalNT\$60,800Paid−NT\$12,800Still dueNT\$48,000/);
+  // A report waits: the sentence above says what is still due after it, so no second amount is called 還差.
+  for (const html of await pages({ paid: 1_280_000, pending: 800_000 })) {
+    assert.match(html, /11 月還差 NT\$40,000。/);
+    assert.deepEqual(detailRows(html).slice(-2), ["帳單金額 NT$60,800", "已繳 −NT$12,800"]);
+    assert.equal(html.match(/class="t-bill-part"/g)?.length, 2, "the last row isn't the result, so it isn't drawn as one");
+  }
+  for (const shown of [{ hidden: true }, { rentOnly: true, hidden: true }]) for (const html of await pages({ paid: 280_000, ...shown })) {
+    assert.doesNotMatch(html, /帳單金額|<dt>已繳</, "somebody who doesn't see the lines sees none of the three");
   }
 });
 
@@ -103,7 +115,7 @@ test("TEN-52-AC6: pending preserves the cap, original charges and overdue date",
     const text = html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
     assert.match(text, /\|11 月還差 NT\$52,800。\|/);
     // Spec-Change: CoS 12/21 TEN-52-AC6 copy
-    assert.match(text, /\|11 月帳單應繳 NT\$60,800 · 逾期未繳 · 11\/5\|查看明細\|租金\|NT\$12,800\|電費\|NT\$0\|押金\|NT\$48,000\|其他\|NT\$0\|合計\|NT\$60,800\|/);
+    assert.match(text, /\|11 月帳單應繳 NT\$60,800 · 逾期未繳 · 11\/5\|查看明細\|租金\|NT\$12,800\|押金\|NT\$48,000\|合計\|NT\$60,800\|/);
   }
 });
 
@@ -120,7 +132,7 @@ test("TEN-52-AC6: rent alone and a lease-only total keep their existing presenta
 
 test("TEN-52-AC6: a rent-only bill that is part paid or reported still says when it is due, or that it is late", async () => {
   const text = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
-  for (const html of await pages({ rentOnly: true, paid: 280_000 })) assert.match(text(html), /\|11 月還差 NT\$10,000。\|(?:.*\|)?11\/5 前繳。\|查看明細\|租金\|NT\$12,800\|.*合計\|NT\$12,800\|/);
+  for (const html of await pages({ rentOnly: true, paid: 280_000 })) assert.match(text(html), /\|11 月還差 NT\$10,000。\|(?:.*\|)?11\/5 前繳。\|查看明細\|租金\|NT\$12,800\|帳單金額\|NT\$12,800\|已繳\|−NT\$2,800\|還差\|NT\$10,000\|/);
   for (const html of await pages({ rentOnly: true, paid: 280_000, late: true })) assert.match(text(html), /\|11 月帳單尚差 NT\$10,000，已逾期 3 天。\|(?:.*\|)?逾期未繳 · 11\/5\|/);
   for (const html of await pages({ rentOnly: true, pending: 1_280_000 })) assert.doesNotMatch(html, /應繳|前繳|查看明細/, "all of it is reported in time: nothing asks for it again");
   for (const shown of [{ paid: 280_000 }, { pending: 280_000 }, { pending: 1_280_000 }]) {
@@ -155,8 +167,8 @@ test("TEN-52-AC6: a balance spanning months does not put later charges under the
     assert.doesNotMatch(html, /月租金|11 月帳單應繳/);
     assert.match(html.replace(/<[^>]+>/g, ""), /11 月 · 押金NT\$48,000.*12 月 · 電費NT\$900.*12 月 · 其他NT\$100.*合計NT\$61,800/);
     assert.deepEqual(detailRows(html), [
-      "2026 年 11 月 · 租金 NT$12,800", "2026 年 11 月 · 電費 NT$0", "2026 年 11 月 · 押金 NT$48,000", "2026 年 11 月 · 其他 NT$0",
-      "2026 年 12 月 · 租金 NT$0", "2026 年 12 月 · 電費 NT$900", "2026 年 12 月 · 押金 NT$0", "2026 年 12 月 · 其他 NT$100",
+      "2026 年 11 月 · 租金 NT$12,800", "2026 年 11 月 · 押金 NT$48,000",
+      "2026 年 12 月 · 電費 NT$900", "2026 年 12 月 · 其他 NT$100",
       "合計 NT$61,800",
     ]);
   }

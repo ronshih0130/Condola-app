@@ -1,4 +1,4 @@
-import { b120Copy, b120Message } from "@/i18n/b120-handoff";
+import { b120BellMessage, b120Copy } from "@/i18n/b120-handoff";
 import { ownerReportLine, type OwnerReport } from "@/i18n/lanes/brand-v3-owner-payment";
 import { moveOutNoticeText, type MoveOutNotice } from "@/i18n/lanes/brand-v3-mgt202";
 import { vendorLineConnectCopy } from "@/i18n/lanes/brand-v3-vendor-line-connect";
@@ -198,7 +198,7 @@ async function bellCopy(c: Client, orgId: string, rows: GatewayRowV3[], vendorHa
   return rows.flatMap(row => {
     if (!ids.includes(row.recipient_id!)) return [row];
     const context = contexts.get(row.recipient_id!);
-    const title = context && b120Message(context.kind, context.locale,
+    const title = context && b120BellMessage(context.kind, context.locale,
       context.kind === "vendor_case_reopened" ? { ...context.vars, case: reopened.get(row.recipient_id!) } : context.vars);
     if (!title) return [];
     let place = row.place;

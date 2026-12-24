@@ -34,7 +34,7 @@ test("MGT-26 R1-CLOSE: the selected month can be submitted only after all four c
   };
   const mismatch = { currency: "TWD", billed: "10000", confirmed: "2000", open: "7999", issues: ["INV-1"] };
   const all = render({ bank: 4, statements: 3, expenses: 2, totals: [mismatch] });
-  assert.match(all, /11 月月結：還有 4 件事尚未處理完。/);
+  assert.match(all, /11 月月結：還有 4 件事尚未處理完。<\/h1><p>全部處理完才能月結。月結後，11 月的金額就固定了；要改只能更正並重新交付。<\/p>/);
   assert.match(all, /完成 11 月月結/);
   assert.match(all, /銀行明細有 4 筆待你查看/); // r16 formal tone (Ron 11/23) over the 11/13 frame wording 要你看
   // Spec-Change: MGT-182 string 20 (Design): the report list and 月結 use the same word, 尚未製作.
@@ -59,7 +59,7 @@ test("MGT-26 R1-CLOSE: the selected month can be submitted only after all four c
   assert.match(all, /name="note"/);
   const ready = render({ totals: [{ ...mismatch, open: "8000", issues: [] }] });
   assert.match(ready, /11 月月結：所有項目皆已處理完。/);
-  assert.doesNotMatch(ready, /還有 0 件事|0 份屋主報表|0 筆支出|有 0 筆/);
+  assert.doesNotMatch(ready, /全部處理完才能月結|還有 0 件事|0 份屋主報表|0 筆支出|有 0 筆/);
   for (const done of ["銀行明細都已核對", "屋主報表都已完成", "支出都已確認"]) assert.ok(ready.includes(done), done);
   assert.doesNotMatch(ready, /未啟用|去對帳|去做|去確認/, "clear rows show no status and no button");
   // CoS 12/21: the note is saved with the close (month_closes.note) and is optional.

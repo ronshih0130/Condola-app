@@ -10,12 +10,14 @@ import { NotificationListV3 } from "../components/v3/notifications/notifications
 import { sessionLanding } from "./b064-notification-landing";
 import type { CenterOpened } from "./notification-center";
 import type { Session } from "./types";
-import { handoffContent, handoffLiffUrl, handoffLineText, runHandoffPushes, type HandoffContext } from "./line/handoff-pushes";
+import { handoffContent, handoffLiffUrl, runHandoffPushes, type HandoffContext } from "./line/handoff-pushes";
+import { openButtonMessage } from "./line/open-button";
 import { handoffReturnPath } from "./line/handoff-return";
 import { returnPath } from "./line/login-token";
 import { createCapturedLineTransport } from "./line/transport";
 import { createCaptureAdapter, runDeliveryAttempts } from "./notification-delivery";
 import { legacyLineAllowed } from "./line/handoff-policy";
+import { pushText } from "./test-line-text";
 
 const id = "11111111-1111-4111-8111-111111111111";
 const ctx: HandoffContext = { kind: "handover_published", persona: "tenant", contactId: id, claimId: id,
@@ -89,23 +91,23 @@ test("PLT-55 AC3 amendment 10: only approved copy, formal R16, gaps and en fail 
 
 test("PLT-55 AC3: EN LINE handoff button is Open Condola on line 2", () => {
  const url = "https://example.invalid/t/repairs";
- assert.equal(handoffLineText("Example sentence.", "en", url).split("\n")[1], "Open Condola");
- assert.equal(handoffLineText("測試句子。", "zh-TW", url).split("\n")[1], "開啟租多啦");
+ assert.equal(pushText(openButtonMessage("Example sentence.", "en", url)).split("\n")[1], "Open Condola");
+ assert.equal(pushText(openButtonMessage("測試句子。", "zh-TW", url)).split("\n")[1], "開啟租多啦");
 });
 
 // Hub #509 EN copy + F15 / TEN-56-AC11: the item is the approved category, never the ticket title.
 for (const [kind, persona, destination, sentence] of [
- ["visit_proposed", "tenant", `/t/repair?id=${id}`, `Example Co's technician would like to come on 2026-12-20 at 14:00 to handle "漏水". Please confirm whether that works for you.`],
+ ["visit_proposed", "tenant", `/t/repair?id=${id}`, `Example Co's technician would like to come on December 20 at 14:00 to handle "漏水". Please confirm whether that works for you.`],
  ["dispatch_assigned", "vendor", "/v/synthetic", "Example Co has assigned you a repair job: Oak House · 漏水."],
- ["vendor_time_confirmed", "vendor", "/v/synthetic", "The arrival time for Oak House, 2026-12-20 at 14:00, is confirmed."],
- ["visit_agreed", "tenant", `/t/repair?id=${id}`, "The arrival time for Oak House, 2026-12-20 at 14:00, is confirmed."],
- ["visit_agreed_in_slots", "tenant", `/t/repair?id=${id}`, "The arrival time for Oak House, 2026-12-20 at 14:00, is confirmed."],
+ ["vendor_time_confirmed", "vendor", "/v/synthetic", "The arrival time for Oak House, December 20 at 14:00, is confirmed."],
+ ["visit_agreed", "tenant", `/t/repair?id=${id}`, "The arrival time for Oak House, December 20 at 14:00, is confirmed."],
+ ["visit_agreed_in_slots", "tenant", `/t/repair?id=${id}`, "The arrival time for Oak House, December 20 at 14:00, is confirmed."],
 ] as const) test(`PLT-55 AC3: ${kind} full EN LINE text`, () => {
  const content = handoffContent({ ...ctx, kind, persona, destination, locale: "en", company: "Example Co",
   vars: { date: "2026-12-20", time: "14:00", property: "Oak House", item: "Leaking tap", repair_category: "plumbing" } });
  assert.ok(content);
  const url = `https://example.invalid${destination}`;
- assert.equal(handoffLineText(content.text, "en", url), `${sentence}\nOpen Condola\n${url}`);
+ assert.equal(pushText(openButtonMessage(content.text, "en", url)), `${sentence}\nOpen Condola\n${url}`);
 });
 for (const kind of ["visit_proposed", "dispatch_assigned"]) test(`F15: ${kind} EN LINE cannot fall back to a repair title`, () => {
  const vars = { date: "2026-12-20", time: "14:00", property: "Oak House", item: "Private title", repair_label: "Injected label" };
