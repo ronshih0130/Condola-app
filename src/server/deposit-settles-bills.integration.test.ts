@@ -252,13 +252,14 @@ test("a bill that changed after it was added stops the sending; the draft stays 
 test("only what the tenant still owes after moving out is offered, and never a bill with the deposit on it", async () => {
   let deposit = "", both = "";
   const x = await home(4_000_000, "company", async h => { deposit = await bill(h, [["deposit", 400_000]]); both = await bill(h, [["deposit", 400_000], ["rent", 300_000]]); }), rent = await bill(x, [["rent", 300_000]]);
-  const paid = await bill(x, [["rent", 100_000]]); await query("UPDATE invoices SET status='void' WHERE id=$1", [paid]);
+  const stopped = await bill(x, [["rent", 100_000]]);
   const s = await settlement(x);
   assert.deepEqual((await raw(x)).unpaidBills, [], "the tenant hasn't moved out");
   assert.equal((await s.take(rent)).ok, false);
   await leave(x);
+  const stop = await stopLeaseEndBill(staff, { leaseId: x.lease, month: last, kind: "void", reason: "synthetic", invoiceIds: [stopped], requestId: randomUUID() }); assert.ok(stop.ok, JSON.stringify(stop));
   assert.deepEqual((await raw(x)).unpaidBills!.map(b => b.invoiceId), [rent]);
-  for (const id of [deposit, both, paid, randomUUID()]) assert.equal((await s.take(id)).ok, false);
+  for (const id of [deposit, both, stopped, randomUUID()]) assert.equal((await s.take(id)).ok, false);
   const other = await home(), theirs = await bill(other, [["rent", 300_000]]); await leave(other);
   assert.equal((await s.take(theirs)).ok, false, "another lease's bill");
 });
