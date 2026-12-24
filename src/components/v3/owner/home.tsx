@@ -19,7 +19,7 @@ import type { OwnerRenewalHome } from "../../../server/b094-owner-renewal";
 import { OwnerRenewalQuestion, OwnerRenewalNotices } from "../o/renewal/renewal";
 
 import { mgt226Copy } from "../../../i18n/lanes/brand-v3-mgt226";
-import { ownerPaymentCopy } from "../../../i18n/lanes/brand-v3-owner-payment";
+import { ownerPaymentCopy, ownerPaymentWords } from "../../../i18n/lanes/brand-v3-owner-payment";
 import { CompletionCheck } from "../completion-check";
 import { PaymentDrawer, PaymentRows, type PaymentState } from "./payment";
 
@@ -54,6 +54,7 @@ export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHr
   const paymentCopy = ownerPaymentCopy(locale);
   const [handledPayments, setHandledPayments] = useState<string[]>([]);
   const [paymentToast, setPaymentToast] = useState("");
+  const paymentConfirmed = [false, true].some(moreThanRent => paymentToast === ownerPaymentWords(locale, moreThanRent).confirmed);
   const paymentRows = payments?.state === "ready" ? payments.rows.filter(row => !handledPayments.includes(row.rejectionVersion)) : [];
   const paymentUnavailable = payments !== undefined && payments.state !== "ready";
   const count = rows.length + questions.length + paymentRows.length;
@@ -87,7 +88,7 @@ export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHr
     : (named ? copy.lead : copy.leadNoName).replace("{name}", name.trim()).replace("{count}", String(count));
   return <section className="v3-owner-home" data-testid="owner-home-v3">
     <header className="v3-lead"><h1 ref={heading} tabIndex={-1}>{title}</h1></header>
-    {paymentToast && <p role="status" className="owner-recorded">{paymentToast === paymentCopy.confirmed && <CompletionCheck />} {paymentToast} {paymentToast === paymentCopy.confirmed && <Link href="/o?paymentRecords=1">{paymentCopy.viewRecords}</Link>}</p>}
+    {paymentToast && <p role="status" className="owner-recorded">{paymentConfirmed && <CompletionCheck />} {paymentToast} {paymentConfirmed && <Link href="/o?paymentRecords=1">{paymentCopy.viewRecords}</Link>}</p>}
     {state.status === "ready" && summary ? <div className="owner-summary" data-testid="owner-summary">{summary}</div> : null}
     <section className="owner-task-card" aria-labelledby="owner-tasks-title">
       <h2 id="owner-tasks-title">{copy.tasks}</h2>
@@ -111,7 +112,7 @@ export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHr
       onDone={(id, rejected) => {
         const handled = paymentRows.find(row => row.id === id);
         if (handled) setHandledPayments(previous => [...previous, handled.rejectionVersion]);
-        setPaymentToast(rejected === "same" ? mgt226Copy(locale).sameDone : rejected ? paymentCopy.rejectedToast : paymentCopy.confirmed);
+        setPaymentToast(rejected === "same" ? mgt226Copy(locale).sameDone : rejected ? paymentCopy.rejectedToast : ownerPaymentWords(locale, Boolean(handled?.moreThanRent)).confirmed);
         router.replace("/o", { scroll: false });
         router.refresh();
       }} />}

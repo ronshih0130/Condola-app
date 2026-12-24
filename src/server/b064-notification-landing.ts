@@ -43,6 +43,9 @@ export async function sessionLanding(session: Session, opened: CenterOpened | nu
   }
   if (session.kind === "owner") {
     if (dest.kind === "payee") return { location: "/o/payee" };
+    // PLT-55: the owner's page for a payment that waits; a finished report has nothing to confirm there.
+    if (dest.kind === "payment") return { location: `/o?payment=${encodeURIComponent(dest.ref)}` };
+    if (dest.kind === "home") return { location: "/o" };
     // MGT-201-AC6: the owner's page for the unit whose lease was corrected.
     if (dest.kind === "lease") return dest.unit ? { location: withContext(`/o/units/${encodeURIComponent(dest.unit)}`, opened, { room: dest.room }) } : { location: list("o", "denied=1") };
     if (dest.kind === "report") return dest.month && /^\d{4}-(?:0[1-9]|1[0-2])$/.test(dest.month)
@@ -54,7 +57,11 @@ export async function sessionLanding(session: Session, opened: CenterOpened | nu
     return { location: withContext("/o", opened, { property: dest.property, ticket: dest.ref, unit: dest.unit, room: dest.room }) };
   }
   if (dest.kind === "report") return { location: list("m", "denied=1"), noticeCookie: true };
+  // VEN-33-AC7: from the bell the vendor's page leads back to the repairs, not to one repair.
+  if (dest.kind === "vendor") return { location: withContext(`/m/vendors/${encodeURIComponent(dest.ref)}`, opened, {}), noticeCookie: true };
   if (dest.kind === "tenant") return { location: withContext(`/m/tenants/${encodeURIComponent(dest.ref)}`, opened, {}), noticeCookie: true };
+  // PLT-74-AC7: the owner who has joined.
+  if (dest.kind === "owner") return { location: withContext(`/m/owners/${encodeURIComponent(dest.ref)}`, opened, {}), noticeCookie: true };
   // Staff: the notice cookie lets a route-permission loss on the landing render the 3.0 B1-NOPERM (CEO 11/21).
   if (dest.kind === "repair") return { location: withContext(`/m/tickets/${encodeURIComponent(dest.ref)}`, opened, {}), noticeCookie: true };
   // B001-S3-bell: the lease page, whose 簽約 card shows the signing. MGT-158-AC20: the company signer's own row opens

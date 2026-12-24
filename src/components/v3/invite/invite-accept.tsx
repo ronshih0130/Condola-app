@@ -227,7 +227,7 @@ export function InviteAcceptV3({ shown, termsChanged = false, locale, token, act
   if (!mode) {
     return <div className={css.stack}>
       {head}
-      {lineAgain ? (lineDown ? null : <div className={css.next} role="status">{lineCopy.again}</div>)
+      {lineAgain ? (!offersLine ? null : <div className={css.next} role="status">{lineCopy.again}</div>)
         : lineIncomplete ? <div className={css.alert} role="alert">{lineCopy.incomplete}</div> : null}
       {lineButton}
       {lineFailed}
@@ -238,7 +238,7 @@ export function InviteAcceptV3({ shown, termsChanged = false, locale, token, act
   if (mode === "create") {
     return <JoinByEmail terms={terms} css={{ ...css, error: look ? css.alert : css.missing }} look={look} title={look ? "h1" : "h2"} locale={locale} company={company} token={token} lineReturn={lineReturn}
       email={email} collectEmail={collectEmail} held={held} error={error} termsChanged={termsChanged} agreed={agreed} onAgreed={setAgreed} head={head} facts={facts}
-      action={action} onSignIn={signIn} existing={copy.existing} signIn={copy.signin} lineButton={<>{lineButton}{lineFailed}</>} offersLine={offersLine && line.persona === "tenant"} />;
+      action={action} onSignIn={signIn} existing={copy.existing} signIn={copy.signin} lineButton={<>{lineButton}{lineFailed}</>} offersLine={offersLine} />;
   }
   return <form ref={terms.ref} className={css.stack} action={async (formData) => { await terms.send(() => action(formData)); }} data-testid="invite-v3-form-signin">
     {head}

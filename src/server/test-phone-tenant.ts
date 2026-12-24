@@ -24,6 +24,16 @@ export async function seedPhoneTenant(db: Client) {
  return { contact, lease };
 }
 
+/** An owner of the same company, for the same ways into LINE. */
+export async function seedPhoneOwner(db: Client) {
+ await db.query("INSERT INTO platform_settings(key,value) VALUES('line_owner_portal',$1::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+ await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"line_owner_portal\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+ const contact = (await db.query("INSERT INTO contacts(org_id,is_owner,is_tenant,display_name,email) VALUES($1,true,false,'Fixture',$2) RETURNING id::text", [ORG_ID, `plt74-${randomUUID()}@example.test`])).rows[0].id as string;
+ const token = randomProof(), id = (await db.query(`INSERT INTO invitations(org_id,kind,contact_id,email,code_hash,status,expires_at,invited_by)
+  SELECT org_id,'owner',id,email,$1,'pending',now()+interval '1 day',$2 FROM contacts WHERE id=$3 RETURNING id::text`, [lineHash(token), USERS.admin, contact])).rows[0].id as string;
+ return { contact, id, token };
+}
+
 export async function phoneInvitation(db: Client, contact: string, lease: string) {
  const token = randomProof(), id = randomUUID();
  await db.query("UPDATE invitations SET status='revoked' WHERE contact_id=$1 AND status='pending'", [contact]);

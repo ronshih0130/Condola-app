@@ -14,9 +14,10 @@ import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
 import { ownerReportCheck, statementCheckOn } from "./owner-report-check";
 import { holdsClose, type ReportProblem } from "./owner-report-problem";
 import { currentOwnerTransferStaff } from "./owner-transfer-period-lock";
-import { assertPerm, can, type PermKey } from "./perms";
+import { assertPerm, can, noPermHref, type PermKey } from "./perms";
 import { latePaymentOwnerSql, ownedInMonthSql, paymentMonthDaySql } from "./payment-report-month";
 import type { Session } from "./types";
+import { REPORTED_COST_WAITS_SQL } from "./vendor-repair-rules";
 
 type Total = { currency: string; billed: string; confirmed: string; open: string; issues: string[] };
 // null is missing authority. An optional source can pass only on a known
@@ -34,6 +35,9 @@ export type CloseChecks = {
   reports: number | null;
   // The money page month (YYYY-MM) that shows the oldest of them. Page only; absent → the closing month.
   reportsMonth?: string | null;
+  // MGT-218-AC4, page only: costs that vendors reported up to the end of this month and nobody has booked, and the repair to open for
+  // the oldest of them (null for a reader who may not open repairs). It only warns: a cost can have been entered elsewhere.
+  unbooked?: { count: number; repairId: string | null } | null;
   totals: Total[] | null;
   closedAt: string | null;
   // MGT-193-AC2: the month has not ended on the organization's calendar.
@@ -258,6 +262,59 @@ async function oldestReportMonth(client: Client, orgId: string, month: string, l
   }
 }
 
+/** MGT-218-AC4. A failed read leaves the line out and is logged; the close doesn't depend on it. */
+async function unbookedRepairs(client: Client, s: Session, month: string): Promise<CloseChecks["unbooked"]> {
+  await client.query("SAVEPOINT close_unbooked");
+  try {
+    const row = await one<{ count: number; repairId: string | null }>(client,
+      `SELECT count(*)::int AS count, (array_agg(t.id::text ORDER BY j.reported_at, t.id))[1] AS "repairId"
+         FROM public.repair_vendor_jobs j
+         JOIN public.maintenance_tickets t ON t.org_id=j.org_id AND t.id=j.ticket_id
+         JOIN public.organizations o ON o.id=j.org_id
+        WHERE j.org_id=$1 AND ${REPORTED_COST_WAITS_SQL}
+          AND (j.reported_at AT TIME ZONE o.timezone)::date < ($2::date + interval '1 month')::date`, [s.orgId, month + "-01"]);
+    return { count: row.count, repairId: row.repairId && !noPermHref(`/m/tickets/${row.repairId}`, s) ? row.repairId : null };
+  } catch (error) {
+    logServerError("month_close_unbooked", error);
+    await client.query("ROLLBACK TO SAVEPOINT close_unbooked");
+    return null;
+  } finally {
+    await client.query("RELEASE SAVEPOINT close_unbooked");
+  }
+}
+
+/** The month 月結 opens when the address names none: the earliest ended month with money that is still open, the one the
+ * page asks for first (MGT-193-AC2); else last month, but only when something is recorded before this month, because one
+ * confirmed close also closes every month before it. Null leaves the page on this month; so does everything but 3.0. */
+export const MONTH_TO_CLOSE_SQL_FOR_TEST = `WITH cal AS (
+    SELECT date_trunc('month', (coalesce($2::timestamptz, CURRENT_TIMESTAMP) AT TIME ZONE o.timezone)::date)::date AS this_month
+      FROM public.organizations o WHERE o.id=$1::uuid
+  ), money AS (SELECT m.period FROM (${moneyMonthsSql("$1::uuid")}) m, cal WHERE m.period < cal.this_month)
+  SELECT to_char(coalesce(
+    (SELECT min(money.period) FROM money WHERE NOT ${monthClosedSql("$1::uuid", "money.period")}),
+    CASE WHEN EXISTS (SELECT 1 FROM money)
+           OR EXISTS (SELECT 1 FROM public.month_closes mc WHERE mc.org_id=$1::uuid AND mc.period_month < cal.this_month)
+      THEN cal.this_month - interval '1 month' END), 'YYYY-MM') AS month
+  FROM cal`;
+export async function monthToClose(session: Session, now?: Date, transaction: typeof tx = tx): Promise<string | null> {
+  const s = await guardEffectiveSession(session, "month.close");
+  assertPerm(s, "month.close");
+  try {
+    return await transaction(s.userId, async client => {
+      await client.query("SET LOCAL statement_timeout = '2s'");
+      return withEffectiveReadAuthority(client, s, "month.close", async () => {
+        if (!await effectiveBrand(client, s.orgId)) return null;
+        if (!await currentOwnerTransferStaff(client, s)) throw new FlowError("errors.forbidden");
+        return (await one<{ month: string | null }>(client, MONTH_TO_CLOSE_SQL_FOR_TEST, [s.orgId, now?.toISOString() ?? null])).month;
+      });
+    }, requireOrgScope(s), { isolation: "repeatable read", readOnly: true });
+  } catch (error) {
+    if (error instanceof FlowError && error.key === "errors.forbidden") throw error;
+    logServerError("month_to_close", error);
+    return null;
+  }
+}
+
 /** Only a confirmed v3 read can select the checklist. */
 export async function monthCloseReadiness(session: Session, month: string, transaction: typeof tx = tx,
   leaseEnds: (orgId: string) => Promise<boolean> = leaseEndEnabledForOrg): Promise<CloseChecks | null> {
@@ -276,6 +333,7 @@ export async function monthCloseReadiness(session: Session, month: string, trans
         if (!/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new FlowError("errors.required");
         const checks = await checksOn(client, s, month);
         if (checks.reports) checks.reportsMonth = await oldestReportMonth(client, s.orgId, month, leaseEnd);
+        if (checks.closedAt === null) checks.unbooked = await unbookedRepairs(client, s, month);
         return checks;
       });
     }, requireOrgScope(s), { isolation: "repeatable read", readOnly: true });

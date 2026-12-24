@@ -19,6 +19,7 @@ html[data-brand="v2"][data-brand-v3] .mgt175-card .v3-wide-table tr:last-child t
 html[data-brand="v2"][data-brand-v3] .mgt175-mobile-row {position:relative;display:grid;gap:var(--sp-2);border-top:1px solid var(--c-divider);padding:var(--sp-3) 0;color:var(--c-text-2)}
 html[data-brand="v2"][data-brand-v3] .mgt175-mobile-row strong {color:var(--c-text)}
 html[data-brand="v2"][data-brand-v3] .mgt175-mobile-row small {display:block;color:var(--c-text-2)}
+html[data-brand="v2"][data-brand-v3] .mgt175-line {display:block;color:var(--c-text-2);font-size:var(--fs-small)}
 html[data-brand="v2"][data-brand-v3] .mgt175-first {display:flex;align-items:flex-start;justify-content:space-between;gap:var(--sp-2)}
 html[data-brand="v2"][data-brand-v3] .mgt175-phone {white-space:nowrap;font-variant-numeric:tabular-nums}
 html[data-brand="v2"][data-brand-v3] .mgt175-debt {color:var(--c-danger)}

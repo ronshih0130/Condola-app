@@ -1,4 +1,4 @@
-import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql } from "./property-occupancy";
+import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql, RENTED_LEASE_SQL } from "./property-occupancy";
 import { ownerPropertyScope } from "./owner-scope";
 import { feeRuleInForceSql } from "./owner-fee-rules";
 import { resolveStatements } from "./statement-current";
@@ -29,7 +29,7 @@ import {
   tenantSignedPdfOn,
 } from "./tenant-signed-pdf-rules";
 import { requireOrgScope } from "./org-guard";
-import { latePaymentOwnerSql, ownedInMonthSql } from "./payment-report-month";
+import { latePaymentOwnerSql, ownedInMonthSql, reportStartSql } from "./payment-report-month";
 import { readTenantLeaseDueOrNull } from "./tenant-lease-due";
 
 /** Layouts and pages render concurrently; every reader owns its admission. */
@@ -155,10 +155,10 @@ export async function dashboard(session: Session) {
            (SELECT count(DISTINCT l.target_room_id) FROM leases l
               JOIN rooms r ON r.id = l.target_room_id
               JOIN units u ON u.id = r.unit_id
-             WHERE l.org_id = $1 AND l.status IN ('pending_signature','active') AND u.rental_mode = 'by_room')
+             WHERE l.org_id = $1 AND ${RENTED_LEASE_SQL} AND u.rental_mode = 'by_room')
            + (SELECT count(DISTINCT l.target_unit_id) FROM leases l
                JOIN units u ON u.id = l.target_unit_id
-              WHERE l.org_id = $1 AND l.status IN ('pending_signature','active') AND u.rental_mode = 'whole_unit')
+              WHERE l.org_id = $1 AND ${RENTED_LEASE_SQL} AND u.rental_mode = 'whole_unit')
          )::text AS occupied`,
       [session.orgId],
     );
@@ -1020,7 +1020,7 @@ export async function rentRoll(session: Session) {
           AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL OR NOT EXISTS (
             SELECT 1 FROM rooms rx WHERE rx.unit_id = u.id AND rx.archived_at IS NULL AND u.rental_mode = 'by_room'
           ))
-        ORDER BY p.name, space_label`,
+        ORDER BY p.name, space_label, l.id`,
       [session.orgId],
     )), requireOrgScope(session), effectiveReadOptions(session),
   );
@@ -1173,10 +1173,10 @@ export async function spaceRepairs(session: Session, target: { roomId: string } 
 export async function tenantRepairs(session: Session, leaseId: string) {
   session = await guardEffectiveSession(session, null);
   return tx(session.userId, async (client) =>
-    withEffectiveReadAuthority(client, session, null, async () => many<{ id: string; number: string; title: string; status: string; category: string; created_at: string }>(
+    withEffectiveReadAuthority(client, session, null, async () => many<{ id: string; number: string; title: string; status: string; category: string; created_at: string; completed_on: string | null }>(
       client,
       `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.status::text, t.category::text,
-              t.created_at::text
+              t.created_at::text, t.completed_on::text
          FROM maintenance_tickets t
         WHERE t.lease_id = $1 AND t.org_id = $2
         ORDER BY t.created_at DESC`,
@@ -1184,6 +1184,10 @@ export async function tenantRepairs(session: Session, leaseId: string) {
     )), requireOrgScope(session), effectiveReadOptions(session),
   );
 }
+
+const REPAIR_EXPENSE_COLUMNS = `, e.bill_to::text AS expense_payer, e.amount_minor::text AS expense_amount,
+              e.incurred_on::text AS expense_day, e.report_month::text AS expense_month,
+              CASE WHEN e.report_month IS NOT NULL THEN ${reportStartSql("e.org_id", "e.property_id", "e.currency", "e.incurred_on")} END AS expense_start`;
 
 export async function ticketDetail(session: Session, ticketId: string, includeAssignedVendor = false) {
   session = await guardEffectiveSession(session, "tickets.update");
@@ -1210,6 +1214,13 @@ export async function ticketDetail(session: Session, ticketId: string, includeAs
       completed_on: string | null;
       expense_id: string | null;
       expense_status: string | null;
+      /** The booked cost, for staff only: a tenant who owns the home too may read expenses, and their own repair page needs none of it. */
+      expense_payer?: string | null;
+      expense_amount?: string | null;
+      expense_day?: string | null;
+      /** The later month it counts in, and YYYY-MM of the owner's first report when it is dated before that. */
+      expense_month?: string | null;
+      expense_start?: string | null;
     }>(
       client,
       `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.description, t.status::text, t.category::text,
@@ -1217,7 +1228,7 @@ export async function ticketDetail(session: Session, ticketId: string, includeAs
               t.currency, p.currency AS property_currency, ${includeAssignedVendor ? "NULL::text AS vendor_name, vc.display_name AS assigned_vendor_name" : "t.vendor_name"},
               t.estimated_cost_minor::text AS estimated_cost, t.final_cost_minor::text AS final_cost,
               t.cost_bearer::text, t.scheduled_on::text, t.completed_on::text, t.expense_id::text,
-              e.status::text AS expense_status
+              e.status::text AS expense_status${session.kind === "staff" ? REPAIR_EXPENSE_COLUMNS : ""}
          FROM maintenance_tickets t
          JOIN properties p ON p.id = t.property_id
          LEFT JOIN rooms r ON r.id = t.room_id

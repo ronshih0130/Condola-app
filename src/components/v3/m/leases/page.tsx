@@ -11,6 +11,9 @@ import { LeasePanelDrawer } from "./lease-panel";
 import { brandLeasePanel, type LeasePanel } from "../../../../server/b3-lease-panel";
 import { isUuid } from "../../../../server/repair-rules";
 import { dailyOpsPanelEnabledForOrg } from "../../../../server/b057-daily-ops-flags";
+import { pageBrandV4 } from "../../../../server/brand-v4";
+import { leaseRows, LeasesListV4 } from "../../../v4/leases-list";
+import { readLeaseTurns } from "../../../v4/lease-turns";
 
 /** A 403 from the drawer reader becomes its no-permission state; anything else the drawer's read error (MGT-113-AC7). */
 function settle(read: Promise<LeasePanel>): Promise<LeasePanel> {
@@ -22,7 +25,8 @@ export async function LeasesV3Page({ session, params }: { session: Session; para
   const ops = await dailyOpsPanelEnabledForOrg(session.orgId);
   try {
     if (ops) {
-      const data = await readMgt175List(session,"leases");
+      const [data, v4] = await Promise.all([readMgt175List(session,"leases"), pageBrandV4(session.orgId)]);
+      const reading = readLeaseTurns(session, data); // beside the drawer's own reads
       let canCreate = false;
       let panel:React.ReactNode = null;
       if(data.state==="ready") {
@@ -30,11 +34,15 @@ export async function LeasesV3Page({ session, params }: { session: Session; para
         canCreate = emptyActionAllowed(emptyPageAction("LEASE"), setup, key => setup.permissions.includes(key));
         if(params.lease && isUuid(params.lease)) {
           const list={q:params.q,tab:params.tab??"all",page:params.page};
-          panel=<><link rel="stylesheet" href="/brand/v3/ops-drawer.css"/><LeasePanelDrawer panel={await settle(brandLeasePanel(session,params.lease))} locale={session.locale}
+          panel=<><link rel="stylesheet" href="/brand/v3/ops-drawer.css"/><LeasePanelDrawer panel={await settle(brandLeasePanel(session,params.lease))} locale={session.locale} v4={v4}
           closeHref={mgt175Href("leases",list)} retryHref={mgt175Href("leases",{...list,lease:params.lease})}/></>;
         }
       }
-      return <LeasesView data={{state:"mgt175",list:data}} locale={session.locale} params={params} canCreate={canCreate} ops panel={panel}/>;
+      const turns = await reading;
+      if (v4 && data.state !== "off") return <LeasesListV4 data={data} turns={turns} locale={session.locale} params={params} canCreate={canCreate} panel={panel}/>;
+      // MGT-175-AC1: an unsigned lease stands under whoever has to act, by the rule of 今天 and of the 4.0 list.
+      const list = data.state === "ready" ? {...data,rows:leaseRows(data.rows,turns,session.locale)} : data;
+      return <LeasesView data={{state:"mgt175",list}} locale={session.locale} params={params} canCreate={canCreate} ops panel={panel}/>;
     }
     // daily_ops_panel OFF: preserve the original R3-LIST reader and UI.
     const data = await brandLeases(session, params);

@@ -14,6 +14,8 @@ import type { ProgressTarget } from "../../../../server/b057-repair-rules";
 import { displaySampleName } from "../../../../server/sandbox-data";
 import { EmptyIllustration } from "../../../empty-illustration";
 import { DispatchLink, DispatchHandlerSwitch, OpsDrawer } from "../ops-drawer";
+import type { VendorLineMessage } from "../../../../server/line/vendor-staff";
+import { VendorLineMessageLines } from "../vendor-line-message";
 
 // B-057 S2 (MGT-116-AC1…AC8, MGT-112-AC1…AC8; Round 10 batch 4 Q58–Q60, Q62). Server-rendered list; the drawers are
 // URL state (?panel=…&ticket=…) so closing keeps the list place; every write is a form post to b057-actions.
@@ -23,7 +25,7 @@ export type RepairsParams = { filter?: string; panel?: string; ticket?: string; 
 export const NEW_REPAIR_HREF = "/m/tickets?new=1#new-ticket";
 export type VendorChoice = { id: string; name: string };
 /** link: null while the vendor can't open it (vendor_link is not in effect). */
-export type DispatchedLink = { vendor: string; link: string | null } | null;
+export type DispatchedLink = { vendor: string; link: string | null; lineMessage?: VendorLineMessage } | null;
 
 const fill = (text: string, vars: Record<string, string | number>) =>
   Object.entries(vars).reduce((out, [key, value]) => out.replaceAll(`{${key}}`, String(value)), text);
@@ -183,8 +185,8 @@ export function DispatchedDrawer({ locale, closeHref, dispatched, noteRetry = nu
     <DrawerHead id="ops-drawer-title" title={dispatched ? fill(c.dispatchedTitle, { 廠商: displaySampleName(dispatched.vendor) }) : c.dispatchTitle}
       closeHref={closeHref} label={c.close} />
     {dispatched?.link === null ? <p data-testid="ops-vendor-unreachable">{vendorUnreachable(locale, displaySampleName(dispatched.vendor))}</p> : dispatched ? <>
-      <p>{c.linkHint}</p>
-      <DispatchLink link={dispatched.link} shareLabel={c.shareLink} copyLabel={c.copyLink} copied={c.copied} failed={c.copyFailed} />
+      {dispatched.lineMessage ? <VendorLineMessageLines locale={locale} message={dispatched.lineMessage} vendor={displaySampleName(dispatched.vendor)} /> : <p>{c.linkHint}</p>}
+      <DispatchLink quiet={dispatched.lineMessage === "sent" || dispatched.lineMessage === "sentFirst"} link={dispatched.link} shareLabel={c.shareLink} copyLabel={c.copyLink} copied={c.copied} failed={c.copyFailed} />
     </> : <div className="v3-ops-empty" role="alert"><p>{c.failed}</p></div>}
     {noteRetry && <form action={noteRetry.action} className="v3-ops-form" data-testid="ops-note-retry">
       <input type="hidden" name="ticketId" value={noteRetry.ticketId} />

@@ -131,7 +131,7 @@ test("invite expiry, lockout, reset, and no-access copy match the prototype", ()
   assert.equal(zh.i_ask_admin, "如需此權限，請聯絡公司管理員變更您的角色。");
   assert.equal(en.i_noperm_body, "Needs one of these roles: {roles}");
   assert.equal(en.i_ask_admin, "To get access, ask your company admin to change your role.");
-  assert.equal(zh.i_noperm_title, "您沒有這個頁面的權限");
+  assert.equal(zh.i_noperm_title, "你沒有查看此頁的權限");
   assert.equal(en.i_noperm_title, "You don’t have access to this page");
 });
 

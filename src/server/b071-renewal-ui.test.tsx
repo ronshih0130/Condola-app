@@ -542,6 +542,9 @@ function wizardMocks(saves: string[]) {
     '@/server/deposit-rules-actions': { actionDepositPolicy: async () => null },
   };
 }
+// Spec-Change: after-start 12/23: the rooms stand in two groups, and a let room says until when.
+const LIST_RENT_HINT = '<div class="hint">s_759b7ba</div>'; // the retired key, as its name
+const withoutLetNote = (html: string) => html.replace(/<optgroup label="(?:待出租|已有租約)">|<\/optgroup>/g, '').replace(/(<option value="[^"]*">[^<]*?) · (?:租約到 [^<]*|已出租)(?=<)/g, '$1').replace(/<p class="hint" role="status" data-testid="lease-room-let">[^<]*<\/p>/, '');
 test('MGT-130-AC6: ordinary 新增租約 wizard markup is unchanged; renewal mode is prefilled, read-only on linked fields, carries only the opaque id', () => {
   const rooms = [{ id: 'room-1', label: 'A', unitLabel: '2F', propertyName: '信義', currency: 'TWD', baseRentMinor: 1800000, unitRooms: [], leases: [{ start: '2026-01-01', end: '2026-12-31' }] }];
   const tenants = [{ id: 'contact-1', name: '陳怡君', phone: null, email: null }];
@@ -559,8 +562,10 @@ test('MGT-130-AC6: ordinary 新增租約 wizard markup is unchanged; renewal mod
     // The historical source uses the current catalog, so retired keys render as their key names.
     .replace('data-testid="term-months" inputMode="numeric" placeholder="i_ph_term"', 'data-testid="term-months" inputMode="numeric"')
     .replace('data-testid="rent" inputMode="decimal" placeholder="i_ph_rent"', 'data-testid="rent" inputMode="decimal"')
+    // Spec-Change: the hint said the list rent is filled in, and nothing was (Design's list of 2026-12-23).
+    .replace(LIST_RENT_HINT, '')
     .replace('<tr><td>月租</td>', '<tr><td>起租日</td><td></td></tr><tr><td>到期日</td><td></td></tr><tr><td>租期（月）</td><td></td></tr><tr><td>每月繳租日</td><td>5</td></tr><tr><td>合約範本語言</td><td>繁體中文</td></tr><tr><td>月租</td>');
-  assert.equal(ssr(read('src/components/lease-wizard.tsx')), ordinary, 'no renewal prop: only the specified UX changes');
+  assert.equal(withoutLetNote(ssr(read('src/components/lease-wizard.tsx'))), ordinary, 'no renewal prop: only the specified UX changes');
   const out = ssr(read('src/components/lease-wizard.tsx'), { renewal: { handoffId: STAFF, roomId: 'room-1', tenantContactId: 'contact-1', tenantName: '陳怡君', start: '2027-01-01', months: '12',
     rent: '18500', dueDay: '5', depositMonths: '2', depositReason: '', action: async () => ({ error: '' }), messages: {} } });
   assert.match(out, new RegExp(`<input type="hidden" name="renewalHandoffId" value="${STAFF}"/>`));
@@ -569,6 +574,32 @@ test('MGT-130-AC6: ordinary 新增租約 wizard markup is unchanged; renewal mod
   assert.match(out, /data-testid="lease-room" disabled=""/);
   assert.match(out, /<input type="hidden" name="roomId" value="room-1"\/>/);
   assert.match(out, /<input type="hidden" name="tenantMode" value="contact-1"\/>/);
+});
+
+test('after-start 12/23: vacant rooms come first, each list in the order a person counts, and 確認 says a first month that is not a whole one', () => {
+  (globalThis as { React?: typeof React }).React = React;
+  const source = read('src/components/lease-wizard.tsx');
+  const room = (id: string, propertyName: string, unitLabel: string, label: string, let_ = false) => ({ id, label, unitLabel, propertyName, currency: 'TWD', baseRentMinor: 1200000, unitRooms: [],
+    leases: let_ ? [{ start: '2000-01-01', end: id === 'let-2' ? '2000-01-01' : '9998-12-31' }] : [{ start: '9998-01-01', end: '9998-12-31' }] });
+  const rooms = [room('let-2', 'B 大樓', '2F', '', true), room('v10', 'A 大樓', '10F', 'B'), room('v2b', 'A 大樓', '2F', 'B'), room('let-1', 'A 大樓', '1F', '', true), room('v2a', 'A 大樓', '2F', 'A')];
+  const Wizard = compile(source, wizardMocks([]), 'src/components').LeaseWizard as React.FC<Record<string, unknown>>;
+  const select = renderToStaticMarkup(<Wizard rooms={rooms} tenants={[]} firmLocale="zh-TW" />).match(/<select[^>]*data-testid="lease-room".*?<\/select>/)![0];
+  assert.deepEqual([...select.matchAll(/<option value="([^"]+)">([^<]*)</g)].map(m => [m[1], m[2]]), [['v2a', 'A 大樓 · 2F A'], ['v2b', 'A 大樓 · 2F B'], ['v10', 'A 大樓 · 10F B'],
+    ['let-1', 'A 大樓 · 1F · 租約到 9998年12月31日'], ['let-2', 'B 大樓 · 2F · 已出租']]);
+  assert.deepEqual([...select.matchAll(/<optgroup label="([^"]*)">(.*?)<\/optgroup>/g)].map(m => [m[1], m[2].split('<option').length - 1]), [['待出租', 3], ['已有租約', 2]]);
+  // A let room can be chosen for the next tenant, and the page says how; a vacant one needs no sentence.
+  const chosen = (id: string) => renderToStaticMarkup(<Wizard rooms={rooms} tenants={[]} firmLocale="zh-TW" initialRoomId={id} />).match(/data-testid="lease-room-let">([^<]*)</)?.[1];
+  assert.deepEqual([chosen('let-1'), chosen('v2a')], ['可以先為下一位租客建立租約，起租日請選在目前租約到期之後。', undefined]);
+  // 確認 is in the markup from the start; only the visible step differs.
+  const first = (start: string, prorate: boolean) => {
+    const names = [...source.matchAll(/const \[(\w+),\s*\w+\] = useState(?:<[^\n]*?>)?\(/g)].map(m => m[1]), values: Record<string, unknown> = { step: 8, rent: '30000', months: '12', start, prorateFirst: prorate };
+    let index = 0;
+    const At8 = compile(source, { ...wizardMocks([]), react: { ...React, useState: (initial: unknown) => { const key = names[index++]; return [key in values ? values[key] : typeof initial === 'function' ? (initial as () => unknown)() : initial, () => {}]; } } }, 'src/components').LeaseWizard as React.FC<Record<string, unknown>>;
+    return renderToStaticMarkup(<At8 rooms={rooms} tenants={[]} firmLocale="zh-TW" billingEnabled />).match(/<td>([^<]*)<\/td><td data-testid="lease-confirm-first-rent">([^<]*)</)?.slice(1);
+  };
+  assert.deepEqual(first('2026-12-16', true), ['首月租金', 'NT$16,000']);
+  assert.equal(first('2026-12-16', false), undefined, 'a whole first month is the 月租 line above');
+  assert.equal(first('2026-12-01', true), undefined);
 });
 
 test('UX 12/07: lease wizard selects only a visible room passed by the room invite entry', () => {
@@ -688,7 +719,7 @@ test("MGT-172 step 8 tenant branches, disabled no-pair, multipart submit and one
     return {out,submit:()=>invoke!({error:""},new FormData()),calls:()=>calls,posted:()=>posted};
   };
   const offBase=execFileSync("git",["show","3273ca68095eaf347a17a0af5a3318397647c51f:src/components/lease-wizard.tsx"],{encoding:"utf8"});
-  assert.equal(config({on:false,withFile:false}).out,config({on:false,withFile:false,sourceOverride:offBase}).out);
+  assert.equal(withoutLetNote(config({on:false,withFile:false}).out),config({on:false,withFile:false,sourceOverride:offBase}).out.replace(LIST_RENT_HINT,""));
   for(const newTenant of [true,false]) for(const hasEmail of [true,false]) {
     const {out}=config({newTenant,hasEmail,pair:"company_tenant"});
     assert.match(out,/data-testid="wizard-signing"/);

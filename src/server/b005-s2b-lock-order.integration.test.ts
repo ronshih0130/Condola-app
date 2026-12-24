@@ -11,6 +11,9 @@ import { lockPortalContact } from "./portal-invite";
 import { blocked, brand, emailJoin, facts, fixture, gone, issue, line, pid, setup, staff, web } from "./b005-s2b-test-fixture";
 // Spec-Change: test isolation — b005-s2b fixture restores org flags/settings; b029 pins brand_v3 OFF for the legacy paper path (B029 order pollution).
 let cleanup:()=>Promise<void>;
+/** Stops a join with LINE in the transaction that joins. Before it, a short one asks whether the account needs a code from
+ * the mail, and lets go of the contact again; making the account comes only after that. */
+const LINE_JOINS={hold:"LOCK TABLE auth.users IN SHARE MODE",at:/INSERT INTO auth.users|app.provision_portal_user/};
 test.before(async()=>{cleanup=await setup();});
 test.after(async()=>{ await cleanup?.(); });
 
@@ -22,11 +25,13 @@ for(const mode of ["web","LINE"] as const) for(const first of ["accept","issue"]
     await withClient(async observer=>{
       await observer.query("BEGIN");
       // Contact barrier lets the first operation hold its advisory+invitation prefix.
-      await observer.query("SELECT id FROM contacts WHERE id=$1 FOR NO KEY UPDATE",[f.contact]);
+      const joinsByLine=mode==="LINE"&&first==="accept";
+      if(joinsByLine) await observer.query(LINE_JOINS.hold);
+      else await observer.query("SELECT id FROM contacts WHERE id=$1 FOR NO KEY UPDATE",[f.contact]);
       const holder=await pid(observer), tasks:Promise<unknown>[]=[];
       try {
         const a=first==="accept"?accepting():issue(f,rotate); tasks.push(a);
-        const firstPid=await blocked(holder,/FROM contacts/); seen.push(firstPid);
+        const firstPid=await blocked(holder,joinsByLine?LINE_JOINS.at:/FROM contacts/); seen.push(firstPid);
         const b=first==="accept"?issue(f,rotate):accepting(); tasks.push(b);
         const secondPid=await blocked(firstPid,/pg_advisory_xact_lock/); seen.push(secondPid);
         await observer.query("COMMIT");
@@ -34,7 +39,8 @@ for(const mode of ["web","LINE"] as const) for(const first of ["accept","issue"]
         const accepted=first==="accept"?ar:br, issued=first==="issue"?ar:br;
         assert.ok(typeof issued==="object" && issued!==null && "activated" in issued);
         if(first==="accept") {
-          assert.equal(issued.activated,true);
+          // Spec-Change: PLT-59-AC10, whoever joins with LINE has no password, and "activated" asks for one.
+          assert.equal(issued.activated,mode==="web");
           if(mode==="LINE") assert.equal(accepted,200); else assert.ok(typeof accepted==="object" && accepted!==null && "ok" in accepted && accepted.ok);
         } else {
           assert.equal(issued.activated,false);
@@ -131,11 +137,13 @@ test("MGT-160 PLT-56 S2B-LOCK web versus LINE consumes once",async()=>{
   for(const first of ["web","LINE"] as const) {
     const f=await fixture(), l=await line(f), join=await emailJoin(f);
     await withClient(async observer=>{
-      await observer.query("BEGIN"); await observer.query("SELECT id FROM contacts WHERE id=$1 FOR NO KEY UPDATE",[f.contact]);
+      await observer.query("BEGIN");
+      if(first==="LINE") await observer.query(LINE_JOINS.hold);
+      else await observer.query("SELECT id FROM contacts WHERE id=$1 FOR NO KEY UPDATE",[f.contact]);
       const tasks:Promise<unknown>[]=[];
       try {
         const a=first==="web"?join():l.run(); tasks.push(a);
-        const holder=await blocked(await pid(observer),/FROM contacts/);
+        const holder=await blocked(await pid(observer),first==="LINE"?LINE_JOINS.at:/FROM contacts/);
         const b=first==="web"?l.run():join(); tasks.push(b);
         await blocked(holder,/pg_advisory_xact_lock/);
         await observer.query("COMMIT");
@@ -296,19 +304,19 @@ test("MGT-160 PLT-56 S2B-LOCK issue rechecks revoked staff authority after busin
 });
 
 for(const mode of ["web","LINE"] as const) for(const field of ["contact","hash"] as const) test(`MGT-160 PLT-56 S2B-LOCK ${mode} locked ${field} scope revalidation`,async()=>{
-  const f=await fixture("owner"),l=mode==="LINE"?await line(f):null,join=await emailJoin(f);
+  const kind="owner",f=await fixture(kind),l=mode==="LINE"?await line(f):null,join=await emailJoin(f);
   await withClient(async observer=>{
     await observer.query("BEGIN");await lockPortalContact(observer,f.contact);
     const work=l?l.run():join();
     try {
       await blocked(await pid(observer),/pg_advisory_xact_lock/);
       if(field==="contact") {
-        const other=(await observer.query("INSERT INTO contacts(org_id,is_owner,display_name) VALUES($1,true,'S2b changed scope') RETURNING id",[ORG_ID])).rows[0].id;
+        const other=(await observer.query("INSERT INTO contacts(org_id,is_owner,is_tenant,display_name) VALUES($1,true,false,'S2b changed scope') RETURNING id",[ORG_ID])).rows[0].id;
         await observer.query("UPDATE invitations SET contact_id=$2 WHERE id=$1",[f.id,other]);
       } else await observer.query("UPDATE invitations SET code_hash=encode(digest('changed-'||id::text,'sha256'),'hex') WHERE id=$1",[f.id]);
       await observer.query("COMMIT");
       const result=await work;
-      if(mode==="LINE") assert.equal(result,404);else assert.deepEqual(result,{ok:false,error:"invalid",kind:"owner"});
+      if(mode==="LINE") assert.equal(result,404);else assert.deepEqual(result,{ok:false,error:"invalid",kind});
       const state=await facts(f);assert.equal(state.contact.user_id,null);assert.equal(state.invitation.status,"pending");assert.equal(state.secrets,1);
     } finally {await observer.query("ROLLBACK");await Promise.allSettled([work]);}
   });

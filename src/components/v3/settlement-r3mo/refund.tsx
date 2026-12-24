@@ -3,7 +3,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import {R3MO_COPY as c} from '../../../i18n/lanes/brand-v3-r3mo';
 import {ImplicitSubmitSink,blockImplicitEnter} from '../../form-enter';
 import {parseR3moAmount} from '../../../lib/r3mo-amount';
-import {message,type R3moView} from '../../../lib/r3mo-ui';
+import {message,refundInAll,type R3moView} from '../../../lib/r3mo-ui';
 import {topupMoney,validTopupDate} from '../../../lib/deposit-topup';
 import {evidenceProblem,r3moPost,uploadR3moFile} from '../../../lib/r3mo-files';
 import {settleAttempt,DefinitiveReplyError} from '../../../lib/r3mo-attempt';
@@ -29,7 +29,7 @@ export function RefundSheet({leaseId,view,context,close,saved}:{leaseId:string;v
    await saved(changed?c.duplicate:c.refundSaved);
   }catch{setError(c.saveFailed);}finally{setBusy(false);lock.current=false;}
  }
- const due=BigInt(view.totals.depositMinor??'0')-BigInt(view.totals.totalMinor??'0');
+ const due=refundInAll(view.totals);
  return <div className="r3mo-scrim"><form role="dialog" aria-modal="true" aria-label={c.refund} className="r3mo-card r3mo-dialog r3mo-refund" onSubmit={e=>e.preventDefault()} onKeyDownCapture={blockImplicitEnter}><ImplicitSubmitSink/><h2>{c.refund}</h2><p className="r3mo-muted">{context}</p><p>{c.refundPosition.replace('{a}',money((due>0?due:BigInt(0)).toString())).replace('{b}',money(view.totals.refundedMinor))}</p>
  <label>{c.amount}（{currency==='TWD'?'NT$':currency}） <small>{c.required}</small><input inputMode="decimal" disabled={busy} value={amount} onChange={e=>setAmount(e.target.value)}/></label>{error&&<p role="alert">{error}</p>}
  <label>{c.date} <small>{c.required}</small><input type="date" disabled={busy} value={date} onChange={e=>setDate(e.target.value)}/></label>

@@ -15,8 +15,10 @@ export const R3MO_COPY = {
   guidance: '一般來說，正常使用的耗損不建議扣；常見可扣的是損壞、逾期未繳的租金、沒繳的費用等。系統不會幫你判斷，但會留下你填的明細。',
   description: '說明', removeItem: '移除項目', // MGT-107: Design Session 2026-12-07, reused vendor-documents label
   category: '類別', amount: '金額', required: '必填', add: '＋ 新增扣款',
-  settlement: '結算', deposit: '實收押金', total: '扣款合計', refundDue: '應退給租客', topupDue: '租客應補',
+  settlement: '結算', deposit: '實收押金', total: '扣款合計', refundDue: '應退給租客', topupDue: '租客應補', toppedUp: '租客已補',
+  // MGT-168-AC12: by the keeper that was chosen when the deposit was recorded; the last one when nobody chose, or when it differs between receipts.
   refundHint: '退款由屋主直接匯給租客，不會從屋主預付扣。實際退了多少，送出後另外記。',
+  refundHintCompany: '押金由公司保管，退款由公司匯給租客。實際退了多少，送出後另外記。', refundHintUnknown: '實際退了多少，送出後另外記。',
   sharedVersion: '三方看到的版本', tenant: '租客', owner: '屋主', version: '版本', unpublished: '尚未送出',
   sharedHint: '送出後租客、屋主和你看到的是同一份。',
   draft: '先存草稿', saving: '儲存中…', retry: '再試一次', latest: '查看最新內容',
@@ -25,6 +27,10 @@ export const R3MO_COPY = {
   sendBody: '送出後，租客和屋主會看到此版本。之後如需修改，請按「更正」，系統會產生新版本並保留紀錄。',
   send: '送出', cancel: '取消', home: '回到首頁',
   empty: '沒有收到押金，也沒有要扣的款項。', evidence: '佐證',
+  // MGT-168-AC11: an agreed deposit that nobody recorded as received, answered before sending.
+  unrecorded: '約定押金 {金額}，尚未記錄收到。如果已經收到，請先記錄，再送出結算。', unrecordedLink: '記錄收到押金',
+  unrecordedNone: '我確認沒有收到此租約的押金。', unrecordedAsk: '請先勾選，或先記錄收到的押金。',
+  unrecordedSend: '尚未記錄收到押金。送出後，實收押金會是 {零}。',
   // MGT-193-AC4 (adopted 2026-12-22)
   noNotice: '尚未有退租通知。', start: '開始退租結算', recordNotice: '記下退租通知',
   readFailed: '目前無法載入，請再試一次。',
@@ -41,7 +47,7 @@ export const R3MO_COPY = {
   overRefund: '退回金額不能超過剩餘的 NT${c}。',
   uploadType: '僅能上傳 JPG、PNG、WebP 或 PDF。', uploadSize: '檔案超過 5 MB，請改用較小的檔案。',
   uploadLimit: '每個項目最多附 8 個檔案。', uploading: '仍有檔案上傳中，上傳完成後才能送出。',
-  draftSaved: '草稿已儲存', sent: '已送出給租客和屋主', refundSaved: '已記錄退款',
+  draftSaved: '草稿已儲存', sent: '已送出給租客和屋主', sentTell: '系統不會另外通知，請自行告知租客和屋主。', refundSaved: '已記錄退款',
 } as const;
 export type R3moCopyKey = keyof typeof R3MO_COPY;
 export type R3moMessage = { key: R3moCopyKey; params?: Record<string, string | number> };

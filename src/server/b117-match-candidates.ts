@@ -99,10 +99,26 @@ const withLatePaymentImport = once("MGT-200 import", [
   ['import { requireOrgScope } from "./org-guard";\n', 'import { requireOrgScope } from "./org-guard";\nimport { latePaymentOwnerSql, ownedInMonthSql } from "./payment-report-month";\n'],
 ]);
 
+// Spec-Change: Design 2026-12-24 — 首頁 says for 7 days that a repair is finished, so the tenant's own repairs come with that day.
+const withFinishedRepairs = once("tenantRepairs completed_on", [
+  ["status: string; category: string; created_at: string }>(\n      client,\n", "status: string; category: string; created_at: string; completed_on: string | null }>(\n      client,\n"],
+  ["t.status::text, t.category::text,\n              t.created_at::text\n", "t.status::text, t.category::text,\n              t.created_at::text, t.completed_on::text\n"],
+]);
+
+// Spec-Change: 「出租 x／y」 no longer counts a tenant whose move-out day has passed. Only the two counts of dashboard() and the import change.
+const withRentedTodayEdits = once("rented today", [
+  ['import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql }', 'import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql, RENTED_LEASE_SQL }'],
+  ...["by_room", "whole_unit"].map((mode): [string, string] => [
+    `WHERE l.org_id = $1 AND l.status IN ('pending_signature','active') AND u.rental_mode = '${mode}'`, `WHERE l.org_id = $1 AND \${RENTED_LEASE_SQL} AND u.rental_mode = '${mode}'`]),
+]);
+
+// Spec-Change: 今天's old reader has a fixed order for leases with the same home and room, as today-page-load.ts has: by id. Nothing else changes.
+const withRentRollOrder = once("rent roll order", [["        ORDER BY p.name, space_label`,", "        ORDER BY p.name, space_label, l.id`,"]]);
+
 export const withQueriesEdits = (baseline: string) => [
   withB078QueriesEdits, withB124QueriesEdits, withB117QueriesEdits, withB079S0aQueriesEdits,
   withUx1207QueriesEdits, withCalc1bStatementQueriesEdits, withStatementVersionEdits,
-  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits,
+  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits, withFinishedRepairs, withRentRollOrder,
 ].reduce((text, apply) => apply(text), baseline);
 
 export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [[

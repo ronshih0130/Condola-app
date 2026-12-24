@@ -5,6 +5,7 @@ import { Client } from "pg";
 import { decisionSession, selectOwnerAccount, setOwnerPaymentFlags, syntheticOwner } from "./b062-owner-payments.test.fixture";
 import { decideOwnerPayment, ownerPendingPayments } from "./b062-owner-payments";
 import { changeTenantReport } from "./b117-report-change";
+import { bankMatchRows } from "./bank-match-rows";
 import { decideBankMatch, importBankFile } from "./bank-matching";
 import { asService } from "./b109b-run-split";
 import { approveMatch, confirmPayment, importBankCsv, recordPayment, rejectPayment, reversePayment } from "./domain";
@@ -686,6 +687,109 @@ for (const [who, session] of Object.entries(byRole)) for (const results of [true
     } finally { await flag("payment_results_v2", true); }
   });
 }
+
+test("after-start 12/24: a bank line suggested for a report that was the same payment stands for the recorded one", async t => {
+  await flag("bank_matching", false);
+  const importLine = async (amount = 12000) => {
+    const file = await importBankCsv(admin, `date,amount,last5,memo\n${day(0)},${amount}.00,12345,${randomUUID()}`);
+    return (await db.query("SELECT id::text FROM bank_transactions WHERE import_id=$1", [file.importId])).rows[0].id as string;
+  };
+  const suggestion = async (line: string, payment: string) => (await db.query("SELECT id::text FROM bank_match_suggestions WHERE bank_transaction_id=$1 AND payment_id=$2", [line, payment])).rows[0]?.id as string;
+  /** A report that waits, its bank line, and then the money recorded by hand and the report closed as the same. */
+  const closed = async (recorded = 12000) => {
+    const f = await lease(); await f.bill(-30); const report = await f.report(), line = await importLine(), id = await suggestion(line, report);
+    assert.ok(id);
+    const hand = (await f.record(recorded, { reportsShown: [report] })).paymentId; await f.bill(-1);
+    assert.deepEqual(await recordSamePayment(manager, { paymentId: report, recordedShown: await shownOf(report) }), { ok: true });
+    return { f, report, line, id, hand, row: async () => (await bankMatchRows(admin)).find(row => row.id === id) };
+  };
+  const month = (offset: number) => new Date(Date.now() + 8 * 3600_000 + offset * 86400_000).toISOString().slice(0, 7);
+
+  await t.test("approving ties the line and books nothing", async () => {
+    const c = await closed();
+    const bills = async () => (await db.query("SELECT id::text,status::text,balance_minor::text FROM invoices WHERE lease_id=$1 ORDER BY id", [c.f.id])).rows;
+    const was = [await bills(), await reportRow(c.report)], paid = await stored(c.hand), start = await counts();
+    await approveMatch(admin, c.id);
+    assert.deepEqual(changed(start, await counts()).filter(name => !/audit/.test(name)), [], "no booking and no message");
+    assert.deepEqual([await bills(), await reportRow(c.report)], was);
+    assert.deepEqual(await stored(c.hand), { ...paid, bank: true });
+    const saved = (await db.query("SELECT s.status::text,s.payment_id::text AS payment,b.status::text AS line,p.bank_transaction_id::text AS tied FROM bank_match_suggestions s JOIN bank_transactions b ON b.id=s.bank_transaction_id JOIN payments p ON p.id=s.payment_id WHERE s.id=$1", [c.id])).rows[0];
+    assert.deepEqual(saved, { status: "approved", payment: c.hand, line: "matched", tied: c.line });
+    const after = await counts();
+    await assert.rejects(approveMatch(admin, c.id), key("errors.matchState"), "pressed twice");
+    assert.deepEqual(changed(after, await counts()).filter(name => !/audit/.test(name)), []);
+    assert.equal(await c.row(), undefined);
+  });
+  await t.test("the row names the home and the bill", async () => {
+    const f = await lease(); await f.bill(-30); await f.bill(-1, 700000);
+    const report = await f.report(-20, 1900000), id = await suggestion(await importLine(19000), report);
+    assert.deepEqual((await bankMatchRows(admin)).find(row => row.id === id)?.about, { place: "MGT-226 synthetic A", months: [...new Set([month(-30), month(-1)])] }, "while the report waits: the bills it would pay");
+    assert.deepEqual((await (await closed()).row())?.about, { place: "MGT-226 synthetic A", months: [month(-30)] }, "then the bill that was paid");
+  });
+  /** Doesn't fit: the row stays, without a month, and approving is refused and changes nothing. */
+  const stays = async (c: Awaited<ReturnType<typeof closed>>) => {
+    const state = async () => [await stored(c.hand), await reportRow(c.report), (await db.query("SELECT s.status::text,s.payment_id::text AS payment,b.status::text AS line FROM bank_match_suggestions s JOIN bank_transactions b ON b.id=s.bank_transaction_id WHERE s.id=$1", [c.id])).rows[0]];
+    const before = await state();
+    assert.deepEqual((await c.row())?.about, { place: "MGT-226 synthetic A", months: [] });
+    await assert.rejects(approveMatch(admin, c.id), key("errors.matchState"));
+    assert.deepEqual(await state(), before); assert.deepEqual(before[2], { status: "suggested", payment: c.report, line: "suggested" });
+  };
+  for (const [name, change] of Object.entries({
+    "it was reversed": async (c: Awaited<ReturnType<typeof closed>>) => { await reversePayment(admin, c.hand, "synthetic"); },
+    "another line is tied to it": async (c: Awaited<ReturnType<typeof closed>>) => { const other = await importLine(); await approveMatch(admin, await suggestion(other, c.hand)); },
+    "it was cash": async (c: Awaited<ReturnType<typeof closed>>) => { await db.query("UPDATE payments SET method='cash' WHERE id=$1", [c.hand]); },
+    "the report was closed as two payments": async (c: Awaited<ReturnType<typeof closed>>) => {
+      const second = (await c.f.record(500, { recordedShown: (await ask(c.f, 500))?.shown })).paymentId;
+      await db.query("INSERT INTO app.payment_report_same(org_id,lease_id,report_id,payment_id,decided_by,decided_role) VALUES($1,$2,$3,$4,$5,'manager')", [ORG_ID, c.f.id, c.report, second, USERS.manager]);
+    },
+  })) await t.test(`when ${name}, the row stays and approving is refused`, async () => {
+    const c = await closed(); assert.deepEqual((await c.row())?.about.months, [month(-30)], "it fits before");
+    await change(c); await stays(c);
+  });
+  await t.test("when the bank received another amount than was recorded, the row stays and approving is refused", async () => stays(await closed(11985)));
+  await t.test("when the owner collected it, the row stays and approving is refused", async () => {
+    const f = await lease(); await selectOwnerAccount(db, ORG_ID, f.property, f.id, owner.contact); await f.bill(-30);
+    const hand = await f.report(-3); await confirmPayment(manager, hand, { proxyOwnerConfirmed: true }); await f.bill(-1);
+    const report = await f.report(-1), line = await importLine(), id = await suggestion(line, report);
+    assert.equal((await db.query("SELECT o FROM app.b010_owner_collected_payments($1,ARRAY[$2::uuid]) o", [ORG_ID, hand])).rows.length, 1, "the case is the owner's money");
+    assert.deepEqual(await recordSamePayment(manager, { paymentId: report, recordedShown: await shownOf(report) }), { ok: true });
+    await stays({ f, report, line, id, hand, row: async () => (await bankMatchRows(admin)).find(row => row.id === id) });
+  });
+  await t.test("another line tied to it between showing and approving: refused under the lock", async () => {
+    const c = await closed(), other = await importLine(); assert.ok(await c.row());
+    const holder = new Client({ connectionString: process.env.DATABASE_URL }); await holder.connect();
+    try {
+      // Approving has read what the row stands for and waits for the company's months; the payment is tied meanwhile.
+      await holder.query("BEGIN"); await holder.query("SELECT set_config('request.jwt.claim.role','service_role',true), set_config('request.jwt.claims','{\"role\":\"service_role\"}',true)"); await holder.query("SELECT app.lock_owner_months($1::uuid)", [ORG_ID]);
+      const approving = approveMatch(admin, c.id).then(() => null, error => error);
+      for (let tries = 0; ; tries += 1) {
+        const waits = (await db.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'")).rows[0].n;
+        if (waits) break;
+        assert.ok(tries < 200, "approving waits"); await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      await db.query("UPDATE payments SET bank_transaction_id=$2 WHERE id=$1", [c.hand, other]);
+      await holder.query("COMMIT");
+      assert.ok(key("errors.matchState")(await approving));
+    } finally { await holder.end(); }
+    await stays(c);
+    assert.equal((await db.query("SELECT bank_transaction_id::text AS line FROM payments WHERE id=$1", [c.hand])).rows[0].line, other);
+  });
+  await t.test("a line that is already suggested for the recorded payment stands there once", async () => {
+    const f = await lease(); await f.bill(-30); const report = await f.report();
+    const hand = (await f.record(12000, { reportsShown: [report] })).paymentId, line = await importLine(); await f.bill(-1);
+    assert.deepEqual(await recordSamePayment(manager, { paymentId: report, recordedShown: await shownOf(report) }), { ok: true });
+    const ids = [await suggestion(line, report), await suggestion(line, hand)];
+    assert.deepEqual((await bankMatchRows(admin)).filter(row => ids.includes(row.id)).map(row => row.id), [ids[1]]);
+  });
+  await t.test("an ordinary rejection stays as it is, and a manager can't read or approve", async () => {
+    const f = await lease(); await f.bill(-30); const report = await f.report(), line = await importLine(), id = await suggestion(line, report);
+    await f.record(12000, { reportsShown: [report] });
+    await rejectPayment(manager, report, "synthetic");
+    assert.deepEqual((await bankMatchRows(admin)).find(row => row.id === id)?.about, { place: "MGT-226 synthetic A", months: [] });
+    await assert.rejects(approveMatch(admin, id), key("errors.matchState"));
+    await assert.rejects(bankMatchRows(manager)); await assert.rejects(approveMatch(manager, id));
+  });
+});
 
 test("MGT-226-AC5: nothing is saved when the recorded payment was reversed, another one fits, or the tenant withdrew the report", async () => {
   for (const [name, change] of Object.entries({

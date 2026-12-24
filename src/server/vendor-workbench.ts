@@ -39,7 +39,7 @@ const denied = (error: unknown) => {
  * The workbench is open for an organization only when its own vendor_workbench flag, the B-026 vendor account
  * gate (platform setting + org flag, app.b026_accounts_enabled) and effective brand_v3 are all on (PR-032 = a).
  */
-async function workbenchOpen(orgId: string): Promise<{ open: boolean; company: string }> {
+export async function workbenchOpen(orgId: string): Promise<{ open: boolean; company: string }> {
   const org = await svc(null, async client => (await client.query<{ open: boolean; company: string }>(
     `SELECT coalesce(feature_flags->'vendor_workbench'='true'::jsonb,false) AND coalesce(app.b026_accounts_enabled(id),false) AS open,
             name AS company FROM public.organizations WHERE id=$1`, [orgId])).rows[0]);
@@ -184,6 +184,22 @@ export async function vendorWorkbenchJobOpen(credential: string | undefined, pre
     `SELECT s.token FROM public.repair_vendor_secrets s JOIN public.repair_vendor_jobs j ON j.id=s.job_id
       WHERE s.job_id=$1 AND j.org_id=$2`, [jobId.toLowerCase(), access.scope.orgId])).rows[0]?.token);
   return token && vendorTokenAcceptable(token.trim()) ? { state: "open", token: token.trim() } : { state: "missing" };
+}
+
+/**
+ * VEN-33-AC4: without a workbench, a row of the vendor's page 「通知」 opens that job's page itself. The caller has admitted
+ * the account to this organization's notifications; the gateway lists only jobs it holds there and that are still open to it.
+ */
+export async function vendorNoticeJobToken(credential: string, orgId: string, jobId: string): Promise<string | null> {
+  if (!UUID.test(jobId)) return null;
+  const token = await svc(null, async client => {
+    const rows = (await client.query<{ result: GatewayRow[] }>("SELECT app.b063_vendor_workbench($1,$2) AS result", [credentialHash(credential), orgId])).rows[0].result;
+    if (!rows.some(row => row.jobId === jobId.toLowerCase() && row.openable)) return undefined;
+    return (await client.query<{ token: string }>(
+      `SELECT s.token FROM public.repair_vendor_secrets s JOIN public.repair_vendor_jobs j ON j.id=s.job_id
+        WHERE s.job_id=$1 AND j.org_id=$2`, [jobId.toLowerCase(), orgId])).rows[0]?.token;
+  });
+  return token && vendorTokenAcceptable(token.trim()) ? token.trim() : null;
 }
 
 export { cookieFrom } from "@/lib/cookie-names";

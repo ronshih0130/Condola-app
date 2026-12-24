@@ -14,9 +14,12 @@ import { tenantLeases, tenantRepairs } from "../../../server/queries";
 import { helperTenantAudience, readHelperForm, type HelperForm } from "../../../server/helper-report";
 import { logServerError } from "../../../server/errors";
 import { isUuid } from "../../../server/repair-rules";
+import { openVisits } from "../../../server/tenant-open-visits";
 import type { Session } from "../../../server/types";
 import { RepairThread } from "../../repair-thread";
 import { ErrorBanner } from "../../ui";
+import { pageBrandV4 } from "../../../server/brand-v4";
+import { TenantRepairErrorV4, TenantRepairOpenV4, TenantRepairStartV4 } from "../../v4/tenant-repair-route";
 import { TenantRepairError, TenantRepairListV3, TenantRepairLoading, TenantRepairProgressV3 } from "./repair";
 
 type FormAction = (formData: FormData) => void | Promise<void>;
@@ -120,7 +123,8 @@ function CancelDialog({ t, ticketId, action }: { t: T; ticketId: string; action:
  */
 async function TenantRepairBody({ session, leaseId: pageLease, company, params, helper: link = null, actions }: Props) {
   const t = makeT(session.locale);
-  if (link?.state === "failed") return <TenantRepairError locale={session.locale} retryHref={params.id && isUuid(params.id) ? `/t/repair?id=${params.id}` : params.view === "list" ? "/t/repair?view=list" : "/t/repair?new=helper"} />;
+  const v4 = await pageBrandV4(session.orgId), ReadError = v4 ? TenantRepairErrorV4 : TenantRepairError;
+  if (link?.state === "failed") return <ReadError locale={session.locale} retryHref={params.id && isUuid(params.id) ? `/t/repair?id=${params.id}` : params.view === "list" ? "/t/repair?view=list" : "/t/repair?new=helper"} />;
   // B-064 (via=n only): the lease the notification is about, or N-DEEP when it is no longer held (r5 §5.2).
   const query = params as RepairParams & TenantLandingParams;
   // The page resolved the notification's lease before its picker fallback; re-check it is still held.
@@ -130,12 +134,14 @@ async function TenantRepairBody({ session, leaseId: pageLease, company, params, 
   const notice = (own: boolean) => landed?.state === "ok" ? <TenantLandingNotice session={session} landing={landed} line={!own} /> : null;
   const view = await tenantRepairView(session, leaseId, params.id);
   if (view.state === "error") {
-    return <TenantRepairError locale={session.locale} retryHref={params.id && isUuid(params.id) ? `/t/repair?id=${params.id}` : "/t/repair"} />;
+    return <ReadError locale={session.locale} retryHref={params.id && isUuid(params.id) ? `/t/repair?id=${params.id}` : "/t/repair"} />;
   }
   if (view.state === "list") {
     const helper = link?.state === "ok" ? link.form : null, prefill = helper?.draft ?? undefined;
+    if (v4) return <>{notice(false)}<TenantRepairStartV4 view={view} session={session} leaseId={leaseId} company={company} params={params} helper={helper} closed={link?.state === "none"}
+      labels={newRepairLabels(t, session.locale, company)} ticket={actions.ticket} /></>;
     // B-064: a notification whose repair is no longer in this lease's list lands on the list WITH the line, never silently.
-    return <>{notice(false)}<TenantRepairListV3 repairs={view.repairs} locale={session.locale} calendar={session.calendar}
+    return <>{notice(false)}<TenantRepairListV3 repairs={view.repairs} visits={await openVisits(session, leaseId, view)} locale={session.locale} calendar={session.calendar}
       shared={view.shared ? { items: view.shared, categoryLabel: r => r.repairCategory ?? t(REPAIR_CAT_KEY[r.category] ?? "i_cat_other") } : undefined}
       notices={<>
         <NewRepairError t={t} error={link?.state === "none" ? "errors.notFound" : params.error} locale={session.locale} company={company} />
@@ -146,6 +152,8 @@ async function TenantRepairBody({ session, leaseId: pageLease, company, params, 
         ? <NewRepairVisitForm leaseId={leaseId} prefill={prefill} helperDraft={helper?.draftId} fromHelper={helper !== null} requestId={globalThis.crypto.randomUUID()} action={actionTenantRepairV3} labels={newRepairLabels(t, session.locale, company)} />
         : <NewRepairForm t={t} leaseId={leaseId} prefill={prefill} helperDraft={helper?.draftId} fromHelper={helper !== null} action={actions.ticket} />} /></>;
   }
+  if (v4) return <>{notice(true)}<TenantRepairOpenV4 view={view} session={session} company={company} params={params} group={link?.state === "ok"} refused={repairRefused(session.locale, company)}
+    kept={keptVisit(view.repair, params)} cancel={actions.cancel} /></>;
   const { repair } = view;
   const confirming = params.cancel === "1" && repair.status === "open";
   // GS-02 save error: the sheet reopens with the slots the tenant had ticked (`slots`), and 「再試一次」 keeps them.

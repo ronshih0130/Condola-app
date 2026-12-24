@@ -14,6 +14,7 @@ const enMonth = (ym: string) => enMonths[Number(ym.slice(5, 7)) - 1] ?? ym;
 const copy = {
   "zh-TW": {
     tabs: { home: "首頁", pay: "繳款", repair: "報修", messages: "訊息", more: "更多" },
+    switchLease: "切換租約",
     context: "{name} 你好｜{place}",
     contextNoName: "{place}",
     contextNoPlace: "{name} 你好",
@@ -28,6 +29,8 @@ const copy = {
     details: "查看明細",
     charges: { rent: "租金", utility: "電費", deposit: "押金", other: "其他", offset: "抵扣" },
     total: "合計",
+    // Design 2026-12-24: once part of the bill is paid.
+    billTotal: "帳單金額", paidSoFar: "已繳", stillDue: "還差",
     reported: "已回報 {amount}，等{company}確認。",
     // TEN-51-AC5 (CoS 12/21): home cannot know the payee without the audited gateway, so it names no party.
     reportedHome: "已回報 {amount}，等待確認。",
@@ -38,6 +41,8 @@ const copy = {
     repairTitle: "報修・{title}",
     steps: { reported: "已回報", dispatched: "已派工", working: "處理中" },
     viewProgress: "看進度",
+    // For 7 days after the repair was finished.
+    repairDone: "{repair}已完成。", repairUnnamed: "報修", viewRepair: "查看報修",
     readFailed: "目前無法載入，請再試一次。",
     retry: "再試一次",
     month: zhMonth,
@@ -46,6 +51,7 @@ const copy = {
   },
   en: {
     tabs: { home: "Home", pay: "Pay", repair: "Maintenance requests", messages: "Messages", more: "More" },
+    switchLease: "Switch lease",
     context: "Hello {name} · {place}",
     contextNoName: "{place}",
     contextNoPlace: "Hello {name}",
@@ -59,6 +65,7 @@ const copy = {
     details: "View details",
     charges: { rent: "Rent", utility: "Electricity", deposit: "Security deposit", other: "Other", offset: "Credit" },
     total: "Total",
+    billTotal: "Bill total", paidSoFar: "Paid", stillDue: "Still due",
     reported: "Reported {amount}, waiting for {company} to confirm.",
     reportedHome: "Reported {amount}, waiting for confirmation.",
     waiting: "A tick appears here once confirmed.",
@@ -68,6 +75,7 @@ const copy = {
     repairTitle: "Maintenance request · {title}",
     steps: { reported: "Reported", dispatched: "Dispatched", working: "In progress" },
     viewProgress: "View progress",
+    repairDone: "{repair} is done.", repairUnnamed: "The repair", viewRepair: "View maintenance request",
     readFailed: "This is temporarily unavailable. Please try again.",
     retry: "Try again",
     month: enMonth,

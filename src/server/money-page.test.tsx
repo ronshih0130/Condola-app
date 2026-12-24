@@ -689,7 +689,8 @@ test("MGT-136-AC1: live mount uses only the single recurring invoice projection,
   const page = compile(source("src/components/v3/m/money/page.tsx"), {
     "next/navigation": { redirect: () => assert.fail("no bill= link here") },
     "../../../../server/b086-screenshots": {}, "./screenshot": {}, "./money": { MoneyPage: view },
-    "../../../../server/mgt195-after-confirm": {}, "./confirmed-line": {},
+    "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/staff-money": { moneyParamsV4: (params: unknown) => params, StaffMoneyV4: () => null },
+    "../../../../server/line/staff-note": { paymentLineNotes: async () => new Map() }, "../../../../server/mgt195-after-confirm": {}, "./confirmed-line": {},
     "./reject-feedback": { MoneyRejectFeedback },
     "../../../../server/money-page": { ...model, readMoneyPage: (s: Session, p: Model.MoneyParams) => model.readMoneyPage(s, p, readerDeps) },
     "../../../../server/b124-lease-end": { leaseEndEnabledForOrg: async () => leaseEndOn, canStopBills: () => false, canReadStops: () => true },
@@ -838,4 +839,11 @@ test("MGT-200-AC6: a visit from 月結 keeps its month in every link and offers 
   for (const value of [...from.matchAll(/name="returnTo" value="([^"]*)"/g)]) assert.match(value[1], /&amp;close=2025-12$/);
   assert.doesNotMatch(render({ tab: "yours" }), /前往月結|close=/, "without a visit from 月結 the page is unchanged");
   assert.doesNotMatch(render({ close: "2025-12", session: { ...session, role: "manager" } }), /前往月結/, "a manager can't close a month");
+});
+
+test("after-start 12/23: nothing due today is no filter, but the one that is chosen stays so that it can be left", () => {
+  const none = { ...summaryBills, counts: { ...bills.counts, due_today: 0 } };
+  assert.doesNotMatch(render({ bills: none }), /money-summary-due_today/);
+  assert.match(render({ bills: none, tab: "needs_due_today" }), /aria-pressed="true"[^>]*data-testid="money-summary-due_today"/);
+  assert.match(render({ bills: summaryBills }), /money-summary-due_today/);
 });

@@ -15,6 +15,7 @@ import { buildStoredConsent } from "./consent";
 import { openSettlement } from "./deposit-settlement";
 import { confirmPayment, createLease, createProperty, uploadSignedLeasePdf } from "./domain";
 import { EsignRepo } from "./esign/repo";
+import { joinSigners } from "./esign/signing-party-fixture";
 import { confirmedPayment } from "./mgt195-after-confirm";
 import { issueMoveInInvoice } from "./move-in-invoice";
 import { moveInPreview } from "./move-in-preview";
@@ -69,6 +70,7 @@ async function record(leaseId: string, amount: number) {
 async function online(leaseId: string) {
   const repo = new EsignRepo({ check: async () => true }, undefined, () => true);
   const staff = { ...admin, kind: "staff" as const }, caseId = randomUUID(), versionId = randomUUID();
+  await joinSigners(h.db, leaseId, { owner: [USERS.owner], tenant: [USERS.tenant] });
   let state = await repo.createCase(staff, { leaseId, caseId, versionId, body: "Synthetic contract", pdfBytes: pdf.bytes,
     signers: [{ id: USERS.owner, role: "owner", email: "owner@example.com" }, { id: USERS.tenant, role: "tenant", email: "tenant@example.com" }] });
   const at = new Date().toISOString(), expiresAt = new Date(Date.now() + 86400000).toISOString();

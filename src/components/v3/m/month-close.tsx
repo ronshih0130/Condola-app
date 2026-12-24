@@ -3,11 +3,14 @@ import Link from "@/components/link";
 import { makeT, translate, type Locale } from "@/i18n";
 import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
+import { leftOverCopy } from "@/i18n/lanes/brand-v3-left-over";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
 import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
 import { closeStatus, reconciles, type CloseChecks } from "@/server/b3-month-close";
 import { adjacentMoneyMonth, moneyHref } from "@/server/money-page";
 import { holdsClose, missingKey, toConfirm, unreadKey, type ReportProblem } from "@/server/owner-report-problem";
+import { closeLeftText } from "@/server/report-left-over-close";
+import type { MonthLeft } from "@/server/report-left-over-rules";
 import { statementSignedMoney } from "@/server/statement-format";
 import { MonthCloseConfirm } from "./month-close-confirm";
 
@@ -57,22 +60,28 @@ type Props = {
   /** The current month (YYYY-MM): a month of another year is named with its year. */
   today: string;
   checks: CloseChecks;
+  /** MGT-228-AC10: what the month's reports couldn't deduct, for staff who may read owner reports. */
+  left?: MonthLeft | "unreadable";
   action: (form: FormData) => Promise<void>;
 };
 
-export function MonthCloseChecklist({ locale, month, today, checks, action }: Props) {
+export function MonthCloseChecklist({ locale, month, today, checks, left = [], action }: Props) {
   const t = makeT(locale), copy = monthCloseCopy(locale), money = moneyPageCopy(locale);
   const period = monthLabel(month, today, locale);
   const text = (key: keyof typeof copy, n = 0) => translate(copy, key, { month: period, n });
+  const leftText = closeLeftText(left, locale);
+  const leftLine = leftText && <p data-testid="close-left-over">{leftText}</p>, leftLink = <Link className="btn" href={`/m/statements?month=${month}`}>{leftOverCopy(locale).view}</Link>;
   if (checks.closedAt !== null) {
     return <section className="v3-close" data-closed-at={checks.closedAt}>
-      <header><div><h1>{text("closed")}</h1><p>{text("closedHint")}</p></div></header>
+      <header><div><h1>{text("closed")}</h1><p>{text("closedHint")}</p>{leftLine}</div>{leftLine && leftLink}</header>
     </section>;
   }
   const { passed, pending, enabled } = closeStatus(checks);
   const problems = checks.reportProblems ?? [];
   // CoS 2026-12-23: what nobody in the company can put right only warns.
   const warnings = problems.filter(problem => !holdsClose(problem));
+  // MGT-218-AC4: it only warns too, since the cost can have been entered elsewhere.
+  const unbooked = checks.unbooked?.count ? checks.unbooked : null, looks = warnings.length + (unbooked ? 1 : 0);
   const { unread, missing } = toConfirm(problems);
   /** A box that is never ticked in advance. It names the owners, and carries exactly the reports it is about. */
   function tick(name: string, about: ReportProblem[], key: (problem: ReportProblem) => string, one: "confirmUnread" | "confirmMissing", all: "confirmUnreadAll" | "confirmMissingAll") {
@@ -87,10 +96,12 @@ export function MonthCloseChecklist({ locale, month, today, checks, action }: Pr
   const earlier = checks.earlier ? { month: monthLabel(checks.earlier, checks.earlier.slice(0, 4) === month.slice(0, 4) ? today : month, locale) } : null;
   // MGT-203-AC4: a month that hasn't ended is never done, so its lead gives the reason instead; nothing is said twice.
   // MGT-182: what is only a warning is counted in the lead, so 「所有項目皆已處理完」 never stands above one.
-  const waits = pending === 0 && (checks.notEnded || (warnings.length > 0 && earlier !== null));
-  const lead = !waits ? pending === 0 ? warnings.length ? text("leadWarnings", warnings.length) : text("leadDone") : text("lead", pending) : earlier ? translate(copy, "earlier", earlier) : text("notEnded");
+  const waits = pending === 0 && (checks.notEnded || (looks > 0 && earlier !== null));
+  const lead = !waits ? pending === 0 ? looks ? text("leadWarnings", looks) : text("leadDone") : text("lead", pending) : earlier ? translate(copy, "earlier", earlier) : text("notEnded");
   const unavailable = brandV3OwnerStateCopy(locale).error;
-  function row(key: keyof typeof passed, label: string, link: string | null, href: string | null, detail?: React.ReactNode) {
+  // MGT-228-AC10: it stands under 「屋主報表都已完成」 only, so never while a report is missing or has to be corrected.
+  const leftOver = checks.statements === 0 && passed.statements && !problems.length && leftLine;
+  function row(key: keyof typeof passed, label: string, link: string | null, href: string | null, detail?: React.ReactNode, more?: React.ReactNode) {
     const value = checks[key];
     const missing = value === null || value === "retry";
     const look = key === "statements" && passed[key] && warnings.length > 0;
@@ -108,12 +119,13 @@ export function MonthCloseChecklist({ locale, month, today, checks, action }: Pr
       {/* Design 12/21: a feature that is off keeps its row title and shows 未啟用 where the 「去…」 button sits. */}
       {value === "off" ? <span className="close-status" data-status="off">{copy.off}</span> :
         href && !missing && !passed[key] && <Link className="btn" href={href.includes("?") ? href : `${href}?month=${month}`}>{link}</Link>}
+      {more}
     </li>;
   }
   return <form className="v3-close" action={action} key={month}>
     <input type="hidden" name="month" value={month} data-testid="close-month" />
     <header>
-      <div><h1>{lead}</h1><p>{text("hint")}</p>{earlier ? <p role="note" data-testid="close-month-earlier">{waits ? null : <>{translate(copy, "earlier", earlier)}{" "}</>}
+      <div><h1>{lead}</h1><p>{pending > 0 ? `${copy.hintFirst}${locale === "en" ? " " : ""}` : null}{text("hint")}</p>{earlier ? <p role="note" data-testid="close-month-earlier">{waits ? null : <>{translate(copy, "earlier", earlier)}{" "}</>}
         <Link href={`/m/close?month=${checks.earlier}`}>{translate(copy, "goEarlier", earlier)}</Link></p>
         : checks.notEnded && !waits ? <p role="note" data-testid="close-month-not-ended">{text("notEnded")}</p> : null}</div>
       {tick("unreadReports", unread, unreadKey, "confirmUnread", "confirmUnreadAll")}
@@ -129,9 +141,16 @@ export function MonthCloseChecklist({ locale, month, today, checks, action }: Pr
         : checks.statements === 0 ? copy.statementsDone : text("statements", checks.statements),
         checks.changed ? copy.correct : copy.prepare, problems.some(problem => problem.kind === "missing") || (checks.reportProblems && !checks.statements && !checks.undelivered) ? null : "/m/statements",
         <>{checks.changed > 0 && <p>{text("changed")}</p>}{checks.undelivered ? <p>{text("undelivered", checks.undelivered)}</p> : null}
-          {problems.map(problem => <ReportLine key={`${problem.kind}:${unreadKey(problem)}`} problem={problem} closing={month} today={today} locale={locale} />)}</>)}
+          {problems.map(problem => <ReportLine key={`${problem.kind}:${unreadKey(problem)}`} problem={problem} closing={month} today={today} locale={locale} />)}{leftOver}</>, leftOver && leftLink)}
       {row("expenses", checks.expenses === null ? t("i_nav_expenses") : checks.expenses === 0 ? copy.expensesDone : text("expenses", checks.expenses), copy.confirm, "/m/expenses",
         !passed.expenses && <p>{copy.expenseNote}</p>)}
+      {unbooked && <li data-check="unbooked" data-passed="look" data-testid="close-unbooked">
+        <svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="10" cy="10" r="8.5" /><path d="M10 5.5v5M10 14v.2" />
+        </svg>
+        <div><strong>{unbooked.count === 1 ? copy.unbookedOne : text("unbooked", unbooked.count)}</strong></div>
+        {unbooked.repairId && <Link className="btn" href={`/m/tickets/${unbooked.repairId}`}>{leftOverCopy(locale).view}</Link>}
+      </li>}
       {row("reports", checks.reports === null ? copy.reportsTitle : checks.reports === 0 ? copy.reportsDone : text("reports", checks.reports), copy.reviewReports,
         moneyHref(checks.reportsMonth ?? month, "yours", undefined, month), !passed.reports && <p>{copy.reportsNote}</p>)}
       {row("totals", checks.totals === null ? money.due + " − " + money.confirmed : passed.totals ? copy.balanced : copy.unbalanced, copy.review, "/m/bank",

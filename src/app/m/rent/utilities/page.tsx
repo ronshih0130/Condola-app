@@ -31,7 +31,7 @@ import { againCopy } from "@/i18n/lanes/brand-v3-electricity-again";
 import { ReadingOverlap, ReadingRefusal, readingRefusal } from "@/components/v3/m/utilities/reading-refusal";
 import { fill, readingCopy, readingMonth } from "@/i18n/lanes/brand-v3-reading";
 import { readingView } from "@/server/utility-last-reading";
-import { electricityReview, registeredMonth } from "@/server/utility-correction";
+import { electricityReview, registeredMonth, typedMonth } from "@/server/utility-correction";
 
 export const dynamic = "force-dynamic";
 export const fetchCache = "force-no-store";
@@ -121,6 +121,9 @@ export default async function UtilityPostingPage({
   // MGT-220: a month that is registered shows its registration, however the page was opened.
   const registeredId = v3 && !opened && selected ? await registeredMonth(session, selected.id, month) : null;
   const registration = opened ?? (registeredId ? await utilityRunDetail(session, registeredId) : null);
+  // A month with only a 試算, chosen again: its form opens with what was typed for it. A blank one could be registered without the bill. The
+  // result isn't shown: it stands as it was at that 試算. After a refusal, what was typed last stands in the form instead.
+  const kept = v3 && canPost && selected && !registration && !params.error ? await typedMonth(session, selected.id, month) : null;
   const correctionDetail = registration && (registration.run.status === "posted" || registration.run.status === "pending_repost") ? registration : null;
   const formSpaces = correctionDetail ? correctionDetail.correctionSpaces : selected?.spaces ?? [];
   const canPrepare = !!selected && (correctionDetail ? correctionDetail.correctionAvailable : selected.spaces.length > 0);
@@ -138,12 +141,17 @@ export default async function UtilityPostingPage({
     : period;
   // 3.0 only, as above: the figures to continue from, what was typed, and the way on after a refusal.
   // What was typed goes back only into the form it was typed in: the same unit and month.
-  const typedHere = !v3 || (params.unit === selected?.id && params.month === formPeriod.start.slice(0, 7));
+  // And only after a refusal: a link on its own puts nothing into the form.
+  const typedHere = !!params.error && (!v3 || (params.unit === selected?.id && params.month === formPeriod.start.slice(0, 7)));
   const reading = selected ? await readingView(session, { unitId: selected.id, spaceIds: formSpaces.map((space) => space.space_id), month: formPeriod.start.slice(0, 7), error: params.error, reviewed: review?.inputs, ...(typedHere ? { typed: params.typed, rate: params.rate } : {}) }) : null;
+  // 3.0: the empty field is named. 「請輸入金額」 names no field of this form. A row with one of its two figures first: that one is certain.
+  const refusedAmount = v3 && typedHere && params.error === "errors.amount", noRate = refusedAmount && params.rate !== undefined && !params.rate.trim();
+  const typedRows = Object.entries(reading?.typed ?? {}), emptyRow = typedRows.find(([, row]) => !row.prev !== !row.curr) ?? typedRows.find(([, row]) => !row.prev && !row.curr);
+  const empty = refusedAmount && !noRate && emptyRow ? `${emptyRow[1].prev ? "curr" : "prev"}:${emptyRow[0]}` : null;
   const rc = readingCopy(session.locale);
   const monthValue = (registration?.run.period_start ?? period.start).slice(0, 7);
   const ec = againCopy(session.locale);
-  const again = params.again ?? review?.again;
+  const again = (typedHere ? params.again : undefined) ?? review?.again;
   const registered = v3 ? correctionDetail : null;
   // As it is today: its cost can have been corrected or voided on 支出.
   const registeredBill = registered && registered.correctionBillMajor !== null ? toMinor(Number(registered.correctionBillMajor)) : null;
@@ -159,15 +167,15 @@ export default async function UtilityPostingPage({
   const fields = formSpaces.map((space) => {
     const prior = registration?.lines.find((line) => (line.room_id ?? registration.run.unit_id) === space.space_id);
     const saved = correctionDetail?.correctionSpaces.find((item) => item.space_id === space.space_id);
-    const last = reading?.last[space.space_id];
+    const last = reading?.last[space.space_id], before = kept?.readings.get(space.space_id);
     return { space, last, kwh: String(saved?.kwh ?? prior?.usage ?? ""),
-      prev: readingValue(saved?.previousKwh ?? prior?.previousKwh ?? (registration || last?.blank ? null : last?.kwh)), curr: readingValue(saved?.currentKwh ?? prior?.currentKwh) };
+      prev: readingValue(saved?.previousKwh ?? prior?.previousKwh ?? before?.previousKwh ?? (registration || last?.blank ? null : last?.kwh)), curr: readingValue(saved?.currentKwh ?? prior?.currentKwh ?? before?.currentKwh) };
   });
   const head = selected ? <>
-          <div className="row" data-testid="utility-method" style={{ gap: 16, alignItems: "center", background: "#F6EEE6", borderRadius: 10, padding: "10px 14px" }}>
+          <div className="row wrap" data-testid="utility-method" style={{ gap: 16, alignItems: "center", background: "#F6EEE6", borderRadius: 10, padding: "10px 14px" }}>
             <span>{t("i_split")}：<b>{methodLabel(t, formSpaces[0]?.method ?? null)}</b></span>
-            <span>{t("i_rate")}：<b>NT$</b></span>
-            <input className="inp" name="rate" data-testid="utility-rate" inputMode="decimal" defaultValue={reading?.rate ?? (registration ? String(registration.rateMajor) : selected.rate)} style={{ maxWidth: 120 }} />
+            <span className="row" style={{ gap: 16, alignItems: "center" }}><span style={{ whiteSpace: "nowrap" }}>{t("i_rate")}：<b>NT$</b></span>
+              <input className="inp" name="rate" data-testid="utility-rate" inputMode="decimal" defaultValue={reading?.rate ?? (registration ? String(registration.rateMajor) : kept?.rateMajor != null ? String(kept.rateMajor) : selected.rate)} style={{ maxWidth: 120 }} /></span>
             <Link href={`/m/properties/${selected.propertyId}/edit`} style={{ marginLeft: "auto" }}>{t("i_utility_settings")}</Link>
           </div>
           <h3 style={{ marginTop: 16 }}>{t("i_utility_section_bill")}</h3>
@@ -179,7 +187,8 @@ export default async function UtilityPostingPage({
     <>
       <PageHeader title={t("i_utility_title")} crumb={<Link href="/m/rent">{t("i_rentroll_title")}</Link>} />
       {taipower || v3 ? <link rel="stylesheet" href="/brand/v3/taipower.css" /> : null}
-      <ErrorBanner t={t} error={unanswered || (v3 && (readingRefusal(params.error) || (registered && params.error === "errors.utilityAgain"))) ? undefined : params.error} />
+      {noRate ? <div className="alert bad" role="alert" data-testid="utility-incomplete" style={{ marginBottom: 12 }}>{t("i_field_incomplete", { field: t("i_rate") })}</div> : null}
+      <ErrorBanner t={t} error={noRate || empty || unanswered || (v3 && (readingRefusal(params.error) || (registered && params.error === "errors.utilityAgain"))) ? undefined : params.error} />
       {v3 ? <ReadingRefusal locale={session.locale} error={params.error} billed={reading?.billed ?? null} order={reading?.order} unit={selected ?? null}
         rooms={formSpaces.filter((space) => space.space_id !== selected?.id && reading?.order?.spaces.includes(space.space_id)).map((space) => space.space_label)} /> : null}
       {params.saved === "posted" && registration?.run.status === "posted" ? <div className="alert ok" data-testid="utility-saved">{t("i_utility_saved")}</div> : null}
@@ -219,7 +228,7 @@ export default async function UtilityPostingPage({
       ) : null}
       {canPost && correctionDetail && !canPrepare && <p role="status">{archiveCopy(session.locale).unavailable}</p>}
       {canPost && selected && canPrepare ? (
-        <form className="card pad" action={actionPrepareUtility} style={{ maxWidth: 760 }} data-testid="utility-form" key={v3 && selected ? `${selected.id} ${formPeriod.start} ${registration?.run.id ?? ""} ${review?.id ?? ""} ${params.saved ?? ""} ${params.error ?? ""}` : undefined}>
+        <form className="card pad" action={actionPrepareUtility} style={{ maxWidth: 760 }} data-testid="utility-form" key={v3 && selected ? `${selected.id} ${formPeriod.start} ${registration?.run.id ?? kept?.id ?? ""} ${review?.id ?? ""} ${params.saved ?? ""} ${params.error ?? ""}` : undefined}>
           <input type="hidden" name="unitId" value={selected.id} />
           {correctionDetail && <input type="hidden" name="sourceRunId" value={correctionDetail.run.id} />}
           <input type="hidden" name="periodStart" value={formPeriod.start} />
@@ -229,10 +238,10 @@ export default async function UtilityPostingPage({
             registered={registered && fill(registeredBill === null ? ec.registeredNoBill : ec.registered, { month: readingMonth(monthValue, session.locale), bill: money(registeredBill ?? 0, registered.run.currency),
               tenants: money(registered.lines.reduce((sum, line) => line.bearer === "tenant" ? sum + Number(line.amount) : sum, 0), registered.run.currency) })}
             sums={reading?.sums ? fill(ec[`later${kindKey}`], { month: readingMonth(reading.sums, session.locale) }) : null}
-            one={params.meters !== undefined ? params.meters !== "2" : review ? !review.typed.twoMeters : reading?.one === true}
-            values={{ bill: registered?.correctionBillMajor ?? "", total: registered ? readingValue(registered.correctionTotalKwh) : "",
+            one={typedHere && params.meters !== undefined ? params.meters !== "2" : review ? !review.typed.twoMeters : reading?.one === true}
+            values={{ bill: (registered ? registered.correctionBillMajor : (registration ?? kept)?.typed?.billMajor) ?? "", total: readingValue(registered ? registered.correctionTotalKwh : (registration ?? kept)?.typed?.totalKwh),
               ...Object.fromEntries(fields.flatMap(({ space, prev, curr }) => [[`prev:${space.space_id}`, prev], [`curr:${space.space_id}`, curr]])) }}
-            typed={typedFields}
+            typed={typedFields} empty={empty} asks={{ prev: rc.emptyPrev, curr: rc.emptyCurr }}
             spaces={fields.map(({ space, last, kwh }) => ({ id: space.space_id, name: space.space_label, label: `${space.space_label} · ${space.tenant || t("i_vacant")} · ${methodLabel(t, space.method)}`, kwh,
               last: last ? { kwh: last.kwh, sums: last.sums === true, source: fill(rc.source, { month: readingMonth(last.month, session.locale), kwh: String(last.kwh) }),
                 filled: correctionDetail || last.blank ? null : last.sameTenant ? rc.filled : rc.filledOther, differs: rc.differs } : null }))} /> : <>
@@ -240,11 +249,11 @@ export default async function UtilityPostingPage({
           <div className="grid2">
             <div className="fg">
               <label className="f">{t("i_bill_total")}</label>
-              <input className="inp" name="billTotal" data-testid="utility-bill" inputMode="decimal" defaultValue={params.bill ?? (correctionDetail ? correctionDetail.correctionBillMajor ?? "" : "")} />
+              <input className="inp" name="billTotal" data-testid="utility-bill" inputMode="decimal" defaultValue={(typedHere ? params.bill : undefined) ?? (correctionDetail ? correctionDetail.correctionBillMajor ?? "" : "")} />
             </div>
             <div className="fg">
               <label className="f">{t("i_utility_total_kwh")}</label>
-              <input className="inp" name="totalKwh" data-testid="utility-total-kwh" inputMode="decimal" defaultValue={params.kwh ?? (correctionDetail ? readingValue(correctionDetail.correctionTotalKwh) : "")} />
+              <input className="inp" name="totalKwh" data-testid="utility-total-kwh" inputMode="decimal" defaultValue={(typedHere ? params.kwh : undefined) ?? (correctionDetail ? readingValue(correctionDetail.correctionTotalKwh) : "")} />
             </div>
           </div>
           {formSpaces.length > 0 && formSpaces.every((space) => space.method === "even") ? (
@@ -375,7 +384,8 @@ export default async function UtilityPostingPage({
           ) : null}
         </div>
       ) : null}
-      <div className="card" style={{ marginTop: 16 }}>
+      {/* Nothing registered yet says nothing about the split: 「尚未設定電費」 stands above, only when no unit has one. */}
+      {board.runs.length === 0 && board.runPage === 1 ? null : <div className="card" style={{ marginTop: 16 }}>
         <div className="hd">
           <h3>{t("i_utility_runs")}</h3>
         </div>
@@ -383,9 +393,7 @@ export default async function UtilityPostingPage({
           {board.runPage > 1 && <Link className="btn sm" href={utilityHref({month, unit: selected?.id, historyUnit: params.historyUnit, runPage: board.runPage - 1})}>{t("i_utility_prev")}</Link>}
           {board.runHasMore && <Link className="btn sm" href={utilityHref({month, unit: selected?.id, historyUnit: params.historyUnit, runPage: board.runPage + 1})}>{t("i_utility_next")}</Link>}
         </div>
-        {board.runs.length === 0 ? (
-          units.size > 0 ? <ManagementEmptyState session={session} page="UTIL" actionHref={selected ? `/m/properties/${selected.propertyId}/edit` : undefined} /> : null
-        ) : (
+        {board.runs.length === 0 ? null : (
           <table className="t">
             <tbody>
               {board.runs.map((run) => (
@@ -404,7 +412,7 @@ export default async function UtilityPostingPage({
             </tbody>
           </table>
         )}
-      </div>
+      </div>}
     </>
   );
 }

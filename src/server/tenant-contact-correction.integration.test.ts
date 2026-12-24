@@ -222,8 +222,6 @@ test("MGT-177-AC9 a second company using the login protects it even when staff c
 test("MGT-177-AC9 LINE reissue uses the corrected wizard login both directly and with email proof",async()=>{
   const prior=process.env.ESIGN_EMAIL_SECRET;
   process.env.ESIGN_EMAIL_SECRET=randomUUID();
-  await query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'",[{enabled:true,allowed_org_ids:[ORG_ID],expires_at:"2099-01-01T00:00:00Z"}]);
-  await query(`UPDATE organizations SET feature_flags=feature_flags||'{"plt59_line_join":true}'::jsonb WHERE id=$1`,[ORG_ID]);
   try {
     for(const codeRequired of [false,true]){
       const f=await wizardTenant(), intent=await edit(f);
@@ -253,7 +251,6 @@ test("MGT-177-AC9 LINE reissue uses the corrected wizard login both directly and
     }
   } finally {
     if(prior===undefined)delete process.env.ESIGN_EMAIL_SECRET;else process.env.ESIGN_EMAIL_SECRET=prior;
-    await query("UPDATE organizations SET feature_flags=feature_flags-'plt59_line_join' WHERE id=$1",[ORG_ID]);
   }
 });
 
@@ -286,10 +283,7 @@ test("MGT-177-AC9 shared contact with a tenant invitation: same transaction, act
   await assert.rejects(waiting.callback(started),dead);
   assert.equal(await verified.run(true),404);
   assert.deepEqual(await lineTransaction(c=>inviteJoinViewOn(c,verified.flow,verified.proof)),{lineJoin:true,joinDead:true});
-  await query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'",[{enabled:true,allowed_org_ids:[ORG_ID],expires_at:"2099-01-01T00:00:00Z"}]);
-  await query(`UPDATE organizations SET feature_flags=feature_flags||'{"plt59_line_join":true}'::jsonb WHERE id=$1`,[ORG_ID]);
-  try { await assert.rejects(lineTransaction(c=>emailJoinContextOn(c,verified.flow,verified.proof)),dead); }
-  finally { await query("UPDATE organizations SET feature_flags=feature_flags-'plt59_line_join' WHERE id=$1",[ORG_ID]); }
+  await assert.rejects(lineTransaction(c=>emailJoinContextOn(c,verified.flow,verified.proof)),dead);
   assert.equal((await tenantPageInviteV3(staff,f.contact,f.lease))?.data.state,"none");
   assert.equal((await view(f,manager)).withdrawn,true);
   assert.equal((await view(f)).withdrawn,true);

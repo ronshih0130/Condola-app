@@ -46,7 +46,7 @@ async function fixture(): Promise<LinePush> {
     login_identity_id,identity_verified_at,notification_opt_in,consented_at,consent_text_key)
     VALUES($1,$2,$3,'linked',now(),true,$4,$5,now(),true,now(),'local-test')`, [ORG_ID, contact, channel, to, identity]);
   const notification = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
-    VALUES($1,$2,'ticket_status','local-test','en') RETURNING id`, [ORG_ID, contact])).rows[0].id;
+    VALUES($1,$2,'visit_proposed','local-test','en') RETURNING id`, [ORG_ID, contact])).rows[0].id;
   return { orgId: ORG_ID, notificationId: notification, claimId: randomUUID(), channelId: channel,
     persona: "tenant", to, identityPepper: pepper, messages: [{ type: "text", text: "local test" }] };
 }
@@ -173,7 +173,7 @@ for (const used of [180, 181]) test(`${used} blocks dispatch; skipped line_quota
   await dispatchLinePush(req, transport, env); await dispatchLinePush(req, transport, env);
   assert.equal(transport.calls.length, 0); await assertFallback(req, "line_quota");
   const second = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
-    SELECT org_id,recipient_contact_id,'ticket_status','local-test','en' FROM notifications WHERE id=$1 RETURNING id`, [req.notificationId])).rows[0].id;
+    SELECT org_id,recipient_contact_id,'visit_proposed','local-test','en' FROM notifications WHERE id=$1 RETURNING id`, [req.notificationId])).rows[0].id;
   await dispatchLinePush({ ...req, notificationId: second, claimId: randomUUID() }, transport, env);
   assert.equal((await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts WHERE channel='email'")).rows[0].n, 2);
   assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_quota_alerts")).rows[0].n, 1);
@@ -691,7 +691,7 @@ test("PLT-55-AC8/14 preference suppression skips locked rent attempts and preser
   await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_action)
     VALUES($1,'tenant',$2,false) ON CONFLICT(org_id,persona,contact_id) DO UPDATE SET handoff_action=false`, [ORG_ID, rent.recipient_contact_id]);
   const second = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
-    SELECT org_id,recipient_contact_id,'ticket_status','local-test','en' FROM notifications
+    SELECT org_id,recipient_contact_id,'visit_proposed','local-test','en' FROM notifications
     WHERE org_id=$1 AND id=$2 RETURNING id,recipient_contact_id`, [ORG_ID, req.notificationId])).rows[0];
   await enqueueDelivery(ORG_ID, "line_notification", rent.id, `contact:${rent.recipient_contact_id}`, "email");
   for (const sourceId of [req.notificationId, second.id]) {

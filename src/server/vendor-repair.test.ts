@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { vendorCostLine } from "../i18n/lanes/brand-v3-party-relay";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { issueUploadGrant, issueVendorUploadGrant, uploadGrantMatches, vendorUploadGrantMatches } from "./ticket-photos";
@@ -150,7 +151,6 @@ test("new vendor copy is in both catalogs and skips the banned words", () => {
     "i_vendor_done",
     "i_vendor_cost",
     "i_vendor_submit",
-    "i_vendor_sent",
     "i_vendor_job_closed",
     "i_vendor_photos",
     "i_vendor_done_photos",
@@ -166,7 +166,9 @@ test("new vendor copy is in both catalogs and skips the banned words", () => {
     for (const word of BANNED) assert.equal(zh[key].includes(word), false, `${key} ${word}`);
   }
   assert.match(zh.i_vendor_confirm, /屋主/);
-  assert.match(zh.i_vendor_sent, /屋主/);
+  // Spec-Change: MGT-218-AC9, the vendor no longer reads that the cost becomes 屋主's, and it says whether the company has checked it.
+  const sent = (checked: boolean) => vendorCostLine("zh-TW", { company: "安居物業", checked });
+  assert.deepEqual([sent(false), sent(true)], ["費用已送出，等安居物業核對。", "安居物業已核對費用。"]);
   assert.equal(zh.i_repair_internal, "僅管理公司可見");
   assert.equal(zh.i_repair_cancel_locked, "已安排廠商，如需取消請聯絡管理公司。");
   assert.equal(zh.i_vendor_record_only, "由你聯絡並安排廠商，Condola 只記錄指派資訊。");

@@ -214,9 +214,10 @@ test("PLT-81 the code card for tenants, owners and staff", { timeout: 120_000 },
     assert.equal(await at("invite-v3-line").isVisible(), true);
     await shot("card-line-button");
   });
-  await t.test("an owner isn't sent to LINE", async () => {
+  // Spec-Change: PLT-74-AC2, an owner whose page offers LINE is told so too; without LINE on the page the sentence stays as it was.
+  await t.test("an owner with LINE on the page", async () => {
     await open("ownerLine", { ...CODE, blocked: "day", wait: 0 });
-    assert.equal(await at("join-code-limit").innerText(), "寄送次數過多，請 24 小時後再試。");
+    assert.equal(await at("join-code-limit").innerText(), "寄送次數過多，請改用 LINE 加入，或 24 小時後再試。");
   });
   await t.test("whoever typed the address can change it", async () => {
     await open("choose", CODE);

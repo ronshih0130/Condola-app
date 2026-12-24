@@ -9,6 +9,7 @@ import ts from "typescript";
 import { StaffRepairForm } from "../components/v3/m/tickets/new-repair-form";
 import { RecordAnswerDialog } from "../components/v3/m/tickets/record-answer";
 import { TicketVisitCard } from "../components/v3/m/tickets/ticket-visit";
+import { agreementStop, visitStop } from "../components/v3/m/tickets/agreement-words";
 import { TenantRepairProgressV3, type VisitControls } from "../components/v3/tenant/repair";
 import { createPhoneAgreementController } from "../components/v3/vendor/vendor-visit-controller";
 import { PhoneAgreementDialog, type PhoneAgreementAsk } from "../components/v3/vendor/vendor-visit-phone";
@@ -316,6 +317,44 @@ test("after a cancelled join the card keeps its own line and shows what staff wr
   // A reopened repair waits for a new answer: VisitAgainCard asks for it, not this card.
   assert.doesNotMatch(ended(visit({ choice: null, slots: [], currentSlots: [], blocker: "no_choice" })), /<p>answer<\/p>/);
   assert.doesNotMatch(ended(null), /<p>answer<\/p>/);
+});
+
+test("Design 2026-12-24: where no time can be agreed with the vendor, the card says why instead of 「記下電話約好的時間」", () => {
+  const START = "2026-12-26T02:00:00.000Z", ready = { revoked: false, expiresAt: "2027-01-05T01:00:00+00", sharing: { approved: true, photos: [] } }, relay = (why: string | null) => ({ state: "ready", view: "estimate", relay: { why } }) as never;
+  const stop = (job: object | null | undefined, why: string | null = null) => agreementStop(job === undefined ? null : { job } as never, relay(why), AT);
+  assert.deepEqual([stop(ready), stop(undefined), stop({ ...ready, sharing: undefined }), stop(ready, "waiting")], [null, null, null, null], "nothing the page has read stops it");
+  assert.deepEqual([stop(null), stop({ ...ready, revoked: true }), stop({ ...ready, expiresAt: "2020-01-01 00:00:00+00" }), stop({ ...ready, sharing: { approved: false, photos: [] } })],
+    ["no_job", "link", "link", "unshared"].map(reason => ({ reason, said: false })));
+  // The line above has said it; it also knows what the job alone doesn't, e.g. for staff who may not open photos and so don't get `sharing`.
+  assert.deepEqual([stop(ready, "blocked_declined"), stop({ ...ready, sharing: undefined }, "blocked_unshared"), stop({ ...ready, revoked: true }, "blocked_link"), stop(null, "blocked_link")],
+    ["declined", "unshared", "link", "link"].map(reason => ({ reason, said: true })));
+  const why = { link: "廠商的連結已失效，要重新分享或重新派工。", unshared: "尚未把連結傳給廠商。請先確認分享內容。", declined: "廠商未接此案。", no_job: "待派工" } as const, reasons = Object.keys(why) as (keyof typeof why)[];
+  const card = (v: StaffVisit, reason: keyof typeof why | null, notice?: "vendor", said = false) => renderToStaticMarkup(<TicketVisitCard visit={v} ticketId={T1} subject="漏水" vendor="示範廠商" nowIso={AT} stop={reason && { reason, said }} notice={notice} />);
+  for (const reason of reasons) for (const said of [false, true]) {
+    for (const [v, notice] of [[visit()], [visit({ state: "question", start: START })], [visit({ state: "waiting", priorStart: START } as never)], [visit(), "vendor"]] as const) {
+      const out = card(v, reason, notice, said);
+      assert.equal(out.split(why[reason]).length, said ? 1 : 2, `${reason} ${v.state} ${notice} ${said}`); assert.doesNotMatch(out, /記下電話約好的時間|等師傅提時間/);
+    }
+    // A time that stands stays as it is, and so does a reason that comes first.
+    assert.doesNotMatch(card(visit({ state: "agreed", start: START }), reason), new RegExp(why[reason]));
+    assert.match(card(visit({ blocker: "work_not_allowed" }), reason), /估價核准後才能約到場時間。/);
+  }
+  for (const v of [visit(), visit({ state: "question", start: START })]) assert.match(card(v, null), /記下電話約好的時間/);
+  assert.match(card(visit(), null), /等師傅提時間/); assert.match(card(visit(), null, "vendor"), /記下電話約好的時間/);
+});
+
+test("MGT-146-AC2: the visit's own read says that the vendor hasn't accepted yet, and the card says it instead of the form", () => {
+  const line = "示範廠商尚未接單。接單後才能約到場時間。", refusal = "undecided" as const;
+  const card = (v: StaffVisit, notice?: "vendor", stop: ReturnType<typeof visitStop> = null) => renderToStaticMarkup(<TicketVisitCard visit={v} ticketId={T1} subject="漏水" vendor="示範廠商" nowIso={AT} notice={notice} stop={stop} />);
+  for (const notice of [undefined, "vendor"] as const) {
+    const out = card(visit({ refusal }), notice);
+    assert.equal(out.split(line).length, 2); assert.doesNotMatch(out, /記下電話約好的時間|等師傅提時間/);
+    assert.match(card(visit(), notice), /記下電話約好的時間/);
+  }
+  // What the page has read already comes first: it may stand in the line above.
+  assert.deepEqual([visitStop({ reason: "declined", said: true }, { refusal }), visitStop(null, { refusal }), visitStop(null, {}), visitStop(null, null)],
+    [{ reason: "declined", said: true }, { reason: "undecided", said: false }, null, null]);
+  assert.doesNotMatch(card(visit({ refusal }), undefined, { reason: "declined", said: true }), /尚未接單|記下電話約好的時間/);
 });
 
 test("the dialog asks for the times, and for the tenant only when there are several", () => {

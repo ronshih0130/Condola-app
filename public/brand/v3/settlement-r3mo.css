@@ -9,3 +9,5 @@
 .r3mo-remove-item{display:flex;justify-content:flex-end}
 /* MGT-193-AC4: the start page. */
 .r3mo-start p{margin:0 0 16px}.r3mo-start p:last-child{margin:0}.r3mo-start a.r3mo-text{display:flex;align-items:center;width:fit-content;min-height:44px;margin-top:8px;color:var(--c-primary);font-weight:600;text-decoration:underline}
+/* The agreed deposit isn't recorded as received. */
+.r3mo-unrecorded{display:block}.r3mo-unrecorded p{margin:0 0 4px}.r3mo-unrecorded a.r3mo-text{display:flex;align-items:center;width:fit-content;min-height:44px;color:var(--c-primary);font-weight:600;text-decoration:underline}.r3mo-unrecorded label{display:flex;align-items:center;gap:8px;min-height:44px}.r3mo-unrecorded input[type=checkbox]{width:20px;min-height:20px;flex:none;margin:0}

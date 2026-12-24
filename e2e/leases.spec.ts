@@ -5,7 +5,7 @@ async function roomValue(page: Page, propertyName: string, label: string) {
   const options = page.getByTestId("lease-room").locator("option");
   const count = await options.count();
   for (let index = 0; index < count; index += 1) {
-    const text = (await options.nth(index).innerText()).replace(/\s+/g, " ").trim();
+    const text = (await options.nth(index).innerText()).replace(/\s+/g, " ").trim().replace(/ · (?:租約到 .*|已出租|Lease ends .*|Let)$/, "");
     if (text.includes(propertyName) && text.endsWith(` ${label}`)) {
       return options.nth(index).getAttribute("value");
     }

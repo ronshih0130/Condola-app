@@ -7,6 +7,7 @@ import { acceptInvite } from "./auth";
 import { query, withClient } from "./db";
 import { ORG_ID, USERS } from "./ids";
 import { joinWithCode, notForTheCode, provedJoin } from "./join-code-test-helper";
+import { sendInviteEmailCode } from "./line/invite-email-code";
 import { acceptLineLink, callbackLineLogin, createLineFlow, randomProof, startLineLogin } from "./line/login-link";
 import { LineError } from "./line/login-token";
 import { hashInviteToken, issuePortalInvite, savePortalInviteSecret } from "./portal-invite";
@@ -27,7 +28,7 @@ export async function setup() {
   process.env.DEMO_MODE = "true";
   process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex");
   await resetAndSeed();
-  const platformKeys = ["line_platform", "line_tenant_portal", "line_owner_portal"];
+  const platformKeys = ["line_platform", "line_tenant_portal", "line_owner_portal", "plt59_line_join"];
   const priorOrgFlags = (await query<{ feature_flags: string }>("SELECT feature_flags::text FROM organizations WHERE id=$1", [ORG_ID])).rows[0].feature_flags;
   const priorPlatformSettings = (await query<{ key: string; value: string }>("SELECT key, value::text FROM platform_settings WHERE key=ANY($1::text[])", [platformKeys])).rows;
   // Existing S2b co-tenant-positive fixtures declare opt-in; no environment activation.
@@ -35,9 +36,10 @@ export async function setup() {
   staff.sessionId = await withClient(c=>insertTestAuthSession(c,staff.userId));
   process.env.DEMO_MODE = "false";
   process.env.LINE_PLATFORM_ENABLED = "true";
+  process.env.ESIGN_EMAIL_SECRET ??= randomBytes(32).toString("hex");
   globalThis.fetch = async () => { throw new Error("S2b forbids external HTTP"); };
   for (const key of platformKeys) {
-    await query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+    await query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID], ...(key === "plt59_line_join" ? { expires_at: "2099-01-01T00:00:00Z" } : {}) })]);
     await query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID,key]);
   }
   const channel = (await query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
@@ -46,7 +48,7 @@ export async function setup() {
   await query("SELECT app.b033_channel_verify($1)",[channel]);
   return async () => {
     globalThis.fetch = fetch;
-    for (const key of ["DEMO_MODE","ID_DOC_ENCRYPTION_KEY","LINE_PLATFORM_ENABLED"]) {
+    for (const key of ["DEMO_MODE","ID_DOC_ENCRYPTION_KEY","LINE_PLATFORM_ENABLED","ESIGN_EMAIL_SECRET"]) {
       if (prior[key] === undefined) delete process.env[key]; else process.env[key] = prior[key];
     }
     await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1", [ORG_ID, priorOrgFlags]);
@@ -108,13 +110,22 @@ export async function line(f: Fixture) {
         proof,resolve,async()=>jwt(url.searchParams.get("nonce")!),meta,{});
       return 200;
     },
-    // portalConsent mirrors the join panel's portal-consent checkbox (PLT-59 PR 3: required when joining without credentials).
-    run:async(verified=false,portalConsent?:"true")=> {
-      try { landed=(await acceptLineLink({flow:created.flow,...(verified?{}:{idToken:jwt()}),password,consentTextKey:"line.binding.v1",...(portalConsent?{portalConsent,shownTerms:await shownTerms()}:{})},proof,resolve,meta,"invite")).next; return 200; }
+    /** The code from the mail of an account that somebody uses already. LINE has confirmed the person before. */
+    code:async()=>{
+      let code="";
+      await sendInviteEmailCode(created.flow,proof,async mail=>{ code=/(\d{6})/.exec(mail.text)![1]; return {ok:true,messageId:"local",provider:"cloudflare"}; });
+      return code;
+    },
+    // portalConsent mirrors the join panel's portal-consent checkbox: every join with LINE needs it.
+    run:async(verified=false,portalConsent:"true"|null="true",emailCode?:string)=> {
+      try { landed=(await acceptLineLink({flow:created.flow,...(verified?{}:{idToken:jwt()}),consentTextKey:"line.binding.v1",...(portalConsent?{portalConsent,shownTerms:await shownTerms()}:{}),...(emailCode?{emailCode}:{})},proof,resolve,meta,"invite")).next; return 200; }
       catch(e) { if(e instanceof LineError) return e.status; throw e; }
     }
   };
 }
+
+/** Joined with LINE, a tenant or an owner. */
+export async function joinedWithLine(f: Fixture) { assert.equal(await (await line(f)).run(),200); }
 
 /** Includes all relevant refusal side effects without printing credentials. */
 export async function facts(f: Fixture) {

@@ -52,6 +52,8 @@ export type Mgt180LeaseRead =
       /** The effective session this read admitted (live custom role resolved); the page checks every key on it. Server only. */
       viewer: Session };
 
+/** The lease by its own id, then what belongs to it by theirs. OFFSET 0 keeps the planner from merging a step into the statement around it:
+ * right after an import it expects one property, and would then read every home of the company with every property. */
 export const MGT180_LEASE_SQL = `SELECT l.id::text, l.status::text, l.esign_status::text AS esign, btrim(l.currency::text) AS currency,
   l.rent_amount_minor::text AS "rentMinor", l.deposit_amount_minor::text AS "depositMinor", l.rent_frequency::text AS "rentFrequency",
   l.due_day AS "dueDay", l.start_date::text AS "startDate", l.end_date::text AS "endDate",
@@ -61,28 +63,31 @@ export const MGT180_LEASE_SQL = `SELECT l.id::text, l.status::text, l.esign_stat
   CASE WHEN l.first_period_basis IS NOT NULL THEN l.prorate_first_period END AS "savedProrate",
   p.id::text AS "propertyId", p.name AS "propertyName", u.id::text AS "unitId", u.label AS "unitLabel", u.rental_mode::text AS "rentalMode",
   r.id::text AS "roomId", r.label AS "roomLabel",
-  (SELECT count(*)::int FROM units ux WHERE ux.org_id = l.org_id AND ux.property_id = p.id AND ux.archived_at IS NULL) AS "unitCount",
+  (SELECT count(*)::int FROM (SELECT ux.org_id, ux.archived_at FROM units ux WHERE ux.property_id = p.id OFFSET 0) ux WHERE ux.org_id = l.org_id AND ux.archived_at IS NULL) AS "unitCount",
   CASE WHEN (l.target_room_id IS NOT NULL AND r.archived_at IS NOT NULL) OR (l.target_room_id IS NULL AND u.archived_at IS NOT NULL) THEN 'archived'
        WHEN p.archived_at IS NOT NULL OR u.archived_at IS NOT NULL THEN 'inherited' ELSE 'active' END AS "archiveState",
   (SELECT t.id::text FROM message_threads t WHERE t.org_id = l.org_id AND t.lease_id = l.id AND t.kind = 'lease' ORDER BY t.id LIMIT 1) AS "threadId",
   (statement_timestamp() AT TIME ZONE p.timezone)::date::text AS "propertyToday",
   o.name AS "companyName", o.firm_kind::text AS "firmKind",
-  coalesce((SELECT array_agg(c.display_name ORDER BY po.is_primary DESC, po.id) FROM property_owners po
-     JOIN contacts c ON c.org_id = po.org_id AND c.id = po.owner_contact_id
-    WHERE po.org_id = l.org_id AND po.property_id = p.id AND c.archived_at IS NULL
+  coalesce((SELECT array_agg(c.display_name ORDER BY po.is_primary DESC, po.id) FROM (SELECT po.id, po.org_id, po.owner_contact_id, po.is_primary, po.effective_from, po.effective_to FROM property_owners po WHERE po.property_id = p.id OFFSET 0) po
+     JOIN LATERAL (SELECT c.org_id, c.display_name, c.archived_at FROM contacts c WHERE c.id = po.owner_contact_id OFFSET 0) c ON c.org_id = po.org_id
+    WHERE po.org_id = l.org_id AND c.archived_at IS NULL
       -- The property's calendar day (the repo's inline form, as "propertyToday" above), not the database's current_date.
       AND po.effective_from <= (statement_timestamp() AT TIME ZONE p.timezone)::date
       AND (po.effective_to IS NULL OR po.effective_to >= (statement_timestamp() AT TIME ZONE p.timezone)::date)), '{}'::text[]) AS owners
-  FROM leases l
-  JOIN properties p ON p.id = l.property_id AND p.org_id = l.org_id
-  JOIN units u ON u.id = l.unit_id AND u.org_id = l.org_id
-  LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = l.org_id
+  FROM (SELECT l.id, l.org_id, l.property_id, l.unit_id, l.target_room_id, l.status, l.esign_status, l.currency, l.rent_amount_minor, l.deposit_amount_minor, l.rent_frequency,
+      l.due_day, l.start_date, l.end_date, l.terminated_on, l.moved_out_on, l.updated_at, l.signed_at, l.deposit_months, l.deposit_override_reason, l.first_period_basis, l.prorate_first_period
+      FROM leases l WHERE l.id = $2::uuid OFFSET 0) l
+  JOIN LATERAL (SELECT p.id, p.org_id, p.name, p.timezone, p.archived_at FROM properties p WHERE p.id = l.property_id OFFSET 0) p ON p.org_id = l.org_id
+  JOIN LATERAL (SELECT u.id, u.org_id, u.label, u.rental_mode, u.archived_at FROM units u WHERE u.id = l.unit_id OFFSET 0) u ON u.org_id = l.org_id
+  LEFT JOIN LATERAL (SELECT r.id, r.org_id, r.label, r.archived_at FROM rooms r WHERE r.id = l.target_room_id OFFSET 0) r ON r.org_id = l.org_id
   JOIN organizations o ON o.id = l.org_id
  WHERE l.org_id = $1 AND l.id = $2::uuid`;
 /** This lease's own tenants: primary then co-tenants (no occupants or guarantors), archived parties excluded. */
 export const MGT180_TENANTS_SQL = `SELECT c.id::text AS "contactId", c.display_name AS name, lp.role::text AS role,
   CASE WHEN $3::boolean THEN nullif(btrim(c.phone_e164), '') END AS phone
-  FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id AND c.org_id = lp.org_id
+  FROM (SELECT lp.id, lp.org_id, lp.lease_id, lp.contact_id, lp.role, lp.created_at FROM lease_parties lp WHERE lp.lease_id = $2::uuid OFFSET 0) lp
+  JOIN LATERAL (SELECT c.id, c.org_id, c.display_name, c.phone_e164, c.is_tenant, c.archived_at FROM contacts c WHERE c.id = lp.contact_id OFFSET 0) c ON c.org_id = lp.org_id
  WHERE lp.org_id = $1 AND lp.lease_id = $2::uuid AND lp.role IN ('primary', 'co_tenant')
    AND c.archived_at IS NULL AND c.is_tenant
  ORDER BY CASE lp.role WHEN 'primary' THEN 0 ELSE 1 END, lp.created_at, lp.id`;

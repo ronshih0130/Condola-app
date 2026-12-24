@@ -5,6 +5,7 @@ import { brandV2Enabled } from "./brand-v2";
 import { svc } from "./db";
 import { FlowError } from "./errors";
 import { requireOrgScope } from "./org-guard";
+import { scheduleLineSend } from "./line/send-now";
 import type { Session } from "./types";
 import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
 
@@ -50,6 +51,9 @@ export type StaffVisit = {
   autoSlot?: SlotKind | null;
   /** The repair's latest reopen; the phone record sends it back. */
   reopenId?: string;
+  /** Why no time can be agreed by phone with the vendor now, when the tenant's side allows one; left out when nothing stops it, and
+   * on a database without app.b088_staff_agreement_refusal. */
+  refusal?: AgreementRefusal;
 };
 
 export const VENDOR_VISIT_KEYS = ["blocker", "choice", "phoneAgreed", "slots", "start", "state", "timezone"] as const;
@@ -258,7 +262,7 @@ export async function vendorVisitWaits(token: string): Promise<boolean> {
 /** 送出時間 (VEN-27-AC2). Throws FlowError("errors.notFound") when the bearer is not admitted (nothing written). */
 export async function proposeVendorVisit(token: string, input: ProposeInput): Promise<WriteResult> {
   if (!vendorTokenAcceptable(token)) throw new FlowError("errors.notFound");
-  return gateway(() => svc(null, async client => {
+  const saved = await gateway(() => svc(null, async client => {
     const result = writeResult((await client.query<{ r: unknown }>(
       "SELECT app.b095_vendor_propose($1,$2,$3::uuid,$4::timestamptz,$5) AS r",
       [hashVendorToken(token), brandV2Enabled(), input.requestId, input.start, input.reason])).rows[0]?.r);
@@ -269,6 +273,8 @@ export async function proposeVendorVisit(token: string, input: ProposeInput): Pr
     }
     return result;
   }), new FlowError("errors.notFound"));
+  if (saved.status === "recorded") scheduleLineSend("visit", saved.appointmentId);
+  return saved;
 }
 
 /** 記下電話約好的時間 by the vendor (VEN-27-AC3). */
@@ -287,6 +293,16 @@ function staffContext(session: Session) {
   return [session.orgId, session.liveOrgId, session.environment, session.sessionId, brandV2Enabled()];
 }
 
+/** Asked only when the page would offer the phone form. Without an answer, also on a database that doesn't have the function yet,
+ * the form stays and the save decides as before. svc notes a failed query. */
+async function agreementRefusal(session: Session, context: unknown[], ticketId: string): Promise<AgreementRefusal | null> {
+  try {
+    const word = await svc(session.userId, client => withEffectiveAuthority(client, session, "tickets.update", async () =>
+      (await client.query<{ r: string | null }>("SELECT app.b088_staff_agreement_refusal($1,$2,$3,$4,$5,$6::uuid) AS r", [...context, ticketId])).rows[0]?.r ?? null));
+    return AGREEMENT_REFUSALS.find(reason => reason === word) ?? null;
+  } catch { return null; }
+}
+
 /** RV-MGR read (MGT-146-AC1). null: OFF. Throws FlowError("errors.forbidden") without tickets.update or for another org. */
 export async function loadStaffVisit(session: Session, ticketId: string): Promise<StaffVisit | null> {
   session = await guardEffectiveSession(session, "tickets.update");
@@ -302,7 +318,9 @@ export async function loadStaffVisit(session: Session, ticketId: string): Promis
     if (sqlState(error) === "42501") throw new FlowError("errors.forbidden");
     throw error;
   }
-  return row?.r == null ? null : { ...parseStaffVisit(row.r), ...(row.reopen ? { reopenId: row.reopen } : {}) };
+  if (row?.r == null) return null;
+  const visit = parseStaffVisit(row.r), refusal = visit.choice === "home" && visit.blocker === null ? await agreementRefusal(session, context, ticketId) : null;
+  return { ...visit, ...(row.reopen ? { reopenId: row.reopen } : {}), ...(refusal ? { refusal } : {}) };
 }
 
 /** MGT-205-AC8: a reopened repair that waits for the tenant's new times, and the tenants who can choose them. */
@@ -336,9 +354,11 @@ export async function recordStaffPhone(session: Session, input: StaffPhoneInput)
   session = await guardEffectiveSession(session, "tickets.update");
   const context = staffContext(session);
   if (!UUID.test(input.ticketId) || !UUID.test(input.requestId)) throw new FlowError("errors.forbidden");
-  return gateway(() => svc(session.userId, client => withEffectiveAuthority(client, session, "tickets.update", async () =>
+  const saved = await gateway(() => svc(session.userId, client => withEffectiveAuthority(client, session, "tickets.update", async () =>
     (await client.query<{ r: unknown }>("SELECT app.b088_staff_phone($1,$2,$3,$4,$5,$6::uuid,$7::uuid,$8::timestamptz,$9::uuid) AS r",
       [...context, input.ticketId, input.requestId, input.start, input.reopenId ?? null])).rows[0]?.r)), new FlowError("errors.forbidden"));
+  if (saved.status === "recorded") scheduleLineSend("visit", saved.appointmentId, session);
+  return saved;
 }
 
 /**
@@ -349,7 +369,7 @@ export async function recordStaffAgreement(session: Session, input: StaffAgreeme
   session = await guardEffectiveSession(session, "tickets.update");
   const context = staffContext(session);
   if (![input.ticketId, input.requestId, input.answer.contactId].every(id => UUID.test(id))) throw new FlowError("errors.forbidden");
-  return mapped(() => svc(session.userId, client => withEffectiveAuthority(client, session, "tickets.update", async () =>
+  const saved = await mapped(() => svc(session.userId, client => withEffectiveAuthority(client, session, "tickets.update", async () =>
     (await client.query<{ r: unknown }>("SELECT app.b088_staff_agree($1,$2,$3,$4,$5,$6::uuid,$7::uuid,$8::uuid,$9::uuid,$10::text[],$11::timestamptz) AS r",
       [...context, input.ticketId, input.requestId, input.answer.contactId, input.reopenId ?? null, input.answer.slots, input.start])).rows[0]?.r)), new FlowError("errors.forbidden"),
   (raw): AgreementResult => {
@@ -358,4 +378,6 @@ export async function recordStaffAgreement(session: Session, input: StaffAgreeme
     const reason = AGREEMENT_REFUSALS.find(r => r === object(raw).reason);
     return reason ? { status: "rejected_state", reason } : malformed();
   });
+  if (saved.status === "recorded") scheduleLineSend("visit", saved.appointmentId, session);
+  return saved;
 }

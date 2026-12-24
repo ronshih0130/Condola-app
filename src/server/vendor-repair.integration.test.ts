@@ -10,11 +10,11 @@ import { loadIncomeExpense } from "./income-expense";
 import { PHOTO_BUCKET, PHOTO_LIMIT, ticketPhotoPath } from "./repair-rules";
 import { issueVendorUploadGrant } from "./ticket-photos";
 import type { Session } from "./types";
+import { confirmCost } from "./confirm-cost-fixture";
 import {
   __setVendorLinkKillSwitchForTests,
   addVendor,
   approveVendorSharing,
-  confirmVendorCost,
   confirmVendorPhoto,
   dispatchVendor,
   loadVendorDispatch,
@@ -206,6 +206,39 @@ describe("vendor repair dispatch", { concurrency: false }, () => {
         vendor_name: null, assigned_vendor_contact_id: null, vendor_contact_id: next,
         active: false, revoked: true, expense_vendor: next, reassignments: 1,
       });
+    } finally {
+      __setVendorLinkKillSwitchForTests(null);
+      await svc(null, c => c.query("UPDATE organizations SET feature_flags = $2::jsonb WHERE id = $1", [ORG, saved.rows[0].feature_flags]));
+      await cleanup(title);
+      await svc(null, c => c.query("DELETE FROM contacts WHERE org_id = $1 AND display_name = ANY($2::text[])", [ORG, names]));
+    }
+  });
+
+  test("Design 2026-12-24: the form to share starts with what staff shared last, never with the tenant's words", async () => {
+    const title = `repair-share-again-${randomUUID()}`, admin = staff(USERS.admin, "admin"), lease = await leaseFor(USERS.tenant2), names = [`${title}-first`, `${title}-next`];
+    const saved = await svc(null, c => c.query("SELECT feature_flags::text FROM organizations WHERE id = $1", [ORG]));
+    try {
+      __setVendorLinkKillSwitchForTests(true);
+      await svc(null, c => c.query(`UPDATE organizations SET feature_flags = feature_flags ||
+        '{"brand_v2":true,"brand_v3":true,"vendor_link":true,"vendor_dispatch":true}'::jsonb WHERE id = $1`, [ORG]));
+      const make = () => createTicket(tenant(USERS.tenant2), { leaseId: lease.id, category: "plumbing", title, description: "Tenant words, call 0900" });
+      const ticketId = await make(), other = await make();
+      const offered = async (id = ticketId) => (await loadVendorDispatch(admin, id, ORIGIN))?.job?.sharing?.description;
+      const send = async (id: string, name: string) => {
+        const vendorId = await addVendor(admin, id, { name, phone: "0912000333", trade: "water" });
+        return (await dispatchVendor(admin, id, { vendorId, vendorName: "", vendorPhone: "", contactWindow: "Monday" }, ORIGIN)).jobId;
+      };
+      const first = await send(ticketId, names[0]);
+      assert.equal(await offered(), undefined, "nothing was shared yet");
+      await approveVendorSharing(admin, ticketId, first, { description: "Staff words", attachmentIds: [] });
+      await approveVendorSharing(admin, ticketId, first, { description: "Staff words, corrected", attachmentIds: [] });
+      assert.equal(await offered(), "Staff words, corrected");
+      await revokeVendorJob(admin, ticketId, first);
+      await send(ticketId, names[1]);
+      const again = (await loadVendorDispatch(admin, ticketId, ORIGIN))?.job?.sharing;
+      assert.deepEqual([again?.approved, again?.description], [false, "Staff words, corrected"], "offered again, and not shared until staff confirm it");
+      await send(other, names[1]);
+      assert.equal(await offered(other), undefined, "another repair has its own");
     } finally {
       __setVendorLinkKillSwitchForTests(null);
       await svc(null, c => c.query("UPDATE organizations SET feature_flags = $2::jsonb WHERE id = $1", [ORG, saved.rows[0].feature_flags]));
@@ -545,10 +578,10 @@ describe("vendor repair dispatch", { concurrency: false }, () => {
         client.query<{ cost: string }>(`SELECT reported_cost_minor::text AS cost FROM repair_vendor_jobs WHERE id = $1`, [again.jobId]),
       );
       assert.equal(costRow.rows[0].cost, "240000");
-      await assert.rejects(() => confirmVendorCost(maintenance, ticketId, again.jobId), (error: unknown) => {
+      await assert.rejects(() => confirmCost(maintenance, ticketId, again.jobId), (error: unknown) => {
         return error instanceof FlowError && error.key === "errors.forbidden";
       });
-      await assert.rejects(() => confirmVendorCost(coast, ticketId, again.jobId), (error: unknown) => {
+      await assert.rejects(() => confirmCost(coast, ticketId, again.jobId), (error: unknown) => {
         return error instanceof FlowError && error.key === "errors.notFound";
       });
 
@@ -558,7 +591,7 @@ describe("vendor repair dispatch", { concurrency: false }, () => {
           [ticketId],
         ),
       );
-      await confirmVendorCost(admin, ticketId, again.jobId);
+      await confirmCost(admin, ticketId, again.jobId);
       const expense = await tx(USERS.admin, (client) =>
         client.query<{
           status: string;

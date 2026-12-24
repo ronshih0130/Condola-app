@@ -296,6 +296,48 @@ test("GS-02 failed 新增報修: the action returns the typed draft; the form co
   assert.match(again, /name="title"[^>]*value="浴室天花板滴水"/);
 });
 
+test("photos with a report: only a form that says so gets the repair back; a refusal is the same", async () => {
+  const { actions, redirects } = compileActions({
+    "./domain": { createTicket: async () => "ticket-1" },
+    "./b088-visit": { tenantVisitEnabledForOrg: async () => true, respondTime: async () => "recorded", withdrawEntry: async () => "recorded" },
+  });
+  const withPhotos = (() => { const f = filled(); f.set("photos", "1"); return f; })();
+  const state = await actions.actionTenantRepairV3(null, withPhotos) as { error: string; sent?: object };
+  assert.deepEqual(redirects, []); assert.deepEqual([state.error, state.sent], ["", { id: "ticket-1", href: "/t/repair?done=1&id=ticket-1" }]);
+  withPhotos.delete("slots");
+  const refused = await actions.actionTenantRepairV3(null, withPhotos) as { error: string; sent?: object };
+  assert.deepEqual([refused.error, refused.sent], ["errors.required", undefined]);
+});
+
+test("a report sent again after a lost answer: the repair of the first try comes back, with or without photos; a first try never looks", async () => {
+  let found: string | null = "ticket-1"; const looked: unknown[] = [];
+  const again = (key: string) => compileActions({
+    "./domain": { createTicket: async () => { throw new errorsModule.FlowError(key); } },
+    "./b088-visit": { tenantVisitEnabledForOrg: async () => true, respondTime: async () => "recorded", withdrawEntry: async () => "recorded" },
+    "./report-again": { findSentReport: async (_: unknown, lease: string, draft: { title: string }) => { looked.push([lease, draft.title]); return found; } },
+  });
+  const form = (over: Record<string, string>) => { const f = filled(); for (const [k, v] of Object.entries(over)) f.set(k, v); return f; };
+  const required = again("errors.required"), changed = again("errors.helperDraftChanged");
+  assert.deepEqual((await required.actions.actionTenantRepairV3(null, form({ again: "1", photos: "1" })) as { sent: object }).sent, { id: "ticket-1", href: "/t/repair?done=1&id=ticket-1" });
+  await assert.rejects(changed.actions.actionTenantRepairV3(null, form({ again: "1" })), /NEXT_REDIRECT/); assert.deepEqual(changed.redirects, ["/t/repair?done=1&id=ticket-1"]);
+  assert.equal(looked.length, 2);
+  assert.equal((await required.actions.actionTenantRepairV3(null, form({ photos: "1" })) as { error: string }).error, "errors.required"); assert.equal(looked.length, 2, "only a repeated try");
+  found = null; assert.equal((await required.actions.actionTenantRepairV3(null, form({ again: "1" })) as { error: string }).error, "errors.required");
+});
+
+test("the repair of the first try: a tenant's own, the same words, of the last day, the newest", async () => {
+  const { findSentReport } = await import("./report-again");
+  const now = Date.parse("2026-12-24T03:00:00Z"), at = (hours: number) => new Date(now - hours * 3_600_000).toISOString().replace("T", " ").replace("Z", "+00");
+  const row = (id: string, title: string, hours: number) => ({ id, title, created_at: at(hours) });
+  const rows = [row("other-title", "x", 1), row("other-words", "水龍頭", 2), row("first", "水龍頭", 3), row("older", "水龍頭", 4), row("old", "水龍頭", 25)];
+  const words: Record<string, string> = { "other-words": "別的", first: "漏水", older: "漏水", old: "漏水" }, opened: string[] = [];
+  const find = (over: object = {}, list = rows, kind = "tenant") => findSentReport({ kind } as never, "L", { title: " 水龍頭 ", description: "漏水 ", ...over } as never,
+    { now, repairs: (async () => list) as never, open: (async (_: unknown, __: string, id: string) => { opened.push(id); return { state: "progress", repair: { description: words[id] } }; }) as never });
+  assert.equal(await find(), "first"); assert.deepEqual(opened, ["other-words", "first"], "only the same title is opened, and nothing after the match");
+  assert.equal(await find({}, rows.slice(4)), null, "a day ago is another report");
+  assert.equal(await find({ description: "冷氣" }), null); assert.equal(await find({ title: " " }), null); assert.equal(await find({}, rows, "staff"), null);
+});
+
 test("GS-02 stale 「換個時間」: the kept slots survive the failed save, a newer proposal and the reopened sheet (and 先不要)", async () => {
   const { actions, redirects } = compileActions({
     "./domain": { createTicket: async () => T1 },

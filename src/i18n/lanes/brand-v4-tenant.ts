@@ -2,7 +2,8 @@ import type { Locale } from "..";
 
 /**
  * 「去繳款」: approved by Ron with direction C (hub core-journey-1222/README.md). The rest: the pay-* and home-* drawings,
- * approved by Ron 2026-12-22 (hub brand-4.0/wave1/BUILD-NOW.md). EN is a draft translation.
+ * approved by Ron 2026-12-22 (hub brand-4.0/wave1/BUILD-NOW.md). openRepairs to commentOrPhoto: the repair drawings (hub
+ * brand-4.0/wave3), built with the CoS's yes of 2026-12-23; Ron has not seen them yet. EN is a draft translation.
  */
 const copy = {
   "zh-TW": {
@@ -21,6 +22,10 @@ const copy = {
     editTitle: "修改回報",
     redo: "待你處理，重新回報",
     reason: "未通過原因：{reason}",
+    openRepairs: "進行中",
+    earlierRepairs: "之前的報修",
+    times: "方便的時段",
+    commentOrPhoto: "留言或加照片",
   },
   en: {
     goPay: "Go to payment",
@@ -38,6 +43,10 @@ const copy = {
     editTitle: "Edit payment details",
     redo: "Your turn: submit payment details again",
     reason: "Reason: {reason}",
+    openRepairs: "Open",
+    earlierRepairs: "Earlier maintenance requests",
+    times: "Times that suit you",
+    commentOrPhoto: "Add a comment or photo",
   },
 };
 export function brandV4TenantCopy(locale: Locale) {

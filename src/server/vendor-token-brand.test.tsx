@@ -11,10 +11,14 @@ import ts from "typescript";
 import * as i18n from "../i18n";
 import * as notificationCopy from "../i18n/lanes/notification-center";
 import * as linkCopy from "../i18n/lanes/vendor-link";
+import * as relayCopy from "../i18n/lanes/brand-v3-party-relay";
 import * as rules from "./vendor-repair-rules";
 import { estimateDay } from "../lib/b066-estimate";
 import { VendorCaseView } from "../components/v3/vendor/vendor-case";
 import { VendorTokenShell } from "../components/v3/vendor/token-shell";
+import { VendorLineDone, VendorLineSection } from "../components/v3/vendor/line-connect";
+import { vendorLineReturn } from "../lib/vendor-line-return";
+import * as cookieNames from "../lib/cookie-names";
 import { statusKey } from "../components/ui";
 import type { VendorVisit } from "./b095-vendor-visit";
 import type { VendorReopenFacts } from "./b097-vendor-close";
@@ -79,7 +83,7 @@ function page(text: string, scenario: Scenario) {
       : React.cloneElement(element, undefined, children);
   }
   const mocks = {
-    "@/i18n": i18n, "@/i18n/lanes/vendor-link": linkCopy,
+    "@/i18n": i18n, "@/i18n/lanes/vendor-link": linkCopy, "@/i18n/lanes/brand-v3-party-relay": relayCopy,
     "@/components/v3/vendor/token-shell": { VendorTokenShell },
     "@/components/v3/vendor/line-match-entry": { VendorLineMatchEntry: () => <aside data-testid="line-match-entry" /> },
     "@/server/vendor-token-brand": { vendorTokenBrand: async (value: string, shared: boolean) => {
@@ -90,6 +94,12 @@ function page(text: string, scenario: Scenario) {
     "@/server/brand-v2": { brandV2Enabled: () => v2 },
     "@/server/session": { requestPrefs: async () => ({ locale }) },
     "@/server/line/vendor-entry": { vendorLineEntryEnabled: async (_token: string, match = false) => { calls.push(match ? "line-match" : "line"); return match ? scenario.match ?? false : scenario.line ?? false; } },
+    // Spec-Change: VEN-33, the 3.0 case asks once for the vendor's LINE. Nothing to say here, so nothing is drawn.
+    "@/server/line/vendor-connect": { vendorJobLine: async (value: string, session: string | undefined, just: boolean) => {
+      assert.deepEqual([value, session, just], [token, undefined, false]); calls.push("line-state"); return { state: "none" };
+    } },
+    "@/components/v3/vendor/line-connect": { VendorLineDone, VendorLineSection }, "@/lib/vendor-line-return": { vendorLineReturn },
+    "@/lib/cookie-names": cookieNames, "next/headers": { cookies: async () => ({ get: () => undefined }) },
     "@/components/notification-center-entry": notificationEntry,
     "@/components/vendor-link-details": details,
     "@/components/ticket-photos": { TicketPhotoUpload: (props: { inputTestId: string; signPath: string; confirmPath: string; extra: { token: string } }) => {
@@ -161,7 +171,8 @@ test("VEN-29-AC6: after a reopen the vendor's page offers no time until the tena
 
 test("OFF parity: actual page serialization is byte-identical to 3e87c93, including photo useId and all existing states", async () => {
   const states = [null, { locked: true }, { locked: false, requestId: "request", versionId: "version", currentEvent: "vendor_completion_submitted" }];
-  const jobs: VendorJobPage[] = [job, { ...job, reported: true },
+  const reported = [false, true].map(checked => ({ ...job, reported: true, costSent: { company: "安居物業", checked } }));
+  const jobs: VendorJobPage[] = [job, ...reported,
     ...[true, false].flatMap(sharingApproved => (["write", "read_only"] as const).map(capability => ({
       ...job, vendorLink: { capability, sharingApproved, typeFields: [{ key: "fixture", label: "Type", value: "Existing field" }] },
     }))),
@@ -169,9 +180,14 @@ test("OFF parity: actual page serialization is byte-identical to 3e87c93, includ
   let comparisons = 0;
   for (const locale of ["zh-TW", "en"] as const) for (const v2 of [false, true]) for (const fixture of jobs) for (const state of states) for (const line of [false, true]) for (const admission of ["enabled", "busy", "disabled", "denied"] as const) {
     const scenario = { job: fixture, locale, v2, state, line, admission, enabled: false };
-    assert.equal(await page(pageSource, scenario).html(), await page(baseline, scenario).html()); comparisons++;
+    // Spec-Change: MGT-218-AC9 (for all repairs, 2026-12-22): one sentence differs, after the report. It named 屋主支出, now the company and
+    // whether it has checked the cost. Every other byte is the old page's; two reported jobs are compared, not one.
+    // The old sentence is no longer in the catalogs, so the old page shows its key.
+    const was = await page(baseline, scenario).html(), old = "i_vendor_sent";
+    assert.equal(was.split(old).length - 1, fixture.costSent && !state?.locked ? 1 : 0);
+    assert.equal(await page(pageSource, scenario).html(), fixture.costSent ? was.replace(old, relayCopy.vendorCostLine(locale, fixture.costSent)) : was); comparisons++;
   }
-  assert.equal(comparisons, 576);
+  assert.equal(comparisons, 672);
 });
 
 test("invalid / expired / revoked / unshared-invalid token response stays identical and never asks for brand", async () => {
@@ -398,7 +414,7 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    let actual = file === "src/server/vendor-repair.ts" ? withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutVendorLinkOff(source(file))))))) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutVen33(withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutCostAsSaved(withoutVendorLinkOff(withoutCostPayer(withoutSharedBefore(source(file)))))))))))) : source(file);
     actual = withoutPlt55Pr4(file, actual);
     actual = withoutPhotosOver(file, actual);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
@@ -412,6 +428,15 @@ function withoutPlt55Pr4(file: string, text: string) {
     '\nimport { vendorTokenBrand } from "@/server/vendor-token-brand";\nimport { VendorTokenShell } from "@/components/v3/vendor/token-shell";\nimport { TokenNotificationSignIn } from "@/components/v3/notifications/preferences";\n',
     '  const brand = await vendorTokenBrand(token, false, true);\n  if (brand) return <VendorTokenShell locale={prefs.locale} context={brand} title="" address="" window="" status="" reported={false} canReport={false} notificationOnly\n    caseView={<TokenNotificationSignIn locale={prefs.locale} />}>{null}</VendorTokenShell>;\n',
   ]) {
+    assert.equal(text.split(addition).length, 2, addition);
+    text = text.replace(addition, "");
+  }
+  return text;
+}
+
+// Spec-Change: PLT-55-AC1, after the commit the approved job is handed to the sender of LINE messages.
+function withoutLineSend(text: string) {
+  for (const addition of ['import { scheduleLineSend } from "./line/send-now";\n', '  scheduleLineSend("vendor_job", jobId, session);\n']) {
     assert.equal(text.split(addition).length, 2, addition);
     text = text.replace(addition, "");
   }
@@ -463,6 +488,63 @@ function withoutUnsentPhotos(text: string) {
   return text;
 }
 
+// Spec-Change: Design 2026-12-24, the form to share with a vendor starts with what staff shared last (brand_v3), read in the same statement.
+function withoutSharedBefore(text: string) {
+  for (const [from, to] of [
+    ["  /** description: what staff last shared with a vendor about this repair, never the tenant's own words. */\n", ""],
+    ["photos: { id: string; name: string }[]; description?: string };", "photos: { id: string; name: string }[] };"],
+    ["maybe<{ approved: boolean; before: string | null }>(client,", "maybe<{ approved: boolean }>(client,"],
+    [`        \`SELECT sharing_approved_at IS NOT NULL AS approved,
+                (SELECT h.reviewed_text FROM repair_vendor_sharing_history h WHERE h.ticket_id = $2 AND h.org_id = $3
+                    AND h.event_type = 'approval' ORDER BY h.reviewed_at DESC, h.id DESC LIMIT 1) AS before
+           FROM repair_vendor_jobs
+`, `        \`SELECT sharing_approved_at IS NOT NULL AS approved FROM repair_vendor_jobs
+`],
+    [" description: brandV3 && state?.before || undefined,", ""],
+    [", ...(sharing.description ? { description: sharing.description } : {}) } } : {}),", " } } : {}),"],
+  ] as const) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
+
+// Spec-Change: VEN-33-AC5 and AC7, the company's repair page says what became of the LINE message and links the vendor's page.
+function withoutVen33(text: string) {
+  for (const [from, to] of [
+    ['import { brandV3EnabledForOrg } from "./brand-v3";\n', ""],
+    ['import { vendorLineMessageOn, vendorPageHrefOn, type VendorLineMessage } from "./line/vendor-staff";\n', ""],
+    [`  /** VEN-33-AC5: what became of the LINE message about this job. Absent: nothing to say. */
+  lineMessage?: VendorLineMessage;
+  /** VEN-33-AC7: the vendor's own page, for whoever may open it. */
+  vendorHref?: string;
+`, ""],
+    // Spec-Change: the link to the vendor's page is read in the transaction that is open anyway, with the same rights.
+    [`  const brandV3 = await brandV3EnabledForOrg(session.orgId);
+  const { vendorHref, sharing } = can(session, "tickets.update")
+`, "  const sharing = canTicketPhotos(session)\n"],
+    [`      const vendorHref = brandV3 && job.vendor_contact_id ? await vendorPageHrefOn(client, session.orgId, session.userId, job.vendor_contact_id, ticketId) : undefined;
+      if (!canTicketPhotos(session) || !(await vendorLinkEnabledOn(client, session.orgId))) return { vendorHref };
+`, "      if (!(await vendorLinkEnabledOn(client, session.orgId))) return undefined;\n"],
+    [`return { vendorHref, sharing: { approved: Boolean(state?.approved), photos: photos.rows,
+        lineMessage: state?.approved && job.link_open ? await vendorLineMessageOn(client, session.orgId, job.id) : undefined } };
+    }))
+    : {};
+`, `return { approved: Boolean(state?.approved), photos: photos.rows };
+    }))
+    : undefined;
+`],
+    [`      ...(sharing ? { sharing: { approved: sharing.approved, photos: sharing.photos } } : {}),
+      ...(sharing?.lineMessage ? { lineMessage: sharing.lineMessage } : {}),
+      ...(vendorHref ? { vendorHref } : {}),
+`, "      ...(sharing ? { sharing } : {}),\n"],
+  ] as const) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
+
 // Spec-Change: MGT-177-AC9, naming a vendor job never matches or overwrites a tenant's or owner's saved phone.
 function withoutContactMatch(text: string) {
   for (const [from, to] of [
@@ -500,6 +582,58 @@ function withoutVendorLinkOff(text: string) {
     .replace(loader, () => block(prior, "/** Internal: caller owns", report))
     .replace(stream, () => block(prior, "export async function findVendorPhoto(", stream) + stream)
     .replace("export const openVendorPhoto = streamVendorPhoto;\n", () => block(prior, "export async function openVendorPhoto("));
+}
+
+// Spec-Change: MGT-218-AC1 to AC5 and AC9, 「核對費用」 books what is saved for whoever is chosen, a booked cost stays, and the vendor reads whether it is checked.
+function withoutCostPayer(text: string) {
+  for (const [from, to] of [
+    ["import { BOOKED_STATUSES, repairCostBooking } from \"./repair-cost-rules\";\n", ""],
+    ["  COST_CHECKED_SQL,\n", "  booksWhatIsSaved,\n"],
+    ["  /** Whether the reported cost still waits for 「核對費用」. */\n", "  /** Whether 「確認並記入屋主支出」 may be offered, and if not, why. */\n"],
+    ["  /** MGT-218-AC9: the vendor has reported the cost: to whom, and whether that company has checked it. */\n  costSent?: { company: string; checked: boolean };\n", ""],
+    ["      cost: reportedCostStands({ status: job.status, cost: job.saved_cost, hasExpense: job.has_expense }, job.reported_cost),\n", "      cost: reportedCostStands({ status: job.status, payer: job.saved_payer, cost: job.saved_cost, hasExpense: job.has_expense }, job.reported_cost),\n"],
+    ["    const state = await maybe<LinkState & { status: string; sharing_approved_at: string | null; shared_description: string | null; company: string; checked: boolean }>(\n", "    const state = await maybe<LinkState & { status: string; sharing_approved_at: string | null; shared_description: string | null }>(\n"],
+    ["              j.sharing_approved_at::text, j.shared_description,\n              (SELECT o.name FROM organizations o WHERE o.id = j.org_id) AS company, ${COST_CHECKED_SQL} AS checked\n", "              j.sharing_approved_at::text, j.shared_description\n"],
+    ["      ...(sharingApproved && job.reported_at ? { costSent: { company: state.company, checked: state.checked } } : {}),\n", ""],
+    ["              final_cost_minor = CASE WHEN EXISTS (SELECT 1 FROM expenses x WHERE x.org_id = $2 AND x.ticket_id = $1 AND x.status::text = ANY($6))\n                THEN final_cost_minor ELSE $3 END,\n", "              final_cost_minor = $3,\n"],
+    ["      // A cost that staff have booked stays (MGT-218-AC5).\n      [ticket.id, job.org_id, cost, currency, completed, BOOKED_STATUSES],\n", "      [ticket.id, job.org_id, cost, currency, completed],\n"],
+    ["export type CostChoice = {\n  payer: string;\n  /** Form text, read only for a split cost. */\n  ownerPart?: string;\n  /** What was saved when the page was opened: the payer, and the amount beside the button in minor units. */\n  seenPayer: string;\n  seenCost: string;\n};\n\n/**\n * MGT-218-AC1 to AC3: books the cost saved on the repair (what the vendor reported, unless staff changed it), once, for the payer\n * chosen beside the button. Refused when somebody changed the payer or the amount after the page was opened.\n */\nexport async function confirmVendorCost(session: Session, ticketId: string, jobId: string, choice: CostChoice) {\n", "export async function confirmVendorCost(session: Session, ticketId: string, jobId: string) {\n"],
+    ["      reported: boolean;\n    }>(\n", "      reported: boolean;\n      confirmed: boolean;\n    }>(\n"],
+    ["      `SELECT id::text, vendor_name, reported_cost_minor::text AS reported_cost, reported_at IS NOT NULL AS reported\n", "      `SELECT id::text, vendor_name, reported_cost_minor::text AS reported_cost,\n              reported_at IS NOT NULL AS reported, confirmed_at IS NOT NULL AS confirmed\n"],
+    ["    if (!job || !job.reported || !job.reported_cost) throw new FlowError(\"errors.notFound\");\n", "    if (!job || !job.reported || job.confirmed || !job.reported_cost) throw new FlowError(\"errors.notFound\");\n"],
+    ["    // Compared with the locked repair, whatever the page still showed.\n    if (choice.seenPayer !== ticket.cost_bearer) throw new FlowError(\"errors.expensePayerChanged\");\n    const cost = ticket.final_cost_minor ?? job.reported_cost;\n    if (choice.seenCost !== cost) throw new FlowError(\"errors.joinChanged\");\n    const amount = Number(cost), booking = repairCostBooking(choice.payer, amount, choice.ownerPart ?? \"\");\n", "    // Decided on the locked repair, whatever the page still showed.\n    if (!booksWhatIsSaved({ payer: ticket.cost_bearer, cost: ticket.final_cost_minor }, job.reported_cost)) throw new FlowError(\"errors.expenseState\");\n"],
+    ["    const today = taipeiToday();\n", "    const amount = Number(job.reported_cost);\n    const today = taipeiToday();\n"],
+    ["      amountCents: booking.amount,\n      incurredOn,\n      billTo: booking.billTo,\n", "      amountCents: amount,\n      incurredOn,\n"],
+    ["              cost_bearer = $9::cost_bearer,\n", "              cost_bearer = 'owner',\n"],
+    ["      [ticket.id, session.orgId, posted.expenseId, amount, currency, nextStatus, posted.incurred, openAgain, choice.payer],\n", "      [ticket.id, session.orgId, posted.expenseId, amount, currency, nextStatus, posted.incurred, openAgain],\n"],
+    ["        WHERE id = $1 AND org_id = $2`,\n      [job.id, session.orgId, posted.expenseId, session.userId],\n", "        WHERE id = $1 AND org_id = $2 AND confirmed_at IS NULL`,\n      [job.id, session.orgId, posted.expenseId, session.userId],\n"],
+    ["      { ticketId: ticket.id, jobId: job.id, expenseId: posted.expenseId, costMinor: amount, payer: choice.payer, bookedMinor: booking.amount },\n", "      { ticketId: ticket.id, jobId: job.id, expenseId: posted.expenseId, costMinor: amount },\n"],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
+
+// Spec-Change: MGT-218, the button books the vendor's cost only while the repair doesn't say something else.
+function withoutCostAsSaved(text: string) {
+  for (const [from, to] of [
+    ["  booksWhatIsSaved,\n  REPAIR_HAS_EXPENSE_SQL,\n  reportedCostStands,\n  type ReportedCost,\n", ""],
+    ["  final_cost_minor: string | null;\n  cost_bearer: string;\n", ""],
+    ["  /** Whether 「確認並記入屋主支出」 may be offered, and if not, why. */\n  cost: ReportedCost;\n  savedPayer: string;\n  savedCost: string | null;\n", ""],
+    ["t.assigned_vendor_contact_id::text, t.final_cost_minor::text, t.cost_bearer::text\n", "t.assigned_vendor_contact_id::text\n"],
+    ["      status: string;\n      saved_cost: string | null;\n      saved_payer: string;\n      has_expense: boolean;\n", ""],
+    ["              t.status::text, t.final_cost_minor::text AS saved_cost, t.cost_bearer::text AS saved_payer,\n              ${REPAIR_HAS_EXPENSE_SQL} AS has_expense,\n", ""],
+    ["         JOIN maintenance_tickets t ON t.id = j.ticket_id AND t.org_id = j.org_id\n        WHERE j.ticket_id = $1 AND j.org_id = $2\n        ORDER BY", "        WHERE j.ticket_id = $1 AND j.org_id = $2\n        ORDER BY"],
+    ["      cost: reportedCostStands({ status: job.status, payer: job.saved_payer, cost: job.saved_cost, hasExpense: job.has_expense }, job.reported_cost),\n      savedPayer: job.saved_payer,\n      savedCost: job.saved_cost,\n", ""],
+    ["              j.revoked_at IS NOT NULL AS revoked,\n              (SELECT x.id::text FROM expenses x WHERE x.id = j.expense_id AND x.org_id = j.org_id AND x.ticket_id = j.ticket_id) AS expense_id\n", "              j.revoked_at IS NOT NULL AS revoked,\n              j.expense_id::text\n"],
+    ["  /** What the button booked, while it still counts. Voiding takes the expense off the repair. */\n", ""],
+    ["    // Decided on the locked repair, whatever the page still showed.\n    if (!booksWhatIsSaved({ payer: ticket.cost_bearer, cost: ticket.final_cost_minor }, job.reported_cost)) throw new FlowError(\"errors.expenseState\");\n", ""],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
 }
 
 function withoutClosedCost(text: string) {
@@ -616,7 +750,8 @@ test("B-105 case view replaces the V-TOKEN job content; no legacy report, appoin
   const current = page(pageSource, { enabled: true, job: shared, state: { locked: false, requestId: "request", versionId: "version" }, vendorCase: { state: "ready", value } });
   const html = await current.html();
   // Spec-Change: CoS 2026-12-11 RM-REOPEN expired-link ruling (a), facts before acceptance.
-  assert.deepEqual(current.calls, ["job", "brand:true", "case", "reopen-facts", "line-match"], "no B-024 state read under the case view");
+  // Spec-Change: VEN-33-AC4, a new job also asks once what this link may say about the vendor's LINE.
+  assert.deepEqual(current.calls, ["job", "brand:true", "case", "reopen-facts", "line-match", "line-state"], "no B-024 state read under the case view");
   assert.match(html, /data-testid="v-token-v3"/);
   assert.match(html, /data-testid="vendor-case" data-stage="accept">Property A\|Company A</);
   for (const marker of ["vendor-submit", "vendor-propose", "vendor-reject", "vendor-complete", "vendor-photo", "existing-error"]) assert.ok(!html.includes(marker), marker);

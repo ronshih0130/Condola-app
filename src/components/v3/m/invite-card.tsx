@@ -22,6 +22,8 @@ type CardData = Exclude<InviteCardData, { state: "joined" }>;
 type Props = {
   /** The repair whose page hosts this card (MGT-205-AC8). */
   hostTicketId?: string;
+  /** Brand 4.0: the signer's row is the only place of this invitation, so it also says where it went and can be renewed. */
+  whole?: boolean;
   tenantPage?: boolean; targetId?: string; inline?: boolean; kind: "owner" | "tenant"; contactId: string; leaseId?: string; title: string; name: string;
   /** Tenant cards (R20-TEN-INVITE-MULTI): the party role shown on the 身分 row. */
   partyRole?: "primary" | "co_tenant";
@@ -64,7 +66,7 @@ export function InviteCardV3(props: Props) {
   return <InviteActions {...props} data={props.data} />;
 }
 
-function InviteActions({ inline = false, hostTicketId, tenantPage, targetId, kind, contactId, leaseId, title, name, partyRole, data, requestId, locale }: Props & { data: Extract<CardData, { state: "none" | "pending" }> }) {
+function InviteActions({ inline = false, whole = !inline, hostTicketId, tenantPage, targetId, kind, contactId, leaseId, title, name, partyRole, data, requestId, locale }: Props & { data: Extract<CardData, { state: "none" | "pending" }> }) {
   const c = inviteCardCopy(locale), t = makeT(locale);
   const router = useRouter();
   const pathname = usePathname() || "";
@@ -174,10 +176,10 @@ function InviteActions({ inline = false, hostTicketId, tenantPage, targetId, kin
     {!inline && kind === "tenant" && partyRole ? <dl className="v3-invite-kv">
       <div><dt>{c.identity}</dt><dd data-testid="v3-invite-role">{partyRole === "primary" ? c.primary : c.coTenant}</dd></div>
     </dl> : null}
-    {!inline && (pending ? <dl className="v3-invite-kv">
+    {whole && (pending ? <dl className="v3-invite-kv">
       <div><dt>{c.sentAt}</dt><dd className="num" data-testid="v3-invite-sent-at">{pending.sentAt}</dd></div>
       {pending.to && (!live || pending.delivery !== "link") ? <div><dt>{live ? c.sentTo : c.invitedPerson}</dt><dd className="num" data-testid="v3-invite-sent-to">{pending.to}</dd></div> : null}
-    </dl> : <p className="v3-invite-line" data-testid={issuedHere ? "v3-invite-issued" : "v3-invite-none"}>{issuedHere ? t("i_status_invited") : c.none}</p>)}
+    </dl> : <p className="v3-invite-line" data-testid={issuedHere ? "v3-invite-issued" : "v3-invite-none"}>{issuedHere ? t("i_status_invited") : data.state === "none" && data.lapsed ? c.lapsed.replace("{name}", () => name) : c.none}</p>)}
     {sendFailed && <p role="alert" className="v3-invite-error" data-testid="mgt172-mail-failed">{mgt172Copy(locale).sendFailed}</p>}
     {resend?.used ? <p className="v3-invite-line" data-testid="v3-invite-resent">{c.resent}</p> : null}
     <div className="v3-invite-actions">
@@ -186,9 +188,9 @@ function InviteActions({ inline = false, hostTicketId, tenantPage, targetId, kin
       {sendFailed && pending && !(tenantPage && !leaseId) ? <CreateSigningRetry invitationId={pending.inviteId} locale={locale} onDone={() => router.refresh()} /> : null}
       {!sendFailed && resend && !resend.used ? <InviteResend key={resend.sourceId} sourceId={resend.sourceId} requestId={requestId}
         label={inline ? esignCopy(locale).resendInvite : pending?.channel === "phone" ? c.resendSms : c.resendEmail} locale={locale} onDone={() => router.refresh()} /> : null}
-      {pending && !inline ? <button ref={regenTrigger} type="button" className="v3-invite-text" disabled={busy !== null} aria-busy={busy === "regenerate" || undefined} onClick={openRegen} data-testid="v3-invite-regenerate">{c.regenerate}</button> : null}
+      {pending && whole ? <button ref={regenTrigger} type="button" className="v3-invite-text" disabled={busy !== null} aria-busy={busy === "regenerate" || undefined} onClick={openRegen} data-testid="v3-invite-regenerate">{c.regenerate}</button> : null}
     </div>
-    {pending && !resend?.used && !inline ? <p className="v3-invite-note" data-testid="v3-invite-regen-line">{c.regenLine}</p> : null}
+    {pending && !resend?.used && whole ? <p className="v3-invite-note" data-testid="v3-invite-regen-line">{c.regenLine}</p> : null}
     {copied && url && !failed ? <p className="v3-invite-feedback" role="status" data-testid="v3-invite-copied" data-url={url}>
       {c.copied.replace("{name}", () => name)}</p> : null}
     {failed && url ? <div className="v3-invite-fallback" data-testid="v3-invite-fallback">

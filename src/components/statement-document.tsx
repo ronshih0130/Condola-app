@@ -3,11 +3,11 @@ import type { Locale, T } from "@/i18n";
 import { BrandImage } from "@/components/brand";
 import { listDate } from "@/components/v3/m/wide-list-format";
 import { statementGroups, sumName, withCorrectionRow, type StatementRow, type StatementTerms } from "@/server/statement-groups";
-import { isS3Statement, s3StatementRows, moneyLabel, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
+import { isDeduction, isS3Statement, s3StatementRows, moneyLabel, ownerSettlementBig, shownMinor, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
 
-/** A negative amount has its own style once the brand is on. */
+/** A negative amount has its own style once the brand is on; `plain` is for a deduction that is shown with a minus sign. */
 function amountFor(v2?: boolean) {
-  const amount = (value: string) => v2 && value.startsWith("\u2212") ? <span className="amount-neg">{value}</span> : value;
+  const amount = (value: string, plain = false) => !plain && v2 && value.startsWith("\u2212") ? <span className="amount-neg">{value}</span> : value;
   return amount;
 }
 
@@ -26,7 +26,7 @@ export function StatementGroups({ lines, terms, currency, year, locale, v2 }: {
     <tbody>{group.rows.map((line, index) => <tr key={index}>
       <td data-testid="statement-line">{line.label}{line.date && <div className="small muted">{listDate(line.date, year)}</div>}
         {line.under ? <p className="small muted" data-testid="statement-line-under">{line.under}</p> : null}<Notes notes={line.notes} /></td>
-      <td className="num" data-testid="statement-line-amount">{amount(signed(BigInt(line.amount)))}</td>
+      <td className="num" data-testid="statement-line-amount">{amount(signed(shownMinor(group.key, line.amount)), isDeduction(group.key))}</td>
     </tr>)}</tbody>
   </table>);
 }
@@ -72,6 +72,9 @@ export function StatementDocument({
 }) {
   const signed = (minor: bigint) => statementSignedMoney(minor, row.currency, locale);
   const amount = amountFor(v2);
+  // MGT-213-AC6. An older calculation outside Brand 3.0 stays as it was.
+  const minus = (key: string) => (headings || isS3Statement(row.calculationPolicy)) && isDeduction(key);
+  const shown = (key: string, minor: bigint) => amount(signed(minus(key) ? shownMinor(key, minor) : minor), minus(key));
   function legacySummary() {
     const figures = ownerSettlementBig(row);
     const money = (minor: bigint) => moneyLabel(minor, row.currency, locale);
@@ -83,8 +86,8 @@ export function StatementDocument({
       ["i_rent_received", money(figures.rent), "statement-rent"],
       ...(directRent !== BigInt(0) ? [["i_stmt_direct_rent", signed(directRent), "statement-direct-rent"]] as const : []),
       ["i_other_income", money(figures.other), ""],
-      ["i_fee", money(figures.fee), "statement-fee"],
-      ["i_expenses", signed(figures.expenses), ""],
+      ["i_fee", headings ? signed(shownMinor("management_fee", figures.fee)) : money(figures.fee), "statement-fee"],
+      ["i_expenses", signed(headings ? shownMinor("expenses", figures.expenses) : figures.expenses), ""],
     ] as const;
     return (
       <>
@@ -94,7 +97,7 @@ export function StatementDocument({
               <tr key={key}>
                 <td>{t(headings ? sumName(key) : key)}{key === "i_rent_received" && rentSource}</td>
                 <td className="num" data-testid={testid || undefined}>
-                  {amount(value)}
+                  {amount(value, headings && (key === "i_fee" || key === "i_expenses"))}
                 </td>
               </tr>
             ))}
@@ -102,7 +105,7 @@ export function StatementDocument({
               <tr>
                 <td>{t("i_payouts")}</td>
                 <td className="num" data-testid="statement-payouts">
-                  {amount(signed(figures.payouts))}
+                  {shown("payouts", figures.payouts)}
                 </td>
               </tr>
             ) : null}
@@ -153,7 +156,7 @@ export function StatementDocument({
             {s3StatementRows(row, locale).map(line => (
               <tr key={line.key} className={line.affectsBalance ? undefined : "muted"}>
                 <td>{line.label}{line.key === "company_rent" && rentSource}</td>
-                <td className="num" data-testid={testIds[line.key]}>{amount(line.amount)}</td>
+                <td className="num" data-testid={testIds[line.key]}>{amount(line.amount, isDeduction(line.key))}</td>
               </tr>
             ))}
           </tbody>
@@ -169,7 +172,7 @@ export function StatementDocument({
             {withCorrectionRow(lines, row.currency, locale).map((line, index) => (
               <tr key={`${line.line_type}-${index}`}>
                 <td data-testid="statement-line">{line.description || t("i_expenses")}{line.under ? <p className="small muted" data-testid="statement-line-under">{line.under}</p> : null}<Notes notes={line.notes} /></td>
-                <td className="num" data-testid="statement-line-amount">{amount(signed(BigInt(line.amount)))}</td>
+                <td className="num" data-testid="statement-line-amount">{shown(line.line_type, BigInt(line.amount))}</td>
               </tr>
             ))}
           </tbody>

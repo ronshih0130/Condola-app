@@ -4,6 +4,7 @@ import { brandV3TenantHomeCopy } from "@/i18n/lanes/brand-v3-tenant-home";
 import { brandV3TenantVisitCopy, fill } from "@/i18n/lanes/brand-v3-tenant-visit";
 import { brandV4TenantCopy } from "@/i18n/lanes/brand-v4-tenant";
 import type { TenantHomeView } from "@/server/b090-tenant-home";
+import { FinishedRepairs } from "@/components/v3/tenant/home";
 import { BillFacts, BillLead, BillMonths } from "./tenant-bill";
 
 type Ready = Extract<TenantHomeView, { state: "ready" }>;
@@ -35,5 +36,6 @@ export function TenantHomeV4({ view, locale, company }: { view: Ready; locale: L
         <Link className="b4-lk" href={`/t/repair?id=${encodeURIComponent(repair.id)}`}>{time?.state === "question" ? visit.confirm : copy.viewProgress}</Link>
       </section>;
     })}
+    <FinishedRepairs finished={view.finished} locale={locale} linkClass="b4-lk" />
   </section></div></div>;
 }

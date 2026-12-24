@@ -21,7 +21,8 @@ import { readLineConfig } from "./config";
 import { resolveLocalLineSecret } from "./secrets";
 import { createLineCodeExchange } from "./oauth-exchange";
 import type { SecretResolver } from "./webhook";
-import { LineError, lineHash, rejectLine, type LinePersona } from "./login-token";
+import { randomBytes } from "node:crypto";
+import { JoinByEmailError, LineError, lineHash, rejectLine, type LinePersona } from "./login-token";
 import { LineTermsError, requireShownTerms } from "./line-terms";
 import { acceptLineLink, callbackLineLogin, createLineFlow, exchangeLineSession, flowOn, lineTransaction,
  inviteJoinViewOn, restartInviteJoin, listLineLinks, revokeLineIdentity, startLineLogin, pageAnswerAge, reportFriendship, preparePhoneLogin, recoverPhoneInvite, randomProof, stepUpLine, unlinkLine, type BrowserProof, type LineCodeExchange } from "./login-link";
@@ -75,7 +76,8 @@ function rememberedCompany(request: Request) {
 }
 export async function lineResponse(work: () => Promise<Response>) {
  try { return await work(); }
- catch (error) { return error instanceof LineError ? response({ error: error.code, ...(error.code === "contact_company" && error.company ? { company: error.company } : {}), ...(error.linked ? { linked: true } : {}), ...(error instanceof LineTermsError ? { terms: error.terms } : {}) }, error.status) : response({ error: "line_unavailable" }, 503); }
+ // Not "invalid": the page would sign out of LINE for a fault that passes by itself.
+ catch (error) { return error instanceof LineError && !error.unchecked ? response({ error: error.code, ...((error.code === "contact_company" || error.code === "cannot_join") && error.company ? { company: error.company } : {}), ...(error.linked ? { linked: true } : {}), ...(error instanceof LineTermsError ? { terms: error.terms } : {}) }, error.status) : response({ error: "line_unavailable" }, 503); }
 }
 export function envGate() { if (!readLineConfig().platformEnabled) rejectLine(404, "not_found"); }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -272,7 +274,7 @@ async function phoneCallback(request: Request, url: URL, resolve: SecretResolver
    return res;
   }
  } catch (error) {
-  if (error instanceof LineError && ["flow_expired", "already_consumed", "invite_expired", "not_found"].includes(error.code)) return finish(back);
+  if (error instanceof LineError && ["flow_expired", "already_consumed", "invite_expired", "not_found", "contact_company"].includes(error.code)) return finish(back);
  }
  return finish(failed);
 }
@@ -309,9 +311,11 @@ export function createLineReadHandlers(deps: LineHandlerDeps = {}) {
      return result;
     } catch (error) {
      // Only a proof-bound B101 flow may recover to V-LINK; foreign/legacy flows keep their exact error contract.
-     try { await lineTransaction(c => vendorMatchContextOn(c, cookie(request, LINE_FLOW_COOKIE) ?? "", proof, true)); }
+     let match: Awaited<ReturnType<typeof vendorMatchContextOn>>;
+     try { match = await lineTransaction(c => vendorMatchContextOn(c, cookie(request, LINE_FLOW_COOKIE) ?? "", proof, true)); }
      catch { throw error; }
-     return { next: "/v/link?error=1" };
+     // VEN-33: somebody who came from a job goes back to it.
+     return { next: match.purpose && match.jobToken ? `${match.back}?line=error` : "/v/link?error=1" };
     }
    })();
    const res = new NextResponse(null, { status: 303, headers: { ...privateHeaders, Location: new URL(result.next, url.origin).toString() } });
@@ -320,6 +324,10 @@ export function createLineReadHandlers(deps: LineHandlerDeps = {}) {
    if ("jobClaim" in result) lineCookie(res, LINE_JOB_COOKIE, result.jobClaim);
    if ("orgId" in result && result.orgId && result.persona) portalCookies(res, { orgId: result.orgId, persona: result.persona });
    if ("subject" in result && result.subject) lineCookie(res, LINE_SUBJECT_COOKIE, result.subject, true, 900);
+   if ("cookieMaxAge" in result && result.cookieMaxAge) {
+    lineCookie(res, LINE_BROWSER_COOKIE, proof.browser, true, result.cookieMaxAge); lineCookie(res, LINE_CSRF_COOKIE, proof.csrf, false, result.cookieMaxAge);
+    lineCookie(res, LINE_FLOW_COOKIE, cookie(request, LINE_FLOW_COOKIE)!, true, result.cookieMaxAge);
+   }
    res.cookies.set(cookieName(LINE_PKCE_COOKIE), "", { path: "/", maxAge: 0 }); return res;
   }),
   links: (request: Request) => lineResponse(async () => { envGate(); return response(await listLineLinks(cookie(request, SESSION_COOKIE))); }),
@@ -395,6 +403,21 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
    return response(await revokeLineIdentity(cookie(request, SESSION_COOKIE), b.identityId));
   }),
  };
+ /** PLT-59-AC10: the sentence and the way to the same invitation. A page inside LINE gets the invitation's private address with this
+  * answer, the way an invitation opened on a phone keeps its own: sealed in a cookie, never in the answer. */
+ function emailWay(error: JoinByEmailError, own?: string) {
+  const slot = own ?? randomBytes(12).toString("hex");
+  const res = response({ error: error.code, company: error.company, ...(own || error.invite ? { way: "line-" + slot } : {}) }, error.status);
+  if (!own && error.invite) lineCookie(res, phoneCookieNames(slot).recovery, sealPhoneReturn(slot, error.invite), true, phoneReturnSeconds);
+  return res;
+ }
+ /** PLT-74-AC9: whoever connects LINE sees it on their notifications page, where the company has one. */
+ async function notificationsShowOn(request: Request, bound: { orgId: string; persona: LinePersona }) {
+  if (bound.persona === "vendor") return false;
+  const { admitNotificationPreferences } = await import("../notification-preferences");
+  const identity = await admitNotificationPreferences(request).catch(() => null);
+  return identity?.orgId === bound.orgId && identity.persona === bound.persona;
+ }
  function link(request: Request, purpose: "bind" | "invite") {
   return lineResponse(async () => {
    envGate(); const b = await body(request);
@@ -417,9 +440,10 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
     const view = b.emailAction === "send" ? await sendInviteEmailCode(b.flow ?? "", proof, deps.sendJoinMail) : await lineTransaction(async c => {
      const f = await flowOn(c, b.flow ?? "", proof);
      const join = await inviteJoinViewOn(c, b.flow ?? "", proof);
-     if (!join.emailCode) rejectLine(404, "not_found");
      const company = (await c.query("SELECT name FROM organizations WHERE id=$1", [f.org_id])).rows[0].name;
-     return { ...join, verified: true, company };
+     if (join.joinContactCompany) rejectLine(409, "contact_company", company);
+     if (!join.emailCode) rejectLine(404, "not_found");
+     return { ...join, persona: f.persona, verified: true, company };
     });
     if (b.emailError === "send_locked" && view.emailCode?.resendBlocked) view.emailCode.state = "send_locked";
     return response({ emailCode: view.emailCode, panel: inviteJoinPanel(view, cookie(request, "condola_locale") === "en" ? "en" : "zh-TW") });
@@ -430,13 +454,15 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
    // Never from the body: only LINE's own answer to this browser sets this cookie.
    const subject = slot ? phoneCookieNames(slot).subject : cookieName(LINE_SUBJECT_COOKIE), sealedSubject = cookie(request, subject);
    const result = await acceptLineLink({ ...b, flow: b.flow ?? "", ...auth(request, b), sealedSubject,
-    ...(ticks ? { consentTextKey: "line.binding.v1", portalConsent: "true" } : {}) }, proof, resolve, meta(request), purpose, ticks);
+    ...(ticks ? { consentTextKey: "line.binding.v1", portalConsent: "true" } : {}) }, proof, resolve, meta(request), purpose, ticks)
+    .catch((error: unknown) => { if (error instanceof JoinByEmailError) return error; throw error; });
+   if (result instanceof JoinByEmailError) return emailWay(result, slot);
    // Joining as an owner or tenant leaves a person who works at the remembered company there, as an Email join does.
    // The company is written again, so that a browser with two copies ends with the one it opens.
    const remembered = rememberedCompany(request);
    const keepCompany = purpose === "invite" && result.persona !== "vendor" && remembered !== result.orgId
     && await staysAtStaffCompany(result.token, remembered) ? remembered : undefined;
-   const res = response(purpose === "bind" ? { linkId: result.linkId, status: result.status } : { next: result.next, linkId: result.linkId }, 200, result.token, { ...result, keepCompany });
+   const res = response(purpose === "bind" ? { linkId: result.linkId, status: result.status, ...(await notificationsShowOn(request, result) ? { next: result.persona === "owner" ? "/o/notifications" : "/t/notifications" } : {}) } : { next: result.next, linkId: result.linkId }, 200, result.token, { ...result, keepCompany });
    if (sealedSubject !== undefined) lineCookie(res, subject, "", true, 0);
    if (slot) {
     const names = phoneCookieNames(slot);

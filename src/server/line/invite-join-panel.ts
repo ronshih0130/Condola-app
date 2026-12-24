@@ -1,6 +1,7 @@
 import { emailCodeCopy as ec } from "./invite-email-code";
 import { makeT, type Locale } from "../../i18n";
 import { inviteAcceptCopy } from "../../i18n/lanes/brand-v3-invite-accept";
+import { joinEmailCopy } from "../../i18n/lanes/join-email-code";
 import { lineTenantCopy } from "../../i18n/line-tenant";
 import { SHOWN_TERMS_FIELD } from "../../lib/shown-terms";
 import type { JoinView } from "./invite-join";
@@ -16,10 +17,15 @@ function portalConsentCheckbox(locale: Locale, shown = "") {
 function lastStepStatus(config: { flow?: string | null }, locale: Locale) {
  const line = lineTenantCopy(locale), email = phoneAlias.test(config.flow ?? "")
   ? `<a id="line-email-way" class="inv-v3-btn pri" href="/accept/${config.flow}?mode=create" hidden>${escape(inviteAcceptCopy(locale).email)}</a>` : "";
- return `<p id="line-status" role="status" data-contact-company="${escape(line.contactCompany)}" data-unavailable="${escape(line.unavailable)}" data-linked="${escape(line.linked)}" data-wait="${escape(makeT(locale)("i_portal_invite_locked"))}" hidden>${escape(line.unavailable)}</p>${email}`;
+ return `<p id="line-status" role="status" data-contact-company="${escape(line.contactCompany)}" data-cannot-join="${escape(joinEmailCopy(locale).cannotJoin)}" data-unavailable="${escape(line.unavailable)}" data-linked="${escape(line.linked)}" data-by-email="${escape(line.byEmail)}" data-email-way="${escape(inviteAcceptCopy(locale).email)}" data-wait="${escape(makeT(locale)("i_portal_invite_locked"))}" hidden>${escape(line.unavailable)}</p>${email}`;
+}
+/** 身分: the role and where, a tenant's room or an owner's properties. */
+function joinIdentityText(config: JoinView & { persona?: string }, c: ReturnType<typeof inviteAcceptCopy>) {
+ const places = [config.joinIdentity ?? []].flat();
+ return (config.persona === "owner" ? c.owner : c.tenant) + (places.length ? c.roleSep + places.join(c.placeSep) : "");
 }
 /** R38-LINE-NEW: only the server-verified AC0 / AC8 branch may render this card. */
-export function inviteJoinPanel(config: JoinView & { verified?: boolean; company?: string; flow?: string | null }, locale: Locale): string | null {
+export function inviteJoinPanel(config: JoinView & { persona?: string; verified?: boolean; company?: string; flow?: string | null }, locale: Locale): string | null {
  if (config.lineJoin && config.joinDead) {
   const c = inviteAcceptCopy(locale), t = makeT(locale);
   return `<link rel="stylesheet" href="/brand/v3/invite-accept.css"><link rel="stylesheet" href="/line-join.css"><div id="plt59-join-panel" class="inv-v3 plt59-join" data-testid="plt59-line-dead"><header class="inv-v3-bar"><strong>${escape(c.brand)}</strong></header><div class="inv-v3-top"><h1>${escape(c.deadTitle)}</h1></div><main class="inv-v3-pad"><section class="inv-v3-card inv-v3-stack"><p>${escape(t("i_portal_invite_invalid"))}</p></section></main></div>`;
@@ -39,20 +45,20 @@ export function inviteJoinPanel(config: JoinView & { verified?: boolean; company
  const c = inviteAcceptCopy(locale), line = lineTenantCopy(locale);
  const company = config.company ?? "";
  const replace = (value: string) => escape(value.replace("{company}", company));
- const identity = c.tenant + (config.joinIdentity ? c.roleSep + config.joinIdentity : "");
+ const identity = joinIdentityText(config, c);
  // PLT-76-AC11: no further card while the page finishes the join. The last step stays ready behind it if that fails.
  const finishing = config.joinTicked ? '<div id="line-finishing" aria-busy="true"><span class="line-entry-skeleton" aria-hidden="true"></span><span class="line-entry-skeleton short" aria-hidden="true"></span></div>' : "";
  return `<link rel="stylesheet" href="/brand/v3/invite-accept.css"><link rel="stylesheet" href="/line-join.css"><div class="inv-v3 plt59-join" data-testid="plt59-line-new"><header class="inv-v3-bar"><strong>${escape(c.brand)}</strong><span>${replace(c.context)}</span></header><div class="inv-v3-top"><h1>${replace(c.title)}</h1></div><main class="inv-v3-pad"><section class="inv-v3-card">${finishing}<form id="line-confirm" class="inv-v3-stack" method="post" action="/api/line/invites/accept"${config.joinTicked ? " hidden" : ""}><h2 class="inv-v3-lead">${escape(c.lastStep)}</h2><p class="plt59-note">${replace(c.lead)}${locale === "en" ? "." : "。"}</p><p class="inv-v3-kv"><span>${escape(c.identity)}</span><b>${escape(identity)}</b></p><p class="plt59-note">${escape(c.lineJoinNote)}</p><label><input type="checkbox" name="consent" required>${escape(line.consent)}</label>${portalConsentCheckbox(locale, config.shownTerms)}<p id="line-consent-missing" class="plt59-error" role="alert" hidden>${escape(c.agreeMissing)}</p><button id="line-submit" class="inv-v3-btn pri" type="submit" disabled>${escape(c.agree)}</button></form>${lastStepStatus(config, locale)}</section></main></div>`;
 }
 
 /** Approved frames 1–6. Only masked destination leaves the server. */
-function emailJoinPanel(config: JoinView & { company?: string; flow?: string | null }, locale: Locale) {
+function emailJoinPanel(config: JoinView & { persona?: string; company?: string; flow?: string | null }, locale: Locale) {
  const c = inviteAcceptCopy(locale), line = lineTenantCopy(locale), company = config.company ?? "";
  const replace = (value: string) => escape(value.replace("{company}", company));
  const v = config.emailCode, state = v?.state ?? "send", sending = state === "send";
  const locked = state === "code_locked" || state === "send_locked";
  const resendSeconds = Math.max(0, Math.ceil(((v?.resendAt ?? 0) - Date.now()) / 1000));
- const identity = `<p class="inv-v3-kv"><span>${escape(c.identity)}</span><b>${escape(c.tenant + (config.joinIdentity ? c.roleSep + config.joinIdentity : ""))}</b></p>`;
+ const identity = `<p class="inv-v3-kv"><span>${escape(c.identity)}</span><b>${escape(joinIdentityText(config, c))}</b></p>`;
  const button = (id: string, text: string, disabled = false, primary = true) => `<button id="${id}" class="inv-v3-btn ${primary ? "pri" : "plt59-text"}" type="button"${disabled ? " disabled" : ""}>${escape(text)}</button>`;
  const resend = button("plt59-send", resendSeconds ? `重新寄送（${resendSeconds} 秒後）` : ec.resend, state === "send_locked" || v?.resendBlocked === true || resendSeconds > 0, locked);
  let card: string;

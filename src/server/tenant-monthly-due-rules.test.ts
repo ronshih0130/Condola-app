@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { monthlyDuePeriods, type DueSourceLine } from "./tenant-monthly-due-rules";
+import { isOnlyRent, monthlyDuePeriods, onlyRentLines, type DueSourceLine } from "./tenant-monthly-due-rules";
 
 const line = (over: Partial<DueSourceLine>): DueSourceLine => ({
   invoiceId: "i1", invoiceNumber: "INV-1", periodStart: "2028-01-01", dueOn: "2028-01-05", currency: "TWD",
@@ -23,6 +23,20 @@ test("rent + utilities − 代墊 offset − paid = 應繳總額, each component
   assert.deepEqual(p.payments, [{ invoiceNumber: "INV-1", paidMinor: "200000" }]);
   assert.deepEqual(p.components.map((c) => c.key), ["rent", "utility", "offset", "other"]);
   assert.deepEqual(p.components[2].source, { kind: "invoice_line", invoiceNumber: "INV-1", lineNo: 3, chargeType: "credit" });
+});
+
+test("a bill is 月租金 only with nothing but rent on it, for its lines as for the page's rows", () => {
+  for (const [lines, rent] of [
+    [[["rent", "1000"]], true], [[["rent", "1000"], ["rent", "500"]], true], [[["rent", "1000"], ["utility", "0"]], true],
+    [[["rent", "1000"], ["utility", "500"]], false], [[["rent", "1000"], ["deposit", "2000"]], false], [[["utility", "500"]], false],
+    [[["rent", "1000"], ["late_fee", "50"]], false], [[["rent", "1000"], ["rent", "-100"]], false], [[["rent", "1000"], ["credit", "-100"]], false],
+  ] as [[string, string][], boolean][]) {
+    const [period] = monthlyDuePeriods(lines.map(([chargeType, amountMinor], at) => line({ lineNo: at + 1, chargeType, amountMinor })));
+    assert.equal(onlyRentLines(lines.map(([chargeType, amountMinor]) => ({ chargeType, amountMinor }))), rent, JSON.stringify(lines));
+    assert.equal(isOnlyRent(period.components.map(c => c.key)), rent, JSON.stringify(lines));
+  }
+  assert.equal(onlyRentLines([]), false);
+  assert.equal(onlyRentLines([{ chargeType: "rent", amountMinor: "0" }]), false);
 });
 
 test("offsets larger than charges show 0 due plus carry, never a negative claim", () => {

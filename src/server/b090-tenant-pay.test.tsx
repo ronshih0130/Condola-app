@@ -191,6 +191,19 @@ test("TEN-52-AC3: 「之前的繳款」 one line per month, newest first, in ten
   assert.equal(PAY_HISTORY_MONTHS, 12);
 });
 
+test("after-start 12/24: what waits and what is confirmed in one month are two amounts, each with its own word", () => {
+  const both = month("2026-12", [rep("w", "submitted", "2026-12-06", 1_000_000), rep("c", "confirmed", "2026-12-02", 300_000), rep("n", "rejected", "2026-12-01", 500_000, "舊的")]);
+  const parts = (html: string) => [...html.matchAll(/<span class="num">([^<]+)<\/span><span class="t-pay-badge t-pay-([a-z]+)">(?:<span class="v3-(?:check|wait)"[^]*?<\/svg><\/span>)?([^<]+)<\/span>/g)].map(m => m.slice(1, 4));
+  const show = (m: PayMonthFacts) => renderToStaticMarkup(<TenantPayHistory lines={payHistoryLines([m])} today="2026-12-15" locale="zh-TW" />).match(/<summary>.*?<\/summary>/)![0];
+  const html = show(both);
+  assert.match(html, /^<summary><span>12 月<\/span><span class="t-pay-parts">/);
+  assert.deepEqual(parts(html), [["NT$10,000", "warn", "等待確認"], ["NT$3,000", "ok", "已確認"]]);
+  assert.doesNotMatch(html, /13,000/, "never both together as 「等待確認」");
+  // Only one kind: one amount, as before. A month whose reports aren't all listed keeps its own total.
+  for (const one of [month("2026-12", [rep("w", "submitted", "2026-12-06", 1_000_000)]), month("2026-12", both.reports, both.reports.slice(0, 2))])
+    assert.doesNotMatch(show(one), /t-pay-parts/);
+});
+
 test("TEN-52-AC3: the reader's SQL rows are shaped strictly; mixed currencies or unknown statuses are refused", () => {
   const row = (over: Partial<PayMonthRow> = {}): PayMonthRow => ({ ym: "2026-10", n: 2, currencies: 1, counted: "3700000", any_submitted: false, any_confirmed: true,
     newest_status: "confirmed", newest_amount: "1850000", currency: "TWD", newest_reason: null, ...over });
@@ -230,6 +243,15 @@ test("TEN-52-AC3: an occupant's list says that other payments aren't in it, also
   assert.ok(text(payHtml(ready(state(), { history: [], ownOnly: true }))).includes(`之前的繳款${line}`));
   assert.ok(!payHtml(ready(state(), { history: lines })).includes("tenant-pay-own-only"));
   assert.match(payHtml(ready(state(), { ownOnly: true }), "en"), /Only payments recorded under your name are listed here/);
+});
+
+test("after-start 12/24: the line about what waits for the whole lease", () => {
+  const part = (html: string) => text(html.match(/<p[^>]*data-testid="tenant-pay-lease-waiting">.*?<\/p>/)?.[0] ?? "");
+  for (const history of [[], payHistoryLines([month("2026-10", [rep("a", "submitted", "2026-10-03", 600_000)])])]) {
+    assert.equal(part(payHtml(ready(state(), { history, leaseWaitingMinor: 1_000_000 }))), "此份租約已回報 NT$10,000，等待確認。");
+    assert.equal(part(payHtml(ready(state(), { history, leaseWaitingMinor: 1_000_000 }), "en")), "NT$10,000 has been reported for this lease and is waiting for confirmation.");
+    assert.equal(part(payHtml(ready(state(), { history }))), "");
+  }
 });
 
 test("TEN-52-AC4: never 收款 or 入帳 on the tenant pay files or rendered page", () => {
@@ -407,6 +429,22 @@ test("TEN-52 / TEN-53: the view composes the v3 reader and the existing readers 
   const payee = (view: unknown) => (async (_s: Session, leaseId: string, denied: boolean) => { asked.push(["payee", leaseId, denied]); return view; }) as never;
   const ownerAccount = { enabled: true, last5: null, account: { id: "a", holder_name: "林美華", bank_name: "台新銀行", bank_code: "812", branch_code: "0001", account_number: "2048010012345", account_last5: "12345", owner_contact_id: "owner", is_default_payee: false, details: {} } };
   const deps = (over: { r?: R; h?: H; p?: unknown } = {}) => ({ read: read(over.r ?? readyRead), history: history(over.h ?? readyHistory), payee: payee(over.p ?? ownerAccount) });
+  {
+    // after-start 12/24: whoever signed reads what waits for the whole lease, when it isn't only their own report.
+    const own = [{ id: "a", amountMinor: 600_000, currency: "TWD", paidOn: "2026-10-03", last5: null, reference: null }], told = async (pendingMinor: number, pay: object) => {
+      const view = await tenantPayView(session, "l", deps({ r: { ...readyRead, facts: facts({ pendingMinor }), pay: { ...(readyRead as Extract<R, { state: "ready" }>).pay, ...pay } } as R }));
+      return view.state === "ready" ? view.leaseWaitingMinor : assert.fail(view.state);
+    };
+    assert.equal(await told(1_000_000, { ownPending: own }), 1_000_000, "the total, never the other person's part");
+    assert.equal(await told(400_000, { ownPending: [] }), 400_000, "somebody else reported");
+    assert.equal(await told(600_000, { ownPending: own }), undefined, "their own report stands in the list already");
+    assert.equal(await told(0, { ownPending: [] }), undefined);
+    assert.equal(await told(1_000_000, { ownPending: own, ownOnly: true }), undefined, "somebody who only lives there");
+    const many = Array.from({ length: 20 }, (_, n) => ({ ...own[0], id: String(n), amountMinor: 10_000 }));
+    assert.equal(await told(210_000, { ownPending: many }), undefined, "21 of their own, 20 of them listed");
+    assert.equal(await told(210_000, { ownPending: many.slice(1) }), 210_000);
+    asked.length = 0;
+  }
   const v = await tenantPayView(session, "l", deps());
   assert.deepEqual(asked, [["read", "l"], ["history", "l", { view: "current", turn: true }], ["payee", "l", true]],
     "the v3 reader, then the shared reader with options origin/main already accepts (no `pay` / `home`), then the payee gateway");

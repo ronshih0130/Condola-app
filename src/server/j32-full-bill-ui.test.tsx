@@ -327,6 +327,12 @@ test("MGT-169-AC7 S2c: mixed result renders only failed danger tags and retry se
   assert.match(strip(html), /狀態已變更，請重新整理。/);
   assert.match(strip(html), /此租約沒有指定帳單對象。/);
   assert.match(strip(html), /1 份已產生NT\$30,000NT\$1,280—NT\$1,500NT\$32,780/);
+  const sums = ["made", "left", "all"].map(key => strip(html.match(new RegExp(`<tr[^>]*data-sum="${key}".*?</tr>`))?.[0] ?? ""));
+  const both = initial.rows.slice(1).reduce((sum, row) => sum + Number(row.totalMinor), 0) / 100;
+  assert.match(sums[1], /^2 份未產生NT\$/);
+  assert.ok(sums[1].endsWith(`NT$${both.toLocaleString("en-US")}`), sums[1]);
+  assert.match(sums[2], /^合計 3 份NT\$/);
+  assert.ok(sums[2].endsWith(`NT$${(both + 32780).toLocaleString("en-US")}`), sums[2]);
   assert.equal((html.match(/class="btn pri"/g) ?? []).length, 1);
   assert.match(html, /data-testid="bills-generate"[^>]*>再試一次</);
   assert.doesNotMatch(html, /data-testid="bills-to-money"|>產生 12 月帳單</);

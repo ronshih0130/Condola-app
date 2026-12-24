@@ -4,7 +4,7 @@ import { svc } from "../db";
 import { lineRepairLocale, lineRepairMessage, type LineRepairKind } from "@/i18n/line-repair-push";
 import { readLineConfig, type LineEnv } from "./config";
 import { dispatchLinePush, LINE_TRANSPORT_TIMEOUT_MS } from "./quota";
-import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_DENIED, SHARED_FIRST_RELEASE_LINE_EVENTS, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim, suppressFirstReleaseLineExpiry } from "./first-release-events";
+import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_DENIED, LINE_OR_EMAIL_EVENTS, isFirstReleaseLineEvent, isLineOrEmailEvent, suppressFirstReleaseLineClaim, suppressFirstReleaseLineExpiry } from "./first-release-events";
 import type { LineTransport } from "./transport";
 
 export type RepairPersona = "tenant" | "owner";
@@ -76,7 +76,7 @@ export async function runLineRepairPushes(orgId: string, options: {
   // expiry predicates independently exclude denied rows, even on contention.
   try {
     const suppressed = await svc(null, async c => (await c.query<{ notification_id: string }>(
-      "SELECT * FROM app.f14_suppress_repair_queue($1,$2::jsonb)", [orgId, JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)])).rows);
+      "SELECT * FROM app.f14_suppress_repair_queue($1,$2::jsonb)", [orgId, JSON.stringify(LINE_OR_EMAIL_EVENTS)])).rows);
     for (const row of suppressed) results.push({ notificationId: row.notification_id, status: "suppressed", reason: FIRST_RELEASE_LINE_DENIED });
     await svc(null, c => suppressFirstReleaseLineExpiry(c, orgId));
   } catch { results.push({ notificationId: "", status: "claim_error" }); }
@@ -106,7 +106,7 @@ export async function runLineRepairPushes(orgId: string, options: {
         push("suppressed", FIRST_RELEASE_LINE_DENIED);
       } catch { push("error"); }
     };
-    if (!isFirstReleaseLineEvent(claim.source_kind, claim.persona)) {
+    if (!isLineOrEmailEvent(claim.source_kind, claim.persona)) {
       await suppressDenied(); continue;
     }
     let targetConfirmedAbsent = false;
@@ -124,14 +124,14 @@ export async function runLineRepairPushes(orgId: string, options: {
       targetConfirmedAbsent = claim.channel_id != null && target == null;
       const ctx = await svc(null, async c => {
         const row = (await c.query<Context>("SELECT * FROM app.b038_repair_context($1,$2,$3)", [orgId, claim.notification_id, claim.token])).rows[0];
-        if (row?.authority === "ok" && isFirstReleaseLineEvent(row.kind, claim.persona)) {
+        if (row?.authority === "ok" && isLineOrEmailEvent(row.kind, claim.persona)) {
           const entry = await linePushEntryOn(c, orgId, claim.persona, row.channel_id, row.liff_id);
           row.liffMode = entry.mode; row.liff_id = entry.liffId;
         }
         return row;
       });
       if (!ctx || ctx.authority === "disabled") { await finish(orgId, claim, "requeue"); push("disabled"); break; }
-      if (!isFirstReleaseLineEvent(ctx.kind, claim.persona)) {
+      if (!isLineOrEmailEvent(ctx.kind, claim.persona)) {
         await suppressDenied(); continue;
       }
       if (ctx.authority === "ok" && ctx.channel_id && ctx.channel_id !== claim.channel_id) {
@@ -151,6 +151,12 @@ export async function runLineRepairPushes(orgId: string, options: {
       if (target == null && options.skipWithoutRecipient) {
         const completed = await finish(orgId, claim, "skipped_no_recipient", "skipped_no_recipient");
         push(completed ? "skipped_no_recipient" : "error"); continue;
+      }
+      // Not a LINE event any more: the message doesn't go out, so its Email is queued as for a missing LINE channel.
+      if (!isFirstReleaseLineEvent(ctx.kind, claim.persona)) {
+        const row = (await svc(null, async c => (await c.query<{ state: string; reason: string | null }>(
+          "SELECT * FROM app.b038_repair_withhold($1,$2,$3,$4)", [orgId, claim.notification_id, claim.token, "line_unavailable"])).rows))[0];
+        push(row?.state ?? "unknown", row?.reason); continue;
       }
       // Built in memory only after the authority recheck; never persisted.
       const text = lineRepairMessage(lineRepairLocale(ctx.locale), { kind: ctx.kind, ticketNumber: Number(ctx.ticket_number ?? 0),

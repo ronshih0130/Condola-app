@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { loadR3mo, previewSettlement, r3moAction, uploadR3mo, readR3moEvidence, sumDepositReceipts, type R3moDeps, type R3moCommand } from './b011-r3mo';
+import { depositKeeper, loadR3mo, previewSettlement, r3moAction, uploadR3mo, readR3moEvidence, sumDepositReceipts, type R3moDeps, type R3moCommand } from './b011-r3mo';
 import { R3MO_COPY, r3moMessage } from './b011-r3mo-copy';
 import type { Session } from './types';
 const id: string = randomUUID();
@@ -145,6 +145,34 @@ test('MGT-168-AC3 pending uploads prevent send; no public deposit edit operation
  assert.equal(reason(await r3moAction(s, async () => ({ action: 'edit', form: { ...form, op: 'set_deposit' } } as unknown as R3moCommand), deps)), 'invalid');
 });
 
+test('MGT-168-AC11 the server asks as well: an agreed deposit, nothing received and no answer sends nothing', async () => {
+ let sends = 0, reads = 0;
+ const d = (agreedDepositMinor: string | null): R3moDeps => ({ ...deps, gateways: { send: async () => { sends++; return saved; },
+  view: async () => { reads++; return { state: 'ready', view: { settlementId: id, position: null, agreedDepositMinor } }; } } });
+ const send = (depositMinor: string, extra: { notReceived?: boolean } = {}): R3moCommand => ({ action: 'send', uploadsPending: false, ...extra, form: { ...form, expectedDepositMinor: depositMinor, expectedTotalDeductionMinor: '0', expectedLineCount: 0 } });
+ for (const extra of [{}, { notReceived: false }, { notReceived: 'true' as unknown as boolean }]) {
+  const refused = await r3moAction(s, async () => send('0', extra), d('24000'));
+  assert.equal(reason(refused), 'deposit_unrecorded'); assert.equal(R3MO_COPY[refused.message!.key], '請先勾選，或先記錄收到的押金。');
+ }
+ assert.equal(sends, 0);
+ assert.equal((await r3moAction(s, async () => send('0', { notReceived: true }), d('24000'))).ok, true);
+ for (const none of ['0', null]) assert.equal((await r3moAction(s, async () => send('0'), d(none))).ok, true);
+ reads = 0; assert.equal((await r3moAction(s, async () => send('100'), d('24000'))).ok, true); assert.equal(reads, 0, 'a received deposit needs no answer');
+ assert.equal(sends, 4);
+ const unread = await r3moAction(s, async () => send('0'), { ...deps, gateways: { send: async () => { sends++; return saved; }, view: async () => ({ state: 'unavailable' }) } });
+ assert.equal(reason(unread), 'failed'); assert.equal(sends, 4, 'what cannot be checked is not sent');
+});
+test('MGT-168-AC12 the keeper: the newest revision of each receipt that counts, and one answer or none', () => {
+ const row = (receiptId: string, revision: number, eventType: string, depositCustodian?: unknown) => ({ receiptId, revision, eventType, depositCustodian });
+ assert.equal(depositKeeper([row('a', 1, 'record', 'owner')]), 'owner');
+ assert.equal(depositKeeper([row('a', 1, 'record', 'company'), row('b', 1, 'record', 'company')]), 'company');
+ assert.equal(depositKeeper([row('a', 1, 'record', 'owner'), row('b', 1, 'record', 'company')]), null);
+ assert.equal(depositKeeper([row('a', 2, 'correct', 'company'), row('a', 1, 'record', 'owner')]), 'company');
+ assert.equal(depositKeeper([row('a', 1, 'record', 'owner'), row('a', 2, 'void', 'owner'), row('b', 1, 'record', 'company')]), 'company');
+ assert.equal(depositKeeper([row('a', 1, 'record', 'owner'), row('b', 1, 'record', null)]), null);
+ for (const none of [undefined, [], [row('a', 1, 'record')], [row('a', 1, 'record', 'somebody')], [row('a', 1, 'record', 'owner'), row('a', 2, 'void', 'owner')]]) assert.equal(depositKeeper(none), null);
+});
+
 test('MGT-168 projection separates published and draft money; no floats or read receipts', async () => {
  const { projectR3mo, parseR3moAmount } = await import('./b011-r3mo-projection');
  const line={lineId:id,category:'Repair',amountMinor:'150',note:null,evidence:[]};
@@ -154,6 +182,8 @@ test('MGT-168 projection separates published and draft money; no floats or read 
   position:{versionNo:1,depositMinor:'100',totalMinor:'10',refundDueMinor:'90',topupDueMinor:'0',refundedMinor:'20',toppedUpMinor:'0',remainingRefundMinor:'70',remainingTopupMinor:'0'},refunds:[],topups:[]});
  assert.equal(projected.totals.remainingTopupMinor,'70'); assert.equal(projected.publishedPosition?.remainingRefundMinor,'70');
  assert.equal(projected.lines[0].evidenceCount,0);
+ const agreed=(agreedDepositMinor?:unknown)=>projectR3mo({settlementId:id,revision:1,currency:'TWD',minorUnit:0,sentVersion:0,versions:[],draft:null,position:null,refunds:[],topups:[],agreedDepositMinor}).agreedDepositMinor;
+ assert.equal(agreed('24000'),'24000');assert.equal(agreed(null),undefined);
  assert.deepEqual(parseR3moAmount('12.34',2),{ok:true,amountMinor:'1234'});
  assert.deepEqual(parseR3moAmount('12.3',0),{ok:false,code:'precision',message:{key:'noDecimals'}});
  assert.equal(parseR3moAmount('0',0).ok,false); assert.equal(parseR3moAmount('',0).ok,false);

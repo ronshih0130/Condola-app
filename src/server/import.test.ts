@@ -23,6 +23,7 @@ import {
   IMPORT_PREVIEW_BATCH,
   coerceImportRows,
   emptyIndex,
+  ignoredHeaders,
   ignoredNationalIdHeaders,
   importDateIso,
   indexTenantPhone,
@@ -164,6 +165,9 @@ test("column match accepts legacy owner headers and ignores a client org id", ()
   const idHeaders = ["物件名稱", "租客身分證字號", "月租", "National ID"];
   assert.deepEqual(ignoredNationalIdHeaders(idHeaders), ["租客身分證字號", "National ID"]);
   assert.deepEqual(ignoredNationalIdHeaders(["租客姓名", "屋主姓名"]), []);
+  // Whatever the import doesn't take is named once; the amounts still owed have a notice of their own.
+  assert.deepEqual(ignoredHeaders([...idHeaders, "車位", " 車位 ", "", "期初欠款"]), ["租客身分證字號", "National ID", "車位"]);
+  for (const locale of ["zh-TW", "en"] as const) assert.deepEqual(ignoredHeaders(templateHeaders(locale)), [], locale);
   const dropped = tableToRows([idHeaders, ["甲", "A123456789", "10000", "Z999"]], matchColumns(idHeaders));
   assert.equal(JSON.stringify(dropped).includes("A123456789"), false);
   assert.equal(JSON.stringify(dropped).includes("Z999"), false);
@@ -450,6 +454,21 @@ test("one blocked row zeroes the commit totals and a dry run still counts the va
   assert.ok(dry.errors.some((issue) => issue.key === "im_e_dep"));
 });
 
+test("the result counts what was in 租多啦 before the file, not what an earlier row of it made", () => {
+  const rows = validateImportRows([lease({ rentalMode: "分租", roomLabel: "A" }), lease({ line: 3, rentalMode: "分租", roomLabel: "B" })], "2026-10-21");
+  const inFile = planRows(rows, emptyIndex());
+  assert.deepEqual(inFile.map(plan => [plan.blocked, plan.reuseUnit, plan.reuseTenant]), [[false, false, false], [false, true, true]]);
+  assert.deepEqual(totalsFromPlans(inFile, "new.csv", false).reused, { units: 0, tenants: 0, leases: 0 });
+  // The same home and tenant, both already there: each counts once, however many rows name it.
+  const index = emptyIndex();
+  planRows(rows, index);
+  const kept = (id: string) => id.replace("new-", "");
+  for (const unit of index.units.values()) unit.id = kept(unit.id);
+  for (const list of index.tenantsByPhone.values()) for (const tenant of list) tenant.id = kept(tenant.id);
+  index.leases = index.leases.map(lease => ({ ...lease, inFile: undefined, tenantId: kept(lease.tenantId), spaceKey: kept(lease.spaceKey) }));
+  assert.deepEqual(totalsFromPlans(planRows(rows, index), "again.csv", false).reused, { units: 1, tenants: 1, leases: 2 });
+});
+
 test("over-long fields and out-of-range amounts are rejected", () => {
   assert.throws(
     () => coerceImportRows([{ propertyName: "x".repeat(IMPORT_FIELD_MAX + 1) }]),
@@ -628,7 +647,7 @@ test("a confirmed import is one transaction and the screen posts it once", () =>
   assert.equal(wizard.match(/postImport\("commit"/g)?.length, 1);
   assert.match(wizard, /import-ignored-id/);
   // MGT-222-AC5: a row whose lease goes to another property is shown wherever it is in the file, with the sentence.
-  assert.match(wizard, /viewed\.filter\(\(row, at\) => at < PREVIEW_ROWS \|\| row\.issues\.some\(\(issue\) => issue\.key === IMPORT_NOTICE\)\)/);
+  assert.match(wizard, /viewed\.filter\(\(row, at\) => at < PREVIEW_ROWS \|\| rowHasError\(row\) \|\| row\.issues\.some\(\(issue\) => issue\.key === IMPORT_NOTICE\)\)/);
   assert.match(wizard, /t\(notice\.key, notice\.vars\)/);
   assert.match(wizard, /im_progress_n/);
   assert.match(wizard, /previewDone/);

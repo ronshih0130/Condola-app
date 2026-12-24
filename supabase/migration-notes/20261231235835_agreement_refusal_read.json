@@ -1,0 +1,4 @@
+{
+  "addOnly": true,
+  "reason": "MGT-146-AC2 (CoS 2026-12-24): one new function for service_role, app.b088_staff_agreement_refusal, tells the staff repair page in one word why a visit time agreed by phone couldn't be saved, or null. It reads through the existing app.b088_agreement_refusal, writes nothing and says nothing about which vendor. No existing function, table, policy, trigger, data, right or flag changes. The app version before this one keeps working, and this one works without the function."
+}

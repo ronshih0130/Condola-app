@@ -26,16 +26,16 @@ export type R3moCommand =
  | { action: 'prepareRefundProof'; form: Form<typeof proof.prepareRefundProofUpload> }
  | { action: 'prepareUpload'; form: Form<typeof ev.prepareSettlementEvidenceUpload> }
  | { action: 'picker'; form: Form<typeof ev.settlementHandoverEvidencePicker> }
- | { action: 'send'; form: Form<typeof ds.finalizeSettlement>; uploadsPending: boolean }
+ | { action: 'send'; form: Form<typeof ds.finalizeSettlement>; uploadsPending: boolean; notReceived?: boolean }
  | { action: 'refund'; form: Form<typeof ds.recordPayment> }
  | { action: 'topup'; form: Form<typeof recordDepositTopup> }
  | { action: 'saveDraft'; lines: Array<{ clientId: string; form: Exclude<Form<typeof ds.addOrUpdateLine>, { op: 'set_deposit' } | { op: 'begin_correction' | 'cancel_correction' }> }> };
 export type R3moCode = ds.SettlementFailure | 'stale' | 'over_refund' | 'off' | 'unavailable'
- | 'uploads_pending' | 'deposit_source_unavailable' | 'not_attempted' | 'upload_type' | 'upload_size' | 'partial_save';
+ | 'uploads_pending' | 'deposit_unrecorded' | 'deposit_source_unavailable' | 'not_attempted' | 'upload_type' | 'upload_size' | 'partial_save';
 export type R3moFailure = { ok: false; reason: R3moCode; message?: R3moMessage; fields?: Partial<Record<'category'|'amountMinor',R3moMessage>> };
 export type R3moResult = (ds.DepositSettlementWriteResult | ds.RefundResult | Awaited<ReturnType<typeof recordDepositTopup>> | R3moFailure) & { message?: R3moMessage };
 /** A missing MF-2 source is distinct from an authoritative empty list. Never supplied by request input. */
-export type ReceiptSource = (session: Session, leaseId: string) => Promise<{ state: 'ready'; amountsMinor: string[] } | { state: 'unavailable' }>;
+export type ReceiptSource = (session: Session, leaseId: string) => Promise<{ state: 'ready'; amountsMinor: string[]; keeper?: DepositKeeper } | { state: 'unavailable' }>;
 export type R3moDeps = {
  transaction?: typeof svc; v3?: typeof brandV3EnabledForOrg;
  fullBill?: (orgId:string) => Promise<unknown>;
@@ -76,9 +76,20 @@ export function sumDepositReceipts(amounts: string[]): string {
  if (total > BigInt('1000000000000000')) throw new Error('Deposit exceeds gateway bound');
  return total.toString();
 }
+/** MGT-168-AC12: who keeps the received deposit, as stored with its receipts. A voided receipt says nothing; receipts that differ, or
+ * one without a keeper, are not known. */
+export type DepositKeeper = 'owner' | 'company' | null;
+export function depositKeeper(receipts: unknown): DepositKeeper {
+ if (!Array.isArray(receipts)) return null;
+ const last = new Map<string, { revision: number; eventType: string; depositCustodian?: unknown }>();
+ for (const row of receipts) if (row.revision > (last.get(row.receiptId)?.revision ?? 0)) last.set(row.receiptId, row);
+ const keepers = new Set([...last.values()].filter(row => row.eventType !== 'void').map(row => row.depositCustodian));
+ const [only] = keepers;
+ return keepers.size === 1 && (only === 'owner' || only === 'company') ? only : null;
+}
 async function actualDeposit(s: Session, leaseId: string, deps: R3moDeps) {
- const source = deps.receipts ? await deps.receipts(s, leaseId) : await readReceipts(s, async()=>leaseId, deps).then(r=>r.status==='ready' && typeof r.amountMinor==='string' ? {state:'ready' as const,amountsMinor:[r.amountMinor]} : {state:'unavailable' as const});
- return source?.state === 'ready' ? sumDepositReceipts(source.amountsMinor) : null;
+ const source = deps.receipts ? await deps.receipts(s, leaseId) : await readReceipts(s, async()=>leaseId, deps).then(r=>r.status==='ready' && typeof r.amountMinor==='string' ? {state:'ready' as const,amountsMinor:[r.amountMinor],keeper:depositKeeper(r.receipts)} : {state:'unavailable' as const});
+ return source?.state === 'ready' ? { amountMinor: sumDepositReceipts(source.amountsMinor), keeper: source.keeper ?? null } : null;
 }
 function validateLine(form: Form<typeof ds.addOrUpdateLine>): R3moFailure | null {
  if (form.op !== 'save_line') return null;
@@ -160,6 +171,12 @@ export async function r3moAction(input: Session, readInput: () => Promise<R3moCo
     return { ok: true, items: await (g.picker ?? ev.settlementHandoverEvidencePicker)(s, command.form, deps) };
    case 'send':
     if (command.uploadsPending !== false) return { ...failure('uploads_pending'), message: { key: 'uploading' } satisfies R3moMessage };
+    // MGT-168-AC11: with an agreed deposit and nothing received, only staff who said so send it. The sent NT$0 is the record.
+    if (command.notReceived !== true && command.form.expectedDepositMinor === '0') {
+     const read = await (g.view ?? ds.depositSettlementView)(s, command.form.leaseId, deps);
+     if (read.state !== 'ready') return failure('failed');
+     if (/^[1-9]/.test(String(read.view.agreedDepositMinor ?? ''))) return failure('deposit_unrecorded');
+    }
     return mapped(await (g.send ?? ds.finalizeSettlement)(s, command.form, deps));
    case 'refund': {
     const r = await (g.refund ?? ds.recordPayment)(s, command.form, deps);
@@ -208,7 +225,7 @@ export async function previewSettlement(input: Session, leaseId: string, deps: R
   } finally { await c.query('ROLLBACK TO SAVEPOINT r3mo_preview'); }
  });
 }
-export type R3moRead = { state: 'off'|'forbidden'|'unavailable'|'invalid'; message?: R3moMessage } | { state:'none'; canEditTerms:boolean; start?: R3moStart } | { state:'ready'; start?: R3moStart; view: ReturnType<typeof projectR3mo> & { actualDeposit: {state:'ready';amountMinor:string}|{state:'unavailable'}; canPickHandover:boolean; canEditTerms:boolean;
+export type R3moRead = { state: 'off'|'forbidden'|'unavailable'|'invalid'; message?: R3moMessage } | { state:'none'; canEditTerms:boolean; start?: R3moStart } | { state:'ready'; start?: R3moStart; view: ReturnType<typeof projectR3mo> & { actualDeposit: {state:'ready';amountMinor:string;keeper:DepositKeeper}|{state:'unavailable'}; canPickHandover:boolean; canEditTerms:boolean;
  /** MGT-193-AC4: nothing is saved yet (settlementId is empty); the first line or 「先存草稿」 creates the draft. */ unsaved?: true } };
 /** Page loader, no React. It never creates a draft: a lease without one gets an unsaved view (MGT-193-AC4). */
 export async function loadR3mo(input: Session, readLease: () => Promise<string>, deps: R3moDeps = {}): Promise<R3moRead> {
@@ -244,7 +261,7 @@ export async function loadR3mo(input: Session, readLease: () => Promise<string>,
   if (projected === null) return { state: 'none', canEditTerms, ...start };
   const deposit = await actualDeposit(s, leaseId, deps);
   return { state: 'ready' as const, ...start, view: { ...projected, ...(unsaved ? { settlementId: '', unsaved: true as const } : {}), actualDeposit: deposit === null
-   ? { state: 'unavailable' as const } : { state: 'ready' as const, amountMinor: deposit }, canPickHandover: s.role !== 'accountant', canEditTerms } };
+   ? { state: 'unavailable' as const } : { state: 'ready' as const, ...deposit }, canPickHandover: s.role !== 'accountant', canEditTerms } };
  } catch (e) { const code = e instanceof FlowError && e.key === 'errors.forbidden' ? 'forbidden' : 'unavailable'; return { state: code, message: r3moMessage(code, true) }; }
 }
 /** LPQ-69 path: admission before byte reception; authorization repeats after storage I/O. */
