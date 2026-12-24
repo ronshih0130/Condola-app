@@ -217,11 +217,12 @@ const WRONG: Record<List, Record<string, Step>> = {
     "two reports of the same moment, the other one": ["r.submitted_at DESC, r.id DESC", "r.submitted_at DESC, r.id"],
     "a report whose money was already recorded": ["AND NOT app.staff_report_same($1, l.id)", ""],
     "since the report was sent, not since it was rejected": ["r.id, r.lease_id, r.updated_at, bool_or", "r.id, r.lease_id, r.submitted_at AS updated_at, bool_or"],
-    "a list one row short": ["m.rn <= $2", "m.rn < $2"], "the newest first": ["ORDER BY x.since, x.id", "ORDER BY x.since DESC, x.id"],
+    "a list one row short": ["m.rn <= $2", "m.rn < $2"], "a list of the newest instead of the oldest": ["ORDER BY x.since, x.id", "ORDER BY x.since DESC, x.id"],
     "a room for every home": ["LEFT JOIN LATERAL (SELECT x.org_id, x.label FROM rooms", "JOIN LATERAL (SELECT x.org_id, x.label FROM rooms"],
     "a payer for every report": ["LEFT JOIN LATERAL (SELECT x.org_id, x.display_name FROM contacts", "JOIN LATERAL (SELECT x.org_id, x.display_name FROM contacts"],
   },
-  overdue: { ...SHARED,
+  // Three of the shared mistakes cannot change this list: a lease with an overdue bill owes something, and one with a waiting report is left out anyway.
+  overdue: { ...Object.fromEntries(Object.entries(SHARED).filter(([name]) => !["any lease with bills, also one that owes nothing", "another company's bill on the lease", "although another report of the lease waits"].includes(name))),
     "a report whose money was already recorded": ["AND NOT app.staff_report_same($1, l.id)", ""],
     "also bills whose report is under way": ["AND NOT EXISTS (SELECT 1 FROM matter_leases ml WHERE ml.lease_id = i.lease_id)", ""],
     "bills due today": ["AND i.due_date < ($2", "AND i.due_date <= ($2"], "bills with nothing left": ["AND i.balance_minor > 0\n     AND i.due_date", "AND i.due_date"],
@@ -243,7 +244,7 @@ test("random companies: the same reports and overdue bills in the same order as 
   const told = new Map<string, number>(LISTS.flatMap((list) => Object.keys(WRONG[list]).map((name) => [`${list}: ${name}`, 0] as [string, number]))), met = { "reports that wait": 0, "reports to send again": 0, "overdue bills": 0, "overdue in the sandbox": 0, "rows for a tenant": 0, "both currencies": 0 };
   const rows = async (table: string, list: object[]) => { if (!list.length) return; const columns = Object.keys(list[0]).join(","); await q(`INSERT INTO ${table}(${columns}) SELECT ${columns} FROM jsonb_populate_recordset(NULL::${table},$1::jsonb) ON CONFLICT DO NOTHING`, [JSON.stringify(list)]); };
   const took = { old: 0, now: 0, wrong: 0 };
-  for (let round = 0; round < 16; round++) {
+  for (let round = 0; round < 48; round++) {
     const org = randomUUID(), other = randomUUID(), about = `round ${round}, TODAY_REPORTS_SEED=${seed}`;
     // Before and after midnight in Taipei, where Honolulu is a day behind and Kiritimati a day ahead.
     const at = one(["2026-12-09T15:59:59.999Z", "2026-12-09T16:00:00.000Z", "2026-12-10T09:59:00.000Z", "2026-12-10T10:00:00.000Z"]);
@@ -262,25 +263,25 @@ test("random companies: the same reports and overdue bills in the same order as 
         const owner = (often: number) => org_id === org && !pick(often) ? other : org_id;
         const invoices = leases.flatMap((l) => Array.from({ length: pick(5) }, () => {
           const status = one(["open", "open", "open", "partially_paid", "partially_paid", "paid", "draft", "void", "written_off"]), total_minor = one([1200000, 1200000, 85000, 1]), paid = status === "paid" || !pick(5);
-          return { id: randomUUID(), org_id: owner(10), property_id: pick(12) ? l.property_id : one(properties).id, lease_id: l.id, invoice_number: randomUUID(), currency: pick(6) ? "TWD" : "USD", issue_date: "2026-10-01", due_date: one(["2026-11-05", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2027-01-05"]),
+          return { id: randomUUID(), org_id: owner(5), property_id: pick(12) ? l.property_id : one(properties).id, lease_id: l.id, invoice_number: randomUUID(), currency: pick(6) ? "TWD" : "USD", issue_date: "2026-10-01", due_date: one(["2026-11-05", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2027-01-05"]),
             period_start: one(["2026-10-01", "2026-11-01", "2026-11-15", "2026-12-01", null]), status, total_minor, paid_minor: paid ? total_minor : status === "partially_paid" && total_minor > 1 ? 1 : 0, void_reason: status === "void" ? "Synthetic" : null, created_at: "2026-10-01", updated_at: "2026-12-01" };
         }));
         const lines = invoices.flatMap((i) => Array.from({ length: pick(3) }, (_, n) => ({ id: randomUUID(), org_id: i.org_id === org ? owner(6) : i.org_id, invoice_id: i.id, line_no: n + 1, charge_type: one(["rent", "rent", "utility"]), description: "Synthetic", quantity: 1, unit_amount_minor: 1, amount_minor: 1 })));
-        const payments = leases.flatMap((l) => Array.from({ length: pick(5) }, () => {
+        const payments = leases.flatMap((l) => Array.from({ length: one([0, 0, 1, 2, 3]) }, () => {
           const source = one(["tenant_portal", "tenant_portal", "tenant_portal", "manager_entry"]), status = one(["submitted", "rejected", "rejected", "rejected", "confirmed", "reversed", ...source === "tenant_portal" ? ["withdrawn", "replaced"] : []]), sure = status === "confirmed" || status === "reversed";
-          return { id: randomUUID(), org_id: owner(10), property_id: l.property_id, lease_id: l.id, payer_contact_id: pick(4) ? people.find((c) => c.lease_id === l.id)?.id ?? null : null, currency: pick(6) ? "TWD" : "USD", amount_minor: one([1200000, 85000, 1]), paid_on: "2026-12-05", method: "bank_transfer", status, source, is_deposit: false,
+          return { id: randomUUID(), org_id: owner(5), property_id: l.property_id, lease_id: l.id, payer_contact_id: pick(4) ? people.find((c) => c.lease_id === l.id)?.id ?? null : null, currency: pick(6) ? "TWD" : "USD", amount_minor: one([1200000, 85000, 1]), paid_on: "2026-12-05", method: "bank_transfer", status, source, is_deposit: false,
             // Few different moments, so that some reports of a lease were sent at the same one.
             submitted_at: `2026-12-0${1 + pick(3)}T00:00:00.123456Z`, confirmed_by: sure ? USERS.admin : null, confirmed_at: sure ? "2026-12-05" : null, rejected_reason: status === "rejected" ? "Synthetic" : null, tenant_changed_at: status === "withdrawn" || status === "replaced" ? "2026-12-05" : null, created_at: "2026-12-01", updated_at: `2026-12-0${5 + pick(4)}T00:00:00.654321Z` };
         }));
         const same = payments.filter((p) => p.status === "rejected" && !pick(4)).map((p) => ({ id: randomUUID(), org_id: p.org_id, lease_id: p.lease_id, report_id: p.id, payment_id: null, decided_by: USERS.admin, decided_role: "admin", decided_at: "2026-12-05" }));
-        const marks = Object.entries({ invoices, leases, properties, units, rooms, contacts: people }).flatMap(([entity_table, list]) => list.filter(() => !pick(entity_table === "contacts" || entity_table === "invoices" ? 6 : 14)).map((x) => ({ org_id: owner(4), entity_table, entity_id: x.id, label: "Synthetic", created_at: "2026-12-01" })));
+        const marks = Object.entries({ invoices, leases, properties, units, rooms, contacts: people }).flatMap(([entity_table, list]) => list.filter(() => !pick(entity_table === "contacts" || entity_table === "invoices" ? 6 : 8)).map((x) => ({ org_id: owner(3), entity_table, entity_id: x.id, label: "Synthetic", created_at: "2026-12-01" })));
         await q("INSERT INTO organizations(id,name,country_code,default_currency,timezone) VALUES($1,'Synthetic','TW','TWD','Asia/Taipei')", [org_id]);
         await q("INSERT INTO org_members(org_id,user_id,role,status) SELECT $1,u,r::org_role,'active' FROM unnest($2::uuid[],$3::text[]) x(u,r)", [org_id, [USERS.admin, USERS.accountant, USERS.maintenance], ["admin", "accountant", "maintenance"]]);
-        for (const c of people.filter(() => !pick(3))) c.user_id = USERS.tenant;
+        const asks = people.find((c) => payments.some((p) => p.lease_id === c.lease_id && p.source === "tenant_portal" && (p.status === "submitted" || p.status === "rejected"))); if (asks) asks.user_id = USERS.tenant;
         await rows("properties", properties); await rows("units", units);
         await rows("rooms", rooms); await rows("leases", leases);
         await q("INSERT INTO contacts(id,org_id,display_name,is_tenant,user_id,archived_at) SELECT id,org_id,display_name,is_tenant,user_id,archived_at FROM jsonb_populate_recordset(NULL::contacts,$1::jsonb) ON CONFLICT DO NOTHING", [JSON.stringify(people)]);
-        await rows("lease_parties", people.map((c) => ({ id: randomUUID(), org_id: owner(8), lease_id: c.lease_id, contact_id: c.id, role: c.role })));
+        await rows("lease_parties", people.map((c) => ({ id: randomUUID(), org_id: owner(3), lease_id: c.lease_id, contact_id: c.id, role: c.role })));
         await rows("invoices", invoices); await rows("invoice_lines", lines); await rows("payments", payments); await rows("app.payment_report_same", same); await rows("sample_marks", marks);
       }
     });
@@ -310,7 +311,6 @@ test("random companies: the same reports and overdue bills in the same order as 
       }
     };
     for (const [who, user] of [["admin", USERS.admin], ["accountant", USERS.accountant], ["maintenance", USERS.maintenance], ["tenant", USERS.tenant], ["a stranger", USERS.owner]] as const) await staff(org, compare(who), user);
-    console.log(`round ${round}: ${JSON.stringify(took)}`);
     await compare("the server")(db); // Without row security: only the statement itself keeps the other company's rows out.
   }
   t.diagnostic(`${count} statements compared, seconds ${JSON.stringify(took, (_, v) => typeof v === "number" ? Math.round(v / 1000) : v)}; met: ${JSON.stringify(met)}; mistakes noticed: ${JSON.stringify(Object.fromEntries(told))}`);
