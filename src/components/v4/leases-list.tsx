@@ -9,7 +9,6 @@ import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
 import { propertyCopy } from "@/i18n/lanes/brand-v3-property";
 import { tenantsCopy } from "@/i18n/lanes/brand-v3-tenants";
 import { brandV4LeasesCopy } from "@/i18n/lanes/brand-v4-leases";
-import type { OpenSigning3 } from "@/server/esign/signer-ui";
 import { moneyLabel } from "@/server/format";
 import { parseListQuery } from "@/server/list-search";
 import type { ListData, ListRow } from "@/server/mgt175-lists";
@@ -19,17 +18,23 @@ import { mgt175Href, searchRows, status, type ListParams } from "../v3/m/lists/l
 import { fill, listCounts, listTab, rowsForTab, type ListTab, type Turn } from "../v3/m/lists/rules";
 import { ResponsiveList } from "../v3/m/responsive-list";
 import { managerStatusTone } from "../v3/status-tone";
-import { signingRow } from "../v3/m/today/today";
+import { leaseStepRow, signingRow } from "../v3/m/today/today";
 import { listDate } from "../v3/m/wide-list-format";
+import { unsigned, type LeaseTurnsV4 } from "./lease-turns";
 
 const TURNS: Turn[] = ["mine", "waiting", "rest"];
-/** A lease that waits for signing: 待你處理 when this person has to sign for the company (MGT-175-AC1), and always who is
- * missing and until when, in the words of 今天. Counts, tabs and pages are taken from these rows, so they agree. */
-export function leaseRows(rows: ListRow[], signings: OpenSigning3[], locale: Locale): (ListRow & { line?: string })[] {
+/** An unsigned lease by the rules of 今天: yours when you have to invite the tenant, get it signed (never sent, expired or
+ * refused) or sign for the company; otherwise who is missing and until when. Counts, tabs and pages come from these rows, so they agree. */
+export function leaseRows(rows: ListRow[], { signings, steps }: LeaseTurnsV4, locale: Locale): (ListRow & { line?: string })[] {
   const today = brandV3TodayCopy(locale), open = new Map(signings.map(row => [row.leaseId, signingRow(row, today, locale)]));
+  const step = new Map(steps.flatMap(row => row.leaseId ? [[row.leaseId, { ...leaseStepRow(row, today, locale), step: row }] as const] : []));
   return rows.map(row => {
-    const signing = row.status === "pending_signature" ? open.get(row.id) : undefined;
-    return signing ? { ...row, turn: signing.mine ? "mine" : row.turn, line: `${signing.mine ? today.signCompany : signing.turn}${today.separatorDot}${today.signBy.replace("{date}", signing.date)}` } : row;
+    if (!unsigned(row)) return row;
+    const signing = open.get(row.id), next = step.get(row.id);
+    if (signing && (signing.mine || next?.step.kind !== "invite")) return { ...row, turn: signing.mine ? "mine" : "waiting", line: `${signing.mine ? today.signCompany : signing.turn}${today.separatorDot}${today.signBy.replace("{date}", signing.date)}` };
+    // The signing is out but could not be read: nothing more is known than the status.
+    if (!next || next.step.kind === "sign" && next.step.signingOpen) return row;
+    return { ...row, turn: next.mine ? "mine" : "waiting", line: next.mine ? next.subline : next.turn };
   });
 }
 
@@ -38,8 +43,8 @@ const Frame = ({ children, panel }: { children: ReactNode; panel?: ReactNode }) 
 
 /** Brand 4.0 租約 (hub wave5 `l-list`, `l-desktop`): the rows, search, tabs, permissions and 50 a page of MGT-175, in three
  * parts by whose turn it is. 「欠款」 is only what is past its due date. */
-export function LeasesListV4({ data, signings = [], locale, params, canCreate = false, panel }: {
-  data: Exclude<ListData, { state: "off" }>; signings?: OpenSigning3[]; locale: Locale; params: ListParams; canCreate?: boolean; panel?: ReactNode;
+export function LeasesListV4({ data, turns = { signings: [], steps: [] }, locale, params, canCreate = false, panel }: {
+  data: Exclude<ListData, { state: "off" }>; turns?: LeaseTurnsV4; locale: Locale; params: ListParams; canCreate?: boolean; panel?: ReactNode;
 }) {
   const c = mgt175Copy(locale), t = makeT(locale), l = leasesCopy(locale), p = propertyCopy(locale), ten = tenantsCopy(locale), m = moneyPageCopy(locale), today = brandV3TodayCopy(locale);
   const { q, page } = parseListQuery(params), tab = listTab(params.tab), href = (next: ListParams) => mgt175Href("leases", next), name = t("i_nav_leases");
@@ -52,7 +57,7 @@ export function LeasesListV4({ data, signings = [], locale, params, canCreate = 
   if (data.state === "forbidden") return <Frame><h1 className="b4-h1">{name}</h1><div role="status"><p className="b4-say">{l.permission}</p><p className="b4-m">{l.permissionHint}</p></div></Frame>;
   if (data.state !== "ready") return <Frame><h1 className="b4-h1">{name}</h1>{search}<div className="b4-empty" role="alert"><p className="b4-say">{p.failed}</p><Link className="b4-btn" href={href({ q, tab, page: String(page) })}>{p.retry}</Link></div></Frame>;
 
-  const all = leaseRows(data.rows, signings, locale), searched = searchRows("leases", all, q, data.accountant, data.phone) as typeof all, counts = listCounts(searched);
+  const all = leaseRows(data.rows, turns, locale), searched = searchRows("leases", all, q, data.accountant, data.phone) as typeof all, counts = listCounts(searched);
   if (!all.length && !q) return <Frame panel={panel}><h1 className="b4-h1">{name}</h1><div className="b4-empty" role="status"><p className="b4-say">{l.empty}</p><p className="b4-m">{l.emptyHint}</p>
     {canCreate ? <Link className="b4-btn pri" href="/m/leases/new">{l.create}</Link> : null}</div></Frame>;
   const names: Record<ListTab, string> = { mine: m.yours, waiting: today.others.split(locale === "zh-TW" ? "・" : " · ")[0], all: m.all };
@@ -64,7 +69,8 @@ export function LeasesListV4({ data, signings = [], locale, params, canCreate = 
 
   type Row = typeof all[number];
   const open = (row: Row) => href({ q, tab, page: String(at), lease: row.id });
-  const late = (row: Row) => row.status === "overdue" && Number(row.late) > 0 && row.currency ? moneyLabel(row.late!, row.currency, locale) : "";
+  // Another matter can stand before the overdue rent (a renewal, missing details); the money is still said. A reported row asks for 確認.
+  const late = (row: Row) => row.status !== "reported" && Number(row.late) > 0 && row.currency ? moneyLabel(row.late!, row.currency, locale) : "";
   const rent = (row: Row) => row.rent != null && row.currency ? moneyLabel(row.rent, row.currency, locale) : "—", end = (row: Row) => listDate(row.endDate, row.endDate, true);
   const Word = ({ row }: { row: Row }) => { const word = status(row, locale); return <span className={`b4-st ${managerStatusTone(word.canonical) ?? "mute"}`} data-testid="mgt175-status">{word.status}</span>; };
   const confirm = (row: Row, main?: boolean) => row.turn === "mine" && row.status === "reported" && data.canConfirm && row.reportId
@@ -74,7 +80,7 @@ export function LeasesListV4({ data, signings = [], locale, params, canCreate = 
 
   const phone = (row: Row) => <li key={row.id} data-testid="mgt175-card-row" data-turn={row.turn}>
     <Link className="b4-lease" href={open(row)} scroll={false}><span>{who(row)}
-      <span className="b4-line">{row.line ? <span className="b4-m">{row.line}</span> : <><Word row={row} />{late(row) ? <> <span className="b4-st danger num">{late(row)}</span></> : null}{row.status === "overdue" ? <span className="b4-m">{locale === "zh-TW" ? "，" : ", "}{m.waiting}</span> : null}</>}</span>
+      <span className="b4-line">{row.line && row.turn === "waiting" ? <span className="b4-m">{row.line}</span> : <><Word row={row} />{late(row) ? <> <span className="b4-st danger num">{row.status === "overdue" ? "" : `${c.debt} `}{late(row)}</span></> : null}{row.status === "overdue" ? <span className="b4-m">{locale === "zh-TW" ? "，" : ", "}{m.waiting}</span> : null}{row.line ? <span className="b4-m b4-line">{row.line}</span> : null}</>}</span>
       <span className="b4-m b4-line num">{c.due} {end(row)}{data.money ? `${today.separatorDot}${c.rent} ${rent(row)}` : ""}</span></span>{go}</Link>{confirm(row)}</li>;
   const columns = [c.tenant, c.status, c.end, ...(data.money ? [c.rent, c.debt] : []), ""];
   const table = <div className="v3-wide-only"><table className="b4-tb b4-leases-tb" aria-label={name}>
