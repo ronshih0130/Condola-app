@@ -19,7 +19,7 @@ import { approvalLineNotes, handoverLineNotes, paymentLineNotes, reopenedLineNot
 const session = { userId: "u", orgId: "o", liveOrgId: "o", environment: "live", kind: "staff", role: "admin", locale: "zh-TW", calendar: "gregorian" } as unknown as Session;
 
 test("the adopted sentences, word for word", () => {
-  assert.deepEqual((["payment", "visit", "question", "approval", "reopened", "handover"] as const).flatMap(about => (["refused", "unclear"] as const).flatMap(state =>
+  assert.deepEqual((["payment", "visit", "question", "confirmed", "approval", "reopened", "handover"] as const).flatMap(about => (["refused", "unclear"] as const).flatMap(state =>
     [lineStaffNote("zh-TW", about, state, "王小明"), lineStaffNote("en", about, state, "Amy")])), [
     "LINE 通知未送出，請直接告知王小明繳款結果。", "The LINE message wasn't sent. Please tell Amy the payment result directly.",
     "無法確認 LINE 通知是否送出，請直接告知王小明繳款結果。", "We can't confirm that the LINE message was sent. Please tell Amy the payment result directly.",
@@ -27,6 +27,9 @@ test("the adopted sentences, word for word", () => {
     "無法確認 LINE 通知是否送出，請直接告知王小明到場時間。", "We can't confirm that the LINE message was sent. Please tell Amy the visit time directly.",
     "LINE 通知未送出，請直接聯絡王小明確認到場時間。", "The LINE message wasn't sent. Please contact Amy directly to confirm the visit time.",
     "無法確認 LINE 通知是否送出，請直接聯絡王小明確認到場時間。", "We can't confirm that the LINE message was sent. Please contact Amy directly to confirm the visit time.",
+    // Spec-Change: PLT-55-AC16a, the vendor's sentence (VEN-33).
+    "LINE 通知未送出，請直接告知王小明到場時間已確認。", "The LINE message wasn't sent. Please tell Amy directly that the visit time is confirmed.",
+    "無法確認 LINE 通知是否送出，請直接告知王小明到場時間已確認。", "We can't confirm that the LINE message was sent. Please tell Amy directly that the visit time is confirmed.",
     "LINE 通知未送出，請直接聯絡王小明核准估價。", "The LINE message wasn't sent. Please contact Amy directly about approving the estimate.",
     "無法確認 LINE 通知是否送出，請直接聯絡王小明核准估價。", "We can't confirm that the LINE message was sent. Please contact Amy directly about approving the estimate.",
     "LINE 通知未送出，請直接告知王小明本案已重開。", "The LINE message wasn't sent. Please tell Amy directly that this repair was reopened.",
@@ -87,7 +90,7 @@ test("nobody but staff of a live company can get a sentence, and only staff page
   t.mock.method(Client.prototype, "end", async () => {});
   t.mock.method(console, "error", () => {});
   const readers = { payment: async (who: Session) => (await paymentLineNotes(who, [id])).size, visit: async (who: Session) => (await visitLineNote(who, id)) ? 1 : 0,
-    question: async (who: Session) => (await visitLineNote(who, id, "question")) ? 1 : 0, approval: async (who: Session) => (await approvalLineNotes(who, id)).length,
+    question: async (who: Session) => (await visitLineNote(who, id, "question")) ? 1 : 0, confirmed: async (who: Session) => (await visitLineNote(who, id, "confirmed")) ? 1 : 0, approval: async (who: Session) => (await approvalLineNotes(who, id)).length,
     reopened: async (who: Session) => (await reopenedLineNotes(who, id)).length, handover: async (who: Session) => (await handoverLineNotes(who, id)).length };
   const reads = async (over: object) => {
     const found: string[] = [];
@@ -100,7 +103,8 @@ test("nobody but staff of a live company can get a sentence, and only staff page
   };
   for (const who of [{ kind: "tenant" }, { kind: "owner" }, { kind: "vendor" }, { environment: "sandbox" }, { liveOrgId: "x" }]) assert.deepEqual(await reads(who), [], JSON.stringify(who));
   // Maintenance staff never get the owner's line: the database, which answers with the owner's name, isn't asked for them.
-  assert.deepEqual(await reads({ role: "maintenance" }), ["visit", "question", "reopened"]);
+  // Spec-Change: PLT-55-AC16a, whoever works on the repair also reads the vendor's line.
+  assert.deepEqual(await reads({ role: "maintenance" }), ["visit", "question", "confirmed", "reopened"]);
   assert.deepEqual(await reads({}), Object.keys(readers));
   const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
     entry.isDirectory() ? files(path.join(dir, entry.name)) : /\.tsx?$/.test(entry.name) && !/^test-|\.test\.tsx?$/.test(entry.name) ? [path.join(dir, entry.name)] : []);

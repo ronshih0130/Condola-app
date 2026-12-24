@@ -81,7 +81,8 @@ async function TicketDetailBody({
     ? await loadStaffVisit(session,ticket.id).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}))
     : {value:null,failed:false};
   const visit=visitRead.value;
-  const lineNote = visit?.state === "agreed" ? await visitLineNote(session, ticket.id)
+  // PLT-55-AC16a: the tenant who doesn't know the agreed time, else the vendor.
+  const lineNote = visit?.state === "agreed" ? await visitLineNote(session, ticket.id) ?? await visitLineNote(session, ticket.id, "confirmed")
     : visit?.state === "question" ? await visitLineNote(session, ticket.id, "question") : undefined;
   const reopenedNotes = relay && canWrite && dispatch?.job ? await reopenedLineNotes(session, ticket.id) : [];
   // PLT-77-AC11. Read on its own: a repair without the visit feature still has to say it.

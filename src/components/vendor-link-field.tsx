@@ -32,3 +32,20 @@ export function VendorLinkField({ url, copyLabel, copiedLabel }: { url: string; 
     </div>
   );
 }
+
+/** VEN-33-AC5 「分享連結」. Where the browser can't share, it copies the link. */
+export function VendorLinkShare({ url, label, copiedLabel, solid }: { url: string; label: string; copiedLabel: string; solid: boolean }) {
+  const [copied, setCopied] = useState(false);
+  async function share() {
+    setCopied(false);
+    if (typeof navigator.share === "function" && navigator.canShare?.({ url }) === true) {
+      try { await navigator.share({ url }); } catch { /* Closed without sharing. */ }
+      return;
+    }
+    try { await navigator.clipboard.writeText(url); setCopied(true); } catch { /* The link stands above, to be selected. */ }
+  }
+  return <>
+    <button type="button" className={solid ? "btn pri" : "btn"} data-testid="vendor-share" onClick={share}>{label}</button>
+    <span className="small" role="status">{copied ? ` ${copiedLabel}` : null}</span>
+  </>;
+}

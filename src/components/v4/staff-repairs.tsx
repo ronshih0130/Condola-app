@@ -7,6 +7,7 @@ import { repairsOpsCopy } from "@/i18n/lanes/brand-v3-repairs-ops";
 import { ticketRelayCopy } from "@/i18n/lanes/brand-v3-ticket-relay";
 import { brandV4TodayCopy } from "@/i18n/lanes/brand-v4-today";
 import { vendorUnreachable } from "@/i18n/lanes/vendor-link";
+import { VendorLineMessageLines } from "@/components/v3/m/vendor-line-message";
 import type { TodayRepairs } from "@/server/b3-today-repairs";
 import type { RepairListResult, RepairPanel } from "@/server/b057-repairs";
 import { displaySampleName } from "@/server/sandbox-data";
@@ -96,7 +97,7 @@ export function DispatchedPanelV4({ locale, closeHref, dispatched, noteRetry = n
   const c = repairsOpsCopy(locale);
   return <SheetV4 title={dispatched ? c.dispatchedTitle.replace("{廠商}", () => displaySampleName(dispatched.vendor)) : c.dispatchTitle} close={c.close} back={closeHref}>
     {dispatched?.link === null ? <p data-testid="ops-vendor-unreachable">{vendorUnreachable(locale, displaySampleName(dispatched.vendor))}</p>
-      : dispatched ? <div className="b4-share"><p>{c.linkHint}</p><DispatchLink link={dispatched.link} shareLabel={c.shareLink} copyLabel={c.copyLink} copied={c.copied} failed={c.copyFailed} /></div>
+      : dispatched ? <div className="b4-share">{dispatched.lineMessage ? <VendorLineMessageLines locale={locale} message={dispatched.lineMessage} vendor={displaySampleName(dispatched.vendor)} /> : <p>{c.linkHint}</p>}<DispatchLink quiet={dispatched.lineMessage === "sent" || dispatched.lineMessage === "sentFirst"} link={dispatched.link} shareLabel={c.shareLink} copyLabel={c.copyLink} copied={c.copied} failed={c.copyFailed} /></div>
       : <p className="b4-err" role="alert">{c.failed}</p>}
     {noteRetry ? <form action={noteRetry.action} className="b4-form" data-testid="ops-note-retry"><Hidden ticket={noteRetry.ticketId} filter={noteRetry.filter} />
       <p className="b4-err" role="alert">{c.saveFailed}</p>

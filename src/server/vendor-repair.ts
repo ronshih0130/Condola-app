@@ -14,6 +14,7 @@ import { assertPerm, can, canTicketPhotos } from "./perms";
 import { admitTicketArchiveAncestry } from "./record-archive-admission";
 import { portalInviteOrigin } from "./portal-invite";
 import { scheduleLineSend } from "./line/send-now";
+import { vendorLineMessageOn, vendorPageHref, type VendorLineMessage } from "./line/vendor-staff";
 import { taipeiToday } from "./money";
 import {
   PHOTO_BUCKET,
@@ -159,6 +160,10 @@ export type VendorDispatchView = {
   /** What the button booked, while it still counts. Voiding takes the expense off the repair. */
   expenseId: string | null;
   sharing?: { approved: boolean; photos: { id: string; name: string }[] };
+  /** VEN-33-AC5: what became of the LINE message about this job. Absent: nothing to say. */
+  lineMessage?: VendorLineMessage;
+  /** VEN-33-AC7: the vendor's own page, for whoever may open it. */
+  vendorHref?: string;
 };
 
 export type VendorJobPage = {
@@ -770,14 +775,18 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
           WHERE a.ticket_id = $1 AND a.org_id = $2 AND NOT a.is_internal
             AND (a.vendor_job_id IS NULL OR a.vendor_job_id = $3) AND app.b097_photo_shown(a.id, a.vendor_job_id, a.phase)
           ORDER BY a.created_at`, [ticketId, session.orgId, job.id]);
-      return { approved: Boolean(state?.approved), photos: photos.rows };
+      return { approved: Boolean(state?.approved), photos: photos.rows,
+        lineMessage: state?.approved && job.link_open ? await vendorLineMessageOn(client, session.orgId, job.id) : undefined };
     }))
     : undefined;
+  const vendorHref = await vendorPageHref(session, job.vendor_contact_id, ticketId);
   return {
     job: {
       jobId: job.id,
       ...(notificationOff ? { notificationOff: true } : {}),
-      ...(sharing ? { sharing } : {}),
+      ...(sharing ? { sharing: { approved: sharing.approved, photos: sharing.photos } } : {}),
+      ...(sharing?.lineMessage ? { lineMessage: sharing.lineMessage } : {}),
+      ...(vendorHref ? { vendorHref } : {}),
       vendorName: job.vendor_name,
       phone: displayVendorPhone(job.vendor_phone),
       window: job.contact_window,
