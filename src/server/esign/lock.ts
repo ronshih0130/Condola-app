@@ -39,6 +39,17 @@ export function currentSigningPartySql(contact: "s.state->>'contactId'" | "p->>'
         )`;
 }
 
+/** The database's own rule for who reads a signing (its read policies ask it too), for signings from before 3.0. */
+export function signerReadsSql(signing: "ec" | "e") {
+  return `app.signing_signer_reads(${signing}.org_id,${signing}.lease_id,s.party_role,s.state->>'contactId',s.id,v.status,s.signed_at)`;
+}
+
+/** Who can be named as a signer today: the same rule, asked for a version that is not complete. */
+export function signerFitsSql(who: "choice" | "signer") {
+  return who === "choice" ? "app.signing_signer_reads(p.org,p.lease,p.role,p.contact,p.id,'sent',NULL)"
+    : "app.signing_signer_reads(e.org_id,e.lease_id,s.party_role,s.state->>'contactId',s.id,'sent',NULL)";
+}
+
 type SigningScope = "bound" | "consent";
 
 /** A deliberately indistinguishable failed case-admission result, not a database error. */
@@ -73,7 +84,7 @@ async function authorized(c: Connection, actor: SigningActor, caseId?: string, v
         )) OR ($4 IN ('owner','tenant') AND $5::text IS NULL AND $6::uuid IS NOT NULL AND EXISTS (
           SELECT 1 FROM esign_versions v JOIN esign_signers s ON s.version_id=v.id
            WHERE v.case_id=ec.id AND ($8::uuid IS NULL OR v.id=$8::uuid) AND s.id=$7::uuid AND s.party_role=$4
-             AND ((v.state->>'v3' IS DISTINCT FROM 'true' AND NOT app.plt77_lease_lost(ec.org_id,ec.lease_id,s.id,s.party_role)) OR (${brand3} AND ${currentSigningPartySql("s.state->>'contactId'")}))
+             AND ((v.state->>'v3' IS DISTINCT FROM 'true' AND ${signerReadsSql("ec")}) OR (${brand3} AND ${currentSigningPartySql("s.state->>'contactId'")}))
           ${pending}
         ) AND NOT EXISTS (SELECT 1 FROM org_members m WHERE m.org_id=o.id AND m.user_id=$7::uuid AND m.status='active' AND m.role IN ('admin','manager'))))`,
     [actor.orgId, actor.environment, actor.liveOrgId, actor.kind, actor.role, caseId ?? null, actor.userId, versionId ?? null],

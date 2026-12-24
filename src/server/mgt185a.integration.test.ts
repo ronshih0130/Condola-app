@@ -9,6 +9,7 @@ import { buildStoredConsent } from "./consent";
 import { depositHoldEnabled, svc, tx } from "./db";
 import { createLease, createProperty, signLease, uploadSignedLeasePdf } from "./domain";
 import { EsignRepo } from "./esign/repo";
+import { joinSigners } from "./esign/signing-party-fixture";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import { ORG2_ID } from "./ids";
 import { commitImportBatch } from "./import-batch";
@@ -241,6 +242,7 @@ test("MGT-185a AC1/6 local day, immutable ordinary stamp, zero and draft promoti
 async function prepareLastSignature(leaseId: string, beforeSign = async () => {}, beforeCommit?: (c: Client) => Promise<void>) {
   const repo = new EsignRepo({ check: async () => true }, undefined, () => true);
   const staff = { ...admin, kind: "staff" as const }, caseId = randomUUID(), versionId = randomUUID();
+  await joinSigners(h.db, leaseId, { owner: [USERS.owner], tenant: [USERS.tenant] });
   let state = await repo.createCase(staff, { leaseId, caseId, versionId, body: "Synthetic contract", pdfBytes: pdf.bytes,
     signers: [{ id: USERS.owner, role: "owner", email: "owner@example.com" }, { id: USERS.tenant, role: "tenant", email: "tenant@example.com" }] });
   const at = new Date().toISOString(), expiresAt = new Date(Date.now() + 86400000).toISOString();
