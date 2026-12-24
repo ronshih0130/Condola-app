@@ -871,7 +871,8 @@ test("the sent settlement: the tenant who signs and the current owner read it, n
   await refused("somebody of another company", "coastAdmin", "tenant");
   assert.deepEqual(await sentSettlement(as("maintenance", "vendor" as Session["kind"]), lease, deps), { state: "forbidden" });
   const party = (await db.query("SELECT lp.contact_id,lp.role FROM public.lease_parties lp JOIN public.contacts c ON c.id=lp.contact_id WHERE lp.lease_id=$1 AND c.user_id=$2", [lease, USERS.tenant])).rows[0];
-  const role = (value: string) => db.query("UPDATE public.lease_parties SET role=$1 WHERE lease_id=$2 AND contact_id=$3", [value, lease, party.contact_id]);
+  // "role" is the person's part in the lease, a column; quoted, so that it can't be read as a switch of the database role.
+  const role = (value: string) => db.query(`UPDATE public.lease_parties SET "role"=$1 WHERE lease_id=$2 AND contact_id=$3`, [value, lease, party.contact_id]);
   try {
     for (const value of ["occupant", "guarantor"]) { await role(value); await refused(value, "tenant", "tenant"); }
     await role("co_tenant"); assert.equal((await read("tenant", "tenant")).state, "ready", "a co-tenant signs too");
@@ -884,10 +885,15 @@ test("the sent settlement: the tenant who signs and the current owner read it, n
   } finally { for (const h of held) await db.query("UPDATE public.property_owners SET effective_from=$2::date,effective_to=NULL WHERE id=$1", [h.id, h.since]); }
   // The tenancy is over: both still read it.
   const was = (await db.query("SELECT status::text FROM public.leases WHERE id=$1", [lease])).rows[0].status;
+  const status = async (value: string) => {
+    await db.query("BEGIN"); await db.query("ALTER TABLE public.leases DISABLE TRIGGER USER");
+    await db.query("UPDATE public.leases SET status=$2 WHERE id=$1", [lease, value]);
+    await db.query("ALTER TABLE public.leases ENABLE TRIGGER USER"); await db.query("COMMIT");
+  };
   try {
-    await db.query("BEGIN"); await db.query("SET LOCAL session_replication_role=replica"); await db.query("UPDATE public.leases SET status='ended' WHERE id=$1", [lease]); await db.query("COMMIT");
+    await status("ended");
     assert.equal((await read("tenant", "tenant")).state, "ready"); assert.equal((await read("owner", "owner")).state, "ready"); assert.deepEqual(await listed("owner"), [lease]);
-  } finally { await db.query("BEGIN"); await db.query("SET LOCAL session_replication_role=replica"); await db.query("UPDATE public.leases SET status=$2 WHERE id=$1", [lease, was]); await db.query("COMMIT"); }
+  } finally { await status(was); }
   await flags(false);
   assert.deepEqual(await read("tenant", "tenant"), { state: "off" }); assert.deepEqual(await listed("owner"), []);
 });

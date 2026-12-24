@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
+import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -55,7 +56,7 @@ async function gateway(sql: string, args: unknown[], who: Person = "admin"): Pro
   await db.query("BEGIN");
   try {
     await db.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [user[who], ORG_ID]);
-    await db.query("SET LOCAL ROLE service_role");
+    await asApiRole(db, "service_role");
     const { result } = (await db.query(sql, [ORG_ID, sessions[who], ...args])).rows[0];
     await db.query("COMMIT");
     return result;
