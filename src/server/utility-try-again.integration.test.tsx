@@ -30,7 +30,7 @@ const token = randomUUID();
 test.before(async () => {
   clone = await cloneTestDatabase();
   const consent = buildStoredConsent("reconsent");
-  await query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5) ON CONFLICT (user_id) DO UPDATE SET terms_version=excluded.terms_version, privacy_version=excluded.privacy_version, accepted_at=excluded.accepted_at",
+  await query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)",
     [USERS.manager, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
   manager.sessionId = await withClient(c => insertTestAuthSession(c, manager.userId));
   await query("UPDATE auth_sessions SET token_hash=$2 WHERE id=$1", [manager.sessionId, sessionTokenHash(token)]);
@@ -104,13 +104,11 @@ const READ = { prevKwh: ["100", "200"], currKwh: ["1000", "300"], taipowerPayer:
 test("「試算」 twice, the second one unchanged: the bill and the total still stand in the form, and the owner's cost is still there", async () => {
   const h = await home(), first = await tryIt(await open(h.start), { ...READ, billTotal: "6000", totalKwh: "1050" });
   assert.doesNotMatch(first, /6000|1050|bill|kwh/, "no figure in the address");
-  const page = await open(first);
-  assert.deepEqual(has(page), { billTotal: "6000", totalKwh: "1050" });
-  const before = await stored(first), second = await tryIt(page);
-  assert.deepEqual(await stored(second), before, "worked out from the same figures");
-  assert.deepEqual(has(await open(second)), { billTotal: "6000", totalKwh: "1050" });
+  const page = await open(first), before = await stored(first), second = await tryIt(page), again = await open(second), after = await stored(second);
   await confirm(second);
-  assert.deepEqual(await costs(h.property), [{ description: "台電帳單", amount: 600000 }]);
+  assert.deepEqual(await costs(h.property), [{ description: "台電帳單", amount: 600000 }], "the owner bears the bill");
+  assert.deepEqual([has(page), has(again)], [{ billTotal: "6000", totalKwh: "1050" }, { billTotal: "6000", totalKwh: "1050" }]);
+  assert.deepEqual(after, before, "worked out from the same figures");
 });
 
 test("a bill that is really emptied is none: the tenant's part stays, nothing is deducted, and the field stays blank", async () => {
