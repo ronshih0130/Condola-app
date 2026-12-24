@@ -113,6 +113,14 @@ test("RO-MORE / OWN-34-AC1: 授權規則 first in 更多; it replaces the per-pr
   assert.deepEqual(on.areas, off.areas);
 });
 
+test("PLT-74-AC9: 「LINE 設定」 in 更多 is there only with an address for this company's owners", () => {
+  const without = ownerNavigationV3(owner, [], [], "enabled"), href = "/o/liff?org=fixture&mode=manage";
+  assert.ok(!without.more.some(entry => entry.id === "line"));
+  const on = ownerNavigationV3(owner, [], [], "enabled", false, false, false, false, false, false, href);
+  assert.deepEqual(on.more.filter(entry => entry.id === "line"), [{ id: "line", href, label: "LINE 設定", icon: "chat" }]);
+  assert.deepEqual([on.areas, on.more.filter(entry => entry.id !== "line")], [without.areas, without.more]);
+});
+
 test("wiring: the route 404s only when off; the layout passes the live flag; the action repeats consent and the effective-session guard", () => {
   const route = read("src/app/o/rules/page.tsx");
   assert.match(route, /^export default withPageFlagGate\(\{\n  flagKey: "brand_v3",\n  flag: async session => brandV3EnabledForOrg\(session\.orgId\),\n\}, /m); // Lauren 2d: consent, session and the brand_v3 404 run in withPageFlagGate
@@ -123,7 +131,8 @@ test("wiring: the route 404s only when off; the layout passes the live flag; the
   // Spec-Change: B-062 (PENDING-RON PR-008 a) appends the owner_home_v1 tab flag after rules; rules keeps its position.
   // Spec-Change: MGT-176 — appends the payee flag after overview; rules and overview keep their positions.
   // Spec-Change: OWN-38-AC7 — appends the owner payment-records admission after payee; existing flags keep their positions.
-  assert.match(layout, /ownerNavigationV3\(session, properties, repairPolicyIds, admission, Boolean\(receiptTitle\), decided, rules, overview, await m176Enabled\(session\), isOwnerPaymentPersona\(session\) && await ownerPaymentsEnabled\(session\)\)/);
+  // Spec-Change: PLT-74-AC9 — appends the address of the LINE settings; existing flags keep their positions.
+  assert.match(layout, /ownerNavigationV3\(session, properties, repairPolicyIds, admission, Boolean\(receiptTitle\), decided, rules, overview, await m176Enabled\(session\), isOwnerPaymentPersona\(session\) && await ownerPaymentsEnabled\(session\), await notificationLineHref\(session\.orgId, "owner"\)\)/);
   const action = read("src/server/b094-owner-rules-actions.ts");
   assert.match(action, /^"use server";/);
   assert.match(action, /await requireCurrentConsent\(\);\n  return setOwnerRule\(await guardEffectiveSession\(await getSession\(\), null\), input\);/);

@@ -273,7 +273,7 @@ async function phoneCallback(request: Request, url: URL, resolve: SecretResolver
    return res;
   }
  } catch (error) {
-  if (error instanceof LineError && ["flow_expired", "already_consumed", "invite_expired", "not_found"].includes(error.code)) return finish(back);
+  if (error instanceof LineError && ["flow_expired", "already_consumed", "invite_expired", "not_found", "contact_company"].includes(error.code)) return finish(back);
  }
  return finish(failed);
 }
@@ -404,6 +404,13 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
   if (!own && error.invite) lineCookie(res, phoneCookieNames(slot).recovery, sealPhoneReturn(slot, error.invite), true, phoneReturnSeconds);
   return res;
  }
+ /** PLT-74-AC9: whoever connects LINE sees it on their notifications page, where the company has one. */
+ async function notificationsShowOn(request: Request, bound: { orgId: string; persona: LinePersona }) {
+  if (bound.persona === "vendor") return false;
+  const { admitNotificationPreferences } = await import("../notification-preferences");
+  const identity = await admitNotificationPreferences(request).catch(() => null);
+  return identity?.orgId === bound.orgId && identity.persona === bound.persona;
+ }
  function link(request: Request, purpose: "bind" | "invite") {
   return lineResponse(async () => {
    envGate(); const b = await body(request);
@@ -429,7 +436,7 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
      const company = (await c.query("SELECT name FROM organizations WHERE id=$1", [f.org_id])).rows[0].name;
      if (join.joinContactCompany) rejectLine(409, "contact_company", company);
      if (!join.emailCode) rejectLine(404, "not_found");
-     return { ...join, verified: true, company };
+     return { ...join, persona: f.persona, verified: true, company };
     });
     if (b.emailError === "send_locked" && view.emailCode?.resendBlocked) view.emailCode.state = "send_locked";
     return response({ emailCode: view.emailCode, panel: inviteJoinPanel(view, cookie(request, "condola_locale") === "en" ? "en" : "zh-TW") });
@@ -448,7 +455,7 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
    const remembered = rememberedCompany(request);
    const keepCompany = purpose === "invite" && result.persona !== "vendor" && remembered !== result.orgId
     && await staysAtStaffCompany(result.token, remembered) ? remembered : undefined;
-   const res = response(purpose === "bind" ? { linkId: result.linkId, status: result.status } : { next: result.next, linkId: result.linkId }, 200, result.token, { ...result, keepCompany });
+   const res = response(purpose === "bind" ? { linkId: result.linkId, status: result.status, ...(await notificationsShowOn(request, result) ? { next: result.persona === "owner" ? "/o/notifications" : "/t/notifications" } : {}) } : { next: result.next, linkId: result.linkId }, 200, result.token, { ...result, keepCompany });
    if (sealedSubject !== undefined) lineCookie(res, subject, "", true, 0);
    if (slot) {
     const names = phoneCookieNames(slot);

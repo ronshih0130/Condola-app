@@ -2,15 +2,14 @@ import { createHmac, randomInt, randomUUID, timingSafeEqual } from "node:crypto"
 import type { Client } from "pg";
 import { normalizeEmail, type RequestMeta } from "../auth";
 import { mintedLoginEmail, portalShownEmail, lockPortalContact } from "../portal-invite";
-import { portalTenantPartyAllowedOn } from "../portal-tenant-gate";
 import { clearSecondStep, secondStepCounted } from "../second-step-limit";
 import { verifyTotp } from "../totp";
 import { HOLD_LIMIT } from "../person-lock";
 import { MAIL_RECIPIENT_REFUSED, sendMail, SERVICE_EMAIL, type MailMessage } from "../mail";
 import { escapeHtml } from "../mail-copy";
 import { shownTerms } from "../shown-terms";
-import { joinCompanyOn, inviteJoinBranchOn, lineInviteJoinOn, mintedWizardJoinOn, tenantHereAlreadyOn, waitsForAnotherInvitationOn, type JoinAccount } from "./invite-join";
-import { flowOn, inviteOn, lineTransaction, lockLineAccountOn, finishInviteLinkOn, inviteJoinPlaceOn, restoreSubjectOn, verifyFlowOn, type AuthInput, type BrowserProof, type LineFlow } from "./login-link";
+import { joinCompanyOn, inviteJoinBranchOn, lineInviteJoinOn, mintedWizardJoinOn, contactRoleSql, hereAlreadyOn, ownerCannotJoinOn, waitsForAnotherInvitationOn, type JoinAccount } from "./invite-join";
+import { flowOn, inviteOn, lineTransaction, lockLineAccountOn, finishInviteLinkOn, inviteJoinPlaceOn, invitedPlaceAllowedOn, restoreSubjectOn, verifyFlowOn, type AuthInput, type BrowserProof, type LineFlow } from "./login-link";
 import { LineError, lineHash, rejectLine } from "./login-token";
 import type { SecretResolver } from "./webhook";
 
@@ -57,15 +56,15 @@ export async function emailJoinContextOn(c: Client, handle: string, proof: Brows
  await lockPortalContact(c, peek.contact_id);
  const invitation = await inviteOn(c, peek.invitation_id, peek.invitation_hash);
  const f = await flowOn(c, handle, proof, true);
- if (f.org_id !== invitation.org_id || f.contact_id !== invitation.contact_id || invitation.kind !== "tenant"
+ if (f.org_id !== invitation.org_id || f.contact_id !== invitation.contact_id || invitation.kind !== f.persona
   || f.invitation_id !== invitation.id || f.invitation_hash !== invitation.code_hash) rejectLine(404, "not_found");
  if (verify?.idToken) await verifyFlowOn(c, f, verify.idToken, verify.resolve);
  if (!f.verified_hash) rejectLine(401, "invalid_line_token");
  if (verify) await restoreSubjectOn(c, f, verify.sealedSubject, verify.resolve);
  await lockLineAccountOn(c, f.verified_hash);
  const contact = (await c.query(`SELECT c.*,u.email login_email FROM contacts c LEFT JOIN auth.users u ON u.id=c.user_id
-  WHERE c.org_id=$1 AND c.id=$2 AND c.archived_at IS NULL AND c.is_tenant FOR UPDATE OF c`, [f.org_id, f.contact_id])).rows[0];
- if (!contact || !await portalTenantPartyAllowedOn(c, f.org_id, invitation.lease_id, f.contact_id!, true, undefined, invitation.id)) rejectLine(404, "not_found");
+  WHERE c.org_id=$1 AND c.id=$2 AND c.archived_at IS NULL AND ${contactRoleSql(3)} FOR UPDATE OF c`, [f.org_id, f.contact_id, f.persona])).rows[0];
+ if (!contact || !await invitedPlaceAllowedOn(c, f, invitation)) rejectLine(404, "not_found");
  if (mintedLoginEmail(contact.login_email ?? "")) {
   // Accept delegates to the authoritative locked join/refusal in acceptLineLink.
   // A send request for an eligible minted wizard principal has no email-code context (no real inbox yet).
@@ -81,6 +80,7 @@ export async function emailJoinContextOn(c: Client, handle: string, proof: Brows
   encrypted_password IS NOT NULL AND encrypted_password<>'' has_password,last_sign_in_at,${HOLD_LIMIT}
   FROM auth.users WHERE lower(btrim(email))=lower($1) FOR UPDATE`, [target])).rows[0];
  if (contact.user_id && account?.id !== contact.user_id) rejectLine(409, "contact_company", await joinCompanyOn(c, f.org_id));
+ if (await ownerCannotJoinOn(c, f, account?.id ?? null)) rejectLine(409, "contact_company", await joinCompanyOn(c, f.org_id));
  const branch = await inviteJoinBranchOn(c, f, contact.user_id, account, pinned);
  if (branch !== "existing") return null;
  if (!account?.email_confirmed_at || !normalizeEmail(account.email) || mintedLoginEmail(account.email)) rejectLine(401, "reauth_required");
@@ -159,7 +159,7 @@ export async function sendInviteEmailCode(handle: string, proof: BrowserProof, m
   const company = await joinCompanyOn(c, f.org_id);
   const joinIdentity = await inviteJoinPlaceOn(c, f, ctx.invitation.lease_id);
   const emailCode = await emailCodeViewOn(c, f, account);
-  const view = { lineJoin: true as const, verified: true, company, joinIdentity, emailCode, shownTerms: await shownTerms() };
+  const view = { lineJoin: true as const, persona: f.persona, verified: true, company, joinIdentity, emailCode, shownTerms: await shownTerms() };
   return { ctx, id, message: joinCodeMessage(account.email, code, company), view } as const;
  });
  if ("error" in prepared) rejectLine(429, prepared.error!);
@@ -212,7 +212,7 @@ export async function acceptInviteEmailCode(input: AuthInput & { flow: string; i
   if (matches) {
    const refuse = async (error: "cannot_join" | "contact_company") => ({ error, status: 409, company: await joinCompanyOn(c, f.org_id) } as const);
    if (await waitsForAnotherInvitationOn(c, account.id, f.contact_id)) return refuse("cannot_join");
-   if (await tenantHereAlreadyOn(c, f.org_id, account.id, f.contact_id)) return refuse("contact_company");
+   if (await hereAlreadyOn(c, f, account.id)) return refuse("contact_company");
   }
   let factor = !mfa.required;
   if (matches && !factor && mfa.enabled && mfa.secret && input.secondFactor) {
