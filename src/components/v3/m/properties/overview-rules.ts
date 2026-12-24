@@ -11,7 +11,7 @@ export function propertySummary(rows: PropertyRoom[], projection?: Mgt172Rooms) 
     status, count: projection?.money ? rows.filter(row =>
       projection.rows.find(r => r.id === row.id)?.rent?.status === status).length : 0,
   })).filter(item => item.count > 0);
-  return { occupied: rows.filter(row => row.leaseStatus === "active").length, total: rows.length, counts };
+  return { occupied: rows.filter(row => row.leaseStatus === "active" && row.occupied).length, total: rows.length, counts };
 }
 
 export type UrgencyKind = "overdue" | "reported" | "inviteFailed" | "joined" | "renewal" | "missing";

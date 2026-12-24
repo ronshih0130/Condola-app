@@ -99,10 +99,17 @@ const withLatePaymentImport = once("MGT-200 import", [
   ['import { requireOrgScope } from "./org-guard";\n', 'import { requireOrgScope } from "./org-guard";\nimport { latePaymentOwnerSql, ownedInMonthSql } from "./payment-report-month";\n'],
 ]);
 
+// Spec-Change: 「出租 x／y」 no longer counts a tenant whose move-out day has passed. Only the two counts of dashboard() and the import change.
+const withRentedTodayEdits = once("rented today", [
+  ['import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql }', 'import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql, RENTED_LEASE_SQL }'],
+  ...["by_room", "whole_unit"].map((mode): [string, string] => [
+    `WHERE l.org_id = $1 AND l.status IN ('pending_signature','active') AND u.rental_mode = '${mode}'`, `WHERE l.org_id = $1 AND \${RENTED_LEASE_SQL} AND u.rental_mode = '${mode}'`]),
+]);
+
 export const withQueriesEdits = (baseline: string) => [
   withB078QueriesEdits, withB124QueriesEdits, withB117QueriesEdits, withB079S0aQueriesEdits,
   withUx1207QueriesEdits, withCalc1bStatementQueriesEdits, withStatementVersionEdits,
-  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits,
+  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits,
 ].reduce((text, apply) => apply(text), baseline);
 
 export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [[
