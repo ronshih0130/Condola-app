@@ -1,6 +1,5 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
-import { cookieName, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE, LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE, LINE_TICKS_COOKIE } from "@/lib/cookie-names";
-import { PRIVACY_VERSION, TERMS_VERSION } from "../legal-versions";
+import { cookieName, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE, LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE, LINE_SUBJECT_COOKIE, LINE_TICKS_COOKIE } from "@/lib/cookie-names";
 import { lineHash, rejectLine } from "./login-token";
 
 export const phoneState = /^p75_[\w-]{43}$/;
@@ -18,6 +17,7 @@ export function phoneCookieNames(slot: string) {
   flow: cookieName(LINE_FLOW_COOKIE) + "_" + slot, pkce: cookieName(LINE_PKCE_COOKIE) + "_" + slot,
   browser: cookieName(LINE_BROWSER_COOKIE) + "_" + slot, csrf: phoneCsrfPrefix() + slot,
   recovery: phoneReturnPrefix() + slot, ticks: cookieName(LINE_TICKS_COOKIE) + "_" + slot,
+  subject: cookieName(LINE_SUBJECT_COOKIE) + "_" + slot,
  };
 }
 
@@ -73,18 +73,18 @@ export function openPhoneAttempt(slot: string, value: string) {
  return open(slot, "attempt", value)?.token ?? null;
 }
 
-/** PLT-76-AC11. The two boxes, ticked in this window for this attempt, with the documents that were shown. It is no
+/** PLT-76-AC11. The two boxes, ticked in this window for this attempt, with the checksums of the texts that were shown. It is no
  * consent record: that is written with the join, once LINE has confirmed who joins. */
-export type PhoneTicks = { invite: string; at: number };
+export type PhoneTicks = { invite: string; shown: string; at: number };
 export const phoneTicksSeconds = 900;
-export function sealPhoneTicks(slot: string, token: string) {
- return encrypt(slot, "ticks", [lineHash(token), TERMS_VERSION, PRIVACY_VERSION, Date.now()]);
+export function sealPhoneTicks(slot: string, token: string, shown: string) {
+ return encrypt(slot, "ticks", [lineHash(token), shown, Date.now()]);
 }
 export function openPhoneTicks(slot: string, value?: string): PhoneTicks | null {
- if (!value || !/^[\w-]{80,300}$/.test(value)) return null;
+ if (!value || !/^[\w-]{80,400}$/.test(value)) return null;
  try {
-  const [invite, terms, privacy, at] = decrypt(slot, "ticks", value);
-  return typeof invite === "string" && terms === TERMS_VERSION && privacy === PRIVACY_VERSION && Number.isSafeInteger(at)
-   && at <= Date.now() && at > Date.now() - phoneTicksSeconds * 1000 ? { invite, at } : null;
+  const [invite, shown, at] = decrypt(slot, "ticks", value);
+  return typeof invite === "string" && typeof shown === "string" && Number.isSafeInteger(at)
+   && at <= Date.now() && at > Date.now() - phoneTicksSeconds * 1000 ? { invite, shown, at } : null;
  } catch { return null; }
 }

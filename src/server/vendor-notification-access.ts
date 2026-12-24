@@ -6,6 +6,7 @@ import { brandV3EnabledForOrg } from "./brand-v3";
 import { consentCoversCurrent, readConsent } from "./consent";
 import { svc } from "./db";
 import { ORG_COOKIE } from "./org-scope";
+import { vendorLinkEnabledOn } from "./vendor-repair";
 import { centerVendorAccountAdmission, vendorAccountHash } from "./notification-center";
 import { isVendorNotificationPath } from "../lib/vendor-workbench-paths";
 
@@ -107,10 +108,10 @@ export async function vendorBellAdmitted(orgId: string): Promise<boolean> {
   }
 }
 
-/** Whether job J is still in this account's B-063 job set (confirmed link, active job) in the organization. */
+/** Whether job J is still in this account's B-063 job set (confirmed link, active job, vendor_link in effect) in the organization. */
 export async function vendorJobLinked(credential: string, orgId: string, jobId: string): Promise<boolean> {
   if (!UUID.test(jobId) || !UUID.test(orgId)) return false;
-  const rows = await svc(null, async client => (await client.query<{ result: { jobId: string }[] }>(
+  const rows = await svc(null, async client => !(await vendorLinkEnabledOn(client, orgId)) ? [] : (await client.query<{ result: { jobId: string }[] }>(
     "SELECT app.b063_vendor_workbench($1,$2) AS result", [vendorAccountHash(credential), orgId])).rows[0]?.result ?? []);
   return rows.some(row => row.jobId === jobId.toLowerCase());
 }

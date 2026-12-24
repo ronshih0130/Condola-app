@@ -1,7 +1,5 @@
 import { cookieName } from "@/lib/cookie-names";
-import { lineCardEnabled } from "@/server/line/card-gate";
-import { unifiedEntryAdmission } from "@/server/line/entry";
-import { buildLiffUrl, LIFF_ID } from "@/server/line/liff-url";
+import { loginLineUrl } from "@/server/line/login-url";
 import { lineTenantCopy } from "@/i18n/line-tenant";
 import { cookies } from "next/headers";
 import type { Metadata } from "next";
@@ -18,6 +16,7 @@ import { PendingSubmit } from "@/components/pending-submit";
 import { BACKUP_COOKIE, backupDisplay } from "@/server/backup";
 import { actionLineLogin, actionSecondFactor, actionSignIn } from "@/server/auth-actions";
 import { actionResendSignup } from "@/server/signup-actions";
+import { passwordOtherDevicesCopy } from "@/i18n/lanes/password-other-devices";
 import { CHALLENGE_COOKIE, peekChallenge } from "@/server/auth";
 import { appFooterText, footerHasProductLine } from "@/line-copy";
 import { demoModeEnabled, lineLoginEnabled, showDemoLineCopy } from "@/server/demo";
@@ -34,15 +33,8 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 async function loginLineEntry(locale: Parameters<typeof lineTenantCopy>[0]) {
-  // Fails closed: any flag, DB or configuration error hides the LINE link and leaves Email login working.
-  try {
-    if (!await lineCardEnabled()) return null;
-    const liffId = (await unifiedEntryAdmission())?.channel?.liff_id;
-    if (!liffId || !LIFF_ID.test(liffId)) return null;
-    return <a className="btn block" href={buildLiffUrl({ liffId })} data-testid="login-line-entry">{lineTenantCopy(locale).login}</a>;
-  } catch {
-    return null;
-  }
+  const href = await loginLineUrl();
+  return href ? <a className="btn block" href={href} data-testid="login-line-entry">{lineTenantCopy(locale).login}</a> : null;
 }
 
 export default async function LoginPage({
@@ -109,6 +101,7 @@ export default async function LoginPage({
           </div>
         ) : null}
         {params.reset === "1" ? <div className="alert ok">{t("i_password_updated")}</div> : null}
+        {params.reset === "devices" ? <div className="alert warn" role="status">{passwordOtherDevicesCopy(prefs.locale).login}</div> : null}
         {errorKey ? (
           <div className="alert bad" data-testid="login-error">
             {params.error === "wait" ? t("i_portal_invite_locked") :

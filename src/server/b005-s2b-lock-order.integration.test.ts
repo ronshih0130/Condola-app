@@ -8,7 +8,7 @@ import { createLease, createProperty } from "./domain";
 import { ORG_ID } from "./ids";
 import { query, withClient } from "./db";
 import { lockPortalContact } from "./portal-invite";
-import { blocked, brand, facts, fixture, gone, issue, line, pid, setup, staff, web } from "./b005-s2b-test-fixture";
+import { blocked, brand, emailJoin, facts, fixture, gone, issue, line, pid, setup, staff, web } from "./b005-s2b-test-fixture";
 // Spec-Change: test isolation — b005-s2b fixture restores org flags/settings; b029 pins brand_v3 OFF for the legacy paper path (B029 order pollution).
 let cleanup:()=>Promise<void>;
 test.before(async()=>{cleanup=await setup();});
@@ -16,8 +16,8 @@ test.after(async()=>{ await cleanup?.(); });
 
 for(const mode of ["web","LINE"] as const) for(const first of ["accept","issue"] as const) for(const rotate of [false,true]) {
   test(`MGT-160 PLT-56 S2B-LOCK ${mode} ${first} first ${rotate?"rotate":"reuse"}`,async()=>{
-    const f=await fixture(), l=mode==="LINE"?await line(f):null;
-    const accepting=()=>l?l.run():web(f);
+    const f=await fixture(), l=mode==="LINE"?await line(f):null, join=await emailJoin(f);
+    const accepting=()=>l?l.run():join();
     const seen:number[]=[];
     await withClient(async observer=>{
       await observer.query("BEGIN");
@@ -63,12 +63,12 @@ test("MGT-160 PLT-56 S2B-LOCK rotation before describe is revoked",async()=>{
   assert.deepEqual(await web(f),{ok:false,error:"revoked",kind:"tenant"});
 });
 test("MGT-160 PLT-56 S2B-LOCK rotation after pending read is invalid",async()=>{
-  const f=await fixture();
+  const f=await fixture(), join=await emailJoin(f);
   await withClient(async observer=>{
     await observer.query("BEGIN"); await lockPortalContact(observer,f.contact);
     const tasks:Promise<unknown>[]=[];
     try {
-      const accepting=web(f); tasks.push(accepting);
+      const accepting=join(); tasks.push(accepting);
       await blocked(await pid(observer),/pg_advisory_xact_lock/);
       // Same writer effect in observer transaction, after proven discovery. Public
       // rotate writer interleavings are separately covered in the matrix above.
@@ -89,8 +89,8 @@ const mutations = {
 for(const v3 of [false,true]) for(const mode of ["web","LINE"] as const) for(const [name,m] of Object.entries(mutations)) {
   for(const first of ["mutation","accept"] as const) test(`MGT-160 PLT-56 S2B-G6 S2B-LOCK ${v3?"v3":"v2"} ${mode} ${name} ${first} first`,async()=>{
     await brand(v3);
-    const f=await fixture(m.kind), l=mode==="LINE"?await line(f):null;
-    const accepting=()=>l?l.run():web(f), seen:number[]=[];
+    const f=await fixture(m.kind), l=mode==="LINE"?await line(f):null, join=await emailJoin(f);
+    const accepting=()=>l?l.run():join(), seen:number[]=[];
     await withClient(async observer=>{
       await observer.query("BEGIN"); const observerPid=await pid(observer), tasks:Promise<unknown>[]=[];
       try {
@@ -129,14 +129,14 @@ for(const v3 of [false,true]) for(const mode of ["web","LINE"] as const) for(con
 
 test("MGT-160 PLT-56 S2B-LOCK web versus LINE consumes once",async()=>{
   for(const first of ["web","LINE"] as const) {
-    const f=await fixture(), l=await line(f);
+    const f=await fixture(), l=await line(f), join=await emailJoin(f);
     await withClient(async observer=>{
       await observer.query("BEGIN"); await observer.query("SELECT id FROM contacts WHERE id=$1 FOR NO KEY UPDATE",[f.contact]);
       const tasks:Promise<unknown>[]=[];
       try {
-        const a=first==="web"?web(f):l.run(); tasks.push(a);
+        const a=first==="web"?join():l.run(); tasks.push(a);
         const holder=await blocked(await pid(observer),/FROM contacts/);
-        const b=first==="web"?l.run():web(f); tasks.push(b);
+        const b=first==="web"?l.run():join(); tasks.push(b);
         await blocked(holder,/pg_advisory_xact_lock/);
         await observer.query("COMMIT");
         const ar=await a,br=await b;
@@ -149,13 +149,13 @@ test("MGT-160 PLT-56 S2B-LOCK web versus LINE consumes once",async()=>{
 });
 
 for(const mode of ["web","LINE","issue"] as const) test(`MGT-160 PLT-56 S2B-LOCK ${mode} bounded timeout rolls back`,async()=>{
-  const f=await fixture(), l=mode==="LINE"?await line(f):null;
+  const f=await fixture(), l=mode==="LINE"?await line(f):null, join=await emailJoin(f);
   const before=await facts(f);
   await withClient(async observer=>{
     await observer.query("BEGIN"); await lockPortalContact(observer,f.contact);
     const tasks:Promise<unknown>[]=[];
     try {
-      const work=mode==="issue"?issue(f).catch(e=>({error:e.message})):l?l.run():web(f); tasks.push(work);
+      const work=mode==="issue"?issue(f).catch(e=>({error:e.message})):l?l.run():join(); tasks.push(work);
       const worker=await blocked(await pid(observer),/pg_advisory_xact_lock/);
       const result=await work; // Deliberately exceed existing timeout, no sleeps.
       if(mode==="issue") assert.deepEqual(result,{error:"errors.portalTimeout"});
@@ -168,7 +168,7 @@ for(const mode of ["web","LINE","issue"] as const) test(`MGT-160 PLT-56 S2B-LOCK
 });
 
 for(const kind of ["owner","tenant"] as const) test(`MGT-160 PLT-56 S2B-LOCK other-contact NOWAIT ${kind}`,async()=>{
-  const f=await fixture(kind), other=await fixture(kind==="owner"?"tenant":"owner");
+  const f=await fixture(kind), join=await emailJoin(f), other=await fixture(kind==="owner"?"tenant":"owner");
   const user=await withClient(async c=>{
     await c.query("BEGIN"); await c.query("SET LOCAL ROLE service_role");
     try {const u=(await c.query("SELECT app.provision_portal_user($1,'S2b',NULL) AS id",[f.email])).rows[0].id; await c.query("COMMIT");return u;}
@@ -179,17 +179,17 @@ for(const kind of ["owner","tenant"] as const) test(`MGT-160 PLT-56 S2B-LOCK oth
   await withClient(async observer=>{
     await observer.query("BEGIN");
     await observer.query("SELECT id FROM contacts WHERE id=$1 FOR UPDATE",[other.contact]);
-    try { assert.deepEqual(await web(f),{ok:false,error:"timeout",kind}); }
+    try { assert.deepEqual(await join(),{ok:false,error:"timeout",kind}); }
     finally {await observer.query("ROLLBACK");}
   });
   assert.deepEqual(await facts(f),before,"NOWAIT must not first-set password or increment attempts");
 });
 
 test("MGT-160 PLT-56 S2B-G6 changed contact binding after pending read is not overwritten",async()=>{
-  const f=await fixture("owner");
+  const f=await fixture("owner"), join=await emailJoin(f);
   await withClient(async observer=>{
     await observer.query("BEGIN"); await lockPortalContact(observer,f.contact);
-    const work=web(f);
+    const work=join();
     try {
       await blocked(await pid(observer),/pg_advisory_xact_lock/);
       await observer.query("SET LOCAL ROLE service_role");
@@ -241,7 +241,7 @@ for(const first of ["start","accept"] as const) test(`MGT-160 PLT-56 S2B-LOCK LI
 });
 
 for(const first of ["attach","accept"] as const) test(`MGT-160 PLT-56 S2B-LOCK ${first} versus attachPortalUser via createLease`,async()=>{
-  const f=await fixture();
+  const f=await fixture(), join=await emailJoin(f);
   const property=await createProperty(staff,{name:`S2b lock fixture ${first} ${f.contact}`,city:"台北市",district:"大安區",street:"測試路1號",currency:"TWD",ownerMode:"new",ownerName:"S2b owner",ownerEmail:"",ownerPhone:"",canViewTenantPhone:false,unitLabel:"1F",floor:"1",rentalMode:"by_room",rooms:[{label:"A",roomType:"suite",baseRentMajor:10000}]});
   // Duplicate-name replay deliberately returns no rooms; each race needs a new room.
   assert.ok(property.roomIds[0], "createLease fixture requires roomId");
@@ -250,9 +250,9 @@ for(const first of ["attach","accept"] as const) test(`MGT-160 PLT-56 S2B-LOCK $
     await observer.query("BEGIN");await observer.query("LOCK TABLE auth.users IN SHARE MODE");
     const tasks:Promise<unknown>[]=[];
     try {
-      const a=first==="attach"?attach():web(f);tasks.push(a);
+      const a=first==="attach"?attach():join();tasks.push(a);
       const holder=await blocked(await pid(observer),/app.provision_portal_user/);
-      const b=first==="attach"?web(f):attach();tasks.push(b);
+      const b=first==="attach"?join():attach();tasks.push(b);
       await blocked(holder,/FROM contacts/);
       await observer.query("COMMIT");
       const ar=await a,br=await b;
@@ -296,10 +296,10 @@ test("MGT-160 PLT-56 S2B-LOCK issue rechecks revoked staff authority after busin
 });
 
 for(const mode of ["web","LINE"] as const) for(const field of ["contact","hash"] as const) test(`MGT-160 PLT-56 S2B-LOCK ${mode} locked ${field} scope revalidation`,async()=>{
-  const f=await fixture("owner"),l=mode==="LINE"?await line(f):null;
+  const f=await fixture("owner"),l=mode==="LINE"?await line(f):null,join=await emailJoin(f);
   await withClient(async observer=>{
     await observer.query("BEGIN");await lockPortalContact(observer,f.contact);
-    const work=l?l.run():web(f);
+    const work=l?l.run():join();
     try {
       await blocked(await pid(observer),/pg_advisory_xact_lock/);
       if(field==="contact") {

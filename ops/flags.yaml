@@ -276,7 +276,7 @@ flags:
     default: false
     ring: internal
     global_kill: "platform_settings.rent_reminder_mail enabled must be boolean true and allowed_org_ids must be an array of company ids; missing, malformed or unreadable is OFF"
-    org_override: "none; the company must be in allowed_org_ids and also have Brand 3.0, handoff_notifications_v3 and notification_delivery_v2 on. rent_reminders_v2 is not needed and stays OFF"
+    org_override: "none; the company must be in allowed_org_ids and also have Brand 3.0, handoff_notifications_v3, notification_delivery_v2 and the bell (notification_center_v2) on. rent_reminders_v2 is not needed and stays OFF"
     activation: "real Email to tenants, exactly two kinds: rent due (3 days before) and rent overdue (first day). Each company needs Ron's own yes. Staging sends only to the addresses, daily total and end date of the test mail settings"
 
   payment_results_v2:
@@ -404,6 +404,15 @@ flags:
     global_kill: "platform_settings.monthly_report_delivery requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
     org_override: "organizations.feature_flags.monthly_report_delivery must be boolean true"
     activation: "local synthetic validation only; no hosted activation or network delivery"
+
+  statement_money_check:
+    owner: Ron
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.statement_money_check requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
+    org_override: "organizations.feature_flags.statement_money_check must be boolean true"
+    activation: "MGT-182-AC6/AC9: owner reports that are missing or no longer fit hold up 月結; reads only, so it can be switched off at any time without a release; per-org admission stays default OFF"
 
   shared_meter:
     owner: Ron
@@ -603,6 +612,15 @@ flags:
     org_override: "organizations.feature_flags.line_repair_push must be strict boolean true"
     activation: "Local captured transport only. Repair status/approval pushes reuse the B-033 quota guard, reservation and B-028 Email fallback; OFF writes nothing and leaves repair flows unchanged. No hosted activation."
 
+  line_friend_check:
+    owner: Ron
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.line_friend_check enabled must be boolean true and allowed_org_ids an array containing the organization; LINE_PLATFORM_ENABLED and the LINE portal gates also apply; missing or malformed is OFF (app.line_friend_check_on). prompt must also be boolean true for the add-friend option on LINE's consent screen"
+    org_override: "organizations.feature_flags.line_friend_check must be strict boolean true"
+    activation: "PLT-55, two questions. In a browser: the LINE sign-in also asks for `profile`, and after LINE's answer the server asks LINE Login's friendship status once with that sign-in's own token. Inside LINE: the page asks LINE itself (liff.getFriendship) and sends yes or no with its ID token, which counts for that company only. The app keeps yes or no and the date. Sends no message. OFF: no question, no change, and the sign-in address is as before. Needs the official account linked to the LINE Login channel in LINE's console; without that link LINE gives no clear answer and nothing changes. Turn prompt on only after one join was tried on a phone"
+
   vendor_documents:
     owner: Ron
     expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
@@ -637,7 +655,7 @@ flags:
     ring: internal
     global_kill: "CUSTOM_ROLES_ORG_ALLOWLIST absent/malformed/without selected org disables runtime admission without SQL; admitted orgs additionally require platform_settings.custom_roles.enabled strict boolean true and valid allowed_org_ids containing selected org"
     org_override: "organizations.feature_flags.custom_roles must be strict boolean true; SQL gateways independently repeat and lock both durable gates"
-    activation: "OFF; deployment admission list must be provisioned before durable opt-in and removed only after durable disable; local synthetic validation only"
+    activation: "OFF; not for any company before removing a member and a LINE sign-in or join of the same person can no longer clash; deployment admission list must be provisioned before durable opt-in and removed only after durable disable; local synthetic validation only"
 
   notification_events_v2:
     owner: Ron
@@ -816,7 +834,7 @@ flags:
     ring: internal
     global_kill: "platform_settings.tenant_visit requires boolean true enabled and an allowed_org_ids array containing the organization; missing or malformed is OFF (seeded OFF by 20261121150000_b088_ten_visit.sql)"
     org_override: "organizations.feature_flags.tenant_visit must be boolean true; effective brand_v3 (with brand_v2) must also be on (PR-008: both flags ON)"
-    activation: "B-088 TEN-VISIT (TEN-56-AC1…AC4, AC9): the tenant visit choice on 新增報修 (在家 + slots / 授權進入), 取消授權進入, and the tenant's 「可以」 / 「換個時間」 answer to a vendor-proposed time, plus the RT-REPAIR / RT-HOME time lines. OFF: the 3.0 報修 pages are exactly the B-090 read parts (today's form, four steps, no visit read); the three server actions 404 before reading any form field; app.b088_* writers answer rejected_disabled and the reader NULL; nothing is written. The question is inert on real orgs until B-095 (vendor 約時間) and repair approvals + vendor dispatch are on. 0 outbound. Activation Ron decides (CEO Q5 ruling 2026-11-21 16:55 PST); rollback = platform_settings / org override to OFF (rows kept); B-095 S1: a time recorded as agreed by phone (vendor or staff) reads as agreed (app.b088_time_state); B-095's writers need tenant_visit AND vendor_job_v3, and while both are ON the legacy vendor proposal path is closed, so turn the two ON together (OQ-B095-2)"
+    activation: "B-088 TEN-VISIT (TEN-56-AC1…AC4, AC9): the tenant visit choice on 新增報修 (在家 + slots / 授權進入), 取消授權進入, and the tenant's 「可以」 / 「換個時間」 answer to a vendor-proposed time, plus the RT-REPAIR / RT-HOME time lines. OFF: the 3.0 報修 pages are exactly the B-090 read parts (today's form, four steps, no visit read); the three server actions 404 before reading any form field; app.b088_* writers answer rejected_disabled and the reader NULL; nothing is written. The question is inert on real orgs until B-095 (vendor 約時間) and repair approvals + vendor dispatch are on. 0 outbound. Activation Ron decides (CEO Q5 ruling 2026-11-21 16:55 PST); rollback = platform_settings / org override to OFF (rows kept); B-095 S1: a time recorded as agreed by phone (vendor or staff) reads as agreed (app.b088_time_state); B-095's writers need tenant_visit AND vendor_job_v3, and while both are ON the legacy vendor proposal path is closed, so turn the two ON together (OQ-B095-2). Needs vendor_job_v3: without it the company's repair page has no 「來訪」 block, so staff don't see an answer to a repair that was never reopened"
 
   tenant_mobile_required:
     owner: PE

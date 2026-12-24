@@ -382,7 +382,7 @@ test("PLT-78-AC1/AC2 who else is in the group: a stranger gets the form, staff n
   assert.equal(await count("app.helper_group_outsiders", "seen_at>left_at"), 1);
   assert.equal(await count("audit_log", "event_type='helper_group_paused'"), 1);
   assert.equal(await harness(never)(say(words)), ""); assert.equal(await send(say(sendIn(card))), ""); assert.equal(await made(), 0);
-  assert.match(await send(say("有瓦斯味", stranger)), /撥打 119/);
+  assert.match(await send(say("有瓦斯味", stranger)), /急件已建立/);
   assert.equal(await person(USERS.tenant, async c => (await c.query("SELECT app.helper_form_read($1) v", [ORG_ID])).rows[0].v !== null), true, "their own form still opens");
   await send(event("memberLeft", { left: { members: [{ type: "user", userId: stranger }] } }, null));
   assert.equal(await send(say("冷氣不冷")), "", "somebody else left");
@@ -424,6 +424,8 @@ test("PLT-78 a time question older than an hour: its form, its edit and its repl
   const first = say("冷氣不冷"), ask = await send(first); await later();
   const form = await person(USERS.tenant, async c => (await c.query("SELECT app.helper_form_read($1) v", [ORG_ID])).rows[0].v);
   assert.ok(form.draftId, "the form carries the draft"); assert.match(await send(say(button(ask, "週末"))), /要為你建立此筆報修嗎？/);
+  // LINE dates a message to the millisecond, the database a card more exactly: in the same millisecond the message would count as the earlier one.
+  await new Promise(resolve => setTimeout(resolve, 3));
   assert.match(await send(say("送出報修")), /報修已送出/); assert.equal(await made(), 1);
   assert.equal(await person(USERS.tenant, async c => (await c.query("SELECT app.helper_form_sent($1,$2) v", [lease, form.draftId])).rows[0].v), false, "the form opened before is refused");
   await send(say("冷氣不冷")); await later(); assert.match(await send(say("冷氣不冷")), /上一筆報修尚未送出/); await later();
@@ -484,6 +486,25 @@ test("PLT-60 「送出報修」 is refused when the person, the lease, the switc
   }
   assert.equal(await made(), 0);
   assert.match(await send(say(text)), /報修已送出/, "unchanged again: the draft still works");
+});
+
+test("one visit answer: the group takes a repair only from a tenant who lives there; after the recorded move-out nobody of that lease can report", async () => {
+  // The rule stands in the newest body, beside the pause of 20261231235550.
+  const body = (await db.query("SELECT prosrc FROM pg_proc WHERE oid='app.helper_group_reporter(uuid,text,text)'::regprocedure")).rows[0].prosrc as string;
+  for (const rule of ["app.b088_lives_there(s.org_id,s.lease_id,t.contact)", "NOT app.helper_group_paused(s.id)"]) assert.ok(body.includes(rule), rule);
+  await roommate();
+  const moveOut = (days: number | null) => db.query(`UPDATE leases l SET moved_out_on=(clock_timestamp() AT TIME ZONE p.timezone)::date+$2::int
+    FROM properties p WHERE p.id=l.property_id AND l.id=$1`, [lease, days]);
+  const send = harness(), never = harness(async () => assert.fail("read after the move-out")), drafts = () => count("app.helper_drafts");
+  const text = sendIn(await send(say(words))), before = await drafts();
+  await moveOut(-1);
+  assert.doesNotMatch(await never(say(text)), /報修已送出/, "the card from before the move-out");
+  assert.doesNotMatch(await never(tap(await oldCard())), /報修已送出/, "a button of the earlier app version");
+  for (const who of [ron, mate]) assert.doesNotMatch(await never(say("廚房水龍頭漏水", who)), /要為你建立此筆報修嗎？|報修已送出/);
+  assert.deepEqual([await made(), await drafts()], [0, before]);
+  // The last day still counts as living there.
+  await moveOut(0);
+  assert.match(await send(say(text)), /報修已送出/); assert.equal(await made(), 1);
 });
 
 test("PLT-69-AC3 unsend and edit: the old button stops, our copy goes, and a finished repair stays", async () => {

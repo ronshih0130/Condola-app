@@ -2,6 +2,7 @@ import { dictionary, translate } from "@/i18n";
 import { brandV3NavigationCopy, brandV3TodayCopy } from "@/i18n/lanes/brand-v3";
 import { repairsOpsCopy } from "@/i18n/lanes/brand-v3-repairs-ops";
 import { mgt172Copy } from "@/i18n/lanes/brand-v3-mgt172";
+import { remindersNotSentCopy, remindersNotSentLine } from "@/i18n/lanes/reminders-not-sent";
 import { brandV4TodayCopy } from "@/i18n/lanes/brand-v4-today";
 import { oldestFirst, rowKey, snoozeChoices, todayMineRows, todayOverview, todayRowHref, type SnoozeChoice, type TodayRow, type TodaySource, type TodayTurns } from "@/lib/b3-today";
 import { formatDate, moneyLabel } from "@/server/format";
@@ -19,10 +20,10 @@ export type TodayLine = {
 export type TodayGroup = { key: GroupKey; count: number; rows: TodayLine[]; missing: TodaySource[]; all: { href: string; name: string; count: number }[] };
 
 const GROUPS: GroupKey[] = ["money", "repairs", "messages", "leasing"];
-const SOURCE_GROUP: Record<TodaySource, GroupKey> = { payments: "money", overdue: "money", bank: "money", monthClose: "money", repairs: "repairs", reply: "messages", rentals: "leasing", inviteFailures: "leasing" };
-/** Approved order inside a group (BUILD-NOW.md): late bills first; renewals, empty rooms, rooms about to empty, the steps to a signed
+const SOURCE_GROUP: Record<TodaySource, GroupKey> = { payments: "money", overdue: "money", bank: "money", monthClose: "money", repairs: "repairs", reply: "messages", rentals: "leasing", inviteFailures: "leasing", reminders: "money" };
+/** Approved order inside a group (BUILD-NOW.md): tenants to contact about a reminder (MGT-229), then late bills; renewals, empty rooms, rooms about to empty, the steps to a signed
  * lease in MGT-191's order, failed invitation mails. The company's own signature stands first, as on the 3.0 page (MGT-210-AC1). */
-const RANK: Record<string, number> = { overdue: 0, payment: 1, bank: 2, monthClose: 3, signing: -1, renewal_ask: 0, vacant: 1, early_vacancy: 2, create: 3, invite: 4, sign: 5, inviteFailure: 6 };
+const RANK: Record<string, number> = { reminders: -0.5, overdue: 0, payment: 1, bank: 2, monthClose: 3, signing: -1, renewal_ask: 0, vacant: 1, early_vacancy: 2, create: 3, invite: 4, sign: 5, inviteFailure: 6 };
 const LEASING = ["rental", "inviteFailure", "signing", "leaseStep"];
 const groupOf = (item: TodayRow): GroupKey => item.type === "repair" ? "repairs" : item.type === "reply" ? "messages" : LEASING.includes(item.type) ? "leasing" : "money";
 const rank = (item: TodayRow) => RANK[item.type === "rental" || item.type === "leaseStep" ? item.row.kind : item.type] ?? 0;
@@ -45,19 +46,21 @@ export function todayLine(item: TodayRow, { session, roomUnits, today, year, wai
     return { ...base, kind: "month-close", title: old.monthCloseTitle, detail: translate(old, item.row.owners > 0 ? "monthCloseLine" : "monthCloseOnlyLine", { month, count: item.row.owners }).replace("・", "，"), action: copy.close };
   }
   if (item.type === "inviteFailure") return { ...base, kind: "invite-send-failed", title: mgt172Copy(locale).todayFailure.replace("{name}", displaySampleName(item.row.name)), detail: "", action: copy.invite };
+  if (item.type === "reminders") return { ...base, kind: "reminders", title: remindersNotSentLine(item.row, locale), detail: "", action: remindersNotSentCopy(locale).view };
   const title = displaySampleName(item.row.place);
   if (item.type === "repair") {
     const row = item.row, mine = row.holder === "manager" && row.viewerCanAct;
     const step = ({ confirm_cost: old.repairConfirm, dispatch: old.repairDispatch, re_estimate: old.repairReEstimate, in_progress: old.repairInProgress,
       approve_estimate: old.repairApprove, do_repair: old.repairDo, report_cost: old.repairReport } as Record<string, string>)[row.step];
     if (!step) throw new Error("Unapproved repair step");
-    const why = row.why === "declined" ? old.whyDeclined : row.why === "link" ? old.whyLink : row.why === "unshared" ? old.whyUnshared : "";
-    const day = row.dayNumber !== null ? translate(old, "repairDay", { days: row.dayNumber }) : "";
+    const why = row.why === "declined" ? copy.declined : row.why === "link" ? old.whyLink : row.why === "unshared" ? old.whyUnshared : "";
+    const day = row.dayNumber !== null ? translate(old, "repairDay", { days: row.dayNumber }).replace(/ /g, "\u00a0") : ""; // never broken over two lines
     // 「尚未把連結傳給廠商。請先確認分享內容。」 is two sentences of its own: it stands last, never inside the list.
+    const ops = repairsOpsCopy(locale), state = why ? !/[。.]$/.test(why) && why : ({ dispatch: ops.dispatch, in_progress: ops.progress, confirm_cost: copy.checkCost, re_estimate: copy.reEstimate } as Record<string, string>)[row.step];
     const full = /[。.]$/.test(why), end = (text: string) => full ? `${text}${text ? locale === "en" ? ". " : "。" : ""}${why}` : text;
-    return { ...base, kind: `repair-${row.step}`, title, detail: end(say(row.title, !full && why, mine && day)),
-      ...(mine ? { action: row.why === "declined" && row.step === "dispatch" ? copy.again : row.step === "in_progress" ? repairsOpsCopy(locale).actProgress : button(step), heading: row.title, facts: facts([copy.room, title], [copy.status, end(say(!full && why, day))]) }
-        : { wait: translate(old, row.holder === "owner" ? "waitOwner" : row.holder === "vendor" ? "waitVendor" : "waitManager", { step }) }) };
+    return { ...base, kind: `repair-${row.step}`, title, detail: end(say(row.title, mine ? state : !full && why, mine && day)),
+      ...(mine ? { action: row.why === "declined" && row.step === "dispatch" ? copy.again : row.step === "in_progress" ? ops.actProgress : button(step), heading: row.title, facts: facts([copy.room, title], [copy.tenant, row.tenant ? displaySampleName(row.tenant) : ""], [copy.status, end(say(state, day))]) }
+        : { wait: say(translate(old, row.holder === "owner" ? "waitOwner" : row.holder === "vendor" ? "waitVendor" : "waitManager", { step }), day) }) };
   }
   if (item.type === "signing" || item.type === "leaseStep") {
     const row = item.type === "signing" ? signingRow(item.row, old, locale) : { ...leaseStepRow(item.row, old, locale), date: "" }, detail = row.subline.replace(locale === "en" ? " · " : "・", comma);
@@ -101,7 +104,7 @@ export function todayGroups(turns: TodayTurns, input: Omit<Parameters<typeof tod
   const late = turns.overdue.state === "ready" ? turns.overdue.count : 0;
   const overdue = turns.overdue.state === "ready" ? oldestFirst(turns.overdue.others.map(row => ({ type: "overdue" as const, row }))) : [];
   const { counts } = overview;
-  const leasing = counts.renewal + counts.early + counts.vacant + counts.inviteResend + counts.companySign + counts.leaseCreate + counts.leaseInvite + counts.leaseSign, money = counts.payments + counts.bank + counts.monthClose;
+  const leasing = counts.renewal + counts.early + counts.vacant + counts.inviteResend + counts.companySign + counts.leaseCreate + counts.leaseInvite + counts.leaseSign, money = counts.payments + counts.bank + counts.monthClose + counts.reminders;
   const total: Record<GroupKey, number> = { money: money + late, repairs: overview.mineCount - money - counts.reply - leasing, messages: counts.reply, leasing };
   const hidden = new Set(overview.collapsed.map(entry => rowKey(entry.item)));
   const mine = [...todayMineRows(turns).filter(item => !hidden.has(rowKey(item))), ...overdue], links: Record<GroupKey, string[]> = { money: ["overdue", "payments"], repairs: ["repairs"], messages: [], leasing: ["renewal_ask", "vacant", "early_vacancy"] };

@@ -2,6 +2,7 @@ import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import React from "react";
@@ -39,12 +40,14 @@ function compile(text: string, mocks: Record<string, unknown>) {
 const token = Buffer.alloc(32, 1).toString("base64url");
 const context: VendorTokenBrand = { name: "Vendor A", company: "Company A", property: "Property A", status: "assigned", accounts: true };
 const job: VendorJobPage = { title: "This job only", description: "Description", address: "Address A", place: "Unit A", window: "Monday", currency: "TWD", reported: false,
-  issuePhotos: [{ id: "issue-photo", name: "issue.jpg" }], donePhotos: [{ id: "done-photo", name: "done.jpg" }] };
+  issuePhotos: [{ id: "issue-photo", name: "issue.jpg" }], donePhotos: [{ id: "done-photo", name: "done.jpg" }],
+  // Spec-Change: VEN-01, the loader always says whether staff shared the repair.
+  vendorLink: { capability: "write", sharingApproved: true, typeFields: [] } };
 const pageSource = source("src/app/v/[token]/page.tsx");
 const legacyNotificationSource = execFileSync("git", ["show", "3e87c93:src/components/notification-center-entry.tsx"], { encoding: "utf8" });
 const baseline = execFileSync("git", ["show", "3e87c93:src/app/v/[token]/page.tsx"], { encoding: "utf8" });
 
-type Scenario = { admission?: "enabled" | "busy" | "disabled" | "denied"; enabled?: boolean; v2?: boolean; locale?: i18n.Locale; job?: VendorJobPage | null; state?: Record<string, unknown> | null; line?: boolean; match?: boolean; vendorCase?: unknown; visit?: VendorVisit; reopenFacts?: VendorReopenFacts; renderCase?: boolean };
+type Scenario = { admission?: "enabled" | "busy" | "disabled" | "denied"; enabled?: boolean; v2?: boolean; locale?: i18n.Locale; job?: VendorJobPage | null; state?: Record<string, unknown> | null; line?: boolean; match?: boolean; vendorCase?: unknown; visit?: VendorVisit; visitWaits?: boolean; vendorPhone?: { phone: string } | null; reopenFacts?: VendorReopenFacts; renderCase?: boolean };
 function page(text: string, scenario: Scenario) {
   const locale = scenario.locale ?? "zh-TW";
   const v2 = scenario.v2 ?? false;
@@ -103,12 +106,12 @@ function page(text: string, scenario: Scenario) {
     // B095 OFF for these parity scenarios; do not hit a real database.
     "@/server/b095-vendor-visit": { loadVendorVisit: async (value:string) => {
       assert.equal(value,token); return scenario.visit ?? null;
-    } },
+    }, vendorVisitWaits: async (value: string) => { assert.equal(value, token); return scenario.visitWaits ?? false; } },
     "@/server/b097-vendor-close": { loadVendorReopenFacts: async (value: string) => {
       assert.equal(value, token); calls.push("reopen-facts"); return scenario.reopenFacts ?? null;
     } },
     "@/server/b098-vendor-phone": { vendorTenantPhone: async (value: string) => {
-      assert.equal(value, token); calls.push("reopen-phone"); return null;
+      assert.equal(value, token); calls.push("reopen-phone"); return scenario.vendorPhone ?? null;
     } },
     // B-066: the estimate props from the same case read; these scenarios add none.
     "@/server/b066-estimate-versions": { b066CaseProps: () => ({}) },
@@ -131,6 +134,29 @@ test("RM-REOPEN: 07:30 Asia/Taipei renders the property-local M/D when the visit
   reopenFacts: { date: "2026-12-01T23:30:00Z", reason: "仍漏水", timezone: "Asia/Taipei" } });
   assert.match(await current.html(), /<h1>安居物業已於 12\/2 重開本案：仍漏水<\/h1>/);
   assert.ok(current.calls.includes("reopen-facts"));
+});
+
+test("VEN-29-AC6: after a reopen the vendor's page offers no time until the tenant has chosen again", async () => {
+  const fixture: VendorJobPage = { ...job, vendorLink: { capability: "write", sharingApproved: true, typeFields: [] } };
+  const none: VendorVisit = { choice: null, state: "none", start: null, slots: [], phoneAgreed: false, timezone: "Asia/Taipei", blocker: "no_choice" };
+  const shown = (over: Partial<Scenario>) => page(pageSource, { enabled: true, job: fixture, vendorPhone: { phone: "0900000000" }, visitWaits: true, visit: none,
+    vendorCase: { state: "ready", value: { decision: "accepted", company: "安居物業", scheduledOn: null, ownerWaitVersion: null, estimates: false } },
+    reopenFacts: { date: "2026-12-01T23:30:00Z", reason: "仍漏水", timezone: "Asia/Taipei" }, ...over }).html();
+  const waits = "本案已重開。租客確認方便的時段後，即可再約時間。";
+  // Also while an estimate comes first, and when the visit can't be read because the work is not allowed yet.
+  for (const visit of [none, { ...none, blocker: "no_version" as const }, undefined]) {
+    const html = await shown({ visit });
+    assert.match(html, /<h1>安居物業已於 12\/2 重開本案：仍漏水<\/h1>/);
+    assert.ok(html.includes(`<p role="status">${waits}</p>`));
+    assert.doesNotMatch(html.replace(waits, ""), /b095-case-visit|\/time"|約時間/);
+  }
+  assert.ok((await shown({ locale: "en" })).includes("This repair was reopened. You can offer a time once the tenant has confirmed new times."));
+  // The tenant answered: the button is back and the sentence is gone. An answer between the two reads counts too.
+  for (const visitWaits of [false, true]) {
+    const html = await shown({ visitWaits, visit: { ...none, choice: "home", slots: ["weekend"], blocker: null } });
+    assert.match(html, /data-testid="b095-case-visit">約時間<\/a>/);
+    assert.ok(!html.includes(waits));
+  }
 });
 
 test("OFF parity: actual page serialization is byte-identical to 3e87c93, including photo useId and all existing states", async () => {
@@ -160,7 +186,8 @@ test("ON: exact token job only; existing photo, report and appointment forms sur
   const current = page(pageSource, { enabled: true, state: { locked: false, requestId: "request", versionId: "version" } });
   const html = await current.html();
   // B101 adds a read-only match gate on the ON branch; the legacy/OFF snapshot is unchanged.
-  assert.deepEqual(current.calls, ["job", "brand:true", "state", "line-match"]);
+  // Spec-Change: VEN-01, a shared link always asks for the case first.
+  assert.deepEqual(current.calls, ["job", "brand:true", "case", "state", "line-match"]);
   for (const marker of ["v-token-v3", "vendor-issue-photo", "vendor-done-photo", "vendor-photo", "vendor-submit", "vendor-propose", "vendor-reject", "vendor-complete"]) assert.ok(html.includes(`data-testid="${marker}"`), marker);
   for (const path of ["/existing-vendor-report", "/api/vendor-job-response", "/api/vendor-job-completion", "/api/vendor-jobs/photos/sign", "/api/vendor-jobs/photos/confirm"]) assert.ok(html.includes(path));
   assert.match(html, /name="requestId" value="request"/); assert.match(html, /name="versionId" value="version"/);
@@ -198,6 +225,52 @@ test("ON enhanced sharing and approval locks preserve all original capability re
     assert.equal(html.includes('>回報進度</a>'), canWrite);
     if (!sharingApproved) assert.doesNotMatch(html, /Property A|Address A|This job only|vendor-photo/);
     if (!sharingApproved || capability === "read_only") assert.ok(!current.calls.includes("state"));
+  }
+});
+
+test("VEN-29-AC4a: above 「送出回報」 and 「完工回報」 stands how many after photos go along, and nowhere else", async () => {
+  const texts = {
+    "zh-TW": { 1: "1 張處理後照片會一起送出，之後無法移除。", 3: "3 張處理後照片會一起送出，之後無法移除。" },
+    en: { 1: "1 after photo will be sent with this and can't be removed afterwards.", 3: "3 after photos will be sent with this and can't be removed afterwards." },
+  } as const;
+  const state = { locked: false, currentEvent: "none", requestId: "r", versionId: "v" };
+  const link: NonNullable<VendorJobPage["vendorLink"]> = { capability: "write", sharingApproved: true, typeFields: [] };
+  for (const enabled of [true, false]) for (const v2 of [true, false]) for (const locale of ["zh-TW", "en"] as const) {
+    const draw = async (extra: Partial<VendorJobPage>, current: Record<string, unknown> | null = state) =>
+      (await page(pageSource, { enabled, v2, locale, job: { ...job, vendorLink: link, ...extra }, state: current }).html()).replace(/&#x27;/g, "'");
+    const count = (html: string) => html.split('data-testid="vendor-photos-go"').length - 1;
+    for (const n of [1, 3] as const) {
+      const html = await draw({ unsentPhotos: n });
+      const line = `<p data-testid="vendor-photos-go">${texts[locale][n]}</p>`;
+      assert.equal(html.split(line).length, 3, "above both buttons");
+      assert.match(html.slice(html.indexOf(line) + line.length), /^<button[^>]*data-testid="vendor-submit"/);
+      assert.match(html.slice(html.lastIndexOf(line) + line.length), /^<button[^>]*data-testid="vendor-complete"/);
+    }
+    assert.equal(count(await draw({})), 0, "no photo waits");
+    assert.equal(count(await draw({ unsentPhotos: 1 }, null)), 1, "no estimate: only the cost");
+    assert.equal(count(await draw({ unsentPhotos: 1, reported: true }, null)), 0, "reported: no step left");
+    assert.equal(count(await draw({ unsentPhotos: 1 }, { ...state, locked: true })), 0, "waiting for the owner: neither step can be taken");
+    assert.equal(count(await draw({ unsentPhotos: 1, vendorLink: { ...link, capability: "read_only" } })), 0, "reading only");
+    // The steps that don't finish the job, a time and a decline, say nothing.
+    const html = await draw({ unsentPhotos: 1 });
+    for (const step of ["vendor-propose", "vendor-reject"]) assert.doesNotMatch(html.slice(0, html.indexOf(`data-testid="${step}"`)).split("<form").at(-1)!, /vendor-photos-go/);
+  }
+});
+
+test("VEN-29-AC4a: when no step is left that would send a photo, the sentence stands where the upload was", async () => {
+  const link: NonNullable<VendorJobPage["vendorLink"]> = { capability: "write", sharingApproved: true, typeFields: [] };
+  const texts = { "zh-TW": "此工單已回報，無法再新增照片。如需補照片，請聯絡安居物業。",
+    en: "This work order has been reported, so no more photos can be added. To add photos, please contact 安居物業." } as const;
+  for (const enabled of [true, false]) for (const v2 of [true, false]) for (const locale of ["zh-TW", "en"] as const) {
+    const draw = (extra: Partial<VendorJobPage>) => page(pageSource, { enabled, v2, locale, job: { ...job, vendorLink: link, ...extra } }).html();
+    const over = await draw({ reported: true, photosOver: "安居物業" });
+    assert.equal(over.split(`<p data-testid="vendor-photos-over">${texts[locale]}</p>`).length, 2);
+    assert.doesNotMatch(over, /data-testid="vendor-photo"/);
+    // Something is still to be sent (or 「重開」 made it so): the upload, and no sentence.
+    for (const extra of [{}, { reported: true }]) {
+      const open = await draw(extra);
+      assert.match(open, /data-testid="vendor-photo"/); assert.doesNotMatch(open, /vendor-photos-over/);
+    }
   }
 });
 
@@ -325,8 +398,9 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    let actual = file === "src/server/vendor-repair.ts" ? withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(source(file)))) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutVendorLinkOff(source(file))))))) : source(file);
     actual = withoutPlt55Pr4(file, actual);
+    actual = withoutPhotosOver(file, actual);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
   }
 });
@@ -344,6 +418,51 @@ function withoutPlt55Pr4(file: string, text: string) {
   return text;
 }
 
+// Spec-Change: VEN-29-AC4a, no upload when no step is left that would send a photo: a sentence stands there on the estimate page too.
+function withoutPhotosOver(file: string, text: string) {
+  if (file !== "src/app/v/[token]/estimate/page.tsx") return text;
+  for (const [from, to] of [
+    ['import { vendorPhotosOver } from "@/server/b097-vendor-photos";\n', ""],
+    ["  const over = await vendorPhotosOver(token);\n", ""],
+    ['{over !== null ? <p data-testid="vendor-photos-over">{t("i_vendor_photos_over", { company: over })}</p> : <TicketPhotoUpload ', "<TicketPhotoUpload "],
+    [', over: t("i_vendor_photos_over") }}', " }}"],
+    ["extra={{ token }} />}", "extra={{ token }} />"],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
+
+// Spec-Change: VEN-29-AC4a, a photo of the finished work that no report has sent isn't one staff can share.
+function withoutUnsentPhotos(text: string) {
+  for (const [from, to] of [
+    [" AND app.b097_photo_shown(id, vendor_job_id, phase)", ""],
+    [" AND app.b097_photo_shown(a.id, a.vendor_job_id, a.phase)", ""],
+    ["  /** VEN-29-AC4a: how many photos of the finished work go along with the step that finishes the job. Absent when there is none. */\n  unsentPhotos?: number;\n  /** VEN-29-AC4a: no step is left that would send a photo, so none can be added. The company to ask instead. */\n  photosOver?: string;\n", ""],
+    // No upload when no step is left that would send a photo: refused when it is signed, when it arrives, and under the lock.
+    ["import { assertVendorPhotosOpen, discardVendorUpload, refuseVendorUpload, refuseVendorUploadOn, vendorPhotosOverOn } from \"./b097-vendor-photos\";\n",
+      ""],
+    ["  await assertVendorPhotosOpen(token);\n",
+      ""],
+    ["  return svc(null, async (client): Promise<string | { over: string }> => {\n    await lockVendorPhotoTicket(client, job);\n    const over = await refuseVendorUploadOn(client, hash, input.path);\n    if (over !== null) return { over };\n",
+      "  return svc(null, async (client) => {\n    await lockVendorPhotoTicket(client, job);\n"],
+    ["  const hash = hashVendorToken(token);\n  // VEN-29-AC4a: reported from another page meanwhile. This page then says so; nothing of the file is kept.\n  if (isTicketPhotoPath(input.path, job.org_id, job.ticket_id) && vendorUploadGrantMatches(hash, job.ticket_id, input.path, input.uploadToken ?? \"\")) {\n    await refuseVendorUpload(hash, input.path);\n  }\n  if (enhanced) {\n    await svc(null, (client) => lockedVendorLink(client, job, hash));\n  }\n  if (!isTicketPhotoPath(input.path, job.org_id, job.ticket_id)) throw new FlowError(\"errors.forbidden\");\n",
+      "  if (enhanced) {\n    await svc(null, (client) => lockedVendorLink(client, job, hashVendorToken(token)));\n  }\n  if (!isTicketPhotoPath(input.path, job.org_id, job.ticket_id)) throw new FlowError(\"errors.forbidden\");\n  const hash = hashVendorToken(token);\n"],
+    ["    const attached = await attachVendorPhoto(job, hash, {",
+      "    return await attachVendorPhoto(job, hash, {"],
+    ["    return typeof attached === \"string\" ? attached : await discardVendorUpload(attached.over, input.path);\n",
+      ""],
+    // VEN-01: the photo route follows the same rule as the page, photos while the job is theirs.
+    ["            AND app.b097_photos_open(j.id) AND (a.vendor_job_id = j.id OR EXISTS (",
+      "            AND ((a.vendor_job_id = j.id\n              AND t.status IN ('open', 'triaged', 'assigned', 'in_progress', 'on_hold', 'resolved')) OR EXISTS ("],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
+
 // Spec-Change: MGT-177-AC9, naming a vendor job never matches or overwrites a tenant's or owner's saved phone.
 function withoutContactMatch(text: string) {
   for (const [from, to] of [
@@ -353,6 +472,52 @@ function withoutContactMatch(text: string) {
   ]) {
     assert.equal(text.split(from).length, 2, from);
     text = text.replace(from, to);
+  }
+  return text;
+}
+
+// Spec-Change: MGT-218-AC4, a reported cost can be confirmed after the repair was closed or reopened, and the owner's month is locked first.
+// Spec-Change: VEN-01, a link shows what staff shared or waits. The new loader is pinned; the earlier one stands in for it, so
+// every other byte is still compared.
+function withoutVendorLinkOff(text: string) {
+  const prior = execFileSync("git", ["show", "3cb0c1d3c:src/server/vendor-repair.ts"], { encoding: "utf8" });
+  const block = (value: string, start: string, end?: string) => {
+    const from = value.indexOf(start), to = end ? value.indexOf(end, from) : value.length;
+    assert.ok(from >= 0 && to > from, start);
+    return value.slice(from, to);
+  };
+  const report = "export async function submitVendorReport(", stream = "/** Authorize and deliver private bytes in one transaction";
+  const loader = block(text, "/** The open link of a repair of which nothing is shared", report);
+  assert.equal(createHash("sha256").update(loader).digest("hex"), "2ce88f8c6390fa3e021ccbb2c07516e80f0bef2e1495de222b1510a9951951b4");
+  return text
+    .replace("export async function vendorLinkEnabledOn(", "async function vendorLinkEnabledOn(")
+    // Spec-Change: MGT-184-AC8, staff get no link while the vendor can't open it.
+    .replace("  /** An open job whose vendor reads nothing and gets no message, because the company's vendor_link is not in effect. No link is given. */\n  unreachable?: boolean;\n", "")
+    .replace("  const unreachable = job.link_open && !(await vendorLinkEnabledForOrg(session.orgId));\n", "")
+    .replace('      link: unreachable ? "" : link,\n', "      link,\n")
+    .replace("      ...(unreachable ? { unreachable: true } : {}),\n", "")
+    .replace("  removeRepairObject,\n  signRepairUpload,\n", "  removeRepairObject,\n  signRepairUpload,\n  signTicketPhotoUrls,\n")
+    .replace(loader, () => block(prior, "/** Internal: caller owns", report))
+    .replace(stream, () => block(prior, "export async function findVendorPhoto(", stream) + stream)
+    .replace("export const openVendorPhoto = streamVendorPhoto;\n", () => block(prior, "export async function openVendorPhoto("));
+}
+
+function withoutClosedCost(text: string) {
+  for (const [from, to] of [
+    ["import { lockOwnerMonths } from \"./owner-open-month\";\n", ""],
+    ["  confirmableTicket,\n  openAgainAfterReport,\n", ""],
+    ["/**\n * Confirming a cost normally closes the repair, and the database (app.b026_work_guard) refuses that while the vendor's\n * current estimate isn't approved. A repair that stays open never changes status, so the same check is asked here by\n * closing it inside a savepoint that is always rolled back. A refusal reads the same as for a repair that closes.\n */\nasync function assertEstimateLetsClose(client: Client, orgId: string, ticketId: string) {\n  await client.query(\"SAVEPOINT vendor_cost_estimate\");\n  try {\n    await client.query(\"UPDATE maintenance_tickets SET status = 'closed'::ticket_status WHERE id = $1 AND org_id = $2\", [ticketId, orgId]);\n  } finally { await client.query(\"ROLLBACK TO SAVEPOINT vendor_cost_estimate\"); }\n}\n\n", ""],
+    ["    // The owner's month before the repair (lock order: owner-open-month.ts). Booking the cost takes it again.\n    await lockOwnerMonths(client, session.orgId);\n", ""],
+    ["    // MGT-218-AC4: a reported cost can be confirmed until it is booked, also after the repair was closed. Never on a cancelled one.\n    if (!ticket || !confirmableTicket(ticket.status))", "    if (!ticket || !reportableTicket(ticket.status))"],
+    ["    // A repair that staff took up again stays open: only the cost is booked, its status and dates are left alone.\n    const openAgain = openAgainAfterReport(ticket.status), nextStatus = openAgain ? ticket.status : \"closed\";\n    if (openAgain) await assertEstimateLetsClose(client, session.orgId, ticket.id);\n", ""],
+    ["      incurredOn,\n    });\n    await client.query(\n      `UPDATE maintenance_tickets\n          SET expense_id", "      incurredOn,\n    });\n    const nextStatus = \"closed\";\n    await client.query(\n      `UPDATE maintenance_tickets\n          SET expense_id"],
+    ["CASE WHEN $8 THEN completed_on ELSE COALESCE(completed_on, $7::date) END", "COALESCE(completed_on, $7::date)"],
+    ["CASE WHEN $8 THEN resolved_at ELSE coalesce(resolved_at, now()) END", "coalesce(resolved_at, now())"],
+    ["CASE WHEN $8 THEN closed_at ELSE coalesce(closed_at, now()) END", "coalesce(closed_at, now())"],
+    ["nextStatus, posted.incurred, openAgain]", "nextStatus, posted.incurred]"],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
   }
   return text;
 }
@@ -413,6 +578,10 @@ function withoutGs32(file: string, text: string) {
 function withoutB066(file: string, text: string) {
   if (file !== "src/app/v/[token]/estimate/page.tsx") return text;
   const swap = (from: string, to: string) => { assert.equal(text.split(from).length, 2, from); text = text.replace(from, to); };
+  // Spec-Change: VEN-01, without vendor_link the estimate page goes to the link's waiting page; strip exactly that.
+  swap('import { notFound, redirect } from "next/navigation";', 'import { notFound } from "next/navigation";');
+  swap('import { vendorEstimateContext, vendorEstimateWaits } from', 'import { vendorEstimateContext } from');
+  swap('  // VEN-01: without vendor_link the link is the waiting page.\n  if (!context && await vendorEstimateWaits(token)) redirect(`/v/${encodeURIComponent(token)}`);\n', "");
   swap('import { vendorCaseAdmitted } from "@/server/b105-vendor-case";\nimport { LEGACY, renderEstimateV3 } from "./estimate-v3";\n', "");
   swap(`({ params, searchParams }: {
   params: Promise<{ token: string }>; searchParams: Promise<{ compose?: string }>;
@@ -457,9 +626,6 @@ test("B-105 case view replaces the V-TOKEN job content; no legacy report, appoin
   assert.match(html, /<nav class="v-token-tabs"[^>]*>.*<a href="[^"]*\/notifications">.*<span>通知<\/span><\/a><\/nav>/);
   const unavailable = await page(pageSource, { enabled: true, job: shared, vendorCase: { state: "unavailable" } }).html();
   assert.match(unavailable, /data-stage="unavailable"/);
-  const legacy = page(pageSource, { enabled: true, vendorCase: { state: "ready", value } });
-  assert.doesNotMatch(await legacy.html(), /vendor-case/);
-  assert.ok(!legacy.calls.includes("case"), "non-enhanced links never ask for the case");
   for (const sharingApproved of [false]) {
     const unshared = page(pageSource, { enabled: true, vendorCase: { state: "ready", value }, job: { ...job, vendorLink: { capability: "write", sharingApproved, typeFields: [] } } });
     assert.doesNotMatch(await unshared.html(), /vendor-case/);

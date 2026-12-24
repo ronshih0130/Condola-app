@@ -1,4 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
+import { E2E_JOIN_SECRET } from "./e2e/join-secret";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -33,6 +34,7 @@ export default defineConfig({
         ...process.env,
         DATABASE_URL: process.env.DATABASE_URL || "postgres://condola:condola@127.0.0.1:5432/condola",
         DEMO_MODE: process.env.DEMO_MODE || "true",
+        ESIGN_EMAIL_SECRET: process.env.ESIGN_EMAIL_SECRET || E2E_JOIN_SECRET,
         ID_DOC_ENCRYPTION_KEY: process.env.ID_DOC_ENCRYPTION_KEY || "11".repeat(32),
         SUPABASE_URL: "http://127.0.0.1:4599",
         SUPABASE_ANON_KEY: "e2e-anon-key",

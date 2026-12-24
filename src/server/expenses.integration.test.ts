@@ -261,7 +261,8 @@ test("staff can add, edit, and void an expense; the statement only keeps approve
     await approveExpense(manager, repairId);
     const postedRepair = await getExpense(accountant, repairId);
     assert.equal(postedRepair?.status, "posted");
-    assert.equal(postedRepair?.included, false);
+    // Spec-Change: MGT-218-AC4, an approved cost for the owner counts at once, also while its repair is open: the owner's report takes it then.
+    assert.equal(postedRepair?.included, true);
     await tx(USERS.admin, (client) =>
       client.query(`UPDATE maintenance_tickets SET status = 'closed', closed_at = now() WHERE id = $1`, [ticket.id]),
     );

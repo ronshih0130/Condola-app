@@ -2,6 +2,8 @@ import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom
 import { tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { confirmPlanOn, type ConfirmPlan } from "./mgt195-confirm-plan";
+import { asService } from "./b109b-run-split";
+import { matchedReportsOn, recordedQuestionOn, type RecordedQuestion } from "./one-transfer";
 import { requireOrgScope } from "./org-guard";
 import { ALLOCATION_BILLS_SQL, type AllocationInvoice } from "./payment-allocation";
 import { paymentReportMonthSql, reportStartSql } from "./payment-report-month";
@@ -24,6 +26,10 @@ export type PayConfirmPanel = { state: "unavailable" | "not_found" | "forbidden"
   last5: string | null; note: string | null; place: string; tenant: string | null;
   /** MGT-195-AC1: the bills this report will pay. Absent when it is no longer waiting, or no bills can take the amount. */
   plan?: ConfirmPlan;
+  /** MGT-226-AC3, AC4: payments that may be this report's money. The panel asks about them before anything can be confirmed. */
+  recorded?: RecordedQuestion;
+  /** MGT-226-AC5: closed as the same payment, so it was not refused. */
+  same?: true;
   /** MGT-200-AC1: the later month (YYYY-MM) this payment counts in: what confirming it now would give, or what was saved. */
   reportMonth?: string | null;
   /** The owner's first report, when the payment is dated before it (MGT-200-AC7). */
@@ -75,9 +81,15 @@ export async function brandPayConfirm(session: Session, paymentId: string, deps:
           "SELECT to_regprocedure('app.b010_f1_panel_owner(uuid,text,uuid)') IS NOT NULL AS present")).rows[0]?.present;
         const owner = available ? (await client.query<{ owner_name: string; owner_contact_id: string }>(
           "SELECT owner_name,owner_contact_id::text FROM app.b010_f1_panel_owner($1,$2,$3)", [admitted.orgId, admitted.environment, paymentId])).rows[0] : undefined;
-        const plan = row.status === "submitted" ? await confirmPlanOn(client, admitted.orgId, { id: row.id, amount_minor: row.amountMinor },
-          (await client.query<AllocationInvoice>(PLAN_INVOICES_SQL, [admitted.orgId, paymentId])).rows) : null;
-        return { state: "ready" as const, ...row, ...(plan ? { plan } : {}), ...(owner ? { proxyOwner: owner.owner_name, proxyOwnerContactId: owner.owner_contact_id } : {}), status: (STATUSES.includes(row.status) ? row.status : "other") as PaymentStatus };
+        const report = { id: row.id, amount_minor: row.amountMinor };
+        const invoices = row.status === "submitted" ? (await client.query<AllocationInvoice>(PLAN_INVOICES_SQL, [admitted.orgId, paymentId])).rows : null;
+        const plan = invoices && await confirmPlanOn(client, admitted.orgId, report, invoices);
+        const recorded = invoices && await recordedQuestionOn(client, admitted.orgId, report, invoices);
+        // MGT-226-AC11: staff only. An owner's question never gets it.
+        const matched = recorded && await asService(client, () => matchedReportsOn(client, admitted.orgId, row.id, recorded.payments.map(payment => payment.id)));
+        if (recorded && matched?.size) recorded.payments = recorded.payments.map(payment => matched.has(payment.id) ? { ...payment, matched: matched.get(payment.id) } : payment);
+        const same = row.status === "rejected" && (await client.query<{ same: boolean }>("SELECT app.staff_report_same($1::uuid,$2::uuid) AS same", [admitted.orgId, paymentId])).rows[0]?.same === true;
+        return { state: "ready" as const, ...row, ...(plan ? { plan } : {}), ...(recorded ? { recorded } : {}), ...(same && { same }), ...(owner ? { proxyOwner: owner.owner_name, proxyOwnerContactId: owner.owner_contact_id } : {}), status: (STATUSES.includes(row.status) ? row.status : "other") as PaymentStatus };
       });
     }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
   } catch (error) {

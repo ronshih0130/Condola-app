@@ -24,7 +24,7 @@ export function TenantHomeV4({ view, locale, company }: { view: Ready; locale: L
     {settled && !unsigned ? <p className="b4-row"><Link className="b4-lk" href="/t/pay" data-testid="tenant-home-records">{copy4.records}</Link></p> : null}
     {headline.kind === "reported" || settled ? null : <Link className="b4-btn pri wide" href="/t/pay" data-testid="tenant-home-pay">{copy4.goPay}</Link>}
     {detail && !detail.month && detail.totalMinor === detail.balanceMinor && !detail.pendingMinor ? <BillMonths detail={detail} currency={view.currency} locale={locale} />
-      : detail ? <BillFacts detail={detail} currency={view.currency} locale={locale} /> : null}
+      : detail?.rows.length ? <BillFacts detail={detail} currency={view.currency} locale={locale} /> : null}
     {view.lateDay ? <p className="b4-m b4-t" data-testid="tenant-bill-late">{copy.lateBill(view.lateDay)}</p> : null}
     {view.repairs.map(repair => {
       const time = repair.time;

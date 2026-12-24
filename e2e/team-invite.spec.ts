@@ -1,3 +1,4 @@
+import { enterJoinCode } from "./join-code";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, test, type APIResponse, type Page } from "@playwright/test";
@@ -236,6 +237,8 @@ test("invitee can log in after accepting", async ({ page, browser }) => {
     await invitee.getByTestId("password-confirm").fill("Fresh1234");
     await invitee.getByTestId("invite-consent").check();
     await invitee.getByTestId("accept-submit").click();
+    await expect(invitee.getByTestId("team-join-form").getByRole("alert")).toBeVisible(); // No mail leaves this run.
+    await enterJoinCode(invitee, invite.token, email, "Fresh1234", "登入新人");
     await invitee.waitForURL((url) => url.pathname !== "/join");
     expect((await inviteRow(invite.id)).status).toBe("accepted");
     expect(await accountCount(email)).toEqual({ users: 1, members: 1 });

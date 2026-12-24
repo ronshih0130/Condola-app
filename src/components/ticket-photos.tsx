@@ -16,6 +16,8 @@ type Messages = {
   internalHint?: string;
   wait?: string;
   failed?: string;
+  /** VEN-29-AC4a: instead of the upload, once the vendor has reported and no more photos can be added. {company} is filled in. */
+  over?: string;
 };
 
 function photoFailed(messages: Messages, name: string, fallback: string) {
@@ -38,7 +40,7 @@ export type PhotoConfirmation = {
 };
 
 export class PhotoUploadError extends Error {
-  constructor(public readonly key: string | undefined) { super(key ?? "errors.generic"); }
+  constructor(public readonly key: string | undefined, public readonly company?: string) { super(key ?? "errors.generic"); }
 }
 
 /** Shared signed-upload transport. Keeping the confirmation payload lets callers replay
@@ -51,8 +53,8 @@ export async function uploadSignedTicketPhoto(file: File, mime: string, ticketId
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ ticketId, fileName: file.name, mime, size: file.size, ...extra }),
   });
-  const signBody = await signed.json() as { error?: string; uploadUrl?: string; token?: string; path?: string; uploadToken?: string };
-  if (!signed.ok || !signBody.uploadUrl || !signBody.path || !signBody.uploadToken) throw new PhotoUploadError(signBody.error);
+  const signBody = await signed.json() as { error?: string; company?: string; uploadUrl?: string; token?: string; path?: string; uploadToken?: string };
+  if (!signed.ok || !signBody.uploadUrl || !signBody.path || !signBody.uploadToken) throw new PhotoUploadError(signBody.error, signBody.company);
   const headers: Record<string, string> = { "content-type": mime };
   if (signBody.token) headers.authorization = `Bearer ${signBody.token}`;
   const uploaded = await fetch(signBody.uploadUrl, { method: "PUT", headers, body: file });
@@ -66,9 +68,9 @@ export async function confirmSignedTicketPhoto(payload: PhotoConfirmation, confi
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ ...payload, ...extra }),
   });
-  const body = await confirmed.json() as { ok?: boolean; error?: string } | null;
+  const body = await confirmed.json() as { ok?: boolean; error?: string; company?: string } | null;
   // The same success condition TicketPhotoUpload always had: the HTTP status.
-  if (!confirmed.ok) throw new PhotoUploadError(body?.error);
+  if (!confirmed.ok) throw new PhotoUploadError(body?.error, body?.company);
 }
 
 /**
@@ -102,6 +104,7 @@ export function TicketPhotoUpload({
   const internalRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const [over, setOver] = useState("");
 
   async function onChange(event: React.ChangeEvent<HTMLInputElement>) {
     let file = event.target.files?.[0];
@@ -140,12 +143,17 @@ export function TicketPhotoUpload({
       if (internalRef.current) internalRef.current.checked = false;
       router.refresh();
     } catch (error) {
+      if (messages.over && error instanceof PhotoUploadError && error.key === "errors.vendorPhotosOver") {
+        setOver(messages.over.replaceAll("{company}", error.company ?? ""));
+        return;
+      }
       setError(error instanceof PhotoUploadError ? messageFor(error.key, messages) : messages.generic);
     } finally {
       setPending(false);
     }
   }
 
+  if (over) return <p data-testid="vendor-photos-over" role="alert">{over}</p>;
   return (
     <div>
       <h4 className="ticket-photo-heading">{label}</h4>

@@ -1,5 +1,6 @@
 // PLT-77-AC10 and its handoff test, whole: a wrong person joins, leaves things, staff cancel, the right person gets in.
 // A private disposable clone through the real server functions; HTTP is blocked.
+import { provedJoin } from "./join-code-test-helper";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -160,7 +161,7 @@ test("PLT-77-AC10: after the wrong person left things, the right person gets a n
   const next = await rent(room, email, phone);
   assert.notEqual(next.contact, old.contact);
   assert.notEqual(next.lease, old.lease);
-  const accepted = await acceptInvite(next.token, "", `${password}2`, "", { ua: "right", ip: null }, "", next.email);
+  const accepted = await acceptInvite(next.token, "", `${password}2`, "", { ua: "right", ip: null }, "", next.email, true, false, await provedJoin(next.token));
   assert.equal(accepted.ok, true, JSON.stringify(accepted));
   const right = await person(next);
   assert.notEqual(right.userId, wrong.userId);

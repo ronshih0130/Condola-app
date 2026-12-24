@@ -9,7 +9,7 @@ import { AI_CHECK_LIST, judge, nextStep } from "./ai-check-list";
 import { aiRequest, createAiExtract, HELPER_AI_KEY, mostNano, type AiDeps } from "./ai-extract";
 import type { AiSpend, AiUsage } from "./ai-spend";
 import { forAi, saidFields, textForAi } from "./ai-text";
-import { DANGER_ROWS, findDanger } from "./danger";
+import { findDanger } from "./danger";
 import { NO_FIELDS, type RepairContext } from "./extract";
 import { createHelperResponder } from "./respond";
 import type { HelperDraft, HelperStore } from "./store";
@@ -127,6 +127,26 @@ test("PLT-42-AC2 times at home: only what the words give, even when the model re
     ["不是週末都可以", [D, E]], ["只要不是週末都可以", [D, E]], ["除了星期三都可以", all], ["週末 都可以", [W]], ["平日 晚上 都可以", [E]], ["週六早上或晚上", [W]], ["平日白天或晚上", [D, E]], ["晚上要加班", []],
     ["週一到週五不行，其他時間都可以", [W]], ["週一到週五要上班，其他時間都可以", [E, W]], ["星期一至星期五沒空，其餘時間都行", [W]], ["除了週一到週五都可以", [W]], ["平日晚上 週末 都可以", [E, W]], ["平日晚上 週末都可以", [E, W]]] as const) assert.deepEqual(slots(words, true), want, words);
 });
+test("PLT-42-AC2 a time the model left out: taken from the words when they say it plainly, otherwise the helper asks", () => {
+  const D = "weekday_day", E = "weekday_evening", W = "weekend";
+  const slots = (words: string, model: string[] = [], asked = false) => { const { words: sent, entry } = forAi(words); return saidFields({ ...empty, slots: model } as never, sent ?? "", { asked, entry }).slots; };
+  for (const [words, want] of [["開了十分鐘就自己關掉，晚上七點後我在", [E]], ["冷氣吹一下就停，晚上8點以後我都在家", [E]], ["洗衣機不會轉，平日晚上七點半後有空", [E]], ["按了沒反應，週六晚上七點後我在", [W]],
+    ["燈不亮，平日白天或週末我都在家", [D, W]], ["馬桶不通，下班後我都在家喔", [E]]] as const) assert.deepEqual(slots(words), want, words);
+  // Too open, ruled out, past, a condition, one day, somebody else, or about being let in: nothing is filled in, and the helper asks.
+  for (const words of ["轉不動，七點後我在", "晚上七點後", "冷氣晚上都有怪聲", "昨天晚上我在家的時候壞的", "昨天晚上不冷，我在家", "今天晚上我在家", "25號晚上我在家", "週三晚上我在家", "晚上鄰居在家", "師傅晚上幾點會到？我在家", "晚上我在嗎", "晚上我不在",
+    "平日晚上我在，週末不行", "平日要上班，晚上我在家", "除了晚上我都在家", "那天晚上我在", "如果晚上我在家", "晚上我在公司", "晚上我在，直接進來就好", "冷氣不冷，平日白天我都沒在家", "馬桶不通，白天我不會在家", "水龍頭滴水，週末很少在家", "燈不亮，週末不一定在家",
+    "燈不亮，白天沒在家，你們自己來修就好", "平日白天在公司晚上我在家", "週末很忙平日晚上我在家", "禮拜天我在家，水管塞住了", "只要晚上我在家，冷氣就跳電", "冷氣就跳電，只要晚上我在家", "燈不亮，水電說晚上有空", "室友在，晚上有空", "請問你們週末有空",
+    "除非週末我在家", "晚上我在，先不用來修了", "燈不亮，明天 晚上我在家", "燈不亮，週六，晚上我在家", "燈不亮，不用來了，週末在家", "請問 週末有空", "晚上我在家，麻煩白天來",
+    "燈不亮，二十五號 晚上我在家", "燈不亮，本週，晚上我在家", "燈不亮，不用過來了，週末在家", "燈不亮，已經修好了，週末在家", "燈不亮，爸爸 晚上有空", "燈不亮，不知道 週末有空", "冷氣不冷，每次都是 晚上我在家"]) assert.deepEqual(slots(words), [], words);
+  // The same when the model names a time that the words rule out.
+  for (const words of ["冷氣不冷，平日白天我都沒在家", "馬桶不通，白天我不會在家", "燈不亮，白天沒在家，你們自己來修就好"]) assert.deepEqual(slots(words, [D]), [], words);
+  // Being away once does not take away a time that was offered, and 至少在家 is not 少在家.
+  for (const [words, model] of [["今天不會在家，週末都可以", [W]], ["昨天沒在家，回來發現馬桶塞住，平日晚上可以", [E]], ["平日不一定，晚上七點後都在", [E]], ["週末至少在家到中午", [W]]] as const) assert.deepEqual(slots(words, [...model], true), model, words);
+  // What the model did find stays as it is.
+  assert.deepEqual(slots("燈不亮，平日白天或週末我都在家", [W]), [W]);
+  // On the whole list: never a time that was not said.
+  for (const one of AI_CHECK_LIST) for (const slot of slots(one.text, [], one.question === "time")) assert.ok(one.want.slots?.includes(slot as never), `${one.text}: ${slot}`);
+});
 test("PLT-42 a sentence about being let in gives no times at home, whatever the model says", async () => {
   for (const text of ["沒人在也都可以", "不在家也都可以修", "你們進去就好，隨時都可以", "我不在家也沒關係，隨時都可以來", "大門沒鎖，每天都可以", "鑰匙在鞋櫃裡，都可以"]) {
     const m = model(says({ slots: ["weekday_day", "weekday_evening", "weekend"] }));
@@ -216,9 +236,9 @@ test("PLT-42 in the group: every failure ends in the approved button, and danger
     assert.match(await group(model(reply)).run(say("冷氣不冷")), /要建立報修嗎？.*建立報修/);
   for (const reserve of [async () => null, async () => { throw new Error("down"); }])
     assert.match(await group(model(says({})), counter({ reserve }).spend).run(say("冷氣不冷")), /要建立報修嗎？.*建立報修/);
-  for (const row of DANGER_ROWS) for (const word of row.words) {
+  for (const word of ["瓦斯味", "一氧化碳", "觸電", "有人受傷", "漏電", "冒煙", "淹水", "漏水漏到插座"]) {
     const m = model({ throws: new Error("off") });
-    assert.ok((await group(m, counter({ reserve: async () => assert.fail("no counter for danger") }).spend).run(say(`冷氣壞了，${word}`))).includes(row.line), word);
+    assert.ok((await group(m, counter({ reserve: async () => assert.fail("no counter for danger") }).spend).run(say(`冷氣壞了，${word}`))).includes("急件已建立，等待管理方接手。"), word);
     assert.equal(m.sent.length, 0);
   }
 });
@@ -239,7 +259,7 @@ test("PLT-42-AC1 the money at the API is used up: the approved button at once, n
     assert.doesNotMatch(said, /private detail|limit|額度|費用|US\$|為你建立此筆報修/);
     assert.equal(m.sent.length, calls, "at most one retry"); assert.equal(g.confirms(), 0);
     assert.deepEqual(logs, Array(calls).fill("http_error"), "a code only");
-    const row = DANGER_ROWS[0]; assert.ok((await g.run(say(`冷氣壞了，${row.words[0]}`))).includes(row.line));
+    assert.match(await g.run(say("冷氣壞了，有瓦斯味")), /急件已建立/);
     assert.equal(m.sent.length, calls, "danger words make no call");
   }
 });
@@ -260,7 +280,7 @@ test("PLT-42 check 6: at least 30 made-up messages, each with an expected result
   assert.ok(AI_CHECK_LIST.length >= 30);
   assert.equal(new Set(AI_CHECK_LIST.map(one => one.text)).size, AI_CHECK_LIST.length);
   for (const one of AI_CHECK_LIST) {
-    for (const word of DANGER_ROWS.flatMap(row => row.words)) assert.ok(!one.text.includes(word), one.text);
+    assert.equal(findDanger(one.text), null, one.text);
     for (const key of ["item", "symptom", "started"] as const) if (one.want[key]) assert.match(textForAi(one.text) ?? "", one.want[key], `${one.text}: ${key} must be in the message`);
   }
   const unclear = AI_CHECK_LIST.filter(one => !one.want.symptom && !one.want.slots);

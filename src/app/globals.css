@@ -590,3 +590,9 @@ html[data-nav-pending]::before{content:"";position:fixed;inset:0 0 auto;height:3
 @keyframes nav-pending{1%{opacity:1}to{opacity:1;transform:scaleX(.92)}}
 @media (prefers-reduced-motion:reduce){html[data-nav-pending]::before{transform:none;animation:nav-pending-still 1ms linear .1s forwards}}
 @keyframes nav-pending-still{to{opacity:1}}
+/* MGT-226: the reports that still wait, asked about before money is recorded by hand. */
+.waiting-reports{display:grid;gap:12px;min-width:0}.waiting-reports p{margin:0;overflow-wrap:anywhere}.waiting-reports .btn{min-height:44px}
+.waiting-reports ul{display:grid;gap:8px;margin:0;padding:0;list-style:none}.waiting-reports li{display:flex;align-items:center;justify-content:space-between;gap:12px;overflow-wrap:anywhere}
+.waiting-reports li .btn{flex:none;border:1px solid var(--line)}.waiting-reports .btn.txt{border-color:transparent;background:transparent}
+.waiting-reports dl{display:grid;gap:4px;margin:0;overflow-wrap:anywhere}.waiting-reports dd{margin:0 0 8px}.same-or-other{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+.same-or-other .btn{border:1px solid var(--line)}

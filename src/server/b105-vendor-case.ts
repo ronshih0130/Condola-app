@@ -1,3 +1,4 @@
+import { discardVendorUpload, refuseVendorUpload } from "./b097-vendor-photos";
 import { brandV2Enabled } from "./brand-v2";
 import { maybe, svc } from "./db";
 import { FlowError } from "./errors";
@@ -14,7 +15,8 @@ import { isApproved, isReturned, parseCaseEstimate, type CaseEstimate } from "..
  * the enhanced vendor_link) is on for the job's organization. Nothing here sends anything outside the app.
  */
 export type CasePhase = "before" | "after";
-export type CasePhoto = { id: string; name: string; phase: CasePhase; viewable: boolean };
+export type CasePhoto = { id: string; name: string; phase: CasePhase; viewable: boolean;
+  /** Theirs to remove: a photo of the finished work that no report has sent (VEN-29-AC4a). */ removable?: true };
 export type VendorCase = {
   company: string;
   closed: boolean;
@@ -64,7 +66,7 @@ export function parseVendorCase(raw: unknown): VendorCase {
     const p = (photo ?? {}) as Record<string, unknown>;
     if (typeof p.id !== "string" || !UUID.test(p.id) || typeof p.name !== "string"
       || (p.phase !== "before" && p.phase !== "after") || typeof p.viewable !== "boolean") throw new Error("Malformed vendor case");
-    return { id: p.id, name: p.name, phase: p.phase, viewable: p.viewable };
+    return { id: p.id, name: p.name, phase: p.phase, viewable: p.viewable, ...(p.removable === true ? { removable: true as const } : {}) };
   });
   let proxy: VendorCase["proxy"] = null;
   if (row.proxy != null) {
@@ -243,6 +245,8 @@ export async function decideVendorCase(token: string, input: DecisionInput): Pro
  * A rejected object is never deleted here: a check-then-delete cannot be serialized with a concurrent valid
  * confirm of the same path (its byte check may already have passed), so deleting could remove bytes a recorded
  * attachment uses. An unreferenced object stays in the private bucket until a storage orphan sweep removes it.
+ * An upload refused because the work order was reported is noted on the locked repair first and can't be attached any more, so
+ * its picture is deleted (./b097-vendor-photos).
  */
 export type CasePhotoInput = { path: string; fileName: string; mime: string; size: number; uploadToken: string };
 type CasePhotoDeps = { inspect?: typeof inspectRepairObject };
@@ -254,21 +258,24 @@ export async function confirmVendorCasePhoto(token: string, phase: CasePhase, in
   if (!loaded) throw new FlowError("errors.notFound");
   if (loaded.state !== "ready") throw new FlowError("errors.generic");
   const stage = vendorCaseStage(loaded.value);
-  if (stage !== "open" && stage !== "owner_wait") throw new FlowError("errors.notFound");
+  if (stage !== "open" && stage !== "owner_wait" && stage !== "closed") throw new FlowError("errors.notFound");
   const job = await svc(null, client => maybe<{ org_id: string; ticket_id: string }>(client,
     "SELECT org_id::text, ticket_id::text FROM app.open_vendor_job($1)", [hash]));
   if (!job) throw new FlowError("errors.notFound");
   const fileId = photoFileId(input.path);
   if (!fileId || !isTicketPhotoPath(input.path, job.org_id, job.ticket_id)
     || !vendorUploadGrantMatches(hash, job.ticket_id, input.path, input.uploadToken ?? "")) throw new FlowError("errors.forbidden");
+  // VEN-29-AC4a: reported from another page meanwhile. This page then says so; nothing of the file is kept.
+  await refuseVendorUpload(hash, input.path);
+  if (stage === "closed") throw new FlowError("errors.notFound");
   const meta = assertPhotoMeta({ fileName: input.fileName, mime: input.mime, size: input.size });
   const stored = await (deps.inspect ?? inspectRepairObject)(input.path);
   const accepted = acceptPhotoObject({ size: stored.size, mime: stored.mime, header: stored.header }, meta.mime);
   const fileName = meta.fileName;
-  let result: { status: string; id?: string; replayed?: boolean };
+  let result: { status: string; id?: string; replayed?: boolean; company?: string };
   try {
     result = await svc(null, async client => {
-      const r = (await client.query<{ r: { status: string; id?: string; replayed?: boolean } }>(
+      const r = (await client.query<{ r: { status: string; id?: string; replayed?: boolean; company?: string } }>(
         "SELECT app.b105_vendor_attach_photo($1,$2,$3::uuid,$4,$5,$6,$7::bigint,$8) AS r",
         [hash, brandV2Enabled(), fileId, input.path, fileName, accepted.mime, accepted.size, phase])).rows[0].r;
       if (r.status === "recorded" && !r.replayed) await recordStoredFileUsage(client, job.org_id, fileId);
@@ -278,6 +285,7 @@ export async function confirmVendorCasePhoto(token: string, phase: CasePhase, in
     if (denied(error)) throw new FlowError("errors.notFound");
     throw error;
   }
+  if (result.status === "rejected_reported" && result.company !== undefined) return discardVendorUpload(result.company, input.path);
   if (result.status === "rejected_limit") throw new FlowError("errors.photoLimit");
   if (result.status !== "recorded" || !result.id) throw new FlowError("errors.required");
   return result.id;

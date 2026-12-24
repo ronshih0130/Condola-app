@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/line-shown-terms.integration.test.ts

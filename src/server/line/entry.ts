@@ -1,6 +1,7 @@
 import { cookieName, LINE_EXTERNAL_COOKIE } from "@/lib/cookie-names";
 import { phoneCookieNames, phoneCsrfPrefix } from "./phone-return";
 import { inviteJoinPanel } from "./invite-join-panel";
+import { lineTermsRefusal } from "./line-terms";
 import { lineJoinEnabledOn, type JoinView } from "./invite-join";
 import { lineStaffContexts, sortSwitchContexts } from "./context-order";
 import { NextResponse } from "next/server";
@@ -20,6 +21,7 @@ import { vendorScopeOn } from "./vendor-scope";
 import { providerUserHash, type SecretResolver } from "./webhook";
 import { HELPER_SHEET_PATH, helperSheetLiffId } from "./helper/sheet-done";
 import { rememberVerifiedRecipientOn } from "./recipient";
+import { FRIEND_CHECK_POSSIBLE, friendCheckOn } from "./friend-check";
 
 export type EntryAdmission = { scopes: { org_id: string; persona: LinePersona }[];
  channel: { id: string; liff_id: string; login_channel_id: string; login_channel_secret_ref: string; line_provider_id: string } };
@@ -74,7 +76,7 @@ export async function resolveBoundLineEntry(admission: EntryAdmission, idToken: 
 }
 export const escapeLineHtml = (value: string) => value.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 export type PortalBootstrap = JoinView & { liffId: string; orgId?: string; persona: LinePersona; csrf: string; flow: string | null;
- purpose?: string; company?: string; contactId?: string; verified?: boolean; vendorMatch?: boolean; returnPath?: string; unified: true };
+ purpose?: string; company?: string; contactId?: string; verified?: boolean; vendorMatch?: boolean; returnPath?: string; askFriend?: true; unified: true };
 /** Same approved B-034 binding controls. No owner existing-session chooser on explicit entry. */
 export function lineEntryPanel(config: PortalBootstrap, locale: Locale) {
  const joinPanel = inviteJoinPanel(config, locale);
@@ -123,12 +125,16 @@ export async function resolveLiffEntry(input: { selectors: LiffSelectors; admiss
     flow: route.flow, purpose: f?.kind, lineJoin: true, joinDead: true };
    return { kind: "portal" as const, config: dead };
   }
-  const company = (await c.query("SELECT name FROM organizations WHERE id=$1", [org])).rows[0]?.name ?? "";
+  const { name: company = "", possible = false } = (await c.query<{ name?: string; possible?: boolean }>(
+   `WITH company AS (SELECT name FROM organizations WHERE id=$1) SELECT name,${FRIEND_CHECK_POSSIBLE} AS possible FROM company`, [org])).rows[0] ?? {};
+  // PLT-55: inside LINE only the page can ask whether this person has added the official account.
+  const askFriend = possible && await friendCheckOn(c, org);
   const vendorMatch = f ? f.return_path === "/v/link" : route.portal === "vendor" && (await c.query("SELECT app.b101_enabled($1,$2) enabled", [org, brandV2Enabled()])).rows[0]?.enabled === true;
   const bootstrap: PortalBootstrap = { unified: true, liffId: ch.liff_id, orgId: org, persona: route.portal, csrf: input.proof.csrf,
    flow: route.kind === "flow" ? route.flow : null, purpose: f?.kind ?? (route.kind === "portal" && route.mode === "manage" ? "manage" : "login"),
    company, contactId, verified: Boolean(f?.verified_hash), vendorMatch, ...(route.kind === "portal" && route.next ? { returnPath: route.next } : {}) };
   if (route.kind === "flow") Object.assign(bootstrap, join);
+  if (askFriend) bootstrap.askFriend = true;
   return { kind: "portal" as const, config: bootstrap };
  });
  if (config.kind === "portal" && selected) {
@@ -201,8 +207,10 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
     if (result.kind !== "portal" || result.config.purpose !== "invite" || !result.config.lineJoin
      || !result.config.verified || result.config.joinExpired || result.config.joinDead) rejectLine(404, "not_found");
     // PLT-76-AC11: both boxes were ticked in this window on the way to LINE, so the page finishes the join itself.
-    const joinTicked = result.config.joinWithoutCredentials === true && phoneTicks(request, slot) !== null;
-    const config = { ...result.config, flow: "line-" + slot, ...(joinTicked ? { joinTicked: true as const } : {}) };
+    const ticks = result.config.joinWithoutCredentials === true ? phoneTicks(request, slot) : null;
+    // Ticked for another text than the one served now: the page says so and asks again. LINE's answer stays valid.
+    const other = ticks ? await lineTermsRefusal(ticks.shown) : null;
+    const config = { ...result.config, flow: "line-" + slot, ...(other ? { termsChange: other.change } : ticks ? { joinTicked: true as const } : {}) };
     const panel = lineEntryPanel(config, cookie(request, "condola_locale") === "en" ? "en" : "zh-TW");
     return NextResponse.json({ kind: "portal", config, panel }, { headers: privateHeaders });
    }

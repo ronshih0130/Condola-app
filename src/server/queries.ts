@@ -1834,7 +1834,7 @@ export async function statementPdfSource(session: Session, id: string) {
   const { owner_name, period_start, period_end, ...row } = doc.statement;
   return {
     statement: { ...row, orgId: session.orgId, ownerName: owner_name, periodStart: period_start, periodEnd: period_end },
-    lines: doc.lines.map(({ line_type, description, amount, date }) => ({ lineType: line_type, description, amount, date })),
+    lines: doc.lines.map(({ line_type, ...line }) => ({ lineType: line_type, ...line })),
     addresses: doc.addresses,
   };
 }

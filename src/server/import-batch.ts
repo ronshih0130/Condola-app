@@ -922,14 +922,14 @@ async function upsertListingGroup(client: Client, orgId: string, plans: RowPlan[
   await client.query(
     `INSERT INTO listing_terms (
        org_id, unit_id, room_id, tenant_name, tenant_phone, tenant_email, lease_start, lease_end,
-       deposit_minor, rent_due_day, deposit_cap_reason, opening_arrears_minor
+       deposit_minor, rent_due_day, deposit_cap_reason
      )
      SELECT $1, NULLIF(t.unit_id, '')::uuid, NULLIF(t.room_id, '')::uuid, NULLIF(t.tenant_name, ''), NULLIF(t.phone, ''),
             NULLIF(t.email, ''), NULLIF(t.lease_start, '')::date, NULLIF(t.lease_end, '')::date,
-            NULLIF(t.deposit, '')::bigint, NULLIF(t.due_day, '')::smallint, NULLIF(t.reason, ''), t.opening
+            NULLIF(t.deposit, '')::bigint, NULLIF(t.due_day, '')::smallint, NULLIF(t.reason, '')
        FROM unnest(
-         $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::bigint[]
-       ) AS t(unit_id, room_id, tenant_name, phone, email, lease_start, lease_end, deposit, due_day, reason, opening)
+         $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[]
+       ) AS t(unit_id, room_id, tenant_name, phone, email, lease_start, lease_end, deposit, due_day, reason)
      ON CONFLICT ${conflict}
      DO UPDATE SET
        tenant_name = EXCLUDED.tenant_name,
@@ -940,7 +940,6 @@ async function upsertListingGroup(client: Client, orgId: string, plans: RowPlan[
        deposit_minor = EXCLUDED.deposit_minor,
        rent_due_day = EXCLUDED.rent_due_day,
        deposit_cap_reason = EXCLUDED.deposit_cap_reason,
-       opening_arrears_minor = EXCLUDED.opening_arrears_minor,
        updated_at = now()`,
     [
       orgId,
@@ -954,7 +953,6 @@ async function upsertListingGroup(client: Client, orgId: string, plans: RowPlan[
       plans.map((plan) => (plan.row.lease ? String(plan.row.depositMinor) : "")),
       plans.map((plan) => (plan.row.dueDay === null ? "" : String(plan.row.dueDay))),
       plans.map((plan) => plan.row.depositReason ?? ""),
-      plans.map((plan) => plan.row.openingMinor),
     ],
   );
 }

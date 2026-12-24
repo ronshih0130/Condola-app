@@ -9,6 +9,7 @@ import ts from "typescript";
 import { createRefusalSentence, refusalSentence } from "../components/v3/m/leases/esign-model";
 import * as enterKey from "../components/enter-key";
 import { makeT } from "../i18n";
+import { ForgotV4 } from "../components/v4/forgot";
 import { signupV3Copy } from "../i18n/lanes/brand-v3-signup";
 import { EsignDenied, EsignUnavailable } from "./esign/access";
 import { signingFailure } from "./esign/failure-v3";
@@ -26,6 +27,7 @@ function compile(path: string, mocks: Record<string, unknown>) {
   new Function("require", "exports", "React", code)((name: string) => mocks[name] ?? {}, exports, React);
   return exports;
 }
+(globalThis as { React?: typeof React }).React = React; // The 4.0 page is imported, not compiled here.
 const Plain = ({ children }: { children?: React.ReactNode }) => <>{children}</>;
 
 test("signing form: a used-up day is named, by either form's refusal", () => {
@@ -76,14 +78,15 @@ test("reset action: the page is told of the limit only when the request was limi
 });
 
 test("reset page: the limit replaces the usual confirmation, in both languages", async () => {
-  const page = async (value: string, locale: "zh-TW" | "en") => {
+  const page = async (value: string, locale: "zh-TW" | "en", line: string | null = "https://liff.line.me/1234567890-Synthetic", v4 = false, v2 = true) => {
     const { default: Forgot } = compile("src/app/forgot/page.tsx", {
       "@/lib/cookie-names": { cookieName: (name: string) => name },
       "next/headers": { cookies: async () => ({ get: () => ({ value }) }) },
-      "@/i18n": { makeT }, "@/components/brand": { AuthBrand: Plain }, "@/server/brand-v2": { brandV2Enabled: () => true },
+      "@/i18n": { makeT }, "@/components/brand": { AuthBrand: Plain }, "@/server/brand-v2": { brandV2Enabled: () => v2 },
       "@/components/clear-reset-flash": { ClearResetFlash: Plain }, "@/server/auth-actions": { actionForgot: "/forgot" },
       "@/server/reset-flash": resetFlash, "@/server/session": { requestPrefs: async () => ({ locale }), readSession: async () => null },
-      "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/forgot": { ForgotV4: Plain },
+      "@/server/brand-v4": { pageBrandV4: async () => v4 }, "@/components/v4/forgot": { ForgotV4 },
+      "@/server/line/login-url": { loginLineUrl: async () => line },
     });
     return renderToStaticMarkup(await Forgot());
   };
@@ -92,6 +95,18 @@ test("reset page: the limit replaces the usual confirmation, in both languages",
   assert.ok(!limited.includes("forgot-sent"));
   assert.match(await page(resetFlash.resetFlashCookie(false, true).value, "en"), /forgot-limit.*limit for test emails has been reached/);
   assert.match(await page(resetFlash.resetFlashCookie().value, "zh-TW"), /forgot-sent/);
+  // PLT-81-AC11: one line for everybody, before and after sending, and only while the sign-in page offers LINE.
+  for (const value of ["", resetFlash.resetFlashCookie().value]) {
+    for (const [v4, v2] of [[false, false], [false, true], [true, true]]) {
+      assert.match(await page(value, "zh-TW", undefined, v4, v2), /data-testid="forgot-line">如果你是用 LINE 加入的，請用 LINE 登入。</);
+      const without = await page(value, "zh-TW", null, v4, v2);
+      assert.doesNotMatch(without, /LINE|forgot-line/);
+      assert.match(without, value ? /forgot-sent/ : /name="email"/, "the page goes on without the line");
+    }
+    assert.match(await page(value, "zh-TW"), /data-testid="forgot-line">如果你是用 LINE 加入的，請用 LINE 登入。</);
+    assert.match(await page(value, "en"), /data-testid="forgot-line">If you joined with LINE, please sign in with LINE\.</);
+  }
+  assert.match(await page("", "zh-TW"), /data-testid="forgot-email"/);
   // An address outside the list keeps its own answer.
   assert.match(await page(resetFlash.resetFlashCookie(true, true).value, "zh-TW"), /forgot-withheld/);
 });
@@ -102,7 +117,8 @@ test("3.0 sign-up and change-Email forms name the limit and the address list", (
   const account = (error: string) => {
     const react = { ...React, useActionState: () => [error, () => {}, false] };
     const { AccountV3 } = compile("src/components/v3/signup/account.tsx", { react, "@/i18n/lanes/brand-v3-signup": { signupV3Copy },
-      "@/components/form-enter": formEnter, "./signup-shell": shell, "@/components/consent-check": { LegalConsentCheckbox: Plain } });
+      "@/components/form-enter": formEnter, "./signup-shell": shell, "@/components/consent-check": { LegalConsentCheckbox: Plain },
+      "@/components/shown-terms": { useShownTerms: () => ({ refusal: null }) } });
     return renderToStaticMarkup(<AccountV3 />);
   };
   assert.ok(account("mail_limit").includes(LIMIT));

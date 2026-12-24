@@ -1,3 +1,4 @@
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -7,6 +8,8 @@ import nextHeaders from "next/headers";
 import EnterPage from "../app/auth/enter/page";
 import { GET as enterGET } from "../app/api/auth/enter/route";
 import { actionAcceptReconsent } from "./consent-actions";
+import { shownTerms } from "./shown-terms";
+import { SHOWN_TERMS_FIELD } from "../lib/shown-terms";
 import { actionSignIn } from "./auth-actions";
 import { readSession } from "./session";
 import { withClient, svc } from "./db";
@@ -55,8 +58,7 @@ async function issue(contactId?: string, staff = admin) {
   const job = await dispatchVendor(staff, ticketId, { vendorId: contactId, vendorName: contactId ? "" : `Account-${randomUUID()}`,
     vendorPhone: "0912111222", vendorTrade: "plumbing", contactWindow: "Monday" }, origin);
   __setVendorLinkKillSwitchForTests(true);
-  try { await approveVendorSharing(staff, ticketId, job.jobId, { description: "Approved repair", attachmentIds: [] }); }
-  finally { __setVendorLinkKillSwitchForTests(false); }
+  await approveVendorSharing(staff, ticketId, job.jobId, { description: "Approved repair", attachmentIds: [] });
   const contact = (await sql("SELECT vendor_contact_id FROM repair_vendor_jobs WHERE id=$1", [job.jobId])).rows[0].vendor_contact_id as string;
   if (contactId) assert.equal(contact, contactId, "fixture must reuse the invited vendor contact");
   return { ...job, ticketId, contact, token: new URL(job.url).pathname.slice(3) };
@@ -82,7 +84,6 @@ test("B-026 account/job separation, V-12 and V-13", async t => {
     await sql("UPDATE maintenance_tickets SET status='cancelled' WHERE id=$1", [cancelled.ticketId]);
     const unassigned = await issue();
     const foreign = await issue(undefined, coast);
-    __setVendorLinkKillSwitchForTests(false);
     const legacy = JSON.stringify(await loadVendorJob(job.token));
     await flag(on);
     const invitation = await inviteVendorAccount(admin, job.contact, user);
@@ -236,8 +237,7 @@ test("B-026 account/job separation, V-12 and V-13", async t => {
       // Existing assignment triggers invalidate approval. Correct only to the current contact's accepted account.
       await sql("UPDATE repair_vendor_jobs SET vendor_contact_id=$2,active=true,revoked_at=NULL WHERE id=$1", [wrong.jobId, unassigned.contact]);
       __setVendorLinkKillSwitchForTests(true);
-      try { await approveVendorSharing(admin, wrong.ticketId, wrong.jobId, { description: "Corrected assignment", attachmentIds: [] }); }
-      finally { __setVendorLinkKillSwitchForTests(false); }
+      await approveVendorSharing(admin, wrong.ticketId, wrong.jobId, { description: "Corrected assignment", attachmentIds: [] });
       assert.ok(!(await vendorAccountHistory(credential)).jobs.some(j => j.jobId === wrong.jobId));
       assert.equal((await correctVendorJobAccount(admin, wrong.jobId, other)).status, "corrected");
       assert.ok((await vendorAccountHistory(otherCredential)).jobs.some(j => j.jobId === wrong.jobId));
@@ -324,7 +324,7 @@ test("B-026 account/job separation, V-12 and V-13", async t => {
           const accept = new FormData(); accept.set("next","/vendor-account");
           path = "/consent";
           await redirects(actionAcceptReconsent(accept),gate+"&error=consent");
-          accept.set("consent","on");
+          accept.set("consent","on"); accept.set(SHOWN_TERMS_FIELD, await shownTerms());
           await redirects(actionAcceptReconsent(accept),"/vendor-account");
           path = "/auth/enter";
           await redirects(EnterPage({ searchParams: Promise.resolve({ next: "/vendor-account" }) }),"/vendor-account");
@@ -341,7 +341,7 @@ test("B-026 account/job separation, V-12 and V-13", async t => {
         for (const [key,value] of saved) { if (value===undefined) delete process.env[key]; else process.env[key]=value; }
       }
     });
-    await t.test("non-vendor OFF login has legacy query count, no service transaction and no B-026 function dependency", async () => {
+    await t.test("non-vendor OFF login has its known query count, no service transaction and no B-026 function dependency", async () => {
       const envKeys = ["SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_ANON_KEY", "NEXT_PUBLIC_SUPABASE_ANON_KEY"] as const;
       const saved = envKeys.map(key => [key,process.env[key]] as const);
       const id=randomUUID(), email=`${id}@nonvendor.example.test`;
@@ -362,13 +362,19 @@ test("B-026 account/job separation, V-12 and V-13", async t => {
             const result=await signIn(email,"LocalFixturePassword42!",false,{ ua:null,ip:null });
             assert.ok(result.ok); if (!result.ok) throw new Error("login failed");
             assert.equal(result.destination,"firm");
-            assert.ok(!statements.some(q => /b026_|BEGIN|COMMIT|ROLLBACK|SET LOCAL ROLE/.test(q)));
+            assert.ok(!statements.some(q => /b026_|ROLLBACK|SET LOCAL ROLE/.test(q)));
+            // Spec-Change: person-lock.ts. A sign-in makes its session in one transaction of its own, which begins with the
+            // person's row (before: no transaction). Still no other role and nothing of B-026.
+            assert.deepEqual(statements.filter(q => /^(BEGIN|COMMIT)/.test(q)),["BEGIN","COMMIT"]);
+            assert.match(statements[statements.indexOf("BEGIN")+2],/FROM auth\.users WHERE id = \$1::uuid FOR NO KEY UPDATE$/);
             // Spec-Change: B-041 S-a2.4 (DESIGN-r3 §5): one read-only context probe (app.b041_account_grants) precedes the
-            // session INSERT; with no grant it writes no context and opens no transaction.
+            // session INSERT; with no grant it writes no context.
             assert.equal(statements.filter(q => q.includes("app.b041_account_grants")).length,1);
             // Spec-Change: an account without a company also gets the second-step check, two reads (its own setting, its
             // company's rule) before the session INSERT.
-            assert.equal(statements.length,13,"legacy no-persona login uses twelve queries plus the context probe");
+            // Spec-Change: person-lock.ts adds nine: the password's mark, BEGIN, the lock wait, the person's row (twice: the
+            // sign-in and the session), the access (two reads) and the second step read again, COMMIT.
+            assert.equal(statements.length,22,statements.join("\n"));
           } finally { spy.mock.restore(); }
         }
       } finally {

@@ -55,12 +55,23 @@ export async function readMoveInSource(client: Client, leaseId: string, lockAllo
   const allocation = chosen ? await maybe<{ id: string; amount_minor: string }>(client,
     "SELECT id::text,amount_minor::text FROM utility_allocation_lines WHERE org_id=$1 AND lease_id=$2 AND id=$3",
     [lease.org_id, leaseId, chosen]) : null;
-  return { lease, allocation };
+  const deposit = await firstBillDeposit(client, lease.org_id, leaseId);
+  return { lease, allocation, deposit };
 }
 
-export function planMoveInSource({ lease, allocation }: Awaited<ReturnType<typeof readMoveInSource>>) {
+export type FirstBillDeposit = { agreedMinor: number; paidMinor: number; dueMinor: number };
+/** MGT-224: the agreed deposit, what is recorded as received, and what a first bill made now still asks for. The records are
+ * private to the database, so it answers; the caller has admitted the lease. A writer holds the lease FOR UPDATE already, and this
+ * is a statement of its own after that lock, so it sees a receipt the lock waited for. */
+export async function firstBillDeposit(client: Client, orgId: string, leaseId: string): Promise<FirstBillDeposit> {
+  const row = await asService(client, async () => (await client.query<{ agreed: string; paid: string; due: string }>(
+    "SELECT agreed::text,paid::text,due::text FROM app.mgt224_first_bill_deposit($1::uuid,$2::uuid)", [orgId, leaseId])).rows[0]);
+  return { agreedMinor: Number(row.agreed), paidMinor: Number(row.paid), dueMinor: Number(row.due) };
+}
+
+export function planMoveInSource({ lease, allocation, deposit }: Awaited<ReturnType<typeof readMoveInSource>>) {
   validateFirstPeriodSource(lease, false);
-  const plan = firstInvoicePlan({ rentMinor: Number(lease.rent_amount_minor), depositMinor: Number(lease.deposit_amount_minor),
+  const plan = firstInvoicePlan({ rentMinor: Number(lease.rent_amount_minor), depositMinor: deposit.dueMinor,
     utility: allocation ? { id: allocation.id, amountMinor: Number(allocation.amount_minor) } : null, basis: lease.first_period_basis });
   return plan;
 }

@@ -5,7 +5,7 @@ import { writeIncomeReportExport } from "./audit";
 import { incomeExpenseExportData, revalidateIncomeExport, type IncomeReportInput, type IncomeReportReady } from "./b3-income-report";
 import type { Session } from "./types";
 
-import { reportMajor } from "./b3-income-report-format";
+import { reportMajor, reportName } from "./b3-income-report-format";
 
 const quote = (value: string) => `"${value.replaceAll('"', '""')}"`;
 const textCell = (value: string) => quote(/^\s*[=+\-@\t\r\n]/.test(value) ? `'${value}` : value);
@@ -13,7 +13,7 @@ export function incomeReportCsv(data: IncomeReportReady, locale: Locale) {
   const c = incomeReportCopy(locale);
   const header = [c.section, c.date, c.item, c.property, c.owner, c.currency, c.amount, c.sourceId,
     c.income, c.expense, c.net, c.deposit, c.earlyRent, c.prepayment, c.paidOn, c.lease, c.serviceMonth].map(textCell).join(",");
-  const lines = data.rows.map(row => [textCell(c[row.kind]), textCell(row.date), textCell(row.item), textCell(row.property), textCell(row.owner ?? ""),
+  const lines = data.rows.map(row => ({ ...row, ...reportName(row, locale) })).map(row => [textCell(row.section), textCell(row.date), textCell(row.item), textCell(row.property), textCell(row.owner ?? ""),
     textCell(row.currency), quote(reportMajor(row.amountMinor)), textCell(row.sourceId), "", "", "", "", "", "",
     textCell(row.paidOn ?? ""), textCell(row.leaseId ?? ""), textCell(row.serviceMonthStart ?? "")].join(","));
   const totals = data.totals.map(row => [textCell(c.total), "", textCell(c.total), "", "", textCell(row.currency), "", "",

@@ -1124,6 +1124,7 @@ async function lineOnlyAdmission(closed=false) {
 test("MGT-216-AC2: a tenant without an Email who really gets the reminder in LINE isn't named on the lease page", async () => {
  await lineOnlyAdmission();
  await setFlag("rent_reminder_mail",{enabled:true,allowed_org_ids:[ORG_ID]});
+ await setFlag("notification_center_v2",{enabled:true,allowed_org_ids:[ORG_ID]});
  await db.query(`INSERT INTO reminder_rules(org_id,event_type,offsets_days,channels,is_enabled) VALUES($1,'rent_due','{-3}','{email}',true)
   ON CONFLICT(org_id,event_type) DO UPDATE SET offsets_days=excluded.offsets_days,channels=excluded.channels,is_enabled=true`,[ORG_ID]);
  const staff={kind:"staff",role:"admin",orgId:ORG_ID,liveOrgId:ORG_ID,userId:USERS.admin,sessionId:randomUUID(),environment:"live",locale:"zh-TW"} as Session;
@@ -1136,6 +1137,33 @@ test("MGT-216-AC2: a tenant without an Email who really gets the reminder in LIN
   assert.equal(await noEmail(),0);
   await setFlag("rent_reminders_v2",{enabled:false,allowed_org_ids:[]},{[ORG_ID]:false});
   assert.equal(await noEmail(),1,"MGT216_NO_LINE_REMINDERS: LINE carries none while rent_reminders_v2 is off");
+ } finally { await setFlag("rent_reminder_mail",{enabled:false,allowed_org_ids:[]}); }
+});
+
+test("TEN-65-AC1: in LINE too, with reminders on only 輪到我 decides; the older choice is not asked", async () => {
+ const choices=async(older:boolean,action:boolean)=>{
+  await db.query("INSERT INTO app.b010_tenant_due_preferences(org_id,user_id,due_enabled) VALUES($1,$2,$3) ON CONFLICT(org_id,user_id) DO UPDATE SET due_enabled=excluded.due_enabled",[ORG_ID,rent.user,older]);
+  await db.query("DELETE FROM app.b120_handoff_preferences WHERE org_id=$1 AND contact_id=$2",[ORG_ID,rent.contact]);
+  await db.query("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_action) VALUES($1,'tenant',$2,$3)",[ORG_ID,rent.contact,action]);
+ };
+ const current=async(id:string)=>{ // An internal function; the brand setting is the one the worker sets.
+  await db.query("BEGIN");
+  try {
+   await db.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.b120_env_v2','true',true)",[ORG_ID]);
+   return (await db.query("SELECT app.b136_admission_current($1,$2,$3) ok",[ORG_ID,id,at(-3).toISOString()])).rows[0].ok;
+  } finally { await db.query("ROLLBACK"); }
+ };
+ await setFlag("rent_reminder_mail",{enabled:true,allowed_org_ids:[ORG_ID]});
+ await setFlag("notification_center_v2",{enabled:true,allowed_org_ids:[ORG_ID]});
+ try {
+  await choices(false,true);
+  const admission=await lineOnlyAdmission();
+  assert.equal(await current(admission),true,"TEN65_LINE");
+  await choices(true,false);
+  assert.equal(await current(admission),false,"TEN65_LINE 輪到我 off");
+  // A company without these reminders keeps the older choice.
+  await choices(false,true); await setFlag("rent_reminder_mail",{enabled:false,allowed_org_ids:[]});
+  assert.equal(await current(admission),false,"TEN65_LINE_OTHER_COMPANY");
  } finally { await setFlag("rent_reminder_mail",{enabled:false,allowed_org_ids:[]}); }
 });
 

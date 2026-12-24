@@ -10,7 +10,9 @@ import { PHOTO_HEADER_BYTES, PHOTO_MAX_BYTES, PHOTO_MIMES, normalizePhotoMime, s
  * the confirm goes to the B-105 route, which tags the set. On a failed save the chosen file is kept and
  * 「再試一次」 sends the same file again (GS-02); the same upload path makes the retry idempotent.
  */
-export type CasePhotoMessages = { size: string; type: string; heic: string; limit: string; saveError: string; retry: string };
+export type CasePhotoMessages = { size: string; type: string; heic: string; limit: string; saveError: string; retry: string;
+  /** VEN-29-AC4a: instead of the upload, once the work order has been reported. */
+  over: string };
 
 /** Browser checks before sign (HEIC conversion, size, sniffed type). Returns the error text on refusal. */
 export async function preparePhoto(original: File, messages: CasePhotoMessages): Promise<PreparedPhoto | string> {
@@ -40,6 +42,7 @@ export function VendorCasePhotoUpload({ token, phase, label, messages, tone = "p
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [canRetry, setCanRetry] = useState(false);
+  const [over, setOver] = useState(false);
   const [controller] = useState(() => createPhotoUploadController({
     fetch: (input, init) => fetch(input, init), reload: () => window.location.reload(), token, phase,
     prepare: file => preparePhoto(file, messages),
@@ -50,6 +53,7 @@ export function VendorCasePhotoUpload({ token, phase, label, messages, tone = "p
     const outcome = await work;
     setBusy(controller.busy);
     if (outcome === "saved" || outcome === "busy") return;
+    if (outcome === "over") { setOver(true); return; }
     if (outcome === "limit") { setError(messages.limit); return; }
     if (outcome === "failed") { setError(messages.saveError); setCanRetry(controller.kept !== null); return; }
     setError(outcome.invalid);
@@ -62,6 +66,7 @@ export function VendorCasePhotoUpload({ token, phase, label, messages, tone = "p
     void track(controller.pick(file));
   }
 
+  if (over) return <p className="v-case-info" role="alert" data-testid="vendor-photos-over">{messages.over}</p>;
   return <div className="v-case-upload">
     {error ? <div className="v-case-error" role="alert">
       <p>{error}</p>

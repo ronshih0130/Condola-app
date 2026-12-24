@@ -51,6 +51,8 @@ The CI approval check covers `ci/**`, the PR rules, test runner, selector, night
 
 The merge gate's PR-open initializer was removed: GitHub blocks `pull_request_target` by default in public repositories, so it had failed to start since 2026-12-20. A head without a status cannot merge, because the status is required.
 
+**Two database lanes (Ron 2026-12-22, "3A": keep PostgreSQL, run two groups at once).** The repository variable `CI_DB_LANES` turns this on with `2`. With `1` or no value, one list runs at a time as before, so going back needs no PR. Lane 1 runs the lists that share one database, in their order. Lane 2 runs the lists in which every file makes its own copy, and gives each list a fresh copy of the seeded database. Lane 2 has its own PostgreSQL server, because some tests read locks or create roles for the whole server. For one run only, start the workflow by hand with `db_lanes`; `2-reverse` runs lane 2 backwards, to find tests that depend on an earlier one. At the first unexplained database failure, set the variable back to `1`.
+
 **Gate classification:** completed CI-workflow change. Future changes to the six-shard workflow or the status logic need exact-SHA CI-workflow GO.
 
 ## Function-redefinition guard

@@ -13,6 +13,8 @@ import { scoreMatch } from "./money";
 import { bankDecisionDigest, bankMatchReasonCode, bankRowKeys, isUuid, parseBankCsv } from "./bank-matching-rules";
 import { bankMatchBasis } from "../lib/bank-match-basis";
 import { lockOwnerMonths } from "./owner-open-month";
+import { assertOtherPayment } from "./one-transfer";
+import { FlowError } from "./errors";
 import { paymentReportMonthSql } from "./payment-report-month";
 import type { Session } from "./types";
 
@@ -20,6 +22,7 @@ const fail = () => new Error("Bank matching unavailable");
 export function mapBankMatchingError(error: unknown): Error {
   const code = (error as { code?: unknown } | null)?.code;
   if (code === "J3201" || code === "J3203") return mapDbError(error);
+  if (error instanceof FlowError && error.key === "errors.paymentMaybeRecorded") return error; // MGT-226-AC7: the row says so.
   const failure = fail();
   if (typeof code === "string") Object.defineProperty(failure, "dbCode", { value: code, enumerable: false });
   return failure;
@@ -116,7 +119,7 @@ export async function importBankFile(session: Session, accountId: string, bytes:
   });
 }
 
-export async function decideBankMatch(session: Session, input: {bankId:string;paymentId?:string;suggestionId?:string;decision:"match"|"reject";reason:unknown;requestId?:string}) {
+export async function decideBankMatch(session: Session, input: {bankId:string;paymentId?:string;suggestionId?:string;decision:"match"|"reject";reason:unknown;requestId?:string;recordedShown?:string}) {
   session = await guardEffectiveSession(session, "bank.reconcile");
   const reason = bankMatchReasonCode(input.reason);
   if (!reason || !["match","reject"].includes(input.decision)) throw fail();
@@ -182,8 +185,9 @@ export async function decideBankMatch(session: Session, input: {bankId:string;pa
     }
     if (payment.status === "submitted") {
       const invoices = await lockAllocationInvoices(client,session.orgId,payment.lease_id);
-      if (Number(payment.amount_minor) > invoices.reduce((sum, invoice) => sum + Number(invoice.balance_minor),0)) throw fail();
       if (resultEnabled && !await lockPaymentResultContext(client,session,payment.lease_id)) throw fail();
+      await assertOtherPayment(client,session.orgId,payment,invoices,input.recordedShown); // MGT-226-AC7
+      if (Number(payment.amount_minor) > invoices.reduce((sum, invoice) => sum + Number(invoice.balance_minor),0)) throw fail();
       await client.query(`UPDATE payments SET status='confirmed',confirmed_by=$2,confirmed_at=now(),bank_transaction_id=$3,report_month=${paymentReportMonthSql("org_id","property_id","currency","paid_on")} WHERE org_id=$4 AND id=$1`,[payment.id,session.userId,input.bankId,session.orgId]);
       await allocateAndLedger(client,payment,session.userId,invoices,session.role ?? session.kind);
       if (resultEnabled) await client.query(`SELECT app.b010_record_confirmation($1,false,'bank_match')`,[payment.id]);

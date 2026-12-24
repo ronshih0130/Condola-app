@@ -76,7 +76,7 @@ const todayCopy = {
     // 「待你處理・{count} 件」／「等待他人・{count} 件」 without the count, which isn't known then.
     sourceFailed: "{item}目前無法載入，請再試一次。", setupFailed: "目前無法載入，請再試一次。", minePartial: "待你處理", othersPartial: "等待他人",
     sourcePayments: "繳款", sourceRentals: "租約", sourceOverdue: "逾期", sourceRepairs: "維修", sourceBank: "銀行對帳",
-    sourceMonthClose: "月結", sourceReply: "訊息", sourceInvites: "邀請",
+    sourceMonthClose: "月結", sourceReply: "訊息", sourceInvites: "邀請", sourceReminders: "繳款提醒", // MGT-229-AC3
     sandbox: "此處的人名、地址和金額皆為範例。", mine: "待你處理・{count} 件", others: "等待他人・{count} 件",
     paymentSummary: "確認 {count} 筆繳款", vacantSummary: "找新租客 {count} 件",
     renewalSummary: "詢問 {count} 份續約", earlySummary: "提早找租客 {count} 件",
@@ -118,6 +118,8 @@ const todayCopy = {
     companySignSummaryOne: "代表公司簽署 1 份", leaseCreateSummaryOne: "建立 1 份租約", leaseInviteSummaryOne: "邀請租客 1 件", leaseSignSummaryOne: "簽約 1 份",
     inviteResendSummary: "再寄 {count} 份邀請", inviteResendSummaryOne: "再寄 1 份邀請",
     replySummary: "回覆 {count} 則", bankSummary: "對帳 {count} 筆", monthCloseSummary: "月結 {count} 個月",
+    // MGT-229: beside 管, and the line under the heading. The second one is for a run that broke off, which has no number.
+    contactTenants: "聯絡租客", contactSummary: "聯絡 {count} 位租客", contactSummaryOne: "聯絡 1 位租客", contactDaySummary: "聯絡租客",
     // T-SETUP (Round 7 batch 3, GS-47; approved 2026-11-16 by standing delegation): new words verbatim from screens.md.
     setupHeadline: "{name}，還有 {k} 個設定步驟尚未完成。", setupHeadlineNoName: "還有 {k} 個設定步驟尚未完成。",
   },
@@ -128,7 +130,7 @@ const todayCopy = {
     sourceFailed: "{item}: temporarily unavailable. Please try again.", setupFailed: "This is temporarily unavailable. Please try again.",
     minePartial: "Your turn", othersPartial: "Waiting on others",
     sourcePayments: "Payments", sourceRentals: "Leases", sourceOverdue: "Overdue", sourceRepairs: "Maintenance", sourceBank: "Bank reconciliation",
-    sourceMonthClose: "Month close", sourceReply: "Messages", sourceInvites: "Invitations",
+    sourceMonthClose: "Month close", sourceReply: "Messages", sourceInvites: "Invitations", sourceReminders: "Payment reminders",
     sandbox: "The names, addresses and amounts here are examples.", mine: "Your turn · {count} items", others: "Waiting on others · {count} items",
     paymentSummary: "Confirm {count} payments", vacantSummary: "Find new tenants: {count} items",
     renewalSummary: "Ask about renewal: {count} items", earlySummary: "Find tenants early: {count} items",
@@ -162,6 +164,7 @@ const todayCopy = {
     companySignSummaryOne: "Sign 1 lease for the company", leaseCreateSummaryOne: "Create 1 lease", leaseInviteSummaryOne: "Invite tenants: 1 lease", leaseSignSummaryOne: "Get 1 lease signed",
     inviteResendSummary: "Resend {count} invitations", inviteResendSummaryOne: "Resend 1 invitation",
     replySummary: "Reply to {count} messages", bankSummary: "Reconcile {count} lines", monthCloseSummary: "Close {count} month",
+    contactTenants: "contact tenants", contactSummary: "Contact {count} tenants", contactSummaryOne: "Contact 1 tenant", contactDaySummary: "Contact tenants",
     setupHeadline: "Good morning, {name}. Steps left before setup is done: {k}.", setupHeadlineNoName: "Steps left before setup is done: {k}.",
   },
 };

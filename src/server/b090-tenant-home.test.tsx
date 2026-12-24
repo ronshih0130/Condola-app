@@ -39,6 +39,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
   new Function("require", "exports", code)((name: string) => {
     if (name === "@/lib/cookie-names") return requireHere("../lib/cookie-names");
     if (name === "@/lib/signing-mail") return requireHere("../lib/signing-mail");
+    if (name === "@/server/public-origin") return requireHere("./public-origin");
     if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
     // PLT-34-AC4: these existing shell cases exercise the unified rollout OFF.
@@ -137,6 +138,7 @@ test("TEN-53-AC7: the home reader uses the selected lease's existing turn read o
       statements.push(sql);
       if (sql.includes("platform_settings")) return { rows: [{ flags: { tenant_payment_history: scenario.enabled }, global: { enabled: true, allowed_org_ids: [orgId] } }] };
       if (sql.includes("FROM public.leases")) return { rows: [{ status: "active", currency: "TWD", timezone: "Asia/Taipei", consent: {} }] };
+      if (sql.includes("FROM public.payments")) return { rows: [{ signs: true, own: true }] };
       if (sql.includes("FROM public.invoices")) return { rows: [{ status: "open", total: "100", paid: "0", balance: "100", due_on: "2090-03-05", period_start: "2090-03-01", currency: "TWD" }] };
       throw new Error("Unexpected home query");
     };
@@ -152,6 +154,7 @@ test("TEN-53-AC7: the home reader uses the selected lease's existing turn read o
       "./b090-tenant-pay-rules": requireHere("./b090-tenant-pay-rules"),
       "./tenant-lease-due": {
         billWithLeaseDue: leaseDue.billWithLeaseDue,
+        readSignerLeaseBill: async () => null,
         readTenantLeaseDue: async (_client: unknown, org: string, lease: string) => {
           dueCalls.push([org, lease]);
           return { balanceMinor: 100, pendingMinor: Number(scenario.pending), canReReport: scenario.reReport };
@@ -224,7 +227,7 @@ test("TEN-54-AC1: facts come from the property's own date; months follow period_
     { status: "partially_paid", balance: 500, dueOn: "2026-11-05", periodStart: null },
     { status: "void", balance: 99, dueOn: "2026-01-01", periodStart: null },
   ], "2026-11-08", 700);
-  assert.deepEqual(f, { pendingMinor: 700, nextDue: { month: "2026-11", dueOn: "2026-11-05" }, overdue: { month: "2026-11", days: 3 }, paidMonth: "2026-10" });
+  assert.deepEqual(f, { pendingMinor: 700, nextDue: { month: "2026-11", dueOn: "2026-11-05" }, overdue: { month: "2026-11", days: 3 }, lateMonths: ["2026-11"], paidMonth: "2026-10" });
   assert.equal(tenantHomeFacts([{ status: "open", balance: 1, dueOn: "2026-11-08", periodStart: null }], "2026-11-08", 0).overdue, null, "due today is not overdue");
   assert.throws(() => tenantHomeFacts([], "11/8", 0));
   assert.throws(() => tenantHomeFacts([], "2026-11-08", -1));
@@ -419,6 +422,8 @@ function pageMocks(state: PageState, calls: unknown[] = []) {
     "@/server/brand-v2": { brandV2EnabledForOrg: read("brand_v2", true) },
     "@/server/brand-v3": { brandV3EnabledForOrg: read("brand_v3", state.v3) },
     "@/components/v3/tenant/home-route": { TenantHomeV3Route: stub("tenant-home-v3") },
+    "@/server/ended-lease-bills": { tenantEndedLeaseBills: async () => { assert.ok(state.v3, "TEN-64 is Brand 3.0 only"); return { state: "ready", bills: [], hasEnded: false }; } }, "@/components/v3/tenant/ended-bills": {},
+    "@/lib/lease-open": { openLeaseCompany: () => { assert.ok(state.v3, "TEN-64-AC7 is Brand 3.0 only"); } },
     "@/server/tenant-account": { tenantHomeLeases: async (session: Session) => ({
       leases: await read("leases", state.leases)(session),
       accountAllowed: await read("account_gate", state.account ?? false)(session),
