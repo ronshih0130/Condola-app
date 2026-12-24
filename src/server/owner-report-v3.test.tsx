@@ -1097,7 +1097,7 @@ test("MGT-213-AC6: from top to bottom the shown amounts add up to 應匯, on the
     const under = groupsOf(html).map(([, ...rows]) => rows.map(text => text.split("｜").at(-1)!)).flat();
     assert.deepEqual(under, groups.flat().map(([, amount]) => amount));
     if (Number(figures.expenses)) assert.equal(under.at(-1), `${minus(figures.expenses)}NT$${Math.abs(Number(figures.expenses) / 100).toLocaleString("en-US")}`);
-    const reds = [...html.matchAll(/<tr[^>]*>(.*?)<\/tr>/gs)].filter(([, cells]) => cells.includes('class="amount-neg"')).map(([, cells]) => cells.match(/<td>(.*?)<\/td>/)![1].replace(/<[^>]+>/g, ""));
+    const reds = [...html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].filter(([, cells]) => cells.includes('class="amount-neg"')).map(([, cells]) => cells.match(/<td>(.*?)<\/td>/)![1].replace(/<[^>]+>/g, ""));
     for (const label of reds) assert.ok(![t("i_fee"), t("i_stmt_advances"), t("i_payouts"), "fee", "Heater"].includes(label), label);
   }
 });
