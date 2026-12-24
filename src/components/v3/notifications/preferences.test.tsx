@@ -14,9 +14,12 @@ for (const persona of ["tenant", "owner", "vendor"] as const) {
     assert.equal((html.match(/role="switch"/g) ?? []).length, 2);
     assert.match(html, /aria-checked="false"/);
     assert.match(html, /aria-checked="true"/);
-    assert.equal(html.includes("輪到我處理時，用 LINE 告訴我；繳費提醒會用 LINE 或 Email。"), persona === "tenant");
-    assert.equal(html.includes("輪到我處理時，用 LINE 告訴我。"), persona !== "tenant");
-    assert.ok(html.includes("我處理過的事有結果時，用 LINE 告訴我。"));
+    // The sentences themselves are held word for word in src/i18n/copy-guard.test.ts.
+    const copy = notificationSwitchCopy("zh-TW");
+    assert.match(copy.tenantDescription, /繳費提醒/);
+    assert.equal(html.includes(copy.tenantDescription), persona === "tenant");
+    assert.equal(html.includes(copy.actionDescription), persona !== "tenant");
+    assert.ok(html.includes(copy.resultDescription));
   });
 }
 
@@ -63,7 +66,7 @@ test("PLT-55 AC10 approved EN copy renders with locale parity", () => {
   assert.deepEqual(Object.keys(notificationSwitchCopy("zh-TW")).sort(), Object.keys(notificationSwitchCopy("en")).sort());
   const html = renderToStaticMarkup(<PreferenceCard locale="en" persona="tenant" prefs={prefs} channels={{ ...channels, line: "unlinked", email: null }} />);
   assert.match(html, /When it&#x27;s my turn/);
-  assert.match(html, /Rent reminders come by LINE or email\./);
+  assert.ok(html.includes(notificationSwitchCopy("en").tenantDescription));
   assert.match(html, /Not linked/);
   assert.match(html, /Not set/);
 });
