@@ -47,6 +47,8 @@ test("the head says the month, what waits and what is late; nothing late, no red
 test("the phone's row shows the whole bill, and below it what is paid and what is left", () => {
   const part = row(page({ bills: bills([bill("overdue", "a", { confirmedMinor: "500000", remainingMinor: "450000" })]) }), "a");
   assert.match(part, /<div class="b4-sum"><b class="num">NT\$9,500<\/b>/); assert.match(part, /已繳 NT\$5,000・還差 NT\$4,500/); assert.match(part, /逾期未繳<\/span><span class="num"> 17 天/); assert.match(part, /等租客繳款/);
+  const english = { ...session(), locale: "en" } as Session, late = row(page({ session: english }), "overdue");
+  assert.match(late, /, 17 days late</); assert.doesNotMatch(late, /17 天|days overdue/);
   assert.doesNotMatch(row(page(), "paid"), /還差|等租客繳款|確認已繳款/);
 });
 

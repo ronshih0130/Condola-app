@@ -80,8 +80,8 @@ export function StaffMoneyV4({ session, month, tab, bills, reports, error, curso
     return { text: c[bill.status], tone: TONES[bill.status] ?? "mute" };
   };
   const Status = ({ bill }: { bill: MoneyMonthBill }) => {
-    const words = status(bill), days = bill.status === "overdue" && locale === "zh-TW" ? elapsedDays(bill.dueDate, bill.propertyToday) : null;
-    return words ? <><span className={`b4-st ${words.tone}`}>{words.text}</span>{days ? <span className="num"> {wideListCopy.days.replace("{n}", String(days))}</span> : null}</> : <>—</>;
+    const words = status(bill), days = bill.status === "overdue" ? elapsedDays(bill.dueDate, bill.propertyToday) : null;
+    return words ? <><span className={`b4-st ${words.tone}`}>{words.text}</span>{days ? <span className="num">{locale === "zh-TW" ? ` ${wideListCopy.days.replace("{n}", String(days))}` : `, ${t("i_overdue_days", { days })}`}</span> : null}</> : <>—</>;
   };
   const edited = (report: MoneyMonthReport) => { const at = changes?.edited[report.id]; return at && zone ? translate(c, "editedLine", { date: short(at), time: clock(at) }) : null; };
   // With one report for exactly what is left, the amount beside it already says how much.
