@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { InviteCardV3 } from "../components/v3/m/invite-card";
 import { SigningStatus } from "../components/v3/m/leases/esign-views";
 import type { Mgt180LineOne } from "../components/v3/m/leases/mgt180-rules";
 import { Mgt180BillsCard, Mgt180Header, Mgt180TenantsCard, Mgt180TermsCard } from "../components/v3/m/leases/mgt180-view";
@@ -88,4 +90,14 @@ test("the page asks for the switch once, after the permission check; 3.0 stands 
   assert.equal(source.match(/await pageBrandV4\(/g)?.length, 1);
   assert.ok(source.indexOf('redirect("/m/noperm?need=props.view")') < source.indexOf("await pageBrandV4("));
   assert.ok(source.indexOf("if (v4) return <LeaseFrameV4") < source.indexOf('return <section className="v3-lease"'));
+});
+
+test("the invitation in the signer's row: the actions of the full card; the row of 3.0 as before", () => {
+  const props = { kind: "tenant", contactId: "c1", leaseId: "L", title: "租客邀請", name: "林家豪", requestId: "r", locale: "zh-TW",
+    data: { state: "pending", inviteId: "i", sentAt: "2026/12/21 18:40", to: "jiahao@example.com", delivery: "sent", channel: "email", sendLive: true, resend: { sourceId: "i", used: false } } } as unknown as Parameters<typeof InviteCardV3>[0];
+  const draw = (over: object) => html(<AppRouterContext.Provider value={{ refresh() {} } as never}><InviteCardV3 {...props} {...over} /></AppRouterContext.Provider>);
+  const ids = (out: string) => [...out.matchAll(/data-testid="(v3-invite-(?:copy|qr|regenerate|resend|sent-at|sent-to|regen-line))"/g)].map(m => m[1]).sort();
+  assert.deepEqual(ids(draw({ inline: true, whole: true })), ids(draw({})));
+  assert.equal(ids(draw({})).length, 7);
+  assert.deepEqual(ids(draw({ inline: true })), ["v3-invite-copy", "v3-invite-qr", "v3-invite-resend"]);
 });
