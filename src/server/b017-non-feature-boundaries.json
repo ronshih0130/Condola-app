@@ -83,14 +83,6 @@
     "reason": "Reserved native Admin audit floor plus restrictive b017_company_audit_floor RLS",
     "sha256": "d29da15320a63e3ab5e69bbb36448b21ce58a3718740a3b420279d999cb07901"
   },
-  "src/server/onboarding-progress.ts#readOnboarding": {
-    "reason": "Own onboarding preferences only; action has default-deny custom guard",
-    "sha256": "e25818504d20996c5f9d51c8f685cec37ab6e1639df73c62a53baefeabc4ff92"
-  },
-  "src/server/onboarding-progress.ts#saveOnboarding": {
-    "reason": "Own onboarding preferences only; action has default-deny custom guard",
-    "sha256": "8e0d7f7bd05f265cd19c45472bfd86cab5c1fe1d9893cfe558ec6992b4ef632f"
-  },
   "src/server/partner-consent.ts#readPartnerState": {
     "reason": "Consent admission infrastructure; no feature permission can bypass consent",
     "sha256": "25a1101f5316b6d7bf3cca73ae07158dc95f71522167afca3bbcd112db530fd9"
@@ -793,15 +785,15 @@
     "sha256": "ed68c1d0bb7a65756ae68db4eddcedf14b3bed4c8e8d49f89bf75e5d8dd8a03f"
   },
   "src/server/signup-admission.ts#brandV3SignupEnabled": {
-    "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
+    "reason": "MGT-159/161 sign-up switch: also read by the public sign-up pages, before anybody is verified. Returns only yes or no, and no when the read fails; no business data; acquisition guard and shared admission deny remain mandatory.",
     "sha256": "719b00bff4f15bf9c08a8fe3a1425c3509061973cac337439db86e368cebce89"
   },
   "src/server/signup-admission.ts#signupCohort": {
-    "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
+    "reason": "MGT-159/161 sign-up path of one user: also read before that user is verified. The answer stays inside the server, where it chooses the sign-up path; no business-data authority; acquisition guard and shared admission deny remain mandatory.",
     "sha256": "a7d687b59f018662d498de34b29085e60c7595562d4232c93a89a2509f6e32b1"
   },
   "src/server/signup-admission.ts#lockSignupUser": {
-    "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
+    "reason": "MGT-159/161 lock for one user's sign-up: also taken before that user is verified. It only takes the lock until the transaction ends and returns no data; acquisition guard and shared admission deny remain mandatory.",
     "sha256": "59db09f9aa55fe2d96cf6198101e802c3c3c8d88ce232000b0ca989abe41af06"
   },
   "src/server/signup-admission.ts#guardSignupUser": {
@@ -813,7 +805,7 @@
     "sha256": "ad02c064d165038ad240de869971125bf2af9d02746bde6f2681035a59154b12"
   },
   "src/server/signup-admission.ts#signupSchemaReady": {
-    "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
+    "reason": "MGT-159/161 sign-up readiness: also read before anybody is verified. Returns only yes or no, and no when the read fails; no business data; acquisition guard and shared admission deny remain mandatory.",
     "sha256": "270fd5731a4fd1be8322c35b7b5e6cbee4ad89a0ecc1e34f3dff56016ad73699"
   },
   "src/server/r34-handover-schedule.ts#readHandoverSchedule": {
