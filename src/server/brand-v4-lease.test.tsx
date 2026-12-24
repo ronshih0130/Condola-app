@@ -29,8 +29,8 @@ test("the first sentence is the heading, with its links and 2027/3/14; the addre
 test("one urgent line, the whole line is the link; the same tabs, one current; no menu button when it is empty", () => {
   const props = head({ urgent: { kind: "overdue", tone: "danger", text: "3A 的 12 月租金逾期未繳。", href: "/m/leases/L?tab=pay#bill-2026-12" } });
   const out = html(<LeaseHeaderV4 {...props} />), old = html(<Mgt180Header {...props} crumb="租約 › 示範公寓・林家豪" />);
-  assert.match(out, /<a class="b4-lease-urgent" href="\/m\/leases\/L\?tab=pay#bill-2026-12"[^>]*><span class="b4-st danger">3A 的 12 月租金逾期未繳。/);
-  const tabs = (s: string) => [...s.matchAll(/href="([^"]+)"[^>]*data-tab="(\w+)"/g)].map(m => m[1] + m[2]);
+  assert.match(out, /<a class="b4-lease-urgent"[^>]* href="\/m\/leases\/L\?tab=pay#bill-2026-12"[^>]*><span class="b4-st danger">3A 的 12 月租金逾期未繳。/);
+  const tabs = (s: string) => [...s.matchAll(/data-tab="(\w+)"[^>]*href="([^"]+)"/g)].map(m => m[1] + m[2]);
   assert.deepEqual(tabs(out), tabs(old)); assert.equal(tabs(out).length, 2);
   assert.equal(out.match(/aria-current="page"/g)?.length, 1);
   assert.doesNotMatch(out, /更多/);
@@ -61,12 +61,16 @@ test("the tenants: name, role, joined and phone exactly where 3.0 shows them", (
 const bill = (month: string, status: string, over = {}) => ({ month, status, leaseId: "L", currency: "TWD", totalMinor: "950000", confirmedMinor: "0", remainingMinor: "950000", reportId: status === "reported" ? "r1" : null, ...over }) as unknown as Parameters<typeof LeaseBillsV4>[0]["bills"][number];
 test("the bills: the same months, words, amounts and links as 3.0; an explanation is not inside a link", () => {
   const props = { id: "L", payRecord: true, signingComplete: true, signingLink: true, bills: [bill("2026-10", "paid"), bill("2026-12", "overdue", { confirmedMinor: "400000", remainingMinor: "550000" }), bill("2026-11", "reported")],
-    noReminder: { months: ["2026-12"], people: [{ reason: "email", name: "林家豪", contactId: "c1" }] } as unknown as Parameters<typeof LeaseBillsV4>[0]["noReminder"] };
+    noReminder: { months: ["2026-12"], notJoined: [], turnedOff: [], noEmail: ["林家豪"], fillHref: "/m/tenants/c1" } as unknown as Parameters<typeof LeaseBillsV4>[0]["noReminder"] };
   const out = html(<LeaseBillsV4 {...props} noReminder={undefined} />), old = html(<Mgt180BillsCard {...props} noReminder={undefined} />);
   const links = (s: string) => [...s.matchAll(/href="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual(links(out), links(old));
   assert.deepEqual(words(out).split("|").sort(), words(old).split("|").sort());
   assert.match(out, /已繳 NT\$4,000・還差 NT\$5,500/);
+  const told = html(<LeaseBillsV4 {...props} />);
+  assert.deepEqual(links(told), links(html(<Mgt180BillsCard {...props} />)));
+  assert.equal(told.match(/林家豪沒有 Email，不會收到繳款提醒。/g)?.length, 1, "only the month that would have been reminded");
+  assert.doesNotMatch(told, /<a (?:(?!<\/a>)[\s\S])*bill-no-reminder/, "never inside the month's link");
   for (const complete of [true, false]) assert.equal(words(html(<LeaseBillsV4 {...props} bills={[]} signingComplete={complete} />)), words(html(<Mgt180BillsCard {...props} bills={[]} signingComplete={complete} />)));
 });
 
