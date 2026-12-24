@@ -1,0 +1,1 @@
+{"addOnly": false, "reason": "MGT-168-AC12: a new body for app.b011_receipt_access (same signature, owner, search path and grants; both bodies checked by hash). Reading a lease's receipts returns one more key per receipt, depositCustodian; every other key and every check stay. The older app ignores the key. No table, data or flag change."}

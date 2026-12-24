@@ -1,7 +1,7 @@
 import { expenseCategoryKey } from "@/components/ui";
 import { makeT, type Locale } from "@/i18n";
 import { expenseCorrectionCopy } from "@/i18n/lanes/brand-v3-expense-correction";
-import { statementSignedMoney } from "./statement-format";
+import { costName, statementSignedMoney } from "./statement-format";
 
 /**
  * MGT-198-AC8h: what a report stores with each difference of an earlier report, so that its sentences never change afterwards.
@@ -19,7 +19,7 @@ export type CorrectionNote = {
   /** First and last day of a Taipower bill. */ bill: [string, string] | null;
   /** Other expenses of that month that get the room this one leaves. */ others: Array<{ name: string | null; amount: string }>;
 };
-export type CorrectionLine = { description: string | null; amount: string; /** What this report should take of it. */ due?: string; correction?: CorrectionNote };
+export type CorrectionLine = { description: string | null; amount: string; /** What this report should take of it. */ due?: string; correction?: CorrectionNote; /** Only the owner's part of a cost that is split. */ ownerPart?: boolean };
 
 const zero = BigInt(0);
 const sum = <T>(rows: readonly T[], amount: (row: T) => string | bigint) => rows.reduce((total, row) => total + BigInt(amount(row)), zero);
@@ -72,6 +72,7 @@ const withLast = (sentences: string[], text: string, gap: string) => sentences.l
 
 /** For a list without headings: the corrections as one row, and every other line as it is. */
 export function withCorrectionRow<T extends CorrectionLine>(lines: readonly T[], currency: string, locale: Locale): Array<T & { notes?: string[] }> {
-  const row = correctionRow(lines, currency, locale), other = lines.filter(line => !line.correction), first = lines.find(line => line.correction);
+  const row = correctionRow(lines, currency, locale), first = lines.find(line => line.correction);
+  const other = lines.filter(line => !line.correction).map(line => line.ownerPart ? { ...line, description: costName(line.description?.trim() || makeT(locale)("i_expenses"), line, locale) } : line);
   return row && first ? [...other, { ...first, correction: undefined, description: row.label, amount: row.amount, notes: row.notes }] : other;
 }

@@ -97,6 +97,9 @@ export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [st
     ]
   ],
   "src/app/o/page.tsx": [
+    // Spec-Change: OWN-22: the owner's way to a sent settlement, below 「我的物件」.
+    ["", 'import { OwnerSettlementCard } from "@/components/v3/topup/entry";\n'],
+    ["", '    {/* OWN-22: the sent settlements stay with 「我的物件」. */}\n    {state.status === "ready" && !overview ? <OwnerSettlementCard session={session} /> : null}\n'],
     // Spec-Change: OWN-39-AC1: a next lease's state on 首頁, also while 總覽 holds 「我的物件」, in the owner's calendar.
     ["import { OwnerUnitsView } from", "import { OwnerUnitsView, shownNext } from"],
     ["", '  const listed = overview && state.status === "ready" ? await ownerUnits(session) : undefined;\n  const upcoming = listed?.state === "ready" ? listed.rows.filter(shownNext) : [];\n'],

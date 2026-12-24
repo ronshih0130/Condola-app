@@ -372,8 +372,14 @@ export async function depositSettlementView(input: Session, leaseId: string, dep
     const view = await (deps.transaction ?? svc)(session.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
-      return (await client.query<{ result: unknown }>("SELECT app.b011_view($1::uuid,$2::uuid,$3::text,$4::uuid,$5::text,$6::uuid) AS result",
+      const result = (await client.query<{ result: unknown }>("SELECT app.b011_view($1::uuid,$2::uuid,$3::text,$4::uuid,$5::text,$6::uuid) AS result",
         [session.orgId, session.liveOrgId, session.environment, session.sessionId, session.kind, leaseId])).rows[0]?.result ?? null;
+      // The gateway admits everybody on the lease. The money is for the tenants who sign it, as for its photos and top-ups (TEN-52-AC3).
+      if (result !== null && session.kind === "tenant" && !(await client.query(`SELECT 1 FROM public.lease_parties lp
+        JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
+        WHERE lp.org_id=$1 AND lp.lease_id=$2 AND lp.role IN ('primary','co_tenant') AND c.user_id=$3 AND c.is_tenant AND c.archived_at IS NULL LIMIT 1`,
+        [session.orgId, leaseId, session.userId])).rowCount) throw new FlowError("errors.forbidden");
+      return result;
     }, { isolation: "repeatable read" });
     if (view === null) return { state: "none" };
     const v = view as Record<string, unknown>;
