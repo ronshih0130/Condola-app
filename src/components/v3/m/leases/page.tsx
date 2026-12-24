@@ -13,7 +13,7 @@ import { isUuid } from "../../../../server/repair-rules";
 import { dailyOpsPanelEnabledForOrg } from "../../../../server/b057-daily-ops-flags";
 import { pageBrandV4 } from "../../../../server/brand-v4";
 import { LeasesListV4 } from "../../../v4/leases-list";
-import { readLeaseSignings } from "../../../v4/lease-signings";
+import { readLeaseTurns } from "../../../v4/lease-turns";
 
 /** A 403 from the drawer reader becomes its no-permission state; anything else the drawer's read error (MGT-113-AC7). */
 function settle(read: Promise<LeasePanel>): Promise<LeasePanel> {
@@ -37,7 +37,7 @@ export async function LeasesV3Page({ session, params }: { session: Session; para
           closeHref={mgt175Href("leases",list)} retryHref={mgt175Href("leases",{...list,lease:params.lease})}/></>;
         }
       }
-      if (v4 && data.state !== "off") return <LeasesListV4 data={data} signings={await readLeaseSignings(session, data)} locale={session.locale} params={params} canCreate={canCreate} panel={panel}/>;
+      if (v4 && data.state !== "off") return <LeasesListV4 data={data} turns={await readLeaseTurns(session, data)} locale={session.locale} params={params} canCreate={canCreate} panel={panel}/>;
       return <LeasesView data={{state:"mgt175",list:data}} locale={session.locale} params={params} canCreate={canCreate} ops panel={panel}/>;
     }
     // daily_ops_panel OFF: preserve the original R3-LIST reader and UI.

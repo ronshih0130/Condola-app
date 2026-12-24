@@ -94,8 +94,8 @@ export function WizardSigningFields(props: Parameters<typeof useSigningFields>[0
 }
 
 export function SigningStatus({ view, role, timezone, ownerSelf, onVoid, onLog, onResend, onDocument, signerHref, invitations, signerInvitations,
-  paperReady = false, locale = "zh-TW", calendar = "gregorian",
-}: { view: OnlineSigning; role: OrgRole | null; timezone: string; ownerSelf: boolean; onVoid?: (paper: boolean) => void;
+  paperReady = false, locale = "zh-TW", calendar = "gregorian", headline,
+}: { /** Brand 4.0: set there; true when the page heading already says the sentence. 「重新送出」 is then the panel's own button. */ headline?: boolean; view: OnlineSigning; role: OrgRole | null; timezone: string; ownerSelf: boolean; onVoid?: (paper: boolean) => void;
   locale?: Locale; calendar?: CalendarMode; onLog?: () => void; onResend?: () => void; onDocument?: (id: string) => void; signerHref?: string; invitations?: ReactNode; signerInvitations?: Record<string, ReactNode>; paperReady?: boolean }) {
   if (!staffSigningRole(role)) return null;
   const c = esignCopy(locale);
@@ -103,9 +103,9 @@ export function SigningStatus({ view, role, timezone, ownerSelf, onVoid, onLog, 
   const open = view.state === "open", halted = view.state === "halted", completed = view.state === "completed";
   const pdf = `/api/esign/${view.caseId}/${view.versionId}`;
   return <>
-    <div className="v3-esign-lead">{lead ? <h3>{lead}</h3> : null}
+    <div className="v3-esign-lead">{lead && !(headline && !view.waitingForId) ? <h3>{lead}</h3> : null}
       {open && !view.waitingForId && view.selfSign && signerHref ? <a className="btn pri" href={signerHref}>{c.goSign}</a> : null}
-      {view.state === "expired" ? <button className="btn pri" onClick={onResend}>{c.resend}</button> : null}
+      {view.state === "expired" && headline === undefined ? <button className="btn pri" onClick={onResend}>{c.resend}</button> : null}
       {halted && role === "admin" && view.canVoid && paperReady ? <button className="btn pri" onClick={() => onVoid?.(true)}>{c.voidPaper}</button> : null}
     </div>
     <dl className="v3-esign-method"><dt>{c.method}</dt><dd>{c.online}{ownerSelf ? c.selfAndTenant : view.pair === "company_tenant" ? c.companyAndTenant : c.ownerAndTenant}</dd></dl>

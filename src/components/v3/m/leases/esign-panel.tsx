@@ -14,11 +14,11 @@ import { EsignCardV3, type EsignCardProps } from "./esign-card";
 import { management } from "../../../../server/esign/access";
 
 /** Existing layout has already admitted consent, management, org e-sign and effective brand_v3. */
-export async function EsignPanelV3({ session, leaseId, paper, preparedTerms }: { preparedTerms?: string; session: Session; leaseId: string; paper: { esign: string; status: string; archived: boolean; place: string; tenant: string }; tenantCheck?: React.ReactNode; tenantReady?: boolean }) {
+export async function EsignPanelV3({ session, leaseId, paper, preparedTerms, v4 }: { v4?: EsignCardProps["v4"]; preparedTerms?: string; session: Session; leaseId: string; paper: { esign: string; status: string; archived: boolean; place: string; tenant: string }; tenantCheck?: React.ReactNode; tenantReady?: boolean }) {
   if (!management(session)) return null;
   let card: React.ReactNode;
   try {
-    card = await loadSigningCard(session, leaseId, paper, preparedTerms);
+    card = await loadSigningCard(session, leaseId, paper, preparedTerms, v4);
   } catch {
     card = <SigningReadError leaseId={leaseId} locale={session.locale} electronic />;
   }
@@ -31,7 +31,7 @@ export async function EsignPanelV3({ session, leaseId, paper, preparedTerms }: {
   </>;
 }
 
-async function loadSigningCard(session: Session, leaseId: string, paper: Parameters<typeof EsignPanelV3>[0]["paper"], preparedTerms?: string) {
+async function loadSigningCard(session: Session, leaseId: string, paper: Parameters<typeof EsignPanelV3>[0]["paper"], preparedTerms?: string, v4?: EsignCardProps["v4"]) {
   const [view, data] = await Promise.all([esignFlowV3.view(session, leaseId), esignFlowV3.sendForm(session, leaseId)]);
   // The summary and this panel load separately. Never pair old displayed amounts with a newer file revision.
   if (preparedTerms) data.preparedTerms = preparedTerms;
@@ -53,7 +53,7 @@ async function loadSigningCard(session: Session, leaseId: string, paper: Paramet
   }
   const electronic: EsignCardProps = { leaseId, role: session.role, view, data, log, locale: session.locale, calendar: session.calendar,
     signerHref: view.mode === "online" && view.v3 && view.selfSign ? `/m/leases/${encodeURIComponent(leaseId)}/esign` : undefined,
-    send: actionEsignSend3, step: actionEsignStep3, signerInvitations };
+    send: actionEsignSend3, step: actionEsignStep3, signerInvitations, ...(v4 ? { v4 } : {}) };
   if (await paperContractAvailableFor(session)) return await PaperContractEntry({ session, leaseId, ...paper, electronic });
   // MGT-158-AC26 with paper upload OFF: the imported card without upload, never the send form. A failed read is GS-02 (catch above).
   const imported = paper.esign === "imported" ? await importedLeaseDay(session, leaseId) : null;
