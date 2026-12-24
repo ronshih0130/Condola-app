@@ -12,9 +12,10 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell :is(.snav,.tabbar)
 /* bottom menu */
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .tabbar :is(a,button) { color:var(--c-text-2); }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .tabbar :is(a,button).on { color:var(--c-text); font-weight:700; }
-/* section links under the header: grey for the current one, so a solid blue stays for the page's own action */
-html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .subchips a { border-color:var(--c-line-2); }
-html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .subchips a.on { background:var(--c-surface-2); border-color:var(--c-surface-2); color:var(--c-text); font-weight:700; }
+/* section links under the header (wave4 「收款」): plain words in one row, the current one dark and bold */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .subchips { gap:18px; margin:0 0 14px; padding:0; border-bottom:1px solid var(--c-border); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .subchips a { justify-content:flex-start; padding:0; border:0; border-radius:0; background:transparent; color:var(--c-text-2); font-weight:400; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .subchips a.on { color:var(--c-text); font-weight:700; }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .subchips a.on:focus-visible { outline-color:var(--c-focus); outline-offset:-2px; }
 /* 3.0 tints the layer behind menus with the action colour */
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-dim { background:var(--c-dim); }
@@ -432,7 +433,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-asks { display:grid; gap:28px; }
 .b4.b4.b4.b4 .b4-asks:empty { display:none; }
 .b4.b4.b4.b4 .b4-one-repair .b4-keep .card { display:grid; gap:12px; margin:0; padding:0; border:0; border-radius:0; box-shadow:none; background:none; }
-.b4.b4.b4.b4 .b4-one-repair .b4-keep h2 { font-size:var(--fs-h2); }
+.b4.b4.b4.b4 .b4-one-repair .b4-keep h2 { font-size:var(--fs-h2); line-height:1.4; font-weight:700; }
 .b4.b4.b4.b4 .b4-one-repair .b4-keep .muted { color:var(--c-text-2); }
 .b4.b4.b4.b4 .b4-one-repair .b4-turn > .b4-keep { display:grid; gap:8px; }
 .b4.b4.b4.b4 .b4-one-repair :is(.b095-line-note,.v3-est-note,.v3-est-warn) { padding:12px 16px; border-radius:var(--r-md); background:var(--c-warning-soft); color:var(--c-text); font-weight:400; }
