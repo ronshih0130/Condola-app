@@ -11,7 +11,7 @@ import { repairsOpsCopy } from "@/i18n/lanes/brand-v3-repairs-ops";
 import { VendorLineMessageLines } from "@/components/v3/m/vendor-line-message";
 import { VendorLinkField, VendorLinkShare } from "./vendor-link-field";
 
-function vendorOption(vendor: VendorChoice, t: T) {
+export function vendorOption(vendor: VendorChoice, t: T) {
   const tradeKey = VENDOR_CATEGORY_KEY[vendor.trade as (typeof VENDOR_CATEGORIES)[number]];
   const trade = tradeKey ? t(tradeKey) : vendor.trade;
   const menu = vendorMenuLabel({ name: vendor.name, trade, lastOn: vendor.lastOn });
