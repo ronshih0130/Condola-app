@@ -62,7 +62,7 @@ export async function actionTenantRepairV3(prev: RepairCreateState, formData: Fo
   let session: Session;
   try { session = await tenantV3(); } catch (error) { bounce("/t/repair", error); }
   const draft = repairDraft(formData);
-  let id: string;
+  let id: string | undefined;
   try {
     if (!isUuid(draft.requestId)) throw new FlowError("errors.notFound");
     const visit = visitFormInput(draft.visit || null, draft.slots);
@@ -79,12 +79,19 @@ export async function actionTenantRepairV3(prev: RepairCreateState, formData: Fo
     }, { ...visit, requestId: draft.requestId });
   } catch (error) {
     if (isRedirect(error)) throw error;
-    const key = error instanceof FlowError ? error.key : "errors.generic";
-    if (key === "errors.notFound" || key === "errors.helperDraftChanged") bounce(repairReturn(formData), error);
-    if (key === "errors.generic") console.error("action failed:", error instanceof Error ? error.message : String(error));
-    return { error: key, draft, attempt: (prev?.attempt ?? 0) + 1 };
+    // Sent again after a lost answer: the first try may have made the repair (its request id is taken, or its LINE draft is closed).
+    if (formData.get("again") === "1") id = await (await import("./report-again")).findSentReport(session, text(formData.get("leaseId")), draft).catch(() => null) ?? undefined;
+    if (!id) {
+      const key = error instanceof FlowError ? error.key : "errors.generic";
+      if (key === "errors.notFound" || key === "errors.helperDraftChanged") bounce(repairReturn(formData), error);
+      if (key === "errors.generic") console.error("action failed:", error instanceof Error ? error.message : String(error));
+      return { error: key, draft, attempt: (prev?.attempt ?? 0) + 1 };
+    }
   }
-  redirect(repairReturn(formData, id));
+  const href = repairReturn(formData, id);
+  // The photos can only be sent now that the repair exists, and the browser holds them: the form stays and sends them.
+  if (formData.get("photos") === "1") return { error: "", draft, attempt: (prev?.attempt ?? 0) + 1, sent: { id, href } };
+  redirect(href);
 }
 
 /** 「確定取消授權」 (TEN-56-AC2, AC9): 授權進入 → 在家 with at least one slot. The sheet of somebody who has moved out has no slots and

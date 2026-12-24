@@ -21,6 +21,7 @@ function harness(input: Partial<EsignCardProps> = {}) {
     useRef(value: unknown) { const i = cursor++; if (!(i in cells)) cells[i] = { current: value }; return cells[i]; } };
   const mocks: Record<string, unknown> = { react: hooks, "./esign-model": model, "../../../../i18n/lanes/brand-v3-esign": copy, "../../../../i18n/lanes/brand-v3-invite-card": inviteCopy,
     "next/navigation": { useRouter: () => ({ refresh() { refreshes++; } }) },
+    "../../../v4/send-sheet": { SendSheet: "SendSheet" },
     "./esign-views": Object.fromEntries(["SigningSendForm", "SigningStatus", "SigningVoidForm", "SigningDocumentForm", "SigningLogContent"].map(name => [name, name])),
   };
   const code = ts.transpileModule(readFileSync("src/components/v3/m/leases/esign-card.tsx", "utf8"), {

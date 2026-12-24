@@ -240,6 +240,22 @@ test("MGT-175 seeded four-list parity, org scope, roles and bounded result",asyn
         const gap=await lease();assert.deepEqual([gap.status,gap.turn],["gap","mine"]);
       }finally{await query("UPDATE contacts SET email=$3 WHERE org_id=$1 AND id=$2",[ORG_ID,own.contact,original]);}
     });
+    await t.test("after-start 12/24: 逾期未繳 counts a bill from the day after its due date, in the property's own time zone",async()=>{
+      const f=await fixture(a,false);
+      const debt=async(now:string)=>(await ready(a,"leases",new Date(now))).rows.find(r=>r.id===f.lease)?.debt;
+      // Due 2026-12-01 in Taipei: the last moment of that day, then the first of the next.
+      assert.equal(await debt("2026-12-01T15:59:59Z"),"0");
+      assert.equal(await debt("2026-12-01T16:00:00Z"),String(f.amount));
+      const later=(await query<{id:string}>(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status)
+        VALUES($1,$2,$3,$4,'TWD','2027-01-01','2027-01-01','open') RETURNING id::text`,[ORG_ID,f.property,f.lease,randomUUID()])).rows[0].id;
+      await query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor)
+        VALUES($1,$2,1,'rent','Synthetic rent',1,500000,500000)`,[ORG_ID,later]);
+      assert.equal(await debt("2026-12-08T04:00:00Z"),String(f.amount),"a bill that isn't due yet isn't in it");
+      assert.equal(await debt("2027-01-01T16:00:00Z"),String(f.amount+500000));
+      await query("UPDATE properties SET timezone='America/Los_Angeles' WHERE org_id=$1 AND id=$2",[ORG_ID,f.property]);
+      assert.equal(await debt("2026-12-02T07:59:59Z"),"0");
+      assert.equal(await debt("2026-12-02T08:00:00Z"),String(f.amount));
+    });
     await t.test("AC3 lease-end invoices: ended lease with collectible overdue bill joins the gated population",async()=>{
       const f=await fixture(a,false);
       const original=(await query("SELECT feature_flags FROM organizations WHERE id=$1",[ORG_ID])).rows[0].feature_flags;
