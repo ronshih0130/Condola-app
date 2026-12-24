@@ -21,7 +21,7 @@ import { runLineNow } from "./line/line-now";
 import { runLinePushes } from "./line/push-runner";
 import { vendorJobLine } from "./line/vendor-connect";
 import { vendorLineEntryEnabled } from "./line/vendor-entry";
-import { cancelVendorLine, vendorPage, vendorPageHref } from "./line/vendor-staff";
+import { cancelVendorLine, vendorPage } from "./line/vendor-staff";
 import { providerUserHash } from "./line/webhook";
 import { centerSessionOpen, centerSessionPage, centerVendorAccountPage } from "./notification-center";
 import { resetAndSeed } from "./seed";
@@ -453,7 +453,9 @@ test("AC7: who may open the vendor's page, and who gets 「取消 LINE 連結」
   const asManager = await vendorPage(manager, v.vendor);
   assert.deepEqual([asManager?.name, asManager?.line?.cancel], [v.name, null]);
   assert.deepEqual((await vendorPage(admin, before.vendor))?.line, null, "not connected yet");
-  assert.equal(await vendorPageHref(manager, v.vendor, v.ticket), `/m/vendors/${v.vendor}?ticket=${v.ticket}`);
+  // Spec-Change: asked through the repair page's own reader, which reads the link together with the rest.
+  const href = async (who: Session, j: Job) => (await loadVendorDispatch(who, j.ticket, origin))?.job?.vendorHref;
+  assert.equal(await href(manager, v), `/m/vendors/${v.vendor}?ticket=${v.ticket}`);
   // Another company, other roles and other kinds of people.
   assert.equal(await vendorPage(foreign, v.vendor), null);
   assert.equal(await vendorPage(accountant, v.vendor).catch(() => null), null);
@@ -465,8 +467,10 @@ test("AC7: who may open the vendor's page, and who gets 「取消 LINE 連結」
   await orgFlags({ maint_unit_assign: true });
   assert.equal((await db.query("SELECT app.b059_flag_on($1) AS on", [ORG_ID])).rows[0].on, true);
   assert.equal(await vendorPage(maintenance, v.vendor), null);
+  assert.equal(await href(maintenance, v), undefined);
   await db.query("UPDATE maintenance_tickets SET assigned_member_id=(SELECT id FROM org_members WHERE org_id=$2 AND user_id=$3) WHERE id=$1", [v.ticket, ORG_ID, USERS.maintenance]);
   assert.deepEqual([(await vendorPage(maintenance, v.vendor))?.name, (await vendorPage(maintenance, v.vendor))?.line?.cancel], [v.name, null]);
+  assert.equal(await href(maintenance, v), `/m/vendors/${v.vendor}?ticket=${v.ticket}`);
   await orgFlags({ maint_unit_assign: false });
   // Cancelling is refused to everybody but an administrator of this company, whatever their page showed.
   const input = { contactId: v.vendor, linkId: seen!.line!.cancel! }, was = await written();

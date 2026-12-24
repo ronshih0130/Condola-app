@@ -13,7 +13,8 @@ import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { hashVendorToken } from "./vendor-repair-rules";
-import { confirmVendorCost, submitVendorReport } from "./vendor-repair";
+import { confirmCost } from "./confirm-cost-fixture";
+import { submitVendorReport } from "./vendor-repair";
 import { respondVendorJob } from "./vendor-job";
 
 // MGT-150-AC1…AC5 (TK-RELAY / TK-RELAY-MNT) through the real readers on a cloned disposable database:
@@ -258,7 +259,7 @@ test("TK-RELAY-END real: R8 處理中; closed, resolved and cancelled end pills 
   assert.equal(closed.end, "closed"); assert.equal(closed.now, null); assert.equal(closed.why, null);
   // Spec-Change: MGT-218-AC4, the reported cost can still be confirmed on a closed repair, so 核對費用 isn't done yet.
   assert.deepEqual(closed.nodes?.filter(n => n.state !== "done").map(n => `${n.step}:${n.state}`), ["confirm_cost:next"]);
-  await confirmVendorCost(admin, h.ticket, h.job);
+  await confirmCost(admin, h.ticket, h.job);
   const settled = estimate(await loadTicketRelay(admin, h.ticket));
   assert.equal(settled.end, "closed"); assert.equal(settled.now, null); assert.equal(settled.why, null);
   assert.ok(settled.nodes?.some(n => n.step === "confirm_cost"));
