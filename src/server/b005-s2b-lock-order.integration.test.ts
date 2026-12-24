@@ -92,8 +92,7 @@ const mutations = {
   ownerArchive: {kind:"owner",sql:"UPDATE contacts SET archived_at=now() WHERE id=$1",party:false},
   ownerRole: {kind:"owner",sql:"UPDATE contacts SET is_owner=false WHERE id=$1",party:false},
 } as const;
-// Only a tenant joins with LINE (line-join-accounts).
-for(const v3 of [false,true]) for(const mode of ["web","LINE"] as const) for(const [name,m] of Object.entries(mutations).filter(([,m])=>mode==="web"||m.kind==="tenant")) {
+for(const v3 of [false,true]) for(const mode of ["web","LINE"] as const) for(const [name,m] of Object.entries(mutations)) {
   for(const first of ["mutation","accept"] as const) test(`MGT-160 PLT-56 S2B-G6 S2B-LOCK ${v3?"v3":"v2"} ${mode} ${name} ${first} first`,async()=>{
     await brand(v3);
     const f=await fixture(m.kind), l=mode==="LINE"?await line(f):null, join=await emailJoin(f);
@@ -305,14 +304,14 @@ test("MGT-160 PLT-56 S2B-LOCK issue rechecks revoked staff authority after busin
 });
 
 for(const mode of ["web","LINE"] as const) for(const field of ["contact","hash"] as const) test(`MGT-160 PLT-56 S2B-LOCK ${mode} locked ${field} scope revalidation`,async()=>{
-  const kind=mode==="LINE"?"tenant":"owner",f=await fixture(kind),l=mode==="LINE"?await line(f):null,join=await emailJoin(f);
+  const kind="owner",f=await fixture(kind),l=mode==="LINE"?await line(f):null,join=await emailJoin(f);
   await withClient(async observer=>{
     await observer.query("BEGIN");await lockPortalContact(observer,f.contact);
     const work=l?l.run():join();
     try {
       await blocked(await pid(observer),/pg_advisory_xact_lock/);
       if(field==="contact") {
-        const other=(await observer.query("INSERT INTO contacts(org_id,is_owner,is_tenant,display_name) VALUES($1,$2,NOT $2,'S2b changed scope') RETURNING id",[ORG_ID,kind==="owner"])).rows[0].id;
+        const other=(await observer.query("INSERT INTO contacts(org_id,is_owner,is_tenant,display_name) VALUES($1,true,false,'S2b changed scope') RETURNING id",[ORG_ID])).rows[0].id;
         await observer.query("UPDATE invitations SET contact_id=$2 WHERE id=$1",[f.id,other]);
       } else await observer.query("UPDATE invitations SET code_hash=encode(digest('changed-'||id::text,'sha256'),'hex') WHERE id=$1",[f.id]);
       await observer.query("COMMIT");

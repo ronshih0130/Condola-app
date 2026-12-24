@@ -6,6 +6,7 @@ import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { ownerPrivacy } from "@/server/auth";
 import { centerSessionAdmission } from "@/server/notification-center";
 import { ownerReceiptTitleView } from "@/server/owner-finance-replies";
+import { notificationLineHref } from "@/server/line/tenant-entry";
 import { ownerNavigationV3 } from "@/server/nav-v3";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
@@ -51,7 +52,7 @@ export default async function OwnerLayout({ children }: { children: React.ReactN
     const overview = await ownerHomeV1EnabledForOrg(session.orgId);
     return <OwnerShellV3 {...await readLineSwitchForShell(session.orgId, "owner")} locale={session.locale} name={session.name} firm={firm.name}
       canSwitchToTenant={Boolean(session.portals?.owner && session.portals.tenant)}
-      navigation={ownerNavigationV3(session, properties, repairPolicyIds, admission, Boolean(receiptTitle), decided, rules, overview, await m176Enabled(session), isOwnerPaymentPersona(session) && await ownerPaymentsEnabled(session))}>{children}</OwnerShellV3>;
+      navigation={ownerNavigationV3(session, properties, repairPolicyIds, admission, Boolean(receiptTitle), decided, rules, overview, await m176Enabled(session), isOwnerPaymentPersona(session) && await ownerPaymentsEnabled(session), await notificationLineHref(session.orgId, "owner"))}>{children}</OwnerShellV3>;
   }
   return <OwnerNav properties={properties} repairPolicyIds={repairPolicyIds} {...(v2 ? { v2: true } : {})}>{children}</OwnerNav>;
 }

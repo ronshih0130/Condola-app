@@ -59,6 +59,8 @@ export function createLegacyLiffAlias(persona: LinePersona, deps: { admission?: 
    if (f.persona !== persona) throw new LineError(404, "not_found");
    return (await channelOn(c, f.org_id, persona)).mode;
   }).catch(error => {
+   // The page itself shows the company's sentence (PLT-74-AC5).
+   if (route.kind === "flow" && error instanceof LineError && error.code === "contact_company") return "unified" as const;
    if (route.kind === "flow" && error instanceof LineError && [401,403,409,410].includes(error.status)) return "lost" as const;
    throw error;
   });

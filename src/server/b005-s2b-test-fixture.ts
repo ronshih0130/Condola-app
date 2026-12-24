@@ -8,8 +8,6 @@ import { query, withClient } from "./db";
 import { ORG_ID, USERS } from "./ids";
 import { joinWithCode, notForTheCode, provedJoin } from "./join-code-test-helper";
 import { sendInviteEmailCode } from "./line/invite-email-code";
-import { connectLine } from "./line/test-connect-line";
-import { createLineHandlers } from "./line/login-routes";
 import { acceptLineLink, callbackLineLogin, createLineFlow, randomProof, startLineLogin } from "./line/login-link";
 import { LineError } from "./line/login-token";
 import { hashInviteToken, issuePortalInvite, savePortalInviteSecret } from "./portal-invite";
@@ -126,14 +124,8 @@ export async function line(f: Fixture) {
   };
 }
 
-/** Joined, with LINE connected: a tenant joins with LINE, an owner by Email and connects it afterwards. */
-export async function joinedWithLine(f: Fixture) {
-  const entry=await line(f);
-  if(f.kind==="tenant") return assert.equal(await entry.run(),200);
-  assert.ok((await web(f)).ok);
-  const user=(await query("SELECT user_id::text AS id FROM contacts WHERE id=$1",[f.contact])).rows[0].id;
-  await withClient(c=>connectLine(c,createLineHandlers({resolveSecret:entry.resolve}),{user,org:ORG_ID,contact:f.contact,idToken:entry.jwt(),persona:"owner",password}));
-}
+/** Joined with LINE, a tenant or an owner. */
+export async function joinedWithLine(f: Fixture) { assert.equal(await (await line(f)).run(),200); }
 
 /** Includes all relevant refusal side effects without printing credentials. */
 export async function facts(f: Fixture) {

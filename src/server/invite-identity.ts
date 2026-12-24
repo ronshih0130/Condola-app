@@ -54,6 +54,20 @@ export async function describeInviteIdentity(
 }
 
 /**
+ * PLT-74-AC1: the properties of the owner a pending invitation is for, one that starts later included. The page asks after
+ * describeInviteIdentity has answered, and only where the invitation can be joined with LINE.
+ */
+export async function ownerInviteProperties(token: string): Promise<string[]> {
+  return query<{ name: string }>(
+    `SELECT p.name FROM invitations i JOIN properties p ON p.org_id = i.org_id
+      WHERE i.code_hash = $1 AND i.kind = 'owner' AND i.status = 'pending' AND i.expires_at > now()
+        AND EXISTS (SELECT 1 FROM property_owners o WHERE o.org_id = p.org_id AND o.property_id = p.id
+          AND o.owner_contact_id = i.contact_id AND (o.effective_to IS NULL OR o.effective_to > current_date))
+      ORDER BY p.name, p.id`, [hashInviteToken(token)],
+  ).then(result => result.rows.map(row => row.name)).catch(() => []);
+}
+
+/**
  * B-005 S1 (PLT-56-AC7): the 3.0 answer and company name for the session organization on /consent/portal?v=3.
  * One statement, read only when the 3.0 invite flow set the marker; any failure or OFF answer → null (v2 page).
  */
