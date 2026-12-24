@@ -8,6 +8,7 @@ import { FlowError } from "./errors";
 import { sessionTokenHash } from "./session";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
+import { lineSwitchOn } from "./tx-settings";
 
 // PLT-34 / B-041 S-a2.4. Run via scripts/red-on-base-db.sh on a migrated disposable DB.
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -50,7 +51,7 @@ test.after(async () => {
 });
 
 const gucs = [
-  "request.jwt.claim.sub", "request.jwt.claim.role", "app.b120_env_v2",
+  "request.jwt.claim.sub", "request.jwt.claim.role", "app.b120_env_v2", "app.line_switch",
   "app.active_org_id", "app.env", "app.session_id", "app.context_revision",
 ];
 type State = { actor: string; login: boolean; isolation: string; ro: string; gucs: Record<string, string | null> };
@@ -117,6 +118,8 @@ for (const [branch, scope, expectedOrg, env] of scopes) {
           gucs: {
             "request.jwt.claim.sub": user, "request.jwt.claim.role": "authenticated",
             "app.b120_env_v2": String(process.env.BRAND_V2 === "true"),
+            // Spec-Change: PLT-55 / G4: every own transaction says our LINE switch too (src/server/tx-settings.ts).
+            "app.line_switch": lineSwitchOn() ? "on" : "off",
             "app.active_org_id": expectedOrg, "app.env": env,
             "app.session_id": sid, "app.context_revision": revision,
           },

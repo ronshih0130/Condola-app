@@ -116,6 +116,7 @@ const openRoutes: Record<string, Record<string, string>> = {
   "api/auth/sign-out/route.ts": { POST: "Always permit leaving" },
   "api/cron/reminders/route.ts": { POST: "Cron secret, no human identity" },
   "api/cron/line-push/route.ts": { POST: "B-137 phase 0 cron secret, no human identity, no claim or outbound" },
+  "api/cron/line-now/route.ts": { POST: "PLT-55 cron secret, no human identity; closes waiting LINE messages and repeats them behind every LINE switch" },
   "api/cron/helper-ai-check/route.ts": { POST: "PLT-42 check 6: cron secret, staging and the helper test window only; a fixed made-up list, no human identity, no claim, no LINE message" },
   "api/mock-subscription/route.ts": { POST: "Loopback-only signed local mock provider fixture; environment switch and HMAC, no human identity" },
   "api/cron/purge-id-documents/route.ts": { POST: "Retention must continue" },

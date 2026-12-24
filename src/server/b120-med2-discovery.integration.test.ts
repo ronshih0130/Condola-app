@@ -10,23 +10,26 @@ import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { insertTestAuthSession } from "./test-auth-session";
 import type { Session } from "./types";
-import { providerUserHash } from "./line/webhook";
 import { createCapturedLineTransport } from "./line/transport";
 import { confirmPayment } from "./domain";
 import { runLinePushes } from "./line/push-runner";
 import type { LineRecipientResolver } from "./line/rent-pushes";
+import { link as connect, people, pepper, switches, useDatabase, workerSwitchesOn } from "./test-line-now";
 
-import { P01_HANDOFF_KINDS, runHandoffPushes } from "./line/handoff-pushes";
+// Spec-Change: PLT-55 / G4: the paged worker is the older app's. This database must still serve it after a way back. A payment result
+// stays open only for a person who is connected and listed at the save, with the Worker's switches on. So everybody here is,
+// and the "unbound" people of the backlog are those whose LINE address this worker can't read.
+import { P01_HANDOFF_KINDS, runHandoffPushes } from "./line/test-older-handoff-pushes";
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const env = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_LIVE_TRANSPORT: "true" };
-const ready = { ...env, B137_LINE_PUSH_ENABLED: "true", LINE_PUSH_MONTHLY_LIMIT: "50" };
-const origin = "https://example.invalid";
+const ready = { ...switches, ...env, LINE_PUSH_MONTHLY_LIMIT: "50" };
+workerSwitchesOn();
 const flags = ["line_platform", "line_push", "notification_delivery_v2", "line_rent_push",
   "rent_reminders_v2", "payment_results_v2", "line_repair_push", "line_dispatch_push",
   "line_tenant_portal", "line_owner_portal", "line_vendor_portal", "notification_center_v2",
   "handoff_notifications_v3", "handover_records", "repair_approvals"];
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, db: Client;
-let channel: string, provider: string, rent: { contact: string; user: string; invoice: string; due: string };
+let rent: { contact: string; user: string; invoice: string; due: string };
 const originalFetch = globalThis.fetch;
 let fetchCalls = 0;
 
@@ -40,16 +43,18 @@ async function allowContacts(value: unknown) {
   await db.query("UPDATE platform_settings SET value=CASE WHEN $1::jsonb IS NULL THEN value-'allowed_contact_ids' ELSE jsonb_set(value,'{allowed_contact_ids}',$1::jsonb) END WHERE key='line_push'",
     [value === undefined ? null : JSON.stringify(value)]);
 }
-async function linkContact(contact: string, user: string, persona: "tenant" | "owner" | "vendor") {
-  const to = "U" + randomBytes(16).toString("hex"), identityPepper = randomBytes(32).toString("hex");
+async function linkContact(contact: string, user: string, persona: "tenant" | "owner" | "vendor", org = ORG_ID) {
   await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [contact]);
-  const identity = (await db.query(`INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona,friend_state)
-    VALUES($1,$2,$3,$4,true) RETURNING id`, [channel,providerUserHash(provider,to,identityPepper),user,persona])).rows[0].id;
-  await db.query(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,login_identity_id,
-    identity_verified_at,notification_opt_in,consented_at,consent_text_key,persona)
-    VALUES($1,$2,$3,'linked',now(),true,$4,now(),true,now(),'line.binding.v1',$5)`, [ORG_ID,contact,channel,identity,persona]);
-  return { to, identityPepper };
+  await connect(contact, user, persona, 60, org);
+  await allowEverybody();
+  return { to: people.get(contact)!, identityPepper: pepper };
 }
+/** Every contact is allowed by default; the allowlist tests narrow or break it. `connect` lists only the people it connected. */
+async function allowEverybody() {
+  await db.query(`UPDATE platform_settings SET value=value||'{"enabled":true}'::jsonb||jsonb_build_object('allowed_org_ids',$1::jsonb) WHERE key='line_push'`, [JSON.stringify(pushOrgs)]);
+  await allowContacts((await db.query("SELECT id::text FROM contacts")).rows.map(r => r.id));
+}
+let pushOrgs = [ORG_ID];
 async function link() { return linkContact(rent.contact, rent.user, "tenant"); }
 test.before(async () => {
   clone = await cloneTestDatabase();
@@ -67,13 +72,9 @@ test.beforeEach(async () => {
   }
   await db.query("UPDATE organizations SET feature_flags=feature_flags-'brand_v3' WHERE id=$1", [ORG_ID]);
   for (const f of flags) await flag(f);
-  // Every org contact is allowed by default; the allowlist tests narrow or break it.
-  await allowContacts((await db.query("SELECT id::text FROM contacts WHERE org_id=$1", [ORG_ID])).rows.map(r => r.id));
-  const ch = (await db.query("SELECT id,line_provider_id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0];
-  channel = ch.id; provider = ch.line_provider_id;
-  await db.query("SELECT app.b033_liff_configure($1,'local-tenant','local-vendor','local-owner')", [channel]);
-  await db.query("SELECT app.b033_channel_verify($1)", [channel]);
-  await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180)", [channel,ORG_ID]);
+  pushOrgs = [ORG_ID];
+  await useDatabase(db);
+  await allowEverybody();
   rent = (await db.query(`SELECT c.id contact,c.user_id::text "user",i.id::text invoice,i.due_date::text due FROM invoices i
     JOIN leases l ON l.id=i.lease_id JOIN lease_parties lp ON lp.lease_id=l.id AND lp.role='primary' JOIN contacts c ON c.id=lp.contact_id
     WHERE i.org_id=$1 AND c.user_id=$2 AND l.status='active' AND i.status IN ('open','partially_paid') AND i.balance_minor>0 ORDER BY i.due_date LIMIT 1`,
@@ -123,7 +124,7 @@ async function backlog(kind: "payment_confirmed" | "payment_report_withdrawn", c
     WHERE i.org_id=$1 AND c.user_id=$2 AND c.id<>$3 ORDER BY i.id LIMIT 1`, [org, USERS.tenant, rent.contact])).rows[0];
   assert.ok(other, "MED2 fixture: distinct unbound tenant");
   await db.query("UPDATE contacts SET email='unbound@example.invalid', locale='zh-TW' WHERE id=$1", [other.contact]);
-  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [other.contact]);
+  await linkContact(other.contact, other.principal, "tenant", org);
   const actor = org === ORG_ID ? USERS.manager : USERS.coastAdmin;
   const fixtureTables = ["public.payments", "public.payment_allocations", "app.b117_report_changes"];
   await db.query("BEGIN");
@@ -167,8 +168,7 @@ async function prepare(kind: "payment_confirmed" | "payment_report_withdrawn") {
   return { skipped, target, transport, resolver };
 }
 async function run(fixture: Awaited<ReturnType<typeof prepare>>) {
-  return runLinePushes({ env: v3Env, transport: fixture.transport, resolver: fixture.resolver, origin,
-    limits: { maxClaimsPerRunner: 100 } });
+  return runHandoffPushes(ORG_ID, { env: v3Env, transport: fixture.transport, resolveRecipient: fixture.resolver, lineOnlyKinds: P01_HANDOFF_KINDS, limit: 100 });
 }
 
 for (const [name, kind] of [["MED2_100_OTHER_KINDS_THEN_PAYMENT", "payment_report_withdrawn"],
@@ -245,12 +245,13 @@ test("MED2_CONCURRENT_PAGES_WRAP_AND_LEGACY", { timeout: 60_000 }, async () => {
 });
 
 test("MED2_LOCKED_CURSOR_SKIPS_ONLY_ITS_ORG", { timeout: 60_000 }, async () => {
-  await v3Org(); await confirmedPayment();
+  await v3Org(); await link(); await confirmedPayment();
   await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v2\":true,\"brand_v3\":true}'::jsonb WHERE id=$1", [ORG2_ID]);
-  for (const key of ["line_platform", "line_push", "notification_delivery_v2", "handoff_notifications_v3", "payment_results_v2"]) {
+  for (const key of ["line_platform", "line_push", "notification_delivery_v2", "handoff_notifications_v3", "payment_results_v2", "line_rent_push", "line_tenant_portal"]) {
     await db.query("UPDATE platform_settings SET value=jsonb_set(value,'{allowed_org_ids}',value->'allowed_org_ids'||jsonb_build_array($2::text)) WHERE key=$1", [key,ORG2_ID]);
     await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG2_ID,key]);
   }
+  pushOrgs = [ORG_ID, ORG2_ID];
   await backlog("payment_confirmed", 1, ORG2_ID);
   // MED2 keys cursors by (org_id, allowed_kinds, env_v2). Lock the runner's full scope
   // even though this fixture has only a payment_confirmed event.
@@ -266,10 +267,9 @@ test("MED2_LOCKED_CURSOR_SKIPS_ONLY_ITS_ORG", { timeout: 60_000 }, async () => {
     assert.deepEqual(new Set(locked.rows[0].allowed_kinds), P01_HANDOFF_KINDS);
     assert.equal(locked.rows[0].env_v2, v3Env.BRAND_V2 === "true");
     const transport = createCapturedLineTransport({ mode: "accepted" });
-    const result = await runLinePushes({ env: v3Env, transport, resolver: async () => null, origin });
-    assert.deepEqual(result.runners.find(r => r.runner === "handoff"), {
-      runner: "handoff", orgs: 2, processed: 1, sent: 0, noRecipient: 1, outcomes: { no_recipient: 1 },
-    });
+    const deps = { env: v3Env, transport, resolveRecipient: async () => null, lineOnlyKinds: P01_HANDOFF_KINDS };
+    assert.deepEqual(await runHandoffPushes(ORG_ID, deps), []);
+    assert.deepEqual((await runHandoffPushes(ORG2_ID, deps)).map(r => r.status), ["no_recipient"]);
     assert.equal(transport.calls.length, 0);
     assert.deepEqual(await handoffRows("payment_confirmed"), before);
     const cursor = await db.query("SELECT after_claim_id FROM app.b120_line_cursors WHERE org_id=$1", [ORG2_ID]);
@@ -287,7 +287,7 @@ test("MED2_EMPTY_SCOPE_AND_GATEWAY_PRIVILEGES", { timeout: 60_000 }, async () =>
   assert.deepEqual(await runHandoffPushes(ORG_ID, { env: v3Env, transport, lineOnlyKinds: new Set<string>(),
     resolveRecipient: async () => { throw new Error("empty scope must not resolve"); } }), []);
   await allowContacts([]);
-  await runLinePushes({ env: v3Env, transport, origin });
+  await runLinePushes({ env: v3Env, transport, origin: "https://example.invalid" });
   assert.equal(transport.calls.length, 0);
   assert.equal((await db.query("SELECT count(*)::int n FROM app.b120_line_cursors")).rows[0].n, 0);
   for (const role of ["anon", "authenticated", "service_role"]) {

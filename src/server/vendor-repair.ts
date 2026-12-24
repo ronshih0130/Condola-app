@@ -13,6 +13,7 @@ import { loadOrgCountry } from "./org-country";
 import { assertPerm, can, canTicketPhotos } from "./perms";
 import { admitTicketArchiveAncestry } from "./record-archive-admission";
 import { portalInviteOrigin } from "./portal-invite";
+import { scheduleLineSend } from "./line/send-now";
 import { taipeiToday } from "./money";
 import {
   PHOTO_BUCKET,
@@ -655,6 +656,7 @@ export async function approveVendorSharing(
       { ticketId, jobId, attachmentIds: ids }, client);
     await recordVendorDispatchEvent(client, session.orgId, ticketId, jobId, "shared");
   }));
+  scheduleLineSend("vendor_job", jobId, session);
 }
 
 export async function loadVendorDispatch(session: Session, ticketId: string, origin: string) {
