@@ -327,6 +327,7 @@ test("/m/payments and /m/rent OFF render byte-identical legacy markup; ON render
     const node = ({ children, title }: { children?: React.ReactNode; title?: React.ReactNode }) => <div>{title}{children}</div>;
     const mocks = {
       "react": React, "@/components/link": { __esModule: true, default: "a" }, "@/i18n": i18n,
+      "@/i18n/lanes/brand-v3-money": requireHere("../i18n/lanes/brand-v3-money"),
       "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
       // Harness only: daily_ops_pay_confirm is OFF here; ON is in payment-list-panel.test.tsx.
       "@/server/b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: async () => v3 ? false : assert.fail("2.0 must not read the switch") },
@@ -689,6 +690,7 @@ test("MGT-136-AC1: live mount uses only the single recurring invoice projection,
   const page = compile(source("src/components/v3/m/money/page.tsx"), {
     "next/navigation": { redirect: () => assert.fail("no bill= link here") },
     "../../../../server/b086-screenshots": {}, "./screenshot": {}, "./money": { MoneyPage: view },
+    "./open-topups": { OpenTopupLine: () => null }, "../../../../server/open-topups": { openTopups: async () => ({ state: "off" }) },
     "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/staff-money": { moneyParamsV4: (params: unknown) => params, StaffMoneyV4: () => null },
     "../../../../server/line/staff-note": { paymentLineNotes: async () => new Map() }, "../../../../server/mgt195-after-confirm": {}, "./confirmed-line": {},
     "./reject-feedback": { MoneyRejectFeedback },

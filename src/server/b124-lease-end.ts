@@ -21,7 +21,8 @@ import type { Session } from "./types";
  *  - voidRequiresUnpaid (Q12): true. SQL app.b124_stop_bill (`MGT-157-AC11`); the dialog disables 作廢 with the
  *    approved line when a ticked bill has any money against it (R11-STOP-PARTPAID).
  *  - stopUnit (Q13): "bill". The ticked bills of one row (checkboxes, all ticked by default; p_invoices).
- *  - depositSettles (Q14): false until MF-3 (S2b is not built); nothing changes an invoice automatically (AC5).
+ *  - depositSettles (Q14): true. Staff add a bill to 退租結算 and sending it settles the bill (MGT-157-AC9, app.b011_settle_bills);
+ *    nothing changes an invoice automatically (AC5).
  *  - ownerWrittenOff (Q15): "exclude". The owner readers' counted patch in the migration (MGT-157-AC12).
  *  - paidPlusStopped (Q16): "chip". 「已繳」 with a small 「{帳單} 已作廢／已轉呆帳」 (R11-ROW-MIXED, moneyStopPresentation).
  */
@@ -29,7 +30,7 @@ export const B124_DEFAULTS = {
   ledgerPosting: "none",
   voidRequiresUnpaid: true,
   stopUnit: "bill",
-  depositSettles: false,
+  depositSettles: true,
   ownerWrittenOff: "exclude",
   paidPlusStopped: "chip",
 } as const;

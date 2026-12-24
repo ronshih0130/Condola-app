@@ -20,6 +20,7 @@ type Deps = { v3?: typeof brandV3ReadForOrg; transaction?: typeof svc; names?: t
  * sent settlements only; the names are an ordinary read of exactly these leases under row security.
  */
 export async function openTopups(input: Session, deps: Deps = {}): Promise<OpenTopups> {
+  if (!can(input, "pay.record")) return { state: "forbidden" };
   try {
     if (!(await (deps.v3 ?? brandV3ReadForOrg)(input.orgId))) return { state: "off" };
     const session = await guardEffectiveSession(input, "pay.record");

@@ -10,7 +10,6 @@ import type { Session } from "../../../../server/types";
 import { MoneyPage } from "./money";
 import { OpenTopupLine } from "./open-topups";
 import { openTopups } from "../../../../server/open-topups";
-import { can } from "../../../../server/perms";
 import { leaseEndUi } from "./lease-end";
 import { NotificationContextLine, NotificationStyles } from "../../notifications/notifications";
 import { fromNotification, readNotificationContext } from "../../../../lib/notification-context";
@@ -76,7 +75,7 @@ async function MoneyMonthBody({ session, params: given, payConfirm }: { session:
   const flag = await leaseEndEnabledForOrg(session.orgId).catch(() => false) === true;
   // MGT-169-AC3 (with daily_ops_pay_confirm): the 來源 line 「回報未通過・{日期}」 needs the rejected-report read.
   const [data, open] = await Promise.all([readMoneyPage(session, params, payConfirm ? { leaseEnd: flag, rejected: true } : { leaseEnd: flag }),
-    can(session, "pay.record") ? openTopups(session) : null]);
+    openTopups(session)]);
   if (data.elsewhere) redirect(data.elsewhere);
   // B-064 PLT-43-AC8 (via=n only): the money-month parent of a staff payment or rent notification: the line and the
   // bill row (lease) highlighted. Without via=n nothing changes.
@@ -163,12 +162,12 @@ async function MoneyMonthBody({ session, params: given, payConfirm }: { session:
   }
   const { markedInvoices: _markedInvoices, ...pageData } = data;
   void _markedInvoices;
-  const topups = open ? <OpenTopupLine open={open} locale={session.locale} retryHref={moneyHref(data.month, data.tab, data.cursor)} linkClass={ops && v4 ? "b4-lk" : undefined} /> : undefined;
+  const topups = open.state === "ready" && open.rows.length > 0 || open.state === "unavailable" ? <OpenTopupLine open={open} locale={session.locale} retryHref={moneyHref(data.month, data.tab, data.cursor)} linkClass={ops && v4 ? "b4-lk" : undefined} /> : undefined;
   const page = ops && v4
-    ? <StaffMoneyV4 topups={topups} session={session} {...pageData} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} billLog={params.billLog} />
+    ? <StaffMoneyV4 {...(topups ? { topups } : {})} session={session} {...pageData} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} billLog={params.billLog} />
     : ops
-    ? <MoneyPage topups={topups} session={session} {...pageData} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
-    : <MoneyPage topups={topups} session={session} {...pageData} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
+    ? <MoneyPage {...(topups ? { topups } : {})} session={session} {...pageData} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
+    : <MoneyPage {...(topups ? { topups } : {})} session={session} {...pageData} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
   // One top-level shape whether or not lease-end rows are present.
   // eslint-disable-next-line @next/next/no-css-tags
   return <>{leaseEnd ? <link rel="stylesheet" href="/brand/v3/lease-end.css" /> : null}{page}</>;

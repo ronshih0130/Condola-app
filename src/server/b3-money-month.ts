@@ -309,7 +309,7 @@ SELECT c.today::text, c.timezone,
            FROM counted_bills GROUP BY currency) t) AS totals,
        (SELECT coalesce(jsonb_agg(o ORDER BY o.currency), '[]'::jsonb) FROM (
          SELECT currency, sum(remaining)::text AS "amountMinor"
-           FROM counted_bills WHERE filter_status = 'overdue' GROUP BY currency) o) AS overdue,
+           FROM ${rows} WHERE filter_status = 'overdue' GROUP BY currency) o) AS overdue,
        (SELECT coalesce(jsonb_agg(f ORDER BY f.status, f.currency), '[]'::jsonb) FROM (
          SELECT filter_status AS status, currency, count(*)::int AS count,
                 sum(total - settled)::text AS "totalMinor", sum(confirmed)::text AS "confirmedMinor",

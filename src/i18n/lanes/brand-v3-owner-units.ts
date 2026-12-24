@@ -33,7 +33,7 @@ const copy = {
     title: "My properties",
     tenantHidden: "Tenant",
     paid: "Payment confirmed",
-    settled: "Deducted from deposit",
+    settled: "Deducted from security deposit",
     partial: (rest: string) => `Partially paid · ${rest} to go`,
     overdue: "Overdue",
     vacant: (days: number) => `Vacant ${days} ${days === 1 ? "day" : "days"}`,

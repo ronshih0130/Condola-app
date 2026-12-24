@@ -26,7 +26,7 @@ const zh = {
 const en: typeof zh = {
   headline: "{month}: {total} bills due, {paid} confirmed paid.", month: "{month}",
   all: "All", yours: "Your turn", overdue: "Overdue", future: "Not due", paid: "Paid",
-  settled: "Deducted from deposit",
+  settled: "Deducted from security deposit",
   reported: "Payment details submitted · awaiting confirmation", due_today: "Due", other: "Payment details not linked to this month",
   partial: "Partially paid", partialAmounts: "Paid {paid} · Remaining {balance}",
   property: "Property · tenant", due: "Due", status: "Status", source: "Source", turn: "Whose turn",

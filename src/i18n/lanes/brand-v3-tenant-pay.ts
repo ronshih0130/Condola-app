@@ -94,7 +94,7 @@ const copy = {
     message: "Send a message",
     historyTitle: "Earlier payments",
     leaseWaiting: "{amount} has been reported for this lease and is waiting for confirmation.",
-    stopped: { void: "Voided", written_off: "{company} no longer asks you to pay this", settled: "Deducted from deposit", nothingDue: "You have nothing to pay right now." }, // draft English
+    stopped: { void: "Voided", written_off: "{company} no longer asks you to pay this", settled: "Deducted from security deposit", nothingDue: "You have nothing to pay right now." }, // draft English
     history: { confirmed: "Confirmed", submitted: "Waiting to be confirmed", rejected: "Not accepted", recorded: "Recorded", reversed: "Confirmation reversed", withdrawn: "Withdrawn", replaced: "Edited" },
     billOverdue: "Overdue",
     by: { own: "Reported by you", company: "Recorded by {company}", bank: "Matched from the bank" },
