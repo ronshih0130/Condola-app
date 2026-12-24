@@ -80,6 +80,7 @@
   "src/server/waiting-report-rows.ts#waitingReportRows": "pay.record",
   "src/server/waiting-report-rows.ts#recordedReportIds": "pay.record",
   "src/server/waiting-report-rows.ts#matchReportHref": "bank.reconcile",
+  "src/server/bank-match-rows.ts#bankMatchRows": "bank.reconcile",
   "src/server/actions.ts#actionConfirmPayment": "pay.record",
   "src/server/actions.ts#actionRejectPayment": "pay.record",
   "src/server/actions.ts#actionImportCsv": "bank.reconcile",
