@@ -11,6 +11,7 @@ import { isUuid } from "./repair-rules";
 import { displaySampleName } from "./sandbox-data";
 import type { Session } from "./types";
 import { vendorLinkOn } from "./vendor-link-rules";
+import { REPAIR_HAS_EXPENSE_SQL, reportedCostStands } from "./vendor-repair-rules";
 import { estimateRelay, maintenanceRelay, type Decision, type EstimateRelay, type MaintenanceRelay } from "../lib/b3-ticket-relay";
 
 export type TicketRelay =
@@ -58,7 +59,7 @@ async function readEstimateFacts(input: Session, ticketId: string, decidedBy: st
   const native = session.customRole?.nativeRole ?? session.role;
   if (session.kind !== "staff" || !native || !["admin", "manager"].includes(native)) throw new FlowError("errors.forbidden");
   return tx(session.userId, client => withEffectiveReadAuthority(client, session, "tickets.update", async () => {
-    const row = await maybe<EstimateRead & { waiting: boolean; featureFlags: unknown; vendorLink: unknown }>(client, `SELECT t.status::text AS status, vc.display_name AS vendor,
+    const row = await maybe<EstimateRead & { waiting: boolean; featureFlags: unknown; vendorLink: unknown; costReported: boolean; payer: string; cost: string | null; reportedCost: string | null; hasExpense: boolean }>(client, `SELECT t.status::text AS status, vc.display_name AS vendor,
          rc.display_name AS tenant,
          j.id AS "currentJobId", to_jsonb(j.created_at) #>> '{}' AS "currentJobCreatedAt",
          coalesce(j.sharing_approved_at IS NULL AND j.expires_at > now(), false) AS waiting,
@@ -69,6 +70,8 @@ async function readEstimateFacts(input: Session, ticketId: string, decidedBy: st
          coalesce(lj.reported_at IS NOT NULL, false) AS "jobReported",
          coalesce(lj.confirmed_at IS NOT NULL, false) AS "jobConfirmed",
          coalesce(j.id IS NOT NULL AND j.reported_at IS NOT NULL AND j.confirmed_at IS NULL, false) AS "pendingCost",
+         coalesce(j.reported_at IS NOT NULL, false) AS "costReported", t.cost_bearer::text AS payer, t.final_cost_minor::text AS cost, j.reported_cost_minor::text AS "reportedCost",
+         ${REPAIR_HAS_EXPENSE_SQL} AS "hasExpense",
          CASE WHEN $3::uuid IS NOT NULL THEN
            (SELECT c.display_name FROM property_owners po
               JOIN contacts c ON c.org_id = po.org_id AND c.id = po.owner_contact_id
@@ -92,7 +95,9 @@ async function readEstimateFacts(input: Session, ticketId: string, decidedBy: st
           ORDER BY h.created_at DESC, h.id DESC LIMIT 1) lj ON true
       WHERE t.org_id = $1 AND t.id = $2`, [session.orgId, ticketId, decidedBy]);
     if (!row) return null;
-    const { waiting, featureFlags, vendorLink, ...facts } = row;
+    const { waiting, featureFlags, vendorLink, costReported, payer, cost, reportedCost, hasExpense, ...facts } = row;
+    // On a closed repair 核對費用 waits until the cost is settled, also when what the button booked was voided.
+    if (row.status === "closed") facts.pendingCost = costReported && reportedCostStands({ status: row.status, payer, cost, hasExpense }, reportedCost) !== "done";
     // Older links need no sharing step, as on 今天.
     return { ...facts, currentUnshared: waiting && vendorLinkOn(vendorLink, featureFlags, session.orgId) };
   }),
