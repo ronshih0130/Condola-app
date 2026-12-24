@@ -53,8 +53,8 @@ function validPhoneUrl(value: unknown): value is string {
   response_type: "code", redirect_uri: location.origin + "/api/line/login/callback", code_challenge_method: "S256",
  };
  if (Object.entries(required).some(([key, expected]) => params.get(key) !== expected)) return false;
- // Only a tenant's invitation has this page. The short list comes while the company's switch is off, or from an older server.
- if (![linePermissions("tenant", true), linePermissions("tenant", false)].includes(params.get("scope") ?? "")) return false;
+ // Only a tenant's or an owner's invitation has this page. The short list comes while the company's switch is off, or from an older server.
+ if (![linePermissions("tenant", true), linePermissions("owner", true), linePermissions("tenant", false)].includes(params.get("scope") ?? "")) return false;
  if (!/^[\w-]+$/.test(params.get("client_id") ?? "") || !/^p75_[\w-]{43}$/.test(params.get("state") ?? "")
   || !["code_challenge", "nonce"].every(key => /^[\w-]{43}$/.test(params.get(key) ?? ""))) return false;
  return [...params].length === 8 + (params.get("disable_auto_login") === "true" ? 1 : 0) + (params.get("bot_prompt") === "normal" ? 1 : 0);
@@ -191,7 +191,7 @@ export async function startLineInvite(
 ): Promise<void> {
  const csrf = await bootstrapLineInvite({ orgId, persona });
  const response = await fetch("/api/line/flows", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ purpose: "invite", inviteToken: token, csrf, ...(persona === "tenant" ? { handoff: "true" } : {}) }) });
+  body: JSON.stringify({ purpose: "invite", inviteToken: token, csrf, handoff: "true" }) });
  const result = await response.json();
  if (response.ok && typeof result.handoffUrl === "string") {
   if (!handoffUrlPattern.test(result.handoffUrl)) throw new Error("unavailable");

@@ -998,7 +998,7 @@ test("PLT-59 /login and invite card: only an admitted tenant scope with both fla
    join: async () => join, brand: async () => brand,
   }), join && brand);
  }
- assert.equal(await lineCardEnabled("org", {
+ assert.equal(await lineCardEnabled({ orgId: "org", persona: "tenant" }, {
   admit: async () => null, tx: async () => assert.fail("OFF must not open another transaction"),
   join: async () => true, brand: async () => true,
  }), false);
