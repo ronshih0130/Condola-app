@@ -129,7 +129,7 @@ const TOTALS = `WITH selected AS (
     FROM public.invoices i
    WHERE i.org_id=$1 AND i.period_start >= $2::date AND i.period_start < $2::date + interval '1 month'
 ), bills AS (
-  SELECT * FROM selected WHERE status IN ('open','partially_paid','paid')
+  SELECT * FROM selected WHERE status IN ('open','partially_paid','paid','written_off')
 ), allocated AS (
   SELECT a.invoice_id,sum(a.amount_minor) AS confirmed,
          bool_or(p.currency<>i.currency OR p.lease_id<>i.lease_id) AS invalid
@@ -137,17 +137,19 @@ const TOTALS = `WITH selected AS (
     JOIN public.payments p ON p.org_id=a.org_id AND p.id=a.payment_id AND p.status='confirmed'
    GROUP BY a.invoice_id
 ), reviewed AS (
-  SELECT i.currency, i.total_minor AS billed, coalesce(a.confirmed,0) AS confirmed,
+  -- MGT-157-AC15: of a written-off bill, what was received before stays in its month, as billed and as confirmed.
+  SELECT i.currency, CASE WHEN i.status='written_off' THEN a.confirmed ELSE i.total_minor END AS billed, coalesce(a.confirmed,0) AS confirmed,
        CASE WHEN i.status IN ('open','partially_paid') THEN i.balance_minor ELSE 0 END AS outstanding,
-       CASE WHEN a.invalid
+       CASE WHEN i.status<>'written_off' AND (a.invalid
          OR i.paid_minor<>coalesce(a.confirmed,0) OR i.balance_minor<0
          OR (i.status='paid' AND (i.balance_minor<>0 OR i.total_minor<=0))
          OR (i.status='open' AND i.paid_minor<>0)
-         OR (i.status='partially_paid' AND (i.paid_minor=0 OR i.balance_minor=0))
+         OR (i.status='partially_paid' AND (i.paid_minor=0 OR i.balance_minor=0)))
          THEN i.invoice_number END AS issue
   FROM bills i LEFT JOIN allocated a ON a.invoice_id=i.id
+  WHERE i.status<>'written_off' OR a.confirmed>0
   UNION ALL
-  -- Drafts require review. B-124 written_off and void are terminal.
+  -- Drafts require review. B-124 written_off and void are terminal: neither holds up a close.
   SELECT currency,0,0,0,invoice_number FROM selected
    WHERE status = 'draft'
 )

@@ -25,6 +25,7 @@ import { dashboard } from "./queries";
 import { remindersNamed } from "./reminders-not-sent";
 import { SharedRead, type Answers, type Ask, type ReadSettings } from "./shared-read";
 import { tenantThreadCreateOn } from "./tenant-thread";
+import { ENDED_BILLS_SQL, withEndedBills, type EndedBill } from "./today-ended-bills";
 import { readTodayMonthlyTurn, readTodayTurn, readTodayTurns, TODAY_READS, todayAccess, type TodayFigure } from "./today-v3";
 import type { Session } from "./types";
 import { vendorLinkOn } from "./vendor-link-rules";
@@ -138,8 +139,10 @@ type Numbers = {
   repairs: RepairFactRow[] | null;
 };
 type NumberKey = keyof Numbers;
-/** This month's bill of every rented space: rentRoll()'s rows, joins and amounts, with only the columns the figure adds up. */
-const MONTH_BILLS_SQL = `SELECT coalesce(jsonb_agg(to_jsonb(b)), '[]'::jsonb) AS bills FROM (SELECT p.currency, l.id::text AS lease_id, coalesce(inv.due, 0)::text AS due, coalesce(inv.received, 0)::text AS received
+/** This month's bill of every rented space: rentRoll()'s rows, joins and amounts, with only the columns the figure adds up; and
+ * beside them what leases that are over add to it. $1 org, $2 lease_end_invoices. */
+const MONTH_BILLS_SQL = `SELECT (SELECT coalesce(jsonb_agg(to_jsonb(e)), '[]'::jsonb) FROM (${ENDED_BILLS_SQL}) e) AS ended,
+  coalesce(jsonb_agg(to_jsonb(b)), '[]'::jsonb) AS bills FROM (SELECT p.currency, l.id::text AS lease_id, coalesce(inv.due, 0)::text AS due, coalesce(inv.received, 0)::text AS received
   FROM properties p
   JOIN units u ON u.property_id = p.id
   LEFT JOIN rooms r ON r.unit_id = u.id AND r.archived_at IS NULL AND u.rental_mode = 'by_room'
@@ -211,9 +214,9 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
   const month: Ask<Admission, TodayMonthly> = { ...FIGURE, by: figuresBy,
     ask: ({ period, currency }) => {
       if (!period || !currency) throw new Error("Missing monthly context");
-      return { sql: MONTH_BILLS_SQL, values: [org] };
+      return { sql: MONTH_BILLS_SQL, values: [org, gate.state === "ready" && leaseEndSwitchOn(gate.switches)] };
     },
-    from: (row: { bills: (BillRow & { lease_id: string })[] }, { period, currency }) => ({ rows: row.bills, month: Number(period!.slice(5)), defaultCurrency: currency! }) };
+    from: (row: { bills: (BillRow & { lease_id: string })[]; ended: EndedBill[] }, { period, currency }) => ({ rows: withEndedBills(row.bills, row.ended), month: Number(period!.slice(5)), defaultCurrency: currency! }) };
 
   /** The small numbers. Refused or switched off is decided here, exactly as each reader decides it.
    * `repairIds`: the repairs whose titles are still to be read, or null. */

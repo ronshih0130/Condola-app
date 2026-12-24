@@ -93,6 +93,21 @@ test("「看紀錄」 opens a panel and never lines inside the row", () => {
   assert.match(row(ended, "s"), /已轉呆帳/); assert.match(row(ended, "s"), /NT\$9,500/); assert.doesNotMatch(row(ended, "s"), /已經搬走/); assert.match(ended, /<dialog.*陳安禾把12 月租金轉呆帳・原因：已經搬走。/);
 });
 
+test("MGT-157-AC15: a bill written off after a part was paid says what was received, on the phone and on the computer, under 「已繳」 too", () => {
+  const facts = { ended: true, endDate: "2026-12-10", bills: [], canStop: false, canVoid: false, counted: false, stop: { count: 1, amountMinor: "500000", kind: "written_off", items: [{ charge: "rent", kind: "written_off" }] } } as unknown as MoneyMonthBill["leaseEnd"];
+  const some = bill("stopped", "some", { leaseEnd: facts, totalMinor: "400000", confirmedMinor: "400000", remainingMinor: "0" }), none = bill("stopped", "none", { leaseEnd: facts, totalMinor: "0", remainingMinor: "0" });
+  const filteredTotals = [{ status: "paid" as const, currency: "TWD", count: 1, totalMinor: "400000", confirmedMinor: "400000", remainingMinor: "0" }], leaseEnd = { ui: leaseEndUi, canStop: true, canRead: true, remind: true, history: null };
+  const cells = (html: string, id: string) => [...(new RegExp(`<tr[^>]*id="bill-${id}".*?</tr>`).exec(html)?.[0] ?? assert.fail(`no line ${id}`)).matchAll(/<td class="r num">([^<]*)/g)].map((m) => m[1]);
+  const html = page({ bills: bills([some, none], { filteredTotals }), leaseEnd });
+  assert.match(row(html, "some"), /已轉呆帳.*data-testid="money-received-amount">已繳 NT\$4,000</); assert.doesNotMatch(row(html, "none"), /money-received-amount/);
+  assert.deepEqual([cells(html, "some"), cells(html, "none")], [["—", "NT$4,000", "—"], ["—", "—", "—"]]); assert.doesNotMatch(html, /寄提醒|不再收這筆/);
+  const paid = page({ tab: "paid", bills: bills([some, none], { filteredTotals }), leaseEnd }); assert.match(paid, /id="bill-some"/); assert.doesNotMatch(paid, /id="bill-none"/);
+  // The same row in 3.0, on the computer.
+  const old = renderToStaticMarkup(<AppRouterContext.Provider value={router}><MoneyPage session={session()} month="2026-12" tab="all" bills={bills([some, none], { filteredTotals })} reports={reports([])} leaseEnd={leaseEnd} /></AppRouterContext.Provider>);
+  const line = (id: string) => [...(new RegExp(`<tr[^>]*id="bill-${id}".*?</tr>`).exec(old.slice(old.indexOf("data-testid=\"money-wide\"")))?.[0] ?? assert.fail(id)).matchAll(/<td class="v3-wide-number">([^<]*)/g)].map((m) => m[1]).slice(0, 3);
+  assert.deepEqual([line("some"), line("none")], [["—", "NT$4,000", "—"], ["—", "—", "—"]]);
+});
+
 test("「不再收這筆」 is the same button with the same dialog in 3.0 and in 4.0", () => {
   const leaseEnd = { ended: true, endDate: "2026-12-10", stop: null, bills: [{ id: "i", charge: "rent", amountMinor: "950000", paid: false }], canStop: true, canVoid: true, counted: true } as unknown as MoneyMonthBill["leaseEnd"];
   const props = { session: session(), month: "2026-12", tab: "all" as const, bills: bills([bill("overdue", "a", { leaseEnd })]), reports: reports([]), payConfirm: true, leaseEnd: { ui: leaseEndUi, canStop: true, canRead: true, remind: true, history: null } };
