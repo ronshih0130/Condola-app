@@ -36,14 +36,15 @@ export function propertyTargetsSql(org: string, property: string) {
 }
 
 /** The one lease a room shows (MGT-202-AC5c). 0: who lives there today, an active lease that has started and whose tenant hasn't left; of several the
- * last to start. 1: who comes next, a lease that hasn't started or isn't signed by everybody; the earliest start, and on the same day the one
- * further on in signing. 2: only a tenant who has left (MGT-231). The number of the lease decides nothing but a full tie. */
+ * last to start. 1: who comes next, signed for a later start or being signed, the earliest start first. 2: a draft, the earliest start first; it never
+ * hides a lease that somebody is bound by, and the counts 「出租 x／y」 go on agreeing. 3: only a tenant who has left (MGT-231). The number of
+ * the lease decides nothing but a full tie. */
 export function propertyLeaseStatusSql(org: string, property: string, projection: "status" | "id" | "end_date" | "renewal_status" = "status") {
-  return `(SELECT l.${projection}::text FROM leases l CROSS JOIN LATERAL (SELECT CASE WHEN l.status<>'active' THEN 1 WHEN ${TENANT_LEFT_SQL} THEN 2 WHEN ${STARTED_SQL} THEN 0 ELSE 1 END AS turn) o WHERE l.org_id=${org} AND l.property_id=${property} AND l.unit_id=t.unit_id
+  return `(SELECT l.${projection}::text FROM leases l CROSS JOIN LATERAL (SELECT CASE l.status WHEN 'draft' THEN 2 WHEN 'pending_signature' THEN 1 ELSE CASE WHEN ${TENANT_LEFT_SQL} THEN 3 WHEN ${STARTED_SQL} THEN 0 ELSE 1 END END AS turn OFFSET 0) o WHERE l.org_id=${org} AND l.property_id=${property} AND l.unit_id=t.unit_id
  AND ((t.kind='room' AND l.target_room_id=t.id) OR (t.kind='whole_unit' AND l.target_unit_id=t.id))
  AND l.status IN ('draft','pending_signature','active')
- ORDER BY o.turn,CASE WHEN o.turn=1 THEN l.start_date-date '2000-01-01' ELSE date '2000-01-01'-l.start_date END,
- CASE l.status WHEN 'active' THEN 0 WHEN 'pending_signature' THEN 1 ELSE 2 END,l.id LIMIT 1)`;
+ ORDER BY o.turn,CASE WHEN o.turn IN (1,2) THEN l.start_date-date '2000-01-01' ELSE date '2000-01-01'-l.start_date END,
+ CASE l.status WHEN 'active' THEN 0 ELSE 1 END,l.id LIMIT 1)`;
 }
 
 /** One target `t` of propertyTargetsSql is rented today. */

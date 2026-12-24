@@ -9,6 +9,7 @@ import { tx } from "./db";
 import { FlowError } from "./errors";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
+import { propertyRentedSql, propertyTargetsSql } from "./property-occupancy";
 import type { Session } from "./types";
 
 // Mac only. Fully migrated disposable clone; no migrations, seed or send adapters.
@@ -310,6 +311,8 @@ test("MGT-202-AC5c: with several leases a room shows who lives there today, then
     const own = (await db.query("SELECT end_date::text AS e,status::text AS s,rent_amount_minor::text AS r FROM leases WHERE id=$1", [row.leaseId])).rows[0];
     assert.deepEqual([row.endDate, row.leaseStatus, rents[room].amount], [own.e, own.s, own.r]);
     assert.deepEqual([listed.leaseId, listed.leaseStatus, listed.endDate, listed.rent?.amount], [row.leaseId, own.s, own.e, own.r]);
+    // The page counts the room as every other 「出租 x／y」 does, also when another lease than the shown one is the reason.
+    assert.equal(row.occupied, (await db.query(`SELECT ${propertyRentedSql("$1", "$2::uuid")} AS r FROM (${propertyTargetsSql("$1", "$2::uuid")}) t`, [f.org, f.property])).rows[0].r, given[at][0]);
     return given[at][0];
   };
   const cases: [string, Given[]][] = [
@@ -324,7 +327,9 @@ test("MGT-202-AC5c: with several leases a room shows who lives there today, then
     ["over, no move-out", [["over, no move-out", "active", -300, 0], ["starts tomorrow", "active", 1, 400]]],
     ["the later of two that have started", [["the earlier", "active", -300, -100], ["the later of two that have started", "active", -99, 400]]],
     ["the earliest start", [["a later start", "active", 200, 400], ["the earliest start", "pending_signature", 9, 100], ["the last start", "draft", 500, 600]]],
-    ["further on in signing", [["a draft of the same day", "draft", 9, 400], ["further on in signing", "pending_signature", 9, 400]]],
+    ["signed for later", [["a forgotten draft", "draft", -500, 400], ["signed for later", "active", 9, 400]]],
+    ["being signed", [["a draft with an earlier start", "draft", 5, 400], ["being signed", "pending_signature", 9, 400]]],
+    ["the earlier draft", [["the later draft", "draft", 20, 400], ["the earlier draft", "draft", 9, 400], ["left", "active", -300, 8, -1]]],
     ["the last to leave", [["left long ago", "active", -900, -500, -500], ["the last to leave", "active", -300, 8, -1]]],
   ];
   // At any hour one of these two calendars has another date than the server.
