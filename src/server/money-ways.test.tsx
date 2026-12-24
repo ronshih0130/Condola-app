@@ -47,12 +47,14 @@ test("MGT-232-AC2: a switch that can't be read is no link, and is asked only for
   await moneyWays(custom(["stmt.view"]), "2026-12", BACK, switches); assert.deepEqual(asked, ["record"]);
 });
 
-test("MGT-232-AC3/AC4: the preview takes the month along, the electricity none, and 「返回」 leads back to 收款", async () => {
-  const of = async (month: string) => Object.fromEntries((await moneyWays(session("admin"), month, BACK, { bills: answer(true), record: answer(true) })).map(way => [way.key, way.href]));
+test("MGT-232-AC3/AC4: the preview takes the current month or a later one along, never an earlier one; the electricity none; and 「返回」 leads back to 收款", async () => {
+  const of = async (month: string) => Object.fromEntries((await moneyWays(session("admin"), month, BACK, { bills: answer(true), record: answer(true) }, "2026-12")).map(way => [way.key, way.href]));
   const december = await of("2026-12");
   assert.deepEqual([december.bills, december.utilities], ["/m/payments/bills?month=2026-12", "/m/rent/utilities"]);
   assert.equal(recordMoneyBackHref(new URL(december.record, "https://example.invalid").searchParams.get("from")), BACK);
-  assert.equal((await of("9999-12")).bills, "/m/payments/bills");
+  assert.equal((await of("2027-01")).bills, "/m/payments/bills?month=2027-01");
+  for (const month of ["2026-11", "2025-12", "0001-01", "9999-12"]) assert.equal((await of(month)).bills, "/m/payments/bills", month);
+  assert.equal((await of("2026-11")).utilities, "/m/rent/utilities");
 });
 
 test("MGT-232-AC1/AC5/AC6: both looks show the links at the top, in every state of the list, and nothing when there are none", async () => {

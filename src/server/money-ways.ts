@@ -5,6 +5,7 @@ import { recordMoneyEnabledForOrg } from "./b074-quick-action-access";
 import { billPreviewEnabledForOrg } from "./b169-bills";
 import { BILLS_PATH, billsHref, validBillMonth } from "./b169-paths";
 import { companySwitchOn } from "./company-switches";
+import { taipeiToday } from "./money";
 import { can, noPermHref, type PermKey } from "./perms";
 import type { Session } from "./types";
 
@@ -22,14 +23,15 @@ const pageSwitches = {
 /**
  * MGT-232: the links after 「待確認繳款」, in their order. A link is here only where its page would open and this person can
  * do its work there: the route's right, the page's right and the page's switch. A switch that is off, or can't be read, is
- * no link. `back` is the money page with its month and tab.
+ * no link. (The money page itself exists only with brand_v3, which both switched pages need too.) `back` is the money page with its month and tab.
  */
-export async function moneyWays(session: Session, month: string, back: string, switches = pageSwitches): Promise<MoneyWay[]> {
+export async function moneyWays(session: Session, month: string, back: string, switches = pageSwitches, current = taipeiToday().slice(0, 7)): Promise<MoneyWay[]> {
   if (session.kind !== "staff" || session.needsSandbox) return [];
   const t = makeT(session.locale), may = (path: string, right: PermKey) => noPermHref(path, session) === null && can(session, right);
   const ways: MoneyWay[] = [];
+  // Never a month before the current one: 「產生」 would bill again what was collected before Condola. The preview's own arrows stop there too.
   if (may(BILLS_PATH, "stmt.generate") && await switches.bills(session.orgId))
-    ways.push({ key: "bills", href: validBillMonth(month) ? billsHref(month) : BILLS_PATH, label: mgt169Copy(session.locale).billsTitle });
+    ways.push({ key: "bills", href: validBillMonth(month) && month >= current ? billsHref(month) : BILLS_PATH, label: mgt169Copy(session.locale).billsTitle });
   // No month: at the start of a month the electricity is last month's, and the page keeps its own choice.
   if (may(UTILITIES_PATH, "leases.edit")) ways.push({ key: "utilities", href: UTILITIES_PATH, label: t("i_utility_title") });
   // The page has Chinese words only.
