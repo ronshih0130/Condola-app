@@ -106,7 +106,15 @@ export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [st
     ],
     [
       "",
-      "import { redirect } from \"next/navigation\";\n"
+      "import { cookies } from \"next/headers\";\nimport { redirect } from \"next/navigation\";\nimport { LineJoinNotice } from \"@/components/line-join-notice\";\nimport { joinedNoticeCookieName } from \"@/lib/cookie-names\";\n"
+    ],
+    [
+      "",
+      "  const joined = joinedNoticeCookieName();\n"
+    ],
+    [
+      "",
+      "    {(await cookies()).get(joined)?.value === session.orgId ? <LineJoinNotice cookieName={joined} company={privacy.name} locale={session.locale} /> : null}\n"
     ],
     [
       "",

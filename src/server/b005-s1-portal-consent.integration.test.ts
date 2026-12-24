@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { acceptInvite, describeInvite } from "./auth";
+import { provedJoin } from "./join-code-test-helper";
 import { query } from "./db";
 import { readConsent, consentCoversCurrent } from "./consent";
 import { resolveEntryLocation } from "./consent-gate";
@@ -55,9 +56,10 @@ test("S1-R05 a client `consent` field on the legacy path (consent=true, no recor
 });
 
 test("PLT-56-AC6 a ticked consent on the 3.0 Email join is recorded once, for the accepting account", async () => {
+  await query(`UPDATE organizations SET feature_flags = feature_flags || '{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id = $1`, [ORG_ID]);
   const invite = await tenantInvite();
   const before = await total();
-  assert.equal((await acceptInvite(invite.token, "", "Fresh1234", "Fresh1234", meta, "", "", true, false, true)).ok, true);
+  assert.equal((await acceptInvite(invite.token, "", "Fresh1234", "Fresh1234", meta, "", "", true, false, await provedJoin(invite.token))).ok, true);
   const user = await userOf(invite.contact_id);
   const mine = Number((await query<{ n: string }>(
     `SELECT count(*)::text AS n FROM public.consents WHERE user_id = $1 AND source = 'portal'`, [user])).rows[0].n);
