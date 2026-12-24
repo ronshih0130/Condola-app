@@ -79,5 +79,21 @@ test("a repair that changes while its form is open: untouched fields follow, typ
   await field("postExpense").check();
   await change({ final_cost: 500000 });
   const expense = await sends({});
-  assert.deepEqual([expense.postExpense, expense.seenFinalCost], ["on", "3500"]);
+  assert.deepEqual([expense.postExpense, expense.finalCost, expense.seenFinalCost, expense.costBearer, expense.seenCostBearer], ["on", "3500", "3500", "owner", "owner"]);
+  await expect(field("finalCost")).toHaveValue("5000");
+  await expect(field("seenFinalCost")).toHaveValue("5000");
+
+  // Changed and changed back while staff had chosen something else: a refused save goes back to what is stored.
+  await change({ status: "assigned" });
+  await field("status").selectOption("on_hold");
+  await change({ status: "closed" });
+  await change({ status: "assigned" });
+  const back = await sends({});
+  assert.deepEqual([back.status, back.seenStatus], ["on_hold", "assigned"]);
+  await expect(field("status")).toHaveValue("assigned");
+  // The answer to a save brings a third status at the same moment.
+  await field("status").selectOption("on_hold");
+  await change({ status: "closed" });
+  await sends({ status: "open" });
+  for (const name of ["status", "seenStatus"]) await expect(field(name)).toHaveValue("open");
 });
