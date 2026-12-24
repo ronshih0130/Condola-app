@@ -59,8 +59,8 @@ const matters: [string, LinePersona, string, string, "" | "flow" | "invite" | "j
 /** What the page carries for the ways that end without a sign-in, from the page itself. */
 async function panels() {
  const served = await createUnifiedLiffHandlers({ admission: async () => ({ channel: { liff_id: liffId }, scopes: [] }) as unknown as EntryAdmission }).GET(new Request(origin + "/liff"));
- const { fallbackPanel, incompletePanel, incompleteJoinPanel, loadFailedPanel } = JSON.parse(/id="line-bootstrap">(.*?)<\/script>/.exec(await served.text())![1]);
- return { fallbackPanel, incompletePanel, incompleteJoinPanel, loadFailedPanel };
+ const { fallbackPanel, incompletePanel, incompleteJoinPanel, loadFailedPanel, reauthCopy } = JSON.parse(/id="line-bootstrap">(.*?)<\/script>/.exec(await served.text())![1]);
+ return { fallbackPanel, incompletePanel, incompleteJoinPanel, loadFailedPanel, reauthCopy };
 }
 
 /** One browser. `member` is the LINE account that belongs to the company; `line.who` the one that answers at LINE. */
@@ -68,7 +68,7 @@ async function browserOf(t: TestContext, engine: string, inLine = false) {
  const launched = engine === "chromium" ? await launchMountedBrowser() : await webkit.launch({ timeout: 60000 });
  t.after(() => launched.close());
  const context = await launched.newContext({ viewport: { width: 390, height: 850 }, userAgent: "iPhone Mobile Safari" });
- const member = person(), line = { who: member, asked: 0, back: "" }, server = { refuse: false, keys: true, used: false, once: false, invite: false, join: false, verified: false, job: false, opened: 0 }, asking = { stay: false }, calls: string[] = [], failures: string[] = [];
+ const member = person(), line = { who: member, asked: 0, back: "" }, server = { refuse: false, keys: true, used: false, once: false, invite: false, join: false, verified: false, job: false, opened: 0, fault: "" }, asking = { stay: false }, calls: string[] = [], failures: string[] = [];
  const checked = (token: string) => verifyLoginClaims(server.refuse ? "not.a.proof" : token, "unused", channel, undefined, Date.now(), server.keys ? certs : noCerts);
  await context.route("**/*", async route => {
   const request = route.request(), url = new URL(request.url()), path = url.pathname;
@@ -79,6 +79,7 @@ async function browserOf(t: TestContext, engine: string, inLine = false) {
    if (path === "/liff" || path === "/liff/sheet") server.opened++;
    if (path === "/liff" || path === "/liff/sheet") return html(`<meta charset="utf-8"><link rel="stylesheet" href="/line-bootstrap.css"><main id="line-panel"></main><script type="application/json" id="line-bootstrap">${JSON.stringify({ unified: true, liffId, csrf: "proof", ...(path === "/liff/sheet" ? { entry: "sheet" } : {}), ...await panels() })}</script><script src="/line-bootstrap.js"></script>`);
    if (path === "/line-bootstrap.css") return route.fulfill({ contentType: "text/css", body: readFileSync("public" + path, "utf8") });
+   if (path === "/line-liff-sdk.js" && server.fault === "no file") return route.abort();
    if (path === "/line-bootstrap.js" || path === "/line-liff-sdk.js") return route.fulfill({ contentType: "text/javascript", body: readFileSync("public" + path, "utf8") });
    if (!path.startsWith("/api/")) return html("<main>page</main>");
    const answer = async () => {
@@ -100,6 +101,7 @@ async function browserOf(t: TestContext, engine: string, inLine = false) {
     throw new LineError(404, "not_found");
    };
    calls.push(path.split("/")[3]);
+   if (server.fault) return json({ error: server.fault }, 401);
    try { return await json(await answer()); } catch (error) { return error instanceof LineError ? json({ error: error.unchecked ? "line_unavailable" : error.code }, error.unchecked ? 503 : error.status) : json({}, 500); }
   }
   if (path === "/liff/v1/authorize") {
@@ -128,9 +130,11 @@ type At = Awaited<ReturnType<typeof browserOf>>;
 /** The address behind a LINE link, as a browser without the LINE app is led to it. */
 const open = (page: Page, url: string) => page.goto(origin + "/liff" + new URL(url).search);
 const ended = async (page: Page, target: string) => { await page.waitForURL(origin + target); assert.equal(await page.locator("main").innerText(), "page"); };
+/** The one thing to press is solid: its surface and its words. */
+const solid = (page: Page, one: string) => page.locator(one).evaluateAll(all => all.map(node => getComputedStyle(node)).map(style => [style.backgroundColor, style.color]));
+const solidBlue = [["rgb(20, 50, 92)", "rgb(255, 255, 255)"]];
 const status = async (page: Page, text: string) => { await page.locator("#line-status:visible").waitFor(); assert.equal(await page.locator("#line-status").innerText(), text); assert.deepEqual(await page.locator('a[href="/login"]').allInnerTexts(), text === copy.incompleteLineOnly ? [] : [copy.fallback]);
- // The one thing to press is solid.
- assert.deepEqual(await page.locator("#line-again").evaluateAll(all => all.map(one => getComputedStyle(one).backgroundColor)), text === copy.unavailable ? [] : ["rgb(20, 50, 92)"]); };
+ assert.deepEqual(await solid(page, "#line-again"), text === copy.unavailable ? [] : solidBlue); };
 /** Signed in to LINE here, more than an hour ago. */
 async function longAgo({ page, line, calls }: At) {
  await open(page, link("rent reminder")[2]); await ended(page, home.tenant); assert.equal(line.asked, 1);
@@ -227,6 +231,13 @@ for (const engine of ["chromium", "webkit"]) {
   assert.equal(page.url(), `${origin}/liff?handoff=${flow}`);
   server.refuse = false; asking.stay = true; await page.reload(); await status(page, copy.incompleteLineOnly); assert.equal(line.asked, 1);
   await page.click("#line-again"); await page.click("#allow"); await page.locator("#line-confirm:visible").waitFor(); assert.equal(line.asked, 2);
+ });
+ run("trying again after a failed load and signing in for the LINE settings are solid too", async at => {
+  const { page, server } = at;
+  await longAgo(at);
+  server.fault = "no file"; await open(page, link("payment result")[2]); await page.locator("#line-load-retry").waitFor(); assert.deepEqual(await solid(page, "a.line-primary"), solidBlue);
+  server.fault = "reauth_required"; await page.goto(`${origin}/liff?${new URLSearchParams({ portal: "tenant", org, mode: "manage" })}`);
+  await page.locator('a.line-primary[href^="/login?next="]').waitFor(); assert.deepEqual(await solid(page, "a.line-primary"), solidBlue);
  });
  run("LINE's keys can't be read: no trip, the LINE sign-in stays", async at => {
   const { page, line, server } = at;
