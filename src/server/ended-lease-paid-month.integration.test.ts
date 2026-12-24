@@ -29,8 +29,8 @@ const earlier = (by: number) => { const [y, m] = month.split("-").map(Number), a
 
 test.before(async () => {
   clone = await cloneTestDatabase(); db = new Client({ connectionString: clone.url }); await db.connect();
-  for (const id of ORGS) await q("INSERT INTO organizations(id,name,country_code,default_currency,timezone,environment,feature_flags) VALUES($1,'Synthetic','TW','TWD','Asia/Taipei','live','{\"brand_v2\":true,\"brand_v3\":true}')", [id]);
-  for (const key of ["brand_v2", "brand_v3", "lease_end_invoices"]) await q("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',to_jsonb($2::text[]))) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, ORGS]);
+  for (const id of ORGS) await q("INSERT INTO organizations(id,name,country_code,default_currency,timezone,environment,feature_flags) VALUES($1,'Synthetic','TW','TWD','Asia/Taipei','live','{\"brand_v2\":true,\"brand_v3\":true,\"today_dash\":true}')", [id]);
+  for (const key of ["brand_v2", "brand_v3", "today_dash", "lease_end_invoices"]) await q("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',to_jsonb($2::text[]))) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, ORGS]);
   month = (await q<{ m: string }>("SELECT to_char(current_date,'YYYY-MM') m"))[0].m;
 });
 test.after(async () => { try { await db?.end(); } finally { await clone?.cleanup(); } });
