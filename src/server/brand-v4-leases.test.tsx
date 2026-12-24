@@ -67,6 +67,8 @@ test("the panel opens from the row and keeps search, tab and page; 確認已繳�
   assert.match(out, /href="\/m\/leases\?q=[^"]+&amp;tab=mine&amp;lease=a"/);
   assert.match(out, /href="\/m\/payments\?month=2026-11[^"]*confirm=r1"/);
   assert.doesNotMatch(html(ready([reported], { canConfirm: false })), /confirm=r1/);
+  // What is past its due date is said beside a reported payment too: the report may be about another month, or only a part.
+  assert.match(html(ready([{ ...reported, debt: "700000" }])), /NT\$7,000/);
 });
 
 test("50 a page after sorting by turn: what waits for you is on page 1", () => {

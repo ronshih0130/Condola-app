@@ -69,8 +69,8 @@ export function LeasesListV4({ data, turns = { signings: [], steps: [] }, locale
 
   type Row = typeof all[number];
   const open = (row: Row) => href({ q, tab, page: String(at), lease: row.id });
-  // `debt` is only what is past its due date. Another matter can stand before the overdue rent (a renewal, missing details); the money is still said. A reported row asks for 確認.
-  const late = (row: Row) => row.status !== "reported" && Number(row.debt) > 0 && row.currency ? moneyLabel(row.debt!, row.currency, locale) : "";
+  // `debt` is only what is past its due date. Another matter can stand before the overdue rent (a renewal, missing details); the money is still said, as in 3.0.
+  const late = (row: Row) => Number(row.debt) > 0 && row.currency ? moneyLabel(row.debt!, row.currency, locale) : "";
   const rent = (row: Row) => row.rent != null && row.currency ? moneyLabel(row.rent, row.currency, locale) : "—", end = (row: Row) => listDate(row.endDate, row.endDate, true);
   const Word = ({ row }: { row: Row }) => { const word = status(row, locale); return <span className={`b4-st ${managerStatusTone(word.canonical) ?? "mute"}`} data-testid="mgt175-status">{word.status}</span>; };
   const confirm = (row: Row, main?: boolean) => row.turn === "mine" && row.status === "reported" && data.canConfirm && row.reportId
