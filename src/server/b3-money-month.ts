@@ -71,8 +71,9 @@ export type MoneyMonthReports = { state: "off" } | { state: "unavailable" } | {
 type Deps = { v3?: (orgId: string) => Promise<boolean>; transaction?: typeof tx; now?: () => Date;
   /** B-124 item flag (lease_end_invoices); a failed lookup is OFF. */
   leaseEnd?: (orgId: string) => Promise<boolean> };
-type BillsInput = { month: string; status?: MoneyMonthFilterStatus; cursor?: string };
-type ReportsInput = { month: string; cursor?: string };
+/** `leaseIds`: only these leases, for the pages of one home. All their bills then come at once, however many they are. */
+type BillsInput = { month: string; status?: MoneyMonthFilterStatus; cursor?: string; leaseIds?: readonly string[] };
+type ReportsInput = { month: string; cursor?: string; leaseIds?: readonly string[] };
 
 /** MGT-141 round 6 supersedes screens.md month-page B.2 / phase-3 spec §3.1's
  * five-display-status restriction. Wording approved by Ron 2026-11-15 11:42 PT (PENDING-RON PR-018).
@@ -591,6 +592,14 @@ SELECT p.id::text, p.lease_id::text AS "leaseId", p.amount_minor::text AS "amoun
 export const B124_REPORTS_SUMMARY_SQL_FOR_TEST = anchored(REPORTS_SUMMARY_SQL_FOR_TEST, REPORTS_POPULATION_SQL, B124_REPORTS_POPULATION_SQL);
 export const B124_REPORTS_LIST_SQL_FOR_TEST = anchored(REPORTS_LIST_SQL_FOR_TEST, REPORTS_POPULATION_SQL, B124_REPORTS_POPULATION_SQL);
 
+/** The bills of some leases only, whose ids are in $n, and the reports that are of one of these leases or name one of their bills. A report that names
+ * a bill of a lease outside the list is there without that bill. */
+const forLeases = (sql: string, n: number) => anchored(anchored(sql, " AND l.status IN (", ` AND l.id = ANY($${n}::uuid[]) AND l.status IN (`), PENDING_REPORTS,
+  `${PENDING_REPORTS}     AND (p.lease_id = ANY($${n}::uuid[]) OR EXISTS (SELECT 1 FROM (SELECT pa.org_id, pa.invoice_id FROM payment_allocations pa WHERE pa.payment_id = p.id ${APART} pa
+       JOIN invoices i ON i.id = pa.invoice_id AND i.org_id = $1 WHERE pa.org_id = $1 AND i.lease_id = ANY($${n}::uuid[])))\n`);
+/** Without a lease list the statement is the money page's own text, unchanged. */
+const scopedSql = (sql: string, n: number, ids?: readonly string[]) => ids ? forLeases(sql, n) : sql;
+
 type Cursor = { v: 1; kind: "bills" | "reports"; org: string; month: string; status: MoneyMonthStatus | null; date: string; id: string; group?: number };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function validDate(s: string): boolean {
@@ -664,6 +673,7 @@ export async function moneyMonthBills(session: Session, input: BillsInput, deps:
     assertPerm(admitted, "stmt.view");
     const month = inputMonth(input.month);
     if (input.status !== undefined && !MONEY_MONTH_FILTER_STATUSES.includes(input.status)) throw new Error("Invalid status");
+    const limit = Math.max(MONEY_MONTH_LIST_LIMIT, input.leaseIds?.length ?? 0);
     const scope = { kind: "bills" as const, org: admitted.orgId, month: input.month, status: input.status ?? null };
     const cursor = readCursor(input.cursor, scope);
     const now = (deps.now ?? (() => new Date()))().toISOString();
@@ -679,12 +689,12 @@ export async function moneyMonthBills(session: Session, input: BillsInput, deps:
           "SELECT app.has_role($1::uuid, '{admin,manager,accountant}'::org_role[]) AS ok", [admitted.orgId]);
         if (staff.rows[0]?.ok !== true) throw new FlowError("errors.forbidden");
         const params = [admitted.orgId, month, now];
-        const summary = (await client.query<BillsSummary>(leaseEnd ? B124_BILLS_SUMMARY_SQL_FOR_TEST : BILLS_SUMMARY_SQL_FOR_TEST, params)).rows[0];
+        const summary = (await client.query<BillsSummary>(scopedSql(leaseEnd ? B124_BILLS_SUMMARY_SQL_FOR_TEST : BILLS_SUMMARY_SQL_FOR_TEST, 4, input.leaseIds), input.leaseIds ? [...params, input.leaseIds] : params)).rows[0];
         if (!summary || summary.invalid_currencies !== 0) throw new Error("Incomplete bill summary");
         const counts = { all: summary.all_count, paid: 0, reported: 0, overdue: 0, due_today: 0, future: 0, ...summary.counts };
-        const page = (await client.query<BillRow>(leaseEnd ? B124_BILLS_LIST_SQL_FOR_TEST : BILLS_LIST_SQL_FOR_TEST,
-          [...params, input.status ?? null, cursor?.date ?? null, cursor?.id ?? null, MONEY_MONTH_LIST_LIMIT + 1])).rows;
-        const rows = page.slice(0, MONEY_MONTH_LIST_LIMIT).map((raw): MoneyMonthBill => {
+        const page = (await client.query<BillRow>(scopedSql(leaseEnd ? B124_BILLS_LIST_SQL_FOR_TEST : BILLS_LIST_SQL_FOR_TEST, 8, input.leaseIds),
+          [...params, input.status ?? null, cursor?.date ?? null, cursor?.id ?? null, limit + 1, ...(input.leaseIds ? [input.leaseIds] : [])])).rows;
+        const rows = page.slice(0, limit).map((raw): MoneyMonthBill => {
           const { has_pending_report } = raw;
           const row = { leaseId: raw.leaseId, month: raw.month, place: raw.place, tenantName: raw.tenantName, currency: raw.currency, dueDate: raw.dueDate,
             totalMinor: raw.totalMinor, confirmedMinor: raw.confirmedMinor, remainingMinor: raw.remainingMinor, propertyToday: raw.propertyToday, billInvoiceId: raw.billInvoiceId ?? null };
@@ -701,7 +711,7 @@ export async function moneyMonthBills(session: Session, input: BillsInput, deps:
           totals: summary.totals, outstanding: { leaseCount: summary.owing, currencies: summary.outstanding }, rows,
           ...(summary.filtered_totals ? { filteredTotals: summary.filtered_totals } : {}),
           ...(summary.overdue ? { overdue: summary.overdue } : {}),
-          nextCursor: page.length > MONEY_MONTH_LIST_LIMIT && last ? cursorFor({ v: 1, ...scope, date: last.dueDate, id: last.leaseId }) : null };
+          nextCursor: page.length > limit && last ? cursorFor({ v: 1, ...scope, date: last.dueDate, id: last.leaseId }) : null };
       });
     }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
   } catch (error) {
@@ -734,10 +744,10 @@ export async function moneyMonthReports(session: Session, input: ReportsInput, d
           "SELECT app.has_role($1::uuid, '{admin,manager,accountant}'::org_role[]) AS ok", [admitted.orgId]);
         if (staff.rows[0]?.ok !== true) throw new FlowError("errors.forbidden");
         const params = [admitted.orgId, month, now];
-        const summary = (await client.query<ReportsSummary>(leaseEnd ? B124_REPORTS_SUMMARY_SQL_FOR_TEST : REPORTS_SUMMARY_SQL_FOR_TEST, params)).rows[0];
+        const summary = (await client.query<ReportsSummary>(scopedSql(leaseEnd ? B124_REPORTS_SUMMARY_SQL_FOR_TEST : REPORTS_SUMMARY_SQL_FOR_TEST, 4, input.leaseIds), input.leaseIds ? [...params, input.leaseIds] : params)).rows[0];
         if (!summary || summary.invalid_currencies !== 0) throw new Error("Incomplete report summary");
-        const page = (await client.query<MoneyMonthReport>(leaseEnd ? B124_REPORTS_LIST_SQL_FOR_TEST : REPORTS_LIST_SQL_FOR_TEST,
-          [...params, cursor?.group ?? null, cursor?.date ?? null, cursor?.id ?? null, MONEY_MONTH_LIST_LIMIT + 1])).rows;
+        const page = (await client.query<MoneyMonthReport>(scopedSql(leaseEnd ? B124_REPORTS_LIST_SQL_FOR_TEST : REPORTS_LIST_SQL_FOR_TEST, 8, input.leaseIds),
+          [...params, cursor?.group ?? null, cursor?.date ?? null, cursor?.id ?? null, MONEY_MONTH_LIST_LIMIT + 1, ...(input.leaseIds ? [input.leaseIds] : [])])).rows;
         const rows = page.slice(0, MONEY_MONTH_LIST_LIMIT), last = rows.at(-1);
         return { state: "ready" as const, month: input.month, today: summary.today, timezone: summary.timezone, yourTurn: summary.count, attachedCount: summary.attached,
           otherCount: summary.other, otherScope: "all_pending" as const,
