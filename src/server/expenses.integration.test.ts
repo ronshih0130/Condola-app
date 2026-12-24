@@ -254,11 +254,11 @@ test("staff can add, edit, and void an expense; the statement only keeps approve
     assert.equal(editedDraft?.ticket_id, ticket.id);
     assert.equal(editedDraft?.status, "draft");
     await assert.rejects(
-      () => approveExpense(maintenance, repairId),
+      () => approveExpense(maintenance, repairId, { seenPayer: "owner" }),
       (error: unknown) => error instanceof FlowError && error.key === "errors.forbidden",
     );
     assert.equal(await getExpense(coast, repairId), null);
-    await approveExpense(manager, repairId);
+    await approveExpense(manager, repairId, { seenPayer: "owner" });
     const postedRepair = await getExpense(accountant, repairId);
     assert.equal(postedRepair?.status, "posted");
     // Spec-Change: MGT-218-AC4, an approved cost for the owner counts at once, also while its repair is open: the owner's report takes it then.
@@ -286,7 +286,7 @@ test("staff can add, edit, and void an expense; the statement only keeps approve
     );
     assert.equal(approveAudit.rows.length > 0, true);
     await assert.rejects(
-      () => approveExpense(admin, repairId),
+      () => approveExpense(admin, repairId, { seenPayer: "owner" }),
       (error: unknown) => error instanceof FlowError && error.key === "errors.expenseState",
     );
 
@@ -302,7 +302,7 @@ test("staff can add, edit, and void an expense; the statement only keeps approve
       );
       return inserted.rows[0].id;
     });
-    await approveExpense(accountant, tenantId);
+    await approveExpense(accountant, tenantId, { seenPayer: "tenant" });
     const tenantPosted = await getExpense(admin, tenantId);
     assert.equal(tenantPosted?.status, "posted");
     assert.equal(tenantPosted?.included, false);
@@ -413,7 +413,7 @@ test("staff can add, edit, and void an expense; the statement only keeps approve
       (error: unknown) => error instanceof FlowError && error.key === "errors.monthClosed",
     );
     await assert.rejects(
-      () => approveExpense(admin, closed.draft),
+      () => approveExpense(admin, closed.draft, { seenPayer: "owner" }),
       (error: unknown) => error instanceof FlowError && error.key === "errors.monthClosed",
     );
     await assert.rejects(

@@ -25,15 +25,17 @@ export type VendorPage = {
 /** 2026/12/23 */
 const day = (at: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" }).format(at).replaceAll("-", "/");
 
+/** The company has something to do with this vendor's LINE. No row: this person may not see this vendor. */
+const VENDOR_PAGE_THERE = "p.messages_on OR p.link IS NOT NULL OR p.cancelled_at IS NOT NULL";
 /** The vendor's page (VEN-33-AC7). Null: this person may not see this vendor, or the company has nothing to do with vendors' LINE. */
 export async function vendorPage(session: Session, contactId: string): Promise<VendorPage | null> {
   if (session.kind !== "staff" || !isUuid(contactId)) return null;
   session = await guardEffectiveSession(session, "tickets.update");
   if (!can(session, "tickets.update") || !await brandV3EnabledForOrg(session.orgId).catch(() => false)) return null;
   return svc(session.userId, c => withEffectiveAuthority(c, session, "tickets.update", async () => {
-    const row = (await c.query<{ name: string; phone: string | null; messages_on: boolean; link: string | null; connected_at: Date | null; cancelled_at: Date | null }>(
-      "SELECT name,phone,messages_on,link::text,connected_at,cancelled_at FROM app.ven33_vendor_page($1,$2,$3)", [session.orgId, contactId, session.userId])).rows[0];
-    if (!row || (!row.messages_on && !row.link && !row.cancelled_at)) return null;
+    const row = (await c.query<{ name: string; phone: string | null; link: string | null; connected_at: Date | null; cancelled_at: Date | null }>(
+      `SELECT name,phone,link::text,connected_at,cancelled_at FROM app.ven33_vendor_page($1,$2,$3) p WHERE ${VENDOR_PAGE_THERE}`, [session.orgId, contactId, session.userId])).rows[0];
+    if (!row) return null;
     const repairs = row.cancelled_at && !row.link ? (await c.query<VendorPage["repairs"][number]>(
       "SELECT id::text,number,title,status FROM app.ven33_vendor_repairs($1,$2,$3)", [session.orgId, contactId, session.userId])).rows : [];
     return {
@@ -46,10 +48,12 @@ export async function vendorPage(session: Session, contactId: string): Promise<V
 const mayCancel = (session: Session) => session.environment === "live" && session.orgId === session.liveOrgId
   && session.role === "admin" && can(session, "settings.edit");
 
-/** Where the repair page finds the vendor's page. Null where there is none for this person. */
-export async function vendorPageHref(session: Session, contactId: string | null, ticketId: string): Promise<string | null> {
-  if (!contactId || !await vendorPage(session, contactId)) return null;
-  return `/m/vendors/${encodeURIComponent(contactId)}?ticket=${encodeURIComponent(ticketId)}`;
+/** Where the repair page finds the vendor's page. Undefined where vendorPage has nothing for this person: the database asks the same.
+ * Inside the caller's transaction. The caller has checked staff, "tickets.update" and Brand 3.0, as vendorPage does. */
+export async function vendorPageHrefOn(c: Client, orgId: string, userId: string, contactId: string, ticketId: string): Promise<string | undefined> {
+  const { there } = (await c.query<{ there: boolean }>(`SELECT EXISTS (SELECT 1 FROM app.ven33_vendor_page($1,$2,$3) p WHERE ${VENDOR_PAGE_THERE}) AS there`,
+    [orgId, contactId, userId])).rows[0];
+  return there ? `/m/vendors/${encodeURIComponent(contactId)}?ticket=${encodeURIComponent(ticketId)}` : undefined;
 }
 
 /** Someone writing at the same moment can hold a row this needs and wait for one it has. Nothing was written then. */
