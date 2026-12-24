@@ -1,2 +1,2 @@
 tsx --test --test-concurrency=1
-src/server/mgt218-owner-part.integration.test.ts
+src/server/mgt218-owner-part.integration.test.tsx
