@@ -213,7 +213,8 @@ test("PLT-55 / PLT-74-AC7: after the undo nothing of this is written or shown, a
   const f = await home();
   await report(f);
   const file = "20261231235775_owner_bell_lines.sql";
-  // Spec-Change: VEN-33 changes two of the same functions later, so its undo comes first.
+  // Spec-Change: VEN-33 and the LINE message about the owner's decision change the same functions later, so their undos come first.
+  await db.query(readFileSync("scripts/rollback/20261231235825_owner_decided_line.sql", "utf8"));
   await db.query(readFileSync("scripts/rollback/20261231235815_ven33_vendor_line_connect.sql", "utf8"));
   await db.query(readFileSync(`scripts/rollback/${file}`, "utf8"));
   assert.deepEqual((await centerSessionPage(f.owner.session)).items, []);

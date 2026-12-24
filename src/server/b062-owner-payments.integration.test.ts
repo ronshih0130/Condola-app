@@ -102,8 +102,8 @@ test("OWN-38 AC1–AC9 owner payment decisions use the selected account, preview
     assert.deepEqual(await allocations(id),p.plan.map(a=>({invoice_id:a.invoiceId,amount_minor:a.amountMinor})));
     assert.deepEqual((await q("SELECT status::text,balance_minor::text FROM public.invoices WHERE id=ANY($1::uuid[]) ORDER BY due_date",[[f.first,f.second]])).rows,p.plan.map(a=>({status:a.status,balance_minor:a.remainingMinor})));
     assert.deepEqual(await source(id),[{kind:"payment_confirmed",source:"payment_result_in_app_only",actor_id:owner.session.userId}]);
-    // Spec-Change: PLT-55 (CoS 12/23): the owner's own bell line about the report is there; still nothing for the payer.
-    assert.deepEqual((await q("SELECT kind FROM app.b120_handoff_events WHERE source_table='payments' AND source_id=$1",[id])).rows,[{kind:"owner_payment_reported"}]);
+    // Spec-Change: OWN-38-AC6 (CoS 12/24): the payer's LINE message about the owner's decision; still no Email event below.
+    assert.deepEqual((await q("SELECT kind FROM app.b120_handoff_events WHERE source_table='payments' AND source_id=$1",[id])).rows.map(r=>r.kind).sort(),["owner_payment_reported","payment_confirmed"]);
     assert.equal((await q("SELECT 1 FROM app.b028_notification_events WHERE source_table='payments' AND source_id=$1",[id])).rowCount,0);
     const recipients=(await q("SELECT r.id::text,r.principal_user_id::text FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.org_id=r.org_id AND e.id=r.event_id JOIN app.b017_occurrences n ON n.org_id=e.org_id AND n.id=e.neutral_source_id WHERE n.payment_id=$1 AND e.kind='payment_confirmed'",[id])).rows;
     assert.equal(recipients.length,1);assert.equal(recipients[0].principal_user_id,payer.userId);
