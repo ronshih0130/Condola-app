@@ -8,7 +8,7 @@ import { moneyLabel } from "../../../../server/format";
 import { displaySampleName } from "../../../../server/sandbox-data";
 import { taipeiDate } from "../../../../lib/b071-renewal-ui";
 import type { Urgency } from "./overview-rules";
-import { UrgentLine } from "./urgent-line";
+import { MoneyUnreadLine, UrgentLine } from "./urgent-line";
 import { Mgt172RoomRows, type Mgt172Rooms } from "./room-rows";
 import { Mgt178RoomFacts, type Mgt178Fact, type Mgt178Option } from "./room-facts";
 import {
@@ -94,6 +94,7 @@ export function Mgt178RoomView({ model, locale, query = {}, archiveEntry, auditH
       </details>}
       <p className="muted v3-property-address" data-testid="mgt178-property"><Link href={propertyHref}>{twoUnits ? `${property}・${unit}` : property}</Link></p>
       {line1 && <p className="mgt178-line1" data-testid="mgt178-line1">{line1}</p>}
+      {rows?.moneyUnread && <MoneyUnreadLine locale={locale} />}
       {line2 && <UrgentLine item={line2} month={rows?.month ?? ""} locale={locale} />}
     </header>
     {/* MGT-178-AC2: the room's own MGT-172 row, unchanged, with no card heading and no row click. */}

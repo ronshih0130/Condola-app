@@ -1,0 +1,2 @@
+node --import tsx --test --test-force-exit
+src/server/property-money-unread.test.tsx
