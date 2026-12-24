@@ -180,6 +180,26 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   const waitLead = waits ? visitAgainCopy(props.locale).vendor : null;
   const report = reportButton ? <a className="v-token-primary v-case-block" href={`${path}/done`}
     data-testid="vendor-case-report">{vendorCloseCopy(props.locale).report}</a> : null;
+  const details = badge || dispatch || props.sharedDescription ? <dl>
+    {badge || dispatch ? <div><dt>{copy.status}</dt><dd>{badge
+      ? <span className={`v-case-badge v-case-badge-${badge.tone}`}>{badge.text}</span>
+      : dispatch?.status}</dd></div> : null}
+    {dispatch ? <>
+      <div><dt>{labels.address}</dt><dd>{dispatch.address || "—"}</dd></div>
+      <div><dt>{labels.appointment}</dt><dd>{arrival ? `${arrival.day} ${arrival.time}` : "—"}</dd></div>
+      {dispatch.contactWindow ? <div><dt>{labels.contactWindow}</dt><dd>{dispatch.contactWindow}</dd></div> : null}
+    </> : null}
+    {props.sharedDescription ? <div className="v-case-description"><dt>{copy.workDescription}</dt><dd>{props.sharedDescription}</dd></div> : null}
+  </dl> : null;
+  const shared = photos.length ? <div className="v-case-shared" role="group" aria-labelledby={`${id}-photos`} data-testid="vendor-case-shared">
+    <h3 id={`${id}-photos`}>{t("i_vlink_photos")}</h3>
+    <ul className="v-case-tiles">{photos.map((photo, index) => {
+      // The byte route checks this link, the job and the ticked photos again on every request.
+      const src = `/api/vendor-jobs/${encodeURIComponent(props.token)}/photos/${photo.id}`;
+      // eslint-disable-next-line @next/next/no-img-element
+      return <li key={photo.id}><a href={src}><img src={src} alt={t("i_repair_photo_alt", { n: index + 1 })} loading="lazy" /></a></li>;
+    })}</ul>
+  </div> : null;
   return <>
     {props.lineDone ? <><CaseStyles />{props.lineDone}</> : <CaseStyles />}
     {lead || waitLead || proxyLead ? <div className="v-token-lead">{lead || waitLead ? <h1>{lead ?? waitLead}</h1> : null}
@@ -188,26 +208,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
     {props.visitSent && visit && (visit.state==="question"||visit.state==="agreed") ? <p className="v-case-toast" role="status">{visitCopy.sent}</p> : null}
     <section className="v-token-card v-case-card" aria-labelledby={`${id}-job`} data-stage={props.stage}>
       <h2 id={`${id}-job`}>{props.heading}</h2>
-      {badge || dispatch || props.sharedDescription ? <dl>
-        {badge || dispatch ? <div><dt>{copy.status}</dt><dd>{badge
-          ? <span className={`v-case-badge v-case-badge-${badge.tone}`}>{badge.text}</span>
-          : dispatch?.status}</dd></div> : null}
-        {dispatch ? <>
-          <div><dt>{labels.address}</dt><dd>{dispatch.address || "—"}</dd></div>
-          <div><dt>{labels.appointment}</dt><dd>{arrival ? `${arrival.day} ${arrival.time}` : "—"}</dd></div>
-          {dispatch.contactWindow ? <div><dt>{labels.contactWindow}</dt><dd>{dispatch.contactWindow}</dd></div> : null}
-        </> : null}
-        {props.sharedDescription ? <div className="v-case-description"><dt>{copy.workDescription}</dt><dd>{props.sharedDescription}</dd></div> : null}
-      </dl> : null}
-      {photos.length ? <div className="v-case-shared" role="group" aria-labelledby={`${id}-photos`} data-testid="vendor-case-shared">
-        <h3 id={`${id}-photos`}>{t("i_vlink_photos")}</h3>
-        <ul className="v-case-tiles">{photos.map((photo, index) => {
-          // The byte route checks this link, the job and the ticked photos again on every request.
-          const src = `/api/vendor-jobs/${encodeURIComponent(props.token)}/photos/${photo.id}`;
-          // eslint-disable-next-line @next/next/no-img-element
-          return <li key={photo.id}><a href={src}><img src={src} alt={t("i_repair_photo_alt", { n: index + 1 })} loading="lazy" /></a></li>;
-        })}</ul>
-      </div> : null}
+      {shared ? <>{details}{shared}</> : details}
       {props.stage === "accept" || proxy ? <CaseDecision locale={props.locale} token={props.token} stage={props.stage}
         presetDate={props.stage === "accept" ? props.presetDate : null} scheduledOn={props.stage === "accept" ? props.scheduledOn : null} /> : null}
       {relay ? <VendorCaseRelay kind={relay} firm={props.company} locale={props.locale} /> : null}
