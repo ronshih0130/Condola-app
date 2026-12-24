@@ -130,7 +130,7 @@ test("closed with an own amount and 租客 while the vendor's cost is unconfirme
   assert.equal((await query("SELECT 1 FROM month_closes WHERE org_id=$1 AND period_month=($2||'-01')::date", [ORG_ID, month])).rowCount, 1);
 });
 
-test("「核對費用」 on a closed repair is done only with an expense, or with an amount and a payer other than 屋主", async () => {
+test("「核對費用」 on a closed repair is done only with an expense, or with an amount and 租客, 管理公司 or 分攤", async () => {
   const rows: [string, string, "done" | "next", string][] = [
     ["tenant", "1500", "done", "done"], ["tenant", "1800", "done", "done"], ["tenant", "", "next", "payer"],
     ["owner", "2000", "next", "amount"], ["undecided", "2000", "next", "amount"], ["undecided", "1800", "next", "book"], ["undecided", "", "next", "book"],
@@ -148,6 +148,40 @@ test("「核對費用」 on a closed repair is done only with an expense, or wit
     await voidExpense(staff, id, "Synthetic: entered by mistake");
     assert.equal(await costStep(f.ticket), payer === "owner" ? "next" : "done", `${row}, voided`);
   }
+});
+
+test("the vendor waives the cost: a typed 0 on a closed repair is done whoever pays, an empty amount isn't 0, and 0 voids nothing", async () => {
+  const cost = async (ticket: string) => (await stored(ticket))[1];
+  for (const payer of ["owner", "undecided", "tenant"]) {
+    const f = await reported();
+    await save(f.ticket, "resolved", "0", payer);
+    assert.deepEqual([await cost(f.ticket), await card(f.ticket)], ["0", payer === "tenant" ? "payer" : "amount"], payer);
+    await save(f.ticket, "closed", "0", payer);
+    assert.equal(await costStep(f.ticket), "done", payer);
+    await refusedAsSaved(f, "done");
+    // Emptied, and the closed form saved again for the payer and for a note: stored as empty, never as 0.
+    await save(f.ticket, "closed", "", payer);
+    await save(f.ticket, "closed", "", "undecided");
+    await saveRepairRecord(staff, f.ticket, { status: "closed", note: "Synthetic note", internal: true, estimated: "", finalCost: "", costBearer: payer, scheduledOn: "", completedOn: "", postExpense: false });
+    assert.deepEqual([await cost(f.ticket), await costStep(f.ticket)], [null, "next"], payer);
+  }
+  const f = await reported();
+  await confirmVendorCost(staff, f.ticket, f.job);
+  const before = await booked(f.ticket);
+  await save(f.ticket, "closed", "0", "owner");
+  assert.deepEqual([await cost(f.ticket), await booked(f.ticket), before.length, await costStep(f.ticket)], ["0", before, 1, "done"]);
+});
+
+test("booked with the button and then voided: 核對費用 is open again, the card names no voided expense, and the draft books it once", async () => {
+  const f = await reported();
+  await confirmVendorCost(staff, f.ticket, f.job);
+  const shown = async () => (await loadVendorDispatch(staff, f.ticket, "https://example.invalid"))?.job?.expenseId;
+  const { id } = (await query<{ id: string }>("SELECT id::text FROM expenses WHERE org_id=$1 AND ticket_id=$2", [ORG_ID, f.ticket])).rows[0];
+  assert.deepEqual([await costStep(f.ticket), await shown()], ["done", id]);
+  await voidExpense(staff, id, "Synthetic: entered by mistake");
+  assert.deepEqual([await costStep(f.ticket), await shown(), await booked(f.ticket)], ["next", null, []]);
+  await save(f.ticket, "closed", "1800", "owner", true);
+  assert.deepEqual([await costStep(f.ticket), await shown(), await booked(f.ticket)], ["done", null, [{ amount: "180000", status: "draft", bill_to: "owner" }]]);
 });
 
 test("closed by the vendor's 回報完工: both ways the sentence names still work there", async () => {

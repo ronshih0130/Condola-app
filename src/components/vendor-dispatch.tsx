@@ -31,6 +31,7 @@ export function VendorDispatch({
   t,
   locale,
   calendar,
+  lineNotes = [],
 }: {
   ticketId: string;
   canDispatch: boolean;
@@ -42,6 +43,8 @@ export function VendorDispatch({
   t: T;
   locale: Locale;
   calendar: CalendarMode;
+  /** PLT-55-AC16c: the vendor didn't get the LINE message that this repair was reopened. */
+  lineNotes?: readonly string[];
 }) {
   const dict = dictionary(locale);
   const sharingCopy = vendorLinkCopy(locale);
@@ -75,6 +78,7 @@ export function VendorDispatch({
           {job.notificationOff && contactNotificationCopy[locale].off && <><br />{contactNotificationCopy[locale].off}</>}
         </p>
       ) : null}
+      {lineNotes.map(note => <p key={note} className="alert warn" data-testid="reopened-line-note">{note}</p>)}
       {job?.linkOpen && job.link ? (
         <>
           <label className="f">{t("i_vendor_link")}</label>
@@ -130,7 +134,7 @@ export function VendorDispatch({
               ? t("i_vendor_confirm_payer", { payer: t(`i_bearer_${job.savedPayer}`) })
               : t("i_vendor_confirm_amount", { saved: moneyLabel(job.savedCost ?? "0", currency, locale), reported: moneyLabel(job.reportedCost, currency, locale) })}
           </p>
-          <p>{t("i_vendor_confirm_ways", { reported: moneyLabel(job.reportedCost, currency, locale) })}</p>
+          {job.savedCost === "0" ? null : <p>{t("i_vendor_confirm_ways", { reported: moneyLabel(job.reportedCost, currency, locale) })}</p>}
         </div>
       ) : null}
       {job?.linkOpen && canDispatch && !job.confirmed ? (

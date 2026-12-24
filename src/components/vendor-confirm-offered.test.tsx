@@ -21,6 +21,8 @@ test("a reported cost: the button books it only while the repair says nothing el
   // Closed: settled with an amount and a payer other than 屋主. An owner's cost that is booked nowhere still waits.
   for (const payer of ["tenant", "manager", "split"]) assert.deepEqual([stands(payer, "150000", { status: "closed" }), stands(payer, "180000", { status: "closed" })], ["done", "done"]);
   assert.deepEqual([stands("owner", "200000", { status: "closed" }), stands("undecided", "200000", { status: "closed" }), stands("tenant", null, { status: "closed" })], ["amount", "amount", "payer"]);
+  // A saved 0: nothing to book, whoever pays. An empty amount isn't 0.
+  for (const payer of ["owner", "undecided", "tenant"]) assert.deepEqual([stands(payer, "0", { status: "closed" }), stands(payer, null, { status: "closed" }) === "done"], ["done", false]);
   assert.deepEqual([stands("owner", "180000", { hasExpense: true }), stands("tenant", "180000", { hasExpense: true }), stands("owner", "180000", { status: "cancelled" }), stands("owner", null, {}, null)],
     ["done", "done", "done", "done"]);
 });
@@ -47,6 +49,8 @@ test("the vendor card: the button, or in its place the reason and the two ways o
   assert.deepEqual(show("amount"), [false, ["已儲存的實際費用 NT$2,000 與廠商回報的 NT$1,800 不同，因此不能在此記入屋主支出。", zh]]);
   assert.deepEqual(show("payer", { savedPayer: "manager", locale: "en" }), [false, ["The saved payer is \"Property management company\", so this cost can't be booked as an owner expense here.", en]]);
   assert.deepEqual(show("amount", { locale: "en" }), [false, ["The saved final cost, NT$2,000, differs from the NT$1,800 the vendor reported, so it can't be booked as an owner expense here.", en]]);
+  // 0 can't be an expense draft, so the ways out don't stand there.
+  assert.deepEqual(show("amount", { savedCost: "0" }), [false, ["已儲存的實際費用 NT$0 與廠商回報的 NT$1,800 不同，因此不能在此記入屋主支出。"]]);
   // Without the right to add expenses there is no 「記入支出草稿」 either.
   for (const cost of ["book", "payer", "amount"] as const) assert.deepEqual(show(cost, { savedPayer: "tenant", canConfirm: false }), [false, null]);
   // The sentences name what the form shows.

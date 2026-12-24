@@ -13,6 +13,7 @@ import { loadOrgCountry } from "./org-country";
 import { assertPerm, can, canTicketPhotos } from "./perms";
 import { admitTicketArchiveAncestry } from "./record-archive-admission";
 import { portalInviteOrigin } from "./portal-invite";
+import { scheduleLineSend } from "./line/send-now";
 import { taipeiToday } from "./money";
 import {
   PHOTO_BUCKET,
@@ -155,6 +156,7 @@ export type VendorDispatchView = {
   savedCost: string | null;
   confirmed: boolean;
   revoked: boolean;
+  /** What the button booked, while it still counts. Voiding takes the expense off the repair. */
   expenseId: string | null;
   sharing?: { approved: boolean; photos: { id: string; name: string }[] };
 };
@@ -665,6 +667,7 @@ export async function approveVendorSharing(
       { ticketId, jobId, attachmentIds: ids }, client);
     await recordVendorDispatchEvent(client, session.orgId, ticketId, jobId, "shared");
   }));
+  scheduleLineSend("vendor_job", jobId, session);
 }
 
 export async function loadVendorDispatch(session: Session, ticketId: string, origin: string) {
@@ -700,7 +703,7 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
               ${REPAIR_HAS_EXPENSE_SQL} AS has_expense,
               j.confirmed_at IS NOT NULL AS confirmed,
               j.revoked_at IS NOT NULL AS revoked,
-              j.expense_id::text
+              (SELECT x.id::text FROM expenses x WHERE x.id = j.expense_id AND x.org_id = j.org_id AND x.ticket_id = j.ticket_id) AS expense_id
          FROM repair_vendor_jobs j
          JOIN maintenance_tickets t ON t.id = j.ticket_id AND t.org_id = j.org_id
         WHERE j.ticket_id = $1 AND j.org_id = $2

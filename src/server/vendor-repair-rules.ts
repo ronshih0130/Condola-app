@@ -71,15 +71,16 @@ export function booksWhatIsSaved(saved: { payer: string; cost: string | null }, 
 /** The repair `t` has an expense that counts. */
 export const REPAIR_HAS_EXPENSE_SQL = "EXISTS (SELECT 1 FROM expenses x WHERE x.org_id = t.org_id AND x.ticket_id = t.id AND x.status <> 'void')";
 
-/** Where a reported cost that nobody confirmed stands: the button may book it, or the saved payer or amount forbids that. */
+/** Where a reported cost stands: the button may book it, or the saved payer or amount forbids that. */
 export type ReportedCost = "book" | "payer" | "amount" | "done";
 
 /**
- * Done: the repair has an expense, or it's closed with an amount and a payer other than 屋主. A cost for 屋主 that is booked
+ * Done: the repair has an expense, or it's closed with 0 (nothing to book, whoever pays), or with an amount and 租客, 管理公司 or 分攤 as payer. A cost for 屋主 that is booked
  * nowhere is never done: 「記入支出草稿」 on the repair clears it, also after closing.
  */
 export function reportedCostStands(repair: { status: string; payer: string; cost: string | null; hasExpense: boolean }, reportedCost: string | null): ReportedCost {
   if (reportedCost === null || repair.hasExpense || !confirmableTicket(repair.status)) return "done";
+  if (repair.status === "closed" && repair.cost === "0") return "done";
   if (booksWhatIsSaved(repair, reportedCost)) return "book";
   if (repair.payer === "owner" || repair.payer === "undecided") return "amount";
   return repair.status === "closed" && repair.cost !== null ? "done" : "payer";

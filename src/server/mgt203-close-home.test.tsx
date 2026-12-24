@@ -89,7 +89,7 @@ async function closePage(v3: boolean) {
   const page = compile("src/app/m/close/page.tsx", {
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => actor },
     "@/server/consent-gate": { requireCurrentConsent: async () => {} }, "@/server/session": { getSession: async () => actor },
-    "@/server/b3-month-close": { monthCloseReadiness: async () => v3 ? clear : null },
+    "@/server/b3-month-close": { monthCloseReadiness: async () => v3 ? clear : null }, "@/server/report-left-over": { readMonthLeft: async () => v3 ? [] : assert.fail("only under 3.0") },
     "@/server/perms": { can: () => true }, "@/server/auth-actions": { actionCloseMonth: async () => {} },
     "@/server/money": { taipeiToday: () => "2026-12-22" }, "@/server/db": { tx: async () => null, maybe: async () => null },
     "@/server/org-guard": { requireOrgScope: () => ({}) }, "@/components/ui": { ErrorBanner: () => null, PageHeader: () => null },

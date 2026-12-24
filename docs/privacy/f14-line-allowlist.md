@@ -15,15 +15,15 @@ An event or recipient persona outside the allowlist for its delivery lane is sup
 | `dispatch_rescheduled` | Vendor | B-039 VEN-10, PLT-05; RD-08 repair progress |
 | `dispatch_cancelled` | Vendor | B-039 VEN-10, PLT-05; RD-08 repair progress |
 | `visit_proposed` | Tenant | PLT-55-AC1, TEN-56-AC8 (outside tenant's slots) |
-| `visit_agreed_in_slots` | Tenant | PLT-55-AC1, TEN-56-AC8 |
-| `visit_agreed` | Tenant | PLT-55-AC1, TEN-56-AC8 |
+| `visit_agreed_in_slots` | Tenant | PLT-55-AC1, TEN-56-AC8 (the vendor picked a time inside the tenant's slots) |
+| `visit_agreed` | Tenant | PLT-55-AC1, TEN-56-AC8 (staff recorded a time agreed by phone) |
 | `vendor_time_confirmed` | Vendor | B-120 PLT-55-AC1, VEN-30 |
 | `vendor_acceptance_recorded` | Vendor | B-120 PLT-55-AC1, MGT-152-AC4 |
 | `vendor_case_reopened` | Vendor | B-120 PLT-55-AC1, VEN-29-AC5 |
 | `owner_receipt_confirmation_requested` | Owner | RD-08 #458, #461; MGT-120-AC9; gap2 OPR first notice when the owner-direct payment report is submitted |
 | `owner_receipt_confirmation_reminder` | Owner | RD-08 #461; MGT-120-AC9; gap2 OPR one reminder 72 hours after submission |
 
-The two owner events are exclusive to the owner payment reminder (OPR) lane: a first notice on submission (OPR-AC1) and one reminder 72 hours later (OPR-AC2). Delivery requires the `owner_payment_reminders` flag, which defaults to false, and all existing OPR delivery gates. The shared B-033 lane, its expiry processing and its LINE-triggered Email fallback deny both kinds with `first_release_event_denied`, even when the OPR flag is enabled. The three `visit_*` keys are existing copy keys.
+The two owner events are exclusive to the owner payment reminder (OPR) lane: a first notice on submission (OPR-AC1) and one reminder 72 hours later (OPR-AC2). Delivery requires the `owner_payment_reminders` flag, which defaults to false, and all existing OPR delivery gates. The shared B-033 lane, its expiry processing and its LINE-triggered Email fallback deny both kinds with `first_release_event_denied`, even when the OPR flag is enabled. The three `visit_*` events are written by `app.b120_emit`.
 
 **AC14 clarification (CoS, tier 2, December 19).** The first-release allowlist restricts LINE pushes and their LINE-triggered fallback. Independently admitted legacy Email retains the existing B-028 recipient rules. Tenant `payment_reversed` and owner `repair_emergency_notice` retain mandatory legacy Email regardless of the personal PLT-55-AC5 switches, as on origin/main. Tenant `rent_manual` and `handover_published` honour the action switch, and owner `report_version_recorded` honours the result switch. In v1, `handover_published` goes by Email (including the independent B-120 Email path). Preference-suppressed legacy Email is recorded as terminal `skipped` with reason `preference`. An opted-out manual reminder claim closes at claim time, so re-enabling the switch cannot send that reminder later. Existing B-010 reminder claim ownership and B-120 handover Email admission still apply. An independent legacy event for an AC14 in-app-only kind (such as `repair_approval_requested`) remains barred from Email even when the B-120 ownership gate would release it.
 
@@ -56,6 +56,8 @@ For `line_notification`, exactly one unambiguous event/recipient scope is requir
 B-028's generic delivery claim carries a source label, source UUID and recipient key. Even an allowlisted label such as `rent_due` cannot establish an approved LINE recipient or substitute for the B-037/B-136 push admission. The generic LINE adapter remains denied for that label. B-028's existing independently admitted Email path retains its claim exclusivity, bounded adapter, unknown-outcome and late-completion guarantees. Cross-org and mismatched claim/notification pairs must raise SQLSTATE `42501`. Service transactions preserve that SQLSTATE in the mapped error's cause. A persisted notification must also satisfy the existing lease-context constraint for its kind.
 
 ## F14 after F15 and the visit handoff
+
+**Since 20261231235655** (`docs/design/line-send-at-once.md`) no job runs this worker. Payment results, questions about a visit time, new jobs and confirmed visit times go out through `src/server/line/line-now.ts`, which checks the kind and the persona against the same list. They have one closing time and exactly one end, and no Email. The suppression functions of this file leave them out. The other B-120 kinds are still denied for LINE. The rest of this section describes the worker as it stands in the code.
 
 The LINE-only runner keeps the Gate 4B cursor. Its five-argument `b120_pending_line` overload calls the original four-argument function once per page and retains admission order. The worker intersects the requested kinds with both P0.1 and F14, checks the persisted kind and persona, then checks the claim, kind and persona again before rendering. A missing vendor origin, missing recipient or failed context check rolls back the context savepoint. The discovery cursor commits separately. The regular worker alone handles independent handover Email. Even with a binding and available quota, handover produces zero LINE pushes, reservations or B-033 fallbacks.
 
