@@ -784,16 +784,17 @@ test("MGT-170 AC8 after registering: next bill, or 退租結算 when every tenan
 });
 
 test("MGT-170 AC8 the undo brings the reviewed functions back and keeps lines; the migration applies again",async()=>{
- const name="20261231235845_settlement_electricity_by_hand.sql",sql=(dir:string)=>readFileSync(dir+"/"+name,"utf8");
+ // The next migration changes two of the same functions, so it is undone first and applied again last (MGT-157-AC9).
+ const name="20261231235845_settlement_electricity_by_hand.sql",next="20261231235850_deposit_settles_bills.sql",sql=(dir:string,file=name)=>readFileSync(dir+"/"+file,"utf8");
  const texts=async()=>(await h.db.query("SELECT proname,md5(prosrc) AS body,proacl::text AS rights,prosecdef,proconfig FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname IN ('b011_edit_draft','b011_send','j32_postlease_rows','j32_postlease_open') AND NOT (proname='b011_send' AND pronargs=11) ORDER BY proname")).rows;
  const {f,o,g,sid}=await split(),a=await byHand(f,sid,g.id,o.revision,"420"),now=await texts();
  assert.equal(now.length,4);
- await h.db.query(sql("scripts/rollback"));
+ await h.db.query(sql("scripts/rollback",next));await h.db.query(sql("scripts/rollback"));
  const before=await texts();assert.equal(before.length,3);
  for(const old of before){const {body,...rest}=now.find(n=>n.proname===old.proname)!;assert.notEqual(old.body,body);assert.deepEqual({...old,body:undefined},{...rest,body:undefined});}
  assert.deepEqual((await view(f)).postLeaseElectricity,[]);
  assert.equal((await view(f)).draft.snapshot.lines[0].amountMinor,"420");
  assert.equal((await call("b011_send",[randomUUID(),f.lease,sid,a.revision,"0","420",1,"0"])).status,"stale");
- await h.db.query(sql("supabase/migrations"));
+ await h.db.query(sql("supabase/migrations"));await h.db.query(sql("supabase/migrations",next));
  assert.deepEqual(await texts(),now);
 });
