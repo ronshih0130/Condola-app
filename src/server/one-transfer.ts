@@ -44,11 +44,16 @@ const EQUAL_BY_HAND = "(x.days=0 OR x.further)";
 const SET_DATE_DAYS = 21;
 const SET_DATE = `(x.today OR x.entered_that_day AND x.days<=${SET_DATE_DAYS})`;
 const companyDay = (moment: string) => `(SELECT ${companyDaySql(moment)} FROM organizations WHERE id=$1::uuid)`;
-/** When the tenant first sent report `p`: a correction is a new payment row that names the one before. */
+/** When the tenant first sent report `p`: a correction is a new payment row that names the one before. Each is found by its own id (OFFSET 0
+ * keeps the company out of that search), whatever the statistics say. */
 const firstSent = (p: string) => `(WITH RECURSIVE v AS (SELECT ${p}.replaces_payment_id AS prior, ${p}.submitted_at AS sent
-  UNION SELECT o.replaces_payment_id, o.submitted_at FROM payments o JOIN v ON o.org_id=$1::uuid AND o.id=v.prior) SELECT min(sent) FROM v)`;
+  UNION SELECT o.replaces_payment_id, o.submitted_at FROM v CROSS JOIN LATERAL (SELECT n.org_id, n.replaces_payment_id, n.submitted_at FROM payments n
+    WHERE n.id=v.prior OFFSET 0) o WHERE o.org_id=$1::uuid) SELECT min(sent) FROM v)`;
 /** The month the question shows: a first bill issued on 28 December is due in January and is still December's. */
 const BILL_MONTH = "date_trunc('month', coalesce(i.period_start,i.due_date)::timestamp)";
+/** What the question reads of a payment. */
+const PAYMENT_COLUMNS = `p.id, p.org_id, p.lease_id, p.payer_contact_id, p.currency, p.amount_minor, p.paid_on, p.status, p.source, p.submitted_at,
+  p.confirmed_at, p.replaces_payment_id`;
 const BILL_PLACE = "(i.due_date, coalesce(i.period_start,'infinity'), i.created_at, i.id)";
 
 /**
@@ -61,6 +66,10 @@ const BILL_PLACE = "(i.due_date, coalesce(i.period_start,'infinity'), i.created_
  *    confirmed in the last 7 days and SET_DATE. And on top of that equal amounts, or DIFFERENT_AMOUNTS.
  * A changed report counts from its first version, or an edit after the hand entry would hide it. `invoices` is what the save
  * itself pays from, in its order (ALLOCATION_BILLS_SQL).
+ *
+ * Each step searches its table by the ids that the step before found, and the company is compared outside of that search. Joined in one go,
+ * a plan made while the statistics know almost no payments, as before the first import, went through payments, shares and bills for each
+ * other. The bills are searched by one list of ids: with two lists joined by || the whole table was read, at any size.
  */
 export async function recordedPaymentsOn(client: Client, orgId: string, entry: NewEntry, invoices: readonly AllocationInvoice[]): Promise<RecordedPayment[]> {
   let plan: PaymentAllocation[] | null = null;
@@ -69,14 +78,21 @@ export async function recordedPaymentsOn(client: Client, orgId: string, entry: N
   return (await client.query<RecordedPayment>(
     `WITH entry AS (
        SELECT r.lease_id, r.currency::text, r.amount_minor, r.paid_on, r.payer_contact_id, ${firstSent("r")} AS sent, true AS report
-         FROM payments r WHERE r.org_id=$1::uuid AND r.id=$2::uuid
+         FROM (SELECT ${PAYMENT_COLUMNS} FROM payments p WHERE p.id=$2::uuid OFFSET 0) r WHERE r.org_id=$1::uuid
        UNION ALL SELECT $6::uuid, $7::text, $8::bigint, $9::date, NULL, NULL, false WHERE $6::uuid IS NOT NULL
+     ), money AS MATERIALIZED (
+       SELECT ${PAYMENT_COLUMNS} FROM payments p WHERE p.lease_id=ANY(ARRAY(SELECT lease_id FROM entry)) OFFSET 0
+     ), counted AS MATERIALIZED (
+       SELECT * FROM money WHERE org_id=$1::uuid AND status='confirmed'
+     ), shares AS MATERIALIZED (
+       SELECT a.org_id, a.payment_id, a.invoice_id FROM payment_allocations a WHERE a.payment_id=ANY(ARRAY(SELECT id FROM counted)) OFFSET 0
+     ), bills AS MATERIALIZED (
+       SELECT i.id, i.org_id, i.created_at, i.period_start, ${BILL_PLACE} AS place, ${BILL_MONTH} AS month
+         FROM invoices i WHERE i.id=ANY(ARRAY(SELECT invoice_id FROM shares WHERE org_id=$1::uuid UNION SELECT unnest($3::uuid[]))) OFFSET 0
      ), pays AS (
-       SELECT i.created_at, ${BILL_PLACE} AS place, ${BILL_MONTH} AS month FROM invoices i WHERE i.org_id=$1::uuid AND i.id=ANY($3::uuid[])
+       SELECT created_at, place, month FROM bills WHERE org_id=$1::uuid AND id=ANY($3::uuid[])
      ), paid AS (
-       SELECT a.payment_id, i.period_start, ${BILL_PLACE} AS place, ${BILL_MONTH} AS month
-         FROM entry e JOIN payments h ON h.org_id=$1::uuid AND h.lease_id=e.lease_id AND h.status='confirmed'
-         JOIN payment_allocations a ON a.org_id=$1::uuid AND a.payment_id=h.id JOIN invoices i ON i.org_id=a.org_id AND i.id=a.invoice_id
+       SELECT a.payment_id, i.period_start, i.place, i.month FROM shares a JOIN bills i ON i.org_id=a.org_id AND i.id=a.invoice_id WHERE a.org_id=$1::uuid
      )
      SELECT x.id, x."amountMinor", x.currency, x."paidOn", x.months, x.report, NOT (x.report AND x.confirming) AND (x.further OR x.issued) AS wider FROM (
        SELECT h.id::text, h.amount_minor::text AS "amountMinor", h.currency::text, h.paid_on::text AS "paidOn", h.confirmed_at, h.source='tenant_portal' AS report,
@@ -87,7 +103,7 @@ export async function recordedPaymentsOn(client: Client, orgId: string, entry: N
               EXISTS (SELECT 1 FROM pays WHERE created_at>e.sent) AS issued, $5::boolean AS uneven,
               $4::boolean OR EXISTS (SELECT 1 FROM pays WHERE NOT EXISTS (SELECT 1 FROM paid WHERE payment_id=h.id AND paid.place>=pays.place)) AS further,
               EXISTS (SELECT 1 FROM pays WHERE NOT EXISTS (SELECT 1 FROM paid WHERE payment_id=h.id AND paid.month>=pays.month)) AS later_month
-         FROM entry e JOIN payments h ON h.org_id=$1::uuid AND h.lease_id=e.lease_id AND h.currency::text=e.currency AND h.status='confirmed' AND h.id IS DISTINCT FROM $2::uuid) x
+         FROM entry e JOIN counted h ON h.lease_id=e.lease_id AND h.currency::text=e.currency AND h.id IS DISTINCT FROM $2::uuid) x
       WHERE CASE WHEN x.confirming AND x.report THEN x.same AND x.tenant AND x.days<=7
                  ELSE (x.days<=7 OR x.confirmed_at>=coalesce(x.sent,now())-interval '7 days' AND (x.confirming OR ${SET_DATE}))
                    AND CASE WHEN NOT x.same THEN ${DIFFERENT_AMOUNTS} ELSE x.confirming OR x.report OR ${EQUAL_BY_HAND} END END
