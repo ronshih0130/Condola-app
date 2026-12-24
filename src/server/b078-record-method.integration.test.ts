@@ -118,7 +118,7 @@ function withoutReportCheck(name: string, entries: TraceEntry[]): TraceEntry[] {
   const isRead = (entry: TraceEntry) => /^SELECT p\.id::text, p\.lease_id::text AS "leaseId",[\s\S]* AND p\.source='tenant_portal' AND p\.status='submitted' ORDER BY p\.submitted_at,p\.id$/.test(String(entry.text));
   const recorded = name === "success" || name === "first";
   assert.deepEqual([entries.filter((entry) => entry.text === lock).length, entries.filter(isRead).length], [1, recorded ? 1 : 0], `${name}: one report lock, one read before a new payment`);
-  const counts = (entry: TraceEntry) => /^WITH entry AS \([\s\S]* h\.status='confirmed' [\s\S]* ORDER BY x\.days, x\.confirmed_at DESC, x\.id$/.test(String(entry.text));
+  const counts = (entry: TraceEntry) => /^WITH entry AS \([\s\S]* status='confirmed'\s[\s\S]* ORDER BY x\.days, x\.confirmed_at DESC, x\.id$/.test(String(entry.text));
   assert.equal(entries.filter(counts).length, recorded ? 1 : 0, `${name}: one read of the money that already counts before a new payment`);
   const collects = "SELECT app.b074_can_record_money($1,$2) AS ok";
   assert.equal(entries.filter((entry) => entry.text === collects).length, recorded ? 1 : 0, `${name}: one read of who collects the rent before a new payment`);
