@@ -5,7 +5,6 @@ import test, { mock } from "node:test";
 import { inspect } from "node:util";
 import { Client } from "pg";
 import { asApiRole } from "./esign/line-source-guard.test";
-import { DEMO_PASSWORD } from "./demo-password";
 import { ORG_ID, USERS } from "./ids";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE } from "./line/login-routes";
 import { randomProof } from "./line/login-link";
@@ -56,8 +55,8 @@ const post = (path: string, jar: Map<string, string>, csrf: string, body: Record
 /** From the invitation to LINE's answer, in one browser. LINE itself is synthetic. */
 async function returned(kind: "phone" | "computer", page: "new" | "old" = "new") {
   const { token } = await phoneInvitation(db, contact, lease), jar = new Map<string, string>();
-  let address: URL, nonce = "", finish: Record<string, string>;
-  const handlers = createLineHandlers({ resolveSecret: resolve, exchangeCode: async ({ onAccessToken }) => { onAccessToken?.(userToken); return idToken(nonce); } });
+  let address: URL, nonce = "", mailed = "", finish: Record<string, string>;
+  const handlers = createLineHandlers({ sendJoinMail: async message => { mailed = /(\d{6})/.exec(message.text)![1]; return { ok: true, messageId: "local", provider: "cloudflare" }; }, resolveSecret: resolve, exchangeCode: async ({ onAccessToken }) => { onAccessToken?.(userToken); return idToken(nonce); } });
   if (kind === "phone") {
     const response = await handlers.flows(post("/api/line/flows", jar, "", { purpose: "invite", inviteToken: token, handoff: "authorize" }, "iPhone Mobile Safari",
       page === "new" ? { "x-condola-line-permissions": "profile" } : {}));
@@ -88,7 +87,13 @@ async function returned(kind: "phone" | "computer", page: "new" | "old" = "new")
     assert.equal(response.status, status, await response.clone().text());
     return response;
   };
-  return { address, jar, subject, join, back };
+  /** The code from the mail, for an account that somebody uses already. */
+  const mail = async () => {
+    const response = await handlers.accept(post("/api/line/invites/accept", jar, csrf, { ...finish, emailAction: "send" }));
+    assert.equal(response.status, 200, await response.clone().text());
+    return mailed;
+  };
+  return { address, jar, subject, join, mail, back };
 }
 const state = async () => (await db.query(`SELECT i.friend_state,i.friend_state_at,l.is_friend,l.friend_event_at,r.recipient_id
   FROM line_account_links l JOIN app.b033_line_identities i ON i.id=l.login_identity_id LEFT JOIN app.b137_line_recipients r ON r.link_id=l.id
@@ -545,18 +550,18 @@ test("PLT-55 leaving the account while LINE answers is newer than the question",
 
 test("PLT-55 a join with an authenticator code runs twice: the address is there both times, on one connection, and LINE isn't asked again", async () => {
   const factor = "JBSWY3DPEHPK3PXP", { email } = (await db.query("SELECT email FROM auth.users WHERE id=$1", [USERS.tenant])).rows[0];
-  await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"plt59_line_join\":false}'::jsonb WHERE id=$1", [ORG_ID]);
   await db.query("UPDATE contacts SET user_id=$2,email=$3 WHERE id=$1", [contact, USERS.tenant, email]);
   await db.query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2) ON CONFLICT(user_id) DO UPDATE SET enabled=true,totp_secret=$2", [USERS.tenant, factor]);
-  const joining = await returned("computer"), wrong = String((Number(totpCode(factor)) + 500000) % 1000000).padStart(6, "0");
+  // Spec-Change: PLT-59-AC10, joining with LINE never asks for a password and never sets one.
+  const joining = await returned("computer"), emailCode = await joining.mail(), wrong = String((Number(totpCode(factor)) + 500000) % 1000000).padStart(6, "0");
   const { connect } = Client.prototype;
   let open = 0, most = 0, runs = 0;
   Client.prototype.connect = function (this: Client) { runs++; most = Math.max(most, ++open); this.once("end", () => { open -= 1; }); return (connect as () => Promise<unknown>).call(this); } as typeof connect;
   try {
-    await joining.join({ password: DEMO_PASSWORD, secondFactor: wrong }, 401);
+    await joining.join({ emailCode, secondFactor: wrong }, 401);
     assert.equal(await state(), undefined);
     runs = 0;
-    await joining.join({ password: DEMO_PASSWORD, secondFactor: totpCode(factor) });
+    await joining.join({ emailCode, secondFactor: totpCode(factor) });
   } finally { Client.prototype.connect = connect; }
   assert.equal(most, 1);
   assert.ok(runs >= 3, "the step, the count, and the step again");

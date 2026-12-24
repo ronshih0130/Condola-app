@@ -19,7 +19,7 @@ import { handoffHash } from "./line/invite-handoff";
 import { createUnifiedLiffHandlers, unifiedEntryAdmission } from "./line/entry";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { makeT } from "../i18n";
-import { DEMO_PASSWORD } from "./demo-password";
+import { connectLine } from "./line/test-connect-line";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const origin = "https://app.condola.app", previousEnv = { ...process.env };
@@ -393,12 +393,9 @@ test("redemption reaches ordinary NEW join; verified same-subject replay after j
  const replay = await result(await open(code)); assert.deepEqual(replay, { kind: "home", orgId: ORG_ID });
 });
 test("existing verified subject for another principal cannot bind or establish an invite session", async () => {
- // Establish an ordinary prior binding with the fixture account via its existing legacy password path.
+ // Establish an ordinary prior binding with the fixture account.
  await db.query("UPDATE contacts SET user_id=$2,email=(SELECT email FROM auth.users WHERE id=$2) WHERE id=$1", [contact, USERS.tenant]);
- await flag(false); const f = await invite();
- const legacy = await result(await mint(f.token), 201);
- assert.equal((await handlers.accept(req("/api/line/invites/accept", { flow: legacy.flow, idToken: jwt(), password: DEMO_PASSWORD, consentTextKey: "line.binding.v1" }))).status, 200);
- await flag(true);
+ await connectLine(db, handlers, { user: USERS.tenant, org: ORG_ID, contact, idToken: jwt() });
  // A distinct invited principal must still go through ordinary conflict/refusal logic.
  contact = (await db.query("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant", [ORG_ID, USERS.tenant2])).rows[0].id;
  lease = (await db.query("SELECT lease_id FROM lease_parties WHERE org_id=$1 AND contact_id=$2 AND role='primary'", [ORG_ID, contact])).rows[0].lease_id;
