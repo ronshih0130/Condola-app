@@ -245,6 +245,15 @@ test("TEN-52-AC3: an occupant's list says that other payments aren't in it, also
   assert.match(payHtml(ready(state(), { ownOnly: true }), "en"), /Only payments recorded under your name are listed here/);
 });
 
+test("after-start 12/24: the line about what waits for the whole lease", () => {
+  const part = (html: string) => text(html.match(/<p[^>]*data-testid="tenant-pay-lease-waiting">.*?<\/p>/)?.[0] ?? "");
+  for (const history of [[], payHistoryLines([month("2026-10", [rep("a", "submitted", "2026-10-03", 600_000)])])]) {
+    assert.equal(part(payHtml(ready(state(), { history, leaseWaitingMinor: 1_000_000 }))), "此份租約已回報 NT$10,000，等待確認。");
+    assert.equal(part(payHtml(ready(state(), { history, leaseWaitingMinor: 1_000_000 }), "en")), "NT$10,000 has been reported for this lease and is waiting for confirmation.");
+    assert.equal(part(payHtml(ready(state(), { history }))), "");
+  }
+});
+
 test("TEN-52-AC4: never 收款 or 入帳 on the tenant pay files or rendered page", () => {
   for (const file of ["src/i18n/lanes/brand-v3-tenant-pay.ts", "src/components/v3/tenant/pay.tsx", "src/components/v3/tenant/pay-client.tsx",
     "src/components/v3/tenant/pay-route.tsx", "src/server/b090-tenant-pay.ts", "src/server/b090-tenant-pay-rules.ts", "src/server/b090-tenant-pay-form.ts", "public/brand/v3/tenant.css"]) {
@@ -420,6 +429,18 @@ test("TEN-52 / TEN-53: the view composes the v3 reader and the existing readers 
   const payee = (view: unknown) => (async (_s: Session, leaseId: string, denied: boolean) => { asked.push(["payee", leaseId, denied]); return view; }) as never;
   const ownerAccount = { enabled: true, last5: null, account: { id: "a", holder_name: "林美華", bank_name: "台新銀行", bank_code: "812", branch_code: "0001", account_number: "2048010012345", account_last5: "12345", owner_contact_id: "owner", is_default_payee: false, details: {} } };
   const deps = (over: { r?: R; h?: H; p?: unknown } = {}) => ({ read: read(over.r ?? readyRead), history: history(over.h ?? readyHistory), payee: payee(over.p ?? ownerAccount) });
+  {
+    // after-start 12/24: whoever signed reads what waits for the whole lease, when it isn't only their own report.
+    const own = [{ id: "a", amountMinor: 600_000, currency: "TWD", paidOn: "2026-10-03", last5: null, reference: null }], told = async (pendingMinor: number, pay: object) => {
+      const view = await tenantPayView(session, "l", deps({ r: { ...readyRead, facts: facts({ pendingMinor }), pay: { ...(readyRead as Extract<R, { state: "ready" }>).pay, ...pay } } as R }));
+      return view.state === "ready" ? view.leaseWaitingMinor : assert.fail(view.state);
+    };
+    assert.equal(await told(1_000_000, { ownPending: own }), 1_000_000, "the total, never the other person's part");
+    assert.equal(await told(400_000, { ownPending: [] }), 400_000, "somebody else reported");
+    assert.equal(await told(600_000, { ownPending: own }), undefined, "their own report stands in the list already");
+    assert.equal(await told(0, { ownPending: [] }), undefined);
+    assert.equal(await told(1_000_000, { ownPending: own, ownOnly: true }), undefined, "somebody who only lives there");
+  }
   const v = await tenantPayView(session, "l", deps());
   assert.deepEqual(asked, [["read", "l"], ["history", "l", { view: "current", turn: true }], ["payee", "l", true]],
     "the v3 reader, then the shared reader with options origin/main already accepts (no `pay` / `home`), then the payee gateway");

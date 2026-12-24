@@ -254,6 +254,9 @@ test("pay: TEN-52-AC3, each month says how a payment was recorded; a roommate's 
   assert.doesNotMatch(list(payHtml(sent({ history: [line("2026-12", [report({ id: null, by: "roommate", paidOn: null })])], editEnabled: true }))), /href="\/t\/messages"/, "nothing of the caller's to correct");
   for (const own of [[], history]) assert.match(list(payHtml(sent({ history: own, ownOnly: true }))), /data-testid="tenant-pay-own-only">此處只列出記在你名下的繳款。/, "also with an empty list");
   assert.doesNotMatch(payHtml(sent({ history: [], ownOnly: false })), /tenant-pay-history/);
+  // Design 2026-12-24: for whoever signed, one line with the total that waits for the lease, also with an empty list.
+  for (const own of [[], history]) assert.match(list(payHtml(sent({ history: own, leaseWaitingMinor: 1_000_000 }))), /<\/h2><p class="b4-m" data-testid="tenant-pay-lease-waiting">此份租約已回報 NT\$10,000，等待確認。<\/p>/);
+  assert.doesNotMatch(signer, /tenant-pay-lease-waiting/);
 });
 
 test("home and pay: a bill issued late says why its deadline differs (MGT-203-AC1)", () => {
