@@ -125,7 +125,7 @@ export function MonthCloseChecklist({ locale, month, today, checks, left = [], a
   return <form className="v3-close" action={action} key={month}>
     <input type="hidden" name="month" value={month} data-testid="close-month" />
     <header>
-      <div><h1>{lead}</h1><p>{text("hint")}</p>{earlier ? <p role="note" data-testid="close-month-earlier">{waits ? null : <>{translate(copy, "earlier", earlier)}{" "}</>}
+      <div><h1>{lead}</h1><p>{pending > 0 ? `${copy.hintFirst}${locale === "en" ? " " : ""}` : null}{text("hint")}</p>{earlier ? <p role="note" data-testid="close-month-earlier">{waits ? null : <>{translate(copy, "earlier", earlier)}{" "}</>}
         <Link href={`/m/close?month=${checks.earlier}`}>{translate(copy, "goEarlier", earlier)}</Link></p>
         : checks.notEnded && !waits ? <p role="note" data-testid="close-month-not-ended">{text("notEnded")}</p> : null}</div>
       {tick("unreadReports", unread, unreadKey, "confirmUnread", "confirmUnreadAll")}

@@ -50,7 +50,7 @@ test('MGT-193-AC4: opening saves nothing, for every role, and shows the start pa
  for (let i = 0; i < 2; i++) {
   const read = await load(); assert.ok(read.state === 'ready');
   assert.deepEqual(read.start, { canStart: true }); assert.equal(read.view.unsaved, true); assert.equal(read.view.settlementId, '');
-  assert.equal(read.view.totals.depositMinor, '100'); assert.deepEqual(read.view.actualDeposit, { state: 'ready', amountMinor: '100' }); assert.deepEqual(read.view.lines, []);
+  assert.equal(read.view.totals.depositMinor, '100'); assert.deepEqual(read.view.actualDeposit, { state: 'ready', amountMinor: '100', keeper: null }); assert.deepEqual(read.view.lines, []);
  }
  assert.deepEqual(await load('accountant'), { state: 'none', canEditTerms: false, start: { canStart: false } });
  assert.equal((await load('manager', randomUUID())).state === 'ready', false);
@@ -116,7 +116,7 @@ test('MGT-193-AC4: a deposit recorded between the preview and the first save: th
  const opened = await run({ action: 'open', form: { requestId: randomUUID(), leaseId: other } }); assert.ok(opened.ok && 'settlementId' in opened);
  const saved = await load('manager', other); assert.ok(saved.state === 'ready'); assert.equal(saved.view.unsaved, undefined);
  const after = String(BigInt(before) + BigInt(50));
- assert.equal(saved.view.totals.depositMinor, after); assert.deepEqual(saved.view.actualDeposit, { state: 'ready', amountMinor: after });
+ assert.equal(saved.view.totals.depositMinor, after); assert.deepEqual(saved.view.actualDeposit, { state: 'ready', amountMinor: after, keeper: null });
  assert.equal(saved.view.settlementId, opened.settlementId);
  // The first line goes in with the revision that read returned.
  const line = await run({ action: 'saveDraft', lines: [{ clientId: 'one', form: { op: 'save_line', requestId: randomUUID(), leaseId: other, settlementId: saved.view.settlementId, expectedRevision: saved.view.revision, category: 'Cleaning', amountMinor: '20' } }] });

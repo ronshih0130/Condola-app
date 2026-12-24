@@ -8,6 +8,9 @@ import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { captureHandoverBeforeDemoReset } from "./handover-demo-reset";
+import { ownerSentSettlements, sentSettlement } from "./sent-settlement";
+import { openSettlementEvidence } from "./deposit-settlement-evidence";
+import type { Session } from "./types";
 // DESIGN-r2; MGT-107-AC7, MGT-131-AC6, OWN-22, TEN-48; synthetic disposable DB only.
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
@@ -812,4 +815,85 @@ test("1124b #320: an accountant calling app.b011_prepare_evidence_upload, b011_a
   assert.equal(restored.status, "saved");
   // Reading stays pay.record: the accountant still opens the manager's evidence.
   assert.ok(await gw("b011_evidence_read", ["staff", lease, f.id, 1, f.line, a.evidenceId], "accountant"));
+});
+
+// TEN-48 / OWN-22 / TEN-52-AC3: the page's own readers, person by person.
+test("the sent settlement: the tenant who signs and the current owner read it, nobody else does", async () => {
+  const as = (who: keyof typeof USERS, kind: Session["kind"]): Session => ({ kind, role: null, orgId: ORG_ID, liveOrgId: ORG_ID, userId: USERS[who], sessionId: sid[who],
+    name: "Synthetic", email: "", environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null });
+  const deps = { v3: async () => true };
+  const read = (who: keyof typeof USERS, kind: Session["kind"]) => sentSettlement(as(who, kind), lease, deps);
+  const listed = async (who: keyof typeof USERS) => (await ownerSentSettlements(as(who, "owner"), deps)).map(row => row.leaseId);
+  const f = await fixture(), i = await prepare(f); await verify(f, i); const attached = await attach(f, i); f.rev++;
+  const file = (who: keyof typeof USERS, kind: Session["kind"]) => openSettlementEvidence(as(who, kind), { leaseId: lease, settlementId: f.id, lineId: f.line, versionNo: 1, evidenceId: attached.evidenceId as string },
+    { read: async () => { throw new Error("storage reached"); } });
+  // A draft is nobody's business yet.
+  for (const [who, kind] of [["tenant", "tenant"], ["owner", "owner"]] as const) {
+    assert.equal((await read(who, kind)).state, "none"); assert.equal(await file(who, kind), null);
+  }
+  // Nor is it said to a stranger that there is nothing yet.
+  for (const [who, kind] of [["tenant2", "tenant"], ["owner2", "owner"]] as const) assert.deepEqual(await read(who, kind), { state: "forbidden" });
+  assert.deepEqual(await listed("owner"), []);
+  await send(f); f.rev++;
+  // A correction in the making stays with the company too.
+  assert.equal((await gw("b011_edit_draft", [randomUUID(), lease, f.id, f.rev, "begin_correction", null, null, null, null, null, null])).status, "saved");
+  const tenant = await read("tenant", "tenant"), owner = await read("owner", "owner");
+  assert.ok(tenant.state === "ready" && owner.state === "ready");
+  assert.deepEqual({ ...tenant.view, place: null }, { ...owner.view, place: null }, "one version for both");
+  assert.equal(tenant.view.place, null); assert.ok(owner.view.place); assert.ok(owner.view.firm);
+  assert.deepEqual(tenant.view.versions.map(v => [v.versionNo, v.depositMinor, v.totalMinor, v.lines.map(l => [l.category, l.amountMinor, l.files])]),
+    [[1, "1000", "100", [["cleaning", "100", [attached.evidenceId]]]]]);
+  for (const id of [USERS.admin, USERS.manager, "createdBy", "sourceLeaseCharge", "draft", "custod", "storage"]) assert.equal(JSON.stringify(owner.view).includes(id), false, id);
+  await assert.rejects(file("tenant", "tenant"), /storage reached/); await assert.rejects(file("owner", "owner"), /storage reached/);
+  assert.deepEqual(await listed("owner"), [lease]);
+  // The day the tenant leaves is the day in the notice, not the last day of the lease; a notice taken back doesn't count.
+  const left = async () => (await ownerSentSettlements(as("owner", "owner"), deps))[0].leftOn, last = (await db.query("SELECT end_date::text AS d FROM public.leases WHERE id=$1", [lease])).rows[0].d;
+  assert.equal(await left(), last);
+  await db.query("BEGIN");
+  await db.query("INSERT INTO app.lease_move_out_notices(org_id,lease_id,current_revision) VALUES($1,$2,1)", [ORG_ID, lease]);
+  await db.query("INSERT INTO app.lease_move_out_notice_versions(org_id,lease_id,revision,status,planned_move_out_on,source,notice_on,recorder_user_id) VALUES($1,$2,1,'active',$3::date-20,'staff','2026-11-20',$4)", [ORG_ID, lease, last, USERS.admin]);
+  await db.query("COMMIT");
+  assert.equal(await left(), new Date(Date.parse(last) - 20 * 86400000).toISOString().slice(0, 10));
+  await db.query("BEGIN");
+  await db.query("INSERT INTO app.lease_move_out_notice_versions(org_id,lease_id,revision,status,planned_move_out_on,source,notice_on,recorder_user_id,predecessor) SELECT org_id,lease_id,2,'withdrawn',planned_move_out_on,source,notice_on,recorder_user_id,1 FROM app.lease_move_out_notice_versions WHERE org_id=$1 AND lease_id=$2", [ORG_ID, lease]);
+  await db.query("UPDATE app.lease_move_out_notices SET current_revision=2 WHERE org_id=$1 AND lease_id=$2", [ORG_ID, lease]);
+  await db.query("COMMIT");
+  assert.equal(await left(), last);
+  const refused = async (label: string, who: keyof typeof USERS, kind: Session["kind"]) => {
+    assert.deepEqual(await read(who, kind), { state: "forbidden" }, label);
+    await assert.rejects(file(who, kind), (e: unknown) => denied(e) || denied((e as { cause?: unknown }).cause ?? {}) || (e as { key?: string }).key === "errors.forbidden", label);
+    if (kind === "owner") assert.deepEqual(await listed(who), [], label);
+  };
+  await refused("the tenant of another lease", "tenant2", "tenant");
+  await refused("the owner of another property", "owner2", "owner");
+  await refused("the tenant asking as an owner", "tenant", "owner");
+  await refused("the owner asking as a tenant", "owner", "tenant");
+  await refused("somebody of another company", "coastAdmin", "tenant");
+  assert.deepEqual(await sentSettlement(as("maintenance", "vendor" as Session["kind"]), lease, deps), { state: "forbidden" });
+  const party = (await db.query("SELECT lp.contact_id,lp.role FROM public.lease_parties lp JOIN public.contacts c ON c.id=lp.contact_id WHERE lp.lease_id=$1 AND c.user_id=$2", [lease, USERS.tenant])).rows[0];
+  // "role" is the person's part in the lease, a column; quoted, so that it can't be read as a switch of the database role.
+  const role = (value: string) => db.query(`UPDATE public.lease_parties SET "role"=$1 WHERE lease_id=$2 AND contact_id=$3`, [value, lease, party.contact_id]);
+  try {
+    for (const value of ["occupant", "guarantor"]) { await role(value); await refused(value, "tenant", "tenant"); }
+    await role("co_tenant"); assert.equal((await read("tenant", "tenant")).state, "ready", "a co-tenant signs too");
+  } finally { await role(party.role); }
+  const held = (await db.query(`SELECT po.id,po.effective_from::text AS since FROM public.property_owners po JOIN public.leases l ON l.org_id=po.org_id AND l.property_id=po.property_id
+    JOIN public.contacts c ON c.id=po.owner_contact_id WHERE l.id=$1 AND c.user_id=$2`, [lease, USERS.owner])).rows;
+  try {
+    await db.query("UPDATE public.property_owners SET effective_from=current_date-400,effective_to=current_date-30 WHERE id=ANY($1::uuid[])", [held.map(h => h.id)]);
+    await refused("a former owner", "owner", "owner");
+  } finally { for (const h of held) await db.query("UPDATE public.property_owners SET effective_from=$2::date,effective_to=NULL WHERE id=$1", [h.id, h.since]); }
+  // The tenancy is over: both still read it.
+  const was = (await db.query("SELECT status::text FROM public.leases WHERE id=$1", [lease])).rows[0].status;
+  const status = async (value: string) => {
+    await db.query("BEGIN"); await db.query("ALTER TABLE public.leases DISABLE TRIGGER USER");
+    await db.query("UPDATE public.leases SET status=$2 WHERE id=$1", [lease, value]);
+    await db.query("ALTER TABLE public.leases ENABLE TRIGGER USER"); await db.query("COMMIT");
+  };
+  try {
+    await status("ended");
+    assert.equal((await read("tenant", "tenant")).state, "ready"); assert.equal((await read("owner", "owner")).state, "ready"); assert.deepEqual(await listed("owner"), [lease]);
+  } finally { await status(was); }
+  await flags(false);
+  assert.deepEqual(await read("tenant", "tenant"), { state: "off" }); assert.deepEqual(await listed("owner"), []);
 });

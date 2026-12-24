@@ -196,3 +196,58 @@ test("UX 12/07: whole-unit occupancy and room wizard options ignore archived anc
   await db.query("UPDATE rooms SET archived_at=now() WHERE id=$1", [f.rooms[0]]);
   assert.ok(!(await vacantRooms(f.staff.manager)).some(o => o.id === f.rooms[0]));
 });
+
+test("出租 x／y: a tenant whose move-out day has passed no longer counts, on every page that shows the count", async () => {
+  const f = await fixture(5);
+  const [stays, today, yesterday, next] = f.rooms;
+  const running = await lease(f, stays, "active"); await lease(f, f.rooms[4], "pending_signature");
+  // One room is let again, before the earlier lease is closed: it counts once.
+  const left = [await lease(f, today, "active"), await lease(f, yesterday, "active"), await lease(f, next, "active")];
+  const whole = (await db.query(`INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'Whole','whole_unit') RETURNING id::text`, [f.org, f.property])).rows[0].id as string;
+  const home = await lease(f, null, "active", whole);
+  const { dashboard, searchProperties } = await import("./queries");
+  const { INTERIM_SQL_FOR_TEST } = await import("./today-page-load");
+  const { brandPropertyList } = await import("./b3-properties-list");
+  const { readMgt175List } = await import("./mgt175-lists");
+  const { GLOBAL_SEARCH_SQL } = await import("./b074-global-search");
+  const { propertySummary } = await import("../components/v3/m/properties/overview-rules");
+  const { buildStoredConsent } = await import("./consent");
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true,"daily_ops_panel":true}'::jsonb WHERE id=$1`, [f.org]);
+  await db.query(`INSERT INTO platform_settings(key,value) VALUES('daily_ops_panel',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+    ON CONFLICT (key) DO UPDATE SET value=excluded.value`, [f.org]);
+  const s = { ...f.staff.manager, consent: buildStoredConsent("reconsent") };
+  const counts = async () => {
+    const page = await read(s, f.property), old = await dashboard(s), legacy = (await searchProperties(s)).rows[0], b057 = await brandPropertyList(s), list = await readMgt175List(s, "properties");
+    assert.ok(b057.state === "ready" && list.state === "ready");
+    const found = await tx(s.userId, c => c.query(GLOBAL_SEARCH_SQL.properties, [f.org, "%R2 property%"]).then(r => r.rows[0]), { orgId: f.org, environment: "live" });
+    const { rows: [now] } = await tx(s.userId, c => c.query(INTERIM_SQL_FOR_TEST, [f.org]), { orgId: f.org, environment: "live" });
+    return { today: [now.occupied, now.rooms], v2: [old.occupied, old.rooms], property: [page.occupied, page.rooms], legacy: [Number(legacy.occupied), Number(legacy.rooms)],
+      b057: [b057.totals.occupied, b057.totals.rooms], search: [found.occupied, found.rooms],
+      // These two never counted a lease that isn't signed yet; the room of that lease is added for the comparison.
+      list: [list.rows[0].occupied! + 1, list.rows[0].rooms], summary: [propertySummary(page.rows).occupied + 1, page.rows.length] };
+  };
+  const all = (occupied: number) => Object.fromEntries(["today", "v2", "property", "legacy", "b057", "search", "list", "summary"].map(key => [key, [occupied, 6]]));
+  assert.deepEqual(await counts(), all(6));
+
+  // The day is the property's, not the company's or the database's: at any hour one of these two calendars has another date than the server.
+  const move = (id: string, days: number) => db.query(`UPDATE leases l SET start_date=current_date-400,end_date=current_date+200,moved_out_on=(now() AT TIME ZONE p.timezone)::date+$2::int
+    FROM properties p WHERE l.id=$1 AND p.id=l.property_id`, [id, days]);
+  for (const zone of ["Pacific/Kiritimati", "Pacific/Pago_Pago"]) {
+    await db.query("UPDATE properties SET timezone=$2 WHERE id=$1", [f.property, zone]);
+    await move(left[0], 0); await move(left[1], 1); await move(left[2], 30);
+    assert.deepEqual(await counts(), all(6), `${zone}: the day itself and a later one still count`);
+    await move(left[1], -1);
+    assert.deepEqual(await counts(), all(5), `${zone}: the day after no longer counts`);
+  }
+  await move(home, -1); assert.deepEqual(await counts(), all(4), "a whole unit too");
+
+  // The next tenant's lease on the same room: rented again, and once.
+  await db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+    VALUES($1,$2,$3,$4,'active','imported',current_date+201,current_date+500,'USD',0)`, [f.org, f.property, f.unit, yesterday]);
+  assert.deepEqual(await counts(), all(5));
+
+  // Nothing that is decided with the lease changes: the room keeps its lease, its word and no new invitation.
+  const kept = (await read(s, f.property)).rows.find(row => row.id === whole)!;
+  assert.deepEqual([kept.leaseId, kept.leaseStatus, kept.status, kept.occupied], [home, "active", "active", false]);
+  assert.ok((await read(s, f.property)).rows.some(row => row.leaseId === running && row.occupied));
+});

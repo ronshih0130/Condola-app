@@ -819,7 +819,7 @@ const mgt176GatePaths = { api: "src/app/api/mgt176-payee/route.ts", page: "src/a
 test("brand_v3 endpoint registry covers every added route and page importing the flag", () => {
   const prod = "a4bf67306147a14cbd5b6c463521d8cb34cba874";
   const added = new Set(execFileSync("git", ["diff", "--name-only", "--diff-filter=A", prod, "HEAD", "--", "src/app"], { encoding: "utf8" }).trim().split("\n"));
-  const covered = new Set([...cases.map(row => row.path), depositPagePath, closedHandoverRoute, signingMailRoute, ownerSigningMailRoute, "src/app/api/notifications/preferences/route.ts", "src/app/api/tenant-intent/route.ts", ...Object.values(mgt176GatePaths)]);
+  const covered = new Set([...cases.map(row => row.path), depositPagePath, sentSettlementFileRoute, closedHandoverRoute, signingMailRoute, ownerSigningMailRoute, "src/app/api/notifications/preferences/route.ts", "src/app/api/tenant-intent/route.ts", ...Object.values(mgt176GatePaths)]);
   const flagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
     ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest).statements.some(s =>
       ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text === "@/server/brand-v3"));
@@ -1770,6 +1770,36 @@ test('MGT-131-AC9 schedule S1 read/write registry: OFF and lookup error before i
 
 // MGT-110-AC7/8: new page has no old counterpart. Compare the old lease
 // summary source at the fixed pre-UI SHA as well as exercising the actual lazy page gate.
+// TEN-48-AC1 / OWN-22-AC2: one file of a sent settlement. OFF or a failed lookup is a 404 before the address is read; so is every
+// session that isn't the tenant's or the owner's, and every refusal of the gateway.
+const sentSettlementFileRoute = "src/app/api/sent-settlement/route.ts";
+test("TEN-48/OWN-22 sent settlement file: flag OFF, other sessions and refusals are a 404 without a byte", async () => {
+  const get = async (state: { flag?: "off" | "throws"; kind?: string; file?: "none" | "denied" | "forbidden" | "storage" } = {}) => {
+    const opened: unknown[] = [], session = { orgId: ORG, kind: state.kind ?? "tenant" };
+    const mod = compile(read(sentSettlementFileRoute), {
+      "@/server/session": { readSession: async () => session, getSession: async () => session }, "@/server/consent-gate": { requireCurrentConsent: async () => null },
+      "@/server/brand-v3": { brandV3EnabledForOrg: async () => { if (state.flag === "throws") throw new Error("lookup"); return state.flag !== "off"; } },
+      "@/server/errors": { FlowError, logServerError() {} }, "@/server/read-retry": requireHere("./read-retry"),
+      "@/server/deposit-settlement-evidence": { openSettlementEvidence: async (_: unknown, form: unknown) => { opened.push(form);
+        if (state.file === "denied") throw Object.assign(new Error("denied"), { code: "42501" });
+        if (state.file === "forbidden") throw new FlowError("errors.forbidden");
+        if (state.file === "storage") throw new FlowError("errors.photoStorage");
+        return state.file === "none" ? null : { bytes: new Uint8Array([1, 2, 3]), mime: "image/png", fileName: "private-name.png" }; } },
+    });
+    const response = await (mod.GET as (r: Request, c?: unknown) => Promise<Response>)(new Request(`${URL}/api/sent-settlement?leaseId=${UNIT}&settlementId=${UNIT}&lineId=${UNIT}&evidenceId=${UNIT}&versionNo=2`), {});
+    return { response, opened };
+  };
+  for (const state of [{ flag: "off" }, { flag: "throws" }, { kind: "staff" }, { kind: "vendor" }] as const) {
+    const { response, opened } = await get(state); assert.equal(response.status, 404, JSON.stringify(state)); assert.deepEqual(opened, []);
+  }
+  for (const file of ["none", "denied", "forbidden"] as const) assert.equal((await get({ file })).response.status, 404, file);
+  for (const kind of ["tenant", "owner"]) {
+    const { response, opened } = await get({ kind });
+    assert.equal(response.status, 200); assert.equal((await response.arrayBuffer()).byteLength, 3); assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.doesNotMatch(JSON.stringify([...response.headers]), /private-name/); assert.deepEqual(opened, [{ leaseId: UNIT, settlementId: UNIT, lineId: UNIT, evidenceId: UNIT, versionNo: 2 }]);
+  }
+});
+
 const depositPagePath = "src/app/m/leases/[id]/deposit/page.tsx";
 const DEPOSIT_UI_BASE = "174ca5541bb3637adc13e29060ca9e0f7fa75011";
 

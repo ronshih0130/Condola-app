@@ -138,7 +138,8 @@ export default async function UtilityPostingPage({
     : period;
   // 3.0 only, as above: the figures to continue from, what was typed, and the way on after a refusal.
   // What was typed goes back only into the form it was typed in: the same unit and month.
-  const typedHere = !v3 || (params.unit === selected?.id && params.month === formPeriod.start.slice(0, 7));
+  // And only after a refusal: a link on its own puts nothing into the form.
+  const typedHere = !!params.error && (!v3 || (params.unit === selected?.id && params.month === formPeriod.start.slice(0, 7)));
   const reading = selected ? await readingView(session, { unitId: selected.id, spaceIds: formSpaces.map((space) => space.space_id), month: formPeriod.start.slice(0, 7), error: params.error, reviewed: review?.inputs, ...(typedHere ? { typed: params.typed, rate: params.rate } : {}) }) : null;
   // 3.0: the empty field is named. 「請輸入金額」 names no field of this form. A row with one of its two figures first: that one is certain.
   const refusedAmount = v3 && typedHere && params.error === "errors.amount", noRate = refusedAmount && params.rate !== undefined && !params.rate.trim();
@@ -147,7 +148,7 @@ export default async function UtilityPostingPage({
   const rc = readingCopy(session.locale);
   const monthValue = (registration?.run.period_start ?? period.start).slice(0, 7);
   const ec = againCopy(session.locale);
-  const again = params.again ?? review?.again;
+  const again = (typedHere ? params.again : undefined) ?? review?.again;
   const registered = v3 ? correctionDetail : null;
   // As it is today: its cost can have been corrected or voided on 支出.
   const registeredBill = registered && registered.correctionBillMajor !== null ? toMinor(Number(registered.correctionBillMajor)) : null;
@@ -234,8 +235,8 @@ export default async function UtilityPostingPage({
             registered={registered && fill(registeredBill === null ? ec.registeredNoBill : ec.registered, { month: readingMonth(monthValue, session.locale), bill: money(registeredBill ?? 0, registered.run.currency),
               tenants: money(registered.lines.reduce((sum, line) => line.bearer === "tenant" ? sum + Number(line.amount) : sum, 0), registered.run.currency) })}
             sums={reading?.sums ? fill(ec[`later${kindKey}`], { month: readingMonth(reading.sums, session.locale) }) : null}
-            one={params.meters !== undefined ? params.meters !== "2" : review ? !review.typed.twoMeters : reading?.one === true}
-            values={{ bill: registered?.correctionBillMajor ?? "", total: registered ? readingValue(registered.correctionTotalKwh) : "",
+            one={typedHere && params.meters !== undefined ? params.meters !== "2" : review ? !review.typed.twoMeters : reading?.one === true}
+            values={{ bill: (registered ? registered.correctionBillMajor : registration?.typed?.billMajor) ?? "", total: readingValue(registered ? registered.correctionTotalKwh : registration?.typed?.totalKwh),
               ...Object.fromEntries(fields.flatMap(({ space, prev, curr }) => [[`prev:${space.space_id}`, prev], [`curr:${space.space_id}`, curr]])) }}
             typed={typedFields} empty={empty} asks={{ prev: rc.emptyPrev, curr: rc.emptyCurr }}
             spaces={fields.map(({ space, last, kwh }) => ({ id: space.space_id, name: space.space_label, label: `${space.space_label} · ${space.tenant || t("i_vacant")} · ${methodLabel(t, space.method)}`, kwh,
@@ -245,11 +246,11 @@ export default async function UtilityPostingPage({
           <div className="grid2">
             <div className="fg">
               <label className="f">{t("i_bill_total")}</label>
-              <input className="inp" name="billTotal" data-testid="utility-bill" inputMode="decimal" defaultValue={params.bill ?? (correctionDetail ? correctionDetail.correctionBillMajor ?? "" : "")} />
+              <input className="inp" name="billTotal" data-testid="utility-bill" inputMode="decimal" defaultValue={(typedHere ? params.bill : undefined) ?? (correctionDetail ? correctionDetail.correctionBillMajor ?? "" : "")} />
             </div>
             <div className="fg">
               <label className="f">{t("i_utility_total_kwh")}</label>
-              <input className="inp" name="totalKwh" data-testid="utility-total-kwh" inputMode="decimal" defaultValue={params.kwh ?? (correctionDetail ? readingValue(correctionDetail.correctionTotalKwh) : "")} />
+              <input className="inp" name="totalKwh" data-testid="utility-total-kwh" inputMode="decimal" defaultValue={(typedHere ? params.kwh : undefined) ?? (correctionDetail ? readingValue(correctionDetail.correctionTotalKwh) : "")} />
             </div>
           </div>
           {formSpaces.length > 0 && formSpaces.every((space) => space.method === "even") ? (
@@ -380,7 +381,8 @@ export default async function UtilityPostingPage({
           ) : null}
         </div>
       ) : null}
-      <div className="card" style={{ marginTop: 16 }}>
+      {/* Nothing registered yet says nothing about the split: 「尚未設定電費」 stands above, only when no unit has one. */}
+      {board.runs.length === 0 && board.runPage === 1 ? null : <div className="card" style={{ marginTop: 16 }}>
         <div className="hd">
           <h3>{t("i_utility_runs")}</h3>
         </div>
@@ -388,9 +390,7 @@ export default async function UtilityPostingPage({
           {board.runPage > 1 && <Link className="btn sm" href={utilityHref({month, unit: selected?.id, historyUnit: params.historyUnit, runPage: board.runPage - 1})}>{t("i_utility_prev")}</Link>}
           {board.runHasMore && <Link className="btn sm" href={utilityHref({month, unit: selected?.id, historyUnit: params.historyUnit, runPage: board.runPage + 1})}>{t("i_utility_next")}</Link>}
         </div>
-        {board.runs.length === 0 ? (
-          units.size > 0 ? <ManagementEmptyState session={session} page="UTIL" actionHref={selected ? `/m/properties/${selected.propertyId}/edit` : undefined} /> : null
-        ) : (
+        {board.runs.length === 0 ? null : (
           <table className="t">
             <tbody>
               {board.runs.map((run) => (
@@ -409,7 +409,7 @@ export default async function UtilityPostingPage({
             </tbody>
           </table>
         )}
-      </div>
+      </div>}
     </>
   );
 }

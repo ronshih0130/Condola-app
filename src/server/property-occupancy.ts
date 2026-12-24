@@ -11,6 +11,12 @@ export function isPropertyOccupyingLease(status: string | null) {
   return status !== null && occupyingStatuses.includes(status);
 }
 
+/** "Rented today" for every shown count 「出租 x／y」, on lease `l`: signed or being signed, and not ended (app.b124_lease_ended, the rule of
+ * the bills). The move-out day itself still counts, on the property's calendar. Only a count: which lease a room shows, and whether it can be
+ * let again, stay with propertyLeaseStatusSql. The CASE keeps leases without such a date, nearly all of them, free of further reads. */
+export const RENTED_LEASE_SQL = `l.status IN (${occupyingStatuses.map(status => `'${status}'`).join(",")}) AND CASE WHEN l.moved_out_on IS NULL AND l.terminated_on IS NULL THEN true
+ ELSE NOT app.b124_lease_ended(l.status::text,l.terminated_on,l.moved_out_on,(SELECT (now() AT TIME ZONE rp.timezone)::date FROM properties rp WHERE rp.id=l.property_id)) END`;
+
 export function propertyTargetsSql(org: string, property: string) {
   return `SELECT r.id,r.unit_id,u.label AS unit_label,r.label,r.room_type::text AS room_type,'room' AS kind,u.floor
  FROM rooms r JOIN units u ON u.id=r.unit_id AND u.org_id=r.org_id
@@ -28,8 +34,14 @@ export function propertyLeaseStatusSql(org: string, property: string, projection
  ORDER BY CASE l.status WHEN 'active' THEN 0 WHEN 'pending_signature' THEN 1 ELSE 2 END,l.id LIMIT 1)`;
 }
 
+/** One target `t` of propertyTargetsSql is rented today. */
+export function propertyRentedSql(org: string, property: string) {
+  return `EXISTS (SELECT 1 FROM leases l WHERE l.org_id=${org} AND l.property_id=${property} AND l.unit_id=t.unit_id
+ AND ((t.kind='room' AND l.target_room_id=t.id) OR (t.kind='whole_unit' AND l.target_unit_id=t.id)) AND ${RENTED_LEASE_SQL})`;
+}
+
 export function propertyOccupancySql(org: string, property: string) {
   return `SELECT count(*) AS rooms,
- count(*) FILTER (WHERE ${propertyLeaseStatusSql(org, property)} IN (${occupyingStatuses.map(status => `'${status}'`).join(',')})) AS occupied
+ count(*) FILTER (WHERE ${propertyRentedSql(org, property)}) AS occupied
  FROM (${propertyTargetsSql(org, property)}) t`;
 }

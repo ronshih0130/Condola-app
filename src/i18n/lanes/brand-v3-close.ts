@@ -2,7 +2,7 @@ import type { Locale } from "../index";
 
 const zh = {
   lead: "{month} 月月結：還有 {n} 件事尚未處理完。", leadDone: "{month} 月月結：所有項目皆已處理完。",
-  hint: "全部處理完才能月結。月結後，{month} 月的金額就固定了；要改只能更正並重新交付。",
+  hintFirst: "全部處理完才能月結。", hint: "月結後，{month} 月的金額就固定了；要改只能更正並重新交付。",
   submit: "完成 {month} 月月結",
   bank: "銀行明細有 {n} 筆待你查看", bankDone: "銀行明細都已核對", bankNote: "有對不上的明細，月報可能不完整", review: "去對帳",
   statements: "{n} 份屋主報表尚未製作", statementsDone: "屋主報表都已完成", statementsTitle: "屋主報表", prepare: "去做",
@@ -35,7 +35,7 @@ const zh = {
 
 const en: typeof zh = {
   lead: "Close {month} · {n} checks remaining", leadDone: "Close {month} · all items are done",
-  hint: "Complete all checks before closing. After close, changes require a corrected report and a new delivery.",
+  hintFirst: "Complete all checks before closing.", hint: "After close, changes require a corrected report and a new delivery.",
   submit: "Close {month}",
   bank: "Bank transactions to review · {n}", bankDone: "All bank transactions are reviewed", bankNote: "Unmatched transactions can leave reports incomplete.", review: "Reconcile",
   statements: "Owner reports not made yet · {n}", statementsDone: "All owner reports are done", statementsTitle: "Owner reports", prepare: "Review reports",
