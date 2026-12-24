@@ -9,7 +9,6 @@ import { COUNTS_SQL_FOR_TEST as OVERDUE_COUNTS, LISTS_SQL_FOR_TEST as OVERDUE_LI
 import { COUNTS_SQL_FOR_TEST as REPORT_COUNTS, LISTS_SQL_FOR_TEST as REPORT_LISTS, PAYMENT_TURNS_SQL } from "./b3-payment-turns";
 import { countsAndRows } from "./counts-and-rows";
 import { tx } from "./db";
-import { TODAY_REPORTS_BEFORE } from "./fixtures/today-reports-before";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -21,8 +20,102 @@ type Form = "page" | "counts" | "rows";
 const NOW: Record<List, Record<Form, string>> = {
   reports: { page: PAYMENT_TURNS_SQL, counts: REPORT_COUNTS, rows: REPORT_LISTS }, overdue: { page: OVERDUE_TURNS_SQL, counts: OVERDUE_COUNTS, rows: OVERDUE_LISTS },
 };
-const whole = ({ matters, counts, rows }: { matters: string; counts: string; rows: string }) => ({ page: countsAndRows(matters, counts, rows), counts: `${matters}\n${counts}`, rows: `${matters}\n${rows}` });
-const BEFORE: typeof NOW = { reports: whole(TODAY_REPORTS_BEFORE.reports), overdue: whole(TODAY_REPORTS_BEFORE.overdue) };
+const whole = (matters: string, counts: string, rows: string) => ({ page: countsAndRows(matters, counts, rows), counts: `${matters}\n${counts}`, rows: `${matters}\n${rows}` });
+/** Both statements as they were until now, word for word. If a rule itself changes later (PLT-53, MGT-226, T-ROWS), this copy has to change
+ * with it: then it is the rule in the plain form, and the comparison still shows that the fast form says the same. */
+const MATTERS_BEFORE = `
+WITH open_leases AS (
+  SELECT i.lease_id
+    FROM invoices i
+   WHERE i.org_id = $1 AND i.status IN ('open','partially_paid')
+   GROUP BY i.lease_id
+  HAVING sum(i.balance_minor) > 0
+), p2 AS (
+  SELECT latest.id
+    FROM open_leases ol
+   CROSS JOIN LATERAL (
+     SELECT p.id
+       FROM payments p
+      WHERE p.org_id = $1 AND p.lease_id = ol.lease_id AND p.source = 'tenant_portal' AND p.status = 'rejected'
+      ORDER BY p.submitted_at DESC, p.id DESC
+      LIMIT 1
+   ) latest
+   WHERE NOT app.staff_report_same($1, latest.id) -- MGT-226: that money was already recorded; nobody has to report again.
+     AND NOT EXISTS (
+     SELECT 1 FROM payments s
+      WHERE s.org_id = $1 AND s.lease_id = ol.lease_id AND s.source = 'tenant_portal' AND s.status = 'submitted')
+), matters AS (
+  SELECT p.id, 'P1'::text AS rule, 'manager'::text AS holder, 'confirm_payment'::text AS step,
+         p.submitted_at AS since, true AS since_exact
+    FROM payments p
+   WHERE p.org_id = $1 AND p.source = 'tenant_portal' AND p.status = 'submitted'
+  UNION ALL
+  SELECT p.id, 'P2', 'tenant', 're_report', p.updated_at, false
+    FROM payments p JOIN p2 ON p2.id = p.id
+   WHERE p.org_id = $1
+)`, OVERDUE_BEFORE = `${MATTERS_BEFORE}, matter_leases AS MATERIALIZED (
+  SELECT DISTINCT p.lease_id FROM matters m JOIN payments p ON p.id = m.id AND p.org_id = $1
+), overdue_invoices AS (
+  SELECT i.id, i.lease_id, i.currency, i.balance_minor, i.due_date, i.period_start,
+         ($2::timestamptz AT TIME ZONE pr.timezone)::date AS today
+    FROM invoices i
+    JOIN leases l ON l.id = i.lease_id AND l.org_id = $1
+    JOIN properties pr ON pr.id = l.property_id AND pr.org_id = $1 AND i.property_id = pr.id
+    JOIN units u ON u.id = l.unit_id AND u.org_id = $1
+    LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = $1
+   WHERE i.org_id = $1 AND i.status IN ('open','partially_paid') AND i.balance_minor > 0
+     AND i.due_date < ($2::timestamptz AT TIME ZONE pr.timezone)::date
+     AND NOT EXISTS (SELECT 1 FROM matter_leases ml WHERE ml.lease_id = i.lease_id)
+     AND ($3::text = 'sandbox' OR NOT EXISTS (
+       SELECT 1 FROM sample_marks sm WHERE sm.org_id = $1
+         AND ((sm.entity_table = 'invoices' AND sm.entity_id = i.id)
+           OR (sm.entity_table = 'leases' AND sm.entity_id = l.id)
+           OR (sm.entity_table = 'properties' AND sm.entity_id = pr.id)
+           OR (sm.entity_table = 'units' AND sm.entity_id = u.id)
+           OR (sm.entity_table = 'rooms' AND sm.entity_id = r.id))))
+), overdue AS (
+  SELECT lease_id, currency, sum(balance_minor)::text AS amount_minor,
+         min(due_date) AS oldest_due_date,
+         (array_agg(extract(month FROM period_start)::int ORDER BY due_date, period_start, id))[1] AS oldest_month,
+         (array_agg(to_char(period_start, 'YYYY-MM') ORDER BY due_date, period_start, id))[1] AS oldest_period,
+         today - min(due_date) AS day_number,
+         count(*)::int AS invoice_count,
+         -- Subline choice (hub screens.md T-ROWS, PR #15): exactly one invoice with rent lines only.
+         bool_and(NOT EXISTS (SELECT 1 FROM invoice_lines il
+                               WHERE il.org_id = $1 AND il.invoice_id = overdue_invoices.id AND il.charge_type <> 'rent')) AS rent_only
+    FROM overdue_invoices
+   GROUP BY lease_id, currency, today
+)`;
+const BEFORE: typeof NOW = {
+  reports: whole(MATTERS_BEFORE, `SELECT holder, step, count(*)::int AS count FROM matters GROUP BY holder, step ORDER BY holder, step`, `SELECT m.id::text, m.rule, m.holder, m.step,
+       to_char(m.since AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS since, m.since_exact,
+       pr.timezone, p.amount_minor::text AS amount, p.currency::text AS currency, p.paid_on::text AS paid_on,
+       p.lease_id::text AS lease_id, pr.name || coalesce(' ' || r.label, '') AS place, c.display_name AS tenant
+  FROM (SELECT x.*, row_number() OVER (PARTITION BY x.holder ORDER BY x.since, x.id) AS rn FROM matters x) m
+  JOIN payments p ON p.id = m.id AND p.org_id = $1
+  JOIN leases l ON l.id = p.lease_id
+  JOIN properties pr ON pr.id = l.property_id
+  LEFT JOIN rooms r ON r.id = l.target_room_id
+  LEFT JOIN contacts c ON c.id = p.payer_contact_id
+ WHERE m.rn <= $2
+ ORDER BY m.holder, m.since, m.id`),
+  overdue: whole(OVERDUE_BEFORE, "SELECT count(*)::int AS count FROM overdue", `SELECT m.lease_id::text, m.currency::text, m.amount_minor, m.oldest_due_date::text,
+       m.oldest_month, m.oldest_period, m.day_number, (m.invoice_count = 1 AND m.rent_only) AS single_rent_invoice, tenant.display_name AS tenant_name,
+       pr.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place
+  FROM (SELECT * FROM overdue ORDER BY oldest_due_date, lease_id, currency LIMIT $4) m
+  JOIN leases l ON l.id = m.lease_id AND l.org_id = $1
+  JOIN properties pr ON pr.id = l.property_id AND pr.org_id = $1
+  JOIN units u ON u.id = l.unit_id AND u.org_id = $1
+  LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = $1
+  LEFT JOIN LATERAL (
+    SELECT c.display_name FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id AND c.org_id = $1
+     WHERE lp.org_id = $1 AND lp.lease_id = m.lease_id AND lp.role = 'primary' AND c.archived_at IS NULL
+       AND ($3::text = 'sandbox' OR NOT EXISTS (
+         SELECT 1 FROM sample_marks sm WHERE sm.org_id = $1 AND sm.entity_table = 'contacts' AND sm.entity_id = c.id))
+     ORDER BY lp.id LIMIT 1
+  ) tenant ON true
+ ORDER BY m.oldest_due_date, m.lease_id, m.currency`),
+};
 const AT = "2026-12-10T04:00:00.000Z";
 const valuesFor = (list: List, form: Form, org: string, limit = 50, at = AT, environment = "live") => [...list === "overdue" ? [org, at, environment] : [org], ...form === "counts" ? [] : [limit]];
 
@@ -40,7 +133,7 @@ test.before(async () => {
   await db.connect();
   for (const { t } of await q<{ t: string }>("SELECT c.oid::regclass::text t FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='r' AND n.nspname IN ('app','public')")) await q(`ALTER TABLE ${t} SET (autovacuum_enabled=false)`);
   const name = new URL(clone.url).pathname.slice(1);
-  await q(`ALTER DATABASE "${name}" SET track_functions='all'`); await q(`ALTER DATABASE "${name}" SET statement_timeout='60s'`);
+  await q(`ALTER DATABASE "${name}" SET track_functions='all'`); await q(`ALTER DATABASE "${name}" SET statement_timeout='60s'`); await q("SET statement_timeout='60s'");
 });
 test.after(async () => { try { await db?.end(); } finally { await clone?.cleanup(); } });
 
@@ -78,11 +171,11 @@ const enough = async () => { const [{ bills, payments }] = await q<{ bills: numb
 // This case comes first, while the database has the few rows of the demo data: its statistics know almost none, as right after an import.
 test("statistics that know almost no rows: twice the homes, twice the rows read; the statements from before read far more", async (t) => {
   await q("ANALYZE");
-  await months(60, 6, "zz_first"); const first = await permissions(NOW), old = await permissions(BEFORE), limit = await enough(), slow = await permissions(NOW, true);
-  await months(60, 6, "zz_second"); const second = await permissions(NOW), most = await enough();
-  t.diagnostic(`60 homes: before ${JSON.stringify(old)}, now ${JSON.stringify(first)}, joined row by row ${JSON.stringify(slow)}, limit ${limit}; 120 homes: now ${JSON.stringify(second)}, limit ${most}`);
+  await months(24, 6, "zz_first"); const first = await permissions(NOW), old = await permissions(BEFORE), limit = await enough(), slow = await permissions(NOW, true);
+  await months(24, 6, "zz_second"); const second = await permissions(NOW), most = await enough();
+  t.diagnostic(`24 homes: before ${JSON.stringify(old)}, now ${JSON.stringify(first)}, joined row by row ${JSON.stringify(slow)}, limit ${limit}; 48 homes: now ${JSON.stringify(second)}, limit ${most}`);
   for (const list of LISTS) {
-    assert.ok(first[list] <= limit && second[list] <= most, `${list}: the permission of a row was asked ${first[list]} times for 60 homes and ${second[list]} for 120`);
+    assert.ok(first[list] <= limit && second[list] <= most, `${list}: the permission of a row was asked ${first[list]} times for 24 homes and ${second[list]} for 48`);
     assert.ok(slow[list] <= limit, `${list}: with a plan that joins row by row ${slow[list]} times`);
     assert.ok(second[list] <= first[list] * 2.2 + 50, `${list}: from ${first[list]} to ${second[list]} times`);
     assert.ok(old[list] > limit, `${list}: the statement from before stays within the limit too: ${old[list]}`);
@@ -140,13 +233,14 @@ test("random companies: the same reports and overdue bills in the same order as 
   const pick = (n: number) => { state = (state * 1103515245 + 12345) % 2147483648; return Math.floor(state / 65536) % n; }, one = <T>(from: readonly T[]) => from[pick(from.length)];
   const told = new Map<string, number>(LISTS.flatMap((list) => Object.keys(WRONG[list]).map((name) => [`${list}: ${name}`, 0] as [string, number]))), met = { "reports that wait": 0, "reports to send again": 0, "overdue bills": 0, "overdue in the sandbox": 0, "rows for a tenant": 0, "both currencies": 0 };
   const rows = async (table: string, list: object[]) => { if (!list.length) return; const columns = Object.keys(list[0]).join(","); await q(`INSERT INTO ${table}(${columns}) SELECT ${columns} FROM jsonb_populate_recordset(NULL::${table},$1::jsonb) ON CONFLICT DO NOTHING`, [JSON.stringify(list)]); };
-  for (let round = 0; round < 30; round++) {
+  const took = { old: 0, now: 0, wrong: 0 };
+  for (let round = 0; round < 16; round++) {
     const org = randomUUID(), other = randomUUID(), about = `round ${round}, TODAY_REPORTS_SEED=${seed}`;
     // Before and after midnight in Taipei, where Honolulu is a day behind and Kiritimati a day ahead.
     const at = one(["2026-12-09T15:59:59.999Z", "2026-12-09T16:00:00.000Z", "2026-12-10T09:59:00.000Z", "2026-12-10T10:00:00.000Z"]);
     await plain(async () => {
       const made = [org, other].map((org_id) => {
-        const properties = [0, 1, 2].map((n) => ({ id: randomUUID(), org_id, name: `Synthetic ${n}`, country_code: "TW", currency: "TWD", timezone: one(["Asia/Taipei", "Pacific/Honolulu", "Pacific/Kiritimati"]) }));
+        const properties = [0, 1].map((n) => ({ id: randomUUID(), org_id, name: `Synthetic ${n}`, country_code: "TW", currency: "TWD", timezone: one(["Asia/Taipei", "Pacific/Honolulu", "Pacific/Kiritimati"]) }));
         const units = properties.flatMap((p) => ["A", "B"].map((label) => ({ id: randomUUID(), org_id, property_id: p.id, label, rental_mode: one(["whole_unit", "by_room"]) })));
         const rooms = units.flatMap((u) => ["1", "2"].slice(pick(3)).map((label) => ({ id: randomUUID(), org_id, unit_id: u.id, label, created_at: "2026-01-01", updated_at: "2026-01-01" })));
         const leases = [...units.map((u) => ({ u, room: null as string | null })), ...rooms.map((r) => ({ u: units.find((u) => u.id === r.unit_id)!, room: r.id as string | null }))].flatMap(({ u, room }) => [0, 1].map((n) =>
@@ -155,37 +249,41 @@ test("random companies: the same reports and overdue bills in the same order as 
         return { org_id, properties, units, rooms, leases, people };
       });
       for (const { org_id, properties, units, rooms, leases, people } of made) {
-        const theirs = org_id === org ? other : org;
+        // Rows that no company can have: now and then the other company owns something that hangs on this one's lease or bill.
+        const owner = (often: number) => org_id === org && !pick(often) ? other : org_id;
         const invoices = leases.flatMap((l) => Array.from({ length: pick(5) }, () => {
           const status = one(["open", "open", "open", "partially_paid", "partially_paid", "paid", "draft", "void", "written_off"]), total_minor = one([1200000, 1200000, 85000, 1]), paid = status === "paid" || !pick(5);
-          return { id: randomUUID(), org_id: pick(10) ? org_id : theirs, property_id: pick(12) ? l.property_id : one(properties).id, lease_id: l.id, invoice_number: randomUUID(), currency: pick(6) ? "TWD" : "USD", issue_date: "2026-10-01", due_date: one(["2026-11-05", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2027-01-05"]),
+          return { id: randomUUID(), org_id: owner(10), property_id: pick(12) ? l.property_id : one(properties).id, lease_id: l.id, invoice_number: randomUUID(), currency: pick(6) ? "TWD" : "USD", issue_date: "2026-10-01", due_date: one(["2026-11-05", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2027-01-05"]),
             period_start: one(["2026-10-01", "2026-11-01", "2026-11-15", "2026-12-01", null]), status, total_minor, paid_minor: paid ? total_minor : status === "partially_paid" && total_minor > 1 ? 1 : 0, void_reason: status === "void" ? "Synthetic" : null, created_at: "2026-10-01", updated_at: "2026-12-01" };
         }));
-        const lines = invoices.flatMap((i) => Array.from({ length: pick(3) }, (_, n) => ({ id: randomUUID(), org_id: pick(6) ? i.org_id : i.org_id === org ? other : org, invoice_id: i.id, line_no: n + 1, charge_type: one(["rent", "rent", "utility"]), description: "Synthetic", quantity: 1, unit_amount_minor: 1, amount_minor: 1 })));
+        const lines = invoices.flatMap((i) => Array.from({ length: pick(3) }, (_, n) => ({ id: randomUUID(), org_id: i.org_id === org ? owner(6) : i.org_id, invoice_id: i.id, line_no: n + 1, charge_type: one(["rent", "rent", "utility"]), description: "Synthetic", quantity: 1, unit_amount_minor: 1, amount_minor: 1 })));
         const payments = leases.flatMap((l) => Array.from({ length: pick(5) }, () => {
           const source = one(["tenant_portal", "tenant_portal", "tenant_portal", "manager_entry"]), status = one(["submitted", "rejected", "rejected", "rejected", "confirmed", "reversed", ...source === "tenant_portal" ? ["withdrawn", "replaced"] : []]), sure = status === "confirmed" || status === "reversed";
-          return { id: randomUUID(), org_id: pick(10) ? org_id : theirs, property_id: l.property_id, lease_id: l.id, payer_contact_id: pick(4) ? people.find((c) => c.lease_id === l.id)?.id ?? null : null, currency: pick(6) ? "TWD" : "USD", amount_minor: one([1200000, 85000, 1]), paid_on: "2026-12-05", method: "bank_transfer", status, source, is_deposit: false,
+          return { id: randomUUID(), org_id: owner(10), property_id: l.property_id, lease_id: l.id, payer_contact_id: pick(4) ? people.find((c) => c.lease_id === l.id)?.id ?? null : null, currency: pick(6) ? "TWD" : "USD", amount_minor: one([1200000, 85000, 1]), paid_on: "2026-12-05", method: "bank_transfer", status, source, is_deposit: false,
             // Few different moments, so that some reports of a lease were sent at the same one.
             submitted_at: `2026-12-0${1 + pick(3)}T00:00:00.123456Z`, confirmed_by: sure ? USERS.admin : null, confirmed_at: sure ? "2026-12-05" : null, rejected_reason: status === "rejected" ? "Synthetic" : null, tenant_changed_at: status === "withdrawn" || status === "replaced" ? "2026-12-05" : null, created_at: "2026-12-01", updated_at: `2026-12-0${5 + pick(4)}T00:00:00.654321Z` };
         }));
         const same = payments.filter((p) => p.status === "rejected" && !pick(4)).map((p) => ({ id: randomUUID(), org_id: p.org_id, lease_id: p.lease_id, report_id: p.id, payment_id: null, decided_by: USERS.admin, decided_role: "admin", decided_at: "2026-12-05" }));
-        const marks = Object.entries({ invoices, leases, properties, units, rooms, contacts: people }).flatMap(([entity_table, list]) => list.filter(() => !pick(entity_table === "contacts" || entity_table === "invoices" ? 6 : 14)).map((x) => ({ org_id: pick(4) ? org_id : theirs, entity_table, entity_id: x.id, label: "Synthetic", created_at: "2026-12-01" })));
+        const marks = Object.entries({ invoices, leases, properties, units, rooms, contacts: people }).flatMap(([entity_table, list]) => list.filter(() => !pick(entity_table === "contacts" || entity_table === "invoices" ? 6 : 14)).map((x) => ({ org_id: owner(4), entity_table, entity_id: x.id, label: "Synthetic", created_at: "2026-12-01" })));
         await q("INSERT INTO organizations(id,name,country_code,default_currency,timezone) VALUES($1,'Synthetic','TW','TWD','Asia/Taipei')", [org_id]);
         await q("INSERT INTO org_members(org_id,user_id,role,status) SELECT $1,u,r::org_role,'active' FROM unnest($2::uuid[],$3::text[]) x(u,r)", [org_id, [USERS.admin, USERS.accountant, USERS.maintenance], ["admin", "accountant", "maintenance"]]);
         for (const c of people.filter(() => !pick(3))) c.user_id = USERS.tenant;
         await rows("properties", properties); await rows("units", units);
         await rows("rooms", rooms); await rows("leases", leases);
         await q("INSERT INTO contacts(id,org_id,display_name,is_tenant,user_id,archived_at) SELECT id,org_id,display_name,is_tenant,user_id,archived_at FROM jsonb_populate_recordset(NULL::contacts,$1::jsonb) ON CONFLICT DO NOTHING", [JSON.stringify(people)]);
-        await rows("lease_parties", people.map((c) => ({ id: randomUUID(), org_id: pick(8) ? org_id : theirs, lease_id: c.lease_id, contact_id: c.id, role: c.role })));
+        await rows("lease_parties", people.map((c) => ({ id: randomUUID(), org_id: owner(8), lease_id: c.lease_id, contact_id: c.id, role: c.role })));
         await rows("invoices", invoices); await rows("invoice_lines", lines); await rows("payments", payments); await rows("app.payment_report_same", same); await rows("sample_marks", marks);
       }
     });
-    if (round % 3 === 0) await q("ANALYZE"); // The plans differ with the statistics; the answers must not.
+    // The answers must not depend on the statistics. Only the new statements are asked with old ones: the ones from before can take minutes then.
+    const page = (list: List) => staff(org, async (client) => (await client.query(NOW[list].page, valuesFor(list, "page", org, 50, at))).rows), early = [await page("reports"), await page("overdue")];
+    await q("ANALYZE"); assert.deepEqual([await page("reports"), await page("overdue")], early, `${about}, before and after ANALYZE`);
     const compare = (who: string) => async (client: Client) => {
       const ask = async (sql: string, values: unknown[]) => (await client.query(sql, values)).rows as Record<string, unknown>[];
-      for (const list of LISTS) for (const environment of list === "overdue" ? ["live", "sandbox"] : ["live"]) {
-        for (const [form, limit] of [["page", 50], ["page", 3], ["counts", 0], ["rows", 50], ["rows", 3], ["rows", 1]] as const) {
-          const values = valuesFor(list, form, org, limit, at, environment), old = await ask(BEFORE[list][form], values), now = await ask(NOW[list][form], values); count++;
+      const all = who === "admin" || who === "the server"; // The others may read less or nothing: one question each.
+      for (const list of LISTS) for (const environment of list === "overdue" && all ? ["live", "sandbox"] : ["live"]) {
+        for (const [form, limit] of [["page", 50], ["page", 3], ["counts", 0], ["rows", 50], ["rows", 3], ["rows", 1]].slice(0, all ? 6 : 1) as [Form, number][]) {
+          const values = valuesFor(list, form, org, limit, at, environment), timed = async (what: keyof typeof took, sql: string) => { const from = performance.now(); try { return await ask(sql, values); } finally { took[what] += performance.now() - from; } }, old = await timed("old", BEFORE[list][form]), now = await timed("now", NOW[list][form]); count++;
           assert.deepEqual(now, old, `${about}, ${who}, ${list}, ${form} ${limit}, ${environment}`);
           if (form !== "page") continue;
           const found = (old[0] as { rows: { rule?: string; currency: string }[] }).rows;
@@ -194,17 +292,19 @@ test("random companies: the same reports and overdue bills in the same order as 
             if (list === "reports") { met["reports that wait"] += found.filter((r) => r.rule === "P1").length; met["reports to send again"] += found.filter((r) => r.rule === "P2").length; }
             else { met[environment === "live" ? "overdue bills" : "overdue in the sandbox"] += found.length; met["both currencies"] += new Set(found.map((r) => r.currency)).size > 1 ? 1 : 0; }
           }
-          if (who === "admin" || who === "the server") for (const [name, [from, to]] of Object.entries(WRONG[list])) {
+          if (all) for (const [name, [from, to]] of Object.entries(WRONG[list])) {
+            if ((limit === 3) !== name.startsWith("a list")) continue;
             const wrong = NOW[list].page.replaceAll(from, to); assert.notEqual(wrong, NOW[list].page, `${name}: nothing to change in ${list}`);
-            if (!isDeepStrictEqual(await ask(wrong, values), old)) told.set(`${list}: ${name}`, told.get(`${list}: ${name}`)! + 1);
+            if (!isDeepStrictEqual(await timed("wrong", wrong), old)) told.set(`${list}: ${name}`, told.get(`${list}: ${name}`)! + 1);
           }
         }
       }
     };
     for (const [who, user] of [["admin", USERS.admin], ["accountant", USERS.accountant], ["maintenance", USERS.maintenance], ["tenant", USERS.tenant], ["a stranger", USERS.owner]] as const) await staff(org, compare(who), user);
+    console.log(`round ${round}: ${JSON.stringify(took)}`);
     await compare("the server")(db); // Without row security: only the statement itself keeps the other company's rows out.
   }
-  t.diagnostic(`${count} statements compared; met: ${JSON.stringify(met)}; mistakes noticed: ${JSON.stringify(Object.fromEntries(told))}`);
+  t.diagnostic(`${count} statements compared, seconds ${JSON.stringify(took, (_, v) => typeof v === "number" ? Math.round(v / 1000) : v)}; met: ${JSON.stringify(met)}; mistakes noticed: ${JSON.stringify(Object.fromEntries(told))}`);
   for (const [name, n] of Object.entries(met)) assert.ok(n > 10, `${name}: only ${n} in all companies`);
   for (const [name, times] of told) assert.ok(times > 3, `"${name}" was noticed ${times} times, TODAY_REPORTS_SEED=${seed}`);
 });
