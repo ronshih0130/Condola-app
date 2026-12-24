@@ -1,0 +1,1 @@
+{"addOnly": false, "reason": "OWN-38-AC3: a new body for app.b062_pending_reports (same signature, owner, search path and grants; both bodies checked by hash). Only the order of a lease's open bills changes, by one sort key (period_start after due_date), so that it is the order in which the confirmation pays them. No table, data or flag change."}

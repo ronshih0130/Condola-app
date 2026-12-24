@@ -17,6 +17,7 @@ export const b120Copy = {
   payment_report_edited: "租客已修改回報",
   payment_report_withdrawn: "租客已撤回回報",
   tenant_joined: "{tenant}已加入",
+  owner_joined: "{owner}已加入",
   vendor_time_confirmed: "{property}的到場時間 {date} {time} 已確認。",
   vendor_time_in_slots: "{date} {time} {address}，在租客方便的時段內",
   dispatch_assigned: "{company}已將此案派給你，下一步：決定是否接單。",

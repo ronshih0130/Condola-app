@@ -1,6 +1,6 @@
 import type { TenantHomeBill, TenantHomeFacts } from "./b090-tenant-home-rules";
 import type { ReminderBill } from "./reminder-bill";
-import type { DueComponentKey } from "./tenant-monthly-due-rules";
+import { isOnlyRent, type DueComponentKey } from "./tenant-monthly-due-rules";
 import type { DepositRest } from "./mgt224-tenant-deposit";
 import type { TenantPaymentHistory } from "./tenant-payment-history";
 import { safeMinor, sumMinor } from "./tenant-payment-history-rules";
@@ -72,7 +72,7 @@ export function tenantBillDetail(bill: TenantHomeBill, facts: TenantHomeFacts, h
   const told = facts.pendingMinor >= bill.balanceMinor ? !facts.overdue : bill.paidMinor === 0 && facts.pendingMinor === 0;
   // That sentence names one month. Several unpaid months need the total and each month, also when all of it is rent.
   const oneSentence = told && !facts.othersReport && (periods.length === 1 || facts.pendingMinor >= bill.balanceMinor);
-  if (!rows.length || (oneSentence && rows.every(row => row.key === "rent"))) return;
+  if (!rows.length || (oneSentence && isOnlyRent(rows.map(row => row.key)))) return;
   const totalMinor = sumMinor(rows.map(row => row.amountMinor));
   if (sumMinor(periods.map(p => safeMinor(p.paidMinor))) !== bill.paidMinor || totalMinor - bill.paidMinor !== bill.balanceMinor) return;
   // A month whose credits cancel its open bill has nothing left to be late with.
