@@ -150,6 +150,17 @@ test("PLT-34-AC4 SDK failure performs no discovery or navigation", async () => {
  await assert.rejects(fixture.run()); assert.deepEqual(fixture.events, []);
 });
 
+test("PLT-55-AC1 a payment without one month: the browser and the server accept the lease and the payment, and nothing beside them", () => {
+ const id = "11111111-1111-4111-8111-111111111111", path = `/t/pay?lease=${id}&payment=${id}`;
+ const sandbox = { URL, URLSearchParams, document: { getElementById: () => null, querySelectorAll: () => [] }, window: {} };
+ runInNewContext(readFileSync("public/line-bootstrap.js", "utf8"), sandbox);
+ const both = (persona: LinePersona, value: string) => [handoffReturnPath(persona, value), runInNewContext(`handoffReturnPath(${JSON.stringify(persona)},${JSON.stringify(value)})`, sandbox) as string | null];
+ assert.deepEqual(both("tenant", path), [path, path]);
+ for (const persona of ["owner", "vendor"] as const) assert.deepEqual(both(persona, path), [null, null], persona);
+ for (const bad of ["/t/pay", `/t/pay?lease=${id}`, `/t/pay?payment=${id}`, `/t/pay?lease=${id}&payment=1`, `/t/pay?lease=1&payment=${id}`, `/t/pay?lease=${id}&payment=`, `${path}&payment=${id}`, `${path}&lease=${id}`,
+  `${path}&month=`, `${path}&month=2026-13`, `${path}&x=1`, `${path}&next=/m`, `${path}#x`, `${path}?`, `/t/pay?Lease=${id}&payment=${id}`, `/t/payment?lease=${id}&payment=${id}`, `/t/pay/x?lease=${id}&payment=${id}`, `/${path}`, ` ${path}`, `${path}\n`, path.replace("e", "%65")])
+  assert.deepEqual(both("tenant", bad), [null, null], bad);
+});
 test("PLT-34-AC4 unified owner adapter does not initialize twice and rejects tenant landing", async () => {
  const calls: string[] = [], navigations: string[] = [];
  const sandbox = { URL, URLSearchParams, document: { getElementById: () => null, querySelectorAll: () => [] }, window: {},
@@ -188,11 +199,10 @@ test("PLT-60 the browser and the server accept exactly the same return addresses
  const loaded = () => { const sandbox = { URL, URLSearchParams, document: { getElementById: () => null, querySelectorAll: () => [] }, window: {} }; runInNewContext(script, sandbox); return sandbox; };
  const browser = (persona: string, value: string) => runInNewContext(`handoffReturnPath(${JSON.stringify(persona)},${JSON.stringify(value)})`, loaded()) as string | null;
  const helper = ["/t/helper", "/t/repair?new=helper", "/t/repair?view=list", `/t/repair/new?group=${id}`, `/t/repair/new?group=${id}&card=${id}`];
- const good: [LinePersona, string][] = [...helper.map((path): [LinePersona, string] => ["tenant", path]), ["tenant", `/t/repair?id=${id}`], ["tenant", `/t/pay?lease=${id}&payment=${id}&month=2026-12`], ["tenant", `/t/pay?lease=${id}&payment=${id}`],
+ const good: [LinePersona, string][] = [...helper.map((path): [LinePersona, string] => ["tenant", path]), ["tenant", `/t/repair?id=${id}`], ["tenant", `/t/pay?lease=${id}&payment=${id}&month=2026-12`],
   ["tenant", `/t/handover/${id}?phase=move_in&version=${id}`], ["owner", `/o?property=${id}&ticket=${id}&version=${id}`]];
  const bad = ["", "/", "/t", "/t/helper/", "/t/helper/x", "/t/helperx", "/T/helper", "/t/repair", "/t/repair?new=", "/t/repair?new=other", "/t/repair?view=", "/t/repair?view=all", "/t/repair?new=helper&view=list",
-  "/t/repair?id=1", "/t/repair/new", `/t/repair/new?card=${id}`, "/t/repair/new?group=1", `/t/repair/new?group=${id}&card=1`, `/t/repair/new?group=${id}&group=${id}`, `/t/repair/new?group=${id}&card=${id}&card=${id}`, "/t/pay", `/t/pay?lease=${id}`, `/t/pay?payment=${id}`, `/t/pay?lease=${id}&payment=1`, `/t/pay?lease=1&payment=${id}`, `/t/pay?lease=${id}&payment=`, `/t/pay?lease=${id}&payment=${id}&payment=${id}`,
-  `/t/pay?lease=${id}&payment=${id}&month=`, `/t/pay?lease=${id}&payment=${id}&month=2026-13`, `/t/pay?lease=${id}&payment=${id}&via=n`, `/t/pay?Lease=${id}&payment=${id}`, `/t/payment?lease=${id}&payment=${id}`, `/t/pay/x?lease=${id}&payment=${id}`, "/o", "/m", "/login", "https://evil.test/t/helper", "javascript:alert(1)"];
+  "/t/repair?id=1", "/t/repair/new", `/t/repair/new?card=${id}`, "/t/repair/new?group=1", `/t/repair/new?group=${id}&card=1`, `/t/repair/new?group=${id}&group=${id}`, `/t/repair/new?group=${id}&card=${id}&card=${id}`, "/t/pay", "/o", "/m", "/login", "https://evil.test/t/helper", "javascript:alert(1)"];
  const changed = (path: string) => [`${path}${path.includes("?") ? "&" : "?"}x=1`, `${path}#x`, `${path}?`, `${path}&id=${id}`, `/${path}`, ` ${path}`, `${path} `, `${path}\n`, path.replace("/t/", "/t/../m/"), path.replace("e", "%65"), path.replace("/", "\\"), path + "x".repeat(500)];
  for (const [persona, path] of good) { assert.equal(handoffReturnPath(persona, path), path); assert.equal(browser(persona, path), path); }
  // One list for both. An address that only one side knows fails here, whichever side it is.
