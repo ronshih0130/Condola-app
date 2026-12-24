@@ -47,7 +47,7 @@ export type LeasePdfSource = {
   bankName: string | null;
 };
 
-export type StatementPdfLine<T = number> = { lineType: string; description: string | null; amount: T; date?: string | null; due?: string; correction?: CorrectionNote };
+export type StatementPdfLine<T = number> = { lineType: string; description: string | null; amount: T; date?: string | null; due?: string; correction?: CorrectionNote; ownerPart?: boolean };
 
 export type StatementPdfSource<T = number> = {
   id: string;

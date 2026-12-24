@@ -2,7 +2,7 @@ import { makeT } from "@/i18n";
 import { ownerActorLabel } from "@/i18n/lanes/brand-v3-owner-payment";
 import { contextInstant } from "@/lib/notification-context";
 import { formatInZone } from "./time";
-import { isS3Statement, s3StatementRows } from "./statement-format";
+import { costName, isS3Statement, s3StatementRows } from "./statement-format";
 import { computeOwnerNet, reconcileSnapshot } from "./owner-net-ledger-rules";
 import type { ownerNetLedgerView } from "./owner-net-ledger";
 
@@ -76,7 +76,7 @@ export function ledgerPanelView(ledger: Ledger, input: { statementId: string; lo
   };
   const time = (value: string | null) => statementHistoryTime(value, ledger.timezone);
   const items = (lines: Ledger["original"]["lines"]) => lines?.map(line => ({
-    label: line.description ?? "—", amount: fmt(BigInt(line.amount)),
+    label: costName(line.description ?? "—", line, input.locale === "zh-TW" ? "zh-TW" : "en"), amount: fmt(BigInt(line.amount)),
   }));
   const deposit = (value?: string | null) => value && BigInt(value) !== BigInt(0)
     ? makeT(input.locale === "zh-TW" ? "zh-TW" : "en")("i_deposit_separate", { amount: fmt(BigInt(value)) })

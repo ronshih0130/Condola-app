@@ -1132,6 +1132,25 @@ test("MGT-213-AC1: an older report's sum has the names of the headings; without 
   assert.deepEqual(pdf(false).slice(1), [[t("pdf_lines"), "更換水龍頭", "租金百分比 10%", "測試物件"]]);
 });
 
+test("MGT-218-AC3: of a split cost the owner reads that it is their part, on the page and in the PDF, in their language; every other line keeps its words", () => {
+  const older = { ...row, opening: "0", rent: "1500000", other: "0", fee: "0", expenses: "400000", payouts: "0", closing: "1100000", calculationPolicy: null };
+  const stored = [{ line_type: "expense", description: "更換水龍頭", amount: "100000", date: "2026-10-20", ownerPart: true }, { line_type: "expense", description: "repair", amount: "100000", date: "2026-10-21", ownerPart: true },
+    { line_type: "expense", description: "更換水龍頭", amount: "200000", date: "2026-10-22" }, { line_type: "rent", description: "測試物件", amount: "1500000", date: null }];
+  for (const [locale, headed, plain] of [
+    ["zh-TW", ["更換水龍頭（屋主負擔部分）", "維修（屋主負擔部分）", "更換水龍頭"], ["更換水龍頭（屋主負擔部分）", "repair（屋主負擔部分）", "更換水龍頭", "測試物件"]],
+    ["en", ["更換水龍頭 (owner's part)", "Maintenance (owner's part)", "更換水龍頭"], ["更換水龍頭 (owner's part)", "repair (owner's part)", "更換水龍頭", "測試物件"]]] as const) {
+    const t = i18n.makeT(locale), text = (html: string) => html.replaceAll("&#x27;", "'");
+    const page = (headings: boolean) => text(renderToStaticMarkup(<document.StatementDocument v2 headings={headings} t={t} locale={locale} row={older} lines={stored} />));
+    const names = (html: string) => [...html.matchAll(/data-testid="statement-line">([^<]*)/g)].map(match => match[1]);
+    const pdf = (headings: boolean) => buildStatementPdf({ ...older, headings, orgId: "org", ownerName: "Owner", audience: "owner", periodStart: row.period_start, periodEnd: row.period_end, addresses: [],
+      lines: stored.map(({ line_type, ...item }) => ({ lineType: line_type, ...item })) }, locale, "gregorian", t).blocks.flatMap(block => block.kind === "rows" && block.heading ? [block.rows.map(item => item.label.split(" · ")[0])] : []);
+    assert.deepEqual(names(page(true)).filter(name => name !== "測試物件"), headed);
+    assert.deepEqual(pdf(true).at(-1), headed);
+    assert.deepEqual(names(page(false)), plain);
+    assert.deepEqual(pdf(false), [plain]);
+  }
+});
+
 test("MGT-213-AC1: the fee's row by how that report was charged; a report without the new fields keeps its stored words", () => {
   const fee = (terms: object, description: string | null = "規則名稱") => statementGroupsModule.statementGroups([{ line_type: "management_fee", description, amount: "1" }], terms, "zh-TW")[0].rows[0].label;
   assert.equal(fee({ feeKind: "percent", feePercentBp: "850" }), "已確認租金的 8.5%");

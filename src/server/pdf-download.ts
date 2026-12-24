@@ -126,6 +126,7 @@ export async function statementPdfForSession(session: Session, id: string, expec
         date: line.date,
         due: line.due,
         correction: line.correction,
+        ownerPart: line.ownerPart,
       })),
       headings: await brandV3EnabledForOrg(session.orgId),
       feeKind: statement.feeKind,

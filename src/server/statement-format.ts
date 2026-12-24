@@ -18,6 +18,9 @@ export function moneyLabel(minor: ExactMinor, currency: string, locale: Locale) 
     .formatToParts(absolute / hundred).map(part => part.type === "fraction" ? fraction : part.value).join("");
 }
 
+/** MGT-218-AC3: a cost of which the owner pays only a part says so after its name. The words aren't stored with the report, only that it is a part. */
+export const costName = (name: string, line: { ownerPart?: boolean }, locale: Locale) => line.ownerPart ? makeT(locale)("i_stmt_owner_part", { title: name }) : name;
+
 export type StatementFigures<T = number> = {
   opening: T;
   rent: T;
