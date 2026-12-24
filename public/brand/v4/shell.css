@@ -465,6 +465,18 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] header.top .seg a:not(.on) {
 .b4.b4.b4.b4 .b4-turn { display:grid; gap:12px; }
 .b4.b4.b4.b4 .b4-words { white-space:pre-line; overflow-wrap:anywhere; }
 .b4.b4.b4.b4 .b4-repair .b4-words + .b4-facts { margin-top:12px; }
+.b4.b4.b4.b4 .b4-form > .b4-lock { display:grid; gap:inherit; min-width:0; margin:0; padding:0; border:0; }
+.b4.b4.b4.b4 .b4-report-photos > ul:empty { display:none; }
+.b4.b4.b4.b4 .b4-report-sent > .b4-say:focus { outline:none; }
+.b4.b4.b4.b4 .b4-report-photos { display:grid; gap:12px; min-width:0; }
+.b4.b4.b4.b4 .b4-report-photos .b4-list > li { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:48px; }
+.b4.b4.b4.b4 .b4-report-photos .b4-list > li > div { min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-report-photos .b4-lk { flex:none; min-height:44px; }
+.b4.b4.b4.b4 .b4-report-photos .b4-up { position:relative; cursor:pointer; }
+.b4.b4.b4.b4 .b4-report-photos .b4-up input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; }
+.b4.b4.b4.b4 .b4-report-photos .b4-up:focus-within { outline:2px solid var(--c-focus); outline-offset:2px; }
+.b4.b4.b4.b4 .b4-report-sent { display:grid; justify-items:start; gap:16px; }
+.b4.b4.b4.b4 .b4-report-sent > .b4-note { display:grid; justify-items:start; gap:12px; width:100%; overflow-wrap:anywhere; }
 .b4.b4.b4.b4 .b4-pics { display:flex; flex-wrap:wrap; gap:8px; }
 .b4.b4.b4.b4 .b4-pics a { display:block; border-radius:var(--r-md); }
 .b4.b4.b4.b4 .b4-pics img { display:block; width:88px; height:88px; object-fit:cover; border-radius:var(--r-md); background:var(--c-surface-2); color:var(--c-text-2); font-size:var(--fs-note); }

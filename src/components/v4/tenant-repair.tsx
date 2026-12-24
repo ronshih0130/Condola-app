@@ -15,6 +15,8 @@ import type { CalendarMode } from "@/server/types";
 import { repairLead, repairStageLabel, visitLead, type VisitControls } from "../v3/tenant/repair";
 import type { NewRepairLabels } from "../v3/tenant/repair-new-visit";
 import { NewRepairFormV4, NewRepairVisitFormV4 } from "./repair-new";
+import { helperSheetCopy } from "@/i18n/lanes/line-helper";
+import { uploadRecoveryCopy } from "@/i18n/upload-recovery";
 import { RepairPhotosV4, RepairUploadV4 } from "./repair-photos";
 import { SheetV4 } from "./sheet";
 
@@ -87,7 +89,10 @@ export function TenantRepairNewV4({ locale, leaseId, group, message, words, visi
   create: (state: RepairCreateState, formData: FormData) => Promise<RepairCreateState>; ticket: FormAction;
 }) {
   // The 3.0 label carries a star for 「必填」; here the optional fields say so instead.
-  const words4 = { ...words, short: words.short.replace(/\s*\*$/, ""), missingTitle: makeT(locale)("i_repair_required_short") };
+  const t = makeT(locale), sheet = helperSheetCopy[locale === "zh-TW" ? "zh-TW" : "en"];
+  const photo = { add: sheet.photos, remove: uploadRecoveryCopy(locale).remove, uploading: t("i_repair_upload_wait"), sent: sheet.sent, retry: t("im_retry"), view: sheet.view,
+    size: t("i_photo_size"), type: t("i_photo_type"), heic: t("i_photo_heic"), storage: t("i_photo_storage"), limit: t("i_photo_limit") };
+  const words4 = { ...words, short: words.short.replace(/\s*\*$/, ""), missingTitle: t("i_repair_required_short"), photo };
   const lease = { leaseId, fromHelper: group, helperDraft, prefill, words: words4 };
   return <Page view="new"><Back href={listHref(group)} locale={locale} />
     <h1 className="b4-h1">{words.heading}</h1>
