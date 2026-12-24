@@ -354,7 +354,7 @@ test("TEN-60-AC3 B1: RT-LEASE persists and contains final download only for comp
       "../../esign-signer-v3-route": { ...signingRoute, SignerPaper3: async () => null },
       "../../../server/b090-tenant-lease-repair": { tenantLeaseView: async () => ({ state: "ready", terms: {}, signedPdfs: [], money: { lease: { place: "信義路", firm: "公司" } } }) },
       "./lease": { TenantLeaseV3: leaseMarker },
-      "./handover-entry": { TenantHandoverLeaseEntry: () => null },
+      "./handover-entry": { TenantHandoverLeaseEntry: () => null }, "../topup/entry": { TenantSettlementEntry: () => null },
       "../../first-period-summary": { FirstPeriodSummary: () => null },
       "../../pdf-download-button": { PdfDownloadButton: () => <p>existing lease PDF</p> },
     });

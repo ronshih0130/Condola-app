@@ -251,7 +251,7 @@ test("TEN-60-AC15 R25-TEN-LEASE-IMPORTED: the tenant's 我的租約 shows the te
         TenantSignedFile3: () => null, SignerVoidedNotice3: () => null },
       "./intent-entry": { tenantIntentEntry: async () => null }, "../../../server/sandbox-data": { displaySampleName: (s: string) => s },
       "../../first-period-summary": { FirstPeriodSummary: () => null }, "../../pdf-download-button": { PdfDownloadButton: () => null },
-      "./lease": tenantLease, "./handover-entry": { TenantHandoverLeaseEntry: () => null, TenantClosedLeaseHandoverEntry: () => null },
+      "./lease": tenantLease, "./handover-entry": { TenantHandoverLeaseEntry: () => null, TenantClosedLeaseHandoverEntry: () => null }, "../topup/entry": { TenantSettlementEntry: () => null },
     };
     const { TenantLeaseV3Route } = compile("src/components/v3/tenant/lease-route.tsx", mocks) as { TenantLeaseV3Route: React.FC<Record<string, unknown>> };
     const html = await prerender(<TenantLeaseV3Route session={{ kind: "tenant", locale: "zh-TW", calendar: "gregorian", orgId: "org", leaseId: id }} leaseId={id} />);
