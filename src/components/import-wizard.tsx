@@ -114,9 +114,9 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
   const refusedLines = new Set(serverErrors.map((issue) => issue.line));
   const refused = viewed.filter((row) => refusedLines.has(row.line));
   const preview = refused.length ? refused : viewed.filter((row, at) => at < PREVIEW_ROWS || rowHasError(row) || row.issues.some((issue) => issue.key === IMPORT_NOTICE));
-  // A row with a problem further down says which row it is and everything that is wrong with it.
-  const later = !refused.length && viewed.some((row, at) => at >= PREVIEW_ROWS && rowHasError(row));
-  const reasons = detailsEnabled || refused.length > 0 || later;
+  // MGT-222-AC6: with a problem anywhere in the file, the table says which row each one is and everything that is wrong with it.
+  const problems = !refused.length && problemRows.length > 0;
+  const reasons = detailsEnabled || refused.length > 0 || problems;
   // Without error details `line` counts the rows that were read; the file can have empty lines between them.
   const fileLine = (line: number) => (detailsEnabled ? line : rowNumbers[line - 1] ?? line);
   const added = bills && previewDone ? importable.filter((row) => !existing.has(row.line)) : [], today = region?.today ?? taipeiToday();
@@ -503,7 +503,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
             </p>
           ) : null}
           <p className="small muted" data-testid="import-row-count">
-            {refused.length ? null : <>{later ? importPageCopy(locale).problemRows : t("im_preview_help")}{" "}</>}
+            {refused.length ? null : <>{problems ? importPageCopy(locale).problemRows : t("im_preview_help")}{" "}</>}
             <span data-testid="import-encoding-value">{detected}</span> {t("im_rows_n", { n: Math.max(0, table.length - 1) })}
           </p>
           {openingRows ? <p className="alert warn" data-testid="import-opening-notice">{openingNote(locale, openingRows, false)}</p> : null}
@@ -533,7 +533,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
                     <tr key={row.line} data-testid="import-issue-row" data-line={row.line}>
                       {reasons ? <td>{fileLine(row.line)}</td> : null}
                       <td className={status.ok ? "import-ok" : "import-warn"} style={reasons ? { whiteSpace: "normal", minWidth: 180, maxWidth: 440, overflowWrap: "anywhere" } : undefined}>
-                        {reasons && !detailsEnabled && row.issues.length ? null : status.text}
+                        {reasons && !detailsEnabled && rowHasError(row) ? null : status.text}
                         {reasons ? mergeImportErrors(row.issues).map((issue, index) => (
                           <div key={`${issue.key}-${index}`}>{describeIssue(issue)}</div>
                         )) : null}
