@@ -106,7 +106,8 @@ export default async function EditOwnerPage({
     );
   }
   const ready = session.role === "admin" || session.role === "manager" ? await portalLoginReady(owner.user_id) : false;
-  const activated = ready && !owner.invitePending;
+  // The 3.0 reader also knows an owner who joined with LINE and has no password (PLT-74-AC7).
+  const activated = card?.state === "joined" || ready && !owner.invitePending;
   return (
     <>
       <PageHeader title={t("i_owner_edit")} crumb={t("i_owners_title")} />
