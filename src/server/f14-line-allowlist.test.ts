@@ -348,6 +348,13 @@ test("F14 / F15 MED2 renders only matching claims with fixed payment and TEN-56 
   assert.deepEqual((await sendNow({ ...PAYMENT, kind: "payment_rejected" }, { ...paid, kind: "payment_rejected", vars: {} })).sent,
     ["Example Co couldn't confirm your payment report. Please check the reason."]);
   assert.deepEqual((await sendNow(PAYMENT, { ...paid, vars: { amount_minor: "200000" } })).sent, ["Example Co has confirmed your payment of NT$2,000."]);
+  // OWN-38-AC6, AC9: the owner decided, in both languages; the company isn't named.
+  for (const [locale, kind, vars, text] of [["zh-TW", "payment_confirmed", { month: "12", amount_minor: "200000" }, "屋主已確認你 12 月的繳款 NT$2,000。"],
+    ["zh-TW", "payment_confirmed", { amount_minor: "200000" }, "屋主已確認你的繳款 NT$2,000。"], ["zh-TW", "payment_rejected", { month: "12" }, "屋主未能確認你 12 月的繳款回報，請查看原因。"],
+    ["zh-TW", "payment_rejected", {}, "屋主未能確認你的繳款回報，請查看原因。"], ["en", "payment_confirmed", { month: "12", amount_minor: "200000" }, "The owner has confirmed your December payment of NT$2,000."],
+    ["en", "payment_confirmed", { amount_minor: "200000" }, "The owner has confirmed your payment of NT$2,000."], ["en", "payment_rejected", { month: "12" }, "The owner couldn't confirm your payment report for December. Please check the reason."],
+    ["en", "payment_rejected", {}, "The owner couldn't confirm your payment report. Please check the reason."]] as const)
+    assert.deepEqual((await sendNow({ ...PAYMENT, kind }, { ...paid, kind, vars, locale, decidedByOwner: true })).sent, [text]);
 });
 
 test("F14 GAP3 stale-only orgs reach scoped settlement without mutating discovery or admitting stale sends", () => {

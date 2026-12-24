@@ -2622,6 +2622,8 @@ export async function rejectOwnerPayment(session: Session, paymentId: string, re
         || !await lockOwnerPaymentResultContext(c,session,leaseId)) throw new FlowError("errors.paymentChangedByTenant");
       const snapshot = (await pendingReportsOn(c,session,paymentId))[0];
       if (!snapshot || (witness !== undefined && rejectionVersion(snapshot) !== witness)) throw new FlowError("errors.paymentChangedByTenant");
+      // As for staff in rejectPayment: the tenant gets this result also when the report stands on no bill any more.
+      await c.query("SELECT set_config('app.payment_refused',$1,true)",[paymentId]);
       const updated = await mutateQuietPaymentRejection(c,session,paymentId,trimmed,leaseEnd);
       if (updated.rowCount !== 1) throw new FlowError("errors.paymentChangedByTenant");
     });
