@@ -16,6 +16,7 @@ import { recordVendorAppointment, submitEstimate } from "./repair-approval";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { issueVendorUploadGrant } from "./ticket-photos";
+import { transactionSettings } from "./tx-settings";
 import type { Session } from "./types";
 import { hashVendorToken } from "./vendor-repair-rules";
 import {
@@ -383,7 +384,8 @@ test("B-026 closed enhanced jobs are read-only and have no photos; legacy remain
         }
         assert.equal(gateway.sql.length, 5);
         // Spec-Change: B-120 (PLT-55) adds app.b120_env_v2 to the session setup query
-        assert.deepEqual(gateway.sql.slice(0, 3), ["BEGIN", `SELECT set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`, "SET LOCAL ROLE service_role"]);
+        // Spec-Change: PLT-55 / G4: every own transaction says our LINE switch too (src/server/tx-settings.ts).
+        assert.deepEqual(gateway.sql.slice(0, 3), ["BEGIN", `SELECT set_config('request.jwt.claim.role', 'service_role', true), ${transactionSettings()}`, "SET LOCAL ROLE service_role"]);
         assert.match(gateway.sql[3], /^SELECT app.b013_record_vendor_appointment\(/);
         assert.equal(gateway.sql[4], "COMMIT");
         traces.push([response.raw, completion.raw, gateway.raw]);

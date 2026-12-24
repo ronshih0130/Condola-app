@@ -23,6 +23,7 @@ import { rejectedReportHistory, type RejectedHistory } from "../../../../server/
 import { MoneyRejectFeedback } from "./reject-feedback";
 import { confirmedPayment } from "../../../../server/mgt195-after-confirm";
 import { ConfirmedLine } from "./confirmed-line";
+import { paymentLineNotes } from "../../../../server/line/staff-note";
 
 export const MONEY_SUSPENSE_KEY_PARAMS = [
   "month", "tab", "close", "cursor", "confirm", "error", "rlog", "log", "billLog", "billAfter", "bill", "confirmed", "via", "nk", "nt", "nz",
@@ -101,7 +102,9 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
       }
       // MGT-169 (P56): 「不通過」 only where the quiet rejection can succeed (also with payment_results_v2 ON; a failed lookup hides it).
       const rejectable = confirmedPanel.state === "ready" && confirmedPanel.status === "submitted" && await quietRejectAvailable(session.orgId);
-      panel = <PayConfirmDrawer error={params.error} screenshot={screenshot} session={session} panel={confirmedPanel} closeHref={closeHref}
+      const lineNote = confirmedPanel.state === "ready" && (confirmedPanel.status === "confirmed" || confirmedPanel.status === "rejected")
+        ? (await paymentLineNotes(session, [confirmedPanel.id])).get(confirmedPanel.id) : undefined;
+      panel = <PayConfirmDrawer lineNote={lineNote} error={params.error} screenshot={screenshot} session={session} panel={confirmedPanel} closeHref={closeHref}
         retryHref={`${closeHref}&confirm=${encodeURIComponent(params.confirm)}`} returnTo={moneyHref(data.month, data.tab)} action={actionConfirmPayment}
         reject={rejectable ? { doneHref: `${closeHref}&done=rejected` } : undefined} sameHref={`${closeHref}&done=same`} />;
     }
@@ -111,8 +114,9 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
     // MGT-195-AC2/AC3: the payment this person has just confirmed.
     const confirmedId = params.confirmed ?? proxyDone;
     const confirmed = confirmedId ? await confirmedPayment(session, confirmedId) : null;
+    const confirmedNote = confirmed && confirmedId ? (await paymentLineNotes(session, [confirmedId])).get(confirmedId.toLowerCase()) : undefined;
     ops = { ...(proxyAudit ? { proxyAudit } : {}), payConfirm: true, panel,
-      ...(confirmed ? { confirmed: <ConfirmedLine payment={confirmed} locale={session.locale} proxied={params.confirmed === undefined} /> } : {}), emptyMonth: payConfirmCopy(session.locale).emptyMonth.replace("{月}", String(Number(data.month.slice(5)))),
+      ...(confirmed ? { confirmed: <ConfirmedLine payment={confirmed} locale={session.locale} lineNote={confirmedNote} proxied={params.confirmed === undefined} /> } : {}), emptyMonth: payConfirmCopy(session.locale).emptyMonth.replace("{月}", String(Number(data.month.slice(5)))),
       rejectedToast: params.done === "same" ? "same" : params.done === "rejected",
       // An unavailable reports read can fall back to the all tab. Retry the requested view instead.
       ...(params.done === "rejected" || params.done === "same" ? { rejectedRetryHref: moneyHref(data.month, moneyTab(params.tab), params.cursor) } : {}),

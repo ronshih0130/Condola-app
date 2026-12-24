@@ -2,7 +2,7 @@ import { readLineConfig, type LineEnv } from "./config";
 import { runLineRentPushes, runV3RentPushes, type LineRecipientResolver } from "./rent-pushes";
 import { runLineRepairPushes, type RepairTargetResolver } from "./repair-push";
 import { runVendorDispatchPushes, type DispatchRecipientResolver } from "./dispatch-push";
-import { P01_HANDOFF_KINDS, runHandoffPushes } from "./handoff-pushes";
+import { runLineNow } from "./line-now";
 import { handoffTransaction } from "./handoff-policy";
 import { bindFirstReleaseLinePolicy } from "./first-release-events";
 import { liveLineTransportReady, selectLineTransport } from "./live-transport";
@@ -14,6 +14,7 @@ import { portalInviteOrigin } from "../portal-invite";
 import { runOwnerPaymentReminderPushes } from "./owner-payment-reminder-pushes";
 import { ownerReportKickOrigin } from "./owner-report-kick";
 import { svc } from "../db";
+import { transactionSettings } from "../tx-settings";
 
 /** Explicit null resolver for tests. */
 export const noRecipientResolver: LineRecipientResolver = async () => null;
@@ -24,7 +25,7 @@ export const linePushRunners = {
   v3Rent: runV3RentPushes,
   repair: runLineRepairPushes,
   dispatch: runVendorDispatchPushes,
-  handoff: runHandoffPushes,
+  handoff: runLineNow,
   ownerPaymentReminder: runOwnerPaymentReminderPushes,
 };
 
@@ -44,7 +45,7 @@ export type LinePushRun = {
 export type LinePushRunOptions = {
   env: LineEnv;
   /** Tests only. Production uses selectLineTransport(env), which is live only behind every switch. */
-  transport?: Pick<LineTransport, "push" | "preparePush">;
+  transport?: Pick<LineTransport, "push" | "preparePush" | "ask">;
   /** Tests only. Production uses the B-137 option A resolver (createLineRecipientResolver). */
   resolver?: LineRecipientResolver;
   now?: ReminderClock;
@@ -56,12 +57,13 @@ export type LinePushRunOptions = {
 /** Lanes and their existing per-org SQL gates (app.b037_enabled, app.b038_repair_enabled,
  * app.b039_dispatch_push_enabled). Each already requires line_platform, line_push and notification_delivery_v2
  * (app.b033_push_enabled) plus the lane flag (line_rent_push / line_repair_push / line_dispatch_push), its
- * allowlist and B-120's legacy scope. The P0.1 lanes (v3Rent, handoff) use granted 3.0 reads; see enabledOrgs. */
+ * allowlist and B-120's legacy scope. The P0.1 lane v3Rent uses a granted 3.0 read; see enabledOrgs. `handoff` isn't
+ * asked by company: it is the same run as every 15 minutes (line-now.ts), and the database checks each message. */
 type Lane = RunnerName;
-type OtherLane = Exclude<Lane, "ownerPaymentReminder">;
+type OtherLane = Exclude<Lane, "ownerPaymentReminder" | "handoff">;
 
 /** Orgs on the line_push allowlist, with OPR's due lookup deferred to its lane. */
-async function enabledOrgs(env: LineEnv, instant: Date): Promise<Record<Lane, string[]>> {
+async function enabledOrgs(env: LineEnv, instant: Date): Promise<Record<Exclude<Lane, "handoff">, string[]>> {
   const rows = await handoffTransaction(env)(null, async c => {
     await bindFirstReleaseLinePolicy(c);
     return (await c.query<{ org_id: string } & Record<OtherLane, boolean | null>>(
@@ -71,25 +73,23 @@ async function enabledOrgs(env: LineEnv, instant: Date): Promise<Record<Lane, st
        -- allowed), so use the granted read b136_pending_line, which applies the same gate as
        -- b136_claim_line (v3 + line_push + notification_delivery_v2 + line_rent_push + tenant portal).
        -- "flag_off" for this lane therefore also covers "nothing admitted".
-       EXISTS(SELECT 1 FROM app.b136_pending_line(o.id,$1::timestamptz,1)) AS "v3Rent",
-       -- P0.1 discovery must be read-only. The legacy pending function also updates opted-out deliveries.
-       (app.b033_push_enabled(o.id) IS TRUE AND EXISTS(SELECT 1 FROM app.f14_b120_pending(o.id,$2::boolean,1))) AS handoff
+       EXISTS(SELECT 1 FROM app.b136_pending_line(o.id,$1::timestamptz,1)) AS "v3Rent"
      FROM public.organizations o JOIN public.platform_settings f ON f.key='line_push'
      WHERE o.environment='live' AND (f.value->'enabled'='true'::jsonb) IS TRUE
        AND (jsonb_typeof(f.value->'allowed_org_ids')='array') IS TRUE
        AND (f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)) IS TRUE
-     ORDER BY o.id`, [instant.toISOString(), env.BRAND_V2 === "true"])).rows;
+     ORDER BY o.id`, [instant.toISOString()])).rows;
   });
   const pick = (lane: OtherLane) => rows.filter(row => row[lane] === true).map(row => row.org_id);
   return { legacyRent: pick("legacyRent"), v3Rent: pick("v3Rent"), repair: pick("repair"),
-    dispatch: pick("dispatch"), handoff: pick("handoff"), ownerPaymentReminder: rows.map(row => row.org_id) };
+    dispatch: pick("dispatch"), ownerPaymentReminder: rows.map(row => row.org_id) };
 }
 
 /** Isolate OPR discovery from the shared discovery transaction and run it
  * after the other lanes. The due gateway also admits expired/closed holds. */
 async function ownerReminderDueOrgs(env: LineEnv, orgIds: string[]): Promise<string[]> {
   return svc(null, async c => {
-    await c.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(env.BRAND_V2 === "true")]);
+    await c.query(`SELECT ${transactionSettings(env)}`);
     return (await c.query<{ org_id: string }>(
       `SELECT org_id::text AS org_id FROM unnest($1::uuid[]) AS allowed(org_id)
        WHERE EXISTS(SELECT 1 FROM app.owner_payment_reminder_line_due(org_id,1)) ORDER BY org_id`, [orgIds])).rows.map(row => row.org_id);
@@ -158,7 +158,7 @@ const counted = (statuses: string[], processed = statuses.length) => ({
 
 /**
  * B-137 phase 0 runner for B-037 (legacy rent), B-136 (3.0 rent, P0.1), B-038 (repair progress), B-039 (vendor
- * dispatch), B-120 payment and repair handoffs (P0.1) and owner payment reminders (OPR).
+ * dispatch), the messages that are sent right after a save (line-now.ts) and owner payment reminders (OPR).
  * The daily reminder cron calls this through the protected LINE push route.
  * Gates in order (the first two precede any DB access or HTTP):
  *   1. LINE_PLATFORM_ENABLED, else nothing (zero DB).
@@ -191,6 +191,20 @@ export async function runLinePushes(options: LinePushRunOptions): Promise<LinePu
 
   for (const runner of names) {
     const lane = runner as Lane;
+    if (lane === "handoff") {
+      if (Date.now() >= deadline) { run.runners.push({ runner, skipped: "budget_exhausted" }); continue; }
+      try {
+        const result = await linePushRunners.handoff({ env, deadline, transport: options.transport, resolver: options.resolver });
+        if (!result.due) { run.runners.push({ runner, skipped: "flag_off" }); continue; }
+        const summary = { processed: result.asked, sent: result.outcomes.accepted ?? 0, noRecipient: 0, outcomes: result.outcomes };
+        run.processed += summary.processed; run.sent += summary.sent;
+        run.runners.push({ runner, orgs: 0, ...summary });
+      } catch {
+        console.warn("line_now_runner_failed");
+        run.runners.push({ runner, skipped: "lane_error" });
+      }
+      continue;
+    }
     let laneOrgs = orgs[lane];
     if (lane === "ownerPaymentReminder" && laneOrgs.length > 0) {
       if (Date.now() >= deadline) { run.runners.push({ runner, skipped: "budget_exhausted" }); continue; }
@@ -228,10 +242,6 @@ export async function runLinePushes(options: LinePushRunOptions): Promise<LinePu
             console.warn("owner_payment_reminder_runner_failed");
             statuses.push("error");
           }
-        } else if (lane === "handoff") {
-          // B-137 P0.1: B-120 payment and approved repair handoffs, LINE only: no expiry run.
-          const result = await linePushRunners.handoff(orgId, { transport, resolveRecipient: resolvers.rent, env, limit, origin: origin ?? undefined, lineOnlyKinds: P01_HANDOFF_KINDS });
-          statuses.push(...result.filter(r => r.status !== "not_in_scope").map(r => r.status));
         } else if (lane === "v3Rent") {
           // B-137 P0.1: 3.0 rent (B-136). No Email fallback exists on this lane; no recipient leaves the claim open.
           const result = await linePushRunners.v3Rent(orgId, now, transport, resolvers.rent, env, { limit, skipWithoutRecipient: true });

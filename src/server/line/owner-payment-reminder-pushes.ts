@@ -17,6 +17,7 @@ import { liveLineTransportReady } from "./live-transport";
 import { submitOwnerReminderPush } from "./quota";
 import type { LineRecipientResolver } from "./rent-pushes";
 import type { LineTransport, PushRequest } from "./transport";
+import { transactionSettings } from "../tx-settings";
 
 type Stage = "reported" | "day3";
 type Claim = { stage_id: string; payment_id: string; owner_contact_id: string; stage: Stage; claim_id: string };
@@ -114,7 +115,7 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
   // Same trusted environment half as handoffTransaction, with caller-owned
   // error reporting so unexpected SQL diagnostics cannot leak reminder data.
   const transaction = <T>(fn: (client: Client) => Promise<T>) => svc(null, async c => {
-    await c.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(env.BRAND_V2 === "true")]);
+    await c.query(`SELECT ${transactionSettings(env)}`);
     return fn(c);
   }, { errorLog: "caller" });
   let claimed = 0;

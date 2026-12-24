@@ -10,6 +10,7 @@ import { svc } from "./db";
 import { sqlStateForLog } from "./errors";
 import { readLineConfig } from "./line/config";
 import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent, suppressFirstReleaseLineExpiry } from "./line/first-release-events";
+import { transactionSettings } from "./tx-settings";
 
 export type DeliveryChannel = "email" | "line";
 export type DeliveryStatus = "queued" | "claimed" | "captured" | "accepted" | "failed" | "unknown" | "skipped";
@@ -155,7 +156,7 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
     const maintenance = <T>(fn: (client: Client) => Promise<T>) => deliverySvc(orgId, async client => {
       try {
         await client.query("SET LOCAL statement_timeout='750ms'");
-        if (options.env) await client.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(options.env.BRAND_V2 === "true")]);
+        if (options.env) await client.query(`SELECT ${transactionSettings(options.env)}`);
         return await fn(client);
       } catch (error) {
         maintenanceCode = (error as { code?: string })?.code;
@@ -183,7 +184,7 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
   for (let i = 0; i < limit; i++) {
     if (run && !run.mayClaim()) break;
     const claim = (await db(async (client) => {
-      if (options.env) await client.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(options.env.BRAND_V2 === "true")]);
+      if (options.env) await client.query(`SELECT ${transactionSettings(options.env)}`);
       if (options.only) return (await client.query<Claim>(
         "SELECT * FROM app.rent_reminder_mail_claim($1,$2)", [orgId, DELIVERY_CLAIM_TTL_SECONDS])).rows;
       return (await client.query<Claim>(
@@ -250,7 +251,7 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
       // B136 Email is admitted with the occurrence, never because LINE failed.
       // A committed start fence and current source/policy check precede rendering.
       const start = () => db(async c => {
-        if (options.env) await c.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(options.env.BRAND_V2 === "true")]);
+        if (options.env) await c.query(`SELECT ${transactionSettings(options.env)}`);
         return (await c.query<{ context: B136MailContext | null }>(
           "SELECT app.b136_email_start($1,$2,$3) AS context", [orgId, claim.attempt_id, claim.token])).rows[0]?.context;
       });

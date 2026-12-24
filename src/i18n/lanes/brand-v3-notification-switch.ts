@@ -8,9 +8,9 @@ export const VENDOR_LINE_CONSENT_TEXT_KEY = "line.notification.vendor.v1";
 const copy = {
   "zh-TW": {
     pageTitle: "通知", title: "LINE／Email 通知", action: "輪到我", result: "有結果了",
-    actionDescription: "輪到我處理時，用 LINE 或 Email 告訴我。",
-    tenantDescription: "輪到我處理時（包括繳費提醒），用 LINE 或 Email 告訴我。",
-    resultDescription: "我處理過的事有結果時，用 LINE 或 Email 告訴我。",
+    actionDescription: "輪到我處理時，用 LINE 告訴我。",
+    tenantDescription: "輪到我處理時，用 LINE 告訴我；繳費提醒會用 LINE 或 Email。",
+    resultDescription: "我處理過的事有結果時，用 LINE 告訴我。",
     footer: "關掉也不會漏：App 裡的鈴鐺照樣會有。",
     email: "Email", line: "LINE", mobile: "手機", unset: "未設定", linked: "已綁定",
     unlinked: "未綁定", notFriend: "未加入好友", notAgreed: "未同意",
@@ -21,9 +21,9 @@ const copy = {
   },
   en: {
     pageTitle: "Notifications", title: "LINE and email notifications", action: "When it's my turn", result: "When there's a result",
-    actionDescription: "Tell me by LINE or email when something needs me.",
-    tenantDescription: "Tell me by LINE or email when something needs me, including rent reminders.",
-    resultDescription: "Tell me by LINE or email when something I handled has a result.",
+    actionDescription: "Tell me by LINE when something needs me.",
+    tenantDescription: "Tell me by LINE when something needs me. Rent reminders come by LINE or email.",
+    resultDescription: "Tell me by LINE when something I handled has a result.",
     footer: "Turning these off won't make you miss anything: the bell in the app still shows it all.",
     email: "Email", line: "LINE", mobile: "Mobile", unset: "Not set", linked: "Linked",
     unlinked: "Not linked", notFriend: "Not a friend", notAgreed: "Not agreed",

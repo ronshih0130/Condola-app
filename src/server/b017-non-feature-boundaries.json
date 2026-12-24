@@ -19,6 +19,10 @@
     "reason": "The 09:00 Taipei cron calls B-137 after reminders with a cron secret, no demo fallback and no member session. All six lanes require B137_LINE_PUSH_ENABLED (default off), live transport, platform, quota, allowlists and per-org flags. Owner reminders prepare credentials before reservation and recheck readiness before HTTP.",
     "sha256": "9b8f7936570b21eeccacbc798d620074b08ef5cc8b161559df51321d53cff3c2"
   },
+  "src/app/api/cron/line-now/route.ts#POST": {
+    "reason": "Every 15 minutes, with a cron secret, no demo fallback and no member session. Writes down the ends of the LINE messages that are sent right after a save, and asks LINE again where that is due. With any LINE switch off it only closes and never sends. The answer holds counts only.",
+    "sha256": "23432c5cc57c328f90f1ee94e768368a4c291f422176069767d160bac8c4eb1d"
+  },
   "src/app/api/demo/locale/route.ts#GET": {
     "reason": "Public locale cookie only",
     "sha256": "6dd6c8b9a6e6cb05190c9d64ce37523a7f810ac685a13f64eb0a9849e6c16587"
@@ -393,7 +397,7 @@
   },
   "src/server/notification-center.ts#centerVendorItems": {
     "reason": "Vendor bearer gateway authenticates token, never staff native role",
-    "sha256": "9d9ff42277871e69be2a583351e8e8de556e5c09c03f885a5dd5e300211fc719"
+    "sha256": "9f7af7f471e45c8df8a641108fbb07002caa215d5ceedb726bfe64c77e8cb805"
   },
   "src/server/sandbox.ts#sandboxChrome": {
     "reason": "Account environment chrome and own sample preference; no business records or aggregates returned",
