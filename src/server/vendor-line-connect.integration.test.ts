@@ -260,19 +260,19 @@ test("AC2: VEN-31's list comes only when the vendor has another open job", async
   assert.equal((await links(first.vendor))[0].notification_opt_in, true);
 });
 
-test("AC2: where somebody else is signed in, the vendor is connected all the same, and no page shows anything of that person", async t => {
+test("AC2: where somebody else is signed in, the vendor is connected all the same, and no page shows anything of that person", async () => {
   const other = await connected(), adminToken = await createSession(USERS.admin, false, { ua: "local", ip: null });
   const adminName = (await db.query("SELECT display_name FROM profiles WHERE id=$1", [USERS.admin])).rows[0].display_name as string;
   for (const [who, session, role, theirs] of [
     ["another vendor", other.session!, "vendor", [other.name, other.token, other.job]],
     ["an administrator of the company", adminToken, "", [adminName, "href=\"/m/"]],
-  ] as const) await t.test(who, async () => {
+  ] as const) {
     const jar = jarOf(), signedIn = { [cookieName(SESSION_COOKIE)]: session, [cookieName(ORG_COOKIE)]: ORG_ID, [cookieName(PORTAL_ROLE_COOKIE)]: role as string };
     for (const [name, value] of Object.entries(signedIn)) jar.set(name, value);
     const stays = async (html: string, label: string) => {
-      for (const word of [...theirs, "/vendor-account"]) assert.ok(!html.includes(word), `${label}: ${word}`);
-      for (const [name, value] of Object.entries(signedIn)) assert.equal(jar.get(name), value, `${label}: ${name}`);
-      assert.equal((await db.query("SELECT revoked_at FROM auth_sessions WHERE token_hash=$1", [sha(session)])).rows[0].revoked_at, null, label);
+      for (const word of [...theirs, "/vendor-account"]) assert.ok(!html.includes(word), `${who}, ${label}: ${word}`);
+      for (const [name, value] of Object.entries(signedIn)) assert.equal(jar.get(name), value, `${who}, ${label}: ${name}`);
+      assert.equal((await db.query("SELECT revoked_at FROM auth_sessions WHERE token_hash=$1", [sha(session)])).rows[0].revoked_at, null, `${who}, ${label}`);
     };
     // One job: straight back to it.
     const j = await job();
@@ -297,7 +297,7 @@ test("AC2: where somebody else is signed in, the vendor is connected all the sam
     take(jar, confirmed);
     assert.deepEqual(await confirmed.json(), { next: `/v/${first.token}?line=connected` });
     await stays(await jobPage(first.token, jar, "connected"), "the job page after the list");
-  });
+  }
   assert.deepEqual((await links(other.vendor)).map(l => [l.status, l.notification_opt_in]), [["linked", true]]);
 });
 
@@ -471,10 +471,15 @@ test("AC7: who may open the vendor's page, and who gets 「取消 LINE 連結」
   // They all get one answer, whether there is a connection or not. The database gives one as well, although it takes its locks first.
   const nobody = { contactId: randomUUID(), linkId: randomUUID() }, asked = [input, { ...input, linkId: randomUUID() }, { ...input, contactId: before.vendor }, nobody];
   const answer = (work: Promise<unknown>) => work.then(() => "cancelled", (error: { code?: string; message: string }) => `${error.code ?? ""} ${error.message}`);
-  const inDatabase = (who: Session, org: string, one: typeof input) => answer(svc(who.userId, async c => {
-    await c.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)", [org]);
-    await c.query("SELECT app.ven33_cancel($1,$1,'live',$2,$3,$4)", [org, who.sessionId, one.contactId, one.linkId]);
-  }));
+  const inDatabase = async (who: Session, org: string, one: typeof input) => {
+    // Read here: svc gives the page one general sentence for whatever the database says.
+    let said = "";
+    await svc(who.userId, async c => {
+      await c.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)", [org]);
+      said = await answer(c.query("SELECT app.ven33_cancel($1,$1,'live',$2,$3,$4)", [org, who.sessionId, one.contactId, one.linkId]));
+    }).catch(() => undefined);
+    return said;
+  };
   for (const who of [manager, accountant, maintenance, foreign]) {
     const [page, database] = [new Set<string>(), new Set<string>()];
     for (const one of asked) { page.add(await answer(cancelVendorLine(who, one))); database.add(await inDatabase(who, ORG_ID, one)); }
