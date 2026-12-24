@@ -76,7 +76,7 @@ export function staffVisitLead(visit: StaffVisit, vendor: string | null, locale:
 }
 
 /** What one repair says first and the one solid button it may have. Pure: the page's own rules, tested on their own. */
-export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, can, locale }: Pick<StaffRepairPropsV4, "detail" | "relay" | "dispatch" | "visit" | "visitNotice" | "can" | "locale">) {
+export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, can, locale, nowIso }: Pick<StaffRepairPropsV4, "detail" | "relay" | "dispatch" | "visit" | "visitNotice" | "can" | "locale" | "nowIso">) {
   const c = ticketRelayCopy(locale), old = brandV3TodayCopy(locale), { status } = detail.ticket, job = dispatch?.job ?? null, steps = repairStepWords(locale);
   const plan = relay?.state === "ready" && relay.view === "estimate" ? relay.relay : null, now = plan?.now ?? null, why = plan?.why ?? null, declined = why === "blocked_declined";
   // MGT-218-AC4: a reported cost waits until it is booked, whoever pays; again once that expense is voided.
@@ -90,7 +90,9 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
     : can.progress && (now?.you && now.step === "in_progress" || relay?.state === "ready" && relay.view === "maintenance" && stage !== "reported") ? "progress" as const
     // Whose turn it is could not be read: a repair nobody has yet can still be dispatched.
     : !now && stage === "reported" && canDispatch ? "dispatch" as const : null;
-  const vendor = job && !job.revoked ? job.vendorName : detail.ticket.assigned_vendor_name ?? null, visitLine = visit && !visitNotice ? staffVisitLead(visit, vendor, locale) : null;
+  const vendor = job && !job.revoked ? job.vendorName : detail.ticket.assigned_vendor_name ?? null, stop = agreementStop(job, relay, nowIso),
+    // Nobody waits for a time through a link that no longer works.
+    visitLine = visit && !visitNotice && !(stop === "link" && !["agreed", "informed"].includes(visit.state) && !visit.blocker) ? staffVisitLead(visit, vendor, locale) : null;
   const colon = locale === "en" ? ": " : "：", upper = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
   const word = c.statusLine.replace("{status}", c.mntStatus[MAINTENANCE_STATUS_WORD[status as keyof typeof MAINTENANCE_STATUS_WORD]] ?? "");
   const say = ended ? repairLead(stage!, locale, "")
@@ -106,7 +108,7 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
   const at = declined && now?.step === "dispatch" ? "reported" as const : stage === "done" && !ended ? "working" as const : stage;
   return { say, why: why && c.why[why] !== say && !(declined && plan?.lead) ? c.why[why] : null, primary, awaiting, checks, hasExpense, ended, canDispatch, declined, vendor, visitLine: visitLine === say || awaiting || ended || declined || hidden ? null : visitLine,
     // The vendor can't act on this link: declined, or its content isn't approved yet. No time can be agreed then (app.b095_staff_record_phone refuses it).
-    idle: declined || hidden,
+    idle: declined || hidden, stop,
     steps: at ? repairSteps(at, detail.ticket.completed_on, visit?.state) : [] };
 }
 
@@ -121,7 +123,7 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
   // As in the 3.0 card: a visit block only with an answer from the tenant, a visit that stands, or a cancelled join.
   const visiting = !!visitNotice || !!visit && (!!visit.choice || visit.state === "agreed" || visit.state === "informed"), when = visit && visitDisplay(visit.start, visit.timezone);
   const arrival = turn.declined ? null : visitNotice ? plt77.noTime : !visit || turn.ended && !when ? null : (visit.state === "agreed" || visit.state === "informed") && when ? when : visit.state === "question" && when ? translate(copy, "proposed", { when }) : vendor ? copy.noTime : null;
-  const words = agreementWords(vendor, locale), stop = agreementStop(job, props.relay, props.nowIso);
+  const words = agreementWords(vendor, locale), { stop } = turn;
   const mayPhone = !!visit && visit.choice === "home" && visit.blocker === null && !!vendor && (!!visitNotice || ["none", "question", "waiting"].includes(visit.state)), canPhone = mayPhone && !turn.idle && !stop;
   const recorder = visit?.recordedByName ?? (visit?.recordedBy === "vendor" ? "廠商" : visit?.recordedBy === "staff" ? "管理方" : null);
   const fact = (label: string, value: ReactNode, testid?: string) => value ? <div data-testid={testid}><dt>{label}</dt><dd>{value}</dd></div> : null;
