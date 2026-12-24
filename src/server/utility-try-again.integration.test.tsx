@@ -18,6 +18,8 @@ import { insertTestAuthSession } from "./test-auth-session";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
+import { updateProperty } from "./portfolio";
+import { changeTaipowerPayer } from "./taipower-bill";
 import { confirmElectricityReview } from "./utility-correction";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -57,7 +59,7 @@ async function home(method = "by_reading") {
     VALUES($1,$2,$3,$4,'active','imported','2026-01-01','2027-12-31','TWD',1000000)`, [ORG_ID, property, unit, rooms[0]]);
   const tenant = await insert("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic tenant',true)", [ORG_ID]);
   await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, tenant]);
-  return { property, unit, start: `/m/rent/utilities?unit=${unit}&month=${MONTH}` };
+  return { property, owner, unit, rooms, start: `/m/rent/utilities?unit=${unit}&month=${MONTH}` };
 }
 type Fields = [name: string, value: string][];
 const router = { push() {}, replace() {}, refresh() {}, prefetch() {}, back() {}, forward() {} } as never;
@@ -147,7 +149,7 @@ test("「尚未設定電費」 isn't said of a unit with a split", async () => {
   assert.doesNotMatch(await open(`${h.start}&historyUnit=${h.unit}`), /尚未設定電費|最近的分攤/);
 });
 
-const BILLED = { ...READ, rate: "6", billTotal: "6000", totalKwh: "1050" };
+const CONFIRM = /data-testid="utility-confirm"/, BILLED = { ...READ, rate: "6", billTotal: "6000", totalKwh: "1050" };
 
 test("the month chosen again after 「試算」 opens with it; the readings typed once more register the bill too", async () => {
   const h = await home(), first = await tryIt(await open(h.start), BILLED), before = await stored(first), tried = await open(first), again = await open(h.start);
@@ -155,7 +157,10 @@ test("the month chosen again after 「試算」 opens with it; the readings type
   assert.deepEqual(await costs(h.property), [], "nothing before 確認登記電費");
   await confirm(second);
   assert.deepEqual(await costs(h.property), [{ description: "台電帳單", amount: 600000 }], "the owner bears the bill, once");
-  assert.deepEqual(fields(again), fields(tried), "readings, meters, price, bill and total as from the list");
+  const typed = (html: string) => fields(html).filter(([name]) => name !== "kwh");
+  assert.deepEqual(typed(again), typed(tried), "readings, meters, price, bill and total as from the list");
+  assert.match(tried, CONFIRM);
+  assert.doesNotMatch(again, CONFIRM, "the old result isn't here: 「試算」 comes first");
   assert.deepEqual([has(again), await stored(second)], [{ billTotal: "6000", totalKwh: "1050" }, before]);
   // Registered: its own path, with the question what this is for.
   assert.match(await open(h.start), /data-testid="electricity-again"/);
@@ -193,7 +198,68 @@ test("an emptied bill stays empty when the month is chosen again, and after a re
   assert.deepEqual(has(await open(h.start)), { billTotal: "", totalKwh: "1050" });
   const refused = await open(`${h.start}&bill=70&kwh=&error=errors.amount`);
   assert.deepEqual(has(refused), { billTotal: "70", totalKwh: "" });
-  assert.doesNotMatch(refused, /data-testid="utility-confirm"/, "the 試算 before it can't be registered from here");
+  assert.doesNotMatch(refused, CONFIRM, "the 試算 before it can't be registered from here");
   await confirm(second);
   assert.deepEqual(await costs(h.property), []);
+});
+
+/** 「修改物件電費設定」, with nothing else changed but the name. */
+const settings = (h: Awaited<ReturnType<typeof home>>, rate: string, split = "reading") => updateProperty(manager, h.property, { name: `Synthetic ${randomUUID()}`, city: "台北市", district: "信義區", street: "範例路1號",
+  ownerContactId: h.owner, electricity: { serial: "", split, bill: "", usage: "", rate } });
+const price = (html: string) => Number(fields(html).find(([name]) => name === "rate")?.[1] || NaN);
+const tenants = async (href: string) => (await query("SELECT room_id::text AS room, amount_minor::int AS amount FROM utility_allocation_lines WHERE run_id=$1 AND bearer='tenant' ORDER BY amount_minor DESC", [new URL(href, "http://127.0.0.1").searchParams.get("run")])).rows;
+
+test("the unit's price was changed after 「試算」: the month chosen again has today's price, and everything else as typed", async () => {
+  const h = await home(), first = await tryIt(await open(h.start), { ...READ, billTotal: "6000", totalKwh: "1050" });
+  assert.deepEqual(await tenants(first), [{ room: h.rooms[0], amount: 450000 }], "900 kWh at 5");
+  await settings(h, "6");
+  const again = await open(h.start);
+  assert.equal(price(again), 6, "today's price counts");
+  assert.doesNotMatch(again, CONFIRM);
+  assert.deepEqual(has(again), { billTotal: "6000", totalKwh: "1050" });
+  assert.deepEqual(fields(again).filter(([name]) => name === "prevKwh" || name === "currKwh").map(([, value]) => value), ["100", "1000", "200", "300"]);
+  const second = await tryIt(again);
+  await confirm(second);
+  assert.deepEqual(await tenants(second), [{ room: h.rooms[0], amount: 540000 }], "900 kWh at 6");
+  assert.deepEqual(await costs(h.property), [{ description: "台電帳單", amount: 600000 }]);
+});
+
+test("a price typed for this month only comes back, also after another change of the property", async () => {
+  const h = await home();
+  await tryIt(await open(h.start), BILLED);
+  assert.equal(price(await open(h.start)), 6);
+  await settings(h, "5");
+  assert.equal(price(await open(h.start)), 6, "the unit's own price is still 5");
+  await settings(h, "5.5");
+  assert.equal(price(await open(h.start)), 5.5);
+  await settings(h, "5");
+  assert.equal(price(await open(h.start)), 5, "changed and changed back: today's price");
+});
+
+test("the split, who pays Taipower and a new tenant count as they are when the month is chosen again", async () => {
+  const split = await home();
+  await tryIt(await open(split.start), { ...READ, billTotal: "6000", totalKwh: "1050" });
+  await settings(split, "5", "even");
+  const even = await open(split.start);
+  assert.doesNotMatch(even, /name="currKwh"|data-testid="utility-confirm"/);
+  assert.deepEqual(has(even), { billTotal: "6000", totalKwh: "1050" });
+  assert.deepEqual(await tenants(await tryIt(even)), [{ room: split.rooms[0], amount: 300000 }], "half of the bill");
+
+  const payer = await home(), admin: Session = { ...manager, userId: USERS.admin, role: "admin", sessionId: await withClient(c => insertTestAuthSession(c, USERS.admin)) };
+  await tryIt(await open(payer.start), BILLED);
+  await changeTaipowerPayer(admin, payer.property, "owner");
+  const paid = await open(payer.start);
+  assert.doesNotMatch(paid, CONFIRM);
+  await confirm(await tryIt(paid));
+  assert.deepEqual(await costs(payer.property), [], "the owner pays Taipower");
+
+  const late = await home();
+  await tryIt(await open(late.start), { ...READ, billTotal: "6000", totalKwh: "1050" });
+  const lease = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+    VALUES($1,$2,$3,$4,'active','imported','2026-01-01','2027-12-31','TWD',1000000)`, [ORG_ID, late.property, late.unit, late.rooms[1]]);
+  const tenant = await insert("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic late tenant',true)", [ORG_ID]);
+  await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, tenant]);
+  const again = await open(late.start);
+  assert.doesNotMatch(again, CONFIRM);
+  assert.deepEqual(await tenants(await tryIt(again)), [{ room: late.rooms[0], amount: 450000 }, { room: late.rooms[1], amount: 50000 }]);
 });
