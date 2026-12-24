@@ -1,6 +1,7 @@
 import { emailCodeCopy as ec } from "./invite-email-code";
 import { makeT, type Locale } from "../../i18n";
 import { inviteAcceptCopy } from "../../i18n/lanes/brand-v3-invite-accept";
+import { joinEmailCopy } from "../../i18n/lanes/join-email-code";
 import { lineTenantCopy } from "../../i18n/line-tenant";
 import { SHOWN_TERMS_FIELD } from "../../lib/shown-terms";
 import type { JoinView } from "./invite-join";
@@ -16,7 +17,7 @@ function portalConsentCheckbox(locale: Locale, shown = "") {
 function lastStepStatus(config: { flow?: string | null }, locale: Locale) {
  const line = lineTenantCopy(locale), email = phoneAlias.test(config.flow ?? "")
   ? `<a id="line-email-way" class="inv-v3-btn pri" href="/accept/${config.flow}?mode=create" hidden>${escape(inviteAcceptCopy(locale).email)}</a>` : "";
- return `<p id="line-status" role="status" data-contact-company="${escape(line.contactCompany)}" data-unavailable="${escape(line.unavailable)}" data-linked="${escape(line.linked)}" data-wait="${escape(makeT(locale)("i_portal_invite_locked"))}" hidden>${escape(line.unavailable)}</p>${email}`;
+ return `<p id="line-status" role="status" data-contact-company="${escape(line.contactCompany)}" data-cannot-join="${escape(joinEmailCopy(locale).cannotJoin)}" data-unavailable="${escape(line.unavailable)}" data-linked="${escape(line.linked)}" data-by-email="${escape(line.byEmail)}" data-email-way="${escape(inviteAcceptCopy(locale).email)}" data-wait="${escape(makeT(locale)("i_portal_invite_locked"))}" hidden>${escape(line.unavailable)}</p>${email}`;
 }
 /** R38-LINE-NEW: only the server-verified AC0 / AC8 branch may render this card. */
 export function inviteJoinPanel(config: JoinView & { verified?: boolean; company?: string; flow?: string | null }, locale: Locale): string | null {

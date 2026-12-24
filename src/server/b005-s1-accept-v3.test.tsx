@@ -1573,7 +1573,7 @@ test("PLT-75 AC7 localized invitation, other account guard and neutral fallback 
 test("PLT-76 AC11 the window LINE moved to shows one card; a second trip never brings it back by itself", async () => {
   const real = createRequire(import.meta.url);
   const alias = "line-" + "a".repeat(24), phone = "iPhone Mobile Safari";
-  let trip = 1, session: { userId: string; email: string } | null = null, elsewhere = false, agent = phone, email = "fixture";
+  let trip = 1, session: { userId: string; email: string } | null = null, elsewhere = false, agent = phone, email = "fixture", offered = true;
   const page = compileInviteReader("../app/accept/[token]/page.tsx", {
     "next/headers": { headers: async () => new Headers({ "user-agent": agent }), cookies: async () => ({ get: () => undefined }) },
     "next/navigation": { redirect: (path: string) => { throw Error(path); } },
@@ -1581,7 +1581,7 @@ test("PLT-76 AC11 the window LINE moved to shows one card; a second trip never b
     "@/server/auth": { describeInviteForPage: async () => ({ view: { state: "ready", kind: "tenant", email, collectEmail: !email }, page: { brandV3: true, firm: "Example" } }) },
     "@/server/session": { readSession: async () => session, requestPrefs: async () => ({ locale: "zh-TW" }) },
     "@/server/invite-identity": { describeInviteIdentity: async () => ({ places: ["Room 1"] }) },
-    "@/server/line/tenant-entry": { lineInviteEntry: async () => ({ persona: "tenant", orgId: "fixture" }), signedInElsewhere: async () => elsewhere },
+    "@/server/line/tenant-entry": { lineInviteEntry: async () => offered ? { persona: "tenant", orgId: "fixture" } : null, signedInElsewhere: async () => elsewhere },
     "@/server/line/card-gate": { lineCardEnabled: async () => true },
     "@/server/line/invite-handoff": { handoffSecretReady: () => true },
     "@/server/auth-actions": { actionAcceptInviteV3: noop },
@@ -1603,6 +1603,11 @@ test("PLT-76 AC11 the window LINE moved to shows one card; a second trip never b
   // Inside LINE or on a computer there is no such trip: today's page.
   agent = "iPhone Mobile Line/14.0";
   assert.ok((await show({ line: "again" })).includes("請在這裡再按一次「用 LINE 加入」"));
+  // Loaded again when the company's LINE join is off: the way by Email, and no word about a button that isn't there.
+  offered = false;
+  const byEmail = await show({ line: "again" });
+  assert.ok(byEmail.includes(">用 Email 加入<") && !byEmail.includes("LINE"), byEmail);
+  offered = true;
   agent = phone;
   trip = 2;
   isCard(await show({ line: "incomplete" }));

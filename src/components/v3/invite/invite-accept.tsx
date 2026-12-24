@@ -227,7 +227,7 @@ export function InviteAcceptV3({ shown, termsChanged = false, locale, token, act
   if (!mode) {
     return <div className={css.stack}>
       {head}
-      {lineAgain ? (lineDown ? null : <div className={css.next} role="status">{lineCopy.again}</div>)
+      {lineAgain ? (!offersLine ? null : <div className={css.next} role="status">{lineCopy.again}</div>)
         : lineIncomplete ? <div className={css.alert} role="alert">{lineCopy.incomplete}</div> : null}
       {lineButton}
       {lineFailed}
