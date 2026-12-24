@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { COUNTS_SQL_FOR_TEST, LISTS_SQL_FOR_TEST, tenantPaymentTurn, turnDayNumber } from "./b3-payment-turns";
+import { COUNTS_SQL_FOR_TEST, LISTS_SQL_FOR_TEST, PAYMENT_TURN_MATTERS_SQL, tenantPaymentTurn, turnDayNumber } from "./b3-payment-turns";
 import type { TenantPaymentHistory } from "./tenant-payment-history";
 
 // Brand 3.0 Batch 3a (B-070), pure parts. Stories: TEN-51, PLT-53.
@@ -49,9 +49,13 @@ test("3a is read-only: the reader's SQL only selects, and only tenant-portal rep
     assert.doesNotMatch(sql, /\b(INSERT|UPDATE|DELETE|TRUNCATE|MERGE|CREATE|ALTER|DROP|GRANT|REVOKE)\b/i);
     assert.doesNotMatch(sql, /\bFOR\s+(UPDATE|SHARE|NO KEY UPDATE|KEY SHARE)\b/i);
     assert.match(sql, /p\.org_id = \$1/);
-    // every read of payments is restricted to tenant-portal reports of this org
-    assert.equal((sql.match(/source = 'tenant_portal'/g) ?? []).length >= 3, true);
   }
+  // Every read of payments that finds matters is restricted to tenant-portal reports; a list then reads those rows again by their id.
+  // Spec-Change: the shared text reads payments twice, no longer four times.
+  const reads = (sql: string) => (sql.match(/FROM payments\b/g) ?? []).length;
+  assert.equal((PAYMENT_TURN_MATTERS_SQL.match(/p\.source = 'tenant_portal'/g) ?? []).length, 2);
+  assert.deepEqual([PAYMENT_TURN_MATTERS_SQL, COUNTS_SQL_FOR_TEST, LISTS_SQL_FOR_TEST].map(reads), [2, 2, 3]);
+  assert.match(LISTS_SQL_FOR_TEST, /FROM payments x WHERE x\.id = m\.id /);
 });
 
 test("MGT-125-AC3 failure contract through the real brand helper: a failed brand_v3 read is unavailable, never off", async () => {

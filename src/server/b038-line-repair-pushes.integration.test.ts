@@ -8,15 +8,18 @@ import { insertTestAuthSession } from "./test-auth-session";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { svc } from "./db";
-import { bindFirstReleaseLinePolicy } from "./line/first-release-events";
 import { addTicketComment, saveRepairRecord, type RepairInput } from "./repairs";
 import { createCapturedLineTransport, type PushOutcome, type PushRequest } from "./line/transport";
 import { providerUserHash } from "./line/webhook";
-import { runLineRepairPushes, type RepairTargetResolver } from "./line/repair-push";
+import { runLineRepairPushes as runWithRealPolicy, type RepairTargetResolver } from "./line/repair-push";
+import { loadRepairPushes, ticketStatusPolicy } from "./line/test-first-release-events";
 import { FIRST_RELEASE_LINE_DENIED } from "./line/first-release-events";
 import type { Session } from "./types";
+import { createCaptureAdapter, runDeliveryAttempts } from "./notification-delivery";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+// Spec-Change: PLT-55 — `ticket_status` left the first-release list; the sender is tested with a list that still has it.
+const { runLineRepairPushes } = loadRepairPushes(), { bindFirstReleaseLinePolicy } = ticketStatusPolicy;
 const env = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" };
 const pepper = "b038-local-pepper", TENANT_LIFF = "b038-tenant-liff", OWNER_LIFF = "b038-owner-liff";
 const FLAGS = ["line_platform", "line_push", "notification_delivery_v2", "line_repair_push"] as const;
@@ -236,6 +239,31 @@ test("tenant-visible repair change: tenant receives only the authorized summary 
   const en = transport(); await run(en);
   assert.equal(pushes(en).length, 1);
   assert.equal(pushes(en)[0].messages[0].text, `Repair update: request #1001 is now "Done". Sign in to view details: https://liff.line.me/${TENANT_LIFF}?org=${ORG_ID}`);
+});
+
+for (const restricted of [false, true]) test(`PLT-55 repair progress never goes out by LINE and queues one Email instead, restricted=${restricted}`, async () => {
+  await saveRepairRecord(admin, ticket, repair("in_progress"));
+  const t = transport();
+  const real = () => runWithRealPolicy(ORG_ID, { transport: t, resolveTarget, env, skipWithoutRecipient: restricted });
+  assert.deepEqual((await real()).results.map(r => [r.status, r.reason]), [["skipped", "line_unavailable"]]);
+  assert.deepEqual((await real()).results, []);
+  assert.equal(t.calls.length, 0);
+  const id = await only("ticket_status");
+  assert.deepEqual(await deliveries(id), [
+    { channel: "email", status: "queued", error: "line_unavailable", counts_toward_quota: false },
+    { channel: "line", status: "skipped", error: "line_unavailable", counts_toward_quota: false }]);
+  const email = createCaptureAdapter("email");
+  await runDeliveryAttempts(ORG_ID, email, 10, { env });
+  assert.deepEqual(email.captures.map(c => c.sourceId), [id], "the Email itself is still admitted");
+});
+
+test("PLT-55 repair progress without a LINE recipient closes without LINE or Email, as before", async () => {
+  await saveRepairRecord(admin, ticket, repair("in_progress"));
+  const t = transport();
+  const result = await runWithRealPolicy(ORG_ID, { transport: t, resolveTarget: async () => null, env, skipWithoutRecipient: true });
+  assert.deepEqual(result.results.map(r => r.status), ["skipped_no_recipient"]);
+  assert.equal(t.calls.length, 0);
+  assert.deepEqual(await deliveries(await only("ticket_status")), []);
 });
 
 test("F14 owner approval: designated recipient is selected but LINE is suppressed", async () => {

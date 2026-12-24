@@ -1,4 +1,4 @@
-import { tenantBillDetail, type TenantBillDetail } from "./b090-tenant-bill-detail";
+import { tenantBillDetail, withNamedBill, type TenantBillDetail } from "./b090-tenant-bill-detail";
 import { logServerError } from "./errors";
 import { withDepositRest, type tenantDepositRest } from "./mgt224-tenant-deposit";
 import { tenantPayee } from "./payee";
@@ -57,15 +57,18 @@ function accountOf(account: PayeeAccount, number: string): TenantPayAccount {
   };
 }
 
-/** `ended` (TEN-59-AC1): the lease has ended; the account and the report form show while one of its bills is open. */
-export async function tenantPayView(session: Session, leaseId: string, deps: Deps = {}, ended = false): Promise<TenantPayView> {
+/**
+ * `ended` (TEN-59-AC1): the lease has ended; the account and the report form show while one of its bills is open.
+ * `invoice` (TEN-68-AC1): the bill that a rent reminder's link names.
+ */
+export async function tenantPayView(session: Session, leaseId: string, deps: Deps = {}, ended = false, invoice?: string): Promise<TenantPayView> {
   const home = ended ? { home: endedLeaseHome(leaseId) } : {};
   const read = deps.read ?? tenantPayRead, readHistory = deps.history ?? tenantPaymentHistory, readPayee = deps.payee ?? tenantPayee;
   const readEditEnabled = deps.editEnabled ?? ((orgId: string) => tenantReportEditEnabledForOrg(orgId));
   try {
     // B-117: the full gate decides only the 修改／撤回 actions (PR-061 a); the history shows every report truthfully.
     const editEnabled = await readEditEnabled(session.orgId);
-    const facts = await (ended ? read(session, leaseId, true) : read(session, leaseId));
+    const facts = await (ended ? read(session, leaseId, true) : invoice ? read(session, leaseId, false, invoice) : read(session, leaseId));
     if (facts.state === "off") return { state: "off" };
     if (facts.state !== "ready") return { state: "error", ...home };
     const history = ended ? await readHistory(session, leaseId, { view: "ended", turn: true })
@@ -73,7 +76,7 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
     if (history.state !== "ready" || !history.turn) return { state: "error", ...home };
     // The shared reader keeps an ended lease read-only (its older page); here an open bill decides, as in the database.
     const open = ended && facts.bill.balanceMinor > 0;
-    const detail = await withDepositRest(tenantBillDetail(facts.bill, facts.facts, history, leaseId), session, leaseId, deps.depositRest);
+    const detail = withNamedBill(await withDepositRest(tenantBillDetail(facts.bill, facts.facts, history, leaseId), session, leaseId, deps.depositRest), facts.named, facts.pay.today);
     const pay = tenantPayState(facts.bill, facts.facts, history.lease.canReport || open);
     const lateDay = lateBillNote(pay.headline, facts.facts);
     // TEN-52-AC5: a failed payee read shows the error in that card only, never a wrong account.

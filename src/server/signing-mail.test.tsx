@@ -220,12 +220,18 @@ test("a reminder's link is passed on as one lease of the tenant's payment page, 
   assert.equal(payLink(bill), bill);
   assert.equal(payLink(`/t/pay?via=n&lease=${lease.toUpperCase()}&report=1&error=x&next=//evil.test`), bill);
   assert.equal(payLink(`/t/pay?lease=${lease}&via=https://evil.test`), `/t/pay?lease=${lease}`);
+  // TEN-68-AC1: with the bill of the reminder; its id alone, and only in a reminder's link.
+  const invoice = "22222222-2222-4222-8222-222222222222";
+  assert.equal(payLink(`${bill}&invoice=${invoice}`), `${bill}&invoice=${invoice}`);
+  assert.equal(payLink(`/t/pay?invoice=${invoice}&report=1&via=n&lease=${lease}&next=//evil.test`), `${bill}&invoice=${invoice}`);
+  assert.equal(payLink(`${bill}&invoice=//evil.test`), bill);
+  assert.equal(payLink(`/t/pay?lease=${lease}&invoice=${invoice}`), `/t/pay?lease=${lease}`);
   const other = ["/t/pay", "/t/pay?lease=//evil.test", "/t/pay?lease=/%5Cevil.test", "/t/pay?lease=%252F%252Fevil.test", `/t/pay?lease=${lease}%2F..%2Fm`, `/t/pay?lease=${lease}%0a`,
     `/t/pay/x?lease=${lease}`, `/%74/pay?lease=//evil.test`, `/t?lease=${lease}`, `/m/pay?lease=${lease}`, `/o/pay?lease=${lease}`];
   // A header the browser sends itself never counts.
   for (const address of other) assert.equal(payLink(address, { "x-pay-link": "https://evil.test" }), null, address);
 });
-test("a reminder's link keeps its bill when signed out and before consent, and signing in leads there", async () => {
+for (const bill of [`/t/pay?lease=${lease}&via=n`, `/t/pay?lease=${lease}&via=n&invoice=22222222-2222-4222-8222-222222222222`]) test(`a reminder's link keeps its bill when signed out and before consent, and signing in leads there (${bill.split("?")[1].split("&").length} keys)`, async () => {
   assert.equal(await layout(null, { session: null, pay: bill }), `/login?next=${encodeURIComponent(bill)}`);
   assert.equal(await layout(null, { consent: false, pay: bill }), `/consent/portal?next=${encodeURIComponent(bill)}`);
   assert.equal(await layout(null, { pay: bill }), null, "signed in: the page itself opens");
