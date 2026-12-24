@@ -33,9 +33,6 @@ const zh = {
   // R35-TODAY-NOBILL (MGT-169-AC5). The label is drawn in the approved frame.
   todayLabel: "{month} 月帳單",
   todayNoBills: "{month} 月帳單尚未產生",
-  // MGT-233-AC1: the month has bills, and some leases still have none.
-  todayMissing: "{month} 月尚有 {n} 份租約沒有帳單。",
-  todayMissingOne: "{month} 月尚有 {n} 份租約沒有帳單。",
   previewLink: "預覽帳單",
   // R35-BILL-RENT / R35-BILL-DONE / R35-BILL-PART (MGT-169-AC6, AC7; R1-BILL).
   billsTitle: "帳單預覽",
@@ -84,8 +81,6 @@ const en: typeof zh = {
   historyShot: " · with screenshot",
   todayLabel: "Month {month} bills",
   todayNoBills: "Month {month} bills are not generated yet",
-  todayMissing: "Month {month}: {n} leases have no bill yet.",
-  todayMissingOne: "Month {month}: {n} lease has no bill yet.",
   previewLink: "Preview bills",
   billsTitle: "Bill preview",
   property: "Property · tenant",

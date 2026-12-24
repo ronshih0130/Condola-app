@@ -16,7 +16,7 @@ import { can } from "./perms";
 import { isUuid } from "./repair-rules";
 import { validBillMonth } from "./b169-paths";
 import type { Session } from "./types";
-import { hasMonthlyFigure, type TodayMonthly } from "../lib/b3-today";
+import { hasMonthlyFigure, type BillsNotice, type MonthBills, type TodayMonthly } from "../lib/b3-today";
 
 /**
  * MGT-169-AC5…AC8 (R35-TODAY-NOBILL, R35-BILL-RENT, R35-BILL-DONE, R35-BILL-PART; R1-BILL, MGT-12). The pilot's
@@ -239,14 +239,12 @@ export async function generateBills(input: Session, form: { month: unknown; entr
   return { month, outcomes };
 }
 
-export type TodayBillsNotice = { preview: boolean; leases?: number };
-/** R35-TODAY-NOBILL: the current month has active leases on the rent roll but no bill yet. P-ADM / P-ACC
- * (stmt.generate) also get 「預覽帳單」.
- * MGT-233-AC1: once the month has a bill, how many leases still have none. Absent when billing_previews is OFF, so 今天 is unchanged. */
-export async function todayBillsNotice(session: Session, monthly: TodayMonthly, lookup?: Lookup): Promise<TodayBillsNotice | undefined> {
-  const rows: unknown[] = monthly.rows;
-  const leases = hasMonthlyFigure(monthly) ? monthly.missing ?? 0 : undefined;
-  if (leases === 0 || (leases === undefined && !rows.some(row => !!(row as { lease_id?: string | null }).lease_id))) return undefined;
-  if (!(await billPreviewEnabledForOrg(session.orgId, lookup))) return undefined;
-  return { preview: session.kind === "staff" && can(session, "stmt.generate"), ...(leases ? { leases } : {}) };
+/** R35-TODAY-NOBILL and MGT-233: at least one lease has no bill this month. `anyBill`: the month has bills, so the sentence
+ * gives both counts; otherwise it says that there is none yet. P-ADM / P-ACC (stmt.generate) also get 「預覽帳單」. Absent when
+ * billing_previews is OFF or the leases could not be counted. */
+export async function billsNotice(session: Session, counts: MonthBills | undefined, anyBill: boolean, lookup?: Lookup): Promise<BillsNotice | undefined> {
+  if (!counts?.missing || !(await billPreviewEnabledForOrg(session.orgId, lookup))) return undefined;
+  return { preview: session.kind === "staff" && can(session, "stmt.generate"), ...(anyBill ? { counts } : {}) };
 }
+export const todayBillsNotice = (session: Session, monthly: TodayMonthly, lookup?: Lookup) =>
+  billsNotice(session, monthly.counts, hasMonthlyFigure(monthly), lookup);

@@ -154,13 +154,13 @@ test("R35-TODAY-NOBILL (MGT-169-AC5): 「{月} 月帳單尚未產生」 instead 
 });
 test("todayBillsNotice: needs an active lease, no bill this month and billing_previews; the link follows stmt.generate; a failed lookup is OFF", async () => {
   const on = async () => true, off = async () => false, boom = async () => { throw new Error("lookup"); };
-  const none = { rows: [{ currency: "TWD", due: "0", received: "0", lease_id: id(5) }], month: 12, defaultCurrency: "TWD" } as never;
+  const none = { rows: [{ currency: "TWD", due: "0", received: "0", lease_id: id(5) }], month: 12, defaultCurrency: "TWD", counts: { billed: 0, missing: 1 } } as never;
   for (const [role, preview] of [["admin", true], ["accountant", true], ["manager", false]] as const)
     assert.deepEqual(await todayBillsNotice(staff(role), none, on), { preview }, role);
   assert.equal(await todayBillsNotice(staff("admin"), none, off), undefined);
   assert.equal(await todayBillsNotice(staff("admin"), none, boom), undefined);
   assert.equal(await todayBillsNotice(staff("admin"), { rows: [{ currency: "TWD", due: "100", received: "0", lease_id: id(5) }], month: 12, defaultCurrency: "TWD" } as never, on), undefined);
-  assert.equal(await todayBillsNotice(staff("admin"), { rows: [{ currency: "TWD", due: "0", received: "0", lease_id: null }], month: 12, defaultCurrency: "TWD" } as never, on), undefined, "no lease: nothing to generate");
+  assert.equal(await todayBillsNotice(staff("admin"), { rows: [{ currency: "TWD", due: "0", received: "0", lease_id: null }], month: 12, defaultCurrency: "TWD", counts: { billed: 0, missing: 0 } } as never, on), undefined, "no lease: nothing to generate");
   const context = async () => ({ period: "2026-12", currency: "TWD" }), rows = async () => [{ currency: "TWD", due: "0", received: "0" }] as never;
   assert.deepEqual(await readTodayMonthly(staff("admin"), { context: context as never, rows }), { rows: [{ currency: "TWD", due: "0", received: "0" }], month: 12, defaultCurrency: "TWD" }, "own deps: today's result");
   assert.deepEqual((await readTodayMonthly(staff("admin"), { context: context as never, rows, bills: async () => ({ preview: true }) }))?.noBills, { preview: true });

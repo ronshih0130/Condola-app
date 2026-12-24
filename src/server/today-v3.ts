@@ -62,9 +62,9 @@ type MonthlyDeps = { context: typeof monthlyContext; rows: typeof rentRoll;
    * get exactly today's result. */
   bills?: typeof todayBillsNotice;
   /** MGT-233: only the default deps read it, for the same reason; a failure only drops the sentence. */
-  missing?: typeof readLeasesWithoutBill };
+  counts?: typeof readLeasesWithoutBill };
 export type TodayFigure<T> = { state: "ready"; data: T } | { state: "off" } | { state: "unavailable" };
-const MONTHLY_READS: MonthlyDeps = { context: monthlyContext, rows: rentRoll, ended: readEndedBills, bills: todayBillsNotice, missing: readLeasesWithoutBill };
+const MONTHLY_READS: MonthlyDeps = { context: monthlyContext, rows: rentRoll, ended: readEndedBills, bills: todayBillsNotice, counts: readLeasesWithoutBill };
 export async function readTodayMonthly(session: Session, deps: MonthlyDeps = MONTHLY_READS): Promise<TodayMonthly | undefined> {
   const read = await readTodayMonthlyTurn(session, deps);
   return read.state === "ready" ? read.data : undefined;
@@ -76,10 +76,10 @@ export async function readTodayMonthlyTurn(session: Session, deps: MonthlyDeps =
     // Bracket the unchanged rentRoll call with the DB calendar; omit across month rollover.
     const before = await deps.context(session);
     const roll = await deps.rows(session), rows = deps.ended ? withEndedBills(roll, await deps.ended(session)) : roll;
-    const missing = deps.missing ? await deps.missing(session).catch(() => undefined) : undefined;
+    const counts = deps.counts ? await deps.counts(session).catch(error => { logServerError("leases_without_bill", error); return undefined; }) : undefined;
     const after = await deps.context(session);
     if (before.period !== after.period || before.currency !== after.currency) return { state: "off" };
-    const monthly: TodayMonthly = { rows, month: Number(before.period.slice(5)), defaultCurrency: before.currency, ...(missing === undefined ? {} : { missing }) };
+    const monthly: TodayMonthly = { rows, month: Number(before.period.slice(5)), defaultCurrency: before.currency, ...(counts ? { counts } : {}) };
     // A failed flag lookup is OFF inside todayBillsNotice; any other failure only drops the sentence.
     const noBills = deps.bills ? await deps.bills(session, monthly).catch(() => undefined) : undefined;
     return { state: "ready", data: noBills ? { ...monthly, noBills } : monthly };

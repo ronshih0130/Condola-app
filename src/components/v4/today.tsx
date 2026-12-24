@@ -59,7 +59,7 @@ export function TodayV4({ session, turns, monthly, query, monthlyFailed = false,
     {hasMonthlyFigure(monthly) ? <>{monthlyBillTotals(monthly.rows, monthly.defaultCurrency).map(([currency, sum]) => <Link key={currency} className="b4-month" href="/m/rent" data-testid="confirmed-bills" data-currency={currency}>
         <span>{translate(copy, "confirmed", { month: monthly.month })} {sum.received === BigInt(0) ? old.noConfirmed : <b className="num">{moneyLabel(sum.received.toString(), currency, locale)}</b>}</span>
         <span className="b4-m num">{translate(copy, "due", { amount: moneyLabel(sum.due.toString(), currency, locale) })}</span></Link>)}
-        <MissingBills data={monthly} locale={locale} link="b4-lk" /></>
+        <MissingBills month={monthly.month} notice={monthly.noBills?.counts && monthly.noBills} locale={locale} link="b4-lk" /></>
       : noBills ? <div className="b4-keep"><NoBills month={noBills.month} preview={noBills.preview} locale={locale} /></div>
       : monthlyFailed ? <Retry source="monthly" text={translate(old, "sourceFailed", { item: t("i_invoice") })} label={old.retry} /> : null}
     {snoozeOn && !(partial && !collapsed.length) ? <div className="b4-keep"><SnoozeProvider><SnoozedList rows={collapsed} count={translate(snooze, "collapsed", { count: collapsed.length })} copy={snooze} failed={turns.snoozes?.state === "unavailable"} /></SnoozeProvider></div> : null}
