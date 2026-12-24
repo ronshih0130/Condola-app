@@ -4,7 +4,7 @@ import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
 import { correctionRow, withCorrectionRow, type CorrectionNote } from "./correction-notes";
 import { percentText } from "./owner-fee-rules";
 import type { StatementCalculation } from "./statement-calculation";
-import { isS3Statement } from "./statement-format";
+import { costName, isS3Statement } from "./statement-format";
 
 export { withCorrectionRow };
 
@@ -17,7 +17,8 @@ export function chargeName(line: { charge_type?: string; description: string }, 
 
 /** One row below the total. `date` is the day of a cost, `under` a sentence that explains the row. */
 export type StatementRow = { line_type: string; description: string | null; amount: string; date?: string | null; under?: string;
-  /** MGT-198-AC8h: a correction of an earlier report. All of them become one row. */ correction?: CorrectionNote; due?: string };
+  /** MGT-198-AC8h: a correction of an earlier report. All of them become one row. */ correction?: CorrectionNote; due?: string;
+  /** MGT-218-AC3: only the owner's part of a cost that is split. */ ownerPart?: boolean };
 /** How the report's own fee was set: as stored for an issued report, as calculated for a preview. */
 export type StatementTerms = { calculationPolicy?: string | null; feeKind?: string | null; feePercentBp?: string | null; currency?: string;
   /** MGT-213-AC5: less than the full fee was deducted. Null when the report did not store it. */ feeLimited?: boolean | null };
@@ -26,7 +27,7 @@ type Calculated = Pick<StatementCalculation, "propertyAmounts" | "fee" | "rule" 
 /** The rows a report is issued with. The preview takes them from here too, so staff check what the owner will see. */
 export function statementLines(calc: Calculated) {
   const lines: Array<{ line_type: "rent" | "other_income" | "management_fee" | "expense"; description: string; amount: string;
-    property_id: string | null; expense_id?: string; receipt_file_id?: string | null; date?: string; difference_id?: string; due?: string; correction?: CorrectionNote }> = [];
+    property_id: string | null; expense_id?: string; receipt_file_id?: string | null; date?: string; difference_id?: string; due?: string; correction?: CorrectionNote; ownerPart?: true }> = [];
   for (const b of calc.propertyAmounts) {
     if (b.rent) lines.push({ line_type: "rent", property_id: b.propertyId, description: b.name, amount: String(b.rent) });
     if (b.utility) lines.push({ line_type: "other_income", property_id: b.propertyId, description: "電費", amount: String(b.utility) });
@@ -35,7 +36,7 @@ export function statementLines(calc: Calculated) {
   if (calc.fee) lines.push({ line_type: "management_fee", property_id: null, description: calc.rule?.name ?? "fee", amount: String(calc.fee) });
   for (const e of calc.expenses) {
     lines.push({ line_type: "expense", description: e.description?.trim() || e.category, amount: String(e.applied),
-      property_id: e.property_id, expense_id: e.id, receipt_file_id: e.receipt_file_id, date: e.incurred_on });
+      property_id: e.property_id, expense_id: e.id, receipt_file_id: e.receipt_file_id, date: e.incurred_on, ...(e.ownerPart ? { ownerPart: true } : {}) });
   }
   // MGT-198-AC8. The expense belongs to the earlier report, so its id isn't stored as one of this report's. A home the owner no longer has
   // isn't this report's either: with it the owner couldn't open the report (app.statement_document).
@@ -72,7 +73,8 @@ const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
  */
 export function statementGroups(lines: readonly StatementRow[], terms: StatementTerms, locale: Locale) {
   const t = makeT(locale), fee = ownerFeeCopy(locale);
-  const label = ({ line_type, description }: StatementRow) => {
+  const label = (line: StatementRow) => {
+    const { line_type, description } = line;
     const text = description?.trim() ?? "";
     if (line_type === "management_fee") {
       if (terms.feeKind === "percent" && /^\d+$/.test(terms.feePercentBp ?? "")) return fee.ofRent.replace("{n}", percentText(Number(terms.feePercentBp)));
@@ -81,7 +83,7 @@ export function statementGroups(lines: readonly StatementRow[], terms: Statement
       return text && text !== "fee" ? text : t("i_fee");
     }
     // A cost without a description was stored with its category.
-    if (line_type === "expense") return text ? expenseCategoryKey(text) ? t(expenseCategoryKey(text)) : text : t("i_expenses");
+    if (line_type === "expense") return costName(text ? expenseCategoryKey(text) ? t(expenseCategoryKey(text)) : text : t("i_expenses"), line, locale);
     if (line_type === "other_income" && text === "電費") return t(chargeKey("utility"));
     return text || t("i_expenses");
   };

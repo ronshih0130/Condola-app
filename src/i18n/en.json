@@ -1956,6 +1956,7 @@
  "i_repair_changed": "This repair changed after you opened the page, so your changes weren't saved. Please check it as it is now. If you still need to make changes, enter them again.",
  "i_cost_payer_changed": "Who pays was just changed. Please check it and confirm again.",
  "i_cost_differs": "This draft is {draft}, but the final cost saved on the repair is {saved}. Please make them the same, then approve.",
+ "i_stmt_owner_part": "{title} (owner's part)",
  "i_vendor_page_title": "Work order",
  "i_vendor_line_continue": "Continue in LINE",
  "i_vendor_line_hint": "LINE opens only this work order.",
