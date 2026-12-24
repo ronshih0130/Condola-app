@@ -76,7 +76,7 @@ test("AC3 lease priority and exact mobile/date/amount fields, one action only fo
   assert.deepEqual(leaseListTurn(base),{turn:"waiting",status:"overdue"});
   assert.deepEqual(leaseListTurn({...base,overdue:false}),{turn:"rest",status:"active"});
   const html=render(<Mgt175List kind="leases" data={data(leaseRows)} locale="zh-TW" params={{}}/>);
-  for(const word of ["到期 2027/9/30","欠款 NT$","確認已繳款","逾期未繳","已回報・待確認"])assert.ok(html.includes(word),word);
+  for(const word of ["到期 2027/9/30","逾期未繳 NT$","確認已繳款","逾期未繳","已回報・待確認"])assert.ok(html.includes(word),word);
   assert.doesNotMatch(html,/>查看<|>補資料</);
   assert.equal((html.match(/data-testid="mgt175-status"/g)??[]).length,leaseRows.length*2);
   assert.ok(html.includes("/m/payments?month=2026-12&amp;tab=yours&amp;confirm=report-b"));
@@ -84,7 +84,7 @@ test("AC3 lease priority and exact mobile/date/amount fields, one action only fo
   assert.match(html,/<div class="v3-wide-action"><a/);
   assert.doesNotMatch(html,/<div class="v3-wide-action"><\/div>/);
   assert.doesNotMatch(noMoney,/<div class="v3-wide-action">/);
-  assert.doesNotMatch(noMoney,/NT\$|欠款|確認已繳款/);
+  assert.doesNotMatch(noMoney,/NT\$|<th[^>]*>逾期未繳<|逾期未繳 (NT|—)|確認已繳款/);
 });
 test("AC2 property phone prefix, no money, one pill; AC4 accountant and P-MNT row behavior",()=>{
   const html=render(<Mgt175List kind="properties" data={data(propertyRows)} locale="zh-TW" params={{}}/>);
