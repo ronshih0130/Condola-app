@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { recordMoneyCopy as c } from "../../../../i18n/lanes/brand-v3-record-money";
 import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
+import { leaseEndCopy } from "../../../../i18n/lanes/b124-lease-end";
 import { lateMoneyText, type LateMoney } from "../../../../i18n/lanes/brand-v3-late-payment";
 import { PaymentMonthNote } from "../money/payment-month-note";
 import { mgt226Copy } from "../../../../i18n/lanes/brand-v3-mgt226";
@@ -21,6 +22,7 @@ export type RecordMoneyChoice = {
   currency: string;
   balanceMinor: number;
   paidMinor: number;
+  ended?: true;
   reports?: readonly WaitingReportRow[];
 };
 
@@ -46,10 +48,10 @@ function errorLine(key: unknown) {
 }
 
 /** 「{tenant}・{spaceLabel}・{propertyName}」, with replacer functions (a name may contain `$&`) and no leading 「・」
- * when a lease has no primary tenant name. */
+ * when a lease has no primary tenant name. A lease that is over says so at the end (MGT-157-AC14). */
 function optionLabel(choice: RecordMoneyChoice) {
   const text = c.option.replace("{tenant}", () => choice.tenant).replace("{spaceLabel}", () => choice.spaceLabel).replace("{propertyName}", () => choice.propertyName);
-  return choice.tenant ? text : text.replace(/^・/, "");
+  return (choice.tenant ? text : text.replace(/^・/, "")) + (choice.ended ? `・${leaseEndCopy("zh-TW").leaseEnded}` : "");
 }
 
 /** A definite refusal from the flows route: 400/401/403 with `{ ok: false, error: "<key>" }`. Anything else (a 5xx, a
