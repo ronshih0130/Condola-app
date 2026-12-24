@@ -1,4 +1,4 @@
-import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql } from "./property-occupancy";
+import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql, RENTED_LEASE_SQL } from "./property-occupancy";
 import { ownerPropertyScope } from "./owner-scope";
 import { feeRuleInForceSql } from "./owner-fee-rules";
 import { resolveStatements } from "./statement-current";
@@ -155,10 +155,10 @@ export async function dashboard(session: Session) {
            (SELECT count(DISTINCT l.target_room_id) FROM leases l
               JOIN rooms r ON r.id = l.target_room_id
               JOIN units u ON u.id = r.unit_id
-             WHERE l.org_id = $1 AND l.status IN ('pending_signature','active') AND u.rental_mode = 'by_room')
+             WHERE l.org_id = $1 AND ${RENTED_LEASE_SQL} AND u.rental_mode = 'by_room')
            + (SELECT count(DISTINCT l.target_unit_id) FROM leases l
                JOIN units u ON u.id = l.target_unit_id
-              WHERE l.org_id = $1 AND l.status IN ('pending_signature','active') AND u.rental_mode = 'whole_unit')
+              WHERE l.org_id = $1 AND ${RENTED_LEASE_SQL} AND u.rental_mode = 'whole_unit')
          )::text AS occupied`,
       [session.orgId],
     );

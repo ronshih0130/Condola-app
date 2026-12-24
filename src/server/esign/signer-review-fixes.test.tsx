@@ -135,7 +135,7 @@ async function visit(patch: Partial<SignerView3>, party: 't' | 'o') {
       terms: { start: '2026-01-01', end: '2027-01-01', rentMinor: 100000, depositMinor: 200000, currency: 'TWD', dueDay: 5 },
       signedPdfs: [{ id: 'existing-copy', current: true, created_at: '2026-01-01T00:00:00Z' }],
       money: { lease: { place: '信義路', firm: '公司' } } }) },
-    './handover-entry': { TenantHandoverLeaseEntry: () => <p>existing handover</p> },
+    './handover-entry': { TenantHandoverLeaseEntry: () => <p>existing handover</p> }, '../topup/entry': { TenantSettlementEntry: () => null },
     '../../first-period-summary': { FirstPeriodSummary: () => <p>existing first period</p> },
     '../../pdf-download-button': { PdfDownloadButton: () => <p>existing lease PDF</p> },
   });

@@ -54,7 +54,7 @@ export function projectR3mo(view: Extract<SettlementRead,{state:'ready'}>['view'
  const depositMinor=totals?money(totals.depositMinor):null, totalMinor=totals?money(totals.totalMinor):null;
  const refundedMinor=view.position?.refundedMinor??'0', toppedUpMinor=view.position?.toppedUpMinor??'0';
  const net=depositMinor===null||totalMinor===null?null:BigInt(depositMinor)-BigInt(totalMinor)-BigInt(refundedMinor)+BigInt(toppedUpMinor);
- return {settlementId:view.settlementId,revision:String(view.revision),currency:view.currency,minorUnit:view.minorUnit,
+ return {settlementId:view.settlementId,...(typeof view.agreedDepositMinor==='string'?{agreedDepositMinor:money(view.agreedDepositMinor)}:{}),revision:String(view.revision),currency:view.currency,minorUnit:view.minorUnit,
   receiptSourceRevision:draft?.receiptSourceRevision??null,draftVersion:draft?.versionNo??null,sentVersion:view.sentVersion,lines:activeLines,versions,
   totals:{depositMinor,totalMinor,refundedMinor,toppedUpMinor,remainingRefundMinor:net===null?null:(net>BigInt(0)?net:BigInt(0)).toString(),remainingTopupMinor:net===null?null:(net<BigInt(0)?-net:BigInt(0)).toString()},
    ...('postLeaseElectricity' in view?{postLeaseElectricity:projectPostLeaseElectricity(view.postLeaseElectricity)}:{}),publishedPosition:view.position,refunds:view.refunds,topups:view.topups};
