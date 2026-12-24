@@ -66,19 +66,35 @@ test("MGT-151-AC1/AC2: more deducted than the deposit, with what was paid since"
   for (const kind of ["tenant", "owner"] as const) {
     const body = text(render(<SentSettlementView view={view} kind={kind} locale="zh-TW" />));
     has(body, ["退租結算", "實收押金NT$24,000", "扣款合計−NT$27,000", "租客應補NT$3,000", "應補 NT$3,000・已補 NT$1,000", "11/20NT$1,000"]);
-    assert.ok(!body.includes("應退給租客") && !body.includes("已退"));
+    assert.ok(!body.includes("應退給租客") && !body.includes("已退") && !body.includes("租客已補"));
   }
 });
 
-test("MGT-151: what is owed stays what it is when more was paid, and when a correction lowers it", () => {
-  const shown = (versions: object[], position: object, topup: string) => text(render(<SentSettlementView kind="tenant" locale="zh-TW"
-    view={sentSettlementOf(answer(versions, position, { topups: [{ amountMinor: topup, receivedOn: "2026-11-20" }] }), FIRM)} />));
+test("MGT-151: what the tenant paid on top goes back too, in rows that add up; what is still owed stays said", () => {
+  const shown = (versions: object[], position: object, topup: string, refunds: object[] = []) => {
+    const [tenant, owner] = (["tenant", "owner"] as const).map(kind => text(render(<SentSettlementView kind={kind} locale="zh-TW"
+    view={sentSettlementOf(answer(versions, position, { refunds, topups: [{ amountMinor: topup, receivedOn: "2026-11-20" }] }), FIRM)} />)));
+    assert.equal(tenant.split("如有疑問")[0], owner.split("此份結算")[0], "the same for both"); return tenant;
+  };
   const first = version(1, "2026-11-18T02:05:00Z", "2700000", [line("a1", "修繕", "2700000")], [], "2400000");
   const over = shown([first], { depositMinor: "2400000", totalMinor: "2700000", topupDueMinor: "300000", toppedUpMinor: "350000", remainingRefundMinor: "50000" }, "350000");
-  has(over, ["租客應補NT$3,000", "應補 NT$3,000・已補 NT$3,500", "應退給租客NT$500"]);
+  has(over, ["實收押金NT$24,000扣款合計−NT$27,000租客已補NT$3,50011/20NT$3,500應退給租客NT$500已退NT$0"]); assert.ok(!over.includes("應補"));
   const lower = shown([first, version(2, "2026-11-25T02:05:00Z", "2000000", [line("b1", "修繕", "2000000", { copiedFromLineId: "a1" })], [], "2400000")],
     { depositMinor: "2400000", totalMinor: "2000000", refundDueMinor: "400000", toppedUpMinor: "300000", remainingRefundMinor: "700000" }, "300000");
-  has(lower, ["應退給租客NT$7,000", "應補 NT$0・已補 NT$3,000"]); assert.ok(!lower.split("更正紀錄")[0].includes("租客應補"));
+  has(lower, ["扣款合計−NT$20,000租客已補NT$3,00011/20NT$3,000應退給租客NT$7,000已退NT$0"]); assert.ok(!lower.split("更正紀錄")[0].includes("應補"));
+  // The same with a part refunded already.
+  const part = shown([first, version(2, "2026-11-25T02:05:00Z", "2000000", [line("b1", "修繕", "2000000", { copiedFromLineId: "a1" })], [], "2400000")],
+    { depositMinor: "2400000", totalMinor: "2000000", refundDueMinor: "400000", toppedUpMinor: "300000", refundedMinor: "400000", remainingRefundMinor: "300000" }, "300000", [{ amountMinor: "400000", paidOn: "2026-11-26" }]);
+  has(part, ["實收押金NT$24,000扣款合計−NT$20,000租客已補NT$3,00011/20NT$3,000應退給租客NT$7,000已退NT$4,000・11/26"]);
+  // The whole deposit was refunded, then a correction added a deduction and the tenant pays it back, in part or in full.
+  const again = (total: string, paid: string, remaining: string) => text(render(<SentSettlementView kind="tenant" locale="zh-TW" view={sentSettlementOf(answer([version(1, "2026-11-18T02:05:00Z", total, [line("a1", "修繕", total)], [], "1000000")],
+    { depositMinor: "1000000", totalMinor: total, refundDueMinor: String(Math.max(0, 1000000 - Number(total))), topupDueMinor: String(Math.max(0, Number(total) - 1000000)), refundedMinor: "1000000", toppedUpMinor: paid, remainingTopupMinor: remaining },
+    { refunds: [{ amountMinor: "1000000", paidOn: "2026-11-19" }], topups: paid === "0" ? [] : [{ amountMinor: paid, receivedOn: "2026-11-20" }] }), FIRM)} />));
+  has(again("300000", "0", "300000"), ["應退給租客NT$7,000已退NT$10,000・11/19應補 NT$3,000・已補 NT$0"]);
+  has(again("300000", "100000", "200000"), ["租客已補NT$1,00011/20NT$1,000應退給租客NT$8,000已退NT$10,000・11/19應補 NT$3,000・已補 NT$1,000"]);
+  const settled = again("300000", "300000", "0"); has(settled, ["租客已補NT$3,00011/20NT$3,000應退給租客NT$10,000已退NT$10,000・11/19"]); assert.ok(!settled.includes("應補"));
+  has(again("1200000", "1100000", "100000"), ["應退給租客NT$9,000已退NT$10,000・11/19應補 NT$12,000・已補 NT$11,000"]);
+  has(again("1200000", "100000", "1100000"), ["租客應補NT$2,000已退NT$10,000・11/19應補 NT$12,000・已補 NT$1,000"]);
 });
 
 test("TEN-48-AC2, OWN-22-AC3: a correction says everything it changed: a new deduction, the deposit, a text or a file", () => {
@@ -88,7 +104,7 @@ test("TEN-48-AC2, OWN-22-AC3: a correction says everything it changed: a new ded
     version(3, "2026-12-01T07:20:00Z", "400000", [line("c1", "牆面修補", "300000", { copiedFromLineId: "b1" }), line("c2", "清潔費", "50000", { copiedFromLineId: "b2" }), line("c3", "電費", "50000", { copiedFromLineId: "b3" })], [], "3500000"),
   ], { depositMinor: "3500000", totalMinor: "400000", refundDueMinor: "3100000", remainingRefundMinor: "3100000" }), FIRM);
   const body = text(render(<SentSettlementView view={view} kind="owner" locale="zh-TW" />));
-  has(body, ["版本 2・已更正11/30 15:20「實收押金」NT$36,000 → NT$35,000「牆面修補」的內容已更正「清潔費」的內容已更正「電費」已新增，NT$500查看"]);
+  has(body, ["版本 2・已更正11/30 15:20「實收押金」NT$36,000 → NT$35,000「清潔」 → 「清潔費」「牆面修補」的說明或佐證已更正「電費」已新增，NT$500查看"]);
   assert.deepEqual(view.versions.map(v => [v.versionNo, v.added.length, v.priorDepositMinor, v.lines.filter(l => l.corrected).length]), [[3, 0, null, 0], [2, 1, "3600000", 2], [1, 0, null, 0]]);
 });
 

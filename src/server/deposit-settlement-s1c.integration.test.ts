@@ -846,6 +846,19 @@ test("the sent settlement: the tenant who signs and the current owner read it, n
   for (const id of [USERS.admin, USERS.manager, "createdBy", "sourceLeaseCharge", "draft", "custod", "storage"]) assert.equal(JSON.stringify(owner.view).includes(id), false, id);
   await assert.rejects(file("tenant", "tenant"), /storage reached/); await assert.rejects(file("owner", "owner"), /storage reached/);
   assert.deepEqual(await listed("owner"), [lease]);
+  // The day the tenant leaves is the day in the notice, not the last day of the lease; a notice taken back doesn't count.
+  const left = async () => (await ownerSentSettlements(as("owner", "owner"), deps))[0].leftOn, last = (await db.query("SELECT end_date::text AS d FROM public.leases WHERE id=$1", [lease])).rows[0].d;
+  assert.equal(await left(), last);
+  await db.query("BEGIN");
+  await db.query("INSERT INTO app.lease_move_out_notices(org_id,lease_id,current_revision) VALUES($1,$2,1)", [ORG_ID, lease]);
+  await db.query("INSERT INTO app.lease_move_out_notice_versions(org_id,lease_id,revision,status,planned_move_out_on,source,notice_on,recorder_user_id) VALUES($1,$2,1,'active',$3::date-20,'staff','2026-11-20',$4)", [ORG_ID, lease, last, USERS.admin]);
+  await db.query("COMMIT");
+  assert.equal(await left(), new Date(Date.parse(last) - 20 * 86400000).toISOString().slice(0, 10));
+  await db.query("BEGIN");
+  await db.query("INSERT INTO app.lease_move_out_notice_versions(org_id,lease_id,revision,status,planned_move_out_on,source,notice_on,recorder_user_id,predecessor) SELECT org_id,lease_id,2,'withdrawn',planned_move_out_on,source,notice_on,recorder_user_id,1 FROM app.lease_move_out_notice_versions WHERE org_id=$1 AND lease_id=$2", [ORG_ID, lease]);
+  await db.query("UPDATE app.lease_move_out_notices SET current_revision=2 WHERE org_id=$1 AND lease_id=$2", [ORG_ID, lease]);
+  await db.query("COMMIT");
+  assert.equal(await left(), last);
   const refused = async (label: string, who: keyof typeof USERS, kind: Session["kind"]) => {
     assert.deepEqual(await read(who, kind), { state: "forbidden" }, label);
     await assert.rejects(file(who, kind), (e: unknown) => denied(e) || denied((e as { cause?: unknown }).cause ?? {}) || (e as { key?: string }).key === "errors.forbidden", label);

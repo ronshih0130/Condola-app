@@ -21,11 +21,11 @@ export function SentSettlementNone({ firm, locale }: { firm: string; locale: Loc
 export function SentSettlementView({ view, kind, locale, messagesHref }: { view: SentSettlement; kind: "tenant" | "owner"; locale: Locale; messagesHref?: string }) {
   const c = sentSettlementCopy(locale), topup = brandV3TopupCopy(locale), money = (minor: string) => topupMoney(minor, view.currency, view.minorUnit);
   const [now, ...earlier] = view.versions, p = view.position, none = now.lines.length === 0, owes = BigInt(p.topupDueMinor) > BigInt(0);
- 
   // The same figures as the company's own page: a payment above what is owed, or a later correction, doesn't change what is owed.
   const zero = BigInt(0), paid = BigInt(p.toppedUpMinor), short = BigInt(p.totalMinor) - BigInt(p.depositMinor) + BigInt(p.refundedMinor), owed = short > zero ? short : zero;
-  // What goes back in all. With a payment by the tenant it is more than the deposit less the deductions.
-  const back = BigInt(p.refundedMinor) + BigInt(p.remainingRefundMinor);
+  // What goes back in all, from the server's figures: with what the tenant paid on top. Then that has its own row and the
+  // rows add up; the line about what is owed is only for a tenant who still owes something.
+  const back = BigInt(p.remainingRefundMinor) + BigInt(p.refundedMinor) - BigInt(p.remainingTopupMinor), addsUp = paid > zero && back > zero;
   const less = (minor: string) => BigInt(minor) > zero ? `−${money(minor)}` : money(minor);
   const sum = (label: string, value: string, id: string) => <p className="v3-topup-kv" data-testid={`sent-${id}`}><span>{label}</span><b className="num">{value}</b></p>;
   const file = (version: SentVersion, line: SentLine, id: string) => `/api/sent-settlement?${new URLSearchParams({ leaseId: view.leaseId, settlementId: view.settlementId, versionNo: String(version.versionNo), lineId: line.lineId, evidenceId: id })}`;
@@ -40,7 +40,7 @@ export function SentSettlementView({ view, kind, locale, messagesHref }: { view:
   </li>)}</ul>;
   const nothing = none && BigInt(now.depositMinor) === zero, allBack = none && !nothing;
   const nothingSaid = kind === "owner" ? c.nothingOwner : messagesHref ? c.nothingMessage : c.nothingContact;
-  const refundDue = sum(c.refundDue, money(paid > zero ? back.toString() : p.refundDueMinor), "due");
+  const entries = view.topups.length ? <ul className="v3-topup-entries" data-testid="topup-entries">{view.topups.map((t, i) => <li key={i}><time className="num" dateTime={t.on}>{topupDay(t.on)}</time><span className="num">{money(t.amountMinor)}</span></li>)}</ul> : null;
   return <section className="v3-topup" data-testid={`sent-settlement-${kind}`}>
     <div className="v3-topup-head"><h1>{view.place ? c.titleWith(displaySampleName(view.place)) : c.title}</h1></div>
     {allBack ? <div className="v3-topup-card" data-testid="sent-all-back"><h2>{c.allBack}</h2><p>{c.allBackBody(view.firm, money(p.refundDueMinor))}</p></div> : null}
@@ -49,12 +49,12 @@ export function SentSettlementView({ view, kind, locale, messagesHref }: { view:
       {nothing ? <p>{nothingSaid(view.firm)}</p> : none ? null : lines(now)}
       {sum(c.deposit, money(now.depositMinor), "deposit")}
       {sum(c.total, less(now.totalMinor), "total")}
-      {owes ? sum(c.topupDue, money(p.topupDueMinor), "owed") : refundDue}
+      {addsUp ? <>{sum(c.toppedUp, money(p.toppedUpMinor), "paid")}{entries}{sum(c.refundDue, money(back.toString()), "due")}</>
+        : owes ? sum(c.topupDue, money(p.topupDueMinor), "owed") : sum(c.refundDue, money(p.refundDueMinor), "due")}
       {view.refunds.length ? view.refunds.map((r, i) => <React.Fragment key={i}>{sum(c.refunded, `${money(r.amountMinor)}・${topupDay(r.on)}`, "refunded")}</React.Fragment>)
-        : BigInt(p.refundDueMinor) > zero ? sum(c.refunded, money("0"), "refunded") : null}
-      {owed > zero || paid > zero ? <p className="v3-topup-sum" data-testid="topup-line"><b>{topup.line.replace("{owed}", money(owed.toString())).replace("{paid}", money(p.toppedUpMinor))}</b></p> : null}
-      {view.topups.length ? <ul className="v3-topup-entries" data-testid="topup-entries">{view.topups.map((t, i) => <li key={i}><time className="num" dateTime={t.on}>{topupDay(t.on)}</time><span className="num">{money(t.amountMinor)}</span></li>)}</ul> : null}
-      {owes && back > zero ? refundDue : null}
+        : addsUp || BigInt(p.refundDueMinor) > zero ? sum(c.refunded, money("0"), "refunded") : null}
+      {(addsUp ? BigInt(p.remainingTopupMinor) > zero : owed > zero || paid > zero) ? <p className="v3-topup-sum" data-testid="topup-line"><b>{topup.line.replace("{owed}", money(owed.toString())).replace("{paid}", money(p.toppedUpMinor))}</b></p> : null}
+      {addsUp ? null : entries}
       {nothing ? null : <p className="v3-sent-hint">{(kind === "owner" ? c.readOnly : messagesHref ? c.ask : c.contact)(view.firm)}</p>}
       {kind === "tenant" && messagesHref ? <Link className="btn v3-sent-ask" href={messagesHref}>{c.askButton}</Link> : null}
     </div>
@@ -65,6 +65,7 @@ export function SentSettlementView({ view, kind, locale, messagesHref }: { view:
         <time className="num" dateTime={version.sentAt}>{at(version.sentAt)}</time>
         {version.priorDepositMinor !== null ? <p>{c.change(c.deposit, money(version.priorDepositMinor), money(version.depositMinor))}</p> : null}
         {version.lines.filter(line => line.priorMinor !== null).map(line => <p key={line.lineId}>{c.change(line.category, money(line.priorMinor!), money(line.amountMinor))}</p>)}
+        {version.lines.filter(line => line.oldName !== null).map(line => <p key={`n${line.lineId}`}>{c.renamed(line.oldName!, line.category)}</p>)}
         {version.lines.filter(line => line.edited).map(line => <p key={`e${line.lineId}`}>{c.edited(line.category)}</p>)}
         {version.added.map((line, n) => <p key={`a${n}`}>{c.added(line.category, money(line.amountMinor))}</p>)}
         {version.removed.map((line, n) => <p key={n}>{c.removed(line.category)}</p>)}
