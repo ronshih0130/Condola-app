@@ -116,8 +116,7 @@ export async function finalizePaymentCenter(client:Client,ticket:Ticket|null,sou
     await authorize(client,session,leaseId,action,paymentId);
     if (!context.fresh) return;
     // Locks and the DB source trigger bind the payer snapshot even when no tenant is eligible.
-    const payment=(await client.query<{payer:string|null;principal:string|null;eligible:boolean}>(`SELECT p.payer_contact_id::text AS payer,c.user_id::text AS principal,
-    EXISTS(SELECT 1 FROM public.contacts ct JOIN public.lease_parties lp ON lp.org_id=ct.org_id AND lp.contact_id=ct.id WHERE ct.org_id=p.org_id AND ct.id=p.payer_contact_id AND ct.user_id IS NOT NULL AND ct.is_tenant AND ct.archived_at IS NULL AND lp.lease_id=p.lease_id AND lp.role IN ('primary','co_tenant')) AS eligible
+    const payment=(await client.query<{payer:string|null;principal:string|null}>(`SELECT p.payer_contact_id::text AS payer,c.user_id::text AS principal
     FROM public.payments p LEFT JOIN public.contacts c ON c.org_id=p.org_id AND c.id=p.payer_contact_id WHERE p.org_id=$1 AND p.id=$2 AND p.lease_id=$3 AND p.status::text=$4 FOR SHARE OF p NOWAIT`,[session.orgId,paymentId,leaseId,kind.slice(8)])).rows[0];
     if (!payment) throw unavailable();
     if (payment.payer) await client.query(`SELECT id FROM public.contacts WHERE org_id=$1 AND id=$2 FOR SHARE NOWAIT`,[session.orgId,payment.payer]);
@@ -125,8 +124,9 @@ export async function finalizePaymentCenter(client:Client,ticket:Ticket|null,sou
     if (sourceId && !source) throw unavailable();
     const neutral=(await client.query<{id:string;at:string}>(`INSERT INTO app.b017_occurrences(org_id,lease_id,payment_id,kind,occurrence_key,actor_id,payer_contact_id,payer_principal_user_id,occurred_at) VALUES($1,$2,$3,$4,$4,$5,$6,$7,coalesce($8::timestamptz,clock_timestamp())) RETURNING id::text,occurred_at::text AS at`,[session.orgId,leaseId,paymentId,kind,session.userId,payment.payer,payment.principal,source?.at ?? null])).rows[0];
     const event=(await client.query<{id:string}>(`INSERT INTO app.b028_center_events(org_id,kind,neutral_source_id,occurred_at) VALUES($1,$2,$3,$4) RETURNING id::text`,[session.orgId,kind,neutral.id,neutral.at])).rows[0];
-    if (payment.eligible) {
-      const recipients = await client.query<{ id: string }>(`INSERT INTO app.b028_center_recipients(org_id,event_id,persona,principal_user_id,contact_id) SELECT $1,$2,'tenant',c.user_id,c.id FROM public.contacts c JOIN public.lease_parties lp ON lp.org_id=c.org_id AND lp.contact_id=c.id WHERE c.org_id=$1 AND c.id=$3 AND c.user_id=$4 AND c.is_tenant AND c.archived_at IS NULL AND lp.lease_id=$5 AND lp.role IN ('primary','co_tenant') LIMIT 1 RETURNING id::text`,[session.orgId,event.id,payment.payer,payment.principal,leaseId]);
+    // The payer, if they signed the lease; an occupant for the result of a payment they reported (app.occupant_payment_result).
+    if (payment.principal) {
+      const recipients = await client.query<{ id: string }>(`INSERT INTO app.b028_center_recipients(org_id,event_id,persona,principal_user_id,contact_id) SELECT $1,$2,'tenant',c.user_id,c.id FROM public.contacts c JOIN public.lease_parties lp ON lp.org_id=c.org_id AND lp.contact_id=c.id WHERE c.org_id=$1 AND c.id=$3 AND c.user_id=$4 AND c.is_tenant AND c.archived_at IS NULL AND lp.lease_id=$5 AND (lp.role IN ('primary','co_tenant') OR (lp.role='occupant' AND app.occupant_payment_result($1,$6,c.id,c.user_id))) LIMIT 1 RETURNING id::text`,[session.orgId,event.id,payment.payer,payment.principal,leaseId,neutral.id]);
       for (const recipient of recipients.rows) await recordUsage(client, {
         orgId: session.orgId, dimension: 'notifications', quantity: BigInt(1), occurredAt: neutral.at,
         sourceTable: 'b028_center_recipients', sourceId: recipient.id,

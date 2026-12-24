@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "Whoever reported a payment reads its result in the bell, also as an occupant (TEN-53-AC7, 2A). One new private function decides it for an occupant: a confirmed, not confirmed or taken back result of a payment they reported with their own account, on a lease that is running or ended. app.b028_center_recipient_valid and app.b028_center_session each gain that one condition beside the parts in the lease they already accept; one exact match per function or nothing is applied, and signatures, owner, grants and settings stay. Function review required. No table, policy, data or flag change."
+}
