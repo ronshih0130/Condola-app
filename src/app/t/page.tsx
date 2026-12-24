@@ -33,7 +33,7 @@ import type { Session } from "@/server/types";
 
 export const dynamic = "force-dynamic";
 
-export default async function TenantHome({ searchParams }: { searchParams?: Promise<{ leases?: string | string[] }> } = {}) {
+export default async function TenantHome({ searchParams }: { searchParams?: Promise<{ leases?: string | string[] }> }) {
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
   // B-090 (OQ-107, REVIEW-CHECKLIST 13): the flag is read right after consent and session, before any data read.
