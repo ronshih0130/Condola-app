@@ -50,6 +50,8 @@ function entryLoginRedirect(config, restored) {
  if (config.alias) { clean.searchParams.delete("handoff"); if (!clean.searchParams.has("portal")) clean.searchParams.set("portal", config.alias); }
  return location.origin + entryPath(config) + clean.search;
 }
+/** Tenants and owners join by invitation. Anything else is not a portal of a join. */
+function joinPortal(value) { return value === "owner" ? "owner" : "tenant"; }
 function claimLineRetry() {
  try {
   const now = Date.now(), previous = Number(sessionStorage.getItem(lineRetryKey));
@@ -153,11 +155,11 @@ async function runUnifiedEntry(config, sdk) {
    const result = await response.json();
    clearLineRetry();
    if (result.kind === "flow" && /^[\w-]{43}$/.test(result.flow)) {
-    location.assign("/liff?" + new URLSearchParams({ portal: "tenant", flow: result.flow }));
+    location.assign("/liff?" + new URLSearchParams({ portal: joinPortal(result.portal), flow: result.flow }));
     return;
    }
    if (result.kind === "home" && new RegExp("^" + uuid + "$", "i").test(result.orgId)) {
-    location.assign("/liff?" + new URLSearchParams({ portal: "tenant", org: result.orgId }));
+    location.assign("/liff?" + new URLSearchParams({ portal: joinPortal(result.portal), org: result.orgId }));
     return;
    }
    const panel = document.getElementById("line-panel");
@@ -183,12 +185,12 @@ async function runUnifiedEntry(config, sdk) {
   const error = response.status === 401 ? (await response.json().catch(() => null))?.error : null;
   if (error === "invalid_line_token" && sdk.isLoggedIn() && !restored.searchParams.has("flow")) return goToLine(sdk, entryLoginRedirect(config, restored));
   if (response.status === 401 && restored.searchParams.get("mode") === "manage"
-      && (restored.searchParams.get("portal") ?? config.alias) === "tenant"
+      && ["tenant", "owner"].includes(restored.searchParams.get("portal") ?? config.alias)
       && error === "reauth_required") {
    const panel = document.getElementById("line-panel");
    if (panel && config.reauthCopy) {
     // The entry server has validated the selectors. Keep only app routing parameters, never SDK state.
-    const params = new URLSearchParams({ portal: "tenant", org: restored.searchParams.get("org"), mode: "manage" });
+    const params = new URLSearchParams({ portal: restored.searchParams.get("portal") ?? config.alias, org: restored.searchParams.get("org"), mode: "manage" });
     const next = restored.searchParams.get("next");
     if (next) params.set("next", next);
     const message = document.createElement("p"), login = document.createElement("a");
@@ -273,7 +275,7 @@ async function startUnifiedEntry(config, loadSdk) {
    const csrf = document.cookie.split(";").map(s => s.trim()).find(s => s.startsWith(prefix))?.slice(prefix.length);
    if (csrf) {
     const resumed = await resumeUnifiedFlow({ csrf }, slot);
-    if (resumed?.verified && resumed.lineJoin && resumed.purpose === "invite" && resumed.persona === "tenant") {
+    if (resumed?.verified && resumed.lineJoin && resumed.purpose === "invite" && ["tenant", "owner"].includes(resumed.persona)) {
      return { config: resumed, sdk: null };
     }
    }
@@ -352,14 +354,14 @@ function askFriendship(config, sdk) {
 async function runLinePortal(config, sdk) {
  // A page that waits for a form asks when the form is sent: an answer from the opening of the page would be too old by then.
  const form = !config.verified && (config.purpose === "invite" && !config.lineJoin
-  || config.persona === "tenant" && ["bind", "manage"].includes(config.purpose));
+  || config.persona !== "vendor" && ["bind", "manage"].includes(config.purpose));
  const reportFriendship = form ? () => {} : askFriendship(config, sdk);
  // LINE has already confirmed the person and the page waits for them to agree. Otherwise the sign-in below reports.
  if (config.verified) reportFriendship(config.flow);
  if (config.lineJoin && (config.joinDead || config.joinContactCompany)) return;
  if (config.lineJoin && (config.joinExpired || config.verified && config.emailCode)) return runInviteEmailCode(config);
   const init = async value => { if (!value.unified) await sdk.init({ liffId: value.liffId }); };
-  if (config.persona === "tenant" || (config.persona === "owner" && config.purpose === "invite")) await tenant(config);
+  if (config.persona === "tenant" || (config.persona === "owner" && ["invite", "bind", "manage"].includes(config.purpose))) await tenant(config);
   else if (config.persona === "vendor") await vendor(config);
   else if (config.persona === "owner") await owner(config);
 
@@ -380,7 +382,7 @@ async function runLinePortal(config, sdk) {
     function next(path) {
       if (config.unified) { location.assign(signedInLanding(config.persona, path)); return; }
       // The server picks the landing route; guard navigation even against a malformed response.
-      if (["/t", "/o/statements", "/vendor-account", "/t/liff", "/v/liff", "/o/liff", "/login", "/consent/portal?next=%2Ft", "/consent/portal?next=%2Fo%2Fstatements", "/consent?next=%2Fvendor-account"].includes(path) || signingLanding(config.persona, path) || handoffReturnPath(config.persona, path)) location.assign(path);
+      if (["/t", "/t/notifications", "/o/statements", "/o/notifications", "/vendor-account", "/t/liff", "/v/liff", "/o/liff", "/login", "/consent/portal?next=%2Ft", "/consent/portal?next=%2Fo%2Fstatements", "/consent?next=%2Fvendor-account"].includes(path) || signingLanding(config.persona, path) || handoffReturnPath(config.persona, path)) location.assign(path);
       else showError();
     }
     async function verifyPassword(form) {
@@ -685,7 +687,7 @@ function signingLanding(persona, value) {
 }
 /** No cross-portal landing, even if a malformed server response reaches the adapter. */
 function lineLandingAllowed(persona, value) {
- const landings = persona === "tenant" ? ["/t", "/t/liff"] : persona === "owner" ? ["/o/statements", "/o/liff"] : persona === "vendor" ? ["/vendor-account", "/v/liff", "/v/liff/job"] : [];
+ const landings = persona === "tenant" ? ["/t", "/t/liff", "/t/notifications"] : persona === "owner" ? ["/o/statements", "/o/liff", "/o/notifications"] : persona === "vendor" ? ["/vendor-account", "/v/liff", "/v/liff/job"] : [];
  if (value === "/login" || landings.includes(value) || signingLanding(persona, value) || handoffReturnPath(persona, value)) return true;
  const prefix = persona === "vendor" ? "/consent?next=" : "/consent/portal?next=";
  return landings.some(path => value === prefix + encodeURIComponent(path) || (persona !== "vendor" && value === prefix + encodeURIComponent(path) + "&v=3"));
@@ -776,7 +778,7 @@ function runInviteEmailCode(config) {
     form.elements.emailCode.value = ""; if (form.elements.secondFactor) form.elements.secondFactor.value = "";
     if (!result.next) throw new Error("line_unavailable");
     if (!(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) throw new Error("line_unavailable");
-    location.assign(signedInLanding("tenant", result.next));
+    location.assign(signedInLanding(config.persona, result.next));
    });
   };
  }
@@ -833,7 +835,9 @@ function showLineStatus(status, error) {
   status.textContent = copy.cannotJoin.replace("{company}", () => error.company);
   // Nothing on this card can help.
   for (const part of status.parentElement?.children ?? []) if (part !== status) part.hidden = true;
- } else if (error?.message === "identity_conflict" && error.linked && copy?.linked) {
+ } else if (error?.message === "password_wrong" && copy?.passwordWrong) status.textContent = copy.passwordWrong;
+ else if (error?.message === "identity_conflict" && error.linked && copy?.otherAccount) status.textContent = copy.otherAccount;
+ else if (error?.message === "identity_conflict" && error.linked && copy?.linked) {
   status.textContent = copy.linked;
   onlyEmailWay(status);
  } else if (error?.message === "rate_limited" && copy?.wait) status.textContent = copy.wait;

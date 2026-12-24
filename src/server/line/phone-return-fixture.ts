@@ -54,7 +54,7 @@ export function phoneFixture(t: TestContext) {
  } };
  const { recoverPhoneInvite } = load<typeof import("./login-link")>("login-link", {
   "./config": config, "../db": { withClient: (work: (c: typeof client) => unknown) => work(client) },
-  "./invite-join": { lineJoinEnabledOn: async () => true }, "./invite-handoff": { lineHandoffBrandOn: async () => true },
+  "./invite-join": { lineInviteJoinOn: async () => true }, "./invite-handoff": { lineHandoffBrandOn: async () => true },
   "./liff-url": { unifiedChannelOn: async () => channel }, "../portal-tenant-gate": { portalTenantPartyAllowedOn: async () => true },
  });
  const link = {

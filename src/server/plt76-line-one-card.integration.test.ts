@@ -17,7 +17,7 @@ import { resetAndSeed } from "./seed";
 import { shownTerms } from "./shown-terms";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
-import { phoneInvitation, seedPhoneTenant } from "./test-phone-tenant";
+import { phoneInvitation, seedPhoneOwner, seedPhoneTenant } from "./test-phone-tenant";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const origin = "https://app.condola.app", previousEnv = { ...process.env };
@@ -352,4 +352,32 @@ test("PLT-76 AC11 the card's own address survives several tries, and only it may
  assert.equal((await start(first, from)).status, 410, "a window LINE did not move to");
  assert.equal((await start(second, "line-" + "a".repeat(24))).status, 410);
  assert.equal((await start(second, "elsewhere")).status, 400);
+});
+
+test("PLT-74-AC2 an owner on a phone: the boxes before LINE, one trip, and the join finishes; pressed again it changes nothing", async () => {
+ const owner = await seedPhoneOwner(db), before = await consents(), sub = person(), { second, two } = await moved(owner.token);
+ assert.equal((await second.agree(two.state)).status, 200);
+ assert.equal(await second.back(two, sub), "/liff?join=" + two.slot);
+ const view = await second.view(two.slot);
+ assert.deepEqual([view.config.persona, view.config.joinTicked], ["owner", true]);
+ const kept = new Map(second.jar), done = await second.finish(two.slot);
+ assert.equal(done.status, 200, await done.clone().text());
+ assert.equal((await done.json()).next, "/o/statements");
+ assert.equal(await consents(), before + 1);
+ const joined = (await db.query("SELECT c.user_id::text AS user,i.status,(SELECT count(*)::int FROM line_account_links l WHERE l.contact_id=c.id) AS links FROM contacts c JOIN invitations i ON i.contact_id=c.id WHERE c.id=$1", [owner.contact])).rows;
+ assert.deepEqual([joined.length, joined[0].status, joined[0].links], [1, "accepted", 1]);
+ second.jar = kept;
+ assert.ok([403, 404, 409, 410].includes((await second.finish(two.slot)).status));
+ assert.equal(await consents(), before + 1);
+});
+test("PLT-74-AC2 an owner's attempt on a phone ends after its time, and the invitation starts a new one", async () => {
+ const owner = await seedPhoneOwner(db), { second, two } = await moved(owner.token);
+ assert.equal((await second.agree(two.state)).status, 200);
+ await db.query("UPDATE app.b033_line_flows SET expires_at=now()-interval '1 second' WHERE persona='owner'");
+ assert.notEqual(await second.back(two, person()), "/liff?join=" + two.slot);
+ assert.equal((await db.query("SELECT status FROM invitations WHERE id=$1", [owner.id])).rows[0].status, "pending");
+ const again = await moved(owner.token);
+ assert.equal((await again.second.agree(again.two.state)).status, 200);
+ assert.equal(await again.second.back(again.two, person()), "/liff?join=" + again.two.slot);
+ assert.equal((await again.second.finish(again.two.slot)).status, 200);
 });

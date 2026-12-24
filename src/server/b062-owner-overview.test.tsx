@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { B062_HOST_BASE, B062_HOST_EDITS, withoutB062HostEdits, M176_OWNER_LAYOUT_EDITS, OWNER_MAIL_LAYOUT_EDITS, withoutM176OwnerLayoutEdits, withoutOwnerMailLayoutEdits } from "./b062-owner-overview-reviewed-edits";
+import { B062_HOST_BASE, B062_HOST_EDITS, withoutB062HostEdits, M176_OWNER_LAYOUT_EDITS, OWNER_MAIL_LAYOUT_EDITS, withoutM176OwnerLayoutEdits, withoutOwnerMailLayoutEdits, PLT74_OWNER_LAYOUT_EDITS, withoutPlt74LayoutEdits } from "./b062-owner-overview-reviewed-edits";
 import { createRequire } from "node:module";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -261,7 +261,13 @@ test("CSS: its own file, every rule scoped to html[data-brand=v2][data-brand-v3]
 
 test("host files: /o layout and /o page differ from origin/main only by the reviewed B-062 edits, each exactly once", () => {
   for (const file of Object.keys(B062_HOST_EDITS)) {
-    const source = readFileSync(file, "utf8"), isLayout = file === "src/app/o/layout.tsx";
+    const served = readFileSync(file, "utf8"), isLayout = file === "src/app/o/layout.tsx";
+    // Spec-Change: PLT-74-AC9 — prove each edit for the LINE settings the same way; the proofs below run on the source without them.
+    if (isLayout) for (const [, added] of PLT74_OWNER_LAYOUT_EDITS) {
+      assert.throws(() => withoutPlt74LayoutEdits(served.replace(added, "")), /exactly once/);
+      assert.throws(() => withoutPlt74LayoutEdits(served + added), /exactly once/);
+    }
+    const source = isLayout ? withoutPlt74LayoutEdits(served) : served;
     // Spec-Change: OWN-37-AC1 — prove each signing-mail edit the same way; the proofs below run on the source without them.
     if (isLayout) for (const [, added] of OWNER_MAIL_LAYOUT_EDITS) {
       assert.throws(() => withoutOwnerMailLayoutEdits(source.replace(added, "")), /exactly once/);
