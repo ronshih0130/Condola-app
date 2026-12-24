@@ -213,7 +213,7 @@ async function TicketDetailBody({
             <p data-testid="repair-expense-linked">{t("i_repair_expense_linked")}</p>
           ) : canPost && canWrite ? (
             <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint")} currency={currency} locale={session.locale}
-              vendorCostWaits={ticket.status !== "cancelled" && Boolean(dispatch?.job?.reportedCost && !dispatch.job.confirmed && !dispatch.job.revoked)} />
+              waitingCost={ticket.status !== "cancelled" && dispatch?.job && !dispatch.job.confirmed && !dispatch.job.revoked ? Number(dispatch.job.reportedCost) : 0} />
           ) : null}
           <div style={{ marginTop: 12 }}>
             <button

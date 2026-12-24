@@ -18,17 +18,18 @@ function typedCost(form: HTMLFormElement) {
 /** 「記入支出草稿」 on a repair without an expense. MGT-215-AC4: a cost with a payer isn't saved without a word, so the box
  *  ticks itself when staff enter or change one of them, never when the page opens. It takes back only its own tick, when
  *  the amount or the payer is gone. Staff who untick it keep it unticked until the page is loaded again.
- *  While a cost reported by the vendor waits for 「確認並記入屋主支出」 it never ticks itself: a draft would block that button.
+ *  `waitingCost` is what the vendor reported and 「確認並記入屋主支出」 would book to the owner. For just that the box doesn't tick
+ *  itself, because a draft would block that button. Another amount or payer isn't what the button books, so it ticks.
  *  `hint` has "{amount}" where the amount goes. */
-export function RepairPostExpense({ label, hint, currency, locale, vendorCostWaits }: {
-  label: string; hint: string; currency: string; locale: Locale; vendorCostWaits: boolean;
+export function RepairPostExpense({ label, hint, currency, locale, waitingCost }: {
+  label: string; hint: string; currency: string; locale: Locale; waitingCost: number;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [amount, setAmount] = useState(0);
   useEffect(() => {
     const box = input.current, form = box?.closest("form");
     if (!box || !form) return;
-    let own = false, declined = vendorCostWaits, timer = 0;
+    let own = false, declined = false, timer = 0;
     const show = () => setAmount(box.checked ? typedCost(form) : 0);
     const entered = ({ target }: Event) => {
       const payer = form.elements.namedItem("costBearer");
@@ -36,7 +37,8 @@ export function RepairPostExpense({ label, hint, currency, locale, vendorCostWai
         own = false;
         if (!box.checked) declined = true;
       } else if (target === payer || target === form.elements.namedItem("finalCost")) {
-        const ready = typedCost(form) > 0 && payer instanceof HTMLSelectElement && payer.value !== "undecided";
+        const cost = typedCost(form), by = payer instanceof HTMLSelectElement ? payer.value : "undecided";
+        const ready = cost > 0 && by !== "undecided" && !(cost === waitingCost && by === "owner");
         if (ready && !box.checked && !declined) own = box.checked = true;
         else if (!ready && own) own = box.checked = false;
       } else return;
@@ -57,7 +59,7 @@ export function RepairPostExpense({ label, hint, currency, locale, vendorCostWai
       form.removeEventListener("input", entered);
       form.removeEventListener("reset", reset);
     };
-  }, [vendorCostWaits]);
+  }, [waitingCost]);
   return (
     <label className="small">
       <input ref={input} type="checkbox" name="postExpense" data-testid="repair-post-expense" /> {label}

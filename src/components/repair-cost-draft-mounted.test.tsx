@@ -11,7 +11,7 @@ const source = `
   import { makeT } from "./src/i18n";
   import { RepairPayerNote, RepairPostExpense } from "./src/components/repair-post-expense";
   const root = createRoot(document.getElementById("root"));
-  window.show = ({ cost = "", payer = "undecided", currency = "TWD", locale = "zh-TW", again = 0, waits = false }) => {
+  window.show = ({ cost = "", payer = "undecided", currency = "TWD", locale = "zh-TW", again = 0, waiting = 0 }) => {
     const t = makeT(locale);
     flushSync(() => root.render(<form key={again} onSubmit={event => { event.preventDefault(); (window.sent ??= []).push(Object.fromEntries(new FormData(event.target))); }}>
       <input name="estimated" defaultValue="" />
@@ -19,12 +19,12 @@ const source = `
       <select name="costBearer" defaultValue={payer}>{["owner", "tenant", "manager", "split", "undecided"].map(value => <option key={value}>{value}</option>)}</select>
       <RepairPayerNote message={t("i_expense_payer")} />
       <textarea name="note" />
-      <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint")} currency={currency} locale={locale} vendorCostWaits={waits} />
+      <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint")} currency={currency} locale={locale} waitingCost={waiting} />
       <button>save</button>
     </form>));
   };
 `;
-type Shown = { cost?: string; payer?: string; currency?: string; locale?: string; again?: number; waits?: boolean };
+type Shown = { cost?: string; payer?: string; currency?: string; locale?: string; again?: number; waiting?: number };
 
 async function form(t: TestContext) {
   const { build } = await import("esbuild");
@@ -148,19 +148,29 @@ test("MGT-215-AC4: the line stands only by a ticked box, with the typed amount a
   await expect(on.line).toHaveText("This creates a draft expense of $1,200.00. Confirm it under Expenses.");
 });
 
-test("MGT-215-AC4: while a cost reported by the vendor waits for confirmation the box ticks only by hand", { timeout: 120000 }, async t => {
+test("MGT-215-AC4: what the vendor's waiting cost already says needs no tick; another amount or payer does", { timeout: 120000 }, async t => {
   const on = await form(t);
   if (!on) return;
   const { expect } = await import("@playwright/test");
-  await on.show({ cost: "1200", waits: true });
+  // 「確認並記入屋主支出」 would book 1,800 to the owner. A draft of the same would only block it.
+  await on.show({ cost: "1800", waiting: 180000 });
   await on.payer.selectOption("owner");
-  await on.cost.fill("1300");
   await expect(on.box).not.toBeChecked();
   await expect(on.line).toHaveText("");
+  // It would not book a corrected amount or another payer, so these are not left without a draft.
+  await on.cost.fill("2000");
+  await expect(on.box).toBeChecked();
+  await expect(on.line).toHaveText("會建立一筆 NT$2,000 的支出草稿，請到「支出」確認。");
+  await on.cost.fill("1800");
+  await expect(on.box).not.toBeChecked();
+  await on.payer.selectOption("tenant");
+  await expect(on.box).toBeChecked();
+  await on.payer.selectOption("owner");
+  await expect(on.box).not.toBeChecked();
   await on.box.check();
-  await expect(on.line).toHaveText("會建立一筆 NT$1,300 的支出草稿，請到「支出」確認。");
-  // Confirmed or withdrawn since: the same form ticks itself again.
-  await on.show({ cost: "1200", again: 1 });
+  await expect(on.line).toHaveText("會建立一筆 NT$1,800 的支出草稿，請到「支出」確認。");
+  // No reported cost, or confirmed or withdrawn since: as always.
+  await on.show({ cost: "1800", again: 1 });
   await on.payer.selectOption("owner");
   await expect(on.box).toBeChecked();
 });
