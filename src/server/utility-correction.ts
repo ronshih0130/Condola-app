@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { Client } from "pg";
+import { BILL_DAYS, isDay, periodDays, periodFrom, type BillPeriod } from "../lib/bill-period";
 import { asService } from "./b109b-run-split";
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { many, maybe, one, tx } from "./db";
 import { FlowError } from "./errors";
-import { monthBounds } from "./money";
+import { addDays, monthBounds } from "./money";
 import { requireOrgScope } from "./org-guard";
 import { lockOwnerMonths } from "./owner-open-month";
 import { isUuid } from "./repair-rules";
@@ -21,10 +22,10 @@ export type Again = "correct" | "second";
 type Shown = { detail: UtilityRunDetail; effect: TaipowerEffect | null; voided: number | null; inputs: { order?: ReviewOrder } };
 export type ElectricityReview = Shown & { id: string; again: Again; typed: UtilityRunInput };
 
-/** The month's registration of the unit's meter in use. A draft is none. */
-async function registration(client: Client, orgId: string, unitId: string, start: string) {
+/** The registration of exactly these days, of the unit's meter in use. A draft is none. */
+async function registration(client: Client, orgId: string, unitId: string, { start, end }: BillPeriod) {
   return maybe<{ id: string }>(client, `SELECT r.id::text FROM utility_allocation_runs r JOIN meters m ON m.org_id = r.org_id AND m.id = r.meter_id
-    WHERE r.org_id = $1 AND r.unit_id = $2 AND r.period_start = $3::date AND r.status IN ('posted', 'pending_repost') AND m.utility = 'electricity' AND m.room_id IS NULL AND m.archived_at IS NULL`, [orgId, unitId, start]);
+    WHERE r.org_id = $1 AND r.unit_id = $2 AND r.period_start = $3::date AND r.period_end = $4::date AND r.status IN ('posted', 'pending_repost') AND m.utility = 'electricity' AND m.room_id IS NULL AND m.archived_at IS NULL`, [orgId, unitId, start, end]);
 }
 
 /** The registration and its costs as they are: anything else by the time of 確認登記電費 means that the page showed something else. */
@@ -53,8 +54,13 @@ const figures = ({ detail, effect }: Shown) => JSON.stringify([detail.run.total,
 export async function reviewElectricity(session: Session, input: UtilityRunInput, again?: string): Promise<{ runId: string; review: string }> {
   session = await guardEffectiveSession(session, "leases.edit");
   if (!await brandV3ReadForOrg(session.orgId)) throw new FlowError("errors.notFound");
-  if (!isUuid(input.unitId) || !/^\d{4}-\d{2}-\d{2}$/.test(input.periodStart)) throw new FlowError("errors.notFound");
-  const found = await tx(session.userId, client => withEffectiveAuthority(client, session, "leases.edit", () => registration(client, session.orgId, input.unitId, input.periodStart)), requireOrgScope(session));
+  if (!isUuid(input.unitId)) throw new FlowError("errors.notFound");
+  // MGT-198-AC4c: the days are typed from the Taipower bill.
+  const period = { start: input.periodStart, end: input.periodEnd };
+  if (!isDay(period.start) || !isDay(period.end)) throw new FlowError("errors.date");
+  if (period.end < period.start) throw new FlowError("errors.billDaysOrder");
+  if (periodDays(period) > BILL_DAYS) throw new FlowError("errors.billDaysLong");
+  const found = await tx(session.userId, client => withEffectiveAuthority(client, session, "leases.edit", () => registration(client, session.orgId, input.unitId, period)), requireOrgScope(session));
   if (!found) {
     const review = randomUUID();
     return { ...await prepareUtilityRun(session, input, { review }), review };
@@ -116,19 +122,38 @@ export async function confirmElectricityReview(session: Session, runId: string, 
   return corrected ?? confirmUtilityRun(session, runId, { review: id });
 }
 
-/** The registration of the unit's month, for the page: opened by unit and month it shows the same as from the list. */
-export async function registeredMonth(session: Session, unitId: string, month: string) {
-  if (!isUuid(unitId) || !await brandV3ReadForOrg(session.orgId)) return null;
+/**
+ * What 電費登記 opens for the unit and month. A month whose days are all registered shows the registration that has its first day, the same
+ * as from the list. Otherwise a new form, from the first day that isn't registered yet to the end of the month or the day before the next
+ * registration. `typed`: a new form was refused, so the days typed there stay, and only a registration of exactly those days counts.
+ */
+export async function openElectricity(session: Session, unitId: string, month: string, typed?: BillPeriod): Promise<{ id: string | null; period: BillPeriod }> {
+  const whole = monthBounds(month), blank = { id: null, period: typed ?? whole };
+  if (!isUuid(unitId) || !await brandV3ReadForOrg(session.orgId)) return { id: null, period: whole };
+  if (typed && !(isDay(typed.start) && isDay(typed.end))) return blank;
   session = await guardEffectiveSession(session, "stmt.view");
-  return tx(session.userId, client => withEffectiveAuthority(client, session, "stmt.view", async () => (await registration(client, session.orgId, unitId, monthBounds(month).start))?.id ?? null), requireOrgScope(session));
+  return tx(session.userId, client => withEffectiveAuthority(client, session, "stmt.view", async () => {
+    if (typed) return { ...blank, id: (await registration(client, session.orgId, unitId, typed))?.id ?? null };
+    // Of any meter: one registration per unit and day.
+    const taken = await many<BillPeriod & { id: string; now: boolean }>(client, `SELECT r.id::text, r.period_start::text AS start, r.period_end::text AS "end", m.archived_at IS NULL AND m.room_id IS NULL AND m.utility = 'electricity' AS now
+      FROM utility_allocation_runs r JOIN meters m ON m.org_id = r.org_id AND m.id = r.meter_id
+      WHERE r.org_id = $1 AND r.unit_id = $2 AND r.status IN ('approved', 'posted', 'pending_repost') AND r.period_start <= $4::date AND r.period_end >= $3::date
+      ORDER BY r.period_start`, [session.orgId, unitId, whole.start, whole.end]);
+    let from = whole.start;
+    for (const run of taken) if (run.start <= from) from = addDays(run.end, 1);
+    if (from > whole.end) return { id: taken.find(run => run.now)?.id ?? null, period: whole };
+    const next = taken.find(run => run.start > from), rest = from === whole.start ? whole : periodFrom(from);
+    // One day alone can't be registered. The person then chooses the days, and hears which ones are taken.
+    return { id: null, period: { start: from, end: next && addDays(next.start, -1) > from ? addDays(next.start, -1) : rest.end } };
+  }), requireOrgScope(session));
 }
 
 /**
- * The month's 試算 that isn't registered, for the fields of its form only: the person presses 試算 again, so nothing that changed since (price,
+ * The 試算 of these days that isn't registered, for the fields of its form only, with the days it was made for: the person presses 試算 again, so nothing that changed since (price,
  * split, rooms, tenants, who pays Taipower) is registered as it was. `rateMajor` is null once a price or the rooms of the unit changed after it:
- * then today's price counts. A room that has left the unit is found by the run's own lines. As long as they didn't, it is the price that was typed for this month.
+ * then today's price counts. A room that has left the unit is found by the run's own lines. As long as they didn't, it is the price that was typed for this bill.
  */
-export async function typedMonth(session: Session, unitId: string, month: string) {
+export async function typedElectricity(session: Session, unitId: string, { start, end }: BillPeriod) {
   if (!isUuid(unitId) || !await brandV3ReadForOrg(session.orgId)) return null;
   session = await guardEffectiveSession(session, "leases.edit");
   assertStaff(session, ["admin", "manager"], "leases.edit");
@@ -137,10 +162,11 @@ export async function typedMonth(session: Session, unitId: string, month: string
           UNION SELECT l.room_id::text FROM utility_allocation_lines l WHERE l.run_id = r.id))
         AND a.occurred_at >= r.computed_at AND (a.action = 'insert' OR a.changed_cols && ARRAY['rate_per_kwh', 'unit_id', 'archived_at'])) AS changed
     FROM utility_allocation_runs r JOIN meters m ON m.org_id = r.org_id AND m.id = r.meter_id
-    WHERE r.org_id = $1 AND r.unit_id = $2 AND r.period_start = $3::date AND r.status = 'draft' AND m.utility = 'electricity' AND m.room_id IS NULL AND m.archived_at IS NULL
-    ORDER BY r.computed_at DESC LIMIT 1`, [session.orgId, unitId, monthBounds(month).start]))), requireOrgScope(session));
+    WHERE r.org_id = $1 AND r.unit_id = $2 AND r.period_start <= $4::date AND r.period_end >= $3::date AND r.status = 'draft' AND m.utility = 'electricity' AND m.room_id IS NULL AND m.archived_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM utility_allocation_runs o WHERE o.org_id = r.org_id AND o.unit_id = r.unit_id AND o.status IN ('approved', 'posted', 'pending_repost') AND o.period_start <= r.period_end AND o.period_end >= r.period_start)
+    ORDER BY r.computed_at DESC LIMIT 1`, [session.orgId, unitId, start, end]))), requireOrgScope(session));
   const detail = draft && await utilityRunDetail(session, draft.id);
-  return detail && { id: detail.run.id, rateMajor: draft.changed ? null : detail.rateMajor, typed: detail.typed,
+  return detail && { id: detail.run.id, period: { start: detail.run.period_start, end: detail.run.period_end }, rateMajor: draft.changed ? null : detail.rateMajor, typed: detail.typed,
     readings: new Map(detail.lines.map(line => [line.room_id ?? detail.run.unit_id, line])) };
 }
 

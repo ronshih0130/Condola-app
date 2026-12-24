@@ -26,7 +26,7 @@ export function ReadingRefusal({ locale, error, billed, order = null, rooms = []
     if (!order || !unit) return null;
     // MGT-219: the reason and each way out are paragraphs of their own, under the room names.
     const months = { this: readingMonth(order.month, locale), other: readingMonth(order.other, locale) }, say = (key: "order" | "orderDo" | "orderNext" | "orderBilled" | "orderSame" | "orderOther" | "orderEarlier" | "orderEarlierDo" | "restart" | "restartContact" | "restartBilled" | "restartEarlier" | "restartAgain" | "restartCheck") => fill(c[key], months);
-    const query = new URLSearchParams({ unit: unit.id, month: order.other, run: order.runId });
+    const query = new URLSearchParams({ unit: unit.id, month: order.other.slice(0, 7), run: order.runId });
     return <div className="alert bad v3-reading-refusal" role="alert" data-testid="reading-order"><p><b>{[unit.label, ...rooms].join(" · ")}</b></p>
       {order.kind === "since" ? <><p>{say("orderEarlier")}</p><p>{say("restartAgain")}</p><p>{say("restartCheck")}</p></>
         : order.kind !== "billed" && order.restart ? order.kind === "earlier" ? <><p>{say("restartEarlier")}</p><p>{say("restartAgain")}</p><p>{say("restartCheck")}</p></>
@@ -39,6 +39,6 @@ export function ReadingRefusal({ locale, error, billed, order = null, rooms = []
   }
   if (error !== "errors.utilityBilled") return null;
   if (billed?.kind !== "next" || !unit) return <div className="alert bad v3-reading-refusal" role="alert" data-testid="reading-billed-contact">{name}<p>{c.billedContact}</p><p>{contact}</p></div>;
-  const query = new URLSearchParams({ unit: unit.id, month: billed.month, ...(billed.runId ? { run: billed.runId } : {}) });
+  const query = new URLSearchParams({ unit: unit.id, month: billed.month.slice(0, 7), ...(billed.runId ? { run: billed.runId } : {}) });
   return <div className="alert bad v3-reading-refusal" role="alert" data-testid="reading-billed">{name}<p>{c.billed}</p><p><Link href={`/m/rent/utilities?${query}`}>{c.next}</Link></p></div>;
 }

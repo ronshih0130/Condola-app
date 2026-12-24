@@ -1,6 +1,13 @@
 import type { Locale } from "../index";
+import { periodName, periodOf } from "../../lib/bill-period";
+import { fill as put } from "./brand-v3-taipower";
 
-export { fill } from "./brand-v3-taipower";
+const CJK = "[\\u3400-\\u9fff]", literal = (text: string) => text.replace(/[/.*+?^${}()|[\]\\]/g, "\\$&");
+/** A period that isn't a calendar month ends in a figure, so it stands apart from the Chinese words around it: 「2026/11/1 至 12/31 已登記」. */
+export function fill(text: string, values: Record<string, string>): string {
+  return Object.values(values).filter(value => value.includes(" 至 ")).reduce((said, value) => said
+    .replace(new RegExp(`(${CJK})(${literal(value)})`, "g"), "$1 $2").replace(new RegExp(`(${literal(value)})(${CJK})`, "g"), "$1 $2"), put(text, values));
+}
 
 /** A billed electricity reading is put right in the next month. {year}/{month} from readingMonth(). */
 const zh = {
@@ -70,7 +77,7 @@ const en: typeof zh = {
 
 export type ReadingCopy = typeof zh;
 export const readingCopy = (locale: Locale): ReadingCopy => locale === "en" ? en : zh;
-/** 「2026 年 11 月」 / "November 2026", from YYYY-MM. */
-export const readingMonth = (month: string, locale: Locale) => locale === "en"
+/** 「2026 年 11 月」 / "November 2026", from a period's word (lib/bill-period.ts). Any other period than a month by its days. */
+export const readingMonth = (month: string, locale: Locale) => month.includes("/") ? periodName(periodOf(month), locale) : locale === "en"
   ? new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${month}-01T00:00:00Z`))
   : `${month.slice(0, 4)} 年 ${Number(month.slice(5, 7))} 月`;

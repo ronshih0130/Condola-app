@@ -1,0 +1,181 @@
+// MGT-198-AC4c: one Taipower bill for two months, through the commands of 電費登記, the tenants' complete bills and the owner's report, on a
+// disposable clone. In every case the owner and the tenants carry the bill exactly once.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import type { BillPeriod } from "../lib/bill-period";
+import { withClient } from "./db";
+import { FlowError } from "./errors";
+import { enableFullBillForTest } from "./fixtures/j32-full-bill";
+import { addDays, monthBounds } from "./money";
+import { addMonth } from "./owner-fee-rules";
+import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures";
+import { calculateStatement } from "./statement-calculation";
+import { recordTaipowerBill } from "./taipower-bill";
+import type { Session } from "./types";
+import { confirmElectricityReview, openElectricity, reviewElectricity, typedElectricity } from "./utility-correction";
+import { readingView } from "./utility-last-reading";
+import { currentUtilityPeriod, type UtilityRunInput } from "./utility-posting";
+import { takenDays } from "./utility-taken-days";
+
+let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session;
+const flow = (key: string) => (e: unknown) => e instanceof FlowError && e.key === key;
+const M1 = addMonth(currentUtilityPeriod().start.slice(0, 7), -4), [M2, M3] = [1, 2].map(n => addMonth(M1, n));
+const first = monthBounds(M1), second = monthBounds(M2), BOTH: BillPeriod = { start: first.start, end: second.end };
+const insert = async (sql: string, values: unknown[]) => (await h.db.query(`${sql} RETURNING id::text`, values)).rows[0].id as string;
+const rows = async <T>(sql: string, values: unknown[]) => (await h.db.query(sql, values)).rows as T[];
+
+test.before(async () => {
+  h = await scheduleHarness();
+  admin = { userId: USERS.admin, sessionId: h.sessions.admin, email: "admin@example.invalid", name: "Synthetic", kind: "staff", role: "admin", orgId: ORG_ID, liveOrgId: ORG_ID,
+    environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null } as Session;
+  for (const key of ["billing_previews", "monthly_rent_posting"]) {
+    await h.db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text)) WHERE key=$1", [key, ORG_ID]);
+    await h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
+  }
+  await h.db.query("DELETE FROM month_closes WHERE org_id=$1", [ORG_ID]);
+  await enableFullBillForTest(h.db, ORG_ID);
+});
+test.after(async () => { await h?.cleanup(); });
+
+/** Rooms A and B at NT$5; A is let, B is empty. */
+async function home(method: "even" | "submeter", payer: "company" | "owner" = "company") {
+  const property = await insert("INSERT INTO properties(org_id,name,country_code,currency,timezone,jurisdiction_id) SELECT $1,$2,'TW','TWD','Asia/Taipei',id FROM jurisdictions WHERE code='TW'", [ORG_ID, `Synthetic ${randomUUID()}`]);
+  const owner = await insert("INSERT INTO contacts(org_id,display_name,is_owner) VALUES($1,'Synthetic owner',true)", [ORG_ID]);
+  await insert("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2020-01-01')", [ORG_ID, property, owner]);
+  await h.db.query("INSERT INTO app.property_taipower_payers(org_id,property_id,payer,set_by) VALUES($1,$2,$3,$4)", [ORG_ID, property, payer, USERS.admin]);
+  await h.db.query("INSERT INTO app.b135_property_custodian_versions(org_id,property_id,custodian,recorded_by,request_id) VALUES($1,$2,'company',$3,$4)", [ORG_ID, property, USERS.admin, randomUUID()]);
+  const unit = await insert("INSERT INTO units(org_id,property_id,label,rental_mode,electricity_method,rate_per_kwh) VALUES($1,$2,'1F','by_room',$3,5)", [ORG_ID, property, method]);
+  const spaces: string[] = [];
+  for (const label of ["A", "B"]) spaces.push(await insert("INSERT INTO rooms(org_id,unit_id,label,electricity_method,rate_per_kwh) VALUES($1,$2,$3,$4,5)", [ORG_ID, unit, label, method]));
+  const x = { property, owner, unit, spaces };
+  return { ...x, lease: await lease(x, first.start) };
+}
+async function lease(x: { property: string; unit: string; spaces: string[] }, start: string, left: string | null = null) {
+  const id = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,moved_out_on,currency,rent_amount_minor)
+    VALUES($1,$2,$3,$4,$5::lease_status,'imported',$6,$7,$8,'TWD',1000000)`, [ORG_ID, x.property, x.unit, x.spaces[0], left ? "ended" : "active", start, left ?? "2090-01-01", left]);
+  const tenant = await insert("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic tenant',true)", [ORG_ID]);
+  await h.db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, id, tenant]);
+  return id;
+}
+type Home = Awaited<ReturnType<typeof home>>;
+type Typed = { pairs?: [prev: number, curr: number][]; bill?: number | null };
+const input = (x: Home, { start, end }: BillPeriod, { pairs = [], bill = null }: Typed): UtilityRunInput => ({ unitId: x.unit, periodStart: start, periodEnd: end, rateMajor: 5,
+  totalKwh: pairs.length ? pairs.reduce((sum, [prev, curr]) => sum + curr - prev, 0) : null, billTotalMajor: bill, overrideReason: "", readings: pairs.map(([prev, curr], i) => ({ spaceId: x.spaces[i], kwh: curr - prev, previousKwh: prev, currentKwh: curr })) });
+/** 試算 and 確認登記電費, as the page sends them. */
+async function register(x: Home, period: BillPeriod, typed: Typed) {
+  const { runId, review } = await reviewElectricity(admin, input(x, period, typed));
+  await confirmElectricityReview(admin, runId, review);
+  return runId;
+}
+/** Electricity in NT$ on the lease's complete bill of the month. */
+async function onBill(x: Home, month: string, of = x.lease) {
+  const c = await h.begin("admin");
+  try {
+    const preview = await h.call(c, "j32_full_bill_preview", [`${month}-01`]) as unknown as { rows: { leaseId: string; state: string; digest: string }[] };
+    const row = preview.rows.find(row => row.leaseId === of);
+    assert.equal(row?.state, "ready", JSON.stringify(row));
+    const issued = await h.call(c, "j32_full_bill_issue", [randomUUID(), of, `${month}-01`, row!.digest]) as unknown as { status: string; invoiceId: string };
+    assert.equal(issued.status, "created");
+    await c.query("COMMIT");
+    return (await rows<{ n: number }>("SELECT coalesce(sum(amount_minor),0)::int/100 AS n FROM invoice_lines WHERE invoice_id=$1 AND charge_type='utility'", [issued.invoiceId]))[0].n;
+  } finally { await h.close(c); }
+}
+const deducted = (x: Home) => withClient(async c => {
+  const months: number[] = [];
+  for (const month of [M1, M2, M3]) months.push(Number((await calculateStatement(c, ORG_ID, x.owner, month)).grossExpenses) / 100);
+  return months;
+});
+
+test("own meter: one registration for two months, on the bill of the month after it, the owner's cost once in the month of its last day", async () => {
+  const x = await home("submeter");
+  assert.deepEqual(await openElectricity(admin, x.unit, M1), { id: null, period: first }, "the chosen month to start with");
+  const run = await register(x, BOTH, { pairs: [[1000, 1640], [0, 0]], bill: 6400 });
+  for (const month of [M1, M2]) assert.equal((await openElectricity(admin, x.unit, month)).id, run, "both months open it");
+  assert.deepEqual(await openElectricity(admin, x.unit, M3), { id: null, period: monthBounds(M3) });
+  assert.equal((await readingView(admin, { unitId: x.unit, spaceIds: x.spaces, month: M3 }))?.last[x.spaces[0]]?.kwh, 1640, "the next month goes on from its reading");
+  assert.deepEqual(await deducted(x), [0, 6400, 0]);
+  assert.deepEqual([await onBill(x, M2), await onBill(x, M3)], [0, 3200], "not before its last day");
+});
+
+test("平均分攤: the first month is registered, then the two-month bill arrives: refused with the days, and the rest makes the bill whole", async () => {
+  const x = await home("even");
+  await register(x, first, { bill: 3200 });
+  assert.deepEqual(await openElectricity(admin, x.unit, M2), { id: null, period: second });
+  await assert.rejects(register(x, BOTH, { bill: 6400 }), flow("errors.utilityOverlap"));
+  assert.deepEqual((await openElectricity(admin, x.unit, M1, BOTH)), { id: null, period: BOTH }, "the typed days stay, and it is no correction of the first month");
+  assert.deepEqual((await takenDays(admin, x.unit, BOTH))?.registered, { kind: "first", days: first, rest: "rest" });
+  await register(x, second, { bill: 3200 });
+  assert.deepEqual((await takenDays(admin, x.unit, BOTH))?.registered?.kind, "all");
+  assert.deepEqual(await deducted(x), [3200, 3200, 0]);
+  assert.deepEqual([await onBill(x, M2), await onBill(x, M3)], [1600, 1600]);
+});
+
+test("own meter without a bill for the first month: the rest is registered without one, and the whole bill is entered once", async () => {
+  const x = await home("submeter");
+  await register(x, first, { pairs: [[0, 300], [0, 0]] });
+  assert.equal((await takenDays(admin, x.unit, BOTH))?.registered?.rest, "meter");
+  assert.equal((await takenDays(admin, x.unit, BOTH))?.bill, null);
+  await register(x, second, { pairs: [[300, 640], [0, 0]] });
+  await recordTaipowerBill(admin, { unitId: x.unit, amountMajor: 6400, from: BOTH.start, to: BOTH.end });
+  assert.deepEqual(await deducted(x), [0, 6400, 0]);
+  assert.deepEqual([await onBill(x, M2), await onBill(x, M3)], [1500, 1700]);
+  await assert.rejects(recordTaipowerBill(admin, { unitId: x.unit, amountMajor: 6400, from: BOTH.start, to: BOTH.end }), flow("errors.taipowerBillExists"));
+  assert.deepEqual(await deducted(x), [0, 6400, 0]);
+});
+
+test("the first month has a bill: the whole one is refused, and only what isn't recorded yet goes in", async () => {
+  const x = await home("submeter");
+  await register(x, first, { pairs: [[0, 300], [0, 0]], bill: 3200 });
+  await register(x, second, { pairs: [[300, 640], [0, 0]] });
+  await assert.rejects(recordTaipowerBill(admin, { unitId: x.unit, amountMajor: 6400, from: BOTH.start, to: BOTH.end }), flow("errors.taipowerBillExists"));
+  assert.deepEqual((await takenDays(admin, x.unit, BOTH))?.bill, { kind: "first", days: first });
+  await recordTaipowerBill(admin, { unitId: x.unit, amountMajor: 3200, from: second.start, to: second.end });
+  assert.deepEqual(await deducted(x), [3200, 3200, 0]);
+});
+
+test("days further in, part of a month, and the owner paying Taipower", async () => {
+  const x = await home("submeter", "owner"), half = { start: first.start, end: addDays(first.start, 14) };
+  await register(x, second, { pairs: [[300, 640], [0, 0]] });
+  assert.deepEqual((await takenDays(admin, x.unit, BOTH))?.registered, { kind: "later", days: second, rest: "owner" });
+  await register(x, half, { pairs: [[0, 150], [0, 0]] });
+  assert.deepEqual(await openElectricity(admin, x.unit, M1), { id: null, period: { start: addDays(half.end, 1), end: first.end } }, "the days of the month that are left");
+  assert.deepEqual(await deducted(x), [0, 0, 0]);
+});
+
+test("the days are checked before anything is written", async () => {
+  const x = await home("even");
+  await assert.rejects(register(x, { start: second.start, end: first.end }, { bill: 100 }), flow("errors.billDaysOrder"));
+  await assert.rejects(register(x, { start: first.start, end: addDays(first.start, 366) }, { bill: 100 }), flow("errors.billDaysLong"));
+  await assert.rejects(register(x, { start: first.start, end: `${M2}-32` }, { bill: 100 }), flow("errors.date"));
+  assert.equal((await rows("SELECT 1 FROM utility_allocation_runs WHERE unit_id=$1", [x.unit])).length, 0);
+});
+
+test("a 試算 for two months that wasn't registered comes back with its days and figures", async () => {
+  const x = await home("submeter");
+  await reviewElectricity(admin, input(x, BOTH, { pairs: [[1000, 1640], [0, 0]], bill: 6400 }));
+  const { id, period } = await openElectricity(admin, x.unit, M1), kept = await typedElectricity(admin, x.unit, period);
+  assert.deepEqual([id, kept?.period, kept?.typed?.billMajor], [null, BOTH, "6400"]);
+});
+
+test("the first month is closed: the registration goes through, and its cost counts in the month of the last day", async () => {
+  const x = await home("submeter");
+  await h.db.query("INSERT INTO month_closes(org_id,period_month,closed_by) VALUES($1,$2::date,$3)", [ORG_ID, first.start, USERS.admin]);
+  try {
+    await register(x, BOTH, { pairs: [[0, 640], [0, 0]], bill: 6400 });
+    assert.deepEqual(await deducted(x), [0, 6400, 0]);
+  } finally { await h.db.query("DELETE FROM month_closes WHERE org_id=$1", [ORG_ID]); }
+  assert.equal(await onBill(x, M3), 3200);
+});
+
+test("T5: own meter, the tenant changes in the first month: both parts and the owner's rest make the bill", async () => {
+  const x = await home("submeter"), days = (Date.parse(BOTH.end) - Date.parse(BOTH.start)) / 86_400_000 + 1;
+  await h.db.query("UPDATE leases SET status='ended', start_date=$2, end_date=$3, moved_out_on=$3 WHERE id=$1", [x.lease, `${addMonth(M1, -6)}-01`, addDays(first.start, 14)]);
+  const following = await lease(x, addDays(first.start, 15));
+  const run = await register(x, BOTH, { pairs: [[0, 480], [0, 0]], bill: 6400 });
+  const lines = await rows<{ lease: string; amount: number }>("SELECT lease_id::text AS lease, amount_minor::int/100 AS amount FROM utility_allocation_lines WHERE run_id=$1 AND bearer='tenant'", [run]);
+  const amount = Object.fromEntries(lines.map(line => [line.lease, line.amount]));
+  assert.deepEqual(amount, { [x.lease]: 2400 * 15 / days | 0, [following]: 2400 * (days - 15) / days | 0 });
+  assert.equal(await onBill(x, M3, following), amount[following], "the former tenant's part goes through 退租結算");
+  assert.deepEqual(await deducted(x), [0, 6400, 0]);
+});
