@@ -16,7 +16,7 @@ export const R3MO_COPY = {
   description: '說明', removeItem: '移除項目', // MGT-107: Design Session 2026-12-07, reused vendor-documents label
   category: '類別', amount: '金額', required: '必填', add: '＋ 新增扣款',
   settlement: '結算', deposit: '實收押金', total: '扣款合計', refundDue: '應退給租客', topupDue: '租客應補',
-  refundHint: '退款由屋主直接匯給租客，不會從屋主預付扣。實際退了多少，送出後另外記。',
+  refundHint: '實際退了多少，送出後另外記。', // Who pays it back depends on who holds the deposit, so nobody is named.
   sharedVersion: '三方看到的版本', tenant: '租客', owner: '屋主', version: '版本', unpublished: '尚未送出',
   sharedHint: '送出後租客、屋主和你看到的是同一份。',
   draft: '先存草稿', saving: '儲存中…', retry: '再試一次', latest: '查看最新內容',
@@ -25,6 +25,9 @@ export const R3MO_COPY = {
   sendBody: '送出後，租客和屋主會看到此版本。之後如需修改，請按「更正」，系統會產生新版本並保留紀錄。',
   send: '送出', cancel: '取消', home: '回到首頁',
   empty: '沒有收到押金，也沒有要扣的款項。', evidence: '佐證',
+  // An agreed deposit that nobody recorded as received: answered before sending.
+  unrecorded: '約定押金 {金額}，尚未記錄收到。', unrecordedLink: '記錄收到押金', unrecordedNone: '確實沒有收到押金',
+  unrecordedAsk: '請先記錄收到的押金；如果沒有收到，請勾選「確實沒有收到押金」。',
   // MGT-193-AC4 (adopted 2026-12-22)
   noNotice: '尚未有退租通知。', start: '開始退租結算', recordNotice: '記下退租通知',
   readFailed: '目前無法載入，請再試一次。',

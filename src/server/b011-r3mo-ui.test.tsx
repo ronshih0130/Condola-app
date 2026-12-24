@@ -80,6 +80,7 @@ if(scenario==='mgt170-correction'){
  fixture.totals.totalMinor='861';
 }
 
+if(scenario?.startsWith('unrecorded')){fixture.agreedDepositMinor='24000';fixture.actualDeposit.amountMinor='0';fixture.totals={...fixture.totals,depositMinor:'0',totalMinor:'0',remainingRefundMinor:'0'};fixture.lines=[];if(scenario==='unrecorded-reader')fixture.canEditTerms=false;}
 if(scenario==='usd'){fixture.currency='USD';fixture.minorUnit=2;fixture.draftVersion=null;fixture.sentVersion=1;}
 
 let missing=scenario==='accountant-none'||scenario==='manager-none'||scenario==='manager-none-revoked'||!!scenario?.startsWith('start');
@@ -255,6 +256,36 @@ test('MGT-193-AC4: 「記下退租通知」 is a text link under the button, onl
   const render=(start:{canStart:boolean;recordNotice?:true})=>renderToStaticMarkup(<SettlementEditor leaseId={id} address="信義路 2 樓" tenant="林小美" owner="張先生" initial={{state:'ready',start,view:{...fixture,lines:[],settlementId:'',unsaved:true}}}/>);
   assert.match(render({canStart:true,recordNotice:true}),new RegExp(`開始退租結算</button><a class="r3mo-text" href="/m/handover/${id}">記下退租通知</a>`));
   assert.doesNotMatch(render({canStart:true}),/記下退租通知/);assert.doesNotMatch(render({canStart:false,recordNotice:true}),/記下退租通知/);
+ }finally{runtime.React=previous;}
+});
+// The agreed deposit was never recorded as received: the page says so, and sending waits for an answer.
+test('unrecorded deposit mounted: sending waits until it is recorded or said not to have been received; a line typed first is saved before leaving',{timeout:120000},async t=>{
+ const m=await mounted(t,'unrecorded');if(!m)return;
+ const notice=m.root.getByTestId('r3mo-unrecorded');await notice.waitFor();
+ assert.match(await notice.innerText(),/NT\$24,000/);assert.equal(await m.root.getByText(R3MO_COPY.empty,{exact:true}).count(),0,'not said while it is an open question');
+ await m.click(R3MO_COPY.sendAction);await notice.getByRole('alert').waitFor();
+ assert.equal(await m.root.getByRole('dialog').count(),0);assert.deepEqual(await m.calls(),[]);
+ // The draft doesn't wait: it goes to nobody.
+ await notice.getByRole('checkbox').check();assert.equal(await notice.getByRole('alert').count(),0);await m.root.getByText(R3MO_COPY.empty,{exact:true}).waitFor();
+ await m.click(R3MO_COPY.sendAction);await m.root.getByRole('dialog').waitFor();await m.click('取消');
+ await notice.getByRole('checkbox').uncheck();await typeLine(m);
+ const link=notice.getByRole('link');assert.equal(await link.getAttribute('href'),`/m/leases/${id}?tab=deposit`);
+ // The new page forgets window.calls, so the session keeps the order.
+ await m.page.evaluate(()=>{const ask=window.fetch;window.fetch=async(url,init)=>{if(init?.method==='POST')sessionStorage.setItem('sent',(sessionStorage.getItem('sent')??'')+JSON.parse(String(init.body)).action+' ');return ask(url,init);};});
+ await link.click({noWaitAfter:true});await m.page.waitForURL(/tab=deposit$/);
+ assert.equal(await m.page.evaluate(()=>sessionStorage.getItem('sent')),'saveDraft ');
+});
+test('unrecorded deposit: only where it is asked: an agreed deposit, nothing received, somebody who can send',async()=>{
+ const runtime=globalThis as typeof globalThis & {React?:typeof React};const previous=runtime.React;runtime.React=React;
+ try{
+  const open={...fixture,agreedDepositMinor:'24000',lines:[],totals:{...fixture.totals,depositMinor:'0',totalMinor:'0',remainingRefundMinor:'0'},actualDeposit:{state:'ready',amountMinor:'0'}} as unknown as R3moView;
+  const render=(view:R3moView)=>renderToStaticMarkup(<SettlementEditor leaseId={id} address="信義路 2 樓" tenant="林小美" owner="張先生" initial={{state:'ready',view}}/>);
+  assert.match(render(open),/data-testid="r3mo-unrecorded"/);
+  for(const [name,over] of Object.entries({nothingAgreed:{agreedDepositMinor:'0'},unknown:{agreedDepositMinor:undefined},reader:{canEditTerms:false},sent:{draftVersion:null,sentVersion:1},
+   received:{totals:{...open.totals,depositMinor:'1000'},actualDeposit:{state:'ready',amountMinor:'1000'}}}))
+   assert.doesNotMatch(render({...open,...over} as unknown as R3moView),/r3mo-unrecorded/,name);
+  // Who pays it back depends on who holds it: the page names nobody.
+  assert.doesNotMatch(render(fixture),/由屋主|直接匯給租客/);assert.match(render(fixture),/實際退了多少，送出後另外記/);
  }finally{runtime.React=previous;}
 });
 for(const mode of ['validation','partial','conflict','unnamedConflict','sendConflict','send'] as const)test(`MGT-168 mounted ${mode}`,{timeout:120000},async t=>{
