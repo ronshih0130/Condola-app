@@ -5,11 +5,12 @@ import { join } from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SettlementEditor,dispatchFailedAttempt } from '../components/v3/settlement-r3mo/editor';
+import { RefundSheet } from '../components/v3/settlement-r3mo/refund';
 import { validateLines, editableLines, mergeLatest, conflictBanner, type R3moView } from '../lib/r3mo-ui';
 import { launchListBrowser } from './b131-render-fixtures';
 import { R3MO_COPY } from '../i18n/lanes/brand-v3-r3mo';
 const id='10000000-0000-4000-8000-000000000001';
-const fixture={settlementId:id,revision:'1',currency:'TWD',minorUnit:0,receiptSourceRevision:'1',draftVersion:1,sentVersion:0,lines:[{lineId:id,category:'清潔',amountMinor:'500',note:null,evidence:[],evidenceCount:0}],versions:[],totals:{depositMinor:'1000',totalMinor:'500',refundedMinor:'0',toppedUpMinor:'0',remainingRefundMinor:'500',remainingTopupMinor:'0'},publishedPosition:null,refunds:[],topups:[],actualDeposit:{state:'ready',amountMinor:'1000'},canPickHandover:true,canEditTerms:true} satisfies R3moView;
+const fixture={settlementId:id,revision:'1',currency:'TWD',minorUnit:0,receiptSourceRevision:'1',draftVersion:1,sentVersion:0,lines:[{lineId:id,category:'清潔',amountMinor:'500',note:null,evidence:[],evidenceCount:0}],versions:[],totals:{depositMinor:'1000',totalMinor:'500',refundedMinor:'0',toppedUpMinor:'0',remainingRefundMinor:'500',remainingTopupMinor:'0'},publishedPosition:null,refunds:[],topups:[],actualDeposit:{state:'ready',amountMinor:'1000',keeper:null},canPickHandover:true,canEditTerms:true} satisfies R3moView;
 test('MGT-168 AC2/4 exact view mapping, validation and dirty edits preserved',()=>{
  const local=editableLines(fixture);assert.equal(local[0].amount,'500');
  const invalid=validateLines([{...local[0],category:'',amount:'0'}],0);assert.deepEqual(invalid.fields[id],{category:'請填類別。',amount:'金額要大於 0。'});
@@ -80,6 +81,8 @@ if(scenario==='mgt170-correction'){
  fixture.totals.totalMinor='861';
 }
 
+if(scenario?.startsWith('unrecorded')){fixture.agreedDepositMinor='24000';fixture.actualDeposit.amountMinor='0';fixture.totals={...fixture.totals,depositMinor:'0',totalMinor:'0',remainingRefundMinor:'0'};fixture.lines=[];if(scenario==='unrecorded-reader')fixture.canEditTerms=false;if(scenario==='unrecorded-late')fixture.agreedDepositMinor='0';}
+if(scenario==='paid-extra'){fixture.draftVersion=null;fixture.sentVersion=2;fixture.actualDeposit.amountMinor='24000';fixture.lines[0].amountMinor='20000';fixture.totals={depositMinor:'24000',totalMinor:'20000',toppedUpMinor:'3000',refundedMinor:'4000',remainingRefundMinor:'3000',remainingTopupMinor:'0'};}
 if(scenario==='usd'){fixture.currency='USD';fixture.minorUnit=2;fixture.draftVersion=null;fixture.sentVersion=1;}
 
 let missing=scenario==='accountant-none'||scenario==='manager-none'||scenario==='manager-none-revoked'||!!scenario?.startsWith('start');
@@ -255,6 +258,102 @@ test('MGT-193-AC4: 「記下退租通知」 is a text link under the button, onl
   const render=(start:{canStart:boolean;recordNotice?:true})=>renderToStaticMarkup(<SettlementEditor leaseId={id} address="信義路 2 樓" tenant="林小美" owner="張先生" initial={{state:'ready',start,view:{...fixture,lines:[],settlementId:'',unsaved:true}}}/>);
   assert.match(render({canStart:true,recordNotice:true}),new RegExp(`開始退租結算</button><a class="r3mo-text" href="/m/handover/${id}">記下退租通知</a>`));
   assert.doesNotMatch(render({canStart:true}),/記下退租通知/);assert.doesNotMatch(render({canStart:false,recordNotice:true}),/記下退租通知/);
+ }finally{runtime.React=previous;}
+});
+// The agreed deposit was never recorded as received: the page says so, and sending waits for an answer.
+test('MGT-168-AC11 mounted: sending waits until it is recorded or said not to have been received; a line typed first is saved before leaving',{timeout:120000},async t=>{
+ const m=await mounted(t,'unrecorded');if(!m)return;
+ const notice=m.root.getByTestId('r3mo-unrecorded');await notice.waitFor();
+ assert.match(await notice.innerText(),/NT\$24,000/);assert.equal(await m.root.getByText(R3MO_COPY.empty,{exact:true}).count(),0,'not said while it is an open question');
+ await m.click(R3MO_COPY.sendAction);await notice.getByRole('alert').waitFor();
+ assert.equal(await m.root.getByRole('dialog').count(),0);assert.deepEqual(await m.calls(),[]);
+ // The draft doesn't wait: it goes to nobody.
+ await notice.getByRole('checkbox').check();assert.equal(await notice.getByRole('alert').count(),0);await m.root.getByText(R3MO_COPY.empty,{exact:true}).waitFor();
+ await m.click(R3MO_COPY.sendAction);await m.root.getByRole('dialog').getByText('尚未記錄收到押金。送出後，實收押金會是 NT$0。',{exact:true}).waitFor();await m.click('取消');
+ await notice.getByRole('checkbox').uncheck();await typeLine(m);
+ const link=notice.getByRole('link');assert.equal(await link.getAttribute('href'),`/m/leases/${id}/deposit`);
+ // The new page forgets window.calls, so the session keeps the order.
+ await m.page.evaluate(()=>{const ask=window.fetch;window.fetch=async(url,init)=>{if(init?.method==='POST')sessionStorage.setItem('sent',(sessionStorage.getItem('sent')??'')+JSON.parse(String(init.body)).action+' ');return ask(url,init);};});
+ await link.click({noWaitAfter:true});await m.page.waitForURL(/\/deposit$/);
+ assert.equal(await m.page.evaluate(()=>sessionStorage.getItem('sent')),'saveDraft ');
+});
+test('MGT-168-AC11 mounted: an answer taken back stops the retry of a lost send as well; the sent answer is part of the command',{timeout:120000},async t=>{
+ const m=await mounted(t,'unrecorded');if(!m)return;
+ const box=m.root.getByTestId('r3mo-unrecorded').getByRole('checkbox'),send=async()=>{await m.click(R3MO_COPY.sendAction);await m.root.getByRole('dialog').getByRole('button',{name:R3MO_COPY.send,exact:true}).click();};
+ await box.check();await m.page.evaluate(()=>{(window as unknown as {refusals:Record<string,string[]>}).refusals.send=['lost'];});await send();
+ await m.root.getByText(R3MO_COPY.saveFailed,{exact:false}).waitFor();await box.uncheck();
+ await m.click('再試一次');await m.root.getByTestId('r3mo-unrecorded').getByRole('alert').waitFor();
+ assert.equal((await m.calls()).filter(c=>c.action==='send').length,1,'nothing goes out without the answer');
+ assert.equal(await box.evaluate(e=>e===document.activeElement),true);
+ await box.check();await send();await m.root.getByText('系統不會另外通知，請自行告知租客和屋主。').waitFor();
+ const sent=(await m.calls()).filter(c=>c.action==='send') as unknown as Array<{notReceived?:boolean;form:{requestId:string}}>;
+ assert.deepEqual(sent.map(c=>c.notReceived),[true,true]);
+ // A correction is a new version: it is asked again.
+ await m.click('更正');await box.waitFor();assert.equal(await box.isChecked(),false);
+});
+test('MGT-168-AC11 mounted: the agreed deposit came after the page was opened: the refusal says what is missing and leads to the question',{timeout:120000},async t=>{
+ const m=await mounted(t,'unrecorded-late');if(!m)return;
+ await m.page.evaluate(()=>{const w=window as unknown as {refusals:Record<string,string[]>;serverView:{agreedDepositMinor:string}};w.refusals.send=['deposit_unrecorded'];});
+ await m.click(R3MO_COPY.sendAction);await m.root.getByRole('dialog').getByRole('button',{name:R3MO_COPY.send,exact:true}).click();
+ await m.root.getByRole('alert').filter({hasText:R3MO_COPY.unrecordedAsk}).waitFor();
+ assert.equal(await m.root.getByText(R3MO_COPY.saveFailed,{exact:false}).count(),0);
+ await m.page.evaluate(()=>{(window as unknown as {serverView:{agreedDepositMinor:string}}).serverView.agreedDepositMinor='24000';});
+ await m.click(R3MO_COPY.latest);await m.root.getByTestId('r3mo-unrecorded').getByRole('checkbox').waitFor();
+ assert.equal((await m.calls()).filter(c=>c.action==='send').length,1);
+});
+test('MGT-168 mounted: a part is refunded already: the sheet takes what is left, NT$3,000, and not one more; unsaved deductions count in the rows',{timeout:120000},async t=>{
+ const m=await mounted(t,'paid-extra');if(!m)return;
+ await m.root.getByText('應退 NT$7,000・已退 NT$4,000',{exact:true}).waitFor();
+ await m.click('記錄已退');const sheet=m.root.getByRole('dialog',{name:'記錄已退'}),record=sheet.getByRole('button',{name:'記錄已退',exact:true});
+ await sheet.getByText('應退 NT$7,000・已退 NT$4,000',{exact:true}).waitFor();
+ await sheet.locator('input[inputmode=decimal]').fill('3001');await record.click();await sheet.getByText('退回金額不能超過剩餘的 NT$3,000。').waitFor();assert.deepEqual(await m.calls(),[]);
+ await sheet.locator('input[inputmode=decimal]').fill('3000');await record.click();await m.root.getByText('已記錄退款').waitFor();
+ assert.deepEqual((await m.calls()).map(c=>[c.action,c.form?.amountMinor]),[['refund','3000']]);
+ // In a correction the rows follow what is typed: 24,000 − 21,000 + 3,000.
+ await m.click('更正');const line=m.root.locator('.r3mo-fields input').nth(1);await line.waitFor();await line.fill('21000');
+ await m.page.waitForFunction(()=>document.querySelector('#root')!.textContent!.includes('扣款合計−NT$21,000租客已補NT$3,000應退給租客NT$6,000'));
+});
+test('MGT-168: what the tenant paid on top goes back too, with rows that add up, on the page and in the refund sheet',()=>{
+ const runtime=globalThis as typeof globalThis & {React?:typeof React};const previous=runtime.React;runtime.React=React;
+ try{
+  const text=(node:React.ReactElement)=>renderToStaticMarkup(node).replace(/<[^>]+>/g,'');
+  // The server's figures: deposit, deductions, paid by the tenant, refunded, still to refund, still owed.
+  const shown=(figures:string,lines=fixture.lines)=>{
+   const [depositMinor,totalMinor,toppedUpMinor,refundedMinor,remainingRefundMinor,remainingTopupMinor]=figures.split(' ');
+   const view={...fixture,draftVersion:null,sentVersion:1,lines:lines.map(l=>({...l,amountMinor:totalMinor})),actualDeposit:{state:'ready',amountMinor:depositMinor,keeper:null},totals:{depositMinor,totalMinor,toppedUpMinor,refundedMinor,remainingRefundMinor,remainingTopupMinor}} as unknown as R3moView;
+   return [text(<SettlementEditor leaseId={id} address="信義路 2 樓" tenant="林小美" owner="張先生" initial={{state:'ready',view}}/>),text(<RefundSheet leaseId={id} view={view} context="x" close={()=>{}} saved={async()=>{}}/>)];
+  };
+  const corrected='實收押金NT$24,000扣款合計−NT$20,000租客已補NT$3,000應退給租客NT$7,000';
+  for(const {figures,rows,due} of [
+   // A correction lowered the deductions after the tenant had paid; the same with a part refunded; more was paid than owed.
+   {figures:'24000 20000 3000 0 7000 0',rows:corrected,due:'應退 NT$7,000・已退 NT$0'},
+   {figures:'24000 20000 3000 4000 3000 0',rows:corrected,due:'應退 NT$7,000・已退 NT$4,000'},
+   {figures:'24000 27000 3500 0 500 0',rows:'實收押金NT$24,000扣款合計−NT$27,000租客已補NT$3,500應退給租客NT$500',due:'應退 NT$500・已退 NT$0'},
+   // Everything was refunded, a correction added a deduction, the tenant paid a part of it back.
+   {figures:'10000 3000 1000 10000 0 2000',rows:'實收押金NT$10,000扣款合計−NT$3,000租客已補NT$1,000應退給租客NT$8,000',due:'應退 NT$8,000・已退 NT$10,000'}]){
+   const [page,sheet]=shown(figures);assert.ok(page.includes(rows),page);assert.ok(page.includes(due),page);assert.ok(sheet.includes(due),sheet);assert.ok(!page.includes('租客應補'));
+  }
+  assert.ok(shown('0 0 3000 0 3000 0',[])[0].includes('租客已補NT$3,000應退給租客NT$3,000'),'also without a deposit and deductions');
+  // Nothing goes back, or the tenant paid nothing on top: no such row.
+  for(const [paid,owed] of [['0','3000'],['1000','2000'],['3000','0']]){const [page,sheet]=shown(`24000 27000 ${paid} 0 0 ${owed}`);assert.ok(page.includes('租客應補NT$3,000')&&!page.includes('租客已補'));assert.ok(sheet.includes('應退 NT$0・'));}
+  const plain=shown('24000 20000 0 0 4000 0')[0];assert.ok(plain.includes('扣款合計−NT$20,000應退給租客NT$4,000')&&!plain.includes('租客已補'));
+ }finally{runtime.React=previous;}
+});
+test('MGT-168-AC11: only where it is asked: an agreed deposit, nothing received; a reader sees it without the box',async()=>{
+ const runtime=globalThis as typeof globalThis & {React?:typeof React};const previous=runtime.React;runtime.React=React;
+ try{
+  const open={...fixture,agreedDepositMinor:'24000',lines:[],totals:{...fixture.totals,depositMinor:'0',totalMinor:'0',remainingRefundMinor:'0'},actualDeposit:{state:'ready',amountMinor:'0'}} as unknown as R3moView;
+  const render=(view:R3moView)=>renderToStaticMarkup(<SettlementEditor leaseId={id} address="信義路 2 樓" tenant="林小美" owner="張先生" initial={{state:'ready',view}}/>);
+  assert.match(render(open),/data-testid="r3mo-unrecorded"/);
+  for(const [name,over] of Object.entries({nothingAgreed:{agreedDepositMinor:'0'},unknown:{agreedDepositMinor:undefined},sent:{draftVersion:null,sentVersion:1},
+   received:{totals:{...open.totals,depositMinor:'1000'},actualDeposit:{state:'ready',amountMinor:'1000'}}}))
+   assert.doesNotMatch(render({...open,...over} as unknown as R3moView),/r3mo-unrecorded/,name);
+  const reader=render({...open,canEditTerms:false});assert.match(reader,/約定押金 NT\$24,000，尚未記錄收到/);assert.match(reader,/記錄收到押金/);assert.doesNotMatch(reader,/type="checkbox"/);
+  // MGT-168-AC12: who pays it back follows the keeper stored with the deposit.
+  const kept=(keeper:'owner'|'company'|null)=>render({...fixture,actualDeposit:{state:'ready',amountMinor:'1000',keeper}});
+  assert.match(kept('owner'),/>退款由屋主直接匯給租客，不會從屋主預付扣。實際退了多少，送出後另外記。</);
+  assert.match(kept('company'),/>押金由公司保管，退款由公司匯給租客。實際退了多少，送出後另外記。</);
+  assert.match(kept(null),/>實際退了多少，送出後另外記。</);
  }finally{runtime.React=previous;}
 });
 for(const mode of ['validation','partial','conflict','unnamedConflict','sendConflict','send'] as const)test(`MGT-168 mounted ${mode}`,{timeout:120000},async t=>{

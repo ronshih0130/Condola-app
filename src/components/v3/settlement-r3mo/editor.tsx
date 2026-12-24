@@ -2,7 +2,7 @@
 import React, { useRef, useState } from 'react';
 import { R3MO_COPY as c } from '../../../i18n/lanes/brand-v3-r3mo';
 import { ImplicitSubmitSink, blockImplicitEnter } from '../../form-enter';
-import { editableLines, removedInLaterVersion, mergeLatest, validateLines, conflictBanner, type EditableLine, type R3moRead, type R3moView } from '../../../lib/r3mo-ui';
+import {refundInAll,editableLines, removedInLaterVersion, mergeLatest, validateLines, conflictBanner, type EditableLine, type R3moRead, type R3moView } from '../../../lib/r3mo-ui';
 import { parseR3moAmount } from '../../../lib/r3mo-amount';
 import { topupMoney } from '../../../lib/deposit-topup';
 import { EvidenceField, type EvidenceTarget } from './evidence';
@@ -79,6 +79,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
   const lastFailed=useRef<FailedAttempt|null>(null);
   const [sent,setSent]=useState(false), [commandEpoch,setCommandEpoch]=useState(0);
   const [retainedEdits,setRetainedEdits]=useState<EditableLine[]>([]);
+  const [notReceived,setNotReceived]=useState(false), [askDeposit,setAskDeposit]=useState(false), notReceivedBox=useRef<HTMLInputElement>(null);
   const lock=useRef(false), openId=useRef(''), sendId=useRef('');
   async function refresh() {
     if(lock.current)return; lock.current=true;setLoading(true);setError(false);setNoPermission(false);
@@ -117,9 +118,25 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
   // Split by duty: pay.record staff without leases.edit read the saved terms; money keeps its existing lifecycle.
   const editable=view?.canEditTerms===true&&draftActive;
   const deposit=view?(editable?view.actualDeposit.state==='ready'?view.actualDeposit.amountMinor:null:view.totals.depositMinor):null;
+  // MGT-168-AC11: an agreed deposit and nothing recorded as received: said on the page, and answered before sending.
+  const unrecorded=draftActive&&deposit==='0'&&BigInt(view?.agreedDepositMinor??'0')>0?view!.agreedDepositMinor!:null;
   const total=editable?validateLines(lines,unit).total:view?.totals.totalMinor??'0';
   const net=deposit===null?null:BigInt(deposit)-BigInt(total);
+  // What goes back in all, with what the tenant paid on top: the server's figure, less deductions typed here and not saved yet.
+  const paid=BigInt(view?.totals.toppedUpMinor??'0'), back=view&&net!==null?refundInAll(view.totals)+BigInt(view.totals.totalMinor??'0')-BigInt(total):BigInt(0);
   const unavailable=error||(!loading&&(!view||deposit===null|| (editable&&view.totals.depositMinor!==deposit)));
+  /** What was typed is saved before the page is left; a failed save stays here and says so. */
+  async function toDeposit(event:React.MouseEvent<HTMLAnchorElement>) {
+    if(event.metaKey||event.ctrlKey||event.shiftKey||!lines.some(l=>l.dirty&&(l.lineId||l.category.trim()||l.amount.trim())))return;
+    const {href}=event.currentTarget;event.preventDefault();
+    if(uploadsPending){setUploadBlocked(true);return;}
+    if(lock.current||busy||conflict)return;
+    lastFailed.current=null;lock.current=true;setBusy(true);setSaveFailed(false);setToast('');
+    try{if(await save())window.location.assign(href);else lastFailed.current={kind:'run',send:false};}
+    catch{lastFailed.current={kind:'run',send:false};setSaveFailed(true);}finally{setBusy(false);lock.current=false;}
+  }
+  /** Every way to send passes here, the retry of a failed one as well. */
+  function unanswered(){if(!unrecorded||notReceived)return false;setConfirm(false);setAskDeposit(true);notReceivedBox.current?.focus();return true;}
   function change(id:string,key:'category'|'amount'|'note',value:string){lastFailed.current=null;setSaveFailed(false);sendId.current='';setLines(ls=>ls.map(l=>l.clientId===id?{...l,[key]:value,dirty:true,requestId:undefined}:l));setToast('');}
   function validate(){const v=validateLines(lines,unit);setFields(v.fields);return Object.keys(v.fields).length===0;}
   async function save(skipClientId?:string):Promise<{settlementId:string;revision:string;lines:EditableLine[]}|null> {
@@ -186,16 +203,19 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
   }
   async function run(send:boolean,retry=false) {
     if(uploadsPending){setUploadBlocked(true);return;}
-    if(lock.current||conflict||!view||unavailable||!editable||!validate())return;
+    if(lock.current||conflict||!view||unavailable||!editable||send&&unanswered()||!validate())return;
     lastFailed.current=null;if(!retry)sendId.current='';
     lock.current=true;setBusy(true);setToast('');setSaveFailed(false);setConfirm(false);
     try {
       const saved=await save();if(!saved){lastFailed.current={kind:'run',send};return;}
       if(!send){setToast(c.draftSaved);return;}
       sendId.current ||= uid();
-      const result=await post({action:'send',uploadsPending,form:{requestId:sendId.current,leaseId,settlementId:saved.settlementId,expectedRevision:saved.revision,expectedDepositMinor:deposit!,expectedTotalDeductionMinor:total,expectedLineCount:saved.lines.length,expectedReceiptSourceRevision:view.receiptSourceRevision==null?undefined:String(view.receiptSourceRevision)}});
+      const result=await post({action:'send',uploadsPending,...(unrecorded?{notReceived}:{}),form:{requestId:sendId.current,leaseId,settlementId:saved.settlementId,expectedRevision:saved.revision,expectedDepositMinor:deposit!,expectedTotalDeductionMinor:total,expectedLineCount:saved.lines.length,expectedReceiptSourceRevision:view.receiptSourceRevision==null?undefined:String(view.receiptSourceRevision)}});
       sendId.current='';
+      // The agreed deposit came after this page was loaded: say so, and let the newer page ask.
+      if(!result.ok&&result.reason==='deposit_unrecorded'){setConflict(c.unrecordedAsk);return;}
       if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));lastFailed.current={kind:'run',send};setSaveFailed(true);return;}
+      setNotReceived(false);
       // The accepted send is not a fresh read. Keep the old draft off-screen until the server returns the authoritative view.
       setSent(true);setLoading(true);setToast(c.sent);
       try {const latest=await read(leaseId);if(latest.state==='ready'){setView(latest.view);setLines(editableLines(latest.view));setSent(false);}else setError(true);}catch{setError(true);}finally{setLoading(false);}
@@ -301,16 +321,19 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
       </div>}<EvidenceField commandEpoch={commandEpoch} evidence={view?.lines.find(row=>row.lineId===l.lineId)?.evidence??[]} versionNo={Number(view?.draftVersion)} leaseId={leaseId} settlementId={view!.settlementId} lineId={l.lineId} canPick={view!.canPickHandover} editable disabled={busy||confirm||uploadsPending||!!conflict} begin={()=>evidenceBegin(l.clientId)} finish={evidenceFinish} attach={evidenceAttach} changeLink={(op,id,request)=>evidenceLink(l.lineId,op,id,request)}/>{l.failed&&<p role="alert">{c.lineFailed}</p>}<div className="r3mo-remove-item"><button className="r3mo-text" type="button" disabled={busy||confirm||uploadsPending||!!conflict} onClick={()=>void removeLine(l)}>{c.removeItem}</button></div></div>):view?.lines.map(l=><div key={l.lineId}><div className="r3mo-kv"><span>{l.category}</span><b>{amount(l.amountMinor)}</b></div><EvidenceField commandEpoch={commandEpoch} evidence={l.evidence} versionNo={Number(view.draftVersion??view.sentVersion)} leaseId={leaseId} settlementId={view!.settlementId} lineId={l.lineId} canPick={false} editable={false} disabled begin={async()=>null} finish={()=>{}} attach={async()=>false}/></div>)}
       {view?.canEditTerms&&retainedEdits.map((l,i)=><div className="r3mo-line r3mo-failed" key={`${l.clientId}-${i}`}><p>{c.lineFailed}</p><label>{c.category}<input readOnly value={l.category}/></label><label>{c.amount}<input readOnly value={l.amount}/></label></div>)}
       {editable&&<button type="button" disabled={busy||confirm||uploadsPending} onClick={()=>{lastFailed.current=null;setSaveFailed(false);sendId.current='';setLines(ls=>[...ls,{clientId:uid(),category:'',amount:'',note:null,dirty:true}]);}}>{c.add}</button>}
-      <h2>{c.settlement}</h2>{deposit==='0'&&(editable?lines.length:view?.lines.length)===0?<p>{c.empty}</p>:net!==null&&<>{row(c.deposit,amount(deposit!))}{row(c.total,`−${amount(total)}`)}{row(net<0?c.topupDue:c.refundDue,amount((net<0?-net:net).toString()))}{net>0&&<p className="r3mo-muted">{c.refundHint}</p>}</>}
+      <h2>{c.settlement}</h2>
+      {unrecorded&&<div className="r3mo-banner r3mo-unrecorded" data-testid="r3mo-unrecorded"><p>{c.unrecorded.replace('{金額}',amount(unrecorded))}</p><a className="r3mo-text" href={`/m/leases/${leaseId}/deposit`} onClick={e=>void toDeposit(e)}>{c.unrecordedLink}</a>
+        {editable&&<label><input ref={notReceivedBox} type="checkbox" aria-describedby={askDeposit&&!notReceived?'r3mo-ask-deposit':undefined} checked={notReceived} disabled={busy||confirm} onChange={e=>{setNotReceived(e.target.checked);setAskDeposit(false);}}/>{c.unrecordedNone}</label>}{askDeposit&&!notReceived&&<p role="alert" id="r3mo-ask-deposit">{c.unrecordedAsk}</p>}</div>}
+      {unrecorded&&!notReceived?null:deposit==='0'&&!paid&&(editable?lines.length:view?.lines.length)===0?<p>{c.empty}</p>:net!==null&&<>{row(c.deposit,amount(deposit!))}{row(c.total,`−${amount(total)}`)}{paid>0&&back>0?<>{row(c.toppedUp,amount(paid.toString()))}{row(c.refundDue,amount(back.toString()))}</>:row(net<0?c.topupDue:c.refundDue,amount((net<0?-net:net).toString()))}{back>0&&<p className="r3mo-muted">{view?.actualDeposit.state==='ready'?view.actualDeposit.keeper==='owner'?c.refundHint:view.actualDeposit.keeper==='company'?c.refundHintCompany:c.refundHintUnknown:c.refundHintUnknown}</p>}</>}
       {editable&&!!Object.keys(fields).length&&<p role="alert">{c.invalidFields}</p>}
       {view?.canEditTerms&&saveFailed&&<div className="r3mo-banner" role="alert">{c.saveFailed}<button type="button" disabled={busy||!!conflict} onClick={retryFailed}>{c.retry}</button></div>}
       {editable&&uploadBlocked&&uploadsPending&&<p role="alert">{c.uploading}</p>}
-      {editable&&<div className="r3mo-actions"><button className="r3mo-primary" type="button" disabled={busy||confirm} onClick={()=>{if(uploadsPending){setUploadBlocked(true);return;}if(!conflict&&validate()){lastFailed.current=null;setSaveFailed(false);setConfirm(true);}}}>{c.sendAction}</button><button type="button" disabled={busy||confirm||uploadsPending} onClick={()=>void run(false)}>{busy?c.saving:c.draft}</button></div>}
-      {!draftActive&&!!view?.sentVersion&&<>{view.canEditTerms&&<button type="button" disabled={busy} onClick={()=>void correction('begin_correction')}>{c.correct}</button>}<p>{c.refundPosition.replace('{a}',amount((net!==null&&net>0?net:BigInt(0)).toString())).replace('{b}',amount(view.totals.refundedMinor))}</p><button type="button" disabled={busy} onClick={()=>setRefund(true)}>{c.refund}</button></>}
-      {toast&&<p role="status">{toast}</p>}
+      {editable&&<div className="r3mo-actions"><button className="r3mo-primary" type="button" disabled={busy||confirm} onClick={()=>{if(uploadsPending){setUploadBlocked(true);return;}if(unanswered())return;if(!conflict&&validate()){lastFailed.current=null;setSaveFailed(false);setConfirm(true);}}}>{c.sendAction}</button><button type="button" disabled={busy||confirm||uploadsPending} onClick={()=>void run(false)}>{busy?c.saving:c.draft}</button></div>}
+      {!draftActive&&!!view?.sentVersion&&<>{view.canEditTerms&&<button type="button" disabled={busy} onClick={()=>void correction('begin_correction')}>{c.correct}</button>}<p>{c.refundPosition.replace('{a}',amount((back>0?back:BigInt(0)).toString())).replace('{b}',amount(view.totals.refundedMinor))}</p><button type="button" disabled={busy} onClick={()=>setRefund(true)}>{c.refund}</button></>}
+      {toast&&<p role="status">{toast}{toast===c.sent&&<><br/>{c.sentTell}</>}</p>}
     </form><aside className="r3mo-card"><h2>{c.sharedVersion}</h2>{row(c.tenant,tenant)}{row(c.owner,owner??'—')}{row(c.version,view?.sentVersion?String(view.sentVersion):c.unpublished)}<p className="r3mo-muted">{c.sharedHint}</p>{view&&view.versions.length>0&&<><h2>{c.history}</h2>{[...view.versions].reverse().map(version=><section key={version.versionNo}><h3>{c.version} {version.versionNo}</h3>{version.lines.map(line=>{const removed=removedInLaterVersion(view,version.versionNo,line.lineId);return <div className="r3mo-kv" key={line.lineId}><span>{removed?<><s>{line.category}</s> <ManagerStatusTag status={c.deleted}>{c.deleted}</ManagerStatusTag></>:line.category}</span>{removed?<s>{amount(line.amountMinor)}</s>:<b>{amount(line.amountMinor)}</b>}</div>;})}</section>)}</>}</aside></div>
     {refund&&view&&<RefundSheet leaseId={leaseId} view={view} context={`${address}・${tenant}`} close={()=>setRefund(false)} saved={async text=>{setRefund(false);setToast(text);await refresh();}}/>}
-    {editable&&confirm&&<div className="r3mo-scrim"><section role="dialog" aria-modal="true" aria-labelledby="r3mo-confirm" className="r3mo-card r3mo-dialog"><h2 id="r3mo-confirm">{c.sendTitle}</h2><p className="r3mo-muted">{address}・{tenant}</p><p>{c.sendBody}</p><div className="r3mo-actions"><button type="button" onClick={()=>setConfirm(false)}>{c.cancel}</button><button className="r3mo-primary" type="button" onClick={()=>void run(true)}>{c.send}</button></div></section></div>}
+    {editable&&confirm&&<div className="r3mo-scrim"><section role="dialog" aria-modal="true" aria-labelledby="r3mo-confirm" className="r3mo-card r3mo-dialog"><h2 id="r3mo-confirm">{c.sendTitle}</h2><p className="r3mo-muted">{address}・{tenant}</p>{unrecorded&&<p>{c.unrecordedSend.replace('{零}',amount('0'))}</p>}<p>{c.sendBody}</p><div className="r3mo-actions"><button type="button" onClick={()=>setConfirm(false)}>{c.cancel}</button><button className="r3mo-primary" type="button" onClick={()=>void run(true)}>{c.send}</button></div></section></div>}
     </>}
   </main>;
 }
