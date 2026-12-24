@@ -1,5 +1,6 @@
 "use client";
 import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { makeT, type Locale } from "../../../../i18n";
 import { mgt178Copy } from "../../../../i18n/lanes/brand-v3-mgt178";
@@ -7,6 +8,7 @@ import { errorText } from "../../../../i18n/errors";
 import { Button } from "../../kit/button";
 import { Field } from "../../kit/field";
 import { ToastRegion, type ToastMessage } from "../../kit/toast";
+import { RoomInviteHeadV4 } from "../../../v4/room-invite";
 import { actionMgt178SaveRoom } from "../../../../server/mgt178-actions";
 import { validateRoomValues, type Mgt178FieldError, type Mgt178Kind, type Mgt178Values } from "./room-page-rules";
 
@@ -14,9 +16,10 @@ export type Mgt178Fact = { key: string; label: string; value: string | null };
 export type Mgt178Option = { value: string; label: string };
 
 /** MGT-178-AC3 (房間資料, read only) and AC4 (修改: dialog on desktop, bottom sheet on the phone, GS-04). */
-export function Mgt178RoomFacts({ locale, kind, id, facts, values, showRent, editable, roomTypes, electricity, openOn, save = actionMgt178SaveRoom }: {
+export function Mgt178RoomFacts({ locale, kind, id, facts, values, showRent, editable, roomTypes, electricity, openOn, save = actionMgt178SaveRoom, v4 = false }: {
   locale: Locale; kind: Mgt178Kind; id: string; facts: Mgt178Fact[]; values: Mgt178Values; showRent: boolean; editable: boolean;
   roomTypes: Mgt178Option[]; electricity: Mgt178Option[]; openOn?: "roomType"; save?: typeof actionMgt178SaveRoom;
+  /** Brand 4.0: the same form and rules in the 4.0 look. Its toast sits on the page itself, because a 4.0 region keeps fixed boxes inside it. */ v4?: boolean;
 }) {
   const c = mgt178Copy(locale), t = makeT(locale);
   const router = useRouter();
@@ -28,7 +31,8 @@ export function Mgt178RoomFacts({ locale, kind, id, facts, values, showRent, edi
   const [pending, setPending] = useState(false);
   const [errors, setErrors] = useState<Mgt178FieldError>({});
   const [failed, setFailed] = useState(false);
-  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null), [ready, setReady] = useState(false);
+  useEffect(() => setReady(true), []);
   function open(focus?: string) {
     setErrors({}); setFailed(false); setGeneration(n => n + 1);
     dialog.current?.showModal();
@@ -65,17 +69,17 @@ export function Mgt178RoomFacts({ locale, kind, id, facts, values, showRent, edi
       : key === "rent" && error ? c.amountPositive : key === "rate" && error ? errorText(t, "errors.amount") : undefined;
   };
   const hasErrors = Object.keys(errors).length > 0;
-  return <section className="v3-property-card v3-property-overview-card mgt178-facts" data-testid="mgt178-facts" aria-labelledby="mgt178-facts-title">
-    <h2 id="mgt178-facts-title">{c.title}{editable && <button ref={trigger} type="button" className="mgt178-edit" data-testid="mgt178-edit" onClick={() => open()}>{t("s_ab26193")}</button>}</h2>
-    <dl className="mgt178-fact-grid">
-      {facts.map(fact => <div className="v3-property-overview-row" key={fact.key} data-testid={`mgt178-fact-${fact.key}`}>
-        <dt>{fact.label}</dt><dd className={fact.value ? undefined : "mgt178-none"}>{fact.value ?? "—"}</dd>
+  return <section className={v4 ? "b4-room-facts" : "v3-property-card v3-property-overview-card mgt178-facts"} data-testid="mgt178-facts" aria-labelledby="mgt178-facts-title">
+    <h2 id="mgt178-facts-title" className={v4 ? "b4-h2" : undefined}>{c.title}{editable && <button ref={trigger} type="button" className={v4 ? "b4-lk" : "mgt178-edit"} data-testid="mgt178-edit" onClick={() => open()}>{t("s_ab26193")}</button>}</h2>
+    <dl className={v4 ? "b4-facts" : "mgt178-fact-grid"}>
+      {facts.map(fact => <div className={v4 ? undefined : "v3-property-overview-row"} key={fact.key} data-testid={`mgt178-fact-${fact.key}`}>
+        <dt>{fact.label}</dt><dd className={fact.value || v4 ? undefined : "mgt178-none"}>{fact.value ?? "—"}</dd>
       </div>)}
     </dl>
-    <ToastRegion toast={toast} onDone={() => setToast(null)} />
-    {editable && <dialog ref={dialog} className="v3-invite-dialog mgt178-dialog" aria-labelledby="mgt178-dialog-title" data-testid="mgt178-dialog"
+    {!v4 ? <ToastRegion toast={toast} onDone={() => setToast(null)} /> : ready ? createPortal(<ToastRegion toast={toast} onDone={() => setToast(null)} />, document.body) : null}
+    {editable && <dialog ref={dialog} className="v3-invite-dialog mgt178-dialog" aria-labelledby={v4 ? undefined : "mgt178-dialog-title"} aria-label={v4 ? c.title : undefined} data-testid="mgt178-dialog"
       onCancel={event => { event.preventDefault(); close(); }}>
-      <h2 id="mgt178-dialog-title">{c.title}</h2>
+      {v4 ? <RoomInviteHeadV4 title={c.title} locale={locale} disabled={pending} onClose={close} /> : <h2 id="mgt178-dialog-title">{c.title}</h2>}
       <form ref={form} key={generation} noValidate data-testid="mgt178-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
         <input type="hidden" name="kind" value={kind} />
         <input type="hidden" name="id" value={id} />

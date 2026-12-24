@@ -421,3 +421,35 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .v3-money-stop .btn.txt { border:0; background:none; color:var(--c-primary); }
 .b4.b4.b4.b4 .v3-money-stop .btn.pri { background:var(--c-primary); border-color:var(--c-primary); color:var(--c-on-primary); }
 @media (max-width:760px) { .b4.b4.b4.b4 .v3-money-stop-layer { place-items:end stretch; padding:0; } .b4.b4.b4.b4 .v3-money-stop { width:100%; max-height:88dvh; border-radius:var(--r-sheet) var(--r-sheet) 0 0; padding-inline:18px; } }
+/* 房間、整層單位 */
+.b4.b4.b4.b4 .b4-room-page { gap:16px; }
+.b4.b4.b4.b4 .b4-room-page .b4-ttl { align-items:end; }
+.b4.b4.b4.b4 .b4-room-two { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:32px 44px; align-items:start; }
+.b4.b4.b4.b4 .b4-room-now { display:grid; gap:12px; min-width:0; }
+.b4.b4.b4.b4 .b4-room-now > p { margin:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-room-page .b4-facts dd { min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-room-page .b4-facts > div { padding-block:8px; }
+.b4.b4.b4.b4 .b4-room-go { display:flex; flex-wrap:wrap; align-items:center; gap:4px 20px; margin-top:4px; }
+.b4.b4.b4.b4 .b4-room-go > .btn { display:inline-flex; align-items:center; justify-content:center; min-height:44px; padding:0 16px; border:1px solid var(--c-primary); border-radius:var(--r-btn); background:var(--c-primary); color:var(--c-on-primary); font-size:1rem; font-weight:600; }
+.b4.b4.b4.b4 .b4-room-facts { min-width:0; }
+.b4.b4.b4.b4 .b4-room-page > .b4-fold { margin-top:12px; }
+.b4.b4.b4.b4 .b4-room-facts > .b4-h2 { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:44px; margin:0 0 4px; }
+.b4.b4.b4.b4 .b4-room-facts > .b4-h2 .b4-lk { padding:0; border:0; background:none; font:inherit; font-size:1rem; font-weight:600; cursor:pointer; }
+@container b4 (max-width:760px) {
+  .b4.b4.b4.b4 .b4-room-two { grid-template-columns:minmax(0,1fr); gap:28px; }
+  .b4.b4.b4.b4 .b4-room-go > :is(.b4-btn,.btn) { width:100%; min-height:48px; }
+}
+.b4.b4.b4.b4 dialog.mgt178-dialog { width:min(460px,100vw); max-height:88dvh; padding:22px 24px 28px; border:0; border-radius:10px; overflow-y:auto; text-align:start; }
+.b4.b4.b4.b4 dialog.mgt178-dialog .v3-invite-hd { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:14px; }
+.b4.b4.b4.b4 dialog.mgt178-dialog .v3-invite-hd h2 { margin:0; font-size:var(--fs-h2); line-height:1.4; font-weight:700; }
+.b4.b4.b4.b4 dialog.mgt178-dialog .v3-invite-x { display:grid; place-items:center; flex:none; width:44px; height:44px; margin-right:-12px; padding:0; border:0; background:none; color:var(--c-text-2); cursor:pointer; }
+.b4.b4.b4.b4 dialog.mgt178-dialog .mgt178-actions { display:grid; justify-content:stretch; gap:6px; margin-top:18px; }
+.b4.b4.b4.b4 dialog.mgt178-dialog .mgt178-actions .v3k-btn { justify-content:center; width:100%; min-height:48px; font-size:1rem; }
+.b4.b4.b4.b4 .b4-room-page dialog.v3-archive-dialog { width:min(420px,100vw); padding:22px 24px 28px; border:0; border-radius:10px; }
+.b4.b4.b4.b4 .b4-room-page dialog.v3-archive-dialog h2 { font-size:var(--fs-h2); line-height:1.4; font-weight:700; }
+.b4.b4.b4.b4 .b4-room-page dialog.v3-archive-dialog :is(.btn,.v3-archive-text) { width:100%; min-height:48px; justify-content:center; font-size:1rem; text-align:center; }
+.b4.b4.b4.b4 .b4-room-page dialog.v3-archive-dialog a.btn.pri { border:1px solid var(--c-line-2); font-weight:600; background:var(--c-surface); color:var(--c-text); }
+.b4.b4.b4.b4 .b4-room-page dialog.v3-archive-dialog textarea { margin-top:6px; border-color:var(--c-border-strong); border-radius:var(--r-md); }
+.b4.b4.b4.b4 .b4-room-page dialog.v3-archive-dialog li a { justify-content:flex-start; padding-inline:0; color:var(--c-primary); font-weight:600; text-decoration:none; }
+.b4.b4.b4.b4 .b4-room-page dialog.v3-archive-dialog .v3-archive-decision .btn.pri { border-color:var(--c-danger); background:var(--c-surface); color:var(--c-danger); }
+@media (max-width:760px) { .b4.b4.b4.b4 dialog.mgt178-dialog,.b4.b4.b4.b4 .b4-room-page dialog.v3-archive-dialog { width:100vw; max-width:100vw; margin:auto 0 0; padding-inline:18px; border-radius:var(--r-sheet) var(--r-sheet) 0 0; } }
