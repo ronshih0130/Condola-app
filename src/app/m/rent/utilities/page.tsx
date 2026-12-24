@@ -118,9 +118,10 @@ export default async function UtilityPostingPage({
     });
   }
   const selected = (resultUnit ? units.get(resultUnit.unit_id) : undefined) ?? (params.unit ? units.get(params.unit) : undefined) ?? (asked ? undefined : [...units.values()][0]);
-  // MGT-220: a month that is registered shows its registration, however the page was opened.
-  const registeredId = v3 && !opened && selected ? await registeredMonth(session, selected.id, month) : null;
-  const registration = opened ?? (registeredId ? await utilityRunDetail(session, registeredId) : null);
+  // MGT-220: a month that is registered shows its registration, however the page was opened. One with only a 試算 shows that, with what
+  // was typed for it: a blank form there could be registered without the bill. Not after a refusal: what was typed last stands there then.
+  const storedId = v3 && !opened && selected ? await registeredMonth(session, selected.id, month, !params.error) : null;
+  const registration = opened ?? (storedId ? await utilityRunDetail(session, storedId) : null);
   const correctionDetail = registration && (registration.run.status === "posted" || registration.run.status === "pending_repost") ? registration : null;
   const formSpaces = correctionDetail ? correctionDetail.correctionSpaces : selected?.spaces ?? [];
   const canPrepare = !!selected && (correctionDetail ? correctionDetail.correctionAvailable : selected.spaces.length > 0);

@@ -146,3 +146,54 @@ test("「尚未設定電費」 isn't said of a unit with a split", async () => {
   const h = await home();
   assert.doesNotMatch(await open(`${h.start}&historyUnit=${h.unit}`), /尚未設定電費|最近的分攤/);
 });
+
+const BILLED = { ...READ, rate: "6", billTotal: "6000", totalKwh: "1050" };
+
+test("the month chosen again after 「試算」 opens with it; the readings typed once more register the bill too", async () => {
+  const h = await home(), first = await tryIt(await open(h.start), BILLED), before = await stored(first), tried = await open(first), again = await open(h.start);
+  const second = await tryIt(again, { prevKwh: READ.prevKwh, currKwh: READ.currKwh });
+  assert.deepEqual(await costs(h.property), [], "nothing before 確認登記電費");
+  await confirm(second);
+  assert.deepEqual(await costs(h.property), [{ description: "台電帳單", amount: 600000 }], "the owner bears the bill, once");
+  assert.deepEqual(fields(again), fields(tried), "readings, meters, price, bill and total as from the list");
+  assert.deepEqual([has(again), await stored(second)], [{ billTotal: "6000", totalKwh: "1050" }, before]);
+  // Registered: its own path, with the question what this is for.
+  assert.match(await open(h.start), /data-testid="electricity-again"/);
+  assert.doesNotMatch(again, /data-testid="electricity-again"/);
+});
+
+test("two meters, chosen again after 「試算」, are still two", async () => {
+  const h = await home(), meters = async (html: string) => fields(html).filter(([name]) => name === "meters").map(([, value]) => value);
+  await confirm(await tryIt(await open(h.start), BILLED));
+  await query("UPDATE utility_allocation_runs r SET inputs = inputs || '{\"meters\":2}' FROM meters m WHERE m.id = r.meter_id AND m.unit_id = $1", [h.unit]);
+  const december = h.start.replace(MONTH, "2026-12"), form = await open(december);
+  assert.deepEqual(await meters(form), ["2"]);
+  await tryIt(form, { ...BILLED, prevKwh: ["1000", "300"], currKwh: ["1100", "400"] });
+  assert.deepEqual(await meters(await open(december)), ["2"]);
+  await tryIt(await open(december), { meters: "1" });
+  assert.deepEqual(await meters(await open(december)), ["1"], "one meter, as answered");
+});
+
+test("another month and another unit open as before, and each keeps its own", async () => {
+  const [a, b] = [await home(), await home()], blank = { billTotal: "", totalKwh: "" };
+  const typed = (html: string) => fields(html).filter(([name]) => name === "prevKwh" || name === "currKwh").map(([, value]) => value);
+  const first = await tryIt(await open(a.start), BILLED), other = await open(b.start), december = await open(a.start.replace(MONTH, "2026-12"));
+  for (const html of [other, december]) assert.deepEqual([has(html), typed(html)], [blank, ["", "", "", ""]]);
+  await tryIt(other, { ...READ, billTotal: "3000", totalKwh: "" });
+  assert.deepEqual(has(await open(a.start)), { billTotal: "6000", totalKwh: "1050" });
+  assert.deepEqual(has(await open(b.start)), { billTotal: "3000", totalKwh: "" });
+  await confirm(await tryIt(await open(b.start)));
+  await confirm(first);
+  assert.deepEqual([await costs(a.property), await costs(b.property)], [600000, 300000].map(amount => [{ description: "台電帳單", amount }]));
+});
+
+test("an emptied bill stays empty when the month is chosen again, and after a refusal only what was typed last stands there", async () => {
+  const h = await home();
+  const second = await tryIt(await open(await tryIt(await open(h.start), BILLED)), { billTotal: "" });
+  assert.deepEqual(has(await open(h.start)), { billTotal: "", totalKwh: "1050" });
+  const refused = await open(`${h.start}&bill=70&kwh=&error=errors.amount`);
+  assert.deepEqual(has(refused), { billTotal: "70", totalKwh: "" });
+  assert.doesNotMatch(refused, /data-testid="utility-confirm"/, "the 試算 before it can't be registered from here");
+  await confirm(second);
+  assert.deepEqual(await costs(h.property), []);
+});
