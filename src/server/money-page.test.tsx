@@ -786,7 +786,7 @@ test("MGT-136-AC1: a marked row with 寄提醒 retains its existing action on bo
   const row: MoneyMonthBill = { ...bill("overdue"), leaseEnd: { ended: true, endDate: "2026-11-01", counted: true, canStop: false, canVoid: false, stop: null, bills: [] } };
   const fixture = { ...bills, rows: [row], filteredTotals: [] };
   const leaseEnd = { canStop: false, canRead: false, remind: true, history: null,
-    ui: { status: () => null, Chip: () => null, subline: () => null, amount: () => null, Actions: () => <a href="#remind">寄提醒</a> } };
+    ui: { status: () => null, Chip: () => null, subline: () => null, amount: () => null, received: () => undefined, Actions: () => <a href="#remind">寄提醒</a> } };
   const props = { bills: fixture, reports: { ...reports, attached: [] }, leaseEnd };
   const before = render(props);
   assert.equal(render({ ...props, billHistory: { links: { [row.leaseId]: <a href="?billLog=marked">看紀錄</a> } } }), before);

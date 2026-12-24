@@ -75,6 +75,11 @@ export function leaseEndAmount(bill: MoneyMonthBill): string | null {
   return bill.leaseEnd && !bill.leaseEnd.counted && bill.leaseEnd.stop ? bill.leaseEnd.stop.amountMinor : null;
 }
 
+/** MGT-157-AC15: 已繳 of such a month, when a part had been received before the bill was written off. */
+export function leaseEndReceived(bill: MoneyMonthBill): string | undefined {
+  return bill.status === "stopped" && BigInt(bill.confirmedMinor) > BigInt(0) ? bill.confirmedMinor : undefined;
+}
+
 export function LeaseEndActions({ bill, month, locale, view, logHref, tenant, oneAction = false }: {
   bill: MoneyMonthBill; month: string; locale: Locale; view: LeaseEndView; logHref: string; tenant: string; oneAction?: boolean;
 }) {
@@ -106,5 +111,5 @@ export function LeaseEndHistory({ data, locale }: { data: StopHistory; locale: L
       .replace("{time}", `${line.at.slice(5, 7)}/${line.at.slice(8, 10)} ${line.at.slice(11, 16)}`)}</li>)}</ul>;
 }
 
-export const leaseEndUi = { status: leaseEndStatus, Chip: LeaseEndChip, subline: leaseEndSubline, amount: leaseEndAmount, Actions: LeaseEndActions };
+export const leaseEndUi = { status: leaseEndStatus, Chip: LeaseEndChip, subline: leaseEndSubline, amount: leaseEndAmount, received: leaseEndReceived, Actions: LeaseEndActions };
 export type LeaseEndUi = typeof leaseEndUi;

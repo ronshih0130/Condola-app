@@ -108,6 +108,14 @@ function cases(org: string, name: string, unit: number, people: boolean) {
   // Noon of the tenth in Taipei is still the ninth in Honolulu, where the lease's own property is.
   const far = x.home("far", { property: { timezone: "Pacific/Honolulu" } });
   h.elsewhere = x.home("elsewhere", { lease: { property_id: far.p } }); x.bill(h.elsewhere, MONTH, 12, { due_date: "2026-12-09", property_id: far.p });
+  // Leases that are over, with money that was received (MGT-157-AC15).
+  const over = { status: "ended", end_date: "2026-12-05", moved_out_on: "2026-12-05" }, half = { paid_minor: 5 * unit };
+  h.endedPaid = x.home("ended paid", { lease: over }); x.pay(h.endedPaid, 12, [[x.bill(h.endedPaid, MONTH, 12, { status: "paid", paid_minor: 12 * unit }), 12]]);
+  h.endedPart = x.home("ended part", { lease: { ...over, status: "terminated" } }); x.pay(h.endedPart, 5, [[x.bill(h.endedPart, MONTH, 12, { status: "partially_paid", ...half }), 5]]);
+  h.writtenOff = x.home("written off", { lease: over }); x.pay(h.writtenOff, 5, [[x.bill(h.writtenOff, MONTH, 12, { status: "written_off", ...half }), 5]]);
+  h.writtenOpen = x.home("written off and open", { lease: over }); x.pay(h.writtenOpen, 5, [[x.bill(h.writtenOpen, MONTH, 12, { status: "written_off", ...half }), 5]]); x.bill(h.writtenOpen, MONTH, 1);
+  h.endedArchived = x.home("ended archived", { property: { archived_at: "2026-12-06" }, room: { archived_at: "2026-12-06" }, lease: over }); x.pay(h.endedArchived, 12, [[x.bill(h.endedArchived, MONTH, 12, { status: "paid", paid_minor: 12 * unit }), 12]]);
+  h.onlyMarked = x.home("only marked as paid", { lease: over }); x.bill(h.onlyMarked, MONTH, 12, { status: "paid", paid_minor: 12 * unit });
   if (people) for (const [who, from, to] of [["owner", "2026-01-01", null], ["owner until November", "2026-01-01", "2026-11-30"]] as const)
     x.out.property_owners.push({ id: randomUUID(), org_id: org, property_id: h.part.p, owner_contact_id: x.contact(who, { is_tenant: false, is_owner: true, user_id: PEOPLE[who] }), effective_from: from, effective_to: to });
   // More than one page of overdue bills, and more than one page of reports.
@@ -175,7 +183,9 @@ test("each kind of lease and bill has its amounts, to the cent, with and without
     ended: [MONTH, "none", "12/0/12 TWD ended"], stopped: [MONTH, "12/0/12 TWD", "12/0/12 TWD 2 stopped 5"], voided: [MONTH, "none", "0/0/0 TWD 1 stopped 12"], part: [MONTH, "12/5/7 TWD", "12/5/7 TWD"], two: [MONTH, "12/8/4 TWD", "12/8/4 TWD"],
     older: [MONTH, "12/0/12 TWD", "12/0/12 TWD"], named: [MONTH, "12/0/12 TWD", "12/0/12 TWD"], waiting: [MONTH, "12/0/12 TWD reported", "12/0/12 TWD reported"], nowhere: [MONTH, "12/12/0 TWD", "12/12/0 TWD"], couple: [MONTH, "12/0/12 TWD", "12/0/12 TWD"],
     currencies: ["2026-11-01", "4/0/4 USD", "4/0/4 USD"], archivedRoom: [MONTH, "none", "none"], onlyArchived: [MONTH, "12/0/12 TWD", "12/0/12 TWD"], room: [MONTH, "12/0/12 TWD", "12/0/12 TWD"], archivedUnit: [MONTH, "12/0/12 TWD", "12/0/12 TWD"], archivedHome: [MONTH, "none", "none"],
-    elsewhere: [MONTH, "12/0/12 TWD", "12/0/12 TWD"] };
+    elsewhere: [MONTH, "12/0/12 TWD", "12/0/12 TWD"],
+    endedPaid: [MONTH, "none", "12/12/0 TWD ended"], endedPart: [MONTH, "none", "12/5/7 TWD ended"], writtenOff: [MONTH, "none", "5/5/0 TWD ended 1 stopped 7"], writtenOpen: [MONTH, "none", "6/5/1 TWD ended 1 stopped 7"],
+    endedArchived: [MONTH, "none", "12/12/0 TWD ended"], onlyMarked: [MONTH, "none", "none"] };
   await as(PEOPLE.accountant, OURS, async (ask) => {
     for (const [n, way] of WAYS.entries()) {
       const month = async (m: string) => new Map((await ask(NOW[way].list, [OURS, m, AT, null, null, null, 501])).map((row) => [row.leaseId, row])), december = await month(MONTH), november = await month("2026-11-01"), october = await month("2026-10-01");
@@ -185,8 +195,9 @@ test("each kind of lease and bill has its amounts, to the cent, with and without
       const reports = new Map((await ask(NOW[way].reportList, [OURS, "2026-10-01", AT, null, null, null, 501])).map((row) => [row.leaseId, row]));
       assert.deepEqual([reports.get(ours.h.older.l)!.attachment, reports.get(ours.h.older.l)!.billRows], ["oldest_unpaid", [{ leaseId: ours.h.older.l, month: "2026-10" }]]);
       assert.deepEqual([reports.get(ours.h.nowhere.l)!.attachment, reports.get(ours.h.nowhere.l)!.billRows], ["other", []]);
-      const [sums] = await ask(NOW[way].sums, [OURS, MONTH, AT]), all = [...december.values()].filter((row) => way === "off" || row.counted);
-      assert.equal(sums.all_count, all.length); assert.deepEqual((sums.totals as Row[]).map((t) => [t.currency, t.totalMinor, t.confirmedMinor]), [["TWD", String(all.reduce((s, r) => s + Number(r.totalMinor), 0)), String((5 + 8 + 12) * U)]]);
+      const [sums] = await ask(NOW[way].sums, [OURS, MONTH, AT]), all = [...december.values()].filter((row) => way === "off" || row.counted || Number(row.confirmedMinor) > 0);
+      assert.equal(sums.all_count, all.length); assert.deepEqual((sums.totals as Row[]).map((t) => [t.currency, t.totalMinor, t.confirmedMinor]), [["TWD", String(all.reduce((s, r) => s + Number(r.totalMinor), 0)), String((5 + 8 + 12 + (way === "on" ? 12 + 5 + 5 + 5 + 12 : 0)) * U)]]);
+      assert.equal((sums.totals as Row[])[0].billedRows, all.length); assert.equal((sums.totals as Row[])[0].paidRows, all.filter((r) => r.remainingMinor === "0").length); assert.equal((sums.counts as Row).paid, (sums.totals as Row[])[0].paidRows);
     }
   });
 });
@@ -331,7 +342,7 @@ test("a row of another company never counts, even if one of our rows were linked
   const property = a.home("x7", { unit: { property_id: far.p, label: "C" }, lease: { property_id: far.p } }); a.bill(property); a.report(property, 1);
   const calendar = a.home("x8", { lease: { property_id: far.p } }); a.bill(calendar);
   const bills = a.home("x9"); a.bill(bills); b.bill(bills); b.bill(bills, MONTH, 5, { status: "void", void_reason: "Synthetic" });
-  const ended = a.home("x10", { lease: { status: "ended", end_date: "2026-12-05", moved_out_on: "2026-12-05" } }); a.pay(ended, 12, [[a.bill(ended, MONTH, 12, { status: "paid", paid_minor: 1_200_000 }), 12]]); b.bill(ended);
+  const ended = a.home("x10", { lease: { status: "ended", end_date: "2026-12-05", moved_out_on: "2026-12-05" } }); a.bill(ended, MONTH, 12, { status: "paid", paid_minor: 1_200_000 }); b.bill(ended); // No confirmed payment: only an open bill would make it count.
   const lines = a.home("x11"); b.out.invoice_lines.push({ id: randomUUID(), org_id: OTHER, invoice_id: a.bill(lines), line_no: 2, charge_type: "utility", description: "Synthetic", quantity: 1, unit_amount_minor: 1, amount_minor: 1 });
   b.out.invoice_lines.push({ id: randomUUID(), org_id: OTHER, invoice_id: a.bill(lines, MONTH, 1, { status: "void", void_reason: "Synthetic" }), line_no: 2, charge_type: "utility", description: "Synthetic", quantity: 1, unit_amount_minor: 1, amount_minor: 1 });
   const people = a.home("x12"); a.bill(people); b.party(people.l, a.contact("not the tenant"), "primary", { id: "00000000-0000-4000-8000-000000000001" });
@@ -343,7 +354,7 @@ test("a row of another company never counts, even if one of our rows were linked
   // none changes, as the access rules of the tables hide the other company's rows by themselves.
   const drop: Record<string, [string, string][]> = {
     "shares of a report": [["pa ON pa.org_id = $1", "pa ON true"]], "a report's own shares": [["pa WHERE pa.org_id = $1)\n), selected_bill_facts", "pa)\n), selected_bill_facts"]], "shares of a bill": [["pa.org_id = $1 AND pa.invoice_id = i.id", "pa.invoice_id = i.id"]], "payments of a bill": [["ON p.org_id = $1 AND p.status", "ON p.status"]],
-    "the lease's room": [["ON r.org_id = $1 AND r.archived_at", "ON r.archived_at"]], "the lease's unit": [["u ON u.org_id = $1\n", "u ON true\n"]], "the unit's property": [["ON pr.org_id = $1 AND pr.archived_at", "ON pr.archived_at"]], "the lease's property": [["ON lp.org_id = $1\n", "ON true\n"], ["OR lp.org_id = $1)", "OR lp.org_id IS NOT NULL)"]],
+    "the lease's room": [["ON r.org_id = $1 AND r.archived_at", "ON r.archived_at"], ["ON r.org_id = $1 AND (r.archived_at", "ON (r.archived_at"]], "the lease's unit": [["u ON u.org_id = $1\n", "u ON true\n"]], "the unit's property": [["ON pr.org_id = $1 AND pr.archived_at", "ON pr.archived_at"], ["ON pr.org_id = $1 AND (pr.archived_at", "ON (pr.archived_at"]], "the lease's property": [["ON lp.org_id = $1\n", "ON true\n"], ["OR lp.org_id = $1)", "OR lp.org_id IS NOT NULL)"]],
     "rooms of a unit": [["rx WHERE rx.org_id = $1 AND", "rx WHERE"]], "bills of a lease": [["i ON i.org_id = $1", "i ON true"], ["   WHERE i.org_id = $1\n     AND i.status NOT IN", "   WHERE i.status NOT IN"]], "bills of an ended month": [["x WHERE x.org_id = $1\n", "x WHERE true\n"]], "lines of a bill": [["il WHERE il.org_id = $1 AND", "il WHERE"]],
     "the one bill of a row": [["         WHERE i.org_id = $1\n", "         WHERE true\n"]], "people of a lease": [["WHERE lp.org_id = $1 AND lp.role", "WHERE lp.role"]], "names": [["c ON c.org_id = $1", "c ON true"]], "a report's home": [["pr ON pr.org_id = $1", "pr ON true"]], "reports that hold a stop": [["sp WHERE sp.org_id = $1 AND", "sp WHERE"]] };
   const without = async (ask: Ask) => {
