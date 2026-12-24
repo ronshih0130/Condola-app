@@ -186,7 +186,8 @@ export function tenantPayState(bill: TenantHomeBill, facts: TenantHomeFacts, lea
 /** A history month's badge: a report status, or (B-117 Q38, every report withdrawn or replaced) the billing month's own
  * state, or none when that month has no bill. */
 export type PayHistoryStatus = PayReport["status"] | "bill_due" | "bill_overdue" | "bill_paid" | "none";
-export type PayHistoryLine = { month: string; status: PayHistoryStatus; amountMinor: number | null; currency: string; reason: string | null; count: number; reports: PayReport[] };
+export type PayHistoryLine = { month: string; status: PayHistoryStatus; amountMinor: number | null; currency: string; reason: string | null; count: number; reports: PayReport[];
+  /** Part of `amountMinor` that still waits, only where the rest of it is confirmed already. */ waitingMinor?: number };
 
 /**
  * TEN-52-AC3 「之前的繳款」: one line per bill month, newest first. A payment stands under the month of the bill it paid, not
@@ -207,6 +208,8 @@ export function payHistoryLines(months: PayMonthFacts[], bills: BillMonth[] = []
     return {
       month: m.month, status, amountMinor: m.anySubmitted || m.anyConfirmed ? m.countedMinor : (m.newestLiveAmountMinor === undefined || m.newestLiveAmountMinor === null ? m.newestAmountMinor : m.newestLiveAmountMinor), currency: m.currency,
       reason: status === "rejected" ? m.newestRejectedReason : null, count: m.count, reports: m.reports,
+      // Only from a complete list: the month's own total counts every report, the listed ones may be fewer.
+      ...(m.anySubmitted && m.anyConfirmed && m.reports.length === m.count ? { waitingMinor: m.reports.reduce((sum, r) => r.status === "submitted" ? sum + r.amountMinor : sum, 0) } : {}),
     };
   });
 }
