@@ -11,6 +11,7 @@ import { actionCreateLease, type ActionState } from "@/server/actions";
 import { actionDepositPolicy } from "@/server/deposit-rules-actions";
 import { depositPolicyCap, depositPolicyState, settleDepositPolicy, type DepositPolicy } from "@/server/deposit-rules";
 import { normalizePhone, overlappingLease, wizardLeaseTerm } from "@/server/lease-rules";
+import { taipeiToday } from "@/server/money";
 import type { RoomOption } from "@/server/queries";
 import { activeTenantPick, filterTenants, tenantByEmail, type TenantOption } from "@/tenant-pick";
 import { useLocale, useT } from "./locale";
@@ -26,6 +27,7 @@ import { esignCopy } from "@/i18n/lanes/brand-v3-esign";
 import { mgt172Copy, mgt172Step8Sentence } from "@/i18n/lanes/brand-v3-mgt172";
 import { actionMgt172SigningOptions } from "@/server/mgt172-actions";
 import { firstPeriodCopy } from "@/i18n/first-period";
+import { letRoomsCopy } from "@/i18n/lanes/lease-let-rooms";
 
 function amountOk(raw: string) {
   const trimmed = raw.trim();
@@ -213,6 +215,18 @@ export function LeaseWizard({
     } catch { return null; }
   }, [billingEnabled, rent, termEnd, start, currency, prorateFirst]);
   const overlap = overlappingLease(room?.leases, start, termEnd);
+  // Let rooms stay in the list, after the vacant ones: the next lease can be made while the present one runs.
+  const letCopy = letRoomsCopy(locale);
+  const roomList = useMemo(() => {
+    const today = taipeiToday(), order = new Intl.Collator("zh-TW", { numeric: true });
+    // A lease without an end arrives with its first day as its end (vacantRooms).
+    const openEnded = (lease: { start: string; end: string }) => lease.end === lease.start && lease.start <= today;
+    return rooms.map((item) => {
+      const now = item.leases.filter((lease) => openEnded(lease) || (lease.start <= today && lease.end >= today));
+      const end = now.some(openEnded) ? "" : now.map((lease) => lease.end).sort().at(-1) ?? "";
+      return { ...item, isLet: now.length > 0, note: !now.length ? "" : end ? letCopy.until.replace("{date}", formatDate(end, locale, "gregorian", dictionary(locale))) : letCopy.let };
+    }).sort((a, b) => Number(a.isLet) - Number(b.isLet) || order.compare(a.propertyName, b.propertyName) || order.compare(a.unitLabel, b.unitLabel) || order.compare(a.label, b.label));
+  }, [rooms, locale, letCopy]);
   const blocked = depositBlocked || (Boolean(overlap) && step >= 3);
   const creating = pending || Boolean(state.leaseHref);
   const signingOn = wizardSigningOn && !renewal && Boolean(tenant.trim());
@@ -530,12 +544,13 @@ export function LeaseWizard({
             }}
           >
             <option value="">{t("i_choose")}</option>
-            {rooms.map((item) => (
+            {roomList.map((item) => (
               <option key={item.id} value={item.id}>
-                {item.propertyName} · {item.unitLabel}{item.label ? ` ${item.label}` : ""}
+                {item.propertyName} · {item.unitLabel}{item.label ? ` ${item.label}` : ""}{item.note ? ` · ${item.note}` : ""}
               </option>
             ))}
           </select>
+          {!renewal && roomList.some((item) => item.id === roomId && item.isLet) ? <p className="hint" role="status" data-testid="lease-room-let">{letCopy.next}</p> : null}
         </div>
       </div>
       <div hidden={step !== 2}>
@@ -794,6 +809,11 @@ export function LeaseWizard({
                 <td>{t("i_rent_label")}</td>
                 <td data-testid="lease-confirm-rent">{money(Number(rent), summary?.currency ?? currency, locale)}</td>
               </tr>
+              {firstPeriod?.prorated ? <tr>
+                <td>{firstCopy.summary}</td>
+                <td data-testid="lease-confirm-first-rent">{money(firstPeriod.rentMinor / 100, firstPeriod.currency, locale)}
+                  <div className="hint">{firstPeriod.periodStart} – {firstPeriod.periodEnd}</div><div className="hint">{firstCopy.formula} ({firstPeriod.days} {firstCopy.days})</div></td>
+              </tr> : null}
               <tr>
                 <td>{t("i_deposit_label")}</td>
                 <td data-testid="lease-confirm-deposit">{confirmDeposit(depositMonths, rent, summary?.currency ?? currency, locale, money)}</td>

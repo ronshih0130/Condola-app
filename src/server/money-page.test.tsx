@@ -509,7 +509,7 @@ function summarySubmit(html: string, state: string) {
 test("MGT-165-AC1: verbatim summary counts bill rows, amount is month overdue remainder, never reports or all-period balance", () => {
   const html = render({ bills: summaryBills });
   const group = summaryGroup(html).replace(/<[^>]*>/g, "");
-  assert.equal(group, "逾期未繳 NT$22,000・1 筆已回報・待確認 1 筆待繳 1 筆");
+  assert.equal(group, "逾期未繳 NT$22,000・1 筆已回報・待確認 1 筆今天到期 1 筆");
   assert.doesNotMatch(group, /90,000|32,000|未到期|已繳|錢包|餘額/);
   assert.equal((summaryGroup(html).match(/<button/g) ?? []).length, 3);
   assert.ok(html.indexOf('class="v3-money-lead"') < html.indexOf('aria-label="需要處理"'));
@@ -558,7 +558,7 @@ test("MGT-165-AC3: zero selected rows uses the approved month sentence and keeps
     const html = render(data);
     assert.match(html, /11 月沒有應繳的帳單。/);
     assert.equal(summarySubmit(html, state).tab, "all");
-    assert.match(summaryGroup(html).replace(/<[^>]*>/g, ""), new RegExp(state === "overdue" ? "NT\\$0・0 筆" : `${state === "reported" ? "已回報・待確認" : "待繳"} 0 筆`));
+    assert.match(summaryGroup(html).replace(/<[^>]*>/g, ""), new RegExp(state === "overdue" ? "NT\\$0・0 筆" : `${state === "reported" ? "已回報・待確認" : "今天到期"} 0 筆`));
   }
 });
 
@@ -839,4 +839,11 @@ test("MGT-200-AC6: a visit from 月結 keeps its month in every link and offers 
   for (const value of [...from.matchAll(/name="returnTo" value="([^"]*)"/g)]) assert.match(value[1], /&amp;close=2025-12$/);
   assert.doesNotMatch(render({ tab: "yours" }), /前往月結|close=/, "without a visit from 月結 the page is unchanged");
   assert.doesNotMatch(render({ close: "2025-12", session: { ...session, role: "manager" } }), /前往月結/, "a manager can't close a month");
+});
+
+test("after-start 12/23: nothing due today is no filter, but the one that is chosen stays so that it can be left", () => {
+  const none = { ...summaryBills, counts: { ...bills.counts, due_today: 0 } };
+  assert.doesNotMatch(render({ bills: none }), /money-summary-due_today/);
+  assert.match(render({ bills: none, tab: "needs_due_today" }), /aria-pressed="true"[^>]*data-testid="money-summary-due_today"/);
+  assert.match(render({ bills: summaryBills }), /money-summary-due_today/);
 });

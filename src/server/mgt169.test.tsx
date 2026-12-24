@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { PayConfirmDrawer } from "../components/v3/m/money/confirm-panel";
 import { MoneyPage } from "../components/v3/m/money/money";
-import { BillsFailed, BillsLoading, BillsPage } from "../components/v3/m/money/bills";
+import { BillsFailed, BillsLoading, BillsMaking, BillsPage } from "../components/v3/m/money/bills";
 import { NoBills, TodayPage } from "../components/v3/m/today/today";
 import { statusTones } from "../components/v3/status-tone";
 import { mgt169Copy } from "../i18n/lanes/brand-v3-mgt169";
@@ -300,6 +300,30 @@ test("Codex r1 #2: a generated bill without its amount is never totalled or show
   const html = page([row(1, "generated", null)], true);
   assert.doesNotMatch(html, /NT\$0\b/);
   assert.match(html, /12 月帳單已產生：1 份租約，應繳 —。/);
+});
+test("after-start 12/23: in the wide table the opened 看紀錄 has a row of its own, 來源 keeps only the link; the narrow list opens it inside the bill", () => {
+  const history = { leaseId: id(9), data: { state: "ready" as const, lines: [{ id: id(11), tenant: "王小明", amountMinor: "1000000", currency: "TWD", at: "2026-11-13T02:05:00.000000Z", reason: "金額不符，請補繳差額。" }] } };
+  const html = money({ payConfirm: true, bills: bills([bill("overdue", id(9))], []), changes: { ...changes, rejectedLog: [id(9)] }, rejectedHistory: history });
+  const wide = html.slice(html.indexOf('data-testid="money-wide"')).split("</table>")[0], narrow = html.replace(wide, "");
+  const source = wide.match(/<td class="v3-wide-source">.*?<\/td>/)![0];
+  assert.match(source, /看紀錄<\/a>/); assert.doesNotMatch(source, /金額不符/);
+  const own = wide.match(/<tr data-testid="money-wide-below"><td colSpan="9">.*?<\/td><\/tr>/)![0];
+  assert.match(strip(own), /王小明送出回報 NT\$10,000 未通過金額不符，請補繳差額。/);
+  assert.equal(wide.match(/<th /g)!.length, 9);
+  assert.match(narrow, /金額不符，請補繳差額。/);
+  assert.doesNotMatch(money({ payConfirm: true, bills: bills([bill("overdue", id(9))], []), changes: { ...changes, rejectedLog: [id(9)] } }), /money-wide-below/, "nothing is opened");
+});
+test("after-start 12/23: 帳單預覽 goes from this month to the next and back, never to an earlier one, and says that it is working", () => {
+  const months = (month: string, current?: string) => [...renderToStaticMarkup(<BillsPage view={billsView({ ...preview([row(1, "ready", "3000000")]), month }, false)} locale="zh-TW" posting action={async () => {}} current={current} />)
+    .matchAll(/href="(\/m\/payments\/bills\?month=[^"]+)"[^>]*>([‹›])</g)].map(m => `${m[2]}${m[1].slice(-7)}`);
+  assert.deepEqual(months("2026-12", "2026-12"), ["›2027-01"], "earlier months may be paid from before Condola");
+  assert.deepEqual(months("2027-01", "2026-12"), ["‹2026-12"]);
+  assert.deepEqual(months("2026-10", "2026-12"), ["›2026-11"], "from an earlier address only forward");
+  assert.deepEqual(months("2026-12"), []);
+  // MGT-169-AC9: how many this run makes, in the place of the small line.
+  const making = (n: number, pending: boolean, locale: "zh-TW" | "en" = "zh-TW") => strip(renderToStaticMarkup(<BillsMaking n={n} pending={pending} locale={locale}><p>此次僅產生租金</p></BillsMaking>));
+  assert.deepEqual([making(12, true), making(1, true), making(12, false)], ["正在產生 12 份帳單，請稍候。", "正在產生 1 份帳單，請稍候。", "此次僅產生租金"]);
+  assert.deepEqual([making(12, true, "en"), making(1, true, "en")], ["Generating 12 bills. Please wait.", "Generating 1 bill. Please wait."]);
 });
 test("Codex r1 #3 / r2 #1 (MGT-169-AC3): 看紀錄 stays on the row whenever the lease has a rejected report, also after a newer report; the temporary line follows its own rule; OFF none", () => {
   const history = { leaseId: id(9), data: { state: "ready" as const, lines: [{ id: id(11), tenant: "王小明", amountMinor: "1000000", currency: "TWD", at: "2026-11-13T02:05:00.000000Z", reason: "金額不符，請補繳差額。" }] } };

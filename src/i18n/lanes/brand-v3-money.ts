@@ -43,5 +43,5 @@ export const moneyPageCopy = (locale: Locale) => ({
 // English summary copy has not been approved in Round 25; omit rather than invent a translation.
 export const moneySummaryCopy = (locale: Locale) => locale === "zh-TW" ? {
   group: "需要處理", overdue: "逾期未繳 {amount}・{count} 筆", reported: "已回報・待確認 {count} 筆",
-  due_today: "待繳 {count} 筆", emptyMonth: "{month} 月沒有應繳的帳單。",
+  due_today: "今天到期 {count} 筆", emptyMonth: "{month} 月沒有應繳的帳單。",
 } : null;

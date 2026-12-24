@@ -129,7 +129,8 @@ test("PLT-53 rules P1–P5: holder, step, since and exactness; a staff-entered p
   const m = r.mine[0];
   assert.deepEqual({ rule: m.rule, holder: m.holder, step: m.step, since: m.since, sinceExact: m.sinceExact, timezone: m.timezone, amountMinor: m.amountMinor, currency: m.currency, leaseId: m.leaseId, tenantName: m.tenantName },
     { rule: "P1", holder: "manager", step: "confirm_payment", since: "2090-01-05T03:00:00.000000Z", sinceExact: true, timezone: "Asia/Taipei", amountMinor: 3200000, currency: "TWD", leaseId: a.lease, tenantName: "Synthetic tenant" });
-  assert.match(m.place, /樓 A$/);
+  const unit = (await query<{ label: string }>("SELECT u.label FROM leases l JOIN units u ON u.id = l.unit_id WHERE l.id = $1", [a.lease])).rows[0].label;
+  assert.ok(m.place.endsWith(` 樓 ${unit} A`), "property, unit and room: two units can both have a room A");
   const t2 = r.others[0];
   assert.deepEqual({ rule: t2.rule, holder: t2.holder, step: t2.step, sinceExact: t2.sinceExact }, { rule: "P2", holder: "tenant", step: "re_report", sinceExact: false });
 });

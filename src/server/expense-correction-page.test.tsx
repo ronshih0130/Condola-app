@@ -48,14 +48,15 @@ async function page(file: string, { v3 = true, item = row, found = overview(), q
     "@/components/ui": { ErrorBanner: none, PageHeader: ({ title, crumb }: { title: string; crumb: React.ReactNode }) => <h1>{title}{crumb}</h1>, expenseCategoryKey: parts.keys, expenseStatusClass: () => "", expenseStatusKey: () => "i_save" },
     "@/server/brand-v3": { brandV3ReadForOrg: async () => v3, brandV3EnabledForOrg: async () => v3 }, "@/server/expense-correction-action": {}, "@/server/expense-correction-view": view, "@/server/money": { taipeiToday: () => "2027-01-09" },
     "@/components/v3/m/expenses/included": { ExpenseIncluded: ({ children }: { children: React.ReactNode }) => children }, "@/server/report-left-over": { readExpensesLeft: async () => { assert.ok(v3, "2.0 reads nothing new"); return new Map(); } },
-    "@/server/perms": { can: () => may }, "@/server/auth-actions": {}, "@/server/format": format, "@/server/sandbox-data": { displaySampleName: (name: string) => name }, "@/server/session": { getSession: async () => session },
+    "@/server/perms": { can: () => may, noPermHref: () => null }, "@/components/management-empty-state": { ManagementEmptyState: none },
+    "@/components/rf": { RfTable: ({ children }: { children: React.ReactNode }) => <table>{children}</table>, Cell: ({ children }: { children: React.ReactNode }) => <td>{children}</td> }, "@/server/auth-actions": {}, "@/server/format": format, "@/server/sandbox-data": { displaySampleName: (name: string) => name }, "@/server/session": { getSession: async () => session },
     "@/server/statement-corrections": { readExpenseCorrections: async () => { assert.ok(v3, "2.0 reads nothing new"); return new Map(found ? [["e1", found]] : []); },
       unpaidBillFor: async (_: unknown, run: string) => run === "run" ? { property: "Synthetic", unit: "1F", unitId: "u", amount: null, currency: "TWD", from: "2026-12-01", to: "2026-12-31", older: found?.older ?? [] } : null },
-    "@/server/expenses": { EXPENSE_CATEGORIES: ["repair"], expenseCanBeApproved: () => false, expenseFormOptions: async () => ({ properties: [], units: [], vendors: [] }), getExpense: async () => item, majorInput: (minor: string | number) => String(Number(minor) / 100) },
+    "@/server/expenses": { listExpenses: async () => [item], EXPENSE_CATEGORIES: ["repair"], expenseCanBeApproved: () => false, expenseFormOptions: async () => ({ properties: [], units: [], vendors: [] }), getExpense: async () => item, majorInput: (minor: string | number) => String(Number(minor) / 100) },
   };
   return renderToStaticMarkup(await compile<Page>(file, mocks).default({ params: Promise.resolve({ id: "e1" }), searchParams: Promise.resolve(query) }));
 }
-const EXPENSE = "src/app/m/expenses/[id]/page.tsx", CORRECT = "src/app/m/expenses/[id]/correct/page.tsx", BILL = "src/app/m/expenses/bill/page.tsx";
+const EXPENSE = "src/app/m/expenses/[id]/page.tsx", CORRECT = "src/app/m/expenses/[id]/correct/page.tsx", BILL = "src/app/m/expenses/bill/page.tsx", LIST = "src/app/m/expenses/page.tsx";
 const to = (where: string) => (error: unknown) => (error as { to?: string }).to === where;
 
 test("AC8f: a reported expense has 更正 in place of the old hint, also after its month is closed; 2.0 keeps the old hints", async () => {
@@ -79,6 +80,21 @@ test("AC8f: a reported expense has 更正 in place of the old hint, also after i
   await assert.rejects(page(BILL, { found: older, query: { run: "run" } }), to("/m/rent/utilities?run=run"));
   const free = await page(EXPENSE, { item: { ...row, on_issued: false }, found: overview({ reported: [] }) });
   assert.ok(!free.includes("/correct") && free.includes("expense-void-form"));
+});
+
+test("after-start 12/23: the list says what the expense's own page offers: 更正 once a report has the amount, 查看 where only an older one has it", async () => {
+  const t = i18n.makeT("zh-TW"), c = staff.expenseCorrectStaffCopy("zh-TW");
+  const button = async (options: Parameters<typeof page>[1]) => (await page(LIST, options)).match(/href="\/m\/expenses\/e1">([^<]*)</)![1];
+  assert.equal(await button({}), c.correct);
+  assert.equal(await button({ found: corrected }), c.correct);
+  assert.equal(await button({ found: overview({ older: ["2026-12"] }) }), t("i_expense_open"));
+  assert.equal(await button({ found: overview({ reported: [] }) }), t("i_edit"), "in no issued report");
+  assert.equal(await button({ item: { ...row, status: "submitted" } }), t("i_edit"));
+  assert.equal(await button({ item: { ...row, status: "void" } }), t("i_expense_open"));
+  assert.equal(await button({ v3: false, found: null }), t("i_edit"), "2.0 as before");
+  // The same answer as the page behind it.
+  for (const found of [overview(), corrected, overview({ older: ["2026-12"] }), overview({ reported: [] })])
+    assert.equal(await button({ found }) === c.correct, (await page(EXPENSE, { found })).includes('href="/m/expenses/e1/correct"'));
 });
 
 test("AC8m, AC8i: the correction under the amount, its history, and who may record a return", async () => {
