@@ -4,6 +4,7 @@ import { brandV3EnabledForOrg } from "../brand-v3";
 import { svc } from "../db";
 import { FlowError } from "../errors";
 import { can } from "../perms";
+import { HOLD_LIMIT } from "../person-lock";
 import { isUuid } from "../repair-rules";
 import { assertStaff, type Session } from "../types";
 import { displayVendorPhone } from "../vendor-repair-rules";
@@ -66,7 +67,7 @@ export async function cancelVendorLine(session: Session, input: { contactId: str
         try {
           // app.b135b_admit_admin accepts only a transaction that says which company it is for.
           await c.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
-          return (await c.query<{ cancelled: boolean }>("SELECT app.ven33_cancel($1,$2,$3,$4,$5,$6) AS cancelled",
+          return (await c.query<{ cancelled: boolean }>(`SELECT ${HOLD_LIMIT}, app.ven33_cancel($1,$2,$3,$4,$5,$6) AS cancelled`,
             [session.orgId, session.liveOrgId, session.environment, session.sessionId, input.contactId, input.linkId])).rows[0].cancelled;
         } catch (error) {
           const { code, message } = error as { code?: string; message?: string };

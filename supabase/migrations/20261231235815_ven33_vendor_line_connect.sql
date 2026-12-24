@@ -345,21 +345,25 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 DECLARE v_actor uuid; k record; a app.b026_vendor_accounts; v_made boolean; v_own boolean; v_notices uuid[]; v_attempts uuid[]; r record; v_end record;
 BEGIN
   IF current_setting('transaction_isolation') <> 'read committed' THEN RAISE EXCEPTION 'Retry transaction' USING ERRCODE = '40001'; END IF;
-  v_actor := app.b135b_admit_admin(p_org, p_live, p_env, p_session);
+  -- The order of src/server/person-lock.ts: the LINE account and the contact, the person, then the company and the sessions. So who asks
+  -- is checked in the middle. Nothing is written before that.
   PERFORM pg_advisory_xact_lock(hashtextextended('b026/accounts/' || p_org::text, 0));
   SELECT l.id, l.contact_id, l.linked_at, i.id AS identity, i.user_id, i.provider_user_hash AS hash, i.line_channel_id AS channel INTO k
     FROM public.line_account_links l JOIN app.b033_line_identities i ON i.id = l.login_identity_id
     WHERE l.org_id = p_org AND l.id = p_link AND l.contact_id = p_contact AND l.persona = 'vendor';
-  IF NOT FOUND THEN RAISE EXCEPTION 'notFound' USING ERRCODE = 'P0078'; END IF;
-  PERFORM app.lock_line_owner('line', k.hash);
-  PERFORM 1 FROM app.b033_line_identities WHERE id = k.identity FOR UPDATE;
-  PERFORM 1 FROM public.contacts WHERE org_id = p_org AND id = p_contact FOR UPDATE;
-  SELECT * INTO a FROM app.b026_vendor_accounts WHERE org_id = p_org AND contact_id = p_contact AND user_id = k.user_id FOR UPDATE;
-  PERFORM app.b041_lock_principal(k.user_id);
+  IF FOUND THEN
+    PERFORM app.lock_line_owner('line', k.hash);
+    PERFORM 1 FROM app.b033_line_identities WHERE id = k.identity FOR UPDATE;
+    PERFORM 1 FROM public.line_account_links WHERE id = k.id FOR UPDATE;
+    PERFORM 1 FROM public.contacts WHERE org_id = p_org AND id = p_contact FOR UPDATE;
+    SELECT * INTO a FROM app.b026_vendor_accounts WHERE org_id = p_org AND contact_id = p_contact AND user_id = k.user_id FOR UPDATE;
+    PERFORM 1 FROM auth.users WHERE id = k.user_id FOR NO KEY UPDATE;
+  END IF;
+  v_actor := app.b135b_admit_admin(p_org, p_live, p_env, p_session);
+  IF k.id IS NULL THEN RAISE EXCEPTION 'notFound' USING ERRCODE = 'P0078'; END IF;
   IF app.ven33_cancelled(k.id) THEN RETURN false; END IF;
   -- The person left by themselves, or somebody else is connected by now.
-  PERFORM 1 FROM public.line_account_links WHERE id = k.id AND status = 'linked' AND unlinked_at IS NULL FOR UPDATE;
-  IF NOT FOUND THEN RAISE EXCEPTION 'changed' USING ERRCODE = 'P0078'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.line_account_links WHERE id = k.id AND status = 'linked' AND unlinked_at IS NULL) THEN RAISE EXCEPTION 'changed' USING ERRCODE = 'P0078'; END IF;
 
   -- Messages the vendor still waits for don't go out any more. While the connection is still there, app.line_now_end says what each one
   -- was: one the vendor should have got ends with the line that staff read, never without a word. One that LINE is being asked about

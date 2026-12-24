@@ -154,7 +154,7 @@ test("AC2: the visit to LINE says what it is for", async () => {
 function agreePage(answer: () => Response) {
   const box = () => ({ checked: false }), button = { disabled: false }, error = { hidden: true };
   const form: { onsubmit?: (event: { preventDefault(): void }) => Promise<void>; querySelector: () => typeof button } = { querySelector: () => button };
-  const nodes: Record<string, unknown> = { "connect-data": { textContent: JSON.stringify({ csrf: "c", flow: "f", termsVersion: "t1", privacyVersion: "p1" }) },
+  const nodes: Record<string, unknown> = { "connect-data": { textContent: JSON.stringify({ csrf: "c", flow: "f", shownTerms: "s" }) },
     "connect-form": form, "connect-error": error, "connect-terms": box(), "connect-line": box() };
   const sent: Record<string, string>[] = [], went: string[] = [];
   runInNewContext(readFileSync("public/vendor-line-connect.js", "utf8"), { document: { getElementById: (id: string) => nodes[id] }, JSON, Error,
@@ -162,12 +162,12 @@ function agreePage(answer: () => Response) {
     fetch: async (_url: string, init: { body: string }) => { sent.push(JSON.parse(init.body) as Record<string, string>); return answer(); } });
   return { sent, went, button, error, tick: (id: string) => { (nodes[id] as { checked: boolean }).checked = true; }, press: () => form.onsubmit!({ preventDefault() {} }) };
 }
-test("AC2: nothing leaves the page before both boxes are ticked; the versions on the page are the ones sent", async () => {
+test("AC2: nothing leaves the page before both boxes are ticked; the checksums on the page are the ones sent", async () => {
   const p = agreePage(() => Response.json({ next: `/v/${token}?line=connected` }));
   await p.press(); p.tick("connect-terms"); await p.press();
   assert.deepEqual(p.sent, []);
   p.tick("connect-line"); await p.press();
-  assert.deepEqual(p.sent, [{ csrf: "c", flow: "f", terms: "true", line: "true", termsVersion: "t1", privacyVersion: "p1" }]);
+  assert.deepEqual(p.sent, [{ csrf: "c", flow: "f", terms: "true", line: "true", shownTerms: "s" }]);
   assert.deepEqual(p.went, [`/v/${token}?line=connected`]);
 });
 test("AC2: other terms meanwhile show the page again; an error or a foreign address stays here and can be tried again", async () => {

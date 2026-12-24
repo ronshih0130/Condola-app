@@ -148,8 +148,8 @@ const shown = async (jar: Jar) => { const response = await page(request("/v/conn
 async function agree(jar: Jar, over: Record<string, string> = {}) {
   const { status: code, html } = await shown(jar);
   assert.equal(code, 200);
-  const { flow } = JSON.parse(/id="connect-data">([^<]+)</.exec(html)![1]);
-  const response = await agreeRoute(request("/v/connect", jar, { flow, terms: "true", line: "true", termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION, ...over }));
+  const { flow, shownTerms } = JSON.parse(/id="connect-data">([^<]+)</.exec(html)![1]);
+  const response = await agreeRoute(request("/v/connect", jar, { flow, terms: "true", line: "true", shownTerms, ...over }));
   if (response.ok) take(jar, response);
   return { status: response.status, next: response.ok ? (await response.json()).next as string : null };
 }
@@ -203,7 +203,7 @@ test("AC2: nothing is written before 「同意並開啟」: closing the page, go
   assert.deepEqual(await line(j), { state: "offer" }, "back on the job");
   assert.deepEqual(await written(), before, "opened, closed and gone back");
   for (const missing of ["terms", "line"]) assert.equal((await agree(jar, { [missing]: "false" })).status, 403, missing);
-  assert.equal((await agree(jar, { termsVersion: "1999-01-01" })).status, 409);
+  for (const other of ["", `${"0".repeat(64)}.${"0".repeat(64)}`]) assert.equal((await agree(jar, { shownTerms: other })).status, 409, "other texts than the ones shown");
   assert.deepEqual(await written(), before, "not both agreed");
   await db.query("UPDATE app.b033_line_flows SET expires_at=now()-interval '1 second' WHERE verified_hash IS NOT NULL");
   assert.deepEqual([(await shown(jar)).status, (await shown(jar)).next], [303, `/v/${j.token}?line=error`]);

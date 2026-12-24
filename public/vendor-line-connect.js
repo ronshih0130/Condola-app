@@ -10,7 +10,7 @@
   try {
    const response = await fetch("/v/connect", { method: "POST", credentials: "same-origin", cache: "no-store", referrerPolicy: "no-referrer",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ csrf: config.csrf, flow: config.flow, terms: "true", line: "true", termsVersion: config.termsVersion, privacyVersion: config.privacyVersion }) });
+    body: JSON.stringify({ csrf: config.csrf, flow: config.flow, terms: "true", line: "true", shownTerms: config.shownTerms }) });
    // The terms changed while the page was open: show the new ones, unticked.
    if (response.status === 409) { location.reload(); return; }
    if (!response.ok) throw new Error("unavailable");

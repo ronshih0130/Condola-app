@@ -826,7 +826,7 @@ type VendorReturn = { next: string; token?: undefined } | { next: string; token:
  | { next: string; cookieMaxAge: number; subject: string | null };
 async function vendorReturnOn(c: Client, f: LineFlow, job: VendorJobFlow, meta: RequestMeta, auth: AuthInput): Promise<VendorReturn> {
  const leave = async (next: string) => { await c.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE id=$1", [f.id]); return { next }; };
- const match = async () => (await c.query<{ result: { userId: string; identityId: string } }>("SELECT app.b101_match($1,$2) result", [f.id, brandV2Enabled()])).rows[0].result;
+ const match = async () => (await c.query<{ result: { userId: string; identityId: string } }>(`SELECT ${HOLD_LIMIT}, app.b101_match($1,$2) result`, [f.id, brandV2Enabled()])).rows[0].result;
  if (job.purpose === "settings") {
   if (!(await c.query(`SELECT 1 FROM line_account_links l JOIN app.b033_line_identities i ON i.id=l.login_identity_id
    WHERE l.org_id=$1 AND l.contact_id=$2 AND l.persona='vendor' AND l.status='linked' AND l.unlinked_at IS NULL
