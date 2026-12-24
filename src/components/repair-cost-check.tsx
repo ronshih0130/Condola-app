@@ -9,7 +9,8 @@ import { ownerPartOf } from "@/server/repair-cost-rules";
 
 /** Brand 3.0's classes. A page with another look passes its own. */
 const LOOK = { field: "fg", label: "f", input: "inp", button: "btn pri", note: "small", wrong: "errmsg" };
-export type CostLook = typeof LOOK;
+/** `form` also takes the place of the heading: that page says 「核對費用」 itself. */
+export type CostLook = typeof LOOK & { form?: string };
 
 type Check = {
   /** `actionConfirmVendor`. */
@@ -33,7 +34,7 @@ export function RepairCostCheck(props: Check) {
   return <CostForm key={`${props.savedPayer}:${props.savedCost}`} {...props} />;
 }
 
-function CostForm({ action, ticketId, jobId, savedPayer, savedCost, reportedCost, currency, locale, look = LOOK }: Check) {
+function CostForm({ action, ticketId, jobId, savedPayer, savedCost, reportedCost, currency, locale, look = LOOK as CostLook }: Check) {
   const t = makeT(locale), id = useId(), select = useRef<HTMLSelectElement>(null);
   const [payer, setPayer] = useState(savedPayer);
   const cost = savedCost ?? reportedCost, none = payer === "undecided";
@@ -43,8 +44,8 @@ function CostForm({ action, ticketId, jobId, savedPayer, savedCost, reportedCost
     saved: moneyLabel(cost, currency, locale), reported: moneyLabel(reportedCost, currency, locale) })}</p>;
   const note = none ? "i_expense_payer" : payer === "manager" ? "i_cost_manager_note" : payer === "tenant" ? "i_cost_tenant_note" : null;
   return (
-    <form action={action} data-testid="repair-cost-check">
-      <h4>{t("i_cost_check")}</h4>
+    <form className={look.form} action={action} data-testid="repair-cost-check">
+      {look.form ? null : <h4>{t("i_cost_check")}</h4>}
       <input type="hidden" name="ticketId" value={ticketId} />
       <input type="hidden" name="jobId" value={jobId} />
       <input type="hidden" name="seenPayer" value={savedPayer} />

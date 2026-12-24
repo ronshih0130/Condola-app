@@ -116,7 +116,7 @@ async function TicketDetailBody({
     }) : null;
   // Brand 4.0: the same reads, drawn by its own page.
   if (relay && await pageBrandV4(session.orgId)) return <StaffRepairRouteV4 session={session} query={query} canWrite={canWrite} canPost={canPost}
-    read={{ detail, relay, dispatch, uploadRecovery, savedExpense, reopenOffer, visitRead, lineNote, reopenedNotes, visitNotice, documents, estimates, approvalNotes, estimateAnswer, proxyAcceptance }} />;
+    read={{ detail, relay, dispatch, uploadRecovery, savedExpense, booked, reopenOffer, visitRead, lineNote, reopenedNotes, visitNotice, documents, estimates, approvalNotes, estimateAnswer, proxyAcceptance }} />;
   return (
     <>
       {relay ? <>
