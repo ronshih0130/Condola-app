@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { startTransition, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useT } from "./locale";
 import { PaymentMonthNote } from "./v3/m/money/payment-month-note";
 import type { Locale } from "../i18n";
+import { sameBillCopy } from "../i18n/lanes/brand-v3-same-bill";
 import { OnceSubmit } from "./once-submit";
 
 type Option = { id: string; name: string };
@@ -21,6 +22,7 @@ export function ExpenseForm({
   submitLabel,
   locale,
   monthNote = "always",
+  check,
 }: {
   action: (formData: FormData) => void | Promise<void>;
   properties: Option[];
@@ -42,14 +44,35 @@ export function ExpenseForm({
   locale: Locale;
   /** "changed": a saved expense keeps its month until its date or property changes. "off": it isn't placed by its date, or the owner doesn't pay it. */
   monthNote?: "always" | "changed" | "off";
+  /** MGT-198-AC7: `ask` says what to read before this is saved, or null. `leave` is the way out beside it. */
+  check?: { ask: (formData: FormData) => Promise<string | null>; leave: ReactNode };
 }) {
   const t = useT();
   const [propertyId, setPropertyId] = useState(defaults.propertyId);
   const [unitId, setUnitId] = useState(defaults.unitId);
   const [incurredOn, setIncurredOn] = useState(defaults.incurredOn);
   const visibleUnits = units.filter((unit) => unit.propertyId === propertyId);
+  const [warning, setWarning] = useState<string | null>(null);
+  const checked = useRef(false), checking = useRef(false);
+  const submit = check && ((event: FormEvent<HTMLFormElement>) => {
+    if (checked.current) { checked.current = false; return; }
+    event.preventDefault();
+    if (checking.current) return;
+    checking.current = true;
+    const form = event.currentTarget, sent = new FormData(form);
+    startTransition(async () => {
+      // A warning only: without an answer it is saved as before.
+      const text = await check.ask(sent).catch(() => null);
+      // A browser ignores a second submit while the first one's event still runs.
+      await new Promise((done) => setTimeout(done));
+      checking.current = false;
+      if (text) { setWarning(text); return; }
+      checked.current = true;
+      form.requestSubmit();
+    });
+  });
   return (
-    <form className="card pad" action={action} data-testid="expense-form" style={{ maxWidth: 640 }}>
+    <form className="card pad" action={action} onSubmit={submit} onChange={check && (() => { checked.current = false; setWarning(null); })} data-testid="expense-form" style={{ maxWidth: 640 }}>
       {defaults.id ? <input type="hidden" name="expenseId" value={defaults.id} /> : null}
       <div className="fg">
         <label className="f">{t("i_col_property")}</label>
@@ -150,7 +173,14 @@ export function ExpenseForm({
         <label className="f">{t("i_note")}</label>
         <input className="inp" name="note" data-testid="expense-note" defaultValue={defaults.note} />
       </div>
-      <OnceSubmit className="btn pri" testId="expense-save" label={submitLabel} />
+      {check && warning ? <div className="alert warn" role="alert" data-testid="same-bill">
+        <p style={{ marginTop: 0 }}>{warning}</p>
+        <div className="row">
+          {check.leave}
+          <button className="btn" type="button" data-testid="same-bill-keep" onClick={(event) => { checked.current = true; event.currentTarget.form?.requestSubmit(); }}>{sameBillCopy(locale).keep}</button>
+        </div>
+      </div> : null}
+      <div hidden={!!warning}><OnceSubmit className="btn pri" testId="expense-save" label={submitLabel} /></div>
     </form>
   );
 }

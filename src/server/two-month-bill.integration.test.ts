@@ -11,6 +11,7 @@ import { addDays, monthBounds } from "./money";
 import { addMonth } from "./owner-fee-rules";
 import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures";
 import { calculateStatement } from "./statement-calculation";
+import { sameTaipowerBill, type ExpenseAsked } from "./same-bill";
 import { recordTaipowerBill } from "./taipower-bill";
 import type { Session } from "./types";
 import { confirmElectricityReview, openElectricity, reviewElectricity, typedElectricity } from "./utility-correction";
@@ -178,4 +179,17 @@ test("T5: own meter, the tenant changes in the first month: both parts and the o
   assert.deepEqual(amount, { [x.lease]: 2400 * 15 / days | 0, [following]: 2400 * (days - 15) / days | 0 });
   assert.equal(await onBill(x, M3, following), amount[following], "the former tenant's part goes through 退租結算");
   assert.deepEqual(await deducted(x), [0, 6400, 0]);
+});
+
+test("MGT-198-AC7: an expense that may be the same Taipower bill is named before it is saved, by its days, and nothing else is", async () => {
+  const x = await home("submeter"), ask = (over: Partial<ExpenseAsked> = {}) => sameTaipowerBill(admin, { propertyId: x.property, unitId: "", category: "utility", note: "", day: `${M1}-20`, ...over });
+  assert.equal(await ask(), null, "no bill yet");
+  const run = await register(x, BOTH, { pairs: [[0, 640], [0, 0]], bill: 6400 });
+  const bill = { days: BOTH, amountMinor: 640000, currency: "TWD" };
+  assert.deepEqual([await ask(), await ask({ day: `${M2}-02`, unitId: x.unit }), await ask({ category: "other", note: "11 月電費" })], [bill, bill, bill]);
+  for (const over of [{ day: `${M3}-01` }, { note: "自來水費" }, { category: "repair", note: "修水管" }, { propertyId: randomUUID() }, { day: "" }]) assert.equal(await ask(over), null, JSON.stringify(over));
+  await h.db.query("UPDATE expenses SET status='void' WHERE utility_run_id=$1", [run]);
+  assert.equal(await ask(), null, "a bill that was voided");
+  const own = await home("submeter", "owner");
+  assert.equal(await ask({ propertyId: own.property }), "owner");
 });

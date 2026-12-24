@@ -240,3 +240,29 @@ test("MGT-200-AC7: before the owner's first report the note names that report, f
   await money.getByLabel("金額（必填）").fill("2000"); await money.getByRole("button", { name: "儲存" }).click();
   assert.equal(await page.getByTestId("payment-month-saved").textContent(), "此屋主的報表從 12 月開始，此筆款項因此計入 12 月的報表。");
 });
+
+test("MGT-198-AC7: the same Taipower bill once more: the warning comes before saving, another one is saved once, and a failed check never stops it", { timeout: 120000 }, async t => {
+  const open = () => mount(t, `import React from 'react'; import {createRoot} from 'react-dom/client';
+    import {ExpenseForm} from './src/components/expense-form';
+    window.saved=[];window.checks=[];
+    const defaults={propertyId:'p',unitId:'',category:'utility',amount:'',incurredOn:'2026-12-22',vendorName:'',note:''};
+    const ask=async f=>{window.checks.push(f.get('note'));if(f.get('note')==='offline')throw new Error('offline');return f.get('note').includes('台電')?'WARNING':null;};
+    createRoot(document.getElementById('root')).render(<ExpenseForm action={f=>{window.saved.push(f.get('note'))}} check={{ask,leave:<a href="/m/expenses">不記入</a>}} properties={[{id:'p',name:'測試物件'}]} units={[]} vendors={[]} categories={[{value:'utility',label:'水電'}]} defaults={defaults} lockFinancial={false} submitLabel="儲存支出" locale="zh-TW"/>);`);
+  const page = await open(), save = page.getByTestId("expense-save"), warning = page.getByTestId("same-bill");
+  const saved = (of = page) => of.evaluate(() => (window as unknown as { saved: string[] }).saved);
+  const write = async (note: string) => { await page.getByTestId("expense-amount").fill("6400"); await page.getByTestId("expense-note").fill(note); };
+  await write("台電 11-12 月"); await save.click(); await warning.waitFor();
+  assert.match((await warning.textContent())!, /WARNING.*不記入.*這是另一筆，仍要記入/);
+  assert.deepEqual(await saved(), []);
+  assert.equal(await save.isVisible(), false, "one way to save it, and it says what it does");
+  await page.getByTestId("expense-note").fill("台電"); assert.equal(await warning.count(), 0, "changed: asked again");
+  await save.click(); await warning.waitFor(); await page.getByTestId("same-bill-keep").click();
+  await page.waitForFunction(() => (window as unknown as { saved: string[] }).saved.length === 1);
+  assert.deepEqual(await saved(), ["台電"]);
+  for (const note of ["清潔", "offline"]) {
+    const fresh = await open();
+    await fresh.getByTestId("expense-amount").fill("6400"); await fresh.getByTestId("expense-note").fill(note); await fresh.getByTestId("expense-save").click();
+    await fresh.waitForFunction(() => (window as unknown as { saved: string[] }).saved.length > 0);
+    assert.deepEqual([await saved(fresh), await fresh.getByTestId("same-bill").count()], [[note], 0]);
+  }
+});
