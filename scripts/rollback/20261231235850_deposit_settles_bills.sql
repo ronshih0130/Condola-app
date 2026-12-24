@@ -21,7 +21,7 @@ DO $undo$
 DECLARE fn regprocedure := 'app.b011_edit_draft(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,text,uuid,text,bigint,text,uuid,bigint)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> '055bae1b42c7b39eda4b967b50fb5aa3' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_edit_draft differs from the reviewed text'; END IF;
+  IF md5(body) <> '47950f73c7dba8bbdc16e2cdc6b44d23' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_edit_draft differs from the reviewed text'; END IF;
   amended := body;
   amended := replace(amended, $old$p_op IN ('save_line','add_electricity','add_bill') THEN 'insert'$old$, $new$p_op IN ('save_line','add_electricity') THEN 'insert'$new$);
   amended := replace(amended, $old$  ELSIF p_op='add_bill' THEN
@@ -64,7 +64,7 @@ $new$);
   amended := replace(amended, $old$source record; g app.j32_electricity_registrations; bill public.invoices;
 $old$, $new$source record; g app.j32_electricity_registrations;
 $new$);
-  IF md5(amended) <> 'b694fd2af6b61746985c69e100549695' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_edit_draft was not changed as reviewed'; END IF;
+  IF md5(amended) <> '57c9e350e5285428618978e6680295ad' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_edit_draft was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $undo$;
 

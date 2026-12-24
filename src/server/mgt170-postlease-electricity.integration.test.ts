@@ -404,28 +404,34 @@ test("MGT-170 AC8 next lease inside period: listed for staff to add by hand, no 
  // Spec-Change: MGT-170-AC8 the period stays listed; the automatic takeover is refused as before.
  assert.deepEqual((await view(f)).postLeaseElectricity?.map(p=>[p.registrationId,p.state,p.byHand]),[[g.id,"unbilled",true]]);
  assert.equal((await add(f,o.settlementId,g.id,o.revision)).status,"invalid");
- const p=await plan(f);assert.equal(p.reason,"electricity_changed");assert.equal(p.parts[0].reasonCode,"electricity_after_lease_end");
+ // Spec-Change: MGT-170-AC8 the row on the billing page has the same reason as its part. Before: "electricity_changed", and nothing had changed.
+ const p=await plan(f);assert.equal(p.reason,"electricity_after_lease_end");assert.equal(p.parts[0].reasonCode,"electricity_after_lease_end");
 });
-test("MGT-170 A3b period invoiced on next lease suppresses card even when next starts after period",async()=>{
+test("MGT-170 A3b period invoiced on next lease keeps the former tenant's own share in 退租結算",async()=>{
  const f=await fixture({status:"ended",end:"2030-11-15"}),next=await fixture({target:f,start:"2030-12-01"}),o=await open(f),g=await registration(f,861);
  const n=await registrationOnRun(next,g,861);
  await invoice(next,{source:"utility",kind:"utility",allocation:n.line,amount:861});
- assert.deepEqual((await view(f)).postLeaseElectricity,[]);
- assert.equal((await add(f,o.settlementId,g.id,o.revision)).status,"invalid");
- assert.equal((await plan(f)).reason,"electricity_changed");
+ // Spec-Change: MGT-170-AC8 a deduction settles only the share of its own lease. Before: once the next tenant was billed for the period, the former tenant's electricity disappeared.
+ assert.deepEqual((await view(f)).postLeaseElectricity?.map(p=>[p.registrationId,p.state,p.byHand]),[[g.id,"unbilled",false]]);
+ assert.equal((await plan(f)).reason,"electricity_after_lease_end");
+ assert.equal((await add(f,o.settlementId,g.id,o.revision)).status,"saved");
 });
-test("MGT-170 A3b/C4 next tenant equivalent period cannot invoice after deduction, release permits invoice",async()=>{
+test("MGT-170 A3b/C4 next tenant's own share of a deducted period is billed once, whatever happens to the deduction",async()=>{
  const f=await fixture({status:"ended",end:"2030-11-15"}),o=await open(f),g=await registration(f,861),{sent}=await deduct(f,o,g);
  const next=await fixture({target:f,start:"2030-11-16"}),n=await registrationOnRun(next,g,861);
- assert.deepEqual(await call("j32_deducted_allocations",[n.run]),[g.line,n.line].sort());
- await assert.rejects(invoice(next,{source:"utility",kind:"utility",allocation:n.line,amount:861,start:"2030-11-01",end:"2030-11-30"}),{code:"23514"});
- const i=await invoice(next,{source:"utility",kind:"utility",amount:861,start:"2030-11-01",end:"2030-11-30"});
- await assert.rejects(h.db.query("UPDATE invoice_lines SET allocation_line_id=$1 WHERE invoice_id=$2",[n.line,i]),{code:"23514"});
- const p=await plan(next);assert.equal(p.state,"ready");assert.equal(p.parts.find((p:{sourceId:string})=>p.sourceId===n.id).state,"deducted_from_deposit");
+ // Spec-Change: MGT-170-AC8 a deduction settles only the share of its own lease. Before: the next tenant's share counted as deducted too and couldn't be billed until a correction released it.
+ assert.deepEqual(await call("j32_deducted_allocations",[n.run]),[g.line]);
+ await assert.rejects(invoice(f,{source:"utility",kind:"utility",allocation:g.line,amount:861,start:"2030-11-01",end:"2030-11-30"}),{code:"23514"});
+ const i=await invoice(f,{source:"utility",kind:"utility",amount:861,start:"2030-11-01",end:"2030-11-30"});
+ await assert.rejects(h.db.query("UPDATE invoice_lines SET allocation_line_id=$1 WHERE invoice_id=$2",[g.line,i]),{code:"23514"});
+ const p=await plan(next);assert.equal(p.state,"ready");
+ const part=p.parts.find((p:{sourceId:string})=>p.sourceId===n.id);assert.deepEqual([part.state,part.amountMinor],["ready","861"]);
  const issued=await call("j32_full_bill_issue",[randomUUID(),next.lease,MONTH,p.digest]);assert.equal(issued.status,"created");
- assert.equal((await h.db.query("SELECT count(*)::int n FROM invoice_lines WHERE allocation_line_id=$1",[n.line])).rows[0].n,0);
+ const bills=async()=>(await h.db.query("SELECT amount_minor::text AS amount FROM invoice_lines WHERE allocation_line_id=$1",[n.line])).rows;
+ assert.deepEqual(await bills(),[{amount:"861"}]);
  await correctRemove(f,o.settlementId,sent.revision);
- await h.db.query("UPDATE invoice_lines SET allocation_line_id=$1 WHERE invoice_id=$2",[n.line,i]);
+ assert.deepEqual(await bills(),[{amount:"861"}]);
+ await h.db.query("UPDATE invoice_lines SET allocation_line_id=$1 WHERE invoice_id=$2",[g.line,i]);
 });
 test("MGT-170 C3/C7 mid-month rent-only monthly issue and real utility registration projection",async()=>{
  const f=await fixture({status:"ended",end:"2030-12-15"}),o=await open(f),g=await registration(f,861),{sent}=await deduct(f,o,g);
@@ -462,7 +468,7 @@ for(const shared of [false,true])test("MGT-170 C4 live card projection and serve
  assert.equal((await view(f)).draft.snapshot.lines[0].note,shared?"11/1–11/30，分攤":"11/1–11/30，100 度");
 });
 
-for(const suppression of ["new lease","invoice"] as const)test("MGT-170 C5 send rechecks "+suppression,async()=>{
+for(const suppression of ["new lease","invoice"] as const)test("MGT-170 C5 what happens to the next lease before sending: "+suppression,async()=>{
  const f=await fixture({status:"ended",end:"2030-11-15"}),o=await open(f),g=await registration(f,861);
  const a=await add(f,o.settlementId,g.id,o.revision);assert.equal(a.status,"saved");
  const next=await fixture({target:f,start:suppression==="new lease"?"2030-11-16":"2030-12-01"});
@@ -470,7 +476,8 @@ for(const suppression of ["new lease","invoice"] as const)test("MGT-170 C5 send 
   const n=await registrationOnRun(next,g,861);
   await invoice(next,{source:"utility",kind:"utility",allocation:n.line,amount:861});
  }
- assert.equal((await call("b011_send",[randomUUID(),f.lease,o.settlementId,a.revision,"0","861",1,"0"])).status,"stale");
+ // Spec-Change: MGT-170-AC8 a deduction settles only the share of its own lease. Before: billing the next tenant also stopped the former tenant's settlement.
+ assert.equal((await call("b011_send",[randomUUID(),f.lease,o.settlementId,a.revision,"0","861",1,"0"])).status,suppression==="new lease"?"stale":"saved");
 });
 
 for(const end of ["2030-11-10","2030-11-30"])test("MGT-170 C5 inclusive actual departure wins "+end,async()=>{
@@ -509,37 +516,36 @@ for(const separate of [false,true])test("MGT-170 C1 cross-lease settled projecti
  const n=separate?await registration(next,861):await registrationOnRun(next,g,861);
  assert.equal(n.run!==g.run,separate);
  const no=await open(next);
- assert.deepEqual((await view(next)).postLeaseElectricity,[]);
- assert.equal((await add(next,no.settlementId,n.id,no.revision)).status,"invalid");
- assert.deepEqual(await call("j32_deducted_allocations",[n.run]),separate?[n.line]:[g.line,n.line].sort());
- assert.equal((await utilityRunDetail(staff(),n.run))?.lines.find(l=>l.id===n.line)?.deductedFromDeposit,true);
- assert.equal((await plan(next)).parts.find((p:{sourceId:string})=>p.sourceId===n.id).state,"deducted_from_deposit");
+ // Spec-Change: MGT-170-AC8 a deduction settles only the share of its own lease. Before: the next tenant's share of the period counted as deducted: not listed for them, never billed, and frozen in the registration.
+ assert.deepEqual((await view(next)).postLeaseElectricity?.map(p=>[p.registrationId,p.state,p.byHand]),[[n.id,"unbilled",false]]);
+ const taken=await add(next,no.settlementId,n.id,no.revision);assert.equal(taken.status,"saved");
+ assert.equal((await removeLine(next,no.settlementId,taken.revision,taken.lineId)).status,"saved");
+ assert.deepEqual(await call("j32_deducted_allocations",[n.run]),separate?[]:[g.line]);
+ assert.equal((await utilityRunDetail(staff(),n.run))?.lines.find(l=>l.id===n.line)?.deductedFromDeposit,false);
+ assert.equal((await plan(next)).parts.find((p:{sourceId:string})=>p.sourceId===n.id).state,"pending_confirmation");
  const sync=await call("j32_electricity_sync",[n.run,"confirm"]);
  assert.equal(sync.registered,0);assert.equal(sync.kept,separate?1:2);
- const released=await call("j32_electricity_sync",[n.run,"release"]);
- assert.equal(released.withdrawn,0);assert.equal(released.kept,separate?1:2);
- await assert.rejects(call("j32_electricity_sync",[n.run,"void"]),{code:"P0001",message:"errors.utilityState"});
+ if(!separate)await assert.rejects(call("j32_electricity_sync",[n.run,"void"]),{code:"P0001",message:"errors.utilityState"});
  const otherLine=(await h.db.query("INSERT INTO utility_allocation_lines(org_id,run_id,lease_id,room_id,share_ratio,allocated_usage,amount_minor,bearer) VALUES($1,$2,$3,$4,0.5,100,861,'tenant') RETURNING id",[ORG_ID,n.run,other.lease,other.room])).rows[0].id;
  const count=separate?2:3;
  await h.db.query("UPDATE utility_allocation_lines SET share_ratio=1.0/$2 WHERE run_id=$1",[n.run,count]);
  await h.db.query("UPDATE utility_bills SET total_usage=$2,total_amount_minor=$3 WHERE id=(SELECT utility_bill_id FROM utility_allocation_runs WHERE id=$1)",[n.run,100*count,861*count]);
  await h.db.query("UPDATE utility_allocation_runs SET total_usage=$2,total_amount_minor=$3,inputs=jsonb_build_object('readings',jsonb_build_array(jsonb_build_object('spaceId',$4::text),jsonb_build_object('spaceId',$5::text))) WHERE id=$1",[n.run,100*count,861*count,f.room,other.room]);
- // Both registration lines are settled, so the legacy writer may now take over.
+ // The deducted share is settled. The next tenant's is open now, so complete bills can't be turned off before it is released.
+ await assert.rejects(h.db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"full_bill_v1":false}'::jsonb WHERE id=$1`,[ORG_ID]),{code:"J3214"});
+ const released=await call("j32_electricity_sync",[n.run,"release"]);assert.equal(released.withdrawn,1);assert.equal(released.kept,separate?0:1);
  await h.db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"full_bill_v1":false}'::jsonb WHERE id=$1`,[ORG_ID]);
  const check=await call("j32_electricity_sync",[n.run,"check"]);
- assert.deepEqual(check.frozen,separate?[n.line]:[g.line,n.line].sort());
+ assert.deepEqual(check.frozen,separate?[]:[g.line]);
  await confirmUtilityRun(staff(),n.run);
  const billed=async(line:string)=>(await h.db.query("SELECT count(*)::int n FROM invoice_lines WHERE allocation_line_id=$1",[line])).rows[0].n;
- assert.equal(await billed(n.line),0);assert.equal(await billed(otherLine),1);
- assert.equal((await h.db.query("SELECT count(*)::int n FROM app.j32_electricity_registrations WHERE id=$1",[n.id])).rows[0].n,1);
+ assert.equal(await billed(n.line),1);assert.equal(await billed(otherLine),1);assert.equal(await billed(g.line),0);
  await correctRemove(f,o.settlementId,sent.revision);
- assert.equal((await utilityRunDetail(staff(),n.run))?.lines.find(l=>l.id===n.line)?.deductedFromDeposit,false);
- if(separate)await confirmUtilityRun(staff(),n.run);
- else await invoice(next,{source:"utility",kind:"utility",allocation:n.line,amount:861});
+ await confirmUtilityRun(staff(),n.run);
  assert.equal(await billed(n.line),1);assert.equal(await billed(otherLine),1);
 });
 
-test("MGT-170 C1 equivalent allocation without its own registration is also settled",async()=>{
+test("MGT-170 C1 the next tenant's share without its own registration is registered and billed once",async()=>{
  const f=await fixture({status:"ended",end:"2030-11-15"}),o=await open(f),g=await registration(f,861);
  await deduct(f,o,g);
  const next=await fixture({target:f,start:"2030-11-16"});
@@ -547,15 +553,16 @@ test("MGT-170 C1 equivalent allocation without its own registration is also sett
  await h.db.query("UPDATE utility_allocation_lines SET share_ratio=0.5 WHERE id=$1",[g.line]);
  await h.db.query("UPDATE utility_bills SET total_usage=200,total_amount_minor=1722 WHERE id=(SELECT utility_bill_id FROM utility_allocation_runs WHERE id=$1)",[g.run]);
  await h.db.query("UPDATE utility_allocation_runs SET total_usage=200,total_amount_minor=1722,inputs=jsonb_build_object('readings',jsonb_build_array(jsonb_build_object('spaceId',$2::text))) WHERE id=$1",[g.run,f.unit]);
- assert.deepEqual(await call("j32_deducted_allocations",[g.run]),[g.line,n].sort());
- assert.equal((await utilityRunDetail(staff(),g.run))?.lines.find(l=>l.id===n)?.deductedFromDeposit,true);
+ // Spec-Change: MGT-170-AC8 a deduction settles only the share of its own lease. Before: the next tenant's share counted as deducted even without a registration of its own, and was never billed.
+ assert.deepEqual(await call("j32_deducted_allocations",[g.run]),[g.line]);
+ assert.equal((await utilityRunDetail(staff(),g.run))?.lines.find(l=>l.id===n)?.deductedFromDeposit,false);
  const on=await call("j32_electricity_sync",[g.run,"confirm"]);assert.equal(on.registered,1);assert.equal(on.kept,1);
  assert.equal((await h.db.query("SELECT count(*)::int n FROM app.j32_electricity_registrations WHERE allocation_line_id=$1",[n])).rows[0].n,1);
- assert.deepEqual(await call("j32_deducted_allocations",[g.run]),[g.line,n].sort());
- assert.equal((await h.db.query("SELECT count(*)::int n FROM invoice_lines WHERE allocation_line_id=$1",[n])).rows[0].n,0);
+ assert.deepEqual(await call("j32_deducted_allocations",[g.run]),[g.line]);
+ assert.deepEqual(await call("j32_electricity_sync",[g.run,"release"]),{status:"release",withdrawn:1,kept:1});
  await h.db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"full_bill_v1":false}'::jsonb WHERE id=$1`,[ORG_ID]);
  await confirmUtilityRun(staff(),g.run);
- assert.equal((await h.db.query("SELECT count(*)::int n FROM invoice_lines WHERE allocation_line_id=$1",[n])).rows[0].n,0);
+ assert.deepEqual((await h.db.query("SELECT allocation_line_id AS id FROM invoice_lines WHERE allocation_line_id=ANY($1::uuid[])",[[g.line,n]])).rows,[{id:n}]);
 });
 
 // Use the same historical-run shape as the separate-run C1 regression above:
@@ -576,7 +583,7 @@ async function invoicesFor(line:string){
  return (await h.db.query("SELECT amount_minor::text AS amount FROM invoice_lines WHERE allocation_line_id=$1",[line])).rows;
 }
 
-test("MGT-170 C1 confirm registers a separate deducted successor run and correction restores billability",async()=>{
+test("MGT-170 C1 a separate successor run after a deduction is billed once, also after the correction",async()=>{
  const f=await fixture({status:"ended",end:"2030-11-15"}),o=await open(f),g=await registration(f,861),{sent}=await deduct(f,o,g);
  await retireDeductedRun(g);
  const next=await fixture({target:f,start:"2030-11-16"}),n=await prepareSuccessorRun(next);
@@ -586,21 +593,17 @@ test("MGT-170 C1 confirm registers a separate deducted successor run and correct
  assert.equal((await h.db.query("SELECT status FROM utility_allocation_runs WHERE id=$1",[n.run])).rows[0].status,"posted");
  const registrations=await registrationsFor(n.line);assert.equal(registrations.length,1);
  const id=registrations[0].id;
- assert.deepEqual(await call("j32_deducted_allocations",[n.run]),[n.line]);
+ // Spec-Change: MGT-170-AC8 a deduction settles only the share of its own lease. Before: the next tenant's registration counted as deducted and could be billed only after the correction.
+ assert.deepEqual(await call("j32_deducted_allocations",[n.run]),[]);
  const settled=await plan(next);
  assert.equal(settled.state,"ready");
- const deducted=settled.parts.find((p:{sourceId:string})=>p.sourceId===id);
- assert.equal(deducted.state,"deducted_from_deposit");assert.equal(deducted.amountMinor,null);
- assert.deepEqual(await invoicesFor(n.line),[]);
- await correctRemove(f,o.settlementId,sent.revision);
- assert.deepEqual(await call("j32_deducted_allocations",[n.run]),[]);
- assert.deepEqual(await registrationsFor(n.line),[{id}]);
- const ready=await plan(next);assert.equal(ready.state,"ready");
- const electricity=ready.parts.find((p:{sourceId:string})=>p.sourceId===id);
+ const electricity=settled.parts.find((p:{sourceId:string})=>p.sourceId===id);
  assert.equal(electricity.state,"ready");assert.equal(electricity.amountMinor,"861");
- const issued=await call("j32_full_bill_issue",[randomUUID(),next.lease,MONTH,ready.digest]);assert.equal(issued.status,"created");
+ const issued=await call("j32_full_bill_issue",[randomUUID(),next.lease,MONTH,settled.digest]);assert.equal(issued.status,"created");
  assert.deepEqual(await invoicesFor(n.line),[{amount:"861"}]);
- const repeated=await call("j32_full_bill_issue",[randomUUID(),next.lease,MONTH,ready.digest]);assert.equal(repeated.status,"already_issued");
+ const repeated=await call("j32_full_bill_issue",[randomUUID(),next.lease,MONTH,settled.digest]);assert.equal(repeated.status,"already_issued");
+ await correctRemove(f,o.settlementId,sent.revision);
+ assert.deepEqual(await registrationsFor(n.line),[{id}]);
  assert.deepEqual(await invoicesFor(n.line),[{amount:"861"}]);
 });
 
@@ -621,20 +624,22 @@ for(const kind of ["owner","non-postable","zero"] as const)test("MGT-170 C1 non-
  assert.deepEqual(await call("j32_deducted_allocations",[g.run]),[g.line]);
 });
 
-test("MGT-170 A1 cross-lease deducted registration cannot be withdrawn until correction is sent",async()=>{
+test("MGT-170 A1 a deducted registration cannot be withdrawn until correction is sent, the next tenant's own can",async()=>{
  const f=await fixture({status:"ended",end:"2030-11-15"}),o=await open(f),g=await registration(f,861),{sent}=await deduct(f,o,g);
  const next=await fixture({target:f,start:"2030-11-16"}),n=await registrationOnRun(next,g,861);
- const withdraw=()=>h.db.query("SELECT app.j32_electricity_withdraw($1,'released',$2)",[n.id,USERS.admin]);
- await assert.rejects(withdraw(),{code:"P0001",message:"errors.utilityState"});
- assert.deepEqual(await registrationsFor(n.line),[{id:n.id}]);
- assert.equal((await h.db.query("SELECT count(*)::int n FROM app.j32_electricity_withdrawals WHERE registration_id=$1",[n.id])).rows[0].n,0);
- await correctRemove(f,o.settlementId,sent.revision);
- await withdraw();
+ const withdraw=(id:string)=>h.db.query("SELECT app.j32_electricity_withdraw($1,'released',$2)",[id,USERS.admin]);
+ await assert.rejects(withdraw(g.id),{code:"P0001",message:"errors.utilityState"});
+ assert.deepEqual(await registrationsFor(g.line),[{id:g.id}]);
+ // Spec-Change: MGT-170-AC8 a deduction settles only the share of its own lease. Before: the next tenant's registration couldn't be withdrawn either.
+ await withdraw(n.id);
  assert.deepEqual(await registrationsFor(n.line),[]);
  assert.equal((await h.db.query("SELECT reason FROM app.j32_electricity_withdrawals WHERE registration_id=$1",[n.id])).rows[0].reason,"released");
+ await correctRemove(f,o.settlementId,sent.revision);
+ await withdraw(g.id);
+ assert.deepEqual(await registrationsFor(g.line),[]);
 });
 
-test("MGT-170 C1 first invoice preview and writer omit an equivalent deducted allocation",async()=>{
+test("MGT-170 C1 first invoice preview and writer take the next tenant's own share, never the deducted one",async()=>{
  const f=await fixture({status:"ended",end:"2030-11-15"}),o=await open(f),g=await registration(f,861);
  await deduct(f,o,g);
  // MGT-185a D: reusing the primary tenant the next day makes this a renewal, which has no move-in bill.
@@ -644,19 +649,21 @@ test("MGT-170 C1 first invoice preview and writer omit an equivalent deducted al
  await h.db.query("UPDATE leases SET esign_status='not_sent' WHERE id=$1",[next.lease]);
  assert.equal((await h.db.query("SELECT deposit_hold FROM leases WHERE id=$1",[next.lease])).rows[0].deposit_hold,null);
  const n=await registrationOnRun(next,g,861);
- const ordinary=await registration(next,333,"2030-12-01","2030-12-31");
+ // The first bill takes one share, the largest. The other one goes on the next complete bill.
+ await registration(next,333,"2030-12-01","2030-12-31");
  const consent=buildStoredConsent("signup");
  await h.db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)",[USERS.admin,consent.accepted_at,consent.terms_version,consent.privacy_version,consent.source]);
  const estimate=await moveInPreview(staff(),next.lease);
  assert.ok(estimate);assert.equal(estimate.kind,"estimate");
- assert.deepEqual(estimate.lines.filter(l=>l.type==="utility").map(l=>l.allocation_id),[ordinary.line]);
+ // Spec-Change: MGT-170-AC8 a deduction settles only the share of its own lease. Before: the next tenant's share of the deducted period was left out.
+ assert.deepEqual(estimate.lines.filter(l=>l.type==="utility").map(l=>l.allocation_id),[n.line]);
  await h.db.query("BEGIN");
  try{
   await h.db.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)",[USERS.admin,ORG_ID]);
   await h.db.query("UPDATE leases SET status='active',esign_status='fully_signed' WHERE id=$1",[next.lease]);
   const id=await issueMoveInInvoice(h.db,next.lease,USERS.admin);
-  assert.deepEqual((await h.db.query("SELECT allocation_line_id AS id FROM invoice_lines WHERE invoice_id=$1 AND allocation_line_id IS NOT NULL",[id])).rows,[{id:ordinary.line}]);
-  assert.equal((await h.db.query("SELECT count(*)::int n FROM invoice_lines WHERE allocation_line_id=$1",[n.line])).rows[0].n,0);
+  assert.deepEqual((await h.db.query("SELECT allocation_line_id AS id FROM invoice_lines WHERE invoice_id=$1 AND allocation_line_id IS NOT NULL",[id])).rows,[{id:n.line}]);
+  assert.equal((await h.db.query("SELECT count(*)::int n FROM invoice_lines WHERE allocation_line_id=$1",[g.line])).rows[0].n,0);
   await h.db.query("COMMIT");
  }catch(e){await h.db.query("ROLLBACK");throw e;}
 });
@@ -786,11 +793,11 @@ test("MGT-170 AC8 after registering: next bill, or 退租結算 when every tenan
 test("MGT-170 AC8 the undo brings the reviewed functions back and keeps lines; the migration applies again",async()=>{
  // The next migration changes two of the same functions, so it is undone first and applied again last (MGT-157-AC9).
  const name="20261231235845_settlement_electricity_by_hand.sql",next="20261231235850_deposit_settles_bills.sql",sql=(dir:string,file=name)=>readFileSync(dir+"/"+file,"utf8");
- const texts=async()=>(await h.db.query("SELECT proname,md5(prosrc) AS body,proacl::text AS rights,prosecdef,proconfig FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname IN ('b011_edit_draft','b011_send','j32_postlease_rows','j32_postlease_open') AND NOT (proname='b011_send' AND pronargs=11) ORDER BY proname")).rows;
+ const texts=async()=>(await h.db.query("SELECT proname,md5(prosrc) AS body,proacl::text AS rights,prosecdef,proconfig FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname IN ('b011_edit_draft','b011_send','j32_postlease_rows','j32_postlease_open','j32_allocation_deducted','j32_postlease_offerable','j32_full_bill_plans','j32_full_bill_plan','j32_next_lease_in_period','j32_replaced_line') AND NOT (proname='b011_send' AND pronargs=11) ORDER BY proname")).rows;
  const {f,o,g,sid}=await split(),a=await byHand(f,sid,g.id,o.revision,"420"),now=await texts();
- assert.equal(now.length,4);
+ assert.equal(now.length,10);
  await h.db.query(sql("scripts/rollback",next));await h.db.query(sql("scripts/rollback"));
- const before=await texts();assert.equal(before.length,3);
+ const before=await texts();assert.equal(before.length,7);
  for(const old of before){const {body,...rest}=now.find(n=>n.proname===old.proname)!;assert.notEqual(old.body,body);assert.deepEqual({...old,body:undefined},{...rest,body:undefined});}
  assert.deepEqual((await view(f)).postLeaseElectricity,[]);
  assert.equal((await view(f)).draft.snapshot.lines[0].amountMinor,"420");

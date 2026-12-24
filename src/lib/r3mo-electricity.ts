@@ -3,11 +3,28 @@ import type { PostLeaseElectricity } from '../server/b011-r3mo-projection';
 type Line = { sourceElectricityRegistrationId?: string | null; category: string; saved: boolean; known: boolean };
 export type ElectricityPlace = 'take' | 'add' | 'typing' | 'added' | 'addedByHand' | 'locked' | 'deducted';
 
-/** MGT-170-AC8: linked deductions of more than was registered for their whole period. A warning, and a tick before sending. */
+/** MGT-170-AC8: deductions entered by hand of more than was registered for their whole period. A warning, and a tick before sending. */
 export function linesAboveRegistered<L extends { sourceElectricityRegistrationId?: string | null; amountMinor: string | null }>(lines: L[], rows: PostLeaseElectricity[] | undefined): L[] {
   return lines.filter(l => {
     const row = l.sourceElectricityRegistrationId ? rows?.find(r => r.registrationId === l.sourceElectricityRegistrationId) : undefined;
-    return !!row && l.amountMinor !== null && BigInt(l.amountMinor) > BigInt(row.amountMinor);
+    return row?.byHand === true && l.amountMinor !== null && BigInt(l.amountMinor) > BigInt(row.amountMinor);
+  });
+}
+
+/** MGT-170-AC8: why staff enter the amount of an open period, and what they can do instead. One place for both kinds of electricity.
+ * `correct`: 「更正」 in 電費登記 divides the period by days, so its link comes first. Only for a meter of its own, once the next lease is signed,
+ * and until a sent settlement holds the period. It can still be refused there, so adding by hand stays beside the link. */
+export function byHandReason(row: PostLeaseElectricity, mayCorrect: boolean): 'correct' | 'unsigned' | 'meter' | 'days' | 'movedOut' {
+  if (row.shared) return row.nextLease ? 'days' : 'movedOut';
+  if (row.nextLease === 'unsigned') return 'unsigned';
+  return mayCorrect && row.runId ? 'correct' : 'meter';
+}
+
+/** Lines entered by hand whose registration was corrected since, each with the row that took its place and can be taken with one press. */
+export function replacedLines<L extends { lineId?: string }>(lines: L[], rows: PostLeaseElectricity[] | undefined): { line: L; row: PostLeaseElectricity }[] {
+  return (rows ?? []).flatMap(row => {
+    const line = row.replaced && row.byHand !== true ? lines.find(l => l.lineId === row.replaced!.lineId) : undefined;
+    return line ? [{ line, row }] : [];
   });
 }
 

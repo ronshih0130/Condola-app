@@ -1,15 +1,122 @@
--- MGT-170-AC8 undo: electricity in whose period the next lease starts isn't listed in 退租結算 again. Run as migration owner, after the app
--- version that adds such lines is gone. Sent settlements and their amounts stay. Which amounts staff entered is lost, and a draft with
--- such a line can be sent only after the line is removed.
+-- MGT-170-AC8 undo: electricity in whose period the next lease starts isn't listed in 退租結算 again, and a deduction or a bill of one lease
+-- hides the other one's share of the same period, as before. Run as migration owner, after the app version that adds such lines is gone.
+-- Sent settlements and issued bills stay as they are. Which amounts staff entered is lost, and a draft with such a line can be sent only
+-- after the line is removed.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 
 DO $undo$
+DECLARE fn regprocedure := 'app.j32_allocation_deducted(uuid,uuid)'::regprocedure; body text; amended text;
+BEGIN
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> 'c21ff654e028de3971e17d89cbc768de' THEN RAISE EXCEPTION 'electricity by hand: app.j32_allocation_deducted differs from the reviewed text'; END IF;
+  amended := body;
+  amended := replace(amended, $old$g.allocation_line_id=p_allocation$old$, $new$app.j32_same_electricity_period(g,p_allocation)$new$);
+  IF md5(amended) <> 'b389cd7c36e4c8b32bfe0d4be446220f' THEN RAISE EXCEPTION 'electricity by hand: app.j32_allocation_deducted was not changed as reviewed'; END IF;
+  EXECUTE replace(pg_get_functiondef(fn), body, amended);
+END $undo$;
+
+DO $undo$
+DECLARE fn regprocedure := 'app.j32_postlease_offerable(app.j32_electricity_registrations,date)'::regprocedure; body text; amended text;
+BEGIN
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> '6c245c18c69b6f4578960863c9495c1a' THEN RAISE EXCEPTION 'electricity by hand: app.j32_postlease_offerable differs from the reviewed text'; END IF;
+  amended := body;
+  amended := replace(amended, $old$ AND (g.period_end<=p_end OR NOT coalesce(g.calculation->>'shared'='true',g.calculation->>'method'='even',false))
+ AND (g.calculation ? 'days' OR EXISTS (SELECT 1 FROM public.utility_allocation_lines own
+  JOIN public.utility_allocation_lines part ON part.org_id=own.org_id AND part.run_id=own.run_id AND part.room_id IS NOT DISTINCT FROM own.room_id
+  WHERE own.org_id=g.org_id AND own.id=g.allocation_line_id AND part.lease_id<>own.lease_id AND part.amount_minor>0)
+ OR app.j32_next_lease_in_period(g,false) IS NULL)$old$, $new$ AND NOT EXISTS (SELECT 1 FROM app.j32_electricity_registrations prior WHERE prior.org_id=g.org_id AND prior.id<>g.id
+  AND app.j32_same_electricity_period(prior,g.allocation_line_id) AND app.j32_electricity_deducted(prior.org_id,prior.id))
+ AND NOT EXISTS (SELECT 1 FROM public.invoice_lines il WHERE il.org_id=g.org_id
+  AND il.allocation_line_id IS NOT NULL AND app.j32_same_electricity_period(g,il.allocation_line_id))
+ AND NOT EXISTS (SELECT 1 FROM public.leases old JOIN public.leases next ON next.org_id=old.org_id
+  AND next.unit_id=old.unit_id AND (next.target_room_id=old.target_room_id OR next.target_unit_id IS NOT NULL OR old.target_unit_id IS NOT NULL)
+  WHERE old.org_id=g.org_id AND old.id=g.lease_id AND next.id<>old.id
+   AND next.status::text IN ('active','ended','terminated','pending_signature')
+   AND next.start_date>=old.start_date AND next.start_date BETWEEN g.period_start AND g.period_end)$new$);
+  IF md5(amended) <> '36912f43fc1e39ee892ef2241e7bbc26' THEN RAISE EXCEPTION 'electricity by hand: app.j32_postlease_offerable was not changed as reviewed'; END IF;
+  EXECUTE replace(pg_get_functiondef(fn), body, amended);
+END $undo$;
+
+DO $undo$
+DECLARE fn regprocedure := 'app.j32_full_bill_plans(uuid,uuid[],date,date)'::regprocedure; body text; amended text;
+BEGIN
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> '0d49b1e72f9376038df879fabb8e8e59' THEN RAISE EXCEPTION 'electricity by hand: app.j32_full_bill_plans differs from the reviewed text'; END IF;
+  amended := body;
+  amended := replace(amended, $old$ AND btrim(g.currency) = btrim(g.lease_currency)
+), late_parts AS (
+$old$, $new$ AND btrim(g.currency) = btrim(g.lease_currency)
+    AND NOT EXISTS (
+      SELECT 1 FROM public.leases next
+      WHERE next.org_id = g.org_id AND next.unit_id = g.lease_unit AND next.id <> g.lease_id
+        AND (g.target_room_id = next.target_room_id OR g.target_unit_id IS NOT NULL OR next.target_unit_id IS NOT NULL)
+        AND next.status IN ('active', 'ended', 'terminated', 'pending_signature')
+        AND next.start_date >= g.lease_start AND next.start_date BETWEEN g.period_start AND g.period_end
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM public.leases next
+      JOIN public.utility_allocation_lines al ON al.org_id = next.org_id AND al.lease_id = next.id
+      JOIN public.utility_allocation_runs ru ON ru.org_id = al.org_id AND ru.id = al.run_id
+      JOIN public.meters m ON m.org_id = ru.org_id AND m.id = ru.meter_id
+      JOIN public.units u ON u.org_id = m.org_id AND u.id = m.unit_id
+      LEFT JOIN public.rooms r ON r.org_id = al.org_id AND r.id = al.room_id
+      JOIN public.invoice_lines il ON il.org_id = al.org_id AND il.allocation_line_id = al.id
+      WHERE next.org_id = g.org_id AND next.unit_id = g.lease_unit AND next.id <> g.lease_id
+        AND (g.target_room_id = next.target_room_id OR g.target_unit_id IS NOT NULL OR next.target_unit_id IS NOT NULL)
+        AND al.bearer = 'tenant' AND al.amount_minor > 0 AND m.utility = 'electricity'
+        AND coalesce(r.electricity_method, u.electricity_method) IN ('submeter', 'by_reading', 'even')
+        AND ru.period_start = g.period_start AND ru.period_end = g.period_end
+    )
+), late_parts AS (
+$new$);
+  amended := replace(amended, $old$  -- What app.j32_postlease_open lists in 退租結算, also when staff enter the tenant's part by hand.
+$old$, $new$  -- An undeducted current registration still needs both successor checks.
+  -- Compare physical lease targets, using the invoice allocation's room only for its metering method.
+$new$);
+  amended := replace(amended, $old$ AND d.allocation_line_id = g.allocation_line_id
+$old$, $new$ AND d.allocation_line_id = g.allocation_line_id
+  UNION
+  -- Match the candidate allocation against sent registrations from any lease in the organization.
+  SELECT g.org_id, g.id
+  FROM registrations g
+  JOIN public.leases next ON next.org_id = g.org_id AND next.id = g.allocation_lease
+  JOIN sent_deductions d ON d.org_id = next.org_id AND d.unit_id = next.unit_id AND d.lease_id <> next.id
+      AND (d.target_room_id = next.target_room_id OR d.target_unit_id IS NOT NULL OR next.target_unit_id IS NOT NULL)
+      AND d.period_start = g.run_start AND d.period_end = g.run_end
+  WHERE g.bearer = 'tenant' AND g.allocation_amount > 0 AND g.utility = 'electricity' AND g.method IN ('submeter', 'by_reading', 'even')
+$new$);
+  amended := replace(amended, $old$ WHERE x.org_id = p_org AND x.removed_at IS NULL AND x.lease_id = ANY (ARRAY(SELECT DISTINCT r.lease_id FROM registrations r))$old$, $new$ WHERE x.org_id = p_org AND x.removed_at IS NULL AND EXISTS (SELECT 1 FROM registrations r WHERE r.org_id = x.org_id)$new$);
+  amended := replace(amended, $old$ AND g.id = x.source_electricity_registration_id
+$old$, $new$ AND g.id = x.source_electricity_registration_id
+  LEFT JOIN public.leases old ON old.org_id = g.org_id AND old.id = g.lease_id
+$new$);
+  amended := replace(amended, $old$  SELECT DISTINCT g.org_id, g.allocation_line_id
+$old$, $new$  SELECT DISTINCT g.org_id, g.id, g.allocation_line_id, g.lease_id, g.period_start, g.period_end,
+         old.unit_id, old.target_unit_id, old.target_room_id
+$new$);
+  IF md5(amended) <> 'c2fbabf0a85693c4df026111eea0ee21' THEN RAISE EXCEPTION 'electricity by hand: app.j32_full_bill_plans was not changed as reviewed'; END IF;
+  EXECUTE replace(pg_get_functiondef(fn), body, amended);
+END $undo$;
+
+DO $undo$
+DECLARE fn regprocedure := 'app.j32_full_bill_plan(uuid,uuid,date,date)'::regprocedure; body text; amended text;
+BEGIN
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> '0fda9fdd17f2b89674527626883f2fb8' THEN RAISE EXCEPTION 'electricity by hand: app.j32_full_bill_plan differs from the reviewed text'; END IF;
+  amended := body;
+  amended := replace(amended, $old$app.j32_postlease_open(g,app.j32_postlease_end(p_org,p_lease,p_today),true)$old$, $new$app.j32_postlease_offerable(g,app.j32_postlease_end(p_org,p_lease,p_today))$new$);
+  IF md5(amended) <> '14151869592e049bf579a6febebbd303' THEN RAISE EXCEPTION 'electricity by hand: app.j32_full_bill_plan was not changed as reviewed'; END IF;
+  EXECUTE replace(pg_get_functiondef(fn), body, amended);
+END $undo$;
+
+DO $undo$
 DECLARE fn regprocedure := 'app.j32_postlease_rows(uuid,uuid,uuid,integer,integer)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> 'a48177e6faa1e84a3f204d6261a389e6' THEN RAISE EXCEPTION 'electricity by hand: app.j32_postlease_rows differs from the reviewed text'; END IF;
+  IF md5(body) <> '00de69ca7fd36aba2867eb8c1be9a7af' THEN RAISE EXCEPTION 'electricity by hand: app.j32_postlease_rows differs from the reviewed text'; END IF;
   amended := body;
   amended := replace(amended, $old$ JOIN public.utility_allocation_lines al ON al.org_id=g.org_id AND al.id=g.allocation_line_id
  LEFT JOIN app.deposit_settlement_lines x ON x.org_id=p_org AND x.settlement_id=p_settlement
@@ -19,6 +126,10 @@ BEGIN
  WHERE g.org_id=p_org AND g.lease_id=p_lease AND btrim(g.currency)=settlement_currency
   AND (app.j32_postlease_offerable(g,lease_end) OR$new$);
   amended := replace(amended, $old$  'byHand',NOT app.j32_postlease_offerable(g,lease_end) AND (x.id IS NULL OR x.amount_by_hand OR NOT app.j32_electricity_deducted(g.org_id,g.id)),
+  'nextLease',CASE WHEN app.j32_next_lease_in_period(g,true) IS NOT NULL THEN 'signed' WHEN app.j32_next_lease_in_period(g,false) IS NOT NULL THEN 'unsigned' END,
+  'nextLeaseStart',app.j32_next_lease_in_period(g,false),
+  'space',(SELECT coalesce(rm.label,un.label) FROM public.leases le JOIN public.units un ON un.org_id=le.org_id AND un.id=le.unit_id
+   LEFT JOIN public.rooms rm ON rm.org_id=le.org_id AND rm.id=le.target_room_id WHERE le.org_id=g.org_id AND le.id=g.lease_id),'runId',CASE WHEN NOT app.j32_electricity_deducted(g.org_id,g.id) THEN g.run_id END,'replaced',app.j32_replaced_line(g,p_settlement,p_draft),
   'allocationLineId',g.allocation_line_id,
   'deductedMinor',(SELECT sent.amount_minor::text FROM app.deposit_settlement_lines sent WHERE sent.org_id=p_org AND sent.settlement_id=p_settlement
    AND sent.version_no=p_sent AND sent.removed_at IS NULL AND sent.source_electricity_registration_id=g.id),
@@ -36,7 +147,7 @@ DO $undo$
 DECLARE fn regprocedure := 'app.b011_edit_draft(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,text,uuid,text,bigint,text,uuid,bigint)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> 'b694fd2af6b61746985c69e100549695' THEN RAISE EXCEPTION 'electricity by hand: app.b011_edit_draft differs from the reviewed text'; END IF;
+  IF md5(body) <> '57c9e350e5285428618978e6680295ad' THEN RAISE EXCEPTION 'electricity by hand: app.b011_edit_draft differs from the reviewed text'; END IF;
   amended := body;
   amended := replace(amended, $old$reason=note, source_lease_charge_id=p_source_charge,
      amount_by_hand=ln.amount_by_hand OR (ln.source_electricity_registration_id IS NOT NULL AND ln.amount_minor<>p_amount_minor),
@@ -54,6 +165,10 @@ $new$);
    cat:='電費';
    note:=to_char($old$, $new$   cat:='電費';
    note:=to_char($new$);
+  amended := replace(amended, $old$x.source_electricity_registration_id=g.id) THEN RETURN '{"status":"invalid"}'; END IF;
+   IF app.j32_replaced_line(g,h.id,v) IS NOT NULL THEN RETURN '{"status":"electricity_replaced"}'; END IF;
+$old$, $new$x.source_electricity_registration_id=g.id) THEN RETURN '{"status":"invalid"}'; END IF;
+$new$);
   amended := replace(amended, $old$   IF g.id IS NULL OR g.amount_minor<=0
     OR (p_amount_minor IS NOT NULL AND (p_amount_minor NOT BETWEEN 1 AND 1000000000000000 OR cat IS NULL
      OR char_length(cat) NOT BETWEEN 1 AND 180 OR char_length(note)>4000))
@@ -84,6 +199,8 @@ BEGIN
 END $undo$;
 
 DROP FUNCTION app.j32_postlease_open(app.j32_electricity_registrations,date,boolean);
+DROP FUNCTION app.j32_next_lease_in_period(app.j32_electricity_registrations,boolean);
+DROP FUNCTION app.j32_replaced_line(app.j32_electricity_registrations,uuid,integer);
 ALTER TABLE app.deposit_settlement_lines DROP COLUMN amount_by_hand;
 
 COMMIT;

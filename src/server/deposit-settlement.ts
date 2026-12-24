@@ -50,7 +50,7 @@ export async function isDepositSettlementEnabled(
   }
 }
 
-export type SettlementFailure = "disabled" | "forbidden" | "invalid" | "state" | "exists" | "conflict" | "busy" | "failed" | "limit";
+export type SettlementFailure = "disabled" | "forbidden" | "invalid" | "state" | "exists" | "conflict" | "busy" | "failed" | "limit" | "electricity_replaced";
 export type SettlementPositionView = {
   versionNo: number; depositMinor: string; totalMinor: string; refundDueMinor: string; topupDueMinor: string;
   refundedMinor: string; toppedUpMinor: string; remainingRefundMinor: string; remainingTopupMinor: string;
@@ -125,7 +125,7 @@ export function parseWriteAnswer(op: "open" | "edit" | "send" | "attach", value:
     && v.lines.every((line: Record<string, unknown> | null) => uuid(line?.lineId) && (line?.problem === "changed" || line?.problem === "reported")))
     return { ok: false, reason: "bills", lines: v.lines.map((line: BillLineProblem) => ({ lineId: line.lineId, problem: line.problem })) };
   if (status === "exists" && uuid(v?.settlementId)) return { ok: false, reason: "exists", settlementId: v!.settlementId as string };
-  if (status === "disabled" || status === "invalid" || status === "state" || status === "conflict" || status === "limit") return { ok: false, reason: status };
+  if (status === "disabled" || status === "invalid" || status === "state" || status === "conflict" || status === "limit" || status === "electricity_replaced") return { ok: false, reason: status };
   logServerError("b011_write", new Error(`Unexpected settlement answer ${String(status)}`));
   return { ok: false, reason: "failed" };
 }
