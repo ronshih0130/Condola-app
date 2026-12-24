@@ -6,6 +6,7 @@ import { withEffectiveAuthority } from "./b017-custom-role-governance";
 import { FlowError } from "./errors";
 import { txForSession } from "./org-guard";
 import { eq, organizations, sql, withRls, type RlsTx } from "./rls-drizzle";
+import { transactionSettings } from "./tx-settings";
 import type { Session } from "./types";
 
 const orgId = randomUUID();
@@ -76,7 +77,8 @@ test("0C: both query forms use the original scoped pg client, without a name fie
   assert.deepEqual(prefix.slice(0, -1), [
     "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
     "SELECT set_config('request.jwt.claim.sub', $1, true)",
-    `SELECT set_config('request.jwt.claim.role', 'authenticated', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true), set_config('app.active_org_id', $1, true), set_config('app.env', $2, true)`,
+    // Spec-Change: PLT-55 / G4: every own transaction says our LINE switch too (src/server/tx-settings.ts).
+    `SELECT set_config('request.jwt.claim.role', 'authenticated', true), ${transactionSettings()}, set_config('app.active_org_id', $1, true), set_config('app.env', $2, true)`,
   ]);
   assert.deepEqual(pg.statements(), [
     ...prefix,

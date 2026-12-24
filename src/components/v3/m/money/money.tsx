@@ -101,6 +101,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
             {line.same ? <ManagerStatusTag status="已撤回" data-testid="money-same-tag">{c226.tag}</ManagerStatusTag> : <ManagerStatusTag status="未通過" data-testid="money-rejected-tag">{c169.rejectedTag}</ManagerStatusTag>}
             {line.same ? <span className="v3-money-sub" data-testid="money-same-payments">{c226.recorded}{locale === "zh-TW" ? "：" : ": "}{line.same.payments.map(payment => c226.received(moneyLabel(payment.amountMinor, line.currency, locale), date(payment.paidOn), payment.months.map(month => Number(month.slice(5))))).join(locale === "zh-TW" ? "；" : "; ")}</span>
               : <span className="v3-money-sub" data-testid="money-rejected-reason">{line.reason}</span>}
+            {!line.same && line.lineNote ? <span className="v3-money-sub" data-testid="money-rejected-line-note">{line.lineNote}</span> : null}
             <span className="v3-money-sub">{line.same && line.actor ? `${role(`i_role_${line.actor.role}`)} ${displaySampleName(line.actor.name)}・` : ""}{`${t.month}/${t.day} ${t.hour}:${t.minute}`}</span></span>; })}</span> : null}
     </span>;
   };

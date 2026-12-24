@@ -150,6 +150,21 @@ test("PLT-34-AC4 SDK failure performs no discovery or navigation", async () => {
  await assert.rejects(fixture.run()); assert.deepEqual(fixture.events, []);
 });
 
+test("PLT-55-AC1 a payment without one month: the browser and the server accept the lease and the payment, and nothing beside them", () => {
+ const id = "11111111-1111-4111-8111-111111111111", path = `/t/pay?lease=${id}&payment=${id}`;
+ const sandbox = { URL, URLSearchParams, document: { getElementById: () => null, querySelectorAll: () => [] }, window: {} };
+ runInNewContext(readFileSync("public/line-bootstrap.js", "utf8"), sandbox);
+ const both = (persona: LinePersona, value: string) => [handoffReturnPath(persona, value), runInNewContext(`handoffReturnPath(${JSON.stringify(persona)},${JSON.stringify(value)})`, sandbox) as string | null];
+ assert.deepEqual(both("tenant", path), [path, path]);
+ for (const persona of ["owner", "vendor"] as const) assert.deepEqual(both(persona, path), [null, null], persona);
+ for (const bad of ["/t/pay", `/t/pay?lease=${id}`, `/t/pay?payment=${id}`, `/t/pay?lease=${id}&payment=1`, `/t/pay?lease=1&payment=${id}`, `/t/pay?lease=${id}&payment=`, `${path}&payment=${id}`, `${path}&lease=${id}`,
+  `${path}&month=`, `${path}&month=2026-13`, `${path}&x=1`, `${path}&next=/m`, `${path}#x`, `${path}?`, `/t/pay?Lease=${id}&payment=${id}`, `/t/payment?lease=${id}&payment=${id}`, `/t/pay/x?lease=${id}&payment=${id}`, `/${path}`, ` ${path}`, `${path}\n`, path.replace("e", "%65")])
+  assert.deepEqual(both("tenant", bad), [null, null], bad);
+ // New terms come in between: the page may lead over the terms to this address, and to no changed one.
+ const overTerms = (inner: string) => { const value = `/consent/portal?next=${encodeURIComponent(inner)}`; return runInNewContext(`[handoffReturnPath("tenant",${JSON.stringify(value)}) !== null,lineLandingAllowed("tenant",${JSON.stringify(value)})].join()`, sandbox) as string; };
+ assert.equal(overTerms(path), "true,true");
+ for (const bad of [`/t/pay?lease=${id}`, `${path}&payment=${id}`, `${path}&x=1`, `/t/pay?lease=${id}&payment=1`, `/consent/portal?next=${encodeURIComponent(path)}`]) assert.equal(overTerms(bad), "false,false", bad);
+});
 test("PLT-34-AC4 unified owner adapter does not initialize twice and rejects tenant landing", async () => {
  const calls: string[] = [], navigations: string[] = [];
  const sandbox = { URL, URLSearchParams, document: { getElementById: () => null, querySelectorAll: () => [] }, window: {},

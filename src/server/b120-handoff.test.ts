@@ -97,6 +97,8 @@ for (const [kind, persona, destination, sentence] of [
  ["visit_proposed", "tenant", `/t/repair?id=${id}`, `Example Co's technician would like to come on 2026-12-20 at 14:00 to handle "漏水". Please confirm whether that works for you.`],
  ["dispatch_assigned", "vendor", "/v/synthetic", "Example Co has assigned you a repair job: Oak House · 漏水."],
  ["vendor_time_confirmed", "vendor", "/v/synthetic", "The arrival time for Oak House, 2026-12-20 at 14:00, is confirmed."],
+ ["visit_agreed", "tenant", `/t/repair?id=${id}`, "The arrival time for Oak House, 2026-12-20 at 14:00, is confirmed."],
+ ["visit_agreed_in_slots", "tenant", `/t/repair?id=${id}`, "The arrival time for Oak House, 2026-12-20 at 14:00, is confirmed."],
 ] as const) test(`PLT-55 AC3: ${kind} full EN LINE text`, () => {
  const content = handoffContent({ ...ctx, kind, persona, destination, locale: "en", company: "Example Co",
   vars: { date: "2026-12-20", time: "14:00", property: "Oak House", item: "Leaking tap", repair_category: "plumbing" } });
