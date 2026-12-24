@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import Link from "@/components/link";
 import { makeT, translate } from "@/i18n";
 import { brandV3SnoozeCopy, brandV3TodayCopy } from "@/i18n/lanes/brand-v3";
@@ -31,9 +30,9 @@ function Retry({ source, text, label }: { source: TodaySource | "monthly" | "set
 }
 
 /** Brand 4.0 今天 (wave1 today-a): four groups with what the 3.0 page already read, then who we are waiting for, then the month. */
-export function TodayV4({ session, turns, monthly, query, urgent, monthlyFailed = false, unread = false, now = new Date() }: {
+export function TodayV4({ session, turns, monthly, query, monthlyFailed = false, unread = false, now = new Date() }: {
   session: Session; turns: TodayTurns; monthly?: TodayMonthly; query: { dupFirm?: string; code?: string };
-  urgent?: ReactNode; /** The month's figure could not be read (MGT-193-AC1). */ monthlyFailed?: boolean; /** As in todayFitsV4: no total is known. */ unread?: boolean;
+  /** The month's figure could not be read (MGT-193-AC1). */ monthlyFailed?: boolean; /** As in todayFitsV4: no total is known. */ unread?: boolean;
   now?: Date;
 }) {
   const { locale } = session, copy = brandV4TodayCopy(locale), old = brandV3TodayCopy(locale), snooze = brandV3SnoozeCopy(locale), t = makeT(locale);
@@ -49,7 +48,6 @@ export function TodayV4({ session, turns, monthly, query, urgent, monthlyFailed 
     <SignupNotice query={query} locale={locale} />
     <header><p className="b4-m b4-today-date">{todayDate(now, locale)}</p><h1 className="b4-h1" data-testid="today-headline">{headline}</h1>
       {session.environment === "sandbox" ? <p className="b4-m" data-testid="today-supporting">{old.sandbox}</p> : null}</header>
-    {urgent ? <div className="b4-keep">{urgent}</div> : null}
     {groups.map(group => <TodayGroupV4 key={group.key} id={group.key} title={copy[group.key]} rows={group.rows} first={group.key === first} close={t("i_close")} snooze={snoozeOn ? snooze : null}
       more={translate(copy, "more", { count: group.rows.length - 3 })}>
       {whole(group.all)}
