@@ -374,7 +374,7 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       await query("UPDATE invitations SET status='revoked' WHERE org_id=$1 AND id=$2",[ORG_ID,issued.id]);
       const card=await tenantPageInviteV3(staff,c.id);
       assert.equal(card?.targetId,space.id);
-      assert.deepEqual(card?.data,{state:"none"});
+      assert.deepEqual(card?.data,{state:"none",lapsed:true});
     });
     await t.test("MGT-174 A1/B2 former lease history is not a new room association",async()=>{
       const space=await target(true),c=await contact(),old=await issue(space.id,c.id);
@@ -450,17 +450,17 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       const card=await tenantPageInviteV3(staff,c.id);
       assert.equal(card?.targetId,a.id);assert.ok(card?.data.state==="pending");assert.equal(card.data.resend,null);
       await query("UPDATE invitations SET status='revoked',created_at=now()-interval '3 days' WHERE id=$1",[first.id]);
-      assert.deepEqual((await tenantPageInviteV3(staff,c.id))?.data,{state:"none"});
+      assert.deepEqual((await tenantPageInviteV3(staff,c.id))?.data,{state:"none",lapsed:true});
       const second=await issue(b.id,c.id);
       await query("UPDATE invitations SET status='expired',created_at=now()-interval '2 days' WHERE id=$1",[second.id]);
       assert.equal((await tenantPageInviteV3(staff,c.id))?.targetId,b.id);
-      assert.deepEqual((await tenantPageInviteV3(staff,c.id))?.data,{state:"none"});
+      assert.deepEqual((await tenantPageInviteV3(staff,c.id))?.data,{state:"none",lapsed:true});
       const third=await issue(a.id,c.id);
       await query("UPDATE invitations SET created_at=now()-interval '4 days' WHERE id=$1",[third.id]);
       const elsewhere=await tenantPageInviteV3(staff,c.id);
       assert.equal(elsewhere?.targetId,b.id);assert.equal(elsewhere?.data.state,"elsewhere");
       await query("UPDATE invitations SET expires_at=now()-interval '1 day' WHERE id=$1",[third.id]);
-      assert.deepEqual((await tenantPageInviteV3(staff,c.id))?.data,{state:"none"});
+      assert.deepEqual((await tenantPageInviteV3(staff,c.id))?.data,{state:"none",lapsed:true});
       const before=await ruleACounts(),mailBefore=attempts;
       const copied=await issuePortalInvite(staff,{kind:"tenant",contactId:c.id,pageId:b.id,targetId:b.id,tenantPage:true},origin);
       assert.equal(copied.activated,false);assert.equal(attempts,mailBefore);

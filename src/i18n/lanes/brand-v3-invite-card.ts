@@ -17,6 +17,7 @@ const copy = {
     copy: "複製連結", qr: "顯示 QR", resendEmail: "再寄一次 Email", resendSms: "再寄一次簡訊", regenerate: "重新產生連結",
     regenLine: "重新產生後，舊連結即失效。",
     none: "尚未邀請。按「複製連結」即產生邀請連結。",
+    lapsed: "{name}的邀請已失效。按「複製連結」即產生新的邀請連結。",
     resent: "此邀請已重寄過。如需再次寄送，請重新產生連結。",
     dialogTitle: "重新產生連結？", dialogBody: "重新產生後，舊連結即失效。", cancel: "取消", confirm: "重新產生",
     // MGT-160-AC11 (ADOPTED 2026-12-22): until an invitation can really be sent.
@@ -33,6 +34,7 @@ const copy = {
     copy: "Copy link", qr: "Show QR", resendEmail: "Resend email", resendSms: "Resend text", regenerate: "Generate a new link",
     regenLine: "After a new link is generated, the old link no longer works.",
     none: "Not invited yet. Press “Copy link” to create an invitation link.",
+    lapsed: "{name}'s invitation is no longer valid. Press “Copy link” to create a new invitation link.",
     resent: "This invitation has already been resent. To send it again, generate a new link.",
     dialogTitle: "Generate a new link?", dialogBody: "After a new link is generated, the old link no longer works.", cancel: "Cancel", confirm: "Generate",
     invitedPerson: "For", copied: "Copied {name}'s invitation link. Please send it to them yourself.",

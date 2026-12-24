@@ -179,7 +179,7 @@ function InviteActions({ inline = false, whole = !inline, hostTicketId, tenantPa
     {whole && (pending ? <dl className="v3-invite-kv">
       <div><dt>{c.sentAt}</dt><dd className="num" data-testid="v3-invite-sent-at">{pending.sentAt}</dd></div>
       {pending.to && (!live || pending.delivery !== "link") ? <div><dt>{live ? c.sentTo : c.invitedPerson}</dt><dd className="num" data-testid="v3-invite-sent-to">{pending.to}</dd></div> : null}
-    </dl> : <p className="v3-invite-line" data-testid={issuedHere ? "v3-invite-issued" : "v3-invite-none"}>{issuedHere ? t("i_status_invited") : c.none}</p>)}
+    </dl> : <p className="v3-invite-line" data-testid={issuedHere ? "v3-invite-issued" : "v3-invite-none"}>{issuedHere ? t("i_status_invited") : data.state === "none" && data.lapsed ? c.lapsed.replace("{name}", () => name) : c.none}</p>)}
     {sendFailed && <p role="alert" className="v3-invite-error" data-testid="mgt172-mail-failed">{mgt172Copy(locale).sendFailed}</p>}
     {resend?.used ? <p className="v3-invite-line" data-testid="v3-invite-resent">{c.resent}</p> : null}
     <div className="v3-invite-actions">

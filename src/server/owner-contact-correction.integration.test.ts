@@ -81,7 +81,7 @@ test("MGT-160-AC10 Email correction kills the link, QR and started LINE joins fo
   assert.equal(await verified.run(true), 404);
   assert.deepEqual(await lineTransaction(c => inviteJoinViewOn(c, verified.flow, verified.proof)), { lineJoin: true, joinDead: true });
   assert.equal((await state(f)).user_id, null);
-  assert.deepEqual(await card(f), { state: "none" });
+  assert.deepEqual(await card(f), { state: "none", lapsed: true });
   const editor = await ownerEditor(staff, f.contact);
   assert.equal((await ownerInviteState(staff, f.contact))?.withdrawn, true);
   assert.equal(editor?.invitePending, false);
@@ -164,7 +164,7 @@ test("MGT-160-AC10 a manager can correct the phone and see the notice while lega
     await updateOwner(manager, f.contact, edit(f.email, "0900-000-210"));
     assert.equal(await portalResendControl(manager, f.contact, "owner"), null);
     assert.equal((await ownerInviteState(manager, f.contact))?.withdrawn, true);
-    assert.deepEqual(await card(f), { state: "none" });
+    assert.deepEqual(await card(f), { state: "none", lapsed: true });
   });
 });
 

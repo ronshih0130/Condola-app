@@ -83,6 +83,8 @@ function Pill({row,locale}:{row:ListRow;locale:Locale}){
   const s=status(row,locale);
   return <ManagerStatusTag status={s.canonical} data-testid="mgt175-status">{s.status}</ManagerStatusTag>;
 }
+/** An unsigned lease also says what it waits for, in the words of 今天. */
+const Line=({row}:{row:ListRow&{line?:string}})=>row.line?<small className="mgt175-line" data-testid="mgt175-line">{row.line}</small>:null;
 function roomActions(row:ListRow,locale:Locale,manage:boolean,instance:string) {
   if(!row.room||!manage)return [];
   const r=row.room,t=makeT(locale);
@@ -175,14 +177,14 @@ export function Mgt175List({kind,data,locale,params,canCreate=false,emptyAction,
       <LinkedRows>{rows.map(r=><tr key={r.id} data-testid="mgt175-row" data-turn={r.turn} data-clickable={data.clickable ? "" : undefined}>
         <td>{namelink(r,name(r))}</td>
         {kind==="properties"?<><td>{occupancy(r)}</td><td><Pill row={r} locale={locale}/></td><td>{r.owner??"—"}</td></>:
-          kind==="leases"?<><td><Pill row={r} locale={locale}/></td><td className="v3-wide-number">{fullDate(r.endDate)}</td>{data.money&&<><td className="v3-wide-number">{amount(r.rent,r.currency)}</td><td className={Number(r.debt)>0?"v3-wide-number mgt175-debt":"v3-wide-number"}>{Number(r.debt)>0?amount(r.debt,r.currency):"—"}</td></>}<td className="v3-wide-action">{confirm(r)}</td></>:
+          kind==="leases"?<><td><Pill row={r} locale={locale}/><Line row={r}/></td><td className="v3-wide-number">{fullDate(r.endDate)}</td>{data.money&&<><td className="v3-wide-number">{amount(r.rent,r.currency)}</td><td className={Number(r.debt)>0?"v3-wide-number mgt175-debt":"v3-wide-number"}>{Number(r.debt)>0?amount(r.debt,r.currency):"—"}</td></>}<td className="v3-wide-action">{confirm(r)}</td></>:
           <><td>{r.place??"—"}</td>{data.phone&&<td className="mgt175-phone">{listPhone(r.phone)??ten.absent}</td>}<td>{leaseWord(r)}</td>{!data.accountant&&<td><Pill row={r} locale={locale}/></td>}</>}
       </tr>)}</LinkedRows>
     </table></div>}>
       <div className="v3-narrow-only">{rows.map(r=><article className="mgt175-mobile-row" key={r.id} data-testid="mgt175-card-row" data-turn={r.turn}>
         <div className="mgt175-first">{namelink(r,name(r))}{!(kind==="tenants"&&data.accountant)&&<Pill row={r} locale={locale}/>}</div>
         {kind==="properties"?<><div>{c.occupied} {occupancy(r)}</div><div>{c.owner} {r.owner??"—"}</div></>:
-          kind==="leases"?<><div>{c.due} {fullDate(r.endDate)}</div>{data.money&&<><div>{c.rent} {amount(r.rent,r.currency)}</div><div className={Number(r.debt)>0?"mgt175-debt":undefined}>{c.debt} {Number(r.debt)>0?amount(r.debt,r.currency):"—"}</div></>}{mobileConfirm(r)}</>:
+          kind==="leases"?<><Line row={r}/><div>{c.due} {fullDate(r.endDate)}</div>{data.money&&<><div>{c.rent} {amount(r.rent,r.currency)}</div><div className={Number(r.debt)>0?"mgt175-debt":undefined}>{c.debt} {Number(r.debt)>0?amount(r.debt,r.currency):"—"}</div></>}{mobileConfirm(r)}</>:
           <>{data.phone&&<div className="mgt175-phone">{listPhone(r.phone)??ten.absent}</div>}<div>{r.place??"—"}</div><div>{leaseWord(r)}</div></>}
       </article>)}</div>
     </ResponsiveList>}

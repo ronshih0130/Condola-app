@@ -543,6 +543,7 @@ function wizardMocks(saves: string[]) {
   };
 }
 // Spec-Change: after-start 12/23: the rooms stand in two groups, and a let room says until when.
+const LIST_RENT_HINT = '<div class="hint">s_759b7ba</div>'; // the retired key, as its name
 const withoutLetNote = (html: string) => html.replace(/<optgroup label="(?:待出租|已有租約)">|<\/optgroup>/g, '').replace(/(<option value="[^"]*">[^<]*?) · (?:租約到 [^<]*|已出租)(?=<)/g, '$1').replace(/<p class="hint" role="status" data-testid="lease-room-let">[^<]*<\/p>/, '');
 test('MGT-130-AC6: ordinary 新增租約 wizard markup is unchanged; renewal mode is prefilled, read-only on linked fields, carries only the opaque id', () => {
   const rooms = [{ id: 'room-1', label: 'A', unitLabel: '2F', propertyName: '信義', currency: 'TWD', baseRentMinor: 1800000, unitRooms: [], leases: [{ start: '2026-01-01', end: '2026-12-31' }] }];
@@ -561,6 +562,8 @@ test('MGT-130-AC6: ordinary 新增租約 wizard markup is unchanged; renewal mod
     // The historical source uses the current catalog, so retired keys render as their key names.
     .replace('data-testid="term-months" inputMode="numeric" placeholder="i_ph_term"', 'data-testid="term-months" inputMode="numeric"')
     .replace('data-testid="rent" inputMode="decimal" placeholder="i_ph_rent"', 'data-testid="rent" inputMode="decimal"')
+    // Spec-Change: the hint said the list rent is filled in, and nothing was (Design's list of 2026-12-23).
+    .replace(LIST_RENT_HINT, '')
     .replace('<tr><td>月租</td>', '<tr><td>起租日</td><td></td></tr><tr><td>到期日</td><td></td></tr><tr><td>租期（月）</td><td></td></tr><tr><td>每月繳租日</td><td>5</td></tr><tr><td>合約範本語言</td><td>繁體中文</td></tr><tr><td>月租</td>');
   assert.equal(withoutLetNote(ssr(read('src/components/lease-wizard.tsx'))), ordinary, 'no renewal prop: only the specified UX changes');
   const out = ssr(read('src/components/lease-wizard.tsx'), { renewal: { handoffId: STAFF, roomId: 'room-1', tenantContactId: 'contact-1', tenantName: '陳怡君', start: '2027-01-01', months: '12',
@@ -716,7 +719,7 @@ test("MGT-172 step 8 tenant branches, disabled no-pair, multipart submit and one
     return {out,submit:()=>invoke!({error:""},new FormData()),calls:()=>calls,posted:()=>posted};
   };
   const offBase=execFileSync("git",["show","3273ca68095eaf347a17a0af5a3318397647c51f:src/components/lease-wizard.tsx"],{encoding:"utf8"});
-  assert.equal(withoutLetNote(config({on:false,withFile:false}).out),config({on:false,withFile:false,sourceOverride:offBase}).out);
+  assert.equal(withoutLetNote(config({on:false,withFile:false}).out),config({on:false,withFile:false,sourceOverride:offBase}).out.replace(LIST_RENT_HINT,""));
   for(const newTenant of [true,false]) for(const hasEmail of [true,false]) {
     const {out}=config({newTenant,hasEmail,pair:"company_tenant"});
     assert.match(out,/data-testid="wizard-signing"/);
