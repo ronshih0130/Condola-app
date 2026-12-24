@@ -162,6 +162,7 @@ function preview(feature: string, mode: "off" | "lookup-error" | "timeout") {
     if (sql.includes("platform_settings")) return { rows: [{ value: { enabled: true, allowed_org_ids: [org] },
       feature_flags: { [args[1]]: flag(args[1]) } }] };
     if (sql.includes("p.source = 'tenant_portal'")) return { rows: [{ count: 0 }] };
+    if (sql.includes("public.repair_vendor_jobs")) return { rows: [{ count: 0, repairId: null }] };
     if (sql.includes("public.expenses") && !sql.startsWith("WITH roster")) return { rows: [{ count: 0 }] };
     if (sql.includes("public.invoices")) return { rows: [] };
     const line = sql === BANK_SUMMARY_SQL_FOR_TEST ? "bank" : "statements";
