@@ -13,7 +13,7 @@ import type { Session } from "./types";
 
 (globalThis as { React?: typeof React }).React = React;
 type Ready = Extract<ListData, { state: "ready" }>;
-const row = (id: string, extra: Partial<ListRow> = {}): ListRow => ({ id, name: `租客${id}`, place: `示範公寓 ${id}`, turn: "rest", status: "active", endDate: "2027-03-14", rent: "950000", debt: "0", late: "0", currency: "TWD", ...extra });
+const row = (id: string, extra: Partial<ListRow> = {}): ListRow => ({ id, name: `租客${id}`, place: `示範公寓 ${id}`, turn: "rest", status: "active", endDate: "2027-03-14", rent: "950000", debt: "0", currency: "TWD", ...extra });
 const ready = (rows: ListRow[], extra: Partial<Ready> = {}): Ready => ({ state: "ready", rows, accountant: false, phone: false, money: true, manage: true, clickable: true, month: "2026-12", canConfirm: true, ...extra });
 const signing = (leaseId: string, extra: Partial<OpenSigning3> = {}): OpenSigning3 => ({ leaseId, versionId: "v", place: "示範公寓", tenantName: "租客", signBy: "2026-12-31T15:59:59.000Z", timezone: "Asia/Taipei", mine: false, companySigner: null, missing: [{ role: "tenant", name: "簡志豪" }], ...extra });
 const html = (data: Exclude<ListData, { state: "off" }>, params = {}, extra: { turns?: LeaseTurnsV4; canCreate?: boolean } = {}) =>
@@ -21,7 +21,7 @@ const html = (data: Exclude<ListData, { state: "off" }>, params = {}, extra: { t
 const cards = (out: string) => out.split('data-testid="mgt175-card-row"').slice(1);
 
 test("three parts by whose turn it is, yours first; tabs and the sentence count the same rows", () => {
-  const out = html(ready([row("1"), row("2", { turn: "waiting", status: "overdue", late: "950000", debt: "1900000" }), row("3", { turn: "mine", status: "gap" })]));
+  const out = html(ready([row("1"), row("2", { turn: "waiting", status: "overdue", debt: "950000" }), row("3", { turn: "mine", status: "gap" })]));
   assert.match(out, /有 3 份租約，1 份待你處理。/);
   const phone = out.slice(out.indexOf("v3-narrow-only"));
   assert.deepEqual([...phone.matchAll(/<h2 class="b4-h2">([^<]+)</g)].map(m => m[1]), ["待你處理", "等待他人", "其他租約"]);
@@ -30,18 +30,17 @@ test("three parts by whose turn it is, yours first; tabs and the sentence count 
   assert.equal(cards(html(ready([row("1"), row("3", { turn: "mine", status: "gap" })]), { tab: "mine" })).length, 1);
 });
 
-test("欠款 is only what is past its due date, and is not written when there is none", () => {
-  const late = html(ready([row("2", { turn: "waiting", status: "overdue", late: "950000", debt: "1900000" })]));
+test("逾期未繳 is only what is past its due date, and is not written when there is none", () => {
+  const late = html(ready([row("2", { turn: "waiting", status: "overdue", debt: "950000" })]));
   assert.match(late, /逾期未繳<\/span> <span class="b4-st danger num">NT\$9,500</);
-  assert.doesNotMatch(late, /19,000/);
   assert.match(late, /，等租客繳款/);
-  const fine = cards(html(ready([row("1", { debt: "950000" })])))[0];
-  assert.doesNotMatch(fine, /danger|欠款/);
+  const fine = cards(html(ready([row("1")])))[0];
+  assert.doesNotMatch(fine, /danger|逾期未繳 /);
   // A renewal or missing details stand before the overdue rent in 3.0's order; the money is still said, with its name.
-  const both = html(ready([row("3", { turn: "mine", status: "renewal", late: "950000", debt: "950000" })]));
-  assert.match(cards(both)[0], /b4-st danger num">欠款 NT\$9,500</); assert.match(both, /<td class="r num b4-st danger">NT\$9,500</);
-  const hidden = html(ready([row("2", { turn: "waiting", status: "overdue", rent: undefined, debt: undefined, late: undefined, currency: undefined })], { money: false }));
-  assert.doesNotMatch(hidden, /NT\$|月租|欠款/, "no money for a role that may not see it");
+  const both = html(ready([row("3", { turn: "mine", status: "renewal", debt: "950000" })]));
+  assert.match(cards(both)[0], /b4-st danger num">逾期未繳 NT\$9,500</); assert.match(both, /<td class="r num b4-st danger">NT\$9,500</);
+  const hidden = html(ready([row("2", { turn: "waiting", status: "overdue", rent: undefined, debt: undefined, currency: undefined })], { money: false }));
+  assert.doesNotMatch(hidden, /NT\$|月租|<th[^>]*>逾期未繳/, "no money for a role that may not see it");
 });
 
 test("an unsigned lease: who is missing and until when; yours when you have to sign, invite or send it again", () => {
@@ -101,7 +100,7 @@ test("the two reads run only when a lease is unsigned, and a failed one costs on
 
 test("late money is counted by the property's own day; without the money permission nothing is read", () => {
   const options: Options = { manage: true, phone: false, money: true, invites: false, delivery: false, renew: false, leaseEnd: false, directory: false, accountant: false, reports: true, financial: false, legacyInvites: false };
-  assert.match(leaseFactsSql(options), /'late',i\.due_date<\(\$3::timestamptz AT TIME ZONE pr\.timezone\)::date/, "the property's own day, also for a lease without a bill row this month");
+  assert.match(leaseFactsSql(options), /i\.due_date<\(\$3::timestamptz AT TIME ZONE p\.timezone\)::date/, "the one rule, shared with the 3.0 list");
   assert.doesNotMatch(leaseFactsSql({ ...options, money: false }), /due_date</);
 });
 
