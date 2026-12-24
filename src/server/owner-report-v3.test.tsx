@@ -1076,8 +1076,10 @@ test("MGT-213-AC1/AC2: the preview shows the finished report's groups, rows and 
 // Words: hub partner-walk-words-1224.md, part 5.
 const chargeLine = (id: string, charge_type: string, amount_minor: string, service_period: string | null, description = charge_type) =>
   ({ id, charge_type, description, quantity: "1", unit_amount_minor: amount_minor, amount_minor, service_period });
-const paidFor = (id: string, invoice_id: string, amount: number, prior: number, lines: ReturnType<typeof chargeLine>[], attributed: Partial<Record<"rent" | "utility" | "deposit" | "other", number>>, is_deposit = false) => ({
-  id: `p-${id}`, is_deposit, unallocated: big(0), allocations: [{ id, invoice_id, amount_minor: String(amount), prior_minor: String(prior), lines, residual: big(0),
+const paidFor = (id: string, invoice_id: string, amount: number, prior: number, lines: ReturnType<typeof chargeLine>[], attributed: Partial<Record<"rent" | "utility" | "deposit" | "other", number>>, is_deposit = false,
+  // The second payment comes a day after the first.
+  paid_on = /[2b]$/.test(id) ? "2026-10-06" : "2026-10-05") => ({
+  id: `p-${id}`, is_deposit, paid_on, unallocated: big(0), allocations: [{ id, invoice_id, amount_minor: String(amount), prior_minor: String(prior), lines, residual: big(0),
     attributed: { rent: big(attributed.rent ?? 0), utility: big(attributed.utility ?? 0), deposit: big(attributed.deposit ?? 0), other: big(attributed.other ?? 0) } }] });
 const january = "[2027-01-01,2027-02-01)", december = "[2026-12-01,2027-01-01)";
 const homes = { full: { place: "南京套房 201", month: "2027-01" }, part: { place: "民生東路 3F", month: "2027-01" }, moveIn: { place: "南京套房 202", month: "2027-01" } };
@@ -1127,6 +1129,20 @@ test("owner report, the staff's list: later payments, a deposit, credits and unk
   assert.deepEqual(list([paidFor("a", "full", 300000, 0, [chargeLine("l", "utility", "300000", null)], {})]), [["南京套房 201・電費", 300000, null]]);
   assert.deepEqual(list([paidFor("a", "full", 300000, 0, [chargeLine("l", "utility", "300000", "[2026-10-05,2026-12-05)")], {})]), [["南京套房 201・10–12 月電費", 300000, null]]);
   assert.deepEqual(list([paidFor("a", "gone", 300000, 0, [chargeLine("l", "rent", "300000", january)], {})], null), [["1 月租金", 300000, null]]);
+});
+
+test("owner report, the staff's list: by the day of the payment, then home, bill, line and id, whatever order the calculation has", () => {
+  assert.ok(chargeRows, "the staff's list names no home and shows whole bills");
+  const of = { ten: { place: "南京套房 10F", month: "2027-01" }, two: { place: "南京套房 2F", month: "2027-01" }, before: { place: "南京套房 2F", month: "2026-12" } };
+  const rent = (id: string) => chargeLine(id, "rent", "100000", null), parking = chargeLine("l2", "add_on", "20000", null, "停車費");
+  const pay = (id: string, bill: string, day: string, lines = [rent("l1")]) => paidFor(id, bill, lines.reduce((sum, line) => sum + Number(line.amount_minor), 0), 0, lines, {}, false, day);
+  const sorted = [pay("9", "ten", "2026-10-03"), pay("8", "before", "2026-10-05"), pay("7", "two", "2026-10-05", [rent("l1"), parking]), pay("1", "ten", "2026-10-05"), pay("2", "ten", "2026-10-05"), pay("0", "two", "2026-10-20")];
+  const keys = ["9:l1", "8:l1", "7:l1", "7:l2", "1:l1", "2:l1", "0:l1"];
+  // The calculation returns them by id. Any order gives the same list, and the calculation keeps its own.
+  const byId = [...sorted].sort((a, b) => a.id < b.id ? -1 : 1), kept = structuredClone(byId);
+  for (const payments of [byId, [...byId].reverse(), sorted]) assert.deepEqual(
+    chargeRows.reportChargeRows(payments as unknown as Parameters<NonNullable<typeof chargeRows>["reportChargeRows"]>[0], of, "zh-TW").map(line => line.key), keys);
+  assert.deepEqual(byId, kept);
 });
 
 test("the staff's list follows the calculation: per kind of charge, its amounts are the calculation's", () => {

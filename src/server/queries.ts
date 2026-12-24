@@ -1020,7 +1020,7 @@ export async function rentRoll(session: Session) {
           AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL OR NOT EXISTS (
             SELECT 1 FROM rooms rx WHERE rx.unit_id = u.id AND rx.archived_at IS NULL AND u.rental_mode = 'by_room'
           ))
-        ORDER BY p.name, space_label`,
+        ORDER BY p.name, space_label, l.id`,
       [session.orgId],
     )), requireOrgScope(session), effectiveReadOptions(session),
   );

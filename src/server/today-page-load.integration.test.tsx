@@ -27,7 +27,7 @@ import { EsignFlowV3 } from "./esign/v3";
 import { testMailCatalog } from "./esign/mail-v3-fixture";
 import { companySigningsToday3 } from "./esign/signer-ui";
 import { ORG_ID } from "./ids";
-import { dashboard } from "./queries";
+import { dashboard, rentRoll } from "./queries";
 import { sessionTokenHash } from "./session";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -835,6 +835,13 @@ test("資料多的公司：每個角色的列、順序和數字，三種讀法�
   const { payments, overdue, rentals, repairs } = admin.turns;
   assert.ok(payments.state === "ready" && payments.mine.length >= 5 && overdue.state === "ready" && overdue.others.length >= 8 && rentals.state === "ready" && rentals.mine.length >= 5 && repairs?.state === "ready" && repairs.mine.length >= 14);
   for (const role of ["manager", "accountant", "maintenance"] as const) await same(staff[role].session, role);
+});
+
+test("同名物件的同名房間：兩種讀法的順序一樣，照租約編號", async () => {
+  const leases: string[] = [];
+  for (let i = 0; i < 6; i++) leases.push((await rental("同名路", "current_date - 30", "current_date + 200")).lease);
+  assert.deepEqual((await rentRoll(staff.admin.session)).filter(row => row.property_name === "同名路").map(row => row.lease_id), leases.sort());
+  await same(staff.admin.session, "homes with the same name");
 });
 
 test("有自訂角色的公司：仍用原本的讀法，同時最多 4 句", async () => {
