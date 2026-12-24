@@ -166,7 +166,9 @@ test("SQL: OFF is the base text with written_off excluded; ON variants are read-
   }
   assert.match((money as unknown as Record<string, string>).B124_BILLS_LIST_SQL_FOR_TEST, /FROM b124_rows b/);
   assert.match((money as unknown as Record<string, string>).B124_BILLS_LIST_SQL_FOR_TEST, /ORDER BY b\.due_date, b\.lease_id LIMIT \$7/);
-  assert.match((money as unknown as Record<string, string>).B124_BILLS_SUMMARY_SQL_FOR_TEST, /FROM selected_bills WHERE currency_count <> 1/, "stopped-only rows stay out of counts and totals");
+  // Spec-Change: MGT-157-AC15. A stopped month counts what was received before; without that it stays out, as before.
+  assert.match((money as unknown as Record<string, string>).B124_BILLS_SUMMARY_SQL_FOR_TEST, /FROM b124_counted WHERE currency_count <> 1/);
+  assert.match((money as unknown as Record<string, string>).B124_BILLS_SUMMARY_SQL_FOR_TEST, /b124_counted AS \(\s+SELECT \* FROM b124_rows WHERE filter_status <> 'stopped'/, "stopped-only rows stay out of counts and totals");
   assert.match((money as unknown as Record<string, string>).B124_BILLS_LIST_SQL_FOR_TEST, /sp\.status = 'submitted'/);
 });
 
@@ -243,6 +245,12 @@ test("render: stopped-only shows the stop label and amount, no 寄提醒; paid +
   const stopped = page([row("stopped", LEASE, ended({ counted: false, canStop: false, bills: [], stop: { count: 1, amountMinor: "300000", kind: "written_off", items: [{ charge: "rent", kind: "written_off" }] } }))], {});
   assert.match(stopped, /data-testid="money-stopped">已轉呆帳/); assert.match(stopped, /NT\$3,000/); assert.match(stopped, /看紀錄/);
   assert.doesNotMatch(stopped, /寄提醒|money-stop"/);
+  assert.doesNotMatch(stopped, /money-received-amount/, "nothing was received");
+  // MGT-157-AC15: a part had been received before the write-off.
+  const part = { ...row("stopped", LEASE, ended({ counted: false, canStop: false, bills: [], stop: { count: 1, amountMinor: "200000", kind: "written_off", items: [{ charge: "rent", kind: "written_off" }] } })), totalMinor: "100000", confirmedMinor: "100000", remainingMinor: "0" };
+  const received = page([part], {});
+  assert.match(received, /data-testid="money-stopped">已轉呆帳/); assert.match(received, /data-testid="money-received-amount">已繳 NT\$1,000</); assert.match(received, /看紀錄/); assert.match(received, /11\/30 已搬出/);
+  assert.doesNotMatch(received, /寄提醒|money-stop"|還差/);
   const paid = page([row("paid", LEASE, ended({ canStop: false, bills: [], stop: { count: 1, amountMinor: "124000", kind: "void", items: [{ charge: "utility", kind: "void" }] } }))], {});
   assert.match(paid, /v3-check-tick/); assert.match(paid, /data-status-icon="i-ok"/); assert.match(paid, /data-testid="money-stop-chip">11 月電費 已作廢/, "B-124 S2: stop hidden behind paid (R11-ROW-MIXED)");
   assert.match(paid, /&amp;log=30000000-0000-4000-8000-000000000001#bill-/);

@@ -233,7 +233,8 @@ export type MoneyLeaseEnd = {
   /** The row's collectible bills, oldest due first; empty when nothing can be stopped. */
   bills: MoneyStopBill[];
   canStop: boolean; canVoid: boolean;
-  /** False for a month whose every bill was stopped: shown in 全部, never counted (R11-STOPPED-ROW). */
+  /** False for a month whose every bill was stopped: nothing is left to collect (R11-STOPPED-ROW). Only what was received before a
+   * bill was written off counts in the month (AC15); the row carries it as confirmed. */
   counted: boolean;
 };
 

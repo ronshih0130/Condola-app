@@ -112,11 +112,12 @@ export function StaffMoneyV4({ session, month, tab, bills, reports, error, curso
 
   const phoneRow = (bill: MoneyMonthBill) => {
     const items = forBill(bill), cell = billActionCell(bill, items.length > 0, !!reported, leaseEnd, !!billHistory?.links[bill.leaseId]);
-    const part = bill.status !== "stopped" && BigInt(bill.confirmedMinor) > BigInt(0) && BigInt(bill.remainingMinor) > BigInt(0);
+    const received = leaseEnd?.ui.received(bill), part = bill.status !== "stopped" && BigInt(bill.confirmedMinor) > BigInt(0) && BigInt(bill.remainingMinor) > BigInt(0);
     return <li key={bill.leaseId} id={`bill-${bill.leaseId}`} {...marked(bill)} data-testid="money-bill" data-status={bill.status}>
       <div><b>{displaySampleName(bill.place)}</b><span className="b4-m b4-line">{[who(bill.tenantName), translate(c, "dueDate", { date: listDate(bill.dueDate, bill.propertyToday) }), leaseEnd?.ui.subline(bill, locale)].filter(Boolean).join(comma)}</span>
         <span className="b4-line"><Status bill={bill} /></span>
         {part ? <span className="b4-m b4-line num" data-testid="money-partial-amounts">{translate(c, "partialAmounts", { paid: money(bill.confirmedMinor, bill.currency), balance: money(bill.remainingMinor, bill.currency) })}</span> : null}
+        {received ? <span className="b4-m b4-line num" data-testid="money-received-amount">{c.paid} {money(received, bill.currency)}</span> : null}
         <Lines of={lines(bill, items)} />{cell.narrowWaiting ? <span className="b4-m b4-line">{c.waiting}</span> : null}</div>
       <div className="b4-due"><b className="num">{money(leaseEnd?.ui.amount(bill) ?? bill.totalMinor, bill.currency)}</b>
         {items.length === 1 ? <Confirm report={items[0]} /> : null}<Acts bill={bill} one={false} />{cell.history ? billHistory?.links[bill.leaseId] : null}</div><Several items={items} /></li>;
@@ -125,7 +126,7 @@ export function StaffMoneyV4({ session, month, tab, bills, reports, error, curso
   const looseStatus = (report: MoneyMonthReport) => <><span className="b4-line"><span className="b4-st warn">{c.reported}</span></span><Lines of={[reportLine(report)]} /></>;
 
   const total = ready ? filteredMoneyTotal(ready.filteredTotals, tab) : null, wide = locale === "zh-TW" && !!ready?.filteredTotals;
-  const figure = (bill: MoneyMonthBill, minor: string) => <td className="r num">{bill.status === "stopped" ? "—" : money(minor, bill.currency)}</td>;
+  const figure = (bill: MoneyMonthBill, minor: string, stopped?: string) => <td className="r num">{bill.status !== "stopped" ? money(minor, bill.currency) : stopped ? money(stopped, bill.currency) : "—"}</td>;
   const table = wide ? <div className="v3-wide-only"><table className="b4-tb b4-money-tb" aria-label={brandV3NavigationCopy(locale).money} data-testid="money-wide">
     <thead><tr>{wideListCopy.money.map((label, n) => n === 5 || n === 7 ? null : <th key={label} scope="col" className={[1, 2, 3, 8].includes(n) ? "r" : undefined}>{label}</th>)}</tr></thead>
     <LinkedRows>{loose.map(line => <tr key={line.report.id} data-clickable={confirms ? "" : undefined}><td>{looseTitle(line)}</td>{[0, 1, 2].map(n => <td key={n} className="r">—</td>)}<td>—</td><td>{looseStatus(line.report)}</td><td className="r"><Confirm report={line.report} row /></td></tr>)}
@@ -133,7 +134,7 @@ export function StaffMoneyV4({ session, month, tab, bills, reports, error, curso
         const items = forBill(bill), cell = billActionCell(bill, items.length > 0, !!reported, leaseEnd, !!billHistory?.links[bill.leaseId]);
         return <tr key={bill.leaseId} id={`bill-${bill.leaseId}`} {...marked(bill)} data-clickable={items.length && confirms ? "" : undefined}>
           <td><b>{displaySampleName(bill.place)}</b><span className="b4-m b4-line">{[who(bill.tenantName), leaseEnd?.ui.subline(bill, locale)].filter(Boolean).join(comma)}</span></td>
-          {figure(bill, bill.totalMinor)}{figure(bill, bill.confirmedMinor)}{figure(bill, bill.remainingMinor)}<td className="num">{listDate(bill.dueDate, bill.propertyToday)}</td>
+          {figure(bill, bill.totalMinor)}{figure(bill, bill.confirmedMinor, leaseEnd?.ui.received(bill))}{figure(bill, bill.remainingMinor)}<td className="num">{listDate(bill.dueDate, bill.propertyToday)}</td>
           {items.length > 1 ? <td colSpan={2}><Status bill={bill} /><Several items={items} row /><Lines of={lines(bill, items)} /></td> : <><td><Status bill={bill} /><Lines of={lines(bill, items)} /></td>
           <td className="r">{cell.wide === "report" ? <div className="b4-due">{items.map(report => <Confirm key={report.id} report={report} row />)}</div> : cell.wide === "lease" ? <Acts bill={bill} one /> : cell.wide === "waiting" ? <span className="b4-m">{c.waiting}</span> : cell.wide === "history" ? billHistory?.links[bill.leaseId] : "—"}</td></>}</tr>;
       })}</LinkedRows>
