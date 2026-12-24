@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "PLT-69 (CoS 2026-12-23): replaces the body of app.helper_reads_from after comparing the old one; same signature, owner and grants. A message is read when it is at least 2 seconds later than the later of the notice and the person's newest yes. Takes EXECUTE on app.helper_consent_set from authenticated; no page or route calls it. No row, table, column, policy or flag change; the app version before keeps working."
+}

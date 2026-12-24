@@ -333,7 +333,31 @@ import { estimateDay } from "@/lib/b066-estimate";
         }
         return source;
       };
-      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(withoutVisitWaits(withoutUnsaidLink(withoutPhotoSentences(source)))))))))
+      // Spec-Change: VEN-33 (hub #799): the accepted case offers 「用 LINE 接收通知」 and shows its result. Each edit is undone exactly.
+      const withoutVen33 = (source: string) => {
+        const exact = (text: string, before: string, after: string) => {
+          assert.equal(text.split(before).length, 2, `exact reviewed VEN-33 edit occurs once: ${before}`);
+          return text.replace(before, after);
+        };
+        source = exact(source, `import { vendorJobLine } from "@/server/line/vendor-connect";
+import { VendorLineDone, VendorLineSection } from "@/components/v3/vendor/line-connect";
+import { vendorLineReturn } from "@/lib/vendor-line-return";
+import { cookieName, SESSION_COOKIE } from "@/lib/cookie-names";
+import { cookies } from "next/headers";
+`, "");
+        source = exact(source, "visit?: string; line?: string }>;", "visit?: string }>;");
+        source = exact(source, `    // VEN-33: read only where it can show. A connected vendor finds 「通知設定」 on a new job as well.
+    const showLine = await vendorLineEntryEnabled(token, true);
+    const lineReturned = vendorLineReturn(query.line);
+    const line = stage === "accept" || stage === "open" || stage === "owner_wait"
+      ? await vendorJobLine(token, (await cookies()).get(cookieName(SESSION_COOKIE))?.value, lineReturned === "connected") : { state: "none" as const };
+    const lineSection = <VendorLineSection locale={prefs.locale} token={token} company={tokenBrand.company} line={line} offer={showLine}
+      accepted={stage === "open" || stage === "owner_wait"} returned={lineReturned} failed={t("i_vendor_line_failed")} />;
+`, "");
+        source = exact(source, ' lineDone={<VendorLineDone locale={prefs.locale} line={line} returned={lineReturned} />} line={lineSection}', "");
+        return exact(source, "    const caseMatch = showLine ?", "    const caseMatch = await vendorLineEntryEnabled(token, true) ?");
+      };
+      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(withoutVisitWaits(withoutUnsaidLink(withoutPhotoSentences(withoutVen33(source))))))))))
         // B-066 (VEN-19-AC1, AC8, AC10, AC11): one import and one prop spread from the same case read.
         .replace('import { b066CaseProps } from "@/server/b066-estimate-versions";\n', "")
         .replace(' {...b066CaseProps(vendorCase.value)} /> :', ' /> :')

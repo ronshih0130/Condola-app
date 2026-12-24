@@ -22,7 +22,9 @@
     document.getElementById("match-note").hidden = false;
     const ids = new Set(result.jobs.map(j => j.id));
     document.querySelectorAll("[data-job]").forEach(r => { if (!ids.has(r.dataset.job)) r.remove(); });
-   } else if (["/vendor-account", "/consent?next=%2Fvendor-account"].includes(result.next) || /^(?:\/v\/liff\?flow=|\/liff\?portal=vendor&flow=)[\w-]{43}$/.test(result.next)) {
+   } else if (["/vendor-account", "/consent?next=%2Fvendor-account"].includes(result.next) || /^(?:\/v\/liff\?flow=|\/liff\?portal=vendor&flow=)[\w-]{43}$/.test(result.next)
+    // VEN-33: back to the job this visit started from.
+    || /^\/v\/[\w-]{43,497}(?:\?line=connected)?$/.test(result.next)) {
     location.assign(result.next);
    } else throw new Error("unavailable");
   } catch { review.hidden = true; error.hidden = false; }

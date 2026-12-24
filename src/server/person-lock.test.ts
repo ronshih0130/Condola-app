@@ -38,6 +38,7 @@ const PLACES: Record<string, RegExp | string> = {
   "b020_tenant_account.sql#app.b020_revoke_session: ends auth_sessions": "tenant-account.ts#revokeTenantSession",
   "unit_line_invite.sql#app.unit_line_remove: ends auth_sessions": "unit-line-invite.ts#removeBinding",
   "b041_sa2_member_status_cleanup.sql#app.b041_member_status_cleanup: ends auth_sessions": "takes the person's row itself; the callers above hold it already",
+  "ven33_vendor_line_connect.sql#app.ven33_cancel: ends auth_sessions": "takes the person's row itself, before the company and the sessions; see below",
   // What waits for a code. Both helpers run under the lock of their caller.
   "person-lock.ts#dropStepsOn: drops auth_challenges": "with the lock of the caller",
   "person-lock.ts#dropSetUpsOn: drops auth_challenges": "with the lock of the caller",
@@ -65,6 +66,10 @@ test("the database functions that end sessions are called with the person's row 
     assert.ok(from > 0, name);
     assert.match(source.slice(from, source.indexOf("\n}\n", from)), /first: async \(?client\)? => \{[\s\S]*\blockPersonOn\(client, /, name);
   }
+  // VEN-33: this one takes the person itself, after the LINE account and the contact, and before the company and any session.
+  const cancel = readFileSync("supabase/migrations/20261231235815_ven33_vendor_line_connect.sql", "utf8").split("CREATE FUNCTION app.ven33_cancel(")[1];
+  const order = ["app.lock_line_owner(", "FROM public.contacts WHERE", "FROM auth.users WHERE id = k.user_id FOR NO KEY UPDATE", "app.b135b_admit_admin(", "UPDATE public.auth_sessions"].map(step => cancel.indexOf(step));
+  assert.ok(order[0] > 0 && order.every((at, i) => !i || at > order[i - 1]), String(order));
   // `first` runs right after BEGIN, before the role changes.
   assert.equal(readFileSync("src/server/db.ts", "utf8").match(/client\.query\((?:svcBeginStatement\(options\)|`BEGIN[^;]*)\);\n\s*await options\?\.first\?\.\(client\);/g)?.length, 2);
   const auth = readFileSync("src/server/auth.ts", "utf8");
@@ -107,7 +112,7 @@ const FUNCTIONS: Record<string, string> = {
   "app.b041_lock_principal": "called by the two triggers below only",
   "app.b041_member_status_cleanup": "trigger: whoever ends a membership holds the row with the limit, see above",
   "app.b041_staff_binding_guard": "trigger on app.staff_line_bindings: the app doesn't write that table",
-  "app.b005_unit_qr_complete": "limit", "app.b028_claim_scheduled": "limit",
+  "app.b005_unit_qr_complete": "limit", "app.b028_claim_scheduled": "limit", "app.ven33_cancel": "limit",
 };
 const appFiles = () => files("src").filter(one => /\.tsx?$/.test(one) && !/\.test\.|fixture|\/seed\.ts$/.test(one));
 
@@ -131,7 +136,8 @@ test("an UPDATE of the person's row has the limit too, or needs none", () => {
   assert.match(all, /await pristineWizardUserOn\([^)]*\)\) \{[\s\S]{0,900}await replaceWizardEmail\(/);
   // With a client: where a person joins by LINE, after acceptLineLink or invite-email-code.ts has taken the row, and
   // where a person joins by Email with a code (saveProvedJoinOn), for an account that the same transaction has made or taken.
-  assert.deepEqual([...all.matchAll(/\bwriteConsentSql\((\w+, \w+(?:, \w+)?)\)/g)].map(call => call[1]).sort(), ["id, row", "userId, record, c", "userId, record, client"]);
+  // Spec-Change: VEN-33, where a vendor agrees after LINE. app.b101_match has made or taken the account, with the limit.
+  assert.deepEqual([...all.matchAll(/\bwriteConsentSql\((\w+, \w+(?:, \w+)?)\)/g)].map(call => call[1]).sort(), ["id, row", "userId, record, c", "userId, record, c", "userId, record, client"]);
 });
 
 test("a database function that takes the person's row is called with the limit", () => {
@@ -157,13 +163,14 @@ test("a database function that takes the person's row is called with the limit",
     }
     assert.doesNotMatch(source, /\b(?:INSERT\s+INTO|UPDATE)\s+app\.staff_line_bindings\b/i, file);
   }
-  assert.equal(calls, 5);
+  // Spec-Change: VEN-33 matches a vendor in two more places and cancels in one.
+  assert.equal(calls, 8);
 });
 
 test("LINE is asked before the LINE account and the person are taken", () => {
   const TAKES = /\b(lockLineAccountOn|lockPersonOn|credentialsOn|sessionFromFlowOn|lineSessionOn|vendorMatchReviewOn)\(/, ASKS = /\b(verifyFlowOn|restoreSubjectOn|exchange|resolve|fetch|sendMail)\(/;
   let asks = 0;
-  for (const file of ["login-link.ts", "invite-email-code.ts", "entry.ts", "invite-handoff.ts", "vendor-match-routes.ts"]) {
+  for (const file of ["login-link.ts", "invite-email-code.ts", "entry.ts", "invite-handoff.ts", "vendor-match-routes.ts", "vendor-connect-routes.ts"]) {
     for (const part of readFileSync(`src/server/line/${file}`, "utf8").split(/^(?=export |async function |function |const )/m)) {
       const body = part.slice(part.indexOf("{")), first = body.search(TAKES);
       if (!ASKS.test(body) || first < 0) continue;
