@@ -21,6 +21,7 @@ import { generateStatement } from "./domain";
 import { approveExpense, updateExpense, voidExpense } from "./expenses";
 import { ORG_ID, USERS } from "./ids";
 import { loadIncomeExpense } from "./income-expense";
+import { closeStatus, monthCloseReadiness } from "./b3-month-close";
 import { ticketDetail } from "./queries";
 import { saveRepairRecord } from "./repairs";
 import { getSession } from "./session";
@@ -160,6 +161,21 @@ async function press(action: (form: FormData) => Promise<unknown>, values: Recor
   }
   return assert.fail("no redirect");
 }
+
+test("AC4: 月結 names a reported cost until it is booked, and again once that is voided", async () => {
+  const close = async (who = accountant) => (await monthCloseReadiness(who, now))!;
+  const before = await close(), n = before.unbooked!.count, f = await reported();
+  const waiting = await close();
+  assert.equal(waiting.unbooked!.count, n + 1);
+  assert.deepEqual(closeStatus(waiting), closeStatus(before), "it holds nothing");
+  await confirmCost(admin, f.ticket, f.job, "manager");
+  assert.equal((await close()).unbooked!.count, n, "booked, whoever pays");
+  await voidExpense(admin, (await expenseOf(f.ticket))!.id, "Synthetic");
+  assert.equal((await close(admin)).unbooked!.count, n + 1, "voided, so it waits again");
+  assert.equal((await card(f.ticket))?.cost, "check", "as on the repair");
+  await draftOf(f, "1800", "owner");
+  assert.equal((await close()).unbooked!.count, n, "a draft is named as a cost that isn't confirmed yet");
+});
 
 // Cost NT$1,800; of a split cost the owner pays NT$1,000. The table in the PR.
 const table = [
