@@ -537,7 +537,10 @@ test("/m/import with ai_import_grid OFF (or brand_v3 OFF, or either lookup faili
     const label = JSON.stringify(scenario);
     const base = await renderPage(before, scenario);
     const head = await renderPage(now, scenario);
-    assert.equal(head.html, base.html, label);
+    // MGT-197-AC9: a company on brand 3.0 without the grid tells the wizard so, for the sentence about the management fee. Nothing else differs.
+    const told = off.v3 === true && head.html.includes("data-wizard");
+    assert.equal(head.html, told ? base.html.replace("}\"></div>", ",&quot;brandV3&quot;:true}\"></div>") : base.html, label);
+    assert.equal(head.html.includes("brandV3"), told, label);
     assert.deepEqual(head.calls.filter(call => !call.startsWith("flag:")), base.calls, `${label}: same reads in the same order`);
     assert.deepEqual(head.touched, [], `${label}: the v3 grid module is never used`);
     // The flags are read only after consent, session and permission, ai_import_grid only after brand_v3 ON, and never

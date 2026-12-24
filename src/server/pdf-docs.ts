@@ -1,8 +1,8 @@
 import { dictionary, type Locale, type T } from "@/i18n";
 import type { PdfBlock, PdfDocument, PdfRow } from "@/lib/pdf-document";
 import { formatDate } from "@/server/format";
-import { isS3Statement, s3StatementRows, moneyLabel, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
 import { CALC_S1_POLICY } from "./statement-offsets";
+import { isS3Statement, s3StatementRows, moneyLabel, ownerSettlementBig, shownMinor, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
 import { withCorrectionRow, type CorrectionNote } from "./correction-notes";
 import { statementGroups, sumName } from "./statement-groups";
 import { renderOfficialLease } from "@/server/official-lease";
@@ -121,6 +121,8 @@ export function buildStatementPdf(source: StatementPdfSource<number | string | b
   const signed = (minor: bigint) => statementSignedMoney(minor, source.currency, locale);
   const s3 = isS3Statement(source.calculationPolicy), headings = source.headings === true;
   const expenseMoney = s3 || source.calculationPolicy === CALC_S1_POLICY ? signed : money;
+  // MGT-213-AC6. An older calculation outside Brand 3.0 stays as it was.
+  const shown = (key: string, minor: number | string | bigint, was: (value: bigint) => string) => s3 || headings ? signed(shownMinor(key, minor)) : was(BigInt(minor));
   const blocks: PdfBlock[] = [];
   const addresses = source.addresses.map((address) => address.trim()).filter(Boolean);
   if (addresses.length) {
@@ -138,11 +140,11 @@ export function buildStatementPdf(source: StatementPdfSource<number | string | b
       { label: t(headings ? sumName("i_rent_received") : "i_rent_received"), value: money(figures.rent) },
       ...(directRent !== BigInt(0) ? [{ label: t("i_stmt_direct_rent"), value: signed(directRent) }] : []),
       { label: t("i_other_income"), value: money(figures.other) },
-      { label: t("i_fee"), value: money(figures.fee) },
-      { label: t(headings ? sumName("i_expenses") : "i_expenses"), value: expenseMoney(figures.expenses) },
+      { label: t("i_fee"), value: shown("management_fee", figures.fee, money) },
+      { label: t(headings ? sumName("i_expenses") : "i_expenses"), value: shown("expenses", figures.expenses, expenseMoney) },
     ];
     if (figures.payouts !== BigInt(0)) {
-      rows.push({ label: t("i_payouts"), value: signed(figures.payouts) });
+      rows.push({ label: t("i_payouts"), value: shown("payouts", figures.payouts, signed) });
     }
     if (periodNet < 0) {
       rows.push({ label: t("owner_owes"), value: signed(periodNet) });
@@ -182,7 +184,7 @@ export function buildStatementPdf(source: StatementPdfSource<number | string | b
       heading: group.heading,
       rows: group.rows.map(row => ({
         label: row.date ? `${row.label} · ${formatDate(row.date, locale, calendar, dict)}` : row.label,
-        value: group.key === "expense" ? expenseMoney(BigInt(row.amount)) : money(BigInt(row.amount)),
+        value: signed(shownMinor(group.key, row.amount)),
         ...(row.under || row.notes?.length ? { note: [row.under, ...row.notes ?? []].filter(Boolean).join(locale === "en" ? " " : "") } : {}),
       })),
     });
@@ -192,7 +194,7 @@ export function buildStatementPdf(source: StatementPdfSource<number | string | b
       heading: t("pdf_lines"),
       rows: visibleLines.map((line) => ({
         label: line.description || t("i_expenses"),
-        value: line.lineType === "expense" ? expenseMoney(BigInt(line.amount)) : money(BigInt(line.amount)),
+        value: shown(line.lineType, line.amount, line.lineType === "expense" ? expenseMoney : money),
         ...(line.notes?.length ? { note: line.notes.join(locale === "en" ? " " : "") } : {}),
       })),
     });

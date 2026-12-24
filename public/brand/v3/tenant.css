@@ -61,6 +61,12 @@ html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow { border-top:1px
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-stopped { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 12px; min-height:44px; margin:0; padding:8px 0; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow summary { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:44px; cursor:pointer; list-style:none; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow summary::-webkit-details-marker { display:none; }
+/* The rows open: an arrow at the end, turned while open. */
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow summary::after { content:""; flex:none; width:8px; height:8px; margin-inline:2px 4px; border:solid var(--c-text-2); border-width:0 2px 2px 0; transform:translateY(-2px) rotate(45deg); }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow[open] summary::after { transform:translateY(2px) rotate(225deg); }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow summary > :first-child { margin-inline-end:auto; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-parts { display:grid; gap:6px; justify-items:end; padding-block:8px; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-parts > span { display:inline-flex; align-items:center; gap:8px; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow ul { margin:0 0 8px; padding:0; list-style:none; display:grid; gap:4px; color:var(--c-text-2); font-size:.875rem; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow li { display:flex; justify-content:space-between; gap:12px; overflow-wrap:anywhere; }
 /* TEN-52-AC3: how it was recorded moves to the next line as a whole; the status never breaks. */

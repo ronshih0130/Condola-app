@@ -14,6 +14,7 @@ import { tenantLeases, tenantRepairs } from "../../../server/queries";
 import { helperTenantAudience, readHelperForm, type HelperForm } from "../../../server/helper-report";
 import { logServerError } from "../../../server/errors";
 import { isUuid } from "../../../server/repair-rules";
+import { openVisits } from "../../../server/tenant-open-visits";
 import type { Session } from "../../../server/types";
 import { RepairThread } from "../../repair-thread";
 import { ErrorBanner } from "../../ui";
@@ -140,7 +141,7 @@ async function TenantRepairBody({ session, leaseId: pageLease, company, params, 
     if (v4) return <>{notice(false)}<TenantRepairStartV4 view={view} session={session} leaseId={leaseId} company={company} params={params} helper={helper} closed={link?.state === "none"}
       labels={newRepairLabels(t, session.locale, company)} ticket={actions.ticket} /></>;
     // B-064: a notification whose repair is no longer in this lease's list lands on the list WITH the line, never silently.
-    return <>{notice(false)}<TenantRepairListV3 repairs={view.repairs} locale={session.locale} calendar={session.calendar}
+    return <>{notice(false)}<TenantRepairListV3 repairs={view.repairs} visits={await openVisits(session, leaseId, view)} locale={session.locale} calendar={session.calendar}
       shared={view.shared ? { items: view.shared, categoryLabel: r => r.repairCategory ?? t(REPAIR_CAT_KEY[r.category] ?? "i_cat_other") } : undefined}
       notices={<>
         <NewRepairError t={t} error={link?.state === "none" ? "errors.notFound" : params.error} locale={session.locale} company={company} />
