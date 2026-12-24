@@ -11,7 +11,7 @@ import { CaseDecision, ReloadButton } from "./vendor-case-decision";
 import { CaseShareEntry } from "./case-share-entry";
 import { vendorCloseCopy } from "../../../i18n/lanes/brand-v3-vendor-close";
 import { brandV3Copy } from "../../../i18n/lanes/brand-v3";
-import { partyRelayCopy } from "../../../i18n/lanes/brand-v3-party-relay";
+import { partyRelayCopy, vendorCostLine } from "../../../i18n/lanes/brand-v3-party-relay";
 import { ticketRelayCopy } from "../../../i18n/lanes/brand-v3-ticket-relay";
 import { vendorRelayDrawn, type VendorRelayKind } from "../../../lib/b3-party-relay";
 import { VendorCaseRelay } from "../party-relay";
@@ -50,6 +50,8 @@ export type VendorCaseViewProps = {
   completion?: CaseCompletion | null;
   /** PLT-52-AC9/AC10: the admitted one-snapshot projection for an open case; null draws no relay. */
   relay?: VendorRelayKind | null;
+  /** MGT-218-AC9: only for a closed case; an open one says it with its relay. Absent: no cost was reported. */
+  cost?: { company: string; checked: boolean };
   /** B-066 (VEN-19-AC1, AC8, AC11): this job's estimate lead and primary; null keeps today's. */
   estimate?: CaseEstimateView | null;
   /** B095 S2: exact admitted current visit; absent leaves the old case unchanged. */
@@ -135,6 +137,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
       key === "company" ? props.company : key === "date" ? reopened.date : reopened.reason)
     : acceptLead ? acceptLead
     : props.stage === "owner_wait" ? copy.leadWait
+    : props.stage === "closed" && props.cost ? vendorCostLine(props.locale, props.cost)
     : relay === "confirm_cost" ? partyRelayCopy(props.locale).costSent.replace("{company}", firm)
     : relay === "dispatch" ? partyRelayCopy(props.locale).awaitDispatch.replace("{company}", firm)
     : visitLead ?? (estimate?.kind === "approved" && !waits ? copy.leadApproved : null);

@@ -38,6 +38,7 @@ import {
   signRepairUpload,
   vendorUploadGrantMatches,
 } from "./ticket-photos";
+import { BOOKED_STATUSES, repairCostBooking } from "./repair-cost-rules";
 import type { Session } from "./types";
 
 async function currentDispatchActor(client:Client,session:Session) {
@@ -53,7 +54,7 @@ import {
   displayVendorPhone,
   hashVendorToken,
   newVendorToken,
-  booksWhatIsSaved,
+  COST_CHECKED_SQL,
   REPAIR_HAS_EXPENSE_SQL,
   reportedCostStands,
   type ReportedCost,
@@ -152,7 +153,7 @@ export type VendorDispatchView = {
   unreachable?: boolean;
   reported: boolean;
   reportedCost: string | null;
-  /** Whether 「確認並記入屋主支出」 may be offered, and if not, why. */
+  /** Whether the reported cost still waits for 「核對費用」. */
   cost: ReportedCost;
   savedPayer: string;
   savedCost: string | null;
@@ -175,6 +176,8 @@ export type VendorJobPage = {
   window: string;
   currency: string;
   reported: boolean;
+  /** MGT-218-AC9: the vendor has reported the cost: to whom, and whether that company has checked it. */
+  costSent?: { company: string; checked: boolean };
   issuePhotos: { id: string; name: string }[];
   donePhotos: { id: string; name: string }[];
   /** VEN-29-AC4a: how many photos of the finished work go along with the step that finishes the job. Absent when there is none. */
@@ -798,7 +801,7 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
       ...(unreachable ? { unreachable: true } : {}),
       reported: job.reported,
       reportedCost: job.reported_cost,
-      cost: reportedCostStands({ status: job.status, payer: job.saved_payer, cost: job.saved_cost, hasExpense: job.has_expense }, job.reported_cost),
+      cost: reportedCostStands({ status: job.status, cost: job.saved_cost, hasExpense: job.has_expense }, job.reported_cost),
       savedPayer: job.saved_payer,
       savedCost: job.saved_cost,
       confirmed: job.confirmed,
@@ -886,10 +889,11 @@ export async function loadVendorJobOn(client: Client, token: string, job: OpenJo
     const issuePhotos = photos.rows.filter((row) => !row.vendor_job_id).map((row) => ({ id: row.id, name: row.name }));
     const donePhotos = photos.rows.filter((row) => row.vendor_job_id === job.job_id).map((row) => ({ id: row.id, name: row.name }));
     const unsent = photos.rows.filter((row) => row.unsent).length;
-    const state = await maybe<LinkState & { status: string; sharing_approved_at: string | null; shared_description: string | null }>(
+    const state = await maybe<LinkState & { status: string; sharing_approved_at: string | null; shared_description: string | null; company: string; checked: boolean }>(
       client,
       `SELECT t.status::text, j.active, j.revoked_at::text, j.expires_at::text,
-              j.sharing_approved_at::text, j.shared_description
+              j.sharing_approved_at::text, j.shared_description,
+              (SELECT o.name FROM organizations o WHERE o.id = j.org_id) AS company, ${COST_CHECKED_SQL} AS checked
          FROM maintenance_tickets t
          JOIN repair_vendor_jobs j ON j.ticket_id = t.id AND j.org_id = t.org_id
         WHERE t.id = $1 AND t.org_id = $2 AND j.id = $3 AND j.token_hash = $4
@@ -926,6 +930,7 @@ export async function loadVendorJobOn(client: Client, token: string, job: OpenJo
       ...safe,
       currency: ticket.currency,
       reported: Boolean(job.reported_at),
+      ...(sharingApproved && job.reported_at ? { costSent: { company: state.company, checked: state.checked } } : {}),
       ...(sharingApproved && unsent ? { unsentPhotos: unsent } : {}),
       ...(sharingApproved && photosOver !== null ? { photosOver } : {}),
       vendorLink: { capability, sharingApproved, typeFields: renderableTypeFields(null, null) },
@@ -980,12 +985,14 @@ export async function submitVendorReportOn(client: Client, opened: OpenJob, toke
     await client.query(
       `UPDATE maintenance_tickets
           SET status = 'resolved'::ticket_status,
-              final_cost_minor = $3,
+              final_cost_minor = CASE WHEN EXISTS (SELECT 1 FROM expenses x WHERE x.org_id = $2 AND x.ticket_id = $1 AND x.status::text = ANY($6))
+                THEN final_cost_minor ELSE $3 END,
               currency = $4,
               completed_on = $5::date,
               resolved_at = coalesce(resolved_at, now())
         WHERE id = $1 AND org_id = $2`,
-      [ticket.id, job.org_id, cost, currency, completed],
+      // A cost that staff have booked stays (MGT-218-AC5).
+      [ticket.id, job.org_id, cost, currency, completed, BOOKED_STATUSES],
     );
     await noteStatus(client, job.org_id, ticket.id, null, ticket.status, "resolved");
     await writeAudit(
@@ -1009,7 +1016,20 @@ async function assertEstimateLetsClose(client: Client, orgId: string, ticketId: 
   } finally { await client.query("ROLLBACK TO SAVEPOINT vendor_cost_estimate"); }
 }
 
-export async function confirmVendorCost(session: Session, ticketId: string, jobId: string) {
+export type CostChoice = {
+  payer: string;
+  /** Form text, read only for a split cost. */
+  ownerPart?: string;
+  /** What was saved when the page was opened: the payer, and the amount beside the button in minor units. */
+  seenPayer: string;
+  seenCost: string;
+};
+
+/**
+ * MGT-218-AC1 to AC3: books the cost saved on the repair (what the vendor reported, unless staff changed it), once, for the payer
+ * chosen beside the button. Refused when somebody changed the payer or the amount after the page was opened.
+ */
+export async function confirmVendorCost(session: Session, ticketId: string, jobId: string, choice: CostChoice) {
   session = await guardEffectiveSession(session, "tickets.update");
   assertStaff(session);
   assertPerm(session, "tickets.update");
@@ -1028,17 +1048,15 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
       vendor_name: string;
       reported_cost: string | null;
       reported: boolean;
-      confirmed: boolean;
     }>(
       client,
-      `SELECT id::text, vendor_name, reported_cost_minor::text AS reported_cost,
-              reported_at IS NOT NULL AS reported, confirmed_at IS NOT NULL AS confirmed
+      `SELECT id::text, vendor_name, reported_cost_minor::text AS reported_cost, reported_at IS NOT NULL AS reported
          FROM repair_vendor_jobs
         WHERE id = $1 AND ticket_id = $2 AND org_id = $3 AND active AND revoked_at IS NULL
         FOR UPDATE`,
       [jobId, ticketId, session.orgId],
     );
-    if (!job || !job.reported || job.confirmed || !job.reported_cost) throw new FlowError("errors.notFound");
+    if (!job || !job.reported || !job.reported_cost) throw new FlowError("errors.notFound");
     const ticket = await loadTicket(client, ticketId, session.orgId);
     // MGT-218-AC4: a reported cost can be confirmed until it is booked, also after the repair was closed. Never on a cancelled one.
     if (!ticket || !confirmableTicket(ticket.status)) throw new FlowError("errors.notFound");
@@ -1050,12 +1068,14 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
       [session.orgId, ticket.id],
     );
     if (existing) throw new FlowError("errors.expenseState");
-    // Decided on the locked repair, whatever the page still showed.
-    if (!booksWhatIsSaved({ payer: ticket.cost_bearer, cost: ticket.final_cost_minor }, job.reported_cost)) throw new FlowError("errors.expenseState");
+    // Compared with the locked repair, whatever the page still showed.
+    if (choice.seenPayer !== ticket.cost_bearer) throw new FlowError("errors.expensePayerChanged");
+    const cost = ticket.final_cost_minor ?? job.reported_cost;
+    if (choice.seenCost !== cost) throw new FlowError("errors.joinChanged");
+    const amount = Number(cost), booking = repairCostBooking(choice.payer, amount, choice.ownerPart ?? "");
     // A repair that staff took up again stays open: only the cost is booked, its status and dates are left alone.
     const openAgain = openAgainAfterReport(ticket.status), nextStatus = openAgain ? ticket.status : "closed";
     if (openAgain) await assertEstimateLetsClose(client, session.orgId, ticket.id);
-    const amount = Number(job.reported_cost);
     const today = taipeiToday();
     const incurredOn = vendorCompletedOn(ticket.scheduled_on, today);
     const currency = (ticket.currency || ticket.property_currency).trim();
@@ -1066,26 +1086,27 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
       vendorName: job.vendor_name,
       description: ticket.title,
       currency,
-      amountCents: amount,
+      amountCents: booking.amount,
       incurredOn,
+      billTo: booking.billTo,
     });
     await client.query(
       `UPDATE maintenance_tickets
           SET expense_id = $3::uuid,
               final_cost_minor = $4,
               currency = $5,
-              cost_bearer = 'owner',
+              cost_bearer = $9::cost_bearer,
               status = $6::ticket_status,
               completed_on = CASE WHEN $8 THEN completed_on ELSE COALESCE(completed_on, $7::date) END,
               resolved_at = CASE WHEN $8 THEN resolved_at ELSE coalesce(resolved_at, now()) END,
               closed_at = CASE WHEN $8 THEN closed_at ELSE coalesce(closed_at, now()) END
         WHERE id = $1 AND org_id = $2`,
-      [ticket.id, session.orgId, posted.expenseId, amount, currency, nextStatus, posted.incurred, openAgain],
+      [ticket.id, session.orgId, posted.expenseId, amount, currency, nextStatus, posted.incurred, openAgain, choice.payer],
     );
     await client.query(
       `UPDATE repair_vendor_jobs
           SET confirmed_at = now(), confirmed_by = $4, expense_id = $3::uuid
-        WHERE id = $1 AND org_id = $2 AND confirmed_at IS NULL`,
+        WHERE id = $1 AND org_id = $2`,
       [job.id, session.orgId, posted.expenseId, session.userId],
     );
     await noteStatus(client, session.orgId, ticket.id, session.userId, ticket.status, nextStatus);
@@ -1093,7 +1114,7 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
       session.orgId,
       session.userId,
       "repair_cost_confirm",
-      { ticketId: ticket.id, jobId: job.id, expenseId: posted.expenseId, costMinor: amount },
+      { ticketId: ticket.id, jobId: job.id, expenseId: posted.expenseId, costMinor: amount, payer: choice.payer, bookedMinor: booking.amount },
       client,
     );
   }));

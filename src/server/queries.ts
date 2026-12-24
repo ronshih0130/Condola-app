@@ -29,7 +29,7 @@ import {
   tenantSignedPdfOn,
 } from "./tenant-signed-pdf-rules";
 import { requireOrgScope } from "./org-guard";
-import { latePaymentOwnerSql, ownedInMonthSql } from "./payment-report-month";
+import { latePaymentOwnerSql, ownedInMonthSql, reportStartSql } from "./payment-report-month";
 import { readTenantLeaseDueOrNull } from "./tenant-lease-due";
 
 /** Layouts and pages render concurrently; every reader owns its admission. */
@@ -1185,6 +1185,10 @@ export async function tenantRepairs(session: Session, leaseId: string) {
   );
 }
 
+const REPAIR_EXPENSE_COLUMNS = `, e.bill_to::text AS expense_payer, e.amount_minor::text AS expense_amount,
+              e.incurred_on::text AS expense_day, e.report_month::text AS expense_month,
+              CASE WHEN e.report_month IS NOT NULL THEN ${reportStartSql("e.org_id", "e.property_id", "e.currency", "e.incurred_on")} END AS expense_start`;
+
 export async function ticketDetail(session: Session, ticketId: string, includeAssignedVendor = false) {
   session = await guardEffectiveSession(session, "tickets.update");
   await admitCustomRead(session, "tickets.update");
@@ -1210,6 +1214,13 @@ export async function ticketDetail(session: Session, ticketId: string, includeAs
       completed_on: string | null;
       expense_id: string | null;
       expense_status: string | null;
+      /** The booked cost, for staff only: a tenant who owns the home too may read expenses, and their own repair page needs none of it. */
+      expense_payer?: string | null;
+      expense_amount?: string | null;
+      expense_day?: string | null;
+      /** The later month it counts in, and YYYY-MM of the owner's first report when it is dated before that. */
+      expense_month?: string | null;
+      expense_start?: string | null;
     }>(
       client,
       `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.description, t.status::text, t.category::text,
@@ -1217,7 +1228,7 @@ export async function ticketDetail(session: Session, ticketId: string, includeAs
               t.currency, p.currency AS property_currency, ${includeAssignedVendor ? "NULL::text AS vendor_name, vc.display_name AS assigned_vendor_name" : "t.vendor_name"},
               t.estimated_cost_minor::text AS estimated_cost, t.final_cost_minor::text AS final_cost,
               t.cost_bearer::text, t.scheduled_on::text, t.completed_on::text, t.expense_id::text,
-              e.status::text AS expense_status
+              e.status::text AS expense_status${session.kind === "staff" ? REPAIR_EXPENSE_COLUMNS : ""}
          FROM maintenance_tickets t
          JOIN properties p ON p.id = t.property_id
          LEFT JOIN rooms r ON r.id = t.room_id

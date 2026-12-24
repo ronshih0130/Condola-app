@@ -70,6 +70,8 @@ test("a manager dispatches a repair, the vendor reports, and the cost is charged
   await signIn(page, ACCOUNTS.admin);
   await page.goto(ticketUrl);
   await expect(page.getByTestId("vendor-reported")).toContainText("2,400");
+  // Spec-Change: MGT-218-AC1, somebody has to choose who pays. The button booked for 屋主 without asking.
+  await page.getByTestId("repair-cost-payer").selectOption("owner");
   await page.getByTestId("vendor-confirm").click();
   await expect(page.getByTestId("vendor-confirmed")).toBeVisible();
 

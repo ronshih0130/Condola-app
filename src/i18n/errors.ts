@@ -45,6 +45,10 @@ export const ERRORS: Record<string, string> = {
   "errors.expenseCategoryLocked": "i_expense_category_locked",
   "errors.ownerReplace": "i_owner_replace",
   "errors.expenseState": "i_expense_state",
+  "errors.expensePayerChanged": "i_cost_payer_changed", // MGT-218-AC1
+  // MGT-218: the pages these two return to say them with the amounts, so this general text only shows for a caller without a page.
+  "errors.ownerPart": "i_generic",
+  "errors.repairCostDiffers": "i_generic",
   "errors.reportRange": "i_report_range",
   "errors.last5": "s_da160ee",
   "errors.csv": "i_csv",
