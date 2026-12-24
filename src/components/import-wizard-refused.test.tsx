@@ -200,7 +200,7 @@ test("every row with a problem is on the page, unknown columns are named, and th
     await expect(shown).toHaveCount(7);
     await expect(shown.nth(5).locator("td").first()).toHaveText("8"); await expect(shown.nth(6).locator("td").first()).toHaveText("10");
     await expect(shown.nth(5).locator("td").nth(1)).toContainText("月租");
-    await expect(count).toHaveText(/^紅框儲存格需修正後重新上傳/);
+    await expect(count).toHaveText(/^預覽前 5 列和所有有問題的列；紅框儲存格需修正後重新上傳/);
     await expect(page.getByTestId("import-ignored-id")).toHaveText("檔案裡有 1 個欄位不會匯入：車位編號。");
     for (const width of [390, 1280]) {
       await page.setViewportSize({ width, height: 900 });
