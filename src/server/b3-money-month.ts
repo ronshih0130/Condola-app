@@ -565,7 +565,8 @@ SELECT p.id::text, p.lease_id::text AS "leaseId", p.amount_minor::text AS "amoun
 export const B124_REPORTS_SUMMARY_SQL_FOR_TEST = anchored(REPORTS_SUMMARY_SQL_FOR_TEST, REPORTS_POPULATION_SQL, B124_REPORTS_POPULATION_SQL);
 export const B124_REPORTS_LIST_SQL_FOR_TEST = anchored(REPORTS_LIST_SQL_FOR_TEST, REPORTS_POPULATION_SQL, B124_REPORTS_POPULATION_SQL);
 
-/** The same statement for some leases only, whose ids are in $n. A report belongs here if it is of one of these leases or names one of their bills. */
+/** The bills of some leases only, whose ids are in $n, and the reports that are of one of these leases or name one of their bills. A report that names
+ * a bill of a lease outside the list is there without that bill. */
 const forLeases = (sql: string, n: number) => anchored(anchored(sql, " AND l.status IN (", ` AND l.id = ANY($${n}::uuid[]) AND l.status IN (`), PENDING_REPORTS,
   `${PENDING_REPORTS}     AND (p.lease_id = ANY($${n}::uuid[]) OR EXISTS (SELECT 1 FROM (SELECT pa.org_id, pa.invoice_id FROM payment_allocations pa WHERE pa.payment_id = p.id ${APART} pa
        JOIN invoices i ON i.id = pa.invoice_id AND i.org_id = $1 WHERE pa.org_id = $1 AND i.lease_id = ANY($${n}::uuid[])))\n`);

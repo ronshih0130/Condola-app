@@ -257,9 +257,11 @@ test("one home alone has the figures it had when the whole company was read: eac
   extra.bill(pair, MONTH, 12, { due_date: "2026-12-05" }); extra.bill(beside); extra.report(beside, 12);
   const next = extra.home("next signed", { lease: { end_date: "2026-12-31" } }); extra.bill(next, MONTH, 12, { due_date: "2026-12-10" });
   extra.out.leases.push({ ...extra.out.leases[2], id: randomUUID(), status: "pending_signature", start_date: "2027-01-01", end_date: "2027-12-31" });
-  const bare = extra.home("no bill"); await write(extra.out);
+  const bare = extra.home("no bill");
+  // Reported by the tenant of one home, for the bill of another.
+  const friend = extra.home("pays for another"), paidFor = extra.home("paid for by another"); extra.report(friend, 12, [[extra.bill(paidFor), 12]]); await write(extra.out);
   // 58 bills due earlier stand before these in the company's list: it takes a second page to find them.
-  const homes = { ...ours.h, pair, next, bare }, lines: string[] = [], words = new Set<string>(); let furthest = 0, compared = 0;
+  const homes = { ...ours.h, pair, next, bare, paidFor }, lines: string[] = [], words = new Set<string>(); let furthest = 0, compared = 0;
   for (const leaseEnd of [false, true]) {
     await switched("lease_end_invoices", leaseEnd);
     for (const role of ["admin", "manager", "accountant"] as const) for (const [name, home] of Object.entries(homes)) {
@@ -303,7 +305,8 @@ test("a month of one lease with bills in two currencies: both forms count it, an
   const seen = await compare("two currencies", PEOPLE.accountant, OURS, OURS, ["2026-09-01", MONTH]); assert.ok(seen.statements > 40);
   await as(PEOPLE.accountant, OURS, async (ask) => { for (const way of WAYS) for (const month of ["2026-09-01", MONTH]) {
     assert.equal((await ask(NOW[way].reportSums, [OURS, month, AT]))[0].invalid_currencies, 1); assert.equal((await ask(NOW[way].sums, [OURS, month, AT]))[0].invalid_currencies, month === MONTH ? 0 : 1); } });
-  // The one difference on the property page: such a month hides the reports of its own home, and no longer those of every other home.
+  // The one difference on the property page: such a month hides a report of its own home, and no longer those of every other home.
+  const beside = company(OURS, "Ours", 100_000); beside.report(ours.h.couple, 12, [[ours.out.invoices.find((bill) => bill.lease_id === ours.h.couple.l)!.id as string, 12]]); await write(beside.out);
   t.mock.timers.enable({ apis: ["Date"], now: new Date(AT) }); await switched("room_invite_v1", true);
   assert.equal((await fromTheWholeCompany(sessions.admin, ours.h.waiting.p)).unread, true);
   const other = await propertyPage(sessions.admin, ours.h.waiting.p), own = await propertyPage(sessions.admin, ours.h.couple.p);
