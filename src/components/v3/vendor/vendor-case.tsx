@@ -9,6 +9,7 @@ import { vendorTokenCopy } from "../../../i18n/lanes/brand-v3-vendor-token";
 import type { VendorCase, VendorCaseStage } from "../../../server/b105-vendor-case";
 import { CaseDecision, ReloadButton } from "./vendor-case-decision";
 import { CaseShareEntry } from "./case-share-entry";
+import { VendorSharedPhoto } from "./vendor-shared-photo";
 import { vendorCloseCopy } from "../../../i18n/lanes/brand-v3-vendor-close";
 import { brandV3Copy } from "../../../i18n/lanes/brand-v3";
 import { partyRelayCopy, vendorCostLine } from "../../../i18n/lanes/brand-v3-party-relay";
@@ -196,12 +197,9 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   </dl> : null;
   const shared = photos.length ? <div className="v-case-shared" role="group" aria-labelledby={`${id}-photos`} data-testid="vendor-case-shared">
     <h3 id={`${id}-photos`}>{copy.sharedPhotos}</h3>
-    <ul className="v-case-tiles">{photos.map((photo, index) => {
-      // The byte route checks this link, the job and the ticked photos again on every request. In a tab of its own: the date typed below stays.
-      const src = `/api/vendor-jobs/${encodeURIComponent(props.token)}/photos/${photo.id}`;
-      // eslint-disable-next-line @next/next/no-img-element
-      return <li key={photo.id}><a href={src} target="_blank" rel="noreferrer"><img src={src} alt={copy.sharedPhoto.replace("{n}", String(index + 1))} loading="lazy" /></a></li>;
-    })}</ul>
+    <ul className="v-case-tiles">{photos.map((photo, index) => <li key={photo.id}>
+      <VendorSharedPhoto src={`/api/vendor-jobs/${encodeURIComponent(props.token)}/photos/${photo.id}`} label={copy.sharedPhoto.replace("{n}", String(index + 1))} />
+    </li>)}</ul>
   </div> : null;
   return <>
     {props.lineDone ? <><CaseStyles />{props.lineDone}</> : <CaseStyles />}

@@ -7,6 +7,7 @@ import { POST as removeRoute } from "../app/api/vendor-jobs/case-photos/remove/r
 import { CaseDecision } from "../components/v3/vendor/vendor-case-decision";
 import { VendorCaseView, type VendorCaseViewProps } from "../components/v3/vendor/vendor-case";
 import { VendorCasePhotos } from "../components/v3/vendor/vendor-case-photos";
+import { VendorSharedPhoto } from "../components/v3/vendor/vendor-shared-photo";
 import { VendorDoneForm } from "../components/v3/vendor/vendor-done";
 import { createPhotoRemover } from "../components/v3/vendor/vendor-photo-remove";
 import { VendorTokenShell } from "../components/v3/vendor/token-shell";
@@ -74,7 +75,7 @@ test("VEN-01: shell and case are drawn on the server, so the page's data has onl
   for (const file of ["token-shell.tsx", "vendor-case.tsx", "vendor-case-photos.tsx"]) {
     assert.doesNotMatch(readFileSync(new URL(`../components/v3/vendor/${file}`, import.meta.url), "utf8"), /^\s*["']use client["']/m, file);
   }
-  const browser = new Set<unknown>([CaseDecision, VendorTokenTabs]);
+  const browser = new Set<unknown>([CaseDecision, VendorTokenTabs, VendorSharedPhoto]);
   // useId only exists while something is rendered.
   const parts = <P,>(Component: (props: P) => React.ReactNode, props: P) => {
     let found: Record<string, unknown>[] = [];
@@ -89,6 +90,8 @@ test("VEN-01: shell and case are drawn on the server, so the page's data has onl
     ownerWaitVersion: null, estimates: false };
   assert.deepEqual(parts(VendorCaseView, base), [{ locale: "zh-TW", token: "t", stage: "accept", presetDate: null, scheduledOn: "2026-12-24" }]);
   assert.deepEqual(parts(VendorCaseView, { ...base, stage: "open", proxy: { recordedOn: "2026-12-20" } }), [{ locale: "zh-TW", token: "t", stage: "open", presetDate: null, scheduledOn: null }]);
+  assert.deepEqual(parts(VendorCaseView, { ...base, sharedPhotos: [{ id: PHOTO, name: "證件.jpg" }] as unknown as VendorCaseViewProps["sharedPhotos"] })[0],
+    { src: `/api/vendor-jobs/t/photos/${PHOTO}`, label: "照片 1" }, "a photo's file name never goes to the browser");
   const declined = renderToStaticMarkup(<VendorCaseView {...base} stage="declined" dispatch={{ address: "地址", contactWindow: "時段", status: "已指派" }} />);
   for (const text of ["測試公寓", "說明", "地址", "時段"]) assert.ok(!declined.includes(text), `after a decline: ${text}`);
 });

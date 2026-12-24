@@ -27,6 +27,7 @@
 .v-token-v3 .v-case-tiles img, .v-token-v3 .v-case-ph { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: var(--r-md); background: var(--c-surface-2); }
 .v-token-v3 .v-case-shared h3 { margin: 0 0 8px; font-size: var(--fs-caption); font-weight: 400; color: var(--c-text-2); }
 .v-token-v3 .v-case-shared a { display: block; border-radius: var(--r-md); }
+.v-token-v3 .v-case-shared .v-case-ph-name { display: grid; place-items: center; }
 .v-token-v3 .v-case-shared a:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 3px; }
 .v-token-v3 .v-case-info { margin: 0; padding: 12px 16px; border-radius: var(--r-md); background: var(--c-tint-soft); color: var(--c-text); }
 .v-token-v3 .v-case-upload { display: grid; gap: 12px; }
