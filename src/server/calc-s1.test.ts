@@ -191,7 +191,7 @@ test("MGT-60-AC1: PDF hides zero links, preserves legacy rendering and signs S1 
     periodEnd:"2095-01-31",opening:0,rent:0,other:0,fee:0,expenses:-90,payouts:0,closing:90,
     lines:[{lineType:"expense",amount:0,description:"hidden"},{lineType:"expense",amount:-90,description:"credit"}],
     addresses:[],audience:"owner",calculationPolicy},"en","gregorian",t);
-  for (const [policy,amount] of [[null,"$0.90"],["calc-s1-v1","−$0.90"],[calc.calculationPolicy,"−$0.90"]] as const) {
+  for (const [policy,amount] of [[null,"$0.90"],["calc-s1-v1","−$0.90"],[calc.calculationPolicy,"$0.90"]] as const) { // Spec-Change: MGT-213-AC6 (2026-12-24) — in today's report a cost that comes back adds.
     const rows = render(policy).blocks.flatMap(b => b.kind === "rows" ? b.rows : []);
     assert.equal(rows.some(r=>r.label === "hidden"),false);
     const expenseLabel = policy === "calc-s3-v1" ? t("i_stmt_advances") : t("i_expenses");

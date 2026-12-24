@@ -58,6 +58,15 @@ export function isS3Statement(policy?: string | null) {
   return policy === CALC_S3_POLICY;
 }
 
+/** MGT-213-AC6: how an amount stands in the owner's report. What lowers 應匯 has a minus sign, a cost that comes back has none, so that the
+ * column adds up to 應匯. `key` is a line of the sum or the type of a row under it. Stored amounts stay as they are. */
+export function shownMinor(key: string, minor: ExactMinor): bigint {
+  const value = exactMinor(minor);
+  return isDeduction(key) ? -value : value;
+}
+/** The sign of a deduction is ordinary: it isn't red, as a negative balance is. */
+export const isDeduction = (key: string) => ["management_fee", "expenses", "expense", "payouts"].includes(key);
+
 /** MGT-60-AC1 / RD-03. Format the version's stored amounts in screen order.
  * Test visibility in minor units before TWD display rounding. */
 export function s3StatementRows(row: StatementFigures<ExactMinor> & {
@@ -78,7 +87,7 @@ export function s3StatementRows(row: StatementFigures<ExactMinor> & {
   return rows.flatMap(([key, label, value]) => {
     const affectsBalance = key !== "direct_rent" && key !== "prepay_draws";
     if ((!affectsBalance || key === "other_income") && exactMinor(value) === BigInt(0)) return [];
-    return [{ key, label: t(label), amount: statementSignedMoney(value, row.currency, locale), affectsBalance }];
+    return [{ key, label: t(label), amount: statementSignedMoney(shownMinor(key, value), row.currency, locale), affectsBalance }];
   });
 }
 
