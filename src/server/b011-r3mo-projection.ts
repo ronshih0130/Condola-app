@@ -20,6 +20,8 @@ export type PostLeaseElectricity = {
  /** MGT-170-AC8: part of this period isn't this tenant's and nobody split it, so staff enter the tenant's part. */ byHand?:true;
  /** The next lease of the same space starts inside the period. 電費登記 divides a period only among signed ones. */ nextLease?:'signed'|'unsigned'; nextLeaseStart?:string; /** The room, or the unit of a whole flat. */ space?:string;
  /** The registration, while no sent settlement holds it: 「更正」 is refused after that. */ runId?:string;
+ /** MGT-208: 平均分攤 worked out from the tenant's own days, so 「更正」 divides it again by days. */ byDays?:true;
+ /** MGT-208: a lease of the same space that isn't signed by everybody yet. The owner bears the electricity of its days. */ unsignedNext?:{start:string;end:string;space:string};
  /** A line of the draft entered by hand for a registration that was corrected since. This row took its place. */ replaced?:{lineId:string;periodStart:string;periodEnd:string};
  /** What the sent settlement really took, when that isn't the whole amount. */ deductedMinor?:string;
 };
@@ -37,6 +39,7 @@ export function projectPostLeaseElectricity(value:unknown):PostLeaseElectricity[
   const l=object(x);if(typeof l.lineId!=='string'||!isUuid(l.lineId))throw Error('Invalid electricity row');
   return {lineId:l.lineId,periodStart:date(l.periodStart),periodEnd:date(l.periodEnd)};
  };
+ const unsignedNext=(x:unknown)=>{const l=object(x);return {start:date(l.start),end:date(l.end),space:typeof l.space==='string'?l.space:''};};
  const seen=new Set<string>();
  return array(value).map(raw=>{
   const r=object(raw);
@@ -50,7 +53,7 @@ export function projectPostLeaseElectricity(value:unknown):PostLeaseElectricity[
    kwh:decimal(r.kwh),rateMinor:decimal(r.rateMinor),shared:r.shared,state:r.state as PostLeaseElectricity['state'],
    ...(r.byHand===true?{byHand:true as const}:{}),...(r.nextLease==='signed'||r.nextLease==='unsigned'?{nextLease:r.nextLease as 'signed'|'unsigned'}:{}),
    ...(r.nextLease==='unsigned'?{nextLeaseStart:date(r.nextLeaseStart),space:typeof r.space==='string'?r.space:''}:{}),
-   ...(r.byHand===true&&typeof r.runId==='string'&&isUuid(r.runId)?{runId:r.runId}:{}),...(r.replaced!=null?{replaced:replaced(r.replaced)}:{}),...(r.deductedMinor!=null&&r.deductedMinor!==r.amountMinor?{deductedMinor:money(r.deductedMinor)}:{})};
+   ...(r.byHand===true&&typeof r.runId==='string'&&isUuid(r.runId)?{runId:r.runId}:{}),...(r.byDays===true?{byDays:true as const}:{}),...(r.unsignedNext!=null?{unsignedNext:unsignedNext(r.unsignedNext)}:{}),...(r.replaced!=null?{replaced:replaced(r.replaced)}:{}),...(r.deductedMinor!=null&&r.deductedMinor!==r.amountMinor?{deductedMinor:money(r.deductedMinor)}:{})};
  });
 }
 /** MGT-170-AC8: the draft's lines and the listed electricity, as much as the check before sending needs. */

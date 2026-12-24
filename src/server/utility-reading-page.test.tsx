@@ -302,6 +302,14 @@ test("MGT-208-AC3: 分攤結果 of a room split by days names each part's days, 
     line("1", { tenant: "Synthetic One", part: { from: "2026-12-01", to: "2026-12-10", days: 10 } }), line("2", { tenant: "Synthetic Two", part: { from: "2026-12-20", to: "2026-12-31", days: 12 } }),
     line("3", { bearer: "owner", tenant: null, empty: [{ from: "2026-12-11", to: "2026-12-19", days: 9, amountMinor: 90000 }] })).then((all) => all.map(([first]) => first)),
   ["Synthetic One　12/1 至 12/10，共 10 天", "Synthetic Two　12/20 至 12/31，共 12 天", "空房　12/11 至 12/19，共 9 天"]);
+  // MGT-208-AC8, S12: a room with its own meter, before confirming; the sentence stands under the part it is about.
+  const s12 = (part: object, amount: string, next: string, more = {}) => rows(line("1", { method: "submeter", tenant: "Synthetic One", part, amount, ...more }), line("2", { method: "submeter", tenant: "Synthetic Two", part: { from: "2026-12-21", to: "2026-12-30", days: 10 }, amount: next }));
+  const open = await s12({ from: "2026-12-01", to: "2026-12-20", days: 20 }, "80000", "40000", { noMoveOut: true }), dated = await s12({ from: "2026-12-01", to: "2026-12-15", days: 15 }, "72000", "48000");
+  assert.deepEqual(open.map((row) => [row[0], row.at(-1)]), [["Synthetic One　12/1 至 12/20，共 20 天", "NT$800"], ["Synthetic Two　12/21 至 12/30，共 10 天", "NT$400"]]);
+  assert.deepEqual(open.map((row) => row.includes("尚未登記搬離日，電費計至 12/20。")), [true, false]);
+  assert.deepEqual(dated.map((row) => [row[0], row.at(-1)]), [["Synthetic One　12/1 至 12/15，共 15 天", "NT$720"], ["Synthetic Two　12/21 至 12/30，共 10 天", "NT$480"]]);
+  assert.ok(!dated.flat().some((cell) => cell.includes("尚未登記搬離日")));
+  assert.equal(makeT("en")("i_utility_no_move_out", { day: "12/20" }), "No move-out date recorded. Electricity is counted through 12/20.");
   assert.equal((await rows(line("1", {})))[0][0], "Synthetic");
   assert.equal((await rows(line("1", { bearer: "owner", tenant: null })))[0][0], makeT("zh-TW")("i_utility_owner_vacant"));
 });

@@ -335,6 +335,7 @@ export default async function UtilityPostingPage({
                   <td>
                     {line.bearer === "owner" ? t("i_utility_owner_vacant") : line.part ? t("i_utility_part", { tenant: line.tenant || t("i_vacant"), ...dayWords(line.part) }) : line.tenant || t("i_vacant")}
                     <div className="small muted" data-testid="utility-share-desc">{electricityMonthLabel(detail.run.period_start, line.description)}</div>
+                    {line.noMoveOut && line.part ? <div className="small muted" data-testid="utility-no-move-out">{t("i_utility_no_move_out", { day: dayWords(line.part).to })}</div> : null}
                     {line.deductedFromDeposit&&<div className="small muted">{line.deductedMinor ? j32Copy(session.locale).deductedPart.replace("{amount}", money(Number(line.deductedMinor), detail.run.currency)) : j32Copy(session.locale).reasons.deducted_from_deposit}</div>}
                   </td>
                   <td className="num">{money(Number(line.amount), detail.run.currency)}</td>

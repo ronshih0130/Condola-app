@@ -2312,6 +2312,7 @@
  "i_utility_even_help": "An even split needs only the bill amount. The total kWh can stay empty, and rooms need no readings. The bill is divided by the number of rooms. If a room wasn't occupied for the whole bill, it is charged by days lived there. Empty rooms and the remainder aren't charged to tenants.",
  "i_utility_part": "{tenant}, {from} to {to}, {n} days",
  "i_utility_part_empty": "No tenant, {from} to {to}, {n} days",
+ "i_utility_no_move_out": "No move-out date recorded. Electricity is counted through {day}.",
  "i_utility_working": "Working…",
  "i_utility_posted_locked": "Electricity for this period is already registered. A new lease will not change the amounts.",
  "i_utility_owner_public": "Owner · common-area electricity",

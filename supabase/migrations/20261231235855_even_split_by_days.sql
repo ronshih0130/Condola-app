@@ -99,4 +99,35 @@ $new$);
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 
+-- The next lease of the same space that not everybody has signed yet, and its days in the period of the bill: until it is signed and the
+-- registration corrected, the owner bears them. Only for a part that was worked out from the tenant's own days.
+CREATE FUNCTION app.j32_even_unsigned_next(g app.j32_electricity_registrations) RETURNS jsonb
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT jsonb_build_object('start',next.start_date,'end',least(next.end_date,ru.period_end),'space',coalesce(rm.label,un.label))
+ FROM public.utility_allocation_runs ru JOIN public.leases old ON old.org_id=ru.org_id AND old.id=g.lease_id
+ JOIN public.leases next ON next.org_id=old.org_id AND next.unit_id=old.unit_id AND next.id<>old.id
+  AND (next.target_room_id=old.target_room_id OR next.target_unit_id IS NOT NULL OR old.target_unit_id IS NOT NULL)
+ JOIN public.units un ON un.org_id=old.org_id AND un.id=old.unit_id
+ LEFT JOIN public.rooms rm ON rm.org_id=old.org_id AND rm.id=old.target_room_id
+ WHERE ru.org_id=g.org_id AND ru.id=g.run_id AND g.calculation ? 'days' AND next.status='pending_signature'
+  AND next.start_date>g.period_end AND next.start_date<=ru.period_end
+ ORDER BY next.start_date,next.id LIMIT 1
+$$;
+REVOKE ALL ON FUNCTION app.j32_even_unsigned_next(app.j32_electricity_registrations) FROM PUBLIC,anon,authenticated,service_role;
+
+-- 退租結算 says whether 更正 can divide the period by days, and who hasn't signed yet.
+DO $patch$
+DECLARE fn regprocedure := 'app.j32_postlease_rows(uuid,uuid,uuid,integer,integer)'::regprocedure; body text; amended text;
+BEGIN
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> '00de69ca7fd36aba2867eb8c1be9a7af' THEN RAISE EXCEPTION 'even split by days: app.j32_postlease_rows differs from the reviewed text'; END IF;
+  amended := body;
+  amended := replace(amended, $old$  'state',CASE WHEN p_draft IS NOT NULL THEN
+$old$, $new$  'byDays',g.calculation ? 'days','unsignedNext',app.j32_even_unsigned_next(g),
+  'state',CASE WHEN p_draft IS NOT NULL THEN
+$new$);
+  IF md5(amended) <> '1d0096cee0b0cc71700c5daf944e4d7f' THEN RAISE EXCEPTION 'even split by days: app.j32_postlease_rows was not changed as reviewed'; END IF;
+  EXECUTE replace(pg_get_functiondef(fn), body, amended);
+END $patch$;
+
 COMMIT;

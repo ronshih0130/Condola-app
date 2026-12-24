@@ -6,6 +6,22 @@ SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 
 DO $undo$
+DECLARE fn regprocedure := 'app.j32_postlease_rows(uuid,uuid,uuid,integer,integer)'::regprocedure; body text; amended text;
+BEGIN
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> '1d0096cee0b0cc71700c5daf944e4d7f' THEN RAISE EXCEPTION 'even split by days: app.j32_postlease_rows differs from the reviewed text'; END IF;
+  amended := body;
+  amended := replace(amended, $old$  'byDays',g.calculation ? 'days','unsignedNext',app.j32_even_unsigned_next(g),
+  'state',CASE WHEN p_draft IS NOT NULL THEN
+$old$, $new$  'state',CASE WHEN p_draft IS NOT NULL THEN
+$new$);
+  IF md5(amended) <> '00de69ca7fd36aba2867eb8c1be9a7af' THEN RAISE EXCEPTION 'even split by days: app.j32_postlease_rows was not changed as reviewed'; END IF;
+  EXECUTE replace(pg_get_functiondef(fn), body, amended);
+END $undo$;
+
+DROP FUNCTION app.j32_even_unsigned_next(app.j32_electricity_registrations);
+
+DO $undo$
 DECLARE fn regprocedure := 'app.j32_full_bill_issue(uuid,uuid,text,uuid,uuid,uuid,date,text)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;

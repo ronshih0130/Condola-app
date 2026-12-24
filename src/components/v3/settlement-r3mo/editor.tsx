@@ -315,7 +315,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
   const shortDate=(date:string)=>date.slice(5).split('-').map(part=>part.replace(/^0/, '')).join('/');
   const replacedText=({line,row:p}:(typeof replaced)[number])=>{const minor=minorOf(line.amount);return c.electricityReplaced.replace('{起}',shortDate(p.replaced!.periodStart)).replace('{迄}',shortDate(p.replaced!.periodEnd))
     .replace('{金額}',minor===null?line.amount:amount(minor)).replace('{分攤金額}',amount(p.amountMinor));};
-  const byHandText=(p:NonNullable<R3moView['postLeaseElectricity']>[number])=>({correct:c.electricityCorrect,unsigned:c.electricityUnsigned.replace('{房間}',p.space??'').replaceAll('{起租日}',p.nextLeaseStart?shortDate(p.nextLeaseStart):'').replace('{迄}',shortDate(p.periodEnd)),meter:c.electricityByMeter,days:c.electricityByDays,movedOut:c.electricityMovedOut})[byHandReason(p,!!view?.canEditTerms)];
+  const byHandText=(p:NonNullable<R3moView['postLeaseElectricity']>[number])=>({correct:c.electricityCorrect,correctDays:c.electricityCorrectDays,unsigned:c.electricityUnsigned.replace('{房間}',p.space??'').replaceAll('{起租日}',p.nextLeaseStart?shortDate(p.nextLeaseStart):'').replace('{迄}',shortDate(p.periodEnd)),meter:c.electricityByMeter,days:c.electricityByDays,movedOut:c.electricityMovedOut})[byHandReason(p,!!view?.canEditTerms)];
   function electricityHint(l:EditableLine){
     const taken=replaced.find(r=>r.line.clientId===l.clientId);if(taken)return <p role="status">{replacedText(taken)}</p>;
     const p=wholeOf(l.registrationId);if(!p)return null;
@@ -338,7 +338,8 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
         const details=p.byHand?c.electricityWhole.replace('{金額}',amounts):amounts, open=place!=='addedByHand'&&(p.state==='unbilled'||p.state==='sent_locked');
         return <div className="r3mo-electricity-row" key={p.registrationId}><div><b>{period}</b><div className="r3mo-muted">{details} {open&&<ManagerStatusTag status={c.electricityUnbilled}>{c.electricityUnbilled}</ManagerStatusTag>}</div>
           {p.byHand&&<p className="r3mo-muted">{open?byHandText(p):c.electricityByHandAdded}</p>}
-          {p.byHand&&open&&byHandReason(p,!!view.canEditTerms)==='correct'&&<a className="r3mo-text" href={`/m/rent/utilities?run=${p.runId}`} onClick={e=>void toDeposit(e)}>{c.electricityCorrectLink}</a>}</div>
+          {p.byHand&&open&&byHandReason(p,!!view.canEditTerms).startsWith('correct')&&<a className="r3mo-text" href={`/m/rent/utilities?run=${p.runId}`} onClick={e=>void toDeposit(e)}>{c.electricityCorrectLink}</a>}
+          {p.unsignedNext&&<p className="r3mo-muted">{c.electricityOwnerUntilSigned.replace('{房間}',p.unsignedNext.space).replaceAll('{起租日}',shortDate(p.unsignedNext.start)).replace('{迄}',shortDate(p.unsignedNext.end))}</p>}</div>
           {place==='add'&&editable&&p.currency===currency?<button className="r3mo-text" type="button" disabled={busy||confirm||uploadsPending||!!conflict} onClick={()=>addByHand(p.registrationId,`${shortDate(p.periodStart)}–${shortDate(p.periodEnd)}`)}>{c.electricityAddByHand}</button>
            :p.byHand&&place==='locked'?view.canEditTerms&&p.currency===currency&&<span className="r3mo-muted">{c.electricitySentLocked}</span>
            :p.byHand&&p.state!=='deducted'?null:p.state==='unbilled'&&editable&&p.currency===currency?<button className="r3mo-text" type="button" disabled={busy||confirm||uploadsPending||!!conflict} onClick={()=>void addElectricity(p.registrationId)}>{c.electricityAdd}</button>

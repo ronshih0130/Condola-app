@@ -90,6 +90,8 @@ type Share = {
   /** MGT-208: a part of an even split by days: the tenant's own days, or the owner's empty ones. */
   stay?: { from: string; to: string };
   empty?: EmptyDays[];
+  /** MGT-208-AC3: the days of one of several tenants of a room with its own meter. Only shown: it is registered with the bill's period. */
+  lived?: { from: string; to: string };
 };
 
 export type UtilityRunInput = {
@@ -264,11 +266,28 @@ export async function utilityRunDetail(session: Session, runId: string, within?:
         "SELECT app.b011_view($1::uuid,$2::uuid,$3::text,$4::uuid,'staff',$5::uuid) AS view", [...scoped.slice(0,4),lease])).rows[0]?.view);
       for (const row of view?.postLeaseElectricity ?? []) if (row.deductedMinor) amounts.set(row.allocationLineId,row.deductedMinor);
     }
-    const ids = new Set(deducted);
+    const ids = new Set(deducted), undated = await partsWithoutMoveOut(client, session.orgId, detail);
     return {...detail, lines:detail.lines.map(line=>({...line,deductedFromDeposit:ids.has(line.id),
+      ...(undated.has(line.id) ? {noMoveOut:true} : {}),
       ...(amounts.has(line.id) && amounts.get(line.id) !== line.amount ? {deductedMinor:amounts.get(line.id)} : {})}))};
   };
   return within?.client ? read(within.client) : tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.view", () => read(client)), scope(session));
+}
+
+/** MGT-208-AC8: parts that end within the bill only because the next lease starts, while the tenant's move-out day is neither recorded nor
+ * announced. The day alone doesn't tell: a tenant who leaves on 11/25 also pays until 11/20 when the next lease starts on 11/21. */
+async function partsWithoutMoveOut(client: Client, orgId: string, detail: NonNullable<Awaited<ReturnType<typeof loadRun>>>) {
+  const ends = detail.lines.flatMap((line) => (line.lease_id && line.part && line.part.to < detail.run.period_end ? [{ line: line.id, lease: line.lease_id, to: line.part.to }] : []));
+  if (!ends.length) return new Set<string>();
+  const rows = await asService(client, async () => (await client.query<{ line: string }>(
+    `SELECT part.line::text FROM jsonb_to_recordset($2::jsonb) AS part(line uuid, lease uuid, "to" date)
+       JOIN leases l ON l.org_id = $1::uuid AND l.id = part.lease
+       LEFT JOIN LATERAL app.read_effective_move_out_notice(l.org_id, l.id, part."to") notice ON true
+      WHERE coalesce(l.moved_out_on, l.terminated_on, notice.planned_on, CASE WHEN l.status = 'ended' THEN l.end_date END) IS NULL
+        AND EXISTS (SELECT 1 FROM leases next WHERE next.org_id = l.org_id AND next.unit_id = l.unit_id AND next.id <> l.id
+          AND (next.target_room_id IS NULL OR l.target_room_id IS NULL OR next.target_room_id = l.target_room_id)
+          AND next.status IN ('active','ended','terminated') AND next.start_date = part."to" + 1)`, [orgId, JSON.stringify(ends)])).rows);
+  return new Set(rows.map((row) => row.line));
 }
 
 /** With complete bills on, where the electricity just registered goes: the tenant's next bill, or 退租結算 when every tenant of the
@@ -344,7 +363,8 @@ async function loadRun(client: Client, orgId: string, runId: string) {
             l.bearer::text AS bearer,
             l.explanation->>'previousKwh' AS previous_kwh,
             l.explanation->>'currentKwh' AS current_kwh,
-            l.days_occupied AS days, l.explanation->>'from' AS from, l.explanation->>'to' AS to, l.explanation->'empty' AS empty
+            l.days_occupied AS days, coalesce(l.explanation->>'from', l.explanation->'lived'->>'from') AS from,
+            coalesce(l.explanation->>'to', l.explanation->'lived'->>'to') AS to, l.explanation->'empty' AS empty
        FROM utility_allocation_lines l
        JOIN utility_allocation_runs r ON r.id = l.run_id
        JOIN meters m ON m.id = r.meter_id
@@ -354,7 +374,7 @@ async function loadRun(client: Client, orgId: string, runId: string) {
          SELECT lp.contact_id FROM lease_parties lp WHERE lp.lease_id = l.lease_id AND lp.role = 'primary' LIMIT 1
        )
       WHERE l.run_id = $1
-      ORDER BY space_label, l.explanation->>'from' NULLS LAST`,
+      ORDER BY space_label, coalesce(l.explanation->>'from', l.explanation->'lived'->>'from') NULLS LAST`,
     [runId],
   );
   const rateMajor = rateMajorFromStored(run.rate);
@@ -562,6 +582,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       sharedMilli?: number;
       amountMinor?: number;
       stay?: Share["stay"];
+      lived?: Share["lived"];
       empty?: EmptyDays[];
     }[] = [];
     const pushMeter = (rows: { space: SpaceRow; people: Occupant[] }[], method: "submeter" | "by_reading") => {
@@ -604,6 +625,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
             days: person.days,
             bearer: "tenant",
             ...ends,
+            ...(row.people.length > 1 && person.stay ? { lived: person.stay } : {}),
           });
         }
       }
@@ -709,6 +731,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       currentKwh: row.currentKwh,
       ...(row.sharedMilli ? { sharedMilli: row.sharedMilli } : {}),
       ...(row.stay ? { stay: row.stay } : {}),
+      ...(row.lived ? { lived: row.lived } : {}),
       ...(row.empty ? { empty: row.empty } : {}),
     }));
     // B-109b: with the split, the run's usage (and the bill's, which sets the per-kWh cap average) is every kWh billed:
@@ -1513,7 +1536,7 @@ async function historicalUtilityOccupants(client:Client,orgId:string,unit:{id:st
     i.bill_to_contact_id::text AS invoice_contact,i.lease_id::text AS invoice_lease,i.property_id::text AS invoice_property,i.currency::text AS invoice_currency,
     il.id::text AS invoice_line,al.posted_ledger_transaction_id::text AS ledger_id,al.explanation->>'method' AS method,
     l.unit_id::text AS lease_unit,l.target_room_id::text AS lease_room,l.property_id::text AS lease_property,l.currency::text AS lease_currency,
-    al.explanation->>'from' AS from,al.explanation->>'to' AS to,al.explanation ? 'empty' AS empty
+    coalesce(al.explanation->>'from',al.explanation->'lived'->>'from') AS from,coalesce(al.explanation->>'to',al.explanation->'lived'->>'to') AS to,al.explanation ? 'empty' AS empty
     FROM utility_allocation_lines al LEFT JOIN leases l ON l.org_id=al.org_id AND l.id=al.lease_id
     LEFT JOIN invoices i ON i.org_id=al.org_id AND i.id=al.posted_invoice_id
     LEFT JOIN invoice_lines il ON il.org_id=al.org_id AND il.invoice_id=i.id AND il.id=al.posted_invoice_line_id
@@ -1624,6 +1647,8 @@ async function writeShares(
         ...(share.sharedMilli ? { sharedKwh: share.sharedMilli / 1000 } : {}),
         // MGT-208: app.j32_electricity_sync registers a tenant's part with these days.
         ...(share.stay ?? {}),
+        // Not `from` and `to`: a room with its own meter is registered with the period of the bill.
+        ...(share.lived ? { lived: share.lived } : {}),
         ...(share.empty ? { empty: share.empty } : {}),
       },
     });

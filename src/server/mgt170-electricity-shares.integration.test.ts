@@ -169,7 +169,8 @@ test("MGT-170-AC8 a corrected settlement: the part lowered, then the line remove
 });
 
 test("MGT-170-AC8 a period can't be registered twice: same or overlapping days, before and after a sent deduction, and after a correction", async () => {
-  for (const method of ["by_reading", "even"] as const) {
+  // MGT-208: 平均分攤 has the former tenant's own 20 of 31 days from the start, so 更正 only adds the next tenant's 4 days.
+  for (const [method, own] of [["by_reading", 1200], ["even", 774]] as const) {
     const { h, run } = await start(method, "whole");
     const twice = async () => {
       await assert.rejects(register(h), refused("errors.utilityAgain"));
@@ -179,11 +180,16 @@ test("MGT-170-AC8 a period can't be registered twice: same or overlapping days, 
         SELECT org_id,meter_id,utility_bill_id,period_start,period_end-1,split_method,rate_source,currency,total_usage,rate_minor_per_unit,total_amount_minor,'approved',unit_id,$2,now() FROM utility_allocation_runs WHERE id=$1`, [run, USERS.admin]), /unit_period_excl/);
     };
     await twice();
-    assert.ok((await deduct(h, 1200, "by hand")).ok); assert.ok((await send(h)).ok);
+    assert.ok((await deduct(h, own, method === "even" ? "take" : "by hand")).ok); assert.ok((await send(h)).ok);
     await twice();
     await assert.rejects(voidUtilityRun(staff, run, "Synthetic"), refused("errors.utilityBilled"));
+    if (method === "even") {
+      await correct(h);
+      assert.deepEqual([await deducted(h), await electricity(h.next)], [own, [["ready", 154]]]);
+      continue;
+    }
     await assert.rejects(correct(h));
-    assert.deepEqual(await shares(h, run), { former: [1200, true] });
+    assert.deepEqual(await shares(h, run), { former: [own, true] });
     assert.deepEqual(await electricity(h.next), [["deferred", null]]);
   }
   // Without a deduction it can be voided and registered again. The new one replaces the old one, also for the two tenants.
@@ -227,19 +233,19 @@ test("MGT-170-AC8 平均分攤 for days after the tenant left is entered by hand
   const h = await home("even"); await leave(h, null); await register(h);
   assert.equal(await row(h), undefined); assert.deepEqual(await electricity(h.former), [["ready", 1200]]);
   // Recorded after the registration, then moved to the last day and back, while a line taken with one press is in the draft.
-  await leave(h, "2026-10-20"); assert.deepEqual(await row(h), [1200, "movedOut", "unbilled"]);
+  await leave(h, "2026-10-20"); assert.deepEqual(await row(h), [1200, "correctDays", "unbilled"]);
   assert.equal(await reason(h.former), "electricity_after_lease_end");
   assert.ok(!(await press(h)).ok);
   await leave(h, "2026-10-31"); assert.deepEqual(await row(h), [1200, "take", "unbilled"]);
   assert.ok((await press(h)).ok); assert.deepEqual(await row(h), [1200, "take", "added"]);
-  await leave(h, "2026-10-20"); assert.deepEqual(await row(h), [1200, "movedOut", "unbilled"]);
+  await leave(h, "2026-10-20"); assert.deepEqual(await row(h), [1200, "correctDays", "unbilled"]);
   const refusedSend = await send(h); assert.ok(!refusedSend.ok); assert.equal(await deducted(h), 0);
   await leave(h, null); assert.ok(!(await send(h)).ok);
   // Removed, and entered by hand: 20 of 31 days.
   await leave(h, "2026-10-20");
   const v = await view(h);
   assert.ok((await r3moAction(staff, async () => ({ action: "edit", form: { leaseId: h.former, settlementId: v.settlementId, requestId: randomUUID(), expectedRevision: String(v.revision), op: "remove_line", lineId: v.lines![0].lineId } }))).ok);
-  assert.ok((await deduct(h, 774, "by hand")).ok); assert.deepEqual(await row(h), [1200, "movedOut", "added"]);
+  assert.ok((await deduct(h, 774, "by hand")).ok); assert.deepEqual(await row(h), [1200, "correctDays", "added"]);
   assert.ok((await send(h)).ok); assert.equal(await deducted(h), 774);
 });
 
@@ -315,7 +321,8 @@ test("MGT-170-AC8 更正 in 電費登記 gives each tenant their days, own meter
 });
 
 test("MGT-170-AC8 before and after this migration: page and issuing agree or nothing is written, and what was sent or issued stays", async () => {
-  const name = "20261231235845_settlement_electricity_by_hand.sql", sql = (dir: string) => readFileSync(`${dir}/${name}`, "utf8");
+  // MGT-208 changed the planner later: undone first, applied last.
+  const names = ["20261231235845_settlement_electricity_by_hand.sql", "20261231235855_even_split_by_days.sql"], sql = (dir: string) => (dir === "scripts/rollback" ? [...names].reverse() : names).map(name => readFileSync(`${dir}/${name}`, "utf8")).join("\n");
   const { h, run } = await start("by_reading", "split"), other = await start("by_reading", "split");
   await db.query(sql("scripts/rollback"));
   // The old rule: no row in 退租結算. A deduction of the former tenant's share sent then took the next tenant's share out of their bill.
@@ -411,20 +418,24 @@ test("MGT-170-AC8 S8: 1,200 deducted and sent, then the next lease starts in the
 
 /** 3,000 for the period and a deposit of 20,000; the former tenant left on the 15th and the next lease starts on the 16th, before the registration or after it.
  * With a meter of its own the two parts are 1,500 each, the amounts of 平均分攤 by days. Registered whole, all 3,000 are on the former tenant. */
-async function fifteen(method: "by_reading" | "even", late = false) {
+async function fifteen(method: "by_reading" | "even", late = false, stayed = false) {
   const h = await home(method);
   await query("UPDATE leases SET end_date='2026-11-15',moved_out_on='2026-11-15',deposit_amount_minor=2000000 WHERE id=$1", [h.former]);
   assert.equal((await receiptAction(staff, async () => ({ action: "record", form: { requestId: randomUUID(), leaseId: h.former, amountMinor: "2000000", receivedOn: "2026-01-02" } }))).status, "saved");
   if (!late) h.next = await lease(h, "2026-11-16", null);
+  if (stayed) await leave(h, null);
   const { runId } = await prepareUtilityRun(staff, input(h, 600, ...N)); await confirmUtilityRun(staff, runId);
+  if (stayed) await leave(h, "2026-11-15");
   if (late) h.next = await lease(h, "2026-11-16", null);
   return { h, runId };
 }
 const totals = async (h: Home) => { const t = (await view(h)).totals!; return { back: nt(t.remainingRefundMinor!), owed: nt(t.remainingTopupMinor!) }; };
 const other = async (h: Home, amount: number) => { const v = await view(h); return r3moAction(staff, async () => ({ action: "saveDraft", lines: [{ clientId: "b", form: { leaseId: h.former, settlementId: v.settlementId, requestId: randomUUID(), expectedRevision: String(v.revision), op: "save_line", category: "修繕", amountMinor: String(amount * 100) } }] })); };
 
-for (const order of ["S1: deducted first", "S2: billed first"] as const) test(`MGT-170-AC8 ${order}: 1,500 from the deposit, 18,500 back, 1,500 on December's bill`, async () => {
-  const { h } = await fifteen("by_reading");
+// Own meter, and 平均分攤 by days (MGT-208): the same amounts.
+const BOTH = [["by_reading", "own meter"], ["even", "平均分攤"]] as const;
+for (const [method, kind] of BOTH) for (const order of ["S1: deducted first", "S2: billed first"] as const) test(`MGT-170-AC8 ${order}, ${kind}: 1,500 from the deposit, 18,500 back, 1,500 on December's bill`, async () => {
+  const { h } = await fifteen(method);
   if (order.startsWith("S2")) assert.equal(await issue(h, "2026-12"), "issued");
   assert.deepEqual(await row(h), [1500, "take", "unbilled"]);
   assert.ok((await press(h)).ok); assert.ok((await send(h)).ok); assert.deepEqual(await totals(h), { back: 18500, owed: 0 });
@@ -432,16 +443,16 @@ for (const order of ["S1: deducted first", "S2: billed first"] as const) test(`M
   assert.deepEqual([await deducted(h), await billed(h.next), await billed(h.former)], [1500, 1500, 0]);
 });
 
-test("MGT-170-AC8 S3: staff lower the line to 1,000: 19,000 back, the next tenant's 1,500 unchanged", async () => {
-  const { h, runId } = await fifteen("by_reading");
+for (const [method, kind] of BOTH) test(`MGT-170-AC8 S3, ${kind}: staff lower the line to 1,000: 19,000 back, the next tenant's 1,500 unchanged`, async () => {
+  const { h, runId } = await fifteen(method);
   assert.ok((await deduct(h, 1000, "take")).ok); assert.ok((await send(h)).ok); assert.equal(await issue(h, "2026-12"), "issued");
   assert.deepEqual([await totals(h), await deducted(h), await billed(h.next)], [{ back: 19000, owed: 0 }, 1000, 1500]);
   assert.equal(nt((await view(h)).postLeaseElectricity![0].deductedMinor!), 1000);
   assert.deepEqual(await shares(h, runId), { former: [1500, true], next: [1500, false] });
 });
 
-test("MGT-170-AC8 S4: with 19,000 of other deductions the tenant owes 500; 200 and then 300 received change no bill", async () => {
-  const { h } = await fifteen("by_reading");
+for (const [method, kind] of BOTH) test(`MGT-170-AC8 S4, ${kind}: with 19,000 of other deductions the tenant owes 500; 200 and then 300 received change no bill`, async () => {
+  const { h } = await fifteen(method);
   assert.ok((await press(h)).ok); assert.ok((await other(h, 19000)).ok); assert.ok((await send(h)).ok); assert.equal(await issue(h, "2026-12"), "issued");
   assert.deepEqual(await totals(h), { back: 0, owed: 500 });
   const topup = async (amount: number) => assert.ok((await r3moAction(staff, async () => ({ action: "topup", form: { requestId: randomUUID(), leaseId: h.former, settlementId: (await view(h)).settlementId, amountMinor: String(amount * 100), receivedOn: "2026-12-10" } }))).ok);
@@ -464,18 +475,19 @@ test("MGT-170-AC8 S5: refunded before the bill came: after 「更正」 1,475 ar
 });
 
 test("MGT-170-AC8 S10, S11: 平均分攤 registered whole, 1,500 entered by hand; 3,100 only with the tick", async () => {
-  const { h } = await fifteen("even", true);
-  assert.deepEqual(await row(h), [3000, "days", "unbilled"]);
+  // MGT-208: registered as a whole only while the tenant still lived there. 更正 would divide it; by hand stays possible.
+  const { h } = await fifteen("even", true, true);
+  assert.deepEqual(await row(h), [3000, "correct", "unbilled"]);
   assert.ok((await deduct(h, 3100, "by hand")).ok); assert.equal((await send(h) as { reason?: string }).reason, "electricity_unchecked");
   const v = await view(h), line = v.lines![0];
   assert.ok((await r3moAction(staff, async () => ({ action: "saveDraft", lines: [{ clientId: "a", form: { leaseId: h.former, settlementId: v.settlementId, requestId: randomUUID(), expectedRevision: String(v.revision), op: "save_line", lineId: line.lineId, category: "電費", amountMinor: "150000", note: line.note } }] }))).ok);
   assert.ok((await send(h)).ok); assert.deepEqual([await deducted(h), await totals(h), await electricity(h.next, "2026-12-01")], [1500, { back: 18500, owed: 0 }, [["deferred", null]]]);
 });
 
-test("MGT-170-AC8 S12: no move-out day recorded and the next lease has started: 試算 stops and writes nothing", async () => {
+test("MGT-170-AC8 S12: no move-out day recorded: the former tenant's days run to the day before the next lease, 800 and 400", async () => {
+  // Over by its dates on 11/15, the next lease from 11/21: 20 and 10 days, the rule of app.electricity_stays.
   const h = await flat("2026-11-15"); await query("UPDATE leases SET status='active',moved_out_on=NULL WHERE id=$1", [h.former]); await nextIn(h, "2026-11-21");
-  await assert.rejects(prepareUtilityRun(staff, november(h)), (e: unknown) => e instanceof FlowError);
-  assert.equal((await query("SELECT 1 FROM utility_allocation_runs WHERE unit_id=$1", [h.unit])).rows.length, 0);
+  await registerFlat(h); assert.deepEqual(await divided(h), { former: 800, next: 400, others: 1500, owner: 500 });
 });
 
 test("MGT-170-AC8 S9: a wrong bill amount after a sent deduction: refused when it changes the tenants' parts, accepted when only the owner's cost changes", async () => {
@@ -487,4 +499,48 @@ test("MGT-170-AC8 S9: a wrong bill amount after a sent deduction: refused when i
   const meter = await flat("2026-11-25"); await registerFlat(meter); assert.ok((await press(meter)).ok); assert.ok((await send(meter)).ok);
   const { runId: id, review } = await reviewElectricity(staff, { ...november(meter), billTotalMajor: 3400 }, "correct"); await confirmElectricityReview(staff, id, review);
   assert.deepEqual([await deducted(meter), (await query<{ n: string }>("SELECT amount_minor::text n FROM expenses WHERE utility_run_id=$1 AND status<>'void'", [id])).rows.map(e => nt(e.n))], [1200, [3400]]);
+});
+
+const correctNovember = async (h: Home) => { const { runId, review } = await reviewElectricity(staff, input(h, 600, ...N), "correct"); await confirmElectricityReview(staff, runId, review); };
+test("MGT-208 the move-out on 11/15 is recorded after the registration: 更正 makes 1,500 an ordinary row; an own meter stays 3,000 with one press", async () => {
+  for (const method of ["by_reading", "even"] as const) {
+    const h = await home(method); await leave(h, null);
+    const { runId } = await prepareUtilityRun(staff, input(h, 600, ...N)); await confirmUtilityRun(staff, runId);
+    await leave(h, "2026-11-15");
+    if (method === "by_reading") { assert.deepEqual(await row(h), [3000, "take", "unbilled"]); continue; }
+    assert.deepEqual(await row(h), [3000, "correctDays", "unbilled"]);
+    assert.ok(!(await press(h)).ok); assert.equal(await reason(h.former), "electricity_after_lease_end");
+    await correctNovember(h); assert.deepEqual(await row(h), [1500, "take", "unbilled"]);
+    assert.ok((await press(h)).ok); assert.ok((await send(h)).ok); assert.equal(await deducted(h), 1500);
+  }
+});
+
+test("MGT-208 the move-out day changes again after 更正: earlier asks for 更正, later offers the smaller part, never too much with one press", async () => {
+  const h = await home("even"); await leave(h, "2026-11-15");
+  const { runId } = await prepareUtilityRun(staff, input(h, 600, ...N)); await confirmUtilityRun(staff, runId);
+  assert.deepEqual(await row(h), [1500, "take", "unbilled"]);
+  await leave(h, "2026-11-10"); assert.deepEqual(await row(h), [1500, "correctDays", "unbilled"]); assert.ok(!(await press(h)).ok);
+  await correctNovember(h); assert.deepEqual(await row(h), [1000, "take", "unbilled"]);
+  await leave(h, "2026-11-20"); assert.deepEqual(await row(h), [1000, "take", "unbilled"]);
+  await correctNovember(h); assert.deepEqual(await row(h), [2000, "take", "unbilled"]);
+  // Taken into the draft, then the day moves earlier: it can't be sent.
+  assert.ok((await press(h)).ok); await leave(h, "2026-11-10");
+  assert.deepEqual(await row(h), [2000, "correctDays", "unbilled"]); assert.ok(!(await send(h)).ok); assert.equal(await deducted(h), 0);
+});
+
+test("MGT-208 the next lease isn't signed: the row names its days, which the owner bears; gone once it is signed or cancelled", async () => {
+  const { h } = await fifteen("even"), status = (to: string) => query("UPDATE leases SET status=$2::lease_status WHERE id=$1", [h.next, to]);
+  const next = async () => (await view(h)).postLeaseElectricity![0].unsignedNext;
+  assert.equal(await next(), undefined);
+  await query("UPDATE leases SET start_date='2026-11-21' WHERE id=$1", [h.next]);
+  await status("pending_signature"); await correctNovember(h);
+  assert.deepEqual([await row(h), await next()], [[1500, "take", "unbilled"], { start: "2026-11-21", end: "2026-11-30", space: "1F" }]);
+  await status("cancelled"); assert.equal(await next(), undefined);
+  await status("pending_signature"); assert.ok(await next());
+  await query("UPDATE leases SET end_date='2026-11-25' WHERE id=$1", [h.next]); assert.equal((await next())!.end, "2026-11-25");
+  await query("UPDATE leases SET end_date=NULL WHERE id=$1", [h.next]);
+  // Sent, then signed: 更正 is accepted, 1,500 stays, and the next tenant gets 1,000.
+  assert.ok((await press(h)).ok); assert.ok((await send(h)).ok); assert.ok(await next());
+  await status("active"); assert.equal(await next(), undefined);
+  await correctNovember(h); assert.deepEqual([await deducted(h), await electricity(h.next, "2026-12-01")], [1500, [["ready", 1000]]]);
 });

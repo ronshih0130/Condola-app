@@ -12,9 +12,11 @@ export function linesAboveRegistered<L extends { sourceElectricityRegistrationId
 }
 
 /** MGT-170-AC8: why staff enter the amount of an open period, and what they can do instead. One place for both kinds of electricity.
- * `correct`: 「更正」 in 電費登記 divides the period by days, so its link comes first. Only for a meter of its own, once the next lease is signed,
- * and until a sent settlement holds the period. It can still be refused there, so adding by hand stays beside the link. */
-export function byHandReason(row: PostLeaseElectricity, mayCorrect: boolean): 'correct' | 'unsigned' | 'meter' | 'days' | 'movedOut' {
+ * `correct`: 「更正」 in 電費登記 divides the period by days, so its link comes first. For a meter of its own once the next lease is signed,
+ * for 平均分攤 that was worked out from the days (MGT-208: also without a next lease, `correctDays`), and until a sent settlement holds the
+ * period. It can still be refused there, so adding by hand stays beside the link. */
+export function byHandReason(row: PostLeaseElectricity, mayCorrect: boolean): 'correct' | 'correctDays' | 'unsigned' | 'meter' | 'days' | 'movedOut' {
+  if (row.shared && row.byDays && mayCorrect && row.runId) return row.nextLease === 'signed' ? 'correct' : 'correctDays';
   if (row.shared) return row.nextLease ? 'days' : 'movedOut';
   if (row.nextLease === 'unsigned') return 'unsigned';
   return mayCorrect && row.runId ? 'correct' : 'meter';

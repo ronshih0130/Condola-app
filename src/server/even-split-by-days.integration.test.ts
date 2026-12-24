@@ -395,6 +395,49 @@ test("AC2: a last day that nobody recorded stops the 試算 and stores nothing; 
   assert.deepEqual(await shares((await work(over, NOV, 3000)).runId), [[stays, 15, 1500], [next, 15, 1500]]);
 });
 
+for (const [method, name] of [["by_reading", "own meter"], ["even", "平均分攤"]] as const) {
+  test(`AC8, AC3, ${name}: 分攤結果 says when no move-out day is recorded, and only then`, async () => {
+    await fullBill(true);
+    const rooms = async (end: string, moved?: string) => {
+      const at = await home(1, method), room = at.rooms[0];
+      // A day that reaches into the next lease can't be entered any more (MGT-202-AC5d); rows saved before that rule can.
+      await h.db.query("ALTER TABLE public.leases DISABLE TRIGGER trg_mgt202_space_guard");
+      try {
+        const old = await lease(at, { room, start: "2025-12-01", end, name: "Synthetic Former", status: "active" });
+        await lease(at, { room, start: "2026-11-21", name: "Synthetic Following" });
+        if (moved) await h.db.query("UPDATE leases SET moved_out_on=$2 WHERE id=$1", [old, moved]);
+        return { at, old };
+      } finally { await h.db.query("ALTER TABLE public.leases ENABLE TRIGGER trg_mgt202_space_guard"); }
+    };
+    const result = async (at: Home) => (await utilityRunDetail(admin, (await work(at, NOV, 1200, undefined, method === "even" ? undefined : [240])).runId))!.lines
+      .filter((l) => l.bearer === "tenant").map((l) => [l.tenant, l.part?.from, l.part?.to, l.part?.days, Number(l.amount) / 100, l.noMoveOut ?? false]);
+    const former = (to: string, days: number, amount: number, said: boolean) => ["Synthetic Former", "2026-11-01", to, days, amount, said];
+    const following = (amount: number) => ["Synthetic Following", "2026-11-21", "2026-11-30", 10, amount, false];
+    // S12: over by its dates on 11/15, nothing recorded.
+    const { at, old } = await rooms("2026-11-15");
+    assert.deepEqual(await result(at), [former("2026-11-20", 20, 800, true), following(400)]);
+    // It locks nothing.
+    const registered = await register(at, NOV, 1200, undefined, method === "even" ? undefined : [240]);
+    assert.deepEqual((await utilityRunDetail(admin, registered))!.lines.filter((l) => l.noMoveOut).length, 1);
+    if (method === "by_reading") assert.deepEqual((await open(registered)).map(([, from, to]) => [from, to]), [NOV, NOV], "an own meter is registered with the bill's period");
+    // Recorded later: the sentence goes, and 更正 counts 15 days.
+    await h.db.query("UPDATE leases SET moved_out_on='2026-11-15',status='ended' WHERE id=$1", [old]);
+    assert.deepEqual((await utilityRunDetail(admin, registered))!.lines.filter((l) => l.noMoveOut).length, 0);
+    const early = await rooms("2026-11-15", "2026-11-15");
+    assert.deepEqual(await result(early.at), [former("2026-11-15", 15, method === "even" ? 600 : 720, false), following(method === "even" ? 400 : 480)]);
+    // Recorded for 11/25, after the next lease begins: the last day is 11/20 all the same, and the sentence would be untrue.
+    const late = await rooms("2026-11-15", "2026-11-25");
+    assert.deepEqual(await result(late.at), [former("2026-11-20", 20, 800, false), following(400)]);
+    // Announced and not confirmed yet.
+    const told = await rooms("2026-11-15");
+    await h.db.query("BEGIN");
+    await h.db.query("INSERT INTO app.lease_move_out_notices(org_id,lease_id,current_revision) VALUES($1,$2,1)", [ORG_ID, told.old]);
+    await h.db.query("INSERT INTO app.lease_move_out_notice_versions(org_id,lease_id,revision,status,planned_move_out_on,source,notice_on,recorder_user_id) VALUES($1,$2,1,'active','2026-11-25','staff','2026-11-01',$3)", [ORG_ID, told.old, USERS.admin]);
+    await h.db.query("COMMIT");
+    assert.deepEqual(await result(told.at), [former("2026-11-20", 20, 800, false), following(400)]);
+  });
+}
+
 test("two tenants on one lease have one part", async () => {
   await fullBill(true);
   const c = await change("2026-11-15", "2026-11-16");
