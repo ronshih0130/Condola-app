@@ -181,15 +181,15 @@ test("PLT-78-AC3 another time replaces the first; the earlier card sends nothing
   assert.doesNotMatch(json(await g.run(say("馬桶壞了"))), /上一筆/);
 });
 
-test("PLT-65-AC1 every report is an ordinary repair: gas, water, smoke or an injury changes nothing; what starts no repair is silence", async () => {
-  for (const text of ["冷氣壞了，有瓦斯味", "冷氣有點漏水", "漏水漏到插座"]) {
+test("PLT-65-AC1 every report is an ordinary repair: gas, water or smoke changes nothing; 瓦斯 alone and words about people are silence", async () => {
+  for (const text of ["冷氣壞了，有瓦斯味", "冷氣有點漏水", "漏水漏到插座", "廚房有很重的瓦斯味", "淹水了", "插座冒煙", "漏電", "燒焦"]) {
     const g = group({ extract: ok({ item: "冷氣", symptom: "漏水" }) });
     assert.match(json(await g.run(say(text))), /收到，冷氣漏水。你什麼時候在家/, text);
     const card = await g.run(say("週末")); assert.match(json(card), /要為你建立此筆報修嗎？/);
     assert.match(json(await g.run(say(posts(card, "送出報修")))), /報修已送出/);
   }
   const quiet = group({ extract: async () => assert.fail("read") });
-  for (const text of ["廚房有很重的瓦斯味", "有人受傷", "淹水了", "插座冒煙"]) assert.deepEqual(await quiet.run(say(text)), [], text);
+  for (const text of ["瓦斯", "有人受傷", "昏倒"]) assert.deepEqual(await quiet.run(say(text)), [], text);
   // The same words as an answer and on a button: they answer the question and send the repair.
   const asked = group({ extract: async (_text, { question }) => ({ status: "ok", fields: question === "symptom" ? fields({ symptom: "漏水" }) : fields({ item: "插座" }) }) });
   assert.match(json(await asked.run(say("我要報修插座"))), /插座怎麼了/);

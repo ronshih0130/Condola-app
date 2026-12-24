@@ -204,10 +204,11 @@ test("two groups at once: one wins", async () => {
   assert.deepEqual(both.map(b => b.status), [200, 200]);
 });
 
-test("PLT-65-AC1 gas, water, smoke or an injury makes no urgent item, and without a repair in it no answer", async () => {
+test("PLT-65-AC1 gas or water is an ordinary report and makes no urgent item; words about people start nothing", async () => {
   await prepare();
   const h = harness(); await h.send([say(phrase)]);
-  for (const text of ["廚房有瓦斯味", "有人受傷", "淹水了"]) for (const who of [ron, other, null]) assert.deepEqual((await h.send([say(text, who)])).replies, [], text);
+  for (const text of ["廚房有瓦斯味", "淹水了"]) { const { replies } = await h.send([say(text)]); assert.equal(replies.length, 1, text); assert.match(replies[0], /建立報修/, text); assert.doesNotMatch(replies[0], /急件|可能有危險/); }
+  assert.deepEqual((await h.send([say("有人受傷")])).replies, []);
   assert.deepEqual(await items(), []);
 });
 

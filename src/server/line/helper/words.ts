@@ -1,6 +1,6 @@
 export const plainText = (text: string) => text.normalize("NFKC").replace(/[\s\u200b-\u200f\u2060\ufeff]/g, "");
-/** PLT-60-AC5 and script section 「What starts a repair」. Fixed words, no AI. 漏水 and 點不著 since 2026-12-23. */
-export const REPAIR_WORDS = ["壞了", "不冷", "沒熱水", "沒電", "不通", "塞住", "打不開", "關不起來", "不會動", "怪聲", "故障", "報修", "漏水", "點不著"] as const;
+/** PLT-60-AC5 and script section 「What starts a repair」. Fixed words, no AI. The last seven since 2026-12-23 (PLT-78-AC8): 瓦斯 alone and words about people start nothing. */
+export const REPAIR_WORDS = ["壞了", "不冷", "沒熱水", "沒電", "不通", "塞住", "打不開", "關不起來", "不會動", "怪聲", "故障", "報修", "漏水", "點不著", "淹水", "漏電", "瓦斯味", "冒煙", "燒焦"] as const;
 /** PLT-78-AC8. Ordinary talk as well (「車子卡住了」), so alone they start a repair only when the AI finds something broken in the home; otherwise silence. */
 export const ADDED_WORDS = ["壞掉", "破掉", "破了", "沒反應", "卡住", "堵住", "不亮", "不會亮", "滴水", "沒水", "水不熱", "不涼", "不太冷", "不夠冷", "開不了", "關不掉", "鎖不起來", "鬆了", "掉下來"] as const;
 // 「不能用」 only where the clause ends: 「洗衣機不能用了」, not 「不能用洗衣機嗎」. A space, a new line, a sign or an emoji ends it as well.
