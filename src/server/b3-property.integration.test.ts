@@ -249,6 +249,9 @@ test("出租 x／y: a tenant whose move-out day has passed no longer counts, on 
   // Spec-Change: MGT-231-AC1. The room keeps its lease and gets no new invitation; its word is now 「待出租」 (vacant), as its count.
   const kept = (await read(s, f.property)).rows.find(row => row.id === whole)!;
   assert.deepEqual([kept.leaseId, kept.leaseStatus, kept.status, kept.occupied], [home, "active", "vacant", false]);
+  const units = await readMgt175List(s, "units");
+  assert.ok(units.state === "ready");
+  assert.deepEqual(units.rows.filter(row => row.room?.tenantLeft).map(row => [row.id, row.room!.leaseId]), [[whole, home]], "單位與房間 marks the same room, and only that one");
   assert.ok((await read(s, f.property)).rows.some(row => row.leaseId === running && row.occupied));
 });
 

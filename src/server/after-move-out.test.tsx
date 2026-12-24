@@ -70,15 +70,19 @@ test("單位與房間: the word and the sentence above it count the same rooms",
   assert.match(html, /href="\/m\/leases\/lease-A"/);
 });
 
-const roomPage = (from: PropertyRoomFacts, locale: Locale, kind: "room" | "whole_unit" = "room") => renderToStaticMarkup(<Mgt178RoomView locale={locale} canAudit={false} model={{
+const roomPage = (from: PropertyRoomFacts, locale: Locale, kind: "room" | "whole_unit" = "room", invites = true) => renderToStaticMarkup(<Mgt178RoomView locale={locale} canAudit={false} model={{
   space: { kind, id: "A", propertyId: "p", propertyName: "示範公寓", currency: "TWD", unitId: "u", unitLabel: "3F", label: "A", floor: "3", roomType: "suite", area: null, rentMinor: null,
     electricity: null, notes: null, rate: null, rateReason: null, country: "TW" },
-  rows: { manage: true, money: false, rows: [row(from)] }, lease: { status: "active", startDate: "2026-01-01", endDate: "2027-10-01", tenant: "示範租客" },
+  rows: invites ? { manage: true, money: false, rows: [row(from)] } : undefined, ...(tenantHasLeft(from) ? { tenantLeft: true } : {}), lease: { status: "active", startDate: "2026-01-01", endDate: "2027-10-01", tenant: "示範租客" },
   today: "2026-12-24", money: false, editable: false } as unknown as React.ComponentProps<typeof Mgt178RoomView>["model"]} />);
 test("the room's page: 「此房間待出租。」 and 「此單位待出租。」, and until then who lives there", () => {
   for (const locale of locales) {
     assert.ok(roomPage(left, locale).includes(words[locale][2]), locale);
     assert.ok(roomPage(left, locale, "whole_unit").includes(words[locale][3]), locale);
+    // Room invitations off: the page has no row, and still knows.
+    const bare = roomPage(left, locale, "room", false);
+    assert.ok(bare.includes(words[locale][2]) && !bare.includes("示範租客"), locale);
+    assert.ok(roomPage(facts(), locale, "room", false).includes("示範租客"), locale);
     assert.ok(!roomPage(facts(), locale).includes(words[locale][2]), locale);
     assert.ok(roomPage(facts(), locale).includes("示範租客"), locale);
   }
@@ -96,6 +100,7 @@ test("4.0: the cell, the filter and the panel say it; what is still owed stays, 
   const todos = todoRows([{ kind: "overdue", roomId: "A", href: "/m/leases/lease-A" }], cells, rooms, go, "zh-TW");
   assert.match(todos[0].detail, /^示範租客，NT\$12,000/);
   const panels = JSON.stringify(roomPanels("示範公寓", states, cells, rooms, todos, go, "zh-TW").A);
-  assert.ok(panels.includes("此房間待出租。"), panels);
+  assert.deepEqual(cells.map(cell => cell.owed), ["overdue", undefined], "the filter 「逾期未繳」 finds as many rooms as the summary counts");
+  assert.ok(panels.includes("此房間待出租。") && panels.includes("逾期未繳"), panels);
   assert.ok(panels.includes("/m/leases/lease-A"), "the way to the former tenant's lease stays");
 });
