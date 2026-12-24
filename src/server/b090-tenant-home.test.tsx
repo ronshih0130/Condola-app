@@ -287,7 +287,7 @@ test("after-start 12/24: for 7 days 首頁 says that a repair is finished, below
     assert.match(done, /<p>浴室 \$&amp; 漏水已完成。<\/p><a class="[^"]+" href="\/t\/repair\?id=a%20b">查看報修<\/a>.*<p>水管已完成。<\/p><a class="[^"]+" href="\/t\/repair">查看報修<\/a>/);
     assert.doesNotMatch(out, /tenant-home-empty/);
   }
-  assert.match(html(view, "en"), /水管 is done\.<\/p><a[^>]*>View repair</);
+  assert.match(html(view, "en"), /水管 is done\.<\/p><a[^>]*>View maintenance request</);
   assert.doesNotMatch(html(ready({ kind: "paid", month: "2026-12" })), /repair-done/);
 });
 
