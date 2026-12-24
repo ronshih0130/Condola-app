@@ -10,11 +10,11 @@ import { loadIncomeExpense } from "./income-expense";
 import { PHOTO_BUCKET, PHOTO_LIMIT, ticketPhotoPath } from "./repair-rules";
 import { issueVendorUploadGrant } from "./ticket-photos";
 import type { Session } from "./types";
+import { confirmCost } from "./confirm-cost-fixture";
 import {
   __setVendorLinkKillSwitchForTests,
   addVendor,
   approveVendorSharing,
-  confirmVendorCost,
   confirmVendorPhoto,
   dispatchVendor,
   loadVendorDispatch,
@@ -545,10 +545,10 @@ describe("vendor repair dispatch", { concurrency: false }, () => {
         client.query<{ cost: string }>(`SELECT reported_cost_minor::text AS cost FROM repair_vendor_jobs WHERE id = $1`, [again.jobId]),
       );
       assert.equal(costRow.rows[0].cost, "240000");
-      await assert.rejects(() => confirmVendorCost(maintenance, ticketId, again.jobId), (error: unknown) => {
+      await assert.rejects(() => confirmCost(maintenance, ticketId, again.jobId), (error: unknown) => {
         return error instanceof FlowError && error.key === "errors.forbidden";
       });
-      await assert.rejects(() => confirmVendorCost(coast, ticketId, again.jobId), (error: unknown) => {
+      await assert.rejects(() => confirmCost(coast, ticketId, again.jobId), (error: unknown) => {
         return error instanceof FlowError && error.key === "errors.notFound";
       });
 
@@ -558,7 +558,7 @@ describe("vendor repair dispatch", { concurrency: false }, () => {
           [ticketId],
         ),
       );
-      await confirmVendorCost(admin, ticketId, again.jobId);
+      await confirmCost(admin, ticketId, again.jobId);
       const expense = await tx(USERS.admin, (client) =>
         client.query<{
           status: string;

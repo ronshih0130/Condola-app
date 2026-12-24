@@ -5,6 +5,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { StaffRepairV4, staffRepairTurn, type StaffRepairPropsV4 } from "../components/v4/staff-repair";
+import type { BookedRepairCost } from "../components/repair-cost-booked";
 import { VendorDispatch } from "../components/vendor-dispatch";
 import { makeT } from "../i18n";
 
@@ -24,11 +25,13 @@ const vendors = [{ id: "v1", name: "示範水電", trade: "water", phone: "", la
 const visit = (state: string, extra: object = {}) => ({ choice: "home", slots: [], chosenAt: null, chosenBy: null, currentSlots: ["weekend"], state, start: null, proposedAt: null, phoneAgreed: false, recordedBy: null, recordedByName: null, recordedAt: null, timezone: "Asia/Taipei", blocker: null, ...extra }) as unknown as NonNullable<P["visit"]>;
 const at = "2026-12-24T11:00:00Z", unshared = { approved: false, photos: [{ id: "f1", name: "secret-name.jpg" }] };
 const props = (extra: Partial<P> = {}): P => ({ detail: detail(), relay: relay("m", "dispatch", true), dispatch: { job: null, vendors }, visit: null, visitFailed: false, visitNotice: null, reopenedNotes: [], answer: null, asks: null, reopen: null, more: null,
-  can: { write: true, post: true, photos: true, progress: true }, uploadRecovery: null, savedExpense: null, query: {}, progress: null, nowIso: "2026-12-23T03:00:00Z", locale: "zh-TW", calendar: "gregorian", ...extra });
+  can: { write: true, post: true, photos: true, progress: true }, uploadRecovery: null, savedExpense: null, booked: null, query: {}, progress: null, nowIso: "2026-12-23T03:00:00Z", locale: "zh-TW", calendar: "gregorian", ...extra });
 const html = (node: React.ReactNode) => renderToStaticMarkup(<AppRouterContext.Provider value={router}>{node}</AppRouterContext.Provider>).replaceAll("<!-- -->", "").replaceAll("&amp;", "&");
 const page = (extra: Partial<P> = {}) => html(<StaffRepairV4 {...props(extra)} />);
 const with_ = (value: object) => ({ job: job(value), vendors });
-const reported = { detail: detail("resolved"), relay: relay("m", "confirm_cost", true, "resolved_need_cost"), dispatch: with_({ reported: true, reportedCost: "180000", linkOpen: false, cost: "book", savedPayer: "undecided", savedCost: null }) };
+/** Names an action gets, in order. */
+const names = (view: string, form: string) => { const part = view.match(new RegExp(`<form(?=[^>]*data-testid="${form}")[^>]*>.*?</form>`))?.[0] ?? ""; return [...part.matchAll(/<(?:input|select|textarea)\b[^>]*?\bname="([^"]+)"/g)].map(m => m[1]); };
+const reported = { detail: detail("resolved"), relay: relay("m", "confirm_cost", true, "resolved_need_cost"), dispatch: with_({ reported: true, reportedCost: "180000", linkOpen: false, cost: "check", savedPayer: "undecided", savedCost: null }) };
 const declined = { detail: detail("assigned"), relay: relay("m", "dispatch", true, "blocked_declined", { kind: "declined", name: "示範水電" }), dispatch: with_({}), visit: visit("none") };
 
 test("one sentence says whose turn it is, and at most one button is solid", () => {
@@ -68,31 +71,63 @@ test("what a person may not do is not offered", () => {
   assert.doesNotMatch(page({ relay: maintenance, dispatch: null, detail: detail("resolved", { final_cost: "180000" }) }), /1,800/);
 });
 
-const settled = (extra: object, ticket: object = {}) => ({ ...reported, detail: detail("resolved", ticket), dispatch: with_({ reported: true, reportedCost: "180000", linkOpen: false, cost: "book", savedPayer: "undecided", savedCost: null, ...extra }) });
+const settled = (extra: object, ticket: object = {}) => ({ ...reported, detail: detail("resolved", ticket), dispatch: with_({ reported: true, reportedCost: "180000", linkOpen: false, cost: "check", savedPayer: "undecided", savedCost: null, ...extra }) });
 const books = (html: string) => /data-testid="vendor-confirm"/.test(html);
-test("確認並記入屋主支出: only while nothing else is saved; otherwise 3.0's reason and ways out, and the way to 修繕紀錄", () => {
-  assert.ok(books(page(settled({}))));
-  for (const [cost, extra] of [["payer", { savedPayer: "tenant", savedCost: "180000" }], ["amount", { savedPayer: "owner", savedCost: "200000" }], ["amount", { savedPayer: "owner", savedCost: "0" }]] as const) {
-    const state = settled({ cost, ...extra }), view = page(state), t = makeT("zh-TW");
+const hidden = (html: string, name: string) => new RegExp(`name="${name}" value="([^"]*)"`).exec(html)?.[1];
+const bookedAs = (billTo: string, amount: string, payer = billTo): BookedRepairCost => ({ payer, cost: "180000", expense: { id: "e1", status: "posted", billTo, amount, day: "2026-12-22", month: null, start: null } });
+// Spec-Change: MGT-218-AC1 to AC3, the cost is checked with the card of 3.0: the payer is chosen beside the button, and whatever is saved is booked.
+// The button stood there only for 屋主 and the reported amount; otherwise the page gave a reason and the way to 修繕紀錄.
+test("核對費用: the card of 3.0 sends the payer, and the payer and the cost this page showed", () => {
+  for (const [savedPayer, savedCost, seenCost] of [["undecided", null, "180000"], ["tenant", "180000", "180000"], ["owner", "200000", "200000"], ["split", null, "180000"]] as const) {
+    const state = settled({ savedPayer, savedCost }), view = page(state), t = makeT("zh-TW");
     const old = html(<VendorDispatch t={t} locale="zh-TW" calendar="gregorian" ticketId={id} canDispatch={false} canConfirm currency="TWD" selectedVendorId="" vendors={[]} job={state.dispatch.job} />);
-    const words = (text: string) => [.../data-testid="vendor-confirm-why">(.*?)<\/div>/.exec(text)![1].matchAll(/<p>(.*?)<\/p>/g)].map(match => match[1]);
-    assert.equal(books(view), false); assert.deepEqual(words(view), words(old)); assert.equal(words(view).length, extra.savedCost === "0" ? 1 : 2);
-    assert.match(view, /<a class="b4-btn pri wide" href="[^"]*sheet=record">修繕紀錄/); assert.equal(view.match(/b4-btn pri/g)?.length, 1); assert.equal(view.match(/sheet=record/g)?.length, 1);
-    // Staff who may not book see neither.
-    assert.doesNotMatch(page({ ...state, can: { write: true, post: false, photos: true, progress: true } }), /vendor-confirm/);
+    assert.ok(books(view)); assert.equal(view.match(/b4-btn pri/g)?.length, 1); assert.match(view, /待你處理：核對費用/);
+    assert.deepEqual(names(view, "repair-cost-check"), ["ticketId", "jobId", "seenPayer", "seenCost", "payer", ...(savedPayer === "split" ? ["ownerPart"] : [])]);
+    assert.deepEqual(names(view, "repair-cost-check"), names(old, "repair-cost-check"));
+    for (const field of ["ticketId", "jobId", "seenPayer", "seenCost"]) assert.equal(hidden(view, field), hidden(old, field), field);
+    assert.deepEqual([hidden(view, "ticketId"), hidden(view, "jobId"), hidden(view, "seenPayer"), hidden(view, "seenCost")], [id, "j1", savedPayer, seenCost]);
+    assert.match(view, new RegExp(`<option value="${savedPayer}" selected="">`));
+    // Staff who may not book don't see it.
+    assert.doesNotMatch(page({ ...state, can: { write: true, post: false, photos: true, progress: true } }), /vendor-confirm|repair-cost-check/);
   }
+  // 0 is saved: the reason, and the way to the amount.
+  const none = page(settled({ savedPayer: "owner", savedCost: "0" }));
+  assert.equal(books(none), false); assert.match(none, /data-testid="vendor-confirm-why"/); assert.match(none, /<a class="b4-btn pri wide" href="[^"]*sheet=record">修繕紀錄/);
+  assert.equal(none.match(/b4-btn pri/g)?.length, 1); assert.equal(none.match(/sheet=record/g)?.length, 1);
+  // On a closed repair, where it is nobody's turn, the cost still waits; also once its expense was voided.
+  for (const extra of [{}, { confirmed: true }]) {
+    const closed = page({ ...settled(extra, { expense_id: "e1", expense_status: "void" }), relay: relay(null), query: { voided: "1" } });
+    assert.ok(books(closed)); assert.match(closed, /待你處理：核對費用/); assert.match(closed, /data-testid="expense-voided">已作廢這筆支出。/);
+  }
+  assert.match(page({ ...settled({}), query: { error: "errors.ownerPart" } }), /請輸入大於 0、且小於 NT\$1,800 的金額。/);
   assert.doesNotMatch(page(settled({ cost: "done" })), /vendor-confirm/);
 });
 
-test("a repair with an expense offers neither 確認並記入屋主支出 nor 記入支出草稿; a voided one doesn't count", () => {
-  const record = { query: { sheet: "record" } }, box = /data-testid="repair-post-expense"/;
-  for (const status of ["draft", "confirmed"]) {
-    const state = settled({ cost: "book" }, { expense_id: "e1", expense_status: status });
-    assert.equal(books(page(state)), false); const form = page({ ...state, ...record }); assert.doesNotMatch(form, box); assert.match(form, /已連結支出/);
+test("a repair with an expense offers neither 核對費用 nor 記入支出草稿; a voided one doesn't count", () => {
+  const record = { query: { sheet: "record" } }, box = /data-testid="repair-post-expense"/, fields = /name="(finalCost|costBearer)"/;
+  // A draft: 已連結支出 with the way to it, on the page and in 修繕紀錄. Cost and payer can still be changed.
+  const draft = { ...settled({ cost: "done" }, { expense_id: "e1", expense_status: "draft" }), relay: relay("m", "confirm_cost") }, form = page({ ...draft, ...record });
+  assert.equal(books(page(draft)), false); assert.match(page(draft), /data-testid="vendor-draft">已連結支出[^<]* <a [^>]*href="\/m\/expenses\/e1"/);
+  assert.doesNotMatch(form, box); assert.match(form, fields); assert.match(form, /data-testid="repair-expense-linked">已連結支出[^<]* <a [^>]*href="\/m\/expenses\/e1"/);
+  assert.doesNotMatch(page({ ...draft, can: { write: true, post: false, photos: true, progress: true } }), /m\/expenses/);
+  // Spec-Change: MGT-218-AC5, a booked cost is text with who pays, on the page and in 修繕紀錄. The page had 「已記入屋主支出」 only for the button, and the form kept the fields.
+  for (const [booked, says] of [[bookedAs("owner", "180000"), "已記入屋主支出"], [bookedAs("tenant", "180000"), "已確認費用，由租客負擔"], [bookedAs("owner", "100000", "split"), "已確認費用，屋主負擔 NT$1,000"], [bookedAs("manager", "180000"), "已確認費用，由管理公司負擔"]] as const) {
+    const state = { ...settled({ cost: "done" }, { expense_id: "e1", expense_status: "posted", final_cost: "180000", cost_bearer: booked.payer }), relay: relay(null), booked };
+    for (const view of [page(state), page({ ...state, ...record })]) {
+      assert.equal(view.split(`<p>${says}</p>`).length, 2, says); assert.match(view, /<a [^>]*href="\/m\/expenses\/e1"/);
+      assert.equal(view.split("NT$1,800").length, 2, "the cost once"); assert.doesNotMatch(view, /vendor-reported/);
+      assert.equal(view.includes("其餘 NT$800 不會計入屋主報表，請另行處理。"), booked.payer === "split");
+      assert.equal(view.includes("請另行向租客收取"), booked.payer === "tenant");
+      assert.doesNotMatch(view, fields); assert.doesNotMatch(view, box); assert.equal(books(view), false);
+    }
+    // The vendor reported another amount after staff had booked: that is said too.
+    assert.match(page({ ...state, dispatch: with_({ reported: true, reportedCost: "190000", linkOpen: false, cost: "done" }) }), /data-testid="vendor-reported">.*?NT\$1,900/);
+    assert.doesNotMatch(page({ ...state, can: { write: true, post: false, photos: true, progress: true } }), /m\/expenses/);
+    assert.doesNotMatch(page({ ...state, relay: maintenance, dispatch: null }), /1,800|已確認費用|已記入/);
   }
   // Confirmed, then the expense was voided: as in 3.0 the link's state stands there again, not 「已記入屋主支出」.
-  const undone = page(settled({ confirmed: true, expenseId: null, cost: "done" })), booked = page(settled({ confirmed: true, expenseId: "e1", cost: "done" }));
-  const over = makeT("zh-TW")("i_vendor_status_expired"); assert.ok(undone.includes(over)); assert.doesNotMatch(undone, /已記入屋主支出/); assert.ok(!booked.includes(over)); assert.match(booked, /已記入屋主支出/);
+  const undone = page(settled({ confirmed: true, expenseId: null, cost: "done" }));
+  assert.ok(undone.includes(makeT("zh-TW")("i_vendor_status_expired"))); assert.doesNotMatch(undone, /已記入屋主支出/);
   const voided = settled({}, { expense_id: "e1", expense_status: "void" });
   assert.ok(books(page(voided))); assert.match(page({ ...voided, ...record }), box);
   assert.match(page({ ...settled({}), ...record }), box);
@@ -137,8 +172,6 @@ test("a message only the company sees is marked, and the first report stands in 
   assert.match(page(), /<b>陳安禾<\/b>[^/]*，僅管理公司可見<\/span>.*換過電容/); assert.match(page({ query: { sheet: "history" } }), /<dialog.*王小明.*已送出報修/);
 });
 
-/** Names an action gets, in order. */
-const names = (view: string, form: string) => { const part = view.match(new RegExp(`<form(?=[^>]*data-testid="${form}")[^>]*>.*?</form>`))?.[0] ?? ""; return [...part.matchAll(/<(?:input|select|textarea)\b[^>]*?\bname="([^"]+)"/g)].map(m => m[1]); };
 test("the panels send the fields of the 3.0 page", () => {
   const old = (value: P["dispatch"], picked = "") => html(<VendorDispatch ticketId={id} canDispatch canConfirm job={value!.job} vendors={value!.vendors} currency="TWD" selectedVendorId={picked} t={makeT("zh-TW")} locale="zh-TW" calendar="gregorian" />);
   for (const list of [vendors, []]) {
