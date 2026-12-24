@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { provedJoin } from "./join-code-test-helper";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
@@ -754,7 +755,7 @@ test("MGT-204, an imported lease from start to end: import, add, the person join
     const sent = await issue({ contact: contactId, lease: l.id, kind: "tenant" } as Fixture);
     assert.ok(!sent.activated);
     // An imported tenant without an Email types one when they join.
-    const joined = await acceptInvite(sent.token, "", password, "", meta, email);
+    const joined = await acceptInvite(sent.token, "", password, "", meta, email, "", true, false, await provedJoin(sent.token, email || undefined));
     assert.ok(joined.ok, JSON.stringify(joined));
     return portalPerson(contactId, l.id);
   };

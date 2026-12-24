@@ -53,15 +53,45 @@ export async function inviteJoinBranchOn(c: Client, f: LineFlow, contactUser: st
 async function pristineAccountOn(c: Client, contactUser: string | null,
  account: JoinAccount | undefined, contactId: string | null): Promise<boolean> {
  if (!account || account.has_password || account.last_sign_in_at !== null || contactUser !== account.id || !contactId) return false;
+ return unusedOn(c, account.id, contactId);
+}
+
+/** Nobody signs in with it, and no company, contact (but the one given), vendor or LINE account names it. */
+async function unusedOn(c: Client, userId: string, contactId: string | null): Promise<boolean> {
  const guard = (await c.query(`SELECT
   NOT EXISTS(SELECT 1 FROM org_members WHERE user_id=$1)
-  AND NOT EXISTS(SELECT 1 FROM contacts WHERE user_id=$1 AND id<>$2)
+  AND NOT EXISTS(SELECT 1 FROM contacts WHERE user_id=$1 AND ($2::uuid IS NULL OR id<>$2))
   AND NOT EXISTS(SELECT 1 FROM app.b026_vendor_accounts WHERE user_id=$1)
   AND NOT EXISTS(SELECT 1 FROM app.b033_line_identities WHERE user_id=$1)
   AND NOT EXISTS(SELECT 1 FROM app.staff_line_bindings WHERE user_id=$1)
   AND NOT EXISTS(SELECT 1 FROM auth.identities WHERE user_id=$1)
-  AND NOT EXISTS(SELECT 1 FROM user_mfa WHERE user_id=$1) AS eligible`, [account.id, contactId])).rows[0];
+  AND NOT EXISTS(SELECT 1 FROM user_mfa WHERE user_id=$1) AS eligible`, [userId, contactId])).rows[0];
  return guard?.eligible === true;
+}
+
+/** PLT-81-AC8: what the right code says about an account without a password that can't join here. LINE is named only when
+ * it is connected, and to a tenant only where LINE can join: without a password, and once in a company. Everybody else asks
+ * the company. */
+export async function noPasswordAnswerOn(c: Client, email: string, kind: "owner" | "tenant" | "team_member", orgId: string, contactId: string | null = null): Promise<"line" | "company"> {
+ if (kind === "owner" || (kind === "tenant" && !await lineJoinEnabledOn(c, orgId))) return "company";
+ const linked = await c.query(`SELECT 1 FROM app.b033_line_identities i JOIN auth.users u ON u.id=i.user_id
+  WHERE lower(u.email)=lower($1) AND i.status='linked' AND i.unlinked_at IS NULL
+   AND ($2<>'tenant' OR NOT EXISTS(SELECT 1 FROM contacts x WHERE x.org_id=$3 AND x.user_id=u.id AND x.is_tenant AND x.archived_at IS NULL AND x.id<>$4)) LIMIT 1`,
+ [email, kind, orgId, contactId]);
+ return linked.rowCount ? "line" : "company";
+}
+
+/** PLT-81-AC8 for staff: an account that was made once, that nobody has used and that holds nothing: no contact, and with it
+ * no lease or ownership, no vendor link, no membership, at any company. Takes no lock, because the caller then asks the
+ * sign-in service to write this very row. */
+export async function unusedAccountOn(c: Client, email: string): Promise<boolean> {
+ const account = (await c.query<{ id: string }>(`SELECT id::text FROM auth.users WHERE lower(email)=lower($1)
+  AND coalesce(encrypted_password,'')='' AND last_sign_in_at IS NULL
+  AND NOT EXISTS(SELECT 1 FROM auth_sessions s WHERE s.user_id=auth.users.id)
+  AND NOT EXISTS(SELECT 1 FROM invitations i WHERE i.accepted_by=auth.users.id)
+  AND NOT EXISTS(SELECT 1 FROM app.unit_bindings b WHERE b.user_id=auth.users.id)
+  AND NOT EXISTS(SELECT 1 FROM app.line_identity_owners o WHERE o.live_user_id=auth.users.id)`, [email])).rows[0];
+ return Boolean(account) && unusedOn(c, account.id, null);
 }
 
 /** Lock the contact's own wizard user by ID and apply the same PR 1 guard.

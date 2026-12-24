@@ -87,14 +87,6 @@
     "reason": "Reserved native Admin audit floor plus restrictive b017_company_audit_floor RLS",
     "sha256": "d29da15320a63e3ab5e69bbb36448b21ce58a3718740a3b420279d999cb07901"
   },
-  "src/server/onboarding-progress.ts#readOnboarding": {
-    "reason": "Own onboarding preferences only; action has default-deny custom guard",
-    "sha256": "e25818504d20996c5f9d51c8f685cec37ab6e1639df73c62a53baefeabc4ff92"
-  },
-  "src/server/onboarding-progress.ts#saveOnboarding": {
-    "reason": "Own onboarding preferences only; action has default-deny custom guard",
-    "sha256": "8e0d7f7bd05f265cd19c45472bfd86cab5c1fe1d9893cfe558ec6992b4ef632f"
-  },
   "src/server/partner-consent.ts#readPartnerState": {
     "reason": "Consent admission infrastructure; no feature permission can bypass consent",
     "sha256": "25a1101f5316b6d7bf3cca73ae07158dc95f71522167afca3bbcd112db530fd9"
@@ -224,24 +216,28 @@
     "sha256": "b14a64e2e5d17056242adf1dd58c65415936ab83ce7e0ff26f5e3707dac706a2"
   },
   "src/server/auth-actions.ts#actionAccept": {
-    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. PLT-75 re-reviewed 2026-12-22, refused legacy submissions use a strictly validated local alias for navigation only, with invitation and session checks unchanged; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority; re-reviewed 2026-12-22 (PLT-34): the company remembered after a completed join is kept for this host only, and stays as it was for someone who works at it (read from the session just made); no access is decided from it",
-    "sha256": "09efdee9bd94a7436918b7d79765fc7309b720245d0b72fc386072ddba401be3"
+    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. PLT-75 re-reviewed 2026-12-22, refused legacy submissions use a strictly validated local alias for navigation only, with invitation and session checks unchanged; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority; re-reviewed 2026-12-22 (PLT-34): the company remembered after a completed join is kept for this host only, and stays as it was for someone who works at it (read from the session just made); no access is decided from it; re-reviewed 2026-12-23 (PLT-81): the invitation of a 3.0 company goes back to its page, so this old form opens nothing there",
+    "sha256": "9804221820d36877496690a667279ba26a61e4f1ded73ba8e26dba1c3ce4dd48"
   },
   "src/server/auth-actions.ts#actionAcceptInviteV3": {
-    "reason": "Public invitation bearer (B-005 S1, 3.0 in-place accept); same acceptInvite path as actionAccept; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22 for PLT-75: on a refused submit it renews this browser's own sealed return cookie, only when that cookie already opens the same invitation. PLT-75 re-reviewed 2026-12-22, renewal keeps the original slot creation time and still requires a live matching invitation cookie; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority ; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority; re-reviewed 2026-12-22 (PLT-34): the company remembered after a completed join is kept for this host only, and stays as it was for someone who works at it (read from the session just made); no access is decided from it; re-reviewed 2026-12-23: refuses before anything is written when the shown legal text isn't the served one, no new authority",
-    "sha256": "599f200a0b9ef013f07b43f30e91ed1b58f5a1eab6580e620f64406fe08e5fc3"
+    "reason": "Public invitation bearer (B-005 S1, 3.0 in-place accept); same acceptInvite path as actionAccept; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22 for PLT-75: on a refused submit it renews this browser's own sealed return cookie, only when that cookie already opens the same invitation. PLT-75 re-reviewed 2026-12-22, renewal keeps the original slot creation time and still requires a live matching invitation cookie; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority ; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority; re-reviewed 2026-12-22 (PLT-34): the company remembered after a completed join is kept for this host only, and stays as it was for someone who works at it (read from the session just made); no access is decided from it; re-reviewed 2026-12-23: refuses before anything is written when the shown legal text isn't the served one, no new authority; re-reviewed 2026-12-23 (PLT-81): a new account only with a code from a mail to the address, checked for this browser, this invitation and this address; the sealed cookie it keeps opens nothing by itself",
+    "sha256": "6db13f193df9be174bc232cc522801a291f37c3253909d730fbd5e0ed8948a64"
   },
   "src/server/auth-actions.ts#actionDescribeTeamJoin": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-23: also returns the name typed for this open invitation, to its bearer",
     "sha256": "4d037472ed3c126db70886376dce8aad5aea9a4f237aaf9465caa936882bbe48"
   },
+  "src/server/auth-actions.ts#actionResumeTeamJoin": {
+    "reason": "Public invitation bearer, from this browser's own sealed cookie; describes the open invitation and the state of its code, sends nothing and grants nothing; reviewed 2026-12-23 (PLT-81)",
+    "sha256": "cd479d21b2e7e860a5354df7ad702e2d7904f304d225e04697713343acdcd16d"
+  },
   "src/server/auth-actions.ts#actionAcceptTeamJoin": {
-    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-23: refuses before anything is written when the shown legal text isn't the served one, no new authority",
-    "sha256": "f070bfbe25a0e8f743de0541f2f7c7d86edab75d7632acd61bbd430a5f03b8b5"
+    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-23: refuses before anything is written when the shown legal text isn't the served one, no new authority; re-reviewed 2026-12-23 (PLT-81): a new account only with a code from a mail to the invited address; the sealed cookie it keeps opens nothing by itself",
+    "sha256": "eb68b7f916a9aa8a231be5675ba888d46ae7daac53d3ffa68cf13278518a2210"
   },
   "src/app/accept/[token]/page.tsx#AcceptPage": {
-    "reason": "Spec-Change: Brand 4.0 look behind brand_v4 (company) and BRAND_V4_PUBLIC (links without a company); same reads, checks, redirects and forms. Public invitation bearer; no staff authority is granted by describing or accepting a token. Re-reviewed 2026-12-09 (wrong-account screen masks the invitee email via maskInviteEmail; tone 你; LINE card hidden when ESIGN_EMAIL_SECRET is not ready via handoffSecretReady; re-reviewed 2026-12-22 for PLT-75: a line-<slot> address opens the sealed invitation from this browser's own HttpOnly cookie, the sign-out link keeps that address, and without the cookie it goes to login): no new authority, read or write. PLT-75 re-reviewed 2026-12-22, the sealed cookie alone resolves an alias, the fixed failure hint only changes retry presentation, and legacy sign-out and form errors preserve the alias. AC7 adds a display-only prompt on a recovered invitation and generic guidance without an invitation lookup if recovery is lost. The account mismatch guard is unchanged. OWN-37-AC4 re-reviewed 2026-12-22: a ready 3.0 invitation that was sent with a signing that is still open also shows that signing's property and deadline to the holder of the link (describeInviteSigning, server/signing-invite.ts), read only from the signing the server bound to it; no name, rent, lease date, file or other signer, no write and no staff authority.; re-reviewed 2026-12-23: the form gets the checksums of the texts it links to, nothing else is read",
-    "sha256": "ab7b64cebf88a99f4c66a4bcc3425514c8412fd3a78d6919dc3a06b32cea7c45"
+    "reason": "Spec-Change: Brand 4.0 look behind brand_v4 (company) and BRAND_V4_PUBLIC (links without a company); same reads, checks, redirects and forms. Public invitation bearer; no staff authority is granted by describing or accepting a token. Re-reviewed 2026-12-09 (wrong-account screen masks the invitee email via maskInviteEmail; tone 你; LINE card hidden when ESIGN_EMAIL_SECRET is not ready via handoffSecretReady; re-reviewed 2026-12-22 for PLT-75: a line-<slot> address opens the sealed invitation from this browser's own HttpOnly cookie, the sign-out link keeps that address, and without the cookie it goes to login): no new authority, read or write. PLT-75 re-reviewed 2026-12-22, the sealed cookie alone resolves an alias, the fixed failure hint only changes retry presentation, and legacy sign-out and form errors preserve the alias. AC7 adds a display-only prompt on a recovered invitation and generic guidance without an invitation lookup if recovery is lost. The account mismatch guard is unchanged. OWN-37-AC4 re-reviewed 2026-12-22: a ready 3.0 invitation that was sent with a signing that is still open also shows that signing's property and deadline to the holder of the link (describeInviteSigning, server/signing-invite.ts), read only from the signing the server bound to it; no name, rent, lease date, file or other signer, no write and no staff authority.; re-reviewed 2026-12-23: the form gets the checksums of the texts it links to, nothing else is read; re-reviewed 2026-12-23 (PLT-81): shows the state of the code that this browser asked for, read from its own sealed cookie; sends nothing and writes nothing",
+    "sha256": "5a532e3cad1dedc273caa8d899a93cd4e6fceba4b67cf618cc19eeac4b8d72c2"
   },
   "src/app/consent/portal/page.tsx#PortalConsentPage": {
     "reason": "Portal consent gate for the signed-in tenant/owner itself; B-005 S1 reads only its own session organization's name and brand flags when the 3.0 invite marker is present; no staff authority; Brand 4.0 (2026-12-22) reads the same organization's brand switches after the existing redirects, with or without the marker, and only draws the same form in the 4.0 look; re-reviewed 2026-12-23: the form gets the checksums of the texts it links to, nothing else is read",
@@ -797,15 +793,15 @@
     "sha256": "ed68c1d0bb7a65756ae68db4eddcedf14b3bed4c8e8d49f89bf75e5d8dd8a03f"
   },
   "src/server/signup-admission.ts#brandV3SignupEnabled": {
-    "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
+    "reason": "MGT-159/161 sign-up switch: also read by the public sign-up pages, before anybody is verified. Returns only yes or no, and no when the read fails; no business data; acquisition guard and shared admission deny remain mandatory.",
     "sha256": "719b00bff4f15bf9c08a8fe3a1425c3509061973cac337439db86e368cebce89"
   },
   "src/server/signup-admission.ts#signupCohort": {
-    "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
+    "reason": "MGT-159/161 sign-up path of one user: also read before that user is verified. The answer stays inside the server, where it chooses the sign-up path; no business-data authority; acquisition guard and shared admission deny remain mandatory.",
     "sha256": "a7d687b59f018662d498de34b29085e60c7595562d4232c93a89a2509f6e32b1"
   },
   "src/server/signup-admission.ts#lockSignupUser": {
-    "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
+    "reason": "MGT-159/161 lock for one user's sign-up: also taken before that user is verified. It only takes the lock until the transaction ends and returns no data; acquisition guard and shared admission deny remain mandatory.",
     "sha256": "59db09f9aa55fe2d96cf6198101e802c3c3c8d88ce232000b0ca989abe41af06"
   },
   "src/server/signup-admission.ts#guardSignupUser": {
@@ -817,7 +813,7 @@
     "sha256": "ad02c064d165038ad240de869971125bf2af9d02746bde6f2681035a59154b12"
   },
   "src/server/signup-admission.ts#signupSchemaReady": {
-    "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
+    "reason": "MGT-159/161 sign-up readiness: also read before anybody is verified. Returns only yes or no, and no when the read fails; no business data; acquisition guard and shared admission deny remain mandatory.",
     "sha256": "270fd5731a4fd1be8322c35b7b5e6cbee4ad89a0ecc1e34f3dff56016ad73699"
   },
   "src/server/r34-handover-schedule.ts#readHandoverSchedule": {

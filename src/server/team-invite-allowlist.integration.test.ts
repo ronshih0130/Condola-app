@@ -1,3 +1,4 @@
+import { notForTheCode, proofIfNew } from "./join-code-test-helper";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -48,8 +49,9 @@ async function issue(label: string) {
   return { ...invited, email: target };
 }
 
+/** A new account comes with a code (PLT-81-AC10). */
 async function accept(token: string, pw = password) {
-  return acceptInvite(token, "Hire", pw, pw, meta, "", "", true);
+  return notForTheCode(await acceptInvite(token, "Hire", pw, pw, meta, "", "", true, false, await proofIfNew(token)));
 }
 
 async function membership(target: string) {
@@ -79,6 +81,7 @@ test.before(async () => {
 test.after(async () => {
   try {
     // Invitations and audit records can reference the provisioned users.
+    await query(`DELETE FROM app.plt59_email_codes WHERE invitation_id IN (SELECT id FROM invitations WHERE email::text = ANY($1::text[]))`, [emails]);
     await query(`DELETE FROM invitations WHERE email::text = ANY($1::text[])`, [emails]);
     const users = await query<{ id: string }>(
       `SELECT id::text FROM auth.users WHERE email::text = ANY($1::text[])`, [emails],
@@ -251,7 +254,7 @@ test("I-11(d): DB rollback after independent provisioning supports same-password
       return Response.json({ id: created.rows[0].id });
     };
 
-    const statements: string[] = [];
+    const statements: string[] = [], proof = await proofIfNew(invited.token);
     await assert.rejects(
       () => withClient(async (client) => {
         const wrapped = {
@@ -261,7 +264,7 @@ test("I-11(d): DB rollback after independent provisioning supports same-password
             return client.query(sql, values);
           },
         } as unknown as Client;
-        return acceptTeamInvite(wrapped, invited.token, "Hire", password, meta);
+        return acceptTeamInvite(wrapped, invited.token, "Hire", password, meta, "", proof);
       }),
       /injected membership failure/,
     );

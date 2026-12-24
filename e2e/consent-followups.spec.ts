@@ -1,3 +1,4 @@
+import { enterJoinCode } from "./join-code";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { Client } from "pg";
@@ -273,6 +274,8 @@ test("accepting a team invite ignores a user id submitted in the form or the que
     await page.getByTestId("invite-consent").check();
     await spoofUserId(page, 'form:has([data-testid="accept-submit"])', victimId);
     await page.getByTestId("accept-submit").click();
+    await expect(page.getByTestId("team-join-form").getByRole("alert")).toBeVisible(); // No mail leaves this run.
+    await enterJoinCode(page, token, email, PASSWORD, "新同事");
     await page.waitForURL((url) => url.pathname !== "/join");
     const stored = await consentOf(email);
     expect(stored?.consent?.source).toBe("invite");
@@ -492,6 +495,8 @@ test("a team invite requires the signup checkbox and records source invite", asy
     await page.getByTestId("invite-consent").check();
     await expect(submit).toBeEnabled();
     await submit.click();
+    await expect(page.getByTestId("team-join-form").getByRole("alert")).toBeVisible(); // No mail leaves this run.
+    await enterJoinCode(page, token, email, PASSWORD, "新同事");
     await page.waitForURL((url) => url.pathname !== "/join");
     const stored = await consentOf(email);
     expect(stored?.consent?.source).toBe("invite");
@@ -501,8 +506,8 @@ test("a team invite requires the signup checkbox and records source invite", asy
     expect(captured.ok()).toBeTruthy();
     const updates = (await captured.json()) as { body?: { password?: string; app_metadata?: { consent?: { source?: string } } } }[];
     const inviteWrite = updates.find((row) => row.body?.app_metadata?.consent?.source === "invite");
-    expect(inviteWrite).toBeTruthy();
-    expect(JSON.stringify(inviteWrite)).not.toContain(PASSWORD);
+    expect(inviteWrite).toBeUndefined(); // PLT-81-AC4: saved with the account in one transaction, not by a later request.
+    expect(JSON.stringify(updates)).not.toContain(PASSWORD);
   } finally {
     await removeUser(email);
   }

@@ -129,8 +129,9 @@ test("an UPDATE of the person's row has the limit too, or needs none", () => {
   const all = appFiles().map(file => readFileSync(file, "utf8")).join("\n");
   assert.equal(all.match(/\breplaceWizardEmail\(/g)?.length, 2);
   assert.match(all, /await pristineWizardUserOn\([^)]*\)\) \{[\s\S]{0,900}await replaceWizardEmail\(/);
-  // With a client: only where a person joins by LINE, after acceptLineLink or invite-email-code.ts has taken the row.
-  assert.deepEqual([...all.matchAll(/\bwriteConsentSql\((\w+, \w+(?:, \w+)?)\)/g)].map(call => call[1]).sort(), ["id, row", "userId, record, c"]);
+  // With a client: where a person joins by LINE, after acceptLineLink or invite-email-code.ts has taken the row, and
+  // where a person joins by Email with a code (saveProvedJoinOn), for an account that the same transaction has made or taken.
+  assert.deepEqual([...all.matchAll(/\bwriteConsentSql\((\w+, \w+(?:, \w+)?)\)/g)].map(call => call[1]).sort(), ["id, row", "userId, record, c", "userId, record, client"]);
 });
 
 test("a database function that takes the person's row is called with the limit", () => {

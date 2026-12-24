@@ -3,15 +3,15 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { VendorLinkDetails } from "../../../components/vendor-link-details";
-import { makeT } from "../../../i18n";
+import { VendorLinkDetails } from "../../components/vendor-link-details";
+import { makeT } from "../../i18n";
 
 (globalThis as { React?: unknown }).React ??= React;
-const source = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
-// Run by path: node --import tsx "src/app/v/[token]/vendor-job-off.test.ts". `tsx --test` reads [token] as a pattern and finds no test.
+const source = readFileSync(new URL("./[token]/page.tsx", import.meta.url), "utf8");
+// This file stays outside [token]: the test runner reads square brackets in a path as a pattern.
 /** The page's own condition for the closed page, which stands before everything else. */
 const refusal = source.match(/\n  if \((!job\?\.vendorLink \|\| [^\n]*)\) \{/)?.[1] ?? "";
-const controls = readFileSync(new URL("./vendor-job-controls.tsx", import.meta.url), "utf8");
+const controls = readFileSync(new URL("./[token]/vendor-job-controls.tsx", import.meta.url), "utf8");
 
 test("resolver only runs after the existing invalid-job return", () => {
   const loaded = source.indexOf("const job = await loadVendorJob(token);");

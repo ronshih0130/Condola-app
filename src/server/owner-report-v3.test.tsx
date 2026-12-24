@@ -36,6 +36,7 @@ import { ConfirmScreenshot } from "../components/v3/m/money/screenshot";
 import * as lateCopy from "../i18n/lanes/brand-v3-late-payment";
 import { MonthSwitch } from "../components/v3/month-switch";
 import * as privacy from "./privacy";
+import { LineJoinNotice } from "../components/line-join-notice";
 import { resolveStatements } from "./statement-current";
 import { firstReportLines } from "./owner-first-report-items";
 import type { Session } from "./types";
@@ -117,6 +118,18 @@ function model(overrides: Record<string, unknown> = {}) {
   return { ...loaded, reads };
 }
 
+test("PLT-81-AC4 the owner's report names the company just joined, only for the company that is open", async () => {
+  let open = "org";
+  const { OwnerJoinedNotice } = compile<{ OwnerJoinedNotice: () => Promise<React.ReactElement | null> }>(source("src/components/owner-joined-notice.tsx"), {
+    "next/headers": { cookies: async () => ({ get: (name: string) => name === "joined" ? { value: "org" } : undefined }) },
+    "@/lib/cookie-names": { joinedNoticeCookieName: () => "joined" }, "@/server/auth": { ownerPrivacy: async (id: string) => ({ name: `Firm ${id}` }) },
+    "@/server/session": { getSession: async () => ({ ...actor, orgId: open }) }, "./line-join-notice": { LineJoinNotice },
+  });
+  assert.match(renderToStaticMarkup((await OwnerJoinedNotice())!), /role="status"[^>]*>已加入Firm org/);
+  open = "other";
+  assert.equal(await OwnerJoinedNotice(), null);
+});
+
 test("O-RPT / OWN-27-AC4 / OWN-02: OFF list and detail preserve the pinned owner shell with the v1 PDF pin and identity", async () => {
   for (const locale of ["zh-TW", "en"] as const) for (const v2 of [false, true]) for (const rent of ["0", "1500000", "-100000"]) for (const empty of [false, true]) {
     const detail = empty ? null : { statement: { ...row, rent }, lines };
@@ -127,6 +140,7 @@ test("O-RPT / OWN-27-AC4 / OWN-02: OFF list and detail preserve the pinned owner
       "@/server/b017-custom-role-governance": statementGuard,
       "@/server/brand-v2": { brandV2EnabledForOrg: async () => v2 }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => false },
       "@/components/v3/o/report/page": { OwnerReportPage: () => assert.fail("OFF v3"), OwnerReportLoading: () => assert.fail("OFF loading") },
+      "@/components/owner-joined-notice": { OwnerJoinedNotice: () => assert.fail("OFF joined") },
       "@/server/queries": { listStatements: async () => empty ? [] : [{ ...row, rent }], statementDetail: async () => detail },
       "@/server/auth": { ownerPrivacy: async () => ({ showName: false }), tenantDisplayNames: async () => ["Private Tenant"] },
       "@/server/privacy": privacy, "@/components/pdf-download-button": pdf, "@/components/statement-document": document,
@@ -280,6 +294,7 @@ test("O-RPT: ON list resolves required searchParams and streams blank loading; d
     "@/server/b017-custom-role-governance": statementGuard,
     "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },
     "@/components/v3/o/report/page": { OwnerReportPage: (p: { month: string }) => <div data-month={p.month} />, OwnerReportLoading: () => <div aria-busy="true" /> },
+    "@/components/owner-joined-notice": { OwnerJoinedNotice: () => <p data-joined="" /> },
     "@/server/queries": { listStatements: async () => assert.fail("ON legacy list"), statementDetail: async (_s: Session, id: string) => id === "allowed" ? { statement: row, lines } : null },
     "next/navigation": { redirect: (url: string) => { throw new Error(`REDIRECT ${url}`); }, notFound: () => { throw new Error("404"); } },
     "@/server/auth": { ownerPrivacy: async () => assert.fail("read after redirect") }, "@/server/privacy": privacy,
@@ -291,6 +306,7 @@ test("O-RPT: ON list resolves required searchParams and streams blank loading; d
   const list = compile<Page>(source("src/app/o/statements/page.tsx"), mocks).default;
   const html = renderToStaticMarkup(await list({ searchParams: Promise.resolve({ month: "2026-07" }) }));
   assert.match(html, /data-month="2026-07"/);
+  assert.match(html, /<p data-joined=""><\/p><div data-month/); // PLT-81-AC4: the line about joining comes first.
   const detail = compile<Page>(source("src/app/o/statements/[id]/page.tsx"), mocks).default;
   await assert.rejects(detail({ params: Promise.resolve({ id: "allowed" }) }), /REDIRECT \/o\/statements\?month=2026-10/);
   await assert.rejects(detail({ params: Promise.resolve({ id: "foreign" }) }), /^Error: 404$/);
@@ -928,7 +944,7 @@ test("V1B-R5 / MGT-27: R1-STMT marks only issued corrections in a mixed roster",
 
 test("V1B-R3 / OWN-02: both owner lists keep the readable currency and refuse the incomplete one", async () => {
   const Page = compile<StatementPage>(source("src/app/o/statements/page.tsx"), {
-    ...listMocks, "@/components/v3/o/report/page": {},
+    ...listMocks, "@/components/v3/o/report/page": {}, "@/components/owner-joined-notice": {},
   }).default;
   const legacy = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({}) }));
   assert.ok(legacy.includes(copy.brandV3OwnerStateCopy(actor.locale).error));
