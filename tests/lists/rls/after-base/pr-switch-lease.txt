@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/ten63-switch-lease.integration.test.ts
