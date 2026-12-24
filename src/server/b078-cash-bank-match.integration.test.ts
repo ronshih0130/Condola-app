@@ -108,6 +108,24 @@ test("B-078 CEO (a) legacy CSV path: a same-amount, same-date cash payment is ne
   assert.deepEqual(await paymentState(p.cash), { status: "confirmed", bank: null });
 });
 
+test("after-start 12/24 legacy path: a line suggested for a report that was closed as the recorded payment ties that payment", async () => {
+  await bankMatching(false);
+  const p = await pair(703);
+  const report = (await db.query<{ id: string }>(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,payer_account_last5)
+    SELECT p.org_id,p.property_id,p.lease_id,lp.contact_id,p.currency,p.amount_minor,p.paid_on,'bank_transfer','submitted','tenant_portal','12345'
+      FROM payments p JOIN lease_parties lp ON lp.lease_id=p.lease_id WHERE p.id=$1 RETURNING id::text`, [p.transfer])).rows[0].id;
+  const line = (await db.query<{ id: string }>("SELECT id::text FROM bank_transactions WHERE import_id=$1", [(await importBankCsv(admin, p.csv)).importId])).rows[0].id;
+  await db.query("DELETE FROM bank_match_suggestions WHERE bank_transaction_id=$1 AND payment_id<>$2", [line, report]);
+  const suggestion = (await db.query<{ id: string }>("SELECT id::text FROM bank_match_suggestions WHERE bank_transaction_id=$1", [line])).rows[0].id;
+  await db.query("SELECT app.close_same_payment_report($1,$2,ARRAY[$3::uuid],'synthetic',$4,'admin')", [ORG_ID, report, p.transfer, USERS.admin]);
+  const before = await snapshot(p.transfer, line);
+  await approveMatch(admin, suggestion).catch(error => assert.fail(`approving is refused: ${error.key}`));
+  assert.deepEqual(await paymentState(p.transfer), { status: "confirmed", bank: line });
+  assert.deepEqual(await paymentState(report), { status: "rejected", bank: null });
+  const after = await snapshot(p.transfer, line);
+  assert.deepEqual([after.allocations, after.ledger], [before.allocations, before.ledger], "nothing is booked");
+});
+
 test("B-078 CEO (a) B-009 path: import suggests only the transfer; the board never lists cash; a hand-picked cash match is refused with no write", async () => {
   await bankMatching(true);
   try {
