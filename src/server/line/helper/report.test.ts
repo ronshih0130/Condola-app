@@ -30,7 +30,7 @@ function group(over: { reads?: boolean; told?: boolean; extract?: ExtractRepair;
   let draft: (HelperDraft & { sources: Set<string>; cards: Map<string, { act: string; version: number }> }) | null = null, tenantHash = "", told = over.told ?? true;
   const quiet = new Set<string>(), sent = new Set<string>(), confirms: unknown[][] = [], read: string[] = [], presses: string[] = [], logs: string[] = [], order: string[] = [];
   const store: HelperStore = {
-    greet: async () => true, joined: async () => { order.push("joined"); told = false; return "linked"; }, parted: async () => {}, speaker: async () => "unknown", redeem: async () => "linked", saveUrgent: async () => true, left: async () => {}, noticeRound: async () => 0, told: async () => { told = true; order.push("told"); },
+    greet: async () => true, joined: async () => { order.push("joined"); told = false; return "linked"; }, parted: async () => {}, speaker: async () => "unknown", redeem: async () => "linked", left: async () => {}, noticeRound: async () => 0, told: async () => { told = true; order.push("told"); },
     context: async () => ({ setupId: "22222222-2222-4222-8222-222222222222", orgId: org, company: "範例物業", phone: "02-2700-1234", isTenant: false }),
     entry: async () => ({ mode: "unified", liffId: "1234567890-local" }),
     async turn(_c, _g, person, message) {
@@ -75,8 +75,7 @@ function group(over: { reads?: boolean; told?: boolean; extract?: ExtractRepair;
     async confirm(...args) { confirms.push(args); return { result: "confirmed", place, item: "冷氣" }; },
     ...over.store,
   };
-  const kept: Promise<unknown>[] = [];
-  const respond = createHelperResponder({ env, now: () => now, store, log: code => logs.push(code), keep: work => { kept.push(work); },
+  const respond = createHelperResponder({ env, now: () => now, store, log: code => logs.push(code),
     extract: over.extract && (async (text, context) => { read.push(text); return over.extract!(text, context); }), ...over.deps });
   // As the webhook does it: what belongs to an accepted reply runs only when LINE accepted it.
   const run = async (raw: WebhookEvent, fresh = true, status: "accepted" | "failed" | "timeout" = "accepted") => {
@@ -84,7 +83,7 @@ function group(over: { reads?: boolean; told?: boolean; extract?: ExtractRepair;
     await answerEvents([{ e: raw, fresh }], channel, { helper: respond, transport: { reply: async (_token, messages) => { said = messages; return { status }; } } });
     return said;
   };
-  return { run, store, draft: () => draft, sent, presses, confirms, read, logs, order, kept };
+  return { run, store, draft: () => draft, sent, presses, confirms, read, logs, order };
 }
 const ok = (over: Partial<RepairFields>): ExtractRepair => async () => ({ status: "ok", fields: fields(over) });
 const json = (value: unknown) => JSON.stringify(value);
@@ -182,45 +181,19 @@ test("PLT-78-AC3 another time replaces the first; the earlier card sends nothing
   assert.doesNotMatch(json(await g.run(say("馬桶壞了"))), /上一筆/);
 });
 
-test("PLT-78 a repair whose words would read as danger is not put on buttons: the form", async () => {
-  const g = group({ extract: ok({ item: "天花板", symptom: "冒煙" }) });
-  assert.ok(json(await g.run(say("天花板壞了，一直滴水"))).includes(FORM)); assert.equal(g.draft(), null);
-  // Spec-Change: PLT-65-AC1, amended 2026-12-23: a small leak is an ordinary repair, so it gets the card, and its button raises no alarm.
-  const leak = group({ extract: ok({ item: "冷氣", symptom: "漏水" }) }), card = await leak.run(say("冷氣有點漏水"));
-  assert.match(json(card), /收到，冷氣漏水。你什麼時候在家/); assert.doesNotMatch(json(card), /119|急件|可能有危險/);
-});
-
-test("PLT-65-AC1 a question and its answer that are danger only together raise the urgent item, without the AI, and end the question", async () => {
-  for (const reads of [true, false]) {
-    const saved: string[] = []; let calls = 0;
-    const g = group({ extract: async (...args) => { calls++; return ok({ item: "插座" })(...args); }, store: { saveUrgent: async (_c, _g, _e, word) => { saved.push(word); return true; } } });
-    assert.match(json(await g.run(say("我要報修插座"))), /插座怎麼了/); assert.equal(calls, 1);
-    if (!reads) { const turn = g.store.turn; g.store.turn = async (...args) => { const found = await turn(...args); return found && { ...found, reads: false }; }; }
-    assert.deepEqual(await g.run(say("漏水")), [{ type: "text", text: "急件已建立，等待管理方接手。" }]);
-    assert.deepEqual([saved, calls, g.draft()], [["漏水"], 1, null]);
+test("PLT-65-AC1 every report is an ordinary repair: gas, water, smoke or an injury changes nothing; what starts no repair is silence", async () => {
+  for (const text of ["冷氣壞了，有瓦斯味", "冷氣有點漏水", "漏水漏到插座"]) {
+    const g = group({ extract: ok({ item: "冷氣", symptom: "漏水" }) });
+    assert.match(json(await g.run(say(text))), /收到，冷氣漏水。你什麼時候在家/, text);
+    const card = await g.run(say("週末")); assert.match(json(card), /要為你建立此筆報修嗎？/);
+    assert.match(json(await g.run(say(posts(card, "送出報修")))), /報修已送出/);
   }
-});
-
-test("PLT-65-AC1 what is joined with the open draft: the answer, a bare 「漏水」 after the card or as a correction; not a second repair, an ordinary answer or somebody else's words", async () => {
-  const began = async (item: string, symptom: string | null, slots: RepairFields["slots"] = []) => {
-    const saved: string[] = [], g = group({ extract: ok({ item, symptom, slots }), store: { saveUrgent: async (_c, _g, _e, word) => { saved.push(word); return true; } } });
-    await g.run(say(`${item}壞了`, tenant, "m-first")); return { g, saved };
-  };
-  const card = await began("插座", "鬆了", ["weekend"]); assert.equal(card.g.draft()?.state, "review");
-  await card.g.run(say("在漏水")); assert.deepEqual([card.saved, card.g.draft()], [["漏水"], null], "after the card");
-  const fixed = await began("插座", null); await fixed.g.run(edit("漏水", "m-first")); assert.deepEqual([fixed.saved, fixed.g.draft()], [["漏水"], null], "a correction");
-  for (const [item, symptom, text, who] of [["插座", null, "馬桶漏水", tenant], ["插座", null, "漏水", roommate], ["冷氣", "漏水", "整個週末都在", tenant], ["冷氣", "漏水", "到了按電鈴", tenant],
-    ["冷氣", "漏水", "不嚴重，週末都可以", tenant], ["瓦斯爐", "點不著", "來之前先說一聲", tenant], ["瓦斯爐", "點不著", "19:00以後", tenant], ["瓦斯爐", "點不著", "隨時都行", tenant], ["瓦斯爐", "點不著", "看你們安排", tenant],
-    ["瓦斯爐", "點不著", "按電鈴就好", tenant]] as const) {
-    const { g, saved } = await began(item, symptom); await g.run(say(text, who)); assert.deepEqual(saved, [], text);
-  }
-  const other = await began("插座", "鬆了", ["weekend"]); await other.g.run(say("浴室漏水")); assert.deepEqual(other.saved, [], "after the card, another place");
-  const it = await began("插座", null); await it.g.run(say("洗衣機漏水滴到它")); assert.deepEqual(it.saved, ["漏水"], "it names the 插座 as 它");
-  const second = await began("插座", "鬆了"); await second.g.run(say("馬桶漏水")); assert.deepEqual(second.saved, [], "a second repair, also after the symptom");
-  const stove = await began("瓦斯爐", null); assert.equal(stove.g.draft()?.state, "ask_symptom", "「瓦斯爐怎麼了？」, not the form");
-  const loose = group({ extract: ok({ item: "瓦斯爐", symptom: "鬆了", started: "換新以後" }) }); assert.ok(json(await loose.run(say("瓦斯爐鬆了，換新以後就壞了"))).includes(FORM), "a time button that would raise an alarm: the form");
-  const failed = group({ extract: ok({ item: "插座" }), store: { saveUrgent: async () => false } });
-  await failed.run(say("插座壞了")); assert.match(json(await failed.run(say("漏水"))), /尚未通知管理方，請直接聯絡/);
+  const quiet = group({ extract: async () => assert.fail("read") });
+  for (const text of ["廚房有很重的瓦斯味", "有人受傷", "淹水了", "插座冒煙"]) assert.deepEqual(await quiet.run(say(text)), [], text);
+  // The same words as an answer and on a button: they answer the question and send the repair.
+  const asked = group({ extract: async (_text, { question }) => ({ status: "ok", fields: question === "symptom" ? fields({ symptom: "漏水" }) : fields({ item: "插座" }) }) });
+  assert.match(json(await asked.run(say("我要報修插座"))), /插座怎麼了/);
+  assert.match(json(await asked.run(say("漏水"))), /了解，插座漏水。你什麼時候在家/);
 });
 
 test("PLT-78-AC2 who else writes: unknown people get the form and are never read; staff, a paused group and another party: silence", async () => {
@@ -231,7 +204,6 @@ test("PLT-78-AC2 who else writes: unknown people get the form and are never read
     if (who === "unknown") assert.ok(reply.includes(FORM)); else assert.equal(reply, "[]", String(who));
     for (const text of ["大家好", "@租多啦小幫手 可以晚繳嗎", "先不用報修"]) assert.deepEqual(await g.run(say(text, roommate)), []);
     assert.equal(asked.length, 4, "asked for every message, so another party pauses the group with any word");
-    assert.match(json(await g.run(say("有瓦斯味", roommate))), /急件已建立/, "danger is always answered");
   }
 });
 
@@ -290,7 +262,7 @@ test("PLT-78-AC8 an added word alone: silence unless the AI finds something brok
   const g = group({ extract: async () => answer });
   const quiet = async (text: string, who: string | null = tenant) => { const before = g.order.length; assert.deepEqual(await g.run(say(text, who)), [], text); assert.equal(g.order.length, before, text); };
   for (const word of ADDED_WORDS) await quiet(`車子${word}`);
-  await quiet("車子不能用了"); assert.equal(g.draft(), null); assert.deepEqual(g.kept, []);
+  await quiet("車子不能用了"); assert.equal(g.draft(), null);
   for (const other of [{ status: "unavailable" }, { status: "unclear" }] as const) { answer = other; await quiet("車子卡住了"); }
   for (const who of [roommate, null]) await quiet("車子卡住了", who);
   // Called by name, or one of the first twelve words: as before.
@@ -322,12 +294,11 @@ test("PLT-78 what LINE says once is not lost: who joined or left, and who else w
   const g = group({ deps, store: { joined: async () => { await join.run(); return "linked"; }, parted: left.run, speaker: async () => { await who.run(); return "outsider"; } } });
   assert.match(json(await g.run(people("memberJoined", "joined"))), /歡迎加入/); await g.run(people("memberLeft", "left"), false);
   assert.deepEqual([join.count(), left.count(), g.logs], [3, 3, []]);
-  // A photo or a danger word tells us just as well who is in the group.
+  // A photo tells us just as well who is in the group.
   assert.deepEqual(await g.run(event("message", { message: { id: "p", type: "image" } }, roommate)), []); assert.equal(who.count(), 2);
   const text = fails(1), first = fails(1), wrote = group({ deps, store: { turn: async () => { await first.run(); return null; }, speaker: async () => { await text.run(); return "outsider"; } } });
   assert.deepEqual(await wrote.run(say("大家好", roommate)), []); assert.deepEqual([first.count(), text.count(), wrote.logs], [2, 2, ["paused"]]);
-  assert.match(json(await g.run(say("有瓦斯味", roommate))), /急件已建立/); await Promise.all(g.kept); assert.equal(who.count(), 3);
-  assert.deepEqual(g.logs, ["paused", "paused"]);
+  assert.deepEqual(g.logs, ["paused"]);
   const lost = group({ deps, store: { joined: async () => { throw new Error("down"); } } });
   assert.deepEqual(await lost.run(people("memberJoined", "joined")), []); assert.deepEqual(lost.logs, ["joined_not_saved"]);
 });
@@ -341,8 +312,6 @@ test("PLT-78 never to AI: a message taken back already, an old button, and an ed
   assert.deepEqual(await g.run(say("先不用報修：冷氣不冷")), []);
   const paused = group({ extract: never, store: { turn: async () => null, speaker: async () => "paused" } });
   assert.deepEqual(await paused.run(edit("已經好了", "m")), []); assert.deepEqual(paused.order, ["gone:true"]);
-  // The button would post a danger word, and the tap would be answered as an emergency: the form instead.
-  const joined = group({ extract: ok({ item: "插座漏", symptom: "電，不通", slots: ["weekend"] }) }); assert.ok(json(await joined.run(say("插座不通"))).includes(FORM));
 });
 
 test("PLT-78-AC3 a card that could not be saved is tried once more; an hour-old question is still replaced with the note", async () => {
@@ -470,9 +439,6 @@ test("PLT-60 「先不用報修」, unsend and edit", async () => {
   await nobody.run(say("冷氣不冷", tenant, "m-first"));
   assert.deepEqual(await nobody.run(edit("其實好了", "m-first", null)), []);
   assert.equal(nobody.draft(), null, "LINE may not say who edited: the old draft still stops");
-  assert.match(json(await edited.run(edit("冷氣冒煙", "m-first"))), /急件已建立/);
-  await Promise.all(edited.kept);
-  assert.equal(edited.draft(), null, "the old words are no repair any more");
 
   let finish: (v: Awaited<ReturnType<ExtractRepair>>) => void = () => {};
   const late = group({ extract: () => new Promise(resolve => { finish = resolve; }) });

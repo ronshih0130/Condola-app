@@ -24,7 +24,7 @@ const event = (type: string, body: Raw = {}, source: Raw = { type: "group", grou
 const say = (text: string, extra: Raw = {}, source?: Raw) => event("message", { message: { id: "m1", type: "text", text, ...extra } }, source);
 
 function setup(over: Partial<HelperStore> = {}, deps: Partial<HelperDeps> = {}) {
-  const calls: unknown[][] = [], logs: string[] = [], kept: Promise<unknown>[] = [];
+  const calls: unknown[][] = [], logs: string[] = [];
   const record = <A extends unknown[], R>(name: string, result: (...args: A) => Promise<R>) => (...args: A) => { calls.push([name, ...args]); return result(...args); };
   const store: HelperStore = {
     greet: record("greet", over.greet ?? (async () => true)),
@@ -33,7 +33,6 @@ function setup(over: Partial<HelperStore> = {}, deps: Partial<HelperDeps> = {}) 
     speaker: record("speaker", over.speaker ?? (async () => "staff" as const)),
     redeem: record("redeem", over.redeem ?? (async () => "linked")),
     context: record("context", over.context ?? (async () => ({ setupId: "22222222-2222-4222-8222-222222222222", orgId: "11111111-1111-4111-8111-111111111111", company: "範例物業", phone: "02-2700-1234", isTenant: false }))),
-    saveUrgent: record("saveUrgent", over.saveUrgent ?? (async () => true)),
     left: record("left", over.left ?? (async () => {})),
     noticeRound: async () => 0, told: record("told", over.told ?? (async () => {})),
     turn: record("turn", over.turn ?? (async () => null)),
@@ -49,8 +48,8 @@ function setup(over: Partial<HelperStore> = {}, deps: Partial<HelperDeps> = {}) 
     confirm: record("confirm", over.confirm ?? (async () => null)),
     entry: record("entry", over.entry ?? (async () => ({ mode: "unified" as const, liffId: "1234567890-local" }))),
   };
-  const respond = createHelperResponder({ env, now: () => now, store, log: code => logs.push(code), keep: work => { kept.push(work); }, ...deps });
-  return { calls, logs, kept, respond, run: async (raw: WebhookEvent, fresh = true) => (await respond.answer(raw, channel, fresh)).messages };
+  const respond = createHelperResponder({ env, now: () => now, store, log: code => logs.push(code), ...deps });
+  return { calls, logs, respond, run: async (raw: WebhookEvent, fresh = true) => (await respond.answer(raw, channel, fresh)).messages };
 }
 const NOTICE = "我會讀取此群組的訊息，並把看起來像報修的訊息和後續回覆交給外部 AI 服務整理，資料可能傳到美國。僅保存處理事項所需的內容。";
 const VISIBLE = "報修內容和你方便的時段，群組裡的人都看得到。";
@@ -124,52 +123,6 @@ test("PLT-60 phrase: ordinary talk is never an attempt", async () => {
   }
 });
 
-test("PLT-65 danger answers everyone in the linked group, before consent, in text messages only", async () => {
-  for (const source of [undefined, { type: "group", groupId }]) {
-    const s = setup();
-    const reply = await s.run(say("廚房有很重的瓦斯味", {}, source));
-    // Spec-Change: PLT-65-AC1, amended by Ron on 2026-12-23: one sentence, no 119, no question.
-    assert.deepEqual(reply, [{ type: "text", text: "急件已建立，等待管理方接手。" }]);
-    // Spec-Change: PLT-78-AC2: who wrote it is looked up after the answer, so that another party pauses the group with a danger word as well.
-    assert.deepEqual(s.calls.map(c => c[0]), ["context", "saveUrgent", ...source ? [] : ["speaker"]], "LINE named the person only in the first one");
-    assert.equal(s.calls[1].at(-1), "瓦斯", "only the fixed word is saved, never the message");
-    assert.doesNotMatch(JSON.stringify(s.calls), /廚房/);
-  }
-  const edited = await setup().run(event("messageEdited", { message: { id: "m1", type: "text", text: "插座冒煙" } }));
-  assert.deepEqual(edited, [{ type: "text", text: "急件已建立，等待管理方接手。" }]);
-  assert.deepEqual(await setup({ context: async () => null }).run(say("瓦斯味")), [], "a group that is not linked: silence");
-});
-test("PLT-65 the answer cannot be lost with a card: whatever the company typed, every message is plain, valid text", async () => {
-  const say3 = async (company: string, phone: string) =>
-    setup({ saveUrgent: async () => false, context: async () => ({ setupId: "22222222-2222-4222-8222-222222222222", orgId: "11111111-1111-4111-8111-111111111111", company, phone, isTenant: false }) }).run(say("淹水了"));
-  assert.deepEqual((await say3("範例物業", " "))[1], { type: "text", text: "範例物業" });
-  assert.equal((await say3("", "")).length, 1, "nothing to name: no empty message, which LINE would refuse");
-  for (const [company, phone] of [["\ud83d", "\u0000"], ["𠮷".repeat(500), "9".repeat(500)], ["a\nb", "javascript:1"]]) for (const message of await say3(company, phone)) {
-    assert.deepEqual(Object.keys(message), ["type", "text"]); assert.equal(message.type, "text");
-    const { text } = message as { text: string };
-    assert.ok(text.trim() && text.length <= 5000 && text.isWellFormed() && !text.includes("\u0000"));
-  }
-});
-test("PLT-65 urgent item: failed says so, unknown claims neither and saving goes on, a repeated event only saves", async () => {
-  for (const saveUrgent of [async () => false, async () => { throw new Error("private detail"); }]) {
-    const s = setup({ saveUrgent });
-    assert.deepEqual(await s.run(say("有人受傷")), [{ type: "text", text: "尚未通知管理方，請直接聯絡。" }, { type: "text", text: "範例物業 02-2700-1234" }]);
-    assert.deepEqual(s.logs, ["urgent_not_saved"]);
-  }
-  let finish: (ok: boolean) => void = () => {};
-  const slow = setup({ saveUrgent: () => new Promise<boolean>(resolve => { finish = resolve; }) }, { urgentWaitMs: 5 });
-  const reply = await slow.run(say("漏電"));
-  assert.deepEqual(reply, [{ type: "text", text: "可能有危險，請立即聯絡管理方。" }, { type: "text", text: "範例物業 02-2700-1234" }]);
-  // Spec-Change: PLT-78-AC2: who wrote it is the other thing that goes on after the answer.
-  assert.equal(slow.kept.length, 2); finish(true); assert.ok((await Promise.all(slow.kept)).includes("saved"));
-  const again = setup();
-  assert.deepEqual(await again.run(say("漏電"), false), []);
-  assert.deepEqual(again.calls.map(c => c[0]), ["context", "saveUrgent"]);
-  let tries = 0;
-  const flaky = setup({ context: async () => { if (!tries++) throw new Error("dropped"); return { setupId: "22222222-2222-4222-8222-222222222222", orgId: "11111111-1111-4111-8111-111111111111", company: "範例物業", phone: "", isTenant: false }; } });
-  assert.match(texts(await flaky.run(say("漏電"))), /急件已建立/);
-});
-
 type Sent = { token: string; text: string };
 function delivery(over: Partial<HelperStore> = {}, deps: Partial<HelperDeps> = {}, status: "accepted" | "failed" | "timeout" = "accepted") {
   const s = setup(over, deps), sent: Sent[] = [];
@@ -177,19 +130,6 @@ function delivery(over: Partial<HelperStore> = {}, deps: Partial<HelperDeps> = {
   return { ...s, sent, deliver: (raws: WebhookEvent[], fresh = true) =>
     answerEvents(raws.map(e => ({ e, fresh })), channel, { helper: s.respond, transport: { reply } }) };
 }
-const token = (raw: WebhookEvent, replyToken: string) => ({ ...raw, replyToken });
-test("PLT-65 several events in one delivery: danger is answered first, without waiting for slow ones, once each", async () => {
-  let release: () => void = () => {};
-  const d = delivery({ greet: () => new Promise<boolean>(resolve => { release = () => resolve(true); }) });
-  const work = d.deliver([token(event("join"), "join"), token(say("大家好"), "talk"), token(say("瓦斯味"), "gas"), token(say("有人受傷"), "hurt")]);
-  await new Promise(resolve => setTimeout(resolve, 20));
-  assert.deepEqual(d.sent.map(s => s.token).sort(), ["gas", "hurt"], "the join is still waiting");
-  release(); await work;
-  assert.deepEqual(d.sent.map(s => s.token).slice(2), ["join"]);
-  for (const one of ["gas", "hurt"]) assert.equal(d.sent.filter(s => s.token === one).length, 1);
-  const again = delivery(); await again.deliver([say("瓦斯味")], false);
-  assert.deepEqual(again.sent, []); assert.equal(again.calls.filter(c => c[0] === "saveUrgent").length, 1);
-});
 test("PLT-69-AC3 an unsend does not wait behind slow answers in the same delivery, and is handled once", async () => {
   let release: () => void = () => {};
   const d = delivery({ greet: () => new Promise<boolean>(resolve => { release = () => resolve(false); }) });
@@ -199,14 +139,9 @@ test("PLT-69-AC3 an unsend does not wait behind slow answers in the same deliver
   release(); await work;
   assert.equal(d.calls.filter(c => c[0] === "gone").length, 1); assert.deepEqual(d.sent, []);
 });
-test("PLT-65 the phrase and a danger message in one delivery: the danger message is answered once the group is linked, also after a refused reply only once", async () => {
-  let linked = false;
-  const d = delivery({ redeem: async () => { linked = true; return "linked"; },
-    context: async () => linked ? { setupId: "22222222-2222-4222-8222-222222222222", orgId: "11111111-1111-4111-8111-111111111111", company: "範例物業", phone: "", isTenant: false } : null });
-  await d.deliver([token(say(phrase), "phrase"), token(say("瓦斯味"), "gas")]);
-  assert.deepEqual(d.sent.map(s => s.token), ["phrase", "gas"]);
+test("PLT-60 a refused or lost reply is never sent again", async () => {
   for (const status of ["failed", "timeout"] as const) {
-    const refused = delivery({}, {}, status); await refused.deliver([say("瓦斯味")]); assert.equal(refused.sent.length, 1, status);
+    const refused = delivery({}, {}, status); await refused.deliver([say(phrase)]); assert.equal(refused.sent.length, 1, status);
   }
 });
 
@@ -250,7 +185,7 @@ test("PLT-60 the helper can only reply: one endpoint, one method, gated at the m
   assert.equal(sent.length, 1);
   assert.equal((await createHelperReplyTransport({ env, now: () => now, fetchImpl: (async () => { throw new Error("down"); }) as never,
     resolveAccessToken: async () => "local-token" }).reply("t", message, "channel")).status, "timeout");
-  // One dropped connection while looking up the channel token must not cost the safety lines; two give up without a request.
+  // One dropped connection while looking up the channel token must not cost the reply; two give up without a request.
   for (const [misses, status] of [[1, "accepted"], [2, "failed"]] as const) for (const miss of [async () => null, async () => { throw new Error("dropped"); }]) {
     let looks = 0; const before: number = sent.length;
     const transport = createHelperReplyTransport({ env: env as never, now: () => now, fetchImpl, resolveAccessToken: async () => looks++ < misses ? miss() : "local-token" });
@@ -262,7 +197,7 @@ test("PLT-60 no path from the helper to push, multicast, a direct message, Email
   const dir = path.dirname(fileURLToPath(import.meta.url));
   const files = readdirSync(dir).filter(file => file.endsWith(".ts") && !file.includes(".test."));
   assert.ok(files.length >= 8);
-  const allowed = new Set(["node:crypto", "@/i18n/lanes/line-helper", "../../after-response", "../../db", "../../errors", "../../b088-visit-rules", "../../cron-auth", "../liff-url", "../config", "../identity-hash", "../secrets"]);
+  const allowed = new Set(["node:crypto", "@/i18n/lanes/line-helper", "../../db", "../../errors", "../../b088-visit-rules", "../../cron-auth", "../liff-url", "../config", "../identity-hash", "../secrets"]);
   for (const file of files) {
     const source = readFileSync(path.join(dir, file), "utf8");
     assert.doesNotMatch(source.replace(/\b(?:cuts|items|kept|calls|results|invented|missed|wrong|extra)\.push\(/g, ""), /\bpush\b|multicast|narrowcast|broadcast|preparePush|dispatchLinePush|sendMail|resend/i, file);

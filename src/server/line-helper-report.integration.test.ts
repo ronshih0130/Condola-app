@@ -374,7 +374,7 @@ test("PLT-60 a card LINE refused cannot be sent by an old button; one LINE gave 
   assert.match(await harness()(say(text)), /報修已送出/); assert.equal(await made(), 1);
 });
 
-test("PLT-78-AC1/AC2 who else is in the group: a stranger gets the form, staff nothing, another party pauses it until they leave; danger is always answered", async () => {
+test("PLT-78-AC1/AC2 who else is in the group: a stranger gets the form, staff nothing, another party pauses it until they leave", async () => {
   const never: ExtractRepair = async () => assert.fail("read somebody else's words");
   assert.match(await harness(never)(say("冷氣不冷", stranger)), /建立報修/);
   const send = harness(), card = await send(say(words));
@@ -382,7 +382,6 @@ test("PLT-78-AC1/AC2 who else is in the group: a stranger gets the form, staff n
   assert.equal(await count("app.helper_group_outsiders", "seen_at>left_at"), 1);
   assert.equal(await count("audit_log", "event_type='helper_group_paused'"), 1);
   assert.equal(await harness(never)(say(words)), ""); assert.equal(await send(say(sendIn(card))), ""); assert.equal(await made(), 0);
-  assert.match(await send(say("有瓦斯味", stranger)), /急件已建立/);
   assert.equal(await person(USERS.tenant, async c => (await c.query("SELECT app.helper_form_read($1) v", [ORG_ID])).rows[0].v !== null), true, "their own form still opens");
   await send(event("memberLeft", { left: { members: [{ type: "user", userId: stranger }] } }, null));
   assert.equal(await send(say("冷氣不冷")), "", "somebody else left");

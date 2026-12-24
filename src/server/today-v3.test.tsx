@@ -535,7 +535,6 @@ test("flag OFF /m is byte-identical to the exact branch base, including reads an
       "@/server/today-v3": { readTodayTurns: () => assert.fail("OFF must not read turns"), readTodayMonthly: () => assert.fail("OFF must not read monthly") },
       "@/server/today-page-load": { readTodayPage: () => assert.fail("OFF must not read the 3.0 page") },
       "@/components/v3/m/today/today": { TodayPage: () => assert.fail("OFF must not render TodayPage") },
-      "@/components/v3/m/urgent/urgent-items": { UrgentItemsSection: () => assert.fail("OFF must not read urgent items") },
       "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/today": {},
       "@/components/esign-signer-v3-route": {}, "@/server/esign/signer-ui": { companySigningsToday3: () => assert.fail("OFF must not read signings") },
     };
@@ -649,7 +648,6 @@ test("v3 route preserves consent/dashboard guard; accountant skips setup and eve
     const api = readers();
     const mocks = {
       "@/components/notification-center-entry": {}, "@/components/dashboard-content": {},
-      "@/components/v3/m/urgent/urgent-items": { UrgentItemsSection: () => null },
       "@/lib/b3-today": model, "@/components/v3/m/today/today": { TodayPage }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
       "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/today": {},
       "@/components/esign-signer-v3-route": {},
