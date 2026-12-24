@@ -19,7 +19,7 @@ const source = `
   URL.createObjectURL = blob => { window.pages = (window.pages ?? 0) + (blob.type === "application/pdf" ? 1 : 0); return "/page.html"; };
   let view = { caseId: "case", versionId: "version", leaseId: "lease", company: "安居物業", timezone: "Asia/Taipei", place: "信義路 2 樓",
     maskedEmail: "c***@example.com", versionStatus: "sent", digest: "digest", status: "pending_consent", identityMethods: ["email"],
-    signBy: "2026-12-01T16:00:00.000Z", halted: null, expired: false, pages: 1, secondsUntilResend: 0, resendsLeftToday: 5, documentCheckPending: false,
+    signBy: "2026-12-01T16:00:00.000Z", halted: null, expired: false, pages: window.onePage ? 1 : 2, secondsUntilResend: 0, resendsLeftToday: 5, documentCheckPending: false,
     challenge: null, identityFailed: false, identityAvailable: { email: true, line: false }, tenantName: null };
   const next = { consent: "pending_identity", confirm: "pending_review", review: "pending_signature" };
   const ok = { ok: true, leaseId: "lease" };
@@ -58,19 +58,25 @@ test("the company signer completes the four steps at 390 px and on a desktop", {
   });
   assert.doesNotMatch(bundle.outputFiles[0].text, /SELECT |FOR UPDATE/, "no server code in the browser bundle");
   const doc = await PDFDocument.create(); doc.addPage(); const pdf = Buffer.from(await doc.save());
-  const css = ["src/app/globals.css", ...brandRoot({ v2: true, v3: true }).stylesheets.map(href => `public${href}`), "public/brand/v3/signer.css"]
+  // globals.css imports Tailwind, which a plain <style> cannot: its reset goes in by hand, or every paragraph has margins the app does not have.
+  const css = `@layer base {${readFileSync("node_modules/tailwindcss/preflight.css", "utf8")}}\n` + ["src/app/globals.css", ...brandRoot({ v2: true, v3: true }).stylesheets.map(href => `public${href}`), "public/brand/v3/signer.css"]
     .map(file => readFileSync(file, "utf8")).join("\n");
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());
-  for (const [name, viewport] of [["phone", { width: 390, height: 844 }], ["desktop", { width: 1280, height: 900 }]] as const) await t.test(name, async () => {
+  const open = async (viewport: { width: number; height: number }, onePage: boolean) => {
     const page = await browser.newPage({ viewport }), errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.route("**/*", route => { const url = new URL(route.request().url());
       return url.pathname === "/api/esign/case/version" ? route.fulfill({ contentType: "application/pdf", body: pdf })
         : url.pathname === "/m/leases/lease/esign" ? route.fulfill({ contentType: "text/html", body: `<!doctype html><html lang="zh-TW" data-brand="v2" data-brand-v3><meta name="viewport" content="width=device-width"><style>${css}</style><body><div id="root"></div></body></html>` })
         : url.pathname === "/page.html" ? route.fulfill({ contentType: "text/html", body: "<!doctype html><p>1</p>" }) : route.abort(); });
+    await page.addInitScript(one => { (window as unknown as { onePage: boolean }).onePage = one; }, onePage);
     await page.goto("http://127.0.0.1/m/leases/lease/esign");
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    return { page, errors };
+  };
+  for (const [name, viewport] of [["phone", { width: 390, height: 844 }], ["desktop", { width: 1280, height: 900 }]] as const) await t.test(name, async () => {
+    const { page, errors } = await open(viewport, false);
     /** One solid button of a usable size, the step number, nothing wider than the screen. */
     const frame = async (step: number, heading: string, button: string) => {
       await page.getByRole("heading", { level: 1, name: heading }).waitFor();
@@ -87,7 +93,7 @@ test("the company signer completes the four steps at 390 px and on a desktop", {
     const read = await frame(3, "閱讀租約內容", "已閱讀，下一步");
     assert.equal(await read.isDisabled(), true, "not before the last page");
     const region = page.locator('[aria-label="閱讀租約內容"]');
-    await region.locator("iframe").waitFor();
+    await region.locator("iframe").last().waitFor();
     await page.waitForFunction(() => { const el = document.querySelector('[aria-label="閱讀租約內容"]')!; el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll"));
       return !document.querySelector<HTMLButtonElement>(".btn.pri")!.disabled; }, undefined, { polling: 100 });
     assert.ok(await page.evaluate(() => (window as unknown as { pages: number }).pages > 0), "the lease file was fetched");
@@ -111,5 +117,45 @@ test("the company signer completes the four steps at 390 px and on a desktop", {
     assert.deepEqual(await page.evaluate(() => (window as unknown as { calls: string[] }).calls), ["consent", "email", "confirm", "review", "sign:1", "sign:1"]);
     assert.deepEqual(errors, []);
     await page.close();
+  });
+  /** Up to step 3, with one page. Nobody here sends a scroll event by hand. */
+  const toRead = async (viewport: { width: number; height: number }) => {
+    const { page, errors } = await open(viewport, true);
+    await page.getByRole("button", { name: "同意並開始簽署" }).click();
+    return { page, errors, region: page.locator('[aria-label="閱讀租約內容"]'), next: page.getByRole("button", { name: "已閱讀，下一步" }),
+      confirm: async () => { await page.getByLabel("驗證碼").fill("123456"); await page.getByRole("button", { name: "確認" }).click(); } };
+  };
+  const loaded = (page: Awaited<ReturnType<typeof open>>["page"]) => page.frameLocator('[aria-label="閱讀租約內容"] iframe').getByText("1", { exact: true }).waitFor();
+  for (const [name, viewport] of [["phone", { width: 390, height: 844 }], ["desktop", { width: 1280, height: 900 }]] as const) await t.test(`a contract of one page that fits, ${name}`, async () => {
+    const { page, errors, region, next, confirm } = await toRead(viewport);
+    await confirm(); await loaded(page);
+    assert.equal(await region.evaluate(el => el.scrollHeight > el.clientHeight), false, "the page fits: nothing to scroll");
+    await next.click({ timeout: 5000 });
+    await page.getByRole("heading", { level: 1, name: "手寫簽名" }).waitFor();
+    assert.deepEqual(errors, []); await page.close();
+  });
+  await t.test("a contract of one page that does not fit is still read to its end first", async () => {
+    const { page, errors, region, next, confirm } = await toRead({ width: 390, height: 844 });
+    await page.addStyleTag({ content: '[aria-label="閱讀租約內容"] p { padding-block: 60px; }' });
+    await confirm(); await loaded(page); await page.waitForTimeout(300);
+    assert.equal(await region.evaluate(el => el.scrollHeight - el.clientHeight > 4), true, "there is something to scroll");
+    assert.equal(await next.isDisabled(), true, "not before the end");
+    await region.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await next.click({ timeout: 5000 });
+    await page.getByRole("heading", { level: 1, name: "手寫簽名" }).waitFor();
+    assert.deepEqual(errors, []); await page.close();
+  });
+  await t.test("a page that failed to load is not read, and loading it again helps", async () => {
+    const { page, errors, next, confirm } = await toRead({ width: 390, height: 844 });
+    const file = "**/api/esign/case/version*";
+    await page.route(file, route => route.fulfill({ status: 500, body: "" }));
+    await confirm();
+    await page.getByRole("alert").waitFor(); await page.waitForTimeout(300);
+    assert.equal(await next.isDisabled(), true, "nothing was shown, so nothing was read");
+    await page.unroute(file);
+    await page.getByRole("alert").getByRole("button").click();
+    await next.click({ timeout: 5000 });
+    await page.getByRole("heading", { level: 1, name: "手寫簽名" }).waitFor();
+    assert.deepEqual(errors, []); await page.close();
   });
 });
