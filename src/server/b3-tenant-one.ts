@@ -1,7 +1,7 @@
 import { brandV3ReadForOrg } from "./brand-v3";
 import { guardEffectiveSession, withEffectiveReadAuthority, customAuthorityAllowsOn } from "./b017-custom-role-governance";
 import { B124_TENANT_MONTHS_SQL_FOR_TEST, moneyMonthStatus, TENANT_MONTHS_SQL_FOR_TEST, type MoneyMonthRowStatus } from "./b3-money-month";
-import { leaseEndEnabledForOrg } from "./b124-lease-end";
+import { leaseEndEnabledForOrg, leaseEndReadForOrg } from "./b124-lease-end";
 import { TENANTS_ADMISSION_SQL } from "./b3-tenants";
 import { svc, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
@@ -133,7 +133,7 @@ export type TenantContext =
       /** Open repairs on this lease (chip 2). Absent without tickets.update. */
       repairs?: OverviewSection<{ open: number }> };
 type OverviewDeps = { notificationOff?: typeof import("./contact-notification-state").readTenantContactNotificationOff; enabled?: (orgId: string) => Promise<boolean>; transaction?: typeof tx; now?: () => Date;
-  /** B-124 item flag (lease_end_invoices), as moneyMonthBills reads it; a failed lookup is OFF. */
+  /** B-124 item flag (lease_end_invoices), as moneyMonthBills reads it. A failed lookup fails the overview's 繳款 section; for tenantContext it is OFF. */
   leaseEnd?: (orgId: string) => Promise<boolean>;
   /** R42 page only; legacy shared overview result remains unchanged. */
   page174?: boolean;
@@ -276,7 +276,8 @@ export async function tenantOverview(session: Session, contactId: string, deps: 
     if (!overviewAdmissible(admitted)) return { state: "forbidden" };
     if (!isUuid(contactId)) return { state: "not_found" };
     const now = (deps.now ?? (() => new Date()))().toISOString();
-    const leaseEnd = await (deps.leaseEnd ?? leaseEndEnabledForOrg)(admitted.orgId).catch(() => false) === true;
+    // OFF leaves out an ended lease's months, so after a failed lookup the 繳款 section, and only that, is a failed read.
+    const [leaseEnd] = await Promise.allSettled([(deps.leaseEnd ?? leaseEndReadForOrg)(admitted.orgId)]);
     const overview = await (deps.transaction ?? tx)(admitted.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, admitted, "props.view", async (): Promise<TenantOverview> => {
@@ -296,7 +297,10 @@ export async function tenantOverview(session: Session, contactId: string, deps: 
         if (reach.lease) out.lease = await section(client, "lease", async () => ({
           leases: (await client.query<OverviewLease>(deps.page174 ? MGT174_LEASES_SQL : OVERVIEW_LEASES_SQL, [admitted.orgId, leaseIds])).rows
             .map(({ id, place, status, startDate, endDate, rentMinor, currency, rentFrequency, roomLabel, renewalStatus, movedOutDate }) => ({ id, place, status, startDate, endDate, rentMinor, currency, rentFrequency, ...(deps.page174 ? {roomLabel, renewalStatus, movedOutDate} : {}) })) }));
-        if (reach.payments) out.payments = await section(client, "payments", () => monthsOf(client, admitted.orgId, leaseIds, now, leaseEnd));
+        if (reach.payments) out.payments = await section(client, "payments", async () => {
+          if (leaseEnd.status === "rejected") throw leaseEnd.reason;
+          return monthsOf(client, admitted.orgId, leaseIds, now, leaseEnd.value === true);
+        });
         if (reach.repairs) out.repairs = await section(client, "repairs", async () => ({
           open: await repairsOf(client, admitted.orgId, leaseIds, contactId), total: await repairCount(client, admitted.orgId, leaseIds, contactId) }));
         if (reach.messages) out.messages = await section(client, "messages", async () => {

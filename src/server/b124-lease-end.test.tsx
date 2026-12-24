@@ -589,7 +589,7 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
     "../../../../server/b086-screenshots": { screenshotsEnabledForOrg: async () => false, openScreenshot: async () => assert.fail("OFF") },
     "./screenshot": { ConfirmScreenshot: () => null },
     "../../../../server/money-page": { readMoneyPage: async () => data },
-    "../../../../server/b124-lease-end": { ...b124, leaseEndEnabledForOrg: async () => true, stopHistory: async () => ({ state: "ready", lines: [] }) },
+    "../../../../server/b124-lease-end": { ...b124, leaseEndReadForOrg: async () => true, stopHistory: async () => ({ state: "ready", lines: [] }) },
     "../../../../server/manual-reminders": reminders, "../../../../server/repair-rules": { isUuid: () => true },
     "./money": { MoneyPage: (p: Record<string, unknown>) => { props = p; return null; } }, "./lease-end": { leaseEndUi: {} },
     "./reject-feedback": { MoneyRejectFeedback },
@@ -721,7 +721,7 @@ async function renderMoneyPage(gate: (boolean | "throw")[], rows = [STOPPED_ROW]
       const on = given?.leaseEnd ?? await lookup().catch(() => false);
       return pageData(on ? rows : []);
     } },
-    "/server/b124-lease-end": { ...requirePage("../../../../server/b124-lease-end"), leaseEndEnabledForOrg: lookup },
+    "/server/b124-lease-end": { ...requirePage("../../../../server/b124-lease-end"), leaseEndReadForOrg: lookup },
     "/server/manual-reminders": { manualRemindersEnabled: async () => false },
   };
   const code = ts.transpileModule(read(PAGE), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText;
