@@ -168,8 +168,8 @@ function projectLease(f:LeaseFact,o:Options):ListRow {
 }
 
 /** MGT-202-AC5c, on the property's calendar: 0 the lease the tenant lives on today, 1 one that hasn't started or isn't signed by everybody, 2 what is over. */
-const TENANT_LEASE_RANK = `CASE WHEN l.status IN ('ended','terminated') OR l.status='active' AND app.b124_lease_ended(l.status::text,l.terminated_on,l.moved_out_on,($3::timestamptz AT TIME ZONE p.timezone)::date) THEN 2
-        WHEN l.status='active' AND l.start_date<=($3::timestamptz AT TIME ZONE p.timezone)::date THEN 0 ELSE 1 END`;
+const TENANT_LEASE_RANK = `CASE WHEN l.status IN ('ended','terminated') OR l.status='active' AND app.b124_lease_ended(l.status::text,l.terminated_on,l.moved_out_on,(now() AT TIME ZONE p.timezone)::date) THEN 2
+        WHEN l.status='active' AND l.start_date<=(now() AT TIME ZONE p.timezone)::date THEN 0 ELSE 1 END`;
 export function tenantFactsSql(o:Options) {
   // Reuse the admitted directory/legacy population and lease place history.
   // The shared tenantRoomAssociationSql filters by the latest scoped move-out
