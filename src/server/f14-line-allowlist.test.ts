@@ -301,7 +301,9 @@ async function sendNow(row: Record<string, unknown>, context: Record<string, unk
     return { result, calls, sent };
   } finally { if (saved === undefined) delete process.env.CONDOLA_SITE_URL; else process.env.CONDOLA_SITE_URL = saved; }
 }
-const PAYMENT = { kind: "payment_confirmed", persona: "tenant" }, paid = { ...PAYMENT, vars: { month: "12", amount_minor: "100" }, destination: "/t/pay" };
+// Whole addresses, as the database makes them: a message whose page LINE's entry doesn't know isn't sent.
+const ID = "11111111-1111-4111-8111-111111111111";
+const PAYMENT = { kind: "payment_confirmed", persona: "tenant" }, paid = { ...PAYMENT, vars: { month: "12", amount_minor: "100" }, destination: `/t/pay?lease=${ID}&payment=${ID}&month=2026-12` };
 
 test("F14 B-137 P0.1 checks both row and context before rendering and sends only to the right person", async () => {
   // A kind or a person that isn't on the list: no text is made.
@@ -327,7 +329,7 @@ test("F14 MED2 exactly seven kinds are sent right after a save, each to the pers
 });
 
 test("F14 / F15 MED2 renders only matching claims with fixed payment and TEN-56 visit copy", async () => {
-  const VISIT = { kind: "visit_proposed", persona: "tenant" }, visit = { ...VISIT, vars: { date: "2026-12-20", time: "14:00", item: "Private title" }, destination: "/t/repair" };
+  const VISIT = { kind: "visit_proposed", persona: "tenant" }, visit = { ...VISIT, vars: { date: "2026-12-20", time: "14:00", item: "Private title" }, destination: `/t/repair?id=${ID}` };
   // Without a category there is only the tenant's own free text, and that never goes to LINE.
   assert.deepEqual(await sendNow(VISIT, visit, { name: "Fixture", item: null }), { result: ["ended"], calls: ["context", "labels", "withhold"], sent: [] });
   assert.deepEqual((await sendNow(VISIT, visit, { name: "Fixture", item: "plumbing" })).sent,
