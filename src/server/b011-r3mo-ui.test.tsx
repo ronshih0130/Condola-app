@@ -84,7 +84,7 @@ if(scenario==='mgt170-correction'){
 }
 
 // MGT-157-AC9: the server adds the line itself, and MGT-168-AC10: it refuses the first sending because the bill changed.
-if(scenario==='bills')fixture.unpaidBills=[{invoiceId:'10000000-0000-4000-8000-000000000201',month:'2026-10',charge:'rent',amountMinor:'300',state:'open'},{invoiceId:'10000000-0000-4000-8000-000000000202',month:'2026-11',charge:'utility',amountMinor:'80',state:'open'}];
+if(scenario==='bills')fixture.unpaidBills=[{invoiceId:'10000000-0000-4000-8000-000000000201',month:'2026-10',charge:'rent',amountMinor:'300',owed:true,state:'open'},{invoiceId:'10000000-0000-4000-8000-000000000202',month:'2026-11',charge:'utility',amountMinor:'80',owed:true,state:'open'}];
 if(scenario?.startsWith('unrecorded')){fixture.agreedDepositMinor='24000';fixture.actualDeposit.amountMinor='0';fixture.totals={...fixture.totals,depositMinor:'0',totalMinor:'0',remainingRefundMinor:'0'};fixture.lines=[];if(scenario==='unrecorded-reader')fixture.canEditTerms=false;if(scenario==='unrecorded-late')fixture.agreedDepositMinor='0';}
 if(scenario==='paid-extra'){fixture.draftVersion=null;fixture.sentVersion=2;fixture.actualDeposit.amountMinor='24000';fixture.lines[0].amountMinor='20000';fixture.totals={depositMinor:'24000',totalMinor:'20000',toppedUpMinor:'3000',refundedMinor:'4000',remainingRefundMinor:'3000',remainingTopupMinor:'0'};}
 if(scenario==='usd'){fixture.currency='USD';fixture.minorUnit=2;fixture.draftVersion=null;fixture.sentVersion=1;}
@@ -648,7 +648,7 @@ test('MGT-157-AC9 card 尚未繳清的帳單: its four states, and none without 
   assert.doesNotMatch(render(fixture),/尚未繳清的帳單/);assert.doesNotMatch(render({...fixture,unpaidBills:[]}),/尚未繳清的帳單/);
   const bill={invoiceId:id,month:'2026-10',charge:'rent' as const,amountMinor:'20000'};
   for(const state of ['open','added','sent_locked','settled'] as const){
-   const html=render({...fixture,unpaidBills:[{...bill,state}],...(['sent_locked','settled'].includes(state)?{draftVersion:null,sentVersion:1}:{})});
+   const html=render({...fixture,unpaidBills:[{...bill,state,owed:state!=='settled'}],...(['sent_locked','settled'].includes(state)?{draftVersion:null,sentVersion:1}:{})});
    assert.match(html,/尚未繳清的帳單/);assert.match(html,/10 月租金/);assert.match(html,/NT\$20,000/);
    // Until the settlement is sent the bill is still owed, also when it was added.
    assert.equal(html.includes('已退租・待收'),state!=='settled');
@@ -657,7 +657,9 @@ test('MGT-157-AC9 card 尚未繳清的帳單: its four states, and none without 
    assert.equal(html.includes('結算已送出，請按「更正」加入扣款。'),state==='sent_locked');
    assert.equal(html.includes('已用押金扣抵'),state==='settled');
   }
-  assert.doesNotMatch(render({...fixture,canEditTerms:false,unpaidBills:[{...bill,state:'open'}]}),/>從押金扣<\/button>/);
+  assert.doesNotMatch(render({...fixture,canEditTerms:false,unpaidBills:[{...bill,owed:true,state:'open'}]}),/>從押金扣<\/button>/);
+  // 更正: the bill is still settled by the version sent last, whatever its draft says.
+  assert.doesNotMatch(render({...fixture,draftVersion:2,sentVersion:1,unpaidBills:[{...bill,owed:false,state:'added'}]}),/已退租・待收/);
  }finally{runtime.React=previous;}
 });
 test('MGT-151-AC7 記錄已收 stands beside 租客應補 only while the sent settlement leaves something open',()=>{

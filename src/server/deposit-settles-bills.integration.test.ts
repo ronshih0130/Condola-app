@@ -65,7 +65,7 @@ type Charge = [type: "rent" | "utility" | "deposit" | "add_on", minor: number];
 async function bill(x: Home, charges: Charge[], month = last) {
   const id = await insert(`INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,period_start,status,source) VALUES($1,$2,$3,$4,$5,'TWD',$6::date,$6::date,'open','recurring')`, [ORG_ID, x.property, x.lease, x.tenant, randomUUID(), `${month}-01`]);
   for (const [n, [type, minor]] of charges.entries())
-    await query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor) VALUES($1,$2,$3,$4::charge_type,$4::text,1,$5,$5)", [ORG_ID, id, n + 1, type, minor]);
+    await query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor) VALUES($1,$2,$3,$4::charge_type,$4::text,1,$5::bigint,$5::bigint)", [ORG_ID, id, n + 1, type, minor]);
   return id;
 }
 const leave = (x: Home, day = end) => query("UPDATE leases SET status='ended',moved_out_on=$2::date WHERE id=$1", [x.lease, day]);
@@ -109,7 +109,7 @@ const totals = async () => { const c = await monthCloseReadiness(staff, last); a
 test("a bill taken from the deposit is settled when the settlement is sent, and not before", async () => {
   const x = await home(), rent = await bill(x, [["rent", 2_000_000]]); await leave(x);
   const s = await settlement(x);
-  assert.deepEqual(await s.row(rent), { invoiceId: rent, month: last, dueOn: `${last}-01`, charge: "rent", amountMinor: "2000000", state: "open", problem: null });
+  assert.deepEqual(await s.row(rent), { invoiceId: rent, month: last, dueOn: `${last}-01`, charge: "rent", amountMinor: "2000000", owed: true, state: "open", problem: null });
   saved(await s.take(rent));
   const line = await s.line(rent);
   assert.equal(line.category, "逾期未繳的租金"); assert.equal(line.amountMinor, "2000000");

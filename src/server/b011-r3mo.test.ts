@@ -259,10 +259,10 @@ test('MGT-157-AC9 a bill is added by the settlement\'s editors only, and a refus
 });
 test('MGT-157-AC9 projection of the unpaid bills is exact',async()=>{
  const {projectUnpaidBills}=await import('./b011-r3mo-projection');
- const row={invoiceId:id,month:'2026-10',dueOn:'2026-10-01',charge:'rent',amountMinor:'20000',state:'added',problem:'changed'};
- const shown={invoiceId:id,month:'2026-10',charge:'rent',amountMinor:'20000',state:'added'};
+ const row={invoiceId:id,month:'2026-10',dueOn:'2026-10-01',charge:'rent',amountMinor:'20000',owed:true,state:'added',problem:'changed'};
+ const shown={invoiceId:id,month:'2026-10',charge:'rent',amountMinor:'20000',owed:true,state:'added'};
  assert.deepEqual(projectUnpaidBills([row]),[{...shown,problem:'changed'}]);assert.deepEqual(projectUnpaidBills([{...row,problem:null}]),[shown]);
- for(const bad of [{amountMinor:1},{state:'paid'},{invoiceId:'x'},{month:'2026-13'},{charge:'deposit'},{problem:'other'},{state:'open'}])assert.throws(()=>projectUnpaidBills([{...row,...bad}]));
+ for(const bad of [{amountMinor:1},{state:'paid'},{invoiceId:'x'},{month:'2026-13'},{charge:'deposit'},{problem:'other'},{state:'open'},{owed:null}])assert.throws(()=>projectUnpaidBills([{...row,...bad}]));
  assert.throws(()=>projectUnpaidBills([row,row]));
 });
 

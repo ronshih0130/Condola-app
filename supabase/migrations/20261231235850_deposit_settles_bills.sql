@@ -101,12 +101,12 @@ $$;
 REVOKE ALL ON FUNCTION app.b011_settle_bills(uuid) FROM PUBLIC,anon,authenticated,service_role;
 
 -- The card 「尚未繳清的帳單」, for staff. With a draft open the amount is what a deduction can take; otherwise what is still owed,
--- or what was settled.
+-- or what was settled. 'owed' is about the bill as it stands now, whatever a draft says.
 CREATE FUNCTION app.b011_bill_rows(p_settlement uuid) RETURNS jsonb
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT coalesce(jsonb_agg(jsonb_build_object('invoiceId',b.id,'month',to_char(b.on_day,'YYYY-MM'),'dueOn',b.due_date::text,'charge',b.charge,
    'amountMinor',(CASE WHEN h.draft_version IS NOT NULL THEN b.takeable WHEN b.owed>0 THEN b.owed ELSE b.deposit_settled_minor END)::text,
-   'state',CASE WHEN h.draft_version IS NOT NULL THEN CASE WHEN x.id IS NOT NULL THEN 'added' ELSE 'open' END
+   'owed',b.owed>0,'state',CASE WHEN h.draft_version IS NOT NULL THEN CASE WHEN x.id IS NOT NULL THEN 'added' ELSE 'open' END
     WHEN b.owed>0 THEN 'sent_locked' ELSE 'settled' END,
    'problem',(SELECT q.problem FROM app.b011_bill_problems(h.id,h.draft_version) q WHERE q.line_id=x.id)) ORDER BY b.due_date,b.on_day,b.created_at,b.id),'[]'::jsonb)
  FROM app.deposit_settlement_records h

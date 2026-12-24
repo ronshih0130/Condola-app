@@ -43,7 +43,7 @@ test("the line stands beside 未結餘額 on both looks of 收款, also in a mon
   const data = { month: "2026-12", tab: "all", reports: { state: "forbidden" }, bills: { state: "ready", month: "2026-12", today: "2026-12-22", timezone: "Asia/Taipei", population: "rent_roll_active_unarchived",
     counts: { all: 0, paid: 0, reported: 0, overdue: 0, due_today: 0, future: 0 }, filteredCount: 0, totals: [], filteredTotals: [], overdue: [], outstanding: { leaseCount: 0, currencies: [] }, rows: [], nextCursor: null } };
   const topups = <OpenTopupLine open={{ state: "ready", rows: [row(1, "300000")] }} locale="zh-TW" retryHref="/m/payments" />;
-  for (const Page of [MoneyPage, StaffMoneyV4] as unknown as React.ComponentType<object>[])
+  for (const Page of [MoneyPage, StaffMoneyV4] as unknown as React.ComponentType<Record<string, unknown>>[])
     assert.match(/<header[\s\S]*?<\/header>/.exec(show(<Page session={session()} {...data} topups={topups} />))?.[0] ?? "", /另有退租結算應補 NT\$3,000・1 份租約/);
 });
 

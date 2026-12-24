@@ -349,7 +349,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     {editable&&!!view?.sentVersion&&<div className="r3mo-banner" role="status">{c.correcting.replaceAll('{N}',String(view.sentVersion)).replace('{N+1}',String(Number(view.sentVersion)+1))}<button type="button" disabled={busy||uploadsPending} onClick={()=>void correction('cancel_correction')}>{c.cancelCorrection}</button></div>}
     {!!view?.unpaidBills?.length&&<section className="r3mo-card r3mo-electricity" data-testid="r3mo-bills"><h2>{c.unpaidBills}</h2>
       {view.unpaidBills.map(bill=><div className="r3mo-electricity-row" key={bill.invoiceId} data-state={bill.state}><div><b>{billTitle(bill)}</b>
-        <div className="r3mo-muted">{amount(bill.amountMinor)} {bill.state!=='settled'&&<ManagerStatusTag status={billWords.leaseEnded}>{billWords.leaseEnded}</ManagerStatusTag>}</div></div>
+        <div className="r3mo-muted">{amount(bill.amountMinor)} {bill.owed&&<ManagerStatusTag status={billWords.leaseEnded}>{billWords.leaseEnded}</ManagerStatusTag>}</div></div>
         {bill.state==='open'?editable&&<button className="r3mo-text" type="button" aria-label={`${c.electricityAdd} ${billTitle(bill)}`} disabled={busy||confirm||uploadsPending||!!conflict} onClick={()=>void addBill(bill.invoiceId)}>{c.electricityAdd}</button>
          :bill.state==='added'?<span className="r3mo-muted">{c.electricityAdded}</span>:bill.state==='settled'?<span>{c.electricityDeducted}</span>:null}</div>)}
       {view.canEditTerms&&view.unpaidBills.some(bill=>bill.state==='sent_locked')&&<p className="r3mo-muted">{c.electricitySentLocked}</p>}

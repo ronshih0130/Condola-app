@@ -17,16 +17,16 @@ function lines(value: unknown): R3moLine[] {
 }
 /** MGT-157-AC9: one bill the tenant still owed after the lease ended. Staff only. `problem` (MGT-168-AC10): the draft's deduction no longer
  * matches the bill, or a payment report of the tenant still waits. */
-export type UnpaidBill = { invoiceId:string; month:string; charge:'rent'|'utility'|'bill'; amountMinor:string; state:'open'|'added'|'sent_locked'|'settled'; problem?:'changed'|'reported' };
+export type UnpaidBill = { invoiceId:string; month:string; charge:'rent'|'utility'|'bill'; amountMinor:string; /** Something is owed on the bill as it stands now, whatever the draft says. */ owed:boolean; state:'open'|'added'|'sent_locked'|'settled'; problem?:'changed'|'reported' };
 export function projectUnpaidBills(value:unknown):UnpaidBill[] {
  const seen=new Set<string>();
  return array(value).map(raw=>{
   const r=object(raw);
   if(typeof r.invoiceId!=='string'||!isUuid(r.invoiceId)||seen.has(r.invoiceId)||typeof r.month!=='string'||!/^\d{4}-(0[1-9]|1[0-2])$/.test(r.month)
    ||!['rent','utility','bill'].includes(r.charge as string)||!['open','added','sent_locked','settled'].includes(r.state as string)
-   ||!(r.problem===null||r.state==='added'&&['changed','reported'].includes(r.problem as string)))throw Error('Invalid unpaid bill');
+   ||typeof r.owed!=='boolean'||!(r.problem===null||r.state==='added'&&['changed','reported'].includes(r.problem as string)))throw Error('Invalid unpaid bill');
   seen.add(r.invoiceId);
-  return {invoiceId:r.invoiceId,month:r.month,charge:r.charge as UnpaidBill['charge'],amountMinor:money(r.amountMinor),state:r.state as UnpaidBill['state'],
+  return {invoiceId:r.invoiceId,month:r.month,charge:r.charge as UnpaidBill['charge'],amountMinor:money(r.amountMinor),owed:r.owed as boolean,state:r.state as UnpaidBill['state'],
    ...(r.problem===null?{}:{problem:r.problem as 'changed'|'reported'})};
  });
 }
