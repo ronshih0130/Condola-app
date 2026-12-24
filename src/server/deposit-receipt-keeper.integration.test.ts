@@ -71,10 +71,20 @@ async function write(amount: string, receipt: string | null = null, revision: nu
 }
 const keeper = (who: "owner" | "company" | null) => db.query("INSERT INTO app.b135_property_custodian_versions(org_id,property_id,custodian,recorded_by,request_id,effective_at) VALUES($1,$2,$3,$4,$5,clock_timestamp())", [ORG_ID, property, who, USERS.admin, randomUUID()]);
 
+const setting = (on: boolean) => db.query("UPDATE public.organizations SET feature_flags=feature_flags||jsonb_build_object('b135b_custodian_settings',$2::boolean) WHERE id=$1", [ORG_ID, on]);
+
+test("MGT-168-AC12: 'owner' is only stored, not chosen, while the setting isn't in use: nobody is named", async () => {
+  const first = await write("20");
+  assert.equal((await db.query("SELECT deposit_custodian FROM app.deposit_receipts WHERE receipt_id=$1", [first.receiptId])).rows[0].deposit_custodian, "owner");
+  assert.deepEqual((await read()).receipts.map(r => r.depositCustodian), [null]);
+  // Chosen later: that says nothing about the earlier deposit, and a default doesn't answer against a choice.
+  await keeper("owner"); assert.deepEqual((await read()).receipts.map(r => r.depositCustodian), [null]);
+  await keeper("company"); await write("30");
+  assert.deepEqual((await read()).receipts.map(r => r.depositCustodian), [null, null]);
+});
+
 test("MGT-168-AC12: each recorded deposit is read with its stored keeper, also after the setting changed", async () => {
-  // The company's setting for who keeps the deposits is in use; without it every receipt is stored with the owner.
-  await db.query("UPDATE public.organizations SET feature_flags=feature_flags||'{\"b135b_custodian_settings\":true}'::jsonb WHERE id=$1", [ORG_ID]);
-  await db.query("INSERT INTO public.platform_settings(key,value) VALUES('b135b_custodian_settings',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [ORG_ID]);
+  await setting(true);
   await keeper("company");
   const first = await write("20");
   await keeper("owner");
@@ -83,11 +93,10 @@ test("MGT-168-AC12: each recorded deposit is read with its stored keeper, also a
   const { receipts, amountMinor } = await read();
   assert.equal(amountMinor, "55");
   assert.deepEqual(receipts.map(r => [r.receiptId === first.receiptId, r.revision, r.depositCustodian]).sort(), [[true, 1, "company"], [true, 2, "company"], [false, 1, "owner"]].sort());
-  await db.query("UPDATE public.organizations SET feature_flags=feature_flags-'b135b_custodian_settings' WHERE id=$1", [ORG_ID]);
 });
 
 test("TEN-49-AC2 / OWN-25-AC1: only staff who handle money read it; the settlement the tenant and the owner read doesn't say it", async () => {
-  await write("20");
+  await keeper("owner"); await write("20");
   for (const who of ["admin", "manager", "accountant"] as const) assert.equal((await read(who)).receipts[0].depositCustodian, "owner", who);
   for (const who of ["maintenance", "tenant", "owner", "vendor"] as const)
     await assert.rejects(read(who), (error: { code?: string }) => error.code === "42501", who);
@@ -104,7 +113,7 @@ test("TEN-49-AC2 / OWN-25-AC1: only staff who handle money read it; the settleme
 });
 
 test("the database step changes one key of the answer; owner, rights and settings stay, and it can be taken back", async () => {
-  await write("20");
+  await keeper("owner"); await write("20");
   const about = async () => (await db.query("SELECT proowner::regrole::text AS owner, proacl::text AS acl, prosecdef, proconfig, provolatile, md5(prosrc) AS body FROM pg_proc WHERE oid=$1::regprocedure", [FN])).rows[0];
   const now = await about(), answer = await read();
   await db.query(readFileSync(`scripts/rollback/${FILE}`, "utf8"));

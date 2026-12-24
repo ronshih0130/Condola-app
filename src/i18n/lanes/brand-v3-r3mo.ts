@@ -15,8 +15,8 @@ export const R3MO_COPY = {
   guidance: '一般來說，正常使用的耗損不建議扣；常見可扣的是損壞、逾期未繳的租金、沒繳的費用等。系統不會幫你判斷，但會留下你填的明細。',
   description: '說明', removeItem: '移除項目', // MGT-107: Design Session 2026-12-07, reused vendor-documents label
   category: '類別', amount: '金額', required: '必填', add: '＋ 新增扣款',
-  settlement: '結算', deposit: '實收押金', total: '扣款合計', refundDue: '應退給租客', topupDue: '租客應補',
-  // MGT-168-AC12: by the keeper stored with the received deposit; the last one when that isn't known, or differs between receipts.
+  settlement: '結算', deposit: '實收押金', total: '扣款合計', refundDue: '應退給租客', topupDue: '租客應補', toppedUp: '租客已補',
+  // MGT-168-AC12: by the keeper that was chosen when the deposit was recorded; the last one when nobody chose, or when it differs between receipts.
   refundHint: '退款由屋主直接匯給租客，不會從屋主預付扣。實際退了多少，送出後另外記。',
   refundHintCompany: '押金由公司保管，退款由公司匯給租客。實際退了多少，送出後另外記。', refundHintUnknown: '實際退了多少，送出後另外記。',
   sharedVersion: '三方看到的版本', tenant: '租客', owner: '屋主', version: '版本', unpublished: '尚未送出',
