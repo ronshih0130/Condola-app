@@ -4,6 +4,8 @@ export { fill } from "./brand-v3-taipower";
 
 /** A billed electricity reading is put right in the next month. {year}/{month} from readingMonth(). */
 const zh = {
+  // Beside an empty field, after a refusal.
+  emptyPrev: "請填寫上期度數。", emptyCurr: "請填寫本期度數。",
   billed: "此筆電費已列入帳單，不能再修改。請在下個月的電費登記更正：上期度數沿用本次登記的本期度數，多收或少收的電費會在下期帳單補正。",
   next: "前往下個月的電費登記",
   billedContact: "此筆電費已列入帳單，不能再修改。如需更正，請聯絡租多啦。", contact: "聯絡租多啦",
@@ -37,6 +39,7 @@ const zh = {
   restartCheck: "如果沒有更換電表，請核對兩個月的度數。",
 };
 const en: typeof zh = {
+  emptyPrev: "Please enter the previous reading.", emptyCurr: "Please enter the current reading.",
   billed: "This electricity is already on a bill and can't be changed. Correct it in next month's registration: keep this month's current reading as the previous reading, and the next bill makes up the difference.",
   next: "Go to next month's registration",
   billedContact: "This electricity is already on a bill and can't be changed. To correct it, contact Condola support.", contact: "Contact Condola support",

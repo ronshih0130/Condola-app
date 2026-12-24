@@ -16,12 +16,16 @@ export async function PropertyNewV3Page({ session }: { session: Session }) {
   if (session.role !== "admin" && session.role !== "manager") redirect("/m/noperm?need=props.edit");
   const t = makeT(session.locale);
   const [owners, properties, v4] = await Promise.all([listB042bOwners(session), listB042bPropertyChoices(session), pageBrandV4(session.orgId)]);
-  if (v4) return <PropertyNewV4 locale={session.locale}><PropertyNewFlow v4 owners={owners} properties={properties} submit={actionCreatePropertyV3} /></PropertyNewV4>;
-  return <section className="v3-property-new-page" data-testid="b042b-page">
+  // The form's own styles, in both looks.
+  const sheets = <>
     {/* eslint-disable-next-line @next/next/no-css-tags */}
     <link rel="stylesheet" href="/brand/v3/components.css" />
     {/* eslint-disable-next-line @next/next/no-css-tags */}
     <link rel="stylesheet" href="/brand/v3/property-new.css" />
+  </>;
+  if (v4) return <PropertyNewV4 locale={session.locale}>{sheets}<PropertyNewFlow v4 owners={owners} properties={properties} submit={actionCreatePropertyV3} /></PropertyNewV4>;
+  return <section className="v3-property-new-page" data-testid="b042b-page">
+    {sheets}
     <Link className="v3-property-new-back" href="/m/properties">{t("s_e03a6ec")}</Link>
     <h1>{t("s_aed91da")}</h1>
     <p className="v3-property-new-lead">{propertyNewCopy.stepLead}</p>

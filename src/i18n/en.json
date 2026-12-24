@@ -102,7 +102,6 @@
  "im_h_file": "File",
  "im_h_rows": "Rows",
  "im_hist": "Import history",
- "im_ignored": "These columns will not be imported: {cols}",
  "im_issues": "Issues",
  "im_line": "Line",
  "im_local": "The file is read in your browser only and is not uploaded anywhere.",
