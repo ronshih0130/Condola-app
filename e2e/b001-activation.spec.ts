@@ -60,7 +60,7 @@ async function reviewAndSign(page:Page, info:TestInfo, pdfStatuses:number[]) {
   const review=page.locator('[aria-label="契約內容審閱"]');
   await expect(review).toBeVisible(); await expect(review.locator("iframe")).toHaveCount(1);
   const next=page.getByRole("button",{name:"已閱畢，下一步",exact:true});
-  await expect(next).toBeDisabled();
+  // One page: it fits the box, so it counts as read once it has loaded. Pages that don't fit: company-signer-mounted.test.tsx.
   try {
     await expect.poll(async()=>{
       await review.hover();
