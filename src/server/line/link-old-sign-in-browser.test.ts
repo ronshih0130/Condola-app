@@ -1,0 +1,186 @@
+// A message or a chosen account opens the page with its company in the address. In a browser that is signed in to LINE for
+// longer than an hour: our own page script, the panel, LINE's own file and the check of LINE's proof.
+// LINE's side and our server's answers are made up; no network, no database (line-old-proof.integration.test.ts has that part).
+import assert from "node:assert/strict";
+import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import test, { type TestContext } from "node:test";
+import { webkit, type Page } from "playwright";
+import { lineTenantCopy } from "../../i18n/line-tenant";
+import { launchMountedBrowser, mountedBrowserAvailable } from "../mounted-browser";
+import { lineEntryPanel, type PortalBootstrap } from "./entry";
+import { handoffLiffUrl } from "./handoff-pushes";
+import { parseLiffSelectors } from "./liff-url";
+import { LineError, verifyLoginClaims, type LinePersona } from "./login-token";
+import { rentPushLiffUrl } from "./rent-pushes";
+import { repairLiffLink } from "./repair-push";
+
+const origin = "https://app.condola.app", channel = "1234567890", liffId = channel + "-Fixture0", copy = lineTenantCopy("zh-TW");
+const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`, org = id(1), flow = "f".repeat(43);
+const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" }), kid = "fixture";
+const keys = { keys: [{ ...publicKey.export({ format: "jwk" }), kid, alg: "ES256", use: "sig" }] };
+const certs = (async () => Response.json(keys)) as unknown as typeof fetch, noCerts = (async () => { throw new Error("no answer"); }) as unknown as typeof fetch;
+const person = () => "U" + randomBytes(16).toString("hex");
+function signed(claims: object) {
+ const raw = [{ alg: "ES256", typ: "JWT", kid }, claims].map(value => Buffer.from(JSON.stringify(value)).toString("base64url")).join(".");
+ return `${raw}.${sign("sha256", Buffer.from(raw), { key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
+}
+const proof = (sub: string, age = 0) => { const at = Math.floor(Date.now() / 1000) - age; return signed({ iss: "https://access.line.me", aud: channel, sub, iat: at - 1, exp: at + 3600 }); };
+const home = { tenant: "/t", owner: "/o/statements", vendor: "/vendor-account" };
+const pay = `/t/pay?lease=${id(2)}&payment=${id(3)}&month=2026-12`, repair = `/t/repair?id=${id(4)}`, approve = `/o?property=${id(5)}&ticket=${id(4)}&version=${id(6)}`;
+/** What the messages really carry, from the functions that make their links, and the page each one ends on. */
+const links: [string, LinePersona, string, string][] = [
+ ["rent reminder", "tenant", rentPushLiffUrl(liffId, org, "unified"), home.tenant],
+ ["repair status, tenant", "tenant", repairLiffLink(liffId, org, "tenant", "unified"), home.tenant],
+ ["repair status, owner", "owner", repairLiffLink(liffId, org, "owner", "unified"), home.owner],
+ ["payment result", "tenant", handoffLiffUrl(liffId, org, pay, "tenant", "unified"), pay],
+ ["visit time", "tenant", handoffLiffUrl(liffId, org, repair, "tenant", "unified"), repair],
+ ["owner's answer needed", "owner", handoffLiffUrl(liffId, org, approve, "owner", "unified"), approve],
+ ["vendor", "vendor", `https://liff.line.me/${liffId}?portal=vendor&org=${org}`, home.vendor],
+ ["chosen account", "owner", `https://liff.line.me/${liffId}?portal=owner&flow=${flow}`, home.owner],
+];
+const link = (name: string) => links.find(row => row[0] === name)!;
+
+/** One browser. `member` is the LINE account that belongs to the company; `line.who` the one that answers at LINE. */
+async function browserOf(t: TestContext, engine: string, inLine = false) {
+ const launched = engine === "chromium" ? await launchMountedBrowser() : await webkit.launch({ timeout: 60000 });
+ t.after(() => launched.close());
+ const context = await launched.newContext({ viewport: { width: 390, height: 850 }, userAgent: "iPhone Mobile Safari" });
+ const member = person(), line = { who: member, asked: 0, back: "" }, server = { refuse: false, keys: true }, calls: string[] = [], failures: string[] = [];
+ const checked = (token: string) => verifyLoginClaims(server.refuse ? "not.a.proof" : token, "unused", channel, undefined, Date.now(), server.keys ? certs : noCerts);
+ await context.route("**/*", async route => {
+  const request = route.request(), url = new URL(request.url()), path = url.pathname;
+  const json = (value: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(value) });
+  const html = (body: string) => route.fulfill({ contentType: "text/html; charset=utf-8", headers: { "cache-control": "private, no-store" }, body });
+  if (url.origin === origin) {
+   const body = request.postData() ? JSON.parse(request.postData()!) as Record<string, string> : {};
+   if (path === "/liff") return html(`<meta charset="utf-8"><main id="line-panel"></main><script type="application/json" id="line-bootstrap">${JSON.stringify({ unified: true, liffId, csrf: "proof", incompletePanel: `<p id="line-status" role="status">${copy.incomplete}</p><button type="button" id="line-again">${copy.login}</button><a href="/login">${copy.fallback}</a>`,
+    fallbackPanel: `<a href="/login">${copy.fallback}</a><p id="line-status" role="status">${copy.unavailable}</p>`, loadFailedPanel: "<p>load failed</p>" })}</script><script src="/line-bootstrap.js"></script>`);
+   if (path === "/line-bootstrap.js" || path === "/line-liff-sdk.js") return route.fulfill({ contentType: "text/javascript", body: readFileSync("public" + path, "utf8") });
+   if (!path.startsWith("/api/")) return html("<main>page</main>");
+   const answer = async () => {
+    if (path === "/api/line/entry") {
+     const route = parseLiffSelectors(body.query);
+     if (route.kind !== "portal" && route.kind !== "flow" && route.kind !== "persona") throw new LineError(400, "invalid_request");
+     if (body.idToken) await checked(body.idToken);
+     const config: PortalBootstrap = { unified: true, liffId, orgId: org, persona: route.portal, csrf: "proof", flow: route.kind === "flow" ? route.flow : null, purpose: "login", company: "Example",
+      ...(route.kind === "portal" && route.next ? { returnPath: route.next } : {}) };
+     return { kind: "portal", config, panel: lineEntryPanel(config, "zh-TW") };
+    }
+    if (path === "/api/line/flows") { assert.equal(body.orgId, org); asked = body; return { flow }; }
+    // The company in the address is only asked for. This is where it is decided, as in exchangeLineSession.
+    if (path === "/api/line/session") { if ((await checked(body.idToken)).sub !== member) return { action: "account_required" }; return { next: asked.returnPath ?? home[asked.persona as LinePersona] }; }
+    if (path === "/api/line/links") return { links: [] };
+    throw new LineError(404, "not_found");
+   };
+   calls.push(path.split("/")[3]);
+   try { return await json(await answer()); } catch (error) { return error instanceof LineError ? json({ error: error.unchecked ? "line_unavailable" : error.code }, error.unchecked ? 503 : error.status) : json({}, 500); }
+  }
+  if (path === "/liff/v1/authorize") {
+   line.asked++; line.back = url.searchParams.get("redirect_uri")!;
+   const to = new URL(line.back);
+   for (const [key, value] of Object.entries({ code: "fixture", state: url.searchParams.get("state")!, liffClientId: channel, liffRedirectUri: line.back })) to.searchParams.set(key, value);
+   return html(`<script>location.replace(${JSON.stringify(to.href)})</script>`);
+  }
+  if (path === "/oauth2/v2.1/token") return json({ access_token: "fixture", expires_in: 43200, token_type: "Bearer", id_token: proof(line.who) });
+  if (path === "/oauth2/v2.1/certs") return json(keys);
+  if (path.endsWith("/contextToken")) return json({ contextToken: signed({ type: "external", liffId, endpointUrl: origin + "/liff", permanentLinkPattern: "concat", scope: ["openid"], availability: {} }) });
+  return route.abort();
+ });
+ if (inLine) await context.route("**/line-liff-sdk.js", route => route.fulfill({ contentType: "text/javascript", body: `const no = name => () => { document.title += name; };
+  export default { init: async () => {}, isInClient: () => true, isLoggedIn: () => true, getIDToken: () => "not.a.proof", login: no("login"), logout: no("logout") };` }));
+ let asked: Record<string, string> = { persona: "owner" };
+ const page = await context.newPage();
+ page.setDefaultTimeout(10_000); page.on("pageerror", error => failures.push(error.message));
+ return { page, context, line, server, calls, failures };
+}
+type At = Awaited<ReturnType<typeof browserOf>>;
+/** The address behind a LINE link, as a browser without the LINE app is led to it. */
+const open = (page: Page, url: string) => page.goto(origin + "/liff" + new URL(url).search);
+const ended = async (page: Page, target: string) => { await page.waitForURL(origin + target); assert.equal(await page.locator("main").innerText(), "page"); };
+const status = async (page: Page, text: string) => { await page.locator("#line-status:visible").waitFor(); assert.equal(await page.locator("#line-status").innerText(), text); assert.equal(await page.locator('a[href="/login"]').innerText(), copy.fallback);
+ assert.equal(await page.locator("#line-again").count(), text === copy.incomplete ? 1 : 0); };
+/** Signed in to LINE here, more than an hour ago. */
+async function longAgo({ page, line, calls }: At) {
+ await open(page, link("rent reminder")[2]); await ended(page, home.tenant); assert.equal(line.asked, 1);
+ await older(page); line.asked = 0; calls.length = 0;
+}
+const older = (page: Page) => page.evaluate(([key, value]) => localStorage.setItem(key, JSON.stringify(value)), [`LIFF_STORE:${liffId}:IDToken`, proof(person(), 3700)]);
+const signedIn = (page: Page) => page.evaluate(key => localStorage.getItem(key) !== null, `LIFF_STORE:${liffId}:accessToken`);
+
+for (const engine of ["chromium", "webkit"]) {
+ const run = (name: string, work: (at: At) => Promise<void>, inLine = false) => test(`PLT-34-AC4 a link with its company, ${engine}: ${name}`, { timeout: 90_000 }, async t => {
+  if (engine === "chromium" ? !await mountedBrowserAvailable() : !existsSync(webkit.executablePath())) return t.skip("browser not installed");
+  const at = await browserOf(t, engine, inLine);
+  await work(at);
+  assert.deepEqual(at.failures, []);
+ });
+ run("a LINE sign-in older than an hour goes to LINE once and ends where the message leads", async at => {
+  const { page, line, calls } = at;
+  await longAgo(at);
+  for (const [name, , url, target] of links) {
+   await older(page); line.asked = 0; calls.length = 0;
+   await open(page, url); await ended(page, target);
+   assert.equal(line.asked, 1, name); assert.deepEqual(calls.slice(0, 2), ["entry", "entry"], name);
+   assert.equal(new URL(line.back).searchParams.get("portal"), new URL(url).searchParams.get("portal"), name);
+   // Healed a moment ago: the next link needs no LINE, and an old sign-in is healed again.
+   await open(page, url); await ended(page, target); assert.equal(line.asked, 1, name);
+  }
+ });
+ run("another LINE account comes back: it isn't let in here, and the page says what to do", async at => {
+  const { page, line, calls } = at;
+  await longAgo(at); line.who = person();
+  for (const name of ["payment result", "owner's answer needed", "vendor"]) {
+   await older(page); line.asked = 0; calls.length = 0;
+   // The tenant's page leads to the sign-in page, as it does today; the others say it here, beside the way by Email.
+   await open(page, link(name)[2]); await (name === "payment result" ? ended(page, "/login") : status(page, copy.unavailable));
+   assert.deepEqual([line.asked, calls], [1, ["entry", "entry", "flows", "session"]], name);
+  }
+ });
+ run("the proof is refused again: one trip, then the sentence with both ways", async at => {
+  const { page, line, server, calls } = at;
+  await longAgo(at);
+  for (const [name, , url] of links) {
+   server.refuse = false; await open(page, link("rent reminder")[2]); await ended(page, home.tenant); await older(page);
+   server.refuse = true; line.asked = 0; calls.length = 0;
+   await open(page, url); await status(page, copy.incomplete); await page.waitForTimeout(300);
+   assert.deepEqual([line.asked, calls], [1, ["entry", "entry"]], name);
+   assert.equal(await signedIn(page), false, "the refused sign-in is given up");
+   // The next trip starts from the press, and leads to the same page.
+   await page.click("#line-again"); await page.waitForURL("**/liff?**code=**"); await status(page, copy.incomplete); await page.waitForTimeout(300); assert.equal(line.asked, 2, name);
+  }
+  server.refuse = false; await open(page, link("visit time")[2]); await ended(page, repair);
+ });
+ run("the one trip is shared with the sign-in page, and nobody is left without a word", async at => {
+  const { page, line } = at;
+  await longAgo(at);
+  // Healed on the sign-in page, then a link from a message, at once and with a sign-in that is old again.
+  await page.goto(origin + "/liff?portal=tenant"); await ended(page, home.tenant); assert.equal(line.asked, 1);
+  for (const [name, , url, target] of links) { await open(page, url); await ended(page, target); assert.equal(line.asked, 1, name); }
+  await older(page); await open(page, link("payment result")[2]); await ended(page, pay); assert.equal(line.asked, 2);
+  // The trip was begun two minutes ago and not finished: the sentence, and in when the link is opened again.
+  for (const [name, , url, target] of links) {
+   await older(page); line.asked = 0; await page.evaluate(() => sessionStorage.setItem("condola-line-entry-retry", String(Date.now() - 120_000)));
+   await open(page, url); await status(page, copy.incomplete); assert.equal(line.asked, 0, name);
+   await open(page, url); await ended(page, target); assert.equal(line.asked, 1, name);
+  }
+ });
+ run("LINE's keys can't be read: no trip, the LINE sign-in stays", async at => {
+  const { page, line, server } = at;
+  await longAgo(at); server.keys = false;
+  await open(page, link("payment result")[2]); await status(page, copy.unavailable);
+  assert.deepEqual([line.asked, await signedIn(page)], [0, true]);
+  // Also when the one trip is used already.
+  await page.evaluate(() => sessionStorage.setItem("condola-line-entry-retry", String(Date.now())));
+  await open(page, link("vendor")[2]); await status(page, copy.unavailable); assert.deepEqual([line.asked, await signedIn(page)], [0, true]);
+  await page.evaluate(() => sessionStorage.clear());
+  server.keys = true; await open(page, link("payment result")[2]); await ended(page, pay); assert.equal(line.asked, 1);
+ });
+ run("inside LINE the page neither signs in nor out, and nobody gets a silent page", async at => {
+  const { page, calls } = at;
+  for (const [name, , url] of links) {
+   calls.length = 0; await open(page, url); await status(page, copy.unavailable);
+   assert.deepEqual([calls.filter(call => call !== "flows"), await page.title()], [["entry", "session"], ""], name);
+  }
+ }, true);
+}

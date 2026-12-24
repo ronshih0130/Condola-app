@@ -175,11 +175,14 @@ async function runUnifiedEntry(config, sdk) {
   return null;
  }
  if (!sdk.isLoggedIn() && !restored.searchParams.has("flow") && restored.searchParams.get("mode") !== "manage") return goToLine(sdk, entryLoginRedirect(config, restored));
+ // A message or a chosen account names its company. Inside LINE the proof is new with each opening, so the sign-in that follows
+ // is the only one to look at it there.
+ const later = (restored.searchParams.has("org") || restored.searchParams.has("flow")) && sdk.isInClient?.() === true;
  const response = await fetch("/api/line/entry", { method: "POST", credentials: "same-origin", cache: "no-store",
-  headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: restored.search, csrf: config.recoveredProof && !restored.searchParams.has("flow") ? "" : config.csrf, idToken: sdk.isLoggedIn() ? sdk.getIDToken() || "" : "", ...(config.alias ? { alias: config.alias } : {}), ...(config.entry === "sheet" ? { entry: "sheet" } : {}) }) });
+  headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: restored.search, csrf: config.recoveredProof && !restored.searchParams.has("flow") ? "" : config.csrf, ...(later ? {} : { idToken: sdk.isLoggedIn() ? sdk.getIDToken() || "" : "" }), ...(config.alias ? { alias: config.alias } : {}), ...(config.entry === "sheet" ? { entry: "sheet" } : {}) }) });
  if (!response.ok) {
   const error = response.status === 401 ? (await response.json().catch(() => null))?.error : null;
-  if (error === "invalid_line_token" && sdk.isLoggedIn() && !restored.searchParams.has("flow")) return goToLine(sdk, entryLoginRedirect(config, restored));
+  if (error === "invalid_line_token" && sdk.isLoggedIn()) return goToLine(sdk, entryLoginRedirect(config, restored));
   if (response.status === 401 && restored.searchParams.get("mode") === "manage"
       && (restored.searchParams.get("portal") ?? config.alias) === "tenant"
       && error === "reauth_required") {
@@ -607,12 +610,12 @@ async function runLinePortal(config, sdk) {
       const result = await post("/api/line/session", { flow, idToken: sdk.getIDToken(), csrf: config.csrf });
       reportFriendship(flow);
       if (landings.includes(result.next) || handoffReturnPath(config.persona, result.next)) {
-        if (config.unified && result.next !== "/v/liff/job" && !(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) return;
+        if (config.unified && result.next !== "/v/liff/job" && !(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) throw new Error("unavailable");
         location.assign(result.next);
       } else if (config.unified && result.next && (await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) {
         location.assign(signedInLanding(config.persona, result.next));
-      }
-    } catch { /* Existing Email entry remains available; no tokens enter URLs/storage/logs. */ }
+      } else if (config.unified) throw new Error("unavailable"); // This LINE account has no way in here.
+    } catch (error) { showLineStatus(document.getElementById("line-status"), error); } // Beside it stands the way by Email.
   }
 
   async function owner(config) {
@@ -661,15 +664,13 @@ async function runLinePortal(config, sdk) {
       const flow = config.flow ? { flow: config.flow } : await post("/api/line/flows", {
         purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}), csrf: config.csrf
       });
-      if (!flow) return;
-      const result = await post("/api/line/session", { flow: flow.flow, idToken: sdk.getIDToken(), csrf: config.csrf });
-      if (result) reportFriendship(flow.flow);
+      const result = flow && await post("/api/line/session", { flow: flow.flow, idToken: sdk.getIDToken(), csrf: config.csrf });
+      if (!result) throw new Error("unavailable");
+      reportFriendship(flow.flow);
       // Server and client allowlists apply; never copy tokens to navigation or storage.
-      if (config.unified && result?.next && !(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) return;
+      if (config.unified && !(result.next && (await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok)) throw new Error("unavailable");
       navigate(result);
-    } catch {
-      // Existing Email entry remains available after SDK/cookie failures.
-    }
+    } catch (error) { showLineStatus(document.getElementById("line-status"), error); } // Beside it stands the way by Email.
   }
 }
 

@@ -388,11 +388,13 @@ test("PLT-59 stale SDK entry retries logout/login once, expires guard and clears
  for (const [status, error] of [[401, "reauth_required"], [400, "invalid_request"], [500, "invalid_line_token"]] as const) {
   response = Response.json({ error }, { status }); await run(); assert.equal(calls.length, 6);
  }
- // Neither logged-in nor logged-out flow entry retries; ordinary logged-out entry logs in.
+ // Spec-Change: a chosen account (flow) has the same one trip as the other addresses, and comes back to that flow.
+ // Logged out it doesn't retry; ordinary logged-out entry logs in.
  sandbox.location.href = "https://local.test/liff?portal=tenant&flow=" + "a".repeat(43);
  response = Response.json({ error: "invalid_line_token" }, { status: 401 });
  panel.innerHTML = "pending";
- await run(); assert.equal(calls.length, 6); assert.equal(panel.innerHTML, sandbox.config.fallbackPanel);
+ await run(); assert.deepEqual(calls.splice(6), ["logout", "login:" + sandbox.location.href]); assert.equal(panel.innerHTML, "pending");
+ await run(); assert.deepEqual(calls.splice(6), ["logout"]); assert.equal(panel.innerHTML, sandbox.config.fallbackPanel);
  loggedIn = false; panel.innerHTML = "pending";
  await run(); assert.equal(calls.length, 6); assert.equal(panel.innerHTML, sandbox.config.fallbackPanel);
  sandbox.location.href = "https://local.test/liff?portal=tenant";
@@ -714,4 +716,20 @@ test("PLT-78-AC4 a sign-in returns to the address it began at, from a list of tw
  assert.equal(signedIn[0], "/api/line/entry sheet"); assert.equal(signedIn.at(-1), sheetNext); assert.equal((await start("/liff", undefined, query, true)).calls[0], "/api/line/entry undefined");
  for (const search of [`?portal=tenant&flow=${"a".repeat(43)}`, `?handoff=${"a".repeat(43)}`]) for (const loggedIn of [true, false])
   assert.deepEqual(await start("/liff/sheet", "sheet", search, loggedIn), { calls: [], panel: "fallback" }, search);
+});
+
+test("PLT-34-AC4 when LINE's keys can't be read the answer is the general one, and every refused proof has the same answer", async () => {
+ const { generateKeyPairSync, sign } = await import("node:crypto"), { verifyLoginToken, rejectLine } = await import("./login-token"), { lineResponse } = await import("./login-routes");
+ const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" }), at = Math.floor(Date.now() / 1000);
+ const token = (claims: object = {}) => {
+  const raw = [{ alg: "ES256", kid: "fixture" }, { iss: "https://access.line.me", aud: "channel", sub: "U" + "a".repeat(32), iat: at - 1, exp: at + 300, ...claims }].map(v => Buffer.from(JSON.stringify(v)).toString("base64url")).join(".");
+  return `${raw}.${sign("sha256", Buffer.from(raw), { key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
+ };
+ const keys = (async () => Response.json({ keys: [{ ...publicKey.export({ format: "jwk" }), kid: "fixture" }] })) as unknown as typeof fetch;
+ const answer = async (idToken: string, fetcher: typeof fetch) => { const r = await lineResponse(async () => Response.json(await verifyLoginToken(idToken, "x", "channel", undefined, Date.now(), fetcher))); return [r.status, await r.text(), [...r.headers]]; };
+ const general = await lineResponse(async () => rejectLine(503, "line_unavailable")), unread = [general.status, await general.text(), [...general.headers]];
+ for (const fetcher of [async () => { throw new Error("no answer"); }, async () => new Response("", { status: 500 }), async () => new Response("no json")]) assert.deepEqual(await answer(token(), fetcher as unknown as typeof fetch), unread);
+ assert.equal((await answer(token(), keys))[0], 200);
+ const refused = await answer(token({ iat: at - 7200, exp: at - 3600 }), keys); assert.deepEqual(refused.slice(0, 2), [401, '{"error":"invalid_line_token"}']);
+ for (const other of [token({ aud: "another" }), token().slice(0, -4) + "AAAA", "not.a.proof", ""]) assert.deepEqual(await answer(other, keys), refused);
 });

@@ -51,12 +51,15 @@ export function chooseBoundContext(rows: BoundContext[], last?: { org_id: string
  const previous = last && contexts.find(row => row.org_id === last.org_id && row.persona === last.persona);
  return { context: previous || ordered[0].context, showSwitch: contexts.length + staffCount > 1 && !previous };
 }
-export async function resolveBoundLineEntry(admission: EntryAdmission, idToken: string, sessionToken?: string, resolve: SecretResolver = resolveLocalLineSecret, persona?: LinePersona) {
- const ch = admission.channel;
+/** LINE's proof at the opening of the page. An old one is `invalid_line_token`, and the page may ask LINE once. */
+async function entrySubject(ch: EntryAdmission["channel"], idToken: string, resolve: SecretResolver) {
  const secret = await resolve(ch.login_channel_secret_ref);
  if (!secret?.secret || !secret.identityPepper) rejectLine(503, "line_unavailable");
- const subject = await verifyLoginToken(idToken, secret.secret, ch.login_channel_id);
- const hash = providerUserHash(ch.line_provider_id, subject, secret.identityPepper);
+ return { subject: await verifyLoginToken(idToken, secret.secret, ch.login_channel_id), identityPepper: secret.identityPepper };
+}
+export async function resolveBoundLineEntry(admission: EntryAdmission, idToken: string, sessionToken?: string, resolve: SecretResolver = resolveLocalLineSecret, persona?: LinePersona) {
+ const ch = admission.channel, { subject, identityPepper } = await entrySubject(ch, idToken, resolve);
+ const hash = providerUserHash(ch.line_provider_id, subject, identityPepper);
  return lineTransaction(async c => {
   const rows = (await c.query<BoundContext>('SELECT ctx.*,o.name AS company FROM app.b033_liff_bound($1,$2) ctx JOIN organizations o ON o.id=ctx.org_id', [ch.id, hash])).rows;
   const last = (await c.query<{ org_id: string; persona: LinePersona }>('SELECT * FROM app.b033_liff_preference($1,$2)', [ch.id, hash])).rows[0];
@@ -68,7 +71,7 @@ export async function resolveBoundLineEntry(admission: EntryAdmission, idToken: 
   if (admission.scopes.some(scope => scope.org_id === selected.context.org_id && scope.persona === selected.context.persona)) {
    await rememberVerifiedRecipientOn(c, {
     orgId: selected.context.org_id, channelId: ch.id, persona: selected.context.persona,
-    providerId: ch.line_provider_id, subject, identityPepper: secret.identityPepper,
+    providerId: ch.line_provider_id, subject, identityPepper,
    });
   }
   return selected;
@@ -88,12 +91,12 @@ export function lineEntryPanel(config: PortalBootstrap, locale: Locale) {
   + (config.purpose === "manage" ? `<button id="line-unlink" type="button">${esc(copy.unlink)}</button><button id="line-revoke" type="button">${esc(copy.revoke)}</button>` : "")
   + `<p id="line-status" role="status" data-contact-company="${esc(copy.contactCompany)}" data-unavailable="${esc(copy.unavailable)}" data-wait="${esc(t("i_portal_invite_locked"))}" hidden>${esc(copy.unavailable)}</p>`;
 }
-export async function resolveLiffEntry(input: { selectors: LiffSelectors; admission: EntryAdmission; proof: BrowserProof; idToken?: string; sessionToken?: string; recovered?: boolean }) {
+export async function resolveLiffEntry(input: { selectors: LiffSelectors; admission: EntryAdmission; proof: BrowserProof; idToken?: string; sessionToken?: string; recovered?: boolean }, resolve: SecretResolver = resolveLocalLineSecret) {
  if (input.recovered && input.selectors.kind !== "flow") rejectLine(403, "csrf");
  if (input.selectors.kind === "handoff") rejectLine(400, "invalid_request");
  let selectors = input.selectors, selected: Awaited<ReturnType<typeof resolveBoundLineEntry>> = null;
  if (selectors.kind === "bare" || selectors.kind === "persona") {
-  selected = await resolveBoundLineEntry(input.admission, input.idToken ?? "", input.sessionToken, undefined, selectors.kind === "persona" ? selectors.portal : undefined);
+  selected = await resolveBoundLineEntry(input.admission, input.idToken ?? "", input.sessionToken, resolve, selectors.kind === "persona" ? selectors.portal : undefined);
   if (!selected) return { kind: "unavailable" as const };
   selectors = { kind: "portal", portal: selected.context.persona, org: selected.context.org_id };
  }
@@ -137,6 +140,10 @@ export async function resolveLiffEntry(input: { selectors: LiffSelectors; admiss
   if (askFriend) bootstrap.askFriend = true;
   return { kind: "portal" as const, config: bootstrap };
  });
+ // The address names a company or a sign-in that has begun. The page signs in with this proof next, so an old one is said here.
+ // Who it is, and whether this company and role are theirs, is still decided by that sign-in (exchangeLineSession).
+ if (config.kind === "portal" && !selected && input.idToken && config.config.purpose === "login" && !config.config.verified && !config.config.vendorMatch)
+  await entrySubject(input.admission.channel, input.idToken, resolve);
  if (config.kind === "portal" && selected) {
   const f = await createLineFlow({ purpose: "login", orgId: selected.context.org_id, persona: selected.context.persona,
    ...(config.config.vendorMatch ? { vendorMatch: "true" } : {}) }, input.proof,
