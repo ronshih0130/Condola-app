@@ -373,7 +373,22 @@ import { cookies } from "next/headers";
         source = exact(source, ' lineDone={<VendorLineDone locale={prefs.locale} line={line} returned={lineReturned} />} line={lineSection}', "");
         return exact(source, "    const caseMatch = showLine ?", "    const caseMatch = await vendorLineEntryEnabled(token, true) ?");
       };
-      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(withoutVisitWaits(withoutUnsaidLink(withoutPhotoSentences(withoutVen33(withoutCostSent(source)))))))))))
+      // Spec-Change: MGT-206-AC6 (Design 2026-12-23): on the RV case one more token read, whether this vendor's own report closed the
+      // repair; then the page says so. Undo exactly those three edits first.
+      const withoutClosedByReport = (source: string) => {
+        for (const [before, after] of [
+          ["import { loadVendorDone, loadVendorReopenFacts } from", "import { loadVendorReopenFacts } from"],
+          [`    // MGT-206-AC6: closed by this vendor's own report, not by the company. Without an answer the page says neither.
+    const closedByReport = stage === "closed" && (await loadVendorDone(token).catch(() => null))?.closedByThisJob === true;
+`, ""],
+          [" closedByReport={closedByReport}", ""],
+        ]) {
+          assert.equal(source.split(before).length, 2, `exact reviewed MGT-206-AC6 edit occurs once: ${before}`);
+          source = source.replace(before, after);
+        }
+        return source;
+      };
+      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(withoutVisitWaits(withoutUnsaidLink(withoutPhotoSentences(withoutVen33(withoutCostSent(withoutClosedByReport(source))))))))))))
         // B-066 (VEN-19-AC1, AC8, AC10, AC11): one import and one prop spread from the same case read.
         .replace('import { b066CaseProps } from "@/server/b066-estimate-versions";\n', "")
         .replace(' {...b066CaseProps(vendorCase.value)} /> :', ' /> :')

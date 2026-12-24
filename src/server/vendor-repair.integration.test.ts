@@ -214,6 +214,39 @@ describe("vendor repair dispatch", { concurrency: false }, () => {
     }
   });
 
+  test("Design 2026-12-24: the form to share starts with what staff shared last, never with the tenant's words", async () => {
+    const title = `repair-share-again-${randomUUID()}`, admin = staff(USERS.admin, "admin"), lease = await leaseFor(USERS.tenant2), names = [`${title}-first`, `${title}-next`];
+    const saved = await svc(null, c => c.query("SELECT feature_flags::text FROM organizations WHERE id = $1", [ORG]));
+    try {
+      __setVendorLinkKillSwitchForTests(true);
+      await svc(null, c => c.query(`UPDATE organizations SET feature_flags = feature_flags ||
+        '{"brand_v2":true,"brand_v3":true,"vendor_link":true,"vendor_dispatch":true}'::jsonb WHERE id = $1`, [ORG]));
+      const make = () => createTicket(tenant(USERS.tenant2), { leaseId: lease.id, category: "plumbing", title, description: "Tenant words, call 0900" });
+      const ticketId = await make(), other = await make();
+      const offered = async (id = ticketId) => (await loadVendorDispatch(admin, id, ORIGIN))?.job?.sharing?.description;
+      const send = async (id: string, name: string) => {
+        const vendorId = await addVendor(admin, id, { name, phone: "0912000333", trade: "water" });
+        return (await dispatchVendor(admin, id, { vendorId, vendorName: "", vendorPhone: "", contactWindow: "Monday" }, ORIGIN)).jobId;
+      };
+      const first = await send(ticketId, names[0]);
+      assert.equal(await offered(), undefined, "nothing was shared yet");
+      await approveVendorSharing(admin, ticketId, first, { description: "Staff words", attachmentIds: [] });
+      await approveVendorSharing(admin, ticketId, first, { description: "Staff words, corrected", attachmentIds: [] });
+      assert.equal(await offered(), "Staff words, corrected");
+      await revokeVendorJob(admin, ticketId, first);
+      await send(ticketId, names[1]);
+      const again = (await loadVendorDispatch(admin, ticketId, ORIGIN))?.job?.sharing;
+      assert.deepEqual([again?.approved, again?.description], [false, "Staff words, corrected"], "offered again, and not shared until staff confirm it");
+      await send(other, names[1]);
+      assert.equal(await offered(other), undefined, "another repair has its own");
+    } finally {
+      __setVendorLinkKillSwitchForTests(null);
+      await svc(null, c => c.query("UPDATE organizations SET feature_flags = $2::jsonb WHERE id = $1", [ORG, saved.rows[0].feature_flags]));
+      await cleanup(title);
+      await svc(null, c => c.query("DELETE FROM contacts WHERE org_id = $1 AND display_name = ANY($2::text[])", [ORG, names]));
+    }
+  });
+
   test("permissions, expiry, revocation, and the owner expense", async () => {
     const title = `師傅派工${Date.now()}`;
     const wang = await leaseFor(USERS.tenant2);

@@ -177,8 +177,14 @@ test("after-start 12/24: both who signed read the total that waits for the lease
   for (const one of [first, second]) assert.equal((await page(one)).leaseWaitingMinor, 1000);
   const lives = await page(occupant);
   assert.equal("leaseWaitingMinor" in lives, false); assert.equal(lives.ownOnly, true);
-  // Neither signer's page has the other one's amount on its own.
-  assert.doesNotMatch(JSON.stringify(await page(first)), /(?<!\d)400(?!\d)/); assert.doesNotMatch(JSON.stringify(await page(second)), /(?<!\d)600(?!\d)/);
+  // Neither signer's page has the other one's amount on its own. Random ids and times of day can hold the same digits, so they go first.
+  const amount = (minor: number) => new RegExp(`(?<!\\d)${minor}(?!\\d)`);
+  const text = (view: object) => JSON.stringify(view).replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, "").replace(/\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d(?::?\d\d)?)?/g, "");
+  for (const [one, others] of [[first, 400], [second, 600]] as const) {
+    const view = await page(one); assert.doesNotMatch(text(view), amount(others));
+    assert.doesNotMatch(text({ ...view, id: `f294ea41-${others}c-4759-9ae8-241a35b7e4d2`, at: `2026-12-24T06:55:00.${others}Z`, saved: `2026-12-24 06:55:00.${others}+00` }), amount(others));
+    for (const extra of [others, String(others), [1, others], `此份租約已回報 NT$${others}，等待確認。`]) assert.match(text({ ...view, extra }), amount(others));
+  }
   // Their terms are accepted, so it's their part in the lease that decides.
   for (const one of [guarantor, stranger]) {
     await db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)",

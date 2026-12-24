@@ -156,6 +156,31 @@ test("nothing speaks of a visit or a valid link while the vendor can't act on it
   assert.doesNotMatch(gone, /尚未約定/); assert.match(unread, /尚未約定/);
   const open = page({ detail: detail("assigned"), relay: relay("v", "do_repair"), dispatch: with_({}), visit: visit("none") });
   assert.match(open, /連結有效至/); assert.match(open, /記下電話約好的時間/);
+  // Design 2026-12-24: the reason stands in place of the button, once.
+  assert.equal(unread.split("尚未把連結傳給廠商。請先確認分享內容。").length, 2);
+  for (const over of [{ revoked: true, linkOpen: false }, { linkOpen: false, expiresAt: "2026-12-01 01:00:00+00" }]) for (const why of [null, "blocked_link"]) {
+    const closed = page({ detail: detail("assigned", { assigned_vendor_name: "示範水電" }), relay: relay("v", "do_repair", false, why), dispatch: with_(over), visit: visit("none") });
+    assert.equal(closed.split("廠商的連結已失效，要重新分享或重新派工。").length, 2); assert.doesNotMatch(closed, /記下電話約好的時間|等廠商提時間/);
+  }
+  // Staff who may not open photos don't get the sharing, a vendor can be noted without a job, and a time that was offered can still be accepted.
+  const noted = { detail: detail("assigned", { assigned_vendor_name: "示範水電" }), visit: visit("none") };
+  for (const view of [page({ ...noted, relay: relay("v", "do_repair", false, "blocked_unshared"), dispatch: with_({ sharing: undefined }) }), page({ ...noted, relay: relay("m", "dispatch", true), dispatch: { job: null, vendors } })])
+    assert.doesNotMatch(view, /記下電話約好的時間|等廠商提時間/);
+  const offered = page({ ...noted, visit: visit("question", { start: at }), relay: relay("v", "do_repair"), dispatch: with_({ linkOpen: false, expiresAt: "2026-12-01 01:00:00+00" }) });
+  assert.match(offered, /等租客確認/); assert.doesNotMatch(offered, /記下電話約好的時間/);
+  // MGT-146-AC2: only the visit's own read knows that the vendor hasn't accepted yet.
+  const waits = { detail: detail("assigned"), relay: relay("v", "do_repair"), dispatch: with_({}) };
+  for (const notice of [null, "vendor"] as const) {
+    const view = page({ ...waits, visit: visit("none", { refusal: "undecided" }), visitNotice: notice });
+    assert.equal(view.split("示範水電尚未接單。接單後才能約到場時間。").length, 2); assert.doesNotMatch(view, /記下電話約好的時間|等廠商提時間/);
+    assert.match(page({ ...waits, visit: visit("none"), visitNotice: notice }), /記下電話約好的時間/);
+  }
+  // It is what everybody waits for; when it is somebody else's turn it stands once below.
+  assert.equal(staffRepairTurn(props({ ...waits, visit: visit("none", { refusal: "undecided" }) })).say, "示範水電尚未接單。接單後才能約到場時間。");
+  const theirs = page({ ...waits, relay: relay("o", "approve_estimate"), visit: visit("none", { refusal: "undecided" }) });
+  assert.match(theirs, /等屋主核准估價/); assert.equal(theirs.split("示範水電尚未接單。接單後才能約到場時間。").length, 2);
+  const checking = page({ ...noted, detail: detail("in_progress"), relay: relay("m", "confirm_cost", true), dispatch: with_({ linkOpen: false, expiresAt: "2026-12-01 01:00:00+00", reported: true, reportedCost: "100000", cost: "check" }) });
+  assert.doesNotMatch(checking, /要重新分享或重新派工|記下電話約好的時間/, "nothing can be dispatched while the cost waits");
 });
 
 test("a cancelled join, a failed read and a missed LINE message each say what to do", () => {
@@ -182,6 +207,10 @@ test("the panels send the fields of the 3.0 page", () => {
   const share = { detail: detail("assigned"), relay: relay("v", "do_repair", false, "blocked_unshared"), dispatch: with_({ sharing: unshared }), query: { sheet: "sharing" } };
   assert.deepEqual(names(page(share), "vendor-sharing-form"), names(old(share.dispatch), "vendor-sharing-form"));
   assert.doesNotMatch(page(share), /checked=""/); // nothing is shared unless staff tick it
+  // Design 2026-12-24: what staff shared before is there again; the tenant's words are not.
+  const before = { ...share, dispatch: with_({ sharing: { ...unshared, description: "請看冷氣" } }) };
+  for (const out of [page(before), old(before.dispatch)]) assert.match(out, /name="description"[^>]*>請看冷氣<\/textarea>/);
+  assert.match(page(share), /name="description"[^>]*><\/textarea>/);
   const route = readFileSync("src/app/m/tickets/[id]/page.tsx", "utf8"), form = route.slice(route.indexOf('data-testid="repair-record"'), route.indexOf('data-testid={canWrite ? "repair-save"'));
   const inPage = [...form.matchAll(/\bname="([^"]+)"/g)].map(m => m[1]).filter(name => name !== "vendorName"); // 2.0 only
   const record = page({ query: { sheet: "record" }, can: { write: true, post: false, photos: true, progress: true } });
