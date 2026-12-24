@@ -6,6 +6,7 @@ import { joinedContactSql } from "./esign/create-signing-state";
 import { liveSessionSql, OPEN_VERSION_SQL, signingMemberSql } from "./esign/v3";
 import { FlowError } from "./errors";
 import { LIVE_CONTACT_INVITE_SQL } from "./invite-card";
+import { leaseHoldsHomeSql } from "./lease-last-day";
 import { consentCoversCurrent } from "./consent";
 import { can } from "./perms";
 import { roomInviteFlagSql, roomInviteTargetSql } from "./portal-tenant-gate";
@@ -23,8 +24,8 @@ const AFTER_SIGNING_DAYS = 14;
  *   not be finished. The lease page says who has not joined.
  * - A paper contract that was voided makes the lease unsigned again (active, signed_at kept). One recorded or
  *   signed after that counts from its own day: signed_at keeps the first.
- * - A joined room counts as on the tenant's page (tenantRoomAssociationSql): no current lease there, joined after their last
- *   lease there ended by the property's own calendar. A lease elsewhere says nothing: a tenant may be changing rooms. */
+ * - A joined room counts as on the tenant's page (tenantRoomAssociationSql): no lease there that keeps it (leaseHoldsHomeSql), joined
+ *   after their last lease there ended by the property's own calendar. A lease elsewhere says nothing: a tenant may be changing rooms. */
 export const LEASE_STEPS_SQL = `WITH recorded AS MATERIALIZED (
     SELECT DISTINCT lease_id FROM lease_signatures
      WHERE org_id=$1 AND status='signed' AND signed_at > clock_timestamp() - interval '${AFTER_SIGNING_DAYS} days'
@@ -74,12 +75,12 @@ export const LEASE_STEPS_SQL = `WITH recorded AS MATERIALIZED (
      WHERE ${roomInviteFlagSql("$1::uuid")} AND c.is_tenant AND c.archived_at IS NULL
        AND p.archived_at IS NULL AND u.archived_at IS NULL AND r.archived_at IS NULL
        AND (u.rental_mode='whole_unit' OR r.id IS NOT NULL)
-       AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.org_id=u.org_id AND l.unit_id=u.id AND l.status NOT IN ('ended','terminated','cancelled')
+       AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.org_id=u.org_id AND l.unit_id=u.id AND ${leaseHoldsHomeSql("l")}
          AND (r.id IS NULL OR l.target_room_id=r.id OR l.target_unit_id=u.id))
-       -- A lease made for them here since they joined answers this row, also once it is cancelled or over (AC2).
+       -- A lease made for them here since they joined answers this row, also once it is cancelled or over (AC2). Nor for whoever still has one here.
        AND NOT EXISTS (SELECT 1 FROM lease_parties lp JOIN leases l ON l.id=lp.lease_id AND l.org_id=lp.org_id
          WHERE lp.org_id=$1 AND lp.contact_id=c.id AND (
-           l.unit_id=u.id AND (a.at IS NULL OR l.created_at>=a.at)
+           l.unit_id=u.id AND (a.at IS NULL OR l.created_at>=a.at OR l.status NOT IN ('ended','terminated','cancelled'))
            OR l.unit_id=u.id AND (r.id IS NULL OR l.target_room_id IS NULL OR l.target_room_id=r.id) AND l.status IN ('ended','terminated') AND coalesce((a.at AT TIME ZONE p.timezone)::date
              <= coalesce(l.moved_out_on,l.terminated_on,l.end_date), true)))
      ORDER BY a.contact_id, a.unit_id, a.at DESC NULLS LAST)

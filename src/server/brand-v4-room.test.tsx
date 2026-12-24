@@ -102,7 +102,7 @@ test("host: 4.0 only with the switch on, for loading, the page and both kinds of
       "server/queries": { propertyDetail: async () => ({ byRoomUnits: [] }), spaceRepairs: async () => [] },
       "server/mgt172-room-rows": { mgt172MoneyAllowed: () => true, readMgt172RoomRows: async () => rows }, "server/b057-daily-ops-flags": { dailyOpsPanelEnabledForOrg: async () => false },
       "server/perms": { can: () => true, noPermHref: () => null }, "server/errors": { FlowError: class extends Error {}, logServerError: () => {} }, "server/record-archive": { archiveScope: () => ({}) },
-      "overview-data": { readPropertyOverview: async () => ({ urgencyFacts: [] }) }, "audit-log": { AuditHistory: () => null }, "archive/controls": { ArchiveEntryV3: () => null },
+      "server/next-tenant": { readNextTenant: async () => null }, "overview-data": { readPropertyOverview: async () => ({ urgencyFacts: [] }) }, "audit-log": { AuditHistory: () => null }, "archive/controls": { ArchiveEntryV3: () => null },
     };
     const compiled = { exports: {} as { mgt178RoomPage: (...args: unknown[]) => Promise<Page> } };
     new Function("require", "exports", "module", source)((name: string) => stubs[Object.keys(stubs).find(key => name.endsWith(key)) ?? ""] ?? real(name), compiled.exports, compiled);
@@ -113,4 +113,19 @@ test("host: 4.0 only with the switch on, for loading, the page and both kinds of
   assert.deepEqual(await draw(false), [Mgt178RoomLoading, Mgt178RoomView]); assert.deepEqual(await draw(true), [RoomLoadingV4, RoomV4]);
   assert.deepEqual(await draw(false, "body"), [Mgt178RoomLoading, Mgt178RoomError]); assert.deepEqual(await draw(true, "body"), [RoomLoadingV4, RoomErrorV4]);
   assert.deepEqual(await draw(false, "space"), [Mgt178RoomError]); assert.deepEqual(await draw(true, "space"), [RoomErrorV4]);
+});
+
+test("the next tenant, while the present one has a recorded move-out day: invite, or who was invited or joined with 「建立租約」, in both looks", () => {
+  const people = (state?: "pending" | "joined") => ({ model: { next: { callingCode: "+886", people: state ? [{ contactId: "c1", name: "下一位", state, tenantPage: true }] : [] } } });
+  for (const look of [v3, v4]) {
+    const part = (over: Over) => { const out = look(over), at = out.indexOf('data-testid="next-tenant"'); return at < 0 ? null : out.slice(at, out.indexOf("</section>", at)); };
+    assert.equal(part({}), null, "without a recorded day the page is as it was");
+    const invited = part(people())!; assert.match(invited, /可以先為下一位租客建立租約，起租日最早為搬離日的隔天。/);
+    assert.match(invited, /邀請租客/); assert.doesNotMatch(invited, /leases\/new/);
+    for (const [state, words] of [["pending", "已邀請・尚未加入"], ["joined", "已加入・尚未建立租約"]] as const) {
+      const out = part(people(state))!;
+      assert.ok(out.includes(`下一位・${words}`)); assert.match(out, /href="\/m\/leases\/new\?roomId=r1&amp;tenantId=c1"[^>]*>建立租約</); assert.match(out, /href="\/m\/tenants\/c1"/);
+      assert.doesNotMatch(out, /mgt172-room-invite-open/, "one person at a time, as in the room's row");
+    }
+  }
 });

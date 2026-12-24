@@ -157,6 +157,18 @@ test("a room somebody has a lease for, and a tenant whose last lease ended after
   assert.deepEqual(await step({ person: second.id }), ["create", "另一位", false]);
 });
 
+test("a tenant who joined a room whose present tenant has a recorded move-out day needs a lease; whoever still lives there doesn't", async () => {
+  const at = await room(), living = await tenant("現住租客", true), coming = await tenant("下一位租客", true);
+  for (const person of [living, coming]) await invite(person, { room: at.id }, "accepted");
+  const id = await lease([living], "active", "fully_signed", "300 days", at);
+  assert.equal(await step({ person: coming.id }), null, "no day is recorded");
+  await query("UPDATE leases SET created_at=now()-interval '300 days',start_date='2025-01-01',moved_out_on='2032-06-30',end_date='2033-01-01' WHERE id=$1", [id]);
+  assert.deepEqual(await step({ person: coming.id }), ["create", "下一位租客", false], "the day is recorded");
+  assert.equal(await step({ person: living.id }), null);
+  await query("UPDATE leases SET moved_out_on=NULL WHERE id=$1", [id]);
+  assert.equal(await step({ person: coming.id }), null, "the day is removed again");
+});
+
 test("whether a tenant joined after their last lease ended goes by the property's own calendar, on 今天 and on the tenant's page", async () => {
   // 20:00 UTC on 10 November: still the 10th in Los Angeles, already the 11th in Taipei. The last lease ended on the 10th.
   for (const [zone, again] of [["America/Los_Angeles", false], ["Asia/Taipei", true]] as const) {
