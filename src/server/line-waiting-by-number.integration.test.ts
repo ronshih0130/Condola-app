@@ -186,7 +186,7 @@ test("the same messages come back in the same order and the same ones are closed
   const pick = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; };
   const one = <T,>(...values: T[]) => values[pick(values.length)];
   const seen = { closed: new Map<string, number>(), back: 0, asked: 0, kinds: new Set<string>(), foreign: 0, held: 0 };
-  for (let round = 0; round < 60; round++) {
+  for (let round = 0; round < 100; round++) {
     const kinds = Object.keys(KINDS) as Kind[], shared = [randomUUID(), randomUUID()];
     // Two companies, some messages about the same number, and some whose person or event is another company's.
     const rows = Array.from({ length: 4 + pick(24) }, (): Row => {
@@ -235,11 +235,13 @@ test("the same messages come back in the same order and the same ones are closed
 });
 
 for (const [what, wrong] of [["person", { person: ORG2_ID }], ["event", { event: ORG2_ID }], ["person and the event", { person: ORG2_ID, event: ORG2_ID }]] as const)
-  test(`a message whose ${what} belong${what === "person and the event" ? "" : "s"} to another company: neither company gets it back or closes it`, async () => {
+  test(`a message whose ${what} belong${what === "person and the event" ? "" : "s"} to another company: neither company gets it back${what === "event" ? ", and only a no of the message's own person closes it" : " or closes it"}`, async () => {
     const claims = await wait([{ ...wrong }, { ...wrong, who: "noResult" }, { ...wrong, kind: "payment_report_withdrawn" }, { ...wrong, kind: "visit_proposed" }]);
-    for (const org of [ORG_ID, ORG2_ID]) {
-      const { result } = await undone(async () => [await page("b120_pending", 100, org), await sweep("f14_suppress_handoff_queue", org), (await q("SELECT DISTINCT status FROM app.b120_handoff_deliveries WHERE claim_id=ANY($1::uuid[])", [claims])).rows]);
-      assert.deepEqual(result, [[], [], [{ status: "pending" }]], org);
+    const closed = async () => (await q("SELECT claim_id::text,reason FROM app.b120_handoff_deliveries WHERE claim_id=ANY($1::uuid[]) AND status<>'pending'", [claims])).rows;
+    for (const org of [ORG_ID, ORG2_ID]) for (const [list, sweeps] of [["b120_pending", "f14_suppress_handoff_queue"], ["old_pending", "old_sweep"]] as const) {
+      const { result } = await undone(async () => [await page(list, 100, org), await sweep(sweeps, org), await closed()]);
+      const saidNo = what === "event" && org === ORG_ID ? [{ claim_id: claims[1], reason: "suppressed_by_preference" }] : [];
+      assert.deepEqual(result, [[], [], saidNo], `${list}, ${org}`);
     }
     await over();
   });
