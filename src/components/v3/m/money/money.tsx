@@ -13,6 +13,7 @@ import { adjacentMoneyMonth, isMoneySummaryTab, moneyReadStatus, moneyBillMatche
 import type { MoneyChangeLines } from "../../../../server/b117-money-lines";
 import { formatDate, moneyLabel } from "../../../../server/format";
 import { displaySampleName } from "../../../../server/sandbox-data";
+import type { MoneyWay } from "../../../../server/money-ways";
 import { can } from "../../../../server/perms";
 import type { Session } from "../../../../server/types";
 import { ErrorBanner } from "../../../ui";
@@ -33,7 +34,7 @@ import type { RejectedHistory } from "../../../../server/b169-history";
 import { ManagerStatusTag } from "../status-tag";
 
 const tabs = ["all", "yours", "overdue", "future", "paid"] as const;
-export function MoneyPage({ session, month, tab, bills, reports, error, cursor, notice: landingNotice, highlight, changes, leaseEnd, payConfirm = false, panel = null, emptyMonth = null, confirmed = null, rejectedToast = false, rejectedRetryHref, rejectedHistory = null, billHistory, proxyAudit, close }: {
+export function MoneyPage({ session, month, tab, bills, reports, error, cursor, notice: landingNotice, highlight, changes, leaseEnd, payConfirm = false, panel = null, emptyMonth = null, confirmed = null, rejectedToast = false, rejectedRetryHref, rejectedHistory = null, billHistory, proxyAudit, close, ways = [] }: {
   /** MGT-200-AC6: the closing month (YYYY-MM) when 月結 sent staff here: 「前往月結」 goes back to it. */
   close?: string;
   proxyAudit?: ProxyMoneyAudit;
@@ -51,6 +52,8 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   panel?: React.ReactNode;
   /** B-057 S4 (MGT-126-AC6): the line for a month with no bills, e.g. 「11 月沒有應繳的帳單。」 (set with payConfirm). */
   emptyMonth?: string | null;
+  /** MGT-232: the links after 「待確認繳款」 that this person gets (moneyWays). */
+  ways?: readonly MoneyWay[];
   /** MGT-195-AC2/AC3: the line after confirming a payment in the panel. */
   confirmed?: React.ReactNode;
   /** MGT-169-AC3 (R35-REJ-DONE, set with payConfirm): the one-shot 「此筆回報未通過，租客會在 App 看到原因。」. */
@@ -163,6 +166,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
     <td data-label={copy.source}>{edited(report) ?? copy.tenantReport}{report.bankTransactionId ? `・${copy.bank}` : ""}</td>
     <td data-label={copy.turn}>{reportDetails(report)}</td>
   </tr>;
+  const inbox = can(session, "pay.record") && <Link href="/m/payments/list">{t("i_nav_inbox")}</Link>;
   return <div className="v3-money" data-testid="money-v3" data-month={month}>
     {landingNotice}
     {proxyAudit?.doneOwner && <>
@@ -179,7 +183,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
     <ErrorBanner t={t} error={error} />
     {error && error !== "errors.firstBillCustodianMissing" && error !== "errors.firstBillDepositReversalRefused" && <Link href={returnTo}>{brandV3TodayCopy(locale).retry}</Link>}
     {close && can(session, "month.close") && <Link href={`/m/close?month=${close}`} data-testid="money-to-close">{copy.toClose}</Link>}
-    {can(session, "pay.record") && <Link href="/m/payments/list">{t("i_nav_inbox")}</Link>}
+    {ways.length ? <div className="v3-money-ways">{inbox}{ways.map(way => <Link key={way.key} href={way.href} data-testid={`money-to-${way.key}`}>{way.label}</Link>)}</div> : inbox}
     <header className="v3-money-lead"><h1>{bills.state === "ready"
       ? text("headline", { month: Number(month.slice(5)), total: bills.counts.all, paid: bills.counts.paid })
       : brandV3NavigationCopy(locale).money}</h1>{supporting && <p data-testid="money-supporting">{supporting}</p>}</header>
