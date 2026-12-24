@@ -137,7 +137,7 @@ flags:
 
   unit_qr_signup:
     owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
     global_kill: "platform_settings.unit_qr_signup enabled must be boolean true and allowed_org_ids an array containing this organization"
@@ -666,7 +666,6 @@ flags:
     org_override: "organizations.feature_flags.notification_events_v2 must be strict boolean true"
     activation: "local synthetic events and capture only; delivery attempts also require notification_delivery_v2; no real transport or hosted activation"
 
-
   upload_recovery:
     owner: Ron
     expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
@@ -871,15 +870,6 @@ flags:
     global_kill: "no platform_settings row; read only together with tenant_thread_create (src/server/b3-today-kinds.ts TODAY_KIND_FLAGS.reply), whose OFF disables it"
     org_override: "organizations.feature_flags.today_dash_msg_reply must be boolean true; missing or non-boolean is OFF (src/server/b3-today-kinds.ts)"
     activation: "B-042d-D4 今天 single 待你回覆 row (tenant threads only). Registered OFF per CEO ruling 2026-11-21 16:55 PST, with B-064; turning it ON waits for B-072 and staging QA, then a per-flag QA verdict and CEO exact-SHA GO for Ron's internal organizations; 0 outbound; rollback = org override to OFF"
-
-  today_dash_msg_reply_parties:
-    owner: Ron
-    expires_at: "2026-12-31T18:00:00-08:00 PT (America/Los_Angeles)"
-    default: false
-    ring: internal
-    global_kill: "no platform_settings row; no code reads it yet"
-    org_override: "organizations.feature_flags.today_dash_msg_reply_parties must be boolean true (key per OQ-B064-01)"
-    activation: "B-064 MGT-121-AC8: registered doc-only; nothing reads it, so 今天 keeps the tenant-only 待你回覆 row. MGT-121-AC2 (owner / vendor counts) stays release-blocked until B-023 owner and vendor threads exist (OQ-B064-02); no ON before that, a QA verdict and a CEO exact-SHA GO; 0 outbound"
 
   lease_end_invoices:
     owner: Ron
