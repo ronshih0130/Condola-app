@@ -309,11 +309,11 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     });
   }
   /** MGT-170-AC8: a line for this period, saved with the draft like every other line. The amount is left to staff. */
-  function addByHand(registrationId:string,note:string){lastFailed.current=null;setSaveFailed(false);sendId.current='';setToast('');setLines(ls=>[...ls,{clientId:uid(),category:c.electricityCategory,amount:'',note,dirty:true,registrationId}]);}
+  function addByHand(registrationId:string,note:string){if(replaced.some(r=>r.row.registrationId===registrationId)){setAskReplaced(true);return;}lastFailed.current=null;setSaveFailed(false);sendId.current='';setToast('');setLines(ls=>[...ls,{clientId:uid(),category:c.electricityCategory,amount:'',note,dirty:true,registrationId}]);}
   const wholeAmount=(registrationId?:string)=>{const p=wholeOf(registrationId);return p?amount(p.amountMinor):'';};
   const aboveText=(registrationId?:string)=>c.electricityAbove.replace('{金額}',wholeAmount(registrationId));
   const shortDate=(date:string)=>date.slice(5).split('-').map(part=>part.replace(/^0/, '')).join('/');
-  const replacedText=({line,row:p}:(typeof replaced)[number])=>{const minor=minorOf(line.amount);return c.electricityReplaced.replace('{起}',shortDate(p.replaced!.periodStart)).replace('{迄}',shortDate(p.replaced!.periodEnd))
+  const replacedText=({line,row:p}:(typeof replaced)[number])=>{const minor=minorOf(line.amount);return (p.byHand?c.electricityReplacedByHand.replace('{按鈕}',c.electricityAddByHand):c.electricityReplaced).replace('{起}',shortDate(p.replaced!.periodStart)).replace('{迄}',shortDate(p.replaced!.periodEnd))
     .replace('{金額}',minor===null?line.amount:amount(minor)).replace('{分攤金額}',amount(p.amountMinor));};
   const byHandText=(p:NonNullable<R3moView['postLeaseElectricity']>[number])=>({correct:c.electricityCorrect,unsigned:c.electricityUnsigned.replace('{房間}',p.space??'').replaceAll('{起租日}',p.nextLeaseStart?shortDate(p.nextLeaseStart):'').replace('{迄}',shortDate(p.periodEnd)),meter:c.electricityByMeter,days:c.electricityByDays,movedOut:c.electricityMovedOut})[byHandReason(p,!!view?.canEditTerms)];
   function electricityHint(l:EditableLine){

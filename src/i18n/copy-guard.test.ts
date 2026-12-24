@@ -935,15 +935,17 @@ test("MGT-170-AC8 approved copy, both languages",async()=>{
   electricityUnsigned:"The lease for {房間} from {起租日} isn't signed by everybody yet, so this tenant's amount includes the electricity for {起租日} to {迄}. Have the lease signed and correct the electricity registration before you send this settlement, or add this tenant's electricity from the meter reading on the move-out day. After it is sent, the registration can't be corrected.",
   electricityCorrectLink:"Correct registration",
   electricityReplaced:"The electricity registration was corrected, but this settlement still has an electricity deduction entered by hand ({起}–{迄}, {金額}). Please remove it first, then deduct this tenant's part, {分攤金額}, from the security deposit.",
+  electricityReplacedByHand:"The electricity registration was corrected, but this settlement still has an electricity deduction entered by hand ({起}–{迄}, {金額}). Please remove it first, then choose “{按鈕}” and enter the amount again.",
   electricityAbove:"This is more than the {金額} registered for the whole period. Please check it.",electricityChecked:"I've checked the electricity deduction",
   electricityUnspecified:"There is also an electricity deduction without a period. Please check whether it already covers the periods above.",
   electricityPart:"{金額} taken from the security deposit"});
- assert.deepEqual([c.electricityWhole,c.electricityByMeter,c.electricityByDays,c.electricityAddByHand,c.electricityByHandAdded,c.electricityOnlyPart,c.electricityRest,c.electricityMovedOut,c.electricityCorrect,c.electricityUnsigned,c.electricityCorrectLink,c.electricityReplaced,c.electricityAbove,c.electricityChecked,c.electricityUnspecified,c.electricityPart],
+ assert.deepEqual([c.electricityWhole,c.electricityByMeter,c.electricityByDays,c.electricityAddByHand,c.electricityByHandAdded,c.electricityOnlyPart,c.electricityRest,c.electricityMovedOut,c.electricityCorrect,c.electricityUnsigned,c.electricityCorrectLink,c.electricityReplaced,c.electricityReplacedByHand,c.electricityAbove,c.electricityChecked,c.electricityUnspecified,c.electricityPart],
  ["整段期間 {金額}","下一份租約在這段期間內開始，因此無法自動帶入。請依搬離日的電表度數，新增這位租客的電費扣款。","下一份租約在這段期間內開始，因此無法自動帶入。請依這位租客的入住天數，新增電費扣款。","新增電費扣款","已新增電費扣款，金額為人工填寫。",
   "整段期間的電費為 {金額}，請只填寫這位租客的部分。","其餘 {金額} 不會自動向租客收取。","租客在這段期間內搬離，因此無法自動帶入。請依這位租客的入住天數，新增電費扣款。",
   "下一份租約在這段期間內開始。請更正此筆電費登記：度數正確時無需修改，按「試算」和「確認登記電費」後，系統會依天數分給前後租客。",
   "{房間}自 {起租日} 起的租約尚未完成簽署，因此這位租客的金額包含 {起租日} 至 {迄} 的電費。請先完成簽署並更正電費登記，再送出結算；或依搬離日的電表度數，新增這位租客的電費扣款。結算送出後，即無法更正。","更正電費登記",
   "電費登記已更正，此份結算仍有人工填寫的電費扣款（{起}–{迄}，{金額}）。請先移除此筆扣款，再按「從押金扣」加入分攤後的 {分攤金額}。",
+  "電費登記已更正，此份結算仍有人工填寫的電費扣款（{起}–{迄}，{金額}）。請先移除此筆扣款，再按「{按鈕}」重新填寫金額。",
   "此金額高於整段期間的電費 {金額}，請確認是否正確。","我已確認電費扣款金額","另有未指定期間的電費扣款，請確認是否已包含上列期間。","已用押金扣抵 {金額}"]);
  assert.deepEqual([j32Copy("zh-TW").deductedPart,j32Copy("zh-TW").registered.bill,j32Copy("zh-TW").registered.settlement],["已用押金扣抵 {amount}","電費已登記，會列入租客的下一張帳單。","電費已登記。租客已登記搬離，請在退租結算處理此筆電費。"]);
  assert.deepEqual([j32Copy("en").deductedPart,j32Copy("en").registered.bill,j32Copy("en").registered.settlement],["{amount} taken from the security deposit","Electricity recorded. It goes on the tenant's next bill.","Electricity recorded. The tenant's move-out is recorded, so please handle this electricity in the move-out settlement."]);
