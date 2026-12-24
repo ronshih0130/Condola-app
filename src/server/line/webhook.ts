@@ -54,14 +54,13 @@ type Answering = {
 };
 /** Workers gives the work after a response about 30 seconds. Reading by all events of one delivery together stops at half of that. */
 const DELIVERY_READ_MS = 15_000;
-/** Answers the events of one delivery, each at most once. Group danger messages and unsends go before everything else. */
+/** Answers the events of one delivery, each at most once. Unsends go before everything else. */
 export async function answerEvents(recorded: readonly Recorded[], channel: HelperChannel, deps: Answering): Promise<void> {
   const readBy = performance.now() + DELIVERY_READ_MS;
-  /** true = nothing more may be said to this event: LINE repeated it, or its one reply token was used. */
-  const answer = async ({ e, fresh }: Recorded): Promise<boolean> => {
+  const answer = async ({ e, fresh }: Recorded): Promise<void> => {
     let messages: readonly LineReplyMessage[] = [], accepted: (() => Promise<void>) | undefined;
     if (shared(e)) {
-      // An event LINE sends twice is never answered twice; the helper only makes sure an urgent item was saved.
+      // An event LINE sends twice is never answered twice.
       try {
         const said = await deps.helper?.answer(e, channel, fresh, readBy);
         if (said) ({ messages, accepted } = said);
@@ -70,21 +69,17 @@ export async function answerEvents(recorded: readonly Recorded[], channel: Helpe
       // B-039 AC16: fresh user-initiated replies are independent of push policy.
       messages = deps.replyMessages?.(e.type) ?? [];
     }
-    if (!fresh) return true;
-    if (!e.replyToken || !messages.length) return false;
+    if (!fresh || !e.replyToken || !messages.length) return;
     // Expired/used tokens or unknown outcomes terminate here. No push capability in this call chain.
     try {
       const sent = await deps.transport.reply(e.replyToken, messages, channel.channelId);
       if (sent.status === "accepted") await accepted?.();
     } catch { /* No retry or push. */ }
-    return true;
   };
   // LINE reports an unsend once, so it does not wait behind slow answers. The helper remembers it, whichever is handled first.
-  const unsent = ({ e }: Recorded) => shared(e) && e.type === "unsend", finished = new Set<Recorded>();
-  const first = recorded.filter(one => unsent(one) || shared(one.e) && deps.helper?.urgent(one.e, channel));
-  await Promise.all(first.map(async one => { if (await answer(one) || unsent(one)) finished.add(one); }));
-  // A danger message nobody answered yet gets its turn again: an earlier event of this delivery may link the group.
-  for (const one of recorded) if (!finished.has(one)) await answer(one);
+  const unsent = ({ e }: Recorded) => shared(e) && e.type === "unsend";
+  await Promise.all(recorded.filter(unsent).map(answer));
+  for (const one of recorded) if (!unsent(one)) await answer(one);
 }
 /** Server-owned channel/org URL configuration; never trust the body's destination to select a secret. */
 export function createWebhookPost(deps: Answering & { resolveSecret: SecretResolver; env?: LineEnv }) {

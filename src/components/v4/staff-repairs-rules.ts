@@ -10,6 +10,11 @@ import { repairAction, repairChip, repairsHref } from "../v3/m/tickets/ops";
 
 export type StaffRepairGroup = "mine" | "waiting" | "dispatch" | "progress" | "done" | "cancelled";
 export type StaffRepairLine = { id: string; title: string; place: string; state: string; /** Two sentences of their own: they stand on a line of their own. */ note?: string; href: string; action?: { label: string; href: string } };
+/** The 3.0 今天 words for each step. */
+export function repairStepWords(locale: Locale): Record<TodayRepairRow["step"], string> {
+  const old = brandV3TodayCopy(locale);
+  return { confirm_cost: old.repairConfirm, dispatch: old.repairDispatch, re_estimate: old.repairReEstimate, in_progress: old.repairInProgress, approve_estimate: old.repairApprove, do_repair: old.repairDo, report_cost: old.repairReport, done: repairsOpsCopy(locale).done };
+}
 const ORDER: StaffRepairGroup[] = ["mine", "waiting", "dispatch", "progress", "done", "cancelled"];
 
 /**
@@ -18,7 +23,7 @@ const ORDER: StaffRepairGroup[] = ["mine", "waiting", "dispatch", "progress", "d
  * 3.0 list's own stage and stands under it.
  */
 export function staffRepairGroups(rows: RepairRow[], turns: TodayRepairs | null, input: { canDispatch: boolean; filter?: string; locale: Locale }): { key: StaffRepairGroup; lines: StaffRepairLine[] }[] {
-  const { canDispatch, filter, locale } = input, ops = repairsOpsCopy(locale), today = brandV4TodayCopy(locale), old = brandV3TodayCopy(locale), comma = locale === "en" ? ", " : "，";
+  const { canDispatch, filter, locale } = input, ops = repairsOpsCopy(locale), today = brandV4TodayCopy(locale), old = brandV3TodayCopy(locale), steps = repairStepWords(locale), comma = locale === "en" ? ", " : "，";
   const known = canDispatch && turns?.state === "ready" ? [...turns.mine, ...turns.others] : [], rank = new Map(known.map((turn, index) => [turn.ticketId, index]));
   const mine = (turn: TodayRepairRow) => turn.holder === "manager" && turn.viewerCanAct;
   const upper = (text: string) => text.charAt(0).toUpperCase() + text.slice(1), say = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(comma);
@@ -30,7 +35,7 @@ export function staffRepairGroups(rows: RepairRow[], turns: TodayRepairs | null,
     const line = { id: row.id, title: row.title, place: say(displaySampleName(row.place), row.handler && displaySampleName(row.handler)), href };
     const put = (key: StaffRepairGroup, extra: Pick<StaffRepairLine, "state" | "note" | "action">) => { groups.set(key, [...groups.get(key) ?? [], { ...line, ...extra }]); };
     if (turn) {
-      const step = { confirm_cost: old.repairConfirm, dispatch: old.repairDispatch, re_estimate: old.repairReEstimate, in_progress: old.repairInProgress, approve_estimate: old.repairApprove, do_repair: old.repairDo, report_cost: old.repairReport, done: ops.done }[turn.step];
+      const step = steps[turn.step];
       const day = turn.dayNumber !== null && translate(old, "repairDay", { days: turn.dayNumber }).replace(/ /g, "\u00a0"), note = turn.why === "unshared" ? old.whyUnshared : undefined;
       if (mine(turn)) {
         const state = turn.why === "declined" ? today.declined : turn.why === "link" ? old.whyLink : { dispatch: row.bucket === "dispatch" ? ops.dispatch : repairChip(row, locale), in_progress: ops.progress, confirm_cost: today.checkCost, re_estimate: today.reEstimate }[turn.step as "dispatch"] ?? repairChip(row, locale);

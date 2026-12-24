@@ -52,6 +52,8 @@ function pageMocks(brandV3: boolean, assignedVendorName: string | null, onDispat
     "@/server/sandbox-data": sampleName,
     "@/server/session": { getSession: async () => session },
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => brandV3 },
+    "@/server/brand-v4": { pageBrandV4: async () => false },
+    "@/components/v4/staff-repair-route": { StaffRepairRouteV4: omit },
     "@/server/vendor-repair": { loadVendorDispatch: async () => { onDispatch(); return null; } },
     "@/server/upload-recovery": { ticketPhotoRecovery: async () => null },
     "@/server/b3-ticket-relay": { loadTicketRelay: async () => ({ state: "unavailable" }) },
