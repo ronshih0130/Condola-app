@@ -170,27 +170,24 @@ const WAYS: Record<string, Way> = {
   } },
 };
 
-/** LINE: the person has joined by LINE before, or joins now with the password or with a code sent by mail. */
+/** LINE: the person has joined by LINE before, or joins now with a code sent by mail. */
 const joining = new Map<string, Awaited<ReturnType<typeof fixture>>>();
 const tenant = async () => { const made = await fixture("tenant"); joining.set(made.email, made); return person(null, made.email); };
 const joinSwitch = (on: boolean) => db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('plt59_line_join',$2::boolean) WHERE id=$1", [ORG_ID, on]);
 const mails = new Map<string, string>();
 const LINE_WAYS: Record<string, Way & { join: boolean }> = {
-  "a LINE sign-in": { strict: false, join: false, who: tenant, ready: async p => {
+  "a LINE sign-in": { strict: false, join: true, who: tenant, ready: async p => {
     const invited = joining.get(p.email)!, joined = await line(invited);
     joining.delete(p.email);
-    assert.equal(await joined.run(), 200);
+    await joined.callback(await joined.start());
+    assert.equal(await joined.run(true, "true", await joined.code()), 200);
     await db.query("UPDATE auth_sessions SET revoked_at=now() WHERE user_id=$1 AND id<>ALL($2::uuid[]) AND revoked_at IS NULL", [p.id, [p.here.id, p.other.id]]);
     const identity = (await db.query("SELECT login_identity_id AS id FROM line_account_links WHERE contact_id=$1", [invited.contact])).rows[0].id;
     const proof = { browser: randomProof(), csrf: randomProof() };
     const flow = await createLineFlow({ purpose: "login", orgId: ORG_ID, persona: "tenant" }, proof, { identityId: identity });
     return () => lineAnswer(exchangeLineSession(flow.flow, proof, joined.jwt(), joined.resolve, meta, {}) as Promise<object>);
   } },
-  "joining by LINE with the password": { strict: true, join: false, who: tenant, ready: async p => {
-    const joined = await line(joining.get(p.email)!);
-    joining.delete(p.email);
-    return async () => { const status = await joined.run(); return status === 200 ? "in" : String(status); };
-  } },
+  // Spec-Change: PLT-59-AC10, joining with LINE never asks for a password and never sets one.
   "joining by LINE with a code sent by mail": { strict: false, join: true, who: tenant, ready: async p => {
     const invited = joining.get(p.email)!, browser = randomProof(), csrf = randomProof(), secret = "local-login-secret", sub = `U${randomBytes(16).toString("hex")}`;
     joining.delete(p.email);

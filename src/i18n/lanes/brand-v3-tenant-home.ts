@@ -14,6 +14,7 @@ const enMonth = (ym: string) => enMonths[Number(ym.slice(5, 7)) - 1] ?? ym;
 const copy = {
   "zh-TW": {
     tabs: { home: "首頁", pay: "繳款", repair: "報修", messages: "訊息", more: "更多" },
+    switchLease: "切換租約",
     context: "{name} 你好｜{place}",
     contextNoName: "{place}",
     contextNoPlace: "{name} 你好",
@@ -46,6 +47,7 @@ const copy = {
   },
   en: {
     tabs: { home: "Home", pay: "Pay", repair: "Maintenance requests", messages: "Messages", more: "More" },
+    switchLease: "Switch lease",
     context: "Hello {name} · {place}",
     contextNoName: "{place}",
     contextNoPlace: "Hello {name}",

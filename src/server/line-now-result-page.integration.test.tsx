@@ -11,9 +11,12 @@ import TenantPayPage from "../app/t/pay/page";
 import TenantRepairPage from "../app/t/repair/page";
 import { cookieName, LEASE_COOKIE, ORG_COOKIE, PORTAL_ROLE_COOKIE, SESSION_COOKIE } from "../lib/cookie-names";
 import { buildStoredConsent } from "./consent";
+import { consentNextPath } from "./consent-gate";
 import { rejectPayment } from "./domain";
 import { ORG2_ID, ORG_ID } from "./ids";
-import { admin, confirm, coTenant, day, db, LATE1, lease, leaseIs, line, lineNowWorld, ON, orgFlags, payment, people, propose, repair, reporting, renewed, rows, setPlatform, settled, staffPhone } from "./test-line-now";
+import { oneEntry, throughLine } from "./test-line-entry";
+import { admin, askLine, confirm, coTenant, day, db, LATE1, lease, leaseIs, line, lineNowWorld, nameOf, NOT_SENT, note, nothingOwed, ON, orgFlags, payLine, payment, people, propose, repair, reporting, renewed, rows, setPlatform, settled, staffPhone } from "./test-line-now";
+import { approveVendorSharing } from "./vendor-repair";
 
 // PLT-55 / G4: the button of a payment result opens a page on which its payer can read that result: also somebody who may live
 // there without having signed, and also after moving out. The real pages and their real readers. Synthetic people.
@@ -34,12 +37,24 @@ test.beforeEach(async () => {
 type Person = { contact: string; user: string };
 /** Signed in to the app with this account, right after a sign-in with LINE: no lease is chosen, unless `chosen` names one. */
 async function signIn(who: Person, chosen?: string) {
-  const token = randomUUID(), consent = buildStoredConsent("portal");
+  const token = randomUUID();
   await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [randomUUID(), who.user, createHash("sha256").update(token).digest("hex")]);
-  await db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)", [who.user, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
+  await agrees(who.user);
   jar.clear();
   for (const [key, value] of [[SESSION_COOKIE, token], [ORG_COOKIE, ORG_ID], [PORTAL_ROLE_COOKIE, "tenant"]]) jar.set(cookieName(key), value);
   if (chosen) jar.set(cookieName(LEASE_COOKIE), chosen);
+}
+/** This account has accepted the terms. */
+async function agrees(user: string) {
+  const consent = buildStoredConsent("portal");
+  await db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)", [user, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
+}
+/** This person presses the button in LINE, signed in nowhere: through LINE's entry to the page the button names. */
+async function pressed(who: Person, m: { link: string; next: string; name: string }) {
+  jar.clear();
+  await agrees(who.user);
+  assert.equal(await throughLine(m.link, people.get(who.contact)!, jar), m.next, m.name);
+  return opened(m.next);
 }
 /** The page behind this address as text, wherever it leads, and every address on the way. */
 async function opened(path: string): Promise<{ at: string; text: string; way: string[] }> {
@@ -75,16 +90,15 @@ async function opened(path: string): Promise<{ at: string; text: string; way: st
 }
 /** One confirmed and one refused result: each message arrives, and its button opens the result. */
 async function readsBoth(who: Person, where: RegExp) {
-  await signIn(who);
   for (const result of ["confirmed", "refused"] as const) {
     line.pushes = [];
     const id = await payment({ contact: who.contact, user: who.user, amount: 700 }), reason = `Synthetic reason ${randomUUID().slice(0, 8)}`;
     if (result === "confirmed") assert.equal((await confirm(id)).status, "confirmed"); else await rejectPayment(admin, id, reason, { quiet: true, bell: true });
     await settled();
     assert.deepEqual([await rows({ source: id }), line.pushes.map(p => p.to)], [[`payment_${result === "confirmed" ? "confirmed" : "rejected"}:sent`], [people.get(who.contact)]]);
-    const next = new URL(line.pushes[0].text.split("\n").find(l => l.startsWith("https://"))!).searchParams.get("next")!;
-    assert.equal(new URL(next, "https://staging.condola.app").searchParams.get("payment"), id);
-    const page = await opened(next);
+    const m = button(who, result);
+    assert.equal(new URL(m.next, "https://staging.condola.app").searchParams.get("payment"), id);
+    const page = await pressed(who, m);
     assert.match(page.at, where);
     if (result === "confirmed") assert.ok(page.text.includes("已確認") && /NT\$ ?7(?![\d,])/.test(page.text), `${result}, ${page.at}: ${page.text}`);
     else assert.ok(page.text.includes(reason), `${result}, ${page.at}: ${page.text}`);
@@ -116,15 +130,28 @@ for (const role of ["co_tenant", "occupant"] as const) {
 }
 
 /** The address behind the button of the last message to this person. */
-const button = (who: Person) => new URL(line.pushes.filter(p => p.to === people.get(who.contact)).at(-1)!.text.split("\n").find(l => l.startsWith("https://"))!).searchParams.get("next")!;
+function button(who: Person, name: string) {
+  const link = line.pushes.filter(p => p.to === people.get(who.contact)).at(-1)!.text.split("\n").find(l => l.startsWith("https://"))!;
+  return { name, link, next: new URL(link).searchParams.get("next")! };
+}
+/** The bills of last month and of this one. */
+const lastMonths = () => [-1, 0].map(n => { const d = new Date(`${day(0).slice(0, 7)}-01T00:00:00Z`); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 10); });
 /** One message of each kind that asks or tells the tenant, on the lease that is `lease` now: the button, and what only its page says. */
 async function everyButton(who: Person) {
-  const all: { name: string; next: string; says: string[] }[] = [];
-  const add = async (name: string, says: string[]) => { await settled(); all.push({ name, next: button(who), says }); };
+  const all: { name: string; link: string; next: string; says: string[] }[] = [];
+  const add = async (name: string, says: string[]) => { await settled(); all.push({ ...button(who, name), says }); };
   await reporting(who, async () => {
     const paid = await payment({ amount: 700 }), refused = await payment({ amount: 800 }), reason = `Synthetic reason ${randomUUID().slice(0, 8)}`;
     assert.equal((await confirm(paid)).status, "confirmed"); await add("confirmed", ["已確認"]);
     await rejectPayment(admin, refused, reason, { quiet: true, bell: true }); await add("not accepted", [reason]);
+    // Two months at once, and a report about nothing that is owed: the button names no month.
+    await nothingOwed();
+    const both = await payment({ periods: lastMonths() });
+    assert.equal((await confirm(both)).status, "confirmed"); await add("confirmed, two months", ["已確認"]);
+    await nothingOwed();
+    const nothing = await payment({ report: true, amount: 900 }), other = `Synthetic reason ${randomUUID().slice(0, 8)}`;
+    await rejectPayment(admin, nothing, other, { quiet: true, bell: true }); await add("not accepted, nothing owed", [other]);
+    for (const [id, m] of [[both, all[2]], [nothing, all[3]]] as const) assert.equal(m.next, `/t/pay?lease=${lease.id}&payment=${id}`);
     for (const [name, tell] of [["the question", r => propose(r, LATE1)], ["the vendor picked a time", r => propose(r, SOON)], ["a phone call", r => staffPhone(r, LATE1)]] as [string, (r: Awaited<ReturnType<typeof repair>>) => Promise<unknown>][]) {
       const r = await repair(), title = `Synthetic repair ${randomUUID().slice(0, 8)}`;
       await db.query("UPDATE maintenance_tickets SET title=$2 WHERE id=$1", [r.ticket, title]);
@@ -146,24 +173,79 @@ async function another(who: Person) {
 }
 const reads = (page: { text: string }, says: string[], what: string) => { for (const word of says) assert.ok(page.text.includes(word), `${what}: ${word} is missing in ${page.text}`); };
 
-test("one home: every button opens its page at once, for the main tenant and somebody who may live there", async () => {
-  const t = await coTenant("occupant");
-  try {
-    for (const who of [{ contact: lease.contact, user: lease.user }, t]) for (const m of await everyButton(who)) {
-      await signIn(who);
-      const page = await opened(m.next);
-      reads(page, m.says, m.name);
-      assert.equal(page.way.length, 1, `${m.name}: ${page.way}`);
+/** How people come in from LINE: a page of its own for each kind of person as today, or one page for all of them. */
+const ENTRIES = [["a page for each kind of person", <T,>(_: string[], work: () => Promise<T>) => work()], ["one page for everybody", oneEntry]] as const;
+for (const [entry, during] of ENTRIES) {
+  test(`one home, ${entry}: every button goes through LINE's entry and opens its page at once, for the main tenant and somebody who may live there`, async () => {
+    const t = await coTenant("occupant"), main = { contact: lease.contact, user: lease.user };
+    try {
+      await during([lease.contact, t.contact], async () => {
+        for (const who of [main, t]) for (const m of await everyButton(who)) {
+          assert.equal(new URL(m.link).searchParams.get("portal"), entry === "one page for everybody" ? "tenant" : null);
+          const page = await pressed(who, m);
+          reads(page, m.says, m.name);
+          assert.equal(page.way.length, 1, `${m.name}: ${page.way}`);
+        }
+      });
+    } finally { await t.leave(); }
+  });
+  for (const terms of ["not accepted yet", "accepted in an older version"] as const) test(`terms ${terms}, ${entry}: the way leads over the terms to the page the button names`, async () => {
+    const t = await coTenant("occupant");
+    try {
+      await during([lease.contact, t.contact], async () => {
+        const all = await everyButton(t);
+        assert.equal(all.filter(m => m.next.startsWith("/t/pay?") && !m.next.includes("month=")).length, 2, "two of them name no month");
+        for (const m of all) {
+          await db.query("DELETE FROM consents WHERE user_id=$1", [t.user]);
+          if (terms !== "not accepted yet") await db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,now()-interval '1 year','2020-01-01','2020-01-01','portal')", [t.user]);
+          jar.clear();
+          const way = await throughLine(m.link, people.get(t.contact)!, jar);
+          assert.ok(way, `${m.name}: the entry goes on`);
+          const over = new URL(way, "https://staging.condola.app");
+          assert.deepEqual([over.pathname, consentNextPath(over.searchParams.get("next")!, "/t")], ["/consent/portal", m.next], m.name);
+          await agrees(t.user);
+          reads(await opened(m.next), m.says, m.name);
+        }
+      });
+    } finally { await t.leave(); }
+  });
+  test(`the vendor, ${entry}: the buttons of a new job and of a confirmed time open that job`, () => during([lease.contact], async () => {
+    const given = await repair({ shared: false, accepted: false }), agreed = await repair();
+    await approveVendorSharing(admin, given.ticket, given.job, { description: "Synthetic", attachmentIds: [] });
+    await staffPhone(agreed, LATE1);
+    await settled();
+    for (const r of [given, agreed]) {
+      const link = line.pushes.filter(p => p.to === people.get(r.vendor)).map(p => p.text.split("\n").at(-1)!);
+      assert.equal(link.length, 1);
+      assert.equal(await throughLine(link[0], people.get(r.vendor)!, new Map()), `/v/${r.token}`);
     }
-  } finally { await t.leave(); }
-});
+  }));
+  test(`${entry}: a message whose page the entry doesn't know ends at once, and staff read the line`, () => during([lease.contact], async () => {
+    const r = await repair(), id = await payment();
+    await db.query("ALTER FUNCTION app.b120_context(uuid,uuid,boolean) RENAME TO b120_context_away");
+    try {
+      await db.query(`CREATE FUNCTION app.b120_context(p_org uuid,p_recipient uuid,p_env_v2 boolean) RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+        AS $$ SELECT c||jsonb_build_object('destination',(c->>'destination')||'&other=1') FROM app.b120_context_away(p_org,p_recipient,p_env_v2) c $$`);
+      await db.query("GRANT EXECUTE ON FUNCTION app.b120_context(uuid,uuid,boolean) TO service_role");
+      assert.equal((await confirm(id)).status, "confirmed");
+      await propose(r, LATE1);
+      await settled();
+    } finally {
+      await db.query("DROP FUNCTION IF EXISTS app.b120_context(uuid,uuid,boolean)");
+      await db.query("ALTER FUNCTION app.b120_context_away(uuid,uuid,boolean) RENAME TO b120_context");
+    }
+    assert.deepEqual([await rows({ source: id }), await rows({ ticket: r.ticket }, "tenant")], [["payment_confirmed:withheld/line_not_sent"], ["visit_proposed:withheld/line_not_sent"]]);
+    assert.deepEqual([await note.payment(id), await note.question(r)], [payLine(NOT_SENT, await nameOf()), askLine(NOT_SENT, await nameOf())]);
+    assert.deepEqual(line.pushes, []);
+  }));
+}
 test("the lease has ended, the payer is the main tenant", () => leaseIs("status='ended',end_date=current_date-3", () => readsBoth({ contact: lease.contact, user: lease.user }, new RegExp(`^/t/history/${lease.id}$`))));
 
 /** Every button opens the lease its message is about, with none, the other one or this one chosen. */
 async function opensItsOwn(who: Person, one: { id: string; all: Awaited<ReturnType<typeof everyButton>> }, two: typeof one) {
   for (const [mine, not] of [[one, two], [two, one]]) for (const m of mine.all) for (const chosen of [undefined, not.id, mine.id]) {
-    await signIn(who, chosen);
-    const page = await opened(m.next), what = `${m.name}, ${chosen === undefined ? "none" : chosen === not.id ? "the other one" : "this one"} chosen`;
+    if (chosen) await signIn(who, chosen);
+    const page = await (chosen ? opened(m.next) : pressed(who, m)), what = `${m.name}, ${chosen === undefined ? "none" : chosen === not.id ? "the other one" : "this one"} chosen`;
     reads(page, m.says, what);
     assert.deepEqual([jar.get(cookieName(LEASE_COOKIE)), page.way.length], [mine.id, chosen === mine.id ? 1 : 3], `${what}: ${page.way}`);
   }
