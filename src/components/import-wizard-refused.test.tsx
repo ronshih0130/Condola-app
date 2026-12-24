@@ -215,8 +215,8 @@ test("every row with a problem is on the page, unknown columns are named, and th
     await expect(run).toBeEnabled(); await expect(shown).toHaveCount(5);
     const status = (at: number) => shown.nth(at).locator("td").nth(1);
     await expect(shown.nth(1).locator("td").first()).toHaveText("3"); await expect(shown.nth(3).locator("td").first()).toHaveText("5");
-    await expect(status(1).locator("div")).toHaveCount(2); await expect(status(1)).toContainText("地址"); await expect(status(1)).toContainText("月租");
-    await expect(status(3).locator("div")).toHaveCount(1); await expect(status(0)).toHaveText("✓ 可匯入");
+    await expect(status(1).locator("div")).toHaveText(["地址: 缺少「地址」", "月租: 缺少「月租」"]);
+    await expect(status(3).locator("div")).toHaveText(["月租: 缺少「月租」"]); await expect(status(0)).toHaveText("✓ 可匯入");
     await expect(count).toHaveText(/^預覽前 5 列和所有有問題的列；/);
     // A row with only a note keeps its status beside them.
     known = 4;
