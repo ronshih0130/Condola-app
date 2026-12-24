@@ -85,7 +85,8 @@ async function home(from = "2020-01-01"): Promise<Home> {
   return { property, owner };
 }
 async function giveOut(ticket: string) {
-  const token = newVendorToken(), vendor = await insert("INSERT INTO contacts(org_id,is_vendor,display_name,phone_e164,vendor_trade) VALUES($1,true,'Synthetic vendor','+886900000218','plumbing')", [ORG_ID]);
+  const token = newVendorToken();
+  const vendor = await insert("INSERT INTO contacts(org_id,is_vendor,display_name,phone_e164,vendor_trade) VALUES($1,true,'Synthetic vendor','+886900000218','plumbing')", [ORG_ID]);
   await query("UPDATE maintenance_tickets SET assigned_vendor_contact_id=$2 WHERE id=$1", [ticket, vendor]);
   const job = (await insert(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,scope,sharing_approved_at,shared_description,vendor_contact_id,created_at)
     VALUES($1,$2,'Synthetic vendor','+886900000218','daytime',$3,now()+interval '1 day','case_collaboration',now(),'Synthetic repair',$4,clock_timestamp())`, [ORG_ID, ticket, hashVendorToken(token), vendor]))!;
@@ -430,6 +431,44 @@ test("booked through a draft while the repair stays open: both pages know that t
   assert.deepEqual(await pages(), { ...waits, sent: false, checked: true, relay: false, button: true }, "voided");
   await confirmCost(admin, f.ticket, f.job, "tenant");
   assert.deepEqual(await pages(), { ...over, solved: false }, "booked again by the button, which closes the repair");
+});
+
+test("Brand 4.0: the same card, sent from the page itself, the draft, the booked cost and 作廢", async () => {
+  await query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v4":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+  try {
+    const open = async (ticket: string, search = "") => { const page = await repairPage(`/m/tickets/${ticket}${search}`); assert.match(page, /data-testid="staff-repair-v4"/); return page; };
+    const f = await reported(), page = await open(f.ticket);
+    const card = /<form[^>]*data-testid="repair-cost-check"[\s\S]*?<\/form>/.exec(page)![0];
+    const shown = Object.fromEntries([...card.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)"/g)].map(m => [m[1], m[2]]));
+    assert.deepEqual(shown, { ticketId: f.ticket, jobId: f.job, seenPayer: "undecided", seenCost: "180000" });
+    assert.match(textOf(page, "ticket-relay-lead")!, /待你處理：核對費用/);
+    // Somebody else changes the payer meanwhile: refused. From the page as it is then it goes through.
+    await save(f.ticket, "", "tenant");
+    const refusedAt = await press(actionConfirmVendor, { ...shown, payer: "split", ownerPart: "1000" });
+    assert.equal(new URL(refusedAt, "http://x").searchParams.get("error"), "errors.expensePayerChanged");
+    assert.equal(await booked(f.ticket), null);
+    assert.equal(textOf(await open(f.ticket, "?error=errors.ownerPart"), "error-banner"), "請輸入大於 0、且小於 NT$1,800 的金額。");
+    assert.equal(await press(actionConfirmVendor, { ...shown, seenPayer: "tenant", payer: "split", ownerPart: "1000" }), `/m/tickets/${f.ticket}`);
+    assert.deepEqual([await booked(f.ticket), await saved(f.ticket)], [["100000", "posted", "owner", true], ["split", "180000"]]);
+    const expense = (await expenseOf(f.ticket))!;
+    for (const search of ["", "?sheet=record"]) {
+      const done = await open(f.ticket, search);
+      assert.ok(done.includes("<p>已確認費用，屋主負擔 NT$1,000</p>"), search);
+      assert.match(done, /其餘 NT\$800 不會計入屋主報表，請另行處理。/);
+      assert.ok(done.includes(`href="/m/expenses/${expense.id}"`));
+      assert.doesNotMatch(done, /name="(finalCost|costBearer|postExpense|payer)"|data-testid="vendor-confirm"/);
+    }
+    // 作廢 leads back here: said, and the cost can be checked again.
+    const again = await open(f.ticket, new URL(await press(actionVoidExpense, { expenseId: expense.id, reason: "Synthetic" }), "http://x").search);
+    assert.equal(textOf(again, "expense-voided"), "已作廢這筆支出。它不會再計入之後的屋主報表。");
+    assert.match(again, /name="seenPayer" value="split"/); assert.match(again, /data-testid="vendor-confirm"/); assert.match(again, /待你處理：核對費用/);
+    // A draft: no second way to book, only the way to it. Approved, the page says who pays.
+    const g = await reported(), draft = await draftOf(g, "1800", "tenant"), waits = await open(g.ticket);
+    assert.doesNotMatch(waits, /data-testid="vendor-confirm"/); assert.ok(waits.includes(`href="/m/expenses/${draft}"`));
+    await press(actionApproveExpense, { expenseId: draft, seenPayer: "tenant", ownerPart: "" });
+    const over = await open(g.ticket);
+    assert.ok(over.includes("<p>已確認費用，由租客負擔</p>")); assert.doesNotMatch(over, /待你處理：核對費用|data-testid="vendor-confirm"/);
+  } finally { await query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v4":false}'::jsonb WHERE id=$1`, [ORG_ID]); }
 });
 
 test("the vendor reads who checks the cost, in both designs, and never whose expense it is", async () => {
