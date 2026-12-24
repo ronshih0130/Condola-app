@@ -194,13 +194,15 @@ for (const [what, during] of NO_PAGE) for (const role of ["primary", "co_tenant"
 test("a payer who never joined: staff read the line about both results", async () => {
   const contact = (await db.query("INSERT INTO contacts(org_id,is_tenant,display_name,locale) VALUES($1,true,'Synthetic','zh-TW') RETURNING id::text", [ORG_ID])).rows[0].id as string;
   await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID, lease.id, contact]);
-  const id = await payment({ contact, user: USERS.admin }), no = await payment({ contact, user: USERS.admin });
-  await db.query("UPDATE payments SET source='manager_entry' WHERE id=ANY($1::uuid[])", [[id, no]]);
-  assert.equal((await confirm(id)).status, "confirmed");
-  await rejectPayment(admin, no, "Synthetic reason", { quiet: true, bell: true });
-  await settled();
-  assert.deepEqual([line.pushes, await rows({ source: id }), await rows({ source: no })], [[], ["payment_confirmed:withheld/line_not_sent"], ["payment_rejected:withheld/line_not_sent"]]);
-  assert.deepEqual([await note.payment(id), await note.payment(no)], Array(2).fill(payLine(NOT_SENT, "Synthetic")));
+  try {
+    const id = await payment({ contact, user: USERS.admin }), no = await payment({ contact, user: USERS.admin });
+    await db.query("UPDATE payments SET source='manager_entry' WHERE id=ANY($1::uuid[])", [[id, no]]);
+    assert.equal((await confirm(id)).status, "confirmed");
+    await rejectPayment(admin, no, "Synthetic reason", { quiet: true, bell: true });
+    await settled();
+    assert.deepEqual([line.pushes, await rows({ source: id }), await rows({ source: no })], [[], ["payment_confirmed:withheld/line_not_sent"], ["payment_rejected:withheld/line_not_sent"]]);
+    assert.deepEqual([await note.payment(id), await note.payment(no)], Array(2).fill(payLine(NOT_SENT, "Synthetic")));
+  } finally { await db.query("DELETE FROM lease_parties WHERE lease_id=$1 AND contact_id=$2", [lease.id, contact]); }
 });
 
 test("the second signer paid: the result is theirs alone, the main tenant gets no copy", async () => {

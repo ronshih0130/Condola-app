@@ -95,16 +95,18 @@ async function wait(rows: Row[]) {
     for (const [i, row] of rows.entries()) {
       const org = row.org ?? ORG_ID, w = worlds[org], kind = row.kind ?? "payment_confirmed", persona = row.persona ?? "tenant", staff = persona === "staff", contact = w[row.who ?? "contact"];
       const [event, recipient, claim] = [randomUUID(), randomUUID(), randomUUID()], source = row.source ?? randomUUID(), reopened = kind === "vendor_case_reopened", repair = !/^(payment|handover|tenant|report)/.test(kind);
-      if (/^payment_(confirmed|rejected)$/.test(kind)) await q(`INSERT INTO payments(id,org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by,confirmed_by,confirmed_at)
-        VALUES($1,$2,$3,$4,$5,'TWD',1,current_date,'bank_transfer',$6,'tenant_portal',$7,$8,now()) ON CONFLICT(id) DO NOTHING`,
+      if (/^payment_(confirmed|rejected)$/.test(kind)) await q(`INSERT INTO payments(id,org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by,confirmed_by,confirmed_at,rejected_reason)
+        VALUES($1,$2,$3,$4,$5,'TWD',1,current_date,'bank_transfer',$6::text::payment_status,'tenant_portal',$7,$8,now(),CASE WHEN $6::text='rejected' THEN 'Synthetic' END) ON CONFLICT(id) DO NOTHING`,
       [source, org, w.property, w.lease, contact, row.may === false ? "submitted" : kind === "payment_confirmed" ? "confirmed" : "rejected", w.user, w.memberUser]);
       await q(`INSERT INTO app.b120_handoff_events(id,org_id,kind,source_table,source_id,actor_id,lease_id,ticket_id,reopen_job_id,admitted_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+$10::int*interval '1 minute'+$11::int*interval '1 microsecond')`,
         [event, row.event ?? org, kind, KINDS[kind], source, w.memberUser, w.lease, repair ? w.ticket : null, reopened ? w.job : null, row.minutes ?? 0, row.minutes === undefined ? i : 0]);
       await q("INSERT INTO app.b120_handoff_recipients(id,org_id,event_id,persona,contact_id,principal_id,preference_key,member_id,member_org_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $8::uuid IS NOT NULL THEN $2::uuid END)",
         [recipient, row.person ?? org, event, persona, staff ? null : contact, staff ? w.memberUser : w.user, row.category ?? "handoff_result", staff ? w.member : null]);
       const note = row.note ? randomUUID() : null;
-      if (note) await q("INSERT INTO notifications(id,org_id,event_type,template_key,recipient_contact_id,lease_id,locale) VALUES($1,$2,$3,$3,$4,$5,'zh-TW')",
-        [note, row.note === "company" ? org === ORG_ID ? ORG2_ID : ORG_ID : org, row.note === "kind" ? "payment_reversed" : kind, row.note === "person" ? w.noResult === contact ? w.noAction : w.noResult : contact, w.lease]);
+      // A message to the vendor about a new job names the job and never a lease.
+      if (note) await q(`INSERT INTO notifications(id,org_id,event_type,template_key,recipient_contact_id,lease_id,related_table,related_id,locale)
+        VALUES($1,$2,$3::text,$3::text,$4,CASE WHEN $3::text<>'dispatch_assigned' THEN $5::uuid END,CASE WHEN $3::text='dispatch_assigned' THEN 'repair_vendor_jobs' END,CASE WHEN $3::text='dispatch_assigned' THEN $6::uuid END,'zh-TW')`,
+        [note, row.note === "company" ? org === ORG_ID ? ORG2_ID : ORG_ID : org, row.note === "kind" ? "payment_reversed" : kind, row.note === "person" ? w.noResult === contact ? w.noAction : w.noResult : contact, w.lease, w.job]);
       if (note && row.reserved) await q(`INSERT INTO app.b033_push_reservations(claim_id,line_channel_id,org_id,notification_id,period_month,status,notification_deadline,has_unknown,attempt_count)
         VALUES($1,$2,$3,$4,date_trunc('month',now())::date,$5,now()+interval '1 day',$6,$7)`, [claim, channel, org, note, row.reserved, row.reserved === "unknown", row.reserved === "reserved" ? 0 : 1]);
       await q(`INSERT INTO app.b120_handoff_deliveries(claim_id,org_id,recipient_id,attempted_at,notification_id,status,line_switch,checked,close_at)
