@@ -37,18 +37,21 @@ async function phone(t: TestContext, engine: typeof engines[number], clock = 0) 
  await context.route("**/*", async route => {
   const request = route.request(), url = new URL(request.url()), path = url.pathname;
   const json = (value: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(value) });
-  const html = (body: string) => route.fulfill({ contentType: "text/html; charset=utf-8", body });
+  // Not kept, as our server sends it: Back loads the page anew.
+  const html = (body: string) => route.fulfill({ contentType: "text/html; charset=utf-8", headers: { "cache-control": "private, no-store" }, body });
   if (url.origin === origin) {
    const body = request.postData() ? JSON.parse(request.postData()!) as Record<string, string> : {};
-   if (path === "/liff") return html(`<main id="line-panel"></main><script type="application/json" id="line-bootstrap">${JSON.stringify({ unified: true, liffId, csrf: "proof", fallbackPanel: "<p>fallback</p>", loadFailedPanel: '<a id="line-load-retry">retry</a>' })}</script><script src="/line-bootstrap.js" defer></script>`);
+   if (path === "/liff") return html(`<main id="line-panel"></main><script type="application/json" id="line-bootstrap">${JSON.stringify({ unified: true, liffId, csrf: "proof", fallbackPanel: "<p>fallback</p>", incompletePanel: '<p id="line-status">not finished</p><button type="button" id="line-again">again</button>', loadFailedPanel: '<a id="line-load-retry">retry</a>' })}</script><script src="/line-bootstrap.js" defer></script>`);
    if (path === "/line-bootstrap.js" || path === "/line-liff-sdk.js") return route.fulfill({ contentType: "text/javascript", body: readFileSync("public" + path, "utf8") });
    if (path === "/t" || path === "/login") return html("<main>Home</main>");
    if (path === "/api/line/entry") {
-    const config = { unified: true as const, liffId, orgId: org, persona: "tenant" as const, csrf: "proof", flow: null, purpose: "manage", company: "Example", contactId: org };
+    const purpose = new URLSearchParams(body.query).get("mode") ?? "login";
+    const config = { unified: true as const, liffId, orgId: org, persona: "tenant" as const, csrf: "proof", flow: null, purpose, company: "Example", contactId: org };
     return json({ kind: "portal", config, panel: lineEntryPanel(config, "zh-TW") });
    }
    if (path.startsWith("/api/line/")) calls.push(request.method() + " " + path.split("/")[3]);
    if (path === "/api/line/reauth") return body.password === "right" ? json({ status: "reauthenticated" }) : json({ error: "reauth_required" }, 401);
+   if (path === "/api/line/session") return json({ next: "/t" });
    if (path === "/api/line/flows") return json({ flow: "f".repeat(43) }, 201);
    if (path === "/api/line/bind") {
     try {
@@ -67,7 +70,8 @@ async function phone(t: TestContext, engine: typeof engines[number], clock = 0) 
     for (const [key, value] of Object.entries({ ...more, state: url.searchParams.get("state")!, liffClientId: channel, liffRedirectUri: url.searchParams.get("redirect_uri")! })) to.searchParams.set(key, value);
     return to.href.replaceAll("&", "&amp;");
    };
-   return html(`<main>LINE</main><a id="allow" href="${back({ code: "fixture" })}">allow</a> <a id="cancel" href="${back({ error: "access_denied", error_description: "fixture" })}">cancel</a>`);
+   return html(`<main>LINE</main><a id="allow" href="${back({ code: "fixture" })}">allow</a> <a id="cancel" href="${back({ error: "access_denied", error_description: "fixture" })}">cancel</a>
+    <a id="refuse" href="${back({ error: "access_denied", error_description: "fixture", liffOAuth2Error: "true" })}">the other form</a>`);
   }
   const at = Math.floor(line.now / 1000);
   if (path === "/oauth2/v2.1/token") return json({ access_token: "fixture", expires_in: 43200, token_type: "Bearer", id_token: signed({ iss: "https://access.line.me", aud: channel, sub: line.who, iat: at - 1, exp: at + 3600 }) });
@@ -118,6 +122,54 @@ for (const engine of engines) {
   await at.later(20 * 60_000); await open(page); await press(page); await page.waitForURL("**/t"); assert.equal(line.asked, 2);
   await at.later(); await open(page); await press(page); await atLine(page); assert.equal(line.asked, 3);
  });
+ run("Back and a reload never lead to LINE: the settings stay, on two trips and for somebody never signed in", async at => {
+  const { page, line } = at, own = origin + settings;
+  // Never signed in to LINE here: from the press, back without an answer, twice, and a reload.
+  await open(page);
+  for (const trips of [1, 2]) {
+   await press(page); await atLine(page); assert.equal(line.asked, trips);
+   await page.goBack(); await ready(page); await page.waitForTimeout(300); assert.deepEqual([line.asked, page.url(), await typed(page)], [trips, own, ["", false]]);
+  }
+  await page.reload(); await ready(page); await page.waitForTimeout(300); assert.deepEqual([line.asked, page.url()], [2, own]);
+  // Two finished trips, then Back as far as it goes. Signed out of LINE first, so that nothing hides a trip.
+  await press(page); await atLine(page); await page.click("#allow"); await ready(page);
+  await at.later(); await press(page); await atLine(page); await page.click("#allow"); await ready(page); assert.deepEqual([line.asked, page.url()], [4, own]);
+  await page.evaluate(() => { for (const key of Object.keys(localStorage)) if (key.startsWith("LIFF_STORE")) localStorage.removeItem(key); });
+  for (let step = 0; step < 4; step++) {
+   await page.goBack(); await page.locator("#line-submit:enabled, #allow").first().waitFor(); await page.waitForTimeout(300);
+   if (await page.locator("#allow").count()) { line.asked = 4; continue; } // LINE's own page from history, not a new trip of ours.
+   assert.deepEqual([line.asked, page.url()], [4, own], `Back ${step + 1}`);
+   await page.reload(); await ready(page); await page.waitForTimeout(300); assert.deepEqual([line.asked, page.url()], [4, own], `reload ${step + 1}`);
+  }
+ });
+ run("on the way in one trip starts by itself; after Back, a reload or a no at LINE only a press starts one", async at => {
+  const { page, line } = at;
+  for (const [way, address] of [["the sign-in page's button", origin + "/liff"], ["a message", `${origin}/liff?portal=tenant&org=${org}`]]) {
+   const told = async (trips: number, step: string) => {
+    await page.locator("#line-again").waitFor(); assert.equal(await page.locator("#line-status").innerText(), "not finished");
+    await page.waitForTimeout(400); assert.equal(line.asked, trips, `${way}: ${step}`);
+   };
+   line.asked = 0; await page.goto(origin + "/login"); await page.goto(address); await atLine(page); assert.equal(line.asked, 1);
+   for (const answer of ["#cancel", "#refuse"]) {
+    await page.click(answer); await told(line.asked, answer); assert.equal(new URL(page.url()).searchParams.has("error"), false);
+    const trips: number = line.asked; await page.reload(); await told(trips, "reload");
+    await page.click("#line-again"); await atLine(page); assert.equal(line.asked, trips + 1);
+   }
+   assert.equal(line.asked, 3);
+   await page.goBack(); await told(3, "Back"); await page.click("#line-again"); await atLine(page); assert.equal(line.asked, 4);
+   await page.goBack(); await told(4, "Back again"); await page.reload(); await told(4, "reload after Back");
+   // The sign-in page's button or the link once more is a press too.
+   await page.goto(address); await atLine(page); assert.equal(line.asked, 5);
+   await page.click("#allow"); await page.waitForURL("**/t");
+   await page.evaluate(() => { for (const key of Object.keys(localStorage)) if (key.startsWith("LIFF_STORE")) localStorage.removeItem(key); });
+  }
+ });
+ run("a no at LINE in another window starts no trip there", async at => {
+  const { page, line } = at;
+  await page.goto(origin + "/liff"); await atLine(page);
+  const back = await page.locator("#cancel").getAttribute("href"), other = await at.context.newPage(); other.setDefaultTimeout(10_000);
+  await other.goto(back!); await other.locator("#line-again").waitFor(); await other.waitForTimeout(400); assert.equal(line.asked, 1);
+ });
  run("LINE comes back in another window", async at => {
   const { page, line, linked } = at;
   await signedIn(at); await at.later(); await open(page); await press(page); await atLine(page);
@@ -133,7 +185,7 @@ for (const engine of engines) {
   // Disconnecting never looks at how old the sign-in is.
   const disconnect = async () => { calls.length = 0; await page.fill('[name="password"]', "right"); await page.click("#line-unlink"); await page.waitForURL("**/login"); assert.deepEqual(calls, ["POST reauth", "GET links", "DELETE links"]); };
   await disconnect(); assert.equal(line.asked, 1);
-  await open(page); await press(page); await atLine(page); await page.click("#cancel"); await ready(page); await page.waitForTimeout(500);
+  await open(page); await press(page); await atLine(page); await page.click(engine === "webkit" ? "#refuse" : "#cancel"); await ready(page); await page.waitForTimeout(500);
   assert.deepEqual([line.asked, await typed(page), new URL(page.url()).pathname], [2, ["", false], "/liff"]);
   await disconnect(); assert.equal(line.asked, 2);
   // Cancelled is not signed in: the next press asks LINE, without a request.

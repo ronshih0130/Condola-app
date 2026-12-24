@@ -56,6 +56,9 @@ function claimLineRetry() {
   return true;
  } catch { return false; }
 }
+function lineRetryKept() {
+ try { return sessionStorage.getItem(lineRetryKey) !== null; } catch { return false; }
+}
 function clearLineRetry() {
  try { sessionStorage.removeItem(lineRetryKey); } catch { /* Storage can be unavailable. */ }
 }
@@ -81,8 +84,41 @@ function failUnifiedEntry(config) {
  if (panel && typeof config.fallbackPanel === "string") panel.innerHTML = config.fallbackPanel;
  return null;
 }
+/** How this page was opened, kept for the ways in further down. */
+let wayIn = {};
+/** Back and a reload are no press. */
+function openedAgain() {
+ try { return ["back_forward", "reload"].includes(performance.getEntriesByType("navigation")[0]?.type); } catch { return false; }
+}
+/** On the way in, outside LINE: a trip belongs to a press. Opening the page counts for one. Whoever comes back without a sign-in
+ * reads that here, and the button starts the next trip. Forms ask LINE from their own press, not here. */
+function goToLine(sdk, redirectUri) {
+ const refused = sdk.isLoggedIn(), claimed = claimLineRetry(), panel = document.getElementById("line-panel");
+ if (sdk.isInClient?.() === true) { if (refused && !claimed) return failUnifiedEntry(wayIn); }
+ // Without a sign-in there is nothing to lose where the browser keeps no mark.
+ else if (wayIn.again || (refused ? !claimed : wayIn.returned || !claimed && lineRetryKept())) {
+  // LINE's proof was refused: that sign-in is given up. What the person does next is a press again.
+  if (refused) sdk.logout();
+  clearLineRetry();
+  if (!panel || typeof wayIn.incompletePanel !== "string") return failUnifiedEntry(wayIn);
+  panel.innerHTML = wayIn.incompletePanel;
+  const press = document.getElementById("line-again");
+  if (press) press.onclick = () => { claimLineRetry(); sdk.login({ redirectUri }); };
+  return null;
+ }
+ if (refused) sdk.logout();
+ sdk.login({ redirectUri });
+ return null;
+}
 class LineSdkStartupError extends Error {}
 async function runUnifiedEntry(config, sdk) {
+ wayIn = { ...config, again: openedAgain(), returned: false };
+ const opened = new URL(location.href);
+ if (opened.searchParams.has("error") && !opened.searchParams.has("liff.state")) {
+  // A "no" at LINE. LINE's file can stop at it, and then this page wouldn't open.
+  wayIn.returned = true;
+  history.replaceState(null, "", entryLoginRedirect(config, opened).slice(location.origin.length));
+ }
  try { await sdk.init({ liffId: config.liffId }); }
  catch { throw new LineSdkStartupError(); }
  const restored = new URL(location.href);
@@ -101,7 +137,7 @@ async function runUnifiedEntry(config, sdk) {
    history.replaceState(null, "", "/liff");
    return failUnifiedEntry(config);
   }
-  if (!sdk.isLoggedIn()) { sdk.login({ redirectUri: entryLoginRedirect(config, restored) }); return null; }
+  if (!sdk.isLoggedIn()) return goToLine(sdk, entryLoginRedirect(config, restored));
   let csrf = config.recoveredProof ? "" : config.csrf;
   async function redeem(restart = false) {
    const response = await fetch("/api/line/handoff/redeem", { method: "POST", credentials: "same-origin", cache: "no-store",
@@ -109,9 +145,7 @@ async function runUnifiedEntry(config, sdk) {
    history.replaceState(null, "", "/liff");
    if (!response.ok) {
     const error = response.status === 401 ? (await response.json().catch(() => null))?.error : null;
-    if (error === "invalid_line_token" && claimLineRetry()) {
-     sdk.logout(); sdk.login({ redirectUri: entryLoginRedirect(config, restored) }); return;
-    }
+    if (error === "invalid_line_token") { goToLine(sdk, entryLoginRedirect(config, restored)); return; }
     failUnifiedEntry(config); return;
    }
    const result = await response.json();
@@ -140,19 +174,12 @@ async function runUnifiedEntry(config, sdk) {
   try { await redeem(); } catch { history.replaceState(null, "", "/liff"); return failUnifiedEntry(config); }
   return null;
  }
- if (!sdk.isLoggedIn() && !restored.searchParams.has("flow") && restored.searchParams.get("mode") !== "manage") {
-  sdk.login({ redirectUri: entryLoginRedirect(config, restored) });
-  return null;
- }
+ if (!sdk.isLoggedIn() && !restored.searchParams.has("flow") && restored.searchParams.get("mode") !== "manage") return goToLine(sdk, entryLoginRedirect(config, restored));
  const response = await fetch("/api/line/entry", { method: "POST", credentials: "same-origin", cache: "no-store",
   headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: restored.search, csrf: config.recoveredProof && !restored.searchParams.has("flow") ? "" : config.csrf, idToken: sdk.isLoggedIn() ? sdk.getIDToken() || "" : "", ...(config.alias ? { alias: config.alias } : {}), ...(config.entry === "sheet" ? { entry: "sheet" } : {}) }) });
  if (!response.ok) {
   const error = response.status === 401 ? (await response.json().catch(() => null))?.error : null;
-  if (error === "invalid_line_token" && sdk.isLoggedIn() && !restored.searchParams.has("flow") && claimLineRetry()) {
-   sdk.logout();
-   sdk.login({ redirectUri: entryLoginRedirect(config, restored) });
-   return null;
-  }
+  if (error === "invalid_line_token" && sdk.isLoggedIn() && !restored.searchParams.has("flow")) return goToLine(sdk, entryLoginRedirect(config, restored));
   if (response.status === 401 && restored.searchParams.get("mode") === "manage"
       && (restored.searchParams.get("portal") ?? config.alias) === "tenant"
       && error === "reauth_required") {
@@ -179,8 +206,9 @@ async function runUnifiedEntry(config, sdk) {
   return failUnifiedEntry(config);
  }
  if (result.kind !== "portal" || !["tenant", "owner", "vendor"].includes(result.config?.persona)) return failUnifiedEntry(config);
+ // Without a sign-in no proof was looked at yet, and a trip already made still counts.
+ if (sdk.isLoggedIn()) clearLineRetry();
  if (config.alias) {
-  clearLineRetry();
   const params = new URLSearchParams({ portal: result.config.persona });
   if (result.config.flow) params.set("flow", result.config.flow);
   else {
@@ -193,12 +221,14 @@ async function runUnifiedEntry(config, sdk) {
  }
  const panel = document.getElementById("line-panel");
  if (!panel || typeof result.panel !== "string" || /<script\b/i.test(result.panel)) return failUnifiedEntry(config);
- clearLineRetry();
  // Same-origin, server-escaped HTML only. Scripts from panels are never executed.
  panel.innerHTML = result.panel;
  return { ...result.config, unified: true, ...(config.entry === "sheet" ? { entry: "sheet" } : {}) };
 }
-function cleanLineAppQuery() {
+/** What LINE added goes. The page keeps its own address, so Back and a reload open this page again and not the way in. A flow is
+ * good for one sign-in and doesn't stay. */
+function cleanLineAppQuery(config) {
+ if (!config.flow) { history.replaceState(null, "", unifiedRedirect(config).slice(location.origin.length)); return; }
  const url = stripLineRedirectParams(new URL(location.href));
  for (const key of ["portal", "org", "next", "flow", "mode", "handoff"]) url.searchParams.delete(key);
  history.replaceState(null, "", url.pathname + url.search + url.hash);
@@ -453,10 +483,11 @@ async function runLinePortal(config, sdk) {
     try {
       await init(config);
       // SDK redirect processing must finish first. Strip every provider/query fragment afterward.
-      if (config.unified) cleanLineAppQuery(); else history.replaceState(null, "", location.pathname);
+      if (config.unified) cleanLineAppQuery(config); else history.replaceState(null, "", location.pathname);
       if (!liff.isLoggedIn() && config.purpose !== "manage") {
         const context = config.flow ? `flow=${encodeURIComponent(config.flow)}` : `org=${encodeURIComponent(config.orgId)}${config.purpose === "manage" ? "&mode=manage" : ""}`;
-        liff.login({ redirectUri: config.unified ? unifiedRedirect(config) : `${location.origin}${location.pathname}?${context}${handoffReturnPath(config.persona, config.returnPath) ? "&next=" + encodeURIComponent(config.returnPath) : ""}` });
+        if (config.unified) { goToLine(liff, unifiedRedirect(config)); return; }
+        liff.login({ redirectUri: `${location.origin}${location.pathname}?${context}${handoffReturnPath(config.persona, config.returnPath) ? "&next=" + encodeURIComponent(config.returnPath) : ""}` });
         return;
       }
       if (config.lineJoin && config.purpose === "invite" && !config.verified) {
@@ -564,8 +595,9 @@ async function runLinePortal(config, sdk) {
       await init(config);
       // SDK redirect processing must finish before the URL is normalized to the opaque flow/org hint.
       const redirect = location.pathname + (config.flow ? "?flow=" + encodeURIComponent(config.flow) : config.orgId ? "?org=" + encodeURIComponent(config.orgId) : "");
-      if (config.unified) cleanLineAppQuery(); else history.replaceState(null, "", redirect);
-      if (!sdk.isLoggedIn()) { sdk.login({ redirectUri: config.unified ? unifiedRedirect(config) : location.origin + redirect }); return; }
+      if (config.unified) cleanLineAppQuery(config); else history.replaceState(null, "", redirect);
+      if (!sdk.isLoggedIn() && config.unified) { goToLine(sdk, unifiedRedirect(config)); return; }
+      if (!sdk.isLoggedIn()) { sdk.login({ redirectUri: location.origin + redirect }); return; }
       const post = async (path, value) => {
         const response = await fetch(path, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) });
         if (!response.ok) throw new Error("authentication_required");
@@ -621,9 +653,9 @@ async function runLinePortal(config, sdk) {
       }
       await init(config);
       const entry = location.pathname + (config.flow ? "?flow=" + encodeURIComponent(config.flow) : handoffReturnPath(config.persona, config.returnPath) ? "?org=" + encodeURIComponent(config.orgId) + "&next=" + encodeURIComponent(config.returnPath) : "");
-      if (config.unified) cleanLineAppQuery(); else history.replaceState(null, "", entry);
+      if (config.unified) cleanLineAppQuery(config); else history.replaceState(null, "", entry);
       if (!sdk.isLoggedIn()) {
-        sdk.login({ redirectUri: config.unified ? unifiedRedirect(config) : location.origin + entry });
+        if (config.unified) goToLine(sdk, unifiedRedirect(config)); else sdk.login({ redirectUri: location.origin + entry });
         return;
       }
       const flow = config.flow ? { flow: config.flow } : await post("/api/line/flows", {
