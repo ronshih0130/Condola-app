@@ -161,13 +161,14 @@ function StoppedBillLine({ bill, currency, company, today, locale }: { bill: Sto
 }
 
 /** TEN-52-AC3: one line per bill month, newest first; the line opens that month's payments. */
-export function TenantPayHistory({ lines, today, locale, older = false, ownOnly = false, actions, anchorMonth, stopped }: { stopped?: { bills: StoppedBill[]; currency: string; company: string }; lines: PayHistoryLine[]; today: string; locale: Locale; older?: boolean; ownOnly?: boolean; actions?: HistoryActions; anchorMonth?: string }) {
+export function TenantPayHistory({ waiting, lines, today, locale, older = false, ownOnly = false, actions, anchorMonth, stopped }: { /** `leaseWaitingMinor`, as money. */ waiting?: string; stopped?: { bills: StoppedBill[]; currency: string; company: string }; lines: PayHistoryLine[]; today: string; locale: Locale; older?: boolean; ownOnly?: boolean; actions?: HistoryActions; anchorMonth?: string }) {
   // The line about other payments always shows where it applies: appearing only with a gap would say that somebody else has paid.
-  if (!lines.length && !ownOnly && !stopped?.bills.length) return null;
+  if (!lines.length && !ownOnly && !stopped?.bills.length && !waiting) return null;
   const copy = brandV3TenantPayCopy(locale), bill = tenantPaymentHistoryCopy(locale);
   // Only the most recent months are listed (complete totals each). Older months exist when `older`; there is no approved
   // wording or tenant page for them yet, so no link is shown (reported for Ron).
   return <div className="t-pay-card" data-testid="tenant-pay-history" data-older={older ? "true" : undefined}><h2>{copy.historyTitle}</h2>
+    {waiting ? <p className="t-pay-reason" data-testid="tenant-pay-lease-waiting">{copy.leaseWaiting.replace("{amount}", waiting)}</p> : null}
     {[...lines.map(line => {
       const month = payMonthLabel(line.month, today, locale);
       return { month: line.month, row: <details key={line.month} id={anchorMonth === line.month ? `pay-month-${line.month}` : undefined} className="t-pay-hrow" data-month={line.month} data-status={line.status} data-count={line.count}>
@@ -218,7 +219,7 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
     {view.noticeMonth && view.account?.kind==="account" ? <p className="t-pay-card" data-testid="m176-tenant-notice">{tenantNotice(view.noticeMonth)}</p>:null}
     {view.account ? <TenantPayAccountCard account={view.account} locale={locale} brand={brand} home={view.home} /> : null}
     {endedLine}
-    <TenantPayHistory lines={view.history} today={view.today} locale={locale} older={view.olderMonths} ownOnly={view.ownOnly} actions={actions} anchorMonth={anchorMonth} stopped={view.stopped && { bills: view.stopped, currency: view.currency, company }} />
+    <TenantPayHistory waiting={view.leaseWaitingMinor === undefined ? undefined : money(view.leaseWaitingMinor, view.currency, locale)} lines={view.history} today={view.today} locale={locale} older={view.olderMonths} ownOnly={view.ownOnly} actions={actions} anchorMonth={anchorMonth} stopped={view.stopped && { bills: view.stopped, currency: view.currency, company }} />
     <ReportDraftSweep />
   </section>;
 }

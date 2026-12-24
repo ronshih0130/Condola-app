@@ -19,6 +19,8 @@ import { TODAY_REPLY_SQL_FOR_TEST } from "./b3-today-kinds";
 import { cloneTestDatabase } from "./test-database-clone";
 import { openTicketPhoto, ticketPhotoResponse } from "./ticket-photos";
 import type { Session } from "./types";
+import { tenantHomeView } from "./b090-tenant-home";
+import { makeT } from "@/i18n";
 
 // MGT-204-AC9 / AC9b, TEN-55-AC2, PLT-60-AC14f-4 and AC14f-5. Two tenants on one lease: one conversation from the moment
 // each is on the lease, and only category, progress and visit time of a repair that is somebody else's. Synthetic data.
@@ -119,6 +121,27 @@ test.before(async () => {
   member = await id("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'admin','active') RETURNING id::text", [org, staff.userId]);
 });
 test.after(async () => { await db?.end(); await clone?.cleanup(); });
+
+test("after-start 12/24: 首頁 names a finished repair to whoever reported it, and only its category to the roommate", async () => {
+  const main = await tenant("Main tenant"), second = await tenant("Second tenant"), other = await tenant("Other tenant");
+  const a = await lease(main, second), elsewhere = await lease(other);
+  const r = await repair(a, "Synthetic leak", { contact: main.contact, user: main.s.userId, status: "closed", category: "plumbing" });
+  const home = async (p: Tenant, l: string, today: string) => {
+    const view = await tenantHomeView(p.s, l, { today: () => today,
+      read: (async () => ({ state: "ready", bill: { state: "no_invoice", overdue: false, balanceMinor: 0, paidMinor: 0, currency: "TWD" }, facts: { pendingMinor: 0, nextDue: null, overdue: null, paidMonth: null }, redo: false })) as never });
+    return view.state === "ready" ? view.finished : assert.fail(view.state);
+  };
+  assert.equal(await home(main, a, "2096-02-10"), undefined, "no day it was finished");
+  await db.query("UPDATE maintenance_tickets SET completed_on='2096-02-10' WHERE id=$1", [r.id]);
+  assert.deepEqual(await home(main, a, "2096-02-16"), [{ id: r.id, name: r.title }]);
+  assert.deepEqual(await home(second, a, "2096-02-16"), [{ name: makeT("zh-TW")("i_cat_plumbing") }]);
+  for (const p of [main, second]) assert.equal(await home(p, a, "2096-02-17"), undefined);
+  assert.equal(await home(other, elsewhere, "2096-02-10"), undefined);
+  assert.equal(await home(other, a, "2096-02-10"), undefined, "somebody else's lease");
+  // Opened again: it is no longer finished.
+  await db.query("UPDATE maintenance_tickets SET status='in_progress' WHERE id=$1", [r.id]);
+  for (const p of [main, second]) assert.equal(await home(p, a, "2096-02-10"), undefined);
+});
 
 test("MGT-204-AC9: a conversation the company starts has every tenant in it, and each reads and writes", async () => {
   const main = await tenant("Main tenant"), second = await tenant("Second tenant");

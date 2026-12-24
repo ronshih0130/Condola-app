@@ -99,10 +99,16 @@ const withLatePaymentImport = once("MGT-200 import", [
   ['import { requireOrgScope } from "./org-guard";\n', 'import { requireOrgScope } from "./org-guard";\nimport { latePaymentOwnerSql, ownedInMonthSql } from "./payment-report-month";\n'],
 ]);
 
+// Spec-Change: Design 2026-12-24 — 首頁 says for 7 days that a repair is finished, so the tenant's own repairs come with that day.
+const withFinishedRepairs = once("tenantRepairs completed_on", [
+  ["title: string; status: string; category: string; created_at: string }>(\n      client,\n      `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.status::text, t.category::text,\n              t.created_at::text\n",
+   "title: string; status: string; category: string; created_at: string; completed_on: string | null }>(\n      client,\n      `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.status::text, t.category::text,\n              t.created_at::text, t.completed_on::text\n"],
+]);
+
 export const withQueriesEdits = (baseline: string) => [
   withB078QueriesEdits, withB124QueriesEdits, withB117QueriesEdits, withB079S0aQueriesEdits,
   withUx1207QueriesEdits, withCalc1bStatementQueriesEdits, withStatementVersionEdits,
-  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits,
+  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withFinishedRepairs,
 ].reduce((text, apply) => apply(text), baseline);
 
 export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [[
