@@ -120,6 +120,8 @@ test("S3 page: with the flag ON ?lease= opens the drawer (read-only reader), kee
   for (const flag of [false, true]) {
     const seen: unknown[] = [];
     const mod = compile(read("src/components/v3/m/leases/page.tsx"), {
+      // Brand 4.0 is off here; src/server/brand-v4-leases.test.tsx tests the switch.
+      "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/leases-list": {}, "../../../v4/lease-signings": {},
       "../../../../server/mgt175-lists": {readMgt175List:async()=>{seen.push(["mgt175"]);return {state:"ready",rows:[]};}},
       "../lists/list": {mgt175Href:(kind:string,p:unknown)=>`list:${JSON.stringify(p)}`},
       "../../../../server/b3-leases": { brandLeases: async () => ({ state: "ready", q: "a", page: 2, total: 3, filteredCount: 3, lastPage: 2, hasNext: false, rows: [{ id: id(1) }] }), brandLeasesReadOnly: async () => assert.fail(), nativeStaffRole: (s: Session) => s.role },
@@ -151,6 +153,8 @@ test("R3-LIST page applies the same destination admission to populated and empty
     ] as [PermKey[], boolean][]) {
       const data = populated ? list : { ...list, rows: [], q: "", page: 1, total: 0, filteredCount: 0, lastPage: 1 };
       const mod = compile(read("src/components/v3/m/leases/page.tsx"), {
+        // Brand 4.0 is off here; src/server/brand-v4-leases.test.tsx tests the switch.
+        "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/leases-list": {}, "../../../v4/lease-signings": {},
         "../../../../server/mgt175-lists": { readMgt175List:async()=>({state:"ready",accountant:false,phone:false,money:false,manage:true,clickable:true,canConfirm:false,month:"2026-12",rows:data.rows.map(r=>({id:r.id,name:r.tenant,place:r.place,status:r.status,turn:"rest"}))}) },
         "../lists/list": {mgt175Href:()=>"/m/leases"},
         "../../../../server/b3-leases": { brandLeases: async () => data, brandLeasesReadOnly: async () => data, nativeStaffRole: (s: Session) => s.role },

@@ -45,7 +45,7 @@ export type ListKind = "properties" | "leases" | "tenants" | "units";
 export type ListRow = {
   id: string; name: string; place?: string | null; turn: Turn; status: string;
   search?: string; occupied?: number; rooms?: number; owner?: string|null;
-  endDate?: string|null; rent?: string; debt?: string; currency?: string; reportId?: string; reportMonth?: string;
+  endDate?: string|null; rent?: string; debt?: string; /** the part of `debt` whose due date has passed */ late?: string; currency?: string; reportId?: string; reportMonth?: string;
   phone?: string|null; leaseStatus?: string|null; joined?: boolean;
   room?: Mgt172Room; legacyInviteHref?:string; roomKind?: "room"|"whole_unit"; property?: string;
 };
@@ -151,18 +151,18 @@ export function leaseFactsSql(o:Options) {
    SELECT b.*,l.rent_amount_minor::text AS rent,l.currency::text AS currency,
       ${renew(o,"l.id","l.status::text","l.end_date","l.renewal_status::text")} AS renewal,
       g.id IS NOT NULL AS gap,to_jsonb(m) AS bill,
-      ${o.money ? `(SELECT jsonb_agg(jsonb_build_object('status',i.status,'balance',i.balance_minor::text))
+      ${o.money ? `(SELECT jsonb_agg(jsonb_build_object('status',i.status,'balance',i.balance_minor::text,'late',i.due_date<m."propertyToday"::date))
         FROM invoices i WHERE i.org_id=$1 AND i.lease_id=l.id AND i.status IN ('open','partially_paid'))`:"NULL::jsonb"} AS debts
 
    FROM base b JOIN leases l ON l.id=b.id::uuid AND l.org_id=$1
    LEFT JOIN bills m ON m."leaseId"=b.id LEFT JOIN gaps g ON g.id=b.id ORDER BY l.created_at DESC,l.id`;
 }
-type LeaseFact=LeaseListRow&{rent:string;currency:string;renewal:RenewalResult|null;gap:boolean;bill:Month|null;debts:Parameters<typeof unpaidBalanceMinor>[0]|null};
+type LeaseFact=LeaseListRow&{rent:string;currency:string;renewal:RenewalResult|null;gap:boolean;bill:Month|null;debts:{status:string;balance:string;late:boolean|null}[]|null};
 function projectLease(f:LeaseFact,o:Options):ListRow {
   const status=billStatus(f.bill,o.reports);
   const choice=leaseListTurn({status:f.status,reported:status==="reported",overdue:status==="overdue",renewal:renewalNeedsIntent(f.renewal),gap:f.gap});
   return {id:f.id,name:f.tenant,place:f.place,endDate:f.endDate,turn:choice.turn,status:choice.status,
-    ...(o.money? {rent:f.rent,currency:f.currency,debt:String(unpaidBalanceMinor(f.debts??[])),reportId:status==="reported"?f.bill?.reportId??undefined:undefined,reportMonth:status==="reported"?f.bill?.month:undefined}:{})};
+    ...(o.money? {rent:f.rent,currency:f.currency,debt:String(unpaidBalanceMinor(f.debts??[])),late:String(unpaidBalanceMinor((f.debts??[]).filter(d=>d.late))),reportId:status==="reported"?f.bill?.reportId??undefined:undefined,reportMonth:status==="reported"?f.bill?.month:undefined}:{})};
 }
 
 export function tenantFactsSql(o:Options) {
