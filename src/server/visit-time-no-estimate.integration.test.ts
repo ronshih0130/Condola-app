@@ -13,6 +13,7 @@ import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
+import { asIfOpen } from "./test-line-now";
 import type { Session } from "./types";
 import { hashVendorToken, newVendorToken } from "./vendor-repair-rules";
 
@@ -294,7 +295,7 @@ test("a new vendor never takes over the time an earlier vendor offered or agreed
   await all(back, "none", null, "back to the first vendor");
 });
 
-const noticeSql = `SELECT r.id::text id,r.contact_id::text contact FROM app.b120_handoff_recipients r JOIN app.b120_handoff_events e ON e.id=r.event_id
+const noticeSql = `SELECT r.id::text id,r.contact_id::text contact,e.source_id::text source FROM app.b120_handoff_recipients r JOIN app.b120_handoff_events e ON e.id=r.event_id
   WHERE e.kind='vendor_time_confirmed' AND e.ticket_id=$1`;
 /** [shown in the vendor's bell, may be sent, has everything the message needs] */
 async function notice(f: Fixture, recipient: string) {
@@ -310,6 +311,8 @@ test("the vendor gets the time-confirmed notice without an estimate, and only wh
     assert.equal(await respond(f, id, "accepted"), "recorded");
     const to = (await db.query(noticeSql, [f.ticket])).rows;
     assert.deepEqual(to.map(r => r.contact), [f.contact]);
+    // Spec-Change: PLT-55 / G4: with LINE off this message has ended with the save. The rule about the estimate is checked as if it were open.
+    await asIfOpen(to[0].source, db);
     return { f, id, to: to[0].id as string };
   };
   const plain = await agree();

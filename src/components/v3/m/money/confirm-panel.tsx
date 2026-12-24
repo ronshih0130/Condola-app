@@ -53,7 +53,9 @@ function PlanRows({ plan, amountMinor, currency, locale }: { plan: ConfirmPlan; 
 // Round 10 Q14 繳款日期, batch 4 Q54 「確認已繳款」). Read-only rows (D2 = A). 「取消」 and Escape only change the URL;
 // 「確認已繳款」 posts to the unchanged actionConfirmPayment, whose returnTo is the month page, so success closes the
 // panel and the row turns 已繳 with the tick. MGT-120-AC9 adds the owner mode.
-export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnTo, action, screenshot, reject, sameHref, error }: {
+export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnTo, action, screenshot, reject, sameHref, error, lineNote }: {
+  /** PLT-55-AC16: the tenant didn't get this payment's result by LINE. */
+  lineNote?: string;
   error?: string; screenshot?: React.ReactNode; session: Session; panel: PayConfirmPanel; closeHref: string; retryHref: string; returnTo: string; action: (formData: FormData) => void | Promise<void>;
   /** MGT-169-AC1 (with daily_ops_pay_confirm): 「不通過」 on a submitted report; success returns to doneHref (the toast). */
   reject?: { doneHref: string };
@@ -109,6 +111,7 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
       </dl>
       {failed && panel.status === "submitted" && <p className="v3-ops-fail" role="alert">{mgt169Copy(locale).saveFailed}</p>}
       {panel.status === "confirmed" && <p className={proxy ? "v3-proxy-confirmed" : undefined} role="status" data-testid="pay-confirmed">{proxy || error === "errors.proxyAlreadyConfirmed" ? c.proxyAlready : c.confirmed}</p>}
+      {lineNote && (panel.status === "confirmed" || panel.status === "rejected") && <p data-testid="pay-line-note">{lineNote}</p>}
       {error === "errors.paymentChangedByTenant" && <p role="alert">{makeT(locale)("i_pay_changed_by_tenant")}</p>}
       {panel.status !== "submitted" ? null :
       <form action={action} className="v3-ops-drawer-foot">

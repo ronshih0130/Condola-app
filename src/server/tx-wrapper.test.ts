@@ -6,6 +6,7 @@ import { Client } from "pg";
 import { SESSION_COOKIE_NAME, tx, type TxScope } from "./db";
 import { FlowError } from "./errors";
 import { ENV_COOKIE, ORG_COOKIE } from "./org-scope";
+import { transactionSettings } from "./tx-settings";
 
 // PLT-34 / B-041 S-a2.4. Record the real wrapper at pg's I/O boundary.
 type Call = [string, unknown[]?];
@@ -13,7 +14,8 @@ const user = randomUUID(), org = randomUUID(), sandbox = randomUUID();
 const cookie = randomUUID();
 const hash = createHash("sha256").update(cookie).digest("hex");
 const role = "SET LOCAL ROLE authenticated";
-const claims = `SELECT set_config('request.jwt.claim.role', 'authenticated', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`;
+// Spec-Change: PLT-55 / G4: every own transaction says our LINE switch too (src/server/tx-settings.ts).
+const claims = `SELECT set_config('request.jwt.claim.role', 'authenticated', true), ${transactionSettings()}`;
 const projection = `set_config('app.session_id', coalesce(max(p.session_id::text), ''), true),
             set_config('app.context_revision', coalesce(max(p.revision::text), ''), true)`;
 const lookup = "coalesce((SELECT environment::text FROM organizations WHERE id = $2), 'live')";
