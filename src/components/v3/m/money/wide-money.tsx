@@ -48,7 +48,7 @@ export function WideMoneyTable({ rows, totals, month, tab, cursor, close, report
       return <React.Fragment key={bill.leaseId}><tr data-clickable={first && linkConfirm ? "" : undefined} id={`bill-${bill.leaseId}`} aria-current={highlight === bill.leaseId ? "true" : undefined} className={highlight === bill.leaseId ? "noti-highlight" : undefined}>
         <td>{name}</td>
         <td className="v3-wide-number">{bill.status === "stopped" ? "—" : amount(bill.totalMinor, bill.currency)}</td>
-        <td className="v3-wide-number">{bill.status === "stopped" ? "—" : amount(bill.confirmedMinor, bill.currency)}</td>
+        <td className="v3-wide-number">{amount(bill.status === "stopped" ? leaseEnd?.ui.received(bill) : bill.confirmedMinor, bill.currency)}</td>
         <td className="v3-wide-number">{bill.status === "stopped" ? "—" : amount(bill.remainingMinor, bill.currency)}</td>
         <td>{listDate(bill.dueDate, bill.propertyToday)}</td>
         <td className={`v3-wide-number${bill.status === "overdue" ? " v3-wide-overdue-days" : ""}`}>{days !== null && days > 0 ? c.days.replace("{n}", String(days)) : "—"}</td>

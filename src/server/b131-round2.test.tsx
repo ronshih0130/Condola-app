@@ -216,7 +216,7 @@ test("MGT-166-AC1 PR-092 a: scroll instead of clipping, no dead panel guard", ()
 });
 
 test("MGT-166-AC7 PR-092 a: history action keeps the bill anchor", () => {
-  const props = {...money, leaseEnd:{ui:{status:()=>null, Chip:()=>null, subline:()=>null, amount:()=>null,
+  const props = {...money, leaseEnd:{ui:{status:()=>null, Chip:()=>null, subline:()=>null, amount:()=>null,received:()=>undefined,
     Actions:({logHref}: {logHref:string})=><a href={logHref}>看紀錄</a>}, canStop:false, canRead:true, remind:false, history:null}};
   if (props.bills.state !== "ready") return;
   const stopped = {...bill, status:"stopped" as const, leaseEnd:{ended:true,endDate:"2026-11-20",canStop:false,canVoid:false,counted:false,bills:[],
