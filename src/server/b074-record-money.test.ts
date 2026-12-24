@@ -7,7 +7,8 @@ const MIGRATION = "supabase/migrations/20261231233000_b074_can_record_money.sql"
 
 // MGT-143-AC4 / MGT-176-AC1 (CoS 12/21): the list asks the writer's own decision, per lease, as the signed-in role.
 test("record-money filters each lease through app.b074_can_record_money", () => {
-  assert.match(RECORD_MONEY_CHOICES_SQL, /WHERE l\.org_id = \$1 AND l\.status = 'active' AND inv\.balance > 0\s+AND app\.b074_can_record_money\(l\.org_id, l\.id\)\s+ORDER BY/);
+  // Spec-Change: MGT-157-AC14 lists leases that have ended or were terminated too, while a balance is open.
+  assert.match(RECORD_MONEY_CHOICES_SQL, /WHERE l\.org_id = \$1 AND l\.status IN \('active', 'ended', 'terminated'\) AND inv\.balance > 0\s+AND app\.b074_can_record_money\(l\.org_id, l\.id\)\s+ORDER BY/);
   assert.doesNotMatch(RECORD_MONEY_CHOICES_SQL, /\bgates\b|mgt176_payee_s1|payment_results_v2|g\.m176|ELSE true/);
   assert.doesNotMatch(RECORD_MONEY_CHOICES_SQL, /SET (?:LOCAL )?ROLE|app\.b010_lease_collectors|app\.m176_\w+\(/i);
   assert.doesNotMatch(RECORD_MONEY_CHOICES_SQL, /^\s*WITH\b/);

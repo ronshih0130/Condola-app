@@ -218,13 +218,12 @@ test("MGT-218-AC4: staff put the repair back to 處理中 on the form: it stays 
   await bookedOnce(plain);
 });
 
-test("MGT-218-AC4: a cost staff typed in while closing gives way to the vendor's confirmed cost", async () => {
+test("MGT-218: a cost and a payer that staff saved while closing don't give way to the vendor's reported cost", async () => {
   const f = await reported();
   await saveRepairRecord(staff, f.ticket, { status: "closed", note: "", internal: false, estimated: "", finalCost: "1500", costBearer: "tenant", scheduledOn: "", completedOn: "", postExpense: false });
+  await assert.rejects(confirmVendorCost(staff, f.ticket, f.job), refused("errors.expenseState"));
   assert.equal((await state(f.ticket)).cost, "150000");
-  await confirmVendorCost(staff, f.ticket, f.job);
-  assert.equal((await state(f.ticket)).cost, "180000");
-  await bookedOnce(f);
+  assert.deepEqual(await booked(f.ticket), []);
 });
 
 /** The vendor reported, closed the repair and staff reopened it. From then on the company asks owners about estimates, and every

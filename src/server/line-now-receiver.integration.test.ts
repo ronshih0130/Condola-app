@@ -358,7 +358,9 @@ for (const [name, no, yes] of [
 /** Saved while everything is on, but the look at the save raises an error. So the next run is the first to look. */
 const notLooked = <T>(save: () => Promise<T>) => failing("app.line_now_end(uuid)", save);
 test("saved while LINE is on, not looked at, then the company turns LINE off: staff read the line about the payment", async () => {
-  const id = await notLooked(() => paid()), no = await notLooked(() => rejected()), r = await repair();
+  // The refused report has a month of its own. Among bills of one month its row goes by a random number, and on the confirmed payment's
+  // bill it would end that payment's line.
+  const id = await notLooked(() => paid()), no = await notLooked(() => rejected({ periods: ["2020-01-01"] })), r = await repair();
   await notLooked(async () => { await propose(r, LATE1); await settled(); });
   await orgFlags({ line_push: false });
   try {

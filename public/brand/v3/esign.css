@@ -20,6 +20,8 @@ html[data-brand="v2"][data-brand-v3] .v3-esign-person > p, html[data-brand="v2"]
 html[data-brand="v2"][data-brand-v3] .v3-esign-foreign { display:flex; align-items:center; gap:8px; min-height:44px; font-size:14px; }
 html[data-brand="v2"][data-brand-v3] .v3-esign-field { display:grid; gap:8px; }
 html[data-brand="v2"][data-brand-v3] :is(.v3-esign,.v3-esign-dialog) :is(input:not([type=radio]):not([type=checkbox]):not([type=hidden]),select,textarea) { display:block; width:100%; min-width:0; box-sizing:border-box; min-height:44px; padding:10px 14px; border:1px solid var(--c-border); border-radius:var(--r-md); background:var(--c-surface); color:var(--c-text); font:inherit; }
+/* The country code beside a phone number keeps the width of globals.css (.phone-row). [name] only equals the weight of the rule above. */
+html[data-brand="v2"][data-brand-v3] .v3-esign-dialog .phone-row select.inp[name] { width:96px; }
 html[data-brand="v2"][data-brand-v3] .v3-esign-lead { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:16px; padding:20px; background:var(--c-surface-2); border-radius:var(--r-lg); }
 html[data-brand="v2"][data-brand-v3] .v3-esign-people { list-style:none; margin:0; padding:0; }
 html[data-brand="v2"][data-brand-v3] :is(.v3-esign-method,.v3-esign-log) { display:grid; grid-template-columns:auto minmax(0,1fr); gap:12px; }
