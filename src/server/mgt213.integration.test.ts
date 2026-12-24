@@ -244,7 +244,8 @@ test("the staff's list of recorded charges: the preview knows each home and what
   // Loaded here, so that this file also runs on code from before the change.
   const { reportChargeRows } = await import("./report-charge-rows");
   const rows = reportChargeRows(preview.payments, preview.homes, "zh-TW");
-  assert.deepEqual(rows.map(row => [row.name, row.received, row.bill]), [600000, 150000].map(received => [`Synthetic partly 1F A・${Number(month.slice(5))} 月租金`, BigInt(received), BigInt(1000000)]));
+  // The calculation returns a month's payments by id, so their order is a different one each time.
+  assert.deepEqual(rows.map(row => [row.name, row.received, row.bill]).sort((a, b) => Number(b[1]) - Number(a[1])), [600000, 150000].map(received => [`Synthetic partly 1F A・${Number(month.slice(5))} 月租金`, BigInt(received), BigInt(1000000)]));
   assert.equal(rows.reduce((sum, row) => sum + row.received, BigInt(0)), preview.rent);
   // Nothing of it is in the calculation: same fingerprint, so the owner's report and its PDF store and show what they did.
   const calculation = await tx(staff.userId, client => calculateStatement(client, ORG_ID, home.owner.id, month), { orgId: ORG_ID, environment: "live" });
