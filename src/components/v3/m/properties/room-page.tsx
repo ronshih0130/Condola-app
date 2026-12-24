@@ -33,12 +33,10 @@ export function mgt178Title(space: Pick<Mgt178Space, "kind" | "label">, locale: 
   return displaySampleName(space.label.trim()) || propertyCopy(locale).whole;
 }
 
-/** MGT-178-AC1…AC3, AC5, AC6: the page body. Pure, so the roles and states are unit-tested. */
-export function Mgt178RoomView({ model, locale, query = {}, archiveEntry, auditHistory, canAudit = false }: {
-  model: Mgt178Model; locale: Locale; query?: Mgt178Query; archiveEntry?: React.ReactNode; auditHistory?: React.ReactNode; canAudit?: boolean;
-}) {
-  const { space, rows, lease, editable } = model;
-  const t = makeT(locale), p = propertyCopy(locale), nav = brandV3NavigationCopy(locale);
+/** What the page says, once for both looks. Pure. */
+export function mgt178Parts(model: Mgt178Model, locale: Locale) {
+  const { space, rows, lease } = model;
+  const t = makeT(locale), p = propertyCopy(locale);
   const title = mgt178Title(space, locale);
   const property = displaySampleName(space.propertyName);
   const unit = displaySampleName(space.unitLabel.trim()) || p.whole;
@@ -69,6 +67,16 @@ export function Mgt178RoomView({ model, locale, query = {}, archiveEntry, auditH
     .map(value => ({ value, label: (p as unknown as Record<string, string>)[value] ?? value }));
   const electricity: Mgt178Option[] = [...MGT178_ELECTRICITY, ...(space.electricity && !(MGT178_ELECTRICITY as readonly string[]).includes(space.electricity) ? [space.electricity] : [])]
     .map(value => ({ value, label: ELECTRICITY_KEYS[value] ? t(ELECTRICITY_KEYS[value]) : value }));
+  return { title, property, unit, row, line1, line2, twoUnits, propertyHref, facts, values, showRent, roomTypes, electricity };
+}
+
+/** MGT-178-AC1…AC3, AC5, AC6: the page body. Pure, so the roles and states are unit-tested. */
+export function Mgt178RoomView({ model, locale, query = {}, archiveEntry, auditHistory, canAudit = false }: {
+  model: Mgt178Model; locale: Locale; query?: Mgt178Query; archiveEntry?: React.ReactNode; auditHistory?: React.ReactNode; canAudit?: boolean;
+}) {
+  const { space, rows, editable } = model;
+  const t = makeT(locale), nav = brandV3NavigationCopy(locale);
+  const { title, property, unit, row, line1, line2, twoUnits, propertyHref, facts, values, showRent, roomTypes, electricity } = mgt178Parts(model, locale);
   const more = (editable && archiveEntry) || (canAudit && auditHistory) || model.repairsHref;
   return <section className="v3-property mgt178-room" data-testid="mgt178-room" data-kind={space.kind}>
     <p className="mgt178-crumb" data-testid="mgt178-crumb"><Link href="/m/properties">{nav.properties}</Link> › <Link href={propertyHref}>{property}</Link> › <span>{title}</span></p>
