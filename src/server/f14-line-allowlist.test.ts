@@ -305,7 +305,7 @@ async function sendNow(row: Record<string, unknown>, context: Record<string, unk
     const result = await mod.runLineNowFor("payment", claim, { deadline: Date.now() + 8000,
       env: { ...env, B137_LINE_PUSH_ENABLED: "true", LINE_LIVE_TRANSPORT: "true", LINE_PUSH_MONTHLY_LIMIT: "50", LINE_RECIPIENT_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64") },
       resolver: async () => { calls.push("resolve"); return { to: target, identityPepper: "fixture" }; },
-      transport: { push: forbidden, ask: async request => { calls.push("ask"); sent.push(pushText(request.messages[0]).split("\n")[0]); return "accepted"; } } });
+      transport: { push: forbidden, ask: async request => { calls.push("ask"); assert.equal(request.messages[0].type, "flex"); sent.push(pushText(request.messages[0]).split("\n")[0]); return "accepted"; } } });
     return { result, calls, sent };
   } finally { if (saved === undefined) delete process.env.CONDOLA_SITE_URL; else process.env.CONDOLA_SITE_URL = saved; }
 }

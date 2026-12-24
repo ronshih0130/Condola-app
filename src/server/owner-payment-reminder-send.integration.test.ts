@@ -235,6 +235,7 @@ function assertPush(calls: Awaited<ReturnType<typeof run>>["calls"], destination
   assert.equal(call.request.headers["X-Line-Retry-Key"] === stageId, true, "OPR stable stage retry key");
   assert.equal(call.request.messages.length, 1, "OPR one message");
   // Spec-Change: PLT-55-AC8 — the link goes through LINE, for this company, to this payment. It was the page's own address.
+  assert.equal(call.request.messages[0].type, "flex");
   assert.equal(pushText(call.request.messages[0]) === `${sentence}\n開啟租多啦\nhttps://liff.line.me/local-owner?${new URLSearchParams({ org: ORG_ID, next: `/o?payment=${payment}` })}`,
     true, "OPR approved copy and the payment's link");
 }

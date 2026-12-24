@@ -52,6 +52,7 @@ function dispatcher(bills: { amount: string; currency?: string }[]) {
       const verdict = await options.authorize({ query } as never);
       verdicts = [...verdicts, verdict];
       if (verdict !== "ok") return { status: verdict === "defer" ? "deferred" : "skipped" };
+      assert.equal(request.messages[0].type, "flex");
       sent.push(pushText(request.messages[0]).split("\n")[0]);
       return { status: "accepted" };
     } },

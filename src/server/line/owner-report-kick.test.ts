@@ -191,6 +191,7 @@ test("OPR-AC1_REPORT_TIME: ordinary report returns before acceptance and only it
       assert.ok(call.method === "push");
       assert.equal(call.request.headers["X-Line-Retry-Key"], stage);
       assert.equal(call.request.to, to);
+      assert.equal(call.request.messages[0].type, "flex");
       assert.ok(pushText(call.request.messages[0]).endsWith(enabled.CONDOLA_SITE_URL + "/o?payment=" + paymentId));
       assert.equal(http.mock.callCount(), 0);
     } finally { release(); }
