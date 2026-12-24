@@ -20,10 +20,10 @@ export function byHandReason(row: PostLeaseElectricity, mayCorrect: boolean): 'c
   return mayCorrect && row.runId ? 'correct' : 'meter';
 }
 
-/** Lines entered by hand whose registration was corrected since, each with the row that took its place and can be taken with one press. */
+/** Lines entered by hand whose registration was corrected since, each with the row that took its place: taken with one press, or by hand again. */
 export function replacedLines<L extends { lineId?: string }>(lines: L[], rows: PostLeaseElectricity[] | undefined): { line: L; row: PostLeaseElectricity }[] {
   return (rows ?? []).flatMap(row => {
-    const line = row.replaced && row.byHand !== true ? lines.find(l => l.lineId === row.replaced!.lineId) : undefined;
+    const line = row.replaced ? lines.find(l => l.lineId === row.replaced!.lineId) : undefined;
     return line ? [{ line, row }] : [];
   });
 }
