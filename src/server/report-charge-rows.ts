@@ -11,7 +11,7 @@ import { chargeName } from "./statement-groups";
 
 /** 「已記錄的費用明細」 on the staff's preview of an owner report: which home each payment is for, and what was received of each charge. */
 
-type Payment = Pick<StatementCalculation["payments"][number], "is_deposit" | "allocations">;
+type Payment = Pick<StatementCalculation["payments"][number], "is_deposit" | "allocations" | "paid_on">;
 type Line = Payment["allocations"][number]["lines"][number];
 export type BillHomes = Record<string, { place: string; month: string }>;
 
@@ -37,10 +37,15 @@ function named(line: Line, bill: string | undefined, locale: Locale) {
   return locale === "en" ? `${month} ${name.toLowerCase()}` : `${month} 月${name}`;
 }
 
-/** One row per charge that received something. `bill` is what the charge asks, when this payment did not cover it. */
+const byName = new Intl.Collator("zh-TW", { numeric: true });
+const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+
+/** One row per charge that received something. `bill` is what the charge asks, when this payment did not cover it.
+ * By the day of the payment, then the home, its bills by month, the bill's lines and the id. Sorted here and nowhere earlier: the
+ * calculation keeps its payments by id, and that order is part of its fingerprint. */
 export function reportChargeRows(payments: readonly Payment[], homes: BillHomes | null | undefined, locale: Locale) {
   const zero = BigInt(0);
-  return payments.flatMap(payment => payment.allocations.flatMap(allocation => {
+  const rows = payments.flatMap(payment => payment.allocations.flatMap(allocation => {
     const amounts = allocation.lines.map(line => BigInt(line.amount_minor)), home = homes?.[allocation.invoice_id];
     const allocated = BigInt(allocation.amount_minor), prior = BigInt(allocation.prior_minor);
     // A payment that covers the bill alone shows it as it was made, credits included.
@@ -51,8 +56,11 @@ export function reportChargeRows(payments: readonly Payment[], homes: BillHomes 
     const before = paidPerLineBig(charges, payment.is_deposit ? zero : prior), after = paidPerLineBig(charges, payment.is_deposit ? allocated : prior + allocated);
     return allocation.lines.flatMap((line, n) => {
       const received = whole ? amounts[n] : after[n].paid - before[n].paid, text = named(line, home?.month, locale);
-      return whole || received !== zero ? [{ key: `${allocation.id}:${line.id}`, line, received, bill: whole || received === after[n].asked ? null : after[n].asked,
-        name: home?.place ? `${home.place}${locale === "zh-TW" ? "・" : " · "}${text}` : text }] : [];
+      return whole || received !== zero ? [{ at: { day: payment.paid_on, place: home?.place ?? "", month: home?.month ?? "", line: n, id: allocation.id }, row: {
+        key: `${allocation.id}:${line.id}`, line, received, bill: whole || received === after[n].asked ? null : after[n].asked,
+        name: home?.place ? `${home.place}${locale === "zh-TW" ? "・" : " · "}${text}` : text } }] : [];
     });
   }));
+  return rows.sort(({ at: a }, { at: b }) => compare(a.day, b.day) || byName.compare(a.place, b.place) || compare(a.month, b.month)
+    || a.line - b.line || compare(a.id, b.id)).map(({ row }) => row);
 }

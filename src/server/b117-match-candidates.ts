@@ -112,10 +112,13 @@ const withRentedTodayEdits = once("rented today", [
     `WHERE l.org_id = $1 AND l.status IN ('pending_signature','active') AND u.rental_mode = '${mode}'`, `WHERE l.org_id = $1 AND \${RENTED_LEASE_SQL} AND u.rental_mode = '${mode}'`]),
 ]);
 
+// Spec-Change: 今天's old reader has a fixed order for leases with the same home and room, as today-page-load.ts has: by id. Nothing else changes.
+const withRentRollOrder = once("rent roll order", [["        ORDER BY p.name, space_label`,", "        ORDER BY p.name, space_label, l.id`,"]]);
+
 export const withQueriesEdits = (baseline: string) => [
   withB078QueriesEdits, withB124QueriesEdits, withB117QueriesEdits, withB079S0aQueriesEdits,
   withUx1207QueriesEdits, withCalc1bStatementQueriesEdits, withStatementVersionEdits,
-  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits, withFinishedRepairs,
+  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits, withFinishedRepairs, withRentRollOrder,
 ].reduce((text, apply) => apply(text), baseline);
 
 export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [[

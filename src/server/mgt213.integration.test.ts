@@ -255,3 +255,19 @@ test("the staff's list of recorded charges: the preview knows each home and what
   const detail = JSON.stringify((await query("SELECT detail FROM app.owner_statement_details WHERE statement_id=$1", [id])).rows);
   assert.doesNotMatch(detail, /Synthetic partly 1F A|"homes"/);
 });
+
+test("the staff's list is by the day of the payment; the calculation keeps its payments by id, so the fingerprint and the issued report are the same", async () => {
+  const month = await monthsBack(1), home = await letHome("Synthetic order", month), days = ["05", "08", "11", "14", "17", "20"];
+  // The latest first. By id, as the calculation has them, they are in another order.
+  for (const day of [...days].reverse()) await pay(home.lease, 1000 + Number(day), `${month}-${day}`);
+  const calculate = () => tx(staff.userId, client => calculateStatement(client, ORG_ID, home.owner.id, month), { orgId: ORG_ID, environment: "live" });
+  const before = await calculate(), preview = await statementPreview(staff, home.owner.id, month);
+  assert.ok(preview);
+  const { reportChargeRows } = await import("./report-charge-rows");
+  assert.deepEqual(reportChargeRows(preview.payments, preview.homes, "zh-TW").map(row => row.received), days.map(day => BigInt((1000 + Number(day)) * 100)));
+  const byId = (await query<{ id: string }>("SELECT id::text FROM payments WHERE org_id=$1 AND lease_id=$2 ORDER BY id", [ORG_ID, home.lease])).rows.map(row => row.id);
+  assert.deepEqual([before, preview, await calculate()].map(calc => [calc.fingerprint, calc.payments.map(payment => payment.id)]), Array(3).fill([before.fingerprint, byId]));
+  const { statementLines } = await import("./statement-groups");
+  const id = (await generateStatement(staff, { ownerContactId: home.owner.id, month, previewFingerprint: before.fingerprint })).statementId;
+  assert.deepEqual((await statementDetail(home.owner.session, id))!.lines.map(line => [line.line_type, line.amount]).sort(), statementLines(before).map(line => [line.line_type, line.amount]).sort());
+});
