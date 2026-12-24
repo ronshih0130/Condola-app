@@ -33,25 +33,30 @@ export type RecordMoneyChoices = { state: "forbidden" | "unavailable" } | { stat
  * MGT-143-AC4 / MGT-176-AC1 (CoS 12/21): only leases where recordPayment would accept a new manager entry.
  * app.b074_can_record_money is the writer's collector decision (MGT-176 effective payee, else the legacy B-010
  * per-lease collector, else no refusal), bound to the signed-in staff member; it reads false for anyone else.
+ * The order of the reads is written down, so that it does not depend on what the database knows about its tables (right after
+ * an import it knows next to nothing): the company's unpaid bills once, then the lease of each by its own id, then that
+ * lease's property, unit, room and names by theirs. OFFSET 0 keeps the planner from merging a step into the statement around it.
  */
 export const RECORD_MONEY_CHOICES_SQL = `SELECT l.id::text AS "leaseId", coalesce(pt.names, '') AS tenant,
   CASE WHEN r.id IS NULL THEN u.label ELSE u.label || '-' || r.label END AS "spaceLabel",
   p.name AS "propertyName", l.currency::text AS currency,
   inv.balance::text AS "balanceMinor", inv.paid::text AS "paidMinor"
-  FROM leases l
-  JOIN properties p ON p.id = l.property_id AND p.org_id = l.org_id
-  JOIN units u ON u.id = l.unit_id AND u.org_id = l.org_id
-  LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = l.org_id
+  FROM (
+    SELECT i.lease_id, coalesce(sum(i.balance_minor), 0) AS balance, coalesce(sum(i.paid_minor), 0) AS paid
+      FROM invoices i
+     WHERE i.org_id = $1 AND i.status IN ('open', 'partially_paid')
+     GROUP BY i.lease_id OFFSET 0
+  ) inv
+  JOIN LATERAL (SELECT l.id, l.org_id, l.property_id, l.unit_id, l.target_room_id, l.currency, l.status FROM leases l WHERE l.id = inv.lease_id OFFSET 0) l ON true
+  JOIN LATERAL (SELECT p.org_id, p.name FROM properties p WHERE p.id = l.property_id OFFSET 0) p ON p.org_id = l.org_id
+  JOIN LATERAL (SELECT u.org_id, u.label FROM units u WHERE u.id = l.unit_id OFFSET 0) u ON u.org_id = l.org_id
+  LEFT JOIN LATERAL (SELECT r.id, r.org_id, r.label FROM rooms r WHERE r.id = l.target_room_id OFFSET 0) r ON r.org_id = l.org_id
   LEFT JOIN LATERAL (
     SELECT string_agg(c.display_name, '、' ORDER BY c.display_name, c.id) AS names
-      FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id AND c.org_id = l.org_id
-     WHERE lp.org_id = l.org_id AND lp.lease_id = l.id AND lp.role = 'primary'
+      FROM (SELECT lp.org_id, lp.contact_id, lp.role FROM lease_parties lp WHERE lp.lease_id = l.id OFFSET 0) lp
+      JOIN LATERAL (SELECT c.id, c.org_id, c.display_name FROM contacts c WHERE c.id = lp.contact_id OFFSET 0) c ON c.org_id = l.org_id
+     WHERE lp.org_id = l.org_id AND lp.role = 'primary'
   ) pt ON true
-  JOIN LATERAL (
-    SELECT coalesce(sum(i.balance_minor), 0) AS balance, coalesce(sum(i.paid_minor), 0) AS paid
-      FROM invoices i
-     WHERE i.org_id = l.org_id AND i.lease_id = l.id AND i.status IN ('open', 'partially_paid')
-  ) inv ON true
  WHERE l.org_id = $1 AND l.status = 'active' AND inv.balance > 0
    AND app.b074_can_record_money(l.org_id, l.id)
  ORDER BY p.name, 3, l.id`;
