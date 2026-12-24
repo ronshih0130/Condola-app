@@ -55,11 +55,13 @@ export async function vendorViewOn(c: Client, job: VendorScope) {
  if (!(await vendorLinkEnabledOn(c, job.org_id))) rejectLine(404, "not_found");
  const row = (await c.query(`SELECT j.shared_description description,j.contact_window AS window,
   coalesce(nullif(btrim(p.address_display),''),p.name) address,coalesce(u.label,'') place,
-  p.currency,j.reported_at IS NOT NULL reported,t.status,j.expires_at::text AS "expiresAt"
+  p.currency,j.reported_at IS NOT NULL reported,t.status,j.expires_at::text AS "expiresAt",
+  CASE WHEN app.b097_photos_open(j.id) THEN (SELECT count(*)::int FROM ticket_attachments a WHERE a.org_id=j.org_id AND a.ticket_id=j.ticket_id
+   AND a.vendor_job_id=j.id AND NOT a.is_internal AND NOT app.b097_photo_shown(a.id,a.vendor_job_id,a.phase)) ELSE 0 END unsent
   FROM repair_vendor_jobs j JOIN maintenance_tickets t ON t.id=j.ticket_id AND t.org_id=j.org_id
   JOIN properties p ON p.id=t.property_id AND p.org_id=t.org_id
   LEFT JOIN units u ON u.id=t.unit_id AND u.org_id=t.org_id WHERE j.id=$1 AND j.org_id=$2`,
   [job.job_id, job.org_id])).rows[0];
  if (!row) rejectLine(404, "not_found");
- return { ...vendorLinkSafeView(row), currency: row.currency, reported: row.reported, capability: job.capability };
+ return { ...vendorLinkSafeView(row), currency: row.currency, reported: row.reported, capability: job.capability, ...(row.unsent ? { unsentPhotos: row.unsent as number } : {}) };
 }

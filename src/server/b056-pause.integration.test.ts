@@ -277,7 +277,7 @@ const CLASSIFIED: Record<string, Entry> = {
   // B001-S3-bell-2 / Round 22 Q4: tenant/owner document-checked kind retained with B-120 recipient validation.
   // Same classification and active counts; fingerprint covers the final combined body and execution context.
   // Spec-Change: MGT-202-AC6 adds one tenant-only branch (the move-out date notice); it reads no member row, so class and counts stay.
-  "app.b028_center_recipient_valid()": { cls: "not_a_caller_grant", active: 3, guarded: 0, fp: "b36e5933f4661e2d0487582de7edf2fe" }, // validates the RECIPIENT of a notification row; MGT-176-AC10 center-only owner notice; MGT-201-AC6 adds a tenant/owner branch that reads no membership; MGT-202-AC6 adds a tenant one
+  "app.b028_center_recipient_valid()": { cls: "not_a_caller_grant", active: 3, guarded: 0, fp: "2cc8d8c0282eaee992c18d3021da3892" }, // validates the RECIPIENT of a notification row; MGT-176-AC10 center-only owner notice; MGT-201-AC6 adds a tenant/owner branch that reads no membership; MGT-202-AC6 adds a tenant one; TEN-53-AC7 lets the occupant who reported the payment through the tenant condition and reads no membership
   "app.b056_member_paused(p_org uuid, p_user uuid)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "f602004a04b778feb545a5f935379207" }, // the predicate itself (kept-member lookup)
   "public.fn_org_bootstrap()": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "6e55553fa6d14401368d74b850b5806f" }, // inserts the creator's own row with the literal 'active'
   // B-059 RLS helpers: they only NARROW ticket visibility for an active maintenance member while maint_unit_assign is
