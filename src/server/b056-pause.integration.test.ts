@@ -202,8 +202,10 @@ const CLASSIFIED: Record<string, Entry> = {
   // Spec-Change: PLT-55 / G4 (20261231235655): both write and check messages for tenants and vendors in more cases (a time agreed by
   // phone or inside the offered hours, a payment by somebody who may live there). Before sending, a closed message is refused.
   // The lines that read org_members and ask app.b120_staff are the same, and so are the counts and the class.
-  "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "656f617d2d4dc1b63e73e18bcc5606d8" },
-  "app.b120_emit(p_org uuid, p_source text, p_id uuid, p_env_v2 boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "1e10eae58b7ac557eb4621fe3b9b3b29" },
+  // Spec-Change: PLT-55 / PLT-74-AC7 (20261231235775): two kinds for the bell alone. "An owner has joined" asks app.b120_staff for the
+  // same permission as "a tenant has joined"; a reported payment goes to the owner who collects the rent. Counts and class are the same.
+  "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "83a02294050734266cff254df71e035f" },
+  "app.b120_emit(p_org uuid, p_source text, p_id uuid, p_env_v2 boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "3882369e5147c25ce447738598d83104" },
   // B-120: current custom-role permission + B-059 scope; pause checked for every candidate.
   "app.b120_staff(p_org uuid, p_permission text, p_ticket uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "6ab63ac6128996838e83aa4ec2601fc7" },
   // predicate: every test that authorises the ACTING user carries the pause predicate

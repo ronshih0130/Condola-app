@@ -20,3 +20,16 @@ export function payLinkTarget(path: string, params: URLSearchParams): string | n
   if (path !== "/t/pay" || !UUID.test(lease)) return null;
   return `/t/pay?${new URLSearchParams({ lease: lease.toLowerCase(), ...(params.get("via") === "n" ? { via: "n", ...(UUID.test(invoice) ? { invoice: invoice.toLowerCase() } : {}) } : {}) })}`;
 }
+
+/** The page that opens one payment an owner is asked to confirm. */
+export const ownerPaymentPath = (id: string) => `/o?payment=${encodeURIComponent(id)}`;
+/** The same for that page: exactly /o with one payment id. With anything more, or another key, it is no such link. */
+export function ownerPaymentTarget(path: string, params: URLSearchParams): string | null {
+  const keys = [...params.keys()], payment = params.get("payment") ?? "";
+  return path === "/o" && keys.length === 1 && UUID.test(payment) ? ownerPaymentPath(payment.toLowerCase()) : null;
+}
+/** The middleware's header, or null for anything but that page's own address. */
+export function ownerPaymentLink(value: string | null): string | null {
+  const [path, query = ""] = (value ?? "").split("?");
+  return ownerPaymentTarget(path, new URLSearchParams(query)) === value ? value : null;
+}

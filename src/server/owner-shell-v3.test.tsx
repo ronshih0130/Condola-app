@@ -40,6 +40,7 @@ function compile(source: string, mocks: Record<string, unknown>) {
     if (name === "@/server/line/shell-switch") return { readLineSwitchForShell: async () => null };
 
     if (name === "@/lib/signing-mail") return requireHere("../lib/signing-mail");
+    if (name === "@/lib/pay-link") return requireHere("../lib/pay-link");
     if (name === "react" || name === "react/jsx-runtime") return requireHere(name);
     throw new Error(`Unmocked dependency: ${name}`);
   }, exports);

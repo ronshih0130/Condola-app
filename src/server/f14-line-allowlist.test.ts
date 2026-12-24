@@ -114,7 +114,7 @@ test("F14 explicit approved kind/persona pairs pass and all other kinds fail clo
   }
   for (const denied of [null, undefined, "", "HANDOVER_PUBLISHED", "handover_published", "handover_confirmed_on_behalf",
     "approval_requested", "repair_approval_requested", "approval_reminder_24h", "emergency_owner_notice", "owner_agreement_recorded",
-    "renewal_requested", "report_version_recorded", "tenant_joined", "esign_sign_requested", "message", "postback", "constructor", "__proto__", "future_kind", "ticket_status"]) {
+    "renewal_requested", "report_version_recorded", "tenant_joined", "owner_joined", "owner_payment_reported", "esign_sign_requested", "message", "postback", "constructor", "__proto__", "future_kind", "ticket_status"]) {
     for (const persona of ["tenant", "owner", "vendor", "staff", "webhook"]) {
       assert.equal(isFirstReleaseLineEvent(denied, persona), false);
       assert.equal(isFirstReleaseLineEvent(denied, persona, "opr"), false);
