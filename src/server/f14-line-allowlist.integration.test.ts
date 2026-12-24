@@ -353,8 +353,9 @@ test("F14 inconsistent reservation is isolated while other rows suppress, expire
   assert.deepEqual(email.captures.map(c => c.attemptId), [fallback]);
 });
 
-// Use the real B-013 producer and the seeded, designated property owner. Both
-// B-120 pending authorization and its legacy Email ownership must be genuine.
+// Use the real B-013 producer and the seeded, designated property owner.
+// Spec-Change: PLT-55 / G4: LINE isn't asked about an approval yet and nobody gets an Email, so its message ends with the save.
+// The rules for what is queued and not allowed stand for the messages that only inform: here a withdrawn payment report.
 test("F14 B120 owner claim suppresses even when its authorized notification has not been rendered", async () => {
   const oldDemo = process.env.DEMO_MODE, oldKey = process.env.ID_DOC_ENCRYPTION_KEY;
   try {
@@ -395,10 +396,33 @@ test("F14 B120 owner claim suppresses even when its authorized notification has 
       JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
       WHERE d.org_id=$1 AND e.source_id=$2 AND r.contact_id=$3`, [ORG_ID, estimate.version_id, owner.owner_contact_id])).rows[0];
     assert.ok(delivery);
-    assert.equal(delivery.authorized, true); assert.equal(delivery.deliverable, true); assert.equal(delivery.notification_id, null);
-    return { ...delivery, ticket };
+    assert.equal(delivery.authorized, false); assert.equal(delivery.deliverable, false); assert.equal(delivery.notification_id, null);
+    return delivery.claim_id as string;
   };
-  const { claim_id: claim, recipient_id: recipient } = await approval(9001);
+  await db.query("UPDATE public.contacts SET locale='zh-TW',email='tenant@example.invalid' WHERE id=$1", [fixture.contact]);
+  const payments: { id: string }[] = [];
+  for (let i = 0; i < 2; i++) payments.push((await db.query(`INSERT INTO public.payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by)
+    VALUES($1,$2,$3,$4,'TWD',1000,'2090-12-01','bank_transfer','submitted','tenant_portal',$5) RETURNING id`, [ORG_ID, fixture.property, fixture.lease, fixture.contact, USERS.tenant])).rows[0]);
+  /** A message of a kind that isn't on the list, about a real payment, to a tenant of the lease. */
+  const informed = async (payment: string) => {
+    await db.query("BEGIN");
+    await db.query("ALTER TABLE app.b117_report_changes DISABLE TRIGGER USER");
+    await db.query("INSERT INTO app.b117_report_changes(org_id,actor_id,request_id,payment_id,kind,digest) VALUES($1,$2,$3,$4,'withdraw','synthetic')", [ORG_ID, USERS.manager, randomUUID(), payment]);
+    await db.query("ALTER TABLE app.b117_report_changes ENABLE TRIGGER USER");
+    await db.query("COMMIT");
+    const event = (await db.query(`INSERT INTO app.b120_handoff_events(org_id,kind,source_table,source_id,actor_id,lease_id)
+      VALUES($1,'payment_report_withdrawn','b117_report_changes',$2,$3,$4) RETURNING id`, [ORG_ID, payment, USERS.manager, fixture.lease])).rows[0].id;
+    const recipient_id = (await db.query(`INSERT INTO app.b120_handoff_recipients(org_id,event_id,persona,contact_id,principal_id,preference_key)
+      VALUES($1,$2,'tenant',$3,$4,'handoff_result') RETURNING id`, [ORG_ID, event, fixture.contact, USERS.tenant])).rows[0].id as string;
+    const claim_id = (await db.query("INSERT INTO app.b120_handoff_deliveries(org_id,recipient_id) VALUES($1,$2) RETURNING claim_id", [ORG_ID, recipient_id])).rows[0].claim_id as string;
+    assert.deepEqual((await db.query("SELECT app.b120_authorized($1,$2,true) authorized,app.b120_deliverable($1,$2,true) deliverable", [ORG_ID, recipient_id])).rows,
+      [{ authorized: true, deliverable: true }]);
+    return { claim_id, recipient_id };
+  };
+  const approved = await approval(9001);
+  const ended = async () => (await db.query("SELECT status,reason,notification_id,email_attempt_id FROM app.b120_handoff_deliveries WHERE claim_id=$1", [approved])).rows;
+  assert.deepEqual(await ended(), [{ status: "suppressed", reason: "turned_off", notification_id: null, email_attempt_id: null }]);
+  const { claim_id: claim, recipient_id: recipient } = await informed(payments[0].id);
   const transport = createCapturedLineTransport({ mode: "accepted" });
   let resolves = 0;
   const deps = { env: { ...env, BRAND_V2: "true" }, transport, resolveRecipient: async () => { resolves++; return null; } };
@@ -422,10 +446,11 @@ test("F14 B120 owner claim suppresses even when its authorized notification has 
 
   // Put an authorized expired B120 reservation behind 26 older denied rows.
   // The first sweep is bounded and skips a row held by a concurrent worker.
-  // Legacy expiry must refuse the still-pending authorized approval.
-  const overflow = await approval(9002);
-  const notice = (await db.query("INSERT INTO public.notifications(org_id,recipient_contact_id,event_type,template_key,locale) VALUES($1,$2,'repair_approval_requested','fixture','zh-TW') RETURNING id",
-    [ORG_ID, owner.owner_contact_id])).rows[0].id;
+  // Legacy expiry must refuse the still-pending authorized message.
+  assert.deepEqual(await ended(), [{ status: "suppressed", reason: "turned_off", notification_id: null, email_attempt_id: null }]);
+  const overflow = await informed(payments[1].id);
+  const notice = (await db.query("INSERT INTO public.notifications(org_id,recipient_contact_id,event_type,template_key,locale) VALUES($1,$2,'payment_report_withdrawn','fixture','zh-TW') RETURNING id",
+    [ORG_ID, fixture.contact])).rows[0].id;
   await db.query("UPDATE app.b120_handoff_deliveries SET notification_id=$2 WHERE claim_id=$1", [overflow.claim_id, notice]);
   const selected = (await db.query("SELECT id FROM public.line_channels WHERE mode='platform_default' AND is_active LIMIT 1")).rows[0].id;
   const period = (await db.query("SELECT date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date::text period")).rows[0].period;
@@ -436,10 +461,10 @@ test("F14 B120 owner claim suppresses even when its authorized notification has 
     VALUES($1,$2,$3,$4,$5,'unknown',1,true,now()-interval '1 second')`, [overflow.claim_id, selected, ORG_ID, notice, period]);
   const filler: string[] = [];
   for (let i = 0; i < 26; i++) {
-    const event = (await db.query(`INSERT INTO app.b120_handoff_events(org_id,kind,source_table,source_id,ticket_id,admitted_at)
-      VALUES($1,'repair_approval_requested','b013_estimate_versions',$2,$3,now()-interval '1 minute') RETURNING id`, [ORG_ID, randomUUID(), overflow.ticket])).rows[0].id;
+    const event = (await db.query(`INSERT INTO app.b120_handoff_events(org_id,kind,source_table,source_id,lease_id,admitted_at)
+      VALUES($1,'payment_report_withdrawn','b117_report_changes',$2,$3,now()-interval '1 minute') RETURNING id`, [ORG_ID, randomUUID(), fixture.lease])).rows[0].id;
     const r = (await db.query(`INSERT INTO app.b120_handoff_recipients(org_id,event_id,persona,contact_id,principal_id,preference_key)
-      VALUES($1,$2,'owner',$3,$4,'handoff_action') RETURNING id`, [ORG_ID, event, owner.owner_contact_id, owner.user_id])).rows[0].id;
+      VALUES($1,$2,'tenant',$3,$4,'handoff_result') RETURNING id`, [ORG_ID, event, fixture.contact, USERS.tenant])).rows[0].id;
     filler.push((await db.query("INSERT INTO app.b120_handoff_deliveries(org_id,recipient_id) VALUES($1,$2) RETURNING claim_id", [ORG_ID, r])).rows[0].claim_id);
   }
   const holder = new Client({ connectionString: clone.url });

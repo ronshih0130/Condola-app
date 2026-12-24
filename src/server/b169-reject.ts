@@ -15,7 +15,7 @@ import { rejectedReportBellReady } from "../i18n/lanes/brand-v3-mgt169";
  * reason (required; at most 500 characters, counted as characters a person sees) and then calls the
  * rejectPayment writer in its quiet mode, which keeps its own guards (guardEffectiveSession + pay.record, P-ADM /
  * P-MGR / P-ACC) and its B-117 race refusal. Ron 2026-12-13 「一起推」 enables the payer’s B-120 result delivery with
- * payment_results_v2 and a pinned bill month. J3 bell (TEN-53-AC7; Ron 2026-11-30 「B」): with `bell` it also opens the B-028 center ticket, the payer's
+ * payment_results_v2. J3 bell (TEN-53-AC7; Ron 2026-11-30 「B」): with `bell` it also opens the B-028 center ticket, the payer's
  * in-app bell row under notification_center_v2 (mgt169-bell.integration.test.ts).
  * `bell` defaults to rejectedReportBellReady(): ON while the approved 3.0 title is set (MGT169_BELL_TITLE, 「繳款回報未通過」).
  * Under payment_results_v2 the writer emits the required B-010 result source with an in-app-only marker;

@@ -27,9 +27,12 @@ import { monthLabel } from "@/components/v3/m/month-close";
 import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
 import { blockedReports } from "@/server/owner-report-check";
 import { fill } from "@/i18n/lanes/brand-v3-taipower";
+import { leftOverCopy } from "@/i18n/lanes/brand-v3-left-over";
 import { expenseCorrectStaffCopy } from "@/i18n/lanes/brand-v3-expense-correct-staff";
 import { ownerReportMarks } from "@/server/statement-corrections";
 import { displaySampleName } from "@/server/sandbox-data";
+import { readMonthLeft } from "@/server/report-left-over";
+import { monthMark } from "@/server/report-left-over-rules";
 
 export const dynamic = "force-dynamic";
 
@@ -52,11 +55,13 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
     v3 ? listUnreportedItems(session).catch(error => { logServerError("mgt200_unreported_line", error); return []; }) : Promise.resolve([]),
     // MGT-182-AC10: reports nobody can make now, because the one before can't be corrected.
     v3 ? blockedReports(session, month) : Promise.resolve([]),
-    // MGT-198-AC5/AC8i: money that no report settles. A failed read fails the page: a missing mark would look like nothing is left to do.
-    v3 ? ownerReportMarks(session, month) : Promise.resolve(null),
+    // MGT-198-AC8i: money that staff settle themselves. A failed read says so in its place: a missing line would look like nothing is left to do.
+    v3 ? ownerReportMarks(session, month).catch(error => { logServerError("mgt198_report_marks", error); return "unreadable" as const; }) : Promise.resolve(null),
+    // MGT-228-AC5/AC11: what each report couldn't deduct.
+    v3 ? readMonthLeft(session, month) : Promise.resolve([]),
   ]).catch(() => null);
   if (!data) return <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
-  const [owners, statements, roster, properties, unreported, blocked, marks] = data;
+  const [owners, statements, roster, properties, unreported, blocked, marks, left] = data;
   const marked = expenseCorrectStaffCopy(session.locale);
   const transferView = can(session, "month.close") ? await ownerTransferView(session) : null;
   const canGenerate = can(session, "stmt.generate");
@@ -147,7 +152,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
         <div className="hd">
           <h3>{t("i_statement_list")}</h3>
         </div>
-        {marks?.settle.length ? <ul className="bd" data-testid="statement-settle">
+        {marks === "unreadable" ? <p className="bd" role="alert">{brandV3OwnerStateCopy(session.locale).error}</p> : marks?.settle.length ? <ul className="bd" data-testid="statement-settle">
           {marks.settle.map((mark) => {
             const back = mark.amount.startsWith("-"), amount = moneyLabel(BigInt(back ? mark.amount.slice(1) : mark.amount), mark.currency, session.locale);
             const text = <>{mark.owner} · {displaySampleName(mark.property)} <span className="chip warn">{fill(back ? marked.toReturn : marked.toCollect, { amount })}</span></>;
@@ -199,6 +204,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                 const signed = (minor: bigint) => signedMoney(minor, row.currency, session.locale, v2);
                 const closing = figures?.closing ?? BigInt(0);
                 const stopped = row.id ? undefined : blocked.find(item => item.ownerId === row.owner_id && item.currency === row.currency);
+                const mark = !v3 || !row.id ? null : left === "unreadable" ? leftOverCopy(session.locale).unreadable : monthMark(left.find(item => item.statementId === row.id), session.locale);
                 const monthOf = (value: string) => monthLabel(value, taipeiToday(), session.locale);
                 // The preview binds the fingerprint. Issued rows open their own version history.
                 return (
@@ -225,7 +231,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                       <span className={`chip ${row.generated ? "ok" : ""}`}>{row.generated ? t("i_generated") : t("i_not_generated")}</span>
                       <StatementChangedChip row={row} t={t} />
                       {stopped && <div className="small" data-testid="report-blocked">{translate(monthCloseCopy(session.locale), "blocked", { before: monthOf(stopped.before), month: monthOf(period) })}</div>}
-                      {row.id && marks?.open[row.id] ? <div><span className="chip warn" data-testid="statement-open">{fill(marked.left, { amount: label(BigInt(marks.open[row.id])) })}</span></div> : null}
+                      {mark ? <div className="small" style={{ color: "var(--warn)" }} data-testid="statement-open">{mark}</div> : null}
                     </Cell>
                     {stopped ? <Cell action /> : <Cell action>
                       {/* R1-STMT (screens.md:151): list rows are outline 「預覽」; generation happens on the preview page. */}

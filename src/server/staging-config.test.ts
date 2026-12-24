@@ -64,7 +64,8 @@ test("the staging wrangler env names secrets and keeps demo mode off", () => {
     "ID_DOC_SIGNING_SECRET",
     "CRON_SECRET",
   ]);
-  assert.deepEqual(staging.triggers?.crons, ["0 1 * * *", "0 19 * * *"]);
+  // Spec-Change (PLT-55): the waiting LINE messages have a run of their own every 15 minutes.
+  assert.deepEqual(staging.triggers?.crons, ["0 1 * * *", "0 19 * * *", "7,22,37,52 * * * *"]);
   assert.equal(staging.services?.[0]?.service, "condola-staging");
   assert.equal(staging.placement?.mode, "targeted");
   assert.equal(staging.placement?.region, "aws:ap-northeast-1");
@@ -128,7 +129,7 @@ test("the production wrangler env serves app.condola.app and keeps demo mode off
     "ID_DOC_SIGNING_SECRET",
     "CRON_SECRET",
   ]);
-  assert.deepEqual(production.triggers?.crons, ["0 1 * * *", "0 19 * * *"]);
+  assert.deepEqual(production.triggers?.crons, ["0 1 * * *", "0 19 * * *", "7,22,37,52 * * * *"]);
   assert.equal(production.services?.[0]?.service, "condola-prod");
   assert.equal(production.placement?.mode, "targeted");
   assert.equal(production.placement?.region, "aws:ap-northeast-1");

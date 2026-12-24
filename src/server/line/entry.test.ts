@@ -150,6 +150,21 @@ test("PLT-34-AC4 SDK failure performs no discovery or navigation", async () => {
  await assert.rejects(fixture.run()); assert.deepEqual(fixture.events, []);
 });
 
+test("PLT-55-AC1 a payment without one month: the browser and the server accept the lease and the payment, and nothing beside them", () => {
+ const id = "11111111-1111-4111-8111-111111111111", path = `/t/pay?lease=${id}&payment=${id}`;
+ const sandbox = { URL, URLSearchParams, document: { getElementById: () => null, querySelectorAll: () => [] }, window: {} };
+ runInNewContext(readFileSync("public/line-bootstrap.js", "utf8"), sandbox);
+ const both = (persona: LinePersona, value: string) => [handoffReturnPath(persona, value), runInNewContext(`handoffReturnPath(${JSON.stringify(persona)},${JSON.stringify(value)})`, sandbox) as string | null];
+ assert.deepEqual(both("tenant", path), [path, path]);
+ for (const persona of ["owner", "vendor"] as const) assert.deepEqual(both(persona, path), [null, null], persona);
+ for (const bad of ["/t/pay", `/t/pay?lease=${id}`, `/t/pay?payment=${id}`, `/t/pay?lease=${id}&payment=1`, `/t/pay?lease=1&payment=${id}`, `/t/pay?lease=${id}&payment=`, `${path}&payment=${id}`, `${path}&lease=${id}`,
+  `${path}&month=`, `${path}&month=2026-13`, `${path}&x=1`, `${path}&next=/m`, `${path}#x`, `${path}?`, `/t/pay?Lease=${id}&payment=${id}`, `/t/payment?lease=${id}&payment=${id}`, `/t/pay/x?lease=${id}&payment=${id}`, `/${path}`, ` ${path}`, `${path}\n`, path.replace("e", "%65")])
+  assert.deepEqual(both("tenant", bad), [null, null], bad);
+ // New terms come in between: the page may lead over the terms to this address, and to no changed one.
+ const overTerms = (inner: string) => { const value = `/consent/portal?next=${encodeURIComponent(inner)}`; return runInNewContext(`[handoffReturnPath("tenant",${JSON.stringify(value)}) !== null,lineLandingAllowed("tenant",${JSON.stringify(value)})].join()`, sandbox) as string; };
+ assert.equal(overTerms(path), "true,true");
+ for (const bad of [`/t/pay?lease=${id}`, `${path}&payment=${id}`, `${path}&x=1`, `/t/pay?lease=${id}&payment=1`, `/consent/portal?next=${encodeURIComponent(path)}`]) assert.equal(overTerms(bad), "false,false", bad);
+});
 test("PLT-34-AC4 unified owner adapter does not initialize twice and rejects tenant landing", async () => {
  const calls: string[] = [], navigations: string[] = [];
  const sandbox = { URL, URLSearchParams, document: { getElementById: () => null, querySelectorAll: () => [] }, window: {},
@@ -388,11 +403,13 @@ test("PLT-59 stale SDK entry retries logout/login once, expires guard and clears
  for (const [status, error] of [[401, "reauth_required"], [400, "invalid_request"], [500, "invalid_line_token"]] as const) {
   response = Response.json({ error }, { status }); await run(); assert.equal(calls.length, 6);
  }
- // Neither logged-in nor logged-out flow entry retries; ordinary logged-out entry logs in.
+ // Spec-Change: a chosen account (flow) has the same one trip as the other addresses, and comes back to that flow.
+ // Logged out it doesn't retry; ordinary logged-out entry logs in.
  sandbox.location.href = "https://local.test/liff?portal=tenant&flow=" + "a".repeat(43);
  response = Response.json({ error: "invalid_line_token" }, { status: 401 });
  panel.innerHTML = "pending";
- await run(); assert.equal(calls.length, 6); assert.equal(panel.innerHTML, sandbox.config.fallbackPanel);
+ await run(); assert.deepEqual(calls.splice(6), ["logout", "login:" + sandbox.location.href]); assert.equal(panel.innerHTML, "pending");
+ await run(); assert.deepEqual(calls.splice(6), ["logout"]); assert.equal(panel.innerHTML, sandbox.config.fallbackPanel);
  loggedIn = false; panel.innerHTML = "pending";
  await run(); assert.equal(calls.length, 6); assert.equal(panel.innerHTML, sandbox.config.fallbackPanel);
  sandbox.location.href = "https://local.test/liff?portal=tenant";
@@ -594,10 +611,11 @@ test("PLT-59 handoff invalid cached LINE token retries once, cleaning the addres
   sdk:{init:async()=>{},isLoggedIn:()=>true,getIDToken:()=>"fixture",logout:()=>calls.push("logout"),login:({redirectUri}:{redirectUri:string})=>calls.push(redirectUri)}};
  runInNewContext(script,sandbox);
  await runInNewContext("runUnifiedEntry(config,sdk)",sandbox);
- assert.deepEqual(calls,["/liff","logout","https://local.test/liff?handoff="+code]);
+ // Spec-Change: what LINE added is cleaned as before; the invitation stays in the address until LINE's proof is accepted.
+ assert.deepEqual(calls,["/liff?handoff="+code,"logout","https://local.test/liff?handoff="+code]);
  await runInNewContext("runUnifiedEntry(config,sdk)",sandbox);
  // Spec-Change: refused again, the page also signs out of LINE. It still makes no second trip.
- assert.deepEqual(calls.slice(3),["/liff","logout"]);
+ assert.deepEqual(calls.slice(3),["/liff?handoff="+code,"logout"]);
  assert.equal(panel.innerHTML,"<p>existing fallback</p>");
 });
 
@@ -714,4 +732,20 @@ test("PLT-78-AC4 a sign-in returns to the address it began at, from a list of tw
  assert.equal(signedIn[0], "/api/line/entry sheet"); assert.equal(signedIn.at(-1), sheetNext); assert.equal((await start("/liff", undefined, query, true)).calls[0], "/api/line/entry undefined");
  for (const search of [`?portal=tenant&flow=${"a".repeat(43)}`, `?handoff=${"a".repeat(43)}`]) for (const loggedIn of [true, false])
   assert.deepEqual(await start("/liff/sheet", "sheet", search, loggedIn), { calls: [], panel: "fallback" }, search);
+});
+
+test("PLT-34-AC4 when LINE's keys can't be read the answer is the general one, and every refused proof has the same answer", async () => {
+ const { generateKeyPairSync, sign } = await import("node:crypto"), { verifyLoginToken, rejectLine } = await import("./login-token"), { lineResponse } = await import("./login-routes");
+ const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" }), at = Math.floor(Date.now() / 1000);
+ const token = (claims: object = {}) => {
+  const raw = [{ alg: "ES256", kid: "fixture" }, { iss: "https://access.line.me", aud: "channel", sub: "U" + "a".repeat(32), iat: at - 1, exp: at + 300, ...claims }].map(v => Buffer.from(JSON.stringify(v)).toString("base64url")).join(".");
+  return `${raw}.${sign("sha256", Buffer.from(raw), { key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
+ };
+ const keys = (async () => Response.json({ keys: [{ ...publicKey.export({ format: "jwk" }), kid: "fixture" }] })) as unknown as typeof fetch;
+ const answer = async (idToken: string, fetcher: typeof fetch) => { const r = await lineResponse(async () => Response.json(await verifyLoginToken(idToken, "x", "channel", undefined, Date.now(), fetcher))); return [r.status, await r.text(), [...r.headers]]; };
+ const general = await lineResponse(async () => rejectLine(503, "line_unavailable")), unread = [general.status, await general.text(), [...general.headers]];
+ for (const fetcher of [async () => { throw new Error("no answer"); }, async () => new Response("", { status: 500 }), async () => new Response("no json")]) assert.deepEqual(await answer(token(), fetcher as unknown as typeof fetch), unread);
+ assert.equal((await answer(token(), keys))[0], 200);
+ const refused = await answer(token({ iat: at - 7200, exp: at - 3600 }), keys); assert.deepEqual(refused.slice(0, 2), [401, '{"error":"invalid_line_token"}']);
+ for (const other of [token({ aud: "another" }), token().slice(0, -4) + "AAAA", "not.a.proof", ""]) assert.deepEqual(await answer(other, keys), refused);
 });
