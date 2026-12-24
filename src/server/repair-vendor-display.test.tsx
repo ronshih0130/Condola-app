@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
-import { createElement, Suspense, type ReactElement, type ReactNode } from "react";
+import React, { createElement, Suspense, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { prerenderToNodeStream } from "react-dom/static";
 import ts from "typescript";
@@ -13,10 +13,12 @@ import * as sampleName from "../sample-name";
 import * as perms from "./perms";
 import * as repairCostRules from "./repair-cost-rules";
 import * as repairRules from "./repair-rules";
+import * as repairSeen from "../components/repair-seen";
 import * as listSearch from "./list-search";
 import type { Session } from "./types";
 
 const requireHere = createRequire(import.meta.url);
+(globalThis as { React?: typeof React }).React = React;
 const pageSource = readFileSync(new URL("../app/m/tickets/[id]/page.tsx", import.meta.url), "utf8");
 const compiled = ts.transpileModule(pageSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
@@ -68,6 +70,7 @@ function pageMocks(brandV3: boolean, assignedVendorName: string | null, onDispat
     "@/components/repair-thread": { RepairThread: omit },
     "@/components/repair-post-expense": { RepairPostExpense: omit, RepairPayerNote: omit },
     "@/components/repair-saved": { RepairSaved: omit },
+    "@/components/repair-seen": repairSeen,
     "@/components/repair-cost-booked": { RepairCostBooked: omit }, "@/lib/repair-cost-words": { bookedCostLine: () => "" }, "@/server/repair-cost-rules": repairCostRules,
     "@/server/format": { moneyLabel: omit },
     "@/components/vendor-dispatch": { VendorDispatch: omit },

@@ -683,9 +683,9 @@ function Summary({ result }: { result: ImportResult }) {
       <p>
         {t("im_c_vacant")} <b>{result.created.vacant}</b>
       </p>
-      <p data-testid="import-reused-units">{t("im_reused_units", { n: result.reused.units })}</p>
-      <p data-testid="import-reused-tenants">{t("im_reused_tenants", { n: result.reused.tenants })}</p>
-      <p data-testid="import-reused-leases">{t("im_reused_leases", { n: result.reused.leases })}</p>
+      {result.reused.units ? <p data-testid="import-reused-units">{t("im_reused_units", { n: result.reused.units })}</p> : null}
+      {result.reused.tenants ? <p data-testid="import-reused-tenants">{t("im_reused_tenants", { n: result.reused.tenants })}</p> : null}
+      {result.reused.leases ? <p data-testid="import-reused-leases">{t("im_reused_leases", { n: result.reused.leases })}</p> : null}
     </div>
   );
 }

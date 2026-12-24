@@ -18,6 +18,7 @@ import { TenantHomeError, TenantHomeLoading, TenantHomeState, TenantHomeV3, tena
 import { tenantShellContext, tenantShellCurrent } from "../components/v3/tenant/shell";
 import { lateBillDay, lateBillNote, homeRepairStep, homeRepairs, tenantHomeFacts, tenantHomeHeadline, tenantHomeWaiting, tenantReportRedo, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
 import { tenantHomeView, type TenantHomeView } from "./b090-tenant-home";
+import { finishedRepairs } from "./b090-finished-repairs";
 import { tenantPayState } from "./b090-tenant-pay-rules";
 import * as leaseDue from "./tenant-lease-due";
 import type { tenantHomeRead } from "./b090-tenant-home-reader";
@@ -262,6 +263,34 @@ test("PLT-51 / TEN-54-AC1: the tick only when the manager confirmed; the clock w
   assert.equal(w({ kind: "due", month: "2026-11", amountMinor: 5, dueOn: "2026-11-05" }, 0), false);
 });
 
+test("after-start 12/24: for 7 days 首頁 says that a repair is finished, below what is still to be done", () => {
+  const own = (id: string, status: string, completed_on: string | null) => ({ id, title: `報修 ${id}`, status, completed_on });
+  const roommate = (category: string, status: string, completedOn: string | null) => ({ repairCategory: null, category, status, completedOn, visitAt: null, timezone: "Asia/Taipei" });
+  const names = (today: string) => finishedRepairs([own("a", "closed", "2026-12-20"), own("b", "resolved", "2026-12-18"), own("open", "in_progress", null), own("again", "in_progress", "2026-12-20"), own("no", "cancelled", "2026-12-20"), own("no-day", "closed", null)],
+    [roommate("plumbing", "closed", "2026-12-19"), roommate("other", "open", null)], today, "zh-TW").map(r => [r.id ?? null, r.name]);
+  assert.deepEqual(names("2026-12-20"), [["a", "報修 a"], [null, "給排水"], ["b", "報修 b"]], "latest first");
+  assert.deepEqual(names("2026-12-24"), [["a", "報修 a"], [null, "給排水"], ["b", "報修 b"]], "the seventh day of b");
+  assert.deepEqual(names("2026-12-25"), [["a", "報修 a"], [null, "給排水"]]);
+  assert.deepEqual(names("2026-12-27"), []);
+  assert.equal(names("2026-12-17").length, 3, "finished before the agreed day, which is what stands as its day");
+  const shared = (values: object) => finishedRepairs([], [{ ...roommate("other", "closed", "2026-12-20"), ...values }], "2026-12-20", "zh-TW")[0].name;
+  assert.equal(finishedRepairs([], [roommate("other", "closed", "2026-12-20")], "2026-12-20", "en")[0].name, "The repair");
+  assert.equal(shared({}), "報修", "never 「其他已完成。」, which reads as the other ones");
+  assert.equal(shared({ repairCategory: "冷氣" }), "冷氣");
+  assert.equal(finishedRepairs(["1", "2", "3", "4"].map(id => own(id, "closed", "2026-12-20")), [], "2026-12-20", "zh-TW").length, 3);
+
+  const view = ready({ kind: "paid", month: "2026-12" }, { repairs: [{ id: "open", title: "冷氣", step: "working" }], finished: [{ id: "a b", name: "浴室 $& 漏水" }, { name: "水管" }] });
+  {
+    const out = html(view);
+    const done = out.slice(out.indexOf('data-testid="tenant-home-repair-done"'));
+    assert.ok(out.indexOf('data-testid="tenant-home-repair"') < out.indexOf('data-testid="tenant-home-repair-done"'));
+    assert.match(done, /<p>浴室 \$&amp; 漏水已完成。<\/p><a class="[^"]+" href="\/t\/repair\?id=a%20b">查看報修<\/a>.*<p>水管已完成。<\/p><a class="[^"]+" href="\/t\/repair">查看報修<\/a>/);
+    assert.doesNotMatch(out, /tenant-home-empty/);
+  }
+  assert.match(html(view, "en"), /水管 is done\.<\/p><a[^>]*>View maintenance request</);
+  assert.doesNotMatch(html(ready({ kind: "paid", month: "2026-12" })), /repair-done/);
+});
+
 test("TEN-54-AC2: a repair card only for an open repair, newest first, with text links only", () => {
   assert.deepEqual(["open", "triaged", "assigned", "in_progress", "on_hold", "resolved", "closed", "cancelled", "x"].map(homeRepairStep),
     ["reported", "reported", "dispatched", "working", "working", null, null, null, null]);
@@ -328,6 +357,7 @@ test("TEN-54-AC4: loading has no amount; a failed read shows the approved line w
   assert.deepEqual(ok, { state: "ready", headline: { kind: "due", month: "2026-11", amountMinor: 100, dueOn: "2026-11-05" }, waiting: false, redo: false, currency: "TWD", repairs: [{ id: "r", title: "t", step: "reported" }] });
   assert.deepEqual(asked, [["l"], "l"], "only the selected lease: the v3 reader, then the existing repair reader");
   const redoView = await tenantHomeView(session, "l", { read: readOf({ ...readyRead, redo: true } as R), repairs });
+  assert.deepEqual(await tenantHomeView(session, "l", { read: readOf(readyRead), repairs, shared: async () => { throw new Error("fixture"); } }), ok, "without the roommates' repairs the page is still there");
   assert.deepEqual(redoView, { ...ok, redo: true }, "TEN-53-AC7 passes only the redo boolean, leaving the headline unchanged");
   assert.deepEqual((await tenantHomeView(session, "l", { read: readOf({ state: "off" }), repairs })).state, "off");
   assert.deepEqual((await tenantHomeView(session, "l", { read: readOf({ state: "unavailable" }), repairs })).state, "error");

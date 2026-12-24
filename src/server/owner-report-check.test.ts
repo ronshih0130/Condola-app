@@ -67,7 +67,7 @@ test("what nobody can put right only warns, and the page never says that everyth
     assert.ok(line(html).includes(sentence), item.kind);
     if (link) assert.ok(line(html).includes(link), item.kind);
     assert.equal(off(html), false, item.kind);
-    assert.match(html, /<h1>可以月結，但還有 1 項請先查看<\/h1>/);
+    assert.match(html, /<h1>可以月結，但還有 1 項請先查看<\/h1><p>月結後，/);
     assert.match(line(html), /data-passed="look"/);
     assert.doesNotMatch(html, /所有項目皆已處理完|屋主報表都已完成/);
   }

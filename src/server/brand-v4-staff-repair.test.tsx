@@ -184,7 +184,15 @@ test("the panels send the fields of the 3.0 page", () => {
   assert.doesNotMatch(page(share), /checked=""/); // nothing is shared unless staff tick it
   const route = readFileSync("src/app/m/tickets/[id]/page.tsx", "utf8"), form = route.slice(route.indexOf('data-testid="repair-record"'), route.indexOf('data-testid={canWrite ? "repair-save"'));
   const inPage = [...form.matchAll(/\bname="([^"]+)"/g)].map(m => m[1]).filter(name => name !== "vendorName"); // 2.0 only
-  assert.deepEqual(names(page({ query: { sheet: "record" }, can: { write: true, post: false, photos: true, progress: true } }), "repair-record"), inPage);
+  const record = page({ query: { sheet: "record" }, can: { write: true, post: false, photos: true, progress: true } });
+  assert.deepEqual(names(record, "repair-record").filter(name => !name.startsWith("seen")), inPage);
+  // Both pages also send what they showed, out of the one shared component.
+  assert.deepEqual(names(record, "repair-record").filter(name => name.startsWith("seen")),
+    ["seenStatus", "seenEstimated", "seenScheduledOn", "seenCompletedOn", "seenFinalCost", "seenCostBearer"]);
+  // The browser must not put old values back into either form.
+  assert.match(route, /<form className="card pad" [^>]*autoComplete="off" data-testid="repair-record">/);
+  assert.match(record, /<form[^>]*autoComplete="off"[^>]*data-testid="repair-record"/i);
+  assert.match(form, /<RepairSeen ticket=\{ticket\} booked=\{Boolean\(booked\)\} vendor=\{!brandV3\} \/>/);
 });
 
 test("the route draws 4.0 only behind the company's switch, after every check of the 3.0 page", () => {

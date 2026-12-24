@@ -177,8 +177,8 @@ export function VendorDispatch({
             </select>
           </div>
           <div className="fg">
-            <label className="f">{t("i_vendor_window")}</label>
-            <input className="inp" name="contactWindow" required defaultValue={job?.window ?? ""} data-testid="vendor-window" />
+            <label className="f">{t("i_vendor_contact_hours")} *</label>
+            <input className="inp" name="contactWindow" required data-required-message={t("i_vendor_contact_hours_empty")} defaultValue={job?.window ?? ""} data-testid="vendor-window" />
           </div>
           <button className="btn pri" type="submit" data-testid="vendor-dispatch-send">
             {t("i_vendor_dispatch_send")}

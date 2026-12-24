@@ -48,6 +48,7 @@ export const ERRORS: Record<string, string> = {
   "errors.ownerReplace": "i_owner_replace",
   "errors.expenseState": "i_expense_state",
   "errors.expensePayerChanged": "i_cost_payer_changed", // MGT-218-AC1
+  "errors.repairChanged": "i_repair_changed", // 2026-12-24: 「修繕紀錄」 changed by somebody else meanwhile
   // MGT-218: the pages these two return to say them with the amounts, so this general text only shows for a caller without a page.
   "errors.ownerPart": "i_generic",
   "errors.repairCostDiffers": "i_generic",

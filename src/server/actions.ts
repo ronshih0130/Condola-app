@@ -43,6 +43,7 @@ import { typedStreet } from "@/property-address";
 import { loadOrgCountry } from "./org-country";
 import { createLeaseFromForm } from "./lease-form";
 import { addTicketComment, cancelTenantRepair, saveRepairRecord } from "./repairs";
+import { repairSeen } from "./repair-seen-rules";
 import { addVendor, confirmVendorCost, dispatchVendor, revokeVendorJob, submitVendorReport } from "./vendor-repair";
 import { taipeiToday } from "./money";
 import { getSession, sessionTokenHash } from "./session";
@@ -536,6 +537,7 @@ export async function actionSaveRepair(formData: FormData) {
       scheduledOn: text(formData.get("scheduledOn")),
       completedOn: text(formData.get("completedOn")),
       postExpense: formData.get("postExpense") === "on",
+      seen: repairSeen(formData),
     });
     // A new value each time, so a second save says so again.
     redirect(`${back}?saved=${Date.now()}${expense ? `&expense=${expense}` : ""}`);

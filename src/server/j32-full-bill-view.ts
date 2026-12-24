@@ -63,7 +63,8 @@ function excludedItems(row: FullBillRow): ExcludedItem[] {
   return items.filter((item, i) => item.type === "other_pending" || items.findIndex(x => x.type === item.type) === i);
 }
 
-function totals(rows: FullBillRow[]): FullBillTotals {
+/** The sums of the total row, for these rows. */
+export function fullBillTotals(rows: FullBillRow[]): FullBillTotals {
   const currencies = [...new Set(rows.map(r => r.currency))];
   const byKind = Object.fromEntries(PART_KINDS.map(k => [k, null])) as Record<PartKind, string | null>;
   if (currencies.length !== 1) return { count: rows.length, currency: null, byKind, totalMinor: null };
@@ -88,7 +89,7 @@ export function fullBillView(preview: Extract<FullBillPreview, { state: "ready" 
   const mode: BillsMode = preview.rows.length === 0 ? "empty"
     : ready.length === 0 && generated.length === 0 ? "nothing"
     : generated.length > 0 ? ready.length > 0 ? "part" : "done" : "preview";
-  const counted = totals(mode === "preview" ? ready : generated);
+  const counted = fullBillTotals(mode === "preview" ? ready : generated);
   // Q9: the 押金 column appears only when a row carries a deposit (an amount or 待確認).
   const warnings = heldInMonth(preview, preview.month);
   const held = new Map(warnings.held?.map(h => [h.leaseId, h.pending]));
@@ -142,5 +143,5 @@ export function applyFullBillResult(previous: FullBillView, result: FullBillActi
   const warnings = result.warnings ?? { held, heldCount: previous.heldCount === undefined ? undefined
     : previous.heldCount - ((previous.held?.length ?? 0) - (held?.length ?? 0)) };
   const next = fullBillView({ state: "ready", month: previous.month, ...warnings, rows: rows.filter((row): row is FullBillRow => row !== null) });
-  return { ...next, mode: entries.length ? "part" : next.mode, counted: totals(next.rows.filter(r => r.state === "generated")), entries, failures };
+  return { ...next, mode: entries.length ? "part" : next.mode, counted: fullBillTotals(next.rows.filter(r => r.state === "generated")), entries, failures };
 }
