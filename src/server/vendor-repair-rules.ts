@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { parseAmountCents } from "./expenses";
+import { parseAmountCents } from "./expense-amount";
 import { FlowError } from "./errors";
 import { normalizePhone } from "./lease-rules";
 import { cleanVendorName } from "./repair-rules";
@@ -60,31 +60,36 @@ export function confirmableTicket(status: string) {
   return reportableTicket(status) || status === "closed";
 }
 
-/**
- * 「確認並記入屋主支出」 books the reported cost to the owner, so only while the repair doesn't say something else: 屋主 or nobody
- * chosen, and the reported amount or none. Anything else is booked with 「記入支出草稿」, which keeps the payer and the amount.
- */
-export function booksWhatIsSaved(saved: { payer: string; cost: string | null }, reportedCost: string) {
-  return (saved.payer === "owner" || saved.payer === "undecided") && (saved.cost === null || saved.cost === reportedCost);
-}
-
 /** The repair `t` has an expense that counts. */
 export const REPAIR_HAS_EXPENSE_SQL = "EXISTS (SELECT 1 FROM expenses x WHERE x.org_id = t.org_id AND x.ticket_id = t.id AND x.status <> 'void')";
 
-/** Where a reported cost stands: the button may book it, or the saved payer or amount forbids that. */
-export type ReportedCost = "book" | "payer" | "amount" | "done";
+const bookedFor = (org: string, ticket: string) => `EXISTS (SELECT 1 FROM expenses x
+  WHERE x.org_id = ${org} AND x.ticket_id = ${ticket} AND x.status IN ('approved','posted'))`;
+/** The cost of the repair `t` is booked, by the button or by a draft that was approved. Not while it is a draft, nor once voided. */
+export const REPAIR_COST_BOOKED_SQL = bookedFor("t.org_id", "t.id");
 
 /**
- * Done: the repair has an expense, or it's closed with 0 (nothing to book, whoever pays), or with an amount and 租客, 管理公司 or 分攤 as payer. A cost for 屋主 that is booked
- * nowhere is never done: 「記入支出草稿」 on the repair clears it, also after closing.
+ * MGT-218-AC9: the company confirmed the cost that the vendor of job `j` reported, or booked it as an expense. That stays so when the
+ * expense is voided: voiding cuts its link to the repair, so then the repair's own history names it. Not for a job given out afterwards.
  */
-export function reportedCostStands(repair: { status: string; payer: string; cost: string | null; hasExpense: boolean }, reportedCost: string | null): ReportedCost {
+export const COST_CHECKED_SQL = `(j.confirmed_at IS NOT NULL OR ${bookedFor("j.org_id", "j.ticket_id")}
+  OR EXISTS (SELECT 1 FROM audit_log a JOIN expenses x ON x.org_id = a.org_id AND x.id::text = a.new_row->>'expense_id'
+  WHERE a.table_name = 'maintenance_tickets' AND a.row_id = j.ticket_id::text AND a.org_id = j.org_id AND x.approved_at >= j.created_at))`;
+
+/** Where a cost that the vendor reported stands: 「核對費用」 still waits for staff, or not. */
+export type ReportedCost = "check" | "done";
+
+/**
+ * MGT-218-AC4: it waits until it is booked, whoever pays, also on a closed repair. Done: the repair has an expense, a draft too, or it
+ * is cancelled, or it is closed with 0 (nothing to book).
+ */
+export function reportedCostStands(repair: { status: string; cost: string | null; hasExpense: boolean }, reportedCost: string | null): ReportedCost {
   if (reportedCost === null || repair.hasExpense || !confirmableTicket(repair.status)) return "done";
-  if (repair.status === "closed" && repair.cost === "0") return "done";
-  if (booksWhatIsSaved(repair, reportedCost)) return "book";
-  if (repair.payer === "owner" || repair.payer === "undecided") return "amount";
-  return repair.status === "closed" && repair.cost !== null ? "done" : "payer";
+  return repair.status === "closed" && repair.cost === "0" ? "done" : "check";
 }
+/** The same as "check" above, in SQL: the cost that the vendor of the current job `j` reported for the repair `t`. */
+export const REPORTED_COST_WAITS_SQL = `(j.active AND j.revoked_at IS NULL AND j.reported_at IS NOT NULL AND j.reported_cost_minor IS NOT NULL
+  AND t.status <> 'cancelled' AND NOT (t.status = 'closed' AND coalesce(t.final_cost_minor = 0, false)) AND NOT ${REPAIR_HAS_EXPENSE_SQL})`;
 
 /**
  * Staff took the repair up again after the vendor's report: the report itself sets 已解決 (submitVendorReportOn), so an open

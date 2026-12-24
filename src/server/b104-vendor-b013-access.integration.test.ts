@@ -7,7 +7,7 @@ import { svc, svcOn } from "./db";
 import { staffRepairTurns, type StaffRepairTurns } from "./b3-repair-turns";
 import { loadVendorRepairTurns, loadVendorRepairTurnsOn } from "./b3-vendor-repair-turn";
 import { ownerPending, ownerHistory } from "./repair-approval";
-import { confirmVendorCost } from "./vendor-repair";
+import { confirmCost } from "./confirm-cost-fixture";
 import type { Session } from "./types";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
@@ -413,7 +413,7 @@ test("B-026 confirmation trigger denial rolls back job/ticket/expense; new head 
     if (change === "rejected" || change === "more_information") await decision(f, change);
     if (change === "dispatchOff") await flag("vendor_dispatch", false);
     await expectRule(f, change === "pending" ? "R3" : ["rejected", "more_information"].includes(change) ? "R5" : "R8-blocked", change === "rejected" || change === "more_information");
-    await assert.rejects(confirmVendorCost(staff, f.ticket, f.job), (e: unknown) => {
+    await assert.rejects(confirmCost(staff, f.ticket, f.job), (e: unknown) => {
       if (change === "dispatchOff") return (e as { key?: string }).key === "errors.forbidden";
       return (e as { code?: string }).code === "40001" || (e as { cause?: { code?: string } }).cause?.code === "40001";
     });

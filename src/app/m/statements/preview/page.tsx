@@ -10,7 +10,7 @@ import { statementRoster } from "@/server/queries";
 import { getSession } from "@/server/session";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { can } from "@/server/perms";
-import { s3StatementRows, statementServicePeriod, statementSignedMoney, statementUnitPrice } from "@/server/statement-format";
+import { isDeduction, s3StatementRows, statementServicePeriod, statementSignedMoney, statementUnitPrice } from "@/server/statement-format";
 import { billingPreviewCopy, billingPreviewExceptions } from "@/i18n/billing-preview";
 import { calculatedTerms, statementLines } from "@/server/statement-groups";
 import { statementPreview } from "@/server/statement-preview";
@@ -35,7 +35,7 @@ function PreviewTable({ rows, amountLabel }: {
       <td>{line.label}</td>
       <td className="num">
         {amountLabel && <div className="small muted">{amountLabel}</div>}
-        {line.amount.startsWith("−") ? <span className="amount-neg">{line.amount}</span> : line.amount}
+        {line.amount.startsWith("−") && !isDeduction(line.key) ? <span className="amount-neg">{line.amount}</span> : line.amount}
         {line.under && <div className="small muted"><span className="v3-finance-value">{line.under}</span></div>}
       </td>
     </tr>

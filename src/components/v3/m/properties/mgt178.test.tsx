@@ -269,6 +269,8 @@ function host(over: Record<string, Record<string, unknown>> = {}) {
     "../utilities/property-electricity": { propertyElectricity: async () => undefined },
     "./overview-data": { readPropertyOverview: async () => ({ urgencyFacts: [], moneyMissing: false }) },
     "./overview-rules": overviewRules, "./room-page": roomPage,
+    // Brand 4.0 is off here; src/server/brand-v4-room.test.tsx tests the switch.
+    "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/room": {},
   };
   for (const [name, value] of Object.entries(over)) mocks[name] = { ...(mocks[name] as object), ...value };
   return { calls, mod: compile<typeof import("./room-host")>(readFileSync("src/components/v3/m/properties/room-host.tsx", "utf8"), mocks) };

@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "MGT-218-AC3: app.statement_document passes one more fact on with a line of an owner's report, ownerPart = true, when the app stored it with that line: of a repair cost that is split, the line has only the owner's part. The page and the PDF then add the approved words after the name. One exact place of the function's present text (20261231235675) is extended, or nothing is applied; signature, rights, owner and settings stay. No table, no column, no data and no new function; it doesn't read the repair. A report issued before has no such key and comes out unchanged, to the byte. Not add-only because of the function. Run it before the app that stores the key. Function and privilege review required."
+}

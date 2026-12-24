@@ -334,6 +334,22 @@ import { estimateDay } from "@/lib/b066-estimate";
         return source;
       };
       // Spec-Change: VEN-33 (hub #799): the accepted case offers 「用 LINE 接收通知」 and shows its result. Each edit is undone exactly.
+      // Spec-Change: MGT-218-AC9, after the report the page says to whom the cost was sent or that it is checked, also on a link that only reads.
+      const withoutCostSent = (source: string) => {
+        const exact = (text: string, before: string, after: string) => {
+          assert.equal(text.split(before).length, 2, `exact reviewed MGT-218 edit occurs once: ${before}`);
+          return text.replace(before, () => after);
+        };
+        for (const [from, to] of [
+          ["import { vendorCostLine } from \"@/i18n/lanes/brand-v3-party-relay\";\n", ""],
+          ["      estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} cost={job.costSent} visit={visit} visitUnavailable={(stage === \"open\" && visitRead.failed) || reopenRead.failed} reopened={reopened} reopenCanSchedule={reopenCanSchedule} visitWaits={visitRead.waits} visitSent={query.visit===\"sent\"} lineDone={<VendorLineDone locale={prefs.locale} line={line} returned={lineReturned} />} line={lineSection} {...b066CaseProps(vendorCase.value)} /> : <VendorCaseView locale={prefs.locale} token={token} heading={heading}\n", "      estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} visit={visit} visitUnavailable={(stage === \"open\" && visitRead.failed) || reopenRead.failed} reopened={reopened} reopenCanSchedule={reopenCanSchedule} visitWaits={visitRead.waits} visitSent={query.visit===\"sent\"} lineDone={<VendorLineDone locale={prefs.locale} line={line} returned={lineReturned} />} line={lineSection} {...b066CaseProps(vendorCase.value)} /> : <VendorCaseView locale={prefs.locale} token={token} heading={heading}\n"],
+          ["  const costLine = job.costSent\n    ? <p data-testid=\"vendor-sent\" data-v2-status={v2 ? \"sent\" : undefined}>{vendorCostLine(prefs.locale, job.costSent)}</p> : null;\n", ""],
+          ["        {job!.reported ? costLine : (\n", "        {job!.reported ? (\n          <p data-testid=\"vendor-sent\" data-v2-status={v2 ? \"sent\" : undefined}>{t(\"i_vendor_sent\")}</p>\n        ) : (\n"],
+          ["      status={job!.costSent?.checked && statusKey ? t(statusKey) : reported ? t(\"i_vendor_reported_awaiting_company\")\n", "      status={reported ? t(\"i_vendor_reported_awaiting_company\")\n"],
+          ["      {job.vendorLink.capability !== \"write\" ? costLine : null}\n", ""],
+        ]) source = exact(source, from, to);
+        return source;
+      };
       const withoutVen33 = (source: string) => {
         const exact = (text: string, before: string, after: string) => {
           assert.equal(text.split(before).length, 2, `exact reviewed VEN-33 edit occurs once: ${before}`);
@@ -357,7 +373,7 @@ import { cookies } from "next/headers";
         source = exact(source, ' lineDone={<VendorLineDone locale={prefs.locale} line={line} returned={lineReturned} />} line={lineSection}', "");
         return exact(source, "    const caseMatch = showLine ?", "    const caseMatch = await vendorLineEntryEnabled(token, true) ?");
       };
-      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(withoutVisitWaits(withoutUnsaidLink(withoutPhotoSentences(withoutVen33(source))))))))))
+      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(withoutVisitWaits(withoutUnsaidLink(withoutPhotoSentences(withoutVen33(withoutCostSent(source)))))))))))
         // B-066 (VEN-19-AC1, AC8, AC10, AC11): one import and one prop spread from the same case read.
         .replace('import { b066CaseProps } from "@/server/b066-estimate-versions";\n', "")
         .replace(' {...b066CaseProps(vendorCase.value)} /> :', ' /> :')

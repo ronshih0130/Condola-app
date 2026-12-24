@@ -34,6 +34,8 @@ export const ERRORS: Record<string, string> = {
   "errors.monthClosed": "i_month_locked",
   "errors.monthCloseRetry": "i_month_close_retry",
   "errors.monthClosePending": "i_month_close_pending",
+  // Says which month: only 月結 shows it, with `vars`.
+  "errors.monthClosedFirst": "i_month_closed_first",
   // MGT-182 (Design 2026-12-23): an unreadable owner report is confirmed before the month is closed.
   "errors.reportsUnread": "i_reports_unread",
   // The preview page the form returns to says which month and links to it, so this general text only shows for a caller without a page.
@@ -45,6 +47,10 @@ export const ERRORS: Record<string, string> = {
   "errors.expenseCategoryLocked": "i_expense_category_locked",
   "errors.ownerReplace": "i_owner_replace",
   "errors.expenseState": "i_expense_state",
+  "errors.expensePayerChanged": "i_cost_payer_changed", // MGT-218-AC1
+  // MGT-218: the pages these two return to say them with the amounts, so this general text only shows for a caller without a page.
+  "errors.ownerPart": "i_generic",
+  "errors.repairCostDiffers": "i_generic",
   "errors.reportRange": "i_report_range",
   "errors.last5": "s_da160ee",
   "errors.csv": "i_csv",
@@ -139,11 +145,11 @@ export const ERRORS: Record<string, string> = {
   "errors.rateLimited": "i_uli_rate_limited",
 };
 
-export function errorText(t: T, key: string | undefined) {
+export function errorText(t: T, key: string | undefined, vars?: Record<string, string>) {
   if (!key) return "";
   const mapped = ERRORS[key];
   if (!mapped) return t("i_generic");
-  const text = t(mapped);
+  const text = t(mapped, vars);
   if (!text || text === mapped) return t("i_generic");
   return text;
 }

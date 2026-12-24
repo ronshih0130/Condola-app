@@ -7,6 +7,7 @@ import { Card } from "../../kit/card";
 import { Field, OptionCards } from "../../kit/field";
 import { Notice } from "../../kit/notice";
 import { kitCopy } from "../../../../i18n/lanes/brand-v3-kit";
+import { mgt179Copy } from "../../../../i18n/lanes/brand-v3-mgt179";
 import { propertyNewCopy as c } from "../../../../i18n/lanes/brand-v3-property-new";
 import { errorText } from "../../../../i18n/errors";
 import { useT } from "../../../locale";
@@ -30,7 +31,8 @@ function ownerDetail(owner: B042bOwnerOption) {
   const names = owner.properties.join("、");
   return `${phone}${!names ? c.ownerNoProperty : owner.propertyCount > owner.properties.length ? fill(c.ownerPropertiesMore, { names, n: String(owner.propertyCount) }) : fill(c.ownerProperties, { names })}`;
 }
-type FlowProps = { owners: readonly B042bOwnerOption[]; properties: readonly B042bPropertyChoice[]; submit: Submit; newToken?: () => string };
+type FlowProps = { owners: readonly B042bOwnerOption[]; properties: readonly B042bPropertyChoice[]; submit: Submit; newToken?: () => string;
+  /** Brand 4.0 (hub wave5 `nw-*`): the same form, steps and requests; only the order and the look differ. */ v4?: boolean };
 
 export function PropertyNewFlow(props: FlowProps) {
   const router = useRouter();
@@ -38,7 +40,7 @@ export function PropertyNewFlow(props: FlowProps) {
 }
 
 /** The flow without the Next router (render tests pass `go`). */
-export function PropertyNewForm({ owners, properties, submit, newToken = () => crypto.randomUUID(), go }: FlowProps & { go: (href: string) => void }) {
+export function PropertyNewForm({ owners, properties, submit, newToken = () => crypto.randomUUID(), go, v4 = false }: FlowProps & { go: (href: string) => void }) {
   const t = useT();
   const [step, setStep] = useState<1 | 2>(1);
   const [name, setName] = useState("");
@@ -60,6 +62,7 @@ export function PropertyNewForm({ owners, properties, submit, newToken = () => c
   const [failed, setFailed] = useState(false);
   const token = useRef<string | null>(null);
   const last = useRef<unknown>(null);
+  const [sent, setSent] = useState("");
   const formRef = useRef<HTMLDivElement>(null);
 
   // Typing an existing name, or picking it from the list, adds the 戶 to that property (package §2).
@@ -94,8 +97,12 @@ export function PropertyNewForm({ owners, properties, submit, newToken = () => c
     setRooms(current => b042bResizeRooms(current, Math.max(1, Math.min(B042B_MAX_ROOMS, Math.trunc(count))), c.roomPrefix));
   }
 
+  // 4.0 has one button: it sends the same again only while nothing has been changed since the failure.
+  const filled = JSON.stringify([step, name, pickedId, unitLabel, rentalMode, rooms, ownerMode, ownerId, ownerName, ownerPhone, ownerEmail]);
+  const again = v4 && failed && sent === filled;
+
   async function send(input: unknown) {
-    setSaving(true); setFailed(false); setOwnerError(null);
+    setSent(filled); setSaving(true); setFailed(false); setOwnerError(null);
     last.current = input;
     try {
       const result = await submit(input);
@@ -125,27 +132,34 @@ export function PropertyNewForm({ owners, properties, submit, newToken = () => c
   }
 
   const ownerErr = (field: string) => ownerError?.field === field ? errorText(t, ownerError.key) : undefined;
-  const primary = step === 1 && !inherited
+  const primary = again
+    ? <Button variant="solid" block onClick={() => void send(last.current)} data-testid="b042b-retry">{c.retry}</Button>
+    : step === 1 && !inherited
     ? <Button variant="solid" block onClick={next} disabled={locked} data-testid="b042b-next">{c.next}</Button>
     : <Button variant="solid" block busy={saving} busyLabel={c.saving} data-testid="b042b-create"
       onClick={() => create(inherited ? "skip" : ownerMode ?? "new")}>{c.createButton}</Button>;
 
+  const skip = <p><Button variant="text" disabled={locked} onClick={() => create("skip")} data-testid="b042b-skip">{c.skip}</Button></p>;
+  const cta = <div className="v3-property-new-cta">{primary}</div>;
+  const Box = v4 ? "div" : Card;
+
   return <div className="v3-property-new" data-testid="b042b-flow" data-step={step}>
+    {v4 && step === 1 && <p className="b4-m">{c.stepLead}</p>}
     <ol className="v3-property-new-steps" aria-label={c.summary}>
       <li aria-current={step === 1 ? "step" : undefined}>{step === 2 && !saving
         ? <button type="button" onClick={() => setStep(1)}>1 {c.stepperUnit}</button> : <>1 {c.stepperUnit}</>}</li>
       <li aria-current={step === 2 ? "step" : undefined}>2 {c.stepperOwner}</li>
     </ol>
     <div className="v3-property-new-two">
-      <Card className="v3-property-new-form">
+      <Box className="v3-property-new-form">
         <div ref={formRef} className="v3-property-new-fields">
           {failed && <Notice tone="danger" live="assertive" data-testid="b042b-save-fail"
-            actions={<Button variant="text" onClick={() => void send(last.current)} data-testid="b042b-retry">{c.retry}</Button>}>{c.failed}</Notice>}
+            actions={v4 ? undefined : <Button variant="text" onClick={() => void send(last.current)} data-testid="b042b-retry">{c.retry}</Button>}>{c.failed}</Notice>}
           {step === 1 ? <>
             {missing.length > 0 && <Notice tone="danger" data-testid="b042b-error-summary">
               {fill(c.missingSummary, { n: String(missing.length), 欄位: missing.join("、") })}</Notice>}
             <div className="v3-property-new-combo">
-              <Field id="b042b-name" label={c.name} mark={kitCopy.required} help={c.nameHelp} locked={locked}
+              <Field id="b042b-name" label={c.name} mark={v4 ? undefined : kitCopy.required} help={v4 ? undefined : c.nameHelp} locked={locked}
                 error={errors.name ? errorText(t, "errors.required") : undefined}
                 input={{ value: name, placeholder: c.namePlaceholder, autoComplete: "off", role: "combobox",
                   "aria-expanded": listOpen && matches.length > 0, "aria-controls": "b042b-name-list", "aria-autocomplete": "list",
@@ -157,10 +171,10 @@ export function PropertyNewForm({ owners, properties, submit, newToken = () => c
                     onClick={() => { setPickedId(p.id); setName(p.name); setListOpen(false); }}>{p.name}</button></li>)}
               </ul>}
             </div>
-            <Field id="b042b-unit" label={c.unitLabel} help={c.unitLabelHelp} locked={locked}
+            <Field id="b042b-unit" label={c.unitLabel} mark={v4 ? kitCopy.optional : undefined} help={c.unitLabelHelp} locked={locked}
               input={{ value: unitLabel, placeholder: c.unitLabelPlaceholder, onChange: event => setUnitLabel(event.target.value) }} />
             <fieldset className="v3-property-new-mode" disabled={locked}>
-              <OptionCards id="b042b-mode" label={<>{c.rentalMode}<span className="v3-property-new-mark">{kitCopy.required}</span></>}
+              <OptionCards id="b042b-mode" label={v4 ? c.rentalMode : <>{c.rentalMode}<span className="v3-property-new-mark">{kitCopy.required}</span></>}
                 value={rentalMode || null} onChange={value => { setRentalMode(value as B042bRentalMode); setErrors(e => ({ ...e, rentalMode: undefined })); }}
                 options={[{ value: "whole_unit", label: c.whole, description: c.wholeDescription }, { value: "by_room", label: c.byRoom, description: c.byRoomDescription }]} />
               {errors.rentalMode && <p className="v3-property-new-error" role="alert" data-testid="b042b-mode-error" data-b042b-error="" tabIndex={-1}>{c.rentalModeError}</p>}
@@ -179,7 +193,7 @@ export function PropertyNewForm({ owners, properties, submit, newToken = () => c
                   aria-invalid={errors.rooms && (!room.trim() || rooms.filter(r => r.trim() === room.trim()).length > 1) ? true : undefined}
                   onChange={event => { setRooms(current => current.map((r, i) => i === index ? event.target.value : r)); setErrors(e => ({ ...e, rooms: undefined })); }} />)}
               </div>
-              {errors.rooms ? <p className="v3-property-new-error" role="alert">{errorText(t, errors.rooms === "required" ? "errors.required" : "errors.generic")}</p>
+              {errors.rooms ? <p className="v3-property-new-error" role="alert">{v4 && errors.rooms === "duplicate" ? mgt179Copy.labelTaken : errorText(t, errors.rooms === "required" ? "errors.required" : "errors.generic")}</p>
                 : <p className="v3-property-new-help">{c.roomHelp}</p>}
             </div>}
           </> : <>
@@ -198,7 +212,7 @@ export function PropertyNewForm({ owners, properties, submit, newToken = () => c
               </div>
             </div>}
             {ownerMode === "new" && <div className="v3-property-new-owner-new">
-              <Field id="b042b-owner-name" label={c.ownerName} mark={kitCopy.required} locked={locked} error={ownerErr("ownerName")}
+              <Field id="b042b-owner-name" label={c.ownerName} mark={v4 ? undefined : kitCopy.required} locked={locked} error={ownerErr("ownerName")}
                 input={{ value: ownerName, onChange: event => { setOwnerName(event.target.value); setOwnerError(null); } }} />
               <details className="v3-property-new-more" open={!!ownerPhone || !!ownerEmail || !!ownerErr("ownerPhone") || !!ownerErr("ownerEmail") || undefined}>
                 <summary>{c.moreContact}</summary>
@@ -208,14 +222,14 @@ export function PropertyNewForm({ owners, properties, submit, newToken = () => c
                   input={{ type: "email", value: ownerEmail, placeholder: c.emailPlaceholder, onChange: event => setOwnerEmail(event.target.value) }} />
               </details>
             </div>}
-            <p><Button variant="text" disabled={locked} onClick={() => create("skip")} data-testid="b042b-skip">{c.skip}</Button></p>
+            {v4 ? null : skip}
           </>}
           {saving && <p className="v3-property-new-help" role="status" data-testid="b042b-saving">{fill(c.savingLine, { 名稱: [propertyName, unitLabel.trim()].filter(Boolean).join(" ") })}</p>}
         </div>
-        <div className="v3-property-new-cta">{primary}</div>
-      </Card>
-      <Card className="v3-property-new-summary" title={c.summary} titleId="b042b-summary" data-testid="b042b-summary">
-        <dl>
+        {v4 ? null : cta}
+      </Box>
+      <Summary v4={v4} quiet={step === 1 && !inherited && rentalMode !== "whole_unit"}>
+        <dl className={v4 ? "b4-facts" : undefined}>
           <div><dt>{c.name}</dt><dd>{propertyName || c.empty}</dd></div>
           <div><dt>{c.unitLabel}</dt><dd>{shownUnit || c.empty}</dd></div>
           <div><dt>{c.rentalMode}</dt><dd>{rentalMode === "whole_unit" ? c.whole : rentalMode === "by_room" ? c.byRoom : c.notChosen}</dd></div>
@@ -223,7 +237,14 @@ export function PropertyNewForm({ owners, properties, submit, newToken = () => c
           {inherited && <div data-testid="b042b-inherited-owner"><dt>{c.owner}</dt><dd>{inherited}</dd></div>}
         </dl>
         <p className="v3-property-new-help">{rentalMode === "whole_unit" && !unitLabel.trim() ? `${c.wholeFallback} ` : ""}{c.summaryFoot}</p>
-      </Card>
+      </Summary>
+      {v4 ? <div className="b4-new-go">{cta}{step === 2 ? skip : null}</div> : null}
     </div>
   </div>;
+}
+
+/** 「將建立」. In 4.0 it stands above the button; `quiet`: on a phone the first step would only repeat what was just typed. */
+function Summary({ v4, quiet, children }: { v4: boolean; quiet: boolean; children: React.ReactNode }) {
+  return v4 ? <section className="b4-new-sum" data-quiet={quiet || undefined} aria-labelledby="b042b-summary" data-testid="b042b-summary"><h2 className="b4-h2" id="b042b-summary">{c.summary}</h2>{children}</section>
+    : <Card className="v3-property-new-summary" title={c.summary} titleId="b042b-summary" data-testid="b042b-summary">{children}</Card>;
 }
