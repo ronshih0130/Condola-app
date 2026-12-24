@@ -115,6 +115,9 @@ test("PLT-34-AC4 somebody else is signed in: the sentence and 登出, never whos
   assert.equal(await fixture.run(), null);
   assert.match(fixture.panel.innerHTML, /使用 Email 登入/); assert.doesNotMatch(fixture.panel.innerHTML, /登出/);
  }
+ // The button may send its form: only to this site.
+ const page = await createUnifiedLiffHandlers({ admission: async () => admission }).GET(new Request("https://local.test/liff"));
+ assert.match(page.headers.get("Content-Security-Policy") ?? "", /(^|; )form-action 'self'(;|$)/);
  const en = await (await createUnifiedLiffHandlers({ admission: async () => admission }).GET(new Request("https://local.test/liff", { headers: { Cookie: "condola_locale=en" } }))).text();
  assert.match(JSON.parse(/id="line-bootstrap">(.*?)<\/script>/.exec(en)![1]).otherAccountPanel, /Another account is signed in on this browser\. Please sign out, then open this again from LINE\..*Sign out/);
 });
