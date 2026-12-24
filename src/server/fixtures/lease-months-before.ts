@@ -1,6 +1,8 @@
 // The statement of one lease's bills as it was before it was read step by step, word for word: the rule in its plain form, without and
 // with ended leases (lease_end_invoices). If the rule itself changes later, this copy has to change with it; the comparison then still
 // shows that both forms say the same.
+// Once so far the text around it has changed with lease_end_invoices on, not the answer: the parts b124_*, which only the money page uses,
+// also count money received on ended leases (MGT-157-AC15). This page lists every bill of its lease and asks no month rule.
 /** $1 organization, $2 any first day of a month, $3 instant, $4 the lease. */
 const OFF = `
 WITH calendar AS (
@@ -189,13 +191,15 @@ WITH calendar AS (
       OR NOT EXISTS (SELECT 1 FROM attachments a WHERE a.report_id = p.id)
 ), b124_stop_invoices AS (
   SELECT i.id, e.lease_id, date_trunc('month', i.period_start)::date AS month, i.currency::text AS currency, i.due_date,
-         i.balance_minor, i.status::text AS status, i.updated_at, e.place, e.property_today
+         i.balance_minor, i.status::text AS status, i.updated_at, e.place, e.property_today,
+         CASE WHEN i.status = 'written_off' THEN coalesce(a.confirmed, 0) ELSE 0 END AS received
     FROM invoices i JOIN eligible_leases e ON e.lease_id = i.lease_id
+    LEFT JOIN confirmed_allocations a ON a.invoice_id = i.id
    WHERE i.org_id = $1 AND i.status IN ('void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL
      AND date_trunc('month', i.period_start)::date = $2::date
 ), b124_stop_parts AS (
   SELECT s.lease_id, s.month, min(s.currency) AS currency, count(DISTINCT s.currency)::int AS currency_count, min(s.place) AS place,
-         count(*)::int AS stop_count, sum(s.balance_minor) AS stop_amount,
+         count(*)::int AS stop_count, sum(s.balance_minor) AS stop_amount, sum(s.received) AS received,
          (array_agg(s.status ORDER BY s.updated_at DESC, s.id DESC))[1] AS stop_kind, min(s.due_date) AS due_date, s.property_today,
          -- R11-ROW-MIXED: 「{帳單} 已作廢／已轉呆帳」 per stopped bill, oldest due first.
          jsonb_agg(jsonb_build_object('charge', CASE WHEN NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = s.id AND il.charge_type <> 'rent') THEN 'rent'
@@ -215,14 +219,17 @@ WITH calendar AS (
      AND i.period_start IS NOT NULL AND date_trunc('month', i.period_start)::date = $2::date
    GROUP BY i.lease_id
 ), b124_rows AS (
-  SELECT b.lease_id, b.month, b.currency, b.currency_count, b.place, b.total, b.confirmed, b.remaining, b.due_date,
+  SELECT b.lease_id, b.month, b.currency, CASE WHEN s.received > 0 AND s.currency <> b.currency THEN 2 ELSE b.currency_count END AS currency_count, b.place,
+         b.total + coalesce(s.received, 0) AS total, b.confirmed + coalesce(s.received, 0) AS confirmed, b.remaining, b.due_date,
          b.property_today, b.has_pending_report, b.filter_status, true AS counted, s.stop_count, s.stop_amount, s.stop_kind, s.stop_items
     FROM selected_bills b LEFT JOIN b124_stop_parts s ON s.lease_id = b.lease_id AND s.month = b.month
   UNION ALL
-  SELECT s.lease_id, s.month, s.currency, s.currency_count, s.place, 0, 0, 0, s.due_date,
-         s.property_today, false, 'stopped', false, s.stop_count, s.stop_amount, s.stop_kind, s.stop_items
+  SELECT s.lease_id, s.month, s.currency, s.currency_count, s.place, s.received, s.received, 0, s.due_date,
+         s.property_today, false, CASE WHEN s.received > 0 THEN 'paid' ELSE 'stopped' END, false, s.stop_count, s.stop_amount, s.stop_kind, s.stop_items
     FROM b124_stop_parts s
    WHERE NOT EXISTS (SELECT 1 FROM selected_bills b WHERE b.lease_id = s.lease_id AND b.month = s.month)
+), b124_counted AS (
+  SELECT * FROM b124_rows WHERE filter_status <> 'stopped'
 ), mgt180_lease_stops AS (
   SELECT i.lease_id, date_trunc('month', i.period_start)::date AS month, min(i.currency::text) AS currency,
          count(DISTINCT i.currency)::int AS currency_count, min(i.due_date) AS due_date, e.property_today, e.lease_ended,

@@ -196,6 +196,8 @@ function anchored(sql: string, from: string, to: string) {
   return sql.replace(from, () => to);
 }
 
+const edited = (sql: string, edits: [from: string, to: string][]) => edits.reduce((out, [from, to]) => anchored(out, from, to), sql);
+
 /**
  * The money page's own form of the population: the same rows and sums, read step by step, so that the time does not depend on
  * what the planner knows about the tables (right after an import it knows next to nothing). Joined in one go, a row was looked
@@ -210,6 +212,11 @@ const PENDING_REPORTS = `  SELECT p.* FROM payments p WHERE ${PENDING_TENANT_REP
 /** The month $2 of an invoice, for a subquery that reads the invoices of one lease. */
 const IN_MONTH = "i.period_start >= $2::date AND i.period_start < ($2::date + interval '1 month')::date";
 const LEASE_BILLS = "WHERE i.lease_id = e.lease_id";
+const CONFIRMED_OF_BILL = `    LEFT JOIN LATERAL (
+      SELECT sum(pa.amount_minor) AS confirmed
+        FROM (SELECT pa.payment_id, pa.amount_minor FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.invoice_id = i.id ${APART} pa
+        JOIN LATERAL (SELECT p.org_id, p.status FROM payments p WHERE p.id = pa.payment_id ${APART} p ON p.org_id = $1 AND p.status = 'confirmed'
+    ) a ON true\n`;
 // The leases of the pending reports, and of the bills they are allocated to: a report belongs to its lease's oldest unpaid
 // bill, which can be in any month.
 const REPORT_LEASES = `  SELECT p.lease_id FROM pending_reports p
@@ -251,16 +258,12 @@ const STEPS: [from: string, to: string][] = [
    `    FROM eligible_leases e
     JOIN LATERAL (SELECT i.id, i.org_id, i.lease_id, i.period_start, i.currency, i.due_date, i.total_minor, i.status FROM invoices i
       ${LEASE_BILLS} ${APART} i ON i.org_id = $1
-    LEFT JOIN LATERAL (
-      SELECT sum(pa.amount_minor) AS confirmed
-        FROM (SELECT pa.payment_id, pa.amount_minor FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.invoice_id = i.id ${APART} pa
-        JOIN LATERAL (SELECT p.org_id, p.status FROM payments p WHERE p.id = pa.payment_id ${APART} p ON p.org_id = $1 AND p.status = 'confirmed'
-    ) a ON true\n`],
+${CONFIRMED_OF_BILL}`],
   ["JOIN payment_allocations pa ON pa.payment_id = p.id AND pa.org_id = $1\n", `${SHARE_LEASES}\n`],
   ["SELECT 1 FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.payment_id = p.id)\n",
    `SELECT 1 FROM (SELECT pa.org_id FROM payment_allocations pa WHERE pa.payment_id = p.id ${APART} pa WHERE pa.org_id = $1)\n`],
 ];
-const inSteps = (sql: string, more: [from: string, to: string][] = []) => [...STEPS, ...more].reduce((out, [from, to]) => anchored(out, from, to), sql);
+const inSteps = (sql: string, more: [from: string, to: string][] = []) => edited(sql, [...STEPS, ...more]);
 /** For the bills of the month $2: that month of every lease, and all months of the leases with a pending report. */
 const billsOnly = (sql: string) => anchored(sql, `i.status FROM invoices i\n      ${LEASE_BILLS} ${APART}`,
   `i.status FROM invoices i\n      ${LEASE_BILLS} AND (${IN_MONTH}\n        OR i.lease_id = ANY(ARRAY(SELECT r.lease_id FROM report_leases r))) ${APART}`);
@@ -271,26 +274,40 @@ const reportsOnly = (sql: string) => anchored(anchored(sql, REPORT_LEASES, `${RE
     JOIN LATERAL (SELECT i.org_id FROM invoices i WHERE i.lease_id = l.id AND i.currency <> l.currency ${APART} i ON i.org_id = $1
    WHERE l.org_id = $1\n`),
   "   WHERE l.org_id = $1 AND l.status IN (", "   WHERE l.org_id = $1 AND l.id = ANY(ARRAY(SELECT r.lease_id FROM report_leases r)) AND l.status IN (");
+
+/**
+ * MGT-157-AC15 (lease_end_invoices ON): money received stays in its month, also when the lease is over. Each edit fits the plain text and
+ * the step by step form.
+ * The rent roll's homes (not archived, not let in another way since) decide who rents now, not which money came in: a lease that is over
+ * keeps its months whatever became of its home.
+ */
+const LEASE_OVER = "('ended','terminated','cancelled')";
+const HOMES_OF_ENDED: [from: string, to: string][] = [
+  ["r.org_id = $1 AND r.archived_at IS NULL\n", `r.org_id = $1 AND (r.archived_at IS NULL OR l.status IN ${LEASE_OVER})\n`],
+  ["pr.org_id = $1 AND pr.archived_at IS NULL\n", `pr.org_id = $1 AND (pr.archived_at IS NULL OR t.lease_status IN ${LEASE_OVER})\n`],
+  ["(t.room_id IS NOT NULL AND u.rental_mode = 'by_room')\n", `(t.lease_status IN ${LEASE_OVER} OR t.room_id IS NOT NULL AND u.rental_mode = 'by_room')\n`],
+];
 const BILLS_POPULATION_SQL = billsOnly(inSteps(POPULATION_SQL)), REPORTS_POPULATION_SQL = reportsOnly(inSteps(POPULATION_SQL));
 
-export const BILLS_SUMMARY_SQL_FOR_TEST = `${BILLS_POPULATION_SQL}
+/** With ended leases a month whose bills were all stopped counts as paid when money was received for it; it has no status of its own. */
+const billsSummarySql = (population: string, rows: "selected_bills" | "b124_counted", status = rows === "selected_bills" ? "status" : "filter_status") => `${population}
 SELECT c.today::text, c.timezone,
-       (SELECT count(*)::int FROM selected_bills WHERE currency_count <> 1) AS invalid_currencies,
-       (SELECT count(*)::int FROM selected_bills) AS all_count,
+       (SELECT count(*)::int FROM ${rows} WHERE currency_count <> 1) AS invalid_currencies,
+       (SELECT count(*)::int FROM ${rows}) AS all_count,
        (SELECT coalesce(jsonb_object_agg(status, n), '{}'::jsonb) FROM
-         (SELECT filter_status AS status, count(*)::int AS n FROM selected_bills GROUP BY filter_status) s) AS counts,
+         (SELECT filter_status AS status, count(*)::int AS n FROM ${rows} GROUP BY filter_status) s) AS counts,
        (SELECT coalesce(jsonb_agg(t ORDER BY t.currency), '[]'::jsonb) FROM (
          SELECT currency, sum(total)::text AS "totalMinor", sum(confirmed)::text AS "confirmedMinor",
-                count(*)::int AS "billedRows", count(*) FILTER (WHERE status = 'paid')::int AS "paidRows"
-           FROM selected_bills GROUP BY currency) t) AS totals,
+                count(*)::int AS "billedRows", count(*) FILTER (WHERE ${status} = 'paid')::int AS "paidRows"
+           FROM ${rows} GROUP BY currency) t) AS totals,
        (SELECT coalesce(jsonb_agg(o ORDER BY o.currency), '[]'::jsonb) FROM (
          SELECT currency, sum(remaining)::text AS "amountMinor"
-           FROM selected_bills WHERE filter_status = 'overdue' GROUP BY currency) o) AS overdue,
+           FROM ${rows} WHERE filter_status = 'overdue' GROUP BY currency) o) AS overdue,
        (SELECT coalesce(jsonb_agg(f ORDER BY f.status, f.currency), '[]'::jsonb) FROM (
          SELECT filter_status AS status, currency, count(*)::int AS count,
                 sum(total)::text AS "totalMinor", sum(confirmed)::text AS "confirmedMinor",
                 sum(remaining)::text AS "remainingMinor"
-           FROM selected_bills GROUP BY filter_status, currency) f) AS filtered_totals,
+           FROM ${rows} GROUP BY filter_status, currency) f) AS filtered_totals,
        (SELECT count(DISTINCT lease_id)::int FROM invoices WHERE org_id = $1
           AND status IN ('open','partially_paid') AND balance_minor > 0) AS owing,
        (SELECT coalesce(jsonb_agg(o ORDER BY o.currency), '[]'::jsonb) FROM (
@@ -298,6 +315,7 @@ SELECT c.today::text, c.timezone,
                 count(DISTINCT lease_id) FILTER (WHERE balance_minor > 0)::int AS "leaseCount"
            FROM invoices WHERE org_id = $1 AND status IN ('open','partially_paid') GROUP BY currency) o) AS outstanding
   FROM calendar c`;
+export const BILLS_SUMMARY_SQL_FOR_TEST = billsSummarySql(BILLS_POPULATION_SQL, "selected_bills");
 
 /**
  * MGT-169-AC3 (daily_ops_pay_confirm ON only): the month row a rejected tenant report belongs to is the one stored with
@@ -371,19 +389,21 @@ SELECT b.lease_id::text AS "leaseId", to_char(b.month, 'YYYY-MM') AS month, b.pl
  * B-124 S2a (lease_end_invoices ON; MGT-157-AC7/AC8, R11-PAY-LEASEEND, R11-STOPPED-ROW; design note r2 §3.2).
  * Built from POPULATION_SQL by exact anchors (a missing anchor fails at load), so the OFF text stays the base text:
  *  - leases that ended (ended / terminated / cancelled) join the population, but only for months that hold a
- *    collectible or a stopped bill;
+ *    collectible or a stopped bill, and for the bills that money was received for (MGT-157-AC15), whatever became of the home;
  *  - each lease carries app.b124_lease_ended (the complement of B-124 S1's dunning rule, on the organization date);
- *  - stopped invoices of the month (void / written_off) form a separate part: they never enter bills, counts or
- *    totals, and a month with any stop always yields a row carrying the stop facts (paid + stopped included);
+ *  - stopped invoices of the month (void / written_off) form a separate part: a month with any stop always yields a row
+ *    carrying the stop facts (paid + stopped included). What was received before a bill was written off counts as due and as
+ *    received (AC15); a stopped month without it is in no count and in no total;
  *  - can_stop / can_void mirror app.b124_stop_bill's eligibility (lease-ended, a collectible bill, no submitted
  *    payment on the lease, no issued e-invoice; void only with no money against the bill: B-124 DEFAULT (OQ-2)).
  */
-// The money page's month rule for ended leases: only months that still hold a collectible or a stopped bill. Named so the
+// The money page's month rule for ended leases: months that still hold a collectible or a stopped bill, and every bill that money
+// was received for (AC15: by its confirmed payments, so a bill that is only marked as paid is no new debt). Named so the
 // lease page (MGT-180-AC4), which lists every bill of its one lease, can drop exactly this clause.
 const B124_COLLECTIBLE_MONTH =
     "     AND (e.lease_status IN ('pending_signature','active') OR EXISTS (SELECT 1 FROM invoices x WHERE x.org_id = $1 AND x.lease_id = i.lease_id\n" +
     "       AND x.period_start IS NOT NULL AND date_trunc('month', x.period_start) = date_trunc('month', i.period_start)\n" +
-    "       AND (x.status IN ('void','written_off') OR (x.status IN ('open','partially_paid') AND x.balance_minor > 0))))\n";
+    "       AND (x.status IN ('void','written_off') OR (x.status IN ('open','partially_paid') AND x.balance_minor > 0))) OR coalesce(a.confirmed, 0) > 0)\n";
 const B124_TARGETS = `  SELECT i.lease_id, bool_or(i.einvoice_status IN ('issued','allowance_issued')) AS einvoice,
          bool_or(i.paid_minor > 0 OR EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.invoice_id = i.id)) AS paid,
          -- MGT-157-AC8 amended (Ron Q13 = A): the dialog's checkboxes, one per collectible bill, oldest due first.
@@ -397,7 +417,7 @@ const B124_TARGETS = `  SELECT i.lease_id, bool_or(i.einvoice_status IN ('issued
      AND i.period_start IS NOT NULL AND date_trunc('month', i.period_start)::date = $2::date
    GROUP BY i.lease_id
 `;
-const B124_POPULATION_SQL = [
+const B124_RENT_ROLL_SQL = [
   ["r.id AS room_id, r.label AS room_label,\n",
     "r.id AS room_id, r.label AS room_label,\n         l.status::text AS lease_status, l.terminated_on, l.moved_out_on, l.end_date AS lease_end_on,\n"],
   ["WHERE l.org_id = $1 AND l.status IN ('pending_signature','active')\n",
@@ -409,13 +429,15 @@ const B124_POPULATION_SQL = [
     "     AND i.status NOT IN ('draft','void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL\n" + B124_COLLECTIBLE_MONTH],
 ].reduce((sql, [from, to]) => anchored(sql, from, to), POPULATION_SQL) + `, b124_stop_invoices AS (
   SELECT i.id, e.lease_id, date_trunc('month', i.period_start)::date AS month, i.currency::text AS currency, i.due_date,
-         i.balance_minor, i.status::text AS status, i.updated_at, e.place, e.property_today
+         i.balance_minor, i.status::text AS status, i.updated_at, e.place, e.property_today,
+         CASE WHEN i.status = 'written_off' THEN coalesce(a.confirmed, 0) ELSE 0 END AS received
     FROM invoices i JOIN eligible_leases e ON e.lease_id = i.lease_id
+    LEFT JOIN confirmed_allocations a ON a.invoice_id = i.id
    WHERE i.org_id = $1 AND i.status IN ('void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL
      AND date_trunc('month', i.period_start)::date = $2::date
 ), b124_stop_parts AS (
   SELECT s.lease_id, s.month, min(s.currency) AS currency, count(DISTINCT s.currency)::int AS currency_count, min(s.place) AS place,
-         count(*)::int AS stop_count, sum(s.balance_minor) AS stop_amount,
+         count(*)::int AS stop_count, sum(s.balance_minor) AS stop_amount, sum(s.received) AS received,
          (array_agg(s.status ORDER BY s.updated_at DESC, s.id DESC))[1] AS stop_kind, min(s.due_date) AS due_date, s.property_today,
          -- R11-ROW-MIXED: 「{帳單} 已作廢／已轉呆帳」 per stopped bill, oldest due first.
          jsonb_agg(jsonb_build_object('charge', CASE WHEN NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = s.id AND il.charge_type <> 'rent') THEN 'rent'
@@ -423,15 +445,19 @@ const B124_POPULATION_SQL = [
     FROM b124_stop_invoices s GROUP BY s.lease_id, s.month, s.property_today
 ), b124_targets AS (
 ${B124_TARGETS}), b124_rows AS (
-  SELECT b.lease_id, b.month, b.currency, b.currency_count, b.place, b.total, b.confirmed, b.remaining, b.due_date,
+  SELECT b.lease_id, b.month, b.currency, CASE WHEN s.received > 0 AND s.currency <> b.currency THEN 2 ELSE b.currency_count END AS currency_count, b.place,
+         b.total + coalesce(s.received, 0) AS total, b.confirmed + coalesce(s.received, 0) AS confirmed, b.remaining, b.due_date,
          b.property_today, b.has_pending_report, b.filter_status, true AS counted, s.stop_count, s.stop_amount, s.stop_kind, s.stop_items
     FROM selected_bills b LEFT JOIN b124_stop_parts s ON s.lease_id = b.lease_id AND s.month = b.month
   UNION ALL
-  SELECT s.lease_id, s.month, s.currency, s.currency_count, s.place, 0, 0, 0, s.due_date,
-         s.property_today, false, 'stopped', false, s.stop_count, s.stop_amount, s.stop_kind, s.stop_items
+  SELECT s.lease_id, s.month, s.currency, s.currency_count, s.place, s.received, s.received, 0, s.due_date,
+         s.property_today, false, CASE WHEN s.received > 0 THEN 'paid' ELSE 'stopped' END, false, s.stop_count, s.stop_amount, s.stop_kind, s.stop_items
     FROM b124_stop_parts s
    WHERE NOT EXISTS (SELECT 1 FROM selected_bills b WHERE b.lease_id = s.lease_id AND b.month = s.month)
+), b124_counted AS (
+  SELECT * FROM b124_rows WHERE filter_status <> 'stopped'
 )`;
+const B124_POPULATION_SQL = edited(B124_RENT_ROLL_SQL, HOMES_OF_ENDED);
 
 // The same steps for the parts that lease_end_invoices adds.
 const STOP_LINES = "SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = s.id AND", BILL_LINES = STOP_LINES.replace("= s.id", "= i.id");
@@ -439,18 +465,20 @@ const ownLines = (sql: string, from: string) => sql.replaceAll(from, from.replac
   "(SELECT il.org_id, il.charge_type FROM invoice_lines il WHERE il.invoice_id = ").replace(".id AND", `.id ${APART} il WHERE il.org_id = $1 AND`));
 const ENDED_MONTH_STEP: [from: string, to: string] = ["(SELECT 1 FROM invoices x WHERE x.org_id = $1 AND x.lease_id = i.lease_id\n",
   `(SELECT 1 FROM (SELECT x.org_id, x.period_start, x.status, x.balance_minor FROM invoices x WHERE x.lease_id = i.lease_id ${APART} x WHERE x.org_id = $1\n`];
-const B124_STEPS = ownLines(inSteps(B124_POPULATION_SQL, [
+/** Still with the rent roll's homes: the money page adds the homes of ended leases, the lease page drops the condition altogether. */
+const B124_RENT_ROLL_STEPS = ownLines(inSteps(B124_RENT_ROLL_SQL, [
   ENDED_MONTH_STEP,
   ["    FROM invoices i JOIN eligible_leases e ON e.lease_id = i.lease_id\n" +
+   "    LEFT JOIN confirmed_allocations a ON a.invoice_id = i.id\n" +
    "   WHERE i.org_id = $1 AND i.status IN ('void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL\n" +
    "     AND date_trunc('month', i.period_start)::date = $2::date\n",
    `    FROM eligible_leases e
     JOIN LATERAL (SELECT i.id, i.org_id, i.period_start, i.currency, i.due_date, i.balance_minor, i.total_minor, i.status, i.updated_at FROM invoices i
       ${LEASE_BILLS} AND ${IN_MONTH} ${APART} i ON i.org_id = $1
-   WHERE i.status IN ('void','written_off') AND i.total_minor > 0\n`],
+${CONFIRMED_OF_BILL}   WHERE i.status IN ('void','written_off') AND i.total_minor > 0\n`],
   // Read by the list for the rows of its page, below.
   [`), b124_targets AS (\n${B124_TARGETS}`, ""],
-]), STOP_LINES);
+]), STOP_LINES), B124_STEPS = edited(B124_RENT_ROLL_STEPS, HOMES_OF_ENDED);
 /** What can still be collected on the lease of row b in the month; no row when nothing can. */
 const TARGETS_OF_ROW = ownLines([
   ["  SELECT i.lease_id, bool_or(", "  SELECT bool_or("],
@@ -461,7 +489,7 @@ const TARGETS_OF_ROW = ownLines([
 ].reduce((sql, [from, to]) => anchored(sql, from, to), B124_TARGETS), BILL_LINES);
 const B124_BILLS_POPULATION_SQL = billsOnly(B124_STEPS), B124_REPORTS_POPULATION_SQL = reportsOnly(B124_STEPS);
 
-export const B124_BILLS_SUMMARY_SQL_FOR_TEST = anchored(BILLS_SUMMARY_SQL_FOR_TEST, BILLS_POPULATION_SQL, B124_BILLS_POPULATION_SQL);
+export const B124_BILLS_SUMMARY_SQL_FOR_TEST = billsSummarySql(B124_BILLS_POPULATION_SQL, "b124_counted");
 
 /**
  * B-079 S1 (MGT-140-AC1 繳款, MGT-140-AC6, MGT-145-AC1 rent chip): one tenant's month rows for the six organization
@@ -939,13 +967,13 @@ const LEASE_REPORTS = `  SELECT p.* FROM (SELECT p.* FROM payments p WHERE p.lea
   ) s JOIN LATERAL (SELECT p.* FROM payments p WHERE p.id = s.payment_id ${APART} p ON p.lease_id IS DISTINCT FROM $4::uuid
    WHERE ${PENDING_TENANT_REPORT_SQL}\n`;
 /** The step by step form for one lease: from the lease to its bills, and to the payments of those bills. */
-const leasePageSteps = (sql: string) => [
+const leasePageSteps = (sql: string) => edited(sql, [
   ["    FROM leases l\n", `    FROM (SELECT l.* FROM leases l WHERE l.id = $4::uuid ${APART} l\n`],
   [`${PENDING_REPORTS}), report_leases AS MATERIALIZED (\n${REPORT_LEASES}`, LEASE_REPORTS],
   ...LEASE_PAGE_SPACES,
-].reduce((out, [from, to]) => anchored(out, from, to), sql);
+]);
 const LEASE_POPULATION_SQL = leasePageSteps(anchored(inSteps(POPULATION_SQL), ONE_LEASE_FROM, ONE_LEASE_TO));
-const B124_LEASE_POPULATION_SQL = leasePageSteps(anchored(anchored(B124_STEPS,
+const B124_LEASE_POPULATION_SQL = leasePageSteps(anchored(anchored(B124_RENT_ROLL_STEPS,
   "   WHERE l.org_id = $1 AND l.status IN ('pending_signature','active','ended','terminated','cancelled')\n", ONE_LEASE_TO),
   anchored(B124_COLLECTIBLE_MONTH, ...ENDED_MONTH_STEP), ""));
 const LEASE_MONTHS_REPORT = `(SELECT a.report_id::text FROM attachments a JOIN pending_reports pr ON pr.id = a.report_id

@@ -110,6 +110,11 @@ function cases(org: string, name: string, unit: number, people: boolean) {
   // Noon of the tenth in Taipei is still the ninth in Honolulu, where the lease's own property is.
   const far = x.home("far", { property: { timezone: "Pacific/Honolulu" } }); h.elsewhere = x.home("elsewhere", { lease: { property_id: far.p } }); x.bill(h.elsewhere, "2026-12", 12, { property_id: far.p });
   h.none = x.home("no bills");
+  // Money received stays in its month when the lease is over (MGT-157-AC15): bills of earlier months that were paid after the move-out, one of them in part
+  // before the rest was written off, one that is only marked as paid; and homes that were archived or let by the room since.
+  h.late = x.home("late", { lease: LEFT }); const after = { paid_on: "2026-12-08", confirmed_at: "2026-12-09" }; x.pay(h.late, 12, [[x.bill(h.late, "2026-10", 12, paid()), 12]], after); x.pay(h.late, 4, [[x.bill(h.late, "2026-11", 9, { status: "written_off", paid_minor: 4 * unit }), 4]], after); x.bill(h.late, "2026-09", 12, paid());
+  h.gone = x.home("gone", { property: { archived_at: "2026-12-09" }, lease: LEFT }); x.pay(h.gone, 12, [[x.bill(h.gone, "2026-10", 12, paid()), 12]], after);
+  h.rooms = x.home("rooms since", { unit: { rental_mode: "by_room" }, lease: LEFT }); x.out.rooms.push({ id: randomUUID(), org_id: org, unit_id: h.rooms.u, label: "1", archived_at: null }); x.pay(h.rooms, 8, [[x.bill(h.rooms, "2026-10", 12, { status: "partially_paid", paid_minor: 8 * unit }), 8]], after);
   if (people) x.out.property_owners.push({ id: randomUUID(), org_id: org, property_id: h.part.p, owner_contact_id: x.contact("owner", { is_tenant: false, is_owner: true, ...user("owner of one property") }), effective_from: "2026-01-01" });
   return { ...x, h };
 }
@@ -133,6 +138,8 @@ test.before(async () => {
   for (const [org, who, role, status] of [[OURS, "admin", "admin", "active"], [OTHER, "admin", "admin", "active"], [OURS, "manager", "manager", "active"], [OURS, "accountant", "accountant", "active"], [OURS, "maintenance", "maintenance", "active"],
     [OURS, "suspended", "admin", "suspended"], [OTHER, "administrator of the other company", "admin", "active"]] as const) await q("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,$3,$4)", [org, PEOPLE[who], role, status]);
   ours = cases(OURS, "Ours", 100_000, true); theirs = cases(OTHER, "Theirs", 777, false); await write(ours.out); await write(theirs.out);
+  // October is closed.
+  await q("INSERT INTO month_closes(org_id,period_month,closed_by) VALUES($1,'2026-10-01',$2)", [OURS, ADMIN]);
   await q("INSERT INTO app.b059_unit_assignments(org_id,member_id,unit_id,created_by) SELECT $1,id,$2,$3 FROM org_members WHERE org_id=$1 AND user_id=$4", [OURS, ours.h.part.u, ADMIN, PEOPLE.maintenance]);
   for (const role of ["admin", "manager", "accountant", "maintenance"] as const) sessions[role] = { ...await decisionSession(db, PEOPLE[role], "staff", role, OURS), locale: "zh-TW" };
 });
@@ -170,7 +177,8 @@ test("each kind of lease has its months and amounts, to the cent, without and wi
     ended: ["12 5/0/5, 11 12/0/12, 10 12/12/0", "12 5/0/5 ended, 11 12/0/12 ended, 10 12/12/0 ended"], part: ["12 12/8/4, 11 12/12/0"],
     stopped: ["12 12/0/12", "12 12/0/12 2 stopped 5 written_off, 11 0/0/0 1 stopped 7 written_off, 10 0/0/0 1 stopped 9 written_off"], back: ["12 12/0/12"], credit: ["12 10/4/6, 11 10/12/0"], couple: ["12 12/5/7 reported"],
     before: ["12 2/0/2", "12 2/0/2 ended"], after: ["12 10/0/10 reported, 11 10/10/0"], older: ["12 12/0/12, 10 12/0/12 reported"], named: ["11 12/0/12 reported, 10 12/0/12"], payer: ["12 12/0/12"], helped: ["12 12/0/12 reported"],
-    dollars: ["12 12/0/12, 11 4/0/4 USD reported"], archived: ["12 12/0/12", "12 12/0/12 ended"], waiting: ["01 12/0/12"], draft: [""], elsewhere: ["12 12/0/12"], none: [""] };
+    dollars: ["12 12/0/12, 11 4/0/4 USD reported"], archived: ["12 12/0/12", "12 12/0/12 ended"], waiting: ["01 12/0/12"], draft: [""], elsewhere: ["12 12/0/12"], none: [""],
+    late: ["10 12/12/0, 09 12/0/12", "11 0/0/0 ended 1 stopped 5 written_off, 10 12/12/0 ended, 09 12/0/12 ended"], gone: ["10 12/12/0", "10 12/12/0 ended"], rooms: ["10 12/8/4", "10 12/8/4 ended"] };
   const U = 100_000, n = (value: unknown) => Number(value) / U;
   await as(PEOPLE.accountant, OURS, async (ask) => {
     for (const [i, way] of WAYS.entries()) for (const [name, lines] of Object.entries(want)) {
@@ -208,7 +216,7 @@ test("every tab of the page is the same, in 3.0 and in 4.0, for each role, witho
   let pages = 0, amounts = 0;
   for (const v4 of [false, true]) for (const leaseEnd of [false, true]) {
     await setting("brand_v4", v4); await setting("lease_end_invoices", leaseEnd);
-    for (const role of ["admin", "manager", "accountant"] as const) for (const name of role === "admin" ? ["part", "ended", "stopped", "couple", "after"] : ["part", "ended"]) for (const tab of ["", "pay", "fees", "deposit", "handover", "settlement"]) {
+    for (const role of ["admin", "manager", "accountant"] as const) for (const name of role === "admin" ? ["part", "ended", "stopped", "couple", "after", "late"] : ["part", "ended"]) for (const tab of ["", "pay", "fees", "deposit", "handover", "settlement"]) {
       const id = ours.h[name].l, about = `${role}, ${name}, ${tab || "summary"}, ${v4 ? "4.0" : "3.0"}, ended leases ${leaseEnd}`, now = await pageOf(sessions[role], id, tab);
       plainForm = 0; const old = await pageOf(sessions[role], id, tab).finally(() => { assert.ok(plainForm! >= 1, `${about}: the statement is used`); plainForm = null; });
       assert.equal(now, old, about); pages++; if (tab === "pay" && name === "part") { assert.match(now, /8,000/, about); amounts++; }
@@ -250,7 +258,7 @@ const readBy = (statements: typeof NOW, leases: string[]) => as(ADMIN, OURS, asy
   return out;
 });
 test("60 and 600 leases, right after an import and with statistics: the same answers, and one lease's page reads no more rows in the larger company", async (t) => {
-  const first = await homes(60, "zz_first"), named = [ours.h.ended.l, ours.h.part.l, ours.h.stopped.l, ours.h.credit.l, ours.h.before.l, ours.h.after.l, first], read: Record<string, Record<string, number>> = {}, before: Record<string, Record<string, number>> = {};
+  const first = await homes(60, "zz_first"), named = [ours.h.ended.l, ours.h.part.l, ours.h.stopped.l, ours.h.credit.l, ours.h.before.l, ours.h.after.l, ours.h.late.l, first], read: Record<string, Record<string, number>> = {}, before: Record<string, Record<string, number>> = {};
   const measure = async (state: string) => {
     // Every kind of lease as the owner of the tables, and the ones with bills of each kind with the access rules.
     await compare(state, null, OURS, OURS, [...leasesOf(ours), first]); await compare(`${state}, administrator`, ADMIN, OURS, OURS, named);
