@@ -55,7 +55,7 @@ async function monthlyContext(session: Session) {
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 type MonthlyDeps = { context: typeof monthlyContext; rows: typeof rentRoll;
-  /** MGT-157-AC15: what leases that are over add to the rent roll. */
+  /** MGT-157-AC15: what leases that are over add to the rent roll; nothing without lease_end_invoices. */
   ended?: typeof readEndedBills;
   /** MGT-169-AC5 (R35-TODAY-NOBILL, billing_previews): only the default deps read it, so callers passing their own deps
    * get exactly today's result. */

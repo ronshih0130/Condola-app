@@ -155,9 +155,6 @@ const WRONG: Record<string, { step: Step; kinds: readonly MonthStatement[] }> = 
   "older months of a lease with a report are not read": { step: ["OR i.lease_id = ANY(ARRAY(SELECT r.lease_id FROM report_leases r))", ""], kinds: ["sums", "list"] },
   "the lease of a bill that a report is allocated to is not read": { step: ["SELECT i.lease_id FROM pending_reports p\n", "SELECT i.lease_id FROM (SELECT * FROM pending_reports WHERE false) p\n"], kinds: ["reportList"] },
   "leases with bills in two currencies are not looked for": { step: ["i.currency <> l.currency", "false"], kinds: ["reportSums"] },
-  "an archived room counts": { step: ["(r.archived_at IS NULL OR", "(true OR"], kinds: ["sums"] },
-  "an archived property counts": { step: ["(pr.archived_at IS NULL OR", "(true OR"], kinds: ["sums"] },
-  "a month of an ended lease goes with its archived property": { step: ["pr.archived_at IS NULL OR t.lease_status IN ('ended','terminated','cancelled')", "pr.archived_at IS NULL"], kinds: ["sums"] },
   "the day of the home's property decides, not of the lease's": { step: ["CASE WHEN t.lease_property_id = pr.id THEN pr.timezone ELSE lp.timezone END", "pr.timezone"], kinds: ["sums"] },
   "a whole home with rooms counts": { step: ["WHERE rx.org_id = $1 AND rx.archived_at IS NULL", "WHERE false"], kinds: ["sums"] },
   "a report's own shares are not looked at": { step: ["pa WHERE pa.org_id = $1)\n), selected_bill_facts", "pa WHERE false)\n), selected_bill_facts"], kinds: ["reportList"] },
@@ -165,6 +162,9 @@ const WRONG: Record<string, { step: Step; kinds: readonly MonthStatement[] }> = 
   "the tenant is any person of the lease": { step: ["AND lp.role = 'primary'", ""], kinds: ["list"] },
 };
 const WRONG_ENDED: typeof WRONG = {
+  "an archived room counts for a lease that runs": { step: ["(r.archived_at IS NULL OR", "(true OR"], kinds: ["sums"] },
+  "an archived property counts for a lease that runs": { step: ["(pr.archived_at IS NULL OR", "(true OR"], kinds: ["sums"] },
+  "a month of an ended lease goes with its archived property": { step: ["pr.archived_at IS NULL OR t.lease_status IN ('ended','terminated','cancelled')", "pr.archived_at IS NULL"], kinds: ["sums"] },
   "what was received on an ended lease does not count": { step: [" OR coalesce(a.confirmed, 0) > 0)\n", ")\n"], kinds: ["sums"] },
   "what was received before a write-off does not count": { step: ["CASE WHEN i.status = 'written_off' THEN coalesce(a.confirmed, 0) ELSE 0 END AS received", "0 AS received"], kinds: ["sums"] },
   "what was received on a voided bill counts": { step: ["CASE WHEN i.status = 'written_off' THEN coalesce(a.confirmed, 0) ELSE 0 END AS received", "coalesce(a.confirmed, 0) AS received"], kinds: ["sums"] },
@@ -175,8 +175,8 @@ const WRONG_ENDED: typeof WRONG = {
 };
 /** Without lease_end_invoices. */
 const WRONG_OFF: typeof WRONG = {
-  "what an ended lease still owes counts": { step: ["OR e.lease_status IN ('ended','terminated','cancelled') THEN", "THEN"], kinds: ["sums"] },
-  "the written-off part counts": { step: ["CASE WHEN i.status = 'written_off' OR", "CASE WHEN"], kinds: ["sums"] },
+  "an archived room counts": { step: ["ON r.org_id = $1 AND r.archived_at IS NULL", "ON r.org_id = $1"], kinds: ["sums"] },
+  "an archived property counts": { step: ["ON pr.org_id = $1 AND pr.archived_at IS NULL", "ON pr.org_id = $1"], kinds: ["sums"] },
 };
 
 test("random companies: the same sums to the cent, rows, order and reports as before, for staff", async (t) => {

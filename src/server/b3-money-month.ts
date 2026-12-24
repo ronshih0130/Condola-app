@@ -276,7 +276,8 @@ const reportsOnly = (sql: string) => anchored(anchored(sql, REPORT_LEASES, `${RE
   "   WHERE l.org_id = $1 AND l.status IN (", "   WHERE l.org_id = $1 AND l.id = ANY(ARRAY(SELECT r.lease_id FROM report_leases r)) AND l.status IN (");
 
 /**
- * MGT-157-AC15: money received stays in its month, also when the lease is over. Each edit fits the plain text and the step by step form.
+ * MGT-157-AC15 (lease_end_invoices ON): money received stays in its month, also when the lease is over. Each edit fits the plain text and
+ * the step by step form.
  * The rent roll's homes (not archived, not let in another way since) decide who rents now, not which money came in: a lease that is over
  * keeps its months whatever became of its home.
  */
@@ -286,22 +287,10 @@ const HOMES_OF_ENDED: [from: string, to: string][] = [
   ["pr.org_id = $1 AND pr.archived_at IS NULL\n", `pr.org_id = $1 AND (pr.archived_at IS NULL OR t.lease_status IN ${LEASE_OVER})\n`],
   ["(t.room_id IS NOT NULL AND u.rental_mode = 'by_room')\n", `(t.lease_status IN ${LEASE_OVER} OR t.room_id IS NOT NULL AND u.rental_mode = 'by_room')\n`],
 ];
-/** Without lease_end_invoices a lease that is over counts what was received and nothing else: what is still owed isn't shown there. The
- * received part of a bill that was written off is money received as well. */
-const RECEIVED_ONLY: [from: string, to: string][] = [
-  ["r.id AS room_id, r.label AS room_label,\n", "r.id AS room_id, r.label AS room_label, l.status::text AS lease_status,\n"],
-  ["l.status IN ('pending_signature','active')\n", "l.status IN ('pending_signature','active','ended','terminated','cancelled')\n"],
-  ["SELECT t.lease_id, pr.name", "SELECT t.lease_id, t.lease_status, pr.name"],
-  ["i.currency::text AS currency, i.due_date, i.total_minor,\n",
-    `i.currency::text AS currency, i.due_date,
-         CASE WHEN i.status = 'written_off' OR e.lease_status IN ${LEASE_OVER} THEN coalesce(a.confirmed, 0) ELSE i.total_minor END AS total_minor,\n`],
-  ["     AND i.status NOT IN ('draft','void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL\n",
-    `     AND i.status IN ('open','partially_paid','paid','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL
-     AND (coalesce(a.confirmed, 0) > 0 OR i.status <> 'written_off' AND e.lease_status NOT IN ${LEASE_OVER})\n`],
-];
-const BILLS_POPULATION_SQL = billsOnly(edited(inSteps(POPULATION_SQL), [...RECEIVED_ONLY, ...HOMES_OF_ENDED])), REPORTS_POPULATION_SQL = reportsOnly(inSteps(POPULATION_SQL));
+const BILLS_POPULATION_SQL = billsOnly(inSteps(POPULATION_SQL)), REPORTS_POPULATION_SQL = reportsOnly(inSteps(POPULATION_SQL));
 
-const billsSummarySql = (population: string, rows: "selected_bills" | "b124_counted") => `${population}
+/** With ended leases a month whose bills were all stopped counts as paid when money was received for it; it has no status of its own. */
+const billsSummarySql = (population: string, rows: "selected_bills" | "b124_counted", status = rows === "selected_bills" ? "status" : "filter_status") => `${population}
 SELECT c.today::text, c.timezone,
        (SELECT count(*)::int FROM ${rows} WHERE currency_count <> 1) AS invalid_currencies,
        (SELECT count(*)::int FROM ${rows}) AS all_count,
@@ -309,7 +298,7 @@ SELECT c.today::text, c.timezone,
          (SELECT filter_status AS status, count(*)::int AS n FROM ${rows} GROUP BY filter_status) s) AS counts,
        (SELECT coalesce(jsonb_agg(t ORDER BY t.currency), '[]'::jsonb) FROM (
          SELECT currency, sum(total)::text AS "totalMinor", sum(confirmed)::text AS "confirmedMinor",
-                count(*)::int AS "billedRows", count(*) FILTER (WHERE filter_status = 'paid')::int AS "paidRows"
+                count(*)::int AS "billedRows", count(*) FILTER (WHERE ${status} = 'paid')::int AS "paidRows"
            FROM ${rows} GROUP BY currency) t) AS totals,
        (SELECT coalesce(jsonb_agg(o ORDER BY o.currency), '[]'::jsonb) FROM (
          SELECT currency, sum(remaining)::text AS "amountMinor"

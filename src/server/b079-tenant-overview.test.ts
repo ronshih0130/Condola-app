@@ -41,9 +41,7 @@ test("before any transaction: maintenance has no tenant page; 訊息 context is 
 test("MGT-140-AC6: the 繳款 months use the money month page's own population text", () => {
   // Spec-Change: the month page reads this same population step by step. money-month-once.integration.test.ts compares that form with the plain
   // one below, statement by statement; the tenant's months still use the plain one, word for word.
-  // Spec-Change: MGT-157-AC15 (stories.md, 2026-12-24). Without lease_end_invoices the page's bills also count what was received on leases that are over;
-  // the tenant's months keep the population that the pending reports use, so it is read from there.
-  const plain = MONEY_MONTH_BEFORE.off.reportSums, population = plain.slice(0, plain.indexOf("\nSELECT c.today::text"));
+  const plain = MONEY_MONTH_BEFORE.off.sums, population = plain.slice(0, plain.indexOf("\nSELECT c.today::text"));
   assert.ok(population.length > 2000);
   assert.ok(TENANT_MONTHS_SQL_FOR_TEST.startsWith(population));
   assert.match(TENANT_MONTHS_SQL_FOR_TEST, /WHERE b\.lease_id = ANY\(\$4::uuid\[\]\)/);

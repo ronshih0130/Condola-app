@@ -181,8 +181,8 @@ test("each kind of lease and bill has its amounts, to the cent, with and without
     older: [MONTH, "12/0/12 TWD", "12/0/12 TWD"], named: [MONTH, "12/0/12 TWD", "12/0/12 TWD"], waiting: [MONTH, "12/0/12 TWD reported", "12/0/12 TWD reported"], nowhere: [MONTH, "12/12/0 TWD", "12/12/0 TWD"], couple: [MONTH, "12/0/12 TWD", "12/0/12 TWD"],
     currencies: ["2026-11-01", "4/0/4 USD", "4/0/4 USD"], archivedRoom: [MONTH, "none", "none"], onlyArchived: [MONTH, "12/0/12 TWD", "12/0/12 TWD"], room: [MONTH, "12/0/12 TWD", "12/0/12 TWD"], archivedUnit: [MONTH, "12/0/12 TWD", "12/0/12 TWD"], archivedHome: [MONTH, "none", "none"],
     elsewhere: [MONTH, "12/0/12 TWD", "12/0/12 TWD"],
-    endedPaid: [MONTH, "12/12/0 TWD", "12/12/0 TWD ended"], endedPart: [MONTH, "5/5/0 TWD", "12/5/7 TWD ended"], writtenOff: [MONTH, "5/5/0 TWD", "5/5/0 TWD ended 1 stopped 7"], writtenOpen: [MONTH, "5/5/0 TWD", "6/5/1 TWD ended 1 stopped 7"],
-    endedArchived: [MONTH, "12/12/0 TWD", "12/12/0 TWD ended"], onlyMarked: [MONTH, "none", "none"] };
+    endedPaid: [MONTH, "none", "12/12/0 TWD ended"], endedPart: [MONTH, "none", "12/5/7 TWD ended"], writtenOff: [MONTH, "none", "5/5/0 TWD ended 1 stopped 7"], writtenOpen: [MONTH, "none", "6/5/1 TWD ended 1 stopped 7"],
+    endedArchived: [MONTH, "none", "12/12/0 TWD ended"], onlyMarked: [MONTH, "none", "none"] };
   await as(PEOPLE.accountant, OURS, async (ask) => {
     for (const [n, way] of WAYS.entries()) {
       const month = async (m: string) => new Map((await ask(NOW[way].list, [OURS, m, AT, null, null, null, 501])).map((row) => [row.leaseId, row])), december = await month(MONTH), november = await month("2026-11-01"), october = await month("2026-10-01");
@@ -193,7 +193,7 @@ test("each kind of lease and bill has its amounts, to the cent, with and without
       assert.deepEqual([reports.get(ours.h.older.l)!.attachment, reports.get(ours.h.older.l)!.billRows], ["oldest_unpaid", [{ leaseId: ours.h.older.l, month: "2026-10" }]]);
       assert.deepEqual([reports.get(ours.h.nowhere.l)!.attachment, reports.get(ours.h.nowhere.l)!.billRows], ["other", []]);
       const [sums] = await ask(NOW[way].sums, [OURS, MONTH, AT]), all = [...december.values()].filter((row) => way === "off" || row.counted || Number(row.confirmedMinor) > 0);
-      assert.equal(sums.all_count, all.length); assert.deepEqual((sums.totals as Row[]).map((t) => [t.currency, t.totalMinor, t.confirmedMinor]), [["TWD", String(all.reduce((s, r) => s + Number(r.totalMinor), 0)), String((5 + 8 + 12 + 12 + 5 + 5 + 5 + 12) * U)]]);
+      assert.equal(sums.all_count, all.length); assert.deepEqual((sums.totals as Row[]).map((t) => [t.currency, t.totalMinor, t.confirmedMinor]), [["TWD", String(all.reduce((s, r) => s + Number(r.totalMinor), 0)), String((5 + 8 + 12 + (way === "on" ? 12 + 5 + 5 + 5 + 12 : 0)) * U)]]);
       assert.equal((sums.totals as Row[])[0].billedRows, all.length); assert.equal((sums.totals as Row[])[0].paidRows, all.filter((r) => r.remainingMinor === "0").length); assert.equal((sums.counts as Row).paid, (sums.totals as Row[])[0].paidRows);
     }
   });

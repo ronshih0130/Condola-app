@@ -152,13 +152,10 @@ test("presentation: stopped-only is the status; paid or collectible keep theirs 
   assert.deepEqual(b124.moneyStopPresentation("overdue", undefined), { status: "keep", chip: null, history: false });
 });
 
-test("SQL: OFF counts of ended leases and written-off bills what was received; ON variants are read-only and carry the lease-end facts", () => {
-  // Spec-Change: MGT-157-AC15 (stories.md, 2026-12-24). OFF had no ended lease and no written-off bill at all; now it counts what was received for
-  // them, and never what is still owed.
+test("SQL: OFF is the base text with written_off excluded; ON variants are read-only and carry the lease-end facts", () => {
   for (const sql of [BILLS_SUMMARY_SQL_FOR_TEST, BILLS_LIST_SQL_FOR_TEST]) {
-    assert.ok(sql.includes("CASE WHEN i.status = 'written_off' OR e.lease_status IN ('ended','terminated','cancelled') THEN coalesce(a.confirmed, 0) ELSE i.total_minor END AS total_minor"), "B-124 S2: written-off bill counted as receivable (money page)");
-    assert.ok(sql.includes("AND (coalesce(a.confirmed, 0) > 0 OR i.status <> 'written_off' AND e.lease_status NOT IN ('ended','terminated','cancelled'))"));
-    assert.doesNotMatch(sql, /b124|lease_ended/, "B-124 S2: the OFF text has the lease-end facts");
+    assert.match(sql, /i\.status NOT IN \('draft','void','written_off'\) AND i\.total_minor > 0/, "B-124 S2: written-off bill counted as receivable (money page)");
+    assert.doesNotMatch(sql, /b124|lease_ended|'ended'/, "B-124 S2: the OFF text changed beyond the written_off exclusion");
   }
   for (const sql of [(money as unknown as Record<string, string>).B124_BILLS_SUMMARY_SQL_FOR_TEST, (money as unknown as Record<string, string>).B124_BILLS_LIST_SQL_FOR_TEST]) {
     assert.ok(sql.includes(PENDING_TENANT_REPORT_SQL));

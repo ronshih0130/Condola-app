@@ -1,6 +1,6 @@
 // MGT-157-AC15: money received stays in its month after the lease has ended. The table of the story, read as 收款, 今天 (both ways it is read) and
-// 月結 read it, with and without lease_end_invoices, before the move-out, after it and after writing off. The real step 「不再收這筆」 stops
-// the bills. A cloned disposable database, synthetic data only.
+// 月結 read it, before the move-out, after it and after writing off. The real step 「不再收這筆」 stops
+// the bills. Without lease_end_invoices every page answers as it did before. A cloned disposable database, synthetic data only.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -10,6 +10,8 @@ import { stopLeaseEndBill } from "./b124-lease-end";
 import { decisionSession } from "./b062-owner-payments.test.fixture";
 import { moneyMonthBills, type MoneyMonthBill } from "./b3-money-month";
 import { monthCloseReadiness, monthToClose } from "./b3-month-close";
+import { todayMonthCloseTurn } from "./b3-today-kinds";
+import { closeMonth } from "./domain";
 import { USERS } from "./ids";
 import { readMoneyPage } from "./money-page";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -20,7 +22,7 @@ import { readTodayMonthlyTurn } from "./today-v3";
 import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
-const ORGS = Array.from({ length: 12 }, () => randomUUID()); let used = 0;
+const ORGS = Array.from({ length: 13 }, () => randomUUID()); let used = 0;
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined, db: Client, month: string;
 const q = async <T extends object = { id: string }>(sql: string, values: unknown[] = []) => (await db.query(sql, values)).rows as T[];
 const earlier = (by: number) => { const [y, m] = month.split("-").map(Number), at = new Date(Date.UTC(y, m - 1 - by, 1)); return at.toISOString().slice(0, 7); };
@@ -93,13 +95,14 @@ async function read(c: Company, on: boolean) {
 }
 const row = (page: { rows: MoneyMonthBill[] }, leaseId: string) => page.rows.find((r) => r.leaseId === leaseId);
 
-type Case = { name: string; rent: number; paid?: number; power?: number; stop?: "void" | "written_off"; want: Figure; status: string | null; received: number; chip?: string };
+type Case = { name: string; rent: number; paid?: number; power?: number; stop?: "void" | "written_off"; want: Figure; status: string; received: number; chip?: string;
+  /** What 月結 has said until now, and still says without the switch: a written-off bill is in no total. */ closeOff: number };
 const TABLE: Case[] = [
-  { name: "5,600 paid of 5,600", rent: 5600, paid: 5600, want: { due: 5600, confirmed: 5600, paid: 1, bills: 1 }, status: "paid", received: 5600 },
-  { name: "4,000 paid of 9,000, 5,000 written off", rent: 9000, paid: 4000, stop: "written_off", want: { due: 4000, confirmed: 4000, paid: 1, bills: 1 }, status: "stopped", received: 4000 },
-  { name: "9,000 written off, nothing paid", rent: 9000, stop: "written_off", want: NOTHING, status: "stopped", received: 0 },
-  { name: "9,000 voided", rent: 9000, stop: "void", want: NOTHING, status: "stopped", received: 0 },
-  { name: "rent 9,000 paid, electricity 600 voided", rent: 9000, paid: 9000, power: 600, stop: "void", want: { due: 9000, confirmed: 9000, paid: 1, bills: 1 }, status: "paid", received: 9000, chip: "void" },
+  { name: "5,600 paid of 5,600", rent: 5600, paid: 5600, want: { due: 5600, confirmed: 5600, paid: 1, bills: 1 }, status: "paid", received: 5600, closeOff: 5600 },
+  { name: "4,000 paid of 9,000, 5,000 written off", rent: 9000, paid: 4000, stop: "written_off", want: { due: 4000, confirmed: 4000, paid: 1, bills: 1 }, status: "stopped", received: 4000, closeOff: 0 },
+  { name: "9,000 written off, nothing paid", rent: 9000, stop: "written_off", want: NOTHING, status: "stopped", received: 0, closeOff: 0 },
+  { name: "9,000 voided", rent: 9000, stop: "void", want: NOTHING, status: "stopped", received: 0, closeOff: 0 },
+  { name: "rent 9,000 paid, electricity 600 voided", rent: 9000, paid: 9000, power: 600, stop: "void", want: { due: 9000, confirmed: 9000, paid: 1, bills: 1 }, status: "paid", received: 9000, chip: "void", closeOff: 9000 },
 ];
 for (const [n, k] of TABLE.entries()) test(`${k.name}: the same number in 收款, 今天 and 月結, before the move-out, after it and after the stop`, async () => {
   const c = await company(), at = await home(c), id = await lease(c, at), rent = await bill(c, at, id, k.rent);
@@ -109,19 +112,19 @@ for (const [n, k] of TABLE.entries()) test(`${k.name}: the same number in 收款
   assert.deepEqual(all(await read(c, false)), [confirmed, confirmed, confirmed, confirmed], "before the move-out");
   await moveOut(id, n % 2 ? "terminated" : "ended");
   for (const on of [false, true]) {
-    const r = await read(c, on); assert.deepEqual(all(r), [confirmed, confirmed, confirmed, confirmed], `after the move-out, switch ${on}`);
-    assert.deepEqual([r.today, r.todayPage], [r.money, r.money], `今天 is what 收款 shows, switch ${on}`);
-    assert.equal(r.money.due, on ? confirmed + owed : confirmed, `what is still owed counts only with the switch, switch ${on}`);
+    const r = await read(c, on);
+    if (on) { assert.deepEqual(all(r), [confirmed, confirmed, confirmed, confirmed], "after the move-out"); assert.equal(r.money.due, confirmed + owed); assert.deepEqual([r.today, r.todayPage], [r.money, r.money], "今天 is what 收款 shows"); }
+    else assert.deepEqual([r.money, r.today, r.todayPage, r.page.rows], [NOTHING, NOTHING, NOTHING, []], "switch off: the lease leaves 收款 and 今天, as before");
     assert.deepEqual([r.close.due, r.close.open], [confirmed + owed, owed], "月結 always has what is still owed");
   }
   if (k.stop) await stop(c, id, k.stop, [power ?? rent]);
   for (const on of [false, true]) {
-    const r = await read(c, on), one = row(r.page, id), label = `switch ${on ? "on" : "off"}`;
-    assert.deepEqual([r.money, r.today, r.todayPage], [k.want, k.want, k.want], label);
-    assert.deepEqual(r.close, { due: k.want.due, confirmed: k.want.confirmed, open: 0 }, label);
+    const r = await read(c, on), one = row(r.page, id);
     assert.equal(r.page.outstanding.leaseCount, 0, "nothing is owed");
-    if (!on) { assert.equal(one?.status, k.received ? "paid" : undefined, "without the switch the row says what was received, or isn't there"); assert.equal(one?.leaseEnd, undefined); continue; }
-    assert.equal(one?.status ?? null, k.status, label); assert.equal(major(one?.confirmedMinor), k.received);
+    if (!on) { assert.deepEqual([r.money, r.today, r.todayPage, one, r.close], [NOTHING, NOTHING, NOTHING, undefined, { due: k.closeOff, confirmed: k.closeOff, open: 0 }], "switch off: same answers as before"); continue; }
+    assert.deepEqual([r.money, r.today, r.todayPage], [k.want, k.want, k.want]);
+    assert.deepEqual(r.close, { due: k.want.due, confirmed: k.want.confirmed, open: 0 });
+    assert.equal(one?.status, k.status); assert.equal(major(one?.confirmedMinor), k.received);
     assert.equal(one!.leaseEnd!.ended, true); assert.equal(one!.leaseEnd!.stop?.kind ?? null, k.stop ?? null); if (k.chip) assert.equal(one!.leaseEnd!.stop!.items[0].charge, "utility");
     // Nothing left to collect: neither 寄提醒 nor 不再收這筆.
     assert.deepEqual([one!.leaseEnd!.bills, one!.leaseEnd!.canStop, major(one!.remainingMinor)], [[], false, 0]);
@@ -137,7 +140,7 @@ test("a written-off part and a bill that is still owed, in one row: each by its 
   const on = await read(c, true), want = { due: 4600, confirmed: 4000, paid: 0, bills: 1 };
   assert.deepEqual([on.money, on.today, on.todayPage, on.close], [want, want, want, { due: 4600, confirmed: 4000, open: 600 }]);
   const one = row(on.page, id)!; assert.equal(major(one.remainingMinor), 600); assert.deepEqual(one.leaseEnd!.bills.map((b) => b.id), [power]); assert.equal(one.leaseEnd!.stop!.items[0].kind, "written_off");
-  const off = await read(c, false), received = { due: 4000, confirmed: 4000, paid: 1, bills: 1 }; assert.deepEqual([off.money, off.today, off.todayPage], [received, received, received]);
+  const off = await read(c, false); assert.deepEqual([off.money, off.today, off.todayPage, off.close], [NOTHING, NOTHING, NOTHING, { due: 600, confirmed: 0, open: 600 }], "switch off: same answers as before");
 });
 
 test("a new tenant in the same home and month stands next to the former one, each once; a reversed payment leaves the number", async () => {
@@ -145,8 +148,8 @@ test("a new tenant in the same home and month stands next to the former one, eac
   await q("UPDATE leases SET status='ended',moved_out_on=$2::date WHERE id=$1", [former, `${month}-01`]);
   const next = await lease(c, at, `${month}-02`), second = await bill(c, at, next, 7000); await pay(c, at, next, second, 3000);
   for (const on of [false, true]) {
-    const r = await read(c, on), want = { due: 12600, confirmed: 8600, paid: 1, bills: 2 }; assert.deepEqual([r.money, r.today, r.todayPage], [want, want, want], `switch ${on}`);
-    assert.deepEqual(r.close, { due: 12600, confirmed: 8600, open: 4000 }); assert.deepEqual(r.page.rows.map((x) => x.leaseId).sort(), [former, next].sort());
+    const r = await read(c, on), want = on ? { due: 12600, confirmed: 8600, paid: 1, bills: 2 } : { due: 7000, confirmed: 3000, paid: 0, bills: 1 }; assert.deepEqual([r.money, r.today, r.todayPage], [want, want, want], `switch ${on}`);
+    assert.deepEqual(r.close, { due: 12600, confirmed: 8600, open: 4000 }); assert.deepEqual(r.page.rows.map((x) => x.leaseId).sort(), on ? [former, next].sort() : [next]);
   }
   await q("UPDATE payments SET status='reversed' WHERE id=$1", [payment]);
   for (const on of [false, true]) { const r = await read(c, on); assert.deepEqual([r.money.confirmed, r.today.confirmed, r.todayPage.confirmed, r.close.confirmed], [3000, 3000, 3000, 3000]); assert.equal(r.money.due, on ? 12600 : 7000); }
@@ -156,7 +159,7 @@ test("the number stays when the home is archived or let by the room since", asyn
   const c = await company(), one = await home(c), two = await home(c), a = await lease(c, one), b = await lease(c, two);
   await pay(c, one, a, await bill(c, one, a, 5600), 5600); await pay(c, two, b, await bill(c, two, b, 7000), 7000); await moveOut(a); await moveOut(b);
   await q("UPDATE properties SET archived_at=now() WHERE id=$1", [one.property]); await q("UPDATE units SET rental_mode='by_room' WHERE id=$1", [two.unit]); await q("INSERT INTO rooms(org_id,unit_id,label) VALUES($1,$2,'1')", [c.org, two.unit]);
-  for (const on of [false, true]) { const r = await read(c, on), want = { due: 12600, confirmed: 12600, paid: 2, bills: 2 }; assert.deepEqual([r.money, r.today, r.todayPage, r.close], [want, want, want, { due: 12600, confirmed: 12600, open: 0 }], `switch ${on}`); }
+  for (const on of [false, true]) { const r = await read(c, on), want = on ? { due: 12600, confirmed: 12600, paid: 2, bills: 2 } : NOTHING; assert.deepEqual([r.money, r.today, r.todayPage, r.close], [want, want, want, { due: 12600, confirmed: 12600, open: 0 }], `switch ${on}`); }
 });
 
 test("a bill that is only marked as paid, with no confirmed payment, is no new debt of a lease that is over", async () => {
@@ -179,4 +182,29 @@ test("older months: a closed one stays closed with its record as it was; an open
   assert.deepEqual(now?.totals, [{ currency: "TWD", billed: "400000", confirmed: "400000", open: "0", issues: [] }]);
   assert.deepEqual([(await money(c, true, closed)).figure, (await money(c, true, open)).figure], [{ due: 9600, confirmed: 9600, paid: 1, bills: 1 }, { due: 4000, confirmed: 4000, paid: 1, bills: 1 }]);
   assert.deepEqual(await kept(), before);
+});
+
+for (const since of ["archived", "let by the room"] as const) test(`a home that is ${since} since, with 5,000 of 9,000 still owed on the ended lease: 收款, 今天 and 月結 show the same amounts`, async () => {
+  const c = await company(), at = await home(c), id = await lease(c, at); await pay(c, at, id, await bill(c, at, id, 9000), 4000); await moveOut(id);
+  if (since === "archived") await q("UPDATE properties SET archived_at=now() WHERE id=$1", [at.property]);
+  else { await q("UPDATE units SET rental_mode='by_room' WHERE id=$1", [at.unit]); await q("INSERT INTO rooms(org_id,unit_id,label) VALUES($1,$2,'1')", [c.org, at.unit]); }
+  const on = await read(c, true), want = { due: 9000, confirmed: 4000, paid: 0, bills: 1 }, close = { due: 9000, confirmed: 4000, open: 5000 };
+  assert.deepEqual({ money: on.money, today: on.today, todayPage: on.todayPage, close: on.close }, { money: want, today: want, todayPage: want, close });
+  assert.equal(major(row(on.page, id)!.remainingMinor), 5000);
+  const off = await read(c, false); assert.deepEqual([off.money, off.today, off.todayPage, off.close], [NOTHING, NOTHING, NOTHING, close], "switch off: same answers as before");
+});
+
+test("a month closed with a paid bill, the lease ends afterwards: the same 5,600 in 收款, and nobody asks for the month again", async () => {
+  const c = await company(), at = await home(c), id = await lease(c, at), other = await home(c), stays = await lease(c, other), [closed, open] = [earlier(3), earlier(2)];
+  await pay(c, at, id, await bill(c, at, id, 5600, "rent", closed), 5600, closed); await bill(c, other, stays, 7000, "rent", open); await ends(c, true);
+  const want = { due: 5600, confirmed: 5600, paid: 1, bills: 1 }, asks = async () => {
+    const turn = await todayMonthCloseTurn(c.admin), page = (await inRequest(() => readTodayPage(c.admin))).turns?.monthClose; assert.ok(turn.state === "ready" && page?.state === "ready");
+    return { today: turn.row?.period, todayPage: page.row?.period, close: await monthToClose(c.admin), before: (await monthCloseReadiness(c.admin, open))?.earlier };
+  }, record = () => q("SELECT to_jsonb(m) AS row FROM month_closes m WHERE org_id=$1", [c.org]);
+  assert.deepEqual((await money(c, true, closed)).figure, want, "before the close"); assert.deepEqual(await asks(), { today: closed, todayPage: closed, close: closed, before: closed });
+  await closeMonth(c.admin, closed, "Synthetic"); const kept = await record(); assert.equal(kept.length, 1);
+  assert.deepEqual((await money(c, true, closed)).figure, want, "closed"); assert.deepEqual(await asks(), { today: open, todayPage: open, close: open, before: null });
+  await moveOut(id); const after = await money(c, true, closed);
+  assert.deepEqual(after.figure, want, "closed, and the lease has ended"); assert.deepEqual([row(after.page, id)?.status, row(after.page, id)?.leaseEnd?.ended], ["paid", true]);
+  assert.deepEqual(await asks(), { today: open, todayPage: open, close: open, before: null }); assert.ok((await monthCloseReadiness(c.admin, closed))?.closedAt); assert.deepEqual(await record(), kept);
 });
