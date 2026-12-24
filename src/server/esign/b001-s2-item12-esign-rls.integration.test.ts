@@ -12,6 +12,7 @@ import { withClient } from "../db";
 import { ORG_ID, ORG2_ID, USERS } from "../ids";
 import { insertTestAuthSession } from "../test-auth-session";
 import { EsignRepo, type TransactionRunner } from "./repo";
+import { joinSigners } from "./signing-party-fixture";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 process.env.ESIGN_ENABLED = "true";
@@ -39,6 +40,7 @@ test("B001-S2 item 12: e-sign rows readable only by admin, manager and signer", 
       await client.query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES ($1,$2,'Item 12','TW','TWD','Asia/Taipei')`, [property, ORG_ID]);
       await client.query(`INSERT INTO units(id,org_id,property_id,label) VALUES ($1,$2,$3,'Item 12')`, [unit, ORG_ID, property]);
       await client.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor) VALUES ($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',0)`, [lease, ORG_ID, property, unit]);
+      await joinSigners(client, lease, { owner: [USERS.owner], tenant: [USERS.tenant] });
 
       const run: TransactionRunner = async (actor, fn) => {
         await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true), set_config('request.jwt.claim.role','service_role',true)`, [actor]);

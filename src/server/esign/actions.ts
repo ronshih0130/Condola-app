@@ -8,7 +8,7 @@ import { revalidatePath } from "next/cache";
 import { requireCurrentConsent } from "../consent-gate";
 import { getSession } from "../session";
 import { EsignUnavailable, esignAvailableFor, esignEnabled } from "./access";
-import { esignFlow, type Command } from "./flow";
+import { esignFlow, SignersChanged, type Command } from "./flow";
 import type { Stroke } from "./rules";
 
 function text(form: FormData, key: string) {
@@ -71,7 +71,11 @@ export async function actionEsignStep(form: FormData) {
     }
     leaseId = (await esignFlow.execute(session, command)).leaseId;
     refresh(leaseId);
-  } catch (error) { if (error instanceof EsignUnavailable) notFound(); failed = true; }
+  } catch (error) {
+    if (error instanceof EsignUnavailable) notFound();
+    if (error instanceof SignersChanged) leaseId = error.leaseId;
+    failed = true;
+  }
   // Never accept an arbitrary return URL or a caller-supplied lease association.
   const path = session.kind === "staff" ? (leaseId ? "/m/leases/" + leaseId : "/m/leases")
     : session.kind === "owner" ? (leaseId ? "/o/leases/" + leaseId + "/esign" : "/o") : "/t/lease";
