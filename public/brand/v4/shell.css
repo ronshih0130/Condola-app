@@ -189,6 +189,14 @@ body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:var(--c-s
 .b4.b4.b4.b4 .b4-lease-page .v3-lease-menu a,.b4.b4.b4.b4 .b4-lease-page .b4-menu p { margin:0; }
 .b4.b4.b4.b4 .b4-lease-page .v3-audit-card { display:grid; justify-items:start; gap:8px; }
 .b4.b4.b4.b4 .b4-lease-page .v3-audit-card > .v3-audit-list { width:100%; border-top:1px solid var(--c-text); }
+/* one solid button on the screen: the first one keeps it, those further down get an outline (a dialog counts for itself) */
+.b4.b4.b4.b4 .b4-lease-page :is(.b4-lease-body,.v3-invite-page,.v3-invite-page > div) > :has(:is(.btn.pri,.b4-btn.pri,.v3-invite[data-state=none] button[data-testid="v3-invite-copy"],.v3-invite button[data-testid="mgt172-mail-retry"]):not(dialog *)) ~ * :is(.btn.pri,.b4-btn.pri,.v3-invite[data-state=none] button[data-testid="v3-invite-copy"],.v3-invite button[data-testid="mgt172-mail-retry"]):not(dialog *) { border-color:var(--c-line-2); background:var(--c-surface); color:var(--c-text); }
+.b4.b4.b4.b4 .b4-lease-page .v3-invite-kv:has(+ .v3-invite-kv) { margin-bottom:-12px; border-bottom:0; }
+.b4.b4.b4.b4 .b4-lease-page .v3-invite-kv:has(+ .v3-invite-kv) > div:last-child { border-bottom:0; }
+.b4.b4.b4.b4 .b4-lease-page .v3-wide-status { gap:0; padding:0; border:0; border-radius:0; background:none; font-size:1rem; font-weight:600; }
+.b4.b4.b4.b4 .b4-lease-page .v3-wide-status > svg { display:none; }
+.b4.b4.b4.b4 .b4-lease-page .v3-esign-method:has(+ .v3-esign-people) { margin-bottom:-12px; border-bottom:0; }
+.b4.b4.b4.b4 .b4-lease-page :is(.v3-esign,.v3-paper) .btn.txt { font-weight:600; }
 @media (max-width:760px) { .b4.b4.b4.b4 .b4-lease-page :is(.v3-esign-dialog,.v3-paper-dialog) { width:100vw; max-width:100vw; margin:auto 0 0; padding:22px 18px 28px; border-radius:var(--r-sheet) var(--r-sheet) 0 0; } }
 
 /* property page */
