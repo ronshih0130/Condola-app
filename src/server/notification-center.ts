@@ -1,4 +1,5 @@
 import { b120Copy, b120Message } from "@/i18n/b120-handoff";
+import { ownerReportLine, type OwnerReport } from "@/i18n/lanes/brand-v3-owner-payment";
 import { moveOutNoticeText, type MoveOutNotice } from "@/i18n/lanes/brand-v3-mgt202";
 import { correctionNoticeText, type CorrectionNotice } from "@/i18n/lanes/imported-lease-correction";
 import { vendorLinkEnabledOn, vendorLinkGlobalEnabledOn } from "./vendor-repair";
@@ -16,9 +17,9 @@ import { transactionSettings } from "./tx-settings";
 /** B001-S3-bell (migration 20261124100000, behind org esign_bell): the e-sign kinds; list titles MGT-158-AC20/AC21 (Round 21). */
 export const ESIGN_CENTER_KINDS = ["esign_sign_requested", "esign_signer_assigned", "esign_objected", "esign_identity_failed", "esign_expired", "esign_document_checked"] as const;
 export type EsignCenterKind = (typeof ESIGN_CENTER_KINDS)[number];
-export const B120_CENTER_KINDS = ["handover_published", "repair_approval_requested", "payment_report_edited", "payment_report_withdrawn", "tenant_joined", "vendor_time_confirmed", "vendor_acceptance_recorded", "report_version_recorded", "vendor_case_reopened"] as const;
+export const B120_CENTER_KINDS = ["handover_published", "repair_approval_requested", "payment_report_edited", "payment_report_withdrawn", "tenant_joined", "vendor_time_confirmed", "vendor_acceptance_recorded", "report_version_recorded", "vendor_case_reopened", "owner_joined"] as const;
 export type B120CenterKind = (typeof B120_CENTER_KINDS)[number];
-export type CenterKind = "rent_due" | "rent_overdue" | "rent_manual" | "payment_confirmed" | "payment_rejected" | "payment_reversed" | "vendor_job_assigned" | "m176_payee_changed" | "lease_terms_corrected" | "move_out_date_changed" | EsignCenterKind | B120CenterKind;
+export type CenterKind = "rent_due" | "rent_overdue" | "rent_manual" | "payment_confirmed" | "payment_rejected" | "payment_reversed" | "vendor_job_assigned" | "m176_payee_changed" | "lease_terms_corrected" | "move_out_date_changed" | "owner_payment_reported" | EsignCenterKind | B120CenterKind;
 export type CenterItem = { recipient_id:string; kind:CenterKind; occurred_at:string; read_at:string|null };
 export type CenterAdmission = "enabled" | "disabled" | "busy" | "denied";
 export class CenterBusyError extends Error { constructor(){super("Notification temporarily unavailable");} }
@@ -117,7 +118,7 @@ export async function centerVendorItems(token:string, mark:string|null=null,curs
 export type CenterRowV3 = CenterItem & { place: string | null; unit_label: string | null; org_timezone: string | null; title?: string; lines?: string[] };
 export type CenterPageV3 = { items: CenterRowV3[]; continuation: string | null };
 export type CenterDestination = {
-  kind: "rent" | "payment" | "repair" | "esign" | "handover_in" | "handover_out" | "tenant" | "report" | "payee" | "lease"; ref: string; lease: string | null; unit: string | null; room: string | null;
+  kind: "rent" | "payment" | "repair" | "esign" | "handover_in" | "handover_out" | "tenant" | "owner" | "report" | "payee" | "lease" | "home"; ref: string; lease: string | null; unit: string | null; room: string | null;
   property: string | null; month: string | null;
 };
 export type CenterOpened = { item: CenterRowV3; destination: CenterDestination | null };
@@ -235,6 +236,19 @@ async function correctionCopy(c: Client, session: Session, rows: GatewayRowV3[])
     return notice ? { ...row, ...correctionNoticeText(notice, (row.occurred_at ?? "").slice(0, 4), session.locale) } : row;
   });
 }
+/** PLT-55: the owner's line about a reported payment. The database gives only this owner's own; without an answer the line isn't shown. */
+async function ownerReportCopy(c: Client, session: Session, rows: GatewayRowV3[]): Promise<GatewayRowV3[]> {
+  const ids = rows.filter(r => r.kind === "owner_payment_reported").map(r => r.recipient_id!);
+  if (!ids.length) return rows;
+  const found = new Map((await c.query<OwnerReport & { recipient_id: string }>(
+    `SELECT recipient_id::text,waiting,amount_minor AS "amountMinor",currency,bills FROM app.owner_payment_notice_content($1,$2)`, [session.orgId, ids])).rows
+    .map(r => [r.recipient_id, r]));
+  return rows.flatMap(row => {
+    if (row.kind !== "owner_payment_reported") return [row];
+    const report = found.get(row.recipient_id!);
+    return report ? [{ ...row, ...ownerReportLine(report, session.locale) }] : [];
+  });
+}
 function pageV3(rows: GatewayRowV3[]): CenterPageV3 {
   return {
     items: rows.filter(r => Boolean(r.recipient_id && r.kind && r.occurred_at)).map(r => ({ recipient_id: r.recipient_id!, kind: r.kind!,
@@ -262,8 +276,8 @@ export async function centerSessionPage(session: Session, cursor?: string): Prom
   session = await guardEffectiveSession(session, null);
   if (cursor && !isUuid(cursor)) throw new CenterDeniedError();
   const parameters = args(session);
-  return unwrap(await centerOpenCall(session.userId, async c => pageV3(await moveOutCopy(c, session, await correctionCopy(c, session, await bellCopy(c, session.orgId, (await c.query<GatewayRowV3>(
-    `SELECT ${V3_COLUMNS} FROM app.b064_center_session($1,$2,$3,$4,$5,$6,NULL,$7)`, [...parameters, cursor ?? null])).rows))))));
+  return unwrap(await centerOpenCall(session.userId, async c => pageV3(await ownerReportCopy(c, session, await moveOutCopy(c, session, await correctionCopy(c, session, await bellCopy(c, session.orgId, (await c.query<GatewayRowV3>(
+    `SELECT ${V3_COLUMNS} FROM app.b064_center_session($1,$2,$3,$4,$5,$6,NULL,$7)`, [...parameters, cursor ?? null])).rows)))))));
 }
 /** Open = mark read + destination, one transaction. null: no such row for this recipient (nothing marked). */
 export async function centerSessionOpen(session: Session, recipientId: string): Promise<CenterOpened | null> {

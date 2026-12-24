@@ -204,7 +204,7 @@ test("PLT-60 the browser and the server accept exactly the same return addresses
  const browser = (persona: string, value: string) => runInNewContext(`handoffReturnPath(${JSON.stringify(persona)},${JSON.stringify(value)})`, loaded()) as string | null;
  const helper = ["/t/helper", "/t/repair?new=helper", "/t/repair?view=list", `/t/repair/new?group=${id}`, `/t/repair/new?group=${id}&card=${id}`];
  const good: [LinePersona, string][] = [...helper.map((path): [LinePersona, string] => ["tenant", path]), ["tenant", `/t/repair?id=${id}`], ["tenant", `/t/pay?lease=${id}&payment=${id}&month=2026-12`], ["tenant", `/t/pay?lease=${id}&via=n&invoice=${id}`],
-  ["tenant", `/t/handover/${id}?phase=move_in&version=${id}`], ["owner", `/o?property=${id}&ticket=${id}&version=${id}`]];
+  ["tenant", `/t/handover/${id}?phase=move_in&version=${id}`], ["owner", `/o?property=${id}&ticket=${id}&version=${id}`], ["owner", `/o?payment=${id}`]];
  const bad = ["", "/", "/t", "/t/helper/", "/t/helper/x", "/t/helperx", "/T/helper", "/t/repair", "/t/repair?new=", "/t/repair?new=other", "/t/repair?view=", "/t/repair?view=all", "/t/repair?new=helper&view=list",
   "/t/repair?id=1", "/t/repair/new", `/t/repair/new?card=${id}`, "/t/repair/new?group=1", `/t/repair/new?group=${id}&card=1`, `/t/repair/new?group=${id}&group=${id}`, `/t/repair/new?group=${id}&card=${id}&card=${id}`, "/t/pay", "/o", "/m", "/login", "https://evil.test/t/helper", "javascript:alert(1)"];
  // TEN-68-AC1 a rent reminder's bill: exactly these three keys, once each, both ids, no other `via`.
@@ -735,6 +735,15 @@ test("PLT-78-AC4 a sign-in returns to the address it began at, from a list of tw
  assert.equal(signedIn[0], "/api/line/entry sheet"); assert.equal(signedIn.at(-1), sheetNext); assert.equal((await start("/liff", undefined, query, true)).calls[0], "/api/line/entry undefined");
  for (const search of [`?portal=tenant&flow=${"a".repeat(43)}`, `?handoff=${"a".repeat(43)}`]) for (const loggedIn of [true, false])
   assert.deepEqual(await start("/liff/sheet", "sheet", search, loggedIn), { calls: [], panel: "fallback" }, search);
+});
+test("PLT-55-AC8 the owner's payment is allowed with exactly one payment id, for an owner only, on both sides", () => {
+ const id = "11111111-1111-4111-8111-111111111111", path = `/o?payment=${id}`, sandbox = { document: { getElementById: () => null }, window: {}, URLSearchParams };
+ runInNewContext(readFileSync("public/line-bootstrap.js", "utf8"), sandbox);
+ const both = (persona: LinePersona, value: string) => [handoffReturnPath(persona, value), runInNewContext(`handoffReturnPath(${JSON.stringify(persona)},${JSON.stringify(value)})`, sandbox)];
+ assert.deepEqual(both("owner", path), [path, path]);
+ for (const persona of ["tenant", "vendor"] as const) assert.deepEqual(both(persona, path), [null, null], persona);
+ for (const value of [`${path}&payment=${id}`, `${path}&x=1`, `${path}&property=${id}`, `${path}&paymentRecords=1`, `/o?Payment=${id}`, `/o?payments=${id}`, `/o?payment%20=${id}`, "/o?payment=", "/o?payment=1", `/o?payment=${id}0`,
+  `/o?payment=${id},${id}`, `/o?payment=${id}/`, `/o/?payment=${id}`, `/o/statements?payment=${id}`, `/m?payment=${id}`, `${path}#x`, `${path}%0a`, `//evil.test${path}`, `https://evil.test${path}`]) assert.deepEqual(both("owner", value), [null, null], value);
 });
 
 test("PLT-34-AC4 when LINE's keys can't be read the answer is the general one, and every refused proof has the same answer", async () => {
