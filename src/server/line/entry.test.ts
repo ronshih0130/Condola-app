@@ -378,11 +378,11 @@ test("PLT-59 stale SDK entry retries logout/login once, expires guard and clears
  const calls: string[] = [], values = new Map<string, string>();
  let now = 1_700_000_000_000, loggedIn = true, response = Response.json({ error: "invalid_line_token" }, { status: 401 });
  const panel = { innerHTML: "<span>loading</span>" };
- const sandbox = { URL, URLSearchParams, Date: { now: () => now }, document: { getElementById: (id: string) => id === "line-panel" ? panel : null }, window: {},
+ const sandbox = { URL, URLSearchParams, Date: { now: () => now }, document: { getElementById: (id: string) => id === "line-panel" ? panel : null }, window: {}, history: { replaceState() {} },
   location: { href: "https://local.test/liff" + search, origin: "https://local.test" },
   sessionStorage: { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value), removeItem: (key: string) => values.delete(key) },
   fetch: async () => response.clone(), config: { liffId: "id", csrf: "", fallbackPanel: "<a>使用 Email 登入</a>" },
-  sdk: { init: async () => {}, isLoggedIn: () => loggedIn, getIDToken: () => "fixture", logout: () => calls.push("logout"),
+  sdk: { init: async () => {}, isInClient: () => false, isLoggedIn: () => loggedIn, getIDToken: () => "fixture", logout: () => calls.push("logout"),
    login: ({ redirectUri }: { redirectUri: string }) => calls.push("login:" + redirectUri) },
  };
  runInNewContext(script, sandbox);
@@ -390,9 +390,11 @@ test("PLT-59 stale SDK entry retries logout/login once, expires guard and clears
  await run(); assert.deepEqual(calls, ["logout", "login:https://local.test/liff?portal=tenant"]);
  assert.deepEqual([...values.values()], [String(now)]);
  assert.doesNotMatch(panel.innerHTML, /使用 Email 登入/);
- await run(); assert.equal(calls.length, 2); assert.match(panel.innerHTML, /使用 Email 登入/);
- now -= 1_000; await run(); assert.equal(calls.length, 2); assert.match(panel.innerHTML, /使用 Email 登入/);
- now += 301_000; await run(); assert.equal(calls.length, 4);
+ // Spec-Change: refused again, the page also signs out of LINE (never inside LINE) and says so. The next opening is a new press.
+ sandbox.sdk.isInClient = () => true; await run(); assert.equal(calls.length, 2); assert.match(panel.innerHTML, /使用 Email 登入/);
+ sandbox.sdk.isInClient = () => false; await run(); assert.deepEqual(calls.splice(2), ["logout"]); assert.match(panel.innerHTML, /使用 Email 登入/); assert.equal(values.size, 0);
+ values.set("condola-line-entry-retry", String(now)); now -= 1_000; await run(); assert.deepEqual(calls.splice(2), ["logout"]); assert.match(panel.innerHTML, /使用 Email 登入/);
+ values.set("condola-line-entry-retry", String(now)); now += 301_000; await run(); assert.equal(calls.length, 4);
  response = Response.json({ kind: "portal", config: { persona: "tenant" }, panel: "<p>existing</p>" });
  await run(); assert.equal(values.size, 0);
  response = Response.json({ error: "invalid_line_token" }, { status: 401 });
@@ -412,7 +414,7 @@ test("PLT-59 stale SDK entry retries logout/login once, expires guard and clears
  await run(); assert.deepEqual(calls.slice(6), ["login:https://local.test/liff?portal=tenant"]);
  loggedIn = true; panel.innerHTML = "pending";
  sandbox.sessionStorage.getItem = () => { throw new Error("storage unavailable"); };
- await run(); assert.equal(calls.length, 7); assert.equal(panel.innerHTML, sandbox.config.fallbackPanel);
+ await run(); assert.deepEqual(calls.splice(7), ["logout"]); assert.equal(panel.innerHTML, sandbox.config.fallbackPanel);
 });
 
 test("PLT-59 canonical SDK login returns from legacy portals with only app selectors", async () => {
@@ -609,7 +611,8 @@ test("PLT-59 handoff invalid cached LINE token retries once, cleaning the addres
  await runInNewContext("runUnifiedEntry(config,sdk)",sandbox);
  assert.deepEqual(calls,["/liff","logout","https://local.test/liff?handoff="+code]);
  await runInNewContext("runUnifiedEntry(config,sdk)",sandbox);
- assert.equal(calls.at(-1),"/liff"); assert.equal(calls.filter(x=>x==="logout").length,1);
+ // Spec-Change: refused again, the page also signs out of LINE. It still makes no second trip.
+ assert.deepEqual(calls.slice(3),["/liff","logout"]);
  assert.equal(panel.innerHTML,"<p>existing fallback</p>");
 });
 
