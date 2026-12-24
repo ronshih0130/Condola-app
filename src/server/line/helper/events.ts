@@ -1,6 +1,6 @@
 import type { WebhookEvent } from "../webhook";
 
-type Common = { eventId: string; at: Date; groupId: string; userId: string | null };
+type Common = { at: Date; groupId: string; userId: string | null };
 export type HelperEvent = Common & (
   | { kind: "join" } | { kind: "leave" }
   /** People, not the helper, joined or left. */
@@ -41,7 +41,7 @@ function mentions(message: Record<string, unknown>, raw: string, destination: st
 export function readHelperEvent(event: WebhookEvent, destination: string): HelperEvent | null {
   const source = record(event.source), groupId = source?.groupId;
   if (source?.type !== "group" || typeof groupId !== "string" || !GROUP_ID.test(groupId)) return null;
-  const common: Common = { eventId: event.webhookEventId, at: new Date(event.timestamp), groupId, userId: event.source?.userId ?? null };
+  const common: Common = { at: new Date(event.timestamp), groupId, userId: event.source?.userId ?? null };
   const body = event as unknown as Record<string, unknown>;
   if (event.type === "join" || event.type === "leave") return { ...common, kind: event.type };
   if (event.type === "memberJoined" || event.type === "memberLeft") {

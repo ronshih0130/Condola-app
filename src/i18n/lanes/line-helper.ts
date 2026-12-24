@@ -18,10 +18,6 @@ export const helperGroupCopy = {
   setUpDone: "此群組已完成設定。需要協助時，請 @租多啦小幫手。",
   setUpExample: "東西壞了，直接在這裡說就可以。例如：「冷氣不冷，平日晚上在家」。",
   setUpVisible: "報修內容和你方便的時段，群組裡的人都看得到。",
-  // Section 3: danger. No 119 sentence (Ron 2026-12-23). dangerContact only while it is not known yet whether the item was saved.
-  dangerContact: "可能有危險，請立即聯絡管理方。",
-  urgentSaved: "急件已建立，等待管理方接手。",
-  urgentFailed: "尚未通知管理方，請直接聯絡。",
   // Sections 1 and 2: reporting a repair. {symptomHints} are the approved starter words that fit the item.
   explain: "小幫手可以幫你做什麼",
   askTime: "收到，{item}{symptom}。你什麼時候在家，方便師傅過去？",
@@ -100,13 +96,4 @@ export const helperSheetCopy = {
     away: "If nobody will be home for the visit, please contact {company} to arrange it.", photos: "Add photos (optional)", send: "Submit maintenance request",
     sent: "Maintenance request sent", progress: "You can follow the progress under \"Maintenance requests\".", back: "Back to the group", view: "View maintenance request",
   },
-} as const;
-
-/** PLT-65: the urgent item in the app (今天 and 通知). */
-export const helperUrgentCopy = {
-  title: "急件待你處理",
-  waiting: "等待接手",
-  take: "接手急件",
-  taken: "已接手",
-  open: "查看本案",
 } as const;

@@ -30,7 +30,6 @@ export interface HelperStore {
   speaker(channelId: string, group: string, identity: string | null, at: Date): Promise<"unknown" | "staff" | "outsider" | "paused" | null>;
   redeem(channelId: string, group: string, identity: string, phrase: string): Promise<string>;
   context(channelId: string, group: string, identity: string | null): Promise<HelperContext | null>;
-  saveUrgent(channelId: string, group: string, event: string, word: string): Promise<boolean>;
   left(channelId: string, group: string): Promise<void>;
   /** Asked before a reply with the AI notice, and given back with `told`: it no longer counts when somebody joined in between. */
   noticeRound(channelId: string, group: string): Promise<number | null>;
@@ -68,7 +67,6 @@ export const helperStore: HelperStore = {
   speaker: (channel, group, identity, at) => value("SELECT app.helper_speaker($1,$2,$3,$4) AS value", [channel, group, identity, at]),
   redeem: (channel, group, identity, phrase) => value("SELECT app.helper_group_redeem($1,$2,$3,$4) AS value", [channel, group, identity, phrase]),
   context: (channel, group, identity) => value("SELECT app.helper_group_context($1,$2,$3) AS value", [channel, group, identity]),
-  saveUrgent: (channel, group, event, word) => value("SELECT app.helper_urgent_save($1,$2,$3,$4) AS value", [channel, group, event, word]),
   left: async (channel, group) => { await value("SELECT app.helper_group_left($1,$2) AS value", [channel, group]); },
   noticeRound: (channel, group) => value("SELECT app.helper_notice_round($1,$2) AS value", [channel, group]),
   told: async (channel, group, round) => { await value("SELECT app.helper_group_told($1,$2,$3,$4) AS value", [channel, group, HELPER_NOTICE_VERSION, round]); },
