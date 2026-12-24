@@ -70,5 +70,5 @@ export const R3MO_ELECTRICITY_EN = { removeItem: 'Remove item',
   electricityOnlyPart: "Electricity for the whole period is {金額}. Please enter only this tenant's part.",
   electricityAbove: 'This is more than the {金額} registered for the whole period. Please check it.', electricityChecked: "I've checked the electricity deduction",
   electricityUnspecified: 'There is also an electricity deduction without a period. Please check whether it already covers the periods above.',
-  electricityPart: '{金額} taken from the deposit',
+  electricityPart: '{金額} taken from the security deposit',
 } as const;
