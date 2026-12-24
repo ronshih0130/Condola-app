@@ -191,7 +191,7 @@ test("statistics that know almost no rows: twice the homes, twice the rows read;
   }
 });
 
-test("fresh statistics: many rows of another company change nothing, and nothing is read more often than before", async (t) => {
+test("fresh statistics: many rows of another company add nothing to what is read", async (t) => {
   await q("ANALYZE"); const now = await permissions(NOW), old = await permissions(BEFORE);
   await months(500, 12, "zz_others", ORG2_ID); await q("ANALYZE"); const others = await permissions(NOW), oldOthers = await permissions(BEFORE);
   t.diagnostic(`before ${JSON.stringify(old)}, now ${JSON.stringify(now)}; with 6,000 bills of others before ${JSON.stringify(oldOthers)}, now ${JSON.stringify(others)}`);
@@ -266,14 +266,14 @@ test("random companies: the same reports and overdue bills in the same order as 
           return { id: randomUUID(), org_id: owner(5), property_id: pick(12) ? l.property_id : one(properties).id, lease_id: l.id, invoice_number: randomUUID(), currency: pick(6) ? "TWD" : "USD", issue_date: "2026-10-01", due_date: one(["2026-11-05", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2027-01-05"]),
             period_start: one(["2026-10-01", "2026-11-01", "2026-11-15", "2026-12-01", null]), status, total_minor, paid_minor: paid ? total_minor : status === "partially_paid" && total_minor > 1 ? 1 : 0, void_reason: status === "void" ? "Synthetic" : null, created_at: "2026-10-01", updated_at: "2026-12-01" };
         }));
-        const lines = invoices.flatMap((i) => Array.from({ length: pick(3) }, (_, n) => ({ id: randomUUID(), org_id: i.org_id === org ? owner(6) : i.org_id, invoice_id: i.id, line_no: n + 1, charge_type: one(["rent", "rent", "utility"]), description: "Synthetic", quantity: 1, unit_amount_minor: 1, amount_minor: 1 })));
+        const lines = invoices.flatMap((i) => Array.from({ length: pick(3) }, (_, n) => ({ id: randomUUID(), org_id: i.org_id === org ? owner(3) : i.org_id, invoice_id: i.id, line_no: n + 1, charge_type: one(["rent", "rent", "rent", "utility"]), description: "Synthetic", quantity: 1, unit_amount_minor: 1, amount_minor: 1 })));
         const payments = leases.flatMap((l) => Array.from({ length: one([0, 0, 1, 2, 3]) }, () => {
-          const source = one(["tenant_portal", "tenant_portal", "tenant_portal", "manager_entry"]), status = one(["submitted", "rejected", "rejected", "rejected", "confirmed", "reversed", ...source === "tenant_portal" ? ["withdrawn", "replaced"] : []]), sure = status === "confirmed" || status === "reversed";
+          const source = one(["tenant_portal", "tenant_portal", "tenant_portal", "manager_entry"]), status = one(["submitted", "submitted", "rejected", "rejected", "rejected", "confirmed", "reversed", ...source === "tenant_portal" ? ["withdrawn", "replaced"] : []]), sure = status === "confirmed" || status === "reversed";
           return { id: randomUUID(), org_id: owner(5), property_id: l.property_id, lease_id: l.id, payer_contact_id: pick(4) ? people.find((c) => c.lease_id === l.id)?.id ?? null : null, currency: pick(6) ? "TWD" : "USD", amount_minor: one([1200000, 85000, 1]), paid_on: "2026-12-05", method: "bank_transfer", status, source, is_deposit: false,
             // Few different moments, so that some reports of a lease were sent at the same one.
             submitted_at: `2026-12-0${1 + pick(3)}T00:00:00.123456Z`, confirmed_by: sure ? USERS.admin : null, confirmed_at: sure ? "2026-12-05" : null, rejected_reason: status === "rejected" ? "Synthetic" : null, tenant_changed_at: status === "withdrawn" || status === "replaced" ? "2026-12-05" : null, created_at: "2026-12-01", updated_at: `2026-12-0${5 + pick(4)}T00:00:00.654321Z` };
         }));
-        const same = payments.filter((p) => p.status === "rejected" && !pick(4)).map((p) => ({ id: randomUUID(), org_id: p.org_id, lease_id: p.lease_id, report_id: p.id, payment_id: null, decided_by: USERS.admin, decided_role: "admin", decided_at: "2026-12-05" }));
+        const same = payments.filter((p) => p.status === "rejected" && pick(5) < 2).map((p) => ({ id: randomUUID(), org_id: p.org_id, lease_id: p.lease_id, report_id: p.id, payment_id: null, decided_by: USERS.admin, decided_role: "admin", decided_at: "2026-12-05" }));
         const marks = Object.entries({ invoices, leases, properties, units, rooms, contacts: people }).flatMap(([entity_table, list]) => list.filter(() => !pick(entity_table === "contacts" || entity_table === "invoices" ? 6 : 8)).map((x) => ({ org_id: owner(3), entity_table, entity_id: x.id, label: "Synthetic", created_at: "2026-12-01" })));
         await q("INSERT INTO organizations(id,name,country_code,default_currency,timezone) VALUES($1,'Synthetic','TW','TWD','Asia/Taipei')", [org_id]);
         await q("INSERT INTO org_members(org_id,user_id,role,status) SELECT $1,u,r::org_role,'active' FROM unnest($2::uuid[],$3::text[]) x(u,r)", [org_id, [USERS.admin, USERS.accountant, USERS.maintenance], ["admin", "accountant", "maintenance"]]);
