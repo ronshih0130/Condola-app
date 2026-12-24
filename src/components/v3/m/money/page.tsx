@@ -25,6 +25,8 @@ import { confirmedPayment } from "../../../../server/mgt195-after-confirm";
 import { ConfirmedLine } from "./confirmed-line";
 import { paymentLineNotes } from "../../../../server/line/staff-note";
 import { moneyWays } from "../../../../server/money-ways";
+import { companySwitchOn } from "../../../../server/company-switches";
+import { MonthNote } from "./month-note";
 import { pageBrandV4 } from "../../../../server/brand-v4";
 import { moneyParamsV4, StaffMoneyV4 } from "../../../v4/staff-money";
 
@@ -161,11 +163,15 @@ async function MoneyMonthBody({ session, params: given, payConfirm }: { session:
   const { markedInvoices: _markedInvoices, ...pageData } = data;
   void _markedInvoices;
   const ways = await moneyWays(session, data.month, moneyHref(data.month, data.tab));
+  // MGT-233-AC6: only the current month, and only with billing_previews. Apart from the list, so that the list never waits.
+  const { bills } = data, noteOn = await companySwitchOn(session.orgId, "billing_previews").catch(() => false) && bills.state === "ready" && bills.today.slice(0, 7) === data.month;
+  const note = noteOn ? { monthNote: (instead: React.ReactNode) => <Suspense fallback={instead}>
+    <MonthNote session={session} month={data.month} anyBill={bills.counts.all > 0} instead={instead} link={ops && v4 ? "b4-lk" : undefined} /></Suspense> } : {};
   const page = ops && v4
-    ? <StaffMoneyV4 session={session} {...pageData} {...(ways.length ? { ways } : {})} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} billLog={params.billLog} />
+    ? <StaffMoneyV4 session={session} {...pageData} {...(ways.length ? { ways } : {})} {...note} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} billLog={params.billLog} />
     : ops
-    ? <MoneyPage session={session} {...pageData} {...(ways.length ? { ways } : {})} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
-    : <MoneyPage session={session} {...pageData} {...(ways.length ? { ways } : {})} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
+    ? <MoneyPage session={session} {...pageData} {...(ways.length ? { ways } : {})} {...note} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
+    : <MoneyPage session={session} {...pageData} {...(ways.length ? { ways } : {})} {...note} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
   // One top-level shape whether or not lease-end rows are present.
   // eslint-disable-next-line @next/next/no-css-tags
   return <>{leaseEnd ? <link rel="stylesheet" href="/brand/v3/lease-end.css" /> : null}{page}</>;

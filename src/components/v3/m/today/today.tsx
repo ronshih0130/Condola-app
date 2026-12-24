@@ -227,7 +227,7 @@ export function ConfirmedBills({ data, locale }: { data: TodayMonthly; locale: L
 export function MissingBills({ month, notice, locale, link }: { month: number; notice?: BillsNotice; locale: Locale; link?: string }) {
   if (!notice) return null;
   const copy = mgt169Copy(locale);
-  return <p className="v3-today-missing" data-testid="today-missing-bills">{notice.counts ? fill(copy.partLead, { month, n: notice.counts.billed, k: notice.counts.missing }) : fill(copy.todayNoBills, { month })}
+  return <p className="v3-month-note" data-testid="today-missing-bills">{notice.counts ? fill(copy.partLead, { month, n: notice.counts.billed, k: notice.counts.missing }) : fill(copy.todayNoBills, { month })}
     {notice.preview && <> <Link className={link} href={BILLS_PATH} data-testid="today-preview-bills">{copy.previewLink}</Link></>}</p>;
 }
 /** R35-TODAY-NOBILL (MGT-169-AC5): with no bill yet this month the large-number block says so; no NT$0 and no progress

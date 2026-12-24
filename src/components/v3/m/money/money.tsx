@@ -34,7 +34,7 @@ import type { RejectedHistory } from "../../../../server/b169-history";
 import { ManagerStatusTag } from "../status-tag";
 
 const tabs = ["all", "yours", "overdue", "future", "paid"] as const;
-export function MoneyPage({ session, month, tab, bills, reports, error, cursor, notice: landingNotice, highlight, changes, leaseEnd, payConfirm = false, panel = null, emptyMonth = null, confirmed = null, rejectedToast = false, rejectedRetryHref, rejectedHistory = null, billHistory, proxyAudit, close, ways = [] }: {
+export function MoneyPage({ session, month, tab, bills, reports, error, cursor, notice: landingNotice, highlight, changes, leaseEnd, payConfirm = false, panel = null, emptyMonth = null, confirmed = null, rejectedToast = false, rejectedRetryHref, rejectedHistory = null, billHistory, proxyAudit, close, ways = [], monthNote }: {
   /** MGT-200-AC6: the closing month (YYYY-MM) when 月結 sent staff here: 「前往月結」 goes back to it. */
   close?: string;
   proxyAudit?: ProxyMoneyAudit;
@@ -54,6 +54,8 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   emptyMonth?: string | null;
   /** MGT-232: the links after 「待確認繳款」 that this person gets (moneyWays). */
   ways?: readonly MoneyWay[];
+  /** MGT-233-AC6, current month only: the bills that are still to be made, or `instead` when there is nothing to say. */
+  monthNote?: (instead: React.ReactNode) => React.ReactNode;
   /** MGT-195-AC2/AC3: the line after confirming a payment in the panel. */
   confirmed?: React.ReactNode;
   /** MGT-169-AC3 (R35-REJ-DONE, set with payConfirm): the one-shot 「此筆回報未通過，租客會在 App 看到原因。」. */
@@ -166,6 +168,8 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
     <td data-label={copy.source}>{edited(report) ?? copy.tenantReport}{report.bankTransactionId ? `・${copy.bank}` : ""}</td>
     <td data-label={copy.turn}>{reportDetails(report)}</td>
   </tr>;
+  const anyBill = bills.state === "ready" && bills.counts.all > 0, noBill = bills.state === "ready" && bills.counts.all === 0;
+  const nothing = (summarySelected && summaryCopy ? summaryCopy.emptyMonth.replace("{month}", String(Number(month.slice(5)))) : emptyMonth) ?? (count(tab) === 0 && displayed === 0 ? t("i_empty") : null);
   const inbox = can(session, "pay.record") && <Link href="/m/payments/list">{t("i_nav_inbox")}</Link>;
   return <div className="v3-money" data-testid="money-v3" data-month={month}>
     {landingNotice}
@@ -186,7 +190,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
     {ways.length ? <div className="v3-money-ways">{inbox}{ways.map(way => <Link key={way.key} href={way.href} data-testid={`money-to-${way.key}`}>{way.label}</Link>)}</div> : inbox}
     <header className="v3-money-lead"><h1>{bills.state === "ready"
       ? text("headline", { month: Number(month.slice(5)), total: bills.counts.all, paid: bills.counts.paid })
-      : brandV3NavigationCopy(locale).money}</h1>{supporting && <p data-testid="money-supporting">{supporting}</p>}</header>
+      : brandV3NavigationCopy(locale).money}</h1>{supporting && <p data-testid="money-supporting">{supporting}</p>}{anyBill && monthNote?.(null)}</header>
     {summaryCopy && bills.state === "ready" && <form className="v3-money-summary" action="/m/payments" method="get" role="group" aria-label={summaryCopy.group}>
       <input type="hidden" name="month" value={month} />{close && <input type="hidden" name="close" value={close} />}
       {(["overdue", "reported", "due_today"] as const).filter(state => state === "reported" ? reportReady : state === "overdue" ? overdueAmount !== null : bills.counts.due_today > 0 || tab === "needs_due_today").map(state => {
@@ -228,7 +232,8 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
         {nextCursor && <Link href={moneyHref(month, tab, nextCursor)}>{copy.next}</Link>}
       </nav>}
       {/* MGT-126-AC6 (Round 10 batch 4 Q55, with daily_ops_pay_confirm): a month with no bills says so, with no button. */}
-      {summarySelected && summaryCopy && count(tab) === 0 && displayed === 0
+      {noBill && monthNote ? <div className="v3-money-notice" data-testid="money-empty-month">{monthNote(nothing)}</div>
+        : summarySelected && summaryCopy && count(tab) === 0 && displayed === 0
         ? <p className="v3-money-notice" data-testid="money-empty-month">{summaryCopy.emptyMonth.replace("{month}", String(Number(month.slice(5))))}</p>
         : emptyMonth && bills.state === "ready" && bills.counts.all === 0
         ? <p className="v3-money-notice" data-testid="money-empty-month">{emptyMonth}</p>

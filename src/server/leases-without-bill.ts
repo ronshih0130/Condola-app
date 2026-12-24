@@ -16,8 +16,8 @@ import type { Session } from "./types";
  * lease is missing. Whatever else keeps the preview from making a bill (no payer, a rent with cents) can be put right, so
  * those leases are missing too. An announced move-out is asked for once, for the whole company.
  */
-export const LEASES_WITHOUT_BILL_SQL = `WITH m AS (SELECT d AS first, (d + interval '1 month')::date AS next, daterange(d, (d + interval '1 month')::date, '[)') AS period
-    FROM (SELECT date_trunc('month', current_date)::date AS d) t),
+const countSql = (first: string) => `WITH m AS (SELECT d AS first, (d + interval '1 month')::date AS next, daterange(d, (d + interval '1 month')::date, '[)') AS period
+    FROM (SELECT ${first} AS d) t),
   due AS MATERIALIZED (SELECT l.id, l.start_date, l.moved_out_on IS NULL AND l.terminated_on IS NULL AS staying, bill.id IS NOT NULL AS any_bill, coalesce(bill.stands, false) AS stands,
       l.rent_frequency = 'monthly' AND l.currency = 'TWD' AND l.rent_amount_minor <> 0
         AND NOT (l.esign_status = 'imported' AND (l.created_at AT TIME ZONE o.timezone)::date >= m.first) AS asks
@@ -34,13 +34,16 @@ export const LEASES_WITHOUT_BILL_SQL = `WITH m AS (SELECT d AS first, (d + inter
     WHERE d.staying AND n.planned_on >= d.start_date AND n.planned_on < m.first)
 SELECT jsonb_build_object('billed', count(*) FILTER (WHERE d.stands), 'missing', count(*) FILTER (WHERE NOT d.any_bill AND d.asks)) AS counts
   FROM due d WHERE NOT EXISTS (SELECT 1 FROM gone g WHERE g.lease_id = d.id)`;
+/** For 今天, by the calendar of its own month figure. */
+export const LEASES_WITHOUT_BILL_SQL = countSql("date_trunc('month', current_date)::date");
 
-/** The same counts on their own: for the money page, and for 今天 of a company with custom roles, whose readers ask one by one. */
-export async function readLeasesWithoutBill(input: Session): Promise<MonthBills> {
+/** The same counts on their own: for the money page, which names its month (YYYY-MM), and for 今天 of a company with custom
+ * roles, whose readers ask one by one. */
+export async function readLeasesWithoutBill(input: Session, month?: string): Promise<MonthBills> {
   const session = await guardEffectiveSession(input, "stmt.view");
   assertPerm(session, "stmt.view");
   return tx(session.userId, client => withEffectiveReadAuthority(client, session, "stmt.view", async () => {
     await client.query("SET LOCAL statement_timeout = '5s'");
-    return (await client.query<{ counts: MonthBills }>(LEASES_WITHOUT_BILL_SQL, [session.orgId])).rows[0].counts;
+    return (await client.query<{ counts: MonthBills }>(month ? countSql("$2::date") : LEASES_WITHOUT_BILL_SQL, month ? [session.orgId, `${month}-01`] : [session.orgId])).rows[0].counts;
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
