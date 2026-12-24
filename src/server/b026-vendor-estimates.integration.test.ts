@@ -388,7 +388,13 @@ import { cookies } from "next/headers";
         }
         return source;
       };
-      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(withoutVisitWaits(withoutUnsaidLink(withoutPhotoSentences(withoutVen33(withoutCostSent(withoutClosedByReport(source))))))))))))
+      // Spec-Change: MGT-184-AC2 (CoS 2026-12-24): the case view gets the photos staff ticked, from the same admitted job.
+      const withoutSharedPhotos = (source: string) => {
+        const added = " sharedPhotos={job.issuePhotos}\n";
+        assert.equal(source.split(added).length, 2, "exact reviewed MGT-184-AC2 edit occurs once");
+        return source.replace(added, "\n");
+      };
+      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(withoutVisitWaits(withoutUnsaidLink(withoutPhotoSentences(withoutVen33(withoutCostSent(withoutClosedByReport(withoutSharedPhotos(source)))))))))))))
         // B-066 (VEN-19-AC1, AC8, AC10, AC11): one import and one prop spread from the same case read.
         .replace('import { b066CaseProps } from "@/server/b066-estimate-versions";\n', "")
         .replace(' {...b066CaseProps(vendorCase.value)} /> :', ' /> :')
