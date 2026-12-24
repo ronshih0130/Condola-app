@@ -9,6 +9,7 @@ import { closeMonth, confirmPayment, generateStatement, recordPayment } from "./
 import { createExpense } from "./expenses";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { recordStatementVersion } from "./owner-net-ledger";
+import { recordedValue } from "./one-transfer";
 import { loadOwnerReport } from "./owner-report-v3";
 import { statementPdfForSession } from "./pdf-download";
 import { statementDetail } from "./queries";
@@ -179,14 +180,15 @@ test("AC8: the unpaid rent is named only when the company collects it, it is due
   const f = await home("unpaid", { percent: 1000 }), at = `${m1}-10`, second = await insert(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status)
     VALUES($1,$2,$3,$4,'TWD',$5::date,$5::date,'open')`, [ORG_ID, f.property, f.lease, randomUUID(), `${m1}-20`]);
   await query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','rent',1,1200000,1200000)", [ORG_ID, second]);
-  await pay(f, 12000, `${m1}-05`);
+  const paid = await pay(f, 12000, `${m1}-05`);
   await spend(f, 15000, at);
   const left = ["尚有 NT$4,200 未扣", cost(f, "Repair unpaid", at, "15,000", "10,800", "4,200"), one, unpaid("12,000")];
   assert.deepEqual(words((await preview(f)).note), left);
   // The tenant reported it, nobody confirmed it: still unpaid.
   const reported = await insert("INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source) VALUES($1,$2,$3,'TWD',1200000,$4::date,'bank_transfer','submitted','tenant_portal')", [ORG_ID, f.property, f.lease, `${m1}-25`]);
   assert.deepEqual(words((await preview(f)).note), left);
-  await confirmPayment(staff, reported);
+  // MGT-226 asks about a second equal payment; staff say it is another one.
+  await confirmPayment(staff, reported, { recordedShown: recordedValue(reported, [{ id: paid }]) });
   assert.equal((await preview(f)).note, null, "confirmed with a date in the month: the cost is covered");
 
   const direct = await home("direct", null, { collector: "owner" });
