@@ -104,3 +104,17 @@ test("PLT-55 our own code never asks LINE for a profile", () => {
   assert.ok(files.includes("public/line-bootstrap.js") && files.includes("src/server/line/login-link.ts"));
   for (const file of files) assert.doesNotMatch(readFileSync(file, "utf8"), /getProfile|v2\/profile|bot\/profile|oauth2\/v2\.1\/userinfo|getDecodedIDToken/, file);
 });
+/** The ID token carries the name and the picture. Our page code hands it to our server unopened: every use is the request's own field. */
+function opensIdToken(source: string) {
+  const rest = source.replace(/\bidToken: (?:sdk\.isLoggedIn\(\) \? )?(?:sdk|liff)\.getIDToken\(\)(?: \|\| "")?(?: : "")?(?=,| ?\})/g, "");
+  return /getIDToken|idToken|IDToken|LIFF_STORE|\batob\b|base64|jwt/i.test(rest);
+}
+test("PLT-55 our own page code never opens LINE's ID token", () => {
+  const files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "public"], { encoding: "utf8" }).split("\0")
+    .filter(file => /\.(?:[cm]?js)$/.test(file) && file !== "public/line-liff-sdk.js" && /line-liff-sdk|getIDToken|\bliff\b/.test(readFileSync(file, "utf8")));
+  assert.ok(files.includes("public/line-bootstrap.js") && files.includes("public/helper-sheet-done.js"));
+  for (const file of files) assert.equal(opensIdToken(readFileSync(file, "utf8")), false, file);
+  for (const line of ['JSON.parse(atob(liff.getIDToken().split(".")[1])).exp', "const token = sdk.getIDToken();", "send({ idToken: liff.getIDToken().split('.')[1] })",
+    'localStorage.getItem("LIFF_STORE:id:IDToken")', "const { idToken } = body;", 'liff["getIDToken"]()'])
+    assert.equal(opensIdToken(script + "\n" + line), true, line);
+});
