@@ -80,7 +80,7 @@ Required secret **names** on the staging Worker. Set them with Wrangler. Do not 
 - `ID_DOC_ENCRYPTION_KEY` — raw AES-256-GCM key, exactly 32 bytes
 - `ID_DOC_HMAC_KEY` — raw HMAC-SHA256 key for the ID number, exactly 32 bytes
 - `ID_DOC_SIGNING_SECRET` — raw HMAC-SHA256 key for photo tokens, exactly 32 bytes
-- `CRON_SECRET` — shared secret for the Worker crons. `0 1 * * *` (09:00 Asia/Taipei) sends it as `x-cron-secret` to `/api/cron/reminders`. `0 19 * * *` (03:00 Asia/Taipei) sends the same header to `/api/cron/purge-id-documents`, which runs the purge as `service_role` inside the OpenNext worker. A missing or wrong secret is a 404. Cron Triggers are on the Workers Free plan. `openssl rand -hex 32` prints a valid value. The same purge can be run on demand, and it deletes both the encrypted original and the watermarked copy for front, back, and selfie:
+- `CRON_SECRET` — shared secret for the Worker crons. `0 1 * * *` (09:00 Asia/Taipei) sends it as `x-cron-secret` to `/api/cron/reminders`. `7,22,37,52 * * * *` sends the same header to `/api/cron/line-now`, which writes down the ends of the LINE messages that are sent right after a save and, with every switch on, asks LINE again. `0 19 * * *` (03:00 Asia/Taipei) sends the same header to `/api/cron/purge-id-documents`, which runs the purge as `service_role` inside the OpenNext worker. A missing or wrong secret is a 404. Cron Triggers are on the Workers Free plan. `openssl rand -hex 32` prints a valid value. The same purge can be run on demand, and it deletes both the encrypted original and the watermarked copy for front, back, and selfie:
 
 ```bash
 curl -sS -X POST -H "x-cron-secret: $CRON_SECRET" https://staging.condola.app/api/cron/purge-id-documents

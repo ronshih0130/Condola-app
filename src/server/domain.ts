@@ -9,6 +9,7 @@ import { leaseEndEnabledForOrg } from "./b124-lease-end";
 import { readRenewalPrefill } from './b071-renewal';
 import { prepareRenewalSave, recordRenewalCreated } from './b071-renewal-save';
 import { scheduleOwnerReportKick } from "./line/owner-report-kick";
+import { scheduleLineSend } from "./line/send-now";
 import { submitScreenshotReport } from "./b086-screenshots";
 import { REPAIR_CATEGORY_TICKET_CATEGORY } from "../lib/repair-category";
 import { parseRepairCategory } from "./b128-repair-category";
@@ -2363,6 +2364,7 @@ export async function recordPayment(
     return {paymentId:payment.id,enabled,reportMonth:payment.report_month,reportStart:payment.report_start};
   }), requireOrgScope(session));
   if (!result.enabled) await svc(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => queueDemoNotice(client, input.leaseId, "payment_confirmed")));
+  scheduleLineSend("payment", result.paymentId, session);
   return { paymentId:result.paymentId, status: "confirmed" as const, reportMonth:result.reportMonth, reportStart:result.reportMonth ? result.reportStart : null };
 }
 
@@ -2535,6 +2537,7 @@ export async function confirmPayment(session: Session, paymentId: string, option
     });
   }, requireOrgScope(session)));
   if (!result.enabled) await svc(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => queueDemoNotice(client,result.leaseId,"payment_confirmed")));
+  scheduleLineSend("payment", paymentId, session);
   return {paymentId,status:"confirmed" as const,...(options.confirmPanel && result.proxied ? {proxied:true as const} : {})};
 }
 
@@ -2554,7 +2557,7 @@ async function mutateQuietPaymentRejection(client: Client, session: Session, pay
  * it also never opens the B-028 center ticket. options.bell (MGT-169 J3 bell, TEN-53-AC7; Ron 2026-11-30 「B」) opens
  * that ticket as well, so a notification_center_v2 organization also gets the payer's in-app bell row
  * (app.b017_occurrences → app.b028_center_events → app.b028_center_recipients, read only by the bell readers).
- * Ron 2026-12-13 「一起推」 allows the payer’s B-120 result delivery with payment_results_v2 and a pinned bill month.
+ * Ron 2026-12-13 「一起推」 allows the payer’s B-120 result delivery with payment_results_v2; without one bill month its sentence names none.
  * Under payment_results_v2 the database
  * requires a B-010 result source event for every rejection. The quiet emitter marks that source in-app-only
  * in the same transaction; B-037 ignores it in both discovery and claim. Every other caller omits the option
@@ -2579,6 +2582,9 @@ export async function rejectPayment(session: Session, paymentId: string, reason:
     if (enabled) {
       const locked=await maybe<{lease_id:string}>(client,`SELECT lease_id::text FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,[paymentId,session.orgId]);
       if (!locked || locked.lease_id !== initial.lease_id || !await lockPaymentResultContext(client,session,initial.lease_id)) throw new FlowError("errors.paymentState");
+      // PLT-55-AC1: the tenant gets this result also when the report stands on no bill any more. A report that is closed as the
+      // same payment (same-payment.ts) isn't refused: it doesn't say this, so it sends nothing.
+      await client.query("SELECT set_config('app.payment_refused',$1,true)",[paymentId]);
     }
     const updated=options.quiet
       ? await mutateQuietPaymentRejection(client,session,paymentId,reason,leaseEnd)
@@ -2592,6 +2598,7 @@ export async function rejectPayment(session: Session, paymentId: string, reason:
     await finalizePaymentCenter(client,center,source);
     if (!options.quiet) await producePaymentResultEvent(client,session,paymentId);
   }), requireOrgScope(session)));
+  scheduleLineSend("payment", paymentId, session);
 }
 
 /** OWN-38-AC9: a separate owner-persona entry. Always quiet, always bell.
@@ -2603,7 +2610,7 @@ export async function rejectOwnerPayment(session: Session, paymentId: string, re
   if (!trimmed) throw new FlowError("errors.required");
   if (Array.from(trimmed).length > 500) throw new FlowError("errors.reasonTooLong");
   const leaseEnd = await leaseEndEnabledForOrg(session.orgId).catch(() => false) === true;
-  return retryPaymentRowBusy(() => tx(session.userId, async client => {
+  await retryPaymentRowBusy(() => tx(session.userId, async client => {
     const leaseId = await lockOwnerDecision(client,session,paymentId);
     const center = await beginPaymentCenter(client,session,{leaseId,paymentId,action:"reject"});
     if (!center) throw new FlowError("errors.paymentChangedByTenant");
@@ -2622,6 +2629,7 @@ export async function rejectOwnerPayment(session: Session, paymentId: string, re
     const source = await emitQuietPaymentRejection(client,session.orgId,paymentId);
     await finalizePaymentCenter(client,center,source);
   }, requireOrgScope(session)));
+  scheduleLineSend("payment", paymentId, session);
 }
 
 // Property and owner spreadsheets are parsed in the browser and committed by
@@ -2790,7 +2798,7 @@ async function suggestMatches(
 export async function approveMatch(session: Session, suggestionId: string, options: { recordedShown?: string } = {}) {
   session = await guardEffectiveSession(session, "bank.reconcile");
   assertPerm(session, "bank.reconcile");
-  const leaseId = await retryPaymentRowBusy(() => tx(session.userId, async (client) => withEffectiveAuthority(client, session, "bank.reconcile", async () => {
+  const matched = await retryPaymentRowBusy(() => tx(session.userId, async (client) => withEffectiveAuthority(client, session, "bank.reconcile", async () => {
     await assertCustomAuthorityOn(client, session, "bank.reconcile");
     const suggestion = await maybe<{
       id: string;
@@ -2880,9 +2888,10 @@ export async function approveMatch(session: Session, suggestionId: string, optio
     } else {
       throw new FlowError("errors.paymentState");
     }
-    return payment.lease_id;
+    return { leaseId: payment.lease_id, paymentId: payment.id };
   }), requireOrgScope(session)));
-  return { leaseId };
+  scheduleLineSend("payment", matched.paymentId, session);
+  return { leaseId: matched.leaseId };
 }
 
 /**
