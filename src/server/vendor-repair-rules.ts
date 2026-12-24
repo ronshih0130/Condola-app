@@ -68,6 +68,9 @@ export function booksWhatIsSaved(saved: { payer: string; cost: string | null }, 
   return (saved.payer === "owner" || saved.payer === "undecided") && (saved.cost === null || saved.cost === reportedCost);
 }
 
+/** The repair `t` has an expense that counts. */
+export const REPAIR_HAS_EXPENSE_SQL = "EXISTS (SELECT 1 FROM expenses x WHERE x.org_id = t.org_id AND x.ticket_id = t.id AND x.status <> 'void')";
+
 /** Where a reported cost that nobody confirmed stands: the button may book it, or the saved payer or amount forbids that. */
 export type ReportedCost = "book" | "payer" | "amount" | "done";
 

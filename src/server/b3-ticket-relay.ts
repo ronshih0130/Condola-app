@@ -11,7 +11,7 @@ import { isUuid } from "./repair-rules";
 import { displaySampleName } from "./sandbox-data";
 import type { Session } from "./types";
 import { vendorLinkOn } from "./vendor-link-rules";
-import { reportedCostStands } from "./vendor-repair-rules";
+import { REPAIR_HAS_EXPENSE_SQL, reportedCostStands } from "./vendor-repair-rules";
 import { estimateRelay, maintenanceRelay, type Decision, type EstimateRelay, type MaintenanceRelay } from "../lib/b3-ticket-relay";
 
 export type TicketRelay =
@@ -71,7 +71,7 @@ async function readEstimateFacts(input: Session, ticketId: string, decidedBy: st
          coalesce(lj.confirmed_at IS NOT NULL, false) AS "jobConfirmed",
          coalesce(j.id IS NOT NULL AND j.reported_at IS NOT NULL AND j.confirmed_at IS NULL, false) AS "pendingCost",
          t.cost_bearer::text AS payer, t.final_cost_minor::text AS cost, j.reported_cost_minor::text AS "reportedCost",
-         EXISTS (SELECT 1 FROM expenses x WHERE x.org_id = t.org_id AND x.ticket_id = t.id AND x.status <> 'void') AS "hasExpense",
+         ${REPAIR_HAS_EXPENSE_SQL} AS "hasExpense",
          CASE WHEN $3::uuid IS NOT NULL THEN
            (SELECT c.display_name FROM property_owners po
               JOIN contacts c ON c.org_id = po.org_id AND c.id = po.owner_contact_id

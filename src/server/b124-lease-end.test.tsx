@@ -314,6 +314,7 @@ const REVIEWED: Record<string, [number, string]> = {
   "src/server/utility-reconciliation.ts": [1, "utility_allocation_runs status"],
   "src/server/repairs.ts": [1, "expenses status"],
   "src/server/vendor-repair.ts": [1, "expenses status"],
+  "src/server/vendor-repair-rules.ts": [1, "Spec-Change: MGT-218, whether a repair has an expense that counts: expenses status, no invoice read"],
   "src/server/b3-today-kinds.ts": [1, "owner_statements status"],
   "src/server/utility-posting.ts": [2, "utility bills / runs status"],
   "src/server/domain.ts": [3, "utility bills and owner_statements status"],

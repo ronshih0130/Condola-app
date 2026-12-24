@@ -51,6 +51,7 @@ import {
   hashVendorToken,
   newVendorToken,
   booksWhatIsSaved,
+  REPAIR_HAS_EXPENSE_SQL,
   reportedCostStands,
   type ReportedCost,
   confirmableTicket,
@@ -696,7 +697,7 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
               j.reported_at IS NOT NULL AS reported,
               j.reported_cost_minor::text AS reported_cost,
               t.status::text, t.final_cost_minor::text AS saved_cost, t.cost_bearer::text AS saved_payer,
-              EXISTS (SELECT 1 FROM expenses x WHERE x.org_id = t.org_id AND x.ticket_id = t.id AND x.status <> 'void') AS has_expense,
+              ${REPAIR_HAS_EXPENSE_SQL} AS has_expense,
               j.confirmed_at IS NOT NULL AS confirmed,
               j.revoked_at IS NOT NULL AS revoked,
               j.expense_id::text
