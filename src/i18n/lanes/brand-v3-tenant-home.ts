@@ -42,7 +42,7 @@ const copy = {
     steps: { reported: "已回報", dispatched: "已派工", working: "處理中" },
     viewProgress: "看進度",
     // For 7 days after the repair was finished.
-    repairDone: "{repair}已完成。", viewRepair: "查看報修",
+    repairDone: "{repair}已完成。", repairUnnamed: "報修", viewRepair: "查看報修",
     readFailed: "目前無法載入，請再試一次。",
     retry: "再試一次",
     month: zhMonth,
@@ -75,7 +75,7 @@ const copy = {
     repairTitle: "Maintenance request · {title}",
     steps: { reported: "Reported", dispatched: "Dispatched", working: "In progress" },
     viewProgress: "View progress",
-    repairDone: "{repair} is done.", viewRepair: "View repair",
+    repairDone: "{repair} is done.", repairUnnamed: "The repair", viewRepair: "View repair",
     readFailed: "This is temporarily unavailable. Please try again.",
     retry: "Try again",
     month: enMonth,
