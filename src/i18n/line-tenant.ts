@@ -21,7 +21,7 @@ export function lineTenantCopy(locale: Locale) {
   incomplete: "LINE sign-in did not finish. Please try again or sign in with Email.",
   openInvite: "Open the invitation link your management company sent you. If you can't find it, ask them for it.",
   bind: "Link LINE", manage: "LINE settings", consent: "I agree to link my LINE account to this company's contact and receive its notifications. Email recovery remains available.",
-  unlink: "Unlink this company", revoke: "Unlink LINE everywhere", fallback: "Continue with Email", unavailable: "Please sign in again or reopen your invitation.", contactCompany: "Please contact {company}.", // PLT-59 AC8 G3: draft EN, pending the post-pilot EN batch (G10); zh-TW is the approved string.
+  unlink: "Unlink this company", revoke: "Unlink LINE everywhere", fallback: "Continue with Email", unavailable: "Please sign in again or reopen your invitation.", otherAccount: "This LINE account already signs in to another account.", contactCompany: "Please contact {company}.", // PLT-59 AC8 G3: draft EN, pending the post-pilot EN batch (G10); zh-TW is the approved string.
  } : {
   login: "用 LINE 登入",
   again: "LINE 打開了另一個瀏覽器視窗。請在這裡再按一次「用 LINE 加入」，就會繼續。",
@@ -35,6 +35,6 @@ export function lineTenantCopy(locale: Locale) {
   incomplete: "LINE 登入沒有完成，請再試一次，或用 Email 登入。",
   openInvite: "請打開管理公司傳給你的邀請連結。找不到時，請向管理公司索取。",
   bind: "綁定 LINE", manage: "LINE 設定", consent: "我同意將 LINE 帳號綁定至此公司的聯絡人並接收通知。仍可使用 Email 復原帳號。",
-  unlink: "解除此公司綁定", revoke: "解除所有 LINE 綁定", fallback: "使用 Email 登入", unavailable: "請重新登入或開啟邀請。", contactCompany: "請聯絡{company}。",
+  unlink: "解除此公司綁定", revoke: "解除所有 LINE 綁定", fallback: "使用 Email 登入", unavailable: "請重新登入或開啟邀請。", otherAccount: "這個 LINE 已經是另一個帳號的登入方式。", contactCompany: "請聯絡{company}。",
  };
 }

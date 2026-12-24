@@ -12,8 +12,14 @@ export type PushPreparation =
   | { status: "ready"; submit: () => Promise<PushOutcome> }
   | { status: "suppressed" }
   | { status: "pre_send_failure" };
+/** What came of one request, in the words of app.line_now_answer. `refused`: LINE says not to repeat it. `unclear`: LINE may
+ * have it. The three `line_*`: LINE took nothing because of too many messages, for the account's month, for its rate, or to
+ * this person. `switch` and `settings`: nothing left the server. */
+export type LineAnswer = "accepted" | "refused" | "unclear" | "line_month" | "line_rate" | "line_person" | "switch" | "settings";
 export interface LineTransport {
   push(req: PushRequest): Promise<PushOutcome>;
+  /** The same request as push, with the exact answer. For the messages that are sent right after the save. */
+  ask?(req: PushRequest): Promise<LineAnswer>;
   /** Live transport resolves and validates credentials here without sending.
    * Switch refusals are terminal; credential failures can be retried.
    * A ready result's submit function starts HTTP without another credential lookup.

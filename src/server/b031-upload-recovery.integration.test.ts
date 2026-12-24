@@ -391,6 +391,7 @@ test("a failed final submit keeps the draft (non-file field + uploaded files); t
   await assert.rejects(sendFile(admin, storage, ticketId, more, randomUUID(), "ninth.jpg"), rejectsWith("errors.photoLimit"));
 });
 
+// Spec-Change: PLT-55 / G4: every transaction says our LINE switch too (src/server/tx-settings.ts), so the trace holds it.
 const OFF_TRACE = new URL("./fixtures/b031-upload-off-sql.json", import.meta.url);
 const FLAG_READ = "SELECT app.b031_upload_recovery_on($1::uuid) AS enabled";
 

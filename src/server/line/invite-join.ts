@@ -6,7 +6,7 @@ import { mintedLoginEmail } from "../portal-login";
 export type JoinAccount = { id: string; has_password: boolean; last_sign_in_at: Date | null };
 export type JoinBranch = "new" | "same_line" | "existing";
 /** `shownTerms`: checksums of the texts behind the links of the consent box. `termsChange`: a tick made before LINE was about other texts. */
-export type JoinView = { lineJoin?: true; joinWithoutCredentials?: boolean; joinTicked?: true; shownTerms?: string; termsChange?: import("./line-terms").LineTermsRefusal["change"]; joinIdentity?: string; emailCode?: import("./invite-email-code").EmailCodeView; joinExpired?: boolean; joinDead?: boolean; joinContactCompany?: boolean };
+export type JoinView = { lineJoin?: true; joinWithoutCredentials?: boolean; joinTicked?: true; shownTerms?: string; termsChange?: import("./line-terms").LineTermsRefusal["change"]; joinIdentity?: string | string[]; emailCode?: import("./invite-email-code").EmailCodeView; joinExpired?: boolean; joinDead?: boolean; joinContactCompany?: boolean };
 
 /** PLT-59: flag metadata only, held through the enclosing transaction. Missing/malformed is OFF. */
 export async function lineJoinEnabledOn(c: Client, orgId: string): Promise<boolean> {
@@ -18,13 +18,16 @@ export async function lineJoinEnabledOn(c: Client, orgId: string): Promise<boole
   || !Number.isFinite(Date.parse(setting.expires_at)) || Date.parse(setting.expires_at) <= Date.now()) return false;
  return (await c.query("SELECT feature_flags->'plt59_line_join' AS enabled FROM organizations WHERE id=$1 FOR SHARE", [orgId])).rows[0]?.enabled === true;
 }
-/** Joining by invitation with LINE has one form: without a password, for tenants of a company whose switch is on. The page,
- * the card and the join all ask here. Everybody else joins by Email (PLT-59-AC10, PLT-74-AC5). */
+/** Joining by invitation with LINE has one form: without a password. Tenants join where plt59_line_join is on, owners where
+ * their LINE portal is on (PLT-74). The page, the card and the join all ask here. Everybody else joins by Email (PLT-59-AC10). */
 export async function lineInviteJoinOn(c: Client, orgId: string, persona: LineFlow["persona"]): Promise<boolean> {
- return persona === "tenant" && lineJoinEnabledOn(c, orgId);
+ if (persona === "tenant") return lineJoinEnabledOn(c, orgId);
+ return persona === "owner" && (await c.query("SELECT app.b033_portal_enabled($1,'owner') AS enabled", [orgId])).rows[0]?.enabled === true;
 }
+/** `$n` is the role a contact has to have here. */
+export const contactRoleSql = (n: number, contact = "c") => `CASE $${n} WHEN 'tenant' THEN ${contact}.is_tenant WHEN 'owner' THEN ${contact}.is_owner ELSE false END`;
 export function inviteFlowSeconds(kind: LineFlow["kind"], persona: LineFlow["persona"], enabled: boolean) {
- return enabled && kind === "invite" && persona === "tenant" ? 900 : 300;
+ return enabled && kind === "invite" && persona !== "vendor" ? 900 : 300;
 }
 
 /** Caller holds invitation/flow/contact and auth.users FOR UPDATE. No client branch input.
@@ -33,7 +36,7 @@ export function inviteFlowSeconds(kind: LineFlow["kind"], persona: LineFlow["per
  */
 export async function inviteJoinBranchOn(c: Client, f: LineFlow, contactUser: string | null,
  account: JoinAccount | undefined, pinnedEmail: string | null): Promise<JoinBranch> {
- if (!f.verified_hash || f.kind !== "invite" || f.persona !== "tenant" || !pinnedEmail) return "existing";
+ if (!f.verified_hash || f.kind !== "invite" || f.persona === "vendor" || !pinnedEmail) return "existing";
  if (!account) return contactUser ? "existing" : "new";
  if (contactUser && contactUser !== account.id) return "existing";
  // AC8 first case: this exact channel/hash is an already usable login, never a revoked/history row.
@@ -75,13 +78,13 @@ async function unusedOn(c: Client, userId: string, contactId: string | null): Pr
 }
 
 /** PLT-81-AC8: what the right code says about an account without a password that can't join here. LINE is named only when
- * it is connected, and to a tenant only where LINE can join: without a password, and once in a company. Everybody else asks
- * the company. */
+ * it is connected, and to a tenant or an owner only where LINE can join: without a password, and once in a company. Everybody
+ * else asks the company. */
 export async function noPasswordAnswerOn(c: Client, email: string, kind: "owner" | "tenant" | "team_member", orgId: string, contactId: string | null = null): Promise<"line" | "company"> {
- if (kind === "owner" || (kind === "tenant" && !await lineJoinEnabledOn(c, orgId))) return "company";
+ if (kind !== "team_member" && !await lineInviteJoinOn(c, orgId, kind)) return "company";
  const linked = await c.query(`SELECT 1 FROM app.b033_line_identities i JOIN auth.users u ON u.id=i.user_id
   WHERE lower(u.email)=lower($1) AND i.status='linked' AND i.unlinked_at IS NULL
-   AND ($2<>'tenant' OR NOT EXISTS(SELECT 1 FROM contacts x WHERE x.org_id=$3 AND x.user_id=u.id AND x.is_tenant AND x.archived_at IS NULL AND x.id<>$4)) LIMIT 1`,
+   AND NOT EXISTS(SELECT 1 FROM contacts x WHERE x.org_id=$3 AND x.user_id=u.id AND ${contactRoleSql(2, "x")} AND x.archived_at IS NULL AND x.id<>$4) LIMIT 1`,
  [email, kind, orgId, contactId]);
  return linked.rowCount ? "line" : "company";
 }
@@ -101,10 +104,23 @@ export async function waitsForAnotherInvitationOn(c: Client, userId: string, con
    OR EXISTS(SELECT 1 FROM app.b026_vendor_accounts WHERE user_id=$1))`, [userId, contactId])).rowCount === 1;
 }
 
-/** One account is a tenant of a company once (contacts_org_user_tenant_uniq). */
-export async function tenantHereAlreadyOn(c: Client, orgId: string, userId: string, contactId: string | null): Promise<boolean> {
- return (await c.query(`SELECT 1 FROM contacts WHERE org_id=$1 AND user_id=$2 AND id IS DISTINCT FROM $3::uuid
-  AND is_tenant AND archived_at IS NULL LIMIT 1`, [orgId, userId, contactId])).rowCount === 1;
+type JoinScope = Pick<LineFlow, "org_id" | "contact_id" | "persona">;
+/** One account is a tenant of a company once, and an owner once (contacts_org_user_tenant_uniq, contacts_org_user_owner_uniq). */
+export async function hereAlreadyOn(c: Client, f: JoinScope, userId: string): Promise<boolean> {
+ return (await c.query(`SELECT 1 FROM contacts c WHERE c.org_id=$1 AND c.user_id=$2 AND c.id IS DISTINCT FROM $3::uuid
+  AND ${contactRoleSql(4)} AND c.archived_at IS NULL LIMIT 1`, [f.org_id, userId, f.contact_id, f.persona])).rowCount === 1;
+}
+/** PLT-74-AC4: this LINE can't join as this owner, whatever the person does. It belongs to another account, it was disconnected
+ * and its login has no password (with one, the last step leads to the join by Email), the account already is another owner of
+ * this company, or this contact is already connected in another way. */
+export async function ownerCannotJoinOn(c: Client, f: LineFlow, userId: string | null): Promise<boolean> {
+ if (f.persona !== "owner") return false;
+ if ((await c.query(`SELECT 1 FROM app.b033_line_identities i JOIN auth.users u ON u.id=i.user_id WHERE i.line_channel_id=$1 AND i.provider_user_hash=$2
+  AND (i.user_id IS DISTINCT FROM $3::uuid OR (i.status<>'linked' OR i.unlinked_at IS NOT NULL) AND coalesce(btrim(u.encrypted_password),'')='')`, [f.line_channel_id, f.verified_hash, userId])).rowCount) return true;
+ if ((await c.query(`SELECT 1 FROM line_account_links l LEFT JOIN app.b033_line_identities i ON i.id=l.login_identity_id
+  WHERE l.contact_id=$1 AND l.line_channel_id=$2 AND l.status IN ('pending','linked')
+   AND (l.persona IS DISTINCT FROM 'owner' OR i.provider_user_hash IS DISTINCT FROM $3)`, [f.contact_id, f.line_channel_id, f.verified_hash])).rowCount) return true;
+ return userId !== null && hereAlreadyOn(c, f, userId);
 }
 
 /** PLT-81-AC8 for staff: an account that was made once, that nobody has used and that holds nothing: no contact, and with it

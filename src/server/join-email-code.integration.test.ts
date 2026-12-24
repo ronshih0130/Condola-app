@@ -453,8 +453,8 @@ test("PLT-81-AC8 joined with LINE: neither a new link nor one from before gives 
     // Without the code the answer says nothing about the account.
     assert.deepEqual(await acceptInvite(link.token, "", password, "", meta, link.email), { ok: false, error: "code", kind: link === old ? "owner" : "tenant" });
     assert.equal(answer(await page.press("send")).step, "code");
-    // Spec-Change: PLT-81-AC8, an owner isn't sent to LINE before PLT-74.
-    assert.deepEqual(answer(await page.press("join", { code: page.code() })), { step: link === old ? "company" : "line", email: own.email });
+    // Spec-Change: PLT-74-AC2, an owner's page offers LINE too, so both links name it.
+    assert.deepEqual(answer(await page.press("join", { code: page.code() })), { step: "line", email: own.email });
     assert.deepEqual(await state(link), before, "no password, and sessions and LINE stay");
   }
 });

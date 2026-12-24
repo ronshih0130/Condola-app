@@ -1,4 +1,4 @@
-// PLT-59-AC10 / PLT-74-AC5: joining by invitation with LINE never sets a password. Where LINE alone can't finish the join,
+// PLT-59-AC10 / PLT-74: joining by invitation with LINE never sets a password. Where LINE alone can't finish the join,
 // everybody gets the same answer, nothing is written, and the invitation stays open for the join by Email.
 import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
@@ -24,8 +24,9 @@ import { connectLine } from "./line/test-connect-line";
 import { useEmailBinding as setEmailBinding, type MailMessage } from "./mail";
 import { tx } from "./db";
 import { requireOrgScope } from "./org-guard";
+import { PRIVACY_VERSION, TERMS_VERSION } from "./legal-versions";
 import { issuePortalInvite } from "./portal-invite";
-import { tenantLeases } from "./queries";
+import { ownerPropertyNames, tenantLeases } from "./queries";
 import { directoryContactEditView, editDirectoryContact } from "./tenant-directory-edit";
 import { insertTestAuthSession } from "./test-auth-session";
 import type { Session } from "./types";
@@ -149,7 +150,6 @@ test.after(async () => {
 });
 
 const CASES: { name: string; kind: Kind; set: () => Promise<unknown> }[] = [
- { name: "owner", kind: "owner", set: () => joinSwitch() },
  { name: "tenant, the switch is off", kind: "tenant", set: () => joinSwitch({ enabled: false }) },
  { name: "tenant, the company has it off", kind: "tenant", set: () => joinSwitch({ company: false }) },
  { name: "tenant, the company isn't listed", kind: "tenant", set: () => joinSwitch({ listed: ORG2_ID }) },
@@ -400,7 +400,7 @@ async function sees(at: Company) {
  assert.deepEqual([who?.kind, who?.orgId], ["tenant", at.org]);
  return (await tenantLeases({ ...at.admin, ...who, userId: user, locale: "zh-TW", calendar: "gregorian" } as Session)).filter(row => row.org_id === at.org).map(row => row.lease_id); // The list goes over all companies.
 }
-async function cancel(home: Rented) {
+async function cancel(home: Pick<Rented, "at" | "contact">) {
  const { admin } = home.at, version = (await tx(admin.userId, c => joinVersionOn(c, admin, home.contact), requireOrgScope(admin)))!;
  await cancelJoin(admin, { contactId: home.contact, version, reason: "Fixture", idempotencyKey: randomUUID() });
 }
@@ -514,4 +514,221 @@ test("PLT-59-AC10 a LINE that was disconnected by hand, without a password: only
  const page = await byEmail(t, again, email, PASSWORD);
  await page.send();
  assert.deepEqual(await page.join(), { step: "company", email }, "by Email it is the company too");
+});
+
+// ---- PLT-74: owners join with LINE ----
+/** A property of this owner. */
+async function owns(contact: string, name: string, others: string[] = []) {
+ const id = (await db.query("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei') RETURNING id::text", [ORG_ID, name])).rows[0].id as string;
+ for (const [n, owner] of [contact, ...others].entries()) await db.query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,is_primary) VALUES($1,$2,$3,$4)", [ORG_ID, id, owner, n === 0]);
+ return id;
+}
+/** An owner's record without an account, and its invitation. */
+async function newOwner(email: string | null = address(), org = ORG_ID) {
+ const contact = (await db.query("INSERT INTO contacts(org_id,is_owner,is_tenant,display_name,email) VALUES($1,true,false,'Fixture',$2) RETURNING id::text", [org, email])).rows[0].id as string;
+ return { contact, email, ...await inviteOwner(contact, email, org) };
+}
+async function inviteOwner(contact: string, email: string | null, org = ORG_ID) {
+ const token = randomProof(), id = randomUUID();
+ await db.query("UPDATE invitations SET status='revoked' WHERE contact_id=$1 AND status='pending'", [contact]);
+ await db.query(`INSERT INTO invitations(id,org_id,kind,contact_id,email,code_hash,status,expires_at,invited_by) VALUES($1,$2,'owner',$3,$4,$5,'pending',now()+interval '1 day',$6)`,
+  [id, org, contact, email, lineHash(token), org === ORG_ID ? USERS.admin : USERS.coastAdmin]);
+ return { token, id };
+}
+const AGREED = { portalConsent: "true" };
+async function joinsAsOwner(token: string, fields: Record<string, unknown> = AGREED) {
+ const flow = await start(token);
+ await verified(flow);
+ const answer = await join(flow, fields);
+ assert.equal(answer.status, 200, JSON.stringify(answer.body));
+ return answer;
+}
+/** Signing in with LINE, at a company and for a role. */
+async function signIn(persona: Kind, org = ORG_ID) {
+ const made = await handlers.flows(req("/api/line/flows", { purpose: "login", orgId: org, persona }));
+ if (made.status !== 201) return { status: made.status, token: undefined };
+ const answer = await handlers.session(req("/api/line/session", { flow: (await made.json() as { flow: string }).flow, idToken: jwt() }));
+ return { status: answer.status, token: /condola_session=([^;,]+)/.exec(answer.headers.get("set-cookie") ?? "")?.[1] };
+}
+const identity = async (user: string, persona: Kind) => resolveIdentity(db, user, { preferredOrg: ORG_ID, envCookie: null, path: persona === "owner" ? "/o" : "/t", portalCookie: persona, leaseId: null });
+/** The card is one sentence before anything is ticked, the server says the same, nothing is written, and the invitation stays good. */
+async function companyOnly(invitation: { token: string; id: string }, flow: string, fields: Record<string, unknown> = AGREED) {
+ const html = await card("owner", flow);
+ assert.ok(html.includes(`<p id="line-status" role="status">請聯絡${company}。</p>`), html);
+ assert.doesNotMatch(html, /<form|<input|<button/);
+ const before = await written();
+ for (const typed of [fields, {}, { ...fields, password: PASSWORD }]) {
+  const answer = await join(flow, typed);
+  assert.deepEqual([answer.status, answer.body], [409, { error: "contact_company", company }]);
+  assert.doesNotMatch(answer.cookies, /condola_session=[^;]/);
+ }
+ assert.deepEqual(await written(), before);
+ assert.equal((await inviteState(invitation.id)).status, "pending");
+}
+const byEmailToo = async (token: string) => {
+ const joined = await acceptInvite(token, "", PASSWORD, PASSWORD, { ua: "local-test", ip: null });
+ assert.ok(joined.ok, JSON.stringify(joined));
+};
+
+test("PLT-74-AC2 a new owner joins with LINE alone: the card says what they own, no password is set, and the consent has the texts that were shown", async () => {
+ const owner = await newOwner();
+ await owns(owner.contact, "Fixture A"); await owns(owner.contact, "Fixture B");
+ assert.deepEqual(await lineInviteEntry(owner.token), { orgId: ORG_ID, persona: "owner" });
+ const flow = await start(owner.token);
+ await verified(flow);
+ const html = await card("owner", flow);
+ assert.ok(html.includes("屋主・Fixture A、Fixture B"), html);
+ assert.doesNotMatch(html, /type="password"/);
+ const before = await written();
+ for (const typed of [{}, { password: PASSWORD }]) assert.equal((await join(flow, typed)).body.error, "consent_required");
+ assert.deepEqual(await written(), before);
+ // A password that comes along is ignored.
+ const answer = await join(flow, { ...AGREED, password: PASSWORD });
+ assert.deepEqual([answer.status, answer.body.next], [200, "/o/statements"], JSON.stringify(answer.body));
+ const accounts = await passwords(owner.email!);
+ assert.deepEqual(accounts.map(row => row.encrypted_password), [null]);
+ assert.equal(await contactUser(owner.contact), accounts[0].id);
+ assert.deepEqual((await db.query("SELECT source,terms_version,privacy_version FROM consents WHERE user_id=$1", [accounts[0].id])).rows, [{ source: "portal", terms_version: TERMS_VERSION, privacy_version: PRIVACY_VERSION }]);
+ assert.equal((await identity(accounts[0].id, "owner"))?.kind, "owner");
+ assert.equal((await signIn("owner")).status, 200, "from now on LINE is the login");
+});
+
+test("PLT-74-AC1 an owner whose address has an account joins with the code from its mail, and the account stays as it is", async () => {
+ const known = await account(PASSWORD), owner = await newOwner(known.email), flow = await start(owner.token), accounts = await passwords(known.email);
+ await verified(flow);
+ const before = await written(); delete before["audit_log"];
+ assert.equal((await join(flow, { ...AGREED, password: PASSWORD })).body.error, "email_code_required");
+ assert.equal((await sendCode(flow)).status, 200);
+ assert.equal((await join(flow, { ...AGREED, emailCode: code() === "000000" ? "111111" : "000000" })).status, 401);
+ const after = await written(); delete after["audit_log"];
+ assert.deepEqual(after, before);
+ const answer = await join(flow, { ...AGREED, emailCode: code() });
+ assert.equal(answer.status, 200, JSON.stringify(answer.body));
+ assert.deepEqual([await contactUser(owner.contact), await passwords(known.email)], [known.user, accounts]);
+});
+
+test("PLT-74-AC4 an owner who can't join reads it before anything is ticked, and the invitation works by Email", async () => {
+ // This LINE belongs to another account.
+ const other = await newOwner();
+ await joinsAsOwner(other.token);
+ const next = await newOwner(), taken = await start(next.token);
+ await verified(taken); await companyOnly(next, taken); await byEmailToo(next.token);
+ // The account is another owner of this company already.
+ const again = await newOwner(other.email), twice = await start(again.token);
+ await verified(twice); await companyOnly(again, twice);
+ // The record is connected with another LINE.
+ const renewed = await inviteOwner(other.contact, other.email);
+ sub = person();
+ const second = await start(renewed.token);
+ await verified(second); await companyOnly(renewed, second);
+ // Nobody can send this person a code: the account was used, and its address was made up by the app.
+ const used = await db.query("SELECT user_id::text AS id FROM contacts WHERE id=$1", [other.contact]);
+ await db.query("UPDATE auth.users SET email='tenant+'||id||'@tenants.condola.app',last_sign_in_at=now() WHERE id=$1", [used.rows[0].id]);
+ const minted = await inviteOwner(other.contact, null), closed = await start(minted.token);
+ await verified(closed); await companyOnly(minted, closed);
+});
+
+test("PLT-74-AC4 an owner without an address on file is sent to the company, and the page offers no LINE", async () => {
+ const owner = await newOwner(null);
+ assert.equal(await lineInviteEntry(owner.token), null);
+ const flow = await start(owner.token);
+ await verified(flow); await companyOnly(owner, flow, { ...AGREED, email: "typed@example.test" });
+});
+
+for (const [name, off] of [
+ ["the company has it off", () => db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"line_owner_portal":false}'::jsonb WHERE id=$1`, [ORG_ID])],
+ ["the company isn't listed", () => db.query(`UPDATE platform_settings SET value=value||jsonb_build_object('allowed_org_ids',jsonb_build_array($1::text)) WHERE key='line_owner_portal'`, [ORG2_ID])],
+ ["it is off everywhere", () => db.query(`UPDATE platform_settings SET value=value||'{"enabled":false}'::jsonb WHERE key='line_owner_portal'`)],
+] as const) test(`PLT-74-AC5 LINE for owners, ${name}: the page offers no LINE, and a card that is open says who can help, only in its own browser`, async () => {
+ const owner = await newOwner(), flow = await start(owner.token), untouched = await start(owner.token);
+ await verified(flow);
+ assert.match(await card("owner", flow), /屋主/);
+ await off();
+ assert.equal(await lineInviteEntry(owner.token), null);
+ await companyOnly(owner, flow); await companyOnly(owner, untouched);
+ // Another browser, and a new start, get what they always got.
+ const own = [browser, csrf];
+ browser = randomProof(); csrf = randomProof();
+ const stranger = await join(flow, AGREED), made = await handlers.flows(req("/api/line/flows", { purpose: "invite", inviteToken: owner.token }));
+ assert.ok(!JSON.stringify(stranger.body).includes(company) && stranger.status !== 409, JSON.stringify(stranger));
+ assert.deepEqual([made.status, await made.json()], [404, { error: "not_found" }]);
+ [browser, csrf] = own;
+ await byEmailToo(owner.token);
+});
+
+test("PLT-74-AC5 with LINE off for the whole company nothing is said", async () => {
+ const owner = await newOwner(), flow = await start(owner.token);
+ await verified(flow);
+ await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"line_platform":false}'::jsonb WHERE id=$1`, [ORG_ID]);
+ const answer = await join(flow, AGREED);
+ assert.deepEqual([answer.status, answer.body], [404, { error: "not_found" }]);
+});
+
+test("PLT-74-AC4 a tenant of the company joins as an owner too: a record of its own, and both sides open", async () => {
+ const { here } = await companies(), home = await lease(here, address());
+ await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"line_owner_portal\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+ assert.equal((await (await byLine(await home.link(), false)).press()).status, 200);
+ const user = (await contactUser(home.contact))!, owner = await newOwner(home.email);
+ await joinsAsOwner(owner.token); // It is this person's own LINE, so no code.
+ assert.deepEqual([await contactUser(owner.contact), await contactUser(home.contact)], [user, user]);
+ assert.deepEqual([(await identity(user, "owner"))?.kind, (await identity(user, "tenant"))?.kind], ["owner", "tenant"]);
+ assert.deepEqual([(await signIn("owner")).status, (await signIn("tenant")).status], [200, 200]);
+ assert.deepEqual((await db.query("SELECT contact_id::text AS contact,persona FROM line_account_links WHERE status='linked' AND contact_id=ANY($1::uuid[]) ORDER BY persona", [[owner.contact, home.contact]])).rows,
+  [{ contact: owner.contact, persona: "owner" }, { contact: home.contact, persona: "tenant" }]);
+});
+
+test("PLT-74-AC1 two owners of one home: each invitation connects its own record, and each sees only their own homes", async () => {
+ const one = await newOwner(), two = await newOwner();
+ const shared = await owns(one.contact, "Shared", [two.contact]), first = await owns(one.contact, "First"), second = await owns(two.contact, "Second");
+ const homes = async (contact: string) => {
+  const user = (await contactUser(contact))!, sessionId = await insertTestAuthSession(db, user);
+  return (await ownerPropertyNames({ userId: user, sessionId, email: "owner@example.test", name: "Fixture", kind: "owner", role: null, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null })).map(p => p.id).sort();
+ };
+ await joinsAsOwner(one.token);
+ assert.equal(await contactUser(two.contact), null, "the other owner's record is as it was");
+ assert.equal((await inviteState(two.id)).status, "pending");
+ assert.deepEqual(await homes(one.contact), [shared, first].sort());
+ sub = person();
+ const flow = await start(two.token);
+ await verified(flow);
+ const html = await card("owner", flow);
+ assert.ok(html.includes("屋主・Second、Shared") && !html.includes("First"), html);
+ assert.equal((await join(flow, AGREED)).status, 200);
+ assert.notEqual(await contactUser(two.contact), await contactUser(one.contact));
+ assert.deepEqual(await homes(two.contact), [shared, second].sort());
+ assert.deepEqual(await homes(one.contact), [shared, first].sort());
+});
+
+test("PLT-74-AC7 cancelling the join of an owner: this LINE opens nothing here any more, and the right person joins", async () => {
+ const { here } = await companies(), owner = await newOwner();
+ await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"line_owner_portal\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+ const joined = await joinsAsOwner(owner.token), session = /condola_session=([^;,]+)/.exec(joined.cookies)![1];
+ assert.equal((await signIn("owner")).status, 200);
+ await cancel({ at: here, contact: owner.contact });
+ assert.deepEqual([await contactUser(owner.contact), (await signIn("owner")).token, (await signIn("tenant")).token], [null, undefined, undefined]);
+ const left = (await db.query("SELECT user_id::text AS id FROM auth_sessions WHERE token_hash=$1", [lineHash(session)])).rows[0]?.id as string;
+ assert.equal(await identity(left, "owner"), null, "the page that is still open has nothing to show either");
+ // Somebody else, with their own LINE.
+ const right = await inviteOwner(owner.contact, address());
+ await db.query("UPDATE contacts SET email=(SELECT email FROM invitations WHERE id=$2) WHERE id=$1", [owner.contact, right.id]);
+ sub = person();
+ await joinsAsOwner(right.token);
+ assert.equal((await signIn("owner")).status, 200);
+});
+
+test("PLT-59-AC10 an owner whose LINE was disconnected everywhere, with a password: the last step leads to the join by Email", async () => {
+ const known = await account(PASSWORD), owner = await newOwner(known.email), flow = await start(owner.token);
+ await verified(flow);
+ assert.equal((await sendCode(flow)).status, 200);
+ assert.equal((await join(flow, { ...AGREED, emailCode: code() })).status, 200);
+ await db.query("UPDATE app.b033_line_identities SET status='revoked',unlinked_at=now() WHERE user_id=$1", [known.user]);
+ await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now(),notification_opt_in=false WHERE contact_id=$1", [owner.contact]);
+ const again = await inviteOwner(owner.contact, known.email), next = await start(again.token);
+ await verified(next); await noPause();
+ assert.equal((await sendCode(next)).status, 200);
+ const answer = await join(next, { ...AGREED, emailCode: code() });
+ assert.deepEqual([answer.status, answer.body.error], [409, "join_by_email"]);
+ // Without a password only the company can help, and the card says so at once.
+ await db.query("UPDATE auth.users SET encrypted_password=NULL WHERE id=$1", [known.user]);
+ await companyOnly(again, next);
 });

@@ -13,6 +13,8 @@ import { incomeExpenseExportData, type IncomeReportInput } from "./b3-income-rep
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { saveOwnerFee } from "./owner-fee";
 import { recordStatementVersion } from "./owner-net-ledger";
+import { readReportLeft } from "./report-left-over";
+import { leftSum, reportLines } from "./report-left-over-rules";
 import { calculateStatement } from "./statement-calculation";
 import { resolveStatements } from "./statement-current";
 import { statementLines } from "./statement-groups";
@@ -565,6 +567,10 @@ test("AC8, random orders of issue, correct, new version, reversal and settling: 
         const due = [...right.values()].filter((x) => x.month === month).reduce((total, x) => total + x.major, 0);
         assert.ok(net <= due, `${month}: ${net} deducted, ${due} is right. ${told}`);
         assert.equal(Number((await ownerReportMarks(accountant, month)).open[id] ?? 0) / 100, due - net, `${month}: what is still open. ${told}`);
+        // MGT-228: worked out cost by cost it is the same sum, and no line is below zero.
+        const left = await readReportLeft(accountant, id), lines = left && left !== "unreadable" ? reportLines(left) : null;
+        assert.ok(lines && lines.every((line) => Number(line.left) >= 0), `${month}: ${JSON.stringify(left)}. ${told}`);
+        assert.equal(Number(leftSum(lines)) / 100, due - net, `${month}: the lines of what is still open. ${told}`);
         // A payment taken back leaves less room for what was given back before: that stays open for staff (AC8k).
         if (!reversed.has(month)) assert.ok(net >= 0, `${month}: ${net}, more given back than was deducted. ${told}`);
         const [, closing] = await figures(id);
