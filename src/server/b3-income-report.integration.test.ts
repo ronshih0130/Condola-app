@@ -163,6 +163,28 @@ test("B-014: deposit refunds neither consume a receipt before rent nor add incom
   assert.equal(report.totals[0].incomeMinor, "100");
 });
 
+test("MGT-128-AC8: a line knows what kind of charge it is, so the page and the CSV name it; staff's own text, the order and every amount stay", async () => {
+  const o = await org(), l = await lease(o), inv = await invoice(l, "2030-05-01", []);
+  const lines: [string, string, string][] = [["rent", "rent", "100"], ["add_on", "Synthetic parking", "20"], ["add_on", "add_on", "30"], ["utility", "utility", "40"], ["deposit", "deposit", "50"]];
+  for (const [n, [kind, text, amount]] of lines.entries()) await query(`INSERT INTO invoice_lines (org_id, invoice_id, line_no, charge_type, description, quantity, unit_amount_minor, amount_minor)
+    VALUES ($1, $2, $3, $4::charge_type, $5, 1, $6::bigint, $6::bigint)`, [o.orgId, inv, n + 1, kind, text, amount]);
+  for (const [day, amount] of [["2030-05-01", "100"], ["2030-05-02", "20"], ["2030-05-03", "30"], ["2030-05-04", "40"], ["2030-05-05", "50"], ["2030-05-06", "7"]]) {
+    const payment = await pay(l, { status: "confirmed", amount, paidOn: day });
+    if (amount !== "7") await allocate(l, payment, inv, amount);
+  }
+  await receipt(l, "2030-06-01", [["rent", "60"]], "60", "2030-05-07");
+  const costs = [await expense(o, "8", "owner", "approved", "2030-05-08"), await expense(o, "9", "owner", "approved", "2030-05-09"), await expense(o, "10", "owner", "approved", "2030-05-10")];
+  await query("UPDATE expenses SET description = NULL WHERE id = $1", [costs[1]]); await query("UPDATE expenses SET description = '  ', category = 'cleaning' WHERE id = $1", [costs[2]]);
+  const data = await read(o.staff.admin);
+  assert.deepEqual(data.rows.map(r => [r.date, r.kind, r.itemType, r.amountMinor]), [["2030-05-01", "income", "rent", "100"], ["2030-05-02", "income", "add_on", "20"], ["2030-05-03", "income", "add_on", "30"],
+    ["2030-05-04", "income", "utility", "40"], ["2030-05-05", "deposit", "deposit", "50"], ["2030-05-06", "prepayment", null, "7"], ["2030-05-07", "earlyRent", "rent", "60"],
+    ["2030-05-08", "expense", null, "8"], ["2030-05-09", "expense", "repair", "9"], ["2030-05-10", "expense", "cleaning", "10"]]);
+  assert.deepEqual(data.totals, [{ currency: "TWD", incomeMinor: "190", expenseMinor: "27", netMinor: "163", depositMinor: "50", earlyRentMinor: "60", prepaymentMinor: "7" }]);
+  const items = (locale: "zh-TW" | "en") => incomeReportCsv(data, locale).split("\r\n").slice(1, 11).map(row => row.split(",")[2].replaceAll('"', ""));
+  assert.deepEqual(items("zh-TW"), ["租金", "Synthetic parking", "附加費用", "電費", "押金", "", "租金", "Synthetic private expense", "維修", "清潔"]);
+  assert.deepEqual(items("en").slice(3, 5), ["Electricity", "Security deposit"]);
+});
+
 test("same invoice rent 100 + deposit 100: two payments of 100 consume each line once", async () => {
   const o = await org(), l = await lease(o), inv = await invoice(l, "2030-05-01", [["rent", "100"], ["deposit", "100"]]);
   // Insert later cash date first, with an earlier confirmation: paid_on must win.
