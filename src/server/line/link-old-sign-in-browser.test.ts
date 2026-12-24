@@ -43,10 +43,11 @@ const link = (name: string) => links.find(row => row[0] === name)!;
 
 /** What somebody had in hand when LINE was asked: name, role, address, where it ends, and what kind of flow it is. */
 const sheet = `/t/repair/new?group=${id(7)}`;
-const matters: [string, LinePersona, string, string, "" | "flow" | "invite" | "job"][] = [
+const matters: [string, LinePersona, string, string, "" | "flow" | "invite" | "join" | "job"][] = [
  ["a tenant's invitation", "tenant", `/liff?portal=tenant&flow=${flow}`, "", "invite"],
  ["an owner's invitation", "owner", `/liff?portal=owner&flow=${flow}`, "", "invite"],
- ["an invitation from another window", "tenant", `/liff?handoff=${flow}`, "", "invite"],
+ ["a tenant joining with LINE only", "tenant", `/liff?portal=tenant&flow=${flow}`, "", "join"],
+ ["an invitation from another window", "tenant", `/liff?handoff=${flow}`, "", "join"],
  ["a vendor's job", "vendor", `/liff?portal=vendor&flow=${flow}`, "/v/liff/job", "job"],
  ["a tenant's chosen account", "tenant", `/liff?portal=tenant&flow=${flow}`, home.tenant, "flow"],
  ["an owner's chosen account", "owner", `/liff?portal=owner&flow=${flow}`, home.owner, "flow"],
@@ -60,7 +61,7 @@ async function browserOf(t: TestContext, engine: string, inLine = false) {
  const launched = engine === "chromium" ? await launchMountedBrowser() : await webkit.launch({ timeout: 60000 });
  t.after(() => launched.close());
  const context = await launched.newContext({ viewport: { width: 390, height: 850 }, userAgent: "iPhone Mobile Safari" });
- const member = person(), line = { who: member, asked: 0, back: "" }, server = { refuse: false, keys: true, used: false, once: false, invite: false, job: false, opened: 0 }, asking = { stay: false }, calls: string[] = [], failures: string[] = [];
+ const member = person(), line = { who: member, asked: 0, back: "" }, server = { refuse: false, keys: true, used: false, once: false, invite: false, join: false, verified: false, job: false, opened: 0 }, asking = { stay: false }, calls: string[] = [], failures: string[] = [];
  const checked = (token: string) => verifyLoginClaims(server.refuse ? "not.a.proof" : token, "unused", channel, undefined, Date.now(), server.keys ? certs : noCerts);
  await context.route("**/*", async route => {
   const request = route.request(), url = new URL(request.url()), path = url.pathname;
@@ -69,7 +70,7 @@ async function browserOf(t: TestContext, engine: string, inLine = false) {
   if (url.origin === origin) {
    const body = request.postData() ? JSON.parse(request.postData()!) as Record<string, string> : {};
    if (path === "/liff" || path === "/liff/sheet") server.opened++;
-   if (path === "/liff" || path === "/liff/sheet") return html(`<meta charset="utf-8"><main id="line-panel"></main><script type="application/json" id="line-bootstrap">${JSON.stringify({ unified: true, liffId, csrf: "proof", ...(path === "/liff/sheet" ? { entry: "sheet" } : {}), incompletePanel: `<p id="line-status" role="status">${copy.incomplete}</p><button type="button" id="line-again">${copy.login}</button><a href="/login">${copy.fallback}</a>`,
+   if (path === "/liff" || path === "/liff/sheet") return html(`<meta charset="utf-8"><main id="line-panel"></main><script type="application/json" id="line-bootstrap">${JSON.stringify({ unified: true, liffId, csrf: "proof", ...(path === "/liff/sheet" ? { entry: "sheet" } : {}), incompletePanel: `<p id="line-status" role="status">${copy.incomplete}</p><button type="button" id="line-again">${copy.login}</button><a href="/login">${copy.fallback}</a>`, incompleteJoinPanel: `<p id="line-status" role="status">${copy.incompleteLineOnly}</p><button type="button" id="line-again">${copy.login}</button>`,
     fallbackPanel: `<a href="/login">${copy.fallback}</a><p id="line-status" role="status">${copy.unavailable}</p>`, loadFailedPanel: "<p>load failed</p>" })}</script><script src="/line-bootstrap.js"></script>`);
    if (path === "/line-bootstrap.js" || path === "/line-liff-sdk.js") return route.fulfill({ contentType: "text/javascript", body: readFileSync("public" + path, "utf8") });
    if (!path.startsWith("/api/")) return html("<main>page</main>");
@@ -79,14 +80,15 @@ async function browserOf(t: TestContext, engine: string, inLine = false) {
      if (route.kind !== "portal" && route.kind !== "flow" && route.kind !== "persona") throw new LineError(400, "invalid_request");
      if (route.kind === "flow" && server.used) throw new LineError(409, "already_consumed");
      if (body.idToken) await checked(body.idToken);
-     const config: PortalBootstrap = { unified: true, liffId, orgId: org, persona: route.portal, csrf: "proof", flow: route.kind === "flow" ? route.flow : null, purpose: server.invite ? "invite" : "login", company: "Example",
+     const config: PortalBootstrap = { unified: true, liffId, orgId: org, persona: route.portal, csrf: "proof", flow: route.kind === "flow" ? route.flow : null, purpose: server.invite || server.join ? "invite" : "login", company: "Example",
+      ...(server.join ? { lineJoin: true, joinWithoutCredentials: true, verified: server.verified } : {}),
       ...(route.kind === "portal" && route.next ? { returnPath: route.next } : {}) };
      return { kind: "portal", config, panel: lineEntryPanel(config, "zh-TW") };
     }
     if (path === "/api/line/handoff/redeem") { await checked(body.idToken); return { kind: "flow", flow: body.code }; }
     if (path === "/api/line/flows") { assert.equal(body.orgId, org); asked = body; return { flow }; }
     // The company in the address is only asked for. This is where it is decided, as in exchangeLineSession.
-    if (path === "/api/line/session") { if ((await checked(body.idToken)).sub !== member) return { action: "account_required" }; if (server.once && body.flow === flow) server.used = true; return { next: server.job ? "/v/liff/job" : asked.returnPath ?? home[asked.persona as LinePersona] }; }
+    if (path === "/api/line/session") { if ((await checked(body.idToken)).sub !== member) return { action: "account_required" }; if (server.join) server.verified = true; else if (server.once && body.flow === flow) server.used = true; return { next: server.job ? "/v/liff/job" : asked.returnPath ?? home[asked.persona as LinePersona] }; }
     if (path === "/api/line/links") return { links: [] };
     throw new LineError(404, "not_found");
    };
@@ -119,8 +121,8 @@ type At = Awaited<ReturnType<typeof browserOf>>;
 /** The address behind a LINE link, as a browser without the LINE app is led to it. */
 const open = (page: Page, url: string) => page.goto(origin + "/liff" + new URL(url).search);
 const ended = async (page: Page, target: string) => { await page.waitForURL(origin + target); assert.equal(await page.locator("main").innerText(), "page"); };
-const status = async (page: Page, text: string) => { await page.locator("#line-status:visible").waitFor(); assert.equal(await page.locator("#line-status").innerText(), text); assert.equal(await page.locator('a[href="/login"]').innerText(), copy.fallback);
- assert.equal(await page.locator("#line-again").count(), text === copy.incomplete ? 1 : 0); };
+const status = async (page: Page, text: string) => { await page.locator("#line-status:visible").waitFor(); assert.equal(await page.locator("#line-status").innerText(), text); assert.deepEqual(await page.locator('a[href="/login"]').allInnerTexts(), text === copy.incompleteLineOnly ? [] : [copy.fallback]);
+ assert.equal(await page.locator("#line-again").count(), text === copy.unavailable ? 0 : 1); };
 /** Signed in to LINE here, more than an hour ago. */
 async function longAgo({ page, line, calls }: At) {
  await open(page, link("rent reminder")[2]); await ended(page, home.tenant); assert.equal(line.asked, 1);
@@ -188,9 +190,10 @@ for (const engine of ["chromium", "webkit"]) {
  });
  for (const [name, persona, address, target, kind] of matters) run(`Back, a reload and a no at LINE keep the matter: ${name}`, async at => {
   const { page, line, server, asking, calls } = at;
-  asking.stay = true; server.once = true; server.invite = kind === "invite"; server.job = kind === "job"; at.as(persona);
+  asking.stay = true; server.once = true; server.invite = kind === "invite"; server.join = kind === "join"; server.job = kind === "job"; at.as(persona);
   const atLine = async (trips: number) => { await page.locator("#allow").waitFor(); assert.equal(line.asked, trips); };
-  const told = async (trips: number) => { await status(page, copy.incomplete); await page.waitForTimeout(200); assert.equal(line.asked, trips); };
+  // Somebody who can only join with LINE isn't sent to an Email they don't have here (PLT-75-AC3).
+  const told = async (trips: number) => { await status(page, kind === "join" ? copy.incompleteLineOnly : copy.incomplete); await page.waitForTimeout(200); assert.equal(line.asked, trips); };
   await page.goto(origin + address); await atLine(1); const back = line.back;
   let trips = 1;
   for (const way of [() => page.goBack(), () => page.locator("#no").click()]) for (const again of [false, true]) {
@@ -198,7 +201,7 @@ for (const engine of ["chromium", "webkit"]) {
    await page.click("#line-again"); await atLine(++trips); assert.equal(line.back, back, "the button leads to the same matter");
   }
   await page.click("#allow");
-  if (kind === "invite") { await page.locator("#line-confirm:visible").waitFor(); server.used = true; } else await ended(page, target);
+  if (kind === "invite" || kind === "join") { await page.locator("#line-confirm:visible").waitFor(); server.used = true; } else await ended(page, target);
   // Finished. Back, as far as it goes, neither opens a used one again nor asks LINE.
   calls.length = 0;
   for (let step = 0; step < 4; step++) {
@@ -211,10 +214,10 @@ for (const engine of ["chromium", "webkit"]) {
  });
  run("the invitation from another window keeps its place when LINE's proof is refused", async at => {
   const { page, line, server, asking } = at;
-  await longAgo(at); server.invite = true; server.refuse = true;
-  await page.goto(`${origin}/liff?handoff=${flow}`); await status(page, copy.incomplete); assert.equal(line.asked, 1);
+  await longAgo(at); server.join = true; server.refuse = true;
+  await page.goto(`${origin}/liff?handoff=${flow}`); await status(page, copy.incompleteLineOnly); assert.equal(line.asked, 1);
   assert.equal(page.url(), `${origin}/liff?handoff=${flow}`);
-  server.refuse = false; asking.stay = true; await page.reload(); await status(page, copy.incomplete); assert.equal(line.asked, 1);
+  server.refuse = false; asking.stay = true; await page.reload(); await status(page, copy.incompleteLineOnly); assert.equal(line.asked, 1);
   await page.click("#line-again"); await page.click("#allow"); await page.locator("#line-confirm:visible").waitFor(); assert.equal(line.asked, 2);
  });
  run("LINE's keys can't be read: no trip, the LINE sign-in stays", async at => {

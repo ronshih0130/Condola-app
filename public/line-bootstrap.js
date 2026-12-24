@@ -91,8 +91,9 @@ function openedAgain() {
  try { return ["back_forward", "reload"].includes(performance.getEntriesByType("navigation")[0]?.type); } catch { return false; }
 }
 /** On the way in, outside LINE: a trip belongs to a press. Opening the page counts for one. Whoever comes back without a sign-in
- * reads that here, and the button starts the next trip. Forms ask LINE from their own press, not here. */
-function goToLine(sdk, redirectUri) {
+ * reads that here, and the button starts the next trip. Forms ask LINE from their own press, not here.
+ * `joining`: somebody without a way in by Email reads the sentence that doesn't name it. */
+function goToLine(sdk, redirectUri, joining = false) {
  const refused = sdk.isLoggedIn(), claimed = claimLineRetry(), panel = document.getElementById("line-panel");
  if (sdk.isInClient?.() === true) { if (refused && !claimed) return failUnifiedEntry(wayIn); }
  // Without a sign-in there is nothing to lose where the browser keeps no mark.
@@ -100,8 +101,9 @@ function goToLine(sdk, redirectUri) {
   // LINE's proof was refused: that sign-in is given up. What the person does next is a press again.
   if (refused) sdk.logout();
   clearLineRetry();
-  if (!panel || typeof wayIn.incompletePanel !== "string") return failUnifiedEntry(wayIn);
-  panel.innerHTML = wayIn.incompletePanel;
+  const incomplete = joining ? wayIn.incompleteJoinPanel : wayIn.incompletePanel;
+  if (!panel || typeof incomplete !== "string") return failUnifiedEntry(wayIn);
+  panel.innerHTML = incomplete;
   const press = document.getElementById("line-again");
   if (press) press.onclick = () => { claimLineRetry(); sdk.login({ redirectUri }); };
   return null;
@@ -137,7 +139,7 @@ async function runUnifiedEntry(config, sdk) {
    history.replaceState(null, "", "/liff");
    return failUnifiedEntry(config);
   }
-  if (!sdk.isLoggedIn()) return goToLine(sdk, entryLoginRedirect(config, restored));
+  if (!sdk.isLoggedIn()) return goToLine(sdk, entryLoginRedirect(config, restored), true);
   let csrf = config.recoveredProof ? "" : config.csrf;
   async function redeem(restart = false) {
    const response = await fetch("/api/line/handoff/redeem", { method: "POST", credentials: "same-origin", cache: "no-store",
@@ -147,7 +149,7 @@ async function runUnifiedEntry(config, sdk) {
     // Refused before the invitation was looked at. It stays in the address for the next trip.
     const back = entryLoginRedirect(config, restored);
     history.replaceState(null, "", back.slice(location.origin.length));
-    goToLine(sdk, back); return;
+    goToLine(sdk, back, true); return;
    }
    history.replaceState(null, "", "/liff");
    if (!response.ok) { failUnifiedEntry(config); return; }
@@ -493,7 +495,7 @@ async function runLinePortal(config, sdk) {
       if (config.unified) cleanLineAppQuery(config, liff.isLoggedIn()); else history.replaceState(null, "", location.pathname);
       if (!liff.isLoggedIn() && config.purpose !== "manage") {
         const context = config.flow ? `flow=${encodeURIComponent(config.flow)}` : `org=${encodeURIComponent(config.orgId)}${config.purpose === "manage" ? "&mode=manage" : ""}`;
-        if (config.unified) { goToLine(liff, unifiedRedirect(config)); return; }
+        if (config.unified) { goToLine(liff, unifiedRedirect(config), config.purpose === "invite" && !document.getElementById("email-login")); return; }
         liff.login({ redirectUri: `${location.origin}${location.pathname}?${context}${handoffReturnPath(config.persona, config.returnPath) ? "&next=" + encodeURIComponent(config.returnPath) : ""}` });
         return;
       }
