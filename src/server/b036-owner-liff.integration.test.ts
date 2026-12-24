@@ -1,4 +1,5 @@
 import { insertTestAuthSession } from "./test-auth-session";
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test, { mock } from "node:test";
@@ -85,11 +86,17 @@ async function inviteFlow() {
  const f = await flow({ purpose: "invite", inviteToken: raw, persona: "tenant", orgId: ORG2_ID });
  return { id, flow: f.flow as string };
 }
+// Spec-Change: PLT-74-AC5, an owner joins by Email and connects LINE after signing in.
+async function bindFlow() {
+ const token = await emailSession(), f = await flow({ purpose: "bind", contactId: contact }, token);
+ return { token, flow: f.flow as string };
+}
+const bindWith = (f: { token: string; flow: string }, idToken = jwt()) => bind(req("/api/line/bind", { flow: f.flow, idToken, consentTextKey: "line.binding.v1" }, f.token));
+/** The owner has connected LINE and then signed in with it. */
 async function accepted() {
- const f = await inviteFlow();
- const response = await accept(req("/api/line/invites/accept", { flow: f.flow, idToken: jwt(), password: DEMO_PASSWORD, consentTextKey: "line.binding.v1" }));
- const value = await parsed(response);
- return { ...f, linkId: value.linkId as string, token: tokenOf(response), response, next: value.next };
+ const bound = await bindFlow(), linkId = (await parsed(await bindWith(bound))).linkId as string;
+ const f = await flow(), response = await session(req("/api/line/session", { flow: f.flow, idToken: jwt() })), value = await parsed(response);
+ return { flow: f.flow as string, bound, linkId, token: tokenOf(response), response, next: value.next };
 }
 async function step(token: string, orgId = ORG_ID, persona: LinePersona = "owner") {
  await parsed(await reauth(req("/api/line/reauth", { orgId, persona, password: DEMO_PASSWORD }, token)));
@@ -158,12 +165,11 @@ test.after(async () => {
  }
 });
 
-test("owner invitation derives company/persona atomically; only own properties/reports and PDF are visible", async () => {
+test("owner sign-in with LINE derives company/persona; only own properties/reports and PDF are visible", async () => {
  const before = (await db.query("SELECT count(*)::int n FROM property_owners")).rows[0].n;
  const a = await accepted(); assert.equal(a.next, "/o/statements");
  assert.match(a.response.headers.get("set-cookie")!, new RegExp(`condola_org=${ORG_ID}`));
  assert.match(a.response.headers.get("set-cookie")!, /condola_portal_role=owner/);
- assert.equal((await db.query("SELECT status FROM invitations WHERE id=$1", [a.id])).rows[0].status, "accepted");
  assert.equal((await db.query("SELECT count(*)::int n FROM property_owners")).rows[0].n, before);
  const s = ownerSession(), properties = await ownerPropertyNames(s), reports = await listStatements(s);
  assert.ok(properties.some(p => p.id === property)); assert.ok(reports.some(r => r.id === report));
@@ -332,33 +338,33 @@ test("future or archived ownership never opens properties/reports", async () => 
  await db.query("UPDATE contacts SET archived_at=now() WHERE id=$1", [contact]);
  assert.deepEqual(await ownerPropertyNames(ownerSession()), []); assert.equal(await statementDetail(ownerSession(), report), null);
 });
-test("late session failure rolls back invitation, mapping and link", async () => {
- const f = await inviteFlow(), before = await counts();
+test("late session failure of a LINE sign-in leaves no session behind", async () => {
+ await accepted();
+ const f = await flow(), before = await counts();
  await db.query("CREATE FUNCTION public.b036_fail_session() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'local injected fault'; END $$");
  await db.query("CREATE TRIGGER b036_fail_session BEFORE INSERT ON auth_sessions FOR EACH ROW EXECUTE FUNCTION public.b036_fail_session()");
  try {
-  await parsed(await accept(req("/api/line/invites/accept", { flow: f.flow, idToken: jwt(), password: DEMO_PASSWORD, consentTextKey: "line.binding.v1" })), 503);
+  await parsed(await session(req("/api/line/session", { flow: f.flow, idToken: jwt() })), 503);
   assert.deepEqual(await counts(), before);
-  assert.equal((await db.query("SELECT status FROM invitations WHERE id=$1", [f.id])).rows[0].status, "pending");
  } finally { await db.query("DROP TRIGGER b036_fail_session ON auth_sessions; DROP FUNCTION public.b036_fail_session()"); }
 });
 for (const [name, patch, key] of [["wrong channel", { aud: "foreign-channel" }, secret], ["wrong provider key", {}, "foreign-provider-secret"]] as const) {
  test(`${name} creates no identity/link/session`, async () => {
-  const f = await inviteFlow(), before = await counts();
-  await parsed(await accept(req("/api/line/invites/accept", { flow: f.flow, idToken: jwt(patch, key), password: DEMO_PASSWORD, consentTextKey: "line.binding.v1" })), 401);
+  const f = await bindFlow(), before = await counts();
+  await parsed(await bindWith(f, jwt(patch, key)), 401);
   assert.deepEqual(await counts(), before);
  });
 }
-test("reused accepted owner flow creates no additional mapping", async () => {
+test("reused owner flow creates no additional mapping", async () => {
  const a = await accepted(), before = await counts();
- await parsed(await accept(req("/api/line/invites/accept", { flow: a.flow, idToken: jwt(), password: DEMO_PASSWORD, consentTextKey: "line.binding.v1" })), 409);
+ await parsed(await bindWith(a.bound), 409);
  assert.deepEqual(await counts(), before);
 });
 for (const field of ["line_provider_id", "login_channel_id"] as const) test(`changed ${field} invalidates an outstanding owner flow before binding`, async () => {
  const f = await inviteFlow();
  await db.query(`UPDATE line_channels SET ${field}=$2 WHERE id=$1`, [channel, "changed-local-config"]);
  const before = await snapshot();
- await parsed(await accept(req("/api/line/invites/accept", { flow: f.flow, idToken: jwt(), password: DEMO_PASSWORD, consentTextKey: "line.binding.v1" })), 503);
+ await parsed(await accept(req("/api/line/invites/accept", { flow: f.flow, idToken: jwt(), consentTextKey: "line.binding.v1" })), 503);
  assert.deepEqual(await snapshot(), before);
  assert.equal((await db.query("SELECT status FROM invitations WHERE id=$1", [f.id])).rows[0].status, "pending");
 });

@@ -10,7 +10,7 @@ import { buildStoredConsent } from "./consent";
 import { addCoTenant } from "./cotenants";
 import { query } from "./db";
 import { createLease } from "./domain";
-import { ORG_ID, ORG2_ID } from "./ids";
+import { ORG_ID } from "./ids";
 import { sendInviteEmailCode } from "./line/invite-email-code";
 import { acceptLineLink } from "./line/login-link";
 import { useEmailBinding as setEmailBinding } from "./mail";
@@ -104,8 +104,9 @@ const WAYS: Record<string, () => Promise<Account>> = {
 /** Joined with LINE, on an account that asks for our code from the mail first (PLT-59). */
 async function withCode(enter = true): Promise<Account> {
   const { lease: leaseId, contact } = await lease(), account = await accountOf(contact);
-  // Another company has invited this address too, so LINE alone doesn't open the account.
-  await query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance','invited')", [ORG2_ID, account.user]);
+  // Somebody has signed in to this account before, so LINE alone doesn't open it.
+  // Spec-Change: PLT-59, an unused account that holds something at another company opens with that company's invitation.
+  await query("UPDATE auth.users SET last_sign_in_at=now() WHERE id=$1", [account.user]);
   const invite = await issuePortalInvite(staff, { kind: "tenant", contactId: contact, pageId: leaseId, leaseId }, origin);
   assert.ok(!invite.activated);
   const joining = await line({ token: invite.token, id: "", contact, lease: leaseId, email: "", kind: "tenant" });
@@ -117,7 +118,7 @@ async function withCode(enter = true): Promise<Account> {
     return { ok: true, messageId: randomUUID(), provider: "cloudflare" };
   });
   if (enter) await acceptLineLink({ flow: joining.flow, emailCode: code, consentTextKey: "line.binding.v1", portalConsent: "true", shownTerms: await shownTerms() }, joining.proof, joining.resolve, meta, "invite");
-  await query("DELETE FROM org_members WHERE org_id=$1 AND user_id=$2", [ORG2_ID, account.user]);
+  if (!enter) await query("UPDATE auth.users SET last_sign_in_at=NULL WHERE id=$1", [account.user]);
   const codes = (await query("SELECT consumed_at IS NOT NULL AS entered FROM app.plt59_email_codes WHERE user_id=$1", [account.user])).rows;
   assert.deepEqual(codes, [{ entered: enter }]);
   return account;

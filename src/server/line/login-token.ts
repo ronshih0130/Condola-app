@@ -5,6 +5,10 @@ export const lineHash = (value: string) => createHash("sha256").update(value).di
 export class LineError extends Error {
   constructor(public status: number, public code: string, public company?: string, public linked = false) { super(code); }
 }
+/** PLT-59-AC10: this LINE no longer signs anybody in, and the invitation works by Email. `invite` opens it; it never goes into an answer. */
+export class JoinByEmailError extends LineError {
+  constructor(company: string, public invite: string | null) { super(409, "join_by_email", company); }
+}
 export function rejectLine(status: number, code: string, company?: string): never { throw new LineError(status, code, company); }
 export function equalHash(value: string, expected: string | null) {
   const actual = Buffer.from(lineHash(value), "hex");
