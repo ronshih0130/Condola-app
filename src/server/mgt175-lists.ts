@@ -152,9 +152,7 @@ export function leaseFactsSql(o:Options) {
       ${renew(o,"l.id","l.status::text","l.end_date","l.renewal_status::text")} AS renewal,
       g.id IS NOT NULL AS gap,to_jsonb(m) AS bill,
       ${o.money ? `(SELECT jsonb_agg(jsonb_build_object('status',i.status,'balance',i.balance_minor::text))
-        FROM invoices i JOIN properties p ON p.org_id=i.org_id AND p.id=i.property_id
-        WHERE i.org_id=$1 AND i.lease_id=l.id AND i.status IN ('open','partially_paid')
-          AND i.due_date<($3::timestamptz AT TIME ZONE p.timezone)::date)`:"NULL::jsonb"} AS debts
+        FROM invoices i WHERE i.org_id=$1 AND i.lease_id=l.id AND i.status IN ('open','partially_paid'))`:"NULL::jsonb"} AS debts
 
    FROM base b JOIN leases l ON l.id=b.id::uuid AND l.org_id=$1
    LEFT JOIN bills m ON m."leaseId"=b.id LEFT JOIN gaps g ON g.id=b.id ORDER BY l.created_at DESC,l.id`;
