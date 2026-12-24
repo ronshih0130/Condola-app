@@ -11,6 +11,7 @@ import { COUNTS_SQL_FOR_TEST as REPORT_COUNTS, LISTS_SQL_FOR_TEST as REPORT_LIST
 import { countsAndRows } from "./counts-and-rows";
 import { tx } from "./db";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
+import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 
@@ -132,6 +133,8 @@ test.before(async () => {
   clone = await cloneTestDatabase();
   db = new Client({ connectionString: clone.url });
   await db.connect();
+  // Only the demo data, whatever the test files before this one have left: the first cases need tables that are almost empty.
+  await resetAndSeed(); await q("VACUUM");
   for (const { t } of await q<{ t: string }>("SELECT c.oid::regclass::text t FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='r' AND n.nspname IN ('app','public')")) await q(`ALTER TABLE ${t} SET (autovacuum_enabled=false)`);
   const name = new URL(clone.url).pathname.slice(1);
   await q(`ALTER DATABASE "${name}" SET track_functions='all'`); await q(`ALTER DATABASE "${name}" SET statement_timeout='60s'`); await q("SET statement_timeout='60s'");
