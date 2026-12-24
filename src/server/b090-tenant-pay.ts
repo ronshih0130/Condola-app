@@ -1,12 +1,13 @@
 import { tenantBillDetail, type TenantBillDetail } from "./b090-tenant-bill-detail";
 import { logServerError } from "./errors";
+import { withDepositRest, type tenantDepositRest } from "./mgt224-tenant-deposit";
 import { tenantPayee } from "./payee";
 import { tenantPayeeDisplay, type PayeeAccount } from "./payee-rules";
 import { tenantPaymentHistory } from "./tenant-payment-history";
 import { tenantPayRead } from "./b090-tenant-pay-reader";
 import { lateBillNote, tenantReportRedo } from "./b090-tenant-home-rules";
 import { tenantReportEditEnabledForOrg } from "./b117-report-change";
-import { payHistoryLines, tenantPayState, type OwnPendingReport, type PayHistoryLine, type TenantPayState } from "./b090-tenant-pay-rules";
+import { payHistoryLines, tenantPayState, type OwnPendingReport, type PayHistoryLine, type StoppedBill, type TenantPayState } from "./b090-tenant-pay-rules";
 import { endedLeaseHome } from "../lib/tenant-pay-home";
 import type { Session } from "./types";
 
@@ -31,6 +32,8 @@ export type TenantPayView =
   | {
     state: "ready"; currency: string; detail?: TenantBillDetail; /** MGT-203-AC1 */ lateDay?: number; pay: TenantPayState; today: string; lastLast5: string | null;
     redo: { reason: string | null } | null; account: TenantPayAccount | null; history: PayHistoryLine[]; ownOnly?: boolean; olderMonths: boolean;
+    /** MGT-204-AC7a: all of it is reported, and not by the reader. */
+    othersReport?: true;
     /** B-117 TEN-53-AC8: the caller's own waiting reports (修改／撤回, edit prefill). */
     ownPending?: OwnPendingReport[];
     /** B-117 gate (brand_v3 + tenant_report_edit, fail closed): OFF shows no 修改／撤回 and no edit or withdraw screen. */
@@ -38,9 +41,11 @@ export type TenantPayView =
     noticeMonth?: number;
     /** TEN-59-AC1: the ended lease's own page; its links and forms lead back there. Absent on 繳款. */
     home?: string;
+    /** TEN-59-AC2: bills no longer asked for; only when there are any. */
+    stopped?: StoppedBill[];
   };
 
-type Deps = { read?: typeof tenantPayRead; history?: typeof tenantPaymentHistory; payee?: typeof tenantPayee; editEnabled?: (orgId: string) => Promise<boolean> };
+type Deps = { depositRest?: typeof tenantDepositRest; read?: typeof tenantPayRead; history?: typeof tenantPaymentHistory; payee?: typeof tenantPayee; editEnabled?: (orgId: string) => Promise<boolean> };
 
 function accountOf(account: PayeeAccount, number: string): TenantPayAccount {
   const text = (v: unknown) => typeof v === "string" && v.trim() ? v.trim() : null;
@@ -68,7 +73,7 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
     if (history.state !== "ready" || !history.turn) return { state: "error", ...home };
     // The shared reader keeps an ended lease read-only (its older page); here an open bill decides, as in the database.
     const open = ended && facts.bill.balanceMinor > 0;
-    const detail = tenantBillDetail(facts.bill, facts.facts, history, leaseId);
+    const detail = await withDepositRest(tenantBillDetail(facts.bill, facts.facts, history, leaseId), session, leaseId, deps.depositRest);
     const pay = tenantPayState(facts.bill, facts.facts, history.lease.canReport || open);
     const lateDay = lateBillNote(pay.headline, facts.facts);
     // TEN-52-AC5: a failed payee read shows the error in that card only, never a wrong account.
@@ -95,7 +100,9 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
     return {
       state: "ready", currency: facts.bill.currency, pay, ...(detail && { detail }), ...(lateDay && { lateDay }), today: facts.pay.today, lastLast5: facts.pay.lastLast5, redo, account,
       // TEN-52-AC3: complete month totals from the v3 reader's SQL aggregate, never from the paged report list.
-      history: payHistoryLines(facts.pay.months, facts.pay.billMonths), ...(facts.pay.ownOnly && { ownOnly: true }), olderMonths: facts.pay.olderMonths, ownPending: facts.pay.ownPending ?? [],
+      // MGT-204-AC7a: once somebody else reported all of it, a month whose own reports were withdrawn doesn't ask for it either.
+      history: payHistoryLines(facts.pay.months, facts.facts.othersReport ? facts.pay.billMonths.filter(bill => bill.state === "paid") : facts.pay.billMonths), ...(facts.pay.ownOnly && { ownOnly: true }), ...(facts.facts.othersReport && { othersReport: true as const }), olderMonths: facts.pay.olderMonths, ownPending: facts.pay.ownPending ?? [],
+      ...(facts.pay.stopped?.length && { stopped: facts.pay.stopped }),
       editEnabled, ...(noticeMonth ? {noticeMonth}:{}), ...home,
     };
   } catch (error) {

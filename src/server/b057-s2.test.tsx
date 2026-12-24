@@ -131,6 +131,16 @@ test("S2 R10-DISPATCH-LINK: 「已派給{廠商}」, the 0-outbound line, the li
   assert.match(html, /class="btn pri" data-testid="ops-copy-link">複製連結</);
   assert.match(html, /readOnly=""|readonly=""/); assert.match(html, /value="http:\/\/localhost\/v\/abc"/);
 });
+test("MGT-184-AC8: a vendor who can't open the job: one sentence, no link and no button", () => {
+  for (const [locale, title, says] of [["zh-TW", "已派給Synthetic vendor", "Synthetic vendor目前無法用連結查看本案，也不會收到通知，請直接聯絡。"],
+    ["en", "Assigned to Synthetic vendor", "Synthetic vendor can&#x27;t open this work order with a link right now and won&#x27;t be notified. Please contact them directly."]] as const) {
+    const html = renderToStaticMarkup(<DispatchedDrawer locale={locale} closeHref="/m/tickets" dispatched={{ vendor: "Synthetic vendor", link: null }} />);
+    assert.ok(html.includes(title) && html.includes(`<p data-testid="ops-vendor-unreachable">${says}</p>`), html);
+    assert.doesNotMatch(html, /ops-copy-link|<input|系統不會代你寄出|does not send the link/);
+    const open = renderToStaticMarkup(<DispatchedDrawer locale={locale} closeHref="/m/tickets" dispatched={{ vendor: "Synthetic vendor", link: "http://localhost/v/abc" }} />);
+    assert.ok(open.includes(title) && open.includes("ops-copy-link") && !open.includes(says));
+  }
+});
 test("MGT-116-AC7: share only on tap, URL only; cancellation and denied copy keep a manual path", async () => {
   const link = "https://example.test/v/synthetic";
   const shares: ShareData[] = [];
@@ -243,6 +253,10 @@ test("/m/tickets v2 flag OFF matches the base page; v3 uses the assigned contact
       "@/server/b057-daily-ops-flags": { dailyOpsPanelEnabledForOrg: async () => { trace.push("flag"); return ops; } },
       "@/components/v3/m/tickets/ops-page": { RepairsV3Page: () => { trace.push("v3"); return <div data-v3 />; } },
       "@/components/v3/m/tickets/ops": { RepairsLoading: () => <div data-loading /> },
+      // MGT-205: with tenant_visit OFF the form is the one above; its ON path is in staff-visit-answer.test.tsx.
+      "@/components/v3/m/tickets/new-repair-form": { StaffRepairForm: () => assert.fail("tenant_visit is OFF") },
+      "@/server/staff-visit-actions": { actionStaffRepair: "/staff-repair" },
+      "@/server/staff-visit-answer": { staffAnswerFormOn: async () => false, leaseTenants: async () => assert.fail("tenant_visit is OFF") },
     }).default as (p: unknown) => Promise<React.ReactElement>;
     return { html: renderToStaticMarkup(await page({ searchParams: Promise.resolve(query) })), trace };
   };

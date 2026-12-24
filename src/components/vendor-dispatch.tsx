@@ -5,7 +5,7 @@ import { formatDate, moneyLabel } from "@/server/format";
 import type { CalendarMode } from "@/server/types";
 import type { VendorChoice, VendorDispatchView } from "@/server/vendor-repair";
 import { VENDOR_CATEGORIES, VENDOR_CATEGORY_KEY, VENDOR_LINK_DAYS, vendorMenuLabel } from "@/server/vendor-repair-rules";
-import { vendorLinkCopy } from "@/i18n/lanes/vendor-link";
+import { vendorLinkCopy, vendorUnreachable } from "@/i18n/lanes/vendor-link";
 import { actionApproveVendorSharing } from "@/server/vendor-link-actions";
 import { VendorLinkField } from "./vendor-link-field";
 
@@ -60,9 +60,11 @@ export function VendorDispatch({
             ? t("i_vendor_confirmed")
             : job.revoked
               ? t("i_vendor_status_revoked")
-              : job.linkOpen
-                ? t("i_vendor_status_open", { when })
-                : t("i_vendor_status_expired")}
+              : job.unreachable
+                ? vendorUnreachable(locale, job.vendorName)
+                : job.linkOpen
+                  ? t("i_vendor_status_open", { when })
+                  : t("i_vendor_status_expired")}
         </p>
       ) : null}
       {job ? (
@@ -80,7 +82,7 @@ export function VendorDispatch({
           <VendorLinkField url={job.link} copyLabel={t("i_vendor_copy")} copiedLabel={t("i_vendor_copied")} />
         </>
       ) : null}
-      {canDispatch && job?.linkOpen && job.sharing ? (
+      {canDispatch && job?.linkOpen && !job.unreachable && job.sharing ? (
         <form action={actionApproveVendorSharing} data-testid="vendor-sharing-form" style={{ marginTop: 16 }}>
           <input type="hidden" name="ticketId" value={ticketId} />
           <input type="hidden" name="jobId" value={job.jobId} />

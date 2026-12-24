@@ -46,12 +46,14 @@ test("synthetic notifications are independently read in four actual portals",asy
   if(!l) throw new Error("Synthetic linked lease unavailable");
   await c.query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='notification_center_v2'`,[ORG_ID]);
   await c.query(`UPDATE platform_settings SET value='{"enabled":false,"allowed_org_ids":[]}'::jsonb WHERE key IN ('rent_reminders_v2','payment_results_v2')`);
-  await c.query(`UPDATE organizations SET feature_flags=(feature_flags-'rent_reminders_v2'-'payment_results_v2') || '{"notification_center_v2":true,"vendor_link":false}'::jsonb,plan_tier='beta' WHERE id=$1`,[ORG_ID]);
+  await c.query(`UPDATE organizations SET feature_flags=(feature_flags-'rent_reminders_v2'-'payment_results_v2') || '{"notification_center_v2":true,"vendor_link":true}'::jsonb,plan_tier='beta' WHERE id=$1`,[ORG_ID]);
+  // VEN-01: the vendor's page shows the repair and its bell only for a link that staff shared.
+  await c.query(`INSERT INTO platform_settings(key,value) VALUES('vendor_link',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`,[ORG_ID]);
   const member=(await c.query<{id:string}>(`SELECT id::text FROM org_members WHERE org_id=$1 AND user_id=$2 AND status='active'`,[ORG_ID,USERS.manager])).rows[0].id;
   const vendor=(await c.query<{id:string}>(`INSERT INTO contacts(org_id,is_vendor,display_name,phone_e164) VALUES($1,true,'Synthetic vendor','+886900111222') RETURNING id::text`,[ORG_ID])).rows[0].id;
   const ticket=(await c.query<{id:string}>(`INSERT INTO maintenance_tickets(org_id,ticket_number,property_id,lease_id,title,status,reported_by_user,reported_by_contact_id,assigned_vendor_contact_id) VALUES($1,987654,$2,$3,'Synthetic','open',$4,$5,$6) RETURNING id::text`,[ORG_ID,l.property,l.lease,USERS.tenant,l.tenant,vendor])).rows[0].id;
   const token=newVendorToken();
-  const job=(await c.query<{id:string;created_at:string}>(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,vendor_contact_id) VALUES($1,$2,'Synthetic','+886900111222','day',$3,clock_timestamp()+interval '1 hour',$4) RETURNING id::text,created_at::text`,[ORG_ID,ticket,hashVendorToken(token),vendor])).rows[0];
+  const job=(await c.query<{id:string;created_at:string}>(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,vendor_contact_id,sharing_approved_at) VALUES($1,$2,'Synthetic','+886900111222','day',$3,clock_timestamp()+interval '1 hour',$4,clock_timestamp()) RETURNING id::text,created_at::text`,[ORG_ID,ticket,hashVendorToken(token),vendor])).rows[0];
   await c.query('BEGIN');
   const source=(await c.query<{id:string;created_at:string}>(`INSERT INTO app.b010_source_events(org_id,lease_id,invoice_id,kind,occurrence_key,local_date) VALUES($1,$2,$3,'rent_due',$4,current_date) RETURNING id::text,created_at::text`,[ORG_ID,l.lease,l.invoice,randomUUID()])).rows[0];
   const bill=(await c.query<{id:string}>(`INSERT INTO app.b028_center_events(org_id,kind,b010_event_id,occurred_at) VALUES($1,'rent_due',$2,$3) RETURNING id::text`,[ORG_ID,source.id,source.created_at])).rows[0].id;
@@ -159,12 +161,14 @@ test("OFF matrix: four portals hide the center, 404 the route and write no marke
     JOIN contacts oc ON oc.id=po.owner_contact_id JOIN invoices i ON i.lease_id=l.id WHERE l.org_id=$1 AND ct.user_id=$2 AND oc.user_id=$3 LIMIT 1`,[ORG_ID,USERS.tenant,USERS.owner])).rows[0];
   if(!l) throw new Error("Synthetic linked lease unavailable");
   await c.query(`UPDATE platform_settings SET value='{"enabled":false,"allowed_org_ids":[]}'::jsonb WHERE key IN ('rent_reminders_v2','payment_results_v2')`);
-  await c.query(`UPDATE organizations SET feature_flags=(feature_flags-'rent_reminders_v2'-'payment_results_v2') || '{"notification_center_v2":true,"vendor_link":false}'::jsonb,plan_tier='beta' WHERE id=$1`,[ORG_ID]);
+  await c.query(`UPDATE organizations SET feature_flags=(feature_flags-'rent_reminders_v2'-'payment_results_v2') || '{"notification_center_v2":true,"vendor_link":true}'::jsonb,plan_tier='beta' WHERE id=$1`,[ORG_ID]);
+  // VEN-01: the vendor's page shows the repair and its bell only for a link that staff shared.
+  await c.query(`INSERT INTO platform_settings(key,value) VALUES('vendor_link',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`,[ORG_ID]);
   const member=(await c.query<{id:string}>(`SELECT id::text FROM org_members WHERE org_id=$1 AND user_id=$2 AND status='active'`,[ORG_ID,USERS.manager])).rows[0].id;
   const vendor=(await c.query<{id:string}>(`INSERT INTO contacts(org_id,is_vendor,display_name,phone_e164) VALUES($1,true,'Synthetic OFF vendor','+886900111223') RETURNING id::text`,[ORG_ID])).rows[0].id;
   const ticket=(await c.query<{id:string}>(`INSERT INTO maintenance_tickets(org_id,ticket_number,property_id,lease_id,title,status,reported_by_user,reported_by_contact_id,assigned_vendor_contact_id) VALUES($1,987656,$2,$3,'Synthetic OFF','open',$4,$5,$6) RETURNING id::text`,[ORG_ID,l.property,l.lease,USERS.tenant,l.tenant,vendor])).rows[0].id;
   const token=newVendorToken();
-  const job=(await c.query<{id:string;created_at:string}>(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,vendor_contact_id) VALUES($1,$2,'Synthetic','+886900111223','day',$3,clock_timestamp()+interval '1 hour',$4) RETURNING id::text,created_at::text`,[ORG_ID,ticket,hashVendorToken(token),vendor])).rows[0];
+  const job=(await c.query<{id:string;created_at:string}>(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,vendor_contact_id,sharing_approved_at) VALUES($1,$2,'Synthetic','+886900111223','day',$3,clock_timestamp()+interval '1 hour',$4,clock_timestamp()) RETURNING id::text,created_at::text`,[ORG_ID,ticket,hashVendorToken(token),vendor])).rows[0];
   await c.query('BEGIN');
   const source=(await c.query<{id:string;created_at:string}>(`INSERT INTO app.b010_source_events(org_id,lease_id,invoice_id,kind,occurrence_key,local_date) VALUES($1,$2,$3,'rent_due',$4,current_date) RETURNING id::text,created_at::text`,[ORG_ID,l.lease,l.invoice,randomUUID()])).rows[0];
   const bill=(await c.query<{id:string}>(`INSERT INTO app.b028_center_events(org_id,kind,b010_event_id,occurred_at) VALUES($1,'rent_due',$2,$3) RETURNING id::text`,[ORG_ID,source.id,source.created_at])).rows[0].id;

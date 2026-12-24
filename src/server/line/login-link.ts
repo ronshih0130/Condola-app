@@ -8,6 +8,7 @@ import { lineAuthorizationUrl } from "./oauth-authorize";
 import { brandV2Enabled } from "../brand-v2";
 import { inviteBrandV3 } from "../invite-brand";
 import { finishVendorFlowOn, vendorScopeOn } from "./vendor-scope";
+import { vendorLinkEnabledOn } from "../vendor-repair";
 import { hashVendorToken, vendorTokenAcceptable } from "../vendor-repair-rules";
 import { randomBytes } from "node:crypto";
 import type { Client } from "pg";
@@ -21,12 +22,19 @@ import { JOIN_GATE_SQLSTATE } from "../join-records";
 import { acceptedInviteLandingOn } from "../signing-invite";
 import { lockActive } from "../lockout";
 import { passwordAcceptable } from "../password";
-import { clearSecondStep, reserveSecondStepApart } from "../second-step-limit";
+import { HOLD_LIMIT, lockPersonOn } from "../person-lock";
+import { shownTerms } from "../shown-terms";
+import { requireShownTerms } from "./line-terms";
+import { clearSecondStep, countingSecondStep, reserveSecondStep, secondStepCounted, SecondStepUncounted } from "../second-step-limit";
 import { verifyTotp } from "../totp";
 import { readLineConfig } from "./config";
 import type { SecretResolver } from "./webhook";
 import { providerUserHash } from "./identity-hash";
+import { finishAfterResponse } from "../after-response";
+import { linePermissions } from "../../lib/line-permissions";
 import { rememberVerifiedRecipientOn } from "./recipient";
+import { applyFriendshipOn, askFriendship, createLineFriendship, friendCheckOn, friendPromptOn, pageFriendship, type LineFriendship } from "./friend-check";
+import { decryptRecipient, encryptRecipient } from "./recipient-crypto";
 import { equalHash, lineHash, LineError, rejectLine, returnPath, type LinePersona, verifyLoginToken } from "./login-token";
 
 export const randomProof = () => randomBytes(32).toString("base64url");
@@ -50,11 +58,13 @@ export type Channel = { mode: LiffMode; id: string; login_channel_id: string; lo
 type Invite = { id: string; org_id: string; contact_id: string; kind: LinePersona; code_hash: string;
  status: string; expires_at: Date; email: string | null; lease_id: string | null };
 type Account = { id: string; email: string; email_confirmed_at: Date | null; has_password: boolean; matches: boolean };
-export type AuthInput = { email?: string; password?: string; secondFactor?: string; sessionToken?: string };
+/** `shownTerms` comes with `portalConsent`: checksums of the texts the page showed. */
+export type AuthInput = { email?: string; password?: string; secondFactor?: string; sessionToken?: string; shownTerms?: string };
 
 /** Uses the existing local DB auth/provisioning helpers. No GoTrue or provider calls. */
 export async function lineTransaction<T>(fn: (c: Client) => Promise<T>): Promise<T> {
- return withClient(async c => {
+ return countingSecondStep(use => withClient(async c => {
+  use(c);
   try {
    await c.query("BEGIN");
    await c.query("SET LOCAL statement_timeout='8s'");
@@ -62,8 +72,8 @@ export async function lineTransaction<T>(fn: (c: Client) => Promise<T>): Promise
    const result = await fn(c);
    await c.query("COMMIT"); return result;
   } catch (error) {
-   await c.query("ROLLBACK");
-   if (error instanceof LineError) throw error;
+   await c.query("ROLLBACK").catch(() => {});
+   if (error instanceof LineError || error instanceof SecondStepUncounted) throw error;
    const db = error as { code?: string; message?: string };
    if (db.code === "P0033" && ["not_found", "identity_conflict", "already_consumed", "consent_required"].includes(db.message ?? "")) {
     throw new LineError(db.message === "not_found" ? 404 : db.message === "consent_required" ? 403 : 409, db.message!);
@@ -73,7 +83,7 @@ export async function lineTransaction<T>(fn: (c: Client) => Promise<T>): Promise
    if (db.code === "23505" || db.code === "23514") throw new LineError(409, "identity_conflict");
    throw new LineError(503, "line_unavailable");
   }
- });
+ }), (userId, step) => withClient(c => reserveSecondStep(c, userId, step)).catch(() => rejectLine(503, "line_unavailable")));
 }
 export async function channelOn(c: Client, orgId: string, persona: LinePersona, legacy = false): Promise<Channel> {
  if (!readLineConfig().platformEnabled) rejectLine(404, "not_found");
@@ -87,7 +97,8 @@ export async function channelOn(c: Client, orgId: string, persona: LinePersona, 
  if (row.mode === "unified" && !row.liff_id) rejectLine(503, "line_unavailable");
  return row;
 }
-export async function sessionOn(c: Client, token?: string, recent = false) {
+/** The session row is held (`hold`) only by those who start or end no session, or who hold the person already (person-lock.ts). */
+export async function sessionOn(c: Client, token?: string, recent = false, hold = true) {
  if (!token) return null;
  const row = (await c.query<{ id: string; user_id: string }>(`SELECT s.id,s.user_id FROM auth_sessions s
   JOIN auth.users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
@@ -99,7 +110,7 @@ export async function sessionOn(c: Client, token?: string, recent = false) {
     AND (r.mfa_verified OR (NOT coalesce(m.enabled,false) AND NOT EXISTS (
      SELECT 1 FROM org_members om JOIN organizations o ON o.id=om.org_id
      WHERE om.user_id=u.id AND om.status='active' AND o.settings->>'require_2fa'='true')))
-  )) FOR SHARE OF s`, [lineHash(token), recent])).rows[0];
+  ))${hold ? " FOR SHARE OF s" : ""}`, [lineHash(token), recent])).rows[0];
  return row ?? null;
 }
 export async function inviteOn(c: Client, id: string, hash: string): Promise<Invite> {
@@ -253,8 +264,8 @@ async function admitFlowOn(c: Client, f: LineFlow, proof: BrowserProof) {
   await c.query("UPDATE app.b033_line_flows SET attempts=attempts+1 WHERE id=$1", [f.id]);
 }
 // Request-local only: never persist a raw subject on a pending flow or expose it
-// through a returned flow object. Cross-request OAuth accept without a fresh
-// verified token deliberately waits for the next verified event.
+// through a returned flow object. Between LINE's answer and the join, two requests of one
+// browser, it travels sealed in that browser's own cookie: sealSubject and restoreSubjectOn.
 const verifiedSubjects = new WeakMap<LineFlow, { subject: string; providerId: string; identityPepper: string }>();
 export async function refreshVerifiedRecipientOn(c: Client, f: LineFlow) {
  const verified = verifiedSubjects.get(f);
@@ -263,6 +274,20 @@ export async function refreshVerifiedRecipientOn(c: Client, f: LineFlow) {
  await rememberVerifiedRecipientOn(c, {
   ...verified, orgId: f.org_id, channelId: f.line_channel_id, contactId: f.contact_id, persona: f.persona,
  });
+}
+/** Sealed as the stored address is, bound to this provider and this person. Without the key there is nothing to carry. */
+async function sealSubject(f: LineFlow) {
+ const verified = verifiedSubjects.get(f);
+ return verified && f.verified_hash ? await encryptRecipient(verified.subject, { providerId: verified.providerId, providerUserHash: f.verified_hash }) : null;
+}
+/** A seal that is missing, damaged or of another person changes nothing: the join goes on as without it. */
+export async function restoreSubjectOn(c: Client, f: LineFlow, sealed: string | undefined, resolve: SecretResolver) {
+ if (!sealed || !f.verified_hash || verifiedSubjects.has(f)) return;
+ const ch = await channelOn(c, f.org_id, f.persona);
+ const subject = await decryptRecipient(sealed, { providerId: ch.line_provider_id, providerUserHash: f.verified_hash });
+ const secrets = subject ? await resolve(ch.login_channel_secret_ref) : null;
+ if (!subject || !secrets?.identityPepper || providerUserHash(ch.line_provider_id, subject, secrets.identityPepper) !== f.verified_hash) return;
+ verifiedSubjects.set(f, { subject, providerId: ch.line_provider_id, identityPepper: secrets.identityPepper });
 }
 
 export async function verifyFlowOn(c: Client, f: LineFlow, idToken: string, resolve: SecretResolver, oauth = false) {
@@ -282,7 +307,7 @@ export async function verifyFlowOn(c: Client, f: LineFlow, idToken: string, reso
 export async function credentialsOn(c: Client, userId: string, input: AuthInput, requirePassword = true, opts: { linkedLine?: boolean } = {}) {
  const account = (await c.query<Account>(`SELECT id,email,email_confirmed_at,
   encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,
-  encrypted_password=crypt($2,encrypted_password) AS matches FROM auth.users WHERE id=$1 FOR UPDATE`, [userId, input.password ?? ""])).rows[0];
+  encrypted_password=crypt($2,encrypted_password) AS matches,${HOLD_LIMIT} FROM auth.users WHERE id=$1 FOR NO KEY UPDATE`, [userId, input.password ?? ""])).rows[0];
  const attempts = (await c.query("SELECT locked_until FROM auth_login_attempts WHERE email=(SELECT email FROM auth.users WHERE id=$1)", [userId])).rows[0];
  // Ron 12/06: a linked LINE identity is a valid sign-in on its own (any one or more of email+password, email code, LINE, Google).
  const linkedMinted = opts.linkedLine && !requirePassword && mintedLoginEmail(account?.email ?? "");
@@ -294,7 +319,7 @@ export async function credentialsOn(c: Client, userId: string, input: AuthInput,
  if (mfa?.enabled || required) {
   if (!mfa?.enabled || !mfa.totp_secret || !input.secondFactor) rejectLine(401, "reauth_required");
   // One count per person with the web sign-in. While they wait, no code is read.
-  if (!await reserveSecondStepApart(userId, "2fa")) rejectLine(429, "rate_limited");
+  if (!secondStepCounted(c, userId, "2fa")) rejectLine(429, "rate_limited");
   if (!verifyTotp(mfa.totp_secret, input.secondFactor)) rejectLine(401, "reauth_required");
   await clearSecondStep(c, userId, "2fa");
  }
@@ -311,9 +336,11 @@ export async function stepUpLine(input: AuthInput & { orgId: string; persona: Li
  });
  return lineTransaction(async c => {
   await channelOn(c, input.orgId, input.persona);
+  const seen = await sessionOn(c, input.sessionToken, false, false);
+  if (!seen) rejectLine(401, "reauth_required");
+  const account = await credentialsOn(c, seen.user_id, input);
   const session = await sessionOn(c, input.sessionToken);
   if (!session) rejectLine(401, "reauth_required");
-  const account = await credentialsOn(c, session.user_id, input);
   await c.query(`INSERT INTO app.b033_line_stepups(session_id,authenticated_at,mfa_verified,credential_hash)
    SELECT $1,clock_timestamp(),$3,encode(digest(u.encrypted_password||coalesce(m.totp_secret,'')||coalesce(m.enabled,false)::text,'sha256'),'hex')
    FROM auth.users u LEFT JOIN user_mfa m ON m.user_id=u.id WHERE u.id=$2
@@ -382,8 +409,11 @@ async function reusableLineSessionOn(c: Client, sessionId: string, f: LineFlow, 
        AND o.state='active' AND o.generation=$4::bigint AND o.principal_snapshot=$7::uuid AND o.live_user_id=$7::uuid)) AS reusable
   FROM auth_sessions s WHERE s.id=$1::uuid`, [sessionId, f.verified_hash, owner, generation, f.persona, f.org_id, userId])).rows[0];
 }
+/** The canonical lock of a LINE account. It comes before its identity row and before the person (person-lock.ts). */
+export const lockLineAccountOn = (c: Client, hash: string) => c.query("SELECT app.lock_line_owner('line',$1)", [hash]);
 export async function lineSessionOn(c: Client, f: LineFlow, userId: string, identityId: string, meta: RequestMeta, sessionToken?: string) {
  if (f.kind === "esign_identity") rejectLine(404, "not_found");
+ await lockPersonOn(c, userId);
  const existing = await sessionOn(c, sessionToken);
  if (existing && existing.user_id !== userId) rejectLine(409, "account_mismatch");
  // Reuse a valid same-user LINE session across entry and QR/invite paths. Never mint a second one.
@@ -419,26 +449,32 @@ export async function sessionFromFlowOn(c: Client, f: LineFlow, meta: RequestMet
  if (f.return_path === "/v/link") {
   // B101 only accepts the existing OAuth state/nonce/PKCE path; no bare LIFF ID-token binding.
   const result = (await c.query<{ result: { userId: string; identityId: string } }>(
-   "SELECT app.b101_match($1,$2) result", [f.id, brandV2Enabled()])).rows[0].result;
+   `SELECT ${HOLD_LIMIT}, app.b101_match($1,$2) result`, [f.id, brandV2Enabled()])).rows[0].result;
   await credentialsOn(c, result.userId, auth, false);
   const existing = await sessionOn(c, auth.sessionToken);
   if (existing && existing.user_id !== result.userId) rejectLine(409, "account_mismatch");
   const review = async (action: "list" | "skip") => (await c.query<{ result: { jobs: unknown[]; userId: string; identityId: string; orgId: string } }>(
-   "SELECT app.b101_review($1,$2,$3,NULL) result", [f.id, brandV2Enabled(), action])).rows[0].result;
+   `SELECT ${HOLD_LIMIT}, app.b101_review($1,$2,$3,NULL) result`, [f.id, brandV2Enabled(), action])).rows[0].result;
+  const signedIn = async (who: { userId: string; identityId: string; orgId: string }) => {
+   const token = await lineSessionOn(c, f, who.userId, who.identityId, meta, auth.sessionToken);
+   // B026 portal path. B-063: /vendor-account itself is the workbench (V-HOME) when it is open for that org.
+   return { next: await consentNextOn(c, who.userId, { persona: "vendor", return_path: "/vendor-account" }), token, orgId: who.orgId, persona: f.persona };
+  };
+  // VEN-01: while the company's vendor_link is not in effect there is no list to confirm: the vendor is signed in and nothing
+  // is linked. b101_match holds the company's and the list's rows, so the answer cannot change before this transaction ends.
+  if (!(await vendorLinkEnabledOn(c, f.org_id))) return signedIn({ ...result, orgId: f.org_id });
   // VEN-15-AC3/AC4: ANY sign-in (first or repeat) with open, not-yet-linked jobs shows V-LINK; nothing is linked and
   // no session is issued until the vendor confirms there (POST /v/link).
   if ((await review("list")).jobs.length) return { next: "/v/link" };
   // Zero candidates: nothing was shown, so nothing is confirmed. "skip" writes no job link or line_confirmed event.
   const closed = await review("skip");
-  const token = await lineSessionOn(c, f, closed.userId, closed.identityId, meta, auth.sessionToken);
-  // B026 portal path. B-063: /vendor-account itself is the workbench (V-HOME) when it is open for that org.
-  return { next: await consentNextOn(c, closed.userId, { persona: "vendor", return_path: "/vendor-account" }), token, orgId: closed.orgId, persona: f.persona };
+  return signedIn(closed);
  }
  const job = await finishVendorFlowOn(c, f);
  if (job) return job;
  // B-041 S-a2.3: canonical provider/hash lock BEFORE the identity row (canonical -> identity, as app.b033_link);
  // lineSessionOn's b033_liff_remember then only re-enters it.
- if (f.verified_hash) await c.query("SELECT app.lock_line_owner('line',$1)", [f.verified_hash]);
+ if (f.verified_hash) await lockLineAccountOn(c, f.verified_hash);
  const ident = (await c.query(`SELECT * FROM app.b033_line_identities WHERE line_channel_id=$1 AND provider_user_hash=$2 FOR UPDATE`,
   [f.line_channel_id, f.verified_hash])).rows[0];
  const link = ident && (await c.query(`SELECT l.id FROM line_account_links l WHERE l.login_identity_id=$1
@@ -469,8 +505,10 @@ export async function exchangeLineSession(handle: string, proof: BrowserProof, i
   return result;
  });
 }
-export async function acceptLineLink(input: AuthInput & { flow: string; idToken?: string; emailCode?: string; consentTextKey?: string; portalConsent?: string; orgId?: string; contactId?: string },
+export async function acceptLineLink(input: AuthInput & { flow: string; idToken?: string; sealedSubject?: string; emailCode?: string; consentTextKey?: string; portalConsent?: string; orgId?: string; contactId?: string },
  proof: BrowserProof, resolve: SecretResolver, meta: RequestMeta, purpose: "invite" | "bind", ticks?: PhoneTicks) {
+ // Nobody accepts a text other than the one they were shown. Compared before an attempt, a code or LINE's answer is used.
+ if (purpose === "invite" && (ticks || input.portalConsent === "true")) await requireShownTerms(ticks ? ticks.shown : input.shownTerms);
  if (purpose === "invite" && !ticks) {
   const emailJoin = await acceptInviteEmailCode(input, proof, resolve, meta);
   if (emailJoin) return emailJoin;
@@ -494,9 +532,12 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
       && (!f.contact_id || !await portalTenantPartyAllowedOn(c, f.org_id, invitation?.lease_id, f.contact_id, false, undefined, invitation?.id))) rejectLine(404, "not_found");
   if (input.idToken) await verifyFlowOn(c, f, input.idToken, resolve);
   if (!f.verified_hash) rejectLine(401, "invalid_line_token");
+  await restoreSubjectOn(c, f, input.sealedSubject, resolve);
+  await lockLineAccountOn(c, f.verified_hash);
   let joinedWithoutCredentials = false;
   let userId = f.user_id;
-  const session = await sessionOn(c, input.sessionToken, purpose === "bind");
+  // A join reads it only: lineSessionOn reads it again under the person's lock. A bind starts no session and holds it.
+  const session = await sessionOn(c, input.sessionToken, purpose === "bind", purpose === "bind");
   if (purpose === "bind") {
    if (!session || session.user_id !== userId) rejectLine(401, "reauth_required");
    if ((await c.query("SELECT app.b033_contact_user($1,$2,$3) AS id", [f.org_id, f.contact_id, f.persona])).rows[0].id !== userId) rejectLine(404, "not_found");
@@ -526,8 +567,8 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
     if (!target || input.email && normalizeEmail(input.email) !== target) rejectLine(409, "account_mismatch");
     if (mintedLoginEmail(target)) await refuseToCompany();
     const account = (await c.query<Account & JoinAccount>(joinEnabled
-     ? `SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at FROM auth.users WHERE lower(${pinnedEmail ? "btrim(email)" : "email"})=lower($1) FOR UPDATE`
-     : "SELECT id,email,email_confirmed_at FROM auth.users WHERE lower(email)=lower($1) FOR UPDATE", [target])).rows[0];
+     ? `SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at,${HOLD_LIMIT} FROM auth.users WHERE lower(${pinnedEmail ? "btrim(email)" : "email"})=lower($1) FOR UPDATE`
+     : `SELECT id,email,email_confirmed_at,${HOLD_LIMIT} FROM auth.users WHERE lower(email)=lower($1) FOR UPDATE`, [target])).rows[0];
     const branch = joinEnabled ? await inviteJoinBranchOn(c, f, contact.user_id, account, pinnedEmail) : "existing";
     joinedWithoutCredentials = branch !== "existing";
     if (account) {
@@ -570,6 +611,7 @@ export async function finishInviteLinkOn(c: Client, f: LineFlow, userId: string,
  consentTextKey: string, meta: RequestMeta, sessionToken?: string, joinedWithoutCredentials = false, agreedAt?: Date) {
   if (invitation && await lineLinkedToAnother(c, f, userId)) throw new LineError(409, "identity_conflict", undefined, true);
   const linkId = (await c.query("SELECT app.b033_link($1,$2,$3,$4) AS id", [f.id, f.verified_hash, userId, consentTextKey])).rows[0].id as string;
+  await applyFriendshipOn(c, f);
   await refreshVerifiedRecipientOn(c, f);
   if (invitation) {
    await c.query("UPDATE invitations SET status='accepted',accepted_by=$2,accepted_at=now() WHERE id=$1", [invitation.id, userId]);
@@ -621,18 +663,18 @@ export async function inviteJoinViewOn(c: Client, handle: string, proof: Browser
  if (mintedLoginEmail(contact.login_email ?? "")) {
   if (!await mintedWizardJoinOn(c, f, contact.user_id, contact.login_email)) return { lineJoin: true, joinContactCompany: true };
   const place = await inviteJoinPlaceOn(c, f, invitation.lease_id);
-  return { lineJoin: true, joinWithoutCredentials: true, ...(place ? { joinIdentity: place } : {}) };
+  return { lineJoin: true, joinWithoutCredentials: true, shownTerms: await shownTerms(), ...(place ? { joinIdentity: place } : {}) };
  }
  const pinned = portalShownEmail(contact.login_email, invitation.email ?? contact.email);
  const target = normalizeEmail(pinned || "");
  if (mintedLoginEmail(target ?? "") || (!pinned && (mintedLoginEmail(invitation.email ?? "") || mintedLoginEmail(contact.email ?? "")))) return { lineJoin: true, joinContactCompany: true };
  if (!target) return { lineJoin: true, joinWithoutCredentials: false };
- const account = (await c.query<JoinAccount & Account>(`SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at
+ const account = (await c.query<JoinAccount & Account>(`SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at,${HOLD_LIMIT}
   FROM auth.users WHERE lower(btrim(email))=lower($1) FOR UPDATE`, [target])).rows[0];
  if (contact.user_id && account?.id !== contact.user_id) return { lineJoin: true, joinContactCompany: true };
  const branch = await inviteJoinBranchOn(c, f, contact.user_id, account, pinned);
  const place = await inviteJoinPlaceOn(c, f, invitation.lease_id);
- return { lineJoin: true, joinWithoutCredentials: branch !== "existing",
+ return { lineJoin: true, joinWithoutCredentials: branch !== "existing", shownTerms: await shownTerms(),
   ...(branch === "existing" && account?.email_confirmed_at && !mintedLoginEmail(account.email)
    ? { emailCode: await emailCodeViewOn(c, f, account) } : {}), ...(place ? { joinIdentity: place } : {}) };
 }
@@ -652,11 +694,11 @@ export async function inviteJoinPlaceOn(c: Client, f: LineFlow, leaseId: string 
 }
 
 /** PLT-75: the same create and start transactions, committed together before the anchor is published. */
-export async function preparePhoneLogin(inviteToken: string, proof: BrowserProof, origin: string, retry: boolean, card = false) {
+export async function preparePhoneLogin(inviteToken: string, proof: BrowserProof, origin: string, retry: boolean, card = false, morePermissions = false) {
  return lineTransaction(async c => {
   const created = await createLineFlowOn(c, { purpose: "invite", inviteToken, handoff: "true" }, proof, { phoneInvite: true });
   const state = "p75_" + randomProof();
-  const started = await startLineLoginOn(c, created.flow, proof, origin, { state, retry,
+  const started = await startLineLoginOn(c, created.flow, proof, origin, { state, retry, morePermissions,
    // PLT-76-AC11: a second trip stores no seal and finishes only in its own window.
    ...(card ? {} : { seal: sealPhoneAttempt(phoneSlot(state), inviteToken) }) });
   const recovery = sealPhoneReturn(phoneSlot(state), inviteToken, Date.now(), card ? 2 : 0);
@@ -666,7 +708,7 @@ export async function preparePhoneLogin(inviteToken: string, proof: BrowserProof
 export async function startLineLogin(handle: string, proof: BrowserProof, origin: string) {
  return lineTransaction(c => startLineLoginOn(c, handle, proof, origin));
 }
-async function startLineLoginOn(c: Client, handle: string, proof: BrowserProof, origin: string, phone?: { state: string; retry: boolean; seal?: string }) {
+async function startLineLoginOn(c: Client, handle: string, proof: BrowserProof, origin: string, phone?: { state: string; retry: boolean; seal?: string; morePermissions: boolean }) {
   const f = await flowOn(c, handle, proof, true);
   await checkInviteFlowOn(c, f);
   if (f.oauth_started_at || f.verified_hash) rejectLine(409, "already_consumed");
@@ -676,8 +718,11 @@ async function startLineLoginOn(c: Client, handle: string, proof: BrowserProof, 
    [f.id, lineHash(state), lineHash(nonce), lineHash(verifier), phone?.seal ?? null]);
   const ttl = f.kind === "invite" && f.persona === "tenant" && await lineJoinEnabledOn(c, f.org_id) ? 900 : undefined;
   if (phone && !ttl) rejectLine(404, "not_found");
+  // A phone's invitation page checks this address itself: only a page that knows the full list gets it.
+  const more = (!phone || phone.morePermissions) && await friendCheckOn(c, f.org_id);
   return { joinRecovery: Boolean(ttl), ...(ttl ? { cookieMaxAge: ttl } : {}), url: lineAuthorizationUrl({ channelId: channel.login_channel_id,
-   redirectUri: `${origin}/api/line/login/callback`, state, nonce, verifier, disableAutoLogin: phone?.retry }), verifier };
+   redirectUri: `${origin}/api/line/login/callback`, state, nonce, verifier, disableAutoLogin: phone?.retry, permissions: linePermissions(f.persona, more),
+   addFriend: more && f.kind === "invite" && await friendPromptOn(c, f.org_id) }), verifier };
 }
 /** PLT-75-AC7. Lock the invitation before the flow, as for acceptance. Never admit an
  * exchange, mint a flow, or expose a handle to the returning browser. One attempt at a time:
@@ -719,9 +764,13 @@ export async function recoverPhoneInvite(state: string) {
 }
 
 /** Token-endpoint exchange contract; the live implementation is createLineCodeExchange in oauth-exchange.ts. */
-export type LineCodeExchange = (input: { code: string; verifier: string; redirectUri: string; channelId: string; secretRef: string }) => Promise<string>;
+export type LineCodeExchange = (input: { code: string; verifier: string; redirectUri: string; channelId: string; secretRef: string;
+ /** Only for a question to LINE within this sign-in. Never stored or logged. */
+ onAccessToken?: (token: string) => void }) => Promise<string>;
 export async function callbackLineLogin(input: { flow: string; state: string; code?: string; error?: string; verifier: string; origin: string },
- proof: BrowserProof, resolve: SecretResolver, exchange: LineCodeExchange, meta: RequestMeta, auth: AuthInput) {
+ proof: BrowserProof, resolve: SecretResolver, exchange: LineCodeExchange, meta: RequestMeta, auth: AuthInput, friendship?: LineFriendship) {
+ // LINE's one-time code is spent inside this transaction, so it must never run twice: no authenticator code is taken here (see lineTransaction).
+ auth = { ...auth, secondFactor: undefined };
  const validOAuth = (f: LineFlow) => f.oauth_started_at && equalHash(input.state, f.state_hash) && equalHash(input.verifier, f.pkce_hash);
  if (proof.phoneSlot) {
   // Only a fully authenticated cancellation is free. Commit failed attempts
@@ -751,7 +800,9 @@ export async function callbackLineLogin(input: { flow: string; state: string; co
   });
   await admitFlow(input.flow, proof);
  }
- return lineTransaction(async c => {
+ // Asked after the commit and after the answer to the browser: no transaction is open, and the sign-in never waits for it.
+ let ask: (() => Promise<void>) | undefined;
+ const result = await lineTransaction(async c => {
   const peek = await flowOn(c, input.flow, proof);
   if (peek.invitation_id && peek.invitation_hash) await inviteOn(c, peek.invitation_id, peek.invitation_hash);
   const f = await flowOn(c, input.flow, proof, true);
@@ -763,10 +814,17 @@ export async function callbackLineLogin(input: { flow: string; state: string; co
   if (input.error) { await c.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE id=$1", [f.id]); return { next: "/login" }; }
   if (!input.code || f.verified_hash) rejectLine(409, "already_consumed");
   const ch = await channelOn(c, f.org_id, f.persona);
-  const idToken = await exchange({ code: input.code, verifier: input.verifier, redirectUri: `${input.origin}/api/line/login/callback`,
+  let accessToken = "";
+  const idToken = await exchange({ onAccessToken: token => { accessToken = token; }, code: input.code, verifier: input.verifier, redirectUri: `${input.origin}/api/line/login/callback`,
    channelId: ch.login_channel_id, secretRef: ch.login_channel_secret_ref });
-  await verifyFlowOn(c, f, idToken, resolve, true);
+  const hash = await verifyFlowOn(c, f, idToken, resolve, true), checked = await friendCheckOn(c, f.org_id);
+  if (checked && accessToken) {
+   const verified = verifiedSubjects.get(f)!;
+   ask = () => askFriendship(friendship ?? createLineFriendship(), accessToken, f.id, hash, tx => rememberVerifiedRecipientOn(tx, {
+    ...verified, orgId: f.org_id, channelId: f.line_channel_id, contactId: f.contact_id, persona: f.persona }));
+  }
   if (f.kind !== "login") {
+   const subject = checked ? await sealSubject(f) : null;
    await refreshVerifiedRecipientOn(c, f);
    if (proof.phoneSlot) {
     // The invitation and flow are locked. Recheck both deadlines after provider I/O.
@@ -778,15 +836,42 @@ export async function callbackLineLogin(input: { flow: string; state: string; co
      RETURNING floor(extract(epoch FROM f.expires_at-stamp.t))::int AS ttl`, [f.id]);
     const ttl = renewed.rows[0]?.ttl;
     if (!ttl || ttl < 1) rejectLine(410, "flow_expired");
-    return { next: `/liff?join=${proof.phoneSlot}`, cookieMaxAge: ttl };
+    return { next: `/liff?join=${proof.phoneSlot}`, cookieMaxAge: ttl, subject };
    }
-   return { next: buildLiffFlowPath(f.persona, input.flow, ch.mode) };
+   return { next: buildLiffFlowPath(f.persona, input.flow, ch.mode), subject };
   }
   const result = await sessionFromFlowOn(c, f, meta, auth);
   await refreshVerifiedRecipientOn(c, f);
   if ("action" in result) { await c.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE id=$1", [f.id]); return { next: "/login" }; }
   return result;
  });
+ if (ask) await finishAfterResponse(ask());
+ return result;
+}
+/** How old the page's answer may be when it leaves the page, in milliseconds. */
+const PAGE_ANSWER_MAX_AGE = 10_000;
+/** The age the page sends: whole milliseconds since it asked LINE. Null: missing, negative, unreadable or too old. */
+export const pageAnswerAge = (value: unknown) => typeof value === "string" && /^[0-9]{1,5}$/.test(value) && Number(value) <= PAGE_ANSWER_MAX_AGE ? Number(value) : null;
+/** PLT-55. The page inside LINE asked LINE whether this person has added the official account, and sends yes or no with
+ * the ID token. Checked against the sign-in that this browser holds; any doubt means nothing is written, and the page
+ * is told nothing. LINE's keys are fetched and the answer is written without an open transaction. */
+export async function reportFriendship(handle: string, proof: BrowserProof, idToken: string, friend: boolean, age: number, resolve: SecretResolver) {
+ const known = await lineTransaction(async c => {
+  const f = await flowRowOn(c, handle, false);
+  if (!browserMatches(f, proof) || !f.verified_hash || !await friendCheckOn(c, f.org_id)) return null;
+  const ch = await channelOn(c, f.org_id, f.persona);
+  if (ch.id !== f.line_channel_id) return null;
+  // The answer counts from a minute before the page asked: its way here takes time, and an event that LINE reported since then must stay.
+  const { at } = (await c.query<{ at: Date }>("SELECT clock_timestamp()-$1*interval '1 millisecond'-interval '1 minute' AS at", [age])).rows[0];
+  return { f, ch, at };
+ });
+ if (!known) return;
+ const { f, ch } = known, secrets = await resolve(ch.login_channel_secret_ref);
+ if (!secrets?.secret || !secrets.identityPepper) return;
+ const subject = await verifyLoginToken(idToken, secrets.secret, ch.login_channel_id);
+ if (providerUserHash(ch.line_provider_id, subject, secrets.identityPepper) !== f.verified_hash) return;
+ await pageFriendship({ flow: f.id, identityHash: f.verified_hash, friend, checkedAt: known.at }, c => rememberVerifiedRecipientOn(c, {
+  subject, providerId: ch.line_provider_id, identityPepper: secrets.identityPepper, orgId: f.org_id, channelId: ch.id, contactId: f.contact_id, persona: f.persona }));
 }
 export async function listLineLinks(sessionToken?: string) {
  return lineTransaction(async c => {
@@ -844,15 +929,21 @@ export async function unlinkLine(id: string, sessionToken: string | undefined, r
 export async function revokeLineIdentity(sessionToken?: string, identityId?: string) {
  return lineTransaction(async c => {
   if (!readLineConfig().platformEnabled) rejectLine(404, "not_found");
-  const session = await sessionOn(c, sessionToken, true);
-  if (!session) rejectLine(401, "reauth_required");
+  const seen = await sessionOn(c, sessionToken, true, false);
+  if (!seen) rejectLine(401, "reauth_required");
+  const accounts = (await c.query<{ hash: string }>(`SELECT DISTINCT provider_user_hash AS hash FROM app.b033_line_identities
+   WHERE user_id=$1 AND status='linked' AND ($2::uuid IS NULL OR id=$2) ORDER BY 1`, [seen.user_id, identityId ?? null])).rows;
+  for (const account of accounts) await lockLineAccountOn(c, account.hash);
   const identities = (await c.query(`SELECT * FROM app.b033_line_identities WHERE user_id=$1 AND status='linked'
-   AND ($2::uuid IS NULL OR id=$2) ORDER BY id FOR UPDATE`, [session.user_id, identityId ?? null])).rows;
+   AND ($2::uuid IS NULL OR id=$2) ORDER BY id FOR UPDATE`, [seen.user_id, identityId ?? null])).rows;
   if (identities.length !== 1) rejectLine(404, "not_found");
   const ident = identities[0];
   const links = (await c.query("SELECT * FROM line_account_links WHERE login_identity_id=$1 FOR UPDATE", [ident.id])).rows;
   if (!links.length) rejectLine(404, "not_found");
   for (const link of links) await channelOn(c, link.org_id, link.persona);
+  await lockPersonOn(c, seen.user_id);
+  const session = await sessionOn(c, sessionToken, true);
+  if (!session) rejectLine(401, "reauth_required");
   const recovery = (await c.query(`SELECT email FROM auth.users WHERE id=$1 AND email_confirmed_at IS NOT NULL
    AND encrypted_password IS NOT NULL AND encrypted_password<>''`, [session.user_id])).rows[0];
   if (!recovery || !normalizeEmail(recovery.email) || mintedLoginEmail(recovery.email)) rejectLine(401, "reauth_required");

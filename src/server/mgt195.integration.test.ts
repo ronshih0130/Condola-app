@@ -60,7 +60,14 @@ async function panel(payment: string, s = staff()) {
 }
 const stored = async (payment: string) => (await h.db.query(`SELECT p.status::text, (SELECT count(*)::int FROM payment_allocations a WHERE a.payment_id=p.id) AS bills,
   (SELECT count(*)::int FROM ledger_transactions t WHERE t.source_table='payments' AND t.source_id=p.id) AS ledger FROM payments p WHERE p.id=$1`, [payment])).rows[0];
-const confirm = (payment: string, plan: string | undefined, s = staff()) => confirmPayment(s, payment, { source: "staff_ui", confirmPanel: true, confirmPlan: plan });
+const confirm = (payment: string, plan: string | undefined, s = staff(), recordedShown?: string) => confirmPayment(s, payment, { source: "staff_ui", confirmPanel: true, confirmPlan: plan, recordedShown });
+/** 「是另一筆」 (MGT-226): the tenant sent the same amount twice, so the second one is asked about before it is confirmed. */
+async function confirmAnother(payment: string, plan: string | undefined) {
+  await assert.rejects(confirm(payment, plan), (error: unknown) => error instanceof FlowError && error.key === "errors.paymentMaybeRecorded");
+  const read = await brandPayConfirm(staff(), payment);
+  assert.ok(read.state === "ready" && read.recorded);
+  await confirm(payment, plan, staff(), read.recorded.shown);
+}
 const list = "/m/payments?month=2031-01&tab=yours";
 /** The panel as the page renders it: what it shows, and the fields its button sends. */
 async function shownPanel(payment: string, reject: boolean) {
@@ -118,12 +125,12 @@ test("MGT-195-AC1: if someone confirms another payment first, nothing is saved a
   assert.deepEqual(await stored(mine), { status: "submitted", bills: 0, ledger: 0 });
   const now = (await panel(mine))!;
   assert.deepEqual([shown.bills[0].month, now.bills[0].month], ["2030-12", "2031-01"]);
-  await confirm(mine, now.version);
+  await confirmAnother(mine, now.version);
   assert.deepEqual(await stored(mine), { status: "confirmed", bills: 1, ledger: 1 });
   const third = await f.report(1200000);
   assert.equal(await panel(third), undefined, "no bill is left to take it");
   await assert.rejects(confirm(third, now.version), changed);
-  await assert.rejects(confirm(third, undefined), (error: unknown) => error instanceof FlowError && error.key === "errors.amountTooHigh");
+  await assert.rejects(confirmAnother(third, undefined), (error: unknown) => error instanceof FlowError && error.key === "errors.amountTooHigh");
 });
 
 test("MGT-195-AC1: two people who press at the same moment: one payment is saved, the other sees its new plan first", async () => {
@@ -233,7 +240,7 @@ test("MGT-195-AC2: with the real lists, 待你處理 is kept while another payme
   const one = await f.report(600000), two = await f.report(600000), from = "/m/payments?month=2033-03&tab=yours";
   await confirm(one, (await panel(one))!.version);
   assert.equal(await confirmedHref(staff(), from, one, false), `${from}&confirmed=${one}`);
-  await confirm(two, (await panel(two))!.version);
+  await confirmAnother(two, (await panel(two))!.version);
   // Neither a waiting payment that fits no open bill, nor one of another month, is a reason to stay on this month's list.
   await f.report(500000);
   const other = await lease();

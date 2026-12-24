@@ -31,7 +31,7 @@ function group(over: { reads?: boolean; told?: boolean; extract?: ExtractRepair;
   const quiet = new Set<string>(), sent = new Set<string>(), confirms: unknown[][] = [], read: string[] = [], presses: string[] = [], logs: string[] = [], order: string[] = [];
   const store: HelperStore = {
     greet: async () => true, joined: async () => { order.push("joined"); told = false; return "linked"; }, parted: async () => {}, speaker: async () => "unknown", redeem: async () => "linked", saveUrgent: async () => true, left: async () => {}, noticeRound: async () => 0, told: async () => { told = true; order.push("told"); },
-    context: async () => ({ setupId: "s", orgId: org, company: "範例物業", phone: "02-2700-1234", isTenant: false }),
+    context: async () => ({ setupId: "22222222-2222-4222-8222-222222222222", orgId: org, company: "範例物業", phone: "02-2700-1234", isTenant: false }),
     entry: async () => ({ mode: "unified", liffId: "1234567890-local" }),
     async turn(_c, _g, person, message) {
       tenantHash ||= person; // The first speaker of each test is the group's own tenant.
@@ -40,7 +40,7 @@ function group(over: { reads?: boolean; told?: boolean; extract?: ExtractRepair;
     async begin(_c, _g, _p, message, text, _at, edited) {
       if (edited && !draft?.sources.has(message)) return null;
       const replaced = !edited && draft !== null && draft.state !== "reading";
-      draft = { id: `d-${++serial}`, version: 1, state: "reading", fields: fields(), presented: false, hasMessage: false, sources: new Set([message]), cards: new Map() };
+      draft = { id: `33333333-3333-4333-8333-${String(++serial).padStart(12, "0")}`, version: 1, state: "reading", fields: fields(), presented: false, hasMessage: false, sources: new Set([message]), cards: new Map() };
       return { id: draft.id, version: 1, text, replaced };
     },
     async answer(id, version, message) {
@@ -93,7 +93,7 @@ type Card = { type: string; altText: string; contents: { footer: { contents: { s
 const buttons = (message: LineReplyMessage) => (message as Card).contents.footer.contents.map(one => one.action);
 /** What a tap on this button posts. */
 const posts = (messages: readonly LineReplyMessage[], label: string) => messages.filter(one => one.type === "flex").flatMap(buttons).find(one => one.label === label)?.text ?? assert.fail(`no button ${label}: ${json(messages)}`);
-const FORM = `"label":"建立報修","uri":"https://liff.line.me/1234567890-local?portal=tenant&org=${org}&next=%2Ft%2Frepair%3Fnew%3Dhelper"`;
+const FORM = `"label":"建立報修","uri":"https://liff.line.me/1234567890-local?portal=tenant&org=${org}&next=%2Ft%2Frepair%2Fnew%3Fgroup%3D22222222-2222-4222-8222-222222222222"`;
 
 test("PLT-60 without an AI key every start word ends in 「要建立報修嗎？」「建立報修」, once a day for one matter, and the copy is dropped", async () => {
   assert.deepEqual(await createAiExtract({ env })("冷氣壞了", { question: "none", known: NO_FIELDS, signal: new AbortController().signal }), { status: "unavailable" });
@@ -129,6 +129,7 @@ test("PLT-78-AC3 the normal case: a time, then 「送出報修」; every button 
   const [send, change, no] = buttons(draft[0]);
   assert.deepEqual([send, no], [{ type: "message", label: "送出報修", text: "平日晚上，送出報修：冷氣有風但不涼，昨天晚上開始" }, { type: "message", label: "先不用報修", text: "先不用報修：冷氣有風但不涼" }]);
   assert.deepEqual([change.type, change.label], ["uri", "修改或加照片"]);
+  assert.equal(new URL(change.uri!).searchParams.get("next"), `/t/repair/new?group=22222222-2222-4222-8222-222222222222&card=${g.draft()!.id}`, "exactly this card, never the newest group or lease");
   assert.deepEqual((draft[0] as Card).contents.footer.contents.map(one => one.style), ["primary", "link", "link"], "one solid button");
   const reads = g.read.length, sent = await g.run(say(send.text!));
   assert.equal(g.read.length, reads, "a tap never goes to AI"); assert.equal(g.sent.size, 1);
@@ -182,8 +183,44 @@ test("PLT-78-AC3 another time replaces the first; the earlier card sends nothing
 });
 
 test("PLT-78 a repair whose words would read as danger is not put on buttons: the form", async () => {
-  const g = group({ extract: ok({ item: "天花板", symptom: "漏水" }) });
+  const g = group({ extract: ok({ item: "天花板", symptom: "冒煙" }) });
   assert.ok(json(await g.run(say("天花板壞了，一直滴水"))).includes(FORM)); assert.equal(g.draft(), null);
+  // Spec-Change: PLT-65-AC1, amended 2026-12-23: a small leak is an ordinary repair, so it gets the card, and its button raises no alarm.
+  const leak = group({ extract: ok({ item: "冷氣", symptom: "漏水" }) }), card = await leak.run(say("冷氣有點漏水"));
+  assert.match(json(card), /收到，冷氣漏水。你什麼時候在家/); assert.doesNotMatch(json(card), /119|急件|可能有危險/);
+});
+
+test("PLT-65-AC1 a question and its answer that are danger only together raise the urgent item, without the AI, and end the question", async () => {
+  for (const reads of [true, false]) {
+    const saved: string[] = []; let calls = 0;
+    const g = group({ extract: async (...args) => { calls++; return ok({ item: "插座" })(...args); }, store: { saveUrgent: async (_c, _g, _e, word) => { saved.push(word); return true; } } });
+    assert.match(json(await g.run(say("我要報修插座"))), /插座怎麼了/); assert.equal(calls, 1);
+    if (!reads) { const turn = g.store.turn; g.store.turn = async (...args) => { const found = await turn(...args); return found && { ...found, reads: false }; }; }
+    assert.deepEqual(await g.run(say("漏水")), [{ type: "text", text: "急件已建立，等待管理方接手。" }]);
+    assert.deepEqual([saved, calls, g.draft()], [["漏水"], 1, null]);
+  }
+});
+
+test("PLT-65-AC1 what is joined with the open draft: the answer, a bare 「漏水」 after the card or as a correction; not a second repair, an ordinary answer or somebody else's words", async () => {
+  const began = async (item: string, symptom: string | null, slots: RepairFields["slots"] = []) => {
+    const saved: string[] = [], g = group({ extract: ok({ item, symptom, slots }), store: { saveUrgent: async (_c, _g, _e, word) => { saved.push(word); return true; } } });
+    await g.run(say(`${item}壞了`, tenant, "m-first")); return { g, saved };
+  };
+  const card = await began("插座", "鬆了", ["weekend"]); assert.equal(card.g.draft()?.state, "review");
+  await card.g.run(say("在漏水")); assert.deepEqual([card.saved, card.g.draft()], [["漏水"], null], "after the card");
+  const fixed = await began("插座", null); await fixed.g.run(edit("漏水", "m-first")); assert.deepEqual([fixed.saved, fixed.g.draft()], [["漏水"], null], "a correction");
+  for (const [item, symptom, text, who] of [["插座", null, "馬桶漏水", tenant], ["插座", null, "漏水", roommate], ["冷氣", "漏水", "整個週末都在", tenant], ["冷氣", "漏水", "到了按電鈴", tenant],
+    ["冷氣", "漏水", "不嚴重，週末都可以", tenant], ["瓦斯爐", "點不著", "來之前先說一聲", tenant], ["瓦斯爐", "點不著", "19:00以後", tenant], ["瓦斯爐", "點不著", "隨時都行", tenant], ["瓦斯爐", "點不著", "看你們安排", tenant],
+    ["瓦斯爐", "點不著", "按電鈴就好", tenant]] as const) {
+    const { g, saved } = await began(item, symptom); await g.run(say(text, who)); assert.deepEqual(saved, [], text);
+  }
+  const other = await began("插座", "鬆了", ["weekend"]); await other.g.run(say("浴室漏水")); assert.deepEqual(other.saved, [], "after the card, another place");
+  const it = await began("插座", null); await it.g.run(say("洗衣機漏水滴到它")); assert.deepEqual(it.saved, ["漏水"], "it names the 插座 as 它");
+  const second = await began("插座", "鬆了"); await second.g.run(say("馬桶漏水")); assert.deepEqual(second.saved, [], "a second repair, also after the symptom");
+  const stove = await began("瓦斯爐", null); assert.equal(stove.g.draft()?.state, "ask_symptom", "「瓦斯爐怎麼了？」, not the form");
+  const loose = group({ extract: ok({ item: "瓦斯爐", symptom: "鬆了", started: "換新以後" }) }); assert.ok(json(await loose.run(say("瓦斯爐鬆了，換新以後就壞了"))).includes(FORM), "a time button that would raise an alarm: the form");
+  const failed = group({ extract: ok({ item: "插座" }), store: { saveUrgent: async () => false } });
+  await failed.run(say("插座壞了")); assert.match(json(await failed.run(say("漏水"))), /尚未通知管理方，請直接聯絡/);
 });
 
 test("PLT-78-AC2 who else writes: unknown people get the form and are never read; staff, a paused group and another party: silence", async () => {
@@ -194,7 +231,7 @@ test("PLT-78-AC2 who else writes: unknown people get the form and are never read
     if (who === "unknown") assert.ok(reply.includes(FORM)); else assert.equal(reply, "[]", String(who));
     for (const text of ["大家好", "@租多啦小幫手 可以晚繳嗎", "先不用報修"]) assert.deepEqual(await g.run(say(text, roommate)), []);
     assert.equal(asked.length, 4, "asked for every message, so another party pauses the group with any word");
-    assert.match(json(await g.run(say("有瓦斯味", roommate))), /撥打 119/, "danger is always answered");
+    assert.match(json(await g.run(say("有瓦斯味", roommate))), /急件已建立/, "danger is always answered");
   }
 });
 
@@ -289,7 +326,7 @@ test("PLT-78 what LINE says once is not lost: who joined or left, and who else w
   assert.deepEqual(await g.run(event("message", { message: { id: "p", type: "image" } }, roommate)), []); assert.equal(who.count(), 2);
   const text = fails(1), first = fails(1), wrote = group({ deps, store: { turn: async () => { await first.run(); return null; }, speaker: async () => { await text.run(); return "outsider"; } } });
   assert.deepEqual(await wrote.run(say("大家好", roommate)), []); assert.deepEqual([first.count(), text.count(), wrote.logs], [2, 2, ["paused"]]);
-  assert.match(json(await g.run(say("有瓦斯味", roommate))), /撥打 119/); await Promise.all(g.kept); assert.equal(who.count(), 3);
+  assert.match(json(await g.run(say("有瓦斯味", roommate))), /急件已建立/); await Promise.all(g.kept); assert.equal(who.count(), 3);
   assert.deepEqual(g.logs, ["paused", "paused"]);
   const lost = group({ deps, store: { joined: async () => { throw new Error("down"); } } });
   assert.deepEqual(await lost.run(people("memberJoined", "joined")), []); assert.deepEqual(lost.logs, ["joined_not_saved"]);
@@ -433,7 +470,7 @@ test("PLT-60 「先不用報修」, unsend and edit", async () => {
   await nobody.run(say("冷氣不冷", tenant, "m-first"));
   assert.deepEqual(await nobody.run(edit("其實好了", "m-first", null)), []);
   assert.equal(nobody.draft(), null, "LINE may not say who edited: the old draft still stops");
-  assert.match(json(await edited.run(edit("冷氣冒煙", "m-first"))), /請先撥打 119/);
+  assert.match(json(await edited.run(edit("冷氣冒煙", "m-first"))), /急件已建立/);
   await Promise.all(edited.kept);
   assert.equal(edited.draft(), null, "the old words are no repair any more");
 

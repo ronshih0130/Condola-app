@@ -20,6 +20,7 @@ import * as perms from "./perms";
 import { FlowError } from "./errors";
 import { compareRepairMine, staffRepairTodayTurns, REPAIR_TODAY_MAX_PAGES, type RepairMatter, type StaffRepairTurns } from "./b3-repair-turns";
 import { repairDayNumber, repairWhy, todayRepairRows, type TodayRepairRow, type TodayRepairs } from "./b3-today-repairs";
+import { remindersNotSentAllowed } from "./reminders-not-sent";
 import type { Session } from "./types";
 import type { PaymentTurnMatter, StaffPaymentTurns } from "./b3-payment-turns";
 import type { RentalTurnRow, StaffRentalTurns } from "./b3-rental-turns";
@@ -59,7 +60,7 @@ const today = compile(source("src/components/v3/m/today/today.tsx"), {
   "./snooze": { SnoozeControl: () => null, SnoozedList: () => null, SnoozeProvider: ({ children }: { children: React.ReactNode }) => children },
   // MGT-169-AC5 (harness only, no assertion changed): the no-bill block renders only with monthly.noBills.
   "../../../../i18n/lanes/brand-v3-setup": requireHere("../i18n/lanes/brand-v3-setup"),
-  "../../../../i18n/lanes/brand-v3-mgt172": mgt172, "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../server/b169-paths": paths,
+  "../../../../i18n/lanes/brand-v3-mgt172": mgt172, "../../../../i18n/lanes/reminders-not-sent": requireHere("../i18n/lanes/reminders-not-sent"), "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../server/b169-paths": paths,
 });
 const TodayPage = today.TodayPage as typeof import("../components/v3/m/today/today").TodayPage;
 const render = (turns: TodayTurns, extra: Partial<Parameters<typeof TodayPage>[0]> = {}) =>
@@ -177,6 +178,7 @@ test("T-ROWS-2 / T-REPAIR full frame: kind order, one avatar and sentence per ro
 test("MGT-149-AC2/AC5: viewer who cannot act reads 等管理方{step}, never 輪到你, and is not counted", () => {
   const blocked = repair("manager", "confirm_cost", { viewerCanAct: false, rule: "R8-blocked" });
   const html = render({ ...empty, repairs: repairs([], [blocked, repair("vendor", "report_cost", { viewerCanAct: false })]) });
+  assert.doesNotMatch(render({ ...empty, repairs: repairs([repair("manager", "dispatch", { tenant: "王小明" })], [repair("vendor", "report_cost", { viewerCanAct: false, tenant: "王小明" })]) }), /王小明/, "3.0 names no tenant on a repair");
   // T-WAIT is kept; T-HEAD-VAR names 管理方 last when a staff-held row waits on someone else.
   assert.match(html, /王怡君，今天沒有待你處理的事項。/); assert.match(html, /另外 2 件在等廠商和管理方。/);
   const staffOnly = render({ ...empty, repairs: repairs([], [blocked]) });
@@ -284,6 +286,7 @@ function readers() {
     "./b077-today-snooze": { readTodaySnoozes: () => assert.fail("default snooze reader"), snoozeCandidates: () => [] },
     // MGT-169-AC5 (harness only): like snoozes, only the default deps read the no-bill notice.
     "./b169-bills": { todayBillsNotice: () => assert.fail("default no-bill reader") },
+    "./reminders-not-sent": { remindersNotSentAllowed, remindersNotSentTurn: () => assert.fail("default reminders reader") },
   }) as typeof import("./today-v3");
 }
 const deps = (calls: string[]) => ({

@@ -252,6 +252,11 @@ export async function renderPdf(doc: PdfDocument, fontBytes: Uint8Array): Promis
           drawAt(page, line, wide ? LEFT : LEFT + 156, y, 11, INK);
           y -= 16;
         });
+        for (const line of row.note ? wrap(row.note, 10, RIGHT - LEFT) : []) {
+          need(14);
+          drawAt(page, line, LEFT, y, 10, MUTED);
+          y -= 14;
+        }
       }
     } else {
       for (const line of block.lines) {

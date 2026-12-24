@@ -1,0 +1,2 @@
+node --import tsx --test --test-concurrency=1 --test-force-exit
+src/components/v3/vendor/vendor-photos-over-mounted.test.tsx

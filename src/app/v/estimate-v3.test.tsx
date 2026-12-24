@@ -10,7 +10,8 @@ import ts from "typescript";
 // The legacy read comes first and is unchanged; only a positive, lock-free vendor_job_v3 probe opens the 3.0 page,
 // and after it a failure never falls back to legacy, except the not-built superseded state (Q3s).
 const requireHere = createRequire(import.meta.url);
-const here = (name: string) => new URL(name, import.meta.url);
+// This file stays outside [token]: the test runner reads square brackets in a path as a pattern.
+const here = (name: string) => new URL(name, new URL("./[token]/estimate/", import.meta.url));
 const NOT_FOUND = new Error("NEXT_NOT_FOUND");
 function compile(path: URL, mocks: Record<string, unknown>) {
   const code = ts.transpileModule(readFileSync(path, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
@@ -25,25 +26,26 @@ function compile(path: URL, mocks: Record<string, unknown>) {
 const token = Buffer.alloc(32, 3).toString("base64url");
 const context = { headId: null, currency: "TWD", minorUnit: 2, photos: [{ id: "p1" }], timezone: "Asia/Taipei", versions: [{ secret: "own version" }] };
 
-type PageScenario = { context?: unknown; probe?: boolean; v3?: unknown; compose?: string };
+type PageScenario = { context?: unknown; waits?: boolean; probe?: boolean; v3?: unknown; compose?: string; over?: string };
 async function page(scenario: PageScenario) {
   const calls: string[] = [];
   let formContext: unknown;
   const LEGACY = Symbol("legacy");
   const mod = compile(here("./page.tsx"), {
     "node:crypto": { randomUUID: () => "00000000-0000-4000-8000-000000000009" },
-    "next/navigation": { notFound: () => { calls.push("notFound"); throw NOT_FOUND; } },
+    "next/navigation": { notFound: () => { calls.push("notFound"); throw NOT_FOUND; }, redirect: (to: string) => { calls.push(`redirect ${to}`); throw NOT_FOUND; } },
     "@/components/link": { default: (props: React.ComponentProps<"a">) => <a {...props} /> },
     "@/server/errors": { FlowError: class FlowError extends Error { key = "errors.forbidden"; } },
     "@/server/vendor-estimates": { vendorEstimateContext: async () => {
       calls.push("context"); if (scenario.context instanceof Error) throw scenario.context; return scenario.context === undefined ? context : scenario.context;
-    } },
+    }, vendorEstimateWaits: async (value: string) => { assert.equal(value, token); return scenario.waits ?? false; } },
     "@/i18n/vendor-estimates": { vendorEstimateCopy: { title: "廠商估價", back: "返回工單" } },
     "./estimate-form": { EstimateForm: (props: { context: unknown }) => { formContext = props.context; return <form data-testid="legacy-form" />; } },
     "@/components/ticket-photos": { TicketPhotoUpload: () => <div data-testid="legacy-upload" /> },
     "@/i18n": { makeT: () => (key: string) => key },
     "@/server/session": { requestPrefs: async () => { calls.push("prefs"); return { locale: "zh-TW" }; } },
     "@/server/b105-vendor-case": { vendorCaseAdmitted: async () => { calls.push("probe"); return scenario.probe ?? false; } },
+    "@/server/b097-vendor-photos": { vendorPhotosOver: async () => scenario.over ?? null },
     "./estimate-v3": { LEGACY, renderEstimateV3: async (_token: string, compose: boolean) => {
       calls.push(`v3:${compose}`); return scenario.v3 === "legacy" ? LEGACY : scenario.v3;
     } },
@@ -64,10 +66,19 @@ test("EST OFF (null context) or a refused token: 404 from the unchanged legacy r
   assert.deepEqual((await page({ context: refused })).calls, ["context", "notFound"]);
 });
 
+test("VEN-01: without vendor_link the estimate page goes to the link's own page", async () => {
+  assert.deepEqual((await page({ context: null, waits: true })).calls, ["context", `redirect /v/${token}`]);
+});
+
 test("EST ON, vendor_job_v3 OFF (or a failed probe): exactly one extra probe, then today's legacy page with the four old context keys", async () => {
   const off = await page({ probe: false });
   assert.deepEqual(off.calls, ["context", "probe", "prefs"]);
   assert.match(off.html ?? "", /data-testid="legacy-form"/);
+  assert.match(off.html ?? "", /data-testid="legacy-upload"/);
+  // VEN-29-AC4a: no step is left that would send a photo, so the sentence stands where the upload was.
+  const over = (await page({ probe: false, over: "安居物業" })).html ?? "";
+  assert.match(over, /<p data-testid="vendor-photos-over">i_vendor_photos_over<\/p><form data-testid="legacy-form">/);
+  assert.doesNotMatch(over, /legacy-upload/);
   assert.deepEqual(off.formContext, { headId: null, currency: "TWD", minorUnit: 2, photos: [{ id: "p1" }] }, "the client payload stays as today");
 });
 

@@ -57,6 +57,8 @@ html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-cancel { align-self:c
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-outline { align-self:flex-start; display:inline-flex; align-items:center; justify-content:center; min-height:44px; min-width:44px; padding:10px 18px; border:1px solid var(--c-primary); border-radius:var(--r-pill); background:var(--c-surface); color:var(--c-primary); font-weight:600; text-decoration:none; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay :is(.t-pay-solid, .t-pay-text, .t-pay-outline, summary, input):focus-visible { outline:2px solid var(--c-focus); outline-offset:2px; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow { border-top:1px solid var(--c-divider); }
+/* TEN-59-AC2: a bill no longer asked for; its words go to the next line as a whole on a narrow phone. */
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-stopped { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 12px; min-height:44px; margin:0; padding:8px 0; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow summary { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:44px; cursor:pointer; list-style:none; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow summary::-webkit-details-marker { display:none; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow ul { margin:0 0 8px; padding:0; list-style:none; display:grid; gap:4px; color:var(--c-text-2); font-size:.875rem; }
@@ -77,6 +79,12 @@ html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-field small { font-we
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-field .t-pay-err { color:var(--c-danger); }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-alert { margin:0; color:var(--c-danger); display:flex; flex-direction:column; gap:8px; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-card.t-pay-alert { color:var(--c-text); }
+/* TEN-64: the bill of a lease that has ended; the whole card is the link. */
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-ended { color:var(--c-text); text-decoration:none; line-height:1.6; overflow-wrap:anywhere; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-ended:hover { border-color:var(--c-primary); }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-ended:focus-visible { outline:2px solid var(--c-focus); outline-offset:2px; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-ended-state { display:flex; align-items:flex-start; gap:4px; color:var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-ended-state .v3-wait { margin-top:.2em; flex:none; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-skel { border-radius:var(--r-lg); background:var(--c-surface-2); }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-skel-lead { min-height:72px; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-skel-card { min-height:120px; }

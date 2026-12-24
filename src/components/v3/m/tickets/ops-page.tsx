@@ -51,7 +51,7 @@ export async function RepairsV3Page({ session, params }: { session: Session; par
     const dispatch = await loadVendorDispatch(session, ticket, await origin()).catch(() => null);
     const job = dispatch?.job;
     panel = <DispatchedDrawer locale={locale} closeHref={closeHref}
-      dispatched={job && job.linkOpen && job.link ? { vendor: job.vendorName, link: job.link } : null}
+      dispatched={job?.unreachable ? { vendor: job.vendorName, link: null } : job && job.linkOpen && job.link ? { vendor: job.vendorName, link: job.link } : null}
       noteRetry={params.note === "failed" ? { ticketId: ticket, filter: params.filter && ["cancelled", "dispatch", "progress"].includes(params.filter) ? params.filter : "", action: actionOpsDispatchNote } : null} />;
   }
   return <RepairsView viewerRole={session.role ?? "manager"} data={data} locale={locale} params={params} panel={panel} />;

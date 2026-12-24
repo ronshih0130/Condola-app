@@ -1405,3 +1405,19 @@ test("OPR-AC1/3: staff entry, failed report and edit do not register work, manag
   assert.deepEqual(await stages(management.paymentId), []);
   assert.equal(captured.calls.length, 0);
 });
+
+test("OPR-AC4 Gate b counts both stages and a real quota hold without touching them", async () => {
+  const f = await fixture();
+  const { args, context } = await claimedContext(f.payment, f.owner.contact);
+  assert.equal(await gateway(reserveSql, [...args, context, 50]), "reserved");
+  const before = await stageAndQuotaSnapshot([f.payment]);
+  const census = await asService(async () => {
+    await db.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
+    return (await db.query("SELECT app.line_pending_readout($1,now()-interval '7 minutes') report", [ORG_ID])).rows[0].report;
+  });
+  assert.deepEqual(census.opr, { reported: 1, day3: 1, held: 1 });
+  assert.equal(census.lanes.ownerPaymentReminder.gate_pending, 2);
+  assert.equal(census.opr_switch_off, false);
+  assert.equal(census.clear, false);
+  assert.deepEqual(await stageAndQuotaSnapshot([f.payment]), before);
+});

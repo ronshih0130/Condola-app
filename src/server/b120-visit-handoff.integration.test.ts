@@ -420,6 +420,50 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     assert.deepEqual(deliveries,[{status:"sent",reservation_status:"settled",attempt_count:2}]);
     await retire(next);
   });
+  await t.test("TEN-56 H2 accepted question after captured timeout can settle without reauthorization", async () => {
+    const next=await prepare();
+    assert.equal((await run()).length,1);
+    const appointment=await propose(next);
+    const calls=await run("https://example.invalid","timeout");
+    assert.ok(calls.length===1 && calls[0].method==="push");
+    const claim=calls[0].request.headers["X-Line-Retry-Key"];
+    await respond(next,appointment,"accepted");
+    const state=async()=> (await db.query(`SELECT d.status,r.status reservation,x.status delivery,
+      app.b120_authorized(d.org_id,d.recipient_id,true) authorized FROM app.b120_handoff_deliveries d
+      JOIN app.b033_push_reservations r USING(org_id,claim_id) JOIN public.deliveries x ON x.org_id=r.org_id AND x.b033_claim_id=r.claim_id
+      WHERE d.org_id=$1 AND d.claim_id=$2 AND x.channel='line'`,[ORG_ID,claim])).rows;
+    assert.deepEqual(await state(),[{status:"pending",reservation:"unknown",delivery:"queued",authorized:false}]);
+    await db.query("BEGIN");
+    try {
+      await db.query("UPDATE public.platform_settings SET key='fixture-before-drain' WHERE key='line_push'");
+      await db.query(`INSERT INTO public.platform_settings(key,value,updated_at) VALUES('line_push','{"enabled":false}',now()-interval '10 minutes')`);
+      await db.query("UPDATE public.platform_settings SET key='fixture-opr-before-drain' WHERE key='owner_payment_reminders'");
+      await db.query(`INSERT INTO public.platform_settings(key,value,updated_at) VALUES('owner_payment_reminders','{"enabled":false}',now()-interval '10 minutes')`);
+      await db.query(`UPDATE app.b120_handoff_deliveries SET attempted_at=now()-interval '20 minutes' WHERE claim_id=$1`,[claim]);
+      await db.query(`UPDATE public.notifications SET created_at=now()-interval '21 minutes' WHERE id IN
+        (SELECT notification_id FROM app.b120_handoff_deliveries WHERE claim_id=$1)`,[claim]);
+      await db.query(`UPDATE app.b033_push_reservations SET created_at=now()-interval '20 minutes',started_at=now()-interval '20 minutes',
+        completed_at=now()-interval '19 minutes',notification_deadline=now()-interval '15 minutes' WHERE claim_id=$1`,[claim]);
+      await db.query("UPDATE public.deliveries SET queued_at=now()-interval '20 minutes' WHERE b033_claim_id=$1",[claim]);
+      await db.query("SELECT set_config('app.active_org_id',$1,true)",[ORG_ID]);
+      if ((await db.query("SELECT to_regprocedure('app.line_settle_uncertain(uuid,uuid,timestamptz,text[],boolean,text)') IS NOT NULL ok")).rows[0].ok) {
+        const ref="sha256/"+hash(ORG_ID+"/app.b120_handoff_deliveries/"+claim);
+        const args=[ORG_ID,randomUUID(),[ref]];
+        const plan=(await db.query("SELECT * FROM app.line_settle_uncertain($1,$2,now()-interval '7 minutes',$3)",args)).rows[0];
+        assert.equal(plan.result,"would_settle");
+        await db.query("SET LOCAL statement_timeout='30s'");
+        await db.query("SELECT set_config('app.line_drain_verified_run',$1,true)",[args[1]]);
+        assert.equal((await db.query("SELECT result FROM app.line_settle_uncertain($1,$2,now()-interval '7 minutes',$3,false,$4)",
+          [...args,plan.plan_digest])).rows[0].result,"settled");
+      }
+      const after=await state();
+      if (after[0].reservation==="unknown") assert.fail("LINE_DRAIN_H2_VISIT");
+      assert.deepEqual(after,[{status:"suppressed",reservation:"expired",delivery:"failed",authorized:false}]);
+    } finally {
+      await db.query("ROLLBACK");
+      await retire(next);
+    }
+  });
   await t.test("a refused expired proposal leaves no handoff event", async subtest => {
     const next=await prepare();
     assert.equal((await run()).length,1);

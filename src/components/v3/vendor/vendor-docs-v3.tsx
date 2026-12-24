@@ -50,7 +50,7 @@ export function pendingControl(state: "idle" | "pending" | "failed", ready = tru
 
 export function VendorDocsV3(props: VendorDocsV3Props) {
   const copy = vendorDocsCopy(props.locale);
-  const job = [props.brand.property, props.brand.ticketTitle].filter(Boolean).join("・");
+  const job = [props.brand.property, props.brand.repair].filter(Boolean).join("・");
   if (props.stage.stage === "type1_preview") return <Type1Preview {...props} />;
   const { receipt, scans } = props.stage;
   if (props.mode === "paper") return <PaperUpload {...props} docNo={receipt.docNo} documentId={receipt.id} job={job} />;

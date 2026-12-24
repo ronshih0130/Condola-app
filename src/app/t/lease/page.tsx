@@ -4,6 +4,7 @@ import { dictionary, makeT } from "@/i18n";
 import { PdfDownloadButton } from "@/components/pdf-download-button";
 import { FirstPeriodSummary } from "@/components/first-period-summary";
 import { selectedLease } from "@/lib/tenant-lease";
+import { openLeaseCompany } from "@/lib/lease-open";
 import { formatDate, moneyLabel } from "@/server/format";
 import { loadLeaseIdCheck } from "@/server/id-docs";
 import { identityRequiredForSigningFor } from "@/server/id-sign-gate";
@@ -40,6 +41,7 @@ export default async function TenantLeasePage() {
   if (!lease) return <p>{intentEnabled ? B089_COPY.noLease : t("i_empty")}</p>;
   // B-090 slice 3, RT-LEASE read part (TEN-57-AC1): under brand_v3 the 我的租約 terms card, with today's ID check, PDF,
   // signed copies, first-period summary and firm line kept. brand_v3 OFF: the page below, unchanged.
+  if (v3) openLeaseCompany(session, lease, "/t/lease");
   if (v3) return <TenantLeaseV3Route session={session} leaseId={lease.lease_id} {...(intentEnabled ? { intentEnabled: true } : {})} />;
   const [money, idCheck, signedPdfs] = await Promise.all([
     tenantLeaseMoney(session, lease.lease_id),

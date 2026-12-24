@@ -10,6 +10,7 @@ import { BrandImage } from "@/components/brand";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
 import { signingMailTarget } from "@/lib/signing-mail";
 import { requireCurrentConsent } from "@/server/consent-gate";
+import { sameAppPath } from "@/server/public-origin";
 import { getSession, readSession } from "@/server/session";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
@@ -22,19 +23,22 @@ export default async function TenantLayout({ children }: { children: React.React
   // TEN-63-AC3: a signing mail sent earlier (/t/lease?caseId&versionId) keeps its target through sign-in and consent.
   const request = await headers();
   const mail = signingMailTarget(request.get("x-signing-mail"));
-  if (mail && !await readSession()) redirect(`/login?next=${encodeURIComponent(mail)}`);
+  // So does a reminder's link to one lease's bill.
+  const bill = sameAppPath(request.get("x-pay-link"));
+  const kept = mail || (bill.startsWith("/t/pay?lease=") ? bill : null);
+  if (kept && !await readSession()) redirect(`/login?next=${encodeURIComponent(kept)}`);
   const session = await getSession();
   const v2 = await brandV2EnabledForOrg(session.orgId);
   if (session.kind !== "tenant") redirect("/m");
   await guardEffectiveSession(session, null);
   const t = makeT(session.locale);
   const path = request.get("x-pathname") || "";
-  await requireCurrentConsent(session, "page", mail || path || "/t");
+  await requireCurrentConsent(session, "page", kept || path || "/t");
   // B-090 (OQ-107, REVIEW-CHECKLIST 13): the flag is read after consent and session, before any other data read.
   const v3 = await brandV3EnabledForOrg(session.orgId);
   if (v3 && mail) redirect(mail);
-  // PLT-78-AC6: the helper's page opens from LINE and only explains. No app navigation; LINE's own ✕ closes it.
-  if (path === "/t/helper") return <>
+  // PLT-78-AC4/AC6: the helper's page and its sheet open from LINE. No app navigation; LINE's own ✕ closes them.
+  if (path === "/t/helper" || path === "/t/repair/new") return <>
     {/* eslint-disable-next-line @next/next/no-css-tags -- the tenant page sheet, as in the v3 shell */}
     <link rel="stylesheet" href="/brand/v3/tenant.css" />
     {/* eslint-disable-next-line @next/next/no-css-tags -- as above */}

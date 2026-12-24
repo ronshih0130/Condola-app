@@ -60,16 +60,21 @@ test("every session mint passes through createSessionOn, which writes the contex
   const pick = mint.indexOf("pickMintContextOn(client, userId, context)"), insert = mint.indexOf("INSERT INTO auth_sessions");
   assert.ok(pick > 0 && pick < insert && insert < mint.indexOf("insertMintContextOn(client, inserted.rows[0].id, userId, pick)"), "pick/lock, session, context");
   const create = auth.slice(auth.indexOf("export async function createSession("), auth.indexOf("async function openChallenge"));
-  const probe = create.indexOf("pickMintContextOn(client, userId, context, false)"), begin = create.indexOf('"BEGIN"');
+  // Spec-Change: person-lock.ts. A session is always made in one transaction that holds the person's row, with or
+  // without a context (before: a single autocommit INSERT when there was no context).
+  const begin = create.indexOf("signInTx(userId, relied, async (client) =>"), again = create.indexOf("if (step?.on) throw new SignInAgain()");
   const withContext = create.indexOf("createSessionOn(client, userId, remember, meta, context)");
-  assert.ok(probe > 0 && probe < begin && begin < withContext && withContext < create.indexOf('"COMMIT"'), "a context is written in one transaction");
-  assert.match(create.slice(probe, begin), /createSessionOn\(client, userId, remember, meta, \{ lineage: \{ method: "none" \} \}\)/,
-    "no context: the legacy single autocommit INSERT, no transaction");
+  assert.ok(begin > 0 && begin < again && again < withContext, "a session and its context are written in one transaction");
+  const held = auth.slice(auth.indexOf("async function signInTx"), auth.indexOf("export async function createSession("));
+  assert.ok(held.indexOf("inTx(") > 0 && held.indexOf("inTx(") < held.indexOf("lockPersonOn(client, userId, relied.mark)")
+    && held.indexOf("lockPersonOn(") < held.indexOf("return run(client)"), "the person's row comes first");
+  assert.ok(mint.indexOf("await lockPersonOn(client, userId)") > 0 && mint.indexOf("await lockPersonOn(client, userId)") < pick, "person, then context, then session");
   // Plan §1b mint sites: sign-in, MFA completion, portal and team invite, five signup paths, LINE.
   const sources = ["src/server/auth.ts", "src/server/signup.ts", "src/server/line/login-link.ts"].map(read).join("\n");
   assert.equal(sources.match(/INSERT INTO auth_sessions/g)?.length, 1, "one Email/LINE insert site");
-  assert.match(auth, /createSession\(saved\.userId, true, meta, \{ hint: \{ role: kind, orgId: row\.org_id \} \}\)/);
-  assert.match(auth, /createSession\(userId, true, meta, \{ hint: \{ role: "staff", orgId: row\.org_id \} \}\)/);
+  // Spec-Change: person-lock.ts. Both pass on what the sign-in relied on; the context is the same.
+  assert.match(auth, /createSession\(saved\.userId, true, meta, \{ hint: \{ role: kind, orgId: row\.org_id \} \}, \{ mark: saved\.mark \}\)/);
+  assert.match(auth, /createSession\(userId, true, meta, \{ hint: \{ role: "staff", orgId: row\.org_id \} \}, relied\)/);
   // Spec-Change: DESIGN-r3 §3/§4/§10 B-041 S-a2.5: the LINE mint carries the verified flow and its proof lineage (owner,
   // generation), and a rotation keeps the superseded session's expiry.
   assert.match(read("src/server/line/login-link.ts"), /createSessionOn\(c, userId, false, meta, \{\n  lineage: \{ method: "line", identityId, flowId: f\.id, ownerId: f\.b041_owner_id \?\? null, ownerGeneration: f\.b041_owner_generation \?\? null \},\n  hint: \{ role: f\.persona, orgId: f\.org_id \},\n \}/);

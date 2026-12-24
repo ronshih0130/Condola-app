@@ -11,7 +11,7 @@ import type { Session } from "./types";
  * permission and never business rows. React's `cache` keeps the answer for this request and this company only; outside a
  * render every call reads again. A failed read THROWS: each caller keeps its own rule for that.
  */
-const PAIRED = ["maint_unit_assign", "payment_results_v2", "photo_repair_v1", "billing_previews", "lease_end_invoices"] as const;
+const PAIRED = ["maint_unit_assign", "payment_results_v2", "photo_repair_v1", "billing_previews", "lease_end_invoices", "today_pipeline"] as const;
 export type CompanySwitch = (typeof PAIRED)[number];
 export type CompanySwitches = {
   name: string;
@@ -23,7 +23,7 @@ export type CompanySwitches = {
   /** 續約 is on for the company (LEASE_RENEWAL_FLAG_SQL). */
   renewal: boolean;
   flags: unknown;
-  pricing_trial: unknown; move_out: unknown; vendor_link: unknown; tenant_thread: unknown;
+  pricing_trial: unknown; move_out: unknown; vendor_link: unknown; tenant_thread: unknown; rent_mail: unknown;
 };
 
 export const COMPANY_SWITCHES_SQL = `SELECT o.name, o.feature_flags AS flags,
@@ -34,7 +34,8 @@ export const COMPANY_SWITCHES_SQL = `SELECT o.name, o.feature_flags AS flags,
   (SELECT value FROM public.platform_settings WHERE key = 'pricing_trial') AS pricing_trial,
   (SELECT value FROM public.platform_settings WHERE key = 'move_out_notice') AS move_out,
   (SELECT value FROM public.platform_settings WHERE key = 'vendor_link') AS vendor_link,
-  (SELECT value FROM public.platform_settings WHERE key = 'tenant_thread_create') AS tenant_thread
+  (SELECT value FROM public.platform_settings WHERE key = 'tenant_thread_create') AS tenant_thread,
+  (SELECT value FROM public.platform_settings WHERE key = 'rent_reminder_mail') AS rent_mail
  FROM public.organizations o WHERE o.id = $1`;
 
 export const readCompanySwitches = cache(async (orgId: string): Promise<CompanySwitches> => {

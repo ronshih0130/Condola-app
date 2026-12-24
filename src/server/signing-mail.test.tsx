@@ -8,6 +8,7 @@ import { NextRequest } from "next/server";
 import ts from "typescript";
 import { middleware } from "../middleware";
 import { landingResponse } from "./b064-notification-landing";
+import { buildStoredConsent } from "./consent";
 import { consentGateTarget, consentNextPath } from "./consent-gate";
 import { sessionEntryPath } from "./sign-out";
 
@@ -97,10 +98,10 @@ test("TEN-63-AC3 a mail sent earlier points at the route once; the page it retur
   assert.equal(forwarded("/t/lease?caseId=//evil.test&versionId=%0a").mail, "/t/lease/signing?caseId=&versionId=");
 });
 
-async function layout(mail: string | null, state: { session?: unknown; consent?: boolean; v3?: boolean } = {}) {
+async function layout(mail: string | null, state: { session?: unknown; consent?: boolean; v3?: boolean; pay?: string } = {}) {
   const session = state.session === undefined ? { kind: "tenant", orgId: "org", locale: "zh-TW" } : state.session;
   const { default: Layout } = load("app/t/layout.tsx", {
-    "next/navigation": { redirect }, "next/headers": { headers: async () => new Headers({ "x-pathname": "/t/lease", ...(mail ? { "x-signing-mail": mail } : {}) }) },
+    "next/navigation": { redirect }, "next/headers": { headers: async () => new Headers({ "x-pathname": "/t/lease", ...(mail ? { "x-signing-mail": mail } : {}), ...(state.pay ? { "x-pay-link": state.pay } : {}) }) },
     "@/components/link": () => null, "@/components/brand": { BrandImage: () => null },
     "@/server/session": { readSession: async () => session, getSession: async () => session ?? redirect("/login") },
     "@/server/consent-gate": { requireCurrentConsent: async (_s: unknown, _m: unknown, next: string) => { if (state.consent === false) redirect(`/consent/portal?next=${encodeURIComponent(consentNextPath(next, "/t"))}`); } },
@@ -122,12 +123,8 @@ test("TEN-63-AC3 the earlier mail keeps its target when signed out, before conse
   assert.equal(await layout(target, { v3: false }), null);
 });
 
-test("TEN-63-AC3 signed out, then back in: the whole address with its query survives sign-in and consent", async () => {
-  const out = new URL((await open(target, { session: null })).to!, "https://app.test");
-  assert.equal(out.pathname, "/login");
-  const next = out.searchParams.get("next")!;
-  assert.equal(next, target);
-  // The sign-in form posts `next` back; run the real action with a sign-in that succeeds.
+/** The sign-in form posts `next` back; the real action with a sign-in that succeeds. Where it lands. */
+async function signInWith(next: string): Promise<string> {
   let landed = "";
   const cookies = { set() {}, delete() {}, get: () => undefined };
   const any: unknown = new Proxy(() => undefined, { get: (_t, key) => key === "then" ? undefined : any });
@@ -140,6 +137,14 @@ test("TEN-63-AC3 signed out, then back in: the whole address with its query surv
     "./auth": { signIn: async () => ({ ok: true, token: "t", remember: false, destination: "app" }), sessionCookie: () => ({ name: "s", value: "v", options: {} }), CHALLENGE_COOKIE: "c", normalizeEmail: (v: string) => v } });
   const form = new FormData(); form.set("next", next); form.set("email", "a@example.invalid"); form.set("password", "local-test-password");
   await assert.rejects((actions.actionSignIn as unknown as (f: FormData) => Promise<void>)(form), /redirect/);
+  return landed;
+}
+test("TEN-63-AC3 signed out, then back in: the whole address with its query survives sign-in and consent", async () => {
+  const out = new URL((await open(target, { session: null })).to!, "https://app.test");
+  assert.equal(out.pathname, "/login");
+  const next = out.searchParams.get("next")!;
+  assert.equal(next, target);
+  const landed = await signInWith(next);
   assert.equal(landed, sessionEntryPath(target));
   // /auth/enter sends them on, through the consent page when that is still needed.
   const entry = new URL(landed, "https://app.test").searchParams.get("next")!;
@@ -205,4 +210,33 @@ test("OWN-37-AC1 an owner's mail sent earlier still works: signed out, before co
   // Signed out on the route itself, and before consent: the whole address survives.
   assert.equal((await open(ownerTarget, { session: null })).to, `/login?${new URLSearchParams({ next: ownerTarget })}`);
   assert.equal(new URL((await open(ownerTarget, { consent: false })).to!, "https://app.test").searchParams.get("next"), ownerTarget);
+});
+
+// The same for the link in a rent reminder, which names the lease whose bill it is about.
+const bill = `/t/pay?lease=${lease}&via=n`;
+const payLink = (address: string, sent: Record<string, string> = {}) =>
+  middleware(new NextRequest(`https://app.test${address}`, { headers: sent })).headers.get("x-middleware-request-x-pay-link");
+test("a reminder's link is passed on as one lease of the tenant's payment page, and nothing else", () => {
+  assert.equal(payLink(bill), bill);
+  assert.equal(payLink(`/t/pay?via=n&lease=${lease.toUpperCase()}&report=1&error=x&next=//evil.test`), bill);
+  assert.equal(payLink(`/t/pay?lease=${lease}&via=https://evil.test`), `/t/pay?lease=${lease}`);
+  const other = ["/t/pay", "/t/pay?lease=//evil.test", "/t/pay?lease=/%5Cevil.test", "/t/pay?lease=%252F%252Fevil.test", `/t/pay?lease=${lease}%2F..%2Fm`, `/t/pay?lease=${lease}%0a`,
+    `/t/pay/x?lease=${lease}`, `/%74/pay?lease=//evil.test`, `/t?lease=${lease}`, `/m/pay?lease=${lease}`, `/o/pay?lease=${lease}`];
+  // A header the browser sends itself never counts.
+  for (const address of other) assert.equal(payLink(address, { "x-pay-link": "https://evil.test" }), null, address);
+});
+test("a reminder's link keeps its bill when signed out and before consent, and signing in leads there", async () => {
+  assert.equal(await layout(null, { session: null, pay: bill }), `/login?next=${encodeURIComponent(bill)}`);
+  assert.equal(await layout(null, { consent: false, pay: bill }), `/consent/portal?next=${encodeURIComponent(bill)}`);
+  assert.equal(await layout(null, { pay: bill }), null, "signed in: the page itself opens");
+  assert.equal(await signInWith(bill), sessionEntryPath(bill));
+  const entry = new URL(sessionEntryPath(bill), "https://app.test").searchParams.get("next")!;
+  assert.equal(consentGateTarget(buildStoredConsent("portal"), "portal", entry), null, "terms accepted: /auth/enter goes on to the bill");
+  const consent = new URL(consentGateTarget(null, "portal", entry)!, "https://app.test");
+  assert.equal(consentNextPath(consent.searchParams.get("next")!, "/t"), bill);
+});
+test("a reminder's link leads nowhere else: another host, or the staff and owner side", async () => {
+  for (const pay of ["https://evil.test", "//evil.test", "/\\evil.test", "\\\\evil.test", "/\tevil.test", "javascript:alert(1)"]) assert.equal(await layout(null, { session: null, pay }), "/login", pay);
+  // Somebody else signs in on that device: staff and owners are sent to their own side, as from any tenant page.
+  for (const kind of ["staff", "owner"]) assert.equal(await layout(null, { session: { kind, orgId: "org", locale: "zh-TW" }, pay: bill }), "/m", kind);
 });

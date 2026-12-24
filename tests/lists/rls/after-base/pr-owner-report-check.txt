@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/owner-report-check.integration.test.ts

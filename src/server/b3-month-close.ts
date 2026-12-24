@@ -11,6 +11,8 @@ import { FlowError, logServerError, sqlStateForLog } from "./errors";
 import { APPROVABLE_EXPENSE_STATUSES } from "./expenses";
 import { requireOrgScope } from "./org-guard";
 import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
+import { ownerReportCheck, statementCheckOn } from "./owner-report-check";
+import { holdsClose, type ReportProblem } from "./owner-report-problem";
 import { currentOwnerTransferStaff } from "./owner-transfer-period-lock";
 import { assertPerm, can, type PermKey } from "./perms";
 import { latePaymentOwnerSql, ownedInMonthSql, paymentMonthDaySql } from "./payment-report-month";
@@ -24,6 +26,9 @@ export type CloseChecks = {
   bank: FeatureCheck;
   statements: FeatureCheck;
   changed: number;
+  // MGT-182, only with `statement_money_check` on: `statements` then counts the reports not made, `undelivered` those made and not delivered.
+  undelivered?: number;
+  reportProblems?: ReportProblem[];
   expenses: number | null;
   // MGT-200-AC6: payments tenants reported, dated in this month or earlier, that nobody has confirmed or refused.
   reports: number | null;
@@ -42,9 +47,10 @@ export function reconciles(t: Total) {
 }
 
 export function closeStatus(checks: CloseChecks) {
+  const problems = checks.reportProblems ?? [];
   const passed = {
     bank: checks.bank === "off" || checks.bank === 0,
-    statements: checks.statements === "off" || (checks.statements === 0 && checks.changed === 0),
+    statements: checks.statements === "off" || (checks.statements === 0 && checks.changed === 0 && !checks.undelivered && !problems.some(holdsClose)),
     expenses: checks.expenses === 0,
     reports: checks.reports === 0,
     totals: checks.totals !== null && checks.totals.every(reconciles),
@@ -108,7 +114,8 @@ const STATEMENTS = `WITH roster AS (
 )
 SELECT CASE WHEN bool_or(id IS NOT NULL AND unavailable) THEN NULL
             ELSE count(*) FILTER (WHERE result IS NULL OR result NOT IN ('accepted','delivered'))::int
-       END AS statements, count(*) FILTER (WHERE changed)::int AS changed
+       END AS statements,
+       count(*) FILTER (WHERE id IS NOT NULL AND NOT unavailable AND (result IS NULL OR result NOT IN ('accepted','delivered')))::int AS undelivered, count(*) FILTER (WHERE changed)::int AS changed
   FROM checked`;
 
 // Recompute from confirmed allocations independently of paid_minor, which
@@ -214,11 +221,18 @@ async function checksOn(client: Client, s: Session, month: string): Promise<Clos
   }
   if (await allowed("stmt.view")) {
     checks.statements = await featureCheck(client, async () => {
-      if (!await ownerNetLedgerEnabled(client, s.orgId) ||
-          !await ownerNetLedgerEnabled(client, s.orgId, "monthly_report_delivery")) return "off";
-      const row = await one<{ statements: number | null; changed: number }>(client, STATEMENTS, [...period, s.sessionId]);
-      checks.changed = row.changed;
-      return row.statements ?? "retry";
+      const checking = await statementCheckOn(client, s.orgId);
+      const delivers = await ownerNetLedgerEnabled(client, s.orgId) && await ownerNetLedgerEnabled(client, s.orgId, "monthly_report_delivery");
+      if (!checking && !delivers) return "off";
+      const row = delivers ? await one<{ statements: number | null; undelivered: number; changed: number }>(client, STATEMENTS, [...period, s.sessionId]) : null;
+      if (row && !checking) {
+        checks.changed = row.changed;
+        return row.statements ?? "retry";
+      }
+      const reports = await ownerReportCheck(client, s.orgId, month, { make: await allowed("stmt.generate"), setFee: s.role === "admin" && s.customRole?.assigned !== true });
+      checks.reportProblems = reports.problems;
+      checks.undelivered = row?.undelivered ?? 0;
+      return reports.missing;
     });
     checks.totals = (await client.query<Total>(TOTALS, period)).rows;
   }
@@ -291,7 +305,7 @@ const SOURCES = `SELECT
   (SELECT count(*) FROM (SELECT 1 FROM public.invoices WHERE org_id=$1 FOR UPDATE NOWAIT) i),
   (SELECT count(*) FROM (SELECT 1 FROM public.payments WHERE org_id=$1 FOR SHARE NOWAIT) p)`;
 
-/** Caller owns the close transaction and period advisory lock. Only lock
+/** What the checks found, or null for a company without them. Caller owns the close transaction and period advisory lock. Only lock
  * acquisition needs the service role (accountants lack UPDATE on parents).
  * A lock failure aborts the transaction. No business data leaves that role.
  */
@@ -306,7 +320,7 @@ export async function assertMonthCloseReadyOn(client: Client, session: Session, 
       AND NOT pg_catalog.row_security_active('public.organizations'::regclass)
     FOR SHARE`, org));
   if (scope.rowCount !== 1) throw new FlowError("errors.forbidden");
-  if (!await effectiveBrand(client, session.orgId)) return false;
+  if (!await effectiveBrand(client, session.orgId)) return null;
 
   // The org is locked and v3 is confirmed. Map contention here without a
   // second brand lookup against the busy database.
@@ -322,7 +336,7 @@ export async function assertMonthCloseReadyOn(client: Client, session: Session, 
         WHERE m.org_id=$1 AND m.user_id=$2 AND a.id=$3 FOR SHARE OF m,a NOWAIT`,
         [session.liveOrgId, session.userId, session.sessionId]);
       await client.query(`SELECT 1 FROM public.platform_settings
-        WHERE key IN ('bank_matching','owner_net_ledger','monthly_report_delivery') FOR SHARE NOWAIT`);
+        WHERE key IN ('bank_matching','owner_net_ledger','monthly_report_delivery','statement_money_check') FOR SHARE NOWAIT`);
       await client.query(PARENTS, org);
       await client.query(SOURCES, org);
       await client.query(`SELECT count(*) FROM (
@@ -333,7 +347,7 @@ export async function assertMonthCloseReadyOn(client: Client, session: Session, 
     const checks = await checksOn(client, session, month);
     if (checks.bank === "retry" || checks.statements === "retry") throw new FlowError("errors.monthCloseRetry");
     if (!closeStatus(checks).enabled) throw new FlowError("errors.monthClosePending");
-    return true;
+    return checks;
   } catch (error) {
     throw monthCloseError(error);
   }

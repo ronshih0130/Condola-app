@@ -165,7 +165,7 @@ test("44px targets and 0 outbound: shell-scoped CSS and no messaging imports in 
   for (const rule of [/\.v-case-input \{[^}]*min-height: 44px/, /\.v-case-text \{[^}]*min-height: 44px/, /\.v-case-list a \{[^}]*min-height: 44px/, /\.v-case-seg a \{[^}]*min-height: 44px/]) assert.match(css, rule);
   for (const line of css.split("\n").filter(line => line.includes("{"))) assert.match(line, /^\.v-token-v3 /, line);
   for (const file of ["src/server/b105-vendor-case.ts", "src/app/api/vendor-jobs/case-decision/route.ts", "src/app/api/vendor-jobs/case-photos/confirm/route.ts",
-    "src/app/v/[token]/photos/page.tsx", "src/components/v3/vendor/vendor-case.tsx", "src/components/v3/vendor/vendor-case-photos.tsx",
+    "src/app/v/[token]/photos/page.tsx", "src/components/v3/vendor/vendor-case.tsx", "src/components/v3/vendor/vendor-case-photos.tsx", "src/components/v3/vendor/vendor-case-decision.tsx",
     "src/components/v3/vendor/vendor-case-photo-upload.tsx", "supabase/migrations/20261116160000_b105_vendor_case.sql"]) {
     assert.doesNotMatch(read(file), /line\/(?:push|messaging)|sendSms|sendEmail|resend|twilio|outbox|b039|b028_notification|pushMessage/i, file);
   }
@@ -271,6 +271,13 @@ test("upload controller: busy during prepare, file kept on retry, retry after up
     "/api/vendor-jobs/case-photos/confirm", "/api/vendor-jobs/case-photos/confirm", "/api/vendor-jobs/case-photos/confirm"]);
   for (const call of calls.slice(2)) assert.deepEqual(call.body, { token, phase: "before", path: "org/o/tickets/t/f.jpg", fileName: "修好.jpg", mime: "image/jpeg", size: 4, uploadToken: "grant" });
   assert.equal(c.kept, null); assert.equal(reloads, 1);
+
+  // VEN-29-AC4a: reported meanwhile, refused when it is signed or when it is confirmed. The file isn't kept for another try.
+  for (const answers of [[], [{ status: 200, body: { ok: true, uploadUrl: "https://storage.test/up", path: "org/o/tickets/t/g.jpg", uploadToken: "grant" } }, { status: 200, body: {} }]]) {
+    const over = createPhotoUploadController({ fetch: fakeFetch([...answers, { status: 400, body: { ok: false, error: "errors.vendorPhotosOver" } }]).fetch, reload: () => { reloads++; }, token, phase: "after",
+      prepare: async f => ({ file: f, mime: "image/jpeg" }) });
+    assert.equal(await over.pick(file), "over"); assert.equal(over.kept, null); assert.equal(reloads, 1);
+  }
 
   const refused = createPhotoUploadController({ fetch: fakeFetch([]).fetch, reload: () => { reloads++; }, token, phase: "after", prepare: async () => "too big" });
   assert.deepEqual(await refused.pick(file), { invalid: "too big" });
