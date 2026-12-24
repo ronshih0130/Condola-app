@@ -139,6 +139,12 @@ test("PLT-69-AC3 an unsend does not wait behind slow answers in the same deliver
   release(); await work;
   assert.equal(d.calls.filter(c => c[0] === "gone").length, 1); assert.deepEqual(d.sent, []);
 });
+test("PLT-60 the phrase and a report in one delivery: one after the other, so the report is answered once the group is linked", async () => {
+  let linked = false;
+  const d = delivery({ redeem: async () => { await new Promise(resolve => setTimeout(resolve, 10)); linked = true; return "linked"; }, speaker: async () => linked ? "unknown" : null });
+  await d.deliver([{ ...say(phrase), replyToken: "phrase" }, { ...say("冷氣不冷"), replyToken: "report" }] as WebhookEvent[]);
+  assert.deepEqual(d.sent.map(one => one.token), ["phrase", "report"]); assert.match(d.sent[1].text, /要建立報修嗎？/);
+});
 test("PLT-60 a refused or lost reply is never sent again", async () => {
   for (const status of ["failed", "timeout"] as const) {
     const refused = delivery({}, {}, status); await refused.deliver([say(phrase)]); assert.equal(refused.sent.length, 1, status);

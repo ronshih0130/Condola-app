@@ -212,6 +212,12 @@ test("PLT-65-AC1 gas or water is an ordinary report and makes no urgent item; wo
   assert.deepEqual(await items(), []);
 });
 
+test("one delivery with the phrase and a report: both are answered, the report as soon as the group is linked", async () => {
+  await prepare();
+  const { replies } = await harness().send([say(phrase), say("冷氣不冷")]);
+  assert.equal(replies.length, 2); assert.match(replies[0], /此群組已完成設定/); assert.match(replies[1], /建立報修/);
+});
+
 test("managers of this company see and take an item once; nobody else can", async () => {
   await prepare();
   const h = harness(); await h.send([say(phrase)]); await save("淹水");

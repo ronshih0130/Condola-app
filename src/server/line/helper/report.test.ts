@@ -523,7 +523,7 @@ test("PLT-42-AC2 only four short fields pass; numbers, amounts, addresses, links
   assert.ok(startsRepair("沒 熱 水") && !startsRepair("今天很冷"));
   // PLT-78-AC8.
   for (const text of ["馬桶壞掉了", "洗衣機不能用了", "洗衣機不能用，怎麼辦", "洗衣機不能用 可以幫忙看嗎", "洗衣機不能用\n謝謝", "洗衣機不能用😭", "洗衣機不能用~", "洗衣機不能用了啦", "沒有熱水", "燈不亮", "冷氣不太冷", "遙控器沒反應", "大門鎖不起來"]) assert.ok(startsRepair(text), text);
-  for (const text of ["冷氣冷不冷", "洗衣機能不能用", "有沒有熱水", "不能用洗衣機嗎", "維修好了嗎", "師傅什麼時候來修理", "停車位可以借嗎"]) assert.ok(!startsRepair(text), text);
+  for (const text of ["冷氣冷不冷", "洗衣機能不能用", "有沒有熱水", "不能用洗衣機嗎", "維修好了嗎", "師傅什麼時候來修理", "停車位可以借嗎", "沒有漏水", "有沒有漏水", "不會漏水", "不再漏水了"]) assert.ok(!startsRepair(text), text);
   assert.ok(says("確認", "確認") && !says("確認一下", "確認"));
 });
 
