@@ -1,0 +1,469 @@
+import "next/dist/server/node-environment-baseline";
+import assert from "node:assert/strict";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import test from "node:test";
+import { Client } from "pg";
+import { GET as openJob } from "../app/vendor-account/jobs/[jobId]/route";
+import { GET as page, POST as agreeRoute } from "../app/(line)/v/connect/route";
+import { cookieName, SESSION_COOKIE } from "../lib/cookie-names";
+import { createSession } from "./auth";
+import { sessionLanding } from "./b064-notification-landing";
+import { ORG_COOKIE } from "./org-scope";
+import { ORG_ID, ORG2_ID, USERS } from "./ids";
+import { PRIVACY_VERSION, TERMS_VERSION } from "./legal-versions";
+import { randomProof } from "./line/login-link";
+import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
+import { runLineNow } from "./line/line-now";
+import { runLinePushes } from "./line/push-runner";
+import { vendorJobLine } from "./line/vendor-connect";
+import { vendorLineEntryEnabled } from "./line/vendor-entry";
+import { cancelVendorLine, vendorPage, vendorPageHref } from "./line/vendor-staff";
+import { providerUserHash } from "./line/webhook";
+import { centerSessionOpen, centerSessionPage, centerVendorAccountPage } from "./notification-center";
+import { resetAndSeed } from "./seed";
+import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl } from "./test-disposable-db";
+import type { Session } from "./types";
+import { vendorAccountHistory } from "./vendor-accounts";
+import { vendorNotificationAccess } from "./vendor-notification-access";
+import { approveVendorSharing, dispatchVendor, loadVendorDispatch } from "./vendor-repair";
+
+// VEN-33 from the vendor's press to the company's bell, page and cancellation. The LINE account is synthetic, LINE's
+// addresses and the Worker's waitUntil are stand-ins. Disposable database only.
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+const origin = "https://staging.condola.app", secret = randomBytes(32).toString("hex"), pepper = randomBytes(32).toString("hex");
+const sha = (value: string) => createHash("sha256").update(value).digest("hex");
+const worker = Symbol.for("__cloudflare-context__"), globals = globalThis as Record<symbol, unknown>;
+const savedEnv = { ...process.env }, savedWorker = globals[worker], savedFetch = globalThis.fetch;
+const FLAGS = ["line_platform", "line_push", "notification_delivery_v2", "line_dispatch_push", "line_repair_push", "line_vendor_portal", "line_tenant_portal", "line_owner_portal",
+  "notification_center_v2", "handoff_notifications_v3", "vendor_account", "vendor_line_match", "vendor_job_v3", "vendor_link", "line_friend_check"];
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined, db: Client;
+let channel = "", provider = "", company = "";
+let admin: Session, manager: Session, accountant: Session, maintenance: Session, foreign: Session;
+type Push = { to: string; text: string; key: string };
+let pushes: Push[] = [], work: Promise<unknown>[] = [];
+let status: () => number = () => 200, friend: () => Response = () => Response.json({ friendFlag: true });
+const settled = async () => { await Promise.all(work); };
+const person = () => "U" + randomBytes(16).toString("hex");
+const identityHash = (sub: string) => providerUserHash(provider, sub, pepper);
+
+const orgFlags = (patch: Record<string, unknown>, org = ORG_ID) => db.query("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [org, JSON.stringify(patch)]);
+const platform = (key: string, value: unknown) => db.query("INSERT INTO platform_settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, JSON.stringify(value)]);
+async function staff(user: string, role: Session["role"], org = ORG_ID): Promise<Session> {
+  const token = await createSession(user, false, { ua: "local", ip: null });
+  const sessionId = (await db.query("SELECT id FROM auth_sessions WHERE token_hash=$1", [sha(token)])).rows[0].id;
+  return { userId: user, sessionId, orgId: org, liveOrgId: org, kind: "staff", role, environment: "live", locale: "zh-TW", calendar: "gregorian", email: "local@example.invalid", name: "Local", leaseId: null };
+}
+test.before(async () => {
+  clone = await cloneTestDatabase();
+  db = new Client({ connectionString: process.env.DATABASE_URL }); await db.connect();
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url) === "https://api.line.me/friendship/v1/status") return friend();
+    assert.equal(String(url), "https://api.line.me/v2/bot/message/push", "no other address is asked");
+    const body = JSON.parse(String(init!.body)) as { to: string; messages: { text: string }[] };
+    pushes.push({ to: body.to, text: body.messages[0].text, key: new Headers(init!.headers).get("X-Line-Retry-Key")! });
+    return new Response("{}", { status: status() });
+  }) as typeof fetch;
+});
+test.beforeEach(async () => {
+  // The reset runs only in a local demo, so the settings of the test before go first.
+  process.env = { ...savedEnv, DATABASE_URL: process.env.DATABASE_URL, DEMO_MODE: "true", ID_DOC_ENCRYPTION_KEY: randomBytes(32).toString("hex") };
+  await resetAndSeed();
+  Object.assign(process.env, { DEMO_MODE: "false", BRAND_V2: "true", LINE_PLATFORM_ENABLED: "true", B137_LINE_PUSH_ENABLED: "true", LINE_LIVE_TRANSPORT: "true",
+    LINE_PUSH_QUOTA_GUARD: "true", LINE_PUSH_MONTHLY_LIMIT: "180", CONDOLA_SITE_URL: origin, CONDOLA_ENV: "staging", ESIGN_EMAIL_SECRET: randomBytes(32).toString("hex"),
+    LINE_RECIPIENT_ENCRYPTION_KEY: randomBytes(32).toString("base64"), LINE_MESSAGING_TOKENS: JSON.stringify({ "local-token": "synthetic-token" }),
+    LINE_CHANNEL_SECRETS: JSON.stringify({ "local-ref": { secret, identityPepper: pepper, destination: "synthetic" } }) });
+  for (const org of [ORG_ID, ORG2_ID]) await orgFlags({ ...Object.fromEntries(FLAGS.map(key => [key, true])), vendor_dispatch: true, brand_v2: true, brand_v3: true, vendor_workbench: false }, org);
+  for (const key of FLAGS) await platform(key, { enabled: true, allowed_org_ids: [ORG_ID, ORG2_ID] });
+  await db.query("UPDATE organizations SET plan_tier='beta'");
+  ({ id: channel, line_provider_id: provider } = (await db.query("SELECT id,line_provider_id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0]);
+  await db.query("SELECT app.b033_liff_configure($1,'local-tenant','local-vendor','local-owner')", [channel]);
+  await db.query("UPDATE line_channels SET login_channel_id='local-login',login_channel_secret_ref='local-ref',messaging_access_token_ref='local-token',oa_basic_id='@local' WHERE id=$1", [channel]);
+  await db.query("SELECT app.b033_channel_verify($1)", [channel]);
+  await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180)", [channel, ORG_ID]);
+  company = (await db.query("SELECT name FROM organizations WHERE id=$1", [ORG_ID])).rows[0].name;
+  admin = await staff(USERS.admin, "admin"); manager = await staff(USERS.manager, "manager"); accountant = await staff(USERS.accountant, "accountant");
+  maintenance = await staff(USERS.maintenance, "maintenance"); foreign = await staff(USERS.coastAdmin, "admin", ORG2_ID);
+  pushes = []; work = []; status = () => 200; friend = () => Response.json({ friendFlag: true });
+  globals[worker] = { ctx: { waitUntil: (p: Promise<unknown>) => { work.push(p); } } };
+});
+test.after(async () => {
+  globalThis.fetch = savedFetch;
+  if (savedWorker === undefined) delete globals[worker]; else globals[worker] = savedWorker;
+  try { await db?.end(); } finally { await clone?.cleanup(); process.env = savedEnv; }
+});
+
+type Job = { ticket: string; job: string; token: string; vendor: string; name: string };
+/** Staff give a repair to a vendor and share it. `vendor`: one that is in the book already. */
+async function job(opts: { vendor?: string; by?: Session; accepted?: boolean } = {}): Promise<Job> {
+  const by = opts.by ?? admin, ticket = randomUUID(), org = by.orgId;
+  await db.query(`INSERT INTO maintenance_tickets(id,org_id,property_id,ticket_number,category,title,status)
+    SELECT $1,$2,id,(SELECT coalesce(max(ticket_number),0)+1 FROM maintenance_tickets WHERE org_id=$2),'plumbing','廚房水龍頭漏水','open'
+    FROM properties WHERE org_id=$2 AND archived_at IS NULL ORDER BY id LIMIT 1`, [ticket, org]);
+  const given = await dispatchVendor(by, ticket, { vendorId: opts.vendor, vendorName: opts.vendor ? "" : `師傅 ${randomUUID().slice(0, 6)}`, vendorPhone: "0912111222",
+    vendorTrade: "plumbing", contactWindow: "平日白天" }, origin);
+  await approveVendorSharing(by, ticket, given.jobId, { description: "廚房水龍頭漏水", attachmentIds: [] });
+  if (opts.accepted !== false) await db.query(`INSERT INTO app.b105_vendor_job_decisions(vendor_job_id,org_id,ticket_id,decision,request_id)
+    VALUES($1,$2,$3,'accepted',$4)`, [given.jobId, org, ticket, randomUUID()]);
+  const row = (await db.query("SELECT j.vendor_contact_id AS vendor,c.display_name AS name FROM repair_vendor_jobs j JOIN contacts c ON c.id=j.vendor_contact_id WHERE j.id=$1", [given.jobId])).rows[0];
+  await settled();
+  return { ticket, job: given.jobId, token: new URL(given.url).pathname.slice(3), ...row };
+}
+
+type Jar = Map<string, string>;
+const take = (jar: Jar, response: Response) => {
+  for (const header of response.headers.getSetCookie()) {
+    const at = header.indexOf("="), name = header.slice(0, at), value = header.slice(at + 1).split(";")[0];
+    if (value) jar.set(name, value); else jar.delete(name);
+  }
+};
+const request = (path: string, jar: Jar, body?: Record<string, string>) => new Request(origin + path, { method: body ? "POST" : "GET",
+  headers: { Origin: origin, "Content-Type": "application/json", accept: "text/html", Cookie: Array.from(jar, ([name, value]) => `${name}=${value}`).join("; ") },
+  ...(body ? { body: JSON.stringify({ csrf: jar.get(cookieName(LINE_CSRF_COOKIE))!, ...body }) } : {}) });
+/** The settings above say staging, where every cookie has a name of its own. */
+const jarOf = (): Jar => new Map([[cookieName(LINE_BROWSER_COOKIE), randomProof()], [cookieName(LINE_CSRF_COOKIE), randomProof()]]);
+/** The button on the job page, LINE and back. The answer is where the browser goes next. */
+async function visit(token: string, sub: string, purpose: "connect" | "settings" = "connect", jar = jarOf(), cancel = false) {
+  let nonce = "";
+  const handlers = createLineHandlers({ resolveSecret: async () => ({ secret, identityPepper: pepper, destination: "synthetic" }), exchangeCode: async ({ onAccessToken }) => {
+    onAccessToken?.(randomBytes(24).toString("hex"));
+    const now = Math.floor(Date.now() / 1000);
+    const raw = [{ alg: "HS256", typ: "JWT" }, { iss: "https://access.line.me", aud: "local-login", sub, nonce, iat: now - 1, exp: now + 300 }].map(part => Buffer.from(JSON.stringify(part)).toString("base64url")).join(".");
+    return `${raw}.${createHmac("sha256", secret).update(raw).digest("base64url")}`;
+  } });
+  const created = await handlers.flows(request("/api/line/flows", jar, { purpose: "login", persona: "vendor", jobToken: token, vendorMatch: purpose }));
+  if (created.status !== 201) return { jar, next: null, status: created.status };
+  const { flow } = await created.json(), started = await handlers.start(request(`/api/line/login/start?flow=${flow}`, jar));
+  assert.equal(started.status, 302);
+  take(jar, started);
+  const address = new URL(started.headers.get("location")!);
+  nonce = address.searchParams.get("nonce")!;
+  const back = await handlers.callback(request(`/api/line/login/callback?state=${address.searchParams.get("state")}&${cancel ? "error=access_denied" : "code=fixture"}`, jar));
+  assert.equal(back.status, 303, await back.clone().text());
+  take(jar, back);
+  await settled();
+  return { jar, next: back.headers.get("location")!.replace(origin, ""), status: 303 };
+}
+const shown = async (jar: Jar) => { const response = await page(request("/v/connect", jar)); return { status: response.status, next: response.headers.get("location"), html: await response.text() }; };
+async function agree(jar: Jar, over: Record<string, string> = {}) {
+  const { status: code, html } = await shown(jar);
+  assert.equal(code, 200);
+  const { flow } = JSON.parse(/id="connect-data">([^<]+)</.exec(html)![1]);
+  const response = await agreeRoute(request("/v/connect", jar, { flow, terms: "true", line: "true", termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION, ...over }));
+  if (response.ok) take(jar, response);
+  return { status: response.status, next: response.ok ? (await response.json()).next as string : null };
+}
+/** All the way: a vendor with one job, connected. */
+async function connected() {
+  const j = await job(), sub = person(), { jar, next } = await visit(j.token, sub);
+  assert.equal(next, "/v/connect");
+  assert.deepEqual(await agree(jar), { status: 200, next: `/v/${j.token}?line=connected` });
+  await settled();
+  await allow(j.vendor);
+  return { ...j, sub, jar, session: jar.get(cookieName(SESSION_COOKIE)) };
+}
+/** The platform's list of people LINE may write to. */
+const allow = async (...contacts: string[]) => {
+  const now = (await db.query("SELECT value->'allowed_contact_ids' AS ids FROM platform_settings WHERE key='line_push'")).rows[0].ids ?? [];
+  await platform("line_push", { enabled: true, allowed_org_ids: [ORG_ID, ORG2_ID], allowed_contact_ids: [...now, ...contacts] });
+};
+const line = (j: Pick<Job, "token">, session?: string, just = false) => vendorJobLine(j.token, session, just);
+const links = async (vendor: string) => (await db.query("SELECT status,notification_opt_in,consent_text_key,consented_at IS NOT NULL AS dated FROM line_account_links WHERE contact_id=$1 ORDER BY linked_at", [vendor])).rows;
+/** Everything a connection writes. `visit`: without the time of LINE's latest answer whether this person is a friend, and of the row that keeps it. Every visit to LINE renews them. */
+async function written(visit = false) {
+  const result: Record<string, unknown> = {}, body = visit ? "(to_jsonb(t)-'friend_answered_at'-'friend_event_at'-'updated_at')::text" : "t::text";
+  for (const table of ["auth.users", "app.b026_vendor_accounts", "app.b026_vendor_job_accounts", "app.b026_vendor_link_events", "app.b033_line_identities", "line_account_links", "auth_sessions",
+    "app.b137_line_recipients", "app.b101_vendor_confirmations", "app.ven33_connections", "app.b028_center_events"])
+    result[table] = (await db.query(`SELECT count(*)::int AS n,md5(coalesce(string_agg(${body},'|' ORDER BY ${body}),'')) AS body FROM ${table} t`)).rows[0];
+  return result;
+}
+const message = async (j: Job, who = admin) => (await loadVendorDispatch(who, j.ticket, origin))?.job?.lineMessage;
+
+test("AC1: the offer needs a company that sends these messages, and a vendor who isn't connected", async () => {
+  const j = await job();
+  assert.deepEqual(await line(j), { state: "offer" });
+  for (const key of ["line_dispatch_push", "handoff_notifications_v3", "line_push", "line_vendor_portal", "vendor_account"]) {
+    await orgFlags({ [key]: false });
+    assert.deepEqual(await line(j), { state: "none" }, key);
+    await orgFlags({ [key]: true });
+  }
+  await db.query("UPDATE repair_vendor_jobs SET active=false,revoked_at=now() WHERE id=$1", [j.job]);
+  assert.deepEqual(await line(j), { state: "none" }, "a link that was turned off");
+});
+
+test("AC2: nothing is written before 「同意並開啟」: closing the page, going back, one box, an expired visit", async () => {
+  const j = await job(), before = await written(), { jar, next } = await visit(j.token, person());
+  assert.equal(next, "/v/connect");
+  assert.deepEqual(await written(), before, "after LINE's answer");
+  const { html } = await shown(jar);
+  assert.equal((html.match(/type="checkbox"/g) ?? []).length, 2);
+  assert.ok(!/checked/.test(html.replace(/<script[\s\S]*?<\/script>/g, "")), "nothing is ticked");
+  assert.ok(html.includes(`我同意透過 LINE 接收${company}的服務通知。`));
+  assert.ok(!html.includes(j.token), "the link's secret isn't in the page");
+  assert.deepEqual(await line(j), { state: "offer" }, "back on the job");
+  assert.deepEqual(await written(), before, "opened, closed and gone back");
+  for (const missing of ["terms", "line"]) assert.equal((await agree(jar, { [missing]: "false" })).status, 403, missing);
+  assert.equal((await agree(jar, { termsVersion: "1999-01-01" })).status, 409);
+  assert.deepEqual(await written(), before, "not both agreed");
+  await db.query("UPDATE app.b033_line_flows SET expires_at=now()-interval '1 second' WHERE verified_hash IS NOT NULL");
+  assert.deepEqual([(await shown(jar)).status, (await shown(jar)).next], [303, `/v/${j.token}?line=error`]);
+  assert.deepEqual(await written(), before, "an expired return");
+  // Another browser can't use this visit, and pressing cancel in LINE changes nothing either.
+  assert.equal((await shown(jarOf())).status, 404);
+  assert.equal((await visit(j.token, person(), "connect", jarOf(), true)).next, `/v/${j.token}`);
+  assert.deepEqual(await written(), before);
+});
+
+test("AC2: agreeing once keeps both consents, the account and the address; the page 「通知」 doesn't ask again", async () => {
+  const v = await connected();
+  assert.deepEqual(await links(v.vendor), [{ status: "linked", notification_opt_in: true, consent_text_key: "line.notification.vendor.v1", dated: true }]);
+  assert.ok(v.session, "signed in");
+  const user = (await db.query("SELECT user_id FROM auth_sessions WHERE token_hash=$1", [sha(v.session!)])).rows[0].user_id;
+  const consent = (await db.query("SELECT raw_app_meta_data->'consent' AS c FROM auth.users WHERE id=$1", [user])).rows[0].c;
+  assert.ok(JSON.stringify(consent).includes(TERMS_VERSION) && JSON.stringify(consent).includes(PRIVACY_VERSION));
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b137_line_recipients r JOIN line_account_links l ON l.id=r.link_id WHERE l.contact_id=$1", [v.vendor])).rows[0].n, 1);
+  assert.deepEqual(await line(v, v.session, true), { state: "connected", signedIn: true, receives: true, friend: "yes", friendId: "@local" });
+  // Somebody else who holds the same link learns only that it is taken.
+  assert.deepEqual(await line(v), { state: "taken" });
+  const history = await vendorAccountHistory(v.session!);
+  assert.deepEqual(history.jobs.map(x => x.jobId), [v.job]);
+  // Pressing twice, or coming back to the page, connects nothing twice.
+  const after = await written(), again = await shown(v.jar);
+  assert.deepEqual([again.status, again.next], [303, `/v/${v.token}`]);
+  assert.deepEqual(await written(), after);
+});
+
+test("AC2: VEN-31's list comes only when the vendor has another open job", async () => {
+  const first = await job(), second = await job({ vendor: first.vendor }), { jar } = await visit(second.token, person());
+  assert.equal((await agree(jar)).next, "/v/link");
+  assert.equal((await links(first.vendor))[0].notification_opt_in, true);
+});
+
+test("AC3: not a friend, not known and later a friend, with LINE's events alone too", async t => {
+  await t.test("LINE says no", async () => {
+    friend = () => Response.json({ friendFlag: false });
+    const v = await connected();
+    assert.deepEqual([(await line(v, v.session) as { friend: string }).friend], ["no"]);
+    await job({ vendor: v.vendor });
+    assert.deepEqual(pushes, [], "nothing goes to somebody who isn't a friend");
+    await db.query("SELECT app.b033_webhook_record($1,$2,'follow',clock_timestamp(),$3,true)", [channel, randomProof(), identityHash(v.sub)]);
+    assert.deepEqual([(await line(v, v.session) as { friend: string }).friend], ["yes"]);
+  });
+  await t.test("the company doesn't ask LINE", async () => {
+    await orgFlags({ line_friend_check: false });
+    const v = await connected();
+    assert.deepEqual([(await line(v, v.session) as { friend: string }).friend], ["unknown"], "never called 'not a friend'");
+    pushes = [];
+    await job({ vendor: v.vendor });
+    assert.deepEqual(pushes, [], "nothing goes to somebody whose friendship isn't known");
+    await orgFlags({ line_friend_check: true });
+  });
+});
+
+test("AC3: a page's yes from an earlier connection doesn't make the next one a friend, and isn't called a no either", async () => {
+  await orgFlags({ line_friend_check: false });
+  const v = await connected();
+  // What app.line_friend_write leaves on the person when only a page inside LINE said yes: open, but nothing of LINE's own.
+  await db.query("UPDATE app.b033_line_identities SET friend_state=true,friend_opened_at=clock_timestamp() WHERE provider_user_hash=$1", [identityHash(v.sub)]);
+  const linkId = (await vendorPage(admin, v.vendor))!.line!.cancel!;
+  assert.equal(await cancelVendorLine(admin, { contactId: v.vendor, linkId }), true);
+  // The vendor now has two jobs, so VEN-31's list comes after the agreement.
+  const next = await job({ vendor: v.vendor }), { jar } = await visit(next.token, v.sub);
+  assert.deepEqual(await agree(jar), { status: 200, next: "/v/link" });
+  await settled();
+  await allow(v.vendor);
+  const again = { ...next, session: jar.get(cookieName(SESSION_COOKIE)) };
+  assert.equal((await line(again, again.session) as { friend: string }).friend, "unknown");
+  assert.equal((await db.query("SELECT is_friend FROM line_account_links WHERE contact_id=$1 AND status='linked'", [v.vendor])).rows[0].is_friend, false);
+  pushes = [];
+  await job({ vendor: v.vendor });
+  assert.deepEqual(pushes, []);
+});
+
+test("AC3: somebody who adds the account while the page waits for their agreement is a friend at once", async () => {
+  friend = () => Response.json({ friendFlag: false });
+  const j = await job(), sub = person(), { jar } = await visit(j.token, sub);
+  await db.query("SELECT app.line_friend_event($1,$2,true,clock_timestamp())", [channel, identityHash(sub)]);
+  assert.equal((await agree(jar)).next, `/v/${j.token}?line=connected`);
+  assert.deepEqual([(await line(j, jar.get(cookieName(SESSION_COOKIE))) as { friend: string }).friend], ["yes"]);
+});
+
+test("AC4: 「通知設定」 works with the workbench off, signs in to an existing connection only, and opens the job from the list", async () => {
+  const v = await connected(), jar = jarOf(), { next } = await visit(v.token, v.sub, "settings", jar);
+  assert.equal(next, "/vendor-account/notifications");
+  const session = jar.get(cookieName(SESSION_COOKIE))!, access = await vendorNotificationAccess(session, ORG_ID);
+  assert.equal(access.state, "on");
+  const before = await written();
+  assert.equal((await visit(v.token, person(), "settings")).next, `/v/${v.token}?line=error`, "somebody else's LINE");
+  assert.deepEqual(await written(), before);
+  const second = await job({ vendor: v.vendor });
+  await db.query("INSERT INTO app.b026_vendor_job_accounts(org_id,contact_id,job_id,user_id) SELECT $1,$2,$3,user_id FROM auth_sessions WHERE token_hash=$4 ON CONFLICT DO NOTHING", [ORG_ID, v.vendor, second.job, sha(session)]);
+  assert.ok((await centerVendorAccountPage(session, ORG_ID)).items.length > 0);
+  const from = (id: string, cookie = `${cookieName(SESSION_COOKIE)}=${session}; ${cookieName(ORG_COOKIE)}=${ORG_ID}`) => openJob(new Request(`${origin}/vendor-account/jobs/${id}?via=n`, { headers: { cookie } }), { params: Promise.resolve({ jobId: id }) });
+  assert.equal((await from(second.job)).headers.get("location"), `/v/${second.token}`);
+  const others = await job();
+  assert.equal((await from(others.job)).headers.get("location"), "/vendor-account/notifications?denied=1");
+  assert.notEqual((await from(second.job, `${cookieName(ORG_COOKIE)}=${ORG_ID}`)).headers.get("location"), `/v/${second.token}`, "not signed in");
+});
+
+test("AC5: the repair page says what became of the message, and as before while there is none", async t => {
+  const unconnected = await job();
+  assert.equal(await message(unconnected), undefined);
+  const v = await connected();
+  assert.equal(await message(v), undefined, "given before the connection");
+  const next = async () => { pushes = []; return job({ vendor: v.vendor, accepted: false }); };
+  const first = await next();
+  assert.deepEqual(pushes.map(p => p.to), [v.sub]);
+  assert.ok(pushes[0].text.endsWith("/v/" + first.token));
+  assert.equal(await message(first), "sentFirst");
+  assert.equal(await message(await next()), "sent");
+  assert.equal(await message(first), "sentFirst", "it stays with the first one");
+  t.mock.method(console, "warn", () => {});
+  status = () => 400;
+  assert.equal(await message(await next()), "refused");
+  status = () => { throw new Error("no answer"); };
+  const lost = await next(), asked = pushes[0].key;
+  assert.equal(await message(lost), "unknown");
+  status = () => 200; pushes = [];
+  // The next run comes a quarter of an hour later.
+  await db.query("UPDATE app.b033_push_reservations SET started_at=started_at-interval '16 minutes' WHERE status IN ('dispatching','unknown')");
+  await db.query("UPDATE app.b120_handoff_deliveries SET next_try_at=next_try_at-interval '16 minutes',first_request_at=first_request_at-interval '16 minutes',looked_at=looked_at-interval '16 minutes' WHERE status='pending'");
+  await runLineNow({ env: process.env });
+  assert.deepEqual(pushes.map(p => p.key), [asked], "the same request with the same key: LINE takes it once");
+  assert.equal(await message(lost), "sent", "now LINE has answered");
+  // Whoever may not see the link doesn't learn about the message either.
+  const seen = async (who: Session) => { const view = (await loadVendorDispatch(who, first.ticket, origin))?.job; return view && [view.jobId, view.link !== "", view.lineMessage]; };
+  assert.deepEqual(await seen(manager), [first.job, true, "sentFirst"]);
+  assert.deepEqual(await seen(accountant), [first.job, false, undefined]);
+  assert.equal(await seen(foreign), null);
+});
+
+test("AC6: a LINE account of another company's vendor is refused with nothing left behind, also when it happens meanwhile", async () => {
+  const theirs = await job({ by: foreign }), sub = person(), other = await visit(theirs.token, sub);
+  assert.equal((await agree(other.jar)).next, `/v/${theirs.token}?line=connected`);
+  const j = await job(), before = await written(true);
+  assert.equal((await visit(j.token, sub)).next, `/v/${j.token}?line=refused`);
+  assert.deepEqual(await written(true), before, "the first connection and this vendor are as they were");
+  assert.deepEqual(await line(j), { state: "offer" });
+  // Two pages open for the same vendor: the second person comes too late.
+  const late = await visit(j.token, person()), quick = await visit(j.token, person());
+  assert.equal((await agree(quick.jar)).status, 200);
+  const taken = await written();
+  assert.equal((await agree(late.jar)).next, `/v/${j.token}?line=refused`);
+  assert.deepEqual(await written(), taken);
+  // Staff, tenants and owners don't become vendors.
+  for (const user of [USERS.admin, USERS.tenant, USERS.owner]) {
+    const known = person(), k = await job();
+    await db.query("INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona,friend_state,friend_answer,friend_answered_at) VALUES($1,$2,$3,'vendor',true,true,now()-interval '1 hour')", [channel, identityHash(known), user]);
+    const was = await written(true);
+    assert.equal((await visit(k.token, known)).next, `/v/${k.token}?line=refused`);
+    assert.deepEqual(await written(true), was);
+  }
+});
+
+test("AC7: the bell tells whoever works on this vendor's repairs, once, and leads to the vendor's page", async () => {
+  const v = await connected(), rows = async (who: Session) => (await centerSessionPage(who)).items.filter(item => item.kind === "vendor_line_connected");
+  for (const who of [admin, manager]) {
+    const items = await rows(who);
+    assert.deepEqual(items.map(item => item.title), [`${v.name}已連結 LINE，請向廠商確認是本人連結。`], who.role!);
+    const landing = await sessionLanding(who, await centerSessionOpen(who, items[0].recipient_id), {} as never);
+    assert.equal(new URL(landing.location, origin).pathname, `/m/vendors/${v.vendor}`);
+  }
+  assert.deepEqual(await rows(accountant), []);
+  assert.deepEqual(await rows(foreign), []);
+  // The same person again, after leaving by themselves: nobody new.
+  await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now(),notification_opt_in=false WHERE contact_id=$1", [v.vendor]);
+  const again = await visit(v.token, v.sub);
+  await agree(again.jar);
+  assert.equal((await rows(admin)).length, 1);
+});
+
+test("AC7: who may open the vendor's page, and who gets 「取消 LINE 連結」", async () => {
+  const v = await connected(), before = await job();
+  const seen = await vendorPage(admin, v.vendor);
+  assert.equal(seen?.name, v.name);
+  assert.equal(seen?.phone, "0912111222");
+  assert.match(seen!.line!.connectedOn, /^\d{4}\/\d{2}\/\d{2}$/);
+  assert.ok(seen!.line!.cancel);
+  assert.deepEqual(seen!.repairs, []);
+  const asManager = await vendorPage(manager, v.vendor);
+  assert.deepEqual([asManager?.name, asManager?.line?.cancel], [v.name, null]);
+  assert.deepEqual((await vendorPage(admin, before.vendor))?.line, null, "not connected yet");
+  assert.equal(await vendorPageHref(manager, v.vendor, v.ticket), `/m/vendors/${v.vendor}?ticket=${v.ticket}`);
+  // Another company, other roles and other kinds of people.
+  assert.equal(await vendorPage(foreign, v.vendor), null);
+  assert.equal(await vendorPage(accountant, v.vendor).catch(() => null), null);
+  for (const kind of ["tenant", "owner"] as const) assert.equal(await vendorPage({ ...admin, userId: USERS[kind], kind, role: null }, v.vendor), null, kind);
+  const tenant = (await db.query("SELECT id FROM contacts WHERE org_id=$1 AND is_tenant AND NOT is_vendor LIMIT 1", [ORG_ID])).rows[0].id;
+  assert.equal(await vendorPage(admin, tenant), null, "a tenant is no vendor");
+  // Maintenance staff who see only their own repairs: only a vendor on one of them.
+  await platform("maint_unit_assign", { enabled: true, allowed_org_ids: [ORG_ID] });
+  await orgFlags({ maint_unit_assign: true });
+  assert.equal((await db.query("SELECT app.b059_flag_on($1) AS on", [ORG_ID])).rows[0].on, true);
+  assert.equal(await vendorPage(maintenance, v.vendor), null);
+  await db.query("UPDATE maintenance_tickets SET assigned_member_id=(SELECT id FROM org_members WHERE org_id=$2 AND user_id=$3) WHERE id=$1", [v.ticket, ORG_ID, USERS.maintenance]);
+  assert.deepEqual([(await vendorPage(maintenance, v.vendor))?.name, (await vendorPage(maintenance, v.vendor))?.line?.cancel], [v.name, null]);
+  await orgFlags({ maint_unit_assign: false });
+  // Cancelling is refused to everybody but an administrator of this company, whatever their page showed.
+  const input = { contactId: v.vendor, linkId: seen!.line!.cancel! }, was = await written();
+  for (const who of [manager, accountant, maintenance, foreign]) await assert.rejects(cancelVendorLine(who, input), who.role!);
+  assert.deepEqual(await written(), was);
+});
+
+test("AC7: cancelling ends the connection, the account it made, its sessions, its jobs and what still waits, together", async () => {
+  const v = await connected(), second = await job({ vendor: v.vendor });
+  delete globals[worker];
+  const waiting = await job({ vendor: v.vendor, accepted: false });
+  pushes = [];
+  const { cancel } = (await vendorPage(admin, v.vendor))!.line!;
+  assert.equal(await cancelVendorLine(admin, { contactId: v.vendor, linkId: cancel! }), true);
+  assert.equal(await cancelVendorLine(admin, { contactId: v.vendor, linkId: cancel! }), false, "pressed twice");
+  assert.deepEqual((await links(v.vendor)).map(l => [l.status, l.notification_opt_in]), [["unlinked", false]]);
+  const counts = (await db.query(`SELECT (SELECT count(*)::int FROM app.b026_vendor_accounts WHERE contact_id=$1) AS accounts,(SELECT count(*)::int FROM app.b026_vendor_job_accounts WHERE contact_id=$1) AS jobs,
+    (SELECT count(*)::int FROM app.b137_line_recipients r JOIN line_account_links l ON l.id=r.link_id WHERE l.contact_id=$1) AS addresses,
+    (SELECT count(*)::int FROM auth_sessions WHERE token_hash=$2 AND revoked_at IS NULL) AS sessions`, [v.vendor, sha(v.session!)])).rows[0];
+  assert.deepEqual(counts, { accounts: 0, jobs: 0, addresses: 0, sessions: 0 });
+  await assert.rejects(vendorAccountHistory(v.session!));
+  assert.equal((await vendorNotificationAccess(v.session, ORG_ID)).state, "off");
+  await runLineNow({ env: process.env });
+  await runLinePushes({ env: process.env, origin });
+  assert.deepEqual(pushes, [], "the waiting message is gone");
+  assert.equal(await message(waiting), "refused", "staff read that they have to send this link");
+  // The page now lists the open repairs, where a link can be turned off. The links themselves still work.
+  const after = (await vendorPage(admin, v.vendor))!;
+  assert.equal(after.line, null);
+  assert.deepEqual(after.repairs.map(r => r.id).sort(), [v.ticket, second.ticket, waiting.ticket].sort());
+  // A link from before never offers to connect again, whoever holds it; one sent afterwards does, also for another LINE account.
+  for (const old of [v, second, waiting]) assert.deepEqual([await line(old), await vendorLineEntryEnabled(old.token, true)], [{ state: "none" }, false]);
+  const was = await written(true);
+  assert.notEqual((await visit(v.token, v.sub)).next, "/v/connect");
+  assert.deepEqual(await written(true), was);
+  const fresh = await job({ vendor: v.vendor });
+  assert.deepEqual([await line(fresh), await vendorLineEntryEnabled(fresh.token, true)], [{ state: "offer" }, true]);
+  const right = await visit(fresh.token, person());
+  assert.equal(right.next, "/v/connect");
+  assert.equal((await agree(right.jar)).status, 200);
+  assert.equal((await links(v.vendor)).filter(l => l.status === "linked").length, 1);
+  // The wrong person's LINE account isn't blocked for a vendor it really belongs to.
+  const theirs = await job(), own = await visit(theirs.token, v.sub);
+  assert.equal(own.next, "/v/connect");
+  assert.equal((await agree(own.jar)).next, `/v/${theirs.token}?line=connected`);
+});
+
+test("AC7: cancelling leaves what belongs to somebody else: another vendor's connection and an account from before", async () => {
+  const other = await connected(), j = await job(), user = randomUUID(), sub = person();
+  await db.query("INSERT INTO auth.users(id,email,role,aud,email_confirmed_at) VALUES($1,$2,'authenticated','authenticated',now())", [user, `${user}@example.invalid`]);
+  const invite = (await db.query(`INSERT INTO app.b026_vendor_account_invites(org_id,contact_id,user_id,token_hash,created_by,expires_at,claimed_at)
+    VALUES($1,$2,$3,$4,$5,now()+interval '1 day',now()) RETURNING id`, [ORG_ID, j.vendor, user, sha(randomUUID()), USERS.admin])).rows[0].id;
+  await db.query("INSERT INTO app.b026_vendor_accounts(org_id,contact_id,user_id,invite_id) VALUES($1,$2,$3,$4)", [ORG_ID, j.vendor, user, invite]);
+  const { jar, next } = await visit(j.token, sub);
+  if (next === "/v/connect") {
+    assert.equal((await agree(jar)).status, 200);
+    const linkId = (await vendorPage(admin, j.vendor))!.line!.cancel!;
+    assert.equal(await cancelVendorLine(admin, { contactId: j.vendor, linkId }), true);
+  } else assert.equal(next, `/v/${j.token}?line=refused`);
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b026_vendor_accounts WHERE contact_id=$1 AND user_id=$2", [j.vendor, user])).rows[0].n, 1);
+  assert.equal((await db.query("SELECT count(*)::int n FROM auth.users WHERE id=$1", [user])).rows[0].n, 1);
+  assert.deepEqual((await links(other.vendor)).map(l => [l.status, l.notification_opt_in]), [["linked", true]]);
+  assert.equal((await vendorNotificationAccess(other.session, ORG_ID)).state, "on");
+});

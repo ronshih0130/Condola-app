@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
@@ -295,5 +295,6 @@ for (const enabled of [false, true]) test(`finding 2: vendor_line_match ${enable
  assert.equal(await vendorLineEntryEnabled(token), true, "legacy B-035 entry does not depend on B-101");
  assert.deepEqual(entry.asked, []);
  assert.equal(await vendorLineEntryEnabled(token, true), enabled, "「登入後看全部未結案件」 only with vendor_line_match ON");
- assert.deepEqual(entry.asked, [[orgId, false]]);
+ // Spec-Change: VEN-33-AC7, the same question also asks whether this link is from before a cancelled connection.
+ assert.deepEqual(entry.asked, [[orgId, false, createHash("sha256").update(token).digest("hex")]]);
 });

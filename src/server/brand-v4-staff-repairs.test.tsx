@@ -95,6 +95,11 @@ test("the panel with the link: share or copy, a vendor who can't open it, a note
     const props = { locale: "zh-TW" as const, closeHref: "/m/tickets", dispatched, noteRetry }, v3 = text(<DispatchedDrawer {...props} />), v4 = text(<DispatchedPanelV4 {...props} />);
     assert.deepEqual(fields(v4), fields(v3)); assert.equal(v4.includes("已派給示範水電"), !!dispatched); assert.equal(v4.includes("系統不會代你寄出連結。"), !!dispatched?.link);
   }
+  // VEN-33: what became of the LINE message stands in both, in the place of the hint.
+  for (const [lineMessage, says] of [["sent", "已用 LINE 通知示範水電。"], ["sentFirst", "請向廠商確認是本人連結。"], ["refused", "LINE 通知未送出，"], ["unknown", "無法確認 LINE 通知是否送出，"]] as const) {
+    const props = { locale: "zh-TW" as const, closeHref: "/m/tickets", dispatched: { vendor: "示範水電", link: "https://example.com/v/x", lineMessage }, noteRetry: null };
+    for (const panel of [text(<DispatchedDrawer {...props} />), text(<DispatchedPanelV4 {...props} />)]) { assert.ok(panel.includes(says), lineMessage); assert.ok(!panel.includes("系統不會代你寄出連結。")); }
+  }
   assert.match(text(<DispatchPanelV4 {...common} params={{}} panel={{ state: "forbidden" }} vendors={null} />), /你沒有查看此頁的權限.*此頁僅限管理員和經理查看。/);
   assert.match(text(<ProgressPanelV4 {...common} params={{ panel: "progress", ticket: id(1) }} panel={{ state: "unavailable" }} />), /資料載入失敗.*panel=progress/);
 });
