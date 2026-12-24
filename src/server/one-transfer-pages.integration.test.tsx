@@ -103,7 +103,7 @@ async function story(by: "main" | "occupant", recorded: number, ownerContact?: s
 async function reads(p: Person, lease: string) {
   jar.clear(); jar.set("condola_session", p.token); jar.set("condola_org", ORG_ID); jar.set("condola_portal_role", "tenant");
   const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} } as never, pages: string[] = [];
-  for (const page of [() => TenantHomePage(), () => TenantPayPage({ searchParams: Promise.resolve({}) })]) {
+  for (const page of [() => TenantHomePage({}), () => TenantPayPage({ searchParams: Promise.resolve({}) })]) {
     const { prelude } = await prerenderToNodeStream(<AppRouterContext.Provider value={router}>{await page() as React.ReactNode}</AppRouterContext.Provider>);
     let out = ""; for await (const chunk of prelude) out += chunk.toString();
     pages.push(out);

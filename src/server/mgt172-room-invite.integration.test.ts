@@ -899,7 +899,7 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
         const i=await issue(space.id,c.id),join=await line({token:i.token,id:i.id,contact:c.id,lease:"",email:c.email!,kind:"tenant"});
         assert.equal(await join.callback(await join.start()),200);
         // Spec-Change: PLT-59 PR 3 (#487) — a LINE-only join without credentials requires portal consent; refused and rolled back without it.
-        assert.equal(await join.run(true),403);
+        assert.equal(await join.run(true,null),403);
         assert.equal(await join.run(true,"true"),200);
         const made=await createLease(staff,await input(space.id,c.id));
         const facts=(await query(`SELECT (u.encrypted_password IS NULL OR btrim(u.encrypted_password)='') AS passwordless,
