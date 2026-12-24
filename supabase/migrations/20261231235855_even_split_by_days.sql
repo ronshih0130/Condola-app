@@ -63,7 +63,7 @@ DO $patch$
 DECLARE fn regprocedure := 'app.j32_full_bill_plans(uuid,uuid[],date,date)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> 'c2fbabf0a85693c4df026111eea0ee21' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans differs from the reviewed text'; END IF;
+  IF md5(body) <> '0d49b1e72f9376038df879fabb8e8e59' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans differs from the reviewed text'; END IF;
   amended := body;
   amended := replace(amended, $old$         ru.period_start AS run_start, ru.period_end AS run_end, $old$, $new$         ru.period_start AS run_start, ru.period_end AS run_end,
          coalesce((al.explanation->>'from')::date, ru.period_start) AS own_start,
@@ -71,7 +71,7 @@ BEGIN
   amended := replace(amended, $old$AND g.run_start = g.period_start AND g.run_end = g.period_end
 $old$, $new$AND g.own_start = g.period_start AND g.own_end = g.period_end
 $new$);
-  IF md5(amended) <> 'b16f6d6e437e3fa9604971be28dc28fb' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans was not changed as reviewed'; END IF;
+  IF md5(amended) <> '360737cfb6d0f86686e26710d147c674' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 

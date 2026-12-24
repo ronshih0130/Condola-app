@@ -48,7 +48,7 @@ const zh = {
   collapse: "收起", notMade: "{n} 份未產生", madeAndLeft: "合計 {n} 份",
   // MGT-170-AC8 (adopted 2026-12-24): 電費登記, a deduction of another amount than the registered one; the sentence after registering.
   deductedPart: "已用押金扣抵 {amount}",
-  registered: { bill: "電費已登記，會列入租客的下一張帳單。", settlement: "電費已登記。租客已登記搬離，請在退租結算處理這筆電費。",
+  registered: { bill: "電費已登記，會列入租客的下一張帳單。", settlement: "電費已登記。租客已登記搬離，請在退租結算處理此筆電費。",
     both: "電費已登記。已登記搬離的租客，請在退租結算處理其電費；其他租客的電費會列入下一張帳單。" },
   // Planner refusals without an existing B-008 string (hub c6353784 MGT-169-AC6 amended items 1–8).
   reasons: {
@@ -100,7 +100,7 @@ const en: typeof zh = {
   depositNote: "The security deposit is only on the first bill.",
   roundNote: "Amounts are rounded to the dollar.",
   collapse: "Close", notMade: "{n} not generated", madeAndLeft: "Total: {n}",
-  deductedPart: "{amount} taken from the deposit",
+  deductedPart: "{amount} taken from the security deposit",
   registered: { bill: "Electricity recorded. It goes on the tenant's next bill.", settlement: "Electricity recorded. The tenant's move-out is recorded, so please handle this electricity in the move-out settlement.",
     both: "Electricity recorded. For tenants whose move-out is recorded, please handle it in the move-out settlement. For all other tenants, it goes on their next bill." },
   reasons: {
