@@ -6,6 +6,7 @@ import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import { recordArchiveEnabledFor } from "./record-archive";
 import { maybe, many, one, tx } from "./db";
 import { FlowError } from "./errors";
+import { can } from "./perms";
 import { reserveInvoiceNumbers } from "./invoice-number";
 import { inclusiveDays, monthBounds, taipeiToday, toMinor } from "./money";
 import { assertStaff, type Session } from "./types";
@@ -241,14 +242,36 @@ export async function utilityRunDetail(session: Session, runId: string, within?:
   const read = async (client: Client) => {
     const detail = await loadRun(client, session.orgId, runId);
     if (!detail) return null;
+    const scoped = [session.orgId,session.liveOrgId,session.environment,session.sessionId,runId];
     const deducted = await asService(client, async () => (await client.query<{ids:string[]}>(
-      "SELECT app.j32_deducted_allocations($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid) AS ids",
-      [session.orgId,session.liveOrgId,session.environment,session.sessionId,runId])).rows[0]?.ids);
+      "SELECT app.j32_deducted_allocations($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid) AS ids", scoped)).rows[0]?.ids);
     if (!Array.isArray(deducted) || !deducted.every(isUuid)) throw new FlowError("errors.generic");
+    // MGT-170-AC8: staff can have entered another amount than the registered one. The settlement's own reader names it, for the few leases
+    // of this registration with a deduction, and only to who may read a settlement.
+    const amounts = new Map<string,string>();
+    if (deducted.length && can(session, "pay.record")) for (const lease of new Set(detail.lines.filter(l=>l.lease_id&&deducted.includes(l.id)).map(l=>l.lease_id!))) {
+      const view = await asService(client, async () => (await client.query<{view:{postLeaseElectricity?:{allocationLineId:string;deductedMinor:string|null}[]}|null}>(
+        "SELECT app.b011_view($1::uuid,$2::uuid,$3::text,$4::uuid,'staff',$5::uuid) AS view", [...scoped.slice(0,4),lease])).rows[0]?.view);
+      for (const row of view?.postLeaseElectricity ?? []) if (row.deductedMinor) amounts.set(row.allocationLineId,row.deductedMinor);
+    }
     const ids = new Set(deducted);
-    return {...detail, lines:detail.lines.map(line=>({...line,deductedFromDeposit:ids.has(line.id)}))};
+    return {...detail, lines:detail.lines.map(line=>({...line,deductedFromDeposit:ids.has(line.id),
+      ...(amounts.has(line.id) && amounts.get(line.id) !== line.amount ? {deductedMinor:amounts.get(line.id)} : {})}))};
   };
   return within?.client ? read(within.client) : tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.view", () => read(client)), scope(session));
+}
+
+/** With complete bills on, where the electricity just registered goes: the tenant's next bill, or 退租結算 when every tenant of the
+ * registration moved out in its period or before. Null: complete bills are off. */
+export async function registeredElectricityGoesTo(session: Session, runId: string): Promise<"bill" | "settlement" | null> {
+  if (!await fullBillEnabledForOrg(session.orgId)) return null;
+  session = await guardEffectiveSession(session, "stmt.view");
+  const row = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.view", () => maybe<{ left: boolean | null }>(client,
+    `SELECT bool_and(coalesce(l.moved_out_on <= r.period_end, false)) AS left
+       FROM utility_allocation_runs r JOIN utility_allocation_lines al ON al.org_id=r.org_id AND al.run_id=r.id AND al.bearer='tenant'
+       JOIN leases l ON l.org_id=al.org_id AND l.id=al.lease_id
+      WHERE r.org_id=$1 AND r.id=$2`, [session.orgId, runId])), scope(session));
+  return row?.left === true ? "settlement" : "bill";
 }
 
 async function loadRun(client: Client, orgId: string, runId: string) {
@@ -983,7 +1006,7 @@ export async function confirmUtilityRun(session: Session, runId: string, within?
     const oldShareMonth = taipower ? null : await placeOldShare(client, session.orgId, runId);
     // Q7: with full_bill_v1 ON the tenant lines are registered for the complete monthly bill, not invoiced here.
     const fullBill = await syncElectricityRegistrations(client, session, runId, "confirm");
-    // OFF: complete-bill lines and all equivalent-period deposit-settled allocations are frozen.
+    // OFF: complete-bill lines and shares settled from a deposit are frozen.
     // Sync holds the unit settlement lock through posting; these lines produce zero additional charges.
     const frozen = new Set(fullBill.status === "off" ? fullBill.frozen : []);
     // Pressed twice, or a correction that registered nothing new: nothing is charged here.

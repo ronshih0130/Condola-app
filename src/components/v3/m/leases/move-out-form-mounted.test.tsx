@@ -96,7 +96,7 @@ test("MGT-202 form mounted: names the bills while typing, keeps what was typed i
     await expect(page.getByRole("alert")).toHaveText("這份租約或帳單剛才有變動，因此尚未儲存。請確認目前的內容後，再重新修改。");
     await expect(page.getByLabel("搬離日", { exact: true })).toHaveValue("2026-12-18");
     await expect(effects(page)).toHaveText(["12 月的帳單已以整月開立，不會更動。之後不再開立帳單。", "11、12 月的電費不會列入這張帳單，目前也無法另外開立帳單。請自行與租客結清。", "如需退還差額，請自行與租客結清，目前無法在租多啦記錄。",
-      "租客還有 1 張帳單未繳。租約結束後，租客無法在租多啦回報繳款，請自行聯絡租客。", told, free("2026-12-19")]);
+      "租客還有 1 張帳單未繳。租約結束後，已加入的租客仍可在租多啦回報繳款。", told, free("2026-12-19")]);
     // Another lease has these days: named with a link, and the day stays.
     await save(page).click();
     await expect.poll(async () => (await calls(page)).length).toBe(2);
