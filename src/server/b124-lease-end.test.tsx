@@ -168,9 +168,8 @@ test("SQL: OFF is the base text with written_off excluded; ON variants are read-
   assert.match((money as unknown as Record<string, string>).B124_BILLS_LIST_SQL_FOR_TEST, /FROM b124_rows b/);
   assert.match((money as unknown as Record<string, string>).B124_BILLS_LIST_SQL_FOR_TEST, /ORDER BY b\.due_date, b\.lease_id LIMIT \$7/);
   // Spec-Change: MGT-157-AC15. A stopped month counts what was received before; without that it stays out, as before.
-  // MGT-157-AC9: a month settled from the deposit without any payment is in no count either.
   assert.match((money as unknown as Record<string, string>).B124_BILLS_SUMMARY_SQL_FOR_TEST, /FROM b124_counted WHERE currency_count <> 1/);
-  assert.match((money as unknown as Record<string, string>).B124_BILLS_SUMMARY_SQL_FOR_TEST, /b124_counted AS \(\s+SELECT \* FROM b124_rows WHERE filter_status NOT IN \('stopped', 'settled'\)/, "stopped-only rows stay out of counts and totals");
+  assert.match((money as unknown as Record<string, string>).B124_BILLS_SUMMARY_SQL_FOR_TEST, /b124_counted AS \(\s+SELECT \* FROM b124_rows WHERE counted OR filter_status = 'paid'/, "stopped-only rows stay out of counts and totals");
   assert.match((money as unknown as Record<string, string>).B124_BILLS_LIST_SQL_FOR_TEST, /sp\.status = 'submitted'/);
 });
 

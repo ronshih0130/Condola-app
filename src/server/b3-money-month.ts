@@ -32,7 +32,7 @@ export type MoneyMonthBill = {
   billInvoiceId?: string | null;
 };
 export type MoneyFilteredTotal = {
-  status: MoneyMonthFilterStatus; currency: string; count: number; totalMinor: string; confirmedMinor: string; remainingMinor: string;
+  status: MoneyMonthFilterStatus | "settled"; currency: string; count: number; totalMinor: string; confirmedMinor: string; remainingMinor: string;
 };
 export type MoneyMonthCurrencyTotal = {
   currency: string; totalMinor: string; confirmedMinor: string; billedRows: number; paidRows: number;
@@ -297,7 +297,9 @@ const HOMES_OF_ENDED: [from: string, to: string][] = [
 const BILLS_POPULATION_SQL = billsOnly(inSteps(POPULATION_SQL)), REPORTS_POPULATION_SQL = reportsOnly(inSteps(POPULATION_SQL));
 
 /** With ended leases a month whose bills were all stopped counts as paid when money was received for it; it has no status of its own.
- * MGT-157-AC9: what was taken from the deposit isn't due, and a month settled without any payment is in no count, as with a write-off. */
+ * MGT-157-AC9: what was taken from the deposit isn't due, and a month settled without any payment is in no count, as with a write-off.
+ * filtered_totals is the last row of the wide table: it adds up what its rows show, so whole bills and settled months too. A stopped month
+ * shows only what was received. */
 const billsSummarySql = (population: string, rows: "selected_bills" | "b124_counted") => `${population}, counted_bills AS (
   SELECT * FROM ${rows} WHERE filter_status <> 'settled'
 )
@@ -315,9 +317,9 @@ SELECT c.today::text, c.timezone,
            FROM ${rows} WHERE filter_status = 'overdue' GROUP BY currency) o) AS overdue,
        (SELECT coalesce(jsonb_agg(f ORDER BY f.status, f.currency), '[]'::jsonb) FROM (
          SELECT filter_status AS status, currency, count(*)::int AS count,
-                sum(total - settled)::text AS "totalMinor", sum(confirmed)::text AS "confirmedMinor",
+                sum(${rows === "b124_counted" ? "CASE WHEN counted THEN total ELSE confirmed END" : "total"})::text AS "totalMinor", sum(confirmed)::text AS "confirmedMinor",
                 sum(remaining)::text AS "remainingMinor"
-           FROM counted_bills GROUP BY filter_status, currency) f) AS filtered_totals,
+           FROM ${rows} GROUP BY filter_status, currency) f) AS filtered_totals,
        (SELECT count(DISTINCT lease_id)::int FROM invoices WHERE org_id = $1
           AND status IN ('open','partially_paid') AND balance_minor > 0) AS owing,
        (SELECT coalesce(jsonb_agg(o ORDER BY o.currency), '[]'::jsonb) FROM (
@@ -467,7 +469,7 @@ ${B124_TARGETS}), b124_rows AS (
     FROM b124_stop_parts s
    WHERE NOT EXISTS (SELECT 1 FROM selected_bills b WHERE b.lease_id = s.lease_id AND b.month = s.month)
 ), b124_counted AS (
-  SELECT * FROM b124_rows WHERE filter_status NOT IN ('stopped', 'settled')
+  SELECT * FROM b124_rows WHERE counted OR filter_status = 'paid'
 )`;
 const B124_POPULATION_SQL = edited(B124_RENT_ROLL_SQL, HOMES_OF_ENDED);
 

@@ -1,5 +1,6 @@
 import { parseSettlementEvidenceList } from "./deposit-settlement-evidence";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
+import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
 import { svc } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
@@ -154,12 +155,31 @@ async function staffScope(session: Session | null, duty: "terms" | "money" = "te
   return session;
 }
 
-async function call(session: Session, sql: string, params: unknown[], op: "open" | "edit" | "send" | "attach", deps: Deps, target?: Target): Promise<DepositSettlementWriteResult> {
+/** Taking a bill from the deposit has a switch of its own: the company's flag and the platform's row with its list. No row, a wrong value or a
+ * failed read is closed. The app role can't call the gateways, so asking here, in the transaction that writes, is enough. */
+export const DEPOSIT_BILLS_FLAG = "deposit_settles_bills";
+type Reader = Pick<import("pg").Client, "query">;
+const billsOpen = async (client: Reader, session: Session) =>
+  (await client.query<{ on: boolean }>(DAILY_OPS_FLAG_SQL, [session.orgId, DEPOSIT_BILLS_FLAG])).rows[0]?.on === true;
+
+/** Closed while a draft held a bill: only what the settlement sent last already took may be sent again, or less. */
+async function billsBeyondSent(client: Reader, session: Session, form: { leaseId: string; settlementId: string }): Promise<BillLineProblem[]> {
+  const { rows } = await client.query<{ id: string }>(`SELECT x.id::text FROM app.deposit_settlement_records h
+    JOIN app.deposit_settlement_lines x ON x.settlement_id=h.id AND x.version_no=h.draft_version AND x.removed_at IS NULL
+    JOIN public.invoices i ON i.org_id=x.org_id AND i.id=x.source_invoice_id
+    WHERE h.org_id=$1 AND h.lease_id=$2 AND h.id=$3 AND x.amount_minor>i.deposit_settled_minor ORDER BY x.id`, [session.orgId, form.leaseId, form.settlementId]);
+  return rows.length && !await billsOpen(client, session) ? rows.map(row => ({ lineId: row.id, problem: "changed" })) : [];
+}
+
+async function call(session: Session, sql: string, params: unknown[], op: "open" | "edit" | "send" | "attach", deps: Deps, target?: Target,
+  refuse?: (client: Reader) => Promise<DepositSettlementWriteResult | null>): Promise<DepositSettlementWriteResult> {
   let staleWithoutName: Extract<DepositSettlementWriteResult, { reason: "stale" }> | undefined;
   try {
     const result = await (deps.transaction ?? svc)(session.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '5s'");
       await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
+      const refused = await refuse?.(client);
+      if (refused) return refused;
       const answer = parseWriteAnswer(op, (await client.query<{ result: unknown }>(sql, params)).rows[0]?.result ?? null);
       // The gateway admitted and locked this settlement. Only a newer revision establishes someone changed it;
       // replay-key conflicts and same-revision figure mismatches do not establish a last editor.
@@ -265,7 +285,8 @@ export async function addUnpaidBill(input: Session, form: Target & { invoiceId: 
   if (!form || ![form.requestId, form.leaseId, form.settlementId, form.invoiceId].every(uuid) || !revisionText(form.expectedRevision)) return { ok: false, reason: "invalid" };
   return call(session, `SELECT app.b011_edit_draft($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,
     'add_bill',$9::uuid,NULL,NULL,NULL,NULL,NULL) AS result`,
-    [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId, form.expectedRevision, form.invoiceId], "edit", deps, form);
+    [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId, form.expectedRevision, form.invoiceId], "edit", deps, form,
+    async client => await billsOpen(client, session) ? null : { ok: false, reason: "disabled" });
 }
 
 /** MGT-107-AC7 / MGT-131-AC6: attach verified evidence to one live draft line. */
@@ -318,7 +339,8 @@ export async function finalizeSettlement(input: Session, form: Omit<Target, "exp
       return { ok: false, reason: "invalid" };
     return call(session, `SELECT app.b011_send($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::bigint,$10::bigint,$11::int,$12::bigint) AS result`,
       [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId,
-        form.expectedRevision, form.expectedDepositMinor, form.expectedTotalDeductionMinor, form.expectedLineCount, form.expectedReceiptSourceRevision], "send", deps, form);
+        form.expectedRevision, form.expectedDepositMinor, form.expectedTotalDeductionMinor, form.expectedLineCount, form.expectedReceiptSourceRevision], "send", deps, form,
+      async client => { const lines = await billsBeyondSent(client, session, form); return lines.length ? { ok: false, reason: "bills", lines } : null; });
   }
 }
 
@@ -380,6 +402,8 @@ export type SettlementRead =
   | { state: "off" | "none" | "forbidden" | "unavailable" }
   | { state: "ready"; view: Record<string, unknown> & { settlementId: string; position: SettlementPositionView | null } };
 
+const offered = (bill: { state?: unknown } | null) => bill?.state === "open" || bill?.state === "sent_locked";
+
 /** OWN-22-AC1/AC3/AC4/AC5, TEN-48-AC1/AC2/AC4/AC5, MGT-107-AC3: one version history for staff, the tenant and the owner. */
 export async function depositSettlementView(input: Session, leaseId: string, deps: Deps = {}): Promise<SettlementRead> {
   // Tenants and owners pass through the guard unchanged (portal authority is the gateway's lease / property check).
@@ -423,7 +447,13 @@ export async function depositSettlementView(input: Session, leaseId: string, dep
       if (!snapshot) throw new Error("Invalid settlement draft");
       draft = { ...d, snapshot: { ...snapshot, lines: normalizeLines(snapshot.lines) } };
     }
-    return { state: "ready", view: { ...v, versions, draft, settlementId: v.settlementId, position } };
+    // With the switch closed no bill is offered. One that a draft holds, or that was settled, stays.
+    let bills = v.unpaidBills;
+    if (Array.isArray(bills) && bills.some(offered) && !await (deps.transaction ?? svc)(session.userId, async client => {
+      await client.query("SET LOCAL statement_timeout = '2s'");
+      return billsOpen(client, session);
+    }).catch(() => false)) bills = bills.filter(bill => !offered(bill));
+    return { state: "ready", view: { ...v, ...("unpaidBills" in v ? { unpaidBills: bills } : {}), versions, draft, settlementId: v.settlementId, position } };
   } catch (error) {
     if (sqlCode(error) === "42501" || (error instanceof FlowError && error.key === "errors.forbidden")) return { state: "forbidden" };
     logServerError("b011_view", error);

@@ -13,7 +13,8 @@ import { moneyMonthBills, moneyMonthReports } from "./b3-money-month";
 import { recordMoneyChoices } from "./b074-record-money";
 import { invoiceRecordHistory } from "./b076-record-history";
 import { query, svc, tx } from "./db";
-import { addUnpaidBill, finalizeSettlement } from "./deposit-settlement";
+import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
+import { addUnpaidBill, DEPOSIT_BILLS_FLAG, depositSettlementView, finalizeSettlement } from "./deposit-settlement";
 import { decideOwnerPayment, ownerPendingPayments } from "./b062-owner-payments";
 import { selectOwnerAccount, setOwnerPaymentFlags, syntheticOwner } from "./b062-owner-payments.test.fixture";
 import { closeMonth, confirmPayment, dbCodeOf, recordPayment } from "./domain";
@@ -42,7 +43,7 @@ test.before(async () => {
   clone = await cloneTestDatabase(); process.env.DATABASE_URL = clone.url; db = new Client({ connectionString: clone.url }); await db.connect();
   await query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 day')", [staff.sessionId, staff.userId, randomUUID()]);
   await query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true,"b135b_custodian_settings":true}'::jsonb WHERE id=$1`, [ORG_ID]);
-  for (const key of ["billing_previews", "monthly_rent_posting", "deposit_settlement", "lease_end_invoices", "record_history"]) {
+  for (const key of ["billing_previews", "monthly_rent_posting", "deposit_settlement", "deposit_settles_bills", "lease_end_invoices", "record_history"]) {
     await query(`INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text))) ON CONFLICT (key) DO UPDATE SET value=excluded.value`, [key, ORG_ID]);
     await query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
   }
@@ -622,6 +623,98 @@ test("lock order: voiding a registration that was billed before full bills were 
     }
   }
   assert.deepEqual([...ended].sort(), ["sending", "voiding"], "each of the two was ended once");
+});
+
+/** The switch as the platform and the company set it, for one piece of a test; afterwards it is on again. */
+const allowed = { enabled: true, allowed_org_ids: [ORG_ID] };
+async function withSwitch<T>(platform: unknown, company: unknown, run: () => Promise<T>): Promise<T> {
+  const set = async (row: unknown, own: unknown) => {
+    await query("DELETE FROM platform_settings WHERE key=$1", [DEPOSIT_BILLS_FLAG]);
+    if (row !== undefined) await query("INSERT INTO platform_settings(key,value) VALUES($1,$2::jsonb)", [DEPOSIT_BILLS_FLAG, JSON.stringify(row)]);
+    await query("UPDATE organizations SET feature_flags=(feature_flags-$2::text)||$3::jsonb WHERE id=$1", [ORG_ID, DEPOSIT_BILLS_FLAG, JSON.stringify(own === undefined ? {} : { [DEPOSIT_BILLS_FLAG]: own })]);
+  };
+  await set(platform, company);
+  try { return await run(); } finally { await set(allowed, true); }
+}
+/** The bills on the page, as the server gives them to staff. */
+const shown = async (x: Home, deps = {}) => {
+  const r = await depositSettlementView(staff, x.lease, deps); assert.ok(r.state === "ready", JSON.stringify(r));
+  return (r.view.unpaidBills as { invoiceId: string; state: string }[]).map(b => [b.invoiceId, b.state]);
+};
+const lineCount = async (x: Home) => (await raw(x)).draft!.snapshot.lines.length;
+
+test("switch closed: missing, half on, for another company or malformed, no bill is offered and a direct call is refused", async () => {
+  const x = await home(), rent = await bill(x, [["rent", 300_000]]); await leave(x);
+  const s = await settlement(x);
+  assert.deepEqual(await shown(x), [[rent, "open"]], "open: the bill is offered");
+  const before = await raw(x);
+  const closed: [string, unknown, unknown][] = [["no row", undefined, true], ["no company flag", allowed, undefined], ["company off", allowed, false], ["company 'true' as text", allowed, "true"],
+    ["platform off", { ...allowed, enabled: false }, true], ["platform 'true' as text", { ...allowed, enabled: "true" }, true], ["empty list", { ...allowed, allowed_org_ids: [] }, true],
+    ["another company", { ...allowed, allowed_org_ids: [randomUUID()] }, true], ["list is text", { ...allowed, allowed_org_ids: ORG_ID }, true], ["not an object", "on", true], ["neither", undefined, undefined]];
+  for (const [name, platform, company] of closed) await withSwitch(platform, company, async () => {
+    assert.deepEqual(await shown(x), [], name);
+    assert.deepEqual(await s.take(rent), { ok: false, reason: "disabled" }, name);
+    const byPage = await r3moAction(staff, async () => ({ action: "addBill", form: { ...await s.target(), invoiceId: rent } }));
+    assert.equal(byPage.ok, false, name); assert.equal((byPage as { reason?: string }).reason, "disabled", name);
+  });
+  assert.deepEqual(await raw(x), before, "nothing was written");
+  assert.deepEqual(await shown(x), [[rent, "open"]]); saved(await s.take(rent));
+});
+
+test("switch unreadable: closed for the page, for adding and for sending, and the rest of the settlement can still be read", async () => {
+  const x = await home(), rent = await bill(x, [["rent", 300_000]]), late = await bill(x, [["late_fee", 50_000]]); await leave(x);
+  const s = await settlement(x); saved(await s.take(rent));
+  // The read of the switch fails in the database itself, so its transaction is lost as it would be.
+  const unreadable = { transaction: ((user, run, options) => svc(user, client => run(new Proxy(client, { get: (c, key) => key !== "query" ? Reflect.get(c, key)
+    : (sql: string, values?: unknown[]) => sql === DAILY_OPS_FLAG_SQL ? c.query("SELECT 1/0") : c.query(sql, values) })), options)) as typeof svc };
+  assert.deepEqual(await shown(x, unreadable), [[rent, "added"]], "only the one in the draft");
+  const before = await raw(x);
+  assert.equal((await addUnpaidBill(staff, { ...await s.target(), invoiceId: late }, unreadable)).ok, false);
+  assert.equal((await finalizeSettlement(staff, { ...await s.target(), ...await s.figures() }, unreadable)).ok, false);
+  assert.deepEqual(await raw(x), before, "nothing was written");
+  assert.deepEqual(await stored(rent), { status: "open", paid: "0", settled: "0", balance: "300000" });
+});
+
+test("switch closed with a bill in the draft: it can't be sent, the draft stays, and without the bill it is sent", async () => {
+  const x = await home(), rent = await bill(x, [["rent", 300_000]]); await leave(x);
+  const s = await settlement(x); saved(await s.take(rent)); saved(await s.edit({ op: "save_line", category: "清潔費", amountMinor: "80000", note: "" }));
+  const line = await s.line(rent);
+  await withSwitch(undefined, true, async () => {
+    assert.deepEqual(await shown(x), [[rent, "added"]]);
+    const before = await raw(x);
+    assert.deepEqual(await s.send(), { ok: false, reason: "bills", lines: [{ lineId: line.lineId, problem: "changed" }] });
+    assert.deepEqual(await raw(x), before);
+    assert.deepEqual(await stored(rent), { status: "open", paid: "0", settled: "0", balance: "300000" });
+    saved(await s.edit({ op: "remove_line", lineId: line.lineId })); assert.equal(await lineCount(x), 1);
+    assert.deepEqual(await shown(x), [], "not offered again");
+    saved(await s.send());
+  });
+  assert.deepEqual(await stored(rent), { status: "open", paid: "0", settled: "0", balance: "300000" }, "the tenant still owes the bill");
+});
+
+test("switch closed after a bill was settled: the settlement can be read and corrected, down and out, but never takes more", async () => {
+  const x = await home(), rent = await bill(x, [["rent", 300_000]]); await leave(x);
+  const s = await settlement(x); saved(await s.take(rent)); saved(await s.edit({ op: "save_line", lineId: (await s.line(rent)).lineId, category: "尚未繳清的租金", amountMinor: "200000", note: "" }));
+  saved(await s.send()); assert.deepEqual(await stored(rent), { status: "open", paid: "0", settled: "200000", balance: "100000" });
+  const change = async (amountMinor: string) => s.edit({ op: "save_line", lineId: (await s.line(rent)).lineId, category: "尚未繳清的租金", amountMinor, note: "" });
+  await withSwitch({ ...allowed, enabled: false }, true, async () => {
+    const read = await depositSettlementView(staff, x.lease); assert.ok(read.state === "ready"); assert.equal(read.view.position!.totalMinor, "200000");
+    // Unchanged.
+    saved(await s.edit({ op: "begin_correction" })); assert.deepEqual(await shown(x), [[rent, "added"]]); saved(await s.send());
+    assert.equal((await stored(rent)).settled, "200000");
+    // More for the same bill is refused at sending; the same draft goes out with less.
+    saved(await s.edit({ op: "begin_correction" })); saved(await change("250000"));
+    assert.deepEqual(await s.send(), { ok: false, reason: "bills", lines: [{ lineId: (await s.line(rent)).lineId, problem: "changed" }] });
+    assert.equal((await stored(rent)).settled, "200000");
+    saved(await change("120000")); saved(await s.send());
+    assert.deepEqual(await stored(rent), { status: "open", paid: "0", settled: "120000", balance: "180000" });
+    // Taken out by mistake: cancelling the correction brings it back, adding it doesn't.
+    saved(await s.edit({ op: "begin_correction" })); saved(await s.edit({ op: "remove_line", lineId: (await s.line(rent)).lineId }));
+    assert.deepEqual(await s.take(rent), { ok: false, reason: "disabled" }); saved(await s.edit({ op: "cancel_correction" }));
+    assert.equal((await stored(rent)).settled, "120000");
+    saved(await s.edit({ op: "begin_correction" })); saved(await s.edit({ op: "remove_line", lineId: (await s.line(rent)).lineId })); saved(await s.send());
+    assert.deepEqual(await stored(rent), { status: "open", paid: "0", settled: "0", balance: "300000" });
+  });
 });
 
 test("nobody else can write the settled part, and a settled bill can't be voided", async () => {

@@ -237,7 +237,7 @@ WITH calendar AS (
     FROM b124_stop_parts s
    WHERE NOT EXISTS (SELECT 1 FROM selected_bills b WHERE b.lease_id = s.lease_id AND b.month = s.month)
 ), b124_counted AS (
-  SELECT * FROM b124_rows WHERE filter_status NOT IN ('stopped', 'settled')
+  SELECT * FROM b124_rows WHERE counted OR filter_status = 'paid'
 )`;
 const SUMS = `, counted_bills AS (
   SELECT * FROM selected_bills WHERE filter_status <> 'settled'
@@ -256,9 +256,9 @@ SELECT c.today::text, c.timezone,
            FROM selected_bills WHERE filter_status = 'overdue' GROUP BY currency) o) AS overdue,
        (SELECT coalesce(jsonb_agg(f ORDER BY f.status, f.currency), '[]'::jsonb) FROM (
          SELECT filter_status AS status, currency, count(*)::int AS count,
-                sum(total - settled)::text AS "totalMinor", sum(confirmed)::text AS "confirmedMinor",
+                sum(total)::text AS "totalMinor", sum(confirmed)::text AS "confirmedMinor",
                 sum(remaining)::text AS "remainingMinor"
-           FROM counted_bills GROUP BY filter_status, currency) f) AS filtered_totals,
+           FROM selected_bills GROUP BY filter_status, currency) f) AS filtered_totals,
        (SELECT count(DISTINCT lease_id)::int FROM invoices WHERE org_id = $1
           AND status IN ('open','partially_paid') AND balance_minor > 0) AS owing,
        (SELECT coalesce(jsonb_agg(o ORDER BY o.currency), '[]'::jsonb) FROM (
@@ -341,5 +341,5 @@ const statements = (population: string, list: string, rows: string, sums = SUMS)
   reportList: population + REPORT_LIST, place: population + PLACE.replaceAll("FROM selected_bills ", `FROM ${rows} `) });
 export type MonthStatement = keyof ReturnType<typeof statements>;
 /** With ended leases the sums leave out only the months in which every bill was stopped and nothing had been received. */
-const SUMS_WITH_ENDED = SUMS.replaceAll("FROM selected_bills", "FROM b124_counted").replace("FILTER (WHERE filter_status = 'paid')", "FILTER (WHERE filter_status = 'paid')");
+const SUMS_WITH_ENDED = SUMS.replaceAll("FROM selected_bills", "FROM b124_counted").replace('sum(total)::text AS "totalMinor"', `sum(CASE WHEN counted THEN total ELSE confirmed END)::text AS "totalMinor"`);
 export const MONEY_MONTH_BEFORE = { off: statements(POPULATION, LIST, "selected_bills"), on: statements(WITH_ENDED, LIST_WITH_ENDED, "b124_rows", SUMS_WITH_ENDED) };

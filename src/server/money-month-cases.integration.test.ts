@@ -6,8 +6,9 @@ import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import { Client } from "pg";
 import { B124_BILL_CURSOR_SQL_FOR_TEST, B124_BILLS_LIST_SQL_FOR_TEST, B124_BILLS_SUMMARY_SQL_FOR_TEST, B124_REPORTS_LIST_SQL_FOR_TEST, B124_REPORTS_SUMMARY_SQL_FOR_TEST,
-  BILL_CURSOR_SQL_FOR_TEST, BILLS_LIST_SQL_FOR_TEST, BILLS_SUMMARY_SQL_FOR_TEST, MONEY_MONTH_FILTER_STATUSES, moneyMonthBills, moneyMonthReports, REPORTS_LIST_SQL_FOR_TEST, REPORTS_SUMMARY_SQL_FOR_TEST } from "./b3-money-month";
+  BILL_CURSOR_SQL_FOR_TEST, BILLS_LIST_SQL_FOR_TEST, BILLS_SUMMARY_SQL_FOR_TEST, MONEY_MONTH_FILTER_STATUSES, type MoneyFilteredTotal, type MoneyMonthBill, moneyMonthBills, moneyMonthReports, moneyMonthStatus, REPORTS_LIST_SQL_FOR_TEST, REPORTS_SUMMARY_SQL_FOR_TEST } from "./b3-money-month";
 import { brandProperty } from "./b3-property";
+import { filteredMoneyTotal } from "../components/v3/m/money/wide-money";
 import { decisionSession } from "./b062-owner-payments.test.fixture";
 import { tx } from "./db";
 import { MONEY_MONTH_BEFORE, type MonthStatement } from "./fixtures/money-month-before";
@@ -206,6 +207,14 @@ test("each kind of lease and bill has its amounts, to the cent, with and without
       assert.deepEqual([reports.get(ours.h.older.l)!.attachment, reports.get(ours.h.older.l)!.billRows], ["oldest_unpaid", [{ leaseId: ours.h.older.l, month: "2026-10" }]]);
       assert.deepEqual([reports.get(ours.h.nowhere.l)!.attachment, reports.get(ours.h.nowhere.l)!.billRows], ["other", []]);
       const [sums] = await ask(NOW[way].sums, [OURS, MONTH, AT]), all = [...december.values()].filter((row) => !whole.includes(row.leaseId as string) && (way === "off" || row.counted || Number(row.confirmedMinor) > 0));
+      const rowOf = (r: Row, ended: boolean) => ({ ...r, status: ended && !r.counted ? "stopped" : moneyMonthStatus(r.totalMinor as string, r.confirmedMinor as string, r.has_pending_report as boolean, r.dueDate as string, r.propertyToday as string, r.remainingMinor as string) }) as unknown as MoneyMonthBill;
+      // The last row of the wide table adds up the rows above it, in every tab: a stopped month shows no amount due, only what was received.
+      for (const tab of ["all", "paid", "overdue"] as const) {
+        const seen = [...december.values()].filter((row) => (way === "off" || row.counted || Number(row.confirmedMinor) > 0) && moneyBillMatchesTab(rowOf(row, way === "on"), tab)), foot = filteredMoneyTotal(sums.filtered_totals as MoneyFilteredTotal[], tab)!;
+        const add = (of: (row: Row) => unknown) => BigInt(seen.reduce((s, r) => s + Number(of(r)), 0));
+        assert.deepEqual(foot, { count: seen.length, due: add((r) => way === "off" || r.counted ? r.totalMinor : r.confirmedMinor), paid: add((r) => r.confirmedMinor), remaining: add((r) => r.remainingMinor) }, `${tab}, ended leases ${way}`);
+        assert.equal(seen.some((r) => whole.includes(r.leaseId as string)), tab === "all"); if (tab !== "overdue") assert.ok(seen.some((r) => r.leaseId === ours.h.movedRest.l));
+      }
       assert.equal(sums.all_count, all.length); assert.deepEqual((sums.totals as Row[]).map((t) => [t.currency, t.totalMinor, t.confirmedMinor]), [["TWD", String(all.reduce((s, r) => s + Number(r.totalMinor) - (taken.get(r.leaseId as string) ?? 0), 0)), String((5 + 8 + 12 + 5 + (way === "on" ? 12 + 5 + 5 + 5 + 12 + 5 : 0)) * U)]]);
       assert.equal((sums.totals as Row[])[0].billedRows, all.length); assert.equal((sums.totals as Row[])[0].paidRows, all.filter((r) => r.remainingMinor === "0").length); assert.equal((sums.counts as Row).paid, (sums.totals as Row[])[0].paidRows);
     }
