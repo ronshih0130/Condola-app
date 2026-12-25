@@ -120,3 +120,13 @@ test("a page from before this change: what the meter has, or nothing, is kept; a
   await (await open(fresh, false))({ split: "sub", rate: "7" });
   assert.ok((await spaces(fresh)).every(row => row.rate === 7));
 });
+
+test("平均分攤 chosen after the import, while both fields are still empty: every home and room gets it", async () => {
+  for (const [typed, rate] of [[{ split: "even" }, null], [{ split: "even", rate: "5" }, 5]] as const) {
+    const p = await imported(), page = await open(p);
+    assert.deepEqual([page.split, page.rate, await meters(p)], ["", "", []]);
+    await page(typed);
+    assert.deepEqual((await spaces(p)).map(row => [row.method, row.rate]), Array.from({ length: 6 }, () => ["even", rate]));
+    assert.deepEqual((await meters(p)).map(row => [row.split, row.rate]), [["even", rate === null ? null : rate * 100]]);
+  }
+});
