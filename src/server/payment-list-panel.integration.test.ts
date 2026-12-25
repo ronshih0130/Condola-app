@@ -9,6 +9,7 @@ import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared
 import { LegacyPaymentsList } from "../components/legacy-payments-list";
 import { PayConfirmDrawer } from "../components/v3/m/money/confirm-panel";
 import { brandPayConfirm } from "./b057-pay-confirm";
+import { changeTenantReport } from "./b117-report-change";
 import { buildStoredConsent } from "./consent";
 import { confirmPayment } from "./domain";
 import { FlowError } from "./errors";
@@ -131,10 +132,10 @@ async function pages(between?: (first: PaymentListPage) => Promise<void>) {
 const ids = (all: PaymentListPage[]) => all.flatMap(page => page.rows.map(row => row.id));
 const waitingNow = async () => (await h.db.query("SELECT id::text FROM payments WHERE org_id=$1 AND source='tenant_portal' AND status='submitted' ORDER BY created_at DESC,id DESC", [ORG_ID])).rows.map(row => row.id as string);
 const total = async () => (await h.db.query("SELECT count(*)::int AS n FROM payments WHERE org_id=$1", [ORG_ID])).rows[0].n as number;
-/** Copies of one payment, three at each moment. */
-const copies = (payment: string, n: number, status: "submitted" | "rejected", from: string) => h.db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by,rejected_reason,created_at,updated_at)
-  SELECT org_id,property_id,lease_id,payer_contact_id,currency,100+n,paid_on,method,$3::payment_status,source,submitted_by,'synthetic',$4::timestamptz+(n/3)*interval '1 minute',$4::timestamptz+(n/3)*interval '1 minute'
-  FROM payments, generate_series(1,$2::int) n WHERE id=$1`, [payment, n, status, from]);
+/** Copies of one payment, three at each moment; `payer`: another one of the lease's people. */
+const copies = (payment: string, n: number, status: "submitted" | "rejected", from: string, payer: string | null = null) => h.db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by,rejected_reason,created_at,updated_at)
+  SELECT org_id,property_id,lease_id,coalesce($5::uuid,payer_contact_id),currency,100+n,paid_on,method,$3::payment_status,source,submitted_by,'synthetic',$4::timestamptz+(n/3)*interval '1 minute',$4::timestamptz+(n/3)*interval '1 minute'
+  FROM payments, generate_series(1,$2::int) n WHERE id=$1`, [payment, n, status, from, payer]);
 
 test("4.0's pages: waiting reports first however old they are, then newest first; three at one moment are neither listed twice nor left out", async () => {
   // One old report and then more answered payments than a page holds: today's list of the newest 40 doesn't show the report.
@@ -156,16 +157,18 @@ test("4.0's pages: waiting reports first however old they are, then newest first
 });
 
 test("4.0's pages: reports answered and money recorded after the first page was opened: no entry twice, none left out", async () => {
-  const f = await reported("2026-05"); await copies(f.payment, 60, "submitted", "2026-03-01");
+  // The copies are reports of the seeded tenant, who can withdraw them.
+  const f = await reported("2026-05"), me = (await h.db.query("SELECT id::text FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant", [ORG_ID, USERS.tenant])).rows[0].id as string;
+  const tenant: Session = { ...staff(), userId: USERS.tenant, sessionId: h.sessions.tenant, kind: "tenant", role: null };
+  await h.db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID, f.lease, me]);
+  await copies(f.payment, 60, "submitted", "2026-03-01", me); await flag("tenant_report_edit", true);
   const waits = await waitingNow(), count = await total(), shown = waits[3], later = waits[50]; let added = "";
   const all = await pages(async first => {
     assert.ok(first.rows.some(row => row.id === shown) && !first.rows.some(row => row.id === later) && first.rows.every(row => row.status === "submitted"));
     // One of the first page and one of the second are answered in each way there is, and the last one of the page too: the next page starts there.
     for (const id of [shown, later]) await h.db.query("UPDATE payments SET status='confirmed',confirmed_by=$2,confirmed_at=now() WHERE id=$1", [id, USERS.admin]);
     for (const id of [waits[4], waits[51]]) await h.db.query("UPDATE payments SET status='rejected',rejected_reason='synthetic' WHERE id=$1", [id]);
-    // The tenant's own change is possible only inside its function, so this stands in for it.
-    const owner = (await h.db.query("SELECT quote_ident(pg_get_userbyid(proowner)) AS name FROM pg_proc WHERE proname='b117_change_report'")).rows[0].name;
-    for (const id of [waits[5], waits[52], first.next!.id]) await h.db.query(`BEGIN; SET LOCAL ROLE ${owner}; SET LOCAL app.b117_change='${id}'; UPDATE payments SET status='withdrawn',tenant_changed_at=clock_timestamp() WHERE id='${id}'; COMMIT`);
+    for (const paymentId of [waits[30], waits[52], first.next!.id]) await changeTenantReport(tenant, { kind: "withdraw", paymentId, requestId: randomUUID() });
     added = (await reported("2026-06")).payment;
   });
   const seen = ids(all).filter(id => id !== added); assert.deepEqual([seen.length, new Set(seen).size], [count, count]);
