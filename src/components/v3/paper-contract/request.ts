@@ -1,4 +1,4 @@
-import type { PaperRecordResult, PaperStageResult, PaperVoidHistory, PaperVoidResult } from "../../../server/paper-contract-v3";
+import type { PaperFailure, PaperRecordResult, PaperStageResult, PaperVoidHistory, PaperVoidResult } from "../../../server/paper-contract-v3";
 export const MAX_BYTES = 8 * 1024 * 1024;
 export const MAX_FILES = 20;
 /** MGT-158-AC13a: all files of one contract together, counted after the photos were made smaller. */
@@ -19,6 +19,8 @@ export function validFiles(files: readonly File[]) {
   return files.length > 0 && files.length <= MAX_FILES && files.every(f => f.size > 0 && f.size <= MAX_BYTES
     && ["application/pdf", "image/jpeg", "image/png", "image/webp"].includes(f.type));
 }
+/** A refusal of this file that sending it once more can't change: a limit is reached, or the file can't be read. */
+export const isFinal = (reason?: PaperFailure) => reason === "limit" || reason === "invalid";
 const endpoint = (leaseId: string) => `/api/paper-contract/${encodeURIComponent(leaseId)}`;
 async function json<T>(response: Response): Promise<T> {
   if (!response.ok && response.status !== 409) throw new Error("paper request failed");

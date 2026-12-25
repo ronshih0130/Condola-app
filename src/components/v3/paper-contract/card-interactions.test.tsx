@@ -87,8 +87,8 @@ test("AC5/AC13 choose stages; definite refusal keeps the file, uncertain retry r
   } });
   h.fire(h.button(paperCopy.uploadTitle), "onClick"); assert.equal(h.dialogs[0].open, true);
   h.choose(); await flush();
-  assert.match(h.html(), /租約.pdf/); assert.ok(h.html().includes(`<small role="alert">${paperCopy.failed}</small>`)); assert.ok(h.html().includes(`<p role="alert">${paperCopy.limits}</p>`));
-  assert.equal(h.nodes().filter(n => n.type === "button" && n.props.children === paperCopy.retry).length, 1);
+  assert.match(h.html(), /租約.pdf/); assert.ok(h.html().includes(`<small role="alert">${paperCopy.refused}</small>`)); assert.ok(h.html().includes(`<p role="alert">${paperCopy.limits}</p>`));
+  assert.equal(h.nodes().filter(n => n.type === "button" && n.props.children === paperCopy.retry).length, 0);
   h.date(); assert.equal(h.button(paperCopy.upload).props.disabled, true); h.submit();
   h.fire(h.button(paperCopy.remove), "onClick"); await flush(); assert.doesNotMatch(h.html(), /租約.pdf/); assert.equal(calls.length, 1);
   fail = "uncertain"; h.choose(); await flush(); assert.match(h.html(), /租約.pdf/);

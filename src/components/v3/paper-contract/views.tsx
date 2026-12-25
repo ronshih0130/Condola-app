@@ -2,7 +2,7 @@ import React from "react";
 import type { PaperContractView, PaperFailure, PaperFileSummary, PaperVoidHistory } from "../../../server/paper-contract-v3";
 import { paperDay, paperTime, paperSignedDay, type PaperDateContext } from "./dates";
 import { paperCopy as c, paperFileCopy } from "./copy";
-import { megabytes, totalBytes } from "./request";
+import { isFinal, megabytes, totalBytes } from "./request";
 import { PaperPhoto } from "./photo";
 import { makeT, type Locale } from "../../../i18n";
 import { esignCopy } from "../../../i18n/lanes/brand-v3-esign";
@@ -84,18 +84,21 @@ function ImportedFacts({ day, dates, children }: { day: string; dates: PaperDate
   </div>;
 }
 export const PaperLimits = ({ locale }: { locale: Locale }) => <p>{paperFileCopy(locale).limits}</p>;
-/** MGT-158-AC13a: the chosen files as they will be stored, with one sentence under them. A refused file says so in its row. */
-export function PaperUploads<T extends { id: string; file: File; refused?: boolean }>({ items, over, locale, disabled, onRemove, onRetake }: {
+/**
+ * MGT-158-AC13a: the chosen files as they will be stored, with one sentence under them. A refused file says so in its row.
+ * Where trying again can't help, that row only offers 「移除」.
+ */
+export function PaperUploads<T extends { id: string; file: File; refused?: PaperFailure }>({ items, over, locale, disabled, onRemove, onRetake }: {
   items: readonly T[]; over: boolean; locale: Locale; disabled: boolean; onRemove: (item: T) => void; onRetake: (item: T, file: File) => void;
 }) {
   if (!items.length) return null;
   const words = paperFileCopy(locale);
   return <div className="v3-paper-uploads">
     {items.map(item => {
-      const about = <span><b>{item.file.name}</b><small>{megabytes(item.file.size)} MB</small>{item.refused && <small role="alert">{c.failed}</small>}</span>;
+      const about = <span><b>{item.file.name}</b><small>{megabytes(item.file.size)} MB</small>{item.refused && <small role="alert">{isFinal(item.refused) ? words.refused : c.failed}</small>}</span>;
       const remove = <button type="button" className="btn txt" disabled={disabled} onClick={() => onRemove(item)}>{c.remove}</button>;
       return item.file.type.startsWith("image/")
-        ? <PaperPhoto key={item.id} file={item.file} words={{ enlarge: words.enlargeFile.replace("{file}", item.file.name), retake: words.retake, close: c.close }} about={about} remove={remove} disabled={disabled} onRetake={file => onRetake(item, file)} />
+        ? <PaperPhoto key={item.id} file={item.file} words={{ enlarge: words.enlargeFile.replace("{file}", item.file.name), retake: words.retake, close: c.close }} about={about} remove={remove} disabled={disabled} onRetake={isFinal(item.refused) ? undefined : file => onRetake(item, file)} />
         : <div className="v3-paper-row" key={item.id}><span className="v3-paper-thumb" aria-hidden="true">{c.pdf}</span>{about}<span className="v3-paper-row-actions">{remove}</span></div>;
     })}
     {over ? <p role="alert">{words.tooLarge.replace("{n}", megabytes(totalBytes(items.map(item => item.file))))}</p>

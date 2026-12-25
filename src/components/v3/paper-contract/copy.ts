@@ -7,6 +7,7 @@ export const paperCopy = {
   // MGT-158-AC13a. The two short words are in the app already (b086, idv_retake).
   tooLarge: "檔案合計 {n} MB，超過 10 MB 的上限。請改為逐頁拍照上傳，或改用較小的掃描檔。",
   enlarge: "點圖可以放大", retake: "重拍", enlargeFile: "放大{file}",
+  refused: "此檔案沒有存成功。請移除後改選其他檔案。",
   date: "簽約日", dateHint: "不能晚於今天。", visibility: "租客可以查看及下載這份租約。屋主在租約開始後也可以。",
   upload: "上傳", remove: "移除", cancel: "取消", download: "下載", missing: "未填",
   old: "（舊資料）", blocked: "線上簽署尚在進行中，須先作廢該份簽署，才能改用紙本。",
@@ -29,5 +30,6 @@ const en = {
   limits: "PDF, JPG, PNG or WebP, up to 20 files. Up to 8 MB each and 10 MB in all. Photos are made smaller automatically.",
   tooLarge: "The files add up to {n} MB, over the limit of 10 MB. Please upload a photo of each page instead, or use smaller scans.",
   retake: "Retake", enlarge: "Select a photo to enlarge it", enlargeFile: "Enlarge {file}",
+  refused: "This file wasn't saved. Please remove it and choose another one.",
 } as const;
 export const paperFileCopy = (locale: Locale) => ({ ...paperCopy, ...(locale === "en" ? en : {}) });

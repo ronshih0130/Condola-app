@@ -221,19 +221,19 @@ const refuse = (route: Route, reason: string) => route.fulfill({ status: 409, js
 const retry = (page: Page) => page.getByRole("button", { name: "再試一次" });
 const submit = (page: Page) => page.locator('button[type="submit"]');
 const names = (page: Page) => rows(page).locator("b").allTextContents();
-const NOT_SAVED = "沒有存成功，請再試一次。";
+const NOT_SAVED = "沒有存成功，請再試一次。", CHOOSE_ANOTHER = "此檔案沒有存成功。請移除後改選其他檔案。";
 
 test("MGT-158-AC13a page 9 of 12 is refused: however often one tries again, the contract is never recorded with fewer pages than chosen", { timeout: 120_000 }, async t => {
   if (await skip(t)) return;
   const { page, sent, state } = await open(t);
   const files = Array.from({ length: 12 }, (_, i) => pdf(`第 ${i + 1} 頁.pdf`, 1000 + i)), all = files.map(file => file.name);
-  let reason = "limit";
+  let reason = "busy";
   state.answer = (route, one) => reason && one.name === "第 9 頁.pdf" ? refuse(route, reason) : undefined;
   await page.locator('input[type="date"]').fill("2026-12-22");
   await pick(page, files); await gone(page, sent, 9);
-  for (const [turn, next] of ["busy", "failed", "invalid", "limit"].entries()) {
+  for (const [turn, next] of ["failed", "busy", "failed"].entries()) {
     assert.deepEqual(await names(page), all, `after try ${turn + 1}`);
-    assert.deepEqual(await alerts(page), reason === "limit" ? [NOT_SAVED, LIMITS] : [NOT_SAVED]);
+    assert.deepEqual(await alerts(page), [NOT_SAVED]);
     assert.equal(await rows(page).nth(8).getByRole("alert").textContent(), NOT_SAVED, "it stands in the row of page 9");
     assert.ok(await submit(page).isDisabled());
     reason = next;
@@ -242,8 +242,8 @@ test("MGT-158-AC13a page 9 of 12 is refused: however often one tries again, the 
   }
   assert.ok(await submit(page).isDisabled());
   reason = "";
-  await retry(page).click(); await gone(page, sent, 17);
-  assert.deepEqual(sent.slice(13).map(one => one.name), all.slice(8));
+  await retry(page).click(); await gone(page, sent, 16);
+  assert.deepEqual(sent.slice(12).map(one => one.name), all.slice(8));
   assert.deepEqual(await alerts(page), []); assert.equal(await retry(page).count(), 0);
   await submit(page).click(); await page.waitForFunction("window.refreshed");
   const last = new Map(sent.filter(one => one.op === "put").map(one => [one.name, `staged-${one.id}`]));
@@ -264,16 +264,33 @@ test("MGT-158-AC13a at the server's limit, removing a file is enough to go on, w
     await page.locator('input[type="date"]').fill("2026-12-22");
     const files = [1, 2, 3].map(n => pdf(`第 ${n} 頁.pdf`, 1000 + n));
     await pick(page, files); await gone(page, sent, 3);
-    await retry(page).click(); await gone(page, sent, 4);
-    assert.deepEqual(await alerts(page), [NOT_SAVED, LIMITS]); assert.ok(await submit(page).isDisabled());
+    assert.deepEqual(await names(page), files.map(file => file.name));
+    assert.equal(await rows(page).nth(2).getByRole("alert").textContent(), CHOOSE_ANOTHER);
+    assert.deepEqual(await alerts(page), [CHOOSE_ANOTHER, LIMITS]); assert.ok(await submit(page).isDisabled());
+    assert.equal(await retry(page).count(), 0, "trying again would not help");
     await rows(page).nth(removed).getByRole("button", { name: "移除" }).click();
     await page.waitForFunction(() => document.querySelectorAll(".v3-paper-row").length === 2); await idle(page);
     const left = files.map(file => file.name).filter((_, i) => i !== removed);
     assert.deepEqual(await names(page), left);
     assert.deepEqual(await alerts(page), []); assert.equal(await retry(page).count(), 0);
-    assert.deepEqual(sent.slice(4).map(one => one.op), removed === 0 ? ["unstage", "put"] : [], "a refused file isn't on the server, so removing it sends nothing");
+    assert.deepEqual(sent.slice(3).map(one => one.op), removed === 0 ? ["unstage", "put"] : [], "a refused file isn't on the server, so removing it sends nothing");
     assert.ok(await submit(page).isEnabled());
   }
+});
+
+test("MGT-158-AC13a a photo that the server can't read only offers 「移除」, and then the rest goes on", { timeout: 120_000 }, async t => {
+  if (await skip(t)) return;
+  const { page, sent, state } = await open(t), photo = await picture(page, 1200, 1600);
+  state.answer = (route, one) => one.name === "第 1 頁.jpg" ? refuse(route, "invalid") : undefined;
+  await page.locator('input[type="date"]').fill("2026-12-22");
+  await pick(page, [jpg("第 1 頁.jpg", photo), jpg("第 2 頁.jpg", photo)]); await gone(page, sent, 1);
+  assert.deepEqual(await alerts(page), [CHOOSE_ANOTHER]);
+  assert.equal(await retry(page).count(), 0); assert.ok(await submit(page).isDisabled());
+  assert.deepEqual([await rows(page).nth(0).getByText("重拍").count(), await rows(page).nth(1).getByText("重拍").count()], [0, 2], "in the row and in the enlarged view");
+  await rows(page).first().getByRole("button", { name: "移除" }).click(); await gone(page, sent, 2);
+  assert.deepEqual(await names(page), ["第 2 頁.jpg"]); assert.deepEqual(await alerts(page), []);
+  assert.deepEqual(sent.map(one => [one.op, one.name]), [["put", "第 1 頁.jpg"], ["put", "第 2 頁.jpg"]]);
+  assert.ok(await submit(page).isEnabled());
 });
 
 test("MGT-158-AC13a 「重拍」 after an uncertain upload never loses the page", { timeout: 120_000 }, async t => {
@@ -336,7 +353,7 @@ test("MGT-158-AC13a an upload that stops halfway goes on where it stopped, and a
 
 test("MGT-158-AC13a the approved English sentences", { timeout: 120_000 }, async t => {
   if (await skip(t)) return;
-  const { page, sent } = await open(t, "3", "en");
+  const { page, sent, state } = await open(t, "3", "en");
   assert.ok((await page.locator("form").textContent())!.includes(LIMITS_EN));
   await pick(page, [pdf("a.pdf", 6_500_000), pdf("b.pdf", 6_500_000)]);
   await page.getByText("The files add up to 12.4 MB, over the limit of 10 MB. Please upload a photo of each page instead, or use smaller scans.").waitFor();
@@ -344,4 +361,7 @@ test("MGT-158-AC13a the approved English sentences", { timeout: 120_000 }, async
   await pick(page, [jpg("Page 1.jpg", await picture(page, 600, 800))]); await gone(page, sent, 2);
   await page.getByText("Select a photo to enlarge it", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Enlarge Page 1.jpg", exact: true }).count(), 1);
+  state.answer = route => refuse(route, "invalid");
+  await pick(page, [pdf("c.pdf", 1000)]); await gone(page, sent, 3);
+  assert.deepEqual(await alerts(page), ["This file wasn't saved. Please remove it and choose another one."]);
 });

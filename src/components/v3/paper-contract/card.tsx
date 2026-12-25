@@ -8,13 +8,13 @@ import { paperDay, type PaperDateContext } from "./dates";
 import { esignCopy } from "../../../i18n/lanes/brand-v3-esign";
 import { paperCopy as c } from "./copy";
 import { PaperBlocked, PaperCardView, PaperHistory, PaperLimits, PaperUploadError, PaperUploads, VoidFields } from "./views";
-import { canPrepare, forget, MAX_FILES, MAX_TOTAL_BYTES, paperPost, prepareFile, readHistory, recordPaper, remember, stageFile, totalBytes, validFiles, validReason, voidPaper, waiting } from "./request";
+import { canPrepare, forget, isFinal, MAX_FILES, MAX_TOTAL_BYTES, paperPost, prepareFile, readHistory, recordPaper, remember, stageFile, totalBytes, validFiles, validReason, voidPaper, waiting } from "./request";
 
 /**
- * `file` is what will be stored: a photo is already smaller here. `sent` is true once the server may have it. `refused`: the
- * server said no. Such a file stays in the list, so a contract is never recorded without a page that was chosen.
+ * `file` is what will be stored: a photo is already smaller here. `sent` is true once the server may have it. `refused`: why
+ * the server said no. Such a file stays in the list, so a contract is never recorded without a page that was chosen.
  */
-type Upload = { id: string; file: File; requestId: string; sent?: boolean; refused?: boolean; stagedId?: string };
+type Upload = { id: string; file: File; requestId: string; sent?: boolean; refused?: PaperFailure; stagedId?: string };
 /** The server answers these before it looks whether an earlier, uncertain upload has arrived. */
 const UNKNOWN: readonly PaperFailure[] = ["busy", "failed", "disabled", "forbidden"];
 export type PaperCardProps = {
@@ -39,6 +39,7 @@ export function PaperCard(props: PaperCardProps) {
   const recordId = useRef<string | null>(null), voidId = useRef<string | null>(null);
   const blocked = !!online && !onlineVoided;
   const over = totalBytes(uploads.map(item => item.file)) > MAX_TOTAL_BYTES;
+  const next = uploads.find(item => !item.stagedId); // 「再試一次」 starts with this one.
   const canSwitch = canUpload || (role === "admin" && online?.halted && online.canVoid);
   function begin() { if (lock.current) return false; lock.current = true; setBusy(true); setError(""); return true; }
   function end() { lock.current = false; setBusy(false); }
@@ -61,12 +62,12 @@ export function PaperCard(props: PaperCardProps) {
     for (const item of items) {
       if (item.stagedId) continue;
       const again = item.sent;
-      item.sent = true; item.refused = false;
+      item.sent = true; item.refused = undefined;
       setUploads([...items]);
       const result = await stageFile(leaseId, item.file, item.requestId);
       if (!result.ok) {
-        // The files after it wait: 「再試一次」 starts with this one, and 「上傳」 stays closed until it is sent or removed.
-        item.refused = true; item.sent = again && UNKNOWN.includes(result.reason);
+        // The files after it wait, and 「上傳」 stays closed, until this one is sent or removed.
+        item.refused = result.reason; item.sent = again && UNKNOWN.includes(result.reason);
         // Its row says that it wasn't saved; under the form stands only a reason that says more.
         setUploads([...items]); setError(["signed", "open", "limit"].includes(result.reason) ? result.reason : ""); return;
       }
@@ -178,7 +179,7 @@ export function PaperCard(props: PaperCardProps) {
         <label className="v3-paper-field"><span>{c.date}</span><input type="date" required max={today} value={signedOn} disabled={busy || !!recordId.current} onChange={e => setSignedOn(e.target.value)} /><small>{c.dateHint}</small></label>
         <p>{c.visibility}</p>
         {error && <PaperUploadError reason={error} locale={props.dates.locale} />}
-        {!busy && !over && uploads.some(x => !x.stagedId) && <button className="btn txt" type="button" onClick={() => void stage(uploads)}>{c.retry}</button>}
+        {!busy && !over && next && !isFinal(next.refused) && <button className="btn txt" type="button" onClick={() => void stage(uploads)}>{c.retry}</button>}
         <div className="v3-paper-actions"><button type="button" className="btn txt" disabled={busy} onClick={() => uploadDialog.current?.close()}>{c.cancel}</button>
           <button type="submit" className="btn pri" disabled={busy || !signedOn || signedOn > today || !uploads.length || uploads.some(x => !x.stagedId)}>{c.upload}</button></div>
       </form>}
