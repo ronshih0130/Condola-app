@@ -48,7 +48,7 @@ test("派工 with a typed name and another phone goes to the new vendor, not to 
 test("the same name and phone, however it is written, is the same vendor, and the trade may change", async () => {
   const name = someone(), ticket = await repair(), first = await addVendor(admin, ticket, { name, phone: "0912000111", trade: "water" });
   await addVendor(admin, ticket, { name, phone: "0912000222", trade: "water" });
-  assert.equal(await addVendor(admin, ticket, { name, phone: "+886 912-000-111", trade: "lock" }), first);
+  for (const phone of ["0912-000-111", "+886912000111"]) assert.equal(await addVendor(admin, ticket, { name, phone, trade: "lock" }), first);
   await dispatchVendor(admin, ticket, typed(name, "0912000111", "climate"), ORIGIN);
   assert.equal((await given(ticket)).id, first);
   assert.deepEqual((await saved(name)).map(row => [row.phone_e164, row.vendor_trade]).sort(), [["+886912000111", "climate"], ["+886912000222", "water"]]);
