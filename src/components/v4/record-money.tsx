@@ -38,7 +38,7 @@ export function RecordMoneyFormV4({ cancelHref, ...props }: RecordMoneyProps) {
   </div>;
   if (!props.choices.length) return <div className="b4-empty" data-testid="record-money-empty"><p className="b4-say">{c.empty}</p><a className="b4-btn" href={cancelHref}>{c.back}</a></div>;
   const at = error ? FIELD[error] : undefined, frozen = f.pending !== null;
-  const says = (field: "amount" | "date" | "last5") => at === field && !frozen;
+  const says = (field: "amount" | "date" | "last5") => at === field && !frozen && !f.unseen && !f.asks;
   const line = (field: "amount" | "date" | "last5") => says(field) ? <span className="b4-err" role="alert" id={`${id}-${field}`} ref={f.alertRef} tabIndex={-1}>{error}</span> : null;
   const told = (field: "amount" | "date" | "last5") => says(field) ? { "aria-invalid": true, "aria-describedby": `${id}-${field}` } as const : {};
   return <form className="b4-form" onSubmit={f.submit}>

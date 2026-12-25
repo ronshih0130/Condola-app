@@ -599,6 +599,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-record .waiting-reports dd { padding-left:16px; text-align:right; overflow-wrap:anywhere; }
 .b4.b4.b4.b4 .b4-record .waiting-reports .same-or-other { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:0; }
 .b4.b4.b4.b4 .b4-record .waiting-reports .btn { display:inline-flex; align-items:center; justify-content:center; width:auto; min-height:48px; margin:0; padding:0 14px; border:1px solid var(--c-line-2); border-radius:var(--r-btn); background:var(--c-surface); color:var(--c-text); font-size:1rem; font-weight:600; box-shadow:none; text-decoration:none; }
+.b4.b4.b4.b4 .b4-record .waiting-reports .btn:disabled { border-color:var(--c-border); background:var(--c-surface-2); color:var(--c-text-2); cursor:default; }
 .b4.b4.b4.b4 .b4-record .waiting-reports .btn.pri { border-color:var(--c-primary); background:var(--c-primary); color:var(--c-on-primary); }
 .b4.b4.b4.b4 .b4-record .waiting-reports .btn.txt { justify-self:start; min-height:44px; padding:0; border:0; background:none; color:var(--c-primary); }
 @container b4 (max-width:760px) { .b4.b4.b4.b4 .b4-record { max-width:none; } .b4.b4.b4.b4 .b4-record-end { display:grid; justify-items:center; } .b4.b4.b4.b4 .b4-record-end .b4-btn { width:100%; min-height:48px; font-size:1rem; } }

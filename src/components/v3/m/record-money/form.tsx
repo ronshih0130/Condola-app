@@ -158,7 +158,7 @@ export function useRecordMoney({ choices, today, initialLeaseId, endpoint }: Omi
       const minor = Math.round(payload.amountMajor * 100);
       // MGT-200-AC1: the month is fixed by the save, and can be a later one than the note under the date said.
       const { reportMonth: month, reportStart: start } = (result as { result?: { reportMonth?: unknown; reportStart?: unknown } }).result ?? {};
-      setDone({ who: optionLabel(chosen), remainder: chosen.balanceMinor - minor, paid: chosen.paidMinor + minor, currency: chosen.currency,
+      setDone({ who: optionLabel({ ...chosen, ended: undefined }), remainder: chosen.balanceMinor - minor, paid: chosen.paidMinor + minor, currency: chosen.currency,
         late: typeof month === "string" ? { day: payload.paidOn, month, start: typeof start === "string" ? start : null } : null });
       router.refresh();
     } finally {

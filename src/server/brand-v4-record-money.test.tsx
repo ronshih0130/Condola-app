@@ -50,6 +50,12 @@ test("both designs, the same steps: the same questions and the same requests", {
     assert.equal(await page.getByRole("link", { name: "查看回報" }).getAttribute("href"), "/m/payments?confirm=1");
     await only4(async () => { assert.equal(await page.getByTestId("record-money-balance").textContent(), "待收 NT$12,000"); });
     await page.getByTestId("other-payment").click(); assert.equal(await page.getByTestId("still-waiting").count(), 1); assert.equal(await amount.inputValue(), "");
+    // A refusal belongs to its field, and a corrected try is a new request.
+    await amount.fill("5000"); await transfer(); await last5.fill("12345");
+    for (const [error, line, field] of [["errors.last5", "請輸入五位數的帳號末五碼。", last5], ["errors.paidFuture", "收到日期不能晚於今天。請確認日期。", date]] as const) {
+      await answers({ ok: false, error }); await save.click(); await page.getByText(line).waitFor(); assert.equal(await alert.count(), 1);
+      await only4(async () => { assert.equal(await field.getAttribute("aria-invalid"), "true"); assert.equal(await page.locator("[aria-invalid]").count(), 1); });
+    }
     // Too much: said at the field; what was typed stays and the corrected try is a new request.
     await amount.fill("95000"); await transfer(); await last5.fill("12345"); await page.getByLabel("備註（選填）").fill("note");
     await answers({ ok: false, error: "errors.amountTooHigh" }); await save.click(); await alert.waitFor(); assert.equal(await alert.textContent(), "金額超過待收金額。");
@@ -58,6 +64,12 @@ test("both designs, the same steps: the same questions and the same requests", {
     await amount.fill("5000"); await answers("throw"); await save.click(); await page.getByText("沒有存成功，請再試一次。已填的內容都還在。").waitFor();
     assert.deepEqual([await amount.isDisabled(), await lease.isDisabled(), await amount.inputValue(), await last5.inputValue()], [true, true, "5000", "12345"]);
     await only4(async () => { assert.equal(await save.count(), 0); assert.equal(await page.locator(".b4-btn.pri").count(), 1); });
+    // A refusal that proves nothing about the first try: still frozen, said above the button, and the focus is on it.
+    await answers({ ok: false, error: "errors.forbidden" }); await retry.click(); await page.getByText("你沒有權限記錄收到的錢。").waitFor(); assert.equal(await amount.isDisabled(), true);
+    await only4(async () => { assert.equal(await alert.count(), 1); assert.equal(await alert.evaluate(e => document.activeElement === e), true); });
+    // One that proves the first try was never saved: the fields open again, the sentence stands at the field.
+    await answers({ ok: false, error: "errors.amountTooHigh" }); await retry.click(); await page.getByText("金額超過待收金額。").waitFor(); assert.equal(await amount.isDisabled(), false); assert.equal(await alert.count(), 1);
+    await answers("throw"); await save.click(); await page.getByText("沒有存成功，請再試一次。已填的內容都還在。").waitFor();
     await answers({ ok: true, result: { reportMonth: "2027-01" } });
     await page.evaluate(() => { const button = [...document.querySelectorAll("button")].find(b => b.textContent === "再試一次")!; button.click(); button.click(); });
     await page.getByText("已記下此筆款項。").waitFor(); assert.equal(await page.getByText("已繳 NT$5,000・還差 NT$7,000").count(), 1); assert.equal(await page.getByTestId("payment-month-saved").count(), 1);
@@ -72,20 +84,25 @@ test("both designs, the same steps: the same questions and the same requests", {
     // Maybe recorded already: neither answer is the main one; another amount takes the question away.
     const question = { shown: "S", of: { leaseId: "b" }, ask: "ASK", typed: "T", rows: [{ id: "1", report: true, text: "R1" }] };
     await answers({ ok: false, error: "errors.paymentMaybeRecorded" }, question); await save.click(); const asked = page.getByTestId("maybe-recorded"); await asked.waitFor();
-    assert.deepEqual([await save.count(), await asked.locator(".pri").count()], [0, 0]); await amount.fill("400"); assert.deepEqual([await asked.count(), await save.count()], [0, 1]); await amount.fill("300");
-    await asked.waitFor(); await page.getByTestId("recorded-other").click(); await answers({ ok: false, error: "errors.paymentMaybeRecorded" }, question); await save.click(); await asked.waitFor();
+    assert.deepEqual([await save.count(), await asked.locator(".pri").count()], [0, 0]); await amount.fill("400"); assert.deepEqual([await asked.count(), await save.count()], [0, 1]);
+    // The other amount is refused; back to the first one, the question is there again and the old refusal is not.
+    await amount.fill("95000"); await answers({ ok: false, error: "errors.amountTooHigh" }); await save.click(); await alert.waitFor(); await amount.fill("300");
+    await asked.waitFor(); assert.deepEqual([await alert.count(), await page.locator("[aria-invalid]").count()], [0, 0]); await page.getByTestId("recorded-other").click(); await answers({ ok: false, error: "errors.paymentMaybeRecorded" }, question); await save.click(); await asked.waitFor();
     await answers({ ok: true }); await page.getByTestId("recorded-same").click(); assert.equal(await page.getByTestId("not-recorded-again").textContent(), "此筆款項已經記錄過，未重複記錄。");
     // A tenant who has left says so; nobody left: nothing to fill in.
     await page.getByRole("button", { name: "再記一筆" }).click(); await lease.selectOption("c");
     await only4(async () => { assert.equal(await page.getByTestId("record-money-balance").textContent(), "已退租・待收 NT$12,000"); assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390); });
     await page.evaluate(() => { (window as unknown as W).next = () => []; }); await amount.fill("12000"); await answers({ ok: true, result: {} }); await save.click(); await page.getByText("已記下此筆款項。").waitFor();
+    assert.doesNotMatch(await page.locator(".b4-record").innerText(), /待收/, "paid in full: nothing says that money is still owed");
     assert.equal(await page.getByRole("link", { name: "返回" }).getAttribute("href"), "/m/payments"); await page.getByRole("button", { name: "再記一筆" }).click(); await page.getByText("目前沒有待收的租約。").waitFor();
     const calls = await page.evaluate(() => (window as unknown as W).calls); await page.close(); return calls;
   };
   const old = await drive(false), now = await drive(true);
-  assert.equal(old.length, 10); assert.deepEqual(now, old);
+  assert.equal(old.length, 16); assert.deepEqual(now, old);
   const saves = now.filter(call => call.name === "save").map(call => call.input);
-  assert.deepEqual(saves[2], saves[1], "the same request once more"); assert.notEqual(saves[0].requestId, saves[1].requestId);
+  const [, , refused, lost, again, proven, lost2, saved] = saves;
+  assert.notEqual(refused.requestId, lost.requestId); assert.deepEqual([again, proven], [lost, lost], "without an answer, and until a refusal proves it was never saved: the same request");
+  assert.notEqual(lost2.requestId, lost.requestId, "then a new one"); assert.deepEqual(saved, lost2);
 });
 
 test("the page: brand_v4 off is the 3.0 page, on is 4.0, with the same reads, in every state", async () => {
