@@ -72,9 +72,10 @@ test("the staging wrangler env names secrets and keeps demo mode off", () => {
   assert.equal(staging.observability?.enabled, true);
   assert.equal(staging.vars?.MAIL_PROVIDER, "cloudflare");
   assert.equal(staging.vars?.PAPER_CONTRACT_V3_ENABLED, "true");
-  // MGT-202: on staging only.
+  // Spec-Change: MGT-202 put it on staging only; production has it too from the first partner on, and nowhere else.
   assert.equal(staging.vars?.MOVE_OUT_NOTICE_ENABLED, "true");
-  assert.equal(raw.match(/"MOVE_OUT_NOTICE_ENABLED"/g)?.length, 1);
+  assert.equal(parseJsonc(raw).env?.production?.vars?.MOVE_OUT_NOTICE_ENABLED, "true");
+  assert.equal(raw.match(/"MOVE_OUT_NOTICE_ENABLED"/g)?.length, 2);
   assert.equal(staging.vars?.MAIL_ALLOWED_RECIPIENTS, undefined);
   assert.equal(staging.vars?.MAIL_ALLOWED_UNTIL, undefined);
   assert.equal(staging.vars?.MAIL_DAILY_LIMIT, undefined);
@@ -128,7 +129,11 @@ test("the production wrangler env serves app.condola.app and keeps demo mode off
     "ID_DOC_HMAC_KEY",
     "ID_DOC_SIGNING_SECRET",
     "CRON_SECRET",
+    "ESIGN_EMAIL_SECRET",
   ]);
+  // Every plain setting of staging is named here too, so a feature cannot be left out by accident. Production waits for these two.
+  const staging = parseJsonc(read("wrangler.jsonc")).env?.staging, waits = ["HYPERDRIVE_ENABLED", "BRAND_V4_PUBLIC"];
+  assert.deepEqual(Object.keys(staging?.vars ?? {}).filter(name => production.vars?.[name] === undefined).sort(), waits.sort());
   assert.deepEqual(production.triggers?.crons, ["0 1 * * *", "0 19 * * *", "7,22,37,52 * * * *"]);
   assert.equal(production.services?.[0]?.service, "condola-prod");
   assert.equal(production.placement?.mode, "targeted");
