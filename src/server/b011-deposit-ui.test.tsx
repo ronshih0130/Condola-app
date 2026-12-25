@@ -45,6 +45,18 @@ test("MGT-110-AC9/10: real dates, latest lineage head and void on cancelled leas
   assert.match(html, /原因：重複記錄/);
 });
 
+test("Brand 4.0: what is owed and the payments stand apart, every entry has its links in one line; without that the tab is today's", () => {
+  const corrected: ReceiptRow = { ...row, revision: 2, eventType: "correct", amountMinor: "200000", proofId: leaseId }, gone = "20000000-0000-4000-8000-000000000001";
+  const view = { ...ready, amountMinor: "200000", receipts: [row, corrected, { ...row, receiptId: gone }, { ...row, receiptId: gone, revision: 2, eventType: "void", voidReason: "重複記錄" }] } as ReceiptView;
+  const draw = (apart = false, more: object = {}) => renderToStaticMarkup(<DepositView initial={{ ...view, ...more } as never} leaseId={leaseId} apart={apart} />);
+  const text = draw(true), [due, kept] = text.split('<h2 id="deposit-payments">收款紀錄</h2>');
+  assert.match(due, /約定押金.*還差.*少收可以先存/); assert.doesNotMatch(due, /deposit-row/); assert.equal(kept.split('class="deposit-row"').length, 3);
+  const lines = [...kept.matchAll(/<div class="deposit-actions">(.*?)<\/div>/g)].map(([, line]) => line.replace(/<[^>]+>/g, " ").trim().split(/\s+/));
+  assert.deepEqual(lines.sort((x, y) => y.length - x.length), [["收款證明", "紀錄", "更正", "更多"], ["紀錄"]], "a voided entry can only be looked up");
+  assert.doesNotMatch(text, /<details/); assert.doesNotMatch(draw(true, { amountMinor: ready.agreedMinor }), /少收可以先存/); assert.match(draw(false, { amountMinor: ready.agreedMinor }), /少收可以先存/);
+  const today = draw(); assert.doesNotMatch(today, /收款紀錄|deposit-payments|aria-controls/); assert.match(today, /<details><summary>紀錄<\/summary>/);
+});
+
 test("MGT-110-AC11: conflict without a verified actor uses approved generic copy", () => {
   for (const actorName of [undefined, null, "", "   "]) {
     assert.equal(receiptConflictMessage([{ ...row, actorName }]), "狀態已變更，請重新整理。");
@@ -57,7 +69,7 @@ const source = `
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { DepositView } from "./src/components/v3/deposit/deposit";
-window.mountDeposit = (initial) => createRoot(document.getElementById("root")).render(<DepositView initial={initial} leaseId="${leaseId}" />);
+window.mountDeposit = (initial, apart) => createRoot(document.getElementById("root")).render(<DepositView initial={initial} leaseId="${leaseId}" apart={apart} />);
 `;
 let shared: Promise<{ code: string; browser: Awaited<ReturnType<typeof launchListBrowser>> }> | undefined;
 const mount = () => shared ??= (async () => {
@@ -78,6 +90,15 @@ const mount = () => shared ??= (async () => {
   return { code: bundle.outputFiles[0].text, browser: await launchListBrowser() };
 })();
 after(async () => { if (shared) await (await shared).browser.close(); });
+test("Brand 4.0 mounted: 紀錄 opens the entry's history below its links and closes it again", { timeout: 120000 }, async t => {
+  const { chromium } = await import("playwright");
+  if (!existsSync(chromium.executablePath()) && !existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")) return t.skip("No local Chromium or Chrome for mounted receipt UI");
+  const { code, browser } = await mount(), page = await browser.newPage(); t.after(() => page.close());
+  await page.route("**/*", route => route.fulfill({ contentType: "text/html", body: '<html><body><div id="root"></div></body></html>' })); await page.goto("http://127.0.0.1/"); await page.addScriptTag({ content: code });
+  await page.evaluate(value => (window as unknown as { mountDeposit: (v: ReceiptView, apart: boolean) => void }).mountDeposit(value, true), { ...ready, receipts: [{ ...row, amountMinor: "300000" }, { ...row, revision: 2, eventType: "correct" }] } as ReceiptView);
+  const button = page.getByRole("button", { name: "紀錄", exact: true }), first = page.getByText("NT$3,000 記錄"); await button.waitFor(); assert.equal(await first.count(), 0);
+  await button.click(); await first.waitFor(); assert.equal(await button.getAttribute("aria-expanded"), "true"); await button.click(); assert.equal(await first.count(), 0);
+});
 for (const mode of ["record", "correct", "void", "conflict", "proof", "record-stale"] as const) {
   test(`MGT-110 Round 33 mounted ${mode}`, { timeout: 120000 }, async t => {
     const { chromium } = await import("playwright");

@@ -66,7 +66,7 @@ export function ExpensesV4({ session, rows, choices, filter, panel, newHref, lef
       <form className="b4-exp-pick" method="get" data-testid="expense-filters">{Fields({ at: "wide" })}<button className="b4-btn" type="submit">{t("i_filter_apply")}</button></form>
       {filtered ? <p>{shown} <span className="b4-row"><Link className="b4-lk b4-phone" href={open}>{c.changeFilter}</Link><Link className="b4-lk" href={LIST} data-testid="expense-filter-clear">{c.clearFilter}</Link></span></p>
         : <Link className="b4-lk b4-phone" href={open} data-testid="expense-filter-open">{t("i_expense_filter")}</Link>}
-      {rows.length === 0 ? <p className="b4-say" role="status" data-testid="expenses-none">{c.noResult}</p> : <ResponsiveList className="b4-money-list" enabled wide={<div className="v3-wide-only"><table className="b4-tb" aria-label={t("i_nav_expenses")}>
+      {rows.length === 0 ? <p className="b4-say" role="status" data-testid="expenses-none">{c.noResult}</p> : <ResponsiveList className="b4-money-list" enabled wide={<div className="v3-wide-only"><table className="b4-tb b4-exp-tb" aria-label={t("i_nav_expenses")}>
         <thead><tr><th scope="col">{t("i_expense_date")}</th><th scope="col">{c.expense}</th><th scope="col">{t("i_col_property")}</th><th scope="col" className="r">{t("i_amount_label")}</th><th scope="col">{t("i_status")}</th><th /></tr></thead>
         <tbody>{rows.map(row => <tr key={row.id} data-status={row.status}><td className="num">{slashDay(row.incurred_on)}</td><td><b>{nameOf(row, locale)}</b><span className="b4-m b4-line">{[categoryOf(row.category, locale), row.vendor_name].filter(Boolean).join(comma)}
             {row.ticket_id && row.ticket_number ? <>{comma}<Link className="b4-lk" href={`/m/tickets/${row.ticket_id}`}>{t("i_expense_ticket", { number: row.ticket_number })}</Link></> : null}</span></td>
@@ -98,6 +98,7 @@ export function ExpenseV4({ session, row, view, left, said, reportedHeld, ownerB
   const split = payer === "split", approve = (look: string) => <form className="b4-form" action={actionApproveExpense} data-testid="expense-approve-form"><input type="hidden" name="expenseId" value={row.id} /><input type="hidden" name="seenPayer" value={payer} />
     {split ? <OwnerPartField cost={Number(row.amount_minor)} currency={row.currency} locale={locale} look={CHECK} /> : null}<button className={look} type="submit" data-testid="expense-approve">{t("i_expense_approve")}</button></form>;
   const change = (look: string) => editable ? <Link className={look} href={`${here}?edit=1`} data-testid="expense-edit">{c.change}</Link> : null;
+  /** The draft and the repair say different amounts: correcting it comes first. */ const repairFirst = editable && canApprove && !undecided && differs !== null;
   return <div className="b4"><div className="b4-region"><section className="b4-exp b4-exp-one" data-testid="expense-v4">
     <Back href={LIST} label={t("i_nav_expenses")} />
     {errorSays ? <div className="b4-note danger" role="alert" data-testid="error-banner"><p>{errorSays}</p></div> : null}
@@ -120,7 +121,8 @@ export function ExpenseV4({ session, row, view, left, said, reportedHeld, ownerB
     {canApprove && differs !== null && !errorSays ? <div className="b4-note warn" data-testid="expense-differs"><p>{t("i_cost_differs", { draft: money(row.amount_minor), saved: money(differs) })}</p></div> : null}
     {canApprove && !undecided && differs === null ? approve("b4-btn pri") : null}
     {editable && row.on_issued && !reported ? <p className="b4-m" data-testid="expense-issued">{t("i_expense_issued_hint")}</p> : null}
-    {editable ? <div className="b4-row">{canApprove && !undecided && differs !== null ? <>{change("b4-btn pri")}{approve("b4-lk")}</> : change("b4-lk")}{voids ? <Link className="b4-lk" href={`${here}?void=1`} data-testid="expense-void-open">{t("i_expense_void")}</Link> : null}</div> : null}
+    {repairFirst ? change("b4-btn pri wide") : null}
+    {editable ? <div className="b4-row">{repairFirst ? approve("b4-lk") : change("b4-lk")}{voids ? <Link className="b4-lk" href={`${here}?void=1`} data-testid="expense-void-open">{t("i_expense_void")}</Link> : null}</div> : null}
     {said.history.length ? <section data-testid="expense-history"><h2 className="b4-h2">{cc.history}</h2><ul className="b4-list">{said.history.map((text, n) => <li key={n}>{text}</li>)}</ul></section> : null}
   </section></div>
     {view === "void" && voids ? <SheetV4 title={t("i_expense_void")} close={t("i_close")} back={here}><p>{[name, money(row.amount_minor)].join(comma)}</p><form className="b4-form" action={actionVoidExpense} data-testid="expense-void-form"><input type="hidden" name="expenseId" value={row.id} />

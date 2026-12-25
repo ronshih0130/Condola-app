@@ -96,6 +96,7 @@ test("Brand 4.0 規則與資料：只有屋主帳戶時不說租客看不到；�
 test("Brand 4.0 規則與資料：一段讀不到時只有那一段說明，其他照常", () => {
   const page = show({}, { payee: "failed", view: { state: "unavailable" }, consents: "failed" });
   assert.equal([...page.matchAll(/目前無法載入，請再試一次。/g)].length, 3); assert.match(page, /service@example\.com/); assert.doesNotMatch(page, /匯款資訊尚未設定/);
+  assert.match(page, /<b>合規同意紀錄<\/b><div role="alert">/, "it says what can't be read"); assert.doesNotMatch(page, /公司資料/, "no empty section");
   const none = show({}, { payee: null, consents: [] });
   assert.doesNotMatch(none, /匯款資訊|合規同意紀錄/);
 });

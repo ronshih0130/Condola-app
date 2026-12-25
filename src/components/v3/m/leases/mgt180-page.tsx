@@ -159,7 +159,7 @@ async function Mgt180Body({ id, query, read, v4 }: { id: string; query: Mgt180Qu
   }
   const title = displaySampleName(mgt180Title(lease));
   const otherTab = () => route.tab === "fees" ? <Fees viewer={viewer} id={id} lease={lease} leasesEdit={leasesEdit} />
-      : route.tab === "deposit" ? <Deposit viewer={viewer} id={id} />
+      : route.tab === "deposit" ? <Deposit viewer={viewer} id={id} apart={v4} />
       : route.tab === "handover" ? ("element" in handover ? handover.element : <Mgt180Error id={id} />)
       : route.tab === "settlement" ? <Settlement viewer={viewer} id={id} lease={lease} tenant={name ?? ""} />
       : route.tab === "pay" ? <Mgt180Error id={id} />
@@ -252,12 +252,12 @@ async function Fees({ viewer, id, lease, leasesEdit }: { viewer: Session; id: st
 }
 
 /** 押金 tab: the 押金 page's own reader and view (MGT-110), its title row dropped by the panel. */
-async function Deposit({ viewer, id }: { viewer: Session; id: string }) {
+async function Deposit({ viewer, id, apart }: { viewer: Session; id: string; apart: boolean }) {
   const result = await readReceipts(viewer, async () => id);
   if (result.status === "forbidden") redirect("/m/noperm?need=pay.record");
   if (["disabled", "not_found", "invalid"].includes(result.status)) notFound();
   // eslint-disable-next-line @next/next/no-css-tags
-  return <><link rel="stylesheet" href="/brand/v3/topup.css" /><link rel="stylesheet" href="/brand/v3/deposit.css" /><DepositView initial={result} leaseId={id} /></>;
+  return <><link rel="stylesheet" href="/brand/v3/topup.css" /><link rel="stylesheet" href="/brand/v3/deposit.css" /><DepositView initial={result} leaseId={id} apart={apart} /></>;
 }
 
 /** 退租結算 tab: the R3-MO page's own reader and editor (MGT-168), its title row dropped by the panel. */

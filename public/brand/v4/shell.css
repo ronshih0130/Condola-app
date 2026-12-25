@@ -556,7 +556,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] header.top .seg a:not(.on) {
 .b4.b4.b4.b4 .b4-mth { display:flex; align-items:center; gap:12px; justify-self:start; }
 .b4.b4.b4.b4 .b4-mth b { font-weight:600; }
 .b4.b4.b4.b4 .b4-mth a { display:inline-grid; place-items:center; width:44px; height:44px; border:1px solid var(--c-line-2); border-radius:var(--r-md); color:var(--c-text); }
-@media (min-width:64em) { .b4.b4.b4.b4 .b4-money-top { grid-template-columns:minmax(0,1fr) auto; } .b4.b4.b4.b4 .b4-money-top > header { grid-area:1/1; } .b4.b4.b4.b4 .b4-mth { grid-area:1/2; align-self:start; } .b4.b4.b4.b4 .b4-money-top > :is(.b4-confirmed,.b4-note) { grid-column:1/-1; } }
+@media (min-width:64em) { .b4.b4.b4.b4 .b4-money-top { grid-template-columns:minmax(0,1fr) auto; } .b4.b4.b4.b4 .b4-money-top > header { grid-area:1/1; } .b4.b4.b4.b4 .b4-money-top > .b4-mth { grid-area:1/2; align-self:start; } .b4.b4.b4.b4 .b4-money-top > :is(.b4-confirmed,.b4-note) { grid-column:1/-1; } }
 /* 「另有退租結算應補」 (MGT-151-AC7) for several leases: the line opens the list, one lease under the other */
 .b4.b4.b4.b4 .b4-money .open-topups > summary { min-height:44px; padding:10px 0; color:var(--c-primary); cursor:pointer; }
 .b4.b4.b4.b4 .b4-money .open-topups > h2 { margin:8px 0; font-size:var(--fs-h2); font-weight:700; }
@@ -1141,6 +1141,8 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-exp-months .b4-list > li { display:block; padding:0; }
 .b4.b4.b4.b4 .b4-exp-row { align-items:start; padding:12px 0; }
 .b4.b4.b4.b4 .b4-exp-row .b4-due { text-align:right; }
+.b4.b4.b4.b4 .b4-exp-tb td { padding-top:12px; padding-bottom:12px; vertical-align:top; }
+.b4.b4.b4.b4 .b4-exp-tb td .b4-lk { display:inline; min-height:0; padding:0; }
 .b4.b4.b4.b4 .b4-exp-one { max-width:560px; }
 .b4.b4.b4.b4 .b4-exp-one > header { display:grid; gap:6px; }
 .b4.b4.b4.b4 .b4-exp-one > section { display:grid; justify-items:start; gap:10px; }
@@ -1151,6 +1153,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-exp-one > .card .fg { display:grid; gap:6px; margin:0; }
 .b4.b4.b4.b4 .b4-exp-one > .card .f { margin:0; color:var(--c-text); font-size:.875rem; font-weight:600; }
 .b4.b4.b4.b4 .b4-exp-one > .card .inp { width:100%; min-height:48px; padding:0 14px; border:1px solid var(--c-line-2); border-radius:var(--r-btn); background:var(--c-surface); color:var(--c-text); font-size:1rem; box-shadow:none; }
+.b4.b4.b4.b4 .b4-exp-one > .card textarea.inp { min-height:96px; padding:12px 14px; }
 .b4.b4.b4.b4 .b4-exp-one :is(.card,.b4-exp-settle) .btn.pri { justify-self:start; min-height:48px; padding:0 20px; border:0; border-radius:var(--r-btn); background:var(--c-primary); color:var(--c-surface); font-weight:600; box-shadow:none; }
 @media (min-width:64em) {
   .b4.b4.b4.b4 .b4-exp-pick { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) auto; gap:16px; align-items:end; max-width:760px; }
@@ -1167,12 +1170,13 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-card > p:not(.v3-topup-kv) { margin-top:12px; color:var(--c-text-2); font-size:.875rem; }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-empty { margin-top:20px; padding:0; border:0; text-align:left; color:var(--c-text); }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row { gap:4px 16px; margin-top:0; padding:14px 0; border-top:0; border-bottom:1px solid var(--c-border); }
-.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] :not(.deposit-row) + .deposit-row { margin-top:28px; border-top:1px solid var(--c-text); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] #deposit-payments { margin:28px 0 0; padding-bottom:12px; border-bottom:1px solid var(--c-text); font-size:var(--fs-h2); font-weight:700; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row > div:first-child { flex:1 0 100%; min-width:0; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-history { flex:1 0 100%; }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row p { margin:2px 0 0; font-size:.875rem; }
-.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row :is(a,summary) { display:inline-flex; align-items:center; min-height:44px; color:var(--c-primary); font-weight:600; text-decoration:none; cursor:pointer; }
-.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row details { font-size:.875rem; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row a { display:inline-flex; align-items:center; min-height:44px; color:var(--c-primary); font-weight:600; text-decoration:none; cursor:pointer; }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-mute { margin-left:6px; padding:0; border-radius:0; background:none; font-size:.875rem; font-weight:600; }
-.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-actions { gap:4px 20px; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-actions { flex:1 0 100%; gap:4px 20px; margin-bottom:-10px; }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-skeleton { margin-bottom:14px; background:var(--c-surface-2); }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] > p { color:var(--c-text-2); font-size:.875rem; }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-warn { padding:14px; border-radius:var(--r-md); background:var(--c-warning-soft); }
@@ -1189,6 +1193,11 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-field :is(input:not([type=file]),select,textarea) { width:100%; min-height:var(--h-control); padding:10px 12px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); font:400 1rem/1.4 var(--font-sans); }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-field [aria-invalid=true] { border-color:var(--c-danger); }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-fields > [role=alert]:not(.v3-topup-warn) { margin-top:-12px; color:var(--c-danger); font-size:.875rem; }
+@media (min-width:64em) {
+  .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-card:has(#deposit-payments) { display:grid; grid-template-columns:minmax(0,5fr) minmax(0,7fr); gap:48px; align-items:start; }
+  .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] #deposit-payments { min-height:calc(var(--h-btn) + 13px); display:flex; align-items:center; margin-top:0; }
+}
+@media (max-width:47.99em) { .b4.b4.b4.b4 .b4-exp-one > .card .btn.pri { width:100%; } }
 @media (max-width:760px) {
   .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-layer { place-items:end stretch; }
   .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-sheet { width:100vw; height:auto; max-height:88dvh; padding:22px 18px calc(28px + env(safe-area-inset-bottom)); border-radius:var(--r-sheet) var(--r-sheet) 0 0; }

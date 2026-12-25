@@ -99,6 +99,7 @@ function withoutApprovedDepositCopy(source: string, rel: string) {
   for (const [exact, count] of [
     ['"更正收款紀錄"', 1], // Round 33 correction sheet title.
     ['"作廢此筆收款紀錄？"', 1], // Round 33 void confirmation.
+    ['"收款紀錄"', 1], // Brand 4.0: the heading above the payments (hub brand-4.0/wave6 x-dep*, x-desktop-deposit).
     [">收款證明</a>", 3], // MGT-110 R3-DEP proof links, including history.
     ['"收款證明"', 1], // MGT-110 R3-DEP proof filename fallback.
     ['>收款證明（選填）<', 1], // Round 33 frames (brand-3.0.html 「第三十三輪」, approved 2026-11-28): the optional proof field label.
@@ -542,7 +543,7 @@ test("B-125 R16-TONE: the stop-collection note exception is exact and v3-only", 
 // Round 33 / MGT-110 R3-DEP: exact copy only, with no file-wide or substring exemption.
 test("MGT-110: deposit copy exemptions preserve unapproved labels and other files", () => {
   const lane = "src/components/v3/deposit/deposit.tsx";
-  for (const exact of ['"更正收款紀錄"', '"作廢此筆收款紀錄？"', '"收款證明"', '>收款證明</a>'.repeat(3), '>收款證明（選填）<']) {
+  for (const exact of ['"更正收款紀錄"', '"作廢此筆收款紀錄？"', '"收款紀錄"', '"收款證明"', '>收款證明</a>'.repeat(3), '>收款證明（選填）<']) {
     assert.equal(withoutApprovedDepositCopy(exact, lane).includes("收款"), false);
     assert.equal(withoutApprovedDepositCopy(exact + exact, lane).includes("收款"), true);
     assert.equal(withoutApprovedDepositCopy(exact, "src/components/other.tsx"), exact);
