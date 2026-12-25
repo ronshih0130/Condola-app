@@ -22,7 +22,7 @@ import { renewalLane } from "./b071-renewal-lane";
 import { renewalNeedsIntent } from "../components/v3/m/properties/overview-data";
 import type { RenewalResult } from "./b071-renewal";
 import { taipeiDate } from "../lib/b071-renewal-ui";
-import { moneyMonthStatus, mgt175CurrentMonthSql, type MoneyMonthRowStatus } from "./b3-money-month";
+import { moneyMonthStatus, mgt175CurrentMonthSql, mgt175OpenMonthsSql, type MoneyMonthRowStatus } from "./b3-money-month";
 import { leaseEndEnabledForOrg } from "./b124-lease-end";
 import { LEASE_HOME_RANK } from "./lease-last-day";
 import { dailyOpsPayConfirmEnabledForOrg, dailyOpsPanelEnabledForOrg } from "./b057-daily-ops-flags";
@@ -70,10 +70,9 @@ const renew = (o:Options, lease:string, status:string, end:string, renewal:strin
   `CASE WHEN ${status}='active' AND ${renewal}='none' AND ${end}::date BETWEEN ($3::timestamptz AT TIME ZONE 'Asia/Taipei')::date
   AND ($3::timestamptz AT TIME ZONE 'Asia/Taipei')::date+60 THEN app.b071_read_renewal($1,$4::uuid,$5::text,$6::uuid,${lease}::uuid,NULL,NULL,$7::boolean) END` : "NULL::jsonb";
 
-function months(o:Options, ids:string, allOpen=false) {
+function months(o:Options, sql:string) {
   // Same month/bill population and allocation rules as the tenant record page.
-  const source = mgt175CurrentMonthSql(o.leaseEnd,ids,o.reports,allOpen)
-    .replaceAll("$2::date","date_trunc('month',$3::timestamptz)::date");
+  const source = sql.replaceAll("$2::date","date_trunc('month',$3::timestamptz)::date");
   return o.money ? source :
     `SELECT NULL::text AS "leaseId",NULL::text AS month,NULL::text AS currency,0 AS currency_count,NULL::text AS "dueDate",
     '0' AS "totalMinor",'0' AS "confirmedMinor",'0' AS "remainingMinor",NULL::text AS "propertyToday",false AS has_pending_report,false AS counted,NULL::text AS "reportId" WHERE false`;
@@ -96,8 +95,8 @@ export function roomFactsSql(o:Options) {
   const roomSql=PROPERTY_ROOMS_SQL.replaceAll("$2::uuid","p0.id");
   // MGT-231-AC4: the tenant of the shown lease has left (tenantHasLeft). The room is offered like a free one; whoever lived there is not the next tenant.
   const left=`(f."leaseStatus"='active' AND NOT f."rentedToday")`;
-  // What a former lease still owes (formerOwedSql), only for rooms without a present or next lease. Its month is read with the ended leases whatever
-  // lease_end_invoices says: that switch adds them to 收款, and here a payment reported before the nightly job keeps its word after it.
+  // What a former lease still owes (formerOwedSql), only for rooms without a present or next lease. The month is read for the shown leases alone, also
+  // an ended one whatever lease_end_invoices says: that switch adds them to 收款, and here a payment reported before the nightly job keeps its word after it.
   const former=o.money ? `CASE WHEN t.free THEN ${formerOwedSql("$1","(now() AT TIME ZONE p0.timezone)::date",String(o.manage))} END`:"NULL::jsonb";
   const billLease='coalesce(f.former->>\'leaseId\',f."leaseId")';
   return `WITH facts AS MATERIALIZED (
@@ -114,7 +113,7 @@ export function roomFactsSql(o:Options) {
     LEFT JOIN units u ON u.org_id=$1 AND u.id=f."unitId"::uuid
     LEFT JOIN rooms r ON r.org_id=$1 AND r.id=f.id::uuid AND f.kind='room'
     WHERE p0.org_id=$1 AND p0.archived_at IS NULL ORDER BY p0.created_at,p0.id,f."unitLabel",f.label,f.id LIMIT ${bound}
-  ), bills AS MATERIALIZED (${months({...o,leaseEnd:true},`ARRAY(SELECT DISTINCT ${billLease}::uuid FROM facts f WHERE ${billLease} IS NOT NULL)`)})
+  ), bills AS MATERIALIZED (${months(o,mgt175CurrentMonthSql(`ARRAY(SELECT DISTINCT ${billLease}::uuid FROM facts f WHERE ${billLease} IS NOT NULL)`,o.reports))})
   SELECT f.*,to_jsonb(b) AS bill,
     ${renew(o,'f."leaseId"','f."leaseStatus"','f."endDate"','f."renewalStatus"')} AS renewal,
     ${o.manage ? `(SELECT jsonb_agg(jsonb_build_object('id',c.id,'name',c.display_name) ORDER BY CASE lp.role WHEN 'primary' THEN 0 ELSE 1 END,lp.created_at,lp.id)
@@ -159,7 +158,7 @@ function projectRooms(facts:RoomFact[],o:Options,kind:ListKind,callingCode:strin
 }
 export function leaseFactsSql(o:Options) {
   return `WITH base AS MATERIALIZED (${leasesListSql(false).replaceAll("$2::text","NULL::text").replaceAll("ILIKE $2","ILIKE NULL::text").replace("LIMIT $4 OFFSET $5",`LIMIT ${bound}`)}),
-   bills AS MATERIALIZED (${months(o,'ARRAY(SELECT id::uuid FROM base)',true)}),
+   bills AS MATERIALIZED (${months(o,mgt175OpenMonthsSql(o.leaseEnd,'ARRAY(SELECT id::uuid FROM base)',o.reports))}),
    gaps AS MATERIALIZED (${LEASE_GAP_IDS_SQL.replace("$2::uuid[]",'ARRAY(SELECT id::uuid FROM base)')})
    SELECT b.*,l.rent_amount_minor::text AS rent,l.currency::text AS currency,
       ${renew(o,"l.id","l.status::text","l.end_date","l.renewal_status::text")} AS renewal,

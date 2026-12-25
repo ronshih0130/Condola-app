@@ -291,16 +291,46 @@ test("the next tenant joined, and their lease was made and cancelled: the row ke
 
 // ---- the cost ------------------------------------------------------------------------------------------------------------
 const wire = Client.prototype as unknown as { query: (...args: unknown[]) => Promise<{ rows: { n: number }[] }> }, send = wire.query;
-let log: { statements: number; rows: number } | null = null;
+let log: { statements: number; rows: number; plans: Look[] } | null = null;
+type Node = { "Node Type": string; "Relation Name"?: string; "Index Name"?: string; "Total Cost": number; "Actual Rows": number; "Actual Loops": number; "Rows Removed by Filter"?: number; Plans?: Node[] };
+type Explained = { Plan: Node; "Planning Time": number; "Execution Time": number; JIT?: { Timing?: { Total?: number } } };
+/** Milliseconds, with the database compiling the statement first (on) and not (off, as on staging). */
+type Look = { cost?: number; off?: { ms: number }; on?: { ms: number; jit: number | null }; most?: string[]; planned?: string[]; stopped?: string[] };
+/** Every node with what it read or passed on in all its loops, as the database counted. */
+const nodes = (node: Node): { name: string; rows: number; cost: number }[] => [{ cost: Math.round(node["Total Cost"]), name: [node["Node Type"], node["Index Name"] ?? node["Relation Name"]].filter(Boolean).join(" "),
+  rows: Math.round((node["Actual Rows"] + (node["Rows Removed by Filter"] ?? 0)) * node["Actual Loops"]) }, ...(node.Plans ?? []).flatMap(nodes)];
+const named = (list: { name: string; rows: number }[]) => list.map(node => `${node.name}: ${node.rows}`);
+/** Only to be read: the statement's cost, time and largest nodes, in its own transaction, which stays as it was. */
+async function look(client: unknown, sql: string, values: unknown): Promise<Look> {
+  const ask = (text: string, given?: unknown) => send.call(client, text, given), out: Look = {};
+  const explain = async (how: string) => ((await ask(`EXPLAIN (${how}FORMAT JSON) ${sql}`, values)).rows as unknown as { "QUERY PLAN": Explained[] }[])[0]["QUERY PLAN"][0];
+  const plan = (await explain("")).Plan; out.cost = Math.round(plan["Total Cost"]);
+  for (const jit of ["off", "on"] as const) {
+    await ask("SAVEPOINT look");
+    try {
+      await ask("SET LOCAL statement_timeout = '40s'"); await ask(`SET LOCAL jit = ${jit}`); const ran = await explain("ANALYZE, "), ms = Math.round(ran["Execution Time"]);
+      if (jit === "on") out.on = { ms, jit: Math.round(ran.JIT?.Timing?.Total ?? 0) || null };
+      else { out.off = { ms }; out.most = named(nodes(ran.Plan).sort((a, b) => b.rows - a.rows).slice(0, 8)); }
+    } catch (error) {
+      // Not even in 40 seconds: then the dearest nodes of the estimate say where to look.
+      (out.stopped ??= []).push(`jit ${jit}: ${(error as Error).message}`); out.planned = nodes(plan).sort((a, b) => b.cost - a.cost).slice(0, 12).map(node => `${node.name}: ${node.cost}`);
+    }
+    await ask("ROLLBACK TO SAVEPOINT look");
+  }
+  return out;
+}
 const READ = "SELECT sum(coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0))::float8 AS n FROM pg_stat_xact_all_tables WHERE schemaname='public' AND relname IN ('leases','invoices','lease_parties','contacts')";
 wire.query = function (this: unknown, ...args) {
   const sql = args[0]; if (!log || this === db || typeof sql !== "string") return send.apply(this, args);
   const current = log; current.statements++;
   if (!sql.startsWith("WITH pins AS")) return send.apply(this, args);
-  return (async () => { const from = Number((await send.call(this, READ)).rows[0].n), result = await send.apply(this, args); current.rows += Number((await send.call(this, READ)).rows[0].n) - from; return result; })();
+  // The list keeps its own limit of eight seconds and is measured by the rows it reads. Without compiling, as on staging: the hosted tests' PostgreSQL
+  // compiles a statement of a high estimated cost before it runs, which reads no rows; what that costs is printed.
+  return (async () => { current.plans.push(await look(this, sql, args[1])); await send.call(this, "SET LOCAL jit = off");
+    const from = Number((await send.call(this, READ)).rows[0].n), result = await send.apply(this, args); current.rows += Number((await send.call(this, READ)).rows[0].n) - from; return result; })();
 };
 test.after(() => { wire.query = send; });
-async function cost<T>(run: () => Promise<T>) { const mine = log = { statements: 0, rows: 0 }; try { await run(); return mine; } finally { log = null; } }
+async function cost<T>(run: () => Promise<T>) { const mine: { statements: number; rows: number; plans: Look[] } = log = { statements: 0, rows: 0, plans: [] }; try { await run(); return mine; } finally { log = null; } }
 /** Every third room: a tenant who has left with a bill, one who has left with a next lease, one who lives there. */
 async function many(rooms: number) {
   const at = await home(rooms);
@@ -330,13 +360,17 @@ async function years(at: At) {
   await q("ANALYZE");
 }
 test("the lists ask as often for 600 leases as for 60 and read no more rows for each; the property's page asks once for all rooms whose tenant has left", async t => {
-  const size = async () => Number((await q<{ n: string }>("SELECT count(*) AS n FROM leases WHERE org_id=$1", [ORG]))[0].n), found: Record<string, { leases: number; statements: number; rows: number }[]> = { units: [], leases: [], properties: [] };
+  const size = async () => Number((await q<{ n: string }>("SELECT count(*) AS n FROM leases WHERE org_id=$1", [ORG]))[0].n), found: Record<string, { leases: number; statements: number; rows: number }[]> = { units: [], leases: [], properties: [] }, states: string[] = [];
   for (const more of [45, 405]) {
     await many(more); const leases = await size();
-    for (const kind of ["units", "leases", "properties"] as const) { const { statements, rows } = await cost(async () => assert.equal((await readMgt175List(admin, kind)).state, "ready")); found[kind].push({ leases, statements, rows: Math.round(rows / leases * 10) / 10 }); }
+    for (const kind of ["units", "leases", "properties"] as const) {
+      let state = ""; const { statements, rows, plans } = await cost(async () => { state = (await readMgt175List(admin, kind)).state; });
+      found[kind].push({ leases, statements, rows: Math.round(rows / leases * 10) / 10 }); states.push(state);
+      t.diagnostic(`${kind}, ${leases} leases: ${state}, ${rows} rows, ${JSON.stringify(plans)}`);
+    }
   }
   t.diagnostic(`rows of leases, lease_parties, contacts and invoices per lease: ${JSON.stringify(found)}`);
-  assert.ok(found.units[0].leases >= 60 && found.units[1].leases >= 600, JSON.stringify(found));
+  assert.deepEqual(states, Array(6).fill("ready")); assert.ok(found.units[0].leases >= 60 && found.units[1].leases >= 600, JSON.stringify(found));
   for (const [kind, [small, large]] of Object.entries(found)) { assert.equal(large.statements, small.statements, kind); assert.ok(large.rows <= small.rows + 5, `${kind}: ${small.rows} and ${large.rows} rows for each lease`); }
   // A room whose tenant has left costs the page no statement of its own.
   const at = await home(8); for (const room of at.rooms) await lease(at, room, { name: "走查戊", from: -300, to: 200 });
@@ -346,7 +380,7 @@ test("the lists ask as often for 600 leases as for 60 and read no more rows for 
   t.diagnostic(`statements of a property's page with 8 rooms: all let ${letNow}, one free after a move-out ${oneLeft}, all free after a move-out ${allLeft}`);
   assert.ok(allLeft <= oneLeft, `${oneLeft} and ${allLeft}`);
   // Only to be read, without a limit: what years of former leases add to 單位與房間 and 物件.
-  const lived = await many(30), read = async () => { const out: Record<string, number> = {}; for (const kind of ["units", "properties"] as const) out[kind] = (await cost(() => readMgt175List(admin, kind))).rows; return out; };
+  const lived = await many(30), read = async () => { const out: Record<string, number> = {}; for (const kind of ["units", "properties"] as const) { const { rows, plans } = await cost(() => readMgt175List(admin, kind)); out[kind] = rows; t.diagnostic(`${kind}: ${rows} rows, ${JSON.stringify(plans)}`); } return out; };
   const young = await read(); await years(lived); const old = await read();
   t.diagnostic(`30 rooms, first without and then with ten ended leases each, twelve paid bills a lease: 單位與房間 ${young.units} and ${old.units} rows, 物件 ${young.properties} and ${old.properties}`);
 });
@@ -354,15 +388,19 @@ test("the lists ask as often for 600 leases as for 60 and read no more rows for 
 // The database counts its tables whenever it gets to it; right after an import it knows nothing of them. Joined in one go, the bills of a room's
 // former lease were then looked for among all bills of the company, once for each room.
 test("what a former tenant owes is read by the lease's own number, whatever the database knows about its tables", async t => {
-  const at = await many(30), tables = ["properties", "units", "rooms", "leases", "invoices", "lease_parties", "contacts"], bills = Number((await q<{ n: string }>("SELECT count(*) AS n FROM invoices WHERE org_id=$1", [ORG]))[0].n);
-  assert.ok(bills >= 600, String(bills)); const found: [string, number][] = [];
+  const size = async () => Number((await q<{ n: string }>("SELECT count(*) AS n FROM invoices WHERE org_id=$1", [ORG]))[0].n); if (await size() < 600) await many(450);
+  const at = await many(30), tables = ["properties", "units", "rooms", "leases", "invoices", "lease_parties", "contacts"], bills = await size(), found: [string, number][] = [], plans = new Map<string, string[]>();
+  assert.ok(bills >= 600, `${bills} bills in the company; at least 600 are needed to tell a lease's own from all`);
   for (const [about, known] of knownStates(tables)) found.push([about, await tx(accountant.userId, async client => {
     const read = async () => Number((await client.query<{ n: number }>(READ.replace(/relname IN \(.*?\)/, "relname='invoices'"))).rows[0].n), from = await read();
-    const { rows } = await client.query<{ former: { amount: string } | null }>(`SELECT ${formerOwedSql("$1", "$3::date", "false")} AS former FROM (${propertyTargetsSql("$1", "$2::uuid")}) t`, [ORG, at.property, today]);
+    const sql = `SELECT ${formerOwedSql("$1", "$3::date", "false")} AS former FROM (${propertyTargetsSql("$1", "$2::uuid")}) t`, values = [ORG, at.property, today];
+    const { rows } = await client.query<{ former: { amount: string } | null }>(sql, values);
     assert.equal(rows.filter(row => row.former?.amount === "100000").length, 20, about);
-    const spent = await read() - from; await client.query("ROLLBACK"); return spent;
+    const spent = await read() - from, [plan] = (await client.query<{ "QUERY PLAN": Explained[] }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, values)).rows[0]["QUERY PLAN"], way = named(nodes(plan.Plan)).join(", ");
+    plans.set(way, [...(plans.get(way) ?? []), about]); await client.query("ROLLBACK"); return spent;
   }, { orgId: ORG, environment: "live" }, { first: client => knowsOnly(client, tables, known) })]);
   t.diagnostic(`bills read for the 20 former leases of 30 rooms, ${bills} bills in the company: ${JSON.stringify(found)}`);
+  for (const [way, states] of plans) t.diagnostic(`known: ${states.join("; ")}: ${way}`);
   // One bill for each lease. Looked for among the company's, they would be all of them for each of the 20.
   for (const [about, rows] of found) assert.ok(rows > 0 && rows < bills, `${about}: ${rows}`);
 });

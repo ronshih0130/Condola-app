@@ -87,7 +87,8 @@ test("R3-LIST: legacy population and order, uncapped counts, 50-row pages, searc
   const place = await read(f.staff.admin, { q: "Unit 060" }); assert.deepEqual(place.rows.map(r => r.id), [soon]); assert.equal(place.total, 56);
   const name = await read(f.staff.admin, { q: "Person 061" }); assert.deepEqual(name.rows.map(r => r.id), [today]);
   const literal = await read(f.staff.admin, { q: "%_" }); assert.equal(literal.filteredCount, 0); assert.equal(literal.total, 56);
-  for (const r of a.rows) assert.deepEqual(Object.keys(r).sort(), ["endDate", "endingSoon", "id", "place", "status", "tenant"]);
+  assert.equal(by.get(ended)?.ended, true);
+  for (const r of a.rows) assert.deepEqual(Object.keys(r).sort(), ["endDate", ...(r.id === ended ? ["ended"] : []), "endingSoon", "id", "place", "status", "tenant"]);
 });
 test("P-ACC and P-MNT: list 403; a forged session role does not lift the membership", async () => {
   const f = await fixture("B071 roles");

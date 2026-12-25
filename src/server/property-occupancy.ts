@@ -55,13 +55,15 @@ const leaseOwedSql = (org: string, lease: string, today: string) => `(SELECT CAS
  * `ended`. Of several the latest that still owes: 收款 gives each of them its own row, and a room has place for one. day: as in 收款, the move-out,
  * else the day it was terminated or its last day. who: an SQL condition for the tenant's name. */
 export type FormerOwed = LeaseOwed & { leaseId: string; day: string | null; rent: string | null; tenant: string | null };
+// The leases are looked up by the room's own number, or the whole home's, and then each one's bills by the lease's.
+const FORMER_COLUMNS = "l.id,l.org_id,l.status,l.start_date,l.moved_out_on,l.terminated_on,l.rent_amount_minor,coalesce(l.moved_out_on,l.terminated_on,l.end_date) AS day";
 export const formerOwedSql = (org: string, today: string, who: string) => `(SELECT o.owed||jsonb_build_object('leaseId',l.id::text,'day',l.day::text,'rent',l.rent_amount_minor::text,
    'tenant',CASE WHEN ${who} THEN (SELECT c.display_name FROM lease_parties lp CROSS JOIN LATERAL (SELECT c.org_id,c.display_name FROM contacts c WHERE c.id=lp.contact_id OFFSET 0) c
      WHERE lp.lease_id=l.id AND lp.org_id=${org} AND lp.role='primary' AND c.org_id=${org} ORDER BY lp.id LIMIT 1) END)
- FROM (SELECT l.id,l.org_id,l.target_room_id,l.target_unit_id,l.status,l.start_date,l.moved_out_on,l.terminated_on,l.rent_amount_minor,
-   coalesce(l.moved_out_on,l.terminated_on,l.end_date) AS day FROM leases l WHERE l.unit_id=t.unit_id OFFSET 0) l
+ FROM (SELECT ${FORMER_COLUMNS} FROM leases l WHERE t.kind='room' AND l.target_room_id=t.id
+   UNION ALL SELECT ${FORMER_COLUMNS} FROM leases l WHERE t.kind<>'room' AND l.unit_id=t.unit_id AND l.target_unit_id=t.id OFFSET 0) l
  CROSS JOIN LATERAL (SELECT ${leaseOwedSql(org, "l.id", today)} AS owed OFFSET 0) o
- WHERE l.org_id=${org} AND CASE t.kind WHEN 'room' THEN l.target_room_id=t.id ELSE l.target_unit_id=t.id END AND l.status IN ('active','ended','terminated')
+ WHERE l.org_id=${org} AND l.status IN ('active','ended','terminated')
    AND app.b124_lease_ended(l.status::text,l.terminated_on,l.moved_out_on,${today}) AND o.owed IS NOT NULL
  ORDER BY l.day DESC NULLS LAST,l.start_date DESC,l.id LIMIT 1)`;
 
