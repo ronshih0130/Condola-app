@@ -162,13 +162,20 @@ type Reader = Pick<import("pg").Client, "query">;
 const billsOpen = async (client: Reader, session: Session) =>
   (await client.query<{ on: boolean }>(DAILY_OPS_FLAG_SQL, [session.orgId, DEPOSIT_BILLS_FLAG])).rows[0]?.on === true;
 
-/** Closed while a draft held a bill: only what the settlement sent last already took may be sent again, or less. */
-async function billsBeyondSent(client: Reader, session: Session, form: { leaseId: string; settlementId: string }): Promise<BillLineProblem[]> {
-  const { rows } = await client.query<{ id: string }>(`SELECT x.id::text FROM app.deposit_settlement_records h
-    JOIN app.deposit_settlement_lines x ON x.settlement_id=h.id AND x.version_no=h.draft_version AND x.removed_at IS NULL
-    JOIN public.invoices i ON i.org_id=x.org_id AND i.id=x.source_invoice_id
-    WHERE h.org_id=$1 AND h.lease_id=$2 AND h.id=$3 AND x.amount_minor>i.deposit_settled_minor ORDER BY x.id`, [session.orgId, form.leaseId, form.settlementId]);
-  return rows.length && !await billsOpen(client, session) ? rows.map(row => ({ lineId: row.id, problem: "changed" })) : [];
+/** Closed while a draft held a bill: only what the settlement sent last already took may be sent again, or less. The settlement's tables can be
+ * read through its gateway alone. A draft without such a line never asks the switch, so an unreadable one doesn't hold it up. */
+async function billsBeyondSent(client: Reader, session: Session, form: { leaseId: string; settlementId: string; expectedRevision: string }): Promise<BillLineProblem[]> {
+  const view = (await client.query<{ result: { settlementId?: string; revision?: unknown; draft?: { snapshot?: { lines?: { lineId: string; amountMinor: string; sourceInvoiceId?: string | null }[] } } | null } | null }>(
+    "SELECT app.b011_view($1::uuid,$2::uuid,$3::text,$4::uuid,'staff',$5::uuid) AS result",
+    [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.leaseId])).rows[0]?.result;
+  // Another settlement or revision: the writer itself refuses.
+  if (view?.settlementId !== form.settlementId || String(view.revision) !== form.expectedRevision) return [];
+  const taken = (view.draft?.snapshot?.lines ?? []).filter(line => line.sourceInvoiceId);
+  if (!taken.length) return [];
+  const sent = new Map((await client.query<{ id: string; part: string }>("SELECT id::text, deposit_settled_minor::text AS part FROM public.invoices WHERE org_id=$1 AND id=ANY($2::uuid[])",
+    [session.orgId, taken.map(line => line.sourceInvoiceId)])).rows.map(row => [row.id, BigInt(row.part)]));
+  const more = taken.filter(line => BigInt(line.amountMinor) > (sent.get(line.sourceInvoiceId!) ?? BigInt(0)));
+  return more.length && !await billsOpen(client, session) ? more.map(line => ({ lineId: line.lineId, problem: "changed" })) : [];
 }
 
 async function call(session: Session, sql: string, params: unknown[], op: "open" | "edit" | "send" | "attach", deps: Deps, target?: Target,

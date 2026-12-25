@@ -217,7 +217,7 @@ test("stale edit/send resolve the last editor in the same scoped transaction; re
       const transaction = (async (_user: string, fn: (client: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) => Promise<unknown>) =>
         fn({ query: async (sql, params = []) => {
           if (sql.includes("app.b011_stale_editor(")) { lookups.push(params); return { rows: [{ name }] }; }
-          if (sql.includes("i.deposit_settled_minor")) return { rows: [] }; // no bill in the draft
+          if (sql.includes("app.b011_view(")) return { rows: [] }; // no bill in the draft
           return { rows: [{ result: { ...answer, lastEditorName: "unverified" } }] };
         } })) as never;
       const session = staff("manager");
@@ -235,7 +235,7 @@ test("stale edit/send resolve the last editor in the same scoped transaction; re
 test("MGT-168-AC4 a failed optional name lookup retains stale status and figures", async () => {
   const transaction = (async (_user: string, fn: (client: { query: (sql: string) => Promise<unknown> }) => Promise<unknown>) => fn({ query: async sql => {
     if (sql.includes("app.b011_stale_editor(")) throw Error("Synthetic lookup unavailable");
-    if (sql.includes("i.deposit_settled_minor")) return { rows: [] };
+    if (sql.includes("app.b011_view(")) return { rows: [] };
     return { rows: [{ result: { status: "stale", revision: 2, depositMinor: "100", totalMinor: "20", lineCount: 1 } }] };
   } })) as never;
   const result = await finalizeSettlement(staff("manager"), { ...target, expectedReceiptSourceRevision: "0", expectedDepositMinor: "0", expectedTotalDeductionMinor: "0", expectedLineCount: 0 }, { transaction });

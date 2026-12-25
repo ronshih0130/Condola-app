@@ -673,6 +673,9 @@ test("switch unreadable: closed for the page, for adding and for sending, and th
   assert.equal((await finalizeSettlement(staff, { ...await s.target(), ...await s.figures() }, unreadable)).ok, false);
   assert.deepEqual(await raw(x), before, "nothing was written");
   assert.deepEqual(await stored(rent), { status: "open", paid: "0", settled: "0", balance: "300000" });
+  // A settlement without a bill doesn't need the switch.
+  saved(await s.edit({ op: "remove_line", lineId: (await s.line(rent)).lineId })); saved(await s.edit({ op: "save_line", category: "清潔費", amountMinor: "80000", note: "" }));
+  saved(await finalizeSettlement(staff, { ...await s.target(), ...await s.figures() }, unreadable));
 });
 
 test("switch closed with a bill in the draft: it can't be sent, the draft stays, and without the bill it is sent", async () => {
