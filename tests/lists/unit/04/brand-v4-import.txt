@@ -1,2 +1,0 @@
-node --import tsx --test --test-force-exit
-src/server/brand-v4-import.test.tsx

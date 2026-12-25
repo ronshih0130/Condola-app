@@ -314,10 +314,11 @@ test("PLT-34 one count per person covers LINE sign-in, joining by LINE and the w
  await db.query("UPDATE app.b033_line_limits SET reset_at=now() WHERE key_hash=$1", [secondStepKey(USERS.tenant, "2fa")]);
  assert.equal((await web(totpCode(factor))).ok, true);
 });
-test("organization-required MFA with no enrollment refuses login", async () => {
+// Spec-Change: PLT-76-AC13 — a company asks only its colleagues for a second step, and those are refused before it now.
+test("a colleague of a company that asks for a second step is refused, and nothing is used up", async () => {
  await db.query("UPDATE organizations SET settings=settings || '{\"require_2fa\":true}' WHERE id=$1", [ORG_ID]);
  await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance','active')", [ORG_ID, USERS.tenant]);
- const f = await mailedFlow(); await parsed(await acceptFlow(f.flow, { emailCode: f.emailCode }), 401); await unconsumed(f.id);
+ const f = await mailedFlow(); assert.equal((await parsed(await acceptFlow(f.flow, { emailCode: f.emailCode }), 409)).error, "staff_account"); await unconsumed(f.id);
 });
 for (const mode of ["expired invite", "consumed flow", "expired flow", "conflict"] as const) test(`${mode} aborts invite and all identity/session/link effects`, async () => {
  const f = await inviteFlow({ user: false });
