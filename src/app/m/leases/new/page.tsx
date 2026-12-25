@@ -6,6 +6,8 @@ import { makeT } from "@/i18n";
 import { esignV3PresentationFor } from "@/server/esign/ui-v3";
 import { realEmailLaneEnabled } from "@/server/real-email-lane";
 import { LeaseWizard } from "@/components/lease-wizard";
+import { LeaseNewV4 } from "@/components/v4/lease-new";
+import { pageBrandV4 } from "@/server/brand-v4";
 import { ErrorBanner, PageHeader } from "@/components/ui";
 import { showDemoLineCopy } from "@/server/demo";
 import { loadOrgCountry } from "@/server/org-country";
@@ -35,6 +37,14 @@ export default async function NewLeasePage({ searchParams }: { searchParams: Pro
   const initialTenantId = params.roomId && params.tenantId && rooms.some(room => room.id === params.roomId)
     && await brandV3EnabledForOrg(session.orgId) && await roomInviteEnabledForOrg(session.orgId)
     && (await readRoomInviteState(session,params.roomId))?.some(person=>person.contactId===params.tenantId) ? params.tenantId : undefined;
+  if (await pageBrandV4(session.orgId)) {
+    return <>
+      {/* eslint-disable-next-line @next/next/no-css-tags */}
+      {wizardSigningOn ? <link rel="stylesheet" href="/brand/v3/esign.css" /> : null}
+      <LeaseNewV4 rooms={rooms} initialRoomId={params.roomId} initialTenantId={initialTenantId} roomFixed={Boolean(params.roomId)} wizardSigningOn={wizardSigningOn} invitationEmailEnabled={realEmailLaneEnabled(session.orgId, process.env)}
+        v3 tenants={tenants} firmLocale={firm.defaultLocale} showLine={showDemoLineCopy(session.environment)} callingCode={country.callingCode} billingEnabled={billingEnabled} notice={<ErrorBanner t={t} error={params.error} />} />
+    </>;
+  }
   return (
     <>
       <PageHeader title={t("s_c93e6db")} crumb={t("s_fba85ae")} />
