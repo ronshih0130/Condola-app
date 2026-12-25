@@ -547,8 +547,33 @@ function withoutVen33(text: string) {
   return text;
 }
 
+// Spec-Change: CoS 2026-12-25, vendors with the same name and different phone numbers stay separate, and staff can tell them apart in the list.
+function withoutSameName(text: string) {
+  for (const [from, to] of [
+    ["  vendorListName,\n", ""],
+    [`/** The same name with another phone is another vendor: only the name and the phone together find a saved one. The only vendor of that name,
+ * saved without a phone as an expense leaves it, never given a job and not connected to LINE, gets the phone. */
+`, ""],
+    [`  // Two at once: the second waits, and finds what the first one saved.
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [\`vendor-contact:\${orgId}:\${name}\`]);
+`, ""],
+    [`        AND (phone_e164 = $3 OR (phone_e164 IS NULL
+          AND NOT EXISTS (SELECT 1 FROM contacts o WHERE o.org_id = $1 AND o.is_vendor AND o.archived_at IS NULL AND o.display_name = $2 AND o.id <> contacts.id)
+          AND NOT EXISTS (SELECT 1 FROM repair_vendor_jobs j WHERE j.vendor_contact_id = contacts.id)
+          AND NOT EXISTS (SELECT 1 FROM line_account_links l WHERE l.contact_id = contacts.id)))
+`, ""],
+    ["    [orgId, name, phone],\n", "    [orgId, name],\n"],
+    ["    name: vendorListName(row, vendors.rows),\n", "    name: row.name,\n"],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
+
 // Spec-Change: MGT-177-AC9, naming a vendor job never matches or overwrites a tenant's or owner's saved phone.
 function withoutContactMatch(text: string) {
+  text = withoutSameName(text);
   for (const [from, to] of [
     ["AND is_vendor AND NOT is_tenant AND NOT is_owner AND archived_at IS NULL AND display_name", "AND is_vendor AND archived_at IS NULL AND display_name"],
     ["      LIMIT 1 FOR NO KEY UPDATE`,", "      LIMIT 1`,"],
@@ -586,8 +611,22 @@ function withoutVendorLinkOff(text: string) {
     .replace("export const openVendorPhoto = streamVendorPhoto;\n", () => block(prior, "export async function openVendorPhoto("));
 }
 
+/** Vendors with the same name: a confirmed cost is booked to the vendor who had the job, not looked up by name. */
+function withoutCostVendor(text: string) {
+  for (const [from, to] of [
+    ["      vendor_name: string;\n      vendor_contact_id: string | null;\n      reported_cost: string | null;\n", "      vendor_name: string;\n      reported_cost: string | null;\n"],
+    ["`SELECT id::text, vendor_name, vendor_contact_id::text, reported_cost_minor", "`SELECT id::text, vendor_name, reported_cost_minor"],
+    ["      vendorId: job.vendor_contact_id,\n", ""],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
+
 // Spec-Change: MGT-218-AC1 to AC5 and AC9, 「核對費用」 books what is saved for whoever is chosen, a booked cost stays, and the vendor reads whether it is checked.
 function withoutCostPayer(text: string) {
+  text = withoutCostVendor(text);
   for (const [from, to] of [
     ["import { BOOKED_STATUSES, repairCostBooking } from \"./repair-cost-rules\";\n", ""],
     ["  COST_CHECKED_SQL,\n", "  booksWhatIsSaved,\n"],
