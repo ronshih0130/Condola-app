@@ -155,7 +155,7 @@ export function SignerV3({ view, party, actions, paper = false }: { view: Signer
         {state === "done" && party === "t" ? <p>{c.waiting}</p> : null}
         {state === "complete" ? <a className="btn pri block" href={`${url}?final=1`} download>{c.download}</a> : null}
         {state === "document" ? <p>{c.document(view.company)}</p> : null}
-        {state === "review" ? <>
+        {state === "review" && view.pages !== null ? <>
           <EsignReview caseId={view.caseId} versionId={view.versionId} pages={view.pages} locale="zh-TW"
             tooOld={tooOldText("zh-TW", party === "m" ? null : view.company, paper)}
             presentation={{ label: c.review, read: c.pages(view.pages), next: c.next, buttonClassName: "btn pri block", toolClassName: "btn sec",
