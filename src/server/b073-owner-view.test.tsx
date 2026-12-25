@@ -278,6 +278,8 @@ function settingsMocks(v3: boolean, trace: string[], session: Session) {
     "@/server/b056-trial": { trialCardState: async () => null },
     "@/server/b056-trial-rules": { formatTrialDate: () => "", parseTrialPlan: () => null, previewTrialEnd: () => new Date(0) },
     "@/components/b056-trial-confirm": { TrialConfirm: box("trial-confirm") },
+    "@/server/brand-v4": { pageBrandV4: async () => false },
+    "@/components/v4/settings": { SettingsLoadingV4: box("settings-loading-v4") }, "@/components/v4/settings-page": { SettingsV4Page: box("settings-v4") },
     "@/server/auth": { ownerPrivacy: async () => { trace.push("privacy"); return { showName: true, showPhone: false, name: "x" }; },
       // R5-NOTIFY (MGT-135): /m/account reads.
       CHALLENGE_COOKIE: "challenge", listSessions: async () => { trace.push("sessions"); return [{ id: "d1", user_agent: "UA", ip: "IP" }]; },

@@ -59,6 +59,20 @@ export async function appendStatementOffsets(client: Client, statementId: string
     [calc.orgId, statementId, versionId, JSON.stringify(lines)]);
     complete = stored.rowCount === lines.length;
   }
+  if (complete && calc.settled?.length) {
+    // MGT-236: this report holds these entries now, also one it could take nothing of.
+    const stored = await client.query(`
+      INSERT INTO app.deposit_report_offsets (org_id, statement_id, version_id, entry_id, amount_minor, from_earlier, fee_back_minor)
+      SELECT a.org_id, a.statement_id, a.version_id, l.id, l.amount_minor, l.from_earlier, l.fee_back_minor
+        FROM app.owner_statement_offsets a
+        CROSS JOIN jsonb_to_recordset($4::jsonb) AS l(id uuid, amount_minor bigint, from_earlier boolean, fee_back_minor bigint)
+       WHERE a.org_id = $1 AND a.statement_id = $2 AND a.version_id IS NOT DISTINCT FROM $3::uuid AND a.expense_id IS NULL
+         AND a.org_id::text = current_setting('app.active_org_id', true)
+         AND app.has_role(a.org_id, '{admin,accountant}'::public.org_role[])
+         AND a.xmin::text::bigint = (pg_current_xact_id()::text::numeric % 4294967296)::bigint`,
+    [calc.orgId, statementId, versionId, JSON.stringify(calc.settled)]);
+    complete = stored.rowCount === calc.settled.length;
+  }
   if (complete && detailJson !== undefined) {
     // The fee row exists even at zero. Bind detail to this transaction's
     // admitted parent and actor before leaving the private write scope.
