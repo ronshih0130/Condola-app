@@ -72,9 +72,11 @@ export async function readMgt178Model(live: Session, space: Mgt178Space): Promis
   // Undefined until R41 (#549) lands when room_invite_v1 is OFF; the page then shows no row, and after R41 the row
   // carries the B-040 invite link for managers instead of the room invite.
   const rows = await readMgt172RoomRows(live, own, detail, true);
-  const overview = await readPropertyOverview(live, own, rows, false);
-  // What the former tenant still owes stands on their own line here (MGT-231), not in the urgent line and not in the row.
-  const urgency = propertyUrgency(own.rows, rows && { ...rows, rows: rows.rows.map(row => row.owed ? { ...row, owed: { ...row.owed, late: undefined } } : row) }, overview.urgencyFacts, 0);
+  // What the former tenant still owes stands on their own line here (MGT-231), not in the urgent line and not in the row. A payment they reported waits
+  // for staff, so it is the thing to do here too, with the same words and link.
+  const asked = rows && { ...rows, rows: rows.rows.map(row => row.owed && !row.owed.reported ? { ...row, owed: undefined } : row) };
+  const overview = await readPropertyOverview(live, own, asked, false);
+  const urgency = propertyUrgency(own.rows, asked, overview.urgencyFacts, 0);
   const money = rows ? rows.money : mgt172MoneyAllowed(live);
   const { lease, next: nextLease, former, earlier } = await readMgt178Leases(live, space, rows?.rows[0]?.leaseId ?? own.rows[0]?.leaseId ?? null, money);
   const units = new Set([...data.rows.map(row => row.unitId), ...detail.byRoomUnits.map(unit => unit.id)]).size;

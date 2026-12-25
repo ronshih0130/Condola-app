@@ -15,7 +15,7 @@ import type { Urgency } from "../v3/m/properties/overview-rules";
 import { Mgt178RoomFacts } from "../v3/m/properties/room-facts";
 import { mgt178Parts, mgt178Row, type Mgt178Model, type Mgt178RoomView } from "../v3/m/properties/room-page";
 import { NextTenantCard, RoomLeaseLines } from "../v3/m/properties/next-tenant";
-import { mgt172RentTone, mgt172RoomPlace, mgt172RoomStatus } from "../v3/m/properties/room-row-rules";
+import { mgt172RentTone, mgt172RoomPlace, mgt172RoomStatus, owedWords } from "../v3/m/properties/room-row-rules";
 import { MoneyUnreadLine, UrgentLine } from "../v3/m/properties/urgent-line";
 import { listDate } from "../v3/m/wide-list-format";
 import { MenuV4 } from "./menu";
@@ -69,15 +69,15 @@ export function RoomV4({ model, locale, query = {}, archiveEntry, auditHistory, 
   const { act, links } = roomActs(model, line2, { confirm: monthCloseCopy(locale).confirm, record: renewalV3Copy(locale).record, create: t("s_f426ede"), lease: t("im_go_leases"), tenant: t("s_74f19b0") });
   const day = (text: string) => text.replace(/\b\d{4}-\d{2}-\d{2}\b/g, date => listDate(date, date, true));
   const month = rows?.month ?? "", late = line2 && line2.kind !== "missing" ? line2 : undefined;
-  const [before, after] = late ? mgt173Copy(locale)[late.kind].replace("{月}", month).replace("{date}", day(late.date ?? "")).split("{房間}") : [];
+  const [before, after] = late ? late.owed ? ["", ` ${owedWords(late.owed, locale)}`] : mgt173Copy(locale)[late.kind].replace("{月}", month).replace("{date}", day(late.date ?? "")).split("{房間}") : [];
 
   const active = row?.leaseStatus === "active", left = !!row?.tenantLeft, bill = row?.rent?.status, tone = mgt172RentTone(bill);
   const state = row && !active && (row.leaseStatus || (row.invite?.state === "pending" && late?.kind !== "inviteFailed")) ? mgt172RoomStatus(row, locale).status : "";
   const now: { name: string; value: string; tone?: string }[] = [
     ...(state ? [{ name: c.status, value: state, tone: row?.leaseStatus === "pending_signature" ? "warn" : undefined }] : []),
     // Without a lease 月租 is the list price, and that stands under 房間資料, or here while the former lease still keeps it from standing there.
-    ...(rows?.money && (row?.leaseStatus || (left && !showRent)) && row ? [{ name: t("i_rent_label"), value: row.rent?.amount != null ? moneyLabel(row.rent.amount, row.rent.currency, locale) : "—" }] : []),
-    ...(rows?.money && row && (active || (left && bill)) ? [{ name: mgt172Copy(locale).rentMonth.replace("{month}", rows.month ?? "—"), value: bill && bill !== "stopped" ? m[bill] : "—", tone: tone === "danger" || tone === "warn" ? tone : undefined }] : []),
+    ...(rows?.money && (row?.leaseStatus || (left && !showRent)) && row ? [{ name: t("i_rent_label"), value: row.rent ? moneyLabel(row.rent.amount, row.rent.currency, locale) : "—" }] : []),
+    ...(rows?.money && active ? [{ name: mgt172Copy(locale).rentMonth.replace("{month}", rows.month ?? "—"), value: bill && bill !== "stopped" ? m[bill] : "—", tone: tone === "danger" || tone === "warn" ? tone : undefined }] : []),
   ];
 
   const menu: ReactNode[][] = [

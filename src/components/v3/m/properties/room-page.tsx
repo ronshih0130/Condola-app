@@ -26,7 +26,7 @@ export type Mgt178Model = {
   /** While the present lease has a recorded move-out day and no other follows. */ next?: NextTenant;
   lease: Mgt178Lease | null;
   /** Who comes next while the present tenant is there, and the last tenant who has left (MGT-202-AC5c). */ nextLease?: Mgt178Neighbour; former?: Mgt178Neighbour;
-  /** What a tenant before them still owes, when they owe nothing. */ earlier?: { leaseId: string; owed: string };
+  /** What a tenant before them still owes, when they owe nothing. */ earlier?: { leaseId: string; owed: string; reported?: true };
   /** MGT-231: the tenant of `lease` has left; also known when there are no rows (room_invite_v1 off). */
   tenantLeft?: true; urgency?: Urgency; units: number; today: string;
   /** The room rows' money gate (rows.money, else mgt178MoneyAllowed with the live role). */
@@ -43,7 +43,7 @@ export function mgt178Title(space: Pick<Mgt178Space, "kind" | "label">, locale: 
 }
 
 /** The room's own row. After a move-out the next tenant's part below carries the invited people and both buttons (AC5e), so the row doesn't repeat
- * them (`offered`). What the former tenant owes stands on their own line. */
+ * them (`offered`). What the former tenant owes or has reported stands on their own line, never without its link. */
 export function mgt178Row(model: Mgt178Model) {
   const offered = !!model.tenantLeft && !!model.next, found = model.rows?.rows.find(item => item.id === model.space.id);
   return { offered, row: found && { ...found, owed: undefined, ...(offered ? { invite: undefined, inviteAvailable: false, tenantHref: undefined } : {}) } };

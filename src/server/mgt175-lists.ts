@@ -36,7 +36,6 @@ import { tenantOverviewEnabledForOrg } from "./b3-tenant-one";
 import { missingPropertyItems } from "../components/v3/m/properties/overview-rules";
 import { propertyListTurn, leaseListTurn, roomListTurn, tenantListTurn, type Turn } from "../components/v3/m/lists/rules";
 import type { Mgt172Room } from "../components/v3/m/properties/room-rows";
-import { leftRentStatus } from "./mgt172-room-rows";
 import { mgt172ListPrice, mgt172RoomPlace } from "../components/v3/m/properties/room-row-rules";
 import type { Session } from "./types";
 
@@ -95,10 +94,9 @@ export function roomFactsSql(o:Options) {
   const roomSql=PROPERTY_ROOMS_SQL.replaceAll("$2::uuid","p0.id");
   // MGT-231-AC4: the tenant of the shown lease has left (tenantHasLeft). The room is offered like a free one; whoever lived there is not the next tenant.
   const left=`(f."leaseStatus"='active' AND NOT f."rentedToday")`;
-  // What a former lease still owes (formerOwedSql), only for rooms without a present or next lease. The month is read for the shown leases alone, also
-  // an ended one whatever lease_end_invoices says: that switch adds them to the rent page, and here a payment reported before the nightly job keeps its word after it.
-  const former=o.money ? `CASE WHEN t.free THEN ${formerOwedSql("$1","(now() AT TIME ZONE p0.timezone)::date",String(o.manage))} END`:"NULL::jsonb";
-  const billLease='coalesce(f.former->>\'leaseId\',f."leaseId")';
+  // What a former lease still owes, or that a payment on it is reported (formerOwedSql), only for rooms without a present or next lease. The month is read
+  // for the present leases alone.
+  const former=o.money ? `CASE WHEN t.free THEN ${formerOwedSql("$1","(now() AT TIME ZONE p0.timezone)::date",String(o.manage),String(o.reports))} END`:"NULL::jsonb";
   return `WITH facts AS MATERIALIZED (
     SELECT p0.id::text AS property,p0.name AS "propertyName",${propertyAddressDisplaySql("p0")} AS address,
       (SELECT c.display_name FROM property_owners po JOIN contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id
@@ -113,7 +111,7 @@ export function roomFactsSql(o:Options) {
     LEFT JOIN units u ON u.org_id=$1 AND u.id=f."unitId"::uuid
     LEFT JOIN rooms r ON r.org_id=$1 AND r.id=f.id::uuid AND f.kind='room'
     WHERE p0.org_id=$1 AND p0.archived_at IS NULL ORDER BY p0.created_at,p0.id,f."unitLabel",f.label,f.id LIMIT ${bound}
-  ), bills AS MATERIALIZED (${months(o,mgt175CurrentMonthSql(`ARRAY(SELECT DISTINCT ${billLease}::uuid FROM facts f WHERE ${billLease} IS NOT NULL)`,o.reports))})
+  ), bills AS MATERIALIZED (${months(o,mgt175CurrentMonthSql(`ARRAY(SELECT DISTINCT f."leaseKey" FROM facts f WHERE f."leaseKey" IS NOT NULL AND ${left} IS NOT TRUE)`,o.reports))})
   SELECT f.*,to_jsonb(b) AS bill,
     ${renew(o,'f."leaseId"','f."leaseStatus"','f."endDate"','f."renewalStatus"')} AS renewal,
     ${o.manage ? `(SELECT jsonb_agg(jsonb_build_object('id',c.id,'name',c.display_name) ORDER BY CASE lp.role WHEN 'primary' THEN 0 ELSE 1 END,lp.created_at,lp.id)
@@ -121,21 +119,21 @@ export function roomFactsSql(o:Options) {
     ${o.invites ? `CASE WHEN f.id IS NOT NULL AND (f."leaseStatus" IS NULL OR ${left}) THEN
       (SELECT jsonb_agg(jsonb_build_object('state',i.state,'contactId',i.contact_id,'name',i.name,'inviteId',i.invitation_id,'invitedAt',i.invited_at,'joinedAt',i.joined_at)) FROM (${ROOM_INVITE_STATE_SQL.replaceAll("$2","f.id::uuid")}) i WHERE ${nextTenantSql("i",`l.unit_id=f."unitId"::uuid AND (${left} OR ${OWN_LEASE_SQL("f.id::uuid")})`)}) END`:"NULL::jsonb"} AS invites,
     ${o.delivery ? rejectedSigningDeliverySql('f."leaseId"::uuid'):"false"} AS failed
-  FROM facts f LEFT JOIN bills b ON b."leaseId"=${billLease} ORDER BY f."propertyName",f.property,f."unitLabel",f.label,f.id`;
+  FROM facts f LEFT JOIN bills b ON b."leaseId"=f."leaseId" ORDER BY f."propertyName",f.property,f."unitLabel",f.label,f.id`;
 }
 type RoomFact = PropertyRoomFacts & {property:string;propertyName:string;address:string;owner:string|null;currency:string;rent:string|null;former:FormerOwed|null;bill:Month|null;renewal:RenewalResult|null;people:{id:string;name:string}[]|null;invites:RoomInviteRow[]|null;failed:boolean;moneyMissing:boolean};
 function roomModel(f:RoomFact,o:Options,callingCode:string|undefined,tenantReady:boolean):Mgt172Room {
   const invite=f.invites?.length===1 ? f.invites[0]:undefined;
-  const people=f.people??[], former=o.money ? f.former:null, left=tenantHasLeft(f)||!!former, month=former||f.leaseStatus==="active"?billStatus(f.bill,o.reports):null;
+  const people=f.people??[], former=o.money ? f.former:null, left=tenantHasLeft(f)||!!former;
   const tenantHref=left ? invite && (invite.state==="joined"||tenantReady) ? `/m/tenants/${invite.contactId}`:undefined : people.length>1 ? `/m/leases/${f.leaseId}#tenant-invite` : people[0] ? `/m/tenants/${people[0].id}`
     : invite && (invite.state==="joined"||tenantReady) ? `/m/tenants/${invite.contactId}`:undefined;
   // PLT-58-AC7: without a lease the amount is the list price, also once the tenant has left (MGT-202-AC5c); an unpriced (0) room shows 「—」.
-  const rent=f.leaseId && !left ? f.rent : mgt172ListPrice(f.rent) ?? null, status=left ? leftRentStatus(month):month;
+  const rent=f.leaseId && !left ? f.rent : mgt172ListPrice(f.rent) ?? null, status=!left && f.leaseStatus==="active" ? billStatus(f.bill,o.reports):null;
   return {id:f.id,label:f.label||f.unitLabel,place:mgt172RoomPlace(f.propertyName,f.unitLabel,f.label),...(left ? {leaseId:null,leaseStatus:null,tenantLeft:true as const}
       :{leaseId:f.leaseId??null,leaseStatus:f.leaseStatus,...(f.leaseId && f.endDate ? {endDate:f.endDate}:{}),...(f.startsOn ? {startsOn:f.startsOn}:{}),...(f.leavesOn ? {leavesOn:f.leavesOn}:{})}),
-    ...(former ? {owed:{leaseId:former.leaseId,amount:former.amount,currency:f.currency,...(former.late ? {late:former.late}:{})}}:{}),
+    ...(former ? {owed:{leaseId:former.leaseId,amount:former.amount,currency:f.currency,...(former.late ? {late:former.late}:{}),...(former.reported ? {reported:true as const}:{})}}:{}),
     ...(callingCode?{callingCode}:{}),tenantHref,personName:(former ? former.tenant : people[0]?.name)??undefined,invite,inviteAvailable:o.invites && (left || !f.leaseStatus) && !f.invites?.length,
-    ...(o.money && (rent!==null || (left && status)) ? {rent:{amount:rent,currency:f.currency,status,dueDate:f.bill?.dueDate}}:{})};
+    ...(o.money && rent!==null ? {rent:{amount:rent,currency:f.currency,status,dueDate:f.bill?.dueDate}}:{})};
 }
 function projectRooms(facts:RoomFact[],o:Options,kind:ListKind,callingCode:string|undefined,tenantReady:boolean):ListRow[] {
   if (kind==="units") return facts.filter(f=>f.id).map(f=>{

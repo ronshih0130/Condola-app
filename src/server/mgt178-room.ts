@@ -38,18 +38,19 @@ const PRIMARY = (lease: string) => `(SELECT c.display_name FROM lease_parties lp
     WHERE lp.org_id=$1 AND lp.lease_id=${lease} AND lp.role='primary' ORDER BY lp.id LIMIT 1)`;
 /** The row's lease (MGT-172 precedence is applied by the caller's leaseId) with its primary tenant (MGT-178-AC1), and in the same statement the
  * neighbours of MGT-202-AC5c: who comes next while somebody lives there today, and the last tenant who has left. For those who may see bills also
- * what is still owed, the same lease and amount as in the room's row (formerOwedSql): theirs, or a tenant's before them (earlier). */
+ * what is still owed or reported, the same lease, amount and report as in the room's row (formerOwedSql): theirs, or a tenant's before them (earlier). */
+const REPORTED = `CASE WHEN o.debt->>'reported'='true' THEN '{"reported":true}'::jsonb ELSE '{}'::jsonb END`;
 const LEASES_SQL = `SELECT (SELECT jsonb_build_object('status',l.status::text,'startDate',l.start_date::text,'endDate',l.end_date::text,'tenant',${PRIMARY("l.id")})
     FROM leases l WHERE l.org_id=$1 AND l.id=$2::uuid AND l.status IN ('draft','pending_signature','active')) AS lease,
   CASE WHEN present.turn=0 THEN (SELECT jsonb_build_object('leaseId',n."leaseId",'day',n."startDate",'tenant',${PRIMARY('n."leaseId"::uuid')})
     FROM ${propertyLeaseStatusSql("$1", "$3::uuid", "row", true)} n) END AS next,
   CASE WHEN f.id IS NOT NULL THEN jsonb_build_object('leaseId',f.id::text,'day',f.day::text,'tenant',${PRIMARY("f.id")},
-    'owed',CASE WHEN o.debt->>'leaseId'=f.id::text THEN o.debt->>'amount' END) END AS former,
-  CASE WHEN o.debt IS NOT NULL AND o.debt->>'leaseId' IS DISTINCT FROM f.id::text THEN jsonb_build_object('leaseId',o.debt->>'leaseId','owed',o.debt->>'amount') END AS earlier
+    'owed',CASE WHEN o.debt->>'leaseId'=f.id::text THEN o.debt->>'amount' END)||CASE WHEN o.debt->>'leaseId'=f.id::text THEN ${REPORTED} ELSE '{}'::jsonb END END AS former,
+  CASE WHEN o.debt IS NOT NULL AND o.debt->>'leaseId' IS DISTINCT FROM f.id::text THEN jsonb_build_object('leaseId',o.debt->>'leaseId','owed',o.debt->>'amount')||${REPORTED} END AS earlier
  FROM (${propertyTargetsSql("$1", "$3::uuid")}) t
  CROSS JOIN LATERAL (SELECT (now() AT TIME ZONE timezone)::date AS today FROM properties WHERE org_id=$1 AND id=$3::uuid) p
  LEFT JOIN LATERAL ${propertyLeaseStatusSql("$1", "$3::uuid", "row")} present ON true
- CROSS JOIN LATERAL (SELECT CASE WHEN $5::boolean THEN ${formerOwedSql("$1", "p.today", "false")} END AS debt OFFSET 0) o
+ CROSS JOIN LATERAL (SELECT CASE WHEN $5::boolean THEN ${formerOwedSql("$1", "p.today", "false", "$6::boolean")} END AS debt OFFSET 0) o
  LEFT JOIN LATERAL (SELECT l.id,coalesce(l.moved_out_on,l.terminated_on) AS day FROM leases l
     WHERE l.org_id=$1 AND l.unit_id=t.unit_id AND CASE t.kind WHEN 'room' THEN l.target_room_id=t.id ELSE l.target_unit_id=t.id END
       AND l.status IN ('active','ended','terminated') AND l.start_date<=coalesce(l.moved_out_on,l.terminated_on) AND coalesce(l.moved_out_on,l.terminated_on)<=p.today
@@ -71,11 +72,11 @@ export async function readMgt178Space(session: Session, kind: Mgt178Kind, id: st
     (await client.query<Mgt178Space>(kind === "room" ? ROOM_SQL : UNIT_SQL, [id, admitted.orgId])).rows[0] ?? null);
 }
 
-/** money: this person may see bills; then the former tenant's line says what is still owed. */
+/** money: this person may see bills; then the former tenant's line says what is still owed, or that a payment is reported. */
 export async function readMgt178Leases(session: Session, space: Pick<Mgt178Space, "id" | "propertyId">, leaseId: string | null, money: boolean): Promise<Mgt178Leases> {
   if (leaseId && !isUuid(leaseId)) leaseId = null;
   return readAs(session, async (client, admitted) => {
-    const row = (await client.query<Mgt178Leases>(LEASES_SQL, [admitted.orgId, leaseId, space.propertyId, space.id, money && mgt178MoneyAllowed(admitted)])).rows[0];
+    const row = (await client.query<Mgt178Leases>(LEASES_SQL, [admitted.orgId, leaseId, space.propertyId, space.id, money && mgt178MoneyAllowed(admitted), can(admitted, "pay.record")])).rows[0];
     return row ?? { lease: null, next: null, former: null };
   });
 }

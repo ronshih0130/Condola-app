@@ -9,7 +9,7 @@ import { leaseListTurn, roomListTurn } from "../components/v3/m/lists/rules";
 import { leaseStatusLabels } from "../components/v3/m/leases/leases";
 import { mgt180LineTwo } from "../components/v3/m/leases/mgt180-rules";
 import { roomsUnder } from "../components/v4/property-rooms";
-import { propertySummary, rowUrgencies } from "../components/v3/m/properties/overview-rules";
+import { propertySummary, propertyUrgency, rowUrgencies } from "../components/v3/m/properties/overview-rules";
 import { propertyStatusLabels } from "../components/v3/m/properties/list";
 import { mgt172RoomPerson, mgt172RoomStatus } from "../components/v3/m/properties/room-row-rules";
 import { RoomPerson } from "../components/v3/m/properties/room-person";
@@ -127,7 +127,7 @@ test("4.0: the cell, the filter and the panel say it; what is still owed stays, 
   assert.deepEqual(under(rooms.rows), ["A", "B"]);
   assert.deepEqual(under([{ ...former, owed: { ...owed, late: undefined } }, other]), ["B"], "nothing is overdue yet: the amount, but not under 「逾期未繳」");
   assert.deepEqual(under([{ ...former, rent: { ...rent, status: "paid" } }, other]), ["A", "B"], "this month is paid, an older bill is overdue");
-  assert.deepEqual(under([{ ...former, rent: { ...rent, status: "reported" } }, other]), ["B"], "the row says 「已回報・待確認」 then");
+  assert.deepEqual(under([{ ...former, owed: { ...owed, reported: true } }, other]), ["B"], "the row says 「已回報・待確認」 then");
   assert.deepEqual(propertySummary(states, { ...rooms, rows: [{ ...former, owed: { ...owed, late: undefined }, rent: { ...rent, status: "paid" } }, other] }).counts, [{ status: "overdue", count: 1 }], "a room counts under the word its row shows, not under 「已繳」");
   assert.ok(panels.includes("此房間待出租。") && !panels.includes("逾期未繳"), panels);
   assert.equal(panels.split("/m/leases/lease-A").length, 2, "one way to the former tenant's lease");
@@ -158,16 +158,34 @@ test("the room's page: one 「月租」, the list price, while the former lease 
   }
 });
 
-test("a reported payment comes before what is still owed, with the same link to the former lease's bills, in 3.0, 單位與房間 and 4.0", () => {
-  const link = (html: string) => [...html.matchAll(/href="\/m\/leases\/lease-A\?tab=ledger"[^>]*>([^<]*)</g)].map(found => found[1]), state = [propertyRoomState(left)];
-  for (const [status, said] of [["reported", "已回報・待確認"], [null, "已退租・待收 NT$12,000"]] as const) for (const manage of [true, false]) {
-    const room = row(left, { owed, rent: { amount: "1300000", currency: "TWD", status } }), rooms: Mgt172Rooms = { manage, money: true, month: "12", rows: [room] }, what = `${said}, ${manage ? "管理員" : "會計"}`;
+test("a reported payment comes before what is still owed, in every place from the same value and with the same link to the former lease's bills, without a month", () => {
+  const bills = "/m/leases/lease-A?tab=ledger", link = (html: string) => [...html.matchAll(/href="\/m\/leases\/lease-A\?tab=ledger"[^>]*>([^<]*)</g)].map(found => found[1]), state = [propertyRoomState(left)];
+  const go = { tenant: "租客", rent: "月租", due: "到期", empty: "—", create: "建立租約", lease: "租約", room: "看房間", confirm: "去確認", record: "記錄", leases: "租約" };
+  for (const reported of [true, false]) for (const manage of [true, false]) {
+    const said = reported ? "已回報・待確認" : "已退租・待收 NT$12,000", room = row(left, { owed: { ...owed, ...(reported ? { reported: true as const } : {}) }, rent: { amount: "1300000", currency: "TWD", status: null } });
+    const rooms: Mgt172Rooms = { manage, money: true, month: "12", rows: [room] }, what = `${said}, ${manage ? "管理員" : "會計"}`;
     const data = { state: "ready", rows: [{ id: "A", name: "A", place: "示範公寓", turn: "mine", status: "room", roomKind: "room", room }], manage, money: true, month: "2026-12", phone: false, accountant: !manage, clickable: true, canConfirm: false } as unknown as Extract<ListData, { state: "ready" }>;
     for (const html of [renderToStaticMarkup(<Mgt172RoomRows data={rooms} locale="zh-TW" />), renderToStaticMarkup(<Mgt175List kind="units" data={data} locale="zh-TW" params={{}} />)]) {
-      assert.deepEqual([...new Set(link(html))], [said], what); assert.equal(html.includes("已退租"), status === null, what); }
-    const cells = roomCells(state, rooms, { locale: "zh-TW", today: "2026-12-24", hrefs: { A: "/m/units/room/A" } });
-    const panel = roomPanels("示範公寓", state, cells, rooms, [], { tenant: "租客", rent: "月租", due: "到期", empty: "—", create: "建立租約", lease: "租約", room: "看房間", leases: "租約" }, "zh-TW").A;
-    assert.deepEqual(panel.links[0], { label: said, href: "/m/leases/lease-A?tab=ledger" }, what);
+      assert.deepEqual([...new Set(link(html))], [said], what); assert.equal(html.includes("已退租"), !reported, what);
+      assert.ok(!html.includes("逾期未繳") && html.includes(`data-tone="${reported ? "warn" : "owed"}"`), what); }
+    // 會計 may not open a room's page (props.edit), so the 4.0 page gives them no way there and no panel (property.tsx). They have the things to do.
+    const cells = roomCells(state, rooms, { locale: "zh-TW", today: "2026-12-24", hrefs: manage ? { A: "/m/units/room/A" } : undefined }), todos = todoRows(rowUrgencies(rooms), cells, rooms, go, "zh-TW"), word = reported ? "reported" : "overdue";
+    assert.deepEqual([propertySummary(state, rooms).counts, roomsUnder(cells, "reported").length, roomsUnder(cells, "overdue").length], [[{ status: word, count: 1 }], Number(reported), Number(!reported)], what);
+    assert.deepEqual(todos.map(item => [item.text, item.detail, item.action?.label, item.action?.href]), [[`A ${said}`, "示範租客", reported ? "去確認" : "租約", bills]], what);
+    const panels = roomPanels("示範公寓", state, cells, rooms, todos, go, "zh-TW");
+    if (!manage) { assert.deepEqual(panels, {}, what); continue; }
+    assert.deepEqual([panels.A.links[0], panels.A.main], [{ label: said, href: bills }, reported ? { label: "去確認", href: bills } : undefined], what);
+    assert.ok(!JSON.stringify(panels.A).includes("12 月"), `${what}: the bill can be of any month`);
+    // The room's page: the words only where their link is, and the amount never beside a reported payment.
+    const space = { kind: "room", id: "A", propertyId: "p", propertyName: "示範公寓", currency: "TWD", unitId: "u", unitLabel: "3F", label: "A", floor: "3", roomType: "suite", area: null, rentMinor: "1300000", electricity: null, notes: null, rate: null, rateReason: null, country: "TW" };
+    for (const View of [Mgt178RoomView, RoomV4]) for (const line of ["former", "earlier"]) {
+      const debt = { leaseId: "lease-A", owed: owed.amount, ...(reported ? { reported: true } : {}) }, model = { space, rows: rooms, tenantLeft: true, lease: null, units: 1, today: "2026-12-24", money: true, editable: false,
+        ...(line === "former" ? { former: { ...debt, day: "2026-12-20", tenant: "示範租客" } } : { earlier: debt }), ...(reported ? { urgency: propertyUrgency(state, rooms, [], 0) } : {}) };
+      const html = renderToStaticMarkup(<View locale="zh-TW" canAudit={false} model={model as unknown as React.ComponentProps<typeof RoomV4>["model"]} />), page = `${View.name}, ${line}, ${what}`, text = html.replace(/<[^>]+>/g, "");
+      assert.equal(html.split(`href="${bills}"`).length - 1, reported ? 2 : 1, page); assert.equal(html.split(said).length - 1, reported ? 2 : 1, page); assert.ok(link(html).includes(said), page);
+      assert.deepEqual([text.includes("A 已回報・待確認"), html.includes("已退租・待收")], [reported, !reported], page);
+      assert.doesNotMatch(html, /data-testid="mgt172-room-rent-status"[^>]*>已回報/, page);
+    }
   }
 });
 

@@ -10,7 +10,7 @@ import React from "react";
 import ts from "typescript";
 import { leaseDay, searchRows, status, summary as listSummary } from "../components/v3/m/lists/list";
 import { mgt172RoomPerson, mgt172RoomStatus, owedWords, roomBills } from "../components/v3/m/properties/room-row-rules";
-import { propertySummary, roomRentWord, rowUrgencies } from "../components/v3/m/properties/overview-rules";
+import { owedHref, propertySummary, roomRentWord, rowUrgencies } from "../components/v3/m/properties/overview-rules";
 import { roomsUnder } from "../components/v4/property-rooms";
 import { roomCells, roomPanels, todoRows } from "../components/v4/property-rules";
 import type { Mgt172Rooms } from "../components/v3/m/properties/room-rows";
@@ -27,7 +27,7 @@ import { readMgt172RoomRows } from "./mgt172-room-rows";
 import { readMgt175List } from "./mgt175-lists";
 import { readMgt178Space } from "./mgt178-room";
 import { readNextTenant } from "./next-tenant";
-import { noPermHref } from "./perms";
+import { can, noPermHref } from "./perms";
 import { formerOwedSql, propertyTargetsSql } from "./property-occupancy";
 import { propertyDetail } from "./queries";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -92,6 +92,14 @@ async function paidBill(at: At, id: string, minor: number) {
   await q("INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES($1,$2,$3,$4)", [ORG, payment.id, invoice.id, minor]);
   assert.deepEqual(await q("SELECT status::text,balance_minor::text AS left FROM invoices WHERE id=$1", [invoice.id]), [{ status: "paid", left: "0" }]);
 }
+/** A payment the tenant of a lease reported and nobody has decided on: without a chosen bill, or for one bill. */
+async function report(at: At, id: string, minor: number, invoice?: string) {
+  const [payment] = await q("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source) SELECT $1::uuid,$2::uuid,$3::uuid,contact_id,'TWD',$5::bigint,$4::date,'bank_transfer','submitted','tenant_portal' FROM lease_parties WHERE lease_id=$3::uuid RETURNING id::text", [ORG, at.property, id, day(-1), minor]);
+  if (invoice) await q("INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES($1,$2,$3,$4)", [ORG, payment.id, invoice, minor]);
+  return payment.id;
+}
+/** The ways to a room's page, as the property's page gives them to this person (property.tsx): none for 會計, who then has no panel in 4.0. */
+const waysTo = (as: Session, at: At) => can(as, "props.edit") ? Object.fromEntries(at.rooms.map(id => [id, `/m/units/room/${id}`])) : undefined;
 
 async function pageRows(as: Session, at: At): Promise<Mgt172Rooms> {
   const data = await brandProperty(as, at.property); assert.ok(data.state === "ready");
@@ -247,8 +255,7 @@ test("a free room's row: 「已回報・待確認」 while a payment is reported
     for (const room of at.rooms) {
       const id = await lease(at, room, { name: "走查辰", from: -300, to: -1, out: -1 }), [invoice] = await bill(at, id, 900000, -1, "open", true);
       await q("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',900000,900000)", [ORG, invoice.id]);
-      const [payment] = await q("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source) SELECT $1::uuid,$2::uuid,$3::uuid,contact_id,'TWD',300000,$4::date,'bank_transfer','submitted','tenant_portal' FROM lease_parties WHERE lease_id=$3::uuid RETURNING id::text", [ORG, at.property, id, day(-1)]);
-      left.push({ room, lease: id, invoice: invoice.id, payment: payment.id });
+      left.push({ room, lease: id, invoice: invoice.id, payment: await report(at, id, 300000) });
     }
     if (job) await q("SELECT public.expire_formed_leases()");
     assert.deepEqual(await q("SELECT DISTINCT status::text FROM leases WHERE id=ANY($1::uuid[])", [left.map(item => item.lease)]), [{ status: job ? "ended" : "active" }]);
@@ -264,6 +271,54 @@ test("a free room's row: 「已回報・待確認」 while a payment is reported
   }
 });
 
+// The tenant leaves in December and reports the transfer in January: the money may have come in, so nobody is told to ask for it. That holds for every
+// month, and it is one value (formerOwedSql) for the row, the numbers, the filter, the thing to do, the panel and the room's page.
+test("a former tenant's reported payment stands before the amount whatever the month of its bill: last month's, two open months, a chosen bill, an earlier tenant's, before and after the nightly job", async () => {
+  const go = { tenant: "租客", rent: "月租", due: "到期", empty: "—", create: "建立租約", lease: "租約", room: "看房間", confirm: "去確認", record: "記錄", leases: "租約" };
+  for (const job of [false, true]) {
+    const at = await home(6), [lastMonth, twoMonths, chosen, decided, silent, earlier] = at.rooms, owes: Record<string, string> = {};
+    // More than 31 days ago is never this month.
+    const open = async (id: string, minor: number, due: number) => { const [invoice] = await bill(at, id, minor, due);
+      await q("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',$3::bigint,$3::bigint)", [ORG, invoice.id, minor]); return invoice.id; };
+    for (const room of at.rooms) owes[room] = await lease(at, room, { name: "走查巳", from: -300, to: -1, out: -1 });
+    await open(owes[lastMonth], 100000, -35); await report(at, owes[lastMonth], 100000);
+    await open(owes[twoMonths], 200000, -75); await open(owes[twoMonths], 200000, -40); await report(at, owes[twoMonths], 200000);
+    await open(owes[chosen], 300000, -75); await report(at, owes[chosen], 300000, await open(owes[chosen], 300000, -40));
+    // A report on a bill that is already paid says nothing of the one still open.
+    await paidBill(at, owes[decided], 50000); await open(owes[decided], 400000, -40);
+    await report(at, owes[decided], 50000, (await q("SELECT id::text FROM invoices WHERE lease_id=$1 AND status='paid'", [owes[decided]]))[0].id);
+    await open(owes[silent], 500000, -40);
+    const last = owes[earlier]; owes[earlier] = await lease(at, earlier, { name: "走查午", from: -900, to: -400, out: -400, status: "ended" }); await open(owes[earlier], 600000, -420); await report(at, owes[earlier], 600000);
+    if (job) await q("SELECT public.expire_formed_leases()");
+    assert.equal((await q("SELECT status::text AS id FROM leases WHERE id=$1", [last]))[0].id, job ? "ended" : "active");
+    const reported = [lastMonth, twoMonths, chosen, earlier], overdue = [decided, silent], amounts: Record<string, string> = { [decided]: "已退租・待收 NT$4,000", [silent]: "已退租・待收 NT$5,000" }, says = (room: string) => amounts[room] ?? "已回報・待確認";
+    for (const on of [false, true]) for (const as of [admin, accountant]) {
+      await flag("lease_end_invoices", on); const what = `${as.role}, ${job ? "after" : "before"} the job, lease_end_invoices ${on ? "on" : "off"}`;
+      // The property's page and 單位與房間 agree (row).
+      for (const room of at.rooms) assert.deepEqual(await row(as, at, room), { word: "待出租", person: "—", lease: null, owed: says(room), bills: owes[room] }, `${what}, room ${at.rooms.indexOf(room) + 1}`);
+      const data = await brandProperty(as, at.property); assert.ok(data.state === "ready"); const rooms = await pageRows(as, at), units = await readMgt175List(as, "units"), homes = await readMgt175List(as, "properties"); assert.ok(units.state === "ready" && homes.state === "ready");
+      const cells = roomCells(data.rows, rooms, { locale: "zh-TW", today, hrefs: waysTo(as, at) }), found = (word: "reported" | "overdue") => roomsUnder(cells, word).map(cell => cell.id).sort();
+      assert.deepEqual(propertySummary(data.rows, rooms).counts, [{ status: "reported", count: 4 }, { status: "overdue", count: 2 }], what);
+      assert.deepEqual([found("reported"), found("overdue")], [[...reported].sort(), [...overdue].sort()], what);
+      for (const [word, those] of [["reported", reported], ["overdue", overdue]] as const) assert.deepEqual(units.rows.filter(item => at.rooms.includes(item.id) && roomRentWord(item.room) === word).map(item => item.id).sort(), [...those].sort(), `${what}, 單位與房間`);
+      const one = homes.rows.find(item => item.id === at.property)!; assert.deepEqual([one.status, one.turn], ["reported", "mine"], `${what}, 物件`);
+      const todos = todoRows(rowUrgencies(rooms), cells, rooms, go, "zh-TW"), panels = roomPanels("示範公寓", data.rows, cells, rooms, todos, go, "zh-TW");
+      for (const room of at.rooms) { const [todo, ...more] = todos.filter(item => item.roomId === room), no = cells.find(cell => cell.id === room)!.no;
+        assert.deepEqual([todo.text, todo.action?.label, todo.action?.href, more.length], [`${no} ${says(room)}`, reported.includes(room) ? "去確認" : "租約", owedHref(owes[room]), 0], what); }
+      if (as === accountant) { assert.deepEqual(panels, {}, `${what}: 會計 has no panel in 4.0`); continue; }
+      for (const room of at.rooms) {
+        assert.deepEqual(panels[room].links[0], { label: says(room), href: owedHref(owes[room]) }, what); assert.equal(panels[room].main?.label, reported.includes(room) ? "去確認" : undefined, what);
+        const page = await model(as, room), line = room === earlier ? page.earlier : page.former, urgent = page.urgency && "owed" in page.urgency ? page.urgency : undefined;
+        assert.deepEqual([line?.leaseId, line?.reported ?? false, mgt178Parts(page, "zh-TW").row?.owed], [owes[room], reported.includes(room), undefined], what);
+        assert.deepEqual(urgent && [urgent.kind, urgent.href, urgent.owed?.reported], reported.includes(room) ? ["reported", owedHref(owes[room]), true] : undefined, `${what}: the room's page has the same thing to do`);
+      }
+    }
+    await flag("lease_end_invoices", false);
+    // Who may see bills but not reported payments gets the amount, and the database doesn't send the report.
+    for (const may of [true, false]) { const { length } = (await q<{ former: { reported?: true } | null }>(`SELECT ${formerOwedSql("$1", "$3::date", "false", String(may))} AS former FROM (${propertyTargetsSql("$1", "$2::uuid")}) t`, [ORG, at.property, today])).filter(item => item.former?.reported); assert.equal(length, may ? 4 : 0); }
+  }
+});
+
 // MGT-202-AC5c: 「月租」 comes from the row's one lease as well. Every lease here says 12,000 or, the next one, 12,500; the list price is 13,000.
 test("「月租」 of a room without a present or next lease is its list price, from the day after the move-out: paid or owing, with somebody joined, before and after the nightly job, in 3.0 and 4.0", async () => {
   const at = await home(8), [paid, owes, joined, joinedOwes, next, lives, unpriced, reported] = at.rooms, list = "1300000", old: string[] = [];
@@ -273,7 +328,7 @@ test("「月租」 of a room without a present or next lease is its list price, 
   await q("UPDATE rooms SET base_rent_minor=NULL WHERE id=ANY($1::uuid[])", [[unpriced, reported]]);
   const of = (room: string) => old[at.rooms.filter(item => item !== lives).indexOf(room)];
   await paidBill(at, of(paid), 300000); await bill(at, of(owes), 400000, -20); await bill(at, of(joinedOwes), 500000, -20); await bill(at, of(reported), 600000, -1, "open", true);
-  await q("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source) SELECT $1::uuid,$2::uuid,$3::uuid,contact_id,'TWD',600000,$4::date,'bank_transfer','submitted','tenant_portal' FROM lease_parties WHERE lease_id=$3::uuid", [ORG, at.property, of(reported), day(-1)]);
+  await report(at, of(reported), 600000);
   for (const room of [joined, joinedOwes]) {
     const user = randomUUID(); await q("INSERT INTO auth.users(id,email,role,aud,last_sign_in_at) VALUES($1,$2,'authenticated','authenticated',now())", [user, `${user}@example.test`]);
     const [{ id }] = await q("INSERT INTO contacts(org_id,user_id,display_name,is_tenant) VALUES($1,$2,'走查卯',true) RETURNING id::text", [ORG, user]);
@@ -286,13 +341,14 @@ test("「月租」 of a room without a present or next lease is its list price, 
     for (const rows of [page, listed]) {
       assert.deepEqual(rows.map(item => item.rent?.amount ?? null), [list, list, list, list, "1250000", "1200000", null, null], what);
       assert.deepEqual(rows.map(item => item.owed?.amount ?? null), [null, "400000", null, "500000", null, null, null, "600000"], what);
-      assert.equal(rows[7].rent?.status, "reported", `${what}: a room without a price keeps the word of a reported payment`);
+      assert.deepEqual(rows.map(item => item.owed?.reported ?? false), [false, false, false, false, false, false, false, true], `${what}: a room without a price keeps the word of a reported payment`);
       if (as === admin) assert.deepEqual([rows[2].invite?.state, rows[3].invite?.state], ["joined", "joined"], what);
     }
-    const cells = roomCells(data.rows, rooms, { locale: "zh-TW", today, hrefs: Object.fromEntries(at.rooms.map(id => [id, `/m/units/room/${id}`])) }), panels = roomPanels("示範公寓", data.rows, cells, rooms, [], go, "zh-TW");
+    const cells = roomCells(data.rows, rooms, { locale: "zh-TW", today, hrefs: waysTo(as, at) }), panels = roomPanels("示範公寓", data.rows, cells, rooms, [], go, "zh-TW");
     const said4 = ["NT$13,000", "NT$13,000", "NT$13,000", "NT$13,000", "NT$12,500", "NT$12,000", "", ""];
     assert.deepEqual(at.rooms.map(room => cells.find(cell => cell.id === room)!.amount), said4, what);
-    assert.deepEqual(at.rooms.map(room => panels[room].facts.filter(([name]) => name === "月租").map(([, value]) => value)), said4.map(value => [value || "—"]), what);
+    if (as === accountant) assert.deepEqual(panels, {}, `${what}: 會計 has the cells, and no panel`);
+    else assert.deepEqual(at.rooms.map(room => panels[room].facts.filter(([name]) => name === "月租").map(([, value]) => value)), said4.map(value => [value || "—"]), what);
     // The room's page: the row and, once the job has ended the lease, 房間資料 say the same amount.
     if (as === admin) for (const room of [paid, owes, joined, joinedOwes]) { const parts = mgt178Parts(await model(as, room), "zh-TW"), fact = parts.facts.find(item => item.key === "rent");
       assert.deepEqual([parts.row?.rent?.amount, fact?.value ?? "NT$13,000"], [list, "NT$13,000"], what); }
@@ -308,7 +364,7 @@ async function said_(as: Session, at: At, switched: boolean, reported: string) {
   const own = units.rows.filter(item => at.rooms.includes(item.id)), at_ = (id: string) => at.rooms.indexOf(id), one = homes.rows.find(item => item.id === at.property)!;
   const words = (from: Mgt172Rooms["rows"]) => from.map(item => ({ room: at_(item.id), word: mgt172RoomStatus(item, "zh-TW").status, person: mgt172RoomPerson(item, "zh-TW"), lease: item.leaseId, owed: item.owed ?? null, rent: item.rent?.amount ?? null,
     month: item.rent?.status ?? null, counts: roomRentWord(item) ?? null, invite: item.invite?.contactId ?? null, invitable: item.inviteAvailable, tenant: item.tenantHref ?? null })).sort((a, b) => a.room - b.room);
-  const cells = roomCells(data.rows, rooms, { locale: "zh-TW", today, hrefs: Object.fromEntries(at.rooms.map(id => [id, `/m/units/room/${id}`])) });
+  const cells = roomCells(data.rows, rooms, { locale: "zh-TW", today, hrefs: waysTo(as, at) });
   const go = { tenant: "租客", rent: "月租", due: "到期", empty: "—", create: "建立租約", lease: "租約", room: "看房間", confirm: "去確認", record: "記錄", leases: "租約" };
   const todos = todoRows(rowUrgencies(rooms), cells, rooms, go, "zh-TW"), page = words(rooms.rows);
   assert.deepEqual(page, words(own.map(item => item.room!)), "the property's page and 單位與房間 say the same");
@@ -361,7 +417,7 @@ test("before and after the nightly job (expire_formed_leases) everything reads t
     assert.deepEqual([late, later, paid, older, both].map(row_), [["待出租", "已退租・待收 NT$1,000", ids.late], ["待出租", "已退租・待收 NT$2,000", ids.later], ["待出租", null, null], ["待出租", "已退租・待收 NT$5,000", first.older], ["待出租", "已退租・待收 NT$6,500", ids.both]], what);
     assert.deepEqual([joined, invited, paidInvited, never, next].map(row_), [["待出租", "已退租・待收 NT$7,000", ids.joined], [manages ? "已邀請・尚未加入" : "待出租", "已退租・待收 NT$8,000", ids.invited],
       ...[0, 1].map(() => [manages ? "已邀請・尚未加入" : "待出租", null, null]), ["待簽署", null, null]], what);
-    assert.equal(home_.page[at.rooms.indexOf(next)].lease, running, what); assert.equal(home_.page[at.rooms.indexOf(reported)].month, "reported", what);
+    assert.equal(home_.page[at.rooms.indexOf(next)].lease, running, what); assert.equal(home_.page[at.rooms.indexOf(reported)].counts, "reported", what);
     const overdue = [late, older, both, joined, invited].map(room => at.rooms.indexOf(room)), free = at.rooms.filter(room => room !== next && room !== lives).map(room => at.rooms.indexOf(room));
     assert.deepEqual([home_.filter.overdue, home_.filter.reported, home_.filter.vacant], [overdue, [3], free], what);
     assert.deepEqual(home_.sentence.counts.filter(item => item.status === "overdue" || item.status === "reported").map(item => [item.status, item.count]), [["reported", 1], ["overdue", 5]], what);
@@ -519,7 +575,7 @@ test("what a former tenant owes is read by the lease's own number, whatever the 
   assert.ok(bills >= 600, `${bills} bills in the company; at least 600 are needed to tell a lease's own from all`);
   for (const [about, known] of knownStates(tables)) found.push([about, await tx(accountant.userId, async client => {
     const read = async () => Number((await client.query<{ n: number }>(READ.replace(/relname IN \(.*?\)/, "relname='invoices'"))).rows[0].n), from = await read();
-    const sql = `SELECT ${formerOwedSql("$1", "$3::date", "false")} AS former FROM (${propertyTargetsSql("$1", "$2::uuid")}) t`, values = [ORG, at.property, today];
+    const sql = `SELECT ${formerOwedSql("$1", "$3::date", "false", "true")} AS former FROM (${propertyTargetsSql("$1", "$2::uuid")}) t`, values = [ORG, at.property, today];
     const { rows } = await client.query<{ former: { amount: string } | null }>(sql, values);
     assert.equal(rows.filter(row => row.former?.amount === "100000").length, 20, about);
     const spent = await read() - from, [plan] = (await client.query<{ "QUERY PLAN": Explained[] }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, values)).rows[0]["QUERY PLAN"], way = named(nodes(plan.Plan)).join(", ");

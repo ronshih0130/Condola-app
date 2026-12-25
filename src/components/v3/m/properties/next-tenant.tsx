@@ -14,8 +14,8 @@ import { owedWords } from "./room-row-rules";
 
 /** MGT-202-AC5c, below the room's lease: 「下一份租約」 while the present tenant is there, and 「前一位租客」 after a move-out, each with the way to
  * that lease, because the deposit still has to be settled there. Only the last former tenant is named. What is still owed, for those who may see
- * bills, stands beside them, or alone when it is a tenant before them who owes: the same amount and link as in the room's row. */
-export function RoomLeaseLines({ next, former, earlier, currency, money, locale, v4 = false }: { next?: Mgt178Neighbour; former?: Mgt178Neighbour; earlier?: { leaseId: string; owed: string }; currency: string; money: boolean; locale: Locale; v4?: boolean }) {
+ * bills, stands beside them, or alone when it is a tenant before them who owes: the same words and link as in the room's row. */
+export function RoomLeaseLines({ next, former, earlier, currency, money, locale, v4 = false }: { next?: Mgt178Neighbour; former?: Mgt178Neighbour; earlier?: { leaseId: string; owed: string; reported?: true }; currency: string; money: boolean; locale: Locale; v4?: boolean }) {
   if (!money) earlier = undefined;
   if (!next && !former && !earlier) return null;
   const words = letRoomsCopy(locale), link = v4 ? "b4-lk" : undefined;
@@ -28,8 +28,8 @@ export function RoomLeaseLines({ next, former, earlier, currency, money, locale,
       <Link className={link} href={`/m/leases/${encodeURIComponent(next.leaseId)}`}>{words.viewNext}</Link></div> : null}
     {former ? <div className={v4 ? "b4-room-go" : undefined} data-testid="room-former-lease"><span>{say(words.formerLease, former)}</span>
       <Link className={link} href={`/m/leases/${encodeURIComponent(former.leaseId)}`}>{words.viewLease}</Link>
-      {money && former.owed ? <Link className={link} href={owedHref(former.leaseId)} data-testid="room-owed">{owedWords({ amount: former.owed, currency }, locale)}</Link> : null}</div> : null}
-    {earlier ? <div className={v4 ? "b4-room-go" : undefined}><Link className={link} href={owedHref(earlier.leaseId)} data-testid="room-owed">{owedWords({ amount: earlier.owed, currency }, locale)}</Link></div> : null}
+      {money && former.owed ? <Link className={link} href={owedHref(former.leaseId)} data-testid="room-owed">{owedWords({ amount: former.owed, currency, reported: former.reported }, locale)}</Link> : null}</div> : null}
+    {earlier ? <div className={v4 ? "b4-room-go" : undefined}><Link className={link} href={owedHref(earlier.leaseId)} data-testid="room-owed">{owedWords({ amount: earlier.owed, currency, reported: earlier.reported }, locale)}</Link></div> : null}
   </section>;
 }
 

@@ -57,7 +57,7 @@ export function roomCells(rows: PropertyRoom[], rooms: Mgt172Rooms, { locale, to
       ...(left && (month === "overdue" || month === "reported") ? { owed: month } : {}),
       ending: row.leaseStatus === "active" && !left && !room.startsOn && !!row.endDate && daysBetween(today, row.endDate) >= 0 && daysBetween(today, row.endDate) <= 60,
       end: room.leaseId && room.endDate && !day ? listDate(room.endDate, room.endDate, true) : "", ...(room.leaseId && day ? { day } : {}),
-      amount: room.rent?.amount != null ? moneyLabel(room.rent.amount, room.rent.currency, locale) : "",
+      amount: room.rent ? moneyLabel(room.rent.amount, room.rent.currency, locale) : "",
       href: hrefs?.[row.id],
     }];
   });
@@ -101,13 +101,12 @@ export function roomPanels(property: string, rows: PropertyRoom[], cells: RoomCe
     const room = rooms.rows.find(item => item.id === cell.id)!, row = rows.find(item => item.id === cell.id)!;
     if (!cell.href) return [];
     const bill = rooms.money && row.leaseStatus === "active" && !row.tenantLeft && room.rent?.status !== "stopped" ? room.rent?.status : null;
-    // The room is free, and its former tenant's bill still waits: the panel says both.
-    const owed: [string, string][] = cell.owed === "reported" ? [[month, m.reported]] : [];
     const lease = rooms.manage && room.leaseId ? `/m/leases/${encodeURIComponent(room.leaseId)}` : undefined;
+    // The room is free, and its former tenant's bill still waits: this link says so.
     const bills = rooms.money ? roomBills(room, locale) : undefined;
     const create = rooms.manage && !room.leaseStatus ? { label: words.create, href: `/m/leases/new?roomId=${encodeURIComponent(cell.id)}${room.invite ? `&tenantId=${encodeURIComponent(room.invite.contactId)}` : ""}` } : undefined;
-    // The room's own first thing to do; 「看房間」 would only point back here.
-    const todo = todos.find(item => item.roomId === cell.id && item.action && item.action.href !== cell.href && item.action.href !== bills?.href)?.action;
+    // The room's own first thing to do; 「看房間」 would only point back here, and the way to an amount still owed is its link. A reported payment has 「去確認」.
+    const todo = todos.find(item => item.roomId === cell.id && item.action && item.action.href !== cell.href && (room.owed?.reported || item.action.href !== bills?.href))?.action;
     const main = todo ? { label: todo.label, href: todo.href } : room.invite?.state === "joined" ? create : undefined;
     return [[cell.id, {
       title: [property, cell.no].filter(Boolean).join(" "),
@@ -115,7 +114,7 @@ export function roomPanels(property: string, rows: PropertyRoom[], cells: RoomCe
         : rooms.moneyUnread && row.leaseStatus === "active" && !row.tenantLeft && room.rent?.status !== "stopped" ? centerCopy(locale).unknown
         : row.leaseStatus && !row.tenantLeft ? cell.word : roomLine1({ kind: row.kind, place: cell.no, lease: null, invite: room.invite, today: "", locale }) ?? cell.word,
       tone: cell.tone === "mute" ? undefined : cell.tone,
-      facts: [...(cell.name ? [[words.tenant, cell.name]] : []), ...(rooms.money ? [[words.rent, cell.amount || words.empty]] : []), ...(cell.day ? [[words.leases, cell.day]] : cell.end ? [[words.due, cell.end]] : []), ...owed] as [string, string][],
+      facts: [...(cell.name ? [[words.tenant, cell.name]] : []), ...(rooms.money ? [[words.rent, cell.amount || words.empty]] : []), ...(cell.day ? [[words.leases, cell.day]] : cell.end ? [[words.due, cell.end]] : [])] as [string, string][],
       main, invite: rooms.manage && room.inviteAvailable ? { targetId: cell.id, place: room.place, callingCode: room.callingCode } : undefined,
       links: [bills, lease && lease !== main?.href ? { label: words.lease, href: lease } : undefined, create && create.href !== main?.href ? create : undefined,
         rooms.manage && room.tenantHref ? { label: words.tenant, href: room.tenantHref } : undefined, { label: words.room, href: cell.href }].filter(link => !!link),

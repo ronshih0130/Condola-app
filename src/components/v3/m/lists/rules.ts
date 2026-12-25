@@ -28,7 +28,7 @@ export function listPhone(phone?: string | null) {
 // AC1/AC2: preserve the MGT-173 priority within each turn, but never let an
 // overdue rent (waiting) hide a manager's work. Missing is below room urgency.
 export function propertyListTurn(rows: PropertyRoom[], projection: Mgt172Rooms, extra: RoomUrgency[], missing: number): {turn: Turn; urgency?: Urgency; vacant?: boolean} {
-  const mine = propertyUrgency(rows, {...projection, rows:projection.rows.map(r => ({...r,rent:r.rent?.status === "overdue" ? undefined : r.rent,owed:undefined}))}, extra.filter(r=>r.kind!=="overdue"), missing);
+  const mine = propertyUrgency(rows, {...projection, rows:projection.rows.map(r => ({...r,rent:r.rent?.status === "overdue" ? undefined : r.rent,owed:r.owed?.reported ? r.owed : undefined}))}, extra.filter(r=>r.kind!=="overdue"), missing);
   if (mine) return {turn:"mine",urgency:mine};
   const vacant = projection.rows.some(r => !r.leaseStatus && !r.invite);
   if (vacant) return {turn:"mine",vacant:true};

@@ -21,7 +21,7 @@ import { EmptyState } from "../../../empty-state";
 import { ManagerStatusTag } from "../status-tag";
 import { ResponsiveList } from "../responsive-list";
 import { listDate } from "../wide-list-format";
-import { mgt172RentTone, mgt172RoomStatus, roomBills } from "../properties/room-row-rules";
+import { mgt172RoomStatus, mgt172RowTone, roomBills } from "../properties/room-row-rules";
 import { RoomPerson } from "../properties/room-person";
 import { leaseEndCopy } from "../../../../i18n/lanes/b124-lease-end";
 import { RoomInviteListAction } from "./room-invite-action";
@@ -160,7 +160,7 @@ export function Mgt175List({kind,data,locale,params,canCreate=false,emptyAction,
         <div className="mgt172-room-state" role="cell"><Pill row={r} locale={locale}/></div>
         <span className="mgt172-room-person" role="cell">{r.room?<RoomPerson row={r.room} locale={locale}/>:"—"}</span>
         {data.money&&<><span className="mgt172-rent num" role="cell">{amount(r.room?.rent?.amount,r.room?.rent?.currency)}</span>
-          <span className="mgt172-month-status" role="cell" data-tone={r.room?.owed&&bill!=="reported"?"owed":mgt172RentTone(bill)}>{former?<Link href={former.href} data-testid="room-owed">{former.label}</Link>:bill&&bill!=="stopped"?m[bill]:"—"}</span></>}
+          <span className="mgt172-month-status" role="cell" data-tone={r.room&&mgt172RowTone(r.room)}>{former?<Link href={former.href} data-testid="room-owed">{former.label}</Link>:bill&&bill!=="stopped"?m[bill]:"—"}</span></>}
         {data.manage&&<div className="mgt175-room-actions v3-wide-action">{[0,1].map(i=><div className="mgt172-room-place" role="cell" key={i}>{actions[i]}</div>)}</div>}
       </div>;
     })}
