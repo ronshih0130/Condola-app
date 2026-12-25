@@ -88,7 +88,7 @@ test("page: the named signer gets the shared steps; others get 404; finished sta
   const run = async (signing: unknown, search: Record<string, string> = {}, id = LEASE, session = staff) => {
     const calls: string[] = [], SignerRoute3 = () => null, SignerVoidedNotice3 = () => null, SignerNoIdentity3 = () => null;
     const page = compile("src/app/m/leases/[id]/esign/page.tsx", {
-      "@/components/esign-signer-v3-route": { SignerRoute3, SignerVoidedNotice3, SignerNoIdentity3 }, "@/lib/esign-signer-v3": { signerHasFrame3, signerNoIdentity3 },
+      "@/components/esign-signer-v3-route": { SignerRoute3, SignerVoidedNotice3, SignerNoIdentity3, signerPaperOpen3: async (org: string) => org === session.orgId }, "@/lib/esign-signer-v3": { signerHasFrame3, signerNoIdentity3 },
       "@/lib/notification-context": createRequire(import.meta.url)("../../lib/notification-context"), "@/server/repair-rules": createRequire(import.meta.url)("../repair-rules"),
       "@/server/esign/signer-ui": { companySigningAvailable3: async (s: Session) => s.kind === "staff", companySigningUI3: async (_s: Session, lease: string) => { calls.push(lease); return signing; } },
       "@/server/page-flag-gate": { withPageFlagGate: (spec: { flag: (s: Session) => Promise<boolean> }, Page: (p: unknown, s: Session) => unknown) =>
@@ -100,7 +100,7 @@ test("page: the named signer gets the shared steps; others get 404; finished sta
   };
   for (const patch of [{}, { status: "pending_identity" }, { status: "pending_review" }, { status: "pending_signature" }, { status: "pending_identity", identityMethods: ["line"] }] as Partial<SignerView3>[]) {
     const r = await run({ ...view, ...patch }, { step: "4" });
-    assert.equal(r.result.type, r.SignerRoute3); assert.equal(r.result.props.party, "m"); assert.equal(r.result.props.view.status, patch.status ?? view.status);
+    assert.equal(r.result.type, r.SignerRoute3); assert.equal(r.result.props.party, "m"); assert.equal(r.result.props.paper, true); assert.equal(r.result.props.view.status, patch.status ?? view.status);
   }
   assert.equal((await run(null)).result, "404");
   for (const kind of ["tenant", "owner"] as const) { const r = await run(view, {}, LEASE, { ...staff, kind }); assert.equal(r.result, "404"); assert.deepEqual(r.calls, []); }

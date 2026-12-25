@@ -28,6 +28,7 @@ export default async function PropertyFinancialPage({ params }: { params: Promis
   const custody = await custodianSettingsEnabled(session);
   const payee = await m176Enabled(session);
   if (!custody && !payee) notFound();
+  if (session.kind !== "staff") notFound();
   const { id } = await params;
   if (!isUuid(id)) notFound();
   return <Suspense key={id} fallback={<PropertyCustodianLoading locale={session.locale} />}><Body session={session} id={id} custody={custody} payee={payee} /></Suspense>;

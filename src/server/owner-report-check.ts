@@ -10,7 +10,7 @@ import { correctionReceipts } from "./owner-net-ledger";
 import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
 import { holdsClose, missingKey, toConfirm, unreadKey, type ReportProblem } from "./owner-report-problem";
 import { latePaymentOwnerSql, ownedInMonthSql } from "./payment-report-month";
-import { can } from "./perms";
+import { assertPerm, can } from "./perms";
 import type { Session } from "./types";
 
 /**
@@ -192,6 +192,7 @@ export async function earlierReportForIssue(client: Client, session: Session, ow
 /** The same answer for the preview page. A failed read says nothing there: generateStatement asks again and refuses by itself. */
 export async function previewEarlierReport(session: Session, ownerId: string, month: string): Promise<EarlierReport | null> {
   const s = await guardEffectiveSession(session, "stmt.view");
+  assertPerm(s, "stmt.view");
   return tx(s.userId, client => withEffectiveReadAuthority(client, s, "stmt.view", async () =>
     await effectiveBrand(client, s.orgId) && await statementCheckOn(client, s.orgId) ? earlierReportFirst(client, s, ownerId, month) : null),
   requireOrgScope(s), { isolation: "repeatable read", readOnly: true })
@@ -214,6 +215,7 @@ export type BlockedReport = { ownerId: string; currency: string; before: string 
 /** 屋主報表: this month's reports nobody can make now, because the one before can't be read and nobody can correct it. A failed read names none. */
 export async function blockedReports(session: Session, month: string): Promise<BlockedReport[]> {
   const s = await guardEffectiveSession(session, "stmt.view");
+  assertPerm(s, "stmt.view");
   return tx(s.userId, client => withEffectiveReadAuthority(client, s, "stmt.view", async () => {
     if (!await effectiveBrand(client, s.orgId) || !await statementCheckOn(client, s.orgId)) return [];
     const args = [s.orgId, `${month}-01`], changed = await many<Changed>(client, CHANGED, args);

@@ -71,6 +71,9 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
   const logs: unknown[] = [];
   const originals = { info: console.info, warn: console.warn, error: console.error };
   let clock = new Date();
+  // The steps move this clock about three minutes ahead, the database keeps the real time, and both count days in the
+  // organization's timezone. The last hour of the day in Taipei is the first one in Tokyo, so they never see two days.
+  const timezone = clock.getUTCHours() === 15 ? 'Asia/Tokyo' : 'Asia/Taipei';
   const install = (catalog: unknown = fixtureCatalog) => { internal.deps = { catalog, now: () => clock }; };
   const capture = () => setEmailBinding({ send: async m => { captured.push(m as MailMessage); return { messageId: 'capture-only' }; } });
   process.env.ESIGN_ENABLED = 'true'; process.env.ESIGN_V3_MAIL_ENABLED = 'true';
@@ -82,7 +85,7 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
   try {
     // New org avoids modifying seeded flags. All identifiers belong to this test.
     await query(`INSERT INTO organizations(id,name,country_code,default_currency,timezone,live_enabled,feature_flags)
-      VALUES($1,'Mail fixture','TW','TWD','Asia/Taipei',true,'{"esign":true,"brand_v2":true,"brand_v3":true}')`, [org]);
+      VALUES($1,'Mail fixture','TW','TWD',$2,true,'{"esign":true,"brand_v2":true,"brand_v3":true}')`, [org, timezone]);
     for (const user of users) {
       await query(`INSERT INTO auth.users(id,email,email_confirmed_at,last_sign_in_at,raw_user_meta_data,role,aud)
         VALUES($1,$2,now(),now(),'{}','authenticated','authenticated')`, [user, `${user}@example.invalid`]);
@@ -98,7 +101,7 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
     const manager = await session(admin, 'staff'), signer = await session(tenant, 'tenant');
     const newLease = async (party = contact) => {
       const property = randomUUID(), unit = randomUUID(), id = randomUUID();
-      await query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'Mail property','TW','TWD','Asia/Taipei')`, [property, org]);
+      await query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'Mail property','TW','TWD',$3)`, [property, org, timezone]);
       await query(`INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'Mail unit')`, [unit, org, property]);
       await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor)
         VALUES($1,$2,$3,$4,$4,'2032-01-01','2033-12-31','TWD',0)`, [id, org, property, unit]);
