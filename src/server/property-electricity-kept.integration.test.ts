@@ -1,0 +1,122 @@
+/** MGT-238-AC1: 編輯物件 sends 分攤方式 and 每度電價 along. Unchanged, they change no home's or room's electricity. Disposable clone only. */
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { FlowError } from "./errors";
+import { enableFullBillForTest } from "./fixtures/j32-full-bill";
+import { commitImportBatch } from "./import-batch";
+import { monthBounds } from "./money";
+import { addMonth } from "./owner-fee-rules";
+import { matchColumns, tableToRows } from "./owner-import";
+import { updateProperty } from "./portfolio";
+import { propertyEditor } from "./queries";
+import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures";
+import type { Session } from "./types";
+import { confirmUtilityRun, currentUtilityPeriod, listUtilityBoard, prepareUtilityRun } from "./utility-posting";
+
+let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session;
+const SECOND = addMonth(currentUtilityPeriod().start.slice(0, 7), -1), FIRST = addMonth(SECOND, -1);
+test.before(async () => {
+  h = await scheduleHarness();
+  admin = { userId: USERS.admin, sessionId: h.sessions.admin, email: "admin@example.invalid", name: "Synthetic", kind: "staff", role: "admin", orgId: ORG_ID, liveOrgId: ORG_ID,
+    environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null } as Session;
+  for (const key of ["billing_previews", "monthly_rent_posting"]) {
+    await h.db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text)) WHERE key=$1", [key, ORG_ID]);
+    await h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
+  }
+  await h.db.query("DELETE FROM month_closes WHERE org_id=$1", [ORG_ID]);
+  await enableFullBillForTest(h.db, ORG_ID);
+});
+test.after(async () => { await h?.cleanup(); });
+
+/** One property from a file: 2F with a room at 5, one with electricity included and one whose tenant pays Taipower, and 3F with a room at 6. */
+async function imported() {
+  const name = `Synthetic ${randomUUID().slice(0, 8)}`, table = [["物件名稱", "地址", "屋主姓名", "出租型態", "戶別／樓層", "房號", "月租", "租客姓名", "租客電話", "起租日", "到期日", "押金", "繳租日", "電費方式", "每度電價"],
+    ...[["2F", "A", "分表", "5"], ["2F", "B", "包含", ""], ["2F", "C", "租客自繳", ""], ["3F", "D", "分表", "6"]].map(([floor, room, method, rate], n) => [name, `${name} 測試路 1 號`, `Owner ${name}`, "分租", floor, room, "8000",
+      `Tenant ${n} ${name}`, `09${String(Math.floor(Math.random() * 1e8)).padStart(8, "0")}`, `${addMonth(FIRST, -1)}-01`, "2090-01-01", "0", "5", method, rate])];
+  await commitImportBatch(admin, { fileName: `${name}.csv`, rows: tableToRows(table, matchColumns(table[0])) });
+  const units = (await h.db.query("SELECT u.id::text, u.label, p.id::text AS property FROM units u JOIN properties p ON p.id=u.property_id WHERE p.name=$1 ORDER BY u.label", [name])).rows as { id: string; label: string; property: string }[];
+  await h.db.query("INSERT INTO app.property_taipower_payers(org_id,property_id,payer,set_by) VALUES($1,$2,'company',$3)", [ORG_ID, units[0].property, USERS.admin]);
+  return { id: units[0].property, second: units[0].id, third: units[1].id, name };
+}
+type Property = Awaited<ReturnType<typeof imported>>;
+
+/** 試算 and 登記 of one home for a month, 100 kWh in each room the page lists, at its price. Returns what each room's tenant pays. */
+async function register(unit: string, month: string, confirm = true) {
+  const { start, end } = monthBounds(month), from = month === FIRST ? 0 : 100;
+  const board = (await listUtilityBoard(admin, start, end, 1, undefined, 1, undefined, unit)).spaces.filter(space => space.unit_id === unit);
+  const run = await prepareUtilityRun(admin, { unitId: unit, periodStart: start, periodEnd: end, rateMajor: Number(board.find(space => space.rate)?.rate), totalKwh: null, billTotalMajor: null, overrideReason: "",
+    readings: board.map(space => ({ spaceId: space.space_id, kwh: 100, previousKwh: from, currentKwh: from + 100 })) });
+  if (confirm) await confirmUtilityRun(admin, run);
+  return (await h.db.query("SELECT r.label, l.amount_minor::int / 100 AS amount FROM utility_allocation_lines l JOIN rooms r ON r.id=l.room_id WHERE l.run_id=$1 AND l.bearer='tenant' ORDER BY r.label", [run])).rows.map(row => `${row.label} ${row.amount}`);
+}
+
+type Typed = Partial<Record<"street" | "serial" | "split" | "bill" | "usage" | "rate", string>>;
+const SPLITS: Record<string, string> = { days_occupied: "days", sub_meter: "sub", even: "even" };
+/** Opens 編輯物件 and sends it: the fields as the page shows them, with what was shown when it was opened, except for what is typed. `sends` false: a page from before it sent them. */
+async function open(p: Property, sends = true) {
+  const shown = await propertyEditor(admin, p.id), rate = shown?.rate_minor ? String(Number(shown.rate_minor) / 100) : "", split = SPLITS[shown?.split_method ?? ""] ?? "";
+  const bill = shown?.bill_minor ? String(Number(shown.bill_minor) / 100) : "", usage = shown?.usage ?? "", serial = shown?.meter_serial ?? "", street = shown?.address.street || shown?.address.line || "";
+  const send = ({ street: typedStreet, ...typed }: Typed = {}) => updateProperty(admin, p.id, { name: p.name, city: "台北市", district: "信義區", street: typedStreet ?? street, ownerContactId: shown?.owner_contact_id ?? "",
+    electricity: { serial, split, bill, usage, rate, ...typed, opened: { bill, usage, ...(sends ? { split, rate } : {}) } } });
+  return Object.assign(send, { split, rate });
+}
+const spaces = async (p: Property) => (await h.db.query(`SELECT u.label || r.label AS at, r.electricity_method AS method, r.electricity_included AS included, r.rate_per_kwh::float8 AS rate FROM rooms r JOIN units u ON u.id=r.unit_id WHERE u.property_id=$1
+  UNION ALL SELECT u.label, u.electricity_method, u.electricity_included, u.rate_per_kwh::float8 FROM units u WHERE u.property_id=$1 ORDER BY 1`, [p.id])).rows;
+const meters = async (p: Property) => (await h.db.query("SELECT split_method::text AS split, rate_source::text AS source, rate_minor_per_unit::float8 AS rate, serial_number AS serial FROM meters WHERE property_id=$1 AND room_id IS NULL ORDER BY created_at", [p.id])).rows;
+const street = async (p: Property) => (await h.db.query("SELECT address->>'street' AS street FROM properties WHERE id=$1", [p.id])).rows[0].street;
+
+test("a new address after the first registration changes no room's electricity: the next month each tenant pays the price of the file", async () => {
+  const p = await imported();
+  assert.deepEqual(await register(p.second, FIRST), ["A 500"]);
+  const before = [await spaces(p), await meters(p)], page = await open(p);
+  assert.deepEqual([page.split, page.rate], ["sub", "5"], "the page now opens with the method and the price of 2F's meter");
+  await page({ street: "範例路2號" });
+  assert.equal(await street(p), "範例路2號");
+  assert.deepEqual([await spaces(p), await meters(p)], before, "ELECTRICITY_OF_OTHER_ROOMS_CHANGED");
+  assert.deepEqual([await register(p.second, SECOND), await register(p.third, SECOND)], [["A 500"], ["D 600"]]);
+});
+
+test("opened while empty, and a colleague's 試算 filled both in meanwhile: the meter keeps its method, price and source", async () => {
+  const p = await imported(), page = await open(p);
+  assert.deepEqual([page.split, page.rate], ["", ""]);
+  await register(p.second, FIRST, false);
+  const before = [await spaces(p), await meters(p)];
+  await page({ street: "範例路3號" });
+  assert.deepEqual([await spaces(p), await meters(p)], before, "COLLEAGUES_METER_EMPTIED");
+});
+
+test("the serial number and the bill are saved, and the electricity stays", async () => {
+  const p = await imported();
+  await register(p.second, FIRST, false);
+  const rooms = await spaces(p), [meter] = await meters(p);
+  await (await open(p))({ serial: "SYN-238", bill: "3000", usage: "600" });
+  assert.deepEqual([await spaces(p), await meters(p)], [rooms, [{ ...meter, serial: "SYN-238" }]]);
+  assert.deepEqual((await h.db.query("SELECT b.total_amount_minor::int AS amount, b.total_usage::float8 AS usage FROM utility_bills b JOIN meters m ON m.id=b.meter_id WHERE m.property_id=$1", [p.id])).rows, [{ amount: 300000, usage: 600 }]);
+});
+
+test("one of the two changed on purpose: both go to every home and room of the property, as before", async () => {
+  for (const [typed, method, rate, split] of [[{ rate: "5.5" }, "submeter", 5.5, "sub_meter"], [{ split: "even" }, "even", 5, "even"]] as const) {
+    const p = await imported();
+    await register(p.second, FIRST, false);
+    await (await open(p))(typed);
+    assert.deepEqual((await spaces(p)).map(row => [row.method, row.rate]), Array.from({ length: 6 }, () => [method, rate]));
+    assert.deepEqual((await meters(p)).map(row => [row.split, row.source, row.rate]), [[split, "fixed_rate", rate * 100]]);
+  }
+});
+
+test("a page from before this change: what the meter has, or nothing, is kept; anything else is refused and nothing is saved", async () => {
+  const p = await imported(), empty = await open(p, false);
+  await register(p.second, FIRST, false);
+  const before = [await spaces(p), await meters(p)], filled = await open(p, false);
+  for (const page of [empty, filled]) await page({ street: "範例路4號" });
+  assert.deepEqual([await spaces(p), await meters(p)], before, "OLD_PAGE_COUNTED_AS_CHANGED");
+  await assert.rejects(() => filled({ street: "範例路5號", rate: "7" }), (error: unknown) => error instanceof FlowError && error.key === "errors.joinChanged");
+  assert.deepEqual([await spaces(p), await meters(p), await street(p)], [...before, "範例路4號"]);
+  await (await open(p))({ rate: "7" });
+  assert.ok((await spaces(p)).every(row => row.rate === 7), "loaded again, the change is taken");
+  // Without a meter the page can only have been empty, so what it sends was typed.
+  const fresh = await imported();
+  await (await open(fresh, false))({ split: "sub", rate: "7" });
+  assert.ok((await spaces(fresh)).every(row => row.rate === 7));
+});

@@ -205,7 +205,7 @@ test("an emptied bill stays empty when the month is chosen again, and after a re
 
 /** 「修改物件電費設定」, with nothing else changed but the name. */
 const settings = (h: Awaited<ReturnType<typeof home>>, rate: string, split = "reading") => updateProperty(manager, h.property, { name: `Synthetic ${randomUUID()}`, city: "台北市", district: "信義區", street: "範例路1號",
-  ownerContactId: h.owner, electricity: { serial: "", split, bill: "", usage: "", rate } });
+  ownerContactId: h.owner, electricity: { serial: "", split, bill: "", usage: "", rate, opened: { bill: "", usage: "", split: "", rate: "" } } });
 const price = (html: string) => Number(fields(html).find(([name]) => name === "rate")?.[1] || NaN);
 const tenants = async (href: string) => (await query("SELECT room_id::text AS room, amount_minor::int AS amount FROM utility_allocation_lines WHERE run_id=$1 AND bearer='tenant' ORDER BY amount_minor DESC", [new URL(href, "http://127.0.0.1").searchParams.get("run")])).rows;
 
