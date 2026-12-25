@@ -45,13 +45,14 @@ const MISSING = (closing: boolean) => `WITH money AS MATERIALIZED (
     UNION SELECT s.owner_id, s.currency, s.month FROM app.deposit_report_months($1::uuid, $2::date) s
     UNION SELECT moved.owner, moved.currency, moved.period FROM (
       SELECT e.contact_id AS owner, t.currency, date_trunc('month', t.effective_date::timestamp)::date AS period
-        FROM public.ledger_transactions t JOIN public.ledger_entries e ON e.org_id=t.org_id AND e.transaction_id=t.id
+        FROM public.ledger_transactions t JOIN LATERAL (SELECT x.* FROM public.ledger_entries x WHERE x.transaction_id=t.id OFFSET 0) e ON e.org_id=t.org_id
        WHERE t.org_id=$1 AND t.source_table='b014_owner_transfer_v1' AND t.kind IN ('owner_payout','reversal') AND t.effective_date < $2::date
          AND e.account='owner_payable' AND e.currency=t.currency GROUP BY 1,2,3 HAVING sum(e.amount_minor)<>0) moved
-     WHERE EXISTS (SELECT 1 FROM public.property_owners po JOIN public.properties p ON p.org_id=po.org_id AND p.id=po.property_id AND p.currency=moved.currency
-       WHERE po.org_id=$1 AND po.owner_contact_id=moved.owner AND ${ownedInMonthSql("po", "moved.period")})
+     WHERE EXISTS (SELECT 1 FROM (SELECT x.* FROM public.property_owners x WHERE x.owner_contact_id=moved.owner OFFSET 0) po
+       JOIN LATERAL (SELECT x.org_id,x.currency FROM public.properties x WHERE x.id=po.property_id OFFSET 0) p ON p.org_id=po.org_id AND p.currency=moved.currency
+       WHERE po.org_id=$1 AND ${ownedInMonthSql("po", "moved.period")})
     ${closing ? `UNION SELECT po.owner_contact_id, p.currency, $2::date FROM public.property_owners po
-      JOIN public.properties p ON p.org_id=po.org_id AND p.id=po.property_id
+      JOIN LATERAL (SELECT x.org_id,x.currency FROM public.properties x WHERE x.id=po.property_id OFFSET 0) p ON p.org_id=po.org_id
      WHERE po.org_id=$1 AND (${ownedInMonthSql("po", "$2::date")} OR ${latePaymentOwnerSql("po", "$2::date")})` : ""}
   )
   SELECT c.id::text AS "ownerId", c.display_name AS owner, to_char(d.period,'YYYY-MM') AS month, d.currency,

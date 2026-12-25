@@ -144,6 +144,7 @@ function fakeClient(options: { orgId?: string; role?: string; throwOn?: RegExp }
       }
       if (sql.includes("SELECT status::text FROM org_members")) return { rows: [] };
       if (sql.includes("INSERT INTO profiles")) return { rows: [] };
+      if (sql.includes("FROM contacts")) return { rows: [], rowCount: 0 };
       if (sql.includes("FROM app.plt59_email_codes")) return { rows: [CODE.row] };
       if (sql.includes("UPDATE app.plt59_email_codes")) return { rows: [] };
       if (sql.includes("INSERT INTO org_members")) {
