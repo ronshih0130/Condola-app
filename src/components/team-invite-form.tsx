@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { errorText } from "@/i18n/errors";
 import { actionCreateTeamInviteLink } from "@/server/auth-actions";
@@ -9,10 +9,12 @@ import { useLocale, useT } from "./locale";
 import { teamInviteRowHref } from "./v3/m/settings/team-focus-state";
 import { TeamInviteLinkDisplay, type TeamInviteLink } from "./team-invite-link-button";
 
+export type TeamInviteDrawing = { submit: (event: FormEvent<HTMLFormElement>) => void; busy: boolean; error: string; /** The error is about the Email. */ onEmail: boolean; open: { id: string; email: string } | null;
+  link: TeamInviteLink | null; who: { name: string; email: string; role: string } | null; linkOnly: boolean };
 /** `linkOnly` (Brand 3.0, MGT-133-AC9): no sender exists, so the form says it makes a link the administrator passes on.
  * Without it the form is unchanged. `rowLinks` (3.0): an Email that already has an open invitation leads to that person's
  * row and its 「重新產生連結」 (MGT-133-AC2a). */
-export function TeamInviteForm({ linkOnly = false, rowLinks = false }: { linkOnly?: boolean; rowLinks?: boolean }) {
+export function TeamInviteForm({ linkOnly = false, rowLinks = false, draw }: { linkOnly?: boolean; rowLinks?: boolean; /** Brand 4.0 (v4/team-invite.tsx) draws the same request itself. */ draw?: (view: TeamInviteDrawing) => ReactNode }) {
   const t = useT();
   const locale = useLocale();
   const team = brandV3TeamCopy(locale);
@@ -22,6 +24,8 @@ export function TeamInviteForm({ linkOnly = false, rowLinks = false }: { linkOnl
   const [error, setError] = useState("");
   const [open, setOpen] = useState<{ id: string; email: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [onEmail, setOnEmail] = useState(false);
+  const [who, setWho] = useState<TeamInviteDrawing["who"]>(null);
   const generation = useRef(0);
 
   useEffect(() => {
@@ -41,34 +45,39 @@ export function TeamInviteForm({ linkOnly = false, rowLinks = false }: { linkOnl
     };
   }, [pathname]);
 
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const current = ++generation.current;
+    setBusy(true);
+    setLink(null);
+    setError("");
+    setOpen(null);
+    try {
+      const result = await actionCreateTeamInviteLink(fields);
+      if (current !== generation.current) return;
+      if (!result.ok) {
+        setError(errorText(t, result.error));
+        setOnEmail(result.error === "errors.email" || result.error === "errors.emailTaken");
+        if ("openInvitationId" in result && result.openInvitationId) setOpen({ id: result.openInvitationId, email: String(fields.get("email") ?? "").trim() });
+        return;
+      }
+      setLink({ url: result.url, expiresAt: result.expiresAt, email: result.email });
+      setWho({ name: String(fields.get("name") ?? "").trim(), email: result.email, role: String(fields.get("role") ?? "") });
+      form.reset();
+    } catch {
+      if (current === generation.current) setError(t("i_generic"));
+    } finally {
+      if (current === generation.current) setBusy(false);
+    }
+  }
+  if (draw) return draw({ submit: (event) => void submit(event), busy, error, onEmail, open, link, who, linkOnly });
+
   return (
     <div className="card pad">
-      <form onSubmit={async (event) => {
-        event.preventDefault();
-        if (busy) return;
-        const form = event.currentTarget;
-        const fields = new FormData(form);
-        const current = ++generation.current;
-        setBusy(true);
-        setLink(null);
-        setError("");
-        setOpen(null);
-        try {
-          const result = await actionCreateTeamInviteLink(fields);
-          if (current !== generation.current) return;
-          if (!result.ok) {
-            setError(errorText(t, result.error));
-            if ("openInvitationId" in result && result.openInvitationId) setOpen({ id: result.openInvitationId, email: String(fields.get("email") ?? "").trim() });
-            return;
-          }
-          setLink({ url: result.url, expiresAt: result.expiresAt, email: result.email });
-          form.reset();
-        } catch {
-          if (current === generation.current) setError(t("i_generic"));
-        } finally {
-          if (current === generation.current) setBusy(false);
-        }
-      }}>
+      <form onSubmit={submit}>
         <h3>{t("s_f320582")}</h3>
         {error ? <div className="alert bad" role="alert">{open ? `${open.email} · ` : null}{open && rowLinks ? team.statusInvited : error}
           {open && rowLinks ? <> · <a href={teamInviteRowHref(open.id)} data-testid="team-invite-open">{team.resend}</a></> : null}</div> : null}

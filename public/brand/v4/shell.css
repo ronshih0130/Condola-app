@@ -733,3 +733,28 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
   .b4.b4.b4.b4 .b4-imp-check > .b4-imp-run { grid-column:2; grid-row:3; align-self:start; }
   .b4.b4.b4.b4 .b4-imp-notes { grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); align-items:start; }
 }
+/* 團隊: people in one list, the rest of their actions in a panel */
+.b4.b4.b4.b4 .b4-team { display:grid; gap:24px; }
+.b4.b4.b4.b4 .b4-team > :not(.b4-dlg) { min-width:0; margin:0; }
+.b4.b4.b4.b4 .b4-team > .b4-back { justify-self:start; margin-bottom:-18px; }
+.b4.b4.b4.b4 .b4-team > header { display:flex; justify-content:space-between; align-items:start; gap:12px 16px; }
+.b4.b4.b4.b4 .b4-team > header > div { display:grid; gap:4px; min-width:0; }
+.b4.b4.b4.b4 .b4-team > header > .b4-btn { flex:none; }
+.b4.b4.b4.b4 .b4-team .b4-list { margin:0; padding:0; list-style:none; }
+.b4.b4.b4.b4 .b4-team .b4-list > li { min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-team .b4-list > li.b4-team-wait { grid-template-columns:minmax(0,1fr); gap:6px; padding-bottom:12px; }
+.b4.b4.b4.b4 .b4-team .b4-list .b4-btn { min-width:0; }
+.b4.b4.b4.b4 .b4-team-acts { display:flex; align-items:center; gap:20px; white-space:nowrap; }
+.b4.b4.b4.b4 .b4-team-tb .b4-team-acts { justify-content:flex-end; }
+.b4.b4.b4.b4 .b4-team-tb td { overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-team section > .b4-h2 { margin:0 0 10px; }
+.b4.b4.b4.b4 .b4-team .b4-ck { max-width:520px; }
+.b4.b4.b4.b4 .b4-team-perms { max-width:760px; }
+.b4.b4.b4.b4 .b4-team-perms tbody th { border-bottom-color:var(--c-border); color:var(--c-text); font-weight:400; text-align:start; }
+.b4.b4.b4.b4 .b4-team-perms :is(td, thead th:not(:first-child)) { padding-inline:4px; text-align:center; }
+.b4.b4.b4.b4 .b4-team-roles { display:grid; gap:8px; min-width:0; margin:0; padding:0; border:0; }
+.b4.b4.b4.b4 .b4-team-roles legend { padding:0 0 4px; font-size:.875rem; font-weight:600; }
+.b4.b4.b4.b4 .b4-team-off { display:grid; gap:8px; margin-top:8px; }
+.b4.b4.b4.b4 .b4-team .b4-dlg p { margin:0; }
+.b4.b4.b4.b4 .b4-team .b4-dlg .b4-acts form { display:grid; }
+.b4.b4.b4.b4 .b4-team .b4-dlg button.b4-lk { justify-self:start; padding:0; border:0; background:none; font-size:inherit; }
