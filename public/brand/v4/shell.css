@@ -657,3 +657,23 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-more ul { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 20px; margin:0; padding:0; list-style:none; }
 .b4.b4.b4.b4 .b4-more li { border-bottom:1px solid var(--c-border); }
 .b4.b4.b4.b4 .b4-more li a { display:flex; align-items:center; min-height:48px; color:var(--c-text); text-decoration:none; overflow-wrap:anywhere; }
+/* 屋主: the frame of one lease, without tabs */
+.b4.b4.b4.b4 .b4-owner > header { display:grid; gap:4px; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-owner > .b4-ttl { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+.b4.b4.b4.b4 .b4-owner > .b4-ttl .b4-btn { flex:none; }
+.b4.b4.b4.b4 .b4-owner [data-testid="owner-invite-withdrawn"] { display:grid; gap:12px; }
+.b4.b4.b4.b4 .b4-owner [data-testid="owner-invite-withdrawn"] .btn { width:100%; min-height:48px; padding:0 14px; border:1px solid var(--c-primary); border-radius:var(--r-btn); background:var(--c-primary); color:var(--c-on-primary); font-size:1rem; font-weight:600; }
+.b4.b4.b4.b4 .b4-owner #owner-reinvite { display:grid; gap:12px; }
+.b4.b4.b4.b4 .b4-owner #owner-reinvite .inp { width:100%; min-height:var(--h-control); margin-top:6px; padding:0 12px; border:1px solid var(--c-border); border-radius:var(--r-md); background:var(--c-surface-2); color:var(--c-text); }
+.b4.b4.b4.b4 .b4-owner .b4-list { border-top:1px solid var(--c-text); }
+.b4.b4.b4.b4 .b4-owners-tb :is(td,th) { overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-owners-tb td.num { white-space:nowrap; }
+.b4.b4.b4.b4 .b4-owner-new { max-width:560px; }
+.b4.b4.b4.b4 .b4-owner .fg { margin:0; }
+.b4.b4.b4.b4 .b4-owner .phone-row { display:grid; grid-template-columns:96px minmax(0,1fr); gap:8px; }
+.b4.b4.b4.b4 .b4-owner .phone-row .inp { width:100%; min-height:var(--h-control); padding:0 12px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); font:400 1rem/1.4 var(--font-sans); }
+.b4.b4.b4.b4 .b4-owner .b4-owner-homes { min-width:0; margin:0; padding:0; border:0; }
+.b4.b4.b4.b4 .b4-owner .b4-owner-homes legend { padding:0 0 4px; font-size:.875rem; font-weight:600; }
+.b4.b4.b4.b4 .b4-owner .fg .hint { margin-top:8px; padding:14px; border-radius:var(--r-md); background:var(--c-warning-soft); color:var(--c-text)!important; font-weight:400!important; font-size:1rem!important; }
+.b4.b4.b4.b4 .b4-owner .empty-state { display:grid; justify-items:start; gap:12px; max-width:none; margin:0; padding:0; text-align:start; }
+.b4.b4.b4.b4 .b4-owner .empty-state :is(h2,p) { margin:0; text-align:start; }
