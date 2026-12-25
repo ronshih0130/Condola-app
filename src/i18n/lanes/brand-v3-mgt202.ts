@@ -54,7 +54,7 @@ export function moveOutLineText(line: MoveOutLine, facts: Pick<MoveOutFacts, "to
     case "earlierDay": return `${month(line.month)} 月的帳單已依原本的搬離日計算，不會更動。`;
     case "gap": return `${line.from} 至 ${line.to} 的租金不會另外開立帳單，請自行與租客結清。`;
     case "later": return `${list(line.months)} 月的帳單也已開立，不會自動取消。${line.stop ? `搬離日過後，可到「繳款」對這幾張帳單選「${leaseEndCopy("zh-TW").stop}」。` : ""}`;
-    case "unpaid": return `租客還有 ${line.count} 張帳單未繳。租約結束後，租客無法在租多啦回報繳款，請自行聯絡租客。${line.reminders ? "搬離日過後，系統不會再自動提醒。" : ""}`;
+    case "unpaid": return `租客還有 ${line.count} 張帳單未繳。租約結束後，已加入的租客仍可在租多啦回報繳款。${line.reminders ? "搬離日過後，系統不會再自動提醒，請自行提醒租客。" : ""}`;
     case "told": return "儲存後，已加入的租客會在租多啦收到通知。";
     case "free": return `新租約最早可從 ${line.from} 起租。`;
     case "ends": return "儲存後，租約會在隔天結束。之後仍可更正日期，但不能移除。";
