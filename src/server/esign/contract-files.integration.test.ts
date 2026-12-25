@@ -265,8 +265,11 @@ async function replaceFile(x: Sent, column: "pdf_bytes" | "final_pdf_bytes", fil
       const checks = await c.query<{ name: string }>(`SELECT conname AS name FROM pg_constraint
         WHERE conrelid='public.esign_versions'::regclass AND contype='c' AND strpos(pg_get_constraintdef(oid), $1) > 0`, [`sha256(${column})`]);
       for (const { name } of checks.rows) await c.query(`ALTER TABLE public.esign_versions DROP CONSTRAINT "${name}"`);
-      await c.query("SET LOCAL session_replication_role = replica");
-      await c.query(`UPDATE public.esign_versions SET ${column}=$2 WHERE id=$1`, [x.versionId, Buffer.from(file)]);
+      // The one guard that keeps a sent contract from being changed; every other rule stays on.
+      await c.query("ALTER TABLE public.esign_versions DISABLE TRIGGER esign_version_guard");
+      const changed = await c.query(`UPDATE public.esign_versions SET ${column}=$2 WHERE id=$1`, [x.versionId, Buffer.from(file)]);
+      assert.equal(changed.rowCount, 1);
+      await c.query("ALTER TABLE public.esign_versions ENABLE TRIGGER esign_version_guard");
       await c.query("COMMIT");
     } catch (error) { await c.query("ROLLBACK"); throw error; }
   });
