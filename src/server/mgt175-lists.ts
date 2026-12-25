@@ -10,7 +10,7 @@ import { FlowError, logServerError } from "./errors";
 import { TENANTS_ADMISSION_SQL, TENANTS_LIST_SQL } from "./b3-tenants";
 import { PROPERTY_ROOMS_SQL, propertyAddressDisplaySql } from "./b3-property";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
-import { propertyRoomState, type PropertyRoomFacts } from "./b3-property-rules";
+import { propertyRoomState, tenantHasLeft, type PropertyRoomFacts } from "./b3-property-rules";
 import { leasesListSql, type LeaseListRow } from "./b3-leases";
 import { LEASE_GAP_IDS_SQL } from "./b3-lease-panel";
 import { ROOM_INVITE_STATE_SQL, roomInviteEnabledForOrg, type RoomInviteRow } from "./room-invite";
@@ -121,7 +121,7 @@ function roomModel(f:RoomFact,o:Options,callingCode:string|undefined,tenantReady
     : invite && (invite.state==="joined"||tenantReady) ? `/m/tenants/${invite.contactId}`:undefined;
   // PLT-58-AC7: without a lease the amount is the list price; an unpriced (0) room shows 「—」.
   const rent=f.leaseId ? f.rent : mgt172ListPrice(f.rent) ?? null;
-  return {id:f.id,label:f.label||f.unitLabel,place:mgt172RoomPlace(f.propertyName,f.unitLabel,f.label),leaseId:f.leaseId??null,leaseStatus:f.leaseStatus,
+  return {id:f.id,label:f.label||f.unitLabel,place:mgt172RoomPlace(f.propertyName,f.unitLabel,f.label),leaseId:f.leaseId??null,leaseStatus:f.leaseStatus,...(tenantHasLeft(f) ? {tenantLeft:true as const}:{}),
     ...(f.leaseId && f.endDate ? {endDate:f.endDate}:{}),
     ...(callingCode?{callingCode}:{}),tenantHref,personName:people[0]?.name,invite,inviteAvailable:o.invites && !f.leaseStatus && !f.invites?.length,
     ...(o.money && rent!==null ? {rent:{amount:rent,currency:f.currency,status:f.leaseStatus==="active"?billStatus(f.bill,o.reports):null,dueDate:f.bill?.dueDate}}:{})};
@@ -142,7 +142,7 @@ function projectRooms(facts:RoomFact[],o:Options,kind:ListKind,callingCode:strin
     // Same facts as the property page: the shown owner and the shown address (MGT-173-AC3, audit P-4).
     const missing=missingPropertyItems(rows,id,head.moneyMissing,!head.owner,head.address!=="").length;
     const status=propertyListTurn(rows,projection,extra,missing);
-    return {id,name:head.propertyName,place:head.address,owner:head.owner,occupied:rows.filter(r=>r.leaseStatus==="active" && r.occupied).length,rooms:rows.length,turn:status.turn,status:status.urgency?.kind??(status.vacant?"vacant":status.turn==="waiting"?(projection.rows.some(r=>r.invite?.state==="pending")?"invited":"pending_signature"):"occupied")};
+    return {id,name:head.propertyName,place:head.address,owner:head.owner,occupied:rows.filter(r=>r.leaseStatus==="active" && r.occupied).length,rooms:rows.length,turn:status.turn,status:status.urgency?.kind??(status.vacant || (status.turn==="rest" && projection.rows.some(r=>r.tenantLeft))?"vacant":status.turn==="waiting"?(projection.rows.some(r=>r.invite?.state==="pending")?"invited":"pending_signature"):"occupied")};
   });
 }
 export function leaseFactsSql(o:Options) {

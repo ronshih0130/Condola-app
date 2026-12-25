@@ -83,7 +83,7 @@ export async function readMgt178Model(live: Session, space: Mgt178Space): Promis
   const repairsHref = repairs.length ? `/m/tickets?property=${encodeURIComponent(space.propertyId)}&${kind === "room" ? "room" : "unit"}=${encodeURIComponent(id)}` : undefined;
   // The rest of the page doesn't wait on it: a failed read shows no invitation, never another state.
   const next = lease ? await readNextTenant(live, id).catch(error => { logServerError("next_tenant", error); return null; }) : null;
-  return { space, rows, ...(next ? { next } : {}), lease, urgency, units, today: mgt178Today(), money: rows ? rows.money : mgt172MoneyAllowed(live),
+  return { space, rows, ...(next ? { next } : {}), lease, ...(own.rows[0]?.tenantLeft ? { tenantLeft: true as const } : {}), urgency, units, today: mgt178Today(), money: rows ? rows.money : mgt172MoneyAllowed(live),
     editable: mgt178CanEdit(live), repairsHref };
 }
 

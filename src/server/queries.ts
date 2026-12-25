@@ -966,7 +966,7 @@ export async function statementRoster(session: Session, month: string): Promise<
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 
-export async function rentRoll(session: Session) {
+export async function rentRoll(session: Session, propertyId?: string) {
   session = await guardEffectiveSession(session, "stmt.view");
   await admitCustomRead(session, "stmt.view");
   return tx(session.userId, async (client) =>
@@ -1023,12 +1023,12 @@ export async function rentRoll(session: Session) {
             WHERE l.id IS NOT NULL AND pay.lease_id = l.id AND pay.status = 'submitted'
             LIMIT 1
          ) rep ON true
-        WHERE p.org_id = $1 AND p.archived_at IS NULL
+        WHERE p.org_id = $1 AND p.archived_at IS NULL${propertyId ? " AND p.id = $2::uuid" : ""}
           AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL OR NOT EXISTS (
             SELECT 1 FROM rooms rx WHERE rx.unit_id = u.id AND rx.archived_at IS NULL AND u.rental_mode = 'by_room'
           ))
         ORDER BY p.name, space_label, l.id`,
-      [session.orgId],
+      propertyId ? [session.orgId, propertyId] : [session.orgId],
     )), requireOrgScope(session), effectiveReadOptions(session),
   );
 }
