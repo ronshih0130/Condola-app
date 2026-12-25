@@ -29,6 +29,7 @@ import {
   indexTenantPhone,
   issuePreviewColumns,
   matchColumns,
+  missingRequired,
   hasFullFirstMonth,
   hasNoDeposit,
   hasOpenDeposit,
@@ -846,18 +847,62 @@ test("import detail flag requires explicit global and organization opt-ins", () 
 });
 
 // A minimal stored ZIP lets the actual XLSX reader inspect row metadata.
-function testXlsx(sheet: string): Uint8Array {
-  const name = Buffer.from("xl/worksheets/sheet1.xml");
-  const data = Buffer.from(sheet);
-  const local = Buffer.alloc(30);
-  local.writeUInt32LE(0x04034b50, 0); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(name.length, 26);
-  const central = Buffer.alloc(46);
-  central.writeUInt32LE(0x02014b50, 0); central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24); central.writeUInt16LE(name.length, 28);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10);
-  end.writeUInt32LE(central.length + name.length, 12); end.writeUInt32LE(local.length + name.length + data.length, 16);
-  return Buffer.concat([local, name, data, central, name, end]);
+function testXlsx(sheet: string, shared?: string): Uint8Array {
+  const parts = [["xl/worksheets/sheet1.xml", sheet], ...(shared === undefined ? [] : [["xl/sharedStrings.xml", shared]])];
+  const locals: Buffer[] = [], centrals: Buffer[] = [];
+  let offset = 0;
+  for (const [file, xml] of parts) {
+    const name = Buffer.from(file), data = Buffer.from(xml), local = Buffer.alloc(30), central = Buffer.alloc(46);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(name.length, 26);
+    central.writeUInt32LE(0x02014b50, 0); central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24); central.writeUInt16LE(name.length, 28); central.writeUInt32LE(offset, 42);
+    locals.push(local, name, data); centrals.push(central, name); offset += local.length + name.length + data.length;
+  }
+  const directory = Buffer.concat(centrals), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(parts.length, 8); end.writeUInt16LE(parts.length, 10);
+  end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, directory, end]);
 }
+
+// MGT-222: openpyxl writes every character outside ASCII as its number; other programs only the rare ones.
+const inlineCell = (text: string) => testXlsx(`<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${text}</t></is></c></row></sheetData></worksheet>`);
+const oneCell = async (text: string) => (await readSpreadsheet("one.xlsx", inlineCell(text))).rows[0][0];
+
+test("an xlsx whose text is written as character codes reads like any other: every column is found and every value is whole", async () => {
+  const headers = templateHeaders("zh-TW"), values = headers.map((header, at) => at === 0 ? "青田街 <A&B> 公寓" : at === 1 ? "林𡘙𠮷" : `${header}值`);
+  const codes = (text: string, hex: boolean) => Array.from(text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"), (char) => {
+    const code = char.codePointAt(0)!;
+    return code < 128 ? char : hex ? `&#x${code.toString(16)};` : `&#${code};`;
+  }).join("");
+  for (const hex of [false, true]) {
+    const texts = [...headers, ...values].map((text) => codes(text, hex));
+    const cells = (row: number, from: number) => headers.map((_, at) => `<c r="${String.fromCharCode(65 + Math.floor(at / 26) - 1).replace("@", "")}${String.fromCharCode(65 + at % 26)}${row}" t="s"><v>${from + at}</v></c>`).join("");
+    const shared = `<sst>${texts.map((text) => `<si><t>${text}</t></si>`).join("")}</sst>`;
+    assert.ok(Array.from(shared).every((char) => char.codePointAt(0)! < 128), "nothing but ASCII in the file");
+    const read = await readSpreadsheet("openpyxl.xlsx", testXlsx(`<worksheet><sheetData><row r="1">${cells(1, 0)}</row><row r="2">${cells(2, headers.length)}</row></sheetData></worksheet>`, shared));
+    assert.deepEqual(read.rows, [headers, values]);
+    assert.deepEqual(missingRequired(matchColumns(read.rows[0])), []);
+  }
+});
+
+test("a name with a single coded character is whole, also above U+FFFF, and a text that only looks like a code is left as it is", async () => {
+  assert.equal(await oneCell("林&#22531;明"), "林堃明");
+  assert.equal(await oneCell("林&#x5803;明"), "林堃明");
+  assert.equal(await oneCell("林&#134681;明"), "林𠸙明");
+  assert.equal(await oneCell("林&#x20BB7;明"), "林𠮷明");
+  // The file says the characters &#29289; here: read once, never twice.
+  assert.equal(await oneCell("&amp;#29289;"), "&#29289;");
+  assert.equal(await oneCell("&#38;#29289;"), "&#29289;");
+  assert.equal(await oneCell("&#38;lt;"), "&lt;");
+  assert.equal(await oneCell("&amp;lt;&lt;&gt;&quot;&apos;&amp;"), "&lt;<>\"'&");
+});
+
+test("a code that is no character refuses the file: the name is never read without it", async () => {
+  for (const code of ["&#0;", "&#x0;", "&#xD800;", "&#57343;", "&#x110000;", "&#99999999999999999999;", "&#;", "&#x;", "&#abc;", "&#xZZ;", "&#-5;", "&#22531", "&#22531明;", "&#X5803;", "&#1;", "&#xFFFF;"]) {
+    const refused = (error: unknown) => error instanceof SpreadsheetError && error.code === "xlsx";
+    await assert.rejects(readSpreadsheet("inline.xlsx", inlineCell(`林${code}明`)), refused, code);
+    await assert.rejects(readSpreadsheet("shared.xlsx", testXlsx('<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>', `<sst><si><t>林${code}明</t></si></sst>`)), refused, code);
+  }
+});
 
 test("real CSV and XLSX readers preserve source records through validation and error export", async () => {
   const headers = templateHeaders("en");
