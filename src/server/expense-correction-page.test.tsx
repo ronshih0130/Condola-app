@@ -48,7 +48,7 @@ async function page(file: string, { v3 = true, v4 = false, item = row, found = o
     "@/i18n": i18n, "@/i18n/record-archive": archive, "@/i18n/lanes/brand-v3-late-payment": late, "@/i18n/lanes/brand-v3-expense-correct-staff": staff, "@/i18n/lanes/brand-v3-taipower": taipower,
     "@/i18n/lanes/brand-v3-electricity-again": again, "@/server/utility-correction": { costChanges: async () => [] },
     "@/lib/repair-labels": repairLabels, "@/server/repair-cost-rules": repairCostRules, "@/components/repair-cost-check": { OwnerPartField: shown("owner part") },
-    "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/expenses": {}, // 4.0 has its own test
+    "@/components/v4/expenses": {}, // 4.0 has its own test
     "@/components/expense-form": { ExpenseForm: () => <b>expense form</b> }, "@/components/v3/m/expenses/correct-form": { SettleCorrection: shown("settle"), CorrectForm: shown("correct") },
     "@/components/ui": { ErrorBanner: none, PageHeader: ({ title, crumb }: { title: string; crumb: React.ReactNode }) => <h1>{title}{crumb}</h1>, expenseCategoryKey: parts.keys, expenseStatusClass: () => "", expenseStatusKey: () => "i_save" },
     "@/server/brand-v3": { brandV3ReadForOrg: async () => v3, brandV3EnabledForOrg: async () => v3 }, "@/server/expense-correction-action": {}, "@/server/expense-correction-view": view, "@/server/money": { taipeiToday: () => "2027-01-09" },
