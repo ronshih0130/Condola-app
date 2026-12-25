@@ -121,10 +121,12 @@ BEGIN
   END LOOP;
 END $tables$;
 
+-- ROWS, here and below: without it the database expects 1,000 rows from each function, whatever is there. Two that return one row each, joined,
+-- then look like a million, and a PostgreSQL that compiles costly statements first (JIT) spends seconds on a small one.
 -- Where an amount lands on a bill, charge by charge, when p_from was paid on it before: the order and the netted electricity credits of an
 -- ordinary payment (attributePaymentBig in src/server/owner-net-ledger-rules.ts). A part that finds no charge is left out.
 CREATE FUNCTION app.b011_bill_parts(p_org uuid,p_invoice uuid,p_from bigint,p_amount bigint) RETURNS TABLE(part int,kind text,amount_minor bigint)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+LANGUAGE sql STABLE SECURITY DEFINER ROWS 5 SET search_path=pg_catalog,pg_temp AS $$
  WITH charges AS (
   SELECT il.charge_type::text AS charge,il.amount_minor AS amount,il.line_no,il.id,
    il.charge_type='credit' AND il.description LIKE '沖銷電費%' AS power_credit
@@ -176,7 +178,7 @@ REVOKE ALL ON FUNCTION app.b011_bill_share(app.deposit_settlement_lines) FROM PU
 -- that an older version sent without an answer takes the answer its copy has in the next version; without one it counts for nothing.
 CREATE FUNCTION app.b011_owner_parts(p_settlement uuid,p_version integer)
  RETURNS TABLE(line_id uuid,source_id uuid,invoice_id uuid,kind text,amount_minor bigint,starts_minor bigint)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+LANGUAGE sql STABLE SECURITY DEFINER ROWS 20 SET search_path=pg_catalog,pg_temp AS $$
  WITH RECURSIVE line AS (
   SELECT x AS l,x.id,x.seq,x.copied_from_line_id FROM app.deposit_settlement_lines x WHERE x.settlement_id=p_settlement AND x.version_no=p_version AND x.removed_at IS NULL
  ), chain AS (
@@ -206,7 +208,7 @@ REVOKE ALL ON FUNCTION app.b011_owner_parts(uuid,integer) FROM PUBLIC,anon,authe
 -- A refund is paid out of the money that was there then, the newest first. Paid out more than there was (the deposit was corrected afterwards):
 -- what comes next makes up for it.
 CREATE FUNCTION app.b011_money_left(p_settlement uuid,p_deposit bigint) RETURNS TABLE(turn integer,topup_id uuid,collector text,amount_minor numeric)
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+LANGUAGE plpgsql STABLE SECURITY DEFINER ROWS 5 SET search_path=pg_catalog,pg_temp AS $$
 DECLARE e record; ids uuid[]:=ARRAY[NULL::uuid]; who text[]:=ARRAY[NULL::text]; rest numeric[]:=ARRAY[p_deposit::numeric]; short numeric:=0; part numeric;
 BEGIN
  FOR e IN SELECT x.* FROM (
@@ -233,7 +235,7 @@ REVOKE ALL ON FUNCTION app.b011_money_left(uuid,bigint) FROM PUBLIC,anon,authent
 -- p_deposit: of a draft, the deposit it stands on.
 CREATE FUNCTION app.b011_owner_target(p_settlement uuid,p_version integer,p_deposit bigint,p_keeper text)
  RETURNS TABLE(line_id uuid,source_id uuid,invoice_id uuid,kind text,collector text,amount_minor bigint)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+LANGUAGE sql STABLE SECURITY DEFINER ROWS 20 SET search_path=pg_catalog,pg_temp AS $$
  WITH slice AS (
   SELECT CASE WHEN m.topup_id IS NULL THEN CASE WHEN p_keeper='company' THEN 'company' END ELSE m.collector END AS collector,
    sum(m.amount_minor) OVER w-m.amount_minor AS a,sum(m.amount_minor) OVER w AS b
@@ -250,7 +252,7 @@ REVOKE ALL ON FUNCTION app.b011_owner_target(uuid,integer,bigint,text) FROM PUBL
 -- with different keepers, and staff are asked. AC1a: without any recorded deposit nobody holds one, and what the tenant pays afterwards
 -- counts like a payment of the bill, so nothing is asked.
 CREATE FUNCTION app.b011_keeper(p_org uuid,p_lease uuid,p_answer text) RETURNS TABLE(keeper text,ask text)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+LANGUAGE sql STABLE SECURITY DEFINER ROWS 1 SET search_path=pg_catalog,pg_temp AS $$
  SELECT CASE WHEN r.n=0 THEN 'company' WHEN r.unknown=0 AND r.first=r.last THEN r.first ELSE p_answer END,
   CASE WHEN r.n=0 OR (r.unknown=0 AND r.first=r.last) THEN NULL WHEN r.unknown>0 THEN 'missing' ELSE 'different' END
  FROM (SELECT count(*) AS n,count(*) FILTER (WHERE k.custodian IS NULL) AS unknown,min(k.custodian) AS first,max(k.custodian) AS last
@@ -285,7 +287,7 @@ REVOKE ALL ON FUNCTION app.b011_owner_month(uuid,uuid[],text,date) FROM PUBLIC,a
 
 -- The reports of one owner that hold an entry now: the current version of a report that isn't voided.
 CREATE FUNCTION app.deposit_report_held(p_org uuid,p_entry uuid,p_owner uuid) RETURNS TABLE(statement_id uuid,month date,amount_minor bigint,fee_back_minor bigint)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+LANGUAGE sql STABLE SECURITY DEFINER ROWS 1 SET search_path=pg_catalog,pg_temp AS $$
  SELECT o.statement_id,s.period_start,o.amount_minor,o.fee_back_minor
  FROM app.deposit_report_offsets o JOIN public.owner_statements s ON s.org_id=o.org_id AND s.id=o.statement_id AND s.status IN ('draft','issued')
  WHERE o.org_id=p_org AND o.entry_id=p_entry AND s.owner_contact_id=p_owner
@@ -369,7 +371,7 @@ REVOKE ALL ON FUNCTION app.b011_count_for_owner(uuid,uuid) FROM PUBLIC,anon,auth
 
 -- AC3a: rent that is open on a bill of the lease which this version doesn't name. What an earlier version took for the bill is owed again then.
 CREATE FUNCTION app.b011_open_rent(p_settlement uuid,p_version integer) RETURNS TABLE(any_bill boolean,rent boolean)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+LANGUAGE sql STABLE SECURITY DEFINER ROWS 1 SET search_path=pg_catalog,pg_temp AS $$
  SELECT count(*)>0,coalesce(bool_or(EXISTS (SELECT 1 FROM app.b011_bill_parts(i.org_id,i.id,i.paid_minor,i.balance_minor+i.deposit_settled_minor) b WHERE b.kind='rent')),false)
  FROM app.deposit_settlement_records h JOIN public.invoices i ON i.org_id=h.org_id AND i.lease_id=h.lease_id AND btrim(i.currency)=btrim(h.currency)
  WHERE h.id=p_settlement AND i.total_minor>0 AND i.balance_minor+i.deposit_settled_minor>0 AND i.status IN ('open','partially_paid','paid')
@@ -407,7 +409,7 @@ REVOKE ALL ON FUNCTION app.deposit_report_month(app.deposit_report_entries) FROM
 CREATE FUNCTION app.deposit_report_back(p_org uuid,p_owner uuid,p_except uuid)
  RETURNS TABLE(entry_id uuid,settlement_id uuid,owner_id uuid,property_id uuid,currency text,collector text,first_month date,open_minor bigint,fee_back_minor bigint,
   rule jsonb,rent_from numeric,direct_minor numeric,before_release boolean)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+LANGUAGE sql STABLE SECURITY DEFINER ROWS 10 SET search_path=pg_catalog,pg_temp AS $$
  WITH backs AS MATERIALIZED (
   SELECT e.id,e.seq,e.settlement_id,o.id AS owner_id,e.property_id,btrim(e.currency) AS currency,e.collector,e.first_month,-e.amount_minor AS amount,first.statement_id,first_entry.before_release,
    coalesce((SELECT -sum(h.amount_minor) FROM app.deposit_report_held(p_org,e.id,o.id) h WHERE h.statement_id IS DISTINCT FROM p_except),0)
@@ -523,7 +525,7 @@ REVOKE ALL ON FUNCTION app.deposit_report_facts(uuid,uuid,text,date) FROM PUBLIC
 -- AC12, rule 3: rent still to be taken back, for staff: on the settlement, in a report's preview and on the owner's page.
 CREATE FUNCTION app.deposit_report_open(p_org uuid,p_owner uuid,p_settlement uuid)
  RETURNS TABLE("settlementId" uuid,"leaseId" uuid,"ownerId" uuid,owner text,property text,currency text,"minorUnit" int,"rentMinor" text,"netMinor" text)
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+LANGUAGE plpgsql STABLE SECURITY DEFINER ROWS 10 SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
  IF NOT coalesce(current_setting('app.active_org_id',true)=p_org::text AND (app.has_role(p_org,ARRAY['admin','manager','accountant']::public.org_role[]) OR auth.role()='service_role'),false) THEN
   RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;

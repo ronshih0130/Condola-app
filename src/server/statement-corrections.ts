@@ -351,17 +351,17 @@ export async function readExpenseCorrections(session: Session, expenseIds: strin
 export type ReportMarks = {
   /** AC8i: to return (below zero) or to collect by hand. */ settle: Array<{ expenseId: string; owner: string; property: string; currency: string; amount: string }>;
   /** What each report couldn't deduct, by its id. */ open: Record<string, string>;
-  /** MGT-236-AC12: rent of corrected move-out settlements, less its fee, to collect or to wait for. */ rent: Array<{ settlementId: string; leaseId: string; ownerId: string; owner: string; property: string; currency: string; netMinor: string }>;
+  /** MGT-236-AC12: rent of corrected move-out settlements, less its fee, to collect or to wait for. Only in 3.0. */ rent?: Array<{ settlementId: string; leaseId: string; ownerId: string; owner: string; property: string; currency: string; netMinor: string }>;
 };
 export async function ownerReportMarks(session: Session, month: string): Promise<ReportMarks> {
   session = await guardEffectiveSession(session, "stmt.view");
   assertPerm(session, "stmt.view");
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || !await brandV3ReadForOrg(session.orgId)) return { settle: [], open: {}, rent: [] };
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || !await brandV3ReadForOrg(session.orgId)) return { settle: [], open: {} };
   return tx(session.userId, client => withEffectiveReadAuthority(client, session, "stmt.view", async () => {
     const rows = await many<{ kind: string; statement: string; expenseId: string; owner: string; property: string; currency: string; amount: string }>(client,
       `SELECT kind, statement_id::text AS statement, expense_id::text AS "expenseId", owner, property, currency, amount_minor::text AS amount FROM app.owner_report_marks($1,$2::date) ORDER BY owner, property, expense_id`, [session.orgId, `${month}-01`]);
     return { settle: rows.filter(row => row.kind === "settle").map(({ expenseId, owner, property, currency, amount }) => ({ expenseId, owner, property, currency, amount })),
       open: Object.fromEntries(rows.filter(row => row.kind === "open").map(row => [row.statement, row.amount])),
-      rent: await many<ReportMarks["rent"][number]>(client, `SELECT "settlementId"::text, "leaseId"::text, "ownerId"::text, owner, property, currency, "netMinor" FROM app.deposit_report_open($1,NULL,NULL)`, [session.orgId]) };
+      rent: await many<NonNullable<ReportMarks["rent"]>[number]>(client, `SELECT "settlementId"::text, "leaseId"::text, "ownerId"::text, owner, property, currency, "netMinor" FROM app.deposit_report_open($1,NULL,NULL)`, [session.orgId]) };
   }), { orgId: session.orgId, environment: session.environment }, { isolation: "repeatable read", readOnly: true });
 }
