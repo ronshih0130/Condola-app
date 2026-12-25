@@ -198,9 +198,12 @@ const WRONG_LEASE: Record<string, { step: Step; on?: true }> = {
   "an archived room hides the bills": { step: ["r\n      ON r.org_id = $1\n", "r\n      ON r.org_id = $1 AND r.archived_at IS NULL\n"] },
   "an archived property hides the bills": { step: ["pr\n      ON pr.org_id = $1\n", "pr\n      ON pr.org_id = $1 AND pr.archived_at IS NULL\n"] },
   "the day of the home's property decides on the lease page": { step: ["CASE WHEN t.lease_property_id = pr.id THEN pr.timezone ELSE lp.timezone END", "pr.timezone"] },
-  "only void bills are stopped": { step: ["i.lease_id = $4::uuid AND i.status IN ('void','written_off')", "i.lease_id = $4::uuid AND i.status = 'void'"], on: true },
-  "a stopped bill of nothing counts": { step: ["i.lease_id = $4::uuid AND i.status IN ('void','written_off') AND i.total_minor > 0", "i.lease_id = $4::uuid AND i.status IN ('void','written_off')"], on: true },
-  "the first stop names the month": { step: ["ORDER BY i.updated_at DESC, i.id DESC", "ORDER BY i.updated_at, i.id"], on: true },
+  "only void bills are stopped": { step: ["WHERE i.status IN ('void','written_off')", "WHERE i.status = 'void'"], on: true },
+  "a stopped bill of nothing counts": { step: ["WHERE i.status IN ('void','written_off') AND i.total_minor > 0", "WHERE i.status IN ('void','written_off')"], on: true },
+  "a stopped bill without a month counts": { step: ["AND i.period_start IS NOT NULL OFFSET 0) i ON", "OFFSET 0) i ON"], on: true },
+  "what was received before a write-off does not count on the lease page": { step: ["CASE WHEN i.status = 'written_off' THEN coalesce(a.confirmed, 0) ELSE 0 END AS received", "0 AS received"], on: true },
+  "what was received on a voided bill counts on the lease page": { step: ["CASE WHEN i.status = 'written_off' THEN coalesce(a.confirmed, 0) ELSE 0 END AS received", "coalesce(a.confirmed, 0) AS received"], on: true },
+  "the first stop names the month": { step: ["ORDER BY s.updated_at DESC, s.id DESC", "ORDER BY s.updated_at, s.id"], on: true },
   "the lines of a stopped bill are not looked at": { step: ["il WHERE il.org_id = $1 AND il.charge_type", "il WHERE false AND il.charge_type"], on: true },
 };
 

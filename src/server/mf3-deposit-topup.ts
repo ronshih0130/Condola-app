@@ -2,7 +2,7 @@ import { guardEffectiveSession } from "./b017-custom-role-governance";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { svc } from "./db";
 import { FlowError, logServerError } from "./errors";
-import { assertPerm } from "./perms";
+import { assertPerm, can } from "./perms";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
 import { bigintMinor, latestLocalToday, TOPUP_MAX_MINOR, TOPUP_NOTE_MAX, topupDateAllowed, topupMinorWithinCap } from "../lib/deposit-topup";
@@ -18,11 +18,17 @@ import { bigintMinor, latestLocalToday, TOPUP_MAX_MINOR, TOPUP_NOTE_MAX, topupDa
  * Recording is pay.record (admin, manager, accountant); the tenant and the owner read the same version.
  * No payment method is taken or stored, and nothing is sent outside the app.
  */
-export type TopupEntry = { id: string; amountMinor: string; receivedOn: string };
+export type TopupEntry = {
+  id: string; amountMinor: string; receivedOn: string;
+  /** MGT-236-AC14: it no longer counts. Staff get who, when and why; the tenant and the owner the mark alone. */ voided?: true | { reason: string; by: string; on: string };
+  /** Staff only: a part of it counts in the owner's report. */ counted?: boolean;
+};
 export type TopupView = {
   settlementId: string; leaseId: string; tenant: string | null; currency: string; minorUnit: number;
   depositMinor: string; deductionMinor: string; owedMinor: string; paidMinor: string;
   entries: TopupEntry[]; canRecord: boolean;
+  /** MGT-236, staff only: who receives what the tenant pays here, by the lease's payment setting. */ collector?: "company" | "owner";
+  /** MGT-236-AC14, staff only: this person may void an entry (pay.reverse). The gateway decides again. */ canVoid?: boolean;
 };
 export type TopupRead = { state: "off" | "none" | "forbidden" | "unavailable" } | { state: "ready"; view: TopupView };
 export type TopupInput = {
@@ -31,6 +37,9 @@ export type TopupInput = {
 export type TopupResult =
   | { ok: true; paidMinor: string; overMinor: string; replayed: boolean }
   | { ok: false; reason: "off" | "forbidden" | "invalid" | "conflict" | "failed" };
+export type VoidTopupInput = { leaseId: string; settlementId: string; topupId: string; requestId: string; reason: string };
+/** conflict: it was voided in the meantime, or this request was used for something else. */
+export type VoidTopupResult = { ok: true; replayed: boolean } | { ok: false; reason: "off" | "forbidden" | "invalid" | "conflict" | "failed" };
 type Deps = { v3?: typeof brandV3ReadForOrg; transaction?: typeof svc };
 type Kind = Session["kind"];
 
@@ -48,6 +57,14 @@ function sqlDenied(error: unknown): boolean {
 }
 const denied = (error: unknown) => sqlDenied(error) || (error instanceof FlowError && error.key === "errors.forbidden");
 
+/** Never a reason or a name on a page of the tenant or the owner, whatever the answer holds. */
+function voidedMark(value: unknown, kind: Kind): boolean {
+  if (value === undefined) return true;
+  if (kind !== "staff") return value === true;
+  const v = value as Record<string, unknown> | null;
+  return !!v && typeof v === "object" && Object.keys(v).length === 3 && str(v.reason) && v.reason !== "" && str(v.by) && str(v.on) && day.test(v.on);
+}
+
 export function parseTopupView(value: unknown, leaseId: string, kind: Kind): TopupView | null {
   if (value === null || value === undefined) return null;
   const v = value as Record<string, unknown>;
@@ -55,6 +72,7 @@ export function parseTopupView(value: unknown, leaseId: string, kind: Kind): Top
     || !str(v.currency) || !/^[A-Z]{3}$/.test(v.currency) || !Number.isInteger(v.minorUnit) || (v.minorUnit as number) < 0
     || (v.minorUnit as number) > 4 || ![v.depositMinor, v.deductionMinor, v.owedMinor, v.paidMinor].every(bigintMinor)
     || typeof v.canRecord !== "boolean" || (kind !== "staff" && v.canRecord) || (kind !== "staff" && v.tenant !== null) || !Array.isArray(v.entries)
+    || (v.collector !== undefined && (kind !== "staff" || (v.collector !== "company" && v.collector !== "owner")))
     || (v.entries as unknown[]).length > TOPUP_MAX_ENTRIES
     // Shown while anything is owed or any top-up is recorded (PR-071: recorded money never disappears).
     || (BigInt(v.owedMinor as string) <= BigInt(0) && (v.entries as unknown[]).length === 0)
@@ -64,10 +82,12 @@ export function parseTopupView(value: unknown, leaseId: string, kind: Kind): Top
   let sum = BigInt(0);
   for (const row of v.entries as Record<string, unknown>[]) {
     if (!row || !uuid(row.id) || !topupMinorWithinCap(row.amountMinor) || !str(row.receivedOn) || !day.test(row.receivedOn)
-      || Object.keys(row).length !== 3) throw new Error("Invalid top-up entry");
-    sum += BigInt(row.amountMinor);
+      || Object.keys(row).some(key => !["id", "amountMinor", "receivedOn", "voided", "counted"].includes(key))
+      || (row.counted !== undefined && (kind !== "staff" || typeof row.counted !== "boolean" || row.voided !== undefined))
+      || !voidedMark(row.voided, kind)) throw new Error("Invalid top-up entry");
+    if (row.voided === undefined) sum += BigInt(row.amountMinor);
   }
-  // MGT-151-AC2: 已補 is the sum of the listed entries.
+  // MGT-151-AC2: 已補 is the sum of the listed entries, without the voided ones (MGT-236-AC14).
   if (sum.toString() !== v.paidMinor) throw new Error("Top-up sum mismatch");
   return v as TopupView;
 }
@@ -92,7 +112,8 @@ export async function depositTopupView(input: Session, leaseId: string, deps: De
     const view = await (deps.transaction ?? svc)(session.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       await client.query("SET LOCAL lock_timeout = '1s'");
-      await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
+      // MGT-236-AC14: this page shows voided entries. A page that doesn't ask gets only those that count.
+      await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true),set_config('app.deposit_voided_entries','1',true)", [session.orgId, session.environment]);
       const row = (await client.query<{ result: unknown }>(
         "SELECT app.b011_topup_view($1::uuid,$2::uuid,$3::text,$4::uuid,$5::text,$6::uuid) AS result",
         [session.orgId, session.liveOrgId, session.environment, session.sessionId, session.kind, leaseId],
@@ -100,7 +121,7 @@ export async function depositTopupView(input: Session, leaseId: string, deps: De
       if (!row) throw new Error("Missing top-up snapshot");
       return parseTopupView(row.result, leaseId, session.kind);
     }, { isolation: "repeatable read" });
-    return view ? { state: "ready", view } : { state: "none" };
+    return view ? { state: "ready", view: session.kind === "staff" ? { ...view, canVoid: can(session, "pay.reverse") } : view } : { state: "none" };
   } catch (error) {
     if (denied(error)) return { state: "forbidden" };
     logServerError("mf3_topup_view", error);
@@ -141,6 +162,37 @@ export async function recordDepositTopup(input: Session, form: TopupInput, deps:
   } catch (error) {
     if (denied(error)) return { ok: false, reason: "forbidden" };
     logServerError("mf3_topup_record", error);
+    return { ok: false, reason: "failed" };
+  }
+}
+
+/** MGT-236-AC14, 作廢: the entry stays and no longer counts. Nothing is sent to anybody. The same request twice voids once. */
+export async function voidDepositTopup(input: Session, form: VoidTopupInput, deps: Deps = {}): Promise<VoidTopupResult> {
+  try {
+    if (!(await (deps.v3 ?? brandV3ReadForOrg)(input.orgId))) return { ok: false, reason: "off" };
+    const session = await guardEffectiveSession(input, "pay.reverse");
+    if (session.kind !== "staff") return { ok: false, reason: "forbidden" };
+    assertPerm(session, "pay.reverse");
+    if (!uuid(session.orgId) || !uuid(session.liveOrgId) || !uuid(session.sessionId) || !["live", "sandbox"].includes(session.environment)) return { ok: false, reason: "forbidden" };
+    const reason = typeof form?.reason === "string" ? form.reason.trim() : "";
+    if (!uuid(form?.leaseId) || !uuid(form.settlementId) || !uuid(form.topupId) || !uuid(form.requestId) || !reason || reason.length > TOPUP_NOTE_MAX) return { ok: false, reason: "invalid" };
+    const result = await (deps.transaction ?? svc)(session.userId, async client => {
+      await client.query("SET LOCAL statement_timeout = '5s'");
+      await client.query("SET LOCAL lock_timeout = '2s'");
+      await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
+      return (await client.query<{ result: Record<string, unknown> | null }>(
+        "SELECT app.b011_void_topup($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::uuid,$9::text) AS result",
+        [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId, form.topupId, reason],
+      )).rows[0]?.result ?? null;
+    });
+    if (result?.status === "voided" && typeof result.replayed === "boolean") return { ok: true, replayed: result.replayed };
+    if (result?.status === "disabled") return { ok: false, reason: "off" };
+    if (result?.status === "invalid" || result?.status === "conflict") return { ok: false, reason: result.status };
+    if (result?.status !== "unavailable") logServerError("b011_void_topup", new Error(`Unexpected void result ${String(result?.status)}`));
+    return { ok: false, reason: "failed" };
+  } catch (error) {
+    if (denied(error)) return { ok: false, reason: "forbidden" };
+    logServerError("mf3_topup_void", error);
     return { ok: false, reason: "failed" };
   }
 }

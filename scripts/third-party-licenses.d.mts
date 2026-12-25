@@ -39,7 +39,7 @@ export interface BrowserConfig {
     homepage: string;
     sourceUrlTemplate: string;
   }[];
-  vendored: { package: string; file: string; publicDir: string }[];
+  vendored: { package: string; file: string; publicDir: string; also?: string[] }[];
   selfHostedAssets?: {
     package: string;
     version: string;
@@ -132,6 +132,7 @@ export function buildManifest(
 ): Promise<Manifest>;
 export function assetModule(manifest: Manifest): string;
 export function generate(rootDir: string, config: BrowserConfig, check?: boolean): Promise<Manifest>;
+export function vendoredFiles(rootDir: string, vendor: BrowserConfig["vendored"][number]): { from: string; to: string }[];
 export function vendorAssets(rootDir: string, config: BrowserConfig): Promise<Manifest>;
 export function verifyBundle(
   manifest: Pick<Manifest, "packages">,
