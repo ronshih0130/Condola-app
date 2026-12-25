@@ -5,7 +5,7 @@ import { ImplicitSubmitSink, blockImplicitEnter } from '../../form-enter';
 import {refundInAll,editableLines, removedInLaterVersion, mergeLatest, validateLines, conflictBanner, type EditableLine, type R3moRead, type R3moView } from '../../../lib/r3mo-ui';
 import { parseR3moAmount } from '../../../lib/r3mo-amount';
 import { topupMoney } from '../../../lib/deposit-topup';
-import { byHandReason, electricityPlaces, linesAboveRegistered, replacedLines } from '../../../lib/r3mo-electricity';
+import { byHandReason, electricityPlaces, linesAboveRegistered, blockedLines } from '../../../lib/r3mo-electricity';
 import { EvidenceField, type EvidenceTarget } from './evidence';
 import { ManagerStatusTag } from '../m/status-tag';
 import { RefundSheet } from './refund';
@@ -121,11 +121,11 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
   const editable=view?.canEditTerms===true&&draftActive;
   // MGT-170-AC8: the lines as they stand here, and those of more than was registered. The tick counts for exactly these amounts.
   const minorOf=(value:string)=>{const parsed=parseR3moAmount(value,unit);return parsed.ok?parsed.amountMinor:null;};
-  const held=(editable||!view?lines:editableLines(view)).map(l=>({clientId:l.clientId,registrationId:l.registrationId,sourceElectricityRegistrationId:l.registrationId,category:l.category,amountMinor:minorOf(l.amount),
+  const held=(editable||!view?lines:editableLines(view)).map(l=>({clientId:l.clientId,lineId:l.lineId,amount:l.amount,edited:!!l.dirty&&!view?.lines.some(v=>v.lineId===l.lineId&&v.amountMinor===minorOf(l.amount)),registrationId:l.registrationId,sourceElectricityRegistrationId:l.registrationId,category:l.category,amountMinor:minorOf(l.amount),
     saved:!!l.lineId,known:!!l.lineId&&!!view?.lines.some(v=>v.lineId===l.lineId&&(l.dirty||v.amountMinor===minorOf(l.amount)))}));
   const above=editable?linesAboveRegistered(held,view?.postLeaseElectricity):[], aboveKey=above.map(l=>`${l.clientId}:${l.amountMinor}`).join(), checked=!!aboveKey&&checkedAbove===aboveKey;
   const wholeOf=(registrationId?:string|null)=>view?.postLeaseElectricity?.find(p=>p.registrationId===registrationId);
-  const electricity=electricityPlaces(view?.postLeaseElectricity??[],held), replaced=editable?replacedLines(lines,view?.postLeaseElectricity):[];
+  const electricity=electricityPlaces(view?.postLeaseElectricity??[],held), replaced=editable?blockedLines(held,view?.postLeaseElectricity,view?.replacedElectricity):[];
   const deposit=view?(editable?view.actualDeposit.state==='ready'?view.actualDeposit.amountMinor:null:view.totals.depositMinor):null;
   // MGT-168-AC11: an agreed deposit and nothing recorded as received: said on the page, and answered before sending.
   const unrecorded=draftActive&&deposit==='0'&&BigInt(view?.agreedDepositMinor??'0')>0?view!.agreedDepositMinor!:null;
@@ -309,18 +309,26 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     });
   }
   /** MGT-170-AC8: a line for this period, saved with the draft like every other line. The amount is left to staff. */
-  function addByHand(registrationId:string,note:string){if(replaced.some(r=>r.row.registrationId===registrationId)){setAskReplaced(true);return;}lastFailed.current=null;setSaveFailed(false);sendId.current='';setToast('');setLines(ls=>[...ls,{clientId:uid(),category:c.electricityCategory,amount:'',note,dirty:true,registrationId}]);}
+  function addByHand(registrationId:string,note:string){if(replaced.some(r=>r.row?.registrationId===registrationId)){setAskReplaced(true);return;}lastFailed.current=null;setSaveFailed(false);sendId.current='';setToast('');setLines(ls=>[...ls,{clientId:uid(),category:c.electricityCategory,amount:'',note,dirty:true,registrationId}]);}
   const wholeAmount=(registrationId?:string)=>{const p=wholeOf(registrationId);return p?amount(p.amountMinor):'';};
-  const aboveText=(registrationId?:string)=>c.electricityAbove.replace('{金額}',wholeAmount(registrationId));
+  const aboveText=(registrationId?:string)=>(wholeOf(registrationId)?.ownShare?c.electricityAboveOwnPart:c.electricityAbove).replace('{金額}',wholeAmount(registrationId));
   const shortDate=(date:string)=>date.slice(5).split('-').map(part=>part.replace(/^0/, '')).join('/');
-  const replacedText=({line,row:p}:(typeof replaced)[number])=>{const minor=minorOf(line.amount);return (p.byHand?c.electricityReplacedByHand.replace('{按鈕}',c.electricityAddByHand):c.electricityReplaced).replace('{起}',shortDate(p.replaced!.periodStart)).replace('{迄}',shortDate(p.replaced!.periodEnd))
-    .replace('{金額}',minor===null?line.amount:amount(minor)).replace('{分攤金額}',amount(p.amountMinor));};
-  const byHandText=(p:NonNullable<R3moView['postLeaseElectricity']>[number])=>({correct:c.electricityCorrect,unsigned:c.electricityUnsigned.replace('{房間}',p.space??'').replaceAll('{起租日}',p.nextLeaseStart?shortDate(p.nextLeaseStart):'').replace('{迄}',shortDate(p.periodEnd)),meter:c.electricityByMeter,days:c.electricityByDays,movedOut:c.electricityMovedOut})[byHandReason(p,!!view?.canEditTerms)];
+  type ElectricityRow=NonNullable<R3moView['postLeaseElectricity']>[number];
+  const reasonOf=(p:ElectricityRow)=>byHandReason(p,!!view?.canEditTerms);
+  const correctLink=(p:ElectricityRow)=>reasonOf(p)==='correct'&&<a className="r3mo-text" href={`/m/rent/utilities?run=${p.runId}`} onClick={e=>void toDeposit(e)}>{c.electricityCorrectLink}</a>;
+  // The sentence names the button that the period has now: one press, by hand, or none when nothing is left for this tenant.
+  const replacedText=({line,kind,byHand,periodStart,periodEnd,row:p}:(typeof replaced)[number])=>{
+    const text=kind==='changed'?reasonOf(p!)==='correct'?c.electricityChanged:c.electricityChangedRemove
+      :!p?byHand?c.electricityReplacedLeft:c.electricityEarlierLeft:p.byHand?byHand?c.electricityReplacedByHand:c.electricityEarlierByHand:byHand?c.electricityReplaced:c.electricityEarlier;
+    return text.replace('{起}',shortDate(periodStart)).replace('{迄}',shortDate(periodEnd)).replace('{金額}',line.amountMinor===null?line.amount:amount(line.amountMinor))
+      .replace('{按鈕}',c.electricityAddByHand).replace('{分攤金額}',p?amount(p.amountMinor):'');};
+  const byHandText=(p:ElectricityRow)=>({correct:c.electricityCorrect,unsigned:c.electricityUnsigned.replace('{房間}',p.space??'').replaceAll('{起租日}',p.nextLeaseStart?shortDate(p.nextLeaseStart):'').replace('{迄}',shortDate(p.periodEnd)),
+    settled:p.shared?c.electricitySettledDays:c.electricitySettledMeter,ask:p.shared?c.electricityAskDays:c.electricityAskMeter,other:p.shared?c.electricityOtherDays:c.electricityOtherMeter})[reasonOf(p)];
   function electricityHint(l:EditableLine){
-    const taken=replaced.find(r=>r.line.clientId===l.clientId);if(taken)return <p role="status">{replacedText(taken)}</p>;
+    const taken=replaced.find(r=>r.line.clientId===l.clientId);if(taken)return <><p role="status">{replacedText(taken)}</p>{taken.row&&taken.kind==='changed'&&correctLink(taken.row)}</>;
     const p=wholeOf(l.registrationId);if(!p)return null;
     const typed=minorOf(l.amount), rest=typed!==null&&BigInt(typed)>BigInt(0)?BigInt(p.amountMinor)-BigInt(typed):BigInt(0);
-    return <>{p.byHand&&<p className="r3mo-muted">{c.electricityOnlyPart.replace('{金額}',wholeAmount(l.registrationId))}</p>}{above.some(a=>a.clientId===l.clientId)&&<p role="status">{aboveText(l.registrationId)}</p>}{rest>BigInt(0)&&<p role="status">{c.electricityRest.replace('{金額}',amount(String(rest)))}</p>}</>;
+    return <>{p.byHand&&<p className="r3mo-muted">{(p.ownShare?c.electricityOwnPart:c.electricityOnlyPart).replace('{金額}',wholeAmount(l.registrationId))}</p>}{above.some(a=>a.clientId===l.clientId)&&<p role="status">{aboveText(l.registrationId)}</p>}{rest>BigInt(0)&&<p role="status">{c.electricityRest.replace('{金額}',amount(String(rest)))}</p>}</>;
   }
   const row=(label:string,value:string)=><p className="r3mo-kv"><span>{label}</span><b>{value}</b></p>;
   return <main className="r3mo"><div className="r3mo-crumb"><a href={`/m/leases/${leaseId}`}>{c.lease}</a> › {address}</div><h1>{c.title}・{tenant}</h1><p className="r3mo-muted">{c.owner}：{owner??'—'}</p>
@@ -335,10 +343,10 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
         const value=topupMoney(p.amountMinor,p.currency,rowUnit);
         const amounts=p.shared?`${value}・${c.electricityShared}`:p.kwh!==null&&price!==null&&p.currency==='TWD'
           ?c.electricityCalculation.replace('{金額}',value.slice(3)).replace('{n}',p.kwh).replace('{單價}',price):value;
-        const details=p.byHand?c.electricityWhole.replace('{金額}',amounts):amounts, open=place!=='addedByHand'&&(p.state==='unbilled'||p.state==='sent_locked');
+        const details=p.byHand?(p.ownShare?c.electricityRegistered:c.electricityWhole).replace('{金額}',amounts):amounts, open=place!=='addedByHand'&&(p.state==='unbilled'||p.state==='sent_locked');
         return <div className="r3mo-electricity-row" key={p.registrationId}><div><b>{period}</b><div className="r3mo-muted">{details} {open&&<ManagerStatusTag status={c.electricityUnbilled}>{c.electricityUnbilled}</ManagerStatusTag>}</div>
           {p.byHand&&<p className="r3mo-muted">{open?byHandText(p):c.electricityByHandAdded}</p>}
-          {p.byHand&&open&&byHandReason(p,!!view.canEditTerms)==='correct'&&<a className="r3mo-text" href={`/m/rent/utilities?run=${p.runId}`} onClick={e=>void toDeposit(e)}>{c.electricityCorrectLink}</a>}</div>
+          {p.byHand&&open&&correctLink(p)}</div>
           {place==='add'&&editable&&p.currency===currency?<button className="r3mo-text" type="button" disabled={busy||confirm||uploadsPending||!!conflict} onClick={()=>addByHand(p.registrationId,`${shortDate(p.periodStart)}–${shortDate(p.periodEnd)}`)}>{c.electricityAddByHand}</button>
            :p.byHand&&place==='locked'?view.canEditTerms&&p.currency===currency&&<span className="r3mo-muted">{c.electricitySentLocked}</span>
            :p.byHand&&p.state!=='deducted'?null:p.state==='unbilled'&&editable&&p.currency===currency?<button className="r3mo-text" type="button" disabled={busy||confirm||uploadsPending||!!conflict} onClick={()=>void addElectricity(p.registrationId)}>{c.electricityAdd}</button>
