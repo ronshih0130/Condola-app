@@ -90,6 +90,7 @@ export function roomFactsSql(o:Options) {
   // fields and lease precedence. The outer property id is fixed SQL, not input.
   // "leaseKey": under row security a cast from text inside "people" keeps PostgreSQL from finding a lease's people by its
   // number; it then reads the whole company's for every room.
+  // "OFFSET 0" in "people" looks each person up once per lease party; without it PostgreSQL goes through all contacts first.
   const roomSql=PROPERTY_ROOMS_SQL.replaceAll("$2::uuid","p0.id");
   return `WITH facts AS MATERIALIZED (
     SELECT p0.id::text AS property,p0.name AS "propertyName",${propertyAddressDisplaySql("p0")} AS address,

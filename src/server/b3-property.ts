@@ -50,6 +50,7 @@ export const PROPERTY_SQL = `SELECT p.id::text,p.name,p.archived_at IS NOT NULL 
 // One row per rentable target, no pagination cap and no lease-party fan-out.
 // "rentedToday": the shared rule of every 「出租 x／y」. The lease of the row stays the selected one, also after its tenant has left.
 // Address belongs to property, floor to unit, owner to property, not to each room.
+// "OFFSET 0" under "tenantReady" looks each person up once per lease party; without it PostgreSQL goes through all contacts first.
 export const PROPERTY_ROOMS_SQL = `WITH targets AS (
  ${propertyTargetsSql("$1", "$2::uuid")}
 )
