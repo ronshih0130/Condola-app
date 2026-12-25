@@ -603,25 +603,27 @@ test("a registration without stored days has nothing to compare: neither planner
   for (const [call, name] of both) assert.deepEqual(await electricity(call), [["ready", "150000", null]], name);
 });
 
+/** As right after an import: many leases with registered electricity, and no statistics yet. */
+async function seed(count: number) {
+  const at = await home();
+  await h.db.query("INSERT INTO units(org_id,property_id,label,rental_mode,electricity_method) SELECT $1,$2,'S'||n,'whole_unit','even' FROM generate_series(1,$3::int) n", [ORG_ID, at.property, count]);
+  const of = "FROM leases l WHERE l.org_id=$1 AND l.property_id=$2";
+  await h.db.query("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor) SELECT org_id,property_id,id,id,'active','imported','2026-11-16','TWD',1000000 FROM units WHERE org_id=$1 AND property_id=$2 AND label LIKE 'S%'", [ORG_ID, at.property]);
+  await h.db.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) SELECT l.org_id,l.id,(SELECT id FROM contacts WHERE org_id=$1 AND user_id=$3 AND is_tenant LIMIT 1),'primary' ${of}`, [ORG_ID, at.property, USERS.tenant]);
+  await h.db.query(`INSERT INTO meters(org_id,property_id,unit_id,utility,payer,split_method,rate_source,rate_minor_per_unit) SELECT l.org_id,l.property_id,l.unit_id,'electricity','tenant','even','fixed_rate',500 ${of}`, [ORG_ID, at.property]);
+  await h.db.query("INSERT INTO utility_bills(org_id,meter_id,period_start,period_end,currency,total_usage,total_amount_minor) SELECT org_id,id,'2026-11-01','2026-11-30','TWD',600,300000 FROM meters WHERE org_id=$1 AND property_id=$2", [ORG_ID, at.property]);
+  await h.db.query(`INSERT INTO utility_allocation_runs(org_id,meter_id,unit_id,utility_bill_id,period_start,period_end,split_method,rate_source,currency,total_usage,rate_minor_per_unit,total_amount_minor,status,approved_by,approved_at)
+    SELECT b.org_id,b.meter_id,m.unit_id,b.id,b.period_start,b.period_end,'even','fixed_rate','TWD',600,500,300000,'approved',$3,now() FROM utility_bills b JOIN meters m ON m.id=b.meter_id WHERE m.org_id=$1 AND m.property_id=$2`, [ORG_ID, at.property, USERS.admin]);
+  await h.db.query(`INSERT INTO utility_allocation_lines(org_id,run_id,lease_id,share_ratio,allocated_usage,amount_minor,bearer,days_occupied,explanation)
+    SELECT r.org_id,r.id,l.id,1,0,150000,'tenant',15,'{"method":"even","from":"2026-11-16","to":"2026-11-30"}' FROM utility_allocation_runs r JOIN leases l ON l.unit_id=r.unit_id WHERE l.org_id=$1 AND l.property_id=$2`, [ORG_ID, at.property]);
+  await h.db.query(`INSERT INTO app.j32_electricity_registrations(org_id,lease_id,run_id,allocation_line_id,period_start,period_end,amount_minor,currency,calculation,registered_by)
+    SELECT al.org_id,al.lease_id,al.run_id,al.id,'2026-11-16','2026-11-30',150000,'TWD','{"kwh":"0","method":"even","shared":true,"days":15}',$3 FROM utility_allocation_lines al JOIN leases l ON l.id=al.lease_id WHERE l.org_id=$1 AND l.property_id=$2`, [ORG_ID, at.property, USERS.admin]);
+  return at.property;
+}
+
 test("rows read for one lease don't grow with the company, for the planner and for one bill", async (t) => {
   await fullBill(true);
   const c = await change("2026-11-15", "2026-11-16", true); await register(c.at, NOV, 3000);
-  /** As right after an import: many leases with registered electricity, and no statistics yet. */
-  const seed = async (count: number) => {
-    const at = await home();
-    await h.db.query("INSERT INTO units(org_id,property_id,label,rental_mode,electricity_method) SELECT $1,$2,'S'||n,'whole_unit','even' FROM generate_series(1,$3::int) n", [ORG_ID, at.property, count]);
-    const of = "FROM leases l WHERE l.org_id=$1 AND l.property_id=$2";
-    await h.db.query("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor) SELECT org_id,property_id,id,id,'active','imported','2026-11-16','TWD',1000000 FROM units WHERE org_id=$1 AND property_id=$2 AND label LIKE 'S%'", [ORG_ID, at.property]);
-    await h.db.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) SELECT l.org_id,l.id,(SELECT id FROM contacts WHERE org_id=$1 AND user_id=$3 AND is_tenant LIMIT 1),'primary' ${of}`, [ORG_ID, at.property, USERS.tenant]);
-    await h.db.query(`INSERT INTO meters(org_id,property_id,unit_id,utility,payer,split_method,rate_source,rate_minor_per_unit) SELECT l.org_id,l.property_id,l.unit_id,'electricity','tenant','even','fixed_rate',500 ${of}`, [ORG_ID, at.property]);
-    await h.db.query("INSERT INTO utility_bills(org_id,meter_id,period_start,period_end,currency,total_usage,total_amount_minor) SELECT org_id,id,'2026-11-01','2026-11-30','TWD',600,300000 FROM meters WHERE org_id=$1 AND property_id=$2", [ORG_ID, at.property]);
-    await h.db.query(`INSERT INTO utility_allocation_runs(org_id,meter_id,unit_id,utility_bill_id,period_start,period_end,split_method,rate_source,currency,total_usage,rate_minor_per_unit,total_amount_minor,status,approved_by,approved_at)
-      SELECT b.org_id,b.meter_id,m.unit_id,b.id,b.period_start,b.period_end,'even','fixed_rate','TWD',600,500,300000,'approved',$3,now() FROM utility_bills b JOIN meters m ON m.id=b.meter_id WHERE m.org_id=$1 AND m.property_id=$2`, [ORG_ID, at.property, USERS.admin]);
-    await h.db.query(`INSERT INTO utility_allocation_lines(org_id,run_id,lease_id,share_ratio,allocated_usage,amount_minor,bearer,days_occupied,explanation)
-      SELECT r.org_id,r.id,l.id,1,0,150000,'tenant',15,'{"method":"even","from":"2026-11-16","to":"2026-11-30"}' FROM utility_allocation_runs r JOIN leases l ON l.unit_id=r.unit_id WHERE l.org_id=$1 AND l.property_id=$2`, [ORG_ID, at.property]);
-    await h.db.query(`INSERT INTO app.j32_electricity_registrations(org_id,lease_id,run_id,allocation_line_id,period_start,period_end,amount_minor,currency,calculation,registered_by)
-      SELECT al.org_id,al.lease_id,al.run_id,al.id,'2026-11-16','2026-11-30',150000,'TWD','{"kwh":"0","method":"even","shared":true,"days":15}',$3 FROM utility_allocation_lines al JOIN leases l ON l.id=al.lease_id WHERE l.org_id=$1 AND l.property_id=$2`, [ORG_ID, at.property, USERS.admin]);
-  };
   const all = await home(), whole = await lease(all, { start: "2025-12-01" }); await register(all, NOV, 3000);
   const measure = async (who: string) => {
     const wanted = (await planned(who))!.digest, result: Record<string, { rows: number; ms: number; tables: [string, number][] }> = {};
@@ -630,6 +632,7 @@ test("rows read for one lease don't grow with the company, for the planner and f
       const client = args ? await h.begin("admin") : h.db;
       if (!args) await client.query("BEGIN; SELECT set_config('request.jwt.claim.role','service_role',true)");
       try {
+        await client.query("SET LOCAL jit=off"); // As on staging.
         const read = async () => new Map((await client.query("SELECT relname::text AS t, coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0) AS v FROM pg_stat_xact_all_tables WHERE schemaname IN ('public','app')")).rows.map((r) => [r.t as string, Number(r.v)]));
         const before = await read(), start = performance.now();
         if (args) assert.equal((await h.call(client, "j32_full_bill_issue", [...args])).status, "created");
@@ -644,7 +647,7 @@ test("rows read for one lease don't grow with the company, for the planner and f
   /** Every lease of the company at once, as the page asks. */
   const page = async () => {
     const ids = (await many<{ id: string }>("SELECT id::text FROM leases WHERE org_id=$1 AND status='active'", [ORG_ID])).map((r) => r.id);
-    await h.db.query("BEGIN; SELECT set_config('request.jwt.claim.role','service_role',true)");
+    await h.db.query("BEGIN; SET LOCAL jit=off; SELECT set_config('request.jwt.claim.role','service_role',true)");
     try { const start = performance.now(); await h.db.query("SELECT * FROM app.j32_full_bill_plans($1,$2::uuid[],$3::date,'2026-12-24'::date)", [ORG_ID, ids, JANUARY]); return [ids.length, Math.round(performance.now() - start)]; } finally { await h.db.query("ROLLBACK"); }
   };
   // Rows are compared with statistics: without them PostgreSQL chooses anew from run to run, and may read a small table once for each row.
@@ -676,6 +679,30 @@ test("rows read for one lease don't grow with the company, for the planner and f
     for (const at of [fresh, large]) assert.ok(at[name].ms < 2000, name);
   }
   for (const [n, ms] of Object.values(pages)) assert.ok(n > 600 && ms < 5000, JSON.stringify(pages));
+});
+
+test("rows read and time for a whole company of 60, 200, 600 and 1,200 leases, with and without this migration", async (t) => {
+  await fullBill(true);
+  const undo = readFileSync("scripts/rollback/20261231235855_even_split_by_days.sql", "utf8").replace(/^(BEGIN|COMMIT);$/gm, "");
+  const properties: string[] = []; let made = 0;
+  for (const size of [60, 200, 600, 1200]) {
+    properties.push(await seed(size - made)); made = size; await h.db.query("ANALYZE");
+    const ids = (await many<{ id: string }>("SELECT id::text FROM leases WHERE property_id=ANY($1::uuid[]) ORDER BY id", [properties])).map((r) => r.id);
+    assert.equal(ids.length, size);
+    const read = async (wanted: string[], before: boolean) => {
+      await h.db.query("BEGIN; SET LOCAL jit=off; SELECT set_config('request.jwt.claim.role','service_role',true)");
+      try {
+        if (before) await h.db.query(undo);
+        const count = async () => Number((await many<{ n: string }>("SELECT coalesce(sum(coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0)),0)::text AS n FROM pg_stat_xact_all_tables WHERE schemaname IN ('public','app')", []))[0].n);
+        const from = await count(), start = performance.now();
+        const plans = await h.db.query("SELECT * FROM app.j32_full_bill_plans($1,$2::uuid[],$3::date,'2026-12-24'::date)", [ORG_ID, wanted, JANUARY]);
+        const ms = Math.round(performance.now() - start);
+        assert.ok(plans.rows.length > 0);
+        return { bills: plans.rows.length, rows: await count() - from, ms };
+      } finally { await h.db.query("ROLLBACK"); }
+    };
+    t.diagnostic(`${size} leases ${JSON.stringify({ company: await read(ids, false), companyBefore: await read(ids, true), one: await read(ids.slice(0, 1), false), oneBefore: await read(ids.slice(0, 1), true) })}`);
+  }
 });
 
 test("the undo brings the reviewed functions back; the migration applies again and changes no right", async () => {

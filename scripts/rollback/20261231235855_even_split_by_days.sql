@@ -108,7 +108,7 @@ DO $undo$
 DECLARE fn regprocedure := 'app.j32_full_bill_plans(uuid,uuid[],date,date)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> '47822d188eb6472efdf7e341040d989e' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans differs from the reviewed text'; END IF;
+  IF md5(body) <> '27d814769bd08c1a1efd702df88a5b52' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans differs from the reviewed text'; END IF;
   amended := body;
   amended := replace(amended, $old$AND g.own_start = g.period_start AND g.own_end = g.period_end
 $old$, $new$AND g.run_start = g.period_start AND g.run_end = g.period_end
@@ -140,7 +140,7 @@ $new$);
   FROM (SELECT array_agg(DISTINCT c.unit_id) AS units, min(c.run_start) AS from_day, max(c.run_end) AS to_day FROM counted_spaces c HAVING count(*) > 0) a
   CROSS JOIN LATERAL app.electricity_stays(p_org, a.units, a.from_day, a.to_day) s
   -- Counted, not EXISTS: PostgreSQL would read the whole table for that.
-  WHERE (SELECT count(*) FROM public.lease_parties p WHERE p.lease_id = s.lease_id AND p.role = 'primary') > 0
+  WHERE (SELECT count(*) FROM public.lease_parties p WHERE p.org_id = p_org AND p.lease_id = s.lease_id AND p.role = 'primary') > 0
 ), changed_runs AS MATERIALIZED (
   -- The rule of app.j32_changed_days for all runs at once: a lease has other days than the run counted. app.j32_electricity_on_bill decides.
   SELECT DISTINCT d.run_id FROM (
