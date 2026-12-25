@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mgt202, monthList, moveOutLineText, moveOutNoticeText, recordMoveOutLabel } from "../i18n/lanes/brand-v3-mgt202";
+import { mgt202, monthList, moveOutElectricityWords, moveOutLineText, moveOutNoticeText, recordMoveOutLabel } from "../i18n/lanes/brand-v3-mgt202";
 import { billRunsTo, moveOutLines, moveOutProblem, moveOutRemovalLines, type MoveOutFacts } from "./move-out-date";
 
 const base: MoveOutFacts = { version: "v", today: "2026-12-22", startDate: "2026-01-10", endDate: "2027-06-30", ended: false, day: null, planned: null, tenantNotice: false, blocked: null,
@@ -27,7 +27,7 @@ test("MGT-202-AC3: a billed month stays whole, never suggests voiding, and later
   const covers = [whole("2026-12", 31), whole("2027-01", 31, "unpaid"), whole("2027-02", 28, "void"), whole("2027-03", 31, "written_off")];
   const kept = "12 月的帳單已以整月開立，不會更動。之後不再開立帳單。";
   assert.deepEqual(text({ covers, unpaid: 1 }, "2026-12-15"), [kept, electricity("11、12"), refund, "2027 年 1 月的帳單也已開立，不會自動取消。",
-    "租客還有 1 張帳單未繳。租約結束後，租客無法在租多啦回報繳款，請自行聯絡租客。", free("2026-12-16")]);
+    "租客還有 1 張帳單未繳。租約結束後，已加入的租客仍可在租多啦回報繳款。", free("2026-12-16")]);
   assert.deepEqual(text({ covers: [covers[0]] }, "2026-12-31"), [kept, electricity("11、12"), free("2027-01-01")], "the last day leaves no difference");
   // Its electricity goes on the next bill, unless a bill has it already.
   for (const over of [{ electricity: false }, { electricityTo: "2026-12-31" }]) assert.deepEqual(text({ covers: [covers[0]], ...over }, "2026-12-15"), [kept, refund, free("2026-12-16")]);
@@ -38,7 +38,7 @@ test("MGT-202-AC3: a billed month stays whole, never suggests voiding, and later
   assert.equal(text({ covers: [covers[0], whole("2027-01", 31)], stopBills: true }, "2026-12-15")[3], "2027 年 1 月的帳單也已開立，不會自動取消。", "nothing left to stop collecting");
   assert.equal(text({ covers: [whole("2026-10", 31), whole("2026-11", 30), whole("2026-12", 31), whole("2027-01", 31)] }, "2026-10-15")[3], "11、12 月、2027 年 1 月的帳單也已開立，不會自動取消。");
   assert.equal(text({ unpaid: 2, reminders: true, electricity: false }, "2026-12-15")[1],
-    "租客還有 2 張帳單未繳。租約結束後，租客無法在租多啦回報繳款，請自行聯絡租客。搬離日過後，系統不會再自動提醒。");
+    "租客還有 2 張帳單未繳。租約結束後，已加入的租客仍可在租多啦回報繳款。搬離日過後，系統不會再自動提醒，請自行提醒租客。");
   assert.doesNotMatch(text({ covers, unpaid: 1 }, "2026-12-15").join(), /作廢/);
 });
 
@@ -96,6 +96,26 @@ test("MGT-202-AC3: every month whose electricity no later bill takes is named", 
   // November's bill is still to come; December has none for good.
   assert.equal(line({ covers: billed.slice(0, 1), deadMonths: ["2026-12"], electricityTo: "2026-09-30" }), noBill("11、12"));
   assert.equal(line({ startDate: "2026-12-05", covers: [{ from: "2026-12-05", to: "2026-12-31", state: "paid" }] }), electricity("12"), "not before the lease");
+});
+
+test("MGT-170-AC8: with 退租結算 on, electricity that no bill takes is taken there; every other sentence stays", () => {
+  assert.deepEqual(moveOutElectricityWords("zh-TW"), { bill: "{month} 月的電費不會列入這張帳單，請在退租結算處理。", noBill: "{month} 月的電費請在退租結算處理。" });
+  assert.deepEqual(moveOutElectricityWords("en"), { bill: "Electricity used in {month} won't be on this bill. Please add it to the move-out settlement.",
+    noBill: "Please handle electricity used in {month} in the move-out settlement." });
+  const seen = new Set<boolean>();
+  const billed = [whole("2026-10", 31), whole("2026-11", 30), whole("2026-12", 31)];
+  for (const over of [{}, { covers: billed }, { covers: billed, unpaid: 1, tenantTold: true }, { covers: billed.slice(0, 1), deadMonths: ["2026-12"] }, { electricity: false }, { monthly: false }] as Partial<MoveOutFacts>[]) {
+    for (const line of moveOutLines({ ...base, ...over }, "2026-12-15")) {
+      const off = moveOutLineText(line, base), on = moveOutLineText(line, base, true);
+      assert.equal(moveOutLineText(line, base, false), off);
+      if (line.key === "electricity") {
+        const months = line.months.map(month => Number(month.slice(5))).join("、"); seen.add(line.bill);
+        assert.deepEqual([off, on], line.bill ? [electricity(months), `${months} 月的電費不會列入這張帳單，請在退租結算處理。`]
+          : [noBill(months), `${months} 月的電費請在退租結算處理。`]);
+      } else assert.equal(on, off, line.key);
+    }
+  }
+  assert.equal(seen.size, 2, "with and without a bill");
 });
 
 test("MGT-202-AC3: a month without the payment day gets no bill, so none is promised", () => {

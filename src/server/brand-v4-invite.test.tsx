@@ -25,7 +25,7 @@ function load(file: string, mocks: Record<string, unknown>, rest: (name: string)
 async function invitation() {
   const row: Record<string, unknown> = { kind: "tenant", status: "pending", unexpired: true, expires_at: new Date(Date.now() + 60_000), email: "lin@example.test",
     contact_email: null, org_id: "org", environment: "live", role: null, firm: CO, inviter: "Inviter", brand_v2: true, brand_v3: true, brand_v4: undefined };
-  const now = { row, locked: false, trip: 1, line: true, card: true, elsewhere: false, agent: PHONE, places: ["中山路 1 號 302 室"], signing: null as null | object,
+  const now = { row, locked: false, trip: 1, line: true, card: true, elsewhere: false, colleague: false, agent: PHONE, places: ["中山路 1 號 302 室"], signing: null as null | object,
     session: null as null | { userId: string; email: string }, sql: [] as string[] };
   const connection = { query: async (sql: string) => { now.sql.push(sql); return sql.includes("FROM invitations i") ? { rows: [{ ...row }], rowCount: 1 } : { rows: [], rowCount: 0 }; } };
   const auth = load("./auth.ts", { "./db": { withClient: async (work: (c: typeof connection) => Promise<unknown>) => work(connection) },
@@ -39,7 +39,7 @@ async function invitation() {
     "@/server/session": { readSession: async () => now.session, requestPrefs: async () => ({ locale: "zh-TW" }) },
     "@/server/invite-identity": { describeInviteIdentity: async () => ({ places: now.places }), ownerInviteProperties: async () => now.places },
     "@/server/signing-invite": { describeInviteSigning: async () => now.signing },
-    "@/server/line/tenant-entry": { lineInviteEntry: async () => now.line ? { persona: row.kind, orgId: "org" } : null, signedInElsewhere: async () => now.elsewhere },
+    "@/server/line/tenant-entry": { lineInviteEntry: async () => now.line ? { persona: row.kind, orgId: "org" } : null, signedInElsewhere: async () => now.elsewhere, signedInAsStaff: async () => now.colleague },
     "@/server/line/card-gate": { lineCardEnabled: async () => now.card },
     "@/server/line/invite-handoff": { handoffSecretReady: () => true },
     "@/server/auth-actions": { actionAccept: async () => {}, actionAcceptInviteV3: async () => {} },
@@ -129,6 +129,28 @@ test("signed in as somebody else: the same way out, and neither Email", async ()
   assert.deepEqual(controls(after), controls(before));
   assert.match(after, /你目前登入的是另一個帳號。請先登出，再繼續加入安居物業。/);
   assert.doesNotMatch(after, /example\.test|<input/);
+});
+
+test("PLT-76-AC13 signed in as a colleague: another Email after signing out, or the company corrects the invitation", async () => {
+  const { now, show } = await invitation();
+  now.session = { userId: "u", email: "lin@example.test" }; now.colleague = true;
+  for (const v4 of [undefined, true]) for (const [kind, name] of [["tenant", "租客"], ["owner", "屋主"]]) {
+    Object.assign(now.row, { brand_v4: v4, kind, email: "lin@example.test" });
+    const fixed = await show();
+    assert.match(fixed, new RegExp(`<p data-testid="portal-other-account">你目前使用的是管理方帳號，暫時無法用同一個帳號加入為${name}。請聯絡安居物業更正邀請的 Email。更正後請使用新的邀請連結。</p>`));
+    assert.doesNotMatch(fixed, /<form|<button|<input|example\.test/);
+    now.row.email = "";
+    const open = await show();
+    assert.match(open, new RegExp(`你目前使用的是管理方帳號，暫時無法用同一個帳號加入為${name}。請改用其他 Email 加入，邀請仍然有效。</p><p[^>]*>將先登出目前的帳號。</p><form action="/api/auth/sign-out\\?next=[^"]*" method="post"><button[^>]*>改用其他 Email</button></form>`));
+    assert.doesNotMatch(open, /<input|example\.test/);
+    // After the right password on this page.
+    now.colleague = false; now.session = null;
+    const refused = await show({ mode: "signin", error: "staff_account" });
+    assert.match(refused, new RegExp(`role="alert"[^>]*>你目前使用的是管理方帳號，暫時無法用同一個帳號加入為${name}。請改用其他 Email 加入，邀請仍然有效。</div><button[^>]*>改用其他 Email</button>`));
+    now.row.email = "lin@example.test";
+    assert.doesNotMatch(await show({ mode: "signin", error: "staff_account" }), /改用其他 Email/);
+    now.colleague = true; now.session = { userId: "u", email: "lin@example.test" };
+  }
 });
 
 test("a dead link and a lost window know no company, so they follow the site-wide switch and name nobody", async () => {

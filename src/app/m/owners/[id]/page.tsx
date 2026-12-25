@@ -25,6 +25,8 @@ import { isUuid } from "@/server/repair-rules";
 import { getSession } from "@/server/session";
 import Link from "@/components/link";
 import { brandV3CustodianCopy } from "@/i18n/lanes/brand-v3-custodian";
+import { OwnerV4 } from "@/components/v4/owners";
+import { pageBrandV4 } from "@/server/brand-v4";
 
 export const dynamic = "force-dynamic";
 
@@ -33,7 +35,7 @@ export default async function EditOwnerPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ error?: string; try?: string }>;
+  searchParams: Promise<{ error?: string; try?: string; edit?: string }>;
 }) {
   await requireCurrentConsent(undefined, "page");
   const { id } = await params;
@@ -68,6 +70,23 @@ export default async function EditOwnerPage({
     withdrawn: invite.withdrawn && (!card || card.state === "none"),
     canInvite: staffInviter && can(session, "leases.edit"),
   };
+  // Brand 4.0: the same reads and parts; the form opens in a panel, also after a refusal, whose reason stands above its fields.
+  if (await pageBrandV4(session.orgId)) {
+    const joined = card ? card.state === "joined" : null;
+    const inviteCard = cardData ? <InviteCardV3 key={`owner:${owner.id}`} kind="owner" contactId={owner.id} title={inviteCardCopy(session.locale).ownerTitle} name={owner.name} data={cardData}
+      requestId={randomUUID()} locale={session.locale} /> : null;
+    return <OwnerV4 key={`${owner.id}:${invite.revision}:${query.try ?? ""}`} owner={owner} joined={joined} billing={Boolean(billing)} locale={session.locale}
+      homes={properties.filter(property => owner.propertyIds.includes(property.id)).map(property => ({ id: property.id, name: property.name, address: property.address_display }))}
+      editing={query.edit === "1" || Boolean(query.error)}
+      invite={<>{/* eslint-disable-next-line @next/next/no-css-tags */}
+        <link rel="stylesheet" href="/brand/v3/invite-card.css" /><OwnerInviteArea {...inviteArea}>
+        {join && (join.joined || inviteCard) ? <JoinCardV3 card={join} kind="owner" contactId={owner.id} name={owner.name} live={!join.joined && cardData?.state !== "none"}>{inviteCard}</JoinCardV3>
+          : inviteCard ?? (staffInviter ? <><PortalInviteButton key={owner.id} kind="owner" contactId={owner.id} activated={joined === true || !owner.invitePending && await portalLoginReady(owner.user_id)} reinviting={inviteArea.withdrawn} />
+            {joined ? null : <PortalResendEntry session={session} kind="owner" contactId={owner.id} />}</> : null)}
+      </OwnerInviteArea></>}
+      form={<><ErrorBanner t={t} error={query.error} /><OwnerForm key={owner.id} t={t} action={actionCorrectOwner} notificationLabel={notificationLabel} ownerInviteOpen={invite.open && cardData?.state !== "none"} ownerId={owner.id}
+        name={owner.name} email={owner.email ?? ""} phone={owner.phone ?? ""} properties={properties.map(({ id, name }) => ({ id, name }))} selected={owner.propertyIds} look="v4" /></>} />;
+  }
   if (cardData) {
     const c = inviteCardCopy(session.locale);
     return (

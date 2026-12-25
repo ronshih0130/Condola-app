@@ -594,6 +594,7 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/components/repair-thread": { RepairThread: stub("repair-thread") },
     // MGT-207: each message with its sender and time, and the line for a shared lease, are not behind the flag; this lease has no conversation and no roommate.
     "@/components/conversation": { ConversationMessages: () => null }, "@/i18n/lanes/brand-v3-messages": {},
+    "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/messages": {},
     "@/server/conversations": { conversationMessages: () => assert.fail("no conversation to read"), sharesLease: async () => false },
     "@/components/line-join-notice": { LineJoinNotice: stub("line-join-notice") },
     "@/components/v3/illustrations": { Illustration: stub("illustration") },
@@ -1226,6 +1227,8 @@ async function runGatePage(source: string, page: GatePage, sc: PageScenario) {
         return true;
       });
     } },
+    // Brand 4.0 draws a page of its own when it is on (brand-v4*.test.tsx, shell-v3.test.tsx). OFF, which this test runs, everything stays as it was.
+    "@/server/brand-v4": { pageBrandV4: async () => false },
     "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: (...args: unknown[]) => {
       calls.push(`item-flag:${args.length}:${String(args[0])}`);
       return maintUnitAssignEnabledForOrg(args[0] as string, async () => {
@@ -1467,7 +1470,7 @@ test("MGT-169 帳單預覽 layout + page: OFF, a failed lookup, or a refused rol
     const stub = () => null;
     const Layout = compile(read("src/app/m/layout.tsx"), {
       "@/i18n/lanes/brand-v3": { shellTodayTitle: () => "" }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("brand"); return true; } },
-      "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { loadQuickActions: async () => [] },
+      "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { loadQuickActions: async () => [] }, "@/server/staff-bell-v4": { staffBellV4: async () => false },
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => false },
       "next/headers": { headers: async () => ({ get: () => path }), cookies: async () => { calls.push("cookies"); return { get: () => undefined }; } },
       "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); }, redirect: (to: string) => { calls.push(`redirect:${to}`); throw new Error("NEXT_REDIRECT"); } },
@@ -2433,6 +2436,7 @@ async function runManagerLayout(source: string, path: string, session: Record<st
     ["@/components/v3/shell/manager-shell", { ManagerShellV3: () => null }],
     // B-074 R6-FAB: pure, from the session already admitted (no read).
     ["@/server/b074-quick-action-access", { loadQuickActions: async () => [] }],
+    ["@/server/staff-bell-v4", { staffBellV4: async () => false }],
     ["@/components/chrome", { Sidebar: () => null, TaskPanel: () => null }],
     ["@/components/b056-trial-banner", { TrialBanner: () => null }],
   ]);
@@ -3281,17 +3285,21 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
  const {makeT}=await import("../i18n");
  const format=await import("./format");
  const money=await import("./money");
- for(const status of ["posted","approved"] as const)for(const deductedFromDeposit of [true,false]){
+ const utilityPost=await import("./utility-post");
+ const zh=j32Copy("zh-TW"),asToday="電費已記入租客本期帳單";
+ // MGT-170-AC8: a part names its amount; after registering, the sentence follows where the electricity goes (null: complete bills are off).
+ for(const status of ["posted","approved"] as const)for(const [deductedFromDeposit,deductedMinor,goesTo,sentence] of [
+  [true,undefined,null,asToday],[false,undefined,"bill",zh.registered.bill],[true,"42000","settlement",zh.registered.settlement]] as const){
   const noop=()=>null;
   const detail={run:{id:ORG,unit_id:ORG,property_id:ORG,property_name:"A",unit_label:"A",currency:"TWD",status,period_start:"2030-11-01",period_end:"2030-11-30"},correctionSpaces:[],correctionAvailable:false,
-   lines:[{id:ORG,bearer:"tenant",tenant:"Synthetic Tenant",description:"電費",amount:"861",deductedFromDeposit}],adjustments:{publicKwhMilli:0,billGapWarn:false,publicAmountMinor:0,billGapMinor:0,remainderMinor:0}};
+   lines:[{id:ORG,bearer:"tenant",tenant:"Synthetic Tenant",description:"電費",amount:"861",deductedFromDeposit,deductedMinor}],adjustments:{publicKwhMilli:0,billGapWarn:false,publicAmountMinor:0,billGapMinor:0,remainderMinor:0}};
   const mod=compile(read("src/app/m/rent/utilities/page.tsx"),{
    "@/components/management-empty-state":{ManagementEmptyState:noop}, "@/server/consent-gate":{requireCurrentConsent:async()=>null},
    "@/components/link":{default:({children}:{children:React.ReactNode})=><span>{children}</span>},"next/server":{connection:async()=>{}},
    "@/i18n/lanes/brand-v3-j32":{j32Copy},"@/i18n":{makeT},"@/i18n/record-archive":{archiveCopy:()=>({})},
    "@/components/ui":{ErrorBanner:noop,PageHeader:noop},"@/server/actions":{actionPrepareUtility:noop,actionVoidUtility:noop},
    "@/server/brand-v2":{brandV2EnabledForOrg:async()=>true},"@/components/utility-confirm":{PendingSubmit:noop,UtilityConfirmForm:()=><span data-testid="synthetic-confirm"/>},
-   "@/components/utility-unit-select":{UtilityUnitSelect:noop},"@/server/format":format,"@/server/money":money,
+   "@/components/utility-unit-select":{UtilityUnitSelect:noop},"@/server/format":format,"@/server/money":money,"@/server/utility-post":utilityPost,
    "@/server/perms":{can:()=>true},"@/server/session":{getSession:async()=>({orgId:ORG,locale:"zh-TW"})},
    // MGT-198 is 3.0 only: outside it the reader gives null and the page shows nothing new.
    "@/components/v3/m/utilities/taipower-form":{TaipowerChoice:noop},"@/components/v3/m/utilities/taipower-panel":{TaipowerPanel:noop},
@@ -3301,10 +3309,12 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
    "@/components/v3/m/utilities/electricity-fields":{ElectricityFields:noop},"@/i18n/lanes/brand-v3-electricity-again":{againCopy:()=>({})},"@/server/utility-correction":{registeredMonth:async()=>null,electricityReview:async()=>null},
    "@/components/v3/m/utilities/reading-refusal":{ReadingRefusal:noop,readingRefusal:()=>false},
    "@/i18n/lanes/brand-v3-reading":{readingCopy:()=>({})},"@/server/utility-last-reading":{readingView:async()=>null},
-   "@/server/utility-posting":{listUtilityBoard:async()=>({spaces:[],runs:status==="approved"?[{...detail.run,property_name:"Synthetic board"}]:[],page:1,runPage:1,hasMore:false,runHasMore:false}),utilityRunDetail:async()=>detail},
+   "@/server/utility-posting":{listUtilityBoard:async()=>({spaces:[],runs:status==="approved"?[{...detail.run,property_name:"Synthetic board"}]:[],page:1,runPage:1,hasMore:false,runHasMore:false}),utilityRunDetail:async()=>detail,registeredElectricityGoesTo:async()=>goesTo},
   });
-  const jsx=await (mod.default as (p:unknown)=>Promise<React.ReactElement>)({searchParams:Promise.resolve({run:ORG,month:"2030-11"})});
+  const jsx=await (mod.default as (p:unknown)=>Promise<React.ReactElement>)({searchParams:Promise.resolve({run:ORG,month:"2030-11",saved:"posted"})});
   const html=renderToStaticMarkup(jsx);assert.match(html,/data-testid="utility-share"/);assert.equal(html.includes("已用押金扣抵"),deductedFromDeposit);
+  assert.equal(html.includes("已用押金扣抵 NT$420"),deductedMinor==="42000");
+  for(const text of [asToday,zh.registered.bill,zh.registered.settlement])assert.equal(html.includes(text),status==="posted"&&text===sentence,text);
   assert.equal(html.includes("Synthetic board"),status==="approved");
   assert.equal(html.includes('data-testid="synthetic-confirm"'),status==="approved");
  }

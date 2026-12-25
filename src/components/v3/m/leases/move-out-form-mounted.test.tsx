@@ -12,10 +12,10 @@ const source = `
   import { MoveOutForm } from "./src/components/v3/m/leases/move-out-form";
   window.calls = [];
   const action = input => new Promise((resolve, reject) => window.calls.push({ input, resolve, reject }));
-  window.mount = facts => createRoot(document.getElementById("root")).render(
-    <section className="v3-lease-card"><MoveOutForm leaseId="${LEASE}" idempotencyKey="${KEY}" action={action} facts={facts} /></section>);
+  window.mount = (facts, settlementOn = false) => createRoot(document.getElementById("root")).render(
+    <section className="v3-lease-card"><MoveOutForm leaseId="${LEASE}" idempotencyKey="${KEY}" action={action} facts={facts} settlementOn={settlementOn} /></section>);
 `;
-type W = { calls: { input: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: unknown) => void }[]; mount: (facts: unknown) => void };
+type W = { calls: { input: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: unknown) => void }[]; mount: (facts: unknown, settlementOn?: boolean) => void };
 const base: MoveOutFacts = { version: "v1", today: "2026-12-22", startDate: "2026-01-10", endDate: "2027-06-30", ended: false, day: null, planned: null, tenantNotice: false, blocked: null,
   monthly: true, fullBill: true, electricity: true, electricityTo: null, billable: true, dueDay: 5, covers: [], deadMonths: [], unpaid: 0, tenantTold: true, reminders: false, stopBills: false, autoEnds: true, nextLease: false };
 
@@ -34,7 +34,7 @@ test("MGT-202 form mounted: names the bills while typing, keeps what was typed i
   assert.doesNotMatch(bundle.outputFiles[0].text, /pg_advisory|mgt202_notify/, "no server code in the browser bundle");
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());
-  const open = async (over: Partial<MoveOutFacts> = {}) => {
+  const open = async (over: Partial<MoveOutFacts> = {}, settlementOn = false) => {
     const page = await browser.newPage({ viewport: { width: 390, height: 900 } });
     await page.route("**/*", route => {
       const file = `public${new URL(route.request().url()).pathname}`;
@@ -43,7 +43,7 @@ test("MGT-202 form mounted: names the bills while typing, keeps what was typed i
     });
     await page.goto("http://127.0.0.1/m/leases/x?edit=moveout");
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
-    await page.evaluate(facts => (window as unknown as W).mount(facts), { ...base, ...over });
+    await page.evaluate(([facts, on]) => (window as unknown as W).mount(facts, on), [{ ...base, ...over }, settlementOn] as const);
     return page;
   };
   type Page = Awaited<ReturnType<typeof open>>;
@@ -96,7 +96,7 @@ test("MGT-202 form mounted: names the bills while typing, keeps what was typed i
     await expect(page.getByRole("alert")).toHaveText("這份租約或帳單剛才有變動，因此尚未儲存。請確認目前的內容後，再重新修改。");
     await expect(page.getByLabel("搬離日", { exact: true })).toHaveValue("2026-12-18");
     await expect(effects(page)).toHaveText(["12 月的帳單已以整月開立，不會更動。之後不再開立帳單。", "11、12 月的電費不會列入這張帳單，目前也無法另外開立帳單。請自行與租客結清。", "如需退還差額，請自行與租客結清，目前無法在租多啦記錄。",
-      "租客還有 1 張帳單未繳。租約結束後，租客無法在租多啦回報繳款，請自行聯絡租客。", told, free("2026-12-19")]);
+      "租客還有 1 張帳單未繳。租約結束後，已加入的租客仍可在租多啦回報繳款。", told, free("2026-12-19")]);
     // Another lease has these days: named with a link, and the day stays.
     await save(page).click();
     await expect.poll(async () => (await calls(page)).length).toBe(2);
@@ -143,6 +143,17 @@ test("MGT-202 form mounted: names the bills while typing, keeps what was typed i
     await expect.poll(async () => (await calls(page)).length).toBe(2);
     await answer(page, 1, { state: "saved", day: null });
     await expect(page).toHaveURL(`http://127.0.0.1/m/leases/${LEASE}?saved=moveout-removed#lease-terms`);
+    await page.close();
+  });
+
+  await t.test("MGT-170-AC8: with 退租結算 on, the electricity goes there, also after a refusal brought newer facts", async () => {
+    const page = await open({}, true), words = "12 月的電費不會列入這張帳單，請在退租結算處理。";
+    await page.getByLabel("搬離日", { exact: true }).fill("2026-12-15");
+    await expect(effects(page).nth(1)).toHaveText(words);
+    await save(page).click();
+    await answer(page, 0, { state: "stale", facts: { ...base, version: "v2" } });
+    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(effects(page).nth(1)).toHaveText(words);
     await page.close();
   });
 

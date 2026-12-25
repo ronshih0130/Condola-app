@@ -76,7 +76,7 @@ function harness(overrides: Record<string, unknown> = {}, initial = props) {
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
 
-test("AC5/AC13 choose stages; definite refusal drops file, uncertain retry retains request ID", async () => {
+test("AC5/AC13 choose stages; definite refusal keeps the file, uncertain retry retains request ID", async () => {
   let fail: "refused" | "uncertain" | "none" = "refused";
   const calls: string[] = [];
   const h = harness({ stageFile: async (_lease: string, chosen: File, key: string) => {
@@ -87,12 +87,15 @@ test("AC5/AC13 choose stages; definite refusal drops file, uncertain retry retai
   } });
   h.fire(h.button(paperCopy.uploadTitle), "onClick"); assert.equal(h.dialogs[0].open, true);
   h.choose(); await flush();
-  assert.match(h.html(), /role="alert"/); assert.doesNotMatch(h.html(), /租約.pdf/);
+  assert.match(h.html(), /租約.pdf/); assert.ok(h.html().includes(`<small role="alert">${paperCopy.refused}</small>`)); assert.ok(h.html().includes(`<p role="alert">${paperCopy.limits}</p>`));
   assert.equal(h.nodes().filter(n => n.type === "button" && n.props.children === paperCopy.retry).length, 0);
+  h.date(); assert.equal(h.button(paperCopy.upload).props.disabled, true); h.submit();
+  h.fire(h.button(paperCopy.remove), "onClick"); await flush(); assert.doesNotMatch(h.html(), /租約.pdf/); assert.equal(calls.length, 1);
   fail = "uncertain"; h.choose(); await flush(); assert.match(h.html(), /租約.pdf/);
   assert.match(h.html(), /role="alert"/); const uncertainId = calls.at(-1);
   fail = "none"; h.fire(h.button(paperCopy.retry), "onClick"); await flush();
-  assert.equal(calls.at(-1), uncertainId); assert.match(h.html(), /已上傳/); assert.doesNotMatch(h.html(), /role="alert"/);
+  assert.equal(calls.at(-1), uncertainId); assert.equal(h.nodes().filter(n => n.type === "button" && n.props.children === paperCopy.retry).length, 0); assert.doesNotMatch(h.html(), /role="alert"/);
+  assert.match(h.html(), /租約.pdf/); assert.equal(h.find(n => n.type === "form").props["aria-busy"], false);
 });
 
 test("AC5 remove resolves uncertain staging once and discards; refusal needs no unstage", async () => {

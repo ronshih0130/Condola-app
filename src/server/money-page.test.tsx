@@ -112,7 +112,8 @@ test("approved headline, remaining amount, outstanding, and all five tabs (count
     const html = render({ tab });
     assert.equal((html.match(/data-testid="money-bill"/g) ?? []).length, expected);
     assert.match(html, /11 月 5 筆應繳，1 筆已確認繳款。/);
-    assert.match(html, /3 筆待你核對/); assert.match(html, /未結餘額 NT\$90,000・3 位租客/);
+    // Spec-Change: MGT-127-AC2 (Design, 2026-12-24): the open balance says that it counts all months, and leases.
+    assert.match(html, /<p data-testid="money-supporting">3 筆待你核對・所有月份未結餘額 NT\$90,000（3 份租約）<\/p>/);
     assert.match(html, new RegExp(`aria-current="page" data-testid="money-tab-${tab}"`));
     if (tab === "overdue") { assert.match(html, /NT\$22,000/); assert.doesNotMatch(html, /NT\$32,000/); }
   }
@@ -350,7 +351,7 @@ test("/m/payments and /m/rent OFF render byte-identical legacy markup; ON render
       // B-010 fix-forward: with payment results OFF no row is owner-collected, so the proxy-owner field never renders.
       "@/components/proxy-owner-confirm": { ProxyOwnerConfirmField: () => { throw new Error("OFF renders proxy-owner field"); } },
       "@/server/payment-request-status": { ownerCollectedPaymentIds: async () => new Set<string>() },
-      "@/components/recorded-row": { recordedStep: () => undefined }, "@/server/waiting-report-rows": { recordedReportIds: async (_s: unknown, ids: string[]) => { assert.deepEqual(ids, []); return new Set<string>(); } },
+      "@/components/v4/payment-list-route": {}, "@/server/brand-v4": {}, "@/server/b169-reject": {}, "@/components/recorded-row": { recordedStep: () => undefined }, "@/server/waiting-report-rows": { recordedReportIds: async (_s: unknown, ids: string[]) => { assert.deepEqual(ids, []); return new Set<string>(); } },
     };
     Object.assign(mocks, { "@/components/legacy-payments-list": compile(source("src/components/legacy-payments-list.tsx"), mocks) });
     const trees: string[] = [];
@@ -398,7 +399,7 @@ test("v3 layout admits either reader only on the two exact money routes; OFF/nes
       const stub = () => null;
       const Layout = compile(source("src/app/m/layout.tsx"), {
         "@/i18n/lanes/brand-v3": brand, "@/server/brand-v3": { brandV3EnabledForOrg: async () => flag },
-        "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { loadQuickActions: async () => [] },
+        "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { loadQuickActions: async () => [] }, "@/server/staff-bell-v4": { staffBellV4: async () => false },
         "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => false }, // B-059 nav row flag (v3 branch only)
         "next/headers": { headers: async () => ({ get: () => path }), cookies: async () => ({ get: () => undefined }) },
         "next/navigation": { redirect: (href: string) => { throw new Error(href); } }, "@/build-info": { BUILD_SHA: "fixture" },
@@ -509,7 +510,10 @@ function summarySubmit(html: string, state: string) {
 test("MGT-165-AC1: verbatim summary counts bill rows, amount is month overdue remainder, never reports or all-period balance", () => {
   const html = render({ bills: summaryBills });
   const group = summaryGroup(html).replace(/<[^>]*>/g, "");
-  assert.equal(group, "逾期未繳 NT$22,000・1 筆已回報・待確認 1 筆待繳 1 筆");
+  // Spec-Change: MGT-127-AC2 (Design, 2026-12-24): the late amount names its month, and the bold part is still the amount.
+  assert.equal(group, "11 月逾期未繳 NT$22,000・1 筆已回報・待確認 1 筆待繳 1 筆");
+  assert.deepEqual([...summaryGroup(html).matchAll(/<span>([^<]*)<\/span> <b>([^<]*)<\/b>/g)].map(match => [match[1], match[2]]),
+    [["11 月逾期未繳", "NT$22,000・1 筆"], ["已回報・待確認", "1 筆"], ["待繳", "1 筆"]]);
   assert.doesNotMatch(group, /90,000|32,000|未到期|已繳|錢包|餘額/);
   assert.equal((summaryGroup(html).match(/<button/g) ?? []).length, 3);
   assert.ok(html.indexOf('class="v3-money-lead"') < html.indexOf('aria-label="需要處理"'));
@@ -638,8 +642,9 @@ test("MGT-165-AC1/AC2: summary buttons have the approved mobile wrap, 44px targe
 
 // Spec-Change: Ron PR-092 a / MGT-166-AC7 permits data-focus-key only; hub #135: preserve original tabs; SSR carries both projections until measurement.
 // Spec-Change: Design 12/21 (c). Require the date wrapper in the v3 fixture, preserving every other byte.
+// Spec-Change: MGT-127-AC2 (Design, 2026-12-24). The balance of all months and its leases, preserving every other byte.
 function withDueDateSpan(html: string) {
-  return html.replace(/(2026年11月10日 到期|Due Nov 10, 2026)<\/span>/g, '<span class="v3-money-due-date">$1</span></span>');
+  return html.replace(/未結餘額 (NT\$[\d,]+)・(\d+) 位租客/, "所有月份未結餘額 $1（$2 份租約）").replace(/・Outstanding (NT\$[\d,]+)・(\d+) tenants/, " · Outstanding, all months: $1 ($2 leases)").replace(/(2026年11月10日 到期|Due Nov 10, 2026)<\/span>/g, '<span class="v3-money-due-date">$1</span></span>');
 }
 test("MGT-166-AC7: narrow MoneyPage retains the historical tabs and corners with an unbroken due date", () => {
   for (const locale of ["zh-TW", "en"] as const) for (const panel of [null, <aside key="panel">panel</aside>]) {

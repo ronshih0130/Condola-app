@@ -11,7 +11,7 @@ import type { Session } from "./types";
  * permission and never business rows. React's `cache` keeps the answer for this request and this company only; outside a
  * render every call reads again. A failed read THROWS: each caller keeps its own rule for that.
  */
-const PAIRED = ["maint_unit_assign", "payment_results_v2", "photo_repair_v1", "billing_previews", "lease_end_invoices", "today_pipeline"] as const;
+const PAIRED = ["maint_unit_assign", "payment_results_v2", "photo_repair_v1", "billing_previews", "lease_end_invoices", "today_pipeline", "notification_center_v2"] as const;
 export type CompanySwitch = (typeof PAIRED)[number];
 export type CompanySwitches = {
   name: string;
