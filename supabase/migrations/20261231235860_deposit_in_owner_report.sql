@@ -296,7 +296,8 @@ $$;
 REVOKE ALL ON FUNCTION app.deposit_report_held(uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
 
 -- For each owner and entry: what the newest versions of the issued reports hold of it, plus what staff collected, plus what is still open is the
--- entry, exactly once. "Open" is an entry that waits for a report, or rent that app.deposit_report_back still has to take back.
+-- entry, exactly once; only what an older version took (before_release) stands in no report. "Open" is an entry
+-- that waits for a report, or rent that app.deposit_report_back still has to take back.
 -- So no report counts an entry in full that another report holds, or of which staff collected something. That goes for
 -- 更正屋主報表 too.
 CREATE FUNCTION app.deposit_report_done(p_org uuid,p_entry uuid,p_owner uuid,p_except uuid) RETURNS boolean
@@ -375,18 +376,19 @@ BEGIN
    VALUES(h.org_id,h.lease_id,h.id,v.version_no,p_topup,home,d.source_id,d.invoice_id,d.kind,d.change,cur,d.collector,owners,day,app.b011_owner_month(h.org_id,owners,cur,day));
    CONTINUE;
   END IF;
-  -- Less than has counted: the newest goes back first, each to the owners who got it.
+  -- Less than has counted: a voided entry under 租客應補 takes back its own first, then the newest goes back first, each to the owners who got it.
+  -- Never in a month before the one it counted in: that month's rent could fall below 0, and then it can have no report.
   left_minor:=-d.change;
-  FOR e IN SELECT x.id,x.owner_ids,x.amount_minor+coalesce((SELECT sum(b.amount_minor) FROM app.deposit_report_entries b WHERE b.org_id=x.org_id AND b.reverses_id=x.id),0) AS rest
+  FOR e IN SELECT x.id,x.owner_ids,x.first_month,x.amount_minor+coalesce((SELECT sum(b.amount_minor) FROM app.deposit_report_entries b WHERE b.org_id=x.org_id AND b.reverses_id=x.id),0) AS rest
    FROM app.deposit_report_entries x WHERE x.org_id=h.org_id AND x.settlement_id=h.id AND x.source_id=d.source_id AND x.kind=d.kind AND x.collector=d.collector AND x.amount_minor>0
-   ORDER BY x.seq DESC
+   ORDER BY coalesce(x.topup_id=p_topup,false) DESC,x.seq DESC
   LOOP
    part:=least(e.rest,left_minor);
    CONTINUE WHEN part<=0;
    INSERT INTO app.deposit_report_entries(org_id,lease_id,settlement_id,version_no,topup_id,property_id,source_id,invoice_id,kind,amount_minor,currency,reverses_id,collector,
     owner_ids,counted_on,first_month)
    VALUES(h.org_id,h.lease_id,h.id,v.version_no,p_topup,home,d.source_id,d.invoice_id,d.kind,-part,cur,e.id,d.collector,e.owner_ids,day,
-    app.b011_owner_month(h.org_id,e.owner_ids,cur,day));
+    greatest(app.b011_owner_month(h.org_id,e.owner_ids,cur,day),e.first_month));
    left_minor:=left_minor-part;
   END LOOP;
   IF left_minor<>0 THEN RAISE EXCEPTION 'Deposit report entries out of step' USING ERRCODE='23514'; END IF;

@@ -102,6 +102,21 @@ test("two months open: the void counts from the day the entry was received, in t
   await voiding(y, (await entries(y))[0].id); assert.deepEqual([await issue(y.owner, m.now), await issue(y.owner, m.next)], [[0, 14000, 0, 0, 14000], [0, 0, 0, 0, 0]]);
 });
 
+test("voided after a correction had raised the rent: each month takes back its own, so the earlier report can be made, and then this month's (AC12)", async () => {
+  await query("INSERT INTO platform_settings(key,value) VALUES('statement_money_check',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))) ON CONFLICT (key) DO UPDATE SET value=excluded.value", [ORG_ID]);
+  await query("UPDATE organizations SET feature_flags=feature_flags||'{\"statement_money_check\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+  try {
+    const x = await settledHome({ deposit: 0 }), nothing = [0, 0, 0, 0, 0], both = async () => [await shows(x.owner, m.last), await shows(x.owner, m.now)]; await leave(x, m.today);
+    const s = await settlement(x); await s.type("rent", 1000, "rent"); await s.type("company", 4000, "company"); saved(await s.send());
+    await topUp(x, 5000, `${m.last}-28`); await s.correct(() => s.change("rent", 5000));
+    assert.deepEqual(await both(), [[1000, 0, 100, 0, 900], [4000, 0, 400, 0, 3600]]); await assert.rejects(issue(x.owner, m.now), /earlierReportMissing/);
+    await voiding(x, (await entries(x))[0].id); assert.deepEqual([await counted(x), await both()], [{}, [nothing, nothing]]);
+    assert.deepEqual(await issue(x.owner, m.last), nothing);
+    // The right entry, received this month: the corrected 5,000 count once.
+    await topUp(x, 5000, m.today); assert.deepEqual([await issue(x.owner, m.now), await issue(x.owner, m.next)], [[5000, 0, 500, 0, 4500], nothing]);
+  } finally { await query("UPDATE organizations SET feature_flags=feature_flags||'{\"statement_money_check\":false}'::jsonb WHERE id=$1", [ORG_ID]); }
+});
+
 test("the bill that the settlement settled, payments and the ledger stay as they are; 應補 and the open list go up by the amount", async () => {
   const x = await settledHome({ deposit: 15000 }), rent = await bill(x, m.last, ["rent", 20000]); await leave(x, m.today);
   const s = await settlement(x); await s.take(rent); saved(await s.send()); await topUp(x, 2000, m.today); await topUp(x, 1000, m.today);

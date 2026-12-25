@@ -18,6 +18,7 @@ import { createExpense } from "./expenses";
 import { bill, counted, type Figures, type Home, insert, issue, leave, left, type Months, newOwner, one, owns, pays, raw, receiveDeposit, refund, report, saved, setFee, settledHome,
   settlement, shows, staff, startSettledOwner, stored, TEN, topUp } from "./fixtures/settled-owner";
 import { ORG_ID, USERS } from "./ids";
+import { voidDepositTopup } from "./mf3-deposit-topup";
 import { recordStatementVersion } from "./owner-net-ledger";
 import { ownerReportCheck } from "./owner-report-check";
 import { loadOwnerReport } from "./owner-report-v3";
@@ -447,7 +448,7 @@ for (const when of ["before", "after"] as const) for (const twice of [false, tru
     for (const month of [m.now, m.last, m.now]) assert.deepEqual(await redo(x.owner, month), month === m.last ? last : now, month);
     assert.deepEqual(await issue(x.owner, m.next), next); assert.deepEqual([await redo(x.owner, m.last), await redo(x.owner, m.now), await redo(x.owner, m.next), await openRent(x)], [last, now, next, []]);
   });
-test("random orders of reports, 更正屋主報表, corrections and 記錄已收取, two owners: every entry is in the reports or collected, exactly once", async () => {
+test("random orders of reports, 更正屋主報表, corrections, 記錄已收取 and voided entries, two owners: every entry is in the reports or collected, exactly once", async () => {
   const pick = <T,>(list: readonly T[]) => list[randomInt(list.length)], months = [m.last, m.now, m.next];
   for (let round = 0; round < 6; round++) {
     const x = await settledHome({ deposit: 40000, received: 3000 }), second = await newOwner(), owners = [x.owner, second]; await owns(x.property, second); await leave(x, m.today);
@@ -462,11 +463,17 @@ test("random orders of reports, 更正屋主報表, corrections and 記錄已收
     const make = async (owner: string, month: string) => { log.push(`${owner === second ? 2 : 1} issues ${month}`); await issue(owner, month); made.get(owner)!.push(month); };
     const again = async (owner: string, month: string) => { log.push(`${owner === second ? 2 : 1} redoes ${month}`); await redo(owner, month); };
     for (let step = 0; step < 12; step++) {
-      const what = step ? pick(["issue", "issue", "issue", "collect", "collect", "again", "again", "again", "correction", "entry", "rent"]) : "correction", owner = pick(owners);
+      const what = step ? pick(["issue", "issue", "issue", "collect", "collect", "again", "again", "again", "correction", "entry", "void", "rent"]) : "correction", owner = pick(owners);
       if (what === "issue" && rest(owner).length) await make(owner, pick(rest(owner)));
       else if (what === "again" && made.get(owner)!.length) await again(owner, pick(made.get(owner)!));
       else if (what === "correction") { const part = step ? pick(["rent", "owner"]) : "rent", amount = 1000 * randomInt(1, step ? 9 : 5); log.push(`${part} ${amount}`); await s.correct(() => s.change(part, amount)); }
       else if (what === "entry" && await left(x) < 0) { const amount = 1000 * randomInt(1, 4), day = pick([m.today, `${m.last}-28`]); log.push(`entry ${amount} ${day}`); await topUp(x, amount, day); }
+      else if (what === "void") {
+        const standing = (await query<{ id: string; on: string }>(`SELECT t.id::text,t.received_on::text AS on FROM app.deposit_settlement_topups t WHERE t.lease_id=$1
+          AND NOT EXISTS (SELECT 1 FROM app.deposit_settlement_topup_voids z WHERE z.topup_id=t.id) ORDER BY t.created_at`, [x.lease])).rows; if (!standing.length) continue;
+        const gone = pick(standing); log.push(`void of ${gone.on}`);
+        const answer = await voidDepositTopup(staff, { leaseId: x.lease, settlementId: (await raw(x)).settlementId, topupId: gone.id, requestId: randomUUID(), reason: "Synthetic" }); assert.ok(answer.ok, JSON.stringify(answer));
+      }
       else if (what === "rent") { log.push("rent 2000"); others += 2000; await neighbour(x, 2000); }
       else if (what === "collect") {
         const open = (await openRent(x)).find(row => row[0] === owner); if (!open) continue;
