@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState, useTransition, type ReactNode, type RefObject } from "react";
 import Link from "@/components/link";
 import { useRouter } from "next/navigation";
 import { mgt169Copy } from "../../../i18n/lanes/brand-v3-mgt169";
@@ -25,8 +25,16 @@ export function PaymentRows({ rows, locale = "zh-TW" }: { rows: PaymentRow[]; lo
     <Link className="owner-action" href={paymentHref(row.id)}>{copy.confirm}</Link>
   </li>)}</ul>;
 }
-export function PaymentDrawer({ row, onClose, onDone, locale = "zh-TW" }: {
-  locale?: Locale; row: PaymentRow | undefined; onClose: () => void; onDone: (id: string, rejected: boolean | "same") => void;
+/** What another drawing of this panel gets: the same payment, checks and actions. */
+export type PaymentDrawing = {
+  dialog: RefObject<HTMLDialogElement | null>; title: string; row: PaymentRow | undefined; plan: { invoiceId: string; periodStart: string | null; amountMinor: string; remainingMinor: string; status?: string }[];
+  /** Asked first when the payment may already be recorded (MGT-226): the question, then what 「是同一筆」 means. */ question: { company: string } | null; same: boolean;
+  reject: boolean; reason: string; message: string; saveFailed: boolean; busy: boolean; blocked: boolean;
+  escape: () => void; cancel: () => void; toReject: () => void; toSame: () => void; toOther: () => void; back: () => void;
+  setReason: (reason: string) => void; submit: () => void; submitSame: () => void; /** OWN-38-AC10: reads the payment again and keeps the panel. */ refresh: () => void;
+};
+export function PaymentDrawer({ row, onClose, onDone, locale = "zh-TW", draw }: {
+  draw?: (view: PaymentDrawing) => ReactNode; locale?: Locale; row: PaymentRow | undefined; onClose: () => void; onDone: (id: string, rejected: boolean | "same") => void;
 }) {
   const copy = ownerPaymentCopy(locale);
   const router = useRouter();
@@ -38,6 +46,7 @@ export function PaymentDrawer({ row, onClose, onDone, locale = "zh-TW" }: {
   const [reason, setReason] = useState("");
   const [message, setMessage] = useState("");
   const [blocked, setBlocked] = useState(false);
+  const [reading, read] = useTransition();
   // MGT-226-AC8: first 「是同一筆」 or 「是另一筆」. `other` keeps which payments the answer was about, so another one asks again.
   const [other, setOther] = useState<string | null>(null);
   const [same, setSame] = useState(false);
@@ -83,10 +92,15 @@ export function PaymentDrawer({ row, onClose, onDone, locale = "zh-TW" }: {
   }
   // Without amounts while something was recorded (MGT-226-AC8): then the months above are all it says.
   const plan = (row?.preview?.plan ?? []).flatMap(({ amountMinor, remainingMinor, ...part }) => amountMinor && remainingMinor ? [{ ...part, amountMinor, remainingMinor }] : []);
+  const escape = () => { if (!inFlight.current) onClose(); };
+  if (draw) return draw({ dialog, title, row, plan, question: question && !reject ? question : null, same, reject, reason, message, saveFailed: message === copy.saveFailed, busy: busy || reading, blocked,
+    escape, cancel: () => { onClose(); router.refresh(); }, toReject: () => { setReject(true); setMessage(""); }, toSame: () => setSame(true), toOther: () => { if (question) setOther(question.shown); },
+    back: () => { setSame(false); setMessage(""); setBlocked(false); }, setReason, submit: () => void submit(), submitSame: () => void saveSame(),
+    refresh: () => read(() => { setBlocked(false); setMessage(""); router.refresh(); }) });
   const cancel = <button className="owner-action owner-text" disabled={busy} onClick={() => { onClose(); router.refresh(); }}>{copy.cancel}</button>;
   const toReject = <button className="owner-action owner-text" disabled={busy || blocked} onClick={() => { setReject(true); setMessage(""); }}>{copy.reject}</button>;
   return <dialog ref={dialog} className="owner-estimate-panel" aria-labelledby={title}
-    onCancel={e => { e.preventDefault(); if (!inFlight.current) onClose(); }}>
+    onCancel={e => { e.preventDefault(); escape(); }}>
     <h2 id={title}>{reject ? copy.rejectTitle : question && same ? words.sameTitle : ownerPaymentWords(locale, Boolean(row?.moreThanRent)).title}</h2>
     {row && question && !reject ? <>
       {!same && <p data-testid="recorded-question">{words.question}</p>}

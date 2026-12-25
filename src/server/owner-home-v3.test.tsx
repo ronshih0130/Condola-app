@@ -262,6 +262,7 @@ function pageMocks(v3: boolean, pending = [row], overview: boolean | "throws" = 
     "@/lib/cookie-names": { joinedNoticeCookieName: () => "joined" }, "@/components/line-join-notice": { LineJoinNotice: () => null },
     // B-092 RO-UNITS replaces the interim tenant card under v3 (OQ-095).
     "@/server/b092-owner-units": { ownerUnits: async () => ({ state: "ready", rows: [] }) },
+    "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/owner-home": {}, "@/components/v4/owner-units": {},
     "@/components/v3/owner/units": { OwnerUnitsView: ({ result }: { result: { state: string } }) => <section data-owner-units={result.state} />, shownNext: () => undefined },
     "@/components/v3/topup/entry": { OwnerSettlementCard: () => null },
     // B-064: the notification landing on 首頁 (via=n only); these renders carry no notification context.
