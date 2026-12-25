@@ -8,6 +8,7 @@ import { correctWizardLoginOn, lockContactInvitesOn, withdrawContactInvitesOn } 
 import { toMinor } from "./money";
 import { addressKey } from "./owner-import";
 import { assertPerm } from "./perms";
+import { shownElectricity } from "./property-electricity";
 import { admitActiveArchiveAncestry, admitRoomMove, lockArchiveAncestry } from "./record-archive-admission";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import type { Session } from "./types";
@@ -516,8 +517,8 @@ export type PropertyElectricityInput = {
   bill: string;
   usage: string;
   rate: string;
-  /** The last bill as the page showed it when it was opened. Missing: the page is from before it was sent along. */
-  opened?: { bill: string; usage: string };
+  /** The last bill, 分攤方式 and 每度電價 as the page showed them when it was opened. Missing: the page is from before they were sent along. */
+  opened?: { bill: string; usage: string; split?: string; rate?: string };
 };
 
 function electricityChoice(value: string): { meterSplit: "none" | "even" | "days_occupied" | "sub_meter"; method: string; rate: boolean } | null {
@@ -555,6 +556,18 @@ async function billToRegister(client: Client, orgId: string, meterId: string, ty
   return true;
 }
 
+/** MGT-238-AC1: 分攤方式 and 每度電價 are as they were when the page was opened, so nobody asked to change them. A page from
+ * before it sent them along is compared with the meter: anything else may be typed or only be old, and is refused. */
+function electricityKept(input: PropertyElectricityInput, meter: { split_method: string | null; rate_minor: string | null } | null) {
+  const price = (raw: string) => (raw.trim() === "" ? null : Number(raw));
+  const same = (shown: { split: string; rate: string }) => input.split.trim() === shown.split.trim() && price(input.rate) === price(shown.rate);
+  const { split, rate } = input.opened ?? {};
+  if (split !== undefined && rate !== undefined) return same({ split, rate });
+  if (!meter) return false;
+  if (same({ split: "", rate: "" }) || same(shownElectricity(meter))) return true;
+  throw new FlowError("errors.joinChanged");
+}
+
 /** Taipower number, split, and bill fields. Blank or unchanged bill fields leave existing bills alone. */
 async function savePropertyElectricity(
   client: Client,
@@ -583,13 +596,14 @@ async function savePropertyElectricity(
     if (any) throw new FlowError("errors.notFound");
     return;
   }
-  const meter = await maybe<{ id: string }>(
+  const meter = await maybe<{ id: string; split_method: string | null; rate_minor: string | null }>(
     client,
-    `SELECT id::text FROM meters
+    `SELECT id::text, split_method::text, rate_minor_per_unit::text AS rate_minor FROM meters
       WHERE property_id = $1 AND org_id = $2 AND utility = 'electricity' AND room_id IS NULL AND archived_at IS NULL
       ORDER BY created_at LIMIT 1`,
     [propertyId, session.orgId],
   );
+  const kept = electricityKept(input, meter);
   const rateMinor = rate === null ? null : Math.round(rate * 100 * 1e6) / 1e6;
   const rateSource = rate === null ? "bill_average" : "fixed_rate";
   let meterId = meter?.id ?? "";
@@ -609,6 +623,8 @@ async function savePropertyElectricity(
       [session.orgId, propertyId, unit.id, serial, split, rateSource, rateMinor],
     );
     meterId = inserted.id;
+  } else if (kept) {
+    await client.query(`UPDATE meters SET serial_number = NULLIF($2, ''), updated_at = now() WHERE id = $1 AND org_id = $3`, [meter.id, serial, session.orgId]);
   } else {
     await client.query(
       `UPDATE meters
@@ -637,7 +653,7 @@ async function savePropertyElectricity(
       [session.orgId, meterId, currency, toMinor(bill), usage, session.userId],
     );
   }
-  if (choice) {
+  if (choice && !kept) {
     const appliedRate = choice.rate ? rate : null;
     await client.query(
       `UPDATE units

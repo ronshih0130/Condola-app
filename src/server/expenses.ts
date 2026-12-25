@@ -684,6 +684,8 @@ export async function insertPostedRepairExpense(
     unitId: string | null;
     ticketId: string;
     vendorName: string;
+    /** The vendor who had the job. Without one the name decides. */
+    vendorId?: string | null;
     description: string;
     currency: string;
     amountCents: number;
@@ -697,7 +699,7 @@ export async function insertPostedRepairExpense(
   }
   const reportMonth = await expenseReportMonth(client, { orgId: session.orgId, propertyId: input.propertyId, currency: input.currency, day: input.incurredOn }, true, input.billTo === "owner");
   await setReason(client, "repair_vendor_confirm");
-  const vendorId = await vendorIdFor(client, session.orgId, input.vendorName);
+  const vendorId = input.vendorId ?? await vendorIdFor(client, session.orgId, input.vendorName);
   const description = input.description.trim().slice(0, 2000);
   const expense = await one<{ id: string }>(
     client,

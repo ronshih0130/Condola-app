@@ -52,6 +52,7 @@ import {
   cleanContactWindow,
   dispatchableTicket,
   displayVendorPhone,
+  vendorListName,
   hashVendorToken,
   newVendorToken,
   COST_CHECKED_SQL,
@@ -385,14 +386,22 @@ async function loadTicket(client: Client, ticketId: string, orgId: string) {
   );
 }
 
+/** The same name with another phone is another vendor: only the name and the phone together find a saved one. The only vendor of that name,
+ * saved without a phone as an expense leaves it, never given a job and not connected to LINE, gets the phone. */
 async function vendorContact(client: Client, orgId: string, name: string, phone: string, trade: string) {
+  // Two at once: the second waits, and finds what the first one saved.
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`vendor-contact:${orgId}:${name}`]);
   const existing = await maybe<{ id: string }>(
     client,
     `SELECT id::text FROM contacts
       WHERE org_id = $1 AND is_vendor AND NOT is_tenant AND NOT is_owner AND archived_at IS NULL AND display_name = $2
+        AND (phone_e164 = $3 OR (phone_e164 IS NULL
+          AND NOT EXISTS (SELECT 1 FROM contacts o WHERE o.org_id = $1 AND o.is_vendor AND o.archived_at IS NULL AND o.display_name = $2 AND o.id <> contacts.id)
+          AND NOT EXISTS (SELECT 1 FROM repair_vendor_jobs j WHERE j.vendor_contact_id = contacts.id)
+          AND NOT EXISTS (SELECT 1 FROM line_account_links l WHERE l.contact_id = contacts.id)))
       ORDER BY created_at
       LIMIT 1 FOR NO KEY UPDATE`,
-    [orgId, name],
+    [orgId, name, phone],
   );
   if (existing) {
     await client.query(
@@ -743,7 +752,7 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
   );
   const choices: VendorChoice[] = vendors.rows.map((row) => ({
     id: row.id,
-    name: row.name,
+    name: vendorListName(row, vendors.rows),
     trade: row.trade ?? "",
     phone: row.phone ? displayVendorPhone(row.phone) : "",
     lastOn: row.last_on,
@@ -1051,11 +1060,12 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
     const job = await maybe<{
       id: string;
       vendor_name: string;
+      vendor_contact_id: string | null;
       reported_cost: string | null;
       reported: boolean;
     }>(
       client,
-      `SELECT id::text, vendor_name, reported_cost_minor::text AS reported_cost, reported_at IS NOT NULL AS reported
+      `SELECT id::text, vendor_name, vendor_contact_id::text, reported_cost_minor::text AS reported_cost, reported_at IS NOT NULL AS reported
          FROM repair_vendor_jobs
         WHERE id = $1 AND ticket_id = $2 AND org_id = $3 AND active AND revoked_at IS NULL
         FOR UPDATE`,
@@ -1089,6 +1099,7 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
       unitId: ticket.unit_id,
       ticketId: ticket.id,
       vendorName: job.vendor_name,
+      vendorId: job.vendor_contact_id,
       description: ticket.title,
       currency,
       amountCents: booking.amount,

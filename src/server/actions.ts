@@ -791,7 +791,8 @@ export async function actionUpdateProperty(formData: FormData): Promise<ActionSt
         bill: text(formData.get("bill")),
         usage: text(formData.get("usage")),
         rate: text(formData.get("rate")),
-        ...(formData.has("openedBill") ? { opened: { bill: text(formData.get("openedBill")), usage: text(formData.get("openedUsage")) } } : {}),
+        ...(formData.has("openedBill") ? { opened: { bill: text(formData.get("openedBill")), usage: text(formData.get("openedUsage")),
+          ...(formData.has("openedSplit") ? { split: text(formData.get("openedSplit")), rate: text(formData.get("openedRate")) } : {}) } } : {}),
       },
     });
     redirect(`/m/properties/${propertyId}`);
