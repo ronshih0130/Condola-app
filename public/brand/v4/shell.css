@@ -869,6 +869,10 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-ln .v3-esign-wizard-file .btn.txt { min-height:44px; padding:0; border:0; background:none; color:var(--c-primary); font-weight:600; }
 .b4.b4.b4.b4 .b4-ln .v3-esign-wizard :is(input[type=date],select) { width:100%; max-width:none; min-height:48px; padding:0 12px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); font:inherit; font-weight:400; }
 
+/* Design's follow-up list, 2026-12-24 */
+.b4.b4.b4.b4 .b4-imp-file[hidden] { display:none; }
+.b4.b4.b4.b4 .b4-owner[data-testid="owner-v4"] { max-width:560px; }
+
 /* 訊息 (hub wave6 d-msg*, d-chat*, te-msg*, components/v4/messages.tsx) */
 .b4.b4.b4.b4 .b4-talks:not(.b4-talks-all) { max-width:640px; }
 .b4.b4.b4.b4 .b4-talks :is(p,h1,ul) { margin:0; }
@@ -1066,6 +1070,3 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
   .b4.b4.b4.b4 .b4-owner-report:has(.b4-owner-cols) { max-width:none; }
   .b4.b4.b4.b4 .b4-owner-cols { grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:28px 56px; }
 }
-/* Design's follow-up list, 2026-12-24 */
-.b4.b4.b4.b4 .b4-imp-file[hidden] { display:none; }
-.b4.b4.b4.b4 .b4-owner[data-testid="owner-v4"] { max-width:560px; }
