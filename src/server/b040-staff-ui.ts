@@ -6,6 +6,7 @@ import { can } from "./perms";
 import { archiveAncestry, admitLeaseArchiveAncestry } from "./record-archive-admission";
 import { listLeases, propertyDetail, type SpaceRow } from "./queries";
 import { isUuid } from "./repair-rules";
+import { LEASE_HOME_RANK } from "./lease-last-day";
 import type { Session } from "./types";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { existingLoginHash, includeOnLease, listBindings, removeBinding, staffCanManage, unitLineInviteOn } from "./unit-line-invite";
@@ -136,13 +137,13 @@ async function unitLeases(session: Session, unitId: string, roomId: string | nul
   }), { orgId: session.orgId, environment: session.environment });
 }
 
-/** Current lease guidance is target-specific, including a current lease with no primary party yet. */
+/** Current lease guidance is target-specific, including a current lease with no primary party yet. MGT-202-AC5c: who lives there today first, then the next one. */
 async function currentLeaseForInvite(session: Session, unitId: string, roomId: string | null) {
   return tx(session.userId, c => withEffectiveAuthority(c, session, "leases.edit", async () => {
-    const { rows } = await c.query<{ id: string }>(`SELECT id::text FROM public.leases
-      WHERE org_id = $1 AND unit_id = $2 AND target_room_id IS NOT DISTINCT FROM $3::uuid
-        AND status IN ('draft', 'pending_signature', 'active') AND esign_status NOT IN ('declined','voided')
-      ORDER BY start_date DESC, created_at DESC, id`, [session.orgId, unitId, roomId]);
+    const { rows } = await c.query<{ id: string }>(`SELECT l.id::text FROM public.leases l JOIN public.properties p ON p.org_id = l.org_id AND p.id = l.property_id
+      WHERE l.org_id = $1 AND l.unit_id = $2 AND l.target_room_id IS NOT DISTINCT FROM $3::uuid
+        AND l.status IN ('draft', 'pending_signature', 'active') AND l.esign_status NOT IN ('declined','voided')
+      ORDER BY ${LEASE_HOME_RANK}, CASE WHEN ${LEASE_HOME_RANK} = 1 THEN l.start_date END, l.start_date DESC, l.created_at DESC, l.id`, [session.orgId, unitId, roomId]);
     for (const lease of rows) {
       try {
         const target = await admitLeaseArchiveAncestry(c, session.orgId, lease.id);

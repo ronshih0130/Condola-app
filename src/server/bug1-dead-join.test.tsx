@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import ts from "typescript";
+import { LEASE_HOME_RANK } from "./lease-last-day";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { StaffInvitePanel } from "../components/staff-invite/panel";
@@ -43,7 +44,8 @@ function fixture(flag = true, room = false, hasLease = true, brand = true, exist
       if (sql.includes("FROM public.leases")) {
         assert.deepEqual(args, [session.orgId, unitId, room ? roomId : null]);
         assert.match(sql, /status IN \('draft', 'pending_signature', 'active'\)/);
-        assert.match(sql, /ORDER BY start_date DESC/);
+        // Spec-Change: MGT-202-AC5c. Who lives there today comes first, then the next lease; before: the latest start.
+        assert.ok(sql.includes(`ORDER BY ${LEASE_HOME_RANK}, `));
         return { rows: hasLease ? [{ id: leaseId }, { id: "10000000-1111-4000-8000-000000000004" }] : [] };
       }
       return { rows: [{ id: roomId, label: "A" }] };
