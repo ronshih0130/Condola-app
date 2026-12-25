@@ -226,6 +226,9 @@ test("a repair saved twice by a double tap keeps its note once; a colleague's, a
     // With a new status the note stands on that line, and the second save adds none beside it.
     await Promise.all([save("師傅已出發", { status: "in_progress" }), save("師傅已出發", { status: "in_progress" })]);
     assert.deepEqual(await lines("師傅已出發"), ["open in_progress"]);
+    // The status was wrong: the same words with the right one stand on that line too.
+    await save("等零件", { status: "on_hold" }); await save("等零件", { status: "in_progress" });
+    assert.deepEqual(await lines("等零件"), ["in_progress on_hold", "on_hold in_progress"]);
     // An internal note stays its own entry, once; the same words for the tenant are another note.
     const now = { status: "in_progress" };
     await Promise.all([save("報價偏高", { ...now, internal: true }), save("報價偏高", { ...now, internal: true })]);

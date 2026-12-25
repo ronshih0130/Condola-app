@@ -285,12 +285,12 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
       ],
     );
 
-    // A double tap saves the form twice: the same note by the same person stays one entry. The repair is locked, so the first is visible here.
-    const note = typedNote && !await maybe(client,
-      `SELECT 1 FROM ticket_comments WHERE org_id=$1 AND ticket_id=$2 AND author_user_id=$3 AND body=$4 AND is_internal=$5
-         AND created_at > clock_timestamp() - interval '1 minute' LIMIT 1`,
-      [session.orgId, ticket.id, session.userId, typedNote, input.internal]) ? typedNote : null;
     const statusChanged = status !== ticket.status;
+    // A double tap saves the form twice: the same note by the same person stays one entry. The repair is locked, so the first is visible here.
+    const again = typedNote && (input.internal || !statusChanged) && await maybe(client,
+      `SELECT 1 FROM ticket_comments WHERE org_id=$1 AND ticket_id=$2 AND author_user_id=$3 AND body=$4 AND is_internal=$5
+         AND created_at > clock_timestamp() - interval '1 minute' LIMIT 1`, [session.orgId, ticket.id, session.userId, typedNote, input.internal]);
+    const note = again ? null : typedNote;
     if (statusChanged) {
       await insertTimeline(client, {
         orgId: session.orgId,
