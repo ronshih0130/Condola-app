@@ -801,3 +801,25 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-ln .v3-esign-wizard input[type=file]::file-selector-button { min-height:44px; margin-inline-end:12px; padding:0 16px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); color:var(--c-primary); font:inherit; font-weight:600; cursor:pointer; }
 .b4.b4.b4.b4 .b4-ln .v3-esign-wizard-file .btn.txt { min-height:44px; padding:0; border:0; background:none; color:var(--c-primary); font-weight:600; }
 .b4.b4.b4.b4 .b4-ln .v3-esign-wizard :is(input[type=date],select) { width:100%; max-width:none; min-height:48px; padding:0 12px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); font:inherit; font-weight:400; }
+
+/* 訊息 (hub wave6 d-msg*, d-chat*, te-msg*, components/v4/messages.tsx) */
+.b4.b4.b4.b4 .b4-talks:not(.b4-talks-all) { max-width:640px; }
+.b4.b4.b4.b4 .b4-talks :is(p,h1,ul) { margin:0; }
+.b4.b4.b4.b4 .b4-talks .b4-note.danger { background:var(--c-danger-soft); }
+.b4.b4.b4.b4 .b4-talks header { display:grid; gap:4px; }
+.b4.b4.b4.b4 .b4-talks-last { display:-webkit-box; overflow:hidden; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-chat { display:grid; gap:16px; padding:0; list-style:none; }
+.b4.b4.b4.b4 .b4-chat li { display:grid; justify-items:start; gap:4px; min-width:0; }
+.b4.b4.b4.b4 .b4-chat li[data-side=right] { justify-items:end; }
+.b4.b4.b4.b4 .b4-chat p { max-width:86%; padding:10px 14px; border:1px solid var(--c-surface-2); border-radius:var(--r-md); background:var(--c-surface-2); white-space:pre-wrap; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-chat li[data-side=right] p { border-color:var(--c-border); background:var(--c-surface); }
+.b4.b4.b4.b4 .b4-chat-end { display:grid; gap:16px; padding-top:20px; border-top:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-chat-box { scroll-margin-bottom:96px; }
+.b4.b4.b4.b4 .b4-chat-box textarea { min-height:96px; padding:10px 12px; font:400 1rem/1.5 var(--font-sans); }
+.b4.b4.b4.b4 .b4-chat-old summary { display:flex; justify-content:space-between; align-items:center; gap:12px; min-height:52px; cursor:pointer; list-style:none; }
+.b4.b4.b4.b4 .b4-chat-old summary::-webkit-details-marker { display:none; }
+.b4.b4.b4.b4 .b4-chat-old[open] summary svg { transform:rotate(180deg); }
+.b4.b4.b4.b4 .b4-chat-old .b4-chat { padding-top:8px; }
+.b4.b4.b4.b4 .b4-talks-tb :is(td:first-child a) { color:inherit; text-decoration:none; }
+.b4.b4.b4.b4 .b4-talks-tb :is(td:last-child,th) { white-space:nowrap; }
+.b4.b4.b4.b4 .b4-talks-tb td:nth-child(-n+2) { min-width:12em; padding-inline-end:16px; }
