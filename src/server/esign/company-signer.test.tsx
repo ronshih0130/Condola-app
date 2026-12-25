@@ -88,6 +88,7 @@ test("page: the named signer gets the shared steps; others get 404; finished sta
   const run = async (signing: unknown, search: Record<string, string> = {}, id = LEASE, session = staff) => {
     const calls: string[] = [], SignerRoute3 = () => null, SignerVoidedNotice3 = () => null, SignerNoIdentity3 = () => null;
     const page = compile("src/app/m/leases/[id]/esign/page.tsx", {
+      "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/signer-pages": {}, // 4.0 has its own test
       "@/components/esign-signer-v3-route": { SignerRoute3, SignerVoidedNotice3, SignerNoIdentity3 }, "@/lib/esign-signer-v3": { signerHasFrame3, signerNoIdentity3 },
       "@/lib/notification-context": createRequire(import.meta.url)("../../lib/notification-context"), "@/server/repair-rules": createRequire(import.meta.url)("../repair-rules"),
       "@/server/esign/signer-ui": { companySigningAvailable3: async (s: Session) => s.kind === "staff", companySigningUI3: async (_s: Session, lease: string) => { calls.push(lease); return signing; } },

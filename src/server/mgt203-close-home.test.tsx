@@ -162,6 +162,7 @@ async function tenantLease({ status = "active", online, scans = 0, paper, open, 
   const route = compile("src/components/v3/tenant/lease-route.tsx", {
     "../../../server/esign/signer-ui": { signerCompletedUI3: async () => online ? view : null, signerVoidedUI3: async () => voided ? view : null,
       signerLeaseUI3: async () => open ? { ...view, status: "completed", versionStatus: "signing" } : null },
+    "../../../server/brand-v4": { pageBrandV4: async () => false }, "../../v4/signer-pages": {}, // 4.0 has its own test
     "../../esign-signer-v3-route": { ...parts, SignerPaper3: async () => paper ? <p>signed on paper</p> : null },
     "../../../server/b090-tenant-lease-repair": { tenantLeaseView: async () => ({ state: "ready", terms: {},
       signedPdfs: Array.from({ length: scans }, (_, n) => ({ id: `scan${n}`, current: n === 0, created_at: "2026-01-01T00:00:00Z" })),

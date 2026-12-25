@@ -8,6 +8,8 @@ import { tenantSignedPdfStrings } from "../../../i18n/tenant-signed-pdf";
 import { tenantLeaseView } from "../../../server/b090-tenant-lease-repair";
 import { signedPdfUploadedAt } from "../../../server/paper-lease-history-time";
 import { displaySampleName } from "../../../server/sandbox-data";
+import { pageBrandV4 } from "../../../server/brand-v4";
+import { SignerRouteV4, SignerVoidedV4 } from "../../v4/signer-pages";
 import type { Session } from "../../../server/types";
 import { FirstPeriodSummary } from "../../first-period-summary";
 import { PdfDownloadButton } from "../../pdf-download-button";
@@ -27,9 +29,10 @@ async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Prop
   const task = paper ? null : await signerLeaseUI3(session, leaseId);
   // TEN-60-AC3: after a personal signature keep the lease visible, even if a new upload is needed.
   const signing = task?.status === "completed" ? null : task;
+  if (signing && await pageBrandV4(session.orgId)) return <SignerRouteV4 view={signing} party="t" />;
   if (signing) return <SignerRoute3 view={signing} party="t" />;
   const voided = await signerVoidedUI3(session, leaseId);
-  if (voided?.cancelled) return <SignerVoidedNotice3 view={voided} />;
+  if (voided?.cancelled) return await pageBrandV4(session.orgId) ? <SignerVoidedV4 view={voided} home="/t" /> : <SignerVoidedNotice3 view={voided} />;
   const t = makeT(session.locale);
   const view = await tenantLeaseView(session, leaseId);
   if (view.state === "error") return <TenantLeaseError locale={session.locale} />;

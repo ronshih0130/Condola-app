@@ -4,6 +4,8 @@ import { signerHasFrame3, signerNoIdentity3 } from "@/lib/esign-signer-v3";
 import { fromNotification, notificationQuery } from "@/lib/notification-context";
 import { companySigningAvailable3, companySigningUI3 } from "@/server/esign/signer-ui";
 import { withPageFlagGate } from "@/server/page-flag-gate";
+import { pageBrandV4 } from "@/server/brand-v4";
+import { SignerNoIdentityV4, SignerRouteV4, SignerVoidedV4 } from "@/components/v4/signer-pages";
 import { isUuid } from "@/server/repair-rules";
 
 export const dynamic = "force-dynamic";
@@ -20,12 +22,12 @@ export default withPageFlagGate({
   if (!isUuid(id)) notFound();
   const query = await searchParams, bell = fromNotification(query);
   const signing = await companySigningUI3(session, id);
-  if (signing && "versionId" in signing && signerHasFrame3(signing)) return <SignerRoute3 view={signing} party="m" />;
-  if (signing && "versionId" in signing && signerNoIdentity3(signing)) return <SignerNoIdentity3 view={signing} />;
+  if (signing && "versionId" in signing && signerHasFrame3(signing)) return await pageBrandV4(session.orgId) ? <SignerRouteV4 view={signing} party="m" /> : <SignerRoute3 view={signing} party="m" />;
+  if (signing && "versionId" in signing && signerNoIdentity3(signing)) return await pageBrandV4(session.orgId) ? <SignerNoIdentityV4 view={signing} /> : <SignerNoIdentity3 view={signing} />;
   // MGT-158-AC20: an older bell row whose signing is over opens the lease's 簽約 card, which admits its own reader.
   if (bell) redirect(`/m/leases/${id}?${notificationQuery(query)}`);
   if (!signing) notFound();
-  if (signing.versionStatus === "voided") return <SignerVoidedNotice3 view={signing} home="/m" />;
+  if (signing.versionStatus === "voided") return await pageBrandV4(session.orgId) ? <SignerVoidedV4 view={signing} home="/m" /> : <SignerVoidedNotice3 view={signing} home="/m" />;
   // Signed, completed, stopped or past the deadline: the lease's 簽約 card shows it, as the tenant's lease page does.
   redirect(`/m/leases/${id}`);
 });

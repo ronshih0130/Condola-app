@@ -1,0 +1,129 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import test from "node:test";
+import { PDFDocument } from "pdf-lib";
+import { attachBrandV4, brandRoot } from "../lib/brand-root";
+import { launchMountedBrowser } from "./mounted-browser";
+
+// Brand 4.0 簽署 mounted: the tenant's four steps with the real component and the real styles, at phone and desktop width. Only the server actions,
+// the PDF response and the Next router are stubs; the stub "server" moves the persisted state, and router.refresh reads it again, as in the app.
+const source = `
+  import React from "react";
+  import { createRoot } from "react-dom/client";
+  import { SignerV4 } from "./src/components/v4/signer";
+  window.calls = [];
+  // A headless browser has no PDF viewer, so a frame would never load: show the fetched page as a blank document instead.
+  URL.createObjectURL = blob => { window.pages = (window.pages ?? 0) + (blob.type === "application/pdf" ? 1 : 0); return "/page.html"; };
+  let view = { caseId: "case", versionId: "version", leaseId: "lease", company: "測試管理公司", timezone: "Asia/Taipei", place: "測試公寓 4B",
+    maskedEmail: "c***@example.com", versionStatus: "sent", digest: "digest", status: "pending_consent", identityMethods: ["email"],
+    signBy: "2026-12-01T16:00:00.000Z", halted: null, expired: false, pages: 2, secondsUntilResend: 0, resendsLeftToday: 5, documentCheckPending: false,
+    challenge: null, identityFailed: false, identityAvailable: { email: true, line: false }, tenantName: null };
+  const next = { consent: "pending_identity", confirm: "pending_review", review: "pending_signature" };
+  const ok = { ok: true, leaseId: "lease" };
+  const actions = {
+    step: async form => { const step = form.get("step"); window.calls.push(step); if (window.refuse) { window.refuse = false; return { ok: false, error: "errors.forbidden" }; } view = step === "object" ? { ...view, halted: "objection" } : { ...view, status: next[step] }; return ok; },
+    email: async () => { window.calls.push("email"); const now = Date.now();
+      view = { ...view, challenge: { issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 600000).toISOString() } }; return { ...ok, emailOutcome: "sent" }; },
+    sign: async input => { window.calls.push("sign:" + input.strokes.length); if (window.refuse) { window.refuse = false; return { ok: false, error: "errors.forbidden" }; } return { ...ok, completion: "done" }; },
+  };
+  const root = createRoot(document.getElementById("root"));
+  window.refresh = () => { window.refreshes = (window.refreshes ?? 0) + 1; root.render(<SignerV4 key="version" view={view} party="t" actions={actions} />); };
+  window.refresh();
+`;
+
+test("4.0 簽署: four steps, and stopping takes a second press, at 390 px and on a desktop", { timeout: 180000 }, async t => {
+  const { build } = await import("esbuild");
+  const { chromium } = await import("@playwright/test");
+  if (!existsSync(chromium.executablePath()) && !existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")) { t.skip("No local Chromium or Chrome"); return; }
+  const bundle = await build({
+    stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic",
+    define: { "process.env.NODE_ENV": '"test"' },
+    plugins: [{ name: "stubs", setup(b) {
+      b.onResolve({ filter: /^next\/(link|navigation)$/ }, args => ({ path: args.path, namespace: "stub" }));
+      b.onResolve({ filter: /^\.\.\/\.\.\/chrome$/ }, () => ({ path: "chrome", namespace: "stub" }));
+      b.onResolve({ filter: /esign\/actions(-v3)?$/ }, () => ({ path: "actions", namespace: "stub" }));
+      b.onLoad({ filter: /^next\/navigation$/, namespace: "stub" }, () => ({ loader: "js",
+        contents: 'export const usePathname = () => "/t/lease"; const router = { refresh() { window.refresh(); }, push() {}, replace() {} }; export const useRouter = () => router;' }));
+      b.onLoad({ filter: /^next\/link$/, namespace: "stub" }, () => ({ loader: "jsx", resolveDir: process.cwd(),
+        contents: "import React from 'react'; export const useLinkStatus = () => ({ pending: false }); export default function Link({ href, prefetch, children, ...rest }) { return <a href={href} {...rest}>{children}</a>; }" }));
+      b.onLoad({ filter: /^chrome$/, namespace: "stub" }, () => ({ loader: "js", contents: "export const LocaleLinks = () => null, SignOutButton = () => null, ResetButton = () => null;" }));
+      b.onLoad({ filter: /^actions$/, namespace: "stub" }, () => ({ contents: "export const actionEsignStep = () => { throw new Error('real action used'); };", loader: "js" }));
+    } }],
+  });
+  assert.doesNotMatch(bundle.outputFiles[0].text, /SELECT |FOR UPDATE/, "no server code in the browser bundle");
+  const doc = await PDFDocument.create(); doc.addPage(); const pdf = Buffer.from(await doc.save());
+  // globals.css imports Tailwind, which a plain <style> cannot: its reset goes in by hand, or every paragraph has margins the app does not have.
+  const css = `@layer base {${readFileSync("node_modules/tailwindcss/preflight.css", "utf8")}}\n` + ["src/app/globals.css", ...attachBrandV4(brandRoot({ v2: true, v3: true })).stylesheets.map(href => `public${href}`)]
+    .map(file => readFileSync(file, "utf8")).join("\n");
+  const browser = await launchMountedBrowser();
+  t.after(() => browser.close());
+  const open = async (viewport: { width: number; height: number }) => {
+    const page = await browser.newPage({ viewport }), errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.route("**/*", route => { const url = new URL(route.request().url());
+      return url.pathname === "/api/esign/case/version" ? route.fulfill({ contentType: "application/pdf", body: pdf })
+        : url.pathname === "/t/lease" ? route.fulfill({ contentType: "text/html", body: `<!doctype html><html lang="zh-TW" data-brand="v2" data-brand-v3="1" data-brand-v4="1"><meta name="viewport" content="width=device-width"><style>${css}</style><body><div id="root"></div></body></html>` })
+        : url.pathname === "/page.html" ? route.fulfill({ contentType: "text/html", body: "<!doctype html><p>1</p>" }) : route.abort(); });
+    await page.goto("http://127.0.0.1/t/lease");
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    return { page, errors };
+  };
+  type Page = Awaited<ReturnType<typeof open>>["page"];
+  const calls = (page: Page) => page.evaluate(() => (window as unknown as { calls: string[] }).calls);
+  const refuseNext = (page: Page) => page.evaluate(() => { (window as unknown as { refuse: boolean }).refuse = true; });
+  const shots = process.env.SIGNER_V4_SHOTS;
+  for (const [name, viewport] of [["phone", { width: 390, height: 844 }], ["desktop", { width: 1280, height: 900 }]] as const) {
+    await t.test(`${name}: four steps`, async () => {
+      const { page, errors } = await open(viewport);
+      const frame = async (step: number, heading: string, button: string) => {
+        await page.getByRole("heading", { level: 1, name: heading }).waitFor();
+        assert.equal(await page.getByText(`步驟 ${step}／4`, { exact: true }).count(), 1);
+        const solid = page.locator(".b4-btn.pri"); assert.equal(await solid.count(), 1); assert.equal(await solid.textContent(), button);
+        const box = await solid.boundingBox(); assert.ok(box && box.height >= 44 && box.x >= 0 && box.x + box.width <= viewport.width, `${name} step ${step}: button in view`);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `${name} step ${step}: no sideways scroll`);
+        if (shots) await page.screenshot({ path: `${shots}/${name}-${step}.png`, fullPage: true });
+        return solid;
+      };
+      await (await frame(1, "測試管理公司邀請你簽署租約", "同意並開始簽署")).click();
+      const confirm = await frame(2, "身分驗證", "確認");
+      await refuseNext(page); await page.getByLabel("驗證碼").fill("000000"); await confirm.click();
+      await page.getByRole("alert").filter({ hasText: "驗證碼不正確或已逾期" }).waitFor();
+      assert.equal(await page.getByLabel("驗證碼").getAttribute("aria-invalid"), "true");
+      await page.getByLabel("驗證碼").fill("123456"); await confirm.click();
+      const read = await frame(3, "閱讀租約內容", "已閱讀，下一步");
+      assert.equal(await read.isDisabled(), true, "not before the last page");
+      await page.locator('[aria-label="閱讀租約內容"] iframe').last().waitFor();
+      await page.waitForFunction(() => { const el = document.querySelector('[aria-label="閱讀租約內容"]')!; el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll"));
+        return !document.querySelector<HTMLButtonElement>(".b4-btn.pri")!.disabled; }, undefined, { polling: 100 });
+      await read.click();
+      const sign = await frame(4, "手寫簽名", "完成簽署");
+      assert.equal(await sign.isDisabled(), true, "not before a signature");
+      const canvas = (await page.locator("canvas").boundingBox())!;
+      await page.mouse.move(canvas.x + 20, canvas.y + 20); await page.mouse.down();
+      await page.mouse.move(canvas.x + 120, canvas.y + 60, { steps: 5 }); await page.mouse.move(canvas.x + 200, canvas.y + 30, { steps: 5 }); await page.mouse.up();
+      await refuseNext(page); await sign.click();
+      const failed = page.getByRole("alert").filter({ hasText: "沒有存成功，請再試一次。" }); await failed.waitFor();
+      assert.ok((await failed.boundingBox())!.y < (await sign.boundingBox())!.y, "what went wrong stands above the button");
+      if (shots) await page.screenshot({ path: `${shots}/${name}-4-failed.png`, fullPage: true });
+      await sign.click();
+      await page.getByRole("heading", { level: 1, name: "你已完成簽署。" }).waitFor();
+      assert.equal(await page.getByRole("link", { name: "回首頁" }).getAttribute("href"), "/t");
+      assert.deepEqual(await calls(page), ["consent", "email", "confirm", "confirm", "review", "sign:1", "sign:1"]);
+      assert.deepEqual(errors, []); await page.close();
+    });
+    await t.test(`${name}: paper instead says first what it does, and sends nothing before the second press`, async () => {
+      const { page, errors } = await open(viewport);
+      const stop = () => page.getByRole("button", { name: "不同意，改為紙本簽約" }).click(), go = page.getByRole("button", { name: "確認改為紙本簽約" });
+      await stop();
+      await page.getByText("按下確認後，這份線上簽署會停止").waitFor(); assert.deepEqual(await calls(page), []);
+      assert.equal(await page.evaluate(() => document.activeElement?.tagName), "H1");
+      if (shots) await page.screenshot({ path: `${shots}/${name}-stop.png`, fullPage: true });
+      await page.getByRole("button", { name: "返回線上簽署" }).click();
+      await page.getByRole("heading", { level: 1, name: "測試管理公司邀請你簽署租約" }).waitFor(); assert.deepEqual(await calls(page), []);
+      await stop(); await refuseNext(page); await go.click();
+      await page.getByRole("alert").filter({ hasText: "沒有存成功，請再試一次。" }).waitFor();
+      await go.click(); await go.waitFor({ state: "detached" });
+      assert.deepEqual(await calls(page), ["object", "object"]); assert.deepEqual(errors, []); await page.close();
+    });
+  }
+});

@@ -10,7 +10,8 @@ import { esignUi } from "@/i18n/lanes/esign";
  */
 export function EsignReview({ caseId, versionId, pages, locale, presentation, onReview }: {
   caseId: string; versionId: string; pages: number; locale: "zh-TW" | "en";
-  presentation?: { label: string; read: string; next: string; buttonClassName: string; page: (n: number) => string; loadError: string; retry: string; download: ReactNode };
+  presentation?: { label: string; read: string; next: string; buttonClassName: string; page: (n: number) => string; loadError: string; retry: string; download: ReactNode;
+    /** What to do stands above the pages, the file below the button. */ below?: boolean };
   onReview?: (form: FormData) => Promise<void>;
 }) {
   const [urls, setUrls] = useState<string[]>([]);
@@ -48,7 +49,7 @@ export function EsignReview({ caseId, versionId, pages, locale, presentation, on
   // A contract of one page fits the box, so it never scrolls: once it is shown, its last page is reached.
   useEffect(scroll, [scroll]);
   return <div>
-    {presentation ? presentation.download : <><h4>{copy.label}</h4><p>{c.read}</p></>}
+    {presentation?.below ? <p>{presentation.read}</p> : presentation ? presentation.download : <><h4>{copy.label}</h4><p>{c.read}</p></>}
     {error ? <p ref={alert} tabIndex={-1} role="alert">{copy.loadError} <button type="button" onClick={() => setRetry((n) => n + 1)}>{presentation?.retry ?? c.retry}</button></p> : null}
     <div ref={region} onScroll={scroll} tabIndex={0} aria-label={copy.label}
       style={{ height: 480, overflowY: "auto", overflowX: "hidden", width: "100%", border: "1px solid #aaa" }}>
@@ -61,12 +62,13 @@ export function EsignReview({ caseId, versionId, pages, locale, presentation, on
       </div>)}
       {presentation ? <div aria-hidden="true" /> : <p aria-hidden="true">—</p>}
     </div>
-    {presentation ? <p>{presentation.read}</p> : null}
+    {presentation && !presentation.below ? <p>{presentation.read}</p> : null}
     <form action={onReview ?? actionEsignStep}>
       <input type="hidden" name="caseId" value={caseId} />
       <input type="hidden" name="versionId" value={versionId} />
       <input type="hidden" name="step" value="review" />
       <button className={presentation?.buttonClassName} type="submit" disabled={!end || error}>{copy.next}</button>
     </form>
+    {presentation?.below ? presentation.download : null}
   </div>;
 }

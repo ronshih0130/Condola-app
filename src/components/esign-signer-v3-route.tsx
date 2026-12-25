@@ -36,20 +36,20 @@ export async function SigningHome3({ session, leaseId }: { session: Session; lea
 }
 
 /** The tenant's 首頁. `signed`: they have signed, and who is still left; the page's lead says so while there is no bill. */
-export async function TenantSigningHome3(session: Session, leaseId: string): Promise<{ signing: React.ReactNode; signed?: SignedWait3 }> {
+export async function TenantSigningHome3(session: Session, leaseId: string): Promise<{ signing: React.ReactNode; signed?: SignedWait3; tasks?: SignerView3[] }> {
   const tasks = await signerTasksUI3(session, leaseId);
   if (!tasks.length) return { signing: null };
-  return { signed: tasks.every(view => signerState3(view) === "done") ? tasks[0].waitingFor ?? "others" : undefined,
+  return { tasks, signed: tasks.every(view => signerState3(view) === "done") ? tasks[0].waitingFor ?? "others" : undefined,
     signing: <><SignerStyle3 />{tasks.map(view => <SigningTaskV3 key={view.versionId} view={view} party="t" locale={session.locale} />)}</> };
 }
 
 /** TEN-60-AC4/AC9 and OWN-37-AC2: the S3b reader omits voided files; no local history fallback. */
-export async function SignerPaper3({ session, leaseId }: { session: Session; leaseId: string }) {
+export async function SignerPaper3({ session, leaseId, files }: { session: Session; leaseId: string; /** Another drawing of the same files. */ files?: typeof SignerPaperFiles3 }) {
   try {
     const { paperContractAvailableFor, paperContractView3 } = await import("../server/paper-contract-v3");
     if (!(await paperContractAvailableFor(session))) return null;
     const view = await paperContractView3(session, leaseId);
-    return view?.contract ? <SignerPaperFiles3 view={view} leaseId={leaseId} /> : null;
+    return view?.contract ? React.createElement(files ?? SignerPaperFiles3, { view, leaseId }) : null;
   } catch (error) { logServerError("esign.signer.optional-files", error); return null; }
 }
 export function SignerPaperFiles3({ view, leaseId }: { view: import("../server/paper-contract-v3").PaperContractView | null; leaseId: string }) {

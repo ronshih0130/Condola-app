@@ -488,6 +488,7 @@ function leaseRouteMocks(state: LeaseState) {
     // B001-S3: no 3.0 signing in these legacy lease renders.
     "../../../server/esign/signer-ui": { signerLeaseUI3: async () => null, signerCompletedUI3: async () => null, signerVoidedUI3: async () => null },
     "../../esign-signer-v3": { SignerPage3: ({ children }: { children: React.ReactNode }) => <>{children}</> },
+    "../../../server/brand-v4": { pageBrandV4: async () => false }, "../../v4/signer-pages": {}, // 4.0 has its own test
     "../../esign-signer-v3-route": { SignerRoute3: () => null, SignerPaper3: async () => state.paper ? <i data-stub="paper" /> : null, TenantSignedFile3: () => null, SignerVoidedNotice3: () => null },
     "./intent-entry": compile(source("src/components/v3/tenant/intent-entry.tsx"), {
       "../../../server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => !!state.intentEnabled, readTenantIntent: async () => { state.onIntentRead?.(); return ({
