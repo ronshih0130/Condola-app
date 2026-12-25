@@ -30,7 +30,7 @@ const html = (node: React.ReactNode) => renderToStaticMarkup(<AppRouterContext.P
 test("選單：沒開對帳的公司，側邊選單和更多都沒有銀行對帳，其他入口不變；3.0 照舊", () => {
   const staff = { kind: "staff", role: "admin", orgId: "org", liveOrgId: "org", locale: "zh-TW", environment: "live" } as unknown as Session;
   const links = (extra: NavV3Extra) => areasFor(staff, extra).flatMap(area => area.links.map(link => link.href)), before = links({});
-  assert.ok(before.includes("/m/bank")); assert.ok(!before.includes("/m/upgrade"));
+  assert.ok(before.includes("/m/bank")); assert.ok(!before.some(href => /^\/m\/upgrade/.test(href)));
   assert.deepEqual(links({ bankOff: false }), before); assert.deepEqual(links({ bankOff: true }), before.filter(href => href !== "/m/bank"));
   assert.equal(areaForPath("/m/bank")?.id, "money"); // the address still works, inside 收款
   for (const bankOff of [true, false]) assert.equal(html(<MoreV4 areas={areasFor(staff, { bankOff })} locale="zh-TW" />).includes('href="/m/bank"'), !bankOff);

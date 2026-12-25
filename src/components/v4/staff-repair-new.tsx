@@ -38,7 +38,7 @@ function Fields({ leases, requestId, locale, state, pending }: { leases: Lease[]
   return <>
     {state ? <p className="b4-note danger" role="alert">{errorText(t, state.error)}</p> : null}
     <input type="hidden" name="requestId" value={draft?.requestId || requestId} />
-    <label className="b4-f">{t("i_select_lease")}<select className="b4-inp" name="leaseId" required value={leaseId} onChange={e => setLeaseId(e.target.value)}>
+    <label className="b4-f">{t("s_600e3cd")}<select className="b4-inp" name="leaseId" required value={leaseId} onChange={e => setLeaseId(e.target.value)}>
       <option value="">{t("i_choose")}</option>{leases.map(l => <option key={l.id} value={l.id}>{l.label}</option>)}</select></label>
     {tenants.length > 1 ? <fieldset key={leaseId} data-testid="new-repair-tenant"><legend className="b4-legend">{copy.whichTenant}</legend>
       {tenants.map(p => <label key={p.contactId} className="b4-ra"><input type="radio" name="tenant" value={p.contactId} required defaultChecked={draft?.leaseId === leaseId && draft.tenant === p.contactId} />{displaySampleName(p.name)}</label>)}</fieldset> : null}

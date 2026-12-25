@@ -594,7 +594,7 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/components/repair-thread": { RepairThread: stub("repair-thread") },
     // MGT-207: each message with its sender and time, and the line for a shared lease, are not behind the flag; this lease has no conversation and no roommate.
     "@/components/conversation": { ConversationMessages: () => null }, "@/i18n/lanes/brand-v3-messages": {},
-    "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/messages": {},
+    "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/messages": {}, "@/components/v4/tenant-lease": {},
     "@/server/conversations": { conversationMessages: () => assert.fail("no conversation to read"), sharesLease: async () => false },
     "@/components/line-join-notice": { LineJoinNotice: stub("line-join-notice") },
     "@/components/v3/illustrations": { Illustration: stub("illustration") },

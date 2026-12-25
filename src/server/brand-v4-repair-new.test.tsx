@@ -32,6 +32,7 @@ test("the same fields as 3.0's form in the same order, empty, refused and in Eng
 
 test("nothing is chosen in advance; a refusal stands above the fields and keeps them", () => {
   assert.doesNotMatch(draw(null), /checked=""|name="tenant"|name="slots"|role="alert"|授權進入/);
+  assert.match(draw(null), /<label class="b4-f">租約<select/); assert.doesNotMatch(draw(null), /選擇要查看的租約/);
   const html = draw(failed());
   assert.ok(html.indexOf('role="alert"') < html.indexOf('name="leaseId"')); assert.match(html, /還有必填欄位沒有填。請補齊後再送出。/);
   assert.match(html, /value="漏水"/); assert.match(html, />水槽下方<\/textarea>/);

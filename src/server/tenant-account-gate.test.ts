@@ -72,6 +72,7 @@ async function render(t: TestContext, mode: Mode, view: "selected" | "picker" | 
     "@/server/esign/signer-ui": { leasesToSign3: async () => [] },
     "@/i18n": { makeT: () => (key: string) => key },
     "@/i18n/tenant-account": { tenantAccountCopy: () => ({ homeLink: "Account" }) },
+    "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/tenant-lease": {}, // 4.0 has its own test
     "@/components/v3/tenant/home-route": { TenantHomeV3Route: ({ company }: { company: string }) => company },
   };
   const code = ts.transpileModule(readFileSync("src/app/t/page.tsx", "utf8"), {

@@ -323,16 +323,19 @@ test("OWN-37-AC3 S6: current lease metadata, completed date, final PDF pages and
 });
 
 test("TEN-60-AC2a: the tenant's and the owner's signing pages pass on whether the company takes paper contracts", async () => {
-  for (const paper of [true, false]) {
-    const SignerRoute3 = () => null, asked: string[] = [];
-    const route = { SignerRoute3, SignerPaper3: async () => null, signerPaperOpen3: async (org: string) => { asked.push(org); return paper; } };
+  for (const [paper, v4] of [[true, false], [false, false], [true, true], [false, true]]) {
+    // With Brand 4.0 on, the 4.0 drawing gets the same answer: `SignerRoute3` stands for the drawing that is right here, `other` for the wrong one.
+    const SignerRoute3 = () => null, other = () => null, brand = { pageBrandV4: async () => v4 }, drawn = { SignerRouteV4: v4 ? SignerRoute3 : other }, asked: string[] = [];
+    const route = { SignerRoute3: v4 ? other : SignerRoute3, SignerPaper3: async () => null, signerPaperOpen3: async (org: string) => { asked.push(org); return paper; } };
     const reads = { signerVoidedUI3: async () => null, signerCompletedUI3: async () => null, signerLeaseUI3: async () => ({ ...base, status: "pending_review" }) };
     const { default: Owner } = compile("src/app/o/leases/[id]/esign/page.tsx", {
+      "@/server/brand-v4": brand, "@/components/v4/signer-pages": drawn,
       "@/server/esign/signer-ui": reads, "@/components/esign-signer-v3-route": route, "@/components/esign-signer-v3": ui, "@/components/esign-section": {},
       "@/server/consent-gate": { requireCurrentConsent: async () => {} }, "@/server/session": { getSession: async () => ({ ...session, kind: "owner" }) },
       "@/server/esign/access": { esignEnabled: () => true, esignAvailableFor: async () => true }, "@/server/esign/flow": { esignFlow: {} },
     });
     const { TenantLeaseV3Route } = compile("src/components/v3/tenant/lease-route.tsx", {
+      "../../../server/brand-v4": brand, "../../v4/signer-pages": drawn,
       "../../../server/esign/signer-ui": reads, "../../esign-signer-v3-route": route, "../../esign-signer-v3": ui, "./lease": {}, "./handover-entry": {}, "../topup/entry": {},
       "../../../server/b090-tenant-lease-repair": { tenantLeaseView: async () => ({ state: "ready", terms: {}, signedPdfs: [], money: { lease: { place: "信義路", firm: "公司" } } }) },
       "../../first-period-summary": {}, "../../pdf-download-button": {},
@@ -354,6 +357,7 @@ test("OWN-37-AC3 B1: globally completed/halted/expired signing opens lease files
     const fileMarker = () => null, signMarker = () => null;
     const page = compile("src/app/o/leases/[id]/esign/page.tsx", {
       "@/server/esign/signer-ui": { signerVoidedUI3: async () => null, signerLeaseUI3: (s: Session, id: string) => signerLeaseUI3(s, id, d), ownerLeaseFilesUI3: async () => files },
+      "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/signer-pages": {}, // 4.0 has its own test
       "@/components/esign-signer-v3-route": { SignerRoute3: signMarker, SignerPaper3: async () => null, OwnerSignedFile3: fileMarker },
       "@/server/consent-gate": { requireCurrentConsent: async () => {} },
       "@/server/session": { getSession: async () => ({ ...session, kind: "owner" }) },
@@ -377,6 +381,7 @@ test("TEN-60-AC3 B1: RT-LEASE persists and contains final download only for comp
     const route = compile("src/components/v3/tenant/lease-route.tsx", {
       "../../../server/esign/signer-ui": { signerVoidedUI3: async () => null, signerLeaseUI3: (s: Session, id: string) => signerLeaseUI3(s, id, d),
         signerCompletedUI3: async () => view.versionStatus === "completed" ? view : null },
+      "../../../server/brand-v4": { pageBrandV4: async () => false }, "../../v4/signer-pages": {}, "../../v4/tenant-lease": {}, // 4.0 has its own test
       "../../esign-signer-v3-route": { ...signingRoute, SignerPaper3: async () => null },
       "../../../server/b090-tenant-lease-repair": { tenantLeaseView: async () => ({ state: "ready", terms: {}, signedPdfs: [], money: { lease: { place: "信義路", firm: "公司" } } }) },
       "./lease": { TenantLeaseV3: leaseMarker },
