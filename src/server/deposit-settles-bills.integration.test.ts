@@ -341,8 +341,13 @@ function side<T>(start: (seen: (error: unknown) => never) => Promise<T>) {
   return { codes, end: start(seen).then(value => ({ value, error: undefined }), error => { codes.push(dbCodeOf(error)); return { value: undefined, error: error as unknown }; }) };
 }
 type Sent = Awaited<ReturnType<typeof finalizeSettlement>>;
-const sending = (form: Parameters<typeof finalizeSettlement>[1], held?: Promise<void>) => side<Sent>(seen =>
-  finalizeSettlement(staff, form, { transaction: (user, work, options) => svc(user, async c => { const r = await work(c); await held; return r; }, options).catch(seen) }));
+/** Stops a side when all is written and nothing is committed: `written` says that it got there, `open` lets it go on. */
+function pause() {
+  let ready = () => {}, open = () => {}; const written = new Promise<void>(resolve => { ready = resolve; }), gate = new Promise<void>(resolve => { open = resolve; });
+  return { written, open: () => open(), stop: () => { ready(); return gate; } };
+}
+const sending = (form: Parameters<typeof finalizeSettlement>[1], at?: ReturnType<typeof pause>) => side<Sent>(seen =>
+  finalizeSettlement(staff, form, { transaction: (user, work, options) => svc(user, async c => { const r = await work(c); await at?.stop(); return r; }, options).catch(seen) }));
 const formOf = async (s: Awaited<ReturnType<typeof settlement>>) => ({ ...await s.target(), ...await s.figures() });
 async function holding<T>(sql: string, values: unknown[], work: (release: () => Promise<unknown>) => Promise<T>) {
   const other = new Client({ connectionString: clone!.url }); await other.connect();
@@ -393,8 +398,8 @@ test("lock order: the issue of the lease's full bill", async () => {
     }
     const form = await formOf(s);
     const plan = async () => (await one<{ p: NextBill }>("SELECT app.j32_full_bill_plan($1,$2,$3::date,(SELECT (clock_timestamp() AT TIME ZONE timezone)::date FROM organizations WHERE id=$1)) AS p", [ORG_ID, x.lease, `${last}-01`])).p;
-    const issue = async (held?: Promise<void>) => { const p = await plan(); assert.equal(p.state, "ready", JSON.stringify(p));
-      return side(async seen => (await generateFullBills(staff, { month: last, rows: [{ leaseId: x.lease, digest: p.digest }] }, { transaction: (user, work, options) => svc(user, async c => { const r = await work(c); await held; return r; }, options).catch(seen) })).outcomes[0]); };
+    const issue = async (at?: ReturnType<typeof pause>) => { const p = await plan(); assert.equal(p.state, "ready", JSON.stringify(p));
+      return side(async seen => (await generateFullBills(staff, { month: last, rows: [{ leaseId: x.lease, digest: p.digest }] }, { transaction: (user, work, options) => svc(user, async c => { const r = await work(c); await at?.stop(); return r; }, options).catch(seen) })).outcomes[0]); };
     let sent: Awaited<ReturnType<typeof sending>["end"]>, issued: { value?: { status: string; code?: string } }, codes: (string | undefined)[];
     if (withElectricity) {
       // The issue has the home and waits for the company's bill number; the sending has the lease and its bill and waits for the home.
@@ -405,18 +410,16 @@ test("lock order: the issue of the lease's full bill", async () => {
       });
       assert.equal(issued.value?.code, "rejected_conflict");
     } else {
-      let open = () => {}; const held = new Promise<void>(resolve => { open = resolve; });
+      const at = pause();
       if (first === "full bill") {
-        const b = await issue(held), a = sending(form);
-        try { assert.equal(await waiting(a.end), true, "the sending waits for the lease"); } finally { open(); }
+        const b = await issue(at); await Promise.race([at.written, b.end]); const a = sending(form);
+        try { assert.equal(await waiting(a.end), true, "the sending waits for the lease"); } finally { at.open(); }
         [sent, issued, codes] = [await a.end, await b.end, [...a.codes, ...b.codes]];
         assert.equal(issued.value?.status, "issued");
       } else {
-        // The sending is done but not yet committed. Issuing doesn't wait for the lease: it says at once that something changed.
-        let ready = () => {}; const written = new Promise<void>(resolve => { ready = resolve; });
-        const a = side<Sent>(seen => finalizeSettlement(staff, form, { transaction: (user, work, options) => svc(user, async c => { const r = await work(c); ready(); await held; return r; }, options).catch(seen) }));
-        await Promise.race([written, a.end]);
-        try { const b = await issue(); issued = await b.end; codes = [...b.codes]; } finally { open(); }
+        // Issuing doesn't wait for the lease: it says at once that something changed.
+        const a = sending(form, at); await Promise.race([at.written, a.end]);
+        try { const b = await issue(); issued = await b.end; codes = [...b.codes]; } finally { at.open(); }
         sent = await a.end; codes.push(...a.codes);
         assert.equal(issued.value?.code, "rejected_conflict");
       }
@@ -452,11 +455,14 @@ test("lock order: the owner confirms a payment while staff send the settlement",
       return { ...r, waits, sent: await a.end, answered: await b.end, codes: [...a.codes, ...b.codes] };
     });
   };
-  await t.test("the sending came first: it's sent, the owner is told, and nothing is counted twice", async () => {
+  await t.test("the sending came first: it stops because of the reported payment, and the owner's next press goes through", async () => {
     const r = await meet();
-    assert.equal(r.waits, false, "the owner never waits while holding the lease"); assert.ok(!r.codes.includes(DEADLOCK), String(r.codes)); saved(r.sent.value!);
-    assert.equal(r.answered.value!.ok, false); assert.equal((await r.confirming().end).value!.ok, false, "the bill the owner saw is no longer owed"); assert.equal(await state(r.payment), "submitted");
-    assert.deepEqual(await stored(r.rent), { status: "paid", paid: "0", settled: "300000", balance: "0" });
+    assert.equal(r.waits, false, "the owner never waits while holding the lease"); assert.ok(!r.codes.includes(DEADLOCK), String(r.codes));
+    // MGT-168-AC10: nothing is sent while a payment that the tenant reported is waiting for its answer.
+    assert.deepEqual((r.sent.value as { lines?: { problem: string }[] }).lines?.map(line => line.problem), ["reported"]); assert.equal(r.answered.value!.ok, false);
+    assert.equal(await state(r.payment), "submitted"); assert.deepEqual(await stored(r.rent), { status: "open", paid: "0", settled: "0", balance: "300000" });
+    assert.deepEqual((await r.confirming().end).value, { ok: true }); assert.equal(await state(r.payment), "confirmed");
+    assert.deepEqual(await stored(r.rent), { status: "partially_paid", paid: "100000", settled: "0", balance: "200000" });
   });
   await t.test("the owner came first: the sending reads the bill again after both locks and stops", async () => {
     const r = await reported();
