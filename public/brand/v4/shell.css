@@ -1201,6 +1201,8 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-report-head > .b4-h2 { margin:0; }
 .b4.b4.b4.b4 .b4-report-correct { min-width:0; }
 .b4.b4.b4.b4 .b4-report-correct > [role=status] { margin:8px 0 0; }
+.b4.b4.b4.b4 .b4-owner .b4-note > p + .b4-btn { margin-top:12px; }
+.b4.b4.b4.b4 .b4-staff-report .b4-h2 + p { margin:8px 0; }
 .b4.b4.b4.b4 .b4-staff-report .b4-note > p { margin:4px 0 0; overflow-wrap:anywhere; }
 .b4.b4.b4.b4 .b4-staff-report .b4-note .b4-lk { display:inline; min-height:0; }
 .b4.b4.b4.b4 .b4-staff-report .b4-list > li > div { min-width:0; overflow-wrap:anywhere; }
