@@ -949,7 +949,7 @@ test("MGT-208-AC9 a former part on a voided bill counts as nothing charged, but 
   const h = await flat("2026-11-20"); await unrecorded(h.former, "2026-11-20"); await nextIn(h, "2026-11-21"); await registerFlat(h); assert.equal(await bill(h.former), "issued");
   // The page voids a bill only after the lease has ended; here only the voided bill itself matters.
   await db.query("ALTER TABLE invoices DISABLE TRIGGER b124_invoice_stop_guard");
-  try { await db.query("UPDATE invoices SET status='void' WHERE lease_id=$1", [h.former]); } finally { await db.query("ALTER TABLE invoices ENABLE TRIGGER b124_invoice_stop_guard"); }
+  try { await db.query("UPDATE invoices SET status='void',voided_at=now(),void_reason='Synthetic' WHERE lease_id=$1", [h.former]); } finally { await db.query("ALTER TABLE invoices ENABLE TRIGGER b124_invoice_stop_guard"); }
   await leave(h, "2026-11-15"); assert.deepEqual(await sees(h.next), on(400, "as_registered")); await assert.rejects(correctFlat(h), refused("errors.utilityBilled"));
 });
 

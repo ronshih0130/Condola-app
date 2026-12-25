@@ -636,16 +636,26 @@ test("rows read for one lease don't grow with the company, for the planner and f
   };
   // Rows are compared with statistics: without them PostgreSQL chooses anew from run to run, and may read a small table once for each row.
   const analyze = () => h.db.query("ANALYZE");
+  /** Leases of another company: the table is one for all of them. */
+  const elsewhere = async (count: number) => {
+    const property = await insert("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei')", [ORG2_ID, `Synthetic ${randomUUID()}`]);
+    await h.db.query("INSERT INTO units(org_id,property_id,label,rental_mode,electricity_method) SELECT $1,$2,'S'||n,'whole_unit','even' FROM generate_series(1,$3::int) n", [ORG2_ID, property, count]);
+    await h.db.query("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor) SELECT org_id,property_id,id,id,'active','imported','2026-11-16','TWD',1000000 FROM units WHERE org_id=$1 AND property_id=$2", [ORG2_ID, property]);
+  };
   await seed(60); await analyze(); const small = await measure(c.next), smallWhole = await measure(whole);
   await seed(600); const pages: Record<string, number[]> = { fresh: await page() }, fresh = await measure(c.next);
-  await analyze(); pages.analyzed = await page(); const large = await measure(c.next), largeWhole = await measure(whole);
+  await analyze(); pages.analyzed = await page(); const middle = await measure(whole);
+  await elsewhere(3000); await analyze(); const large = await measure(c.next), largeWhole = await measure(whole);
   const script = (dir: string) => h.db.query(readFileSync(`${dir}/20261231235855_even_split_by_days.sql`, "utf8"));
   await script("scripts/rollback"); let reviewed: Awaited<ReturnType<typeof measure>>;
   try { pages.before = await page(); reviewed = await measure(whole); } finally { await script("supabase/migrations"); }
   t.diagnostic(`pages ${JSON.stringify(pages)}`);
-  for (const [name, value] of Object.entries({ small, smallWhole, fresh, large, largeWhole, reviewed })) t.diagnostic(name + JSON.stringify(value));
+  for (const [name, value] of Object.entries({ small, smallWhole, fresh, middle, large, largeWhole, reviewed })) t.diagnostic(name + JSON.stringify(value));
   for (const name of ["plans", "issue"]) {
-    // The days of the one space are looked up for the registered share; nothing of the company.
+    // The days of the one space are looked up for the registered share, by index. With under about 1,000 leases in the whole table PostgreSQL may
+    // read that small table once instead (as it does for app.electricity_stays anywhere); nothing else grows, and past that size nothing does.
+    const besides = (m: typeof small) => m[name].rows - (m[name].tables.find(([table]) => table === "leases")?.[1] ?? 0);
+    assert.ok(besides(middle) <= reviewed[name].rows * 1.1 + 150 && middle[name].rows - besides(middle) < 1100, `${name}: ${JSON.stringify([reviewed, middle])}`);
     assert.ok(largeWhole[name].rows <= reviewed[name].rows * 1.1 + 150, `${name}: ${JSON.stringify([reviewed, largeWhole])}`);
     assert.ok(large[name].rows <= small[name].rows * 2, `${name}: ${JSON.stringify([small, large])}`);
     for (const at of [fresh, large]) assert.ok(at[name].ms < 2000, name);
