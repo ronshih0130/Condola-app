@@ -37,7 +37,11 @@ export async function actionRecordTaipowerBill(form: FormData) {
     const session = await guardEffectiveSession(await getSession(), "leases.edit");
     const amount = field(form, "amount").replace(/,/g, "");
     await recordTaipowerBill(session, { unitId: field(form, "unitId"), amountMajor: amount ? Number(amount) : Number.NaN, from: field(form, "from"), to: field(form, "to") });
-  } catch (error) { back.set("error", errorKey(error)); }
+  } catch (error) {
+    back.set("error", errorKey(error));
+    // MGT-198-AC4c: what was typed stays, and the page names the days that have a bill already.
+    for (const [key, name] of [["billFrom", "from"], ["billTo", "to"], ["billAmount", "amount"]]) back.set(key, field(form, name).slice(0, 16));
+  }
   redirect(`/m/rent/utilities?${back.toString()}`);
 }
 

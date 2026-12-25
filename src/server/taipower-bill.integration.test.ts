@@ -271,7 +271,8 @@ test("MGT-198-AC7: an expense that may be the same Taipower bill is named before
   await confirmUtilityRun(admin, run);
   const bill = { days: { start: "2026-11-01", end: "2026-11-30" }, amountMinor: 600000, currency: "TWD" };
   assert.deepEqual([await ask(), await ask({ unitId: h.unit }), await ask({ category: "other", note: "11 月電費" }), await ask({}, manager), await ask({}, accountant)], Array(5).fill(bill));
-  for (const over of [{ day: "2026-12-01" }, { note: "自來水費" }, { category: "repair", note: "修水管" }, { propertyId: randomUUID() }, { day: "" }]) assert.equal(await ask(over), null, JSON.stringify(over));
+  assert.deepEqual(await ask({ day: "2026-12-31" }), bill, "the month in which the bill arrives");
+  for (const over of [{ day: "2027-01-01" }, { note: "自來水費" }, { category: "repair", note: "修水管" }, { propertyId: randomUUID() }, { day: "" }]) assert.equal(await ask(over), null, JSON.stringify(over));
   await assert.rejects(ask({}, { ...manager, userId: USERS.maintenance, role: "maintenance" }), /errors\.forbidden/);
   await query("UPDATE expenses SET status='void' WHERE utility_run_id=$1", [run]);
   assert.equal(await ask(), null, "a bill that was voided");

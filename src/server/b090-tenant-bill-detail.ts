@@ -16,7 +16,7 @@ export type TenantBillDetail = {
   /** MGT-204-AC7a: all of it is reported, and not by the reader: the page says so and names the date, never that it is late. */
   othersReport?: true;
   /** Empty for a signer whose bill is addressed to another one: its lines stay with that person (MGT-204-AC7). */
-  rows: { month: string; key: DueComponentKey; amountMinor: number; /** MGT-208-AC4: this electricity is for the tenant's own days, which its text names. */ text?: string }[];
+  rows: { month: string; key: DueComponentKey; amountMinor: number; /** MGT-208-AC4, MGT-198-AC4c: this electricity is for the tenant's own days, or for a bill that isn't one calendar month; its text names them. */ text?: string }[];
   /** Which of several unpaid months are past their due date and still owe something, credits counted; oldest first. */
   lateMonths?: string[];
   /** The month `overdueDays` counts from, with several unpaid months. */
