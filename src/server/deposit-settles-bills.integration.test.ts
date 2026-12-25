@@ -14,9 +14,12 @@ import { recordMoneyChoices } from "./b074-record-money";
 import { invoiceRecordHistory } from "./b076-record-history";
 import { query, svc, tx } from "./db";
 import { addUnpaidBill, finalizeSettlement } from "./deposit-settlement";
-import { recordPayment } from "./domain";
+import { decideOwnerPayment, ownerPendingPayments } from "./b062-owner-payments";
+import { selectOwnerAccount, setOwnerPaymentFlags, syntheticOwner } from "./b062-owner-payments.test.fixture";
+import { confirmPayment, dbCodeOf, recordPayment } from "./domain";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import { ORG_ID, USERS } from "./ids";
+import { generateFullBills } from "./j32-full-bill-generate";
 import { recordDepositTopup } from "./mf3-deposit-topup";
 import { openTopups } from "./open-topups";
 import { calculateStatement } from "./statement-calculation";
@@ -24,6 +27,7 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { readEndedBills } from "./today-ended-bills";
 import type { Session } from "./types";
+import { confirmUtilityRun, prepareUtilityRun } from "./utility-posting";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const originalUrl = process.env.DATABASE_URL!;
@@ -290,11 +294,11 @@ test("a settlement sent earlier with the rent typed by hand changes nothing by i
 });
 
 /** Two real sessions in a fixed order: the first holds its work open until the second is seen waiting for a lock. */
-async function waiting(work: Promise<unknown>) {
+async function waiting(work: Promise<unknown>, sessions = 1) {
   let done = false; void work.then(() => { done = true; }, () => { done = true; });
   for (;;) {
     if (done) return false;
-    if ((await db.query("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND pid<>pg_backend_pid()")).rowCount) return true;
+    if ((await db.query("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND pid<>pg_backend_pid()")).rowCount! >= sessions) return true;
     await new Promise(resolve => setImmediate(resolve));
   }
 }
@@ -326,6 +330,154 @@ test("a payment and the sending at the same moment: whichever is first, the bill
       else { assert.ok("error" in result, "the payment found nothing left to pay"); assert.deepEqual(await stored(rent), { status: "paid", paid: "0", settled: "300000", balance: "0" }); }
     } finally { await a.end(); }
   }
+});
+
+// The lock order, with the real paths on both sides: staff send the settlement while somebody else works on the same bill or the same lease.
+// A third session holds one lock and gives it back when both are seen waiting, or when one is done: nothing here waits by the clock.
+const DEADLOCK = "40P01";
+/** One side, with the database's own code when it was refused. */
+function side<T>(start: (seen: (error: unknown) => never) => Promise<T>) {
+  const codes: (string | undefined)[] = [], seen = (error: unknown): never => { codes.push(dbCodeOf(error)); throw error; };
+  return { codes, end: start(seen).then(value => ({ value, error: undefined }), error => { codes.push(dbCodeOf(error)); return { value: undefined, error: error as unknown }; }) };
+}
+type Sent = Awaited<ReturnType<typeof finalizeSettlement>>;
+const sending = (form: Parameters<typeof finalizeSettlement>[1], held?: Promise<void>) => side<Sent>(seen =>
+  finalizeSettlement(staff, form, { transaction: (user, work, options) => svc(user, async c => { const r = await work(c); await held; return r; }, options).catch(seen) }));
+const formOf = async (s: Awaited<ReturnType<typeof settlement>>) => ({ ...await s.target(), ...await s.figures() });
+async function holding<T>(sql: string, values: unknown[], work: (release: () => Promise<unknown>) => Promise<T>) {
+  const other = new Client({ connectionString: clone!.url }); await other.connect();
+  try { await other.query("BEGIN"); await other.query(sql, values); return await work(() => other.query("COMMIT")); } finally { await other.end(); }
+}
+const KEY = "SELECT pg_advisory_xact_lock(hashtextextended($1,0))";
+
+test("lock order: a payment recorded by hand on the same bill", async () => {
+  for (const first of ["payment", "settlement"] as const) {
+    const x = await home(), rent = await bill(x, [["rent", 300_000]]); await leave(x);
+    const s = await settlement(x); saved(await s.take(rent)); const form = await formOf(s);
+    const pay = () => side(() => recordPayment(staff, { leaseId: x.lease, amountMajor: 1000, paidOn: end, last5: "12345", reference: "", requestId: randomUUID() }));
+    await holding(KEY, [`b087:${ORG_ID}:${x.lease}`], async release => {
+      const paying = first === "payment" ? pay() : undefined, early = first === "payment" ? undefined : sending(form);
+      assert.equal(await waiting((paying ?? early)!.end), true, `${first} waits`);
+      const payment = paying ?? pay(), settled = early ?? sending(form);
+      assert.equal(await waiting(Promise.race([payment.end, settled.end]), 2), true, "both wait");
+      await release();
+      const [paid, sent] = [await payment.end, await settled.end];
+      assert.deepEqual([...payment.codes, ...settled.codes].filter(code => code === DEADLOCK), [], first);
+      if (first === "payment") {
+        assert.equal(paid.error, undefined); assert.equal((sent.value as { reason?: string }).reason, "bills");
+        assert.deepEqual(await stored(rent), { status: "partially_paid", paid: "100000", settled: "0", balance: "200000" });
+      } else {
+        assert.ok(paid.error, "nothing left to pay"); saved(sent.value!);
+        assert.deepEqual(await stored(rent), { status: "paid", paid: "0", settled: "300000", balance: "0" });
+      }
+    });
+  }
+});
+
+type NextBill = { state: string; digest: string };
+test("lock order: the issue of the lease's full bill", async () => {
+  for (const first of ["full bill", "settlement", "full bill, holding the home"] as const) {
+    const x = await home(), withElectricity = first === "full bill, holding the home";
+    const earlier = (await one<{ m: string }>("SELECT to_char(($1||'-01')::date-interval '1 month','YYYY-MM') AS m", [last])).m, fee = await bill(x, [["add_on", 300_000]], earlier);
+    if (withElectricity) {
+      const unit = (await one<{ id: string }>("UPDATE units SET electricity_method='by_reading',rate_per_kwh=5 WHERE id=(SELECT unit_id FROM leases WHERE id=$1) RETURNING id::text", [x.lease])).id;
+      await query("INSERT INTO app.property_taipower_payers(org_id,property_id,payer,set_by) VALUES($1,$2,'company',$3)", [ORG_ID, x.property, USERS.admin]);
+      const { runId } = await prepareUtilityRun(staff, { unitId: unit, periodStart: `${last}-01`, periodEnd: end, rateMajor: 5, totalKwh: null, billTotalMajor: 1200, overrideReason: "", readings: [{ spaceId: unit, kwh: 240 }], taipowerPayer: "company" });
+      await confirmUtilityRun(staff, runId);
+    }
+    await leave(x);
+    const s = await settlement(x); saved(await s.take(fee));
+    if (withElectricity) {
+      const rows = ((await raw(x)) as unknown as { postLeaseElectricity?: { registrationId: string; byHand?: boolean }[] }).postLeaseElectricity; assert.equal(rows?.length, 1, JSON.stringify(rows)); assert.ok(!rows[0].byHand);
+      const form = { ...await s.target(), registrationId: rows[0].registrationId }; saved(await r3moAction(staff, async () => ({ action: "addElectricity", form }), {}, "addElectricity") as { ok: boolean });
+    }
+    const form = await formOf(s);
+    const plan = async () => (await one<{ p: NextBill }>("SELECT app.j32_full_bill_plan($1,$2,$3::date,(SELECT (clock_timestamp() AT TIME ZONE timezone)::date FROM organizations WHERE id=$1)) AS p", [ORG_ID, x.lease, `${last}-01`])).p;
+    const issue = async (held?: Promise<void>) => { const p = await plan(); assert.equal(p.state, "ready", JSON.stringify(p));
+      return side(async seen => (await generateFullBills(staff, { month: last, rows: [{ leaseId: x.lease, digest: p.digest }] }, { transaction: (user, work, options) => svc(user, async c => { const r = await work(c); await held; return r; }, options).catch(seen) })).outcomes[0]); };
+    let sent: Awaited<ReturnType<typeof sending>["end"]>, issued: { value?: { status: string; code?: string } }, codes: (string | undefined)[];
+    if (withElectricity) {
+      // The issue has the home and waits for the company's bill number; the sending has the lease and its bill and waits for the home.
+      [sent, issued, codes] = await holding("SELECT pg_advisory_xact_lock(hashtext('invoice-seq'),hashtext($1))", [ORG_ID], async release => {
+        const b = await issue(); assert.equal(await waiting(b.end), true, "the issue waits for the number");
+        const a = sending(form); assert.equal(await waiting(Promise.race([a.end, b.end]), 2), true, "the sending waits for the home");
+        await release(); return [await a.end, await b.end, [...a.codes, ...b.codes]] as const;
+      });
+      assert.equal(issued.value?.code, "rejected_conflict");
+    } else {
+      let open = () => {}; const held = new Promise<void>(resolve => { open = resolve; });
+      if (first === "full bill") {
+        const b = await issue(held), a = sending(form);
+        try { assert.equal(await waiting(a.end), true, "the sending waits for the lease"); } finally { open(); }
+        [sent, issued, codes] = [await a.end, await b.end, [...a.codes, ...b.codes]];
+        assert.equal(issued.value?.status, "issued");
+      } else {
+        // The sending is done but not yet committed. Issuing doesn't wait for the lease: it says at once that something changed.
+        let ready = () => {}; const written = new Promise<void>(resolve => { ready = resolve; });
+        const a = side<Sent>(seen => finalizeSettlement(staff, form, { transaction: (user, work, options) => svc(user, async c => { const r = await work(c); ready(); await held; return r; }, options).catch(seen) }));
+        await Promise.race([written, a.end]);
+        try { const b = await issue(); issued = await b.end; codes = [...b.codes]; } finally { open(); }
+        sent = await a.end; codes.push(...a.codes);
+        assert.equal(issued.value?.code, "rejected_conflict");
+      }
+    }
+    assert.deepEqual(codes.filter(code => code === DEADLOCK), [], first); saved(sent.value!);
+    if (first !== "full bill") assert.equal((await (await issue()).end).value?.status, "issued", "staff press again");
+    assert.deepEqual(await stored(fee), { status: "paid", paid: "0", settled: "300000", balance: "0" });
+    // The month's bill holds the rent alone: it stays owed, and the electricity taken from the deposit isn't billed again.
+    assert.deepEqual((await query("SELECT total_minor::text AS total,balance_minor::text AS balance FROM invoices WHERE lease_id=$1 AND id<>$2 AND status<>'void'", [x.lease, fee])).rows, [{ total: "2000000", balance: "2000000" }], first);
+  }
+});
+
+test("lock order: the owner confirms a payment while staff send the settlement", async t => {
+  await setOwnerPaymentFlags(db, true);
+  const owner = await syntheticOwner(db, ORG_ID, "Synthetic collecting owner");
+  const reported = async () => {
+    const x = await home(), rent = await bill(x, [["rent", 300_000]]);
+    await query("UPDATE property_owners SET owner_contact_id=$2 WHERE property_id=$1", [x.property, owner.contact]);
+    await selectOwnerAccount(db, ORG_ID, x.property, x.lease, owner.contact); await leave(x);
+    const payment = await insert(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by,payer_account_last5) VALUES($1,$2,$3,$4,'TWD',100000,$5,'bank_transfer','submitted','tenant_portal',$6,'12345')`, [ORG_ID, x.property, x.lease, x.tenant, end, USERS.tenant]);
+    const s = await settlement(x); saved(await s.take(rent));
+    const listed = await ownerPendingPayments(owner.session, payment); assert.ok(listed.state === "ready" && listed.rows[0]?.preview, JSON.stringify(listed));
+    const version = listed.rows[0].preview.version, confirming = () => side(seen => decideOwnerPayment(owner.session, "confirm", { paymentId: payment, version }, { confirm: (...call) => confirmPayment(...call).catch(seen) }));
+    return { x, rent, payment, form: await formOf(s), confirming };
+  };
+  const state = async (id: string) => (await one<{ status: string }>("SELECT status::text FROM payments WHERE id=$1", [id])).status;
+  /** The sending stops between its bills and its next lock; the owner comes; then both go on. */
+  const meet = async () => {
+    const r = await reported();
+    return holding(KEY, [`b011/lease/${ORG_ID}/${r.x.lease}`], async release => {
+      const a = sending(r.form); assert.equal(await waiting(a.end), true, "the sending waits between its locks");
+      const b = r.confirming(), waits = await waiting(b.end, 2); await release();
+      return { ...r, waits, sent: await a.end, answered: await b.end, codes: [...a.codes, ...b.codes] };
+    });
+  };
+  await t.test("the sending came first: it's sent, the owner is told, and nothing is counted twice", async () => {
+    const r = await meet();
+    assert.equal(r.waits, false, "the owner never waits while holding the lease"); assert.ok(!r.codes.includes(DEADLOCK), String(r.codes)); saved(r.sent.value!);
+    assert.equal(r.answered.value!.ok, false); assert.equal((await r.confirming().end).value!.ok, false, "the bill the owner saw is no longer owed"); assert.equal(await state(r.payment), "submitted");
+    assert.deepEqual(await stored(r.rent), { status: "paid", paid: "0", settled: "300000", balance: "0" });
+  });
+  await t.test("the owner came first: the sending reads the bill again after both locks and stops", async () => {
+    const r = await reported();
+    await holding("SELECT 1 FROM invoices WHERE id=$1 FOR UPDATE", [r.rent], async release => {
+      const b = r.confirming(); assert.equal(await waiting(b.end), true, "the owner has the lease and waits for the bill");
+      const a = sending(r.form); assert.equal(await waiting(Promise.race([a.end, b.end]), 2), true, "the sending waits for the lease, without the bill"); await release();
+      assert.deepEqual((await b.end).value, { ok: true }); assert.equal(((await a.end).value as { reason?: string }).reason, "bills"); assert.ok(![...a.codes, ...b.codes].includes(DEADLOCK));
+    });
+    assert.equal(await state(r.payment), "confirmed");
+    assert.deepEqual(await stored(r.rent), { status: "partially_paid", paid: "100000", settled: "0", balance: "200000" });
+  });
+  await t.test("without the lease's lock before the bills, the same meeting ends in a deadlock", async () => {
+    const line = " PERFORM 1 FROM public.leases l WHERE l.org_id=p_org AND l.id=p_lease FOR KEY SHARE;\n";
+    const { def } = await one<{ def: string }>("SELECT pg_get_functiondef('app.b011_lock_bills(uuid,uuid,uuid,uuid)'::regprocedure) AS def"); assert.equal(def.split(line).length, 2);
+    try {
+      await query(def.replace(line, "")); const r = await meet();
+      assert.equal(r.waits, true); assert.ok(r.codes.includes(DEADLOCK), String(r.codes));
+      // PostgreSQL ended one of the two whole: the bill holds one of them, never both.
+      const now = await stored(r.rent); assert.equal(BigInt(now.paid) + BigInt(now.settled) + BigInt(now.balance), BigInt(300_000)); assert.ok(now.paid === "0" || now.settled === "0");
+    } finally { await query(def); }
+  });
 });
 
 test("nobody else can write the settled part, and a settled bill can't be voided", async () => {

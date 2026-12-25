@@ -69,7 +69,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION app.b011_bill_problems(uuid,integer) FROM PUBLIC,anon,authenticated,service_role;
 
--- Before the settlement's own locks, in the order a payment takes them: the lease's payment reports, then its bills.
+-- Before the settlement's own locks, in the order a payment takes them: the lease's payment reports, the lease, then its bills. An owner who
+-- confirms a payment holds the lease and then waits for the bills, so the lease comes first here too. What counts is read after this.
 CREATE FUNCTION app.b011_lock_bills(p_org uuid,p_lease uuid,p_settlement uuid,p_bill uuid) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE bills uuid[];
@@ -80,6 +81,7 @@ BEGIN
   UNION ALL SELECT p_bill WHERE p_bill IS NOT NULL) z;
  IF bills IS NULL THEN RETURN; END IF;
  PERFORM pg_advisory_xact_lock(hashtextextended('b087:'||p_org::text||':'||p_lease::text,0));
+ PERFORM 1 FROM public.leases l WHERE l.org_id=p_org AND l.id=p_lease FOR KEY SHARE;
  PERFORM 1 FROM public.invoices i WHERE i.org_id=p_org AND i.lease_id=p_lease AND i.id=ANY(bills) ORDER BY i.id FOR UPDATE;
 END $$;
 REVOKE ALL ON FUNCTION app.b011_lock_bills(uuid,uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
