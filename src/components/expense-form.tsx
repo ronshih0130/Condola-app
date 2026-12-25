@@ -11,19 +11,7 @@ type Option = { id: string; name: string };
 type UnitOption = { id: string; propertyId: string; label: string };
 type CategoryOption = { value: string; label: string };
 
-export function ExpenseForm({
-  action,
-  properties,
-  units,
-  vendors,
-  categories,
-  defaults,
-  lockFinancial,
-  submitLabel,
-  locale,
-  monthNote = "always",
-  check,
-}: {
+export type ExpenseFormProps = {
   action: (formData: FormData) => void | Promise<void>;
   properties: Option[];
   units: UnitOption[];
@@ -46,8 +34,10 @@ export function ExpenseForm({
   monthNote?: "always" | "changed" | "off";
   /** MGT-198-AC7: `ask` says what to read before this is saved, or null. `leave` is the way out beside it. */
   check?: { ask: (formData: FormData) => Promise<string | null>; leave: ReactNode };
-}) {
-  const t = useT();
+};
+
+/** What both designs of the form share: the fields that depend on each other, and the question before saving. */
+export function useExpenseForm({ units, defaults, lockFinancial, monthNote = "always", check }: ExpenseFormProps) {
   const [propertyId, setPropertyId] = useState(defaults.propertyId);
   const [unitId, setUnitId] = useState(defaults.unitId);
   const [incurredOn, setIncurredOn] = useState(defaults.incurredOn);
@@ -71,8 +61,24 @@ export function ExpenseForm({
       form.requestSubmit();
     });
   });
+  return {
+    propertyId, unitId: visibleUnits.some((unit) => unit.id === unitId) ? unitId : "", setUnitId, incurredOn, setIncurredOn, visibleUnits, warning, submit,
+    chooseProperty(next: string) {
+      setPropertyId(next);
+      if (!units.some((unit) => unit.propertyId === next && unit.id === unitId)) setUnitId("");
+    },
+    changed: check && (() => { checked.current = false; setWarning(null); }),
+    keep(form: HTMLFormElement | null) { checked.current = true; form?.requestSubmit(); },
+    showMonth: !(lockFinancial || monthNote === "off" || (monthNote === "changed" && propertyId === defaults.propertyId && incurredOn === defaults.incurredOn)),
+  };
+}
+
+export function ExpenseForm(props: ExpenseFormProps) {
+  const { action, properties, vendors, categories, defaults, lockFinancial, submitLabel, locale, check } = props;
+  const t = useT();
+  const { propertyId, unitId, setUnitId, incurredOn, setIncurredOn, visibleUnits, warning, submit, chooseProperty, changed, keep, showMonth } = useExpenseForm(props);
   return (
-    <form className="card pad" action={action} onSubmit={submit} onChange={check && (() => { checked.current = false; setWarning(null); })} data-testid="expense-form" style={{ maxWidth: 640 }}>
+    <form className="card pad" action={action} onSubmit={submit} onChange={changed} data-testid="expense-form" style={{ maxWidth: 640 }}>
       {defaults.id ? <input type="hidden" name="expenseId" value={defaults.id} /> : null}
       <div className="fg">
         <label className="f">{t("i_col_property")}</label>
@@ -84,11 +90,7 @@ export function ExpenseForm({
           value={propertyId}
           disabled={lockFinancial}
           required
-          onChange={(event) => {
-            const next = event.target.value;
-            setPropertyId(next);
-            if (!units.some((unit) => unit.propertyId === next && unit.id === unitId)) setUnitId("");
-          }}
+          onChange={(event) => chooseProperty(event.target.value)}
         >
           <option value="">{t("i_choose")}</option>
           {properties.map((property) => (
@@ -104,7 +106,7 @@ export function ExpenseForm({
           className="inp"
           name="unitId"
           data-testid="expense-unit"
-          value={visibleUnits.some((unit) => unit.id === unitId) ? unitId : ""}
+          value={unitId}
           onChange={(event) => setUnitId(event.target.value)}
         >
           <option value="">{t("i_expense_none")}</option>
@@ -152,7 +154,7 @@ export function ExpenseForm({
           required
           disabled={lockFinancial}
         />
-        {lockFinancial || monthNote === "off" || (monthNote === "changed" && propertyId === defaults.propertyId && incurredOn === defaults.incurredOn) ? null : <PaymentMonthNote locale={locale} of={{ propertyId }} day={incurredOn} />}
+        {showMonth ? <PaymentMonthNote locale={locale} of={{ propertyId }} day={incurredOn} /> : null}
       </div>
       <div className="fg">
         <label className="f">{t("i_expense_vendor")}</label>
@@ -177,7 +179,7 @@ export function ExpenseForm({
         <p className="alert warn" role="alert">{warning}</p>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
           {check.leave}
-          <button className="btn" type="button" data-testid="same-bill-keep" onClick={(event) => { checked.current = true; event.currentTarget.form?.requestSubmit(); }}>{sameBillCopy(locale).keep}</button>
+          <button className="btn" type="button" data-testid="same-bill-keep" onClick={(event) => keep(event.currentTarget.form)}>{sameBillCopy(locale).keep}</button>
         </div>
       </div> : null}
       <div hidden={!!warning}><OnceSubmit className="btn pri" testId="expense-save" label={submitLabel} /></div>
