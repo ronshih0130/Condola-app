@@ -41,7 +41,7 @@ export default async function TenantHistoryDetail({ params, searchParams }: { pa
   const open = due?.state === 'ready' && due.balanceMinor > 0 ? due : null;
   // A report that is still waiting when the last bill has been paid another way: its state and 撤回 stay, as on 繳款.
   const waiting = due?.state === 'ready' && due.pendingMinor > 0;
-  // TEN-59-AC2: a bill that was voided or written off keeps its line in 之前的繳款.
+  // TEN-59-AC2: a bill that was voided, written off or settled from the deposit keeps its line in 之前的繳款.
   const stopped = due?.state === 'ready' && due.stopped;
   const bodyV3 = (open || waiting || stopped) && v3 && payments?.state === 'ready';
   const error = typeof query.error === 'string' ? query.error : undefined;

@@ -197,6 +197,16 @@ test("MGT-141 partial amounts use existing formatting in both locales and curren
   assert.doesNotMatch(render({ bills: { ...bills, rows: [{ ...bill("due_today"), confirmedMinor: "0", remainingMinor: "3200000" }] } }), /money-partial-amounts|部分已繳/);
 });
 
+// MGT-157-AC9
+test("a bill that the deposit settled, wholly or for the rest: no 還差 line, and 已繳 shows only the one with money received", () => {
+  for (const confirmedMinor of ["0", "1000000"]) {
+    const row = { ...bill("settled"), confirmedMinor, remainingMinor: "0" }, received = confirmedMinor !== "0";
+    for (const tab of ["all", "yours", "overdue", "future", "paid"] as const) assert.equal(model.moneyBillMatchesTab(row, tab), tab === "all" || tab === "paid" && received, `${confirmedMinor}, ${tab}`);
+    const html = render({ bills: { ...bills, rows: [row] } }); assert.match(html, /已用押金扣抵/); assert.doesNotMatch(html, /money-partial-amounts|還差|v3-check-tick/);
+    assert.equal((render({ tab: "paid", bills: { ...bills, rows: [row] } }).match(/data-testid="money-bill"/g) ?? []).length, received ? 1 : 0);
+  }
+});
+
 test("no pay.record: bills remain, but no report source, turn count, row action, or reported-state disclosure", async () => {
   const limited: Session = { ...session, customRole: { orgId: "org", userId: "user", sessionId: "session", nativeRole: "admin", assigned: true, keys: ["stmt.view"], photos: false, audit: false } };
   const data = await model.readMoneyPage(limited, {}, { ...deps, reports: async () => assert.fail("must not read reports") });
@@ -328,6 +338,7 @@ test("/m/payments and /m/rent OFF render byte-identical legacy markup; ON render
     const node = ({ children, title }: { children?: React.ReactNode; title?: React.ReactNode }) => <div>{title}{children}</div>;
     const mocks = {
       "react": React, "@/components/link": { __esModule: true, default: "a" }, "@/i18n": i18n,
+      "@/i18n/lanes/brand-v3-money": requireHere("../i18n/lanes/brand-v3-money"),
       "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
       // Harness only: daily_ops_pay_confirm is OFF here; ON is in payment-list-panel.test.tsx.
       "@/server/b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: async () => v3 ? false : assert.fail("2.0 must not read the switch") },
@@ -694,6 +705,7 @@ test("MGT-136-AC1: live mount uses only the single recurring invoice projection,
   const page = compile(source("src/components/v3/m/money/page.tsx"), {
     "next/navigation": { redirect: () => assert.fail("no bill= link here") },
     "../../../../server/b086-screenshots": {}, "./screenshot": {}, "./money": { MoneyPage: view },
+    "./open-topups": { OpenTopupLine: () => null }, "../../../../server/open-topups": { openTopups: async () => ({ state: "off" }) },
     "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/staff-money": { moneyParamsV4: (params: unknown) => params, StaffMoneyV4: () => null },
     "../../../../server/line/staff-note": { paymentLineNotes: async () => new Map() }, "../../../../server/mgt195-after-confirm": {}, "./confirmed-line": {},
     "./reject-feedback": { MoneyRejectFeedback },

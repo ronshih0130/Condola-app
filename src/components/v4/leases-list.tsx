@@ -14,12 +14,11 @@ import { parseListQuery } from "@/server/list-search";
 import type { ListData, ListRow } from "@/server/mgt175-lists";
 import { moneyHref } from "@/server/money-page";
 import { displaySampleName } from "@/server/sandbox-data";
-import { mgt175Href, searchRows, status, type ListParams } from "../v3/m/lists/list";
+import { leaseDay, mgt175Href, searchRows, status, type ListParams } from "../v3/m/lists/list";
 import { fill, listCounts, listTab, rowsForTab, type ListTab, type Turn } from "../v3/m/lists/rules";
 import { ResponsiveList } from "../v3/m/responsive-list";
 import { managerStatusTone } from "../v3/status-tone";
 import { leaseStepRow, signingRow } from "../v3/m/today/today";
-import { listDate } from "../v3/m/wide-list-format";
 import { unsigned, type LeaseTurnsV4 } from "./lease-turns";
 
 const TURNS: Turn[] = ["mine", "waiting", "rest"];
@@ -71,7 +70,7 @@ export function LeasesListV4({ data, turns = { signings: [], steps: [] }, locale
   const open = (row: Row) => href({ q, tab, page: String(at), lease: row.id });
   // `debt` is only what is past its due date. Another matter can stand before the overdue rent (a renewal, missing details); the money is still said, as in 3.0.
   const late = (row: Row) => Number(row.debt) > 0 && row.currency ? moneyLabel(row.debt!, row.currency, locale) : "";
-  const rent = (row: Row) => row.rent != null && row.currency ? moneyLabel(row.rent, row.currency, locale) : "—", end = (row: Row) => listDate(row.endDate, row.endDate, true);
+  const rent = (row: Row) => row.rent != null && row.currency ? moneyLabel(row.rent, row.currency, locale) : "—", end = (row: Row, due?: string) => leaseDay(row, locale, due);
   const Word = ({ row }: { row: Row }) => { const word = status(row, locale); return <span className={`b4-st ${managerStatusTone(word.canonical) ?? "mute"}`} data-testid="mgt175-status">{word.status}</span>; };
   const confirm = (row: Row, main?: boolean) => row.turn === "mine" && row.status === "reported" && data.canConfirm && row.reportId
     ? <Link className={`b4-btn${main ? "" : " wide"}`} href={`${moneyHref(row.reportMonth ?? data.month, "yours")}&confirm=${encodeURIComponent(row.reportId)}`}>{m.confirm}</Link> : null;
@@ -81,7 +80,7 @@ export function LeasesListV4({ data, turns = { signings: [], steps: [] }, locale
   const phone = (row: Row) => <li key={row.id} data-testid="mgt175-card-row" data-turn={row.turn}>
     <Link className="b4-lease" href={open(row)} scroll={false}><span>{who(row)}
       <span className="b4-line">{row.line && row.turn === "waiting" ? <span className="b4-m">{row.line}</span> : <><Word row={row} />{late(row) ? <> <span className="b4-st danger num">{row.status === "overdue" ? "" : `${c.debt} `}{late(row)}</span></> : null}{row.status === "overdue" ? <span className="b4-m">{locale === "zh-TW" ? "，" : ", "}{m.waiting}</span> : null}{row.line ? <span className="b4-m b4-line">{row.line}</span> : null}</>}</span>
-      <span className="b4-m b4-line num">{c.due} {end(row)}{data.money ? `${today.separatorDot}${c.rent} ${rent(row)}` : ""}</span></span>{go}</Link>{confirm(row)}</li>;
+      <span className="b4-m b4-line num">{end(row, `${c.due} `)}{data.money ? `${today.separatorDot}${c.rent} ${rent(row)}` : ""}</span></span>{go}</Link>{confirm(row)}</li>;
   const columns = [c.tenant, c.status, c.end, ...(data.money ? [c.rent, c.debt] : []), ""];
   const table = <div className="v3-wide-only"><table className="b4-tb b4-leases-tb" aria-label={name}>
     <thead><tr>{columns.map((label, n) => <th key={n} scope="col" className={n > 2 ? "r" : undefined}>{label}</th>)}</tr></thead>

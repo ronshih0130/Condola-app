@@ -38,6 +38,11 @@ test("a floor is read only when it is plainly a floor", () => {
   assert.deepEqual([floorLabel(3), floorLabel(-1)], ["3F", "B1"]);
 });
 
+test("MGT-157-AC9: a room whose bill the deposit settled says so, without the look of a paid or late one", () => {
+  const rows = [room("301"), room("302")], cells = roomCells(rows, projection(rows, { 301: "settled", 302: "paid" }), { locale: "zh-TW", today: "2026-12-22" });
+  assert.deepEqual(cells.map(cell => [cell.word, cell.tone, cell.kind]), [["已用押金扣抵", "mute", ""], ["已繳", "ok", ""]]);
+});
+
 test("MGT-198-AC2: the electricity section handed to the page shows, once", () => {
   const rows = [room("301")];
   assert.equal(count(html(props(rows, projection(rows), { electricity: <section data-testid="property-electricity" /> })), "property-electricity"), 1);
@@ -189,7 +194,7 @@ test("the list: most urgent first with the one solid button, three shown, each t
   assert.doesNotMatch(accountant, />記下意向<|>建立租約<|>看房間</);
 });
 
-const words = { tenant: "租客", rent: "月租", due: "租約到期", empty: "尚未填寫", create: "建立租約", lease: "查看租約", room: "看完整資料" };
+const words = { tenant: "租客", rent: "月租", due: "租約到期", empty: "尚未填寫", create: "建立租約", lease: "查看租約", room: "看完整資料", leases: "租約" };
 function panels(rows: Room[], rooms: Mgt172Rooms, { hrefs = true, todos = [] as Parameters<typeof roomPanels>[4] } = {}) {
   const cells = roomCells(rows, rooms, { locale: "zh-TW", today: "2026-12-22", hrefs: hrefs ? Object.fromEntries(rows.map(row => [row.id, `/m/units/room/${row.id}`])) : undefined });
   return roomPanels("示範公寓", rows, cells, rooms, todos, words, "zh-TW");
