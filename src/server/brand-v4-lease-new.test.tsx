@@ -70,7 +70,8 @@ test("Brand 4.0 建立租約：四頁走完，送出的欄位和現在的八步�
   await page.getByTestId("wizard-next").click(); await expect(page.getByTestId("submit-lease")).toBeEnabled();
   await page.getByTestId("submit-lease").click();
   await expect(page.getByTestId("lease-error")).toHaveText("租約沒有送出成功，填好的資料都還在，請再送出一次。");
-  const fields = (list: [string, string][][]) => list[0].filter(([key]) => !key.startsWith("b4-") && key !== "idempotencyKey").sort((x, y) => x[0].localeCompare(y[0]));
+  // templateLang: the old radios have no value of their own (they send "on") and the server never reads it.
+  const fields = (list: [string, string][][]) => list[0].filter(([key]) => !key.startsWith("b4-") && !["idempotencyKey", "templateLang"].includes(key)).sort((x, y) => x[0].localeCompare(y[0]));
   const now = fields(await sent()); assert.match(Object.fromEntries((await sent())[0]).idempotencyKey, /^[0-9a-f-]{36}$/);
   assert.equal(Object.fromEntries(now).phoneCountry, "+886"); assert.equal(Object.fromEntries(now).rent, "9000"); assert.equal(Object.fromEntries(now).tenantName, "周子涵");
 
