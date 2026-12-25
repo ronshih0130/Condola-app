@@ -4,12 +4,13 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { actionEsignStep } from "@/server/esign/actions";
 import { esignCopy } from "@/server/esign/copy";
 import { esignUi } from "@/i18n/lanes/esign";
-import { browserCannotDraw, openPageDrawer, release, type PageDrawer } from "@/lib/contract-pages";
+import { browserCannotDraw, fetchFile, openPageDrawer, release, startWait, type PageDrawer } from "@/lib/contract-pages";
 
 const SIZES = [1, 1.5, 2, 3], A4 = 297 / 210;
 
 /** We draw each page ourselves: a browser without a PDF viewer shows nothing in a frame, and may still say it has loaded.
  * A page counts once all of it has been drawn. Pictures of pages far from view are dropped and drawn again on the way back.
+ * Whatever does not answer, a file or the drawing, ends in the message after a minute without progress.
  */
 export function EsignReview({ caseId, versionId, pages, locale, tooOld, presentation, onReview }: {
   caseId: string; versionId: string; pages: number; locale: "zh-TW" | "en";
@@ -38,12 +39,15 @@ export function EsignReview({ caseId, versionId, pages, locale, tooOld, presenta
     let active = true, busy = false, failed = false, drawer: PageDrawer | undefined;
     const files: Uint8Array[] = [], done = new Set<number>(), shown = new Map<number, { canvas: HTMLCanvasElement; width: number }>();
     setError(""); setEnd(false); setDrawn({}); setFetched(0);
-    const fail = () => { failed = true; if (active) setError("failed"); };
+    const say = (what: "failed" | "too-old") => { failed = true; if (active) setError(what); };
+    const reading = startWait(() => say("failed")), drawing = startWait(() => say("failed"));
     /** Opening or drawing failed, not the way to our server. Once a page has been drawn, it is not the browser. */
     const cannotDraw = async () => {
+      if (drawing.signal.aborted) return;
       failed = true;
-      const tooOld = !done.size && await browserCannotDraw(retry);
-      if (active) setError(tooOld ? "too-old" : "failed");
+      const tooOld = !done.size && await browserCannotDraw(drawing.signal);
+      if (drawing.signal.aborted) return;
+      drawing.end(); say(tooOld ? "too-old" : "failed");
     };
     const widthOf = (page: number) => Math.max(sheets.current[page]?.clientWidth ?? 0, 280);
     const next = () => {
@@ -68,6 +72,7 @@ export function EsignReview({ caseId, versionId, pages, locale, tooOld, presenta
       busy = true;
       try {
         for (let page = next(); active && page >= 0; page = next()) {
+          drawing.begin();
           const width = widthOf(page), canvas = await drawer.draw(files[page], width), sheet = sheets.current[page];
           if (!active || !sheet) { release(canvas); return; }
           const ratio = canvas.height / canvas.width, before = shown.get(page);
@@ -76,27 +81,21 @@ export function EsignReview({ caseId, versionId, pages, locale, tooOld, presenta
           if (before) release(before.canvas);
           if (!done.has(page)) { done.add(page); setDrawn(old => ({ ...old, [page]: ratio })); }
         }
+        drawing.rest();
       } catch { drawer?.close(); drawer = undefined; void cannotDraw(); }
       finally { busy = false; }
     };
-    openPageDrawer(retry).then(opened => {
-      if (!active) { opened.close(); return; }
-      drawer = opened; look.current();
-    }).catch(cannotDraw);
+    openPageDrawer(retry ? "reload" : "default", drawing.signal, drawing.alive).then(opened => { drawing.rest(); drawer = opened; look.current(); }).catch(cannotDraw);
     (async () => {
       // One request at a time, and no part of a contract: the first failure stops it.
       for (let page = 1; page <= pages && !failed; page++) {
-        const response = await fetch("/api/esign/" + caseId + "/" + versionId + "?page=" + page, { cache: "no-store" });
-        if (!response.ok || !response.headers.get("content-type")?.includes("application/pdf")) throw new Error("PDF");
-        const file = new Uint8Array(await response.arrayBuffer());
-        if (!active) return;
-        files.push(file); setFetched(page);
+        files.push(await fetchFile("/api/esign/" + caseId + "/" + versionId + "?page=" + page, "application/pdf", reading.signal, reading.alive));
+        if (active) setFetched(page);
       }
-    })().catch(fail);
-    const resized = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => look.current());
-    if (region.current) resized?.observe(region.current);
+      reading.end();
+    })().catch(() => { if (!reading.signal.aborted) { reading.end(); say("failed"); } });
     return () => {
-      active = false; look.current = () => {}; resized?.disconnect(); drawer?.close();
+      active = false; look.current = () => {}; reading.end(); drawing.end();
       shown.forEach(({ canvas }) => release(canvas));
     };
   }, [caseId, versionId, pages, retry]);
@@ -121,20 +120,33 @@ export function EsignReview({ caseId, versionId, pages, locale, tooOld, presenta
   const scroll = useCallback(() => {
     const el = region.current;
     look.current();
-    if (el && allDrawn && el.scrollHeight - el.scrollTop - el.clientHeight <= 4) setEnd(true);
+    if (el?.clientHeight && allDrawn && el.scrollHeight - el.scrollTop - el.clientHeight <= 4) setEnd(true);
   }, [allDrawn]);
-  // A contract of one page may fit the box and never scroll: once it is shown, its last page is reached.
-  useEffect(scroll, [scroll]);
+  // A contract of one page may fit the box and never scroll: once it is shown, or the phone is turned, its last page is reached.
+  useEffect(() => {
+    scroll();
+    if (!region.current || typeof ResizeObserver === "undefined") return;
+    const resized = new ResizeObserver(scroll);
+    for (const el of [region.current, region.current.firstElementChild!]) resized.observe(el);
+    return () => resized.disconnect();
+  }, [scroll]);
   const tool = (label: string, to: number) => <button type="button" className={presentation?.toolClassName} aria-disabled={!SIZES[to]}
-    style={{ minWidth: 44, minHeight: 44, opacity: SIZES[to] ? undefined : 0.5 }} onClick={() => resize(to)}>{label}</button>;
+    style={{ minWidth: 44, minHeight: 44, marginBlock: 0, opacity: SIZES[to] ? undefined : 0.5 }} onClick={() => resize(to)}>{label}</button>;
+  /** After an error without any page there is nothing to read or enlarge. */
+  const bare = !!error && !Object.keys(drawn).length;
+  const message = { tabIndex: -1, role: "alert", style: { marginBlock: 16 } };
   return <div>
-    {presentation ? presentation.download : <><h4>{copy.label}</h4><p>{c.read}</p></>}
-    {error === "too-old" ? <p ref={alert} tabIndex={-1} role="alert">{tooOld}</p> : <>
-    {error ? <p ref={alert} tabIndex={-1} role="alert">{copy.loadError} <button type="button" onClick={() => setRetry((n) => n + 1)}>{presentation?.retry ?? c.retry}</button></p> : null}
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8 }}>
-      {tool(c.smaller, size - 1)}<span aria-live="polite">{SIZES[size] * 100}%</span>{tool(c.larger, size + 1)}
+    {presentation ? null : <><h4>{copy.label}</h4><p>{c.read}</p></>}
+    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginBlock: 8 }}>
+      {presentation?.download}
+      {bare ? null : <div style={{ display: "flex", alignItems: "center", gap: 8, marginInlineStart: "auto" }}>
+        {tool(c.smaller, size - 1)}<span aria-live="polite">{SIZES[size] * 100}%</span>{tool(c.larger, size + 1)}
+      </div>}
     </div>
-    <div ref={region} className="esign-pages" onScroll={scroll} tabIndex={0} aria-label={copy.label} aria-busy={!allDrawn && !error}
+    {error === "too-old" ? <p ref={alert} {...message}>{tooOld}</p> : <>
+    {error ? <><p ref={alert} {...message}>{copy.loadError}{c.orDownload}</p>
+      <div style={{ marginBlock: 16 }}><button type="button" className={presentation?.toolClassName} style={{ minHeight: 44, marginBlock: 0 }} onClick={() => setRetry((n) => n + 1)}>{presentation?.retry ?? c.retry}</button></div></> : null}
+    <div ref={region} hidden={bare} className="esign-pages" onScroll={scroll} tabIndex={0} aria-label={copy.label} aria-busy={!allDrawn && !error}
       style={{ height: 480, overflow: "auto", border: "1px solid #aaa" }}>
       <div style={{ width: `${SIZES[size] * 100}%` }}>
         {Array.from({ length: fetched }, (_, i) => { const label = presentation ? presentation.page(i + 1) : `${c.page} ${i + 1} / ${pages}`;
@@ -145,7 +157,7 @@ export function EsignReview({ caseId, versionId, pages, locale, tooOld, presenta
       </div>
       {presentation ? <div aria-hidden="true" /> : <p aria-hidden="true">—</p>}
     </div>
-    {presentation ? <p>{presentation.read}</p> : null}
+    {presentation && !bare ? <p>{presentation.read}</p> : null}
     </>}
     <form action={onReview ?? actionEsignStep}>
       <input type="hidden" name="caseId" value={caseId} />

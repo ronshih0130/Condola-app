@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
 import test, { after, before } from "node:test";
 import fontkit from "@pdf-lib/fontkit";
 import { build } from "esbuild";
@@ -35,6 +34,7 @@ const source = `
   const root = createRoot(document.getElementById("root"));
   window.refresh = () => root.render(party ? <SignerV3 view={view} party={party} actions={actions} paper={query.has("paper")} />
     : <section className="card pad"><EsignReview caseId={caseId} versionId="version" pages={pages} locale="en" tooOld={words.tooOldText?.("en", view.company)} /></section>);
+  window.leave = () => root.unmount();
   window.refresh();
 `;
 
@@ -78,6 +78,32 @@ async function damagedFont() {
   }
   return saved;
 }
+/** A contract whose map from the codes on the page to the letters of its font is damaged halfway: some letters are left. */
+async function damagedMap() {
+  const saved = await contract(), { context } = saved;
+  const map = context.register(context.stream("begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0000> <0FFF> 0 endcidrange 1 begincidrange <1000> 34 0 endcidrange endcmap",
+    { Type: "CMap", CMapName: "X", CIDSystemInfo: { Registry: PDFString.of("Adobe"), Ordering: PDFString.of("Identity"), Supplement: 0 } }));
+  for (const [, object] of context.enumerateIndirectObjects()) if (object instanceof PDFDict && object.get(PDFName.of("Subtype"))?.toString() === "/Type0") object.set(PDFName.of("Encoding"), map);
+  return saved;
+}
+/** The file with one object that can no longer be found. */
+async function without(doc: PDFDocument, lost: PDFRef) {
+  const text = Buffer.from(await doc.save({ useObjectStreams: false })).toString("latin1"), changed = text.replace(`\n${lost.objectNumber} 0 obj`, `\n${lost.objectNumber} 1 obj`);
+  assert.notEqual(changed, text);
+  return new Uint8Array(Buffer.from(changed, "latin1"));
+}
+/** A stamp on a contract that is damaged in the file. */
+async function lostStamp() {
+  const doc = await contract(), { context } = doc, look = context.register(context.stream("0 0 200 40 re f", { Type: "XObject", Subtype: "Form", BBox: [0, 0, 200, 40] }));
+  const stamp = context.register(context.obj({ Type: "Annot", Subtype: "Stamp", Rect: [60, 60, 260, 100], F: 4, AP: { N: look } }));
+  doc.getPage(0).node.set(PDFName.of("Annots"), context.obj([stamp]));
+  return without(doc, stamp);
+}
+/** A scan with a field that is damaged in the file: pdf.js draws nothing at all, and says nothing. */
+async function brokenOff() {
+  const doc = await scan(), field = doc.getForm().createTextField("rent"); field.addToPage(doc.getPage(0), { x: 60, y: 600, width: 300, height: 60 });
+  return without(doc, field.acroField.getWidgets().map(widget => doc.context.getObjectRef(widget.dict)!)[0]);
+}
 async function filledField() {
   const doc = await PDFDocument.create(), page = doc.addPage([595, 842]), field = doc.getForm().createTextField("rent");
   field.setText("NT$ 25,000"); field.addToPage(page, { x: 60, y: 600, width: 300, height: 60 });
@@ -86,6 +112,8 @@ async function filledField() {
 
 type Answer = { status?: number; body: Uint8Array | string };
 /** What the server gives for each case and page; a test may change it, as when somebody tries again later. */
+/** A reply to these begins and never ends. `held` are the ones the browser is still waiting for. */
+const hanging = new Set<string>(), held = new Set<string>();
 const cases = new Map<string, (page: number) => Answer>(), blocked = new Set<string>(), unreadable = new Set<string>(), asked: string[] = [];
 let origin = "", stop = () => {};
 const bytes = async (doc: Promise<PDFDocument>) => (await doc).save();
@@ -93,13 +121,15 @@ const bytes = async (doc: Promise<PDFDocument>) => (await doc).save();
 before(async () => {
   const good = await bytes(contract()), plain = (await PDFDocument.create()); plain.addPage([595, 842]);
   const empty = await plain.save(), cut = await bytes(scan(0.5)), scanned = await bytes(scan()), unembedded = await bytes(chineseWithoutFont()), field = await bytes(filledField());
-  const invisible = await bytes(whiteWords()), badFont = await bytes(damagedFont());
+  const invisible = await bytes(whiteWords()), badFont = await bytes(damagedFont()), noStamp = await lostStamp(), blankScan = await brokenOff();
+  const fewLetters = await bytes(damagedMap());
   const put = (name: string, answer: (page: number) => Answer) => cases.set(name, answer);
   put("good", () => ({ body: good })); put("scan", () => ({ body: scanned })); put("unembedded", () => ({ body: unembedded })); put("field", () => ({ body: field }));
   put("empty-back", page => ({ body: page === 2 ? empty : good }));
   const middle = (body: Uint8Array | string, status = 200) => (page: number) => page === 2 ? { body, status } : { body: good };
   put("no-page-2", middle("", 500)); put("broken-page-2", middle("%PDF-1.7 this is not a contract")); put("cut-picture", middle(cut));
   put("invisible", middle(invisible)); put("bad-font", middle(badFont));
+  put("no-stamp", middle(noStamp)); put("broken-off", middle(blankScan)); put("few-letters", middle(fewLetters));
 
   const bundle = await build({
     stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic", format: "iife",
@@ -125,13 +155,18 @@ before(async () => {
     asked.push(path + url.search);
     const send = (status: number, type: string, body: Uint8Array | string) => { response.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store" }); response.end(body); };
     const contract = /^\/api\/esign\/([^/]+)\/version$/.exec(path);
+    if ([...hanging].some(part => (path + url.search).includes(part))) {
+      const name = path + url.search;
+      held.add(name); response.on("close", () => held.delete(name));
+      response.writeHead(200, { "Content-Type": contract ? "application/pdf" : "text/javascript" }); response.write(contract ? "%" : "/"); return;
+    }
     if ([...blocked].some(part => path.includes(part))) return send(404, "text/plain", "");
     // A script in words this browser does not know, as pdf.js is to an old one.
     if ([...unreadable].some(part => path.includes(part))) return send(200, "text/javascript", "class Newer { static #? }");
     if (contract) { const answer = cases.get(contract[1])!(Number(url.searchParams.get("page"))); return send(answer.status ?? 200, "application/pdf", answer.body); }
     if (path === "/app.js") return send(200, "text/javascript", script);
     if (path === "/sign") return send(200, "text/html", `<!doctype html><html lang="zh-TW" data-brand="v2" data-brand-v3><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style><body style="padding-inline:16px"><div id="root"></div><script src="/app.js"></script></body></html>`);
-    const file = files.get(path) ?? (path === "/font.ttf" ? FONT : null) ?? (/^\/contract-pages-worker-[\d.]+\.mjs$/.test(path) && existsSync(join("public", path)) ? join("public", path) : null);
+    const file = files.get(path) ?? (path === "/font.ttf" ? FONT : null);
     return file ? send(200, types[path.split(".").at(-1)!] ?? "application/octet-stream", readFileSync(file)) : send(404, "text/plain", "");
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -141,12 +176,13 @@ before(async () => {
 after(() => stop());
 
 const PHONE = { width: 390, height: 844 };
-async function open(browser: Browser, name: string, pages: number, options: { party?: string; viewport?: { width: number; height: number }; scale?: number } = {}) {
+async function open(browser: Browser, name: string, pages: number, options: { party?: string; viewport?: { width: number; height: number }; scale?: number; clock?: boolean } = {}) {
   const context = await browser.newContext({ viewport: options.viewport ?? PHONE, deviceScaleFactor: options.scale ?? 3, locale: "zh-TW", timezoneId: "Asia/Taipei" });
   const page = await context.newPage(), errors: string[] = [], outside: string[] = [];
-  page.setDefaultTimeout(30_000);
+  page.setDefaultTimeout(20_000);
   page.on("pageerror", error => errors.push(error.message));
   page.on("request", request => { if (!request.url().startsWith(origin) && !/^(blob|data):/.test(request.url())) outside.push(request.url()); });
+  if (options.clock) await page.clock.install();
   await page.goto(`${origin}/sign?case=${name}&pages=${pages}&party=${options.party ?? "t"}`);
   const next = page.getByRole("button", { name: NEXT }), region = page.locator(REGION);
   return { page, next, region, errors, outside, close: () => context.close(),
@@ -183,6 +219,8 @@ for (const kind of ["chromium", "webkit"] as const) test(`reading a contract, ${
   if (kind === "webkit" ? !existsSync(webkit.executablePath()) : !await mountedBrowserAvailable()) { t.skip(`${kind} is not installed on this machine`); return; }
   const browser = kind === "webkit" ? await webkit.launch({ headless: true }) : await launchMountedBrowser();
   t.after(() => browser.close());
+  // Also what a failed test has left open, so that the next one starts alone and the run can end.
+  t.afterEach(async () => { await Promise.all(browser.contexts().map(context => context.close())); hanging.clear(); held.clear(); });
 
   await t.test("a tenant without a PDF viewer reads three pages to the end and goes on", async () => {
     const from = asked.length, { page, next, region, errors, outside, toEnd, close } = await open(browser, "good", 3);
@@ -249,6 +287,8 @@ for (const kind of ["chromium", "webkit"] as const) test(`reading a contract, ${
     await allDrawn(page);
     const plain = (await ink(page, "第 1 頁")).shown, larger = page.getByRole("button", { name: "放大" }), smaller = page.getByRole("button", { name: "縮小" });
     assert.equal(await smaller.getAttribute("aria-disabled"), "true");
+    const row = await Promise.all([page.getByRole("link", { name: "下載 PDF" }), smaller, larger].map(async item => (await item.boundingBox())!));
+    assert.ok(row.every(({ y }) => Math.abs(y - row[0].y) < 1) && row[0].x + row[0].width < row[1].x && row[1].x < row[2].x, "one row: the download, then the size");
     for (const button of [larger, smaller]) { const box = (await button.boundingBox())!; assert.ok(box.width >= 44 && box.height >= 44, "large enough for a finger"); }
     for (const percent of [150, 200, 300]) {
       await larger.click(); await page.getByText(`${percent}%`, { exact: true }).waitFor();
@@ -269,15 +309,14 @@ for (const kind of ["chromium", "webkit"] as const) test(`reading a contract, ${
   });
 
   await t.test("a page that is missing, broken, cut short, empty or without its letters is not read", async () => {
-    for (const name of ["no-page-2", "broken-page-2", "cut-picture", "invisible", "bad-font"]) {
+    for (const name of ["no-page-2", "broken-page-2", "cut-picture", "invisible", "bad-font", "few-letters", "no-stamp", "broken-off"]) {
       const { page, next, toEnd, errors, close } = await open(browser, name, 3);
-      await page.getByRole("alert").filter({ hasText: "目前無法載入，請再試一次。" }).waitFor().catch(() => assert.fail(`${name}: no message`));
+      await page.getByRole("alert").filter({ hasText: "目前無法載入，請再試一次。也可以先下載 PDF 閱讀。" }).waitFor().catch(() => assert.fail(`${name}: no message`));
       await toEnd(); await page.waitForTimeout(300);
       assert.equal(await next.isDisabled(), true, `${name}: the button stays closed`);
       assert.equal(await page.getByRole("link", { name: "下載 PDF" }).getAttribute("href"), `/api/esign/${name}/version`);
       assert.deepEqual(errors, [], name);
       if (name === "no-page-2") {
-        await shot(page, `${kind}-phone-error`);
         const before = cases.get(name)!; cases.set(name, cases.get("good")!);
         try {
           await page.getByRole("button", { name: "再試一次" }).click(); await page.getByRole("alert").waitFor({ state: "detached" });
@@ -288,11 +327,100 @@ for (const kind of ["chromium", "webkit"] as const) test(`reading a contract, ${
     }
   });
 
+  await t.test("a reply that never ends gives the message after a minute, whatever it is, ends the request, and trying again helps", async () => {
+    for (const [part, broken] of [["good/version?page=2"], ["/pdf.min.mjs"], ["/pdf.worker.min.mjs"], ["/UniCNS-UCS2-H.bcmap"], ["/pdf.worker.min.mjs", "/pdf.min.mjs"]]) {
+      const name = part + (broken ? ", when asking whether it is the browser" : ""), file = part.endsWith(".bcmap") ? "unembedded" : "good";
+      hanging.add(part); if (broken) unreadable.add(broken);
+      try {
+        const { page, next, toEnd, close } = await open(browser, file, 2, { clock: true }), alert = page.getByRole("alert");
+        for (let i = 0; i < 100 && !held.size; i++) await page.waitForTimeout(100);
+        assert.equal(held.size, 1, `${name}: one request hangs`); await page.waitForTimeout(500);
+        await page.clock.runFor(45_000); assert.equal(await alert.count(), 0, `${name}: a slow line gets its time`);
+        await page.clock.runFor(15_000);
+        await alert.filter({ hasText: "目前無法載入，請再試一次。" }).waitFor({ timeout: 5_000 }).catch(() => assert.fail(`${name}: no message after a minute`));
+        assert.equal(await next.isDisabled(), true);
+        if (part.startsWith("good")) {
+          assert.equal(await page.locator(`${REGION} canvas`).count(), 1, "page 1 can still be read"); assert.equal(await page.getByRole("button", { name: "放大" }).isVisible(), true);
+          await shot(page, `${kind}-phone-error`);
+        }
+        const link = page.getByRole("link", { name: "下載 PDF" });
+        assert.equal(await link.isVisible(), true, `${name}: the PDF can be downloaded`); assert.equal(await link.getAttribute("href"), `/api/esign/${file}/version`);
+        for (let i = 0; i < 50 && held.size; i++) await page.waitForTimeout(100);
+        assert.deepEqual([...held], [], `${name}: the request has ended`); assert.equal(page.workers().length <= (part.startsWith("good") ? 1 : 0), true, `${name}: no worker is left waiting`);
+        hanging.delete(part); if (broken) unreadable.delete(broken);
+        await page.getByRole("button", { name: "再試一次" }).click(); await alert.waitFor({ state: "detached" });
+        await allDrawn(page); await toEnd(); await next.click(); await close();
+      } finally { hanging.delete(part); if (broken) unreadable.delete(broken); }
+    }
+  });
+
+  await t.test("reading takes as long as it takes: no message, and the button stays open", async () => {
+    const { page, next, toEnd, close } = await open(browser, "good", 2, { clock: true });
+    await allDrawn(page); await page.waitForTimeout(500); await page.clock.runFor(150_000);
+    await toEnd(); await page.waitForTimeout(500); await page.clock.runFor(150_000);
+    assert.equal(await page.getByRole("alert").count(), 0); assert.equal(await next.isDisabled(), false); await close();
+  });
+
+  await t.test("time in another app does not count, and coming back gives the whole minute again", async () => {
+    const away = (page: Page, hidden: boolean) => page.evaluate(value => { Object.defineProperty(document, "hidden", { configurable: true, value }); document.dispatchEvent(new Event("visibilitychange")); }, hidden);
+    const fine = await open(browser, "good", 1, { clock: true });
+    await allDrawn(fine.page); await fine.toEnd(); await fine.page.waitForTimeout(500);
+    await away(fine.page, true); await fine.page.clock.runFor(150_000); await away(fine.page, false); await fine.page.clock.runFor(150_000);
+    assert.equal(await fine.page.getByRole("alert").count(), 0); assert.equal(await fine.next.isDisabled(), false); await fine.close();
+    hanging.add("/pdf.min.mjs");
+    const { page, close } = await open(browser, "good", 1, { clock: true }), alert = page.getByRole("alert");
+    for (let i = 0; i < 100 && !held.size; i++) await page.waitForTimeout(100);
+    await page.waitForTimeout(500); await page.clock.runFor(45_000);
+    await away(page, true); await page.clock.runFor(150_000); assert.equal(await alert.count(), 0, "nobody is waiting");
+    await away(page, false); await page.clock.runFor(45_000); assert.equal(await alert.count(), 0, "a whole minute again");
+    await page.clock.runFor(15_000); await alert.waitFor({ timeout: 5_000 }); await close();
+  });
+
+  await t.test("leaving the page ends everything that was still under way, and starts nothing", async () => {
+    for (const part of ["good/version?page=2", "/pdf.min.mjs", "/pdf.worker.min.mjs"]) {
+      hanging.add(part);
+      try {
+        const { page, errors, close } = await open(browser, "good", 3);
+        for (let i = 0; i < 100 && !held.size; i++) await page.waitForTimeout(100);
+        assert.equal(held.size, 1); await page.waitForTimeout(500);
+        const before = asked.length;
+        await page.evaluate(() => (window as unknown as { leave: () => void }).leave()); await page.waitForTimeout(1_500);
+        assert.deepEqual([...held], [], `${part}: the request has ended`); assert.deepEqual(asked.slice(before), [], `${part}: no new request`);
+        assert.equal(page.workers().length, 0, `${part}: no worker`); assert.deepEqual(errors, []); await close();
+      } finally { hanging.delete(part); }
+    }
+  });
+
+  await t.test("a page that fits the box once the phone is turned has been read to the end", async () => {
+    const { page, next, region, close } = await open(browser, "good", 1, { viewport: { width: 568, height: 320 } });
+    await allDrawn(page); await page.waitForTimeout(300); assert.equal(await next.isDisabled(), true, "there is more to see below");
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.waitForFunction(selector => { const el = document.querySelector(selector)!; return el.scrollHeight <= el.clientHeight + 4; }, REGION);
+    await page.waitForTimeout(500);
+    assert.equal(await region.evaluate(el => el.scrollTop), 0); assert.equal(await next.isDisabled(), false, "nothing is left to scroll to");
+    await close();
+  });
+
+  await t.test("when a page cannot be drawn again, the button that was open closes", async () => {
+    const { page, next, region, toEnd, close } = await open(browser, "good", 2);
+    await allDrawn(page); await toEnd(); await page.waitForTimeout(300); assert.equal(await next.isDisabled(), false);
+    await page.evaluate(() => { CanvasRenderingContext2D.prototype.getImageData = function () { throw new Error("gone"); } as never; });
+    await page.getByRole("button", { name: "放大" }).click(); await page.getByRole("alert").waitFor();
+    assert.equal(await next.isDisabled(), true); assert.equal(await region.isVisible(), true, "the pages stay");
+    await close();
+  });
+
   await t.test("when pdf.js or its worker does not arrive there is a message, and trying again helps", async () => {
-    for (const part of ["/pdf.min.mjs", "/contract-pages-worker-"]) {
+    for (const part of ["/pdf.min.mjs", "/pdf.worker.min.mjs"]) {
       blocked.add(part);
       const { page, next, toEnd, close } = await open(browser, "good", 1);
       await page.getByRole("alert").waitFor(); assert.equal(await next.isDisabled(), true);
+      assert.equal(await page.locator(REGION).isVisible(), false, "no empty frame");
+      assert.equal(await page.getByRole("button", { name: "放大" }).count() + await page.getByText("共 1 頁").count(), 0, "nothing to enlarge or to read to the end");
+      const [link, message, again, go] = await Promise.all([page.getByRole("link", { name: "下載 PDF" }), page.getByRole("alert"), page.getByRole("button", { name: "再試一次" }), next].map(async item => (await item.boundingBox())!));
+      const gaps = [message.y - link.y - link.height, again.y - message.y - message.height, go.y - again.y - again.height];
+      assert.ok(gaps.every(gap => Math.abs(gap - 16) <= 1), `16 pixels around the message and the button of its own line: ${gaps}`);
+      if (part === "/pdf.min.mjs") await shot(page, `${kind}-phone-error-no-page`);
       blocked.delete(part);
       await page.getByRole("button", { name: "再試一次" }).click(); await page.getByRole("alert").waitFor({ state: "detached" });
       await allDrawn(page); await toEnd(); await next.click(); await close();
@@ -302,7 +430,7 @@ for (const kind of ["chromium", "webkit"] as const) test(`reading a contract, ${
   await t.test("a browser that cannot run pdf.js gets a sentence that says so, no offer to try again, and the download", async () => {
     const start = "此瀏覽器版本過舊，無法顯示租約內容。請更新系統，或改用其他手機或電腦登入，繼續簽署。";
     const said = [["/pdf.min.mjs", "t", "如需協助，請聯絡安居物業。"], ["/pdf.worker.min.mjs", "o", "如需協助，請聯絡安居物業。"],
-      ["/contract-pages-worker-", "t&paper=1", "如無法改用其他裝置，請聯絡安居物業，改為紙本簽約。"], ["/pdf.min.mjs", "m", ""], ["/pdf.min.mjs", "m&paper=1", "如無法改用其他裝置，請由管理員作廢此份簽署，改用紙本簽約。"]] as const;
+      ["/pdf.worker.min.mjs", "t&paper=1", "如無法改用其他裝置，請聯絡安居物業，改為紙本簽約。"], ["/pdf.min.mjs", "m", ""], ["/pdf.min.mjs", "m&paper=1", "如無法改用其他裝置，請由管理員作廢此份簽署，改用紙本簽約。"]] as const;
     for (const [part, party, end] of said) {
       unreadable.add(part);
       try {
@@ -312,6 +440,8 @@ for (const kind of ["chromium", "webkit"] as const) test(`reading a contract, ${
         assert.equal(await page.getByRole("button", { name: "再試一次" }).count(), 0); assert.equal(await region.count(), 0);
         assert.equal(await page.getByRole("link", { name: "下載 PDF" }).getAttribute("href"), "/api/esign/good/version");
         assert.equal(await next.isDisabled(), true); assert.equal(await noSidewaysPage(page), true);
+        const [link, message, go] = await Promise.all([page.getByRole("link", { name: "下載 PDF" }), page.getByRole("alert"), next].map(async item => (await item.boundingBox())!));
+        assert.ok([message.y - link.y - link.height, go.y - message.y - message.height].every(gap => Math.abs(gap - 16) <= 1), "16 pixels above and below");
         // Safari reports the unreadable script itself; nothing of ours breaks.
         assert.deepEqual(errors.filter(error => !/Invalid character/.test(error)), []);
         if (end) await shot(page, `${kind}-phone-too-old-${party.replace("&paper=1", "-paper")}`);

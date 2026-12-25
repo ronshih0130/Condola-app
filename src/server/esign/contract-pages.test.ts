@@ -3,24 +3,23 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { tooOldText } from "../../i18n/lanes/esign";
-import { LOST_CONTENT, PDFJS_VERSION, losesContent } from "../../lib/contract-pages";
+import { BROKEN_OFF, LOST_CONTENT, PDFJS_VERSION, losesContent } from "../../lib/contract-pages";
 
 const read = (file: string) => readFileSync(file, "utf8");
 
-test("one exact pdf.js version everywhere: the package, the lock file, the addresses and our worker entry", () => {
+test("one exact pdf.js version everywhere: the package, the lock file and the addresses", () => {
   assert.match(PDFJS_VERSION, /^\d+\.\d+\.\d+$/);
   assert.equal(JSON.parse(read("package.json")).dependencies["pdfjs-dist"], PDFJS_VERSION);
   assert.equal(JSON.parse(read("package-lock.json")).packages["node_modules/pdfjs-dist"].version, PDFJS_VERSION);
   assert.equal(JSON.parse(read("node_modules/pdfjs-dist/package.json")).version, PDFJS_VERSION);
-  const entry = `public/contract-pages-worker-${PDFJS_VERSION}.mjs`;
-  assert.ok(existsSync(entry), "a new version gets a new worker file name");
-  assert.ok(read(entry).includes(`import "/vendor/pdfjs-dist/${PDFJS_VERSION}/pdf.worker.min.mjs";`));
+  assert.ok(read("third-party/browser-packages.json").includes('"vendor/pdfjs-dist/{version}"'), "copied to the address the page asks");
 });
 
 test("every message that counts as lost content is one this pdf.js version can really print", () => {
   // One message is put together from two parts.
   const library = read("node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs").replace("decodeScan - ${partialMsg}", "decodeScan - unexpected");
   assert.deepEqual(LOST_CONTENT.filter(part => !library.includes(part)), []);
+  assert.match(library, new RegExp(`const StreamKind = \\{[^}]*\\bERROR: ${BROKEN_OFF},`), "how the worker says that a page broke off");
   assert.equal(losesContent('Warning: Unable to decode image "img_p0_1": "JpegError: x".'), true);
   assert.equal(losesContent("Warning: FormatError: Bad font"), true);
   for (const harmless of ["Warning: Indexing all PDF objects", "Warning: Invalid absolute docBaseUrl", "Info: Unsupported blend mode"]) assert.equal(losesContent(harmless), false, harmless);

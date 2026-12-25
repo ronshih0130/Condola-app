@@ -322,6 +322,31 @@ test("OWN-37-AC3 S6: current lease metadata, completed date, final PDF pages and
   assert.doesNotMatch(paper, /線上簽署|final=1/);
 });
 
+test("TEN-60-AC2a: the tenant's and the owner's signing pages pass on whether the company takes paper contracts", async () => {
+  for (const paper of [true, false]) {
+    const SignerRoute3 = () => null, asked: string[] = [];
+    const route = { SignerRoute3, SignerPaper3: async () => null, signerPaperOpen3: async (org: string) => { asked.push(org); return paper; } };
+    const reads = { signerVoidedUI3: async () => null, signerCompletedUI3: async () => null, signerLeaseUI3: async () => ({ ...base, status: "pending_review" }) };
+    const { default: Owner } = compile("src/app/o/leases/[id]/esign/page.tsx", {
+      "@/server/esign/signer-ui": reads, "@/components/esign-signer-v3-route": route, "@/components/esign-signer-v3": ui, "@/components/esign-section": {},
+      "@/server/consent-gate": { requireCurrentConsent: async () => {} }, "@/server/session": { getSession: async () => ({ ...session, kind: "owner" }) },
+      "@/server/esign/access": { esignEnabled: () => true, esignAvailableFor: async () => true }, "@/server/esign/flow": { esignFlow: {} },
+    });
+    const { TenantLeaseV3Route } = compile("src/components/v3/tenant/lease-route.tsx", {
+      "../../../server/esign/signer-ui": reads, "../../esign-signer-v3-route": route, "../../esign-signer-v3": ui, "./lease": {}, "./handover-entry": {}, "../topup/entry": {},
+      "../../../server/b090-tenant-lease-repair": { tenantLeaseView: async () => ({ state: "ready", terms: {}, signedPdfs: [], money: { lease: { place: "信義路", firm: "公司" } } }) },
+      "../../first-period-summary": {}, "../../pdf-download-button": {},
+    });
+    const owner = (await Owner({ params: Promise.resolve({ id: base.leaseId }) })).props.children;
+    let tenant = TenantLeaseV3Route({ session: { ...session, locale: "zh-TW" }, leaseId: base.leaseId }).props.children;
+    tenant = await (tenant.props.children.type)(tenant.props.children.props);
+    for (const [shown, party] of [[owner, "o"], [tenant, "t"]] as const) {
+      assert.equal(shown.type, SignerRoute3); assert.equal(shown.props.party, party); assert.equal(shown.props.paper, paper, party);
+    }
+    assert.deepEqual(asked, [session.orgId, session.orgId]);
+  }
+});
+
 test("OWN-37-AC3 B1: globally completed/halted/expired signing opens lease files", async () => {
   for (const patch of [{ versionStatus: "completed" }, { halted: "objection" }, { expired: true }] as Partial<SignerView3>[]) {
     const d = deps([]); d.flow.signerView = async () => ({ ...base, ...patch });

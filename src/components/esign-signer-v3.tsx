@@ -159,7 +159,7 @@ export function SignerV3({ view, party, actions, paper = false }: { view: Signer
           <EsignReview caseId={view.caseId} versionId={view.versionId} pages={view.pages} locale="zh-TW"
             tooOld={tooOldText("zh-TW", party === "m" ? null : view.company, paper)}
             presentation={{ label: c.review, read: c.pages(view.pages), next: c.next, buttonClassName: "btn pri block", toolClassName: "btn sec",
-              page: c.page, loadError: c.readFailed, retry: c.retry, download: <a className="btn sec" href={url} target="_blank" rel="noreferrer">{c.pdf}</a> }} onReview={(form) => send("review", form)} />
+              page: c.page, loadError: c.readFailed, retry: c.retry, download: <a className="btn sec" style={{ marginBlock: 0 }} href={url} target="_blank" rel="noreferrer">{c.pdf}</a> }} onReview={(form) => send("review", form)} />
         </> : null}
         {state === "signature" ? <EsignSignatureCanvas disabled={pending} presentation={{ help: c.draw, instructions: c.immutable, clear: c.clear, submit: c.sign, submitting: c.sign,
           label: c.signature, error: c.saveFailed, submitError: c.saveFailed, clearClassName: "btn txt", submitClassName: "btn pri block" }} onSubmit={async ({ strokes }) => {
