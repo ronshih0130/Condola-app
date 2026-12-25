@@ -92,5 +92,6 @@ export function TenantLeaseHandoverSelection({ session }: Pick<Props, "session">
 }
 
 export function TenantLeaseV3Route(props: Props) {
-  return <SignerPage3 key={props.leaseId}><Suspense fallback={<TenantLeaseLoading label={props.intentEnabled ? B089_COPY.loading : undefined} />}><TenantLeaseBody {...props} /></Suspense></SignerPage3>;
+  // The held step is this person's: the root layout already sends a tenant their own user id on every page.
+  return <SignerPage3 key={`${props.session.userId}:${props.leaseId}`}><Suspense fallback={<TenantLeaseLoading label={props.intentEnabled ? B089_COPY.loading : undefined} />}><TenantLeaseBody {...props} /></Suspense></SignerPage3>;
 }

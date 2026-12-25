@@ -10,8 +10,8 @@ const entry = `
   import React from "react"; import { createRoot } from "react-dom/client";
   import { TenantLeaseV3Route } from "./src/components/v3/tenant/lease-route";
   import OwnerEsignPage from "./src/app/o/leases/[id]/esign/page";
-  window.React = React; window.signed = false; window.answer = { ok: true, leaseId: "lease", completion: "done" };
-  const root = createRoot(document.getElementById("root")), session = { kind: "tenant", locale: "zh-TW", calendar: "gregorian", orgId: "org" };
+  window.React = React; window.signed = false; window.person = "first"; window.answer = { ok: true, leaseId: "lease", completion: "done" };
+  const root = createRoot(document.getElementById("root")), session = () => ({ kind: "tenant", userId: window.person, name: window.person, locale: "zh-TW", calendar: "gregorian", orgId: "org" });
   const isServer = type => typeof type === "function" && type.constructor.name === "AsyncFunction";
   async function resolve(node) {
     if (Array.isArray(node)) return Promise.all(node.map(resolve));
@@ -21,7 +21,7 @@ const entry = `
     return React.cloneElement(node, props);
   }
   window.refresh = async () => { const owner = location.pathname.startsWith("/o/");
-    const page = await resolve(owner ? await OwnerEsignPage({ params: Promise.resolve({ id: "lease" }) }) : TenantLeaseV3Route({ session, leaseId: "lease" }));
+    const page = await resolve(owner ? await OwnerEsignPage({ params: Promise.resolve({ id: "lease" }) }) : TenantLeaseV3Route({ session: session(), leaseId: "lease" }));
     root.render(<><nav onClick={event => { event.preventDefault(); void window.refresh(); }}><a href={location.pathname}>menu</a></nav>{page}</>); };
   void window.refresh();`;
 const stubs: [RegExp, string][] = [
@@ -32,7 +32,7 @@ const stubs: [RegExp, string][] = [
     export const ownerLeaseFilesUI3 = async () => ({ leaseId: "lease", v3: true, completed: window.answer.completion === "complete", waiting: window.answer.completion !== "complete", tenantName: null,
       startDate: "2027-01-01", endDate: "2027-12-31", signedDate: "2026-12-24", caseId: "case", versionId: "version", pages: 1 });`],
   [/^@\/server\/consent-gate$/, `export const requireCurrentConsent = async () => {};`],
-  [/^@\/server\/session$/, `export const getSession = async () => ({ kind: "owner", locale: "zh-TW", calendar: "gregorian", orgId: "org" });`],
+  [/^@\/server\/session$/, `export const getSession = async () => ({ kind: "owner", userId: window.person, name: window.person, locale: "zh-TW", calendar: "gregorian", orgId: "org" });`],
   [/^@\/server\/esign\/access$/, `export class EsignDenied extends Error {} export class EsignUnavailable extends Error {} export const esignEnabled = () => true, esignAvailableFor = async () => true;`],
   [/^@\/server\/esign\/flow$/, `export const esignFlow = { list: async () => { throw new Error("unexpected"); } };`],
   [/^@\/components\/esign-section$/, `export const EsignSection = () => null;`],
@@ -114,6 +114,15 @@ test("TEN-60-AC3 and OWN-39-AC3 on a phone: after the last step the tenant and t
     await page.getByRole("link", { name: "menu" }).click();
     await page.getByRole("heading", { level: 2, name: "已簽署的租約" }).waitFor({ timeout: 5000 }); assert.deepEqual(await headings(), ["租約與合約"]);
     await page.close();
+  });
+  await t.test("somebody else signed in on the same lease never reads that they have signed", async () => {
+    for (const [at, heading] of [["/t/lease", "LEASE"], [OWNER, "租約與合約"]]) {
+      const { page, headings } = await open("", at);
+      await page.getByRole("heading", { level: 1, name: signerCopy3.done }).waitFor({ timeout: 5000 });
+      await page.evaluate("window.person = 'second'; window.refresh()");
+      await page.getByRole("heading", { level: 1, name: heading }).waitFor({ timeout: 5000 }); assert.deepEqual(await headings(), [heading], at);
+      await page.close();
+    }
   });
   await t.test("a refused signature claims nothing: the page shows what the server knows", async () => {
     const other = await open("window.elsewhere = true; window.answer = { ok: false, error: 'errors.staleLease' }");

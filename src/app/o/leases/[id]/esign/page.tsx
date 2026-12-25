@@ -18,8 +18,9 @@ export default async function OwnerEsignPage({ params }: { params: Promise<{ id:
   if (session.kind !== "owner") notFound();
   if (!(await esignAvailableFor(session))) notFound();
   const { id } = await params;
-  // OWN-39-AC3: 「你已完成簽署。」 stays after the last step, as for the tenant.
-  return <SignerPage3 key={id}>{await leasePage(session, id)}</SignerPage3>;
+  // OWN-39-AC3: 「你已完成簽署。」 stays after the last step, as for the tenant, and only for this person. The name is what
+  // the owner's shell already shows; an id would be new on this page.
+  return <SignerPage3 key={`${session.name}:${id}`}>{await leasePage(session, id)}</SignerPage3>;
 }
 
 async function leasePage(session: Session, id: string) {

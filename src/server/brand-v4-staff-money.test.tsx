@@ -60,7 +60,7 @@ test("MGT-127-AC2 in both looks and languages: the balance of all months; a part
 
 test("the head says the month, what waits and what is late; nothing late, no red line", () => {
   const html = page();
-  assert.match(html, /12 月 6 筆應繳，2 筆已確認繳款。/); 
+  assert.match(html, /12 月 6 筆應繳，2 筆已確認繳款。/);
   // Spec-Change: MGT-127-AC2 (Design, 2026-12-24): the open balance says that it counts all months, and leases.
   assert.match(html, /money-supporting">1 筆待你核對・所有月份未結餘額 NT\$47,800（3 份租約）</);
   // Spec-Change: MGT-127-AC2 (Design, 2026-12-24): the late amount names its month.
