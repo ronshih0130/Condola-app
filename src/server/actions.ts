@@ -87,6 +87,7 @@ function bounce(path: string, error: unknown): never {
   const [pathname, query = ""] = path.split("?");
   const params = new URLSearchParams(query);
   params.set("error", key);
+  if (error instanceof FlowError && error.vars?.held) params.set("held", String(error.vars.held));
   redirect(`${pathname}?${params.toString()}`);
 }
 
