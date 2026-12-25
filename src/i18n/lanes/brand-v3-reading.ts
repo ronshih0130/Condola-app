@@ -9,6 +9,9 @@ const zh = {
   billed: "此筆電費已列入帳單，不能再修改。請在下個月的電費登記更正：上期度數沿用本次登記的本期度數，多收或少收的電費會在下期帳單補正。",
   next: "前往下個月的電費登記",
   billedContact: "此筆電費已列入帳單，不能再修改。如需更正，請聯絡租多啦。", contact: "聯絡租多啦",
+  // Every part that stands in the way was taken from a deposit. {room} is the room, or the unit let as a whole.
+  deducted: "此筆電費已從租客的押金扣抵，目前無法更正。請先在該租客的退租結算移除此筆電費扣款；如結算已送出，請先按「更正」，移除後重新送出。接著更正電費登記，再將更正後的金額加入結算並送出。全部完成前，請勿退還押金。",
+  toSettlement: "前往{room}的退租結算",
   lower: "本期度數低於上期度數。如果是上次填錯，請在本期度數填入與上期相同的度數，本期電費為 0；等電表超過該度數後，再依實際度數登記。如已更換電表，請將上期度數改為新電表的起始度數。",
   lowerContact: "如差距過大，或租客即將退租，請聯絡租多啦。",
   price: "如果本期度數包含上期的補正，請先將台電帳單金額留空。登記後，如由公司繳台電帳單，請再記入帳單金額。",
@@ -43,6 +46,8 @@ const en: typeof zh = {
   billed: "This electricity is already on a bill and can't be changed. Correct it in next month's registration: keep this month's current reading as the previous reading, and the next bill makes up the difference.",
   next: "Go to next month's registration",
   billedContact: "This electricity is already on a bill and can't be changed. To correct it, contact Condola support.", contact: "Contact Condola support",
+  deducted: "Part of this electricity was deducted from a tenant's security deposit, so it can't be corrected yet. First remove the electricity deduction in that tenant's move-out settlement. If the settlement was already sent, choose “Correct” first, remove the deduction and send it again. Then correct the registration, add the corrected amount to the settlement and send it. Don't refund the deposit until all of this is done.",
+  toSettlement: "Go to the move-out settlement for {room}",
   lower: "The current reading is below the previous one. If the last one was entered wrong, enter the same number as the previous reading, so this month's electricity is 0. Register the real reading once the meter has passed it. If the meter was replaced, change the previous reading to the new meter's starting number.",
   lowerContact: "If the difference is very large or the tenant is about to leave, contact Condola support.",
   price: "If this month includes a correction, leave the Taipower amount empty. After registering, enter the bill if the company pays it.",

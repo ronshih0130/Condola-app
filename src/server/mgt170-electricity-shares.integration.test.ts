@@ -932,6 +932,28 @@ for (const refund of ["not refunded", "19,100 refunded after the first settlemen
   assert.deepEqual(await notices(), quiet, "no notice, mail or LINE message for the tenant");
 });
 
+test("MGT-208: a refused 更正 names the parts that were taken from a deposit, and none as soon as a part on a bill would change too", async () => {
+  /** The tenants whose parts the refusal names. */
+  const named = async (correction: () => Promise<unknown>) => {
+    const error = await correction().then(() => assert.fail("更正 was accepted"), (e: unknown) => e);
+    assert.ok(error instanceof FlowError && error.key === "errors.utilityBilled", String(error));
+    if (error.vars === undefined) return null;
+    return (await query<{ lease: string }>("SELECT lease_id::text lease FROM utility_allocation_lines WHERE id=ANY($1::uuid[])", [String(error.vars.held).split(",")])).rows.map(r => r.lease).sort();
+  };
+  const deposit = await twenty(); await settled(deposit); await leave(deposit, "2026-11-15");
+  assert.deepEqual(await named(() => correctFlat(deposit)), [deposit.former], "from a deposit only");
+  const onBill = await twenty(); assert.equal(await issue(onBill, "2026-12"), "issued"); await leave(onBill, "2026-11-15");
+  assert.equal(await named(() => correctFlat(onBill)), null, "on a bill only");
+  const both = await thirds(); assert.equal(await bill(both.second), "issued"); await settled(both); await leave(both, "2026-11-05");
+  assert.equal(await named(() => correctFlat(both)), null, "one on a bill, another from a deposit");
+  // 平均分攤: the next tenant's 1,000 are on a bill and stay 1,000. Only the former one's part changes.
+  const kept = await evenly("2026-11-10", true); assert.equal(await issue(kept, "2026-12"), "issued"); await settled(kept); await leave(kept, "2026-11-15");
+  assert.deepEqual(await named(() => correctNovember(kept)), [kept.former], "a part on a bill that stays the same isn't in the way");
+  const two = await flat("2026-11-15"); await nextIn(two, "2026-11-16"); await day(two.next, "2026-11-25"); await registerFlat(two);
+  await settled(two); await settled({ ...two, former: two.next }); await day(two.next, "2026-11-20");
+  assert.deepEqual(await named(() => correctFlat(two)), [two.former, two.next].sort(), "from two deposits");
+});
+
 test("MGT-208-AC9 the former part is on a bill: this share stays off every bill, and stands once in this tenant's own 退租結算, by hand", async () => {
   const h = await flat("2026-11-20"); await unrecorded(h.former, "2026-11-20"); await nextIn(h, "2026-11-21"); await registerFlat(h);
   assert.equal(await bill(h.former), "issued"); assert.equal(await billed(h.former), 800);

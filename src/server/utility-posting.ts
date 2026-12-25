@@ -248,6 +248,15 @@ export async function listUtilityBoard(
   }), scope(session));
 }
 
+/** The parts of a registration that a sent 退租結算 takes from a deposit. */
+async function deductedParts(client: Client, session: Session, runId: string) {
+  const ids = await asService(client, async () => (await client.query<{ids:string[]}>(
+    "SELECT app.j32_deducted_allocations($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid) AS ids",
+    [session.orgId,session.liveOrgId,session.environment,session.sessionId,runId])).rows[0]?.ids);
+  if (!Array.isArray(ids) || !ids.every(isUuid)) throw new FlowError("errors.generic");
+  return ids;
+}
+
 export type UtilityRunDetail = NonNullable<Awaited<ReturnType<typeof utilityRunDetail>>>;
 export async function utilityRunDetail(session: Session, runId: string, within?: WithinCorrection) {
   session = await guardEffectiveSession(session, "stmt.view");
@@ -255,9 +264,7 @@ export async function utilityRunDetail(session: Session, runId: string, within?:
     const detail = await loadRun(client, session.orgId, runId);
     if (!detail) return null;
     const scoped = [session.orgId,session.liveOrgId,session.environment,session.sessionId,runId];
-    const deducted = await asService(client, async () => (await client.query<{ids:string[]}>(
-      "SELECT app.j32_deducted_allocations($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid) AS ids", scoped)).rows[0]?.ids);
-    if (!Array.isArray(deducted) || !deducted.every(isUuid)) throw new FlowError("errors.generic");
+    const deducted = await deductedParts(client, session, runId);
     // MGT-170-AC8: staff can have entered another amount than the registered one. The settlement's own reader names it, for the few leases
     // of this registration with a deduction, and only to who may read a settlement.
     const amounts = new Map<string,string>();
@@ -946,13 +953,39 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       );
     }
 
+    const registered = prior && v3 ? await tenantParts(client, session.orgId, runId) : null;
     await writeShares(client, session.orgId, runId, shares, ratePerUnit, totalMinor);
+    if (registered) await client.query("SAVEPOINT correction_check");
     // S2b (Q13): a correction may not change 電費 a complete bill already billed; refuse it here, not at 確認登記電費.
-    if (prior) await syncElectricityRegistrations(client, session, runId, "check");
+    try {
+      if (prior) await syncElectricityRegistrations(client, session, runId, "check");
+    } catch (error) {
+      throw registered ? await namingDeducted(client, session, runId, registered, error) : error;
+    }
+    if (registered) await client.query("RELEASE SAVEPOINT correction_check");
     if (prior && v3 && await fullBillEnabledForOrg(session.orgId)) await assertPostedElectricityKept(client, runId);
     await assertCurrentArchiveCaller(client, session);
     return { runId };
   });
+}
+
+type TenantPart = { id: string; share: string; billed: boolean };
+/** Who pays how much, and whether it is on a bill. */
+const tenantParts = (client: Client, orgId: string, runId: string) => asService(client, () => many<TenantPart>(client, `SELECT al.id::text,
+    CASE WHEN al.bearer = 'tenant' THEN concat_ws(':', al.lease_id, al.amount_minor) ELSE '' END AS share,
+    al.posted_ledger_transaction_id IS NOT NULL OR EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = al.org_id AND il.allocation_line_id = al.id) AS billed
+  FROM utility_allocation_lines al WHERE al.org_id = $1 AND al.run_id = $2`, [orgId, runId]));
+
+/** 3.0: a correction refused only because it changes parts that were taken from a deposit names them in `held`: staff can put that right themselves.
+ *  A part on a bill that would change too can't be, so then the refusal stays as it is. Needs the savepoint from before the check. */
+async function namingDeducted(client: Client, session: Session, runId: string, registered: TenantPart[], error: unknown) {
+  if (!(error instanceof FlowError && error.key === "errors.utilityBilled")) return error;
+  await client.query("ROLLBACK TO SAVEPOINT correction_check");
+  const before = new Map(registered.map((part) => [part.id, part.share]));
+  const changed = (await tenantParts(client, session.orgId, runId)).filter((part) => before.has(part.id) && before.get(part.id) !== part.share);
+  if (changed.some((part) => part.billed)) return error;
+  const deducted = await deductedParts(client, session, runId), held = changed.flatMap((part) => deducted.includes(part.id) ? [part.id] : []);
+  return held.length ? new FlowError(error.key, { held: held.join(",") }) : error;
 }
 
 /** Electricity put on a bill before complete bills can't change either: 確認登記 refuses it, so it is refused here, before the readings are replaced. */
