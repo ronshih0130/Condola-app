@@ -28,6 +28,8 @@ import { TenantBillSummary } from "@/components/tenant-payment-history";
 import { tenantPaymentHistoryCopy } from "@/i18n/tenant-payment-history";
 import { tenantHomeLeases } from "@/server/tenant-account";
 import { tenantAccountCopy } from "@/i18n/tenant-account";
+import { LeasePickerV4 } from "@/components/v4/tenant-lease";
+import { pageBrandV4 } from "@/server/brand-v4";
 import type { ReactNode } from "react";
 import type { Session } from "@/server/types";
 
@@ -56,6 +58,8 @@ export default async function TenantHome(props: { searchParams?: Promise<{ lease
   // TEN-63-AC2: 更多 → 切換租約 opens the same list when a lease is already chosen.
   if (leases.length > 1 && (!session.leaseId || (v3 && (await props?.searchParams)?.leases === "choose"))) {
     const toSign = v3 ? await leasesToSign3(session) : [];
+    if (v3 && await pageBrandV4(session.orgId)) return withAccount(<LeasePickerV4 pick={actionPickLease} toSign={toSign} locale={session.locale}
+      leases={leases.map(lease => ({ lease_id: lease.lease_id, firm_name: lease.firm_name, place: displaySampleName([lease.property_name, lease.unit_label, lease.room_label].filter(Boolean).join(" ")) }))} />);
     return withAccount(
       <div data-testid="lease-picker" data-v2-page={v2 ? "t-home" : undefined}>
         <h2>{t("i_select_lease")}</h2>

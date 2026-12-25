@@ -941,7 +941,7 @@ export class EsignFlowV3 {
       const showTenantNames = (await ownerPrivacy(session.orgId)).showName;
       const byLease = "leaseId" in target;
       const row = (await c.query<{ lease_id: string; case_id: string | null; version_id: string | null; completed: boolean; v3: boolean; tenant_names: string | null;
-        start_date: string; end_date: string; signed_date: string | null; final_pdf_bytes: Buffer | null; waiting: boolean }>(
+        start_date: string; end_date: string; signed_date: string | null; signed_on: string | null; place: string; final_pdf_bytes: Buffer | null; waiting: boolean }>(
         `SELECT l.id::text AS lease_id, v.case_id::text, v.id::text AS version_id,
                 coalesce(v.state->>'v3'='true' AND v.status IN ('fully_signed','superseded'), false) AS completed,
                 coalesce(v.state->>'v3'='true', false) AS v3,
@@ -953,6 +953,8 @@ export class EsignFlowV3 {
                   AND EXISTS (SELECT 1 FROM esign_signers s WHERE s.version_id=v.id AND s.id=$2 AND s.party_role='owner' AND s.signed_at IS NOT NULL), false) AS waiting,
                 l.start_date::text, l.end_date::text,
                 to_char(v.completed_at AT TIME ZONE o.timezone, 'MM/DD') AS signed_date,
+                -- Brand 4.0's page names the home and the whole day; the same place as 今天's signing rows.
+                to_char(v.completed_at AT TIME ZONE o.timezone, 'YYYY-MM-DD') AS signed_on, concat_ws(' ', p.name, u.label, r.label) AS place,
                 CASE WHEN v.status IN ('fully_signed','superseded') THEN v.final_pdf_bytes END AS final_pdf_bytes,
                 ${showTenantNames ? `(SELECT string_agg(tc.display_name, '、' ORDER BY tc.id) FROM lease_parties lp
                   JOIN contacts tc ON tc.id=lp.contact_id AND tc.org_id=lp.org_id
@@ -960,6 +962,8 @@ export class EsignFlowV3 {
                    AND tc.archived_at IS NULL)` : "NULL::text"} AS tenant_names
            FROM leases l JOIN organizations o ON o.id=l.org_id
            JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id
+           LEFT JOIN units u ON u.id=l.unit_id AND u.org_id=l.org_id
+           LEFT JOIN rooms r ON r.id=l.target_room_id AND r.org_id=l.org_id
            LEFT JOIN LATERAL (SELECT ev.* FROM esign_versions ev JOIN esign_cases ec ON ec.id=ev.case_id
              WHERE ec.lease_id=l.id AND ec.org_id=l.org_id ORDER BY ev.created_at DESC, ev.id DESC LIMIT 1) v ON true
           WHERE l.org_id=$1 AND (($3::uuid IS NOT NULL AND l.id=$3) OR ($3::uuid IS NULL AND l.unit_id=$4
@@ -976,7 +980,7 @@ export class EsignFlowV3 {
           byLease ? null : uuid(target.unitId), byLease || target.roomId === null ? null : uuid(target.roomId)])).rows[0];
       return row ? { leaseId: row.lease_id, completed: row.completed,
         caseId: row.case_id, versionId: row.version_id, v3: row.v3, waiting: row.waiting, tenantName: row.tenant_names,
-        startDate: row.start_date, endDate: row.end_date, signedDate: row.signed_date,
+        startDate: row.start_date, endDate: row.end_date, signedDate: row.signed_date, signedOn: row.signed_on, place: row.place,
         pages: row.completed && row.final_pdf_bytes ? (await PDFDocument.load(row.final_pdf_bytes)).getPageCount() : null } : null;
     });
   }

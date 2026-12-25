@@ -85,9 +85,10 @@ test("staff admission: only management roles, only with e-sign and brand_v3 on; 
 });
 
 test("page: the named signer gets the shared steps; others get 404; finished states go to the lease card; a void is the tenant's notice", async () => {
-  const run = async (signing: unknown, search: Record<string, string> = {}, id = LEASE, session = staff) => {
-    const calls: string[] = [], SignerRoute3 = () => null, SignerVoidedNotice3 = () => null, SignerNoIdentity3 = () => null;
+  const run = async (signing: unknown, search: Record<string, string> = {}, id = LEASE, session = staff, v4 = false) => {
+    const calls: string[] = [], SignerRoute3 = () => null, SignerVoidedNotice3 = () => null, SignerNoIdentity3 = () => null, SignerRouteV4 = () => null, SignerVoidedV4 = () => null, SignerNoIdentityV4 = () => null;
     const page = compile("src/app/m/leases/[id]/esign/page.tsx", {
+      "@/server/brand-v4": { pageBrandV4: async (org: string) => v4 && org === session.orgId }, "@/components/v4/signer-pages": { SignerRouteV4, SignerVoidedV4, SignerNoIdentityV4 },
       "@/components/esign-signer-v3-route": { SignerRoute3, SignerVoidedNotice3, SignerNoIdentity3, signerPaperOpen3: async (org: string) => org === session.orgId }, "@/lib/esign-signer-v3": { signerHasFrame3, signerNoIdentity3 },
       "@/lib/notification-context": createRequire(import.meta.url)("../../lib/notification-context"), "@/server/repair-rules": createRequire(import.meta.url)("../repair-rules"),
       "@/server/esign/signer-ui": { companySigningAvailable3: async (s: Session) => s.kind === "staff", companySigningUI3: async (_s: Session, lease: string) => { calls.push(lease); return signing; } },
@@ -96,7 +97,7 @@ test("page: the named signer gets the shared steps; others get 404; finished sta
       "next/navigation": { notFound: () => { throw new Error("404"); }, redirect: (to: string) => { throw new Error("to " + to); } },
     });
     const result = await page.default({ params: Promise.resolve({ id }), searchParams: Promise.resolve(search) }).catch((e: Error) => e.message);
-    return { calls, result, SignerRoute3, SignerVoidedNotice3, SignerNoIdentity3 };
+    return { calls, result, SignerRoute3, SignerVoidedNotice3, SignerNoIdentity3, SignerRouteV4, SignerVoidedV4, SignerNoIdentityV4 };
   };
   for (const patch of [{}, { status: "pending_identity" }, { status: "pending_review" }, { status: "pending_signature" }, { status: "pending_identity", identityMethods: ["line"] }] as Partial<SignerView3>[]) {
     const r = await run({ ...view, ...patch }, { step: "4" });
@@ -122,6 +123,12 @@ test("page: the named signer gets the shared steps; others get 404; finished sta
   for (const signing of [null, { company: "安居物業", cancelled: false, versionStatus: "voided" }, { ...view, expired: true }])
     assert.equal((await run(signing, bell)).result, `to /m/leases/${LEASE}?via=n&nk=esign_signer_assigned`);
   const open = await run(view, bell); assert.equal(open.result.type, open.SignerRoute3);
+  // Brand 4.0: the same people reach the same three pages, in the 4.0 drawing; whoever gets a 404 or the lease's card still does.
+  const v4 = (signing: unknown, session = staff) => run(signing, {}, LEASE, session, true);
+  const steps = await v4(view); assert.equal(steps.result.type, steps.SignerRouteV4); assert.equal(steps.result.props.party, "m"); assert.equal(steps.result.props.paper, true);
+  const none = await v4({ ...view, identityAvailable: { email: false, line: false } }); assert.equal(none.result.type, none.SignerNoIdentityV4);
+  const gone = await v4({ company: "安居物業", cancelled: false, versionStatus: "voided" }); assert.equal(gone.result.type, gone.SignerVoidedV4); assert.equal(gone.result.props.home, "/m");
+  assert.equal((await v4(null)).result, "404"); assert.equal((await v4(view, { ...staff, kind: "tenant" })).result, "404"); assert.equal((await v4({ ...view, status: "completed" })).result, `to /m/leases/${LEASE}`);
 });
 
 test("the four steps in the staff app: the tenant's approved copy, no ID photo step, home is 今天", () => {

@@ -774,6 +774,33 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-more ul { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 20px; margin:0; padding:0; list-style:none; }
 .b4.b4.b4.b4 .b4-more li { border-bottom:1px solid var(--c-border); }
 .b4.b4.b4.b4 .b4-more li a { display:flex; align-items:center; min-height:48px; color:var(--c-text); text-decoration:none; overflow-wrap:anywhere; }
+/* 簽署 (wave6 d-sign, te-sign, ow-sign): one step at a time, a narrow column on the computer. The reader and the pad are those of 3.0. */
+.b4.b4.b4.b4 .b4-sign { display:grid; gap:20px; max-width:560px; min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-sign > header { display:grid; gap:4px; }
+.b4.b4.b4.b4 .b4-sign :is(h1):focus { outline:none; }
+.b4.b4.b4.b4 .b4-sign-set,.b4.b4.b4.b4 .b4-sign-stop { display:grid; gap:20px; min-width:0; }
+.b4.b4.b4.b4 .b4-sign-set:empty { display:none; }
+.b4.b4.b4.b4 .b4-sign .b4-btn.wide { white-space:normal; }
+.b4.b4.b4.b4 .b4-sign > section { display:grid; gap:8px; min-width:0; }
+.b4.b4.b4.b4 .b4-sign > .b4-sign-stop { gap:16px; }
+.b4.b4.b4.b4 .b4-sign-file { overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-sign-set > .b4-lk { justify-self:start; }
+.b4.b4.b4.b4 .b4-sign-read > div,.b4.b4.b4.b4 .b4-sign-pad > div { display:grid; gap:14px; min-width:0; }
+.b4.b4.b4.b4 .b4-sign-read [tabindex="0"] { border:1px solid var(--c-line-2) !important; border-radius:var(--r-md); background:var(--c-surface-2); }
+.b4.b4.b4.b4 .b4-sign-read [tabindex="0"] p { padding:8px 12px; color:var(--c-text-2); font-size:var(--fs-note); }
+.b4.b4.b4.b4 .b4-sign-read form { display:grid; }
+.b4.b4.b4.b4 .b4-sign-read > div > * { margin-block:0 !important; }
+.b4.b4.b4.b4 .b4-sign-read [role=alert] { color:var(--c-danger); font-size:.875rem; }
+.b4.b4.b4.b4 .b4-sign-pad canvas { display:block; border:1px solid var(--c-border-strong) !important; border-radius:var(--r-md); background:var(--c-surface); }
+.b4.b4.b4.b4 .b4-sign-pad .b4-lk { justify-self:start; }
+/* The pad says that a signature wasn't saved above the button that sends it again, and the note stays right above that button. */
+.b4.b4.b4.b4 .b4-sign-pad [role=alert] { order:1; color:var(--c-danger); font-size:.875rem; }
+.b4.b4.b4.b4 .b4-sign-pad #esign-signature-instructions { order:2; }
+.b4.b4.b4.b4 .b4-sign-pad .b4-btn { order:3; }
+.b4.b4.b4.b4 .b4-tenant-sign { display:grid; gap:14px; min-width:0; }
+.b4.b4.b4.b4 .b4-tenant-sign > .b4-lk { justify-self:start; }
+@media (min-width:1024px) { .b4.b4.b4.b4 .b4-sign[data-state=review] { max-width:760px; } }
+
 /* 屋主: the frame of one lease, without tabs */
 .b4.b4.b4.b4 .b4-owner > header { display:grid; gap:4px; overflow-wrap:anywhere; }
 .b4.b4.b4.b4 .b4-owner > .b4-ttl { display:flex; justify-content:space-between; align-items:center; gap:12px; }
@@ -798,6 +825,21 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-owner .b4-note.danger { background:var(--c-danger-soft); }
 .b4.b4.b4.b4 .b4-tenant .b4-tenant-edit .v3-invite-inline { justify-content:flex-start; justify-items:start; text-align:left; }
 .b4.b4.b4.b4 .b4-tenant .v3-tenant-reminders { margin:4px 0 0; padding:0; border:0; font-size:.875rem; }
+/* 租客的「我的租約」和選擇租約 (wave6 te-lease): terms, then files and ways on. */
+.b4.b4.b4.b4 .b4-tenant-lease { display:grid; gap:24px; max-width:560px; min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-tenant-lease > * { min-width:0; }
+.b4.b4.b4.b4 .b4-tenant-lease > section { display:grid; gap:10px; }
+.b4.b4.b4.b4 .b4-tenant-lease > .b4-btn { justify-self:start; }
+.b4.b4.b4.b4 .b4-tenant-ways > li,.b4.b4.b4.b4 .b4-tenant-pick { display:block; padding:0; }
+.b4.b4.b4.b4 .b4-tenant-ways .b4-lease { min-height:62px; }
+.b4.b4.b4.b4 .b4-tenant-pick .b4-lease { grid-template-columns:minmax(0,1fr) auto auto; width:100%; min-height:62px; padding:8px 0; }
+.b4.b4.b4.b4 .b4-tenant-lease svg { flex:none; color:var(--c-text-2); }
+.b4.b4.b4.b4 .b4-tenant-pick .b4-lease > svg { grid-column:3; }
+.b4.b4.b4.b4 .b4-tenant-first > summary { min-height:44px; display:flex; align-items:center; font-weight:600; color:var(--c-primary); cursor:pointer; }
+.b4.b4.b4.b4 .b4-tenant-first > .b4-m { margin-top:10px; }
+.b4.b4.b4.b4 .b4-tenant-draft .btn { min-height:44px; padding:0; border:0; background:none; box-shadow:none; color:var(--c-primary); font-weight:600; }
+.b4.b4.b4.b4 .b4-tenant-draft [role=alert] { display:block; margin:0 !important; color:var(--c-danger); font-size:.875rem; }
+
 /* 租客: the list of 租約 and the frame of one lease, without tabs */
 .b4.b4.b4.b4 .b4-tenants > header { display:grid; gap:4px; }
 .b4.b4.b4.b4 .b4-tenants-tb :is(th,td):not(:last-child) { padding-right:16px; }

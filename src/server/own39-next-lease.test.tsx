@@ -63,7 +63,7 @@ test("OWN-39-AC2: the unit's page shows the next lease, below a running one unde
 });
 
 test("OWN-39-AC3: 「等待簽署」 with a way home while others still have to sign, 「目前租約」 otherwise", () => {
-  const lease = { leaseId: L, caseId: L, versionId: L, completed: false, v3: true, waiting: true, tenantName: "陳怡君", startDate: "2027-01-05", endDate: "2028-01-04", signedDate: null, pages: null };
+  const lease = { leaseId: L, caseId: L, versionId: L, completed: false, v3: true, waiting: true, tenantName: "陳怡君", startDate: "2027-01-05", endDate: "2028-01-04", signedDate: null, signedOn: null, place: "測試公寓 4B", pages: null };
   const html = renderToStaticMarkup(<OwnerSignedFile3 lease={lease} />);
   assert.match(html, /<h2>等待簽署<\/h2>/); assert.match(html, /href="\/o"[^>]*>回到首頁</); assert.doesNotMatch(html, /目前租約|下載/);
   const other = renderToStaticMarkup(<OwnerSignedFile3 lease={{ ...lease, waiting: false }} />);
