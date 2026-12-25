@@ -87,7 +87,7 @@ export function LeaseEndActions({ bill, month, locale, view, logHref, tenant, on
   if (!end) return null;
   const c = leaseEndCopy(locale);
   const presentation = moneyStopPresentation(bill.status, end);
-  const collectible = end.counted && bill.status !== "paid";
+  const collectible = end.counted && bill.status !== "paid" && bill.status !== "settled";
   const history = view.history?.leaseId === bill.leaseId ? view.history.data : null;
   const remaining = moneyLabel(bill.remainingMinor, bill.currency, locale);
   const stop = view.canStop && end.canStop && collectible;

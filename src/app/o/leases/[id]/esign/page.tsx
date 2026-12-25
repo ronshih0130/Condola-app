@@ -1,5 +1,5 @@
 import { signerLeaseUI3, ownerLeaseFilesUI3, signerVoidedUI3 } from "@/server/esign/signer-ui";
-import { SignerRoute3, SignerPaper3, OwnerSignedFile3, SignerVoidedNotice3 } from "@/components/esign-signer-v3-route";
+import { SignerRoute3, SignerPaper3, signerPaperOpen3, OwnerSignedFile3, SignerVoidedNotice3 } from "@/components/esign-signer-v3-route";
 import { notFound } from "next/navigation";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { getSession } from "@/server/session";
@@ -30,8 +30,8 @@ async function leasePage(session: Session, id: string) {
     const v4 = await pageBrandV4(session.orgId);
     const paper = await SignerPaper3({ session, leaseId: id, files: v4 ? SignerPaperFilesV4 : undefined });
     const signing = await signerLeaseUI3(session, id);
-    if (v4 && signing && !paper) return <SignerRouteV4 view={signing} party="o" />;
-    if (signing && !paper) return <SignerRoute3 view={signing} party="o" />;
+    if (v4 && signing && !paper) return <SignerRouteV4 view={signing} party="o" paper={await signerPaperOpen3(session.orgId)} />;
+    if (signing && !paper) return <SignerRoute3 view={signing} party="o" paper={await signerPaperOpen3(session.orgId)} />;
     const voided = await signerVoidedUI3(session, id);
     if (voided?.cancelled) return v4 ? <SignerVoidedV4 view={voided} home="/o" /> : <SignerVoidedNotice3 view={voided} />;
     const files = await ownerLeaseFilesUI3(session, { leaseId: id });

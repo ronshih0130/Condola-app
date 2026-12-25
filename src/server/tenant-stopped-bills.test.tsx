@@ -15,13 +15,13 @@ import type { Session } from "./types";
 // through, without the reason.
 (globalThis as { React?: typeof React }).React = React;
 type Ready = Extract<TenantPayView, { state: "ready" }>;
-type Bill = { status: string; total: number; paid: number; dueOn: string; periodStart: string | null };
+type Bill = { status: string; total: number; paid: number; settled?: number; dueOn: string; periodStart: string | null };
 const LEASE = "00000000-0000-4000-8000-0000000000a1", TODAY = "2026-12-23", COMPANY = "示範物業";
 const session = { kind: "tenant", locale: "zh-TW", userId: "u", orgId: "o" } as Session;
 const bill = (month: string, status: string, total: number, paid = 0): Bill => ({ status, total, paid, dueOn: `${month}-05`, periodStart: `${month}-01` });
 
 async function view(bills: Bill[], months: string[] = [], over: { older?: boolean } = {}): Promise<Ready> {
-  const all = bills.map(b => ({ ...b, balance: b.total - b.paid })), summary = summarizeBill("ended", all, "Asia/Taipei", new Date(`${TODAY}T04:00:00Z`));
+  const all = bills.map(b => ({ ...b, balance: b.total - b.paid - (b.settled ?? 0) })), summary = summarizeBill("ended", all, "Asia/Taipei", new Date(`${TODAY}T04:00:00Z`));
   const facts = tenantHomeFacts(all, TODAY, 0), home: TenantHomeBill = { ...summary, currency: "TWD" };
   const paid = months.map((month, i) => ({ month, status: "confirmed", amount: "1850000", currency: "TWD", id: `00000000-0000-4000-8000-00000000000${i}` }));
   const result = await tenantPayView(session, LEASE, {
@@ -80,6 +80,15 @@ test("TEN-59-AC2 another bill is still open: it is asked for as before, and the 
     assert.equal(top(both[look]), top(plain[look]), look);
     assert.match(top(both[look]), /NT\$18,500/, look); assert.ok(!top(both[look]).includes("3,000"), look);
     assert.ok(!plain[look].includes("tenant-pay-stopped") && !plain[look].includes("tenant-pay-history"), `${look}: nothing new without a stopped bill`);
+  }
+});
+
+test("MGT-157-AC9 a bill that the deposit settled: its own words under its month, and never said to be paid", async () => {
+  const v = await view([{ ...bill("2026-11", "paid", 300_000), settled: 300_000 }, bill("2026-10", "paid", 1_850_000, 1_850_000)], ["2026-10"]);
+  for (const [look, markup] of Object.entries(looks(v))) {
+    assert.match(line(markup, "settled"), /<s[^>]*>NT\$3,000<\/s>/, look); assert.match(text(line(markup, "settled")), /已用押金扣抵/, look);
+    // The settlement may still ask for something, so the page doesn't say that nothing is due either.
+    assert.doesNotMatch(text(markup), /已繳清|目前沒有要繳的|回報已繳/, look); assert.match(text(markup), /NT\$18,500/, `${look}: the payment stays`);
   }
 });
 

@@ -9,6 +9,7 @@ import { brandV4TenantCopy } from "../../../i18n/lanes/brand-v4-tenant";
 import { mgt224Copy } from "../../../i18n/lanes/brand-v3-mgt224";
 import { tenantPaymentHistoryCopy } from "../../../i18n/tenant-payment-history";
 import { moneyLabel, statementSignedMoney } from "../../../server/format";
+import { tenantElectricityText } from "../../../server/utility-post";
 import type { TenantBillDetail } from "../../../server/b090-tenant-bill-detail";
 import type { TenantHomeView } from "../../../server/b090-tenant-home";
 import type { TenantHomeHeadline } from "../../../server/b090-tenant-home-rules";
@@ -72,15 +73,16 @@ export function tenantHomeSentence(headline: TenantHomeHeadline, currency: strin
 function billDisplayRows(rows: TenantBillDetail["rows"]) {
   type Kind = TenantBillDetail["rows"][number]["key"];
   const months = new Map<string, Map<Kind, number>>();
-  for (const { month, key, amountMinor } of rows) {
+  for (const { month, key, amountMinor, text } of rows) {
     const amounts = months.get(month) ?? new Map<Kind, number>([
       ["rent", 0], ["utility", 0], ["deposit", 0], ["other", 0],
     ]);
-    amounts.set(key, amountMinor);
+    if (!text) amounts.set(key, amountMinor);
     months.set(month, amounts);
   }
-  return Array.from(months).flatMap(([month, amounts]) =>
-    Array.from(amounts, ([key, amountMinor]) => ({ month, key, amountMinor })).filter(row => row.amountMinor !== 0));
+  // Electricity for the tenant's own days stands beside the month's other electricity, each with its own text.
+  return Array.from(months).flatMap(([month, amounts]) => Array.from(amounts, ([key, amountMinor]) => [{ month, key, amountMinor, text: undefined as string | undefined },
+    ...rows.filter(row => row.text && row.month === month && row.key === key)]).flat().filter(row => row.amountMinor !== 0));
 }
 
 /**
@@ -140,8 +142,8 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
   const reported = detail.othersReport && detail.month ? brandV4TenantCopy(locale).monthReported.replace("{month}", copy.month(detail.month)) : null;
   const { named } = detail, monthOf = (ym: string) => pay.monthWithYear.replace("{year}", ym.slice(0, 4)).replace("{month}", copy.month(ym));
   // TEN-68-AC1: the month a reminder's link names comes first.
-  const charges = (first: boolean) => billDisplayRows(detail.rows).filter(row => (row.month === named?.month) === first).map(row => <div key={`${row.month}-${row.key}`}>
-    <dt>{detail.month ? null : `${monthOf(row.month)} · `}{copy.charges[row.key]}</dt>
+  const charges = (first: boolean) => billDisplayRows(detail.rows).filter(row => (row.month === named?.month) === first).map(row => <div key={`${row.month}-${row.key}-${row.text ?? ""}`}>
+    <dt>{detail.month ? null : `${monthOf(row.month)} · `}{row.text ? tenantElectricityText(row.text, locale) : copy.charges[row.key]}</dt>
     <dd className="num">{statementSignedMoney(row.amountMinor, currency, locale)}</dd>
   </div>);
   const when = detail.othersReport ? <>{reported ? <div>{reported}</div> : null}<div>{copy.dueBy.replace("{date}", date)}</div></> : asked && !saysDate(detail) ? <div>{detail.pendingMinor > 0 ? `${billDueText(detail, currency, locale)} · ` : null}

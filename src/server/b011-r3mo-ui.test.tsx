@@ -85,6 +85,8 @@ if(scenario==='mgt170-correction'){
  fixture.totals.totalMinor='861';
 }
 
+// MGT-157-AC9: the server adds the line itself, and MGT-168-AC10: it refuses the first sending because the bill changed.
+if(scenario==='bills')fixture.unpaidBills=[{invoiceId:'10000000-0000-4000-8000-000000000201',month:'2026-10',charge:'rent',amountMinor:'300',owed:true,state:'open'},{invoiceId:'10000000-0000-4000-8000-000000000202',month:'2026-11',charge:'utility',amountMinor:'80',owed:true,state:'open'}];
 if(scenario?.startsWith('unrecorded')){fixture.agreedDepositMinor='24000';fixture.actualDeposit.amountMinor='0';fixture.totals={...fixture.totals,depositMinor:'0',totalMinor:'0',remainingRefundMinor:'0'};fixture.lines=[];if(scenario==='unrecorded-reader')fixture.canEditTerms=false;if(scenario==='unrecorded-late')fixture.agreedDepositMinor='0';}
 if(scenario==='paid-extra'){fixture.draftVersion=null;fixture.sentVersion=2;fixture.actualDeposit.amountMinor='24000';fixture.lines[0].amountMinor='20000';fixture.totals={depositMinor:'24000',totalMinor:'20000',toppedUpMinor:'3000',refundedMinor:'4000',remainingRefundMinor:'3000',remainingTopupMinor:'0'};}
 if(scenario==='usd'){fixture.currency='USD';fixture.minorUnit=2;fixture.draftVersion=null;fixture.sentVersion=1;}
@@ -115,6 +117,14 @@ if(command.action==='edit'&&command.form.op==='remove_line'){
 }
 if(command.action==='edit'){if(fixture.postLeaseElectricity)for(const p of fixture.postLeaseElectricity)if(p.state==='sent_locked')p.state='unbilled';else if(p.state==='deducted')p.state='added';fixture.draftVersion=command.form.op==='begin_correction'?2:null;fixture.revision=String(Number(fixture.revision)+1);return Response.json({ok:true,revision:fixture.revision});}
 if(command.action==='refund'){if(window.response==='lost'){window.response='success';throw Error('lost reply');}return Response.json({ok:true});}
+if(command.action==='addBill'){
+  const bill=fixture.unpaidBills.find(b=>b.invoiceId===command.form.invoiceId);bill.state='added';
+  fixture.lines.push({lineId:crypto.randomUUID(),category:'尚未繳清的租金',note:Number(bill.month.slice(5))+' 月',amountMinor:bill.amountMinor,evidence:[],evidenceCount:0,sourceInvoiceId:bill.invoiceId});
+  fixture.revision=String(Number(fixture.revision)+1);return Response.json({ok:true,revision:fixture.revision});
+}
+if(scenario==='bills'&&command.action==='send'&&!fixture.unpaidBills[0].problem){
+  fixture.unpaidBills[0].problem='changed';return Response.json({ok:false,reason:'bills',lines:[{lineId:fixture.lines.at(-1).lineId,problem:'changed'}],revision:fixture.revision});
+}
 if(command.action==='addElectricity'){
   fixture.postLeaseElectricity[0].state='added';fixture.lines.push({lineId:crypto.randomUUID(),category:'電費',note:'12/1–12/20，210 度',amountMinor:'861',evidence:[],evidenceCount:0,sourceElectricityRegistrationId:command.form.registrationId});
   fixture.revision='3';return Response.json({ok:true,revision:'3'});
@@ -633,6 +643,78 @@ test('MGT-170 Round 37 card: four states, exact copy, and omitted card',()=>{
  }finally{runtime.React=previous;}
 });
 
+test('MGT-157-AC9 card 尚未繳清的帳單: its four states, and none without a bill',()=>{
+ const runtime=globalThis as typeof globalThis & {React?:typeof React};const previous=runtime.React;runtime.React=React;
+ try {
+  const render=(view:R3moView)=>renderToStaticMarkup(<SettlementEditor leaseId={id} address="A" tenant="Tenant" owner={null} initial={{state:'ready',view}}/>);
+  assert.doesNotMatch(render(fixture),/尚未繳清的帳單/);assert.doesNotMatch(render({...fixture,unpaidBills:[]}),/尚未繳清的帳單/);
+  const bill={invoiceId:id,month:'2026-10',charge:'rent' as const,amountMinor:'20000'};
+  for(const state of ['open','added','sent_locked','settled'] as const){
+   const html=render({...fixture,unpaidBills:[{...bill,state,owed:state!=='settled'}],...(['sent_locked','settled'].includes(state)?{draftVersion:null,sentVersion:1}:{})});
+   assert.match(html,/尚未繳清的帳單/);assert.match(html,/10 月租金/);assert.match(html,/NT\$20,000/);
+   // Until the settlement is sent the bill is still owed, also when it was added.
+   assert.equal(html.includes('已退租・待收'),state!=='settled');
+   assert.equal(html.includes('>從押金扣</button>'),state==='open');
+   assert.equal(html.includes('已加入扣款'),state==='added');
+   assert.equal(html.includes('結算已送出，請按「更正」加入扣款。'),state==='sent_locked');
+   assert.equal(html.includes('已用押金扣抵'),state==='settled');
+  }
+  assert.doesNotMatch(render({...fixture,canEditTerms:false,unpaidBills:[{...bill,owed:true,state:'open'}]}),/>從押金扣<\/button>/);
+  // 更正: the bill is still settled by the version sent last, whatever its draft says.
+  assert.doesNotMatch(render({...fixture,draftVersion:2,sentVersion:1,unpaidBills:[{...bill,owed:false,state:'added'}]}),/已退租・待收/);
+ }finally{runtime.React=previous;}
+});
+test('MGT-151-AC7 記錄已收 stands beside 租客應補 only while the sent settlement leaves something open',()=>{
+ const runtime=globalThis as typeof globalThis & {React?:typeof React};const previous=runtime.React;runtime.React=React;
+ try {
+  const render=(view:R3moView)=>renderToStaticMarkup(<SettlementEditor leaseId={id} address="A" tenant="Tenant" owner={null} initial={{state:'ready',view}}/>);
+  const short:R3moView={...fixture,totals:{...fixture.totals,totalMinor:'1500',remainingRefundMinor:'0',remainingTopupMinor:'500'},lines:[{...fixture.lines[0],amountMinor:'1500'}]};
+  const position=(open:string)=>({depositMinor:'1000',deductionsMinor:'1500',refundedMinor:'0',toppedUpMinor:'0',netMinor:'-500',refundableMinor:'0',topupMinor:'500',remainingRefundMinor:'0',remainingTopupMinor:open}) as unknown as R3moView['publishedPosition'];
+  const link=new RegExp('href="/m/leases/'+id+'/settlement"[^>]*>記錄已收</a>');
+  assert.match(render({...short,draftVersion:null,sentVersion:1,publishedPosition:position('500')}),link);
+  assert.doesNotMatch(render({...short,draftVersion:null,sentVersion:1,publishedPosition:position('0')}),link);
+  assert.doesNotMatch(render({...short,publishedPosition:null}),link,'a draft that was never sent');
+ }finally{runtime.React=previous;}
+});
+test('MGT-236-AC14 查看收到的補款 stands in the place of 記錄已收 once nothing is owed and the tenant has paid something, never beside it',()=>{
+ const runtime=globalThis as typeof globalThis & {React?:typeof React};const previous=runtime.React;runtime.React=React;
+ try {
+  // Deposit 1,000, deductions 1,500: 500 to pay.
+  const tab=(paid:string,refund:string,topup:string,more:Partial<R3moView>={})=>{
+   const position={toppedUpMinor:paid,remainingRefundMinor:refund,remainingTopupMinor:topup};
+   const view:R3moView={...fixture,draftVersion:null,sentVersion:1,totals:{...fixture.totals,totalMinor:'1500',...position},lines:[{...fixture.lines[0],amountMinor:'1500'}],publishedPosition:position as unknown as R3moView['publishedPosition'],...more};
+   const html=renderToStaticMarkup(<SettlementEditor leaseId={id} address="A" tenant="Tenant" owner={null} initial={{state:'ready',view}}/>);
+   return [...html.matchAll(new RegExp('<a [^>]*href="/m/leases/'+id+'/settlement"[^>]*>([^<]*)</a>','g'))].map(m=>m[1]);
+  };
+  assert.deepEqual(tab('0','0','500'),['記錄已收']);
+  assert.deepEqual(tab('200','0','300'),['記錄已收'],'one link, also with an entry');
+  assert.deepEqual(tab('500','0','0'),['查看收到的補款'],'paid exactly');
+  assert.deepEqual(tab('5000','4500','0'),['查看收到的補款'],'one zero too many');
+  // A correction that leaves nothing to pay in the draft: the entry can still be reached.
+  assert.deepEqual(tab('200','0','300',{draftVersion:2,totals:{...fixture.totals,totalMinor:'800',toppedUpMinor:'200',remainingRefundMinor:'400',remainingTopupMinor:'0'},lines:[{...fixture.lines[0],amountMinor:'800'}]}),['查看收到的補款']);
+  assert.deepEqual(tab('0','0','0',{totals:{...fixture.totals,totalMinor:'1000',remainingRefundMinor:'0'},lines:[{...fixture.lines[0],amountMinor:'1000'}]}),[],'nothing paid, or every entry voided');
+ }finally{runtime.React=previous;}
+});
+test('MGT-157-AC9/MGT-168-AC10 從押金扣 to a refused sending: the draft stays and the line is marked',{timeout:120000},async t=>{
+ const {chromium}=await import('playwright');
+ if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return;}
+ const {code,browser}=await mount();const page=await browser.newPage();t.after(()=>page.close());
+ await page.route('**/*',route=>route.request().resourceType()==='document'?route.fulfill({contentType:'text/html',body:'<html><body><div id="root"></div></body></html>'}):route.abort());
+ await page.goto('http://127.0.0.1/?scenario=bills');await page.addScriptTag({content:code});
+ const root=page.locator('#root'),card=root.getByTestId('r3mo-bills');
+ await card.getByRole('button',{name:'從押金扣 10 月租金'}).click();await card.getByText('已加入扣款',{exact:true}).waitFor();
+ assert.equal(await card.getByRole('button').count(),1,'the other bill can still be added');
+ assert.deepEqual(await root.locator('.r3mo-line input[inputmode=decimal]').evaluateAll(all=>all.map(el=>(el as HTMLInputElement).value)),['500','300']);
+ await root.getByRole('button',{name:'送出給租客和屋主'}).click();await root.getByRole('dialog').getByRole('button',{name:'送出',exact:true}).click();
+ await root.getByText('這筆帳單剛剛有變動，請重新整理再看一次。').waitFor();
+ assert.equal(await root.getByText('已送出給租客和屋主').count(),0);
+ await root.getByRole('button',{name:'查看最新內容'}).click();
+ const marked=root.getByTestId('r3mo-bill-problem');await marked.waitFor();assert.equal(await marked.count(),1);
+ assert.equal(await root.locator('.r3mo-line').filter({has:page.getByTestId('r3mo-bill-problem')}).locator('input[inputmode=decimal]').inputValue(),'300');
+ const calls=await page.evaluate(()=>(window as unknown as {calls:Array<{action:string;form:{invoiceId?:string}}>}).calls);
+ assert.deepEqual(calls.map(c=>c.action),['addBill','send']);assert.equal(calls[0].form.invoiceId,'10000000-0000-4000-8000-000000000201');
+});
+
 test('MGT-170 clicking deduction saves dirty lines first and carries the returned revision', {timeout:120000}, async t=>{
  const {chromium}=await import('playwright');
  if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return;}
@@ -831,6 +913,17 @@ test('MGT-170-AC8 a line taken with 「從押金扣」: the days changed afterwa
   assert.equal(count(page8({postLeaseElectricity:[],replacedElectricity:[{...replaced,byHand}],lines:[line(old)]}),`${start}請移除此筆扣款。`),1);
  // Added by hand: never held back because the days changed.
  assert.equal(count(changed({runId:run,state:'added'}),'需要重新計算'),0);
+});
+test('MGT-208 平均分攤 worked out from the days: 「更正電費登記」 where it runs past the last day, and who has not signed yet',()=>{
+ const run='10000000-0000-4000-8000-000000000400',LINK='更正電費登記</a>',row=(more:Parameters<typeof period>[1])=>page8({postLeaseElectricity:[period(1,{shared:true,byDays:true,daysChanged:true,ownShare:true,runId:run,...more})]});
+ for(const more of [{},{nextLease:'signed' as const},{nextLease:'unsigned' as const,nextLeaseStart:'2026-11-26',space:'301'}]){const html=row(more);
+  for(const text of [R3MO_COPY.electricityCorrect,LINK,`href="/m/rent/utilities?run=${run}"`,'>新增電費扣款</button>'])assert.ok(html.includes(text),text);assert.ok(!html.includes('從押金扣'));}
+ // Another tenant's billed part would change; registered before the days counted; held by a sent settlement: by hand, and the row says why.
+ for(const [more,text] of [[{otherSettled:true,runId:undefined},R3MO_COPY.electricitySettledDays],[{byDays:undefined},R3MO_COPY.electricityOtherDays],[{runId:undefined},R3MO_COPY.electricityOtherDays]] as const){
+  const html=row(more);assert.ok(html.includes(text)&&!html.includes(LINK)&&html.includes('>新增電費扣款</button>'),text);}
+ const own=row({byHand:undefined,unsignedNext:{start:'2026-11-21',end:'2026-11-30',space:'301'}});
+ assert.ok(own.includes('301自 11/21 起的租約尚未完成簽署，因此 11/21 至 11/30 的電費暫由屋主負擔。如要向該租客收取，請於簽署完成後更正電費登記。')&&own.includes('從押金扣')&&!own.includes(LINK));
+ assert.ok(!row({byHand:undefined}).includes('尚未完成簽署'));
 });
 test('MGT-170-AC8 an amount entered by hand before the registration was corrected is named at its line',()=>{
  const line={...typed,amountMinor:'600',sourceElectricityRegistrationId:'10000000-0000-4000-8000-000000000299'};

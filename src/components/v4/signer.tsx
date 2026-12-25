@@ -77,6 +77,6 @@ function SignerFrame({ view, party, state, step, title, heading, alert, pending,
 
 const frame = (drawing: SignerDrawing) => <SignerFrame {...drawing} />;
 
-export function SignerV4(props: { view: SignerView3; party: "t" | "o" | "m"; actions: SignerActions3 }) {
+export function SignerV4(props: { view: SignerView3; party: "t" | "o" | "m"; actions: SignerActions3; paper?: boolean }) {
   return <SignerV3 {...props} draw={frame} />;
 }

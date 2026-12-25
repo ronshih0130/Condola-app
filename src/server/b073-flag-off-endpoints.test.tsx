@@ -1470,7 +1470,7 @@ test("MGT-169 帳單預覽 layout + page: OFF, a failed lookup, or a refused rol
     const stub = () => null;
     const Layout = compile(read("src/app/m/layout.tsx"), {
       "@/i18n/lanes/brand-v3": { shellTodayTitle: () => "" }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("brand"); return true; } },
-      "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { loadQuickActions: async () => [] },
+      "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { loadQuickActions: async () => [] }, "@/server/staff-bell-v4": { staffBellV4: async () => false },
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => false },
       "next/headers": { headers: async () => ({ get: () => path }), cookies: async () => { calls.push("cookies"); return { get: () => undefined }; } },
       "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); }, redirect: (to: string) => { calls.push(`redirect:${to}`); throw new Error("NEXT_REDIRECT"); } },
@@ -1866,6 +1866,7 @@ test('R30-MO page registry: deposit_settlement OFF or failed lookup returns 404 
    '@/server/b017-custom-role-governance':{guardEffectiveSession:die},
    '@/server/errors':{}, '@/server/repair-rules':{isUuid:die}, '@/server/queries':{leaseDetail:die,leasePdfSource:die},
    '@/components/v3/settlement-r3mo/editor':{SettlementEditor:die}, '@/server/sandbox-data':{displaySampleName:die},
+   '@/server/expense-correction-action':{actionCollectSettledRent:die}, '@/server/money':{taipeiToday:die}, '@/server/perms':{can:die},
    '@/server/mgt180-old-routes':{mgt180OldRoute:die},
   });
   assert.equal((mod.default as Record<symbol,unknown>)[FLAG_GATE],'deposit_settlement');
@@ -1902,6 +1903,7 @@ test('R30-MO page passes the verified owner; denies non-staff before any busines
    '@/server/b017-custom-role-governance':{guardEffectiveSession:async()=>session}, '@/server/errors':{}, '@/server/repair-rules':{isUuid},
    '@/server/queries':{leaseDetail:async()=>{calls.push('lease');return {lease:{place:'地址',tenant:'租客'}};},leasePdfSource:async(s:unknown,id:string)=>{calls.push('owner');assert.equal(s,session);assert.equal(id,UNIT);return {id,orgId:sourceOrg,ownerName:'張先生'};}},
    '@/components/v3/settlement-r3mo/editor':{SettlementEditor:({owner}:{owner:string|null})=><span>{owner??'—'}</span>}, '@/server/sandbox-data':{displaySampleName:(v:string)=>v},
+   '@/server/expense-correction-action':{actionCollectSettledRent:()=>{throw Error('nothing is recorded by opening the page');}}, '@/server/money':{taipeiToday:()=>'2026-12-25'}, '@/server/perms':{can:()=>true},
    '@/server/mgt180-old-routes':{mgt180OldRoute:async()=>undefined},
   });
   const page=mod.default as (props:unknown)=>Promise<React.ReactElement>;
@@ -2436,6 +2438,7 @@ async function runManagerLayout(source: string, path: string, session: Record<st
     ["@/components/v3/shell/manager-shell", { ManagerShellV3: () => null }],
     // B-074 R6-FAB: pure, from the session already admitted (no read).
     ["@/server/b074-quick-action-access", { loadQuickActions: async () => [] }],
+    ["@/server/staff-bell-v4", { staffBellV4: async () => false }],
     ["@/components/chrome", { Sidebar: () => null, TaskPanel: () => null }],
     ["@/components/b056-trial-banner", { TrialBanner: () => null }],
   ]);
@@ -3284,6 +3287,7 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
  const {makeT}=await import("../i18n");
  const format=await import("./format");
  const money=await import("./money");
+ const utilityPost=await import("./utility-post");
  const zh=j32Copy("zh-TW"),asToday="電費已記入租客本期帳單";
  // MGT-170-AC8: a part names its amount; after registering, the sentence follows where the electricity goes (null: complete bills are off).
  for(const status of ["posted","approved"] as const)for(const [deductedFromDeposit,deductedMinor,goesTo,sentence] of [
@@ -3297,7 +3301,7 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
    "@/i18n/lanes/brand-v3-j32":{j32Copy},"@/i18n":{makeT},"@/i18n/record-archive":{archiveCopy:()=>({})},
    "@/components/ui":{ErrorBanner:noop,PageHeader:noop},"@/server/actions":{actionPrepareUtility:noop,actionVoidUtility:noop},
    "@/server/brand-v2":{brandV2EnabledForOrg:async()=>true},"@/components/utility-confirm":{PendingSubmit:noop,UtilityConfirmForm:()=><span data-testid="synthetic-confirm"/>},
-   "@/components/utility-unit-select":{UtilityUnitSelect:noop},"@/server/format":format,"@/server/money":money,
+   "@/components/utility-unit-select":{UtilityUnitSelect:noop},"@/server/format":format,"@/server/money":money,"@/server/utility-post":utilityPost,
    "@/server/perms":{can:()=>true},"@/server/session":{getSession:async()=>({orgId:ORG,locale:"zh-TW"})},
    // MGT-198 is 3.0 only: outside it the reader gives null and the page shows nothing new.
    "@/components/v3/m/utilities/taipower-form":{TaipowerChoice:noop},"@/components/v3/m/utilities/taipower-panel":{TaipowerPanel:noop},

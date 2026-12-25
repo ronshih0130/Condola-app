@@ -13,6 +13,7 @@ import { brandV3ReadForOrg } from "@/server/brand-v3";
 import { PendingSubmit, UtilityConfirmForm } from "@/components/utility-confirm";
 import { UtilityUnitSelect } from "@/components/utility-unit-select";
 import { electricityMonthLabel, signedMoney } from "@/server/format";
+import { monthDay } from "@/server/utility-post";
 import { monthBounds, taipeiToday, toMinor } from "@/server/money";
 import { can } from "@/server/perms";
 import { listUtilityBoard, registeredElectricityGoesTo, utilityRunDetail } from "@/server/utility-posting";
@@ -42,6 +43,8 @@ function utilityStatusLabel(t: (key: string) => string, status: string | undefin
   if (status === "void") return t("i_utility_voided");
   return t("i_utility_draft");
 }
+
+const dayWords = (part: { from: string; to: string; days: number }) => ({ from: monthDay(part.from), to: monthDay(part.to), n: String(part.days) });
 
 function utilityMonth(raw: string | undefined) {
   const today = taipeiToday().slice(0, 7);
@@ -74,7 +77,7 @@ function readingValue(value: number | null | undefined) {
 export default async function UtilityPostingPage({
   searchParams,
 }: {
-  searchParams: Promise<{ unit?: string; run?: string; error?: string; saved?: string; page?: string; month?: string; bill?: string; kwh?: string; runPage?: string; historyUnit?: string; rate?: string; typed?: string | string[]; review?: string; again?: string; meters?: string }>;
+  searchParams: Promise<{ unit?: string; run?: string; error?: string; saved?: string; page?: string; month?: string; bill?: string; kwh?: string; runPage?: string; historyUnit?: string; rate?: string; typed?: string | string[]; review?: string; again?: string; meters?: string; held?: string }>;
 }) {
   await requireCurrentConsent(undefined, "page");
   await connection();
@@ -150,6 +153,9 @@ export default async function UtilityPostingPage({
   const refusedAmount = v3 && typedHere && params.error === "errors.amount", noRate = refusedAmount && params.rate !== undefined && !params.rate.trim();
   const typedRows = Object.entries(reading?.typed ?? {}), emptyRow = typedRows.find(([, row]) => !row.prev !== !row.curr) ?? typedRows.find(([, row]) => !row.prev && !row.curr);
   const empty = refusedAmount && !noRate && emptyRow ? `${emptyRow[1].prev ? "curr" : "prev"}:${emptyRow[0]}` : null;
+  // The parts that the refusal named, as they are now: a settlement that was sent again without the deduction no longer stands in the way.
+  const held = v3 && params.held ? params.held.split(",") : null;
+  const deposits = held && (registration?.lines ?? []).flatMap((line) => line.lease_id && line.deductedFromDeposit && held.includes(line.id) ? [{ leaseId: line.lease_id, room: line.space_label }] : []);
   const rc = readingCopy(session.locale);
   const monthValue = (registration?.run.period_start ?? period.start).slice(0, 7);
   const ec = againCopy(session.locale);
@@ -192,6 +198,7 @@ export default async function UtilityPostingPage({
       {noRate ? <div className="alert bad" role="alert" data-testid="utility-incomplete" style={{ marginBottom: 12 }}>{t("i_field_incomplete", { field: t("i_rate") })}</div> : null}
       <ErrorBanner t={t} error={noRate || empty || unanswered || (v3 && (readingRefusal(params.error) || (registered && params.error === "errors.utilityAgain"))) ? undefined : params.error} />
       {v3 ? <ReadingRefusal locale={session.locale} error={params.error} billed={reading?.billed ?? null} order={reading?.order} unit={selected ?? null}
+        deposits={deposits} opensSettlements={can(session, "pay.record")}
         rooms={formSpaces.filter((space) => space.space_id !== selected?.id && reading?.order?.spaces.includes(space.space_id)).map((space) => space.space_label)} /> : null}
       {savedRun ? <div className="alert ok" data-testid="utility-saved">{goesTo ? j32Copy(session.locale).registered[goesTo] : t("i_utility_saved")}</div> : null}
       {params.saved === "void" ? <div className="alert ok">{t("i_utility_voided")}</div> : null}
@@ -319,11 +326,20 @@ export default async function UtilityPostingPage({
           ) : null}
           <table className="t">
             <tbody>
-              {detail.lines.map((line) => (
+              {detail.lines.map((line) => line.empty ? line.empty.map((gap) => (
+                <tr key={`${line.id}-${gap.from}`} data-testid="utility-share-empty">
+                  <td>
+                    {t("i_utility_part_empty", dayWords(gap))}
+                    <div className="small muted">{electricityMonthLabel(detail.run.period_start, line.description)}</div>
+                  </td>
+                  <td className="num">{money(gap.amountMinor, detail.run.currency)}</td>
+                </tr>
+              )) : (
                 <tr key={line.id} data-testid="utility-share">
                   <td>
-                    {line.bearer === "owner" ? t("i_utility_owner_vacant") : line.tenant || t("i_vacant")}
+                    {line.bearer === "owner" ? t("i_utility_owner_vacant") : line.part ? t("i_utility_part", { tenant: line.tenant || t("i_vacant"), ...dayWords(line.part) }) : line.tenant || t("i_vacant")}
                     <div className="small muted" data-testid="utility-share-desc">{electricityMonthLabel(detail.run.period_start, line.description)}</div>
+                    {line.noMoveOut && line.part ? <div className="small muted" data-testid="utility-no-move-out">{t("i_utility_no_move_out", { day: dayWords(line.part).to })}</div> : null}
                     {line.deductedFromDeposit&&<div className="small muted">{line.deductedMinor ? j32Copy(session.locale).deductedPart.replace("{amount}", money(Number(line.deductedMinor), detail.run.currency)) : j32Copy(session.locale).reasons.deducted_from_deposit}</div>}
                   </td>
                   <td className="num">{money(Number(line.amount), detail.run.currency)}</td>

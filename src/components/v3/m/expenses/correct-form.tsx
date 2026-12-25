@@ -75,11 +75,15 @@ export function CorrectForm({ copy: c, calculate, edit, now, initial, choices, e
 }
 
 /** MGT-198-AC8i: the question, a date and a note, once. */
-export function SettleCorrection({ copy: c, cancel, button, ask, amount, ids, expenseId, today, action }: {
-  copy: ExpenseCorrectStaffCopy; cancel: string; button: string; ask: string; amount: string; ids: string[]; expenseId: string; today: string;
-  action: (state: SettleState, form: FormData) => Promise<SettleState>;
+export function SettleCorrection({ copy: c, cancel, button, ask, amount, ids, expenseId, fields, today, action, onDone }: {
+  copy: ExpenseCorrectStaffCopy; cancel: string; button: string; ask: string; amount: string; ids?: string[]; expenseId?: string; /** MGT-236-AC12: what the action needs instead of an expense. */ fields?: Record<string, string>; today: string;
+  action: (state: SettleState, form: FormData) => Promise<SettleState>; onDone?: () => void;
 }) {
-  const [state, send, pending] = useActionState(action, { attempt: 0, note: "", date: today });
+  const [state, send, pending] = useActionState(async (previous: SettleState, form: FormData) => {
+    const next = await action(previous, form);
+    if (next?.done) onDone?.();
+    return next;
+  }, { attempt: 0, note: "", date: today });
   const dialog = useRef<HTMLDialogElement>(null), [requestId, setRequestId] = useState("");
   return <>
     <button type="button" className="btn pri" aria-haspopup="dialog" data-testid="settle-open" onClick={() => { setRequestId(crypto.randomUUID()); dialog.current?.showModal(); }}>{button}</button>
@@ -87,7 +91,8 @@ export function SettleCorrection({ copy: c, cancel, button, ask, amount, ids, ex
       <form action={send} key={state.attempt} aria-busy={pending} noValidate>
         <h2>{ask}</h2>
         <p>{c.only}</p>
-        <input type="hidden" name="expenseId" value={expenseId} /><input type="hidden" name="ids" value={ids.join(",")} /><input type="hidden" name="amount" value={amount} /><input type="hidden" name="requestId" value={requestId} />
+        {fields ? Object.entries(fields).map(([name, value]) => <input type="hidden" key={name} name={name} value={value} />)
+          : <><input type="hidden" name="expenseId" value={expenseId} /><input type="hidden" name="ids" value={ids?.join(",")} /></>}<input type="hidden" name="amount" value={amount} /><input type="hidden" name="requestId" value={requestId} />
         {state.error?.at === "top" && <p role="alert" className="v3-taipower-missing">{state.error.text}</p>}
         <div className="fg"><label className="f" htmlFor="settle-date">{c.date}</label><input className="inp" id="settle-date" type="date" name="date" defaultValue={state.date} max={today} required /></div>
         <div className="fg"><label className="f" htmlFor="settle-note">{c.note}</label>

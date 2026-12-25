@@ -1,5 +1,5 @@
 import { notFound, redirect } from "next/navigation";
-import { SignerNoIdentity3, SignerRoute3, SignerVoidedNotice3 } from "@/components/esign-signer-v3-route";
+import { SignerNoIdentity3, SignerRoute3, SignerVoidedNotice3, signerPaperOpen3 } from "@/components/esign-signer-v3-route";
 import { signerHasFrame3, signerNoIdentity3 } from "@/lib/esign-signer-v3";
 import { fromNotification, notificationQuery } from "@/lib/notification-context";
 import { companySigningAvailable3, companySigningUI3 } from "@/server/esign/signer-ui";
@@ -22,7 +22,7 @@ export default withPageFlagGate({
   if (!isUuid(id)) notFound();
   const query = await searchParams, bell = fromNotification(query);
   const signing = await companySigningUI3(session, id);
-  if (signing && "versionId" in signing && signerHasFrame3(signing)) return await pageBrandV4(session.orgId) ? <SignerRouteV4 view={signing} party="m" /> : <SignerRoute3 view={signing} party="m" />;
+  if (signing && "versionId" in signing && signerHasFrame3(signing)) return await pageBrandV4(session.orgId) ? <SignerRouteV4 view={signing} party="m" paper={await signerPaperOpen3(session.orgId)} /> : <SignerRoute3 view={signing} party="m" paper={await signerPaperOpen3(session.orgId)} />;
   if (signing && "versionId" in signing && signerNoIdentity3(signing)) return await pageBrandV4(session.orgId) ? <SignerNoIdentityV4 view={signing} /> : <SignerNoIdentity3 view={signing} />;
   // MGT-158-AC20: an older bell row whose signing is over opens the lease's 簽約 card, which admits its own reader.
   if (bell) redirect(`/m/leases/${id}?${notificationQuery(query)}`);

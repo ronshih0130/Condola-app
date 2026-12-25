@@ -140,7 +140,7 @@ test("TEN-53-AC7: the home reader uses the selected lease's existing turn read o
       if (sql.includes("platform_settings")) return { rows: [{ flags: { tenant_payment_history: scenario.enabled }, global: { enabled: true, allowed_org_ids: [orgId] } }] };
       if (sql.includes("FROM public.leases")) return { rows: [{ status: "active", currency: "TWD", timezone: "Asia/Taipei", consent: {} }] };
       if (sql.includes("FROM public.payments")) return { rows: [{ signs: true, own: true }] };
-      if (sql.includes("FROM public.invoices")) return { rows: [{ status: "open", total: "100", paid: "0", balance: "100", due_on: "2090-03-05", period_start: "2090-03-01", currency: "TWD" }] };
+      if (sql.includes("FROM public.invoices")) return { rows: [{ status: "open", total: "100", paid: "0", settled: "0", balance: "100", due_on: "2090-03-05", period_start: "2090-03-01", currency: "TWD" }] };
       throw new Error("Unexpected home query");
     };
     const read = compile(source("src/server/b090-tenant-home-reader.ts"), {
@@ -214,7 +214,8 @@ test("F20: a currency mismatch hides invoice money but keeps admitted legacy lea
     },
   }).tenantLeaseMoney as typeof tenantLeaseMoney;
   assert.deepEqual(await read(session, leaseId), {
-    lease, currency: "TWD", dueMinor: 0, balance: 0, paidMinor: 0,
+    // Spec-Change: MGT-157-AC9 — says whether nothing is owed because the deposit settled it.
+    lease, currency: "TWD", dueMinor: 0, balance: 0, paidMinor: 0, depositSettled: false,
     rentLines: [], depositLines: [], utilityLines: [], otherLines: [],
   });
   await assert.rejects(leaseDue.readTenantLeaseDue(client as unknown as Client, orgId, leaseId), /errors.generic/);

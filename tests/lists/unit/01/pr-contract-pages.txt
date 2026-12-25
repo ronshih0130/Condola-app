@@ -1,0 +1,3 @@
+tsx --test --test-force-exit
+src/server/esign/contract-pages.test.ts
+src/server/esign/contract-reading.test.ts

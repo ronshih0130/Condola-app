@@ -6,14 +6,12 @@ import { attachBrandV4, brandRoot } from "../lib/brand-root";
 import { launchMountedBrowser } from "./mounted-browser";
 
 // Brand 4.0 簽署 mounted: the tenant's four steps with the real component and the real styles, at phone and desktop width. Only the server actions,
-// the PDF response and the Next router are stubs; the stub "server" moves the persisted state, and router.refresh reads it again, as in the app.
+// the PDF response, the drawing of its pages (contract-pages-mounted.test.tsx has the real one) and the Next router are stubs; the stub "server" moves the persisted state, and router.refresh reads it again, as in the app.
 const source = `
   import React from "react";
   import { createRoot } from "react-dom/client";
   import { SignerV4 } from "./src/components/v4/signer";
   window.calls = [];
-  // A headless browser has no PDF viewer, so a frame would never load: show the fetched page as a blank document instead.
-  URL.createObjectURL = blob => { window.pages = (window.pages ?? 0) + (blob.type === "application/pdf" ? 1 : 0); return "/page.html"; };
   let view = { caseId: "case", versionId: "version", leaseId: "lease", company: "測試管理公司", timezone: "Asia/Taipei", place: "測試公寓 4B",
     maskedEmail: "c***@example.com", versionStatus: "sent", digest: "digest", status: "pending_consent", identityMethods: ["email"],
     signBy: "2026-12-01T16:00:00.000Z", halted: null, expired: false, pages: 2, secondsUntilResend: 0, resendsLeftToday: 5, documentCheckPending: false,
@@ -41,6 +39,15 @@ test("4.0 簽署: four steps, and stopping takes a second press, at 390 px and o
     plugins: [{ name: "stubs", setup(b) {
       b.onResolve({ filter: /^next\/(link|navigation)$/ }, args => ({ path: args.path, namespace: "stub" }));
       b.onResolve({ filter: /^\.\.\/\.\.\/chrome$/ }, () => ({ path: "chrome", namespace: "stub" }));
+      b.onResolve({ filter: /lib\/contract-pages$/ }, () => ({ path: "drawing", namespace: "stub" }));
+      // As in company-signer-mounted.test.tsx: window.held keeps a page waiting, window.broken refuses to draw it.
+      b.onLoad({ filter: /^drawing$/, namespace: "stub" }, () => ({ loader: "js", contents: `
+        export const release = canvas => canvas.remove(), browserCannotDraw = async () => false;
+        export const startWait = () => ({ signal: new AbortController().signal, begin() {}, alive() {}, rest() {}, end() {} });
+        export const fetchFile = async address => { const answer = await fetch(address); if (!answer.ok) throw new Error("Not the file"); return new Uint8Array(await answer.arrayBuffer()); };
+        export const openPageDrawer = async () => ({ close() {}, async draw(file, width) {
+          if (window.broken || new TextDecoder().decode(file.slice(0, 5)) !== "%PDF-") throw new Error("Not a PDF");
+          await window.held; return Object.assign(document.createElement("canvas"), { width, height: 440 }); } });` }));
       b.onResolve({ filter: /esign\/actions(-v3)?$/ }, () => ({ path: "actions", namespace: "stub" }));
       b.onLoad({ filter: /^next\/navigation$/, namespace: "stub" }, () => ({ loader: "js",
         contents: 'export const usePathname = () => "/t/lease"; const router = { refresh() { window.refresh(); }, push() {}, replace() {} }; export const useRouter = () => router;' }));
@@ -63,7 +70,7 @@ test("4.0 簽署: four steps, and stopping takes a second press, at 390 px and o
     await page.route("**/*", route => { const url = new URL(route.request().url());
       return url.pathname === "/api/esign/case/version" ? route.fulfill({ contentType: "application/pdf", body: pdf })
         : url.pathname === "/t/lease" ? route.fulfill({ contentType: "text/html", body: `<!doctype html><html lang="zh-TW" data-brand="v2" data-brand-v3="1" data-brand-v4="1"><meta name="viewport" content="width=device-width"><style>${css}</style><body><div id="root"></div></body></html>` })
-        : url.pathname === "/page.html" ? route.fulfill({ contentType: "text/html", body: "<!doctype html><p>1</p>" }) : route.abort(); });
+        : route.abort(); });
     await page.goto(`http://127.0.0.1/t/lease?party=${party}`);
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
     return { page, errors };
@@ -92,9 +99,13 @@ test("4.0 簽署: four steps, and stopping takes a second press, at 390 px and o
       await page.getByLabel("驗證碼").fill("123456"); await confirm.click();
       const read = await frame(3, "閱讀租約內容", "已閱讀，下一步");
       assert.equal(await read.isDisabled(), true, "not before the last page");
-      await page.locator('[aria-label="閱讀租約內容"] iframe').last().waitFor();
+      await page.locator('[aria-label="閱讀租約內容"] canvas').last().waitFor();
       await page.waitForFunction(() => { const el = document.querySelector('[aria-label="閱讀租約內容"]')!; el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll"));
         return !document.querySelector<HTMLButtonElement>(".b4-btn.pri")!.disabled; }, undefined, { polling: 100 });
+      const top = async (what: ReturnType<typeof page.locator>) => (await what.boundingBox())!.y;
+      const order = [await top(page.getByText("共 2 頁，請閱讀至最後一頁。")), await top(page.getByRole("button", { name: "放大" })), await top(page.locator('[aria-label="閱讀租約內容"]')), await top(read), await top(page.getByRole("link", { name: "下載 PDF" }))];
+      assert.deepEqual(order, [...order].sort((a, b) => a - b), "what to do, the size, the pages, the step, the file");
+      const larger = (await page.getByRole("button", { name: "放大" }).boundingBox())!; assert.ok(larger.height >= 44 && larger.width >= 44);
       await read.click();
       const sign = await frame(4, "手寫簽名", "完成簽署");
       assert.equal(await sign.isDisabled(), true, "not before a signature");
@@ -124,6 +135,17 @@ test("4.0 簽署: four steps, and stopping takes a second press, at 390 px and o
       await page.getByRole("alert").filter({ hasText: "沒有存成功，請再試一次。" }).waitFor();
       await go.click(); await go.waitFor({ state: "detached" });
       assert.deepEqual(await calls(page), ["object", "object"]); assert.deepEqual(errors, []); await page.close();
+      // A page that is still being drawn, or can't be drawn, isn't read: the step stays shut, and another try is at hand (as in 3.0).
+      const { page: slow, errors: slowErrors } = await open(viewport);
+      await slow.evaluate(() => { const w = window as unknown as { held: Promise<void>; show: () => void }; w.held = new Promise(done => { w.show = done; }); });
+      await slow.getByRole("button", { name: "同意並開始簽署" }).click(); await slow.getByLabel("驗證碼").fill("123456"); await slow.getByRole("button", { name: "確認" }).click();
+      const pages = slow.locator('[aria-label="閱讀租約內容"]'), next = slow.getByRole("button", { name: "已閱讀，下一步" });
+      await pages.getByRole("img", { name: "第 1 頁" }).waitFor(); await pages.evaluate(el => { el.scrollTop = el.scrollHeight; }); await slow.waitForTimeout(300); assert.equal(await next.isDisabled(), true);
+      await slow.evaluate(() => { const w = window as unknown as { broken: boolean; show: () => void }; w.broken = true; w.show(); });
+      const alert = slow.getByRole("alert"); await alert.waitFor(); assert.match((await alert.textContent())!, /也可以先下載 PDF 閱讀。$/); assert.equal(await next.isDisabled(), true); assert.equal(await slow.getByRole("link", { name: "下載 PDF" }).count(), 1);
+      if (shots) await slow.screenshot({ path: `${shots}/${name}-3-failed.png`, fullPage: true });
+      await slow.evaluate(() => { (window as unknown as { broken: boolean }).broken = false; }); await slow.getByRole("button", { name: "再試一次" }).click();
+      await pages.locator("canvas").last().waitFor(); await alert.waitFor({ state: "detached" }); assert.deepEqual(await calls(slow), ["consent", "email", "confirm"]); assert.deepEqual(slowErrors, []); await slow.close();
       // The company's own signer reads the same step, without a company to arrange a time with (TEN-60-AC16).
       const { page: own, errors: ownErrors } = await open(viewport, "m");
       await own.getByRole("button", { name: "不同意，改為紙本簽約" }).click(); await own.getByText("按下確認後，此份線上簽署會停止").waitFor();

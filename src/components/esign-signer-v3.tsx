@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { makeT, type Locale } from "../i18n";
 import { signedHomeCopy3, signerCopy3 as c } from "../i18n/lanes/brand-v3-signer";
 import { esignCopy } from "../i18n/lanes/brand-v3-esign";
+import { tooOldText } from "../i18n/lanes/esign";
 import { canResend3, resendSeconds3, signerState3, signerCanAct3, signerHasFrame3, signingDate3, type SignerState3, type SignerView3 } from "../lib/esign-signer-v3";
 import type { Stroke } from "../server/esign/rules";
 import EsignSignatureCanvas from "./esign-signature-canvas";
@@ -46,7 +47,8 @@ export type SignerDrawing = {
   error: string; shownError: string; send: (command: string, form?: FormData) => void; review: React.ReactNode; canvas: React.ReactNode;
 };
 /** R14-SIGN-T: same four steps for TEN-60, OWN-37 and the company signer in the staff app (MGT-158-AC6). No client-provided identity/role or step override. */
-export function SignerV3({ view, party, actions, draw }: { view: SignerView3; party: "t" | "o" | "m"; actions: SignerActions3; draw?: (view: SignerDrawing) => React.ReactNode }) {
+export function SignerV3({ view, party, actions, paper = false, draw }: { view: SignerView3; party: "t" | "o" | "m"; actions: SignerActions3;
+  /** The company can still take a paper contract instead, once it has cancelled this signing. */ paper?: boolean; draw?: (view: SignerDrawing) => React.ReactNode }) {
   const router = useRouter(), holdPage = useContext(HoldPage3);
   const [busy, setBusy] = useState(false), [refreshing, startRefresh] = useTransition();
   const lock = useRef(false);
@@ -126,8 +128,9 @@ export function SignerV3({ view, party, actions, draw }: { view: SignerView3; pa
     }
   }
   const review = state === "review" ? <EsignReview caseId={view.caseId} versionId={view.versionId} pages={view.pages} locale="zh-TW"
-    presentation={{ label: c.review, read: c.pages(view.pages), next: c.next, buttonClassName: draw ? "b4-btn pri wide" : "btn pri block", below: Boolean(draw),
-      page: c.page, loadError: c.readFailed, retry: c.retry, download: <a className={draw ? "b4-lk" : "btn sec"} href={url} target="_blank" rel="noreferrer">{c.pdf}</a> }} onReview={(form) => send("review", form)} /> : null;
+    tooOld={tooOldText("zh-TW", party === "m" ? null : view.company, paper)}
+    presentation={{ label: c.review, read: c.pages(view.pages), next: c.next, buttonClassName: draw ? "b4-btn pri wide" : "btn pri block", toolClassName: draw ? "b4-btn" : "btn sec", below: Boolean(draw),
+      page: c.page, loadError: c.readFailed, retry: c.retry, download: <a className={draw ? "b4-lk" : "btn sec"} href={url} target="_blank" rel="noreferrer" style={{ marginBlock: 0 }}>{c.pdf}</a> }} onReview={(form) => send("review", form)} /> : null;
   const canvas = state === "signature" ? <EsignSignatureCanvas disabled={pending} presentation={{ help: c.draw, instructions: c.immutable, clear: c.clear, submit: c.sign, submitting: c.sign,
     label: c.signature, error: c.saveFailed, submitError: c.saveFailed, clearClassName: draw ? "b4-lk" : "btn txt", submitClassName: draw ? "b4-btn pri wide" : "btn pri block" }} onSubmit={async ({ strokes }) => {
     holdPage(true);

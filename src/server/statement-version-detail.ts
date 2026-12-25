@@ -26,18 +26,23 @@ export function buildStatementDetail(statementId: string, calc: StatementCalcula
   const deposit = receipts.reduce((n, r) => n + BigInt(r.deposit), BigInt(0));
   const sum = (type: (typeof lines)[number]["line_type"]) => lines.reduce((n, l) => l.line_type === type ? n + BigInt(l.amount) : n, BigInt(0));
   const company = receipts.filter(r => r.collector === "company");
+  // MGT-236: beside the payments, what the move-out settlements add.
+  const settled = (counts: (row: NonNullable<StatementCalculation["settled"]>[number]) => boolean) =>
+    (calc.settled ?? []).reduce((n, row) => counts(row) ? n + BigInt(row.amount_minor) : n, BigInt(0));
   if (!reconcileSnapshot(snapshot) || snapshot.closing_minor !== calc.closing ||
       snapshot.opening_minor !== (calc.previous?.closing_balance_minor ?? "0") ||
       sum("rent") !== calc.netInput.companyRent || sum("other_income") !== calc.netInput.otherIncome ||
       sum("management_fee") !== calc.netInput.managementFee || sum("expense") !== calc.netInput.expenses ||
-      company.reduce((n, r) => n + BigInt(r.rent), BigInt(0)) !== calc.netInput.companyRent ||
-      company.reduce((n, r) => n + BigInt(r.utility) + BigInt(r.other), BigInt(0)) !== calc.netInput.otherIncome ||
-      receipts.reduce((n, r) => r.collector === "owner_direct" ? n + BigInt(r.rent) : n, BigInt(0)) !== calc.netInput.directRent ||
+      company.reduce((n, r) => n + BigInt(r.rent), settled(row => row.kind === "rent" && row.collector === "company")) !== calc.netInput.companyRent ||
+      company.reduce((n, r) => n + BigInt(r.utility) + BigInt(r.other), settled(row => row.kind !== "rent" && row.collector === "company")) !== calc.netInput.otherIncome ||
+      receipts.reduce((n, r) => r.collector === "owner_direct" ? n + BigInt(r.rent) : n, settled(row => row.kind === "rent" && row.collector === "owner")) !== calc.netInput.directRent ||
       calc.transfers.reduce((n, t) => n + BigInt(t.amount), BigInt(0)) !== calc.netInput.payouts) {
     throw new FlowError("errors.statementPreviewChanged");
   }
   return {
     snapshot, lines, receipts, deposits, deposit: String(deposit), transfers: calc.transfers,
+    ...(calc.settled?.length ? { settled: calc.settled } : {}), ...(calc.settledOpen?.length ? { settledOpen: calc.settledOpen } : {}),
+    ...(calc.settledTaken ? { settledTaken: calc.settledTaken } : {}), ...(calc.feeReturned ? { feeReturned: calc.feeReturned } : {}),
     previous: calc.previous, fee_rule: calc.rule, owner_contact_id: calc.ownerContactId,
     properties: [...new Set([...calc.propertyAmounts.map(p => p.propertyId),
       ...calc.transfers.flatMap(t => t.property_id ? [t.property_id] : [])])],
