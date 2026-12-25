@@ -143,10 +143,21 @@ const withRoomFreeAfterMoveOut = once("room free after move-out", [
   ],
 ]);
 
+// Spec-Change: a reader asks for the right it names, for a standard role too (admitCustomRead). The lease list of the repairs page and the
+// lease page's messages stay as they were (`shared`). Nothing else changes.
+const withReadersAsk = once("readers ask for their right", [
+  ["/** Layouts and pages render concurrently; every reader owns its admission. */\nasync function admitCustomRead(session: Session, key: PermKey) {\n  if (session.kind !== \"staff\") return;\n  if (session.customRole || customRolesAdmitted(session.orgId)) {\n    const current = customRolesAdmitted(session.orgId) ? await resolveCustomRoleSession(session) : session;\n    if (current.customRole) assertPerm(current, key);\n  }\n}\n",
+   "/** Layouts and pages render concurrently; every reader owns its admission.\n * `shared`: a page that is also for staff without this right uses the reader. Repairs are for every staff role to read. */\nasync function admitCustomRead(session: Session, key: PermKey, shared = false) {\n  if (session.kind !== \"staff\") return;\n  if (session.customRole || customRolesAdmitted(session.orgId)) {\n    const current = customRolesAdmitted(session.orgId) ? await resolveCustomRoleSession(session) : session;\n    if (current.customRole) return assertPerm(current, key);\n  }\n  if (!shared && key !== \"tickets.update\") assertPerm(session, key);\n}\n"],
+  ["export async function listLeases(session: Session) {\n  session = await guardEffectiveSession(session, \"props.view\");\n  await admitCustomRead(session, \"props.view\");\n",
+   "export async function listLeases(session: Session) {\n  session = await guardEffectiveSession(session, \"props.view\");\n  await admitCustomRead(session, \"props.view\", true);\n"],
+  ["export async function threadMessages(session: Session, threadId: string) {\n  session = await guardEffectiveSession(session, \"messages.send\");\n  await admitCustomRead(session, \"messages.send\");\n",
+   "export async function threadMessages(session: Session, threadId: string) {\n  session = await guardEffectiveSession(session, \"messages.send\");\n  await admitCustomRead(session, \"messages.send\", true);\n"],
+]);
+
 export const withQueriesEdits = (baseline: string) => [
   withB078QueriesEdits, withB124QueriesEdits, withB117QueriesEdits, withB079S0aQueriesEdits,
   withUx1207QueriesEdits, withCalc1bStatementQueriesEdits, withStatementVersionEdits,
-  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits, withFinishedRepairs, withRentRollOrder, withRentRollHome, withRoomFreeAfterMoveOut,
+  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits, withFinishedRepairs, withRentRollOrder, withRentRollHome, withRoomFreeAfterMoveOut, withReadersAsk,
 ].reduce((text, apply) => apply(text), baseline);
 
 export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [[

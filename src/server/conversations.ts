@@ -2,6 +2,7 @@ import type { Client } from "pg";
 import { effectiveReadOptions, guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { many, maybe, tx } from "./db";
 import { requireOrgScope } from "./org-guard";
+import { assertPerm } from "./perms";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
 
@@ -32,6 +33,7 @@ const LEASE = `JOIN leases l ON l.org_id = t.org_id AND l.id = t.lease_id
 
 async function read<T>(session: Session, fn: (client: Client, session: Session) => Promise<T>): Promise<T> {
   session = await guardEffectiveSession(session, "messages.send");
+  if (session.kind === "staff") assertPerm(session, "messages.send");
   return tx(session.userId, client => withEffectiveReadAuthority(client, session, "messages.send", () => fn(client, session)),
     requireOrgScope(session), effectiveReadOptions(session));
 }
