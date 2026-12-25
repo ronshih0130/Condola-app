@@ -20,8 +20,8 @@ const entry = `import React, { useState } from "react"; import { createRoot } fr
   const report = n => ({ id: "report-" + n, tenant: "租客" + n, amount: "NT$3,000", date: "2026/12/20", href: "/m/payments?confirm=" + n });
   const lease = (leaseId, tenant, extra = {}) => ({ leaseId, tenant, spaceLabel: "101", propertyName: "示範公寓", currency: "TWD", balanceMinor: 1200000, paidMinor: 0, ...extra });
   const first = [lease("a", "甲", { reports: [report(1)] }), lease("b", "乙"), lease("c", "丙", { ended: true })];
-  function App() { const [choices, setChoices] = useState(first); window.onRefresh = () => { if (window.next) setChoices(window.next(report, lease)); };
-    return <div className="b4"><div className="b4-region"><section className="b4-record"><Form choices={choices} today="2026-12-22" initialLeaseId="a" cancelHref="/m/payments" endpoint="/save" /></section></div></div>; }
+  function App() { const [choices, setChoices] = useState(first), [topups, setTopups] = useState([]); window.owe = setTopups; window.onRefresh = () => { if (window.next) setChoices(window.next(report, lease)); };
+    return <div className="b4"><div className="b4-region"><section className="b4-record"><Form choices={choices} topups={topups} today="2026-12-22" initialLeaseId="a" cancelHref="/m/payments" endpoint="/save" /></section></div></div>; }
   createRoot(document.getElementById("root")).render(<App />);`;
 type W = { calls: { name: string; input: Record<string, unknown> }[]; answers: unknown[]; next?: unknown; late?: unknown };
 
@@ -95,6 +95,16 @@ test("both designs, the same steps: the same questions and the same requests", {
     await page.evaluate(() => { (window as unknown as W).next = () => []; }); await amount.fill("12000"); await answers({ ok: true, result: {} }); await save.click(); await page.getByText("已記下此筆款項。").waitFor();
     assert.doesNotMatch(await page.locator(".b4-record").innerText(), /待收/, "paid in full: nothing says that money is still owed");
     assert.equal(await page.getByRole("link", { name: "返回" }).getAttribute("href"), "/m/payments"); await page.getByRole("button", { name: "再記一筆" }).click(); await page.getByText("目前沒有待收的租約。").waitFor();
+    // MGT-151-AC7: only a 退租結算 is still owed. Not empty: the sentence and the way there, and nothing to fill in.
+    const owe = (...rows: object[]) => page.evaluate(next => (window as unknown as { owe: (rows: object[]) => void }).owe(next), rows), topup = page.getByTestId("record-money-topup"), go = page.getByRole("link", { name: "前往退租結算" });
+    const row = { leaseId: "d", tenant: "丁", spaceLabel: "102", propertyName: "示範公寓", currency: "TWD", amountMinor: "300000", minorUnit: 2 };
+    await owe(row); await topup.waitFor(); assert.match(await topup.innerText(), /這位租客沒有待收的帳單，但退租結算尚應補 NT\$3,000。請到退租結算記錄此筆款項。/);
+    assert.deepEqual([await page.locator("optgroup").getAttribute("label"), await page.locator("optgroup option").allTextContents(), await lease.inputValue()], ["退租結算尚有應補", ["丁・102・示範公寓"], "d"]);
+    assert.deepEqual([await go.getAttribute("href"), await amount.count(), await save.count()], ["/m/leases/d?tab=settlement", 0, 0]);
+    await only4(async () => { assert.equal(await page.locator(".b4-btn.pri").count(), 1); assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390); });
+    // An open bill as well: the form stays, and the sentence says where the other money belongs.
+    await page.evaluate(() => { (window as unknown as W).next = (_: unknown, lease: (...a: unknown[]) => unknown) => [lease("d", "丁")]; (window as unknown as { onRefresh: () => void }).onRefresh(); });
+    await save.waitFor(); assert.match(await topup.innerText(), /退租結算另有應補 NT\$3,000。如果收到的是此筆款項，請到退租結算記錄。/); assert.deepEqual([await go.count(), await page.locator("optgroup").count(), await amount.count()], [1, 0, 1]);
     const calls = await page.evaluate(() => (window as unknown as W).calls); await page.close(); return calls;
   };
   const old = await drive(false), now = await drive(true);
@@ -108,12 +118,12 @@ test("both designs, the same steps: the same questions and the same requests", {
 test("the page: brand_v4 off is the 3.0 page, on is 4.0, with the same reads, in every state", async () => {
   const file = "src/app/m/payments/record/page.tsx", source = ts.transpileModule(readFileSync(file, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React, esModuleInterop: true } }).outputText;
   const real = createRequire(`${process.cwd()}/${file}`), choice = { leaseId: id(1), tenant: "甲", spaceLabel: "101", propertyName: "示範公寓", currency: "TWD", balanceMinor: 100, paidMinor: 0 };
-  const run = async (v4: boolean, view: object, query: object = {}) => {
+  const run = async (v4: boolean, view: object, query: object = {}, open: object = { state: "ready", rows: [] }) => {
     const calls: string[] = []; let gate: { flagKey: string } | null = null;
     const form = (name: string) => function Form(props: object) { return <p>{name + JSON.stringify(props)}</p>; };
     const stubs: Record<string, unknown> = {
       "@/components/v3/m/record-money/form": { RecordMoneyForm: form("V3") }, "@/components/v4/record-money": { ...real("../../../../components/v4/record-money"), RecordMoneyFormV4: form("V4") }, "@/i18n/lanes/brand-v3": real("../../../../i18n/lanes/brand-v3"), "@/i18n/lanes/brand-v3-record-money": real("../../../../i18n/lanes/brand-v3-record-money"),
-      "@/server/b074-record-money": { recordMoneyBackHref: (from: unknown) => typeof from === "string" ? from : "/m/payments", recordMoneyChoices: async () => { calls.push("choices"); return view; } }, "@/server/b074-quick-action-access": {}, "@/server/brand-v3": {}, "@/server/brand-v4": { pageBrandV4: async () => v4 },
+      "@/server/b074-record-money": { recordMoneyBackHref: (from: unknown) => typeof from === "string" ? from : "/m/payments", recordMoneyChoices: async () => { calls.push("choices"); return view; } }, "@/server/open-topups": { openTopups: async () => { calls.push("topups"); return open; } }, "@/server/b074-quick-action-access": {}, "@/server/brand-v3": {}, "@/server/brand-v4": { pageBrandV4: async () => v4 },
       "@/server/paid-date": { companyToday: async () => { calls.push("today"); return "2026-12-22"; } }, "@/server/page-flag-gate": { withPageFlagGate: (options: { flagKey: string }, page: unknown) => { gate = options; return page; } }, "@/server/repair-rules": { isUuid: (value: string) => /^[0-9a-f-]{36}$/.test(value) } };
     const compiled = { exports: {} as { default: (props: object, session: object) => Promise<React.ReactNode> } };
     new Function("require", "exports", "module", source)((name: string) => stubs[name] ?? assert.fail(name), compiled.exports, compiled);
@@ -124,6 +134,12 @@ test("the page: brand_v4 off is the 3.0 page, on is 4.0, with the same reads, in
     const old = await run(false, view), now = await run(true, view); assert.deepEqual(now.calls, old.calls, name);
     assert.doesNotMatch(old.out, /b4|V4/, name); assert.match(now.out, new RegExp(`data-testid="record-money-v4" data-state="${name}"`)); assert.equal((now.out.match(/<h1/g) ?? []).length, 1);
     if ("choices" in view) assert.equal(/V4(\{.*?\})<\/p>/.exec(now.out)?.[1], /V3(\{.*?\})<\/p>/.exec(old.out)?.[1], "both forms get the same");
+  }
+  // Only a 退租結算 is still owed: ready, and the lease that was asked for is chosen, in both designs.
+  const row = { leaseId: id(2), tenant: "丁", spaceLabel: "102", propertyName: "示範公寓", currency: "TWD", amountMinor: "300000", minorUnit: 2 }, none = { state: "ready", choices: [] };
+  for (const v4 of [false, true]) {
+    const { out } = await run(v4, none, { lease: id(2) }, { state: "ready", rows: [row] }); assert.match(out, /data-state="ready"/);
+    assert.ok(out.includes(`"topups":${JSON.stringify([row])}`)); assert.ok(out.includes(`"initialLeaseId":"${id(2)}"`));
   }
   const refused = await run(true, { state: "forbidden" }), failed = await run(true, { state: "unavailable" }, { from: "/m/leases/x?tab=money", lease: id(1) });
   assert.match(refused.out, /你沒有權限記錄收到的錢。/); assert.doesNotMatch(refused.out, /再試一次/); assert.match(refused.out, /href="\/m\/payments">.*?收款<\/a>/);
