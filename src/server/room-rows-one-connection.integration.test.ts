@@ -1,5 +1,5 @@
 // The page of one home with 20 rooms: the same rows as one read per room gave, and no more database connections than a home with a few rooms.
-// Every expected row is written out here, so the same test says on the older code that the rows were the same. Synthetic data only.
+// Every expected row is written out here, so the tests of the rows say on the older code that they were the same. Synthetic data only.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -119,13 +119,15 @@ test("the tenants can't be read: those rows lose the name and the link, all othe
 });
 
 test("the invitations can't be read: the page's read fails, as it always did, and no room is offered as free", async () => {
-  const { property } = await home(FEW);
-  await assert.rejects(read(admin, property, sql => sql.includes("mgt172_unit_qr_joined")), /synthetic/);
+  // No room whose tenant has left: those have a read of their own, which would fail first.
+  const { property } = await home(["let", "draft", "free", "whole, free", "invited"]);
+  await assert.rejects(read(admin, property, sql => sql.includes("mgt172_unit_qr_joined")), { key: "errors.generic" });
 });
 
 test("whatever the database knows of its tables, the people of 20 rooms are looked up one by one, never among all contacts", async t => {
   const { property } = await home(TWENTY);
   await q("INSERT INTO contacts(org_id,display_name,is_tenant) SELECT $1,'Synthetic '||n,true FROM generate_series(1,3000) n", [ORG]);
+  await q("ANALYZE leases,lease_parties,contacts");
   const leases = (await q("SELECT id::text FROM leases WHERE property_id=$1", [property])).map(row => row.id), tables = ["leases", "lease_parties", "contacts"], found: [string, number][] = [];
   const contacts = "SELECT (coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0))::float8 AS n FROM pg_stat_xact_all_tables WHERE schemaname='public' AND relname='contacts'";
   for (const [about, known] of knownStates(tables)) found.push([about, await tx(admin.userId, async client => {
