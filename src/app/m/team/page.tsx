@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { redirect } from "next/navigation";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { pageBrandV4 } from "@/server/brand-v4";
 import { TeamLoadingV4 } from "@/components/v4/team";
@@ -17,7 +18,7 @@ import { formatTaipei, formatTaipeiDate } from "@/server/time";
 import { mfaStatus } from "@/server/auth";
 import { demoModeEnabled } from "@/server/demo";
 import { seatLimit } from "@/server/billing";
-import { assertPerm } from "@/server/perms";
+import { noPermHref } from "@/server/perms";
 import { listTeam } from "@/server/queries";
 import { commercialTier, seatUsage } from "@/server/seats";
 import { getSession } from "@/server/session";
@@ -35,7 +36,8 @@ export default async function TeamPage({
 }) {
   await requireCurrentConsent(undefined, "page");
   const session = await guardEffectiveSession(await getSession(), "team.manage");
-  assertPerm(session, "team.manage");
+  const refused = noPermHref("/m/team", session);
+  if (refused) redirect(refused);
   const invitesOpen = session.kind === "staff" && session.role === "admin" &&
     session.environment === "live" && teamInvitesAllowedForOrg(session.orgId);
   const legacyInvitesOpen = session.environment !== "live" && teamInvitesAllowedForOrg(session.orgId);

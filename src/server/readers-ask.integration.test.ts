@@ -30,18 +30,18 @@ before(async () => {
   clone = await cloneTestDatabase();
   process.env.DEMO_MODE = "true";
   await resetAndSeed();
-  // The electricity page's readers answer in 3.0 only, one of them with complete bills only.
-  await query(`UPDATE organizations SET feature_flags = feature_flags || '{"brand_v2":true,"brand_v3":true,"full_bill_v1":true}'::jsonb WHERE id = $1`, [ORG_ID]);
+  // The electricity page's readers answer in 3.0 only.
+  await query(`UPDATE organizations SET feature_flags = feature_flags || '{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id = $1`, [ORG_ID]);
   for (const who of [...ROLES, "tenant2", "owner"] as const) live[who] = await withClient(client => insertTestAuthSession(client, USERS[who]));
   const first = async (sql: string) => { const row = (await query<{ id: string }>(sql, [ORG_ID])).rows[0]; assert.ok(row, sql); return row.id; };
-  ids.lease = await first("SELECT id::text FROM leases WHERE org_id=$1 AND status='active' ORDER BY id LIMIT 1");
-  ids.property = await first("SELECT id::text FROM properties WHERE org_id=$1 ORDER BY id LIMIT 1");
-  ids.owner = await first("SELECT id::text FROM contacts WHERE org_id=$1 AND is_owner ORDER BY id LIMIT 1");
-  ids.tenant = await first("SELECT c.id::text FROM contacts c JOIN lease_parties p ON p.contact_id=c.id WHERE c.org_id=$1 ORDER BY c.id LIMIT 1");
-  ids.statement = await first("SELECT id::text FROM owner_statements WHERE org_id=$1 AND status='issued' ORDER BY id LIMIT 1");
-  ids.thread = await first("SELECT t.id::text FROM message_threads t JOIN messages m ON m.thread_id=t.id WHERE t.org_id=$1 AND t.kind='lease' ORDER BY t.id LIMIT 1");
-  ids.unit = await first("SELECT id::text FROM units WHERE org_id=$1 ORDER BY id LIMIT 1");
-  ids.room = await first("SELECT id::text FROM rooms WHERE org_id=$1 ORDER BY id LIMIT 1");
+  // The seeded tenant's own lease with its home and conversation, the seeded owner's report, and somebody else as the tenant asked for.
+  const own = (column: string, from = "") => first(`SELECT ${column}::text AS id FROM leases l JOIN lease_parties p ON p.lease_id=l.id JOIN contacts c ON c.id=p.contact_id AND c.user_id='${USERS.tenant2}' ${from}
+    WHERE l.org_id=$1 AND l.status='active' ORDER BY l.start_date DESC LIMIT 1`);
+  ids.lease = await own("l.id"); ids.property = await own("l.property_id"); ids.unit = await own("l.unit_id"); ids.room = await own("l.target_room_id");
+  ids.thread = await own("t.id", "JOIN message_threads t ON t.lease_id=l.id AND t.kind='lease'");
+  ids.owner = await first(`SELECT id::text FROM contacts WHERE org_id=$1 AND user_id='${USERS.owner}'`);
+  ids.statement = await first(`SELECT s.id::text FROM owner_statements s JOIN contacts c ON c.id=s.owner_contact_id AND c.user_id='${USERS.owner}' WHERE s.org_id=$1 AND s.status='issued' ORDER BY s.period_start DESC LIMIT 1`);
+  ids.tenant = await first(`SELECT c.id::text FROM contacts c JOIN lease_parties p ON p.contact_id=c.id WHERE c.org_id=$1 AND c.user_id IS DISTINCT FROM '${USERS.tenant2}' ORDER BY c.display_name LIMIT 1`);
 });
 after(async () => { await clone?.cleanup(); });
 

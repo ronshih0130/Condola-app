@@ -266,9 +266,9 @@ export async function utilityRunDetail(session: Session, runId: string, within?:
 /** With complete bills on, where the electricity just registered goes: the tenant's next bill, or 退租結算 when every tenant of the
  * registration moved out in its period or before. Null: complete bills are off. */
 export async function registeredElectricityGoesTo(session: Session, runId: string): Promise<"bill" | "settlement" | null> {
-  if (!await fullBillEnabledForOrg(session.orgId)) return null;
   session = await guardEffectiveSession(session, "stmt.view");
   assertPerm(session, "stmt.view");
+  if (!await fullBillEnabledForOrg(session.orgId)) return null;
   const row = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.view", () => maybe<{ left: boolean | null }>(client,
     `SELECT bool_and(coalesce(l.moved_out_on <= r.period_end, false)) AS left
        FROM utility_allocation_runs r JOIN utility_allocation_lines al ON al.org_id=r.org_id AND al.run_id=r.id AND al.bearer='tenant'
