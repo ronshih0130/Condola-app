@@ -5,7 +5,7 @@ import { useLocale, useT } from "../../../locale";
 import { claimFormSubmit, releaseFormSubmit } from "../../../submit-once";
 import { brandV3ImportGridCopy } from "../../../../i18n/lanes/brand-v3-import-grid";
 import { importPageCopy } from "../../../../i18n/lanes/import-page";
-import { depositNote, firstMonthNote, openingNote } from "../../../../i18n/lanes/import-notes";
+import { depositNote, firstMonthNote, noDepositNote, openingNote } from "../../../../i18n/lanes/import-notes";
 import { csvDocument, readSpreadsheet } from "../../../../lib/spreadsheet";
 import { desktopStore, gateMode, type GateMode } from "../../../../lib/b058-desktop-gate";
 import {
@@ -308,8 +308,9 @@ export function ImportGridApp({ detailsEnabled, region, bills = false }: { detai
   if (phase.kind === "error") {
     return <ImportErrorView locale={locale} fileName={phase.fileName} notice={phase.notice} picker={picker} onRetry={() => { if (file) void loadFile(file); }} />;
   }
+  const fileRow = (row: GridRow) => loaded?.rowNumbers[row.index + 1] ?? row.line;
   const leaseNotes = (rows: GridRow[], done: boolean) => !bills ? [] : [depositNote(locale, rows.filter(row => row.openDeposit).length),
-    firstMonthNote(locale, rows.filter(row => row.fullFirstMonth).map(row => loaded?.rowNumbers[row.index + 1] ?? row.line), done)].filter(Boolean);
+    firstMonthNote(locale, rows.filter(row => row.fullFirstMonth).map(fileRow), done)].filter(Boolean);
   const openingNotice = openingNote(locale, openingBalanceRows(table), phase.kind === "done");
   if (phase.kind === "done") {
     return <ImportDoneView locale={locale} notice={openingNotice} notes={leaseNotes(added, true)} imported={phase.imported} skipped={phase.skipped} onDownload={() => downloadSkipped(doneRows)} />;
@@ -326,7 +327,7 @@ export function ImportGridApp({ detailsEnabled, region, bills = false }: { detai
   return <div ref={tableRef}>
     <ImportGridView locale={locale} headers={headers} mapping={grid.mapping} pending={grid.pending} ignored={parsed.ignored}
       rows={parsed.rows} reviewed={grid.reviewed} mode={mode} focus={cursor.focus} peek={peek} draft={cursor.draft} dialog={dialog} notices={notices}
-      notes={leaseNotes(summary.importable, false)}
+      notes={[noDepositNote(locale, summary.importable.filter(row => row.noDeposit).map(fileRow)), ...leaseNotes(summary.importable, false)].filter(Boolean)}
       counts={{ total: summary.total, needsWork: summary.needsWork.length, importable: summary.importable.length, skipped: summary.skipped.length }}
       canConfirm={!busy && summary.importable.length > 0 && summary.waiting === 0}
       fieldName={fieldName} reason={reason}

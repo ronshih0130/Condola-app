@@ -8,7 +8,7 @@ import test from "node:test";
 import { Client } from "pg";
 import { FlowError } from "./errors";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
-import { readMgt178Lease, readMgt178Space, saveMgt178Space } from "./mgt178-room";
+import { readMgt178Leases, readMgt178Space, saveMgt178Space } from "./mgt178-room";
 import { governCustomRole, resolveCustomRoleSession } from "./b017-custom-role-governance";
 import { can } from "./perms";
 import { resetAndSeed } from "./seed";
@@ -103,11 +103,12 @@ test("MGT178_LIST_PRICE: a room with a lease that has not ended keeps its list p
     VALUES($1,$2,$3,$4,'active','imported','2026-01-01','2027-09-30','TWD',1100000) RETURNING id::text`, [ORG_ID, prop, unit, room]);
   assert.deepEqual(await saveMgt178Space(sessions.admin, "room", room, values({ rent: "1" })), { state: "saved" });
   assert.equal((await roomRow(room)).base_rent_minor, "1200000", "MGT178_LIST_PRICE_WRITTEN_WHILE_LET");
-  assert.deepEqual(await readMgt178Lease(sessions.admin, lease), { status: "active", startDate: "2026-01-01", endDate: "2027-09-30", tenant: null }, "MGT178_NO_TENANT");
+  const read = async () => (await readMgt178Leases(sessions.admin, { id: room, propertyId: prop }, lease, false)).lease;
+  assert.deepEqual(await read(), { status: "active", startDate: "2026-01-01", endDate: "2027-09-30", tenant: null }, "MGT178_NO_TENANT");
   const tenant = await id(`INSERT INTO contacts(org_id,is_tenant,display_name) VALUES($1,true,'鄭雅婷') RETURNING id::text`, [ORG_ID]);
   const co = await id(`INSERT INTO contacts(org_id,is_tenant,display_name) VALUES($1,true,'Co tenant') RETURNING id::text`, [ORG_ID]);
   await db.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant'),($1,$2,$4,'primary')`, [ORG_ID, lease, co, tenant]);
-  assert.equal((await readMgt178Lease(sessions.admin, lease))?.tenant, "鄭雅婷", "MGT178_PRIMARY_TENANT");
+  assert.equal((await read())?.tenant, "鄭雅婷", "MGT178_PRIMARY_TENANT");
 });
 
 test("MGT178_ROLES: the server refuses roles without the edit permission; reads stay in the firm", async () => {

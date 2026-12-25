@@ -32,6 +32,7 @@ html[data-brand="v2"][data-brand-v3] .mgt175-room-actions>* {min-width:7rem}
 /* Only these positioned, non-table cards stretch the name link. */
 html[data-brand="v2"][data-brand-v3] :is(.mgt175-mobile-row > .mgt175-first,.mgt175-unit-row > .mgt175-unit-name) > a::after {content:"";position:absolute;inset:0}
 html[data-brand="v2"][data-brand-v3] :is(.mgt175-mobile-row,.mgt175-unit-row) .v3-wide-action :is(a,button,form) {position:relative;z-index:1}
+html[data-brand="v2"][data-brand-v3] .mgt175-unit-row :is(.mgt172-room-person,.mgt172-month-status) > a {position:relative;z-index:1}
 /* R43-ULIST: the MGT-172 room row (property.css grid); the whole row opens the room page, the two places stay on top. */
 html[data-brand="v2"][data-brand-v3] .mgt175-card.mgt175-unit-rows {padding:var(--sp-2) 0}
 html[data-brand="v2"][data-brand-v3] .mgt175-unit-row {position:relative}

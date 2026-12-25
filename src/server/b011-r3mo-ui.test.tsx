@@ -832,6 +832,17 @@ test('MGT-170-AC8 a line taken with 「從押金扣」: the days changed afterwa
  // Added by hand: never held back because the days changed.
  assert.equal(count(changed({runId:run,state:'added'}),'需要重新計算'),0);
 });
+test('MGT-208 平均分攤 worked out from the days: 「更正電費登記」 where it runs past the last day, and who has not signed yet',()=>{
+ const run='10000000-0000-4000-8000-000000000400',LINK='更正電費登記</a>',row=(more:Parameters<typeof period>[1])=>page8({postLeaseElectricity:[period(1,{shared:true,byDays:true,daysChanged:true,ownShare:true,runId:run,...more})]});
+ for(const more of [{},{nextLease:'signed' as const},{nextLease:'unsigned' as const,nextLeaseStart:'2026-11-26',space:'301'}]){const html=row(more);
+  for(const text of [R3MO_COPY.electricityCorrect,LINK,`href="/m/rent/utilities?run=${run}"`,'>新增電費扣款</button>'])assert.ok(html.includes(text),text);assert.ok(!html.includes('從押金扣'));}
+ // Another tenant's billed part would change; registered before the days counted; held by a sent settlement: by hand, and the row says why.
+ for(const [more,text] of [[{otherSettled:true,runId:undefined},R3MO_COPY.electricitySettledDays],[{byDays:undefined},R3MO_COPY.electricityOtherDays],[{runId:undefined},R3MO_COPY.electricityOtherDays]] as const){
+  const html=row(more);assert.ok(html.includes(text)&&!html.includes(LINK)&&html.includes('>新增電費扣款</button>'),text);}
+ const own=row({byHand:undefined,unsignedNext:{start:'2026-11-21',end:'2026-11-30',space:'301'}});
+ assert.ok(own.includes('301自 11/21 起的租約尚未完成簽署，因此 11/21 至 11/30 的電費暫由屋主負擔。如要向該租客收取，請於簽署完成後更正電費登記。')&&own.includes('從押金扣')&&!own.includes(LINK));
+ assert.ok(!row({byHand:undefined}).includes('尚未完成簽署'));
+});
 test('MGT-170-AC8 an amount entered by hand before the registration was corrected is named at its line',()=>{
  const line={...typed,amountMinor:'600',sourceElectricityRegistrationId:'10000000-0000-4000-8000-000000000299'};
  const replaced={lineId:line.lineId,byHand:true,periodStart:'2026-11-01',periodEnd:'2026-11-20'},own=period(1,{byHand:undefined,amountMinor:'718',replaced});
