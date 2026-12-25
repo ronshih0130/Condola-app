@@ -180,7 +180,9 @@ export function tenantFactsSql(o:Options) {
     .replaceAll("$2::text","NULL::text").replaceAll("ILIKE $2","ILIKE NULL::text").replaceAll("$3::boolean",String(o.directory))
     .replaceAll("$4::boolean",String(o.phone)).replaceAll("$5::boolean","false").replaceAll("$6::boolean","false")
     .replaceAll("$7::text","NULL::text").replaceAll("$8::uuid","NULL::uuid").replace("LIMIT $9",`LIMIT ${bound}`);
-  return `WITH base AS MATERIALIZED (${base})
+  // "contactKey": under row security a cast from text inside "history" keeps PostgreSQL from finding a person's leases by their
+  // number; it then reads the whole company's leases for every person.
+  return `WITH base AS MATERIALIZED (SELECT listed.*,listed.id::uuid AS "contactKey" FROM (${base}) listed)
     SELECT br.*,${o.invites?'CASE WHEN association."targetId" IS NOT NULL THEN NULL ELSE history.status END':"history.status"} AS "leaseStatus",
       coalesce(${o.invites?"association.place":"NULL"},history.place) AS "leasePlace",
       ${o.manage? (o.invites ? `(i.id IS NULL AND app.mgt172_contact_joined($1,br.id::uuid))` :
@@ -192,11 +194,11 @@ export function tenantFactsSql(o:Options) {
       FROM lease_parties lp JOIN leases l ON l.org_id=lp.org_id AND l.id=lp.lease_id
       JOIN properties p ON p.org_id=l.org_id AND p.id=l.property_id JOIN units u ON u.org_id=l.org_id AND u.id=l.unit_id
       LEFT JOIN rooms r ON r.org_id=l.org_id AND r.id=l.target_room_id
-      WHERE lp.org_id=$1 AND lp.contact_id=br.id::uuid AND ${tenantHistoryPartySql(o.directory)}
+      WHERE lp.org_id=$1 AND lp.contact_id=br."contactKey" AND ${tenantHistoryPartySql(o.directory)}
       AND l.status IN ('active','pending_signature','ended','terminated')
       ORDER BY ${TENANT_LEASE_RANK},CASE WHEN ${TENANT_LEASE_RANK}=1 THEN l.start_date END,l.start_date DESC,l.id LIMIT 1
     ) history ON true
-    ${o.manage?`LEFT JOIN LATERAL (${pending("br.id::uuid")}) i ON true`:""}
+    ${o.manage?`LEFT JOIN LATERAL (${pending('br."contactKey"')}) i ON true`:""}
     ${o.invites?`LEFT JOIN LATERAL (${tenantRoomAssociationSql(o.directory).replaceAll("$2","br.id::uuid")}) association ON history.status IS NULL OR history.status IN ('ended','terminated')`:""}
     ORDER BY br.name,br.id`;
 }
