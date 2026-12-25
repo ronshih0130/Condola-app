@@ -100,7 +100,7 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
     letLeases.length ? brandLeasePanels(session,letLeases) : null,
     freeRooms.length ? readFreeRoomInvites(session,freeRooms,includeOverviewFacts) : null,
     drafts.length ? tx(session.userId,c=>withEffectiveReadAuthority(c,session,"props.view",async()=>new Map((await c.query<{id:string;rent:string;currency:string}>(DRAFT_RENTS_SQL,
-      [session.orgId,drafts])).rows.map(row=>[row.id,row]))),requireOrgScope(session),{readOnly:true}) : null,
+      [session.orgId,drafts])).rows.map(row=>[row.id,row]))),requireOrgScope(session),{isolation:"repeatable read",readOnly:true}) : null,
   ]);
   const rows = data.rows.map((row): Mgt172Room => {
     const saved = row.kind === "room" ? detail.rooms.find(r=>r.id===row.id) : detail.wholes.find(r=>r.id===row.id);

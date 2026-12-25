@@ -38,10 +38,11 @@ export const LEASE_PANEL_SQL = `SELECT l.id::text, l.status::text AS status, l.s
  JOIN units u ON u.id = l.unit_id AND u.org_id = l.org_id
  LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = l.org_id
  WHERE l.org_id = $1 AND l.id = ANY($2::uuid[])`;
-/** $1 org, $2 lease ids. Tenant parties of each lease, primary first; only whether the email is missing, never its value. */
-export const LEASE_PARTIES_SQL = `SELECT lp.lease_id::text AS "leaseId", c.id::text AS "contactId", c.display_name AS name, lp.role::text AS role,
- nullif(btrim(coalesce(c.email::text, '')), '') IS NULL AS "missingEmail"
- FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id AND c.org_id = lp.org_id
+/** $1 org, $2 lease ids. Tenant parties of each lease, primary first; only whether the email is missing, never its value.
+ * "OFFSET 0" looks each person up once per lease party; without it PostgreSQL may go through all contacts of the company first. */
+export const LEASE_PARTIES_SQL = `SELECT lp.lease_id::text AS "leaseId", c.id::text AS "contactId", c.display_name AS name, lp.role::text AS role, c."missingEmail"
+ FROM lease_parties lp CROSS JOIN LATERAL (SELECT c.id, c.display_name, nullif(btrim(coalesce(c.email::text, '')), '') IS NULL AS "missingEmail"
+   FROM contacts c WHERE c.id = lp.contact_id AND c.org_id = lp.org_id OFFSET 0) c
  WHERE lp.org_id = $1 AND lp.lease_id = ANY($2::uuid[]) AND lp.role IN ('primary','co_tenant')
  ORDER BY CASE lp.role WHEN 'primary' THEN 0 ELSE 1 END, lp.created_at, c.id`;
 
