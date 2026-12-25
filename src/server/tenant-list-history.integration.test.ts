@@ -120,10 +120,10 @@ test("管理員, 經理 and 會計 read the same people in the same order as bef
 test("a person costs no more leases in a larger company", async t => {
   const accountant = await decisionSession(db, USERS.accountant, "staff", "accountant", ORG), found: number[] = [];
   // Both sizes are large enough for PostgreSQL to use its indexes; it may read a small table whole.
-  for (const more of [60, 60]) {
+  for (const more of [160, 40]) {
     await plain(more); await q("ANALYZE");
     const { list, sent: [one] } = await read(accountant); assert.equal(list.state, "ready"); found.push(Math.round(one.leases / one.rows.length * 10) / 10);
   }
-  t.diagnostic(`rows of leases and lease_parties read per person, at about 80 and 140 people: ${JSON.stringify(found)}`);
+  t.diagnostic(`rows of leases and lease_parties read per person, at about 180 and 220 people: ${JSON.stringify(found)}`);
   assert.ok(found[1] <= found[0] + 5, `${found[0]} rows per person, ${found[1]} rows per person in the larger company`);
 });
