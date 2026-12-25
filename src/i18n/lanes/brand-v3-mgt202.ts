@@ -19,6 +19,10 @@ export const mgt202 = {
   notice: (day: string) => `已有退租通知，預定 ${day} 搬離。請填寫實際搬離的日期。`,
   // The sentence of MGT-201 (brand-v3-mgt201.ts), which adopted it for the same refusal.
   overlap: (start: string, end: string | null) => `此房間在 ${start}–${end ?? ""} 已有租約。請調整日期。`, viewLease: "查看租約",
+  // AC5b and AC5d, adopted by Design 2026-12-24: the days that would be added belong to the lease that follows.
+  nextUnsigned: (start: string) => `下一份租約從 ${start} 開始，搬離日須早於這一天。如租客延後搬離，請先取消下一份租約，再以新的起租日重新建立。`,
+  nextSigned: (start: string) => `下一份租約已簽署，並從 ${start} 開始，因此搬離日須早於這一天。租客多住的天數，請自行與租客結清。`,
+  nextStays: (start: string) => `下一份租約從 ${start} 開始，因此不能移除搬離日。請先處理下一份租約。`, viewNext: "查看下一份租約",
   stale: "這份租約或帳單剛才有變動，因此尚未儲存。請確認目前的內容後，再重新修改。",
 };
 
@@ -36,7 +40,7 @@ export function monthList(months: string[], thisYear: string): string {
     + months.filter(month => month.startsWith(year)).map(month => Number(month.slice(5, 7))).join("、")).join(" 月、");
 }
 
-export function moveOutLineText(line: MoveOutLine, facts: Pick<MoveOutFacts, "today" | "place">): string {
+export function moveOutLineText(line: MoveOutLine, facts: Pick<MoveOutFacts, "today">): string {
   const list = (months: string[]) => monthList(months, facts.today.slice(0, 4)), month = (value: string) => list([value]);
   switch (line.key) {
     case "runs": return `${month(line.month)} 月的帳單會計算到 ${line.day}，之後不再開立帳單。`;
@@ -52,8 +56,8 @@ export function moveOutLineText(line: MoveOutLine, facts: Pick<MoveOutFacts, "to
     case "later": return `${list(line.months)} 月的帳單也已開立，不會自動取消。${line.stop ? `搬離日過後，可到「繳款」對這幾張帳單選「${leaseEndCopy("zh-TW").stop}」。` : ""}`;
     case "unpaid": return `租客還有 ${line.count} 張帳單未繳。租約結束後，已加入的租客仍可在租多啦回報繳款。${line.reminders ? "搬離日過後，系統不會再自動提醒，請自行提醒租客。" : ""}`;
     case "told": return "儲存後，已加入的租客會在租多啦收到通知。";
+    case "free": return `新租約最早可從 ${line.from} 起租。`;
     case "ends": return "儲存後，租約會在隔天結束。之後仍可更正日期，但不能移除。";
-    case "taken": return `這個${facts.place === "room" ? "房間" : "單位"}到 ${line.until} 為止仍算已出租，新租約的起租日須在這一天之後。`;
   }
 }
 

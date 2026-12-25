@@ -1,5 +1,5 @@
 import type { BillRow } from "../lib/b3-today";
-import { leaseEndEnabledForOrg } from "./b124-lease-end";
+import { leaseEndReadForOrg } from "./b124-lease-end";
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { tx } from "./db";
 import { requireOrgScope } from "./org-guard";
@@ -21,8 +21,9 @@ export const ENDED_BILLS_SQL = `SELECT l.id::text AS lease_id, i.currency::text 
  GROUP BY l.id, i.currency ORDER BY l.id, i.currency`;
 export type EndedBill = BillRow & { lease_id: string };
 
+/** A setting that can't be read THROWS: without these bills the number would be smaller, so there is none (readTodayMonthlyTurn). */
 export async function readEndedBills(session: Session): Promise<EndedBill[]> {
-  if (!await leaseEndEnabledForOrg(session.orgId)) return [];
+  if (!await leaseEndReadForOrg(session.orgId)) return [];
   session = await guardEffectiveSession(session, "stmt.view");
   assertPerm(session, "stmt.view");
   return tx(session.userId, client => withEffectiveReadAuthority(client, session, "stmt.view", async () => {

@@ -196,6 +196,18 @@ test("R2 historical fallback priority, latest fallback/start/id tie, missing and
   assert.deepEqual(r.mine, expected);
 });
 
+test("MGT-202-AC5b: a space whose tenant has moved out is vacant from the day after, until somebody else has it", async () => {
+  const o = await makeOrg(), far = date(300);
+  const left = await space(o), leavingToday = await space(o, "unit"), followed = await space(o), let_ = await space(o);
+  await lease(left, { end: far, moved: date(-1) });
+  await lease(leavingToday, { end: far, moved: TODAY });
+  await lease(followed, { end: far, moved: date(-1) }); await lease(followed, { status: "pending_signature", start: TODAY, end: far });
+  // The day is ahead and the next lease is there already: neither vacant nor soon to be.
+  await lease(let_, { end: far, moved: date(10) }); await lease(let_, { start: date(11), end: far });
+  const r = await ready(o.staff.manager);
+  assert.deepEqual(r.mine.map(x => [x.kind, x.targetId, x.date, x.dayNumber]), [["vacant", left.id, date(-1), 1]]);
+});
+
 test("R3 renewal: inclusive day 0/60, excludes day 61/past/open-ended/future-start/terminated; every enum", async () => {
   const o = await makeOrg(); const included: string[] = [];
   for (const offset of [-1, 0, 60, 61]) {
@@ -235,12 +247,13 @@ test("R4 early vacancy: future notice only, declined fallback, day 0/60/61, actu
   await lease(await space(o), { start: date(2), moved: date(10) });
   await lease(await space(o), { terminated: date(-1), moved: date(10) });
   const r = await ready(o.staff.admin);
-  assert.deepEqual(r.counts, { vacant: 0, renewalAsk: 0, earlyVacancy: expected.size });
+  // Spec-Change: MGT-202-AC5b — the two whose tenant left yesterday are vacant now, although their leases are still active.
+  assert.deepEqual(r.counts, { vacant: 2, renewalAsk: 0, earlyVacancy: expected.size });
   assert.equal(new Set(targets(r)).size, r.mine.length);
-  for (const row of r.mine) assert.equal(row.date, expected.get(row.targetId));
-  // Actual ended/terminated source, unlike merely passed moved_out_on, becomes vacant.
+  for (const row of r.mine) assert.equal(row.date, row.kind === "vacant" ? date(-1) : expected.get(row.targetId));
+  // A lease that has ended counts too.
   const left = await space(o); await lease(left, { status: "ended", end: date(-1), moved: date(-2) });
-  assert.equal((await ready(o.staff.admin)).counts.vacant, 1);
+  assert.equal((await ready(o.staff.admin)).counts.vacant, 3);
 });
 
 test("R3/R4 successor must match target, active/pending status and start strictly after end; links alone do not suffice", async () => {
