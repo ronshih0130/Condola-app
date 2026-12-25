@@ -27,6 +27,8 @@ import { EsignFlowV3 } from "./esign/v3";
 import { testMailCatalog } from "./esign/mail-v3-fixture";
 import { companySigningsToday3 } from "./esign/signer-ui";
 import { ORG_ID } from "./ids";
+import { LEASES_WITHOUT_BILL_SQL } from "./leases-without-bill";
+import type { TodayMonthly } from "../lib/b3-today";
 import { dashboard, rentRoll } from "./queries";
 import { sessionTokenHash } from "./session";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -433,6 +435,20 @@ test("當月帳單的大數字慢，但在 5 秒內讀到：照常顯示", async
   const healthy = await together(staff.admin.session);
   const slow = await broken(FAULTS.monthly.match, text => `SELECT q.* FROM (SELECT pg_sleep(2.6)) s, LATERAL (${text}) q`, () => together(staff.admin.session));
   assert.ok(slow.monthly); assert.deepEqual(data(slow), data(healthy));
+});
+test("MGT-233：未產生帳單的份數讀不到或太慢，只少那一句，當月帳單和整頁照常", async () => {
+  const healthy = await together(staff.admin.session);
+  const { counts, noBills: _said, ...figure } = healthy.monthly as TodayMonthly;
+  assert.ok(counts, "the page reads both counts"); void _said;
+  for (const on of [false, true]) {
+    await pipeline(ORG_ID, on);
+    for (const instead of ["SELECT 1/0", "SELECT pg_sleep(60)"]) {
+      const started = Date.now(), page = await broken(text => text.includes(LEASES_WITHOUT_BILL_SQL), instead, () => together(staff.admin.session)), took = Date.now() - started;
+      assert.deepEqual(data(page), { ...data(healthy), monthly: figure }, `${instead}, ${on}`);
+      assert.doesNotMatch(page.html, /today-missing-bills|帳單目前無法載入/);
+      assert.ok(took < 8_000, `${instead}, ${on}: ${took} ms`);
+    }
+  }
 });
 test("維修、數字、當月帳單都慢但讀到了，超過 10 秒：最後讀的簽約和稍後再說照常顯示", async () => {
   const healthy = await together(staff.admin.session);

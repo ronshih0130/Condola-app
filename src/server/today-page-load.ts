@@ -157,9 +157,9 @@ const MONTH_BILLS_SQL = `SELECT coalesce(jsonb_agg(to_jsonb(b)), '[]'::jsonb) AS
      SELECT 1 FROM rooms rx WHERE rx.unit_id = u.id AND rx.archived_at IS NULL AND u.rental_mode = 'by_room'))
  ORDER BY p.name, u.label, r.label, l.id) b`;
 /** MGT-233: beside them how many leases have their bill of this month and how many have none. */
-const MONTH_SQL = `SELECT m.bills, (${LEASES_WITHOUT_BILL_SQL}) AS counts FROM (${MONTH_BILLS_SQL}) m`;
+const monthSql = (counts: string) => `SELECT m.bills, ${counts} AS counts FROM (${MONTH_BILLS_SQL}) m`;
 /** With lease_end_invoices: also what leases that are over add to the figure. */
-const MONTH_WITH_ENDED_SQL = `SELECT m.bills, (${LEASES_WITHOUT_BILL_SQL}) AS counts, (SELECT coalesce(jsonb_agg(to_jsonb(e)), '[]'::jsonb) FROM (${ENDED_BILLS_SQL}) e) AS ended FROM (${MONTH_BILLS_SQL}) m`;
+const monthWithEndedSql = (counts: string) => `SELECT m.bills, ${counts} AS counts, (SELECT coalesce(jsonb_agg(to_jsonb(e)), '[]'::jsonb) FROM (${ENDED_BILLS_SQL}) e) AS ended FROM (${MONTH_BILLS_SQL}) m`;
 
 const refused = () => new FlowError("errors.forbidden");
 const answer = async <T>(asked: PromiseSettledResult<T>): Promise<T> => { if (asked.status === "rejected") throw asked.reason; return asked.value; };
@@ -214,12 +214,12 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     sql: `SELECT coalesce(jsonb_agg(to_jsonb(b)), '[]'::jsonb) AS bills FROM (${reportBillsSql(leaseEndSwitchOn(on))}) b`,
     values: reportBillsParams(org, rows.map(row => ({ id: row.id, lease: row.lease_id })), new Date()) }), (row: { bills: ReportBillRow[] }) => reportBillsFrom(row.bills));
   /** The large number: readTodayMonthly, whose three transactions become one snapshot, so the month cannot turn in between. */
-  const month: Ask<Admission, TodayMonthly> = { ...FIGURE, by: figuresBy,
+  const month = (counts: string, settings = FIGURE): Ask<Admission, TodayMonthly> => ({ ...settings, by: figuresBy,
     ask: ({ period, currency }) => {
       if (!period || !currency) throw new Error("Missing monthly context");
-      return { sql: gate.state === "ready" && leaseEndSwitchOn(gate.switches) ? MONTH_WITH_ENDED_SQL : MONTH_SQL, values: [org] };
+      return { sql: gate.state === "ready" && leaseEndSwitchOn(gate.switches) ? monthWithEndedSql(counts) : monthSql(counts), values: [org] };
     },
-    from: (row: { bills: (BillRow & { lease_id: string })[]; counts: MonthBills; ended?: EndedBill[] }, { period, currency }) => ({ counts: row.counts, rows: row.ended ? withEndedBills(row.bills, row.ended) : row.bills, month: Number(period!.slice(5)), defaultCurrency: currency! }) };
+    from: (row: { bills: (BillRow & { lease_id: string })[]; counts: MonthBills | null; ended?: EndedBill[] }, { period, currency }) => ({ ...(row.counts ? { counts: row.counts } : {}), rows: row.ended ? withEndedBills(row.bills, row.ended) : row.bills, month: Number(period!.slice(5)), defaultCurrency: currency! }) });
 
   /** The small numbers. Refused or switched off is decided here, exactly as each reader decides it.
    * `repairIds`: the repairs whose titles are still to be read, or null. */
@@ -258,11 +258,15 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     const read = await person.all({
       ...(switches && access.paymentAllowed ? { payments: payments(), overdue: overdue() } : {}),
       ...(switches && access.rentalAllowed ? { rentals: rentals(switches) } : {}),
-      numbers: numbers.together, ...(monthly ? { monthly: month } : {}),
+      numbers: numbers.together, ...(monthly ? { monthly: month(`(${LEASES_WITHOUT_BILL_SQL})`) } : {}),
     }, paymentsFirst ? PAYMENT : undefined);
     const reports = read.payments?.status === "fulfilled" && read.payments.value.rows.length ? read.payments.value : null;
     const again = read.numbers!.status === "rejected" ? numbers.again() : {};
-    const more: Answers<{ bills: Map<string, ReportBill> } & Numbers> = await person.all({ ...(switches && reports ? { bills: bills(switches, reports) } : {}), ...again });
+    // The month failed, perhaps by its two counts: once more without them, so the large number doesn't go with the sentence.
+    const failed = read.monthly?.status === "rejected" && !(read.monthly.reason instanceof FlowError) ? read.monthly : null;
+    const more: Answers<{ bills: Map<string, ReportBill>; monthly: TodayMonthly } & Numbers> = await person.all({ ...(switches && reports ? { bills: bills(switches, reports) } : {}), ...again,
+      ...(failed ? { monthly: month("NULL::jsonb", LIST) } : {}) });
+    if (failed && more.monthly?.status === "fulfilled") logServerError("leases_without_bill", failed.reason);
     await person.close();
 
     // When the months can't be read, the rows and counts stand without them, as in staffPaymentTurns.
@@ -291,7 +295,7 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
         reply: await small("reply", access.replyAllowed, ({ threads, oldest, onlyThread }) => ({ state: "ready" as const, threads, oldest, ...(onlyThread ? { onlyThread } : {}) })),
       },
       interim: await readTodayTurn(async () => ({ state: "ready" as const, data: await number("interim") }), "interim") as TodayFigure<NonNullable<Numbers["interim"]>>,
-      monthly: (monthly ? await readTodayTurn(async () => ({ state: "ready" as const, data: await answer(read.monthly!) }), "monthly") : off) as TodayFigure<TodayMonthly>,
+      monthly: (monthly ? await readTodayTurn(async () => ({ state: "ready" as const, data: await answer(more.monthly ?? read.monthly!) }), "monthly") : off) as TodayFigure<TodayMonthly>,
       facts,
     };
   }
