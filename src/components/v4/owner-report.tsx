@@ -112,7 +112,7 @@ function Below({ row, lines, locale }: { row: Report["row"]; lines: StatementRow
       {line.under ? <span className="b4-m">{line.under}</span> : null}{line.notes?.map((note, at) => <span className="b4-m" data-testid="statement-correction" key={at}>{note}</span>)}</div>
       <b className="num" data-testid="statement-line-amount">{signed(shownMinor(group.key, line.amount))}</b></li>)))}
     {row.deposit && BigInt(row.deposit) !== BigInt(0) ? <p className="b4-m">{t("i_deposit_separate", { amount: signed(row.deposit) })}</p> : null}
-    {settledNotes(row, signed, locale).map(text => <p key={text} data-testid="statement-settled-note">{text}</p>)}
+    {settledNotes(row, signed, locale).map((text, index) => <p key={index} data-testid="statement-settled-note">{text}</p>)}
   </>;
 }
 
