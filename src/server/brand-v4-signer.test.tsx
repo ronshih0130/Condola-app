@@ -85,7 +85,10 @@ test("the tenant's home: signing leads with the solid button while there is no b
   const beside = html(<TenantSigningV4 view={base} lead={false} locale="zh-TW" />); assert.match(beside, /<h2[^>]*>待簽署的租約/); assert.doesNotMatch(beside, /b4-btn/);
   const waits = html(<TenantSigningV4 view={{ ...base, status: "completed", waitingFor: "company" } as never} lead locale="zh-TW" />);
   assert.match(waits, /<h1[^>]*>你已完成簽署，正在等待公司簽署。.*第一張帳單會顯示在這裡/); assert.doesNotMatch(waits, /前往簽署/);
-  assert.match(html(<TenantSigningV4 view={{ ...base, needsIdPhotos: true } as never} lead locale="zh-TW" />), /href="\/t\/id">開始拍攝/);
+  // TEN-62-AC2a: 「簽署前」 only for a tenant who still has to sign.
+  const photos = (status: string) => html(<TenantSigningV4 view={{ ...base, status, needsIdPhotos: true } as never} lead locale="zh-TW" />);
+  assert.match(photos("pending_consent"), /邀請你簽署租約.*<p>簽署前，請先拍攝身分證件。<\/p>.*href="\/t\/id">開始拍攝/);
+  assert.match(photos("completed"), /你已完成簽署。.*<p>請拍攝身分證件。<\/p>.*href="\/t\/id">開始拍攝/);
 });
 test("the pages are counted for the reading step only: without a count nothing can be read, or passed as read", () => {
   for (const party of ["t", "o", "m"] as const) {

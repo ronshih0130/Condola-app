@@ -5,6 +5,7 @@ import { firstPeriodCopy } from "@/i18n/first-period";
 import { brandV3TenantLeaseRepairCopy } from "@/i18n/lanes/brand-v3-tenant-lease-repair";
 import { sentSettlementCopy } from "@/i18n/lanes/brand-v3-sent-settlement";
 import { signerCopy3 } from "@/i18n/lanes/brand-v3-signer";
+import { signerCopy4 } from "@/i18n/lanes/brand-v4-signer";
 import { slashDay } from "@/i18n/lanes/brand-v4-signer";
 import { brandV4TenantLeaseCopy } from "@/i18n/lanes/brand-v4-tenant-lease";
 import { tenantSignedPdfStrings } from "@/i18n/tenant-signed-pdf";
@@ -73,7 +74,7 @@ export function TenantLeaseV4({ terms, place, locale, calendar, status, today = 
   const file = online && ["completed", "superseded"].includes(online.versionStatus) ? <li><a className="b4-lease" href={`/api/esign/${online.caseId}/${online.versionId}?final=1`} download><b>{signerCopy3.download}</b><Go /></a></li> : null;
   return <Frame data-testid="tenant-lease-v4">
     <h1 className="b4-h1">{status === "active" && terms.end >= today ? own.until(day(terms.end)) : c.title}</h1>
-    {photos ? <div className="b4-note warn" data-testid="tenant-lease-photos"><p>{signerCopy3.done}</p><p>{signerCopy3.photos}</p><a className="b4-lk" href="/t/id">{t("idv_start")}</a></div> : null}
+    {photos ? <div className="b4-note warn" data-testid="tenant-lease-photos"><p>{signerCopy3.done}</p><p>{signerCopy4.photosSigned}</p><a className="b4-lk" href="/t/id">{t("idv_start")}</a></div> : null}
     <dl className="b4-facts" data-testid="tenant-lease-terms">
       <div><dt>{c.place}</dt><dd>{place}</dd></div>
       <div><dt>{c.period}</dt><dd>{c.periodValue.replace("{start}", day(terms.start)).replace("{end}", day(terms.end))}</dd></div>

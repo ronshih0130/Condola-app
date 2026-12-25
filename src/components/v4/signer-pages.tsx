@@ -69,7 +69,7 @@ export function TenantSigningV4({ view, lead, locale }: { view: SignerView3; lea
   return <section className="b4-tenant-sign" data-testid="tenant-signing-v4">
     <H className={heading}>{view.status === "completed" ? c.done : lead ? c.invite(view.company) : c.title}</H>
     <dl className="b4-facts"><div><dt>{c4.place}</dt><dd>{view.place}</dd></div><div><dt>{c.deadline}</dt><dd>{signingDay4(view.signBy, view.timezone)}</dd></div></dl>
-    {state === "photos" ? <><p>{c.photos}</p><a className={button} href="/t/id">{t("idv_start")}</a></>
+    {state === "photos" ? <><p>{view.status === "completed" ? c4.photosSigned : c.photos}</p><a className={button} href="/t/id">{t("idv_start")}</a></>
       : state === "wait-for-id" ? <p>{t("idv_sign_wait")}</p> : <a className={button} href="/t/lease">{c.entry}</a>}
   </section>;
 }

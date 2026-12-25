@@ -5,6 +5,8 @@ export const signerCopy4 = {
   place: "物件", tenant: "租客", period: "期間", signed: "簽署", signedOnline: (day: string) => `線上簽署，${day} 完成`,
   lease: "租約與合約", current: "目前租約", files: "檔案", signedFile: "已簽署的租約", pages: (n: number) => `PDF，${n} 頁`, download: "下載",
   paper: (day: string) => `已簽約（紙本），簽約日 ${day}`, back: { t: "首頁", o: "首頁", m: "租約" },
+  /** TEN-62-AC2a: for a tenant who has signed. Whoever still has to sign reads 3.0's sentence. */
+  photosSigned: "請拍攝身分證件。",
   /** DECISIONS 2, TEN-60-AC16: what it does comes first, then a second press. The company's own signer has nobody to arrange it with here. */
   stopTitle: "改為紙本簽約", stopSay: "按下確認後，此份線上簽署會停止，其他簽署人也無法繼續線上簽署。",
   stopNext: (company: string) => `請與${company}約定紙本簽約的時間。`,

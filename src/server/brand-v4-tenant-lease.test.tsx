@@ -42,7 +42,7 @@ test("files: the signed copy is a row and only for a finished signing; paper fil
   const copies = page({ signedPdfs: [{ id: "s1", current: true, created_at: "2026-01-01T00:00:00Z" }] }); assert.match(copies, /目前版本/); assert.equal(count(copies, "/t/lease/signed/s1"), 2);
 });
 test("signed, with ID photos still to come: it says so and shows the way", () => {
-  assert.match(page({ photos: true }), /b4-note warn.*你已完成簽署。.*簽署前，請先拍攝身分證件。.*href="\/t\/id">開始拍攝/); assert.doesNotMatch(page(), /\/t\/id/);
+  assert.match(page({ photos: true }), /b4-note warn.*你已完成簽署。<\/p><p>請拍攝身分證件。<\/p>.*href="\/t\/id">開始拍攝/); assert.doesNotMatch(page(), /\/t\/id/);
 });
 test("ways on: only those that exist, and no empty list", () => {
   assert.equal(html(<LeaseWayRows locale={L} handover={null} settlement={null} />), "");
@@ -66,7 +66,7 @@ test("the page itself, with 4.0 on: the title by the lease's status, a voided si
   for (const o of [{ status: "pending_signature" }, { end: "2020-08-28" }, { status: "ended" }]) { const page = await draw(o); assert.match(page, /<h1[^>]*>我的租約<\/h1>/, JSON.stringify(o)); assert.doesNotMatch(page, /你的租約到/); }
   const gone = await draw({ status: "pending_signature", voided: { company: "測試管理公司", cancelled: false } }); assert.ok(gone.indexOf("signer-voided-v4") > 0 && gone.indexOf("signer-voided-v4") < gone.indexOf("tenant-lease-v4")); assert.doesNotMatch(gone, /你的租約到/);
   const signed = await draw({ signed: { caseId: "c", versionId: "v", versionStatus: "completed" } }); assert.match(signed, /api\/esign\/c\/v\?final=1/); assert.doesNotMatch(signed, /b4-tenant-draft/);
-  assert.match(await draw({ status: "pending_signature", photos: true }), /你已完成簽署。.*簽署前，請先拍攝身分證件。/);
+  assert.match(await draw({ status: "pending_signature", photos: true }), /你已完成簽署。<\/p><p>請拍攝身分證件。<\/p>/);
 });
 test("no lease, a failed read: each says which it is", () => {
   assert.match(html(<TenantNoLeaseV4 locale={L} />), /<h1[^>]*>目前沒有進行中的租約。/);
