@@ -7,6 +7,7 @@ import { requireOrgScope } from "./org-guard";
 import { assertPerm } from "./perms";
 import { isUuid } from "./repair-rules";
 import { readTaipowerPayer } from "./taipower-bill";
+import { parseAmountCents } from "./expense-amount";
 import type { Session } from "./types";
 
 export type ExpenseAsked = { propertyId: string; unitId: string; category: string; note: string; day: string };
@@ -33,4 +34,20 @@ export async function sameTaipowerBill(session: Session, asked: ExpenseAsked): P
       ORDER BY coalesce(r.unit_id, e.unit_id)::text = $4 DESC NULLS LAST, e.period_end DESC, e.id LIMIT 1`, [session.orgId, asked.propertyId, asked.day, asked.unitId]);
     return bill && { days: { start: bill.start, end: bill.end }, amountMinor: Number(bill.amount), currency: bill.currency.trim() };
   }), requireOrgScope(session), { statementLimitMs: 2_000 }); // A slow answer never holds up the saving.
+}
+
+/** The expense in force with the same property, unit, category, amount and date that this person recorded within the last 10 minutes, or null. */
+export async function sameExpenseJustNow(session: Session, asked: ExpenseAsked & { amount: string }): Promise<{ day: string; amountMinor: number; currency: string } | null> {
+  const amount = parseAmountCents(asked.amount);
+  if (!amount || !Number.isInteger(amount) || !isUuid(asked.propertyId) || asked.unitId && !isUuid(asked.unitId) || !isDay(asked.day)) return null;
+  session = await guardEffectiveSession(session, "exp.add");
+  assertPerm(session, "exp.add");
+  return tx(session.userId, client => withEffectiveAuthority(client, session, "exp.add", async () => {
+    // A registered Taipower bill has its own question.
+    const found = await maybe<{ day: string; amount: string; currency: string }>(client, `SELECT incurred_on::text AS day, amount_minor::text AS amount, currency::text FROM expenses
+      WHERE org_id = $1 AND property_id = $2 AND unit_id IS NOT DISTINCT FROM NULLIF($3, '')::uuid AND category = $4 AND amount_minor = $5 AND incurred_on = $6::date
+        AND created_by = $7 AND created_at > now() - interval '10 minutes' AND status NOT IN ('void', 'rejected') AND period_start IS NULL
+      ORDER BY created_at DESC LIMIT 1`, [session.orgId, asked.propertyId, asked.unitId, asked.category, amount, asked.day, session.userId]);
+    return found && { day: found.day.slice(0, 10), amountMinor: Number(found.amount), currency: found.currency.trim() };
+  }), requireOrgScope(session), { statementLimitMs: 2_000 });
 }

@@ -3,7 +3,7 @@
 import React, { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { sameBillCopy } from "../../i18n/lanes/brand-v3-same-bill";
 import { parseAmountCents } from "../../server/expense-amount";
-import { useExpenseForm, type ExpenseFormProps } from "../expense-form";
+import { shownFigures, useExpenseForm, type ExpenseFormProps } from "../expense-form";
 import { useT } from "../locale";
 import { OnceSubmit } from "../once-submit";
 import { PaymentMonthNote } from "../v3/m/money/payment-month-note";
@@ -21,7 +21,7 @@ export function ExpenseFormV4({ says, ...props }: ExpenseFormProps & { says?: Re
     f.submit?.(event);
   };
   return <form className="b4-form" action={action} onSubmit={submit} onChange={f.changed} data-testid="expense-form">
-    {defaults.id ? <input type="hidden" name="expenseId" value={defaults.id} /> : null}
+    {defaults.id ? <><input type="hidden" name="expenseId" value={defaults.id} /><input type="hidden" name="seen" value={shownFigures(defaults)!} /></> : null}
     {lockFinancial ? <><input type="hidden" name="propertyId" value={f.propertyId} /><input type="hidden" name="amount" value={defaults.amount} /><input type="hidden" name="incurredOn" value={defaults.incurredOn} /></> : null}
     <label className="b4-f">{t("i_col_property")}<select className="b4-inp" name={lockFinancial ? undefined : "propertyId"} data-testid="expense-property" value={f.propertyId} disabled={lockFinancial} required onChange={event => f.chooseProperty(event.target.value)}>
       <option value="">{t("i_choose")}</option>{properties.map(property => <option key={property.id} value={property.id}>{property.name}</option>)}</select></label>

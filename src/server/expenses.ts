@@ -12,6 +12,7 @@ import { requireOrgScope } from "./org-guard";
 import { lockOwnerMonths } from "./owner-open-month";
 import { expenseReportMonth, placeLateCost, reportStartSql } from "./payment-report-month";
 import { MAX_EXPENSE_CENTS, parseAmountCents } from "./expense-amount";
+import { expenseFigures } from "./expense-seen-rules";
 import { BOOKED_STATUSES, repairCostBooking } from "./repair-cost-rules";
 import { asService } from "./b109b-run-split";
 import { writeAudit } from "./audit";
@@ -75,6 +76,8 @@ export type ExpenseDraft = {
   receiptName?: string;
   /** One id per press of the form's button. A repeat of the same press returns the expense already recorded. */
   requestId?: string;
+  /** Only for a change: the figures the page showed when it was opened (expenseFigures). */
+  seen?: string;
 };
 
 type NormalizedExpense = {
@@ -531,6 +534,9 @@ export async function updateExpense(session: Session, expenseId: string, input: 
     const closed = await closedThrough(client, session.orgId);
     if (monthIsClosed(countsIn(current), closed)) throw new FlowError("errors.monthClosed");
     const incurred = fields.incurredOn ?? current.incurred_on;
+    // A page left open must not put old figures back. The same change sent twice is no clash.
+    const stored = expenseFigures({ propertyId: current.property_id, unitId: current.unit_id, category: current.category, amount: Number(current.amount_minor), day: current.incurred_on });
+    if (input.seen && input.seen !== stored && stored !== expenseFigures({ ...fields, day: incurred })) throw new FlowError("errors.expenseChanged");
     // MGT-198-AC4: unit and period say which bill this is, and its date gave it the month it counts in.
     if (current.period_start && (incurred !== current.incurred_on || fields.propertyId !== current.property_id || (fields.unitId || null) !== current.unit_id)) {
       throw new FlowError("errors.taipowerBillFixed");

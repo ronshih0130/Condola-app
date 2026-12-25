@@ -25,3 +25,9 @@ for (const locale of ["zh-TW", "en"] as const) test(`${locale}: under the catego
   assert.ok(!open.includes("expense-category-hint"));
   assert.equal(errorText(makeT(locale), "errors.expenseCategoryLocked"), TEXT[locale]);
 });
+
+test("a locked amount is sent with the figures the page showed; a new expense has none to compare", () => {
+  assert.match(form("zh-TW", true), /<input type="hidden" name="seen" value="p\|\|repair\|100\|2026-11-12"\/>/);
+  assert.doesNotMatch(renderToStaticMarkup(<LocaleProvider locale="zh-TW"><ExpenseForm action={() => {}} properties={[]} units={[]} vendors={[]} categories={[]} submitLabel="Save" locale="zh-TW" lockFinancial={false}
+    defaults={{ propertyId: "p", unitId: "", category: "repair", amount: "1", incurredOn: "2026-11-12", vendorName: "", note: "" }} /></LocaleProvider>), /name="seen"/);
+});
