@@ -804,6 +804,29 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
   .b4.b4.b4.b4 .b4-imp-check > .b4-imp-run { grid-column:2; grid-row:3; align-self:start; }
   .b4.b4.b4.b4 .b4-imp-notes { grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); align-items:start; }
 }
+/* 規則與資料 (hub wave6 s-set*, MGT-138, MGT-212) */
+.b4.b4.b4.b4 .b4-set { display:grid; gap:24px; }
+.b4.b4.b4.b4 .b4-set > :not(.b4-dlg) { min-width:0; margin:0; }
+.b4.b4.b4.b4 .b4-set > .b4-back { justify-self:start; margin-bottom:-18px; }
+.b4.b4.b4.b4 .b4-set p { margin:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-set-cols, .b4.b4.b4.b4 .b4-set-cols > div { display:grid; gap:32px; min-width:0; align-content:start; }
+.b4.b4.b4.b4 .b4-set-cols section, .b4.b4.b4.b4 .b4-set-first, .b4.b4.b4.b4 .b4-set-see { display:grid; gap:8px; min-width:0; }
+.b4.b4.b4.b4 .b4-set .b4-lease-h { display:flex; justify-content:space-between; align-items:center; gap:12px; min-height:44px; }
+.b4.b4.b4.b4 .b4-set .b4-lease-h .b4-h2 { margin:0; }
+.b4.b4.b4.b4 .b4-set .b4-list { margin:0; padding:0; list-style:none; }
+.b4.b4.b4.b4 .b4-set .b4-list > li { min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-set .b4-facts { margin:0; }
+.b4.b4.b4.b4 .b4-set [role="alert"]:not(.b4-err) { display:grid; justify-items:start; gap:8px; }
+.b4.b4.b4.b4 .b4-set-first + .b4-list { margin-top:12px; }
+.b4.b4.b4.b4 .b4-set-two { display:grid; grid-template-columns:1fr 1fr; gap:10px; align-items:end; }
+.b4.b4.b4.b4 .b4-set-find { display:flex; align-items:end; gap:8px; max-width:560px; }
+.b4.b4.b4.b4 .b4-set-find .b4-f { flex:1; min-width:0; }
+.b4.b4.b4.b4 .b4-set .b4-dlg .b4-h2 { margin:0; }
+@media (min-width:1024px) {
+  .b4.b4.b4.b4 .b4-set-cols { grid-template-columns:repeat(2,minmax(0,1fr)); gap:32px 48px; }
+  .b4.b4.b4.b4 .b4-set[data-testid="settings-leases-v4"] { max-width:720px; }
+}
+
 /* 團隊: people in one list, the rest of their actions in a panel */
 .b4.b4.b4.b4 .b4-team { display:grid; gap:24px; }
 .b4.b4.b4.b4 .b4-team > :not(.b4-dlg) { min-width:0; margin:0; }
@@ -1110,7 +1133,8 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-exp > .b4-back { margin-bottom:-12px; }
 .b4.b4.b4.b4 .b4-exp-top { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:14px 24px; }
 .b4.b4.b4.b4 .b4-exp-pick { display:none; }
-.b4.b4.b4.b4 .b4-exp-months { display:grid; gap:24px; }
+/* No `display` here: on a wide page this list is hidden from the first paint on. */
+.b4.b4.b4.b4 .b4-exp-months > section + section { margin-top:24px; }
 .b4.b4.b4.b4 .b4-exp-months > section { display:grid; gap:10px; }
 .b4.b4.b4.b4 .b4-exp-months .b4-list > li { display:block; padding:0; }
 .b4.b4.b4.b4 .b4-exp-row { align-items:start; padding:12px 0; }
