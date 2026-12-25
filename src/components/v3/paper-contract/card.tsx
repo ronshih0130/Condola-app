@@ -8,10 +8,15 @@ import { paperDay, type PaperDateContext } from "./dates";
 import { esignCopy } from "../../../i18n/lanes/brand-v3-esign";
 import { paperCopy as c } from "./copy";
 import { PaperBlocked, PaperCardView, PaperHistory, PaperLimits, PaperUploadError, PaperUploads, VoidFields } from "./views";
-import { canPrepare, MAX_FILES, MAX_TOTAL_BYTES, paperPost, prepareFile, readHistory, recordPaper, setWaiting, stageFile, totalBytes, validFiles, validReason, voidPaper, waiting } from "./request";
+import { canPrepare, forget, MAX_FILES, MAX_TOTAL_BYTES, paperPost, prepareFile, readHistory, recordPaper, remember, stageFile, totalBytes, validFiles, validReason, voidPaper, waiting } from "./request";
 
-/** `file` is what will be stored: a photo is already smaller here. `sent` is true once the server may have it. */
-type Upload = { id: string; file: File; requestId: string; sent?: boolean; stagedId?: string };
+/**
+ * `file` is what will be stored: a photo is already smaller here. `sent` is true once the server may have it. `refused`: the
+ * server said no. Such a file stays in the list, so a contract is never recorded without a page that was chosen.
+ */
+type Upload = { id: string; file: File; requestId: string; sent?: boolean; refused?: boolean; stagedId?: string };
+/** The server answers these before it looks whether an earlier, uncertain upload has arrived. */
+const UNKNOWN: readonly PaperFailure[] = ["busy", "failed", "disabled", "forbidden"];
 export type PaperCardProps = {
   electronic?: EsignCardProps;
   dates: PaperDateContext; subtitle: string;
@@ -51,19 +56,31 @@ export function PaperCard(props: PaperCardProps) {
     if (totalBytes(items.map(item => item.file)) > MAX_TOTAL_BYTES) return;
     // Files that an earlier page left behind count towards the 20, so they go first.
     for (const stagedId of waiting(leaseId)) {
-      if (!items.some(item => item.stagedId === stagedId)) await paperPost(leaseId, { op: "unstage", stagedId });
+      if (!items.some(item => item.stagedId === stagedId)) await unstage(stagedId);
     }
-    keep(items);
     for (const item of items) {
       if (item.stagedId) continue;
-      item.sent = true;
+      const again = item.sent;
+      item.sent = true; item.refused = false;
+      setUploads([...items]);
       const result = await stageFile(leaseId, item.file, item.requestId);
-      if (!result.ok) { setUploads(items.filter(x => x !== item)); setError(result.reason); return; }
-      item.stagedId = result.stagedId;
-      setUploads([...items]); keep(items);
+      if (!result.ok) {
+        // The files after it wait: 「再試一次」 starts with this one, and 「上傳」 stays closed until it is sent or removed.
+        item.refused = true; item.sent = again && UNKNOWN.includes(result.reason);
+        // Its row says that it wasn't saved; under the form stands only a reason that says more.
+        setUploads([...items]); setError(["signed", "open", "limit"].includes(result.reason) ? result.reason : ""); return;
+      }
+      item.stagedId = result.stagedId; remember(leaseId, item.stagedId);
+      setUploads([...items]);
     }
   }
-  function keep(items: Upload[]) { setWaiting(leaseId, items.flatMap(item => item.stagedId ?? [])); }
+  /** Takes one file back from the server; true when it is no longer there. */
+  async function unstage(stagedId: string) {
+    const result = await paperPost<PaperUnstageResult>(leaseId, { op: "unstage", stagedId });
+    if (!result.ok && result.reason !== "not_found") return false;
+    forget(leaseId, [stagedId]);
+    return true;
+  }
   async function stage(items: Upload[]) {
     if (!begin()) return;
     try { await send(items); } catch { setError("save"); } finally { end(); }
@@ -88,17 +105,16 @@ export function PaperCard(props: PaperCardProps) {
     if (!item.sent) return true;
     // Retry an uncertain stage with the same id, then discard it. Never abandon a possibly successful upload.
     const staged = item.stagedId ? { ok: true as const, stagedId: item.stagedId } : await stageFile(leaseId, item.file, item.requestId);
-    if (!staged.ok) { setUploads(uploads.filter(x => x !== item)); setError("save"); return false; }
-    const result = await paperPost<PaperUnstageResult>(leaseId, { op: "unstage", stagedId: staged.stagedId });
-    if (!result.ok && result.reason !== "not_found") { setError("save"); return false; }
-    return true;
+    if (!staged.ok && !UNKNOWN.includes(staged.reason)) return true;
+    if (staged.ok && await unstage(staged.stagedId)) return true;
+    setError("save"); return false;
   }
   async function remove(item: Upload) {
     if (recordId.current || !begin()) return;
     try {
       if (!await discard(item)) return;
       const items = uploads.filter(x => x !== item);
-      setUploads(items); keep(items);
+      setUploads(items);
       await send(items);
     } catch { setError("save"); } finally { end(); }
   }
@@ -110,7 +126,7 @@ export function PaperCard(props: PaperCardProps) {
       if (!validFiles([next.file])) { setError("limit"); return; }
       if (!await discard(item)) return;
       const items = uploads.map(x => x === item ? next : x);
-      setUploads(items); keep(items);
+      setUploads(items);
       await send(items);
     } catch { setError("save"); } finally { end(); }
   }
@@ -121,7 +137,7 @@ export function PaperCard(props: PaperCardProps) {
       const result = await recordPaper(leaseId, recordId.current, signedOn, uploads.map(x => x.stagedId!));
       if (!result.ok) { recordId.current = null; setError(result.reason); return; }
       // A replay may report a record already voided; refresh rather than painting success locally.
-      uploadDialog.current?.close(); setUploads([]); setWaiting(leaseId, []); setSignedOn(""); recordId.current = null; router.refresh();
+      uploadDialog.current?.close(); forget(leaseId, uploads.map(x => x.stagedId!)); setUploads([]); setSignedOn(""); recordId.current = null; router.refresh();
     } catch { setError("save"); } finally { end(); }
   }
   async function confirmVoid() {

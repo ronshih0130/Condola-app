@@ -84,15 +84,15 @@ function ImportedFacts({ day, dates, children }: { day: string; dates: PaperDate
   </div>;
 }
 export const PaperLimits = ({ locale }: { locale: Locale }) => <p>{paperFileCopy(locale).limits}</p>;
-/** MGT-158-AC13a: the chosen files as they will be stored, with one sentence under them. */
-export function PaperUploads<T extends { id: string; file: File }>({ items, over, locale, disabled, onRemove, onRetake }: {
+/** MGT-158-AC13a: the chosen files as they will be stored, with one sentence under them. A refused file says so in its row. */
+export function PaperUploads<T extends { id: string; file: File; refused?: boolean }>({ items, over, locale, disabled, onRemove, onRetake }: {
   items: readonly T[]; over: boolean; locale: Locale; disabled: boolean; onRemove: (item: T) => void; onRetake: (item: T, file: File) => void;
 }) {
   if (!items.length) return null;
   const words = paperFileCopy(locale);
   return <div className="v3-paper-uploads">
     {items.map(item => {
-      const about = <span><b>{item.file.name}</b><small>{megabytes(item.file.size)} MB</small></span>;
+      const about = <span><b>{item.file.name}</b><small>{megabytes(item.file.size)} MB</small>{item.refused && <small role="alert">{c.failed}</small>}</span>;
       const remove = <button type="button" className="btn txt" disabled={disabled} onClick={() => onRemove(item)}>{c.remove}</button>;
       return item.file.type.startsWith("image/")
         ? <PaperPhoto key={item.id} file={item.file} words={{ enlarge: words.enlargeFile.replace("{file}", item.file.name), retake: words.retake, close: c.close }} about={about} remove={remove} disabled={disabled} onRetake={file => onRetake(item, file)} />

@@ -26,6 +26,7 @@ html[data-brand="v2"][data-brand-v3] .v3-paper-dialog :focus-visible { outline:2
 html[data-brand="v2"][data-brand-v3] .v3-paper-uploads { display:grid; min-width:0; }
 html[data-brand="v2"][data-brand-v3] .v3-paper-row { display:grid; grid-template-columns:56px minmax(0,1fr) auto; gap:12px; align-items:center; padding:10px 0; border-top:1px solid var(--c-border); overflow-wrap:anywhere; }
 html[data-brand="v2"][data-brand-v3] .v3-paper-row small { display:block; color:var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .v3-paper-row small[role="alert"] { color:var(--c-danger); }
 html[data-brand="v2"][data-brand-v3] .v3-paper-row-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; }
 html[data-brand="v2"][data-brand-v3] .v3-paper-thumb { box-sizing:border-box; display:grid; place-items:center; width:56px; height:72px; padding:0; overflow:hidden; font:inherit; font-size:14px; font-weight:600; color:var(--c-text); background:var(--c-surface); border:1px solid var(--c-border); border-radius:4px; }
 html[data-brand="v2"][data-brand-v3] button.v3-paper-thumb { cursor:pointer; }

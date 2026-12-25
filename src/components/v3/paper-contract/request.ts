@@ -44,7 +44,10 @@ export function waiting(leaseId: string): string[] {
     return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
   } catch { return []; }
 }
-export function setWaiting(leaseId: string, ids: readonly string[]) {
+export const remember = (leaseId: string, id: string) => setWaiting(leaseId, [...waiting(leaseId), id]);
+/** Only the files that are gone from the server or in the contract; the others still have to be taken back. */
+export const forget = (leaseId: string, ids: readonly string[]) => setWaiting(leaseId, waiting(leaseId).filter(id => !ids.includes(id)));
+function setWaiting(leaseId: string, ids: readonly string[]) {
   try { if (ids.length) localStorage.setItem(waitingKey(leaseId), JSON.stringify(ids)); else localStorage.removeItem(waitingKey(leaseId)); } catch { /* no storage: nothing to take back */ }
 }
 export const recordPaper = (leaseId: string, requestId: string, signedOn: string, stagedIds: string[]) =>

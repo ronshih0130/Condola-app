@@ -105,7 +105,7 @@ test("MGT-158-AC13a photos are stored upright, at most 2,000 pixels long, in the
   const { page, sent, state } = await open(t);
   assert.ok((await page.locator("form").textContent())!.includes(LIMITS));
   const lying = await picture(page, 4032, 3024), scan = pdf("掃描.pdf", 5000);
-  await pick(page, [jpg("第 1 頁.jpeg", turned(lying, 6)), scan, jpg("第 2 頁.jpg", turned(lying, 3)), { name: "第 3 頁.png", mimeType: "image/png", buffer: await picture(page, 1200, 900, "image/png", true) }]);
+  await pick(page, [jpg("第 1 頁.jpeg", turned(lying, 6)), scan, jpg("第 2 頁.jpg", turned(lying, 3)), { name: "第 3 頁.png", mimeType: "image/png", buffer: await picture(page, 2400, 1800, "image/png", true) }]);
   await gone(page, sent, 4);
   assert.deepEqual(sent.map(one => [one.op, one.name, one.type]), [["put", "第 1 頁.jpg", "image/jpeg"], ["put", "掃描.pdf", "application/pdf"], ["put", "第 2 頁.jpg", "image/jpeg"], ["put", "第 3 頁.jpg", "image/jpeg"]]);
   assert.equal(state.most, 1, "one at a time");
@@ -113,8 +113,8 @@ test("MGT-158-AC13a photos are stored upright, at most 2,000 pixels long, in the
   assert.deepEqual(await look(page, sent[0].body!), { width: 1500, height: 2000, corners: ["white", "red", "white", "white"] });
   assert.ok(sent[1].body!.equals(scan.buffer), "the PDF's bytes are untouched");
   assert.deepEqual(await look(page, sent[2].body!), { width: 2000, height: 1500, corners: ["white", "white", "red", "white"] });
-  assert.deepEqual(await look(page, sent[3].body!), { width: 1200, height: 900, corners: ["red", "white", "white", "white"] }, "a clear PNG gets white paper, not black");
-  assert.ok(sent.every(one => !one.body!.includes("Exif")), "no rotation mark, place or camera data is stored");
+  assert.deepEqual(await look(page, sent[3].body!), { width: 2000, height: 1500, corners: ["red", "white", "white", "white"] }, "a clear PNG gets white paper, not black");
+  assert.ok(sent.every(one => !one.body!.includes("Exif")), "a photo that was made smaller has no rotation mark, place or camera data");
   // What is shown is what was sent.
   assert.deepEqual(await rows(page).first().locator("button img").evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight]), [1500, 2000]);
   await page.locator('input[type="date"]').fill("2026-12-22");
@@ -199,6 +199,119 @@ test("MGT-158-AC13a a photo that can't be made smaller goes up as it is, without
   await pick(page, [heic]); await gone(page, sent, 2);
   assert.equal(sent[1].name, "IMG_1.jpg"); assert.equal(sent[1].type, "image/jpeg");
   assert.deepEqual(await look(page, sent[1].body!), { width: 2000, height: 1333, corners: ["red", "white", "white", "white"] });
+});
+
+test("MGT-158-AC13a a very long picture and a small photo go up as they are, and so does one that can't be decoded", { timeout: 120_000 }, async t => {
+  if (await skip(t)) return;
+  const { page, sent } = await open(t);
+  // At 2,000 pixels the first would be 270 wide. The second is an ordinary long screenshot.
+  const long = await picture(page, 1080, 8000), screen = await picture(page, 1080, 2400), small = turned(await picture(page, 1600, 1200), 6);
+  await pick(page, [jpg("長截圖.jpg", long), jpg("截圖.jpg", screen), jpg("小照片.jpg", small)]);
+  await gone(page, sent, 3);
+  assert.ok(sent[0].body!.equals(long), "still 1080 x 8000");
+  const { width, height } = await look(page, sent[1].body!); assert.deepEqual([width, height], [900, 2000]);
+  assert.ok(sent[2].body!.equals(small), "under 2,000 pixels and 512 KB nothing is written anew");
+  await page.evaluate(() => { HTMLImageElement.prototype.decode = () => Promise.reject(new Error("no")); });
+  const large = await picture(page, 3000, 2000);
+  await pick(page, [jpg("大照片.jpg", large)]); await gone(page, sent, 4);
+  assert.ok(sent[3].body!.equals(large)); assert.deepEqual(await alerts(page), []);
+});
+
+const refuse = (route: Route, reason: string) => route.fulfill({ status: 409, json: { ok: false, reason } });
+const retry = (page: Page) => page.getByRole("button", { name: "再試一次" });
+const submit = (page: Page) => page.locator('button[type="submit"]');
+const names = (page: Page) => rows(page).locator("b").allTextContents();
+const NOT_SAVED = "沒有存成功，請再試一次。";
+
+test("MGT-158-AC13a page 9 of 12 is refused: however often one tries again, the contract is never recorded with fewer pages than chosen", { timeout: 120_000 }, async t => {
+  if (await skip(t)) return;
+  const { page, sent, state } = await open(t);
+  const files = Array.from({ length: 12 }, (_, i) => pdf(`第 ${i + 1} 頁.pdf`, 1000 + i)), all = files.map(file => file.name);
+  let reason = "limit";
+  state.answer = (route, one) => reason && one.name === "第 9 頁.pdf" ? refuse(route, reason) : undefined;
+  await page.locator('input[type="date"]').fill("2026-12-22");
+  await pick(page, files); await gone(page, sent, 9);
+  for (const [turn, next] of ["busy", "failed", "invalid", "limit"].entries()) {
+    assert.deepEqual(await names(page), all, `after try ${turn + 1}`);
+    assert.deepEqual(await alerts(page), reason === "limit" ? [NOT_SAVED, LIMITS] : [NOT_SAVED]);
+    assert.equal(await rows(page).nth(8).getByRole("alert").textContent(), NOT_SAVED, "it stands in the row of page 9");
+    assert.ok(await submit(page).isDisabled());
+    reason = next;
+    await retry(page).click(); await gone(page, sent, 10 + turn);
+    assert.equal(sent.at(-1)!.name, "第 9 頁.pdf", "the refused page goes first");
+  }
+  assert.ok(await submit(page).isDisabled());
+  reason = "";
+  await retry(page).click(); await gone(page, sent, 17);
+  assert.deepEqual(sent.slice(13).map(one => one.name), all.slice(8));
+  assert.deepEqual(await alerts(page), []); assert.equal(await retry(page).count(), 0);
+  await submit(page).click(); await page.waitForFunction("window.refreshed");
+  const last = new Map(sent.filter(one => one.op === "put").map(one => [one.name, `staged-${one.id}`]));
+  assert.deepEqual(sent.filter(one => one.op === "record").map(one => one.ids), [all.map(name => last.get(name))], "one record, with all twelve in order");
+});
+
+test("MGT-158-AC13a at the server's limit, removing a file is enough to go on, whichever it is", { timeout: 120_000 }, async t => {
+  if (await skip(t)) return;
+  for (const removed of [0, 2]) {
+    const { page, sent, state } = await open(t), kept = new Set<string>();
+    // The server has room for two, as when files from another device wait there.
+    state.answer = (route, one) => {
+      if (one.op === "unstage") kept.delete(one.id!);
+      if (one.op !== "put" || kept.has(`staged-${one.id}`)) return undefined;
+      if (kept.size === 2) return refuse(route, "limit");
+      kept.add(`staged-${one.id}`); return undefined;
+    };
+    await page.locator('input[type="date"]').fill("2026-12-22");
+    const files = [1, 2, 3].map(n => pdf(`第 ${n} 頁.pdf`, 1000 + n));
+    await pick(page, files); await gone(page, sent, 3);
+    await retry(page).click(); await gone(page, sent, 4);
+    assert.deepEqual(await alerts(page), [NOT_SAVED, LIMITS]); assert.ok(await submit(page).isDisabled());
+    await rows(page).nth(removed).getByRole("button", { name: "移除" }).click();
+    await page.waitForFunction(() => document.querySelectorAll(".v3-paper-row").length === 2); await idle(page);
+    const left = files.map(file => file.name).filter((_, i) => i !== removed);
+    assert.deepEqual(await names(page), left);
+    assert.deepEqual(await alerts(page), []); assert.equal(await retry(page).count(), 0);
+    assert.deepEqual(sent.slice(4).map(one => one.op), removed === 0 ? ["unstage", "put"] : [], "a refused file isn't on the server, so removing it sends nothing");
+    assert.ok(await submit(page).isEnabled());
+  }
+});
+
+test("MGT-158-AC13a 「重拍」 after an uncertain upload never loses the page", { timeout: 120_000 }, async t => {
+  if (await skip(t)) return;
+  const { page, sent, state } = await open(t), photo = await picture(page, 1200, 1600);
+  state.answer = route => route.abort();
+  await pick(page, [jpg("第 1 頁.jpg", photo), jpg("第 2 頁.jpg", photo)]); await gone(page, sent, 1);
+  const again = () => rows(page).first().locator('input[type="file"]').setInputFiles(jpg("新的.jpg", photo));
+  // Busy: the server doesn't say whether it has the first picture, so that stays and can be taken again.
+  state.answer = route => refuse(route, "busy");
+  await again(); await gone(page, sent, 2);
+  assert.deepEqual(await names(page), ["第 1 頁.jpg", "第 2 頁.jpg"]); assert.deepEqual(await alerts(page), [NOT_SAVED]);
+  // Refused for good: the server doesn't have it, and the new picture takes its place.
+  state.answer = (route, one) => one.name === "第 1 頁.jpg" ? refuse(route, "limit") : undefined;
+  await again(); await gone(page, sent, 5);
+  assert.deepEqual(await names(page), ["新的.jpg", "第 2 頁.jpg"]); assert.deepEqual(await alerts(page), []);
+  assert.deepEqual(sent.map(one => one.name), ["第 1 頁.jpg", "第 1 頁.jpg", "第 1 頁.jpg", "新的.jpg", "第 2 頁.jpg"]);
+  assert.equal(new Set(sent.slice(0, 3).map(one => one.id)).size, 1, "always the same request");
+});
+
+test("MGT-158-AC13a removing or refusing a file doesn't forget the ones an earlier page left on the server", { timeout: 120_000 }, async t => {
+  if (await skip(t)) return;
+  const { page, sent, state } = await open(t), mb = 1024 * 1024;
+  await pick(page, [pdf("舊 1.pdf", 1000), pdf("舊 2.pdf", 1001)]); await gone(page, sent, 2);
+  const left = sent.map(one => `staged-${one.id}`), saved = () => page.evaluate(() => Object.values(localStorage).flatMap(value => JSON.parse(value) as string[]));
+  assert.deepEqual(await saved(), left);
+  await page.reload(); await page.locator(".v3-paper-card > .btn.pri").click(); sent.length = 0;
+  // Over 10 MB nothing is sent, so nothing has been taken back yet when one file is removed.
+  await pick(page, [pdf("新 1.pdf", 6 * mb), pdf("新 2.pdf", 6 * mb)]); await page.getByRole("alert").waitFor(); await idle(page);
+  state.answer = (route, one) => one.id === left[1] ? refuse(route, "busy") : undefined;
+  await rows(page).first().getByRole("button", { name: "移除" }).click(); await gone(page, sent, 1);
+  assert.deepEqual(sent.map(one => [one.op, one.op === "put" ? one.name : one.id]), [["unstage", left[0]], ["unstage", left[1]], ["put", "新 2.pdf"]]);
+  const second = `staged-${sent[2].id}`;
+  assert.deepEqual(await saved(), [left[1], second], "the one that is still there is remembered");
+  state.answer = () => undefined;
+  await pick(page, [pdf("新 3.pdf", 1002)]); await gone(page, sent, 2);
+  assert.deepEqual(sent.slice(3).map(one => [one.op, one.op === "put" ? one.name : one.id]), [["unstage", left[1]], ["put", "新 3.pdf"]]);
+  assert.deepEqual(await saved(), [second, `staged-${sent.at(-1)!.id}`]);
 });
 
 test("MGT-158-AC13a an upload that stops halfway goes on where it stopped, and a page closed halfway leaves nothing in the way", { timeout: 120_000 }, async t => {
