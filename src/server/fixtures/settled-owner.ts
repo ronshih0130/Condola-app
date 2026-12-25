@@ -49,7 +49,7 @@ export const owns = (property: string, owner: string, from = "2020-01-01") =>
   query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,$4)", [ORG_ID, property, owner, from]);
 
 export type Home = { property: string; unit: string; owner: string; lease: string; tenant: string };
-type HomeInput = { /** Agreed, and received unless `received` says less. */ deposit?: number; received?: number; /** null: nobody chose who keeps deposits. */ keeper?: "company" | "owner" | null; owner?: string | null; fee?: Fee; property?: string };
+type HomeInput = { /** Agreed, and received unless `received` says less. */ deposit?: number; received?: number; /** null: nobody chose who keeps deposits, and the deposit was recorded before the company used that setting. */ keeper?: "company" | "owner" | null; owner?: string | null; fee?: Fee; property?: string };
 export async function settledHome({ deposit = 40000, received = deposit, keeper = "company", owner, fee = TEN, property }: HomeInput = {}): Promise<Home> {
   const place = property ?? await insert("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei')", [ORG_ID, `Synthetic ${randomUUID().slice(0, 8)}`]);
   const id = owner === undefined ? await newOwner(fee) : owner;
@@ -63,9 +63,14 @@ export async function settledHome({ deposit = 40000, received = deposit, keeper 
   const tenant = await insert("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic tenant',true)", [ORG_ID]);
   await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, tenant]);
   const home = { property: place, unit, owner: id ?? "", lease, tenant };
-  if (received) await receiveDeposit(home, received);
+  // Today nothing is recorded without a keeper. Such a receipt is one from before: the setting was off, and the database stored its default.
+  if (received && keeper === null && !property) {
+    await custodianSetting(false);
+    try { await receiveDeposit(home, received); } finally { await custodianSetting(true); }
+  } else if (received) await receiveDeposit(home, received);
   return home;
 }
+const custodianSetting = (on: boolean) => query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('b135b_custodian_settings',$2::boolean) WHERE id=$1", [ORG_ID, on]);
 export async function receiveDeposit(x: Home, amount: number) {
   const answer = await receiptAction(staff, async () => ({ action: "record", form: { requestId: randomUUID(), leaseId: x.lease, amountMinor: cents(amount), receivedOn: "2026-01-01" } }));
   assert.equal(answer.status, "saved", JSON.stringify(answer));
@@ -89,9 +94,9 @@ export type Raw = { settlementId: string; revision: number; draft: { versionNo: 
   ownerReport?: { hasOwner: boolean; keeper?: string; ask?: string | null; parts?: boolean; openRent?: boolean; open: OpenRent[];
     counts: { lineId: string; months: string[]; direct: boolean; waitingMinor: string }[] } };
 /** The gateway's own answer: what the page is built from. */
-export const raw = (x: Home, kind = "staff") => svc(staff.userId, async client => {
+export const raw = (x: Home, who: Session = staff) => svc(who.userId, async client => {
   await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)", [ORG_ID]);
-  return (await client.query<{ r: Raw }>("SELECT app.b011_view($1,$1,'live',$2,$3,$4) AS r", [ORG_ID, staff.sessionId, kind, x.lease])).rows[0].r;
+  return (await client.query<{ r: Raw }>("SELECT app.b011_view($1,$1,'live',$2,$3,$4) AS r", [ORG_ID, who.sessionId, who.kind, x.lease])).rows[0].r;
 });
 /** What is still to be refunded (above 0) or still owed by the tenant (below 0), with everything recorded so far. */
 export const left = async (x: Home) => { const p = (await raw(x)).position!; return whole(p.remainingRefundMinor) - whole(p.remainingTopupMinor); };

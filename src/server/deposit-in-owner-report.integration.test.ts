@@ -10,7 +10,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { StatementDocument } from "../components/statement-document";
 import { makeT } from "../i18n";
 import { decideOwnerPayment, ownerPendingPayments } from "./b062-owner-payments";
-import { selectOwnerAccount, setOwnerPaymentFlags, syntheticOwner } from "./b062-owner-payments.test.fixture";
+import { decisionSession, selectOwnerAccount, setOwnerPaymentFlags, syntheticOwner } from "./b062-owner-payments.test.fixture";
 import { query, svc, tx } from "./db";
 import { DEPOSIT_BILLS_FLAG, finalizeSettlement } from "./deposit-settlement";
 import { confirmPayment, dbCodeOf } from "./domain";
@@ -45,6 +45,14 @@ async function sentHome(more: Parameters<typeof settledHome>[0] = {}, part: "com
   const s = await settlement(x); await s.take(rent, power); await s.type("repair", 3000, part); saved(await s.send());
   return { x, s, rent, power };
 }
+/** The tenant of this home, with a login. */
+async function tenantLogin(x: Home): Promise<Session> {
+  const user = randomUUID();
+  await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [user, `${user}@example.invalid`]);
+  await db.query("INSERT INTO profiles(id,display_name) VALUES($1,'Synthetic') ON CONFLICT(id) DO NOTHING", [user]);
+  await db.query("UPDATE contacts SET user_id=$1 WHERE id=$2", [user, x.tenant]);
+  return { ...await decisionSession(db, user, "tenant"), leaseId: x.lease };
+}
 /** Another lease of the same house whose tenant pays `amount` of rent today. */
 async function neighbour(x: Home, amount: number) {
   const other = await settledHome({ property: x.property, owner: x.owner, deposit: 0 }); await bill(other, m.now, ["rent", amount]); await pays(other, amount, m.today); return other;
@@ -53,10 +61,14 @@ const spend = (x: Home, amount: number) => createExpense(staff, { propertyId: x.
 const openRent = async (x: Home) => (await raw(x)).ownerReport!.open.map(row => [row.ownerId, Number(row.rentMinor) / 100, Number(row.netMinor) / 100]);
 
 test("case 1: rent with its fee, electricity without one, the company's repair not at all; it counts once", async () => {
-  const { x } = await sentHome();
+  const owner = await syntheticOwner(db, ORG_ID, "Synthetic owner of case 1"); await setFee(owner.contact, TEN);
+  const { x } = await sentHome({ owner: owner.contact });
   assert.deepEqual(await issue(x.owner, m.now), [20000, 1200, 2000, 0, 19200]); assert.equal(await left(x), 15800);
   assert.deepEqual(await issue(x.owner, m.next), NOTHING);
-  assert.equal((await raw(x, "owner")).ownerReport, undefined); assert.equal((await raw(x, "tenant")).ownerReport, undefined);
+  // Each with a login of their own: the gateway refuses staff who ask as somebody else.
+  for (const reader of [owner.session, await tenantLogin(x)]) {
+    const seen = await raw(x, reader); assert.equal(seen.settlementId, (await raw(x)).settlementId, reader.kind); assert.equal(seen.ownerReport, undefined, reader.kind);
+  }
 });
 
 test("case 2, 2b: a deposit that doesn't cover everything pays the owner's lines first; the rest, paid later, is the company's repair", async () => {
@@ -340,7 +352,7 @@ test("rule 12: every typed line is asked for as soon as the deductions are more 
   await s.change("lamp", 1000, "owner"); await s.change("door", 1500, "company"); saved(await s.send()); await topUp(x, 500, m.today); assert.deepEqual(await counted(x), {}, "the company's line is the last");
 });
 
-const marks = async (x: Home) => (await ownerReportMarks(staff, m.now)).rent.filter(row => row.leaseId === x.lease).map(row => Number(row.netMinor) / 100);
+const marks = async (x: Home) => (await ownerReportMarks(staff, m.now)).rent!.filter(row => row.leaseId === x.lease).map(row => Number(row.netMinor) / 100);
 const collect = async (x: Home, net: number, requestId: string = randomUUID()) =>
   (await collectSettledRent(staff, { settlementId: (await raw(x)).settlementId, ownerId: x.owner, netMinor: String(net * 100), collectedOn: m.today, note: "Synthetic", requestId })).state;
 test("記錄已收取: the whole rest once; no later report takes it again, and a new correction starts from there", async () => {
