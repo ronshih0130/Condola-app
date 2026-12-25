@@ -20,6 +20,7 @@ import {
   type Time,
 } from "./repair-approval-rules";
 import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
+import type { Client } from "pg";
 import type { Session } from "./types";
 import { assertEnhancedVendorMutation } from "./vendor-repair";
 
@@ -364,13 +365,14 @@ export const MANAGER_APPROVAL_LIST_SQL = `SELECT coalesce(jsonb_agg(to_jsonb(a))
  WHERE r.is_current) a`;
 
 /** Rendering hint only. Gateways independently recheck the registered control. */
-export async function repairApprovalsEnabled(orgId: string): Promise<boolean> {
-  return (await repairApprovalPanelPolicy(orgId)).approvals;
+export async function repairApprovalsEnabled(orgId: string, held?: Client): Promise<boolean> {
+  return (await repairApprovalPanelPolicy(orgId, false, held)).approvals;
 }
 
-export async function repairApprovalPanelPolicy(orgId: string, includeVendorEstimates = false) {
+/** `held`: the caller's open transaction, so that it doesn't wait for a second connection. */
+export async function repairApprovalPanelPolicy(orgId: string, includeVendorEstimates = false, held?: Client) {
   assertIdentifiers(orgId);
-  return withClient(async (client) => {
+  const read = async (client: Client) => {
     const row = await maybe<{ enabled: boolean; estimates?: boolean }>(client,
       "SELECT coalesce((SELECT o.feature_flags->'repair_approvals'='true'::jsonb"
       + " AND f.value->'enabled'='true'::jsonb"
@@ -386,5 +388,6 @@ export async function repairApprovalPanelPolicy(orgId: string, includeVendorEsti
         + " FROM public.organizations o CROSS JOIN public.platform_settings f"
         + " WHERE o.id=$1::uuid AND f.key='vendor_estimates'),false) AS estimates" : ""), [orgId]);
     return { approvals: row?.enabled === true, estimates: row?.enabled === true && row?.estimates === true };
-  });
+  };
+  return held ? read(held) : withClient(read);
 }

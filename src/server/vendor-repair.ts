@@ -9,7 +9,7 @@ import { assertIdentifiers } from "./repair-approval-rules";
 import { maybe, svc, tx } from "./db";
 import { insertPostedRepairExpense } from "./expenses";
 import { lockOwnerMonths } from "./owner-open-month";
-import { FlowError } from "./errors";
+import { FlowError, mapDbError } from "./errors";
 import { loadOrgCountry } from "./org-country";
 import { assertPerm, can, canTicketPhotos } from "./perms";
 import { admitTicketArchiveAncestry } from "./record-archive-admission";
@@ -196,16 +196,17 @@ export function vendorJobUrl(origin: string, token: string) {
   return `${portalInviteOrigin(origin)}${vendorJobPath(token)}`;
 }
 
-export async function orgVendorDispatchPolicy(orgId: string) {
-  const row = await svc(null, (client) =>
+/** `held`: the caller's open transaction. A second connection beside it can wait forever; a failed read is reported as `svc` reports it. */
+export async function orgVendorDispatchPolicy(orgId: string, held?: Client) {
+  const read = (client: Client) =>
     maybe<{ environment: string; plan_tier: string; feature_flags: unknown; vendor_link: unknown }>(
       client,
       `SELECT environment::text, plan_tier::text, feature_flags,
               (SELECT value FROM platform_settings WHERE key = 'vendor_link') AS vendor_link
          FROM organizations WHERE id = $1`,
       [orgId],
-    ),
-  );
+    );
+  const row = await (held ? read(held).catch((error) => { throw mapDbError(error); }) : svc(null, read));
   return {
     dispatch: Boolean(row && vendorDispatchEnabled({
       environment: row.environment, planTier: row.plan_tier, featureFlags: row.feature_flags,
@@ -214,8 +215,8 @@ export async function orgVendorDispatchPolicy(orgId: string) {
   };
 }
 
-export async function orgVendorDispatchEnabled(orgId: string) {
-  return (await orgVendorDispatchPolicy(orgId)).dispatch;
+export async function orgVendorDispatchEnabled(orgId: string, held?: Client) {
+  return (await orgVendorDispatchPolicy(orgId, held)).dispatch;
 }
 
 export async function currentRepairVersionId(client: Client, orgId: string, ticketId: string) {
@@ -969,7 +970,7 @@ export async function submitVendorReportOn(client: Client, opened: OpenJob, toke
     if (job.reported_at) return;
     const ticket = lockedTicket ?? await loadTicket(client, job.ticket_id, job.org_id);
     if (!ticket || !reportableTicket(ticket.status)) throw new FlowError("errors.notFound");
-    if (await orgVendorDispatchEnabled(job.org_id) && await repairApprovalsEnabled(job.org_id)) {
+    if (await orgVendorDispatchEnabled(job.org_id, client) && await repairApprovalsEnabled(job.org_id, client)) {
       const versionId = await currentRepairVersionId(client, job.org_id, job.ticket_id);
       if (!versionId || !(await repairDispatchAllowed(client, job.org_id, versionId))) {
         throw new FlowError("errors.forbidden");
