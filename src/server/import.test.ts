@@ -863,7 +863,7 @@ function testXlsx(sheet: string, shared?: string): Uint8Array {
   return Buffer.concat([...locals, directory, end]);
 }
 
-// MGT-222: openpyxl writes every character outside ASCII as its number; other programs only the rare ones.
+// MGT-186-AC1: openpyxl writes every character outside ASCII as its number; other programs only the rare ones.
 const inlineCell = (text: string) => testXlsx(`<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${text}</t></is></c></row></sheetData></worksheet>`);
 const oneCell = async (text: string) => (await readSpreadsheet("one.xlsx", inlineCell(text))).rows[0][0];
 
