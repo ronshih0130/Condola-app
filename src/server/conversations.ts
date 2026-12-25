@@ -15,6 +15,8 @@ export type ConversationMessage = {
   id: string; body: string | null; at: string; mine: boolean;
   /** null: a tenant's own message (the time is enough) or a system line. */
   from: string | null; roommate: boolean; timezone: string;
+  /** Staff reads only: somebody of the company wrote it, whoever that was. */
+  company?: boolean;
 };
 export type ConversationHead = { leaseId: string; tenants: string[]; place: string };
 export type ConversationRow = { id: string; tenants: string[]; place: string; preview: string | null; waiting: boolean };
@@ -78,7 +80,7 @@ export async function conversationMessages(session: Session, threadId: string): 
     : many<ConversationMessage>(client,
       `SELECT m.id::text, m.body, ${AT} AS at, m.sender_user_id IS NOT DISTINCT FROM $3::uuid AS mine,
               CASE WHEN m.sender_member_id IS NOT NULL THEN coalesce(nullif(s.display_name, ''), o.name) ELSE c.display_name END AS "from",
-              false AS roommate, ${ZONE} AS timezone
+              false AS roommate, m.sender_member_id IS NOT NULL AS company, ${ZONE} AS timezone
          FROM messages m JOIN organizations o ON o.id = m.org_id
          LEFT JOIN contacts c ON c.org_id = m.org_id AND c.id = m.sender_contact_id
          LEFT JOIN profiles s ON s.id = m.sender_user_id

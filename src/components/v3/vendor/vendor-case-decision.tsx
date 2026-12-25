@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useId, useRef, useState } from "react";
+import React, { useId, useRef, useState, type ReactNode } from "react";
 import type { Locale } from "../../../i18n";
 import { vendorCaseCopy } from "../../../i18n/lanes/brand-v3-vendor-case";
 import { createDecisionController } from "./vendor-case-controller";
@@ -13,7 +13,8 @@ export function ReloadButton({ label }: { label: string }) {
 }
 
 /** Shared decision controls: acceptance form only on the accept stage; the same decline button and sheet on both. */
-export function CaseDecision(props: { locale: Locale; token: string; stage: string; presetDate: string | null; scheduledOn: string | null }) {
+export function CaseDecision(props: { locale: Locale; token: string; stage: string; presetDate: string | null; scheduledOn: string | null;
+  /** A sentence right above the buttons (4.0). */ lead?: ReactNode }) {
   const copy = vendorCaseCopy(props.locale);
   const id = useId();
   const sheet = useRef<HTMLDialogElement>(null);
@@ -55,6 +56,7 @@ export function CaseDecision(props: { locale: Locale; token: string; stage: stri
         min={props.scheduledOn ?? undefined} required={props.presetDate !== null}
         aria-describedby={`${id}-due-help`} onChange={event => { setDate(event.target.value); setFailed(null); }} />
       <p className="v-case-help" id={`${id}-due-help`}>{copy.dueHelp}</p>
+      {props.lead}
       {failure("accepted")}
       <button type="submit" className="v-token-primary v-case-block" disabled={pending !== null} aria-busy={pending === "accepted"}>{copy.accept}</button>
       {declineButton}

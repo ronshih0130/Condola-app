@@ -9,6 +9,8 @@ import { conversationCopy } from "@/i18n/lanes/brand-v3-messages";
 import { conversationHead, conversationMessages } from "@/server/conversations";
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
+import { pageBrandV4 } from "@/server/brand-v4";
+import { ConversationV4 } from "@/components/v4/messages";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +29,7 @@ export default async function ThreadPage({
   const head = await conversationHead(session, id);
   if (!head) notFound();
   const messages = await conversationMessages(session, id);
+  if (await pageBrandV4(session.orgId)) return <ConversationV4 id={id} head={head} messages={messages} locale={session.locale} error={query.error} action={actionMessage} />;
   const place = displaySampleName(head.place);
   return (
     <>
