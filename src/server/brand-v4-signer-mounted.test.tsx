@@ -129,10 +129,10 @@ test("4.0 簽署: four steps, and stopping takes a second press, at 390 px and o
       await page.getByText("按下確認後，此份線上簽署會停止，其他簽署人也無法繼續線上簽署。").waitFor(); await page.getByText("請與測試管理公司約定紙本簽約的時間。").waitFor(); assert.deepEqual(await calls(page), []);
       assert.equal(await page.evaluate(() => document.activeElement?.tagName), "H1");
       if (shots) await page.screenshot({ path: `${shots}/${name}-stop.png`, fullPage: true });
-      await page.getByRole("button", { name: "返回線上簽署" }).click();
+      await page.waitForTimeout(650); await page.getByRole("button", { name: "返回線上簽署" }).click();
       await page.getByRole("heading", { level: 1, name: "測試管理公司邀請你簽署租約" }).waitFor(); assert.deepEqual(await calls(page), []);
       assert.equal(await page.evaluate(() => document.activeElement?.tagName), "H1", "back at the step, its heading has the focus");
-      await stop(); await refuseNext(page); await page.waitForTimeout(650); await go.click();
+      await page.waitForTimeout(650); await stop(); await refuseNext(page); await page.waitForTimeout(650); await go.click();
       await page.getByRole("alert").filter({ hasText: "沒有存成功，請再試一次。" }).waitFor();
       await go.click(); await go.waitFor({ state: "detached" });
       assert.deepEqual(await calls(page), ["object", "object"]); assert.deepEqual(errors, []); await page.close();
@@ -155,21 +155,32 @@ test("4.0 簽署: four steps, and stopping takes a second press, at 390 px and o
       assert.deepEqual(ownErrors, []); await own.close();
     });
     await t.test(`${name}: the second press of a double press neither agrees nor stops`, async () => {
+      let shared = 0;
       for (const party of ["t", "o", "m"]) {
         const { page, errors } = await open(viewport, party), button = (label: string) => page.getByRole("button", { name: label });
         const agree = button("同意並開始簽署"), object = button("不同意，改為紙本簽約"), go = button("確認改為紙本簽約"), back = button("返回線上簽署");
-        await agree.waitFor(); const under = (await agree.boundingBox())!;
+        await agree.waitFor(); const under = (await agree.boundingBox())!, first = (await object.boundingBox())!;
         await object.click(); const over = (await back.boundingBox())!;
+        // 不同意 pressed twice opens the stop step and leaves it open, also where 返回 lies under the second press.
+        await page.waitForTimeout(650); await back.click(); await page.waitForTimeout(650);
+        const from = Math.max(first.y, over.y), to = Math.min(first.y + first.height, over.y + over.height), left = Math.max(first.x, over.x), right = Math.min(first.x + first.width, over.x + over.width);
+        if (to - from > 2 && right - left > 2) shared++;
+        await page.mouse.dblclick(...(to - from > 2 && right - left > 2 ? [(left + right) / 2, (from + to) / 2] as const : [first.x + first.width / 2, first.y + first.height / 2] as const), { delay: 20 });
+        await page.waitForTimeout(150); assert.equal(await go.count(), 1, `${party}: 不同意 pressed twice leaves the stop step open`); assert.deepEqual(await calls(page), []);
+        await page.waitForTimeout(650);
         // Where 返回 lies over 同意, press twice as a hand does it.
         const top = Math.max(under.y, over.y), bottom = Math.min(under.y + under.height, over.y + over.height);
         if (party === "t") assert.ok(bottom - top > 2, "the two buttons share a place, or this proves nothing");
-        if (bottom - top > 2) { await page.mouse.dblclick(over.x + over.width / 2, (top + bottom) / 2, { delay: 20 }); await page.waitForTimeout(150); assert.deepEqual(await calls(page), [], `${party}: 返回 pressed twice`); await object.click(); }
+        if (bottom - top > 2) { await page.mouse.dblclick(over.x + over.width / 2, (top + bottom) / 2, { delay: 20 }); await page.waitForTimeout(150); assert.deepEqual(await calls(page), [], `${party}: 返回 pressed twice`); await page.waitForTimeout(650); }
+        else { await back.click(); await page.waitForTimeout(650); }
+        await object.click();
         // Wherever the buttons are: whatever comes at once is not meant.
         await go.click(); await page.waitForTimeout(150); assert.deepEqual(await calls(page), [], `${party}: 確認 at once after 不同意`);
-        await back.click(); await agree.click(); await page.waitForTimeout(150); assert.deepEqual(await calls(page), [], `${party}: 同意 at once after 返回`);
+        await page.waitForTimeout(650); await back.click(); await agree.click(); await page.waitForTimeout(150); assert.deepEqual(await calls(page), [], `${party}: 同意 at once after 返回`);
         await page.waitForTimeout(650); await agree.click(); await button("確認").waitFor(); assert.deepEqual(await calls(page), ["consent", "email"], `${party}: a press of its own agrees`);
         assert.deepEqual(errors, []); await page.close();
       }
+      t.diagnostic(`${name}: 返回 lies under 不同意 for ${shared} of 3 parties`);
     });
   }
 });
