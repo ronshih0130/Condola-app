@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { LocaleProvider } from "@/components/locale";
 import { leaseAccountsV4, SettingsV4, type PayeeV4, type SettingsDataV4, type SettingsQueryV4 } from "@/components/v4/settings";
+import { NoPermissionV4 } from "@/components/v4/no-permission";
 import type { PayeeAccount } from "@/server/payee-rules";
 
 (globalThis as { React?: typeof React }).React = React;
@@ -24,6 +25,7 @@ test("Brand 4.0 規則與資料：匯款資訊在最前面，表單按了才打�
   assert.deepEqual(order, [...order].sort((a, b) => a - b)); assert.ok(order[0] > 0);
   assert.match(page, /屋主帳戶・陳美玲/); assert.match(page, /24 份使用公司預設帳戶，1 份另外指定/); assert.match(page, /隱私權政策，2026\/12\/22 09:10，陳安禾/);
   assert.match(page, /統編<\/dt><dd[^>]*>00000000/); assert.match(page, /href="\/m\/notify"/);
+  assert.match(page, /data-field="showPhone"[^]*屋主仍可下載已簽署的租約，內含租客資料。/); // DECISIONS 1
   assert.doesNotMatch(page, /<form|安和公寓/);
   assert.doesNotMatch(show({}, {}, false), /身分證件照片保存期限/);
   assert.doesNotMatch(show({ open: "keep" }, {}, false), /idv-retain-days/);
@@ -74,7 +76,8 @@ test("Brand 4.0 規則與資料：一段讀不到時只有那一段說明，其�
 test("Brand 4.0 規則與資料、無法查看：權限檢查後才讀開關，關閉時頁面和現在相同", () => {
   const settings = readFileSync("src/app/m/settings/page.tsx", "utf8"), denied = readFileSync("src/app/m/noperm/page.tsx", "utf8");
   assert.ok(settings.indexOf("pageBrandV4(session.orgId)") > settings.indexOf('"settings.edit"')); assert.match(settings, /if \(v3 && await pageBrandV4\(session\.orgId\)\) \{/);
-  assert.match(denied, /if \(v3\) \{\n\s+if \(await pageBrandV4\(session\.orgId\)\) return <NotificationDeniedV4/);
+  assert.match(denied, /if \(v3\) \{\n\s+if \(await pageBrandV4\(session\.orgId\)\) return <NoPermissionV4/);
+  assert.match(renderToStaticMarkup(<NoPermissionV4 locale="zh-TW" homeHref="/m/tickets" />), /<h1[^>]*>你無法查看此頁<\/h1>\s*<p>[^<]+<\/p><a class="b4-btn" href="\/m\/tickets">/);
   const page = readFileSync("src/components/v4/settings-page.tsx", "utf8");
   assert.match(page, /startsWith\("NEXT_"\)\) throw error/, "a redirect is not a failed part");
 });

@@ -70,5 +70,6 @@ export function OwnerViewV4({ locale, privacy }: { locale: Locale; privacy: Owne
   return <OwnerViewSwitches locale={locale} privacy={privacy} draw={(state, toggle) => <div className="b4-set-see" aria-busy={state.saving ? true : undefined} data-testid="owner-view">
     {rows.map(([field, label, sub]) => <label className="b4-ck" key={field}><input type="checkbox" data-field={field} checked={state.shown[field]} aria-disabled={state.saving ? true : undefined} onChange={() => void toggle(field)} />
       <span>{label}<span className="b4-help b4-line">{sub}</span></span></label>)}
-    {state.error ? <p className="b4-err" role="alert">{v.saveFailed}</p> : null}</div>} />;
+    {state.error ? <p className="b4-err" role="alert">{v.saveFailed}</p> : null}
+    <p className="b4-m">{brandV4SettingsCopy(locale).ownerLease}</p></div>} />;
 }
