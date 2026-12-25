@@ -9,7 +9,7 @@ import type { ImportResult } from "@/server/owner-import";
 import { ResponsiveList } from "../v3/m/responsive-list";
 
 type Encoding = "auto" | "utf-8" | "big5";
-export type ImportRowV4 = { line: number; problem: boolean; /** Only the question above is open: no mistake in the file. */ ask: boolean; ok: boolean; status: string; reasons: string[]; property: string; space: string; tenant: string; rent: string };
+export type ImportRowV4 = { line: number; problem: boolean; /** Only the question above is open: no mistake in the file. */ ask: boolean; ok: boolean; status: string; /** It can be imported, but the lease goes to another property than the file says. */ notice: string; reasons: string[]; property: string; space: string; tenant: string; rent: string };
 export type ImportQuestionV4 = { id: string; name: string; text: string; note: string; other: boolean; yes: () => void; no: () => void };
 /** What the wizard knows and does. It keeps every rule; this file only draws it. */
 export type ImportViewV4 = {
@@ -69,6 +69,7 @@ export function ImportV4({ view: v }: { view: ImportViewV4 }) {
     if (v.busy) return frame(<>{steps}<h1 className="b4-h1" aria-live="polite">{heading}</h1><p>{c.whole}</p><p className="b4-m num" role="status" data-testid="import-progress">{v.progress}</p></>);
     const groups = [{ id: "bad", title: t("im_problem"), rows: v.list.filter(row => row.problem) }, { id: "ok", title: v.checked ? t("im_can") : t("im_pre_h"), rows: v.list.filter(row => !row.problem) }].filter(group => group.rows.length);
     const why = (row: ImportRowV4) => row.reasons.length ? row.reasons.map((reason, n) => <span key={n} className={`b4-line b4-st ${row.ask ? "warn" : row.problem ? "danger" : "mute"}`}>{reason}</span>) : null;
+    const notice = (row: ImportRowV4) => row.notice ? <span className="b4-line b4-st warn" data-testid="import-row-notice">{row.notice}</span> : null;
     const place = (row: ImportRowV4) => [row.property, row.space].filter(Boolean).join(" ") || t("im_blank");
     return frame(<>
       {back(t("im_s2"), 1)}{steps}
@@ -86,11 +87,11 @@ export function ImportV4({ view: v }: { view: ImportViewV4 }) {
       {groups.length ? <ResponsiveList className="b4-leases-list" enabled wide={<div className="v3-wide-only"><table className="b4-tb b4-imp-tb" data-testid="import-preview-table"><thead><tr>
         {[t("im_source_line"), t("im_col_status"), t("im_col_property"), t("im_col_space"), t("im_col_tenant"), t("im_col_rent")].map((name, n) => <th key={name} scope="col" className={n === 5 ? "r" : undefined}>{name}</th>)}</tr></thead>
         <tbody>{groups.flatMap(group => group.rows).map(row => <tr key={row.line} data-testid="import-issue-row" data-line={row.line} data-problem={row.problem || undefined}>
-          <td className="num">{row.line}</td><td>{why(row) ?? <span className={`b4-st ${row.ok ? "ok" : "mute"}`}>{row.status}</span>}</td><td>{row.property || t("im_blank")}</td><td>{row.space || t("im_blank")}</td><td>{row.tenant || t("im_blank")}</td><td className="r num">{row.rent || t("im_blank")}</td></tr>)}</tbody></table>
+          <td className="num">{row.line}</td><td>{why(row) ?? <span className={`b4-st ${row.ok ? "ok" : "mute"}`}>{row.status}</span>}{notice(row)}</td><td>{row.property || t("im_blank")}</td><td>{row.space || t("im_blank")}</td><td>{row.tenant || t("im_blank")}</td><td className="r num">{row.rent || t("im_blank")}</td></tr>)}</tbody></table>
         {download()}</div>}>
         <div className="v3-narrow-only">{groups.map(group => <section key={group.id} aria-labelledby={`b4-imp-${group.id}`}><div className="b4-lease-h"><h2 id={`b4-imp-${group.id}`} className="b4-h2">{group.title}</h2>{group.id === "bad" ? download() : null}</div>
           <ul className="b4-list">{group.rows.map(row => <li key={row.line} data-testid="import-card-row" data-line={row.line}><div><b>{place(row)}</b><span className="b4-m b4-line">{row.tenant || t("im_blank")}{c.comma}{t("im_col_rent")} {row.rent || t("im_blank")}</span>
-            {why(row) ?? (row.ok ? null : <span className="b4-line b4-m">{row.status}</span>)}</div><span className="b4-m num b4-imp-line">{c.row(row.line)}</span></li>)}</ul></section>)}</div>
+            {why(row) ?? (row.ok ? null : <span className="b4-line b4-m">{row.status}</span>)}{notice(row)}</div><span className="b4-m num b4-imp-line">{c.row(row.line)}</span></li>)}</ul></section>)}</div>
       </ResponsiveList> : null}
       {v.refused ? null : <p className="b4-m">{v.problems ? c.preview : c.first}</p>}
       {v.retry ? <div className="b4-imp-run"><button type="button" className="b4-btn pri wide" data-testid="import-retry" onClick={v.run}>{t("im_retry")}</button></div>
