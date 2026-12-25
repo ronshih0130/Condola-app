@@ -21,6 +21,7 @@ import { FlowError } from "./errors";
 import { compareRepairMine, staffRepairTodayTurns, REPAIR_TODAY_MAX_PAGES, type RepairMatter, type StaffRepairTurns } from "./b3-repair-turns";
 import { repairDayNumber, repairWhy, todayRepairRows, type TodayRepairRow, type TodayRepairs } from "./b3-today-repairs";
 import { remindersNotSentAllowed } from "./reminders-not-sent";
+import { withEndedBills } from "./today-ended-bills";
 import type { Session } from "./types";
 import type { PaymentTurnMatter, StaffPaymentTurns } from "./b3-payment-turns";
 import type { RentalTurnRow, StaffRentalTurns } from "./b3-rental-turns";
@@ -286,6 +287,8 @@ function readers() {
     "./b077-today-snooze": { readTodaySnoozes: () => assert.fail("default snooze reader"), snoozeCandidates: () => [] },
     // MGT-169-AC5 (harness only): like snoozes, only the default deps read the no-bill notice.
     "./b169-bills": { todayBillsNotice: () => assert.fail("default no-bill reader") },
+    // MGT-157-AC15 (harness only): only the default deps read what leases that are over add.
+    "./today-ended-bills": { readEndedBills: () => assert.fail("default ended bills reader"), withEndedBills },
     "./reminders-not-sent": { remindersNotSentAllowed, remindersNotSentTurn: () => assert.fail("default reminders reader") },
   }) as typeof import("./today-v3");
 }

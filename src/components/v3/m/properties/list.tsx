@@ -24,7 +24,7 @@ export function propertiesListHref(input: PropertyListInput = {}) {
   return `/m/properties${p.size ? `?${p}` : ""}`;
 }
 
-/** 招租中 when nothing is let; otherwise 出租中, with 即將到期 first when an active lease ends within 60 days. */
+/** 待出租 when nothing is let (MGT-231-AC2); otherwise 出租中, with 即將到期 first when an active lease ends within 60 days. */
 export function propertyStatusLabels(row: Pick<PropertyListRow3, "occupied" | "endingSoon">, locale: Locale) {
   const c = propertyCopy(locale);
   if (row.occupied <= 0) return [c.vacant];

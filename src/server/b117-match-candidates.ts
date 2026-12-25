@@ -115,6 +115,14 @@ const withRentedTodayEdits = once("rented today", [
 // Spec-Change: 今天's old reader has a fixed order for leases with the same home and room, as today-page-load.ts has: by id. Nothing else changes.
 const withRentRollOrder = once("rent roll order", [["        ORDER BY p.name, space_label`,", "        ORDER BY p.name, space_label, l.id`,"]]);
 
+// Spec-Change: the property and room pages ask for the rents of their own home. Without a home the statement and its values are the same as before.
+const withRentRollHome = once("rent roll of one home", [
+  ["export async function rentRoll(session: Session) {", "export async function rentRoll(session: Session, propertyId?: string) {"],
+  ["        WHERE p.org_id = $1 AND p.archived_at IS NULL\n          AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL OR NOT EXISTS (",
+   "        WHERE p.org_id = $1 AND p.archived_at IS NULL${propertyId ? \" AND p.id = $2::uuid\" : \"\"}\n          AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL OR NOT EXISTS ("],
+  ["        ORDER BY p.name, space_label, l.id`,\n      [session.orgId],", "        ORDER BY p.name, space_label, l.id`,\n      propertyId ? [session.orgId, propertyId] : [session.orgId],"],
+]);
+
 // Spec-Change: MGT-202-AC5b — the list of rooms for a new lease gives a recorded move-out day as the last day, with the tenant's name. Only vacantRooms() changes.
 const withRoomFreeAfterMoveOut = once("room free after move-out", [
   [
@@ -138,7 +146,7 @@ const withRoomFreeAfterMoveOut = once("room free after move-out", [
 export const withQueriesEdits = (baseline: string) => [
   withB078QueriesEdits, withB124QueriesEdits, withB117QueriesEdits, withB079S0aQueriesEdits,
   withUx1207QueriesEdits, withCalc1bStatementQueriesEdits, withStatementVersionEdits,
-  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits, withFinishedRepairs, withRentRollOrder, withRoomFreeAfterMoveOut,
+  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits, withFinishedRepairs, withRentRollOrder, withRentRollHome, withRoomFreeAfterMoveOut,
 ].reduce((text, apply) => apply(text), baseline);
 
 export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [[
