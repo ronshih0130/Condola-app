@@ -322,6 +322,31 @@ test("OWN-37-AC3 S6: current lease metadata, completed date, final PDF pages and
   assert.doesNotMatch(paper, /線上簽署|final=1/);
 });
 
+test("TEN-60-AC2a: the tenant's and the owner's signing pages pass on whether the company takes paper contracts", async () => {
+  for (const paper of [true, false]) {
+    const SignerRoute3 = () => null, asked: string[] = [];
+    const route = { SignerRoute3, SignerPaper3: async () => null, signerPaperOpen3: async (org: string) => { asked.push(org); return paper; } };
+    const reads = { signerVoidedUI3: async () => null, signerCompletedUI3: async () => null, signerLeaseUI3: async () => ({ ...base, status: "pending_review" }) };
+    const { default: Owner } = compile("src/app/o/leases/[id]/esign/page.tsx", {
+      "@/server/esign/signer-ui": reads, "@/components/esign-signer-v3-route": route, "@/components/esign-signer-v3": ui, "@/components/esign-section": {},
+      "@/server/consent-gate": { requireCurrentConsent: async () => {} }, "@/server/session": { getSession: async () => ({ ...session, kind: "owner" }) },
+      "@/server/esign/access": { esignEnabled: () => true, esignAvailableFor: async () => true }, "@/server/esign/flow": { esignFlow: {} },
+    });
+    const { TenantLeaseV3Route } = compile("src/components/v3/tenant/lease-route.tsx", {
+      "../../../server/esign/signer-ui": reads, "../../esign-signer-v3-route": route, "../../esign-signer-v3": ui, "./lease": {}, "./handover-entry": {}, "../topup/entry": {},
+      "../../../server/b090-tenant-lease-repair": { tenantLeaseView: async () => ({ state: "ready", terms: {}, signedPdfs: [], money: { lease: { place: "信義路", firm: "公司" } } }) },
+      "../../first-period-summary": {}, "../../pdf-download-button": {},
+    });
+    const owner = (await Owner({ params: Promise.resolve({ id: base.leaseId }) })).props.children;
+    let tenant = TenantLeaseV3Route({ session: { ...session, locale: "zh-TW" }, leaseId: base.leaseId }).props.children;
+    tenant = await (tenant.props.children.type)(tenant.props.children.props);
+    for (const [shown, party] of [[owner, "o"], [tenant, "t"]] as const) {
+      assert.equal(shown.type, SignerRoute3); assert.equal(shown.props.party, party); assert.equal(shown.props.paper, paper, party);
+    }
+    assert.deepEqual(asked, [session.orgId, session.orgId]);
+  }
+});
+
 test("OWN-37-AC3 B1: globally completed/halted/expired signing opens lease files", async () => {
   for (const patch of [{ versionStatus: "completed" }, { halted: "objection" }, { expired: true }] as Partial<SignerView3>[]) {
     const d = deps([]); d.flow.signerView = async () => ({ ...base, ...patch });
@@ -388,7 +413,7 @@ test("S8 / OWN-37: optional RO-UNIT read errors hide the row; signed owner has n
 test("S5: approved PDF page indicator, read error and frame element order", () => {
   const presentation = elements(tree({ status: "pending_review" }, [])).find(n => n.props.onReview)!.props.presentation;
   for (const failed of [false, true]) {
-    const values = [["blob:synthetic"], failed, new Set([0]), true, 0];
+    const values = [0, 1, failed ? "failed" : "", { 0: 1.4 }, true, 0];
     const pdf = compile("src/components/esign-review.tsx", {
       "@/server/esign/actions": {}, react: { ...React, useState: () => [values.shift(), () => {}], useRef: () => ({ current: null }), useEffect() {} },
     });
@@ -400,6 +425,23 @@ test("S5: approved PDF page indicator, read error and frame element order", () =
   }
   const signature = render({ status: "pending_signature" });
   assert.ok(signature.indexOf(">清除<") < signature.indexOf("送出後無法修改。"));
+});
+
+test("TEN-60-AC2a: the signing page knows whether paper is another way from the switches it has already read; a failed read is no", async () => {
+  const paper = await import("../paper-contract-v3"), before = process.env.PAPER_CONTRACT_V3_ENABLED;
+  const open = (switches: () => unknown, v3 = true) => compile("src/components/esign-signer-v3-route.tsx", {
+    "../server/esign/actions-v3": {}, "../server/esign/signer-ui": {}, "./esign-signer-v3": ui, "../server/paper-contract-v3": paper,
+    "../server/brand-switches": { readBrandSwitches: async () => switches() }, "../server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
+  }).signerPaperOpen3("00000000-0000-4000-8000-000000000009") as Promise<boolean>;
+  try {
+    process.env.PAPER_CONTRACT_V3_ENABLED = "true";
+    assert.equal(await open(() => ({ paper: true })), true);
+    for (const value of ["true", 1, null]) assert.equal(await open(() => ({ paper: value })), false);
+    assert.equal(await open(() => undefined), false); assert.equal(await open(() => ({ paper: true }), false), false);
+    assert.equal(await open(() => { throw new Error("db"); }), false);
+    delete process.env.PAPER_CONTRACT_V3_ENABLED;
+    assert.equal(await open(() => ({ paper: true })), false);
+  } finally { if (before === undefined) delete process.env.PAPER_CONTRACT_V3_ENABLED; else process.env.PAPER_CONTRACT_V3_ENABLED = before; }
 });
 
 test("TEN-60 / OWN-37 S7: signing card is immediately after each home heading; the owner's is first in 待你處理", () => {

@@ -91,6 +91,17 @@ test("the note about a negative month stands where 3.0 has it, never for a minus
   assert.match(broken, /role="alert"/); assert.doesNotMatch(broken, /NT\$/);
   assert.match(html(<OwnerReportViewV4 locale="zh-TW" data={{ month: undefined, previous: undefined, next: undefined, reports: [] } as unknown as OwnerReportData} />), /尚無月報/);
 });
+test("MGT-236-AC7, AC12, AC15: what a move-out settlement adds has its own name, also as the only rent; what is taken back is said as in 3.0, never with the deposit", () => {
+  const rent = (more: object = {}) => ({ lines: [{ line_type: "rent", description: "測試公寓", amount: "6300000", ...more }] });
+  assert.doesNotMatch(view({}, rent()), /data-group="rent"/, "one ordinary row only repeats the sum");
+  assert.match(view({}, rent({ settled: "rent", month: "2026-12" })), /data-group="rent"[\s\S]*12 月租金（退租結算）/);
+  const text = view({ settledTaken: ["甲屋"], settledOpen: [{ property: "乙屋", rent: "300000", fee: true, taken: true }] });
+  const notes = [...text.matchAll(/data-testid="statement-settled-note">([^<]*)</g)].map(found => found[1]);
+  assert.equal(notes.length, 2); assert.match(notes[0], /^甲屋的退租結算已更正/); assert.match(notes[1], /^乙屋的退租結算已更正[\s\S]*NT\$3,000/); assert.doesNotMatch(notes.join(), /押金/);
+  assert.doesNotMatch(view(), /statement-settled-note/);
+  const back = view({ fee: "-30000", feeKind: "fixed", feePercentBp: null, feeReturned: "30000" }, { lines: [{ line_type: "management_fee", description: "fee", amount: "-30000" }] });
+  assert.equal(count(back, "管理費退回"), 1, "once, as the name of the line");
+});
 test("the home's report row shows the report's own amount, and none when the report can't be read", () => {
   const rows = [{ id: "s", ...S3 }, { id: "z", currency: "TWD", period_start: "2026-12-01", unavailable: true }] as unknown as React.ComponentProps<typeof OwnerReportRows>["rows"];
   const text = html(<OwnerReportRows rows={rows} month="2026-12" locale="zh-TW" />);

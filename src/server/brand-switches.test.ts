@@ -42,7 +42,7 @@ test("the 2.0, 3.0 and 4.0 switches cost one database read per page, however oft
     assert.deepEqual(await page.all(), expected);
     assert.equal(page.queries.length, 1);
     assert.deepEqual(page.queries[0].params, ["org-a"]);
-    assert.match(page.queries[0].sql, /^SELECT feature_flags -> 'brand_v2' AS v2, feature_flags -> 'brand_v3' AS v3, feature_flags -> 'brand_v4' AS v4 FROM public\.organizations WHERE id = \$1$/);
+    assert.match(page.queries[0].sql, /^SELECT feature_flags -> 'brand_v2' AS v2, feature_flags -> 'brand_v3' AS v3, feature_flags -> 'brand_v4' AS v4, feature_flags -> 'paper_contract_v3' AS paper FROM public\.organizations WHERE id = \$1$/);
   }
 });
 

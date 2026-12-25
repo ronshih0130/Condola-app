@@ -9,7 +9,7 @@ import type { loadProxyAcceptanceContext } from "@/server/b119-vendor-acceptance
 import { logServerError } from "@/server/errors";
 import type { loadTicketDocuments } from "@/server/gs32-vendor-docs";
 import type { joinEstimateAnswer } from "@/server/join-card";
-import { canTicketPhotos } from "@/server/perms";
+import { can, canTicketPhotos } from "@/server/perms";
 import { displaySampleName } from "@/server/sandbox-data";
 import type { Session } from "@/server/types";
 import { TicketDocumentsV3 } from "../v3/m/tickets/ticket-documents";
@@ -33,7 +33,7 @@ export async function StaffRepairRouteV4({ session, query, canWrite, canPost, re
   const manages = canWrite && session.kind === "staff" && ["admin", "manager"].includes(session.role ?? ""), progress = canWrite && await dailyOpsPanelEnabledForOrg(session.orgId, { v3: async () => true });
   const panel = progress && query.sheet === "progress" ? await brandRepairPanel(session, ticket.id, "progress").catch((error: unknown) => { logServerError("b057_repair_panel", error); return { state: "unavailable" as const }; }) : null;
   return <StaffRepairV4 detail={detail} relay={read.relay} dispatch={dispatch} visit={visit} visitFailed={visitRead.failed} visitNotice={read.visitNotice} lineNote={read.lineNote} reopenedNotes={read.reopenedNotes}
-    can={{ write: canWrite, post: canPost, photos: canTicketPhotos(session), progress }} uploadRecovery={read.uploadRecovery} savedExpense={read.savedExpense} booked={read.booked} query={query} nowIso={nowIso} locale={locale} calendar={session.calendar}
+    can={{ write: canWrite, post: canPost, photos: canTicketPhotos(session), progress, home: can(session, "props.view") }} uploadRecovery={read.uploadRecovery} savedExpense={read.savedExpense} booked={read.booked} query={query} nowIso={nowIso} locale={locale} calendar={session.calendar}
     answer={visit ? <VisitAnswer session={session} ticketId={ticket.id} visit={visit} phone={{ subject: ticket.title, vendor, nowIso }} /> : null}
     asks={<>{manages && !visitRead.failed && !visit?.choice ? <VisitAgainCard session={session} ticketId={ticket.id} /> : null}{visit && !visit.choice ? <VisitAnswerCard session={session} ticketId={ticket.id} visit={visit} /> : null}</>}
     reopen={read.reopenOffer ? <TicketReopenV3 key={ticket.id} ticketId={ticket.id} locale={locale} offer={read.reopenOffer} /> : null}

@@ -2,7 +2,8 @@
 export const CALC_S1_POLICY = "calc-s1-v1";
 export const CALC_S3_POLICY = "calc-s3-v1";
 export type Offset = { assessed: bigint; applied: bigint; open: bigint };
-export type AdvanceOffset = Offset & { fromUtility: bigint; fromRent: bigint };
+/** `fromSettled`: from a move-out settlement's money for the owner's own costs (MGT-236-AC2a). Absent when nothing is. */
+export type AdvanceOffset = Offset & { fromUtility: bigint; fromRent: bigint; fromSettled?: bigint };
 type Advance = { id: string; category: string; incurred_on: string; amount_minor: string; utility_run_id: string | null };
 
 function oldestFirst(a: Pick<Advance, "id" | "incurred_on">, b: Pick<Advance, "id" | "incurred_on">) {
@@ -18,7 +19,7 @@ const min = (a: bigint, b: bigint) => a < b ? a : b;
 
 /** MGT-198-AC8: a difference from an earlier report, on a later one. `reported_id` is the earlier report. */
 export type CorrectionSource = { id: string; reported_id: string; category: string; incurred_on: string; amount_minor: string };
-export type CorrectionOffset = Offset & { fromUtility: bigint; fromRent: bigint };
+export type CorrectionOffset = AdvanceOffset;
 
 // S1 (d): match credits to their own group's oldest positives before sorting
 // by category. A negative line stays signed, even when it exceeds the group.
@@ -43,15 +44,17 @@ function setOff<T extends { id: string; incurred_on: string; amount_minor: strin
  * The whole order of a report's deductions, and the only place that decides it. A correction of an earlier report stands where the expense
  * itself would: a utility among the utilities, any other by its own date (MGT-198-AC8c). Money that goes back counts in full and is set
  * off only against a charge of the same earlier report; it never makes room for other expenses.
+ * `settledCosts`: money of a move-out settlement for costs the owner bore. It pays them, never electricity, before any rent does (MGT-236-AC2a).
  */
-export function allocateReport<T extends Advance, C extends CorrectionSource>(rent: bigint, assessedFee: bigint, sources: T[], companyUtility: bigint, corrections: C[]) {
-  if (rent < zero || assessedFee < zero || companyUtility < zero) throw new RangeError("Invalid offset base or management fee");
+export function allocateReport<T extends Advance, C extends CorrectionSource>(rent: bigint, assessedFee: bigint, sources: T[], companyUtility: bigint, corrections: C[], settledCosts = zero) {
+  if (rent < zero || companyUtility < zero || settledCosts < zero) throw new RangeError("Invalid offset base or management fee");
   // RD-02: the fee has first claim on rent. Only utility advances may use
   // collected utilities, and they exhaust that pool before taking any rent.
+  // A fee below zero comes back to the owner in full: rent went back that had been charged at a higher rate (MGT-236-AC12).
   const fee = min(assessedFee, rent);
   const feeOffset = { assessed: assessedFee, applied: fee, open: assessedFee - fee };
   let remainingRent = rent - fee;
-  let remainingUtility = companyUtility;
+  let remainingUtility = companyUtility, remainingSettled = settledCosts;
   const expenses: Array<T & AdvanceOffset> = [], corrected: Array<C & CorrectionOffset> = [];
   const own = setOff(sources, s => s.utility_run_id).map(row => ({ ...row, put: (o: CorrectionOffset) => expenses.push({ ...row.source, ...o }) }));
   const earlier = setOff(corrections, s => s.reported_id, byDay).map(row => ({ ...row, put: (o: CorrectionOffset) => corrected.push({ ...row.source, ...o }) }));
@@ -64,10 +67,12 @@ export function allocateReport<T extends Advance, C extends CorrectionSource>(re
     const due = assessed - matched;
     const fromUtility = source.category === "utility" ? min(due, remainingUtility) : zero;
     remainingUtility -= fromUtility;
-    const fromRent = min(due - fromUtility, remainingRent);
+    const fromSettled = source.category === "utility" || due < zero ? zero : min(due, remainingSettled);
+    remainingSettled -= fromSettled;
+    const fromRent = min(due - fromUtility - fromSettled, remainingRent);
     remainingRent -= fromRent;
-    const applied = matched + fromUtility + fromRent;
-    put({ assessed, applied, open: assessed - applied, fromUtility, fromRent });
+    const applied = matched + fromUtility + fromSettled + fromRent;
+    put({ assessed, applied, open: assessed - applied, fromUtility, fromRent, ...(fromSettled ? { fromSettled } : {}) });
   }
   return {
     feeOffset, expenses, fee, corrections: corrected,

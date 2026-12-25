@@ -23,7 +23,7 @@ export const md = (iso: string | null) => iso ? `${Number(iso.slice(5, 7))}/${Nu
 const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && /^\d+(\.\d+)?$/.test(v) ? Number(v) : null;
 const minor = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? String(v) : typeof v === "string" && /^(?:0|[1-9]\d*)$/.test(v) ? v : null;
 
-function reasonText(reason: string | null, locale: Locale): string | null {
+export function reasonText(reason: string | null, locale: Locale): string | null {
   if (!reason) return null;
   if (reason === "electricity_changed") return j32Copy(locale).electricityChanged;
   const own = j32Copy(locale).reasons as Record<string, string>;
@@ -31,7 +31,7 @@ function reasonText(reason: string | null, locale: Locale): string | null {
   return Object.hasOwn(own, reason) ? own[reason] : Object.hasOwn(rent, reason) ? rent[reason] : rent.invalid_source;
 }
 
-function excludedText(items: ExcludedItem[], c: J32Copy, mayCorrect: boolean): string {
+export function excludedText(items: ExcludedItem[], c: J32Copy, mayCorrect: boolean): string {
   return items.map(item => item.type === "electricity_next" ? c.electricityNext
     : item.type === "electricity_pending" ? c.electricityChanged
     : item.type === "deposit_pending" ? c.depositPending
@@ -103,6 +103,47 @@ export async function submitFullBillView(view: FullBillView, action: (request: F
   return applyFullBillResult(view, result);
 }
 
+function fullBillsColumns(view: FullBillView, locale: Locale) {
+  const kinds: PartKind[] = view.showDeposit ? ["rent", "electricity", "deposit", "other"] : ["rent", "electricity", "other"];
+  return { kinds, money: (amount: string | null, currency: string | null) => amount !== null && currency ? moneyLabel(amount, currency, locale) : "—" };
+}
+
+/** The lead, the columns and the sums of the page, for the 3.0 and the 4.0 drawing. */
+export function fullBillsSummary(view: FullBillView, locale: Locale) {
+  const c = j32Copy(locale), m = mgt169Copy(locale), month = Number(view.month.slice(5));
+  const { kinds, money } = fullBillsColumns(view, locale);
+  const head: Record<PartKind, string> = { rent: m.rent, electricity: c.electricity, deposit: c.deposit, other: c.other };
+  const total = money(view.counted.totalMinor, view.counted.currency);
+  // While some bills are made, what is made and what isn't stand apart, with their sum below.
+  const waiting = new Set(view.entries.map(entry => entry.leaseId)), left = view.rows.filter(row => waiting.has(row.leaseId));
+  const totalRows = view.mode !== "part" ? [{ key: "all", label: fill(m.leases, { n: view.counted.count }), sum: view.counted }]
+    : [{ key: "made", label: fill(m.generated, { n: view.counted.count }), sum: view.counted },
+      ...view.counted.count && left.length ? [{ key: "left", label: fill(c.notMade, { n: left.length }), sum: fullBillTotals(left) },
+        { key: "all", label: fill(c.madeAndLeft, { n: view.counted.count + left.length }), sum: fullBillTotals(view.rows.filter(row => waiting.has(row.leaseId) || row.state === "generated")) }] : []];
+  const lead = view.mode === "nothing" ? fill(m.emptyTitle, { month })
+    : view.mode === "preview" ? fill(m.previewLead, { month, n: view.counted.count, amount: total })
+    : view.mode === "done" ? fill(m.doneLead, { month, n: view.counted.count, amount: total })
+    : fill(m.partLead, { month, n: view.counted.count, k: view.entries.length });
+  return { kinds, head, money, lead, totalRows };
+}
+
+export const fullBillsWithoutElectricity = (view: FullBillView) => view.excluded.some(e => e.items.some(i => i.type === "electricity_next" || i.type === "electricity_pending"));
+export const fullBillsPendingDeposits = (view: FullBillView) => new Set(view.held?.filter(h => h.pending).map(h => h.leaseId));
+
+/** One lease's columns and total as the page shows them; 「—」 for a lease that is refused, failed or has nothing to bill. */
+export function fullBillRowAmounts(row: FullBillRow, view: FullBillView, locale: Locale, pendingDeposits: ReadonlySet<string>) {
+  const c = j32Copy(locale), { kinds, money } = fullBillsColumns(view, locale);
+  const refused = row.state === "unsupported", failed = Object.hasOwn(view.failures, row.leaseId);
+  const noReady = row.state === "ready" && !row.parts.some(p => p.state === "ready");
+  const cells = kinds.map(kind => {
+    const cell = kind === "deposit" && pendingDeposits.has(row.leaseId) ? { display: "pending" as const, amountMinor: null }
+      : refused ? { display: "none" as const, amountMinor: null } : fullBillCell(row, kind);
+    return { kind, display: cell.display, text: cell.display === "amount" ? money(cell.amountMinor, row.currency)
+      : cell.display === "next" ? c.next : cell.display === "pending" ? c.pending : cell.display === "deducted" ? c.reasons.deducted_from_deposit : "—" };
+  });
+  return { refused, failed, cells, total: refused || failed || noReady ? "—" : money(row.totalMinor, row.currency) };
+}
+
 export function FullBillsPage({ view: initialView, locale, addLease = false, mayCorrect = false, moveOut = null, action, current }: {
   view: FullBillView; locale: Locale; addLease?: boolean; /** MGT-208-AC9: this viewer may correct an electricity registration. */ mayCorrect?: boolean; /** This month, for the arrows (BillsMonth). */ current?: string; /** MGT-202-AC1: null while a move-out date can't be recorded on the lease page; act: this viewer may record it. */ moveOut?: { act: boolean } | null;
   action?: (input: FullBillRequest) => Promise<FullBillActionResult>;
@@ -129,24 +170,11 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, may
       {addLease && <Link className="btn pri" href="/m/leases/new" data-testid="bills-add-lease">{m.addLease}</Link>}
     </section>
   </div>;
-  const pendingDeposits = new Set(view.held?.filter(h => h.pending).map(h => h.leaseId));
+  const pendingDeposits = fullBillsPendingDeposits(view);
   const hasFailures = Object.keys(view.failures).length > 0;
-  const kinds: PartKind[] = view.showDeposit ? ["rent", "electricity", "deposit", "other"] : ["rent", "electricity", "other"];
-  const head: Record<PartKind, string> = { rent: m.rent, electricity: c.electricity, deposit: c.deposit, other: c.other };
-  const money = (amount: string | null, currency: string | null) => amount !== null && currency ? moneyLabel(amount, currency, locale) : "—";
-  const total = money(view.counted.totalMinor, view.counted.currency);
-  // While some bills are made, what is made and what isn't stand apart, with their sum below.
-  const waiting = new Set(view.entries.map(entry => entry.leaseId)), left = view.rows.filter(row => waiting.has(row.leaseId));
-  const totalRows = view.mode !== "part" ? [{ key: "all", label: fill(m.leases, { n: view.counted.count }), sum: view.counted }]
-    : [{ key: "made", label: fill(m.generated, { n: view.counted.count }), sum: view.counted },
-      ...view.counted.count && left.length ? [{ key: "left", label: fill(c.notMade, { n: left.length }), sum: fullBillTotals(left) },
-        { key: "all", label: fill(c.madeAndLeft, { n: view.counted.count + left.length }), sum: fullBillTotals(view.rows.filter(row => waiting.has(row.leaseId) || row.state === "generated")) }] : []];
-  const lead = view.mode === "nothing" ? fill(m.emptyTitle, { month })
-    : view.mode === "preview" ? fill(m.previewLead, { month, n: view.counted.count, amount: total })
-    : view.mode === "done" ? fill(m.doneLead, { month, n: view.counted.count, amount: total })
-    : fill(m.partLead, { month, n: view.counted.count, k: view.entries.length });
+  const { kinds, head, money, lead, totalRows } = fullBillsSummary(view, locale);
   const name = (r: { place: string; tenant: string | null }) => `${displaySampleName(r.place)}${r.tenant ? ` ${displaySampleName(r.tenant)}` : ""}`;
-  const electricityMissing = view.excluded.some(e => e.items.some(i => i.type === "electricity_next" || i.type === "electricity_pending"));
+  const electricityMissing = fullBillsWithoutElectricity(view);
   return <div className="v3-money v3-r169-bills v3-j32-bills" data-testid="bills-v3" data-full="true" data-mode={view.mode} data-month={view.month}>
     {title}
     <header className="v3-money-lead v3-r169-lead">
@@ -171,18 +199,12 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, may
       <table className="v3-money-table v3-r169-table v3-j32-table" data-testid="bills-table">
         <thead><tr>{[m.property, ...kinds.map(k => head[k]), m.total].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
         {view.rows.map(row => {
-          const refused = row.state === "unsupported";
-          const failed = Object.hasOwn(view.failures, row.leaseId);
-          const noReady = row.state === "ready" && !row.parts.some(p => p.state === "ready");
-          const cells = kinds.map(k => ({ kind: k, cell: k === "deposit" && pendingDeposits.has(row.leaseId)
-            ? { display: "pending" as const, amountMinor: null } : refused ? { display: "none" as const, amountMinor: null } : fullBillCell(row, k) }));
-          const shown = (cell: ReturnType<typeof fullBillCell>) => cell.display === "amount" ? money(cell.amountMinor, row.currency)
-            : cell.display === "next" ? c.next : cell.display === "pending" ? c.pending : cell.display === "deducted" ? c.reasons.deducted_from_deposit : "—";
+          const { refused, failed, cells, total } = fullBillRowAmounts(row, view, locale, pendingDeposits);
           const notes = [
             row.firstBill && row.moveInDate ? fill(c.firstBill, { date: md(row.moveInDate) }) : null,
             row.moveOutDate ? fill(c.moveOut, { date: md(row.moveOutDate) }) : null,
           ].filter((n): n is string => !!n);
-          const phone = refused ? null : cells.filter(x => x.cell.display !== "none").map(x => `${head[x.kind]} ${shown(x.cell)}`).join("・");
+          const phone = refused ? null : cells.filter(x => x.display !== "none").map(x => `${head[x.kind]} ${x.text}`).join("・");
           const detail = refused ? null : breakdownLines(row, locale);
           const place = <>
             <strong>{displaySampleName(row.place)}</strong>{row.tenant && <span className="v3-money-sub">{displaySampleName(row.tenant)}</span>}
@@ -200,9 +222,9 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, may
               { start: md(p.periodStart), end: md(p.periodEnd), amount: money(p.amountMinor, row.currency) })}</span> : null)}
           </>;
           const tds = <>
-            {cells.map(x => <td key={x.kind} data-label={head[x.kind]} data-kind={x.kind} data-cell={x.cell.display}
-              className="v3-money-amount v3-j32-col">{shown(x.cell)}</td>)}
-            <td data-label={m.total} className="v3-money-amount" data-testid="bills-row-total">{refused || failed || noReady ? "—" : money(row.totalMinor, row.currency)}</td>
+            {cells.map(x => <td key={x.kind} data-label={head[x.kind]} data-kind={x.kind} data-cell={x.display}
+              className="v3-money-amount v3-j32-col">{x.text}</td>)}
+            <td data-label={m.total} className="v3-money-amount" data-testid="bills-row-total">{total}</td>
           </>;
           const breakdown = detail ? <>
             <p className="v3-j32-breakdown-title"><strong>{name(row)}</strong></p>

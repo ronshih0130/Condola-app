@@ -2,6 +2,7 @@ import React, { type ReactNode } from "react";
 import type { Locale, T } from "@/i18n";
 import { BrandImage } from "@/components/brand";
 import { listDate } from "@/components/v3/m/wide-list-format";
+import { settledNotes, type SettledNotes as Settled } from "@/i18n/lanes/brand-v3-settled-report";
 import { statementGroups, sumName, withCorrectionRow, type StatementRow, type StatementTerms } from "@/server/statement-groups";
 import { isDeduction, isS3Statement, s3StatementRows, moneyLabel, ownerSettlementBig, shownMinor, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
 
@@ -13,6 +14,10 @@ function amountFor(v2?: boolean) {
 
 /** MGT-198-AC8h: a sentence for each correction in the row. */
 const Notes = ({ notes }: { notes?: string[] }) => <>{notes?.map((note, index) => <p className="small muted" data-testid="statement-correction" key={index}>{note}</p>)}</>;
+
+/** MGT-236-AC12 and AC15: what this report takes back after a corrected move-out settlement and what later ones still do, below the rows. */
+export const SettledNotes = ({ notes, currency, locale }: { notes: Settled; currency: string; locale: Locale }) => <>{settledNotes(notes, minor => statementSignedMoney(minor, currency, locale), locale).map((text, index) =>
+  <p className="small" data-testid="statement-settled-note" key={index}>{text}</p>)}</>;
 
 /** MGT-213-AC1/AC2: the rows after the total, on the preview and on the finished report. */
 export function StatementGroups({ lines, terms, currency, year, locale, v2 }: {
@@ -63,6 +68,9 @@ export function StatementDocument({
     feeKind?: string | null;
     feePercentBp?: string | null;
     feeLimited?: boolean | null;
+    feeReturned?: string | null;
+    settledOpen?: Settled["settledOpen"];
+    settledTaken?: Settled["settledTaken"];
   };
   note?: ReactNode;
   v2?: boolean;
@@ -178,6 +186,7 @@ export function StatementDocument({
           </tbody>
         </table>
       ) : null}
+      <SettledNotes notes={row} currency={row.currency} locale={locale} />
       {note ? <div className="bd">{note}</div> : null}
     </div>
   );

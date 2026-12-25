@@ -210,7 +210,8 @@ test("MGT-151-AC1/AC2/AC4: staff record; tenant, owner and staff read one versio
   assert.ok(staff && tenant && owner);
   assert.equal(staff.canRecord, true); assert.equal(tenant.canRecord, false); assert.equal(owner.canRecord, false);
   assert.equal(typeof staff.tenant, "string"); assert.equal(tenant.tenant, null); assert.equal(owner.tenant, null);
-  const shared = (v: NonNullable<View>) => ({ ...v, tenant: undefined, canRecord: undefined });
+  // Spec-Change: MGT-236 rule 11: staff alone also read who receives the money.
+  const shared = (v: NonNullable<View>) => ({ ...v, tenant: undefined, canRecord: undefined, collector: undefined });
   assert.deepEqual(shared(tenant), shared(staff));
   assert.deepEqual(shared(owner), shared(staff));
   assert.deepEqual({ deposit: staff.depositMinor, deductions: staff.deductionMinor, owed: staff.owedMinor, paid: staff.paidMinor, currency: staff.currency, unit: staff.minorUnit },

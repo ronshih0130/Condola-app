@@ -66,6 +66,10 @@ test("what a person may not do is not offered", () => {
   assert.doesNotMatch(read, /<button[^>]*type="submit"|sheet=progress|sheet=dispatch|sheet=sharing/);
   for (const sheet of ["dispatch", "sharing"]) assert.doesNotMatch(page({ can: { write: false, post: true, photos: true, progress: false }, dispatch: with_({ sharing: unshared }), query: { sheet } }), /<dialog/);
   assert.equal(staffRepairTurn(props({ ...reported, can: { write: true, post: false, photos: true, progress: true } })).primary, null);
+  // The home's own page is a link for who may open it, else only its name.
+  const home = { write: true, post: false, photos: true, progress: true };
+  assert.match(page({ can: { ...home, home: true } }), /href="\/m\/properties\//);
+  const named = page({ can: { ...home, home: false } }); assert.doesNotMatch(named, /href="\/m\/properties\//); assert.ok(named.includes(detail().ticket.property_name));
   const maint = page({ relay: maintenance, dispatch: null, detail: detail("in_progress", { final_cost: "180000" }) });
   assert.match(maint, /狀態：處理中/); assert.match(maint, /b4-btn pri wide" href="[^"]*sheet=progress"/); assert.doesNotMatch(maint, /1,800|派工<\/a>/);
   assert.doesNotMatch(page({ relay: maintenance, dispatch: null, detail: detail("resolved", { final_cost: "180000" }) }), /1,800/);
