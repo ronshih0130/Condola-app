@@ -15,6 +15,8 @@ type Props = {
   kind: SplitKind; spaces: Space[];
   /** The registration of this month in one sentence, or null when there is none. */ registered: string | null;
   /** For a month that no correction here puts right. */ support?: ReactNode;
+  /** MGT-198-AC4c: the bill's first and last day. A registration keeps its days, so a correction has no fields for them. `wrong`: why they were refused. */
+  days?: { from: string; to: string; fromLabel: string; toLabel: string; help: string; wrong: string | null } | null;
   /** AC6: this month's registration, or the last one before it, was one of two meters. */ sums: string | null; one: boolean;
   again: AgainAnswer | null; refused: boolean;
   /** What the registration has, or the figures to continue from. */ values: FieldValues; /** What was typed before. */ typed: FieldValues;
@@ -23,11 +25,12 @@ type Props = {
 };
 
 /** The fields of 電費登記 in 3.0. MGT-220: for a registered month, first whether this corrects it or adds the unit's other meter. */
-export function ElectricityFields({ copy, labels, kind, spaces, registered, sums, values, head, children, support, empty = null, asks, ...start }: Props) {
+export function ElectricityFields({ copy, labels, kind, spaces, registered, sums, values, head, children, support, empty = null, asks, days = null, ...start }: Props) {
   const [again, setAgain] = useState(start.again), [one, setOne] = useState(start.one), [missing, setMissing] = useState(start.refused);
-  const alert = useRef<HTMLParagraphElement>(null), asked = useRef<HTMLDivElement>(null);
+  const alert = useRef<HTMLParagraphElement>(null), asked = useRef<HTMLDivElement>(null), dates = useRef<HTMLDivElement>(null), wrongDays = !!days?.wrong;
   // The page starts at its top after a refusal; the field can be far below.
   useEffect(() => { if (empty) asked.current?.querySelector<HTMLInputElement>(`input[name="${empty.startsWith("prev:") ? "prevKwh" : "currKwh"}"]`)?.focus(); }, [empty]);
+  useEffect(() => { if (wrongDays) dates.current?.querySelector<HTMLInputElement>("input")?.focus(); }, [wrongDays]);
   /** The registration's figures, or the last ones. The second meter's sums and a meter that is alone again start empty: those figures belong to something else. */
   const filled = (field: string, answer: AgainAnswer | null, alone: boolean) => {
     const reading = field !== "bill" && field !== "total", prev = field.startsWith("prev:");
@@ -65,6 +68,16 @@ export function ElectricityFields({ copy, labels, kind, spaces, registered, sums
     <input type="hidden" name="meters" value={twoMeters ? "2" : "1"} />
     {head}
     {kind !== "whole" && reminder}
+    {days && <div ref={dates} data-testid="bill-days">
+      <div className="grid2">
+        {([["from", "periodStart", days.fromLabel], ["to", "periodEnd", days.toLabel]] as const).map(([end, name, label]) => <div className="fg" key={end}>
+          <label className="f" htmlFor={`bill-${end}`}>{label}</label>
+          <input id={`bill-${end}`} className="inp" type="date" name={name} data-testid={`bill-${end}`} required defaultValue={days[end]} aria-invalid={days.wrong ? true : undefined} aria-describedby={days.wrong ? "bill-days-wrong bill-days-help" : "bill-days-help"} />
+        </div>)}
+      </div>
+      {days.wrong && <p id="bill-days-wrong" role="alert" className="v3-taipower-missing" data-testid="bill-days-wrong">{days.wrong}</p>}
+      <p id="bill-days-help" className="small">{days.help}</p>
+    </div>}
     <div className="grid2">
       {([["bill", "billTotal", "utility-bill"], ["total", "totalKwh", "utility-total-kwh"]] as const).map(([field, name, testId]) => <div className="fg" key={field}>
         <label className="f" htmlFor={testId}>{labels[field]}</label>
