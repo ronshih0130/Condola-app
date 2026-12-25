@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/room-rows-one-connection.integration.test.ts

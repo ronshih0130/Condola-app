@@ -4,13 +4,13 @@ import { requireOrgScope } from "./org-guard";
 import { tx } from "./db";
 import { propertyTargetsSql, propertyLeaseStatusSql, formerOwedSql, type FormerOwed } from "./property-occupancy";
 import { can } from "./perms";
-import { roomInviteEnabledForOrg, readLeftRoomInvites, readRoomInviteState } from "./room-invite";
+import { roomInviteEnabledForOrg, readFreeRoomInvites, readLeftRoomInvites } from "./room-invite";
 import { loadOrgCountry } from "./org-country";
-import { rentRoll, leaseDetail, type propertyDetail } from "./queries";
+import { rentRoll, type propertyDetail } from "./queries";
 import { moneyMonthBills, moneyMonthReports, type MoneyMonthRowStatus } from "./b3-money-month";
 import { readMoneyPage, moneyBillMatchesTab } from "./money-page";
 import { tenantOverviewEnabledForOrg } from "./b3-tenant-one";
-import { brandLeasePanel } from "./b3-lease-panel";
+import { brandLeasePanels, type LeasePanel } from "./b3-lease-panel";
 import type { PropertyReady } from "./b3-property";
 import type { Mgt172Rooms, Mgt172Room } from "../components/v3/m/properties/room-rows";
 
@@ -25,8 +25,13 @@ const roomPlace = (...parts: (string | null | undefined)[]) =>
 export function mgt172MoneyAllowed(session: Session) {
   return session.kind === "staff" && can(session, "stmt.view");
 }
+/** $1 org, $2 lease ids. The rent of a draft as the lease's own page reads it: only with its home and its main tenant. */
+const DRAFT_RENTS_SQL = `SELECT l.id::text, l.rent_amount_minor::text AS rent, l.currency FROM leases l
+  JOIN properties p ON p.id = l.property_id JOIN units u ON u.id = l.unit_id
+  JOIN lease_parties lp ON lp.lease_id = l.id AND lp.role = 'primary' JOIN contacts c ON c.id = lp.contact_id
+  WHERE l.org_id = $1 AND l.id = ANY($2::uuid[])`;
 /** MGT-172 AC1 / MGT-174 AC5: one destination for the actual row scope. */
-export function mgt172TenantHref(leaseId: string | null, lease: Awaited<ReturnType<typeof brandLeasePanel>> | null,
+export function mgt172TenantHref(leaseId: string | null, lease: LeasePanel | null,
   invite: Mgt172Room["invite"], tenantPageReady: boolean) {
   return lease?.state==="ready" && lease.parties.length>1 ? `/m/leases/${leaseId}#tenant-invite`
     : lease?.state==="ready" && lease.parties[0] ? `/m/tenants/${lease.parties[0].contactId}`
@@ -83,22 +88,32 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
   // MGT-231-AC4: a room whose tenant has left offers what every free room offers. Its invitations come in one read, without whoever lived there.
   const leftRooms = manage ? data.rows.filter(row=>row.tenantLeft).map(row=>row.id) : [];
   const leftInvites = leftRooms.length ? await readLeftRoomInvites(session,leftRooms,includeOverviewFacts) : null;
-  const rows = await Promise.all(data.rows.map(async (row): Promise<Mgt172Room> => {
+  const leaseOf = (row: PropertyReady["rows"][number]) => (leaseIdsByRoom.has(row.id) ? leaseIdsByRoom.get(row.id) : row.leaseId) ?? null;
+  const rollOf = (row: PropertyReady["rows"][number]) => { const id=leaseIdsByRoom.get(row.id); return moneyRows.find(r=>r.space_id===row.id && (id===undefined || r.lease_id===id)); };
+  const hasLeft = (row: PropertyReady["rows"][number]) => row.tenantLeft || money && formerByRoom.has(row.id);
+  // One connection for all let rooms, one for all free rooms and one for the drafts, however many rooms the home has.
+  const letLeases = manage ? data.rows.flatMap(row=>hasLeft(row) ? [] : leaseOf(row) ?? []) : [];
+  const freeRooms = manage ? data.rows.filter(row=>!row.tenantLeft && !row.leaseStatus).map(row=>row.id) : [];
+  // Drafts are not in the rent-roll population. Their monthly amount is read only after the same admitted money read.
+  const drafts = money ? data.rows.flatMap(row=>row.leaseStatus==="draft" && !rollOf(row)?.rent ? leaseOf(row) ?? [] : []) : [];
+  const [leases,freeInvites,draftRents] = await Promise.all([
+    letLeases.length ? brandLeasePanels(session,letLeases) : null,
+    freeRooms.length ? readFreeRoomInvites(session,freeRooms,includeOverviewFacts) : null,
+    drafts.length ? tx(session.userId,c=>withEffectiveReadAuthority(c,session,"props.view",async()=>new Map((await c.query<{id:string;rent:string;currency:string}>(DRAFT_RENTS_SQL,
+      [session.orgId,drafts])).rows.map(row=>[row.id,row]))),requireOrgScope(session),{readOnly:true}) : null,
+  ]);
+  const rows = data.rows.map((row): Mgt172Room => {
     const saved = row.kind === "room" ? detail.rooms.find(r=>r.id===row.id) : detail.wholes.find(r=>r.id===row.id);
-    const authorityLeaseId=leaseIdsByRoom.get(row.id);
-    const roll = moneyRows.find(r=>r.space_id===row.id && (authorityLeaseId===undefined || r.lease_id===authorityLeaseId));
-    const leaseId=(leaseIdsByRoom.has(row.id) ? authorityLeaseId : row.leaseId) ?? null;
-    const people=row.tenantLeft ? leftInvites?.get(row.id) ?? null : manage && !row.leaseStatus ? await readRoomInviteState(session,row.id,includeOverviewFacts) : null;
+    const roll = rollOf(row), leaseId = leaseOf(row);
+    const people=(row.tenantLeft ? leftInvites : freeInvites)?.get(row.id) ?? null;
     const invite=people?.length===1 ? people[0] : undefined;
     const inviteAvailable = people?.length===0;
-    const former=money ? formerByRoom.get(row.id) : undefined, left=row.tenantLeft || !!former;
-    const lease=manage && leaseId && !left ? await brandLeasePanel(session,leaseId) : null;
-    // Drafts are not in the rent-roll population. Its monthly amount comes
-    // from the existing lease reader, only after the same admitted money read.
-    const draft=money && leaseId && row.leaseStatus==="draft" && !roll?.rent ? await leaseDetail(session,leaseId) : null;
+    const former=money ? formerByRoom.get(row.id) : undefined, left=hasLeft(row);
+    const lease=leaseId && !left ? leases?.get(leaseId) ?? null : null;
+    const draft=leaseId && row.leaseStatus==="draft" && !roll?.rent ? draftRents?.get(leaseId) : undefined;
     // PLT-58-AC7: an unpriced room (stored NULL, read back as 0) shows 「—」, never NT$0.
     // MGT-202-AC5c: the rent of the row's one lease. Once the tenant has left it is the list price too, also while they still owe.
-    const rent=(left ? undefined : roll?.rent ?? draft?.lease.rent) ?? (left || !row.leaseStatus ? listPrice(saved?.base_rent_minor) : undefined) ?? null;
+    const rent=(left ? undefined : roll?.rent ?? draft?.rent) ?? (left || !row.leaseStatus ? listPrice(saved?.base_rent_minor) : undefined) ?? null;
     const tenantHref = left ? mgt172TenantHref(null,null,invite,tenantPageReady) : mgt172TenantHref(leaseId,lease,invite,tenantPageReady);
     // The month's word belongs to the present lease. Of a former one `owed` says it all: a payment reported, or the amount.
     const billLease=left ? null : leaseId, status=billLease && row.leaseStatus==="active" ? statuses.get(billLease) ?? null : null;
@@ -107,8 +122,8 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
         ...(leaseId && row.startsOn ? {startsOn:row.startsOn} : {}),...(leaseId && row.leavesOn ? {leavesOn:row.leavesOn} : {})}),
       ...(former ? {owed:{leaseId:former.leaseId,amount:former.amount,currency:detail.property.currency,...(former.late ? {late:former.late} : {}),...(former.reported ? {reported:true as const} : {})}} : {}),callingCode:country?.callingCode,tenantHref,
       personName:former ? former.tenant ?? undefined : lease?.state==="ready" ? lease.tenant : undefined,invite,inviteAvailable,
-      ...(money && rent!==null ? {rent:{amount:rent,currency:(left ? undefined : roll?.currency ?? draft?.lease.currency) ?? detail.property.currency,status, ...(includeOverviewFacts && billLease ? {dueDate:dueDates.get(billLease)} : {})}} : {})};
-  }));
+      ...(money && rent!==null ? {rent:{amount:rent,currency:(left ? undefined : roll?.currency ?? draft?.currency) ?? detail.property.currency,status, ...(includeOverviewFacts && billLease ? {dueDate:dueDates.get(billLease)} : {})}} : {})};
+  });
   // MGT-179-AC1: R41's 「新增房間」, for the live admin/manager role (the guard above) with props.edit, on a property with a
   // 分房 戶. Only 分房 戶 are offered, each with its active room names (prefill and the 30-room check); the writer
   // re-checks all of it. The room page (no overview facts) never offers it.
