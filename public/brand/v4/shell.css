@@ -1160,3 +1160,14 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
   .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-sheet { width:100vw; height:auto; max-height:88dvh; padding:22px 18px calc(28px + env(safe-area-inset-bottom)); border-radius:var(--r-sheet) var(--r-sheet) 0 0; }
   .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-grab { display:none; }
 }
+
+/* 屋主報表 of the staff (wave5 o-staff, o-desktop): one report and the transfers. The amounts use the owner's styles above. */
+.b4.b4.b4.b4 .b4-staff-report { display:grid; align-content:start; gap:20px; }
+.b4.b4.b4.b4 .b4-report-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; margin-bottom:8px; }
+.b4.b4.b4.b4 .b4-report-head > .b4-h2 { margin:0; }
+.b4.b4.b4.b4 .b4-report-correct { min-width:0; }
+.b4.b4.b4.b4 .b4-report-correct > [role=status] { margin:8px 0 0; }
+.b4.b4.b4.b4 .b4-staff-report .b4-note > p { margin:4px 0 0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-staff-report .b4-note .b4-lk { display:inline; min-height:0; }
+.b4.b4.b4.b4 .b4-staff-report .b4-list > li > div { min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-report-transfer { max-width:420px; }
