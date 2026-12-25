@@ -1,5 +1,5 @@
 "use client";
-import React, { useEffect, useRef, useState, useTransition } from "react";
+import React, { createContext, useContext, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { makeT, type Locale } from "../i18n";
 import { signedHomeCopy3, signerCopy3 as c } from "../i18n/lanes/brand-v3-signer";
@@ -18,9 +18,30 @@ export type SignerActions3 = {
   sign: (input: { caseId: string; versionId: string; digest: string; strokes: readonly Stroke[] }) => Promise<Result>;
 };
 
+const HoldPage3 = createContext<(hold: boolean) => void>(() => {});
+
+/**
+ * TEN-60-AC3 and OWN-39-AC3: keeps the signing card on the screen after the last step, with 「你已完成簽署。」. The role cookie that the
+ * middleware writes on /t and /o makes Next send the page back with the answer of every action, and the page of a signed lease has no
+ * signing card. The page that was there when the tenant or owner signed stays until they go on: another page, or a link to this one.
+ */
+export function SignerPage3({ children }: { children: React.ReactNode }) {
+  const [held, setHeld] = useState<{ page: React.ReactNode } | null>(null);
+  useEffect(() => {
+    if (!held) return;
+    const goOn = (event: MouseEvent) => {
+      const link = event.target instanceof Element ? event.target.closest("a") : null;
+      if (link && link.origin === window.location.origin && link.pathname === window.location.pathname) setHeld(null);
+    };
+    document.addEventListener("click", goOn);
+    return () => document.removeEventListener("click", goOn);
+  }, [held]);
+  return <HoldPage3.Provider value={hold => setHeld(hold ? { page: children } : null)}>{held ? held.page : children}</HoldPage3.Provider>;
+}
+
 /** R14-SIGN-T: same four steps for TEN-60, OWN-37 and the company signer in the staff app (MGT-158-AC6). No client-provided identity/role or step override. */
 export function SignerV3({ view, party, actions }: { view: SignerView3; party: "t" | "o" | "m"; actions: SignerActions3 }) {
-  const router = useRouter();
+  const router = useRouter(), holdPage = useContext(HoldPage3);
   const [busy, setBusy] = useState(false), [refreshing, startRefresh] = useTransition();
   const lock = useRef(false);
   const [running, setRunning] = useState("");
@@ -139,8 +160,11 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
         </> : null}
         {state === "signature" ? <EsignSignatureCanvas disabled={pending} presentation={{ help: c.draw, instructions: c.immutable, clear: c.clear, submit: c.sign, submitting: c.sign,
           label: c.signature, error: c.saveFailed, submitError: c.saveFailed, clearClassName: "btn txt", submitClassName: "btn pri block" }} onSubmit={async ({ strokes }) => {
-          const result = await actions.sign({ caseId: view.caseId, versionId: view.versionId, digest: view.digest, strokes });
+          holdPage(true);
+          const result = await actions.sign({ caseId: view.caseId, versionId: view.versionId, digest: view.digest, strokes })
+            .catch((failure: unknown) => { holdPage(false); throw failure; });
           if (!result.ok) {
+            holdPage(false);
             if (result.cancelled) { setCancelled(true); return; }
             // Refused, perhaps because another tab signed or the company voided it: read the state again.
             startRefresh(() => router.refresh());
