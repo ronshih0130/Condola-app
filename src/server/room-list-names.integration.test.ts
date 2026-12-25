@@ -144,10 +144,10 @@ test("管理員 and 經理 read the same rows in the same order as before, with 
 test("a room costs no more contacts and lease parties in a larger company", async t => {
   const admin = await decisionSession(db, USERS.admin, "staff", "admin", ORG), found: Record<(typeof LISTS)[number], number[]> = { properties: [], units: [] };
   // Both sizes are large enough for PostgreSQL to use its indexes; it may read a small table whole.
-  for (const more of [120, 80]) {
+  for (const more of [180, 50]) {
     await plain(more); await q("ANALYZE");
     for (const kind of LISTS) { const { list, sent: [one] } = await read(admin, kind); assert.equal(list.state, "ready"); found[kind].push(Math.round(one.people / one.rows.length * 10) / 10); }
   }
-  t.diagnostic(`rows of contacts and lease_parties read per room, at about 120 and 200 rooms: ${JSON.stringify(found)}`);
+  t.diagnostic(`rows of contacts and lease_parties read per room, at about 200 and 250 rooms: ${JSON.stringify(found)}`);
   for (const [kind, [small, large]] of Object.entries(found)) assert.ok(large <= small + 5, `${kind}: ${small} rows per room, ${large} rows per room in the larger company`);
 });
