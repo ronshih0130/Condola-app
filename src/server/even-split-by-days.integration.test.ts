@@ -186,7 +186,7 @@ for (const payer of ["company", "owner"] as const) for (const issuedFirst of [fa
     const report = () => many("SELECT to_jsonb(s) AS row FROM owner_statements s WHERE owner_contact_id=$1 ORDER BY period_start", [at.owner]);
     const calculated = (month: string) => tx(admin.userId, (client) => calculateStatement(client, ORG_ID, at.owner, month), { orgId: ORG_ID, environment: "live" });
     const calc = async (month: string) => { const c = await calculated(month);
-      return { rent: Number(c.rent) / 100, electricity: Number(c.companyUtility) / 100, expenses: Number(c.expenseTotal) / 100, closing: Number(c.closing) / 100 }; };
+      return { rent: Number(c.rent) / 100, electricity: Number(c.companyUtility) / 100, expenses: Number(c.expenseTotal) / 100, open: c.expenses.reduce((sum, e) => sum + Number(e.open), 0) / 100, closing: Number(c.closing) / 100 }; };
     if (issuedFirst) await generateStatement(admin, { ownerContactId: at.owner, month: "2026-11", previewFingerprint: (await calculated("2026-11")).fingerprint });
     const before = { settlement: await sent(), costs: await costs(), report: await report(), november: await calc("2026-11"), december: await calc("2026-12") };
     assert.equal(before.report.length, issuedFirst ? 1 : 0);
@@ -204,6 +204,9 @@ for (const payer of ["company", "owner"] as const) for (const issuedFirst of [fa
     assert.equal((await recordPayment(admin, { leaseId: next, amountMajor: bill, paidOn: "2026-12-24", last5: "12345", reference: "", requestId: randomUUID() })).status, "confirmed");
     const december = await calc("2026-12");
     t.diagnostic(JSON.stringify({ payer, issuedFirst, bill, costs: before.costs, report: before.report, november: before.november, decemberBefore: before.december, december }));
+    // Company pays: 台電's 12,000 are November's cost once, not covered there because no money came in, and not in December a second time.
+    const nothing = { rent: 0, electricity: 0, expenses: 0, open: 0, closing: 0 };
+    assert.deepEqual([bill, before.november, before.december, december], [11000, { ...nothing, open: payer === "company" ? 12000 : 0 }, nothing, { ...nothing, rent: 10000, electricity: 1000, closing: 11000 }]);
     assert.equal(december.electricity - before.december.electricity, 1000, "the owner's credit is in the report of the month it was paid");
     assert.deepEqual(await calc("2026-11"), before.november);
     assert.deepEqual(await report(), before.report);
@@ -625,14 +628,16 @@ test("rows read for one lease don't grow with the company, for the planner and f
   };
   await seed(60); const small = await measure(c.next), smallWhole = await measure(whole);
   await seed(600); const large = await measure(c.next), largeWhole = await measure(whole);
-  await h.db.query(readFileSync("scripts/rollback/20261231235855_even_split_by_days.sql", "utf8"));
-  const reviewed = await measure(whole).finally(() => h.db.query(readFileSync("supabase/migrations/20261231235855_even_split_by_days.sql", "utf8")));
-  for (const [name, value] of Object.entries({ small, smallWhole, large, largeWhole, reviewed })) t.diagnostic(name + JSON.stringify(value));
+  const script = (dir: string) => h.db.query(readFileSync(`${dir}/20261231235855_even_split_by_days.sql`, "utf8"));
+  const without = async () => { await script("scripts/rollback"); try { return await measure(whole); } finally { await script("supabase/migrations"); } };
+  // Twice each, and the lower one: without statistics the first call can read a whole table where the second uses an index.
+  const reviewed = await without(), again = await measure(whole), reviewedAgain = await without();
+  for (const [name, value] of Object.entries({ small, smallWhole, large, largeWhole, again, reviewed, reviewedAgain })) t.diagnostic(name + JSON.stringify(value));
   for (const name of ["plans", "issue"]) {
-    assert.ok(largeWhole[name].rows <= reviewed[name].rows * 1.1, `${name} reads no more than before`);
+    assert.ok(Math.min(largeWhole[name].rows, again[name].rows) <= Math.min(reviewed[name].rows, reviewedAgain[name].rows) * 1.1, `${name} reads no more than before`);
+    assert.ok(large[name].rows <= small[name].rows * 2, `${name}: ${JSON.stringify([small, large])}`);
     assert.ok(large[name].ms < 2000, name);
   }
-  assert.ok(large.plans.rows <= small.plans.rows * 2, JSON.stringify([small, large]));
 });
 
 test("the undo brings the reviewed functions back; the migration applies again and changes no right", async () => {

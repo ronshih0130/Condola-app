@@ -509,7 +509,7 @@ test("MGT-208 the move-out on 11/15 is recorded after the registration: 更正 m
     await leave(h, "2026-11-15");
     if (method === "by_reading") { assert.deepEqual(await row(h), [3000, "take", "unbilled"]); continue; }
     assert.deepEqual(await row(h), [3000, "correctDays", "unbilled"]);
-    assert.ok(!(await press(h)).ok); assert.equal(await reason(h.former), "electricity_after_lease_end");
+    assert.ok(!(await press(h)).ok); assert.equal((await plan(h.former, "2026-12-01") as { reason?: string } | null)?.reason, "electricity_after_lease_end");
     await correctNovember(h); assert.deepEqual(await row(h), [1500, "take", "unbilled"]);
     assert.ok((await press(h)).ok); assert.ok((await send(h)).ok); assert.equal(await deducted(h), 1500);
   }
