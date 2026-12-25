@@ -25,7 +25,7 @@ type Props = CloseFacts & {
   notice?: { text: string; raced: boolean };
   /** This visit follows a close, by this person or by a colleague. */
   justClosed: boolean;
-  /** 收款 is behind 「更多」 on this person's phone. */
+  /** The money area is behind 「更多」 on this person's phone. */
   backToMore: boolean;
   action: (form: FormData) => Promise<void>;
 };
