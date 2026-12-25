@@ -106,7 +106,7 @@ export async function loadManagerChrome(session: Session) {
           name: row?.name ?? "",
           defaultLocale: (row?.default_locale === "en" ? "en" : "zh-TW") as "zh-TW" | "en",
         },
-        badge: { pending: Number(countsRow?.pending ?? 0), tickets: Number(countsRow?.tickets ?? 0) },
+        badge: { pending: can(session, "pay.record") ? Number(countsRow?.pending ?? 0) : 0, tickets: Number(countsRow?.tickets ?? 0) },
       };
     }), requireOrgScope(session), effectiveReadOptions(session));
   } catch {

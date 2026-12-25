@@ -118,6 +118,17 @@ test("the repairs page still reads for every staff role, its lease list included
   }
 });
 
+test("the 2.0 menu counts waiting payments for the roles that record payments, and open repairs for everybody", async () => {
+  const waiting = Number((await query<{ n: string }>("SELECT count(*)::text AS n FROM payments WHERE org_id=$1 AND status='submitted'", [ORG_ID])).rows[0].n);
+  assert.ok(waiting > 0, "a payment waits");
+  for (const role of ROLES) {
+    const { firm, badge } = await readers.loadManagerChrome(as(role));
+    assert.ok(firm.name.length > 0, `${role}: the company's name`);
+    assert.equal(badge.pending, can(role, "pay.record") ? waiting : 0, `${role}: payments`);
+    assert.ok(badge.tickets > 0, `${role}: repairs`);
+  }
+});
+
 test("the lease page still reads its messages for the roles that open it", async () => {
   for (const role of ["admin", "manager", "accountant"] as const) assert.ok((await readers.threadMessages(as(role), ids.thread)).length > 0, role);
 });
