@@ -5,7 +5,7 @@ import { makeT, translate, type Locale } from "@/i18n";
 import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { PageHeader } from "@/components/ui";
 import { PreviewGenerateForm } from "@/components/dialogs";
-import { StatementGroups } from "@/components/statement-document";
+import { SettledNotes, StatementGroups } from "@/components/statement-document";
 import { statementRoster } from "@/server/queries";
 import { getSession } from "@/server/session";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
@@ -91,6 +91,8 @@ export default async function StatementPreviewPage({
           {params.changed === "1" ? <p className="alert" role="alert">{copy.changed}</p> : null}
           {preview ? <StatementAmounts preview={preview} locale={session.locale} v3={v3} />
             : earlier?.unreadable ? null : <p className="small">{t("i_preview_pending")}</p>}
+          {/* MGT-236-AC15: what the owner will read about the amounts below 0. */}
+          {v3 && preview ? <SettledNotes notes={{ settledTaken: preview.settledTaken, settledOpen: preview.settledOpen?.filter(open => open.taken) }} currency={preview.currency} locale={session.locale} /> : null}
           {/* MGT-236-AC12: rent that this report can't take back either. The settlement's page has the way to collect it. */}
           {v3 && preview?.settledOpen?.map(open => <p key={open.property} role="status" data-testid="settled-open-staff">{openRentText({ property: displaySampleName(open.property), owner: displaySampleName(row.owner_name), fee: open.fee,
             rent: statementSignedMoney(BigInt(open.rent), preview.currency, session.locale), net: statementSignedMoney(BigInt(open.net), preview.currency, session.locale) }, session.locale)}</p>)}

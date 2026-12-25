@@ -131,6 +131,8 @@ export async function statementPdfForSession(session: Session, id: string, expec
         month: line.month,
       })),
       settledOpen: statement.settledOpen,
+      settledTaken: statement.settledTaken,
+      feeReturned: statement.feeReturned,
       headings: await brandV3EnabledForOrg(session.orgId),
       feeKind: statement.feeKind,
       feePercentBp: statement.feePercentBp,

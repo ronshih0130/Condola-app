@@ -9,7 +9,7 @@ import { monthBounds } from "./money";
 import { latePaymentOwnerSql, paymentTurnDaySql } from "./payment-report-month";
 import { attributePaymentBig, managementFeeBig, computeOwnerNet, type OwnerNetInput } from "./owner-net-ledger-rules";
 import { allocateReport, CALC_S3_POLICY, type AdvanceOffset, type Offset } from "./statement-offsets";
-import { countSettled, type SettledOpen, type SettledRow } from "./statement-settled";
+import { countSettled, feeReturned, type SettledOpen, type SettledRow } from "./statement-settled";
 import { selectStatementAccountingFacts, type CorrectionFact, type PreviousStatementClosing } from "./statement-opening";
 
 type Property = { property_id: string; ownership_id: string; effective_from: string; effective_to: string | null; currency: string; name: string; owner_version: string; property_version: string };
@@ -35,7 +35,8 @@ export type StatementCalculation = {
   /** MGT-198-AC8: wrong expenses of earlier reports, put right here. Part of `expenseTotal`. Absent when there are none. */
   corrections?: Array<CorrectionFact & Offset>;
   /** MGT-236: what move-out settlements add, part of the amounts below, and the rent a later report still takes back. Absent when there is none. */
-  settled?: SettledRow[]; settledOpen?: SettledOpen[]; rule: Rule | null; previous: PreviousStatementClosing | null;
+  settled?: SettledRow[]; settledOpen?: SettledOpen[];
+  /** AC15: homes where all of a correction is taken back here, and the part of the fee that comes back at other terms. Only when there is one. */ settledTaken?: string[]; feeReturned?: string; rule: Rule | null; previous: PreviousStatementClosing | null;
   propertyAmounts: Array<{ propertyId: string; name: string; rent: bigint; directRent: bigint; utility: bigint; other: bigint }>;
   transfers: Array<{ transaction_id: string; source_id: string | null; reverses_transaction_id: string | null; kind: string; property_id: string | null; amount: string }>;
   rent: bigint; directRent: bigint; companyUtility: bigint; companyOther: bigint; other: bigint;
@@ -201,6 +202,7 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
   // Preserve B014's existing registered-rent fee basis and minor-unit rounding.
   // CALC-S2 is separate; direct rent is not cash held by the management company.
   const assessedFee = (rule ? managementFeeBig(rule, rent + directRent + (fromSettlements?.feeBase ?? zero)) : zero) - (fromSettlements?.feeBack ?? zero);
+  const returned = fromSettlements && settled ? feeReturned(fromSettlements.rows, settled, rule) : null;
   const { corrections: earlier, ...offsets } = allocateReport(rent, assessedFee, sources, companyUtility > zero ? companyUtility : zero, corrections, fromSettlements?.costs);
   offsets.expenseTotal += earlier.reduce((sum, c) => sum + c.applied, zero);
   const payoutTotal = await one<{ amount: string; transfers: StatementCalculation["transfers"] }>(
@@ -225,7 +227,7 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
   };
   const closing = computeOwnerNet(netInput).closing.toString();
   const data: Omit<StatementCalculation, "fingerprint"> = { orgId, ownerContactId, start:bounds.start, end:bounds.end, currency, properties, payments, rule, previous,
-    propertyAmounts, rent, directRent, companyUtility, companyOther, other, calculationPolicy: CALC_S3_POLICY, ...offsets, ...(earlier.length ? { corrections: earlier } : {}), ...(fromSettlements ? { settled: fromSettlements.rows, settledOpen: fromSettlements.open } : {}), transfers:payoutTotal.transfers, payouts, opening, closing, netInput };
+    propertyAmounts, rent, directRent, companyUtility, companyOther, other, calculationPolicy: CALC_S3_POLICY, ...offsets, ...(earlier.length ? { corrections: earlier } : {}), ...(fromSettlements ? { settled: fromSettlements.rows, settledOpen: fromSettlements.open } : {}), ...(fromSettlements?.taken.length ? { settledTaken: fromSettlements.taken } : {}), ...(returned ? { feeReturned: returned } : {}), transfers:payoutTotal.transfers, payouts, opening, closing, netInput };
   // Canonical decimal strings for JSON/fingerprint only, never floating point.
   const serializable = JSON.parse(JSON.stringify(data,(_,v)=>typeof v==="bigint" ? v.toString() : v));
   return { ...data, fingerprint:createHash("sha256").update(stableStringify(serializable)).digest("hex") };

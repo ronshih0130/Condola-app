@@ -22,6 +22,8 @@ export type Figures = Identity & {
   feeKind?: string | null; feePercentBp?: string | null;
   /** MGT-213-AC5: less than the full fee was deducted from this version. Null when it did not store that. */
   feeLimited?: boolean | null;
+  /** MGT-236-AC15: the part of the fee that comes back at other terms than this report's. Absent when there is none. */
+  feeReturned?: string | null;
 };
 type Header = {
   id: string; owner_id: string; owner_name: string; period_start: string;
@@ -29,7 +31,8 @@ type Header = {
 };
 type History = Figures & { lines: StatementLine[] };
 type Document = History & { properties: string; addresses: string[];
-  /** MGT-236-AC12: rent that later reports still take back, as this version was issued. */ settledOpen?: Omit<SettledOpen, "net">[] };
+  /** MGT-236-AC12: rent that later reports still take back, as this version was issued. */ settledOpen?: Omit<SettledOpen, "net">[];
+  /** MGT-236-AC15 */ settledTaken?: string[] };
 type Roster = Figures & { properties: string; feeRule: string | null };
 type Projection = { list: Figures; detail: Document; properties: Document; roster: Roster };
 export type UnavailableStatement = Header & { unavailable: true } & { [K in keyof Figures]?: never };

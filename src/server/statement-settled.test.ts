@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Client } from "pg";
+import type { Locale } from "../i18n";
+import { settledNotes } from "../i18n/lanes/brand-v3-settled-report";
 import { calculateStatement, type StatementCalculation } from "./statement-calculation";
+import { s3StatementRows, statementSignedMoney } from "./statement-format";
 import { calculatedTerms, statementGroups, statementLines } from "./statement-groups";
 import type { SettledBack, SettledEntry, SettledFacts } from "./statement-settled";
 import { buildStatementDetail } from "./statement-version-detail";
@@ -104,7 +107,8 @@ test("MGT-236-AC12, cases 3c, 3d, 3e: rent goes back down to 0, the rest waits, 
 test("MGT-236-AC12: in parts the fee comes back once and in full, also when it is more than the month's own fee", async () => {
   const one = await report({ rent: 9000, rule: percent(500), settled: { back: [back(15000, 15000, percent(1000))] } });
   assert.deepEqual(sums(one), [0, 0, 450 - 900, 0, 450]);
-  assert.deepEqual(one.settledOpen, [{ property: "Home", rent: cents(6000), net: cents(5400), fee: true }]);
+  // Spec-Change: MGT-236-AC15: the report also says that it took some of it back.
+  assert.deepEqual(one.settledOpen, [{ property: "Home", rent: cents(6000), net: cents(5400), fee: true, taken: true }]);
   const two = await report({ rent: 9000, rule: percent(500), settled: { back: [back(6000, 6000, percent(1000))] } });
   assert.deepEqual(sums(two), [3000, 0, 450 - 600, 0, 3150]);
   // 13,500 counted at first; without the mistake the two months would have brought 17,100 in all.
@@ -116,7 +120,8 @@ test("MGT-236-AC12: in parts the fee comes back once and in full, also when it i
 test("MGT-236 rule 2: a fixed fee brings nothing back, a minimum only what is above it, and no fee at that time none", async () => {
   const fixed = { kind: "fixed", fixed_amount_minor: cents(1000), name: "fee" }, minimum = { kind: "hybrid", hybrid_mode: "percent_with_minimum", percent_bp: 1000, minimum_minor: cents(1200), name: "fee" };
   const calc = await report({ rent: 9000, rule: fixed, settled: { back: [back(15000, 15000, fixed)] } });
-  assert.deepEqual([sums(calc), calc.settledOpen], [[0, 0, 0, 0, 0], [{ property: "Home", rent: cents(6000), net: cents(6000), fee: false }]]);
+  // Spec-Change: MGT-236-AC15, as above.
+  assert.deepEqual([sums(calc), calc.settledOpen], [[0, 0, 0, 0, 0], [{ property: "Home", rent: cents(6000), net: cents(6000), fee: false, taken: true }]]);
   // The fixed fee can't be more than the rent the company keeps in the month: none here.
   assert.equal(calc.feeOffset.assessed, n(100000));
   assert.equal((await report({ rent: 20000, rule: minimum, settled: { back: [back(15000, 15000, minimum)] } })).fee, n(200000 - 30000));
@@ -133,6 +138,57 @@ test("MGT-236 rule 1: rent of another home of the same owner pays nothing back",
   assert.equal((await report({ second: 30000, settled: { back: [back(15000, 15000, percent(1000), { property_id: "sold", property_name: "Sold" })] } })).settledOpen![0].property, "Sold");
 });
 
+/** The fee as the owner reads it: its name in the sum and over its rows, the row, and what stands under that. */
+const feeRows = (c: StatementCalculation, locale: Locale = "zh-TW") => {
+  const total = s3StatementRows({ ...c, expenses: c.expenseTotal, prepayDraws: n(0) }, locale).find(row => row.key === "management_fee")!;
+  const group = statementGroups(statementLines(c), calculatedTerms(c), locale).find(g => g.key === "management_fee")!;
+  assert.equal(group.heading, total.label, "one name"); assert.equal(group.rows.length, 1);
+  return [total.label, total.amount, group.rows[0].label, group.rows[0].under];
+};
+const fixedFee = (amount: number) => ({ kind: "fixed", fixed_amount_minor: cents(amount), name: "fee" }), limitedText = "管理費以這份報表中公司收到的租金為上限，因此扣除的金額較少。";
+test("MGT-236-AC15: the fee's row says what came back at another rate, and its two parts add up to the row", async () => {
+  for (const [rent, rate, charged, returned, total] of [[20000, 800, "1,600", "1,500", ["管理費", "−NT$100"]], [20000, 1200, "2,400", "1,500", ["管理費", "−NT$900"]], [9000, 500, "450", "900", ["管理費退回", "NT$450"]]] as const) {
+    const calc = await report({ rent, rule: percent(rate), settled: { back: [back(15000, 15000, percent(1000))] } }), whole = (text: string) => Number(text.replace(",", "")), before = rent;
+    assert.deepEqual(feeRows(calc), [...total, `已確認租金的 ${rate / 100}%，減去退租結算更正後退回的 NT$${returned}`, undefined]);
+    assert.equal(before * rate / 10000, whole(charged)); assert.equal(calc.fee, n((whole(charged) - whole(returned)) * 100)); assert.equal(calc.feeReturned, cents(whole(returned)));
+    assert.equal(calculatedTerms(calc).feeLimited, false, "the limit isn't the reason");
+    assert.equal(buildStatementDetail("s", calc).feeReturned, calc.feeReturned, "stored with the report");
+  }
+  const en = await report({ rent: 9000, rule: percent(500), settled: { back: [back(15000, 15000, percent(1000))] } });
+  assert.deepEqual(feeRows(en, "en"), ["Management fee returned", "NT$450", "5% of confirmed rent, less NT$900 returned after the move-out settlement was corrected", undefined]);
+  // The same rate, also under another name: nothing changes.
+  const same = await report({ rent: 20000, settled: { back: [back(15000, 15000, { ...percent(1000), name: "Renamed" })] } });
+  assert.deepEqual([feeRows(same), "feeReturned" in same], [["管理費", "−NT$500", "已確認租金的 10%", undefined], false]);
+});
+test("MGT-236-AC15: a fixed fee has the returned part under it, no fee has none, and the limit keeps its own sentence", async () => {
+  const of = async (rule: object, rent = 20000) => feeRows(await report({ rent, rule, settled: { back: [back(15000, 15000, percent(1000))] } })), less = "已減去退租結算更正後退回的 NT$1,500";
+  assert.deepEqual(await of(fixedFee(2000)), ["管理費", "−NT$500", "固定金額", less]);
+  assert.deepEqual(await of(fixedFee(1000)), ["管理費退回", "NT$500", "固定金額", less]);
+  assert.deepEqual(await of(fixedFee(1500)), ["管理費", "NT$0", "固定金額", less], "as much comes back as is charged");
+  assert.deepEqual(await of(fixedFee(0)), ["管理費退回", "NT$1,500", "管理費退回", undefined]);
+  // 1,800 less 1,500, but the month's rent has all gone back: MGT-213-AC5.
+  assert.deepEqual(await of(percent(1200), 15000), ["管理費", "NT$0", "已確認租金的 12%，減去退租結算更正後退回的 NT$1,500", limitedText]);
+});
+test("MGT-236-AC15: one sentence for each home: taken back, taken back in part, or still to be taken back", async () => {
+  const says = (c: StatementCalculation, locale: Locale = "zh-TW") => settledNotes(c, minor => statementSignedMoney(minor, c.currency, locale), locale);
+  const all = await report({ rent: 20000, settled: { back: [back(2000, 20000, percent(1000))] } });
+  assert.deepEqual([says(all), says(all, "en")], [["Home的退租結算已更正，此份報表已扣回先前多計入的金額。"], ["The move-out settlement for Home was corrected. This report takes back the amount that was counted in excess."]]);
+  const part = await report({ rent: 9000, settled: { back: [back(15000, 15000, percent(1000))] } });
+  assert.deepEqual([says(part), says(part, "en")], [["Home的退租結算已更正，此份報表已扣回先前多計入的部分金額。租金尚有 NT$6,000 未扣回，將從之後的月報扣除，管理費也會一併調整。"],
+    ["The move-out settlement for Home was corrected. This report takes back part of the amount that was counted in excess. NT$6,000 of rent is still to be taken back and will be deducted from later reports, with the management fee adjusted to match."]]);
+  const noFee = await report({ rent: 9000, rule: fixedFee(1000), settled: { back: [back(15000, 15000, fixedFee(1000))] } });
+  assert.deepEqual([says(noFee), says(noFee, "en")], [["Home的退租結算已更正，此份報表已扣回先前多計入的部分金額。租金尚有 NT$6,000 未扣回，將從之後的月報扣除。"],
+    ["The move-out settlement for Home was corrected. This report takes back part of the amount that was counted in excess. NT$6,000 of rent is still to be taken back and will be deducted from later reports."]]);
+  // No rent in the month: nothing was taken back yet, so AC12's sentence stands alone.
+  const none = await report({ settled: { entries: [entry("utility", 1200)], back: [back(15000, 15000, percent(1000))] } });
+  assert.deepEqual(says(none), ["Home的退租結算已更正。先前計入的租金尚有 NT$15,000 未扣回，將從之後的月報扣除，管理費也會一併調整。"]);
+  // Electricity below 0 is taken back as well. Homes stand apart, and one that adds up to nothing says nothing.
+  const homes = await report({ second: 5000, settled: { entries: [entry("utility", -1200), entry("utility", 300, { property_id: "q" }), entry("utility", -300, { property_id: "q" })], back: [back(15000, 15000, percent(1000))] } });
+  assert.deepEqual([homes.settledTaken, homes.settledOpen!.map(row => row.taken)], [undefined, [true]]);
+  const both = await report({ settled: { entries: [entry("utility", -1200), entry("other", -300), entry("other", -500, { property_id: "q" })] } });
+  assert.deepEqual([both.settledTaken, buildStatementDetail("s", both).settledTaken], [["Home", "Second"], ["Home", "Second"]]);
+});
+
 test("MGT-236: an entry of a home that isn't in this report any more waits: nothing counts, nothing is held, and the report can be issued", async () => {
   const calc = await report({ second: 30000, settled: { entries: [entry("rent", 20000, { property_id: "sold" }), entry("utility", 1200, { property_id: "sold" })] } });
   assert.deepEqual([sums(calc), calc.settled, calc.settledOpen], [[30000, 0, 3000, 0, 27000], [], []]);
@@ -142,5 +198,5 @@ test("A report without a settlement keeps its amounts and its fingerprint", asyn
   const plain = await report({ rent: 20000, utility: 500, costs: [{ id: "c", amount: 1000 }] });
   const none = await report({ rent: 20000, utility: 500, costs: [{ id: "c", amount: 1000 }], settled: {} });
   assert.equal(plain.fingerprint, none.fingerprint);
-  assert.ok(!("settled" in plain) && !("settledOpen" in plain) && !("fromSettled" in plain.expenses[0]));
+  assert.ok(!("settled" in plain) && !("settledOpen" in plain) && !("settledTaken" in plain) && !("feeReturned" in plain) && !("fromSettled" in plain.expenses[0]));
 });

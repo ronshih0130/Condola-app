@@ -13,6 +13,9 @@ import postcss from "postcss";
 import * as i18n from "../i18n";
 import * as billingPreview from "../i18n/billing-preview";
 import * as ownerFee from "../i18n/lanes/brand-v3-owner-fee";
+import * as settledReport from "../i18n/lanes/brand-v3-settled-report";
+import * as settledStaff from "../i18n/lanes/brand-v3-settled-staff";
+import { settlementHref } from "../components/v3/m/money/open-topups";
 import * as unreportedWords from "../i18n/lanes/brand-v3-unreported";
 import { ownerNetLedgerCopy } from "../i18n/owner-net-ledger";
 import { reportRepliesCopy } from "../i18n/owner-finance-replies";
@@ -72,12 +75,13 @@ const link = { __esModule: true, default: "a" };
 // Spec-Change: CALC-1 (hub b4142bfe calc-rows-proposed.md CALC-1/CALC-RPR; CoS 2026-12-10)
 // Execute the actual statement formatter while keeping the baseline on the shared formatter.
 const docMocks = { "@/components/brand": { BrandImage: () => <span data-testid="logo" /> }, "@/server/format": format, "@/server/statement-format": statementFormat,
-  "@/components/v3/m/wide-list-format": listFormat, "@/server/statement-groups": statementGroupsModule };
+  "@/components/v3/m/wide-list-format": listFormat, "@/server/statement-groups": statementGroupsModule, "@/i18n/lanes/brand-v3-settled-report": settledReport };
 const document = compile(source("src/components/statement-document.tsx"), docMocks);
 // Loaded this way, so that this file also runs, and fails in the tests of the list, on code from before it.
 const chargeRows = existsSync("src/server/report-charge-rows.ts") ? requireHere("./report-charge-rows") as typeof import("./report-charge-rows") : undefined;
 const previewRows = { "@/server/report-charge-rows": chargeRows, "@/components/statement-document": document, "@/server/statement-groups": statementGroupsModule, "@/server/report-left-over-rules": leftRules, "@/components/v3/m/left-over-note": leftNoteView, "@/server/format": format, "@/server/money": money,
-  "@/i18n/lanes/brand-v3-close": closeCopy, "@/components/v3/m/month-close": { monthLabel }, "@/server/owner-report-check": { previewEarlierReport: async () => null } };
+  "@/i18n/lanes/brand-v3-close": closeCopy, "@/components/v3/m/month-close": { monthLabel }, "@/server/owner-report-check": { previewEarlierReport: async () => null },
+  "@/i18n/lanes/brand-v3-settled-staff": settledStaff, "@/server/sandbox-data": { displaySampleName: (name: string) => name } };
 const pageHeader = compile(source("src/components/ui.tsx"), { "@/i18n/errors": {} });
 const pdf = { PdfDownloadButton: (props: Record<string, unknown>) => <button data-href={props.href}>{String(props.label)}</button> };
 const ledgerPanel = { OwnerNetLedgerPanel: ({ view }: { view: unknown }) => <div data-testid="ledger">{JSON.stringify(view)}</div> };
@@ -851,7 +855,7 @@ const listMocks = {
   ...leftMocks, "@/server/perms": { can: () => true },
   "@/i18n/lanes/brand-v3-taipower": taipowerWords, "@/i18n/lanes/brand-v3-expense-correct-staff": correctStaff,
   "@/server/statement-corrections": { ownerReportMarks: async () => { if (marksFail) throw Error("Synthetic"); return marks; } }, "@/server/sandbox-data": { displaySampleName: (name: string) => name },
-  "@/i18n/lanes/brand-v3-owner-fee": ownerFee,
+  "@/i18n/lanes/brand-v3-owner-fee": ownerFee, "@/components/v3/m/money/open-topups": { settlementHref },
   "@/components/link": link, "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/server/statement-format": statementFormat,
   "@/components/statement-changed-chip": { StatementChangedChip }, "@/components/once-submit": { OnceSubmit: () => null },
   "@/server/consent-gate": { requireCurrentConsent: async () => {} },
@@ -1033,6 +1037,34 @@ const calculated = {
 } as unknown as Parameters<typeof statementGroupsModule.statementLines>[0] & Parameters<typeof statementGroupsModule.calculatedTerms>[0];
 const groupsOf = (html: string) => [...html.matchAll(/<table[^>]*data-testid="statement-group"[^>]*><caption[^>]*>(.*?)<\/caption><tbody>(.*?)<\/tbody>/g)].map(([, heading, body]) =>
   [heading, ...[...body.matchAll(/<td data-testid="statement-line">(.*?)<\/td><td[^>]*>(.*?)<\/td>/g)].map(([, label, amount]) => `${label.replace(/<div[^>]*>(.*?)<\/div>/, "｜$1")}｜${amount}`)]);
+
+test("MGT-236-AC15: the draft, the report and the PDF say the same about a corrected settlement; the draft has the staff's own sentence for what is still open", async () => {
+  const owner = "00000000-0000-4000-8000-000000000011", figures = { ...row, opening: "0", rent: "0", other: "0", fee: "-45000", expenses: "0", payouts: "0", closing: "45000", calculationPolicy: "calc-s3-v1", feeReturned: "90000" };
+  const settledTaken = ["甲物件"], settledOpen = [{ property: "乙物件", rent: "600000", net: "540000", fee: true, taken: true }, { property: "丙物件", rent: "100000", net: "90000", fee: true }];
+  const lines = [{ line_type: "management_fee", description: "租金百分比 5%", amount: "-45000" }];
+  const expected = ["甲物件的退租結算已更正，此份報表已扣回先前多計入的金額。", "乙物件的退租結算已更正，此份報表已扣回先前多計入的部分金額。租金尚有 NT$6,000 未扣回，將從之後的月報扣除，管理費也會一併調整。",
+    "丙物件的退租結算已更正。先前計入的租金尚有 NT$1,000 未扣回，將從之後的月報扣除，管理費也會一併調整。"];
+  const notes = (html: string, id = "statement-settled-note") => [...html.matchAll(new RegExp(`<p[^>]*data-testid="${id}"[^>]*>(.*?)</p>`, "g"))].map(found => found[1]);
+  const fee = [["管理費退回", "已確認租金的 5%，減去退租結算更正後退回的 NT$900｜NT$450"]];
+  const preview = renderToStaticMarkup(await compile<StatementPage>(source("src/app/m/statements/preview/page.tsx"), {
+    ...listMocks, "@/i18n/billing-preview": billingPreview, ...previewRows, "next/navigation": { redirect: () => assert.fail("unrelated redirect") }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
+    "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "admin", locale: "zh-TW" }) }, "@/server/perms": { can: () => true },
+    "@/components/dialogs": { PreviewGenerateForm: () => null },
+    "@/server/queries": { statementRoster: async () => [{ ...row, id: null, owner_id: owner, owner_name: "王屋主", generated: false }] },
+    "@/server/statement-preview": { statementPreview: async () => ({ ...figures, ...calculated, propertyAmounts: [], expenses: [], fee: big(-45000), feeOffset: { assessed: big(-45000), applied: big(-45000), open: big(0) },
+      rule: { ...calculated.rule, percent_bp: 500 }, settledTaken, settledOpen, left: null, start: row.period_start, end: row.period_end, expenseTotal: big(0), netInput: { prepayDraws: "0" }, payments: [] }) },
+  }).default({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
+  const report = { ...figures, feeKind: "percent", feePercentBp: "500", settledTaken, settledOpen };
+  const finished = renderToStaticMarkup(<document.StatementDocument v2 headings t={i18n.makeT("zh-TW")} locale="zh-TW" row={report} lines={lines} />);
+  assert.deepEqual([notes(finished), notes(preview)], [expected, expected.slice(0, 2)]);
+  assert.equal(notes(preview, "settled-open-staff").length, 2, "both homes with open rent, for staff");
+  assert.deepEqual([groupsOf(finished), groupsOf(preview)], [fee, fee]);
+  assert.ok(tableRows(finished).some(([label, amount]) => label === "管理費退回" && amount === "NT$450"));
+  const pdf = buildStatementPdf({ ...report, orgId: "org", ownerName: "Owner", headings: true, audience: "owner", periodStart: row.period_start, periodEnd: row.period_end, addresses: [],
+    lines: lines.map(({ line_type, ...item }) => ({ lineType: line_type, ...item })) }, "zh-TW", "gregorian", i18n.makeT("zh-TW"));
+  assert.ok(pdf.blocks.some(block => block.kind === "text" && JSON.stringify(block.lines) === JSON.stringify(expected)));
+  assert.equal(JSON.stringify(pdf.blocks).match(/管理費退回/g)?.length, 2, "in the sum and over the row");
+});
 
 test("MGT-213-AC1/AC2: the preview shows the finished report's groups, rows and amounts, and no stored code", async () => {
   const owner = "00000000-0000-4000-8000-000000000011", figures = { ...row, opening: "0", rent: "1500000", other: "30000", fee: "150000", expenses: "250000", payouts: "0", closing: "1130000", calculationPolicy: "calc-s3-v1" };

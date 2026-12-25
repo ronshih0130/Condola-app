@@ -786,12 +786,17 @@ $old$, $new$       -- MGT-236: rent from a move-out settlement isn't a payment o
 $new$);
   amended := replace(amended, $old$  RETURN result || jsonb_build_object('lines',visible_lines);
 $old$, $new$  RETURN result || jsonb_build_object('lines',visible_lines) || CASE WHEN jsonb_typeof(d->'settledOpen')='array' THEN jsonb_build_object('settledOpen',
-    (SELECT coalesce(jsonb_agg(jsonb_build_object('property',o->>'property','rent',o->>'rent','fee',o->'fee') ORDER BY n),'[]'::jsonb) FROM jsonb_array_elements(d->'settledOpen') WITH ORDINALITY x(o,n)))
-    ELSE '{}'::jsonb END;
+    (SELECT coalesce(jsonb_agg(jsonb_build_object('property',o->>'property','rent',o->>'rent','fee',o->'fee')
+      || CASE WHEN o->'taken'='true'::jsonb THEN '{"taken":true}'::jsonb ELSE '{}'::jsonb END ORDER BY n),'[]'::jsonb) FROM jsonb_array_elements(d->'settledOpen') WITH ORDINALITY x(o,n)))
+    ELSE '{}'::jsonb END
+   -- MGT-236-AC15: the homes where all of a correction is taken back, and what came back of an earlier fee that had other terms.
+   || CASE WHEN jsonb_typeof(d->'settledTaken')='array' THEN jsonb_build_object('settledTaken',(SELECT coalesce(jsonb_agg(x.home ORDER BY x.n),'[]'::jsonb)
+     FROM jsonb_array_elements_text(d->'settledTaken') WITH ORDINALITY x(home,n))) ELSE '{}'::jsonb END
+   || CASE WHEN d->>'feeReturned' ~ '^[0-9]+$' THEN jsonb_build_object('feeReturned',d->>'feeReturned') ELSE '{}'::jsonb END;
 $new$);
   amended := replace(amended, $old$    || CASE WHEN jsonb_typeof(l->'correction')='object'$old$, $new$    || CASE WHEN l->>'settled' IN ('rent','utility','other') THEN jsonb_build_object('settled',l->>'settled','month',l->>'month') ELSE '{}'::jsonb END
     || CASE WHEN jsonb_typeof(l->'correction')='object'$new$);
-  IF md5(amended) <> '2486b6fe846817232656acbbe5741ace' THEN RAISE EXCEPTION 'deposit in owner report: app.statement_document was not changed as reviewed'; END IF;
+  IF md5(amended) <> 'e8ac178efc14ae4a123005a598ed9a51' THEN RAISE EXCEPTION 'deposit in owner report: app.statement_document was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 

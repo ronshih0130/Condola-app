@@ -16,10 +16,10 @@ export type SettledFacts = { entries: SettledEntry[]; back: SettledBack[] };
 /** One entry as this report holds it. `amount_minor` is what it takes of it: less than the whole when there isn't enough rent, or 0. */
 export type SettledRow = { id: string; property_id: string; kind: SettledKind; collector: "company" | "owner"; month: string; amount_minor: string;
   from_earlier: boolean; fee_back_minor: string };
-/** Rent that this report leaves to the next ones. `fee`: part of the management fee comes back with it. */
-export type SettledOpen = { property: string; rent: string; net: string; fee: boolean };
+/** Rent that this report leaves to the next ones. `fee`: part of the management fee comes back with it. `taken`: this report takes back some already. */
+export type SettledOpen = { property: string; rent: string; net: string; fee: boolean; taken?: true };
 
-type Bucket = { rent: bigint; directRent: bigint; utility: bigint; other: bigint };
+type Bucket = { name: string; rent: bigint; directRent: bigint; utility: bigint; other: bigint };
 const zero = BigInt(0);
 const min = (a: bigint, b: bigint) => a < b ? a : b;
 
@@ -29,6 +29,17 @@ function feeWith(back: SettledBack, taken: bigint, amount: bigint) {
   const base = BigInt(back.rent_from) + BigInt(back.direct_minor) - taken;
   const fee = managementFeeBig(back.rule, base) - managementFeeBig(back.rule, base - amount);
   return fee > zero ? fee : zero;
+}
+
+/** Whether two rules charge the same. Their names don't matter. */
+const sameFee = (a: BigFeeRule, b: BigFeeRule | null) => b !== null && a.kind === b.kind && (a.hybrid_mode ?? "") === (b.hybrid_mode ?? "") &&
+  (["percent_bp", "fixed_amount_minor", "minimum_minor"] as const).every(key => BigInt(a[key] ?? 0) === BigInt(b[key] ?? 0));
+
+/** AC15: what comes back of the fee, when any of it was taken at other terms than this report's own. The same terms need no words. */
+export function feeReturned(rows: readonly SettledRow[], facts: SettledFacts, rule: BigFeeRule | null) {
+  const returned = new Map(rows.filter(row => row.from_earlier).map(row => [row.id, BigInt(row.fee_back_minor)]));
+  const differs = facts.back.some(back => back.rule && (returned.get(back.id) ?? zero) > zero && !sameFee(back.rule, rule));
+  return differs ? String([...returned.values()].reduce((sum, fee) => sum + fee, zero)) : null;
 }
 
 /** Adds the entries to the amounts of the report's properties. Rent goes back only from the same property's rent, down to 0. */
@@ -63,8 +74,10 @@ export function countSettled(buckets: Map<string, Bucket>, facts: SettledFacts) 
     rest.rent += open - take; rest.fee += feeWith(back, take, open - take);
     left.set(back.property_id, rest);
   }
-  const open: SettledOpen[] = [...left.values()].map(row => ({ property: row.property, rent: String(row.rent), net: String(row.rent - row.fee), fee: row.fee > zero }));
-  return { rows, open,
+  // AC15: the homes with a row below 0.
+  const below = new Set(settledLines(rows).filter(line => line.amount < zero).map(line => line.property_id));
+  const open: SettledOpen[] = [...left].map(([id, row]) => ({ property: row.property, rent: String(row.rent), net: String(row.rent - row.fee), fee: row.fee > zero, ...(below.has(id) ? { taken: true } : {}) }));
+  return { rows, open, /** Homes for which this report takes back all that is left. */ taken: [...below].filter(id => !left.has(id)).map(id => buckets.get(id)!.name),
     /** What pays the owner's own costs before rent does (AC2a). */ costs: costs > zero ? costs : zero,
     /** Rent that was taken back but still carries this month's fee. */ feeBase, feeBack };
 }
