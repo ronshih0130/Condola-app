@@ -172,13 +172,14 @@ async function compare(about: string, user: string | null, scope: string, org: s
 const leasesOf = (x: { h: Record<string, Home> }) => Object.values(x.h).map((h) => h.l);
 
 test("each kind of lease has its months and amounts, to the cent, without and with ended leases", async () => {
+  // Spec-Change: MGT-157-AC15. What was received before a bill was written off is in its month ("stopped" 10 and "late" 11: 4/4/0, it was 0/0/0).
   // month total/confirmed/remaining, "reported" with a report that waits, the stopped bills with their amount
   const want: Record<string, [off: string, on?: string]> = {
     ended: ["12 5/0/5, 11 12/0/12, 10 12/12/0", "12 5/0/5 ended, 11 12/0/12 ended, 10 12/12/0 ended"], part: ["12 12/8/4, 11 12/12/0"],
-    stopped: ["12 12/0/12", "12 12/0/12 2 stopped 5 written_off, 11 0/0/0 1 stopped 7 written_off, 10 0/0/0 1 stopped 9 written_off"], back: ["12 12/0/12"], credit: ["12 10/4/6, 11 10/12/0"], couple: ["12 12/5/7 reported"],
+    stopped: ["12 12/0/12", "12 12/0/12 2 stopped 5 written_off, 11 0/0/0 1 stopped 7 written_off, 10 4/4/0 1 stopped 9 written_off"], back: ["12 12/0/12"], credit: ["12 10/4/6, 11 10/12/0"], couple: ["12 12/5/7 reported"],
     before: ["12 2/0/2", "12 2/0/2 ended"], after: ["12 10/0/10 reported, 11 10/10/0"], older: ["12 12/0/12, 10 12/0/12 reported"], named: ["11 12/0/12 reported, 10 12/0/12"], payer: ["12 12/0/12"], helped: ["12 12/0/12 reported"],
     dollars: ["12 12/0/12, 11 4/0/4 USD reported"], archived: ["12 12/0/12", "12 12/0/12 ended"], waiting: ["01 12/0/12"], draft: [""], elsewhere: ["12 12/0/12"], none: [""],
-    late: ["10 12/12/0, 09 12/0/12", "11 0/0/0 ended 1 stopped 5 written_off, 10 12/12/0 ended, 09 12/0/12 ended"], gone: ["10 12/12/0", "10 12/12/0 ended"], rooms: ["10 12/8/4", "10 12/8/4 ended"] };
+    late: ["10 12/12/0, 09 12/0/12", "11 4/4/0 ended 1 stopped 5 written_off, 10 12/12/0 ended, 09 12/0/12 ended"], gone: ["10 12/12/0", "10 12/12/0 ended"], rooms: ["10 12/8/4", "10 12/8/4 ended"] };
   const U = 100_000, n = (value: unknown) => Number(value) / U;
   await as(PEOPLE.accountant, OURS, async (ask) => {
     for (const [i, way] of WAYS.entries()) for (const [name, lines] of Object.entries(want)) {

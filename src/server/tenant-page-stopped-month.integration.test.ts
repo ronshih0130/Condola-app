@@ -1,15 +1,16 @@
-// MGT-157-AC15 on the page of one tenant: a month whose bill was written off after a part had been received shows there what 收款 shows, the same
-// amount and the same state. Both pages are asked for the same leases and months. The real step 「不再收這筆」 stops the bills. A cloned disposable
-// database, synthetic data only, and one captured instant for both pages.
+// MGT-157-AC15 on the page of one tenant and on the 繳款 tab of one lease: a month whose bill was written off after a part had been received shows there
+// what 收款 shows, the same amount and the same state. The pages are asked for the same leases and months. The real step 「不再收這筆」 stops the bills. A cloned disposable
+// database, synthetic data only, and one captured instant for all pages.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { decisionSession } from "./b062-owner-payments.test.fixture";
 import { stopLeaseEndBill, type StopKind } from "./b124-lease-end";
-import { moneyMonthBills } from "./b3-money-month";
+import { moneyMonthBills, type MoneyMonthBill } from "./b3-money-month";
 import { tenantOverview } from "./b3-tenant-one";
 import { USERS } from "./ids";
+import { readMgt180Bills } from "./mgt180-lease-page";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -73,7 +74,20 @@ async function onTenantPage(contact: string, on: boolean) {
   assert.ok(page.state === "ready" && page.payments?.state === "ready");
   return order(page.payments.months.map(m => row(m, m.stopKind ?? null)));
 }
-/** The two pages agree, and this is what they say. */
+/** 繳款 of one lease against 收款, with the stopped bills that each of them names. The lease page lists the months of any age. */
+async function onLeasePage(of: Lease) {
+  const page = await readMgt180Bills(admin, of.id, { leaseEnd: async () => true, now: () => NOW }); assert.ok(page.state === "ready", page.state); return page.months;
+}
+async function leasePageAgrees(of: Lease) {
+  const facts = (r: MoneyMonthBill) => ({ ...row(r, r.leaseEnd!.stop?.kind ?? null), currency: r.currency, today: r.propertyToday, counted: r.leaseEnd!.counted, ended: r.leaseEnd!.ended, endDate: r.leaseEnd!.endDate, stopped: r.leaseEnd!.stop });
+  const months = await onLeasePage(of), money: MoneyMonthBill[] = [];
+  for (const { month } of months) {
+    const page = await moneyMonthBills(admin, { month }, { leaseEnd: async () => true, now: () => NOW }); assert.ok(page.state === "ready", page.state);
+    money.push(...page.rows.filter(r => r.leaseId === of.id));
+  }
+  assert.ok(months.length); assert.deepEqual(months.map(facts), money.map(facts), "the lease page says what 收款 says");
+}
+/** The tenant's page and 收款 agree, and this is what they say. */
 async function both(contact: string, leases: Lease[], want: Omit<Row, "due">[]) {
   const tenant = await onTenantPage(contact, true);
   assert.deepEqual(tenant, await onMoneyPage(leases, true), "the tenant's page says what 收款 says");
@@ -107,4 +121,16 @@ test("one tenant with two ended leases: the paid months stay, each lease has its
   const paid = { lease: one.id, status: "paid", total: 5600, received: 5600, left: 0, stop: null };
   await both(who, [one, two], [{ ...paid, month: "2026-01" }, { ...paid, month: "2026-02" }, { lease: two.id, month: "2026-02", status: "stopped", total: 1000, received: 1000, left: 0, stop: "written_off" }]);
   await both(other, [foreign], [{ lease: foreign.id, month: "2026-02", status: "stopped", total: 3000, received: 3000, left: 0, stop: "written_off" }]);
+});
+
+test("繳款 of the lease: every month as on 收款, what was received before a write-off and what is no longer collected, however old", async () => {
+  const of = await lease(await person()), stops: [string, StopKind, string][] = [];
+  stops.push(["2026-05", "written_off", await bill(of, "2026-05", 9000, 4000)], ["2026-04", "written_off", await bill(of, "2026-04", 9000)], ["2026-03", "void", await bill(of, "2026-03", 9000)]);
+  stops.push(["2026-02", "written_off", await bill(of, "2026-02", 9000, 4000)]); await bill(of, "2026-02", 600, 0, "utility");
+  await bill(of, "2026-01", 5600, 5600); stops.push(["2026-01", "void", await bill(of, "2026-01", 600, 0, "utility")], [TOO_OLD, "written_off", await bill(of, TOO_OLD, 9000, 4000)]);
+  await moveOut(of); for (const [month, kind, invoice] of stops) await stop(of, month, kind, invoice);
+  await leasePageAgrees(of);
+  assert.deepEqual((await onLeasePage(of)).map(r => [r.month, r.status, major(r.totalMinor), major(r.confirmedMinor), major(r.remainingMinor), r.leaseEnd!.stop!.kind, major(r.leaseEnd!.stop!.amountMinor)]), [
+    ["2026-05", "stopped", 4000, 4000, 0, "written_off", 5000], ["2026-04", "stopped", 0, 0, 0, "written_off", 9000], ["2026-03", "stopped", 0, 0, 0, "void", 9000],
+    ["2026-02", "overdue", 4600, 4000, 600, "written_off", 5000], ["2026-01", "paid", 5600, 5600, 0, "void", 600], [TOO_OLD, "stopped", 4000, 4000, 0, "written_off", 5000]]);
 });

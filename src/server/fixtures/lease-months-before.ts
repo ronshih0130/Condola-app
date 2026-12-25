@@ -1,8 +1,8 @@
 // The statement of one lease's bills as it was before it was read step by step, word for word: the rule in its plain form, without and
 // with ended leases (lease_end_invoices). If the rule itself changes later, this copy has to change with it; the comparison then still
 // shows that both forms say the same.
-// Once so far the text around it has changed with lease_end_invoices on, not the answer: the parts b124_*, which only the money page uses,
-// also count money received on ended leases (MGT-157-AC15). This page lists every bill of its lease and asks no month rule.
+// It has changed once, with lease_end_invoices on: what was received before a bill was written off counts in its month (MGT-157-AC15). The parts
+// b124_* stand here as the money page has them, and this plain form does not read them: it adds up the stopped bills by itself.
 /** $1 organization, $2 any first day of a month, $3 instant, $4 the lease. */
 const OFF = `
 WITH calendar AS (
@@ -235,16 +235,18 @@ WITH calendar AS (
          count(DISTINCT i.currency)::int AS currency_count, min(i.due_date) AS due_date, e.property_today, e.lease_ended,
          (array_agg(i.status::text ORDER BY i.updated_at DESC, i.id DESC))[1] AS stop_kind,
          count(*)::int AS stop_count, sum(i.balance_minor)::text AS stop_amount,
+         sum(CASE WHEN i.status = 'written_off' THEN coalesce(a.confirmed, 0) ELSE 0 END) AS received,
          -- R11-ROW-MIXED: 「{帳單} 已作廢／已轉呆帳」 per stopped bill, oldest due first (as b124_stop_parts).
          jsonb_agg(jsonb_build_object('charge', CASE WHEN NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = i.id AND il.charge_type <> 'rent') THEN 'rent'
               WHEN NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = i.id AND il.charge_type <> 'utility') THEN 'utility' ELSE 'bill' END, 'kind', i.status::text) ORDER BY i.due_date, i.id) AS stop_items
     FROM invoices i JOIN eligible_leases e ON e.lease_id = i.lease_id
+    LEFT JOIN confirmed_allocations a ON a.invoice_id = i.id
    WHERE i.org_id = $1 AND i.lease_id = $4::uuid AND i.status IN ('void','written_off') AND i.total_minor > 0
      AND i.period_start IS NOT NULL
    GROUP BY i.lease_id, date_trunc('month', i.period_start), e.property_today, e.lease_ended
 )
-SELECT b.lease_id::text AS "leaseId", to_char(b.month, 'YYYY-MM') AS month, b.currency, b.currency_count,
-       b.due_date::text AS "dueDate", b.total::text AS "totalMinor", b.confirmed::text AS "confirmedMinor",
+SELECT b.lease_id::text AS "leaseId", to_char(b.month, 'YYYY-MM') AS month, b.currency, CASE WHEN s.received > 0 AND s.currency <> b.currency THEN 2 ELSE b.currency_count END AS currency_count,
+       b.due_date::text AS "dueDate", (b.total + coalesce(s.received, 0))::text AS "totalMinor", (b.confirmed + coalesce(s.received, 0))::text AS "confirmedMinor",
        b.remaining::text AS "remainingMinor", b.property_today::text AS "propertyToday",
        EXISTS (SELECT 1 FROM attachments a WHERE a.lease_id = b.lease_id AND a.month = b.month) AS has_pending_report,
        true AS counted, to_char(date_trunc('month', c.today), 'YYYY-MM') AS "currentMonth", e.lease_ended AS "leaseEnded", e.lease_end_date::text AS "leaseEndDate", s.stop_kind AS "stopKind",
@@ -255,7 +257,7 @@ SELECT b.lease_id::text AS "leaseId", to_char(b.month, 'YYYY-MM') AS month, b.cu
   LEFT JOIN mgt180_lease_stops s ON s.lease_id = b.lease_id AND s.month = b.month
  WHERE b.lease_id = $4::uuid
 UNION ALL
-SELECT s.lease_id::text, to_char(s.month, 'YYYY-MM'), s.currency, s.currency_count, s.due_date::text, '0', '0', '0',
+SELECT s.lease_id::text, to_char(s.month, 'YYYY-MM'), s.currency, s.currency_count, s.due_date::text, s.received::text, s.received::text, '0',
        s.property_today::text, false, false, to_char(date_trunc('month', c.today), 'YYYY-MM'), s.lease_ended, e.lease_end_date::text, s.stop_kind,
        s.stop_count, s.stop_amount, s.stop_items, NULL::text
   FROM mgt180_lease_stops s CROSS JOIN calendar c JOIN eligible_leases e ON e.lease_id = s.lease_id
