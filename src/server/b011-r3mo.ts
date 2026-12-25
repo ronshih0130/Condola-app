@@ -23,6 +23,7 @@ export type R3moCommand =
  | { action: 'open'; form: { requestId: string; leaseId: string } }
  | { action: 'edit'; form: Exclude<Form<typeof ds.addOrUpdateLine>, { op: 'set_deposit' }> }
  | { action: 'evidenceLink'; form: Form<typeof ds.changeEvidence> }
+ | { action: 'addBill'; form: Form<typeof ds.addUnpaidBill> }
  | { action: 'attach'; form: Form<typeof ds.attachEvidence> }
  | { action: 'prepareRefundProof'; form: Form<typeof proof.prepareRefundProofUpload> }
  | { action: 'prepareUpload'; form: Form<typeof ev.prepareSettlementEvidenceUpload> }
@@ -30,11 +31,11 @@ export type R3moCommand =
  | { action: 'send'; form: Form<typeof ds.finalizeSettlement>; uploadsPending: boolean; notReceived?: boolean; electricityChecked?: ElectricityChecked }
  | { action: 'refund'; form: Form<typeof ds.recordPayment> }
  | { action: 'topup'; form: Form<typeof recordDepositTopup> }
- | { action: 'saveDraft'; lines: Array<{ clientId: string; form: Exclude<Form<typeof ds.addOrUpdateLine>, { op: 'set_deposit' } | { op: 'begin_correction' | 'cancel_correction' }>
+ | { action: 'saveDraft'; lines: Array<{ clientId: string; form: Exclude<Form<typeof ds.addOrUpdateLine>, { op: 'set_deposit' } | { op: 'set_keeper' } | { op: 'begin_correction' | 'cancel_correction' }>
      /** MGT-170-AC8: a new line for this registered period, with an amount entered by staff. */ & { registrationId?: string } }> };
 /** MGT-170-AC8: the lines above the registered electricity that staff ticked in the confirmation, with the amounts they saw. */
 export type ElectricityChecked = { lineId: string; amountMinor: string }[];
-export type R3moCode = ds.SettlementFailure | 'stale' | 'over_refund' | 'off' | 'unavailable'
+export type R3moCode = ds.SettlementFailure | 'stale' | 'bills' | 'owner_report' | 'over_refund' | 'off' | 'unavailable'
  | 'uploads_pending' | 'deposit_unrecorded' | 'electricity_unchecked' | 'deposit_source_unavailable' | 'not_attempted' | 'upload_type' | 'upload_size' | 'partial_save';
 export type R3moFailure = { ok: false; reason: R3moCode; message?: R3moMessage; fields?: Partial<Record<'category'|'amountMinor',R3moMessage>> };
 export type R3moResult = (ds.DepositSettlementWriteResult | ds.RefundResult | Awaited<ReturnType<typeof recordDepositTopup>> | R3moFailure) & { message?: R3moMessage };
@@ -45,7 +46,7 @@ export type R3moDeps = {
  fullBill?: (orgId:string) => Promise<unknown>;
  enabled?: (session: Session) => Promise<boolean>;
  receipts?: ReceiptSource;
- gateways?: Partial<{ addElectricity: typeof ds.addPostLeaseElectricity; open: typeof ds.openSettlement; edit: typeof ds.addOrUpdateLine; attach: typeof ds.attachEvidence; evidenceLink: typeof ds.changeEvidence;
+ gateways?: Partial<{ addElectricity: typeof ds.addPostLeaseElectricity; addBill: typeof ds.addUnpaidBill; open: typeof ds.openSettlement; edit: typeof ds.addOrUpdateLine; attach: typeof ds.attachEvidence; evidenceLink: typeof ds.changeEvidence;
  send: typeof ds.finalizeSettlement; refund: typeof ds.recordPayment; topup: typeof recordDepositTopup;
  leaving: typeof leavingSigns; preview: typeof previewSettlement; notice: (session: Session) => Promise<boolean>;
  view: typeof ds.depositSettlementView; prepare: typeof ev.prepareSettlementEvidenceUpload; picker: typeof ev.settlementHandoverEvidencePicker }>;
@@ -104,7 +105,7 @@ function validateLine(form: Form<typeof ds.addOrUpdateLine>): R3moFailure | null
  return Object.keys(fields).length ? {ok:false,reason:'invalid',fields,message:{key:'invalidFields'}} : null;
 }
 /** Server-only adapter. readInput stays lazy so OFF never reads a request, params or bytes. */
-const TERMS_ACTIONS = new Set<string>(['addElectricity','open','edit','saveDraft','evidenceLink','attach','prepareUpload','send']);
+const TERMS_ACTIONS = new Set<string>(['addElectricity','addBill','open','edit','saveDraft','evidenceLink','attach','prepareUpload','send']);
 export async function r3moAction(input: Session, readInput: () => Promise<R3moCommand>, deps: R3moDeps = {}, route?: 'addElectricity') {
  if (route === 'addElectricity' && !await fullBillEnabledForOrg(input.orgId, deps.fullBill)) return failure('disabled');
  if (!await r3moEnabled(input, deps)) return failure('disabled');
@@ -154,12 +155,13 @@ export async function r3moAction(input: Session, readInput: () => Promise<R3moCo
   if (!f || !isUuid(f.leaseId)) return failure('invalid');
   switch (command.action) {
    case 'addElectricity': return mapped(await (g.addElectricity ?? ds.addPostLeaseElectricity)(s, command.form, deps));
+   case 'addBill': return mapped(await (g.addBill ?? ds.addUnpaidBill)(s, command.form, deps));
    case 'open': {
     // PR-097(a): SQL derives the source inside its lease lock; no pre-open amount read.
     return mapped(await (g.open ?? ds.openSettlement)(s, { requestId:command.form.requestId, leaseId:command.form.leaseId }, deps));
    }
    case 'edit':
-    if (!['save_line','remove_line','begin_correction','cancel_correction'].includes(command.form.op)) return failure('invalid');
+    if (!['save_line','remove_line','begin_correction','cancel_correction','set_keeper'].includes(command.form.op)) return failure('invalid');
     return validateLine(command.form) ?? mapped(await (g.edit ?? ds.addOrUpdateLine)(s, command.form, deps));
    case 'evidenceLink': return mapped(await (g.evidenceLink ?? ds.changeEvidence)(s, command.form, deps));
    case 'attach':

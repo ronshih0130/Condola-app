@@ -10,7 +10,7 @@ import { correctionReceipts } from "./owner-net-ledger";
 import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
 import { holdsClose, missingKey, toConfirm, unreadKey, type ReportProblem } from "./owner-report-problem";
 import { latePaymentOwnerSql, ownedInMonthSql } from "./payment-report-month";
-import { can } from "./perms";
+import { assertPerm, can } from "./perms";
 import type { Session } from "./types";
 
 /**
@@ -41,6 +41,8 @@ const MISSING = (closing: boolean) => `WITH money AS MATERIALIZED (
       JOIN LATERAL (SELECT x.* FROM public.property_owners x WHERE x.property_id=m.property_id OFFSET 0) po ON po.org_id=$1
      WHERE CASE WHEN m.day IS NULL THEN ${ownedInMonthSql("po", "m.period")}
        ELSE po.owner_contact_id IN (SELECT app.property_owners_on($1, m.property_id, m.day)) END
+    -- MGT-236: money of a sent move-out settlement. Its entries name their owners.
+    UNION SELECT s.owner_id, s.currency, s.month FROM app.deposit_report_months($1::uuid, $2::date) s
     UNION SELECT moved.owner, moved.currency, moved.period FROM (
       SELECT e.contact_id AS owner, t.currency, date_trunc('month', t.effective_date::timestamp)::date AS period
         FROM public.ledger_transactions t JOIN LATERAL (SELECT x.* FROM public.ledger_entries x WHERE x.transaction_id=t.id OFFSET 0) e ON e.org_id=t.org_id
@@ -190,6 +192,7 @@ export async function earlierReportForIssue(client: Client, session: Session, ow
 /** The same answer for the preview page. A failed read says nothing there: generateStatement asks again and refuses by itself. */
 export async function previewEarlierReport(session: Session, ownerId: string, month: string): Promise<EarlierReport | null> {
   const s = await guardEffectiveSession(session, "stmt.view");
+  assertPerm(s, "stmt.view");
   return tx(s.userId, client => withEffectiveReadAuthority(client, s, "stmt.view", async () =>
     await effectiveBrand(client, s.orgId) && await statementCheckOn(client, s.orgId) ? earlierReportFirst(client, s, ownerId, month) : null),
   requireOrgScope(s), { isolation: "repeatable read", readOnly: true })
@@ -212,6 +215,7 @@ export type BlockedReport = { ownerId: string; currency: string; before: string 
 /** 屋主報表: this month's reports nobody can make now, because the one before can't be read and nobody can correct it. A failed read names none. */
 export async function blockedReports(session: Session, month: string): Promise<BlockedReport[]> {
   const s = await guardEffectiveSession(session, "stmt.view");
+  assertPerm(s, "stmt.view");
   return tx(s.userId, client => withEffectiveReadAuthority(client, s, "stmt.view", async () => {
     if (!await effectiveBrand(client, s.orgId) || !await statementCheckOn(client, s.orgId)) return [];
     const args = [s.orgId, `${month}-01`], changed = await many<Changed>(client, CHANGED, args);

@@ -6,7 +6,7 @@ import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import { recordArchiveEnabledFor } from "./record-archive";
 import { maybe, many, one, tx } from "./db";
 import { FlowError } from "./errors";
-import { can } from "./perms";
+import { assertPerm, can } from "./perms";
 import { reserveInvoiceNumbers } from "./invoice-number";
 import { inclusiveDays, monthBounds, taipeiToday, toMinor } from "./money";
 import { assertStaff, type Session } from "./types";
@@ -147,6 +147,7 @@ export async function listUtilityBoard(
   unitId?: string,
 ) {
   session = await guardEffectiveSession(session, "stmt.view");
+  assertPerm(session, "stmt.view");
   assertPeriod(periodStart, periodEnd);
   if (!Number.isSafeInteger(runPage) || runPage < 1 || runPage > 100000 || (historyUnit !== undefined && !isUuid(historyUnit))) throw new FlowError("errors.notFound");
   const safePage = Number.isInteger(page) && page > 0 ? page : 1;
@@ -260,6 +261,7 @@ async function deductedParts(client: Client, session: Session, runId: string) {
 export type UtilityRunDetail = NonNullable<Awaited<ReturnType<typeof utilityRunDetail>>>;
 export async function utilityRunDetail(session: Session, runId: string, within?: WithinCorrection) {
   session = await guardEffectiveSession(session, "stmt.view");
+  assertPerm(session, "stmt.view");
   const read = async (client: Client) => {
     const detail = await loadRun(client, session.orgId, runId);
     if (!detail) return null;
@@ -300,8 +302,9 @@ async function partsWithoutMoveOut(client: Client, orgId: string, detail: NonNul
 /** With complete bills on, where the electricity just registered goes: the tenant's next bill, or 退租結算 when every tenant of the
  * registration moved out in its period or before. both: only some of them did. Null: complete bills are off. */
 export async function registeredElectricityGoesTo(session: Session, runId: string): Promise<"bill" | "settlement" | "both" | null> {
-  if (!await fullBillEnabledForOrg(session.orgId)) return null;
   session = await guardEffectiveSession(session, "stmt.view");
+  assertPerm(session, "stmt.view");
+  if (!await fullBillEnabledForOrg(session.orgId)) return null;
   const row = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.view", () => maybe<{ all: boolean | null; some: boolean | null }>(client,
     `SELECT bool_and(coalesce(l.moved_out_on <= r.period_end, false)) AS all, bool_or(coalesce(l.moved_out_on <= r.period_end, false)) AS some
        FROM utility_allocation_runs r JOIN utility_allocation_lines al ON al.org_id=r.org_id AND al.run_id=r.id AND al.bearer='tenant'
@@ -1788,8 +1791,9 @@ async function existingInvoiceLineIds(client: Client, ids: string[]) {
   return found;
 }
 
+// A part that the deposit settled counts as money on the bill here (MGT-157-AC9).
 const FROZEN_INVOICE_SQL = `
-  i.status::text, i.paid_minor::text, i.einvoice_status::text,
+  i.status::text, (i.paid_minor + i.deposit_settled_minor)::text AS paid_minor, i.einvoice_status::text,
   (
     EXISTS (
       SELECT 1 FROM owner_statements s
@@ -2154,7 +2158,7 @@ async function findOpenInvoices(client: Client, orgId: string, posts: PostJob[])
        SELECT DISTINCT ON (s.lease_id) s.lease_id, i.id
          FROM jsonb_to_recordset($2::jsonb) AS s(lease_id uuid, period_start date, period_end date)
          JOIN invoices i ON i.org_id = $1 AND i.lease_id = s.lease_id
-          AND i.status = 'open' AND i.paid_minor = 0
+          AND i.status = 'open' AND i.paid_minor = 0 AND i.deposit_settled_minor = 0
           AND i.einvoice_status NOT IN ('issued', 'allowance_issued')
           AND i.source IN ('recurring', 'utility')
           AND i.period_start <= s.period_end AND i.period_end >= s.period_start
