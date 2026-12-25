@@ -4,11 +4,13 @@ import { withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { FlowError } from "./errors";
 import { isUuid } from "./repair-rules";
 import { reconcileSnapshot } from "./owner-net-ledger-rules";
+import type { SettledLine } from "@/i18n/lanes/brand-v3-settled-report";
 import type { CorrectionNote } from "./correction-notes";
+import type { SettledOpen } from "./statement-settled";
 import type { Session } from "./types";
 
 /** `date` is the day of a cost (MGT-213-AC1). */
-export type StatementLine = { line_type: string; description: string | null; amount: string; date?: string | null;
+export type StatementLine = SettledLine & { line_type: string; description: string | null; amount: string; date?: string | null;
   /** MGT-198-AC8h: a correction of an earlier report, and what this one should take of it. */ due?: string; correction?: CorrectionNote;
   /** MGT-218-AC3: only the owner's part of a cost that is split, as the report was issued. */ ownerPart?: boolean };
 type Identity = { versionId: string | null; versionNo: number };
@@ -26,7 +28,8 @@ type Header = {
   period_end: string; currency: string; status: string;
 };
 type History = Figures & { lines: StatementLine[] };
-type Document = History & { properties: string; addresses: string[] };
+type Document = History & { properties: string; addresses: string[];
+  /** MGT-236-AC12: rent that later reports still take back, as this version was issued. */ settledOpen?: Omit<SettledOpen, "net">[] };
 type Roster = Figures & { properties: string; feeRule: string | null };
 type Projection = { list: Figures; detail: Document; properties: Document; roster: Roster };
 export type UnavailableStatement = Header & { unavailable: true } & { [K in keyof Figures]?: never };

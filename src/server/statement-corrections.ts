@@ -22,7 +22,7 @@ import { postExpenseLedger, TAIPOWER_BILL_DESCRIPTION } from "./utility-expense"
 type Cost = { id: string; name?: string; category: string; incurred_on: string; amount_minor: string; utility_run_id: string | null };
 /** What one version of a report deducted, as it was stored then. */
 export type ReportedMonth = {
-  rent: string; utility: string; fee: { assessed: string; applied: string };
+  rent: string; utility: string; /** MGT-236-AC2a: settlement money that paid the owner's costs. */ settled?: string; fee: { assessed: string; applied: string };
   costs: Array<Cost & { applied: string }>; carried: Array<CorrectionSource & { applied: string }>;
 };
 /** What an expense should have been. `cost` is needed only when the report didn't hold it. */
@@ -37,8 +37,9 @@ const sum = <T>(rows: T[], amount: (row: T) => bigint) => rows.reduce((total, ro
  * the report deducted: it was made by an older calculation. Then nobody knows its limit.
  */
 export function rightMonth(month: ReportedMonth, right: RightExpense[]): RightMonth | null {
-  const rent = BigInt(month.rent), utility = BigInt(month.utility), fee = BigInt(month.fee.assessed);
-  const then = allocateReport(rent, fee, month.costs, utility, month.carried);
+  const rent = BigInt(month.rent), fee = BigInt(month.fee.assessed);
+  const pot = (amount: string | undefined) => BigInt(amount ?? 0) > zero ? BigInt(amount ?? 0) : zero, settled = pot(month.settled), collected = pot(month.utility);
+  const then = allocateReport(rent, fee, month.costs, collected, month.carried, settled);
   const same = (rows: { id: string; applied: bigint }[], stored: { id: string; applied: string }[]) =>
     rows.length === stored.length && rows.every(row => BigInt(stored.find(s => s.id === row.id)?.applied ?? "-1") === row.applied);
   if (then.fee !== BigInt(month.fee.applied) || !same(then.expenses, month.costs) || !same(then.corrections, month.carried)) return null;
@@ -47,7 +48,7 @@ export function rightMonth(month: ReportedMonth, right: RightExpense[]): RightMo
     .map(cost => ({ ...cost, amount_minor: by.get(cost.id)?.amount ?? cost.amount_minor }))
     .filter(cost => by.get(cost.id)?.owner !== false && BigInt(cost.amount_minor) !== zero);
   // Corrections of still earlier reports that this one holds keep what they took: they are settled with their own report, not here.
-  const now = allocateReport(rent - sum(then.corrections, c => c.fromRent), fee, costs, utility - sum(then.corrections, c => c.fromUtility), []);
+  const now = allocateReport(rent - sum(then.corrections, c => c.fromRent), fee, costs, collected - sum(then.corrections, c => c.fromUtility), [], settled - sum(then.corrections, c => c.fromSettled ?? zero));
   return { target: now.expenseTotal, costs: now.expenses.map(e => ({ id: e.id, name: e.name ?? e.category, amount: e.assessed, deducted: e.applied, open: e.open })) };
 }
 
@@ -308,6 +309,18 @@ export async function settleExpenseCorrections(session: Session, input: Correcti
   }), { orgId, environment: session.environment });
 }
 
+/** MGT-236-AC12: the same for rent that a corrected move-out settlement still has to take back. Once, and for the whole rest. */
+export async function collectSettledRent(session: Session, input: { settlementId: string; ownerId: string; netMinor: string; collectedOn: string; note: string; requestId: string }): Promise<{ state: "invalid" | "changed" | "recorded" }> {
+  session = await guardEffectiveSession(session, "stmt.generate");
+  await admitCorrections(session, "stmt.generate");
+  const { orgId } = session, note = input.note.trim();
+  if (![input.settlementId, input.ownerId, input.requestId].every(isUuid) || !note || note.length > 500 || !/^\d{4}-\d{2}-\d{2}$/.test(input.collectedOn)
+    || !/^[1-9][0-9]{0,15}$/.test(input.netMinor)) return { state: "invalid" };
+  return tx(session.userId, client => withEffectiveAuthority(client, session, "stmt.generate", () =>
+    one<{ state: "invalid" | "changed" | "recorded" }>(client, "SELECT app.collect_deposit_report($1,$2,$3,$4::bigint,$5::date,$6,$7) AS state",
+      [orgId, input.settlementId, input.ownerId, input.netMinor, input.collectedOn, note, input.requestId])), { orgId, environment: session.environment });
+}
+
 /** What the pages show about corrected expenses: app.expense_corrections_overview, by expense. */
 export type CorrectionOverview = {
   reported: string[]; /** AC8n: of these, the months whose report can't be corrected. */ older: string[];
@@ -327,15 +340,17 @@ export async function readExpenseCorrections(session: Session, expenseIds: strin
 export type ReportMarks = {
   /** AC8i: to return (below zero) or to collect by hand. */ settle: Array<{ expenseId: string; owner: string; property: string; currency: string; amount: string }>;
   /** What each report couldn't deduct, by its id. */ open: Record<string, string>;
+  /** MGT-236-AC12: rent of corrected move-out settlements, less its fee, to collect or to wait for. */ rent: Array<{ settlementId: string; leaseId: string; ownerId: string; owner: string; property: string; currency: string; netMinor: string }>;
 };
 export async function ownerReportMarks(session: Session, month: string): Promise<ReportMarks> {
   session = await guardEffectiveSession(session, "stmt.view");
   assertPerm(session, "stmt.view");
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || !await brandV3ReadForOrg(session.orgId)) return { settle: [], open: {} };
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || !await brandV3ReadForOrg(session.orgId)) return { settle: [], open: {}, rent: [] };
   return tx(session.userId, client => withEffectiveReadAuthority(client, session, "stmt.view", async () => {
     const rows = await many<{ kind: string; statement: string; expenseId: string; owner: string; property: string; currency: string; amount: string }>(client,
       `SELECT kind, statement_id::text AS statement, expense_id::text AS "expenseId", owner, property, currency, amount_minor::text AS amount FROM app.owner_report_marks($1,$2::date) ORDER BY owner, property, expense_id`, [session.orgId, `${month}-01`]);
     return { settle: rows.filter(row => row.kind === "settle").map(({ expenseId, owner, property, currency, amount }) => ({ expenseId, owner, property, currency, amount })),
-      open: Object.fromEntries(rows.filter(row => row.kind === "open").map(row => [row.statement, row.amount])) };
+      open: Object.fromEntries(rows.filter(row => row.kind === "open").map(row => [row.statement, row.amount])),
+      rent: await many<ReportMarks["rent"][number]>(client, `SELECT "settlementId"::text, "leaseId"::text, "ownerId"::text, owner, property, currency, "netMinor" FROM app.deposit_report_open($1,NULL,NULL)`, [session.orgId]) };
   }), { orgId: session.orgId, environment: session.environment }, { isolation: "repeatable read", readOnly: true });
 }

@@ -140,6 +140,7 @@
   "src/server/auth-actions.ts#actionUpdateExpense": "exp.add",
   "src/server/auth-actions.ts#actionApproveExpense": "exp.add",
   "src/server/auth-actions.ts#actionVoidExpense": "exp.add",
+  "src/server/expense-correction-action.ts#actionCollectSettledRent": "stmt.generate",
   "src/server/expense-correction-action.ts#actionCorrectExpense": "exp.add",
   "src/server/expense-correction-action.ts#actionSettleCorrection": "stmt.generate",
   "src/server/auth-actions.ts#actionReversePayment": "pay.reverse",

@@ -47,7 +47,7 @@ export function TopupStaffView({ view, locale }: { view: TopupView; locale: Loca
       <Figures view={view} locale={locale} />
       {view.entries.length ? <><h3>{c.entries}</h3><Entries view={view} /></> : null}
       {view.canRecord ? <TopupSheet locale={locale} leaseId={view.leaseId} settlementId={view.settlementId}
-        currency={view.currency} minorUnit={view.minorUnit} owedMinor={view.owedMinor} paidMinor={view.paidMinor} /> : null}
+        currency={view.currency} minorUnit={view.minorUnit} owedMinor={view.owedMinor} paidMinor={view.paidMinor} toOwner={view.collector === "owner"} /> : null}
     </div>
   </section>;
 }

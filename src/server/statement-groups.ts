@@ -1,10 +1,12 @@
 import { chargeKey, expenseCategoryKey } from "@/components/ui";
 import { makeT, type Locale } from "@/i18n";
 import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
+import { settledName, type SettledLine } from "@/i18n/lanes/brand-v3-settled-report";
 import { correctionRow, withCorrectionRow, type CorrectionNote } from "./correction-notes";
 import { percentText } from "./owner-fee-rules";
 import type { StatementCalculation } from "./statement-calculation";
 import { costName, isS3Statement } from "./statement-format";
+import { settledLines } from "./statement-settled";
 
 export { withCorrectionRow };
 
@@ -16,22 +18,27 @@ export function chargeName(line: { charge_type?: string; description: string }, 
 }
 
 /** One row below the total. `date` is the day of a cost, `under` a sentence that explains the row. */
-export type StatementRow = { line_type: string; description: string | null; amount: string; date?: string | null; under?: string;
+export type StatementRow = SettledLine & { line_type: string; description: string | null; amount: string; date?: string | null; under?: string;
   /** MGT-198-AC8h: a correction of an earlier report. All of them become one row. */ correction?: CorrectionNote; due?: string;
   /** MGT-218-AC3: only the owner's part of a cost that is split. */ ownerPart?: boolean };
 /** How the report's own fee was set: as stored for an issued report, as calculated for a preview. */
 export type StatementTerms = { calculationPolicy?: string | null; feeKind?: string | null; feePercentBp?: string | null; currency?: string;
   /** MGT-213-AC5: less than the full fee was deducted. Null when the report did not store it. */ feeLimited?: boolean | null };
-type Calculated = Pick<StatementCalculation, "propertyAmounts" | "fee" | "rule" | "expenses" | "corrections">;
+type Calculated = Pick<StatementCalculation, "propertyAmounts" | "fee" | "rule" | "expenses" | "corrections" | "settled">;
 
 /** The rows a report is issued with. The preview takes them from here too, so staff check what the owner will see. */
 export function statementLines(calc: Calculated) {
   const lines: Array<{ line_type: "rent" | "other_income" | "management_fee" | "expense"; description: string; amount: string;
-    property_id: string | null; expense_id?: string; receipt_file_id?: string | null; date?: string; difference_id?: string; due?: string; correction?: CorrectionNote; ownerPart?: true }> = [];
+    property_id: string | null; expense_id?: string; receipt_file_id?: string | null; date?: string; difference_id?: string; due?: string; correction?: CorrectionNote; ownerPart?: true } & SettledLine> = [];
+  // MGT-236-AC7: what a move-out settlement adds has a row of its own.
+  const settled = settledLines(calc.settled ?? []), apart = (id: string, kind: string) => settled.reduce((sum, row) => row.property_id === id && row.settled === kind ? sum + row.amount : sum, BigInt(0));
   for (const b of calc.propertyAmounts) {
-    if (b.rent) lines.push({ line_type: "rent", property_id: b.propertyId, description: b.name, amount: String(b.rent) });
-    if (b.utility) lines.push({ line_type: "other_income", property_id: b.propertyId, description: "電費", amount: String(b.utility) });
-    if (b.other) lines.push({ line_type: "other_income", property_id: b.propertyId, description: b.name, amount: String(b.other) });
+    const rent = b.rent - apart(b.propertyId, "rent"), utility = b.utility - apart(b.propertyId, "utility"), other = b.other - apart(b.propertyId, "other");
+    if (rent) lines.push({ line_type: "rent", property_id: b.propertyId, description: b.name, amount: String(rent) });
+    if (utility) lines.push({ line_type: "other_income", property_id: b.propertyId, description: "電費", amount: String(utility) });
+    if (other) lines.push({ line_type: "other_income", property_id: b.propertyId, description: b.name, amount: String(other) });
+    for (const row of settled) if (row.property_id === b.propertyId)
+      lines.push({ line_type: row.settled === "rent" ? "rent" : "other_income", property_id: b.propertyId, description: b.name, amount: String(row.amount), settled: row.settled, month: row.month });
   }
   if (calc.fee) lines.push({ line_type: "management_fee", property_id: null, description: calc.rule?.name ?? "fee", amount: String(calc.fee) });
   for (const e of calc.expenses) {
@@ -74,6 +81,8 @@ const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 export function statementGroups(lines: readonly StatementRow[], terms: StatementTerms, locale: Locale) {
   const t = makeT(locale), fee = ownerFeeCopy(locale);
   const label = (line: StatementRow) => {
+    const named = settledName(line, locale);
+    if (named) return named;
     const { line_type, description } = line;
     const text = description?.trim() ?? "";
     if (line_type === "management_fee") {

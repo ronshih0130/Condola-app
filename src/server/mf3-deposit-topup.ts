@@ -23,6 +23,7 @@ export type TopupView = {
   settlementId: string; leaseId: string; tenant: string | null; currency: string; minorUnit: number;
   depositMinor: string; deductionMinor: string; owedMinor: string; paidMinor: string;
   entries: TopupEntry[]; canRecord: boolean;
+  /** MGT-236, staff only: who receives what the tenant pays here, by the lease's payment setting. */ collector?: "company" | "owner";
 };
 export type TopupRead = { state: "off" | "none" | "forbidden" | "unavailable" } | { state: "ready"; view: TopupView };
 export type TopupInput = {
@@ -55,6 +56,7 @@ export function parseTopupView(value: unknown, leaseId: string, kind: Kind): Top
     || !str(v.currency) || !/^[A-Z]{3}$/.test(v.currency) || !Number.isInteger(v.minorUnit) || (v.minorUnit as number) < 0
     || (v.minorUnit as number) > 4 || ![v.depositMinor, v.deductionMinor, v.owedMinor, v.paidMinor].every(bigintMinor)
     || typeof v.canRecord !== "boolean" || (kind !== "staff" && v.canRecord) || (kind !== "staff" && v.tenant !== null) || !Array.isArray(v.entries)
+    || (v.collector !== undefined && (kind !== "staff" || (v.collector !== "company" && v.collector !== "owner")))
     || (v.entries as unknown[]).length > TOPUP_MAX_ENTRIES
     // Shown while anything is owed or any top-up is recorded (PR-071: recorded money never disappears).
     || (BigInt(v.owedMinor as string) <= BigInt(0) && (v.entries as unknown[]).length === 0)

@@ -22,6 +22,8 @@ import { taipeiToday } from "@/server/money";
 import { leftNote } from "@/server/report-left-over-rules";
 import { LeftOverNote } from "@/components/v3/m/left-over-note";
 import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
+import { openRentText } from "@/i18n/lanes/brand-v3-settled-staff";
+import { displaySampleName } from "@/server/sandbox-data";
 
 export const dynamic = "force-dynamic";
 
@@ -89,6 +91,9 @@ export default async function StatementPreviewPage({
           {params.changed === "1" ? <p className="alert" role="alert">{copy.changed}</p> : null}
           {preview ? <StatementAmounts preview={preview} locale={session.locale} v3={v3} />
             : earlier?.unreadable ? null : <p className="small">{t("i_preview_pending")}</p>}
+          {/* MGT-236-AC12: rent that this report can't take back either. The settlement's page has the way to collect it. */}
+          {v3 && preview?.settledOpen?.map(open => <p key={open.property} role="status" data-testid="settled-open-staff">{openRentText({ property: displaySampleName(open.property), owner: displaySampleName(row.owner_name), fee: open.fee,
+            rent: statementSignedMoney(BigInt(open.rent), preview.currency, session.locale), net: statementSignedMoney(BigInt(open.net), preview.currency, session.locale) }, session.locale)}</p>)}
           {/* MGT-228-AC1: what this report can't deduct. For staff only, and it doesn't stop them. */}
           {left ? <LeftOverNote note={left} ownerId={row.owner_id} may={key => can(session, key)} /> : null}
           {earlierMonth && earlier?.unreadable ? <div className="alert warn" role="status" data-testid="earlier-report-unreadable"><p>{earlier.unreadable.fixable ? translate(close, "unreadCorrect", earlierMonth)

@@ -8,6 +8,7 @@ import { assertPerm } from "./perms";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
 import { settlementBigint, settlementMinor, SETTLEMENT_MAX_LINES } from "../lib/deposit-settlement";
+import { OWNER_PARTS, type OwnerPart } from "../lib/owner-report-part";
 
 /**
  * B-011 S1a deposit-settlement writers (design note r3, hub 20-build/receipts/b011/): open, edit the draft and send.
@@ -62,6 +63,8 @@ export type DepositSettlementWriteResult =
   | { ok: false; reason: "stale"; revision: string; depositMinor?: string; totalMinor?: string; lineCount?: number; lastEditorName?: string }
   /** MGT-168-AC10: nothing was sent; these bill deductions no longer match their bill, or a payment report still waits. */
   | { ok: false; reason: "bills"; lines: BillLineProblem[] }
+  /** MGT-236-AC3, AC10, AC11: nothing was sent; where these deductions count for the owner isn't answered, or can't be read. */
+  | { ok: false; reason: "owner_report"; problem: "unread" | "keeper" | "lines"; lines: { lineId: string; problem: "part" | "open_bill" }[] }
   | { ok: false; reason: SettlementFailure; settlementId?: string };
 export type BillLineProblem = { lineId: string; problem: "changed" | "reported" };
 type Deps = { transaction?: typeof svc };
@@ -125,6 +128,9 @@ export function parseWriteAnswer(op: "open" | "edit" | "send" | "attach", value:
   if (status === "bills" && op === "send" && Array.isArray(v?.lines) && v.lines.length > 0
     && v.lines.every((line: Record<string, unknown> | null) => uuid(line?.lineId) && (line?.problem === "changed" || line?.problem === "reported")))
     return { ok: false, reason: "bills", lines: v.lines.map((line: BillLineProblem) => ({ lineId: line.lineId, problem: line.problem })) };
+  if (status === "owner_report" && op === "send" && (v?.problem === "unread" || v?.problem === "keeper" || v?.problem === "lines") && Array.isArray(v.lines)
+    && v.lines.every((line: Record<string, unknown> | null) => uuid(line?.lineId) && (line?.problem === "part" || line?.problem === "open_bill")))
+    return { ok: false, reason: "owner_report", problem: v.problem, lines: v.lines.map(line => ({ lineId: line.lineId, problem: line.problem })) };
   if (status === "exists" && uuid(v?.settlementId)) return { ok: false, reason: "exists", settlementId: v!.settlementId as string };
   if (status === "disabled" || status === "invalid" || status === "state" || status === "conflict" || status === "limit" || status === "electricity_replaced") return { ok: false, reason: status };
   logServerError("b011_write", new Error(`Unexpected settlement answer ${String(status)}`));
@@ -183,12 +189,14 @@ async function billsBeyondSent(client: Reader, session: Session, form: { leaseId
 }
 
 async function call(session: Session, sql: string, params: unknown[], op: "open" | "edit" | "send" | "attach", deps: Deps, target?: Target,
-  refuse?: (client: Reader) => Promise<DepositSettlementWriteResult | null>): Promise<DepositSettlementWriteResult> {
+  refuse?: (client: Reader) => Promise<DepositSettlementWriteResult | null>, setting?: { name: "app.deposit_owner_answers" | "app.deposit_owner_part"; value: string }): Promise<DepositSettlementWriteResult> {
   let staleWithoutName: Extract<DepositSettlementWriteResult, { reason: "stale" }> | undefined;
   try {
     const result = await (deps.transaction ?? svc)(session.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '5s'");
       await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
+      // MGT-236: the signature of the writers stays, so the release before works on this database. For this transaction only.
+      if (setting) await client.query("SELECT set_config($1,$2,true)", [setting.name, setting.value]);
       const refused = await refuse?.(client);
       if (refused) return refused;
       const answer = parseWriteAnswer(op, (await client.query<{ result: unknown }>(sql, params)).rows[0]?.result ?? null);
@@ -233,7 +241,9 @@ export async function openSettlement(input: Session, form: { requestId: string; 
 }
 
 export type DraftEdit =
-  | { op: "save_line"; lineId?: string | null; category: string; amountMinor: string; note?: string | null; sourceLeaseChargeId?: string | null }
+  | { op: "save_line"; lineId?: string | null; category: string; amountMinor: string; note?: string | null; sourceLeaseChargeId?: string | null; ownerPart?: OwnerPart }
+  /** MGT-236-AC11: who holds the deposit, answered for this settlement. */
+  | { op: "set_keeper"; keeper: "company" | "owner" }
   | { op: "remove_line"; lineId: string }
   | { op: "set_deposit"; depositHeldMinor: string }
   | { op: "begin_correction" | "cancel_correction" };
@@ -255,12 +265,16 @@ export async function addOrUpdateLine(input: Session, form: Target & DraftEdit, 
       note = form.note === undefined || form.note === null ? "" : typeof form.note === "string" ? form.note.trim() : "\u0000";
       if (!category || category.length > 180 || note === "\u0000" || note.length > 4000 || !settlementMinor(form.amountMinor) || form.amountMinor === "0"
         || (form.lineId !== undefined && form.lineId !== null && !uuid(form.lineId))
-        || (form.sourceLeaseChargeId !== undefined && form.sourceLeaseChargeId !== null && !uuid(form.sourceLeaseChargeId)))
+        || (form.sourceLeaseChargeId !== undefined && form.sourceLeaseChargeId !== null && !uuid(form.sourceLeaseChargeId))
+        || (form.ownerPart !== undefined && !OWNER_PARTS.includes(form.ownerPart)))
         return { ok: false, reason: "invalid" };
       line = form.lineId ?? null; amount = form.amountMinor; charge = form.sourceLeaseChargeId ?? null;
     } else if (form.op === "remove_line") {
       if (!uuid(form.lineId)) return { ok: false, reason: "invalid" };
       line = form.lineId;
+    } else if (form.op === "set_keeper") {
+      if (form.keeper !== "company" && form.keeper !== "owner") return { ok: false, reason: "invalid" };
+      category = form.keeper;
     } else if (form.op === "set_deposit") {
       if (!settlementMinor(form.depositHeldMinor)) return { ok: false, reason: "invalid" };
       return { ok: false, reason: "invalid" }; // Spec-Change: PR-097(a), receipt source only.
@@ -268,7 +282,8 @@ export async function addOrUpdateLine(input: Session, form: Target & DraftEdit, 
     return call(session, `SELECT app.b011_edit_draft($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::text,
         $10::uuid,$11::text,$12::bigint,$13::text,$14::uuid,$15::bigint) AS result`,
       [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId,
-        form.expectedRevision, form.op, line, category, amount, note, charge, deposit], "edit", deps, form);
+        form.expectedRevision, form.op, line, category, amount, note, charge, deposit], "edit", deps, form, undefined,
+      form.op === "save_line" && form.ownerPart ? { name: "app.deposit_owner_part", value: form.ownerPart } : undefined);
   }
 }
 
@@ -351,7 +366,7 @@ export async function finalizeSettlement(input: Session, form: Omit<Target, "exp
     return call(session, `SELECT app.b011_send($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::bigint,$10::bigint,$11::int,$12::bigint) AS result`,
       [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId,
         form.expectedRevision, form.expectedDepositMinor, form.expectedTotalDeductionMinor, form.expectedLineCount, form.expectedReceiptSourceRevision], "send", deps, form,
-      client => billsBeyondSent(client, session, form));
+      client => billsBeyondSent(client, session, form), { name: "app.deposit_owner_answers", value: "1" });
   }
 }
 
