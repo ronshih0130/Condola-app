@@ -2,7 +2,7 @@ import type { Session } from "./types";
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { requireOrgScope } from "./org-guard";
 import { tx } from "./db";
-import { propertyTargetsSql, propertyLeaseStatusSql } from "./property-occupancy";
+import { propertyTargetsSql, propertyLeaseStatusSql, type LeaseOwed } from "./property-occupancy";
 import { can } from "./perms";
 import { roomInviteEnabledForOrg, readLeftRoomInvites, readRoomInviteState } from "./room-invite";
 import { loadOrgCountry } from "./org-country";
@@ -42,9 +42,9 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
   const country=manage ? await loadOrgCountry(session.orgId) : undefined;
   // Reuse the property's exact lease precedence independently of money permission.
   // This is the link target only, not another rent-roll calculation; with it, for those who may see bills, what a tenant who has left still owes.
-  const owedByRoom = new Map<string,string>();
+  const owedByRoom = new Map<string,LeaseOwed>();
   const leaseIdsByRoom = (manage || mgt172MoneyAllowed(session)) ? await tx(session.userId,c=>withEffectiveReadAuthority(c,session,"props.view",async()=>{
-    const {rows}=await c.query<{id:string;lease_id:string|null;owed?:string|null}>(mgt172MoneyAllowed(session)
+    const {rows}=await c.query<{id:string;lease_id:string|null;owed?:LeaseOwed|null}>(mgt172MoneyAllowed(session)
       ? `SELECT t.id::text, shown.lease_id, shown.owed FROM (${propertyTargetsSql("$1","$2::uuid")}) t LEFT JOIN LATERAL ${propertyLeaseStatusSql("$1","$2::uuid","owed")} shown ON true`
       : `SELECT t.id::text, ${propertyLeaseStatusSql("$1","$2::uuid","id")} AS lease_id FROM (${propertyTargetsSql("$1","$2::uuid")}) t`,[session.orgId,data.id]);
     for (const row of rows) if (row.owed) owedByRoom.set(row.id,row.owed);
@@ -102,7 +102,7 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
     return {id:row.id,label:row.label || row.unitLabel,place:roomPlace(data.name,row.unitLabel,row.label),
       ...(row.tenantLeft ? {leaseId:null,leaseStatus:null,tenantLeft:true as const} : {leaseId,leaseStatus:row.leaseStatus,...(leaseId && row.endDate ? {endDate:row.endDate} : {}),
         ...(leaseId && row.startsOn ? {startsOn:row.startsOn} : {}),...(leaseId && row.leavesOn ? {leavesOn:row.leavesOn} : {})}),
-      ...(row.tenantLeft && owed ? {owed:{leaseId:leaseId!,amount:owed,currency:roll?.currency ?? detail.property.currency,...(month==="overdue" ? {late:true as const} : {})}} : {}),callingCode:country?.callingCode,tenantHref,personName:lease?.state==="ready" ? lease.tenant : undefined,invite,inviteAvailable,
+      ...(row.tenantLeft && owed ? {owed:{leaseId:leaseId!,amount:owed.amount,currency:roll?.currency ?? detail.property.currency,...(owed.late ? {late:owed.late} : {})}} : {}),callingCode:country?.callingCode,tenantHref,personName:lease?.state==="ready" ? lease.tenant : undefined,invite,inviteAvailable,
       ...(money && rent!==null && rent!==undefined ? {rent:{amount:rent,currency:roll?.currency ?? draft?.lease.currency ?? detail.property.currency,status:row.tenantLeft ? leftRentStatus(month) : month, ...(includeOverviewFacts && leaseId ? {dueDate:dueDates.get(leaseId)} : {})}} : {})};
   }));
   // MGT-179-AC1: R41's 「新增房間」, for the live admin/manager role (the guard above) with props.edit, on a property with a

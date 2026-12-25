@@ -1,15 +1,22 @@
 import type { PropertyRoom } from "../../../../server/b3-property-rules";
-import type { Mgt172Rooms } from "./room-rows";
+import type { Mgt172Room, Mgt172Rooms } from "./room-rows";
 
 export const rentOrder = ["paid", "future", "due_today", "reported", "overdue"] as const;
 export type RentWord = typeof rentOrder[number];
+
+/** The word a room counts under, in both looks: the summary's number, the filter's number, the rows it finds and the things to do all ask here.
+ * A row that says 「已退租・待收 {amount}」 counts as 「逾期未繳」 once one of those bills is past its due day (MGT-231-AC4), before that under no word. */
+export function roomRentWord(row: Pick<Mgt172Room, "rent" | "owed"> | undefined) {
+  const status = row?.rent?.status ?? null;
+  return row?.owed && status !== "reported" ? row.owed.late ? "overdue" as const : null : status;
+}
 
 // MGT-173-AC1: the same one-target-per-row projection as MGT-172, not
 // propertyTotals' active OR pending_signature occupancy or a second rent roll.
 export function propertySummary(rows: PropertyRoom[], projection?: Mgt172Rooms) {
   const counts = rentOrder.map(status => ({
     status, count: projection?.money ? rows.filter(row =>
-      projection.rows.find(r => r.id === row.id)?.rent?.status === status).length : 0,
+      roomRentWord(projection.rows.find(r => r.id === row.id)) === status).length : 0,
   })).filter(item => item.count > 0);
   return { occupied: rows.filter(row => row.leaseStatus === "active" && row.occupied).length, total: rows.length, counts };
 }
@@ -41,9 +48,9 @@ export const owedHref = (leaseId: string) => `/m/leases/${encodeURIComponent(lea
 export function rowUrgencies(projection: Mgt172Rooms | undefined): RoomUrgency[] {
   const candidates: RoomUrgency[] = [];
   for (const row of projection?.rows ?? []) {
-    const status = projection?.money ? row.rent?.status : null;
-    if (projection?.money && row.owed?.late) candidates.push({kind:"overdue",roomId:row.id,date:row.rent?.dueDate,href:owedHref(row.owed.leaseId),owed:{amount:row.owed.amount,currency:row.owed.currency}});
-    if (status === "overdue" || status === "reported") candidates.push({
+    const status = projection?.money ? roomRentWord(row) : null;
+    if (status === "overdue" && row.owed) candidates.push({kind:"overdue",roomId:row.id,date:row.owed.late,href:owedHref(row.owed.leaseId),owed:{amount:row.owed.amount,currency:row.owed.currency}});
+    else if (status === "overdue" || status === "reported") candidates.push({
       kind: status, roomId: row.id, date: row.rent?.dueDate,
       href: row.leaseId ?? row.owed?.leaseId ? `/m/leases/${encodeURIComponent((row.leaseId ?? row.owed?.leaseId)!)}` : undefined,
     });

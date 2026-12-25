@@ -14,6 +14,8 @@ type Open = (event: MouseEvent, id: string) => void;
 const MANY = 4, FILTER_FROM = 12;
 
 const matches = (cell: RoomCell, filter: Filter) => filter === "all" || (filter === "ending" ? cell.ending : cell.kind === filter || cell.owed === filter);
+/** The rooms a filter finds. Its number is how many these are. */
+export const roomsUnder = (cells: RoomCell[], filter: Filter) => cells.filter(cell => matches(cell, filter));
 
 function Cell({ cell, no, many, dim, ending, due, open }: { cell: RoomCell; no: string; many: boolean; dim: boolean; ending: boolean; due: string; open: Open }) {
   const vacant = cell.kind === "vacant";
@@ -67,7 +69,7 @@ export function PropertyRoomsV4({ cells, floors, words, money, units, summary, p
     event.preventDefault();
     setShown(id);
   };
-  const count = (key: Filter) => cells.filter(cell => matches(cell, key)).length;
+  const count = (key: Filter) => roomsUnder(cells, key).length;
   const filter = count(picked) ? picked : "all", drawn = floors && view === "floor" ? floors : null;
   return <section className="b4-rooms" data-testid="b4-rooms">
     <div className="b4-sum"><h2 className="b4-h2">{words.title}</h2>{floors ? <div className="b4-seg" role="group" aria-label={words.view}>
@@ -79,7 +81,7 @@ export function PropertyRoomsV4({ cells, floors, words, money, units, summary, p
         <button type="button" key={key} aria-pressed={key === filter} onClick={() => setPicked(key)}>{words[key]} <span className="num">{count(key)}</span></button>)}
     </div> : null}
     {drawn ? <Building cells={cells} floors={drawn} filter={filter} due={words.due} open={open} />
-      : <Table cells={cells.filter(cell => matches(cell, filter))} words={words} money={money} units={units} open={open} />}
+      : <Table cells={roomsUnder(cells, filter)} words={words} money={money} units={units} open={open} />}
     <RoomPanelV4 panel={panels[shown]} close={words.close} locale={locale} onClose={() => setShown("")} />
   </section>;
 }

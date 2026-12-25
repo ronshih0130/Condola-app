@@ -8,7 +8,7 @@ import { mgt173Copy } from "@/i18n/lanes/brand-v3-mgt173";
 import { moneyLabel } from "@/server/format";
 import type { PropertyRoom } from "@/server/b3-property-rules";
 import { displaySampleName } from "@/server/sandbox-data";
-import { owedHref, urgentList, type RoomUrgency } from "../v3/m/properties/overview-rules";
+import { owedHref, roomRentWord, urgentList, type RoomUrgency } from "../v3/m/properties/overview-rules";
 import { roomLine1 } from "../v3/m/properties/room-page-rules";
 import { mgt172RoomStatus, owedWords, roomDayWord } from "../v3/m/properties/room-row-rules";
 import type { Mgt172Rooms } from "../v3/m/properties/room-rows";
@@ -19,8 +19,8 @@ import type { TodoRow } from "./property-todos";
 export type RoomKind = "overdue" | "reported" | "vacant" | "";
 export type RoomCell = {
   id: string; no: string; name: string; word: string; tone: "danger" | "warn" | "ok" | "mute";
-  /** MGT-231: a free room whose former tenant's bill still waits; the filters count it like the summary does. */
-  owed?: "reported";
+  /** MGT-231-AC4: a free room whose former tenant's bill is overdue or reported. Only for the filters: they find what the summary counts. */
+  owed?: "overdue" | "reported";
   kind: RoomKind; ending: boolean; end: string;
   /** 「{date} 起租」 or 「{date} 搬離」, in place of the end date. */ day?: string; amount: string; href?: string; unit: string; floor: number | null;
 };
@@ -42,7 +42,7 @@ export function roomCells(rows: PropertyRoom[], rooms: Mgt172Rooms, { locale, to
   return rows.flatMap(row => {
     const room = rooms.rows.find(item => item.id === row.id);
     if (!room) return [];
-    const month = rooms.money && row.leaseStatus === "active" ? room.rent?.status : null, bill = row.tenantLeft ? null : month;
+    const month = rooms.money && row.leaseStatus === "active" ? roomRentWord(room) : null, bill = row.tenantLeft ? null : month;
     const unit = displaySampleName(row.unitLabel.trim()), vacant = row.tenantLeft || (!row.leaseStatus && !room.invite);
     const floor = readFloor(row.floor), day = roomDayWord(room, locale);
     return [{
@@ -52,7 +52,7 @@ export function roomCells(rows: PropertyRoom[], rooms: Mgt172Rooms, { locale, to
       word: bill && bill !== "stopped" ? m[bill] : mgt172RoomStatus(room, locale).status,
       tone: bill === "overdue" ? "danger" : bill === "reported" || (!room.leaseStatus && room.invite?.state === "joined") ? "warn" : bill === "paid" ? "ok" : "mute",
       kind: bill === "overdue" || bill === "reported" ? bill : vacant ? "vacant" : "",
-      ...(row.tenantLeft && month === "reported" ? { owed: month } : {}),
+      ...(row.tenantLeft && (month === "overdue" || month === "reported") ? { owed: month } : {}),
       ending: row.leaseStatus === "active" && !row.tenantLeft && !room.startsOn && !!row.endDate && daysBetween(today, row.endDate) >= 0 && daysBetween(today, row.endDate) <= 60,
       end: room.leaseId && room.endDate && !day ? listDate(room.endDate, room.endDate, true) : "", ...(room.leaseId && day ? { day } : {}),
       amount: room.rent ? moneyLabel(room.rent.amount, room.rent.currency, locale) : "",
@@ -100,7 +100,7 @@ export function roomPanels(property: string, rows: PropertyRoom[], cells: RoomCe
     if (!cell.href) return [];
     const bill = rooms.money && row.leaseStatus === "active" && !row.tenantLeft && room.rent?.status !== "stopped" ? room.rent?.status : null;
     // The room is free, and its former tenant's bill still waits: the panel says both.
-    const owed: [string, string][] = cell.owed ? [[month, m[cell.owed]]] : [];
+    const owed: [string, string][] = cell.owed === "reported" ? [[month, m.reported]] : [];
     const lease = rooms.manage && room.leaseId ? `/m/leases/${encodeURIComponent(room.leaseId)}` : undefined;
     const bills = rooms.money && room.owed ? { label: owedWords(room.owed, locale), href: owedHref(room.owed.leaseId) } : undefined;
     const create = rooms.manage && !room.leaseStatus ? { label: words.create, href: `/m/leases/new?roomId=${encodeURIComponent(cell.id)}${room.invite ? `&tenantId=${encodeURIComponent(room.invite.contactId)}` : ""}` } : undefined;

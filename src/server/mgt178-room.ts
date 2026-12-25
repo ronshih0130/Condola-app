@@ -42,7 +42,7 @@ const LEASES_SQL = `SELECT (SELECT jsonb_build_object('status',l.status::text,'s
     FROM leases l WHERE l.org_id=$1 AND l.id=$2::uuid AND l.status IN ('draft','pending_signature','active')) AS lease,
   CASE WHEN present.turn=0 THEN (SELECT jsonb_build_object('leaseId',n."leaseId",'day',n."startDate",'tenant',${PRIMARY('n."leaseId"::uuid')})
     FROM ${propertyLeaseStatusSql("$1", "$3::uuid", "row", true)} n) END AS next,
-  (SELECT jsonb_build_object('leaseId',f.id::text,'day',f.day::text,'tenant',${PRIMARY("f.id")},'owed',CASE WHEN $5::boolean THEN ${leaseOwedSql("$1", "f.id")} END)
+  (SELECT jsonb_build_object('leaseId',f.id::text,'day',f.day::text,'tenant',${PRIMARY("f.id")},'owed',CASE WHEN $5::boolean THEN ${leaseOwedSql("$1", "f.id", "p.today")}->>'amount' END)
     FROM (SELECT l.id,coalesce(l.moved_out_on,l.terminated_on) AS day FROM leases l
       WHERE l.org_id=$1 AND l.unit_id=t.unit_id AND CASE t.kind WHEN 'room' THEN l.target_room_id=t.id ELSE l.target_unit_id=t.id END
         AND l.status IN ('active','ended','terminated') AND l.start_date<=coalesce(l.moved_out_on,l.terminated_on) AND coalesce(l.moved_out_on,l.terminated_on)<=p.today

@@ -8,6 +8,7 @@ import { leaseDay, Mgt175List, status, summary } from "../components/v3/m/lists/
 import { leaseListTurn, roomListTurn } from "../components/v3/m/lists/rules";
 import { leaseStatusLabels } from "../components/v3/m/leases/leases";
 import { mgt180LineTwo } from "../components/v3/m/leases/mgt180-rules";
+import { roomsUnder } from "../components/v4/property-rooms";
 import { propertySummary, rowUrgencies } from "../components/v3/m/properties/overview-rules";
 import { propertyStatusLabels } from "../components/v3/m/properties/list";
 import { mgt172RoomPerson, mgt172RoomStatus } from "../components/v3/m/properties/room-row-rules";
@@ -30,7 +31,7 @@ const left = facts({ rentedToday: false });
 const row = (from: PropertyRoomFacts, extra: Partial<Mgt172Room> = {}): Mgt172Room => ({ id: from.id, label: from.label, place: `示範公寓 3F ${from.label}`,
   ...(tenantHasLeft(from) ? { leaseId: null, leaseStatus: null, tenantLeft: true as const } : { leaseId: from.leaseId ?? null, leaseStatus: from.leaseStatus, endDate: from.endDate ?? undefined }),
   personName: from.leaseStatus ? "示範租客" : undefined, ...extra });
-const owed = { leaseId: "lease-A", amount: "1200000", currency: "TWD", late: true as const };
+const owed = { leaseId: "lease-A", amount: "1200000", currency: "TWD", late: "2026-12-05" };
 const words = { "zh-TW": ["待出租", "出租中", "此房間待出租。", "此單位待出租。"], en: ["Available", "Occupied", "This room is available.", "This unit is available."] } as const;
 const locales = Object.keys(words) as Locale[];
 
@@ -112,8 +113,16 @@ test("4.0: the cell, the filter and the panel say it; what is still owed stays, 
   const todos = todoRows(rowUrgencies(rooms).filter(item => item.roomId === "A"), cells, rooms, go, "zh-TW");
   assert.deepEqual([todos[0].text, todos[0].detail, todos[0].action?.href], ["A 已退租・待收 NT$12,000", "示範租客", "/m/leases/lease-A?tab=ledger"]);
   const panels = JSON.stringify(roomPanels("示範公寓", states, cells, rooms, todos, go, "zh-TW").A);
-  assert.deepEqual(cells.map(cell => [cell.kind, cell.owed]), [["vacant", undefined], ["overdue", undefined]]);
-  assert.deepEqual(propertySummary(states, rooms).counts, [{ status: "overdue", count: 1 }], "the filter 「逾期未繳」 finds as many rooms as the summary counts");
+  assert.deepEqual(cells.map(cell => [cell.kind, cell.owed]), [["vacant", "overdue"], ["overdue", undefined]]);
+  // MGT-231-AC4, MGT-173-AC1: one number for 3.0's and 4.0's sentence, 4.0's filter and the rows it finds.
+  const under = (rows: Mgt172Room[]) => { const now = { ...rooms, rows }, found = roomsUnder(roomCells(states, now, { locale: "zh-TW", today: "2026-12-24" }), "overdue").map(cell => cell.id);
+    assert.equal(propertySummary(states, now).counts.find(item => item.status === "overdue")?.count ?? 0, found.length); assert.deepEqual(rowUrgencies(now).filter(item => item.kind === "overdue").map(item => item.roomId), found); return found; };
+  const [former, other] = rooms.rows, rent = former.rent!;
+  assert.deepEqual(under(rooms.rows), ["A", "B"]);
+  assert.deepEqual(under([{ ...former, owed: { ...owed, late: undefined } }, other]), ["B"], "nothing is overdue yet: the amount, but not under 「逾期未繳」");
+  assert.deepEqual(under([{ ...former, rent: { ...rent, status: "paid" } }, other]), ["A", "B"], "this month is paid, an older bill is overdue");
+  assert.deepEqual(under([{ ...former, rent: { ...rent, status: "reported" } }, other]), ["B"], "the row says 「已回報・待確認」 then");
+  assert.deepEqual(propertySummary(states, { ...rooms, rows: [{ ...former, owed: { ...owed, late: undefined }, rent: { ...rent, status: "paid" } }, other] }).counts, [{ status: "overdue", count: 1 }], "a room counts under the word its row shows, not under 「已繳」");
   assert.ok(panels.includes("此房間待出租。") && !panels.includes("逾期未繳"), panels);
   assert.equal(panels.split("/m/leases/lease-A").length, 2, "one way to the former tenant's lease");
   assert.ok(panels.includes('"label":"已退租・待收 NT$12,000","href":"/m/leases/lease-A?tab=ledger"') && panels.includes("/m/leases/new?roomId=A"), panels);

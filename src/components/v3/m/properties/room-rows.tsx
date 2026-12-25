@@ -25,8 +25,8 @@ export type Mgt172Room = {
   /** MGT-231: the last tenant has left and no other lease follows: leaseId and leaseStatus are null and the room offers what every free room
    * offers. personName stays, only to say whose bill `owed` is. */
   tenantLeft?: true;
-  /** What the tenant who has left still owes, for those who may see bills. late: this month's bill is past its due date. */
-  owed?: { leaseId: string; amount: string; currency: string; late?: true };
+  /** What the tenant who has left still owes, for those who may see bills. late: the due day of the oldest bill, once it is past. */
+  owed?: { leaseId: string; amount: string; currency: string; late?: string };
   /** The shown lease starts after today, or its move-out day is recorded: said in place of the end date. */
   startsOn?: string | null; leavesOn?: string | null;
   /** MGT-173-AC2 「租客・到期」: the selected lease's end date. */

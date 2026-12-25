@@ -7,6 +7,9 @@ import { Client } from "pg";
 import React from "react";
 import { leaseDay, status } from "../components/v3/m/lists/list";
 import { mgt172RoomPerson, mgt172RoomStatus, owedWords } from "../components/v3/m/properties/room-row-rules";
+import { propertySummary, roomRentWord, rowUrgencies } from "../components/v3/m/properties/overview-rules";
+import { roomsUnder } from "../components/v4/property-rooms";
+import { roomCells } from "../components/v4/property-rules";
 import type { Mgt172Rooms } from "../components/v3/m/properties/room-rows";
 import { readMgt178Model } from "../components/v3/m/properties/room-host";
 import { brandLeases } from "./b3-leases";
@@ -59,8 +62,9 @@ async function lease(at: At, room: string, { name, from, to, out, status: state 
   await q("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG, id, contact]);
   return id;
 }
-const bill = (at: At, id: string, minor: number, due: number, state = "open") => q(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status,total_minor)
-  VALUES($1,$2,$3,$4,'TWD',$5::date,date_trunc('month',$5::date)::date,$6::invoice_status,$7) RETURNING id::text`, [ORG, at.property, id, randomUUID(), day(due), state, minor]);
+/** `thisMonth`: the bill of the month of today, whatever its due day. */
+const bill = (at: At, id: string, minor: number, due: number, state = "open", thisMonth = false) => q(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status,total_minor)
+  VALUES($1,$2,$3,$4,'TWD',$5::date,date_trunc('month',$8::date)::date,$6::invoice_status,$7) RETURNING id::text`, [ORG, at.property, id, randomUUID(), day(due), state, minor, thisMonth ? today : day(due)]);
 
 async function pageRows(as: Session, at: At): Promise<Mgt172Rooms> {
   const data = await brandProperty(as, at.property); assert.ok(data.state === "ready");
@@ -142,6 +146,32 @@ test("the tenant has left and nobody follows: what every free room offers, who i
     assert.deepEqual([(await row(admin, at, room)).owed, (await model(admin, room)).former?.owed], [null, null], what);
   }
   await flag("lease_end_invoices", false);
+});
+
+test("「逾期未繳」 on the property's page counts and finds a former tenant's overdue bill: overdue, not due yet, another lease already, with lease_end_invoices off and on", async () => {
+  const at = await home(6), [older, later, let_, both, month, lives] = at.rooms, left = (room: string, name: string) => lease(at, room, { name, from: -300, to: 30, out: -2 });
+  await bill(at, await left(older, "走查子"), 100000, -70);
+  await bill(at, await left(later, "走查丑"), 200000, 10);
+  // Counts once, by the lease that is there now; the former tenant's amount is on the room's page.
+  const gone = await left(let_, "走查寅"), now = await lease(at, let_, { name: "走查卯", from: -1, to: 300 }); await bill(at, gone, 300000, -40); await bill(at, now, 400000, -1, "open", true);
+  const two = await left(both, "走查辰"); await bill(at, two, 500000, -40); await bill(at, two, 600000, 10);
+  await bill(at, await left(month, "走查巳"), 700000, -1, "open", true);
+  await lease(at, lives, { name: "走查午", from: -300, to: 300 });
+  for (const on of [false, true]) for (const as of [admin, accountant]) {
+    await flag("lease_end_invoices", on); const what = `lease_end_invoices ${on ? "on" : "off"}, ${as.role}`;
+    const data = await brandProperty(as, at.property); assert.ok(data.state === "ready"); const rooms = await pageRows(as, at);
+    const under = (from: Mgt172Rooms["rows"]) => from.filter(item => roomRentWord(item) === "overdue").map(item => item.id).sort(), expected = [older, let_, both, month].sort();
+    assert.deepEqual(under(rooms.rows), expected, what);
+    // 3.0 and 4.0 say the number in the same sentence; 4.0's filter shows its number and exactly those rooms.
+    assert.equal(propertySummary(data.rows, rooms).counts.find(item => item.status === "overdue")?.count, 4, what);
+    assert.deepEqual(roomsUnder(roomCells(data.rows, rooms, { locale: "zh-TW", today }), "overdue").map(cell => cell.id).sort(), expected, what);
+    assert.deepEqual(rowUrgencies(rooms).filter(item => item.kind === "overdue").map(item => item.roomId).sort(), expected, `${what}: the things to do`);
+    const units = await readMgt175List(as, "units"); assert.ok(units.state === "ready"); assert.deepEqual(under(units.rows.filter(item => at.rooms.includes(item.id)).map(item => item.room!)), expected, `${what}, 單位與房間`);
+    assert.deepEqual(at.rooms.map(room => { const owed = rooms.rows.find(item => item.id === room)!.owed; return owed ? owedWords(owed, "zh-TW") : null; }),
+      ["已退租・待收 NT$1,000", "已退租・待收 NT$2,000", null, "已退租・待收 NT$11,000", "已退租・待收 NT$7,000", null], `${what}: the amount is everything still open`);
+  }
+  await flag("lease_end_invoices", false);
+  assert.equal((await model(admin, let_)).former?.owed, "300000");
 });
 
 // ---- the cost ------------------------------------------------------------------------------------------------------------
