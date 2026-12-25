@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
 import { ORG_ID, USERS } from "./ids";
@@ -13,6 +14,8 @@ import { hashVendorToken, newVendorToken } from "./vendor-repair-rules";
 // PLT-43-AC9: the newest entry stands first in 通知 and 「下一頁」 leads to older ones, for the tenant, the owner, staff and the vendor.
 // Nothing is left out and nothing comes twice, also when many entries have the same time or a new one arrives between two pages.
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+/** The functions' texts before the migration, read from a database that has all earlier ones. */
+const BEFORE = ["?", "?", "?", "?"];
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 type Page = { items: { recipient_id: string; read_at: string | null }[]; continuation: string | null };
 type Party = { read: (cursor?: string) => Promise<Page>; where: string; who: string; oldPlace: string; placeOf: unknown[] };
@@ -146,4 +149,27 @@ test("the vendor's link: the same order while the repair runs and after it is fi
   await q("ALTER TABLE maintenance_tickets DISABLE TRIGGER USER"); await q("UPDATE maintenance_tickets SET status='closed' WHERE id=$1", [job.ticket]); await q("ALTER TABLE maintenance_tickets ENABLE TRIGGER USER");
   assert.deepEqual(await walk(read), [all.slice(0, 100)], "a finished repair has one page, with the newest");
   assert.deepEqual([await walk(read, next), await walk(read, old)], [[all.slice(100)], [all.slice(0, 100)]], "and follows the page that was open");
+});
+
+test("the way back: the oldest stands first again, an open page leaves nothing out, and the migration can be applied once more", async () => {
+  const SIGS = ["app.b028_center_session(uuid,uuid,text,uuid,text,text,uuid,uuid)", "app.b064_center_vendor_account(text,uuid,uuid,uuid)", "app.b028_center_vendor(text,uuid,uuid)", "app.b026_center_vendor(text,uuid,uuid)"];
+  const texts = async () => (await q<{ d: string; acl: string; owner: string }>("SELECT pg_get_functiondef(p.oid) AS d,p.proacl::text AS acl,p.proowner::regrole::text AS owner FROM unnest($1::text[]) WITH ORDINALITY s(sig,n) JOIN pg_proc p ON p.oid=s.sig::regprocedure ORDER BY s.n", [SIGS]));
+  const run = async (folder: string) => { await db.query(readFileSync(`${folder}/20261231235875_bell_newest_first.sql`, "utf8")); };
+  const now = await texts(), open: Record<string, string> = {};
+  for (const [name, p] of Object.entries(parties)) open[name] = (await p.read()).continuation!;
+  await run("scripts/rollback");
+  const before = await texts();
+  for (const [k, f] of before.entries()) {
+    assert.doesNotMatch(f.d, /newest_first|occurred_at DESC|v_zone/, SIGS[k]);
+    assert.deepEqual([f.acl, f.owner], [now[k].acl, now[k].owner], SIGS[k]);
+  }
+  assert.deepEqual(before.map((f) => sha(f.d)), BEFORE, "the four texts of the migration before this one, to the byte");
+  for (const [name, p] of Object.entries(parties)) {
+    const oldest = (await wanted(p)).reverse();
+    assert.deepEqual((await walk(p.read)).flat(), oldest, `${name}: the oldest first`);
+    assert.deepEqual((await walk(p.read, open[name])).flat(), oldest, `${name}: a page that was open starts at the oldest`);
+  }
+  await run("supabase/migrations");
+  assert.deepEqual(await texts(), now);
+  for (const [name, p] of Object.entries(parties)) assert.deepEqual((await walk(p.read)).flat(), await wanted(p), name);
 });

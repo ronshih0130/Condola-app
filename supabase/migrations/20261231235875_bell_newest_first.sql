@@ -8,6 +8,7 @@
 -- the new order can't follow: it would lead to entries they have already seen and leave out all newer ones. So a place now says in which
 -- order it was made (newest_first), and an old one starts at the newest entry. Every entry can be reached from there. Places live for
 -- 15 minutes. The app is the same before and after: it hands the place back unread.
+-- Undo: scripts/rollback/20261231235875_bell_newest_first.sql
 --
 -- Changed functions: app.b028_center_session (app.b064_center_session lists through it), app.b064_center_vendor_account,
 -- app.b028_center_vendor and app.b026_center_vendor (the vendor's link). Each piece has to be found exactly once, or nothing is applied.
