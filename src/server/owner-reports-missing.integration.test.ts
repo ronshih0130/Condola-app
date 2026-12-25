@@ -83,9 +83,9 @@ const homes = (org: string, count: number, name: string, fees = false) => plain(
 /** The rows read for the person who opened the page: the database's own count. The contacts stand apart: without statistics, the rule for a payment
  * looks its payer up among all contacts of the company. */
 const APART = ["contacts", ...ASKED_BY_EVERY_ROW];
-const rowsRead = (session: Session, month: string, known: readonly string[] | null) => asStaff(session, async (client) => {
+const rowsRead = (session: Session, month: string, known: readonly string[] | null, jit = true) => asStaff(session, async (client) => {
   const count = async () => new Map((await client.query("SELECT relname::text t,(coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0))::float8 n FROM pg_stat_xact_all_tables WHERE schemaname IN ('app','public')")).rows.map((r) => [String(r.t), Number(r.n)]));
-  await client.query("SET LOCAL statement_timeout = '120s'"); direct = true;
+  await client.query("SET LOCAL statement_timeout = '120s'"); if (!jit) await client.query("SET LOCAL jit = off"); direct = true;
   try {
     const from = await count(), answers = (await client.query(now, [session.orgId, `${month}-01`, null])).rowCount!, to = await count(), by = new Map([...to].map(([t, n]) => [t, n - (from.get(t) ?? 0)])), contacts = by.get("contacts") ?? 0;
     return { rows: [...by].reduce((sum, [t, n]) => sum + (APART.includes(t) ? 0 : n), 0), contacts, answers };
@@ -119,7 +119,8 @@ test("ten times the owners, ten times the rows, and the same answer as before, w
 
 // The fee of an owner is looked up among the fees of all owners (feeRuleInForceSql, which the fee page and the report itself use too): with a fee for
 // every owner, this part grows with the square of the owners. So only these two sizes are proven, about 20,000 rows each: 200 leases with one month
-// open, and 60 with ten. The page allows each statement two seconds.
+// open, and 60 with ten. The page allows each statement two seconds. Measured with jit off, as on staging, where PostgreSQL can't compile a statement
+// before it runs. The hosted tests' PostgreSQL can: that costs time by itself, reads no rows and came to 1604 ms in all with ten months open.
 test("a fee for every owner, 200 leases with one month open and 60 with ten: at most half of the page's two seconds, whatever the database knew", async (t) => {
   for (const [session, month, answers] of [[withFees[1], "2025-08", 200], [withFees[0], "2026-04", 300]] as const) {
     const most = { rows: 0, ms: 0 };
@@ -127,12 +128,20 @@ test("a fee for every owner, 200 leases with one month open and 60 with ten: at 
       const what = `${month}, known: ${about}`; let ms = Infinity;
       // The best of three: another program on the same machine must not decide.
       for (let n = 0; n < 3 && ms >= 1000; n++) {
-        const from = performance.now(), read = await rowsRead(session, month, tables); ms = Math.min(ms, Math.round(performance.now() - from)); most.rows = Math.max(most.rows, read.rows);
+        const from = performance.now(), read = await rowsRead(session, month, tables, false); ms = Math.min(ms, Math.round(performance.now() - from)); most.rows = Math.max(most.rows, read.rows);
         assert.equal(read.answers, answers, what); assert.ok(read.rows < 25_000, `${what}: ${read.rows} rows`);
       }
       assert.ok(ms < 1000, `${what}: ${ms} ms`); most.ms = Math.max(most.ms, ms);
     }
     t.diagnostic(`${month}, ${answers} reports: at most ${most.rows} rows and ${most.ms} ms`);
+    // Printed, not asserted: what compiling costs where this database does it.
+    for (const jit of ["off", "on"]) await asStaff(session, async (client) => {
+      await client.query("SET LOCAL statement_timeout = '120s'"); await client.query(`SET LOCAL jit = ${jit}`); direct = true;
+      try {
+        const [plan] = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${now}`, [session.orgId, `${month}-01`, null])).rows[0]["QUERY PLAN"];
+        t.diagnostic(`${month}, known: only payments, jit ${jit}: ${JSON.stringify({ cost: Math.round(plan.Plan["Total Cost"]), planning: plan["Planning Time"], execution: plan["Execution Time"], jit: plan.JIT?.Timing?.Total ?? null })}`);
+      } finally { direct = false; await client.query("ROLLBACK"); }
+    }, ["payments"]);
   }
 });
 
