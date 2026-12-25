@@ -83,7 +83,7 @@ function RoomPage({ view: v, locale }: Part) {
 }
 
 function TenantPage({ view: v, locale }: Part) {
-  const t = useT(), c = brandV4LeaseNewCopy(locale), n = v.tenant, room = v.room;
+  const t = useT(), c = brandV4LeaseNewCopy(locale), n = v.tenant, showLine = n.line, room = v.room;
   const [everyone, setEveryone] = useState(false), people = everyone ? n.matches : n.matches.slice(0, 8);
   const reference = room && room.baseRentMinor > 0 ? c.reference.replace("{amount}", formatMajor(room.baseRentMinor / 100, room.currency, locale)) : null;
   const missing = (field: string) => t("i_step_incomplete", { field: t(field) });
@@ -104,7 +104,7 @@ function TenantPage({ view: v, locale }: Part) {
         {n.nameBad ? <Bad id="b4-name-bad" testid="tenant-name-error">{missing("s_0c5acea")}</Bad> : null}</div>
       <div role="group" aria-labelledby="b4-phone-label"><span className="b4-f" id="b4-phone-label">{t("s_522cf12")}</span><PhoneField testId="tenant-phone" callingCode={n.code} onCallingCode={n.setCode} value={n.phone} onChange={n.setPhone} invalid={Boolean(n.phoneBad)} label={t("s_522cf12")} />
         {n.phoneBad ? <Bad id="b4-phone-bad" testid="tenant-phone-error">{n.phoneBad === "format" ? t("i_phone") : missing("s_522cf12")}</Bad> : null}</div>
-      {n.line ? <label className="b4-f" data-demo-line="true">{t("lease_line_id")}<input className="b4-inp" data-testid="tenant-line" value={n.line.value} onChange={event => n.line!.set(event.target.value)} /></label> : null}
+      {showLine ? <label className="b4-f" data-demo-line="true">{t("lease_line_id")}<input className="b4-inp" data-testid="tenant-line" value={showLine.value} onChange={event => showLine.set(event.target.value)} /></label> : null}
       <label className="b4-f">{c.optional}<input className="b4-inp" type="text" inputMode="email" data-testid="tenant-email" placeholder={t("i_ph_email")} value={n.email} autoComplete="off" onChange={event => n.setEmail(event.target.value)} /></label>
       {n.duplicate ? <div className="b4-note" role="alert" data-testid="tenant-email-exists"><p>{t("i_tenant_exists")}</p><button className="b4-btn" type="button" data-testid="tenant-use-existing" onClick={() => n.adopt(n.duplicate!)}>{t("i_tenant_use_existing")}</button></div> : null}
     </div>}

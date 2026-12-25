@@ -1,8 +1,17 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import React from "react";
 import type { Plugin } from "esbuild";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { Mgt178Model } from "../components/v3/m/properties/room-page";
+import type { Mgt172Room } from "../components/v3/m/properties/room-rows";
+import { RoomV4 } from "../components/v4/room";
+import { BRAND_V4_STYLES } from "../lib/brand-root";
 import { launchMountedBrowser } from "./mounted-browser";
+
+(globalThis as { React?: typeof React }).React = React;
 
 const LINK = "https://example.invalid/accept/made-up-link";
 /** The server action and the router, made up: the dialog itself is the real one. */
@@ -110,5 +119,44 @@ test("a unit's and a room's invitation pages lead back to 單位與房間 in 4.0
     }
     assert.equal(await page.evaluate("window.mismatch"), undefined);
     await page.close();
+  }
+});
+
+test("the room's page in 4.0, by the colours really shown: 「邀請租客」 is outlined for the next tenant and filled in an empty room; never two filled buttons", { timeout: 120_000 }, async t => {
+  const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} };
+  const css = ["src/app/globals.css", "public/brand/v3/property.css", "public/brand/v3/invite-card.css", ...BRAND_V4_STYLES.map(file => `public${file}`)].map(file => readFileSync(file, "utf8")).join("\n");
+  const rented: Mgt172Room = { id: "r1", label: "3G", place: "示範公寓 3F 3G", leaseId: "l1", leaseStatus: "active", tenantHref: "/m/tenants/t1", personName: "示範租客" };
+  const empty: Mgt172Room = { id: "r1", label: "3G", place: "示範公寓 3F 3G", leaseId: null, leaseStatus: null, inviteAvailable: true };
+  const draw = (row: Mgt172Room, extra: Partial<Mgt178Model>) => renderToStaticMarkup(<AppRouterContext.Provider value={router}><RoomV4 locale="zh-TW" model={{
+    space: { kind: "room", id: "r1", propertyId: "p1", propertyName: "示範公寓", currency: "TWD", unitId: "u3", unitLabel: "3F", label: "3G", floor: "3F", roomType: "suite", area: null, rentMinor: "1200000", electricity: "submeter", notes: null, rate: null, rateReason: null, country: "TW" },
+    rows: { manage: true, money: true, month: "12", rows: [row] }, lease: row.leaseId ? { status: "active", startDate: "2025-10-01", endDate: "2027-09-30", tenant: "示範租客" } : null,
+    units: 1, today: "2026-12-15", money: true, editable: true, repairsHref: "/m/tickets", ...extra }} /></AppRouterContext.Provider>);
+  const next = (...states: ("pending" | "joined")[]): Partial<Mgt178Model> => ({ next: { callingCode: "+886", people: states.map((state, index) => ({ contactId: `c${index}`, name: "下一位", state, tenantPage: true })) } });
+  const left = { ...rented, tenantLeft: true as const }, reported: Partial<Mgt178Model> = { urgency: { kind: "reported", roomId: "r1", label: "3G", href: "/m/leases/l1", tone: "warn" } };
+  const browser = await launchMountedBrowser(); t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const cases: [string, string, "outlined" | "filled", string[], boolean][] = [
+    ["day ahead, nobody listed", draw(rented, next()), "outlined", [], false],
+    ["day ahead, somebody invited", draw(rented, next("pending")), "outlined", [], false],
+    ["day ahead, somebody joined", draw(rented, next("joined")), "outlined", ["建立租約"], false],
+    ["day ahead, two joined and a reported payment", draw(rented, { ...next("joined", "joined"), ...reported }), "outlined", ["去確認"], false],
+    ["the tenant has left, nobody listed", draw(left, { tenantLeft: true, ...next() }), "outlined", [], true],
+    ["the tenant has left, somebody joined", draw(left, { tenantLeft: true, ...next("joined") }), "outlined", ["建立租約"], true],
+    ["an empty room", draw(empty, {}), "filled", ["邀請租客"], true],
+  ];
+  for (const [name, html, look, filled, vacant] of cases) {
+    await page.setContent(`<!doctype html><html lang="zh-TW" data-brand="v2" data-brand-v3="1" data-brand-v4="1"><head><style>${css}</style></head><body>${html}</body></html>`);
+    const seen = await page.evaluate(`(() => {
+      const probe = document.createElement("i"); document.querySelector(".b4-room-page").append(probe);
+      const shade = token => { probe.style.color = "var(" + token + ")"; return getComputedStyle(probe).color; };
+      const primary = shade("--c-primary"), surface = shade("--c-surface"), line = shade("--c-line-2"), ink = shade("--c-text"), onPrimary = shade("--c-on-primary");
+      const of = e => { const s = getComputedStyle(e); return [s.backgroundColor, s.borderTopColor, s.color].join(); };
+      const all = [...document.querySelectorAll("a, button, summary")].filter(e => e.checkVisibility()), invites = all.filter(e => e.dataset.testid === "mgt172-room-invite-open");
+      return { different: new Set([primary, surface, ink, line]).size, invites: invites.map(e => of(e) === [surface, line, ink].join() ? "outlined" : of(e) === [primary, primary, onPrimary].join() ? "filled" : of(e)),
+        filled: all.filter(e => getComputedStyle(e).backgroundColor === primary).map(e => e.textContent), line1: document.querySelector("[data-testid=mgt178-line1]").textContent };
+    })()`) as { different: number; invites: string[]; filled: string[]; line1: string };
+    assert.equal(seen.different, 4, "the colours can be told apart");
+    assert.deepEqual(seen.invites, [look], name); assert.deepEqual(seen.filled, filled, name);
+    assert.equal(seen.line1 === "此房間待出租。", vacant, name);
   }
 });
