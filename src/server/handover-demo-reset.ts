@@ -14,8 +14,13 @@ export async function captureHandoverBeforeDemoReset(client: Client) {
   await client.query("LOCK TABLE public.platform_settings IN EXCLUSIVE MODE");
   const evidence = await client.query<{ present: boolean }>("SELECT to_regclass('app.b011_evidence_assets') IS NOT NULL AS present");
   const screenshots = await client.query<{ present: boolean }>("SELECT to_regclass('app.b086_upload_intents') IS NOT NULL AS present");
+  // MGT-236: what a settlement counted in the owner's report refers to the settlement, so it goes before it.
+  const counted: string[] = [];
+  for (const name of ["deposit_report_collections", "deposit_report_offsets", "deposit_report_entries"])
+    if ((await client.query<{ present: boolean }>("SELECT to_regclass($1) IS NOT NULL AS present", [`app.${name}`])).rows[0].present) counted.push(name);
   // B-086 tables join the same single statement, last: no settlement or handover reader touches them.
   const b086Tables = screenshots.rows[0].present ? ", app.b086_upload_intents, app.b086_report_screenshots, app.b086_report_screenshot_links" : "";
+  const countedTables = counted.map(name => `, app.${name}`).join("");
   // One private-table lock statement, beginning where settlement readers begin.
   // Keep the two admission/wait locks above ahead of every private table lock.
   if (evidence.rows[0].present) {
@@ -24,7 +29,7 @@ export async function captureHandoverBeforeDemoReset(client: Client) {
       app.b011_settlement_upload_intents, app.deposit_settlement_payments, app.deposit_settlement_topups,
       app.deposit_settlement_confirmations, app.deposit_settlement_revisions, app.b011_requests,
       app.handover_records, app.handover_versions, app.handover_upload_intents,
-      app.handover_attachments, app.handover_version_attachments, app.handover_replies${b086Tables}
+      app.handover_attachments, app.handover_version_attachments, app.handover_replies${countedTables}${b086Tables}
       IN ACCESS EXCLUSIVE MODE`);
   } else {
     await client.query(`LOCK TABLE app.handover_records, app.handover_versions, app.handover_upload_intents, app.handover_attachments, app.handover_version_attachments, app.handover_replies${b086Tables} IN ACCESS EXCLUSIVE MODE`);
@@ -43,7 +48,7 @@ export async function captureHandoverBeforeDemoReset(client: Client) {
       SELECT storage_path,'demo_reset' FROM app.b011_settlement_upload_intents
       ON CONFLICT (storage_path) DO NOTHING`);
     // Same trusted operator capability used by seed.wipe; never exposed as a gateway.
-    for (const name of ["deposit_settlement_evidence", "b011_evidence_assets", "b011_settlement_upload_intents",
+    for (const name of [...counted, "deposit_settlement_evidence", "b011_evidence_assets", "b011_settlement_upload_intents",
       "deposit_settlement_confirmations", "deposit_settlement_payments", "deposit_settlement_topups",
       "deposit_settlement_versions", "deposit_settlement_revisions", "b011_requests", "deposit_settlement_lines", "deposit_settlement_records"]) {
       await client.query(`ALTER TABLE app.${name} DISABLE TRIGGER USER`);
