@@ -13,7 +13,6 @@ import { prerenderToNodeStream } from "react-dom/static";
 import ManagerLayout from "@/app/m/layout";
 import DashboardPage from "@/app/m/page";
 import PaymentsPage from "@/app/m/payments/page";
-import { UrgentItemsSection } from "@/components/v3/m/urgent/urgent-items";
 import { TodayPage } from "@/components/v3/m/today/today";
 import { monthlyBillTotals, withLeaseTurns } from "../lib/b3-today";
 import { SNOOZE_CHOICES } from "../lib/b077-today-snooze";
@@ -26,11 +25,9 @@ import { buildStoredConsent } from "./consent";
 import { query } from "./db";
 import { EsignFlowV3 } from "./esign/v3";
 import { testMailCatalog } from "./esign/mail-v3-fixture";
-import { FlowError } from "./errors";
 import { companySigningsToday3 } from "./esign/signer-ui";
-import { readUrgentItems } from "./helper-urgent";
 import { ORG_ID } from "./ids";
-import { dashboard } from "./queries";
+import { dashboard, rentRoll } from "./queries";
 import { sessionTokenHash } from "./session";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -183,7 +180,7 @@ async function counted<T>(run: () => Promise<T>, trip = 0): Promise<Counted<T>> 
   try { const value = await run(); return { value, statements, peak, waits, dbMs, wallMs: performance.now() - started, connections }; }
   finally { watched.mock.restore(); connected.mock.restore(); }
 }
-/** The page as the server renders it: the shell and the page side by side, then the page's own async section. */
+/** The page as the server renders it: the shell and the page side by side. */
 async function open(as: Actor, trip = 0) {
   token = as.token; process.env.CONDOLA_ENV = "staging";
   return counted(() => inRequest(async () => {
@@ -191,28 +188,18 @@ async function open(as: Actor, trip = 0) {
       ManagerLayout({ children: null }),
       DashboardPage({ searchParams: Promise.resolve({}) }),
     ]);
-    const parts = React.Children.toArray((page as React.ReactElement<{ children: React.ReactNode }>).props.children) as React.ReactElement<Record<string, unknown>>[];
-    const urgent = parts.find(part => part.type === UrgentItemsSection);
-    if (urgent) await UrgentItemsSection(urgent.props as { session: Session });
-    return { layout: layout as React.ReactElement<Record<string, unknown>>, today: parts.at(-1)! };
+    return { layout: layout as React.ReactElement<Record<string, unknown>>, today: page as React.ReactElement<Record<string, unknown>> };
   }), trip);
 }
 
 const LIMIT = 40, AT_ONCE = 4, CONNECTIONS = 6;
 type Turns = TodayPageData["turns"];
-type Load = { turns: Turns; interim: TodayPageData["interim"]; signings: unknown; leaseSteps: unknown; monthly: unknown; failed: TodayPageData["failed"]; urgent: unknown; html: string };
-const TOO_LATE = "Shared reads exceed the time bound";
-/** A refusal, a database failure or a read that came too late is an answer to compare; anything else is a broken test and is thrown. */
-const outcome = async <T,>(read: () => Promise<T>) => { try { return { value: await read() }; } catch (error) {
-  if (error instanceof FlowError) return { error: error.key };
-  if (error instanceof Error && error.message === TOO_LATE) return { error: "too late" };
-  throw error;
-} };
+type Load = { turns: Turns; interim: TodayPageData["interim"]; signings: unknown; leaseSteps: unknown; monthly: unknown; failed: TodayPageData["failed"]; html: string };
 const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} } as never;
 /** What the page shows, in one comparable value; the money figure by its totals, because the old reader also returned empty rooms. */
-function shown(session: Session, load: Pick<TodayPageData, "turns" | "monthly" | "interim" | "failed" | "signings" | "leaseSteps">, urgent: unknown): Load {
+function shown(session: Session, load: Pick<TodayPageData, "turns" | "monthly" | "interim" | "failed" | "signings" | "leaseSteps">): Load {
   const { turns, monthly, interim, failed, signings, leaseSteps } = load;
-  return { turns, interim, failed, signings, leaseSteps, urgent,
+  return { turns, interim, failed, signings, leaseSteps,
     monthly: monthly && { month: monthly.month, currency: monthly.defaultCurrency, noBills: monthly.noBills, totals: monthlyBillTotals(monthly.rows, monthly.defaultCurrency),
       bills: (monthly.rows as { lease_id?: string | null; currency: string; due: unknown; received: unknown }[]).filter(row => row.lease_id).map(row => [row.lease_id, row.currency, String(row.due), String(row.received)]) },
     html: renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayPage session={session} turns={withLeaseTurns(turns, signings as never, leaseSteps as never)} monthly={monthly} interim={interim} figuresFailed={failed} query={{}}
@@ -225,11 +212,11 @@ const separate = (session: Session) => inRequest(async () => {
   const signings = await readTodayTurn(() => companySigningsToday3(session)), leaseSteps = await readTodayTurn(() => readLeaseSteps(session));
   const interim = legacy.state === "ready" ? { tickets: legacy.data.tickets, rooms: legacy.data.rooms, occupied: legacy.data.occupied } : undefined;
   return shown(session, { turns, monthly: monthly.state === "ready" ? monthly.data : undefined, interim, signings, leaseSteps,
-    failed: { monthly: monthly.state === "unavailable", interim: legacy.state === "unavailable" } }, await outcome(() => readUrgentItems(session)));
+    failed: { monthly: monthly.state === "unavailable", interim: legacy.state === "unavailable" } });
 });
 const together = (session: Session) => inRequest(async () => {
   const load = await readTodayPage(session);
-  return shown(session, load, await outcome(() => load.urgent ? load.urgent() : readUrgentItems(session)));
+  return shown(session, load);
 });
 /** Whether the company's statements leave together (true) or one by one. */
 const pipeline = (org: string, on: boolean) => query("UPDATE organizations SET feature_flags = feature_flags || jsonb_build_object('today_pipeline', $2::boolean) WHERE id = $1", [org, on]);
@@ -391,16 +378,15 @@ const FAULTS: Record<string, { match: (text: string, values: unknown[]) => boole
   interim: { match: number(5), change: () => ({ interim: undefined, failed: { monthly: false, interim: true } }) },
   monthly: { match: text => text.includes("coalesce(inv.received, 0)::text AS received"), change: () => ({ monthly: undefined, failed: { monthly: true, interim: false } }) },
   repairs: { match: text => text.includes("app.b3_staff_repair_turns("), change: () => ({ turns: { repairs: unavailable as never } }) },
-  titles: { match: (text, values) => text.includes(NUMBERS) && values[7] !== null, change: () => ({ turns: { repairs: unavailable as never } }) },
+  titles: { match: (text, values) => text.includes(NUMBERS) && values[6] !== null, change: () => ({ turns: { repairs: unavailable as never } }) },
   signingAdmission: { match: text => text.includes(" AS caller"), change: () => ({ signings: unavailable, leaseSteps: unavailable, turns: { inviteFailures: unavailable as never } }) },
   signings: { match: esignLists(2), change: () => ({ signings: unavailable }) },
   invites: { match: esignLists(3), change: () => ({ turns: { inviteFailures: unavailable as never } }) },
   steps: { match: esignLists(4), change: () => ({ leaseSteps: unavailable }) },
   reminders: { match: (text, values) => text.includes("AS invites") && values[5] != null, change: () => ({ turns: { reminders: unavailable as never } }) },
   snoozes: { match: text => text.includes("app.b077_snooze_list("), change: () => ({ turns: { snoozes: unavailable as never } }) },
-  urgent: { match: number(6), change: () => ({ urgent: { error: "errors.generic" } }) },
 };
-const data = ({ turns, interim, failed, signings, leaseSteps, monthly, urgent }: Load) => ({ turns, interim, failed, signings, leaseSteps, monthly, urgent });
+const data = ({ turns, interim, failed, signings, leaseSteps, monthly }: Load) => ({ turns, interim, failed, signings, leaseSteps, monthly });
 async function onlyItself(name: string, instead: string) {
   const healthy = await together(staff.admin.session);
   assert.deepEqual(new Set(Object.values(states(healthy))), new Set(["ready"]));
@@ -507,7 +493,7 @@ test("維修和前面幾張清單慢到超過 10 秒：還沒開始的清單讀�
     // Their time to start (10 s) had passed; the figures' (15 s) had not.
     for (const key of ["bank", "monthClose", "reply", "repairs"] as const) assert.equal(load.turns[key]?.state, "unavailable", `${key}, ${on}`);
     assert.deepEqual([load.interim, load.monthly, load.failed], [healthy.interim, healthy.monthly, healthy.failed], `${on}`);
-    assert.deepEqual([load.signings, load.urgent], [healthy.signings, { error: "too late" }]);
+    assert.deepEqual(load.signings, healthy.signings);
   }
 });
 
@@ -560,8 +546,8 @@ test("出錯之後的答案不算數：後面的清單在新的交易再問一�
   assert.deepEqual([answers.one, answers.three, answers.four].map(answer => answer?.status === "fulfilled" && answer.value), ["one 1", "three 2", "four 2"]);
 });
 
-/** The statements that read a list for someone the role check let through. The month's figure, the small counts and the
- * urgent items are not among them: they rest on row security and their own function, as in their own readers. */
+/** The statements that read a list for someone the role check let through. The month's figure and the small
+ * counts are not among them: they rest on row security, as in their own readers. */
 const ROLE_LISTS = ["payments", "bills", "overdue", "rentals", "bank", "monthClose", "reply", "titles"] as const;
 async function sentStatements(run: () => Promise<unknown>) {
   const original = Client.prototype.query, sent: [string, unknown[]][] = [];
@@ -849,6 +835,13 @@ test("資料多的公司：每個角色的列、順序和數字，三種讀法�
   const { payments, overdue, rentals, repairs } = admin.turns;
   assert.ok(payments.state === "ready" && payments.mine.length >= 5 && overdue.state === "ready" && overdue.others.length >= 8 && rentals.state === "ready" && rentals.mine.length >= 5 && repairs?.state === "ready" && repairs.mine.length >= 14);
   for (const role of ["manager", "accountant", "maintenance"] as const) await same(staff[role].session, role);
+});
+
+test("同名物件的同名房間：兩種讀法的順序一樣，照租約編號", async () => {
+  const leases: string[] = [];
+  for (let i = 0; i < 6; i++) leases.push((await rental("同名路", "current_date - 30", "current_date + 200")).lease);
+  assert.deepEqual((await rentRoll(staff.admin.session)).filter(row => row.property_name === "同名路").map(row => row.lease_id), leases.sort());
+  await same(staff.admin.session, "homes with the same name");
 });
 
 test("有自訂角色的公司：仍用原本的讀法，同時最多 4 句", async () => {

@@ -122,6 +122,10 @@ function historyLabel(status: PayHistoryStatus, locale: Locale): string | null {
     default: return copy.history[status];
   }
 }
+function HistoryBadge({ status, locale }: { status: PayHistoryStatus; locale: Locale }) {
+  const label = historyLabel(status, locale);
+  return label === null ? null : <span className={`t-pay-badge t-pay-${historyTone[status]}`}>{status === "confirmed" ? <CompletionCheck /> : status === "submitted" ? <WaitMark /> : null}{label}</span>;
+}
 /** B-117 (TEN-53-AC8/AC9a, Q36/Q37): what the caller may do on a report line. Without the gate: nothing. */
 export type HistoryActions = { enabled: boolean; pending: ReadonlySet<string>; company: string; home?: string };
 
@@ -157,19 +161,23 @@ function StoppedBillLine({ bill, currency, company, today, locale }: { bill: Sto
 }
 
 /** TEN-52-AC3: one line per bill month, newest first; the line opens that month's payments. */
-export function TenantPayHistory({ lines, today, locale, older = false, ownOnly = false, actions, anchorMonth, stopped }: { stopped?: { bills: StoppedBill[]; currency: string; company: string }; lines: PayHistoryLine[]; today: string; locale: Locale; older?: boolean; ownOnly?: boolean; actions?: HistoryActions; anchorMonth?: string }) {
+export function TenantPayHistory({ waiting, lines, today, locale, older = false, ownOnly = false, actions, anchorMonth, stopped }: { /** `leaseWaitingMinor`, as money. */ waiting?: string; stopped?: { bills: StoppedBill[]; currency: string; company: string }; lines: PayHistoryLine[]; today: string; locale: Locale; older?: boolean; ownOnly?: boolean; actions?: HistoryActions; anchorMonth?: string }) {
   // The line about other payments always shows where it applies: appearing only with a gap would say that somebody else has paid.
-  if (!lines.length && !ownOnly && !stopped?.bills.length) return null;
+  if (!lines.length && !ownOnly && !stopped?.bills.length && !waiting) return null;
   const copy = brandV3TenantPayCopy(locale), bill = tenantPaymentHistoryCopy(locale);
   // Only the most recent months are listed (complete totals each). Older months exist when `older`; there is no approved
   // wording or tenant page for them yet, so no link is shown (reported for Ron).
   return <div className="t-pay-card" data-testid="tenant-pay-history" data-older={older ? "true" : undefined}><h2>{copy.historyTitle}</h2>
+    {waiting ? <p className="t-pay-reason" data-testid="tenant-pay-lease-waiting">{copy.leaseWaiting.replace("{amount}", waiting)}</p> : null}
     {[...lines.map(line => {
       const month = payMonthLabel(line.month, today, locale);
       return { month: line.month, row: <details key={line.month} id={anchorMonth === line.month ? `pay-month-${line.month}` : undefined} className="t-pay-hrow" data-month={line.month} data-status={line.status} data-count={line.count}>
-        <summary><span>{month}{line.amountMinor === null ? null : <>　<span className="num">{money(line.amountMinor, line.currency, locale)}</span></>}</span>
-          {historyLabel(line.status, locale) === null ? null
-            : <span className={`t-pay-badge t-pay-${historyTone[line.status]}`}>{line.status === "confirmed" ? <CompletionCheck /> : line.status === "submitted" ? <WaitMark /> : null}{historyLabel(line.status, locale)}</span>}</summary>
+        <summary>{line.waitingMinor !== undefined && line.amountMinor !== null
+          // Some of it is confirmed and some waits: each amount beside its own word, never the sum as 「等待確認」.
+          ? <><span>{month}</span><span className="t-pay-parts">{([["submitted", line.waitingMinor], ["confirmed", line.amountMinor - line.waitingMinor]] as const).map(([status, amount]) =>
+            <span key={status}><span className="num">{money(amount, line.currency, locale)}</span><HistoryBadge status={status} locale={locale} /></span>)}</span></>
+          : <><span>{month}{line.amountMinor === null ? null : <>　<span className="num">{money(line.amountMinor, line.currency, locale)}</span></>}</span>
+            <HistoryBadge status={line.status} locale={locale} /></>}</summary>
         {line.status === "rejected" ? <p className="t-pay-reason">{line.reason ? `${bill.rejectionReason}${locale === "zh-TW" ? "：" : ": "}${line.reason}` : bill.rejectionReasonUnavailable}</p> : null}
         <ul aria-label={copy.reportsIn.replace("{month}", month)}>{line.reports.map((r, i) => <HistoryReport key={r.id ?? `r${i}`} r={r} locale={locale} actions={actions} showReason={r.by !== undefined && line.status !== "rejected"} />)}</ul>
       </details> };
@@ -211,7 +219,7 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
     {view.noticeMonth && view.account?.kind==="account" ? <p className="t-pay-card" data-testid="m176-tenant-notice">{tenantNotice(view.noticeMonth)}</p>:null}
     {view.account ? <TenantPayAccountCard account={view.account} locale={locale} brand={brand} home={view.home} /> : null}
     {endedLine}
-    <TenantPayHistory lines={view.history} today={view.today} locale={locale} older={view.olderMonths} ownOnly={view.ownOnly} actions={actions} anchorMonth={anchorMonth} stopped={view.stopped && { bills: view.stopped, currency: view.currency, company }} />
+    <TenantPayHistory waiting={view.leaseWaitingMinor === undefined ? undefined : money(view.leaseWaitingMinor, view.currency, locale)} lines={view.history} today={view.today} locale={locale} older={view.olderMonths} ownOnly={view.ownOnly} actions={actions} anchorMonth={anchorMonth} stopped={view.stopped && { bills: view.stopped, currency: view.currency, company }} />
     <ReportDraftSweep />
   </section>;
 }

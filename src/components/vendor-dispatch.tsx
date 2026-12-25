@@ -1,5 +1,6 @@
 import { contactNotificationCopy } from "@/i18n/lanes/notification-center";
 import { dictionary, type T, type Locale } from "@/i18n";
+import { RepairCostCheck } from "@/components/repair-cost-check";
 import { actionAddVendor, actionConfirmVendor, actionDispatchVendor, actionRevokeVendor } from "@/server/actions";
 import { formatDate, moneyLabel } from "@/server/format";
 import type { CalendarMode } from "@/server/types";
@@ -7,9 +8,11 @@ import type { VendorChoice, VendorDispatchView } from "@/server/vendor-repair";
 import { VENDOR_CATEGORIES, VENDOR_CATEGORY_KEY, VENDOR_LINK_DAYS, vendorMenuLabel } from "@/server/vendor-repair-rules";
 import { vendorLinkCopy, vendorUnreachable } from "@/i18n/lanes/vendor-link";
 import { actionApproveVendorSharing } from "@/server/vendor-link-actions";
-import { VendorLinkField } from "./vendor-link-field";
+import { repairsOpsCopy } from "@/i18n/lanes/brand-v3-repairs-ops";
+import { VendorLineMessageLines } from "@/components/v3/m/vendor-line-message";
+import { VendorLinkField, VendorLinkShare } from "./vendor-link-field";
 
-function vendorOption(vendor: VendorChoice, t: T) {
+export function vendorOption(vendor: VendorChoice, t: T) {
   const tradeKey = VENDOR_CATEGORY_KEY[vendor.trade as (typeof VENDOR_CATEGORIES)[number]];
   const trade = tradeKey ? t(tradeKey) : vendor.trade;
   const menu = vendorMenuLabel({ name: vendor.name, trade, lastOn: vendor.lastOn });
@@ -31,6 +34,9 @@ export function VendorDispatch({
   t,
   locale,
   calendar,
+  lineNotes = [],
+  bookedLine = null,
+  draftId = null,
 }: {
   ticketId: string;
   canDispatch: boolean;
@@ -42,22 +48,30 @@ export function VendorDispatch({
   t: T;
   locale: Locale;
   calendar: CalendarMode;
+  /** PLT-55-AC16c: the vendor didn't get the LINE message that this repair was reopened. */
+  lineNotes?: readonly string[];
+  /** MGT-218: who pays, once this repair's cost is booked (bookedCostLine). */
+  bookedLine?: string | null;
+  /** The repair's expense while it is a draft, for staff who may open it. Then the cost is booked there and not here. */
+  draftId?: string | null;
 }) {
   const dict = dictionary(locale);
   const sharingCopy = vendorLinkCopy(locale);
   const awaiting = Boolean(job?.reported && !job.confirmed && !job.revoked);
   const showForm = canDispatch && (!job || job.revoked || (!job.linkOpen && !awaiting && !job.confirmed));
+  // VEN-33-AC5: once LINE has the message, the page no longer says that staff have to send the link.
+  const sent = job?.lineMessage === "sent" || job?.lineMessage === "sentFirst";
   const when = job ? formatDate(job.expiresAt, locale, calendar, dict) : "";
   return (
     <section className="card pad" data-testid="vendor-dispatch" style={{ marginTop: 16 }}>
       <h3>{t("i_vendor_dispatch")}</h3>
-      <p className="small" data-testid="vendor-record-only">{t("i_vendor_record_only")}</p>
+      {sent ? null : <p className="small" data-testid="vendor-record-only">{t("i_vendor_record_only")}</p>}
       <p className="small" data-testid="vendor-notify-tenant">{t("i_vendor_notify_tenant")}</p>
       <p className="tiny muted" data-testid="vendor-notify-via">{t("i_vendor_notify_tenant_hint")}</p>
       {job ? (
         <p className="small" data-testid="vendor-job-status">
-          {job.confirmed
-            ? t("i_vendor_confirmed")
+          {job.confirmed && job.expenseId && bookedLine
+            ? bookedLine
             : job.revoked
               ? t("i_vendor_status_revoked")
               : job.unreachable
@@ -69,17 +83,20 @@ export function VendorDispatch({
       ) : null}
       {job ? (
         <p className="small" data-testid="vendor-job-summary">
-          {job.vendorName} · {job.phone}
+          {job.vendorHref ? <a href={job.vendorHref} data-testid="vendor-page">{job.vendorName}</a> : job.vendorName} · {job.phone}
           <br />
           {job.window}
           {job.notificationOff && contactNotificationCopy[locale].off && <><br />{contactNotificationCopy[locale].off}</>}
         </p>
       ) : null}
+      {lineNotes.map(note => <p key={note} className="alert warn" data-testid="reopened-line-note">{note}</p>)}
       {job?.linkOpen && job.link ? (
         <>
+          {job.lineMessage ? <VendorLineMessageLines locale={locale} message={job.lineMessage} vendor={job.vendorName} /> : null}
           <label className="f">{t("i_vendor_link")}</label>
-          <p className="tiny muted">{t("i_vendor_link_hint", { days: VENDOR_LINK_DAYS })}</p>
+          {sent ? null : <p className="tiny muted">{t("i_vendor_link_hint", { days: VENDOR_LINK_DAYS })}</p>}
           <VendorLinkField url={job.link} copyLabel={t("i_vendor_copy")} copiedLabel={t("i_vendor_copied")} />
+          {job.lineMessage ? <VendorLinkShare url={job.link} label={repairsOpsCopy(locale).shareLink} copiedLabel={t("i_vendor_copied")} solid={!sent} /> : null}
         </>
       ) : null}
       {canDispatch && job?.linkOpen && !job.unreachable && job.sharing ? (
@@ -90,7 +107,7 @@ export function VendorDispatch({
           <p className="small">{sharingCopy.guidance}</p>
           {job.sharing.approved ? <p>{sharingCopy.approved}</p> : null}
           <label className="f" htmlFor="vendor-shared-description">{sharingCopy.description}</label>
-          <textarea id="vendor-shared-description" className="inp" name="description" defaultValue="" maxLength={10000} />
+          <textarea id="vendor-shared-description" className="inp" name="description" defaultValue={job.sharing.description ?? ""} maxLength={10000} />
           <fieldset>
             <legend>{sharingCopy.photos}</legend>
             {job.sharing.photos.map((photo) => (
@@ -109,19 +126,19 @@ export function VendorDispatch({
           {t("i_vendor_reported")} {moneyLabel(job.reportedCost, currency, locale)}
         </p>
       ) : null}
-      {job?.confirmed && job.expenseId ? (
+      {job?.confirmed && job.expenseId && bookedLine ? (
         <p data-testid="vendor-confirmed">
-          <a href={`/m/expenses/${job.expenseId}`}>{t("i_vendor_confirmed")}</a>
+          <a href={`/m/expenses/${job.expenseId}`}>{bookedLine}</a>
         </p>
       ) : null}
-      {awaiting && canConfirm && job ? (
-        <form action={actionConfirmVendor}>
-          <input type="hidden" name="ticketId" value={ticketId} />
-          <input type="hidden" name="jobId" value={job.jobId} />
-          <button className="btn pri" type="submit" data-testid="vendor-confirm">
-            {t("i_vendor_confirm")}
-          </button>
-        </form>
+      {job?.reported && draftId ? (
+        <p data-testid="vendor-draft">
+          {t("i_repair_expense_linked")} <a href={`/m/expenses/${draftId}`}>{t("i_repair_saved_view")}</a>
+        </p>
+      ) : null}
+      {canConfirm && job?.cost === "check" && job.reportedCost && !job.revoked ? (
+        <RepairCostCheck action={actionConfirmVendor} ticketId={ticketId} jobId={job.jobId} savedPayer={job.savedPayer} savedCost={job.savedCost}
+          reportedCost={job.reportedCost} currency={currency} locale={locale} />
       ) : null}
       {job?.linkOpen && canDispatch && !job.confirmed ? (
         <form action={actionRevokeVendor} style={{ marginTop: 8 }}>
@@ -160,8 +177,8 @@ export function VendorDispatch({
             </select>
           </div>
           <div className="fg">
-            <label className="f">{t("i_vendor_window")}</label>
-            <input className="inp" name="contactWindow" required defaultValue={job?.window ?? ""} data-testid="vendor-window" />
+            <label className="f">{t("i_vendor_contact_hours")} *</label>
+            <input className="inp" name="contactWindow" required data-required-message={t("i_vendor_contact_hours_empty")} defaultValue={job?.window ?? ""} data-testid="vendor-window" />
           </div>
           <button className="btn pri" type="submit" data-testid="vendor-dispatch-send">
             {t("i_vendor_dispatch_send")}

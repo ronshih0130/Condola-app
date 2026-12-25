@@ -99,10 +99,54 @@ const withLatePaymentImport = once("MGT-200 import", [
   ['import { requireOrgScope } from "./org-guard";\n', 'import { requireOrgScope } from "./org-guard";\nimport { latePaymentOwnerSql, ownedInMonthSql } from "./payment-report-month";\n'],
 ]);
 
+// Spec-Change: Design 2026-12-24 — 首頁 says for 7 days that a repair is finished, so the tenant's own repairs come with that day.
+const withFinishedRepairs = once("tenantRepairs completed_on", [
+  ["status: string; category: string; created_at: string }>(\n      client,\n", "status: string; category: string; created_at: string; completed_on: string | null }>(\n      client,\n"],
+  ["t.status::text, t.category::text,\n              t.created_at::text\n", "t.status::text, t.category::text,\n              t.created_at::text, t.completed_on::text\n"],
+]);
+
+// Spec-Change: 「出租 x／y」 no longer counts a tenant whose move-out day has passed. Only the two counts of dashboard() and the import change.
+const withRentedTodayEdits = once("rented today", [
+  ['import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql }', 'import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql, RENTED_LEASE_SQL }'],
+  ...["by_room", "whole_unit"].map((mode): [string, string] => [
+    `WHERE l.org_id = $1 AND l.status IN ('pending_signature','active') AND u.rental_mode = '${mode}'`, `WHERE l.org_id = $1 AND \${RENTED_LEASE_SQL} AND u.rental_mode = '${mode}'`]),
+]);
+
+// Spec-Change: 今天's old reader has a fixed order for leases with the same home and room, as today-page-load.ts has: by id. Nothing else changes.
+const withRentRollOrder = once("rent roll order", [["        ORDER BY p.name, space_label`,", "        ORDER BY p.name, space_label, l.id`,"]]);
+
+// Spec-Change: the property and room pages ask for the rents of their own home. Without a home the statement and its values are the same as before.
+const withRentRollHome = once("rent roll of one home", [
+  ["export async function rentRoll(session: Session) {", "export async function rentRoll(session: Session, propertyId?: string) {"],
+  ["        WHERE p.org_id = $1 AND p.archived_at IS NULL\n          AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL OR NOT EXISTS (",
+   "        WHERE p.org_id = $1 AND p.archived_at IS NULL${propertyId ? \" AND p.id = $2::uuid\" : \"\"}\n          AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL OR NOT EXISTS ("],
+  ["        ORDER BY p.name, space_label, l.id`,\n      [session.orgId],", "        ORDER BY p.name, space_label, l.id`,\n      propertyId ? [session.orgId, propertyId] : [session.orgId],"],
+]);
+
+// Spec-Change: MGT-202-AC5b — the list of rooms for a new lease gives a recorded move-out day as the last day, with the tenant's name. Only vacantRooms() changes.
+const withRoomFreeAfterMoveOut = once("room free after move-out", [
+  [
+    "export type RoomLeaseSpan = { start: string; end: string };\n",
+    "/** end: the recorded move-out day once there is one (leaves, with the tenant's name), else the end date; a lease without an end has its first day. */\nexport type RoomLeaseSpan = { start: string; end: string; leaves?: true; tenant?: string };\n",
+  ],
+  [
+    "          start_date: string;\n          end_date: string;\n        }>(\n          client,\n          `SELECT l.id::text, l.unit_id::text, l.target_room_id::text, l.target_unit_id::text,",
+    "          start_date: string;\n          end_date: string;\n          leaves: boolean;\n          tenant: string | null;\n        }>(\n          client,\n          `SELECT l.id::text, l.unit_id::text, l.target_room_id::text, l.target_unit_id::text,",
+  ],
+  [
+    "                  l.start_date::text AS start_date, coalesce(l.end_date, l.start_date)::text AS end_date\n",
+    "                  l.start_date::text AS start_date,\n                  CASE WHEN l.moved_out_on IS NULL THEN coalesce(l.end_date, l.start_date) ELSE greatest(l.start_date, l.moved_out_on) END::text AS end_date,\n                  l.moved_out_on IS NOT NULL AS leaves,\n                  CASE WHEN l.moved_out_on IS NOT NULL THEN (SELECT c.display_name FROM lease_parties lp JOIN contacts c ON c.org_id = lp.org_id AND c.id = lp.contact_id\n                    WHERE lp.org_id = l.org_id AND lp.lease_id = l.id AND lp.role = 'primary' ORDER BY lp.created_at, lp.id LIMIT 1) END AS tenant\n",
+  ],
+  [
+    ".map((lease) => ({ start: lease.start_date, end: lease.end_date })),",
+    ".map((lease) => ({ start: lease.start_date, end: lease.end_date, ...(lease.leaves ? { leaves: true as const, ...(lease.tenant ? { tenant: lease.tenant } : {}) } : {}) })),",
+  ],
+]);
+
 export const withQueriesEdits = (baseline: string) => [
   withB078QueriesEdits, withB124QueriesEdits, withB117QueriesEdits, withB079S0aQueriesEdits,
   withUx1207QueriesEdits, withCalc1bStatementQueriesEdits, withStatementVersionEdits,
-  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits,
+  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits, withFinishedRepairs, withRentRollOrder, withRentRollHome, withRoomFreeAfterMoveOut,
 ].reduce((text, apply) => apply(text), baseline);
 
 export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [[

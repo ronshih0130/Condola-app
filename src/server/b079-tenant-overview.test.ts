@@ -3,7 +3,8 @@ import test from "node:test";
 import {
   OVERVIEW_ADMISSION_SQL, OVERVIEW_CONTACT_SQL, OVERVIEW_MESSAGE_SQL, OVERVIEW_REPAIRS_SQL, tenantContext, tenantOverview,
 } from "./b3-tenant-one";
-import { BILLS_SUMMARY_SQL_FOR_TEST, TENANT_MONTHS_SQL_FOR_TEST } from "./b3-money-month";
+import { TENANT_MONTHS_SQL_FOR_TEST } from "./b3-money-month";
+import { MONEY_MONTH_BEFORE } from "./fixtures/money-month-before";
 import { TENANTS_ADMISSION_SQL } from "./b3-tenants";
 import type { Session } from "./types";
 
@@ -38,7 +39,9 @@ test("before any transaction: maintenance has no tenant page; 訊息 context is 
 });
 
 test("MGT-140-AC6: the 繳款 months use the money month page's own population text", () => {
-  const population = BILLS_SUMMARY_SQL_FOR_TEST.slice(0, BILLS_SUMMARY_SQL_FOR_TEST.indexOf("\nSELECT c.today::text"));
+  // Spec-Change: the month page reads this same population step by step. money-month-once.integration.test.ts compares that form with the plain
+  // one below, statement by statement; the tenant's months still use the plain one, word for word.
+  const plain = MONEY_MONTH_BEFORE.off.sums, population = plain.slice(0, plain.indexOf("\nSELECT c.today::text"));
   assert.ok(population.length > 2000);
   assert.ok(TENANT_MONTHS_SQL_FOR_TEST.startsWith(population));
   assert.match(TENANT_MONTHS_SQL_FOR_TEST, /WHERE b\.lease_id = ANY\(\$4::uuid\[\]\)/);

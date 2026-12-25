@@ -138,9 +138,9 @@ test("a cost dated in a month whose report is delivered counts in the next open 
   assert.deepEqual(await expenseMoneyMonth(admin, f.property, `${nov}-28`), { month: dec, start: null }, "the note under the date");
 
   const typed = (await spend(f.property, "300", `${nov}-28`)).expenseId;
-  await approveExpense(admin, draft);
+  await approveExpense(admin, draft, { seenPayer: "owner" });
   const vendor = await tx(admin.userId, (c) => insertPostedRepairExpense(c, admin, { propertyId: f.property, unitId: f.unit, ticketId: null as unknown as string, vendorName: "Synthetic vendor",
-    description: "Synthetic vendor cost", currency: "TWD", amountCents: 10000, incurredOn: `${nov}-20` }), { orgId: ORG_ID, environment: "live" });
+    description: "Synthetic vendor cost", currency: "TWD", amountCents: 10000, incurredOn: `${nov}-20`, billTo: "owner" }), { orgId: ORG_ID, environment: "live" });
   await updateExpense(admin, moved, { ...fields, incurredOn: `${nov}-27` });
   assert.deepEqual(await Promise.all([typed, draft, vendor.expenseId, moved].map((id) => row("expenses", id))),
     [28, 15, 20, 27].map((day) => ({ day: `${nov}-${day}`, month: dec })), "each keeps its real date");
@@ -164,7 +164,7 @@ test("a cost dated in a month whose report is delivered counts in the next open 
 test("a vendor's cost from a closed month keeps its real date too and counts in the first month that is still open", async () => {
   const owner = await ownerContact(), f = await home(owner, "2020-01-01"), without = await home();
   const vendor = (home: { property: string; unit: string }) => tx(admin.userId, (c) => insertPostedRepairExpense(c, admin, { propertyId: home.property, unitId: home.unit,
-    ticketId: null as unknown as string, vendorName: "Synthetic vendor", description: "Synthetic vendor cost", currency: "TWD", amountCents: 10000, incurredOn: `${nov}-20` }), { orgId: ORG_ID, environment: "live" });
+    ticketId: null as unknown as string, vendorName: "Synthetic vendor", description: "Synthetic vendor cost", currency: "TWD", amountCents: 10000, incurredOn: `${nov}-20`, billTo: "owner" }), { orgId: ORG_ID, environment: "live" });
   await generateStatement(admin, { ownerContactId: owner, month: dec });
   await db.query("INSERT INTO month_closes(org_id,period_month,closed_by) VALUES($1,$2,$3)", [ORG_ID, `${nov}-01`, USERS.admin]);
   assert.deepEqual(await row("expenses", (await vendor(f)).expenseId), { day: `${nov}-20`, month: jan }, "November is closed, December delivered");
@@ -213,7 +213,7 @@ test("an expense moved to another date or property is placed again; a repair app
   await generateStatement(admin, { ownerContactId: owner, month: dec });
   await updateExpense(admin, draft, { ...fields, amountText: "500", incurredOn: `${nov}-16`, description: "Synthetic, edited" });
   assert.deepEqual(await row("expenses", draft), { day: `${nov}-16`, month: jan }, "an edit names the month that is open now");
-  await approveExpense(admin, draft);
+  await approveExpense(admin, draft, { seenPayer: "owner" });
   assert.deepEqual(await row("expenses", draft), { day: `${nov}-16`, month: jan });
   assert.deepEqual([await sums(owner, dec), await sums(owner, jan)], [none, [0, 500]]);
 });

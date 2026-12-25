@@ -1,3 +1,4 @@
+import { madeUpCode } from "./join-code-test-helper";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -94,6 +95,7 @@ test("default env is read at call time", async () => {
 type Statement = { sql: string; values: unknown[] };
 
 /** Account state represents GoTrue's independent commit; other state is transactional. */
+const CODE = madeUpCode({ id: USER_ID, orgId: ORG_ID }, "fault@example.com");
 function fakeClient(options: { orgId?: string; role?: string; throwOn?: RegExp } = {}) {
   const statements: Statement[] = [];
   let account: { password: string } | undefined;
@@ -137,11 +139,13 @@ function fakeClient(options: { orgId?: string; role?: string; throwOn?: RegExp }
       }
       if (sql.includes("FROM auth.users")) {
         return { rows: account ? [{
-          id: USER_ID, has_password: true, matches: account.password === values[1],
+          id: USER_ID, has_password: true, has: true, mark: "", matches: account.password === values[1],
         }] : [] };
       }
       if (sql.includes("SELECT status::text FROM org_members")) return { rows: [] };
       if (sql.includes("INSERT INTO profiles")) return { rows: [] };
+      if (sql.includes("FROM app.plt59_email_codes")) return { rows: [CODE.row] };
+      if (sql.includes("UPDATE app.plt59_email_codes")) return { rows: [] };
       if (sql.includes("INSERT INTO org_members")) {
         pendingRole = values[2];
         return { rows: [], rowCount: 1 };
@@ -168,7 +172,8 @@ function fakeClient(options: { orgId?: string; role?: string; throwOn?: RegExp }
 }
 
 function noWrites(statements: Statement[]) {
-  assert.equal(statements.some(({ sql }) => /^\s*(INSERT|UPDATE)\b/.test(sql)), false);
+  // A used code is rolled back with the rest.
+  assert.equal(statements.some(({ sql }) => /^\s*(INSERT|UPDATE)\b/.test(sql) && !sql.includes("plt59_email_codes")), false);
 }
 
 test("refused invitation org rolls back before any provisioning or writes", async () => {
@@ -246,7 +251,7 @@ test("I-11: independent GoTrue commit survives DB rollback; retries preserve pas
       return Response.json({ id: USER_ID });
     };
     await assert.rejects(
-      () => acceptTeamInvite(fake.client, "token", "Hire", "Fresh1234", meta),
+      () => acceptTeamInvite(fake.client, "token", "Hire", "Fresh1234", meta, "", CODE.proof),
       /injected DB failure/,
     );
     assert.equal(fake.statements.at(-1)?.sql, "ROLLBACK");
@@ -289,7 +294,7 @@ test("I-11: ambiguous GoTrue timeout rolls back; a remotely created account supp
         throw new DOMException("ambiguous timeout", name);
       };
       assert.deepEqual(
-        await acceptTeamInvite(fake.client, "token", "Hire", "Fresh1234", meta),
+        await acceptTeamInvite(fake.client, "token", "Hire", "Fresh1234", meta, "", CODE.proof),
         { ok: false, error: "failed", kind: "team_member" },
       );
       assert.equal(fake.statements.at(-1)?.sql, "ROLLBACK");

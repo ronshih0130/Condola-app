@@ -7,10 +7,9 @@ export const SHARED_FIRST_RELEASE_LINE_EVENTS = Object.freeze({
   rent_overdue: "tenant", // B-037 TEN-09 / PLT-05, B-136 G4
   payment_confirmed: "tenant", // B-037, PLT-55-AC1 / TEN-53, RD-08 #461
   payment_rejected: "tenant", // B-037, PLT-55-AC1 / TEN-53, RD-08 #461
-  ticket_status: "tenant", // B-038 TEN-09 / PLT-05, RD-08
   visit_proposed: "tenant", // PLT-55-AC1 / TEN-56-AC8
-  visit_agreed_in_slots: "tenant", // PLT-55-AC1 / TEN-56-AC8
-  visit_agreed: "tenant", // PLT-55-AC1 / TEN-56-AC8
+  visit_agreed_in_slots: "tenant", // PLT-55-AC1 / TEN-56-AC8, the vendor picked a time inside the offered hours
+  visit_agreed: "tenant", // PLT-55-AC1 / TEN-56-AC8, staff recorded a time agreed by phone
   dispatch_assigned: "vendor", // B-039 VEN-10 / PLT-05, PLT-55-AC1
   dispatch_rescheduled: "vendor", // B-039 VEN-10 / PLT-05, RD-08
   dispatch_cancelled: "vendor", // B-039 VEN-10 / PLT-05, RD-08
@@ -18,6 +17,13 @@ export const SHARED_FIRST_RELEASE_LINE_EVENTS = Object.freeze({
   vendor_acceptance_recorded: "vendor", // B-120 PLT-55-AC1 / MGT-152-AC4
   vendor_case_reopened: "vendor", // B-120 PLT-55-AC1 / VEN-29-AC5
 } as const);
+
+/** What the SQL gateways keep working on: every event above, and the legacy repair progress (B-038 `ticket_status`).
+ * LINE never sends that one, but its Email is still queued whenever the LINE message doesn't go out. */
+export const LINE_OR_EMAIL_EVENTS = Object.freeze({ ...SHARED_FIRST_RELEASE_LINE_EVENTS, ticket_status: "tenant" } as const);
+export function isLineOrEmailEvent(kind: unknown, persona: unknown): boolean {
+  return (kind === "ticket_status" && persona === "tenant") || isFirstReleaseLineEvent(kind, persona);
+}
 
 /** Only the dedicated OPR lane may use this extended policy. */
 export const OPR_FIRST_RELEASE_LINE_EVENTS = Object.freeze({
@@ -48,10 +54,10 @@ export async function suppressFirstReleaseLineClaim(client: Pick<Client, "query"
 /** Shared SQL claim, expiry and Email scope calls use this mapping in their transaction.
  * Without a bound policy, the legacy candidate selection fails closed. */
 export async function bindFirstReleaseLinePolicy(client: Pick<Client, "query">): Promise<void> {
-  await client.query("SELECT set_config('app.f14_line_events',$1,true)", [JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)]);
+  await client.query("SELECT set_config('app.f14_line_events',$1,true)", [JSON.stringify(LINE_OR_EMAIL_EVENTS)]);
 }
 
 /** B-033 expiry may enqueue Email before another source worker sees the row. */
 export async function suppressFirstReleaseLineExpiry(client: Pick<Client, "query">, orgId: string): Promise<void> {
-  await client.query("SELECT app.f14_suppress_expiring_pushes($1,$2::jsonb)", [orgId, JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)]);
+  await client.query("SELECT app.f14_suppress_expiring_pushes($1,$2::jsonb)", [orgId, JSON.stringify(LINE_OR_EMAIL_EVENTS)]);
 }

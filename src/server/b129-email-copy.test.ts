@@ -62,11 +62,18 @@ test('PLT-57-AC2/4 all Q4 titles/sentences shared by LINE and Email; AC1 closing
  assert.equal(eventSentence('repair_decision_recorded','zh-TW',{...vars,decision:'more_information'})!.text,'屋主甲要求補充「冷氣」的估價資料。');
  assert.equal(eventSentence('repair_decision_recorded','zh-TW',{...vars,decision:'rejected'})!.text,'屋主甲已拒絕「冷氣」的估價。');
  assert.equal(eventSentence('payment_confirmed','zh-TW',vars)!.text,'測試公司已確認你 11 月的繳款 NT$1,234。');
- assert.equal(eventSentence('visit_agreed_in_slots','zh-TW',vars)!.text,'測試公司安排的師傅將於 2026-11-26 12:00 到場處理「冷氣」，在你方便的時段內。如不方便，可更改時間。');
+ // Without one bill month the payment results name none, in LINE and Email alike.
+ for(const month of [undefined,'','0','13']) for(const [kind,text] of [['payment_confirmed','測試公司已確認你的繳款 NT$1,234。'],['payment_rejected','測試公司未能確認你的繳款回報，請查看原因。']]) {
+  assert.equal(eventSentence(kind,'zh-TW',{...vars,month})!.text,text);
+  const { month: _, ...rest } = vars; void _;
+  assert.ok(eventMail({kind,locale:'zh-TW',vars:month===undefined?rest:{...vars,month},company:vars.company,name:'收件人',persona:'tenant',url})!.text.includes(text));
+ }
+ // Spec-Change: Ron 2026-12-23 decided one sentence for everybody who is told of a confirmed visit time.
+ for(const kind of ['visit_agreed','visit_agreed_in_slots','vendor_time_confirmed']) assert.equal(eventSentence(kind,'zh-TW',vars)!.text,'測試物件的到場時間 11/26 12:00 已確認。');
 });
 test('PLT-57 missing data/unapproved locale cannot fabricate outbound; HTML escapes names', () => {
- // Spec-Change: hub #509 adds EN LINE sentences for these three repair kinds.
- for(const kind of Object.keys(eventCopy).filter(kind => !['visit_proposed','dispatch_assigned','vendor_time_confirmed'].includes(kind))) assert.equal(eventSentence(kind,'en',vars),null);
+ // Spec-Change: hub #509 adds EN LINE sentences for three repair kinds; the tenant's two agreed-time kinds use the vendor's.
+ for(const kind of Object.keys(eventCopy).filter(kind => !['visit_proposed','visit_agreed','visit_agreed_in_slots','dispatch_assigned','vendor_time_confirmed'].includes(kind))) assert.equal(eventSentence(kind,'en',vars),null);
  assert.equal(eventSentence('tenant_joined','zh-TW',{tenant:'甲'}),null);
  assert.equal(eventSentence('payment_confirmed','zh-TW',{...vars,amount_minor:'NaN'}),null);
  assert.equal(eventSentence('handover_published','zh-TW',{...vars,phase:'other'}),null);

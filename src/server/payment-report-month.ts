@@ -48,14 +48,14 @@ export async function previewPaymentMonth(client: Client, item: MonthItem): Prom
 /**
  * The same rule for an expense: the first day of the LATER month it counts in, or null when it counts in its own. Without an owner
  * there is no report, and only a closed month moves it. With `place` the owner months are locked until commit: call it before any
- * row is locked (see lockOwnerMonths).
+ * row is locked (see lockOwnerMonths). `ownerPays` false: it is in no owner's report, so again only a closed month moves it.
  */
-export async function expenseReportMonth(client: Client, item: MonthItem, place: boolean) {
+export async function expenseReportMonth(client: Client, item: MonthItem, place: boolean, ownerPays = true) {
   if (place) await lockOwnerMonths(client, item.orgId);
   return (await one<{ month: string | null }>(client, `SELECT nullif(greatest(date_trunc('month', $4::date::timestamp)::date,
-      ${paymentReportMonthSql("$1::uuid", "$2::uuid", "$3", "$4::date")},
+      CASE WHEN $5::boolean THEN ${paymentReportMonthSql("$1::uuid", "$2::uuid", "$3", "$4::date")} END,
       (SELECT (max(date_trunc('month', m.period_month::timestamp)) + interval '1 month')::date FROM month_closes m WHERE m.org_id = $1)),
-    date_trunc('month', $4::date::timestamp)::date)::text AS month`, [item.orgId, item.propertyId, item.currency.trim(), item.day])).month;
+    date_trunc('month', $4::date::timestamp)::date)::text AS month`, [item.orgId, item.propertyId, item.currency.trim(), item.day, ownerPays])).month;
 }
 
 /**

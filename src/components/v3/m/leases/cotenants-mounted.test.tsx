@@ -107,6 +107,25 @@ test("MGT-204 dialogs mounted: both ways to add, what is said first, refusals ke
     await page.close();
   });
 
+  await t.test("the phone number has room beside the country code, on a phone and on a computer", async () => {
+    for (const width of [390, 1280]) {
+      const page = await open({ paper: false, admin: true });
+      await page.setViewportSize({ width, height: 900 });
+      // The app's own style sheet comes first, as in the layout.
+      await page.evaluate(css => { const style = document.createElement("style"); style.textContent = css; document.head.prepend(style); },
+        ["src/app/tokens.css", "src/app/globals.css"].map(file => readFileSync(file, "utf8")).join("\n"));
+      await add(page).click();
+      await answer(page, list);
+      await page.getByTestId("cotenant-phone").focus();
+      const dialog = (await page.getByRole("dialog").boundingBox())!, number = (await page.getByTestId("cotenant-phone").boundingBox())!;
+      assert.ok(number.width >= 180, `${width}: the number field is ${number.width} px wide`);
+      assert.ok(number.x + number.width <= dialog.x + dialog.width, `${width}: the number field ends inside the dialog`);
+      assert.equal(await page.getByRole("dialog").evaluate(element => element.scrollWidth - element.clientWidth), 0, `${width}: nothing to slide sideways`);
+      if (process.env.MGT204_SHOTS) await page.screenshot({ path: `${process.env.MGT204_SHOTS}/phone-${width}.png` });
+      await page.close();
+    }
+  });
+
   await t.test("somebody from the list: who already uses 租多啦 is said before the press, also when that changed meanwhile", async () => {
     const page = await open({ paper: false, admin: false });
     await add(page).click();

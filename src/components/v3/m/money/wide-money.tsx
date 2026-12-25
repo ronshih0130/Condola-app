@@ -23,7 +23,7 @@ export function filteredMoneyTotal(totals: MoneyFilteredTotal[] | undefined, tab
     due: sum.due + BigInt(row.totalMinor), paid: sum.paid + BigInt(row.confirmedMinor), remaining: sum.remaining + BigInt(row.remainingMinor),
   }), { count: 0, due: BigInt(0), paid: BigInt(0), remaining: BigInt(0) });
 }
-export function WideMoneyTable({ rows, totals, month, tab, cursor, close, reportsReady, forBill, action, source, extraReports = [], highlight, linkConfirm, status, billAction, historyAction, leaseEnd }: {
+export function WideMoneyTable({ rows, totals, month, tab, cursor, close, reportsReady, forBill, action, source, extraReports = [], highlight, linkConfirm, status, billAction, historyAction, below, leaseEnd }: {
   rows: MoneyMonthBill[]; totals?: MoneyFilteredTotal[]; month: string; tab: MoneyTab; cursor?: string; close?: string; reportsReady: boolean;
   forBill: (bill: MoneyMonthBill) => MoneyMonthReport[];
   action: (report: MoneyMonthReport) => React.ReactNode;
@@ -31,6 +31,7 @@ export function WideMoneyTable({ rows, totals, month, tab, cursor, close, report
   extraReports?: MoneyMonthReport[]; highlight?: string; linkConfirm?: boolean;
   leaseEnd?: LeaseEndView;
   historyAction?: (bill: MoneyMonthBill) => React.ReactNode;
+  /** What opened under this bill. It takes the whole width. */ below?: (bill: MoneyMonthBill) => React.ReactNode;
   status: (bill: MoneyMonthBill) => React.ReactNode; billAction: (bill: MoneyMonthBill) => React.ReactNode;
 }) {
   const copy = moneyPageCopy("zh-TW"), total = filteredMoneyTotal(totals, tab);
@@ -40,14 +41,14 @@ export function WideMoneyTable({ rows, totals, month, tab, cursor, close, report
     <thead><tr>{c.money.map((label, index) => <th key={label} scope="col" className={index > 0 && index < 6 && index !== 4 ? "v3-wide-number" : undefined}>{label}</th>)}</tr></thead>
     <LinkedRows>{rows.map(bill => {
       const items = forBill(bill), first = items[0];
-      const historyLink = historyAction?.(bill);
+      const historyLink = historyAction?.(bill), opened = below?.(bill);
       const cell = billActionCell(bill, !!first, reportsReady, leaseEnd, !!historyLink);
       const days = bill.remainingMinor !== undefined && BigInt(bill.remainingMinor) > BigInt(0) ? elapsedDays(bill.dueDate, bill.propertyToday) : null;
       const name = <><strong>{displaySampleName(bill.place)}</strong><small>{displaySampleName(bill.tenantName ?? "")}</small></>;
-      return <tr key={bill.leaseId} data-clickable={first && linkConfirm ? "" : undefined} id={`bill-${bill.leaseId}`} aria-current={highlight === bill.leaseId ? "true" : undefined} className={highlight === bill.leaseId ? "noti-highlight" : undefined}>
+      return <React.Fragment key={bill.leaseId}><tr data-clickable={first && linkConfirm ? "" : undefined} id={`bill-${bill.leaseId}`} aria-current={highlight === bill.leaseId ? "true" : undefined} className={highlight === bill.leaseId ? "noti-highlight" : undefined}>
         <td>{name}</td>
         <td className="v3-wide-number">{bill.status === "stopped" ? "—" : amount(bill.totalMinor, bill.currency)}</td>
-        <td className="v3-wide-number">{bill.status === "stopped" ? "—" : amount(bill.confirmedMinor, bill.currency)}</td>
+        <td className="v3-wide-number">{amount(bill.status === "stopped" ? leaseEnd?.ui.received(bill) : bill.confirmedMinor, bill.currency)}</td>
         <td className="v3-wide-number">{bill.status === "stopped" ? "—" : amount(bill.remainingMinor, bill.currency)}</td>
         <td>{listDate(bill.dueDate, bill.propertyToday)}</td>
         <td className={`v3-wide-number${bill.status === "overdue" ? " v3-wide-overdue-days" : ""}`}>{days !== null && days > 0 ? c.days.replace("{n}", String(days)) : "—"}</td>
@@ -57,7 +58,7 @@ export function WideMoneyTable({ rows, totals, month, tab, cursor, close, report
           ? <Link data-row-link="" aria-label={`${copy.confirm} ${displaySampleName(bill.place)} ${displaySampleName(bill.tenantName ?? "")}`.trim()} data-focus-key={`${first.id}:confirm`} className="btn o" scroll={false} href={`${moneyHref(month, tab, cursor, close)}&confirm=${encodeURIComponent(first.id)}`}>{copy.confirm}</Link>
           : action(first) : cell.wide === "lease" ? billAction(bill) ?? "—" : cell.wide === "waiting"
           ? <span className="v3-money-turn"><RoleAvatar role="t" locale="zh-TW" decorative />{copy.waiting}</span> : cell.wide === "history" ? historyLink : "—"}</td>
-      </tr>;
+      </tr>{opened ? <tr data-testid="money-wide-below"><td colSpan={9}>{opened}</td></tr> : null}</React.Fragment>;
     })}{extraReports.map(report => <tr key={report.id}>
       <td><strong>{displaySampleName(report.place)}</strong><small>{displaySampleName(report.tenantName ?? "")}</small></td>
       {[0,1,2,3,4].map(n => <td key={n} className={n === 3 ? undefined : "v3-wide-number"}>—</td>)}

@@ -106,7 +106,7 @@ async function renderMonth(source: string, flag: boolean, params: Record<string,
     "./screenshot": { ConfirmScreenshot: () => null },
     "../../../../server/money-page": { readMoneyPage: async (_s: Session, _p: unknown, opts: unknown) => { trace.push(["read", opts]); return data; },
       moneyHref: (m: string, t: string, c?: string) => `/m/payments?month=${m}&tab=${t}${c ? `&cursor=${c}` : ""}` },
-    "../../../../server/b124-lease-end": { leaseEndEnabledForOrg: async () => { trace.push("leaseEnd"); return false; }, canReadStops: () => false, canStopBills: () => false, stopHistory: async () => assert.fail() },
+    "../../../../server/b124-lease-end": { ...Object.fromEntries(["leaseEndEnabledForOrg", "leaseEndReadForOrg"].map(name => [name, async () => { trace.push("leaseEnd"); return false; }])), canReadStops: () => false, canStopBills: () => false, stopHistory: async () => assert.fail() },
     "../../../../server/manual-reminders": { manualRemindersEnabled: async () => assert.fail("only with lease-end rows") },
     "./lease-end": { leaseEndUi: {} },
     "../../notifications/notifications": { NotificationContextLine: () => null, NotificationStyles: () => null },
@@ -124,7 +124,8 @@ async function renderMonth(source: string, flag: boolean, params: Record<string,
     // MGT-169 (harness only, no assertion changed): read only for a ready submitted panel, which these fixtures never return.
     "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },
     "../../../../server/b169-history": { rejectedReportHistory: async () => assert.fail("only for ?rlog=") },
-    "../../../../server/mgt195-after-confirm": { confirmedPayment: async () => null }, "./confirmed-line": { ConfirmedLine: () => null },
+    "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/staff-money": { moneyParamsV4: (params: unknown) => params, StaffMoneyV4: () => null },
+    "../../../../server/line/staff-note": { paymentLineNotes: async () => new Map() }, "../../../../server/mgt195-after-confirm": { confirmedPayment: async () => null }, "./confirmed-line": { ConfirmedLine: () => null },
     ...mocks,
   });
   const element = await (mod.MoneyMonthPage as (p: unknown) => Promise<React.ReactElement>)({ session, params: { month: "2026-11", tab: "yours", ...params } });

@@ -23,6 +23,7 @@ const actions = `
   export const actionIssueTeamInviteLink = async () => ({ ok: false, error: "errors.generic" });
   export const actionResendInvite = async () => {};
   export const actionDescribeTeamJoin = async () => ({ ok: true, email: "colleague@example.invalid", name: window.typedName, role: "manager", firm: "範例公司", inviter: "陳志明" });
+  export const actionResumeTeamJoin = async () => null;
   export const actionAcceptTeamJoin = async input => { window.accepted = input; return { ok: false, error: "errors.weakPassword" }; };
 `;
 const row = (over: Partial<TeamRowV3>): TeamRowV3 => ({ key: "k", memberId: null, invitationId: null, name: "", contact: null, role: "admin",

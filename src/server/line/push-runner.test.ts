@@ -66,10 +66,10 @@ test("F14 / OPR-AC1,2,5: handoffs use the bound policy before isolated OPR disco
       policyBound.add(this);
       events.push("bind");
     }
-    if (sql.includes("app.f14_b120_pending")) {
+    if (sql.includes("app.b136_pending_line")) {
       assert.ok(policyBound.has(this));
       events.push("shared");
-      return { rows: [{ org_id: org, handoff: true }] };
+      return { rows: [{ org_id: org }] };
     }
     if (sql.includes("owner_payment_reminder_line_due")) {
       if (policyBound.has(this)) events.push("shared OPR query");
@@ -97,12 +97,14 @@ test("F14 / OPR-AC1,2,5: handoffs use the bound policy before isolated OPR disco
     if (sql.includes("owner_payment_reminder_line_reserve")) events.push("unexpected reserve");
     return { rows: [] };
   });
-  t.mock.method(linePushRunners, "handoff", async (orgId: string, deps: Parameters<typeof linePushRunners.handoff>[1]) => {
+  // Spec-Change: PLT-55 / G4: this lane is the same run as every 15 minutes (line-now.ts). It isn't asked by company: the
+  // database knows which messages are open and checks company, kind and person of each one.
+  t.mock.method(linePushRunners, "handoff", async (deps: Parameters<typeof linePushRunners.handoff>[0] = {}) => {
     events.push("handoff");
-    assert.equal(orgId, org);
-    assert.equal(deps.origin, "https://staging.condola.app");
-    assert.deepEqual(deps.lineOnlyKinds, new Set(["payment_confirmed", "payment_rejected", "dispatch_assigned", "visit_proposed", "vendor_time_confirmed"]));
-    return [];
+    assert.equal(deps.env, ready);
+    assert.equal(deps.transport, transport);
+    assert.ok(deps.deadline! > Date.now(), "the run's own time limit holds here too");
+    return { due: true, closed: 0, asked: 0, outcomes: {} };
   });
   const transport = createCapturedLineTransport({ mode: "accepted" });
   const result = await runLinePushes({ env: ready, origin: "https://staging.condola.app", transport,
@@ -126,9 +128,10 @@ for (const failure of ["discovery", "per-org"] as const) {
           (failure === "discovery" || sql.includes(" AS id"))) throw new Error("synthetic due query failure");
       if (sql.includes("allowed_contact_ids")) return { rows: [{ ids: [contact] }] };
       if (sql.includes("SELECT o.id::text AS org_id")) return { rows: [{
-        org_id: org, legacyRent: true, v3Rent: false, repair: false, dispatch: false, handoff: false, ownerPaymentReminder: true,
+        org_id: org, legacyRent: true, v3Rent: false, repair: false, dispatch: false, ownerPaymentReminder: true,
       }] };
       if (sql.includes("owner_payment_reminder_line_due")) return { rows: [{ org_id: org }] };
+      if (sql.includes("app.line_now_due(")) return { rows: [{ due: false }] };
       return { rows: [] };
     });
     const legacy = t.mock.method(linePushRunners, "legacyRent", async () => ({ claimed: 1,

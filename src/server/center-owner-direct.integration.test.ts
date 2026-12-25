@@ -88,7 +88,8 @@ test("B-010 CAP-M-35 / B-028: owner-direct confirmation composes with the payer-
       FROM app.b120_handoff_events e LEFT JOIN app.b120_handoff_recipients r ON r.org_id=e.org_id AND r.event_id=e.id
       LEFT JOIN app.b120_handoff_deliveries d ON d.org_id=r.org_id AND d.recipient_id=r.id
       WHERE e.org_id=$1 AND e.source_table='payments' AND e.source_id=$2`,[ORG_ID,id])).rows;
-    const expectedHandoff = [{ kind:"payment_confirmed", persona:"tenant", contact_id:payer, principal_id:tenant.userId, status:"pending", notification_id:null, email_attempt_id:null }];
+    // Spec-Change: PLT-55 / G4: this payer isn't connected to LINE and nobody gets an Email, so the message ends with the save.
+    const expectedHandoff = [{ kind:"payment_confirmed", persona:"tenant", contact_id:payer, principal_id:tenant.userId, status:"suppressed", notification_id:null, email_attempt_id:null }];
     const expectedDelivery = [{ kind: "payment_confirmed", persona: "tenant", contact_id: payer, principal_user_id: tenant.userId, channel: "email", status: "queued" }];
     const checkConfirmed = async (id: string, actor: Session, via: string, onBehalf: string | null, source: string, centerOn = true) => {
       assert.deepEqual((await c.query(`SELECT status::text,confirmed_by::text FROM public.payments WHERE id=$1 AND org_id=$2`,[id,ORG_ID])).rows,[{ status:"confirmed", confirmed_by:actor.userId }]);
@@ -388,7 +389,8 @@ test("B-010 CAP-M-35 / B-028: owner-direct confirmation composes with the payer-
         assert.equal(rows[0].actor_id,owner.userId);
         assert.equal(rows[0].principal_user_id,tenant.userId);
         assert.deepEqual(await delivery(id),[]);
-        assert.deepEqual(await handoff(id),[]);
+        // Spec-Change: PLT-55 (CoS 12/23): the owner's own bell line about the report, without a message. Still nothing for the payer.
+        assert.deepEqual(await handoff(id),[{kind:"owner_payment_reported",persona:"owner",contact_id:ownerContact,principal_id:owner.userId,status:null,notification_id:null,email_attempt_id:null}]);
       });
       assert.deepEqual(await snapshot(id),before);
       for (const actor of [otherOwner,nonCollecting.session,tenant]) {

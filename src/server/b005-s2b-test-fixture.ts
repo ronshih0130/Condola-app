@@ -3,10 +3,11 @@ import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Client } from "pg";
-import { acceptInvite, describeInviteForPage } from "./auth";
+import { acceptInvite } from "./auth";
 import { query, withClient } from "./db";
 import { ORG_ID, USERS } from "./ids";
-import { acceptInviteV3Core } from "./invite-accept-v3";
+import { joinWithCode, notForTheCode, provedJoin } from "./join-code-test-helper";
+import { sendInviteEmailCode } from "./line/invite-email-code";
 import { acceptLineLink, callbackLineLogin, createLineFlow, randomProof, startLineLogin } from "./line/login-link";
 import { LineError } from "./line/login-token";
 import { hashInviteToken, issuePortalInvite, savePortalInviteSecret } from "./portal-invite";
@@ -27,7 +28,7 @@ export async function setup() {
   process.env.DEMO_MODE = "true";
   process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex");
   await resetAndSeed();
-  const platformKeys = ["line_platform", "line_tenant_portal", "line_owner_portal"];
+  const platformKeys = ["line_platform", "line_tenant_portal", "line_owner_portal", "plt59_line_join"];
   const priorOrgFlags = (await query<{ feature_flags: string }>("SELECT feature_flags::text FROM organizations WHERE id=$1", [ORG_ID])).rows[0].feature_flags;
   const priorPlatformSettings = (await query<{ key: string; value: string }>("SELECT key, value::text FROM platform_settings WHERE key=ANY($1::text[])", [platformKeys])).rows;
   // Existing S2b co-tenant-positive fixtures declare opt-in; no environment activation.
@@ -35,9 +36,10 @@ export async function setup() {
   staff.sessionId = await withClient(c=>insertTestAuthSession(c,staff.userId));
   process.env.DEMO_MODE = "false";
   process.env.LINE_PLATFORM_ENABLED = "true";
+  process.env.ESIGN_EMAIL_SECRET ??= randomBytes(32).toString("hex");
   globalThis.fetch = async () => { throw new Error("S2b forbids external HTTP"); };
   for (const key of platformKeys) {
-    await query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+    await query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID], ...(key === "plt59_line_join" ? { expires_at: "2099-01-01T00:00:00Z" } : {}) })]);
     await query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID,key]);
   }
   const channel = (await query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
@@ -46,7 +48,7 @@ export async function setup() {
   await query("SELECT app.b033_channel_verify($1)",[channel]);
   return async () => {
     globalThis.fetch = fetch;
-    for (const key of ["DEMO_MODE","ID_DOC_ENCRYPTION_KEY","LINE_PLATFORM_ENABLED"]) {
+    for (const key of ["DEMO_MODE","ID_DOC_ENCRYPTION_KEY","LINE_PLATFORM_ENABLED","ESIGN_EMAIL_SECRET"]) {
       if (prior[key] === undefined) delete process.env[key]; else process.env[key] = prior[key];
     }
     await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1", [ORG_ID, priorOrgFlags]);
@@ -65,15 +67,29 @@ export async function fixture(kind: Fixture["kind"] = "tenant"): Promise<Fixture
   await withClient(async c=>{ await c.query("BEGIN"); try { await savePortalInviteSecret(c,id,token); await c.query("COMMIT"); } catch(e) { await c.query("ROLLBACK"); throw e; } });
   return {token,id,contact,lease,email,kind};
 }
-export const web = (f: Fixture, pass=password, email="") => acceptInvite(f.token,"",pass,"",meta,"",email);
+type Linked = Pick<Fixture,"token"> & Partial<Fixture>;
+/** Joining by Email as the company asks for it: a 2.0 company takes the password; a 3.0 company wants the code for a new
+ * account and signs in one that has a password. The code is fetched here, so a test can change something before it joins. */
+export async function emailJoin(f: Linked) {
+  const at=(await query(`SELECT o.feature_flags->'brand_v3'='true'::jsonb AS v3,i.status='pending' AND i.expires_at>now() AS open,
+    EXISTS(SELECT 1 FROM auth.users u WHERE lower(u.email)=lower(coalesce(i.email,c.email)) AND coalesce(btrim(u.encrypted_password),'')<>'') AS known
+    FROM invitations i JOIN organizations o ON o.id=i.org_id LEFT JOIN contacts c ON c.id=i.contact_id WHERE i.code_hash=$1`,[hashInviteToken(f.token)])).rows[0];
+  const proof=at?.v3 && at.open && !at.known ? await provedJoin(f.token) : null;
+  return async(pass=password,email="")=>{
+    return notForTheCode(await acceptInvite(f.token,"",pass,"",meta,"",email,false,Boolean(at?.v3 && at.known),proof));
+  };
+}
+export const web=async(f: Linked,pass=password,email="")=>(await emailJoin(f))(pass,email);
 export const issue = (f: Fixture, rotate=true) => issuePortalInvite(staff,{kind:f.kind,contactId:f.contact,pageId:f.kind==="tenant"?f.lease:f.contact,leaseId:f.kind==="tenant"?f.lease:undefined,rotate},"https://app.condola.app");
 export async function brand(on: boolean) {
   await query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object('brand_v2',true,'brand_v3',$2::boolean) WHERE id=$1",[ORG_ID,on]);
 }
-export async function v3(f: Fixture, consent=true) {
-  const form=new FormData();
-  for(const [k,v] of Object.entries({token:f.token,mode:"create",password,confirm:password,...(consent?{consent:"on"}:{})})) form.set(k,v);
-  return acceptInviteV3Core(form,{describe:describeInviteForPage,accept:acceptInvite,meta:async()=>meta,currentEmail:async()=>""});
+/** The 3.0 join by Email, with its code. */
+export async function v3(f: Fixture) {
+  const out=await joinWithCode(f.token,password);
+  if(!("accepted" in out)) return {kind:"refused" as const,...out};
+  assert.ok(out.accepted.ok);
+  return {kind:"session" as const,token:out.accepted.token,destination:"destination" in out.accepted?out.accepted.destination:undefined};
 }
 export async function line(f: Fixture) {
   const proof={browser:randomProof(),csrf:randomProof()};
@@ -94,13 +110,22 @@ export async function line(f: Fixture) {
         proof,resolve,async()=>jwt(url.searchParams.get("nonce")!),meta,{});
       return 200;
     },
-    // portalConsent mirrors the join panel's portal-consent checkbox (PLT-59 PR 3: required when joining without credentials).
-    run:async(verified=false,portalConsent?:"true")=> {
-      try { landed=(await acceptLineLink({flow:created.flow,...(verified?{}:{idToken:jwt()}),password,consentTextKey:"line.binding.v1",...(portalConsent?{portalConsent,shownTerms:await shownTerms()}:{})},proof,resolve,meta,"invite")).next; return 200; }
+    /** The code from the mail of an account that somebody uses already. LINE has confirmed the person before. */
+    code:async()=>{
+      let code="";
+      await sendInviteEmailCode(created.flow,proof,async mail=>{ code=/(\d{6})/.exec(mail.text)![1]; return {ok:true,messageId:"local",provider:"cloudflare"}; });
+      return code;
+    },
+    // portalConsent mirrors the join panel's portal-consent checkbox: every join with LINE needs it.
+    run:async(verified=false,portalConsent:"true"|null="true",emailCode?:string)=> {
+      try { landed=(await acceptLineLink({flow:created.flow,...(verified?{}:{idToken:jwt()}),consentTextKey:"line.binding.v1",...(portalConsent?{portalConsent,shownTerms:await shownTerms()}:{}),...(emailCode?{emailCode}:{})},proof,resolve,meta,"invite")).next; return 200; }
       catch(e) { if(e instanceof LineError) return e.status; throw e; }
     }
   };
 }
+
+/** Joined with LINE, a tenant or an owner. */
+export async function joinedWithLine(f: Fixture) { assert.equal(await (await line(f)).run(),200); }
 
 /** Includes all relevant refusal side effects without printing credentials. */
 export async function facts(f: Fixture) {

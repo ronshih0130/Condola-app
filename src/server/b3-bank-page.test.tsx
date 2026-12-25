@@ -10,6 +10,7 @@ import * as i18n from "../i18n";
 import * as i18nErrors from "../i18n/errors";
 import { FlowError } from "./errors";
 import * as copy from "../i18n/lanes/brand-v3";
+import { matchAbout } from "@/i18n/lanes/bank-suggestion";
 import { withoutMgt226HostEdits } from "./mgt226-reviewed-edits";
 import * as mgt226 from "../i18n/lanes/brand-v3-mgt226";
 import * as reportHrefs from "../lib/report-href";
@@ -127,7 +128,17 @@ test("v3 submits unchanged decision payloads and file to the existing API; faile
 const baseline = (path: string) => execFileSync("git", ["show", `52e290f1219813968331b9294f58c995ff4e3925:${path}`], { encoding: "utf8" });
 test("OFF page is byte-identical after the v3 fork; existing read order and decision checks unchanged", async () => {
   // Spec-Change: MGT-226-AC7 — minus exactly the sentence on the row of a match that wasn't approved.
-  const path = "src/app/m/bank/page.tsx", old = baseline(path), current = withoutMgt226HostEdits(path, source(path));
+  // Spec-Change: Design 2026-12-24 — a suggestion says which home and bill it is about, without its score. Exactly these lines, each once.
+  const ABOUT = [
+    ['import { matchAbout } from "@/i18n/lanes/bank-suggestion";\nimport { bankMatchRows } from "@/server/bank-match-rows";\nimport { latestUnmatchedPayment } from "@/server/queries";', 'import { latestUnmatchedPayment, listMatches } from "@/server/queries";'],
+    ["bankMatchRows(session)]", "listMatches(session)]"],
+    ["<div>{matchAbout(displaySampleName(match.tenant), match.about, session.locale)}", "{displaySampleName(match.tenant)}"],
+    ['{[match.posted_on, match.last5].filter(Boolean).join(" · ")}', '{match.posted_on} · {match.last5} · {t("i_score", { score: match.score })}'],
+    ["</div></div>\n                    </td>", "</div>\n                    </td>"],
+  ];
+  const path = "src/app/m/bank/page.tsx", old = baseline(path), current = withoutMgt226HostEdits(path, ABOUT.reduce((text, [now, before]) => {
+    assert.equal(text.split(now).length, 2, now); return text.replace(now, () => before);
+  }, source(path)));
   const marker = "  if (await bankMatchingEnabled(session)) {", now = "  if (matching) {";
   // The legacy branches after the matching check are byte-identical; only the condition line now reuses the read value.
   assert.ok(current.includes(now)); assert.equal(current.slice(current.indexOf(now) + now.length), old.slice(old.indexOf(marker) + marker.length));
@@ -210,7 +221,17 @@ test("OFF page is byte-identical after the v3 fork; existing read order and deci
     ["      if (flag) await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true)`,[session.userId]);\n", "      // Also without payment results: the owner-month functions (MGT-200) check who is asking, and for a sandbox where.\n      await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env',$3,true)`,[session.userId,session.orgId,session.environment]);\n"],
     ["confirmed_at=now(),bank_transaction_id=$3 WHERE", 'confirmed_at=now(),bank_transaction_id=$3,report_month=${paymentReportMonthSql("org_id","property_id","currency","paid_on")} WHERE'],
   ] as const).reduce((out, [from, to]) => { assert.equal(out.split(from).length - 1, 1, from); return out.replace(from, () => to); }, b009);
-  assert.equal(withoutMgt226HostEdits("src/server/bank-matching.ts", source("src/server/bank-matching.ts")), mgt200);
+  // Spec-Change: PLT-55-AC1 (LINE messages right after the save) — after the commit a matched payment is handed to the
+  // sender, which sends only the message the database wrote. Every write also says whether the app may send by LINE (tx-settings.ts). Exactly these six edits, each once.
+  const plt55 = ([
+    ['import { paymentReportMonthSql } from "./payment-report-month";\n', 'import { paymentReportMonthSql } from "./payment-report-month";\nimport { scheduleLineSend } from "./line/send-now";\n'],
+    ['import type { Session } from "./types";\n', 'import type { Session } from "./types";\nimport { transactionSettings } from "./tx-settings";\n'],
+    ["    try {\n      if (!await authorize(client,session,write))", "    try {\n      if (write) await client.query(`SELECT ${transactionSettings()}`);\n      if (!await authorize(client,session,write))"],
+    ["  return retryPaymentRowBusy(() => operation(session,true,async (client) => {\n    if (requestId) {", "  let matchedPayment: string | null = null;\n  const done = await retryPaymentRowBusy(() => operation(session,true,async (client) => {\n    if (requestId) {"],
+    ['suggestion ? "suggestion" : "manual",reason,session.userId,requestId ?? null,requestId ? digest : null]);\n    return true;\n', 'suggestion ? "suggestion" : "manual",reason,session.userId,requestId ?? null,requestId ? digest : null]);\n    matchedPayment = payment.id;\n    return true;\n'],
+    ["    return true;\n  }));\n}\n", '    return true;\n  }));\n  scheduleLineSend("payment", matchedPayment, session);\n  return done;\n}\n'],
+  ] as const).reduce((out, [from, to]) => { assert.equal(out.split(from).length - 1, 1, from); return out.replace(from, () => to); }, mgt200);
+  assert.equal(withoutMgt226HostEdits("src/server/bank-matching.ts", source("src/server/bank-matching.ts")), plt55);
   // B009 requestId forwarding and the approved J3.2 C refusal keys only.
   assert.equal(withoutMgt226HostEdits("src/app/api/bank/matching/route.ts", source("src/app/api/bank/matching/route.ts")), ('import { FlowError } from "@/server/errors";\n' + baseline("src/app/api/bank/matching/route.ts")).replace(
     'suggestionId:typeof body.suggestionId === "string" ? body.suggestionId : undefined});',
@@ -307,7 +328,7 @@ test("R1-BANK: brand_v3 ON without bank_matching keeps today's import/match page
       "@/components/v3/m/bank/page": { BankV3Page: () => { v3Rendered = true; return <div data-test="v3" />; } },
       "@/components/v3/m/bank/bank": { BankLoading: () => null },
       "@/server/bank-matching": { bankMatchingEnabled: async () => matching, bankBoard: async () => ({ synthetic: true }) },
-      "@/server/queries": { latestUnmatchedPayment: async () => null, listMatches: async () => [] },
+      "@/server/queries": { latestUnmatchedPayment: async () => null }, "@/server/bank-match-rows": { bankMatchRows: async () => [] }, "@/i18n/lanes/bank-suggestion": { matchAbout },
       "@/components/management-empty-state": { ManagementEmptyState: box("empty") }, "@/components/bank-matching": { BankMatching: box("bank") },
       "@/components/dialogs": { ApproveForm: box("approve"), BankImport: box("upload") }, "@/components/ui": { ErrorBanner: box("error"), PageHeader: box("header") },
       "@/components/recorded-row": {}, "@/server/payment-panel-links": {}, "@/server/waiting-report-rows": { matchReportHref: () => assert.fail("only after a refused approval") },
@@ -320,3 +341,24 @@ test("R1-BANK: brand_v3 ON without bank_matching keeps today's import/match page
   }
 });
 
+test("after-start 12/24: a suggestion says whose home and which bill it is about, and not its score", async () => {
+  assert.equal(matchAbout("林小美", { place: "青田街 3 樓 A", months: ["2026-12"] }, "zh-TW"), "林小美，青田街 3 樓 A，12 月帳單");
+  assert.equal(matchAbout("林小美", { place: "青田街 3 樓", months: ["2026-11", "2026-12"] }, "zh-TW"), "林小美，青田街 3 樓，11、12 月帳單");
+  assert.equal(matchAbout("May Lin", { place: "Qingtian 3F A", months: ["2026-12"] }, "en"), "May Lin, Qingtian 3F A, December bill");
+  assert.equal(matchAbout("May Lin", { place: "Qingtian 3F A", months: ["2026-11", "2026-12"] }, "en"), "May Lin, Qingtian 3F A, November and December bills");
+  assert.equal(matchAbout("林小美", { place: "青田街 3 樓 A", months: [] }, "zh-TW"), "林小美，青田街 3 樓 A", "which bill can't be told");
+  const page = compile(source("src/app/m/bank/page.tsx"), {
+    "@/server/consent-gate": { requireCurrentConsent: async () => {} }, "@/server/session": { getSession: async () => ({ orgId: "org", locale: "zh-TW" }) },
+    "@/i18n": { makeT: () => (key: string) => key }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
+    "@/components/v3/m/bank/page": {}, "@/components/v3/m/bank/bank": {}, "@/server/bank-matching": { bankMatchingEnabled: async () => false },
+    "@/server/queries": { latestUnmatchedPayment: async () => null }, "@/i18n/lanes/bank-suggestion": { matchAbout },
+    "@/server/bank-match-rows": { bankMatchRows: async () => [{ id: "s1", score: "0.5000", amount: "1680000", currency: "TWD", posted_on: "2026-12-20", last5: null, tenant: "林小美",
+      payment_amount: "1680000", about: { place: "青田街 3 樓 A", months: ["2026-12"] } }] },
+    "@/components/management-empty-state": {}, "@/components/bank-matching": {}, "@/components/dialogs": { ApproveForm: () => null, BankImport: () => null },
+    "@/components/ui": { ErrorBanner: () => null, PageHeader: () => null }, "@/components/recorded-row": {}, "@/server/payment-panel-links": {}, "@/server/waiting-report-rows": {},
+    "@/server/domain": { sampleCsv: () => "" }, "@/server/format": format, "@/server/sandbox-data": { displaySampleName: (x: string) => x },
+  }).default as (props: { searchParams: Promise<Record<string, string>> }) => Promise<React.ReactNode>;
+  const html = renderToStaticMarkup(await page({ searchParams: Promise.resolve({}) }));
+  assert.match(html, /<td><div>林小美，青田街 3 樓 A，12 月帳單<div class="small muted">2026-12-20<\/div><\/div><\/td>/);
+  assert.match(html, /NT\$16,800/); assert.doesNotMatch(html, /i_score|0\.5/);
+});

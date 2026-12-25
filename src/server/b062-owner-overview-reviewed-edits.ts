@@ -46,6 +46,36 @@ export function withoutOwnerMailLayoutEdits(text: string): string {
   }, text);
 }
 
+// Spec-Change: PLT-55-AC8 — reverse the exact edits that keep the reminder's payment, before the same proof.
+export const OWNER_PAYMENT_LINK_LAYOUT_EDITS = [
+  ["", "import { ownerPaymentLink } from \"@/lib/pay-link\";\n"],
+  ["  if (mail && !await readSession()) redirect(`/login?next=${encodeURIComponent(mail)}`);\n",
+    `  // So does a reminder's link to the payment to be confirmed.
+  const kept = mail || ownerPaymentLink(request.get("x-pay-link"));
+  if (kept && !await readSession()) redirect(\`/login?next=\${encodeURIComponent(kept)}\`);
+`],
+  ["mail || path || \"/o\"", "kept || path || \"/o\""],
+] as const;
+export function withoutOwnerPaymentLinkLayoutEdits(text: string): string {
+  return OWNER_PAYMENT_LINK_LAYOUT_EDITS.reduce((out, [before, after]) => {
+    if (out.split(after).length - 1 !== 1) throw new Error("PLT-55 host edit must apply exactly once");
+    return out.replace(after, () => before);
+  }, text);
+}
+
+// Spec-Change: PLT-74-AC9 — reverse the exact edits that give the owner's navigation the address of the LINE settings, before the same proof.
+export const PLT74_OWNER_LAYOUT_EDITS = [
+  ["", "import { notificationLineHref } from \"@/server/line/tenant-entry\";\n"],
+  ["await ownerPaymentsEnabled(session))}", "await ownerPaymentsEnabled(session), await notificationLineHref(session.orgId, \"owner\"))}"],
+] as const;
+
+export function withoutPlt74LayoutEdits(text: string): string {
+  return PLT74_OWNER_LAYOUT_EDITS.reduce((out, [before, after]) => {
+    if (out.split(after).length - 1 !== 1) throw new Error("PLT-74 host edit must apply exactly once");
+    return out.replace(after, () => before);
+  }, text);
+}
+
 export const B062_HOST_BASE = "135bb2ea8da6cdfb2a2e280b0e9f440f070bbdda";
 export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> = {
   "src/app/o/layout.tsx": [
@@ -67,6 +97,9 @@ export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [st
     ]
   ],
   "src/app/o/page.tsx": [
+    // Spec-Change: OWN-22: the owner's way to a sent settlement, below 「我的物件」.
+    ["", 'import { OwnerSettlementCard } from "@/components/v3/topup/entry";\n'],
+    ["", '    {/* OWN-22: the sent settlements stay with 「我的物件」. */}\n    {state.status === "ready" && !overview ? <OwnerSettlementCard session={session} /> : null}\n'],
     // Spec-Change: OWN-39-AC1: a next lease's state on 首頁, also while 總覽 holds 「我的物件」, in the owner's calendar.
     ["import { OwnerUnitsView } from", "import { OwnerUnitsView, shownNext } from"],
     ["", '  const listed = overview && state.status === "ready" ? await ownerUnits(session) : undefined;\n  const upcoming = listed?.state === "ready" ? listed.rows.filter(shownNext) : [];\n'],
@@ -106,7 +139,15 @@ export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [st
     ],
     [
       "",
-      "import { redirect } from \"next/navigation\";\n"
+      "import { cookies } from \"next/headers\";\nimport { redirect } from \"next/navigation\";\nimport { LineJoinNotice } from \"@/components/line-join-notice\";\nimport { joinedNoticeCookieName } from \"@/lib/cookie-names\";\n"
+    ],
+    [
+      "",
+      "  const joined = joinedNoticeCookieName();\n"
+    ],
+    [
+      "",
+      "    {(await cookies()).get(joined)?.value === session.orgId ? <LineJoinNotice cookieName={joined} company={privacy.name} locale={session.locale} /> : null}\n"
     ],
     [
       "",

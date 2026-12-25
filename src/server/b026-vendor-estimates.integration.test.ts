@@ -333,7 +333,68 @@ import { estimateDay } from "@/lib/b066-estimate";
         }
         return source;
       };
-      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(withoutVisitWaits(withoutUnsaidLink(withoutPhotoSentences(source)))))))))
+      // Spec-Change: VEN-33 (hub #799): the accepted case offers 「用 LINE 接收通知」 and shows its result. Each edit is undone exactly.
+      // Spec-Change: MGT-218-AC9, after the report the page says to whom the cost was sent or that it is checked, also on a link that only reads.
+      const withoutCostSent = (source: string) => {
+        const exact = (text: string, before: string, after: string) => {
+          assert.equal(text.split(before).length, 2, `exact reviewed MGT-218 edit occurs once: ${before}`);
+          return text.replace(before, () => after);
+        };
+        for (const [from, to] of [
+          ["import { vendorCostLine } from \"@/i18n/lanes/brand-v3-party-relay\";\n", ""],
+          ["      estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} cost={job.costSent} visit={visit} visitUnavailable={(stage === \"open\" && visitRead.failed) || reopenRead.failed} reopened={reopened} reopenCanSchedule={reopenCanSchedule} visitWaits={visitRead.waits} visitSent={query.visit===\"sent\"} lineDone={<VendorLineDone locale={prefs.locale} line={line} returned={lineReturned} />} line={lineSection} {...b066CaseProps(vendorCase.value)} /> : <VendorCaseView locale={prefs.locale} token={token} heading={heading}\n", "      estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} visit={visit} visitUnavailable={(stage === \"open\" && visitRead.failed) || reopenRead.failed} reopened={reopened} reopenCanSchedule={reopenCanSchedule} visitWaits={visitRead.waits} visitSent={query.visit===\"sent\"} lineDone={<VendorLineDone locale={prefs.locale} line={line} returned={lineReturned} />} line={lineSection} {...b066CaseProps(vendorCase.value)} /> : <VendorCaseView locale={prefs.locale} token={token} heading={heading}\n"],
+          ["  const costLine = job.costSent\n    ? <p data-testid=\"vendor-sent\" data-v2-status={v2 ? \"sent\" : undefined}>{vendorCostLine(prefs.locale, job.costSent)}</p> : null;\n", ""],
+          ["        {job!.reported ? costLine : (\n", "        {job!.reported ? (\n          <p data-testid=\"vendor-sent\" data-v2-status={v2 ? \"sent\" : undefined}>{t(\"i_vendor_sent\")}</p>\n        ) : (\n"],
+          ["      status={job!.costSent?.checked && statusKey ? t(statusKey) : reported ? t(\"i_vendor_reported_awaiting_company\")\n", "      status={reported ? t(\"i_vendor_reported_awaiting_company\")\n"],
+          ["      {job.vendorLink.capability !== \"write\" ? costLine : null}\n", ""],
+        ]) source = exact(source, from, to);
+        return source;
+      };
+      const withoutVen33 = (source: string) => {
+        const exact = (text: string, before: string, after: string) => {
+          assert.equal(text.split(before).length, 2, `exact reviewed VEN-33 edit occurs once: ${before}`);
+          return text.replace(before, after);
+        };
+        source = exact(source, `import { vendorJobLine } from "@/server/line/vendor-connect";
+import { VendorLineDone, VendorLineSection } from "@/components/v3/vendor/line-connect";
+import { vendorLineReturn } from "@/lib/vendor-line-return";
+import { cookieName, SESSION_COOKIE } from "@/lib/cookie-names";
+import { cookies } from "next/headers";
+`, "");
+        source = exact(source, "visit?: string; line?: string }>;", "visit?: string }>;");
+        source = exact(source, `    // VEN-33: read only where it can show. A connected vendor finds 「通知設定」 on a new job as well.
+    const showLine = await vendorLineEntryEnabled(token, true);
+    const lineReturned = vendorLineReturn(query.line);
+    const line = stage === "accept" || stage === "open" || stage === "owner_wait"
+      ? await vendorJobLine(token, (await cookies()).get(cookieName(SESSION_COOKIE))?.value, lineReturned === "connected") : { state: "none" as const };
+    const lineSection = <VendorLineSection locale={prefs.locale} token={token} company={tokenBrand.company} line={line} offer={showLine}
+      accepted={stage === "open" || stage === "owner_wait"} returned={lineReturned} failed={t("i_vendor_line_failed")} />;
+`, "");
+        source = exact(source, ' lineDone={<VendorLineDone locale={prefs.locale} line={line} returned={lineReturned} />} line={lineSection}', "");
+        return exact(source, "    const caseMatch = showLine ?", "    const caseMatch = await vendorLineEntryEnabled(token, true) ?");
+      };
+      // Spec-Change: MGT-206-AC6 (Design 2026-12-23): on the RV case one more token read, whether this vendor's own report closed the
+      // repair; then the page says so. Undo exactly those three edits first.
+      const withoutClosedByReport = (source: string) => {
+        for (const [before, after] of [
+          ["import { loadVendorDone, loadVendorReopenFacts } from", "import { loadVendorReopenFacts } from"],
+          [`    // MGT-206-AC6: closed by this vendor's own report, not by the company. Without an answer the page says neither.
+    const closedByReport = stage === "closed" && (await loadVendorDone(token).catch(() => null))?.closedByThisJob === true;
+`, ""],
+          [" closedByReport={closedByReport}", ""],
+        ]) {
+          assert.equal(source.split(before).length, 2, `exact reviewed MGT-206-AC6 edit occurs once: ${before}`);
+          source = source.replace(before, after);
+        }
+        return source;
+      };
+      // Spec-Change: MGT-184-AC2 (CoS 2026-12-24): the case view gets the photos staff ticked, from the same admitted job.
+      const withoutSharedPhotos = (source: string) => {
+        const added = " sharedPhotos={job.issuePhotos}\n";
+        assert.equal(source.split(added).length, 2, "exact reviewed MGT-184-AC2 edit occurs once");
+        return source.replace(added, "\n");
+      };
+      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(withoutVisitWaits(withoutUnsaidLink(withoutPhotoSentences(withoutVen33(withoutCostSent(withoutClosedByReport(withoutSharedPhotos(source)))))))))))))
         // B-066 (VEN-19-AC1, AC8, AC10, AC11): one import and one prop spread from the same case read.
         .replace('import { b066CaseProps } from "@/server/b066-estimate-versions";\n', "")
         .replace(' {...b066CaseProps(vendorCase.value)} /> :', ' /> :')

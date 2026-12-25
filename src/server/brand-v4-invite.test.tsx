@@ -37,7 +37,7 @@ async function invitation() {
     "@/server/line/phone-return": { ...await import("./line/phone-return"), openPhoneReturn: () => ({ token: TOKEN, created: 0, trip: now.trip }) },
     "@/server/auth": auth,
     "@/server/session": { readSession: async () => now.session, requestPrefs: async () => ({ locale: "zh-TW" }) },
-    "@/server/invite-identity": { describeInviteIdentity: async () => ({ places: now.places }) },
+    "@/server/invite-identity": { describeInviteIdentity: async () => ({ places: now.places }), ownerInviteProperties: async () => now.places },
     "@/server/signing-invite": { describeInviteSigning: async () => now.signing },
     "@/server/line/tenant-entry": { lineInviteEntry: async () => now.line ? { persona: row.kind, orgId: "org" } : null, signedInElsewhere: async () => now.elsewhere },
     "@/server/line/card-gate": { lineCardEnabled: async () => now.card },

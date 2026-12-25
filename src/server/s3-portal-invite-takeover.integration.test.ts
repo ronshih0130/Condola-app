@@ -1,3 +1,4 @@
+import { provedJoin } from "./join-code-test-helper";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -323,7 +324,7 @@ test("team invite: an admin cannot set a password on another firm's unactivated 
     const contactId = await tenantContact(ORG2_ID, userId, "海岸租客", email);
     const before = await loginState(userId);
     const issued = await inviteMember(staff(USERS.admin, "admin"), { email, name: "誘餌", role: "manager" });
-    const result = await acceptInvite(issued.token, "攻擊者", ATTACKER_PASSWORD, ATTACKER_PASSWORD, meta, "", "", true);
+    const result = await acceptInvite(issued.token, "攻擊者", ATTACKER_PASSWORD, ATTACKER_PASSWORD, meta, "", "", true, false, await provedJoin(issued.token));
     const after = await loginState(userId);
     const invite = await query<{ status: string }>(`SELECT status::text FROM invitations WHERE id = $1`, [issued.invitationId]);
     assert.deepEqual(
@@ -337,7 +338,7 @@ test("team invite: an admin cannot set a password on another firm's unactivated 
         attackerPasswordSignsIn: (await signIn(email, ATTACKER_PASSWORD, false, meta)).ok,
       },
       {
-        result: { ok: false, error: "auth", sessionToken: false },
+        result: { ok: false, error: "company", sessionToken: false },
         passwordHashChanged: false,
         sessionsAdded: 0,
         member: null,
@@ -354,14 +355,14 @@ test("team invite: an unclaimed passwordless login and a brand-new email still a
     const email = `team.unclaimed.${stamp()}@example.com`;
     const userId = await passwordlessLogin(email, "新人");
     const issued = await inviteMember(staff(USERS.admin, "admin"), { email, name: "新人", role: "manager" });
-    const accepted = await acceptInvite(issued.token, "新人", "Member1234", "Member1234", meta, "", "", true);
+    const accepted = await acceptInvite(issued.token, "新人", "Member1234", "Member1234", meta, "", "", true, false, await provedJoin(issued.token));
     assert.equal(accepted.ok, true);
     assert.equal(await membership(ORG_ID, userId), "active");
     assert.equal((await signIn(email, "Member1234", false, meta)).ok, true);
 
     const fresh = `team.fresh.${stamp()}@example.com`;
     const link = await inviteMember(staff(USERS.admin, "admin"), { email: fresh, name: "新人二", role: "manager" });
-    const created = await acceptInvite(link.token, "新人二", "Member1234", "Member1234", meta, "", "", true);
+    const created = await acceptInvite(link.token, "新人二", "Member1234", "Member1234", meta, "", "", true, false, await provedJoin(link.token));
     assert.equal(created.ok, true);
     assert.equal((await signIn(fresh, "Member1234", false, meta)).ok, true);
   });

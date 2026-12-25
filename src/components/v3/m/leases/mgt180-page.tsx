@@ -64,6 +64,8 @@ import { RenewalPageV3 } from "../renewal/page";
 import { DepositView } from "../../deposit/deposit";
 import { SettlementEditor } from "../../settlement-r3mo/editor";
 import { AuditError, entryText } from "../settings/audit";
+import { pageBrandV4 } from "../../../../server/brand-v4";
+import { LeaseBillsV4, LeaseCancelledV4, LeaseErrorV4, LeaseFrameV4, LeaseHeaderV4, LeaseLoadingV4, LeaseSuccessorV4, LeaseTenantsV4, LeaseTermsV4 } from "../../../v4/lease";
 import { mgt180CanMessage, mgt180Crumb, mgt180EmptyBills, mgt180IsNavigation, mgt180LineOne, mgt180LineTwo, mgt180Room, mgt180Route, mgt180SigningAtTop,
   mgt180SigningLeadApplies, mgt180Tabs,
   mgt180MoveOutHref, mgt180TermsEdit, mgt180Title, type Mgt180Tab } from "./mgt180-rules";
@@ -86,16 +88,17 @@ export async function mgt180LeasePage({ session, id, query }: { session: Session
   const read = await readMgt180Lease(session, id, { moveOutForm: query.edit === "moveout" });
   if (read.state === "forbidden") redirect("/m/noperm?need=props.view");
   if (read.state === "not_found") notFound();
-  if (read.state !== "ready") return <><Mgt180Styles /><Mgt180Error id={id} /></>;
+  const v4 = await pageBrandV4(session.orgId);
+  if (read.state !== "ready") return <><Mgt180Styles />{v4 ? <LeaseErrorV4 id={id} /> : <Mgt180Error id={id} />}</>;
   // Old ?tab= values that leave the page resolve before streaming, so they are real redirects: msg → this lease's
   // conversation; sign → 概要 at whichever 簽約 slot renders (both slots carry the same anchor).
   const early = mgt180Route(query.tab, ["summary"]);
   if (early.thread && read.lease.threadId && can(read.viewer, "messages.send")) redirect(`/m/messages/${encodeURIComponent(read.lease.threadId)}`);
   if (early.hash) redirect(`/m/leases/${encodeURIComponent(id)}#${early.hash}`);
-  return <><Mgt180Styles /><Suspense key={`${id}:${query.tab ?? ""}`} fallback={<Mgt180Loading />}><Mgt180Body id={id} query={query} read={read} /></Suspense></>;
+  return <><Mgt180Styles /><Suspense key={`${id}:${query.tab ?? ""}`} fallback={v4 ? <LeaseLoadingV4 /> : <Mgt180Loading />}><Mgt180Body id={id} query={query} read={read} v4={v4} /></Suspense></>;
 }
 
-async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query; read: Extract<Mgt180LeaseRead, { state: "ready" }> }) {
+async function Mgt180Body({ id, query, read, v4 }: { id: string; query: Mgt180Query; read: Extract<Mgt180LeaseRead, { state: "ready" }>; v4: boolean }) {
   const { viewer, role, lease, tenants } = read;
   const manager = role === "admin" || role === "manager";
   const leasesEdit = manager && can(viewer, "leases.edit");
@@ -133,7 +136,7 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
   // Both lists follow this lease's co-tenant order (primary first), never the invite reader's own order.
   const notJoined = cards ? tenants.filter(t => cards.some(card => card.contactId === t.contactId)).map(t => ({ contactId: t.contactId, name: displaySampleName(t.name) })) : [];
   const failedInvites = tenants.filter(t => (cards ?? []).some(card => card.contactId === t.contactId && card.data.state === "pending" && card.data.delivery === "rejected")).map(t => t.contactId);
-  const lead = signingCard && signingV3 && mgt180SigningLeadApplies(lease) ? await signingLeadOf(viewer, id) : null;
+  const signing = signingCard && signingV3 && mgt180SigningLeadApplies(lease) ? await signingLeadOf(viewer, id) : null, lead = signing?.lead ?? null;
   const line = mgt180LineOne({ lease, tenants: tenants.map(t => ({ name: displaySampleName(t.name) })), signingLead: lead, notJoined });
   const urgent = mgt180LineTwo({ leaseId: id, role, room: room.label, lease, bills: bills.state === "ready" ? bills.months : [], failedInvites,
     renewal: renewal.urgent && lease.endDate ? { date: lease.endDate } : null });
@@ -153,7 +156,30 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
           action={actionCancelLease} idempotencyKey={randomUUID()} />);
   }
   const title = displaySampleName(mgt180Title(lease));
+  const otherTab = () => route.tab === "fees" ? <Fees viewer={viewer} id={id} lease={lease} leasesEdit={leasesEdit} />
+      : route.tab === "deposit" ? <Deposit viewer={viewer} id={id} />
+      : route.tab === "handover" ? ("element" in handover ? handover.element : <Mgt180Error id={id} />)
+      : route.tab === "settlement" ? <Settlement viewer={viewer} id={id} lease={lease} tenant={name ?? ""} />
+      : route.tab === "pay" ? <Mgt180Error id={id} />
+      : <RenewalPageV3 session={viewer} params={Promise.resolve({ id })} />;
   const noReminder = route.tab === "pay" && bills.state === "ready" ? await tenantsWithoutRentReminder(viewer, id) : undefined;
+  const summary = route.tab === "summary" ? <Summary viewer={viewer} id={id} query={query} lease={lease} tenants={tenants} role={role} cards={cards} joined={joined}
+        signingCard={signingCard} signingV3={signingV3} paperV3={paperV3} leasesEdit={leasesEdit} depositTab={gates.deposit} room={room}
+        successor={renewal.successor} v4={v4 ? { headline: line?.kind === "signing", inRow: signing?.inRow ?? [] } : undefined} /> : null;
+  if (v4) return <LeaseFrameV4 tab={route.tab}>
+    {lease.archiveState !== "active" && <p className="b4-note">{archiveCopy("zh-TW")[lease.archiveState === "inherited" ? "inherited" : "archived"]}</p>}
+    <LeaseHeaderV4 id={id} title={title} line={line} urgent={urgent} names={tenants.map(t => displaySampleName(t.name))}
+      lineLink={line?.kind === "activePast" && lease.moveOut?.act && !lease.movedOutOn ? { href: mgt180MoveOutHref(id), text: mgt202.record } : undefined}
+      tenant={primary && name ? { name, href: `/m/tenants/${encodeURIComponent(primary.contactId)}` } : undefined} room={room} menu={menu} tabs={tabs} current={route.tab}>
+      {cancelled && <LeaseCancelledV4 lease={lease} copy={mgt190} create={leasesEdit && lease.archiveState === "active" ? `/m/leases/new?roomId=${encodeURIComponent(lease.roomId ?? lease.unitId)}` : undefined} />}
+    </LeaseHeaderV4>
+    {/* eslint-disable-next-line @next/next/no-css-tags -- the dialogs of 3.0, also without a signing card */}
+    {(lease.cancel || lease.coTenants) && <link rel="stylesheet" href="/brand/v3/esign.css" />}
+    {historyOn && query.history === "1" && <LeaseHistory viewer={viewer} id={id} title={title} after={query.after} tab={route.tab} />}
+    {summary ?? (route.tab === "pay" && bills.state === "ready"
+      ? <LeaseBillsV4 id={id} bills={bills.months} payRecord={payRecord} signingComplete={mgt180EmptyBills(lease) === "none"} signingLink={signingCard} noReminder={noReminder} />
+      : <div className="b4-keep v3-lease-panel" data-tab={route.tab}>{otherTab()}</div>)}
+  </LeaseFrameV4>;
   return <section className="v3-lease" data-testid="mgt180-lease" data-tab={route.tab}>
     {lease.archiveState !== "active" && <p className="v3-lease-note">{archiveCopy("zh-TW")[lease.archiveState === "inherited" ? "inherited" : "archived"]}</p>}
     <Mgt180Header id={id} crumb={mgt180Crumb({ propertyName: displaySampleName(lease.propertyName) }, name)} title={title} line={line} urgent={urgent}
@@ -173,17 +199,11 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
     </section>}
     {historyOn && query.history === "1" && <LeaseHistory viewer={viewer} id={id} title={title} after={query.after} tab={route.tab} />}
     <div className="v3-lease-panel" data-tab={route.tab}>
-      {route.tab === "summary" ? <Summary viewer={viewer} id={id} query={query} lease={lease} tenants={tenants} role={role} cards={cards} joined={joined}
-        signingCard={signingCard} signingV3={signingV3} paperV3={paperV3} leasesEdit={leasesEdit} depositTab={gates.deposit} settlementTab={gates.settlement} room={room}
-        successor={renewal.successor} />
+      {summary ? summary
       : route.tab === "pay" ? bills.state === "ready"
         ? <Mgt180BillsCard id={id} bills={bills.months} payRecord={payRecord} signingComplete={mgt180EmptyBills(lease) === "none"} signingLink={signingCard} noReminder={noReminder} />
         : <Mgt180Error id={id} />
-      : route.tab === "fees" ? <Fees viewer={viewer} id={id} lease={lease} leasesEdit={leasesEdit} />
-      : route.tab === "deposit" ? <Deposit viewer={viewer} id={id} />
-      : route.tab === "handover" ? ("element" in handover ? handover.element : <Mgt180Error id={id} />)
-      : route.tab === "settlement" ? <Settlement viewer={viewer} id={id} lease={lease} tenant={name ?? ""} />
-      : <RenewalPageV3 session={viewer} params={Promise.resolve({ id })} />}
+      : otherTab()}
     </div>
   </section>;
 }
@@ -201,12 +221,14 @@ async function handoverTab(viewer: Session, id: string): Promise<{ shown: false 
 }
 
 /** Line 1 item 4: the MGT-158 card's own lead while a signing exists and is not complete. Any failure: no lead. */
-async function signingLeadOf(viewer: Session, id: string): Promise<string | null> {
+async function signingLeadOf(viewer: Session, id: string): Promise<{ lead: string | null; inRow: string[] } | null> {
   try {
     const view = await esignFlowV3.view(viewer, id);
     if (view.mode !== "online" || view.state === "completed" || view.state === "voided") return null;
     const data = await esignFlowV3.sendForm(viewer, id);
-    return signingLead(view, data.organization.timezone, data.organization.firm_kind === "self", viewer.calendar, "zh-TW") || null;
+    return { lead: signingLead(view, data.organization.timezone, data.organization.firm_kind === "self", viewer.calendar, "zh-TW") || null,
+      // Tenants whose invitation already stands in their row of the signing card.
+      inRow: view.state === "open" ? (view.signers ?? []).flatMap(s => s.role === "tenant" && s.status === "pending_join" && s.contactId ? [s.contactId] : []) : [] };
   } catch { return null; }
 }
 
@@ -293,15 +315,17 @@ function coTenantChange(id: string, lease: Mgt180Lease, tenants: Mgt180Tenant[],
 }
 
 /** AC3 概要: cards side by side in the page (never nested), in the story's order, each only when it applies. */
-async function Summary({ viewer, id, query, lease, tenants, role, cards, joined, signingCard, signingV3, paperV3, leasesEdit, depositTab, settlementTab, room, successor }: {
+async function Summary({ viewer, id, query, lease, tenants, role, cards, joined, signingCard, signingV3, paperV3, leasesEdit, depositTab, room, successor, v4 }: {
   viewer: Session; id: string; query: Mgt180Query; lease: Mgt180Lease; tenants: Mgt180Tenant[]; role: string; cards: TenantInviteCard[] | null;
-  joined: Set<string> | null; signingCard: boolean; signingV3: boolean; paperV3: boolean; leasesEdit: boolean; depositTab: boolean; settlementTab: boolean;
+  joined: Set<string> | null; signingCard: boolean; signingV3: boolean; paperV3: boolean; leasesEdit: boolean; depositTab: boolean;
   room: { label: string; href: string }; successor: string | null;
+  /** Brand 4.0: the heading already says the signing sentence; these tenants have their invitation in the signing card. */
+  v4?: { headline: boolean; inRow: string[] };
 }) {
   const manager = role === "admin" || role === "manager";
   const paper = { place: displaySampleName(`${lease.propertyName} ${lease.unitLabel}${lease.roomLabel ? ` ${lease.roomLabel}` : ""}`),
     tenant: tenants[0] ? displaySampleName(tenants[0].name) : "", esign: lease.esign, status: lease.status, archived: lease.archiveState !== "active" };
-  const signing = !signingCard ? null : signingV3 ? <EsignPanelV3 session={viewer} leaseId={id} paper={paper} preparedTerms={lease.editor?.preparedTerms} />
+  const signing = !signingCard ? null : signingV3 ? <EsignPanelV3 session={viewer} leaseId={id} paper={paper} preparedTerms={lease.editor?.preparedTerms} v4={v4} />
     : paperV3 ? <PaperContractEntry {...paper} session={viewer} leaseId={id} /> : null;
   const signingTop = mgt180SigningAtTop(lease);
 
@@ -334,23 +358,9 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
     : lease.owners.length ? mgt180Copy.owner.replace("{name}", lease.owners.map(owner => displaySampleName(owner)).join("、")) : "—";
   const failed = (cards ?? []).filter(card => card.data.state === "pending" && card.data.delivery === "rejected").map(card => card.contactId);
 
-  return <div className="v3-lease-cards" data-testid="mgt180-summary">
-    {banner}
-    {signingTop && signing && <div id={MGT180_SIGNING_ANCHOR} className="v3-lease-slot" data-slot="signing">{signing}</div>}
-    <Mgt180TenantsCard tenants={tenants} joined={manager ? joined : null} phones={manager && tenants.some(t => "phone" in t)}
-      change={leasesEdit ? coTenantChange(id, lease, tenants, role, cards, query.added) : undefined} />
-    {manager && cards && cards.length > 0 && <section id="tenant-invite" data-lease-page={id} className="v3-invite-page v3-lease-slot" data-slot="invites">
-      <InviteLanding />
-      {/* eslint-disable-next-line @next/next/no-css-tags */}
-      <link rel="stylesheet" href="/brand/v3/invite-card.css" />
-      {cards.map(card => <div key={`tenant:${card.contactId}:${id}`} id={`tenant-invite-${card.contactId}`} data-failed={failed.includes(card.contactId) || undefined}>
-        <InviteCardV3 kind="tenant" contactId={card.contactId} leaseId={id}
-          title={inviteCardCopy("zh-TW").tenantTitle.replace("{name}", displaySampleName(card.name))} name={displaySampleName(card.name)}
-          partyRole={card.role} data={card.data} requestId={randomUUID()} locale="zh-TW" /></div>)}
-    </section>}
-    {idCheck && !idCheck.ready && <IdvCard check={idCheck} toast={idvToast} />}
-    <Mgt180TermsCard id={id} lease={lease} lessor={lessor} room={room} edit={!!editable || !!lease.correction} locked={terms.locked} depositTab={depositTab}
-      editing={askAdmin ? <p className="v3-lease-note">{errorText(t, "errors.leaseSigningOpenAskAdmin")}</p>
+  const shownCards = v4 ? (cards ?? []).filter(card => !v4.inRow.includes(card.contactId)) : cards;
+  const change = leasesEdit ? coTenantChange(id, lease, tenants, role, cards, query.added) : undefined, phones = manager && tenants.some(t => "phone" in t);
+  const editingForm = askAdmin ? <p className="v3-lease-note">{errorText(t, "errors.leaseSigningOpenAskAdmin")}</p>
         : editing ? <LeaseTermsForm key={id} v3 leaseId={id} rent={majorField(lease.rentMinor, lease.currency)}
             voidOffer={editing.offer && { ...editing.offer, idempotencyKey: randomUUID(), savedProrate: lease.savedProrate,
               rentFrequency: lease.rentFrequency, depositMinor: lease.depositMinor }}
@@ -360,11 +370,43 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
         : query.saved === "moveout" && lease.moveOut?.act && lease.movedOutOn ? <LeaseTermsSaved text={mgt202.saved} />
         : query.saved === "moveout-removed" && lease.moveOut?.act && !lease.movedOutOn ? <LeaseTermsSaved text={mgt202.removed} />
         : query.edit === "terms" && lease.correction ? lease.correction.facts.blocked ? <ImportedLeaseTermsBlocked blocked={lease.correction.facts.blocked} />
-          : <ImportedLeaseTermsForm key={lease.correction.facts.version} leaseId={id} form={lease.correction} settlementOn={settlementTab}
+          : <ImportedLeaseTermsForm key={lease.correction.facts.version} leaseId={id} form={lease.correction} moveOutOn={lease.moveOut?.act === true}
               changedMeanwhile={query.changed !== undefined} idempotencyKey={randomUUID()} action={actionCorrectImportedLease} />
         : query.saved === "terms" && lease.correction ? <LeaseTermsSaved text={t("i_saved")} />
-        : query.saved === "rent" && leasesEdit ? <LeaseTermsSaved /> : undefined} />
+        : query.saved === "rent" && leasesEdit ? <LeaseTermsSaved /> : undefined;
+  const slot = signing && <div id={MGT180_SIGNING_ANCHOR} className="v3-lease-slot" data-slot="signing">{signing}</div>;
+  const invites = manager && shownCards && shownCards.length > 0 && <section id="tenant-invite" data-lease-page={id} className="v3-invite-page v3-lease-slot" data-slot="invites">
+      <InviteLanding />
+      {/* eslint-disable-next-line @next/next/no-css-tags */}
+      <link rel="stylesheet" href="/brand/v3/invite-card.css" />
+      {shownCards.map(card => <div key={`tenant:${card.contactId}:${id}`} id={`tenant-invite-${card.contactId}`} data-failed={failed.includes(card.contactId) || undefined}>
+        <InviteCardV3 kind="tenant" contactId={card.contactId} leaseId={id}
+          title={inviteCardCopy("zh-TW").tenantTitle.replace("{name}", displaySampleName(card.name))} name={displaySampleName(card.name)}
+          partyRole={card.role} data={card.data} requestId={randomUUID()} locale="zh-TW" /></div>)}
+    </section>;
+  const idv = idCheck && !idCheck.ready && <IdvCard check={idCheck} toast={idvToast} />;
+  // 4.0: what has to be done first, then the terms, the people and the record of signing. An invitation comes before the terms
+  // while the lease waits for somebody to join; the links that lead to it end at the signing card when it stands there.
+  if (v4) return <div className="b4-lease-body" data-testid="mgt180-summary" data-headline={v4.headline || undefined}>
+    {banner && <div className="b4-keep">{banner}</div>}
+    {signingTop && (!invites && v4.inRow.length > 0 ? <div id="tenant-invite"><InviteLanding />{slot}</div> : slot)}
+    {invites}
+    {idv && <div className="b4-keep">{idv}</div>}
+    <LeaseTermsV4 id={id} lease={lease} lessor={lessor} room={room} edit={!!editable || !!lease.correction} locked={terms.locked} depositTab={depositTab} editing={editingForm} />
+    <LeaseTenantsV4 tenants={tenants} joined={manager ? joined : null} phones={phones} change={change} />
+    {successor && <LeaseSuccessorV4 leaseId={successor} />}
+    {!signingTop && slot}
+  </div>;
+  return <div className="v3-lease-cards" data-testid="mgt180-summary">
+    {banner}
+    {signingTop && slot}
+    <Mgt180TenantsCard tenants={tenants} joined={manager ? joined : null} phones={phones}
+      change={change} />
+    {invites}
+    {idv}
+    <Mgt180TermsCard id={id} lease={lease} lessor={lessor} room={room} edit={!!editable || !!lease.correction} locked={terms.locked} depositTab={depositTab}
+      editing={editingForm} />
     {successor && <Mgt180Successor leaseId={successor} />}
-    {!signingTop && signing && <div id={MGT180_SIGNING_ANCHOR} className="v3-lease-slot" data-slot="signing">{signing}</div>}
+    {!signingTop && slot}
   </div>;
 }

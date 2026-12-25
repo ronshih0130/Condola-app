@@ -2,16 +2,17 @@ import type { VendorVisit } from "../../../server/b095-vendor-visit";
 import { visitDisplay, visitSelection } from "../../../lib/b095-visit-time";
 import { visitAgainCopy, vendorVisitCopy as visitCopy } from "../../../i18n/lanes/brand-v3-vendor-visit";
 
-import React, { useId } from "react";
+import React, { useId, type ReactNode } from "react";
 import type { Locale } from "../../../i18n";
 import { vendorCaseCopy } from "../../../i18n/lanes/brand-v3-vendor-case";
 import { vendorTokenCopy } from "../../../i18n/lanes/brand-v3-vendor-token";
 import type { VendorCase, VendorCaseStage } from "../../../server/b105-vendor-case";
 import { CaseDecision, ReloadButton } from "./vendor-case-decision";
 import { CaseShareEntry } from "./case-share-entry";
+import { VendorSharedPhoto } from "./vendor-shared-photo";
 import { vendorCloseCopy } from "../../../i18n/lanes/brand-v3-vendor-close";
 import { brandV3Copy } from "../../../i18n/lanes/brand-v3";
-import { partyRelayCopy } from "../../../i18n/lanes/brand-v3-party-relay";
+import { partyRelayCopy, vendorCostLine } from "../../../i18n/lanes/brand-v3-party-relay";
 import { ticketRelayCopy } from "../../../i18n/lanes/brand-v3-ticket-relay";
 import { vendorRelayDrawn, type VendorRelayKind } from "../../../lib/b3-party-relay";
 import { VendorCaseRelay } from "../party-relay";
@@ -33,6 +34,8 @@ export type VendorCaseViewProps = {
   heading: string;
   /** VEN-01: approved shared work description from the admitted vendor link. */
   sharedDescription?: string;
+  /** MGT-184-AC2: the photos staff ticked in the approval that counts now, as the page's own read lists them. */
+  sharedPhotos?: { id: string }[];
   /** VEN-01: only the active, shared job. Contact hours are not an appointment. */
   dispatch?: { address: string; contactWindow: string; status: string };
   company: string;
@@ -50,6 +53,8 @@ export type VendorCaseViewProps = {
   completion?: CaseCompletion | null;
   /** PLT-52-AC9/AC10: the admitted one-snapshot projection for an open case; null draws no relay. */
   relay?: VendorRelayKind | null;
+  /** MGT-218-AC9: for a closed case, and for an open one whose cost is checked. Until then its relay says it. Absent: no cost was reported. */
+  cost?: { company: string; checked: boolean };
   /** B-066 (VEN-19-AC1, AC8, AC11): this job's estimate lead and primary; null keeps today's. */
   estimate?: CaseEstimateView | null;
   /** B095 S2: exact admitted current visit; absent leaves the old case unchanged. */
@@ -68,6 +73,12 @@ export type VendorCaseViewProps = {
   reopenCanSchedule?: boolean;
   /** VEN-29-AC6: a reopened case whose tenant has not chosen again. It says so, and nothing else about a time. */
   visitWaits?: boolean;
+  /** MGT-206-AC6: the repair is closed by the completion this job reported. */
+  closedByReport?: boolean;
+  /** VEN-33: said right after connecting LINE, above everything. */
+  lineDone?: ReactNode;
+  /** VEN-33: the vendor's LINE, below the job's next step. */
+  line?: ReactNode;
 };
 
 export function VendorCaseView(props: VendorCaseViewProps) {
@@ -94,10 +105,12 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   }
   const reopened = props.stage === "open" || props.stage === "accept" ? props.reopened : undefined;
   // GS-62 / GS-63: only an open case with one of the drawn projections gets a relay (RV-RELAY, RV-RELAY-WAIT).
-  const relay = !reopened && props.stage === "open" && vendorRelayDrawn(props.relay ?? null) ? props.relay! : null;
+  const drawn = !reopened && props.stage === "open" && vendorRelayDrawn(props.relay ?? null) ? props.relay! : null;
+  // MGT-218-AC9: the turn stays at 核對費用 when the cost was booked by a draft. Once it is checked nothing waits: no relay, only the sentence.
+  const checked = drawn === "confirm_cost" && props.cost?.checked === true, relay = checked ? null : drawn;
   // No 回報完工 primary while the company holds the case, nor on R7a (completion already reported; its own
   // 開立費用文件 primary has no job-link destination yet, OQ-097).
-  const noPrimary = relay === "confirm_cost" || relay === "dispatch" || relay === "report_cost";
+  const noPrimary = checked || relay === "confirm_cost" || relay === "dispatch" || relay === "report_cost";
   // B-066: an estimate lead/primary shows only when no relay holds the turn; its solid revision then moves to 其他.
   const estimate = !reopened && props.stage === "open" && !relay && !noPrimary ? props.estimate ?? null : null;
   const revision = props.revision === "solid" && estimate?.kind !== "returned" ? "other" : props.revision ?? null;
@@ -115,6 +128,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   const when = visit ? visitDisplay(visit.start,visit.timezone) : null;
   const dispatch = props.stage === "closed" ? undefined : props.dispatch;
   const labels = vendorTokenCopy(props.locale);
+  const photos = props.stage === "closed" ? [] : props.sharedPhotos ?? [];
   // J5.3 V-TOKEN 約定到場: the agreed visit itself, not the open-stage `visit` gate above, so an
   // agreed time stays shown while an estimate is being filled, returned or waiting on the owner.
   // Keeps the agreement gates (no blocker, not reopened); drops only the estimate/primary/stage ones.
@@ -127,13 +141,15 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   const visitPick = visit?.state === "none" || visit?.state === "waiting";
   const visitBefore = visit?.state === "agreed" && !props.report;
   const acceptLead = props.stage === "accept" ? copy.leadAccept.replace("{company}", props.company) : null;
-  const lead = reopened ? copy.leadReopened.replace(/\{(company|date|原因)\}/g, (_, key: string) =>
+  const lead = props.stage === "closed" && props.closedByReport ? vendorCloseCopy(props.locale).closedByReport
+    : reopened ? copy.leadReopened.replace(/\{(company|date|原因)\}/g, (_, key: string) =>
       key === "company" ? props.company : key === "date" ? reopened.date : reopened.reason)
     : acceptLead ? acceptLead
     : props.stage === "owner_wait" ? copy.leadWait
+    : props.stage === "closed" && props.cost ? vendorCostLine(props.locale, props.cost)
     : relay === "confirm_cost" ? partyRelayCopy(props.locale).costSent.replace("{company}", firm)
     : relay === "dispatch" ? partyRelayCopy(props.locale).awaitDispatch.replace("{company}", firm)
-    : visitLead ?? (estimate?.kind === "approved" && !waits ? copy.leadApproved : null);
+    : visitLead ?? (estimate?.kind === "approved" && !waits ? copy.leadApproved : props.cost?.checked ? vendorCostLine(props.locale, props.cost) : null);
   // B-119 B4 (MGT-152-AC4): keep the existing lead and add the proxy status on active accepted cases only.
   const proxy = props.stage === "open" || props.stage === "owner_wait" ? props.proxy : null;
   const proxyLead = proxy ? copy.proxyRecorded
@@ -166,25 +182,35 @@ export function VendorCaseView(props: VendorCaseViewProps) {
     {need === null || need === "photo" ? <a href={`${path}/done`}>{close.report}</a> : <span>{close.report}</span>}
     {missing ? <p className="v-case-help">{missing}</p> : null}</li> : null;
   const waitLead = waits ? visitAgainCopy(props.locale).vendor : null;
+  const report = reportButton ? <a className="v-token-primary v-case-block" href={`${path}/done`}
+    data-testid="vendor-case-report">{vendorCloseCopy(props.locale).report}</a> : null;
+  const details = badge || dispatch || props.sharedDescription ? <dl>
+    {badge || dispatch ? <div><dt>{copy.status}</dt><dd>{badge
+      ? <span className={`v-case-badge v-case-badge-${badge.tone}`}>{badge.text}</span>
+      : dispatch?.status}</dd></div> : null}
+    {dispatch ? <>
+      <div><dt>{labels.address}</dt><dd>{dispatch.address || "—"}</dd></div>
+      <div><dt>{labels.appointment}</dt><dd>{arrival ? `${arrival.day} ${arrival.time}` : "—"}</dd></div>
+      {dispatch.contactWindow ? <div><dt>{labels.contactWindow}</dt><dd>{dispatch.contactWindow}</dd></div> : null}
+    </> : null}
+    {props.sharedDescription ? <div className="v-case-description"><dt>{copy.workDescription}</dt><dd>{props.sharedDescription}</dd></div> : null}
+  </dl> : null;
+  const shared = photos.length ? <div className="v-case-shared" role="group" aria-labelledby={`${id}-photos`} data-testid="vendor-case-shared">
+    <h3 id={`${id}-photos`}>{copy.sharedPhotos}</h3>
+    <ul className="v-case-tiles">{photos.map((photo, index) => <li key={photo.id}>
+      <VendorSharedPhoto src={`/api/vendor-jobs/${encodeURIComponent(props.token)}/photos/${photo.id}`} label={copy.sharedPhoto.replace("{n}", String(index + 1))} />
+    </li>)}</ul>
+  </div> : null;
   return <>
-    <CaseStyles />
+    {props.lineDone ? <><CaseStyles />{props.lineDone}</> : <CaseStyles />}
     {lead || waitLead || proxyLead ? <div className="v-token-lead">{lead || waitLead ? <h1>{lead ?? waitLead}</h1> : null}
       {lead && waitLead ? <p role="status">{waitLead}</p> : null}
+      {props.stage === "closed" && props.closedByReport && props.cost ? <p role="status">{vendorCostLine(props.locale, props.cost)}</p> : null}
       {reopened && acceptLead ? <p>{acceptLead}</p> : null}{proxyLead ? <p role="status">{proxyLead}</p> : null}</div> : null}
     {props.visitSent && visit && (visit.state==="question"||visit.state==="agreed") ? <p className="v-case-toast" role="status">{visitCopy.sent}</p> : null}
     <section className="v-token-card v-case-card" aria-labelledby={`${id}-job`} data-stage={props.stage}>
       <h2 id={`${id}-job`}>{props.heading}</h2>
-      {badge || dispatch || props.sharedDescription ? <dl>
-        {badge || dispatch ? <div><dt>{copy.status}</dt><dd>{badge
-          ? <span className={`v-case-badge v-case-badge-${badge.tone}`}>{badge.text}</span>
-          : dispatch?.status}</dd></div> : null}
-        {dispatch ? <>
-          <div><dt>{labels.address}</dt><dd>{dispatch.address || "—"}</dd></div>
-          <div><dt>{labels.appointment}</dt><dd>{arrival ? `${arrival.day} ${arrival.time}` : "—"}</dd></div>
-          {dispatch.contactWindow ? <div><dt>{labels.contactWindow}</dt><dd>{dispatch.contactWindow}</dd></div> : null}
-        </> : null}
-        {props.sharedDescription ? <div className="v-case-description"><dt>{copy.workDescription}</dt><dd>{props.sharedDescription}</dd></div> : null}
-      </dl> : null}
+      {shared ? <>{details}{shared}</> : details}
       {props.stage === "accept" || proxy ? <CaseDecision locale={props.locale} token={props.token} stage={props.stage}
         presetDate={props.stage === "accept" ? props.presetDate : null} scheduledOn={props.stage === "accept" ? props.scheduledOn : null} /> : null}
       {relay ? <VendorCaseRelay kind={relay} firm={props.company} locale={props.locale} /> : null}
@@ -208,8 +234,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
       {(reopened && props.stage === "open" && !waits && props.reopenCanSchedule !== false) || visitPick ? <a className="v-token-primary v-case-block" href={`${path}/time`} data-testid="b095-case-visit">{reopened ? vendorCloseCopy(props.locale).timeTitle : visitCopy.title}</a> : null}
       {visitBefore ? <a className="v-token-primary v-case-block" href={`${path}/photos?phase=before`} data-testid="b095-case-before">{visitCopy.beforePhoto}</a> : null}
       {/* RV-RELAY-WAIT: while the company holds the case the vendor has no solid primary. */}
-      {reportButton ? <a className="v-token-primary v-case-block" href={`${path}/done`}
-        data-testid="vendor-case-report">{vendorCloseCopy(props.locale).report}</a> : null}
+      {props.line ? <>{report}{props.line}</> : report}
     </section>
     {others.length || completion ? <section className="v-token-card v-case-other" aria-labelledby={`${id}-other`}>
       <h2 id={`${id}-other`}>{copy.other}</h2>

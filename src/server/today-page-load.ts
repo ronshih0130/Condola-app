@@ -16,15 +16,16 @@ import { FlowError, logServerError } from "./errors";
 import { companySigningsToday3 } from "./esign/signer-ui";
 import { readTodaySignings } from "./esign/today-reads";
 import { readLeaseSteps } from "./today-lease-steps";
-import { helperUrgentAudience, URGENT_ITEMS_SQL, type UrgentItem } from "./helper-urgent";
 import { isMoveOutNoticeGloballyEnabled, moveOutNoticeAdmitted } from "./move-out-notice";
 import { requireOrgScope } from "./org-guard";
+import { RENTED_LEASE_SQL } from "./property-occupancy";
 import { PageConnection } from "./page-connection";
 import { can } from "./perms";
 import { dashboard } from "./queries";
 import { remindersNamed } from "./reminders-not-sent";
 import { SharedRead, type Answers, type Ask, type ReadSettings } from "./shared-read";
 import { tenantThreadCreateOn } from "./tenant-thread";
+import { ENDED_BILLS_SQL, withEndedBills, type EndedBill } from "./today-ended-bills";
 import { readTodayMonthlyTurn, readTodayTurn, readTodayTurns, TODAY_READS, todayAccess, type TodayFigure } from "./today-v3";
 import type { Session } from "./types";
 import { vendorLinkOn } from "./vendor-link-rules";
@@ -36,7 +37,7 @@ import { vendorLinkOn } from "./vendor-link-rules";
  * ten at once. Here the lists of one load take turns on ONE connection, in three short transactions one after the other:
  *  - the service gateway's repairs, which share-lock the viewer's session row until it commits, so nothing waits in it;
  *  - the signed-in person's (row security, one read-only snapshot, one admission): payments, rentals, overdue bills, bank,
- *    month close, replies, the month's bills, the small numbers, urgent items and the repairs' titles;
+ *    month close, replies, the month's bills, the small numbers and the repairs' titles;
  *  - the service gateway's signings, failed signing invitations, reminders that weren't sent and 「稍後再說」.
  * With the company's switch `today_pipeline` the statements of one transaction leave together instead of each waiting for
  * the answer to the one before (page-connection.ts, shared-read.ts). The first group is the opening statements and the
@@ -55,8 +56,6 @@ export type TodayPageData = {
   signings: Awaited<ReturnType<typeof companySigningsToday3>> | { state: "off" } | { state: "unavailable" };
   /** MGT-191: the leases that still need a step before they are signed. */
   leaseSteps: Awaited<ReturnType<typeof readLeaseSteps>> | { state: "off" } | { state: "unavailable" };
-  /** Urgent items read with the rest; undefined = the section reads for itself. */
-  urgent?: () => Promise<UrgentItem[] | null>;
 };
 
 /** A list that errors or meets its own limit (2 s, repairs 5 s) takes out only itself: the next one starts in a fresh
@@ -122,22 +121,22 @@ const INTERIM_SQL = `SELECT
      WHERE r.org_id = $1 AND r.archived_at IS NULL AND u.archived_at IS NULL AND u.rental_mode = 'by_room')
    + (SELECT count(*) FROM units u WHERE u.org_id = $1 AND u.archived_at IS NULL AND u.rental_mode = 'whole_unit'))::int AS rooms,
   ((SELECT count(DISTINCT l.target_room_id) FROM leases l JOIN rooms r ON r.id = l.target_room_id JOIN units u ON u.id = r.unit_id
-     WHERE l.org_id = $1 AND l.status IN ('pending_signature','active') AND u.rental_mode = 'by_room')
+     WHERE l.org_id = $1 AND ${RENTED_LEASE_SQL} AND u.rental_mode = 'by_room')
    + (SELECT count(DISTINCT l.target_unit_id) FROM leases l JOIN units u ON u.id = l.target_unit_id
-     WHERE l.org_id = $1 AND l.status IN ('pending_signature','active') AND u.rental_mode = 'whole_unit'))::int AS occupied`;
-/** The one-row answers in one statement. $1 org, $2 now (null = the database clock), $3 to $7 which are asked, $8 the repairs
+     WHERE l.org_id = $1 AND ${RENTED_LEASE_SQL} AND u.rental_mode = 'whole_unit'))::int AS occupied`;
+/** The one-row answers in one statement. $1 org, $2 now (null = the database clock), $3 to $6 which are asked, $7 the repairs
  * whose titles are asked (null = none). */
 const NUMBERS_SQL = `SELECT
   CASE WHEN $3::boolean THEN (SELECT to_jsonb(x) FROM (${TODAY_BANK_SQL_FOR_TEST}) x) END AS bank,
   CASE WHEN $4::boolean THEN (SELECT to_jsonb(x) FROM (${TODAY_MONTH_CLOSE_SQL_FOR_TEST}) x) END AS "monthClose",
   CASE WHEN $5::boolean THEN (SELECT to_jsonb(x) FROM (${TODAY_REPLY_SQL_FOR_TEST}) x) END AS reply,
   CASE WHEN $6::boolean THEN (SELECT to_jsonb(x) FROM (${INTERIM_SQL}) x) END AS interim,
-  CASE WHEN $7::boolean THEN (${URGENT_ITEMS_SQL}) END AS urgent,
-  CASE WHEN $8::uuid[] IS NOT NULL THEN (SELECT coalesce(jsonb_agg(to_jsonb(x)), '[]'::jsonb) FROM (${repairFactsSql("$1", "$8")}) x) END AS repairs`;
+  CASE WHEN $7::uuid[] IS NOT NULL THEN (SELECT coalesce(jsonb_agg(to_jsonb(x)), '[]'::jsonb) FROM (${repairFactsSql("$1", "$7")}) x) END AS repairs`;
+export const INTERIM_SQL_FOR_TEST = INTERIM_SQL;
 type Numbers = {
   bank: { count: number; oldestMonth: string | null; since: string | null } | null; monthClose: MonthCloseSqlRow | null;
   reply: { threads: number; oldest: string | null; onlyThread: string | null } | null; interim: { tickets: number; rooms: number; occupied: number } | null;
-  urgent: UrgentItem[] | null; repairs: RepairFactRow[] | null;
+  repairs: RepairFactRow[] | null;
 };
 type NumberKey = keyof Numbers;
 /** This month's bill of every rented space: rentRoll()'s rows, joins and amounts, with only the columns the figure adds up. */
@@ -156,6 +155,8 @@ const MONTH_BILLS_SQL = `SELECT coalesce(jsonb_agg(to_jsonb(b)), '[]'::jsonb) AS
    AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL OR NOT EXISTS (
      SELECT 1 FROM rooms rx WHERE rx.unit_id = u.id AND rx.archived_at IS NULL AND u.rental_mode = 'by_room'))
  ORDER BY p.name, u.label, r.label, l.id) b`;
+/** With lease_end_invoices: beside them what leases that are over add to the figure. */
+const MONTH_BILLS_WITH_ENDED_SQL = `SELECT m.bills, (SELECT coalesce(jsonb_agg(to_jsonb(e)), '[]'::jsonb) FROM (${ENDED_BILLS_SQL}) e) AS ended FROM (${MONTH_BILLS_SQL}) m`;
 
 const refused = () => new FlowError("errors.forbidden");
 const answer = async <T>(asked: PromiseSettledResult<T>): Promise<T> => { if (asked.status === "rejected") throw asked.reason; return asked.value; };
@@ -169,7 +170,6 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     ? await readTodayTurn(async () => ({ state: "ready" as const, switches: await readCompanySwitches(org) }), "gate") : off;
   const switches = gate.state === "ready" && gate.switches.today ? gate.switches : null;
   const absent = gate.state === "unavailable" ? { state: "unavailable" as const } : off;
-  const urgentOn = helperUrgentAudience(session) && gate.state === "ready" && ownSwitch(gate.switches, "helper_group_test");
   const connection = new PageConnection(gate.state === "ready" && gate.switches.on.today_pipeline === true);
   const paymentsFirst = switches !== null && access.paymentAllowed;
   const person = new SharedRead<Admission>(
@@ -214,26 +214,28 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
   const month: Ask<Admission, TodayMonthly> = { ...FIGURE, by: figuresBy,
     ask: ({ period, currency }) => {
       if (!period || !currency) throw new Error("Missing monthly context");
-      return { sql: MONTH_BILLS_SQL, values: [org] };
+      // Without the switches nobody knows whether ended leases belong in it: no number then, never a smaller one. (Whoever may see
+      // the number may see one of the lists, so the switches have been asked.)
+      if (gate.state !== "ready") throw new Error("Missing company switches");
+      return { sql: leaseEndSwitchOn(gate.switches) ? MONTH_BILLS_WITH_ENDED_SQL : MONTH_BILLS_SQL, values: [org] };
     },
-    from: (row: { bills: (BillRow & { lease_id: string })[] }, { period, currency }) => ({ rows: row.bills, month: Number(period!.slice(5)), defaultCurrency: currency! }) };
+    from: (row: { bills: (BillRow & { lease_id: string })[]; ended?: EndedBill[] }, { period, currency }) => ({ rows: row.ended ? withEndedBills(row.bills, row.ended) : row.bills, month: Number(period!.slice(5)), defaultCurrency: currency! }) };
 
   /** The small numbers. Refused or switched off is decided here, exactly as each reader decides it.
    * `repairIds`: the repairs whose titles are still to be read, or null. */
   function smallNumbers(repairIds: string[] | null) {
-    /** The role each number needs, asked of the snapshot it is read in. The small numbers rest on row security alone, and
-     * app.helper_urgent_list checks the role itself. */
+    /** The role each number needs, asked of the snapshot it is read in. The small numbers rest on row security alone. */
     const admits: Record<NumberKey, (role: Admission) => boolean> = {
       bank: role => role.books === true && role.live && role.bank, monthClose: role => role.books === true,
-      reply: role => role.lead === true, repairs: role => role.lead === true, interim: () => true, urgent: () => true,
+      reply: role => role.lead === true, repairs: role => role.lead === true, interim: () => true,
     };
     const replying = switches !== null && ownSwitch(switches, TODAY_KIND_FLAGS.reply) && tenantThreadCreateOn(switches.tenant_thread, switches.flags, org);
     const asked: Record<NumberKey, boolean> = {
       bank: switches !== null && settled && access.bankAllowed, monthClose: switches !== null && settled && access.monthCloseAllowed,
-      reply: switches !== null && settled && access.replyAllowed && replying, interim: true, urgent: urgentOn, repairs: repairIds !== null,
+      reply: switches !== null && settled && access.replyAllowed && replying, interim: true, repairs: repairIds !== null,
     };
     const statement = (keys: NumberKey[]) => ({ sql: NUMBERS_SQL, values: [org, null,
-      ...(["bank", "monthClose", "reply", "interim", "urgent"] as const).map(key => keys.includes(key)), keys.includes("repairs") ? repairIds : null] });
+      ...(["bank", "monthClose", "reply", "interim"] as const).map(key => keys.includes(key)), keys.includes("repairs") ? repairIds : null] });
     const all = (Object.keys(asked) as NumberKey[]).filter(key => asked[key]);
     let sent = false;
     /** One statement for all this role may see. */
@@ -279,9 +281,7 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     const small = <K extends "bank" | "monthClose" | "reply", R extends { state: string }>(key: K, allowed: boolean, to: (value: NonNullable<Numbers[K]>) => R) =>
       !switches || !allowed ? absent : readTodayTurn(async () => to(await number(key)), key === "monthClose" ? "month_close" : key);
     const lent = await turn("rentals", read.rentals, value => ({ state: "ready" as const, ...value }));
-    const [urgent, facts] = await Promise.allSettled([
-      urgentOn ? number("urgent") : null, repairIds ? number("repairs").then(rows => repairFactsFrom(repairIds, rows)) : {},
-    ]);
+    const [facts] = await Promise.allSettled([repairIds ? number("repairs").then(rows => repairFactsFrom(repairIds, rows)) : {}]);
     return {
       lists: {
         payments: await turn("payments", read.payments, ({ counts, rows }) => paymentTurnsFrom(counts, rows, months)), overdue: await turn("overdue", read.overdue, value => value),
@@ -292,7 +292,7 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
       },
       interim: await readTodayTurn(async () => ({ state: "ready" as const, data: await number("interim") }), "interim") as TodayFigure<NonNullable<Numbers["interim"]>>,
       monthly: (monthly ? await readTodayTurn(async () => ({ state: "ready" as const, data: await answer(read.monthly!) }), "monthly") : off) as TodayFigure<TodayMonthly>,
-      urgent, facts,
+      facts,
     };
   }
 
@@ -318,7 +318,7 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     await first.close();
 
     // 2. The signed-in person's lists and figures.
-    const { lists, interim, monthly, urgent, facts } = await readPerson(repairIds);
+    const { lists, interim, monthly, facts } = await readPerson(repairIds);
     answerTitles(facts);
 
     // 3. The signings, and last 「稍後再說」 for the rows that are there: its lock on the session row ends with the commit.
@@ -343,7 +343,6 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
       failed: { monthly: monthly.state === "unavailable", interim: interim.state === "unavailable" },
       signings: await readTodayTurn(async () => { if (signing.signings.status === "rejected") throw signing.signings.reason; return signing.signings.value; }, "signings"),
       leaseSteps: await readTodayTurn(async () => { if (signing.leaseSteps.status === "rejected") throw signing.leaseSteps.reason; return signing.leaseSteps.value; }, "leaseSteps"),
-      ...(helperUrgentAudience(session) ? { urgent: async () => { if (urgent.status === "rejected") throw urgent.reason; return urgent.value; } } : {}),
     };
   }
 }

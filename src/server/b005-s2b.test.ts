@@ -31,11 +31,12 @@ test("MGT-160 PLT-56 S2B-LOCK shared prefix and retained LINE flow ordering",()=
   assert.match(tenantGate,/lp\.role='primary' OR \(lp\.role='co_tenant' AND o\.feature_flags->'cotenant_portal_invite'='true'::jsonb\)/);
   assert.match(auth,/id <> \$2 LIMIT 1 FOR SHARE NOWAIT/);
 });
+// Spec-Change: PLT-81 — the open invitation is read by pendingPortalInvite, which the code asks too.
 test("MGT-160 PLT-56 S2B-G6 all-org checks precede writes, preserve weak precedence",()=>{
-  const web=auth.slice(auth.indexOf("async function acceptPortalInvite"),auth.indexOf("async function acceptInviteOnce"));
-  ordered(web,["c.archived_at IS NULL", "lp.lease_id = i.lease_id", "const row =", "let target =", "const account =", "lockPortalContact", "contact.user_id !== row.user_id", "portalTenantPartyAllowedOn(client, row.org_id, invite.rows[0].lease_id, row.contact_id, true)", "provisionAcceptedLogin"]);
+  const web=auth.slice(auth.indexOf("async function pendingPortalInvite"),auth.indexOf("async function acceptInviteOnce"));
+  ordered(web,["c.archived_at IS NULL", "lp.lease_id = i.lease_id", "const row = await pendingPortalInvite(", "let target =", "const account =", "lockPortalContact", "contact.user_id !== row.user_id", "portalTenantPartyAllowedOn(client, row.org_id, invite.rows[0].lease_id, row.contact_id, true)", "provisionAcceptedLogin"]);
   assert.doesNotMatch(web.replace(/\/\/[^\n]*/g,""),/brand_v3|brandV3Enabled|INVITE_RESEND_RESULTS/);
   assert.match(web,/WHEN 'owner' THEN is_owner WHEN 'tenant' THEN is_tenant/);
   assert.match(web,/AND org_id = \$3 AND contact_id = \$4 AND kind = \$5::invitation_kind/);
-  ordered(auth.slice(auth.indexOf("async function acceptInviteOnce")),["describeInvite(token", "passwordAcceptable(password)", "return acceptPortalInvite"]);
+  ordered(auth.slice(auth.indexOf("async function acceptInviteOnce")),["describeInviteForPage(token", "passwordAcceptable(password)", "return acceptPortalInvite"]);
 });

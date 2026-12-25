@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
+import { tenantPayView } from "./b090-tenant-pay";
 import { tenantPayRead } from "./b090-tenant-pay-reader";
 import { payHistoryLines } from "./b090-tenant-pay-rules";
 import { buildStoredConsent } from "./consent";
@@ -160,6 +161,35 @@ test("the page reads this list: one line per bill month, whoever paid", async ()
   for (const [name, one] of [["first", first], ["second", second]] as const) {
     const mine = privates.filter(row => row.by === one.user);
     assert.ok(mine.some(row => answers[name].includes(row.note)) && mine.some(row => new RegExp(`(?<![0-9a-f-])${row.last5}(?![0-9a-f-])`).test(answers[name])));
+  }
+});
+
+test("after-start 12/24: both who signed read the total that waits for the lease; who only lives there doesn't", async () => {
+  const consent = buildStoredConsent("signup");
+  const page = async (one: typeof first) => {
+    const sessionId = randomUUID();
+    await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sessionId, one.user, randomUUID()]);
+    const session: Session = { userId: one.user, sessionId, email: "", name: "fixture", kind: "tenant", role: null, orgId: org, liveOrgId: org, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent };
+    const view = await tenantPayView(session, lease, { editEnabled: async () => false });
+    return view.state === "ready" ? view : assert.fail(view.state);
+  };
+  // 600 by the first tenant and 400 by the second one wait.
+  for (const one of [first, second]) assert.equal((await page(one)).leaseWaitingMinor, 1000);
+  const lives = await page(occupant);
+  assert.equal("leaseWaitingMinor" in lives, false); assert.equal(lives.ownOnly, true);
+  // Neither signer's page has the other one's amount on its own. Random ids and times of day can hold the same digits, so they go first.
+  const amount = (minor: number) => new RegExp(`(?<!\\d)${minor}(?!\\d)`);
+  const text = (view: object) => JSON.stringify(view).replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, "").replace(/\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d(?::?\d\d)?)?/g, "");
+  for (const [one, others] of [[first, 400], [second, 600]] as const) {
+    const view = await page(one); assert.doesNotMatch(text(view), amount(others));
+    assert.doesNotMatch(text({ ...view, id: `f294ea41-${others}c-4759-9ae8-241a35b7e4d2`, at: `2026-12-24T06:55:00.${others}Z`, saved: `2026-12-24 06:55:00.${others}+00` }), amount(others));
+    for (const extra of [others, String(others), [1, others], `此份租約已回報 NT$${others}，等待確認。`]) assert.match(text({ ...view, extra }), amount(others));
+  }
+  // Their terms are accepted, so it's their part in the lease that decides.
+  for (const one of [guarantor, stranger]) {
+    await db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)",
+      [one.user, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
+    await assert.rejects(page(one), { message: "error" });
   }
 });
 

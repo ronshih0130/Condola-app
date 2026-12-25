@@ -67,7 +67,7 @@ test("what nobody can put right only warns, and the page never says that everyth
     assert.ok(line(html).includes(sentence), item.kind);
     if (link) assert.ok(line(html).includes(link), item.kind);
     assert.equal(off(html), false, item.kind);
-    assert.match(html, /<h1>可以月結，但還有 1 項請先查看<\/h1>/);
+    assert.match(html, /<h1>可以月結，但還有 1 項請先查看<\/h1><p>月結後，/);
     assert.match(line(html), /data-passed="look"/);
     assert.doesNotMatch(html, /所有項目皆已處理完|屋主報表都已完成/);
   }
@@ -80,6 +80,30 @@ test("what nobody can put right only warns, and the page never says that everyth
     assert.doesNotMatch(html, /可以月結|所有項目皆已處理完/);
   }
   assert.equal(closeStatus({ ...clear, reportProblems: [...all, problem("transfer", "colleague")] }).enabled, false, "one that somebody can put right still holds it");
+});
+
+test("MGT-218-AC4: costs of repairs that aren't booked yet are named with one place to go, and never hold the month", () => {
+  const row = (html: string) => html.match(/<li data-check="unbooked"[^]*?<\/li>/)?.[0] ?? "";
+  for (const [count, zh, en] of [[1, "有 1 筆修繕費用尚未記帳。", "1 maintenance cost isn&#x27;t booked yet."], [3, "有 3 筆修繕費用尚未記帳。", "3 maintenance costs aren&#x27;t booked yet."]] as const) {
+    const unbooked = { count, repairId: "r1" }, html = render({ unbooked });
+    assert.ok(row(html).includes(`<strong>${zh}</strong>`), row(html));
+    assert.match(row(html), /href="\/m\/tickets\/r1"[^>]*>查看</);
+    assert.match(row(html), /data-passed="look"/);
+    assert.equal(off(html), false);
+    assert.match(html, /<h1>可以月結，但還有 1 項請先查看<\/h1>/, "one line, however many costs");
+    assert.doesNotMatch(html, /所有項目皆已處理完/);
+    assert.ok(row(render({ unbooked }, "en")).includes(`<strong>${en}</strong>`));
+    assert.match(row(render({ unbooked }, "en")), />View</);
+  }
+  assert.doesNotMatch(row(render({ unbooked: { count: 1, repairId: null } })), /href=/, "no button for a person who may not open repairs");
+  assert.match(render({ unbooked: { count: 1, repairId: "r1" }, reportProblems: [problem("mixed", "nobody")] }), /可以月結，但還有 2 項請先查看/);
+  assert.match(render({ unbooked: { count: 1, repairId: "r1" }, bank: 2 }), /還有 1 件事尚未處理完。/, "what holds the month is counted alone");
+  for (const none of [{}, { unbooked: null }, { unbooked: { count: 0, repairId: null } }]) {
+    assert.equal(row(render(none)), "");
+    assert.match(render(none), /所有項目皆已處理完/);
+  }
+  assert.equal(row(render({ unbooked: { count: 1, repairId: "r1" }, closedAt: "2030-12-01 09:00" })), "", "nothing left to warn about");
+  assert.equal(closeStatus({ ...clear, unbooked: { count: 9, repairId: "r1" } }).enabled, true);
 });
 
 test("an unreadable report needs the box, not ticked in advance, and the box names exactly those reports", () => {

@@ -47,6 +47,8 @@ test("MGT-47-AC5: every actual manager page maps exactly once, or is explicitly 
       if (route === "/m/notifications") return area.id === "today";
       if (route.startsWith("/m/handover/") || route.startsWith("/m/settlement-r3mo/")) return area.id === "leases";
       if (route.startsWith("/m/rooms/")) return area.id === "properties";
+      // Spec-Change: VEN-33-AC7, a vendor's page is opened from a repair or from the bell and belongs to 維修.
+      if (route.startsWith("/m/vendors/")) return area.id === "maintenance";
       return area.links.length ? area.links.some(link => pathWithin(route, link.href)) : pathWithin(route, area.href);
     });
     assert.equal(matches.length, 1, route);

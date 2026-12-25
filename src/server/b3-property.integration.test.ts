@@ -9,6 +9,7 @@ import { tx } from "./db";
 import { FlowError } from "./errors";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
+import { propertyRentedSql, propertyTargetsSql } from "./property-occupancy";
 import type { Session } from "./types";
 
 // Mac only. Fully migrated disposable clone; no migrations, seed or send adapters.
@@ -195,4 +196,145 @@ test("UX 12/07: whole-unit occupancy and room wizard options ignore archived anc
   assert.ok(!options.some(o => o.id === other.rooms[0] || o.id === whole));
   await db.query("UPDATE rooms SET archived_at=now() WHERE id=$1", [f.rooms[0]]);
   assert.ok(!(await vacantRooms(f.staff.manager)).some(o => o.id === f.rooms[0]));
+});
+
+test("出租 x／y: a tenant whose move-out day has passed no longer counts, on every page that shows the count", async () => {
+  const f = await fixture(5);
+  const [stays, today, yesterday, next] = f.rooms;
+  const running = await lease(f, stays, "active"); await lease(f, f.rooms[4], "pending_signature");
+  // One room is let again, before the earlier lease is closed: it counts once.
+  const left = [await lease(f, today, "active"), await lease(f, yesterday, "active"), await lease(f, next, "active")];
+  const whole = (await db.query(`INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'Whole','whole_unit') RETURNING id::text`, [f.org, f.property])).rows[0].id as string;
+  const home = await lease(f, null, "active", whole);
+  const { dashboard, searchProperties } = await import("./queries");
+  const { INTERIM_SQL_FOR_TEST } = await import("./today-page-load");
+  const { brandPropertyList } = await import("./b3-properties-list");
+  const { readMgt175List } = await import("./mgt175-lists");
+  const { GLOBAL_SEARCH_SQL } = await import("./b074-global-search");
+  const { propertySummary } = await import("../components/v3/m/properties/overview-rules");
+  const { buildStoredConsent } = await import("./consent");
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true,"daily_ops_panel":true}'::jsonb WHERE id=$1`, [f.org]);
+  await db.query(`INSERT INTO platform_settings(key,value) VALUES('daily_ops_panel',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+    ON CONFLICT (key) DO UPDATE SET value=excluded.value`, [f.org]);
+  const s = { ...f.staff.manager, consent: buildStoredConsent("reconsent") };
+  const counts = async () => {
+    const page = await read(s, f.property), old = await dashboard(s), legacy = (await searchProperties(s)).rows[0], b057 = await brandPropertyList(s), list = await readMgt175List(s, "properties");
+    assert.ok(b057.state === "ready" && list.state === "ready");
+    const found = await tx(s.userId, c => c.query(GLOBAL_SEARCH_SQL.properties, [f.org, "%R2 property%"]).then(r => r.rows[0]), { orgId: f.org, environment: "live" });
+    const { rows: [now] } = await tx(s.userId, c => c.query(INTERIM_SQL_FOR_TEST, [f.org]), { orgId: f.org, environment: "live" });
+    return { today: [now.occupied, now.rooms], v2: [old.occupied, old.rooms], property: [page.occupied, page.rooms], legacy: [Number(legacy.occupied), Number(legacy.rooms)],
+      b057: [b057.totals.occupied, b057.totals.rooms], search: [found.occupied, found.rooms],
+      // These two never counted a lease that isn't signed yet; the room of that lease is added for the comparison.
+      list: [list.rows[0].occupied! + 1, list.rows[0].rooms], summary: [propertySummary(page.rows).occupied + 1, page.rows.length] };
+  };
+  const all = (occupied: number) => Object.fromEntries(["today", "v2", "property", "legacy", "b057", "search", "list", "summary"].map(key => [key, [occupied, 6]]));
+  assert.deepEqual(await counts(), all(6));
+
+  // The day is the property's, not the company's or the database's: at any hour one of these two calendars has another date than the server.
+  const move = (id: string, days: number) => db.query(`UPDATE leases l SET start_date=current_date-400,end_date=current_date+200,moved_out_on=(now() AT TIME ZONE p.timezone)::date+$2::int
+    FROM properties p WHERE l.id=$1 AND p.id=l.property_id`, [id, days]);
+  for (const zone of ["Pacific/Kiritimati", "Pacific/Pago_Pago"]) {
+    await db.query("UPDATE properties SET timezone=$2 WHERE id=$1", [f.property, zone]);
+    await move(left[0], 0); await move(left[1], 1); await move(left[2], 30);
+    assert.deepEqual(await counts(), all(6), `${zone}: the day itself and a later one still count`);
+    await move(left[1], -1);
+    assert.deepEqual(await counts(), all(5), `${zone}: the day after no longer counts`);
+  }
+  await move(home, -1); assert.deepEqual(await counts(), all(4), "a whole unit too");
+
+  // The next tenant's lease on the same room: rented again, and once.
+  await db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+    VALUES($1,$2,$3,$4,'active','imported',current_date+201,current_date+500,'USD',0)`, [f.org, f.property, f.unit, yesterday]);
+  assert.deepEqual(await counts(), all(5));
+
+  // Spec-Change: MGT-231-AC1. The room keeps its lease and gets no new invitation; its word is now 「待出租」 (vacant), as its count.
+  const kept = (await read(s, f.property)).rows.find(row => row.id === whole)!;
+  assert.deepEqual([kept.leaseId, kept.leaseStatus, kept.status, kept.occupied], [home, "active", "vacant", false]);
+  const units = await readMgt175List(s, "units");
+  assert.ok(units.state === "ready");
+  assert.deepEqual(units.rows.filter(row => row.room?.tenantLeft).map(row => [row.id, row.room!.leaseId]), [[whole, home]], "單位與房間 marks the same room, and only that one");
+  assert.ok((await read(s, f.property)).rows.some(row => row.leaseId === running && row.occupied));
+});
+
+test("MGT-231: 「待出租」 from the day after the move-out on the property's own calendar, and the next lease wins", async () => {
+  const f = await fixture(4), s = f.staff.manager;
+  const [stays, moves, passed, ended] = f.rooms;
+  await lease(f, stays, "active"); await lease(f, passed, "active");
+  const old = await lease(f, moves, "active"), over = await lease(f, ended, "active");
+  await db.query("UPDATE leases SET start_date=current_date-400,end_date=current_date-30 WHERE org_id=$1", [f.org]);
+  await db.query("UPDATE leases SET end_date=current_date+200 WHERE id=$1", [old]);
+  const word = async (room: string) => { const row = (await read(s, f.property)).rows.find(entry => entry.id === room)!; return [row.status, row.leaseId, row.occupied]; };
+
+  // At any hour one of these two calendars has another date than the server.
+  for (const zone of ["Pacific/Kiritimati", "Pacific/Pago_Pago"]) {
+    await db.query("UPDATE properties SET timezone=$2 WHERE id=$1", [f.property, zone]);
+    for (const [days, expected] of [[1, "active"], [0, "active"], [-1, "vacant"]] as const) {
+      await db.query(`UPDATE leases l SET moved_out_on=(now() AT TIME ZONE p.timezone)::date+$2::int FROM properties p WHERE l.id=$1 AND p.id=l.property_id`, [old, days]);
+      assert.deepEqual(await word(moves), [expected, old, expected === "active"], `${zone}: ${days}`);
+    }
+    assert.equal((await word(passed))[0], "active", `${zone}: an end date that has passed, without a move-out, changes nothing`);
+    assert.equal((await word(stays))[0], "active");
+  }
+  // A terminated lease has no room any more: the word was right before and stays so.
+  await db.query("UPDATE leases SET status='terminated',terminated_on=current_date-1 WHERE id=$1", [over]);
+  assert.deepEqual(await word(ended), ["vacant", null, false]);
+
+  // The next lease in each of its three states, whatever the order of the two ids.
+  for (const [status, occupied] of [["draft", false], ["pending_signature", true], ["active", true]] as const)
+    for (const id of ["00000000-0000-4000-8000-000000000001", "ffffffff-ffff-4fff-bfff-ffffffffffff"]) {
+      await db.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+        VALUES($6,$1,$2,$3,$4,$5::lease_status,'imported',current_date+201,current_date+500,'USD',0)`, [f.org, f.property, f.unit, moves, status, id]);
+      assert.deepEqual(await word(moves), [status, id, occupied], `${status} ${id.slice(0, 1)}`);
+      await db.query("DELETE FROM leases WHERE id=$1", [id]);
+    }
+  assert.deepEqual(await word(moves), ["vacant", old, false]);
+});
+
+test("MGT-202-AC5c: with several leases a room shows who lives there today, then who comes next, whatever their numbers", async () => {
+  const { readMgt175List } = await import("./mgt175-lists"), { readPropertyLeaseRents } = await import("./mgt172-room-rows");
+  const { buildStoredConsent } = await import("./consent");
+  const f = await fixture(1), s = { ...f.staff.manager, consent: buildStoredConsent("reconsent") }, [room] = f.rooms;
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true,"daily_ops_panel":true}'::jsonb WHERE id=$1`, [f.org]);
+  await db.query(`INSERT INTO platform_settings(key,value) VALUES('daily_ops_panel',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+    ON CONFLICT (key) DO UPDATE SET value=excluded.value`, [f.org]);
+  const LOW = "00000000-0000-4000-8000-00000000000", HIGH = "ffffffff-ffff-4fff-bfff-fffffffffff";
+  /** Leases of the one room: name, status, start and end in days from today on the property's calendar, the move-out day, the rent. */
+  type Given = [name: string, status: string, start: number, end: number, out?: number | null];
+  const shown = async (given: Given[], ids: (n: number) => string) => {
+    await db.query("DELETE FROM leases WHERE org_id=$1", [f.org]);
+    for (const [n, [, status, start, end, out]] of given.entries()) await db.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,moved_out_on,currency,rent_amount_minor)
+      SELECT $1,$2,$3,$4,$5,$6::lease_status,'imported',d+$7::int,d+$8::int,d+$9::int,'USD',$10 FROM (SELECT (now() AT TIME ZONE timezone)::date AS d FROM properties WHERE id=$3) t`,
+      [ids(n), f.org, f.property, f.unit, room, status, start, end, out ?? null, (n + 1) * 1000]);
+    const row = (await read(s, f.property)).rows[0], units = await readMgt175List(s, "units"); assert.ok(units.state === "ready");
+    const listed = units.rows.find(entry => entry.id === room)!.room!, at = given.findIndex((_, n) => ids(n) === row.leaseId), rents = await readPropertyLeaseRents(s, f.property);
+    // Word, end date, rent and link come from that one lease, on the property's page and in 單位與房間.
+    const own = (await db.query("SELECT end_date::text AS e,status::text AS s,rent_amount_minor::text AS r FROM leases WHERE id=$1", [row.leaseId])).rows[0];
+    assert.deepEqual([row.endDate, row.leaseStatus, rents[room].amount], [own.e, own.s, own.r]);
+    assert.deepEqual([listed.leaseId, listed.leaseStatus, listed.endDate, listed.rent?.amount], [row.leaseId, own.s, own.e, own.r]);
+    // The page counts the room as every other 「出租 x／y」 does, also when another lease than the shown one is the reason.
+    assert.equal(row.occupied, (await db.query(`SELECT ${propertyRentedSql("$1", "$2::uuid")} AS r FROM (${propertyTargetsSql("$1", "$2::uuid")}) t`, [f.org, f.property])).rows[0].r, given[at][0]);
+    return given[at][0];
+  };
+  const cases: [string, Given[]][] = [
+    ["present", [["present", "active", -300, 8], ["next, signed by everybody", "active", 9, 400]]],
+    ["present", [["present", "active", -300, 8], ["next, being signed", "pending_signature", 9, 400], ["a draft with an old start", "draft", -500, 400]]],
+    ["leaves today", [["leaves today", "active", -300, 200, 0], ["next, signed by everybody", "active", 201, 400]]],
+    ["leaves in five days", [["leaves in five days", "active", -300, 200, 5], ["next, signed by everybody", "active", 201, 400]]],
+    ["the new tenant", [["left", "active", -300, -4, -5], ["the new tenant", "active", -3, 400]]],
+    ["next", [["left", "active", -300, 8, -1], ["next", "active", 9, 400]]],
+    ["next", [["left", "active", -300, 8, -1], ["next", "pending_signature", 9, 400]]],
+    ["starts today", [["over, no move-out", "active", -300, -1], ["starts today", "active", 0, 400]]],
+    ["over, no move-out", [["over, no move-out", "active", -300, 0], ["starts tomorrow", "active", 1, 400]]],
+    ["the later of two that have started", [["the earlier", "active", -300, -100], ["the later of two that have started", "active", -99, 400]]],
+    ["the earliest start", [["a later start", "active", 200, 400], ["the earliest start", "pending_signature", 9, 100], ["the last start", "draft", 500, 600]]],
+    ["signed for later", [["a forgotten draft", "draft", -500, 400], ["signed for later", "active", 9, 400]]],
+    ["being signed", [["a draft with an earlier start", "draft", 5, 400], ["being signed", "pending_signature", 9, 400]]],
+    ["the earlier draft", [["the later draft", "draft", 20, 400], ["the earlier draft", "draft", 9, 400], ["left", "active", -300, 8, -1]]],
+    ["the last to leave", [["left long ago", "active", -900, -500, -500], ["the last to leave", "active", -300, 8, -1]]],
+  ];
+  // At any hour one of these two calendars has another date than the server.
+  for (const zone of ["Pacific/Kiritimati", "Pacific/Pago_Pago"]) {
+    await db.query("UPDATE properties SET timezone=$2 WHERE id=$1", [f.property, zone]);
+    for (const [expected, given] of cases) for (const ids of [(n: number) => (n ? HIGH : LOW) + n, (n: number) => (n ? LOW : HIGH) + n]) assert.equal(await shown(given, ids), expected, `${zone}: ${JSON.stringify(given)}`);
+  }
 });

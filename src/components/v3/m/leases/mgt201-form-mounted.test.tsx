@@ -38,10 +38,10 @@ test("MGT-201 form mounted: effects, field errors, dialog, refusals that keep wh
   assert.doesNotMatch(bundle.outputFiles[0].text, /pg_advisory|mgt201_notify/, "no server code in the browser bundle");
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());
-  type Shown = { form: ImportedLeaseForm; settlementOn?: boolean; changedMeanwhile?: boolean };
+  type Shown = { form: ImportedLeaseForm; moveOutOn?: boolean; changedMeanwhile?: boolean };
   const mount = async (page: Awaited<ReturnType<typeof browser.newPage>>, props: Shown) => {
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
-    await page.evaluate(p => (window as unknown as W).mount(p), { settlementOn: false, ...props });
+    await page.evaluate(p => (window as unknown as W).mount(p), { moveOutOn: false, ...props });
   };
   const open = async (props: Shown) => {
     const page = await browser.newPage({ viewport: { width: 390, height: 900 } });
@@ -117,7 +117,7 @@ test("MGT-201 form mounted: effects, field errors, dialog, refusals that keep wh
   await page.close();
 
   await t.test("with bills: the start is locked, months and gaps are named, the deposit makes no bill, over two months asks why", async () => {
-    page = await open({ form: form({ billed: true, billedMonth: "2027-01", rentMonths: ["2026-11", "2027-01"], depositDecides: false }, { joined: { tenant: false, owner: true } }), settlementOn: true });
+    page = await open({ form: form({ billed: true, billedMonth: "2027-01", rentMonths: ["2026-11", "2027-01"], depositDecides: false }, { joined: { tenant: false, owner: true } }), moveOutOn: true });
     await expect(page.locator("#mgt201-start")).toBeDisabled();
     await expect(page.getByText("已開立的帳單是依起租日計算的，因此無法更改。")).toBeVisible();
     await page.getByLabel("月租", { exact: true }).fill("12500");
@@ -127,7 +127,8 @@ test("MGT-201 form mounted: effects, field errors, dialog, refusals that keep wh
     await page.getByLabel("超過設定上限的原因").fill("屋主同意");
     await page.getByLabel("到期日").fill("2026-12-31");
     await save().click();
-    await expect(page.getByRole("alert")).toHaveText("2027 年 1 月的帳單已開立，到期日不能早於 2027 年 1 月 1 日。租客提前搬離時，請使用「退租結算」。");
+    // Spec-Change: MGT-202-AC5b — the sentence names 登記搬離日 in place of 退租結算, which doesn't free the room.
+    await expect(page.getByRole("alert")).toHaveText("2027 年 1 月的帳單已開立，到期日不能早於 2027 年 1 月 1 日。租客提前搬離時，請登記搬離日。");
     await page.getByLabel("到期日").fill("2027-01-15");
     await expect(effects()).toHaveText(["新租金從 2027 年 2 月的帳單開始適用。已開立的帳單不會更動。",
       "10、12 月尚未在租多啦開立帳單，如有開立，也會適用。如租金已在其他地方收取，請勿開立。",

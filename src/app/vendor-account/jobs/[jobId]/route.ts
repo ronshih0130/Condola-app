@@ -1,6 +1,6 @@
 import { SESSION_COOKIE } from "@/server/auth";
 import { ORG_COOKIE } from "@/server/org-scope";
-import { cookieFrom, vendorWorkbenchJobOpen } from "@/server/vendor-workbench";
+import { cookieFrom, vendorNoticeJobToken, vendorWorkbenchJobOpen, workbenchOpen } from "@/server/vendor-workbench";
 import { vendorJobLinked, vendorNotificationAccess } from "@/server/vendor-notification-access";
 import { VENDOR_WORKBENCH, VENDOR_WORKBENCH_CONSENT, VENDOR_WORKBENCH_LOGIN } from "@/lib/vendor-workbench-paths";
 
@@ -24,6 +24,11 @@ export async function GET(request: Request, { params }: { params: Promise<{ jobI
   if (result.state === "missing" && url.searchParams.get("via") === "n") {
     const access = await vendorNotificationAccess(cookieFrom(request, SESSION_COOKIE), cookieFrom(request, ORG_COOKIE));
     if (access.state === "on") {
+      // VEN-33-AC4: no workbench, so no list to fall back to.
+      if (!(await workbenchOpen(access.scope.orgId)).open) {
+        const token = await vendorNoticeJobToken(access.credential, access.scope.orgId, jobId).catch(() => null);
+        return see(token ? `/v/${encodeURIComponent(token)}` : "/vendor-account/notifications?denied=1");
+      }
       if (!(await vendorJobLinked(access.credential, access.scope.orgId, jobId).catch(() => false))) return see("/vendor-account/notifications?denied=1");
       const query = new URLSearchParams();
       for (const key of ["via", "nk", "nt", "nz"]) { const v = url.searchParams.get(key); if (v) query.set(key, v); }

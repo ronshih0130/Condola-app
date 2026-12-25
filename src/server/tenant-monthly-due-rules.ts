@@ -30,6 +30,17 @@ function componentKey(chargeType: string, amount: bigint): DueComponentKey {
   return "other";
 }
 
+/** What a bill is called: 「{month} 月租金」 only when everything on it is rent, else 「{month} 月帳單」. The one rule for the
+ * tenant's page, the owner's payment page and the owner's LINE message. */
+export function isOnlyRent(keys: readonly DueComponentKey[]): boolean {
+  return keys.length > 0 && keys.every(key => key === "rent");
+}
+/** The same for a bill's lines. A line of 0 isn't on the bill the tenant sees, so it doesn't count. */
+export function onlyRentLines(lines: readonly { chargeType: string; amountMinor: string }[]): boolean {
+  return isOnlyRent(lines.map(line => ({ ...line, amount: big(line.amountMinor) }))
+    .filter(line => line.amount !== BigInt(0)).map(line => componentKey(line.chargeType, line.amount)));
+}
+
 /** Group open-invoice lines by billing month (period_start, else due date) and total them in BigInt. */
 export function monthlyDuePeriods(lines: DueSourceLine[]): MonthlyDuePeriod[] {
   const byPeriod = new Map<string, { currency: string; components: DueComponent[]; paid: Map<string, bigint>; numbers: Map<string, string> }>();

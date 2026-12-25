@@ -1021,7 +1021,7 @@ test("the reopen record and its helpers are private", async () => {
 test("every visit function and table: owner, search_path, lock limit and grants, and the trigger that notes a reopen", async () => {
   // Writers wait 3 s for a lock. Gateways are for service_role; everything else runs inside them, for no role.
   const writers = ["b088_record_visit", "b088_respond_time", "b088_choose_again", "b088_change_answer", "b088_vendor_phone", "b088_staff_phone", "b088_staff_record_answer", "b088_staff_agree"];
-  const gateways = [...writers, "b088_tenant_visits", "b088_staff_visit_again", "b088_staff_answer", "b088_staff_answer_read", "b088_lease_tenants", "b088_tenant_ask", "b088_tenant_recorded",
+  const gateways = [...writers, "b088_tenant_visits", "b088_staff_visit_again", "b088_staff_answer", "b088_staff_answer_read", "b088_staff_agreement_refusal", "b088_lease_tenants", "b088_tenant_ask", "b088_tenant_recorded",
     "b088_vendor_reopen", "b088_vendor_waits", "b088_vendor_recorded", "b088_staff_reopen"];
   const inside = ["b088_enabled", "b088_tenant_actor", "b088_tenant_actor", "b088_current_slots", "b088_time_state", "b088_slots_ok", "b088_reopened", "b088_answer", "b088_entry_open",
     "b088_entered_by_staff", "b088_tenant_left", "b088_agreed_by", "b088_home_lived_in", "b088_note_reopen", "b088_join_cancelled_at", "b088_lives_there", "b088_lived_there", "b088_agreement", "b088_agreed_by_nobody", "b088_time_state_shown", "b088_waits",
@@ -1054,10 +1054,11 @@ test("every visit function and table: owner, search_path, lock limit and grants,
 
 // ---------- One rule for which answer counts ----------
 
-/** The next weekday or weekend day at 10:00 in Taipei, at least three days ahead. */
+/** A weekday or weekend day at 10:00 in Taipei, three to six days ahead, or else tomorrow or the day after: a time is agreed at once only within
+ * seven days, and on a Friday the first weekend day from the third day on is the eighth. */
 const dayAt = (weekend: boolean) => {
   let n = 3;
-  while ([0, 6].includes(new Date(Date.now() + n * 86400000).getUTCDay()) !== weekend) n += 1;
+  while ([0, 6].includes(new Date(Date.now() + n * 86400000).getUTCDay()) !== weekend) n = n % 6 + 1;
   return new Date(Date.now() + n * 86400000).toISOString().slice(0, 10) + "T02:00:00.000Z";
 };
 const refused = (e: unknown) => e instanceof FlowError && e.key === "errors.notFound";
@@ -1379,9 +1380,11 @@ test("a visit nobody living there agreed to: staff write down who they called an
   });
 });
 
-test("a phone agreement that can't be kept leaves the visit as it was, says why, and can be saved once that is solved", async () => {
-  const stays = await second(), start = dayAt(false);
-  const names = ["no_version", "work_not_allowed", "link", "unshared", "undecided", "declined"] as const, f = {} as Record<typeof names[number], Fixture>;
+const names = ["no_version", "work_not_allowed", "link", "unshared", "undecided", "declined"] as const;
+type Stops = Record<typeof names[number], [() => Promise<unknown>, () => Promise<unknown>]>;
+/** One repair for each reason, what stops its time, and what solves it. `offered`: the vendor's visit stands before. */
+async function stopped(offered: string | null) {
+  const f = {} as Record<typeof names[number], Fixture>;
   const money = (await db.query(`SELECT p.currency::text currency,r.minor_unit FROM public.properties p JOIN public.organizations o ON o.id=p.org_id
     JOIN app.b013_regional_defaults r ON r.country_code=o.country_code::text AND r.currency=p.currency WHERE p.id=$1`, [lease.property])).rows[0];
   for (const name of names) {
@@ -1389,15 +1392,14 @@ test("a phone agreement that can't be kept leaves the visit as it was, says why,
     if (name === "work_not_allowed") assert.equal((await svc(USERS.admin, async c => (await c.query(`SELECT app.b013_submit_estimate($1::uuid,$1::uuid,'live',$2::uuid,$3::uuid,$4::uuid,NULL,
       100,$5::text,$6::smallint,'Repair tap','[]'::jsonb,$7::bytea) r`, [ORG_ID, admin.sessionId, randomUUID(), f[name].ticket, money.currency.trim(), money.minor_unit,
       createHash("sha256").update(f[name].ticket).digest()])).rows[0].r)).status, "recorded");
-    recorded(await propose(f[name], start));
+    if (offered) recorded(await propose(f[name], offered));
   }
   const job = (set: string, name: typeof names[number]) => db.query(`UPDATE public.repair_vendor_jobs SET ${set} WHERE id=$1`, [f[name].job]);
   const decision = async (sql: string, name: typeof names[number]) => {
     await db.query("ALTER TABLE app.b105_vendor_job_decisions DISABLE TRIGGER USER");
     try { await db.query(sql, [f[name].job]); } finally { await db.query("ALTER TABLE app.b105_vendor_job_decisions ENABLE TRIGGER USER"); }
   };
-  /** What stops the time, and what solves it. */
-  const cases: Record<typeof names[number], [() => Promise<unknown>, () => Promise<unknown>]> = {
+  const cases: Stops = {
     // The company began to use estimates after the visit was agreed, and this repair has none.
     no_version: [async () => { await setPlatform("vendor_estimates", ON); await orgFlags(ORG_ID, { vendor_estimates: true }); },
       async () => { await orgFlags(ORG_ID, { vendor_estimates: false }); await setPlatform("vendor_estimates", { enabled: false, allowed_org_ids: [] }); }],
@@ -1409,6 +1411,11 @@ test("a phone agreement that can't be kept leaves the visit as it was, says why,
     declined: [() => decision("UPDATE app.b105_vendor_job_decisions SET decision='declined' WHERE vendor_job_id=$1", "declined"),
       () => decision("UPDATE app.b105_vendor_job_decisions SET decision='accepted' WHERE vendor_job_id=$1", "declined")],
   };
+  return { f, cases };
+}
+
+test("a phone agreement that can't be kept leaves the visit as it was, says why, and can be saved once that is solved", async () => {
+  const stays = await second(), start = dayAt(false), { f, cases } = await stopped(start);
   await withLease(async renew => {
     await setLease(OVER);
     await renew(lease.id, [stays.contact], 0, 300);
@@ -1791,4 +1798,90 @@ test("past the end date with nothing recorded, the visit can be agreed and a new
     await assert.rejects(file(), (e: unknown) => e instanceof FlowError && e.key === "errors.repairMovedOut", "the renewal runs without them");
   });
   assert.ok(await file());
+});
+
+// ---------- MGT-146-AC2: why a time can't be saved, before the form is opened ----------
+
+const refusalSql = "SELECT app.b088_staff_agreement_refusal($1,$2,'live',$3,$4,$5::uuid) r";
+/** The database function as staff's page calls it. */
+const refusalOf = async (ticket: string, over: { user?: string; session?: string; org?: string } = {}) => (await svc(over.user ?? USERS.admin, async c =>
+  (await c.query(refusalSql, [over.org ?? ORG_ID, over.org ?? ORG_ID, over.session ?? admin.sessionId, false, ticket])).rows[0].r)) as string | null;
+
+test("why no time can be saved: the page and the save agree for every reason, and once it is solved", async () => {
+  const { f, cases } = await stopped(null);
+  for (const name of names) {
+    const [stop, solve] = cases[name];
+    await stop();
+    try {
+      const before = await written(f[name]), seen = await loadStaffVisit(admin, f[name].ticket);
+      assert.equal(await refusalOf(f[name].ticket), name);
+      // The two reasons about the estimate are the visit's own `blocker`, as before: nothing is asked twice.
+      if (name === "no_version" || name === "work_not_allowed") assert.deepEqual([seen?.blocker, seen && "refusal" in seen], [name, false]);
+      else assert.deepEqual([seen?.blocker, seen?.refusal], [null, name]);
+      assert.equal(await written(f[name]), before, `${name}: reading writes nothing`);
+      assert.deepEqual(await staffPhone(f[name]), { status: "rejected_state" }, name);
+      assert.equal(await written(f[name]), before, `${name}: nothing written`);
+    } finally { await solve(); }
+    assert.equal(await refusalOf(f[name].ticket), null, name);
+    assert.equal("refusal" in (await loadStaffVisit(admin, f[name].ticket))!, false, name);
+    recorded(await staffPhone(f[name]));
+  }
+});
+
+test("a time that stands can be changed without an estimate, on the page and in the save; an ended repair has no reason", async () => {
+  const f = await fixture();
+  recorded(await propose(f));
+  await setPlatform("vendor_estimates", ON); await orgFlags(ORG_ID, { vendor_estimates: true });
+  try {
+    assert.equal(await refusalOf(f.ticket), null);
+    recorded(await staffPhone(f, T2));
+  } finally { await orgFlags(ORG_ID, { vendor_estimates: false }); await setPlatform("vendor_estimates", { enabled: false, allowed_org_ids: [] }); }
+  await db.query("UPDATE public.repair_vendor_jobs SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1", [f.job]);
+  assert.equal(await refusalOf(f.ticket), "link");
+  await save(f, "cancelled");
+  assert.equal(await refusalOf(f.ticket), null);
+  assert.deepEqual(await staffPhone(f), { status: "rejected_closed" });
+});
+
+test("why no time can be saved is for the company's staff who may change repairs, and for nobody else", async () => {
+  const f = await fixture(), other = await fixture({ org: ORG2_ID });
+  const people: [string, { user: string; session: string; org?: string }][] = [
+    ["maintenance staff", { user: USERS.maintenance, session: await session(USERS.maintenance) }],
+    ["owner", { user: USERS.owner, session: await session(USERS.owner) }],
+    ["tenant", { user: lease.user, session: tenantSession }],
+    ["vendor", await (async () => {
+      const user = (await db.query("SELECT user_id::text id FROM app.b026_vendor_accounts WHERE contact_id=$1", [f.contact])).rows[0].id as string;
+      return { user, session: await session(user) };
+    })()],
+    ["ended session", { user: USERS.admin, session: await session(USERS.admin, "ended") }],
+    ["somebody else's session", { user: USERS.maintenance, session: admin.sessionId }],
+    ["another company", { user: USERS.admin, session: admin.sessionId, org: ORG2_ID }],
+  ];
+  // The other company has the visit too, so it is the admission that refuses, not the switch.
+  const both = ["tenant_visit", "vendor_job_v3", "vendor_link"];
+  for (const key of both) await setPlatform(key, { enabled: true, allowed_org_ids: [ORG_ID, ORG2_ID] });
+  try { for (const [who, over] of people) for (const ticket of [f.ticket, other.ticket]) await assert.rejects(refusalOf(ticket, over), sqlRefused, who); }
+  finally { for (const key of both) await setPlatform(key, ON); }
+  await assert.rejects(refusalOf(other.ticket), sqlRefused, "another company's repair");
+  await assert.rejects(refusalOf(randomUUID()), sqlRefused, "no such repair");
+  for (const role of ["anon", "authenticated"] as const) await assert.rejects(svc(USERS.admin, async c => {
+    await asApiRole(c, role); return c.query(refusalSql, [ORG_ID, ORG_ID, admin.sessionId, false, f.ticket]);
+  }), sqlRefused, role);
+  // With the visit switched off there is nothing to say, and no admission is asked: as for the other reads.
+  await orgFlags(ORG_ID, { tenant_visit: false });
+  try { assert.equal(await refusalOf(f.ticket), null); } finally { await orgFlags(ORG_ID, { tenant_visit: true }); }
+});
+
+test("on a database without the function the page reads the visit as before", async () => {
+  const { f, cases } = await stopped(null), was = "app.b088_staff_agreement_refusal(uuid,uuid,text,uuid,boolean,uuid)";
+  const [stop, solve] = cases.undecided;
+  await stop();
+  await db.query(`ALTER FUNCTION ${was} RENAME TO b088_staff_agreement_refusal_away`);
+  try {
+    const seen = await loadStaffVisit(admin, f.undecided.ticket);
+    assert.deepEqual([seen?.choice, seen?.state, seen?.blocker, seen && "refusal" in seen], ["home", "none", null, false]);
+  } finally {
+    await db.query("ALTER FUNCTION app.b088_staff_agreement_refusal_away(uuid,uuid,text,uuid,boolean,uuid) RENAME TO b088_staff_agreement_refusal");
+    await solve();
+  }
 });

@@ -1,4 +1,4 @@
-import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql } from "./property-occupancy";
+import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql, RENTED_LEASE_SQL } from "./property-occupancy";
 import { ownerPropertyScope } from "./owner-scope";
 import { feeRuleInForceSql } from "./owner-fee-rules";
 import { resolveStatements } from "./statement-current";
@@ -29,7 +29,7 @@ import {
   tenantSignedPdfOn,
 } from "./tenant-signed-pdf-rules";
 import { requireOrgScope } from "./org-guard";
-import { latePaymentOwnerSql, ownedInMonthSql } from "./payment-report-month";
+import { latePaymentOwnerSql, ownedInMonthSql, reportStartSql } from "./payment-report-month";
 import { readTenantLeaseDueOrNull } from "./tenant-lease-due";
 
 /** Layouts and pages render concurrently; every reader owns its admission. */
@@ -155,10 +155,10 @@ export async function dashboard(session: Session) {
            (SELECT count(DISTINCT l.target_room_id) FROM leases l
               JOIN rooms r ON r.id = l.target_room_id
               JOIN units u ON u.id = r.unit_id
-             WHERE l.org_id = $1 AND l.status IN ('pending_signature','active') AND u.rental_mode = 'by_room')
+             WHERE l.org_id = $1 AND ${RENTED_LEASE_SQL} AND u.rental_mode = 'by_room')
            + (SELECT count(DISTINCT l.target_unit_id) FROM leases l
                JOIN units u ON u.id = l.target_unit_id
-              WHERE l.org_id = $1 AND l.status IN ('pending_signature','active') AND u.rental_mode = 'whole_unit')
+              WHERE l.org_id = $1 AND ${RENTED_LEASE_SQL} AND u.rental_mode = 'whole_unit')
          )::text AS occupied`,
       [session.orgId],
     );
@@ -486,7 +486,8 @@ export async function searchTenants(session: Session, raw?: { q?: string; page?:
   return { ...result, q: parsed.q, page: parsed.page };
 }
 
-export type RoomLeaseSpan = { start: string; end: string };
+/** end: the recorded move-out day once there is one (leaves, with the tenant's name), else the end date; a lease without an end has its first day. */
+export type RoomLeaseSpan = { start: string; end: string; leaves?: true; tenant?: string };
 
 export type RoomOption = {
   id: string;
@@ -545,10 +546,16 @@ export async function vacantRooms(session: Session): Promise<RoomOption[]> {
           target_unit_id: string | null;
           start_date: string;
           end_date: string;
+          leaves: boolean;
+          tenant: string | null;
         }>(
           client,
           `SELECT l.id::text, l.unit_id::text, l.target_room_id::text, l.target_unit_id::text,
-                  l.start_date::text AS start_date, coalesce(l.end_date, l.start_date)::text AS end_date
+                  l.start_date::text AS start_date,
+                  CASE WHEN l.moved_out_on IS NULL THEN coalesce(l.end_date, l.start_date) ELSE greatest(l.start_date, l.moved_out_on) END::text AS end_date,
+                  l.moved_out_on IS NOT NULL AS leaves,
+                  CASE WHEN l.moved_out_on IS NOT NULL THEN (SELECT c.display_name FROM lease_parties lp JOIN contacts c ON c.org_id = lp.org_id AND c.id = lp.contact_id
+                    WHERE lp.org_id = l.org_id AND lp.lease_id = l.id AND lp.role = 'primary' ORDER BY lp.created_at, lp.id LIMIT 1) END AS tenant
              FROM leases l
             WHERE l.org_id = $1
               AND l.status IN ('pending_signature','active')
@@ -593,7 +600,7 @@ export async function vacantRooms(session: Session): Promise<RoomOption[]> {
             ? lease.target_room_id === row.id || lease.target_unit_id === row.unit_id
             : lease.target_unit_id === row.id || (lease.unit_id === row.unit_id && lease.target_room_id !== null),
         )
-        .map((lease) => ({ start: lease.start_date, end: lease.end_date })),
+        .map((lease) => ({ start: lease.start_date, end: lease.end_date, ...(lease.leaves ? { leaves: true as const, ...(lease.tenant ? { tenant: lease.tenant } : {}) } : {}) })),
     }));
   }), { orgId: session.orgId, environment: session.environment }, effectiveReadOptions(session));
 }
@@ -959,7 +966,7 @@ export async function statementRoster(session: Session, month: string): Promise<
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 
-export async function rentRoll(session: Session) {
+export async function rentRoll(session: Session, propertyId?: string) {
   session = await guardEffectiveSession(session, "stmt.view");
   await admitCustomRead(session, "stmt.view");
   return tx(session.userId, async (client) =>
@@ -1016,12 +1023,12 @@ export async function rentRoll(session: Session) {
             WHERE l.id IS NOT NULL AND pay.lease_id = l.id AND pay.status = 'submitted'
             LIMIT 1
          ) rep ON true
-        WHERE p.org_id = $1 AND p.archived_at IS NULL
+        WHERE p.org_id = $1 AND p.archived_at IS NULL${propertyId ? " AND p.id = $2::uuid" : ""}
           AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL OR NOT EXISTS (
             SELECT 1 FROM rooms rx WHERE rx.unit_id = u.id AND rx.archived_at IS NULL AND u.rental_mode = 'by_room'
           ))
-        ORDER BY p.name, space_label`,
-      [session.orgId],
+        ORDER BY p.name, space_label, l.id`,
+      propertyId ? [session.orgId, propertyId] : [session.orgId],
     )), requireOrgScope(session), effectiveReadOptions(session),
   );
 }
@@ -1173,10 +1180,10 @@ export async function spaceRepairs(session: Session, target: { roomId: string } 
 export async function tenantRepairs(session: Session, leaseId: string) {
   session = await guardEffectiveSession(session, null);
   return tx(session.userId, async (client) =>
-    withEffectiveReadAuthority(client, session, null, async () => many<{ id: string; number: string; title: string; status: string; category: string; created_at: string }>(
+    withEffectiveReadAuthority(client, session, null, async () => many<{ id: string; number: string; title: string; status: string; category: string; created_at: string; completed_on: string | null }>(
       client,
       `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.status::text, t.category::text,
-              t.created_at::text
+              t.created_at::text, t.completed_on::text
          FROM maintenance_tickets t
         WHERE t.lease_id = $1 AND t.org_id = $2
         ORDER BY t.created_at DESC`,
@@ -1184,6 +1191,10 @@ export async function tenantRepairs(session: Session, leaseId: string) {
     )), requireOrgScope(session), effectiveReadOptions(session),
   );
 }
+
+const REPAIR_EXPENSE_COLUMNS = `, e.bill_to::text AS expense_payer, e.amount_minor::text AS expense_amount,
+              e.incurred_on::text AS expense_day, e.report_month::text AS expense_month,
+              CASE WHEN e.report_month IS NOT NULL THEN ${reportStartSql("e.org_id", "e.property_id", "e.currency", "e.incurred_on")} END AS expense_start`;
 
 export async function ticketDetail(session: Session, ticketId: string, includeAssignedVendor = false) {
   session = await guardEffectiveSession(session, "tickets.update");
@@ -1210,6 +1221,13 @@ export async function ticketDetail(session: Session, ticketId: string, includeAs
       completed_on: string | null;
       expense_id: string | null;
       expense_status: string | null;
+      /** The booked cost, for staff only: a tenant who owns the home too may read expenses, and their own repair page needs none of it. */
+      expense_payer?: string | null;
+      expense_amount?: string | null;
+      expense_day?: string | null;
+      /** The later month it counts in, and YYYY-MM of the owner's first report when it is dated before that. */
+      expense_month?: string | null;
+      expense_start?: string | null;
     }>(
       client,
       `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.description, t.status::text, t.category::text,
@@ -1217,7 +1235,7 @@ export async function ticketDetail(session: Session, ticketId: string, includeAs
               t.currency, p.currency AS property_currency, ${includeAssignedVendor ? "NULL::text AS vendor_name, vc.display_name AS assigned_vendor_name" : "t.vendor_name"},
               t.estimated_cost_minor::text AS estimated_cost, t.final_cost_minor::text AS final_cost,
               t.cost_bearer::text, t.scheduled_on::text, t.completed_on::text, t.expense_id::text,
-              e.status::text AS expense_status
+              e.status::text AS expense_status${session.kind === "staff" ? REPAIR_EXPENSE_COLUMNS : ""}
          FROM maintenance_tickets t
          JOIN properties p ON p.id = t.property_id
          LEFT JOIN rooms r ON r.id = t.room_id

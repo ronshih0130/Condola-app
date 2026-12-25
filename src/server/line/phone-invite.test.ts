@@ -347,7 +347,8 @@ test("PLT-75 AC3 a valid cancellation consumes the locked phone flow without adm
   return { rows: [{ attempts: 1 }] };
  } };
  const mocks: Record<string, unknown> = { "../portal-tenant-gate": { portalTenantPartyAllowedOn: async () => true }, "./login-token": token, "./config": { readLineConfig: () => ({ platformEnabled: true }) },
-  "./invite-join": { lineJoinEnabledOn: async () => true }, "./invite-handoff": { lineHandoffBrandOn: async () => true },
+  "./invite-join": { lineInviteJoinOn: async () => true }, "./invite-handoff": { lineHandoffBrandOn: async () => true },
+  "../tx-settings": await import("../tx-settings"),
   "../second-step-limit": await import("../second-step-limit"),
   "../db": { withClient: (work: (c: typeof client) => unknown) => work(client) } };
  const code = ts.transpileModule(readFileSync("src/server/line/login-link.ts", "utf8"),

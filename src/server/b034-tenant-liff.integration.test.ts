@@ -1,3 +1,4 @@
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -9,6 +10,7 @@ import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { DEMO_PASSWORD } from "./demo-password";
 import { createSession } from "./auth";
 import { totpCode } from "./totp";
+import { connectLine } from "./line/test-connect-line";
 import { lineHash, type LinePersona } from "./line/login-token";
 import { LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
 import { readFileSync } from "node:fs";
@@ -19,6 +21,13 @@ import { sessionOn, lineTransaction } from "./line/login-link";
 import { tenantLineInviteOrg, tenantLineEntryEnabled } from "./line/tenant-entry";
 import { GET as vendorAccount } from "../app/api/vendor-account/route";
 import { randomProof } from "./line/login-link";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { PreferenceCard, type Channels } from "../components/v3/notifications/preferences";
+import { NotificationsV3Route } from "../components/v3/notifications/route";
+import { svc } from "./db";
+import { sessionTokenHash } from "./session";
+import type { Session } from "./types";
 import { dispatchLinePush, type LinePush } from "./line/quota";
 import { createCapturedLineTransport } from "./line/transport";
 import { POST as reauth } from "../app/api/line/reauth/route";
@@ -32,6 +41,7 @@ import { DELETE as revoke } from "../app/api/line/identity/route";
 import { GET as tenantEntry } from "../app/(line)/t/liff/route";
 import { GET as ownerEntry } from "../app/(line)/o/liff/route";
 import { GET as vendorEntry } from "../app/(line)/v/liff/route";
+import { shownTerms } from "./shown-terms";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const origin = "https://app.condola.app", secret = "local-login-secret", pepper = "local-identity-pepper";
@@ -83,7 +93,7 @@ async function inviteFlow(options: Parameters<typeof invite>[0] = {}) {
  const i = await invite(options); const f = await flow({ purpose: "invite", inviteToken: i.token }); return { ...i, flow: f.flow as string };
 }
 async function acceptFlow(handle: string, fields: Record<string, unknown> = {}, token?: string) {
- return accept(req("/api/line/invites/accept", { flow: handle, idToken: jwt(), password: DEMO_PASSWORD, consentTextKey: "line.binding.v1", ...fields }, { session: token }));
+ return accept(req("/api/line/invites/accept", { flow: handle, idToken: jwt(), consentTextKey: "line.binding.v1", portalConsent: "true", shownTerms: await shownTerms(), ...fields }, { session: token }));
 }
 function sessionCookie(res: Response) { return /condola_session=([^;,]+)/.exec(res.headers.get("set-cookie") ?? "")?.[1]; }
 async function steppedSession(user: string, remember: boolean, requestMeta: typeof meta) {
@@ -113,6 +123,8 @@ test.beforeEach(async () => {
  await db.query("UPDATE platform_settings SET value=$1 WHERE key='line_platform'", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
  await db.query("UPDATE organizations SET feature_flags=feature_flags || '{\"line_platform\":true}'::jsonb WHERE id=$1", [ORG_ID]);
  for (const p of ["tenant", "owner", "vendor"] as const) await enabled(p);
+ await db.query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID], expires_at: "2099-01-01T00:00:00Z" })]);
+ await db.query("UPDATE organizations SET feature_flags=feature_flags || '{\"plt59_line_join\":true}'::jsonb WHERE id=$1", [ORG_ID]);
  channel = (await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
  await db.query("SELECT app.b033_liff_configure($1,'local-tenant','local-vendor','local-owner')", [channel]);
  await db.query("UPDATE line_channels SET login_channel_id='local-login',login_channel_secret_ref='local-ref' WHERE id=$1", [channel]);
@@ -128,9 +140,12 @@ test.after(async () => { globalThis.fetch = originalFetch; await db?.end(); awai
  }
 });
 
-async function accepted() {
- const f = await inviteFlow(), response = await acceptFlow(f.flow), result = await parsed(response);
- return { ...f, ...result, token: sessionCookie(response)!, response };
+// Spec-Change: PLT-59-AC10, joining with LINE never asks for a password and never sets one.
+/** The tenant has connected LINE and then signed in with it. */
+async function accepted(user: string = USERS.tenant, cid = contact, persona: "tenant" | "owner" = "tenant") {
+ const { linkId } = await connectLine(db, { flows, bind, reauth }, { user, org: ORG_ID, contact: cid, persona, idToken: jwt() });
+ const { response } = await login(undefined, { persona }), result = await parsed(response);
+ return { ...result, linkId, token: sessionCookie(response)!, response };
 }
 async function login(token?: string, fields: Record<string, string> = {}) {
  const f = await flow(fields);
@@ -138,7 +153,7 @@ async function login(token?: string, fields: Record<string, string> = {}) {
  return { response, flow: f.flow };
 }
 // Both are allowlisted for tenants. Only rent_due checks the PLT-55 action switch and requires a lease.
-const queuedEvents = ["ticket_status", "rent_due"] as const;
+const queuedEvents = ["visit_proposed", "rent_due"] as const;
 async function queued(linkId: string, eventType: (typeof queuedEvents)[number]): Promise<LinePush> {
  for (const key of ["line_push", "notification_delivery_v2"]) {
   await db.query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
@@ -185,7 +200,7 @@ test("A1 LINE-first binding uses condola_session; own leases only and foreign se
  await parsed(await session(req("/api/line/session", { flow: signed.flow, idToken: jwt() })), 409);
 });
 for (const conflict of ["current account", "provider identity"] as const) test(`A2 ${conflict} conflict leaves invitation/contact/link/session atomic`, async () => {
- const f = await inviteFlow();
+ const f = await inviteFlow({ user: false });
  const token = conflict === "current account" ? await createSession(USERS.tenant2, false, meta) : undefined;
  if (conflict === "provider identity") {
   const { providerUserHash } = await import("./line/webhook");
@@ -310,13 +325,13 @@ test("tenant identity cannot switch into owner/vendor or use a job token as an a
  assert.equal((await db.query("SELECT count(*)::int n FROM app.b026_vendor_accounts WHERE user_id=$1", [USERS.tenant])).rows[0].n, 0);
 });
 
-async function browserHarness(options: { flow?: string; dropSession?: boolean; sdk?: boolean; manageToken?: string } = {}) {
+async function browserHarness(options: { flow?: string; dropSession?: boolean; sdk?: boolean; manageToken?: string; href?: string } = {}) {
  const query = options.flow ? `flow=${options.flow}` : `org=${ORG_ID}${options.manageToken ? "&mode=manage" : ""}`;
- const entry = await tenantEntry(req(`/t/liff?${query}`, undefined, { session: options.manageToken }));
+ const entry = await tenantEntry(req(options.href ?? `/t/liff?${query}`, undefined, { session: options.manageToken }));
  assert.equal(entry.status, 200);
  const html = await entry.text(), raw = /id="line-bootstrap">([^<]+)<\/script>/.exec(html)![1];
  const config = JSON.parse(raw);
- if (["invite", "bind", "manage"].includes(config.purpose)) {
+ if (["bind", "manage"].includes(config.purpose)) {
   assert.match(html, /id="line-confirm" method="post" action="\/api\/line\/bind"/);
   assert.match(html, /id="line-submit" type="submit" disabled/);
  }
@@ -360,15 +375,14 @@ for (const dropSession of [false, true]) test(`A5 WebView fresh cookie jar ${dro
  assert.equal(Boolean(token), !dropSession);
  assert.ok(!JSON.stringify(h.navigation).includes(jwt())); assert.ok(!JSON.stringify(h.navigation).includes(token ?? "condola_session"));
 });
-test("invite confirmation requires explicit binding consent, uses existing acceptance handler and clears credentials", async () => {
- const f = await inviteFlow(), h = await browserHarness({ flow: f.flow });
- assert.equal(h.calls.length, 0); assert.ok(h.form.onsubmit);
- await h.form.onsubmit!({ preventDefault() {} }); assert.equal(h.calls.length, 0); await unconsumed(f.id);
- h.form.elements.consent.checked = true;
- await h.form.onsubmit!({ preventDefault() {} });
- assert.deepEqual(h.calls.map(c => c.path), ["/api/line/invites/accept", "/api/line/links"]);
- assert.deepEqual(h.navigation, ["/t"]); assert.equal(h.form.elements.password.value, "");
- assert.equal((await db.query("SELECT status FROM invitations WHERE id=$1", [f.id])).rows[0].status, "accepted");
+// Spec-Change: PLT-59-AC10, joining with LINE never asks for a password and never sets one.
+test("an invitation in LINE has no form for a password: where LINE can't finish, the page asks nothing and sends nothing", async () => {
+ // Spec-Change: PLT-74-AC2, owners join with LINE like tenants: before LINE has confirmed the person, the page asks nothing.
+ const f = await inviteFlow({ persona: "owner" }), entry = await ownerEntry(req(`/o/liff?flow=${f.flow}`)), html = await entry.text();
+ assert.equal(entry.status, 200); assert.doesNotMatch(html, /<form|name="password"/); assert.match(html, /"purpose":"invite"[^<]*"lineJoin":true/);
+ await db.query("UPDATE platform_settings SET value='{\"enabled\":false}'::jsonb WHERE key='plt59_line_join'");
+ const t = await inviteFlow(), h = await browserHarness({ flow: t.flow });
+ assert.deepEqual([h.calls, h.navigation, h.form.onsubmit], [[], [], undefined]); await unconsumed(t.id);
 });
 test("existing-account binding requires real password step-up and fresh shared flow", async () => {
  const password = await createSession(USERS.tenant, false, meta), h = await browserHarness({ manageToken: password });
@@ -377,6 +391,41 @@ test("existing-account binding requires real password step-up and fresh shared f
  assert.deepEqual(h.calls.map(c => c.path), ["/api/line/reauth", "/api/line/flows", "/api/line/bind", "/api/line/links"]);
  assert.deepEqual(h.navigation, ["/t"]); assert.equal(h.jar.get("condola_session"), password);
  assert.deepEqual(await identityCounts(), { identities: 1, sessions: 1, links: 1 });
+});
+/** The notifications page as this person gets it: the row LINE, and the address behind its link. */
+async function notificationsLineRow(token: string, persona: "tenant" | "owner", userId: string) {
+ for (const key of ["brand_v2", "brand_v3", "notification_center_v2"]) {
+  await db.query("INSERT INTO platform_settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+  await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
+ }
+ const channels = await svc(null, async c => (await c.query<{ channels: Channels }>("SELECT app.b120_self_channels($1,$2,$3,false) AS channels", [sessionTokenHash(token), ORG_ID, persona])).rows[0].channels);
+ const own = (await db.query("SELECT s.id,o.environment::text FROM auth_sessions s, organizations o WHERE s.token_hash=$1 AND o.id=$2", [sessionTokenHash(token), ORG_ID])).rows[0];
+ const brand = process.env.BRAND_V2; process.env.BRAND_V2 = "true";
+ const page = await NotificationsV3Route({ session: { kind: persona, orgId: ORG_ID, liveOrgId: ORG_ID, environment: own.environment, sessionId: own.id, userId, locale: "zh-TW" } as Session, party: persona === "tenant" ? "t" : "o", query: {} })
+  .finally(() => { if (brand === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = brand; });
+ const parts = (page.props as { children: { props?: Record<string, unknown> }[] }).children, panel = parts.find(part => part?.props && "orgId" in part.props);
+ assert.ok(panel, "the panel with the notification switches is on the page");
+ const html = renderToStaticMarkup(createElement(PreferenceCard, { ...panel.props, prefs: { handoffAction: true, handoffResult: true }, channels } as Parameters<typeof PreferenceCard>[0]));
+ return { row: /<dt>LINE<\/dt><dd[^>]*>(.*?)<\/dd>/.exec(html)![1], href: /href="([^"]*liff[^"]*)"/.exec(html)?.[1].replaceAll("&amp;", "&") };
+}
+test("a tenant signed in by Email connects LINE from the row on the notifications page", async () => {
+ const token = await createSession(USERS.tenant, false, meta), before = await notificationsLineRow(token, "tenant", USERS.tenant);
+ assert.match(before.row, /^未綁定<a /); assert.ok(before.href);
+ const h = await browserHarness({ manageToken: token, href: before.href });
+ // Without this page the LINE sign-in answers that it knows no such LINE, and the person is back where they were.
+ assert.deepEqual(h.navigation, []); assert.equal(h.config.purpose, "manage"); assert.ok(h.form.onsubmit, "the page that connects LINE");
+ h.form.elements.consent.checked = true; await h.form.onsubmit!({ preventDefault() {} });
+ assert.deepEqual(h.navigation, ["/t"]);
+ assert.deepEqual(await identityCounts(), { identities: 1, sessions: 1, links: 1 });
+ const after = await notificationsLineRow(token, "tenant", USERS.tenant);
+ assert.doesNotMatch(after.row, /未綁定/); assert.equal(after.href, undefined);
+});
+for (const persona of ["tenant", "owner"] as const) test(`without LINE for ${persona}s the row on the notifications page has no link`, async () => {
+ const user = persona === "tenant" ? USERS.tenant : USERS.owner, token = await createSession(user, false, meta);
+ await db.query("DELETE FROM line_account_links");
+ assert.ok((await notificationsLineRow(token, persona, user)).href);
+ await enabled(persona, false);
+ assert.deepEqual(await notificationsLineRow(token, persona, user), { row: "未綁定", href: undefined });
 });
 for (const global of [false, true]) test(`settings ${global ? "global" : "org"} unlink remains available without the SDK`, async () => {
  await accepted(); const password = await createSession(USERS.tenant, false, meta);
@@ -387,8 +436,8 @@ for (const global of [false, true]) test(`settings ${global ? "global" : "org"} 
 });
 
 test("owner binding grants no property: current property_owners authority is rechecked on every read", async () => {
- const f = await inviteFlow({ persona: "owner" }), response = await acceptFlow(f.flow);
- const value = await parsed(response); assert.equal(value.next, "/o/statements");
+ const cid = (await db.query("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.owner])).rows[0].id;
+ const { response, next } = await accepted(USERS.owner, cid, "owner"); assert.equal(next, "/o/statements");
  const actor = await lineTransaction(c => sessionOn(c, sessionCookie(response))); assert.equal(actor?.user_id, USERS.owner);
  const expected = (await db.query("SELECT po.property_id AS id FROM property_owners po JOIN contacts c ON c.id=po.owner_contact_id WHERE c.user_id=$1", [USERS.owner])).rows;
  const read = () => tx(actor!.user_id, c => c.query("SELECT id FROM properties ORDER BY id"), { orgId: ORG_ID, environment: "live" });

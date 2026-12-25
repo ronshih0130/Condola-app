@@ -40,9 +40,10 @@ test("V-TOKEN real bearer gateway / per-org presentation / isolation", async t =
     const a = await issue(ORG_ID, "A"), otherSameOrg = await issue(ORG_ID, "other"), b = await issue(ORG2_ID, "B");
     await t.test("only the bearer job and its org's context are returned; no sibling/history data", async () => {
       const view = await loadVendorJob(a.token);
+      // Spec-Change: VEN-33-AC4 — the page also learns whether the company has a vendor workbench.
       // Spec-Change: VEN-01, without vendor_link the link is the waiting page: not even its own repair's title.
       assert.deepEqual([view?.title, view?.address, view?.vendorLink?.sharingApproved], ["", "", false]);
-      assert.deepEqual(await vendorTokenBrand(a.token, true), { name: a.vendor, company: a.company, property: a.property, status: "assigned", accounts: false });
+      assert.deepEqual(await vendorTokenBrand(a.token, true), { name: a.vendor, company: a.company, property: a.property, status: "assigned", accounts: false, workbench: false });
       assert.doesNotMatch(JSON.stringify(view), new RegExp(`${a.title}|${otherSameOrg.title}|${b.title}`));
       assert.equal((await vendorTokenBrand(b.token, true))?.company, b.company);
     });

@@ -199,8 +199,20 @@ const CLASSIFIED: Record<string, Entry> = {
   // The one 'active' literal checks current_lease.status for the reporting tenant.
   // Spec-Change: VEN-27-AC3 (20261231235320, re-reviewed 2026-12-22): a visit time may have no estimate version, so the
   // vendor's time-confirmed branch joins the estimate head optionally; membership and permission checks unchanged.
-  "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "4ee56c2f099e53a390fdeeb64536e0c8" },
-  "app.b120_emit(p_org uuid, p_source text, p_id uuid, p_env_v2 boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "750c83d147c5d61dab9add8019bb32c0" },
+  // Spec-Change: PLT-55 / G4 (20261231235655): both write and check messages for tenants and vendors in more cases (a time agreed by
+  // phone or inside the offered hours, a payment by somebody who may live there). Before sending, a closed message is refused.
+  // The lines that read org_members and ask app.b120_staff are the same, and so are the counts and the class.
+  // Spec-Change: PLT-55 / PLT-74-AC7 (20261231235775): two kinds for the bell alone. "An owner has joined" asks app.b120_staff for the
+  // same permission as "a tenant has joined"; a reported payment goes to the owner who collects the rent. Counts and class are the same.
+  // Spec-Change: VEN-33 (20261231235815): before anything goes out to a vendor, the company's vendor_link has to be in effect. One
+  // more refusal for vendors, by LINE and by Email. The staff lines, the counts and the class are the same.
+  "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "ac0edd8d3aa3068f7eaa4c2a5cd00328" },
+  // VEN-33 (20261231235815): who may open one repair, and a vendor's page. Both start from app.b120_staff (an active, unpaused member with
+  // the permission for repairs) and read the member row only for the role and the number, to narrow maintenance staff to their own repairs.
+  // Reached through the bell's functions; nobody but the owner may call them.
+  "app.ven33_staff_opens(p_org uuid, p_ticket uuid, p_actor uuid)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "b454058732f3b38cfe3ab3d4313515aa" },
+  "app.ven33_staff_sees(p_org uuid, p_contact uuid, p_actor uuid)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "00376e8dc71feac97197d0d487331b25" },
+  "app.b120_emit(p_org uuid, p_source text, p_id uuid, p_env_v2 boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "3882369e5147c25ce447738598d83104" },
   // B-120: current custom-role permission + B-059 scope; pause checked for every candidate.
   "app.b120_staff(p_org uuid, p_permission text, p_ticket uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "6ab63ac6128996838e83aa4ec2601fc7" },
   // predicate: every test that authorises the ACTING user carries the pause predicate
@@ -277,7 +289,9 @@ const CLASSIFIED: Record<string, Entry> = {
   // B001-S3-bell-2 / Round 22 Q4: tenant/owner document-checked kind retained with B-120 recipient validation.
   // Same classification and active counts; fingerprint covers the final combined body and execution context.
   // Spec-Change: MGT-202-AC6 adds one tenant-only branch (the move-out date notice); it reads no member row, so class and counts stay.
-  "app.b028_center_recipient_valid()": { cls: "not_a_caller_grant", active: 3, guarded: 0, fp: "2cc8d8c0282eaee992c18d3021da3892" }, // validates the RECIPIENT of a notification row; MGT-176-AC10 center-only owner notice; MGT-201-AC6 adds a tenant/owner branch that reads no membership; MGT-202-AC6 adds a tenant one; TEN-53-AC7 lets the occupant who reported the payment through the tenant condition and reads no membership
+  // Spec-Change: VEN-33 (20261231235815) adds one staff-only branch, "a vendor connected LINE": one more 'active' literal, on the
+  // RECIPIENT's member row like the two e-sign ones. Whether that person may see it is asked of app.b120_staff, which checks pause.
+  "app.b028_center_recipient_valid()": { cls: "not_a_caller_grant", active: 4, guarded: 0, fp: "f5d2600354e05e83213858bb93c778a6" }, // validates the RECIPIENT of a notification row; MGT-176-AC10 center-only owner notice; MGT-201-AC6 adds a tenant/owner branch that reads no membership; MGT-202-AC6 adds a tenant one; TEN-53-AC7 lets the occupant who reported the payment through the tenant condition and reads no membership
   "app.b056_member_paused(p_org uuid, p_user uuid)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "f602004a04b778feb545a5f935379207" }, // the predicate itself (kept-member lookup)
   "public.fn_org_bootstrap()": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "6e55553fa6d14401368d74b850b5806f" }, // inserts the creator's own row with the literal 'active'
   // B-059 RLS helpers: they only NARROW ticket visibility for an active maintenance member while maint_unit_assign is

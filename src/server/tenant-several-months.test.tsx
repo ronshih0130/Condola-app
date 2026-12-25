@@ -28,7 +28,7 @@ type Case = { n?: 1 | 2; today: string; paid?: number; pending?: number; deposit
 function pages({ n = 2, today, paid = 0, pending = 0, deposit = 0, credit = 0, total = false }: Case) {
   const bills = BILLS.slice(0, n).map(([ym, dueOn], i) => ({ ym, dueOn, total: RENT + (i ? deposit : 0), paid: i ? 0 : paid }));
   const balanceMinor = bills.reduce((sum, b) => sum + b.total - b.paid, -credit);
-  const facts: TenantHomeFacts = { ...tenantHomeFacts(bills.map(b => ({ status: b.paid ? "partially_paid" : "open", balance: b.total - b.paid, dueOn: b.dueOn, periodStart: `${b.ym}-01` })), today, pending),
+  const facts: TenantHomeFacts = { ...tenantHomeFacts([...bills.map(b => ({ status: b.paid ? "partially_paid" : "open", balance: b.total - b.paid, dueOn: b.dueOn, periodStart: `${b.ym}-01` })), ...(credit ? [{ status: "open", balance: -credit, dueOn: BILLS[0][1], periodStart: `${BILLS[0][0]}-01` }] : [])], today, pending),
     ...(total && { leaseTotalOnly: true as const }) };
   const bill: TenantHomeBill = { state: paid ? "partial" : "due", overdue: facts.overdue !== null, balanceMinor, paidMinor: paid, currency: "TWD" };
   const line = (b: (typeof bills)[number], lineNo: number, chargeType: string, amount: number) => ({ invoiceId: b.ym, invoiceNumber: b.ym, periodStart: `${b.ym}-01`, dueOn: b.dueOn, currency: "TWD",
@@ -81,7 +81,11 @@ test("the lines add up to the bill's total, and less what is paid and reported t
     const total = p.detail.rows.reduce((sum, row) => sum + row.amountMinor, 0), asked = money(total - paid - pending);
     assert.equal(total, p.detail.totalMinor); assert.equal(p.detail.balanceMinor, total - paid); assert.equal(p.balanceMinor, total - paid);
     for (const page of [p.home3, p.pay3, p.home4, p.pay4]) assert.ok([`應繳總額 ${asked} `, `還差 ${asked} `].some(words => page.slice(0, 60).includes(words)), `asks for ${asked}: ${page}`);
-    for (const page of [p.home3, p.pay3, ...(paid || pending ? [p.home4, p.pay4] : [])]) assert.ok(page.includes(`合計 ${money(total)}`), page);
+    for (const page of [p.home3, p.pay3, ...(paid || pending ? [p.home4, p.pay4] : [])]) {
+      // Spec-Change: Design 2026-12-24 — once part of it is paid: 帳單金額, 已繳 and, while no report waits, 還差.
+      const last = paid ? `帳單金額 ${money(total)} 已繳 −${money(paid)}${pending ? "" : ` 還差 ${money(total - paid)}`}` : `合計 ${money(total)}`;
+      assert.ok(page.includes(last), page);
+    }
   }
 });
 
@@ -96,6 +100,10 @@ test("a month whose credit cancels its bill owes nothing, so it isn't marked as 
   for (const page of [even.home4, even.pay4]) assert.match(page, /^應繳總額 NT\$18,000 .* 12 月 NT\$0 1 月 逾期未繳 NT\$18,000/);
   for (const page of [part.home4, part.pay4]) assert.match(page, /^應繳總額 NT\$30,000 .* 12 月 逾期未繳 NT\$12,000 1 月 逾期未繳 NT\$18,000/);
   for (const page of [even.home3, even.pay3]) assert.match(page, /^應繳總額 NT\$18,000 /);
+  // The heading counts from January, the month that is late, not from the cancelled December.
+  for (const page of [even.home3, even.pay3, even.home4, even.pay4]) { assert.match(page, /1 月已逾期 17 天/); assert.doesNotMatch(page, /12 月已逾期/); }
+  // January isn't due yet and December owes nothing: nothing is late.
+  for (const page of each({ today: ONE_LATE, credit: RENT })) { assert.match(page, /1\/5 前繳/); assert.doesNotMatch(page, /逾期/); }
 });
 
 test("somebody who sees only the lease's total reads no month, no charge and nothing on being late (F20)", () => {

@@ -143,8 +143,9 @@ test("bill ready shape: exact amounts, all counts/totals before status/cursor, 5
 });
 
 test("MGT-136-AC1: bill identity is the unique non-void recurring invoice in both list projections, not the receivable total", async () => {
+  // Spec-Change: the same invoice as before, but the row's own lease is looked up first and its organization compared after that.
   for (const sql of [BILLS_LIST_SQL_FOR_TEST, B124_BILLS_LIST_SQL_FOR_TEST]) {
-    assert.match(sql, /SELECT CASE WHEN count\(\*\) = 1 THEN min\(i\.id::text\) ELSE NULL END\s+FROM public\.invoices i WHERE i\.org_id = \$1 AND i\.lease_id = b\.lease_id\s+AND i\.period_start >= b\.month AND i\.period_start < b\.month \+ interval '1 month'\s+AND i\.source = 'recurring' AND i\.status <> 'void'\) AS "billInvoiceId"/);
+    assert.match(sql, /SELECT CASE WHEN count\(\*\) = 1 THEN min\(i\.id::text\) ELSE NULL END\s+FROM \(SELECT i\.id, i\.org_id, i\.period_start, i\.source, i\.status FROM public\.invoices i WHERE i\.lease_id = b\.lease_id OFFSET 0\) i\s+WHERE i\.org_id = \$1\s+AND i\.period_start >= b\.month AND i\.period_start < b\.month \+ interval '1 month'\s+AND i\.source = 'recurring' AND i\.status <> 'void'\) AS "billInvoiceId"/);
   }
   const transaction = mockTx(sql => {
     if (sql === BILLS_SUMMARY_SQL_FOR_TEST) return { rows: [summary] };
@@ -238,8 +239,9 @@ test("PLT-54: due/overdue use each row's property date (the 今天 expression), 
   for (const sql of [BILLS_SUMMARY_SQL_FOR_TEST, BILLS_LIST_SQL_FOR_TEST, REPORTS_SUMMARY_SQL_FOR_TEST, REPORTS_LIST_SQL_FOR_TEST]) {
     // Same expression as b3-overdue-turns, on the lease's own property (l.property_id), no fallback.
     assert.match(sql, /l\.id AS lease_id, l\.property_id AS lease_property_id/);
-    assert.match(sql, /\(\$3::timestamptz AT TIME ZONE lp\.timezone\)::date AS property_today/);
-    assert.match(sql, /JOIN properties lp ON lp\.id = t\.lease_property_id AND lp\.org_id = \$1/);
+    // Spec-Change: read by its own key; when it is also the unit's property, which has just been read, it is not read again.
+    assert.match(sql, /\(\$3::timestamptz AT TIME ZONE CASE WHEN t\.lease_property_id = pr\.id THEN pr\.timezone ELSE lp\.timezone END\)::date AS property_today/);
+    assert.match(sql, /FROM properties lp WHERE lp\.id = t\.lease_property_id AND t\.lease_property_id <> pr\.id OFFSET 0\) lp\s+ON lp\.org_id = \$1\s+WHERE \(t\.lease_property_id = pr\.id OR lp\.org_id = \$1\)/);
     assert.match(sql, /GROUP BY lease_id, month, property_today/);
     assert.match(sql, /WHEN b\.due_date < b\.property_today THEN 'overdue'/);
     assert.match(sql, /WHEN b\.due_date = b\.property_today THEN 'due_today'/);
@@ -247,8 +249,10 @@ test("PLT-54: due/overdue use each row's property date (the 今天 expression), 
     assert.doesNotMatch(sql, /c\.today THEN|selected_bill_(facts|states) b CROSS JOIN calendar/, "no due-state comparison against the organization calendar");
     // PLT-54-AC3: month grouping by invoice period is unchanged.
     assert.match(sql, /date_trunc\('month', i\.period_start\)::date AS month/);
-    // Planner materialization unchanged.
-    for (const cte of ["confirmed_allocations", "lease_targets", "eligible_leases", "eligible_invoices"]) assert.match(sql, new RegExp(`${cte} AS MATERIALIZED`));
+    // Spec-Change: a bill's confirmed payments are read with the bill, so there is no list of all of them any more; the pending reports, on which
+    // the choice of the months depends, are a step of their own.
+    assert.doesNotMatch(sql, /confirmed_allocations/);
+    for (const cte of ["pending_reports", "report_leases", "lease_targets", "eligible_leases", "eligible_invoices"]) assert.match(sql, new RegExp(`${cte} AS MATERIALIZED`));
   }
   assert.match(BILLS_LIST_SQL_FOR_TEST, /b\.property_today::text AS "propertyToday"/);
   // The organization calendar remains only for the default month / report dates.

@@ -64,8 +64,10 @@ test("request shapes: UUID request ids, an instant with an offset, an optional r
   assert.deepEqual([...BUSY_CODES].sort(), ["40P01", "55P03", "57014"]);
 });
 
-test("R10: nothing in the B-095 module reaches an outbound channel", () => {
-  const source = read("src/server/b095-vendor-visit.ts");
+// Spec-Change: PLT-55-AC1 (LINE messages right after the save). After the commit the module hands the saved time to
+// line/send-now, which sends only the message the database wrote, behind every LINE switch. No other way out.
+test("R10: nothing in the B-095 module reaches an outbound channel but the sending after the save", () => {
+  const source = read("src/server/b095-vendor-visit.ts").replace('import { scheduleLineSend } from "./line/send-now";\n', "");
   for (const imported of source.matchAll(/from "([^"]+)"/g)) {
     assert.doesNotMatch(imported[1], /line|sms|mail|push|notif|outbox|deliver|twilio|brevo|resend/i, imported[1]);
   }

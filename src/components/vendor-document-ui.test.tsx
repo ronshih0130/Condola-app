@@ -50,10 +50,51 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     '          )}',
   ];
   for (const [before, after] of [
+    // Spec-Change: 2026-12-24, two-month walk (section 5): the repair form also sends what the page showed, so that a page left
+    // open doesn't undo newer changes. Hidden fields, for all repairs, so in every design.
+    ["import { RepairSeen } from \"@/components/repair-seen\";\n", ""],
+    [' autoComplete="off" data-testid="repair-record"', ' data-testid="repair-record"'],
+    ["          <RepairSeen ticket={ticket} booked={Boolean(booked)} vendor={!brandV3} />\n", ""],
+    // Spec-Change: MGT-218-AC1, AC3 and AC5 (stories.md, 2026-12-22): a booked cost is text with who pays, a draft links to its page,
+    // a voided one says so, and a refused owner's part names the amount. For all repairs, so in both designs.
+    ["import { RepairCostBooked, type BookedRepairCost } from \"@/components/repair-cost-booked\";\n",
+      ""],
+    ["import { bookedCostLine } from \"@/lib/repair-cost-words\";\n",
+      ""],
+    ["import { BOOKED_STATUSES, bookedAs } from \"@/server/repair-cost-rules\";\n",
+      ""],
+    ["  searchParams: Promise<{ error?: string; vendor?: string; saved?: string; expense?: string; voided?: string }>;\n",
+      "  searchParams: Promise<{ error?: string; vendor?: string; saved?: string; expense?: string }>;\n"],
+    ["  // One repair, one expense: with it neither 「記入支出草稿」 nor the vendor card's 「核對費用」 can do anything.\n  const hasExpense = Boolean(ticket.expense_id && ticket.expense_status !== \"void\");\n  // MGT-218-AC5: once it is booked, payer and cost are text here. A draft still takes them from this form.\n  const booked: BookedRepairCost | null = hasExpense && BOOKED_STATUSES.includes(ticket.expense_status ?? \"\") ? {\n    payer: ticket.cost_bearer, cost: ticket.final_cost,\n    expense: { id: ticket.expense_id!, status: ticket.expense_status!, billTo: ticket.expense_payer!, amount: ticket.expense_amount!,\n      day: ticket.expense_day!, month: ticket.expense_month ?? null, start: ticket.expense_start ?? null },\n  } : null;\n  const bookedFor = booked && bookedAs(booked, booked.expense);\n  const waitingCost = ticket.final_cost ?? dispatch?.job?.reportedCost ?? null;\n",
+      "  // One repair, one expense: with it neither 「記入支出草稿」 nor the vendor card's 「確認並記入屋主支出」 can do anything.\n  const hasExpense = Boolean(ticket.expense_id && ticket.expense_status !== \"void\");\n"],
+    ["      {query.error === \"errors.ownerPart\" && waitingCost\n        ? <div className=\"alert bad\" data-testid=\"error-banner\">{t(\"i_cost_part_wrong\", { cost: moneyLabel(waitingCost, currency, session.locale) })}</div>\n        : <ErrorBanner t={t} error={query.error} />}\n      {query.voided === \"1\" ? <div className=\"alert ok\" data-testid=\"expense-voided\">{t(\"i_expense_voided\")}</div> : null}\n",
+      "      <ErrorBanner t={t} error={query.error} />\n"],
+    ["          {booked ? <RepairCostBooked booked={booked} canOpen={canPost} currency={currency} t={t} locale={session.locale} /> : <>\n",
+      ""],
+    ["          </>}\n",
+      ""],
+    ["          {booked ? null : hasExpense ? (\n            <p data-testid=\"repair-expense-linked\">{t(\"i_repair_expense_linked\")}{\" \"}\n              {canPost ? <Link href={`/m/expenses/${ticket.expense_id}`} data-testid=\"repair-expense-view\">{t(\"i_repair_saved_view\")}</Link> : null}</p>\n",
+      "          {hasExpense ? (\n            <p data-testid=\"repair-expense-linked\">{t(\"i_repair_expense_linked\")}</p>\n"],
+    ["              waitingCost={dispatch?.job?.cost === \"check\" && !dispatch.job.revoked ? Number(dispatch.job.reportedCost) : 0} />\n",
+      "              waitingCost={ticket.status !== \"cancelled\" && dispatch?.job && !dispatch.job.confirmed && !dispatch.job.revoked ? Number(dispatch.job.reportedCost) : 0} />\n"],
+    ["          bookedLine={bookedFor && bookedCostLine(t, bookedFor, moneyLabel(booked!.expense.amount, currency, session.locale))}\n          draftId={hasExpense && !booked && canPost ? ticket.expense_id : null}\n",
+      ""],
     ['  const brandV3 = await brandV3EnabledForOrg(session.orgId);\n  const detail = await ticketDetail(session, id, brandV3);', '  const detail = await ticketDetail(session, id);'],
     ['const relay = brandV3 ?', 'const relay = await brandV3EnabledForOrg(session.orgId) ?'],
     // Spec-Change: PLT-77-AC11 (stories.md). The visit card also shows when a cancelled join ended the visit; v3 only.
     ['{visit||visitNotice?<>', '{visit?<>'],
+    // Spec-Change: PLT-55-AC16, AC16c. The visit card, the estimate and the vendor's job also say what wasn't sent by LINE; v3 only.
+    ['import { agreedTimeLineNote, approvalLineNotes, reopenedLineNotes, visitLineNote } from "@/server/line/staff-note";\n', ''],
+    // Spec-Change: both are asked in one transaction, agreedTimeLineNote.
+    // Spec-Change: PLT-55-AC16a (VEN-33). A vendor who wasn't told that the time is confirmed gets the same place.
+    ['  // PLT-55-AC16a: the tenant who doesn\'t know the agreed time, else the vendor.\n  const lineNote = visit?.state === "agreed" ? await agreedTimeLineNote(session, ticket.id)\n    : visit?.state === "question" ? await visitLineNote(session, ticket.id, "question") : undefined;\n', ''],
+    ['  const reopenedNotes = relay && canWrite && dispatch?.job ? await reopenedLineNotes(session, ticket.id) : [];\n', ''],
+    ['  const approvalNotes = estimates?.state === "ready" && estimates.rows.some(row => row.isCurrent && row.state === "pending_approval")\n    ? await approvalLineNotes(session, ticket.id) : [];\n', ''],
+    [' estimates={estimates} lineNotes={approvalNotes} />', ' estimates={estimates} />'],
+    ['          lineNotes={reopenedNotes}\n', ''],
+    // Spec-Change: MGT-146-AC1, AC11 (Design 2026-12-24): the visit card says why no time can be agreed in place of the form; v3 only.
+    ['import { agreementStop } from "@/components/v3/m/tickets/agreement-words";\n', ''],
+    [' notice={visitNotice} lineNote={lineNote} stop={agreementStop(dispatch,relay,new Date().toISOString())}\n', ' notice={visitNotice}\n'],
     [' locale={session.locale} notice={visitNotice}\n', ' locale={session.locale}\n'], // Spec-Change: MGT-205-AC3: after the card gained `locale` and `answer`
     // Spec-Change: PLT-77 (review 2026-12-22): the sentence about a removed approver comes from the same v3 file.
     ['import { EstimateApproverRemoved, TicketEstimatesV3 } from', 'import { TicketEstimatesV3 } from'],
@@ -70,7 +111,11 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     ['            <RepairPayerNote message={t("i_expense_payer")} />\n', ''],
     ['  // MGT-215-AC1: only the expense this repair is linked to, with the cost it was made from.\n  const savedExpense = canPost && query.expense && query.expense === ticket.expense_id && ticket.final_cost ? ticket.expense_id : null;\n', ''],
     ['            <RepairSaved stamp={canWrite && query.saved ? query.saved : null}>\n              {savedExpense ? <>\n                {t("i_repair_saved_expense", { amount: moneyLabel(ticket.final_cost!, currency, session.locale) })}{" "}\n                <Link href={`/m/expenses/${savedExpense}`} data-testid="repair-saved-expense">{t("i_repair_saved_view")}</Link>\n              </> : t("i_saved")}\n            </RepairSaved>\n', ''],
-    ['            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint", { amount: draftAmount })} />\n',
+    // Spec-Change: MGT-215-AC4 (stories.md, 2026-12-23): the box ticks itself, so its line shows the typed amount, not the stored one.
+    ['  const readonly = t("i_repair_readonly_role");\n  // One repair, one expense: with it neither 「記入支出草稿」 nor the vendor card\'s 「確認並記入屋主支出」 can do anything.\n  const hasExpense = Boolean(ticket.expense_id && ticket.expense_status !== "void");\n', '  const readonly = t("i_repair_readonly_role");\n  const draftAmount = minorToInput(ticket.final_cost) || minorToInput(ticket.estimated_cost) || "0";\n'],
+    ['          {hasExpense ? (\n', '          {ticket.expense_id && ticket.expense_status !== "void" ? (\n'],
+    ['canConfirm={canWrite && canPost && !hasExpense}', 'canConfirm={canWrite && canPost}'],
+    ['            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint")} currency={currency} locale={session.locale}\n              waitingCost={ticket.status !== "cancelled" && dispatch?.job && !dispatch.job.confirmed && !dispatch.job.revoked ? Number(dispatch.job.reportedCost) : 0} />\n',
       '            <label className="small">\n              <input type="checkbox" name="postExpense" data-testid="repair-post-expense" /> {t("i_repair_post_expense")}\n              <div className="tiny muted">{t("i_repair_expense_hint", { amount: draftAmount })}</div>\n            </label>\n'],
     [vendorDisplay.join('\n'), vendorDisplay.slice(6, 10).map(line => line.slice(2)).join('\n')],
   ]) {
@@ -97,6 +142,10 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     "import { loadProxyAcceptanceContext } from \"@/server/b119-vendor-acceptance\";\nimport { VendorAcceptanceHost } from \"@/components/v3/m/tickets/vendor-acceptance-host\";\n",
     "  // B-119 B3 (MGT-152-AC4): vendor_proxy_acceptance + brand_v3; the SQL context read owns admission and eligibility.\n  const proxyAcceptance = relay && canWrite && session.kind===\"staff\" && [\"admin\",\"manager\"].includes(session.role??\"\")\n    ? await loadProxyAcceptanceContext(session, ticket.id).catch((error: unknown) => {\n      console.error(\"b119: proxy acceptance context unavailable\", error instanceof Error ? error.message : \"unknown\");\n      return null;\n    }) : null;\n",
     "        {proxyAcceptance?.eligible ? <VendorAcceptanceHost key={`${ticket.id}:${proxyAcceptance.jobId}`} ticketId={ticket.id} jobId={proxyAcceptance.jobId}\n          vendorName={proxyAcceptance.vendorName} place={displaySampleName(ticket.place)} /> : null}\n",
+    // Brand 4.0: one line behind the company's switch, after every read; the page below it is untouched.
+    // Spec-Change: MGT-218-AC5, that page gets the booked cost too.
+    'import { StaffRepairRouteV4 } from "@/components/v4/staff-repair-route";\nimport { pageBrandV4 } from "@/server/brand-v4";\n',
+    '  // Brand 4.0: the same reads, drawn by its own page.\n  if (relay && await pageBrandV4(session.orgId)) return <StaffRepairRouteV4 session={session} query={query} canWrite={canWrite} canPost={canPost}\n    read={{ detail, relay, dispatch, uploadRecovery, savedExpense, booked, reopenOffer, visitRead, lineNote, reopenedNotes, visitNotice, documents, estimates, approvalNotes, estimateAnswer, proxyAcceptance }} />;\n',
     // Spec-Change: MGT-205-AC8 (CoS 2026-12-22): a reopened repair says who has to choose the visit times again; brand_v3 staff only.
     // An answer whose author has left is no choice any more, so the page needs no rule of its own for it.
     'import { VisitAgainCard } from "@/components/v3/m/tickets/visit-again";\n',

@@ -8,12 +8,15 @@ import { createPhoneAgreementController,type PhoneAgreementScope } from "./vendo
 /** Whom staff called and when that tenant is home, asked in the same form and saved with the time (MGT-205-AC13). The words come
  * from the staff page: `refused` is the sentence for each reason the server gives, `changed` when the repair, the visit or who lives
  * there is not what the page showed, `failed` for anything else. The form stays open with what was entered. */
-export type PhoneAgreementAsk={tenants:readonly {contactId:string;name:string}[];kinds:readonly {kind:SlotKind;label:string}[];
- which:string;when:string;refused:Readonly<Record<string,string>>;changed:string;failed:string};
-export function PhoneAgreementDialog({scope,timezone,slots:known,nowIso,prefill,subject,disabled=false,onOpenChange,ask,initialOpen=false}:{
+export type PhoneAgreementAsk=PhoneAgreementWords&{tenants:readonly {contactId:string;name:string}[];kinds:readonly {kind:SlotKind;label:string}[];
+ which:string;when:string};
+export type PhoneAgreementWords={refused:Readonly<Record<string,string>>;changed:string;failed:string};
+export function PhoneAgreementDialog({scope,timezone,slots:known,nowIso,prefill,subject,disabled=false,onOpenChange,ask,words=ask,initialOpen=false}:{
  /** slots: the tenant's times. With `ask` they aren't known yet: every time is offered, and nothing is ticked. */
  scope:PhoneAgreementScope;timezone:string;slots:readonly SlotKind[];nowIso:string;
  prefill?:{day:string;time:string}|null;subject?:string;disabled?:boolean;onOpenChange?:(opened:boolean)=>void;ask?:PhoneAgreementAsk;initialOpen?:boolean;
+ /** Staff pages: a refused time is said in the open form, which keeps what was typed. Without them the page is read again. */
+ words?:PhoneAgreementWords;
 }){
  const only=ask?.tenants.length===1?ask.tenants[0].contactId:"";
  const [said,setSaid]=useState<readonly SlotKind[]>([]),[tenant,setTenant]=useState(only);
@@ -41,12 +44,12 @@ export function PhoneAgreementDialog({scope,timezone,slots:known,nowIso,prefill,
   if(!valid||!start||busy)return;
   const active=ctl.current??(ctl.current=createPhoneAgreementController({
    fetch:(a,b)=>globalThis.fetch(a,b),onRecorded:()=>scope.type==="vendor"?window.location.assign(`/v/${encodeURIComponent(scope.token)}?visit=sent`):window.location.reload(),
-   onConflict:()=>ask?setNote(ask.changed):window.location.reload(),...(ask?{onRefused:(reason:string)=>setNote(ask.refused[reason]??ask.failed)}:{}),
+   onConflict:()=>words?setNote(words.changed):window.location.reload(),...(words?{onRefused:(reason:string)=>setNote(words.refused[reason]??words.failed)}:{}),
   }));
   setBusy(true);setFailed(false);setNote(null);
   const result=await active.submit(scope,start,confirmed,ask?{contactId:tenant,slots:said}:undefined);
   setBusy(false);setLocked(active.pending);
-  if(ask&&result==="invalid")setNote(copy.invalid);
+  if(words&&result==="invalid")setNote(copy.invalid);
   else if(result==="invalid"||result==="retry")setFailed(true);
  }
  return <>
@@ -76,7 +79,7 @@ export function PhoneAgreementDialog({scope,timezone,slots:known,nowIso,prefill,
      </fieldset>:null}
      <label className="b095-phone-confirm"><input type="checkbox" checked={confirmed} disabled={blocked}
       onChange={e=>setConfirmed(e.target.checked)} /> {copy.phoneConfirm}</label>
-     {note??(failed?ask?.failed??copy.unavailable:null)?<p role="alert">{note??ask?.failed??copy.unavailable}</p>:null}
+     {note??(failed?words?.failed??copy.unavailable:null)?<p role="alert">{note??words?.failed??copy.unavailable}</p>:null}
      <div className="b095-phone-actions">
       <button type="button" className="v-case-text" disabled={blocked} onClick={()=>{if(blocked||ctl.current?.pending)return;setOpened(false);onOpenChange?.(false);}}>{copy.cancel}</button>
       <button type="submit" className="v-token-primary" disabled={!valid||busy}>{failed?copy.retry:copy.phoneSave}</button>

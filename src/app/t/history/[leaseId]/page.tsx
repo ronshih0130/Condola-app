@@ -11,6 +11,7 @@ import { signedPdfUploadedAt } from '@/server/paper-lease-history-time';
 import { makeT } from '@/i18n';
 import { ErrorBanner } from '@/components/ui';
 import { EndedLeaseLabel, EndedLeaseOwnReports, EndedLeasePay, EndedLeasePayV3 } from '@/components/ended-lease-pay';
+import { TenantSettlementEntry } from '@/components/v3/topup/entry';
 import { NotificationContextLine, NotificationStyles } from '@/components/v3/notifications/notifications';
 import { readNotificationContext } from '@/lib/notification-context';
 import { ownerPrivacy } from '@/server/auth';
@@ -54,6 +55,7 @@ export default async function TenantHistoryDetail({ params, searchParams }: { pa
     {!bodyV3 && !ownReports && <ErrorBanner t={makeT(session.locale)} error={error} />}
     {hidden ? (ownReports && <EndedLeaseOwnReports session={session} leaseId={leaseId} data={ownReports} cursor={cursor} selectedReport={reportId} withdraw={query.withdraw} errorKey={error} />) : payments?.state === 'unavailable' || due?.state === 'unavailable' ? <p role="status">{tenantPaymentHistoryCopy(session.locale).unavailable}</p> : bodyV3 && result.state === 'ready' ? <EndedLeasePayV3 session={session} leaseId={leaseId} company={(await ownerPrivacy(session.orgId)).name} params={query}
       place={[result.lease.propertyLabel, result.lease.unitLabel, result.lease.roomLabel].filter(Boolean).join(' ')} /> : payments?.state === 'ready' ? <>{open ? <EndedLeasePay session={session} leaseId={leaseId} due={open} bill={<TenantBillSummary data={payments} locale={session.locale} showLines />} /> : <TenantBillSummary data={payments} locale={session.locale} />}<TenantPaymentHistory data={payments} locale={session.locale} pathname={`/t/history/${leaseId}`} cursor={cursor} selectedReport={reportId} allowReport={false} /></> : open ? <EndedLeasePay session={session} leaseId={leaseId} due={open} bill={null} /> : null}
+    {v3 && <TenantSettlementEntry session={session} leaseId={leaseId} />}
     <h2>{t.papers}</h2>{result.pdfAvailability === 'unavailable' ? <p>{t.papersUnavailable}</p> : result.pdfs.length === 0 ? <p>{t.noPapers}</p> : <ul>{result.pdfs.map(pdf => { const uploaded = signedPdfUploadedAt(pdf.uploadedAt, session.locale, session.calendar); return <li key={pdf.id}>{pdf.current ? t.current : t.prior} — {t.uploaded}{session.locale === "zh-TW" ? "：" : ": "}<time dateTime={pdf.uploadedAt}>{uploaded?.label ?? t.papersUnavailable}</time> — <Link href={`/t/history/${result.lease.leaseId}/signed/${pdf.id}`}>{t.download}</Link></li>; })}</ul>}
   </>}</main>;
 }

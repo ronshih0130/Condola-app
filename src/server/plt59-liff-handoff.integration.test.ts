@@ -8,7 +8,7 @@ import { Client } from "pg";
 import { shownTerms } from "./shown-terms";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
-import { phoneInvitation, seedPhoneTenant } from "./test-phone-tenant";
+import { phoneInvitation, seedPhoneTenant, seedPhoneOwner } from "./test-phone-tenant";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
@@ -19,7 +19,7 @@ import { handoffHash } from "./line/invite-handoff";
 import { createUnifiedLiffHandlers, unifiedEntryAdmission } from "./line/entry";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { makeT } from "../i18n";
-import { DEMO_PASSWORD } from "./demo-password";
+import { connectLine } from "./line/test-connect-line";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const origin = "https://app.condola.app", previousEnv = { ...process.env };
@@ -393,12 +393,9 @@ test("redemption reaches ordinary NEW join; verified same-subject replay after j
  const replay = await result(await open(code)); assert.deepEqual(replay, { kind: "home", orgId: ORG_ID });
 });
 test("existing verified subject for another principal cannot bind or establish an invite session", async () => {
- // Establish an ordinary prior binding with the fixture account via its existing legacy password path.
+ // Establish an ordinary prior binding with the fixture account.
  await db.query("UPDATE contacts SET user_id=$2,email=(SELECT email FROM auth.users WHERE id=$2) WHERE id=$1", [contact, USERS.tenant]);
- await flag(false); const f = await invite();
- const legacy = await result(await mint(f.token), 201);
- assert.equal((await handlers.accept(req("/api/line/invites/accept", { flow: legacy.flow, idToken: jwt(), password: DEMO_PASSWORD, consentTextKey: "line.binding.v1" }))).status, 200);
- await flag(true);
+ await connectLine(db, handlers, { user: USERS.tenant, org: ORG_ID, contact, idToken: jwt() });
  // A distinct invited principal must still go through ordinary conflict/refusal logic.
  contact = (await db.query("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant", [ORG_ID, USERS.tenant2])).rows[0].id;
  lease = (await db.query("SELECT lease_id FROM lease_parties WHERE org_id=$1 AND contact_id=$2 AND role='primary'", [ORG_ID, contact])).rows[0].lease_id;
@@ -783,4 +780,28 @@ test("PLT-75 AC3 another website opening the callback cannot use up the invitati
  assert.equal(exchanges, 1);
  assert.equal((await db.query("SELECT return_seal IS NULL AS cleared FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0].cleared, true);
  assert.ok(genuine.headers.getSetCookie().some(value => value.startsWith(phoneCookieNames(p.slot).recovery + "=")), "the way back is renewed too");
+});
+
+test("PLT-74-AC2 an owner's invitation opens in LINE as a tenant's does: one card, the join, and the way home afterwards", async () => {
+ const owner = await seedPhoneOwner(db), code = await codeFrom(owner.token), opened = await result(await open(code));
+ assert.deepEqual([opened.kind, opened.portal], ["flow", "owner"]);
+ // The role is the attempt's own: on the tenant's address there is nothing.
+ assert.equal((await createUnifiedLiffHandlers().POST(req("/api/line/entry", { query: "?portal=tenant&flow=" + opened.flow }))).status, 404);
+ const card = await result(await createUnifiedLiffHandlers().POST(req("/api/line/entry", { query: "?portal=owner&flow=" + opened.flow })));
+ assert.match(card.panel, /plt59-line-new/); assert.match(card.panel, /屋主/);
+ const accepted = await handlers.accept(req("/api/line/invites/accept", { flow: opened.flow, consentTextKey: "line.binding.v1", portalConsent: "true", shownTerms: await shownTerms() }));
+ assert.equal((await result(accepted)).next, "/o/statements");
+ assert.deepEqual(await result(await open(code)), { kind: "home", orgId: ORG_ID, portal: "owner" });
+});
+test("PLT-74-AC5 LINE is turned off for owners while the page is open in LINE: this browser is sent to the company, another one learns nothing", async () => {
+ const owner = await seedPhoneOwner(db), opened = await result(await open(await codeFrom(owner.token)));
+ await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"line_owner_portal\":false}'::jsonb WHERE id=$1", [ORG_ID]);
+ const page = () => createUnifiedLiffHandlers().POST(req("/api/line/entry", { query: "?portal=owner&flow=" + opened.flow }));
+ const mine = await result(await page()), company = (await db.query("SELECT name FROM organizations WHERE id=$1", [ORG_ID])).rows[0].name as string;
+ assert.ok(mine.panel.includes(`<p id="line-status" role="status">請聯絡${company}。</p>`), mine.panel);
+ assert.doesNotMatch(mine.panel, /<form|<button/);
+ browser = randomProof(); csrf = randomProof();
+ const other = await page();
+ assert.equal(other.status, 404); assert.ok(!(await other.text()).includes(company));
+ assert.equal((await db.query("SELECT status FROM invitations WHERE id=$1", [owner.id])).rows[0].status, "pending");
 });

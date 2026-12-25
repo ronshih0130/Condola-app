@@ -20,7 +20,9 @@ export async function vendorLineEntryEnabled(token: string, match = false): Prom
    if (!pinned) return false;
    await channelOn(c, pinned.org_id, "vendor");
    await vendorScopeOn(c, hash, pinned.org_id, match);
-   if (match && !(await c.query("SELECT app.b101_enabled($1,$2) enabled", [pinned.org_id, brandV2Enabled()])).rows[0].enabled) return false;
+   // VEN-33-AC7: a link from before the last cancelled connection never leads to a new one.
+   if (match && !(await c.query(`SELECT app.b101_enabled($1,$2) AND NOT EXISTS(SELECT 1 FROM repair_vendor_jobs j WHERE j.token_hash=$3
+     AND app.ven33_link_too_old(j.org_id,j.vendor_contact_id,j.created_at)) AS enabled`, [pinned.org_id, brandV2Enabled(), hash])).rows[0].enabled) return false;
    return true;
   });
  } catch { return false; }
