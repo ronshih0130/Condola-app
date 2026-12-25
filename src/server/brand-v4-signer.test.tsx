@@ -18,7 +18,7 @@ const never = async () => { throw new Error("nothing is sent by drawing"); };
 const actions = { email: never, step: never, sign: never } as unknown as SignerActions3;
 const base = { caseId: "00000000-0000-4000-8000-000000000001", versionId: "00000000-0000-4000-8000-000000000002", leaseId: "00000000-0000-4000-8000-000000000003",
   company: "測試管理公司", timezone: "Asia/Taipei", place: "測試公寓 4B", maskedEmail: "c***@example.com", versionStatus: "sent", digest: "digest", status: "pending_consent",
-  identityMethods: ["email"], signBy: "2027-01-21T16:00:00.000Z", halted: null, expired: false, pages: 8, secondsUntilResend: 0, emailAvailable: true, canRequestCode: true,
+  identityMethods: ["email"], signBy: "2027-01-21T16:00:00.000Z", halted: null, expired: false, pages: null, secondsUntilResend: 0, emailAvailable: true, canRequestCode: true,
   challengeExpiresAt: null, retryAt: null, remainingResends: 5, resendsLeftToday: 5, documentCheckPending: false, challenge: null, identityFailed: false,
   identityAvailable: { email: true, line: false }, tenantName: null } as unknown as SignerView3;
 const challenge = { issuedAt: "2026-11-24T00:00:00Z", expiresAt: "2026-11-24T00:10:00Z" };
@@ -26,7 +26,7 @@ const draw = (patch: Partial<SignerView3> = {}, party: "t" | "o" | "m" = "t") =>
 
 const steps: [Partial<SignerView3>, number, string, string][] = [
   [{}, 1, "同意並開始簽署", "不同意，改為紙本簽約"], [{ status: "pending_identity", challenge }, 2, "確認", "驗證碼已寄至 c***@example.com，請於 10 分鐘內輸入。"],
-  [{ status: "pending_review" }, 3, "已閱讀，下一步", "共 8 頁，請閱讀至最後一頁。"], [{ status: "pending_signature" }, 4, "完成簽署", "送出後無法修改。"]];
+  [{ status: "pending_review", pages: 8 }, 3, "已閱讀，下一步", "共 8 頁，請閱讀至最後一頁。"], [{ status: "pending_signature" }, 4, "完成簽署", "送出後無法修改。"]];
 for (const party of ["t", "o", "m"] as const) test(`${party}: four steps, each with its number, its sentence and one solid button`, () => {
   for (const [patch, step, button, words] of steps) {
     const page = draw(patch, party);
@@ -86,6 +86,12 @@ test("the tenant's home: signing leads with the solid button while there is no b
   const waits = html(<TenantSigningV4 view={{ ...base, status: "completed", waitingFor: "company" } as never} lead locale="zh-TW" />);
   assert.match(waits, /<h1[^>]*>你已完成簽署，正在等待公司簽署。.*第一張帳單會顯示在這裡/); assert.doesNotMatch(waits, /前往簽署/);
   assert.match(html(<TenantSigningV4 view={{ ...base, needsIdPhotos: true } as never} lead locale="zh-TW" />), /href="\/t\/id">開始拍攝/);
+});
+test("the pages are counted for the reading step only: without a count nothing can be read, or passed as read", () => {
+  for (const party of ["t", "o", "m"] as const) {
+    assert.match(draw({ status: "pending_review", pages: 8 }, party), /已閱讀，下一步/);
+    const page = draw({ status: "pending_review", pages: null }, party); assert.match(page, /步驟 3／4/); assert.doesNotMatch(page, /已閱讀，下一步|共 .*頁|null/);
+  }
 });
 test("the deadline is the day itself, not the moment after it", () => {
   assert.equal(signingDay4("2027-01-21T16:00:00.000Z", "Asia/Taipei"), "2027/1/21"); assert.equal(signingDay4(null, "Asia/Taipei"), ""); assert.equal(slashDay("2026-12-03"), "2026/12/3"); assert.equal(slashDay("12/23"), "12/23");

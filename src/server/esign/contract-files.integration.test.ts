@@ -76,12 +76,13 @@ async function person(name: string, kind: Session["kind"], role: Session["role"]
     environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent: buildStoredConsent("reconsent") };
 }
 /** A lease with two tenants, its property's owner, and the colleague who signs for the company. */
-async function lease() {
-  const property = randomUUID(), unit = randomUUID(), id = randomUUID();
+async function lease(roomLabel?: string) {
+  const property = randomUUID(), unit = randomUUID(), id = randomUUID(), room = roomLabel ? randomUUID() : null;
   await query("INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'信義路','TW','TWD','Asia/Taipei')", [property, ORG_ID]);
   await query("INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'2 樓')", [unit, ORG_ID, property]);
-  await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor)
-    VALUES($1,$2,$3,$4,$4,'pending_signature',current_date,current_date+365,'TWD',0,0)`, [id, ORG_ID, property, unit]);
+  if (room) await query("INSERT INTO rooms(id,org_id,unit_id,label,room_type) VALUES($1,$2,$3,$4,'suite')", [room, ORG_ID, unit, roomLabel]);
+  await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,target_room_id,status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor)
+    VALUES($1,$2,$3,$4,$5,$6,'pending_signature',current_date,current_date+365,'TWD',0,0)`, [id, ORG_ID, property, unit, room ? null : unit, room]);
   const contact = async (s: Session) => {
     const contactId = randomUUID();
     await query("INSERT INTO contacts(id,org_id,user_id,email,is_owner,is_tenant,display_name) VALUES($1,$2,$3,$4,$5,$6,$7)",
@@ -299,6 +300,8 @@ test("a damaged file is refused wherever it is shown or delivered, and nothing i
   // Brand 4.0's owner page names the home and the whole day.
   const kept = await signerUi.ownerLeaseFilesUI3(signed.owner, { leaseId: signed.id }, ownerDeps), today = (await query<{ d: string }>("SELECT to_char(now() AT TIME ZONE timezone,'YYYY-MM-DD') AS d FROM organizations WHERE id=$1", [ORG_ID])).rows[0].d;
   assert.equal(kept?.place, "信義路 2 樓"); assert.equal(kept?.signedOn, today); assert.equal(kept?.signedDate, today.slice(5).replace("-", "/"));
+  const oneRoom = await lease("201"), unsigned = await signerUi.ownerLeaseFilesUI3(oneRoom.owner, { leaseId: oneRoom.id }, ownerDeps);
+  assert.equal(unsigned?.place, "信義路 2 樓 201"); assert.equal(unsigned?.signedOn, null);
   await replaceFile(z, "final_pdf_bytes", UNREADABLE);
   for (const s of [signed.tenants[0], signed.company]) await assert.rejects(content.pdf(s, z.caseId, z.versionId, true), "the signed file");
   await assert.rejects(flow.ownerFinalPdf(signed.owner, signed.id, z.caseId, z.versionId), "the owner's signed file");
