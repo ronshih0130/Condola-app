@@ -247,9 +247,10 @@ export const tenantRoomAssociationSql = (directory: boolean) => `
           AND (u.rental_mode='whole_unit' OR r.id IS NOT NULL)
           AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.org_id=u.org_id AND ${leaseHoldsHomeSql("l")}
             AND (l.target_room_id=r.id OR l.target_unit_id=u.id OR (r.id IS NULL AND l.unit_id=u.id)))
-          -- Whoever still has a lease here is the present tenant, not the next one.
+          -- Whoever still has a lease for this room or the whole unit is the present tenant, not the next one. One for another room says nothing.
           AND NOT EXISTS (SELECT 1 FROM lease_parties lp JOIN leases l ON l.org_id=lp.org_id AND l.id=lp.lease_id
-            WHERE lp.org_id=$1 AND lp.contact_id=$2 AND l.unit_id=u.id AND l.status NOT IN ('ended','terminated','cancelled'))
+            WHERE lp.org_id=$1 AND lp.contact_id=$2 AND l.status NOT IN ('ended','terminated','cancelled')
+              AND (l.target_room_id=r.id OR l.target_unit_id=u.id OR (r.id IS NULL AND l.unit_id=u.id)))
       ), associations AS (
         SELECT t.id,t.place,t.timezone,t.leaving,i.created_at AS at
         FROM invitations i JOIN targets t ON t.id=coalesce(i.target_room_id,i.target_unit_id)

@@ -36,6 +36,7 @@ import { readNextTenant } from "./next-tenant";
 import { hashInviteToken, issuePortalInvite } from "./portal-invite";
 import { vacantRooms } from "./queries";
 import { readRoomInviteState } from "./room-invite";
+import { resetAndSeed } from "./seed";
 import { sessionTokenHash } from "./session";
 import { insertTestAuthSession } from "./test-auth-session";
 import { inRequest } from "./test-request-cache";
@@ -58,7 +59,8 @@ test.before(async () => {
   await query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true,"room_invite_v1":true,"esign":false}' WHERE id=ANY($1::uuid[])`, [[ORG_ID, ORG2_ID]]);
   today = (await one<{ d: string }>("SELECT (now() AT TIME ZONE 'Asia/Taipei')::date::text AS d")).d;
 });
-test.after(async () => { mock.restoreAll(); runtime.React = previousReact; await cleanup?.(); });
+// The homes made here share one name; the next file in this database starts from the seed.
+test.after(async () => { mock.restoreAll(); runtime.React = previousReact; await cleanup?.(); await resetAndSeed(); });
 
 type Home = { property: string; unit: string; id: string; kind: "room" | "whole_unit" };
 async function home(kind: Home["kind"] = "room"): Promise<Home> {
@@ -171,6 +173,23 @@ test("a tenant who lived there before isn't the next one, and a draft for somebo
   await query("INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$4,'draft',$5,'2034-01-01','TWD',1)", [ORG_ID, at.property, at.unit, at.id, days(today, 11)]);
   assert.equal(await next(at), null);
   await assert.rejects(invite(at), refused("errors.portalMismatch"));
+});
+
+test("a housemate who isn't on the lease and somebody invited 900 days ago are listed, and another person can still be invited", async t => {
+  allowTestMail(t);
+  const at = await home(), now = await present(at, days(today, 12)), user = randomUUID();
+  await query("INSERT INTO auth.users(id,email,role,aud,last_sign_in_at) VALUES($1,$2,'authenticated','authenticated',now())", [user, `${user}@example.invalid`]);
+  const mate = (await one("INSERT INTO contacts(org_id,user_id,is_tenant,display_name) VALUES($1,$2,true,'一起住的人') RETURNING id::text", [ORG_ID, user])).id;
+  await query("INSERT INTO app.unit_bindings(org_id,unit_id,room_id,contact_id,user_id,line_identity_hash,status) VALUES($1,$2,$3,$4,$5,$6,'pending')", [ORG_ID, at.unit, at.id, mate, user, randomUUID()]);
+  const old = await invite(at, "很久以前的人"); assert.equal((await web(old)).ok, true);
+  await query("UPDATE invitations SET created_at=now()-interval '900 days',accepted_at=now()-interval '900 days' WHERE id=$1", [old.id]);
+  const people = async () => (await next(at))!.people.map(p => [p.contactId, p.state]).sort();
+  assert.deepEqual(await people(), [[mate, "joined"], [old.contact, "joined"]].sort());
+  // Both ways that stay on the page work: the invitation, and a lease for somebody else.
+  const sent = await invite(at);
+  assert.deepEqual(await people(), [[mate, "joined"], [old.contact, "joined"], [sent.contact, "pending"]].sort());
+  assert.equal((await web(sent)).ok, true); await lease(at, sent.contact, days(today, 13));
+  assert.equal(await next(at), null); assert.equal(await row(now.people[0]), null);
 });
 
 async function member(role: NonNullable<Session["role"]>, org = ORG_ID): Promise<Session> {

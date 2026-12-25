@@ -169,6 +169,26 @@ test("a tenant who joined a room whose present tenant has a recorded move-out da
   assert.equal(await step({ person: coming.id }), null, "the day is removed again");
 });
 
+test("changing rooms inside one unit: a running lease for room A doesn't answer for room B, on 今天 and on the tenant's page", async () => {
+  const a = await room(), mover = await tenant("換房的租客", true), page = () => inRequest(() => tenantPageInviteV3(admin, mover.id)).then(read => read?.targetId ?? null);
+  const b = { ...a, id: await one("INSERT INTO rooms(org_id,unit_id,label) VALUES($1,$2,'B 室') RETURNING id::text", [ORG_ID, a.unit]) };
+  const old = await lease([mover], "active", "fully_signed", "300 days", a);
+  await query("UPDATE leases SET created_at=now()-interval '300 days',start_date='2025-01-01',end_date='2033-01-01' WHERE id=$1", [old]);
+  await invite(mover, { room: b.id }, "accepted");
+  for (const day of [null, "2032-06-30"]) {
+    await query("UPDATE leases SET moved_out_on=$2 WHERE id=$1", [old, day]);
+    const rows = await steps(); assert.ok(typeof rows !== "string");
+    assert.deepEqual(rows.filter(x => x.contactId === mover.id).map(x => [x.kind, x.targetId, x.room]), [["create", b.id, "B 室"]], `room B, move-out day of A: ${day}`);
+    assert.equal(await page(), b.id);
+  }
+  // Their own room, and a lease for the whole unit: whoever still has one there is not the next tenant.
+  await query("UPDATE invitations SET target_room_id=$2 WHERE contact_id=$1", [mover.id, a.id]);
+  assert.equal(await step({ person: mover.id }), null); assert.equal(await page(), null);
+  await query("UPDATE invitations SET target_room_id=$2 WHERE contact_id=$1", [mover.id, b.id]);
+  await query("UPDATE leases SET target_room_id=NULL,target_unit_id=unit_id WHERE id=$1", [old]);
+  assert.equal(await step({ person: mover.id }), null); assert.equal(await page(), null);
+});
+
 test("whether a tenant joined after their last lease ended goes by the property's own calendar, on 今天 and on the tenant's page", async () => {
   // 20:00 UTC on 10 November: still the 10th in Los Angeles, already the 11th in Taipei. The last lease ended on the 10th.
   for (const [zone, again] of [["America/Los_Angeles", false], ["Asia/Taipei", true]] as const) {

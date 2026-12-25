@@ -77,10 +77,12 @@ export const LEASE_STEPS_SQL = `WITH recorded AS MATERIALIZED (
        AND (u.rental_mode='whole_unit' OR r.id IS NOT NULL)
        AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.org_id=u.org_id AND l.unit_id=u.id AND ${leaseHoldsHomeSql("l")}
          AND (r.id IS NULL OR l.target_room_id=r.id OR l.target_unit_id=u.id))
-       -- A lease made for them here since they joined answers this row, also once it is cancelled or over (AC2). Nor for whoever still has one here.
+       -- A lease made for them here since they joined answers this row, also once it is cancelled or over (AC2). Nor for whoever still
+       -- has one for this room or the whole unit; one for another room of the unit says nothing, they may be changing rooms.
        AND NOT EXISTS (SELECT 1 FROM lease_parties lp JOIN leases l ON l.id=lp.lease_id AND l.org_id=lp.org_id
          WHERE lp.org_id=$1 AND lp.contact_id=c.id AND (
-           l.unit_id=u.id AND (a.at IS NULL OR l.created_at>=a.at OR l.status NOT IN ('ended','terminated','cancelled'))
+           l.unit_id=u.id AND (a.at IS NULL OR l.created_at>=a.at)
+           OR l.unit_id=u.id AND (r.id IS NULL OR l.target_room_id=r.id OR l.target_unit_id=u.id) AND l.status NOT IN ('ended','terminated','cancelled')
            OR l.unit_id=u.id AND (r.id IS NULL OR l.target_room_id IS NULL OR l.target_room_id=r.id) AND l.status IN ('ended','terminated') AND coalesce((a.at AT TIME ZONE p.timezone)::date
              <= coalesce(l.moved_out_on,l.terminated_on,l.end_date), true)))
      ORDER BY a.contact_id, a.unit_id, a.at DESC NULLS LAST)

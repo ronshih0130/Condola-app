@@ -115,7 +115,7 @@ test("host: 4.0 only with the switch on, for loading, the page and both kinds of
   assert.deepEqual(await draw(false, "space"), [Mgt178RoomError]); assert.deepEqual(await draw(true, "space"), [RoomErrorV4]);
 });
 
-test("the next tenant, while the present one has a recorded move-out day: invite, or who was invited or joined with 「建立租約」, in both looks", () => {
+test("the next tenant, while the present one has a recorded move-out day: invite, and who was invited or joined with 「建立租約」, in both looks", () => {
   const people = (state?: "pending" | "joined") => ({ model: { next: { callingCode: "+886", people: state ? [{ contactId: "c1", name: "下一位", state, tenantPage: true }] : [] } } });
   for (const look of [v3, v4]) {
     const part = (over: Over) => { const out = look(over), at = out.indexOf('data-testid="next-tenant"'); return at < 0 ? null : out.slice(at, out.indexOf("</section>", at)); };
@@ -125,7 +125,8 @@ test("the next tenant, while the present one has a recorded move-out day: invite
     for (const [state, words] of [["pending", "已邀請・尚未加入"], ["joined", "已加入・尚未建立租約"]] as const) {
       const out = part(people(state))!;
       assert.ok(out.includes(`下一位・${words}`)); assert.match(out, /href="\/m\/leases\/new\?roomId=r1&amp;tenantId=c1"[^>]*>建立租約</); assert.match(out, /href="\/m\/tenants\/c1"/);
-      assert.doesNotMatch(out, /mgt172-room-invite-open/, "one person at a time, as in the room's row");
+      // Whoever is listed need not be the next tenant: a housemate who joined through the room's link, or an old invitation.
+      assert.match(out, /邀請租客/); assert.match(out, /href="\/m\/leases\/new\?roomId=r1"[^>]*>建立租約</, "and a lease for somebody else");
     }
   }
 });
