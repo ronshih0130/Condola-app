@@ -102,7 +102,7 @@ export type Mgt180Urgent = { kind: "overdue" | "reported" | "inviteFailed" | "re
  * The whole sentence is the link; on the target tab the fragment scrolls to the row.
  */
 export function mgt180LineTwo(input: { leaseId: string; role: Mgt180Role; room: string;
-  lease: Pick<Mgt180Lease, "status" | "startDate" | "propertyToday">; bills: Pick<Mgt180Bill, "month" | "status">[];
+  lease: Pick<Mgt180Lease, "status" | "startDate" | "propertyToday"> & Partial<Pick<Mgt180Lease, "terminatedOn" | "movedOutOn">>; bills: Pick<Mgt180Bill, "month" | "status">[];
   failedInvites: string[]; renewal: { date: string } | null }): Mgt180Urgent | null {
   const { lease, room } = input;
   if (lease.status !== "active") return null;
@@ -119,7 +119,9 @@ export function mgt180LineTwo(input: { leaseId: string; role: Mgt180Role; room: 
     return { kind: "inviteFailed", tone: "danger", text: c.inviteFailed.replace("{房間}", room), href: `${base}?tab=summary#tenant-invite-${input.failedInvites[0]}` };
   }
   const started = !lease.startDate || lease.startDate <= lease.propertyToday;
-  if (started && input.renewal) return { kind: "renewal", tone: "warn", text: c.renewal.replace("{房間}", room).replace("{date}", input.renewal.date), href: `${base}?tab=renewal` };
+  // Nobody is asked to renew with a tenant who has left (app.b124_lease_ended).
+  const ended = !!lease.terminatedOn || (!!lease.movedOutOn && lease.movedOutOn < lease.propertyToday);
+  if (started && !ended && input.renewal) return { kind: "renewal", tone: "warn", text: c.renewal.replace("{房間}", room).replace("{date}", input.renewal.date), href: `${base}?tab=renewal` };
   return null;
 }
 

@@ -594,6 +594,7 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/components/repair-thread": { RepairThread: stub("repair-thread") },
     // MGT-207: each message with its sender and time, and the line for a shared lease, are not behind the flag; this lease has no conversation and no roommate.
     "@/components/conversation": { ConversationMessages: () => null }, "@/i18n/lanes/brand-v3-messages": {},
+    "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/messages": {},
     "@/server/conversations": { conversationMessages: () => assert.fail("no conversation to read"), sharesLease: async () => false },
     "@/components/line-join-notice": { LineJoinNotice: stub("line-join-notice") },
     "@/components/v3/illustrations": { Illustration: stub("illustration") },
@@ -3284,6 +3285,7 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
  const {makeT}=await import("../i18n");
  const format=await import("./format");
  const money=await import("./money");
+ const utilityPost=await import("./utility-post");
  const zh=j32Copy("zh-TW"),asToday="電費已記入租客本期帳單";
  // MGT-170-AC8: a part names its amount; after registering, the sentence follows where the electricity goes (null: complete bills are off).
  for(const status of ["posted","approved"] as const)for(const [deductedFromDeposit,deductedMinor,goesTo,sentence] of [
@@ -3297,7 +3299,7 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
    "@/i18n/lanes/brand-v3-j32":{j32Copy},"@/i18n":{makeT},"@/i18n/record-archive":{archiveCopy:()=>({})},
    "@/components/ui":{ErrorBanner:noop,PageHeader:noop},"@/server/actions":{actionPrepareUtility:noop,actionVoidUtility:noop},
    "@/server/brand-v2":{brandV2EnabledForOrg:async()=>true},"@/components/utility-confirm":{PendingSubmit:noop,UtilityConfirmForm:()=><span data-testid="synthetic-confirm"/>},
-   "@/components/utility-unit-select":{UtilityUnitSelect:noop},"@/server/format":format,"@/server/money":money,
+   "@/components/utility-unit-select":{UtilityUnitSelect:noop},"@/server/format":format,"@/server/money":money,"@/server/utility-post":utilityPost,
    "@/server/perms":{can:()=>true},"@/server/session":{getSession:async()=>({orgId:ORG,locale:"zh-TW"})},
    // MGT-198 is 3.0 only: outside it the reader gives null and the page shows nothing new.
    "@/components/v3/m/utilities/taipower-form":{TaipowerChoice:noop},"@/components/v3/m/utilities/taipower-panel":{TaipowerPanel:noop},

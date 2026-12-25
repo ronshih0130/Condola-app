@@ -32,6 +32,13 @@ const zh = {
   itemSep: "；",
   electricityNext: "電費度數尚未登記，下期列入",
   electricityChanged: "電費資料已更改，待確認",
+  // MGT-208-AC9 (Design 2026-12-24): the days changed after the electricity was registered.
+  daysCorrect: "電費（{start}–{end}）登記後，搬離日或租約有變更，更正電費登記後才會列入帳單",
+  daysCorrectAsk: "電費（{start}–{end}）登記後，搬離日或租約有變更，請管理員或經理更正電費登記，更正後才會列入帳單",
+  daysDeducted: "電費（{start}–{end}）登記後，搬離日或租約有變更，為避免多收，此次未列入帳單。請先在另一位租客的退租結算按「更正」，移除此筆電費扣款並送出，再由管理員或經理更正電費登記，最後再次更正結算，加入正確的扣款並送出。全部完成前，請勿退還押金",
+  daysBilled: "電費（{start}–{end}）登記後，搬離日或租約有變更，為避免多收，不會列入帳單。另一位租客的電費已開立帳單，因此無法更正。這位租客退租時，可在退租結算按「新增電費扣款」加入",
+  daysAsRegistered: "電費（{start}–{end}）依原登記的 {amount} 列入帳單。登記後搬離日或租約有變更，但已無法更正，此筆無需處理。",
+  correctElectricity: "更正電費登記",
   depositPending: "押金待確認",
   otherPending: "{label}金額待確認",
   otherPendingUnnamed: "其他費用金額待確認",
@@ -48,7 +55,8 @@ const zh = {
   collapse: "收起", notMade: "{n} 份未產生", madeAndLeft: "合計 {n} 份",
   // MGT-170-AC8 (adopted 2026-12-24): 電費登記, a deduction of another amount than the registered one; the sentence after registering.
   deductedPart: "已用押金扣抵 {amount}",
-  registered: { bill: "電費已登記，會列入租客的下一張帳單。", settlement: "電費已登記。租客已登記搬離，請在退租結算處理此筆電費。" },
+  registered: { bill: "電費已登記，會列入租客的下一張帳單。", settlement: "電費已登記。租客已登記搬離，請在退租結算處理此筆電費。",
+    both: "電費已登記。已登記搬離的租客，請在退租結算處理其電費；其他租客的電費會列入下一張帳單。" },
   // Planner refusals without an existing B-008 string (hub c6353784 MGT-169-AC6 amended items 1–8).
   reasons: {
     end_unknown: "租約已結束，但未填寫結束日期。請先在租約補上。",
@@ -85,6 +93,12 @@ const en: typeof zh = {
   itemSep: "; ",
   electricityNext: "electricity readings not registered yet, on the next bill",
   electricityChanged: "electricity details changed, to confirm",
+  daysCorrect: "the move-out date or a lease changed after the electricity for {start}–{end} was registered, so it goes on a bill only after the registration is corrected",
+  daysCorrectAsk: "the move-out date or a lease changed after the electricity for {start}–{end} was registered, so it goes on a bill only after an administrator or property manager corrects the registration",
+  daysDeducted: "the move-out date or a lease changed after the electricity for {start}–{end} was registered. It was left off this bill so that nobody is charged too much. First choose “Correct” in the other tenant's move-out settlement, remove this electricity deduction and send it. Then an administrator or property manager corrects the registration. Finally, correct the settlement again, add the right deduction and send it. Please don't pay out the refund before all of this is done",
+  daysBilled: "the move-out date or a lease changed after the electricity for {start}–{end} was registered. It won't go on a bill, so that nobody is charged too much. Another tenant's part is already on a bill, so the registration can't be corrected. When this tenant moves out, you can add it in their move-out settlement with “Add electricity deduction”",
+  daysAsRegistered: "Electricity for {start}–{end} is billed at the registered {amount}. The move-out date or a lease changed afterwards, but the registration can no longer be corrected. No action is needed.",
+  correctElectricity: "Correct registration",
   depositPending: "security deposit to confirm",
   otherPending: "{label} amount to confirm",
   otherPendingUnnamed: "other charge amount to confirm",
@@ -100,7 +114,8 @@ const en: typeof zh = {
   roundNote: "Amounts are rounded to the dollar.",
   collapse: "Close", notMade: "{n} not generated", madeAndLeft: "Total: {n}",
   deductedPart: "{amount} taken from the security deposit",
-  registered: { bill: "Electricity recorded. It goes on the tenant's next bill.", settlement: "Electricity recorded. The tenant's move-out is recorded, so please handle this electricity in the move-out settlement." },
+  registered: { bill: "Electricity recorded. It goes on the tenant's next bill.", settlement: "Electricity recorded. The tenant's move-out is recorded, so please handle this electricity in the move-out settlement.",
+    both: "Electricity recorded. For tenants whose move-out is recorded, please handle it in the move-out settlement. For all other tenants, it goes on their next bill." },
   reasons: {
     end_unknown: "The lease has ended but has no end date. Add it on the lease first.",
     move_out_unconfirmed: "The planned move-out date has passed and the move-out isn't confirmed. Confirm it on the lease first.",

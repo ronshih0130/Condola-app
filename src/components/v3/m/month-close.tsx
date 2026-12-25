@@ -6,7 +6,7 @@ import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
 import { leftOverCopy } from "@/i18n/lanes/brand-v3-left-over";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
 import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
-import { closeStatus, reconciles, type CloseChecks } from "@/server/b3-month-close";
+import { closeStatus, reconciles, unexplained, type CloseChecks } from "@/server/b3-month-close";
 import { adjacentMoneyMonth, moneyHref } from "@/server/money-page";
 import { holdsClose, missingKey, toConfirm, unreadKey, type ReportProblem } from "@/server/owner-report-problem";
 import { closeLeftText } from "@/server/report-left-over-close";
@@ -158,10 +158,10 @@ export function MonthCloseChecklist({ locale, month, today, checks, left = [], a
           const format = (value: string) => amount(value, total.currency, locale);
           if (reconciles(total)) return total.open === "0" ? null :
             <p key={total.currency}>{translate(copy, "explained", { amount: format(total.open) })}</p>;
-          const gap = BigInt(total.billed) - BigInt(total.confirmed) - BigInt(total.open);
+          const gap = unexplained(total);
           // Design 12/21: 「尚未解釋的差額 NT$X」; a mismatch flagged only by an invoice issue keeps the full breakdown.
           return <p key={total.currency}>{gap !== BigInt(0) ? translate(copy, "unexplained", { amount: format(gap.toString()) }) :
-            <>{total.currency} · {money.due} {format(total.billed)} − {money.confirmed} {format(total.confirmed)} · {t("i_open_balance")} {format(total.open)}</>}</p>;
+            <>{total.currency} · {money.due} {format(total.billed)} − {money.confirmed} {format(total.confirmed)}{BigInt(total.deducted ?? 0) ? ` − ${money.settled} ${format(total.deducted!)}` : ""} · {t("i_open_balance")} {format(total.open)}</>}</p>;
         }))}
     </ul>
     <div className="close-note"><label htmlFor="close-note">{t("i_note")}<span>{copy.optional}</span></label><input id="close-note" name="note" /></div>
