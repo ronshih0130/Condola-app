@@ -155,7 +155,7 @@ test("4.0 簽署: four steps, and stopping takes a second press, at 390 px and o
       assert.deepEqual(ownErrors, []); await own.close();
     });
     await t.test(`${name}: the second press of a double press neither agrees nor stops`, async () => {
-      let shared = 0, covered = 0;
+      let shared = 0, covered = 0, lowest = 0;
       for (const party of ["t", "o", "m"]) {
         const { page, errors } = await open(viewport, party), button = (label: string) => page.getByRole("button", { name: label });
         const agree = button("同意並開始簽署"), object = button("不同意，改為紙本簽約"), go = button("確認改為紙本簽約"), back = button("返回線上簽署");
@@ -171,9 +171,14 @@ test("4.0 簽署: four steps, and stopping takes a second press, at 390 px and o
         // 返回, and the second press at once on 同意: in one place where the two lie over each other (that depends on the machine's fonts), else each on its own.
         const top = Math.max(under.y, over.y), bottom = Math.min(under.y + under.height, over.y + over.height);
         if (party === "t" && name === "desktop") assert.ok(bottom - top > 2, "the two buttons share a place, or this proves nothing");
-        if (bottom - top > 2) { covered++; await page.mouse.dblclick(over.x + over.width / 2, (top + bottom) / 2, { delay: 20 }); }
-        else { await page.mouse.click(over.x + over.width / 2, over.y + over.height / 2); await page.mouse.click(under.x + under.width / 2, under.y + under.height / 2, { delay: 20 }); }
-        await page.waitForTimeout(150); assert.deepEqual(await agree.boundingBox(), under, `${party}: the first press went back, and the second one hit 同意`); assert.deepEqual(await calls(page), [], `${party}: 返回 pressed twice`); await page.waitForTimeout(650);
+        const second = bottom - top > 2 ? [over.x + over.width / 2, (top + bottom) / 2] as const : [under.x + under.width / 2, under.y + under.height / 2] as const;
+        lowest = Math.max(lowest, Math.round(under.y + under.height));
+        if (bottom - top > 2) { covered++; await page.mouse.dblclick(...second, { delay: 20 }); }
+        else { await page.mouse.click(over.x + over.width / 2, over.y + over.height / 2); await page.mouse.click(...second, { delay: 20 }); }
+        await page.waitForTimeout(150); assert.deepEqual(await calls(page), [], `${party}: 返回 pressed twice`);
+        // Null outside the visible part of the page, where a press would hit nothing.
+        assert.equal(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("button")?.textContent, second), "同意並開始簽署", `${party}: the first press went back, and the second one hit 同意`);
+        assert.deepEqual(await agree.boundingBox(), under, `${party}: 同意 stands where it stood`); await page.waitForTimeout(650);
         await object.click();
         // Wherever the buttons are: whatever comes at once is not meant.
         await go.click(); await page.waitForTimeout(150); assert.deepEqual(await calls(page), [], `${party}: 確認 at once after 不同意`);
@@ -181,7 +186,7 @@ test("4.0 簽署: four steps, and stopping takes a second press, at 390 px and o
         await page.waitForTimeout(650); await agree.click(); await button("確認").waitFor(); assert.deepEqual(await calls(page), ["consent", "email"], `${party}: a press of its own agrees`);
         assert.deepEqual(errors, []); await page.close();
       }
-      t.diagnostic(`${name}: 返回 lies under 不同意 for ${shared} and over 同意 for ${covered} of 3 parties`);
+      t.diagnostic(`${name}: 返回 lies under 不同意 for ${shared} and over 同意 for ${covered} of 3 parties; the lowest 同意 pressed ends at ${lowest} of ${viewport.height} px`);
     });
   }
 });
