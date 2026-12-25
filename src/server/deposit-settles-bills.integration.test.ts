@@ -88,6 +88,7 @@ async function raw(x: Home, kind = "staff"): Promise<Raw> {
     return (await client.query<{ r: Raw }>("SELECT app.b011_view($1,$1,'live',$2,$3,$4) AS r", [ORG_ID, staff.sessionId, kind, x.lease])).rows[0].r;
   });
 }
+// Spec-Change: MGT-236-AC3: every deduction typed by hand below says what it is for before it is sent.
 /** 退租結算 of one lease, step by step, as staff do it. */
 async function settlement(x: Home) {
   const opened = await r3moAction(staff, async () => ({ action: "open", form: { requestId: randomUUID(), leaseId: x.lease } }));
@@ -302,7 +303,7 @@ test("a cancelled correction changes nothing, and a bill already settled isn't a
   assert.equal((await stored(rent)).settled, "300000");
   saved(await s.edit({ op: "begin_correction" }));
   assert.equal((await s.take(rent)).ok, false, "taken once already");
-  saved(await s.edit({ op: "save_line", category: "修繕", amountMinor: "5000" })); saved(await s.send());
+  saved(await s.edit({ op: "save_line", category: "修繕", amountMinor: "5000", ownerPart: "company" })); saved(await s.send());
   assert.deepEqual(await stored(rent), { status: "paid", paid: "0", settled: "300000", balance: "0" });
 });
 
@@ -358,7 +359,7 @@ test("a former and a next tenant in the same month: only the former tenant's own
 
 test("a settlement sent earlier with the rent typed by hand changes nothing by itself; 更正 can link it", async () => {
   const x = await home(), rent = await bill(x, [["rent", 300_000]]); await leave(x);
-  const s = await settlement(x); saved(await s.edit({ op: "save_line", category: "逾期未繳的租金", amountMinor: "300000" })); saved(await s.send());
+  const s = await settlement(x); saved(await s.edit({ op: "save_line", category: "逾期未繳的租金", amountMinor: "300000", ownerPart: "company" })); saved(await s.send());
   assert.equal((await stored(rent)).balance, "300000"); assert.equal((await s.row(rent))!.state, "sent_locked");
   saved(await s.edit({ op: "begin_correction" })); const typed = (await raw(x)).draft!.snapshot.lines[0];
   saved(await s.edit({ op: "remove_line", lineId: typed.lineId })); saved(await s.take(rent)); saved(await s.send());
@@ -674,13 +675,13 @@ test("switch unreadable: closed for the page, for adding and for sending, and th
   assert.deepEqual(await raw(x), before, "nothing was written");
   assert.deepEqual(await stored(rent), { status: "open", paid: "0", settled: "0", balance: "300000" });
   // A settlement without a bill doesn't need the switch.
-  saved(await s.edit({ op: "remove_line", lineId: (await s.line(rent)).lineId })); saved(await s.edit({ op: "save_line", category: "清潔費", amountMinor: "80000", note: "" }));
+  saved(await s.edit({ op: "remove_line", lineId: (await s.line(rent)).lineId })); saved(await s.edit({ op: "save_line", category: "清潔費", amountMinor: "80000", note: "", ownerPart: "company" }));
   saved(await finalizeSettlement(staff, { ...await s.target(), ...await s.figures() }, unreadable));
 });
 
 test("switch closed with a bill in the draft: it can't be sent, the draft stays, and without the bill it is sent", async () => {
   const x = await home(), rent = await bill(x, [["rent", 300_000]]); await leave(x);
-  const s = await settlement(x); saved(await s.take(rent)); saved(await s.edit({ op: "save_line", category: "清潔費", amountMinor: "80000", note: "" }));
+  const s = await settlement(x); saved(await s.take(rent)); saved(await s.edit({ op: "save_line", category: "清潔費", amountMinor: "80000", note: "", ownerPart: "company" }));
   const line = await s.line(rent);
   await withSwitch(undefined, true, async () => {
     assert.deepEqual(await shown(x), [[rent, "added"]]);

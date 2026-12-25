@@ -10,6 +10,7 @@ import { receiptAction } from "./b011-receipts";
 import { loadR3mo, r3moAction } from "./b011-r3mo";
 import { closeStatus, monthCloseReadiness } from "./b3-month-close";
 import { query, tx } from "./db";
+import { undoOwnerReport, redoOwnerReport } from "./fixtures/undo-owner-report";
 import { FlowError } from "./errors";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import { ORG_ID, USERS } from "./ids";
@@ -320,7 +321,8 @@ test("MGT-170-AC8 before and after this migration: page and issuing agree or not
   // Spec-Change: the next migration changes two of the same functions, so it is undone first and applied again last (MGT-157-AC9).
   const name = "20261231235845_settlement_electricity_by_hand.sql", next = "20261231235850_deposit_settles_bills.sql", sql = (dir: string, file = name) => readFileSync(`${dir}/${file}`, "utf8");
   const { h, run } = await start("by_reading", "split"), other = await start("by_reading", "split");
-  await db.query(sql("scripts/rollback", next)); await db.query(sql("scripts/rollback"));
+  // Spec-Change: so does the one after it (MGT-236).
+  await undoOwnerReport(db); await db.query(sql("scripts/rollback", next)); await db.query(sql("scripts/rollback"));
   // The old rule: no row in 退租結算. A deduction of the former tenant's share sent then took the next tenant's share out of their bill.
   const g = (await query<{ id: string }>("SELECT id::text FROM app.j32_electricity_registrations WHERE run_id=$1 AND lease_id=$2", [run, h.former])).rows[0].id;
   await query("UPDATE leases SET status='draft' WHERE id=$1", [h.next]);
@@ -344,7 +346,7 @@ test("MGT-170-AC8 before and after this migration: page and issuing agree or not
   assert.equal(await press(h.next, "2026-12", later), "failed");
   assert.deepEqual(await written(), before);
   assert.equal(await press(other.h.next, "2026-11", open), "issued", "a bill without a deduction is the same on both sides");
-  await db.query(sql("supabase/migrations")); await db.query(sql("supabase/migrations", next));
+  await db.query(sql("supabase/migrations")); await db.query(sql("supabase/migrations", next)); await redoOwnerReport(db);
   assert.equal(await issue(h, "2026-12"), "issued");
   assert.deepEqual([await deducted(h), await billed(h.next)], [1000, 200]);
 });

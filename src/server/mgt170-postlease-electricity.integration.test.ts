@@ -4,6 +4,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { scheduleHarness, ORG_ID, USERS, type Who } from "./r34-handover-schedule-fixtures";
 import { ORG2_ID } from "./ids";
+import { undoOwnerReport, redoOwnerReport } from "./fixtures/undo-owner-report";
 import { issueMoveInInvoice } from "./move-in-invoice";
 import { moveInPreview } from "./move-in-preview";
 import { projectPostLeaseElectricity } from "./b011-r3mo-projection";
@@ -796,12 +797,13 @@ test("MGT-170 AC8 the undo brings the reviewed functions back and keeps lines; t
  const texts=async()=>(await h.db.query("SELECT proname,md5(prosrc) AS body,proacl::text AS rights,prosecdef,proconfig FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname IN ('b011_edit_draft','b011_send','j32_postlease_rows','j32_postlease_open','j32_allocation_deducted','j32_postlease_offerable','j32_full_bill_plans','j32_full_bill_plan','j32_next_lease_in_period','j32_replaced_line','b011_view','j32_own_share','j32_changed_days','j32_other_share_settled','j32_replaced_left') AND NOT (proname='b011_send' AND pronargs=11) ORDER BY proname")).rows;
  const {f,o,g,sid}=await split(),a=await byHand(f,sid,g.id,o.revision,"420"),now=await texts();
  assert.equal(now.length,15);
- await h.db.query(sql("scripts/rollback",next));await h.db.query(sql("scripts/rollback"));
+ // Spec-Change: so does the one after it (MGT-236).
+ await undoOwnerReport(h.db);await h.db.query(sql("scripts/rollback",next));await h.db.query(sql("scripts/rollback"));
  const before=await texts();assert.equal(before.length,8);
  for(const old of before){const {body,...rest}=now.find(n=>n.proname===old.proname)!;assert.notEqual(old.body,body);assert.deepEqual({...old,body:undefined},{...rest,body:undefined});}
  assert.deepEqual((await view(f)).postLeaseElectricity,[]);
  assert.equal((await view(f)).draft.snapshot.lines[0].amountMinor,"420");
  assert.equal((await call("b011_send",[randomUUID(),f.lease,sid,a.revision,"0","420",1,"0"])).status,"stale");
- await h.db.query(sql("supabase/migrations"));await h.db.query(sql("supabase/migrations",next));
+ await h.db.query(sql("supabase/migrations"));await h.db.query(sql("supabase/migrations",next));await redoOwnerReport(h.db);
  assert.deepEqual(await texts(),now);
 });

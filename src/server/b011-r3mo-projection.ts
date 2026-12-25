@@ -39,6 +39,8 @@ export type OwnerReport = {
  counts:{lineId:string;months:string[];/** Rent the owner received directly. */direct:boolean;waitingMinor:string}[];
  /** AC12: rent that a correction still has to take back. */
  open:{settlementId:string;ownerId:string;owner:string;property:string;currency:string;minorUnit:number;rentMinor:string;netMinor:string}[];
+ /** Of it, what staff collected from the owner themselves. */
+ collected?:{netMinor:string;on:string;by:string;note:string;currency:string;minorUnit:number}[];
 };
 const text=(x:unknown):string=>{if(typeof x!=='string'||!x)throw Error('Invalid text');return x;};
 const oneOf=<T extends string>(x:unknown,all:readonly T[]):T|null=>{if(x==null)return null;if(!all.includes(x as T))throw Error('Invalid answer');return x as T;};
@@ -51,7 +53,10 @@ export function projectOwnerReport(value:unknown):OwnerReport {
    return {lineId:l.lineId,months,direct:l.direct,waitingMinor:money(l.waitingMinor)};}),
   open:array(r.open).map(raw=>{const o=object(raw);
    if(typeof o.settlementId!=='string'||!isUuid(o.settlementId)||typeof o.ownerId!=='string'||!isUuid(o.ownerId)||!Number.isInteger(o.minorUnit))throw Error('Invalid open rent');
-   return {settlementId:o.settlementId,ownerId:o.ownerId,owner:text(o.owner),property:text(o.property),currency:text(o.currency),minorUnit:o.minorUnit as number,rentMinor:money(o.rentMinor),netMinor:money(o.netMinor)};})};
+   return {settlementId:o.settlementId,ownerId:o.ownerId,owner:text(o.owner),property:text(o.property),currency:text(o.currency),minorUnit:o.minorUnit as number,rentMinor:money(o.rentMinor),netMinor:money(o.netMinor)};}),
+  ...('collected' in r?{collected:array(r.collected).map(raw=>{const p=object(raw),on=text(p.on);
+   if(!/^\d{4}-\d{2}-\d{2}$/.test(on)||typeof p.by!=='string'||!Number.isInteger(p.minorUnit))throw Error('Invalid collected rent');
+   return {netMinor:money(p.netMinor),on,by:p.by,note:text(p.note),currency:text(p.currency),minorUnit:p.minorUnit as number};})}:{})};
 }
 /** A line of the draft whose registration was corrected since: entered by hand, or taken with 「從押金扣」. */
 export type ReplacedElectricity = {lineId:string;byHand:boolean;periodStart:string;periodEnd:string};

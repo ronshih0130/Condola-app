@@ -325,7 +325,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial,collect}:
   }
   /** After 「記錄已收取」: only what is still open is read again, so typed deductions stay. */
   async function openRentAgain(){
-    try{const next=await read(leaseId);if(next.state!=='ready')throw Error('read failed');const report=next.view.ownerReport;setView(v=>v&&v.ownerReport&&report?{...v,ownerReport:{...v.ownerReport,open:report.open}}:v);}catch{setError(true);}
+    try{const next=await read(leaseId);if(next.state!=='ready')throw Error('read failed');const report=next.view.ownerReport;setView(v=>v&&v.ownerReport&&report?{...v,ownerReport:{...v.ownerReport,open:report.open,collected:report.collected}}:v);}catch{setError(true);}
   }
   function evidenceFinish(){lock.current=false;setUploadsPending(false);}
   async function evidenceAttach(command:Extract<R3moCommand,{action:'attach'}>){
@@ -419,6 +419,8 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial,collect}:
       return <div key={row.ownerId}><p>{openRentText({property:displaySampleName(row.property),owner:name,fee:row.rentMinor!==row.netMinor,rent:topupMoney(row.rentMinor,row.currency,row.minorUnit),net,collect:!!collect},'zh-TW')}</p>
         {collect&&<SettleCorrection copy={collectWords} cancel={c.cancel} button={collectWords.recordCollect} ask={collectWords.askCollect.replace('{owner}',()=>name).replace('{amount}',()=>net)} amount={row.netMinor}
           fields={{settlementId:row.settlementId,ownerId:row.ownerId}} today={collect.today} action={collect.action} onDone={()=>void openRentAgain()}/>}</div>;})}</section>}
+    {!!ownerReport?.collected?.length&&<section className="r3mo-card r3mo-electricity" data-testid="r3mo-collected">{ownerReport.collected.map((row,n)=><p className="r3mo-muted" key={n}>{collectWords.collected
+      .replace(/\{(amount|date|name|note)\}/g,(_,key:'amount'|'date'|'name'|'note')=>({amount:topupMoney(row.netMinor,row.currency,row.minorUnit),date:shortDate(row.on),name:row.by,note:row.note})[key])}</p>)}</section>}
     {!!view?.unpaidBills?.length&&<section className="r3mo-card r3mo-electricity" data-testid="r3mo-bills"><h2>{c.unpaidBills}</h2>
       {view.unpaidBills.map(bill=><div className="r3mo-electricity-row" key={bill.invoiceId} data-state={bill.state}><div><b>{billTitle(bill)}</b>
         <div className="r3mo-muted">{amount(bill.amountMinor)} {bill.owed&&<ManagerStatusTag status={billWords.leaseEnded}>{billWords.leaseEnded}</ManagerStatusTag>}</div></div>

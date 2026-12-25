@@ -321,6 +321,17 @@ export async function collectSettledRent(session: Session, input: { settlementId
       [orgId, input.settlementId, input.ownerId, input.netMinor, input.collectedOn, note, input.requestId])), { orgId, environment: session.environment });
 }
 
+/** MGT-236-AC12: the same rent on the page of the owner it is to be taken back from, also when that owner has sold the home. */
+export type OpenOwnerRent = { settlementId: string; leaseId: string; owner: string; property: string; currency: string; rentMinor: string; netMinor: string };
+export async function openRentOf(session: Session, ownerId: string): Promise<OpenOwnerRent[]> {
+  session = await guardEffectiveSession(session, "stmt.view");
+  assertPerm(session, "stmt.view");
+  if (!isUuid(ownerId) || !await brandV3ReadForOrg(session.orgId)) return [];
+  return tx(session.userId, client => withEffectiveReadAuthority(client, session, "stmt.view", () => many<OpenOwnerRent>(client,
+    `SELECT "settlementId"::text, "leaseId"::text, owner, property, currency, "rentMinor", "netMinor" FROM app.deposit_report_open($1,$2,NULL)`, [session.orgId, ownerId])),
+  { orgId: session.orgId, environment: session.environment }, { isolation: "repeatable read", readOnly: true });
+}
+
 /** What the pages show about corrected expenses: app.expense_corrections_overview, by expense. */
 export type CorrectionOverview = {
   reported: string[]; /** AC8n: of these, the months whose report can't be corrected. */ older: string[];

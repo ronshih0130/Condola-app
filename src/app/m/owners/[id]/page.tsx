@@ -25,6 +25,12 @@ import { isUuid } from "@/server/repair-rules";
 import { getSession } from "@/server/session";
 import Link from "@/components/link";
 import { brandV3CustodianCopy } from "@/i18n/lanes/brand-v3-custodian";
+import { openRentText } from "@/i18n/lanes/brand-v3-settled-staff";
+import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
+import { settlementHref } from "@/components/v3/m/money/open-topups";
+import { displaySampleName } from "@/server/sandbox-data";
+import { openRentOf } from "@/server/statement-corrections";
+import { moneyLabel } from "@/server/statement-format";
 
 export const dynamic = "force-dynamic";
 
@@ -54,6 +60,15 @@ export default async function EditOwnerPage({
         <Link className="btn" href={`/m/owners/${encodeURIComponent(owner.id)}/billing`}>{brandV3CustodianCopy(session.locale).billingEntry} ›</Link>
       </nav>
     : null;
+  // MGT-236-AC12: rent that a corrected move-out settlement still has to take back from this owner, also after the home was sold.
+  const openRent = can(session, "stmt.view") ? await openRentOf(session, owner.id).catch(() => null) : [];
+  const toTakeBack = openRent === null ? <p className="card" role="alert">{brandV3OwnerStateCopy(session.locale).error}</p> : openRent.length ? <section className="card" data-testid="owner-open-rent">
+      {openRent.map((row) => {
+        const text = openRentText({ property: displaySampleName(row.property), owner: displaySampleName(row.owner), fee: row.rentMinor !== row.netMinor,
+          rent: moneyLabel(BigInt(row.rentMinor), row.currency, session.locale), net: moneyLabel(BigInt(row.netMinor), row.currency, session.locale) }, session.locale);
+        return <p key={`${row.settlementId}`}>{can(session, "pay.record") ? <Link href={settlementHref(row.leaseId, session.locale)}>{text}</Link> : text}</p>;
+      })}
+    </section> : null;
   // B-005 S2a (R14-OWN-INVITE, R17-*, R20-INVITE-ELSEWHERE-O; MGT-160-AC1…AC6, AC9): under brand_v3 a not-joined owner gets the 3.0 page head,
   // the 「邀請」 card and today's OwnerForm below it. Any other state, or any failure, keeps today's page.
   const card: InviteCardData | null = staffInviter && await brandV3EnabledForOrg(session.orgId).catch(() => false)
@@ -100,7 +115,7 @@ export default async function EditOwnerPage({
             properties={properties.map((property) => ({ id: property.id, name: property.name }))}
             selected={owner.propertyIds}
           />
-          {billing}
+          {toTakeBack}{billing}
         </div>
       </>
     );
@@ -134,7 +149,7 @@ export default async function EditOwnerPage({
           properties={properties.map((property) => ({ id: property.id, name: property.name }))}
           selected={owner.propertyIds}
         />
-        {billing}
+        {toTakeBack}{billing}
       </div>
     </>
   );

@@ -19,7 +19,7 @@ import { OWNER_PARTS, type OwnerPart } from "../lib/owner-report-part";
  * require 'leases.edit' (TS here and SQL); recording refund and top-up money stays pay.record. Readers are unchanged.
  * MGT-107-AC7 as amended: admin and manager open/edit/send; admin, manager and accountant record refunds and top-ups.
  * S1b money and S1c evidence gateways remain behind deposit_settlement; no UI in S1c.
- * Nothing here sends anything, and nothing posts to the ledger or the owner report (Ron PR-071, OQ-11).
+ * Nothing here sends anything, and nothing posts to the ledger (Ron PR-071, OQ-11). What a sent version counts in the owner's report: MGT-236.
  */
 export type DepositSettlementStatus = { enabled: false };
 

@@ -34,10 +34,11 @@ const month = "2032-02";
 const migration = readFileSync("supabase/migrations/20261231234960_mgt185a_deposit_hold.sql", "utf8");
 // MGT-203-AC1 and MGT-170-AC8 changed planners later, so both are undone before MGT-185a and applied again after it.
 // Spec-Change: MGT-157-AC9 changed functions of MGT-170-AC8 after that, so its undo comes first and it is applied last.
-const LATE = "20261231235310_mgt203_late_bill_due.sql", BY_HAND = "20261231235845_settlement_electricity_by_hand.sql", DEPOSIT = "20261231235850_deposit_settles_bills.sql";
+// Spec-Change: MGT-236 changed functions of that one again: now it is the first to be undone and the last to be applied.
+const LATE = "20261231235310_mgt203_late_bill_due.sql", BY_HAND = "20261231235845_settlement_electricity_by_hand.sql", DEPOSIT = "20261231235850_deposit_settles_bills.sql", OWNER = "20261231235860_deposit_in_owner_report.sql";
 const sqlOf = (...files: string[]) => files.map(file => readFileSync(file, "utf8")).join("\n");
-const lateBill = { undo: sqlOf(`scripts/rollback/${DEPOSIT}`, `scripts/rollback/${BY_HAND}`, `scripts/rollback/${LATE}`),
-  apply: sqlOf(`supabase/migrations/${LATE}`, `supabase/migrations/${BY_HAND}`, `supabase/migrations/${DEPOSIT}`) };
+const lateBill = { undo: sqlOf(`scripts/rollback/${OWNER}`, `scripts/rollback/${DEPOSIT}`, `scripts/rollback/${BY_HAND}`, `scripts/rollback/${LATE}`),
+  apply: sqlOf(`supabase/migrations/${LATE}`, `supabase/migrations/${BY_HAND}`, `supabase/migrations/${DEPOSIT}`, `supabase/migrations/${OWNER}`) };
 const bothOn = () => enableFullBillForTest(h.db, ORG_ID, [ORG2_ID]);
 const flags = (values: Record<string, boolean>) =>
   h.db.query("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, values]);

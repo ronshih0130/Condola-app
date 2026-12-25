@@ -1,0 +1,375 @@
+// MGT-236: what a sent move-out settlement takes from the deposit counts in the owner's report by itself. Every case goes through the real
+// sending and the real issuing, on a disposable clone. Amounts are whole NT$; the fee is 10 % of rent unless a test says otherwise.
+import assert from "node:assert/strict";
+import { randomInt, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { Client } from "pg";
+import { decideOwnerPayment, ownerPendingPayments } from "./b062-owner-payments";
+import { selectOwnerAccount, setOwnerPaymentFlags, syntheticOwner } from "./b062-owner-payments.test.fixture";
+import { query, svc, tx } from "./db";
+import { DEPOSIT_BILLS_FLAG, finalizeSettlement } from "./deposit-settlement";
+import { confirmPayment, dbCodeOf } from "./domain";
+import { createExpense } from "./expenses";
+import { bill, counted, type Figures, type Home, insert, issue, leave, left, type Months, newOwner, one, owns, pays, raw, receiveDeposit, refund, report, saved, setFee, settledHome,
+  settlement, shows, staff, startSettledOwner, stored, TEN, topUp } from "./fixtures/settled-owner";
+import { ORG_ID, USERS } from "./ids";
+import { recordStatementVersion } from "./owner-net-ledger";
+import { collectSettledRent, ownerReportMarks } from "./statement-corrections";
+import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl } from "./test-disposable-db";
+
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+const originalUrl = process.env.DATABASE_URL!, NAME = "20261231235860_deposit_in_owner_report.sql";
+const NOTHING: Figures = [0, 0, 0, 0, 0], DEADLOCK = "40P01";
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined, db: Client, m: Months;
+
+test.before(async () => {
+  clone = await cloneTestDatabase(); process.env.DATABASE_URL = clone.url; db = new Client({ connectionString: clone.url }); await db.connect();
+  m = await startSettledOwner();
+});
+test.after(async () => { try { await db?.end(); await clone?.cleanup(); } finally { process.env.DATABASE_URL = originalUrl; } });
+
+/** Rent of 20,000 and electricity of 1,200 on two bills, and a repair of 3,000 typed by hand; sent. */
+async function sentHome(more: Parameters<typeof settledHome>[0] = {}, part: "company" | "owner" | undefined = "company") {
+  const x = await settledHome(more), rent = await bill(x, m.last, ["rent", 20000]), power = await bill(x, m.last, ["utility", 1200]);
+  await leave(x, m.today);
+  const s = await settlement(x); await s.take(rent, power); await s.type("repair", 3000, part); saved(await s.send());
+  return { x, s, rent, power };
+}
+/** Another lease of the same house whose tenant pays `amount` of rent today. */
+async function neighbour(x: Home, amount: number) {
+  const other = await settledHome({ property: x.property, owner: x.owner, deposit: 0 }); await bill(other, m.now, ["rent", amount]); await pays(other, amount, m.today); return other;
+}
+const spend = (x: Home, amount: number) => createExpense(staff, { propertyId: x.property, unitId: x.unit, category: "repair", description: "Synthetic", amountText: String(amount), incurredOn: m.today, requestId: randomUUID() });
+const openRent = async (x: Home) => (await raw(x)).ownerReport!.open.map(row => [row.ownerId, Number(row.rentMinor) / 100, Number(row.netMinor) / 100]);
+
+test("case 1: rent with its fee, electricity without one, the company's repair not at all; it counts once", async () => {
+  const { x } = await sentHome();
+  assert.deepEqual(await issue(x.owner, m.now), [20000, 1200, 2000, 0, 19200]); assert.equal(await left(x), 15800);
+  assert.deepEqual(await issue(x.owner, m.next), NOTHING);
+  assert.equal((await raw(x, "owner")).ownerReport, undefined); assert.equal((await raw(x, "tenant")).ownerReport, undefined);
+});
+
+test("case 2, 2b: a deposit that doesn't cover everything pays the owner's lines first; the rest, paid later, is the company's repair", async () => {
+  const { x } = await sentHome({ deposit: 22000 });
+  assert.deepEqual(await issue(x.owner, m.now), [20000, 1200, 2000, 0, 19200]); assert.equal(await left(x), -2200);
+  await topUp(x, 2200, m.today); assert.deepEqual(await issue(x.owner, m.next), NOTHING); assert.equal(await left(x), 0);
+});
+
+test("case 3, 3b: rent that the deposit covers in part; what is paid later counts in the report of the month it came in, or in the next open one", async () => {
+  const { x } = await sentHome({ deposit: 15000 });
+  assert.deepEqual(await issue(x.owner, m.now), [15000, 0, 1500, 0, 13500]); assert.equal(await left(x), -9200);
+  await topUp(x, 5000, m.today); assert.deepEqual(await issue(x.owner, m.next), [5000, 0, 500, 0, 4500]); assert.equal(await left(x), -4200);
+  // Money received last month, when that month has no report yet, belongs to last month's report.
+  const { x: y } = await sentHome({ deposit: 15000 });
+  await topUp(y, 5000, `${m.last}-28`); assert.deepEqual(await issue(y.owner, m.last), [5000, 0, 500, 0, 4500]); assert.deepEqual(await issue(y.owner, m.now), [15000, 0, 1500, 0, 13500]);
+});
+
+test("case 3b, then money for the rest: electricity after the rent, the company's repair last and nowhere", async () => {
+  const { x } = await sentHome({ deposit: 15000 }); await issue(x.owner, m.now);
+  await topUp(x, 5000, m.today); await topUp(x, 1000, m.today); await topUp(x, 3200, m.today);
+  assert.deepEqual(await counted(x), { rent: 20000, utility: 1200 }); assert.deepEqual(await issue(x.owner, m.next), [5000, 1200, 500, 0, 5700]);
+});
+
+test("case 4: corrected to 18,000: the next open report has 2,000 less rent and 200 less fee; the issued one stays", async () => {
+  const { x, s, rent } = await sentHome(); await issue(x.owner, m.now);
+  await neighbour(x, 20000); assert.deepEqual(await shows(x.owner, m.next), [20000, 0, 2000, 0, 18000]);
+  await s.correct(() => s.change(rent, 18000));
+  assert.deepEqual(await issue(x.owner, m.now), [20000, 1200, 2000, 0, 19200], "issued");
+  assert.deepEqual(await issue(x.owner, m.next), [18000, 0, 1800, 0, 16200]); assert.equal(await left(x), 17800); assert.deepEqual(await openRent(x), []);
+  assert.deepEqual(await issue(x.owner, m.third), NOTHING, "once");
+});
+
+test("case 5: the owner holds the deposit: nothing is asked and nothing counts", async () => {
+  const { x } = await sentHome({ keeper: "owner" }, undefined);
+  assert.deepEqual(await issue(x.owner, m.now), NOTHING); assert.deepEqual(await counted(x), {}); assert.equal(await left(x), 15800);
+});
+
+test("case 6, 7, 7b: a cost the owner bore and a late fee on the bill count, without a management fee", async () => {
+  const { x } = await sentHome({}, "owner"); assert.deepEqual(await issue(x.owner, m.now), [20000, 4200, 2000, 0, 22200]);
+  for (const [deposit, other, gets, rest] of [[40000, 500, 18500, 16500], [20200, 200, 18200, -3300]]) {
+    const y = await settledHome({ deposit }), one = await bill(y, m.last, ["rent", 20000], ["late_fee", 500]); await leave(y, m.today);
+    const s = await settlement(y); await s.take(one); await s.type("repair", 3000, "company"); saved(await s.send());
+    assert.deepEqual(await issue(y.owner, m.now), [20000, other, 2000, 0, gets], String(deposit)); assert.equal(await left(y), rest);
+  }
+});
+
+test("case 8, 8b: the owner's own cost is paid by it first; when an earlier report's rent had paid it, the owner gets the money", async () => {
+  const cost = async (x: Home) => { await leave(x, m.today); const s = await settlement(x); await s.type("repair", 3000, "owner"); saved(await s.send()); };
+  const x = await settledHome(); await spend(x, 3000); await cost(x);
+  assert.deepEqual(await issue(x.owner, m.now), [0, 3000, 0, 3000, 0]);
+  const y = await settledHome(); await neighbour(y, 10000); await spend(y, 3000); assert.deepEqual(await issue(y.owner, m.now), [10000, 0, 1000, 3000, 6000]);
+  await cost(y); assert.deepEqual(await issue(y.owner, m.next), [0, 3000, 0, 0, 3000]);
+});
+
+/** Case 9: the deposit had paid 15,000 of the rent; a correction takes the rent out, and the tenant pays the bill after all. */
+async function rentOut(fee: Parameters<typeof newOwner>[0] = TEN) {
+  const sent = await sentHome({ deposit: 15000, fee }), first = await issue(sent.x.owner, m.now);
+  return { ...sent, first, takeOut: () => sent.s.correct(() => sent.s.change(sent.rent, null)) };
+}
+test("case 9: rent taken out and paid by the tenant after all is the owner's once; until then it stands open in every report", async () => {
+  const { x, first, takeOut } = await rentOut(); await takeOut();
+  assert.deepEqual(first, [15000, 0, 1500, 0, 13500]); assert.equal(await left(x), 10800);
+  assert.deepEqual((await report(x.owner, m.next)).settledOpen?.map(row => [row.rent, row.net, row.fee]), [["1500000", "1350000", true]]);
+  assert.deepEqual(await issue(x.owner, m.next), [0, 1200, 0, 0, 1200]); assert.deepEqual(await openRent(x), [[x.owner, 15000, 13500]]);
+  await pays(x, 20000, m.today);
+  assert.deepEqual(await issue(x.owner, m.third), [5000, 0, 500, 0, 4500]); assert.deepEqual(await openRent(x), []); // 13,500 + 1,200 + 4,500 = 19,200
+});
+for (const [name, fee, then, last] of [
+  ["3d: 10 % then, 8 % now", TEN, { kind: "percent", percent: "8" }, 4900], ["3e: 10 % then, 12 % now", TEN, { kind: "percent", percent: "12" }, 4100],
+] as const) test(`case ${name}: the fee comes back as it was taken`, async () => {
+  const { x, takeOut } = await rentOut(fee); await setFee(x.owner, then, m.next); await takeOut(); await issue(x.owner, m.next); await pays(x, 20000, m.today);
+  const figures = await issue(x.owner, m.third); assert.deepEqual([figures[0], figures[4]], [5000, last]);
+});
+test("a fixed monthly fee: nothing of it comes back", async () => {
+  const { x, takeOut } = await rentOut({ kind: "fixed", amount: "1000" }); await takeOut();
+  assert.deepEqual(await openRent(x), [[x.owner, 15000, 15000]]); assert.equal((await report(x.owner, m.next)).settledOpen?.[0].fee, false);
+  const ordinary = (await issue(x.owner, m.next))[2]; await pays(x, 20000, m.today);
+  const figures = await issue(x.owner, m.third); assert.deepEqual([ordinary, figures[0], figures[2]], [1000, 5000, 1000]);
+});
+test("a percentage with a minimum: only what the report had taken above the minimum comes back", async () => {
+  const { x, takeOut } = await rentOut();
+  // The owner's page has no field for a minimum; a report issued with one keeps it in its copy of the rule.
+  const y = await settledHome({ deposit: 15000 });
+  await query("UPDATE fee_rules SET minimum_minor=100000 WHERE id IN (SELECT fee_rule_id FROM management_agreements WHERE owner_contact_id=$1)", [y.owner]);
+  const rent = await bill(y, m.last, ["rent", 20000]); await leave(y, m.today); const s = await settlement(y); await s.take(rent); saved(await s.send());
+  assert.deepEqual(await issue(y.owner, m.now), [15000, 0, 1500, 0, 13500]); await s.correct(() => s.change(rent, null));
+  assert.deepEqual(await openRent(y), [[y.owner, 15000, 14500]], "1,500 taken, and 1,000 is the least"); await takeOut(); assert.deepEqual(await openRent(x), [[x.owner, 15000, 13500]]);
+});
+
+test("rule 1: only rent of the same house takes it back, never another house of this owner or of a second owner", async () => {
+  const { x, takeOut } = await rentOut(), second = await newOwner(), other = await settledHome({ owner: x.owner, deposit: 0 });
+  await owns(other.property, second); await takeOut(); await bill(other, m.now, ["rent", 30000]); await pays(other, 30000, m.today);
+  const both = [await issue(x.owner, m.next), await issue(second, m.next)];
+  assert.deepEqual(both.map(figures => figures[0]), [30000, 30000], "nothing taken from the other house"); assert.deepEqual(await openRent(x), [[x.owner, 15000, 13500]]);
+  assert.equal((await report(second, m.next)).settledOpen, undefined);
+  await pays(x, 20000, m.today); assert.deepEqual((await issue(x.owner, m.third)).slice(0, 3), [5000, 0, 500]);
+});
+
+test("rule 5: sold between sending and correction: the difference belongs to the owner who got the money", async () => {
+  const { x, takeOut } = await rentOut(), buyer = await newOwner();
+  await query("UPDATE property_owners SET effective_to=$2::date WHERE property_id=$1", [x.property, m.today]); await owns(x.property, buyer, m.today); await takeOut();
+  assert.deepEqual(await openRent(x), [[x.owner, 15000, 13500]]);
+  assert.equal((await report(buyer, m.next)).settledOpen, undefined); assert.equal((await report(buyer, m.next)).settled, undefined);
+  assert.deepEqual((await report(x.owner, m.next)).settledOpen?.map(row => row.rent), ["1500000"], "also without the house");
+});
+
+/** The sending as the app before this one does it: it answers none of the new questions. */
+async function sendBefore(s: Awaited<ReturnType<typeof settlement>>) {
+  const f = await s.form();
+  const answer = await svc(staff.userId, async client => {
+    await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)", [ORG_ID]);
+    return (await client.query<{ r: { status: string } }>("SELECT app.b011_send($1::uuid,$1::uuid,'live',$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::bigint,$7::bigint,$8::bigint,$9::int,$10::bigint) AS r",
+      [ORG_ID, staff.sessionId, f.requestId, f.leaseId, f.settlementId, f.expectedRevision, f.expectedDepositMinor, f.expectedTotalDeductionMinor, f.expectedLineCount, f.expectedReceiptSourceRevision])).rows[0].r;
+  });
+  assert.equal(answer.status, "saved", JSON.stringify(answer));
+}
+test("rule 6, AC9: a version sent by the app before this one counts nothing; a correction counts only the difference", async () => {
+  for (const [now, expected] of [[18000, [28000, 0, 2800]], [20000, [30000, 0, 3000]]] as const) {
+    const x = await settledHome(), rent = await bill(x, m.last, ["rent", 20000]); await leave(x, m.today); await neighbour(x, 30000);
+    const s = await settlement(x); await s.take(rent); await s.type("repair", 3000); await sendBefore(s);
+    assert.deepEqual(await shows(x.owner, m.now), [30000, 0, 3000, 0, 27000], "nothing by itself");
+    saved(await s.edit({ op: "begin_correction" })); await s.change(rent, now);
+    const unanswered = await s.send(); assert.ok(!unanswered.ok && unanswered.reason === "owner_report" && unanswered.problem === "lines", JSON.stringify(unanswered));
+    await s.change("repair", 3000, "company"); saved(await s.send());
+    assert.deepEqual((await issue(x.owner, m.now)).slice(0, 3), expected, String(now));
+  }
+});
+
+test("rule 7, AC13: nobody recorded as the owner on the day of sending: it counts for nobody, and an owner recorded later gets nothing", async () => {
+  const { x } = await sentHome({ owner: null }); assert.equal((await raw(x)).ownerReport!.hasOwner, false);
+  const owner = await newOwner(); await owns(x.property, owner); assert.deepEqual(await issue(owner, m.now), NOTHING);
+});
+
+test("AC11: without a recorded holder nothing is sent until staff answered; the answer stays with the settlement", async () => {
+  const x = await settledHome({ keeper: null }), rent = await bill(x, m.last, ["rent", 20000]); await leave(x, m.today);
+  const s = await settlement(x); await s.take(rent); const refused = await s.send();
+  assert.ok(!refused.ok && refused.reason === "owner_report" && refused.problem === "keeper", JSON.stringify(refused)); assert.deepEqual(await counted(x), {});
+  saved(await s.edit({ op: "set_keeper", keeper: "company" })); saved(await s.send()); assert.deepEqual(await counted(x), { rent: 20000 });
+  await s.correct(() => s.change(rent, 18000)); assert.deepEqual(await counted(x), { rent: 18000 });
+});
+
+test("AC3, AC3a: a typed line without an answer stops the sending, and 租金 can't be chosen while a rent bill is open outside the settlement", async () => {
+  const x = await settledHome(); await bill(x, m.last, ["rent", 20000]); await leave(x, m.today);
+  const s = await settlement(x); await s.type("november", 20000);
+  const problems = async () => { const r = await s.send(); assert.ok(!r.ok && r.reason === "owner_report", JSON.stringify(r)); return r.lines.map(line => line.problem); };
+  assert.deepEqual(await problems(), ["part"]); await s.change("november", 20000, "rent"); assert.deepEqual(await problems(), ["open_bill"]);
+  await s.change("november", 20000, "company"); saved(await s.send()); assert.deepEqual(await counted(x), {});
+});
+
+// Rule 10 (AC1a): no recorded deposit. What the tenant pays under 租客應補 counts as an ordinary payment of the same bill does.
+test("rule 10 (a): no deposit: the owner's two reports are the same as with two ordinary payments of that bill", async () => {
+  const twice = async (settle: boolean) => {
+    const x = await settledHome({ deposit: 0 }), one = await bill(x, m.last, ["rent", 20000], ["utility", 1200]); await leave(x, m.today);
+    if (settle) { const s = await settlement(x); await s.take(one); saved(await s.send()); assert.deepEqual(await shows(x.owner, m.now), NOTHING, "nothing came in yet"); }
+    const pay = (amount: number) => settle ? topUp(x, amount, m.today) : pays(x, amount, m.today);
+    await pay(12000); const first = await issue(x.owner, m.now); await pay(9200); return [first, await issue(x.owner, m.next)];
+  };
+  const settled = await twice(true);
+  assert.deepEqual(settled, await twice(false)); assert.deepEqual(settled, [[12000, 0, 1200, 0, 10800], [8000, 1200, 800, 0, 8400]]);
+});
+test("case 3f: no deposit, deductions of 24,200 and 5,000 paid: rent of 5,000 with its fee; nobody is asked who holds a deposit", async () => {
+  const { x } = await sentHome({ deposit: 0, keeper: null }); await topUp(x, 5000, m.today);
+  assert.deepEqual(await issue(x.owner, m.now), [5000, 0, 500, 0, 4500]); assert.equal(await left(x), -19200);
+});
+test("rule 10 (c): agreed but not confirmed yet is not \"no deposit\": once it is recorded, only the difference counts", async () => {
+  const { x, s } = await sentHome({ deposit: 40000, received: 0 }); await topUp(x, 5000, m.today); assert.deepEqual(await issue(x.owner, m.now), [5000, 0, 500, 0, 4500]);
+  await receiveDeposit(x, 40000); await s.correct(async () => {});
+  assert.deepEqual(await issue(x.owner, m.next), [15000, 1200, 1500, 0, 14700]); assert.deepEqual(await counted(x), { rent: 20000, utility: 1200 });
+});
+
+/** The tenant of this lease pays to the owner's own account. */
+async function paidToOwner(deposit = 0) {
+  await setOwnerPaymentFlags(db, true);
+  const owner = await syntheticOwner(db, ORG_ID, "Synthetic collecting owner"); await setFee(owner.contact, TEN);
+  const x = await settledHome({ deposit, owner: owner.contact }); await selectOwnerAccount(db, ORG_ID, x.property, x.lease, owner.contact); return { x, owner };
+}
+test("rule 10 (b), 11: where the owner collects: the same report as with an ordinary payment there", async () => {
+  try {
+    const once = async (settle: boolean) => {
+      const { x, owner } = await paidToOwner(), one = await bill(x, m.last, ["rent", 20000], ["utility", 1200]); await leave(x, m.today);
+      if (settle) { const s = await settlement(x); await s.take(one); saved(await s.send()); await topUp(x, 21200, m.today); }
+      else {
+        const payment = await insert(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by,payer_account_last5)
+          VALUES($1,$2,$3,$4,'TWD',2120000,$5,'bank_transfer','submitted','tenant_portal',$6,'12345')`, [ORG_ID, x.property, x.lease, x.tenant, m.today, USERS.tenant]);
+        const listed = await ownerPendingPayments(owner.session, payment); assert.ok(listed.state === "ready" && listed.rows[0]?.preview, JSON.stringify(listed));
+        assert.deepEqual(await decideOwnerPayment(owner.session, "confirm", { paymentId: payment, version: listed.rows[0].preview.version }, { confirm: confirmPayment }), { ok: true });
+      }
+      const c = await report(x.owner, m.now); return { direct: String(c.directRent), figures: await issue(x.owner, m.now), closing: String(c.closing), x };
+    };
+    const { x, ...settled } = await once(true), { x: _, ...ordinary } = await once(false); void _;
+    assert.deepEqual(settled, ordinary); assert.equal(settled.direct, "2000000"); assert.equal(settled.figures[0], 0);
+    assert.deepEqual(await counted(x), {}); assert.deepEqual((await raw(x)).ownerReport!.counts.map(line => [line.direct, line.months]), [[true, []]]);
+  } finally { await setOwnerPaymentFlags(db, false); }
+});
+test("rule 11: 屋主負擔的費用 paid to the company pays the owner's cost; paid to the owner, that cost stays open", async () => {
+  const costOpen = async (x: Home) => {
+    await spend(x, 3000); await leave(x, m.today); const s = await settlement(x); await s.type("repair", 3000, "owner"); saved(await s.send()); await topUp(x, 3000, m.today);
+    const c = await report(x.owner, m.now); return [Number(c.expenses[0].open) / 100, ...await issue(x.owner, m.now)];
+  };
+  assert.deepEqual(await costOpen(await settledHome({ deposit: 0 })), [0, 0, 3000, 0, 3000, 0]);
+  try { assert.deepEqual(await costOpen((await paidToOwner()).x), [3000, 0, 0, 0, 0, 0]); } finally { await setOwnerPaymentFlags(db, false); }
+});
+test("rule 11: who received it stays as it was when the money was recorded, whatever the lease's account is afterwards", async () => {
+  const { x } = await sentHome({ deposit: 0 }); await topUp(x, 5000, m.today);
+  try {
+    await setOwnerPaymentFlags(db, true); await selectOwnerAccount(db, ORG_ID, x.property, x.lease, x.owner); await topUp(x, 5000, m.today);
+    assert.deepEqual((await query("SELECT collector FROM app.deposit_settlement_topups WHERE lease_id=$1 ORDER BY created_at", [x.lease])).rows.map(row => row.collector), ["company", "owner"]);
+    assert.deepEqual(await counted(x), { rent: 5000 }); assert.equal(String((await report(x.owner, m.now)).directRent), "500000");
+  } finally { await setOwnerPaymentFlags(db, false); }
+});
+
+// Rule 12 (AC1b): the owner holds the deposit and the tenant pays the rest to the company.
+test("case 5b, 5c: the owner's deposit covers the lines first; only what comes after it and was paid to the company counts", async () => {
+  for (const [deposit, paid, expected] of [[22000, 2200, NOTHING], [15000, 5000, [5000, 0, 500, 0, 4500]]] as const) {
+    const { x } = await sentHome({ deposit, keeper: "owner" }); assert.deepEqual(await counted(x), {}, "nothing before it is paid");
+    await topUp(x, paid, m.today); assert.deepEqual(await issue(x.owner, m.now), expected, String(deposit));
+  }
+});
+test("rule 12: every typed line is asked for as soon as the deductions are more than the owner holds, also after a correction", async () => {
+  const x = await settledHome({ deposit: 22000, keeper: "owner" }), rent = await bill(x, m.last, ["rent", 20000]); await leave(x, m.today);
+  const s = await settlement(x); await s.take(rent); await s.type("lamp", 1000); await s.type("door", 1000); saved(await s.send()); assert.notEqual((await raw(x)).ownerReport!.parts, true);
+  saved(await s.edit({ op: "begin_correction" })); await s.change("door", 1500); assert.equal((await raw(x)).ownerReport!.parts, true);
+  const refused = await s.send(); assert.ok(!refused.ok && refused.reason === "owner_report" && refused.problem === "lines", JSON.stringify(refused)); assert.equal(refused.lines.length, 2);
+  await s.change("lamp", 1000, "owner"); await s.change("door", 1500, "company"); saved(await s.send()); await topUp(x, 500, m.today); assert.deepEqual(await counted(x), {}, "the company's line is the last");
+});
+
+const marks = async (x: Home) => (await ownerReportMarks(staff, m.now)).rent.filter(row => row.leaseId === x.lease).map(row => Number(row.netMinor) / 100);
+const collect = async (x: Home, net: number, requestId: string = randomUUID()) =>
+  (await collectSettledRent(staff, { settlementId: (await raw(x)).settlementId, ownerId: x.owner, netMinor: String(net * 100), collectedOn: m.today, note: "Synthetic", requestId })).state;
+test("記錄已收取: the whole rest once; no later report takes it again, and a new correction starts from there", async () => {
+  const { x, s, rent, takeOut } = await rentOut(); await takeOut(); assert.deepEqual(await marks(x), [13500]);
+  const request = randomUUID(); assert.equal(await collect(x, 13000), "changed"); assert.equal(await collect(x, 13500, request), "recorded"); assert.equal(await collect(x, 13500, request), "recorded", "the same press again");
+  assert.equal(await collect(x, 13500), "changed"); assert.deepEqual([await marks(x), await openRent(x)], [[], []]);
+  assert.equal((await one<{ n: number }>("SELECT count(*)::int AS n FROM app.deposit_report_collections WHERE owner_contact_id=$1", [x.owner])).n, 1);
+  assert.deepEqual(await issue(x.owner, m.next), [0, 1200, 0, 0, 1200]);
+  // The rent back in the settlement: the deposit covers 15,000 of it again, and the electricity no longer.
+  await s.correct(() => s.take(rent)); await neighbour(x, 1000); assert.deepEqual((await issue(x.owner, m.third)).slice(0, 3), [16000, -1200, 1600]);
+});
+test("記錄已收取 by two people at once is recorded once", async () => {
+  const { x, takeOut } = await rentOut(); await takeOut();
+  assert.deepEqual((await Promise.all([collect(x, 13500), collect(x, 13500)])).sort(), ["changed", "recorded"]);
+});
+test("記錄已收取 and the next report: one that isn't issued takes nothing any more; an issued one stays, and only the rest can be recorded", async () => {
+  const a = await rentOut(); await a.takeOut(); await neighbour(a.x, 5000);
+  assert.deepEqual((await shows(a.x.owner, m.next)).slice(0, 2), [0, 1200]); assert.equal(await collect(a.x, 13500), "recorded"); assert.deepEqual((await shows(a.x.owner, m.next)).slice(0, 2), [5000, 1200]);
+  const b = await rentOut(); await b.takeOut(); await neighbour(b.x, 5000); assert.deepEqual((await issue(b.x.owner, m.next)).slice(0, 3), [0, 1200, 0]);
+  assert.equal(await collect(b.x, 13500), "changed"); assert.deepEqual(await marks(b.x), [9000]); assert.equal(await collect(b.x, 9000), "recorded");
+});
+
+test("更正屋主報表 keeps what the report took, once", async () => {
+  const { x } = await sentHome(); await issue(x.owner, m.now); const id = (await one<{ id: string }>("SELECT id::text FROM owner_statements WHERE owner_contact_id=$1", [x.owner])).id;
+  for (const reason of ["one", "two"]) assert.equal((await recordStatementVersion(staff, { statementId: id, requestId: randomUUID(), reason })).state, "recorded");
+  assert.deepEqual(await stored(id), [20000, 1200, 2000, 0, 19200]); assert.deepEqual(await issue(x.owner, m.next), NOTHING);
+  const versions = (await query<{ rent: string }>("SELECT detail#>>'{snapshot,rent_minor}' AS rent FROM app.owner_statement_details WHERE statement_id=$1", [id])).rows; assert.equal(versions.length, 3);
+});
+
+test("a report that the app before this one issued took nothing: the next report has the entry", async () => {
+  const { x } = await sentHome();
+  // What that app leaves behind: an issued report without a word about the settlement.
+  await query(`INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,opening_balance_minor,rent_received_minor,other_income_minor,management_fee_minor,expenses_minor,payouts_minor,closing_balance_minor)
+    VALUES($1,$2,'TWD',$3::date,($3::date+interval '1 month - 1 day')::date,'issued',0,0,0,0,0,0,0)`, [ORG_ID, x.owner, `${m.now}-01`]);
+  assert.deepEqual((await raw(x)).ownerReport!.counts.map(line => line.months), [[m.next], [m.next], []]);
+  assert.deepEqual(await issue(x.owner, m.next), [20000, 1200, 2000, 0, 19200]);
+});
+
+test("random orders of receipts, refunds, entries and corrections: what has counted is always the lines, in their order, that the money still there covers", async () => {
+  const pick = <T,>(list: readonly T[]) => list[randomInt(list.length)];
+  for (let round = 0; round < 8; round++) {
+    let deposit = 1000 * randomInt(1, 12), out = 0, back = 0; const log: string[] = [`deposit ${deposit}`];
+    const amounts = { rent: 1000 * randomInt(1, 9), owner: 1000 * randomInt(1, 5), company: 1000 * randomInt(1, 5) };
+    const x = await settledHome({ deposit: 40000, received: deposit }); await leave(x, m.today); const s = await settlement(x);
+    for (const part of ["company", "owner", "rent"] as const) await s.type(part, amounts[part], part); saved(await s.send());
+    const check = async () => {
+      const covered = Math.min(amounts.rent + amounts.owner + amounts.company, Math.max(0, deposit - out + back)), rent = Math.min(covered, amounts.rent), cost = Math.min(covered - rent, amounts.owner);
+      assert.deepEqual(await counted(x), { ...cost && { cost }, ...rent && { rent } }, log.join(", "));
+      assert.equal(await left(x), deposit - amounts.rent - amounts.owner - amounts.company - out + back, log.join(", "));
+    };
+    await check();
+    for (let step = 0; step < 9; step++) {
+      const due = await left(x), what = pick(["receipt", "refund", "entry", "entry", "correction", "correction"]);
+      if (what === "receipt" && deposit < 38000) { const more = 1000 * randomInt(1, 3); await receiveDeposit(x, more); deposit += more; await s.correct(async () => {}); log.push(`receipt ${more}`); }
+      else if (what === "refund" && due > 0) { const amount = pick([due, Math.min(due, 1000)]); await refund(x, amount, m.today); out += amount; log.push(`refund ${amount}`); }
+      else if (what === "entry") { const amount = 1000 * randomInt(1, 6); await topUp(x, amount, m.today); back += amount; log.push(`entry ${amount}`); }
+      else if (what === "correction") { const part = pick(["rent", "owner", "company"] as const), amount = 1000 * randomInt(1, 9); await s.correct(() => s.change(part, amount)); amounts[part] = amount; log.push(`${part} ${amount}`); }
+      else continue;
+      await check();
+    }
+  }
+});
+
+/** One side of two that press at the same time, with the database's own code when it was refused. */
+const side = async <T,>(work: () => Promise<T>) => work().then(value => ({ value, code: undefined as string | undefined }), (error: unknown) => ({ value: undefined, code: dbCodeOf(error) ?? String(error) }));
+/** Again as long as only the moment was wrong, as the page tells staff. */
+const again = async <T,>(work: () => Promise<T>) => { for (;;) { const r = await side(work); assert.notEqual(r.code, DEADLOCK); if (r.code === undefined) return r.value as T; assert.ok(["40001", "55P03"].includes(r.code), r.code); } };
+test("two sessions: a report issued while a settlement is sent, corrected or paid: no circle, and every amount is in exactly one report", async () => {
+  for (let round = 0; round < 4; round++) {
+    const x = await settledHome({ deposit: 15000 }), rent = await bill(x, m.last, ["rent", 20000]); await leave(x, m.today);
+    const s = await settlement(x); await s.take(rent); const form = await s.form();
+    await Promise.all([again(async () => saved(await finalizeSettlement(staff, form))), again(() => issue(x.owner, m.now))]);
+    await Promise.all([again(() => topUp(x, 3000, m.today)), again(() => issue(x.owner, m.next))]);
+    const figures = [await issue(x.owner, m.now), await issue(x.owner, m.next), await issue(x.owner, m.third)];
+    assert.equal(figures.reduce((sum, row) => sum + row[0], 0), 18000, JSON.stringify(figures)); assert.equal(figures.reduce((sum, row) => sum + row[2], 0), 1800);
+  }
+});
+
+test("nobody reads or writes the entries directly, and 維修 can't read or record what is open", async () => {
+  for (const table of ["deposit_report_entries", "deposit_report_offsets", "deposit_report_collections"]) for (const role of ["anon", "authenticated", "service_role"])
+    assert.equal((await one<{ may: boolean }>(`SELECT has_table_privilege($1,'app.${table}','SELECT,INSERT,UPDATE,DELETE') AS may`, [role])).may, false, `${role} ${table}`);
+  const as = (sql: string, values: unknown[]) => tx(USERS.maintenance, client => client.query(sql, values), { orgId: ORG_ID, environment: "live" });
+  const denied = (error: unknown) => dbCodeOf(error) === "42501" || /forbidden/.test(String(error));
+  await assert.rejects(as("SELECT * FROM app.deposit_report_open($1,NULL,NULL)", [ORG_ID]), denied);
+  await assert.rejects(as("SELECT app.collect_deposit_report($1,$2,$2,100,current_date,'Synthetic',$2)", [ORG_ID, randomUUID()]), denied);
+});
+
+test("with the switch for bills closed again, what has counted stays in the report", async () => {
+  const { x } = await sentHome(), before = await counted(x);
+  await query("UPDATE platform_settings SET value=jsonb_set(value,'{enabled}','false') WHERE key=$1", [DEPOSIT_BILLS_FLAG]);
+  try { assert.deepEqual(await issue(x.owner, m.now), [20000, 1200, 2000, 0, 19200]); assert.deepEqual(await counted(x), before); }
+  finally { await query("UPDATE platform_settings SET value=jsonb_set(value,'{enabled}','true') WHERE key=$1", [DEPOSIT_BILLS_FLAG]); }
+});
+
+test("the undo refuses once something has counted for an owner", async () => {
+  await assert.rejects(db.query(readFileSync(`scripts/rollback/${NAME}`, "utf8")), /entries count for owners; undoing would lose them/); await db.query("ROLLBACK");
+});

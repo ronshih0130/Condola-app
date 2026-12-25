@@ -443,7 +443,7 @@ REVOKE ALL ON FUNCTION app.deposit_report_back(uuid,uuid,uuid) FROM PUBLIC,anon,
 CREATE FUNCTION app.b011_owner_view(p_settlement uuid) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE h app.deposit_settlement_records; v app.deposit_settlement_versions; facts jsonb; home uuid; today date; owners uuid[]; holder text; ver int; held bigint;
- shown boolean; soon text; rows jsonb:='[]'; back jsonb;
+ shown boolean; soon text; rows jsonb:='[]'; back jsonb; paid jsonb;
 BEGIN
  SELECT * INTO STRICT h FROM app.deposit_settlement_records r WHERE r.id=p_settlement;
  SELECT l.property_id,(clock_timestamp() AT TIME ZONE pr.timezone)::date INTO STRICT home,today
@@ -483,7 +483,13 @@ BEGIN
   FROM line WHERE NOT line.unanswered;
  END IF;
  SELECT coalesce(jsonb_agg(to_jsonb(o) ORDER BY o.owner,o."ownerId"),'[]') INTO back FROM app.deposit_report_open(h.org_id,NULL,h.id) o;
- RETURN facts||jsonb_build_object('counts',rows,'open',back);
+ -- What staff collected from the owner themselves: who recorded it, and when.
+ SELECT coalesce(jsonb_agg(jsonb_build_object('netMinor',x.net::text,'on',x.collected_on,'by',coalesce((SELECT btrim(p.display_name) FROM public.profiles p WHERE p.id=x.actor_user_id),''),
+   'note',x.note,'currency',btrim(h.currency),'minorUnit',(SELECT cu.minor_unit FROM public.currencies cu WHERE cu.code=h.currency)) ORDER BY x.at,x.request_id),'[]') INTO paid
+ FROM (SELECT c.request_id,c.owner_contact_id,c.collected_on,c.actor_user_id,c.note,min(c.created_at) AS at,sum(c.rent_minor-c.fee_back_minor) AS net
+   FROM app.deposit_report_collections c JOIN app.deposit_report_entries e ON e.org_id=c.org_id AND e.id=c.entry_id
+   WHERE c.org_id=h.org_id AND e.settlement_id=h.id GROUP BY c.request_id,c.owner_contact_id,c.collected_on,c.actor_user_id,c.note) x;
+ RETURN facts||jsonb_build_object('counts',rows,'open',back,'collected',paid);
 END $$;
 REVOKE ALL ON FUNCTION app.b011_owner_view(uuid) FROM PUBLIC,anon,authenticated,service_role;
 
