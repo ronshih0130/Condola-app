@@ -8,7 +8,7 @@ import { receiptAction } from "./b011-receipts";
 import { r3moAction } from "./b011-r3mo";
 import { stopLeaseEndBill } from "./b124-lease-end";
 import { incomeExpenseLines } from "./b3-income-report";
-import { monthCloseReadiness, reconciles, unexplained } from "./b3-month-close";
+import { closeStatus, moneyMonthsSql, monthCloseReadiness, reconciles, unexplained } from "./b3-month-close";
 import { moneyMonthBills, moneyMonthReports } from "./b3-money-month";
 import { recordMoneyChoices } from "./b074-record-money";
 import { invoiceRecordHistory } from "./b076-record-history";
@@ -16,7 +16,7 @@ import { query, svc, tx } from "./db";
 import { addUnpaidBill, finalizeSettlement } from "./deposit-settlement";
 import { decideOwnerPayment, ownerPendingPayments } from "./b062-owner-payments";
 import { selectOwnerAccount, setOwnerPaymentFlags, syntheticOwner } from "./b062-owner-payments.test.fixture";
-import { confirmPayment, dbCodeOf, recordPayment } from "./domain";
+import { closeMonth, confirmPayment, dbCodeOf, recordPayment } from "./domain";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import { ORG_ID, USERS } from "./ids";
 import { generateFullBills } from "./j32-full-bill-generate";
@@ -153,6 +153,33 @@ for (const keeper of ["company", "owner"] as const) test(`it isn't a payment any
   assert.equal(close.confirmed, before.close.confirmed); assert.equal(unexplained(close), BigInt(0)); 
   // The bills that hold up the close are the same ones as before: a settled bill is never one of them.
   assert.deepEqual(close.issues, before.close.issues); assert.equal(reconciles(close), reconciles(before.close));
+});
+
+test("月結: a month whose bill was partly paid and partly settled from the deposit can be closed; with a settled part that is off by one dollar it can't", async () => {
+  // A month before all other money here, so that this bill alone decides.
+  const { month } = await one<{ month: string }>(`SELECT to_char(min(period)-interval '1 month','YYYY-MM') AS month FROM (${moneyMonthsSql("$1")}) m`, [ORG_ID]);
+  const x = await home(), rent = await bill(x, [["rent", 300_000]], month); await leave(x);
+  await recordPayment(staff, { leaseId: x.lease, amountMajor: 1000, paidOn: end, last5: "12345", reference: "", requestId: randomUUID() });
+  const s = await settlement(x); saved(await s.take(rent)); saved(await s.send());
+  assert.deepEqual(await stored(rent), { status: "paid", paid: "100000", settled: "200000", balance: "0" });
+  const { number } = await one<{ number: string }>("SELECT invoice_number AS number FROM invoices WHERE id=$1", [rent]);
+  const TWD = { currency: "TWD", billed: "300000", confirmed: "100000", deducted: "200000", open: "0", issues: [] as string[] };
+  const read = async () => { const c = await monthCloseReadiness(staff, month); assert.ok(c); return { totals: c.totals, passed: closeStatus(c).passed.totals, enabled: closeStatus(c).enabled }; };
+  const closes = async () => (await query("SELECT 1 FROM month_closes WHERE org_id=$1", [ORG_ID])).rowCount;
+  // The functions of the settlement refuse such a part: only the row itself is changed here.
+  const part = async (minor: number) => {
+    await query("ALTER TABLE invoices DISABLE TRIGGER ALL");
+    try { await query("UPDATE invoices SET deposit_settled_minor=$2 WHERE id=$1", [rent, minor]); } finally { await query("ALTER TABLE invoices ENABLE TRIGGER ALL"); }
+  };
+  for (const wrong of [199_900, 200_100]) {
+    await part(wrong);
+    assert.deepEqual(await read(), { totals: [{ ...TWD, deducted: String(wrong), issues: [number] }], passed: false, enabled: false });
+    await assert.rejects(closeMonth(staff, month, "")); assert.equal(await closes(), 0);
+  }
+  await part(200_000);
+  assert.deepEqual(await read(), { totals: [TWD], passed: true, enabled: true });
+  try { assert.equal(await closeMonth(staff, month, ""), true); assert.equal(await closes(), 1); }
+  finally { await query("DELETE FROM month_closes WHERE org_id=$1", [ORG_ID]); }
 });
 
 test("the whole deduction settles the bill, also when the deposit is too small; the rest is owed in the settlement alone", async () => {
