@@ -102,11 +102,10 @@ export async function tenantEditor(session: Session, id: string, plain?: TenantO
   };
 }
 
-export function TenantOverviewView({ data, id, editor, join, reminderEvidence = [] }: { join?: JoinCard | null; editor?: Awaited<ReturnType<typeof tenantEditor>>; data: TenantOverview; id: string; reminderEvidence?: ReminderEvidence[] }) {
-  if (data.state !== "ready") return <TenantOneView data={data} locale="zh-TW" id={id} />;
-  const { lease, payments, repairs, messages } = data;
+/** What both looks of the page say and offer: one place for the sentence, the invitation and the edit entry. */
+export function overviewParts({ data, editor, join }: { join?: JoinCard | null; editor?: Awaited<ReturnType<typeof tenantEditor>>; data: Extract<TenantOverview, { state: "ready" }> }) {
+  const { lease, payments, messages } = data;
   const leases = lease?.state === "ready" ? lease.leases : [];
-  const frequency = renewalCopy("zh-TW");
   const activeLead = tenantOneLead({ state: "ready", id: data.id, name: data.name, canViewContact: false, mobileRequired: false, leases }, "zh-TW");
   const name = displaySampleName(data.name);
   const current = currentTenantLease(leases);
@@ -130,6 +129,14 @@ export function TenantOverviewView({ data, id, editor, join, reminderEvidence = 
   const card = join ? <JoinCardV3 card={join} kind="tenant" contactId={data.id} name={data.name} live={inviteLive} edit={edit}>
     {!join.joined && inviteCard}</JoinCardV3> : inviteCard;
   const distinctLeases = payments?.state === "ready" && new Set(payments.months.map(item => item.leaseId)).size > 1;
+  return { name, lead, leases, current, hasCurrent, room, notJoined, inviteCard, latest, edit, card, distinctLeases };
+}
+
+export function TenantOverviewView({ data, id, editor, join, reminderEvidence = [] }: { join?: JoinCard | null; editor?: Awaited<ReturnType<typeof tenantEditor>>; data: TenantOverview; id: string; reminderEvidence?: ReminderEvidence[] }) {
+  if (data.state !== "ready") return <TenantOneView data={data} locale="zh-TW" id={id} />;
+  const { lease, payments, repairs, messages } = data;
+  const frequency = renewalCopy("zh-TW");
+  const { name, lead, leases, current, hasCurrent, room, notJoined, inviteCard, latest, edit, card, distinctLeases } = overviewParts({ data, editor, join });
   return <section className="v3-tenants v3-tenant-overview" data-testid="v3-tenant-overview">
     <header className="v3-tenants-lead"><h1>{name}</h1>{lead && <p>{lead}</p>}
       {data.urgency && <UrgentLine item={data.urgency} month={payments?.state==="ready" && payments.currentMonth ? String(Number(payments.currentMonth.slice(5))) : ""} locale="zh-TW"/>}

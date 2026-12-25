@@ -13,6 +13,7 @@ import type { Session } from "../../../../server/types";
 import { pageBrandV4 } from "../../../../server/brand-v4";
 import { AuditHistory } from "../../../audit-log";
 import { ArchiveEntryV3 } from "../archive/controls";
+import { readNextTenant } from "../../../../server/next-tenant";
 import { readPropertyOverview } from "./overview-data";
 import { propertyUrgency } from "./overview-rules";
 import { Mgt178RoomError, Mgt178RoomLoading, Mgt178RoomView, mgt178Href, mgt178Today, type Mgt178Model, type Mgt178Query } from "./room-page";
@@ -80,7 +81,9 @@ export async function readMgt178Model(live: Session, space: Mgt178Space): Promis
   const repairsAllowed = !noPermHref("/m/tickets", live) && (can(live, "tickets.update") || !await dailyOpsPanelEnabledForOrg(live.orgId));
   const repairs = repairsAllowed ? await spaceRepairs(live, kind === "room" ? { roomId: id } : { unitId: id }, true).catch(() => []) : [];
   const repairsHref = repairs.length ? `/m/tickets?property=${encodeURIComponent(space.propertyId)}&${kind === "room" ? "room" : "unit"}=${encodeURIComponent(id)}` : undefined;
-  return { space, rows, lease, urgency, units, today: mgt178Today(), money: rows ? rows.money : mgt172MoneyAllowed(live),
+  // The rest of the page doesn't wait on it: a failed read shows no invitation, never another state.
+  const next = lease ? await readNextTenant(live, id).catch(error => { logServerError("next_tenant", error); return null; }) : null;
+  return { space, rows, ...(next ? { next } : {}), lease, ...(own.rows[0]?.tenantLeft ? { tenantLeft: true as const } : {}), urgency, units, today: mgt178Today(), money: rows ? rows.money : mgt172MoneyAllowed(live),
     editable: mgt178CanEdit(live), repairsHref };
 }
 

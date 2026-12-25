@@ -17,7 +17,7 @@ type Css = { stack: string; pri: string; txt: string; alert: string; field: stri
  * code, and what comes after the right code when the address has an account already.
  */
 export function JoinByEmail({ terms, css, look, locale, company, token, lineReturn, email, collectEmail, held, error, termsChanged, agreed, onAgreed, head, title, facts,
-  action, onSignIn, existing, signIn, lineButton, offersLine }: {
+  action, onSignIn, existing, signIn, lineButton, offersLine, staffStop }: {
   terms: ReturnType<typeof useShownTerms>; css: Css; look: "v4" | undefined; locale: Locale; company: string; token: string; lineReturn?: string;
   email: string; collectEmail: boolean;
   /** The card of a code that this browser has asked for, when the page is loaded again. */
@@ -26,6 +26,7 @@ export function JoinByEmail({ terms, css, look, locale, company, token, lineRetu
   head: React.ReactNode; title: "h1" | "h2"; facts: React.ReactNode;
   action: (formData: FormData) => Promise<unknown>; onSignIn: () => void; existing: string; signIn: string;
   lineButton: React.ReactNode;
+  /** PLT-76-AC13: what a colleague's account reads. */ staffStop: string;
   /** The card shows the LINE button, and it is for a tenant. The sentences that send somebody to LINE follow it; an owner's
    * way with LINE comes later (PLT-74). */
   offersLine: boolean;
@@ -113,10 +114,10 @@ export function JoinByEmail({ terms, css, look, locale, company, token, lineRetu
     {facts}
     {lineButton}
   </>;
-  else if (step === "company") body = <>
+  else if (step === "company" || step === "staff_account") body = <>
     {head}
-    <p style={{ margin: 0 }} role="status" data-testid="join-cannot">{copy.cannotJoin.replaceAll("{company}", () => company)}</p>
-    {collectEmail ? <button className={css.txt} type="button" onClick={changeEmail} data-testid="join-change-email">{copy.change}</button> : null}
+    <p style={{ margin: 0 }} role="status" data-testid="join-cannot">{step === "company" ? copy.cannotJoin.replaceAll("{company}", () => company) : staffStop}</p>
+    {collectEmail ? <button className={css.txt} type="button" onClick={changeEmail} data-testid="join-change-email">{step === "company" ? copy.change : copy.useOther}</button> : null}
   </>;
   else {
     const shownError = problem || (answer ? "" : error);

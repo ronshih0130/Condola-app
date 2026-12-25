@@ -18,8 +18,8 @@ function Blocked({ blocked }: { blocked: NonNullable<MoveOutFacts["blocked"]> })
 }
 
 /** MGT-202: record, correct or remove the day the tenant moves out, inside 租約條件. The server checks everything again. */
-export function MoveOutForm({ leaseId, facts: initial, idempotencyKey, action }: {
-  leaseId: string; facts: MoveOutFacts; idempotencyKey: string; action: typeof actionSaveMoveOutDate;
+export function MoveOutForm({ leaseId, facts: initial, settlementOn, idempotencyKey, action }: {
+  leaseId: string; facts: MoveOutFacts; settlementOn: boolean; idempotencyKey: string; action: typeof actionSaveMoveOutDate;
 }) {
   const [facts, setFacts] = useState(initial);
   const [day, setDay] = useState(initial.day ?? initial.planned ?? "");
@@ -56,7 +56,10 @@ export function MoveOutForm({ leaseId, facts: initial, idempotencyKey, action }:
     submitting.current = false;
     setBusy(false);
     // What was typed stays in every refusal.
-    if (result.state === "overlap") setRefusal(<>{copy.overlap(result.startDate, result.endDate)} <Link href={`/m/leases/${encodeURIComponent(result.leaseId)}`}>{copy.viewLease}</Link></>);
+    if (result.state === "overlap") {
+      const next = result.startDate > facts.startDate;
+      setRefusal(<>{!next ? copy.overlap(result.startDate, result.endDate) : removing ? copy.nextStays(result.startDate) : result.signed ? copy.nextSigned(result.startDate) : copy.nextUnsigned(result.startDate)} <Link href={`/m/leases/${encodeURIComponent(result.leaseId)}`}>{next ? copy.viewNext : copy.viewLease}</Link></>);
+    }
     else if (result.state === "failed") setRefusal(result.error ? errorText(t, result.error) : renewalV3Copy("zh-TW").saveFailed);
     else if (result.state !== "stale") setProblem(result.state);
     else {
@@ -79,7 +82,7 @@ export function MoveOutForm({ leaseId, facts: initial, idempotencyKey, action }:
         {problem && <p className="alert bad" role="alert" id="mgt202-day-error">{problem === "invalid" ? t("i_date_invalid") : copy[problem]}</p>}</div>
     </>}
     <div className="v3-move-out-effects" aria-live="polite" data-testid="mgt202-effects">{lines.map(line => {
-      const text = moveOutLineText(line, facts);
+      const text = moveOutLineText(line, facts, settlementOn);
       return <p key={text}>{text}</p>;
     })}</div>
     <div className="fg"><label className="f" htmlFor="mgt202-reason">{correcting ? copy.reason : copy.note}</label>

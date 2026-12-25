@@ -13,6 +13,7 @@ export function PhoneField({
   callingCode,
   onCallingCode,
   invalid,
+  label,
 }: {
   name?: string;
   testId?: string;
@@ -22,6 +23,8 @@ export function PhoneField({
   callingCode: string;
   onCallingCode?: (code: string) => void;
   invalid?: boolean;
+  /** Brand 4.0: the field's own name for a screen reader. */
+  label?: string;
 }) {
   const t = useT();
   const countries = offeredCountries();
@@ -47,6 +50,7 @@ export function PhoneField({
         name={name}
         data-testid={testId}
         inputMode="tel"
+        {...(label ? { "aria-label": label, "aria-invalid": invalid || undefined } : {})}
         {...(controlled
           ? { value, onChange: (event: ChangeEvent<HTMLInputElement>) => onChange?.(event.target.value) }
           : { defaultValue })}

@@ -4,6 +4,7 @@ import { vendorTokenCopy } from "../../../i18n/lanes/brand-v3-vendor-token";
 import type { VendorTokenBrand } from "../../../server/vendor-token-brand";
 import { VendorTokenTabs } from "./token-tabs";
 import { WaitMark } from "../wait-mark";
+import { linkShellV4 } from "../link-shell-v4";
 import baseTokens from "../../../brand/v2/tokens.json";
 import brandTokens from "../../../brand/v3/tokens.json";
 
@@ -33,13 +34,18 @@ export type VendorTokenShellProps = {
 export function VendorTokenShell({ locale, context, title, address, window, status, reported, canReport, loginEntry, caseView, children, notificationHref, notificationOnly }: VendorTokenShellProps) {
   const copy = vendorTokenCopy(locale);
   const reportId = useId();
-  return <div className="v-token-v3" data-testid="v-token-v3" style={tokens}>
+  // The company's 4.0 look: its name instead of ours at the top, and the 4.0 values and sheets on this element.
+  const v4 = linkShellV4(context.brandV4, tokens);
+  return <div className={context.brandV4 ? "v-token-v3 b4-vendor" : "v-token-v3"} data-testid="v-token-v3" {...v4.attributes}>
     {/* ON-only asset; every rule is scoped to this shell (including the legacy-header exclusion). */}
     {/* eslint-disable-next-line @next/next/no-css-tags -- bearer-org ON-only stylesheet, like RootLayout */}
     <link rel="stylesheet" href="/brand/v3/vendor-token.css" />
+    {/* eslint-disable-next-line @next/next/no-css-tags -- ON-only stylesheet, before the 4.0 page rules */}
+    {v4.sheets ? <link rel="stylesheet" href="/brand/v4/components.css" /> : null}
+    {v4.sheets}
     <header className="v-token-bar">
-      <div><strong>{copy.brand}</strong><p>{(context.name.trim() ? copy.context : copy.contextNoName)
-        .replace("{name}", context.name).replace("{company}", context.company)}</p></div>
+      {context.brandV4 ? <div><strong>{context.company}</strong></div> : <div><strong>{copy.brand}</strong><p>{(context.name.trim() ? copy.context : copy.contextNoName)
+        .replace("{name}", context.name).replace("{company}", context.company)}</p></div>}
     </header>
     <main className="v-token-main">
       {caseView ?? <>

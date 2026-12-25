@@ -14,8 +14,9 @@ import { displaySampleName } from "@/server/sandbox-data";
 import type { Urgency } from "../v3/m/properties/overview-rules";
 import { Mgt178RoomFacts } from "../v3/m/properties/room-facts";
 import { mgt178Parts, type Mgt178Model, type Mgt178RoomView } from "../v3/m/properties/room-page";
-import { mgt172RentTone, mgt172RoomStatus } from "../v3/m/properties/room-row-rules";
-import { UrgentLine } from "../v3/m/properties/urgent-line";
+import { NextTenantCard } from "../v3/m/properties/next-tenant";
+import { mgt172RentTone, mgt172RoomPlace, mgt172RoomStatus } from "../v3/m/properties/room-row-rules";
+import { MoneyUnreadLine, UrgentLine } from "../v3/m/properties/urgent-line";
 import { listDate } from "../v3/m/wide-list-format";
 import { MenuV4 } from "./menu";
 import { RoomInviteButtonV4 } from "./room-invite-button";
@@ -93,6 +94,7 @@ export function RoomV4({ model, locale, query = {}, archiveEntry, auditHistory, 
     <div className="b4-room-two">
       <div className="b4-room-now">
         {line1 ? <p className="b4-say" data-testid="mgt178-line1">{day(line1)}</p> : null}
+        {rows?.moneyUnread ? <div className="b4-urgent"><MoneyUnreadLine locale={locale} /></div> : null}
         {/* Whoever sees no buttons keeps the 3.0 link on the room's name. */}
         {late ? rows?.manage || !late.href ? <p className={`b4-st ${late.tone}`} data-testid="b4-room-late">{before}{displaySampleName(late.label)}{after}</p>
           : <div className="b4-urgent"><UrgentLine item={{ ...late, date: late.date && day(late.date) }} month={month} locale={locale} /></div> : null}
@@ -101,6 +103,7 @@ export function RoomV4({ model, locale, query = {}, archiveEntry, auditHistory, 
           {!act ? null : "invite" in act ? <RoomInviteButtonV4 targetId={space.id} place={row!.place} callingCode={row!.callingCode} locale={locale} />
             : <Link className={`b4-btn${act.solid ? " pri" : ""}`} href={act.href}>{act.label}</Link>}
           {links.map(link => <Link key={link.label} className="b4-lk" href={link.href}>{link.label}</Link>)}</div> : null}
+        {model.next ? <NextTenantCard v4 filled={!(act && "solid" in act && act.solid)} next={model.next} targetId={space.id} place={mgt172RoomPlace(space.propertyName, space.unitLabel, space.label)} locale={locale} /> : null}
       </div>
       <Mgt178RoomFacts v4 locale={locale} kind={space.kind} id={space.id} facts={facts} values={values} showRent={showRent}
         editable={editable} roomTypes={roomTypes} electricity={electricity} openOn={query.edit === "roomType" ? "roomType" : undefined} />

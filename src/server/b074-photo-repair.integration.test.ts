@@ -135,6 +135,26 @@ test("Gemini MINOR 6: a retry after a lost answer returns the repair even if the
   assert.deepEqual(await createPhotoRepair(staff.manager!, { requestId: randomUUID(), unitId: target.unitId, description: "門鎖壞了" }), { ok: false, error: "vacant" });
 });
 
+test("MGT-202-AC5c: with two active leases on one unit the repair goes to who lives there today", async () => {
+  const today = (await db.query<{ d: string }>("SELECT (now() AT TIME ZONE 'Asia/Taipei')::date::text AS d")).rows[0].d;
+  const add = (by: number) => new Date(Date.parse(`${today}T00:00:00Z`) + by * 86_400_000).toISOString().slice(0, 10);
+  const target = await unit(), first = target.leaseIds[0], next = randomUUID();
+  const report = async () => {
+    const made = await createPhotoRepair(staff.manager!, { requestId: randomUUID(), unitId: target.unitId, description: "" });
+    return made.ok ? (await db.query("SELECT lease_id::text AS id FROM maintenance_tickets WHERE id=$1", [made.ticketId])).rows[0].id : made.error;
+  };
+  const status = async () => { const c = await photoRepairChoices(staff.manager!); return c.state === "ready" ? c.units.find(u => u.unitId === target.unitId)?.status : c.state; };
+  await db.query("UPDATE leases SET moved_out_on=$2 WHERE id=$1", [first, today]);
+  await db.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor)
+    SELECT $2,org_id,property_id,unit_id,target_unit_id,'active','imported',$3,'TWD',0 FROM leases WHERE id=$1`, [first, next, add(1)]);
+  assert.deepEqual([await status(), await report()], ["one", first]);
+  await db.query("UPDATE leases SET moved_out_on=$2 WHERE id=$1", [first, add(-1)]);
+  await db.query("UPDATE leases SET start_date=$2 WHERE id=$1", [next, today]);
+  assert.deepEqual([await status(), await report()], ["one", next]);
+  await db.query("UPDATE leases SET status='cancelled' WHERE id=$1", [next]);
+  assert.deepEqual([await status(), await report()], ["vacant", "vacant"]);
+});
+
 test("Q-M1: a vacant unit or a unit with several active leases is refused and nothing is written", async () => {
   const vacant = await unit({ leases: 0 }), rooms = await unit({ leases: 2 });
   assert.deepEqual(await createPhotoRepair(staff.admin!, { requestId: randomUUID(), unitId: vacant.unitId, description: "" }), { ok: false, error: "vacant" });

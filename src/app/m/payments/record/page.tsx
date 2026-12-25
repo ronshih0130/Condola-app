@@ -1,8 +1,10 @@
 import { RecordMoneyForm } from "@/components/v3/m/record-money/form";
+import { RecordMoneyFormV4, RecordMoneyFrameV4 } from "@/components/v4/record-money";
 import { brandV3NavigationCopy } from "@/i18n/lanes/brand-v3";
 import { recordMoneyCopy as copy } from "@/i18n/lanes/brand-v3-record-money";
 import { recordMoneyBackHref, recordMoneyChoices } from "@/server/b074-record-money";
 import { recordMoneyEnabledForOrg } from "@/server/b074-quick-action-access";
+import { pageBrandV4 } from "@/server/brand-v4";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { companyToday } from "@/server/paid-date";
 import { withPageFlagGate } from "@/server/page-flag-gate";
@@ -23,13 +25,20 @@ export default withPageFlagGate({
 }, async ({ searchParams }: { searchParams: Promise<{ lease?: string | string[]; from?: string | string[] }> }, session) => {
   const query = await searchParams;
   const back = recordMoneyBackHref(query.from);
-  const view = await recordMoneyChoices(session);
+  const view = await recordMoneyChoices(session), v4 = await pageBrandV4(session.orgId);
+  const asked = new URLSearchParams(Object.entries({ lease: query.lease, from: query.from }).filter((pair): pair is [string, string] => typeof pair[1] === "string"));
+  const retry = `/m/payments/record${asked.size ? `?${asked}` : ""}`;
   const title = <div className="v3-money-title"><span>{brandV3NavigationCopy(session.locale).money} › {copy.title}</span></div>;
   if (view.state !== "ready") {
+    if (v4) return <RecordMoneyFrameV4 backHref={back} state={view.state}><div className="b4-empty" role="alert"><p className="b4-say">{view.state === "forbidden" ? copy.errors["errors.forbidden"] : copy.unavailable}</p>
+      {/* A failed read can be tried again; without the right there is only the way back. */}
+      {view.state === "forbidden" ? null : <a className="b4-btn" href={retry}>{copy.retry}</a>}</div></RecordMoneyFrameV4>;
     return <div className="v3-money" data-testid="record-money-v3" data-state={view.state}>{title}
       <p role="alert">{view.state === "forbidden" ? copy.errors["errors.forbidden"] : copy.unavailable}</p></div>;
   }
   const lease = typeof query.lease === "string" && isUuid(query.lease) && view.choices.some(c => c.leaseId === query.lease) ? query.lease : undefined;
+  if (v4) return <RecordMoneyFrameV4 backHref={back} state={view.choices.length ? "ready" : "empty"}>
+    <RecordMoneyFormV4 choices={view.choices} today={await companyToday(session)} initialLeaseId={lease} cancelHref={back} endpoint="/api/flows/recordPayment" /></RecordMoneyFrameV4>;
   // The form stays mounted even with no choices left: after a save that pays off the last owing lease, router.refresh()
   // empties the list, and the form keeps its 「已記下此筆款項。」 view and 「返回」 (it renders the empty line itself).
   return <div className="v3-money" data-testid="record-money-v3" data-state={view.choices.length ? "ready" : "empty"}>{title}

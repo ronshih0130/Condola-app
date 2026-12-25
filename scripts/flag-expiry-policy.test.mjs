@@ -53,7 +53,7 @@ test("MGT-176 default-OFF registry and required expires_at are recorded", () => 
   const registry = yaml.parse(readFileSync(new URL("../ops/flags.yaml", import.meta.url), "utf8"));
   const f = registry.flags.mgt176_payee_s1;
   assert.equal(f.default, false);
-  assert.equal(f.expires_at, "2027-01-31T23:59:59-08:00 PT (America/Los_Angeles)");
+  assert.equal(f.expires_at, "2027-06-30T18:00:00-07:00 PT (America/Los_Angeles)");
   assert.match(f.global_kill, /valid future expires_at; missing or malformed is OFF/);
   assert.match(f.global_kill, /confirmed attribution reads remain independent of this flag/);
 });

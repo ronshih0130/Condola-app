@@ -10,7 +10,7 @@ import { FlowError, logServerError } from "./errors";
 import { TENANTS_ADMISSION_SQL, TENANTS_LIST_SQL } from "./b3-tenants";
 import { PROPERTY_ROOMS_SQL, propertyAddressDisplaySql } from "./b3-property";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
-import { propertyRoomState, type PropertyRoomFacts } from "./b3-property-rules";
+import { propertyRoomState, tenantHasLeft, type PropertyRoomFacts } from "./b3-property-rules";
 import { leasesListSql, type LeaseListRow } from "./b3-leases";
 import { LEASE_GAP_IDS_SQL } from "./b3-lease-panel";
 import { ROOM_INVITE_STATE_SQL, roomInviteEnabledForOrg, type RoomInviteRow } from "./room-invite";
@@ -24,6 +24,7 @@ import type { RenewalResult } from "./b071-renewal";
 import { taipeiDate } from "../lib/b071-renewal-ui";
 import { moneyMonthStatus, mgt175CurrentMonthSql, type MoneyMonthRowStatus } from "./b3-money-month";
 import { leaseEndEnabledForOrg } from "./b124-lease-end";
+import { LEASE_HOME_RANK } from "./lease-last-day";
 import { dailyOpsPayConfirmEnabledForOrg, dailyOpsPanelEnabledForOrg } from "./b057-daily-ops-flags";
 import { unpaidBalanceMinor } from "../i18n/copy-limits";
 import { custodianSettingsEnabled } from "./b135b-custodian";
@@ -120,7 +121,7 @@ function roomModel(f:RoomFact,o:Options,callingCode:string|undefined,tenantReady
     : invite && (invite.state==="joined"||tenantReady) ? `/m/tenants/${invite.contactId}`:undefined;
   // PLT-58-AC7: without a lease the amount is the list price; an unpriced (0) room shows 「—」.
   const rent=f.leaseId ? f.rent : mgt172ListPrice(f.rent) ?? null;
-  return {id:f.id,label:f.label||f.unitLabel,place:mgt172RoomPlace(f.propertyName,f.unitLabel,f.label),leaseId:f.leaseId??null,leaseStatus:f.leaseStatus,
+  return {id:f.id,label:f.label||f.unitLabel,place:mgt172RoomPlace(f.propertyName,f.unitLabel,f.label),leaseId:f.leaseId??null,leaseStatus:f.leaseStatus,...(tenantHasLeft(f) ? {tenantLeft:true as const}:{}),
     ...(f.leaseId && f.endDate ? {endDate:f.endDate}:{}),
     ...(callingCode?{callingCode}:{}),tenantHref,personName:people[0]?.name,invite,inviteAvailable:o.invites && !f.leaseStatus && !f.invites?.length,
     ...(o.money && rent!==null ? {rent:{amount:rent,currency:f.currency,status:f.leaseStatus==="active"?billStatus(f.bill,o.reports):null,dueDate:f.bill?.dueDate}}:{})};
@@ -141,7 +142,7 @@ function projectRooms(facts:RoomFact[],o:Options,kind:ListKind,callingCode:strin
     // Same facts as the property page: the shown owner and the shown address (MGT-173-AC3, audit P-4).
     const missing=missingPropertyItems(rows,id,head.moneyMissing,!head.owner,head.address!=="").length;
     const status=propertyListTurn(rows,projection,extra,missing);
-    return {id,name:head.propertyName,place:head.address,owner:head.owner,occupied:rows.filter(r=>r.leaseStatus==="active" && r.occupied).length,rooms:rows.length,turn:status.turn,status:status.urgency?.kind??(status.vacant?"vacant":status.turn==="waiting"?(projection.rows.some(r=>r.invite?.state==="pending")?"invited":"pending_signature"):"occupied")};
+    return {id,name:head.propertyName,place:head.address,owner:head.owner,occupied:rows.filter(r=>r.leaseStatus==="active" && r.occupied).length,rooms:rows.length,turn:status.turn,status:status.urgency?.kind??(status.vacant || (status.turn==="rest" && projection.rows.some(r=>r.tenantLeft))?"vacant":status.turn==="waiting"?(projection.rows.some(r=>r.invite?.state==="pending")?"invited":"pending_signature"):"occupied")};
   });
 }
 export function leaseFactsSql(o:Options) {
@@ -191,7 +192,7 @@ export function tenantFactsSql(o:Options) {
       LEFT JOIN rooms r ON r.org_id=l.org_id AND r.id=l.target_room_id
       WHERE lp.org_id=$1 AND lp.contact_id=br.id::uuid AND ${tenantHistoryPartySql(o.directory)}
       AND l.status IN ('active','pending_signature','ended','terminated')
-      ORDER BY CASE l.status WHEN 'active' THEN 0 WHEN 'pending_signature' THEN 1 ELSE 2 END,l.start_date DESC,l.id LIMIT 1
+      ORDER BY ${LEASE_HOME_RANK},CASE WHEN ${LEASE_HOME_RANK}=1 THEN l.start_date END,l.start_date DESC,l.id LIMIT 1
     ) history ON true
     ${o.manage?`LEFT JOIN LATERAL (${pending("br.id::uuid")}) i ON true`:""}
     ${o.invites?`LEFT JOIN LATERAL (${tenantRoomAssociationSql(o.directory).replaceAll("$2","br.id::uuid")}) association ON history.status IS NULL OR history.status IN ('ended','terminated')`:""}
