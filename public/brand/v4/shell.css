@@ -600,6 +600,30 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] header.top .seg a:not(.on) {
 .b4.b4.b4.b4 .b4-money-panel .v3-ops-drawer .v3-r169-form textarea { border-width:1px; font:400 1rem/1.4 var(--font-sans); }
 @media (max-width:50em) { .b4.b4.b4.b4 .b4-money-panel .v3-ops-drawer { width:100%; max-height:88dvh; padding:22px 18px 28px; border-radius:var(--r-sheet) var(--r-sheet) 0 0; } .b4.b4.b4.b4 .b4-money-panel .v3-ops-grab { display:none; } }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-height:62px; border-radius:var(--r-sm); }
+/* 記錄收到的錢 (wave6): one column, also on a wide screen; the questions about money already there keep their 3.0 code */
+.b4.b4.b4.b4 .b4-record { display:grid; gap:20px; max-width:420px; }
+.b4.b4.b4.b4 .b4-record > .b4-back { justify-self:start; margin-bottom:-12px; }
+.b4.b4.b4.b4 .b4-record fieldset { min-width:0; }
+.b4.b4.b4.b4 .b4-owe { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; }
+.b4.b4.b4.b4 .b4-record-field { display:grid; gap:6px; }
+.b4.b4.b4.b4 .b4-record-field [data-testid="payment-month-note"] { color:var(--c-text-2); font-size:.875rem; }
+.b4.b4.b4.b4 .b4-record-end { display:flex; flex-wrap:wrap; align-items:center; gap:4px 20px; }
+.b4.b4.b4.b4 .b4-record .b4-facts dd { min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-record .waiting-reports { display:grid; gap:14px; margin:0; padding:0; border:0; background:none; }
+.b4.b4.b4.b4 .b4-record .waiting-reports > p:first-child { padding:14px; border-radius:var(--r-md); background:var(--c-warning-soft); overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-record .waiting-reports > p[role=alert] { color:var(--c-danger); font-size:.875rem; }
+.b4.b4.b4.b4 .b4-record .waiting-reports ul { display:block; margin:0; border-top:1px solid var(--c-text); }
+.b4.b4.b4.b4 .b4-record .waiting-reports li { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:14px; align-items:center; padding:10px 0; border-bottom:1px solid var(--c-border); overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-record .waiting-reports dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:0; margin:0; border-top:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-record .waiting-reports :is(dt,dd) { padding:10px 0; border-bottom:1px solid var(--c-border); font-weight:400; }
+.b4.b4.b4.b4 .b4-record .waiting-reports dt { color:var(--c-text-2); }
+.b4.b4.b4.b4 .b4-record .waiting-reports dd { padding-left:16px; text-align:right; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-record .waiting-reports .same-or-other { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:0; }
+.b4.b4.b4.b4 .b4-record .waiting-reports .btn { display:inline-flex; align-items:center; justify-content:center; width:auto; min-height:48px; margin:0; padding:0 14px; border:1px solid var(--c-line-2); border-radius:var(--r-btn); background:var(--c-surface); color:var(--c-text); font-size:1rem; font-weight:600; box-shadow:none; text-decoration:none; }
+.b4.b4.b4.b4 .b4-record .waiting-reports .btn:disabled { border-color:var(--c-border); background:var(--c-surface-2); color:var(--c-text-2); cursor:default; }
+.b4.b4.b4.b4 .b4-record .waiting-reports .btn.pri { border-color:var(--c-primary); background:var(--c-primary); color:var(--c-on-primary); }
+.b4.b4.b4.b4 .b4-record .waiting-reports .btn.txt { justify-self:start; min-height:44px; padding:0; border:0; background:none; color:var(--c-primary); }
+@container b4 (max-width:760px) { .b4.b4.b4.b4 .b4-record { max-width:none; } .b4.b4.b4.b4 .b4-record-end { display:grid; justify-items:center; } .b4.b4.b4.b4 .b4-record-end .b4-btn { width:100%; min-height:48px; font-size:1rem; } }
 /* 不再收這筆 */
 .b4.b4.b4.b4 .v3-money-stop-dim { background:var(--c-dim); }
 .b4.b4.b4.b4 .v3-money-stop { padding:22px 24px 28px; border-radius:10px; text-align:left; white-space:normal; }
