@@ -87,7 +87,11 @@ test("an owner reads the same entries as before: real, unknown and empty zones, 
     await zone(a, name); await zone(b, "Pacific/Kiritimati");
     const was = await lists("b028_center_session_each", [a, b, a]), is = await lists("b028_center_session", [a, b, a]);
     seen[name || "(empty)"] = is.map((l) => Array.isArray(l) ? l.length : l);
-    assert.deepEqual(is, was, `zone "${name}"`);
+    // Zones the database doesn't know: the old one was free to ask for the day before it looked whether the zone exists. So it left company a's entries out,
+    // or refused with 22023; both show no entry. The new one always leaves them out. Company b's zone is real and is compared as it is.
+    const unknown = ["Mars/Phobos", "+08", ""].includes(name);
+    if (unknown) assert.deepEqual([is[0], is[2]], [[], []], `zone "${name}": no entry`);
+    assert.deepEqual(is, was.map((l, i) => unknown && i !== 1 && typeof l === "string" && l.startsWith("22023 ") ? [] : l), `zone "${name}"`);
   }
   t.diagnostic(JSON.stringify(seen));
   // Opening one entry asks the same question: each entry opens, or doesn't, as before.
