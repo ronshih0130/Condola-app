@@ -5,6 +5,7 @@ import { FALLBACK_BYTES, FALLBACK_FONT_PATH, FALLBACK_SHA, readStaticFontBytes }
 import { reserveMailRecipients, sendMail } from "../mail";
 import type { Session } from "../types";
 import { EsignDenied, EsignUnavailable, esignEnabled, management, requireEsign, requireEsignOrganization, requireManagement } from "./access";
+import { originalFile, pageCount, signedFile } from "./contract-files";
 import { contractVersionDigest } from "./document";
 import { emailCode, matchesEmailCode } from "./email";
 import { signaturePng } from "./evidence";
@@ -117,8 +118,9 @@ export class EsignFlow {
   }
   private async load(c: Connection, session: Session, caseId: string, versionId: string, active = false) {
     const leaseId = await lockSigningCase(c, session, uuid(caseId), uuid(versionId), this.deps.enabled?.() ?? esignEnabled(), active);
-    const versions = await c.query<{ state: Version; pdf_bytes: Buffer; final_pdf_bytes: Buffer | null }>(
-      "SELECT state,pdf_bytes,final_pdf_bytes FROM esign_versions WHERE case_id=$1 AND id=$2",
+    // Its files stay in the database: contract-files.ts.
+    const versions = await c.query<{ state: Version; finished: boolean }>(
+      "SELECT state,final_pdf_bytes IS NOT NULL AS finished FROM esign_versions WHERE case_id=$1 AND id=$2",
       [caseId, uuid(versionId)],
     );
     const v = versions.rows[0];
@@ -279,7 +281,7 @@ export class EsignFlow {
           ensure(!loaded.state.halted && signer?.status === "pending_review", "Review out of order");
           await requireReviewDelivery(c, {
             caseId, versionId, signerId, digest: loaded.state.documentDigest,
-          }, (await PDFDocument.load(loaded.pdf_bytes)).getPageCount());
+          }, await pageCount(await originalFile(c, caseId, versionId)));
           // The acknowledgement requires durable delivery evidence. The browser
           // additionally gates this command on scrolling; neither proves reading.
           await repo.apply(actor, caseId, { type: "review", versionId, signerId, scrolledToEnd: true, at });
@@ -323,6 +325,7 @@ export class EsignFlow {
           const signerId = self();
           ensure(isIP(command.ip) !== 0 && command.userAgent.length > 0 && command.userAgent.length <= 1000, "Request audit missing");
           ensure(command.digest === loaded.state.documentDigest, "Document changed");
+          const original = await originalFile(c, caseId, versionId);
           const imageBytes = signaturePng(command.strokes);
           let finalPdfBytes: Uint8Array | undefined;
           if (loaded.state.signers.every((s) => s.id === signerId || s.status === "completed")) {
@@ -338,7 +341,7 @@ export class EsignFlow {
                   ensure(row, "Signature evidence missing");
                   return { bytes: new Uint8Array(row.image_bytes), at: new Date(row.signed_at).toISOString(), name: row.name };
                 })());
-            let bytes = new Uint8Array(loaded.pdf_bytes);
+            let bytes = new Uint8Array(original);
             const fontBytes = await (this.deps.font ?? defaultFont)();
             for (const stamp of stamps) {
               bytes = new Uint8Array((await stampSignature(bytes, stamp.bytes, {
@@ -378,8 +381,8 @@ export class EsignFlow {
       if (!management(session) && !cases.rowCount) throw new EsignDenied("No signing case");
       const versions: VersionView[] = [];
       for (const item of cases.rows) {
-        const rows = await c.query<{ state: Version; pdf_bytes: Buffer; replacement_text: string | null }>(
-          `SELECT v.state,v.pdf_bytes,v.replacement_text FROM esign_versions v JOIN esign_cases e ON e.id=v.case_id
+        const rows = await c.query<{ state: Version; replacement_text: string | null }>(
+          `SELECT v.state,v.replacement_text FROM esign_versions v JOIN esign_cases e ON e.id=v.case_id
            WHERE v.case_id=$1 AND ($2::boolean OR EXISTS (SELECT 1 FROM esign_signers s
              WHERE s.version_id=v.id AND s.id=$3 AND s.party_role=$4 AND ${signerReadsSql("e")}))
            ORDER BY v.created_at,v.id`,
@@ -388,6 +391,7 @@ export class EsignFlow {
         for (const row of rows.rows) {
           const v = row.state;
           // B001-S3a: the v2 view never renders a 3.0 version (its parties and steps differ); 3.0 readers are in v3.ts.
+          // The tenant's 3.0 lease page comes through here too, so the files are read only for the versions that are shown.
           if (v.v3) continue;
           const own = v.signers.find((s) => s.id === session.userId && s.role === session.kind);
           if (!management(session) && !own) continue;
@@ -397,7 +401,7 @@ export class EsignFlow {
           versions.push({
             id: v.id, caseId: item.id, status: v.status, effect: v.effect, halted: !!v.halted,
             digest: v.finalDigest ?? v.documentDigest,
-            pages: (await PDFDocument.load(row.pdf_bytes)).getPageCount(),
+            pages: await pageCount(await originalFile(c, item.id, v.id)),
             previousId: v.previous_version_id ?? null, replacementText: row.replacement_text,
             participants: (session.kind === "tenant" ? v.signers.filter(s => s.id === session.userId && s.role === "tenant") : v.signers)
               .map((s) => ({ role: s.role as "owner" | "tenant", status: s.status })),
@@ -425,8 +429,8 @@ export class EsignFlow {
     this.entry(session);
     return this.run(session.userId, async (c) => {
       const loaded = await this.load(c, session, caseId, versionId);
-      if (final) ensure(["completed", "superseded"].includes(loaded.state.status) && loaded.final_pdf_bytes, "Not completed");
-      const bytes = new Uint8Array(final ? loaded.final_pdf_bytes! : loaded.pdf_bytes);
+      if (final) ensure(["completed", "superseded"].includes(loaded.state.status) && loaded.finished, "Not completed");
+      const bytes = new Uint8Array(await (final ? signedFile : originalFile)(c, caseId, versionId));
       const digest = final ? loaded.state.finalDigest! : loaded.state.documentDigest;
       ensure(await contractVersionDigest(bytes) === digest, "Document digest mismatch");
       let responseBytes = bytes;
