@@ -25,7 +25,7 @@ const words = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|
 
 test("this month first, then the facts, repairs and payments; nothing to press but the way back", () => {
   const html = draw(), text = words(html);
-  assert.match(text, /^\|我的物件\|2 樓\|信義路\|12 月逾期未繳\|租客\|陳怡君\|電話\|0900-000-003\|租期\|2026\/3\/15～2027\/3\/14\|月租\|NT\$18,500\|進行中的報修\|熱水器不熱\|已派工\|最近的繳款\|12 月\|逾期未繳\|11 月\|部分已繳・還差 NT\$3,500\|10 月\|已確認繳款\|9 月\|已用押金扣抵\|8 月\|$/);
+  assert.match(text, /^\|我的物件\|2 樓\|信義路\|12 月逾期未繳\|租客\|陳怡君\|電話\|0900-000-003\|租期\|2026\/3\/15～2027\/3\/14\|月租\|NT\$18,500\|進行中的報修\|熱水器不熱\|已派工\|最近的繳款\|12 月\|逾期未繳\|11 月\|部分已繳，還差 NT\$3,500\|10 月\|已確認繳款\|9 月\|已用押金扣抵\|8 月\|$/);
   assert.match(html, /class="b4-st danger" data-testid="owner-unit-now"/);
   assert.equal((html.match(/<a /g) ?? []).length, 1); assert.doesNotMatch(html, /<button|<form|tel:/);
 });
@@ -42,8 +42,10 @@ test("the line on top never passes over a month that is still open", () => {
   assert.equal(at(["2026-12", "paid"], ["2026-11", "overdue"]), "|11 月逾期未繳");
   assert.equal(at(["2026-12", "none"], ["2026-11", "overdue"]), "|11 月逾期未繳", "December isn't due yet");
   assert.equal(at(["2026-12", "paid"], ["2026-11", "partial"], ["2026-10", "overdue"]), "|10 月逾期未繳", "late comes before partly paid");
-  assert.equal(at(["2026-12", "none"], ["2026-11", "partial"]), "|11 月部分已繳・還差 NT$3,500");
+  assert.equal(at(["2026-12", "none"], ["2026-11", "partial"]), "|11 月部分已繳，還差 NT$3,500");
   assert.equal(at(["2026-12", "paid"], ["2026-11", "settled"]), "|12 月已確認繳款");
+  assert.equal(at(["2026-12", "none"], ["2026-11", "paid"]), "|11 月已確認繳款", "December has no state yet");
+  assert.equal(at(["2026-12", "none"]), "");
 });
 
 test("OWN-39-AC2: the next lease, on an empty home, beside a running lease and while the home's own lease is being signed", () => {
@@ -54,6 +56,10 @@ test("OWN-39-AC2: the next lease, on an empty home, beside a running lease and w
   const beside = words(draw({ next }));
   assert.ok(beside.indexOf("陳怡君") < beside.indexOf("下一份租約") && beside.indexOf("下一份租約") < beside.indexOf("等待租客簽署"));
   assert.equal(beside.match(/電話/g)?.length, 1, "the phone of the tenant who lives there, not of the next one");
+  const signed = { ...next, waitingFor: null } as NextLease;
+  assert.match(words(draw({ next: signed })), /下一份租約\|已簽約，2027\/4\/1 起租\|租客\|何宇軒/);
+  assert.match(words(draw({ next: signed }, { calendar: "roc" })), /已簽約，[^|]*116[^|]*起租/, "ROC years keep their own form");
+  assert.match(draw({ next: signed }), /<p data-testid="owner-unit-next-state">/, "beside a running lease it is no second heading");
   const own = words(draw({ months: [], next: { ...next, current: true } }));
   assert.match(own, /信義路\|你已簽署，等待租客簽署\|租客\|陳怡君/); assert.doesNotMatch(own, /下一份租約/);
 });

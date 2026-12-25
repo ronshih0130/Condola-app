@@ -11,7 +11,8 @@ import { listStatements, ownerStatementPropertyNames } from "@/server/queries";
 import { displaySampleName } from "@/server/sandbox-data";
 import { isS3Statement, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
 import type { CalendarMode, Session } from "@/server/types";
-import { ownerUnitHref, shownNext, statusText } from "../v3/owner/units";
+import { ownerUnitHref, shownNext } from "../v3/owner/units";
+import { rowWords } from "./owner-words";
 
 const Go = () => <svg className="go" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>;
 
@@ -25,7 +26,7 @@ export function OwnerUnitsV4({ result, locale, calendar, anchorProperty, summary
   const first = anchorProperty ? result.rows.find(row => row.propertyId === anchorProperty) : undefined;
   const paid = result.rows.filter(row => row.status === "paid"), folded = paid.length > 1 ? paid : [], open = result.rows.filter(row => !folded.includes(row));
   const line = (row: OwnerUnitRow) => {
-    const next = shownNext(row), lease = row.status === "vacant" ? next : row, status = statusText(row, locale, calendar);
+    const next = shownNext(row), lease = row.status === "vacant" ? next : row, status = rowWords(row, locale, calendar);
     const tone = row.status === "overdue" ? " danger" : row.status === "partial" ? " warn" : " mute";
     const body = <><span><b>{displaySampleName(`${row.property} ${row.space}`)}</b>
       {lease ? <span className="b4-m">{lease.tenant === null ? c.tenantHidden : displaySampleName(lease.tenant)}</span> : null}

@@ -1,0 +1,30 @@
+import { dictionary, type Locale } from "@/i18n";
+import { brandV3OwnerUnitsCopy } from "@/i18n/lanes/brand-v3-owner-units";
+import type { OwnerUnitMonth } from "@/server/b092-owner-unit";
+import type { OwnerUnitRow } from "@/server/b092-owner-units";
+import { formatDate } from "@/server/format";
+import type { NextLease } from "@/server/own39-next-lease";
+import type { CalendarMode } from "@/server/types";
+import { monthStatusText } from "../v3/owner/unit";
+import { nextLeaseText, shownNext, statusText } from "../v3/owner/units";
+
+/** The words of 3.0 as Brand 4.0 writes them on the owner's 首頁 and on one home: a comma instead of 「・」, and 2027/1/11. */
+const comma = (text: string) => text.replace("・", "，");
+
+/** 2027/1/11; a company that counts in ROC years keeps its own form. */
+export function ownerDate(value: string | null, locale: Locale, calendar: CalendarMode = "gregorian") {
+  if (!value) return "";
+  return locale === "zh-TW" && calendar === "gregorian" ? `${value.slice(0, 4)}/${Number(value.slice(5, 7))}/${Number(value.slice(8, 10))}` : formatDate(value, locale, calendar, dictionary(locale));
+}
+/** 「已簽約，2027/1/11 起租」: figures and characters keep a space between them. */
+export const nextLeaseWords = (next: NextLease, locale: Locale, calendar: CalendarMode = "gregorian") =>
+  comma(next.waitingFor ? nextLeaseText(next, locale, calendar) : brandV3OwnerUnitsCopy(locale).signed(ownerDate(next.startDate, locale, calendar).replace(/(\/\d+)$/, "$1 ")));
+
+export function monthWords(month: OwnerUnitMonth, currency: string | null, locale: Locale) {
+  const text = monthStatusText(month, currency, locale);
+  return text && comma(text);
+}
+export function rowWords(row: OwnerUnitRow, locale: Locale, calendar?: CalendarMode) {
+  const next = shownNext(row), text = next ? nextLeaseWords(next, locale, calendar) : statusText(row, locale, calendar);
+  return text && comma(text);
+}
