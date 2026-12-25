@@ -21,6 +21,7 @@ import { USERS } from "./ids";
 import { readMgt172RoomRows } from "./mgt172-room-rows";
 import { readMgt175List } from "./mgt175-lists";
 import { readMgt178Space } from "./mgt178-room";
+import { readNextTenant } from "./next-tenant";
 import { formerOwedSql, propertyTargetsSql } from "./property-occupancy";
 import { leaseDetail, propertyDetail } from "./queries";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -73,8 +74,8 @@ async function lease(at: At, room: string, { name, from, to, out, status: state 
   return id;
 }
 /** `thisMonth`: the bill of the month of today, whatever its due day. */
-const bill = (at: At, id: string, minor: number, due: number, state = "open", thisMonth = false) => q(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status,total_minor)
-  VALUES($1,$2,$3,$4,'TWD',$5::date,date_trunc('month',$8::date)::date,$6::invoice_status,$7) RETURNING id::text`, [ORG, at.property, id, randomUUID(), day(due), state, minor, thisMonth ? today : day(due)]);
+const bill = (at: At, id: string, minor: number, due: number, state = "open", thisMonth = false) => q(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status,total_minor,void_reason)
+  VALUES($1,$2,$3,$4,'TWD',$5::date,date_trunc('month',$8::date)::date,$6::invoice_status,$7,$9) RETURNING id::text`, [ORG, at.property, id, randomUUID(), day(due), state, minor, thisMonth ? today : day(due), state === "void" ? "Synthetic" : null]);
 
 /** A bill of this month that was paid and confirmed. */
 async function paidBill(at: At, id: string, minor: number) {
@@ -130,10 +131,11 @@ test("from the recorded day to the next tenant: the words of the room, of 租約
   assert.deepEqual([(await row(admin, at, room)).person, await listed(old)], [`走查甲・到期 ${said(30)}`, ["進行中", said(30)]]);
 });
 
-test("an old active lease whose written end overlaps the new one: the room shows the new one everywhere, in both orders of the ids", async () => {
+test("an old active lease that nobody closed, or whose written end overlaps the new one: the room shows the new one everywhere, in both orders of the ids", async () => {
   for (const [n, [first, second]] of [[LOW, HIGH], [HIGH, LOW]].entries()) for (const out of [undefined, -3]) {
     const at = await home(1), [room] = at.rooms, tail = `${n}${out ? 1 : 0}`;
-    const old = await lease(at, room, { name: "舊租客", from: -300, to: 200, out, id: first + tail }), now = await lease(at, room, { name: "新租客", from: -2, to: 360, id: second + tail });
+    // Without a move-out day the database lets the new lease start only after the old one's written end.
+    const old = await lease(at, room, { name: "舊租客", from: -300, to: out ? 200 : -3, out, id: first + tail }), now = await lease(at, room, { name: "新租客", from: -2, to: 360, id: second + tail });
     await bill(at, old, 500000, -40);
     const what = `${first.slice(0, 1)} first, move-out ${out ?? "not recorded"}`;
     assert.deepEqual(await row(admin, at, room), { word: "出租中", person: `新租客・到期 ${said(360)}`, lease: now, owed: null, bills: null }, what);
@@ -265,6 +267,28 @@ test("before and after the nightly job (expire_formed_leases) everything reads t
   await flag("lease_end_invoices", true); assert.equal((await listed(ids.late))[0], "已結束", "also while 收款 lists the lease with its overdue bill"); await flag("lease_end_invoices", false);
 });
 
+test("the next tenant joined, and their lease was made and cancelled: the row keeps their name while the former lease is active and once the job has ended it", async () => {
+  const at = await home(2), [early, onTime] = at.rooms, joined: string[] = [];
+  for (const [room, to] of [[early, 200], [onTime, -1]] as const) {
+    await lease(at, room, { name: "走查酉", from: -300, to, out: -1 });
+    const [{ id }] = await q("SELECT contact_id::text AS id FROM lease_parties WHERE lease_id=$1", [await lease(at, room, { name: "走查戌", from: 9, to: 400, status: "cancelled" })]), user = randomUUID();
+    await q("INSERT INTO auth.users(id,email,role,aud,last_sign_in_at) VALUES($1,$2,'authenticated','authenticated',now())", [user, `${user}@example.test`]);
+    await q("UPDATE contacts SET user_id=$2 WHERE id=$1", [id, user]);
+    await q("INSERT INTO invitations(org_id,kind,contact_id,target_room_id,code_hash,status,accepted_by,accepted_at,created_at,invited_by) VALUES($1,'tenant',$2,$3,$4,'accepted',$5,now()-interval '1 day',now()-interval '2 days',$6)", [ORG, id, room, randomUUID(), user, USERS.admin]);
+    joined.push(id);
+  }
+  const keeps = async (what: string) => { const rows = (await pageRows(admin, at)).rows;
+    for (const [n, room] of at.rooms.entries()) {
+      assert.deepEqual(await row(admin, at, room), { word: "已加入・尚未建立租約", person: "走查戌", lease: null, owed: null, bills: null }, `${what}, room ${n + 1}`);
+      const found = rows.find(item => item.id === room)!; assert.deepEqual([found.invite?.contactId, found.inviteAvailable], [joined[n], false], `${what}, room ${n + 1}: 「邀請租客」 isn't offered again`);
+    } };
+  await keeps("before the job");
+  await q("SELECT public.expire_formed_leases()");
+  assert.deepEqual(await q("SELECT target_room_id::text AS id,status::text FROM leases WHERE property_id=$1 AND status<>'cancelled' ORDER BY end_date DESC", [at.property]), [{ id: early, status: "active" }, { id: onTime, status: "ended" }]);
+  await keeps("after the job");
+  assert.deepEqual((await readNextTenant(admin, early))?.people.map(person => [person.contactId, person.state]), [[joined[0], "joined"]], "the room's page names them too");
+});
+
 // ---- the cost ------------------------------------------------------------------------------------------------------------
 const wire = Client.prototype as unknown as { query: (...args: unknown[]) => Promise<{ rows: { n: number }[] }> }, send = wire.query;
 let log: { statements: number; rows: number } | null = null;
@@ -282,13 +306,28 @@ async function many(rooms: number) {
   const at = await home(rooms);
   await q(`WITH r AS (SELECT id,unit_id,row_number() OVER (ORDER BY label) AS n FROM rooms WHERE unit_id=ANY($3::uuid[])),
     l AS (INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,moved_out_on,currency,rent_amount_minor)
-      SELECT $1,$2,unit_id,id,'active','imported',$4::date-300,$4::date+200,CASE WHEN n%3<2 THEN $4::date-2 END,'TWD',1200000 FROM r
-      UNION ALL SELECT $1,$2,unit_id,id,'active','imported',$4::date+9,$4::date+300,NULL,'TWD',1300000 FROM r WHERE n%3=1 RETURNING id),
+      SELECT $1,$2,unit_id,id,'active','imported',CASE k WHEN 0 THEN $4::date-300 ELSE $4::date+9 END,CASE k WHEN 0 THEN $4::date+200 ELSE $4::date+300 END,
+        CASE WHEN k=0 AND n%3<2 THEN $4::date-2 END,'TWD',1200000+100000*k FROM r CROSS JOIN generate_series(0,1) k WHERE k=0 OR n%3=1 RETURNING id),
     c AS (INSERT INTO contacts(org_id,display_name,is_tenant) SELECT $1,'Synthetic '||n,true FROM generate_series(1,(SELECT count(*) FROM l)) n RETURNING id),
     p AS (INSERT INTO lease_parties(org_id,lease_id,contact_id,role) SELECT $1,x.id,y.id,'primary' FROM (SELECT id,row_number() OVER () AS n FROM l) x JOIN (SELECT id,row_number() OVER () AS n FROM c) y USING(n))
     INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status,total_minor) SELECT $1,$2,id,gen_random_uuid()::text,'TWD',$4::date-40,date_trunc('month',$4::date-40)::date,'open',100000 FROM l`,
     [ORG, at.property, at.units, today]);
   await q("ANALYZE"); return at;
+}
+/** Ten years of former leases for every room, each with twelve paid bills. Rows only, without what the app does for a new lease or bill. */
+async function years(at: At) {
+  const tables = ["leases", "contacts", "lease_parties", "invoices"];
+  for (const table of tables) await q(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+  try {
+    await q(`WITH l AS (INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,moved_out_on,currency,rent_amount_minor)
+        SELECT $1,$2,unit_id,id,'ended','imported',$4::date-300-365*y,$4::date+64-365*y,$4::date+64-365*y,'TWD',1200000 FROM rooms CROSS JOIN generate_series(1,10) y WHERE unit_id=ANY($3::uuid[]) RETURNING id,start_date),
+      c AS (INSERT INTO contacts(org_id,display_name,is_tenant) SELECT $1,'Former '||n,true FROM generate_series(1,(SELECT count(*) FROM l)) n RETURNING id),
+      p AS (INSERT INTO lease_parties(org_id,lease_id,contact_id,role) SELECT $1,x.id,y.id,'primary' FROM (SELECT id,row_number() OVER () AS n FROM l) x JOIN (SELECT id,row_number() OVER () AS n FROM c) y USING(n))
+      INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status,total_minor,paid_minor)
+        SELECT $1,$2,id,gen_random_uuid()::text,'TWD',d+4,d,'paid',1200000,1200000 FROM l CROSS JOIN generate_series(0,11) m CROSS JOIN LATERAL (SELECT (date_trunc('month',start_date)+m*interval '1 month')::date AS d) f`,
+      [ORG, at.property, at.units, today]);
+  } finally { for (const table of tables) await q(`ALTER TABLE ${table} ENABLE TRIGGER USER`); }
+  await q("ANALYZE");
 }
 test("the lists ask as often for 600 leases as for 60 and read no more rows for each; the property's page asks once for all rooms whose tenant has left", async t => {
   const size = async () => Number((await q<{ n: string }>("SELECT count(*) AS n FROM leases WHERE org_id=$1", [ORG]))[0].n), found: Record<string, { leases: number; statements: number; rows: number }[]> = { units: [], leases: [], properties: [] };
@@ -306,6 +345,10 @@ test("the lists ask as often for 600 leases as for 60 and read no more rows for 
   await q("UPDATE leases SET moved_out_on=$2 WHERE property_id=$1", [at.property, day(-2)]); const allLeft = await page();
   t.diagnostic(`statements of a property's page with 8 rooms: all let ${letNow}, one free after a move-out ${oneLeft}, all free after a move-out ${allLeft}`);
   assert.ok(allLeft <= oneLeft, `${oneLeft} and ${allLeft}`);
+  // Only to be read, without a limit: what years of former leases add to 單位與房間 and 物件.
+  const lived = await many(30), read = async () => { const out: Record<string, number> = {}; for (const kind of ["units", "properties"] as const) out[kind] = (await cost(() => readMgt175List(admin, kind))).rows; return out; };
+  const young = await read(); await years(lived); const old = await read();
+  t.diagnostic(`30 rooms, first without and then with ten ended leases each, twelve paid bills a lease: 單位與房間 ${young.units} and ${old.units} rows, 物件 ${young.properties} and ${old.properties}`);
 });
 
 // The database counts its tables whenever it gets to it; right after an import it knows nothing of them. Joined in one go, the bills of a room's

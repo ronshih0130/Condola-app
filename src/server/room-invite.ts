@@ -62,13 +62,13 @@ export const ROOM_INVITE_STATE_SQL = `WITH target AS (
           AND l.unit_id=t.unit_id)
       ORDER BY q.contact_id, q.state DESC, q.invited_at DESC NULLS LAST`;
 
-/** The leases `l` of one room or whole unit; nobody has lived there by a cancelled one. */
-export const OWN_LEASE_SQL = (target: string) => `l.status<>'cancelled' AND ${target} IN (l.target_room_id,l.target_unit_id)`;
+/** The leases `l` of one room or whole unit. */
+export const OWN_LEASE_SQL = (target: string) => `${target} IN (l.target_room_id,l.target_unit_id)`;
 /** For a row `q` of ROOM_INVITE_STATE_SQL: whoever lived there before isn't the next tenant. there: which leases `l` are meant, all of the unit while a
- * former lease is still active, and once the nightly job has ended it the room's own. */
+ * former lease is still active, and once the nightly job has ended it the room's own. Nobody has lived there by a cancelled one. */
 export const nextTenantSql = (q: string, there: string) => `(${q}.state='pending' OR NOT EXISTS (SELECT 1 FROM public.lease_parties lp JOIN public.leases l ON l.org_id=lp.org_id AND l.id=lp.lease_id
          JOIN public.properties p ON p.org_id=l.org_id AND p.id=l.property_id
-       WHERE lp.org_id=$1 AND lp.contact_id=${q}.contact_id AND (${there}) AND (${q}.joined_at IS NULL OR l.created_at>=${q}.joined_at
+       WHERE lp.org_id=$1 AND lp.contact_id=${q}.contact_id AND l.status<>'cancelled' AND (${there}) AND (${q}.joined_at IS NULL OR l.created_at>=${q}.joined_at
          OR (${q}.joined_at AT TIME ZONE p.timezone)::date<=coalesce(l.moved_out_on,l.terminated_on,l.end_date))))`;
 /** The rooms whose tenant has left, all in one statement (MGT-231-AC4). */
 const LEFT_ROOMS_INVITES_SQL = `SELECT t.id::text AS target,q.* FROM unnest($2::uuid[]) t(id) CROSS JOIN LATERAL (${ROOM_INVITE_STATE_SQL.replaceAll("$2", "t.id")}) q
