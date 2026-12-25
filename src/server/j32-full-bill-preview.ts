@@ -46,7 +46,7 @@ const date = (v: unknown) => typeof v === "string" && DATE.test(v) ? v : null;
 function displayCalculation(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
-  const fields = ["basis", "monthlyMinor", "days", "kwh", "unitPriceMinor", "method", "shared", "months", "label"];
+  const fields = ["basis", "monthlyMinor", "days", "kwh", "unitPriceMinor", "method", "shared", "months", "label", "runId"];
   return Object.fromEntries(fields.filter(key => ["string", "number", "boolean"].includes(typeof raw[key])).map(key => [key, raw[key]]));
 }
 

@@ -22,7 +22,10 @@ export type FullBillPreview = { state: "forbidden" | "unavailable" } | BillWarni
 
 export type CellDisplay = "amount" | "next" | "pending" | "none" | "deducted";
 export type FullBillCell = { display: CellDisplay; amountMinor: string | null };
-export type ExcludedItem = { type: "electricity_next" | "electricity_pending" | "deposit_pending" } | { type: "other_pending"; label: string | null };
+export type ExcludedItem = { type: "electricity_next" | "electricity_pending" | "deposit_pending" } | { type: "other_pending"; label: string | null }
+  /** MGT-208-AC9: registered, but the days changed since. */
+  | { type: "electricity_days"; why: "correct" | "deducted" | "billed"; start: string | null; end: string | null; runId: string | null };
+const DAYS_CHANGED: Record<string, "correct" | "deducted" | "billed"> = { electricity_correct_first: "correct", electricity_held_deducted: "deducted", electricity_held_billed: "billed" };
 export type FullBillTotals = { count: number; currency: string | null; byKind: Record<PartKind, string | null>; totalMinor: string | null };
 export type FullBillRequestRow = { leaseId: string; digest: string };
 export type FullBillRequest = { month: string; rows: FullBillRequestRow[] };
@@ -53,14 +56,16 @@ function excludedItems(row: FullBillRow): ExcludedItem[] {
   const items: ExcludedItem[] = [];
   for (const p of row.parts) {
     if (p.kind === "electricity" && p.state === "deferred") items.push({ type: "electricity_next" });
-    else if (p.kind === "electricity" && p.state === "pending_confirmation") items.push({ type: "electricity_pending" });
+    else if (p.kind === "electricity" && p.state === "pending_confirmation" && p.reasonCode && Object.hasOwn(DAYS_CHANGED, p.reasonCode)) {
+      items.push({ type: "electricity_days", why: DAYS_CHANGED[p.reasonCode], start: p.periodStart, end: p.periodEnd, runId: typeof p.calculation?.runId === "string" ? p.calculation.runId : null });
+    } else if (p.kind === "electricity" && p.state === "pending_confirmation") items.push({ type: "electricity_pending" });
     else if (p.kind === "deposit" && p.state === "pending_confirmation") items.push({ type: "deposit_pending" });
     else if (p.kind === "other" && p.state === "pending_confirmation") {
       const label = typeof p.calculation?.label === "string" && p.calculation.label.trim() ? p.calculation.label.trim() : null;
       items.push({ type: "other_pending", label });
     }
   }
-  return items.filter((item, i) => item.type === "other_pending" || items.findIndex(x => x.type === item.type) === i);
+  return items.filter((item, i) => item.type === "other_pending" || item.type === "electricity_days" || items.findIndex(x => x.type === item.type) === i);
 }
 
 /** The sums of the total row, for these rows. */

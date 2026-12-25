@@ -58,20 +58,135 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION app.j32_registration_current(app.j32_electricity_registrations) FROM PUBLIC,anon,authenticated,service_role;
 
--- The same comparison in the planner of all leases.
+-- MGT-208-AC9: whether a registered share may go on the tenant's bill. NULL: yes, nothing changed. Otherwise a reason: 'electricity_correct_first'
+-- (off the bill: 更正 would give another share and is still possible), 'electricity_as_registered' (on the bill, although 更正 would give another
+-- share: another tenant's part that would change is on a bill or taken from a deposit, so 更正 is refused), 'electricity_held_billed' and
+-- 'electricity_held_deducted' (off the bill for the same cause, because the tenants together would pay too much; billed wins, nothing undoes it).
+-- Both planners ask here. app.j32_changed_days decides whether anything changed; the shares are compared as own days of all days.
+CREATE FUNCTION app.j32_electricity_on_bill(p_org uuid,p_registration uuid) RETURNS text
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE g app.j32_electricity_registrations; own record; even boolean; answer text;
+BEGIN
+ SELECT * INTO g FROM app.j32_electricity_registrations x WHERE x.org_id=p_org AND x.id=p_registration;
+ even := coalesce(g.calculation->>'shared'='true',g.calculation->>'method'='even',false);
+ -- 平均分攤 from before the days counted: 更正 leaves it as it is.
+ IF g.id IS NULL OR even AND NOT g.calculation ? 'days' THEN RETURN NULL; END IF;
+ SELECT al.run_id,al.room_id,m.unit_id,ru.period_start,ru.period_end INTO own FROM public.utility_allocation_lines al
+  JOIN public.utility_allocation_runs ru ON ru.org_id=al.org_id AND ru.id=al.run_id JOIN public.meters m ON m.org_id=ru.org_id AND m.id=ru.meter_id
+  WHERE al.org_id=p_org AND al.id=g.allocation_line_id;
+ -- Without stored days there is nothing to compare.
+ IF own.run_id IS NULL OR EXISTS (SELECT 1 FROM public.utility_allocation_lines part WHERE part.org_id=p_org AND part.run_id=own.run_id
+   AND part.room_id IS NOT DISTINCT FROM own.room_id AND part.bearer='tenant' AND part.lease_id IS NOT NULL AND part.days_occupied IS NULL) THEN RETURN NULL; END IF;
+ IF NOT EXISTS (SELECT 1 FROM app.j32_changed_days(g) c WHERE CASE WHEN even THEN c.lease_id=g.lease_id ELSE c.with_others END) THEN RETURN NULL; END IF;
+ WITH part AS (
+  SELECT al.id,al.lease_id,al.amount_minor,al.days_occupied AS days,
+   (SELECT sum(il.amount_minor) FROM public.invoice_lines il JOIN public.invoices i ON i.org_id=il.org_id AND i.id=il.invoice_id
+     WHERE il.org_id=p_org AND il.allocation_line_id=al.id AND i.status IN ('draft','open','partially_paid','paid','written_off')) AS on_bill,
+   EXISTS (SELECT 1 FROM public.invoice_lines il WHERE il.org_id=p_org AND il.allocation_line_id=al.id) AS billed,
+   app.j32_allocation_deducted(p_org,al.id) AS deducted,
+   (SELECT sum(x.amount_minor) FROM app.j32_electricity_registrations r JOIN app.deposit_settlement_lines x ON x.org_id=r.org_id
+      AND x.source_electricity_registration_id=r.id AND x.removed_at IS NULL JOIN app.deposit_settlement_records h ON h.org_id=x.org_id
+      AND h.id=x.settlement_id AND h.sent_version=x.version_no AND h.status='confirmed'
+     WHERE r.org_id=p_org AND r.lease_id=al.lease_id AND app.j32_same_electricity_period(r,al.id)) AS from_deposit
+  FROM public.utility_allocation_lines al WHERE al.org_id=p_org AND al.run_id=own.run_id AND al.room_id IS NOT DISTINCT FROM own.room_id
+   AND al.bearer='tenant' AND al.lease_id IS NOT NULL
+ ), today AS (
+  SELECT s.lease_id,least(s.last_day,own.period_end)-greatest(s.first_day,own.period_start)+1 AS days
+  FROM app.electricity_stays(p_org,ARRAY[own.unit_id],own.period_start,own.period_end) s
+  WHERE s.room_id IS NOT DISTINCT FROM own.room_id AND least(s.last_day,own.period_end)>=greatest(s.first_day,own.period_start)
+   AND EXISTS (SELECT 1 FROM public.lease_parties p WHERE p.lease_id=s.lease_id AND p.role='primary')
+ ), days AS (
+  -- 平均分攤 divides by the days of the bill, a meter of its own by the days lived in the space.
+  SELECT p.*,coalesce(p.days,0)::numeric AS was,coalesce(t.days,0)::numeric AS now,
+   CASE WHEN even THEN own.period_end-own.period_start+1 ELSE sum(p.days) OVER () END AS was_all,
+   CASE WHEN even THEN own.period_end-own.period_start+1 ELSE greatest(sum(t.days) OVER (),1) END AS now_all
+  FROM part p FULL JOIN today t ON t.lease_id=p.lease_id
+ ), share AS (
+  SELECT d.*,sign(d.now*d.was_all-d.was*d.now_all) AS moved,d.id=g.allocation_line_id AS mine,d.billed OR d.deducted AS settled FROM days d WHERE d.id IS NOT NULL
+ ), judged AS (
+  SELECT max(s.moved) FILTER (WHERE s.mine) AS moved,
+   coalesce(bool_or(s.settled AND s.moved<>0) FILTER (WHERE NOT s.mine),false) AS refused,
+   coalesce(bool_or(s.billed AND s.moved<>0) FILTER (WHERE NOT s.mine),false) AS other_billed,
+   sum(s.amount_minor) AS registered,
+   -- What tenants pay with this share: what is really on a bill or taken from a deposit, and what still waits as it is registered. It may be
+   -- one dollar more than the tenants' registered shares, as the rounding of a meter of its own allows.
+   sum(CASE WHEN s.mine OR NOT s.settled THEN s.amount_minor ELSE coalesce(s.on_bill,0)+coalesce(s.from_deposit,0) END) AS charged
+  FROM share s
+ )
+ SELECT CASE WHEN j.moved=0 THEN NULL WHEN NOT j.refused THEN 'electricity_correct_first'
+  WHEN j.moved>0 AND j.charged<=j.registered+100 THEN 'electricity_as_registered'
+  WHEN j.other_billed THEN 'electricity_held_billed' ELSE 'electricity_held_deducted' END INTO answer FROM judged j;
+ RETURN answer;
+END $$;
+REVOKE ALL ON FUNCTION app.j32_electricity_on_bill(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+
+-- The planner of all leases: the same comparison of days, and what may go on the bill.
 DO $patch$
 DECLARE fn regprocedure := 'app.j32_full_bill_plans(uuid,uuid[],date,date)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
   IF md5(body) <> 'a297823b8b25b1a0827a017f5de4297e' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans differs from the reviewed text'; END IF;
   amended := body;
+  amended := replace(amended, $old$  SELECT g.*, NOT g.deducted AND g.current_registration AND btrim(g.currency) = btrim(g.lease_currency) AS billable
+  FROM registration_facts g WHERE NOT g.late AND g.unbilled
+$old$, $new$  -- MGT-208-AC9: a share that 更正 would change waits for it. MATERIALIZED: asked once for each registration.
+  SELECT s.*, s.sound AND coalesce(s.share = 'electricity_as_registered', true) AS billable
+  FROM (SELECT g.*, CASE WHEN g.sound THEN app.j32_electricity_on_bill(g.org_id, g.id) END AS share
+        FROM (SELECT f.*, NOT f.deducted AND f.current_registration AND btrim(f.currency) = btrim(f.lease_currency) AS sound
+              FROM registration_facts f WHERE NOT f.late AND f.unbilled) g) s
+$new$);
+  amended := replace(amended, $old$  WHERE NOT EXISTS (SELECT 1 FROM monthly_registrations g WHERE g.org_id = l.org_id AND g.lease_id = l.id)
+$old$, $new$  -- A share kept off since an earlier month doesn't hide that the last one isn't registered yet.
+  WHERE NOT EXISTS (SELECT 1 FROM monthly_registrations g WHERE g.org_id = l.org_id AND g.lease_id = l.id
+    AND NOT (g.sound AND NOT g.billable AND g.period_end < (p_month - interval '1 month')::date))
+$new$);
+  amended := replace(amended, $old$), monthly_registrations AS (
+$old$, $new$), monthly_registrations AS MATERIALIZED (
+$new$);
+  amended := replace(amended, $old$WHEN NOT g.billable THEN 'electricity_changed' END,$old$, $new$WHEN NOT g.sound THEN 'electricity_changed' ELSE g.share END,$new$);
+  amended := replace(amended, $old$jsonb_build_object('allocationLineId', g.allocation_line_id, 'runId', g.run_id) END)
+$old$, $new$jsonb_build_object('allocationLineId', g.allocation_line_id, 'runId', g.run_id)
+                               WHEN g.sound THEN jsonb_build_object('runId', g.run_id) END)
+$new$);
   amended := replace(amended, $old$         ru.period_start AS run_start, ru.period_end AS run_end, $old$, $new$         ru.period_start AS run_start, ru.period_end AS run_end,
          coalesce((al.explanation->>'from')::date, ru.period_start) AS own_start,
          coalesce((al.explanation->>'to')::date, ru.period_end) AS own_end, $new$);
   amended := replace(amended, $old$AND g.run_start = g.period_start AND g.run_end = g.period_end
 $old$, $new$AND g.own_start = g.period_start AND g.own_end = g.period_end
 $new$);
-  IF md5(amended) <> '32d77e712c5ce27b9e7f612fae0d87b7' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans was not changed as reviewed'; END IF;
+  IF md5(amended) <> '40ac7d7964e4a5eb797f797ee1408526' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans was not changed as reviewed'; END IF;
+  EXECUTE replace(pg_get_functiondef(fn), body, amended);
+END $patch$;
+
+-- The planner of one lease, which issuing asks.
+DO $patch$
+DECLARE fn regprocedure := 'app.j32_full_bill_plan(uuid,uuid,date,date)'::regprocedure; body text; amended text;
+BEGIN
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> '0fda9fdd17f2b89674527626883f2fb8' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plan differs from the reviewed text'; END IF;
+  amended := body;
+  amended := replace(amended, $old$  IF NOT EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(v_parts) p WHERE p ->> 'kind' = 'electricity') THEN
+$old$, $new$  -- A share kept off since an earlier month doesn't hide that the last one isn't registered yet.
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(v_parts) p WHERE p ->> 'kind' = 'electricity'
+      AND NOT (p ->> 'state' = 'pending_confirmation' AND p ->> 'reasonCode' <> 'electricity_changed'
+        AND (p ->> 'periodEnd')::date < (p_month - interval '1 month')::date)) THEN
+$new$);
+  amended := replace(amended, $old$  v_past_end boolean; v_late boolean := false;
+$old$, $new$  v_past_end boolean; v_late boolean := false; v_share text;
+$new$);
+  amended := replace(amended, $old$    ELSE
+      v_parts := v_parts || pg_catalog.jsonb_build_object('kind', 'electricity', 'state', 'ready', 'amountMinor', e.amount_minor::text, 'sourceId', e.id,
+        'periodStart', e.period_start, 'periodEnd', e.period_end, 'reasonCode', NULL,$old$, $new$      CONTINUE;
+    END IF;
+    -- MGT-208-AC9: a share that 更正 would change waits for it.
+    v_share := app.j32_electricity_on_bill(e.org_id, e.id);
+    IF v_share <> 'electricity_as_registered' THEN
+      v_parts := v_parts || pg_catalog.jsonb_build_object('kind', 'electricity', 'state', 'pending_confirmation', 'amountMinor', NULL, 'sourceId', e.id,
+        'periodStart', e.period_start, 'periodEnd', e.period_end, 'reasonCode', v_share, 'calculation', pg_catalog.jsonb_build_object('runId', e.run_id));
+    ELSE
+      v_parts := v_parts || pg_catalog.jsonb_build_object('kind', 'electricity', 'state', 'ready', 'amountMinor', e.amount_minor::text, 'sourceId', e.id,
+        'periodStart', e.period_start, 'periodEnd', e.period_end, 'reasonCode', v_share,$new$);
+  IF md5(amended) <> 'e9a2c18a84018f9082224fea6db3e82b' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plan was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 

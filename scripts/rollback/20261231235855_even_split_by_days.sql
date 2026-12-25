@@ -74,10 +74,41 @@ $new$);
 END $undo$;
 
 DO $undo$
+DECLARE fn regprocedure := 'app.j32_full_bill_plan(uuid,uuid,date,date)'::regprocedure; body text; amended text;
+BEGIN
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> 'e9a2c18a84018f9082224fea6db3e82b' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plan differs from the reviewed text'; END IF;
+  amended := body;
+  amended := replace(amended, $old$      CONTINUE;
+    END IF;
+    -- MGT-208-AC9: a share that 更正 would change waits for it.
+    v_share := app.j32_electricity_on_bill(e.org_id, e.id);
+    IF v_share <> 'electricity_as_registered' THEN
+      v_parts := v_parts || pg_catalog.jsonb_build_object('kind', 'electricity', 'state', 'pending_confirmation', 'amountMinor', NULL, 'sourceId', e.id,
+        'periodStart', e.period_start, 'periodEnd', e.period_end, 'reasonCode', v_share, 'calculation', pg_catalog.jsonb_build_object('runId', e.run_id));
+    ELSE
+      v_parts := v_parts || pg_catalog.jsonb_build_object('kind', 'electricity', 'state', 'ready', 'amountMinor', e.amount_minor::text, 'sourceId', e.id,
+        'periodStart', e.period_start, 'periodEnd', e.period_end, 'reasonCode', v_share,$old$, $new$    ELSE
+      v_parts := v_parts || pg_catalog.jsonb_build_object('kind', 'electricity', 'state', 'ready', 'amountMinor', e.amount_minor::text, 'sourceId', e.id,
+        'periodStart', e.period_start, 'periodEnd', e.period_end, 'reasonCode', NULL,$new$);
+  amended := replace(amended, $old$  v_past_end boolean; v_late boolean := false; v_share text;
+$old$, $new$  v_past_end boolean; v_late boolean := false;
+$new$);
+  amended := replace(amended, $old$  -- A share kept off since an earlier month doesn't hide that the last one isn't registered yet.
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(v_parts) p WHERE p ->> 'kind' = 'electricity'
+      AND NOT (p ->> 'state' = 'pending_confirmation' AND p ->> 'reasonCode' <> 'electricity_changed'
+        AND (p ->> 'periodEnd')::date < (p_month - interval '1 month')::date)) THEN
+$old$, $new$  IF NOT EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(v_parts) p WHERE p ->> 'kind' = 'electricity') THEN
+$new$);
+  IF md5(amended) <> '0fda9fdd17f2b89674527626883f2fb8' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plan was not changed as reviewed'; END IF;
+  EXECUTE replace(pg_get_functiondef(fn), body, amended);
+END $undo$;
+
+DO $undo$
 DECLARE fn regprocedure := 'app.j32_full_bill_plans(uuid,uuid[],date,date)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> '32d77e712c5ce27b9e7f612fae0d87b7' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans differs from the reviewed text'; END IF;
+  IF md5(body) <> '40ac7d7964e4a5eb797f797ee1408526' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans differs from the reviewed text'; END IF;
   amended := body;
   amended := replace(amended, $old$AND g.own_start = g.period_start AND g.own_end = g.period_end
 $old$, $new$AND g.run_start = g.period_start AND g.run_end = g.period_end
@@ -85,9 +116,32 @@ $new$);
   amended := replace(amended, $old$         ru.period_start AS run_start, ru.period_end AS run_end,
          coalesce((al.explanation->>'from')::date, ru.period_start) AS own_start,
          coalesce((al.explanation->>'to')::date, ru.period_end) AS own_end, $old$, $new$         ru.period_start AS run_start, ru.period_end AS run_end, $new$);
+  amended := replace(amended, $old$jsonb_build_object('allocationLineId', g.allocation_line_id, 'runId', g.run_id)
+                               WHEN g.sound THEN jsonb_build_object('runId', g.run_id) END)
+$old$, $new$jsonb_build_object('allocationLineId', g.allocation_line_id, 'runId', g.run_id) END)
+$new$);
+  amended := replace(amended, $old$WHEN NOT g.sound THEN 'electricity_changed' ELSE g.share END,$old$, $new$WHEN NOT g.billable THEN 'electricity_changed' END,$new$);
+  amended := replace(amended, $old$), monthly_registrations AS MATERIALIZED (
+$old$, $new$), monthly_registrations AS (
+$new$);
+  amended := replace(amended, $old$  -- A share kept off since an earlier month doesn't hide that the last one isn't registered yet.
+  WHERE NOT EXISTS (SELECT 1 FROM monthly_registrations g WHERE g.org_id = l.org_id AND g.lease_id = l.id
+    AND NOT (g.sound AND NOT g.billable AND g.period_end < (p_month - interval '1 month')::date))
+$old$, $new$  WHERE NOT EXISTS (SELECT 1 FROM monthly_registrations g WHERE g.org_id = l.org_id AND g.lease_id = l.id)
+$new$);
+  amended := replace(amended, $old$  -- MGT-208-AC9: a share that 更正 would change waits for it. MATERIALIZED: asked once for each registration.
+  SELECT s.*, s.sound AND coalesce(s.share = 'electricity_as_registered', true) AS billable
+  FROM (SELECT g.*, CASE WHEN g.sound THEN app.j32_electricity_on_bill(g.org_id, g.id) END AS share
+        FROM (SELECT f.*, NOT f.deducted AND f.current_registration AND btrim(f.currency) = btrim(f.lease_currency) AS sound
+              FROM registration_facts f WHERE NOT f.late AND f.unbilled) g) s
+$old$, $new$  SELECT g.*, NOT g.deducted AND g.current_registration AND btrim(g.currency) = btrim(g.lease_currency) AS billable
+  FROM registration_facts g WHERE NOT g.late AND g.unbilled
+$new$);
   IF md5(amended) <> 'a297823b8b25b1a0827a017f5de4297e' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $undo$;
+
+DROP FUNCTION app.j32_electricity_on_bill(uuid,uuid);
 
 DO $check$
 BEGIN

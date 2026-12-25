@@ -48,5 +48,5 @@ async function FullBillsBody({ session, month }: { session: Session; month?: str
   const addLease = session.kind === "staff" && (session.customRole?.nativeRole ?? session.role) === "admin" && can(session, "leases.edit");
   const moveOut = await moveOutDateOffered(session);
   const posting = await billPostingEnabledForOrg(session.orgId);
-  return <FullBillsPage key={`${session.orgId}:${preview.month}`} view={fullBillView(preview)} locale={session.locale} addLease={addLease} current={taipeiToday().slice(0, 7)} moveOut={moveOut} action={posting ? generateFullBillsAction : undefined} />;
+  return <FullBillsPage key={`${session.orgId}:${preview.month}`} view={fullBillView(preview)} locale={session.locale} addLease={addLease} mayCorrect={can(session, "leases.edit")} current={taipeiToday().slice(0, 7)} moveOut={moveOut} action={posting ? generateFullBillsAction : undefined} />;
 }

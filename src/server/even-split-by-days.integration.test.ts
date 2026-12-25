@@ -578,9 +578,11 @@ test("other companies: no part of theirs, and none for them to read", async () =
   assert.deepEqual(await many("SELECT 1 FROM app.j32_electricity_registrations WHERE org_id=$1 AND lease_id=ANY($2::uuid[])", [ORG2_ID, [c.old, c.next]]), []);
 });
 
-test("both planners name the same parts of the same leases", async () => {
+test("both planners name the same parts of the same leases", async (t) => {
   await fullBill(true);
   const c = await change("2026-11-15", "2026-11-16", true); await register(c.at, NOV, 3000);
+  await h.db.query("SELECT set_config('request.jwt.claim.role','service_role',false)");
+  t.after(() => h.db.query("SELECT set_config('request.jwt.claim.role','',false)"));
   for (const id of [c.old, c.next]) {
     const [{ one }] = await many<{ one: unknown }>("SELECT app.j32_full_bill_plan($1,$2,$3::date,'2026-12-24'::date) AS one", [ORG_ID, id, JANUARY]);
     const all = await many<Record<string, unknown>>("SELECT to_jsonb(p) AS row FROM app.j32_full_bill_plans($1,ARRAY[$2::uuid],$3::date,'2026-12-24'::date) p", [ORG_ID, id, JANUARY]);
@@ -613,7 +615,7 @@ test("rows read for one lease don't grow with the company, for the planner and f
     for (const [name, args] of [["plans", null], ["issue", [randomUUID(), who, JANUARY, wanted]]] as const) {
       // The planner is private: only the owner of the database may call it on its own.
       const client = args ? await h.begin("admin") : h.db;
-      if (!args) await client.query("BEGIN");
+      if (!args) await client.query("BEGIN; SELECT set_config('request.jwt.claim.role','service_role',true)");
       try {
         const read = async () => new Map((await client.query("SELECT relname::text AS t, coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0) AS v FROM pg_stat_xact_all_tables WHERE schemaname IN ('public','app')")).rows.map((r) => [r.t as string, Number(r.v)]));
         const before = await read(), start = performance.now();
@@ -626,26 +628,36 @@ test("rows read for one lease don't grow with the company, for the planner and f
     }
     return result;
   };
+  /** Every lease of the company at once, as the page asks. */
+  const page = async () => {
+    const ids = (await many<{ id: string }>("SELECT id::text FROM leases WHERE org_id=$1 AND status='active'", [ORG_ID])).map((r) => r.id);
+    await h.db.query("BEGIN; SELECT set_config('request.jwt.claim.role','service_role',true)");
+    try { const start = performance.now(); await h.db.query("SELECT * FROM app.j32_full_bill_plans($1,$2::uuid[],$3::date,'2026-12-24'::date)", [ORG_ID, ids, JANUARY]); return [ids.length, Math.round(performance.now() - start)]; } finally { await h.db.query("ROLLBACK"); }
+  };
   await seed(60); const small = await measure(c.next), smallWhole = await measure(whole);
   await seed(600); const large = await measure(c.next), largeWhole = await measure(whole);
   const script = (dir: string) => h.db.query(readFileSync(`${dir}/20261231235855_even_split_by_days.sql`, "utf8"));
-  const without = async () => { await script("scripts/rollback"); try { return await measure(whole); } finally { await script("supabase/migrations"); } };
+  const pages: Record<string, number[]> = { fresh: await page() };
+  const without = async () => { await script("scripts/rollback"); try { pages[pages.before ? "beforeAgain" : "before"] = await page(); return await measure(whole); } finally { await script("supabase/migrations"); } };
   // Twice each, and the lower one: without statistics the first call can read a whole table where the second uses an index.
   const reviewed = await without(), again = await measure(whole), reviewedAgain = await without();
+  await h.db.query("ANALYZE"); pages.analyzed = await page(); t.diagnostic(`pages ${JSON.stringify(pages)}`);
   for (const [name, value] of Object.entries({ small, smallWhole, large, largeWhole, again, reviewed, reviewedAgain })) t.diagnostic(name + JSON.stringify(value));
   for (const name of ["plans", "issue"]) {
-    assert.ok(Math.min(largeWhole[name].rows, again[name].rows) <= Math.min(reviewed[name].rows, reviewedAgain[name].rows) * 1.1, `${name} reads no more than before`);
+    // The days of the one space are looked up for the registered share; nothing of the company.
+    assert.ok(Math.min(largeWhole[name].rows, again[name].rows) <= Math.min(reviewed[name].rows, reviewedAgain[name].rows) * 1.1 + 60, `${name} reads only the days of its space more than before`);
     assert.ok(large[name].rows <= small[name].rows * 2, `${name}: ${JSON.stringify([small, large])}`);
     assert.ok(large[name].ms < 2000, name);
+    for (const [n, ms] of Object.values(pages)) assert.ok(n > 600 && ms < 5000, JSON.stringify(pages));
   }
 });
 
 test("the undo brings the reviewed functions back; the migration applies again and changes no right", async () => {
   const sql = (dir: string) => readFileSync(`${dir}/20261231235855_even_split_by_days.sql`, "utf8");
   const texts = () => many<{ proname: string; body: string; rights: string }>(`SELECT proname, md5(prosrc) AS body, concat(proacl, prosecdef, provolatile, proconfig, proowner) AS rights FROM pg_proc
-    WHERE pronamespace='app'::regnamespace AND proname IN ('j32_electricity_sync','j32_registration_current','j32_full_bill_plans','j32_full_bill_issue') ORDER BY proname`, []);
+    WHERE pronamespace='app'::regnamespace AND proname IN ('j32_electricity_sync','j32_registration_current','j32_full_bill_plan','j32_full_bill_plans','j32_full_bill_issue','j32_postlease_offerable','j32_other_share_settled','j32_postlease_rows') ORDER BY proname`, []);
   const now = await texts();
-  assert.equal(now.length, 4);
+  assert.equal(now.length, 8);
   await h.db.query(sql("scripts/rollback"));
   const old = await texts();
   for (const [n, f] of old.entries()) { assert.notEqual(f.body, now[n].body, f.proname); assert.equal(f.rights, now[n].rights, f.proname); }
