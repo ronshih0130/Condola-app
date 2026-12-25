@@ -37,6 +37,14 @@ test("a hidden name reads 租客; no phone, no bill, no repair: no row for it", 
   assert.match(words(draw({}, { calendar: "roc" })), /租期\|[^|]*115/, "a company that counts in ROC years keeps them");
 });
 
+test("the line on top never passes over a month that is still open", () => {
+  const at = (...months: [string, OwnerUnitDetail["months"][number]["status"]][]) => words(draw({ repairs: [], months: months.map(([month, status]) => ({ month, status, remainingMinor: status === "partial" ? "350000" : null })) })).split("|租客|")[0].split("信義路").at(-1);
+  assert.equal(at(["2026-12", "paid"], ["2026-11", "overdue"]), "|11 月逾期未繳");
+  assert.equal(at(["2026-12", "none"], ["2026-11", "overdue"]), "|11 月逾期未繳", "December isn't due yet");
+  assert.equal(at(["2026-12", "paid"], ["2026-11", "partial"], ["2026-10", "overdue"]), "|11 月部分已繳・還差 NT$3,500", "the newest of them");
+  assert.equal(at(["2026-12", "paid"], ["2026-11", "settled"]), "|12 月已確認繳款");
+});
+
 test("OWN-39-AC2: the next lease, on an empty home, beside a running lease and while the home's own lease is being signed", () => {
   const files = [{ href: "/file/1", name: "a.pdf" }, { href: "/file/2", name: "b.pdf" }] as NextLease["files"];
   const alone = draw({ ...empty, next: { ...next, files } });

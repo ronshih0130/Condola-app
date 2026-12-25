@@ -271,6 +271,7 @@ test("TEN-60-AC15 owner: an imported lease with no paper adds no contract entry;
     // No signing case on an imported lease: neither a completed online contract nor a 3.0 signing.
     "../../../server/esign/signer-ui": { ownerLeaseFilesUI3: async () => { fileReads++; return { leaseId: id, completed: false, v3: false }; }, signerLeaseUI3: async () => null },
     "../../../lib/esign-signer-v3": { signerCanAct3: () => false }, "./copy": { paperCopy: c },
+    "../../../server/brand-v4": { pageBrandV4: async () => assert.fail("nothing to draw") }, "../../v4/owner-unit": {},
   });
   assert.equal(await (mod.OwnerPaperEntry as (p: unknown) => Promise<unknown>)({ session: { kind: "owner" }, unitId: id, roomId: null }), null);
   assert.equal(fileReads, 1);

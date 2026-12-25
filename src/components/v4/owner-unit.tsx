@@ -51,7 +51,9 @@ export const OwnerContractsRow = ({ href, title, status }: { href: string; title
 
 /** Brand 4.0, one home of an owner (hub wave6 `ow-unit*`): the names, the data and the words of `v3/owner/unit`, with this month's status first. Read-only. */
 export function OwnerUnitView({ unit, contracts, ...look }: Look & { unit: OwnerUnitDetail; /** 租約與合約, drawn by its own reader. */ contracts?: ReactNode }) {
-  const { locale } = look, c = brandV3OwnerUnitsCopy(locale), mnt = ticketRelayCopy(locale).mntStatus, next = unit.next, now = unit.months[0];
+  const { locale } = look, c = brandV3OwnerUnitsCopy(locale), mnt = ticketRelayCopy(locale).mntStatus, next = unit.next;
+  // A month that is still open comes before a newer one that is paid or not due yet.
+  const now = unit.months.find(m => m.status === "overdue" || m.status === "partial") ?? unit.months[0];
   const status = now ? monthStatusText(now, unit.currency, locale) : null;
   // The home's own lease is still being signed, or the home is empty and the next lease is all there is.
   const top = next && (unit.vacant || next.current) ? next : null;
@@ -62,7 +64,7 @@ export function OwnerUnitView({ unit, contracts, ...look }: Look & { unit: Owner
     {now && status ? <p className={`b4-st ${TONE[now.status]}`} data-testid="owner-unit-now">{c.month(Number(now.month.slice(5)))}{locale === "zh-TW" ? "" : ": "}{status}</p> : null}
     {unit.vacant ? null : <Facts lease={unit} {...look} />}
     {contracts}
-    {next && !next.current ? <Next next={next} state={unit.vacant ? null : state} {...look} /> : null}
+    {next && (unit.vacant || !next.current) ? <Next next={next} state={unit.vacant ? null : state} {...look} /> : null}
     {unit.repairs.length ? <section data-testid="owner-unit-repairs"><h2 className="b4-h2">{c.openRepairs}</h2>
       <ul className="b4-list">{unit.repairs.map(r => <li key={r.id}><div>{r.title}</div><span className="b4-st mute">{mnt[MAINTENANCE_STATUS_WORD[r.status]]}</span></li>)}</ul></section> : null}
     {unit.months.length ? <section data-testid="owner-unit-payments"><h2 className="b4-h2">{c.recentPayments}</h2>
