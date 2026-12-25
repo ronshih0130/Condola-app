@@ -1,7 +1,9 @@
 import React from "react";
 import type { PaperContractView, PaperFailure, PaperFileSummary, PaperVoidHistory } from "../../../server/paper-contract-v3";
 import { paperDay, paperTime, paperSignedDay, type PaperDateContext } from "./dates";
-import { paperCopy as c } from "./copy";
+import { paperCopy as c, paperFileCopy } from "./copy";
+import { isFinal, megabytes, totalBytes } from "./request";
+import { PaperPhoto } from "./photo";
 import { makeT, type Locale } from "../../../i18n";
 import { esignCopy } from "../../../i18n/lanes/brand-v3-esign";
 
@@ -81,10 +83,33 @@ function ImportedFacts({ day, dates, children }: { day: string; dates: PaperDate
     {children}
   </div>;
 }
+export const PaperLimits = ({ locale }: { locale: Locale }) => <p>{paperFileCopy(locale).limits}</p>;
+/**
+ * MGT-158-AC13a: the chosen files as they will be stored, with one sentence under them. A refused file says so in its row.
+ * Where trying again can't help, that row only offers 「移除」.
+ */
+export function PaperUploads<T extends { id: string; file: File; refused?: PaperFailure; held?: boolean }>({ items, over, locale, disabled, onRemove, onRetake }: {
+  items: readonly T[]; over: boolean; locale: Locale; disabled: boolean; onRemove: (item: T) => void; onRetake: (item: T, file: File) => void;
+}) {
+  if (!items.length) return null;
+  const words = paperFileCopy(locale);
+  return <div className="v3-paper-uploads">
+    {items.map(item => {
+      const about = <span><b>{item.file.name}</b><small>{megabytes(item.file.size)} MB</small>{item.refused && <small role="alert">{isFinal(item.refused) ? words.refused : c.failed}</small>}</span>;
+      const remove = <button type="button" className="btn txt" disabled={disabled} onClick={() => onRemove(item)}>{c.remove}</button>;
+      // A held photo still has its original size, and there can be many, so no picture is opened for it.
+      return item.file.type.startsWith("image/") && !item.held
+        ? <PaperPhoto key={item.id} file={item.file} words={{ enlarge: words.enlargeFile.replace("{file}", item.file.name), retake: words.retake, close: c.close }} about={about} remove={remove} disabled={disabled} onRetake={isFinal(item.refused) ? undefined : file => onRetake(item, file)} />
+        : <div className="v3-paper-row" key={item.id}><span className="v3-paper-thumb" aria-hidden="true">{item.file.type === "application/pdf" && c.pdf}</span>{about}<span className="v3-paper-row-actions">{remove}</span></div>;
+    })}
+    {over ? <p role="alert">{words.tooLarge.replace("{n}", megabytes(totalBytes(items.filter(item => !item.held).map(item => item.file))))}</p>
+      : items.some(item => item.file.type.startsWith("image/") && !item.held) && <p>{words.enlarge}</p>}
+  </div>;
+}
 export function PaperUploadError({ reason, locale }: { reason: PaperFailure | "save" | "read"; locale: Locale }) {
   const t = makeT(locale);
   const message = reason === "signed" ? t("s_ebfa1f3")
-    : reason === "open" ? c.blocked : reason === "limit" ? c.limits : c.failed;
+    : reason === "open" ? c.blocked : reason === "limit" ? paperFileCopy(locale).limits : c.failed;
   return <p role="alert">{message}</p>;
 }
 export function PaperBlocked({ admin, canVoid, onVoid, onCancel }: { admin: boolean; canVoid: boolean; onVoid?: () => void; onCancel: () => void }) {
