@@ -178,6 +178,13 @@ body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:var(--c-s
 .b4.b4.b4.b4 .b4-lease-page :is(.v3-esign-dialog,.v3-paper-dialog) form { display:grid; gap:16px; }
 .b4.b4.b4.b4 .b4-lease-page :is(.v3-esign-dialog,.v3-paper-dialog) :is(.v3-esign-actions,.v3-paper-actions) { display:flex; flex-flow:column-reverse; align-items:stretch; gap:4px; }
 .b4.b4.b4.b4 .b4-lease-page :is(.v3-esign-dialog,.v3-paper-dialog) :is(.v3-esign-actions,.v3-paper-actions) .btn { width:100%; min-height:48px; justify-content:center; font-size:1rem; }
+/* the hint under 「簽約日」 */
+.b4.b4.b4.b4 .b4-lease-page .v3-paper-field > input[type=date] + small { color:var(--c-text-2); font-weight:400; }
+.b4.b4.b4.b4 .b4-lease-page .v3-paper-row-actions { gap:0 12px; }
+.b4.b4.b4.b4 .b4-lease-page .v3-paper-row-actions .btn { padding:0; min-width:0; }
+.b4.b4.b4.b4 .b4-lease-page .v3-paper-row small { font-size:.875rem; font-weight:400; }
+.b4.b4.b4.b4 .b4-lease-page .v3-paper-row small[role=alert] { padding:0; background:none; color:var(--c-danger); }
+@media (min-width:761px) { .b4.b4.b4.b4 .b4-lease-page .v3-paper-dialog.v3-paper-view { width:fit-content; } }
 /* what cannot be undone is red text, not a solid button: the forms that ask for a reason */
 .b4.b4.b4.b4 .b4-lease-page :is(.v3-esign-dialog,.v3-paper-dialog) form:has(textarea[required]) .btn.pri { border-color:var(--c-line-2); background:var(--c-surface); color:var(--c-danger); }
 .b4.b4.b4.b4 .b4-lease-page .b4-keep { min-width:0; }
