@@ -33,10 +33,11 @@ const phone = () => "09" + Math.floor(1e7 + Math.random() * 8e7);
 const month = "2032-02";
 const migration = readFileSync("supabase/migrations/20261231234960_mgt185a_deposit_hold.sql", "utf8");
 // MGT-203-AC1 and MGT-170-AC8 changed planners later, so both are undone before MGT-185a and applied again after it.
-const LATE = "20261231235310_mgt203_late_bill_due.sql", BY_HAND = "20261231235845_settlement_electricity_by_hand.sql";
+// Spec-Change: MGT-157-AC9 changed functions of MGT-170-AC8 after that, so its undo comes first and it is applied last.
+const LATE = "20261231235310_mgt203_late_bill_due.sql", BY_HAND = "20261231235845_settlement_electricity_by_hand.sql", DEPOSIT = "20261231235850_deposit_settles_bills.sql";
 const sqlOf = (...files: string[]) => files.map(file => readFileSync(file, "utf8")).join("\n");
-const lateBill = { undo: sqlOf(`scripts/rollback/${BY_HAND}`, `scripts/rollback/${LATE}`),
-  apply: sqlOf(`supabase/migrations/${LATE}`, `supabase/migrations/${BY_HAND}`) };
+const lateBill = { undo: sqlOf(`scripts/rollback/${DEPOSIT}`, `scripts/rollback/${BY_HAND}`, `scripts/rollback/${LATE}`),
+  apply: sqlOf(`supabase/migrations/${LATE}`, `supabase/migrations/${BY_HAND}`, `supabase/migrations/${DEPOSIT}`) };
 const bothOn = () => enableFullBillForTest(h.db, ORG_ID, [ORG2_ID]);
 const flags = (values: Record<string, boolean>) =>
   h.db.query("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, values]);
