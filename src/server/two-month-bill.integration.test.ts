@@ -242,3 +242,30 @@ test("two people at once, for different days: one 試算 is left, and only that 
   await assert.rejects(confirmElectricityReview(admin, both[states.indexOf("void")].runId, both[states.indexOf("void")].review), flow("errors.utilityState"));
   await confirmElectricityReview(admin, both[states.indexOf("draft")].runId, both[states.indexOf("draft")].review);
 });
+
+/** Four rooms with one share each: room A changes tenants, B and C keep theirs, D is empty. `stays`: the tenants of room A, as days of the bill. */
+async function changing(method: "even" | "submeter", stays: [from: number, to: number][]) {
+  const x = await home(method), all = [];
+  for (const label of ["C", "D"]) x.spaces.push(await insert("INSERT INTO rooms(org_id,unit_id,label,electricity_method,rate_per_kwh) VALUES($1,$2,$3,$4,5)", [ORG_ID, x.unit, label, method]));
+  await h.db.query("DELETE FROM lease_parties WHERE lease_id=$1", [x.lease]); await h.db.query("DELETE FROM leases WHERE id=$1", [x.lease]);
+  const day = (n: number) => addDays(BOTH.start, n - 1);
+  for (const [i, [from, to]] of stays.entries()) all.push(await lease(x, i ? day(from) : `${addMonth(M1, -6)}-01`, to < DAYS ? day(to) : null));
+  const others = [await lease({ ...x, spaces: [x.spaces[1]] }, first.start), await lease({ ...x, spaces: [x.spaces[2]] }, first.start)];
+  return { ...x, stays: all, others };
+}
+const DAYS = (Date.parse(BOTH.end) - Date.parse(BOTH.start)) / 86_400_000 + 1;
+const parts = async (run: string) => Object.fromEntries((await rows<{ lease: string; amount: number }>(
+  "SELECT lease_id::text AS lease, sum(amount_minor)::int/100 AS amount FROM utility_allocation_lines WHERE run_id=$1 AND bearer='tenant' GROUP BY 1", [run])).map(line => [line.lease, line.amount]));
+for (const [name, stays] of [["T1: change in the first month", [[1, 15], [16, DAYS]]], ["T2: change in the second month", [[1, 45], [46, DAYS]]], ["T3: five empty days", [[1, 15], [21, DAYS]]],
+  ["T4: two changes", [[1, 15], [16, 45], [46, DAYS]]], ["out on day 40, the next from day 50", [[1, 40], [50, DAYS]]]] as [string, [number, number][]][]) {
+  test(`平均分攤, two months, ${name}: every tenant pays their own days, the owner the rest, and the bill counts once`, async () => {
+    const x = await changing("even", stays), run = await register(x, BOTH, { bill: 24000 }), got = await parts(run);
+    const expected = stays.map(([from, to]) => Math.floor(6000 * (to - from + 1) / DAYS));
+    assert.deepEqual([x.stays.map(id => got[id]), x.others.map(id => got[id])], [expected, [6000, 6000]]);
+    if (DAYS === 61 && stays.length === 3) assert.deepEqual(expected, [1475, 2950, 1573], "the amounts worked out by hand");
+    assert.deepEqual(await deducted(x), [0, 24000, 0]);
+    // On the first bill after the last day: whoever still lives there. Whoever left earlier is asked in 退租結算 only.
+    assert.equal(await onBill(x, M3, x.stays.at(-1)), expected.at(-1));
+    assert.equal((await rows("SELECT 1 FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id WHERE i.lease_id=ANY($1) AND il.charge_type='utility'", [x.stays.slice(0, -1)])).length, 0);
+  });
+}
