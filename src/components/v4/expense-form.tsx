@@ -37,7 +37,7 @@ export function ExpenseFormV4({ says, ...props }: ExpenseFormProps & { says?: Re
       {f.showMonth ? <PaymentMonthNote locale={locale} of={{ propertyId: f.propertyId }} day={f.incurredOn} /> : null}</div>
     <label className="b4-f">{t("i_expense_vendor")}<input className="b4-inp" name="vendorName" data-testid="expense-vendor" list={`${id}-vendors`} defaultValue={defaults.vendorName} /></label>
     <datalist id={`${id}-vendors`}>{vendors.map(vendor => <option key={vendor.id} value={vendor.name} />)}</datalist>
-    <label className="b4-f">{t("i_note")}<input className="b4-inp" name="note" data-testid="expense-note" defaultValue={defaults.note} /></label>
+    <label className="b4-f">{t("i_note")}<textarea className="b4-inp" rows={3} name="note" data-testid="expense-note" defaultValue={defaults.note} /></label>
     {check && f.warning ? <div className="b4-form" data-testid="same-bill"><p className="b4-note warn" role="alert" ref={f.said} tabIndex={-1}>{f.warning}</p>
       <div className="b4-record-end">{check.leave}<button className="b4-lk" type="button" data-testid="same-bill-keep" onClick={event => f.keep(event.currentTarget.form)}>{sameBillCopy(locale).keep}</button></div></div> : null}
     {/* Hidden, not gone: the form is still sent with this button's request id. */}

@@ -24,10 +24,16 @@ const options = (html: string) => [...html.matchAll(/<option([^>]*)>([^<]*)/g)].
 
 test("the same fields, values and choices in both designs, for a new expense and for one whose amount is locked", () => {
   for (const more of [{}, { lockFinancial: true, defaults: { ...props.defaults, id: "e1" } }]) {
-    const old = renderToStaticMarkup(<ExpenseForm {...props} {...more} />), now = renderToStaticMarkup(<ExpenseFormV4 {...props} {...more} />);
+    const old = renderToStaticMarkup(<ExpenseForm {...props} {...more} longNote />), now = renderToStaticMarkup(<ExpenseFormV4 {...props} {...more} />);
     assert.deepEqual(controls(now), controls(old)); assert.deepEqual(options(now), options(old));
     assert.doesNotMatch(old, /b4-/); assert.doesNotMatch(now, /class="(?:[^"]* )?(?:btn|inp|fg|card|f)(?: [^"]*)?"/);
   }
+});
+
+test("備註 has several lines in 4.0, for a new expense and an edited one, and one line before", () => {
+  const note = (html: string) => /<(input|textarea)[^>]* name="note"[^>]*>/.exec(html)?.[1], with2 = { ...props, defaults: { ...props.defaults, note: "第一行\n第二行" } };
+  assert.deepEqual([<ExpenseForm key="a" {...with2} />, <ExpenseForm key="b" {...with2} longNote />, <ExpenseFormV4 key="c" {...with2} />].map(form => note(renderToStaticMarkup(form))), ["input", "textarea", "textarea"]);
+  assert.match(renderToStaticMarkup(<ExpenseFormV4 {...with2} />), />第一行\n第二行<\/textarea>/);
 });
 
 test("what saving does stands above the button, once, and only where the page says it", () => {

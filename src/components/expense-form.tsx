@@ -32,6 +32,8 @@ export type ExpenseFormProps = {
   locale: Locale;
   /** "changed": a saved expense keeps its month until its date or property changes. "off": it isn't placed by its date, or the owner doesn't pay it. */
   monthNote?: "always" | "changed" | "off";
+  /** 4.0 only: 備註 has several lines. */
+  longNote?: boolean;
   /** MGT-198-AC7: `ask` says what to read before this is saved, or null. `leave` is the way out beside it. */
   check?: { ask: (formData: FormData) => Promise<string | null>; leave: ReactNode };
 };
@@ -79,7 +81,7 @@ export function useExpenseForm({ units, defaults, lockFinancial, monthNote = "al
 }
 
 export function ExpenseForm(props: ExpenseFormProps) {
-  const { action, properties, vendors, categories, defaults, lockFinancial, submitLabel, locale, check } = props;
+  const { action, properties, vendors, categories, defaults, lockFinancial, submitLabel, locale, check, longNote } = props;
   const t = useT();
   const { propertyId, unitId, setUnitId, incurredOn, setIncurredOn, visibleUnits, warning, said, submit, chooseProperty, changed, keep, showMonth } = useExpenseForm(props);
   return (
@@ -178,7 +180,8 @@ export function ExpenseForm(props: ExpenseFormProps) {
       </div>
       <div className="fg">
         <label className="f">{t("i_note")}</label>
-        <input className="inp" name="note" data-testid="expense-note" defaultValue={defaults.note} />
+        {longNote ? <textarea className="inp" rows={3} name="note" data-testid="expense-note" defaultValue={defaults.note} />
+          : <input className="inp" name="note" data-testid="expense-note" defaultValue={defaults.note} />}
       </div>
       {check && warning ? <div data-testid="same-bill">
         <p className="alert warn" role="alert" ref={said} tabIndex={-1}>{warning}</p>
