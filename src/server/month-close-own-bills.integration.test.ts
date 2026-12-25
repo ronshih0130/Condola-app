@@ -10,6 +10,7 @@ import { decisionSession } from "./b062-owner-payments.test.fixture";
 import { tx } from "./db";
 import { closeMonth } from "./domain";
 import { FlowError } from "./errors";
+import { ASKED_BY_EVERY_ROW, knownStates, knowsOnly } from "./fixtures/known-tables";
 import { MONTH_CLOSE_BEFORE } from "./fixtures/month-close-before";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -122,28 +123,46 @@ const homes = (org: string, count: number, name: string) => plain(async () => {
   await q(`INSERT INTO payments(id,org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,confirmed_by,confirmed_at) SELECT y,$1,p,l,c,'TWD',1200000,d+4,'bank_transfer','confirmed','manager_entry',$2,d+4 FROM app.${name}_months WHERE m>1`, [org, ADMIN]);
   await q(`INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) SELECT $1,y,i,1200000 FROM app.${name}_months WHERE m>1`, [org]);
 });
-/** The rows that each statement read for the person who opened the page, with those of the access rules: the database's own count. The contacts
+/** The tables of the statements and of their access rules. */
+const READ = ["properties", "property_owners", "contacts", "leases", "lease_parties", "invoices", "payments", "payment_allocations", "expenses", "ledger_transactions", "month_closes", "organizations", "org_members"];
+/** The rows that each statement read for the person who opened the page: the database's own count. The contacts
  * stand apart: without statistics, the rule for a payment looks its payer up among all contacts of the company. */
-const rowsRead = (session: Session, month: string) => tx(session.userId, async (client) => {
+const rowsRead = (session: Session, month: string, known: readonly string[] | null) => tx(session.userId, async (client) => {
   const count = async () => new Map((await client.query("SELECT relname::text t,(coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0))::float8 n FROM pg_stat_xact_all_tables WHERE schemaname IN ('app','public')")).rows.map((r) => [String(r.t), Number(r.n)]));
   await client.query("SET LOCAL statement_timeout = '120s'"); const out = {} as Record<Kind, { rows: number; contacts: number; answer: Row }>;
   for (const kind of ["totals", "state", "first"] as const) {
     const from = await count(), [answer] = (await client.query(now[kind], kind === "first" ? [session.orgId, AT] : [session.orgId, `${month}-01`, ...(kind === "totals" ? [true] : [])])).rows as Row[], to = await count();
-    const by = new Map([...to].map(([t, n]) => [t, n - (from.get(t) ?? 0)])), contacts = by.get("contacts") ?? 0; out[kind] = { rows: [...by.values()].reduce((a, b) => a + b, 0) - contacts, contacts, answer };
+    const by = new Map([...to].map(([t, n]) => [t, n - (from.get(t) ?? 0)])), contacts = by.get("contacts") ?? 0; out[kind] = { rows: [...by].reduce((sum, [t, n]) => sum + (t === "contacts" || ASKED_BY_EVERY_ROW.includes(t) ? 0 : n), 0), contacts, answer };
   }
+  if (known) await client.query("ROLLBACK");
   return out;
-}, { orgId: session.orgId, environment: "live" });
+}, { orgId: session.orgId, environment: "live" }, known ? { first: (client) => knowsOnly(client, READ, known) } : undefined);
 
-// First, while the database has no statistics, as right after an import.
+// One company of 60 is there, the database counts its tables, and then the others come: of these it knows nothing yet, large or small.
+test("ten times the leases, ten times the rows, whatever the database knew about its tables when the leases came", async (t) => {
+  const SIZES = [60, 600] as const, first = await company(), sessions = [await company(), await company()], most = { totals: 0, state: 0, first: 0 };
+  await homes(first.orgId, 60, "zz_known"); await q(`ANALYZE ${READ.join(",")}`); for (const [i, size] of SIZES.entries()) await homes(sessions[i].orgId, size, `zz_later_${size}`);
+  await monthCloseReadiness(sessions[0], "2026-03", tx, async () => true); await monthToClose(sessions[0], new Date(AT));
+  for (const [about, tables] of knownStates(READ)) {
+    const [small, large] = [await rowsRead(sessions[0], "2026-03", tables), await rowsRead(sessions[1], "2026-03", tables)];
+    for (const kind of ["totals", "state", "first"] as const) {
+      assert.ok(large[kind].rows < 10.5 * small[kind].rows + 500, `${kind}, known: ${about}: ${small[kind].rows} rows with 60 leases, ${large[kind].rows} with 600`); most[kind] = Math.max(most[kind], large[kind].rows);
+    }
+    for (const [i, x] of [small, large].entries()) assert.deepEqual([x.totals.answer.confirmed, x.state.answer.earlier, x.first.answer.month], [String(SIZES[i] * 1200000), "2025-06", "2025-06"], about);
+  }
+  t.diagnostic(`most rows with 600 leases: ${JSON.stringify(most)}`);
+});
+
 test("ten times the leases, ten times the rows: right after an import and with statistics, before the first close and after nine", async (t) => {
   const SIZES = [60, 600] as const, sessions = [await company(), await company()];
   for (const [i, size] of SIZES.entries()) await homes(sessions[i].orgId, size, `zz_homes_${size}`);
   for (const about of ["right after an import, no month closed", "with statistics, no month closed", "with statistics, nine months closed"]) {
     if (about.startsWith("with")) await q("ANALYZE");
+    const known = about.startsWith("with") ? null : [];
     if (about.endsWith("nine months closed")) for (const { orgId } of sessions) await plain(() => q("INSERT INTO month_closes(org_id,period_month,closed_by) SELECT $1,(date '2025-06-01'+m*interval '1 month')::date,$2 FROM generate_series(0,8) m", [orgId, ADMIN]));
     // The app sends its statements once, so that these are the ones that are counted.
     await monthCloseReadiness(sessions[0], "2026-03", tx, async () => true); await monthToClose(sessions[0], new Date(AT));
-    const [small, large] = [await rowsRead(sessions[0], "2026-03"), await rowsRead(sessions[1], "2026-03")]; t.diagnostic(`${about}: ${JSON.stringify([small, large].map((x) => Object.fromEntries(Object.entries(x).map(([kind, r]) => [kind, `${r.rows} + ${r.contacts} contacts`]))))}`);
+    const [small, large] = [await rowsRead(sessions[0], "2026-03", known), await rowsRead(sessions[1], "2026-03", known)]; t.diagnostic(`${about}: ${JSON.stringify([small, large].map((x) => Object.fromEntries(Object.entries(x).map(([kind, r]) => [kind, `${r.rows} + ${r.contacts} contacts`]))))}`);
     for (const kind of ["totals", "state", "first"] as const) {
       assert.ok(large[kind].rows < 10.5 * small[kind].rows + 500, `${kind}, ${about}: ${small[kind].rows} rows with 60 leases, ${large[kind].rows} with 600`);
       // Each payment of the month is asked for twice, by its own rule and by the rule of its share.
