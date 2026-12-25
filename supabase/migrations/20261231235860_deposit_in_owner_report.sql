@@ -304,8 +304,9 @@ $$;
 REVOKE ALL ON FUNCTION app.deposit_report_fee(jsonb,numeric) FROM PUBLIC,anon,authenticated,service_role;
 
 -- AC5, AC6: after a version was sent or an entry under 租客應補 recorded: only the difference to what has counted so far is written. A version
--- sent by the app before this one counts nothing, and what it had taken is known but in no report (AC9).
-CREATE FUNCTION app.b011_count_for_owner(p_settlement uuid,p_topup uuid,p_actor uuid) RETURNS void
+-- sent by the app before this one counts nothing, and what it had taken is known but in no report (AC9). Who did it stands with the version or
+-- the entry under 租客應補.
+CREATE FUNCTION app.b011_count_for_owner(p_settlement uuid,p_topup uuid) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE h app.deposit_settlement_records; v app.deposit_settlement_versions; prior app.deposit_settlement_versions; home uuid; day date; cur text;
  owners uuid[]; d record; e record; left_minor bigint; part bigint;
@@ -321,9 +322,9 @@ BEGIN
  IF p_topup IS NULL AND v.version_no>1 AND NOT EXISTS (SELECT 1 FROM app.deposit_settlement_versions x WHERE x.settlement_id=h.id AND x.version_no<v.version_no AND x.owner_known) THEN
   SELECT * INTO STRICT prior FROM app.deposit_settlement_versions x WHERE x.settlement_id=h.id AND x.version_no=v.version_no-1;
   INSERT INTO app.deposit_report_entries(org_id,lease_id,settlement_id,version_no,before_release,property_id,source_id,invoice_id,kind,amount_minor,currency,collector,
-   owner_ids,counted_on,first_month,created_by)
+   owner_ids,counted_on,first_month)
   SELECT h.org_id,h.lease_id,h.id,prior.version_no,true,home,t.source_id,t.invoice_id,t.kind,t.amount_minor,cur,t.collector,
-   ARRAY(SELECT app.property_owners_on(h.org_id,home,s.on_day)),s.on_day,date_trunc('month',s.on_day)::date,p_actor
+   ARRAY(SELECT app.property_owners_on(h.org_id,home,s.on_day)),s.on_day,date_trunc('month',s.on_day)::date
   FROM app.b011_owner_target(h.id,prior.version_no,prior.deposit_held_minor,v.keeper) t
   CROSS JOIN (SELECT (prior.sent_at AT TIME ZONE pr.timezone)::date AS on_day FROM public.properties pr WHERE pr.org_id=h.org_id AND pr.id=home) s
   WHERE t.collector IS NOT NULL;
@@ -343,8 +344,8 @@ BEGIN
  LOOP
   IF d.change>0 THEN
    INSERT INTO app.deposit_report_entries(org_id,lease_id,settlement_id,version_no,topup_id,property_id,source_id,invoice_id,kind,amount_minor,currency,collector,owner_ids,
-    counted_on,first_month,created_by)
-   VALUES(h.org_id,h.lease_id,h.id,v.version_no,p_topup,home,d.source_id,d.invoice_id,d.kind,d.change,cur,d.collector,owners,day,app.b011_owner_month(h.org_id,owners,cur,day),p_actor);
+    counted_on,first_month)
+   VALUES(h.org_id,h.lease_id,h.id,v.version_no,p_topup,home,d.source_id,d.invoice_id,d.kind,d.change,cur,d.collector,owners,day,app.b011_owner_month(h.org_id,owners,cur,day));
    CONTINUE;
   END IF;
   -- Less than has counted: the newest goes back first, each to the owners who got it.
@@ -356,15 +357,15 @@ BEGIN
    part:=least(e.rest,left_minor);
    CONTINUE WHEN part<=0;
    INSERT INTO app.deposit_report_entries(org_id,lease_id,settlement_id,version_no,topup_id,property_id,source_id,invoice_id,kind,amount_minor,currency,reverses_id,collector,
-    owner_ids,counted_on,first_month,created_by)
+    owner_ids,counted_on,first_month)
    VALUES(h.org_id,h.lease_id,h.id,v.version_no,p_topup,home,d.source_id,d.invoice_id,d.kind,-part,cur,e.id,d.collector,e.owner_ids,day,
-    app.b011_owner_month(h.org_id,e.owner_ids,cur,day),p_actor);
+    app.b011_owner_month(h.org_id,e.owner_ids,cur,day));
    left_minor:=left_minor-part;
   END LOOP;
   IF left_minor<>0 THEN RAISE EXCEPTION 'Deposit report entries out of step' USING ERRCODE='23514'; END IF;
  END LOOP;
 END $$;
-REVOKE ALL ON FUNCTION app.b011_count_for_owner(uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+REVOKE ALL ON FUNCTION app.b011_count_for_owner(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
 
 -- AC3a: rent that is open on a bill of the lease which this version doesn't name. What an earlier version took for the bill is owed again then.
 CREATE FUNCTION app.b011_open_rent(p_settlement uuid,p_version integer) RETURNS TABLE(any_bill boolean,rent boolean)
@@ -662,9 +663,9 @@ $old$, $new$  p_request,a.actor,source.revision,facts->>'keeper',facts->>'answer
 $new$);
   amended := replace(amended, $old$ PERFORM app.b011_settle_bills(h.id);
 $old$, $new$ PERFORM app.b011_settle_bills(h.id);
- PERFORM app.b011_count_for_owner(h.id,NULL,a.actor);
+ PERFORM app.b011_count_for_owner(h.id,NULL);
 $new$);
-  IF md5(amended) <> '749ba918006acab2dc98c2137cb8e570' THEN RAISE EXCEPTION 'deposit in owner report: app.b011_send was not changed as reviewed'; END IF;
+  IF md5(amended) <> '9388191e7a95b7c0087bea2cf492d45c' THEN RAISE EXCEPTION 'deposit in owner report: app.b011_send was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 
@@ -680,9 +681,9 @@ BEGIN
  VALUES (p_org,p_lease,h.id,p_amount_minor,btrim(h.currency),h.minor_unit,p_received_on,note,p_request,a.actor) RETURNING id INTO tid;
 $old$, $new$received_on,note,request_id,recorded_by,collector)
  VALUES (p_org,p_lease,h.id,p_amount_minor,btrim(h.currency),h.minor_unit,p_received_on,note,p_request,a.actor,app.b011_topup_collector(p_org,p_lease)) RETURNING id INTO tid;
- PERFORM app.b011_count_for_owner(h.id,tid,a.actor);
+ PERFORM app.b011_count_for_owner(h.id,tid);
 $new$);
-  IF md5(amended) <> 'cdf61f3de4431cf3ea3cb4e4bf004628' THEN RAISE EXCEPTION 'deposit in owner report: app.b011_record_topup was not changed as reviewed'; END IF;
+  IF md5(amended) <> 'd2132a4e846a50dbd4bc4e3769e09ed4' THEN RAISE EXCEPTION 'deposit in owner report: app.b011_record_topup was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 

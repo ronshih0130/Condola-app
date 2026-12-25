@@ -126,11 +126,11 @@ DO $undo$
 DECLARE fn regprocedure := 'app.b011_record_topup(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,date,text)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> 'cdf61f3de4431cf3ea3cb4e4bf004628' THEN RAISE EXCEPTION 'deposit in owner report: app.b011_record_topup differs from the reviewed text'; END IF;
+  IF md5(body) <> 'd2132a4e846a50dbd4bc4e3769e09ed4' THEN RAISE EXCEPTION 'deposit in owner report: app.b011_record_topup differs from the reviewed text'; END IF;
   amended := body;
   amended := replace(amended, $old$received_on,note,request_id,recorded_by,collector)
  VALUES (p_org,p_lease,h.id,p_amount_minor,btrim(h.currency),h.minor_unit,p_received_on,note,p_request,a.actor,app.b011_topup_collector(p_org,p_lease)) RETURNING id INTO tid;
- PERFORM app.b011_count_for_owner(h.id,tid,a.actor);
+ PERFORM app.b011_count_for_owner(h.id,tid);
 $old$, $new$received_on,note,request_id,recorded_by)
  VALUES (p_org,p_lease,h.id,p_amount_minor,btrim(h.currency),h.minor_unit,p_received_on,note,p_request,a.actor) RETURNING id INTO tid;
 $new$);
@@ -144,10 +144,10 @@ DO $undo$
 DECLARE fn regprocedure := 'app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,integer,bigint)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> '749ba918006acab2dc98c2137cb8e570' THEN RAISE EXCEPTION 'deposit in owner report: app.b011_send differs from the reviewed text'; END IF;
+  IF md5(body) <> '9388191e7a95b7c0087bea2cf492d45c' THEN RAISE EXCEPTION 'deposit in owner report: app.b011_send differs from the reviewed text'; END IF;
   amended := body;
   amended := replace(amended, $old$ PERFORM app.b011_settle_bills(h.id);
- PERFORM app.b011_count_for_owner(h.id,NULL,a.actor);
+ PERFORM app.b011_count_for_owner(h.id,NULL);
 $old$, $new$ PERFORM app.b011_settle_bills(h.id);
 $new$);
   amended := replace(amended, $old$  p_request,a.actor,source.revision,facts->>'keeper',facts->>'answer',facts IS NOT NULL);
@@ -233,7 +233,7 @@ DROP FUNCTION app.deposit_report_back(uuid,uuid,uuid);
 DROP FUNCTION app.deposit_report_month(app.deposit_report_entries);
 DROP FUNCTION app.b011_owner_check(uuid);
 DROP FUNCTION app.b011_open_rent(uuid,integer);
-DROP FUNCTION app.b011_count_for_owner(uuid,uuid,uuid);
+DROP FUNCTION app.b011_count_for_owner(uuid,uuid);
 DROP FUNCTION app.deposit_report_fee(jsonb,numeric);
 DROP FUNCTION app.deposit_report_held(uuid,uuid,uuid);
 DROP FUNCTION app.b011_owner_month(uuid,uuid[],text,date);

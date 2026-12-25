@@ -83,7 +83,7 @@ BEGIN
  INSERT INTO app.deposit_settlement_topup_voids(org_id,lease_id,settlement_id,topup_id,reason,refund_ids,request_id,voided_by,created_at)
  VALUES (p_org,p_lease,h.id,t.id,why,ARRAY(SELECT p.id FROM app.deposit_settlement_payments p WHERE p.settlement_id=h.id AND p.direction='refund'),
   p_request,a.actor,clock_timestamp());
- PERFORM app.b011_count_for_owner(h.id,t.id,a.actor);
+ PERFORM app.b011_count_for_owner(h.id,t.id);
  rev := h.document_revision + 1;
  UPDATE app.deposit_settlement_records SET document_revision=rev WHERE id=h.id;
  INSERT INTO app.deposit_settlement_revisions(org_id,lease_id,settlement_id,revision,operation,snapshot,created_by,version_no)
