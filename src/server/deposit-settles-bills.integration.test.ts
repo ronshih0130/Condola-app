@@ -18,6 +18,7 @@ import { addUnpaidBill, DEPOSIT_BILLS_FLAG, depositSettlementView, finalizeSettl
 import { decideOwnerPayment, ownerPendingPayments } from "./b062-owner-payments";
 import { selectOwnerAccount, setOwnerPaymentFlags, syntheticOwner } from "./b062-owner-payments.test.fixture";
 import { closeMonth, confirmPayment, dbCodeOf, recordPayment } from "./domain";
+import { FlowError } from "./errors";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import { ORG_ID, USERS } from "./ids";
 import { generateFullBills } from "./j32-full-bill-generate";
@@ -28,6 +29,7 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { readEndedBills } from "./today-ended-bills";
 import type { Session } from "./types";
+import { confirmElectricityReview, reviewElectricity } from "./utility-correction";
 import { confirmUtilityRun, prepareUtilityRun, voidUtilityRun } from "./utility-posting";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -721,6 +723,71 @@ test("switch closed after a bill was settled: the settlement can be read and cor
     saved(await s.edit({ op: "begin_correction" })); saved(await s.edit({ op: "remove_line", lineId: (await s.line(rent)).lineId })); saved(await s.send());
     assert.deepEqual(await stored(rent), { status: "open", paid: "0", settled: "0", balance: "300000" });
   });
+});
+
+/** The electricity of a lease's next bill, and what issuing asks for. The planner of one lease and the one behind the page give the same answer, to the byte. */
+async function nextBill(lease: string, month: string) {
+  const { p, same } = await one<{ p: NextBill & { parts: { kind: string; state: string; amountMinor: string | null; reasonCode: string | null }[] }; same: boolean }>(`WITH
+      t AS MATERIALIZED (SELECT (clock_timestamp() AT TIME ZONE timezone)::date AS d,set_config('request.jwt.claim.role','service_role',true) FROM organizations WHERE id=$1),
+      a AS MATERIALIZED (SELECT app.j32_full_bill_plan($1,$2,$3::date,t.d) AS p FROM t), b AS MATERIALIZED (SELECT x.plan AS p FROM t,app.j32_full_bill_plans($1,ARRAY[$2::uuid],$3::date,t.d) x)
+    SELECT a.p,a.p::text IS NOT DISTINCT FROM (SELECT p::text FROM b) AS same FROM a`, [ORG_ID, lease, `${month}-01`]);
+  assert.ok(same, "both planners agree");
+  return { digest: p.digest, electricity: p.parts.filter(part => part.kind === "electricity").map(part => [part.state, part.amountMinor, part.reasonCode]) };
+}
+
+test("MGT-157-AC9 with MGT-208-AC9: a bill with 平均分攤 electricity, settled in part from the deposit, counts for the next tenant and for 更正 like an unsettled one; taken out again, it is owed in full", async () => {
+  // NT$100 for each day of last month. The former tenant has the first 20 days, 2,000, and the next one the rest.
+  const days = Number(end.slice(-2)), rest = String((days - 20) * 10_000), on = (day: number) => `${last}-${day}`;
+  const { month } = await one<{ month: string }>("SELECT to_char($1::date+1,'YYYY-MM') AS month", [end]);
+  const issue = async (lease: string) => (await generateFullBills(staff, { month, rows: [{ leaseId: lease, digest: (await nextBill(lease, month)).digest }] })).outcomes[0].status;
+  const electricity = async (lease: string) => (await query<{ invoice: string; amount: string }>(`SELECT il.invoice_id::text AS invoice,il.amount_minor::text AS amount FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id
+    WHERE i.lease_id=$1 AND (il.allocation_line_id IS NOT NULL OR il.charge_type='utility' OR il.description LIKE '%電費%') ORDER BY il.id`, [lease])).rows;
+  const billed = async () => {
+    const x = await home(), { unit } = await one<{ unit: string }>("UPDATE units SET electricity_method='even',rate_per_kwh=5 WHERE id=(SELECT unit_id FROM leases WHERE id=$1) RETURNING id::text AS unit", [x.lease]);
+    await query("INSERT INTO app.property_taipower_payers(org_id,property_id,payer,set_by) VALUES($1,$2,'company',$3)", [ORG_ID, x.property, USERS.admin]);
+    // The lease was to end on the 20th and nobody recorded that the tenant left, so this month's bill still goes to them: 20,000 rent and the 2,000.
+    await query("UPDATE leases SET end_date=$2::date WHERE id=$1", [x.lease, on(20)]);
+    const contact = await insert("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic next tenant',true)", [ORG_ID]);
+    const next = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor,deposit_amount_minor)
+      SELECT org_id,property_id,unit_id,target_unit_id,'active','imported',$2::date,'TWD',2000000,0 FROM leases WHERE id=$1`, [x.lease, on(21)]);
+    await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, next, contact]);
+    const form = { unitId: unit, periodStart: `${last}-01`, periodEnd: end, rateMajor: 5, totalKwh: null, billTotalMajor: days * 100, overrideReason: "", readings: [], taipowerPayer: "company" as const };
+    const { runId } = await prepareUtilityRun(staff, form); await confirmUtilityRun(staff, runId);
+    assert.equal(await issue(x.lease), "issued");
+    const { id } = await one<{ id: string }>("SELECT id::text FROM invoices WHERE lease_id=$1", [x.lease]);
+    assert.deepEqual(await stored(id), { status: "open", paid: "0", settled: "0", balance: "2200000" }); assert.deepEqual(await electricity(x.lease), [{ invoice: id, amount: "200000" }]);
+    await leave(x, on(20));
+    const correct = async () => { const { runId: run, review } = await reviewElectricity(staff, form, "correct"); await confirmElectricityReview(staff, run, review); };
+    return { x, next, id, correct, s: await settlement(x) };
+  };
+  const plain = await billed(), taken = await billed(), { s } = taken;
+  saved(await s.take(taken.id)); const line = await s.line(taken.id); assert.equal(line.amountMinor, "2200000");
+  saved(await s.edit({ op: "save_line", lineId: line.lineId, category: line.category, amountMinor: "500000" })); saved(await s.send());
+  assert.deepEqual(await stored(taken.id), { status: "open", paid: "0", settled: "500000", balance: "1700000" });
+  /** Both homes give the same: the next tenant's share, 更正 refused as already billed, and no row for the electricity in 退租結算. */
+  const alike = async (expected: unknown[], name: string) => {
+    const unsettled = (await nextBill(plain.next, month)).electricity;
+    assert.deepEqual((await nextBill(taken.next, month)).electricity, unsettled, name); assert.deepEqual(unsettled, [expected], name);
+    for (const h of [plain, taken]) {
+      await assert.rejects(h.correct(), (e: unknown) => e instanceof FlowError && e.key === "errors.utilityBilled", name);
+      assert.deepEqual((await raw(h.x) as unknown as { postLeaseElectricity?: unknown[] }).postLeaseElectricity, [], name);
+    }
+  };
+  const move = async (left: number, start: number) => { for (const h of [plain, taken]) { await leave(h.x, on(left)); await query("UPDATE leases SET start_date=$2::date WHERE id=$1", [h.next, on(start)]); } };
+  await move(15, 21); await alike(["ready", rest, null], "the former tenant's day alone: the next one's days are what was registered");
+  await move(15, 26); await alike(["pending_confirmation", null, "electricity_held_billed"], "fewer days for the next tenant");
+  // What the former tenant is charged is the 2,000 on the bill. With the 5,000 from the deposit on top, this share would be held back.
+  await move(15, 16); await alike(["ready", rest, "electricity_as_registered"], "more days for the next tenant");
+
+  saved(await s.edit({ op: "begin_correction" })); saved(await s.edit({ op: "remove_line", lineId: (await s.line(taken.id)).lineId }));
+  await alike(["ready", rest, "electricity_as_registered"], "a correction that isn't sent"); saved(await s.send());
+  assert.deepEqual(await stored(taken.id), { status: "open", paid: "0", settled: "0", balance: "2200000" }, "owed in full again");
+  await alike(["ready", rest, "electricity_as_registered"], "sent without the bill");
+  for (const h of [plain, taken]) {
+    assert.equal(await issue(h.next), "issued");
+    assert.deepEqual(await electricity(h.x.lease), [{ invoice: h.id, amount: "200000" }], "once, on the same bill");
+    assert.deepEqual((await electricity(h.next)).map(e => e.amount), [rest], "the two are the whole of the bill, and nothing twice");
+  }
 });
 
 test("nobody else can write the settled part, and a settled bill can't be voided", async () => {
