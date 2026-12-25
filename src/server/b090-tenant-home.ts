@@ -2,6 +2,7 @@ import { tenantPaymentHistory } from "./tenant-payment-history";
 import { tenantBillDetail, type TenantBillDetail } from "./b090-tenant-bill-detail";
 import { logServerError } from "./errors";
 import { withDepositRest, type tenantDepositRest } from "./mgt224-tenant-deposit";
+import { withElectricityDays, type tenantBilledElectricity } from "./tenant-electricity-days";
 import { tenantVisitEnabledForOrg, tenantVisits } from "./b088-visit";
 import { timeLeadApplies, visitWhen } from "./b088-visit-rules";
 import { finishedRepairs, type FinishedRepair } from "./b090-finished-repairs";
@@ -27,7 +28,7 @@ export type TenantHomeView =
   | { state: "error" }
   | { state: "ready"; headline: TenantHomeHeadline; detail?: TenantBillDetail; /** MGT-203-AC1 */ lateDay?: number; waiting: boolean; redo: boolean; currency: string; repairs: TenantHomeRepair[]; /** Finished in the last 7 days. */ finished?: FinishedRepair[] };
 
-type Deps = { shared?: typeof tenantSharedRepairs; today?: () => string; depositRest?: typeof tenantDepositRest; history?: typeof tenantPaymentHistory; read?: typeof tenantHomeRead; repairs?: typeof tenantRepairs; visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg };
+type Deps = { shared?: typeof tenantSharedRepairs; today?: () => string; depositRest?: typeof tenantDepositRest; electricity?: typeof tenantBilledElectricity; history?: typeof tenantPaymentHistory; read?: typeof tenantHomeRead; repairs?: typeof tenantRepairs; visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg };
 
 export async function tenantHomeView(session: Session, leaseId: string, deps: Deps = {}): Promise<TenantHomeView> {
   // Share this request's gated history read between the redo check and the bill presentation.
@@ -44,7 +45,8 @@ export async function tenantHomeView(session: Session, leaseId: string, deps: De
     if (home.state !== "ready") return { state: "error" };
     const headline = tenantHomeHeadline(home.bill, home.facts);
     const snapshot = current ?? await deps.history?.(session, leaseId, { view: "current", turn: true });
-    const detail = snapshot && await withDepositRest(tenantBillDetail(home.bill, home.facts, snapshot, leaseId), session, leaseId, deps.depositRest);
+    const plain = snapshot && await withDepositRest(tenantBillDetail(home.bill, home.facts, snapshot, leaseId), session, leaseId, deps.depositRest);
+    const detail = await withElectricityDays(plain, session, leaseId, deps.electricity);
     // The roommates' finished repairs are extra: a failed read never takes the page down.
     const [own, shared] = await Promise.all([readRepairs(session, leaseId), (deps.shared ?? tenantSharedRepairs)(session, leaseId, false)
       .catch(error => { logServerError("b090_tenant_home_shared", error); return []; })]), open = homeRepairs(own);

@@ -13,7 +13,7 @@ import { taipowerView } from "./taipower-bill";
 import { insertTestAuthSession } from "./test-auth-session";
 import { cloneTestDatabase } from "./test-database-clone";
 import type { OrgRole, Session } from "./types";
-import { registeredMonth } from "./utility-correction";
+import { openElectricity } from "./utility-correction";
 import { readingView } from "./utility-last-reading";
 import { listUtilityBoard, registeredElectricityGoesTo, utilityRunDetail } from "./utility-posting";
 
@@ -75,7 +75,7 @@ const READERS: [string, PermKey, (s: Session) => Promise<unknown>][] = [
   ["listUtilityBoard", "stmt.view", s => listUtilityBoard(s, `${MONTH}-01`, `${MONTH}-30`)],
   ["utilityRunDetail", "stmt.view", s => utilityRunDetail(s, randomUUID())],
   ["registeredElectricityGoesTo", "stmt.view", s => registeredElectricityGoesTo(s, randomUUID())],
-  ["registeredMonth", "stmt.view", s => registeredMonth(s, ids.unit, MONTH)],
+  ["openElectricity", "stmt.view", s => openElectricity(s, ids.unit, MONTH)],
   ["taipowerView", "stmt.view", s => taipowerView(s, ids.property, null)],
   ["readingView", "stmt.view", s => readingView(s, { unitId: ids.unit, spaceIds: [], month: MONTH })],
   ["listTeam", "team.manage", s => readers.listTeam(s)],
