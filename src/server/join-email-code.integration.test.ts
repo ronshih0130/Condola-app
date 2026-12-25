@@ -525,6 +525,7 @@ test("PLT-81-AC8 an account with LINE only: a tenant hears it where LINE joins w
   const portal = await withLine(), asStaff = await LINKS.staff(portal);
   assert.equal(await rightCode(asStaff, "Member"), "portal_account");
   await query("UPDATE contacts SET archived_at=now() WHERE user_id=(SELECT id FROM auth.users WHERE lower(email)=lower($1))", [portal]);
+  await later(portal);
   assert.equal(await rightCode(asStaff, "Member"), "line");
   await query("UPDATE organizations SET feature_flags=feature_flags||'{\"plt59_line_join\":false}'::jsonb WHERE id=$1", [ORG_ID]);
   try { assert.equal(await rightCode(await LINKS.tenant(await withLine())), "company"); }
