@@ -115,7 +115,7 @@ test("a font that isn't as expected is refused, and the file then gets the whole
   const { documentDigest, bytes } = await generateContractPdf("測試合約", UNREADABLE);
   assert.equal(documentDigest, await contractVersionDigest(bytes));
   assert.equal((await readBack(bytes)).text, "測試合約");
-  assert.deepEqual((await readBack(bytes)).programs, [DROID.length]);
+  assert.deepEqual((await readBack(bytes)).programs.map((file) => file.length), [DROID.length]);
 });
 
 test("a character that no font has is an error, not an empty space", async () => {
@@ -127,8 +127,9 @@ test("a character that no font has is an error, not an empty space", async () =>
 });
 
 /**
- * The text of a finished file. Every Chinese character is looked up in the font
- * inside the file, and its outline there must be the one of our whole font.
+ * The text of a finished file, and the fonts inside it. Every glyph id in the
+ * page streams is looked up in the font of that page, and its outline there must
+ * be the one of our whole font.
  */
 async function readBack(bytes: Uint8Array) {
   const pdf = await PDFDocument.load(bytes);
@@ -136,7 +137,7 @@ async function readBack(bytes: Uint8Array) {
     assert.ok(stream instanceof PDFRawStream);
     return Buffer.from(decodePDFRawStream(stream).decode());
   };
-  const programs: number[] = [];
+  const programs: Buffer[] = [];
   let text = "";
   // pdf-lib names a font anew for every text it draws; the objects behind the names are few.
   const faces = new Map<PDFDict, { program: ReturnType<typeof read>; characters: Map<string, string> } | null>();
@@ -152,7 +153,7 @@ async function readBack(bytes: Uint8Array) {
         if (!map) { faces.set(dict, null); continue; }
         const file = decode(dict.lookup(PDFName.of("DescendantFonts"), PDFArray).lookup(0, PDFDict)
           .lookup(PDFName.of("FontDescriptor"), PDFDict).lookup(PDFName.of("FontFile2")));
-        programs.push(file.length);
+        programs.push(file);
         faces.set(dict, { program: read(file), characters: new Map(Array.from(decode(map).toString("latin1").matchAll(/<([0-9A-F]{4})> <([0-9A-F]+)>/gi),
           ([, id, unicode]) => [id.toUpperCase(), Buffer.from(unicode, "hex").swap16().toString("utf16le")])) });
         continue;
@@ -197,6 +198,27 @@ test("a contract and its signature pages are small, and every character reads ba
   assert.equal(contract.documentDigest, await contractVersionDigest(contract.bytes));
 });
 
+test("a drawn glyph has its outline in its own page's font, also after the file is loaded and signed again", async () => {
+  const first = await sign((await generateContractPdf("租賃契約", DROID)).bytes, "測試屋主");
+  // This pass knows nothing of the glyphs that were noted before the file was stored.
+  const { programs } = await readBack(await sign(first, "堃喆"));
+  assert.equal(programs.length, 3);
+  (await readBack(first)).programs.forEach((file, i) => assert.ok(file.equals(programs[i]), "a stored font has changed"));
+  // The new font couldn't stand in for the stored ones: it lacks their characters.
+  const has = (file: Buffer, character: string) => read(file).outline(parsed.glyphForCodePoint(character.codePointAt(0)!).id).length > 0;
+  assert.deepEqual(programs.map((file) => [..."租屋堃"].map((character) => has(file, character))),
+    [[true, false, false], [false, true, false], [false, false, true]]);
+
+  // The check itself: a file with one drawn glyph emptied doesn't pass it.
+  for (const lost of "租賃契約") {
+    const pdf = await PDFDocument.create();
+    pdf.registerFontkit(fontkit);
+    const others = [..."租賃契約"].filter((character) => character !== lost).map((character) => parsed.glyphForCodePoint(character.codePointAt(0)!).id);
+    pdf.addPage().drawText("租賃契約", { font: await pdf.embedFont(emptyUnusedGlyphs(DROID, others), { subset: false }) });
+    await assert.rejects(readBack(await pdf.save()), new RegExp(`${lost} has lost its outline`));
+  }
+});
+
 test("a contract begun with the whole font is finished with the small one, and the other way round", async () => {
   for (const [first, second] of [[UNREADABLE, DROID], [DROID, UNREADABLE]]) {
     const { bytes, documentDigest } = await generateContractPdf("測試合約", first);
@@ -204,7 +226,7 @@ test("a contract begun with the whole font is finished with the small one, and t
     const signed = await sign(await sign(bytes, "測試屋主", first), "測試租客", second);
     const { text, programs } = await readBack(signed);
     assert.ok(text.startsWith("測試合約") && text.includes(`Signer:測試屋主`) && text.includes("Signer:測試租客") && text.includes(documentDigest));
-    assert.equal(programs.filter((size) => size === DROID.length).length, first === UNREADABLE ? 2 : 1);
+    assert.equal(programs.filter((file) => file.length === DROID.length).length, first === UNREADABLE ? 2 : 1);
     assert.deepEqual(bytes, snapshot);
     assert.equal(await contractVersionDigest(bytes), documentDigest);
   }
@@ -218,6 +240,6 @@ test("the fonts of an uploaded contract stay as they were", async () => {
   page.drawText("上傳的合約", { font: await upload.embedFont(DROID, { subset: false }) });
   const { text, programs } = await readBack(await sign(await upload.save(), "測試租客"));
   assert.ok(text.startsWith("Lease上傳的合約Signature record") && text.includes("Signer:測試租客"));
-  assert.equal(programs[0], DROID.length);
-  assert.ok(programs[1] < 600_000);
+  assert.equal(programs[0].length, DROID.length);
+  assert.ok(programs[1].length < 600_000);
 });
