@@ -266,13 +266,21 @@ function cellText(attrs: string, body: string, strings: string[]) {
   return raw;
 }
 
+const NAMED = new Map([["lt", "<"], ["gt", ">"], ["quot", '"'], ["apos", "'"], ["amp", "&"]]);
+
+/** One pass, so that &amp;#29289; stays the text &#29289;. A code that is no character refuses the file: a name is never read without it. */
 function decodeXml(value: string) {
-  return value
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&quot;", '"')
-    .replaceAll("&apos;", "'")
-    .replaceAll("&amp;", "&");
+  return value.replace(/&(?:(lt|gt|quot|apos|amp);|#(?:(\d+)|x([\da-fA-F]+));|#)/g, (_, named?: string, decimal?: string, hex?: string) => {
+    if (named) return NAMED.get(named)!;
+    const code = decimal ? parseInt(decimal, 10) : hex ? parseInt(hex, 16) : NaN;
+    if (!isXmlCharacter(code)) throw new SpreadsheetError("xlsx");
+    return String.fromCodePoint(code);
+  });
+}
+
+/** What XML 1.0 allows as a character: no 0 or other control code, no surrogate, nothing above 10FFFF. */
+function isXmlCharacter(code: number) {
+  return code === 0x9 || code === 0xa || code === 0xd || (code >= 0x20 && code <= 0xd7ff) || (code >= 0xe000 && code <= 0xfffd) || (code >= 0x10000 && code <= 0x10ffff);
 }
 
 type ZipEntry = { name: string; method: number; compressed: Uint8Array };

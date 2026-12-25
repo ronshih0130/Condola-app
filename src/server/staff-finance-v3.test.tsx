@@ -57,7 +57,8 @@ test("Design N3 / MGT-60: staff transfer labels honor team access, including rev
       },
     }));
     const mocks = {
-      ...base, "@/i18n/owner-transfer": transferCopy, "@/i18n/record-archive": archive,
+      ...base, "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/owner-transfers": {}, "@/components/v4/staff-report": {}, // 4.0 has its own test
+      "@/i18n/owner-transfer": transferCopy, "@/i18n/record-archive": archive,
       "@/server/session": { getSession: async () => ({ ...session, role }) },
       "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
       "./owner-transfer-owners": transferOwners, "@/server/owner-transfer-actions": {}, "@/server/owner-transfer-input": {},

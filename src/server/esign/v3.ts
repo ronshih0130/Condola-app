@@ -8,7 +8,7 @@
 import { joinedContactSql, signingJoinedSql, readCreateSigningOn, persistCreateSigningOn, queueJoinedSigningNoticeOn } from "./create-signing-state";
 import { ownerPrivacy } from "../auth";
 import { brandV3ReadForOrg } from "../brand-v3";
-import { maskSignerEmail3 } from "../../lib/esign-signer-v3";
+import { maskSignerEmail3, signerState3 } from "../../lib/esign-signer-v3";
 import { isIP } from "node:net";
 import { PDFDocument } from "pdf-lib";
 import { depositHoldEnabled, svc } from "../db";
@@ -24,6 +24,7 @@ import { preserveSigningFailure } from "./failure-v3";
 import { OWNER_SIGNING_MAIL_PATH, SIGNING_MAIL_PATH } from "../../lib/signing-mail";
 import { requireSelfManagingSigner } from "./self-signer3";
 import { SIGNING_TERMS_SQL, checkSigningTerms, signingTermsOn, TERMS_CORRECTED } from "./lease-terms";
+import { originalFile, pageCount } from "./contract-files";
 import { signingDeadline3 } from "./deadline3";
 import { contractVersionDigest } from "./document";
 import { emailCodeV3, matchesEmailCodeV3 } from "./email-v3";
@@ -64,7 +65,7 @@ type Dependencies = MailOptions3 & {
   now?: () => Date;
 };
 type Party = { contactId: string; userId: string | null; name: string; email: string | null; loginEmail: string | null; lineLinked: boolean; staff: boolean };
-type StoredRow = { state: Version; pdf_bytes: Buffer; final_pdf_bytes: Buffer | null; sign_by: Date | null; status: string };
+type StoredRow = { state: Version; sign_by: Date | null; status: string };
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const MINTED = /^portal-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}@demo\.condola\.local$/;
@@ -370,7 +371,7 @@ export class EsignFlowV3 {
     });
   }
 
-  /** Lock, admit and load one 3.0 version for a signer or staff command. */
+  /** Lock, admit and load one 3.0 version for a signer or staff command. Its files stay in the database: contract-files.ts. */
   private async load(c: Connection, session: Session, caseId: string, versionId: string, active: boolean | "if-unbound", allowLegacy = false, consentScope = false) {
     const leaseId = consentScope
       ? await lockSigningConsentCase(c, session, uuid(caseId), uuid(versionId), this.enabled(), active, true)
@@ -378,7 +379,7 @@ export class EsignFlowV3 {
     await this.liveSession(c, session);
     await this.v3Org(c, session);
     const row = await c.query<StoredRow>(
-      "SELECT state, pdf_bytes, final_pdf_bytes, sign_by, status FROM esign_versions WHERE case_id=$1 AND id=$2", [caseId, versionId]);
+      "SELECT state, sign_by, status FROM esign_versions WHERE case_id=$1 AND id=$2", [caseId, versionId]);
     ensure(row.rows[0]);
     if (!allowLegacy && !row.rows[0].state.v3) throw new EsignUnavailable("Use the 3.0 signing path");
     return { ...row.rows[0], leaseId };
@@ -536,13 +537,19 @@ export class EsignFlowV3 {
         case "review": {
           ensure(!state.halted && signer.status === "pending_review", "Review out of order");
           await requireReviewDelivery(c, { caseId, versionId, signerId, digest: state.documentDigest },
-            (await PDFDocument.load(loaded.pdf_bytes)).getPageCount());
+            await pageCount(await originalFile(c, caseId, versionId)));
           await repo.apply(session, caseId, { type: "review", versionId, signerId, scrolledToEnd: true, at });
           break;
         }
         case "sign": {
           ensure(isIP(command.ip) !== 0 && command.userAgent.length > 0 && command.userAgent.length <= 1000, "Request audit missing");
           ensure(command.digest === state.documentDigest, "Document changed");
+          // The signature page no longer opens the file, so a damaged one is refused here, for every signer.
+          const original = await originalFile(c, caseId, versionId);
+          const intact = await contractVersionDigest(original) === state.documentDigest;
+          // The signer only reads that it wasn't saved, and trying again can't help, so this line is how we hear of it.
+          if (!intact) console.error("esign.sign original does not match its checksum", { versionId });
+          ensure(intact, "Document digest mismatch");
           const imageBytes = signaturePng(command.strokes);
           let finalPdfBytes: Uint8Array | undefined;
           if (lastSigner(state, signerId)) {
@@ -563,7 +570,7 @@ export class EsignFlowV3 {
                   ensure(r, "Signature evidence missing");
                   return { bytes: new Uint8Array(r.image_bytes), at: new Date(r.signed_at).toISOString(), name: label(s) };
                 })());
-            let bytes = new Uint8Array(loaded.pdf_bytes);
+            let bytes = new Uint8Array(original);
             const fontBytes = await (this.deps.font ?? defaultFont)();
             for (const stamp of stamps) {
               bytes = new Uint8Array((await stampSignature(bytes, stamp.bytes, {
@@ -853,7 +860,8 @@ export class EsignFlowV3 {
     });
   }
 
-  /** The signer's own step state (TEN-60-AC2/AC5/AC6/AC7). A pending (unbound) party sees step 1 only. */
+  /** The signer's own step state (TEN-60-AC2/AC5/AC6/AC7). A pending (unbound) party sees step 1 only. `pages` is counted for the
+   * step that shows them, reading, and is null at every other: only counting needs the file. */
   async signerView(session: Session, caseId: string, versionId: string) {
     requireEsign(session, this.enabled());
     return this.run(session.userId, async (c) => {
@@ -897,7 +905,7 @@ export class EsignFlowV3 {
       const ownEmail = email ?? (pending ? pending.contactEmail ?? pendingFacts?.loginEmail : null);
       // Only the current party's masked address crosses the client boundary.
       const maskedEmail = maskSignerEmail3(ownEmail);
-      return {
+      const view = {
         ...photos, emailAvailable,
         canRequestCode: emailAvailable && (issued === null || issued + 60_000 <= at)
           && (issued === null || (s?.emailResends ?? []).filter((r) => r.day === day).length < 5),
@@ -912,11 +920,11 @@ export class EsignFlowV3 {
         ...(session.kind === "tenant" && s?.status === "completed" ? { waitingFor: waitingForAfter(loaded.state, s.id) } : {}),
         status: s?.status ?? "pending_consent", identityMethods: s?.identityMethods ?? methods(ownEmail ?? null, pendingFacts?.lineLinked ?? false), signBy: loaded.state.signBy ?? null,
         halted: loaded.state.halted ?? null, expired: !!loaded.sign_by && loaded.sign_by.getTime() <= at,
-        pages: (await PDFDocument.load(loaded.pdf_bytes)).getPageCount(),
         secondsUntilResend: issued === null ? 0 : Math.max(0, Math.ceil((issued + 60_000 - at) / 1000)),
         resendsLeftToday: Math.max(0, 5 - (s?.emailResends ?? []).filter((r) => r.day === day).length),
         documentCheckPending: !!s && s.documentCheckRequired && !s.foreignDocumentCheck,
       };
+      return { ...view, pages: signerState3(view) === "review" ? await pageCount(await originalFile(c, caseId, versionId)) : null };
     });
   }
 
