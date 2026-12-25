@@ -1226,6 +1226,8 @@ async function runGatePage(source: string, page: GatePage, sc: PageScenario) {
         return true;
       });
     } },
+    // Brand 4.0 draws a page of its own when it is on (brand-v4*.test.tsx, shell-v3.test.tsx). OFF, which this test runs, everything stays as it was.
+    "@/server/brand-v4": { pageBrandV4: async () => false },
     "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: (...args: unknown[]) => {
       calls.push(`item-flag:${args.length}:${String(args[0])}`);
       return maintUnitAssignEnabledForOrg(args[0] as string, async () => {

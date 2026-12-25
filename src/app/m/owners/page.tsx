@@ -7,6 +7,8 @@ import { can } from "@/server/perms";
 import { listOwnerDirectory } from "@/server/queries";
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
+import { OwnersListV4 } from "@/components/v4/owners";
+import { pageBrandV4 } from "@/server/brand-v4";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +18,7 @@ export default async function OwnersPage() {
   const t = makeT(session.locale);
   const rows = await listOwnerDirectory(session);
   const editable = can(session, "props.edit");
+  if (await pageBrandV4(session.orgId)) return <OwnersListV4 rows={rows} editable={editable} locale={session.locale} empty={<ManagementEmptyState session={session} page="OWN" />} />;
   return (
     <>
       <PageHeader
