@@ -44,7 +44,8 @@ export const R3MO_COPY = {
   refundPosition: '應退 {a}・已退 {b}', duplicate: '此筆已記錄，剛才的修改未儲存。',
   lease: '租約', title: '退租結算', deductions: '扣款明細',
   guidance: '一般來說，正常使用的耗損不建議扣；常見可扣的是損壞、逾期未繳的租金、沒繳的費用等。系統不會幫你判斷，但會留下你填的明細。',
-  description: '說明', removeItem: '移除項目', // MGT-107: Design Session 2026-12-07, reused vendor-documents label
+  // MGT-168-AC13: while staff write a deduction. Where a version is only read, it stays 說明 and 佐證.
+  description: '說明（租客和屋主看得到）', removeItem: '移除項目', // MGT-107: Design Session 2026-12-07, reused vendor-documents label
   category: '類別', amount: '金額', required: '必填', add: '＋ 新增扣款',
   settlement: '結算', deposit: '實收押金', total: '扣款合計', refundDue: '應退給租客', topupDue: '租客應補', toppedUp: '租客已補',
   // MGT-168-AC12: by the keeper that was chosen when the deposit was recorded; the last one when nobody chose, or when it differs between receipts.
@@ -57,7 +58,7 @@ export const R3MO_COPY = {
   sendAction: '送出給租客和屋主', sendTitle: '送出給租客和屋主？',
   sendBody: '送出後，租客和屋主會看到此版本。之後如需修改，請按「更正」，系統會產生新版本並保留紀錄。',
   send: '送出', cancel: '取消', home: '回到首頁',
-  empty: '沒有收到押金，也沒有要扣的款項。', evidence: '佐證',
+  empty: '沒有收到押金，也沒有要扣的款項。', evidence: '佐證', evidenceField: '佐證（租客和屋主看得到）',
   // MGT-168-AC11: an agreed deposit that nobody recorded as received, answered before sending.
   unrecorded: '約定押金 {金額}，尚未記錄收到。如果已經收到，請先記錄，再送出結算。', unrecordedLink: '記錄收到押金',
   unrecordedNone: '我確認沒有收到此租約的押金。', unrecordedAsk: '請先勾選，或先記錄收到的押金。',
