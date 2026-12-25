@@ -214,7 +214,10 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
   const month: Ask<Admission, TodayMonthly> = { ...FIGURE, by: figuresBy,
     ask: ({ period, currency }) => {
       if (!period || !currency) throw new Error("Missing monthly context");
-      return { sql: gate.state === "ready" && leaseEndSwitchOn(gate.switches) ? MONTH_BILLS_WITH_ENDED_SQL : MONTH_BILLS_SQL, values: [org] };
+      // Without the switches nobody knows whether ended leases belong in it: no number then, never a smaller one. (Whoever may see
+      // the number may see one of the lists, so the switches have been asked.)
+      if (gate.state !== "ready") throw new Error("Missing company switches");
+      return { sql: leaseEndSwitchOn(gate.switches) ? MONTH_BILLS_WITH_ENDED_SQL : MONTH_BILLS_SQL, values: [org] };
     },
     from: (row: { bills: (BillRow & { lease_id: string })[]; ended?: EndedBill[] }, { period, currency }) => ({ rows: row.ended ? withEndedBills(row.bills, row.ended) : row.bills, month: Number(period!.slice(5)), defaultCurrency: currency! }) };
 

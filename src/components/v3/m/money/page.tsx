@@ -3,7 +3,7 @@ import { ConfirmScreenshot } from "./screenshot";
 import React, { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { readMoneyPage, moneyHref as monthHref, validMoneyMonth, moneyTab, moneyBillMatchesTab, type MoneyParams } from "../../../../server/money-page";
-import { canReadStops, canStopBills, leaseEndEnabledForOrg, stopHistory } from "../../../../server/b124-lease-end";
+import { canReadStops, canStopBills, leaseEndReadForOrg, stopHistory } from "../../../../server/b124-lease-end";
 import { manualRemindersEnabled } from "../../../../server/manual-reminders";
 import { isUuid } from "../../../../server/repair-rules";
 import type { Session } from "../../../../server/types";
@@ -70,11 +70,14 @@ async function MoneyMonthBody({ session, params: given, payConfirm }: { session:
   // MGT-200-AC6: every link here keeps the month 月結 sent staff from.
   const close = params.close !== undefined && validMoneyMonth(params.close) ? params.close : undefined;
   const moneyHref = (month: string, tab: Parameters<typeof monthHref>[1], cursor?: string) => monthHref(month, tab, cursor, close);
-  // B-124 (lease_end_invoices): ONE flag decision per request (a failed lookup is OFF). Both readers and the renderer
+  // B-124 (lease_end_invoices): ONE flag decision per request. Both readers and the renderer
   // use it, so ON-shaped rows never meet an OFF renderer (payment review 2 SHOULD: an unlabeled NT$0 stopped row).
-  const flag = await leaseEndEnabledForOrg(session.orgId).catch(() => false) === true;
+  // OFF leaves out what ended leases still owe, so after a failed lookup neither list is read: both show their read failure.
+  let flag = false, unread: { bills: () => Promise<never>; reports: () => Promise<never> } | undefined;
+  try { flag = await leaseEndReadForOrg(session.orgId); }
+  catch (error) { const fail = () => Promise.reject(error); unread = { bills: fail, reports: fail }; }
   // MGT-169-AC3 (with daily_ops_pay_confirm): the 來源 line 「回報未通過・{日期}」 needs the rejected-report read.
-  const [data, open] = await Promise.all([readMoneyPage(session, params, payConfirm ? { leaseEnd: flag, rejected: true } : { leaseEnd: flag }),
+  const [data, open] = await Promise.all([readMoneyPage(session, params, { leaseEnd: flag, ...(payConfirm ? { rejected: true } : {}), ...unread }),
     openTopups(session)]);
   if (data.elsewhere) redirect(data.elsewhere);
   // B-064 PLT-43-AC8 (via=n only): the money-month parent of a staff payment or rent notification: the line and the

@@ -1,7 +1,7 @@
 import { guardEffectiveSession, withEffectiveReadAuthority, customAuthorityAllowsOn } from "./b017-custom-role-governance";
 import { B124_LEASE_MONTHS_SQL, LEASE_MONTHS_SQL, leaseMonthEnd, moneyMonthStatus, type MoneyMonthBill } from "./b3-money-month";
 import { OVERVIEW_ADMISSION_SQL } from "./b3-tenant-one";
-import { leaseEndEnabledForOrg } from "./b124-lease-end";
+import { leaseEndReadForOrg } from "./b124-lease-end";
 import { tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
@@ -193,7 +193,8 @@ export async function readMgt180Bills(session: Session, leaseId: string, deps: D
     assertPerm(admitted, "stmt.view");
     if (!admissible(admitted) || !isUuid(leaseId)) return { state: "forbidden" };
     const now = (deps.now ?? (() => new Date()))().toISOString();
-    const leaseEnd = await (deps.leaseEnd ?? leaseEndEnabledForOrg)(admitted.orgId).catch(() => false) === true;
+    // OFF leaves out the stopped months, so a failed lookup is a failed read.
+    const leaseEnd = await (deps.leaseEnd ?? leaseEndReadForOrg)(admitted.orgId) === true;
     return await (deps.transaction ?? tx)(admitted.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, admitted, "stmt.view", async (): Promise<Mgt180Bills> => {

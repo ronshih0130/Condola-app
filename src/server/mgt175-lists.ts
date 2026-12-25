@@ -167,6 +167,9 @@ function projectLease(f:LeaseFact,o:Options):ListRow {
     ...(o.money? {rent:f.rent,currency:f.currency,debt:String(unpaidBalanceMinor(f.debts??[])),reportId:status==="reported"?f.bill?.reportId??undefined:undefined,reportMonth:status==="reported"?f.bill?.month:undefined}:{})};
 }
 
+/** MGT-202-AC5c, on the property's calendar: 0 the lease the tenant lives on today, 1 one that hasn't started or isn't signed by everybody, 2 what is over. */
+const TENANT_LEASE_RANK = `CASE WHEN l.status IN ('ended','terminated') OR l.status='active' AND app.b124_lease_ended(l.status::text,l.terminated_on,l.moved_out_on,(now() AT TIME ZONE p.timezone)::date) THEN 2
+        WHEN l.status='active' AND l.start_date<=(now() AT TIME ZONE p.timezone)::date THEN 0 ELSE 1 END`;
 export function tenantFactsSql(o:Options) {
   // Reuse the admitted directory/legacy population and lease place history.
   // The shared tenantRoomAssociationSql filters by the latest scoped move-out
@@ -191,7 +194,7 @@ export function tenantFactsSql(o:Options) {
       LEFT JOIN rooms r ON r.org_id=l.org_id AND r.id=l.target_room_id
       WHERE lp.org_id=$1 AND lp.contact_id=br.id::uuid AND ${tenantHistoryPartySql(o.directory)}
       AND l.status IN ('active','pending_signature','ended','terminated')
-      ORDER BY CASE l.status WHEN 'active' THEN 0 WHEN 'pending_signature' THEN 1 ELSE 2 END,l.start_date DESC,l.id LIMIT 1
+      ORDER BY ${TENANT_LEASE_RANK},CASE WHEN ${TENANT_LEASE_RANK}=1 THEN l.start_date END,l.start_date DESC,l.id LIMIT 1
     ) history ON true
     ${o.manage?`LEFT JOIN LATERAL (${pending("br.id::uuid")}) i ON true`:""}
     ${o.invites?`LEFT JOIN LATERAL (${tenantRoomAssociationSql(o.directory).replaceAll("$2","br.id::uuid")}) association ON history.status IS NULL OR history.status IN ('ended','terminated')`:""}

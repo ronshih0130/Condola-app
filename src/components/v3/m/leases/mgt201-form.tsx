@@ -14,7 +14,7 @@ import { revealFormAlert } from "../../../submit-once";
 import { VoidEditDialog } from "./mgt188-void-edit";
 
 type Refusal = { text: string; href?: string; link?: string };
-type Props = { leaseId: string; form: ImportedLeaseForm; settlementOn: boolean; changedMeanwhile?: boolean; idempotencyKey: string; action: typeof actionCorrectImportedLease };
+type Props = { leaseId: string; form: ImportedLeaseForm; moveOutOn: boolean; changedMeanwhile?: boolean; idempotencyKey: string; action: typeof actionCorrectImportedLease };
 const major = (minor: number, currency: string) => currency === "TWD" ? String(Math.round(minor / 100)) : String(minor / 100);
 
 export function blockedRefusal(blocked: NonNullable<ImportedLeaseForm["facts"]["blocked"]>): Refusal {
@@ -22,7 +22,7 @@ export function blockedRefusal(blocked: NonNullable<ImportedLeaseForm["facts"]["
 }
 
 /** MGT-201: the correction of an imported lease, inside 租約條件. The server checks everything again. */
-export function ImportedLeaseTermsForm({ leaseId, form, settlementOn, changedMeanwhile = false, idempotencyKey, action }: Props) {
+export function ImportedLeaseTermsForm({ leaseId, form, moveOutOn, changedMeanwhile = false, idempotencyKey, action }: Props) {
   const t = makeT("zh-TW"), { facts } = form;
   const [policy, setPolicy] = useState(form.policy);
   const [rent, setRent] = useState(major(facts.rentMinor, facts.currency));
@@ -50,7 +50,7 @@ export function ImportedLeaseTermsForm({ leaseId, form, settlementOn, changedMea
   const problem = (field: TermsProblem["field"]) => problems.find(item => item.field === field);
   const said = (field: TermsProblem["field"]) => {
     const found = problem(field);
-    return found && <p className="alert bad" role="alert" id={`mgt201-${field}-error`}>{problemText(found, facts, settlementOn, t("i_amount"), t("i_date_invalid"))}</p>;
+    return found && <p className="alert bad" role="alert" id={`mgt201-${field}-error`}>{problemText(found, facts, moveOutOn, t("i_amount"), t("i_date_invalid"))}</p>;
   };
   const invalid = (field: TermsProblem["field"]) => problem(field) ? { "aria-invalid": true, "aria-describedby": `mgt201-${field}-error` } as const : {};
   const edit = (set: (value: string) => void, field: TermsProblem["field"]) => (event: React.ChangeEvent<HTMLInputElement>) => {
