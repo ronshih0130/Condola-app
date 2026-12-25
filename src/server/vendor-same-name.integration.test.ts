@@ -79,6 +79,10 @@ test("a name saved without a phone gets it when it is the only one, never had a 
   await dispatchVendor(admin, ticket, { vendorId: had, vendorName: "", vendorPhone: "", contactWindow: "daytime" }, ORIGIN);
   await h.db.query("UPDATE contacts SET phone_e164=NULL WHERE id=$1", [had]);
   assert.notEqual(await add(busy, "0912000111"), had);
+  const linked = someone(), theirs = await bare(linked);
+  await h.db.query("INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status) SELECT $1,$2,id,'pending' FROM line_channels ORDER BY id LIMIT 1", [ORG_ID, theirs]);
+  assert.equal((await h.db.query("SELECT count(*)::int AS n FROM line_account_links WHERE contact_id=$1", [theirs])).rows[0].n, 1);
+  assert.notEqual(await add(linked, "0912000111"), theirs);
 });
 
 test("where staff choose a vendor, two with the same name show the end of the phone; one alone shows only the name", async () => {
