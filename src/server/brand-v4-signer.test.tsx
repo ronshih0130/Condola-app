@@ -69,11 +69,11 @@ test("voided, and nothing to check who they are: a page with a way home; above a
   assert.match(html(<SignerNoIdentityV4 view={{ ...base, identityAvailable: { email: false, line: false } }} />), /目前無法寄送驗證碼.*href="\/m"/);
 });
 
-const lease = { leaseId: base.leaseId, completed: false, caseId: base.caseId, versionId: base.versionId, v3: true, waiting: false, tenantName: "測試租客", startDate: "2027-01-11", endDate: "2028-01-10", signedDate: null, pages: null };
+const lease = { leaseId: base.leaseId, completed: false, caseId: base.caseId, versionId: base.versionId, v3: true, waiting: false, tenantName: "測試租客", startDate: "2027-01-11", endDate: "2028-01-10", signedDate: null, signedOn: null, place: "測試公寓 4B", pages: null };
 test("the owner's lease: waiting for others, all signed with the file, and signed on paper", () => {
   const waits = html(<OwnerLeaseV4 lease={{ ...lease, waiting: true }} />); assert.match(waits, /<h1[^>]*>你已完成簽署。.*等待簽署.*測試租客.*2027\/1\/11～2028\/1\/10.*href="\/o"/); assert.doesNotMatch(waits, /下載/);
-  const all = html(<OwnerLeaseV4 lease={{ ...lease, completed: true, signedDate: "12/23", pages: 8 }} />);
-  assert.match(all, /<h1[^>]*>租約已完成簽署。/); assert.match(all, /線上簽署，12\/23 完成/); assert.match(all, /PDF，8 頁/);
+  const all = html(<OwnerLeaseV4 lease={{ ...lease, completed: true, signedDate: "12/23", signedOn: "2026-12-23", pages: 8 }} />);
+  assert.match(all, /<h1[^>]*>租約已完成簽署。<\/h1><p class="b4-m">測試公寓 4B<\/p>/); assert.match(waits, /<\/h1><p class="b4-m">測試公寓 4B<\/p>/); assert.match(all, /線上簽署，2026\/12\/23 完成/); assert.match(all, /PDF，8 頁/);
   assert.ok(all.includes(`href="/api/esign/${base.caseId}/${base.versionId}?final=1&amp;lease=${base.leaseId}"`));
   assert.doesNotMatch(html(<OwnerLeaseV4 lease={{ ...lease, tenantName: null }} />), /<dt>租客/);
   const view = { contract: { signedOn: "2026-03-08", files: [{ id: "f1", name: "測試租約.pdf" }] }, legacy: [] } as never;

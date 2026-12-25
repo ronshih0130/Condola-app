@@ -296,6 +296,9 @@ test("a damaged file is refused wherever it is shown or delivered, and nothing i
 
   const signed = await lease(), z = await send(signed, 2);
   for (const s of [...signed.tenants, signed.company]) { await upTo(s, z, "sign"); await steps.sign(s, z); }
+  // Brand 4.0's owner page names the home and the whole day.
+  const kept = await signerUi.ownerLeaseFilesUI3(signed.owner, { leaseId: signed.id }, ownerDeps), today = (await query<{ d: string }>("SELECT to_char(now() AT TIME ZONE timezone,'YYYY-MM-DD') AS d FROM organizations WHERE id=$1", [ORG_ID])).rows[0].d;
+  assert.equal(kept?.place, "信義路 2 樓"); assert.equal(kept?.signedOn, today); assert.equal(kept?.signedDate, today.slice(5).replace("-", "/"));
   await replaceFile(z, "final_pdf_bytes", UNREADABLE);
   for (const s of [signed.tenants[0], signed.company]) await assert.rejects(content.pdf(s, z.caseId, z.versionId, true), "the signed file");
   await assert.rejects(flow.ownerFinalPdf(signed.owner, signed.id, z.caseId, z.versionId), "the owner's signed file");
