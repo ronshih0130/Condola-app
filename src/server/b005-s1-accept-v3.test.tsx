@@ -1581,7 +1581,7 @@ test("PLT-76 AC11 the window LINE moved to shows one card; a second trip never b
     "@/server/auth": { describeInviteForPage: async () => ({ view: { state: "ready", kind: "tenant", email, collectEmail: !email }, page: { brandV3: true, firm: "Example" } }) },
     "@/server/session": { readSession: async () => session, requestPrefs: async () => ({ locale: "zh-TW" }) },
     "@/server/invite-identity": { describeInviteIdentity: async () => ({ places: ["Room 1"] }) },
-    "@/server/line/tenant-entry": { lineInviteEntry: async () => offered ? { persona: "tenant", orgId: "fixture" } : null, signedInElsewhere: async () => elsewhere },
+    "@/server/line/tenant-entry": { lineInviteEntry: async () => offered ? { persona: "tenant", orgId: "fixture" } : null, signedInElsewhere: async () => elsewhere, signedInAsStaff: async () => false },
     "@/server/line/card-gate": { lineCardEnabled: async () => true },
     "@/server/line/invite-handoff": { handoffSecretReady: () => true },
     "@/server/auth-actions": { actionAcceptInviteV3: noop },

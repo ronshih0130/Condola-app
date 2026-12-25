@@ -35,13 +35,16 @@ export function vendorJobTitle(description: string | undefined, property: string
  * works out what holds (VEN-26, VEN-27, VEN-29, MGT-206); here it is only placed: what is wrong or when to be there, the one thing to do,
  * the address, the work, the rest.
  */
-export function VendorJobV4({ view, locale, token, company, property, place, phone, line, lineDone }: {
-  view: VendorCaseDrawing; locale: Locale; token: string; company: string; property: string; place: string;
+export function VendorJobV4({ view, locale, token, company, property, place: room, phone, line, lineDone }: {
+  view: VendorCaseDrawing; locale: Locale; token: string; company: string; property: string; /** The room: shown only while the link has the address. */ place: string;
   /** The tenant's number, only where the link may have it (app.b098_vendor_tenant_phone). */ phone: string | null;
   line?: ReactNode; lineDone?: ReactNode;
 }) {
   const copy = vendorCaseCopy(locale), close = vendorCloseCopy(locale), labels = vendorTokenCopy(locale), c = brandV4VendorCopy(locale), est = vendorEstimateCopy(locale);
   if (view.stage === "declined") return <VendorPageV4><h1 className="b4-h1" role="status">{view.lead}</h1></VendorPageV4>;
+  // VendorCaseView has the address only on a link that may act, on a job to accept, open or waiting for the owner. After that, and when
+  // the job can't be read, the page names the property alone, as in 3.0.
+  const place = view.dispatch ? room : "";
   const { title, rest } = vendorJobTitle(view.description, property), where = [property, place].filter(Boolean).join(" ");
   const names = title === property ? where : [title, where].join("，"), closed = view.stage === "closed", accept = view.stage === "accept";
   // The time stands first once it is agreed, and so does the vendor's own report once it has closed the job.
@@ -65,7 +68,8 @@ export function VendorJobV4({ view, locale, token, company, property, place, pho
     view.dispatch?.contactWindow && !view.waitLead ? [labels.contactWindow, view.dispatch.contactWindow] : null,
   ].filter((fact): fact is string[] => fact !== null);
   const facts = shown.length ? <dl className="b4-facts">{shown.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl> : null;
-  const work = !closed && (rest || view.photos.length) ? <section className="b4-vendor-work" aria-labelledby="b4-vendor-work">
+  // A closed job still says what it was about; its photos are gone by then (VendorCaseView).
+  const work = rest || view.photos.length ? <section className="b4-vendor-work" aria-labelledby="b4-vendor-work">
     <h2 id="b4-vendor-work" className={accept ? "b4-h2 b4-wide-only" : "b4-h2"}>{copy.workDescription}</h2>
     {rest ? <p className="b4-pre">{rest}</p> : null}
     {view.photos.length ? <ul className="b4-vendor-pics" aria-label={copy.sharedPhotos} data-testid="vendor-case-shared">{view.photos.map(photo => <li key={photo.id}><VendorSharedPhoto src={photo.src} label={photo.label} /></li>)}</ul> : null}

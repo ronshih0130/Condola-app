@@ -1,7 +1,7 @@
 import { withClient } from "../db";
 import { hashInviteToken, portalShownEmail } from "../portal-invite";
 import { readLineConfig } from "./config";
-import { lineInviteJoinOn } from "./invite-join";
+import { lineInviteJoinOn, losesPortalOn, staffAccountOn } from "./invite-join";
 
 /** Read-only display gate. Acceptance always revalidates the original invitation inside B-033.
  * Tenant and owner portal invites share the same whitelisted-org gate; the persona comes from
@@ -35,6 +35,11 @@ export async function notificationLineHref(orgId: string, persona: "tenant" | "o
  if (!await lineEntryEnabled(orgId, persona).catch(() => false)) return undefined;
  return `/${persona === "tenant" ? "t" : "o"}/liff?org=${encodeURIComponent(orgId)}&mode=manage`;
 }
+/** PLT-76-AC13: a colleague's account, at any company. */
+export const signedInAsStaff = (userId: string) => withClient(c => staffAccountOn(c, userId));
+/** The other way round: a tenant's or an owner's account, whose pages a staff invitation would take away. */
+export const losesPortal = (person: { userId: string }) => withClient(c => losesPortalOn(c, person.userId));
+
 /** PLT-76-AC11: this browser is signed in as someone the invitation does not lead to. Asked before anybody ticks a box;
  * the join decides again under its own locks. It looks at the person, so an invitation without an Email counts too. */
 export async function signedInElsewhere(token: string, userId: string): Promise<boolean> {

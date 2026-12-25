@@ -25,7 +25,7 @@ export type InviteAcceptV3Outcome =
   | { kind: "challenge"; step: SignInStep["step"]; challengeId: string; destination: string }
   | { kind: "session"; token: string; destination: string | null; orgId?: string };
 
-const FIELD_ERRORS = new Set(["weak", "email", "auth", "timeout", "bound", "failed", "account"]);
+const FIELD_ERRORS = new Set(["weak", "email", "auth", "timeout", "bound", "failed", "account", "staff_account"]);
 
 function field(value: FormDataEntryValue | null) {
   return String(value ?? "").trim();

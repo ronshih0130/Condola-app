@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { Locale } from "../../../i18n";
 import { inviteAcceptCopy } from "../../../i18n/lanes/brand-v3-invite-accept";
 import { lineTenantCopy } from "../../../i18n/line-tenant";
+import { joinEmailCopy, staffStop } from "../../../i18n/lanes/join-email-code";
 import { LegalConsentCheckbox } from "../../consent-check";
 import { agreePhoneInvite, createInviteHandoff, mintLineInvite, phoneOutsideLine, preparePhoneInvite, runLineInvite, startLineInvite, type HandoffAnchorState, type OtherTerms } from "../../line-invite-entry";
 import { useT } from "../../locale";
@@ -161,8 +162,9 @@ export type InviteAcceptMode = "create" | "signin";
  *   actionAcceptInviteV3. A new account gets a code by mail first (PLT-81, JoinByEmail).
  * The token is rendered only in the form's hidden input and handed to the LINE helper in a POST body.
  */
-export function InviteAcceptV3({ shown, termsChanged = false, locale, token, action, lead, identity, signing = null, line, email, collectEmail, initialMode, error, lineReturn, lineIncomplete = false, lineAgain = false, joinHere, look, joinTitle, company, held = null }: {
+export function InviteAcceptV3({ shown, termsChanged = false, locale, token, action, lead, identity, signing = null, line, email, collectEmail, initialMode, error, lineReturn, lineIncomplete = false, lineAgain = false, joinHere, look, joinTitle, company, held = null, kind = "tenant" }: {
   company: string;
+  kind?: "tenant" | "owner";
   /** PLT-81-AC9: the page was loaded again while a code is on its way. */
   held?: JoinAnswer | null;
   /** Checksums of the texts behind the links, in the Email join and on the one card. */
@@ -195,6 +197,8 @@ export function InviteAcceptV3({ shown, termsChanged = false, locale, token, act
     await runLineInvite(() => startLineInvite({ token, orgId: line.orgId, persona: line.persona }), setBusy, setFailed);
   }
   const css = looks(look);
+  // PLT-76-AC13: what a colleague's account reads. `error` is the same after its password.
+  const stop = staffStop(locale, kind, collectEmail, company);
   // The box is a new one when the form comes back.
   const signIn = () => { setAgreed(false); setMode("signin"); };
   const facts = look ? identity ? <dl className="b4-facts"><div data-testid="invite-v3-identity"><dt>{copy.identity}</dt><dd>{identity}</dd></div></dl> : null
@@ -238,7 +242,7 @@ export function InviteAcceptV3({ shown, termsChanged = false, locale, token, act
   if (mode === "create") {
     return <JoinByEmail terms={terms} css={{ ...css, error: look ? css.alert : css.missing }} look={look} title={look ? "h1" : "h2"} locale={locale} company={company} token={token} lineReturn={lineReturn}
       email={email} collectEmail={collectEmail} held={held} error={error} termsChanged={termsChanged} agreed={agreed} onAgreed={setAgreed} head={head} facts={facts}
-      action={action} onSignIn={signIn} existing={copy.existing} signIn={copy.signin} lineButton={<>{lineButton}{lineFailed}</>} offersLine={offersLine} />;
+      action={action} onSignIn={signIn} existing={copy.existing} signIn={copy.signin} lineButton={<>{lineButton}{lineFailed}</>} offersLine={offersLine} staffStop={stop} />;
   }
   return <form ref={terms.ref} className={css.stack} action={async (formData) => { await terms.send(() => action(formData)); }} data-testid="invite-v3-form-signin">
     {head}
@@ -246,6 +250,8 @@ export function InviteAcceptV3({ shown, termsChanged = false, locale, token, act
     {lineReturn ? <input type="hidden" name="lineReturn" value={lineReturn} /> : null}
     <input type="hidden" name="mode" value="signin" />
     {error ? <div className={css.alert} role="alert" data-testid="invite-v3-error">{error}</div> : null}
+    {error && error === stop && collectEmail ? <button className={css.sec} type="button" onClick={() => window.location.assign(`${window.location.pathname}?mode=create`)}
+      data-testid="join-change-email">{joinEmailCopy(locale).useOther}</button> : null}
     <label className={css.field}>
       <span>{t("i_portal_login_email")}</span>
       {collectEmail

@@ -23,7 +23,6 @@ const opened = (report: OwnerReportData["reports"][number]): report is Report =>
 const Frame = ({ children, ...rest }: { children: ReactNode } & React.HTMLAttributes<HTMLDivElement>) => <div className="b4"><div className="b4-region b4-owner b4-owner-report" {...rest}>{children}</div></div>;
 const Arrow = ({ back }: { back?: boolean }) => <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={back ? "M15 6l-6 6 6 6" : "M9 6l6 6-6 6"} /></svg>;
 const whole = (iso: string) => `${iso.slice(0, 4)}/${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
-const monthBefore = (month: string) => new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 2, 1)).toISOString().slice(0, 7);
 
 export const OwnerReportLoadingV4 = ({ locale }: { locale: Locale }) => <Frame aria-busy="true" data-testid="owner-report-loading"><h1 className="b4-h1">{brandV4OwnerCopy(locale).report}</h1>
   <div className="b4-sk" aria-hidden="true"><i /><i /><i /><i /></div></Frame>;
@@ -50,13 +49,13 @@ export function OwnerReportViewV4({ data, locale }: { data: OwnerReportData; loc
     {data.previous || data.next ? <nav className="b4-owner-month" aria-label={brandV4OwnerCopy(locale).report}>{step(data.previous, true)}<b>{name(data.month)}</b>{step(data.next)}</nav> : null}
     {data.reports.map((report, index) => !opened(report) ? <article key={report.id} data-testid="owner-report-item">
       <Lead title={brandV4OwnerCopy(locale).reportRow(Number(data.month!.slice(5)))} first={!index} /><p role="alert" className="b4-note danger">{brandV3OwnerStateCopy(locale).error}</p></article>
-      : <One key={report.id} report={report} month={data.month!} previous={data.previous} first={!index} locale={locale} />)}
+      : <One key={report.id} report={report} month={data.month!} first={!index} locale={locale} />)}
     <p className="b4-m">{t("i_actor")}{copy.note}</p>
   </Frame>;
 }
 const Lead = ({ title, first }: { title: string; first: boolean }) => first ? <h1 className="b4-say">{title}</h1> : <h2 className="b4-say">{title}</h2>;
 
-function One({ report, month, previous, first, locale }: { report: Report; month: string; previous?: string; first: boolean; locale: Locale }) {
+function One({ report, month, first, locale }: { report: Report; month: string; first: boolean; locale: Locale }) {
   const t = makeT(locale), c = brandV4OwnerCopy(locale), copy = brandV3OwnerReportCopy(locale), book = ownerNetLedgerCopy(locale), r = reportRepliesCopy(locale), { row, ledger, replies } = report;
   const s3 = isS3Statement(row.calculationPolicy), n = Number(month.slice(5)), signed = (minor: bigint | string) => statementSignedMoney(minor, row.currency, locale);
   const lines: StatementRow[] = report.lines.map(line => line.beforeFirst ? { ...line, under: lateMoneyText(locale, "owner", { day: row.period_start, month: row.period_start, start: row.period_start }) } : line);
@@ -76,9 +75,9 @@ function One({ report, month, previous, first, locale }: { report: Report; month
       {s3 ? <p className="b4-amt" data-testid="report-amount">{signed(row.closing)}</p> : null}
       <p className="b4-m">{[report.properties, row.currency === "TWD" ? "" : row.currency].filter(Boolean).join("・")}</p></header>
     {again || newest?.reason ? <div className="b4-note warn" data-testid="report-corrected">{again ? <b>{r.reconfirm}</b> : null}{newest?.reason ? <p>{book.reason}{locale === "zh-TW" ? "：" : ": "}{newest.reason}</p> : null}</div> : null}
-    {s3 && BigInt(row.closing) < BigInt(0) || ledger?.latest?.negative ? <p className="b4-note" data-testid="owner-net-negative-note">{book.negativeNote}</p> : null}
+    {ledger?.latest?.negative ? <p className="b4-note" data-testid="owner-net-negative-note">{book.negativeNote}</p> : null}
     <div className="b4-owner-cols"><div>
-      {s3 ? <Sum row={row} lines={lines} opening={previous === monthBefore(month) ? c.opening(Number(previous.slice(5))) : null} locale={locale} />
+      {s3 ? <Sum row={row} lines={lines} opening={report.openingMonth ? c.opening(Number(report.openingMonth.slice(5))) : null} locale={locale} />
         : <StatementDocument v2 headings t={t} locale={locale} row={row} lines={lines} />}
       <div className="b4-owner-links">{source}{pdf}</div>
       {s3 ? <Below row={row} lines={lines} locale={locale} /> : null}
