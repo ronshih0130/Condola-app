@@ -3,14 +3,15 @@ import React, { useRef, useState } from "react";
 import { EsignCardV3, importedSigningShown, type EsignCardProps } from "../m/leases/esign-card";
 import { useRouter } from "next/navigation";
 import { actionEsignStep3 } from "../../../server/esign/actions-v3";
-import type { PaperContractView, PaperFailure, PaperVoidHistory } from "../../../server/paper-contract-v3";
+import type { PaperContractView, PaperFailure, PaperUnstageResult, PaperVoidHistory } from "../../../server/paper-contract-v3";
 import { paperDay, type PaperDateContext } from "./dates";
 import { esignCopy } from "../../../i18n/lanes/brand-v3-esign";
 import { paperCopy as c } from "./copy";
-import { PaperBlocked, PaperCardView, PaperHistory, PaperUploadError, VoidFields } from "./views";
-import { paperPost, readHistory, recordPaper, stageFile, validFiles, validReason, voidPaper } from "./request";
+import { PaperBlocked, PaperCardView, PaperHistory, PaperLimits, PaperUploadError, PaperUploads, VoidFields } from "./views";
+import { canPrepare, MAX_FILES, MAX_TOTAL_BYTES, paperPost, prepareFile, readHistory, recordPaper, setWaiting, stageFile, totalBytes, validFiles, validReason, voidPaper, waiting } from "./request";
 
-type Upload = { file: File; requestId: string; stagedId?: string };
+/** `file` is what will be stored: a photo is already smaller here. `sent` is true once the server may have it. */
+type Upload = { id: string; file: File; requestId: string; sent?: boolean; stagedId?: string };
 export type PaperCardProps = {
   electronic?: EsignCardProps;
   dates: PaperDateContext; subtitle: string;
@@ -32,6 +33,7 @@ export function PaperCard(props: PaperCardProps) {
   const [history, setHistory] = useState<PaperVoidHistory["items"]>([]);
   const recordId = useRef<string | null>(null), voidId = useRef<string | null>(null);
   const blocked = !!online && !onlineVoided;
+  const over = totalBytes(uploads.map(item => item.file)) > MAX_TOTAL_BYTES;
   const canSwitch = canUpload || (role === "admin" && online?.halted && online.canVoid);
   function begin() { if (lock.current) return false; lock.current = true; setBusy(true); setError(""); return true; }
   function end() { lock.current = false; setBusy(false); }
@@ -44,34 +46,72 @@ export function PaperCard(props: PaperCardProps) {
     if (online?.halted && !onlineVoided && role === "admin" && online.canVoid) { startVoid(true); return; }
     setError(""); uploadDialog.current?.showModal();
   }
+  /** Sends what is not on the server yet, one file at a time. Over 10 MB in all, nothing goes. The caller holds the lock. */
+  async function send(items: Upload[]) {
+    if (totalBytes(items.map(item => item.file)) > MAX_TOTAL_BYTES) return;
+    // Files that an earlier page left behind count towards the 20, so they go first.
+    for (const stagedId of waiting(leaseId)) {
+      if (!items.some(item => item.stagedId === stagedId)) await paperPost(leaseId, { op: "unstage", stagedId });
+    }
+    keep(items);
+    for (const item of items) {
+      if (item.stagedId) continue;
+      item.sent = true;
+      const result = await stageFile(leaseId, item.file, item.requestId);
+      if (!result.ok) { setUploads(items.filter(x => x !== item)); setError(result.reason); return; }
+      item.stagedId = result.stagedId;
+      setUploads([...items]); keep(items);
+    }
+  }
+  function keep(items: Upload[]) { setWaiting(leaseId, items.flatMap(item => item.stagedId ?? [])); }
   async function stage(items: Upload[]) {
     if (!begin()) return;
+    try { await send(items); } catch { setError("save"); } finally { end(); }
+  }
+  async function choose(files: FileList | null) {
+    // The input is emptied right after this call, so the list is copied first.
+    const chosen = Array.from(files ?? []);
+    if (!chosen.length || recordId.current || !begin()) return;
     try {
-      for (const item of items) {
-        if (item.stagedId) continue;
-        const result = await stageFile(leaseId, item.file, item.requestId);
-        if (!result.ok) { setUploads(items.filter(x => x !== item)); setError(result.reason); return; }
-        item.stagedId = result.stagedId;
-        setUploads([...items]);
+      if (uploads.length + chosen.length > MAX_FILES || !canPrepare(chosen)) { setError("limit"); return; }
+      let items = uploads;
+      for (const file of chosen) {
+        items = [...items, { id: crypto.randomUUID(), file: await prepareFile(file), requestId: crypto.randomUUID() }];
+        setUploads(items);
       }
+      if (!validFiles(items.map(item => item.file))) { setUploads(uploads); setError("limit"); return; }
+      await send(items);
     } catch { setError("save"); } finally { end(); }
   }
-  function choose(files: FileList | null) {
-    if (!files || lock.current || recordId.current) return;
-    const items = [...uploads, ...Array.from(files).map(file => ({ file, requestId: crypto.randomUUID() }))];
-    if (!validFiles(items.map(item => item.file))) { setError("limit"); return; }
-    setUploads(items); void stage(items);
+  /** Takes a file back from the server. A file that was never sent needs nothing. */
+  async function discard(item: Upload): Promise<boolean> {
+    if (!item.sent) return true;
+    // Retry an uncertain stage with the same id, then discard it. Never abandon a possibly successful upload.
+    const staged = item.stagedId ? { ok: true as const, stagedId: item.stagedId } : await stageFile(leaseId, item.file, item.requestId);
+    if (!staged.ok) { setUploads(uploads.filter(x => x !== item)); setError("save"); return false; }
+    const result = await paperPost<PaperUnstageResult>(leaseId, { op: "unstage", stagedId: staged.stagedId });
+    if (!result.ok && result.reason !== "not_found") { setError("save"); return false; }
+    return true;
   }
-  async function remove(index: number) {
+  async function remove(item: Upload) {
     if (recordId.current || !begin()) return;
     try {
-      const item = uploads[index];
-      // Retry an uncertain stage with the same id, then discard it. Never abandon a possibly successful upload.
-      const staged = item.stagedId ? { ok: true as const, stagedId: item.stagedId } : await stageFile(leaseId, item.file, item.requestId);
-      if (!staged.ok) { setUploads(uploads.filter((_, i) => i !== index)); setError("save"); return; }
-      const result = await paperPost<{ ok: boolean }>(leaseId, { op: "unstage", stagedId: staged.stagedId });
-      if (!result.ok) { setError("save"); return; }
-      setUploads(uploads.filter((_, i) => i !== index));
+      if (!await discard(item)) return;
+      const items = uploads.filter(x => x !== item);
+      setUploads(items); keep(items);
+      await send(items);
+    } catch { setError("save"); } finally { end(); }
+  }
+  /** MGT-158-AC13a 「重拍」: the new picture takes the place of the old one. */
+  async function retake(item: Upload, file: File) {
+    if (recordId.current || !begin()) return;
+    try {
+      const next = { id: item.id, file: await prepareFile(file), requestId: crypto.randomUUID() };
+      if (!validFiles([next.file])) { setError("limit"); return; }
+      if (!await discard(item)) return;
+      const items = uploads.map(x => x === item ? next : x);
+      setUploads(items); keep(items);
+      await send(items);
     } catch { setError("save"); } finally { end(); }
   }
   async function record() {
@@ -81,7 +121,7 @@ export function PaperCard(props: PaperCardProps) {
       const result = await recordPaper(leaseId, recordId.current, signedOn, uploads.map(x => x.stagedId!));
       if (!result.ok) { recordId.current = null; setError(result.reason); return; }
       // A replay may report a record already voided; refresh rather than painting success locally.
-      uploadDialog.current?.close(); setUploads([]); setSignedOn(""); recordId.current = null; router.refresh();
+      uploadDialog.current?.close(); setUploads([]); setWaiting(leaseId, []); setSignedOn(""); recordId.current = null; router.refresh();
     } catch { setError("save"); } finally { end(); }
   }
   async function confirmVoid() {
@@ -116,14 +156,13 @@ export function PaperCard(props: PaperCardProps) {
       <h2>{signing.uploadPaper}</h2>{!blocked && <p>{props.subtitle}</p>}
       {blocked ? <PaperBlocked admin={role === "admin"} canVoid={online!.canVoid} onVoid={() => startVoid(true)} onCancel={() => uploadDialog.current?.close()} /> : <form onSubmit={e => { e.preventDefault(); void record(); }} aria-busy={busy}>
         <label className="v3-paper-upload"><span>{c.choose}</span><input type="file" multiple accept="application/pdf,image/jpeg,image/png,image/webp"
-          disabled={busy || !!recordId.current} onChange={e => { choose(e.target.files); e.target.value = ""; }} /></label>
-        <p>{c.limits}</p>
-        {uploads.map((item, i) => <div className="v3-paper-file" key={item.requestId}><span><b>{item.file.name}</b>{item.stagedId && <small>{c.uploaded}</small>}</span>
-          <button type="button" className="btn txt" disabled={busy || !!recordId.current} onClick={() => void remove(i)}>{c.remove}</button></div>)}
+          disabled={busy || !!recordId.current} onChange={e => { void choose(e.target.files); e.target.value = ""; }} /></label>
+        <PaperLimits locale={props.dates.locale} />
+        <PaperUploads items={uploads} over={over} locale={props.dates.locale} disabled={busy || !!recordId.current} onRemove={item => void remove(item)} onRetake={(item, file) => void retake(item, file)} />
         <label className="v3-paper-field"><span>{c.date}</span><input type="date" required max={today} value={signedOn} disabled={busy || !!recordId.current} onChange={e => setSignedOn(e.target.value)} /><small>{c.dateHint}</small></label>
         <p>{c.visibility}</p>
         {error && <PaperUploadError reason={error} locale={props.dates.locale} />}
-        {uploads.some(x => !x.stagedId) && <button className="btn txt" type="button" disabled={busy} onClick={() => void stage(uploads)}>{c.retry}</button>}
+        {!over && uploads.some(x => !x.stagedId) && <button className="btn txt" type="button" disabled={busy} onClick={() => void stage(uploads)}>{c.retry}</button>}
         <div className="v3-paper-actions"><button type="button" className="btn txt" disabled={busy} onClick={() => uploadDialog.current?.close()}>{c.cancel}</button>
           <button type="submit" className="btn pri" disabled={busy || !signedOn || signedOn > today || !uploads.length || uploads.some(x => !x.stagedId)}>{c.upload}</button></div>
       </form>}
