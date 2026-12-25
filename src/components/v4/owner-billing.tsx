@@ -56,7 +56,7 @@ function FeeV4(props: OwnerFeeProps) {
 
 function CustodyV4({ locale, ownerId, view }: { locale: Locale; ownerId: string; view: OwnerCustodianView }) {
   const c = brandV3CustodianCopy(locale), id = useId(), { saved, choice, changed, state, choose } = useOwnerCustodian({ ownerId, view });
-  const button = useTurn("custody", saved !== null, changed && !state.error), again = state.error === "failed";
+  const button = useTurn("custody", saved !== null, changed && state.error !== "conflict"), again = state.error === "failed";
   return <section className="b4-billing-part" aria-labelledby={`${id}-title`} data-testid="owner-custodian"><h2 className="b4-h2" id={`${id}-title`}>{c.ownerTitle}</h2>
     {!view.canEdit ? <p>{saved ? c[saved] : c.missing}</p> : <>
       <fieldset aria-label={c.ownerTitle} disabled={state.busy || state.error === "conflict"}>{(["owner", "company"] as const).map(option =>

@@ -38,7 +38,7 @@ test("the fee first, then who holds the deposit", { timeout: 120_000 }, async t 
   await fee.getByLabel("比例（%）").fill("10"); assert.equal(await fee.getByRole("alert").count(), 0); await fee.getByRole("button").click(); await fee.getByText("已儲存管理費設定。").waitFor();
   assert.deepEqual(await page.evaluate("[window.fees.map(f => [f.kind, f.percent]), window.moves]"), [[["percent", "0"], ["percent", "10"]], ["refresh"]]); await solid(["owner-custodian"]);
   const save = holder.getByRole("button"); await save.click(); await holder.getByText("沒有存成功，請再試一次。").waitFor();
-  assert.equal(await save.innerText(), "再試一次"); assert.equal(await holder.getByRole("radio", { name: /公司保管/ }).isChecked(), true); await solid([]);
+  assert.equal(await save.innerText(), "再試一次"); assert.equal(await holder.getByRole("radio", { name: /公司保管/ }).isChecked(), true); await solid(["owner-custodian"], "not saved yet");
   await save.click(); await holder.getByRole("alert").waitFor({ state: "detached" }); assert.equal(await save.innerText(), "儲存變更"); assert.equal(await save.isDisabled(), true); await solid([]);
   const sent = await page.evaluate("window.sent") as [string, { requestId: string; custodian: string }][]; assert.equal(sent.length, 2); assert.deepEqual(sent[0], sent[1], "the same request"); assert.equal(sent[0][0], "/api/custodian-settings"); assert.equal(sent[0][1].custodian, "company");
   await fee.getByLabel("比例（%）").fill("12"); await solid(["owner-fee"], "both stored: the one with a change");
