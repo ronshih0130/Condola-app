@@ -33,7 +33,7 @@ type Row = Record<string, unknown>;
 const q = <T extends object = Row>(sql: string, values: unknown[] = []) => db.query(sql, values).then((r) => r.rows as T[]);
 const TABLES = ["properties", "contacts", "property_owners", "payments", "payment_allocations", "expenses", "ledger_transactions", "ledger_entries", "owner_statements", "fee_rules", "management_agreements"] as const;
 /** The tables of the statement and of its access rules. */
-const READ = [...TABLES, "leases", "lease_parties", "organizations", "org_members"];
+const READ = [...TABLES, "leases", "lease_parties", "organizations", "org_members", "app.deposit_report_entries"];
 const ADMIN = randomUUID(), MAY = { make: true, setFee: true };
 test.before(async () => {
   clone = await cloneTestDatabase(); db = new Client({ connectionString: clone.url }); await db.connect();
@@ -54,13 +54,14 @@ async function company() {
 /** Rows only: no notices, no postings, no check that a row's partner is in the same company. */
 async function plain<T>(work: () => Promise<T>) {
   try {
-    for (const t of [...TABLES, "lease_parties"]) await q(`ALTER TABLE ${t} DISABLE TRIGGER ALL`);
+    for (const t of [...TABLES, "lease_parties", "app.deposit_report_entries"]) await q(`ALTER TABLE ${t} DISABLE TRIGGER ALL`);
     return await work();
-  } finally { for (const t of [...TABLES, "lease_parties"]) await q(`ALTER TABLE ${t} ENABLE TRIGGER ALL`); }
+  } finally { for (const t of [...TABLES, "lease_parties", "app.deposit_report_entries"]) await q(`ALTER TABLE ${t} ENABLE TRIGGER ALL`); }
 }
 const asStaff = <T>(session: Session, work: (client: Client) => Promise<T>, known: readonly string[] | null = null) => tx(session.userId, work, { orgId: session.orgId, environment: "live" }, known ? { first: (client) => knowsOnly(client, READ, known) } : undefined);
 
-/** Homes, two to an owner, each with a paid bill for ten months; a transfer to every owner in nine of them, and `fees` for a fee of every owner's own. */
+/** Homes, two to an owner, each with a paid bill for ten months and a move-out settlement in the first (MGT-236); a transfer to every owner in nine
+ * of them, and `fees` for a fee of every owner's own. */
 const homes = (org: string, count: number, name: string, fees = false) => plain(async () => {
   await q(`CREATE TABLE app.${name} AS SELECT n,gen_random_uuid() p,gen_random_uuid() l,gen_random_uuid() c FROM generate_series(1,${count}) n`);
   await q(`CREATE TABLE app.${name}_owners AS SELECT k,gen_random_uuid() o FROM generate_series(1,${count / 2}) k`);
@@ -72,6 +73,8 @@ const homes = (org: string, count: number, name: string, fees = false) => plain(
   await q(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) SELECT $1,l,c,'primary' FROM app.${name}`, [org]);
   await q(`INSERT INTO payments(id,org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,confirmed_by,confirmed_at) SELECT y,$1,p,l,c,'TWD',1200000,d+4,'bank_transfer','confirmed','manager_entry',$2,d+4 FROM app.${name}_months`, [org, ADMIN]);
   await q(`INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) SELECT $1,y,i,1200000 FROM app.${name}_months`, [org]);
+  await q(`INSERT INTO app.deposit_report_entries(org_id,lease_id,settlement_id,version_no,property_id,source_id,kind,amount_minor,currency,collector,owner_ids,counted_on,first_month)
+    SELECT $1,h.l,gen_random_uuid(),1,h.p,gen_random_uuid(),'utility',50000,'TWD','company',ARRAY[w.o],'2025-07-05','2025-07-01' FROM app.${name} h JOIN app.${name}_owners w ON w.k=(h.n+1)/2`, [org]);
   await q(`CREATE TABLE app.${name}_sent AS SELECT o,gen_random_uuid() x,(date '2025-07-20'+m*interval '1 month')::date d FROM app.${name}_owners,generate_series(0,8) m`);
   await q(`INSERT INTO ledger_transactions(id,org_id,kind,currency,effective_date,source_table) SELECT x,$1,'owner_payout','TWD',d,'b014_owner_transfer_v1' FROM app.${name}_sent`, [org]);
   await q(`INSERT INTO ledger_entries(org_id,transaction_id,account,amount_minor,currency,contact_id) SELECT $1,x,'owner_payable',500,'TWD',o FROM app.${name}_sent`, [org]);

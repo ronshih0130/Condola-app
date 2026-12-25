@@ -166,6 +166,9 @@ test("synthetic absence of 100214, 100215 and optional 100217 tables remains res
   if(producer) await db.query(`DROP TABLE app.b017_old_source_transactions,app.b017_occurrences`);
   await db.query(`DROP TABLE IF EXISTS app.b011_requests`);
   await db.query(`DROP TABLE IF EXISTS app.deposit_settlement_versions`);
+  // MGT-236 (20261231235860, 20261231235870): what counts in the owner's report references the settlement, a voided entry references its top-up.
+  await db.query(`DROP FUNCTION IF EXISTS app.deposit_report_month(app.deposit_report_entries)`);
+  await db.query(`DROP TABLE IF EXISTS app.deposit_settlement_topup_voids,app.deposit_report_collections,app.deposit_report_offsets,app.deposit_report_entries`);
   await db.query(`DROP TABLE IF EXISTS app.deposit_settlement_topups`);
   // B-011 R3-MO (20261127220000): private refund proofs reference settlement payments.
   await db.query(`DROP TABLE IF EXISTS app.b011_refund_proofs`);
@@ -176,6 +179,7 @@ test("synthetic absence of 100214, 100215 and optional 100217 tables remains res
   // B-011 S1c (20261125120000): its evidence assets/intents reference settlement lines and handover rows.
   await db.query(`DROP TABLE IF EXISTS app.b011_evidence_assets`);
   await db.query(`DROP TABLE IF EXISTS app.b011_settlement_upload_intents`);
+  await db.query(`DROP FUNCTION IF EXISTS app.b011_bill_share(app.deposit_settlement_lines)`);
   await db.query(`DROP TABLE IF EXISTS app.deposit_settlement_lines`);
   // Spec-Change: J3.2 C (MGT-169-AC6 Deposit Q6, hub 106545cd): app.j32_receipt_write_core takes the settlement
   // record row type, so it depends on the table; remove it with the table in this synthetic-absence probe.
