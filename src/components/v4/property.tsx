@@ -3,7 +3,6 @@ import Link from "@/components/link";
 import { makeT, type Locale } from "@/i18n";
 import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
 import { renewalV3Copy } from "@/i18n/lanes/brand-v3-renewal";
-import { brandV3TodayCopy } from "@/i18n/lanes/brand-v3";
 import { leasesCopy } from "@/i18n/lanes/brand-v3-leases";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
 import { centerCopy } from "@/i18n/lanes/notification-center";
@@ -120,7 +119,7 @@ export function PropertyV4({ data, locale, id, legacy, query = {}, auditHistory,
     {cells.length ? <PropertyRoomsV4 cells={cells} floors={floorPlan(cells)} money={roomRows.money} units={unitCount > 1} summary={summary} panels={panels} locale={locale} words={{
       close: t("i_close"), title: t("i_room"), floor: t("i_floor"), list: c4.list, view: c4.view, filter: c4.filter, tenant: t("s_74f19b0"), due: mgt175Copy(locale).due, rent: t("i_rent_label"),
       status: roomRows.money ? mgt172Copy(locale).rentMonth.replace("{month}", month || "—") : c.status,
-      all: m.all, overdue: m.overdue, reported: m.reported, ending: c.list.endingSoon, vacant: brandV3TodayCopy(locale).vacantBadge }} />
+      all: m.all, overdue: m.overdue, reported: m.reported, ending: c.list.endingSoon, vacant: c.vacant }} />
       : <section className="b4-rooms"><h2 className="b4-h2">{t("i_room")}</h2><div className="b4-empty" role="status" data-testid="empty-UNIT"><p className="b4-say">{t("es_UNIT_title")}</p><p className="b4-m">{t("es_UNIT_reason")}</p>
         {add ? <div className="b4-first">{add}</div> : null}</div></section>}
     {cells.length && emptyUnits.length ? <ul className="b4-m">{emptyUnits.map(unit => <li key={unit.id} data-testid="by-room-unit">{displaySampleName(unit.label)}</li>)}</ul> : null}

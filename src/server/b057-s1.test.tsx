@@ -157,9 +157,10 @@ const rows = [
 ];
 test("S1 MGT-112-AC1/AC3/AC4, MGT-127-AC4, GS-39, Q56/Q57: slim rows open R2-PROP; header 出租 totals; one solid 新增物件", () => {
   const html = renderToStaticMarkup(<PropertiesListView data={ready(rows)} locale="zh-TW" params={{}} actions={actions} />);
-  for (const text of ["出租 3／5 間", "Synthetic A", "Road A・出租 2／2", "出租 0／1", "出租中", "即將到期", "招租中", "查看"]) assert.ok(html.includes(text), text);
+  for (const text of ["出租 3／5 間", "Synthetic A", "Road A・出租 2／2", "出租 0／1", "出租中", "即將到期", "待出租", "查看"]) assert.ok(html.includes(text), text);
   assert.deepEqual(propertyStatusLabels(rows[1], "zh-TW"), ["即將到期", "出租中"]);
-  assert.deepEqual(propertyStatusLabels(rows[2], "zh-TW"), ["招租中"]);
+  // Spec-Change: MGT-231-AC2, 「待出租」 in place of 「招租中」.
+  assert.deepEqual(propertyStatusLabels(rows[2], "zh-TW"), ["待出租"]);
   assert.ok(!html.includes("空著"));
   for (const row of rows) assert.ok(anchors(html).some(([href, label]) => href === `/m/properties/${row.id}` && label === "查看"));
   assert.equal(solid(html), 1);
