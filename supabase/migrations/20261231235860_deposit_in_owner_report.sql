@@ -295,6 +295,17 @@ LANGUAGE sql STABLE SECURITY DEFINER ROWS 1 SET search_path=pg_catalog,pg_temp A
 $$;
 REVOKE ALL ON FUNCTION app.deposit_report_held(uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
 
+-- For each owner and entry: what the newest versions of the issued reports hold of it, plus what staff collected, plus what is still open is the
+-- entry, exactly once. "Open" is an entry that waits for a report, or rent that app.deposit_report_back still has to take back.
+-- So no report counts an entry in full that another report holds, or of which staff collected something. That goes for
+-- 更正屋主報表 too.
+CREATE FUNCTION app.deposit_report_done(p_org uuid,p_entry uuid,p_owner uuid,p_except uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT EXISTS (SELECT 1 FROM app.deposit_report_held(p_org,p_entry,p_owner) r WHERE r.statement_id IS DISTINCT FROM p_except)
+  OR EXISTS (SELECT 1 FROM app.deposit_report_collections c WHERE c.org_id=p_org AND c.entry_id=p_entry AND c.owner_contact_id=p_owner)
+$$;
+REVOKE ALL ON FUNCTION app.deposit_report_done(uuid,uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+
 -- The month whose report an entry stands in, for one owner: its own (AC5: like a payment), also while several months are open. Only when that
 -- month's report was made without it, by the app before this one, the next month without a report. A closed month can still get its report.
 CREATE FUNCTION app.deposit_report_turn(p_org uuid,p_owner uuid,p_currency text,p_first date) RETURNS date
@@ -524,7 +535,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
   FROM own CROSS JOIN app.deposit_report_entries e
   WHERE e.org_id=p_org AND p_owner=ANY(e.owner_ids) AND btrim(e.currency)=p_currency AND NOT e.before_release AND e.first_month<=p_month
    AND app.deposit_report_turn(p_org,p_owner,p_currency,e.first_month)>=p_month
-   AND NOT EXISTS (SELECT 1 FROM app.deposit_report_held(p_org,e.id,p_owner) r WHERE r.statement_id IS DISTINCT FROM own.id)
+   AND NOT app.deposit_report_done(p_org,e.id,p_owner,own.id)
  ), stands AS (
   SELECT f.* FROM free f WHERE f.amount_minor>0 OR CASE WHEN f.later THEN f.kind<>'rent' ELSE NOT EXISTS (SELECT 1 FROM app.deposit_report_entries x
     WHERE x.org_id=f.org_id AND x.id=f.reverses_id AND CASE WHEN x.before_release THEN f.kind='rent'
@@ -532,7 +543,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
   UNION ALL
   SELECT e.*,false FROM own CROSS JOIN free f JOIN app.deposit_report_entries e ON e.org_id=f.org_id AND e.reverses_id=f.id
   WHERE e.first_month>p_month AND app.deposit_report_turn(p_org,p_owner,p_currency,e.first_month)>e.first_month
-   AND NOT EXISTS (SELECT 1 FROM app.deposit_report_held(p_org,e.id,p_owner) r WHERE r.statement_id IS DISTINCT FROM own.id)
+   AND NOT app.deposit_report_done(p_org,e.id,p_owner,own.id)
  )
  SELECT jsonb_build_object(
   'entries',coalesce((SELECT jsonb_agg(jsonb_build_object('id',f.id,'property_id',f.property_id,'kind',f.kind,'amount_minor',f.amount_minor::text,'collector',f.collector,

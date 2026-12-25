@@ -422,6 +422,72 @@ test("記錄已收取 and the next report: one that isn't issued takes nothing a
   assert.equal(await collect(b.x, 13500), "changed"); assert.deepEqual(await marks(b.x), [9000]); assert.equal(await collect(b.x, 9000), "recorded");
 });
 
+/** What a report says now: its newest version. */
+const newest = async (owner: string, month: string): Promise<Figures> => {
+  const { s } = await one<{ s: Record<string, string> }>(`SELECT d.detail->'snapshot' AS s FROM owner_statements r JOIN app.owner_statement_details d ON d.org_id=r.org_id AND d.statement_id=r.id
+    LEFT JOIN app.b014_statement_versions v ON v.org_id=d.org_id AND v.id=d.version_id WHERE r.owner_contact_id=$1 AND r.period_start=$2::date ORDER BY coalesce(v.version_no,1) DESC LIMIT 1`, [owner, `${month}-01`]);
+  const [rent, other, fee, costs] = ["company_rent_minor", "other_income_minor", "management_fee_minor", "expenses_minor"].map(key => Number(s[key]) / 100);
+  return [rent, other, fee, costs, rent + other - fee - costs];
+};
+/** 更正屋主報表, and what the report says then. */
+const redo = async (owner: string, month: string) => {
+  const { id } = await one<{ id: string }>("SELECT id::text FROM owner_statements WHERE owner_contact_id=$1 AND period_start=$2::date", [owner, `${month}-01`]);
+  const answer = await recordStatementVersion(staff, { statementId: id, requestId: randomUUID(), reason: "Synthetic" }); assert.equal(answer.state, "recorded", JSON.stringify(answer));
+  return newest(owner, month);
+};
+for (const when of ["before", "after"] as const) for (const twice of [false, true])
+  test(`記錄已收取 ${when} the next report${twice ? ", then the settlement is corrected again" : ""}: 更正屋主報表 of either month takes nothing back a second time`, async () => {
+    const { x, s, rent } = await sentHome({ deposit: 15000 }), last: Figures = [5000, 0, 500, 0, 4500]; await topUp(x, 5000, `${m.last}-28`); assert.deepEqual(await issue(x.owner, m.last), last);
+    await s.correct(() => s.change(rent, null)); assert.deepEqual(await openRent(x), [[x.owner, 5000, 4500]]);
+    // The rent put back is 20,000 and counts afresh; the electricity is no longer covered.
+    const now: Figures = when === "before" && twice ? [20000, 0, 2000, 0, 18000] : [0, 1200, 0, 0, 1200], next: Figures = when === "after" && twice ? [20000, -1200, 2000, 0, 16800] : NOTHING;
+    if (when === "after") assert.deepEqual(await issue(x.owner, m.now), now);
+    assert.equal(await collect(x, 4500), "recorded"); if (twice) await s.correct(() => s.take(rent));
+    if (when === "before") assert.deepEqual(await issue(x.owner, m.now), now);
+    for (const month of [m.now, m.last, m.now]) assert.deepEqual(await redo(x.owner, month), month === m.last ? last : now, month);
+    assert.deepEqual(await issue(x.owner, m.next), next); assert.deepEqual([await redo(x.owner, m.last), await redo(x.owner, m.now), await redo(x.owner, m.next), await openRent(x)], [last, now, next, []]);
+  });
+test("random orders of reports, 更正屋主報表, corrections and 記錄已收取, two owners: every entry is in the reports or collected, exactly once", async () => {
+  const pick = <T,>(list: readonly T[]) => list[randomInt(list.length)], months = [m.last, m.now, m.next];
+  for (let round = 0; round < 6; round++) {
+    const x = await settledHome({ deposit: 40000, received: 3000 }), second = await newOwner(), owners = [x.owner, second]; await owns(x.property, second); await leave(x, m.today);
+    const s = await settlement(x); await s.type("rent", 8000, "rent"); await s.type("owner", 2000, "owner"); await s.type("company", 2000, "company"); saved(await s.send());
+    const early = 1000 * pick([5, 7]), log = [`entry ${early} last month`], made = new Map(owners.map(owner => [owner, [] as string[]])); let others = 0; await topUp(x, early, `${m.last}-28`);
+    /** Entries with too much of them in reports and collected; at the end also those with too little. */
+    const wrong = async (owner: string, end: boolean) => (await query(`SELECT e.kind,e.amount_minor::text AS entry,h.held::text,c.got::text FROM app.deposit_report_entries e
+      CROSS JOIN LATERAL (SELECT coalesce(sum(r.amount_minor),0) AS held FROM app.deposit_report_held($1::uuid,e.id,$3::uuid) r) h
+      CROSS JOIN LATERAL (SELECT coalesce(sum(k.rent_minor),0) AS got FROM app.deposit_report_collections k WHERE k.org_id=$1 AND k.entry_id=e.id AND k.owner_contact_id=$3) c
+      WHERE e.org_id=$1 AND e.lease_id=$2 AND CASE WHEN $4::boolean THEN h.held-c.got<>e.amount_minor ELSE abs(h.held)+c.got>abs(e.amount_minor) END`, [ORG_ID, x.lease, owner, end])).rows;
+    const rest = (owner: string) => months.filter(month => !made.get(owner)!.includes(month));
+    const make = async (owner: string, month: string) => { log.push(`${owner === second ? 2 : 1} issues ${month}`); await issue(owner, month); made.get(owner)!.push(month); };
+    const again = async (owner: string, month: string) => { log.push(`${owner === second ? 2 : 1} redoes ${month}`); await redo(owner, month); };
+    for (let step = 0; step < 12; step++) {
+      const what = step ? pick(["issue", "issue", "issue", "collect", "collect", "again", "again", "again", "correction", "entry", "rent"]) : "correction", owner = pick(owners);
+      if (what === "issue" && rest(owner).length) await make(owner, pick(rest(owner)));
+      else if (what === "again" && made.get(owner)!.length) await again(owner, pick(made.get(owner)!));
+      else if (what === "correction") { const part = step ? pick(["rent", "owner"]) : "rent", amount = 1000 * randomInt(1, step ? 9 : 5); log.push(`${part} ${amount}`); await s.correct(() => s.change(part, amount)); }
+      else if (what === "entry" && await left(x) < 0) { const amount = 1000 * randomInt(1, 4), day = pick([m.today, `${m.last}-28`]); log.push(`entry ${amount} ${day}`); await topUp(x, amount, day); }
+      else if (what === "rent") { log.push("rent 2000"); others += 2000; await neighbour(x, 2000); }
+      else if (what === "collect") {
+        const open = (await openRent(x)).find(row => row[0] === owner); if (!open) continue;
+        log.push(`${owner === second ? 2 : 1} pays ${open[2]}`);
+        assert.equal((await collectSettledRent(staff, { settlementId: (await raw(x)).settlementId, ownerId: owner, netMinor: String(Number(open[2]) * 100), collectedOn: m.today, note: "Synthetic", requestId: randomUUID() })).state, "recorded", log.join(", "));
+      }
+      for (const each of owners) assert.deepEqual(await wrong(each, false), [], log.join(", "));
+    }
+    for (const owner of owners) { while (rest(owner).length) await make(owner, pick(rest(owner))); for (const month of months) await again(owner, month); }
+    // Enough rent in the house for all that is still to be taken back.
+    others += 200000; await neighbour(x, 200000); const all: { cost?: number; rent?: number } = await counted(x);
+    for (const owner of owners) {
+      await issue(owner, m.third); assert.deepEqual(await wrong(owner, true), [], log.join(", "));
+      const sums = [0, 0, 0]; for (const month of [...months, m.third]) for (const [n, amount] of (await newest(owner, month)).slice(0, 3).entries()) sums[n] += amount;
+      const got = Number((await one<{ n: string }>("SELECT coalesce(sum(rent_minor),0)::text AS n FROM app.deposit_report_collections WHERE owner_contact_id=$1", [owner])).n) / 100, rent = (all.rent ?? 0) + others + got;
+      assert.deepEqual(sums, [rent, all.cost ?? 0, rent / 10], log.join(", "));
+    }
+    assert.deepEqual(await openRent(x), [], log.join(", "));
+  }
+});
+
 test("更正屋主報表 keeps what the report took, once", async () => {
   const { x } = await sentHome(); await issue(x.owner, m.now); const id = (await one<{ id: string }>("SELECT id::text FROM owner_statements WHERE owner_contact_id=$1", [x.owner])).id;
   for (const reason of ["one", "two"]) assert.equal((await recordStatementVersion(staff, { statementId: id, requestId: randomUUID(), reason })).state, "recorded");
