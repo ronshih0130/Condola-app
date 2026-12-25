@@ -90,7 +90,8 @@ export function PreferenceCard({ locale, persona, prefs, channels, lineHref, bus
   </section>;
 }
 
-export function NotificationPreferencesPanel({ locale, persona, orgId, lineHref }: { locale: Locale; persona: Persona; orgId: string; lineHref?: string }) {
+/** The page's own reads and saves, shared by the 3.0 card and the 4.0 panel. */
+export function useNotificationPreferences(persona: Persona, orgId: string) {
   const pageHeaders = React.useMemo(() => ({ "x-notification-persona": persona, "x-notification-org": orgId }), [persona, orgId]);
   const [prefs, setPrefs] = useState<NotificationPreferences | null | undefined>(undefined);
   const [channels, setChannels] = useState<Channels | null | undefined>(undefined);
@@ -139,9 +140,14 @@ export function NotificationPreferencesPanel({ locale, persona, orgId, lineHref 
     catch { setFailed(true); }
     finally { setBusy(false); lock.current = false; }
   }
+  return { prefs, channels, busy, failed, toggle, agree, consentOpen, retry,
+    openConsent: () => { setFailed(false); setConsentOpen(true); }, closeConsent: () => { setFailed(false); setConsentOpen(false); } };
+}
+
+export function NotificationPreferencesPanel({ locale, persona, orgId, lineHref }: { locale: Locale; persona: Persona; orgId: string; lineHref?: string }) {
+  const state = useNotificationPreferences(persona, orgId);
   return <><link rel="stylesheet" href="/brand/v3/notification-switch.css" />
-    <PreferenceCard {...{ locale, persona, prefs, channels, lineHref, busy, failed, toggle, agree, consentOpen, retry }}
-      openConsent={() => { setFailed(false); setConsentOpen(true); }} closeConsent={() => { setFailed(false); setConsentOpen(false); }} /></>;
+    <PreferenceCard {...state} {...{ locale, persona, lineHref }} /></>;
 }
 
 export function TokenNotificationSignIn({ locale }: { locale: Locale }) {

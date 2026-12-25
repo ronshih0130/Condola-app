@@ -63,7 +63,10 @@ export function lateBillDay(i: HomeInvoice): number | undefined {
 /** `today` is the property's local date (YYYY-MM-DD), as used for the bill's own overdue flag. */
 export function tenantHomeFacts(invoices: HomeInvoice[], today: string, pendingMinor: number): TenantHomeFacts {
   if (!DATE.test(today) || !Number.isSafeInteger(pendingMinor) || pendingMinor < 0) throw new Error("Invalid home facts");
-  const open = invoices.filter(i => (i.status === "open" || i.status === "partially_paid") && i.balance > 0)
+  const unpaid = invoices.filter(i => i.status === "open" || i.status === "partially_paid");
+  // A credit is a bill of its own with a negative balance. A month it cancels owes nothing, so it isn't due or late.
+  const owes = (ym: string) => unpaid.reduce((sum, i) => month(i) === ym ? sum + i.balance : sum, 0) > 0;
+  const open = unpaid.filter(i => i.balance > 0 && owes(month(i)))
     .sort((a, b) => a.dueOn.localeCompare(b.dueOn));
   const late = open.find(i => i.dueOn < today);
   const lateDay = open[0] && lateBillDay(open[0]);

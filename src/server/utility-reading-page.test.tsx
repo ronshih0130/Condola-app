@@ -14,26 +14,27 @@ import { typedReading, typedReadingParams } from "../lib/typed-readings";
 import * as format from "./format";
 import * as money from "./money";
 import type { ReadingView } from "./utility-last-reading";
+import * as utilityPost from "./utility-post";
 
 const UNIT = "00000000-0000-4000-8000-000000000001", ROOM = "00000000-0000-4000-8000-0000000000a1", RUN = "00000000-0000-4000-8000-0000000000b1";
 const text = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
 const requireHere = createRequire(import.meta.url);
 
 /** 電費登記 itself, with its data given here. */
-async function page(reading: ReadingView | null, params: Record<string, string> = {}, run: { status: string; previousKwh: number; /** It can be corrected on the page. */ open?: true; twoMeters?: boolean; /** The 試算 that its figures are from. */ review?: string ; /** Its Taipower bill, once registered. */ bill?: string; /** What was typed for it. */ typed?: { billMajor: string | null; totalKwh: number | null } } | null = null, others = 0, review: object | null = null) {
+async function page(reading: ReadingView | null, params: Record<string, string> = {}, run: { status: string; previousKwh: number; /** It can be corrected on the page. */ open?: true; /** The shares of 分攤結果. */ lines?: object[]; twoMeters?: boolean; /** The 試算 that its figures are from. */ review?: string ; /** Its Taipower bill, once registered. */ bill?: string; /** What was typed for it. */ typed?: { billMajor: string | null; totalKwh: number | null } } | null = null, others = 0, review: object | null = null) {
   const noop = () => null;
   const space = { unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", space_id: ROOM, space_label: "A", method: "by_reading", rate: "4", lease_id: null, tenant: null };
   // The list has 48 units a page; this one is the last of them, and is listed as well when it is asked for.
   const spaces = (asked?: string) => [...Array.from({ length: others }, (_, n) => ({ ...space, unit_id: `other-${n}`, unit_label: `other ${n}`, rate: "3" })), space].filter((row, n) => n < 48 || row.unit_id === asked);
   const detail = run && { run: { id: RUN, unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", status: run.status, period_start: "2026-12-01", period_end: "2026-12-31" }, rateMajor: 4, twoMeters: run.twoMeters === true, ...(run.review && { review: run.review }), ...(run.typed && { typed: run.typed }),
     correctionSpaces: run.open ? [space] : [], correctionAvailable: !!run.open, correctionBillMajor: run.bill ?? null, adjustments: { publicKwhMilli: 0, billGapWarn: false, publicAmountMinor: 0, billGapMinor: 0, remainderMinor: 0 },
-    lines: [1, 2].map(n => ({ id: `line${n}`, room_id: ROOM, space_label: "A", bearer: "tenant", tenant: "Synthetic", description: "電費", amount: "100", usage: "1", previousKwh: run.previousKwh, currentKwh: 1170 })) };
+    lines: run.lines ?? [1, 2].map(n => ({ id: `line${n}`, room_id: ROOM, space_label: "A", bearer: "tenant", tenant: "Synthetic", description: "電費", amount: "100", usage: "1", previousKwh: run.previousKwh, currentKwh: 1170 })) };
   const mocks: Record<string, unknown> = {
     "next/server": { connection: async () => {} }, "@/components/link": { default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a> },
     "@/components/management-empty-state": { ManagementEmptyState: ({ page }: { page: string }) => <i>empty {page}</i> }, "@/server/consent-gate": { requireCurrentConsent: async () => null },
     "@/i18n/lanes/brand-v3-j32": { j32Copy: () => ({ reasons: {} }) }, "@/i18n": { makeT }, "@/i18n/record-archive": { archiveCopy: () => ({}) },
     "@/components/ui": { ErrorBanner: ({ error }: { error?: string }) => error ? <b>banner {error}</b> : null, PageHeader: noop }, "@/server/actions": {}, "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },
-    "@/components/utility-confirm": { PendingSubmit: noop, UtilityConfirmForm: ({ review }: { review?: string }) => <i>{["confirm", review].filter(Boolean).join(" ")}</i> }, "@/components/utility-unit-select": { UtilityUnitSelect: noop }, "@/server/format": format, "@/server/money": money,
+    "@/components/utility-confirm": { PendingSubmit: noop, UtilityConfirmForm: ({ review }: { review?: string }) => <i>{["confirm", review].filter(Boolean).join(" ")}</i> }, "@/components/utility-unit-select": { UtilityUnitSelect: noop }, "@/server/format": format, "@/server/money": money, "@/server/utility-post": utilityPost,
     "@/server/perms": { can: () => true }, "@/server/session": { getSession: async () => ({ orgId: UNIT, locale: "zh-TW" }) },
     "@/components/v3/m/utilities/taipower-form": { TaipowerChoice: noop }, "@/components/v3/m/utilities/taipower-panel": { TaipowerPanel: noop }, "@/i18n/lanes/brand-v3-taipower": { taipowerCopy: () => ({}) }, "@/i18n/lanes/brand-v3-expense-correct-staff": { expenseCorrectStaffCopy: () => ({}) }, "@/server/statement-corrections": {}, "@/server/expense-correction-view": {},
     "@/server/taipower-bill": { taipowerView: async () => null }, "@/server/taipower-action": {},
@@ -292,4 +293,23 @@ test("the address fills the form only after a refusal, for a new 試算 and for 
   }
   assert.deepEqual(shown(await page(null, sent)), ["", ""], "outside 3.0 too");
   assert.deepEqual(shown(await page(null, { ...sent, error: "errors.utilityState" })), ["999", "888"]);
+});
+
+test("MGT-208-AC3: 分攤結果 of a room split by days names each part's days, and one tenant for the whole bill reads as before", async () => {
+  const line = (id: string, over: object) => ({ id, room_id: ROOM, space_label: "A", method: "even", bearer: "tenant", tenant: "Synthetic", description: "電費（平均分攤）", amount: "150000", usage: "0", previousKwh: null, currentKwh: null, ...over });
+  const rows = async (...lines: object[]) => [...(await page(view(), {}, { status: "draft", previousKwh: 1100, lines })).matchAll(/<tr data-testid="utility-share(?:-empty)?">([\s\S]*?)<\/tr>/g)].map(([, row]) => text(row).split("|").filter(Boolean));
+  assert.deepEqual(await rows(
+    line("1", { tenant: "Synthetic One", part: { from: "2026-12-01", to: "2026-12-10", days: 10 } }), line("2", { tenant: "Synthetic Two", part: { from: "2026-12-20", to: "2026-12-31", days: 12 } }),
+    line("3", { bearer: "owner", tenant: null, empty: [{ from: "2026-12-11", to: "2026-12-19", days: 9, amountMinor: 90000 }] })).then((all) => all.map(([first]) => first)),
+  ["Synthetic One　12/1 至 12/10，共 10 天", "Synthetic Two　12/20 至 12/31，共 12 天", "空房　12/11 至 12/19，共 9 天"]);
+  // MGT-208-AC8, S12: a room with its own meter, before confirming; the sentence stands under the part it is about.
+  const s12 = (part: object, amount: string, next: string, more = {}) => rows(line("1", { method: "submeter", tenant: "Synthetic One", part, amount, ...more }), line("2", { method: "submeter", tenant: "Synthetic Two", part: { from: "2026-12-21", to: "2026-12-30", days: 10 }, amount: next }));
+  const open = await s12({ from: "2026-12-01", to: "2026-12-20", days: 20 }, "80000", "40000", { noMoveOut: true }), dated = await s12({ from: "2026-12-01", to: "2026-12-15", days: 15 }, "72000", "48000");
+  assert.deepEqual(open.map((row) => [row[0], row.at(-1)]), [["Synthetic One　12/1 至 12/20，共 20 天", "NT$800"], ["Synthetic Two　12/21 至 12/30，共 10 天", "NT$400"]]);
+  assert.deepEqual(open.map((row) => row.includes("尚未登記搬離日，電費計至 12/20。")), [true, false]);
+  assert.deepEqual(dated.map((row) => [row[0], row.at(-1)]), [["Synthetic One　12/1 至 12/15，共 15 天", "NT$720"], ["Synthetic Two　12/21 至 12/30，共 10 天", "NT$480"]]);
+  assert.ok(!dated.flat().some((cell) => cell.includes("尚未登記搬離日")));
+  assert.equal(makeT("en")("i_utility_no_move_out", { day: "12/20" }), "No move-out date recorded. Electricity is counted through 12/20.");
+  assert.equal((await rows(line("1", {})))[0][0], "Synthetic");
+  assert.equal((await rows(line("1", { bearer: "owner", tenant: null })))[0][0], makeT("zh-TW")("i_utility_owner_vacant"));
 });
