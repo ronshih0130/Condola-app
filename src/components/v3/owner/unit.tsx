@@ -26,6 +26,7 @@ const Crumb = ({ locale }: { locale: Locale }) =>
 export function monthStatusText(month: OwnerUnitMonth, currency: string | null, locale: Locale): string | null {
   const c = brandV3OwnerUnitsCopy(locale);
   if (month.status === "paid") return c.paid;
+  if (month.status === "settled") return c.settled;
   if (month.status === "overdue") return c.overdue;
   if (month.status === "partial" && month.remainingMinor && currency) return c.partial(moneyLabel(month.remainingMinor, currency, locale));
   return null;

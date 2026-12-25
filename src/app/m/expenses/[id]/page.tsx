@@ -99,7 +99,7 @@ export default async function ExpenseDetailPage({
   );
   if (v3 && await pageBrandV4(session.orgId)) return <ExpenseV4 session={session} row={row} view={query.edit === "1" ? "edit" : query.void === "1" ? "void" : null} left={left} said={said} reportedHeld={Boolean(overview?.reported.length)}
     ownerBears={ownerBears} changes={changes} reported={reported} canApprove={canApprove} payer={payer} differs={differs} form={form}
-    errorSays={errorSays} error={query.error}
+    errorSays={errorSays} error={query.error === "errors.repairCostDiffers" ? undefined : query.error}
     notices={[query.saved === "1" ? <><p>{t("i_expense_saved")}</p>{counted}</> : null, query.voided === "1" ? <p>{t("i_expense_voided")}</p> : null, query.approved === "1" ? <><p>{t("i_expense_approved")}</p>{counted}</> : null,
       query.corrected === "1" && last ? <p>{c.done}</p> : null].filter(Boolean)} />;
   return (

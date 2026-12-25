@@ -31,10 +31,12 @@ function reasonText(reason: string | null, locale: Locale): string | null {
   return Object.hasOwn(own, reason) ? own[reason] : Object.hasOwn(rent, reason) ? rent[reason] : rent.invalid_source;
 }
 
-function excludedText(items: ExcludedItem[], c: J32Copy): string {
+function excludedText(items: ExcludedItem[], c: J32Copy, mayCorrect: boolean): string {
   return items.map(item => item.type === "electricity_next" ? c.electricityNext
     : item.type === "electricity_pending" ? c.electricityChanged
     : item.type === "deposit_pending" ? c.depositPending
+    : item.type === "electricity_days" ? fill(item.why === "billed" ? c.daysBilled : item.why === "deducted" ? c.daysDeducted : mayCorrect ? c.daysCorrect : c.daysCorrectAsk,
+      { start: md(item.start), end: md(item.end) })
     : item.type === "other_pending" && item.label ? fill(c.otherPending, { label: item.label }) : c.otherPendingUnnamed).join(c.itemSep);
 }
 
@@ -101,8 +103,8 @@ export async function submitFullBillView(view: FullBillView, action: (request: F
   return applyFullBillResult(view, result);
 }
 
-export function FullBillsPage({ view: initialView, locale, addLease = false, moveOut = null, action, current }: {
-  view: FullBillView; locale: Locale; addLease?: boolean; /** This month, for the arrows (BillsMonth). */ current?: string; /** MGT-202-AC1: null while a move-out date can't be recorded on the lease page; act: this viewer may record it. */ moveOut?: { act: boolean } | null;
+export function FullBillsPage({ view: initialView, locale, addLease = false, mayCorrect = false, moveOut = null, action, current }: {
+  view: FullBillView; locale: Locale; addLease?: boolean; /** MGT-208-AC9: this viewer may correct an electricity registration. */ mayCorrect?: boolean; /** This month, for the arrows (BillsMonth). */ current?: string; /** MGT-202-AC1: null while a move-out date can't be recorded on the lease page; act: this viewer may record it. */ moveOut?: { act: boolean } | null;
   action?: (input: FullBillRequest) => Promise<FullBillActionResult>;
 }) {
   const [view, submit, pending] = useActionState(async (previous: FullBillView | null) => {
@@ -158,7 +160,8 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, mov
     <HeldLeases held={view.held} count={view.heldCount} locale={locale} />
     {view.excluded.length > 0 ? <section className="card v3-j32-excluded" data-testid="bills-excluded">
       <p><strong>{fill(c.excludedLead, { n: view.excluded.length })}</strong></p>
-      <ul>{view.excluded.map(e => <li key={e.leaseId} data-testid="bills-excluded-line">{fill(c.excludedLine, { lease: name(e), items: excludedText(e.items, c) })}</li>)}</ul>
+      <ul>{view.excluded.map(e => <li key={e.leaseId} data-testid="bills-excluded-line">{fill(c.excludedLine, { lease: name(e), items: excludedText(e.items, c, mayCorrect) })}{mayCorrect && e.items.map(item => item.type === "electricity_days" && item.why === "correct" && item.runId
+        ? <Link key={item.runId} className="v3-j32-move-out" href={`/m/rent/utilities?run=${encodeURIComponent(item.runId)}`} data-testid="bills-correct-electricity">{c.correctElectricity}</Link> : null)}</li>)}</ul>
       <div className="v3-j32-actions">
         {electricityMissing ? <Link className="btn o" href="/m/rent/utilities" data-testid="bills-to-utilities">{c.toUtilities}</Link> : null}
         <Link className="btn txt" href={view.excluded.length === 1 ? `/m/leases/${view.excluded[0].leaseId}` : "/m/leases"} data-testid="bills-to-lease">{c.toLease}</Link>
@@ -193,6 +196,8 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, mov
               ? <Link className="v3-j32-move-out" href={`/m/leases/${encodeURIComponent(row.leaseId)}?edit=moveout#lease-terms`} data-testid="bills-record-move-out">{recordMoveOutLabel(locale)}</Link> : null}
             {row.reason!=="deducted_from_deposit"&&row.parts.some(p=>p.state==="deducted_from_deposit")?<span className="v3-money-sub">{c.reasons.deducted_from_deposit}</span>:null}
             {phone ? <span className="v3-money-sub v3-j32-line" data-testid="bills-parts-line">{phone}</span> : null}
+            {row.parts.map((p, i) => p.reasonCode === "electricity_as_registered" && p.amountMinor !== null ? <span key={i} className="v3-money-sub v3-j32-note" data-testid="bills-as-registered">{fill(c.daysAsRegistered,
+              { start: md(p.periodStart), end: md(p.periodEnd), amount: money(p.amountMinor, row.currency) })}</span> : null)}
           </>;
           const tds = <>
             {cells.map(x => <td key={x.kind} data-label={head[x.kind]} data-kind={x.kind} data-cell={x.cell.display}

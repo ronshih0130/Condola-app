@@ -119,6 +119,7 @@ export function ExpenseV4({ session, row, view, left, said, reportedHeld, ownerB
     {undecided && repair && can(session, "tickets.update") ? <Link className="b4-btn" href={`/m/tickets/${row.ticket_id}`}>{repair}</Link> : null}
     {canApprove && differs !== null && !errorSays ? <div className="b4-note warn" data-testid="expense-differs"><p>{t("i_cost_differs", { draft: money(row.amount_minor), saved: money(differs) })}</p></div> : null}
     {canApprove && !undecided && differs === null ? approve("b4-btn pri") : null}
+    {editable && row.on_issued && !reported ? <p className="b4-m" data-testid="expense-issued">{t("i_expense_issued_hint")}</p> : null}
     {editable ? <div className="b4-row">{canApprove && !undecided && differs !== null ? <>{change("b4-btn pri")}{approve("b4-lk")}</> : change("b4-lk")}{voids ? <Link className="b4-lk" href={`${here}?void=1`} data-testid="expense-void-open">{t("i_expense_void")}</Link> : null}</div> : null}
     {said.history.length ? <section data-testid="expense-history"><h2 className="b4-h2">{cc.history}</h2><ul className="b4-list">{said.history.map((text, n) => <li key={n}>{text}</li>)}</ul></section> : null}
   </section></div>

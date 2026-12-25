@@ -11,6 +11,7 @@ import { Cell, RfTable } from "@/components/rf";
 import { PageHeader } from "@/components/ui";
 import { moneyLabel } from "@/server/format";
 import { taipeiToday } from "@/server/money";
+import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
 import { rentRoll } from "@/server/queries";
 import { manualRemindersEnabled } from "@/server/manual-reminders";
 import { displaySampleName } from "@/server/sandbox-data";
@@ -89,9 +90,10 @@ export default async function RentPage({ searchParams }: { searchParams: Promise
               const received = Number(row.received);
               let status = t("i_unpaid");
               let chip = "bad";
-              if (balance <= 0 && (received > 0 || due > 0)) {
-                status = t("i_paid_up");
-                chip = "ok";
+              const settled = Number(row.settled) > 0;
+              if (balance <= 0 && (received > 0 || due > 0 || settled)) {
+                status = settled ? moneyPageCopy(session.locale).settled : t("i_paid_up");
+                chip = settled ? "" : "ok";
               } else if (row.reported && balance > 0) {
                 status = t("i_tenant_reported");
                 chip = "warn";
