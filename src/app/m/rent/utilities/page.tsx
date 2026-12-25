@@ -30,7 +30,7 @@ import { actionRecordTaipowerBill } from "@/server/taipower-action";
 import { ElectricityFields, type FieldValues, type SplitKind } from "@/components/v3/m/utilities/electricity-fields";
 import { againCopy } from "@/i18n/lanes/brand-v3-electricity-again";
 import { ReadingOverlap, ReadingRefusal, readingRefusal } from "@/components/v3/m/utilities/reading-refusal";
-import { fill, readingCopy, readingMonth } from "@/i18n/lanes/brand-v3-reading";
+import { fill, readingCopy, readingMonth, roomPricesNote } from "@/i18n/lanes/brand-v3-reading";
 import { readingView } from "@/server/utility-last-reading";
 import { electricityReview, openElectricity, typedElectricity } from "@/server/utility-correction";
 import { takenDays } from "@/server/utility-taken-days";
@@ -193,13 +193,17 @@ export default async function UtilityPostingPage({
     return { space, last, kwh: String(saved?.kwh ?? prior?.usage ?? ""),
       prev: readingValue(saved?.previousKwh ?? prior?.previousKwh ?? before?.previousKwh ?? (registration || last?.blank ? null : last?.kwh)), curr: readingValue(saved?.currentKwh ?? prior?.currentKwh ?? before?.currentKwh) };
   });
+  // 3.0: one price counts for every room of the registration, so rooms with other saved prices are named.
+  const pricesNote = (price?: number) => (v3 && selected ? roomPricesNote(session.locale, selected.spaces.filter((space) => formSpaces.some((row) => row.space_id === space.space_id)), price) : null);
+  const prices = pricesNote();
   const head = selected ? <>
           <div className="row wrap" data-testid="utility-method" style={{ gap: 16, alignItems: "center", background: "#F6EEE6", borderRadius: 10, padding: "10px 14px" }}>
             <span>{t("i_split")}：<b>{methodLabel(t, formSpaces[0]?.method ?? null)}</b></span>
             <span className="row" style={{ gap: 16, alignItems: "center" }}><span style={{ whiteSpace: "nowrap" }}>{t("i_rate")}：<b>NT$</b></span>
-              <input className="inp" name="rate" data-testid="utility-rate" inputMode="decimal" defaultValue={reading?.rate ?? (registration ? String(registration.rateMajor) : kept?.rateMajor != null ? String(kept.rateMajor) : selected.rate)} style={{ maxWidth: 120 }} /></span>
+              <input className="inp" name="rate" data-testid="utility-rate" aria-describedby={prices ? "utility-prices" : undefined} inputMode="decimal" defaultValue={reading?.rate ?? (registration ? String(registration.rateMajor) : kept?.rateMajor != null ? String(kept.rateMajor) : selected.rate)} style={{ maxWidth: 120 }} /></span>
             <Link href={`/m/properties/${selected.propertyId}/edit`} style={{ marginLeft: "auto" }}>{t("i_utility_settings")}</Link>
           </div>
+          {prices ? <p id="utility-prices" className="alert warn" data-testid="utility-prices" style={{ marginTop: 12 }}>{prices}</p> : null}
           <h3 style={{ marginTop: 16 }}>{t("i_utility_section_bill")}</h3>
           {taipower && !correctionDetail ? taipower.payer ? (
             <p data-testid="taipower-answer">{tc.question} <b>{tc[taipower.payer]}</b></p>
@@ -398,6 +402,7 @@ export default async function UtilityPostingPage({
                   {overlaps ? <ReadingOverlap locale={session.locale} label={line.space_label} months={overlaps} /> : null}
                 </Fragment>;
               })}
+              {prices ? <p className="alert warn" data-testid="utility-prices-confirm">{pricesNote(detail.rateMajor)}</p> : null}
               <UtilityConfirmForm
                 runId={detail.run.id}
                 review={review?.id ?? (v3 ? detail.review : undefined)}

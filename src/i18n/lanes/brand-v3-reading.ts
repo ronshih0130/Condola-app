@@ -26,6 +26,10 @@ const zh = {
   filledOther: "已帶入上次登記的本期度數。租客已不同，請確認是否為本期開始時的度數。",
   source: "上次登記：{month}，{kwh} 度",
   differs: "上期度數與上次登記不同，這期帳單不會接續上次的度數。",
+  // One registration has one price. {rooms} names rooms with their saved price: beside the field every one, before 確認登記電費 those with another price than {price}.
+  prices: "這一戶各房間儲存的每度電價不同：{rooms}。登記時，這次登記的所有房間都以上方的電價計算。",
+  pricesConfirm: "這次登記的所有房間都以每度 {price} 元計算。以下房間儲存的電價不同：{rooms}。",
+  roomPrice: "{room} {price} 元", roomNoPrice: "{room} 尚未設定",
   // MGT-219-AC5: {other} is a month, earlier or later, whose readings overlap these. One sentence per month.
   overlaps: "度數與{other}的電費有部分重疊。",
   overlapsCheck: "如果更換過電表，且度數正確，即可繼續。如果沒有更換，請核對兩個月的度數；如果都正確，請先聯絡租多啦，以免重複收費。",
@@ -62,6 +66,9 @@ const en: typeof zh = {
   filledOther: "Filled in from the last registered reading. The tenant is different now, so check that this was the reading at the start of this month.",
   source: "Last registered: {month}, {kwh} kWh",
   differs: "This differs from the last registered reading, so this bill won't continue from it.",
+  prices: "The rooms of this unit have different saved prices per kWh: {rooms}. This registration charges all of its rooms the price above.",
+  pricesConfirm: "This registration charges all of its rooms NT${price} per kWh. These rooms have another saved price: {rooms}.",
+  roomPrice: "{room} NT${price}", roomNoPrice: "{room} not set",
   overlaps: "These readings partially overlap those registered for {other}.",
   overlapsCheck: "If the meter was replaced and the readings are correct, you can continue. If it wasn't, check the readings of both months. If both are correct, contact Condola support first, so that nothing is charged twice.",
   order: "{other} is already registered from the same previous reading. Confirming would charge the same electricity twice.",
@@ -86,3 +93,12 @@ export const readingCopy = (locale: Locale): ReadingCopy => locale === "en" ? en
 export const readingMonth = (month: string, locale: Locale) => month.includes("/") ? periodName(periodOf(month), locale) : locale === "en"
   ? new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${month}-01T00:00:00Z`))
   : `${month.slice(0, 4)} 年 ${Number(month.slice(5, 7))} 月`;
+
+/** 電費登記 charges every room it reads one price. Null when their saved prices are the same; an empty one beside a price is another one.
+ * 平均分攤 splits the bill and has no price. `price`: what the 試算 used, once it is fixed. */
+export function roomPricesNote(locale: Locale, spaces: { space_label: string; method: string | null; rate: string | null }[], price?: number): string | null {
+  const c = readingCopy(locale), rooms = spaces.filter(space => space.method !== "even").map(space => ({ room: space.space_label, saved: space.rate === null ? null : Number(space.rate) }));
+  if (new Set(rooms.map(({ saved }) => saved)).size < 2) return null;
+  const named = rooms.filter(({ saved }) => price === undefined || saved !== price).map(({ room, saved }) => saved === null ? put(c.roomNoPrice, { room }) : put(c.roomPrice, { room, price: String(saved) }));
+  return put(price === undefined ? c.prices : c.pricesConfirm, { rooms: named.join(locale === "en" ? ", " : "、"), ...(price !== undefined && { price: String(price) }) });
+}
