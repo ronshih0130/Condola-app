@@ -608,6 +608,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-room-page .b4-facts > div { padding-block:8px; }
 .b4.b4.b4.b4 .b4-room-go { display:flex; flex-wrap:wrap; align-items:center; gap:4px 20px; margin-top:4px; }
 .b4.b4.b4.b4 .b4-room-go > .btn { display:inline-flex; align-items:center; justify-content:center; min-height:44px; padding:0 16px; border:1px solid var(--c-primary); border-radius:var(--r-btn); background:var(--c-primary); color:var(--c-on-primary); font-size:1rem; font-weight:600; }
+.b4.b4.b4.b4 .b4-room-next > .b4-room-go > .btn { border-color:var(--c-line-2); background:var(--c-surface); color:var(--c-text); }
 .b4.b4.b4.b4 .b4-room-facts { min-width:0; }
 .b4.b4.b4.b4 .b4-room-page > .b4-fold { margin-top:12px; }
 .b4.b4.b4.b4 .b4-room-facts > .b4-h2 { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:44px; margin:0 0 4px; }

@@ -87,7 +87,7 @@ test("PLT-59 AC1-AC5 approved card states omit password, escape text and require
  assert.doesNotMatch(escaped,/<script>/);
 });
 const script = readFileSync("public/line-bootstrap.js","utf8");
-function browser(state = "code", requiresTotp = false, error: { error: string; company?: string } = { error: "code_wrong" }) {
+function browser(state = "code", requiresTotp = false, error: { error: string; company?: string; linked?: true } = { error: "code_wrong" }) {
  let now = 1000; const calls: Record<string,string>[] = []; let tick = () => {};
  const emailCode = { value:"", oninput:()=>{} }, consent = { checked:false,onchange:()=>{} }, secondFactor = { value:"",oninput:()=>{} };
  const portalConsent = { checked:false,onchange:()=>{} };
@@ -263,6 +263,22 @@ test("PLT-59-AC7 after the right code the card says that this Email can't join h
   assert.equal(b.status.textContent, expected);
   assert.equal(b.status.hidden, false);
   assert.deepEqual(others.map(part => part.hidden), [n === 0, n === 0]);
+ }
+});
+
+test("PLT-76-AC13 a colleague's LINE: with another Email the way to Email stays, else only the company's name", async () => {
+ const said = { ...lineTenantCopy("zh-TW"), cannotJoin: "cannot {company}", staffAccount: "account {company}", staffLine: "line {company}", staffLinked: "other Email" };
+ for (const [error, expected, way] of [
+  [{ error: "staff_line", company: "公司", linked: true }, "other Email", true],
+  [{ error: "staff_line", company: "公司" }, "line 公司", false],
+  [{ error: "staff_account", company: "公司" }, "account 公司", false],
+ ] as const) {
+  const b = browser("code", false, error), email = { id: "line-email-way", hidden: true }, other = { hidden: false };
+  Object.assign(b.status, { dataset: said, parentElement: { children: [other, email, b.status] } });
+  b.emailCode.value = "123456"; b.consent.checked = b.portalConsent.checked = true;
+  await b.form.onsubmit({ preventDefault() {} });
+  assert.equal(b.status.textContent, expected);
+  assert.deepEqual([other.hidden, email.hidden], [true, !way]);
  }
 });
 

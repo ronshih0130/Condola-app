@@ -18,8 +18,8 @@ function Blocked({ blocked }: { blocked: NonNullable<MoveOutFacts["blocked"]> })
 }
 
 /** MGT-202: record, correct or remove the day the tenant moves out, inside 租約條件. The server checks everything again. */
-export function MoveOutForm({ leaseId, facts: initial, idempotencyKey, action }: {
-  leaseId: string; facts: MoveOutFacts; idempotencyKey: string; action: typeof actionSaveMoveOutDate;
+export function MoveOutForm({ leaseId, facts: initial, settlementOn, idempotencyKey, action }: {
+  leaseId: string; facts: MoveOutFacts; settlementOn: boolean; idempotencyKey: string; action: typeof actionSaveMoveOutDate;
 }) {
   const [facts, setFacts] = useState(initial);
   const [day, setDay] = useState(initial.day ?? initial.planned ?? "");
@@ -82,7 +82,7 @@ export function MoveOutForm({ leaseId, facts: initial, idempotencyKey, action }:
         {problem && <p className="alert bad" role="alert" id="mgt202-day-error">{problem === "invalid" ? t("i_date_invalid") : copy[problem]}</p>}</div>
     </>}
     <div className="v3-move-out-effects" aria-live="polite" data-testid="mgt202-effects">{lines.map(line => {
-      const text = moveOutLineText(line, facts);
+      const text = moveOutLineText(line, facts, settlementOn);
       return <p key={text}>{text}</p>;
     })}</div>
     <div className="fg"><label className="f" htmlFor="mgt202-reason">{correcting ? copy.reason : copy.note}</label>

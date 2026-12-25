@@ -14,7 +14,7 @@ const ids = (items: readonly { id: string }[]) => items.map(item => item.id);
 const labels = (items: readonly { key: string }[]) => items.map(item => navLabel(item.key, "zh-TW"));
 const propertyLinks = ["/m/properties", "/m/units", "/m/tenants", "/m/owners", "/m/archive"];
 const moneyLinks = ["/m/rent", "/m/payments", "/m/bank", "/m/statements", "/m/expenses", "/m/reports", "/m/close"];
-const settingsLinks = ["/m/settings", "/m/team", "/m/roles", "/m/notify", "/m/audit", "/m/upgrade", "/m/import", "/m/account"];
+const settingsLinks = ["/m/settings", "/m/team", "/m/roles", "/m/notify", "/m/audit", "/m/import", "/m/account"];
 
 for (const role of ["admin", "manager", "accountant", "maintenance"] as const) {
   test(`MGT-47-AC1/AC3/AC4, MGT-48-AC5, MGT-49-AC5: ${role} exact areas, sub-links and tabs`, () => {
