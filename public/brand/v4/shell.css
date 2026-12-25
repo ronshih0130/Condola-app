@@ -746,6 +746,8 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-owner .fg .hint { margin-top:8px; padding:14px; border-radius:var(--r-md); background:var(--c-warning-soft); color:var(--c-text)!important; font-weight:400!important; font-size:1rem!important; }
 .b4.b4.b4.b4 .b4-owner .empty-state { display:grid; justify-items:start; gap:12px; max-width:none; margin:0; padding:0; text-align:start; }
 .b4.b4.b4.b4 .b4-owner .empty-state > :not(.es-primary) { margin:0; text-align:start; }
+.b4.b4.b4.b4 .b4-owner [data-testid="owner-open-rent"] { display:grid; gap:8px; }
+.b4.b4.b4.b4 .b4-owner .b4-note.danger { background:var(--c-danger-soft); }
 .b4.b4.b4.b4 .b4-tenant .b4-tenant-edit .v3-invite-inline { justify-content:flex-start; justify-items:start; text-align:left; }
 .b4.b4.b4.b4 .b4-tenant .v3-tenant-reminders { margin:4px 0 0; padding:0; border:0; font-size:.875rem; }
 /* 租客: the list of 租約 and the frame of one lease, without tabs */

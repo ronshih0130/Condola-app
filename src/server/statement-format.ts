@@ -1,4 +1,5 @@
 import { makeT, type Locale } from "@/i18n";
+import { feeReturnedName } from "@/i18n/lanes/brand-v3-settled-report";
 import { addDays } from "./money";
 import { validIsoDate } from "./monthly-billing-rules";
 import { CALC_S3_POLICY } from "./statement-offsets";
@@ -81,7 +82,7 @@ export function s3StatementRows(row: StatementFigures<ExactMinor> & {
     ["company_rent", "i_charge_rent", row.rent],
     ["other_income", "i_stmt_collected_charges", row.other],
     ["direct_rent", "i_stmt_direct_rent", row.directRent ?? 0],
-    ["management_fee", "i_fee", row.fee],
+    ["management_fee", exactMinor(row.fee) < BigInt(0) ? null : "i_fee", row.fee],
     ["expenses", "i_stmt_advances", row.expenses],
     ["prepay_draws", "i_stmt_prepay_draws", row.prepayDraws ?? 0],
     ["payouts", "i_payouts", row.payouts],
@@ -90,7 +91,7 @@ export function s3StatementRows(row: StatementFigures<ExactMinor> & {
   return rows.flatMap(([key, label, value]) => {
     const affectsBalance = key !== "direct_rent" && key !== "prepay_draws";
     if ((!affectsBalance || key === "other_income") && exactMinor(value) === BigInt(0)) return [];
-    return [{ key, label: t(label), amount: statementSignedMoney(shownMinor(key, value), row.currency, locale), affectsBalance }];
+    return [{ key, label: label ? t(label) : feeReturnedName(locale), amount: statementSignedMoney(shownMinor(key, value), row.currency, locale), affectsBalance }];
   });
 }
 

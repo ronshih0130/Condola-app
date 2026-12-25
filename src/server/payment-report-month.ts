@@ -17,12 +17,14 @@ export const paymentTurnDaySql = (payment: string) => `coalesce(${payment}.bill_
 export const paymentReportMonthSql = (org: string, property: string, currency: string, day: string) =>
   `app.payment_report_month(${org}, ${property}, ${currency}::text, ${day})`;
 
-/** This ownership row is of someone who had the property on the day of a payment or expense that counts in month `start`, also when they no longer have it. */
-export const latePaymentOwnerSql = (ownership: string, start: string) => `EXISTS (SELECT 1 FROM (
+/** This ownership row is of someone who had the property on the day of a payment or expense that counts in month `start`, also when they no longer have it.
+ * MGT-236: or for whom a sent move-out settlement counts in that month. */
+export const latePaymentOwnerSql = (ownership: string, start: string) => `(EXISTS (SELECT 1 FROM (
     SELECT p.org_id, p.property_id, p.paid_on AS day FROM public.payments p WHERE p.report_month=${start} AND p.status='confirmed'
     UNION ALL SELECT e.org_id, e.property_id, e.incurred_on FROM public.expenses e WHERE e.report_month=${start} AND e.status IN ('approved','posted') AND e.bill_to='owner'
   ) late WHERE late.org_id=${ownership}.org_id AND late.property_id=${ownership}.property_id
-    AND ${ownership}.owner_contact_id IN (SELECT app.property_owners_on(late.org_id, late.property_id, late.day)))`;
+    AND ${ownership}.owner_contact_id IN (SELECT app.property_owners_on(late.org_id, late.property_id, late.day)))
+    OR app.deposit_counts_in(${ownership}.org_id, ${ownership}.property_id, ${ownership}.owner_contact_id, ${start}))`;
 
 /** The ownership covers this month: the owner is on its report list. The rule of the first report asks the same function. */
 export const ownedInMonthSql = (ownership: string, start: string) => `app.owned_in_month(${ownership}.effective_from, ${ownership}.effective_to, ${start})`;

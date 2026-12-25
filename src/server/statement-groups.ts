@@ -1,10 +1,12 @@
 import { chargeKey, expenseCategoryKey } from "@/components/ui";
 import { makeT, type Locale } from "@/i18n";
 import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
+import { feeReturnedName, feeReturnedText, settledName, type SettledLine } from "@/i18n/lanes/brand-v3-settled-report";
 import { correctionRow, withCorrectionRow, type CorrectionNote } from "./correction-notes";
 import { percentText } from "./owner-fee-rules";
 import type { StatementCalculation } from "./statement-calculation";
-import { costName, isS3Statement } from "./statement-format";
+import { costName, isS3Statement, statementSignedMoney } from "./statement-format";
+import { settledLines } from "./statement-settled";
 
 export { withCorrectionRow };
 
@@ -16,22 +18,28 @@ export function chargeName(line: { charge_type?: string; description: string }, 
 }
 
 /** One row below the total. `date` is the day of a cost, `under` a sentence that explains the row. */
-export type StatementRow = { line_type: string; description: string | null; amount: string; date?: string | null; under?: string;
+export type StatementRow = SettledLine & { line_type: string; description: string | null; amount: string; date?: string | null; under?: string;
   /** MGT-198-AC8h: a correction of an earlier report. All of them become one row. */ correction?: CorrectionNote; due?: string;
   /** MGT-218-AC3: only the owner's part of a cost that is split. */ ownerPart?: boolean };
 /** How the report's own fee was set: as stored for an issued report, as calculated for a preview. */
 export type StatementTerms = { calculationPolicy?: string | null; feeKind?: string | null; feePercentBp?: string | null; currency?: string;
-  /** MGT-213-AC5: less than the full fee was deducted. Null when the report did not store it. */ feeLimited?: boolean | null };
-type Calculated = Pick<StatementCalculation, "propertyAmounts" | "fee" | "rule" | "expenses" | "corrections">;
+  /** MGT-213-AC5: less than the full fee was deducted. Null when the report did not store it. */ feeLimited?: boolean | null;
+  /** MGT-236-AC15: what came back of an earlier fee that had other terms. */ feeReturned?: string | null };
+type Calculated = Pick<StatementCalculation, "propertyAmounts" | "fee" | "rule" | "expenses" | "corrections" | "settled">;
 
 /** The rows a report is issued with. The preview takes them from here too, so staff check what the owner will see. */
 export function statementLines(calc: Calculated) {
   const lines: Array<{ line_type: "rent" | "other_income" | "management_fee" | "expense"; description: string; amount: string;
-    property_id: string | null; expense_id?: string; receipt_file_id?: string | null; date?: string; difference_id?: string; due?: string; correction?: CorrectionNote; ownerPart?: true }> = [];
+    property_id: string | null; expense_id?: string; receipt_file_id?: string | null; date?: string; difference_id?: string; due?: string; correction?: CorrectionNote; ownerPart?: true } & SettledLine> = [];
+  // MGT-236-AC7: what a move-out settlement adds has a row of its own.
+  const settled = settledLines(calc.settled ?? []), apart = (id: string, kind: string) => settled.reduce((sum, row) => row.property_id === id && row.settled === kind ? sum + row.amount : sum, BigInt(0));
   for (const b of calc.propertyAmounts) {
-    if (b.rent) lines.push({ line_type: "rent", property_id: b.propertyId, description: b.name, amount: String(b.rent) });
-    if (b.utility) lines.push({ line_type: "other_income", property_id: b.propertyId, description: "電費", amount: String(b.utility) });
-    if (b.other) lines.push({ line_type: "other_income", property_id: b.propertyId, description: b.name, amount: String(b.other) });
+    const rent = b.rent - apart(b.propertyId, "rent"), utility = b.utility - apart(b.propertyId, "utility"), other = b.other - apart(b.propertyId, "other");
+    if (rent) lines.push({ line_type: "rent", property_id: b.propertyId, description: b.name, amount: String(rent) });
+    if (utility) lines.push({ line_type: "other_income", property_id: b.propertyId, description: "電費", amount: String(utility) });
+    if (other) lines.push({ line_type: "other_income", property_id: b.propertyId, description: b.name, amount: String(other) });
+    for (const row of settled) if (row.property_id === b.propertyId)
+      lines.push({ line_type: row.settled === "rent" ? "rent" : "other_income", property_id: b.propertyId, description: b.name, amount: String(row.amount), settled: row.settled, month: row.month });
   }
   if (calc.fee) lines.push({ line_type: "management_fee", property_id: null, description: calc.rule?.name ?? "fee", amount: String(calc.fee) });
   for (const e of calc.expenses) {
@@ -56,10 +64,10 @@ export function statementLines(calc: Calculated) {
 }
 
 /** The terms of a preview, as issuing would store them. */
-export const calculatedTerms = (calc: Pick<StatementCalculation, "calculationPolicy" | "rule" | "feeOffset" | "currency">): StatementTerms => ({
+export const calculatedTerms = (calc: Pick<StatementCalculation, "calculationPolicy" | "rule" | "feeOffset" | "currency" | "feeReturned">): StatementTerms => ({
   currency: calc.currency,
   calculationPolicy: calc.calculationPolicy, feeKind: calc.rule?.kind, feePercentBp: calc.rule?.percent_bp?.toString(),
-  feeLimited: calc.feeOffset.applied < calc.feeOffset.assessed,
+  feeLimited: calc.feeOffset.applied < calc.feeOffset.assessed, feeReturned: calc.feeReturned,
 });
 
 /** The older calculations call two lines of the sum something else than the headings below it. With headings both have the same name. */
@@ -73,11 +81,20 @@ const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
  */
 export function statementGroups(lines: readonly StatementRow[], terms: StatementTerms, locale: Locale) {
   const t = makeT(locale), fee = ownerFeeCopy(locale);
+  // MGT-236-AC15. With a fixed fee of 0 there is no fee of this report's own: nothing but what comes back.
+  const returned = BigInt(terms.feeReturned ?? "0"), back = returned ? statementSignedMoney(returned, terms.currency ?? "TWD", locale) : null;
+  const onlyBack = (line: StatementRow) => back !== null && (!terms.feeKind || terms.feeKind === "fixed") && BigInt(line.amount) + returned === BigInt(0);
   const label = (line: StatementRow) => {
+    const named = settledName(line, locale);
+    if (named) return named;
     const { line_type, description } = line;
     const text = description?.trim() ?? "";
     if (line_type === "management_fee") {
-      if (terms.feeKind === "percent" && /^\d+$/.test(terms.feePercentBp ?? "")) return fee.ofRent.replace("{n}", percentText(Number(terms.feePercentBp)));
+      if (terms.feeKind === "percent" && /^\d+$/.test(terms.feePercentBp ?? "")) {
+        const percent = percentText(Number(terms.feePercentBp));
+        return back ? feeReturnedText(back, percent, locale) : fee.ofRent.replace("{n}", percent);
+      }
+      if (onlyBack(line)) return feeReturnedName(locale);
       if (terms.feeKind === "fixed") return fee.fixed;
       // A minimum or a mixed fee has no adopted words: it keeps the name of its rule.
       return text && text !== "fee" ? text : t("i_fee");
@@ -90,13 +107,18 @@ export function statementGroups(lines: readonly StatementRow[], terms: Statement
   const groups = [
     ["rent", t("i_charge_rent")],
     ["other_income", t(isS3Statement(terms.calculationPolicy) ? "i_stmt_collected_charges" : "i_other_income")],
-    ["management_fee", t("i_fee")],
+    ["management_fee", lines.reduce((sum, line) => line.line_type === "management_fee" ? sum + BigInt(line.amount) : sum, BigInt(0)) < BigInt(0) ? feeReturnedName(locale) : t("i_fee")],
     ["expense", t("i_stmt_advances")],
   ] as const;
-  // MGT-213-AC5: a fee of which nothing was deducted has no stored row. It still stands there, with the reason.
-  const all = terms.feeLimited && !lines.some(line => line.line_type === "management_fee")
+  // MGT-213-AC5: a fee of which nothing was deducted has no stored row. It still stands there, with the reason. MGT-236-AC15: so does one
+  // that is 0 because as much comes back as is charged.
+  const all = (terms.feeLimited || back) && !lines.some(line => line.line_type === "management_fee")
     ? [...lines, { line_type: "management_fee", description: null, amount: "0" }] : lines;
-  const under = (line: StatementRow) => line.under ?? (line.line_type === "management_fee" && terms.feeLimited ? fee.limited : undefined);
+  const under = (line: StatementRow) => {
+    if (line.under || line.line_type !== "management_fee") return line.under;
+    const less = back && terms.feeKind !== "percent" && !onlyBack(line) ? feeReturnedText(back, null, locale) : "";
+    return [less, terms.feeLimited ? fee.limited : ""].filter(Boolean).join(locale === "en" ? ". " : "。") || undefined;
+  };
   return groups.flatMap(([key, heading]) => {
     const rows: Array<{ label: string; date: string | null; amount: string; under?: string; notes?: string[] }> = all
       .filter(line => line.line_type === key && !line.correction && (key !== "expense" || BigInt(line.amount) !== BigInt(0)))

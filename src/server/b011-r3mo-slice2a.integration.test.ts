@@ -47,8 +47,10 @@ test('MGT-168-AC5/AC6 cancel, draft evidence release, immutable sent history, pr
  const settlementId=opened.settlementId;let revision=opened.revision;
  const target=()=>({leaseId,settlementId,requestId:randomUUID(),expectedRevision:revision});
  assert.equal(reason(await run({action:'edit',form:{...target(),op:'cancel_correction'}})),'state');
- const added=await run({action:'edit',form:{...target(),op:'save_line',category:'Cleaning',amountMinor:'10'}});
+ const added=await run({action:'edit',form:{...target(),op:'save_line',category:'Cleaning',amountMinor:'10',ownerPart:'company'}});
  assert.ok(added.ok&&'revision' in added&&added.revision);revision=added.revision;
+ // Spec-Change: MGT-236-AC3, AC11: before sending, staff say who holds the deposit and what a typed deduction is for.
+ const kept=await run({action:'edit',form:{...target(),op:'set_keeper',keeper:'company'}}); assert.ok(kept.ok&&'revision' in kept&&kept.revision); revision=kept.revision;
  const bytes=Buffer.from('%PDF-proof');const objects=new Map<string,Uint8Array>();
  const storage={seal:async(path:string,data:Uint8Array)=>{objects.set(path,data);},read:async(path:string)=>{const data=objects.get(path);assert.ok(data);return data;}};
  assert.ok('lineId' in added&&added.lineId);

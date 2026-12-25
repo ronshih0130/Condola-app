@@ -17,6 +17,11 @@ html[data-brand="v2"][data-brand-v3] .v3-topup-kv span { color:var(--c-text-2); 
 html[data-brand="v2"][data-brand-v3] .v3-topup-sum { padding-top:10px; border-top:1px solid var(--c-divider); overflow-wrap:anywhere; }
 html[data-brand="v2"][data-brand-v3] .v3-topup-entries { list-style:none; padding:0; display:grid; gap:4px; }
 html[data-brand="v2"][data-brand-v3] .v3-topup-entries li { display:flex; justify-content:space-between; gap:12px; padding:6px 0; border-bottom:1px solid var(--c-divider); }
+/* MGT-236-AC14: a voided entry, and the way to void one, on their own line under it. */
+html[data-brand="v2"][data-brand-v3] .v3-topup-entries li:has(.v3-topup-void,.v3-topup-voided) { flex-wrap:wrap; }
+html[data-brand="v2"][data-brand-v3] .v3-topup-entries :is(.v3-topup-void,.v3-topup-voided) { flex-basis:100%; }
+html[data-brand="v2"][data-brand-v3] .v3-topup-void { justify-content:flex-start; text-align:left; padding-inline:0; min-height:44px; }
+html[data-brand="v2"][data-brand-v3] .v3-topup-voided { margin:0; color:var(--c-text-2); font-size:.9em; overflow-wrap:anywhere; }
 html[data-brand="v2"][data-brand-v3] .v3-topup .btn { min-height:44px; min-width:44px; }
 html[data-brand="v2"][data-brand-v3] .v3-topup-record { justify-self:start; margin-top:6px; }
 html[data-brand="v2"][data-brand-v3] .v3-topup-layer { position:fixed; inset:0; z-index:60; display:grid; place-items:center; }
@@ -30,6 +35,7 @@ html[data-brand="v2"][data-brand-v3] .v3-topup-field { display:grid; gap:4px; fo
 html[data-brand="v2"][data-brand-v3] .v3-topup-field input { min-height:44px; font:inherit; font-weight:400; font-size:1rem; padding:8px 12px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); color:var(--c-text); }
 html[data-brand="v2"][data-brand-v3] .v3-topup-field input:focus-visible { outline:2px solid var(--c-focus); outline-offset:1px; }
 html[data-brand="v2"][data-brand-v3] .v3-topup-warn { margin:0; padding:10px 14px; border-radius:var(--r-md); background:var(--c-warning-soft); color:var(--c-text); }
+html[data-brand="v2"][data-brand-v3] .v3-topup-sheet .v3-proxy-note { margin:0; padding:12px; border-radius:var(--r-md); background:var(--c-info-soft); color:var(--c-text); }
 html[data-brand="v2"][data-brand-v3] .v3-topup-fail { margin:0; color:var(--c-text); font-weight:600; }
 /* The two message regions stay mounted (live regions announce text changes); empty, they leave the grid flow. */
 html[data-brand="v2"][data-brand-v3] :is(.v3-topup-warn,.v3-topup-fail):empty { position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }

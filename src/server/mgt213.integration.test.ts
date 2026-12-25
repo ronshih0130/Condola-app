@@ -193,7 +193,7 @@ test("MGT-213-AC1: a Taipower bill the company pays is a cost with its date, and
     ["管理費", ["已確認租金的 10%", null, "100000"]], ["代墊", ["台電帳單", `${month}-28`, "600000"]]]);
 });
 
-test("MGT-213-AC1: a move-out settlement adds nothing to the report, before or after it is issued", async () => {
+test("MGT-213-AC1: a deduction for the company adds nothing to the report, before or after it is issued", async () => {
   await flag("deposit_settlement");
   const month = await monthsBack(3), f = await letHome("Synthetic leaving", month);
   await pay(f.lease, 10000, `${month}-05`);
@@ -203,9 +203,12 @@ test("MGT-213-AC1: a move-out settlement adds nothing to the report, before or a
     const opened = await openSettlement(staff, { requestId: randomUUID(), leaseId: f.lease });
     assert.ok(opened.ok, JSON.stringify(opened));
     const target = { leaseId: f.lease, settlementId: opened.settlementId };
-    const line = await addOrUpdateLine(staff, { ...target, requestId: randomUUID(), expectedRevision: opened.revision, op: "save_line", category: "Synthetic cleaning", amountMinor: "300000" });
+    const line = await addOrUpdateLine(staff, { ...target, requestId: randomUUID(), expectedRevision: opened.revision, op: "save_line", category: "Synthetic cleaning", amountMinor: "300000", ownerPart: "company" });
     assert.ok(line.ok, JSON.stringify(line));
-    const sent = await finalizeSettlement(staff, { ...target, requestId: randomUUID(), expectedReceiptSourceRevision: "1", expectedRevision: line.revision, expectedDepositMinor: "2000000", expectedTotalDeductionMinor: "300000", expectedLineCount: 1 });
+    // Spec-Change: MGT-236-AC3, AC11: before sending, staff say who holds the deposit and what a typed deduction is for.
+    const kept = await addOrUpdateLine(staff, { ...target, requestId: randomUUID(), expectedRevision: line.revision, op: "set_keeper", keeper: "company" });
+    assert.ok(kept.ok, JSON.stringify(kept));
+    const sent = await finalizeSettlement(staff, { ...target, requestId: randomUUID(), expectedReceiptSourceRevision: "1", expectedRevision: kept.revision, expectedDepositMinor: "2000000", expectedTotalDeductionMinor: "300000", expectedLineCount: 1 });
     assert.ok(sent.ok, JSON.stringify(sent));
   };
   await settle();

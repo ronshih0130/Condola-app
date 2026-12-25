@@ -29,6 +29,12 @@ test("one report: whose, one amount, then the lines that add up to it, and the w
   assert.match(text, /id="correct"/); assert.match(text, /依目前的繳款和支出產生第 2 版，第 1 版保留。/); assert.match(text, /500 字以內，屋主會看到。/); assert.equal(count(text, "<dialog"), 1); assert.doesNotMatch(text, /<dialog[^>]* open/);
   assert.match(page({ ledger: ledger(true, version(1), version(2, "電費記錯對象")) }), /更正原因：電費記錯對象.*產生第 3 版，先前的版本保留。|產生第 3 版，先前的版本保留。.*更正原因：電費記錯對象/);
 });
+test("a corrected move-out settlement: staff read the owner's own sentences and the row that comes from it (MGT-236)", () => {
+  const text = page({ row: { ...row, settledTaken: ["甲物件"], settledOpen: [{ property: "乙物件", rent: "300000", fee: true, taken: true }] }, lines: [{ line_type: "rent", description: "測試公寓", amount: "7200000", settled: "rent", month: "2026-11" }, ...lines.slice(1)] as Props["lines"] });
+  assert.equal(count(text, 'data-testid="statement-settled-note"'), 2); assert.match(text, /甲物件的退租結算已更正/); assert.match(text, /租金尚有 NT\$3,000 未扣回/); assert.match(text, /11 月租金（退租結算）/);
+  assert.doesNotMatch(page(), /statement-settled-note/);
+});
+
 test("who may not correct sees the versions, no button; an older calculation keeps its own table", () => {
   const read = page({ ledger: ledger(false) }); assert.match(read, /第 1 版/); assert.doesNotMatch(read, /report-correct-open|<dialog/);
   const old = page({ row: { ...row, calculationPolicy: null } as Props["row"] }); assert.match(old, /測試屋主，11 月月報<\/h1>/); assert.match(old, /data-testid="statement-document"/); assert.doesNotMatch(old, /report-amount/);

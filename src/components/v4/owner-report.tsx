@@ -6,6 +6,7 @@ import { makeT, translate, type Locale } from "@/i18n";
 import { brandV3OwnerReportCopy, brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { lateMoneyText } from "@/i18n/lanes/brand-v3-late-payment";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
+import { feeReturnedName, settledNotes } from "@/i18n/lanes/brand-v3-settled-report";
 import { brandV4OwnerCopy } from "@/i18n/lanes/brand-v4-owner";
 import { reportRepliesCopy } from "@/i18n/owner-finance-replies";
 import { ownerNetLedgerCopy } from "@/i18n/owner-net-ledger";
@@ -101,16 +102,16 @@ function One({ report, month, first, locale }: { report: Report; month: string; 
 export function Sum({ row, lines, opening, locale }: { row: Report["row"]; lines: StatementRow[]; opening: string | null; locale: Locale }) {
   const fees = statementGroups(lines, { ...row }, locale).find(group => group.key === "management_fee")?.rows ?? [];
   const under = (key: string): string[] => key === "opening" ? opening ? [opening] : [] : key === "management_fee" ? fees.flatMap(line => [fees.length > 1 ? `${line.label}，${statementSignedMoney(shownMinor("management_fee", line.amount), row.currency, locale)}` : line.label,
-    ...(line.under ?? "").split("\n"), ...(line.notes ?? [])]).filter(text => text && text !== makeT(locale)("i_fee")) : [];
+    ...(line.under ?? "").split("\n"), ...(line.notes ?? [])]).filter(text => text && text !== makeT(locale)("i_fee") && text !== feeReturnedName(locale)) : [];
   const shown = s3StatementRows(row, locale).filter(line => line.affectsBalance && !(line.key === "opening" && BigInt(row.opening) === BigInt(0)) && !(line.key === "payouts" && BigInt(row.payouts) === BigInt(0)));
   return <dl className="b4-facts b4-owner-lines" data-testid="statement-document" data-version-id={row.versionId ?? (row.versionNo === 1 ? "base" : undefined)} data-version-no={row.versionNo}>
     {shown.map(line => <div key={line.key} className={line.key === "closing" ? "tot" : undefined}><dt>{line.label}{under(line.key).map(text => <small key={text}>{text}</small>)}</dt><dd className="num">{line.amount}</dd></div>)}</dl>;
 }
-/** What a line above is made of. A single rent row only repeats it. */
+/** What a line above is made of. A single rent row only repeats it, unless it comes from a move-out settlement (MGT-236-AC7). */
 export function Below({ row, lines, locale }: { row: Report["row"]; lines: StatementRow[]; locale: Locale }) {
   const t = makeT(locale), signed = (minor: bigint | string) => statementSignedMoney(minor, row.currency, locale);
   const apart = s3StatementRows(row, locale).filter(line => !line.affectsBalance);
-  const groups = statementGroups(lines, { ...row }, locale).filter(group => group.key !== "management_fee" && !(group.key === "rent" && group.rows.length === 1 && !group.rows[0].under && !group.rows[0].notes?.length));
+  const groups = statementGroups(lines, { ...row }, locale).filter(group => group.key !== "management_fee" && !(group.key === "rent" && group.rows.length === 1 && !lines.some(line => line.line_type === "rent" && line.settled) && !group.rows[0].under && !group.rows[0].notes?.length));
   const section = (key: string, heading: string, rows: ReactNode) => <section key={key} data-testid="statement-group" data-group={key}><h2 className="b4-h2">{heading}</h2><ul className="b4-list">{rows}</ul></section>;
   return <>
     {apart.map(line => section(line.key, line.label, <li><div><span className="b4-m">{brandV4OwnerCopy(locale).direct}</span></div><b className="num">{line.amount}</b></li>))}
@@ -118,6 +119,7 @@ export function Below({ row, lines, locale }: { row: Report["row"]; lines: State
       {line.under ? <span className="b4-m">{line.under}</span> : null}{line.notes?.map((note, at) => <span className="b4-m" data-testid="statement-correction" key={at}>{note}</span>)}</div>
       <b className="num" data-testid="statement-line-amount">{signed(shownMinor(group.key, line.amount))}</b></li>)))}
     {row.deposit && BigInt(row.deposit) !== BigInt(0) ? <p className="b4-m">{t("i_deposit_separate", { amount: signed(row.deposit) })}</p> : null}
+    {settledNotes(row, signed, locale).map((text, index) => <p key={index} data-testid="statement-settled-note">{text}</p>)}
   </>;
 }
 
