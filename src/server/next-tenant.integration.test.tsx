@@ -18,8 +18,9 @@ import TenantPayPage from "../app/t/pay/page";
 import TenantRepairPage from "../app/t/repair/page";
 import { mgt202 } from "../i18n/lanes/brand-v3-mgt202";
 import { ENV_COOKIE, ORG_COOKIE, SESSION_COOKIE } from "../lib/cookie-names";
-import { mgt178Parts } from "../components/v3/m/properties/room-page";
+import { mgt178Parts, Mgt178RoomView } from "../components/v3/m/properties/room-page";
 import { readMgt178Model } from "../components/v3/m/properties/room-host";
+import { RoomV4 } from "../components/v4/room";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { setup, staff, web } from "./b005-s2b-test-fixture";
 import { actionRecordMoveOut } from "./b002-move-out-actions";
@@ -322,6 +323,29 @@ test("the other direction: the present tenant gets no notice and sees no name wh
     hidden.push((await lease(at, sent.contact, days(day, 1))).leaseId);
     await quiet("lease made");
   } finally { for (const key of keys) await query("UPDATE platform_settings SET value=jsonb_set(value,'{enabled}','false') WHERE key=$1", [key]); }
+});
+
+test("the room's page once the tenant has left (MGT-231), with and without somebody for the next lease: free, the former lease linked, one 「邀請租客」, no name in the other's row", async t => {
+  allowTestMail(t);
+  const at = await home(), now = await present(at, days(today, -9)), NAME = "接著入住的人";
+  const pages = async (moment: string, listed: boolean) => {
+    const read = await model(at); assert.equal(read.tenantLeft, true, moment);
+    for (const [look, View] of [["3.0", Mgt178RoomView], ["4.0", RoomV4]] as const) {
+      const where = `${moment}, ${look}`, page = (await shown(async () => <View model={read} locale="zh-TW" canAudit={false} />)).replaceAll("<!-- -->", "").replace(/<dialog[\s\S]*?<\/dialog>/g, "");
+      const start = page.indexOf('data-testid="next-tenant"'); assert.ok(start > 0, where);
+      const above = page.slice(0, start), part = page.slice(start, page.indexOf("</section>", start));
+      assert.ok(above.includes("此房間待出租。"), `${where}: free, on top`);
+      assert.ok(above.includes(`href="/m/leases/${now.lease}`), `${where}: the former lease is linked`);
+      assert.equal(page.split("mgt172-room-invite-open").length - 1, 1, `${where}: one 「邀請租客」`);
+      assert.ok(part.includes("mgt172-room-invite-open"), where);
+      assert.equal(part.includes(NAME), listed, where); assert.ok(!above.includes(NAME), `${where}: the next tenant only in their own part`);
+      for (const word of [PRESENT, CO, now.lease, ...now.people]) assert.ok(!part.includes(word), `${where}: ${word}`);
+      assert.ok(part.includes(listed ? "為其他租客建立租約" : ">建立租約</a>"), where);
+    }
+  };
+  await pages("nobody", false);
+  const sent = await invite(at, NAME); await pages("invited", true);
+  assert.equal((await web(sent)).ok, true); await pages("joined", true);
 });
 
 test("the person invited reads nothing about the present tenant: the mail, the invitation page, their pages and their own reads", async t => {
