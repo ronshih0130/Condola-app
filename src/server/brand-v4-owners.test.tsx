@@ -40,7 +40,7 @@ test("one owner: 「尚未加入」 only when that is known, the form only in it
   assert.match(not, /許淑惠尚未加入租多啦。/); for (const page of [joined, unknown]) assert.doesNotMatch(page, /尚未加入/);
   assert.ok(not.indexOf("INVITE") < not.indexOf("聯絡資料") && joined.indexOf("INVITE") > joined.indexOf("名下物件"));
   for (const page of [not, joined, unknown]) { assert.doesNotMatch(page, /FORM/); assert.match(page, /href="\/m\/owners\/o\?edit=1"/); assert.match(page, /href="\/m\/properties\/a"/); assert.equal(page.split("INVITE").length, 2); }
-  assert.match(one({ editing: true }), /<dialog.*FORM/s);
+  assert.match(one({ editing: true }), /<dialog[\s\S]*FORM/);
   assert.match(not, /\/m\/owners\/o\/billing/); assert.doesNotMatch(unknown, /\/billing/);
 });
 test("a phone that isn't a Taiwanese mobile number stays as stored", () => {
