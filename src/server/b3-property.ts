@@ -50,6 +50,7 @@ export const PROPERTY_SQL = `SELECT p.id::text,p.name,p.archived_at IS NOT NULL 
 // One row per rentable target, no pagination cap and no lease-party fan-out.
 // "rentedToday": the shared rule of every 「出租 x／y」. The lease of the row stays the selected one, also after its tenant has left.
 // Address belongs to property, floor to unit, owner to property, not to each room.
+// "OFFSET 0" under "tenantReady" looks each person up once per lease party; without it PostgreSQL goes through all contacts first.
 export const PROPERTY_ROOMS_SQL = `WITH targets AS (
  ${propertyTargetsSql("$1", "$2::uuid")}
 )
@@ -63,7 +64,7 @@ export const PROPERTY_ROOMS_SQL = `WITH targets AS (
    WHERE po.org_id=$1 AND po.property_id=p.id AND ${CURRENT_PRIMARY_OWNER_SQL}) AS "ownerReady",
  NULL::boolean AS "moneyReady",
  CASE WHEN EXISTS (SELECT 1 FROM leases l JOIN lease_parties lp ON lp.lease_id=l.id AND lp.org_id=l.org_id
-   JOIN contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id
+   CROSS JOIN LATERAL (SELECT c.is_tenant,c.archived_at FROM contacts c WHERE c.id=lp.contact_id AND c.org_id=lp.org_id OFFSET 0) c
    WHERE l.org_id=$1 AND l.property_id=p.id AND l.unit_id=t.unit_id
    AND ((t.kind='room' AND l.target_room_id=t.id) OR (t.kind='whole_unit' AND l.target_unit_id=t.id))
    AND l.status IN ('draft','pending_signature','active') AND lp.role IN ('primary','co_tenant')

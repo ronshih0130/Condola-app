@@ -89,13 +89,16 @@ export function billStatus(bill:Month|null, reports:boolean): MoneyMonthRowStatu
 export function roomFactsSql(o:Options) {
   // PROPERTY_ROOMS_SQL already resolves the record page's target, missing
   // fields and lease precedence. The outer property id is fixed SQL, not input.
+  // "leaseKey": under row security a cast from text inside "people" keeps PostgreSQL from finding a lease's people by its
+  // number; it then reads the whole company's for every room.
+  // "OFFSET 0" in "people" looks each person up once per lease party; without it PostgreSQL goes through all contacts first.
   const roomSql=PROPERTY_ROOMS_SQL.replaceAll("$2::uuid","p0.id");
   return `WITH facts AS MATERIALIZED (
     SELECT p0.id::text AS property,p0.name AS "propertyName",${propertyAddressDisplaySql("p0")} AS address,
       (SELECT c.display_name FROM property_owners po JOIN contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id
         WHERE po.org_id=$1 AND po.property_id=p0.id AND ${CURRENT_PRIMARY_OWNER_SQL}
         ORDER BY po.id LIMIT 1) AS owner,
-      f.*,p0.currency::text AS currency,
+      f.*,f."leaseId"::uuid AS "leaseKey",p0.currency::text AS currency,
       ${o.financial ? "(app.b135b_read_custodian($1,$4::uuid,$5::text,$6::uuid,'property',p0.id) @> '{\"status\":\"ok\",\"resolved\":null}'::jsonb)" : "false"} AS "moneyMissing",
       ${o.money ? "coalesce(l.rent_amount_minor,r.base_rent_minor,u.base_rent_minor)::text" : "NULL::text"} AS rent
     FROM properties p0 LEFT JOIN LATERAL (${roomSql}) f ON true
@@ -107,7 +110,7 @@ export function roomFactsSql(o:Options) {
   SELECT f.*,to_jsonb(b) AS bill,
     ${renew(o,'f."leaseId"','f."leaseStatus"','f."endDate"','f."renewalStatus"')} AS renewal,
     ${o.manage ? `(SELECT jsonb_agg(jsonb_build_object('id',c.id,'name',c.display_name) ORDER BY CASE lp.role WHEN 'primary' THEN 0 ELSE 1 END,lp.created_at,lp.id)
-      FROM lease_parties lp JOIN contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id WHERE lp.org_id=$1 AND lp.lease_id=f."leaseId"::uuid AND lp.role IN ('primary','co_tenant'))`:"NULL::jsonb"} AS people,
+      FROM lease_parties lp CROSS JOIN LATERAL (SELECT c.id,c.display_name FROM contacts c WHERE c.org_id=lp.org_id AND c.id=lp.contact_id OFFSET 0) c WHERE lp.org_id=$1 AND lp.lease_id=f."leaseKey" AND lp.role IN ('primary','co_tenant'))`:"NULL::jsonb"} AS people,
     ${o.invites ? `CASE WHEN f."leaseStatus" IS NULL AND f.id IS NOT NULL THEN
       (SELECT jsonb_agg(jsonb_build_object('state',i.state,'contactId',i.contact_id,'name',i.name,'inviteId',i.invitation_id,'invitedAt',i.invited_at,'joinedAt',i.joined_at)) FROM (${ROOM_INVITE_STATE_SQL.replaceAll("$2","f.id::uuid")}) i) END`:"NULL::jsonb"} AS invites,
     ${o.delivery ? rejectedSigningDeliverySql('f."leaseId"::uuid'):"false"} AS failed
@@ -178,7 +181,9 @@ export function tenantFactsSql(o:Options) {
     .replaceAll("$2::text","NULL::text").replaceAll("ILIKE $2","ILIKE NULL::text").replaceAll("$3::boolean",String(o.directory))
     .replaceAll("$4::boolean",String(o.phone)).replaceAll("$5::boolean","false").replaceAll("$6::boolean","false")
     .replaceAll("$7::text","NULL::text").replaceAll("$8::uuid","NULL::uuid").replace("LIMIT $9",`LIMIT ${bound}`);
-  return `WITH base AS MATERIALIZED (${base})
+  // "contactKey": under row security a cast from text inside "history" keeps PostgreSQL from finding a person's leases by their
+  // number; it then reads the whole company's leases for every person.
+  return `WITH base AS MATERIALIZED (SELECT listed.*,listed.id::uuid AS "contactKey" FROM (${base}) listed)
     SELECT br.*,${o.invites?'CASE WHEN association."targetId" IS NOT NULL THEN NULL ELSE history.status END':"history.status"} AS "leaseStatus",
       coalesce(${o.invites?"association.place":"NULL"},history.place) AS "leasePlace",
       ${o.manage? (o.invites ? `(i.id IS NULL AND app.mgt172_contact_joined($1,br.id::uuid))` :
@@ -190,11 +195,11 @@ export function tenantFactsSql(o:Options) {
       FROM lease_parties lp JOIN leases l ON l.org_id=lp.org_id AND l.id=lp.lease_id
       JOIN properties p ON p.org_id=l.org_id AND p.id=l.property_id JOIN units u ON u.org_id=l.org_id AND u.id=l.unit_id
       LEFT JOIN rooms r ON r.org_id=l.org_id AND r.id=l.target_room_id
-      WHERE lp.org_id=$1 AND lp.contact_id=br.id::uuid AND ${tenantHistoryPartySql(o.directory)}
+      WHERE lp.org_id=$1 AND lp.contact_id=br."contactKey" AND ${tenantHistoryPartySql(o.directory)}
       AND l.status IN ('active','pending_signature','ended','terminated')
       ORDER BY ${LEASE_HOME_RANK},CASE WHEN ${LEASE_HOME_RANK}=1 THEN l.start_date END,l.start_date DESC,l.id LIMIT 1
     ) history ON true
-    ${o.manage?`LEFT JOIN LATERAL (${pending("br.id::uuid")}) i ON true`:""}
+    ${o.manage?`LEFT JOIN LATERAL (${pending('br."contactKey"')}) i ON true`:""}
     ${o.invites?`LEFT JOIN LATERAL (${tenantRoomAssociationSql(o.directory).replaceAll("$2","br.id::uuid")}) association ON history.status IS NULL OR history.status IN ('ended','terminated')`:""}
     ORDER BY br.name,br.id`;
 }
