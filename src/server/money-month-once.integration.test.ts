@@ -10,6 +10,7 @@ import { B124_BILLS_LIST_SQL_FOR_TEST, B124_BILLS_SUMMARY_SQL_FOR_TEST, B124_REP
   BILL_CURSOR_SQL_FOR_TEST, BILLS_LIST_SQL_FOR_TEST, BILLS_SUMMARY_SQL_FOR_TEST, MONEY_MONTH_FILTER_STATUSES, REPORTS_LIST_SQL_FOR_TEST, REPORTS_SUMMARY_SQL_FOR_TEST } from "./b3-money-month";
 import { decisionSession } from "./b062-owner-payments.test.fixture";
 import { tx } from "./db";
+import { LEASE_MONTHS_BEFORE } from "./fixtures/lease-months-before";
 import { MONEY_MONTH_BEFORE, type MonthStatement } from "./fixtures/money-month-before";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
 import { readMoneyPage, type MoneyParams } from "./money-page";
@@ -155,8 +156,6 @@ const WRONG: Record<string, { step: Step; kinds: readonly MonthStatement[] }> = 
   "older months of a lease with a report are not read": { step: ["OR i.lease_id = ANY(ARRAY(SELECT r.lease_id FROM report_leases r))", ""], kinds: ["sums", "list"] },
   "the lease of a bill that a report is allocated to is not read": { step: ["SELECT i.lease_id FROM pending_reports p\n", "SELECT i.lease_id FROM (SELECT * FROM pending_reports WHERE false) p\n"], kinds: ["reportList"] },
   "leases with bills in two currencies are not looked for": { step: ["i.currency <> l.currency", "false"], kinds: ["reportSums"] },
-  "an archived room counts": { step: ["ON r.org_id = $1 AND r.archived_at IS NULL", "ON r.org_id = $1"], kinds: ["sums"] },
-  "an archived property counts": { step: ["ON pr.org_id = $1 AND pr.archived_at IS NULL", "ON pr.org_id = $1"], kinds: ["sums"] },
   "the day of the home's property decides, not of the lease's": { step: ["CASE WHEN t.lease_property_id = pr.id THEN pr.timezone ELSE lp.timezone END", "pr.timezone"], kinds: ["sums"] },
   "a whole home with rooms counts": { step: ["WHERE rx.org_id = $1 AND rx.archived_at IS NULL", "WHERE false"], kinds: ["sums"] },
   "a report's own shares are not looked at": { step: ["pa WHERE pa.org_id = $1)\n), selected_bill_facts", "pa WHERE false)\n), selected_bill_facts"], kinds: ["reportList"] },
@@ -164,16 +163,51 @@ const WRONG: Record<string, { step: Step; kinds: readonly MonthStatement[] }> = 
   "the tenant is any person of the lease": { step: ["AND lp.role = 'primary'", ""], kinds: ["list"] },
 };
 const WRONG_ENDED: typeof WRONG = {
+  "an archived room counts for a lease that runs": { step: ["(r.archived_at IS NULL OR", "(true OR"], kinds: ["sums"] },
+  "an archived property counts for a lease that runs": { step: ["(pr.archived_at IS NULL OR", "(true OR"], kinds: ["sums"] },
+  "a month of an ended lease goes with its archived property": { step: ["pr.archived_at IS NULL OR t.lease_status IN ('ended','terminated','cancelled')", "pr.archived_at IS NULL"], kinds: ["sums"] },
+  "what was received on an ended lease does not count": { step: [" OR coalesce(a.confirmed, 0) > 0)\n", ")\n"], kinds: ["sums"] },
+  "what was received before a write-off does not count": { step: ["CASE WHEN i.status = 'written_off' THEN coalesce(a.confirmed, 0) ELSE 0 END AS received", "0 AS received"], kinds: ["sums"] },
+  "what was received on a voided bill counts": { step: ["CASE WHEN i.status = 'written_off' THEN coalesce(a.confirmed, 0) ELSE 0 END AS received", "coalesce(a.confirmed, 0) AS received"], kinds: ["sums"] },
   "a stopped bill of another month counts": { step: ["AND i.period_start >= $2::date AND i.period_start < ($2::date + interval '1 month')::date OFFSET 0) i ON", "OFFSET 0) i ON"], kinds: ["list"] },
   "a bill that is paid can still be collected": { step: ["i.status IN ('open','partially_paid') AND i.balance_minor > 0 AND i.total_minor > 0\n     AND i.period_start IS NOT NULL AND date_trunc", "i.status <> 'draft' AND i.total_minor > 0\n     AND i.period_start IS NOT NULL AND date_trunc"], kinds: ["list"] },
-  "an ended lease shows its paid months": { step: ["AND x.period_start IS NOT NULL AND", "OR x.period_start IS NOT NULL AND"], kinds: ["sums"] },
+  "a bill of an ended lease that is only marked as paid counts": { step: ["AND x.period_start IS NOT NULL AND", "OR x.period_start IS NOT NULL AND"], kinds: ["sums"] },
   "a report on the lease does not keep its bill from being stopped": { step: ["WHERE sp.org_id = $1 AND sp.status = 'submitted'", "WHERE false"], kinds: ["list"] },
+};
+/** Without lease_end_invoices. */
+const WRONG_OFF: typeof WRONG = {
+  "an archived room counts": { step: ["ON r.org_id = $1 AND r.archived_at IS NULL", "ON r.org_id = $1"], kinds: ["sums"] },
+  "an archived property counts": { step: ["ON pr.org_id = $1 AND pr.archived_at IS NULL", "ON pr.org_id = $1"], kinds: ["sums"] },
+};
+/** The same for the statement of the lease page: every bill of one lease. */
+const LEASE_NOW = { off: month.LEASE_MONTHS_SQL, on: month.B124_LEASE_MONTHS_SQL };
+const WRONG_LEASE: Record<string, { step: Step; on?: true }> = {
+  "a payment that is not confirmed counts for the lease": { step: ["AND p.status = 'confirmed'", ""] },
+  "a stopped bill counts": { step: ["i.status NOT IN ('draft','void','written_off')", "i.status <> 'draft'"] },
+  "a bill of nothing counts": { step: ["AND i.total_minor > 0 AND i.period_start IS NOT NULL\n), bill_rows", "AND i.period_start IS NOT NULL\n), bill_rows"] },
+  "a bill without a month counts": { step: ["AND i.total_minor > 0 AND i.period_start IS NOT NULL\n), bill_rows", "AND i.total_minor > 0\n), bill_rows"] },
+  "the lease's own reports are not looked for": { step: ["WHERE p.lease_id = $4::uuid OFFSET 0) p WHERE", "WHERE p.lease_id = $4::uuid OFFSET 0) p WHERE false AND"] },
+  "a report of another lease for a bill of this one is not looked for": { step: ["p ON p.lease_id IS DISTINCT FROM $4::uuid", "p ON false"] },
+  "a report that no longer waits counts": { step: ["AND p.status = 'submitted'", ""] },
+  "a payment that staff recorded counts as a report": { step: ["AND p.source = 'tenant_portal'", ""] },
+  "a report's own shares are not looked at on the lease page": { step: ["pa WHERE pa.org_id = $1)\n), selected_bill_facts", "pa WHERE false)\n), selected_bill_facts"] },
+  "a report waits for a paid bill": { step: ["AND b.confirmed < b.total\n       ORDER BY", "\n       ORDER BY"] },
+  "a report waits for a bill in another currency": { step: ["AND b.currency = p.currency ", ""] },
+  "a report waits for the last bill": { step: ["ORDER BY b.due_date, b.month, b.lease_id LIMIT 1", "ORDER BY b.due_date DESC, b.month, b.lease_id LIMIT 1"] },
+  "an ended lease has no bills": { step: ["l.status IN ('pending_signature','active','ended','terminated','cancelled')", "l.status IN ('pending_signature','active')"] },
+  "an archived room hides the bills": { step: ["r\n      ON r.org_id = $1\n", "r\n      ON r.org_id = $1 AND r.archived_at IS NULL\n"] },
+  "an archived property hides the bills": { step: ["pr\n      ON pr.org_id = $1\n", "pr\n      ON pr.org_id = $1 AND pr.archived_at IS NULL\n"] },
+  "the day of the home's property decides on the lease page": { step: ["CASE WHEN t.lease_property_id = pr.id THEN pr.timezone ELSE lp.timezone END", "pr.timezone"] },
+  "only void bills are stopped": { step: ["i.lease_id = $4::uuid AND i.status IN ('void','written_off')", "i.lease_id = $4::uuid AND i.status = 'void'"], on: true },
+  "a stopped bill of nothing counts": { step: ["i.lease_id = $4::uuid AND i.status IN ('void','written_off') AND i.total_minor > 0", "i.lease_id = $4::uuid AND i.status IN ('void','written_off')"], on: true },
+  "the first stop names the month": { step: ["ORDER BY i.updated_at DESC, i.id DESC", "ORDER BY i.updated_at, i.id"], on: true },
+  "the lines of a stopped bill are not looked at": { step: ["il WHERE il.org_id = $1 AND il.charge_type", "il WHERE false AND il.charge_type"], on: true },
 };
 
 test("random companies: the same sums to the cent, rows, order and reports as before, for staff", async (t) => {
   const seed = process.env.MONEY_MONTH_SEED ? Number(process.env.MONEY_MONTH_SEED) : 812_1223; let state = seed, count = 0;
   const pick = (n: number) => { state = (state * 1103515245 + 12345) % 2147483648; return Math.floor(state / 65536) % n; }, one = <T>(from: readonly T[]) => from[pick(from.length)];
-  const told = new Map([...Object.keys(WRONG), ...Object.keys(WRONG_ENDED)].map((name) => [name, 0])), met = { bills: 0, reports: 0, stopped: 0, currencies: 0, unavailable: 0, ended: 0 }, slowest = { before: 0, now: 0 };
+  const told = new Map([...Object.keys(WRONG), ...Object.keys(WRONG_ENDED), ...Object.keys(WRONG_OFF), ...Object.keys(WRONG_LEASE)].map((name) => [name, 0])), met = { bills: 0, reports: 0, stopped: 0, currencies: 0, unavailable: 0, ended: 0, leaseMonths: 0, leaseReports: 0, leaseStops: 0 }, slowest = { before: 0, now: 0 };
   // Every row of the random companies: written as lists, one statement for each table.
   const rows = async (table: string, columns: string, list: unknown[]) => { if (list.length) await q(`INSERT INTO ${table}(${columns}) SELECT ${columns} FROM jsonb_populate_recordset(NULL::${table},$1::jsonb)`, [JSON.stringify(list)]); };
   for (let round = 0; round < 24; round++) {
@@ -242,9 +276,21 @@ test("random companies: the same sums to the cent, rows, order and reports as be
         for (let row = reports[2], n = 0; row && n < 3; n++) { const next = await same("reportList", [...base, row.attachment === "other" ? 0 : 1, row.submittedAt, row.id, 3]); row = next[2]; }
         for (const row of [list[1], list[list.length - 1]]) if (row) await same("place", [...base, row.leaseId]);
         await same("place", [...base, randomUUID()]);
-        for (const [name, { step: [from, to], kinds }] of Object.entries(way === "on" ? { ...WRONG, ...WRONG_ENDED } : WRONG)) for (const { kind, values, old } of all.filter((x) => kinds.includes(x.kind))) {
+        for (const [name, { step: [from, to], kinds }] of Object.entries(way === "on" ? { ...WRONG, ...WRONG_ENDED } : { ...WRONG, ...WRONG_OFF })) for (const { kind, values, old } of all.filter((x) => kinds.includes(x.kind))) {
           if (told.get(name)! > 3) break; // Noticed often enough: the time goes to the others.
           const wrong = NOW[way][kind].replaceAll(from, to); assert.notEqual(wrong, NOW[way][kind], `${name}: nothing to change in ${kind}`);
+          if (!isDeepStrictEqual(await ask(wrong, values), old)) told.set(name, told.get(name)! + 1);
+        }
+      }
+      // The lease page: each lease of the company, and one of the other company.
+      const leases = [...await ask("SELECT id::text FROM leases WHERE org_id=$1 ORDER BY id", [org]), ...(await q<{ id: string }>("SELECT id::text FROM leases WHERE org_id=$1 AND status<>'draft' ORDER BY id LIMIT 1", [other]))].map((row) => row.id);
+      for (const way of WAYS) for (const lease of leases) {
+        const values = [org, "2026-12-01", at, lease], old = await timed("before", LEASE_MONTHS_BEFORE[way], values), now = await timed("now", LEASE_NOW[way], values); count++;
+        assert.deepEqual(now, old, `${about}, lease page, ended leases ${way}, ${lease}`); if (lease === leases[leases.length - 1]) assert.deepEqual(now, []);
+        met.leaseMonths += old.length; met.leaseReports += old.filter((row) => row.reportId).length; met.leaseStops += old.filter((row) => row.stopCount).length;
+        for (const [name, { step: [from, to], on }] of Object.entries(WRONG_LEASE)) {
+          if (told.get(name)! > 3 || on && way === "off") continue;
+          const wrong = LEASE_NOW[way].replaceAll(from, to); assert.notEqual(wrong, LEASE_NOW[way], `${name}: nothing to change`);
           if (!isDeepStrictEqual(await ask(wrong, values), old)) told.set(name, told.get(name)! + 1);
         }
       }

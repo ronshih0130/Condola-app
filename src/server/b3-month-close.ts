@@ -129,7 +129,7 @@ const TOTALS = `WITH selected AS (
     FROM public.invoices i
    WHERE i.org_id=$1 AND i.period_start >= $2::date AND i.period_start < $2::date + interval '1 month'
 ), bills AS (
-  SELECT * FROM selected WHERE status IN ('open','partially_paid','paid')
+  SELECT * FROM selected WHERE status IN ('open','partially_paid','paid') OR $3::boolean AND status='written_off'
 ), allocated AS (
   SELECT a.invoice_id,sum(a.amount_minor) AS confirmed,
          bool_or(p.currency<>i.currency OR p.lease_id<>i.lease_id) AS invalid
@@ -137,17 +137,19 @@ const TOTALS = `WITH selected AS (
     JOIN public.payments p ON p.org_id=a.org_id AND p.id=a.payment_id AND p.status='confirmed'
    GROUP BY a.invoice_id
 ), reviewed AS (
-  SELECT i.currency, i.total_minor AS billed, coalesce(a.confirmed,0) AS confirmed,
+  -- MGT-157-AC15, $3 lease_end_invoices: of a written-off bill, what was received before stays in its month, as billed and as confirmed.
+  SELECT i.currency, CASE WHEN i.status='written_off' THEN a.confirmed ELSE i.total_minor END AS billed, coalesce(a.confirmed,0) AS confirmed,
        CASE WHEN i.status IN ('open','partially_paid') THEN i.balance_minor ELSE 0 END AS outstanding,
-       CASE WHEN a.invalid
+       CASE WHEN i.status<>'written_off' AND (a.invalid
          OR i.paid_minor<>coalesce(a.confirmed,0) OR i.balance_minor<0
          OR (i.status='paid' AND (i.balance_minor<>0 OR i.total_minor<=0))
          OR (i.status='open' AND i.paid_minor<>0)
-         OR (i.status='partially_paid' AND (i.paid_minor=0 OR i.balance_minor=0))
+         OR (i.status='partially_paid' AND (i.paid_minor=0 OR i.balance_minor=0)))
          THEN i.invoice_number END AS issue
   FROM bills i LEFT JOIN allocated a ON a.invoice_id=i.id
+  WHERE i.status<>'written_off' OR a.confirmed>0
   UNION ALL
-  -- Drafts require review. B-124 written_off and void are terminal.
+  -- Drafts require review. B-124 written_off and void are terminal: neither holds up a close.
   SELECT currency,0,0,0,invoice_number FROM selected
    WHERE status = 'draft'
 )
@@ -190,7 +192,8 @@ async function featureCheck(client: Client, read: () => Promise<FeatureCheck>): 
   }
 }
 
-async function checksOn(client: Client, s: Session, month: string): Promise<CloseChecks> {
+/** `leaseEnd` changes only the amounts that the page shows: a written-off bill never holds up a close. */
+async function checksOn(client: Client, s: Session, month: string, leaseEnd = false): Promise<CloseChecks> {
   const period = [s.orgId, month + "-01"];
   const allowed = async (key: PermKey) => can(s, key) && await customAuthorityAllowsOn(client, s, key);
   const { closedAt, notEnded, earlier } = await one<{ closedAt: string | null; notEnded: boolean; earlier: string | null }>(client,
@@ -238,7 +241,7 @@ async function checksOn(client: Client, s: Session, month: string): Promise<Clos
       checks.undelivered = row?.undelivered ?? 0;
       return reports.missing;
     });
-    checks.totals = (await client.query<Total>(TOTALS, period)).rows;
+    checks.totals = (await client.query<Total>(TOTALS, [...period, leaseEnd])).rows;
   }
   return checks;
 }
@@ -331,7 +334,7 @@ export async function monthCloseReadiness(session: Session, month: string, trans
         if (!v3) return null;
         if (!await currentOwnerTransferStaff(client, s)) throw new FlowError("errors.forbidden");
         if (!/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new FlowError("errors.required");
-        const checks = await checksOn(client, s, month);
+        const checks = await checksOn(client, s, month, leaseEnd);
         if (checks.reports) checks.reportsMonth = await oldestReportMonth(client, s.orgId, month, leaseEnd);
         if (checks.closedAt === null) checks.unbooked = await unbookedRepairs(client, s, month);
         return checks;

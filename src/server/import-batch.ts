@@ -5,6 +5,7 @@ import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { one, tx } from "./db";
 import { FlowError, sqlStateForLog } from "./errors";
+import { leaseLastDaySql } from "./lease-last-day";
 import { depositExceedsCap } from "./lease-rules";
 import {
   IMPORT_DRY_BATCH,
@@ -384,6 +385,7 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
       target_unit: string | null;
       start: string;
       end: string;
+      last_day: string | null;
       phone: string | null;
       tenant_id: string;
       rent: string;
@@ -392,6 +394,7 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
     }>(
       `SELECT l.unit_id::text, r.label AS room_label, l.target_unit_id::text AS target_unit,
               l.start_date::text AS start, coalesce(l.end_date::text, '9999-12-31') AS end,
+              CASE WHEN l.moved_out_on < coalesce(l.end_date, 'infinity') THEN ${leaseLastDaySql("l")} END::text AS last_day,
               c.phone_e164 AS phone, lp.contact_id::text AS tenant_id,
               l.rent_amount_minor::text AS rent, l.deposit_amount_minor::text AS deposit, l.due_day
          FROM leases l
@@ -407,6 +410,7 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
         spaceKey: lease.room_label ? `room:${lease.unit_id}:${lease.room_label}` : `unit:${lease.target_unit ?? lease.unit_id}`,
         start: isoDate(lease.start),
         end: isoDate(lease.end),
+        ...(lease.last_day ? { lastDay: isoDate(lease.last_day) } : {}),
         phone: lease.phone,
         idHash: null,
         tenantId: lease.tenant_id,

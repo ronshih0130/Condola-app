@@ -590,16 +590,28 @@ test('after-start 12/23: vacant rooms come first, each list in the order a perso
   // A let room can be chosen for the next tenant, and the page says how; a vacant one needs no sentence.
   const chosen = (id: string) => renderToStaticMarkup(<Wizard rooms={rooms} tenants={[]} firmLocale="zh-TW" initialRoomId={id} />).match(/data-testid="lease-room-let">([^<]*)</)?.[1];
   assert.deepEqual([chosen('let-1'), chosen('v2a')], ['可以先為下一位租客建立租約，起租日請選在目前租約到期之後。', undefined]);
+  // MGT-202-AC5b/5d: a recorded move-out day stands in place of the end date, also on the first day; 確認 names the limit it then has.
+  const leaving = [{ ...room('out-1', 'A 大樓', '1F', ''), leases: [{ start: '2000-01-01', end: '9998-06-30', leaves: true as const, tenant: '陳怡君' }] },
+    { ...room('out-2', 'A 大樓', '2F', ''), leases: [{ start: '2000-01-01', end: '2000-01-01', leaves: true as const, tenant: '林小美' }] }];
+  const page = (locale: 'zh-TW' | 'en') => renderToStaticMarkup(<Wizard rooms={leaving} tenants={[]} firmLocale={locale} initialRoomId="out-1" />);
+  assert.match(page('zh-TW'), /A 大樓 · 1F · 租客 9998年6月30日 搬離</);
+  assert.match(page('zh-TW'), /data-testid="lease-room-let">可以先為下一位租客建立租約，起租日最早為搬離日的隔天。</);
+  assert.match(page('zh-TW'), /<optgroup label="待出租"><option value="out-2">A 大樓 · 2F</);
   // 確認 is in the markup from the start; only the visible step differs.
-  const first = (start: string, prorate: boolean) => {
+  const confirm = (start: string, prorate: boolean, props: Record<string, unknown>) => {
     const names = [...source.matchAll(/const \[(\w+),\s*\w+\] = useState(?:<[^\n]*?>)?\(/g)].map(m => m[1]), values: Record<string, unknown> = { step: 8, rent: '30000', months: '12', start, prorateFirst: prorate };
     let index = 0;
     const At8 = compile(source, { ...wizardMocks([]), react: { ...React, useState: (initial: unknown) => { const key = names[index++]; return [key in values ? values[key] : typeof initial === 'function' ? (initial as () => unknown)() : initial, () => {}]; } } }, 'src/components').LeaseWizard as React.FC<Record<string, unknown>>;
-    return renderToStaticMarkup(<At8 rooms={rooms} tenants={[]} firmLocale="zh-TW" billingEnabled />).match(/<td>([^<]*)<\/td><td data-testid="lease-confirm-first-rent">([^<]*)</)?.slice(1);
+    return renderToStaticMarkup(<At8 rooms={rooms} tenants={[]} firmLocale="zh-TW" billingEnabled {...props} />);
   };
+  const first = (start: string, prorate: boolean) => confirm(start, prorate, {}).match(/<td>([^<]*)<\/td><td data-testid="lease-confirm-first-rent">([^<]*)</)?.slice(1);
   assert.deepEqual(first('2026-12-16', true), ['首月租金', 'NT$16,000']);
   assert.equal(first('2026-12-16', false), undefined, 'a whole first month is the 月租 line above');
   assert.equal(first('2026-12-01', true), undefined);
+  const limit = (props: Record<string, unknown>) => confirm('9998-07-01', false, { rooms: leaving, ...props }).match(/data-testid="lease-leaving">([^<]*)</)?.[1];
+  assert.equal(limit({ initialRoomId: 'out-1' }), '陳怡君預定 9998年6月30日 搬離。下一份租約建立後，搬離日須早於 9998年7月1日。');
+  assert.equal(limit({ initialRoomId: 'out-2' }), undefined, 'the tenant has left');
+  assert.equal(limit({ rooms, initialRoomId: 'let-1' }), undefined, 'no day recorded');
 });
 
 test('UX 12/07: lease wizard selects only a visible room passed by the room invite entry', () => {

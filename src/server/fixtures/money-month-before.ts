@@ -1,5 +1,6 @@
 // The statements of the money page's month as they were written before they were read step by step, word for word: the rule in its plain
 // form. If the rule itself changes later, this copy has to change with it; the comparison then still shows that both forms say the same.
+// It has changed once, with lease_end_invoices on: money received stays in its month when the lease is over (MGT-157-AC15).
 /** Rent roll, bills and pending reports. $1 organization, $2 first day of the month, $3 instant. */
 const POPULATION = `
 WITH calendar AS (
@@ -109,7 +110,7 @@ WITH calendar AS (
          l.status::text AS lease_status, l.terminated_on, l.moved_out_on, l.end_date AS lease_end_on,
          CASE WHEN r.id IS NOT NULL THEN r.unit_id ELSE l.target_unit_id END AS unit_id
     FROM leases l
-    LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = $1 AND r.archived_at IS NULL
+    LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = $1 AND (r.archived_at IS NULL OR l.status IN ('ended','terminated','cancelled'))
    WHERE l.org_id = $1 AND l.status IN ('pending_signature','active','ended','terminated','cancelled')
 ), eligible_leases AS MATERIALIZED (
   SELECT t.lease_id, t.lease_status,
@@ -119,10 +120,11 @@ WITH calendar AS (
          ($3::timestamptz AT TIME ZONE lp.timezone)::date AS property_today
     FROM lease_targets t
     JOIN units u ON u.org_id = $1 AND u.id = t.unit_id
-    JOIN properties pr ON pr.id = u.property_id AND pr.org_id = $1 AND pr.archived_at IS NULL
+    JOIN properties pr ON pr.id = u.property_id AND pr.org_id = $1 AND (pr.archived_at IS NULL OR t.lease_status IN ('ended','terminated','cancelled'))
     -- PLT-54: the lease's own property calendar (the one 今天 uses); one date per lease.
     JOIN properties lp ON lp.id = t.lease_property_id AND lp.org_id = $1
-   WHERE (t.room_id IS NOT NULL AND u.rental_mode = 'by_room')
+   WHERE t.lease_status IN ('ended','terminated','cancelled')
+      OR (t.room_id IS NOT NULL AND u.rental_mode = 'by_room')
       OR (t.room_id IS NULL AND (u.rental_mode = 'whole_unit' OR NOT EXISTS (
             SELECT 1 FROM rooms rx WHERE rx.unit_id = u.id AND rx.org_id = $1 AND rx.archived_at IS NULL)))
 ), eligible_invoices AS MATERIALIZED (
@@ -137,7 +139,7 @@ WITH calendar AS (
      AND i.status NOT IN ('draft','void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL
      AND (e.lease_status IN ('pending_signature','active') OR EXISTS (SELECT 1 FROM invoices x WHERE x.org_id = $1 AND x.lease_id = i.lease_id
        AND x.period_start IS NOT NULL AND date_trunc('month', x.period_start) = date_trunc('month', i.period_start)
-       AND (x.status IN ('void','written_off') OR (x.status IN ('open','partially_paid') AND x.balance_minor > 0))))
+       AND (x.status IN ('void','written_off') OR (x.status IN ('open','partially_paid') AND x.balance_minor > 0))) OR coalesce(a.confirmed, 0) > 0)
 ), bill_rows AS (
   SELECT lease_id, month, min(currency) AS currency, count(DISTINCT currency)::int AS currency_count,
          min(place) AS place, sum(total_minor) AS total, sum(confirmed) AS confirmed,
@@ -188,13 +190,15 @@ WITH calendar AS (
       OR NOT EXISTS (SELECT 1 FROM attachments a WHERE a.report_id = p.id)
 ), b124_stop_invoices AS (
   SELECT i.id, e.lease_id, date_trunc('month', i.period_start)::date AS month, i.currency::text AS currency, i.due_date,
-         i.balance_minor, i.status::text AS status, i.updated_at, e.place, e.property_today
+         i.balance_minor, i.status::text AS status, i.updated_at, e.place, e.property_today,
+         CASE WHEN i.status = 'written_off' THEN coalesce(a.confirmed, 0) ELSE 0 END AS received
     FROM invoices i JOIN eligible_leases e ON e.lease_id = i.lease_id
+    LEFT JOIN confirmed_allocations a ON a.invoice_id = i.id
    WHERE i.org_id = $1 AND i.status IN ('void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL
      AND date_trunc('month', i.period_start)::date = $2::date
 ), b124_stop_parts AS (
   SELECT s.lease_id, s.month, min(s.currency) AS currency, count(DISTINCT s.currency)::int AS currency_count, min(s.place) AS place,
-         count(*)::int AS stop_count, sum(s.balance_minor) AS stop_amount,
+         count(*)::int AS stop_count, sum(s.balance_minor) AS stop_amount, sum(s.received) AS received,
          (array_agg(s.status ORDER BY s.updated_at DESC, s.id DESC))[1] AS stop_kind, min(s.due_date) AS due_date, s.property_today,
          -- R11-ROW-MIXED: 「{帳單} 已作廢／已轉呆帳」 per stopped bill, oldest due first.
          jsonb_agg(jsonb_build_object('charge', CASE WHEN NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = s.id AND il.charge_type <> 'rent') THEN 'rent'
@@ -214,14 +218,17 @@ WITH calendar AS (
      AND i.period_start IS NOT NULL AND date_trunc('month', i.period_start)::date = $2::date
    GROUP BY i.lease_id
 ), b124_rows AS (
-  SELECT b.lease_id, b.month, b.currency, b.currency_count, b.place, b.total, b.confirmed, b.remaining, b.due_date,
+  SELECT b.lease_id, b.month, b.currency, CASE WHEN s.received > 0 AND s.currency <> b.currency THEN 2 ELSE b.currency_count END AS currency_count, b.place,
+         b.total + coalesce(s.received, 0) AS total, b.confirmed + coalesce(s.received, 0) AS confirmed, b.remaining, b.due_date,
          b.property_today, b.has_pending_report, b.filter_status, true AS counted, s.stop_count, s.stop_amount, s.stop_kind, s.stop_items
     FROM selected_bills b LEFT JOIN b124_stop_parts s ON s.lease_id = b.lease_id AND s.month = b.month
   UNION ALL
-  SELECT s.lease_id, s.month, s.currency, s.currency_count, s.place, 0, 0, 0, s.due_date,
-         s.property_today, false, 'stopped', false, s.stop_count, s.stop_amount, s.stop_kind, s.stop_items
+  SELECT s.lease_id, s.month, s.currency, s.currency_count, s.place, s.received, s.received, 0, s.due_date,
+         s.property_today, false, CASE WHEN s.received > 0 THEN 'paid' ELSE 'stopped' END, false, s.stop_count, s.stop_amount, s.stop_kind, s.stop_items
     FROM b124_stop_parts s
    WHERE NOT EXISTS (SELECT 1 FROM selected_bills b WHERE b.lease_id = s.lease_id AND b.month = s.month)
+), b124_counted AS (
+  SELECT * FROM b124_rows WHERE filter_status <> 'stopped'
 )`;
 const SUMS = `
 SELECT c.today::text, c.timezone,
@@ -319,7 +326,9 @@ SELECT EXISTS (SELECT 1 FROM target) AS found,
          WHERE (p.due_date, p.lease_id) < (t.due_date, t.lease_id) ORDER BY p.due_date DESC, p.lease_id DESC LIMIT 1) AS before_date,
        (SELECT p.lease_id::text FROM selected_bills p, target t
          WHERE (p.due_date, p.lease_id) < (t.due_date, t.lease_id) ORDER BY p.due_date DESC, p.lease_id DESC LIMIT 1) AS before_id`;
-const statements = (population: string, list: string, rows: string) => ({ sums: population + SUMS, list: population + list, reportSums: population + REPORT_SUMS,
+const statements = (population: string, list: string, rows: string, sums = SUMS) => ({ sums: population + sums, list: population + list, reportSums: population + REPORT_SUMS,
   reportList: population + REPORT_LIST, place: population + PLACE.replaceAll("FROM selected_bills ", `FROM ${rows} `) });
 export type MonthStatement = keyof ReturnType<typeof statements>;
-export const MONEY_MONTH_BEFORE = { off: statements(POPULATION, LIST, "selected_bills"), on: statements(WITH_ENDED, LIST_WITH_ENDED, "b124_rows") };
+/** With ended leases the sums leave out only the months in which every bill was stopped and nothing had been received. */
+const SUMS_WITH_ENDED = SUMS.replaceAll("FROM selected_bills", "FROM b124_counted").replace("FILTER (WHERE status = 'paid')", "FILTER (WHERE filter_status = 'paid')");
+export const MONEY_MONTH_BEFORE = { off: statements(POPULATION, LIST, "selected_bills"), on: statements(WITH_ENDED, LIST_WITH_ENDED, "b124_rows", SUMS_WITH_ENDED) };
