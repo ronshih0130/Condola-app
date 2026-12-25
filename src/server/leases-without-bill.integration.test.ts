@@ -93,7 +93,7 @@ test("one company with every kind of lease: 今天 counts what the preview would
     "voided": { counts: false, make: async () => { const l = await lease(); await bill(l, { status: "void" }); return l; } },
     "written off": { counts: false, make: async () => { const l = await lease(); await bill(l, { status: "written_off" }); return l; } },
     "billed last month only": { counts: true, make: async () => { const l = await lease(); await bill(l, { month: `${days.before.slice(0, 7)}-01` }); return l; } },
-    "a bill for the deposit only": { counts: true, make: async () => { const l = await lease(); await bill(l, { charge: "deposit" }); return l; } },
+    "a bill for electricity only": { counts: true, make: async () => { const l = await lease(); await bill(l, { charge: "utility" }); return l; } },
     "paid every three months": { counts: false, make: () => lease({ frequency: "quarterly" }) },
     "rent 0": { counts: false, make: () => lease({ rent: 0 }) },
     "in another currency": { counts: false, make: () => lease({ currency: "USD" }) },
