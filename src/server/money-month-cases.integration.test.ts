@@ -311,10 +311,14 @@ test("one home alone has the figures it had when the whole company was read: eac
   const next = extra.home("next signed", { lease: { end_date: "2026-12-31" } }); extra.bill(next, MONTH, 12, { due_date: "2026-12-10" });
   extra.out.leases.push({ ...extra.out.leases[2], id: randomUUID(), status: "pending_signature", start_date: "2027-01-01", end_date: "2027-12-31" });
   const bare = extra.home("no bill");
+  // Settled from the deposit while the room is still this tenant's: possible from the move-out day on, and the room is free only from the day after (MGT-202-AC5c).
+  // Tomorrow by the database's own calendar, the one that says who has left, so that midnight during the test changes nothing.
+  const [{ day }] = await q<{ day: string }>("SELECT ((now() AT TIME ZONE 'Asia/Taipei')::date + 1)::text AS day");
+  const leaving = extra.home("leaving, settled whole", { lease: { moved_out_on: day } }); extra.bill(leaving, MONTH, 12, { status: "paid", deposit_settled_minor: 12 * 100_000 });
   // Reported by the tenant of one home, for the bill of another.
   const friend = extra.home("pays for another"), paidFor = extra.home("paid for by another"); extra.report(friend, 12, [[extra.bill(paidFor), 12]]); await write(extra.out);
   // 58 bills due earlier stand before these in the company's list: it takes a second page to find them.
-  const homes = { ...ours.h, pair, next, bare, paidFor }, lines: string[] = [], words = new Set<string>(); let furthest = 0, compared = 0;
+  const homes = { ...ours.h, pair, next, bare, leaving, paidFor }, lines: string[] = [], words = new Set<string>(); let furthest = 0, compared = 0;
   for (const leaseEnd of [false, true]) {
     await switched("lease_end_invoices", leaseEnd);
     for (const role of ["admin", "manager", "accountant"] as const) for (const [name, home] of Object.entries(homes)) {
