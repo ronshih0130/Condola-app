@@ -588,9 +588,10 @@ REVOKE ALL ON FUNCTION app.deposit_counts_in(uuid,uuid,uuid,date) FROM PUBLIC,an
 GRANT EXECUTE ON FUNCTION app.deposit_counts_in(uuid,uuid,uuid,date) TO authenticated,service_role;
 
 -- For 月結 (src/server/owner-report-check.ts): the owners and earlier months in which a sent settlement counts, like the money of a payment. What
--- was taken back in the same month is no money of it, and rent that only comes off again waits for later rent. It reads this company's entries.
+-- was taken back in the same month is no money of it, and rent that only comes off again waits for later rent. It reads this company's entries. ROWS: without it the database expects
+-- 1,000 rows, whatever is there, and takes the statement of 月結 for a costly one.
 CREATE FUNCTION app.deposit_report_months(p_org uuid,p_before date) RETURNS TABLE(owner_id uuid,currency char(3),month date)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+LANGUAGE sql STABLE SECURITY DEFINER ROWS 50 SET search_path=pg_catalog,pg_temp AS $$
  SELECT o.id,e.currency,e.first_month FROM app.deposit_report_entries e CROSS JOIN LATERAL unnest(e.owner_ids) AS o(id)
  WHERE app.deposit_report_reader(p_org) AND e.org_id=p_org AND e.first_month<p_before AND NOT e.before_release AND (e.collector='company' OR e.kind='rent')
  GROUP BY o.id,e.currency,e.first_month,e.property_id,e.kind,e.collector
