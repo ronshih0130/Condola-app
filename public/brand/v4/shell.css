@@ -1001,3 +1001,30 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
   .b4.b4.b4.b4 .b4-owner-report:has(.b4-owner-cols) { max-width:none; }
   .b4.b4.b4.b4 .b4-owner-cols { grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:28px 56px; }
 }
+
+/* 支出 (wave6 po-exp, po-one): the list by month, and one expense. */
+.b4.b4.b4.b4 .b4-exp { display:grid; gap:20px; min-width:0; }
+.b4.b4.b4.b4 .b4-exp > * { min-width:0; }
+.b4.b4.b4.b4 .b4-exp > :is(.b4-back,.b4-lk,.b4-btn) { justify-self:start; }
+.b4.b4.b4.b4 .b4-exp > .b4-back { margin-bottom:-12px; }
+.b4.b4.b4.b4 .b4-exp-top { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:14px 24px; }
+.b4.b4.b4.b4 .b4-exp-pick { display:none; }
+.b4.b4.b4.b4 .b4-exp-months { display:grid; gap:24px; }
+.b4.b4.b4.b4 .b4-exp-months > section { display:grid; gap:10px; }
+.b4.b4.b4.b4 .b4-exp-months .b4-list > li { display:block; padding:0; }
+.b4.b4.b4.b4 .b4-exp-row { align-items:start; padding:12px 0; }
+.b4.b4.b4.b4 .b4-exp-row .b4-due { text-align:right; }
+.b4.b4.b4.b4 .b4-exp-one { max-width:560px; }
+.b4.b4.b4.b4 .b4-exp-one > header { display:grid; gap:6px; }
+.b4.b4.b4.b4 .b4-exp-one > section { display:grid; justify-items:start; gap:10px; }
+.b4.b4.b4.b4 .b4-exp-one > section > .b4-list { justify-self:stretch; }
+.b4.b4.b4.b4 .b4-exp-one .b4-form > .b4-lk { justify-self:start; min-height:44px; padding:0; border:0; background:none; font:inherit; font-weight:600; cursor:pointer; }
+.b4.b4.b4.b4 .b4-exp-one .b4-note { display:grid; gap:4px; }
+.b4.b4.b4.b4 .b4-exp-one > .card { display:grid; gap:18px; max-width:none !important; margin:0; padding:0; border:0; border-radius:0; background:none; box-shadow:none; }
+.b4.b4.b4.b4 .b4-exp-one > .card .fg { display:grid; gap:6px; margin:0; }
+.b4.b4.b4.b4 .b4-exp-one > .card .f { margin:0; color:var(--c-text); font-size:.875rem; font-weight:600; }
+.b4.b4.b4.b4 .b4-exp-one > .card .inp { width:100%; min-height:48px; padding:0 14px; border:1px solid var(--c-line-2); border-radius:var(--r-btn); background:var(--c-surface); color:var(--c-text); font-size:1rem; box-shadow:none; }
+.b4.b4.b4.b4 .b4-exp-one :is(.card,.b4-exp-settle) .btn.pri { justify-self:start; min-height:48px; padding:0 20px; border:0; border-radius:var(--r-btn); background:var(--c-primary); color:var(--c-surface); font-weight:600; box-shadow:none; }
+@media (min-width:64em) {
+  .b4.b4.b4.b4 .b4-exp-pick { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) auto; gap:16px; align-items:end; max-width:760px; }
+}
