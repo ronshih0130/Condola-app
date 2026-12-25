@@ -70,6 +70,17 @@ test("MGT-151-AC1/AC2: more deducted than the deposit, with what was paid since"
   }
 });
 
+test("MGT-236-AC14: a voided entry is crossed out for the tenant and the owner; its reason and name never reach the page", () => {
+  const view = sentSettlementOf(answer([version(1, "2026-11-18T02:05:00Z", "2700000", [line("a1", "修繕", "2700000")], [], "2400000")],
+    { depositMinor: "2400000", totalMinor: "2700000", topupDueMinor: "300000", remainingTopupMinor: "300000" }, { topups: [{ amountMinor: "3000000", receivedOn: "2026-11-20", voided: true }] }), FIRM);
+  assert.deepEqual(view.topups, [{ amountMinor: "3000000", on: "2026-11-20", voided: true }]);
+  for (const [locale, mark] of [["zh-TW", "已作廢"], ["en", "Voided"]] as const) for (const kind of ["tenant", "owner"] as const) {
+    const html = render(<SentSettlementView view={view} kind={kind} locale={locale} />);
+    assert.ok(html.includes(`<s class="num">NT$30,000</s> ${mark}`)); assert.ok(text(html).includes("NT$3,000")); assert.doesNotMatch(text(html), /原因|Reason/);
+  }
+  assert.throws(() => sentSettlementOf(answer([version(1, "2026-11-18T02:05:00Z", "0", [])], {}, { topups: [{ amountMinor: "1", receivedOn: "2026-11-20", voided: { reason: "x" } }] }), FIRM));
+});
+
 test("MGT-151: what the tenant paid on top goes back too, in rows that add up; what is still owed stays said", () => {
   const shown = (versions: object[], position: object, topup: string, refunds: object[] = []) => {
     const [tenant, owner] = (["tenant", "owner"] as const).map(kind => text(render(<SentSettlementView kind={kind} locale="zh-TW"

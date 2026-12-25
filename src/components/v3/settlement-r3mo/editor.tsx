@@ -13,6 +13,12 @@ import { brandV3TopupCopy } from '../../../i18n/lanes/brand-v3-topup';
 import { recordMoneyCopy } from '../../../i18n/lanes/brand-v3-record-money';
 import type { UnpaidBill } from '../../../server/b011-r3mo-projection';
 import { RefundSheet } from './refund';
+import { displaySampleName } from '../../../sample-name';
+import { SettleCorrection } from '../m/expenses/correct-form';
+import { expenseCorrectStaffCopy } from '../../../i18n/lanes/brand-v3-expense-correct-staff';
+import { HolderQuestion, PartQuestion } from './owner-report';
+import { countLines, openRentText, settledStaffCopy } from '../../../i18n/lanes/brand-v3-settled-staff';
+import { partProblem, partsAsked, typedByHand, type DepositHolder } from '../../../lib/owner-report-part';
 import { settleAttempt, DefinitiveReplyError } from '../../../lib/r3mo-attempt';
 import { r3moPost } from '../../../lib/r3mo-files';
 import type { R3moCommand, R3moResult } from '../../../server/b011-r3mo';
@@ -45,7 +51,7 @@ export function dispatchFailedAttempt(attempt:FailedAttempt|null,lines:EditableL
  else if(attempt?.kind==='run')handlers.run(attempt.send);
  else handlers.refresh();
 }
-type SaveResult = {ok:boolean;reason?:string;settlementId?:string;revision?:string;lastEditorName?:string;lines?:{lineId:string;problem:'changed'|'reported'}[];rows?:{clientId:string;result:R3moResult}[]};
+type SaveResult = {ok:boolean;reason?:string;settlementId?:string;revision?:string;lastEditorName?:string;problem?:'unread'|'keeper'|'lines';lines?:{lineId:string;problem:string}[];rows?:{clientId:string;result:R3moResult}[]};
 const endpoint='/api/settlement-r3mo';
 async function post(command:R3moCommand):Promise<SaveResult> {
   const response=await fetch(command.action==='addElectricity'?endpoint+'?action=addElectricity':endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(command)});
@@ -60,7 +66,7 @@ async function read(leaseId:string):Promise<R3moRead> {
   return response.json();
 }
 const uid=()=>crypto.randomUUID();
-const billWords=leaseEndCopy('zh-TW');
+const billWords=leaseEndCopy('zh-TW'), ownerWords=settledStaffCopy('zh-TW'), collectWords=expenseCorrectStaffCopy('zh-TW');
 const billTitle=(bill:UnpaidBill)=>(bill.charge==='rent'?billWords.billRent:bill.charge==='utility'?billWords.billUtility:billWords.billOther).replace('{month}',String(Number(bill.month.slice(5))));
 /** MGT-168-AC10, in the words already used where a bill changed meanwhile and where a payment report waits. */
 const billProblem=(problem:'changed'|'reported')=>problem==='changed'?billWords.ineligible:recordMoneyCopy.errors['errors.paymentReportWaiting'];
@@ -74,7 +80,9 @@ function exactRate(minor:string,unit:number) {
  const right=scale?digits.slice(-scale).replace(/0+$/,''):'';
  return left+(right?'.'+right:'');
 }
-export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId:string;address:string;tenant:string;owner:string|null;initial:R3moRead}) {
+/** MGT-236-AC12: given to those who may record that the owner paid back what is still open. */
+export type CollectRent={today:string;action:React.ComponentProps<typeof SettleCorrection>['action']};
+export function SettlementEditor({leaseId,address,tenant,owner,initial,collect}:{leaseId:string;address:string;tenant:string;owner:string|null;initial:R3moRead;collect?:CollectRent}) {
   const [view,setView]=useState<R3moView|null>(initial.state==='ready'?initial.view:null);
   const [lines,setLines]=useState<EditableLine[]>(initial.state==='ready'?editableLines(initial.view):[]);
   // MGT-193-AC4: nobody is leaving and nothing was entered. 「開始退租結算」 only shows the settlement; it saves nothing.
@@ -94,7 +102,9 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
   const [retainedEdits,setRetainedEdits]=useState<EditableLine[]>([]);
   const [checkedAbove,setCheckedAbove]=useState('');
   const [notReceived,setNotReceived]=useState(false), [askDeposit,setAskDeposit]=useState(false), [askReplaced,setAskReplaced]=useState(false), notReceivedBox=useRef<HTMLInputElement>(null);
-  const lock=useRef(false), openId=useRef(''), sendId=useRef('');
+  // MGT-236-AC3, AC10, AC11: who holds the deposit as chosen here and not saved yet; what is still asked; the send that couldn't read the report.
+  const [heldChoice,setHeldChoice]=useState<DepositHolder|null>(null), [askOwner,setAskOwner]=useState(false), [ownerUnread,setOwnerUnread]=useState(false);
+  const lock=useRef(false), openId=useRef(''), sendId=useRef(''), holderId=useRef('');
   async function refresh() {
     if(lock.current)return; lock.current=true;setLoading(true);setError(false);setNoPermission(false);
     try {
@@ -143,12 +153,18 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
   const unrecorded=draftActive&&deposit==='0'&&BigInt(view?.agreedDepositMinor??'0')>0?view!.agreedDepositMinor!:null;
   const total=editable?validateLines(lines,unit).total:view?.totals.totalMinor??'0';
   const net=deposit===null?null:BigInt(deposit)-BigInt(total);
+  const ownerReport=view?.ownerReport, holderChanged=!!ownerReport?.ask&&heldChoice!==null&&heldChoice!==ownerReport.answer;
+  const holder=ownerReport?ownerReport.ask?heldChoice??ownerReport.answer??null:ownerReport.keeper??null:null;
+  const askParts=editable&&!!ownerReport&&deposit!==null&&partsAsked(holder,total,deposit);
+  const ownerOpen=editable&&!!ownerReport&&(holder===null||askParts&&lines.some(l=>partProblem(l,ownerReport)));
+  // The months are the server's figures for what is saved, so they stand there only while nothing else is typed.
+  const countsShown=!!ownerReport&&!holderChanged&&(!editable||!lines.some(l=>l.dirty));
   // What goes back in all, with what the tenant paid on top: the server's figure, less deductions typed here and not saved yet.
   const paid=BigInt(view?.totals.toppedUpMinor??'0'), back=view&&net!==null?refundInAll(view.totals)+BigInt(view.totals.totalMinor??'0')-BigInt(total):BigInt(0);
   const unavailable=error||(!loading&&(!view||deposit===null|| (editable&&view.totals.depositMinor!==deposit)));
   /** What was typed is saved before the page is left; a failed save stays here and says so. */
   async function toDeposit(event:React.MouseEvent<HTMLAnchorElement>) {
-    if(event.metaKey||event.ctrlKey||event.shiftKey||!lines.some(l=>l.dirty&&(l.lineId||l.category.trim()||l.amount.trim())))return;
+    if(event.metaKey||event.ctrlKey||event.shiftKey||!holderChanged&&!lines.some(l=>l.dirty&&(l.lineId||l.category.trim()||l.amount.trim())))return;
     const {href}=event.currentTarget;event.preventDefault();
     if(uploadsPending){setUploadBlocked(true);return;}
     if(lock.current||busy||conflict)return;
@@ -157,22 +173,35 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     catch{lastFailed.current={kind:'run',send:false};setSaveFailed(true);}finally{setBusy(false);lock.current=false;}
   }
   /** Every way to send passes here, the retry of a failed one as well. */
-  function unanswered(){if(replaced.length){setConfirm(false);setAskReplaced(true);return true;}if(!unrecorded||notReceived)return false;setConfirm(false);setAskDeposit(true);notReceivedBox.current?.focus();return true;}
-  function change(id:string,key:'category'|'amount'|'note',value:string){lastFailed.current=null;setSaveFailed(false);sendId.current='';setLines(ls=>ls.map(l=>l.clientId===id?{...l,[key]:value,dirty:true,requestId:undefined}:l));setToast('');}
+  function unanswered(){if(replaced.length){setConfirm(false);setAskReplaced(true);return true;}if(ownerOpen){setConfirm(false);setAskOwner(true);return true;}if(!unrecorded||notReceived)return false;setConfirm(false);setAskDeposit(true);notReceivedBox.current?.focus();return true;}
+  function change(id:string,key:'category'|'amount'|'note'|'ownerPart',value:string){lastFailed.current=null;setOwnerUnread(false);setSaveFailed(false);sendId.current='';setLines(ls=>ls.map(l=>l.clientId===id?{...l,[key]:value,dirty:true,requestId:undefined}:l));setToast('');}
   function validate(){const v=validateLines(lines,unit);setFields(v.fields);return Object.keys(v.fields).length===0;}
-  async function save(skipClientId?:string):Promise<{settlementId:string;revision:string;lines:EditableLine[]}|null> {
+  function chooseHolder(value:DepositHolder){lastFailed.current=null;setSaveFailed(false);setOwnerUnread(false);setToast('');sendId.current='';holderId.current='';setHeldChoice(value);}
+  type Saved={settlementId:string;revision:string;lines:EditableLine[]};
+  /** MGT-236-AC11: saved with the draft, after its lines. The request id stays until an answer arrives, so a retry can't save it twice. */
+  async function saveHolder(at:Saved):Promise<Saved|null> {
+    if(!holderChanged)return at;
+    holderId.current ||= uid();
+    const result=await post({action:'edit',form:{op:'set_keeper',keeper:heldChoice!,requestId:holderId.current,leaseId,settlementId:at.settlementId,expectedRevision:at.revision}});
+    holderId.current='';
+    if(!result.ok){if(result.reason==='stale'||result.reason==='conflict'||result.reason==='invalid')setConflict(conflictBanner(result));setSaveFailed(true);return null;}
+    const revision=result.revision??at.revision;
+    setView(v=>v&&{...v,revision,ownerReport:v.ownerReport&&{...v.ownerReport,answer:heldChoice!,keeper:heldChoice!}});
+    return {...at,revision};
+  }
+  async function save(skipClientId?:string):Promise<Saved|null> {
     if(!view||deposit===null||conflict)return null;
     const validation=validateLines(lines.filter(l=>l.clientId!==skipClientId),unit);setFields(validation.fields);
     if(Object.keys(validation.fields).length)return null;
     const dirty=lines.filter(l=>l.dirty&&l.clientId!==skipClientId);
     const base=await savedView(view);if(!base)return null;
-    if(!dirty.length)return {settlementId:base.settlementId,revision:base.revision,lines};
+    if(!dirty.length)return saveHolder({settlementId:base.settlementId,revision:base.revision,lines});
     const prepared=lines.map(l=>l.dirty&&l.clientId!==skipClientId?{...l,requestId:l.requestId??uid()}:l);
     setLines(prepared);
     const rows=prepared.filter(l=>l.dirty&&l.clientId!==skipClientId).map(l=>{
       const parsed=parseR3moAmount(l.amount,unit);
       if(!parsed.ok)throw Error('invalid');
-      return {clientId:l.clientId,form:{op:'save_line' as const,requestId:l.requestId!,leaseId,settlementId:base.settlementId,expectedRevision:base.revision,lineId:l.lineId??null,category:l.category.trim(),amountMinor:parsed.amountMinor,note:l.note,...(l.registrationId&&!l.lineId?{registrationId:l.registrationId}:{})}};
+      return {clientId:l.clientId,form:{op:'save_line' as const,requestId:l.requestId!,leaseId,settlementId:base.settlementId,expectedRevision:base.revision,lineId:l.lineId??null,category:l.category.trim(),amountMinor:parsed.amountMinor,note:l.note,...(l.ownerPart&&typedByHand(l)?{ownerPart:l.ownerPart}:{}),...(l.registrationId&&!l.lineId?{registrationId:l.registrationId}:{})}};
     });
     const result=await post({action:'saveDraft',lines:rows});
     let stale: string|null=null;
@@ -188,7 +217,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     const revision=result.revision??base.revision;setView({...base,revision});
     if(stale||result.reason==='stale'||result.reason==='conflict')setConflict(stale??conflictBanner(result));
     if(!result.ok||updated.some(l=>l.dirty&&l.clientId!==skipClientId)){setSaveFailed(true);return null;}
-    return {settlementId:base.settlementId,revision,lines:updated};
+    return saveHolder({settlementId:base.settlementId,revision,lines:updated});
   }
   function addElectricity(registrationId:string,frozen?:AddElectricityCommand) {
     return take<AddElectricityCommand>((target)=>({action:'addElectricity',form:{...target,registrationId}}),command=>({kind:'add',registrationId,command}),frozen);
@@ -236,10 +265,15 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     if(lock.current||conflict||!view||unavailable||!editable||send&&unanswered()||!validate())return;
     if(send&&aboveKey&&!checked){setConfirm(true);return;}
     lastFailed.current=null;if(!retry)sendId.current='';
-    lock.current=true;setBusy(true);setToast('');setSaveFailed(false);setConfirm(false);
+    lock.current=true;setBusy(true);setToast('');setSaveFailed(false);setOwnerUnread(false);setConfirm(false);
     try {
       const saved=await save();if(!saved){lastFailed.current={kind:'run',send};return;}
-      if(!send){setToast(c.draftSaved);return;}
+      if(!send){
+        setToast(c.draftSaved);
+        // MGT-236-AC8: the months of what was just saved. The draft is safe already, so a failed read only leaves them out.
+        if(ownerReport){const next=await read(leaseId).catch(()=>null);if(next?.state==='ready'&&next.view.revision===saved.revision){setView(next.view);setLines(editableLines(next.view));}}
+        return;
+      }
       sendId.current ||= uid();
       const result=await post({action:'send',uploadsPending,...(unrecorded?{notReceived}:{}),...(aboveKey?{electricityChecked:above.map(a=>({lineId:saved.lines.find(l=>l.clientId===a.clientId)?.lineId??'',amountMinor:a.amountMinor!}))}:{}),form:{requestId:sendId.current,leaseId,settlementId:saved.settlementId,expectedRevision:saved.revision,expectedDepositMinor:deposit!,expectedTotalDeductionMinor:total,expectedLineCount:saved.lines.length,expectedReceiptSourceRevision:view.receiptSourceRevision==null?undefined:String(view.receiptSourceRevision)}});
       sendId.current='';
@@ -247,10 +281,15 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
       if(!result.ok&&result.reason==='deposit_unrecorded'){setConflict(c.unrecordedAsk);return;}
       // MGT-168-AC10: nothing was sent and the draft stays; 「查看最新內容」 marks the deductions concerned.
       if(!result.ok&&result.reason==='bills'){setConflict(billProblem(result.lines?.some(l=>l.problem==='changed')?'changed':'reported'));return;}
+      // MGT-236: nothing was sent. The newer page asks what is still open; AC10 has only its sentence, and the same send again.
+      if(!result.ok&&result.reason==='owner_report'){
+        if(result.problem==='unread'){lastFailed.current={kind:'run',send};setOwnerUnread(true);return;}
+        const next=await read(leaseId);if(next.state!=='ready')throw Error('read failed');setView(next.view);setLines(editableLines(next.view));setHeldChoice(null);setAskOwner(true);return;
+      }
       // The registration was corrected after this page was loaded: show the newer rows, with the sentence at its line.
       if(!result.ok&&result.reason==='electricity_replaced'){const next=await read(leaseId);if(next.state!=='ready')throw Error('read failed');setView(next.view);setLines(editableLines(next.view));setAskReplaced(true);return;}
       if(!result.ok){if(result.reason==='stale'||result.reason==='conflict'||result.reason==='electricity_unchecked')setConflict(conflictBanner(result));lastFailed.current={kind:'run',send};setSaveFailed(true);return;}
-      setNotReceived(false);
+      setNotReceived(false);setAskOwner(false);setHeldChoice(null);
       // The accepted send is not a fresh read. Keep the old draft off-screen until the server returns the authoritative view.
       setSent(true);setLoading(true);setToast(c.sent);
       try {const latest=await read(leaseId);if(latest.state==='ready'){setView(latest.view);setLines(editableLines(latest.view));setSent(false);}else setError(true);}catch{setError(true);}finally{setLoading(false);}
@@ -273,7 +312,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
       if(!replaced&&twice.length)setRetainedEdits(ls=>[...ls,...twice]);
       if(replaced){setRetainedEdits(ls=>[...ls,...lines.filter(l=>l.dirty).map(l=>({...l,requestId:undefined}))]);setLines(editableLines(fresh.view));}
       else setLines(mergeLatest(fresh.view,lines.filter(l=>!twice.includes(l))).map(l=>({...l,requestId:undefined})));
-      setView(fresh.view);setSent(false);setConflict(null);setSaveFailed(false);setError(false);setFields({});setConfirm(false);
+      setView(fresh.view);setSent(false);setConflict(null);setSaveFailed(false);setOwnerUnread(false);setError(false);setFields({});setConfirm(false);
     }catch{setSaveFailed(true);}finally{setBusy(false);lock.current=false;}
   }
   async function evidenceBegin(clientId:string):Promise<EvidenceTarget|null>{
@@ -283,6 +322,10 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     try{const saved=await save();if(!saved){lastFailed.current={kind:'run',send:false};return null;}const line=saved.lines.find(l=>l.clientId===clientId);if(!line?.lineId)return null;
       evidenceRevision.current=saved.revision;return {leaseId,settlementId:saved.settlementId,lineId:line.lineId,expectedRevision:saved.revision};
     }catch{lastFailed.current={kind:'run',send:false};setSaveFailed(true);return null;}
+  }
+  /** After 「記錄已收取」: only what is still open is read again, so typed deductions stay. */
+  async function openRentAgain(){
+    try{const next=await read(leaseId);if(next.state!=='ready')throw Error('read failed');const report=next.view.ownerReport;setView(v=>v&&v.ownerReport&&report?{...v,ownerReport:{...v.ownerReport,open:report.open,collected:report.collected}}:v);}catch{setError(true);}
   }
   function evidenceFinish(){lock.current=false;setUploadsPending(false);}
   async function evidenceAttach(command:Extract<R3moCommand,{action:'attach'}>){
@@ -312,7 +355,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     }finally{lock.current=false;setBusy(false);}
   }
   async function correction(op:'begin_correction'|'cancel_correction',frozen?:R3moCommand){
-    if(lock.current||!view||conflict)return;lastFailed.current=null;lock.current=true;setBusy(true);setSaveFailed(false);
+    if(lock.current||!view||conflict)return;lastFailed.current=null;lock.current=true;setBusy(true);setSaveFailed(false);setOwnerUnread(false);setAskOwner(false);setHeldChoice(null);
     const attempt={current:frozen??null};
     const failed=()=>{lastFailed.current={kind:'correction',op,command:attempt.current??undefined};setSaveFailed(true);};
     try{
@@ -357,13 +400,29 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     const problem=l.invoiceId?view?.unpaidBills?.find(bill=>bill.invoiceId===l.invoiceId)?.problem:undefined;
     return problem?<p role="alert" data-testid="r3mo-bill-problem">{billProblem(problem)}</p>:null;
   }
+  /** MGT-236-AC3: every deduction typed by hand, as soon as deductions can count for the owner. */
+  const partQuestion=(l:EditableLine)=>askParts&&typedByHand(l)&&<PartQuestion value={l.ownerPart} openBill={ownerReport!.openBill===true} openRent={ownerReport!.openRent===true}
+    problem={askOwner?partProblem(l,ownerReport!):null} disabled={busy||confirm||uploadsPending} onChange={value=>change(l.clientId,'ownerPart',value)}/>;
+  /** MGT-236-AC8, staff only. */
+  const countHint=(lineId?:string)=>{
+    const at=countsShown?ownerReport!.counts.find(x=>x.lineId===lineId):undefined;
+    return at&&countLines(at,at.waitingMinor==='0'?null:amount(at.waitingMinor),'zh-TW').map(text=><p className="r3mo-muted r3mo-counts" key={text}>{text}</p>);
+  };
   // MGT-151-AC7: the way to record what the tenant pays afterwards, while the settlement sent last leaves something open.
-  const owes=BigInt(view?.publishedPosition?.remainingTopupMinor??'0')>0;
+  const owes=BigInt(view?.publishedPosition?.remainingTopupMinor??'0')>0, record=net!==null&&net<0&&owes;
+  // MGT-236-AC14: with nothing to record, the same page is still the way to an entry that was a mistake. Voided entries aren't in the sum.
+  const toEntries=!record&&BigInt(view?.publishedPosition?.toppedUpMinor??'0')>0;
   const row=(label:string,value:string)=><p className="r3mo-kv"><span>{label}</span><b>{value}</b></p>;
   return <main className="r3mo"><div className="r3mo-crumb"><a href={`/m/leases/${leaseId}`}>{c.lease}</a> › {address}</div><h1>{c.title}・{tenant}</h1><p className="r3mo-muted">{c.owner}：{owner??'—'}</p>
     {start&&!begun&&!loading&&!error?<div className="r3mo-card r3mo-start" data-testid="r3mo-start"><p>{c.noNotice}</p>{start.canStart&&<button type="button" className="r3mo-primary" onClick={()=>setBegun(true)}>{c.start}</button>}{start.canStart&&start.recordNotice&&<a className="r3mo-text" href={`/m/handover/${leaseId}`}>{c.recordNotice}</a>}</div>:loading?<div className="r3mo-skeleton" aria-busy="true"><span/><span/><span/></div>:noPermission?<div className="r3mo-card" role="alert">{c.noPermission}</div>:unavailable?<div className="r3mo-card" role="alert">{c.readFailed} <button type="button" onClick={()=>void refresh()}>{c.retry}</button></div>:<>
     {conflict&&<div className="r3mo-banner" role="alert">{conflict}<button type="button" disabled={busy} onClick={()=>void latest()}>{c.latest}</button></div>}
     {editable&&!!view?.sentVersion&&<div className="r3mo-banner" role="status">{c.correcting.replaceAll('{N}',String(view.sentVersion)).replace('{N+1}',String(Number(view.sentVersion)+1))}<button type="button" disabled={busy||uploadsPending} onClick={()=>void correction('cancel_correction')}>{c.cancelCorrection}</button></div>}
+    {!!ownerReport?.open.length&&<section className="r3mo-card r3mo-electricity" data-testid="r3mo-open-rent">{ownerReport.open.map(row=>{const net=topupMoney(row.netMinor,row.currency,row.minorUnit),name=displaySampleName(row.owner);
+      return <div key={row.ownerId}><p>{openRentText({property:displaySampleName(row.property),owner:name,fee:row.rentMinor!==row.netMinor,rent:topupMoney(row.rentMinor,row.currency,row.minorUnit),net,collect:!!collect},'zh-TW')}</p>
+        {collect&&<SettleCorrection copy={collectWords} cancel={c.cancel} button={collectWords.recordCollect} ask={collectWords.askCollect.replace('{owner}',()=>name).replace('{amount}',()=>net)} amount={row.netMinor}
+          fields={{settlementId:row.settlementId,ownerId:row.ownerId}} today={collect.today} action={collect.action} onDone={()=>void openRentAgain()}/>}</div>;})}</section>}
+    {!!ownerReport?.collected?.length&&<section className="r3mo-card r3mo-electricity" data-testid="r3mo-collected">{ownerReport.collected.map((row,n)=><p className="r3mo-muted" key={n}>{collectWords.collected
+      .replace(/\{(amount|date|name|note)\}/g,(_,key:'amount'|'date'|'name'|'note')=>({amount:topupMoney(row.netMinor,row.currency,row.minorUnit),date:shortDate(row.on),name:row.by,note:row.note})[key])}</p>)}</section>}
     {!!view?.unpaidBills?.length&&<section className="r3mo-card r3mo-electricity" data-testid="r3mo-bills"><h2>{c.unpaidBills}</h2>
       {view.unpaidBills.map(bill=><div className="r3mo-electricity-row" key={bill.invoiceId} data-state={bill.state}><div><b>{billTitle(bill)}</b>
         <div className="r3mo-muted">{amount(bill.amountMinor)} {bill.owed&&<ManagerStatusTag status={billWords.leaseEnded}>{billWords.leaseEnded}</ManagerStatusTag>}</div></div>
@@ -392,21 +451,24 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
       {electricity.unspecified&&<p>{c.electricityUnspecified}</p>}
       {view.canEditTerms&&view.postLeaseElectricity.some(p=>p.state==='sent_locked'&&!p.byHand&&p.currency===currency)&&<p className="r3mo-muted">{c.electricitySentLocked}</p>}
     </section>}
+    {editable&&ownerReport?.ask&&<HolderQuestion value={holder} why={ownerReport.ask} problem={askOwner&&holder===null} disabled={busy||confirm||uploadsPending||!!conflict} onChange={chooseHolder}/>}
     <div className="r3mo-grid"><form className="r3mo-card" onSubmit={e=>e.preventDefault()} onKeyDownCapture={blockImplicitEnter}><ImplicitSubmitSink/>
       <h2>{c.deductions}</h2><p className="r3mo-muted">{c.guidance}</p>
       {editable?lines.map(l=><div key={l.clientId} className={`r3mo-line ${l.failed?'r3mo-failed':''}`}><div className="r3mo-fields">
         <label>{c.category} <small>{c.required}</small><input value={l.category} disabled={busy||confirm||uploadsPending} onChange={e=>change(l.clientId,'category',e.target.value)} aria-invalid={!!fields[l.clientId]?.category}/>{fields[l.clientId]?.category&&<span role="alert">{fields[l.clientId].category}</span>}</label>
-        <label>{c.amount}（{currency==='TWD'?'NT$':currency}） <small>{c.required}</small><input inputMode="decimal" value={l.amount} disabled={busy||confirm||uploadsPending} onChange={e=>change(l.clientId,'amount',e.target.value)} aria-invalid={!!fields[l.clientId]?.amount}/>{fields[l.clientId]?.amount&&<span role="alert">{fields[l.clientId].amount}</span>}</label></div>{electricityHint(l)}{billHint(l)}{l.registrationId&&<div className="r3mo-fields">
+        <label>{c.amount}（{currency==='TWD'?'NT$':currency}） <small>{c.required}</small><input inputMode="decimal" value={l.amount} disabled={busy||confirm||uploadsPending} onChange={e=>change(l.clientId,'amount',e.target.value)} aria-invalid={!!fields[l.clientId]?.amount}/>{fields[l.clientId]?.amount&&<span role="alert">{fields[l.clientId].amount}</span>}</label></div>{electricityHint(l)}{billHint(l)}{partQuestion(l)}{countHint(l.lineId)}{l.registrationId&&<div className="r3mo-fields">
         <label>{c.description}<input value={l.note??''} disabled={busy||confirm||uploadsPending} onChange={e=>change(l.clientId,'note',e.target.value)}/></label>
-      </div>}<EvidenceField commandEpoch={commandEpoch} evidence={view?.lines.find(row=>row.lineId===l.lineId)?.evidence??[]} versionNo={Number(view?.draftVersion)} leaseId={leaseId} settlementId={view!.settlementId} lineId={l.lineId} canPick={view!.canPickHandover} editable disabled={busy||confirm||uploadsPending||!!conflict} begin={()=>evidenceBegin(l.clientId)} finish={evidenceFinish} attach={evidenceAttach} changeLink={(op,id,request)=>evidenceLink(l.lineId,op,id,request)}/>{l.failed&&<p role="alert">{c.lineFailed}</p>}<div className="r3mo-remove-item"><button className="r3mo-text" type="button" disabled={busy||confirm||uploadsPending||!!conflict} onClick={()=>void removeLine(l)}>{c.removeItem}</button></div></div>):view?.lines.map(l=><div key={l.lineId}><div className="r3mo-kv"><span>{l.category}</span><b>{amount(l.amountMinor)}</b></div><EvidenceField commandEpoch={commandEpoch} evidence={l.evidence} versionNo={Number(view.draftVersion??view.sentVersion)} leaseId={leaseId} settlementId={view!.settlementId} lineId={l.lineId} canPick={false} editable={false} disabled begin={async()=>null} finish={()=>{}} attach={async()=>false}/></div>)}
+      </div>}<EvidenceField commandEpoch={commandEpoch} evidence={view?.lines.find(row=>row.lineId===l.lineId)?.evidence??[]} versionNo={Number(view?.draftVersion)} leaseId={leaseId} settlementId={view!.settlementId} lineId={l.lineId} canPick={view!.canPickHandover} editable disabled={busy||confirm||uploadsPending||!!conflict} begin={()=>evidenceBegin(l.clientId)} finish={evidenceFinish} attach={evidenceAttach} changeLink={(op,id,request)=>evidenceLink(l.lineId,op,id,request)}/>{l.failed&&<p role="alert">{c.lineFailed}</p>}<div className="r3mo-remove-item"><button className="r3mo-text" type="button" disabled={busy||confirm||uploadsPending||!!conflict} onClick={()=>void removeLine(l)}>{c.removeItem}</button></div></div>):view?.lines.map(l=><div key={l.lineId}><div className="r3mo-kv"><span>{l.category}</span><b>{amount(l.amountMinor)}</b></div>{countHint(l.lineId)}<EvidenceField commandEpoch={commandEpoch} evidence={l.evidence} versionNo={Number(view.draftVersion??view.sentVersion)} leaseId={leaseId} settlementId={view!.settlementId} lineId={l.lineId} canPick={false} editable={false} disabled begin={async()=>null} finish={()=>{}} attach={async()=>false}/></div>)}
       {view?.canEditTerms&&retainedEdits.map((l,i)=><div className="r3mo-line r3mo-failed" key={`${l.clientId}-${i}`}><p>{c.lineFailed}</p><label>{c.category}<input readOnly value={l.category}/></label><label>{c.amount}<input readOnly value={l.amount}/></label></div>)}
       {editable&&<button type="button" disabled={busy||confirm||uploadsPending} onClick={()=>{lastFailed.current=null;setSaveFailed(false);sendId.current='';setLines(ls=>[...ls,{clientId:uid(),category:'',amount:'',note:null,dirty:true}]);}}>{c.add}</button>}
       <h2>{c.settlement}</h2>
       {unrecorded&&<div className="r3mo-banner r3mo-unrecorded" data-testid="r3mo-unrecorded"><p>{c.unrecorded.replace('{金額}',amount(unrecorded))}</p><a className="r3mo-text" href={`/m/leases/${leaseId}/deposit`} onClick={e=>void toDeposit(e)}>{c.unrecordedLink}</a>
         {editable&&<label><input ref={notReceivedBox} type="checkbox" aria-describedby={askDeposit&&!notReceived?'r3mo-ask-deposit':undefined} checked={notReceived} disabled={busy||confirm} onChange={e=>{setNotReceived(e.target.checked);setAskDeposit(false);}}/>{c.unrecordedNone}</label>}{askDeposit&&!notReceived&&<p role="alert" id="r3mo-ask-deposit">{c.unrecordedAsk}</p>}</div>}
-      {unrecorded&&!notReceived?null:deposit==='0'&&!paid&&(editable?lines.length:view?.lines.length)===0?<p>{c.empty}</p>:net!==null&&<>{row(c.deposit,amount(deposit!))}{row(c.total,`−${amount(total)}`)}{paid>0&&back>0?<>{row(c.toppedUp,amount(paid.toString()))}{row(c.refundDue,amount(back.toString()))}</>:row(net<0?c.topupDue:c.refundDue,amount((net<0?-net:net).toString()))}{net<0&&owes&&<p><a className="r3mo-text" data-testid="r3mo-record-topup" href={`/m/leases/${leaseId}/settlement`}>{brandV3TopupCopy('zh-TW').record}</a></p>}{back>0&&<p className="r3mo-muted">{view?.actualDeposit.state==='ready'?view.actualDeposit.keeper==='owner'?c.refundHint:view.actualDeposit.keeper==='company'?c.refundHintCompany:c.refundHintUnknown:c.refundHintUnknown}</p>}</>}
+      {unrecorded&&!notReceived?null:deposit==='0'&&!paid&&(editable?lines.length:view?.lines.length)===0?<p>{c.empty}</p>:net!==null&&<>{row(c.deposit,amount(deposit!))}{row(c.total,`−${amount(total)}`)}{paid>0&&back>0?<>{row(c.toppedUp,amount(paid.toString()))}{row(c.refundDue,amount(back.toString()))}</>:row(net<0?c.topupDue:c.refundDue,amount((net<0?-net:net).toString()))}{(record||toEntries)&&<p><a className="r3mo-text" data-testid={record?'r3mo-record-topup':'r3mo-see-topups'} href={`/m/leases/${leaseId}/settlement`}>{brandV3TopupCopy('zh-TW')[record?'record':'seeEntries']}</a></p>}{back>0&&<p className="r3mo-muted">{view?.actualDeposit.state==='ready'?view.actualDeposit.keeper==='owner'?c.refundHint:view.actualDeposit.keeper==='company'?c.refundHintCompany:c.refundHintUnknown:c.refundHintUnknown}</p>}</>}
       {editable&&!!Object.keys(fields).length&&<p role="alert">{c.invalidFields}</p>}
       {view?.canEditTerms&&saveFailed&&<div className="r3mo-banner" role="alert">{c.saveFailed}<button type="button" disabled={busy||!!conflict} onClick={retryFailed}>{c.retry}</button></div>}
+      {editable&&ownerUnread&&<div className="r3mo-banner" role="alert">{ownerWords.unread}<button type="button" disabled={busy||!!conflict} onClick={retryFailed}>{c.retry}</button></div>}
+      {askParts&&ownerReport?.hasOwner===false&&lines.length>0&&<p role="status" data-testid="r3mo-no-owner">{ownerWords.noOwner}</p>}
       {askReplaced&&replaced.map(r=><p role="alert" key={r.line.clientId}>{replacedText(r)}</p>)}
       {editable&&uploadBlocked&&uploadsPending&&<p role="alert">{c.uploading}</p>}
       {editable&&<div className="r3mo-actions"><button className="r3mo-primary" type="button" disabled={busy||confirm} onClick={()=>{if(uploadsPending){setUploadBlocked(true);return;}if(unanswered())return;if(!conflict&&validate()){lastFailed.current=null;setSaveFailed(false);setCheckedAbove('');setConfirm(true);}}}>{c.sendAction}</button><button type="button" disabled={busy||confirm||uploadsPending} onClick={()=>void run(false)}>{busy?c.saving:c.draft}</button></div>}

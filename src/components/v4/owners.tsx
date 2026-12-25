@@ -42,10 +42,11 @@ export function OwnersListV4({ rows, editable, locale, empty }: { rows: OwnerRow
 }
 
 /** Brand 4.0, one owner (wave2 `owner`, `owner-joined`, `owner-edit`): whether they joined, how to reach them, what they own. The form opens in a panel with an address. */
-export function OwnerV4({ owner, homes, joined, invite, form, editing, billing, locale }: {
+export function OwnerV4({ owner, homes, joined, invite, form, editing, billing, openRent, locale }: {
   owner: { id: string; name: string; email: string | null; phone: string | null }; homes: { id: string; name: string; address: string }[];
   /** null: not known here (the invitation could not be read, or this role gets none). */
   joined: boolean | null; invite: ReactNode; form: ReactNode; editing: boolean; billing: boolean; locale: Locale;
+  /** MGT-236-AC12: rent that is still to be taken back from this owner. */ openRent?: ReactNode;
 }) {
   const t = makeT(locale), c = inviteCardCopy(locale), name = displaySampleName(owner.name);
   return <Frame data-testid="owner-v4" data-owner-page={owner.id}>
@@ -64,6 +65,7 @@ export function OwnerV4({ owner, homes, joined, invite, form, editing, billing, 
           <span><b>{displaySampleName(home.name)}</b>{home.address ? <span className="b4-m b4-line">{home.address}</span> : null}</span>{go}</Link></li>)}</ul> : <p className="b4-m">{t("i_empty")}</p>}
       </section>
       {joined ? invite : null}
+      {openRent}
       {billing ? <p><Link className="b4-lk" href={`${page(owner.id)}/billing`} data-testid="owner-billing-entry">{brandV3CustodianCopy(locale).billingEntry}</Link></p> : null}
     </div>
     {editing ? <SheetV4 title={t("i_owner_edit")} close={c.close} back={page(owner.id)}>{form}</SheetV4> : null}

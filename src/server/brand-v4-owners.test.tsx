@@ -43,6 +43,11 @@ test("one owner: 「尚未加入」 only when that is known, the form only in it
   assert.match(one({ editing: true }), /<dialog[\s\S]*FORM/);
   assert.match(not, /\/m\/owners\/o\/billing/); assert.doesNotMatch(unknown, /\/billing/);
 });
+test("MGT-236-AC12: rent still to be taken back stands on the 4.0 page of an owner too, before 帳務設定", () => {
+  const page = one({ openRent: <p>OPEN RENT</p> });
+  assert.ok(page.indexOf("名下物件") < page.indexOf("OPEN RENT") && page.indexOf("OPEN RENT") < page.indexOf("/billing")); assert.doesNotMatch(one(), /OPEN RENT/);
+  assert.match(readFileSync("src/app/m/owners/[id]/page.tsx", "utf8"), /<OwnerV4 [^\n]* openRent=\{takeBack\(/);
+});
 test("a phone that isn't a Taiwanese mobile number stays as stored", () => {
   assert.equal(phoneV4("+14155550100"), "+14155550100"); assert.equal(phoneV4(null), "—");
   assert.match(html(<OwnerNewV4 locale="zh-TW"><i /></OwnerNewV4>), /新增屋主/);

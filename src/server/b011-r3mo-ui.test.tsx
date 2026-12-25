@@ -676,6 +676,25 @@ test('MGT-151-AC7 記錄已收 stands beside 租客應補 only while the sent se
   assert.doesNotMatch(render({...short,publishedPosition:null}),link,'a draft that was never sent');
  }finally{runtime.React=previous;}
 });
+test('MGT-236-AC14 查看收到的補款 stands in the place of 記錄已收 once nothing is owed and the tenant has paid something, never beside it',()=>{
+ const runtime=globalThis as typeof globalThis & {React?:typeof React};const previous=runtime.React;runtime.React=React;
+ try {
+  // Deposit 1,000, deductions 1,500: 500 to pay.
+  const tab=(paid:string,refund:string,topup:string,more:Partial<R3moView>={})=>{
+   const position={toppedUpMinor:paid,remainingRefundMinor:refund,remainingTopupMinor:topup};
+   const view:R3moView={...fixture,draftVersion:null,sentVersion:1,totals:{...fixture.totals,totalMinor:'1500',...position},lines:[{...fixture.lines[0],amountMinor:'1500'}],publishedPosition:position as unknown as R3moView['publishedPosition'],...more};
+   const html=renderToStaticMarkup(<SettlementEditor leaseId={id} address="A" tenant="Tenant" owner={null} initial={{state:'ready',view}}/>);
+   return [...html.matchAll(new RegExp('<a [^>]*href="/m/leases/'+id+'/settlement"[^>]*>([^<]*)</a>','g'))].map(m=>m[1]);
+  };
+  assert.deepEqual(tab('0','0','500'),['記錄已收']);
+  assert.deepEqual(tab('200','0','300'),['記錄已收'],'one link, also with an entry');
+  assert.deepEqual(tab('500','0','0'),['查看收到的補款'],'paid exactly');
+  assert.deepEqual(tab('5000','4500','0'),['查看收到的補款'],'one zero too many');
+  // A correction that leaves nothing to pay in the draft: the entry can still be reached.
+  assert.deepEqual(tab('200','0','300',{draftVersion:2,totals:{...fixture.totals,totalMinor:'800',toppedUpMinor:'200',remainingRefundMinor:'400',remainingTopupMinor:'0'},lines:[{...fixture.lines[0],amountMinor:'800'}]}),['查看收到的補款']);
+  assert.deepEqual(tab('0','0','0',{totals:{...fixture.totals,totalMinor:'1000',remainingRefundMinor:'0'},lines:[{...fixture.lines[0],amountMinor:'1000'}]}),[],'nothing paid, or every entry voided');
+ }finally{runtime.React=previous;}
+});
 test('MGT-157-AC9/MGT-168-AC10 從押金扣 to a refused sending: the draft stays and the line is marked',{timeout:120000},async t=>{
  const {chromium}=await import('playwright');
  if(!existsSync(chromium.executablePath())&&!existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')){t.skip('No local Chromium or Chrome');return;}

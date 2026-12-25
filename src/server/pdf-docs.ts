@@ -5,6 +5,7 @@ import { CALC_S1_POLICY } from "./statement-offsets";
 import { isS3Statement, s3StatementRows, moneyLabel, ownerSettlementBig, shownMinor, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
 import { withCorrectionRow, type CorrectionNote } from "./correction-notes";
 import { statementGroups, sumName } from "./statement-groups";
+import { settledNotes, type SettledLine, type SettledNotes } from "@/i18n/lanes/brand-v3-settled-report";
 import { renderOfficialLease } from "@/server/official-lease";
 import { can } from "@/server/perms";
 import type { CalendarMode, Session } from "@/server/types";
@@ -47,7 +48,7 @@ export type LeasePdfSource = {
   bankName: string | null;
 };
 
-export type StatementPdfLine<T = number> = { lineType: string; description: string | null; amount: T; date?: string | null; due?: string; correction?: CorrectionNote; ownerPart?: boolean };
+export type StatementPdfLine<T = number> = { lineType: string; description: string | null; amount: T; date?: string | null; due?: string; correction?: CorrectionNote; ownerPart?: boolean } & SettledLine;
 
 export type StatementPdfSource<T = number> = {
   id: string;
@@ -65,6 +66,8 @@ export type StatementPdfSource<T = number> = {
   feeKind?: string | null;
   feePercentBp?: string | null;
   feeLimited?: boolean | null;
+  /** MGT-236-AC12 and AC15: what came back of an earlier fee, and what the sentences below the rows say. */
+  feeReturned?: string | null; settledOpen?: SettledNotes["settledOpen"]; settledTaken?: SettledNotes["settledTaken"];
   /** Brand 3.0: the rows stand under headings. */
   headings?: boolean;
   other: T;
@@ -199,6 +202,8 @@ export function buildStatementPdf(source: StatementPdfSource<number | string | b
       })),
     });
   }
+  const corrected = settledNotes(source, signed, locale);
+  if (corrected.length) blocks.push({ kind: "text", heading: "", lines: corrected });
   const notes = [t("i_actor")];
   if (source.audience === "staff") notes.push(t("i_einvoice"));
   blocks.push({ kind: "text", heading: "", lines: notes });
