@@ -15,7 +15,13 @@ function Correct({ drawing: d, next, locale }: { drawing: VersionDrawing; next: 
   const t = ownerNetLedgerCopy(locale), c = brandV4StaffReportsCopy(locale), id = useId(), box = useRef<HTMLDialogElement>(null), [open, setOpen] = useState(false);
   // 月結 and the preview link to `#correct`: they mean the form, so it is open on arrival. Once: a report that can be read again is a new page part,
   // and an address that still said so would open the empty form after a correction, as if nothing had been saved.
-  useEffect(() => { if (window.location.hash !== "#correct") return; setOpen(true); window.history.replaceState(null, "", window.location.pathname + window.location.search); }, []);
+  // After the router's own effect: on a direct load it runs later than this one, and until then the router doesn't learn of a new address and would write the old one back.
+  useEffect(() => {
+    if (window.location.hash !== "#correct") return;
+    setOpen(true);
+    const later = setTimeout(() => window.history.replaceState(null, "", window.location.pathname + window.location.search));
+    return () => clearTimeout(later);
+  }, []);
   useEffect(() => { if (d.notice) setOpen(false); }, [d.notice]);
   useLayoutEffect(() => { const dialog = box.current; if (!dialog) return; if (open && !dialog.open) dialog.showModal(); else if (!open && dialog.open) dialog.close(); }, [open]);
   const close = () => { if (!d.sending) setOpen(false); };

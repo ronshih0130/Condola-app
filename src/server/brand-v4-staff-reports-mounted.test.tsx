@@ -12,19 +12,23 @@ const stubs: Plugin = { name: "stubs", setup(build) {
     : 'export const recordOwnerTransferAction=async()=>({state:"unavailable"});export const reverseOwnerTransferAction=async()=>({state:"unavailable"});' }));
 } };
 const source = `
-  import React, { useState } from "react";
+  import React, { useEffect, useState } from "react";
   import { createRoot } from "react-dom/client";
   import { StaffReportCorrectV4 } from "./src/components/v4/staff-report-correct";
   import { OwnerTransfersV4 } from "./src/components/v4/owner-transfers";
   const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
+  // Like Next's router (client/components/app-router): on a direct load it takes over replaceState in its own effect, after its children's, and a refresh writes the address it knows.
+  const native = window.history.replaceState.bind(window.history); let address = window.location.pathname + window.location.search + window.location.hash;
+  native({ __NA: true }, "", address);
+  function Router({ children }) { useEffect(() => { window.history.replaceState = (_state, _unused, url) => { address = url; native({ __NA: true }, "", url); }; }, []); return children; }
   // Like the page: the unreadable report's part goes away after the correction and the report's own comes in its place.
-  function Report() { const [read, setRead] = useState(false); window.refreshed = () => setRead(true);
+  function Report() { const [read, setRead] = useState(false); window.refreshed = () => { native({ __NA: true }, "", address); setRead(true); };
     return read ? <section data-testid="readable"><StaffReportCorrectV4 statementId={id(9)} next={3} locale="zh-TW" /></section> : <div data-testid="unread"><StaffReportCorrectV4 statementId={id(9)} next={null} locale="zh-TW" /></div>; }
   const header = n => ({ id: id(n), property_id: id(5), kind: "owner_payout", reverses_transaction_id: null, created_by: id(2), currency: "TWD", minor_unit: 2, effective_date: "2026-12-22", created_at: "2026-12-22 02:00:00+00", description: "", reason: null });
   const view = { options: [{ propertyId: id(5), ownerId: id(4), property: "測試公寓", owner: "測試屋主", currency: "TWD", minorUnit: 2, archiveState: "active", periods: [{ from: "2026-01-01", to: null }] }], records: [50, 51].map(n => ({ amountMinor: "100000", ownerId: id(4), header: header(n) })) };
   const labels = Object.fromEntries([50, 51].map(n => [id(n), { amount: "NT$1,000", createdAt: "2026-12-22 10:00", recorder: "會計測試" }]));
   window.refreshed = () => {};
-  window.mount = kind => createRoot(document.getElementById("root")).render(kind === "report" ? <Report /> : <OwnerTransfersV4 view={view} locale="zh-TW" scope="s" labels={labels} expectedScope={{ userId: id(2), orgId: id(1), liveOrgId: id(1), environment: "live" }} />);
+  window.mount = kind => createRoot(document.getElementById("root")).render(kind === "report" ? <Router><Report /></Router> : <OwnerTransfersV4 view={view} locale="zh-TW" scope="s" labels={labels} expectedScope={{ userId: id(2), orgId: id(1), liveOrgId: id(1), environment: "live" }} />);
 `;
 
 test("the panel opens once from the address, and errors stay with what was sent", { timeout: 120_000 }, async t => {
@@ -39,10 +43,11 @@ test("the panel opens once from the address, and errors stay with what was sent"
   };
   await t.test("a correction of an unreadable report doesn't open the next, empty form", async () => {
     const page = await open("report", "/m/statements/one?from=close#correct");
-    await page.getByTestId("report-correct-form").waitFor(); assert.equal(page.url(), "http://127.0.0.1/m/statements/one?from=close");
+    await page.getByTestId("report-correct-form").waitFor(); await page.waitForTimeout(50);
+    assert.equal(page.url(), "http://127.0.0.1/m/statements/one?from=close"); assert.equal(await page.evaluate("window.history.state?.__NA"), true, "Back still reaches the page through the router");
     await page.getByRole("textbox").fill("電費記錯對象"); await page.getByTestId("report-correct-form").locator("[type=submit]").click();
     await page.getByTestId("readable").waitFor(); await page.waitForTimeout(200);
-    assert.equal(await page.locator("dialog[open]").count(), 0);
+    assert.equal(await page.locator("dialog[open]").count(), 0); assert.equal(page.url(), "http://127.0.0.1/m/statements/one?from=close", "the refresh doesn't bring #correct back");
     await page.getByTestId("report-correct-open").click(); assert.equal(await page.locator("dialog[open]").count(), 1, "by hand it still opens");
   });
   await t.test("a refused reversal says so in its own panel and in no other; its row says that it is still open", async () => {
