@@ -26,10 +26,10 @@ const zh = {
   filledOther: "已帶入上次登記的本期度數。租客已不同，請確認是否為本期開始時的度數。",
   source: "上次登記：{month}，{kwh} 度",
   differs: "上期度數與上次登記不同，這期帳單不會接續上次的度數。",
-  // One registration has one price. {rooms} names rooms with their saved price: beside the field every one, before 確認登記電費 those with another price than {price}.
-  prices: "這一戶各房間儲存的每度電價不同：{rooms}。登記時，這次登記的所有房間都以上方的電價計算。",
-  pricesConfirm: "這次登記的所有房間都以每度 {price} 元計算。以下房間儲存的電價不同：{rooms}。",
-  roomPrice: "{room} {price} 元", roomNoPrice: "{room} 尚未設定",
+  // MGT-239: one registration has one price. {rooms} names rooms with their saved price: beside the field every one, before 確認登記電費 those with another price than {price}.
+  prices: "此戶別各房間的每度電價設定不同：{rooms}。登記時，所有依度數計費的房間都以上方的電價計算。",
+  pricesConfirm: "所有依度數計費的房間都以每度 NT${price} 計算。以下房間的設定不同：{rooms}。如果和租客約定的電價不同，請先不要登記，並",
+  pricesContact: "聯絡租多啦", pricesEnd: "。", roomPrice: "{room}（NT${price}）", roomNoPrice: "{room}（尚未設定）",
   // MGT-219-AC5: {other} is a month, earlier or later, whose readings overlap these. One sentence per month.
   overlaps: "度數與{other}的電費有部分重疊。",
   overlapsCheck: "如果更換過電表，且度數正確，即可繼續。如果沒有更換，請核對兩個月的度數；如果都正確，請先聯絡租多啦，以免重複收費。",
@@ -66,9 +66,9 @@ const en: typeof zh = {
   filledOther: "Filled in from the last registered reading. The tenant is different now, so check that this was the reading at the start of this month.",
   source: "Last registered: {month}, {kwh} kWh",
   differs: "This differs from the last registered reading, so this bill won't continue from it.",
-  prices: "The rooms of this unit have different saved prices per kWh: {rooms}. This registration charges all of its rooms the price above.",
-  pricesConfirm: "This registration charges all of its rooms NT${price} per kWh. These rooms have another saved price: {rooms}.",
-  roomPrice: "{room} NT${price}", roomNoPrice: "{room} not set",
+  prices: "The rooms in this unit have different rates per kWh: {rooms}. This registration charges every metered room at the rate above.",
+  pricesConfirm: "Every metered room is charged at NT${price} per kWh. These rooms are set differently: {rooms}. If you agreed on different rates with your tenants, don't register yet. Please ",
+  pricesContact: "contact Condola support", pricesEnd: ".", roomPrice: "{room} (NT${price})", roomNoPrice: "{room} (not set)",
   overlaps: "These readings partially overlap those registered for {other}.",
   overlapsCheck: "If the meter was replaced and the readings are correct, you can continue. If it wasn't, check the readings of both months. If both are correct, contact Condola support first, so that nothing is charged twice.",
   order: "{other} is already registered from the same previous reading. Confirming would charge the same electricity twice.",

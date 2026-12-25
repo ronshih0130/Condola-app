@@ -193,7 +193,7 @@ export default async function UtilityPostingPage({
     return { space, last, kwh: String(saved?.kwh ?? prior?.usage ?? ""),
       prev: readingValue(saved?.previousKwh ?? prior?.previousKwh ?? before?.previousKwh ?? (registration || last?.blank ? null : last?.kwh)), curr: readingValue(saved?.currentKwh ?? prior?.currentKwh ?? before?.currentKwh) };
   });
-  // 3.0: one price counts for every room of the registration, so rooms with other saved prices are named.
+  // MGT-239, 3.0: one price counts for every room of the registration, so rooms with other saved prices are named.
   const pricesNote = (price?: number) => (v3 && selected ? roomPricesNote(session.locale, selected.spaces.filter((space) => formSpaces.some((row) => row.space_id === space.space_id)), price) : null);
   const prices = pricesNote();
   const head = selected ? <>
@@ -402,7 +402,7 @@ export default async function UtilityPostingPage({
                   {overlaps ? <ReadingOverlap locale={session.locale} label={line.space_label} months={overlaps} /> : null}
                 </Fragment>;
               })}
-              {prices ? <p className="alert warn" data-testid="utility-prices-confirm">{pricesNote(detail.rateMajor)}</p> : null}
+              {prices ? <p className="alert warn" data-testid="utility-prices-confirm"><span>{pricesNote(detail.rateMajor)}<a href="mailto:service@condola.app">{rc.pricesContact}</a>{rc.pricesEnd}</span></p> : null}
               <UtilityConfirmForm
                 runId={detail.run.id}
                 review={review?.id ?? (v3 ? detail.review : undefined)}

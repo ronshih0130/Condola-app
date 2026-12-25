@@ -407,27 +407,32 @@ test("MGT-208-AC3: 分攤結果 of a room split by days names each part's days, 
   assert.equal((await rows(line("1", { bearer: "owner", tenant: null })))[0][0], makeT("zh-TW")("i_utility_owner_vacant"));
 });
 
-test("rooms with different saved prices: named beside the price and again before 確認登記電費, in a correction too; nothing where all rooms have one price", async () => {
+test("MGT-239: rooms with different saved prices: named beside the price and again before 確認登記電費, in a correction too; nothing where all rooms have one price", async () => {
   const room = (label: string, rate: string | null, method = "submeter") => ({ space_id: `00000000-0000-4000-8000-0000000000a${label.charCodeAt(0) - 64}`, space_label: label, method, rate });
-  const note = (html: string, id: string) => html.match(new RegExp(`data-testid="${id}"[^>]*>([^<]*)<`))?.[1] ?? null;
+  const note = (html: string, id: string) => html.match(new RegExp(`data-testid="${id}"[^>]*>(.*?)</p>`))?.[1].replace(/<[^>]+>/g, "") ?? null;
   const draft = { status: "draft", previousKwh: 1100 };
   try {
     savedPrices = [room("A", "4.0000"), room("B", "6.0000"), room("C", null)];
     const form = await page(view());
-    assert.equal(note(form, "utility-prices"), "這一戶各房間儲存的每度電價不同：A 4 元、B 6 元、C 尚未設定。登記時，這次登記的所有房間都以上方的電價計算。");
+    assert.equal(note(form, "utility-prices"), "此戶別各房間的每度電價設定不同：A（NT$4）、B（NT$6）、C（尚未設定）。登記時，所有依度數計費的房間都以上方的電價計算。");
     assert.match(form, /<input[^>]*data-testid="utility-rate"[^>]*aria-describedby="utility-prices"/);
     assert.equal(field(form, "utility-rate"), "4.0000", "the price itself stays what it was");
     assert.equal(note(form, "utility-prices-confirm"), null, "nothing to confirm yet");
     const review = await page(view(), {}, draft);
-    assert.equal(note(review, "utility-prices-confirm"), "這次登記的所有房間都以每度 4 元計算。以下房間儲存的電價不同：B 6 元、C 尚未設定。");
+    assert.equal(note(review, "utility-prices-confirm"), "所有依度數計費的房間都以每度 NT$4 計算。以下房間的設定不同：B（NT$6）、C（尚未設定）。如果和租客約定的電價不同，請先不要登記，並聯絡租多啦。");
     assert.ok(review.indexOf("utility-prices-confirm") < review.indexOf("<i>confirm"));
+    assert.match(review, /請先不要登記，並<a href="mailto:service@condola\.app">聯絡租多啦<\/a>。/);
+    assert.equal(copy.roomPricesNote("en", savedPrices), "The rooms in this unit have different rates per kWh: A (NT$4), B (NT$6), C (not set). This registration charges every metered room at the rate above.");
+    assert.equal(copy.roomPricesNote("en", savedPrices, 4), "Every metered room is charged at NT$4 per kWh. These rooms are set differently: B (NT$6), C (not set). If you agreed on different rates with your tenants, don't register yet. Please ");
+    // 「修改」 sets the way of each room, so 依分表度數 and 依電表度數 can stand in one 戶別. Both are charged the one price.
+    assert.match(copy.roomPricesNote("zh-TW", [room("A", "4"), room("B", "6", "by_reading")]) ?? "", /A（NT\$4）、B（NT\$6）/);
     // A registered month: its own readings have no saved price, the rooms do.
     const registered = await page(view(), {}, { ...draft, status: "posted", open: true });
-    assert.match(note(registered, "utility-prices") ?? "", /A 4 元、B 6 元、C 尚未設定/);
+    assert.match(note(registered, "utility-prices") ?? "", /A（NT\$4）、B（NT\$6）、C（尚未設定）/);
     assert.equal(note(registered, "utility-prices-confirm"), null);
     const correction = await page(view(), { review: "review" }, { ...draft, status: "posted", open: true }, 0,
       { id: "review", again: "correct", effect: null, voided: null, inputs: {}, typed: { billTotalMajor: null, totalKwh: null, readings: [] } });
-    assert.match(note(correction, "utility-prices-confirm") ?? "", /以每度 4 元計算。以下房間儲存的電價不同：B 6 元、C 尚未設定。/);
+    assert.match(note(correction, "utility-prices-confirm") ?? "", /以每度 NT\$4 計算。以下房間的設定不同：B（NT\$6）、C（尚未設定）。/);
     for (const same of [[room("A", "4.0000"), room("B", "4")], [room("A", null), room("B", null)], [room("A", "4", "even"), room("B", "6", "even")]]) {
       savedPrices = same;
       for (const html of [await page(view()), await page(view(), {}, draft)]) assert.doesNotMatch(html, /utility-prices/);
