@@ -775,8 +775,8 @@ for(const action of ['addElectricity','edit'] as const)for(const reason of ['sta
 });
 
 // MGT-170-AC8 (Design 2026-12-24): what was registered isn't this tenant's part any more, so staff enter it or correct the registration.
-const WHOLE='整段期間 NT$861・210 度 × NT$4.1', BY_METER='登記電費後，搬離日或租約有變更，因此無法自動帶入。請依搬離日的電表度數，新增這位租客的電費扣款。',
- BY_DAYS='登記電費後，搬離日或租約有變更，因此無法自動帶入。請依這位租客的入住天數，新增電費扣款。', DONE='已新增電費扣款，金額為人工填寫。',
+const WHOLE='整段期間 NT$861・210 度 × NT$4.1', BY_METER=R3MO_COPY.electricityOtherMeter,
+ BY_DAYS=R3MO_COPY.electricityOtherDays, DONE='已新增電費扣款，金額為人工填寫。',
  UNSPECIFIED='另有未指定期間的電費扣款，請確認是否已包含上列期間。', LOCKED='結算已送出，請按「更正」加入扣款。';
 const period=(n:number,more:Partial<NonNullable<R3moView['postLeaseElectricity']>[number]>={})=>({registrationId:`10000000-0000-4000-8000-00000000020${n}`,periodStart:`2026-1${n}-01`,periodEnd:`2026-1${n}-20`,amountMinor:'861',currency:'TWD',kwh:'210',rateMinor:'4.1',shared:false,state:'unbilled' as const,byHand:true as const,...more});
 const typed={...fixture.lines[0],lineId:'10000000-0000-4000-8000-000000000300',category:'電費',amountMinor:'420'};
@@ -797,8 +797,8 @@ test('MGT-170-AC8 row: the whole amount, the reason for its kind, one button; do
  const reader=page8({postLeaseElectricity:[period(1)],canEditTerms:false});assert.ok(reader.includes(BY_METER)&&!reader.includes('新增電費扣款</button>'));
 });
 test('MGT-170-AC8 why by hand: 更正 first with its link, another part already settled, a role that may not correct, not signed yet, and every other case',()=>{
- const run='10000000-0000-4000-8000-000000000400',LINK='更正電費登記</a>',ADD='>新增電費扣款</button>',OPENING='登記電費後，搬離日或租約有變更，';
- const one=(html:string,text:string,link=false)=>{assert.equal(count(html,OPENING),1);assert.ok(html.includes(text),text);assert.equal(html.includes(LINK),link);assert.doesNotMatch(html,/下一份租約在這段期間內開始|租客在這段期間內搬離/);};
+ const run='10000000-0000-4000-8000-000000000400',LINK='更正電費登記</a>',ADD='>新增電費扣款</button>',OPENING='登記電費後，搬離日或租約有變更，',OTHER=BY_DAYS.slice(0,BY_DAYS.indexOf('，')+1);
+ const one=(html:string,text:string,link=false)=>{assert.equal(count(html,OPENING)+count(html,OTHER),1);assert.ok(html.includes(text),text);assert.equal(html.includes(LINK),link);assert.doesNotMatch(html,/下一份租約在這段期間內開始|租客在這段期間內搬離/);};
  const changed={daysChanged:true as const,runId:run};
  const first=page8({postLeaseElectricity:[period(1,{...changed,nextLease:'signed'})]});one(first,R3MO_COPY.electricityCorrect,true);
  assert.ok(first.includes(`href="/m/rent/utilities?run=${run}"`)&&first.includes(ADD)&&first.includes(WHOLE));
@@ -809,7 +809,7 @@ test('MGT-170-AC8 why by hand: 更正 first with its link, another part already 
  one(page8({postLeaseElectricity:[period(1,{nextLease:'signed',runId:run})]}),BY_METER);
  one(page8({postLeaseElectricity:[period(1,{...changed,nextLease:'signed',shared:true})]}),BY_DAYS);
  const unsigned=page8({postLeaseElectricity:[period(1,{nextLease:'unsigned',nextLeaseStart:'2026-11-26',space:'301',runId:run})]});
- assert.ok(unsigned.includes('301自 11/26 起的租約尚未完成簽署，因此這位租客的金額包含 11/26 至 11/20 的電費。')&&unsigned.includes(ADD)&&unsigned.includes(WHOLE)&&!unsigned.includes(LINK)&&!unsigned.includes(OPENING));
+ assert.ok(unsigned.includes('301自 11/26 起的租約尚未完成簽署，因此這位租客的金額包含 11/26 至 11/20 的電費。')&&unsigned.includes(ADD)&&unsigned.includes(WHOLE)&&!unsigned.includes(LINK)&&!unsigned.includes(OPENING)&&!unsigned.includes(OTHER));
 });
 test('MGT-170-AC8 a registration with a share of this tenant says 「已登記」, beside the field and in the warning too',()=>{
  const own=page8({postLeaseElectricity:[period(1,{ownShare:true,daysChanged:true})]});assert.ok(own.includes('已登記 NT$861・210 度 × NT$4.1')&&!own.includes('整段期間'));

@@ -168,7 +168,7 @@ test("full_bill_v1 lookup: ON only for a strict true; a failure or a missing org
   assert.equal(await fullBillEnabledForOrg(ORG, async () => { throw new Error("db down"); }), false);
   assert.equal(await fullBillEnabledForOrg(null, async () => true), false);
   const route = readFileSync("src/components/v3/m/money/bills-route.tsx", "utf8");
-  assert.ok(route.indexOf("fullBillEnabledForOrg(session.orgId)") < route.indexOf("readBillPreview(session, month)"), "the full page decides before the rent-only read");
+  assert.ok(route.indexOf("fullBillReadForOrg(session.orgId)") > -1 && route.indexOf("fullBillReadForOrg(session.orgId)") < route.indexOf("readBillPreview(session, month)"), "the full page decides before the rent-only read");
 });
 
 test("read: roles without stmt.generate are forbidden before any query; disabled or invalid gateway answers are a read failure", async () => {

@@ -32,6 +32,11 @@ export async function fullBillEnabledForOrg(orgId: string | null | undefined, lo
     return false;
   }
 }
+/** The same setting for a page whose amounts depend on it: a failed lookup THROWS, so the page says that it can't read. */
+export async function fullBillReadForOrg(orgId: string | null | undefined, lookup?: Lookup): Promise<boolean> {
+  if (!orgId || !isUuid(orgId)) return false;
+  return (await (lookup ?? fullBillFlagOn)(orgId)) === true;
+}
 
 const AMOUNT = /^(?:0|[1-9][0-9]*)$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
