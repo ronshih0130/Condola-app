@@ -24,10 +24,13 @@ import { countActiveUnits } from "@/server/sandbox";
 import { trialCardState } from "@/server/b056-trial";
 import { formatTrialDate, parseTrialPlan, previewTrialEnd } from "@/server/b056-trial-rules";
 import { TrialConfirm } from "@/components/b056-trial-confirm";
+import { SettingsLoadingV4 } from "@/components/v4/settings";
+import { SettingsV4Page } from "@/components/v4/settings-page";
+import { pageBrandV4 } from "@/server/brand-v4";
 
 export const dynamic = "force-dynamic";
 
-export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ error?: string; saved?: string; trial?: string }> }) {
+export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ error?: string; saved?: string; trial?: string; open?: string; leases?: string; lease?: string; q?: string; p?: string }> }) {
   await requireCurrentConsent(undefined, "page");
   const query = await searchParams;
   const session = await guardEffectiveSession(await getSession(), "settings.edit");
@@ -41,6 +44,14 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
   const trial = await trialCardState(session);
   const tier = trial ? trial.plan.tier : interimOn ? await commercialTier(session.liveOrgId) : null;
   const confirmPlan = trial?.offer === "admin" ? parseTrialPlan(query.trial) : null;
+  if (v3 && await pageBrandV4(session.orgId)) {
+    const usage = interimOn || trial ? <UsageCard locale={session.locale} plan={tier === "standard" || tier === "pro" || tier === "free" ? tier : "free"} units={await countActiveUnits(session.liveOrgId)} offer={trial?.offer}
+      trial={trial?.plan.kind === "trial" && trial.plan.trial ? { plan: trial.plan.trial.plan, endsOn: formatTrialDate(trial.plan.trial.endsAt), daysLeft: trial.daysLeft! } : null} /> : null;
+    return <Suspense fallback={<SettingsLoadingV4 locale={session.locale} />}><SettingsV4Page session={session} query={query} mail={mail} plan={usage}
+      more={{ retention: session.role === "admin", platform: isPlatformAdmin(session.email) }}
+      notice={<><ErrorBanner t={t} error={query.error === "errors.email" ? undefined : query.error} />{!gate.redirectTo && session.environment === "sandbox" ? <p className="b4-note warn" data-testid="sandbox-plan">{t("i_sandbox_plan")}</p> : null}</>}
+      trial={confirmPlan ? <TrialConfirm locale={session.locale} plan={confirmPlan} endsOn={formatTrialDate(previewTrialEnd(confirmPlan, new Date()))} /> : null} /></Suspense>;
+  }
   return (
     <>
       {v3 ? <>

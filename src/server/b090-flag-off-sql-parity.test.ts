@@ -1,3 +1,4 @@
+import { withoutBrandV4HostEdits } from "./brand-v4-reviewed-edits";
 import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
 import { withoutRepairVendorDisplayEdits } from "./repair-vendor-display-reviewed-edits";
 import assert from "node:assert/strict";
@@ -368,7 +369,8 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     // Spec-Change: MGT-226 — minus exactly the lines about a payment that was already recorded.
-    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, withoutMgt226HostEdits(file, readFileSync(file, "utf8")))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
+    // Spec-Change: Brand 4.0 (A2) — minus exactly the named edits to the settings read; without `withStatus` its answer is what it was, and the tenant's read stays byte for byte.
+    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, withoutMgt226HostEdits(file, withoutBrandV4HostEdits(file, readFileSync(file, "utf8"))))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
   }
 });
 
