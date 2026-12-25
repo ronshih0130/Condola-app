@@ -1072,3 +1072,69 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
   .b4.b4.b4.b4 .b4-owner-report:has(.b4-owner-cols) { max-width:none; }
   .b4.b4.b4.b4 .b4-owner-cols { grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:28px 56px; }
 }
+
+/* 支出 (wave6 po-exp, po-one): the list by month, and one expense. */
+.b4.b4.b4.b4 .b4-exp { display:grid; gap:20px; min-width:0; }
+.b4.b4.b4.b4 .b4-exp > * { min-width:0; }
+.b4.b4.b4.b4 .b4-exp > :is(.b4-back,.b4-lk,.b4-btn) { justify-self:start; }
+.b4.b4.b4.b4 .b4-exp > .b4-back { margin-bottom:-12px; }
+.b4.b4.b4.b4 .b4-exp-top { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:14px 24px; }
+.b4.b4.b4.b4 .b4-exp-pick { display:none; }
+.b4.b4.b4.b4 .b4-exp-months { display:grid; gap:24px; }
+.b4.b4.b4.b4 .b4-exp-months > section { display:grid; gap:10px; }
+.b4.b4.b4.b4 .b4-exp-months .b4-list > li { display:block; padding:0; }
+.b4.b4.b4.b4 .b4-exp-row { align-items:start; padding:12px 0; }
+.b4.b4.b4.b4 .b4-exp-row .b4-due { text-align:right; }
+.b4.b4.b4.b4 .b4-exp-one { max-width:560px; }
+.b4.b4.b4.b4 .b4-exp-one > header { display:grid; gap:6px; }
+.b4.b4.b4.b4 .b4-exp-one > section { display:grid; justify-items:start; gap:10px; }
+.b4.b4.b4.b4 .b4-exp-one > section > .b4-list { justify-self:stretch; }
+.b4.b4.b4.b4 .b4-exp-one .b4-form > .b4-lk { justify-self:start; min-height:44px; padding:0; border:0; background:none; font:inherit; font-weight:600; cursor:pointer; }
+.b4.b4.b4.b4 .b4-exp-one .b4-note { display:grid; gap:4px; }
+.b4.b4.b4.b4 .b4-exp-one > .card { display:grid; gap:18px; max-width:none !important; margin:0; padding:0; border:0; border-radius:0; background:none; box-shadow:none; }
+.b4.b4.b4.b4 .b4-exp-one > .card .fg { display:grid; gap:6px; margin:0; }
+.b4.b4.b4.b4 .b4-exp-one > .card .f { margin:0; color:var(--c-text); font-size:.875rem; font-weight:600; }
+.b4.b4.b4.b4 .b4-exp-one > .card .inp { width:100%; min-height:48px; padding:0 14px; border:1px solid var(--c-line-2); border-radius:var(--r-btn); background:var(--c-surface); color:var(--c-text); font-size:1rem; box-shadow:none; }
+.b4.b4.b4.b4 .b4-exp-one :is(.card,.b4-exp-settle) .btn.pri { justify-self:start; min-height:48px; padding:0 20px; border:0; border-radius:var(--r-btn); background:var(--c-primary); color:var(--c-surface); font-weight:600; box-shadow:none; }
+@media (min-width:64em) {
+  .b4.b4.b4.b4 .b4-exp-pick { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) auto; gap:16px; align-items:end; max-width:760px; }
+}
+
+/* 押金 (wave6 x-dep*): the 3.0 tab with its own reads and rules, in the 4.0 look. Styles only. */
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] { gap:20px; margin:0; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-card { gap:0; padding:0; border:0; border-radius:0; background:none; box-shadow:none; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-heading { align-items:center; padding-bottom:12px; border-bottom:1px solid var(--c-text); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-heading h2 { font-size:var(--fs-h2); font-weight:700; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-kv { align-items:center; min-height:44px; border-bottom:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-kv b { font-weight:400; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-kv + .v3-topup-kv + .v3-topup-kv b { font-weight:700; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-card > p:not(.v3-topup-kv) { margin-top:12px; color:var(--c-text-2); font-size:.875rem; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-empty { margin-top:20px; padding:0; border:0; text-align:left; color:var(--c-text); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row { gap:4px 16px; margin-top:0; padding:14px 0; border-top:0; border-bottom:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] :not(.deposit-row) + .deposit-row { margin-top:28px; border-top:1px solid var(--c-text); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row p { margin:2px 0 0; font-size:.875rem; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row :is(a,summary) { display:inline-flex; align-items:center; min-height:44px; color:var(--c-primary); font-weight:600; text-decoration:none; cursor:pointer; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row details { font-size:.875rem; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-mute { margin-left:6px; padding:0; border-radius:0; background:none; font-size:.875rem; font-weight:600; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-actions { gap:4px 20px; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-skeleton { margin-bottom:14px; background:var(--c-surface-2); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] > p { color:var(--c-text-2); font-size:.875rem; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-warn { padding:14px; border-radius:var(--r-md); background:var(--c-warning-soft); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .btn { min-height:var(--h-btn); padding:0 14px; border:1px solid var(--c-line-2); border-radius:var(--r-btn); background:var(--c-surface); color:var(--c-text); font-size:.9375rem; font-weight:600; box-shadow:none; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .btn.pri { border-color:var(--c-primary); background:var(--c-primary); color:var(--c-on-primary); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .btn.txt { min-height:44px; padding:0; border-color:transparent; background:none; color:var(--c-primary); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .btn:disabled { opacity:.55; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-layer { place-items:stretch end; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-dim { background:var(--c-dim); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-sheet { align-content:start; gap:18px; width:420px; max-width:100vw; max-height:none; height:100dvh; padding:22px 24px 28px; border:0; border-radius:0; box-shadow:var(--shadow-panel); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-sheet h2 { font-size:var(--fs-h1); line-height:var(--lh-h1); font-weight:700; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] :is(.v3-topup-sheet form,.deposit-fields) { gap:18px; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-field { gap:6px; font-size:.875rem; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-field :is(input:not([type=file]),select,textarea) { width:100%; min-height:var(--h-control); padding:10px 12px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); font:400 1rem/1.4 var(--font-sans); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-field [aria-invalid=true] { border-color:var(--c-danger); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-fields > [role=alert]:not(.v3-topup-warn) { margin-top:-12px; color:var(--c-danger); font-size:.875rem; }
+@media (max-width:760px) {
+  .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-layer { place-items:end stretch; }
+  .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-sheet { width:100vw; height:auto; max-height:88dvh; padding:22px 18px calc(28px + env(safe-area-inset-bottom)); border-radius:var(--r-sheet) var(--r-sheet) 0 0; }
+  .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-grab { display:none; }
+}
