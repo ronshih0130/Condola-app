@@ -1257,7 +1257,7 @@ export async function ticketDetail(session: Session, ticketId: string, includeAs
     }>(
       client,
       `SELECT c.id::text, c.body, c.is_internal AS internal, c.status_from::text, c.status_to::text,
-              c.created_at::text AS at, coalesce(p.display_name, '') AS author
+              (c.created_at AT TIME ZONE coalesce((SELECT o.timezone FROM organizations o WHERE o.id = c.org_id), 'Asia/Taipei'))::text AS at, coalesce(p.display_name, '') AS author
          FROM ticket_comments c
          LEFT JOIN profiles p ON p.id = c.author_user_id
         WHERE c.ticket_id = $1
