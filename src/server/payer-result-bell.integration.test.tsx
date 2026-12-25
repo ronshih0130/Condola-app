@@ -97,6 +97,7 @@ async function press(p: Person, recipient: string) {
 /** The person has exactly these results, and each entry opens a page with the amount of that payment. */
 async function reads(p: Person, wanted: { payment: string; kind: string; amount: string }[], notAmounts: string[] = [], at = "/t/pay") {
   const page = await bell(p);
+  wanted = [...wanted].reverse(); // Spec-Change: PLT-43-AC9, the newest stands first; the calls name them as they happened.
   assert.deepEqual(page.map((i) => i.kind), wanted.map((w) => w.kind), "the results this person reads");
   for (const [i, item] of page.entries()) {
     assert.deepEqual([item.title, item.lines, item.unit_label], [undefined, undefined, null], "the entry has the fixed sentence, the home's name and the time, no amount and no person");
@@ -213,7 +214,7 @@ test("a payment that staff entered or a signer reported gives an occupant nothin
   // A signer's report, all three results: the occupants read none of them.
   const one = await report(f.signer, f.lease, 1212), two = await report(f.signer, f.lease, 1313);
   await confirm(one); await takeBack(one); await refuse(two);
-  assert.deepEqual((await bell(f.signer)).map((i) => i.kind), ["payment_confirmed", "payment_reversed", "payment_rejected"]);
+  assert.deepEqual((await bell(f.signer)).map((i) => i.kind), ["payment_rejected", "payment_reversed", "payment_confirmed"]); // Spec-Change: PLT-43-AC9, newest first.
   assert.deepEqual([await bell(f.occupant), await bell(f.roommate)], [[], []]);
   // Written past the app, in the transaction of the result: only the person who reported it, only for a result.
   const attempt = async (row: { kind?: string; source?: string; payer?: Person; by?: Person; to?: Person }) => {
@@ -245,7 +246,7 @@ test("a payment that staff entered or a signer reported gives an occupant nothin
 /** The newest entry about each payment, and the state the payment page shows for it. */
 async function newestAndPage(p: Person, lease: string) {
   const newest: Record<string, string> = {}, page: Record<string, string> = {};
-  for (const item of await bell(p)) newest[(await centerSessionOpen(p.s, item.recipient_id))!.destination!.ref] = item.kind.slice(8);
+  for (const item of await bell(p)) newest[(await centerSessionOpen(p.s, item.recipient_id))!.destination!.ref] ??= item.kind.slice(8); // Newest first (PLT-43-AC9).
   const history = await tenantPaymentHistory(p.s, lease, { view: "current" });
   assert.equal(history.state, "ready"); if (history.state === "ready") for (const r of history.reports) page[r.id] = r.status;
   return { newest, page };
@@ -258,7 +259,7 @@ test("taken back and confirmed again: the newest entry about each payment is wha
   const again = await report(f.occupant, f.lease, 3111); await confirm(again);
   assert.deepEqual(await newestAndPage(f.occupant, f.lease), { newest: { [first]: "reversed", [again]: "confirmed" }, page: { [first]: "reversed", [again]: "confirmed" } });
   await reads(f.occupant, [{ payment: first, kind: "payment_confirmed", amount: "3,111" }, { payment: first, kind: "payment_reversed", amount: "3,111" }, { payment: again, kind: "payment_confirmed", amount: "3,111" }]);
-  assert.equal((await bell(f.occupant)).at(-1)!.kind, "payment_confirmed");
+  assert.equal((await bell(f.occupant))[0].kind, "payment_confirmed"); // Spec-Change: PLT-43-AC9, the newest is the first, not the last.
   // The other way round: the second report is confirmed before the first one is taken back.
   const g = await home(), a = await report(g.occupant, g.lease, 3222), b = await report(g.occupant, g.lease, 3333);
   await confirm(a); await confirm(b); await takeBack(a);

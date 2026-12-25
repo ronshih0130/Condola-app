@@ -18,6 +18,10 @@ function Frame({ children, busy }: { children: ReactNode; busy?: boolean }) {
   return <div className="b4"><div className="b4-region"><section className="b4-notifications" data-testid="notifications-v4" aria-busy={busy || undefined}>{children}</section></div></div>;
 }
 
+/** The newest first: by time, then by id, as the database does. Its text has microseconds, which `Date.parse` drops. */
+const newestFirst = (a: CenterRowV3, b: CenterRowV3) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at)
+  || (a.occurred_at === b.occurred_at ? (a.recipient_id < b.recipient_id ? 1 : -1) : a.occurred_at < b.occurred_at ? 1 : -1);
+
 function Row({ item, locale, party, action, now, marked }: { item: CenterRowV3; locale: Locale; party: NotificationPartyV4; action: string; now: Date; marked: boolean }) {
   const place = [item.place, party === "m" ? item.unit_label : null].map(part => part?.trim()).filter(Boolean).join(" ");
   const when = notificationAgo(item.occurred_at, now, item.org_timezone, locale), { join } = brandV4NotificationsCopy(locale);
@@ -32,8 +36,8 @@ function Row({ item, locale, party, action, now, marked }: { item: CenterRowV3; 
 }
 
 /**
- * Brand 4.0 通知: the 3.0 page's rows and its open route. The database gives the oldest 100 first. When that is all of them, the newest
- * stands first and the page says how many are unread; with more than one page neither can be said, so it keeps the given order and a plain title.
+ * Brand 4.0 通知: the 3.0 page's rows and its open route. When one page holds all of them, the newest stands first, in whichever order the
+ * database gives them, and the page says how many are unread. With more than one page it keeps the given order and a plain title.
  */
 export function NotificationListV4({ page, paged, locale, party, action, now, empty, settings }: {
   page: CenterPageV3; /** Opened with 「下一頁」. */ paged: boolean; locale: Locale; party: NotificationPartyV4; action: string; now: Date; empty: ReactNode; settings?: ReactNode;
@@ -41,7 +45,7 @@ export function NotificationListV4({ page, paged, locale, party, action, now, em
   const center = centerCopy(locale), whole = !paged && !page.continuation, split = party === "m" && whole;
   // Exactly 100 notifications: the database still names a next page, and nothing stands there.
   if (!page.items.length && !page.continuation) return <Frame>{empty}{settings}</Frame>;
-  const items = whole ? [...page.items].reverse() : page.items, unread = items.filter(item => !item.read_at);
+  const items = whole ? [...page.items].sort(newestFirst) : page.items, unread = items.filter(item => !item.read_at);
   const list = (rows: CenterRowV3[], label?: string) => <ul className={split ? "b4-list b4-noti-wide" : "b4-list"} aria-label={label}>{rows.map(item => <Row key={item.recipient_id} {...{ item, locale, party, action, now }} marked={!split} />)}</ul>;
   const group = (id: string, title: string, rows: CenterRowV3[]) => rows.length ? <section aria-labelledby={`b4-noti-${id}`} data-testid={`b4-noti-${id}`}><h2 className="b4-h2" id={`b4-noti-${id}`}>{title}</h2>{list(rows)}</section> : null;
   return <Frame>
