@@ -80,7 +80,7 @@ export async function readMgt178Model(live: Session, space: Mgt178Space): Promis
   const repairsAllowed = !noPermHref("/m/tickets", live) && (can(live, "tickets.update") || !await dailyOpsPanelEnabledForOrg(live.orgId));
   const repairs = repairsAllowed ? await spaceRepairs(live, kind === "room" ? { roomId: id } : { unitId: id }, true).catch(() => []) : [];
   const repairsHref = repairs.length ? `/m/tickets?property=${encodeURIComponent(space.propertyId)}&${kind === "room" ? "room" : "unit"}=${encodeURIComponent(id)}` : undefined;
-  return { space, rows, lease, urgency, units, today: mgt178Today(), money: rows ? rows.money : mgt172MoneyAllowed(live),
+  return { space, rows, lease, ...(own.rows[0]?.tenantLeft ? { tenantLeft: true as const } : {}), urgency, units, today: mgt178Today(), money: rows ? rows.money : mgt172MoneyAllowed(live),
     editable: mgt178CanEdit(live), repairsHref };
 }
 

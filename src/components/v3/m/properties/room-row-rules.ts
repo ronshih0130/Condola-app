@@ -1,6 +1,5 @@
 import { makeT, type Locale } from "../../../../i18n";
 import { mgt172Copy } from "../../../../i18n/lanes/brand-v3-mgt172";
-import { brandV3TodayCopy } from "../../../../i18n/lanes/brand-v3";
 import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
 import { mgt175Copy } from "../../../../i18n/lanes/brand-v3-mgt175";
 import { listDate } from "../wide-list-format";
@@ -8,7 +7,8 @@ import type { Mgt172Room } from "./room-rows";
 
 export function mgt172RoomStatus(row: Mgt172Room, locale: Locale) {
   const c=mgt172Copy(locale), t=makeT(locale), p=propertyCopy(locale);
-  const status=row.leaseStatus === "active" ? p.active : row.leaseStatus === "pending_signature" ? t("i_st_pending") : row.leaseStatus === "draft" ? p.draft : row.invite?.state === "pending" ? c.invited : row.invite?.state === "joined" ? c.joined : brandV3TodayCopy(locale).vacantBadge;
+  if (row.tenantLeft) return {status:p.vacant,canonical:"待出租"};
+  const status=row.leaseStatus === "active" ? p.active : row.leaseStatus === "pending_signature" ? t("i_st_pending") : row.leaseStatus === "draft" ? p.draft : row.invite?.state === "pending" ? c.invited : row.invite?.state === "joined" ? c.joined : p.vacant;
   const canonical=row.leaseStatus === "active" ? "出租中" : row.leaseStatus === "pending_signature" ? "待簽署" : row.leaseStatus === "draft" ? "租約草稿" : row.invite?.state === "pending" ? "邀請中" : "待出租";
   return {status,canonical};
 }
@@ -24,9 +24,9 @@ export function mgt172ListPrice(value: string | number | null | undefined) {
 }
 
 /** MGT-173-AC2 「租客・到期」: the row's person, with the lease end date (list format) when the room has a lease. */
-export function mgt172RoomPerson(row: Pick<Mgt172Room, "invite" | "personName" | "leaseId" | "endDate">, locale: Locale) {
+export function mgt172RoomPerson(row: Pick<Mgt172Room, "invite" | "personName" | "leaseId" | "endDate" | "tenantLeft">, locale: Locale) {
   const name = row.invite?.name ?? row.personName;
-  if (!name) return "—";
+  if (!name || row.tenantLeft) return "—";
   return row.leaseId && row.endDate && /^\d{4}-\d{2}-\d{2}$/.test(row.endDate)
     ? `${name}${locale === "zh-TW" ? "・" : " · "}${mgt175Copy(locale).due} ${listDate(row.endDate, row.endDate, true)}` : name;
 }

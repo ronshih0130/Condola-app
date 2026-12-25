@@ -19,7 +19,9 @@ import type { Mgt178Space } from "../../../../server/mgt178-room";
 
 export type Mgt178Model = {
   /** The MGT-172 projection of this room only; absent when the row reader returns none (see room-host.tsx). */
-  space: Mgt178Space; rows?: Mgt172Rooms; lease: Mgt178Lease | null; urgency?: Urgency; units: number; today: string;
+  space: Mgt178Space; rows?: Mgt172Rooms; lease: Mgt178Lease | null;
+  /** MGT-231: the tenant of `lease` has left; also known when there are no rows (room_invite_v1 off). */
+  tenantLeft?: true; urgency?: Urgency; units: number; today: string;
   /** The room rows' money gate (rows.money, else mgt178MoneyAllowed with the live role). */
   money: boolean; editable: boolean; repairsHref?: string;
 };
@@ -41,7 +43,7 @@ export function mgt178Parts(model: Mgt178Model, locale: Locale) {
   const property = displaySampleName(space.propertyName);
   const unit = displaySampleName(space.unitLabel.trim()) || p.whole;
   const row = rows?.rows.find(item => item.id === space.id);
-  const line1 = roomLine1({ kind: space.kind, place: title, lease, invite: row?.invite, today: model.today, locale });
+  const line1 = roomLine1({ kind: space.kind, place: title, lease: model.tenantLeft ? null : lease, invite: row?.invite, today: model.today, locale });
   const line2 = roomLine2(model.urgency, row);
   // MGT-178-AC3: 月租 (list price) only without a lease that has not ended, and only with the rows' money gate.
   const showRent = model.money && showsListPrice(row ? row.leaseStatus : lease?.status ?? null);
