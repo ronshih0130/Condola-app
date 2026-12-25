@@ -79,7 +79,9 @@ $new$);
 $old$, $new$ AND g.id = x.source_electricity_registration_id
 $new$);
   amended := replace(amended, $old$ WHERE x.org_id = p_org AND x.removed_at IS NULL AND EXISTS (SELECT 1 FROM registrations r WHERE r.org_id = x.org_id)$old$, $new$ WHERE x.org_id = p_org AND x.removed_at IS NULL AND x.lease_id = ANY (ARRAY(SELECT DISTINCT r.lease_id FROM registrations r))$new$);
-  amended := replace(amended, $old$ AND d.allocation_line_id = g.allocation_line_id
+  amended := replace(amended, $old$), deductions AS (
+  SELECT g.org_id, g.id
+  FROM registrations g JOIN sent_deductions d ON d.org_id = g.org_id AND d.allocation_line_id = g.allocation_line_id
   UNION
   -- Match the candidate allocation against sent registrations from any lease in the organization.
   SELECT g.org_id, g.id
@@ -89,13 +91,19 @@ $new$);
       AND (d.target_room_id = next.target_room_id OR d.target_unit_id IS NOT NULL OR next.target_unit_id IS NOT NULL)
       AND d.period_start = g.run_start AND d.period_end = g.run_end
   WHERE g.bearer = 'tenant' AND g.allocation_amount > 0 AND g.utility = 'electricity' AND g.method IN ('submeter', 'by_reading', 'even')
-$old$, $new$ AND d.allocation_line_id = g.allocation_line_id
+), registration_facts AS MATERIALIZED (
+  SELECT g.*, d.id IS NOT NULL AS deducted,$old$, $new$), registration_facts AS MATERIALIZED (
+  SELECT g.*, d.allocation_line_id IS NOT NULL AS deducted,$new$);
+  amended := replace(amended, $old$  LEFT JOIN deductions d ON d.org_id = g.org_id AND d.id = g.id
+$old$, $new$  LEFT JOIN sent_deductions d ON d.org_id = g.org_id AND d.allocation_line_id = g.allocation_line_id
 $new$);
-  amended := replace(amended, $old$  -- An undeducted current registration still needs both successor checks.
+  amended := replace(amended, $old$), late_offers AS (
+  -- An undeducted current registration still needs both successor checks.
   -- Compare physical lease targets, using the invoice allocation's room only for its metering method.
-$old$, $new$  -- What app.j32_postlease_open lists in 退租結算, also when staff enter the tenant's part by hand.
-$new$);
-  amended := replace(amended, $old$ AND btrim(g.currency) = btrim(g.lease_currency)
+  SELECT g.org_id, g.id
+  FROM registration_facts g
+  WHERE g.late AND NOT g.no_departure AND g.unbilled AND NOT g.deducted AND g.current_registration
+    AND g.period_start <= g.effective_end AND g.amount_minor > 0 AND btrim(g.currency) = btrim(g.lease_currency)
     AND NOT EXISTS (
       SELECT 1 FROM public.leases next
       WHERE next.org_id = g.org_id AND next.unit_id = g.lease_unit AND next.id <> g.lease_id
@@ -118,10 +126,14 @@ $new$);
         AND ru.period_start = g.period_start AND ru.period_end = g.period_end
     )
 ), late_parts AS (
-$old$, $new$ AND btrim(g.currency) = btrim(g.lease_currency)
-), late_parts AS (
-$new$);
-  IF md5(amended) <> '0d49b1e72f9376038df879fabb8e8e59' THEN RAISE EXCEPTION 'electricity by hand: app.j32_full_bill_plans was not changed as reviewed'; END IF;
+  SELECT g.org_id, g.lease_id, bool_or(o.id IS NOT NULL) AS offerable,$old$, $new$), late_parts AS (
+  -- offerable: what app.j32_postlease_open lists in 退租結算, also when staff enter the tenant's part by hand.
+  SELECT g.org_id, g.lease_id, bool_or((NOT g.no_departure AND g.unbilled AND NOT g.deducted AND g.current_registration
+           AND g.period_start <= g.effective_end AND g.amount_minor > 0 AND btrim(g.currency) = btrim(g.lease_currency)) IS TRUE) AS offerable,$new$);
+  amended := replace(amended, $old$  FROM registration_facts g LEFT JOIN late_offers o ON o.org_id = g.org_id AND o.id = g.id
+  WHERE g.late AND CASE$old$, $new$  FROM registration_facts g
+  WHERE g.late AND CASE$new$);
+  IF md5(amended) <> 'a297823b8b25b1a0827a017f5de4297e' THEN RAISE EXCEPTION 'electricity by hand: app.j32_full_bill_plans was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 
