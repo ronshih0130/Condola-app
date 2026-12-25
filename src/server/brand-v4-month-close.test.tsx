@@ -35,6 +35,7 @@ test("月結 in 4.0: when it can be closed the button stands under the title and
   assert.doesNotMatch(html, /待你處理|全部處理完才能月結/);
   assert.doesNotMatch(button(html), /disabled/);
   assert.match(html, /<form class="b4-close-end"[^>]*><input type="hidden"[^>]*name="month" value="2026-11"\/>/, "the month goes with it");
+  assert.match(html, /^<div class="b4">/, "one element around everything: the panel has the 4.0 styles only inside it");
   order(html, "<dialog", "完成 2026 年 11 月月結？", "月結後無法重新開啟。", 'name="note"', "完成月結", "取消", "</form>");
 });
 
