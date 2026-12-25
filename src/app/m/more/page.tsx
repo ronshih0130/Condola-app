@@ -17,7 +17,7 @@ export default withPageFlagGate({
 }, async (_props: object, session) => {
   // B-059 (GS-46): the 設定 › 單位分派 row, as in the shell (brand_v3 is ON here: OFF was a 404 above).
   const nav = { maintAssign: ["admin", "manager"].includes(session.customRole?.nativeRole ?? session.role ?? "")
-    ? await maintUnitAssignEnabledForOrg(session.orgId) : false, bankOff: await bankMenuOffV4(session) };
+    ? await maintUnitAssignEnabledForOrg(session.orgId) : false, ...(await bankMenuOffV4(session) ? { bankOff: true } : {}) };
   const tabs = tabsFor(session, nav);
   const remaining = areasFor(session, nav)
     .filter(area => !tabs.some(tab => tab.id === area.id))

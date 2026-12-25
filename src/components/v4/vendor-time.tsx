@@ -28,7 +28,7 @@ function PhonePanel({ title, cancel, busy, close, children }: { title: string; c
       <button type="button" className="b4-x" aria-label={close} disabled={busy} onClick={cancel}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button></div>
     {children}</div></dialog>;
 }
-const phonePanel = (locale: NonNullable<Props["locale"]>): NonNullable<React.ComponentProps<typeof PhoneAgreementDialog>["frame"]> => (form, panel) => <PhonePanel {...panel} close={brandV4VendorCopy(locale).close}>{form}</PhonePanel>;
+const phonePanel = (locale: NonNullable<Props["locale"]>): NonNullable<React.ComponentProps<typeof PhoneAgreementDialog>["frame"]> => function PhoneFrame(form, panel) { return <PhonePanel {...panel} close={brandV4VendorCopy(locale).close}>{form}</PhonePanel>; };
 
 function TimeTable({ view, token, visit, nowIso, phone, noPhone, locale = "zh-TW" }: Omit<Props, "title"> & { view: VisitTimeDrawing }) {
   const box = useRef<HTMLDialogElement>(null), opener = useRef<HTMLButtonElement>(null), id = useId(), c = brandV4VendorCopy(locale);

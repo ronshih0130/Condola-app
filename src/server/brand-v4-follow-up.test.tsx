@@ -34,7 +34,8 @@ test("選單：沒開對帳的公司，側邊選單和更多都沒有銀行對�
   assert.deepEqual(links({ bankOff: false }), before); assert.deepEqual(links({ bankOff: true }), before.filter(href => href !== "/m/bank"));
   assert.equal(areaForPath("/m/bank")?.id, "money"); // the address still works, inside 收款
   for (const bankOff of [true, false]) assert.equal(html(<MoreV4 areas={areasFor(staff, { bankOff })} locale="zh-TW" />).includes('href="/m/bank"'), !bankOff);
-  for (const host of ["layout.tsx", "more/page.tsx"]) assert.match(readFileSync(`src/app/m/${host}`, "utf8"), /, bankOff: await bankMenuOffV4\(session\) \};/);
+  assert.match(readFileSync("src/app/m/layout.tsx", "utf8"), /, bankOff: await bankMenuOffV4\(session\) \};/);
+  assert.match(readFileSync("src/app/m/more/page.tsx", "utf8"), /, \.\.\.\(await bankMenuOffV4\(session\) \? \{ bankOff: true \} : \{\}\) \};/);
 });
 
 test("選單：對帳開關用側邊選單已經讀過的那一次；3.0 的公司和不能對帳的角色什麼都不問", async () => {
@@ -91,7 +92,7 @@ test("編輯屋主：台灣手機寫成 0900-000-013，讀回來是同一支號�
 test("租客：找不到時只有一個清除搜尋；沒有權限時說找誰", () => {
   const row = { id: "1", name: "周雅婷", place: "5F", phone: null, turn: "rest", status: "joined", joined: true, leaseStatus: "active" } as never;
   const list = (q: string) => html(<TenantsListV4 locale="zh-TW" params={{ q }} data={{ state: "ready", rows: [row], accountant: false, phone: true, money: false, manage: true, clickable: true, month: "2026-12", canConfirm: false }} />);
-  assert.equal(list("沒有這個人").split("清除搜尋").length, 2); assert.match(list("沒有這個人"), /class="b4-btn" href="[^"]*"[^>]*>清除搜尋/);
+  assert.equal(list("沒有這個人").split(">清除搜尋<").length, 2); assert.match(list("沒有這個人"), /class="b4-btn" href="[^"]*"[^>]*>清除搜尋/);
   assert.equal(list("周雅婷").split("清除搜尋").length, 2);
   assert.match(html(<TenantsListV4 locale="zh-TW" params={{}} data={{ state: "forbidden" }} />), /你目前的角色無法查看此頁。如有需要，請公司管理員為你開啟權限。/);
 });
