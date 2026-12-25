@@ -350,7 +350,7 @@ test("/m/payments and /m/rent OFF render byte-identical legacy markup; ON render
       // B-010 fix-forward: with payment results OFF no row is owner-collected, so the proxy-owner field never renders.
       "@/components/proxy-owner-confirm": { ProxyOwnerConfirmField: () => { throw new Error("OFF renders proxy-owner field"); } },
       "@/server/payment-request-status": { ownerCollectedPaymentIds: async () => new Set<string>() },
-      "@/components/recorded-row": { recordedStep: () => undefined }, "@/server/waiting-report-rows": { recordedReportIds: async (_s: unknown, ids: string[]) => { assert.deepEqual(ids, []); return new Set<string>(); } },
+      "@/components/v4/payment-list-route": {}, "@/server/brand-v4": {}, "@/server/b169-reject": {}, "@/components/recorded-row": { recordedStep: () => undefined }, "@/server/waiting-report-rows": { recordedReportIds: async (_s: unknown, ids: string[]) => { assert.deepEqual(ids, []); return new Set<string>(); } },
     };
     Object.assign(mocks, { "@/components/legacy-payments-list": compile(source("src/components/legacy-payments-list.tsx"), mocks) });
     const trees: string[] = [];

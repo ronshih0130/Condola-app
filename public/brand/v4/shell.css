@@ -624,6 +624,15 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-record .waiting-reports .btn.pri { border-color:var(--c-primary); background:var(--c-primary); color:var(--c-on-primary); }
 .b4.b4.b4.b4 .b4-record .waiting-reports .btn.txt { justify-self:start; min-height:44px; padding:0; border:0; background:none; color:var(--c-primary); }
 @container b4 (max-width:760px) { .b4.b4.b4.b4 .b4-record { max-width:none; } .b4.b4.b4.b4 .b4-record-end { display:grid; justify-items:center; } .b4.b4.b4.b4 .b4-record-end .b4-btn { width:100%; min-height:48px; font-size:1rem; } }
+/* 繳款紀錄 (wave6) */
+.b4.b4.b4.b4 .b4-pays { display:grid; gap:20px; min-width:0; }
+.b4.b4.b4.b4 .b4-pays > .b4-back { justify-self:start; margin-bottom:-12px; }
+.b4.b4.b4.b4 .b4-pays-list { min-width:0; }
+.b4.b4.b4.b4 .b4-pays-list .b4-list > li { align-items:start; padding:12px 0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-pays-list .b4-due { align-content:start; }
+.b4.b4.b4.b4 .b4-pays-tb td { padding-block:8px; min-height:62px; }
+.b4.b4.b4.b4 .b4-pays-tb :is(th,td):nth-child(5) { padding-left:28px; white-space:nowrap; }
+.b4.b4.b4.b4 .b4-pays-why { display:grid; gap:6px; }
 /* 不再收這筆 */
 .b4.b4.b4.b4 .v3-money-stop-dim { background:var(--c-dim); }
 .b4.b4.b4.b4 .v3-money-stop { padding:22px 24px 28px; border-radius:10px; text-align:left; white-space:normal; }
