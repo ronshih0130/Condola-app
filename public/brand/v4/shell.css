@@ -649,3 +649,11 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-photo-pick img { width:56px; height:56px; object-fit:cover; border-radius:var(--r-md); background:var(--c-surface-2); }
 .b4.b4.b4.b4 .b4-one-repair .b4-facts:empty { display:none; }
 .b4.b4.b4.b4 .b4-photo-pick .b4-ck { flex:1; }
+/* 更多 (phone): the areas without a place in the bottom menu */
+.b4.b4.b4.b4 .b4-more { display:grid; gap:28px; }
+.b4.b4.b4.b4 .b4-more nav { border-top:1px solid var(--c-text); }
+.b4.b4.b4.b4 .b4-more .b4-h2 { display:flex; align-items:center; gap:10px; min-height:56px; margin:0; color:var(--c-text); text-decoration:none; }
+.b4.b4.b4.b4 .b4-more .b4-h2 .go { margin-inline-start:auto; color:var(--c-text-2); }
+.b4.b4.b4.b4 .b4-more ul { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 20px; margin:0; padding:0; list-style:none; }
+.b4.b4.b4.b4 .b4-more li { border-bottom:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-more li a { display:flex; align-items:center; min-height:48px; color:var(--c-text); text-decoration:none; overflow-wrap:anywhere; }
