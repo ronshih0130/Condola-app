@@ -75,8 +75,8 @@ test("loading, failed, no right and empty", () => {
   assert.match(text(html(<NotificationDeniedV4 locale="zh-TW" party="m" company="" homeHref="/m" />)), /你目前的角色無法查看此頁。如有需要，請公司管理員為你開啟權限。/);
   assert.equal(text(html(<NotificationEmptyV4 locale="zh-TW" party="m" homeHref="/m" today />)),
     "目前沒有新通知 有租客或屋主加入、租客修改或撤回繳款回報，或有簽署待你處理時，會在此處通知你。新的繳款回報和報修，請看「今天」。 回到今天");
-  assert.match(html(<NotificationEmptyV4 locale="zh-TW" party="m" homeHref="/m/tickets" today={false} />), /目前沒有新通知，有新事項時會在此處通知你。<\/p><a[^>]*href="\/m\/tickets">回到首頁</, "without 今天 the text doesn't send them there");
-  assert.equal(text(html(<NotificationEmptyV4 locale="zh-TW" party="t" homeHref="/t" today={false} />)), "目前沒有新通知 目前沒有新通知，有新事項時會在此處通知你。 回到首頁");
+  assert.match(html(<NotificationEmptyV4 locale="zh-TW" party="m" homeHref="/m/tickets" today={false} />), /<p class="b4-m">有新事項時會在此處通知你。<\/p><a[^>]*href="\/m\/tickets">回到首頁</, "without 今天 the text doesn't send them there");
+  assert.equal(text(html(<NotificationEmptyV4 locale="zh-TW" party="t" homeHref="/t" today={false} />)), "目前沒有新通知 有新事項時會在此處通知你。 回到首頁");
 });
 
 test("the settings panel: 3.0's choices, words and links", () => {

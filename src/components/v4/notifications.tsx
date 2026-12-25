@@ -56,7 +56,7 @@ export function NotificationListV4({ page, paged, locale, party, action, now, em
 export function NotificationEmptyV4({ locale, party, homeHref, today }: { locale: Locale; party: NotificationPartyV4; homeHref: string; today: boolean }) {
   const copy = brandV3NotificationsCopy(locale);
   return <div className="b4-empty" data-testid="notifications-empty"><Say party={party}>{copy.emptyTitle}</Say>
-    <p className="b4-m">{party === "m" && today ? brandV4NotificationsCopy(locale).staffEmpty : copy.emptyBody}</p><Link className="b4-btn" href={homeHref}>{today ? makeT(locale)("es_NOTI_action") : copy.home}</Link></div>;
+    <p className="b4-m">{party === "m" && today ? brandV4NotificationsCopy(locale).staffEmpty : brandV4NotificationsCopy(locale).empty}</p><Link className="b4-btn" href={homeHref}>{today ? makeT(locale)("es_NOTI_action") : copy.home}</Link></div>;
 }
 
 export function NotificationLoadingV4({ locale, party }: { locale: Locale; party: NotificationPartyV4 }) {
