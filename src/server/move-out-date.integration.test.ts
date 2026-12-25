@@ -133,7 +133,8 @@ const keys = (f: MoveOutFacts, day: string) => moveOutLines(f, day).map(line => 
 test("MGT-202-AC2/3: the month's bill runs up to the day and no later bill is made", async () => {
   const id = await lease(), day = `${next}-10`;
   assert.deepEqual((await page(id)).moveOut?.act, true);
-  assert.deepEqual(moveOutLines(await facts(id), day), [{ key: "runs", month: next, day }, { key: "electricity", months: [next], bill: true }, { key: "taken", until: "2032-12-31" }]);
+  // Spec-Change: MGT-202-AC5b — the last sentence gives the first day of a new lease.
+  assert.deepEqual(moveOutLines(await facts(id), day), [{ key: "runs", month: next, day }, { key: "electricity", months: [next], bill: true }, { key: "free", from: `${next}-11` }]); // Spec-Change: MGT-202-AC5b — the first day of a new lease, no longer until when the unit stays taken.
   assert.deepEqual(await save(id, day, { reason: "" }), { state: "saved", day });
   assert.equal((await plan(id, next))?.totalMinor, String(RENT / 30 * 10));
   assert.equal(await issue(id, next), "created");
@@ -151,8 +152,8 @@ test("MGT-202-AC3/4: a bill already issued stays exactly as issued when a date i
   const before = await billsOf(id);
   assert.equal(before.length, 2);
   const f = await facts(id);
-  assert.deepEqual(keys(f, `${next}-15`), ["whole", "electricity", "refund", "later", "unpaid", "taken"]);
-  assert.deepEqual(keys(f, last(next)), ["whole", "electricity", "later", "unpaid", "taken"]);
+  assert.deepEqual(keys(f, `${next}-15`), ["whole", "electricity", "refund", "later", "unpaid", "free"]);
+  assert.deepEqual(keys(f, last(next)), ["whole", "electricity", "later", "unpaid", "free"]);
   for (const day of [`${next}-15`, `${next}-20`, last(next), null]) {
     assert.deepEqual(await save(id, day), { state: "saved", day });
     assert.deepEqual(await billsOf(id), before, String(day));
@@ -219,7 +220,7 @@ test("MGT-202-AC4: a month written off after the first day is named when the lea
 test("MGT-202: a day another lease already has is refused, recorded or corrected, for a unit and its rooms", async () => {
   const end = days(today, -20), id = await lease({ end }), start = days(today, -10);
   const second = await neighbour(id, start, "2032-12-31");
-  assert.deepEqual(await save(id, start), { state: "overlap", leaseId: second, startDate: start, endDate: "2032-12-31" });
+  assert.deepEqual(await save(id, start), { state: "overlap", leaseId: second, startDate: start, endDate: "2032-12-31", signed: true }); // Spec-Change: MGT-202-AC5d — signed decides what the form tells staff.
   assert.equal(await stored(id), null);
   assert.equal((await save(id, days(start, -1))).state, "saved");
   assert.equal((await save(id, days(start, 3))).state, "overlap");
@@ -262,7 +263,7 @@ test("MGT-202: an ended lease keeps its days up to the recorded one, so no day i
   assert.equal((await save(b, `${past}-02`)).state, "saved");
   await nightly(b);
   const after = await nextLease(b, `${past}-10`);
-  assert.deepEqual(await save(b, `${past}-20`), { state: "overlap", leaseId: after, startDate: `${past}-10`, endDate: "2032-12-31" });
+  assert.deepEqual(await save(b, `${past}-20`), { state: "overlap", leaseId: after, startDate: `${past}-10`, endDate: "2032-12-31", signed: true }); // Spec-Change: MGT-202-AC5d — signed decides what the form tells staff.
   await assert.rejects(h.db.query("UPDATE leases SET moved_out_on=$2 WHERE id=$1", [b, `${past}-20`]), { code: "23P01" });
   assert.equal(await stored(b), `${past}-02`);
   assert.equal((await save(b, `${past}-09`)).state, "saved");
@@ -282,7 +283,7 @@ test("MGT-202: a date can't be removed while the next lease has the days after i
   const id = await lease({ end: last(thisMonth) });
   assert.equal((await save(id, last(thisMonth))).state, "saved");
   const second = await nextLease(id, `${next}-01`);
-  assert.deepEqual(await save(id, null), { state: "overlap", leaseId: second, startDate: `${next}-01`, endDate: "2032-12-31" });
+  assert.deepEqual(await save(id, null), { state: "overlap", leaseId: second, startDate: `${next}-01`, endDate: "2032-12-31", signed: true }); // Spec-Change: MGT-202-AC5d — signed decides what the form tells staff.
   await assert.rejects(h.db.query("UPDATE leases SET moved_out_on=NULL WHERE id=$1", [id]), { code: "23P01" });
   assert.equal(await stored(id), last(thisMonth));
   await follows(id, second, last(thisMonth));
@@ -291,14 +292,16 @@ test("MGT-202: a date can't be removed while the next lease has the days after i
   assert.equal((await plan(id, next))?.totalMinor, String(RENT));
 });
 
-test("MGT-202: after an early move-out the next lease starts the day after, once the first has ended", async () => {
+// Spec-Change: MGT-202-AC5b — the room is free from the day after the move-out day, no longer from the day after the end date.
+test("MGT-202-AC5b: after an early move-out the next lease starts the day after, also before the first has ended", async () => {
   const id = await lease({ end: last(past) }), day = `${past}-10`;
   assert.equal((await save(id, day)).state, "saved");
-  // AC5: until the end date the room stays taken by the rule from before.
-  await assert.rejects(neighbour(id, days(day, 1), "2032-12-31"), { code: "23P01" });
+  await assert.rejects(neighbour(id, day, "2032-12-31"), { code: "23P01" }, "the day itself");
+  const second = await nextLease(id, days(day, 1));
+  await follows(id, second, day);
   await nightly(id);
-  await assert.rejects(neighbour(id, day, "2032-12-31"), { code: "23P01" });
-  await follows(id, await nextLease(id, days(day, 1)), day);
+  await assert.rejects(neighbour(id, day, day), { code: "23P01" });
+  await follows(id, second, day);
 });
 
 test("MGT-202: leases without any recorded date work as before", async () => {
@@ -450,7 +453,7 @@ test("MGT-202-AC4b: after the nightly run ended the lease the day can be correct
   assert.equal((await one("SELECT status::text FROM leases WHERE id=$1", [id])).status, "ended");
   const f = await facts(id);
   assert.deepEqual([f.ended, f.day], [true, day]);
-  assert.ok(!keys(f, today).some(key => key === "ends" || key === "taken"));
+  assert.ok(!keys(f, today).includes("ends"));
   assert.deepEqual(await save(id, days(today, 1)), { state: "afterToday" });
   await assert.rejects(save(id, null), { key: "errors.required" });
   for (const other of [today, days(today, -10), "2025-01-01"]) assert.deepEqual(await save(id, other), { state: "saved", day: other });
@@ -603,7 +606,7 @@ test("MGT-202: the new functions and the table are closed, and a notice can't be
   const fns = (await h.db.query(`SELECT proname, prosecdef, proconfig::text AS config, has_function_privilege('authenticated', oid, 'EXECUTE') a,
     has_function_privilege('anon', oid, 'EXECUTE') b, has_function_privilege('service_role', oid, 'EXECUTE') c FROM pg_proc WHERE proname LIKE 'mgt202%' ORDER BY 1`)).rows;
   const locked = { prosecdef: true, config: '{"search_path=pg_catalog, pg_temp"}', a: false, b: false };
-  assert.deepEqual(fns, [["mgt202_facts", true], ["mgt202_notice_content", true], ["mgt202_notice_current", false], ["mgt202_notify", true], ["mgt202_overlap", true], ["mgt202_space_guard", false], ["mgt202_space_lock", true]].map(([proname, c]) => ({ proname, ...locked, c })));
+  assert.deepEqual(fns, [["mgt202_facts", true], ["mgt202_notice_content", true], ["mgt202_notice_current", false], ["mgt202_notify", true], ["mgt202_overlap", true], ["mgt202_space_first", false], ["mgt202_space_guard", false], ["mgt202_space_lock", true]].map(([proname, c]) => ({ proname, ...locked, c })));
   for (const role of ["anon", "authenticated", "service_role"]) for (const right of ["SELECT", "INSERT", "UPDATE", "DELETE"]) {
     assert.equal((await one("SELECT has_table_privilege($1,'app.mgt202_changes',$2) AS x", [role, right])).x, false);
   }

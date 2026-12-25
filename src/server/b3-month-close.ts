@@ -2,7 +2,7 @@ import type { Client } from "pg";
 import { BANK_ADMISSION_SQL_FOR_TEST, BANK_SUMMARY_SQL_FOR_TEST } from "./b3-bank-month";
 import { assertCustomAuthorityOn, customAuthorityAllowsOn, guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { asService } from "./b109b-run-split";
-import { leaseEndEnabledForOrg } from "./b124-lease-end";
+import { leaseEndReadForOrg } from "./b124-lease-end";
 import { oldestReportMonthSql } from "./b3-money-month";
 import { PENDING_TENANT_REPORT_SQL } from "./b3-payment-eligibility";
 import { brandV3ReadForOrg } from "./brand-v3";
@@ -354,13 +354,14 @@ export async function monthToClose(session: Session, now?: Date, transaction: ty
 
 /** Only a confirmed v3 read can select the checklist. */
 export async function monthCloseReadiness(session: Session, month: string, transaction: typeof tx = tx,
-  leaseEnds: (orgId: string) => Promise<boolean> = leaseEndEnabledForOrg): Promise<CloseChecks | null> {
+  leaseEnds: (orgId: string) => Promise<boolean> = leaseEndReadForOrg): Promise<CloseChecks | null> {
   const s = await guardEffectiveSession(session, "month.close");
   assertPerm(s, "month.close");
   let v3 = false;
   try {
-    // The same lease_end_invoices decision the money page makes, so both read one population (a failed lookup is OFF).
-    const leaseEnd = await leaseEnds(s.orgId).catch(() => false) === true;
+    // The same lease_end_invoices decision the money page makes, so both read one population.
+    const [setting] = await Promise.allSettled([leaseEnds(s.orgId)]), leaseEnd = setting.status === "fulfilled" && setting.value === true;
+    if (setting.status === "rejected") logServerError("month_close_readiness", setting.reason);
     return await transaction(s.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, s, "month.close", async () => {
@@ -369,6 +370,9 @@ export async function monthCloseReadiness(session: Session, month: string, trans
         if (!await currentOwnerTransferStaff(client, s)) throw new FlowError("errors.forbidden");
         if (!/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new FlowError("errors.required");
         const checks = await checksOn(client, s, month, leaseEnd);
+        // The setting can't be read: a row that doesn't add up would show amounts without the written-off bills, so it says that it
+        // can't be read. The setting never decides whether the row adds up (TOTALS), so the month is held up as before, or not at all.
+        if (setting.status === "rejected" && !checks.totals?.every(reconciles)) checks.totals = null;
         if (checks.reports) checks.reportsMonth = await oldestReportMonth(client, s.orgId, month, leaseEnd);
         if (checks.closedAt === null) checks.unbooked = await unbookedRepairs(client, s, month);
         return checks;

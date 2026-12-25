@@ -1,6 +1,11 @@
 import type { Locale } from "../index";
 
 /** 建立租約, step 1: a room with a present lease. Adopted by Design 2026-12-24 (after-start-words-1224.md). */
-const zh = { free: "待出租", taken: "已有租約", until: "租約到 {date}", let: "已出租", next: "可以先為下一位租客建立租約，起租日請選在目前租約到期之後。" };
-const en: typeof zh = { free: "Vacant", taken: "Has a lease", until: "Lease ends {date}", let: "Let", next: "You can already create the next tenant's lease. Choose a start date after the current lease ends." };
+const zh = { free: "待出租", taken: "已有租約", until: "租約到 {date}", leaves: "租客 {date} 搬離", let: "已出租",
+  next: "可以先為下一位租客建立租約，起租日請選在目前租約到期之後。", nextLeaves: "可以先為下一位租客建立租約，起租日最早為搬離日的隔天。",
+  limit: "{tenant}預定 {date} 搬離。下一份租約建立後，搬離日須早於 {start}。" };
+const en: typeof zh = { free: "Vacant", taken: "Has a lease", until: "Lease ends {date}", leaves: "Tenant leaves {date}", let: "Let",
+  next: "You can already create the next tenant's lease. Choose a start date after the current lease ends.",
+  nextLeaves: "You can already create the next tenant's lease. It can start the day after the current tenant leaves.",
+  limit: "{tenant} is due to leave on {date}. Once the next lease is created, the move-out date must stay before {start}." };
 export const letRoomsCopy = (locale: Locale) => locale === "en" ? en : zh;

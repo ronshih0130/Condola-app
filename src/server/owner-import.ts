@@ -720,6 +720,8 @@ export type IndexedLease = {
   spaceKey: string;
   start: string;
   end: string;
+  /** MGT-202-AC5b: the last day the room is taken, when a recorded move-out day comes before the end date. */
+  lastDay?: string;
   phone: string | null;
   idHash: string | null;
   tenantId: string;
@@ -927,10 +929,12 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
       if (!matched.startsWith("new-")) base.before.tenant = matched;
     } else base.createTenant = true;
     const spaceKey = roomSpaceKey(row, base.unitId);
-    const overlaps = index.leases.filter((lease) => lease.spaceKey === spaceKey && rangesOverlap(lease.start, lease.end, row.startDate, row.endDate));
-    if (overlaps.length === 1 && sameLeaseTerms(overlaps[0], row, base.tenantId)) {
+    const overlaps = index.leases.filter((lease) => lease.spaceKey === spaceKey && rangesOverlap(lease.start, lease.lastDay ?? lease.end, row.startDate, row.endDate));
+    // The row of a tenant who has moved out early still has the agreed end date. The next tenant's lease may already have those days.
+    const same = overlaps.find((lease) => (overlaps.length === 1 || lease.lastDay !== undefined) && sameLeaseTerms(lease, row, base.tenantId));
+    if (same) {
       base.reuseLease = true;
-      base.before.lease = !overlaps[0].inFile;
+      base.before.lease = !same.inFile;
     }
     else if (overlaps.length > 0) {
       const samePerson = Boolean(base.tenantId) && overlaps.some((lease) => lease.tenantId === base.tenantId);
