@@ -9,8 +9,8 @@ import { scheduleHarness, ORG_ID, USERS } from "./r34-handover-schedule-fixtures
 // MGT-170-AC8 changes the electricity part of the batch planner and nothing else. Its text before the change is the reference: the undo
 // script puts it back inside a transaction that is rolled back.
 const MONTH = "2032-02-01", TODAY = "2032-02-03";
-// Spec-Change: the next migration changes one of the same functions, so its undo comes first (MGT-157-AC9), and before it those of the two after it (MGT-236).
-const before = ["20261231235870_void_deposit_topup", "20261231235860_deposit_in_owner_report", "20261231235850_deposit_settles_bills", "20261231235845_settlement_electricity_by_hand"].map((name) => readFileSync(`scripts/rollback/${name}.sql`, "utf8").replace(/^(BEGIN|COMMIT);$/gm, "")).join("\n");
+// Later migrations changed some of the same functions (MGT-157-AC9, MGT-208, Spec-Change: and MGT-236), so they are undone first.
+const before = ["20261231235870_void_deposit_topup.sql", "20261231235860_deposit_in_owner_report.sql", "20261231235855_even_split_by_days.sql", "20261231235850_deposit_settles_bills.sql", "20261231235845_settlement_electricity_by_hand.sql"].map(name => readFileSync(`scripts/rollback/${name}`, "utf8")).join("\n").replace(/^(BEGIN|COMMIT);$/gm, "");
 let h: Awaited<ReturnType<typeof scheduleHarness>>;
 test.before(async () => { h = await scheduleHarness(); await enableFullBillForTest(h.db, ORG_ID, [ORG2_ID]); });
 test.after(async () => { await h?.cleanup(); });

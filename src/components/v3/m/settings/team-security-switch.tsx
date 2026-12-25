@@ -9,7 +9,7 @@ import { afterSecuritySave, initialTeamSecurity, postTeamSecurity, startSecurity
  * `setRequireMfa`). While it saves, taps are ignored. Any failure: back to the saved value with
  * 「沒有存成功，請再試一次。」.
  */
-export function TeamSecuritySwitch({ locale, required }: { locale: Locale; required: boolean }) {
+export function TeamSecuritySwitch({ locale, required, look }: { locale: Locale; required: boolean; look?: "v4" }) {
   const [state, setState] = useState(() => initialTeamSecurity(required));
   const busy = useRef(false);
   useEffect(() => { if (!busy.current) setState(current => syncTeamSecurity(current, required)); }, [required]);
@@ -23,5 +23,5 @@ export function TeamSecuritySwitch({ locale, required }: { locale: Locale; requi
     setState(current => afterSecuritySave(current, outcome));
     busy.current = false;
   }
-  return <TeamSecurityRow locale={locale} required={state.shown} saving={state.saving} error={state.error} onToggle={toggle} />;
+  return <TeamSecurityRow locale={locale} required={state.shown} saving={state.saving} error={state.error} onToggle={toggle} look={look} />;
 }

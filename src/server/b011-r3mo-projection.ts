@@ -68,6 +68,8 @@ export type PostLeaseElectricity = {
  /** The registration, while 「更正」 may still change this lease's part and the others of the same space. */ runId?:string;
  /** The registration holds a share of this lease's own, not the whole period. */ ownShare?:true;
  /** 「更正」 would divide the period by other days today. */ daysChanged?:true; /** Another lease's part is already billed or deducted. */ otherSettled?:true;
+ /** MGT-208: 平均分攤 worked out from the tenant's own days, not the whole period on one tenant. */ byDays?:true;
+ /** MGT-208: a lease of the same space that isn't signed by everybody yet. The owner bears the electricity of its days. */ unsignedNext?:{start:string;end:string;space:string};
  /** A line of the draft for a registration that was corrected since. This row took its place. */ replaced?:ReplacedElectricity;
  /** What the sent settlement really took, when that isn't the whole amount. */ deductedMinor?:string;
 };
@@ -85,6 +87,7 @@ export function projectPostLeaseElectricity(value:unknown):PostLeaseElectricity[
   if(typeof x!=='string'||!/^\d+(?:\.\d+)?$/.test(x))throw Error('Invalid electricity calculation');
   return x;
  };
+ const unsignedNext=(x:unknown)=>{const l=object(x);return {start:date(l.start),end:date(l.end),space:typeof l.space==='string'?l.space:''};};
  const seen=new Set<string>();
  return array(value).map(raw=>{
   const r=object(raw);
@@ -100,6 +103,7 @@ export function projectPostLeaseElectricity(value:unknown):PostLeaseElectricity[
    ...(r.nextLease==='unsigned'?{nextLeaseStart:date(r.nextLeaseStart),space:typeof r.space==='string'?r.space:''}:{}),
    ...(r.byHand===true&&typeof r.runId==='string'&&isUuid(r.runId)?{runId:r.runId}:{}),
    ...(r.byHand===true?{...(r.ownShare===true?{ownShare:true as const}:{}),...(r.daysChanged===true?{daysChanged:true as const}:{}),...(r.otherSettled===true?{otherSettled:true as const}:{})}:{}),
+   ...(r.byDays===true?{byDays:true as const}:{}),...(r.unsignedNext!=null?{unsignedNext:unsignedNext(r.unsignedNext)}:{}),
    ...(r.replaced!=null?{replaced:replaced(r.replaced)}:{}),...(r.deductedMinor!=null&&r.deductedMinor!==r.amountMinor?{deductedMinor:money(r.deductedMinor)}:{})};
  });
 }

@@ -4,6 +4,7 @@ import { isOnlyRent, type DueComponentKey } from "./tenant-monthly-due-rules";
 import type { DepositRest } from "./mgt224-tenant-deposit";
 import type { TenantPaymentHistory } from "./tenant-payment-history";
 import { safeMinor, sumMinor } from "./tenant-payment-history-rules";
+import { isEvenDaysText } from "./utility-post";
 
 export type TenantBillDetail = {
   month: string | null;
@@ -15,7 +16,7 @@ export type TenantBillDetail = {
   /** MGT-204-AC7a: all of it is reported, and not by the reader: the page says so and names the date, never that it is late. */
   othersReport?: true;
   /** Empty for a signer whose bill is addressed to another one: its lines stay with that person (MGT-204-AC7). */
-  rows: { month: string; key: DueComponentKey; amountMinor: number }[];
+  rows: { month: string; key: DueComponentKey; amountMinor: number; /** MGT-208-AC4: this electricity is for the tenant's own days, which its text names. */ text?: string }[];
   /** Which of several unpaid months are past their due date and still owe something, credits counted; oldest first. */
   lateMonths?: string[];
   /** The month `overdueDays` counts from, with several unpaid months. */
@@ -60,10 +61,11 @@ export function tenantBillDetail(bill: TenantHomeBill, facts: TenantHomeFacts, h
   if (!periods.some(p => p.periodYm === month) || periods.some(p => p.currency !== bill.currency)) return;
   // One row per (month, kind), in first-seen order: prorated + full rent read as one 租金 (frame Q6-PAY-390).
   const rows: TenantBillDetail["rows"] = [];
-  for (const p of periods) for (const { key, amountMinor } of p.components) {
-    const row = rows.find(r => r.month === p.periodYm && r.key === key);
+  for (const p of periods) for (const { key, amountMinor, description } of p.components) {
+    const text = key === "utility" && isEvenDaysText(description) ? description : undefined;
+    const row = rows.find(r => r.month === p.periodYm && r.key === key && r.text === text);
     if (row) row.amountMinor = sumMinor([row.amountMinor, safeMinor(amountMinor)]);
-    else rows.push({ month: p.periodYm, key, amountMinor: safeMinor(amountMinor) });
+    else rows.push({ month: p.periodYm, key, amountMinor: safeMinor(amountMinor), ...(text && { text }) });
   }
   // Review MEDIUM: only a rent-only bill keeps 「{month} 月租金」; any other kind (deposit alone, utility alone) is a 帳單.
   // Its sentence says only what is left once part of it is paid or reported, so then the due date and the total come from here.

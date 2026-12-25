@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/even-split-by-days.integration.test.ts

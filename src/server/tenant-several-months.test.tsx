@@ -3,8 +3,9 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
-import { TenantHomeV3 } from "../components/v3/tenant/home";
+import { TenantBillDetails, TenantHomeV3 } from "../components/v3/tenant/home";
 import { TenantPayV3 } from "../components/v3/tenant/pay";
+import { BillFacts } from "../components/v4/tenant-bill";
 import { TenantHomeV4 } from "../components/v4/tenant-home";
 import { TenantPayV4 } from "../components/v4/tenant-pay";
 import type { TenantHomeView } from "./b090-tenant-home";
@@ -119,4 +120,17 @@ test("one unpaid month keeps its sentences", () => {
   for (const page of each({ n: 1, today: SOON, paid: 600_000 })) assert.match(page, /^12 月還差 NT\$12,000。/);
   const { home3, pay3 } = pages({ n: 1, today: SOON, pending: 600_000 });
   for (const page of [home3, pay3]) assert.match(page, /^12 月還差 NT\$12,000。/);
+});
+
+test("MGT-208-AC4: electricity for the tenant's own days names them, beside the month's other electricity, in both languages", () => {
+  const own = "電費（平均分攤，11/16 至 11/30，共 15 天）";
+  const line = (lineNo: number, chargeType: string, amount: number, description: string) => ({ invoiceId: "i", invoiceNumber: "i", periodStart: "2026-12-01", dueOn: "2026-12-05", currency: "TWD", invoicePaidMinor: "0", lineNo, chargeType, amountMinor: String(amount), description });
+  const facts = tenantHomeFacts([{ status: "open", balance: 2_050_000, dueOn: "2026-12-05", periodStart: "2026-12-01" }], SOON, 0);
+  const bill: TenantHomeBill = { state: "due", overdue: false, balanceMinor: 2_050_000, paidMinor: 0, currency: "TWD" };
+  const detail = tenantBillDetail(bill, facts, { state: "ready", lease: { id: "l" }, bill: { balanceMinor: 2_050_000, currency: "TWD" },
+    monthlyDue: monthlyDuePeriods([line(1, "rent", RENT, "租金"), line(2, "utility", 150_000, own), line(3, "utility", 100_000, "電費")]) } as unknown as TenantPaymentHistory, "l");
+  assert.ok(detail);
+  const read = (locale: "zh-TW" | "en") => [text(<TenantBillDetails detail={detail} currency="TWD" locale={locale} />), text(<BillFacts detail={detail} currency="TWD" locale={locale} />)];
+  for (const page of read("zh-TW")) { assert.ok(page.includes(`${own} NT$1,500`), page); assert.match(page, / 電費 NT\$1,000/); }
+  for (const page of read("en")) { assert.ok(page.includes("Electricity (split evenly, 11/16 to 11/30, 15 days) NT$1,500"), page); assert.doesNotMatch(page, /[一-龥]/); }
 });

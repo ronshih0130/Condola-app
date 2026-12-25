@@ -32,13 +32,12 @@ const pdf = { bytes: Buffer.from("%PDF-1.4\nfixture\n%%EOF\n"), fileName: "signe
 const phone = () => "09" + Math.floor(1e7 + Math.random() * 8e7);
 const month = "2032-02";
 const migration = readFileSync("supabase/migrations/20261231234960_mgt185a_deposit_hold.sql", "utf8");
-// MGT-203-AC1 and MGT-170-AC8 changed planners later, so both are undone before MGT-185a and applied again after it.
-// Spec-Change: MGT-157-AC9 changed functions of MGT-170-AC8 after that, so its undo comes first and it is applied last.
-// Spec-Change: MGT-236 changed functions of that one again, in two steps: they are the first to be undone and the last to be applied.
-const LATE = "20261231235310_mgt203_late_bill_due.sql", BY_HAND = "20261231235845_settlement_electricity_by_hand.sql", DEPOSIT = "20261231235850_deposit_settles_bills.sql", OWNER = "20261231235860_deposit_in_owner_report.sql", VOID = "20261231235870_void_deposit_topup.sql";
-const sqlOf = (...files: string[]) => files.map(file => readFileSync(file, "utf8")).join("\n");
-const lateBill = { undo: sqlOf(`scripts/rollback/${VOID}`, `scripts/rollback/${OWNER}`, `scripts/rollback/${DEPOSIT}`, `scripts/rollback/${BY_HAND}`, `scripts/rollback/${LATE}`),
-  apply: sqlOf(`supabase/migrations/${LATE}`, `supabase/migrations/${BY_HAND}`, `supabase/migrations/${DEPOSIT}`, `supabase/migrations/${OWNER}`, `supabase/migrations/${VOID}`) };
+// MGT-203-AC1, MGT-170-AC8 and MGT-208 changed planners later (MGT-208 also the issuing), and MGT-157-AC9 functions of MGT-170-AC8, so they are undone before MGT-185a, the last one
+// first, and applied again after it. Spec-Change: so are the two of MGT-236, which changed functions of MGT-157-AC9.
+const LATER = ["20261231235310_mgt203_late_bill_due.sql", "20261231235845_settlement_electricity_by_hand.sql", "20261231235850_deposit_settles_bills.sql", "20261231235855_even_split_by_days.sql",
+  "20261231235860_deposit_in_owner_report.sql", "20261231235870_void_deposit_topup.sql"];
+const sqlOf = (folder: string, files: string[]) => files.map(file => readFileSync(`${folder}/${file}`, "utf8")).join("\n");
+const lateBill = { undo: sqlOf("scripts/rollback", [...LATER].reverse()), apply: sqlOf("supabase/migrations", LATER) };
 const bothOn = () => enableFullBillForTest(h.db, ORG_ID, [ORG2_ID]);
 const flags = (values: Record<string, boolean>) =>
   h.db.query("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, values]);
