@@ -1,6 +1,7 @@
 import React, { type ReactNode } from "react";
 import Link from "@/components/link";
 import { makeT, type Locale } from "@/i18n";
+import type { EmptyCta } from "@/lib/empty-cta";
 import { errorText } from "@/i18n/errors";
 import { brandV3NavigationCopy } from "@/i18n/lanes/brand-v3";
 import { mgt226Copy } from "@/i18n/lanes/brand-v3-mgt226";
@@ -8,7 +9,7 @@ import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
 import { propertyCopy } from "@/i18n/lanes/brand-v3-property";
 import { brandV4PaymentListCopy } from "@/i18n/lanes/brand-v4-payment-list";
 import { moneyLabel } from "@/server/format";
-import type { PaymentListPage } from "@/server/queries";
+import type { PaymentListPage } from "@/server/payment-list-page";
 import { displaySampleName } from "@/server/sandbox-data";
 import { statusKey } from "../ui";
 import { ResponsiveList } from "../v3/m/responsive-list";
@@ -20,7 +21,9 @@ export type PaymentListData = { state: "forbidden" } | { state: "failed"; page: 
   state: "ready"; today: string;
   /** Where each waiting report opens its 確認已繳款 panel, and the reports closed as money already recorded. */
   links: ReadonlyMap<string, string>; recorded: ReadonlySet<string>;
-  canConfirm: boolean; canReverse: boolean; reverseRoles: string; rentPage: boolean;
+  canConfirm: boolean; canReverse: boolean; reverseRoles: string;
+  /** What an empty list offers, as in 3.0: the company's next set-up step, or the rent page. */
+  empty?: EmptyCta;
 };
 
 export const paymentListHref = (page: number, reverse?: string) => {
@@ -40,10 +43,11 @@ export function PaymentListV4({ data, locale, error, sameSaved, reverseAction }:
 
   const { rows, page, last, picked } = data, money = (row: Row) => moneyLabel(Number(row.amount), row.currency, locale);
   // Only a payment that still counts can be reversed: after the reversal the same address shows the list alone.
-  const open = data.canReverse && picked?.status === "confirmed" ? picked : null, inPanel = open && error === "errors.required";
+  const open = data.canReverse && picked?.status === "confirmed" ? picked : null, missing = open && error === "errors.required";
   const top = <>{sameSaved ? <p className="b4-note" role="status" data-testid="same-saved">{mgt226Copy(locale).sameDone}</p> : null}
-    {error && !inPanel ? <p className="b4-note danger" role="alert" data-testid="error-banner">{errorText(t, error)}</p> : null}</>;
-  if (!rows.length) return frame(<div className="b4-empty" role="status"><h1 className="b4-h1">{t("es_PAY_title")}</h1><p className="b4-m">{t("es_PAY_reason")}</p>{data.rentPage ? <Link className="b4-btn" href="/m/rent">{t("es_PAY_action")}</Link> : null}</div>, top);
+    {error && !open ? <p className="b4-note danger" role="alert" data-testid="error-banner">{errorText(t, error)}</p> : null}</>;
+  if (!rows.length) return frame(<div className="b4-empty" role="status"><h1 className="b4-h1">{t("es_PAY_title")}</h1><p className="b4-m">{t("es_PAY_reason")}</p>{data.empty?.showAdminHint ? <p>{t("es_common_admin_hint")}</p> : null}
+    {data.empty?.primary ? <Link className="b4-btn" href={data.empty.primary.href}>{t(data.empty.primary.key)}</Link> : null}{data.empty?.links.map(link => <Link key={link.key} className="b4-lk" href={link.href}>{t(link.key)}</Link>)}</div>, top);
 
   const state = (row: Row) => row.status === "submitted" ? <span className="b4-st warn">{m.reported}</span> : row.status === "confirmed" ? <span className="b4-st ok">{t("i_pay_confirmed")}</span>
     : <span className="b4-st mute">{t(data.recorded.has(row.id) ? "i_pay_recorded" : statusKey(row.status))}</span>;
@@ -68,10 +72,12 @@ export function PaymentListV4({ data, locale, error, sameSaved, reverseAction }:
       {page > 1 ? <Link className="b4-btn" href={paymentListHref(page - 1)}>{t("i_search_prev")}</Link> : null}
       {page < last ? <Link className="b4-btn" href={paymentListHref(page + 1)}>{t("i_search_next")}</Link> : null}</nav> : null}
     {open ? <SheetV4 title={c.reverse} close={t("i_close")} back={close}>
+      {/* The panel covers the page, so what went wrong is said inside it. */}
+      {error && !missing ? <p className="b4-note danger" role="alert" data-testid="error-banner">{errorText(t, error)}</p> : null}
       <dl className="b4-facts">{[[t("s_74f19b0"), `${who(open)}${locale === "zh-TW" ? "，" : ", "}${displaySampleName(open.place)}`], [t("i_amount_label"), money(open)], [t("i_paid_on"), listDate(open.paid_on, open.paid_on, true)], ...(open.last5 ? [[t("i_last5"), open.last5]] : [])].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
       <form className="b4-form" action={reverseAction} data-testid="reverse-form"><input type="hidden" name="paymentId" value={open.id} /><input type="hidden" name="returnTo" value={paymentListHref(page, open.id)} />
-        <div className="b4-pays-why"><label className="b4-f" htmlFor="b4-reverse-reason">{t("i_reverse_reason")}</label><textarea className="b4-inp" id="b4-reverse-reason" name="reason" required data-testid="reverse-reason" {...(inPanel ? { "aria-invalid": true, "aria-describedby": "b4-reverse-error" } : {})} />
-          {inPanel ? <span className="b4-err" id="b4-reverse-error" role="alert">{errorText(t, error)}</span> : null}</div>
+        <div className="b4-pays-why"><label className="b4-f" htmlFor="b4-reverse-reason">{t("i_reverse_reason")}</label><textarea className="b4-inp" id="b4-reverse-reason" name="reason" required data-testid="reverse-reason" {...(missing ? { "aria-invalid": true, "aria-describedby": "b4-reverse-error" } : {})} />
+          {missing ? <span className="b4-err" id="b4-reverse-error" role="alert">{errorText(t, error)}</span> : null}</div>
         <div className="b4-acts"><button className="b4-btn del wide" type="submit">{t("i_reverse")}</button><Link className="b4-lk" href={close} scroll={false}>{t("i_cancel")}</Link></div></form></SheetV4> : null}
   </>, top);
 }

@@ -14,7 +14,8 @@ import { confirmPayment } from "./domain";
 import { FlowError } from "./errors";
 import { readMoneyPage } from "./money-page";
 import { paymentPanelLinks } from "./payment-panel-links";
-import { listPayments, PAYMENT_PAGE_SIZE, paymentListPage } from "./queries";
+import { PAYMENT_PAGE_SIZE, paymentListPage } from "./payment-list-page";
+import { listPayments } from "./queries";
 import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures";
 import type { Session } from "./types";
 
@@ -139,8 +140,14 @@ test("4.0's pages: the reports that wait come first however old they are, nothin
   const today40 = await listPayments(staff()), same = today40[0]; assert.deepEqual((await paymentListPage(staff(), 1, same.id)).picked, same);
   // The payment whose panel is open is found on another page too; one of another company is not.
   const far = seen[seen.length - 1]; assert.equal((await paymentListPage(staff(), 1, far)).picked?.id, far); assert.equal((await paymentListPage(staff(), 1, randomUUID())).picked, null);
-  const other = { ...staff(), orgId: randomUUID() } as Session, answer = await paymentListPage(other, 1, old.payment).catch(error => error);
-  assert.ok(answer instanceof Error || answer.rows.length === 0 && answer.picked === null && answer.waiting === 0);
+  // A payment of a second company is in no page, and its address opens no panel.
+  const second = randomUUID();
+  await h.db.query("INSERT INTO organizations(id,name,country_code,default_currency,timezone) VALUES($1,'Second synthetic','TW','TWD','Asia/Taipei')", [second]);
+  const elsewhere = await insert("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,'Elsewhere','TW','TWD','Asia/Taipei')", [second]);
+  const unit = await insert("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'A','whole_unit')", [second, elsewhere]);
+  const lease = await insert("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,'active','imported','2025-01-01','TWD',1200000)", [second, elsewhere, unit]);
+  const theirs = await insert("INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source) VALUES($1,$2,$3,'TWD',1200000,'2026-01-10','bank_transfer','submitted','tenant_portal')", [second, elsewhere, lease]);
+  const after = await paymentListPage(staff(), 1, theirs); assert.deepEqual([after.picked, after.waiting, after.rows.some(row => row.id === theirs)], [null, before.length, false]);
   // The right to record money is asked for in the read itself, not only by the page's frame.
   await assert.rejects(paymentListPage({ ...staff(), role: "maintenance" }, 1), (error: unknown) => error instanceof FlowError && error.key === "errors.forbidden");
 });
