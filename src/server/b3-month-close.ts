@@ -124,18 +124,17 @@ SELECT CASE WHEN bool_or(id IS NOT NULL AND unavailable) THEN NULL
 
 // Recompute from confirmed allocations independently of paid_minor, which
 // drives the generated balance_minor. Never net two broken invoices together.
+// Step by step, like the money page (b3-money-month.ts): the month's bills, then each bill's shares, then each share's payment by its key.
+// OFFSET 0 keeps the planner from merging the steps. Merged and without statistics, it read every payment of the company once per bill.
+// The payments stand beside the bill, not in a step of their own: joined by the bill's id, that step was done again for every bill.
+// Something else that settles a part of a bill, like a deposit, belongs beside the payments in the same way: one LATERAL subquery for this bill,
+// ended by OFFSET 0, whose sum is added to `confirmed` wherever that is used. paid_minor has to hold the part too, or the bill is an issue.
 const TOTALS = `WITH selected AS (
   SELECT i.id,i.invoice_number,i.lease_id,i.currency,i.status,i.total_minor,i.paid_minor,i.balance_minor
     FROM public.invoices i
    WHERE i.org_id=$1 AND i.period_start >= $2::date AND i.period_start < $2::date + interval '1 month'
 ), bills AS (
   SELECT * FROM selected WHERE status IN ('open','partially_paid','paid') OR $3::boolean AND status='written_off'
-), allocated AS (
-  SELECT a.invoice_id,sum(a.amount_minor) AS confirmed,
-         bool_or(p.currency<>i.currency OR p.lease_id<>i.lease_id) AS invalid
-    FROM bills i JOIN public.payment_allocations a ON a.org_id=$1 AND a.invoice_id=i.id
-    JOIN public.payments p ON p.org_id=a.org_id AND p.id=a.payment_id AND p.status='confirmed'
-   GROUP BY a.invoice_id
 ), reviewed AS (
   -- MGT-157-AC15, $3 lease_end_invoices: of a written-off bill, what was received before stays in its month, as billed and as confirmed.
   SELECT i.currency, CASE WHEN i.status='written_off' THEN a.confirmed ELSE i.total_minor END AS billed, coalesce(a.confirmed,0) AS confirmed,
@@ -146,7 +145,12 @@ const TOTALS = `WITH selected AS (
          OR (i.status='open' AND i.paid_minor<>0)
          OR (i.status='partially_paid' AND (i.paid_minor=0 OR i.balance_minor=0)))
          THEN i.invoice_number END AS issue
-  FROM bills i LEFT JOIN allocated a ON a.invoice_id=i.id
+  FROM bills i LEFT JOIN LATERAL (
+    SELECT sum(pa.amount_minor) AS confirmed, bool_or(p.currency<>i.currency OR p.lease_id<>i.lease_id) AS invalid
+      FROM (SELECT x.payment_id,x.amount_minor FROM public.payment_allocations x WHERE x.org_id=$1 AND x.invoice_id=i.id OFFSET 0) pa
+      JOIN LATERAL (SELECT x.org_id,x.status,x.currency,x.lease_id FROM public.payments x WHERE x.id=pa.payment_id OFFSET 0) p
+        ON p.org_id=$1 AND p.status='confirmed'
+  ) a ON true
   WHERE i.status<>'written_off' OR a.confirmed>0
   UNION ALL
   -- Drafts require review. B-124 written_off and void are terminal: neither holds up a close.
