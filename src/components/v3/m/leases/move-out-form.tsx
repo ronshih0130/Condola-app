@@ -56,7 +56,10 @@ export function MoveOutForm({ leaseId, facts: initial, settlementOn, idempotency
     submitting.current = false;
     setBusy(false);
     // What was typed stays in every refusal.
-    if (result.state === "overlap") setRefusal(<>{copy.overlap(result.startDate, result.endDate)} <Link href={`/m/leases/${encodeURIComponent(result.leaseId)}`}>{copy.viewLease}</Link></>);
+    if (result.state === "overlap") {
+      const next = result.startDate > facts.startDate;
+      setRefusal(<>{!next ? copy.overlap(result.startDate, result.endDate) : removing ? copy.nextStays(result.startDate) : result.signed ? copy.nextSigned(result.startDate) : copy.nextUnsigned(result.startDate)} <Link href={`/m/leases/${encodeURIComponent(result.leaseId)}`}>{next ? copy.viewNext : copy.viewLease}</Link></>);
+    }
     else if (result.state === "failed") setRefusal(result.error ? errorText(t, result.error) : renewalV3Copy("zh-TW").saveFailed);
     else if (result.state !== "stale") setProblem(result.state);
     else {

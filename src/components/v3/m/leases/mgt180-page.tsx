@@ -370,7 +370,7 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
         : query.saved === "moveout" && lease.moveOut?.act && lease.movedOutOn ? <LeaseTermsSaved text={mgt202.saved} />
         : query.saved === "moveout-removed" && lease.moveOut?.act && !lease.movedOutOn ? <LeaseTermsSaved text={mgt202.removed} />
         : query.edit === "terms" && lease.correction ? lease.correction.facts.blocked ? <ImportedLeaseTermsBlocked blocked={lease.correction.facts.blocked} />
-          : <ImportedLeaseTermsForm key={lease.correction.facts.version} leaseId={id} form={lease.correction} settlementOn={settlementTab}
+          : <ImportedLeaseTermsForm key={lease.correction.facts.version} leaseId={id} form={lease.correction} moveOutOn={lease.moveOut?.act === true}
               changedMeanwhile={query.changed !== undefined} idempotencyKey={randomUUID()} action={actionCorrectImportedLease} />
         : query.saved === "terms" && lease.correction ? <LeaseTermsSaved text={t("i_saved")} />
         : query.saved === "rent" && leasesEdit ? <LeaseTermsSaved /> : undefined;

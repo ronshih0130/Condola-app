@@ -220,13 +220,15 @@ export function LeaseWizard({
   const roomList = useMemo(() => {
     const today = taipeiToday(), order = new Intl.Collator("zh-TW", { numeric: true });
     // A lease without an end arrives with its first day as its end (vacantRooms).
-    const openEnded = (lease: { start: string; end: string }) => lease.end === lease.start && lease.start <= today;
+    const openEnded = (lease: RoomOption["leases"][number]) => !lease.leaves && lease.end === lease.start && lease.start <= today;
     return rooms.map((item) => {
       const now = item.leases.filter((lease) => openEnded(lease) || (lease.start <= today && lease.end >= today));
-      const end = now.some(openEnded) ? "" : now.map((lease) => lease.end).sort().at(-1) ?? "";
-      return { ...item, isLet: now.length > 0, note: !now.length ? "" : end ? letCopy.until.replace("{date}", formatDate(end, locale, "gregorian", dictionary(locale))) : letCopy.let };
+      const last = now.some(openEnded) ? undefined : [...now].sort((a, b) => a.end.localeCompare(b.end)).at(-1), leaving = last?.leaves ? last : undefined, end = last?.end ?? "";
+      return { ...item, isLet: now.length > 0, leaving, note: !now.length ? "" : end ? (leaving ? letCopy.leaves : letCopy.until).replace("{date}", formatDate(end, locale, "gregorian", dictionary(locale))) : letCopy.let };
     }).sort((a, b) => Number(a.isLet) - Number(b.isLet) || order.compare(a.propertyName, b.propertyName) || order.compare(a.unitLabel, b.unitLabel) || order.compare(a.label, b.label));
   }, [rooms, locale, letCopy]);
+  const letRoom = roomList.find((item) => item.id === roomId && item.isLet);
+  const leaving = !renewal && confirmStart ? letRoom?.leaving : undefined, dayText = (day: string) => formatDate(day, locale, "gregorian", dictionary(locale));
   const blocked = depositBlocked || (Boolean(overlap) && step >= 3);
   const creating = pending || Boolean(state.leaseHref);
   const signingOn = wizardSigningOn && !renewal && Boolean(tenant.trim());
@@ -550,7 +552,7 @@ export function LeaseWizard({
               </option>
             ))}</optgroup> : null)}
           </select>
-          {!renewal && roomList.some((item) => item.id === roomId && item.isLet) ? <p className="hint" role="status" data-testid="lease-room-let">{letCopy.next}</p> : null}
+          {!renewal && letRoom ? <p className="hint" role="status" data-testid="lease-room-let">{letRoom.leaving ? letCopy.nextLeaves : letCopy.next}</p> : null}
         </div>
       </div>
       <div hidden={step !== 2}>
@@ -821,6 +823,7 @@ export function LeaseWizard({
               <tr><td>{t("i_template_lang")}</td><td>{t(bilingual ? "s_ba81c1a" : templateLang === "en" ? "i_template_en" : "i_template_zh")}</td></tr></> : null}
             </tbody>
           </table>
+          {leaving?.tenant ? <p className="hint" data-testid="lease-leaving">{letCopy.limit.replace("{tenant}", () => leaving.tenant!).replace("{date}", dayText(leaving.end)).replace("{start}", dayText(confirmStart))}</p> : null}
           {signingOn && step === 8 ? <WizardSigningFields data={signingData ?? {organization:{name:"",timezone:"",firm_kind:null,created_by:"",today:"",maximum:""},companySigners:[],defaultCompanySigner:null,tenants:[],owners:[],ownerOption:false,onlineSendBlocked:false}} leaseId="" locale={locale}
             pair={signingPair} companySigner={signingCompany} date={signingDate} foreign={signingForeign} fileSelected={Boolean(signingFile)} showDetails={Boolean(signingData)} fileName={signingFile?.name}
             onFile={setSigningFile} onPair={value => {
