@@ -1314,3 +1314,13 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="tru
 .b4.b4.b4.b4 .b4-repair-new { display:grid; gap:24px; max-width:560px; }
 .b4.b4.b4.b4 .b4-repair-new fieldset { min-width:0; }
 .b4.b4.b4.b4 .b4-repair-new form > .b4-btn { margin-top:4px; }
+/* 登記搬離日 (wave6 x-day*): a panel over the lease */
+.b4.b4.b4.b4 .b4-move-out > * { min-width:0; margin:0; }
+.b4.b4.b4.b4 .b4-move-out [data-testid="mgt202-effects"] { display:grid; gap:8px; }
+.b4.b4.b4.b4 .b4-move-out [data-testid="mgt202-effects"]:empty { display:none; }
+.b4.b4.b4.b4 .b4-move-out .b4-err { margin-top:6px; }
+.b4.b4.b4.b4 .b4-move-out .b4-list { border-top-color:var(--c-border); }
+.b4.b4.b4.b4 .b4-move-out .b4-list > li { display:block; min-height:0; padding:10px 0; }
+.b4.b4.b4.b4 .b4-move-out .b4-move-lks { gap:0 20px; }
+.b4.b4.b4.b4 .b4-move-out button.b4-lk { border:0; background:none; font:inherit; font-weight:600; cursor:pointer; }
+.b4.b4.b4.b4 .b4-lease-page #lease-terms > .b4-note { margin:4px 0 12px; }
