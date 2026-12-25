@@ -94,7 +94,7 @@ export type Raw = { settlementId: string; revision: number; draft: { versionNo: 
   ownerReport?: { hasOwner: boolean; keeper?: string; ask?: string | null; parts?: boolean; openRent?: boolean; open: OpenRent[];
     counts: { lineId: string; months: string[]; direct: boolean; waitingMinor: string }[] } };
 /** The gateway's own answer: what the page is built from. */
-export const raw = (x: Home, who: Session = staff) => svc(who.userId, async client => {
+export const raw = (x: Home, who: Pick<typeof staff, "userId" | "sessionId" | "kind"> = staff) => svc(who.userId, async client => {
   await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)", [ORG_ID]);
   return (await client.query<{ r: Raw }>("SELECT app.b011_view($1,$1,'live',$2,$3,$4) AS r", [ORG_ID, who.sessionId, who.kind, x.lease])).rows[0].r;
 });
