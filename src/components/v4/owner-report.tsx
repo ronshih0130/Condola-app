@@ -101,12 +101,12 @@ function One({ report, month, first, locale }: { report: Report; month: string; 
 /** The lines that add up to 應匯, each with its sign. What is zero and changes nothing (期初, 公司已匯) is left out; 屋主直收 stands apart, below. */
 /** What `Sum` and `Below` need of a report; a preview has it too. */
 export type ReportFigures = Parameters<typeof s3StatementRows>[0] & StatementTerms & SettledNotes & { versionId?: string | null; versionNo?: number; deposit?: string | null };
-export function Sum({ row, lines, opening, locale, feeless }: { row: ReportFigures; lines: StatementRow[]; opening: string | null; locale: Locale; /** A preview without a fee set: it was calculated with none, so the sum would be too high. */ feeless?: boolean }) {
+export function Sum({ row, lines, opening, locale, open }: { row: ReportFigures; lines: StatementRow[]; opening: string | null; locale: Locale; /** A preview whose sum isn't final. `fee`: none is set and it was calculated with zero; `earlier`: a month before it has no report, so the balance brought forward lacks it. */ open?: { fee: boolean; earlier: boolean } | null }) {
   const fees = statementGroups(lines, { ...row }, locale).find(group => group.key === "management_fee")?.rows ?? [];
   const under = (key: string): string[] => key === "opening" ? opening ? [opening] : [] : key === "management_fee" ? fees.flatMap(line => [fees.length > 1 ? `${line.label}，${statementSignedMoney(shownMinor("management_fee", line.amount), row.currency, locale)}` : line.label,
     ...(line.under ?? "").split("\n"), ...(line.notes ?? [])]).filter(text => text && text !== makeT(locale)("i_fee") && text !== feeReturnedName(locale)) : [];
   const shown = s3StatementRows(row, locale).filter(line => line.affectsBalance && !(line.key === "opening" && BigInt(row.opening) === BigInt(0)) && !(line.key === "payouts" && BigInt(row.payouts) === BigInt(0))
-    && !(feeless && (line.key === "closing" || (line.key === "management_fee" && BigInt(row.fee) === BigInt(0)))));
+    && !(open && (line.key === "closing" || (open.earlier && line.key === "opening") || (open.fee && line.key === "management_fee" && BigInt(row.fee) === BigInt(0)))));
   return <dl className="b4-facts b4-owner-lines" data-testid="statement-document" data-version-id={row.versionId ?? (row.versionNo === 1 ? "base" : undefined)} data-version-no={row.versionNo}>
     {shown.map(line => <div key={line.key} className={line.key === "closing" ? "tot" : undefined}><dt>{line.label}{under(line.key).map(text => <small key={text}>{text}</small>)}</dt><dd className="num">{line.amount}</dd></div>)}</dl>;
 }

@@ -70,7 +70,7 @@ test("the preview: the owner's rows and one amount, then what only the staff che
   assert.match(apart, /preview-generate.*產生後，有查看權限的屋主可在 App 看到報表。/);
 });
 test("what has to be done first stands at the top; who may not make a report gets no button", () => {
-  const earlier = draft({ earlier: { month: "2026-10", unreadable: null } as never }); assert.match(earlier, /earlier-report-missing/); assert.match(earlier, new RegExp(`preview\\?owner=${id(11)}&amp;month=2026-10`)); assert.doesNotMatch(earlier, /preview-generate/);
+  const earlier = draft({ earlier: { month: "2026-10", unreadable: null } as never }); assert.match(earlier, /earlier-report-missing/); assert.match(earlier, /11 月月報<\/h1>/); assert.doesNotMatch(earlier, /應匯|期初/, "the month before isn't in the balance yet"); assert.match(earlier, /管理費<small>|管理費<\/dt>/); assert.match(earlier, new RegExp(`preview\\?owner=${id(11)}&amp;month=2026-10`)); assert.doesNotMatch(earlier, /preview-generate/);
   const fix = draft({ preview: null, earlier: { month: "2026-10", unreadable: { statementId: id(22), fixable: true } } as never }); assert.match(fix, new RegExp(`/m/statements/${id(22)}#correct`)); assert.doesNotMatch(fix, /NT\$|preview-generate/);
   const never = draft({ preview: null, earlier: { month: "2026-10", unreadable: { statementId: id(22), fixable: false } } as never }); assert.match(never, /請聯絡租多啦/); assert.doesNotMatch(never, /#correct/);
   assert.match(draft({ unset: true }), new RegExp(`owners/${id(11)}/billing\\?report=2026-11#management-fee`)); const asked = draft({ unset: true, session: { ...session, role: "accountant" } as Session }); assert.match(asked, /請由管理員設定管理費。/); assert.doesNotMatch(asked, /management-fee|preview-generate/);
@@ -78,6 +78,9 @@ test("what has to be done first stands at the top; who may not make a report get
   // Without a fee the preview is calculated with none: its sum would be too high, so no sum is said.
   const feeless = { unset: true, preview: { ...preview, rule: null, fee: big(0), closing: big(6830000) } as unknown as Page["preview"] };
   for (const more of [{}, { earlier: { month: "2026-10", unreadable: null } as never }]) { const text = draft({ ...feeless, ...more }); assert.match(text, /測試屋主1，11 月月報<\/h1><p class="b4-m">預覽，尚未產生/); assert.match(text, /租金<\/dt><dd[^>]*>NT\$72,000/); assert.doesNotMatch(text, /NT\$68,300|應匯|NT\$0/); }
+  const carried = { ...preview, opening: "50000" } as Page["preview"], note = { sum: "尚有 NT$600 未扣", lines: [], why: "租金不足", unpaid: null };
+  assert.match(draft({ preview: carried, left: note }), /期初[^<]*<\/dt><dd[^>]*>NT\$500<.*尚有 NT\$600 未扣/);
+  for (const more of [{ unset: true }, { earlier: { month: "2026-10", unreadable: null } as never }, { unset: true, earlier: { month: "2026-10", unreadable: null } as never }]) { const text = draft({ preview: carried, left: note, ...more }); assert.doesNotMatch(text, /應匯|未扣/); assert.equal(/期初/.test(text), !more.earlier); }
   assert.match(draft({ unset: true, preview: { ...feeless.preview, fee: big(-30000), feeReturned: "30000" } as unknown as Page["preview"] }), /NT\$300</, "a fee that is paid back stays");
   for (const role of [...roles, "maintenance"] as const) { const as = { ...session, role } as Session; const own = draft({ session: as }); assert.equal(own.includes("preview-generate"), can(as, "stmt.generate"), role); assert.equal(own.includes('data-testid="report-make-needs">需要以下角色：'), !can(as, "stmt.generate"), role); }
   assert.match(draft({ changed: true }), /role="alert">資料已變更，請重新檢視試算後再產生。/); assert.match(draft({ preview: null }), /這個月的報表還沒產生/); assert.doesNotMatch(html(<ReportPreviewFailedV4 session={session} href="/m/statements/preview?owner=x&month=2026-11" />), /NT\$|preview-generate/);
