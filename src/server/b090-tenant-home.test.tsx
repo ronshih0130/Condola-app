@@ -451,6 +451,7 @@ function pageMocks(state: PageState, calls: unknown[] = []) {
     "@/server/actions": { actionPickLease: "/pick" },
     "@/server/brand-v2": { brandV2EnabledForOrg: read("brand_v2", true) },
     "@/server/brand-v3": { brandV3EnabledForOrg: read("brand_v3", state.v3) },
+    "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/tenant-lease": {}, // 4.0 has its own test
     "@/components/v3/tenant/home-route": { TenantHomeV3Route: stub("tenant-home-v3") },
     "@/server/ended-lease-bills": { tenantEndedLeaseBills: async () => { assert.ok(state.v3, "TEN-64 is Brand 3.0 only"); return { state: "ready", bills: [], hasEnded: false }; } }, "@/components/v3/tenant/ended-bills": {},
     "@/lib/lease-open": { openLeaseCompany: () => { assert.ok(state.v3, "TEN-64-AC7 is Brand 3.0 only"); } },

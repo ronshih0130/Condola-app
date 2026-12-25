@@ -1028,3 +1028,18 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-tenant-sign { display:grid; gap:14px; min-width:0; }
 .b4.b4.b4.b4 .b4-tenant-sign > .b4-lk { justify-self:start; }
 @media (min-width:1024px) { .b4.b4.b4.b4 .b4-sign[data-state=review] { max-width:760px; } }
+
+/* 租客的「我的租約」和選擇租約 (wave6 te-lease): terms, then files and ways on. */
+.b4.b4.b4.b4 .b4-tenant-lease { display:grid; gap:24px; max-width:560px; min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-tenant-lease > * { min-width:0; }
+.b4.b4.b4.b4 .b4-tenant-lease > section { display:grid; gap:10px; }
+.b4.b4.b4.b4 .b4-tenant-lease > .b4-btn { justify-self:start; }
+.b4.b4.b4.b4 .b4-tenant-ways > li,.b4.b4.b4.b4 .b4-tenant-pick { display:block; padding:0; }
+.b4.b4.b4.b4 .b4-tenant-ways .b4-lease { min-height:62px; }
+.b4.b4.b4.b4 .b4-tenant-pick .b4-lease { grid-template-columns:minmax(0,1fr) auto auto; width:100%; min-height:62px; padding:8px 0; }
+.b4.b4.b4.b4 .b4-tenant-lease svg { flex:none; color:var(--c-text-2); }
+.b4.b4.b4.b4 .b4-tenant-pick .b4-lease > svg { grid-column:3; }
+.b4.b4.b4.b4 .b4-tenant-first > summary { min-height:44px; display:flex; align-items:center; font-weight:600; color:var(--c-primary); cursor:pointer; }
+.b4.b4.b4.b4 .b4-tenant-first > .b4-m { margin-top:10px; }
+.b4.b4.b4.b4 .b4-tenant-draft .btn { min-height:44px; padding:0; border:0; background:none; box-shadow:none; color:var(--c-primary); font-weight:600; }
+.b4.b4.b4.b4 .b4-tenant-draft [role=alert] { display:block; margin:0 !important; color:var(--c-danger); font-size:.875rem; }

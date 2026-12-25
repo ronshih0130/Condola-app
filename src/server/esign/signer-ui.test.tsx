@@ -353,7 +353,7 @@ test("TEN-60-AC3 B1: RT-LEASE persists and contains final download only for comp
     const route = compile("src/components/v3/tenant/lease-route.tsx", {
       "../../../server/esign/signer-ui": { signerVoidedUI3: async () => null, signerLeaseUI3: (s: Session, id: string) => signerLeaseUI3(s, id, d),
         signerCompletedUI3: async () => view.versionStatus === "completed" ? view : null },
-      "../../../server/brand-v4": { pageBrandV4: async () => false }, "../../v4/signer-pages": {}, // 4.0 has its own test
+      "../../../server/brand-v4": { pageBrandV4: async () => false }, "../../v4/signer-pages": {}, "../../v4/tenant-lease": {}, // 4.0 has its own test
       "../../esign-signer-v3-route": { ...signingRoute, SignerPaper3: async () => null },
       "../../../server/b090-tenant-lease-repair": { tenantLeaseView: async () => ({ state: "ready", terms: {}, signedPdfs: [], money: { lease: { place: "信義路", firm: "公司" } } }) },
       "./lease": { TenantLeaseV3: leaseMarker },

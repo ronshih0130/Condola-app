@@ -131,7 +131,7 @@ async function visit(patch: Partial<SignerView3>, party: 't' | 'o') {
     return renderToStaticMarkup(await page.default({ params: Promise.resolve({ id: 'lease' }) }));
   }
   const route = compile('src/components/v3/tenant/lease-route.tsx', {
-    '../../../server/brand-v4': { pageBrandV4: async () => false }, '../../v4/signer-pages': {}, // 4.0 has its own test
+    '../../../server/brand-v4': { pageBrandV4: async () => false }, '../../v4/signer-pages': {}, '../../v4/tenant-lease': {}, // 4.0 has its own test
     '../../../server/esign/signer-ui': reads, '../../esign-signer-v3-route': parts,
     '../../../server/b090-tenant-lease-repair': { tenantLeaseView: async () => ({ state: 'ready',
       terms: { start: '2026-01-01', end: '2027-01-01', rentMinor: 100000, depositMinor: 200000, currency: 'TWD', dueDay: 5 },
