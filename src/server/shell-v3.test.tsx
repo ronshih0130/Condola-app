@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { MoreV4 } from "../components/v4/more";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -376,12 +377,12 @@ test("SH-ME/SH-TRIAL: shared controls and TrialBanner retain byte-identical defa
 });
 
 test("SH-MORE / MGT-47-AC3: More is staff-only, navigation-only, admits custom roles, and is absent when OFF", async () => {
-  let on = false; let actor: Session = session; const calls: string[] = [];
+  let on = false, v4 = false; let actor: Session = session; const calls: string[] = [];
   const mocks = {
     "next/navigation": { notFound: () => { throw new Error("404"); } }, "@/components/link": link,
     "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
     "@/server/session": { getSession: async () => actor },
-    "@/server/brand-v4": { brandV4ForRequest: async () => false }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("flag"); return on; } },
+    "@/server/brand-v4": { brandV4ForRequest: async () => false, pageBrandV4: async () => v4 }, "@/components/v4/more": { MoreV4 }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("flag"); return on; } },
     "@/server/nav-v3": nav, "@/i18n/lanes/brand-v3": copy, "@/components/v3/shell/icon": { ShellIcon },
     // B-059 (GS-46): read after the brand flag, admin/manager only; OFF here, so the links below are unchanged.
     "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => { calls.push("item-flag"); return false; } },
@@ -403,6 +404,13 @@ test("SH-MORE / MGT-47-AC3: More is staff-only, navigation-only, admits custom r
   assert.ok(nav.tabsFor(actor).some((tab: { id: string }) => tab.id === "more"));
   const customHtml = renderToStaticMarkup(await Page());
   assert.match(customHtml, /href="\/m\/rent"/); assert.doesNotMatch(customHtml, /href="\/m\/bank"|href="\/m\/settings"/);
+  // Brand 4.0 lists the same pages for every role. An area with pages of its own is a heading there, not one more link to its first page.
+  const hrefs = (html: string) => [...new Set([...html.matchAll(/href="([^"]+)"/g)].map(match => match[1]))];
+  for (const who of [actor, ...(["admin", "manager", "accountant", "maintenance"] as const).map(role => ({ ...session, role }))]) {
+    actor = who; v4 = false; const today = renderToStaticMarkup(await Page()); v4 = true; const next = renderToStaticMarkup(await Page());
+    assert.deepEqual(hrefs(next), hrefs(today)); assert.match(next, /data-testid="more-v4"/); assert.doesNotMatch(today, /b4-/);
+  }
+  v4 = false;
   actor = { ...session, kind: "tenant" }; await assert.rejects(Page, /404/);
 });
 
