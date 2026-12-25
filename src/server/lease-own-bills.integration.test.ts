@@ -118,6 +118,8 @@ function cases(org: string, name: string, unit: number, people: boolean) {
   // A sent 退租結算 took bills from the deposit (MGT-157-AC9): one completely, one after a payment, and a part of one that is still owed and gets the report.
   h.settled = x.home("settled", { lease: LEFT }); const fromDeposit = (n: number, paidUnits: number, status: string) => ({ status, paid_minor: paidUnits * unit, deposit_settled_minor: n * unit });
   x.bill(h.settled, "2026-10", 12, fromDeposit(12, 0, "paid")); x.pay(h.settled, 8, [[x.bill(h.settled, "2026-11", 12, fromDeposit(3, 4, "partially_paid")), 4], [x.bill(h.settled, "2026-12", 12, fromDeposit(8, 4, "paid")), 4]]); x.report(h.settled, 5);
+  // One of which a part was paid and a part taken from the deposit, and the rest written off.
+  x.pay(h.settled, 4, [[x.bill(h.settled, "2026-09", 12, fromDeposit(3, 4, "written_off")), 4]]);
   if (people) x.out.property_owners.push({ id: randomUUID(), org_id: org, property_id: h.part.p, owner_contact_id: x.contact("owner", { is_tenant: false, is_owner: true, ...user("owner of one property") }), effective_from: "2026-01-01" });
   return { ...x, h };
 }
@@ -175,14 +177,15 @@ async function compare(about: string, user: string | null, scope: string, org: s
 const leasesOf = (x: { h: Record<string, Home> }) => Object.values(x.h).map((h) => h.l);
 
 test("each kind of lease has its months and amounts, to the cent, without and with ended leases", async () => {
+  // Spec-Change: MGT-157-AC15. What was received before a bill was written off is in its month ("stopped" 10 and "late" 11: 4/4/0, it was 0/0/0).
   // month total/confirmed/remaining, "reported" with a report that waits, the stopped bills with their amount
   const want: Record<string, [off: string, on?: string]> = {
     ended: ["12 5/0/5, 11 12/0/12, 10 12/12/0", "12 5/0/5 ended, 11 12/0/12 ended, 10 12/12/0 ended"], part: ["12 12/8/4, 11 12/12/0"],
-    stopped: ["12 12/0/12", "12 12/0/12 2 stopped 5 written_off, 11 0/0/0 1 stopped 7 written_off, 10 0/0/0 1 stopped 9 written_off"], back: ["12 12/0/12"], credit: ["12 10/4/6, 11 10/12/0"], couple: ["12 12/5/7 reported"],
+    stopped: ["12 12/0/12", "12 12/0/12 2 stopped 5 written_off, 11 0/0/0 1 stopped 7 written_off, 10 4/4/0 1 stopped 9 written_off"], back: ["12 12/0/12"], credit: ["12 10/4/6, 11 10/12/0"], couple: ["12 12/5/7 reported"],
     before: ["12 2/0/2", "12 2/0/2 ended"], after: ["12 10/0/10 reported, 11 10/10/0"], older: ["12 12/0/12, 10 12/0/12 reported"], named: ["11 12/0/12 reported, 10 12/0/12"], payer: ["12 12/0/12"], helped: ["12 12/0/12 reported"],
     dollars: ["12 12/0/12, 11 4/0/4 USD reported"], archived: ["12 12/0/12", "12 12/0/12 ended"], waiting: ["01 12/0/12"], draft: [""], elsewhere: ["12 12/0/12"], none: [""],
-    late: ["10 12/12/0, 09 12/0/12", "11 0/0/0 ended 1 stopped 5 written_off, 10 12/12/0 ended, 09 12/0/12 ended"], gone: ["10 12/12/0", "10 12/12/0 ended"], rooms: ["10 12/8/4", "10 12/8/4 ended"],
-    settled: ["12 12/4/0, 11 12/4/5 reported, 10 12/0/0", "12 12/4/0 ended, 11 12/4/5 reported ended, 10 12/0/0 ended"] };
+    late: ["10 12/12/0, 09 12/0/12", "11 4/4/0 ended 1 stopped 5 written_off, 10 12/12/0 ended, 09 12/0/12 ended"], gone: ["10 12/12/0", "10 12/12/0 ended"], rooms: ["10 12/8/4", "10 12/8/4 ended"],
+    settled: ["12 12/4/0, 11 12/4/5 reported, 10 12/0/0", "12 12/4/0 ended, 11 12/4/5 reported ended, 10 12/0/0 ended, 09 7/4/0 ended 1 stopped 5 written_off"] };
   const U = 100_000, n = (value: unknown) => Number(value) / U;
   await as(PEOPLE.accountant, OURS, async (ask) => {
     for (const [i, way] of WAYS.entries()) for (const [name, lines] of Object.entries(want)) {
