@@ -163,19 +163,23 @@ const billsOpen = async (client: Reader, session: Session) =>
   (await client.query<{ on: boolean }>(DAILY_OPS_FLAG_SQL, [session.orgId, DEPOSIT_BILLS_FLAG])).rows[0]?.on === true;
 
 /** Closed while a draft held a bill: only what the settlement sent last already took may be sent again, or less. The settlement's tables can be
- * read through its gateway alone. A draft without such a line never asks the switch, so an unreadable one doesn't hold it up. */
-async function billsBeyondSent(client: Reader, session: Session, form: { leaseId: string; settlementId: string; expectedRevision: string }): Promise<BillLineProblem[]> {
-  const view = (await client.query<{ result: { settlementId?: string; revision?: unknown; draft?: { snapshot?: { lines?: { lineId: string; amountMinor: string; sourceInvoiceId?: string | null }[] } } | null } | null }>(
-    "SELECT app.b011_view($1::uuid,$2::uuid,$3::text,$4::uuid,'staff',$5::uuid) AS result",
-    [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.leaseId])).rows[0]?.result;
-  // Another settlement or revision: the writer itself refuses.
-  if (view?.settlementId !== form.settlementId || String(view.revision) !== form.expectedRevision) return [];
-  const taken = (view.draft?.snapshot?.lines ?? []).filter(line => line.sourceInvoiceId);
-  if (!taken.length) return [];
+ * read through its gateway alone. No draft means that there is nothing to send. A draft without such a line never asks the switch, so an
+ * unreadable switch doesn't hold it up. Lines that can't be read, or another settlement's, are refused while the switch is closed. */
+async function billsBeyondSent(client: Reader, session: Session, form: { leaseId: string; settlementId: string }): Promise<DepositSettlementWriteResult | null> {
+  const { rows } = await client.query<{ same: boolean; result: { draft?: { snapshot?: { lines?: unknown } } | null } | null }>(
+    `SELECT v.result, v.result->>'settlementId' = $6::uuid::text AS same
+       FROM (SELECT app.b011_view($1::uuid,$2::uuid,$3::text,$4::uuid,'staff',$5::uuid) AS result) v`,
+    [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.leaseId, form.settlementId]);
+  const view = rows[0]?.same === true ? rows[0].result : null;
+  if (view?.draft === null) return null;
+  const lines = view?.draft?.snapshot?.lines;
+  if (!Array.isArray(lines)) return await billsOpen(client, session) ? null : { ok: false, reason: "disabled" };
+  const taken = (lines as { lineId: string; amountMinor: string; sourceInvoiceId?: string | null }[]).filter(line => line.sourceInvoiceId);
+  if (!taken.length) return null;
   const sent = new Map((await client.query<{ id: string; part: string }>("SELECT id::text, deposit_settled_minor::text AS part FROM public.invoices WHERE org_id=$1 AND id=ANY($2::uuid[])",
     [session.orgId, taken.map(line => line.sourceInvoiceId)])).rows.map(row => [row.id, BigInt(row.part)]));
   const more = taken.filter(line => BigInt(line.amountMinor) > (sent.get(line.sourceInvoiceId!) ?? BigInt(0)));
-  return more.length && !await billsOpen(client, session) ? more.map(line => ({ lineId: line.lineId, problem: "changed" })) : [];
+  return more.length && !await billsOpen(client, session) ? { ok: false, reason: "bills", lines: more.map(line => ({ lineId: line.lineId, problem: "changed" })) } : null;
 }
 
 async function call(session: Session, sql: string, params: unknown[], op: "open" | "edit" | "send" | "attach", deps: Deps, target?: Target,
@@ -347,7 +351,7 @@ export async function finalizeSettlement(input: Session, form: Omit<Target, "exp
     return call(session, `SELECT app.b011_send($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::bigint,$10::bigint,$11::int,$12::bigint) AS result`,
       [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId,
         form.expectedRevision, form.expectedDepositMinor, form.expectedTotalDeductionMinor, form.expectedLineCount, form.expectedReceiptSourceRevision], "send", deps, form,
-      async client => { const lines = await billsBeyondSent(client, session, form); return lines.length ? { ok: false, reason: "bills", lines } : null; });
+      client => billsBeyondSent(client, session, form));
   }
 }
 

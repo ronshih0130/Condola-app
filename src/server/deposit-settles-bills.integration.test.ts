@@ -686,6 +686,9 @@ test("switch closed with a bill in the draft: it can't be sent, the draft stays,
     assert.deepEqual(await shown(x), [[rent, "added"]]);
     const before = await raw(x);
     assert.deepEqual(await s.send(), { ok: false, reason: "bills", lines: [{ lineId: line.lineId, problem: "changed" }] });
+    // A hand-made request with the ids in capitals means the same settlement.
+    const t = await s.target(), capitals = { ...t, settlementId: t.settlementId.toUpperCase(), leaseId: t.leaseId.toUpperCase() }; assert.notEqual(capitals.settlementId, t.settlementId);
+    assert.deepEqual(await finalizeSettlement(staff, { ...capitals, ...await s.figures() }), { ok: false, reason: "bills", lines: [{ lineId: line.lineId, problem: "changed" }] });
     assert.deepEqual(await raw(x), before);
     assert.deepEqual(await stored(rent), { status: "open", paid: "0", settled: "0", balance: "300000" });
     saved(await s.edit({ op: "remove_line", lineId: line.lineId })); assert.equal(await lineCount(x), 1);
