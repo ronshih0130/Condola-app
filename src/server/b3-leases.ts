@@ -17,6 +17,8 @@ export type LeaseListRow = {
   id: string; tenant: string; place: string; status: string; endDate: string | null;
   /** 即將到期: an active lease whose end date falls in the next 60 days of its property's calendar. */
   endingSoon: boolean;
+  /** MGT-202-AC5c: the recorded move-out day, once it is past. ended: also an active lease that has ended by the rule of the bills, the word 「已結束」. */
+  movedOutOn?: string | null; ended?: boolean;
 };
 export type LeasesResult = { state: "off" | "unavailable" } | {
   state: "ready"; q: string; page: number; total: number;
@@ -35,6 +37,9 @@ export function leasesSearchTerms(contact: boolean) {
   return contact ? [textSearch(LEASE_PLACE), contactMatch("l.org_id")].join(" OR ")
     : [textSearch(LEASE_PLACE), textSearch(["c.display_name", "coalesce(c.legal_name, '')"])].join(" OR ");
 }
+const TODAY = "($3::timestamptz AT TIME ZONE p.timezone)::date";
+// The nightly job sets such a lease to `ended`; the word stays what it was.
+const ENDED = `(l.status='ended' OR l.status='active' AND app.b124_lease_ended(l.status::text,l.terminated_on,l.moved_out_on,${TODAY}))`;
 const POPULATION = `FROM leases l
  JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id
  JOIN units u ON u.id=l.unit_id AND u.org_id=l.org_id
@@ -53,6 +58,7 @@ export function leasesListSql(contact: boolean) {
   return `SELECT l.id::text, c.display_name AS tenant,
  p.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place,
  l.status::text AS status, l.end_date::text AS "endDate",
+ CASE WHEN l.moved_out_on<${TODAY} THEN l.moved_out_on::text END AS "movedOutOn", ${ENDED} AS ended,
  (l.status='active' AND l.end_date IS NOT NULL
    AND l.end_date BETWEEN ($3::timestamptz AT TIME ZONE p.timezone)::date
      AND ($3::timestamptz AT TIME ZONE p.timezone)::date + ${LEASE_ENDING_SOON_DAYS}) AS "endingSoon"
@@ -73,8 +79,8 @@ async function leaseRows(client: Parameters<Parameters<typeof tx>[1]>[0], admitt
   if (!summary) throw new Error("Missing lease counts");
   const found = (await client.query<LeaseListRow>(leasesListSql(contact),
     [admitted.orgId, pattern, now, LEASES_PAGE_SIZE + 1, (page - 1) * LEASES_PAGE_SIZE])).rows;
-  const rows = found.slice(0, LEASES_PAGE_SIZE).map(({ id, tenant, place, status, endDate, endingSoon }) =>
-    ({ id, tenant, place, status, endDate, endingSoon: endingSoon === true }));
+  const rows = found.slice(0, LEASES_PAGE_SIZE).map(({ id, tenant, place, status, endDate, endingSoon, movedOutOn, ended }) =>
+    ({ id, tenant, place, status, endDate, endingSoon: endingSoon === true, ...(movedOutOn ? { movedOutOn } : {}), ...(ended ? { ended } : {}) }));
   return { state: "ready" as const, q, page, total: summary.total, filteredCount: summary.filteredCount,
     lastPage: Math.max(1, Math.ceil(summary.filteredCount / LEASES_PAGE_SIZE)), hasNext: found.length > LEASES_PAGE_SIZE, rows };
 }
