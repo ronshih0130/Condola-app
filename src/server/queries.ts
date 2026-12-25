@@ -761,12 +761,13 @@ export async function leaseDetail(session: Session, id: string) {
       status: string;
       total: string;
       paid: string;
+      settled: string;
       balance: string;
       currency: string;
       due_date: string;
     }>(
       client,
-      `SELECT id::text, status::text, total_minor::text AS total, paid_minor::text AS paid,
+      `SELECT id::text, status::text, total_minor::text AS total, paid_minor::text AS paid, deposit_settled_minor::text AS settled,
               balance_minor::text AS balance, currency, due_date::text
          FROM invoices WHERE lease_id = $1 AND status NOT IN ('void','written_off') ORDER BY issue_date, created_at`,
       [id],
@@ -784,7 +785,7 @@ export async function leaseDetail(session: Session, id: string) {
       const invoiceLines = lines
         .filter((line) => line.invoice_id === invoice.id)
         .map((line) => ({ charge_type: line.charge_type, amount_minor: Number(line.amount), description: line.description }));
-      return sum + rentUtilityDueMinor(invoiceLines, Number(invoice.paid));
+      return sum + rentUtilityDueMinor(invoiceLines, Number(invoice.paid) + Number(invoice.settled));
     }, 0);
     const sumType = (type: string) =>
       lines.filter((line) => line.charge_type === type).reduce((sum, line) => sum + Number(line.amount), 0);
@@ -982,6 +983,7 @@ export async function rentRoll(session: Session, propertyId?: string) {
       rent: string | null;
       due: string;
       received: string;
+      settled: string;
       balance: string;
       due_date: string | null;
       reported: boolean;
@@ -992,7 +994,7 @@ export async function rentRoll(session: Session, propertyId?: string) {
               coalesce(r.id::text, u.id::text) AS space_id,
               CASE WHEN r.id IS NULL THEN u.label ELSE u.label || '-' || r.label END AS space_label,
               l.id::text AS lease_id, c.display_name AS tenant, l.rent_amount_minor::text AS rent,
-              coalesce(inv.due, 0)::text AS due, coalesce(inv.received, 0)::text AS received,
+              coalesce(inv.due, 0)::text AS due, coalesce(inv.received, 0)::text AS received, coalesce(inv.settled, 0)::text AS settled,
               coalesce(inv.balance, 0)::text AS balance, inv.due_date::text AS due_date,
               coalesce(rep.reported, false) AS reported
          FROM properties p
@@ -1009,8 +1011,8 @@ export async function rentRoll(session: Session, propertyId?: string) {
          LEFT JOIN lease_parties lp ON lp.lease_id = l.id AND lp.role = 'primary'
          LEFT JOIN contacts c ON c.id = lp.contact_id
          LEFT JOIN LATERAL (
-           SELECT coalesce(sum(i.total_minor), 0) AS due,
-                  coalesce(sum(i.paid_minor), 0) AS received,
+           SELECT coalesce(sum(i.total_minor - i.deposit_settled_minor), 0) AS due,
+                  coalesce(sum(i.paid_minor), 0) AS received, coalesce(sum(i.deposit_settled_minor), 0) AS settled,
                   coalesce(sum(i.balance_minor) FILTER (WHERE i.status IN ('open','partially_paid')), 0) AS balance,
                   min(i.due_date) FILTER (WHERE i.status IN ('open','partially_paid') AND i.balance_minor > 0) AS due_date
              FROM invoices i
@@ -1407,9 +1409,9 @@ export async function tenantLeaseMoney(session: Session, leaseId: string) {
     // The aggregate excludes mixed currencies, including invoices hidden by RLS.
     // Keep the admitted lease details available without presenting invalid invoice amounts.
     const due = await readTenantLeaseDueOrNull(client, session.orgId, leaseId);
-    const invoices = due ? await many<{ id: string; paid: string; balance: string; status: string; currency: string }>(
+    const invoices = due ? await many<{ id: string; paid: string; settled: string; balance: string; status: string; currency: string }>(
       client,
-      `SELECT id::text, paid_minor::text AS paid, balance_minor::text AS balance, status::text, currency
+      `SELECT id::text, paid_minor::text AS paid, deposit_settled_minor::text AS settled, balance_minor::text AS balance, status::text, currency
          FROM invoices WHERE lease_id = $1 AND status IN ('open','partially_paid')`,
       [leaseId],
     ) : [];
@@ -1433,10 +1435,13 @@ export async function tenantLeaseMoney(session: Session, leaseId: string) {
           description: line.description,
           period_start: line.period_start,
         }));
-      return tenantBillLines(invoiceLines, Number(invoice.paid));
+      return tenantBillLines(invoiceLines, Number(invoice.paid) + Number(invoice.settled));
     });
     const balance = due?.balanceMinor ?? 0;
     const dueMinor = balance;
+    // MGT-157-AC9: nothing is owed, but not because all of it was paid.
+    const depositSettled = dueMinor <= 0 && (await maybe<{ settled: boolean }>(client,
+      "SELECT EXISTS (SELECT 1 FROM invoices WHERE lease_id = $1 AND deposit_settled_minor > 0) AS settled", [leaseId]))?.settled === true;
     const paidMinor = invoices.reduce((sum, invoice) => sum + Number(invoice.paid), 0);
     // Rent and electricity are billed only after both parties sign. A pending_signature lease
     // is left out of the electricity split, so it has neither a rent row nor a new utility row.
@@ -1453,7 +1458,7 @@ export async function tenantLeaseMoney(session: Session, leaseId: string) {
     const otherLines = billLines
       .filter((line) => line.chargeType !== "rent" && line.chargeType !== "deposit" && line.chargeType !== "utility")
       .map(asRow);
-    return { lease, dueMinor, balance, paidMinor, currency: lease.currency, rentLines, depositLines, utilityLines, otherLines };
+    return { lease, dueMinor, balance, paidMinor, depositSettled, currency: lease.currency, rentLines, depositLines, utilityLines, otherLines };
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 

@@ -166,7 +166,7 @@ const WRONG_ENDED: typeof WRONG = {
   "an archived room counts for a lease that runs": { step: ["(r.archived_at IS NULL OR", "(true OR"], kinds: ["sums"] },
   "an archived property counts for a lease that runs": { step: ["(pr.archived_at IS NULL OR", "(true OR"], kinds: ["sums"] },
   "a month of an ended lease goes with its archived property": { step: ["pr.archived_at IS NULL OR t.lease_status IN ('ended','terminated','cancelled')", "pr.archived_at IS NULL"], kinds: ["sums"] },
-  "what was received on an ended lease does not count": { step: [" OR coalesce(a.confirmed, 0) > 0)\n", ")\n"], kinds: ["sums"] },
+  "what was received on an ended lease does not count": { step: [" OR coalesce(a.confirmed, 0) + i.deposit_settled_minor > 0)\n", ")\n"], kinds: ["sums"] },
   "what was received before a write-off does not count": { step: ["CASE WHEN i.status = 'written_off' THEN coalesce(a.confirmed, 0) ELSE 0 END AS received", "0 AS received"], kinds: ["sums"] },
   "what was received on a voided bill counts": { step: ["CASE WHEN i.status = 'written_off' THEN coalesce(a.confirmed, 0) ELSE 0 END AS received", "coalesce(a.confirmed, 0) AS received"], kinds: ["sums"] },
   "a stopped bill of another month counts": { step: ["AND i.period_start >= $2::date AND i.period_start < ($2::date + interval '1 month')::date OFFSET 0) i ON", "OFFSET 0) i ON"], kinds: ["list"] },
@@ -191,7 +191,7 @@ const WRONG_LEASE: Record<string, { step: Step; on?: true }> = {
   "a report that no longer waits counts": { step: ["AND p.status = 'submitted'", ""] },
   "a payment that staff recorded counts as a report": { step: ["AND p.source = 'tenant_portal'", ""] },
   "a report's own shares are not looked at on the lease page": { step: ["pa WHERE pa.org_id = $1)\n), selected_bill_facts", "pa WHERE false)\n), selected_bill_facts"] },
-  "a report waits for a paid bill": { step: ["AND b.confirmed < b.total\n       ORDER BY", "\n       ORDER BY"] },
+  "a report waits for a paid bill": { step: ["AND b.confirmed + b.settled < b.total\n       ORDER BY", "\n       ORDER BY"] },
   "a report waits for a bill in another currency": { step: ["AND b.currency = p.currency ", ""] },
   "a report waits for the last bill": { step: ["ORDER BY b.due_date, b.month, b.lease_id LIMIT 1", "ORDER BY b.due_date DESC, b.month, b.lease_id LIMIT 1"] },
   "an ended lease has no bills": { step: ["l.status IN ('pending_signature','active','ended','terminated','cancelled')", "l.status IN ('pending_signature','active')"] },
@@ -210,26 +210,40 @@ test("random companies: the same sums to the cent, rows, order and reports as be
   const told = new Map([...Object.keys(WRONG), ...Object.keys(WRONG_ENDED), ...Object.keys(WRONG_OFF), ...Object.keys(WRONG_LEASE)].map((name) => [name, 0])), met = { bills: 0, reports: 0, stopped: 0, currencies: 0, unavailable: 0, ended: 0, leaseMonths: 0, leaseReports: 0, leaseStops: 0 }, slowest = { before: 0, now: 0 };
   // Every row of the random companies: written as lists, one statement for each table.
   const rows = async (table: string, columns: string, list: unknown[]) => { if (list.length) await q(`INSERT INTO ${table}(${columns}) SELECT ${columns} FROM jsonb_populate_recordset(NULL::${table},$1::jsonb)`, [JSON.stringify(list)]); };
-  for (let round = 0; round < 24; round++) {
+  // The old statements are slow, so there are few companies, and what is rare is placed on purpose: every kind of lease, each time zone,
+  // an archived property, bills in two currencies, a lease and its home in properties where the date differs, an archived room and a home
+  // with rooms that both have a running lease, a report for another lease's bill, and the four moments around midnight. MONEY_MONTH_COMPANIES=24 compares as many as at first.
+  const COMPANIES = Number(process.env.MONEY_MONTH_COMPANIES ?? 4), ZONES = ["Asia/Taipei", "Pacific/Honolulu", "Pacific/Kiritimati"], perCompany: string[] = [];
+  for (let round = 0; round < COMPANIES; round++) {
+    const began = performance.now(), toldBefore = [...told.values()].reduce((a, b) => a + b, 0);
     const org = randomUUID(), other = randomUUID(), about = `round ${round}, MONEY_MONTH_SEED=${seed}`;
+    // Before and after midnight in Taipei, where Honolulu is a day behind and Kiritimati a day ahead.
+    const at = ["2026-12-09T15:59:59.999Z", "2026-12-09T16:00:00.000Z", "2026-12-10T09:59:00.000Z", "2026-12-10T10:00:00.000Z"][round % 4];
+    const day = (p: { timezone: string }) => new Date(at).toLocaleDateString("en-CA", { timeZone: p.timezone });
     await plain(async () => {
       for (const org_id of [org, other]) {
-        const properties = [0, 1, 2].map((n) => ({ id: randomUUID(), org_id, name: `Synthetic ${n}`, country_code: "TW", currency: "TWD", timezone: one(["Asia/Taipei", "Pacific/Honolulu", "Pacific/Kiritimati"]), archived_at: pick(8) ? null : "2026-06-01" }));
-        const units = properties.flatMap((p) => ["A", "B"].map((label) => ({ id: randomUUID(), org_id, property_id: p.id, label, rental_mode: one(["whole_unit", "by_room"]) })));
-        const rooms = units.flatMap((u) => ["1", "2"].slice(pick(3)).map((label) => ({ id: randomUUID(), org_id, unit_id: u.id, label, archived_at: pick(3) ? null : "2026-06-01" })));
+        const properties = [0, 1, 2].map((n) => ({ id: randomUUID(), org_id, name: `Synthetic ${n}`, country_code: "TW", currency: "TWD", timezone: ZONES[(n + round) % 3], archived_at: n < 2 || round % 2 === 0 && pick(8) ? null : "2026-06-01" }));
+        const units = properties.flatMap((p, n) => ["A", "B"].map((label) => ({ id: randomUUID(), org_id, property_id: p.id, label, rental_mode: ["whole_unit", "by_room", one(["whole_unit", "by_room"])][n] })));
+        const rooms = units.flatMap((u) => ["1", "2"].slice(u === units[2] || u === units[3] ? 0 : pick(3)).map((label) => ({ id: randomUUID(), org_id, unit_id: u.id, label, archived_at: label === "1" && u === units[2] || !(label === "1" && u === units[3]) && !pick(3) ? "2026-06-01" : null })));
         // One lease after the other for each home or room; only two of them can be running or waiting for a signature at once.
-        const leases = [...units.map((u) => ({ u, room: null as string | null })), ...rooms.map((r) => ({ u: units.find((u) => u.id === r.unit_id)!, room: r.id as string | null }))].flatMap(({ u, room }) => [0, 1].map((n) => {
-          const status = n ? one(["active", "active", "pending_signature", "draft"]) : one(["ended", "terminated", "cancelled"]), left = !n && pick(2) ? `2026-1${pick(3)}-0${1 + pick(9)}` : null;
+        const leases = [...units.map((u) => ({ u, room: null as string | null })), ...rooms.map((r) => ({ u: units.find((u) => u.id === r.unit_id)!, room: r.id as string | null }))].flatMap(({ u, room }, k) => [0, 1].map((n) => {
+          const status = n ? ["active", "active", "pending_signature", "draft"][(k + round) % 4] : ["ended", "terminated", "cancelled"][(k + round) % 3], left = !n && pick(2) ? `2026-1${pick(3)}-0${1 + pick(9)}` : null;
           return { id: randomUUID(), org_id, property_id: pick(8) ? u.property_id : one(properties).id, unit_id: u.id, target_unit_id: room ? null : u.id, target_room_id: room, status, esign_status: "imported", start_date: n ? "2026-10-01" : "2026-01-01", end_date: n ? null : "2026-09-30",
             terminated_on: status === "terminated" ? left : null, moved_out_on: status === "terminated" ? null : left, currency: pick(5) ? "TWD" : "USD", rent_amount_minor: 0 };
         }));
+        // The running leases of the first two homes. The first belongs to a property where it is another day: its bills are due on the earlier of both.
+        const away = leases[1], both = leases[3], shutRoom = rooms.find((r) => r.unit_id === units[2].id)!, shut = leases.filter((l) => l.target_room_id === shutRoom.id)[1], roomed = leases[7], elsewhere = properties.find((p) => day(p) !== day(properties[0]))!; for (const l of [away, both, shut, roomed]) l.status = "active"; away.property_id = elsewhere.id;
+        const dueAway = [day(properties[0]), day(elsewhere)].sort()[0];
         const contacts = leases.flatMap((l) => ["primary", "co_tenant"].slice(pick(3)).map((role) => ({ id: randomUUID(), org_id, display_name: `Synthetic ${randomUUID()}`, is_tenant: true, lease_id: l.id, role })));
-        // Some companies have a month with bills in two currencies, which makes the page unavailable; most have none.
-        const two = pick(3) === 0;
-        const invoices = leases.flatMap((l) => Array.from({ length: 3 + pick(6) }, () => {
+        // Every other company has months with bills in two currencies, which makes the page unavailable; the others have none.
+        const two = round % 2 === 1;
+        const invoices = leases.flatMap((l) => Array.from({ length: l === away ? 2 : l === both && two ? 6 : 3 + pick(6) }, (_, n) => {
           const status = one(["open", "open", "open", "partially_paid", "paid", "paid", "draft", "void", "written_off"]), total_minor = one([1200000, 1200000, 85000, 33333, 1, 0, "9007199254740993"]), start = one(["2026-10-01", "2026-10-31", "2026-11-01", "2026-11-15", "2026-11-30", "2026-12-01", "2026-12-01", "2026-12-15", "2026-12-31", "2027-01-01", "2027-01-31", null]);
           return { id: randomUUID(), org_id, property_id: l.property_id, lease_id: l.id, invoice_number: randomUUID(), currency: two && !pick(12) ? (l.currency === "TWD" ? "USD" : "TWD") : l.currency, issue_date: "2026-10-01", due_date: one(["2026-11-05", "2026-12-01", "2026-12-09", "2026-12-10", "2026-12-10", "2026-12-11", "2027-01-05"]), period_start: start, status,
-            total_minor, paid_minor: status === "paid" ? total_minor : status === "partially_paid" || !pick(6) ? 1 : 0, source: one(["recurring", "recurring", "utility", "one_off"]), einvoice_status: pick(8) ? "not_applicable" : one(["issued", "allowance_issued", "voided"]), void_reason: status === "void" ? "Synthetic" : null, created_at: "2026-10-01", updated_at: `2026-12-0${1 + pick(9)}` };
+            total_minor, paid_minor: status === "paid" ? total_minor : status === "partially_paid" || !pick(6) ? 1 : 0, source: one(["recurring", "recurring", "utility", "one_off"]), einvoice_status: pick(8) ? "not_applicable" : one(["issued", "allowance_issued", "voided"]), void_reason: status === "void" ? "Synthetic" : null, created_at: "2026-10-01", updated_at: `2026-12-0${1 + pick(9)}`,
+            ...(l === away ? { status: "open", total_minor: 1200000, paid_minor: 0, void_reason: null, currency: l.currency, period_start: ["2026-11-01", "2026-12-01"][n], due_date: dueAway } : {}),
+            ...((l === shut || l === roomed) && n < 2 ? { status: "open", total_minor: 85000, paid_minor: 0, void_reason: null, currency: l.currency, period_start: ["2026-11-01", "2026-12-01"][n] } : {}),
+            ...(l === both && two ? { status: "open", total_minor: 85000, paid_minor: 0, void_reason: null, currency: ["TWD", "USD"][n % 2], period_start: ["2026-10-01", "2026-12-01", "2027-01-01"][n >> 1] } : {}) };
         }));
         const lines = invoices.flatMap((i) => Array.from({ length: pick(3) }, (_, n) => ({ id: randomUUID(), org_id, invoice_id: i.id, line_no: n + 1, charge_type: one(["rent", "rent", "utility", "add_on", "credit"]), description: "Synthetic", quantity: 1, unit_amount_minor: 1, amount_minor: 1 })));
         const payments = leases.flatMap((l) => Array.from({ length: 2 + pick(5) }, () => {
@@ -242,6 +256,11 @@ test("random companies: the same sums to the cent, rows, order and reports as be
           const own = invoices.filter((i) => i.lease_id === p.lease_id), i = pick(7) ? one(own) : one(invoices), key = `${p.id} ${i.id}`; if (seen.has(key)) return []; seen.add(key);
           return [{ id: randomUUID(), org_id, payment_id: p.id, invoice_id: i.id, amount_minor: one([1200000, 600000, 85000, 33333, 1]), created_at: "2026-12-01" }];
         }).flat());
+        // November's bill of `away` has no report of its own lease, only one of the lease next door.
+        const next = payments.find((p) => p.lease_id === both.id)!; for (const p of payments) if (p.lease_id === away.id) p.lease_id = both.id;
+        Object.assign(next, { status: "submitted", source: "tenant_portal", currency: away.currency, confirmed_by: null, confirmed_at: null, rejected_reason: null, tenant_changed_at: null });
+        for (let i = shares.length - 1; i >= 0; i--) if (shares[i].payment_id === next.id || invoices.some((v) => v.lease_id === away.id && v.id === shares[i].invoice_id)) shares.splice(i, 1);
+        shares.push({ id: randomUUID(), org_id, payment_id: next.id, invoice_id: invoices.find((i) => i.lease_id === away.id && i.period_start === "2026-11-01")!.id, amount_minor: 85000, created_at: "2026-12-01" });
         await q("INSERT INTO organizations(id,name,country_code,default_currency,timezone) VALUES($1,'Synthetic','TW','TWD',$2)", [org_id, one(["Asia/Taipei", "UTC"])]);
         await q("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'admin','active')", [org_id, USERS.admin]);
         const keys = (list: object[]) => Object.keys(list[0]).join(",");
@@ -253,8 +272,6 @@ test("random companies: the same sums to the cent, rows, order and reports as be
       }
     });
     for (const table of TABLES) await q(`ANALYZE ${table}`);
-    // Before and after midnight in Taipei, where Honolulu is a day behind and Kiritimati a day ahead.
-    const at = one(["2026-12-09T15:59:59.999Z", "2026-12-09T16:00:00.000Z", "2026-12-10T09:59:00.000Z", "2026-12-10T10:00:00.000Z"]);
     await staff(org, async (client) => {
       await client.query("SET LOCAL statement_timeout = '30s'");
       const ask = async (sql: string, values: unknown[]) => (await client.query(sql, values)).rows as Record<string, unknown>[];
@@ -295,7 +312,9 @@ test("random companies: the same sums to the cent, rows, order and reports as be
         }
       }
     });
+    perCompany.push(`${Math.round(performance.now() - began)} ms, ${[...told.values()].reduce((a, b) => a + b, 0) - toldBefore} noticed`);
   }
+  t.diagnostic(`MONEY_MONTH_SEED=${seed}, ${COMPANIES} companies: ${perCompany.join("; ")}`);
   t.diagnostic(`${count} statements compared, slowest in ms ${JSON.stringify(slowest)}; met: ${JSON.stringify(met)}; mistakes noticed: ${JSON.stringify(Object.fromEntries(told))}`);
   for (const [name, n] of Object.entries(met)) assert.ok(n > 10, `${name}: only ${n} in all companies`);
   for (const [name, times] of told) assert.ok(times > 3, `"${name}" was noticed ${times} times, MONEY_MONTH_SEED=${seed}`);
