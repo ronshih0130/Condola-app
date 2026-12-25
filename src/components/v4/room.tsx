@@ -75,8 +75,8 @@ export function RoomV4({ model, locale, query = {}, archiveEntry, auditHistory, 
   const state = row && !active && (row.leaseStatus || (row.invite?.state === "pending" && late?.kind !== "inviteFailed")) ? mgt172RoomStatus(row, locale).status : "";
   const now: { name: string; value: string; tone?: string }[] = [
     ...(state ? [{ name: c.status, value: state, tone: row?.leaseStatus === "pending_signature" ? "warn" : undefined }] : []),
-    // Without a lease 月租 is the list price, and that stands under 房間資料.
-    ...(rows?.money && (row?.leaseStatus || left) && row ? [{ name: t("i_rent_label"), value: row.rent ? moneyLabel(row.rent.amount, row.rent.currency, locale) : "—" }] : []),
+    // Without a lease 月租 is the list price, and that stands under 房間資料, or here while the former lease still keeps it from standing there.
+    ...(rows?.money && (row?.leaseStatus || (left && !showRent)) && row ? [{ name: t("i_rent_label"), value: row.rent?.amount != null ? moneyLabel(row.rent.amount, row.rent.currency, locale) : "—" }] : []),
     ...(rows?.money && row && (active || (left && bill)) ? [{ name: mgt172Copy(locale).rentMonth.replace("{month}", rows.month ?? "—"), value: bill && bill !== "stopped" ? m[bill] : "—", tone: tone === "danger" || tone === "warn" ? tone : undefined }] : []),
   ];
 

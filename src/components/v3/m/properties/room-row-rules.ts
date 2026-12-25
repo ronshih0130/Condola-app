@@ -4,8 +4,10 @@ import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
 import { mgt175Copy } from "../../../../i18n/lanes/brand-v3-mgt175";
 import { letRoomsCopy } from "../../../../i18n/lanes/lease-let-rooms";
 import { leaseEndCopy } from "../../../../i18n/lanes/b124-lease-end";
+import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
 import { moneyLabel } from "../../../../server/format";
 import { listDate } from "../wide-list-format";
+import { owedHref } from "./overview-rules";
 import type { Mgt172Room } from "./room-rows";
 
 export function mgt172RoomStatus(row: Mgt172Room, locale: Locale) {
@@ -32,6 +34,10 @@ export function roomDayWord(row: Pick<Mgt172Room, "startsOn" | "leavesOn">, loca
 }
 /** 「已退租・待收 {amount}」: what the tenant who has left still owes (MGT-231). Never depends on lease_end_invoices. */
 export const owedWords = (owed: { amount: string; currency: string }, locale: Locale) => `${leaseEndCopy(locale).leaseEnded} ${moneyLabel(owed.amount, owed.currency, locale)}`;
+
+/** The one way from a free room's row to the former tenant's bills. A reported payment comes first; once it is confirmed or refused, what is left shows again. */
+export const roomBills = (row: Pick<Mgt172Room, "owed" | "rent">, locale: Locale) => row.owed && {
+  label: row.rent?.status === "reported" ? moneyPageCopy(locale).reported : owedWords(row.owed, locale), href: owedHref(row.owed.leaseId) };
 
 /** MGT-173-AC2 「租客・到期」: the row's person, with the lease's day (list format) when the room has a lease. Never the tenant who has left. */
 export function mgt172RoomPerson(row: Pick<Mgt172Room, "invite" | "personName" | "leaseId" | "endDate" | "startsOn" | "leavesOn" | "tenantLeft">, locale: Locale) {

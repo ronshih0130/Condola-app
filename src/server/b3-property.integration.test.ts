@@ -294,6 +294,7 @@ test("MGT-202-AC5c: with several leases a room shows who lives there today, then
   const { readMgt175List } = await import("./mgt175-lists"), { readPropertyLeaseRents } = await import("./mgt172-room-rows");
   const { buildStoredConsent } = await import("./consent");
   const f = await fixture(1), s = { ...f.staff.manager, consent: buildStoredConsent("reconsent") }, [room] = f.rooms;
+  await db.query("UPDATE rooms SET base_rent_minor=900 WHERE id=$1", [room]);
   await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true,"daily_ops_panel":true}'::jsonb WHERE id=$1`, [f.org]);
   await db.query(`INSERT INTO platform_settings(key,value) VALUES('daily_ops_panel',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
     ON CONFLICT (key) DO UPDATE SET value=excluded.value`, [f.org]);
@@ -310,8 +311,8 @@ test("MGT-202-AC5c: with several leases a room shows who lives there today, then
     // Word, end date, rent and link come from that one lease, on the property's page and in 單位與房間.
     const own = (await db.query("SELECT end_date::text AS e,status::text AS s,rent_amount_minor::text AS r FROM leases WHERE id=$1", [row.leaseId])).rows[0];
     assert.deepEqual([row.endDate, row.leaseStatus, rents[room].amount], [own.e, own.s, own.r]);
-    // MGT-231-AC4: a room whose tenant has left is a free one there, without the former lease; its rent stays as the last amount.
-    assert.deepEqual([listed.leaseId, listed.leaseStatus, listed.endDate, listed.rent?.amount], row.tenantLeft ? [null, null, undefined, own.r] : [row.leaseId, own.s, own.e, own.r]);
+    // MGT-231-AC4: a room whose tenant has left is a free one there, without the former lease, and 月租 is the list price.
+    assert.deepEqual([listed.leaseId, listed.leaseStatus, listed.endDate, listed.rent?.amount], row.tenantLeft ? [null, null, undefined, "900"] : [row.leaseId, own.s, own.e, own.r]);
     // The page counts the room as every other 「出租 x／y」 does, also when another lease than the shown one is the reason.
     assert.equal(row.occupied, (await db.query(`SELECT ${propertyRentedSql("$1", "$2::uuid")} AS r FROM (${propertyTargetsSql("$1", "$2::uuid")}) t`, [f.org, f.property])).rows[0].r, given[at][0]);
     return given[at][0];

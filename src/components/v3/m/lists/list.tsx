@@ -21,9 +21,8 @@ import { EmptyState } from "../../../empty-state";
 import { ManagerStatusTag } from "../status-tag";
 import { ResponsiveList } from "../responsive-list";
 import { listDate } from "../wide-list-format";
-import { mgt172RentTone, mgt172RoomStatus, owedWords } from "../properties/room-row-rules";
+import { mgt172RentTone, mgt172RoomStatus, roomBills } from "../properties/room-row-rules";
 import { RoomPerson } from "../properties/room-person";
-import { owedHref } from "../properties/overview-rules";
 import { leaseEndCopy } from "../../../../i18n/lanes/b124-lease-end";
 import { RoomInviteListAction } from "./room-invite-action";
 import { staffInviteCopy } from "../../../../i18n/staff-invite";
@@ -155,13 +154,13 @@ export function Mgt175List({kind,data,locale,params,canCreate=false,emptyAction,
       {data.manage&&<><span role="columnheader"><span className="sr-only">{t("i_nav_leases")}</span></span><span role="columnheader"><span className="sr-only">{t("s_74f19b0")}</span></span></>}
     </div>
     {rows.map(r=>{
-      const bill=r.room?.rent?.status,actions=roomActions(r,locale,data.manage,"wide");
+      const bill=r.room?.rent?.status,former=r.room&&roomBills(r.room,locale),actions=roomActions(r,locale,data.manage,"wide");
       return <div key={r.id} className="mgt172-room-grid mgt175-unit-row" role="row" data-testid="mgt175-row" data-turn={r.turn} data-money={data.money} data-manage={data.manage}>
         <div className="mgt175-unit-name" role="cell">{namelink(r,name(r))}</div>
         <div className="mgt172-room-state" role="cell"><Pill row={r} locale={locale}/></div>
         <span className="mgt172-room-person" role="cell">{r.room?<RoomPerson row={r.room} locale={locale}/>:"—"}</span>
         {data.money&&<><span className="mgt172-rent num" role="cell">{amount(r.room?.rent?.amount,r.room?.rent?.currency)}</span>
-          <span className="mgt172-month-status" role="cell" data-tone={r.room?.owed&&bill!=="reported"?"owed":mgt172RentTone(bill)}>{r.room?.owed&&bill!=="reported"?<Link href={owedHref(r.room.owed.leaseId)} data-testid="room-owed">{owedWords(r.room.owed,locale)}</Link>:bill&&bill!=="stopped"?m[bill]:"—"}</span></>}
+          <span className="mgt172-month-status" role="cell" data-tone={r.room?.owed&&bill!=="reported"?"owed":mgt172RentTone(bill)}>{former?<Link href={former.href} data-testid="room-owed">{former.label}</Link>:bill&&bill!=="stopped"?m[bill]:"—"}</span></>}
         {data.manage&&<div className="mgt175-room-actions v3-wide-action">{[0,1].map(i=><div className="mgt172-room-place" role="cell" key={i}>{actions[i]}</div>)}</div>}
       </div>;
     })}

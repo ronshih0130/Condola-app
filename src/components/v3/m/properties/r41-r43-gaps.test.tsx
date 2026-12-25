@@ -125,7 +125,7 @@ test("P-6 (PLT-58-AC7): unpriced 「—」; flag-OFF table shows the selected le
     "./b017-custom-role-governance": { guardEffectiveSession: async (x: unknown) => x, withEffectiveReadAuthority: async (_c: unknown, _s: unknown, _k: unknown, fn: () => unknown) => fn() },
     "./org-guard": { requireOrgScope: () => ({}) },
     "./db": { tx: async (_id: unknown, fn: (c: unknown) => unknown) => fn({ query: async (sql: string, args: unknown[]) => { calls.push({ sql, args });
-      return { rows: sql.startsWith("SELECT s.space") ? [{ space: "r1", rent: "500000", currency: "TWD" }, { space: "r3", rent: "730000", currency: "TWD" }]
+      return { rows: sql.includes("rent_amount_minor") ? [{ space: "r1", rent: "500000", currency: "TWD" }, { space: "r3", rent: "730000", currency: "TWD" }]
         : [{ id: "U1", lease_id: null }, { id: "r", lease_id: "lease-r" }] }; } }) },
     "./perms": { can }, "./room-invite": { roomInviteEnabledForOrg: async () => true }, "./org-country": {}, "./b3-lease-panel": {}, "./b3-money-month": {},
     "./queries": { rentRoll: async () => [{ property_id: "p", space_id: "r", lease_id: "lease-r", rent: "500000", currency: "TWD" }] },

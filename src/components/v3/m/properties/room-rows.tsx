@@ -5,9 +5,8 @@ import Link from "@/components/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { mgt172Copy } from "../../../../i18n/lanes/brand-v3-mgt172";
 import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
-import { mgt172RentTone, mgt172RoomStatus, owedWords } from "./room-row-rules";
+import { mgt172RentTone, mgt172RoomStatus, roomBills } from "./room-row-rules";
 import { RoomPerson } from "./room-person";
-import { owedHref } from "./overview-rules";
 import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
 import { moneyLabel } from "../../../../server/format";
 import type { RoomInviteRow } from "../../../../server/room-invite";
@@ -32,7 +31,8 @@ export type Mgt172Room = {
   startsOn?: string | null; leavesOn?: string | null;
   /** MGT-173-AC2 「租客・到期」: the selected lease's end date. */
   endDate?: string | null;
-  rent?: { amount: string; currency: string; status: MoneyMonthRowStatus | null; dueDate?: string };
+  /** 「月租」 of that lease; without a present or next one the list price. amount is null when a room without a price still has a reported payment. */
+  rent?: { amount: string | null; currency: string; status: MoneyMonthRowStatus | null; dueDate?: string };
 };
 export type Mgt172Rooms = { rows: Mgt172Room[]; manage: boolean; money: boolean; month?: string;
   /** This person may see money, but the month's bills or payment reports could not be read. */ moneyUnread?: true;
@@ -58,7 +58,7 @@ export function Mgt172RoomRows({data,locale,groups,heading=true,roomHref}:{data:
     </div>}
     {data.rows.map((row,index)=>{
       const {status,canonical}=mgt172RoomStatus(row,locale);
-      const bill=row.rent?.status;
+      const bill=row.rent?.status, former=roomBills(row,locale);
       const tone=mgt172RentTone(bill);
       return <React.Fragment key={row.id}>{groups?.[row.id] && groups[row.id].id !== groups[data.rows[index-1]?.id]?.id && <p className="v3-property-group">{groups[row.id].label}</p>}<div className="mgt172-room-grid" data-testid="mgt172-room-row" data-room-id={row.id} data-money={data.money} data-manage={data.manage}>
         <strong data-testid="mgt172-room-label">{roomHref?.[row.id] ? <Link href={roomHref[row.id]} data-testid="mgt178-room-link">{row.label}</Link> : row.label}</strong>
@@ -66,9 +66,9 @@ export function Mgt172RoomRows({data,locale,groups,heading=true,roomHref}:{data:
           <ManagerStatusTag status={canonical}>{status}</ManagerStatusTag>
         </div>
         <span className="mgt172-room-person" data-testid="mgt172-room-person"><RoomPerson row={row} locale={locale}/></span>
-        {data.money && <><span className="mgt172-rent num" data-testid="mgt172-room-rent">{row.rent ? moneyLabel(row.rent.amount,row.rent.currency,locale) : "—"}</span>
+        {data.money && <><span className="mgt172-rent num" data-testid="mgt172-room-rent">{row.rent?.amount != null ? moneyLabel(row.rent.amount,row.rent.currency,locale) : "—"}</span>
           <span className="mgt172-month-status" data-testid="mgt172-room-rent-status" data-tone={row.owed && bill !== "reported" ? "owed" : tone}>
-            {row.owed && bill !== "reported" ? <Link href={owedHref(row.owed.leaseId)} data-testid="room-owed">{owedWords(row.owed,locale)}</Link> : bill && bill !== "stopped" ? m[bill] : "—"}
+            {former ? <Link href={former.href} data-testid="room-owed">{former.label}</Link> : bill && bill !== "stopped" ? m[bill] : "—"}
           </span></>}
         {data.manage && <>
           <div className="mgt172-room-place" data-testid="mgt172-lease-place">

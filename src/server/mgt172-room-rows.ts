@@ -103,15 +103,17 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
     // from the existing lease reader, only after the same admitted money read.
     const draft=money && leaseId && row.leaseStatus==="draft" && !roll?.rent ? await leaseDetail(session,leaseId) : null;
     // PLT-58-AC7: an unpriced room (stored NULL, read back as 0) shows 「—」, never NT$0.
-    const rent=former?.rent ?? roll?.rent ?? draft?.lease.rent ?? (!row.leaseStatus ? listPrice(saved?.base_rent_minor) : undefined);
+    // MGT-202-AC5c: the rent of the row's one lease. Once the tenant has left it is the list price too, also while they still owe.
+    const rent=(left ? undefined : roll?.rent ?? draft?.lease.rent) ?? (left || !row.leaseStatus ? listPrice(saved?.base_rent_minor) : undefined) ?? null;
     const tenantHref = left ? mgt172TenantHref(null,null,invite,tenantPageReady) : mgt172TenantHref(leaseId,lease,invite,tenantPageReady);
     const billLease=former?.leaseId ?? leaseId, month = billLease && (former || row.leaseStatus==="active") ? statuses.get(billLease) ?? null : null;
+    const status=left ? leftRentStatus(month) : month;
     return {id:row.id,label:row.label || row.unitLabel,place:roomPlace(data.name,row.unitLabel,row.label),
       ...(left ? {leaseId:null,leaseStatus:null,tenantLeft:true as const} : {leaseId,leaseStatus:row.leaseStatus,...(leaseId && row.endDate ? {endDate:row.endDate} : {}),
         ...(leaseId && row.startsOn ? {startsOn:row.startsOn} : {}),...(leaseId && row.leavesOn ? {leavesOn:row.leavesOn} : {})}),
       ...(former ? {owed:{leaseId:former.leaseId,amount:former.amount,currency:detail.property.currency,...(former.late ? {late:former.late} : {})}} : {}),callingCode:country?.callingCode,tenantHref,
       personName:former ? former.tenant ?? undefined : lease?.state==="ready" ? lease.tenant : undefined,invite,inviteAvailable,
-      ...(money && rent!==null && rent!==undefined ? {rent:{amount:rent,currency:roll?.currency ?? draft?.lease.currency ?? detail.property.currency,status:left ? leftRentStatus(month) : month, ...(includeOverviewFacts && billLease ? {dueDate:dueDates.get(billLease)} : {})}} : {})};
+      ...(money && (rent!==null || (left && status)) ? {rent:{amount:rent,currency:(left ? undefined : roll?.currency ?? draft?.lease.currency) ?? detail.property.currency,status, ...(includeOverviewFacts && billLease ? {dueDate:dueDates.get(billLease)} : {})}} : {})};
   }));
   // MGT-179-AC1: R41's 「新增房間」, for the live admin/manager role (the guard above) with props.edit, on a property with a
   // 分房 戶. Only 分房 戶 are offered, each with its active room names (prefill and the 30-room check); the writer

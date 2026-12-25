@@ -54,10 +54,10 @@ const leaseOwedSql = (org: string, lease: string, today: string) => `(SELECT CAS
  * for rooms where nobody lives or comes next, and reads the same before and after the nightly job (expire_formed_leases) that sets a lease to
  * `ended`. Of several the latest that still owes: the rent page gives each of them its own row, and a room has place for one. day: as there, the move-out,
  * else the day it was terminated or its last day. who: an SQL condition for the tenant's name. */
-export type FormerOwed = LeaseOwed & { leaseId: string; day: string | null; rent: string | null; tenant: string | null };
+export type FormerOwed = LeaseOwed & { leaseId: string; day: string | null; tenant: string | null };
 // The leases are looked up by the room's own number, or the whole home's, and then each one's bills by the lease's.
-const FORMER_COLUMNS = "l.id,l.org_id,l.status,l.start_date,l.moved_out_on,l.terminated_on,l.rent_amount_minor,coalesce(l.moved_out_on,l.terminated_on,l.end_date) AS day";
-export const formerOwedSql = (org: string, today: string, who: string) => `(SELECT o.owed||jsonb_build_object('leaseId',l.id::text,'day',l.day::text,'rent',l.rent_amount_minor::text,
+const FORMER_COLUMNS = "l.id,l.org_id,l.status,l.start_date,l.moved_out_on,l.terminated_on,coalesce(l.moved_out_on,l.terminated_on,l.end_date) AS day";
+export const formerOwedSql = (org: string, today: string, who: string) => `(SELECT o.owed||jsonb_build_object('leaseId',l.id::text,'day',l.day::text,
    'tenant',CASE WHEN ${who} THEN (SELECT c.display_name FROM lease_parties lp CROSS JOIN LATERAL (SELECT c.org_id,c.display_name FROM contacts c WHERE c.id=lp.contact_id OFFSET 0) c
      WHERE lp.lease_id=l.id AND lp.org_id=${org} AND lp.role='primary' AND c.org_id=${org} ORDER BY lp.id LIMIT 1) END)
  FROM (SELECT ${FORMER_COLUMNS} FROM leases l WHERE t.kind='room' AND l.target_room_id=t.id

@@ -13,9 +13,10 @@ import { propertySummary, rowUrgencies } from "../components/v3/m/properties/ove
 import { propertyStatusLabels } from "../components/v3/m/properties/list";
 import { mgt172RoomPerson, mgt172RoomStatus } from "../components/v3/m/properties/room-row-rules";
 import { RoomPerson } from "../components/v3/m/properties/room-person";
-import type { Mgt172Room, Mgt172Rooms } from "../components/v3/m/properties/room-rows";
+import { Mgt172RoomRows, type Mgt172Room, type Mgt172Rooms } from "../components/v3/m/properties/room-rows";
 import { RoomLeaseLines } from "../components/v3/m/properties/next-tenant";
 import { Mgt178RoomView } from "../components/v3/m/properties/room-page";
+import { RoomV4 } from "../components/v4/room";
 import type { Locale } from "../i18n";
 import { propertyRoomState, tenantHasLeft, type PropertyRoomFacts } from "./b3-property-rules";
 import type { ListData } from "./mgt175-lists";
@@ -143,6 +144,30 @@ test("a lease that hasn't started reads 「{date} 起租」 and a recorded move-
     assert.deepEqual([cell.day, cell.end], [said[n], ""]);
     const panel = roomPanels("示範公寓", states, [cell], rooms, [], { tenant: "租客", rent: "月租", due: "到期", empty: "—", create: "建立租約", lease: "查看租約", room: "看房間", leases: "租約" }, locale).A;
     assert.deepEqual(panel.facts, [["租客", "示範租客"], ["租約", said[n]]]);
+  }
+});
+
+test("the room's page: one 「月租」, the list price, while the former lease is still active and after the nightly job, also while money is owed", () => {
+  const space = { kind: "room", id: "A", propertyId: "p", propertyName: "示範公寓", currency: "TWD", unitId: "u", unitLabel: "3F", label: "A", floor: "3", roomType: "suite", area: null, rentMinor: "1300000", electricity: null, notes: null, rate: null, rateReason: null, country: "TW" };
+  const former = { status: "active", startDate: "2026-01-01", endDate: "2027-10-01", tenant: "示範租客" }, rent = { amount: "1300000", currency: "TWD", status: null };
+  for (const lease of [former, null]) for (const extra of [{}, { owed }]) for (const View of [Mgt178RoomView, RoomV4]) {
+    const model = { space, rows: { manage: true, money: true, month: "12", rows: [row(left, { rent, ...extra })] }, tenantLeft: true, lease, former: { leaseId: "lease-A", day: "2026-12-20", tenant: "示範租客", owed: "owed" in extra ? owed.amount : null }, units: 1, today: "2026-12-24", money: true, editable: false };
+    const html = renderToStaticMarkup(<View locale="zh-TW" canAudit={false} model={model as unknown as React.ComponentProps<typeof RoomV4>["model"]} />), what = `${View.name}, ${lease ? "before" : "after"} the job, ${"owed" in extra ? "owes" : "paid"}`;
+    assert.ok(html.includes("NT$13,000"), what); assert.equal(html.split("NT$12,000").length - 1, "owed" in extra ? 1 : 0, `${what}: the other amount is only what is owed`);
+    if (View === RoomV4) assert.deepEqual([html.split(">月租<").length - 1, html.split("NT$13,000").length - 1], [1, 1], what);
+  }
+});
+
+test("a reported payment comes before what is still owed, with the same link to the former lease's bills, in 3.0, 單位與房間 and 4.0", () => {
+  const link = (html: string) => [...html.matchAll(/href="\/m\/leases\/lease-A\?tab=ledger"[^>]*>([^<]*)</g)].map(found => found[1]), state = [propertyRoomState(left)];
+  for (const [status, said] of [["reported", "已回報・待確認"], [null, "已退租・待收 NT$12,000"]] as const) for (const manage of [true, false]) {
+    const room = row(left, { owed, rent: { amount: "1300000", currency: "TWD", status } }), rooms: Mgt172Rooms = { manage, money: true, month: "12", rows: [room] }, what = `${said}, ${manage ? "管理員" : "會計"}`;
+    const data = { state: "ready", rows: [{ id: "A", name: "A", place: "示範公寓", turn: "mine", status: "room", roomKind: "room", room }], manage, money: true, month: "2026-12", phone: false, accountant: !manage, clickable: true, canConfirm: false } as unknown as Extract<ListData, { state: "ready" }>;
+    for (const html of [renderToStaticMarkup(<Mgt172RoomRows data={rooms} locale="zh-TW" />), renderToStaticMarkup(<Mgt175List kind="units" data={data} locale="zh-TW" params={{}} />)]) {
+      assert.deepEqual([...new Set(link(html))], [said], what); assert.equal(html.includes("已退租"), status === null, what); }
+    const cells = roomCells(state, rooms, { locale: "zh-TW", today: "2026-12-24", hrefs: { A: "/m/units/room/A" } });
+    const panel = roomPanels("示範公寓", state, cells, rooms, [], { tenant: "租客", rent: "月租", due: "到期", empty: "—", create: "建立租約", lease: "租約", room: "看房間", leases: "租約" }, "zh-TW").A;
+    assert.deepEqual(panel.links[0], { label: said, href: "/m/leases/lease-A?tab=ledger" }, what);
   }
 });
 

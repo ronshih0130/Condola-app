@@ -8,9 +8,9 @@ import { mgt173Copy } from "@/i18n/lanes/brand-v3-mgt173";
 import { moneyLabel } from "@/server/format";
 import type { PropertyRoom } from "@/server/b3-property-rules";
 import { displaySampleName } from "@/server/sandbox-data";
-import { owedHref, roomRentWord, urgentList, type RoomUrgency } from "../v3/m/properties/overview-rules";
+import { roomRentWord, urgentList, type RoomUrgency } from "../v3/m/properties/overview-rules";
 import { roomLine1 } from "../v3/m/properties/room-page-rules";
-import { mgt172RoomStatus, owedWords, roomDayWord } from "../v3/m/properties/room-row-rules";
+import { mgt172RoomStatus, owedWords, roomBills, roomDayWord } from "../v3/m/properties/room-row-rules";
 import type { Mgt172Rooms } from "../v3/m/properties/room-rows";
 import { listDate } from "../v3/m/wide-list-format";
 import type { RoomPanel } from "./room-panel";
@@ -57,7 +57,7 @@ export function roomCells(rows: PropertyRoom[], rooms: Mgt172Rooms, { locale, to
       ...(left && (month === "overdue" || month === "reported") ? { owed: month } : {}),
       ending: row.leaseStatus === "active" && !left && !room.startsOn && !!row.endDate && daysBetween(today, row.endDate) >= 0 && daysBetween(today, row.endDate) <= 60,
       end: room.leaseId && room.endDate && !day ? listDate(room.endDate, room.endDate, true) : "", ...(room.leaseId && day ? { day } : {}),
-      amount: room.rent ? moneyLabel(room.rent.amount, room.rent.currency, locale) : "",
+      amount: room.rent?.amount != null ? moneyLabel(room.rent.amount, room.rent.currency, locale) : "",
       href: hrefs?.[row.id],
     }];
   });
@@ -104,7 +104,7 @@ export function roomPanels(property: string, rows: PropertyRoom[], cells: RoomCe
     // The room is free, and its former tenant's bill still waits: the panel says both.
     const owed: [string, string][] = cell.owed === "reported" ? [[month, m.reported]] : [];
     const lease = rooms.manage && room.leaseId ? `/m/leases/${encodeURIComponent(room.leaseId)}` : undefined;
-    const bills = rooms.money && room.owed ? { label: owedWords(room.owed, locale), href: owedHref(room.owed.leaseId) } : undefined;
+    const bills = rooms.money ? roomBills(room, locale) : undefined;
     const create = rooms.manage && !room.leaseStatus ? { label: words.create, href: `/m/leases/new?roomId=${encodeURIComponent(cell.id)}${room.invite ? `&tenantId=${encodeURIComponent(room.invite.contactId)}` : ""}` } : undefined;
     // The room's own first thing to do; 「看房間」 would only point back here.
     const todo = todos.find(item => item.roomId === cell.id && item.action && item.action.href !== cell.href && item.action.href !== bills?.href)?.action;
