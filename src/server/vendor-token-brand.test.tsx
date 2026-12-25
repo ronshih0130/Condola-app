@@ -611,7 +611,6 @@ function withoutVendorLinkOff(text: string) {
     .replace("export const openVendorPhoto = streamVendorPhoto;\n", () => block(prior, "export async function openVendorPhoto("));
 }
 
-// Spec-Change: MGT-218-AC1 to AC5 and AC9, 「核對費用」 books what is saved for whoever is chosen, a booked cost stays, and the vendor reads whether it is checked.
 /** Vendors with the same name: a confirmed cost is booked to the vendor who had the job, not looked up by name. */
 function withoutCostVendor(text: string) {
   for (const [from, to] of [
@@ -625,6 +624,7 @@ function withoutCostVendor(text: string) {
   return text;
 }
 
+// Spec-Change: MGT-218-AC1 to AC5 and AC9, 「核對費用」 books what is saved for whoever is chosen, a booked cost stays, and the vendor reads whether it is checked.
 function withoutCostPayer(text: string) {
   text = withoutCostVendor(text);
   for (const [from, to] of [
