@@ -47,6 +47,7 @@ export function TodayV4({ session, turns, monthly, query, monthlyFailed = false,
   return <div className="b4"><div className="b4-region"><div className="b4-today" data-testid="today-v4">
     <SignupNotice query={query} locale={locale} />
     <header><p className="b4-m b4-today-date">{todayDate(now, locale)}</p><h1 className="b4-h1" data-testid="today-headline">{headline}</h1>
+      {!partial && !view.mineCount && view.collapsed.length ? <p className="b4-m" data-testid="today-all-snoozed">{snooze.allSnoozed}</p> : null}
       {session.environment === "sandbox" ? <p className="b4-m" data-testid="today-supporting">{old.sandbox}</p> : null}</header>
     {groups.map(group => <TodayGroupV4 key={group.key} id={group.key} title={copy[group.key]} rows={group.rows} first={group.key === first} close={t("i_close")} snooze={snoozeOn ? snooze : null}
       more={translate(copy, "more", { count: group.rows.length - 3 })}>

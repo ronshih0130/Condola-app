@@ -118,7 +118,15 @@ test("only the rows the 3.0 page lets you put away offer it; a put-away row leav
   const view = groups(hidden);
   assert.equal(view.mineCount, 10);
   assert.deepEqual(view.groups.find(group => group.key === "repairs")!.rows.map(row => row.key), [`repair:${uuid(32)}`]);
-  assert.match(html(hidden), /已收起 1 件/);
+  assert.match(html(hidden), /已收起 1 件/); assert.doesNotMatch(html(hidden), /已暫時收合/, "there is still something to do");
+});
+
+test("everything put away: the line under the heading says so, but not when something couldn't be read", () => {
+  const away = { payments: { state: "ready", counts: [], yourTurn: 0, mine: [], others: [] }, overdue: { state: "ready", count: 0, others: [] }, rentals: { state: "ready", counts: { vacant: 0, renewalAsk: 0, earlyVacancy: 0 }, mine: [] }, repairs: { state: "ready", counts: [{ holder: "manager", step: "dispatch", canAct: true, count: 1 }], yourTurn: 1, mine: [repair(31, "manager", "dispatch")], others: [] },
+    snoozes: { state: "ready", today: "2026-12-22", matched: [{ key: `repair:${uuid(31)}`, until: "2026-12-23" }] }, roomUnits: {} } as unknown as TodayTurns;
+  const page = html(away); assert.deepEqual([groups(away).mineCount, groups(away).collapsed.length], [0, 1]);
+  assert.match(page, /today-headline">陳安禾早。<\/h1><p class="b4-m" data-testid="today-all-snoozed">待你處理的事項已暫時收合。<\/p>/); assert.match(page, /已收起 1 件/); assert.doesNotMatch(page, /今天沒有待你處理的事項/);
+  assert.doesNotMatch(html({ ...away, rentals: { state: "unavailable" } } as unknown as TodayTurns), /已暫時收合/); assert.doesNotMatch(html(away, { unread: true }), /已暫時收合/);
 });
 
 test("a source that can't be read: its group says so, with a retry, and no total is given", () => {
