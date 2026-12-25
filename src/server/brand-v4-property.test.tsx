@@ -38,6 +38,11 @@ test("a floor is read only when it is plainly a floor", () => {
   assert.deepEqual([floorLabel(3), floorLabel(-1)], ["3F", "B1"]);
 });
 
+test("MGT-157-AC9: a room whose bill the deposit settled says so, without the look of a paid or late one", () => {
+  const rows = [room("301"), room("302")], cells = roomCells(rows, projection(rows, { 301: "settled", 302: "paid" }), { locale: "zh-TW", today: "2026-12-22" });
+  assert.deepEqual(cells.map(cell => [cell.word, cell.tone, cell.kind]), [["已用押金扣抵", "mute", ""], ["已繳", "ok", ""]]);
+});
+
 test("MGT-198-AC2: the electricity section handed to the page shows, once", () => {
   const rows = [room("301")];
   assert.equal(count(html(props(rows, projection(rows), { electricity: <section data-testid="property-electricity" /> })), "property-electricity"), 1);

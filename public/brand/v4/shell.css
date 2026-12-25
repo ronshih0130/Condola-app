@@ -550,6 +550,13 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] header.top .seg a:not(.on) {
 .b4.b4.b4.b4 .b4-mth b { font-weight:600; }
 .b4.b4.b4.b4 .b4-mth a { display:inline-grid; place-items:center; width:44px; height:44px; border:1px solid var(--c-line-2); border-radius:var(--r-md); color:var(--c-text); }
 @media (min-width:64em) { .b4.b4.b4.b4 .b4-money-top { grid-template-columns:minmax(0,1fr) auto; } .b4.b4.b4.b4 .b4-money-top > header { grid-area:1/1; } .b4.b4.b4.b4 .b4-mth { grid-area:1/2; align-self:start; } .b4.b4.b4.b4 .b4-money-top > :is(.b4-confirmed,.b4-note) { grid-column:1/-1; } }
+/* 「另有退租結算應補」 (MGT-151-AC7) for several leases: the line opens the list, one lease under the other */
+.b4.b4.b4.b4 .b4-money .open-topups > summary { min-height:44px; padding:10px 0; color:var(--c-primary); cursor:pointer; }
+.b4.b4.b4.b4 .b4-money .open-topups > h2 { margin:8px 0; font-size:var(--fs-h2); font-weight:700; }
+.b4.b4.b4.b4 .b4-money .open-topups > ul { border-top:1px solid var(--c-text); }
+.b4.b4.b4.b4 .b4-money .open-topups li { display:flex; flex-wrap:wrap; align-items:center; gap:0 16px; padding:8px 0; border-bottom:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-money .open-topups li > span:first-child { flex:1 1 200px; min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-money .open-topups li > a { display:inline-flex; align-items:center; min-height:44px; }
 .b4.b4.b4.b4 .b4-line { display:block; }
 .b4.b4.b4.b4 .b4-money-list { min-width:0; }
 .b4.b4.b4.b4 .b4-money .b4-list > li { align-items:start; padding:12px 0; overflow-wrap:anywhere; }
