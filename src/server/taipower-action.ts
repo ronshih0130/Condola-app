@@ -52,7 +52,8 @@ export async function actionSameTaipowerBill(form: FormData): Promise<string | n
   try {
     const session = await guardEffectiveSession(await getSession(), "exp.add");
     const asked = { propertyId: field(form, "propertyId"), unitId: field(form, "unitId"), category: field(form, "category"), note: field(form, "note"), day: field(form, "incurredOn") };
-    const again = await sameExpenseJustNow(session, { ...asked, amount: field(form, "amount") });
+    // Without this answer the other question is still asked.
+    const again = await sameExpenseJustNow(session, { ...asked, amount: field(form, "amount") }).catch(error => { errorKey(error); return null; });
     if (again) return sameExpenseText(session.locale, { date: formatDate(again.day, session.locale, session.calendar, dictionary(session.locale)), amount: moneyLabel(again.amountMinor, again.currency, session.locale) });
     const bill = await sameTaipowerBill(session, asked);
     return bill && sameBillText(session.locale, bill === "owner" ? bill : { days: bill.days, amount: moneyLabel(bill.amountMinor, bill.currency, session.locale) });
