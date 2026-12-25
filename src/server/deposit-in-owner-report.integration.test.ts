@@ -22,6 +22,7 @@ import { recordStatementVersion } from "./owner-net-ledger";
 import { ownerReportCheck } from "./owner-report-check";
 import { loadOwnerReport } from "./owner-report-v3";
 import { statementPdfForSession } from "./pdf-download";
+import { readReportLeft } from "./report-left-over";
 import { collectSettledRent, ownerReportMarks } from "./statement-corrections";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -181,13 +182,23 @@ test("a fixed monthly fee: nothing of it comes back", async () => {
   const { x, takeOut } = await rentOut({ kind: "fixed", amount: "1000" }); await takeOut();
   assert.deepEqual(await openRent(x), [[x.owner, 15000, 15000]]); assert.equal((await report(x.owner, m.next)).settledOpen?.[0].fee, false);
   const ordinary = (await issue(x.owner, m.next))[2]; await pays(x, 20000, m.today);
-  const figures = await issue(x.owner, m.third); assert.deepEqual([ordinary, figures[0], figures[2]], [1000, 5000, 1000]);
+  // Spec-Change: MGT-197-AC8: "a fixed 1,000 in an empty month shows as 0". The month after the correction has no rent, only electricity.
+  const figures = await issue(x.owner, m.third); assert.deepEqual([ordinary, figures[0], figures[2]], [0, 5000, 1000]);
+});
+test("a fixed monthly fee in a month whose rent is all taken back: nothing is deducted, and staff see the 1,000 that are left (MGT-62-AC2, MGT-197-AC8)", async () => {
+  const { x, takeOut } = await rentOut({ kind: "fixed", amount: "1000" }); await takeOut(); await neighbour(x, 9000);
+  const { rent, feeOffset } = await report(x.owner, m.next); assert.deepEqual([rent, feeOffset.assessed, feeOffset.applied, feeOffset.open].map(Number), [0, 100000, 0, 100000], "before it is issued");
+  assert.deepEqual(await issue(x.owner, m.next), [0, 1200, 0, 0, 1200]); assert.deepEqual(await openRent(x), [[x.owner, 6000, 6000]]);
+  const { id } = await one<{ id: string }>("SELECT id::text FROM owner_statements WHERE owner_contact_id=$1 AND period_start=$2::date", [x.owner, `${m.next}-01`]);
+  const issued = await readReportLeft(staff, id); assert.ok(issued && issued !== "unreadable");
+  assert.deepEqual(issued.lines.map(line => [line.expenseId, line.assessed, line.applied]), [[null, "100000", "0"]], "on the issued report");
+  assert.equal((await ownerReportMarks(staff, m.next)).open[id], "100000", "on the list");
 });
 test("a percentage with a minimum: only what the report had taken above the minimum comes back", async () => {
   const { x, takeOut } = await rentOut();
-  // The owner's page has no field for a minimum; a report issued with one keeps it in its copy of the rule.
+  // The owner's page has no field for a minimum, so the rule is written here; the report keeps it in its copy.
   const y = await settledHome({ deposit: 15000 });
-  await query("UPDATE fee_rules SET minimum_minor=100000 WHERE id IN (SELECT fee_rule_id FROM management_agreements WHERE owner_contact_id=$1)", [y.owner]);
+  await query("UPDATE fee_rules SET kind='hybrid',hybrid_mode='percent_with_minimum',minimum_minor=100000 WHERE id IN (SELECT fee_rule_id FROM management_agreements WHERE owner_contact_id=$1)", [y.owner]);
   const rent = await bill(y, m.last, ["rent", 20000]); await leave(y, m.today); const s = await settlement(y); await s.take(rent); saved(await s.send());
   assert.deepEqual(await issue(y.owner, m.now), [15000, 0, 1500, 0, 13500]); await s.correct(() => s.change(rent, null));
   assert.deepEqual(await openRent(y), [[y.owner, 15000, 14500]], "1,500 taken, and 1,000 is the least"); await takeOut(); assert.deepEqual(await openRent(x), [[x.owner, 15000, 13500]]);
