@@ -13,6 +13,7 @@ import { produceNotificationEvent } from "./notification-event-producers";
 import { publicSiteOrigin } from "./signup-gotrue";
 import { assertStaff, type Session } from "./types";
 import { lockFreshLeaseTarget } from "./lease-target";
+import { leaseHoldsHomeSql } from "./lease-last-day";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import { admitFreshLeaseAncestry } from "./record-archive-admission";
 import { normalizePhone } from "./lease-rules";
@@ -539,8 +540,8 @@ export async function issuePortalInvite(
           await admitFreshLeaseAncestry(client, session.orgId, input.targetId);
           target = await lockFreshLeaseTarget(client, session.orgId, input.targetId);
           const occupied = await maybe<{ id: string }>(client,
-            `SELECT id FROM leases WHERE org_id=$1 AND status NOT IN ('ended','terminated','cancelled')
-              AND (target_room_id=$2 OR target_unit_id=$3 OR ($4='whole_unit' AND unit_id=$3)) LIMIT 1`,
+            `SELECT l.id FROM leases l WHERE l.org_id=$1 AND ${leaseHoldsHomeSql("l")}
+              AND (l.target_room_id=$2 OR l.target_unit_id=$3 OR ($4='whole_unit' AND l.unit_id=$3)) LIMIT 1`,
             [session.orgId, target.kind === "room" ? target.id : null, target.unit_id, target.kind]);
           if (occupied) throw new FlowError("errors.portalMismatch");
           await assertCurrentArchiveCaller(client, session);
