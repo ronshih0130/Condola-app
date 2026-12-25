@@ -69,6 +69,8 @@ export type RecordMoneyProps = {
   choices: readonly RecordMoneyChoice[];
   /** MGT-151-AC7: leases that still owe something after a sent 退租結算. That money is recorded there, never on a bill here. */
   topups?: readonly OpenTopup[];
+  /** The open top-ups could not be read: the line that says so, and the way to try again. */
+  unread?: { line: React.ReactNode; retryHref: string };
   today: string;
   initialLeaseId?: string | null;
   cancelHref: string;
@@ -76,7 +78,7 @@ export type RecordMoneyProps = {
 };
 
 /** What the form knows and does, the same for the 3.0 and the 4.0 markup. */
-export function useRecordMoney({ choices, topups = [], today, initialLeaseId, endpoint }: Omit<RecordMoneyProps, "cancelHref">) {
+export function useRecordMoney({ choices, topups = [], today, initialLeaseId, endpoint }: Omit<RecordMoneyProps, "cancelHref" | "unread">) {
   const router = useRouter();
   const settlementOnly = topups.filter(row => !choices.some(choice => choice.leaseId === row.leaseId));
   const known = [...choices, ...settlementOnly];
@@ -182,7 +184,7 @@ export function useRecordMoney({ choices, topups = [], today, initialLeaseId, en
     recorded, asks, setMaybe, saving, pending, error, alertRef, done, setDone, reset, submit };
 }
 
-export function RecordMoneyForm({ cancelHref, ...props }: RecordMoneyProps) {
+export function RecordMoneyForm({ cancelHref, unread, ...props }: RecordMoneyProps) {
   const { choices } = props, partial = moneyPageCopy("zh-TW"), owed = openTopupCopy("zh-TW");
   const { known, settlementOnly, topup, lease, leaseId, choose, amount, setAmount, paidOn, setPaidOn, method, setMethod, last5, setLast5, needsLast5, reference, setReference, reports, seen, unseen, other,
     recorded, asks, setMaybe, saving, pending, error, alertRef, done, setDone, reset, submit } = useRecordMoney(props);
@@ -203,7 +205,8 @@ export function RecordMoneyForm({ cancelHref, ...props }: RecordMoneyProps) {
       </> : null}
       <button className="btn pri" type="button" onClick={reset}>{c.again}</button>
       <a className="v3-record-link" href={cancelHref}>{c.back}</a>
-    </section> : !known.length ? <p data-testid="record-money-empty">{c.empty}</p> : <form className="v3-record-money" onSubmit={submit}>
+    </section> : !known.length ? unread ? <div className="v3-record-money" data-testid="record-money-unread"><p role="alert">{c.unavailable}</p><a className="v3-record-link" href={unread.retryHref}>{c.retry}</a></div>
+      : <p data-testid="record-money-empty">{c.empty}</p> : <form className="v3-record-money" onSubmit={submit}>
       <fieldset className="v3-record-fields" disabled={saving || pending !== null}>
         <label>{c.tenant}
           <select required value={leaseId} onChange={event => choose(event.target.value)}>
@@ -211,6 +214,7 @@ export function RecordMoneyForm({ cancelHref, ...props }: RecordMoneyProps) {
             {settlementOnly.length ? <optgroup label={owed.list}>{settlementOnly.map(row => <option key={row.leaseId} value={row.leaseId}>{optionLabel(row)}</option>)}</optgroup> : null}
           </select>
         </label>
+        {unread?.line}
         {topup ? <div data-testid="record-money-topup"><p>{(lease ? owed.withBills : owed.noBill).replace("{amount}", topupMoney(topup.amountMinor, topup.currency, topup.minorUnit))}</p>
           <a className="v3-record-link" href={`/m/leases/${topup.leaseId}?tab=settlement`}>{owed.go}</a></div> : null}
         {!lease && topup ? null : seen === null ? <WaitingReports locale="zh-TW" reports={reports} onOther={other} /> : <>

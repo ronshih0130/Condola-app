@@ -20,8 +20,8 @@ const entry = `import React, { useState } from "react"; import { createRoot } fr
   const report = n => ({ id: "report-" + n, tenant: "租客" + n, amount: "NT$3,000", date: "2026/12/20", href: "/m/payments?confirm=" + n });
   const lease = (leaseId, tenant, extra = {}) => ({ leaseId, tenant, spaceLabel: "101", propertyName: "示範公寓", currency: "TWD", balanceMinor: 1200000, paidMinor: 0, ...extra });
   const first = [lease("a", "甲", { reports: [report(1)] }), lease("b", "乙"), lease("c", "丙", { ended: true })];
-  function App() { const [choices, setChoices] = useState(first), [topups, setTopups] = useState([]); window.owe = setTopups; window.onRefresh = () => { if (window.next) setChoices(window.next(report, lease)); };
-    return <div className="b4"><div className="b4-region"><section className="b4-record"><Form choices={choices} topups={topups} today="2026-12-22" initialLeaseId="a" cancelHref="/m/payments" endpoint="/save" /></section></div></div>; }
+  function App() { const [choices, setChoices] = useState(first), [topups, setTopups] = useState([]), [lost, setLost] = useState(false); window.owe = setTopups; window.lose = setLost; window.onRefresh = () => { if (window.next) setChoices(window.next(report, lease)); };
+    return <div className="b4"><div className="b4-region"><section className="b4-record"><Form choices={choices} topups={topups} unread={lost ? { line: <p data-testid="unread-line">LINE</p>, retryHref: "/m/payments/record?from=x" } : undefined} today="2026-12-22" initialLeaseId="a" cancelHref="/m/payments" endpoint="/save" /></section></div></div>; }
   createRoot(document.getElementById("root")).render(<App />);`;
 type W = { calls: { name: string; input: Record<string, unknown> }[]; answers: unknown[]; next?: unknown; late?: unknown };
 
@@ -92,9 +92,14 @@ test("both designs, the same steps: the same questions and the same requests", {
     // A tenant who has left says so; nobody left: nothing to fill in.
     await page.getByRole("button", { name: "再記一筆" }).click(); await lease.selectOption("c");
     await only4(async () => { assert.equal(await page.getByTestId("record-money-balance").textContent(), "已退租・待收 NT$12,000"); assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390); });
+    // The settlements can't be read: the form stays usable and says so. After the last lease is paid the save is still confirmed, and "nobody owes" isn't claimed.
+    const lose = (on: boolean) => page.evaluate(value => { (window as unknown as { lose: (value: boolean) => void }).lose(value); }, on);
+    await lose(true); await page.getByTestId("unread-line").waitFor(); assert.deepEqual([await save.count(), await amount.count()], [1, 1]);
     await page.evaluate(() => { (window as unknown as W).next = () => []; }); await amount.fill("12000"); await answers({ ok: true, result: {} }); await save.click(); await page.getByText("已記下此筆款項。").waitFor();
     assert.doesNotMatch(await page.locator(".b4-record").innerText(), /待收/, "paid in full: nothing says that money is still owed");
-    assert.equal(await page.getByRole("link", { name: "返回" }).getAttribute("href"), "/m/payments"); await page.getByRole("button", { name: "再記一筆" }).click(); await page.getByText("目前沒有待收的租約。").waitFor();
+    assert.equal(await page.getByRole("link", { name: "返回" }).getAttribute("href"), "/m/payments"); await page.getByRole("button", { name: "再記一筆" }).click();
+    await page.getByText("目前無法載入，請稍後再試。").waitFor(); assert.deepEqual([await page.getByText("目前沒有待收的租約。").count(), await page.getByRole("link", { name: "再試一次" }).getAttribute("href")], [0, "/m/payments/record?from=x"]);
+    await lose(false); await page.getByText("目前沒有待收的租約。").waitFor();
     // MGT-151-AC7: only a 退租結算 is still owed. Not empty: the sentence and the way there, and nothing to fill in.
     const owe = (...rows: object[]) => page.evaluate(next => (window as unknown as { owe: (rows: object[]) => void }).owe(next), rows), topup = page.getByTestId("record-money-topup"), go = page.getByRole("link", { name: "前往退租結算" });
     const row = { leaseId: "d", tenant: "丁", spaceLabel: "102", propertyName: "示範公寓", currency: "TWD", amountMinor: "300000", minorUnit: 2 };
@@ -123,7 +128,7 @@ test("the page: brand_v4 off is the 3.0 page, on is 4.0, with the same reads, in
     const form = (name: string) => function Form(props: object) { return <p>{name + JSON.stringify(props)}</p>; };
     const stubs: Record<string, unknown> = {
       "@/components/v3/m/record-money/form": { RecordMoneyForm: form("V3") }, "@/components/v4/record-money": { ...real("../../../../components/v4/record-money"), RecordMoneyFormV4: form("V4") }, "@/i18n/lanes/brand-v3": real("../../../../i18n/lanes/brand-v3"), "@/i18n/lanes/brand-v3-record-money": real("../../../../i18n/lanes/brand-v3-record-money"),
-      "@/server/b074-record-money": { recordMoneyBackHref: (from: unknown) => typeof from === "string" ? from : "/m/payments", recordMoneyChoices: async () => { calls.push("choices"); return view; } }, "@/server/open-topups": { openTopups: async () => { calls.push("topups"); return open; } }, "@/server/b074-quick-action-access": {}, "@/server/brand-v3": {}, "@/server/brand-v4": { pageBrandV4: async () => v4 },
+      "@/server/b074-record-money": { recordMoneyBackHref: (from: unknown) => typeof from === "string" ? from : "/m/payments", recordMoneyChoices: async () => { calls.push("choices"); return view; } }, "@/components/v3/m/money/open-topups": real("../../../../components/v3/m/money/open-topups"), "@/server/open-topups": { openTopups: async () => { calls.push("topups"); return open; } }, "@/server/b074-quick-action-access": {}, "@/server/brand-v3": {}, "@/server/brand-v4": { pageBrandV4: async () => v4 },
       "@/server/paid-date": { companyToday: async () => { calls.push("today"); return "2026-12-22"; } }, "@/server/page-flag-gate": { withPageFlagGate: (options: { flagKey: string }, page: unknown) => { gate = options; return page; } }, "@/server/repair-rules": { isUuid: (value: string) => /^[0-9a-f-]{36}$/.test(value) } };
     const compiled = { exports: {} as { default: (props: object, session: object) => Promise<React.ReactNode> } };
     new Function("require", "exports", "module", source)((name: string) => stubs[name] ?? assert.fail(name), compiled.exports, compiled);
@@ -139,7 +144,11 @@ test("the page: brand_v4 off is the 3.0 page, on is 4.0, with the same reads, in
   const row = { leaseId: id(2), tenant: "丁", spaceLabel: "102", propertyName: "示範公寓", currency: "TWD", amountMinor: "300000", minorUnit: 2 }, none = { state: "ready", choices: [] };
   for (const v4 of [false, true]) {
     const { out } = await run(v4, none, { lease: id(2) }, { state: "ready", rows: [row] }); assert.match(out, /data-state="ready"/);
-    assert.ok(out.includes(`"topups":${JSON.stringify([row])}`)); assert.ok(out.includes(`"initialLeaseId":"${id(2)}"`));
+    assert.ok(out.includes(`"topups":${JSON.stringify([row])}`)); assert.ok(out.includes(`"initialLeaseId":"${id(2)}"`)); assert.doesNotMatch(out, /"unread"/);
+    // The settlements can't be read: the page doesn't say that nobody owes anything, and the way to try again keeps the address.
+    const lost = (await run(v4, none, { from: "/m/leases/x" }, { state: "unavailable" })).out; assert.match(lost, /data-state="unavailable"/); assert.ok(lost.includes('"unread":{"retryHref":"/m/payments/record?from=%2Fm%2Fleases%2Fx"'));
+    assert.match((await run(v4, { state: "ready", choices: [choice] }, {}, { state: "unavailable" })).out, /data-state="ready".*"unread":/s);
+    for (const state of ["off", "forbidden"]) assert.match((await run(v4, none, {}, { state })).out, /data-state="empty"/);
   }
   const refused = await run(true, { state: "forbidden" }), failed = await run(true, { state: "unavailable" }, { from: "/m/leases/x?tab=money", lease: id(1) });
   assert.match(refused.out, /你沒有權限記錄收到的錢。/); assert.doesNotMatch(refused.out, /再試一次/); assert.match(refused.out, /href="\/m\/payments">.*?收款<\/a>/);
