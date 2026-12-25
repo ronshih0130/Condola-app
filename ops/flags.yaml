@@ -151,7 +151,7 @@ flags:
     ring: internal
     global_kill: "ESIGN_V3_MAIL_ENABLED must be exactly true at entry and dispatch; no automatic expiry (date is review metadata)"
     org_override: "live organizations only; existing esign and effective brand_v3 admission; no extra DB flag"
-    activation: "Round 24 zh-TW copy approved for all locales; synchronous phase-2 notices with rollback, sender suppressed; OFF preserves in-app signing including sandbox; no activation in this change"
+    activation: "Round 24 zh-TW copy approved for all locales; synchronous phase-2 notices with rollback, sender suppressed; OFF preserves in-app signing including sandbox. Worker var on for staging and production"
 
   ESIGN_ENABLED:
     owner: Ron
@@ -160,7 +160,7 @@ flags:
     ring: internal
     global_kill: "existing ESIGN_ENABLED unset or not exactly true"
     org_override: "organizations.feature_flags.esign must be strict boolean true; actual selected organization/environment revalidated and locked before signing writes"
-    activation: "local synthetic org only; no mixed-old-worker rollout guarantee; staging/Claude/G0-G5 gates and Ron acceptance remain pending"
+    activation: "Worker var on for staging and production; per-org admission stays default OFF; no mixed-old-worker rollout guarantee"
 
   IMPORT_ERROR_DETAILS_ENABLED:
     owner: Ron
