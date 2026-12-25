@@ -17,6 +17,11 @@ import { ledgerPanelView } from "@/server/owner-net-ledger-presentation";
 import { OwnerReportReplies } from "@/components/owner-report-replies";
 import { ownerTransferHistory, reportRepliesView } from "@/server/owner-finance-replies";
 import { repliesPanelView } from "@/server/owner-finance-replies-presentation";
+import { LeftOverNote } from "@/components/v3/m/left-over-note";
+import { leftOverCopy } from "@/i18n/lanes/brand-v3-left-over";
+import { can } from "@/server/perms";
+import { readReportLeft } from "@/server/report-left-over";
+import { leftNote, reportLines } from "@/server/report-left-over-rules";
 
 export const dynamic = "force-dynamic";
 
@@ -44,6 +49,9 @@ export default async function StatementPage({ params }: { params: Promise<{ id: 
   const [transfers, replies] = await Promise.all([ownerTransferHistory(session, id), reportRepliesView(session, id)]);
   if (ledger && ((ledger.latest?.id ?? null) !== row.versionId || (ledger.latest?.version_no ?? 1) !== row.versionNo)) return failure;
   if (replies && replies.latestVersionId !== row.versionId) return failure;
+  // MGT-228-AC5/AC11: the note of the preview, for staff only. What can't be read says so.
+  const left = v3 && row.status === "issued" ? await readReportLeft(session, id) : null, lines = left && left !== "unreadable" && !left.older ? reportLines(left) : null;
+  const note = lines && left && left !== "unreadable" ? leftNote(lines, left.currency, left.month, session.locale) : null;
   const versionNumbers = new Map((ledger?.versions ?? []).map((v) => [v.id, v.version_no]));
   return (
     <>
@@ -72,12 +80,14 @@ export default async function StatementPage({ params }: { params: Promise<{ id: 
         lines={detail.lines}
         note={
           <>
+            {note && left && left !== "unreadable" ? <LeftOverNote note={note} ownerId={left.ownerId} may={key => can(session, key)} />
+              : left && !lines ? <div className="alert warn" role="status" data-testid="statement-left-over"><p>{leftOverCopy(session.locale)[left !== "unreadable" && left.older ? "older" : "unreadable"]}</p></div> : null}
             <p className="small">{t("i_actor")}</p>
             <p className="small muted">{t("i_einvoice")}</p>
           </>
         }
       />
-      {ledger && <OwnerNetLedgerPanel view={ledgerPanelView(ledger, { statementId: id, locale: session.locale })} locale={session.locale} negativeLabel={t("owner_owes")} />}
+      {ledger && <OwnerNetLedgerPanel view={ledgerPanelView(ledger, { statementId: id, locale: session.locale, headings: v3 })} locale={session.locale} negativeLabel={t("owner_owes")} />}
       {(transfers || replies) && <OwnerReportReplies view={repliesPanelView({ statementId: id, locale: session.locale, transfers, replies, versionNumbers, displayedVersionId: row.versionId })} locale={session.locale} staff />}
     </>
   );

@@ -10,7 +10,7 @@ const reviewed = {
   read_effective_move_out_notice: "19fd6364a3c9297ddc7b579aa113ebda83df41278095c2c66f76c2844e2b9949",
   j32_postlease_end: "0781f4c55114d368333025f9edf3704001356f78141bca827147b6bf38477bbc",
   j32_postlease_offerable: "7245d200d9e03a867139243845cb98a2f66429dba8df1a0cf9a519b8bb6d6c2e",
-  j32_registration_current: "2b7f8c26a23eab02e152b320088c609cba786426cdb998c88ac0515ce2e1b291",
+  j32_registration_current: "8b46bc5eb60b198dda72126ceed1db41edea65900dca1298cb1846ec89fc77b0",
   j32_registration_unbilled: "f41f68a254077ffd98021e06ec4591241c5c2fdb15e8b87d42c3b312482deb17",
   j32_same_electricity_period: "cb8ce5214fb09a2f9fc363b1f31d99a6d61e7f6b6ded7e1cc6fdda88ed94e924",
   j32_allocation_deducted: "f5bd35a5316383e867379c1018cb4b5f202f59d25a36c7e66341220618e748fc",

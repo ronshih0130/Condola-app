@@ -9,12 +9,13 @@ import { query, svc, withClient } from "./db";
 import {
   insertPartnerDocumentsOn, partnerConsentHistory, readPartnerStateOn, recordPartnerConsentOn,
 } from "./partner-consent";
-import { archivedAgreements, partnerTestRuntime } from "./partner-consent-test-fixture";
+import { archivedAgreements, partnerTestRuntime, shownBy } from "./partner-consent-test-fixture";
 import { createFirm } from "./signup";
 import type { Session } from "./types";
 import { FlowError } from "./errors";
 import { cloneTestDatabase } from "./test-database-clone";
 import { asApiRole } from "./esign/line-source-guard.test";
+import { transactionSettings } from "./tx-settings";
 
 const migration = readFileSync(new URL("../../supabase/migrations/20261030151300_partner_agreement_consents.sql", import.meta.url), "utf8");
 const attestationMigration = readFileSync(new URL("../../supabase/migrations/20261030151301_partner_consent_attestation.sql", import.meta.url), "utf8");
@@ -243,7 +244,7 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires privacy and authority, rolls back, sna
     function input(person: { id: string; email: string }, name: string) {
       return {
         userId: person.id, email: person.email, name, kind: "firm", contactName: "Signer",
-        phone: "", partnerCode: "", partnerLocale: "en", partnerRuntime: runtime,
+        phone: "", partnerCode: "", partnerLocale: "en", partnerRuntime: runtime, partnerShown: shownBy(runtime),
         consentRepo: { read: async () => buildStoredConsent("signup"), write: async () => {} },
       };
     }
@@ -318,7 +319,7 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires privacy and authority, rolls back, sna
           [created.orgId, person.id, status]);
         if (status !== "active") {
           await assert.rejects(svc(person.id, (client) =>
-            recordPartnerConsentOn(client, current, true, true, { ip: null, ua: null }, "Signer", runtime)));
+            recordPartnerConsentOn(client, current, true, true, { ip: null, ua: null }, "Signer", shownBy(runtime), runtime)));
           assert.equal((await query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [created.orgId])).rowCount, 1);
         }
       }
@@ -326,7 +327,7 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires privacy and authority, rolls back, sna
       // connection requires serial transactions; this is not a concurrency check.
       for (let attempt = 0; attempt < 2; attempt++) {
         await svc(person.id, (client) =>
-          recordPartnerConsentOn(client, current, true, true, { ip: "203.0.113.9", ua: "again" }, "Signer", runtime));
+          recordPartnerConsentOn(client, current, true, true, { ip: "203.0.113.9", ua: "again" }, "Signer", shownBy(runtime), runtime));
       }
       assert.equal((await query("SELECT 1 FROM partner_agreement_consents WHERE company_id = $1", [created.orgId])).rowCount, 1);
 
@@ -358,17 +359,20 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires privacy and authority, rolls back, sna
         await execute("ROLLBACK TO SAVEPOINT legacy_partner_name");
         await execute("RELEASE SAVEPOINT legacy_partner_name");
       }
-      // A same-version change must append the new hash once without replacing the original.
-      const bump = partnerTestRuntime((await runtime.text(state.documents[0])) + "\nRevised clause.\n");
-      assert.equal((await withClient((client) => readPartnerStateOn(client, current, bump))).required, true);
+      // Spec-Change: a changed text asks again only when the minimum version is raised. A new acceptance of a changed
+      // text still appends its own hash once, without replacing the original.
+      const changed = partnerTestRuntime((await runtime.text(state.documents[0])) + "\nRevised clause.\n");
+      assert.equal((await withClient((client) => readPartnerStateOn(client, current, changed))).required, false);
+      const raised = { ...changed, minimum: "v3.1" };
+      assert.equal((await withClient((client) => readPartnerStateOn(client, current, raised))).required, true);
 
       await execute("SAVEPOINT revised_privacy");
       try {
         for (let attempt = 0; attempt < 2; attempt++) {
           await svc(person.id, (db) =>
-            recordPartnerConsentOn(db, current, true, true, { ip: null, ua: null }, "Signer", bump));
+            recordPartnerConsentOn(db, current, true, true, { ip: null, ua: null }, "Signer", shownBy(changed), changed));
         }
-        const renewed = await readPartnerStateOn(client, current, bump);
+        const renewed = await readPartnerStateOn(client, current, changed);
         assert.equal(renewed.required, false);
         const hashes = await query(`SELECT document_sha256 FROM partner_agreement_consents
           WHERE company_id = $1 AND doc_type = 'privacy' AND version = $2`, [created.orgId, state.documents[0].version]);
@@ -381,8 +385,8 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires privacy and authority, rolls back, sna
 
       await query("UPDATE org_members SET is_billing_owner = false, role = 'manager' WHERE org_id = $1 AND user_id = $2", [created.orgId, person.id]);
       await assert.rejects(svc(person.id, (client) =>
-        recordPartnerConsentOn(client, current, true, true, { ip: null, ua: null }, "Signer", runtime)));
-      const nonAdmin = await withClient((client) => readPartnerStateOn(client, current, bump));
+        recordPartnerConsentOn(client, current, true, true, { ip: null, ua: null }, "Signer", shownBy(runtime), runtime)));
+      const nonAdmin = await withClient((client) => readPartnerStateOn(client, current, raised));
       assert.equal(nonAdmin.admin, false);
       assert.equal(nonAdmin.required, true);
     } finally {
@@ -445,7 +449,8 @@ test("AC4 concurrency: admin suspended while signing is refused or serialized", 
     // Explicitly reproduce svcOn(): no additional org/GUC scope is implicit.
     await a.query(
       // Spec-Change: B-120 (PLT-55) adds app.b120_env_v2 to the session setup query
-      `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`,
+      // Spec-Change: PLT-55 / G4: every own transaction says our LINE switch too (src/server/tx-settings.ts).
+      `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), ${transactionSettings()}`,
       [user],
     );
     await asApiRole(a, "service_role");
@@ -463,7 +468,7 @@ test("AC4 concurrency: admin suspended while signing is refused or serialized", 
     }
   }
   const sign = () => recordPartnerConsentOn(
-    a, session(user, org), true, true, { ip: null, ua: "concurrency-f1" }, "Concurrency Signer", runtime,
+    a, session(user, org), true, true, { ip: null, ua: "concurrency-f1" }, "Concurrency Signer", shownBy(runtime), runtime,
   );
   const suspend = () => b.query(
     "UPDATE org_members SET status = 'suspended' WHERE org_id = $1 AND user_id = $2",

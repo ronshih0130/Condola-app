@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Client } from "pg";
 import { query, svc, tx, withClient } from "./db";
 import { insertTestAuthSession } from "./test-auth-session";
 import { createTicket, updateTicket } from "./domain";
@@ -83,6 +84,166 @@ async function cleanup(titlePrefix: string) {
     );
   });
 }
+
+test("a tenant's report holds one database connection at a time and continues the company's numbers", async () => {
+  const title = `測試編號${Date.now()}`;
+  const [first, second] = [tenant(USERS.tenant2), tenant(USERS.tenant)];
+  // Where a pooler lends its connections per transaction, a request that holds one and waits for a second can wait forever.
+  const { connect } = Client.prototype;
+  let open = 0, most = 0;
+  try {
+    for (const actor of [first, second]) actor.sessionId = await withClient((c) => insertTestAuthSession(c, actor.userId));
+    const report = async (session: Session) => createTicket(session, { leaseId: (await leaseFor(session.userId)).id, category: "plumbing", title, description: "漏水" });
+    const a = await report(first);
+    Client.prototype.connect = function (this: Client) { most = Math.max(most, ++open); this.once("end", () => { open -= 1; }); return (connect as () => Promise<unknown>).call(this); } as typeof connect;
+    const b = await report(second);
+    Client.prototype.connect = connect;
+    assert.equal(most, 1);
+    const rows = (await query<{ id: string; ticket_number: number; org_id: string }>(
+      "SELECT id::text, ticket_number, org_id::text FROM maintenance_tickets WHERE id = ANY($1::uuid[]) ORDER BY ticket_number", [[a, b]])).rows;
+    assert.deepEqual(rows.map((row) => row.id), [a, b]);
+    // The second tenant cannot see the first one's repair, but the number goes on from it.
+    assert.equal(Number(rows[1].ticket_number), Number(rows[0].ticket_number) + 1);
+    assert.equal((await tx(second.userId, (c) => c.query("SELECT 1 FROM maintenance_tickets WHERE id = $1", [a]))).rowCount, 0);
+  } finally {
+    Client.prototype.connect = connect;
+    await cleanup(title);
+    await query("DELETE FROM auth_sessions WHERE id = ANY($1::uuid[])", [[first, second].map((s) => s.sessionId).filter((id) => /^[0-9a-f-]{36}$/.test(id))]);
+  }
+});
+
+test("reports at the same moment each get their own number, and a refused one uses none up", async () => {
+  const title = `測試同時${Date.now()}`;
+  const [first, second] = [tenant(USERS.tenant2), tenant(USERS.tenant)];
+  try {
+    for (const actor of [first, second]) actor.sessionId = await withClient((c) => insertTestAuthSession(c, actor.userId));
+    const leases = new Map([[first, (await leaseFor(first.userId)).id], [second, (await leaseFor(second.userId)).id]]);
+    const report = (session: Session, visit?: Parameters<typeof createTicket>[2]) =>
+      createTicket(session, { leaseId: leases.get(session)!, category: "plumbing", title, description: "漏水" }, visit);
+    const highest = async () => Number((await query<{ n: string }>("SELECT coalesce(max(ticket_number), 1000)::text AS n FROM maintenance_tickets WHERE org_id = $1", [ORG])).rows[0].n);
+    // Refused last, after its number was read and its repair written.
+    const refused = (session: Session) => assert.rejects(report(session, { requestId: "not-a-request", choice: "authorised_entry", slots: [] }),
+      (error) => error instanceof FlowError && error.key === "errors.notFound");
+    const before = await highest();
+    // All six stand at the company's number lock before the first one may read a number.
+    const all = await withClient(async (gate) => {
+      await gate.query("BEGIN");
+      await gate.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`tickets:${ORG}`]);
+      const running = Promise.allSettled([report(first), report(second), refused(first), report(second), report(first), report(second)]);
+      let waiting = 0;
+      for (let i = 0; i < 200 && waiting < 6; i++) {
+        waiting = Number((await gate.query<{ n: string }>(
+          `SELECT count(*)::text AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`)).rows[0].n);
+        if (waiting < 6) await new Promise((done) => setTimeout(done, 50));
+      }
+      await gate.query("COMMIT");
+      const results = await running;
+      assert.equal(waiting, 6);
+      return results;
+    });
+    assert.deepEqual(all.map((r) => r.status === "rejected" ? String(r.reason) : r.status), Array(6).fill("fulfilled"));
+    const numbers = async () => (await query<{ n: number }>("SELECT ticket_number AS n FROM maintenance_tickets WHERE org_id = $1 AND title = $2 ORDER BY 1", [ORG, title])).rows.map((row) => Number(row.n) - before);
+    assert.deepEqual(await numbers(), [1, 2, 3, 4, 5]);
+    await refused(second);
+    await report(first);
+    assert.deepEqual(await numbers(), [1, 2, 3, 4, 5, 6]);
+  } finally {
+    await cleanup(title);
+    await query("DELETE FROM auth_sessions WHERE id = ANY($1::uuid[])", [[first, second].map((s) => s.sessionId).filter((id) => /^[0-9a-f-]{36}$/.test(id))]);
+  }
+});
+
+test("staff and a tenant at the same moment each get their own number, and neither is refused", async () => {
+  const title = `測試員工同時${Date.now()}`;
+  const [person, office] = [tenant(USERS.tenant2), staff(USERS.admin, "admin")];
+  try {
+    for (const actor of [person, office]) actor.sessionId = await withClient((c) => insertTestAuthSession(c, actor.userId));
+    const leaseId = (await leaseFor(person.userId)).id;
+    const report = (session: Session) => {
+      const sent = createTicket(session, { leaseId, category: "plumbing", title, description: "漏水" });
+      sent.catch(() => undefined); // looked at below, after the wait
+      return sent;
+    };
+    const before = Number((await query<{ n: string }>("SELECT coalesce(max(ticket_number), 1000)::text AS n FROM maintenance_tickets WHERE org_id = $1", [ORG])).rows[0].n);
+    const waiting = async (gate: Pick<Client, "query">, wanted: number) => {
+      for (let i = 0; i < 200; i++) {
+        const n = Number((await gate.query<{ n: string }>("SELECT count(*)::text AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")).rows[0].n);
+        if (n === wanted) return;
+        await gate.query("SELECT pg_stat_clear_snapshot()");
+        await new Promise((done) => setTimeout(done, 50));
+      }
+      assert.fail(`never ${wanted} waiting`);
+    };
+    // The office's repair is written but not saved yet: its reference to the person who entered it waits for this row. Then the tenant sends theirs.
+    const results = await withClient(async (gate) => {
+      const running: Promise<string>[] = [];
+      try {
+        await gate.query("BEGIN");
+        await gate.query("SELECT 1 FROM auth.users WHERE id = $1 FOR UPDATE", [office.userId]);
+        running.push(report(office));
+        await waiting(gate, 1);
+        running.push(report(person));
+        await waiting(gate, 2);
+      } finally {
+        await gate.query("ROLLBACK");
+        await Promise.allSettled(running);
+      }
+      return Promise.allSettled(running);
+    });
+    assert.deepEqual(results.map((r) => r.status === "rejected" ? `refused: ${String(r.reason)}` : r.status), ["fulfilled", "fulfilled"]);
+    // Both at the lock itself, the tenant first and the office first.
+    for (const order of [[person, office], [office, person]]) await withClient(async (gate) => {
+      const running: Promise<string>[] = [];
+      try {
+        await gate.query("BEGIN");
+        await gate.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`tickets:${ORG}`]);
+        for (const [i, actor] of order.entries()) { running.push(report(actor)); await waiting(gate, i + 1); }
+      } finally {
+        await gate.query("ROLLBACK");
+        await Promise.allSettled(running);
+      }
+      await Promise.all(running);
+    });
+    const numbers = (await query<{ n: number }>("SELECT ticket_number AS n FROM maintenance_tickets WHERE org_id = $1 AND title = $2 ORDER BY 1", [ORG, title])).rows.map((row) => Number(row.n) - before);
+    assert.deepEqual(numbers, [1, 2, 3, 4, 5, 6]);
+  } finally {
+    await cleanup(title);
+    await query("DELETE FROM auth_sessions WHERE id = ANY($1::uuid[])", [[person, office].map((s) => s.sessionId).filter((id) => /^[0-9a-f-]{36}$/.test(id))]);
+  }
+});
+
+test("a repair saved twice by a double tap keeps its note once; a colleague's, another or a later note is kept", async () => {
+  const title = `測試重複備註${Date.now()}`, admin = staff(USERS.admin, "admin"), colleague = staff(USERS.manager, "manager");
+  try {
+    for (const actor of [admin, colleague]) actor.sessionId = await withClient((c) => insertTestAuthSession(c, actor.userId));
+    const ticketId = await createTicket(admin, { leaseId: (await leaseFor(USERS.tenant2)).id, category: "plumbing", title, description: "漏水" });
+    const save = (note: string, more: { status?: string; internal?: boolean; actor?: Session } = {}) => saveRepairRecord(more.actor ?? admin, ticketId,
+      { status: more.status ?? "open", note, internal: more.internal ?? false, estimated: "", finalCost: "", costBearer: "undecided", scheduledOn: "", completedOn: "", postExpense: false });
+    const lines = async (note: string) => (await query<{ line: string }>(
+      "SELECT concat_ws(' ', status_from, status_to, CASE WHEN is_internal THEN 'internal' END) AS line FROM ticket_comments WHERE ticket_id = $1 AND body = $2 ORDER BY created_at", [ticketId, note])).rows.map((row) => row.line);
+    await Promise.all([save("已約師傅"), save("已約師傅")]);
+    assert.deepEqual(await lines("已約師傅"), [""]);
+    // With a new status the note stands on that line, and the second save adds none beside it.
+    await Promise.all([save("師傅已出發", { status: "in_progress" }), save("師傅已出發", { status: "in_progress" })]);
+    assert.deepEqual(await lines("師傅已出發"), ["open in_progress"]);
+    // The status was wrong: the same words with the right one stand on that line too.
+    await save("等零件", { status: "on_hold" }); await save("等零件", { status: "in_progress" });
+    assert.deepEqual(await lines("等零件"), ["in_progress on_hold", "on_hold in_progress"]);
+    // An internal note stays its own entry, once; the same words for the tenant are another note.
+    const now = { status: "in_progress" };
+    await Promise.all([save("報價偏高", { ...now, internal: true }), save("報價偏高", { ...now, internal: true })]);
+    await save("報價偏高", now);
+    assert.deepEqual(await lines("報價偏高"), ["internal", ""]);
+    await save("已約師傅", { ...now, actor: colleague });
+    assert.deepEqual(await lines("已約師傅"), ["", ""]);
+    await query("UPDATE ticket_comments SET created_at = created_at - interval '2 minutes' WHERE ticket_id = $1", [ticketId]);
+    await save("已約師傅", now);
+    assert.deepEqual(await lines("已約師傅"), ["", "", ""]);
+  } finally {
+    await cleanup(title);
+    await query("DELETE FROM auth_sessions WHERE id = ANY($1::uuid[])", [[admin, colleague].map((s) => s.sessionId).filter((id) => /^[0-9a-f-]{36}$/.test(id))]);
+  }
+});
 
 test("tenants see only their own repairs; staff can record cost, vendor, dates, comments, photos, and a draft expense link", async () => {
   const title = `測試修繕${Date.now()}`;

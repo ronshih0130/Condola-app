@@ -4,18 +4,25 @@ import Link from "@/components/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { claimFormSubmit, releaseFormSubmit } from "./submit-once";
 import { useLocale, useT } from "./locale";
+import { depositNote, firstMonthNote, noDepositNote, openingNote } from "@/i18n/lanes/import-notes";
+import { importPageCopy } from "@/i18n/lanes/import-page";
 import { csvDocument, buildXlsx, readSpreadsheet, SpreadsheetError } from "@/lib/spreadsheet";
 import {
   IMPORT_FIELDS,
   IMPORT_MAX_ROWS,
+  IMPORT_NOTICE,
   IMPORT_PREVIEW_BATCH,
   issuePreviewColumns,
   issueFields,
   fieldLabel,
   mergeImportErrors,
   importProblemRows,
-  ignoredNationalIdHeaders,
+  ignoredHeaders,
+  hasFullFirstMonth,
+  hasNoDeposit,
+  hasOpenDeposit,
   matchColumns,
+  openingBalanceRows,
   missingRequired,
   previewBadColumns,
   rowHasError,
@@ -31,7 +38,9 @@ import {
   type SameOwners,
 } from "@/server/owner-import";
 
+import { taipeiToday } from "@/server/money";
 import type { ImportRegion } from "@/server/import-region";
+import { ImportV4, type ImportRowV4 } from "./v4/import";
 
 const PREVIEW_ROWS = 5;
 
@@ -43,12 +52,11 @@ const EMPTY: ImportResult = {
   created: { properties: 0, units: 0, rooms: 0, owners: 0, tenants: 0, leases: 0, vacant: 0 },
   reused: { units: 0, tenants: 0, leases: 0 },
   duplicateRows: 0,
-  openingMinor: 0,
   errors: [],
   warnings: [],
 };
 
-export function ImportWizard({ detailsEnabled = false, region = null }: { detailsEnabled?: boolean; region?: ImportRegion | null }) {
+export function ImportWizard({ detailsEnabled = false, region = null, bills = false, brandV3 = false, look }: { detailsEnabled?: boolean; region?: ImportRegion | null; bills?: boolean; brandV3?: boolean; /** Brand 4.0: same steps, checks and requests, drawn by v4/import.tsx */ look?: "v4" }) {
   const t = useT();
   const locale = useLocale();
   const steps = [t("im_s1"), t("im_s2"), t("im_s3")];
@@ -75,7 +83,8 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
   tRef.current = t;
 
   const mapping = useMemo(() => (table[0] ? matchColumns(table[0]) : null), [table]);
-  const ignoredIds = useMemo(() => ignoredNationalIdHeaders(table[0] ?? []), [table]);
+  const openingRows = useMemo(() => openingBalanceRows(table), [table]);
+  const ignored = useMemo(() => ignoredHeaders(table[0] ?? []), [table]);
   const parsed = useMemo(() => (mapping ? validateImportRows(tableToRows(table, mapping, detailsEnabled ? rowNumbers : undefined), undefined, region, sameOwners) : []), [mapping, table, rowNumbers, detailsEnabled, region, sameOwners]);
   const missing = mapping ? missingRequired(mapping) : [];
   const serverByLine = useMemo(() => {
@@ -101,13 +110,21 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
   const sendable = viewed.filter((row) => !rowHasError(row));
   const importable = sendable.filter((row) => !row.issues.some((issue) => issue.key === "im_row_exists"));
   const importableCount = importable.length;
+  // On the result page a row that turned out to be in Condola already added no lease.
+  const existing = new Set((step === 3 ? done.warnings : []).filter((issue) => issue.key === "im_row_exists").map((issue) => issue.line));
   // Rows refused only when saving can be anywhere in the file: all of them are shown, with the reason, in place of the first five.
   const refusedLines = new Set(serverErrors.map((issue) => issue.line));
   const refused = viewed.filter((row) => refusedLines.has(row.line));
-  const preview = refused.length ? refused : viewed.slice(0, PREVIEW_ROWS);
-  const reasons = detailsEnabled || refused.length > 0;
+  const preview = refused.length ? refused : viewed.filter((row, at) => at < PREVIEW_ROWS || rowHasError(row) || row.issues.some((issue) => issue.key === IMPORT_NOTICE));
+  // MGT-222-AC6: with a problem anywhere in the file, the table says which row each one is and everything that is wrong with it.
+  const problems = !refused.length && problemRows.length > 0;
+  const reasons = detailsEnabled || refused.length > 0 || problems;
   // Without error details `line` counts the rows that were read; the file can have empty lines between them.
   const fileLine = (line: number) => (detailsEnabled ? line : rowNumbers[line - 1] ?? line);
+  const added = bills && previewDone ? importable.filter((row) => !existing.has(row.line)) : [], today = region?.today ?? taipeiToday();
+  const leaseNotes = [depositNote(locale, added.filter((row) => hasOpenDeposit(row, today)).length),
+    firstMonthNote(locale, added.filter((row) => hasFullFirstMonth(row, today)).map((row) => fileLine(row.line)), step === 3)].filter(Boolean);
+  const noDeposit = previewDone ? noDepositNote(locale, importable.filter((row) => !existing.has(row.line) && hasNoDeposit(row)).map((row) => fileLine(row.line))) : "";
   const stepperAt = step >= 2 ? 3 : step + 1;
   const canRun = previewDone && !busy && !previewing && !previewFailed && importableCount > 0 && ownerQuestions.length === 0;
 
@@ -271,20 +288,20 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
     return t(issue.key, (issue.key === "im_e_phone_name" || issue.key === "im_e_dup") && issue.vars?.n ? { ...issue.vars, n: fileLine(Number(issue.vars.n)) } : issue.vars);
   }
 
-  function describeIssue(issue: ImportIssue) {
+  function describeIssue(issue: ImportIssue, colon = ": ", stop = "") {
     const fields = issueFields(issue).map((field) => {
       const index = mapping?.[field];
       return index === null || index === undefined ? fieldLabel(field, locale) : table[0]?.[index] || fieldLabel(field, locale);
     });
     const reason = reasonOf(issue);
-    const guidance = issue.key === "im_e_date" ? ` ${t("im_date_format_help")}` : "";
-    return `${fields.length ? `${fields.join(" / ")}: ` : ""}${reason}${guidance}`;
+    const guidance = issue.key === "im_e_date" ? `${stop} ${t("im_date_format_help")}`.replace("。 ", "。") : "";
+    return `${fields.length ? `${fields.join(" / ")}${colon}` : ""}${reason}${guidance}`;
   }
 
   function downloadProblems() {
     if (detailsEnabled) {
       const issues = mergeImportErrors(parsed.flatMap((row) => row.issues), serverIssues, serverErrors);
-      const lines = importProblemRows(table, issues, t("im_source_line"), t("im_problem_col"), describeIssue, rowNumbers);
+      const lines = importProblemRows(table, issues, t("im_source_line"), t("im_problem_col"), (issue) => describeIssue(issue), rowNumbers);
       downloadBlob("condola-import-errors.csv", new Blob([csvDocument(lines)], { type: "text/csv;charset=utf-8" }));
       return;
     }
@@ -311,6 +328,37 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
     downloadBlob("condola-import-errors.csv", new Blob([csvDocument(lines)], { type: "text/csv;charset=utf-8" }));
   }
 
+  if (look) {
+    const cell = (row: ParsedImportRow, field: (typeof IMPORT_FIELDS)[number]) => cellText(table, mapping, row.line, field, detailsEnabled ? rowNumbers : undefined);
+    const list = preview.map((row): ImportRowV4 => {
+      const status = rowStatus(row, t, previewDone), rent = cell(row, "rent");
+      return { line: fileLine(row.line), problem: rowHasError(row), ok: status.ok, status: status.ok ? t("im_can") : status.text, reasons: mergeImportErrors(row.issues).map((issue) => locale === "zh-TW" ? describeIssue(issue, "：", "。") : describeIssue(issue, ": ", ".")),
+        ask: rowHasError(row) && row.issues.every((issue) => issue.severity !== "error" || issue.key === "im_e_owner_ask" || issue.key === "im_e_owner_saved"),
+        property: cell(row, "propertyName"), space: spaceText(table, mapping, row, detailsEnabled ? rowNumbers : undefined), tenant: cell(row, "tenantName"),
+        rent: /^\d+$/.test(rent) ? `NT$${Number(rent).toLocaleString("en-US")}` : rent };
+    });
+    const created = Object.values(done.created).some((n) => n > 0), result = step === 3;
+    return <ImportV4 view={{
+      step, fileName, rows: Math.max(0, table.length - 1), notice, missing: table.length ? missing.map((field) => fieldLabel(field, locale)) : [],
+      encoding: { choice: encodingChoice, found: detected, choose: (choice) => {
+        setEncodingChoice(choice);
+        if (bytes && fileName && !fileName.toLowerCase().endsWith(".xlsx")) void loadFile(new File([copyBytes(bytes)], fileName), choice);
+      } },
+      template: (kind) => kind === "en" ? downloadBlob("condola-import-en.csv", new Blob([csvDocument([templateHeaders("en")])], { type: "text/csv;charset=utf-8" })) : void downloadTemplate(kind),
+      pick: (file) => void loadFile(file, encodingChoice), go: (to) => { setNotice(""); setFailed(false); setStep(to); },
+      checked: previewDone && !previewing, checkFailed: previewFailed, busy, failed, retry: failed && !busy && !refused.length, canRun, run: () => void runCommit(), progress,
+      ready: importableCount, problems: problemRows.length, refused: refused.length > 0, list,
+      questions: ownerQuestions.map((question) => ({
+        id: `${question.kind}-${question.value}`, name: question.name, other: Boolean(question.email), note: t(question.email ? "im_owner_q_email_note" : "im_owner_q_no"),
+        text: t(question.key, { name: question.name, props: question.count > 3 ? t("im_owner_q_props", { props: question.props, n: question.count }) : question.props, email: question.email }),
+        yes: () => answer((previous) => ({ ...previous, [question.kind]: [...previous[question.kind], question.value] })), no: () => answer((previous) => ({ ...previous, other: [...previous.other, question.value] })),
+      })),
+      notes: [...(openingRows ? [{ id: "import-opening-notice", text: openingNote(locale, openingRows, result), warn: true }] : []), ...leaseNotes.map((text) => ({ id: "import-lease-note", text, warn: true })),
+        ...(ignored.length ? [{ id: "import-ignored-id", text: importPageCopy(locale).ignored(ignored), warn: false }] : [])],
+      download: downloadProblems, result: done, imported: importable.filter((row) => !existing.has(row.line)).length, already: done.duplicateRows > 0 ? created ? t("im_dup_some", { n: done.duplicateRows }) : t("im_already") : "",
+      next: brandV3 ? importPageCopy(locale).nextFee : t("im_next_fee"), again: () => { setStep(0); setTable([]); setBytes(null); setFileName(""); setServerErrors([]); },
+    }} />;
+  }
   return (
     <div data-testid="import-wizard">
       <div className="import-steps" aria-label={t("im_title")}>
@@ -454,31 +502,33 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
             </span>
           </div>
           {ownerQuestions.map((question) => (
-            <div className="alert" key={`${question.kind}-${question.value}`} data-testid="import-owner-question" role="group" aria-label={question.name}>
+            <div className="alert" style={{ display: "block" }} key={`${question.kind}-${question.value}`} data-testid="import-owner-question" role="group" aria-label={question.name}>
               <p>
                 {t(question.key, { name: question.name, props: question.count > 3 ? t("im_owner_q_props", { props: question.props, n: question.count }) : question.props, email: question.email })}
               </p>
               <p className="small">{t(question.email ? "im_owner_q_email_note" : "im_owner_q_no")}</p>
-              <button
-                className="btn sm"
-                type="button"
-                data-testid="import-owner-same"
-                disabled={busy || previewing}
-                onClick={() => answer((previous) => ({ ...previous, [question.kind]: [...previous[question.kind], question.value] }))}
-              >
-                {t("im_owner_q_yes")}
-              </button>
-              {question.email ? (
+              <div className="row wrap" style={{ marginTop: 8 }}>
                 <button
                   className="btn sm"
                   type="button"
-                  data-testid="import-owner-other"
+                  data-testid="import-owner-same"
                   disabled={busy || previewing}
-                  onClick={() => answer((previous) => ({ ...previous, other: [...previous.other, question.value] }))}
+                  onClick={() => answer((previous) => ({ ...previous, [question.kind]: [...previous[question.kind], question.value] }))}
                 >
-                  {t("im_owner_q_other")}
+                  {t("im_owner_q_yes")}
                 </button>
-              ) : null}
+                {question.email ? (
+                  <button
+                    className="btn sm"
+                    type="button"
+                    data-testid="import-owner-other"
+                    disabled={busy || previewing}
+                    onClick={() => answer((previous) => ({ ...previous, other: [...previous.other, question.value] }))}
+                  >
+                    {t("im_owner_q_other")}
+                  </button>
+                ) : null}
+              </div>
             </div>
           ))}
           {previewDone && importableCount === 0 ? (
@@ -487,12 +537,15 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
             </p>
           ) : null}
           <p className="small muted" data-testid="import-row-count">
-            {refused.length ? null : <>{t("im_preview_help")}{" "}</>}
+            {refused.length ? null : <>{problems ? importPageCopy(locale).problemRows : t("im_preview_help")}{" "}</>}
             <span data-testid="import-encoding-value">{detected}</span> {t("im_rows_n", { n: Math.max(0, table.length - 1) })}
           </p>
-          {ignoredIds.length ? (
+          {openingRows ? <p className="alert warn" data-testid="import-opening-notice">{openingNote(locale, openingRows, false)}</p> : null}
+          {noDeposit ? <p className="alert" data-testid="import-no-deposit">{noDeposit}</p> : null}
+          {leaseNotes.map((note) => <p className="alert" key={note} data-testid="import-lease-note">{note}</p>)}
+          {ignored.length ? (
             <p className="alert" data-testid="import-ignored-id">
-              {t("im_ignored", { cols: ignoredIds.join("、") })}
+              {importPageCopy(locale).ignored(ignored)}
             </p>
           ) : null}
           <div style={{ overflowX: "auto" }}>
@@ -515,7 +568,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
                     <tr key={row.line} data-testid="import-issue-row" data-line={row.line}>
                       {reasons ? <td>{fileLine(row.line)}</td> : null}
                       <td className={status.ok ? "import-ok" : "import-warn"} style={reasons ? { whiteSpace: "normal", minWidth: 180, maxWidth: 440, overflowWrap: "anywhere" } : undefined}>
-                        {reasons && !detailsEnabled ? null : status.text}
+                        {reasons && !detailsEnabled && rowHasError(row) ? null : status.text}
                         {reasons ? mergeImportErrors(row.issues).map((issue, index) => (
                           <div key={`${issue.key}-${index}`}>{describeIssue(issue)}</div>
                         )) : null}
@@ -568,9 +621,11 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
       {step === 3 ? (
         <div className="card pad" data-testid="import-result">
           <h2>{t("im_res_h")}</h2>
-          {ignoredIds.length ? (
+          {openingRows ? <p className="alert warn" data-testid="import-opening-notice">{openingNote(locale, openingRows, true)}</p> : null}
+          {leaseNotes.map((note) => <p className="alert" key={note} data-testid="import-lease-note">{note}</p>)}
+          {ignored.length ? (
             <p className="alert" data-testid="import-ignored-id">
-              {t("im_ignored", { cols: ignoredIds.join("、") })}
+              {importPageCopy(locale).ignored(ignored)}
             </p>
           ) : null}
           {done.duplicateRows > 0 ? (
@@ -581,7 +636,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
             </p>
           ) : null}
           <Summary result={done} />
-          <p>{t("im_next_fee")}</p>
+          <p>{brandV3 ? importPageCopy(locale).nextFee : t("im_next_fee")}</p>
           {serverErrors.length ? <p data-testid="import-server-errors">{t("im_err_n", { n: new Set(serverErrors.map((issue) => issue.line)).size })}</p> : null}
           <div className="row wrap" data-testid="import-result-actions" style={{ marginTop: 12 }}>
             <Link className="btn" href="/m/properties" data-testid="import-go-props">
@@ -596,6 +651,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
             <button
               className="btn"
               type="button"
+              data-testid="import-again"
               onClick={() => {
                 setStep(0);
                 setTable([]);
@@ -662,9 +718,9 @@ function Summary({ result }: { result: ImportResult }) {
       <p>
         {t("im_c_vacant")} <b>{result.created.vacant}</b>
       </p>
-      <p data-testid="import-reused-units">{t("im_reused_units", { n: result.reused.units })}</p>
-      <p data-testid="import-reused-tenants">{t("im_reused_tenants", { n: result.reused.tenants })}</p>
-      <p data-testid="import-reused-leases">{t("im_reused_leases", { n: result.reused.leases })}</p>
+      {result.reused.units ? <p data-testid="import-reused-units">{t("im_reused_units", { n: result.reused.units })}</p> : null}
+      {result.reused.tenants ? <p data-testid="import-reused-tenants">{t("im_reused_tenants", { n: result.reused.tenants })}</p> : null}
+      {result.reused.leases ? <p data-testid="import-reused-leases">{t("im_reused_leases", { n: result.reused.leases })}</p> : null}
     </div>
   );
 }
@@ -673,7 +729,8 @@ function rowStatus(row: ParsedImportRow, t: ReturnType<typeof useT>, checked: bo
   const error = row.issues.find((issue) => issue.severity === "error");
   if (!checked && !error) return { ok: false, text: t("im_checking") };
   if (!error && row.issues.some((issue) => issue.key === "im_row_exists")) return { ok: false, text: t("im_already") };
-  if (!error) return { ok: true, text: t("im_row_ok") };
+  const notice = row.issues.find((issue) => issue.key === IMPORT_NOTICE);
+  if (!error) return { ok: true, text: notice ? `${t("im_row_ok")} · ${t(notice.key, notice.vars)}` : t("im_row_ok") };
   const field = String(error.vars?.f ?? "");
   if (error.key === "im_e_req" && (field === "月租" || field === "Rent")) return { ok: false, text: t("im_rent_blank") };
   return { ok: false, text: t("im_row_bad", { reason: t(error.key, error.vars) }) };
@@ -732,7 +789,6 @@ function requestRows(rows: ParsedImportRow[]): ImportRequestRow[] {
     rate: row.rate === null ? "" : String(row.rate),
     billKwh: row.billKwh === null ? "" : String(row.billKwh),
     billAmount: row.billAmountMinor === null ? "" : String(row.billAmountMinor / 100),
-    opening: row.openingMinor ? String(row.openingMinor / 100) : "",
     depositReason: row.depositReason ?? "",
     rateReason: row.rateReason ?? "",
     notes: row.notes ?? "",

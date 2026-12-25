@@ -262,13 +262,16 @@ function host(over: Record<string, Record<string, unknown>> = {}) {
     "../../../../server/perms": { can: () => true, noPermHref: () => null },
     "../../../../server/errors": { FlowError, logServerError: () => calls.push("logged") },
     "../../../../server/record-archive": { archiveScope: () => ({}) },
-    "../../../../server/mgt178-room": { mgt178CanEdit: () => true, readMgt178Lease: async () => lease,
+    "../../../../server/mgt178-room": { mgt178CanEdit: () => true, readMgt178Leases: async () => ({ lease, next: null, former: null }),
       readMgt178Space: async (s: Session) => { calls.push(`space:${s.role}`); return space; } },
     "../../../audit-log": { AuditHistory: () => <div data-testid="audit" /> },
     "../archive/controls": { ArchiveEntryV3: () => <button data-testid="archive">封存</button> },
+    "../../../../server/next-tenant": { readNextTenant: async () => null },
     "../utilities/property-electricity": { propertyElectricity: async () => undefined },
     "./overview-data": { readPropertyOverview: async () => ({ urgencyFacts: [], moneyMissing: false }) },
     "./overview-rules": overviewRules, "./room-page": roomPage,
+    // Brand 4.0 is off here; src/server/brand-v4-room.test.tsx tests the switch.
+    "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/room": {},
   };
   for (const [name, value] of Object.entries(over)) mocks[name] = { ...(mocks[name] as object), ...value };
   return { calls, mod: compile<typeof import("./room-host")>(readFileSync("src/components/v3/m/properties/room-host.tsx", "utf8"), mocks) };
@@ -317,7 +320,7 @@ test("MGT178_RENDERS_WITHOUT_ROOM_INVITE: brand_v3 alone shows the page; room_in
   // A vacant row, so only the money gate can hide 月租 (an active lease would hide it anyway).
   const vacantRows = (money: boolean): Mgt172Rooms => ({ manage: true, money, rows: [{ ...own, leaseId: null, leaseStatus: null, rent: undefined }] });
   const withRows = async (money: boolean) => body(await host({ "../../../../server/mgt172-room-rows": { readMgt172RoomRows: async () => vacantRows(money) },
-    "../../../../server/mgt178-room": { readMgt178Lease: async () => null } }).mod.mgt178RoomPage(S(), "room", "r3g"));
+    "../../../../server/mgt178-room": { readMgt178Leases: async () => ({ lease: null, next: null, former: null }) } }).mod.mgt178RoomPage(S(), "room", "r3g"));
   const hidden = await withRows(false);
   assert.equal(hidden.match(/data-testid="mgt172-room-row"/g)?.length, 1, "MGT178_RENDERS_WITHOUT_ROOM_INVITE row");
   assert.doesNotMatch(hidden, /mgt178-fact-rent|name="rent"/, "MGT178_RENT_MONEY_GATE rows.money");
@@ -326,7 +329,7 @@ test("MGT178_RENDERS_WITHOUT_ROOM_INVITE: brand_v3 alone shows the page; room_in
     assert.doesNotMatch(readFileSync(file, "utf8"), /room-invite|roomInviteEnabledForOrg/, `MGT178_RENDERS_WITHOUT_ROOM_INVITE ${file}`);
   // Without rows the money gate is the rows' own rule with the live role.
   const noMoney = await body(await host({ "../../../../server/b017-custom-role-governance": { guardEffectiveSession: async (s: Session) => ({ ...s, role: "maintenance" }) },
-    "../../../../server/mgt178-room": { readMgt178Lease: async () => null } }).mod.mgt178RoomPage(S(), "room", "r3g"));
+    "../../../../server/mgt178-room": { readMgt178Leases: async () => ({ lease: null, next: null, former: null }) } }).mod.mgt178RoomPage(S(), "room", "r3g"));
   assert.doesNotMatch(noMoney, /mgt178-fact-rent/, "MGT178_RENT_MONEY_GATE live role");
 });
 

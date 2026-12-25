@@ -63,7 +63,6 @@ interface Grant {
 interface Ticket {
   id: string;
   ticket_number: string;
-  title: string;
   org_id: string;
   property_id: string;
   assigned_vendor_contact_id: string | null;
@@ -88,6 +87,7 @@ interface Access {
   orgId: string;
   userId: string | null;
   grantId: string | null;
+  jobId: string | null;
   ticket: Ticket;
   profile: Profile;
   buyerSelection?: VendorBuyerSelection;
@@ -119,7 +119,7 @@ function validKey(key: string) {
 async function ticketOn(client: Client, orgId: string, ticketId: string) {
   const ticket = await maybe<Ticket>(
     client,
-    `SELECT t.id::text, t.ticket_number::text, t.title, t.org_id::text, t.property_id::text,
+    `SELECT t.id::text, t.ticket_number::text, t.org_id::text, t.property_id::text,
             t.assigned_vendor_contact_id::text, t.final_cost_minor::text,
             t.status::text, t.type_fields, p.address_display AS work_address
        FROM maintenance_tickets t
@@ -227,6 +227,7 @@ async function authorize(
     orgId,
     userId,
     grantId: grant?.id ?? null,
+    jobId: grant?.job_id ?? null,
     ticket,
     profile,
     buyerSelection: grant?.buyer_selection,

@@ -79,9 +79,10 @@
           "service": "condola-staging"
         }
       ],
-      // 09:00 Asia/Taipei reminders, 03:00 Asia/Taipei ID-photo purge. Both are Workers Free cron triggers.
+      // 09:00 Asia/Taipei reminders, 03:00 Asia/Taipei ID-photo purge, and every 15 minutes the LINE messages that wait.
+      // Workers Free cron triggers.
       "triggers": {
-        "crons": ["0 1 * * *", "0 19 * * *"]
+        "crons": ["0 1 * * *", "0 19 * * *", "7,22,37,52 * * * *"]
       },
       "observability": {
         "enabled": true
@@ -133,7 +134,7 @@
         }
       ],
       "triggers": {
-        "crons": ["0 1 * * *", "0 19 * * *"]
+        "crons": ["0 1 * * *", "0 19 * * *", "7,22,37,52 * * * *"]
       },
       "routes": [
         { "pattern": "app.condola.app", "custom_domain": true }

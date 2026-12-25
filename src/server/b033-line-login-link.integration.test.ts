@@ -1,3 +1,4 @@
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
@@ -15,7 +16,7 @@ import { totpCode } from "./totp";
 import { lineHash, type LinePersona } from "./line/login-token";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE, LINE_PKCE_COOKIE } from "./line/login-routes";
 import { createLineCodeExchange } from "./line/oauth-exchange";
-import { randomProof } from "./line/login-link";
+import { callbackLineLogin, randomProof } from "./line/login-link";
 import { dispatchLinePush, type LinePush } from "./line/quota";
 import { createCapturedLineTransport } from "./line/transport";
 import { GET as vendorAccount } from "../app/api/vendor-account/route";
@@ -33,6 +34,7 @@ import { DELETE as revoke } from "../app/api/line/identity/route";
 import { GET as tenantEntry } from "../app/(line)/t/liff/route";
 import { GET as ownerEntry } from "../app/(line)/o/liff/route";
 import { GET as vendorEntry } from "../app/(line)/v/liff/route";
+import { shownTerms } from "./shown-terms";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const origin = "https://app.condola.app", secret = "local-login-secret", pepper = "local-identity-pepper";
@@ -64,12 +66,18 @@ async function enabled(persona: LinePersona, on = true) {
  await db.query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({ enabled: on, allowed_org_ids: [ORG_ID] })]);
  await db.query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object($2::text,$3::boolean) WHERE id=$1", [ORG_ID, key, on]);
 }
-async function invite(options: { expired?: boolean; user?: boolean; persona?: "tenant" | "owner" } = {}) {
+/** `user: false`: the contact has no account yet. `of`: another tenant than the usual one. */
+async function invite(options: { expired?: boolean; user?: boolean; persona?: "tenant" | "owner"; of?: string } = {}) {
  const token = randomProof(), id = randomUUID(), persona = options.persona ?? "tenant";
  let cid = contact, lid: string | null = lease;
  if (persona === "owner") { cid = (await db.query("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.owner])).rows[0].id; lid = null; }
+ if (options.of) {
+  const other = (await db.query("SELECT c.id,p.lease_id FROM contacts c JOIN lease_parties p ON p.contact_id=c.id AND p.role='primary' WHERE c.org_id=$1 AND c.user_id=$2", [ORG_ID, options.of])).rows[0];
+  cid = other.id; lid = other.lease_id;
+  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [cid]);
+ }
  if (options.user === false) {
-  await db.query("UPDATE contacts SET user_id=NULL,email='new-invite@local.test' WHERE id=$1", [cid]);
+  await db.query("UPDATE contacts SET user_id=NULL,email=$2 WHERE id=$1", [cid, options.of ? "second-invite@local.test" : "new-invite@local.test"]);
  }
  const email = (await db.query("SELECT email FROM contacts WHERE id=$1", [cid])).rows[0].email;
  await db.query("UPDATE invitations SET status='revoked' WHERE contact_id=$1 AND status='pending'", [cid]);
@@ -84,7 +92,16 @@ async function inviteFlow(options: Parameters<typeof invite>[0] = {}) {
  const i = await invite(options); const f = await flow({ purpose: "invite", inviteToken: i.token }); return { ...i, flow: f.flow as string };
 }
 async function acceptFlow(handle: string, fields: Record<string, unknown> = {}, token?: string) {
- return accept(req("/api/line/invites/accept", { flow: handle, idToken: jwt(), password: DEMO_PASSWORD, consentTextKey: "line.binding.v1", ...fields }, { session: token }));
+ return accept(req("/api/line/invites/accept", { flow: handle, idToken: jwt(), consentTextKey: "line.binding.v1", portalConsent: "true", shownTerms: await shownTerms(), ...fields }, { session: token }));
+}
+/** Somebody with an account joins with LINE and the code from the mail of that account. */
+async function mailedFlow() {
+ const f = await inviteFlow(), mails: string[] = [];
+ await parsed(await session(req("/api/line/session", { flow: f.flow, idToken: jwt() })));
+ await db.query("UPDATE app.plt59_email_codes SET sent_at=sent_at-interval '2 minutes'");
+ const { accept: send } = createLineHandlers({ sendJoinMail: async message => { mails.push(message.text); return { ok: true, messageId: "local", provider: "cloudflare" }; } });
+ await parsed(await send(req("/api/line/invites/accept", { flow: f.flow, emailAction: "send" })));
+ return { ...f, emailCode: /(\d{6})/.exec(mails[0])![1] };
 }
 function sessionCookie(res: Response) { return /condola_session=([^;,]+)/.exec(res.headers.get("set-cookie") ?? "")?.[1]; }
 async function steppedSession(user: string, remember: boolean, requestMeta: typeof meta) {
@@ -114,6 +131,9 @@ test.beforeEach(async () => {
  await db.query("UPDATE platform_settings SET value=$1 WHERE key='line_platform'", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
  await db.query("UPDATE organizations SET feature_flags=feature_flags || '{\"line_platform\":true}'::jsonb WHERE id=$1", [ORG_ID]);
  for (const p of ["tenant", "owner", "vendor"] as const) await enabled(p);
+ await db.query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID], expires_at: "2099-01-01T00:00:00Z" })]);
+ await db.query("UPDATE organizations SET feature_flags=feature_flags || '{\"plt59_line_join\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+ process.env.ESIGN_EMAIL_SECRET = randomBytes(32).toString("hex");
  channel = (await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
  await db.query("SELECT app.b033_liff_configure($1,'local-tenant','local-vendor','local-owner')", [channel]);
  await db.query("UPDATE line_channels SET login_channel_id='local-login',login_channel_secret_ref='local-ref' WHERE id=$1", [channel]);
@@ -124,7 +144,7 @@ test.beforeEach(async () => {
  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [contact]);
 });
 test.after(async () => { globalThis.fetch = originalFetch; await db?.end(); await clone?.cleanup();
- for (const key of ["DEMO_MODE", "ID_DOC_ENCRYPTION_KEY", "LINE_PLATFORM_ENABLED", "LINE_CHANNEL_SECRETS"]) {
+ for (const key of ["DEMO_MODE", "ID_DOC_ENCRYPTION_KEY", "LINE_PLATFORM_ENABLED", "LINE_CHANNEL_SECRETS", "ESIGN_EMAIL_SECRET"]) {
   if (previousEnv[key] === undefined) delete process.env[key]; else process.env[key] = previousEnv[key];
  }
 });
@@ -144,7 +164,7 @@ test("invalid/missing flow or browser proof creates nothing", async () => {
  assert.deepEqual(await identityCounts(), before); await unconsumed(f.id);
 });
 test("invite acceptance atomically links, consumes, preserves consent and creates existing cookie session", async () => {
- const f = await inviteFlow(); const res = await acceptFlow(f.flow); const value = await parsed(res);
+ const f = await inviteFlow({ user: false }); const res = await acceptFlow(f.flow); const value = await parsed(res);
  assert.ok(value.linkId); assert.ok(sessionCookie(res)); assert.equal(value.next, "/t");
  assert.deepEqual(await identityCounts(), { identities: 1, sessions: 1, links: 1 });
  const link = (await db.query("SELECT * FROM line_account_links WHERE id=$1", [value.linkId])).rows[0];
@@ -157,19 +177,24 @@ test("invite acceptance atomically links, consumes, preserves consent and create
 });
 test("new invited account reuses portal provisioning within the transaction", async () => {
  const f = await inviteFlow({ user: false }); await parsed(await acceptFlow(f.flow, { password: "ValidLocalPass903" }));
+ // Spec-Change: PLT-59-AC10, joining with LINE never asks for a password and never sets one.
+ assert.equal((await db.query("SELECT encrypted_password FROM auth.users WHERE email='new-invite@local.test'")).rows[0].encrypted_password, null);
  assert.equal((await db.query("SELECT count(*)::int n FROM auth.users WHERE email='new-invite@local.test'")).rows[0].n, 1);
 });
-test("existing account always requires its password and never adopts LINE email/name", async () => {
+// Spec-Change: PLT-59-AC10, joining with LINE never asks for a password and never sets one.
+test("existing account always requires the code from its mail and never adopts LINE email/name", async () => {
  const f = await inviteFlow(), before = await identityCounts();
  await parsed(await acceptFlow(f.flow, { password: "WrongPass903", idToken: jwt({ email: "yawen.zhang@tenant.demo", name: "untrusted" }) }), 401);
  await parsed(await acceptFlow(f.flow, { password: "" }), 401);
+ assert.deepEqual(await parsed(await acceptFlow(f.flow, { password: DEMO_PASSWORD }), 401), { error: "email_code_required" });
  assert.deepEqual(await identityCounts(), before); await unconsumed(f.id);
 });
-test("existing-account 2FA is mandatory including when the password is correct", async () => {
+// Spec-Change: PLT-59-AC10, joining with LINE never asks for a password and never sets one.
+test("existing-account 2FA is mandatory including when the code from the mail is correct", async () => {
  const factor = "JBSWY3DPEHPK3PXP";
  await db.query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2) ON CONFLICT(user_id) DO UPDATE SET enabled=true,totp_secret=$2", [USERS.tenant, factor]);
- const f = await inviteFlow(); await parsed(await acceptFlow(f.flow), 401); await unconsumed(f.id);
- await parsed(await acceptFlow(f.flow, { secondFactor: totpCode(factor) }));
+ const f = await mailedFlow(), { emailCode } = f; await parsed(await acceptFlow(f.flow, { emailCode }), 401); await unconsumed(f.id);
+ await parsed(await acceptFlow(f.flow, { emailCode, secondFactor: totpCode(factor) }));
 });
 test("PLT-34 LINE sign-in and the web share one count of second-step codes per person", async () => {
  const factor = "JBSWY3DPEHPK3PXP", bound = await bindPersona("tenant");
@@ -191,6 +216,76 @@ test("PLT-34 LINE sign-in and the web share one count of second-step codes per p
  await parsed(done); assert.ok(sessionCookie(done));
  assert.equal(await count(), 0);
 });
+// Where a pooler lends its connections per transaction, a request that holds one and waits for a second can wait forever.
+async function mostConnections(work: () => Promise<Response>, status = 200) {
+ const { connect } = Client.prototype;
+ let open = 0, top = 0;
+ Client.prototype.connect = function (this: Client) { top = Math.max(top, ++open); this.once("end", () => { open -= 1; }); return (connect as () => Promise<unknown>).call(this); } as typeof connect;
+ try { await parsed(await work(), status); } finally { Client.prototype.connect = connect; }
+ return top;
+}
+test("PLT-34 a LINE sign-in or join with a code holds one database connection at a time", async () => {
+ const factor = "JBSWY3DPEHPK3PXP";
+ await bindPersona("tenant");
+ await db.query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2) ON CONFLICT(user_id) DO UPDATE SET enabled=true,totp_secret=$2", [USERS.tenant, factor]);
+ const wrong = String((Number(totpCode(factor)) + 500000) % 1000000).padStart(6, "0");
+ for (const [code, status] of [[wrong, 401], [totpCode(factor), 200]] as const) {
+  browser = randomProof(); csrf = randomProof();
+  const login = await flow();
+  assert.equal(await mostConnections(() => session(req("/api/line/session", { flow: login.flow, idToken: jwt(), secondFactor: code })), status), 1);
+  const invite = await mailedFlow();
+  assert.equal(await mostConnections(() => acceptFlow(invite.flow, { emailCode: invite.emailCode, secondFactor: code }), status), 1);
+ }
+});
+test("PLT-34 the extra confirmation of somebody signed in holds one database connection at a time", async () => {
+ const factor = "JBSWY3DPEHPK3PXP";
+ const token = await createSession(USERS.tenant, false, meta);
+ await db.query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2) ON CONFLICT(user_id) DO UPDATE SET enabled=true,totp_secret=$2", [USERS.tenant, factor]);
+ const confirmed = async () => (await db.query("SELECT count(*)::int n FROM app.b033_line_stepups r JOIN auth_sessions s ON s.id=r.session_id WHERE s.token_hash=$1", [lineHash(token)])).rows[0].n;
+ const counted = async () => (await db.query("SELECT attempts FROM app.b033_line_limits WHERE key_hash=$1", [secondStepKey(USERS.tenant, "2fa")])).rows[0]?.attempts;
+ const step = (secondFactor: string) => reauth(req("/api/line/reauth", { orgId: ORG_ID, persona: "tenant", password: DEMO_PASSWORD, secondFactor }, { session: token }));
+ const wrong = String((Number(totpCode(factor)) + 500000) % 1000000).padStart(6, "0");
+ assert.equal(await mostConnections(() => step(wrong), 401), 1);
+ assert.equal(await counted(), 1); assert.equal(await confirmed(), 0);
+ assert.equal(await mostConnections(() => step(totpCode(factor))), 1);
+ assert.equal(await counted(), 0); assert.equal(await confirmed(), 1);
+});
+test("PLT-34 LINE's callback takes no authenticator code, not even a right one", async () => {
+ const factor = "JBSWY3DPEHPK3PXP";
+ await bindPersona("tenant");
+ await db.query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2) ON CONFLICT(user_id) DO UPDATE SET enabled=true,totp_secret=$2", [USERS.tenant, factor]);
+ const sessions = async () => (await db.query("SELECT (SELECT count(*)::int FROM auth_sessions) web, (SELECT count(*)::int FROM app.b033_line_sessions) line")).rows[0];
+ const before = await sessions();
+ // Starts a sign-in up to LINE's answer. The identity LINE confirms is the right one, so only the second step is missing.
+ const answered = async () => {
+  browser = randomProof(); csrf = randomProof();
+  const f = await flow(), started = await start(req(`/api/line/login/start?flow=${f.flow}`));
+  const url = new URL(started.headers.get("location")!), state = url.searchParams.get("state")!;
+  const verifier = new RegExp(`${LINE_PKCE_COOKIE}=([^;,]+)`).exec(started.headers.get("set-cookie")!)![1];
+  const spent = { times: 0 };
+  const resolveSecret = async () => ({ secret, identityPepper: pepper, destination: "local-bot" });
+  const exchangeCode = async () => { spent.times += 1; return jwt({ nonce: url.searchParams.get("nonce") }); };
+  return { flow: f.flow as string, state, verifier, spent, resolveSecret, exchangeCode };
+ };
+ // Through the address, beside LINE's own parameters.
+ const a = await answered(), code = totpCode(factor);
+ const res = await createLineHandlers(a).callback(req(`/api/line/login/callback?state=${a.state}&code=local-code&secondFactor=${code}`, undefined,
+  { cookies: `${LINE_FLOW_COOKIE}=${a.flow}; ${LINE_PKCE_COOKIE}=${a.verifier}; secondFactor=${code}` }));
+ assert.equal((await parsed(res, 401)).error, "reauth_required");
+ assert.equal(sessionCookie(res), undefined); assert.equal(a.spent.times, 1);
+ // Handed straight to the function behind it, as a later caller might. LINE's one-time code is spent once, so the step did not run twice.
+ const b = await answered();
+ await assert.rejects(callbackLineLogin({ flow: b.flow, state: b.state, code: "local-code", verifier: b.verifier, origin }, { browser, csrf },
+  b.resolveSecret, b.exchangeCode, meta, { secondFactor: totpCode(factor) }), { status: 401, code: "reauth_required" });
+ assert.equal(b.spent.times, 1);
+ assert.deepEqual(await sessions(), before);
+ assert.equal((await db.query("SELECT 1 FROM app.b033_line_limits WHERE key_hash=$1", [secondStepKey(USERS.tenant, "2fa")])).rowCount, 0);
+ // The same person and the same kind of code do sign in where a code belongs.
+ browser = randomProof(); csrf = randomProof();
+ const login = await flow();
+ const done = await session(req("/api/line/session", { flow: login.flow, idToken: jwt(), secondFactor: totpCode(factor) }));
+ await parsed(done); assert.ok(sessionCookie(done));
+});
 test("PLT-34 one count per person covers LINE sign-in, joining by LINE and the web", async () => {
  const factor = "JBSWY3DPEHPK3PXP";
  await bindPersona("tenant");
@@ -201,7 +296,7 @@ test("PLT-34 one count per person covers LINE sign-in, joining by LINE and the w
   const f = await flow();
   return session(req("/api/line/session", { flow: f.flow, idToken: jwt(), secondFactor }));
  };
- const join = async (secondFactor: string) => { const f = await inviteFlow(); return acceptFlow(f.flow, { secondFactor }); };
+ const join = async (secondFactor: string) => { const f = await mailedFlow(); return acceptFlow(f.flow, { emailCode: f.emailCode, secondFactor }); };
  const web = async (code: string) => {
   const opened = await signIn("yawen.zhang@tenant.demo", DEMO_PASSWORD, false, { ua: randomUUID(), ip: null });
   assert.ok("step" in opened && opened.step === "2fa", JSON.stringify(opened));
@@ -219,13 +314,14 @@ test("PLT-34 one count per person covers LINE sign-in, joining by LINE and the w
  await db.query("UPDATE app.b033_line_limits SET reset_at=now() WHERE key_hash=$1", [secondStepKey(USERS.tenant, "2fa")]);
  assert.equal((await web(totpCode(factor))).ok, true);
 });
-test("organization-required MFA with no enrollment refuses login", async () => {
+// Spec-Change: PLT-76-AC13 — a company asks only its colleagues for a second step, and those are refused before it now.
+test("a colleague of a company that asks for a second step is refused, and nothing is used up", async () => {
  await db.query("UPDATE organizations SET settings=settings || '{\"require_2fa\":true}' WHERE id=$1", [ORG_ID]);
  await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance','active')", [ORG_ID, USERS.tenant]);
- const f = await inviteFlow(); await parsed(await acceptFlow(f.flow), 401); await unconsumed(f.id);
+ const f = await mailedFlow(); assert.equal((await parsed(await acceptFlow(f.flow, { emailCode: f.emailCode }), 409)).error, "staff_account"); await unconsumed(f.id);
 });
 for (const mode of ["expired invite", "consumed flow", "expired flow", "conflict"] as const) test(`${mode} aborts invite and all identity/session/link effects`, async () => {
- const f = await inviteFlow();
+ const f = await inviteFlow({ user: false });
  if (mode === "expired invite") await db.query("UPDATE invitations SET expires_at=now()-interval '1 minute' WHERE id=$1", [f.id]);
  if (mode === "consumed flow") await db.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE flow_hash=$1", [lineHash(f.flow)]);
  if (mode === "expired flow") await db.query("UPDATE app.b033_line_flows SET expires_at=now()-interval '1 minute' WHERE flow_hash=$1", [lineHash(f.flow)]);
@@ -237,19 +333,19 @@ test("late session failure rolls back invite, new provisioning, consent, identit
  const f = await inviteFlow({ user: false }), before = await identityCounts();
  await db.query(`CREATE FUNCTION public.b033_test_fail_session() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'forced'; END $$;
  CREATE TRIGGER b033_test_fail_session BEFORE INSERT ON auth_sessions FOR EACH ROW EXECUTE FUNCTION public.b033_test_fail_session()`);
- try { await parsed(await acceptFlow(f.flow, { password: "ValidLocalPass903" }), 503); }
+ try { await parsed(await acceptFlow(f.flow), 503); }
  finally { await db.query("DROP TRIGGER b033_test_fail_session ON auth_sessions; DROP FUNCTION public.b033_test_fail_session()"); }
  assert.deepEqual(await identityCounts(), before); await unconsumed(f.id);
  assert.equal((await db.query("SELECT count(*)::int n FROM auth.users WHERE email='new-invite@local.test'")).rows[0].n, 0);
 });
 test("two separate connections accepting concurrently produce one identity, one session and one link", async () => {
- const f = await inviteFlow();
+ const f = await inviteFlow({ user: false });
  const results = await Promise.all([acceptFlow(f.flow), acceptFlow(f.flow)]);
  assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
  assert.deepEqual(await identityCounts(), { identities: 1, sessions: 1, links: 1 });
 });
 test("LIFF entry and invite/QR reserve share identity and reuse the same browser Condola session", async () => {
- const f = await inviteFlow(), accepted = await acceptFlow(f.flow); await parsed(accepted); const token = sessionCookie(accepted)!;
+ const f = await inviteFlow({ user: false }), accepted = await acceptFlow(f.flow); await parsed(accepted); const token = sessionCookie(accepted)!;
  const next = await flow();
  const res = await session(req("/api/line/session", { flow: next.flow, idToken: jwt() }, { session: token }));
  await parsed(res); assert.equal(sessionCookie(res), token);
@@ -279,7 +375,7 @@ test("foreign contact and cross-org attempts give non-leaking 404", async () => 
  await parsed(await flows(req("/api/line/flows", { purpose: "bind", orgId: ORG2_ID, contactId: contact, persona: "tenant" }, { session: token })), 404);
 });
 test("bind requires recent Condola credentials and rejects a LINE-issued session as reauthentication", async () => {
- const f = await inviteFlow(), res = await acceptFlow(f.flow); await parsed(res);
+ const f = await inviteFlow({ user: false }), res = await acceptFlow(f.flow); await parsed(res);
  await parsed(await flows(req("/api/line/flows", { purpose: "bind", orgId: ORG_ID, contactId: contact, persona: "tenant" }, { session: sessionCookie(res) })), 401);
 });
 for (const persona of ["tenant", "owner", "vendor"] as const) {
@@ -344,10 +440,11 @@ test("OAuth nonce and PKCE mismatch never create a session and shipped exchange 
   { cookies: `${LINE_FLOW_COOKIE}=${f.flow}; ${LINE_PKCE_COOKIE}=wrong` })), 401);
  assert.deepEqual(await identityCounts(), { identities: 0, sessions: 0, links: 0 });
 });
-test("attempts survive failed business transactions and stop credential guessing", async () => {
- const f = await inviteFlow();
- for (let i = 0; i < 5; i++) await parsed(await acceptFlow(f.flow, { password: "WrongPass903" }), 401);
- await parsed(await acceptFlow(f.flow), 429); await unconsumed(f.id);
+// Spec-Change: PLT-59-AC10, a join with LINE has the code from the mail to guess, and no password.
+test("attempts survive failed business transactions and stop guessing", async () => {
+ const f = await mailedFlow(), wrong = f.emailCode === "000000" ? "111111" : "000000";
+ for (let i = 0; i < 5; i++) await parsed(await acceptFlow(f.flow, { emailCode: wrong }), i < 4 ? 401 : 429);
+ await parsed(await acceptFlow(f.flow, { emailCode: f.emailCode }), 429); await unconsumed(f.id);
 });
 test("return path rejects outside-portal redirects", async () => {
  await parsed(await flows(req("/api/line/flows", { purpose: "login", orgId: ORG_ID, persona: "tenant", returnPath: "//evil.test" })), 400);
@@ -376,9 +473,11 @@ test("owner invite derives persona on the server despite tenant/client scope hin
  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [i.contact]);
  const f = await flow({ purpose: "invite", inviteToken: i.token, persona: "tenant", orgId: ORG2_ID, contactId: contact });
  assert.match(f.liffUrl, /^\/o\/liff/);
- const res = await acceptFlow(f.flow); const result = await parsed(res);
- assert.equal(result.next, "/o/statements");
- assert.equal((await db.query("SELECT persona FROM line_account_links WHERE id=$1", [result.linkId])).rows[0].persona, "owner");
+ // Spec-Change: PLT-59-AC10, joining with LINE never asks for a password and never sets one.
+ // Spec-Change: PLT-74-AC2, an owner joins with LINE like a tenant: this address has an account, so its code comes first.
+ assert.equal((await parsed(await acceptFlow(f.flow), 401)).error, "email_code_required");
+ assert.equal((await db.query("SELECT persona FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(f.flow)])).rows[0].persona, "owner");
+ assert.equal((await db.query("SELECT count(*)::int n FROM line_account_links WHERE contact_id=$1", [i.contact])).rows[0].n, 0); await unconsumed(i.id);
 });
 async function bindPersona(persona: LinePersona) {
  let cid = contact, user = USERS.tenant as string;
@@ -441,19 +540,20 @@ test("identity revoke refuses an unusable recovery email and preserves all links
  assert.deepEqual(await snapshot(), before);
 });
 test("existing signed-in different account aborts the whole invite", async () => {
- const f = await inviteFlow(); const token = await steppedSession(USERS.tenant2, false, meta), before = await identityCounts();
- await parsed(await acceptFlow(f.flow, {}, token), 409); await unconsumed(f.id); assert.deepEqual(await identityCounts(), before);
+ const f = await mailedFlow(); const token = await steppedSession(USERS.tenant2, false, meta), before = await identityCounts();
+ await parsed(await acceptFlow(f.flow, { emailCode: f.emailCode }, token), 409); await unconsumed(f.id); assert.deepEqual(await identityCounts(), before);
 });
 test("missing consent and shared invite attempt lock are enforced", async () => {
  const f = await inviteFlow(); await parsed(await acceptFlow(f.flow, { consentTextKey: "" }), 403);
  await db.query("INSERT INTO portal_invite_attempts(ip,failed_count,locked_until) VALUES($1,5,now()+interval '15 minutes')", [`token:${lineHash(f.token)}`]);
  await parsed(await acceptFlow(f.flow), 429); await unconsumed(f.id);
 });
+// Spec-Change: PLT-59-AC10, an address typed into the card is not looked at: the answer is the company's sentence.
 test("new accounts cannot treat an unverified collected email as a recovered identity", async () => {
  const f = await inviteFlow({ user: false });
  await db.query("UPDATE invitations SET email=NULL WHERE id=$1", [f.id]);
  await db.query("UPDATE contacts SET email=NULL WHERE id=$1", [contact]);
- await parsed(await acceptFlow(f.flow, { email: "unverified@local.test", password: "ValidLocalPass903" }), 401); await unconsumed(f.id);
+ await parsed(await acceptFlow(f.flow, { email: "unverified@local.test", password: "ValidLocalPass903" }), 409); await unconsumed(f.id);
 });
 test("unverified changed LIFF configuration fails closed before flow writes", async () => {
  await db.query("SELECT app.b033_liff_configure($1,'changed','local-vendor','local-owner')", [channel]);
@@ -462,16 +562,15 @@ test("unverified changed LIFF configuration fails closed before flow writes", as
 });
 
 test("separate flows racing for the same invitation accept exactly once", async () => {
- const first = await inviteFlow(); const second = await flow({ purpose: "invite", inviteToken: first.token });
+ const first = await inviteFlow({ user: false }); const second = await flow({ purpose: "invite", inviteToken: first.token });
  const results = await Promise.all([acceptFlow(first.flow), acceptFlow(second.flow)]);
  assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
  assert.deepEqual(await identityCounts(), { identities: 1, sessions: 1, links: 1 });
  assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_line_flows WHERE consumed_at IS NOT NULL")).rows[0].n, 1);
 });
 test("provider identity belonging to another account aborts a second invitation", async () => {
- const first = await inviteFlow(); await parsed(await acceptFlow(first.flow));
- const second = await inviteFlow({ persona: "owner" });
- await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [second.contact]);
+ const first = await inviteFlow({ user: false }); await parsed(await acceptFlow(first.flow));
+ const second = await inviteFlow({ user: false, of: USERS.tenant2 });
  const before = await identityCounts();
  const denied = await parsed(await acceptFlow(second.flow), 409);
  assert.equal(denied.error, "identity_conflict");
@@ -562,7 +661,7 @@ async function removeSeedConsent(userId: string) {
  finally { await db.query("SET session_replication_role=origin"); }
 }
 for (const evidence of ["missing", "stale", "current", "new account"] as const) test(`invite ${evidence} legal consent is never implicitly recorded`, async () => {
- const f = await inviteFlow({ user: evidence !== "new account" });
+ const f = evidence === "new account" ? await inviteFlow({ user: false }) : await mailedFlow();
  if (evidence === "missing") await removeSeedConsent(USERS.tenant);
  if (evidence === "stale") {
   await removeSeedConsent(USERS.tenant);
@@ -570,17 +669,13 @@ for (const evidence of ["missing", "stale", "current", "new account"] as const) 
  }
  const consentBefore = (await db.query("SELECT * FROM consents ORDER BY id")).rows;
  const metadataBefore = (await db.query("SELECT raw_app_meta_data,raw_user_meta_data FROM auth.users WHERE id=$1", [USERS.tenant])).rows;
- const res = await acceptFlow(f.flow, { password: evidence === "new account" ? "ValidLocalPass903" : DEMO_PASSWORD });
- const result = await parsed(res);
- assert.ok(sessionCookie(res));
- assert.equal(result.next, evidence === "current" ? "/t" : "/consent/portal?next=%2Ft");
+ // Spec-Change: PLT-59-AC10, joining with LINE never asks for a password and never sets one.
+ // Both ways of joining with LINE carry the tick for the terms. Without it nobody joins, and nothing is recorded.
+ const before = await identityCounts();
+ assert.deepEqual(await parsed(await acceptFlow(f.flow, { portalConsent: undefined, ...("emailCode" in f ? { emailCode: f.emailCode } : {}) }), 403), { error: "consent_required" });
+ assert.deepEqual(await identityCounts(), before); await unconsumed(f.id);
  assert.deepEqual((await db.query("SELECT * FROM consents ORDER BY id")).rows, consentBefore);
- if (evidence === "new account") {
-  const created = (await db.query("SELECT raw_app_meta_data,raw_user_meta_data FROM auth.users WHERE email='new-invite@local.test'")).rows[0];
-  assert.equal(created.raw_app_meta_data?.consent, undefined);
-  assert.equal(created.raw_user_meta_data?.terms_accepted_at, undefined);
- }
-
+ assert.equal((await db.query("SELECT count(*)::int n FROM auth.users WHERE email='new-invite@local.test'")).rows[0].n, 0);
  assert.deepEqual((await db.query("SELECT raw_app_meta_data,raw_user_meta_data FROM auth.users WHERE id=$1", [USERS.tenant])).rows, metadataBefore);
 });
 async function reassignVendor(cid: string) {
@@ -604,7 +699,7 @@ async function pushFor(bound: { cid: string; linkId: string }, persona: Exclude<
  await db.query("UPDATE line_account_links SET is_friend=true WHERE id=$1", [bound.linkId]);
  const notification = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
   VALUES($1,$2,$3,'local-test','en') RETURNING id`, [ORG_ID, bound.cid,
-  persona === 'vendor' ? 'vendor_time_confirmed' : 'ticket_status'])).rows[0].id;
+  persona === 'vendor' ? 'vendor_time_confirmed' : 'visit_proposed'])).rows[0].id;
  return { orgId: ORG_ID, notificationId: notification, claimId: randomUUID(), channelId: channel,
   persona, to: sub, identityPepper: pepper, messages: [{ type: "text", text: "local test" }] };
 }
@@ -732,7 +827,7 @@ test("step-up admission survives incorrect passwords and rejects CSRF before cre
 });
 
 for (const persona of ["tenant", "owner"] as const) test(`web OAuth invite: callback verifies via mocked LINE token endpoint, bootstrap shows verified, accept without idToken links and signs in (${persona})`, async () => {
- const i = await invite({ persona });
+ const i = await invite({ persona, user: false });
  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [i.contact]);
  const f = await flow({ purpose: "invite", inviteToken: i.token });
  const started = await start(req(`/api/line/login/start?flow=${f.flow}`));
@@ -760,11 +855,13 @@ for (const persona of ["tenant", "owner"] as const) test(`web OAuth invite: call
  const boot = await entries[persona](req(`/${seg}/liff?flow=${f.flow}`));
  assert.equal(boot.status, 200, await boot.clone().text()); const html = await boot.text();
  const config = JSON.parse(/id="line-bootstrap">(.*?)<\/script>/.exec(html)![1]);
- assert.equal(config.verified, true); assert.equal(config.purpose, "invite"); assert.ok(html.includes('id="line-confirm"'));
- const res = await accept(req("/api/line/invites/accept", { flow: f.flow, password: DEMO_PASSWORD, consentTextKey: "line.binding.v1" }));
+ assert.equal(config.verified, true); assert.equal(config.purpose, "invite");
+ // Spec-Change: PLT-59-AC10, joining with LINE never asks for a password and never sets one.
+ assert.ok(html.includes('id="line-confirm"')); assert.ok(!html.includes('name="password"'));
+ const res = await accept(req("/api/line/invites/accept", { flow: f.flow, consentTextKey: "line.binding.v1", portalConsent: "true", shownTerms: await shownTerms() }));
+ // Spec-Change: PLT-74-AC2, an owner joins with LINE like a tenant, and lands on the owner's pages.
  const value = await parsed(res);
- const next = persona === "tenant" ? ["/t", "/consent/portal?next=%2Ft"] : ["/o/statements", "/consent/portal?next=%2Fo%2Fstatements"];
- assert.ok(next.includes(value.next), value.next); assert.ok(sessionCookie(res));
+ assert.equal(value.next, persona === "tenant" ? "/t" : "/o/statements"); assert.ok(sessionCookie(res));
  const linkRows = (await db.query("SELECT status FROM line_account_links WHERE contact_id=$1 AND persona=$2", [i.contact, persona])).rows;
  assert.equal(linkRows.length, 1); assert.equal(linkRows[0].status, "linked");
  assert.equal((await db.query("SELECT status FROM invitations WHERE id=$1", [i.id])).rows[0].status, "accepted");

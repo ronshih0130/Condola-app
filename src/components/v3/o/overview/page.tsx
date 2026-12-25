@@ -4,6 +4,7 @@ import type { OwnerUnits } from "../../../../server/b092-owner-units";
 import type { Session } from "../../../../server/types";
 import { OwnerOverviewError, OwnerOverviewNoPerm, OwnerOverviewView, OwnerSummaryLink } from "../../owner/overview";
 import { OwnerUnitsView } from "../../owner/units";
+import { OwnerSettlementCard } from "../../topup/entry";
 import { NotificationContextLine, NotificationStyles } from "../../notifications/notifications";
 import { fromNotification, readNotificationContext } from "../../../../lib/notification-context";
 import { isUuid } from "../../../../server/repair-rules";
@@ -26,6 +27,7 @@ export async function OwnerOverviewPage({ session, params = {} }: { session: Ses
     <OwnerOverviewView units={result.units} money={result.money} locale={session.locale} calendar={session.calendar} />
     {/* OWN-33-AC1: 「我的物件」 (RO-UNITS, with the RO-UNIT panel links) below the O-OVW cards. */}
     <OwnerUnitsView result={{ state: "ready", rows: result.units }} locale={session.locale} calendar={session.calendar} anchorProperty={anchor} />
+    <OwnerSettlementCard session={session} />
   </>;
 }
 

@@ -7,7 +7,8 @@ import { RepairThread } from "@/components/repair-thread";
 import { ErrorBanner, statusClass, statusKey } from "@/components/ui";
 import { REPAIR_CAT_KEY } from "@/lib/repair-labels";
 import { selectedLease } from "@/lib/tenant-lease";
-import { tenantNotificationScope } from "@/components/v3/notifications/tenant-landing";
+import { openLeaseCompany } from "@/lib/lease-open";
+import { openRepairLease, tenantNotificationScope } from "@/components/v3/notifications/tenant-landing";
 import { actionCancelRepair, actionTicket } from "@/server/actions";
 import { isUuid } from "@/server/repair-rules";
 import { tenantRepairs, ticketDetail } from "@/server/queries";
@@ -38,6 +39,7 @@ export default async function RepairPage({
   // PLT-78-AC4: a link from the LINE group is about that group's lease, also for a tenant with several. It never uses the picker's.
   const asked: RepairParams = scope?.state === "none" ? await searchParams : {};
   const helper = asked.new === "helper" || asked.view === "list" || asked.id ? await helperLink(current, asked) : null;
+  if (scope?.state === "none" && !helper) await openRepairLease(current, asked.id);
   const { session, lease } = scope?.state === "ok" ? { session: current, lease: scope.lease }
     : helper?.lease ? { session: current, lease: helper.lease } : await selectedLease(current);
   const t = makeT(session.locale);
@@ -46,6 +48,7 @@ export default async function RepairPage({
   // B-090 slice 3, RT-REPAIR read part (TEN-56-AC4/AC5): under brand_v3 the list cards or the own repair's progress,
   // with today's 新增報修 form, cancel control and thread. brand_v3 OFF: the page below, unchanged.
   if (v3) {
+    if (!helper?.lease) openLeaseCompany(session, lease, "/t/repair");
     return <TenantRepairV3Route session={session} leaseId={lease.lease_id} company={lease.firm_name} params={params} {...(helper ? { helper } : {})}
       actions={{ ticket: actionTicket, cancel: actionCancelRepair }} />;
   }

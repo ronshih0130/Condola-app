@@ -1,7 +1,9 @@
 import { redirect } from "next/navigation";
 import { PartnerConsentScreen } from "@/components/partner-consent-form";
+import { GateV4 } from "@/components/v4/gate";
 import { actionSignOut } from "@/server/auth-actions";
 import { actionAcceptReconsent } from "@/server/consent-actions";
+import { pageBrandV4 } from "@/server/brand-v4";
 import { consentCoversCurrent } from "@/server/consent";
 import { readPartnerState } from "@/server/partner-consent";
 import { roleHome } from "@/server/perms";
@@ -18,7 +20,8 @@ export default async function PartnerConsentPage({
   const state = session.partnerConsent ?? await readPartnerState(session);
   if (!state.active || !state.required) redirect("/m");
   const params = await searchParams;
-  return (
+  const v4 = await pageBrandV4(session.orgId);
+  const screen = (
     <PartnerConsentScreen
       locale={session.locale}
       documents={state.admin ? state.documents : []}
@@ -27,6 +30,8 @@ export default async function PartnerConsentPage({
       action={actionAcceptReconsent}
       logout={actionSignOut}
       error={params.error}
+      look={v4 ? "v4" : undefined}
     />
   );
+  return v4 ? <GateV4>{screen}</GateV4> : screen;
 }

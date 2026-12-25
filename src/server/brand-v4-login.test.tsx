@@ -61,6 +61,14 @@ test("coming back to the Email form opens it, with the message just above the fi
   assert.equal(open(page({ params: { reset: "1" } })), true);
 });
 
+test("after a reset whose other devices are still signed in, the form is open with that sentence", () => {
+  const html = page({ params: { reset: "devices" } });
+  assert.equal(open(html), true);
+  assert.ok(html.includes('<p class="b4-note warn" role="status">密碼已更新，請用新密碼登入。其他裝置可能仍在登入狀態；登入後按「登出」，所有裝置都會一起登出。</p>'));
+  assert.ok(!page({ params: { reset: "1" } }).includes("其他裝置"));
+  assert.match(readFileSync("src/app/login/page.tsx", "utf8"), /params\.reset === "devices"[^\n]*passwordOtherDevicesCopy\(prefs\.locale\)\.login/);
+});
+
 test("a LINE problem keeps the phone page closed and says so under the title", () => {
   for (const [error, text] of [["line-incomplete", "LINE 登入沒有完成"], ["line-invite", "請打開管理公司傳給你的邀請連結"]]) {
     const html = page({ params: { error }, errorKey: "i_auth_invalid" });
@@ -153,9 +161,14 @@ test("a backup code works with or without the dash, in either case", () => {
 });
 
 test("forgot: the answer never says whether the Email has an account; the limits keep their own", () => {
-  const forgot = (flash: Parameters<typeof ForgotV4>[0]["flash"]) => renderToStaticMarkup(<ForgotV4 locale="zh-TW" flash={flash} action={act} />);
+  const forgot = (flash: Parameters<typeof ForgotV4>[0]["flash"], showLine = true) => renderToStaticMarkup(<ForgotV4 locale="zh-TW" flash={flash} showLine={showLine} action={act} />);
   assert.match(forgot({ sent: false }), /請輸入你的 Email，我們會寄送重設密碼的連結。.*name="email".*寄送重設連結.*回到登入/);
   assert.match(forgot({ sent: true }), /請到信箱收信.*data-testid="forgot-sent">如果這個 Email 有租多啦帳號.*重新寄送重設信/);
+  // PLT-81-AC11: one line for everybody, before and after sending, and none while the sign-in page has no LINE button.
+  for (const flash of [{ sent: false }, { sent: true }, { sent: true, limited: true }]) {
+    assert.doesNotMatch(forgot(flash, false), /LINE|forgot-line/);
+    assert.equal(forgot(flash).split('data-testid="forgot-line">如果你是用 LINE 加入的，請用 LINE 登入。<').length, 2);
+  }
   for (const [flash, id] of [[{ sent: true, withheld: true }, "forgot-withheld"], [{ sent: true, limited: true }, "forgot-limit"]] as const) {
     assert.ok(forgot(flash).includes(id));
     assert.doesNotMatch(forgot(flash), /請到信箱收信|forgot-sent/);

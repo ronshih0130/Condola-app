@@ -1,27 +1,41 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useCallback, useState } from "react";
 import { makeT, type Locale } from "@/i18n";
 import { partnerConsentCopy } from "@/i18n/lanes/partner-consent";
 import type { SelectedPartnerDocument } from "@/server/partner-consent-rules";
 import { PendingSubmit } from "./pending-submit";
 import { partnerConsentReady } from "@/lib/partner-consent-ready";
+import { SHOWN_PRIVACY_FIELD, TERMS_CHANGED, type TermsRefusal } from "@/lib/shown-terms";
+import type { PartnerTextRefusal } from "@/server/partner-consent";
+import { TermsSentence, useShownTerms } from "./shown-terms";
 
 type FieldsProps = {
   locale: Locale;
   documents: readonly SelectedPartnerDocument[];
   checked: boolean;
   authority: boolean;
+  /** The last submit saved nothing: the text is another one now, or the form didn't name it. */
+  changed?: "privacy" | "unknown";
   onChange(value: boolean): void;
   onAuthorityChange(value: boolean): void;
+  /** Brand 4.0 classes and order only; the text, ticks and hidden fields are the same. */
+  look?: "v4";
 };
 
-export function PartnerConsentFields({ locale, documents, checked, authority, onChange, onAuthorityChange }: FieldsProps) {
+export function PartnerConsentFields({ locale, documents, checked, authority, changed, onChange, onAuthorityChange, look }: FieldsProps) {
   const copy = partnerConsentCopy(locale);
   return (
-    <div className="col" data-testid="partner-consent-fields">
+    <div className={look ? "b4-form" : "col"} data-testid="partner-consent-fields">
       <p>{copy.summary}</p>
-      {documents.map((doc) => (
+      {look ? documents.map((doc) => (
+        <dl key={doc.doc_type} className="b4-facts" data-testid={`partner-document-${doc.doc_type}`}>
+          <div><dt>{copy[doc.doc_type]}</dt><dd><a className="b4-lk" href={doc.full_text_url} target="_blank" rel="noopener">{copy.read}</a></dd></div>
+          <div><dt>{copy.version}</dt><dd className="num">{doc.version}</dd></div>
+          <div><dt>{copy.effective}</dt><dd className="num">{doc.effective_date}</dd></div>
+          {doc.fallback ? <div><dt>{copy.fallback}</dt><dd>{doc.locale}</dd></div> : null}
+        </dl>
+      )) : documents.map((doc) => (
         <section key={doc.doc_type} data-testid={`partner-document-${doc.doc_type}`}>
           <h2>{copy[doc.doc_type]}</h2>
           <p>{copy.version}{locale === "zh-TW" ? "：" : ": "}{doc.version} · {copy.effective}{locale === "zh-TW" ? "：" : ": "}{doc.effective_date}</p>
@@ -29,7 +43,11 @@ export function PartnerConsentFields({ locale, documents, checked, authority, on
           <a href={doc.full_text_url} target="_blank" rel="noopener">{copy.read}</a>
         </section>
       ))}
-      <label className="row">
+      <input type="hidden" name={SHOWN_PRIVACY_FIELD} value={documents[0]?.sha256 ?? ""} />
+      {changed && !partnerConsentReady(checked, authority) ? (
+        <TermsSentence className={look ? "b4-err" : "alert bad"} loaded={changed === "unknown"}>{changed === "unknown" ? copy.unnamed : copy.changed}</TermsSentence>
+      ) : null}
+      <label className={look ? "b4-ck" : "row"}>
         <input
           type="checkbox"
           name="partnerConsent"
@@ -40,7 +58,7 @@ export function PartnerConsentFields({ locale, documents, checked, authority, on
         />
         <span>{copy.checkbox}</span>
       </label>
-      <label className="row">
+      <label className={look ? "b4-ck" : "row"}>
         <input
           type="checkbox"
           name="partnerAuthority"
@@ -56,39 +74,46 @@ export function PartnerConsentFields({ locale, documents, checked, authority, on
 }
 
 export function PartnerConsentScreen({
-  locale, documents, admin, name, action, logout, error,
+  locale, documents: served, admin, name, action, logout, error, look,
 }: {
   locale: Locale;
   documents: readonly SelectedPartnerDocument[];
   admin: boolean;
   name: string;
-  action(form: FormData): Promise<void>;
+  action(form: FormData): Promise<PartnerTextRefusal | TermsRefusal | void>;
   logout(): Promise<void>;
   error?: string;
+  /** Brand 4.0 (hub wave6 `s-imp-consent*`): its classes inside the page's own frame. Absent → today's markup. */
+  look?: "v4";
 }) {
   const copy = partnerConsentCopy(locale);
   const [checked, setChecked] = useState(false);
   const [authority, setAuthority] = useState(false);
+  const terms = useShownTerms<PartnerTextRefusal>("", useCallback(() => {
+    setChecked(false);
+    setAuthority(false);
+  }, []));
+  const documents = terms.current?.documents ?? served;
   const ready = partnerConsentReady(checked, authority);
   const available = documents.length === 1 && documents[0].doc_type === "privacy";
   const t = makeT(locale);
-  return (
-    <main className="auth-wrap">
-      <section className="card pad" data-testid={admin ? "partner-consent" : "partner-consent-waiting"}>
-        <h1>{admin ? copy.title : copy.waiting}</h1>
-        {admin && !available ? <p className="alert bad" role="alert">{copy.unavailable}</p> : null}
+  const bad = look ? "b4-err" : "alert bad", body = (
+      <section className={look ? "b4-form" : "card pad"} data-testid={admin ? "partner-consent" : "partner-consent-waiting"}>
+        <h1 className={look ? "b4-h1" : undefined}>{admin ? copy.title : copy.waiting}</h1>
+        {admin && !available ? <p className={bad} role="alert">{copy.unavailable}</p> : null}
         {admin && available ? (
           <form
-            action={action}
-            className="col"
+            ref={terms.ref}
+            action={async (form) => { await terms.send(() => action(form)); }}
+            className={look ? "b4-form" : "col"}
             onSubmit={(event) => { if (!ready) event.preventDefault(); }}
           >
             <input type="hidden" name="partnerConsentPage" value="1" />
-            <PartnerConsentFields locale={locale} documents={documents} checked={checked} authority={authority} onChange={setChecked} onAuthorityChange={setAuthority} />
-            <label className="f" htmlFor="partner-consenter-name">{t("i_name")}</label>
+            <PartnerConsentFields changed={terms.refusal ? "privacy" : error === TERMS_CHANGED || terms.reopened ? "unknown" : undefined} locale={locale} documents={documents} checked={checked} authority={authority} onChange={setChecked} onAuthorityChange={setAuthority} look={look} />
+            <label className={look ? "b4-f" : "f"} htmlFor="partner-consenter-name">{t("i_name")}</label>
             <input
               id="partner-consenter-name"
-              className="inp"
+              className={look ? "b4-inp" : "inp"}
               type="text"
               name="consenterName"
               defaultValue={name}
@@ -99,10 +124,10 @@ export function PartnerConsentScreen({
               aria-describedby={error === "name" ? "partner-consenter-name-error" : undefined}
             />
             {error === "name" ? (
-              <p id="partner-consenter-name-error" className="alert bad" role="alert">{t("i_field_required")}</p>
-            ) : error ? <p className="alert bad" role="alert">{copy.required}</p> : null}
+              <p id="partner-consenter-name-error" className={bad} role="alert">{t("i_field_required")}</p>
+            ) : error && error !== TERMS_CHANGED && !terms.refusal ? <p className={bad} role="alert">{copy.required}</p> : null}
             <PendingSubmit
-              className="btn pri"
+              className={look ? "b4-btn pri wide" : "btn pri"}
               idle={copy.accept}
               pending={copy.accept}
               disabled={!ready}
@@ -111,9 +136,9 @@ export function PartnerConsentScreen({
           </form>
         ) : null}
         <form action={logout} data-report-draft-logout>
-          <button className="btn" type="submit" data-testid="partner-consent-logout">{copy.logout}</button>
+          <button className={look ? "b4-lk" : "btn"} type="submit" data-testid="partner-consent-logout">{copy.logout}</button>
         </form>
       </section>
-    </main>
   );
+  return look ? body : <main className="auth-wrap">{body}</main>;
 }

@@ -8,9 +8,10 @@ import { isUuid } from "./repair-rules";
 import { displaySampleName } from "./sandbox-data";
 import type { Session } from "./types";
 
-/** Names by reason; each person stands in one list. `fillHref`: where this viewer may add a missing Email. */
-export type RentReminderLeftOut = { notJoined: string[]; turnedOff: string[]; noEmail: string[]; fillHref: string | null };
-const nobody = (): RentReminderLeftOut => ({ notJoined: [], turnedOff: [], noEmail: [], fillHref: null });
+/** Names by reason; each person stands in one list. `fillHref`: where this viewer may add a missing Email. `months` (YYYY-MM):
+ * the bills it is about. A month without an open rent bill gets no reminder, so nobody is named under it (MGT-216-AC5). */
+export type RentReminderLeftOut = { notJoined: string[]; turnedOff: string[]; noEmail: string[]; fillHref: string | null; months: string[] };
+const nobody = (): RentReminderLeftOut => ({ notJoined: [], turnedOff: [], noEmail: [], fillHref: null, months: [] });
 const forbidden = (error: unknown) => error instanceof FlowError && error.key === "errors.forbidden";
 const log = (error: unknown) => { if (!forbidden(error)) logServerError("rent_reminder_left_out", error); };
 
@@ -41,6 +42,9 @@ export async function tenantsWithoutRentReminder(session: Session, leaseId: stri
     if (session.kind !== "staff" || !isUuid(leaseId)) return nobody();
     const viewer = await guardEffectiveSession(session, "stmt.view");
     if (!can(viewer, "stmt.view") || !can(viewer, "props.view")) return nobody();
+    const months = (await svc(null, client => client.query<{ month: string | null }>(
+      "SELECT m AS month FROM app.rent_reminder_mail_months($1,$2) m ORDER BY m", [viewer.orgId, leaseId]), { readOnly: true })).rows;
+    if (!months.length) return nobody();
     const rows = (await svc(null, client => client.query<{ id: string; name: string; reason: string; line: boolean }>(
       `SELECT c.id::text AS id, c.display_name AS name, t.reason,
               t.line_bound AND o.feature_flags->'rent_reminders_v2' = 'true'::jsonb AS line
@@ -50,7 +54,7 @@ export async function tenantsWithoutRentReminder(session: Session, leaseId: stri
          JOIN LATERAL (SELECT CASE lp.role WHEN 'primary' THEN 0 ELSE 1 END AS place, lp.created_at FROM lease_parties lp
            WHERE lp.org_id = $1 AND lp.lease_id = $2 AND lp.contact_id = c.id AND lp.role IN ('primary', 'co_tenant') ORDER BY 1, 2 LIMIT 1) p ON true
         ORDER BY p.place, p.created_at, c.id`, [viewer.orgId, leaseId]), { readOnly: true })).rows;
-    const out = nobody();
+    const out = { ...nobody(), months: months.flatMap(row => row.month ?? []) };
     for (const row of rows) {
       const name = displaySampleName(row.name);
       if (row.reason === "not_joined") out.notJoined.push(name);

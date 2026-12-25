@@ -30,6 +30,8 @@ import {
   photoFileId,
   tenantCancelAllowed,
 } from "./repair-rules";
+import { BOOKED_STATUSES } from "./repair-cost-rules";
+import { keepNewerRepairFields, oneLine, type RepairFields } from "./repair-seen-rules";
 import type { Session } from "./types";
 import { requireOrgScope } from "./org-guard";
 
@@ -44,6 +46,8 @@ export type RepairInput = {
   scheduledOn: string;
   completedOn: string;
   postExpense: boolean;
+  /** What the page showed. Without it every field counts as chosen. */
+  seen?: Partial<RepairFields> | null;
 };
 
 type TicketRow = {
@@ -72,6 +76,11 @@ function assertTicketActor(session: Session) {
   }
   if (session.kind !== "tenant") throw new FlowError("errors.forbidden");
 }
+
+type StoredFields = Pick<TicketRow, "status" | "vendor_name" | "estimated_cost_minor" | "final_cost_minor" | "cost_bearer" | "scheduled_on" | "completed_on">;
+const minor = (value: string | null) => value === null ? null : Number(value);
+const storedFields = (row: StoredFields): RepairFields => ({ status: row.status, vendorName: oneLine(row.vendor_name ?? ""), estimated: minor(row.estimated_cost_minor),
+  finalCost: minor(row.final_cost_minor), costBearer: row.cost_bearer, scheduledOn: row.scheduled_on, completedOn: row.completed_on });
 
 async function loadTicket(client: Client, ticketId: string, orgId: string) {
   if (!isUuid(ticketId)) return null;
@@ -137,21 +146,25 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
   assertPerm(session, "tickets.update");
   assertTicketStatus(input.status);
   assertCostBearer(input.costBearer || "undecided");
-  const vendorName = cleanVendorName(input.vendorName ?? "");
-  const estimated = parseOptionalMoney(input.estimated);
-  const finalCost = parseOptionalMoney(input.finalCost);
-  const scheduledOn = parseOptionalDate(input.scheduledOn);
-  const requestedCompleted = parseOptionalDate(input.completedOn);
-  const completedOn = completionDate(input.status, requestedCompleted, taipeiToday());
-  datesInOrder(scheduledOn, completedOn);
-  const note = input.note.trim() || null;
+  const typed: RepairFields = {
+    status: input.status, vendorName: cleanVendorName(input.vendorName ?? ""), estimated: parseOptionalMoney(input.estimated), finalCost: parseOptionalMoney(input.finalCost),
+    costBearer: input.costBearer || "undecided", scheduledOn: parseOptionalDate(input.scheduledOn), completedOn: parseOptionalDate(input.completedOn),
+  };
+  const seen = input.seen ?? null;
+  if (!seen) datesInOrder(typed.scheduledOn, completionDate(typed.status, typed.completedOn, taipeiToday()));
+  /** What this save stores on top of `row`. */
+  const onTopOf = (row: StoredFields) => seen ? keepNewerRepairFields(typed, seen, storedFields(row)) : { fields: typed, touched: null, clash: false };
+  const typedNote = input.note.trim() || null;
   if (input.postExpense && !can(session, "exp.add")) throw new FlowError("errors.forbidden");
 
   return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "tickets.update", async () => {
-    const prior = await maybe<{ status:string; scheduled_on:string|null; vendor_name:string|null }>(client,
-      `SELECT status::text, scheduled_on::text, vendor_name FROM maintenance_tickets WHERE id=$1 AND org_id=$2`,[ticketId,session.orgId]);
+    const prior = await maybe<StoredFields>(client,
+      `SELECT status::text, scheduled_on::text, vendor_name, estimated_cost_minor::text, final_cost_minor::text, cost_bearer::text, completed_on::text FROM maintenance_tickets WHERE id=$1 AND org_id=$2`,[ticketId,session.orgId]);
     if (!prior) throw new FlowError("errors.notFound");
-    const operative = (row:typeof prior) => Boolean((input.status!==row.status && !["resolved","closed","cancelled"].includes(input.status)) || (scheduledOn && scheduledOn!==row.scheduled_on) || (vendorName && vendorName!==(row.vendor_name ?? "")));
+    const operative = (row:StoredFields) => {
+      const { fields: { status, scheduledOn, vendorName }, touched } = onTopOf(row);
+      return Boolean((status!==row.status && !["resolved","closed","cancelled"].includes(status)) || (scheduledOn && scheduledOn!==row.scheduled_on) || ((!touched || touched.has("vendorName")) && vendorName && vendorName!==(row.vendor_name ?? "")));
+    };
     const admitted = operative(prior);
     if (admitted) await admitTicketArchiveAncestry(client,session.orgId,ticketId);
     if (admitted) await assertCurrentArchiveCaller(client,session);
@@ -160,7 +173,20 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
     if (input.postExpense) await assertCustomAuthorityOn(client, session, "exp.add");
     if (admitted) await assertCurrentArchiveCaller(client,session);
     if (!ticket) throw new FlowError("errors.notFound");
+    // Decided on the locked repair, whatever the page still showed.
+    const { fields, touched, clash } = onTopOf(ticket), stored = storedFields(ticket);
+    const changed = () => new FlowError("errors.repairChanged");
+    if (clash) throw changed();
+    // An expense is made only from the cost and the payer that stood on the page.
+    if (seen && input.postExpense && (["finalCost", "costBearer"] as const).some(key => key in seen && stored[key] !== seen[key] && stored[key] !== typed[key])) throw changed();
     if (!admitted && operative(ticket)) throw new FlowError("errors.notFound");
+    const { status, estimated, scheduledOn } = fields;
+    const datesChosen = !touched || touched.has("status") || touched.has("completedOn");
+    const completedOn = datesChosen ? completionDate(status, fields.completedOn, taipeiToday()) : fields.completedOn;
+    if (seen && touched && (datesChosen || touched.has("scheduledOn")) && scheduledOn && completedOn && completedOn < scheduledOn) {
+      if (stored.scheduledOn !== seen.scheduledOn || stored.completedOn !== seen.completedOn) throw changed();
+      datesInOrder(scheduledOn, completedOn);
+    }
     const linked = ticket.expense_id
       ? await maybe<{ id: string; status: string }>(
           client,
@@ -168,26 +194,28 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
           [ticket.expense_id, session.orgId],
         )
       : null;
-    const existingExpense =
-      liveExpenseId(linked) ??
-      (
-        await maybe<{ id: string }>(
+    const existing = liveExpenseId(linked) ? linked
+      : await maybe<{ id: string; status: string }>(
           client,
-          `SELECT id::text FROM expenses
+          `SELECT id::text, status::text FROM expenses
             WHERE org_id = $1 AND ticket_id = $2 AND status <> 'void'
             ORDER BY created_at
             LIMIT 1`,
           [session.orgId, ticket.id],
-        )
-      )?.id ??
-      null;
+        );
+    const existingExpense = existing?.id ?? null;
+    // MGT-218-AC5: while the cost is booked, repair and expense say the same payer and cost, whatever the form sends.
+    const booked = existing && BOOKED_STATUSES.includes(existing.status);
+    // Booked since the page was opened: a cost or payer typed there is refused, not dropped without a word.
+    if (booked && touched && (["finalCost", "costBearer"] as const).some(key => touched.has(key) && typed[key] !== stored[key])) throw changed();
+    const finalCost = booked ? stored.finalCost : fields.finalCost;
     const link = expenseLinkPlan({
       post: input.postExpense,
       finalMinor: finalCost,
       expenseId: existingExpense,
       canPost: can(session, "exp.add"),
     });
-    const bearer = input.costBearer || "undecided";
+    const bearer = booked ? ticket.cost_bearer : fields.costBearer;
     // Someone must pay it before it becomes an expense. Otherwise it would reach no report and no bill.
     if (link === "create" && bearer === "undecided") throw new FlowError("errors.expensePayer");
 
@@ -198,7 +226,8 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
            FROM organizations WHERE id = $1`, [orgId]),
     );
     let vendorId = ticket.assigned_vendor_contact_id;
-    if (!brandV3) {
+    const vendorName = touched && !touched.has("vendorName") ? ticket.vendor_name : fields.vendorName;
+    if (!brandV3 && (!touched || touched.has("vendorName"))) {
       const matchedVendor = vendorName
         ? await maybe<{ id: string }>(
             client,
@@ -244,7 +273,7 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
       [
         ticket.id,
         session.orgId,
-        input.status,
+        status,
         brandV3 && input.vendorName === undefined ? ticket.vendor_name : vendorName,
         vendorId,
         estimated,
@@ -256,7 +285,12 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
       ],
     );
 
-    const statusChanged = input.status !== ticket.status;
+    const statusChanged = status !== ticket.status;
+    // A double tap saves the form twice: the same note by the same person stays one entry. The repair is locked, so the first is visible here.
+    const again = typedNote && (input.internal || !statusChanged) && await maybe(client,
+      `SELECT 1 FROM ticket_comments WHERE org_id=$1 AND ticket_id=$2 AND author_user_id=$3 AND body=$4 AND is_internal=$5
+         AND created_at > clock_timestamp() - interval '1 minute' LIMIT 1`, [session.orgId, ticket.id, session.userId, typedNote, input.internal]);
+    const note = again ? null : typedNote;
     if (statusChanged) {
       await insertTimeline(client, {
         orgId: session.orgId,
@@ -265,7 +299,7 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
         body: input.internal ? null : note,
         internal: false,
         statusFrom: ticket.status,
-        statusTo: input.status,
+        statusTo: status,
       });
     }
     if (note && (input.internal || !statusChanged)) {

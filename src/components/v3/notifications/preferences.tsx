@@ -36,9 +36,10 @@ function PreferenceSkeleton({ rows }: { rows: number }) {
   </div>;
 }
 
-export function PreferenceCard({ locale, persona, prefs, channels, busy = false, failed = false, toggle, agree, consentOpen = false, openConsent, closeConsent, retry }: {
+export function PreferenceCard({ locale, persona, prefs, channels, lineHref, busy = false, failed = false, toggle, agree, consentOpen = false, openConsent, closeConsent, retry }: {
   locale: Locale; persona: Persona; prefs: NotificationPreferences | null | undefined; channels: Channels | null | undefined;
-  busy?: boolean; failed?: boolean; toggle?: (field: keyof NotificationPreferences) => void;
+  /** Where an unconnected LINE can be connected. Absent when LINE is off for this role. */
+  lineHref?: string; busy?: boolean; failed?: boolean; toggle?: (field: keyof NotificationPreferences) => void;
   agree?: () => void; consentOpen?: boolean; openConsent?: () => void; closeConsent?: () => void; retry?: () => void;
 }) {
   const c = notificationSwitchCopy(locale);
@@ -49,7 +50,6 @@ export function PreferenceCard({ locale, persona, prefs, channels, busy = false,
     if (!consentOpen && sheet.current?.open) sheet.current.close();
   }, [consentOpen]);
   const account = persona === "tenant" ? "/t/account" : persona === "vendor" ? "/vendor-account/account" : undefined;
-  const lineHref = channels?.orgId ? `/${persona === "tenant" ? "t" : persona === "owner" ? "o" : "v"}/liff?org=${encodeURIComponent(channels.orgId)}` : undefined;
   const rows = channels ? [
     { label: c.email, value: channels.email ?? c.unset, action: !channels.email && account ? <a className="v3-self-action" href={account}>{c.setup}</a> : null },
     { label: c.line, value: c[channels.line], action: channels.line === "notAgreed" ? <button type="button" className="v3-self-action" onClick={openConsent}>{c.agree}</button>
@@ -90,7 +90,8 @@ export function PreferenceCard({ locale, persona, prefs, channels, busy = false,
   </section>;
 }
 
-export function NotificationPreferencesPanel({ locale, persona, orgId }: { locale: Locale; persona: Persona; orgId: string }) {
+/** The page's own reads and saves, shared by the 3.0 card and the 4.0 panel. */
+export function useNotificationPreferences(persona: Persona, orgId: string) {
   const pageHeaders = React.useMemo(() => ({ "x-notification-persona": persona, "x-notification-org": orgId }), [persona, orgId]);
   const [prefs, setPrefs] = useState<NotificationPreferences | null | undefined>(undefined);
   const [channels, setChannels] = useState<Channels | null | undefined>(undefined);
@@ -139,9 +140,14 @@ export function NotificationPreferencesPanel({ locale, persona, orgId }: { local
     catch { setFailed(true); }
     finally { setBusy(false); lock.current = false; }
   }
+  return { prefs, channels, busy, failed, toggle, agree, consentOpen, retry,
+    openConsent: () => { setFailed(false); setConsentOpen(true); }, closeConsent: () => { setFailed(false); setConsentOpen(false); } };
+}
+
+export function NotificationPreferencesPanel({ locale, persona, orgId, lineHref }: { locale: Locale; persona: Persona; orgId: string; lineHref?: string }) {
+  const state = useNotificationPreferences(persona, orgId);
   return <><link rel="stylesheet" href="/brand/v3/notification-switch.css" />
-    <PreferenceCard {...{ locale, persona, prefs, channels, busy, failed, toggle, agree, consentOpen, retry }}
-      openConsent={() => { setFailed(false); setConsentOpen(true); }} closeConsent={() => { setFailed(false); setConsentOpen(false); }} /></>;
+    <PreferenceCard {...state} {...{ locale, persona, lineHref }} /></>;
 }
 
 export function TokenNotificationSignIn({ locale }: { locale: Locale }) {

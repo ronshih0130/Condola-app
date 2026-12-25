@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { finishAfterResponse } from "../after-response";
 import { svc } from "../db";
 import type { HelperChannel, HelperResponder } from "./helper/respond";
+import { FRIEND_CHECK_POSSIBLE } from "./friend-check";
 import { providerUserHash } from "./identity-hash";
 import { rememberVerifiedRecipientOn } from "./recipient";
 export { providerUserHash } from "./identity-hash";
@@ -42,6 +43,8 @@ function parseEvents(value: unknown, destination: string): Event[] | null {
 const shared = (e: Event) => e.source?.type === "group" || e.source?.type === "room";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const response = (status: number) => new Response(null, { status, headers: { "Cache-Control": "no-store" } });
+/** LINE normally reports blocking as unfollow. Treat an explicit block identically. Null: the event says nothing about it. */
+const friendAfter = (type: string) => type === "follow" ? true : type === "unfollow" || type === "block" ? false : null;
 type Recorded = { e: Event; fresh: boolean };
 type Answering = {
   transport: Pick<LineTransport, "reply">;
@@ -51,14 +54,13 @@ type Answering = {
 };
 /** Workers gives the work after a response about 30 seconds. Reading by all events of one delivery together stops at half of that. */
 const DELIVERY_READ_MS = 15_000;
-/** Answers the events of one delivery, each at most once. Group danger messages and unsends go before everything else. */
+/** Answers the events of one delivery, each at most once. Unsends go before everything else. */
 export async function answerEvents(recorded: readonly Recorded[], channel: HelperChannel, deps: Answering): Promise<void> {
   const readBy = performance.now() + DELIVERY_READ_MS;
-  /** true = nothing more may be said to this event: LINE repeated it, or its one reply token was used. */
-  const answer = async ({ e, fresh }: Recorded): Promise<boolean> => {
+  const answer = async ({ e, fresh }: Recorded): Promise<void> => {
     let messages: readonly LineReplyMessage[] = [], accepted: (() => Promise<void>) | undefined;
     if (shared(e)) {
-      // An event LINE sends twice is never answered twice; the helper only makes sure an urgent item was saved.
+      // An event LINE sends twice is never answered twice.
       try {
         const said = await deps.helper?.answer(e, channel, fresh, readBy);
         if (said) ({ messages, accepted } = said);
@@ -67,21 +69,17 @@ export async function answerEvents(recorded: readonly Recorded[], channel: Helpe
       // B-039 AC16: fresh user-initiated replies are independent of push policy.
       messages = deps.replyMessages?.(e.type) ?? [];
     }
-    if (!fresh) return true;
-    if (!e.replyToken || !messages.length) return false;
+    if (!fresh || !e.replyToken || !messages.length) return;
     // Expired/used tokens or unknown outcomes terminate here. No push capability in this call chain.
     try {
       const sent = await deps.transport.reply(e.replyToken, messages, channel.channelId);
       if (sent.status === "accepted") await accepted?.();
     } catch { /* No retry or push. */ }
-    return true;
   };
   // LINE reports an unsend once, so it does not wait behind slow answers. The helper remembers it, whichever is handled first.
-  const unsent = ({ e }: Recorded) => shared(e) && e.type === "unsend", finished = new Set<Recorded>();
-  const first = recorded.filter(one => unsent(one) || shared(one.e) && deps.helper?.urgent(one.e, channel));
-  await Promise.all(first.map(async one => { if (await answer(one) || unsent(one)) finished.add(one); }));
-  // A danger message nobody answered yet gets its turn again: an earlier event of this delivery may link the group.
-  for (const one of recorded) if (!finished.has(one)) await answer(one);
+  const unsent = ({ e }: Recorded) => shared(e) && e.type === "unsend";
+  await Promise.all(recorded.filter(unsent).map(answer));
+  for (const one of recorded) if (!unsent(one)) await answer(one);
 }
 /** Server-owned channel/org URL configuration; never trust the body's destination to select a secret. */
 export function createWebhookPost(deps: Answering & { resolveSecret: SecretResolver; env?: LineEnv }) {
@@ -104,7 +102,7 @@ export function createWebhookPost(deps: Answering & { resolveSecret: SecretResol
       const events = parseEvents(body, secrets.destination);
       if (!events) return response(400);
       // Recheck flags and hold their locks through the entire persistence transaction.
-      const applied = await svc(null, async c => {
+      const save = (events: readonly Event[]) => svc(null, async c => {
         if ((await c.query("SELECT app.b033_selected_channel($1) AS id", [org])).rows[0].id !== channel) return null;
         const recorded: Recorded[] = [];
         const hashedEvents = events.map(e => ({
@@ -112,11 +110,14 @@ export function createWebhookPost(deps: Answering & { resolveSecret: SecretResol
         }));
         // Acquire distinct owner locks in canonical hash order, then preserve event order.
         const hashes = [...new Set(hashedEvents.flatMap(({ hash }) => hash ? [hash] : []))].sort();
+        // PLT-55: before those locks, the sign-ins that wait for these people to join. A join locks its own row before the person.
+        // Without the friend check in the database, or with its switch off, there is nothing to record there and nobody to wait for.
+        const changes = hashes.flatMap(hash => hashedEvents.filter(event => event.hash === hash && friendAfter(event.e.type) !== null));
+        if (changes.length && (await c.query(`SELECT ${FRIEND_CHECK_POSSIBLE} AS possible`)).rows[0].possible)
+          for (const { e, hash } of changes) await c.query("SELECT app.line_friend_event($1,$2,$3,$4)", [channel, hash, friendAfter(e.type), new Date(e.timestamp)]);
         for (const hash of hashes) await c.query("SELECT app.lock_line_owner('line',$1)", [hash]);
         for (const { e, hash } of hashedEvents) {
-          // LINE normally reports blocking as unfollow. Treat an explicit block identically.
-          const eventType = e.type === "block" ? "unfollow" : e.type;
-          const friend = eventType === "follow" ? true : eventType === "unfollow" ? false : null;
+          const eventType = e.type === "block" ? "unfollow" : e.type, friend = friendAfter(e.type);
           const r = await c.query("SELECT app.b033_webhook_record($1,$2,$3,$4,$5,$6) AS applied",
             [channel, e.webhookEventId, eventType, new Date(e.timestamp), hash, friend]);
           if (r.rows[0].applied) {
@@ -133,11 +134,27 @@ export function createWebhookPost(deps: Answering & { resolveSecret: SecretResol
         }
         return recorded;
       });
+      let applied: Recorded[] | null, failed = false;
+      try { applied = await save(events); } catch (error) {
+        // Each person by themselves, so that one who can't be saved now doesn't cost the others theirs. LINE gets a 503 and
+        // sends the delivery again; what is saved then is neither saved nor answered twice.
+        const people = Map.groupBy(events, e => e.source?.userId ?? "");
+        if (people.size < 2) throw error;
+        applied = [];
+        for (const own of people.values()) {
+          try {
+            const saved = await save(own);
+            if (!saved) return response(404);
+            applied.push(...saved);
+          } catch { failed = true; }
+        }
+        applied.sort((a, b) => events.indexOf(a.e) - events.indexOf(b.e));
+      }
       if (!applied) return response(404);
       // On Workers this goes on after the 200, so a slow answer never makes LINE send the events again.
       await finishAfterResponse(answerEvents(applied, { channelId: channel, providerId: context.line_provider_id,
         identityPepper: secrets.identityPepper, destination: secrets.destination }, deps));
-      return response(200);
+      return response(failed ? 503 : 200);
     } catch { return response(503); } // Never log raw DB/provider errors or private webhook material.
   };
 }

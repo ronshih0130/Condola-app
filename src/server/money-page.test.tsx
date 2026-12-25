@@ -27,6 +27,7 @@ import * as brand from "../i18n/lanes/brand-v3";
 import * as ownStatus from "../i18n/lanes/brand-v3-own-status";
 import * as payConfirmCopy from "../i18n/lanes/brand-v3-pay-confirm";
 import * as mgt169 from "../i18n/lanes/brand-v3-mgt169";
+import * as mgt226 from "../i18n/lanes/brand-v3-mgt226";
 import * as center from "../i18n/lanes/notification-center";
 import * as format from "./format";
 import * as perms from "./perms";
@@ -71,7 +72,7 @@ const view = compile(source("src/components/v3/m/money/money.tsx"), {
   // MGT-169-AC3: the 來源 line and read recovery are flag-gated.
   "../../../../i18n/lanes/brand-v3-own-status": ownStatus, "../../../../i18n/lanes/brand-v3-pay-confirm": payConfirmCopy,
   "./reject-feedback": { MoneyRejectReadResult },
-  "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "./rejected-toast": { RejectedToast: () => null }, "./screenshot": { ConfirmScreenshot: () => null }, "../status-tag": { ManagerStatusTag: ({ children }: { children?: React.ReactNode }) => children },
+  "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../i18n/lanes/brand-v3-mgt226": mgt226, "./rejected-toast": { RejectedToast: () => null }, "./screenshot": { ConfirmScreenshot: () => null }, "../status-tag": { ManagerStatusTag: ({ children }: { children?: React.ReactNode }) => children },
 }).MoneyPage as typeof View;
 function bill(status: MoneyMonthBill["status"], leaseId: string = status): MoneyMonthBill {
   return { leaseId, status, month: "2026-11", place: `Property ${leaseId}`, tenantName: `Tenant ${leaseId}`, currency: "TWD", dueDate: "2026-11-10", propertyToday: "2026-11-14", totalMinor: "3200000", confirmedMinor: status === "paid" ? "3200000" : "1000000", remainingMinor: status === "paid" ? "0" : "2200000" };
@@ -111,7 +112,8 @@ test("approved headline, remaining amount, outstanding, and all five tabs (count
     const html = render({ tab });
     assert.equal((html.match(/data-testid="money-bill"/g) ?? []).length, expected);
     assert.match(html, /11 月 5 筆應繳，1 筆已確認繳款。/);
-    assert.match(html, /3 筆待你核對/); assert.match(html, /未結餘額 NT\$90,000・3 位租客/);
+    // Spec-Change: MGT-127-AC2 (Design, 2026-12-24): the open balance says that it counts all months, and leases.
+    assert.match(html, /<p data-testid="money-supporting">3 筆待你核對・所有月份未結餘額 NT\$90,000（3 份租約）<\/p>/);
     assert.match(html, new RegExp(`aria-current="page" data-testid="money-tab-${tab}"`));
     if (tab === "overdue") { assert.match(html, /NT\$22,000/); assert.doesNotMatch(html, /NT\$32,000/); }
   }
@@ -193,6 +195,16 @@ test("MGT-141 partial amounts use existing formatting in both locales and curren
     assert.equal((html.match(/data-testid="money-tab-/g) ?? []).length, 5);
   }
   assert.doesNotMatch(render({ bills: { ...bills, rows: [{ ...bill("due_today"), confirmedMinor: "0", remainingMinor: "3200000" }] } }), /money-partial-amounts|部分已繳/);
+});
+
+// MGT-157-AC9
+test("a bill that the deposit settled, wholly or for the rest: no 還差 line, and 已繳 shows only the one with money received", () => {
+  for (const confirmedMinor of ["0", "1000000"]) {
+    const row = { ...bill("settled"), confirmedMinor, remainingMinor: "0" }, received = confirmedMinor !== "0";
+    for (const tab of ["all", "yours", "overdue", "future", "paid"] as const) assert.equal(model.moneyBillMatchesTab(row, tab), tab === "all" || tab === "paid" && received, `${confirmedMinor}, ${tab}`);
+    const html = render({ bills: { ...bills, rows: [row] } }); assert.match(html, /已用押金扣抵/); assert.doesNotMatch(html, /money-partial-amounts|還差|v3-check-tick/);
+    assert.equal((render({ tab: "paid", bills: { ...bills, rows: [row] } }).match(/data-testid="money-bill"/g) ?? []).length, received ? 1 : 0);
+  }
 });
 
 test("no pay.record: bills remain, but no report source, turn count, row action, or reported-state disclosure", async () => {
@@ -326,6 +338,7 @@ test("/m/payments and /m/rent OFF render byte-identical legacy markup; ON render
     const node = ({ children, title }: { children?: React.ReactNode; title?: React.ReactNode }) => <div>{title}{children}</div>;
     const mocks = {
       "react": React, "@/components/link": { __esModule: true, default: "a" }, "@/i18n": i18n,
+      "@/i18n/lanes/brand-v3-money": requireHere("../i18n/lanes/brand-v3-money"),
       "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
       // Harness only: daily_ops_pay_confirm is OFF here; ON is in payment-list-panel.test.tsx.
       "@/server/b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: async () => v3 ? false : assert.fail("2.0 must not read the switch") },
@@ -349,6 +362,7 @@ test("/m/payments and /m/rent OFF render byte-identical legacy markup; ON render
       // B-010 fix-forward: with payment results OFF no row is owner-collected, so the proxy-owner field never renders.
       "@/components/proxy-owner-confirm": { ProxyOwnerConfirmField: () => { throw new Error("OFF renders proxy-owner field"); } },
       "@/server/payment-request-status": { ownerCollectedPaymentIds: async () => new Set<string>() },
+      "@/components/v4/payment-list-route": {}, "@/server/brand-v4": {}, "@/server/b169-reject": {}, "@/components/recorded-row": { recordedStep: () => undefined }, "@/server/waiting-report-rows": { recordedReportIds: async (_s: unknown, ids: string[]) => { assert.deepEqual(ids, []); return new Set<string>(); } },
     };
     Object.assign(mocks, { "@/components/legacy-payments-list": compile(source("src/components/legacy-payments-list.tsx"), mocks) });
     const trees: string[] = [];
@@ -396,7 +410,7 @@ test("v3 layout admits either reader only on the two exact money routes; OFF/nes
       const stub = () => null;
       const Layout = compile(source("src/app/m/layout.tsx"), {
         "@/i18n/lanes/brand-v3": brand, "@/server/brand-v3": { brandV3EnabledForOrg: async () => flag },
-        "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { loadQuickActions: async () => [] },
+        "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { loadQuickActions: async () => [] }, "@/server/staff-bell-v4": { staffBellV4: async () => false },
         "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => false }, // B-059 nav row flag (v3 branch only)
         "next/headers": { headers: async () => ({ get: () => path }), cookies: async () => ({ get: () => undefined }) },
         "next/navigation": { redirect: (href: string) => { throw new Error(href); } }, "@/build-info": { BUILD_SHA: "fixture" },
@@ -507,7 +521,10 @@ function summarySubmit(html: string, state: string) {
 test("MGT-165-AC1: verbatim summary counts bill rows, amount is month overdue remainder, never reports or all-period balance", () => {
   const html = render({ bills: summaryBills });
   const group = summaryGroup(html).replace(/<[^>]*>/g, "");
-  assert.equal(group, "逾期未繳 NT$22,000・1 筆已回報・待確認 1 筆待繳 1 筆");
+  // Spec-Change: MGT-127-AC2 (Design, 2026-12-24): the late amount names its month, and the bold part is still the amount.
+  assert.equal(group, "11 月逾期未繳 NT$22,000・1 筆已回報・待確認 1 筆待繳 1 筆");
+  assert.deepEqual([...summaryGroup(html).matchAll(/<span>([^<]*)<\/span> <b>([^<]*)<\/b>/g)].map(match => [match[1], match[2]]),
+    [["11 月逾期未繳", "NT$22,000・1 筆"], ["已回報・待確認", "1 筆"], ["待繳", "1 筆"]]);
   assert.doesNotMatch(group, /90,000|32,000|未到期|已繳|錢包|餘額/);
   assert.equal((summaryGroup(html).match(/<button/g) ?? []).length, 3);
   assert.ok(html.indexOf('class="v3-money-lead"') < html.indexOf('aria-label="需要處理"'));
@@ -636,8 +653,9 @@ test("MGT-165-AC1/AC2: summary buttons have the approved mobile wrap, 44px targe
 
 // Spec-Change: Ron PR-092 a / MGT-166-AC7 permits data-focus-key only; hub #135: preserve original tabs; SSR carries both projections until measurement.
 // Spec-Change: Design 12/21 (c). Require the date wrapper in the v3 fixture, preserving every other byte.
+// Spec-Change: MGT-127-AC2 (Design, 2026-12-24). The balance of all months and its leases, preserving every other byte.
 function withDueDateSpan(html: string) {
-  return html.replace(/(2026年11月10日 到期|Due Nov 10, 2026)<\/span>/g, '<span class="v3-money-due-date">$1</span></span>');
+  return html.replace(/未結餘額 (NT\$[\d,]+)・(\d+) 位租客/, "所有月份未結餘額 $1（$2 份租約）").replace(/・Outstanding (NT\$[\d,]+)・(\d+) tenants/, " · Outstanding, all months: $1 ($2 leases)").replace(/(2026年11月10日 到期|Due Nov 10, 2026)<\/span>/g, '<span class="v3-money-due-date">$1</span></span>');
 }
 test("MGT-166-AC7: narrow MoneyPage retains the historical tabs and corners with an unbroken due date", () => {
   for (const locale of ["zh-TW", "en"] as const) for (const panel of [null, <aside key="panel">panel</aside>]) {
@@ -687,10 +705,12 @@ test("MGT-136-AC1: live mount uses only the single recurring invoice projection,
   const page = compile(source("src/components/v3/m/money/page.tsx"), {
     "next/navigation": { redirect: () => assert.fail("no bill= link here") },
     "../../../../server/b086-screenshots": {}, "./screenshot": {}, "./money": { MoneyPage: view },
-    "../../../../server/mgt195-after-confirm": {}, "./confirmed-line": {},
+    "./open-topups": { OpenTopupLine: () => null }, "../../../../server/open-topups": { openTopups: async () => ({ state: "off" }) },
+    "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/staff-money": { moneyParamsV4: (params: unknown) => params, StaffMoneyV4: () => null },
+    "../../../../server/line/staff-note": { paymentLineNotes: async () => new Map() }, "../../../../server/mgt195-after-confirm": {}, "./confirmed-line": {},
     "./reject-feedback": { MoneyRejectFeedback },
     "../../../../server/money-page": { ...model, readMoneyPage: (s: Session, p: Model.MoneyParams) => model.readMoneyPage(s, p, readerDeps) },
-    "../../../../server/b124-lease-end": { leaseEndEnabledForOrg: async () => leaseEndOn, canStopBills: () => false, canReadStops: () => true },
+    "../../../../server/b124-lease-end": { leaseEndReadForOrg: async () => leaseEndOn, canStopBills: () => false, canReadStops: () => true },
     "../../../../server/manual-reminders": { manualRemindersEnabled: async () => false }, "../../../../server/repair-rules": {},
     "./lease-end": { leaseEndUi, billName }, "../../notifications/notifications": {},
     "../../../../lib/notification-context": { fromNotification: () => false }, "../../../../server/actions": {},
@@ -783,7 +803,7 @@ test("MGT-136-AC1: a marked row with 寄提醒 retains its existing action on bo
   const row: MoneyMonthBill = { ...bill("overdue"), leaseEnd: { ended: true, endDate: "2026-11-01", counted: true, canStop: false, canVoid: false, stop: null, bills: [] } };
   const fixture = { ...bills, rows: [row], filteredTotals: [] };
   const leaseEnd = { canStop: false, canRead: false, remind: true, history: null,
-    ui: { status: () => null, Chip: () => null, subline: () => null, amount: () => null, Actions: () => <a href="#remind">寄提醒</a> } };
+    ui: { status: () => null, Chip: () => null, subline: () => null, amount: () => null, received: () => undefined, Actions: () => <a href="#remind">寄提醒</a> } };
   const props = { bills: fixture, reports: { ...reports, attached: [] }, leaseEnd };
   const before = render(props);
   assert.equal(render({ ...props, billHistory: { links: { [row.leaseId]: <a href="?billLog=marked">看紀錄</a> } } }), before);
@@ -836,4 +856,11 @@ test("MGT-200-AC6: a visit from 月結 keeps its month in every link and offers 
   for (const value of [...from.matchAll(/name="returnTo" value="([^"]*)"/g)]) assert.match(value[1], /&amp;close=2025-12$/);
   assert.doesNotMatch(render({ tab: "yours" }), /前往月結|close=/, "without a visit from 月結 the page is unchanged");
   assert.doesNotMatch(render({ close: "2025-12", session: { ...session, role: "manager" } }), /前往月結/, "a manager can't close a month");
+});
+
+test("after-start 12/23: nothing due today is no filter, but the one that is chosen stays so that it can be left", () => {
+  const none = { ...summaryBills, counts: { ...bills.counts, due_today: 0 } };
+  assert.doesNotMatch(render({ bills: none }), /money-summary-due_today/);
+  assert.match(render({ bills: none, tab: "needs_due_today" }), /aria-pressed="true"[^>]*data-testid="money-summary-due_today"/);
+  assert.match(render({ bills: summaryBills }), /money-summary-due_today/);
 });

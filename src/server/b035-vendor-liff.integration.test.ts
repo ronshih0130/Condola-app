@@ -78,12 +78,10 @@ async function issue(staff = admin) {
   SELECT $1,$2,id,(SELECT coalesce(max(ticket_number),0)+1 FROM maintenance_tickets WHERE org_id=$2),'plumbing','PRIVATE INTERNAL TITLE','PRIVATE INTERNAL DESCRIPTION','open'
   FROM properties WHERE org_id=$2 AND archived_at IS NULL ORDER BY id LIMIT 1`,[ticketId,staff.orgId]);
  await flag("vendor_link");
- try {
-  const job = await dispatchVendor(staff,ticketId,{ vendorName: `B035-${randomUUID()}`,vendorPhone:"0912111222",vendorTrade:"plumbing",contactWindow:"Monday" },origin);
-  await approveVendorSharing(staff,ticketId,job.jobId,{ description:"Approved scoped repair",attachmentIds:[] });
-  const contact = (await db.query("SELECT vendor_contact_id FROM repair_vendor_jobs WHERE id=$1",[job.jobId])).rows[0].vendor_contact_id as string;
-  return { ...job,ticketId,contact,token:new URL(job.url).pathname.slice(3) };
- } finally { await flag("vendor_link", false); }
+ const job = await dispatchVendor(staff,ticketId,{ vendorName: `B035-${randomUUID()}`,vendorPhone:"0912111222",vendorTrade:"plumbing",contactWindow:"Monday" },origin);
+ await approveVendorSharing(staff,ticketId,job.jobId,{ description:"Approved scoped repair",attachmentIds:[] });
+ const contact = (await db.query("SELECT vendor_contact_id FROM repair_vendor_jobs WHERE id=$1",[job.jobId])).rows[0].vendor_contact_id as string;
+ return { ...job,ticketId,contact,token:new URL(job.url).pathname.slice(3) };
 }
 async function flow(token?: string, input: Record<string,string> = {}) {
  return parsed(await flows(req("/api/line/flows",{ purpose:"login",persona:"vendor",orgId:ORG_ID,...(token ? {jobToken:token}:{}),...input })),201);
@@ -125,7 +123,8 @@ test.beforeEach(async () => {
   for (const key of ["line_platform","line_vendor_portal","line_tenant_portal","line_owner_portal"]) await flag(key,true,true,org);
   await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"vendor_dispatch\":true,\"vendor_link\":true}' WHERE id=$1",[org]);
  }
- await flag("vendor_link", false);
+ // Spec-Change: VEN-01, the LINE job page and the link show what was shared only while vendor_link is on, so it is on here.
+ await flag("vendor_link");
  channel=(await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
  await db.query("SELECT app.b033_liff_configure($1,'local-tenant','local-vendor','local-owner')",[channel]);
  await db.query("UPDATE line_channels SET login_channel_id='b035-login',login_channel_secret_ref='b035-local' WHERE id=$1",[channel]);
@@ -149,7 +148,29 @@ test("valid assigned LINE flow opens only its shared job, without account identi
  for(const value of [job.token,foreign.token,foreign.jobId,foreign.ticketId,"PRIVATE",sub])assert.ok(!text.includes(value));
  for(const table of ["auth.users","org_members","auth_sessions","app.b026_vendor_accounts","app.b026_vendor_job_accounts","app.b033_line_identities","line_account_links"])assert.deepEqual((await snapshot())[table],before[table]);
  await parsed(await read(req(`/api/line/vendor-job?jobId=${foreign.jobId}`,undefined,{claim:c.credential})),404);
+ // VEN-01: nothing of the repair on the LINE job page while vendor_link is not in effect for the company, by either switch.
+ for(const [value,org] of [[true,false],[false,true]] as const){
+  await flag("vendor_link",value,org);
+  assert.deepEqual(await parsed(await read(req("/api/line/vendor-job",undefined,{claim:c.credential})),404),{error:"not_found"});
+  const off=await page(req("/v/liff/job",undefined,{claim:c.credential}));assert.equal(off.status,404);assert.ok(!(await off.text()).includes("Approved scoped repair"));
+ }
+ await flag("vendor_link");
  await parsed(await exchange(req("/api/line/session",{flow:c.flow,idToken:jwt()})),409);
+});
+test("VEN-29-AC4a: the LINE job page says how many after photos go along, only while the step can still be taken",async()=>{
+ const job=await issue(),c=await claim(job.token);
+ const add=async()=>{const file=randomUUID();
+  await db.query("INSERT INTO files(id,org_id,storage_bucket,storage_path,file_name,mime_type,size_bytes) VALUES($1,$2,'ticket-photos-private',$3,'after.jpg','image/jpeg',4)",[file,ORG_ID,`org/${ORG_ID}/tickets/${job.ticketId}/${file}.jpg`]);
+  await db.query("INSERT INTO ticket_attachments(org_id,ticket_id,file_id,vendor_job_id,phase) VALUES($1,$2,$3,$4,'after')",[ORG_ID,job.ticketId,file,job.jobId]);};
+ const line=async(locale:string)=>/<p data-testid="vendor-photos-go">([^<]*)<\/p>(<button[^>]*data-testid="vendor-submit")?/.exec((await (await page(req("/v/liff/job",undefined,{claim:c.credential,extra:`condola_locale=${locale}`}))).text()).replace(/&#39;/g,"'"));
+ const says=async(zh:string|null,en:string|null)=>{for(const [locale,text] of [["zh-TW",zh],["en",en]] as const){const m=await line(locale);assert.equal(m?.[1]??null,text);if(text)assert.ok(m![2],"directly above the button");}};
+ await says(null,null);
+ await add();await says("1 張處理後照片會一起送出，之後無法移除。","1 after photo will be sent with this and can't be removed afterwards.");
+ await add();await add();await says("3 張處理後照片會一起送出，之後無法移除。","3 after photos will be sent with this and can't be removed afterwards.");
+ assert.equal((await parsed(await read(req("/api/line/vendor-job",undefined,{claim:c.credential})))).unsentPhotos,3);
+ // Reported: they are sent, and there is no step left that could send one added later.
+ await db.query("UPDATE repair_vendor_jobs SET reported_at=clock_timestamp(),reported_cost_minor=100 WHERE id=$1",[job.jobId]);
+ await says(null,null);await add();await says(null,null);
 });
 test("generic vendor entry offers existing Email guidance and unknown LINE identity gets no job/account session",async()=>{
  const before=await snapshot(),res=await entry(req("/v/liff"));assert.equal(res.status,200);assert.match(await res.text(),/href="\/login"/);assert.equal(res.headers.get("set-cookie"),null);assert.deepEqual(await snapshot(),before);
@@ -208,10 +229,7 @@ for(const mode of ["expired","revoked","reassigned","sharing","hash","archived"]
 });
 test("real re-dispatch to another vendor denies the old claim and new flows from the old token with zero writes",async()=>{
  const j=await issue(),c=await claim(j.token);
- await flag("vendor_link");
- let next:Awaited<ReturnType<typeof dispatchVendor>>;
- try { next=await dispatchVendor(admin,j.ticketId,{vendorName:`B035-next-${randomUUID()}`,vendorPhone:"0912333444",vendorTrade:"plumbing",contactWindow:"Tuesday"},origin); }
- finally { await flag("vendor_link", false); }
+ const next=await dispatchVendor(admin,j.ticketId,{vendorName:`B035-next-${randomUUID()}`,vendorPhone:"0912333444",vendorTrade:"plumbing",contactWindow:"Tuesday"},origin);
  assert.notEqual(next.jobId,j.jobId);
  const ticket=(await db.query("SELECT assigned_vendor_contact_id FROM maintenance_tickets WHERE id=$1",[j.ticketId])).rows[0].assigned_vendor_contact_id;
  assert.ok(ticket);assert.notEqual(ticket,j.contact);
@@ -489,13 +507,14 @@ test("job-entry proof is same-origin, body-only and write-free; OFF or invalid t
  process.env.LINE_PLATFORM_ENABLED="false";before=await snapshot();
  assert.equal((await proof({jobToken:j.token})).status,404);assert.deepEqual(await snapshot(),before);
 });
+// Spec-Change: VEN-01, without vendor_link ("classic") the page is the waiting page: no address, and no entry to add.
 for(const branch of ["classic","enhanced"] as const)test(`${branch} /v/[token] page HTML is byte-identical to the pre-B-035 page whenever vendor LINE gates are OFF`,async()=>{
  const j=await issue();await flag("vendor_link", branch==="enhanced");
  try {
   for(const [locale,label] of [["zh-TW","在 LINE 中繼續"],["en","Continue in LINE"]]){
    const baseline=await vendorPageHtml(j.token,locale,true);
-   assert.equal(baseline.includes('data-testid="vendor-link-status"'),branch==="enhanced");assert.match(baseline,/data-testid="vendor-address"/);assert.ok(!baseline.includes("vendor-line"));
-   const on=await vendorPageHtml(j.token,locale),entryHtml=LINE_ENTRY.exec(on)?.[0];assert.ok(entryHtml);assert.ok(entryHtml.includes(label));
+   assert.equal(baseline.includes('data-testid="vendor-link-status"'),branch==="enhanced");assert.equal(baseline.includes('data-testid="vendor-address"'),branch==="enhanced");assert.equal(baseline.includes('data-testid="vendor-sharing-waiting"'),branch==="classic");assert.ok(!baseline.includes("vendor-line"));
+   const on=await vendorPageHtml(j.token,locale),entryHtml=LINE_ENTRY.exec(on)?.[0]??"";assert.equal(entryHtml.includes(label),branch==="enhanced");
    assert.equal(on.replace(entryHtml,""),baseline);
    const off:[string,()=>Promise<void>,()=>Promise<void>][]=[
     ["env",async()=>{process.env.LINE_PLATFORM_ENABLED="false";},async()=>{process.env.LINE_PLATFORM_ENABLED="true";}],

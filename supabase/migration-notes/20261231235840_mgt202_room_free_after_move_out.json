@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "MGT-202-AC5b: a room or unit can be let again from the day after a recorded move-out day, also before the lease's end date. The two exclusion rules on public.leases are built again on that range, in one ALTER TABLE under an ACCESS EXCLUSIVE lock (lock_timeout 5 s); every new range lies within the old one, so no stored lease can break them. fn_lease_target_guard, app.mgt202_overlap and app.mgt202_space_guard use the same day, checked by their present text first; signatures, owners, rights and settings stay. New: trigger function app.mgt202_space_first, no right for anybody, which takes the unit's key before a move-out day is stored. No table, no column, no row is written. Not add-only because of the rules and the functions. Run it before the app. Undo: scripts/rollback, which refuses once a room has been let again early; then repair forward. Function and privilege review required."
+}

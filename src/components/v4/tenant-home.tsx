@@ -4,6 +4,7 @@ import { brandV3TenantHomeCopy } from "@/i18n/lanes/brand-v3-tenant-home";
 import { brandV3TenantVisitCopy, fill } from "@/i18n/lanes/brand-v3-tenant-visit";
 import { brandV4TenantCopy } from "@/i18n/lanes/brand-v4-tenant";
 import type { TenantHomeView } from "@/server/b090-tenant-home";
+import { FinishedRepairs } from "@/components/v3/tenant/home";
 import { BillFacts, BillLead, BillMonths } from "./tenant-bill";
 
 type Ready = Extract<TenantHomeView, { state: "ready" }>;
@@ -24,7 +25,7 @@ export function TenantHomeV4({ view, locale, company }: { view: Ready; locale: L
     {settled && !unsigned ? <p className="b4-row"><Link className="b4-lk" href="/t/pay" data-testid="tenant-home-records">{copy4.records}</Link></p> : null}
     {headline.kind === "reported" || settled ? null : <Link className="b4-btn pri wide" href="/t/pay" data-testid="tenant-home-pay">{copy4.goPay}</Link>}
     {detail && !detail.month && detail.totalMinor === detail.balanceMinor && !detail.pendingMinor ? <BillMonths detail={detail} currency={view.currency} locale={locale} />
-      : detail ? <BillFacts detail={detail} currency={view.currency} locale={locale} /> : null}
+      : detail?.rows.length ? <BillFacts detail={detail} currency={view.currency} locale={locale} /> : null}
     {view.lateDay ? <p className="b4-m b4-t" data-testid="tenant-bill-late">{copy.lateBill(view.lateDay)}</p> : null}
     {view.repairs.map(repair => {
       const time = repair.time;
@@ -35,5 +36,6 @@ export function TenantHomeV4({ view, locale, company }: { view: Ready; locale: L
         <Link className="b4-lk" href={`/t/repair?id=${encodeURIComponent(repair.id)}`}>{time?.state === "question" ? visit.confirm : copy.viewProgress}</Link>
       </section>;
     })}
+    <FinishedRepairs finished={view.finished} locale={locale} linkClass="b4-lk" />
   </section></div></div>;
 }

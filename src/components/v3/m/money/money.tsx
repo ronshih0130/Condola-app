@@ -5,7 +5,7 @@ import { billActionCell } from "./action-cell";
 import Link from "@/components/link";
 import { dictionary, makeT, translate, type Locale } from "../../../../i18n";
 import { centerCopy } from "../../../../i18n/lanes/notification-center";
-import { moneyPageCopy, moneySummaryCopy } from "../../../../i18n/lanes/brand-v3-money";
+import { allMonthsBalance, moneyLeadSeparator, moneyPageCopy, moneySummaryCopy } from "../../../../i18n/lanes/brand-v3-money";
 import { brandV3NavigationCopy, brandV3TodayCopy } from "../../../../i18n/lanes/brand-v3";
 import { actionConfirmPayment } from "../../../../server/actions";
 import type { MoneyMonthBill, MoneyMonthReport } from "../../../../server/b3-money-month";
@@ -22,6 +22,7 @@ import { CompletionCheck } from "../../completion-check";
 import { WideStatus } from "../wide-status";
 import type { LeaseEndView } from "./lease-end";
 import { fill, mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
+import { mgt226Copy } from "../../../../i18n/lanes/brand-v3-mgt226";
 import { ownStatusCopy } from "../../../../i18n/lanes/brand-v3-own-status";
 import { payConfirmCopy } from "../../../../i18n/lanes/brand-v3-pay-confirm";
 import type { ProxyMoneyAudit } from "../../../../server/b010-f1-audit";
@@ -32,7 +33,7 @@ import type { RejectedHistory } from "../../../../server/b169-history";
 import { ManagerStatusTag } from "../status-tag";
 
 const tabs = ["all", "yours", "overdue", "future", "paid"] as const;
-export function MoneyPage({ session, month, tab, bills, reports, error, cursor, notice: landingNotice, highlight, changes, leaseEnd, payConfirm = false, panel = null, emptyMonth = null, confirmed = null, rejectedToast = false, rejectedRetryHref, rejectedHistory = null, billHistory, proxyAudit, close }: {
+export function MoneyPage({ topups, session, month, tab, bills, reports, error, cursor, notice: landingNotice, highlight, changes, leaseEnd, payConfirm = false, panel = null, emptyMonth = null, confirmed = null, rejectedToast = false, rejectedRetryHref, rejectedHistory = null, billHistory, proxyAudit, close }: {
   /** MGT-200-AC6: the closing month (YYYY-MM) when 月結 sent staff here: 「前往月結」 goes back to it. */
   close?: string;
   proxyAudit?: ProxyMoneyAudit;
@@ -40,6 +41,8 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   session: Session; month: string; tab: MoneyTab; bills: MoneyBills; reports: MoneyReports; error?: string; cursor?: string;
   /** B-064 PLT-43-AC8: a notification landing's line and the bill row (lease) to highlight; absent → unchanged. */
   notice?: React.ReactNode; highlight?: string;
+  /** MGT-151-AC7: what is still owed after sent settlements, beside 「未結餘額」 and the same in every month. */
+  topups?: React.ReactNode;
   /** B-117 來源 lines: withdrawn per lease (this month's row), edited per pending report. */
   changes?: MoneyChangeLines;
   /** B-124 (lease_end_invoices ON only). */
@@ -53,7 +56,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   /** MGT-195-AC2/AC3: the line after confirming a payment in the panel. */
   confirmed?: React.ReactNode;
   /** MGT-169-AC3 (R35-REJ-DONE, set with payConfirm): the one-shot 「此筆回報未通過，租客會在 App 看到原因。」. */
-  rejectedToast?: boolean;
+  rejectedToast?: boolean | "same";
   rejectedRetryHref?: string;
   /** MGT-169-AC3 (set with payConfirm): the open row's 看紀錄 of reports that were not accepted (?rlog=<leaseId>). */
   rejectedHistory?: { leaseId: string; data: RejectedHistory } | null;
@@ -85,20 +88,28 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   const rejectedSource = (bill: MoneyMonthBill) => <span className="v3-r169-rejected" data-testid="money-rejected">{rejectedLine(rejectedAt(bill)!)}</span>;
   // MGT-169-AC3 / R10-PAY-SHOT-HIST: the row's 看紀錄 of rejected reports STAYS whenever the lease has one, whatever came
   // after; open (?rlog=), the grey 「未通過」 lines with the reason and the time.
+  const c226 = mgt226Copy(locale), role = t;
   const rejectedLog = (bill: MoneyMonthBill) => {
     if (!payConfirm || !zone || !changes?.rejectedLog?.includes(bill.leaseId)) return null;
-    const c169 = mgt169Copy(locale), open = rejectedHistory?.leaseId === bill.leaseId ? rejectedHistory.data : null;
     return <span className="v3-r169-log">
       <Link className="v3-r169-history-link" href={`${moneyHref(month, tab, cursor)}&rlog=${bill.leaseId}#bill-${bill.leaseId}`} scroll={false}
-        data-focus-key={`${bill.leaseId}:rlog`} data-testid="money-rejected-history-link">{c169.history}</Link>
+        data-focus-key={`${bill.leaseId}:rlog`} data-testid="money-rejected-history-link">{mgt169Copy(locale).history}</Link></span>;
+  };
+  // The lines themselves: on a phone inside the bill's card; in the wide table in a row of their own, because 來源 is a narrow column.
+  const rejectedLines = (bill: MoneyMonthBill) => {
+    if (!payConfirm || !zone || !changes?.rejectedLog?.includes(bill.leaseId) || rejectedHistory?.leaseId !== bill.leaseId) return null;
+    const c169 = mgt169Copy(locale), open = rejectedHistory.data;
+    return <span className="v3-r169-log">
       {open ? open.state !== "ready" ? <span className="v3-money-sub" role="status" data-testid="money-rejected-history-failed">{c169.readFailed}</span>
         : <span className="v3-r169-history" data-testid="money-rejected-history"><span className="v3-money-sub">{c169.historyLead}</span>
           {open.lines.map(line => { const t = historyTime(line.at); return <span className="v3-r169-history-line" key={line.id} data-report-id={line.id}>
             {line.screenshot ? <ConfirmScreenshot paymentId={line.id} view="history" /> : null}
             <b>{fill(c169.historyLine, { tenant: displaySampleName(line.tenant ?? ""), amount: moneyLabel(line.amountMinor, line.currency, locale) })}{line.screenshot ? c169.historyShot : ""}</b>{" "}
-            <ManagerStatusTag status="未通過" data-testid="money-rejected-tag">{c169.rejectedTag}</ManagerStatusTag>
-            <span className="v3-money-sub" data-testid="money-rejected-reason">{line.reason}</span>
-            <span className="v3-money-sub">{`${t.month}/${t.day} ${t.hour}:${t.minute}`}</span></span>; })}</span> : null}
+            {line.same ? <ManagerStatusTag status="已撤回" data-testid="money-same-tag">{c226.tag}</ManagerStatusTag> : <ManagerStatusTag status="未通過" data-testid="money-rejected-tag">{c169.rejectedTag}</ManagerStatusTag>}
+            {line.same ? <span className="v3-money-sub" data-testid="money-same-payments">{c226.recorded}{locale === "zh-TW" ? "：" : ": "}{line.same.payments.map(payment => c226.received(moneyLabel(payment.amountMinor, line.currency, locale), date(payment.paidOn), payment.months.map(month => Number(month.slice(5))))).join(locale === "zh-TW" ? "；" : "; ")}</span>
+              : <span className="v3-money-sub" data-testid="money-rejected-reason">{line.reason}</span>}
+            {!line.same && line.lineNote ? <span className="v3-money-sub" data-testid="money-rejected-line-note">{line.lineNote}</span> : null}
+            <span className="v3-money-sub">{line.same && line.actor ? `${role(`i_role_${line.actor.role}`)} ${displaySampleName(line.actor.name)}・` : ""}{`${t.month}/${t.day} ${t.hour}:${t.minute}`}</span></span>; })}</span> : null}
     </span>;
   };
   const rejectedLine = (at: string) => fill(mgt169Copy(locale).rejectedLine, { date: date(new Intl.DateTimeFormat("en-CA", { timeZone: zone!, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(at))) });
@@ -130,8 +141,8 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   const displayed = visible.length + unmatched.length + (tab === "yours" && reportReady ? reports.other.length : 0);
   const supporting = [reportReady && reports.yourTurn > 0 ? text("pending", { count: reports.yourTurn }) : "",
     ...(bills.state === "ready" ? bills.outstanding.currencies.filter(value => BigInt(value.amountMinor) > BigInt(0)).map(value =>
-      `${t("i_open_balance")} ${moneyLabel(value.amountMinor, value.currency, locale)}・${t("i_tenant_count", { count: value.leaseCount })}`) : []),
-  ].filter(Boolean).join("・");
+      allMonthsBalance(locale, moneyLabel(value.amountMinor, value.currency, locale), value.leaseCount)) : []),
+  ].filter(Boolean).join(moneyLeadSeparator(locale));
   const notice = (kind: "bills" | "reports", state: MoneyBills["state"]) => state === "ready" || (state === "unavailable" && rejectReadFailed) ? null :
     <p className="v3-money-notice" role="status" data-testid={`money-${kind}-${state}`}>
       {kind === "bills" ? copy.due : copy.turn}・{state === "forbidden" ? t("i_forbidden") : centerCopy(locale).unknown}
@@ -173,16 +184,18 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
     {can(session, "pay.record") && <Link href="/m/payments/list">{t("i_nav_inbox")}</Link>}
     <header className="v3-money-lead"><h1>{bills.state === "ready"
       ? text("headline", { month: Number(month.slice(5)), total: bills.counts.all, paid: bills.counts.paid })
-      : brandV3NavigationCopy(locale).money}</h1>{supporting && <p data-testid="money-supporting">{supporting}</p>}</header>
+      : brandV3NavigationCopy(locale).money}</h1>{supporting && <p data-testid="money-supporting">{supporting}</p>}{topups}</header>
     {summaryCopy && bills.state === "ready" && <form className="v3-money-summary" action="/m/payments" method="get" role="group" aria-label={summaryCopy.group}>
       <input type="hidden" name="month" value={month} />{close && <input type="hidden" name="close" value={close} />}
-      {(["overdue", "reported", "due_today"] as const).filter(state => state === "reported" ? reportReady : state !== "overdue" || overdueAmount !== null).map(state => {
+      {(["overdue", "reported", "due_today"] as const).filter(state => state === "reported" ? reportReady : state === "overdue" ? overdueAmount !== null : bills.counts.due_today > 0 || tab === "needs_due_today").map(state => {
         const selected = tab === `needs_${state}`;
         const label = summaryCopy[state].replace("{amount}", overdueAmount ?? "").replace("{count}", String(bills.counts[state]));
         const separator = label.indexOf(" ");
+        // The late amount is the shown month's. The month stands outside the label, which is cut at its first space.
+        const of = state === "overdue" ? text("month", { month: Number(month.slice(5)) }) : "";
         return <button key={state} type="submit" name="tab" value={selected ? "all" : `needs_${state}`} aria-pressed={selected}
           className={`v3-money-summary-${state}`} data-testid={`money-summary-${state}`}>
-          <span>{label.slice(0, separator)}</span>{" "}<b>{label.slice(separator + 1)}</b>
+          <span>{of + label.slice(0, separator)}</span>{" "}<b>{label.slice(separator + 1)}</b>
         </button>;
       })}
     </form>}
@@ -201,7 +214,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
         leaseEnd={leaseEnd}
         billAction={bill => leaseEnd ? <leaseEnd.ui.Actions bill={bill} month={month} locale={locale} view={leaseEnd} oneAction
           tenant={displaySampleName(bill.tenantName ?? "")} logHref={`${moneyHref(month, tab, cursor)}&log=${bill.leaseId}#bill-${bill.leaseId}`} /> : null}
-        historyAction={bill => billHistory?.links[bill.leaseId]}
+        historyAction={bill => billHistory?.links[bill.leaseId]} below={rejectedLines}
         action={report => !can(session, "pay.record") ? null : payConfirm ? <Link data-focus-key={`${report.id}:confirm`} className="btn o" href={`${moneyHref(month, tab, cursor)}&confirm=${encodeURIComponent(report.id)}`} scroll={false}>{copy.confirm}</Link>
           : <form action={actionConfirmPayment}><input type="hidden" name="paymentId" value={report.id} /><input type="hidden" name="returnTo" value={returnTo} /><button data-focus-key={`${report.id}:confirm`} className="btn o" type="submit">{copy.confirm}</button></form>}
         source={(bill, items) => <>{items.length ? (items.map(edited).find(Boolean) ?? copy.tenantReport) : rejectedAt(bill) ? rejectedSource(bill) : proxyAudit?.byLease[bill.leaseId]?.length ? null : "—"}
@@ -227,23 +240,23 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
           {visible.map(bill => {
             const items = forBill(bill);
             const tenant = displaySampleName(bill.tenantName ?? "");
-            const subline = leaseEnd?.ui.subline(bill, locale);
+            const subline = leaseEnd?.ui.subline(bill, locale), received = leaseEnd?.ui.received(bill);
             const historyLink = billHistory?.links[bill.leaseId];
             const cell = billActionCell(bill, items.length > 0, reportReady, leaseEnd, !!historyLink);
             return <tr key={bill.leaseId} id={`bill-${bill.leaseId}`} {...(highlight === bill.leaseId ? { className: "noti-highlight", "aria-current": "true" as const } : {})} data-testid="money-bill" data-status={bill.status === "reported" && !reportReady ? undefined : bill.status}>
               <td><strong>{displaySampleName(bill.place)}</strong><span className="v3-money-sub">
                 {tenant && `${tenant}・`}<span className="v3-money-due-date">{text("dueDate", { date: date(bill.dueDate) })}</span>{subline && `・${subline}`}
               </span></td>
-              <td data-label={copy.due} className="v3-money-amount">{moneyLabel(leaseEnd?.ui.amount(bill) ?? (bill.status === "paid" ? bill.totalMinor : bill.remainingMinor), bill.currency, locale)}</td>
-              <td data-label={copy.status}>{leaseEnd?.ui.status(bill, locale) ?? (bill.status === "stopped" ? null : bill.status === "reported" && !reportReady ? <span className="v3-money-status">—</span> : <WideStatus status={bill.status}>{bill.status === "paid" && <CompletionCheck />}{copy[bill.status]}</WideStatus>)}{leaseEnd && <leaseEnd.ui.Chip bill={bill} locale={locale} />}{BigInt(bill.confirmedMinor) > BigInt(0) && BigInt(bill.confirmedMinor) < BigInt(bill.totalMinor) &&
+              <td data-label={copy.due} className="v3-money-amount">{moneyLabel(leaseEnd?.ui.amount(bill) ?? (bill.status === "paid" || bill.status === "settled" ? bill.totalMinor : bill.remainingMinor), bill.currency, locale)}</td>
+              <td data-label={copy.status}>{leaseEnd?.ui.status(bill, locale) ?? (bill.status === "stopped" ? null : bill.status === "reported" && !reportReady ? <span className="v3-money-status">—</span> : <WideStatus status={bill.status}>{bill.status === "paid" && <CompletionCheck />}{copy[bill.status]}</WideStatus>)}{leaseEnd && <leaseEnd.ui.Chip bill={bill} locale={locale} />}{bill.status !== "stopped" && BigInt(bill.confirmedMinor) > BigInt(0) && BigInt(bill.remainingMinor) > BigInt(0) &&
                 <span className="v3-money-sub" data-testid="money-partial-amounts">{text("partialAmounts", {
                   paid: moneyLabel(bill.confirmedMinor, bill.currency, locale), balance: moneyLabel(bill.remainingMinor, bill.currency, locale),
-                })}</span>}</td>
+                })}</span>}{received && <span className="v3-money-sub" data-testid="money-received-amount">{copy.paid} {moneyLabel(received, bill.currency, locale)}</span>}</td>
               {/* B-117 AC9b: the reader (app.b117_withdrawn_notices) alone decides suppression (a later report for this row, or 7
                   days); an earlier report still pending on the row keeps its own line and the notice shows beside it. */}
               <td data-label={copy.source}>{items.length ? (items.map(edited).find(Boolean) ?? copy.tenantReport) : rejectedAt(bill) ? rejectedSource(bill) : changes?.withdrawn[bill.leaseId] || proxyAudit?.byLease[bill.leaseId]?.length ? null : "—"}
                 {items.some(item => item.bankTransactionId) ? `・${copy.bank}` : ""}
-                {changes?.withdrawn[bill.leaseId] ? <span className={items.length ? "v3-money-sub" : undefined} data-testid="money-withdrawn">{when("withdrawnLine", changes.withdrawn[bill.leaseId])}</span> : null}{rejectedLog(bill)}{proxySource(bill)}</td>
+                {changes?.withdrawn[bill.leaseId] ? <span className={items.length ? "v3-money-sub" : undefined} data-testid="money-withdrawn">{when("withdrawnLine", changes.withdrawn[bill.leaseId])}</span> : null}{rejectedLog(bill)}{rejectedLines(bill)}{proxySource(bill)}</td>
               <td data-label={copy.turn}>{items.map(reportDetails)}{cell.narrowWaiting &&
                 <span className="v3-money-turn"><RoleAvatar role="t" locale={locale} decorative /><span>{copy.waiting}</span></span>}
                 {leaseEnd && <leaseEnd.ui.Actions bill={bill} month={month} locale={locale} view={leaseEnd} tenant={tenant}

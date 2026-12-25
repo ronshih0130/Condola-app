@@ -71,7 +71,9 @@ test("B-010 CAP-M-35 / B-028: owner-direct confirmation composes with the payer-
     const invoice = (await c.query<{ id: string }>(`INSERT INTO public.invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,status,total_minor) VALUES($1,$2,$3,$4,'TWD','2026-11-01','open',100000) RETURNING id::text`, [ORG_ID,property,lease,`CENTER-${randomUUID()}`])).rows[0].id;
     await c.query(`INSERT INTO public.invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic',1,100000,100000)`,[ORG_ID,invoice]);
 
-    const submitted = async () => (await c.query<{ id: string }>(`INSERT INTO public.payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) VALUES($1,$2,$3,$4,'TWD',100,'2026-11-01','bank_transfer','submitted','tenant_portal',$5) RETURNING id::text`,[ORG_ID,property,lease,payer,tenant.userId])).rows[0].id;
+    // MGT-226: two equal reports within a week are asked about, so each of these has its own date, nine days before the last.
+    let reports = 0;
+    const submitted = async () => (await c.query<{ id: string }>(`INSERT INTO public.payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) VALUES($1,$2,$3,$4,'TWD',100,'2026-11-01'::date-$6::int,'bank_transfer','submitted','tenant_portal',$5) RETURNING id::text`,[ORG_ID,property,lease,payer,tenant.userId,9*reports++])).rows[0].id;
     const receipt = async (id: string) => (await c.query(`SELECT confirmed_via,actor_user_id::text,on_behalf_of_owner_contact_id::text,source,from_status,to_status FROM app.b010_payment_confirmations WHERE org_id=$1 AND payment_id=$2`,[ORG_ID,id])).rows;
     const center = async (id: string) => (await c.query(`SELECT n.kind,n.occurrence_key,n.actor_id::text,n.payer_contact_id::text,n.payer_principal_user_id::text,e.b010_event_id,e.occurred_at=n.occurred_at AND n.occurred_at=b.created_at AS same_time,r.id::text AS recipient_id,r.persona,r.contact_id::text,r.principal_user_id::text
       FROM app.b017_occurrences n JOIN app.b028_center_events e ON e.org_id=n.org_id AND e.neutral_source_id=n.id
@@ -86,7 +88,8 @@ test("B-010 CAP-M-35 / B-028: owner-direct confirmation composes with the payer-
       FROM app.b120_handoff_events e LEFT JOIN app.b120_handoff_recipients r ON r.org_id=e.org_id AND r.event_id=e.id
       LEFT JOIN app.b120_handoff_deliveries d ON d.org_id=r.org_id AND d.recipient_id=r.id
       WHERE e.org_id=$1 AND e.source_table='payments' AND e.source_id=$2`,[ORG_ID,id])).rows;
-    const expectedHandoff = [{ kind:"payment_confirmed", persona:"tenant", contact_id:payer, principal_id:tenant.userId, status:"pending", notification_id:null, email_attempt_id:null }];
+    // Spec-Change: PLT-55 / G4: this payer isn't connected to LINE and nobody gets an Email, so the message ends with the save.
+    const expectedHandoff = [{ kind:"payment_confirmed", persona:"tenant", contact_id:payer, principal_id:tenant.userId, status:"suppressed", notification_id:null, email_attempt_id:null }];
     const expectedDelivery = [{ kind: "payment_confirmed", persona: "tenant", contact_id: payer, principal_user_id: tenant.userId, channel: "email", status: "queued" }];
     const checkConfirmed = async (id: string, actor: Session, via: string, onBehalf: string | null, source: string, centerOn = true) => {
       assert.deepEqual((await c.query(`SELECT status::text,confirmed_by::text FROM public.payments WHERE id=$1 AND org_id=$2`,[id,ORG_ID])).rows,[{ status:"confirmed", confirmed_by:actor.userId }]);
@@ -386,7 +389,8 @@ test("B-010 CAP-M-35 / B-028: owner-direct confirmation composes with the payer-
         assert.equal(rows[0].actor_id,owner.userId);
         assert.equal(rows[0].principal_user_id,tenant.userId);
         assert.deepEqual(await delivery(id),[]);
-        assert.deepEqual(await handoff(id),[]);
+        // Spec-Change: PLT-55 (CoS 12/23): the owner's own bell line about the report, without a message. Still nothing for the payer.
+        assert.deepEqual(await handoff(id),[{kind:"owner_payment_reported",persona:"owner",contact_id:ownerContact,principal_id:owner.userId,status:null,notification_id:null,email_attempt_id:null}]);
       });
       assert.deepEqual(await snapshot(id),before);
       for (const actor of [otherOwner,nonCollecting.session,tenant]) {

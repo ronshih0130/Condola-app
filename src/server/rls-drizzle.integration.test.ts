@@ -81,7 +81,7 @@ test("0C: RLS isolates two managers, matches raw tx reads and denies anon", asyn
         const reset = await this.query(`SELECT current_user = session_user AS restored,
           NOT EXISTS (
             SELECT 1 FROM unnest(ARRAY['request.jwt.claim.sub','request.jwt.claim.role',
-              'app.active_org_id','app.env','app.session_id','app.context_revision','app.b120_env_v2']) AS s(setting)
+              'app.active_org_id','app.env','app.session_id','app.context_revision','app.b120_env_v2','app.line_switch']) AS s(setting)
             WHERE nullif(current_setting(s.setting, true), '') IS NOT NULL
           ) AS cleared`);
         assert.deepEqual(reset.rows, [{ restored: true, cleared: true }]);

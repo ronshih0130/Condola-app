@@ -12,6 +12,7 @@ import type { Session } from "./types";
  * with brand_v3. OFF: /m/import renders today's wizard unchanged, POST /api/import/mapping is a 404 before its body,
  * and POST /api/import ignores the grid's commit fields, so it writes exactly what it writes today. Nothing here calls
  * a model or any network service (PLT-42-AC1…AC4 stay release-blocked; 0 outbound).
+ * Before it is switched on: the page then has to say that an outside AI service is involved (MGT-183-AC3); `im_local` doesn't say it.
  */
 export const IMPORT_GRID_FLAG = "ai_import_grid";
 /** gridSkipped bound (design note §7). */
@@ -62,6 +63,12 @@ export function isGridMapping(value: unknown): value is (ImportField | null)[] {
   return true;
 }
 
+/** A page or a remembered mapping from before MGT-185a-AC5 can still name 期初欠款: only that column is dropped. */
+function gridMapping(value: unknown): (ImportField | null)[] | null {
+  const mapping: unknown = Array.isArray(value) ? value.map(item => item === "opening" ? null : item) : value;
+  return isGridMapping(mapping) ? mapping : null;
+}
+
 /**
  * The commit body's optional grid fields (PLT-42-AC4, design note §7): gridSkipped is an integer 0…10,000,
  * headerSignature a SHA-256 hex, mapping a field per column. Anything malformed is rejected (im_body). Only called
@@ -81,8 +88,9 @@ export function parseGridAudit(raw: unknown): GridAudit {
     out.headerSignature = record.headerSignature;
   }
   if (record.mapping !== undefined) {
-    if (!isGridMapping(record.mapping)) throw new FlowError("im_body");
-    out.mapping = [...record.mapping];
+    const mapping = gridMapping(record.mapping);
+    if (!mapping) throw new FlowError("im_body");
+    out.mapping = mapping;
   }
   return out;
 }
@@ -120,5 +128,5 @@ export async function rememberedImportMapping(session: Session, signature: strin
     );
     return rows[0]?.mapping;
   }), requireOrgScope(session), { readOnly: true });
-  return isGridMapping(found) ? found : null;
+  return gridMapping(found);
 }

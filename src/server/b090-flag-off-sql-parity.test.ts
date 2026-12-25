@@ -15,6 +15,7 @@ import * as repairRules from "./repair-rules";
 import * as historyRules from "./tenant-payment-history-rules";
 import * as monthlyDue from "./tenant-monthly-due-rules";
 import * as leaseDue from "./tenant-lease-due";
+import { withoutMgt226HostEdits } from "./mgt226-reviewed-edits";
 import { withF20TenantHistory } from "./f20-privacy-expectations";
 import type { Session } from "./types";
 
@@ -44,6 +45,7 @@ function compile(source: string, log: Log, db: Db) {
     "./errors": { logServerError: (tag: string) => { log.push(["error", tag]); } },
     "./consent": consent, "./money": money, "./pay-note": payNote, "./repair-rules": repairRules,
     "./tenant-payment-history-rules": historyRules, "./tenant-monthly-due-rules": monthlyDue, "./tenant-lease-due": leaseDue,
+    "./same-payment-reader": { sameReportsOf: async () => { log.push(["same"]); return []; } },
   };
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
@@ -64,7 +66,7 @@ function respond(sql: string, db: Db) {
     return rows(db.lease ? [{ status: db.lease.status, currency: "TWD", timezone: "Asia/Taipei", flags: {}, global: {}, consent: stored }] : []);
   }
   if (sql.includes("FROM public.invoices WHERE")) {
-    return rows([{ id: INVOICE, status: "partially_paid", total: "1850000", paid: "350000", balance: "1500000", due_on: "2090-03-05", currency: "TWD" }]);
+    return rows([{ id: INVOICE, status: "partially_paid", total: "1850000", paid: "350000", settled: "0", balance: "1500000", due_on: "2090-03-05", currency: "TWD" }]);
   }
   if (sql.includes("FROM app.f20_lease_due(")) {
     return rows([{ balance: "1500000", pending: "350000", can_re_report: false }]);
@@ -250,7 +252,7 @@ function writeFailure(result: Result<unknown>) {
 const show = (rev: string, path: string) => execFileSync("git", ["show", `${rev}:${path}`], { encoding: "utf8" });
 type PayCase = { leases: unknown[]; leaseId: string | null; history: unknown; money: unknown };
 // B-117: the 修改／撤回 actions are passed to the v3 body only (recorded like the report action).
-const payV3Modules = ["@/components/v3/tenant/pay-route", "@/server/actions", "@/components/v3/notifications/tenant-landing", "@/server/b117-report-actions"]; // B-064: the notification landing (via=n) is v3-only
+const payV3Modules = ["@/components/v3/tenant/pay-route", "@/server/actions", "@/components/v3/notifications/tenant-landing", "@/server/b117-report-actions", "@/server/ended-lease-bills", "@/components/v3/tenant/ended-bills"]; // TEN-64: Brand 3.0 only; B-064: the notification landing (via=n) is v3-only
 
 async function runPayPage(pageSource: string, libSource: string, c: PayCase, params: Record<string, unknown>) {
   const log: unknown[][] = [];
@@ -278,7 +280,8 @@ async function runPayPage(pageSource: string, libSource: string, c: PayCase, par
   const lib = jsx(libSource, name => { if (name in shared) return shared[name]; throw new Error(`Unmocked lib dependency: ${name}`); });
   const mocks: Record<string, unknown> = {
     ...shared,
-    "@/lib/tenant-lease": lib,
+    "@/lib/tenant-lease": lib, "@/lib/tenant-pay-home": {},
+    "@/lib/lease-open": { openLeaseCompany: () => assert.fail("TEN-64-AC7 is Brand 3.0 only") },
     "@/server/brand-v3": { brandV3EnabledForOrg: async (orgId: string) => { log.push(["flag", orgId]); return false; } },
     "@/server/consent-gate": { requireCurrentConsent: record("consent", undefined) },
     "@/server/brand-v2": { brandV2EnabledForOrg: record("brand_v2", true) },
@@ -352,13 +355,20 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(PAY_BASE, file))
       : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)).replace("import Link from 'next/link';", "import Link from '@/components/link';")
+        // Spec-Change: TEN-64 (CoS, 2026-12-23) — on an ended lease somebody who didn't sign reads their own reports without the balance's note, with 撤回 beside one that waits.
+        .replace("allowReport = true, v3 = false }:", "allowReport = true, balance = true, withdraw = false, v3 = false }:")
+        .replace("allowReport?: boolean; v3?: boolean }", "allowReport?: boolean; /** The balance stands on the same page. */ balance?: boolean; /** TEN-64: 撤回 beside each report that waits. */ withdraw?: boolean; v3?: boolean }")
+        .replace('    <p className="small">{t.currentBillNote}</p>\n', '    {balance ? <p className="small">{t.currentBillNote}</p> : null}\n')
+        .replace("import { makeT, type Locale } from '@/i18n';\n", "$&import { brandV3TenantPayCopy } from '@/i18n/lanes/brand-v3-tenant-pay';\n")
+        .replace("{t.reportDetails}</Link></p>\n", `$&      {withdraw && report.status === 'submitted' ? <p><Link href={{ pathname, query: { withdraw: report.id } }} data-testid="tenant-report-withdraw">{brandV3TenantPayCopy(locale).withdraw}</Link></p> : null}\n`)
       : file === "src/server/payee.ts" ? withRefusedPayeeSave(show(PAY_BASE, file))
       : file === "src/components/dialogs.tsx" ? withEndedLeaseDialog(show(PAY_BASE, file))
       // Spec-Change: TEN-59-AC1 — nothing about the account for somebody who may not see it (one edit).
       : file === "src/components/tenant-payee.tsx" ? withPayeeLeftOut(show(PAY_BASE, file)) : show(PAY_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
-    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
+    // Spec-Change: MGT-226 — minus exactly the lines about a payment that was already recorded.
+    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, withoutMgt226HostEdits(file, readFileSync(file, "utf8")))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
   }
 });
 
@@ -416,6 +426,7 @@ async function runS3Page(pageSource: string, libSource: string, c: S3Case, param
   const mocks: Record<string, unknown> = {
     ...shared,
     "@/lib/tenant-lease": lib,
+    "@/lib/lease-open": { openLeaseCompany: () => assert.fail("TEN-64-AC7 is Brand 3.0 only") },
     "@/server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => { throw new Error("B089 gate while brand_v3 OFF"); } },
     "@/server/tenant-lease-history": { tenantLatestClosedLeaseForHandover: async () => { assert.fail("closed handover history while brand_v3 OFF"); }, tenantEndedLeaseList: async () => { assert.fail("ended history while brand_v3 OFF"); } },
     "@/i18n/lanes/brand-v3-b089": { B089_COPY: {} },
@@ -678,6 +689,8 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
       : file === "src/server/actions.ts" ? show(S3_BASE, file)
         // Spec-Change: MGT-198-AC1 — 試算 also sends who pays the Taipower bill; nothing else in the shared action changes.
         .replace('    overrideReason: text(formData.get("overrideReason")),\n', '$&    taipowerPayer: text(formData.get("taipowerPayer")) || undefined,\n')
+        // Spec-Change: MGT-208 (Design 2026-12-24) — under 3.0 a refused 更正 also says which parts were taken from a deposit.
+        .replace('  params.set("error", key);\n', '$&  if (error instanceof FlowError && error.vars?.held) params.set("held", String(error.vars.held));\n')
         // Spec-Change: a billed electricity reading (CoS 2026-12-22) — under 3.0 a refused 試算 keeps the typed readings and price; without it the address is the same.
         .replace('import { meterUsageKwh } from "./utility-post";\n', '$&import { brandV3ReadForOrg } from "./brand-v3";\nimport { typedReadingParams } from "../lib/typed-readings";\n')
         .replace("function utilityBack(formData: FormData) {\n", "/** `keep` (3.0): the readings and the price too, so a refused registration isn't typed again. */\nfunction utilityBack(formData: FormData, keep = false) {\n")
@@ -688,6 +701,18 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
 `)
         .replace('  const back = utilityBack(formData);\n  try {\n    const session = await guardEffectiveSession(await getSession(), "leases.edit");\n', '  let keep = false;\n  try {\n    const session = await guardEffectiveSession(await getSession(), "leases.edit");\n    keep = await brandV3ReadForOrg(session.orgId);\n')
         .replace(/(await prepareUtilityRun\(session, utilityInput\(formData\)\);\n[^\n]*\n  \} catch \(error\) \{\n    bounce\()back, error/, "$1utilityBack(formData, keep), error")
+        // Spec-Change: MGT-182-AC6 — 「產生報表」 refused because an earlier report comes first goes back to the preview, which names it. Only with statement_money_check.
+        .replace('    bounce("/m/statements", error);\n', `    if (error instanceof FlowError && error.key === "errors.earlierReportMissing") {
+      redirect(\`/m/statements/preview?\${new URLSearchParams({ owner: text(formData.get("ownerContactId")), month: text(formData.get("month")) })}\`);
+    }
+$&`)
+        // Spec-Change: MGT-220 (CoS 2026-12-23) — under 3.0 試算 of a registered month is a review of its own, and 確認登記電費 confirms it.
+        .replace('import { brandV3ReadForOrg } from "./brand-v3";\n', '$&import { confirmElectricityReview, reviewElectricity } from "./utility-correction";\n')
+        .replace('    taipowerPayer: text(formData.get("taipowerPayer")) || undefined,\n', '$&    twoMeters: text(formData.get("meters")) === "2",\n')
+        .replace("  if (keep) {\n", `$&    for (const [key, field] of [["bill", "billTotal"], ["kwh", "totalKwh"], ["again", "again"], ["meters", "meters"]]) if (formData.has(field)) params.set(key, text(formData.get(field)).trim().slice(0, 16));\n`)
+        .replace("    const result = await prepareUtilityRun(session, utilityInput(formData));\n", '    const result = keep ? await reviewElectricity(session, utilityInput(formData), text(formData.get("again"))) : { ...await prepareUtilityRun(session, utilityInput(formData)), review: null };\n')
+        .replace("&month=${encodeURIComponent(month)}`);\n  } catch (error) {\n    bounce(utilityBack", () => '&month=${encodeURIComponent(month)}${result.review ? `&review=${result.review}` : ""}`);\n  } catch (error) {\n    bounce(utilityBack')
+        .replace("    await confirmUtilityRun(session, runId);\n", '    const review = text(formData.get("review"));\n    if (review) next.set("review", review);\n    await (review ? confirmElectricityReview(session, runId, review) : confirmUtilityRun(session, runId));\n    next.delete("review");\n')
         // Spec-Change: docs/privacy/f25-id-consent-row.md AC1 — forward all four rendered notice fields.
         .replace('      consent: text(formData.get("consent")) === "on",\n', '$&' +
           ["noticeSha", "fullTextSha", "uploadTextSha", "noticeBinding"].map(field =>
@@ -731,11 +756,14 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
         // Spec-Change: MGT-223-AC3 — a refused 編輯物件 answers the open form, which keeps what was typed, instead of leaving the page.
         .replace("export async function actionUpdateProperty(formData: FormData) {", "/** A refusal goes back to the open form, which keeps what was typed; a finished save leaves by redirect. */\nexport async function actionUpdateProperty(formData: FormData): Promise<ActionState> {")
         .replace("  const back = `/m/properties/${propertyId}/edit`;\n", "")
+        // Spec-Change: 編輯物件 also sends the last bill as it was shown, so that an unchanged one isn't registered again for this month.
+        .replace('        rate: text(formData.get("rate")),\n      },\n    });\n    redirect(`/m/properties/${propertyId}`);', '        rate: text(formData.get("rate")),\n        ...(formData.has("openedBill") ? { opened: { bill: text(formData.get("openedBill")), usage: text(formData.get("openedUsage")) } } : {}),\n      },\n    });\n    redirect(`/m/properties/${propertyId}`);')
         .replace("    redirect(`/m/properties/${propertyId}`);\n  } catch (error) {\n    bounce(back, error);\n", "    redirect(`/m/properties/${propertyId}`);\n  } catch (error) {\n    if (!(error instanceof FlowError) && !isRedirect(error)) console.error(\"action failed:\", error instanceof Error ? error.message : String(error));\n    return actionError(error);\n")
       : show(S3_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
-    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
+    // Spec-Change: MGT-226 — minus exactly the lines about a payment that was already recorded.
+    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, withoutMgt226HostEdits(file, readFileSync(file, "utf8")))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
   }
   // B-089 exact-once reviewed edits contain the prior/current JSX as inert strings, not runtime callers.
   const callers = (pattern: string) => grep(pattern).filter(file => !/\.test\.tsx?$/.test(file) && file !== "src/server/b089-tenant-reviewed-edits.ts");

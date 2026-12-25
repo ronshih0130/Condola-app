@@ -1,5 +1,6 @@
 // PLT-56-AC6, PLT-34, MGT-159. Acceptance commits the grant. Sign-in follows the
 // account's second-step policy, including membership acquired in this acceptance.
+import { provedJoin } from "./join-code-test-helper";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -94,16 +95,17 @@ async function finish(result: object, id: string, secret: string, step: "2fa" | 
 }
 
 for (const role of ["owner", "tenant", "staff"] as const) {
-  for (const step of ["2fa", "enroll", "direct", "wrong"] as const) {
+  // Spec-Change: PLT-76-AC13 — a colleague's account no longer joins as tenant or owner, and only a colleague's company asks to enroll.
+  for (const step of role === "staff" ? ["2fa", "enroll", "direct", "wrong"] as const : ["2fa", "direct", "wrong"] as const) {
     test(`PLT-34 ${role} invitation follows the account sign-in rule (${step})`, async () => {
       const invite = await invitation(role);
       const { id, secret } = await account(invite.email, step === "2fa" || step === "wrong");
       // A second grant makes the chosen invitation context observable.
-      await query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active')", [ORG2_ID, id]);
-      if (step === "enroll") await query(`UPDATE organizations SET settings=settings || '{"require_2fa":true}'::jsonb WHERE id=$1`,
-        [role === "staff" ? ORG_ID : ORG2_ID]);
+      if (role === "staff") await query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active')", [ORG2_ID, id]);
+      else await query("INSERT INTO contacts(org_id,is_owner,is_tenant,display_name,user_id) VALUES($1,$2,$3,'Portal',$4)", [ORG2_ID, role === "owner", role === "tenant", id]);
+      if (step === "enroll") await query(`UPDATE organizations SET settings=settings || '{"require_2fa":true}'::jsonb WHERE id=$1`, [ORG_ID]);
       const pass = step === "wrong" ? password + randomUUID() : password;
-      const result = await acceptInvite(invite.token, "Member", pass, pass, meta, "", "", true);
+      const result = await acceptInvite(invite.token, "Member", pass, pass, meta, "", "", true, role !== "staff");
       const accepted = (await query("SELECT status,accepted_by FROM invitations WHERE id=$1", [invite.id])).rows[0];
       if (step === "wrong") {
         assert.ok(!result.ok && result.error === "auth");
@@ -126,7 +128,7 @@ for (const role of ["owner", "tenant", "staff"] as const) {
   test(`PLT-34 new ${role} account follows the joining company rule`, async () => {
     if (role === "staff") await query(`UPDATE organizations SET settings=settings || '{"require_2fa":true}'::jsonb WHERE id=$1`, [ORG_ID]);
     const invite = await invitation(role);
-    const result = await acceptInvite(invite.token, "Member", password, password, meta, "", "", true);
+    const result = await acceptInvite(invite.token, "Member", password, password, meta, "", "", true, false, await provedJoin(invite.token));
     const id = (await query("SELECT accepted_by FROM invitations WHERE id=$1", [invite.id])).rows[0].accepted_by;
     assert.ok(id);
     if (role === "staff") await checkSession(await finish(result, id, "", "enroll", home.staff), id, role);
@@ -137,7 +139,8 @@ for (const role of ["owner", "tenant", "staff"] as const) {
   });
 }
 
-for (const mode of ["signin", "create"]) {
+// Spec-Change: PLT-81-AC8 — "create" is for a new account. An address that has one signs in, so only "signin" gets here.
+for (const mode of ["signin"]) {
   test(`PLT-56-AC6 3.0 ${mode} asks for the second step and keeps the accepted home`, async () => {
     const invite = await fixture("owner");
     const { id, secret } = await account(invite.email, true);
@@ -145,7 +148,7 @@ for (const mode of ["signin", "create"]) {
     for (const [k, v] of Object.entries({ token: invite.token, mode, password, confirm: password, consent: "on" })) form.set(k, v);
     const result = await acceptInviteV3Core(form, { describe: describeInviteForPage, accept: acceptInvite, meta: async () => meta, currentEmail: async () => "" });
     assert.ok(result.kind === "challenge" && result.destination === home.owner);
-    assert.equal((await query("SELECT 1 FROM consents WHERE user_id=$1 AND source='portal'", [id])).rowCount, mode === "create" ? 1 : 0);
+    assert.equal((await query("SELECT 1 FROM consents WHERE user_id=$1 AND source='portal'", [id])).rowCount, 0);
     await checkSession(await finish(result, id, secret, "2fa", home.owner), id, "owner");
   });
 }
@@ -154,7 +157,7 @@ for (const role of ["owner", "tenant", "staff"] as const) {
   test(`PLT-56 a later sign-in keeps the accepted ${role} grant after the second step ran out`, async () => {
     const invite = await invitation(role);
     const { id, secret } = await account(invite.email, true);
-    const first = await acceptInvite(invite.token, "Member", password, password, meta, "", "", true);
+    const first = await acceptInvite(invite.token, "Member", password, password, meta, "", "", true, role !== "staff");
     assert.ok("step" in first && typeof first.challengeId === "string");
     await query("UPDATE auth_challenges SET expires_at=now() WHERE user_id=$1", [id]);
     assert.equal((await completeSecondFactor(first.challengeId, totpCode(secret), meta)).ok, false);
@@ -170,7 +173,7 @@ test("PLT-34 a backup code finishes an invitation, also without a stored authent
   const { id } = await account(invite.email, false);
   const codes = ["BACKUP-ONE", "BACKUP-TWO"];
   await query("INSERT INTO user_mfa(user_id,enabled,totp_secret,backup_code_hashes) VALUES($1,true,NULL,$2)", [id, codes.map(hashInviteToken)]);
-  const result = await acceptInvite(invite.token, "", password, "", meta);
+  const result = await acceptInvite(invite.token, "", password, "", meta, "", "", false, true);
   assert.ok("step" in result && result.step === "2fa" && typeof result.challengeId === "string");
   assert.equal((await completeSecondFactor(result.challengeId, "WRONG", meta)).ok, false);
   const done = await completeSecondFactor(result.challengeId, codes[0], meta);
@@ -195,7 +198,7 @@ test("PLT-34 a member paused before the second step gets no session", async () =
 test("PLT-34 invitation challenges stay with the accepted grant and expire normally", async () => {
   const invite = await fixture("owner");
   const { id, secret } = await account(invite.email, true);
-  const result = await acceptInvite(invite.token, "", password, "", meta, "", invite.email);
+  const result = await acceptInvite(invite.token, "", password, "", meta, "", invite.email, false, true);
   assert.ok("step" in result && result.step === "2fa");
   const code = totpCode(secret);
   for (const value of ["", result.challengeId.replace(invite.id, randomUUID())]) {

@@ -5,6 +5,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fchmodSync, ftruncateSync, openSync, writeFileSync } from "node:fs";
 import { acceptInvite } from "../src/server/auth";
+import { provedJoin } from "../src/server/join-code-test-helper";
 import { buildStoredConsent } from "../src/server/consent";
 import { query, one, withClient, svc } from "../src/server/db";
 import { createLease, createProperty, recordPayment } from "../src/server/domain";
@@ -101,7 +102,7 @@ async function main(out: string) {
   const joining = await invite(joined, "陳品妤", joiningEmail, "+12025550102");
   const joinedPassword = randomUUID();
   const accepted = await acceptInvite(joining.token, "", joinedPassword, joinedPassword,
-    { ua: "mgt173-visual-fixture", ip: null }, joiningEmail, "", true, false, true);
+    { ua: "mgt173-visual-fixture", ip: null }, joiningEmail, "", true, false, await provedJoin(joining.token, joiningEmail));
   if (!accepted.ok) throw new Error("room invitation acceptance failed");
 
   stage = "pending-signature lease";

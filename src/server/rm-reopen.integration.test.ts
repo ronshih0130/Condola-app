@@ -179,6 +179,13 @@ const tenantRead = (f: Fixture, user = lease.user, sid = tenantSession, org = OR
   await c.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)", [org]);
   return (await c.query("SELECT app.rm_reopen_tenant_pending($1,$1,'live',$2,false,$3,$4) r", [org,sid,lease.id,f.ticket])).rows[0].r;
 });
+// Spec-Change: VEN-29-AC6 / TEN-56-AC12 (CoS 2026-12-22): after a reopen the tenant chooses the times again before any time is offered;
+// the answer to a repair that waits has the reason 'answered'.
+async function chooseAgain(f: Fixture) {
+  const r = await svc(lease.user, async c => (await c.query("SELECT app.b088_record_visit($1,$1,'live',$2,false,$3,$4,'answered','home',$5::text[]) r",
+    [ORG_ID, tenantSession, f.ticket, randomUUID(), ["weekday_day"]])).rows[0].r);
+  assert.equal(r.status, "recorded");
+}
 async function reopen(f: Fixture, why = reason, request = randomUUID(), rollback?: Error) {
   return svc(USERS.admin, async c => {
     const r = (await c.query("SELECT app.b097_staff_reopen($1,$1,'live',$2,false,$3,$4,$5) r",
@@ -308,6 +315,8 @@ test("MGT-146-AC5 / VEN-29-AC5: two repeat cycles preserve visits, reopen facts 
   const tenantViews = () => svc(lease.user,async c => (await c.query("SELECT app.b088_tenant_visits($1,$1,'live',$2,false,$3,ARRAY[$4]::uuid[]) r",
     [ORG_ID,tenantSession,lease.id,f.ticket])).rows[0].r);
   assert.doesNotMatch(JSON.stringify([await tenantRead(f),await tenantViews()]),/RM-REOPEN private vendor instruction|reopen_reason|reopenReason/);
+  assert.deepEqual(await proposeVendorVisit(f.token,{requestId:randomUUID(),start:T2,reason:null}),{status:"rejected_state"});
+  await chooseAgain(f);
   const newP = await proposeVendorVisit(f.token,{requestId:randomUUID(),start:T2,reason:null});
   assert.equal(newP.status,"recorded");
   const next = await timeState(f);
@@ -330,7 +339,10 @@ test("MGT-146-AC5 / VEN-29-AC5: two repeat cycles preserve visits, reopen facts 
   assert.equal((await timeState(f)).state,"none"); assert.equal(await tenantRead(f),true);
   assert.equal((await vendorRead(f)).reason,"second cycle");
   assert.deepEqual(await proposals(f),history); assert.deepEqual(await agreements(f),oldAgreements);
-  assert.equal((await recordVendorPhone(f.token,{requestId:randomUUID(),start:T1})).status,"recorded");
+  assert.deepEqual(await recordVendorPhone(f.token,{requestId:randomUUID(),start:T1}),{status:"rejected_state"});
+  await chooseAgain(f);
+  // Spec-Change: review of #676 (CoS 2026-12-22): the phone record names the reopen its page was read with.
+  assert.equal((await recordVendorPhone(f.token,{requestId:randomUUID(),start:T1,reopenId:(await loadVendorVisit(f.token))?.reopenId})).status,"recorded");
   assert.equal((await timeState(f)).state,"agreed"); assert.equal(await tenantRead(f),false);
   assert.deepEqual((await agreements(f)).slice(0,1),oldAgreements);
   assert.equal((await db.query("SELECT count(*)::int n FROM public.audit_log WHERE row_id=$1 AND event_type='repair_reopened'",[f.ticket])).rows[0].n,2);
@@ -361,8 +373,9 @@ test("VEN-29-AC2/AC5: the tenant sees only the current turn's agreed visit time"
   const pending = await renderProgress();
   assert.match(pending, /data-stage="working".*安居物業已重開本案，將再安排處理。/);
   assert.doesNotMatch(pending, /師傅將於|22:00|23:00|RM-REOPEN private vendor instruction|RM-REOPEN vendor/);
-
-  assert.equal((await recordVendorPhone(f.token,{requestId:randomUUID(),start:T2})).status,"recorded");
+  await chooseAgain(f);
+  // Spec-Change: review of #676 (CoS 2026-12-22): the phone record names the reopen its page was read with.
+  assert.equal((await recordVendorPhone(f.token,{requestId:randomUUID(),start:T2,reopenId:(await loadVendorVisit(f.token))?.reopenId})).status,"recorded");
   const rescheduled = await renderProgress();
   assert.match(rescheduled, /data-stage="working"/);
   assert.ok(rescheduled.indexOf(agreedLine(T2, "23:00")) > rescheduled.indexOf('data-stage="working"'));
@@ -416,6 +429,7 @@ test("B118: automatic slot agreement after reopen is current, old automatic agre
   const old = await slotRows(); assert.equal(old.length,1);
   await close(f); assert.equal((await reopen(f)).status,"reopened");
   assert.equal((await timeState(f)).state,"none"); assert.deepEqual(await slotRows(),old);
+  await chooseAgain(f);
   assert.equal((await proposeVendorVisit(f.token,{requestId:randomUUID(),start,reason:null})).status,"recorded");
   assert.equal((await timeState(f)).state,"agreed"); assert.equal(await tenantRead(f),false);
   assert.equal((await slotRows()).length,2); assert.deepEqual((await slotRows()).slice(0,1),old);
@@ -515,7 +529,8 @@ async function reopenBells(f: Fixture) {
     WHERE e.org_id=$1 AND e.ticket_id=$2 AND e.kind='vendor_case_reopened' ORDER BY c.reopened_at,e.id`, [ORG_ID, f.ticket])).rows;
 }
 
-const reopenWrites = ["app.b097_completions", "app.b097_requests", "public.audit_log", "public.maintenance_tickets", "public.ticket_comments"];
+// Spec-Change: VEN-29-AC6 (CoS 2026-12-22): a reopen also writes the private row that voids the earlier visit answer.
+const reopenWrites = ["app.b088_visit_reopens", "app.b097_completions", "app.b097_requests", "public.audit_log", "public.maintenance_tickets", "public.ticket_comments"];
 function changedTables(before: Map<string, string>, after: Map<string, string>) {
   return [...after.keys()].filter(k => after.get(k) !== before.get(k)).sort();
 }
@@ -523,7 +538,8 @@ function changedTables(before: Map<string, string>, after: Map<string, string>) 
 // Spec-Change: CoS 2026-12-11 RM-REOPEN bell
 test("PLT-55-AC5: center ON, handoff OFF, all other send flags ON gives just one vendor bell", async () => {
   await bellFlags(false);
-  const f = await fixture(), vendor = await vendorAccount();
+  const f = await fixture(), vendor = await vendorAccount(), privateTitle = "示範房客 0900-000-000 廚房水龍頭漏水";
+  await db.query("UPDATE public.maintenance_tickets SET title=$2 WHERE id=$1", [f.ticket, privateTitle]);
   await claimJob(f, vendor);
   await close(f);
   const keys = sendFlags();
@@ -561,10 +577,21 @@ test("PLT-55-AC5: center ON, handoff OFF, all other send flags ON gives just one
   assert.ok(row.bell);
   assert.deepEqual([row.job, row.contact, row.principal, row.persona, row.center_persona],
     [f.job, f.contact, vendor.user, "vendor", "vendor_job"]);
-  const expected = `${row.company}已於 ${row.date} 重開「${row.title}」，請再約時間。`;
-  const items = (await centerVendorAccountPage(vendor.credential, ORG_ID)).items.filter(i => i.kind === "vendor_case_reopened");
-  assert.deepEqual(items.map(i => [i.recipient_id, i.title]), [[row.bell, expected]]);
-  assert.equal((await centerVendorAccountOpen(vendor.credential, ORG_ID, row.bell))?.destination?.ref, f.job);
+  // Spec-Change: VEN-01, the message names the repair by the shared text, else by its category; the title is the tenant's own words.
+  assert.equal(row.title, privateTitle);
+  await db.query("UPDATE public.maintenance_tickets SET repair_category='漏水' WHERE id=$1", [f.ticket]);
+  for (const [shared, words] of [["廚房水龍頭漏水", "廚房水龍頭漏水"], ["廚房漏水\n先關水", "廚房漏水 先關水"], [null, "漏水"]]) {
+    await db.query("UPDATE public.repair_vendor_jobs SET shared_description=$2,sharing_approved_by=$3 WHERE id=$1", [f.job, shared, USERS.admin]);
+    const list = await centerVendorAccountPage(vendor.credential, ORG_ID);
+    assert.deepEqual(list.items.filter(i => i.kind === "vendor_case_reopened").map(i => [i.recipient_id, i.title, i.read_at]),
+      [[row.bell, `${row.company}已於 ${row.date} 重開「${words}」，請再約時間。`, null]], "listing marks nothing as read");
+    assert.doesNotMatch(JSON.stringify(list), /示範房客|0900-000-000/);
+  }
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM app.b028_center_reads WHERE recipient_id=$1", [row.bell])).rows[0].n, 0);
+  const opened = await centerVendorAccountOpen(vendor.credential, ORG_ID, row.bell);
+  assert.equal(opened?.destination?.ref, f.job);
+  assert.equal(opened?.item.title, `${row.company}已於 ${row.date} 重開「漏水」，請再約時間。`);
+  assert.doesNotMatch(JSON.stringify(opened), /示範房客|0900-000-000/);
   assert.equal(await centerVendorAccountOpen(vendor.credential, ORG2_ID, row.bell), null);
   const tenant: Session = { ...admin, kind: "tenant", role: null, userId: lease.user, sessionId: tenantSession, leaseId: lease.id };
   const ownerUser = (await db.query(`SELECT c.user_id FROM public.property_owners po JOIN public.contacts c
@@ -797,8 +824,13 @@ test("PLT-55-AC5: the existing B120 delivery admits a reopen with handoff ON and
     assert.equal((await reopen(f)).status, "reopened");
     const [row, duplicate] = await reopenBells(f);
     assert.ok(!duplicate && row.bell === null);
-    const recipients = (await db.query(`SELECT q.recipient_id FROM app.b120_pending($1,false,100) q
-      JOIN app.b120_handoff_recipients r ON r.org_id=$1 AND r.id=q.recipient_id WHERE r.event_id=$2`, [ORG_ID, row.event])).rows;
+    // Spec-Change: PLT-55 / G4: LINE isn't asked about a reopening yet and nobody gets an Email, so the message ends with the save.
+    const deliveries = async () => (await db.query(`SELECT d.status,d.recipient_id FROM app.b120_handoff_deliveries d
+      JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id WHERE r.org_id=$1 AND r.event_id=$2`, [ORG_ID, row.event])).rows;
+    assert.deepEqual((await deliveries()).map(d => d.status), ["suppressed"]);
+    await db.query(`UPDATE app.b120_handoff_deliveries d SET status='pending',reason=NULL,checked=true,close_at=clock_timestamp()+interval '1 day'
+      FROM app.b120_handoff_recipients r WHERE r.org_id=d.org_id AND r.id=d.recipient_id AND r.org_id=$1 AND r.event_id=$2`, [ORG_ID, row.event]);
+    const recipients = await deliveries();
     assert.equal(recipients.length, 1);
     // Inspect the existing SQL context and both approved renderers without running a worker.
     await db.query("BEGIN");

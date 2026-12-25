@@ -3,8 +3,9 @@ import { handoverBeforeDeactivate } from "./b073-offboarding";
 import { guardEffectiveSession, requireEffectivePerm } from "./b017-custom-role-governance";
 import { createHash, randomBytes } from "node:crypto";
 import type { Client } from "pg";
+import { finishAfterResponse } from "./after-response";
 import { writeAudit } from "./audit";
-import { writeConsent } from "./consent";
+import { appendConsentOn, buildStoredConsent, writeConsent, writeConsentSql } from "./consent";
 import { isJoinGateRefusal } from "./join-records";
 import { teamInviteBlocked } from "./consent-gate";
 import { query, withClient } from "./db";
@@ -16,9 +17,10 @@ import { accountBrandV3 } from "./b129-account-brand";
 import { consumePasswordReset } from "./reset-limit";
 import { classifyPasswordGrant, gotrueVerifyBody, parseGenerateLink, parseGotrueUserId, passwordResetUrl } from "./signup-gotrue";
 import { lineLoginEnabled } from "./demo";
-import { FlowError, mapDbError } from "./errors";
+import { errorLogFields, FlowError, mapDbError } from "./errors";
 import { LOCKOUT_LIMIT, lockActive, nextFailure } from "./lockout";
 import { passwordAcceptable } from "./password";
+import { answerInTime, connectionLost, dropSetUpsOn, dropStepsOn, endSessionsOn, HAS_PASSWORD, HOLD_LIMIT, lockPersonOn, MAY_RESET, PERSON_MARK, SIGN_IN_LOCK_WAIT, SignInAgain, tryAgain } from "./person-lock";
 import { authEmailTaken } from "./portal-login";
 import { portalTenantPartyAllowedOn, roomInviteTargetSql, roomInviteTargetAllowedOn } from "./portal-tenant-gate";
 import {
@@ -37,6 +39,8 @@ import {
 import { assertSeatAvailableOn, lockSeatOrganization } from "./seats";
 import { clearSecondStep, releaseSecondStep, reserveSecondStep } from "./second-step-limit";
 import { inviteBrandV3 } from "./invite-brand";
+import { joinCodeFits, markEmailProvedOn, spendJoinCodeOn, type JoinInvitation, type JoinProof } from "./join-code";
+import { losesPortalOn, noPasswordAnswerOn, pristineWizardUserOn, staffAccountOn, unusedAccountOn } from "./line/invite-join";
 import { acceptedInviteLanding } from "./signing-invite";
 import { assertTeamInvitesAllowed, teamInvitesAllowedForOrg } from "./team-invites";
 
@@ -48,6 +52,7 @@ import { privacyFromSettings, type OwnerPrivacy } from "./privacy";
 import { backupCodes, acceptSecondFactor, otpauthUrl, randomBase32 } from "./totp";
 import type { OrgRole, Session } from "./types";
 import { requireOrgScope } from "./org-guard";
+import { transactionSettings } from "./tx-settings";
 
 export { SESSION_COOKIE, CHALLENGE_COOKIE };
 
@@ -134,19 +139,22 @@ export async function verifyPassword(email: string, password: string): Promise<s
   const url = supabaseUrl();
   const anon = process.env.SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
   if (url && anon) {
-    let remote: ReturnType<typeof classifyPasswordGrant> = "unavailable";
+    let remote: ReturnType<typeof classifyPasswordGrant> = "unavailable", status: number | null = null;
     try {
       const response = await fetch(`${url.replace(/\/$/, "")}/auth/v1/token?grant_type=password`, {
         method: "POST",
         headers: { apikey: anon, "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       });
+      status = response.status;
       const body = await response.json().catch(() => ({}));
       remote = classifyPasswordGrant(response.status, body);
     } catch {
       remote = "unavailable";
     }
     if (typeof remote === "object") return remote.userId;
+    // Only that it happened and the service's status (null: no answer). Never who signs in, nor what the service said.
+    if (remote === "unavailable") console.warn("password check: the sign-in service gave no usable answer, the app's own check was used", { status });
     const local = await localPasswordCheck(email, password);
     if (remote === "unconfirmed" || local === "unconfirmed") return "unconfirmed";
     if (remote === "unavailable" && typeof local === "string") return local;
@@ -249,8 +257,9 @@ async function clearFailures(email: string) {
   await query(`DELETE FROM auth_login_attempts WHERE email = $1`, [email]);
 }
 
-async function accessState(userId: string) {
-  const members = await query<{ status: string }>(
+async function accessState(userId: string, client?: Pick<Client, "query">) {
+  const read = <T extends Record<string, unknown>>(sql: string, args: unknown[]) => client ? client.query<T>(sql, args) : query<T>(sql, args);
+  const members = await read<{ status: string }>(
     `SELECT status::text FROM org_members WHERE user_id = $1`,
     [userId],
   );
@@ -260,7 +269,7 @@ async function accessState(userId: string) {
   if (suspended) return "disabled" as const;
   // Reuse the existing access lookup: OFF adds no connection/transaction and
   // never references a B-026 function (including before its migration exists).
-  const portal = await query<{ portal: boolean; vendor_enabled: boolean }>(
+  const portal = await read<{ portal: boolean; vendor_enabled: boolean }>(
     `SELECT EXISTS(SELECT 1 FROM contacts WHERE user_id = $1 AND archived_at IS NULL AND (is_tenant OR is_owner)) AS portal,
             coalesce((SELECT value->'enabled'='true'::jsonb AND jsonb_typeof(value->'allowed_org_ids')='array'
                       AND jsonb_array_length(CASE WHEN jsonb_typeof(value->'allowed_org_ids')='array'
@@ -271,13 +280,11 @@ async function accessState(userId: string) {
   return portal.rows[0]?.portal ? "portal" as const : portal.rows[0]?.vendor_enabled ? "vendor_candidate" as const : "none" as const;
 }
 
-async function firmRequiresMfa(userId: string) {
-  const row = await query<{ required: boolean }>(
-    `SELECT coalesce(bool_or(coalesce(o.settings->>'require_2fa', 'false') = 'true'), false) AS required
+const FIRM_REQUIRES_MFA = `SELECT coalesce(bool_or(coalesce(o.settings->>'require_2fa', 'false') = 'true'), false) AS required
        FROM org_members m JOIN organizations o ON o.id = m.org_id
-      WHERE m.user_id = $1 AND m.status = 'active'`,
-    [userId],
-  );
+      WHERE m.user_id = $1 AND m.status = 'active'`;
+async function firmRequiresMfa(userId: string) {
+  const row = await query<{ required: boolean }>(FIRM_REQUIRES_MFA, [userId]);
   return Boolean(row.rows[0]?.required);
 }
 
@@ -300,6 +307,7 @@ async function mfaRow(userId: string) {
 export async function createSessionOn(client: Pick<Client, "query">, userId: string, remember: boolean, meta: RequestMeta, context: MintContext = {},
   options: MintOptions = {}) {
   const token = newToken();
+  await lockPersonOn(client, userId);
   const pick = options.pick !== undefined ? options.pick : await pickMintContextOn(client, userId, context);
   const inserted = await client.query<{ id: string }>(
     `INSERT INTO auth_sessions (user_id, token_hash, user_agent, ip, expires_at)
@@ -313,28 +321,35 @@ export async function createSessionOn(client: Pick<Client, "query">, userId: str
 }
 
 /**
- * B-041 S-a2.5. `pick`: a context already chosen (and its member row locked) earlier in the caller's transaction,
- * so the member lock precedes the principal lock (S-a2.1 order). `expiresAt`: a rotation keeps the superseded
- * session's expiry, so the person's sign-in lifetime is unchanged.
+ * B-041 S-a2.5. `pick`: a context already chosen (and its member row locked) earlier in the caller's transaction.
+ * `expiresAt`: a rotation keeps the superseded session's expiry, so the person's sign-in lifetime is unchanged.
  */
 export type MintOptions = { pick?: MintPick | null; expiresAt?: Date };
 
-export async function createSession(userId: string, remember: boolean, meta: RequestMeta, context: MintContext = {}) {
-  const token = await withClient(async client => {
-    // No valid context to write (e.g. no grant, or several and no hint): the legacy single autocommit INSERT.
-    if (!await pickMintContextOn(client, userId, context, false)) {
-      return createSessionOn(client, userId, remember, meta, { lineage: { method: "none" } });
-    }
-    // A context row: session and context commit together; the pick is redone under the member lock.
-    await client.query("BEGIN");
-    try {
-      const minted = await createSessionOn(client, userId, remember, meta, context);
-      await client.query("COMMIT");
-      return minted;
-    } catch (error) {
-      await client.query("ROLLBACK").catch(() => {});
-      throw error;
-    }
+/**
+ * What a sign-in read before it took the person's lock and reads again under it. `mark`: the password it checked.
+ * `member`: the person may sign in at all (not only suspended memberships).
+ */
+export type ReliedOn = { mark?: string; member?: boolean };
+
+/** One transaction that starts a session or a second step: bounded waits, the person first, then what it relied on. */
+async function signInTx<T>(userId: string, relied: ReliedOn, run: (client: Client) => Promise<T>): Promise<T> {
+  return inTx(async (client) => {
+    await client.query(`SET LOCAL lock_timeout = '${SIGN_IN_LOCK_WAIT}'`);
+    await lockPersonOn(client, userId, relied.mark);
+    if (relied.member && await accessState(userId, client) === "disabled") throw new SignInAgain();
+    return run(client);
+  });
+}
+
+/** A session without a second step: whether one is asked for is read again under the person's lock. */
+export async function createSession(userId: string, remember: boolean, meta: RequestMeta, context: MintContext = {}, relied: ReliedOn = {}) {
+  const token = await signInTx(userId, relied, async (client) => {
+    const step = (await client.query<{ on: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM user_mfa WHERE user_id = $1 AND enabled) OR (${FIRM_REQUIRES_MFA}) AS on`, [userId])).rows[0];
+    if (step?.on) throw new SignInAgain();
+    // The session and its context (if there is a valid one to write) commit together.
+    return createSessionOn(client, userId, remember, meta, context);
   });
   await writeAudit(await primaryOrg(userId), userId, "sign_in", { remember });
   return token;
@@ -348,7 +363,7 @@ export async function createSession(userId: string, remember: boolean, meta: Req
  */
 export type ChallengeLineage = { method: "email"; invitationId?: string } | { method: "line"; flowId: string; ownerId: string; ownerGeneration: string } | null;
 
-type SignInContext = MintContext & { invitationId?: string };
+type SignInContext = MintContext & ReliedOn & { invitationId?: string };
 
 function challengeLineage(context: SignInContext): ChallengeLineage {
   const lineage = context.lineage ?? { method: "email" as const };
@@ -372,10 +387,13 @@ function challengeReference(handle: string) {
   return invite ? { id: invitationChallengeKey(handle), invitationId: invite[1] } : null;
 }
 
-async function openChallenge(userId: string, purpose: "2fa" | "enroll", remember: boolean, secret?: string, lineage: ChallengeLineage = null) {
+async function openChallenge(userId: string, purpose: "2fa" | "enroll", remember: boolean, secret?: string, lineage: ChallengeLineage = null, relied: ReliedOn = {}) {
+  return signInTx(userId, relied, (client) => openChallengeOn(client, userId, purpose, remember, secret, lineage));
+}
+async function openChallengeOn(client: Client, userId: string, purpose: "2fa" | "enroll", remember: boolean, secret: string | undefined, lineage: ChallengeLineage) {
   if (lineage?.method === "email" && lineage.invitationId) {
     const handle = `${newToken()}.${lineage.invitationId}`;
-    await query(
+    await client.query(
       `INSERT INTO auth_challenges (id, user_id, purpose, remember, totp_secret, expires_at, b041_auth_method)
        VALUES ($1, $2, $3, $4, $5, now() + interval '10 minutes', 'email')`,
       [invitationChallengeKey(handle), userId, purpose, remember, secret ?? null],
@@ -383,7 +401,7 @@ async function openChallenge(userId: string, purpose: "2fa" | "enroll", remember
     return handle;
   }
   const line = lineage?.method === "line" ? lineage : null;
-  const inserted = await query<{ id: string }>(
+  const inserted = await client.query<{ id: string }>(
     `INSERT INTO auth_challenges (user_id, purpose, remember, totp_secret, expires_at, b041_auth_method, b041_owner_id, b041_owner_generation, b041_flow_id)
      VALUES ($1, $2, $3, $4, now() + interval '10 minutes', $5, $6::uuid, $7::bigint, $8::uuid) RETURNING id::text`,
     [userId, purpose, remember, secret ?? null, lineage?.method ?? null, line?.ownerId ?? null, line?.ownerGeneration ?? null, line?.flowId ?? null],
@@ -403,6 +421,7 @@ export async function signIn(emailRaw: string, password: string, remember: boole
   if (existing.rows[0] && lockActive(existing.rows[0].locked_until, new Date())) {
     return { ok: false, error: "locked" };
   }
+  const mark = await passwordMark(email);
   const userId = await verifyPassword(email, password);
   if (userId === "unconfirmed") return { ok: false, error: "unconfirmed" };
   if (userId === "unavailable") return { ok: false, error: "unavailable" };
@@ -411,10 +430,21 @@ export async function signIn(emailRaw: string, password: string, remember: boole
     return { ok: false, error: failed.locked || failed.failedCount >= LOCKOUT_LIMIT ? "locked" : "invalid" };
   }
   await clearFailures(email);
-  return continueSignIn(userId, email, remember, meta);
+  return continueSignIn(userId, email, remember, meta, {}, mark);
 }
 
-async function continueSignIn(userId: string, email: string, remember: boolean, meta: RequestMeta, context: MintContext = {}): Promise<SignInResult> {
+/** The password of this address as it is before it is checked. No account: a mark that fits none. */
+async function passwordMark(email: string) {
+  const row = await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE lower(email) = lower($1)`, [email]);
+  return row.rows[0]?.mark ?? "";
+}
+
+/** person-lock.ts: this sign-in ends with "please try again". Only that and why, never who. */
+function logSignInAgain(error: unknown) {
+  console.warn("sign-in: ended with try again", { reason: error instanceof SignInAgain ? error.reason : connectionLost(error) ? "connection lost" : "account busy" });
+}
+
+async function continueSignIn(userId: string, email: string, remember: boolean, meta: RequestMeta, context: MintContext = {}, mark?: string): Promise<SignInResult> {
   const state = await accessState(userId);
   const access = state === "vendor_candidate" ? "none" : state;
   if (access === "disabled") return { ok: false, error: "disabled" };
@@ -435,10 +465,17 @@ async function continueSignIn(userId: string, email: string, remember: boolean, 
     }
   }
   const destination = firm ? { destination: "firm" as const } : vendor ? { destination: "vendor" as const } : {};
-  const challenge = await signInChallenge(userId, email, remember, context);
-  if (challenge) return { ...challenge, ...destination };
-  const token = await createSession(userId, remember, meta, context);
-  return { ok: true, token, remember, ...destination };
+  const relied = { mark, member: true };
+  try {
+    const challenge = await signInChallenge(userId, email, remember, { ...context, ...relied });
+    if (challenge) return { ...challenge, ...destination };
+    const token = await createSession(userId, remember, meta, context, relied);
+    return { ok: true, token, remember, ...destination };
+  } catch (error) {
+    if (!tryAgain(error)) throw error;
+    logSignInAgain(error);
+    return { ok: false, error: "unavailable" };
+  }
 }
 
 /** After first-factor proof and any new membership commit, before creating a session. */
@@ -446,13 +483,13 @@ export async function signInChallenge(userId: string, email: string, remember: b
   Promise<(SignInStep & { secret?: string; otpauth?: string }) | null> {
   const factor = await mfaRow(userId);
   if (factor?.enabled) {
-    const challengeId = await openChallenge(userId, "2fa", remember, undefined, challengeLineage(context));
+    const challengeId = await openChallenge(userId, "2fa", remember, undefined, challengeLineage(context), context);
     return { ok: false, step: "2fa", challengeId };
   }
   if (await firmRequiresMfa(userId)) {
     const secret = randomBase32();
     const profile = await query<{ email: string }>(`SELECT email FROM auth.users WHERE id = $1`, [userId]);
-    const challengeId = await openChallenge(userId, "enroll", remember, secret, challengeLineage(context));
+    const challengeId = await openChallenge(userId, "enroll", remember, secret, challengeLineage(context), context);
     return {
       ok: false,
       step: "enroll",
@@ -483,11 +520,12 @@ export async function signInWithLine(meta: RequestMeta): Promise<SignInResult> {
   return continueSignIn(person.id, person.email, true, meta, { lineage: { method: "none" } });
 }
 
-export async function peekChallenge(id: string) {
+/** With `userId`, only that person's own challenge is read. */
+export async function peekChallenge(id: string, userId?: string) {
   const ref = challengeReference(id);
   if (!ref) return null;
   const row = await loadChallenge(ref.id);
-  if (!row) return null;
+  if (!row || (userId !== undefined && row.user_id !== userId)) return null;
   if (row.purpose === "enroll" && row.totp_secret) {
     return { purpose: row.purpose, secret: row.totp_secret, otpauth: otpauthUrl(row.totp_secret, row.email) };
   }
@@ -557,9 +595,9 @@ const flowProvesChallenge = (c: ChallengeRow) =>
 const inviteHome = { tenant: "/t", owner: "/o/statements", team_member: "/auth/continue" } as const;
 
 /**
- * B-041 S-a2.5 (DESIGN-r3 §4 "MFA lineage", §10 MFA/session; the B-075 S2 gate). One transaction: lock the challenge
- * (a LINE challenge's canonical provider lock first), choose the context (its member row locked before the principal,
- * the S-a2.1 order), lock the principal (KEY SHARE, the same parent-first order as LINE credentialsOn), verify the
+ * B-041 S-a2.5 (DESIGN-r3 §4 "MFA lineage", §10 MFA/session; the B-075 S2 gate). One transaction, in the order of
+ * person-lock.ts: for a LINE challenge its LINE account first (canonical provider lock, owner, identity, link), then the
+ * person, then the challenge, read again. Choose the context (its member row locked), verify the
  * code under the user_mfa row lock, consume a backup code, recheck a LINE proof (the challenge still equals its
  * flow's stamped lineage; that owner active at that generation; the identity linked; the flow's company/persona portal
  * link live and mapped to this principal), consume the challenge, enrol, mint the session with the challenge's lineage (Email stays
@@ -574,7 +612,7 @@ export async function completeSecondFactor(handle: string, code: string, meta: R
   const ref = challengeReference(handle);
   if (!ref) return { ok: false, error: "invalid" };
   const challengeId = ref.id;
-  const done = await withClient(async client => {
+  const done = await withClient(client => answerInTime(client, async () => {
     const peek = await challengeOn(client, challengeId, false);
     if (!peek) return null;
     if (!await reserveSecondStep(client, peek.user_id, peek.purpose)) return "locked" as const;
@@ -586,16 +624,45 @@ export async function completeSecondFactor(handle: string, code: string, meta: R
     };
     await client.query("BEGIN");
     try {
-      await client.query("SET LOCAL lock_timeout='3s'");
+      await client.query(`SET LOCAL lock_timeout = '${SIGN_IN_LOCK_WAIT}'`);
+      const userId = peek.user_id;
+      let line: MintContext | null = null;
       if (peek.method === "line") {
         if (!peek.flow_hash || !flowProvesChallenge(peek)) return refuse();
         await client.query("SELECT app.lock_line_owner('line',$1)", [peek.flow_hash]);
+        // Retirement, a generation change, an unlinked identity, an unlinked portal link or a changed contact mapping
+        // since the first factor: no session (fail closed). Same canonical -> owner -> identity -> link order as the
+        // LINE sign-in (sessionFromFlowOn) and portal unlink (identity FOR UPDATE -> link), so an unlink that commits
+        // first is seen here, and one that starts later waits for this transaction.
+        const owner = await client.query(
+          `SELECT 1 FROM app.line_identity_owners o WHERE o.id=$1::uuid AND o.provider_namespace='line'
+             AND o.provider_user_hash=$2 AND o.state='active' AND o.generation=$3::bigint
+             AND o.principal_snapshot=$4::uuid AND o.live_user_id=$4::uuid FOR SHARE`,
+          [peek.owner_id, peek.flow_hash, peek.owner_generation, userId],
+        );
+        const identity = await client.query<{ id: string }>(
+          `SELECT id::text FROM app.b033_line_identities WHERE line_channel_id=$1::uuid AND provider_user_hash=$2
+             AND user_id=$3::uuid AND status='linked' AND unlinked_at IS NULL FOR SHARE`,
+          [peek.flow_channel, peek.flow_hash, userId],
+        );
+        if (!owner.rows[0] || !identity.rows[0] || !peek.flow_id || !peek.flow_persona || !peek.flow_org) return refuse();
+        // The applicable portal link: the flow's company/persona, live, and still mapped to this principal.
+        const link = await client.query(
+          `SELECT l.id FROM line_account_links l WHERE l.login_identity_id=$1::uuid AND l.org_id=$2::uuid AND l.persona=$3
+             AND l.status='linked' AND l.unlinked_at IS NULL AND app.b033_contact_user(l.org_id,l.contact_id,l.persona)=$4::uuid FOR SHARE`,
+          [identity.rows[0].id, peek.flow_org, peek.flow_persona, userId],
+        );
+        if (!link.rows[0]) return refuse();
+        line = {
+          lineage: { method: "line", identityId: identity.rows[0].id, flowId: peek.flow_id, ownerId: peek.owner_id, ownerGeneration: peek.owner_generation },
+          hint: { role: peek.flow_persona, orgId: peek.flow_org },
+        };
       }
+      await lockPersonOn(client, userId);
       const challenge = await challengeOn(client, challengeId, true);
-      if (!challenge || !sameLineage(peek, challenge)) return refuse();
-      const userId = challenge.user_id;
+      if (!challenge || !sameLineage(peek, challenge) || (line && !flowProvesChallenge(challenge))) return refuse();
       let inviteDestination: string | undefined, inviteOrgId: string | undefined;
-      let context: MintContext = { lineage: { method: "none" } };
+      let context: MintContext = line ?? { lineage: { method: "none" } };
       if (challenge.method === "email") context = {};
       if (ref.invitationId) {
         if (challenge.method !== "email") return refuse();
@@ -608,39 +675,8 @@ export async function completeSecondFactor(handle: string, code: string, meta: R
         if (invite.kind !== "team_member") inviteOrgId = invite.org_id;
         context.hint = { role: invite.kind === "team_member" ? "staff" : invite.kind, orgId: invite.org_id };
       }
-      if (challenge.method === "line") {
-        // Retirement, a generation change, an unlinked identity, an unlinked portal link or a changed contact mapping
-        // since the first factor: no session (fail closed). Same canonical -> owner -> identity -> link order as the
-        // LINE sign-in (sessionFromFlowOn) and portal unlink (identity FOR UPDATE -> link), so an unlink that commits
-        // first is seen here, and one that starts later waits for this transaction.
-        if (!flowProvesChallenge(challenge)) return refuse();
-        const owner = await client.query(
-          `SELECT 1 FROM app.line_identity_owners o WHERE o.id=$1::uuid AND o.provider_namespace='line'
-             AND o.provider_user_hash=$2 AND o.state='active' AND o.generation=$3::bigint
-             AND o.principal_snapshot=$4::uuid AND o.live_user_id=$4::uuid FOR SHARE`,
-          [challenge.owner_id, challenge.flow_hash, challenge.owner_generation, userId],
-        );
-        const identity = await client.query<{ id: string }>(
-          `SELECT id::text FROM app.b033_line_identities WHERE line_channel_id=$1::uuid AND provider_user_hash=$2
-             AND user_id=$3::uuid AND status='linked' AND unlinked_at IS NULL FOR SHARE`,
-          [challenge.flow_channel, challenge.flow_hash, userId],
-        );
-        if (!owner.rows[0] || !identity.rows[0] || !challenge.flow_id || !challenge.flow_persona || !challenge.flow_org) return refuse();
-        // The applicable portal link: the flow's company/persona, live, and still mapped to this principal.
-        const link = await client.query(
-          `SELECT l.id FROM line_account_links l WHERE l.login_identity_id=$1::uuid AND l.org_id=$2::uuid AND l.persona=$3
-             AND l.status='linked' AND l.unlinked_at IS NULL AND app.b033_contact_user(l.org_id,l.contact_id,l.persona)=$4::uuid FOR SHARE`,
-          [identity.rows[0].id, challenge.flow_org, challenge.flow_persona, userId],
-        );
-        if (!link.rows[0]) return refuse();
-        context = {
-          lineage: { method: "line", identityId: identity.rows[0].id, flowId: challenge.flow_id, ownerId: challenge.owner_id, ownerGeneration: challenge.owner_generation },
-          hint: { role: challenge.flow_persona, orgId: challenge.flow_org },
-        };
-      }
       const pick = await pickMintContextOn(client, userId, context);
       if (ref.invitationId && !pick) return refuse();
-      await client.query("SELECT 1 FROM auth.users WHERE id = $1 FOR KEY SHARE", [userId]);
       codeRead = true;
       if (challenge.purpose === "2fa") {
         const factor = (await client.query<{ totp_secret: string | null; backup_code_hashes: string[] }>(
@@ -679,10 +715,18 @@ export async function completeSecondFactor(handle: string, code: string, meta: R
       return { token, remember: challenge.remember, codes, inviteDestination, inviteOrgId, userId };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
-      throw error;
+      if (!tryAgain(error)) throw error;
+      if (!codeRead) await withClient((other) => releaseSecondStep(other, peek.user_id, peek.purpose));
+      logSignInAgain(error);
+      return "again" as const;
     }
+  })).catch((error) => {
+    if (!tryAgain(error)) throw error;
+    logSignInAgain(error);
+    return "again" as const;
   });
   if (done === "locked") return { ok: false, error: "locked" };
+  if (done === "again") return { ok: false, error: "unavailable" };
   if (!done) return { ok: false, error: "invalid" };
   // OWN-37-AC4: worked out again from the accepted invitation, so a signing that closed meanwhile is not the landing.
   const inviteDestination = (done.inviteDestination && ref.invitationId
@@ -772,6 +816,56 @@ export async function verifyRecoveryTokenHash(tokenHash: string) {
   return { ok: true as const, token };
 }
 
+/** The account that may set a new password: it has one, or its person proved this address with our code. Any other account
+ * signs in with LINE or joins with its invitation, so it is treated like an address without an account. A failed read
+ * sends nothing. */
+async function resettableAccount(email: string) {
+  try {
+    const row = await query<{ id: string }>(
+      `SELECT u.id::text AS id FROM auth.users u WHERE lower(u.email::text) = lower($1) AND ${MAY_RESET}`,
+      [email],
+    );
+    if (!row.rows[0]) return null;
+    if (await sandboxOnlyAccount(email)) {
+      console.warn("password reset skipped: sandbox org");
+      return null;
+    }
+    return row.rows[0].id;
+  } catch (error) {
+    console.error("password reset account", error instanceof Error ? error.message : "failed");
+    return null;
+  }
+}
+
+/** Admin generate_link does not send. The message goes out through our mail module. Never throws: a missing address,
+ * a failed call and a sent message all look the same to the caller. */
+async function sendRecoveryLink(url: string, service: string, email: string, requestOrigin: string, held?: MailHold) {
+  try {
+    if (!await resettableAccount(email)) return;
+    const response = await fetch(`${url.replace(/\/$/, "")}/auth/v1/admin/generate_link`, {
+      method: "POST",
+      headers: {
+        apikey: service,
+        Authorization: `Bearer ${service}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        type: "recovery",
+        email,
+        options: { redirect_to: passwordResetUrl(requestOrigin) },
+      }),
+    });
+    const link = response.ok ? parseGenerateLink(await response.json().catch(() => ({}))) : null;
+    if (!link) return;
+    const landing = new URL(passwordResetUrl(requestOrigin));
+    landing.searchParams.set("token_hash", link.hashedToken);
+    landing.searchParams.set("type", "recovery");
+    await deliverResetLink(email, landing.toString(), link.userId, held);
+  } catch (error) {
+    console.error("password reset", error instanceof Error ? error.message : "failed");
+  }
+}
+
 export async function requestPasswordReset(emailRaw: string, requestOrigin = "", meta: { ip?: string | null } = {}) {
   const email = normalizeEmail(emailRaw);
   if (!email) return { token: null as string | null };
@@ -787,55 +881,24 @@ export async function requestPasswordReset(emailRaw: string, requestOrigin = "",
     if (slot === "limit") return { token: null, limited: true as const };
     if (typeof slot === "object") held = slot;
   }
-  if (await sandboxOnlyAccount(email)) {
-    console.warn("password reset skipped: sandbox org");
-    return { token: null };
-  }
   const url = supabaseUrl();
   const service = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
   if (url && service) {
-    // Admin generate_link does not send. The message goes out through our mail module.
-    // A missing address, a failed call, and a sent message all look the same to the caller.
-    try {
-      const response = await fetch(`${url.replace(/\/$/, "")}/auth/v1/admin/generate_link`, {
-        method: "POST",
-        headers: {
-          apikey: service,
-          Authorization: `Bearer ${service}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          type: "recovery",
-          email,
-          options: { redirect_to: passwordResetUrl(requestOrigin) },
-        }),
-      });
-      const link = response.ok ? parseGenerateLink(await response.json().catch(() => ({}))) : null;
-      if (link) {
-        const landing = new URL(passwordResetUrl(requestOrigin));
-        landing.searchParams.set("token_hash", link.hashedToken);
-        landing.searchParams.set("type", "recovery");
-        await deliverResetLink(email, landing.toString(), link.userId, held);
-      }
-    } catch (error) {
-      console.error("password reset", error instanceof Error ? error.message : "failed");
-    }
+    // After the answer on Workers: how long it takes does not tell whether the address has an account.
+    await finishAfterResponse(sendRecoveryLink(url, service, email, requestOrigin, held));
     return { token: null };
   }
-  const user = await query<{ id: string }>(
-    `SELECT id::text AS id FROM auth.users WHERE lower(email) = lower($1)`,
-    [email],
-  );
-  if (!user.rows[0]) return { token: null };
+  const userId = await resettableAccount(email);
+  if (!userId) return { token: null };
   const token = newToken();
   await query(
     `INSERT INTO auth_password_resets (user_id, token_hash, expires_at) VALUES ($1, $2, now() + make_interval(mins => $3))`,
-    [user.rows[0].id, sha256(token), RESET_MINUTES],
+    [userId, sha256(token), RESET_MINUTES],
   );
-  await writeAudit(await primaryOrg(user.rows[0].id), user.rows[0].id, "password_reset_requested", {});
+  await writeAudit(await primaryOrg(userId), userId, "password_reset_requested", {});
   const link = `${passwordResetUrl(requestOrigin)}/${encodeURIComponent(token)}`;
   try {
-    await deliverResetLink(email, link, user.rows[0].id, held);
+    await deliverResetLink(email, link, userId, held);
   } catch (error) {
     console.error("password reset", error instanceof Error ? error.message : "failed");
   }
@@ -852,46 +915,64 @@ export async function completePasswordReset(input: {
 }) {
   if (input.password !== input.confirm) return { ok: false as const, error: "mismatch" as const };
   if (!passwordAcceptable(input.password)) return { ok: false as const, error: "weak" as const };
-  let token = (input.token ?? "").trim();
+  let token = (input.token ?? "").trim(), proves: string | null | undefined;
   if (!token) {
     if ((input.type ?? "").trim() !== "recovery" || !(input.tokenHash ?? "").trim()) {
       return { ok: false as const, error: "expired" as const };
     }
+    // Before the provider spends the link: it would also count this as a sign-in.
+    if ((await describeRecoveryHash(input.tokenHash ?? "", "recovery")) !== "ready") return { ok: false as const, error: "expired" as const };
+    // Also before: the provider confirms the address when it takes the link.
+    proves = (await query<{ email: string }>(`SELECT lower(email::text) AS email FROM auth.users WHERE recovery_token = $1 AND ${MAIL_PROVES}`,
+      [(input.tokenHash ?? "").trim()])).rows[0]?.email ?? null;
     const verified = await verifyRecoveryTokenHash(input.tokenHash ?? "");
     if (!verified.ok) return { ok: false as const, error: "expired" as const };
     token = verified.token;
   }
-  return resetPassword(token, input.password, input.confirm);
+  return resetPassword(token, input.password, input.confirm, proves);
 }
 
-export async function resetPassword(token: string, password: string, confirm: string) {
+/** PLT-81-AC11: whoever opens the link of a reset mail has that mailbox. Only for an account that had a password, and whose
+ * address was confirmed before: such an address no longer changes, so the mail went to the one the account has now. */
+const MAIL_PROVES = `(${HAS_PASSWORD} AND email_confirmed_at IS NOT NULL)`;
+
+/** A link of ours that may still be used. A failed read refuses it like an old link; only the log tells them apart. */
+async function openReset(token: string) {
+  try {
+    const row = await query<{ user_id: string; expires_at: Date; used_at: Date | null; may_reset: boolean; proves: string | null }>(
+      `SELECT user_id::text, expires_at, used_at, (SELECT lower(u.email::text) FROM auth.users u WHERE u.id = user_id AND ${MAIL_PROVES}) AS proves,
+              EXISTS (SELECT 1 FROM auth.users u WHERE u.id = user_id AND ${MAY_RESET}) AS may_reset
+         FROM auth_password_resets WHERE token_hash = $1`,
+      [sha256(token)],
+    );
+    const reset = row.rows[0];
+    return reset?.may_reset && !reset.used_at && reset.expires_at.getTime() > Date.now() ? reset : null;
+  } catch (error) {
+    console.error("reset link", error instanceof Error ? error.message : "failed");
+    return null;
+  }
+}
+
+export async function resetPassword(token: string, password: string, confirm: string, provesBefore?: string | null) {
   if (password !== confirm) return { ok: false as const, error: "mismatch" as const };
   if (!passwordAcceptable(password)) return { ok: false as const, error: "weak" as const };
-  const row = await query<{ id: string; user_id: string; expires_at: Date; used_at: Date | null }>(
-    `SELECT id::text, user_id::text, expires_at, used_at FROM auth_password_resets WHERE token_hash = $1`,
-    [sha256(token)],
-  );
-  const reset = row.rows[0];
-  if (!reset || reset.used_at || reset.expires_at.getTime() <= Date.now()) {
-    return { ok: false as const, error: "expired" as const };
-  }
+  const reset = await openReset(token);
+  if (!reset) return { ok: false as const, error: "expired" as const };
   await setUserPassword(reset.user_id, password);
+  const proved = provesBefore === undefined ? reset.proves : provesBefore;
+  if (proved) {
+    try { await withClient((client) => markEmailProvedOn(client, reset.user_id, proved)); }
+    catch (error) { console.error("proved address", error instanceof Error ? error.name : "failed"); }
+  }
   await query(`UPDATE auth_password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`, [reset.user_id]);
-  await query(`UPDATE auth_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [reset.user_id]);
   const account = await query<{ email: string }>(`SELECT email FROM auth.users WHERE id = $1`, [reset.user_id]);
   if (account.rows[0]?.email) await clearFailures(account.rows[0].email);
-  await writeAudit(await primaryOrg(reset.user_id), reset.user_id, "password_reset", {});
-  return { ok: true as const };
+  const othersEnded = await finishPassword("password_reset", reset.user_id, () => primaryOrg(reset.user_id));
+  return { ok: true as const, othersEnded };
 }
 
 export async function describeReset(token: string) {
-  const row = await query<{ expires_at: Date; used_at: Date | null }>(
-    `SELECT expires_at, used_at FROM auth_password_resets WHERE token_hash = $1`,
-    [sha256(token)],
-  );
-  const reset = row.rows[0];
-  if (!reset || reset.used_at || reset.expires_at.getTime() <= Date.now()) return "expired" as const;
-  return "ready" as const;
+  return await openReset(token) ? "ready" as const : "expired" as const;
 }
 
 /** A recovery hash is ready only while its sent time is inside the 60-minute window. */
@@ -901,10 +982,6 @@ export function recoverySentAtStatus(sentAt: Date | null | undefined, now = Date
   return "ready";
 }
 
-function pgCode(error: unknown) {
-  return typeof error === "object" && error && "code" in error ? String((error as { code?: string }).code) : "";
-}
-
 /**
  * Read whether a GoTrue recovery link is still unused. This does not call
  * /verify, so opening the page does not consume the token.
@@ -912,12 +989,11 @@ function pgCode(error: unknown) {
  */
 async function readRecoverySentAt(sql: string, hash: string, now: number): Promise<"ready" | "expired" | "missing"> {
   try {
-    const row = await query<{ sent_at: Date | null }>(sql, [hash]);
+    const row = await query<{ sent_at: Date | null; may_reset: boolean }>(sql, [hash]);
     if (!row.rows[0]) return "missing";
+    if (!row.rows[0].may_reset) return "expired";
     return recoverySentAtStatus(row.rows[0].sent_at, now);
   } catch (error) {
-    const code = pgCode(error);
-    if (code === "42P01" || code === "42703") return "missing";
     console.error("recovery link", error instanceof Error ? error.message : "failed");
     return "expired";
   }
@@ -929,13 +1005,13 @@ export async function describeRecoveryHash(tokenHash: string, type: string, now 
   if (!hash || type.trim().toLowerCase() !== "recovery") return "expired";
   if (!process.env.DATABASE_URL) return "expired";
   const fromUser = await readRecoverySentAt(
-    `SELECT recovery_sent_at AS sent_at FROM auth.users WHERE recovery_token = $1 AND recovery_token <> ''`,
+    `SELECT recovery_sent_at AS sent_at, ${MAY_RESET} AS may_reset FROM auth.users u WHERE recovery_token = $1 AND recovery_token <> ''`,
     hash,
     now,
   );
   if (fromUser !== "missing") return fromUser;
   const fromToken = await readRecoverySentAt(
-    `SELECT coalesce(u.recovery_sent_at, t.created_at AT TIME ZONE 'UTC') AS sent_at
+    `SELECT coalesce(u.recovery_sent_at, t.created_at AT TIME ZONE 'UTC') AS sent_at, ${MAY_RESET} AS may_reset
        FROM auth.one_time_tokens t
        JOIN auth.users u ON u.id = t.user_id
       WHERE t.token_hash = $1 AND t.token_type::text = 'recovery_token'`,
@@ -1126,19 +1202,19 @@ export async function setMemberActive(session: Session, memberId: string, active
   if (!active) {
     await assertLastAdmin(session.orgId, row.user_id, null);
     if (row.user_id === session.userId) throw new FlowError("errors.ownRole");
-    // B-041 S-a2.1 / MGT-154-AC5: one lock order for status transitions, member row
-    // then principal (the trigger takes the principal). The status write's trigger
-    // cleans up A's binding/flows/staff contexts; the interim user-wide revoke (kept
+    // B-041 S-a2.1 / MGT-154-AC5: the person first, then the member row (person-lock.ts).
+    // The status write's trigger takes the principal again and cleans up A's binding/flows/staff contexts; the interim user-wide revoke (kept
     // until S-a2.9) and the audit commit in the same transaction.
     await withClient(async (client) => {
       await client.query("BEGIN");
       try {
         await client.query("SET LOCAL lock_timeout = '3s'");
+        await lockPersonOn(client, row.user_id);
         const handedOver = await handoverBeforeDeactivate(client, session, memberId, handoverTarget);
         await requireEffectivePerm(client, session, "team.manage");
         if (handedOver) await requireEffectivePerm(client, session, "tickets.update");
         await client.query(`UPDATE org_members SET status = 'suspended' WHERE id = $1 AND org_id = $2`, [memberId, session.orgId]);
-        await client.query(`UPDATE auth_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [row.user_id]);
+        await endSessionsOn(client, row.user_id);
         await writeAudit(session.orgId, session.userId, "deactivate", { memberId }, client);
         await client.query("COMMIT");
       } catch (error) {
@@ -1211,7 +1287,7 @@ export async function describeInvite(token: string, meta?: { ip: string | null }
  * invitation. All unavailable states return state and kind only, with no organization-specific context.
  * Brand flags come from the same describe SELECT; no extra statement.
  */
-export type InvitePageContext = { orgId: string; firm: string; brandV3: boolean };
+export type InvitePageContext = { orgId: string; firm: string; brandV3: boolean; /** Looks only, and only on top of brandV3. */ brandV4?: boolean };
 
 export async function describeInviteForPage(
   token: string,
@@ -1251,10 +1327,12 @@ async function describeInviteOnce(
         inviter: string | null;
         brand_v2: unknown;
         brand_v3: unknown;
+        brand_v4: unknown;
       }>(
         `SELECT i.status::text, i.expires_at, i.expires_at > clock_timestamp() AS unexpired,
                 i.kind::text, i.email::text, c.email::text AS contact_email,
                 i.org_id::text AS org_id, o.environment::text, i.role::text, o.name AS firm, p.display_name AS inviter,
+                o.feature_flags -> 'brand_v4' AS brand_v4,
                 o.feature_flags -> 'brand_v2' AS brand_v2, o.feature_flags -> 'brand_v3' AS brand_v3
            FROM invitations i
            JOIN organizations o ON o.id = i.org_id
@@ -1297,6 +1375,7 @@ async function describeInviteOnce(
   if (kind === "owner" || kind === "tenant") {
     const email = portalShownEmail(invite.email, invite.contact_email);
     const page: InvitePageContext = { orgId: invite.org_id, firm: invite.firm,
+      ...(invite.brand_v4 === true ? { brandV4: true } : {}),
       brandV3: inviteBrandV3({ v2: invite.brand_v2, v3: invite.brand_v3 }) };
     return { view: { state: "ready", kind, email, firm: invite.firm, collectEmail: email === "" }, page };
   }
@@ -1352,7 +1431,7 @@ export async function upsertInvitedUser(client: Client, email: string, name: str
             SET encrypted_password = crypt($2, gen_salt('bf')),
                 email_confirmed_at = coalesce(email_confirmed_at, now()),
                 updated_at = now()
-          WHERE id = $1`,
+          WHERE id = $1 RETURNING ${HOLD_LIMIT}`,
         [id, password],
       );
     } else {
@@ -1380,7 +1459,7 @@ async function notePortalReject(token: string, ip: string | null) {
 }
 
 function portalBindError(error: unknown) {
-  if (dbTimeout(error)) return "timeout" as const;
+  if (dbTimeout(error) || connectionLost(error)) return "timeout" as const;
   const message = error instanceof Error ? error.message : String(error);
   if (/contacts_org_user_(owner|tenant)_uniq|contacts_org_user_uniq/i.test(message)) return "bound" as const;
   if (authEmailTaken(error)) return "auth" as const;
@@ -1418,16 +1497,8 @@ export async function provisionAcceptedLogin(
   }
 }
 
-async function acceptPortalInvite(
-  token: string,
-  password: string,
-  meta: RequestMeta,
-  kind: "owner" | "tenant",
-  emailRaw: string,
-  sessionEmail: string,
-  recordPortalConsent = false,
-  signInOnly = false,
-) {
+/** The open invitation with its contact, for the code and for the join. */
+async function pendingPortalInvite(token: string, kind: "owner" | "tenant") {
   const pendingFor = (roomTarget = false) => query<{
     id: string;
     org_id: string;
@@ -1455,7 +1526,20 @@ async function acceptPortalInvite(
     [hashInviteToken(token), kind],
   );
   const pending = await pendingFor();
-  const row = pending.rows[0] ?? (kind === "tenant" ? (await pendingFor(true)).rows[0] : undefined);
+  return pending.rows[0] ?? (kind === "tenant" ? (await pendingFor(true)).rows[0] : undefined);
+}
+
+async function acceptPortalInvite(
+  token: string,
+  password: string,
+  meta: RequestMeta,
+  kind: "owner" | "tenant",
+  emailRaw: string,
+  sessionEmail: string,
+  signInOnly = false,
+  proof: JoinProof | null = null,
+) {
+  const row = await pendingPortalInvite(token, kind);
   if (!row) return { ok: false as const, error: "invalid" as const, kind };
 
   let target = portalShownEmail(row.login_email, row.contact_email);
@@ -1467,21 +1551,31 @@ async function acceptPortalInvite(
     }
     target = chosen;
   }
+  // PLT-81: the code was for the address of then.
+  if (proof && target.trim().toLowerCase() !== proof.email) return { ok: false as const, error: "code_expired" as const, kind };
 
   const signedIn = sessionEmail.trim().toLowerCase();
   if (signedIn && signedIn !== target.trim().toLowerCase()) {
     return { ok: false as const, error: "account" as const, kind };
   }
 
-  const account = await query<{ id: string; has_password: boolean; matches: boolean }>(
+  const account = await query<{ id: string; has_password: boolean; matches: boolean; mark: string }>(
     `SELECT id::text AS id,
             (encrypted_password IS NOT NULL AND btrim(encrypted_password) <> '') AS has_password,
-            (encrypted_password IS NOT NULL AND encrypted_password = crypt($2, encrypted_password)) AS matches
+            (encrypted_password IS NOT NULL AND encrypted_password = crypt($2, encrypted_password)) AS matches,
+            ${PERSON_MARK} AS mark
        FROM auth.users
       WHERE lower(email) = lower($1)`,
     [target, password],
   );
   const existing = account.rows[0];
+  // PLT-81-AC8: the mailbox is theirs, so they may know that it has an account. The typed password never replaces the old one.
+  if (proof && existing && (existing.has_password || existing.id !== row.user_id)) {
+    if (!(await joinCodeFits(proof, { id: row.id, orgId: row.org_id }))) return { ok: false as const, error: "code_expired" as const, kind };
+    if (await withClient((client) => staffAccountOn(client, existing.id))) return { ok: false as const, error: "staff_account" as const, kind };
+    return { ok: false as const, error: existing.has_password ? "exists" as const
+      : await withClient((client) => noPasswordAnswerOn(client, target, kind, row.org_id, row.contact_id)), kind };
+  }
   if (existing?.has_password && !existing.matches) {
     await notePortalReject(token, meta.ip);
     return { ok: false as const, error: "auth" as const, kind };
@@ -1502,12 +1596,12 @@ async function acceptPortalInvite(
     return { ok: false as const, error: "auth" as const, kind };
   }
 
-  let saved: { userId: string } | { conflict: true } | null = null;
+  let saved: { userId: string; mark?: string } | { conflict: true } | { refused: "code_expired" | "exists" | "line" | "company" | "staff_account" } | null = null;
   try {
     saved = await withClient(async (client) => {
       try {
         await client.query("BEGIN");
-        await client.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(process.env.BRAND_V2 === "true")]);
+        await client.query(`SELECT ${transactionSettings()}`);
         await client.query(`SET LOCAL statement_timeout = '8s'`);
         await client.query(`SET LOCAL lock_timeout = '3s'`);
         // S2B-G6 / S2B-LOCK (MGT-160 / PLT-56; PR-090 a): all orgs.
@@ -1522,8 +1616,8 @@ async function acceptPortalInvite(
           await client.query("ROLLBACK");
           return null;
         }
-        const contact = (await client.query<{ user_id: string | null; display_name: string; phone_e164: string | null }>(
-          `SELECT user_id::text, display_name, phone_e164 FROM contacts
+        const contact = (await client.query<{ user_id: string | null; display_name: string; phone_e164: string | null; email: string | null }>(
+          `SELECT user_id::text, display_name, phone_e164, email::text FROM contacts
             WHERE id = $1 AND org_id = $2 AND archived_at IS NULL
               AND CASE $3 WHEN 'owner' THEN is_owner WHEN 'tenant' THEN is_tenant ELSE false END
             FOR NO KEY UPDATE`, [row.contact_id, row.org_id, kind],
@@ -1541,6 +1635,13 @@ async function acceptPortalInvite(
             return null;
           }
         }
+        if (proof) {
+          const shown = portalShownEmail(row.login_email, contact.email);
+          if ((shown && shown.toLowerCase() !== proof.email) || !(await spendJoinCodeOn(client, proof, { id: row.id, orgId: row.org_id }))) {
+            await client.query("ROLLBACK");
+            return { refused: "code_expired" as const };
+          }
+        }
         let userId = existing?.id ?? contact.user_id ?? "";
         if (!userId) {
           const created = await provisionAcceptedLogin(client, {
@@ -1551,14 +1652,19 @@ async function acceptPortalInvite(
           });
           if (!created) {
             await client.query("ROLLBACK");
-            return { conflict: true as const };
+            // Somebody made the account meanwhile: the next press finds it.
+            return proof ? { refused: "exists" as const } : { conflict: true as const };
           }
           userId = created;
+        } else if (signInOnly && passwordVerified && await staffAccountOn(client, userId)) {
+          // Only for who has the password, and before anything is written: the link stays good.
+          await client.query("ROLLBACK");
+          return { refused: "staff_account" as const };
         } else if (!passwordVerified) {
           // Lock the login and recheck it here: a password set since the lookup, or one
           // the lookup never saw (no account matched the shown email), is never replaced.
           const login = await client.query<{ has_password: boolean }>(
-            `SELECT (encrypted_password IS NOT NULL AND btrim(encrypted_password) <> '') AS has_password
+            `SELECT (encrypted_password IS NOT NULL AND btrim(encrypted_password) <> '') AS has_password, ${HOLD_LIMIT}
                FROM auth.users WHERE id = $1 FOR UPDATE`,
             [userId],
           );
@@ -1569,7 +1675,13 @@ async function acceptPortalInvite(
           );
           if (!login.rows[0] || login.rows[0].has_password || elsewhere.rows[0]) {
             await client.query("ROLLBACK");
-            return { conflict: true as const };
+            return proof ? { refused: login.rows[0]?.has_password ? "exists" as const : await noPasswordAnswerOn(client, target, kind, row.org_id, row.contact_id) } : { conflict: true as const };
+          }
+          // PLT-81-AC8: a first password only for the unused account that was made for this contact, not for one that
+          // somebody uses already, for one with LINE. A new link for the same contact changes nothing about that.
+          if (!(await pristineWizardUserOn(client, userId, row.contact_id))) {
+            await client.query("ROLLBACK");
+            return proof ? { refused: await noPasswordAnswerOn(client, target, kind, row.org_id, row.contact_id) } : { conflict: true as const };
           }
           await client.query(
             `UPDATE auth.users
@@ -1604,8 +1716,13 @@ async function acceptPortalInvite(
           [row.id, target, userId],
         );
         await deletePortalInviteSecret(client, row.id);
+        // PLT-81-AC4: account, address, consent and the used code are saved together, or none of them.
+        if (proof) await saveProvedJoinOn(client, userId, proof, "portal");
+        // The password that was checked, or the one that has just been set.
+        const mark = passwordVerified ? existing.mark
+          : (await client.query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id = $1`, [userId])).rows[0]?.mark;
         await client.query("COMMIT");
-        return { userId };
+        return { userId, mark };
       } catch (error) {
         await client.query("ROLLBACK");
         throw error;
@@ -1627,29 +1744,20 @@ async function acceptPortalInvite(
     await notePortalReject(token, meta.ip);
     return { ok: false as const, error: "auth" as const, kind };
   }
+  if (saved && "refused" in saved) return { ok: false as const, error: saved.refused, kind };
   if (!saved || !("userId" in saved)) return { ok: false as const, error: "invalid" as const, kind };
   await writeAudit(row.org_id, saved.userId, "portal_invite_accept", {
     kind,
     contactId: row.contact_id,
     invitationId: row.id,
+    ...(proof ? { emailCode: true } : {}),
   });
-  // B-005 S1 (PLT-56-AC6; Ron PR-074): the 3.0 Email join asks for the portal terms in the same card. Record them for
-  // the account this acceptance resolved, as the /consent/portal gate would. Only the 3.0 path sets this argument
-  // (acceptInviteV3Core, after its brand_v3 gate); the client `consent` field of actionAccept never reaches it.
-  // Best effort: on failure that gate still asks.
-  if (recordPortalConsent) {
-    try {
-      await writeConsent(saved.userId, "portal");
-    } catch {
-      console.error("portal invite consent failed");
-    }
-  }
   // B-041 S-a2.4: the accepted invitation is the server-verified evidence for this session's context.
   // OWN-37-AC4 / TEN-60-AC8: an invitation to sign goes straight to that signing.
   const destination = await acceptedInviteLanding(row.id, saved.userId) ?? inviteHome[kind];
-  const challenge = await signInChallenge(saved.userId, target, true, { invitationId: row.id });
+  const challenge = await signInChallenge(saved.userId, target, true, { invitationId: row.id, mark: saved.mark });
   if (challenge) return { ...challenge, kind, destination };
-  const sessionToken = await createSession(saved.userId, true, meta, { hint: { role: kind, orgId: row.org_id } });
+  const sessionToken = await createSession(saved.userId, true, meta, { hint: { role: kind, orgId: row.org_id } }, { mark: saved.mark });
   return {
     ok: true as const,
     token: sessionToken,
@@ -1670,10 +1778,10 @@ export async function acceptInvite(
   sessionEmail = "",
   consent = false,
   signInOnly = false,
-  recordPortalConsent = false,
+  proof: JoinProof | null = null,
 ) {
   try {
-    return await withInviteLock(token, () => acceptInviteOnce(token, name, password, confirm, meta, emailRaw, sessionEmail, consent, signInOnly, recordPortalConsent));
+    return await withInviteLock(token, () => acceptInviteOnce(token, name, password, confirm, meta, emailRaw, sessionEmail, consent, signInOnly, proof));
   } catch (error) {
     if (dbTimeout(error)) return { ok: false as const, error: "timeout" as const, kind: "unknown" as const };
     throw error;
@@ -1690,21 +1798,60 @@ async function acceptInviteOnce(
   sessionEmail = "",
   consent = false,
   signInOnly = false,
-  recordPortalConsent = false,
+  proof: JoinProof | null = null,
 ) {
-  const view = await describeInvite(token, meta);
+  const { view, page } = await describeInviteForPage(token, meta);
   if (view.state !== "ready") return { ok: false as const, error: view.state, kind: view.kind };
   if (teamInviteBlocked(view.kind, consent)) {
     return { ok: false as const, error: "consent" as const, kind: "team_member" as const };
   }
   if (view.kind === "owner" || view.kind === "tenant") {
     if (!passwordAcceptable(password)) return { ok: false as const, error: "weak" as const, kind: view.kind };
-    return acceptPortalInvite(token, password, meta, view.kind, emailRaw, sessionEmail, recordPortalConsent, signInOnly);
+    // PLT-81: the company decides, whichever form was sent. The answer is the same for every address.
+    if (page?.brandV3 === true && !signInOnly && !proof) return { ok: false as const, error: "code" as const, kind: view.kind };
+    return acceptPortalInvite(token, password, meta, view.kind, emailRaw, sessionEmail, signInOnly, proof);
   }
   if (password !== confirm) return { ok: false as const, error: "mismatch" as const, kind: view.kind };
   if (!passwordAcceptable(password)) return { ok: false as const, error: "weak" as const, kind: view.kind };
   if (!name.trim()) return { ok: false as const, error: "required" as const, kind: "team_member" as const };
-  return withClient((client) => acceptTeamInvite(client, token, name, password, meta, sessionEmail));
+  return withClient((client) => acceptTeamInvite(client, token, name, password, meta, sessionEmail, proof));
+}
+
+async function saveProvedJoinOn(client: Client, userId: string, proof: JoinProof, source: "portal" | "invite") {
+  const record = buildStoredConsent(source, proof.agreedAt);
+  await appendConsentOn(client, userId, record);
+  await writeConsentSql(userId, record, client);
+  await markEmailProvedOn(client, userId, proof.email);
+}
+
+export type JoinTarget = { ok: true; kind: "owner" | "tenant" | "team_member"; invitation: JoinInvitation; firm: string; email: string }
+  | { ok: false; error: "email" | "account" | "closed" };
+
+/**
+ * PLT-81: where the code goes. Null when the company doesn't use codes (2.0). It never looks whether the address has an
+ * account, so the answer is the same for every address.
+ */
+export async function joinTarget(token: string, emailRaw: string, sessionEmail: string, meta: RequestMeta): Promise<JoinTarget | null> {
+  const { view, page } = await describeInviteForPage(token, meta);
+  if (view.state !== "ready") return { ok: false, error: "closed" };
+  const other = (email: string) => Boolean(sessionEmail.trim()) && normalizeEmail(sessionEmail) !== normalizeEmail(email);
+  if (view.kind === "team_member") {
+    const email = normalizeEmail(view.email);
+    const row = (await query<{ id: string }>(`SELECT id::text FROM invitations WHERE code_hash = $1 AND kind = 'team_member'`, [hashInviteToken(token)])).rows[0];
+    if (!email || !row) return { ok: false, error: "closed" };
+    return other(email) ? { ok: false, error: "account" }
+      : { ok: true, kind: view.kind, invitation: { id: row.id, orgId: view.orgId }, firm: view.firm, email };
+  }
+  if (page?.brandV3 !== true) return null;
+  const row = await pendingPortalInvite(token, view.kind);
+  if (!row) return { ok: false, error: "closed" };
+  const email = normalizeEmail(portalShownEmail(row.login_email, row.contact_email) || emailRaw);
+  if (!email || mintedLoginEmail(email)) {
+    await notePortalReject(token, meta.ip);
+    return { ok: false, error: "email" };
+  }
+  return other(email) ? { ok: false, error: "account" }
+    : { ok: true, kind: view.kind, invitation: { id: row.id, orgId: row.org_id }, firm: view.firm, email };
 }
 
 /** Keep provisioning and invitation consumption in the same acceptance transaction. */
@@ -1715,6 +1862,7 @@ export async function acceptTeamInvite(
   password: string,
   meta: RequestMeta,
   sessionEmail = "",
+  proof: JoinProof | null = null,
 ) {
   const unavailable = {
     ok: false as const, error: "errors.teamInviteUnavailable" as const, kind: "team_member" as const,
@@ -1754,6 +1902,25 @@ export async function acceptTeamInvite(
       return { ok: false as const, error: "account" as const, kind: "team_member" as const };
     }
     await assertSeatAvailableOn(client, row.org_id, organization, false);
+    const passwordNow = async () => (await client.query<{ id: string; has: boolean; mark: string }>(
+      `SELECT id::text, coalesce(btrim(encrypted_password), '') <> '' AS has, ${PERSON_MARK} AS mark FROM auth.users WHERE lower(email) = lower($1)`, [row.email])).rows[0];
+    const before = await passwordNow();
+    // PLT-76-AC13: a tenant or an owner who signs in with LINE hears the same as one with a password.
+    const answerWithoutPassword = async (id: string) => {
+      const answer = await noPasswordAnswerOn(client, row.email, "team_member", row.org_id);
+      return answer === "line" && await losesPortalOn(client, id) ? "portal_account" as const : answer;
+    };
+    // PLT-81-AC10: a new account comes with a code. Before the sign-in service is asked, because it keeps what it makes.
+    // The code comes first: only who has it hears about an account. A refusal rolls back, so the code stays good.
+    const refused = proof
+      ? normalizeEmail(row.email) !== proof.email || !(await spendJoinCodeOn(client, proof, { id: row.id, orgId: row.org_id })) ? "code_expired" as const
+        : before?.has ? await losesPortalOn(client, before.id) ? "portal_account" as const : "exists" as const
+        : before && !(await unusedAccountOn(client, row.email)) ? await answerWithoutPassword(before.id) : null
+      : before?.has ? null : "code" as const;
+    if (refused) {
+      await client.query("ROLLBACK");
+      return { ok: false as const, error: refused, kind: "team_member" as const };
+    }
     let userId: string | null;
     try {
       // GoTrue commits independently. On a later rollback, retry requires the
@@ -1767,6 +1934,12 @@ export async function acceptTeamInvite(
       await client.query("ROLLBACK");
       return { ok: false as const, error: "auth" as const, kind: "team_member" as const };
     }
+    if (before?.has && await losesPortalOn(client, userId)) {
+      await client.query("ROLLBACK");
+      return { ok: false as const, error: "portal_account" as const, kind: "team_member" as const };
+    }
+    // The password that is checked here, or the one that has just been set.
+    const relied = { mark: (before?.has ? before : await passwordNow())?.mark, member: true };
     const member = await client.query(
       `SELECT status::text FROM org_members WHERE org_id = $1 AND user_id = $2`,
       [row.org_id, userId],
@@ -1790,18 +1963,19 @@ export async function acceptTeamInvite(
       `UPDATE invitations SET status = 'accepted', accepted_by = $2, accepted_at = now(), invited_name = NULL WHERE id = $1`,
       [row.id, userId],
     );
+    if (proof) await saveProvedJoinOn(client, userId, proof, "invite");
     await client.query("COMMIT");
     try {
-      await writeConsent(userId, "invite");
+      if (!proof) await writeConsent(userId, "invite");
     } catch (error) {
       console.error("invite consent", error instanceof Error ? error.message : "failed");
       return { ok: false as const, error: "consent" as const, kind: "team_member" as const };
     }
     await writeAudit(row.org_id, userId, "invite_accept", { role: row.role });
     // B-041 S-a2.4: the accepted team invitation is the evidence for this session's staff context.
-    const challenge = await signInChallenge(userId, row.email, true, { invitationId: row.id });
+    const challenge = await signInChallenge(userId, row.email, true, { invitationId: row.id, ...relied });
     if (challenge) return { ...challenge, kind: "team_member" as const };
-    const sessionToken = await createSession(userId, true, meta, { hint: { role: "staff", orgId: row.org_id } });
+    const sessionToken = await createSession(userId, true, meta, { hint: { role: "staff", orgId: row.org_id } }, relied);
     return { ok: true as const, token: sessionToken, role: row.role, kind: "team_member" as const };
   } catch (error) {
     await client.query("ROLLBACK");
@@ -1829,21 +2003,62 @@ export async function listSessions(userId: string) {
   return result.rows;
 }
 
+async function inTx<T>(run: (client: Client) => Promise<T>, statementLimit?: typeof SIGN_OUT_LIMIT): Promise<T> {
+  return withClient((client) => answerInTime(client, async () => {
+    await client.query("BEGIN");
+    try {
+      if (statementLimit) await client.query(`SET LOCAL statement_timeout = '${statementLimit}'`);
+      const result = await run(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    }
+  }));
+}
+
+/**
+ * The end of a password change or reset. The password is already the new one here, so nothing below may say otherwise:
+ * the sessions end now, or at a second try on a new connection. False: they didn't, and the caller says so. The audit
+ * entry says the same.
+ */
+async function finishPassword(event: "password_change" | "password_reset", userId: string, orgId: () => Promise<string | null>, keep: string | null = null) {
+  const end = () => inTx((client) => endSessionsOn(client, userId, keep)).then(() => true);
+  const othersEnded = await end().catch(end).catch((error) => {
+    console.error("sessions after a new password", errorLogFields(error));
+    return false;
+  });
+  const audit = async () => writeAudit(await orgId(), userId, event, othersEnded ? {} : { other_sessions_ended: false });
+  if (othersEnded) await audit();
+  else await audit().catch((error) => console.error("audit after a new password", errorLogFields(error)));
+  return othersEnded;
+}
+
 export async function revokeSession(userId: string, sessionId: string) {
-  await query(
-    `UPDATE auth_sessions SET revoked_at = now() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL`,
-    [sessionId, userId],
-  );
+  await inTx(async (client) => {
+    await lockPersonOn(client, userId);
+    const own = await client.query(
+      `UPDATE auth_sessions SET revoked_at = now() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL`,
+      [sessionId, userId],
+    );
+    if (own.rowCount) await dropSetUpsOn(client, userId);
+  });
   await writeAudit(await primaryOrg(userId), userId, "sign_out", { sessionId });
 }
 
+/** Signing out never keeps the person waiting: a statement that takes longer than this is given up. */
+const SIGN_OUT_LIMIT = "2s";
+/** The longest a person waits for the whole of it, whatever the connection does. */
+const SIGN_OUT_WAIT_MS = 4000;
+function signOutTx<T>(run: (client: Client) => Promise<T>) {
+  return inTx(run, SIGN_OUT_LIMIT);
+}
+
 export async function revokeAllSessions(userId: string) {
-  await query(
-    `UPDATE auth_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`,
-    [userId],
-  );
+  await signOutTx((client) => endSessionsOn(client, userId));
   try {
-    await query(`SELECT app.end_auth_sessions($1::uuid)`, [userId]);
+    await signOutTx((client) => client.query(`SELECT app.end_auth_sessions($1::uuid)`, [userId]));
   } catch (error) {
     const code =
       typeof error === "object" &&
@@ -1856,21 +2071,57 @@ export async function revokeAllSessions(userId: string) {
     console.error("AUTH_HOSTED_REVOKE_FAILED", { code });
   }
   try {
-    await writeAudit(await primaryOrg(userId), userId, "sign_out", { scope: "all" });
+    await signOutTx(async (client) => writeAudit(await primaryOrg(userId, client), userId, "sign_out", { scope: "all" }, client));
   } catch (error) {
     console.error("sign_out audit", error);
   }
 }
 
+async function endSessionOf(token: string): Promise<void> {
+  try {
+    const own = await signOutTx(async (client) => {
+      const whose = (await client.query<{ user_id: string }>(
+        `SELECT user_id::text FROM auth_sessions WHERE token_hash = $1 AND revoked_at IS NULL`, [sha256(token)])).rows[0];
+      if (!whose) return undefined;
+      await lockPersonOn(client, whose.user_id);
+      const ended = (await client.query<{ user_id: string; valid: boolean }>(
+        `UPDATE auth_sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL
+         RETURNING user_id::text, expires_at > now() AS valid`,
+        [sha256(token)],
+      )).rows[0];
+      if (ended?.valid) await dropStepsOn(client, ended.user_id);
+      return ended;
+    });
+    if (own?.valid) await revokeAllSessions(own.user_id);
+  } catch (error) {
+    console.error("sign out", error);
+  }
+}
+/**
+ * Signing out needs the session cookie and nothing else: no role, membership or company is read. The cookie's own
+ * session ends first; if it was still valid, the person's other sessions end too. Never throws and never waits long,
+ * so the caller can always clear the cookies and go to the sign-in page: the database gives a statement up after
+ * SIGN_OUT_LIMIT, and a connection that gives no answer at all is waited for SIGN_OUT_WAIT_MS. Work that is not done
+ * by then goes on behind the answer.
+ */
+export async function endSession(token: string | undefined): Promise<void> {
+  if (!token) return;
+  const work = endSessionOf(token);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = await Promise.race([
+    work.then(() => false),
+    new Promise<true>((resolve) => { timer = setTimeout(() => resolve(true), SIGN_OUT_WAIT_MS); }),
+  ]);
+  clearTimeout(timer);
+  if (late) void finishAfterResponse(work);
+}
+
 export async function revokeOtherSessions(userId: string, currentSessionId: string) {
-  await query(
-    `UPDATE auth_sessions SET revoked_at = now()
-      WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL`,
-    [userId, currentSessionId],
-  );
+  await inTx((client) => endSessionsOn(client, userId, currentSessionId));
   await writeAudit(await primaryOrg(userId), userId, "sign_out_others", {});
 }
 
+/** Changes the password. `othersEnded`: whether the person's other devices are signed out. */
 export async function changePassword(session: Session, current: string, password: string, confirm: string) {
   if (password !== confirm) throw new FlowError("errors.mismatch");
   if (!passwordAcceptable(password)) throw new FlowError("errors.weakPassword");
@@ -1878,11 +2129,7 @@ export async function changePassword(session: Session, current: string, password
   const userId = await verifyPassword(email, current);
   if (userId !== session.userId) throw new FlowError("errors.authInvalid");
   await setUserPassword(session.userId, password);
-  await query(
-    `UPDATE auth_sessions SET revoked_at = now() WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL`,
-    [session.userId, session.sessionId],
-  );
-  await writeAudit(session.orgId, session.userId, "password_change", {});
+  return { othersEnded: await finishPassword("password_change", session.userId, async () => session.orgId, session.sessionId) };
 }
 
 export async function beginMfa(session: Session) {
@@ -1890,8 +2137,20 @@ export async function beginMfa(session: Session) {
   const factor = await mfaRow(session.userId);
   if (factor?.enabled && required) throw new FlowError("errors.mfaRequired");
   const secret = randomBase32();
-  const challengeId = await openChallenge(session.userId, "enroll", true, secret);
-  return { challengeId, secret, otpauth: otpauthUrl(secret, session.email) };
+  // Opened only while this session is valid, under the person's lock: ending the session and this cannot pass each other.
+  const opened = await inTx(async (client) => {
+    await lockPersonOn(client, session.userId);
+    return client.query<{ id: string }>(
+      `INSERT INTO auth_challenges (user_id, purpose, remember, totp_secret, expires_at)
+       SELECT s.user_id, 'enroll', true, $3, now() + interval '10 minutes'
+         FROM auth_sessions s
+        WHERE s.id = $1 AND s.user_id = $2 AND s.revoked_at IS NULL AND s.expires_at > now()
+       RETURNING id::text`,
+      [session.sessionId, session.userId, secret],
+    );
+  });
+  if (!opened.rows[0]) throw new FlowError("errors.authInvalid");
+  return { challengeId: opened.rows[0].id, secret, otpauth: otpauthUrl(secret, session.email) };
 }
 
 export async function confirmMfa(session: Session, handle: string, code: string) {
@@ -1904,15 +2163,22 @@ export async function confirmMfa(session: Session, handle: string, code: string)
   if (!await withClient(client => reserveSecondStep(client, session.userId, "enroll"))) throw new FlowError("errors.secondStepWait");
   if (!acceptSecondFactor(challenge.totp_secret, code)) throw new FlowError("errors.authInvalid");
   const codes = backupCodes();
-  await query(
-    `INSERT INTO user_mfa (user_id, totp_secret, enabled, backup_code_hashes, confirmed_at)
-     VALUES ($1, $2, true, $3, now())
-     ON CONFLICT (user_id) DO UPDATE
-       SET totp_secret = EXCLUDED.totp_secret, enabled = true, backup_code_hashes = EXCLUDED.backup_code_hashes,
-           confirmed_at = now(), updated_at = now()`,
-    [session.userId, challenge.totp_secret, codes.map((item) => sha256(item))],
-  );
-  await query(`DELETE FROM auth_challenges WHERE id = $1`, [challengeId]);
+  // One statement: the set-up is used up and switched on together, so one that has just been removed changes nothing.
+  const enabled = await inTx(async (client) => {
+    await lockPersonOn(client, session.userId);
+    return client.query(
+      `WITH used AS (
+         DELETE FROM public.auth_challenges WHERE id = $1 AND user_id = $2 AND purpose = 'enroll' RETURNING user_id, totp_secret
+       )
+       INSERT INTO user_mfa (user_id, totp_secret, enabled, backup_code_hashes, confirmed_at)
+       SELECT user_id, totp_secret, true, $3, now() FROM used
+       ON CONFLICT (user_id) DO UPDATE
+         SET totp_secret = EXCLUDED.totp_secret, enabled = true, backup_code_hashes = EXCLUDED.backup_code_hashes,
+             confirmed_at = now(), updated_at = now()`,
+      [challengeId, session.userId, codes.map((item) => sha256(item))],
+    );
+  });
+  if (enabled.rowCount === 0) throw new FlowError("errors.authInvalid");
   // The step is on and the codes must reach the person, so a failed clean-up is not an error here.
   await withClient(client => clearSecondStep(client, session.userId, "enroll")).catch(() => {});
   await writeAudit(session.orgId, session.userId, "mfa_enabled", {});

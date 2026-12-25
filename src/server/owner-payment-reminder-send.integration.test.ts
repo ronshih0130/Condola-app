@@ -1,11 +1,12 @@
 // OPR-AC1–AC6 / RD-08: normal B-137 entrypoint with disposable data only.
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import { Client } from "pg";
 import { decisionSession, selectOwnerAccount, setOwnerPaymentFlags, syntheticOwner } from "./b062-owner-payments.test.fixture";
 import { prepareScreenshot, uploadScreenshot } from "./b086-screenshots";
 import { changeTenantReport } from "./b117-report-change";
+import { ownerPendingPayments } from "./b062-owner-payments";
 import { confirmPayment, recordPayment, rejectPayment } from "./domain";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
@@ -13,12 +14,16 @@ import { providerUserHash } from "./line/identity-hash";
 import { dispatchLinePush } from "./line/quota";
 import { createLiveLineTransport } from "./line/live-transport";
 import { linePushRunners, noRecipientResolver, runLinePushes } from "./line/push-runner";
+import { parseLiffSelectors } from "./line/liff-url";
+import { createLineFlow, exchangeLineSession, randomProof } from "./line/login-link";
+import { lineHash } from "./line/login-token";
 import { createLineRecipientResolver, rememberVerifiedRecipientOn } from "./line/recipient";
 import type { LineRecipientResolver } from "./line/rent-pushes";
 import { createCapturedLineTransport, type PushOutcome, type LineTransport } from "./line/transport";
 import { createCaptureAdapter, enqueueDelivery, runDeliveryAttempts } from "./notification-delivery";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
+import { pushText } from "./test-line-text";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const env = {
@@ -105,6 +110,8 @@ async function one(sql: string, values: unknown[]) {
 async function bindOwner(owner: Owner, capture = true) {
   const subject = "U" + randomBytes(16).toString("hex");
   const orgId = owner.session.orgId;
+  // Somebody who has joined: their address is confirmed.
+  await db.query("UPDATE auth.users SET email_confirmed_at=coalesce(email_confirmed_at,now()) WHERE id=$1", [owner.session.userId]);
   const identity = await one(`INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona,friend_state)
     VALUES($1,$2,$3,'owner',true) RETURNING id`, [channel, providerUserHash(provider, subject, pepper), owner.session.userId]);
   const linkId = await one(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,login_identity_id,
@@ -121,8 +128,9 @@ async function bindOwner(owner: Owner, capture = true) {
   return { subject, linkId };
 }
 
-async function beforeReport(options: { bind?: boolean; capture?: boolean; multiMonth?: boolean;
-  propertyLabel?: string; chargeTypes?: ("rent" | "utility")[]; currency?: "TWD" | "USD" } = {}) {
+type Line = ["rent" | "utility" | "deposit" | "credit", number];
+async function beforeReport(options: { bind?: boolean; capture?: boolean; multiMonth?: boolean | string[];
+  propertyLabel?: string; /** Each month's lines, in minor units. */ lines?: Line[][]; currency?: "TWD" | "USD" } = {}) {
   const owner = await syntheticOwner(db);
   const payer = await decisionSession(db, USERS.tenant, "tenant");
   const manager = await decisionSession(db, USERS.manager, "staff", "manager");
@@ -134,10 +142,10 @@ async function beforeReport(options: { bind?: boolean; capture?: boolean; multiM
   const lease = await one("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,'active','imported',current_date-60,current_date+365,$4,0) RETURNING id", [ORG_ID, property, unit, currency]);
   await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, contact]);
   await selectOwnerAccount(db, ORG_ID, property, lease, owner.contact);
-  for (const period of options.multiMonth ? ["2026-11-01", "2026-12-01"] : ["2026-12-01"]) {
+  for (const [at, period] of (Array.isArray(options.multiMonth) ? options.multiMonth : options.multiMonth ? ["2026-11-01", "2026-12-01"] : ["2026-12-01"]).entries()) {
     const invoice = await one("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,$6,$5::date,$5::date,'open') RETURNING id", [ORG_ID, property, lease, randomUUID(), period, currency]);
-    for (const [index, chargeType] of (options.chargeTypes ?? ["rent"]).entries()) {
-      await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,$3,$4,'Synthetic',100000,100000)", [ORG_ID, invoice, index + 1, chargeType]);
+    for (const [index, [chargeType, minor]] of (options.lines?.[at] ?? [["rent", 100000]] satisfies Line[]).entries()) {
+      await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,$3,$4,'Synthetic',$5::bigint,$5::bigint)", [ORG_ID, invoice, index + 1, chargeType, minor]);
     }
   }
   return { owner, payer, manager, property, lease };
@@ -226,8 +234,10 @@ function assertPush(calls: Awaited<ReturnType<typeof run>>["calls"], destination
   assert.equal(call.request.channelId === channel, true, "OPR selected channel");
   assert.equal(call.request.headers["X-Line-Retry-Key"] === stageId, true, "OPR stable stage retry key");
   assert.equal(call.request.messages.length, 1, "OPR one message");
-  assert.equal(call.request.messages[0].text === `${sentence}\n開啟租多啦\n${site}/o?payment=${encodeURIComponent(payment)}`,
-    true, "OPR approved copy and absolute payment link");
+  // Spec-Change: PLT-55-AC8 — the link goes through LINE, for this company, to this payment. It was the page's own address.
+  assert.equal(call.request.messages[0].type, "flex");
+  assert.equal(pushText(call.request.messages[0]) === `${sentence}\n開啟租多啦\nhttps://liff.line.me/local-owner?${new URLSearchParams({ org: ORG_ID, next: `/o?payment=${payment}` })}`,
+    true, "OPR approved copy and the payment's link");
 }
 
 function requestWindow(t: TestContext, transport: Pick<LineTransport, "push" | "preparePush">) {
@@ -245,8 +255,10 @@ function requestWindow(t: TestContext, transport: Pick<LineTransport, "push" | "
   const original = linePushRunners.ownerPaymentReminder;
   const runner = t.mock.method(linePushRunners, "ownerPaymentReminder",
     (org: string, options: Parameters<typeof original>[1]) => original(org, { ...options, transport, resolveRecipient: resolver }));
+  // Spec-Change: PLT-55 / G4: this lane asks the database for all companies at once whether anything is due. Here nothing is.
+  t.mock.method(linePushRunners, "handoff", async () => ({ due: false, closed: 0, asked: 0, outcomes: {} }));
   const others = (Object.keys(linePushRunners) as (keyof typeof linePushRunners)[])
-    .filter(name => name !== "ownerPaymentReminder")
+    .filter(name => name !== "ownerPaymentReminder" && name !== "handoff")
     .map(name => t.mock.method(linePushRunners, name, async () => { throw new Error("unexpected lane"); }));
   t.after(() => { for (const other of others) assert.equal(other.mock.callCount(), 0); });
   return { work, runner };
@@ -1053,27 +1065,59 @@ for (const cap of ["missing org budget", "org budget exhausted", "channel quota 
   });
 }
 
-test("OPR-AC1_SEND_COPY_SCOPE: multi-month report has no approved push sentence", async () => {
-  const f = await fixture({ multiMonth: true });
-  assert.equal((await run()).calls.length, 0);
-  assert.equal((await stages(f.payment))[0].state, "suppressed");
-  await advanceToDay3(f.payment);
-  assert.equal((await run()).calls.length, 0);
-  assert.deepEqual((await stages(f.payment)).map(r => r.state), ["suppressed", "suppressed"]);
-});
-
-for (const [kind, chargeTypes] of [["utility-only", ["utility"]], ["mixed rent and utility", ["rent", "utility"]]] as const) {
-  test(`OPR-AC1_SEND_RENT_ONLY: ${kind} has no approved rent sentence`, async () => {
-    const f = await fixture({ chargeTypes: [...chargeTypes] });
+// Spec-Change: PLT-55-AC15 (approved 12/19) — a report over several months has a sentence now, with the range of months.
+// Spec-Change: PLT-55-AC15 (Design 12/23) — across a year the range is written with spaces, as on the owner's page.
+for (const [kind, multiMonth, months] of [["one year", true, "11–12 月租金"], ["two years", ["2025-12-01", "2026-01-01"], "2025 年 12 月–2026 年 1 月租金"]] as const) {
+  test(`PLT-55-AC15: a report over months of ${kind} names the range at both stages`, async () => {
+    const f = await fixture({ multiMonth: multiMonth === true ? true : [...multiMonth] });
     const first = await run();
-    assert.equal(first.calls.length, 0, "OPR_NON_RENT: non-rent allocation reached LINE");
-    assert.equal((await stages(f.payment))[0].state, "suppressed");
+    assertPush(first.calls, f.binding!.subject, f.payment, (await stages(f.payment))[0].id,
+      `Synthetic property ${months} NT$1,500，租客回報已繳，請確認是否已收到。`);
     await advanceToDay3(f.payment);
-    assert.equal((await run()).calls.length, 0, "OPR_NON_RENT: non-rent day-3 allocation reached LINE");
-    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["suppressed", "suppressed"]);
-    assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+    assertPush((await run()).calls, f.binding!.subject, f.payment, (await stages(f.payment))[1].id,
+      `Synthetic property ${months} NT$1,500 尚待你確認是否已收到。`);
   });
 }
+
+// Spec-Change: PLT-55-AC8/AC15 — a payment for a bill with more than rent on it is told to the owner too, and isn't called rent.
+// Until now both stages stayed silent (OPR-AC1_SEND_RENT_ONLY, and the range with such a bill).
+for (const [kind, multiMonth, lines, months] of [
+  ["rent plus electricity", false, [[["rent", 100000], ["utility", 50000]]], "12 月帳單"],
+  ["electricity alone", false, [[["utility", 100000]]], "12 月帳單"],
+  ["the first month with the deposit", false, [[["rent", 100000], ["deposit", 200000]]], "12 月帳單"],
+  ["bills of two years", ["2026-12-01", "2027-01-01"], [[["rent", 50000], ["utility", 50000]], [["rent", 100000]]], "2026 年 12 月–2027 年 1 月帳單"],
+  ["a mixed month and a month of rent", true, [[["rent", 50000], ["utility", 50000]], [["rent", 100000]]], "11–12 月帳單"],
+  ["a month of rent and a mixed month", true, [[["rent", 100000]], [["rent", 100000], ["utility", 50000]]], "11–12 月帳單"],
+  ["electricity of NT$0", false, [[["rent", 100000], ["utility", 0]]], "12 月租金"],
+] as [string, boolean | string[], Line[][], string][]) {
+  test(`PLT-55-AC8: the owner hears of a payment for ${kind} at both stages`, async () => {
+    const f = await fixture({ multiMonth, lines });
+    const amount = multiMonth ? "1,500" : "100", rent = months.endsWith("月租金");
+    const first = await run();
+    assertPush(first.calls, f.binding!.subject, f.payment, (await stages(f.payment))[0].id,
+      `Synthetic property ${months}${rent ? ` NT$${amount}，租客回報已繳，請確認是否已收到。` : `，租客回報已繳 NT$${amount}，請確認是否已收到。`}`);
+    await advanceToDay3(f.payment);
+    assertPush((await run()).calls, f.binding!.subject, f.payment, (await stages(f.payment))[1].id,
+      `Synthetic property ${months}${rent ? ` NT$${amount} 尚待你確認是否已收到。` : `，租客回報已繳 NT$${amount}，尚待你確認是否已收到。`}`);
+  });
+}
+
+test("PLT-55-AC8: the bill beside the one that is paid doesn't count", async () => {
+  const f = await fixture({ multiMonth: ["2026-12-01", "2027-01-01"], lines: [[["rent", 200000]], [["utility", 50000]]] });
+  assertPush((await run()).calls, f.binding!.subject, f.payment, (await stages(f.payment))[0].id,
+    "Synthetic property 12 月租金 NT$1,500，租客回報已繳，請確認是否已收到。");
+});
+
+test("PLT-55-AC8: the answer for a mixed bill has no month that an older app would call rent", async () => {
+  const mixed = await fixture({ lines: [[["rent", 100000], ["utility", 50000]]] });
+  const { context } = await claimedContext(mixed.payment, mixed.owner.contact);
+  assert.deepEqual([context.month, context.months], [undefined, undefined]);
+  assert.deepEqual(context.bills, { from: "2026-12", to: "2026-12", charges: [{ sign: 1, chargeType: "rent" }, { sign: 1, chargeType: "utility" }] });
+  const credit = await fixture({ lines: [[["rent", 100000], ["credit", -10000]]] });
+  assert.deepEqual((await claimedContext(credit.payment, credit.owner.contact)).context.bills.charges.map((line: { sign: number }) => line.sign).sort(), [-1, 1]);
+  const rent = (await claimedContext(...await fixture().then(f => [f.payment, f.owner.contact] as const))).context;
+  assert.deepEqual([rent.month, rent.bills], [12, undefined]);
+});
 
 for (const [kind, propertyLabel] of [
   ["consecutive digits", "Synthetic 000000"],
@@ -1083,22 +1127,27 @@ for (const [kind, propertyLabel] of [
   ["formatted phone", "Synthetic 0900-000-000"],
   ["street address", "信義路五段7號3樓"],
 ] as const) {
-  test(`OPR-AC1/AC2_SEND_PRIVATE_LABEL: ${kind} is suppressed once per stage`, async t => {
+  // Spec-Change: OPR-AC1/2 — a refused name no longer stops the message; the message leaves the property out.
+  test(`OPR-AC1/AC2_SEND_PRIVATE_LABEL: ${kind} never reaches LINE; each stage goes out once without the property`, async t => {
     const f = await fixture({ propertyLabel });
     const warning = t.mock.method(console, "warn", () => {});
     const first = await run();
-    assert.equal(first.calls.length, 0, "OPR_UNSAFE_PROPERTY: private property label reached LINE");
-    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["suppressed", "pending"]);
+    assert.ok(!JSON.stringify(first.calls).includes(propertyLabel), "OPR_UNSAFE_PROPERTY: private property label reached LINE");
+    assertPush(first.calls, f.binding!.subject, f.payment, (await stages(f.payment))[0].id,
+      "12 月租金 NT$100，租客回報已繳，請確認是否已收到。");
+    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["completed", "pending"]);
     assert.equal((await run()).result.claimed, 0);
     assert.equal(warning.mock.callCount(), 1, "OPR unsafe label logged once for reported stage");
     await advanceToDay3(f.payment);
-    assert.equal((await run()).calls.length, 0, "OPR_UNSAFE_PROPERTY: private property label reached day-3 LINE");
-    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["suppressed", "suppressed"]);
+    const later = await run();
+    assert.ok(!JSON.stringify(later.calls).includes(propertyLabel), "OPR_UNSAFE_PROPERTY: private property label reached day-3 LINE");
+    assertPush(later.calls, f.binding!.subject, f.payment, (await stages(f.payment))[1].id, "12 月租金 NT$100 尚待你確認是否已收到。");
+    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["completed", "completed"]);
     assert.equal((await run()).result.claimed, 0);
     assert.deepEqual(warning.mock.calls.map(call => call.arguments), [
       ["owner_payment_reminder_unsafe_property_label"], ["owner_payment_reminder_unsafe_property_label"],
     ], "OPR one fixed diagnostic per stage with no private data");
-    assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+    assert.deepEqual(await usage(), { pushed: 2, reserved: 0 });
   });
 }
 
@@ -1374,19 +1423,175 @@ test("OPR-AC1/3: staff entry, failed report and edit do not register work, manag
   const existing = await fixture();
   const f = await readyReport();
   const captured = createCapturedLineTransport({ mode: "accepted" });
-  const { work } = requestWindow(t, captured);
+  const { work, runner } = requestWindow(t, captured);
   await assert.rejects(recordPayment(f.payer, { ...reportForm(f.lease), amountMajor: 100000 }));
   await assert.rejects(recordPayment(f.manager, { ...reportForm(f.lease), requestId: randomUUID() }));
   const changed = await changeTenantReport(existing.payer, { paymentId: existing.payment, requestId: randomUUID(),
     kind: "edit", amountMajor: 200, paidOn: "2026-11-29", last5: "54321" });
   assert.equal(changed.state, "changed");
+  assert.equal(work.length, 0);
   await db.query("UPDATE leases SET payee_bank_account_id=NULL WHERE org_id=$1 AND id=$2", [ORG_ID, f.lease]);
   const recorded = await recordPayment(f.manager, { ...reportForm(f.lease), requestId: randomUUID() });
   assert.equal(recorded.status, "confirmed");
-  assert.equal(work.length, 0);
+  // Spec-Change: PLT-55 / G4: a payment that is confirmed at once registers the payer's own message, never the owner's reminder.
+  assert.equal(work.length, 1);
+  await Promise.all(work);
+  assert.equal(runner.mock.callCount(), 0);
   const management = await recordPayment(f.payer, reportForm(f.lease));
   await Promise.all(work);
   assert.equal(management.status, "submitted");
   assert.deepEqual(await stages(management.paymentId), []);
   assert.equal(captured.calls.length, 0);
+});
+
+test("OPR-AC4 Gate b counts both stages and a real quota hold without touching them", async () => {
+  const f = await fixture();
+  const { args, context } = await claimedContext(f.payment, f.owner.contact);
+  assert.equal(await gateway(reserveSql, [...args, context, 50]), "reserved");
+  const before = await stageAndQuotaSnapshot([f.payment]);
+  const census = await asService(async () => {
+    await db.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
+    return (await db.query("SELECT app.line_pending_readout($1,now()-interval '7 minutes') report", [ORG_ID])).rows[0].report;
+  });
+  assert.deepEqual(census.opr, { reported: 1, day3: 1, held: 1 });
+  assert.equal(census.lanes.ownerPaymentReminder.gate_pending, 2);
+  assert.equal(census.opr_switch_off, false);
+  assert.equal(census.clear, false);
+  assert.deepEqual(await stageAndQuotaSnapshot([f.payment]), before);
+});
+
+// PLT-55-AC8: where the message leads. The link that was really sent, pressed inside LINE, up to what the page shows.
+const lineSecret = randomBytes(32).toString("hex");
+const linkOf = (calls: Awaited<ReturnType<typeof run>>["calls"]) => {
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].method === "push");
+  return new URL(pushText(calls[0].request.messages[0]).split("\n").at(-1)!);
+};
+/** The one LINE page for all roles, as companies have it. Before an owner is connected: new channel settings forget the recipients. */
+async function oneEntry(on = true) {
+  await db.query("SELECT app.b033_liff_configure_unified($1,'1234567890-Shared')", [channel]);
+  await db.query("SELECT app.b033_channel_verify($1)", [channel]);
+  if (on) await setOwnerPaymentFlags(db, true, ["line_unified_entry"]);
+}
+/** LINE says who pressed; our own sign-in decides what they get. `token`: who was signed in here before. */
+async function press(link: URL, subject: string, token?: string) {
+  process.env.LINE_PLATFORM_ENABLED = "true";
+  const to = parseLiffSelectors(link.search);
+  assert.ok(to.kind === "portal");
+  const now = Math.floor(Date.now() / 1000), proof = { browser: randomProof(), csrf: randomProof() };
+  const claims = [{ alg: "HS256" }, { iss: "https://access.line.me", aud: "local-login", sub: subject, iat: now - 1, exp: now + 300 }]
+    .map(value => Buffer.from(JSON.stringify(value)).toString("base64url")).join(".");
+  const flow = await createLineFlow({ purpose: "login", orgId: to.org, persona: to.portal, returnPath: to.next }, proof);
+  const result = await exchangeLineSession(flow.flow, proof, `${claims}.${createHmac("sha256", lineSecret).update(claims).digest("base64url")}`,
+    async () => ({ secret: lineSecret, identityPepper: pepper, destination: "synthetic-bot" }), { ua: "synthetic", ip: null }, token ? { sessionToken: token } : {});
+  if (!("token" in result) || !result.token) return { result, next: undefined };
+  const user = (await db.query("SELECT user_id FROM auth_sessions WHERE token_hash=$1", [lineHash(result.token)])).rows[0].user_id as string;
+  return { result, user, org: result.orgId, next: result.next, token: result.token };
+}
+/** The rows that the page at `next` looks the payment up in. */
+async function shown(session: Awaited<ReturnType<typeof syntheticOwner>>["session"], orgId = session.orgId) {
+  const list = await ownerPendingPayments({ ...session, orgId, liveOrgId: orgId });
+  return list.state === "ready" ? list.rows.map(row => row.id) : list.state;
+}
+
+test("PLT-55-AC8: both messages open their payment through LINE, also after the terms", async () => {
+  await oneEntry();
+  const f = await fixture();
+  const next = `/o?payment=${f.payment}`, first = linkOf((await run()).calls);
+  await advanceToDay3(f.payment);
+  const second = linkOf((await run()).calls);
+  assert.equal(second.href, first.href);
+  assert.equal(first.href, `https://liff.line.me/1234567890-Shared?${new URLSearchParams({ portal: "owner", org: ORG_ID, next })}`);
+  const pressed = await press(first, f.binding!.subject);
+  assert.deepEqual([pressed.user, pressed.org, pressed.next], [f.owner.session.userId, ORG_ID, next]);
+  assert.deepEqual(await shown(f.owner.session), [f.payment]);
+  // The terms have to be accepted first: the payment waits behind them.
+  await db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source,recorded_at) SELECT user_id,accepted_at,'2020-01-01',privacy_version,source,clock_timestamp() FROM consents WHERE user_id=$1 LIMIT 1", [f.owner.session.userId]);
+  assert.equal((await press(first, f.binding!.subject)).next, `/consent/portal?next=${encodeURIComponent(next)}`);
+});
+
+test("PLT-55-AC8: an owner at two companies gets the payment's company, whichever was open", async () => {
+  await oneEntry();
+  const f = await fixture();
+  await db.query("INSERT INTO contacts(org_id,user_id,display_name,is_owner) VALUES($1,$2,'Synthetic owner',true)", [ORG2_ID, f.owner.session.userId]);
+  const link = linkOf((await run()).calls);
+  assert.equal(link.searchParams.get("org"), ORG_ID);
+  const before = await press(link, f.binding!.subject);
+  // Signed in already, with the other company open. There the payment isn't in the list, which the page reads as changed.
+  assert.deepEqual(await shown(f.owner.session, ORG2_ID), []);
+  const again = await press(link, f.binding!.subject, before.token);
+  assert.equal(again.org, ORG_ID);
+  assert.deepEqual(await shown(f.owner.session, again.org), [f.payment]);
+});
+
+test("PLT-55-AC8: the payment's id gives nobody anything", async () => {
+  await oneEntry();
+  const f = await fixture();
+  const link = linkOf((await run()).calls), next = `/o?payment=${f.payment}`;
+  // Another owner of this company, and a co-owner of this home who doesn't collect: signed in as themselves, without the payment.
+  const other = await syntheticOwner(db), coOwner = await syntheticOwner(db);
+  await db.query("UPDATE property_owners SET ownership_bp=5000 WHERE property_id=$1", [f.property]);
+  await db.query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,ownership_bp,is_primary,effective_from) VALUES($1,$2,$3,5000,false,current_date-365)", [ORG_ID, f.property, coOwner.contact]);
+  for (const one of [other, coOwner]) {
+    const pressed = await press(link, (await bindOwner(one)).subject);
+    assert.deepEqual([pressed.user, pressed.org, pressed.next], [one.session.userId, ORG_ID, next]);
+    assert.deepEqual(await shown(one.session), []);
+  }
+  // An owner of another company, a tenant of this one and somebody unknown: not signed in at all.
+  const elsewhere = await bindOwner(await syntheticOwner(db, ORG2_ID)), tenant = "U" + randomBytes(16).toString("hex");
+  const identity = await one("INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona) VALUES($1,$2,$3,'tenant') RETURNING id", [channel, providerUserHash(provider, tenant, pepper), f.payer.userId]);
+  await db.query(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,login_identity_id,identity_verified_at,persona)
+    SELECT org_id,id,$3,'linked',now(),$4,now(),'tenant' FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant AND archived_at IS NULL
+      AND NOT EXISTS(SELECT 1 FROM line_account_links l WHERE l.contact_id=contacts.id AND l.unlinked_at IS NULL) LIMIT 1`, [ORG_ID, f.payer.userId, channel, identity]);
+  for (const subject of [elsewhere.subject, tenant, "U" + randomBytes(16).toString("hex")])
+    assert.deepEqual((await press(link, subject)).result, { action: "account_required" });
+  assert.equal(await shown({ ...f.payer }), "forbidden");
+});
+
+for (const action of ["confirmed", "withdrawn"] as const) test(`PLT-55-AC8: the payment is ${action} between the message and the press`, async () => {
+  await oneEntry();
+  const f = await fixture();
+  const link = linkOf((await run()).calls);
+  if (action === "confirmed") await confirmPayment(f.manager, f.payment, { proxyOwnerConfirmed: true, proxyOwnerContactId: f.owner.contact });
+  else assert.equal((await changeTenantReport(f.payer, { paymentId: f.payment, requestId: randomUUID(), kind: "withdraw" })).state, "changed");
+  // Signed in at the right company; the payment is gone from the list, so the page says that it has changed.
+  const pressed = await press(link, f.binding!.subject);
+  assert.deepEqual([pressed.org, pressed.next], [ORG_ID, `/o?payment=${f.payment}`]);
+  assert.deepEqual(await shown(f.owner.session), []);
+});
+
+test("PLT-55-AC8: an owner who has disconnected LINE gets no message, and an earlier link signs nobody in", async () => {
+  await oneEntry();
+  const f = await fixture();
+  const link = linkOf((await run()).calls);
+  await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now(),notification_opt_in=false WHERE id=$1", [f.binding!.linkId]);
+  assert.deepEqual((await press(link, f.binding!.subject)).result, { action: "account_required" });
+  await advanceToDay3(f.payment);
+  assert.equal((await run()).calls.length, 0);
+  assert.equal((await stages(f.payment))[1].state, "suppressed");
+});
+
+test("PLT-55-AC8: an owner who hasn't joined yet gets no message", async () => {
+  await oneEntry();
+  const f = await fixture({ bind: false });
+  assert.equal((await run()).calls.length, 0);
+  assert.equal((await stages(f.payment))[0].state, "suppressed");
+});
+
+test("PLT-34-AC4: while the channel has no address for its LINE page the link is the page's own address", async () => {
+  const f = await fixture();
+  await setOwnerPaymentFlags(db, true, ["line_unified_entry"]);
+  assert.equal(linkOf((await run()).calls).href, `${site}/o?payment=${f.payment}`);
+});
+
+test("PLT-34-AC4: a link built before the LINE settings changed isn't sent; the next run builds it anew", async () => {
+  await oneEntry(false);
+  const f = await fixture();
+  const first = await run(async input => { await setOwnerPaymentFlags(db, true, ["line_unified_entry"]); return resolver(input); });
+  assert.equal(first.calls.length, 0);
+  const [stage] = await stages(f.payment);
+  assertDeferred(stage, "waits for the next run");
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  await expireBackoff(stage.id);
+  assert.equal(linkOf((await run()).calls).pathname, "/1234567890-Shared");
 });

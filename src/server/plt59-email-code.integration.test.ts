@@ -1,9 +1,11 @@
 // Spec-Change: PLT-59 PR 3 — successful flagged card joins now require both explicit consents.
 import { secondStepKey } from "./second-step-limit";
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
+import { shownTerms } from "./shown-terms";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { resetAndSeed } from "./seed";
@@ -61,7 +63,7 @@ async function invite() {
  return { ...f, id, cookies: response.headers.get("set-cookie") ?? "" } as { flow: string; expiresAt: string; id: string; cookies: string };
 }
 async function accept(flow: string, fields: Record<string, unknown> = {}) {
- return handlers.accept(req("/api/line/invites/accept", { flow, idToken: jwt(), consentTextKey: "line.binding.v1", ...fields }));
+ return handlers.accept(req("/api/line/invites/accept", { flow, idToken: jwt(), consentTextKey: "line.binding.v1", shownTerms: await shownTerms(), ...fields }));
 }
 async function wizard() {
  const email = `plt59-${randomUUID()}@example.test`;
@@ -182,17 +184,11 @@ test("PLT-59 PR2 code cannot replay in another flow, account or LINE subject",as
   await db.query("UPDATE app.plt59_email_codes SET user_id=$2,flow_id=$3,subject_hash=$4 WHERE id=$1",[challenge.id,challenge.user_id,challenge.flow_id,challenge.subject_hash]);
  }
 });
-for(const source of ['own','org'] as const)test(`PLT-59 PR2 ${source} 2FA requires correct TOTP as well as email code`,async()=>{
+test("PLT-59 PR2 own 2FA requires correct TOTP as well as email code",async()=>{
  const secret=randomBase32();
  await db.query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2) ON CONFLICT(user_id) DO UPDATE SET enabled=true,totp_secret=$2",[USERS.tenant,secret]);
- if(source==='org') {
-  await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance','active')",[ORG2_ID,USERS.tenant]);
-  await db.query("UPDATE organizations SET settings=settings||'{\"require_2fa\":true}'::jsonb WHERE id=$1",[ORG2_ID]);
-  await db.query("UPDATE user_mfa SET enabled=false WHERE user_id=$1",[USERS.tenant]);
- }
  const f=await start();assert.match(await page(f.flow),/name="secondFactor"/);
  await parsed(await accept(f.flow,{emailCode:code(),portalConsent:"true"}),401);await unbound(f.id);
- if(source==='org') {await parsed(await accept(f.flow,{emailCode:code(),secondFactor:totpCode(secret),portalConsent:"true"}),401);await db.query("UPDATE user_mfa SET enabled=true WHERE user_id=$1",[USERS.tenant]);}
  // PLT-34: while the person waits, a right code is not read and the emailed code is not used up.
  const key=secondStepKey(USERS.tenant,"2fa");
  await db.query("INSERT INTO app.b033_line_limits(key_hash,attempts,reset_at) VALUES($1,5,now()+interval '15 minutes') ON CONFLICT(key_hash) DO UPDATE SET attempts=5,reset_at=EXCLUDED.reset_at",[key]);
@@ -200,7 +196,26 @@ for(const source of ['own','org'] as const)test(`PLT-59 PR2 ${source} 2FA requir
  assert.deepEqual(await parsed(await accept(f.flow,{emailCode:code(),secondFactor:totpCode(secret),portalConsent:"true"}),429),{error:"rate_limited"});
  assert.equal((await row(f.flow)).wrong_attempts,used);await unbound(f.id);
  await db.query("UPDATE app.b033_line_limits SET reset_at=now() WHERE key_hash=$1",[key]);
- await parsed(await accept(f.flow,{emailCode:code(),secondFactor:totpCode(secret),portalConsent:"true"}));
+ // One database connection at a time: behind a pooler, a request that holds one and waits for a second can wait forever.
+ const {connect}=Client.prototype;let open=0,most=0;
+ Client.prototype.connect=function(this:Client){most=Math.max(most,++open);this.once("end",()=>{open-=1;});return (connect as ()=>Promise<unknown>).call(this);} as typeof connect;
+ try{
+  // The step runs twice, once before and once after the count. A wrong code still counts once, for the person and for the emailed code.
+  const wrong=String((Number(totpCode(secret))+500000)%1000000).padStart(6,"0");
+  await parsed(await accept(f.flow,{emailCode:code(),secondFactor:wrong,portalConsent:"true"}),401);
+  assert.equal((await row(f.flow)).wrong_attempts,used+1);await unbound(f.id);
+  assert.equal((await db.query("SELECT attempts FROM app.b033_line_limits WHERE key_hash=$1",[key])).rows[0].attempts,1);
+  await parsed(await accept(f.flow,{emailCode:code(),secondFactor:totpCode(secret),portalConsent:"true"}));
+ }finally{Client.prototype.connect=connect;}
+ assert.equal(most,1);
+});
+// Spec-Change: PLT-76-AC13. Only a colleague's company can ask for the second step, and a colleague is refused before it now.
+test("PLT-76-AC13 a colleague whose company asks for a second step hears the reason after the right code, and nothing is used up",async()=>{
+ await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance','active')",[ORG2_ID,USERS.tenant]);
+ await db.query("UPDATE organizations SET settings=settings||'{\"require_2fa\":true}'::jsonb WHERE id=$1",[ORG2_ID]);
+ const f=await start();await page(f.flow);
+ assert.equal((await parsed(await accept(f.flow,{emailCode:code(),portalConsent:"true"}),409)).error,"staff_account");
+ await unbound(f.id);assert.equal((await row(f.flow)).wrong_attempts,0);assert.equal((await row(f.flow)).consumed_at,null);
 });
 test("PLT-59 PR2 consent unticked and cross-org hints refuse without consumption",async()=>{
  const f=await start();await parsed(await accept(f.flow,{emailCode:code(),consentTextKey:undefined}),403);
@@ -210,15 +225,18 @@ test("PLT-59 PR2 consent unticked and cross-org hints refuse without consumption
  assert.deepEqual(await parsed(await accept(f.flow,{emailCode:code(),orgId:ORG2_ID}),409),{error:"account_mismatch"});await unbound(f.id);
  assert.equal((await row(f.flow)).consumed_at,null);assert.equal((await row(f.flow)).wrong_attempts,0);
 });
-test("CoS: after PR 2 -> email code required for never-activated account failing guard",async()=>{
- const user=await wizard();await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance','invited')",[ORG2_ID,user]);
+test("CoS: after PR 2 -> an account that was used before asks for the code from the mail",async()=>{
+ const user=await wizard();
+ // Spec-Change: PLT-59, an unused account that holds something at another company opens with that company's invitation (line-join-accounts).
+ await db.query("UPDATE auth.users SET last_sign_in_at=now() WHERE id=$1",[user]);
  const f=await invite();await verify(f.flow);assert.match(await page(f.flow),/plt59-line-send/);assert.doesNotMatch(await page(f.flow),/name="password"/);
  assert.equal((await parsed(await accept(f.flow),401)).error,'email_code_required');await unbound(f.id);
  await parsed(await send(f.flow));await parsed(await accept(f.flow,{emailCode:code(),portalConsent:"true"}));
 });
-test("PLT-59 PR2 flag OFF keeps old form and creates no code rows or new audit",async()=>{
- await flag(false);const f=await invite();assert.ok(!f.cookies.includes(cookieName(LINE_JOIN_RECOVERY_COOKIE)));await verify(f.flow);assert.match(await page(f.flow),/name="password"/);
- await parsed(await send(f.flow),404);assert.equal(messages.length,0);
+// Spec-Change: PLT-59-AC10, with the switch off the card has no form and says to contact the company.
+test("PLT-59 PR2 flag OFF shows no form and creates no code rows or new audit",async()=>{
+ await flag(false);const f=await invite();assert.ok(!f.cookies.includes(cookieName(LINE_JOIN_RECOVERY_COOKIE)));await verify(f.flow);assert.doesNotMatch(await page(f.flow),/name="password"|<input/);
+ assert.equal((await parsed(await send(f.flow),409)).error,"contact_company");assert.equal(messages.length,0);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.plt59_email_codes")).rows[0].n,0);
  assert.equal((await db.query("SELECT count(*)::int n FROM audit_log WHERE table_name='plt59_email_codes'")).rows[0].n,0);
 });
@@ -234,9 +252,9 @@ test("PLT-59 PR2 AC8 minted email stays fail-closed with no send card, code row 
  assert.equal(messages.length,0);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.plt59_email_codes")).rows[0].n,0);await unbound(f.id);
  assert.equal((await db.query("SELECT user_id FROM contacts WHERE id=$1",[contact])).rows[0].user_id,user);
- // Flag OFF keeps PR 1's path and code (the pinned invitation email asks for credentials): never the company line.
+ // The same with the switch off.
  await flag(false);const off=await invite();await verify(off.flow);
- assert.deepEqual(await parsed(await accept(off.flow),401), { error: "reauth_required" });
+ assert.deepEqual(await parsed(await accept(off.flow),409), { error: "contact_company", company });
  assert.equal(messages.length,0);await unbound(off.id);await flag(true);
 });
 test("PLT-59 PR2 expired flow renders restart, fresh flow pins same invitation and requires LINE verification again",async()=>{

@@ -30,8 +30,8 @@ function group(over: { reads?: boolean; told?: boolean; extract?: ExtractRepair;
   let draft: (HelperDraft & { sources: Set<string>; cards: Map<string, { act: string; version: number }> }) | null = null, tenantHash = "", told = over.told ?? true;
   const quiet = new Set<string>(), sent = new Set<string>(), confirms: unknown[][] = [], read: string[] = [], presses: string[] = [], logs: string[] = [], order: string[] = [];
   const store: HelperStore = {
-    greet: async () => true, joined: async () => { order.push("joined"); told = false; return "linked"; }, parted: async () => {}, speaker: async () => "unknown", redeem: async () => "linked", saveUrgent: async () => true, left: async () => {}, noticeRound: async () => 0, told: async () => { told = true; order.push("told"); },
-    context: async () => ({ setupId: "s", orgId: org, company: "範例物業", phone: "02-2700-1234", isTenant: false }),
+    greet: async () => true, joined: async () => { order.push("joined"); told = false; return "linked"; }, parted: async () => {}, speaker: async () => "unknown", redeem: async () => "linked", left: async () => {}, noticeRound: async () => 0, told: async () => { told = true; order.push("told"); },
+    context: async () => ({ setupId: "22222222-2222-4222-8222-222222222222", orgId: org, company: "範例物業", phone: "02-2700-1234", isTenant: false }),
     entry: async () => ({ mode: "unified", liffId: "1234567890-local" }),
     async turn(_c, _g, person, message) {
       tenantHash ||= person; // The first speaker of each test is the group's own tenant.
@@ -40,7 +40,7 @@ function group(over: { reads?: boolean; told?: boolean; extract?: ExtractRepair;
     async begin(_c, _g, _p, message, text, _at, edited) {
       if (edited && !draft?.sources.has(message)) return null;
       const replaced = !edited && draft !== null && draft.state !== "reading";
-      draft = { id: `d-${++serial}`, version: 1, state: "reading", fields: fields(), presented: false, hasMessage: false, sources: new Set([message]), cards: new Map() };
+      draft = { id: `33333333-3333-4333-8333-${String(++serial).padStart(12, "0")}`, version: 1, state: "reading", fields: fields(), presented: false, hasMessage: false, sources: new Set([message]), cards: new Map() };
       return { id: draft.id, version: 1, text, replaced };
     },
     async answer(id, version, message) {
@@ -75,8 +75,7 @@ function group(over: { reads?: boolean; told?: boolean; extract?: ExtractRepair;
     async confirm(...args) { confirms.push(args); return { result: "confirmed", place, item: "冷氣" }; },
     ...over.store,
   };
-  const kept: Promise<unknown>[] = [];
-  const respond = createHelperResponder({ env, now: () => now, store, log: code => logs.push(code), keep: work => { kept.push(work); },
+  const respond = createHelperResponder({ env, now: () => now, store, log: code => logs.push(code),
     extract: over.extract && (async (text, context) => { read.push(text); return over.extract!(text, context); }), ...over.deps });
   // As the webhook does it: what belongs to an accepted reply runs only when LINE accepted it.
   const run = async (raw: WebhookEvent, fresh = true, status: "accepted" | "failed" | "timeout" = "accepted") => {
@@ -84,7 +83,7 @@ function group(over: { reads?: boolean; told?: boolean; extract?: ExtractRepair;
     await answerEvents([{ e: raw, fresh }], channel, { helper: respond, transport: { reply: async (_token, messages) => { said = messages; return { status }; } } });
     return said;
   };
-  return { run, store, draft: () => draft, sent, presses, confirms, read, logs, order, kept };
+  return { run, store, draft: () => draft, sent, presses, confirms, read, logs, order };
 }
 const ok = (over: Partial<RepairFields>): ExtractRepair => async () => ({ status: "ok", fields: fields(over) });
 const json = (value: unknown) => JSON.stringify(value);
@@ -93,7 +92,7 @@ type Card = { type: string; altText: string; contents: { footer: { contents: { s
 const buttons = (message: LineReplyMessage) => (message as Card).contents.footer.contents.map(one => one.action);
 /** What a tap on this button posts. */
 const posts = (messages: readonly LineReplyMessage[], label: string) => messages.filter(one => one.type === "flex").flatMap(buttons).find(one => one.label === label)?.text ?? assert.fail(`no button ${label}: ${json(messages)}`);
-const FORM = `"label":"建立報修","uri":"https://liff.line.me/1234567890-local?portal=tenant&org=${org}&next=%2Ft%2Frepair%3Fnew%3Dhelper"`;
+const FORM = `"label":"建立報修","uri":"https://liff.line.me/1234567890-local?portal=tenant&org=${org}&next=%2Ft%2Frepair%2Fnew%3Fgroup%3D22222222-2222-4222-8222-222222222222"`;
 
 test("PLT-60 without an AI key every start word ends in 「要建立報修嗎？」「建立報修」, once a day for one matter, and the copy is dropped", async () => {
   assert.deepEqual(await createAiExtract({ env })("冷氣壞了", { question: "none", known: NO_FIELDS, signal: new AbortController().signal }), { status: "unavailable" });
@@ -129,6 +128,7 @@ test("PLT-78-AC3 the normal case: a time, then 「送出報修」; every button 
   const [send, change, no] = buttons(draft[0]);
   assert.deepEqual([send, no], [{ type: "message", label: "送出報修", text: "平日晚上，送出報修：冷氣有風但不涼，昨天晚上開始" }, { type: "message", label: "先不用報修", text: "先不用報修：冷氣有風但不涼" }]);
   assert.deepEqual([change.type, change.label], ["uri", "修改或加照片"]);
+  assert.equal(new URL(change.uri!).searchParams.get("next"), `/t/repair/new?group=22222222-2222-4222-8222-222222222222&card=${g.draft()!.id}`, "exactly this card, never the newest group or lease");
   assert.deepEqual((draft[0] as Card).contents.footer.contents.map(one => one.style), ["primary", "link", "link"], "one solid button");
   const reads = g.read.length, sent = await g.run(say(send.text!));
   assert.equal(g.read.length, reads, "a tap never goes to AI"); assert.equal(g.sent.size, 1);
@@ -181,9 +181,19 @@ test("PLT-78-AC3 another time replaces the first; the earlier card sends nothing
   assert.doesNotMatch(json(await g.run(say("馬桶壞了"))), /上一筆/);
 });
 
-test("PLT-78 a repair whose words would read as danger is not put on buttons: the form", async () => {
-  const g = group({ extract: ok({ item: "天花板", symptom: "漏水" }) });
-  assert.ok(json(await g.run(say("天花板壞了，一直滴水"))).includes(FORM)); assert.equal(g.draft(), null);
+test("PLT-65-AC1 every report is an ordinary repair: gas, water or smoke changes nothing; 瓦斯 alone and words about people are silence", async () => {
+  for (const text of ["冷氣壞了，有瓦斯味", "冷氣有點漏水", "漏水漏到插座", "廚房有很重的瓦斯味", "淹水了", "插座冒煙", "漏電", "燒焦"]) {
+    const g = group({ extract: ok({ item: "冷氣", symptom: "漏水" }) });
+    assert.match(json(await g.run(say(text))), /收到，冷氣漏水。你什麼時候在家/, text);
+    const card = await g.run(say("週末")); assert.match(json(card), /要為你建立此筆報修嗎？/);
+    assert.match(json(await g.run(say(posts(card, "送出報修")))), /報修已送出/);
+  }
+  const quiet = group({ extract: async () => assert.fail("read") });
+  for (const text of ["瓦斯", "有人受傷", "昏倒"]) assert.deepEqual(await quiet.run(say(text)), [], text);
+  // The same words as an answer and on a button: they answer the question and send the repair.
+  const asked = group({ extract: async (_text, { question }) => ({ status: "ok", fields: question === "symptom" ? fields({ symptom: "漏水" }) : fields({ item: "插座" }) }) });
+  assert.match(json(await asked.run(say("我要報修插座"))), /插座怎麼了/);
+  assert.match(json(await asked.run(say("漏水"))), /了解，插座漏水。你什麼時候在家/);
 });
 
 test("PLT-78-AC2 who else writes: unknown people get the form and are never read; staff, a paused group and another party: silence", async () => {
@@ -194,7 +204,6 @@ test("PLT-78-AC2 who else writes: unknown people get the form and are never read
     if (who === "unknown") assert.ok(reply.includes(FORM)); else assert.equal(reply, "[]", String(who));
     for (const text of ["大家好", "@租多啦小幫手 可以晚繳嗎", "先不用報修"]) assert.deepEqual(await g.run(say(text, roommate)), []);
     assert.equal(asked.length, 4, "asked for every message, so another party pauses the group with any word");
-    assert.match(json(await g.run(say("有瓦斯味", roommate))), /撥打 119/, "danger is always answered");
   }
 });
 
@@ -253,7 +262,7 @@ test("PLT-78-AC8 an added word alone: silence unless the AI finds something brok
   const g = group({ extract: async () => answer });
   const quiet = async (text: string, who: string | null = tenant) => { const before = g.order.length; assert.deepEqual(await g.run(say(text, who)), [], text); assert.equal(g.order.length, before, text); };
   for (const word of ADDED_WORDS) await quiet(`車子${word}`);
-  await quiet("車子不能用了"); assert.equal(g.draft(), null); assert.deepEqual(g.kept, []);
+  await quiet("車子不能用了"); assert.equal(g.draft(), null);
   for (const other of [{ status: "unavailable" }, { status: "unclear" }] as const) { answer = other; await quiet("車子卡住了"); }
   for (const who of [roommate, null]) await quiet("車子卡住了", who);
   // Called by name, or one of the first twelve words: as before.
@@ -285,12 +294,11 @@ test("PLT-78 what LINE says once is not lost: who joined or left, and who else w
   const g = group({ deps, store: { joined: async () => { await join.run(); return "linked"; }, parted: left.run, speaker: async () => { await who.run(); return "outsider"; } } });
   assert.match(json(await g.run(people("memberJoined", "joined"))), /歡迎加入/); await g.run(people("memberLeft", "left"), false);
   assert.deepEqual([join.count(), left.count(), g.logs], [3, 3, []]);
-  // A photo or a danger word tells us just as well who is in the group.
+  // A photo tells us just as well who is in the group.
   assert.deepEqual(await g.run(event("message", { message: { id: "p", type: "image" } }, roommate)), []); assert.equal(who.count(), 2);
   const text = fails(1), first = fails(1), wrote = group({ deps, store: { turn: async () => { await first.run(); return null; }, speaker: async () => { await text.run(); return "outsider"; } } });
   assert.deepEqual(await wrote.run(say("大家好", roommate)), []); assert.deepEqual([first.count(), text.count(), wrote.logs], [2, 2, ["paused"]]);
-  assert.match(json(await g.run(say("有瓦斯味", roommate))), /撥打 119/); await Promise.all(g.kept); assert.equal(who.count(), 3);
-  assert.deepEqual(g.logs, ["paused", "paused"]);
+  assert.deepEqual(g.logs, ["paused"]);
   const lost = group({ deps, store: { joined: async () => { throw new Error("down"); } } });
   assert.deepEqual(await lost.run(people("memberJoined", "joined")), []); assert.deepEqual(lost.logs, ["joined_not_saved"]);
 });
@@ -304,8 +312,6 @@ test("PLT-78 never to AI: a message taken back already, an old button, and an ed
   assert.deepEqual(await g.run(say("先不用報修：冷氣不冷")), []);
   const paused = group({ extract: never, store: { turn: async () => null, speaker: async () => "paused" } });
   assert.deepEqual(await paused.run(edit("已經好了", "m")), []); assert.deepEqual(paused.order, ["gone:true"]);
-  // The button would post a danger word, and the tap would be answered as an emergency: the form instead.
-  const joined = group({ extract: ok({ item: "插座漏", symptom: "電，不通", slots: ["weekend"] }) }); assert.ok(json(await joined.run(say("插座不通"))).includes(FORM));
 });
 
 test("PLT-78-AC3 a card that could not be saved is tried once more; an hour-old question is still replaced with the note", async () => {
@@ -433,9 +439,6 @@ test("PLT-60 「先不用報修」, unsend and edit", async () => {
   await nobody.run(say("冷氣不冷", tenant, "m-first"));
   assert.deepEqual(await nobody.run(edit("其實好了", "m-first", null)), []);
   assert.equal(nobody.draft(), null, "LINE may not say who edited: the old draft still stops");
-  assert.match(json(await edited.run(edit("冷氣冒煙", "m-first"))), /請先撥打 119/);
-  await Promise.all(edited.kept);
-  assert.equal(edited.draft(), null, "the old words are no repair any more");
 
   let finish: (v: Awaited<ReturnType<ExtractRepair>>) => void = () => {};
   const late = group({ extract: () => new Promise(resolve => { finish = resolve; }) });
@@ -520,7 +523,7 @@ test("PLT-42-AC2 only four short fields pass; numbers, amounts, addresses, links
   assert.ok(startsRepair("沒 熱 水") && !startsRepair("今天很冷"));
   // PLT-78-AC8.
   for (const text of ["馬桶壞掉了", "洗衣機不能用了", "洗衣機不能用，怎麼辦", "洗衣機不能用 可以幫忙看嗎", "洗衣機不能用\n謝謝", "洗衣機不能用😭", "洗衣機不能用~", "洗衣機不能用了啦", "沒有熱水", "燈不亮", "冷氣不太冷", "遙控器沒反應", "大門鎖不起來"]) assert.ok(startsRepair(text), text);
-  for (const text of ["冷氣冷不冷", "洗衣機能不能用", "有沒有熱水", "不能用洗衣機嗎", "維修好了嗎", "師傅什麼時候來修理", "停車位可以借嗎"]) assert.ok(!startsRepair(text), text);
+  for (const text of ["冷氣冷不冷", "洗衣機能不能用", "有沒有熱水", "不能用洗衣機嗎", "維修好了嗎", "師傅什麼時候來修理", "停車位可以借嗎", "沒有漏水", "有沒有漏水", "不會漏水", "不再漏水了"]) assert.ok(!startsRepair(text), text);
   assert.ok(says("確認", "確認") && !says("確認一下", "確認"));
 });
 

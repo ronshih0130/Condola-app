@@ -224,7 +224,8 @@ test("F20 tenant billing readers retain the total and report limit without the o
   const home = await tenantHomeRead(session, lease);
   assert.equal(home.state, "ready");
   if (home.state !== "ready") throw new Error("Missing home facts");
-  assert.deepEqual(tenantHomeHeadline(home.bill, home.facts), { kind: "total_due", amountMinor: 100000 });
+  // Spec-Change: MGT-204-AC7, a co-tenant reads the bill's month and state too, like the main tenant.
+  assert.deepEqual(tenantHomeHeadline(home.bill, home.facts), { kind: "partial", month: home.facts.nextDue?.month, restMinor: 96500 });
   const pay = await tenantPayRead(session, lease);
   assert.equal(pay.state, "ready");
   if (pay.state !== "ready") throw new Error("Missing pay facts");

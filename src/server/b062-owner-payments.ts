@@ -1,14 +1,19 @@
 import { guardEffectiveSession } from "./b017-custom-role-governance";
 import { isOwnerPaymentPersona, ownerPaymentsEnabled, pendingReportsOn, reportPreview, rejectionVersion } from "./b062-owner-payment-context";
 import { confirmPayment, rejectOwnerPayment, dbCodeOf } from "./domain";
+import type { Client } from "pg";
 import { tx } from "./db";
 import { FlowError } from "./errors";
+import { recordedQuestionOn } from "./one-transfer";
+import type { PaymentAllocation } from "./payment-allocation";
+import { onlyRentLines } from "./tenant-monthly-due-rules";
+import { ownerElevated } from "./payment-result-events";
 import { requireOrgScope } from "./org-guard";
 import { isUuid } from "./repair-rules";
 import { reasonLength, REJECT_REASON_MAX } from "./b169-paths";
 import type { Session } from "./types";
 
-export type OwnerPaymentResult = { ok: true } | { ok: false; reason: "required" | "too_long" | "changed" | "duplicate" | "failed" };
+export type OwnerPaymentResult = { ok: true } | { ok: false; reason: "required" | "too_long" | "changed" | "duplicate" | "recorded" | "failed" };
 export const OWNER_PAYMENT_CHANGED = "此筆已有變動，請重新整理後查看。";
 export const OWNER_PAYMENT_DUPLICATE = "此筆已確認，無法重複操作。";
 
@@ -29,19 +34,45 @@ export function validateOwnerPayment(input: unknown, action: "confirm" | "reject
 }
 type Deps = { enabled?: typeof ownerPaymentsEnabled; confirm?: typeof confirmPayment; reject?: typeof rejectOwnerPayment };
 
+/** Which of these bills hold more than rent. Only for bills that belong to a payment this owner may read. */
+async function moreThanRentOn(elevated: Client, orgId: string, invoiceIds: string[]): Promise<Set<string>> {
+  if (!invoiceIds.length) return new Set();
+  const bills = (await elevated.query<{ id: string; lines: { chargeType: string; amountMinor: string }[] }>(
+    `SELECT invoice_id::text AS id, jsonb_agg(jsonb_build_object('chargeType',charge_type,'amountMinor',amount_minor::text)) AS lines
+       FROM public.invoice_lines WHERE org_id=$1 AND invoice_id=ANY($2::uuid[]) GROUP BY invoice_id`, [orgId, invoiceIds])).rows;
+  return new Set(bills.filter(bill => !onlyRentLines(bill.lines)).map(bill => bill.id));
+}
+
 export async function ownerPendingPayments(input: Session, paymentId: string | null = null) {
   const s = await guardEffectiveSession(input,null);
   if (!isOwnerPaymentPersona(s) || !(await ownerPaymentsEnabled(s))) return {state:"forbidden"} as const;
   if (paymentId !== null && !isUuid(paymentId)) return {state:"forbidden"} as const;
   try {
     return await tx(s.userId,async c => {
-      const rows = (await pendingReportsOn(c,s,paymentId)).map(snapshot => {
+      const snapshots = await pendingReportsOn(c,s,paymentId);
+      // MGT-226-AC8: an owner doesn't see payments that staff recorded by hand. So only the question leaves the server role:
+      // which payments it is about, as a value that names none, and who recorded them. No amount, date or month.
+      let moreThanRent = new Set<string>();
+      const questions = !snapshots.length ? new Map<string,{shown:string;company:string}>() : await ownerElevated(c,s,async elevated => {
+        moreThanRent = await moreThanRentOn(elevated,s.orgId,snapshots.flatMap(({invoices}) => invoices.map(invoice => invoice.id)));
+        const found = new Map<string,{shown:string;company:string}>();
+        for (const {report,invoices} of snapshots) {
+          const question = await recordedQuestionOn(elevated,s.orgId,{id:report.id,amount_minor:report.amountMinor},invoices);
+          if (question) found.set(report.id,{shown:question.shown,company:question.company});
+        }
+        return found;
+      });
+      const rows = snapshots.map(snapshot => {
         const { id,property,amountMinor,currency,paidOn,last5 } = snapshot.report;
         // Insufficient outstanding balance may still be rejected, but must
         // never present an allocation preview that can be confirmed.
-        let preview: ReturnType<typeof reportPreview> | null = null;
+        let preview: { version: string; plan: (Pick<PaymentAllocation,"invoiceId"|"periodStart"> & Partial<PaymentAllocation>)[] } | null = null;
         try { preview=reportPreview(snapshot); } catch { /* changed / unallocatable */ }
-        return {id,property,amountMinor,currency,paidOn,last5,preview, rejectionVersion: rejectionVersion(snapshot)};
+        const recorded = questions.get(id);
+        // What is left of each bill would tell the recorded amount: 12,000 reported and 11,985 recorded leaves 15 and 11,985.
+        if (recorded && preview) preview = {version:preview.version,plan:preview.plan.map(({invoiceId,periodStart}) => ({invoiceId,periodStart}))};
+        const bills = preview?.plan.map(part => part.invoiceId).filter(bill => moreThanRent.has(bill)) ?? [];
+        return {id,property,amountMinor,currency,paidOn,last5,preview,...(bills.length ? {moreThanRent:bills} : {}),...(recorded ? {recorded} : {}), rejectionVersion: rejectionVersion(snapshot)};
       });
       return {state:"ready",rows} as const;
     }, requireOrgScope(s),{isolation:"repeatable read",readOnly:true});
@@ -54,7 +85,10 @@ export async function decideOwnerPayment(input: Session, action: "confirm" | "re
   const parsed = validateOwnerPayment(body,action);
   if (!parsed.ok) return parsed;
   try {
-    if ("version" in parsed) await (deps.confirm ?? confirmPayment)(s,parsed.paymentId,{ownerPreviewVersion:parsed.version});
+    if ("version" in parsed) {
+      const shown = fields(body).recordedShown;
+      await (deps.confirm ?? confirmPayment)(s,parsed.paymentId,{ownerPreviewVersion:parsed.version,...(typeof shown === "string" ? {recordedShown:shown} : {})});
+    }
     else {
       const witness = fields(body).rejectionVersion;
       if (witness !== undefined) {
@@ -66,6 +100,7 @@ export async function decideOwnerPayment(input: Session, action: "confirm" | "re
   } catch (e) {
     if (dbCodeOf(e) === "42501") return {ok:false,reason:"changed"};
     if (e instanceof FlowError) {
+      if (e.key === "errors.paymentMaybeRecorded") return {ok:false,reason:"recorded"}; // MGT-226-AC8
       if (e.key === "errors.paymentState" && action === "confirm") return {ok:false,reason:"duplicate"};
       if (["errors.paymentChangedByTenant","errors.notFound","errors.forbidden","errors.amountTooHigh","errors.noInvoice"].includes(e.key)) return {ok:false,reason:"changed"};
     }
@@ -76,14 +111,26 @@ export async function decideOwnerPayment(input: Session, action: "confirm" | "re
 export type OwnerPaymentRecord = {
   id: string; property: string; amount_minor: string; currency: string; months: string[];
   actor_role: string | null; actor_name: string | null; confirmed_at: string;
+  /** It paid a bill with more than rent on it. */
+  moreThanRent?: true;
 };
 
 export async function ownerPaymentRecords(input: Session) {
   const s = await guardEffectiveSession(input, null);
   if (!isOwnerPaymentPersona(s) || !await ownerPaymentsEnabled(s)) return null;
   try {
-    return await tx(s.userId, async c => (await c.query<OwnerPaymentRecord>(
-      "SELECT * FROM app.b062_payment_records($1,$2,$3,$4)",
-      [s.orgId,s.liveOrgId,s.environment,s.sessionId])).rows, requireOrgScope(s), {readOnly:true});
+    return await tx(s.userId, async c => {
+      const records = (await c.query<OwnerPaymentRecord>("SELECT * FROM app.b062_payment_records($1,$2,$3,$4)",
+        [s.orgId,s.liveOrgId,s.environment,s.sessionId])).rows;
+      if (!records.length) return records;
+      const mixed = await ownerElevated(c, s, async elevated => {
+        const paid = (await elevated.query<{ payment: string; bill: string }>(
+          "SELECT payment_id::text AS payment,invoice_id::text AS bill FROM public.payment_allocations WHERE org_id=$1 AND payment_id=ANY($2::uuid[])",
+          [s.orgId, records.map(record => record.id)])).rows;
+        const moreThanRent = await moreThanRentOn(elevated, s.orgId, [...new Set(paid.map(part => part.bill))]);
+        return new Set(paid.filter(part => moreThanRent.has(part.bill)).map(part => part.payment));
+      });
+      return records.map(record => mixed.has(record.id) ? { ...record, moreThanRent: true as const } : record);
+    }, requireOrgScope(s), {readOnly:true});
   } catch { return null; }
 }

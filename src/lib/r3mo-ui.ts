@@ -2,14 +2,20 @@ import type { loadR3mo } from '../server/b011-r3mo';
 import { parseR3moAmount } from './r3mo-amount';
 import { R3MO_COPY, type R3moMessage } from '../i18n/lanes/brand-v3-r3mo';
 export type R3moView = Extract<Awaited<ReturnType<typeof loadR3mo>>, {state:'ready'}>['view'];
+/** All that goes back to the tenant, from the server's figures: what still goes back plus what already did, less what the tenant
+ * owes again. It is the deposit less the deductions plus what the tenant paid on top, so the rows above it add up. */
+export function refundInAll(t:R3moView['totals']):bigint {
+  return BigInt(t.remainingRefundMinor??'0')+BigInt(t.refundedMinor)-BigInt(t.remainingTopupMinor??'0');
+}
 export type R3moRead = Awaited<ReturnType<typeof loadR3mo>>;
-export type EditableLine = { clientId:string; lineId?:string; category:string; amount:string; note:string|null; dirty:boolean; failed?:boolean; requestId?:string };
+export type EditableLine = { clientId:string; lineId?:string; category:string; amount:string; note:string|null; dirty:boolean; failed?:boolean; requestId?:string;
+  /** The registered electricity this line belongs to. */ registrationId?:string; /** The bill this line settles. */ invoiceId?:string };
 export function decimal(minor:string, unit:number) {
   const padded=minor.padStart(unit+1,'0');
   return unit ? `${padded.slice(0,-unit)}.${padded.slice(-unit)}` : padded;
 }
 export function editableLines(view:R3moView):EditableLine[] {
-  return view.lines.map(l=>({clientId:l.lineId,lineId:l.lineId,category:l.category,amount:decimal(l.amountMinor,Number(view.minorUnit)),note:l.note,dirty:false}));
+  return view.lines.map(l=>({clientId:l.lineId,lineId:l.lineId,category:l.category,amount:decimal(l.amountMinor,Number(view.minorUnit)),note:l.note,dirty:false,...(l.sourceElectricityRegistrationId?{registrationId:l.sourceElectricityRegistrationId}:{}),...(l.sourceInvoiceId?{invoiceId:l.sourceInvoiceId}:{})}));
 }
 export function message(m:R3moMessage) {
   return Object.entries(m.params??{}).reduce((s,[k,v])=>s.replace(`{${k}}`,String(v)),R3MO_COPY[m.key] as string);

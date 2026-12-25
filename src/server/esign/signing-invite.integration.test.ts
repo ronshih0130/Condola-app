@@ -1,5 +1,7 @@
 // OWN-37-AC4 / TEN-60-AC8: an invitation that carries a pending signing says so, and joining lands on step 1.
 // Synthetic rows in a disposable clone. No mail, LINE or storage call leaves this process.
+import { provedJoin } from "../join-code-test-helper";
+import "../legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -34,6 +36,7 @@ import { testMailCatalog } from "./mail-v3-fixture";
 import { sendSigning3 } from "./send3";
 import { signerLeaseUI3, signerVoidedUI3 } from "./signer-ui";
 import { EsignFlowV3 } from "./v3";
+import { shownTerms } from "../shown-terms";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const savedEsign = process.env.ESIGN_ENABLED, savedMail = process.env.ESIGN_V3_MAIL_ENABLED;
@@ -136,8 +139,9 @@ for (const kind of ["owner", "tenant"] as const) {
 
   test(`OWN-37-AC4 / TEN-60-AC8 ${kind}: joining by LINE lands on step 1`, async () => {
     const f = (await signing())[kind], entry = await line(f);
+    // Spec-Change: PLT-74-AC2, an owner joins with LINE like a tenant.
     assert.equal(await entry.run(), 200);
-    assert.equal(entry.landed(), `/consent/portal?next=${encodeURIComponent(step1(f))}&v=3`);
+    assert.equal(entry.landed(), step1(f), "the card in LINE has the consent");
     await atStepOne(f);
   });
 
@@ -146,7 +150,7 @@ for (const kind of ["owner", "tenant"] as const) {
       const f = (await signing())[kind], secret = randomBase32();
       const user = await withClient(c => upsertInvitedUser(c, f.email, "Member", password)); assert.ok(user);
       await query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2)", [user, secret]);
-      const first = await acceptInvite(f.token, "", password, password, meta, "", "", true);
+      const first = await acceptInvite(f.token, "", password, "", meta, "", "", false, true);
       assert.ok("step" in first && typeof first.challengeId === "string"); assert.equal("destination" in first && first.destination, step1(f));
       if (voidedMeanwhile) await flow.step(staff, { type: "void", caseId: f.caseId, versionId: f.versionId, reason: "Fixture" });
       const done = await completeSecondFactor(first.challengeId, totpCode(secret), meta);
@@ -181,8 +185,9 @@ for (const kind of ["owner", "tenant"] as const) {
     const out = await v3(f);
     assert.ok(out.kind === "session"); assert.equal(out.destination, home[kind]);
     const g = await fixture(kind), entry = await line(g);
+    // Spec-Change: PLT-74-AC2, an owner joins with LINE like a tenant.
     assert.equal(await entry.run(), 200);
-    assert.equal(entry.landed(), `/consent/portal?next=${encodeURIComponent(home[kind])}&v=3`);
+    assert.equal(entry.landed(), home[kind]);
   });
 }
 
@@ -197,7 +202,7 @@ function browser(before: Record<string, string>) {
     "next/navigation": { redirect: (to: string) => { throw Object.assign(new Error(to), { digest: "NEXT_REDIRECT" }); } },
     "./session": { readSession: async () => null }, "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => null },
   };
-  const real = /^(?:@\/lib\/cookie-names|\.\/(?:auth|invite-accept-v3|joined-company|org-scope|portal-role|public-origin|sign-out|errors|backup|line\/phone-return))$/;
+  const real = /^(?:@\/lib\/cookie-names|\.\/(?:auth|invite-accept-v3|join-code|join-by-code|joined-company|org-scope|portal-role|public-origin|sign-out|errors|backup|line\/phone-return))$/;
   const { outputText } = ts.transpileModule(readFileSync(new URL("../auth-actions.ts", import.meta.url), "utf8"),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
   const actions = {} as typeof import("../auth-actions");
@@ -214,7 +219,8 @@ function browser(before: Record<string, string>) {
 
 for (const kind of ["owner", "tenant"] as const) for (const side of ["before", "after"] as const) for (const factor of [false, true]) {
   test(`OWN-37-AC4 ${kind} of another company whose id sorts ${side}, ${factor ? "with" : "without"} a second step: an Email join opens the signing's company`, async () => {
-    for (const entry of ["actionAcceptInviteV3", "actionAccept"] as const) {
+    // Spec-Change: PLT-81-AC10 — the 2.0 form ("actionAccept") joins nobody at a 3.0 company any more. Its answer is the last test here.
+    for (const entry of ["actionAcceptInviteV3"] as const) {
       const f = (await signing())[kind], other = (side === "before" ? "0" : "f") + randomUUID().slice(1), secret = randomBase32();
       const user = await withClient(c => upsertInvitedUser(c, f.email, "Member", password)); assert.ok(user);
       if (factor) await query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2)", [user, secret]);
@@ -247,7 +253,7 @@ for (const kind of ["owner", "tenant"] as const) for (const side of ["before", "
         assert.deepEqual(chosen(), before, "nor a wrong code");
         landed = await submit("actionSecondFactor", { code: totpCode(secret), next, orgId: other });
       }
-      assert.equal(entry === "actionAccept" ? landed.pathname + landed.search : landed.searchParams.get("next"), step1(f));
+      assert.equal(landed.searchParams.get("next"), step1(f));
       assert.deepEqual(chosen(), { [ORG_COOKIE]: ORG_ID });
       assert.equal(await company(), ORG_ID, "the page they land on belongs to the company that invited them");
       if (kind === "tenant") {
@@ -279,7 +285,7 @@ test("OWN-37-AC4 with e-signing or Brand 3.0 off, nothing is shown and the landi
     await query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object($2::text,false) WHERE id=$1", [ORG_ID, flag]);
     try {
       assert.equal(await read(f), null, flag);
-      const done = await acceptInvite(f.token, "", password, password, meta, "", "", true);
+      const done = await acceptInvite(f.token, "", password, password, meta, "", "", true, false, flag === "brand_v3" ? null : await provedJoin(f.token)); // A 2.0 company has no codes.
       assert.ok(done.ok); assert.equal("destination" in done && done.destination, home.owner, flag);
     } finally { await query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, flag]); }
   }
@@ -375,13 +381,16 @@ const seen = (user: string, address: string, org?: string, lease?: string) => wi
 });
 /** The earlier tests' wrong passwords count against this process's one address. */
 const account = async (f: Fixture) => { await query("DELETE FROM portal_invite_attempts"); const user = await withClient(c => upsertInvitedUser(c, f.email, "Member", password)); assert.ok(user); return user; };
-/** The real LINE join route. `held` is what the browser sends besides its proof. */
+/** The real LINE join route, for somebody with an account: the code from the mail. `held` is what the browser sends besides its proof. */
 async function lineJoin(f: Fixture, held: Record<string, string>, wrong = false) {
   const entry = await line(f), handlers = createLineHandlers({ resolveSecret: entry.resolve });
+  await entry.callback(await entry.start());
+  await query("UPDATE app.plt59_email_codes SET sent_at=sent_at-interval '2 minutes'"); // The minute between two mails has passed.
+  const code = await entry.code(), emailCode = wrong ? (code === "000000" ? "111111" : "000000") : code;
   const cookie = Object.entries({ [LINE_BROWSER_COOKIE]: entry.proof.browser, [LINE_CSRF_COOKIE]: entry.proof.csrf, ...held }).map(([key, value]) => `${key}=${value}`).join("; ");
   const response = await handlers.accept(new Request("https://app.condola.app/api/line/invites/accept", { method: "POST",
     headers: { "content-type": "application/json", origin: "https://app.condola.app", cookie },
-    body: JSON.stringify({ flow: entry.flow, idToken: entry.jwt(), password: wrong ? `${password}-wrong` : password, consentTextKey: "line.binding.v1", csrf: entry.proof.csrf }) }));
+    body: JSON.stringify({ flow: entry.flow, emailCode, portalConsent: "true", shownTerms: await shownTerms(), consentTextKey: "line.binding.v1", csrf: entry.proof.csrf }) }));
   const lines = response.headers.getSetCookie(), written = (key: string) => lines.find(value => value.startsWith(`${key}=`));
   return { status: response.status, next: (await response.json() as { next?: string }).next, org: written(ORG_COOKIE), lease: written(LEASE_COOKIE), role: written(PORTAL_ROLE_COOKIE) };
 }
@@ -433,50 +442,38 @@ test("OWN-37-AC1 / TEN-63-AC3 owner here and tenant of another company: each mai
 });
 
 for (const kind of ["owner", "tenant"] as const) {
-  test(`PLT-34 staff of two companies who joins a third as ${kind} by Email, with and without a second step, keeps the remembered company`, async () => {
-    for (const factor of [false, true]) for (const entry of ["actionAcceptInviteV3", "actionAccept"] as const) {
+  // Spec-Change: PLT-76-AC13. They joined before and then opened every address as staff, never the signing. Until one account can switch (PLT-34), nothing is used up.
+  test(`PLT-76-AC13 staff of two companies don't join a third as ${kind} by Email, with and without a second step: the invitation and the remembered company stay`, async () => {
+    for (const factor of [false, true]) {
       const f = (await signing())[kind], user = await account(f), secret = randomBase32();
       await elsewhere(user, "staff", "0", "2026-01-01");
       const second = await elsewhere(user, "staff", "f", "2026-06-01");
       if (factor) await query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2)", [user, secret]);
       const before = { [ORG_COOKIE]: second.org, [LEASE_COOKIE]: "their-lease" }, { jar, submit } = browser(before);
-      const chosen = () => ({ [ORG_COOKIE]: jar.get(ORG_COOKIE), [LEASE_COOKIE]: jar.get(LEASE_COOKIE) });
-      const fields = { token: f.token, mode: "signin", password, confirm: password, consent: "on" };
-      await submit(entry, { ...fields, password: `${password}-wrong` });
-      assert.deepEqual(chosen(), before);
-      let landed = await submit(entry, fields);
-      if (factor) landed = await submit("actionSecondFactor", { code: totpCode(secret), next: landed.searchParams.get("next")! });
-      assert.equal((await query("SELECT status::text FROM invitations WHERE id=$1", [f.id])).rows[0].status, "accepted");
-      // Sent to the signing once, with the company they work at still the remembered one.
-      assert.equal(entry === "actionAccept" ? landed.pathname + landed.search : landed.searchParams.get("next"), step1(f));
-      assert.deepEqual(chosen(), before);
+      const landed = await submit("actionAcceptInviteV3", { token: f.token, mode: "signin", password, confirm: password, consent: "on" });
+      assert.equal(landed.searchParams.get("error"), "staff_account", landed.href);
+      assert.deepEqual((await query("SELECT i.status::text, c.user_id FROM invitations i JOIN contacts c ON c.id=i.contact_id WHERE i.id=$1", [f.id])).rows[0], { status: "pending", user_id: null });
+      assert.deepEqual({ [ORG_COOKIE]: jar.get(ORG_COOKIE), [LEASE_COOKIE]: jar.get(LEASE_COOKIE) }, before);
       assert.deepEqual(await seen(user, "/m", second.org), ["staff", second.org]);
-      // True today for everyone who is staff anywhere: every address resolves as staff, so the portal page is not theirs to see yet.
-      assert.deepEqual(await seen(user, step1(f), second.org), ["staff", second.org]);
     }
   });
 
-  test(`PLT-34 staff of two companies who joins a third as ${kind} by LINE keeps the remembered company; a refused join writes nothing`, async () => {
+  test(`PLT-76-AC13 staff of two companies don't join a third as ${kind} by LINE: the invitation stays, and no cookie is written`, async () => {
     const f = (await signing())[kind], user = await account(f);
-    const first = await elsewhere(user, "staff", "0", "2026-01-01"), second = await elsewhere(user, "staff", "f", "2026-06-01");
-    const refused = await lineJoin(f, { [ORG_COOKIE]: second.org }, true);
-    assert.notEqual(refused.status, 200); assert.deepEqual([refused.org, refused.lease, refused.role], [undefined, undefined, undefined]);
-    const done = await lineJoin(f, { [ORG_COOKIE]: second.org });
-    assert.equal(done.status, 200); assert.equal(done.next, `/consent/portal?next=${encodeURIComponent(step1(f))}&v=3`);
-    // Written again for this host: the same company, and the lease stays.
-    const kept = (org: string) => `${ORG_COOKIE}=${org}; Path=/; Secure; HttpOnly; SameSite=lax`;
-    assert.deepEqual([done.org, done.lease], [kept(second.org), undefined]); assert.match(done.role!, new RegExp(`=${kind};`));
+    await elsewhere(user, "staff", "0", "2026-01-01");
+    const second = await elsewhere(user, "staff", "f", "2026-06-01");
+    for (const [wrong, status] of [[true, 401], [false, 409]] as const) {
+      const refused = await lineJoin(f, { [ORG_COOKIE]: second.org }, wrong);
+      assert.deepEqual([refused.status, refused.next, refused.org, refused.lease, refused.role], [status, undefined, undefined, undefined, undefined]);
+    }
+    assert.deepEqual((await query("SELECT i.status::text, c.user_id FROM invitations i JOIN contacts c ON c.id=i.contact_id WHERE i.id=$1", [f.id])).rows[0], { status: "pending", user_id: null });
     assert.deepEqual(await seen(user, "/m", second.org), ["staff", second.org]);
-    // Two cookies of one name: the one the app opens (the last) decides.
-    const g = (await signing())[kind], again = await account(g), work = await elsewhere(again, "staff", "f", "2026-01-01");
-    const both = await lineJoin(g, { [`other=1; ${ORG_COOKIE}`]: first.org, [ORG_COOKIE]: work.org });
-    assert.deepEqual([both.status, both.org, both.lease], [200, kept(work.org), undefined]);
   });
 
   test(`PLT-34 a remembered company the ${kind} no longer works at, or only ever joined, is not kept`, async () => {
     for (const past of ["left", "only joined", "none", "not an id"] as const) {
       const f = (await signing())[kind], user = await account(f);
-      const other = await elsewhere(user, past === "only joined" ? "tenant" : "staff", "0", "2026-01-01");
+      const other = await elsewhere(user, past === "left" ? "staff" : "tenant", "0", "2026-01-01");
       if (past === "left") await query("UPDATE org_members SET status='removed' WHERE org_id=$1", [other.org]);
       const held = past === "none" ? randomUUID() : past === "not an id" ? "x" : other.org;
       const done = await lineJoin(f, { [ORG_COOKIE]: held });
@@ -509,4 +506,15 @@ test("OWN-37-AC1 / TEN-63-AC3 the mail of a signing links each joined signer to 
   const paths = sent.flatMap(m => [...m.text.matchAll(/https?:\/\/[^\s/]+(\/[^\s]+)/g)].map(found => found[1]));
   for (const route of ["/o/leases/signing", "/t/lease/signing"]) assert.ok(paths.includes(`${route}?caseId=${made.caseId}&versionId=${made.versionId}`), `${route} in ${paths}`);
   assert.equal(paths.some(path => path.includes(lease)), false);
+});
+
+test("PLT-81-AC10 the 2.0 form of a page from before goes back to the company's own page and changes nothing", async () => {
+  for (const kind of ["owner", "tenant"] as const) {
+    const f = (await signing())[kind], user = await account(f), before = { [ORG_COOKIE]: randomUUID() }, { jar, submit } = browser(before);
+    const landed = await submit("actionAccept", { token: f.token, password, confirm: password, consent: "on" });
+    assert.equal(landed.pathname, `/accept/${f.token}`);
+    assert.deepEqual(Object.fromEntries(jar), before);
+    assert.equal((await query("SELECT status::text FROM invitations WHERE id=$1", [f.id])).rows[0].status, "pending");
+    assert.equal((await query("SELECT count(*)::int AS n FROM auth_sessions WHERE user_id=$1", [user])).rows[0].n, 0);
+  }
 });

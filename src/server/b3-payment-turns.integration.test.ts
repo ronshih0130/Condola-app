@@ -5,6 +5,7 @@ import { Client } from "pg";
 import { COUNTS_SQL_FOR_TEST, LISTS_SQL_FOR_TEST, PAYMENT_TURN_LIST_LIMIT, staffPaymentTurns, tenantPaymentTurn } from "./b3-payment-turns";
 import { governCustomRole, guardEffectiveSession } from "./b017-custom-role-governance";
 import { buildStoredConsent } from "./consent";
+import { asApiRole } from "./esign/line-source-guard.test";
 import { query, tx } from "./db";
 import { FlowError } from "./errors";
 import { tenantPaymentHistory } from "./tenant-payment-history";
@@ -128,7 +129,8 @@ test("PLT-53 rules P1–P5: holder, step, since and exactness; a staff-entered p
   const m = r.mine[0];
   assert.deepEqual({ rule: m.rule, holder: m.holder, step: m.step, since: m.since, sinceExact: m.sinceExact, timezone: m.timezone, amountMinor: m.amountMinor, currency: m.currency, leaseId: m.leaseId, tenantName: m.tenantName },
     { rule: "P1", holder: "manager", step: "confirm_payment", since: "2090-01-05T03:00:00.000000Z", sinceExact: true, timezone: "Asia/Taipei", amountMinor: 3200000, currency: "TWD", leaseId: a.lease, tenantName: "Synthetic tenant" });
-  assert.match(m.place, /樓 A$/);
+  const unit = (await query<{ label: string }>("SELECT u.label FROM leases l JOIN units u ON u.id = l.unit_id WHERE l.id = $1", [a.lease])).rows[0].label;
+  assert.ok(m.place.endsWith(` 樓 ${unit} A`), "property, unit and room: two units can both have a room A");
   const t2 = r.others[0];
   assert.deepEqual({ rule: t2.rule, holder: t2.holder, step: t2.step, sinceExact: t2.sinceExact }, { rule: "P2", holder: "tenant", step: "re_report", sinceExact: false });
 });
@@ -296,8 +298,16 @@ test("database-level denial of the reader's own SQL: anon is denied; a pinned no
       await db.query("SET LOCAL ROLE anon");
       await assert.rejects(db.query(sql, sql === LISTS_SQL_FOR_TEST ? [o.orgId, 50] : [o.orgId]), (e: unknown) => {
         const err = e as { code?: string; message?: string };
-        return err.code === "42501" && /^permission denied for table (payments|invoices)$/.test(err.message ?? "");
+        // Spec-Change: MGT-226 — the text also asks app.staff_report_same, and anon is already stopped at that schema.
+        return err.code === "42501" && /^permission denied for (table (payments|invoices)|schema app)$/.test(err.message ?? "");
       });
+    } finally { await db.query("ROLLBACK"); }
+  }
+  for (const table of ["payments", "invoices"]) {
+    await db.query("BEGIN");
+    try {
+      await asApiRole(db, "anon");
+      await assert.rejects(db.query(`SELECT 1 FROM ${table}`), { code: "42501", message: `permission denied for table ${table}` });
     } finally { await db.query("ROLLBACK"); }
   }
   await db.query("BEGIN");

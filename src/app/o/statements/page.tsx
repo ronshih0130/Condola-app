@@ -3,6 +3,9 @@ import { Suspense } from "react";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { OwnerReportPage, OwnerReportLoading } from "@/components/v3/o/report/page";
 import { requireCurrentConsent } from "@/server/consent-gate";
+import { OwnerReportLoadingV4, OwnerReportPageV4 } from "@/components/v4/owner-report";
+import { pageBrandV4 } from "@/server/brand-v4";
+import { OwnerJoinedNotice } from "@/components/owner-joined-notice";
 import Link from "@/components/link";
 import { makeT } from "@/i18n";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
@@ -17,9 +20,16 @@ export default async function OwnerStatementsPage({ searchParams }: { searchPara
   const session = await getSession();
   if (await brandV3EnabledForOrg(session.orgId)) {
     const { month } = await searchParams;
-    return <Suspense key={typeof month === "string" ? month : "latest"} fallback={<OwnerReportLoading locale={session.locale} />}>
-      <OwnerReportPage session={session} month={month} />
-    </Suspense>;
+    if (await pageBrandV4(session.orgId)) return <>
+      <OwnerJoinedNotice />
+      <Suspense key={typeof month === "string" ? month : "latest"} fallback={<OwnerReportLoadingV4 locale={session.locale} />}><OwnerReportPageV4 session={session} month={month} /></Suspense>
+    </>;
+    return <>
+      <OwnerJoinedNotice />
+      <Suspense key={typeof month === "string" ? month : "latest"} fallback={<OwnerReportLoading locale={session.locale} />}>
+        <OwnerReportPage session={session} month={month} />
+      </Suspense>
+    </>;
   }
   const v2 = await brandV2EnabledForOrg(session.orgId);
   const t = makeT(session.locale);

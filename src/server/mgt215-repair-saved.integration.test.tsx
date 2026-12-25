@@ -98,3 +98,29 @@ for (const brand of [true, false]) test(`the page says what the save did, brand_
   assert.equal((await open(`/m/tickets/${id}?saved=1&expense=${randomUUID()}`)).text, "已儲存。");
   assert.equal((await open(`/m/tickets/${await ticket()}?saved=1&expense=${expense[0].id}`)).text, "已儲存。");
 });
+
+test("MGT-215-AC4: the box is offered, unticked, only while the repair has no expense; two presses make one draft", async () => {
+  const box = (out: string) => /<input[^>]*data-testid="repair-post-expense"[^>]*>/.exec(out)?.[0] ?? null;
+  const drafts = async (id: string) => (await query<{ status: string; amount: string; payer: string }>(
+    "SELECT status::text, amount_minor::text AS amount, bill_to::text AS payer FROM expenses WHERE ticket_id=$1", [id])).rows;
+  const id = await ticket();
+  // Saved without the box, as in the walk: the cost is stored, and the page opens without a tick.
+  await press(id, { status: "closed", finalCost: "1200" });
+  const stored = (await open(`/m/tickets/${id}`)).out;
+  assert.match(box(stored)!, /^(?!.*checked)/);
+  assert.match(stored, /<div class="tiny muted" role="status" data-testid="repair-expense-hint"><\/div>/);
+  assert.deepEqual(await drafts(id), []);
+
+  // What the form sends once the box has ticked itself, from two presses at the same time.
+  const sent = { status: "closed", finalCost: "1200", postExpense: "on" };
+  await Promise.all([press(id, sent), press(id, sent)]);
+  assert.deepEqual(await drafts(id), [{ status: "draft", amount: "120000", payer: "owner" }]);
+  await press(id, { ...sent, finalCost: "1300" });
+  assert.deepEqual(await drafts(id), [{ status: "draft", amount: "120000", payer: "owner" }]);
+
+  const linked = (await open(`/m/tickets/${id}`)).out;
+  assert.equal(box(linked), null);
+  assert.match(linked, /data-testid="repair-expense-linked"/);
+  await query("UPDATE expenses SET status='void' WHERE ticket_id=$1", [id]);
+  assert.match(box((await open(`/m/tickets/${id}`)).out)!, /^(?!.*checked)/);
+});

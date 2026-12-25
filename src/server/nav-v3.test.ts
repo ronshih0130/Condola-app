@@ -14,7 +14,7 @@ const ids = (items: readonly { id: string }[]) => items.map(item => item.id);
 const labels = (items: readonly { key: string }[]) => items.map(item => navLabel(item.key, "zh-TW"));
 const propertyLinks = ["/m/properties", "/m/units", "/m/tenants", "/m/owners", "/m/archive"];
 const moneyLinks = ["/m/rent", "/m/payments", "/m/bank", "/m/statements", "/m/expenses", "/m/reports", "/m/close"];
-const settingsLinks = ["/m/settings", "/m/team", "/m/roles", "/m/notify", "/m/audit", "/m/upgrade", "/m/import", "/m/account"];
+const settingsLinks = ["/m/settings", "/m/team", "/m/roles", "/m/notify", "/m/audit", "/m/import", "/m/account"];
 
 for (const role of ["admin", "manager", "accountant", "maintenance"] as const) {
   test(`MGT-47-AC1/AC3/AC4, MGT-48-AC5, MGT-49-AC5: ${role} exact areas, sub-links and tabs`, () => {
@@ -47,6 +47,8 @@ test("MGT-47-AC5: every actual manager page maps exactly once, or is explicitly 
       if (route === "/m/notifications") return area.id === "today";
       if (route.startsWith("/m/handover/") || route.startsWith("/m/settlement-r3mo/")) return area.id === "leases";
       if (route.startsWith("/m/rooms/")) return area.id === "properties";
+      // Spec-Change: VEN-33-AC7, a vendor's page is opened from a repair or from the bell and belongs to 維修.
+      if (route.startsWith("/m/vendors/")) return area.id === "maintenance";
       return area.links.length ? area.links.some(link => pathWithin(route, link.href)) : pathWithin(route, area.href);
     });
     assert.equal(matches.length, 1, route);

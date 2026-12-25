@@ -247,11 +247,12 @@ test("TEN-60-AC15 R25-TEN-LEASE-IMPORTED: the tenant's 我的租約 shows the te
       "../../../server/paper-lease-history-time": { signedPdfUploadedAt: () => null },
       // An imported lease has no signing case: no 「待簽署的租約」 view, no completed or voided signing.
       "../../../server/esign/signer-ui": { signerLeaseUI3: async () => null, signerCompletedUI3: async () => null, signerVoidedUI3: async () => null },
+      "../../esign-signer-v3": { SignerPage3: ({ children }: { children: React.ReactNode }) => <>{children}</> },
       "../../esign-signer-v3-route": { SignerRoute3: () => <p>待簽署的租約</p>, SignerPaper3: async () => paper ? <section data-testid="signer-paper-v3">已簽約（紙本）</section> : null,
         TenantSignedFile3: () => null, SignerVoidedNotice3: () => null },
       "./intent-entry": { tenantIntentEntry: async () => null }, "../../../server/sandbox-data": { displaySampleName: (s: string) => s },
       "../../first-period-summary": { FirstPeriodSummary: () => null }, "../../pdf-download-button": { PdfDownloadButton: () => null },
-      "./lease": tenantLease, "./handover-entry": { TenantHandoverLeaseEntry: () => null, TenantClosedLeaseHandoverEntry: () => null },
+      "./lease": tenantLease, "./handover-entry": { TenantHandoverLeaseEntry: () => null, TenantClosedLeaseHandoverEntry: () => null }, "../topup/entry": { TenantSettlementEntry: () => null },
     };
     const { TenantLeaseV3Route } = compile("src/components/v3/tenant/lease-route.tsx", mocks) as { TenantLeaseV3Route: React.FC<Record<string, unknown>> };
     const html = await prerender(<TenantLeaseV3Route session={{ kind: "tenant", locale: "zh-TW", calendar: "gregorian", orgId: "org", leaseId: id }} leaseId={id} />);

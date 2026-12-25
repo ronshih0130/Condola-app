@@ -1,0 +1,2 @@
+node --import tsx --test --test-force-exit
+src/server/repair-seen-rules.test.tsx

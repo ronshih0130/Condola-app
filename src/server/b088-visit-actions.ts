@@ -9,7 +9,7 @@ import { createTicket } from "./domain";
 import { FlowError } from "./errors";
 import { isUuid } from "./repair-rules";
 import { getSession } from "./session";
-import { respondTime, tenantVisitEnabledForOrg, withdrawEntry, type VisitWriteResult } from "./b088-visit";
+import { changeRecordedAnswer, chooseVisitAgain, respondTime, tenantVisitEnabledForOrg, withdrawEntry, type VisitWriteResult } from "./b088-visit";
 import { helperDraftInput, repairDraft, repairReturn, sheetSlots, visitFormInput, type RepairCreateState } from "./b088-visit-rules";
 import type { Session } from "./types";
 
@@ -62,7 +62,7 @@ export async function actionTenantRepairV3(prev: RepairCreateState, formData: Fo
   let session: Session;
   try { session = await tenantV3(); } catch (error) { bounce("/t/repair", error); }
   const draft = repairDraft(formData);
-  let id: string;
+  let id: string | undefined;
   try {
     if (!isUuid(draft.requestId)) throw new FlowError("errors.notFound");
     const visit = visitFormInput(draft.visit || null, draft.slots);
@@ -79,15 +79,23 @@ export async function actionTenantRepairV3(prev: RepairCreateState, formData: Fo
     }, { ...visit, requestId: draft.requestId });
   } catch (error) {
     if (isRedirect(error)) throw error;
-    const key = error instanceof FlowError ? error.key : "errors.generic";
-    if (key === "errors.notFound" || key === "errors.helperDraftChanged") bounce(repairReturn(formData), error);
-    if (key === "errors.generic") console.error("action failed:", error instanceof Error ? error.message : String(error));
-    return { error: key, draft, attempt: (prev?.attempt ?? 0) + 1 };
+    // Sent again after a lost answer: the first try may have made the repair (its request id is taken, or its LINE draft is closed).
+    if (formData.get("again") === "1") id = await (await import("./report-again")).findSentReport(session, text(formData.get("leaseId")), draft).catch(() => null) ?? undefined;
+    if (!id) {
+      const key = error instanceof FlowError ? error.key : "errors.generic";
+      if (key === "errors.notFound" || key === "errors.helperDraftChanged") bounce(repairReturn(formData), error);
+      if (key === "errors.generic") console.error("action failed:", error instanceof Error ? error.message : String(error));
+      return { error: key, draft, attempt: (prev?.attempt ?? 0) + 1 };
+    }
   }
-  redirect(repairReturn(formData, id));
+  const href = repairReturn(formData, id);
+  // The photos can only be sent now that the repair exists, and the browser holds them: the form stays and sends them.
+  if (formData.get("photos") === "1") return { error: "", draft, attempt: (prev?.attempt ?? 0) + 1, sent: { id, href } };
+  redirect(href);
 }
 
-/** 「確定取消授權」 (TEN-56-AC2, AC9): 授權進入 → 在家 with at least one slot. */
+/** 「確定取消授權」 (TEN-56-AC2, AC9): 授權進入 → 在家 with at least one slot. The sheet of somebody who has moved out has no slots and
+ * says so; whether that is true is decided in the database. */
 export async function actionWithdrawEntry(formData: FormData) {
   await requireCurrentConsent();
   let session: Session;
@@ -95,7 +103,7 @@ export async function actionWithdrawEntry(formData: FormData) {
   const ticketId = text(formData.get("ticketId"));
   if (!isUuid(ticketId)) bounce("/t/repair", new FlowError("errors.notFound"));
   const raw = formData.getAll("slots").map(String);
-  const slots = sheetSlots(raw);
+  const slots = formData.get("withoutTimes") === "1" && raw.length === 0 ? [] : sheetSlots(raw);
   if (slots === "required") bounce(`${progress(ticketId)}&withdraw=1`, new FlowError("errors.required"));
   if (slots === "invalid") bounce(`${progress(ticketId)}&withdraw=1`, new FlowError("errors.generic"));
   let result: VisitWriteResult;
@@ -108,6 +116,39 @@ export async function actionWithdrawEntry(formData: FormData) {
   if (result === "rejected_disabled") bounce("/t/repair", new FlowError("errors.notFound"));
   if (result !== "recorded") failed(ticketId, result === "rejected_conflict" ? null : "withdraw", slots);
   redirect(progress(ticketId));
+}
+
+/** 「送出」 on a form with only the three times: 在家 with at least one. `sheet` is where a refused form opens again. */
+async function saveTimes(formData: FormData, write: typeof chooseVisitAgain, sheet: "change" | null): Promise<never> {
+  let session: Session;
+  try { session = await tenantV3(); } catch (error) { bounce("/t/repair", error); }
+  const ticketId = text(formData.get("ticketId"));
+  if (!isUuid(ticketId)) bounce("/t/repair", new FlowError("errors.notFound"));
+  const slots = sheetSlots(formData.getAll("slots").map(String)), back = `${progress(ticketId)}${sheet ? `&${sheet}=1` : ""}`;
+  if (slots === "required") bounce(back, new FlowError("errors.required"));
+  if (slots === "invalid") bounce(back, new FlowError("errors.generic"));
+  let result: VisitWriteResult;
+  try {
+    result = await write(session, { ticketId, requestId: text(formData.get("requestId")), reopenId: text(formData.get("reopenId")), slots });
+  } catch (error) {
+    if (error instanceof FlowError && error.key === "errors.notFound") bounce("/t/repair", error);
+    failed(ticketId, sheet, slots);
+  }
+  if (result === "rejected_disabled") bounce("/t/repair", new FlowError("errors.notFound"));
+  if (result !== "recorded") failed(ticketId, result === "rejected_conflict" ? null : sheet, slots);
+  redirect(progress(ticketId));
+}
+
+/** The times the tenant chooses when the repair waits for an answer (TEN-56-AC12, MGT-205-AC10). */
+export async function actionChooseVisitAgain(formData: FormData) {
+  await requireCurrentConsent();
+  await saveTimes(formData, chooseVisitAgain, null);
+}
+
+/** The 「修改時段」 sheet: the tenant's own times instead of the ones the company wrote down (MGT-205-AC4). */
+export async function actionChangeAnswer(formData: FormData) {
+  await requireCurrentConsent();
+  await saveTimes(formData, changeRecordedAnswer, "change");
 }
 
 /** 「可以」 (accepted) or the 「換個時間」 sheet's 「送出」 (change_requested, slot kinds only) (TEN-56-AC3, AC9). */

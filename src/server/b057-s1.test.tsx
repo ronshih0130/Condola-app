@@ -157,9 +157,10 @@ const rows = [
 ];
 test("S1 MGT-112-AC1/AC3/AC4, MGT-127-AC4, GS-39, Q56/Q57: slim rows open R2-PROP; header 出租 totals; one solid 新增物件", () => {
   const html = renderToStaticMarkup(<PropertiesListView data={ready(rows)} locale="zh-TW" params={{}} actions={actions} />);
-  for (const text of ["出租 3／5 間", "Synthetic A", "Road A・出租 2／2", "出租 0／1", "出租中", "即將到期", "招租中", "查看"]) assert.ok(html.includes(text), text);
+  for (const text of ["出租 3／5 間", "Synthetic A", "Road A・出租 2／2", "出租 0／1", "出租中", "即將到期", "待出租", "查看"]) assert.ok(html.includes(text), text);
   assert.deepEqual(propertyStatusLabels(rows[1], "zh-TW"), ["即將到期", "出租中"]);
-  assert.deepEqual(propertyStatusLabels(rows[2], "zh-TW"), ["招租中"]);
+  // Spec-Change: MGT-231-AC2, 「待出租」 in place of 「招租中」.
+  assert.deepEqual(propertyStatusLabels(rows[2], "zh-TW"), ["待出租"]);
   assert.ok(!html.includes("空著"));
   for (const row of rows) assert.ok(anchors(html).some(([href, label]) => href === `/m/properties/${row.id}` && label === "查看"));
   assert.equal(solid(html), 1);
@@ -264,6 +265,8 @@ test("/m/leases flag OFF: R3-LIST keeps today's reader for every role and the ou
     const seen: string[] = [];
     const reader = (name: string) => async () => { seen.push(name); return { state: "ready", q: "z", page: 1, total: 1, filteredCount: 0, lastPage: 1, hasNext: false, rows: [] }; };
     const mod = compile(read("src/components/v3/m/leases/page.tsx"), {
+      // Brand 4.0 is off here; src/server/brand-v4-leases.test.tsx tests the switch.
+      "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/leases-list": { leaseRows: (rows: unknown) => rows }, "../../../v4/lease-turns": { readLeaseTurns: async () => ({ signings: [], steps: [] }) },
       "../../../../server/b3-leases": { brandLeases: reader("brandLeases"), brandLeasesReadOnly: reader("brandLeasesReadOnly"), nativeStaffRole },
       "../../../../server/mgt175-lists": { readMgt175List: async () => { seen.push("mgt175"); return { state:role==="accountant"?"forbidden":"ready",rows:[] }; } },
       "../lists/list": { mgt175Href:()=>"/m/leases" },

@@ -1,0 +1,233 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { todayFitsV4, TodayV4 } from "../components/v4/today";
+import { todayGroups } from "../components/v4/today-rules";
+import { readFileSync } from "node:fs";
+import type { LeaseStepRow, TodayTurns } from "../lib/b3-today";
+import type { OpenSigningRow } from "./esign/v3";
+import { rowKey, todayRowHref } from "../lib/b3-today";
+import { can } from "./perms";
+import { todayDate } from "../i18n/lanes/brand-v4-today";
+import type { Session } from "./types";
+
+(globalThis as { React?: typeof React }).React = React;
+const NOW = new Date("2026-12-22T02:00:00Z");
+const session = { kind: "staff", role: "admin", orgId: "org", liveOrgId: "org", userId: "user", sessionId: "session", name: "陳安禾", email: "a@example.invalid", locale: "zh-TW", environment: "live", calendar: "gregorian" } as unknown as Session;
+const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const payment = (n: number, holder: "manager" | "tenant") => ({ id: uuid(n), rule: holder === "manager" ? "P1" : "P2", holder, step: "confirm_payment", since: "2026-12-20T00:00:00Z", sinceExact: true, timezone: "Asia/Taipei",
+  amountMinor: 980000, currency: "TWD", paidOn: "2026-12-20", leaseId: uuid(900 + n), place: "永和中正路公寓 3C", tenantName: "張志明" });
+const late = (n: number) => ({ leaseId: uuid(n), currency: "TWD", amountMinor: "950000", oldestDueDate: "2026-12-05", oldestMonth: 12, singleRentInvoice: true, dayNumber: 17, tenantName: "林家豪", place: `永和中正路公寓 3A-${n}`, reminderCount: null });
+const repair = (n: number, holder: "manager" | "owner" | "vendor", step: string, extra: object = {}) => ({ ticketId: uuid(n), rule: "R2", holder, step, viewerCanAct: holder === "manager", since: "2026-12-20T00:00:00Z", sinceExact: true, timezone: "Asia/Taipei",
+  place: "中和景平路套房 406", title: "冷氣不冷", why: null, dayNumber: 2, ...extra });
+const rental = (n: number, kind: string) => ({ kind, targetKind: "unit", targetId: uuid(n), propertyId: uuid(1), place: `中和景平路套房 ${n}`, tenantName: kind === "vacant" ? null : "鄭俊宏", leaseId: uuid(500 + n), date: "2027-01-15", dayNumber: 21, rentMinor: null, rentCurrency: null, reason: kind === "early_vacancy" ? "declined" : null });
+const ready = (extra: object = {}) => ({
+  payments: { state: "ready", counts: [{ holder: "manager", step: "confirm_payment", count: 1 }, { holder: "tenant", step: "re_report", count: 1 }], yourTurn: 1, mine: [payment(11, "manager")], others: [payment(12, "tenant")] },
+  overdue: { state: "ready", count: 2, others: [late(21), late(22)] },
+  bank: { state: "ready", count: 4, oldestMonth: "2026-11", since: "2026-11-28" }, monthClose: { state: "ready", row: { period: "2026-11", month: 11, owners: 2, since: "2026-12-01" } },
+  repairs: { state: "ready", counts: [{ holder: "manager", step: "dispatch", canAct: true, count: 2 }, { holder: "owner", step: "approve_estimate", canAct: false, count: 1 }], yourTurn: 2,
+    mine: [repair(31, "manager", "dispatch"), repair(32, "manager", "dispatch", { why: "declined" })], others: [repair(33, "owner", "approve_estimate")] },
+  reply: { state: "ready", threads: 3, oldest: "2026-12-20T01:00:00Z" },
+  rentals: { state: "ready", counts: { vacant: 1, renewalAsk: 1, earlyVacancy: 1 }, mine: [rental(43, "vacant"), rental(41, "renewal_ask"), rental(42, "early_vacancy")] },
+  roomUnits: {}, snoozes: { state: "ready", today: "2026-12-22", matched: [] }, ...extra,
+}) as unknown as TodayTurns;
+const router = { push() {}, replace() {}, refresh() {}, back() {}, forward() {}, prefetch() {} } as never;
+const html = (turns: TodayTurns, extra: Partial<Parameters<typeof TodayV4>[0]> = {}) =>
+  renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayV4 session={session} turns={turns} query={{}} now={NOW} {...extra} /></AppRouterContext.Provider>).replaceAll("<!-- -->", "");
+const count = (text: string, part: string) => text.split(part).length - 1;
+const groups = (turns: TodayTurns, locale: "zh-TW" | "en" = "zh-TW") => { const view = todayGroups(turns, { session: { ...session, locale }, year: "2026", wait: () => "2 天" }); assert.ok(view.state === "ready"); return view; };
+
+test("four groups in the approved order; a late bill counts as the manager's, everything else keeps its count", () => {
+  const view = groups(ready());
+  assert.deepEqual(view.groups.map(group => [group.key, group.count, group.rows.map(row => row.kind)]), [
+    ["money", 5, ["overdue", "overdue", "P1", "bank", "month-close"]], ["repairs", 2, ["repair-dispatch", "repair-dispatch"]],
+    ["messages", 1, ["reply"]], ["leasing", 3, ["renewal_ask", "vacant", "early_vacancy"]]]);
+  assert.equal(view.mineCount, 11);
+  assert.equal(view.othersCount, 2);
+  assert.deepEqual(view.others.map(line => [line.kind, line.wait]), [["P2", "等租客張志明重新回報"], ["repair-approve_estimate", "等屋主核准估價，第\u00a02\u00a0天"]]);
+});
+
+test("the page: the date, one headline, three rows a group, one solid button, and no number that isn't known", () => {
+  const page = html(ready());
+  assert.match(page, /12 月 22 日，星期二<\/p><h1[^>]*>今天有 11 件事待你處理</);
+  assert.equal(count(page, "b4-btn pri"), 1);
+  assert.match(page, /<b>永和中正路公寓 3A-21<\/b><br\/><span class="b4-m">林家豪，NT\$9,500，<span class="b4-st danger">逾期 17 天/);
+  assert.equal(count(page.split('data-testid="b4-today-repairs"')[0], "data-turn-kind"), 3);
+  assert.match(page, />再看 2 件</);
+  assert.match(page, /等待他人 <span class="b4-m num">2 件/);
+  assert.match(page, /待你回覆<\/b><br\/><span class="b4-m">3 則，最久 2 天/);
+});
+
+test("each button goes where that work is done today, and a declined repair says so", () => {
+  const rows = groups(ready()).groups.flatMap(group => group.rows);
+  const go = (kind: string) => rows.filter(row => row.kind === kind).map(row => [row.action, row.href, row.detail]);
+  assert.deepEqual(go("overdue")[0], ["看租約", `/m/leases/${uuid(21)}`, "林家豪，NT$9,500"], "no reminder is offered while the app cannot send one by hand");
+  assert.deepEqual(go("P1")[0], ["去確認", "/m/payments?tab=yours", "張志明，已回報 NT$9,800"]);
+  assert.deepEqual(go("bank")[0].slice(0, 2), ["去對帳", "/m/bank?month=2026-11"]);
+  assert.deepEqual(go("repair-dispatch"), [["派工", `/m/tickets/${uuid(31)}`, "冷氣不冷，待派工，第\u00a02\u00a0天"], ["重新派工", `/m/tickets/${uuid(32)}`, "冷氣不冷，廠商未接此案，第\u00a02\u00a0天"]]);
+  assert.deepEqual(go("renewal_ask")[0].slice(0, 2), ["記下意向", `/m/leases/${uuid(541)}/renewal`]);
+  assert.deepEqual(go("vacant")[0], ["找新租客", `/m/units/${uuid(43)}/invite`, "待出租，空了 21 天"]);
+});
+
+const signing = (n: number, patch: Partial<OpenSigningRow> = {}): OpenSigningRow => ({ leaseId: uuid(600 + n), versionId: uuid(700 + n), place: `永和中正路公寓 5${n}`, tenantName: "陳怡君", signBy: "2026-12-26T16:00:00.000Z",
+  timezone: "Asia/Taipei", mine: false, companySigner: null, missing: [{ role: "tenant", name: "陳怡君" }], ...patch });
+const step = (kind: LeaseStepRow["kind"], n: number, patch: Partial<LeaseStepRow> = {}): LeaseStepRow => ({ kind, leaseId: kind === "create" ? null : uuid(800 + n), targetId: kind === "create" ? uuid(850 + n) : null, contactId: uuid(870 + n),
+  name: "黃冠宇", place: `永和中正路公寓 6${n}`, room: kind === "create" ? "6A" : null, lapsed: false, since: "2026-12-18T00:00:00Z", signingOpen: false, ...patch });
+
+test("the steps to a signed lease stand in 出租與租約, the company's own signature first, and count once", () => {
+  const view = groups(ready({ signings: { state: "ready", rows: [signing(1, { mine: true, companySigner: "陳安禾" }), signing(2)] },
+    leaseSteps: { state: "ready", rows: [step("sign", 1), step("invite", 2, { lapsed: true }), step("create", 3), step("join", 4)] } }));
+  const leasing = view.groups.find(group => group.key === "leasing")!;
+  assert.deepEqual(leasing.rows.map(row => row.kind), ["sign-company", "renewal_ask", "vacant", "early_vacancy", "lease-create", "lease-invite", "lease-sign"]);
+  assert.equal(leasing.count, 7);
+  assert.equal(view.groups.find(group => group.key === "repairs")!.count, 2, "no other group takes them");
+  assert.equal(view.mineCount, 15);
+  assert.equal(view.groups.reduce((sum, group) => sum + group.count, 0), view.mineCount);
+  const row = (kind: string) => { const r = leasing.rows.find(x => x.kind === kind)!; return [r.title, r.detail, r.action, r.href]; };
+  assert.deepEqual(row("sign-company"), ["永和中正路公寓 51", "陳怡君，簽署期限 12/26（六）", "代表公司簽署", `/m/leases/${uuid(601)}/esign`]);
+  assert.deepEqual(row("lease-create"), ["永和中正路公寓 63", "黃冠宇已加入，6A", "建立租約", `/m/leases/new?roomId=${uuid(853)}&tenantId=${uuid(873)}`]);
+  assert.deepEqual(row("lease-invite"), ["永和中正路公寓 62", "黃冠宇的邀請已失效", "邀請租客", `/m/leases/${uuid(802)}#tenant-invite`]);
+  assert.deepEqual(row("lease-sign"), ["永和中正路公寓 61", "黃冠宇已加入，尚未簽約", "簽約", `/m/leases/${uuid(801)}#lease-signing`]);
+  assert.deepEqual(view.others.map(line => [line.kind, line.wait]).slice(-3), [["lease-join", "待黃冠宇加入"], ["signing", "等待陳怡君簽署"], ["repair-approve_estimate", "等屋主核准估價，第\u00a02\u00a0天"]]);
+  assert.equal(view.othersCount, 4);
+});
+
+test("a reported payment opens its own bill for who may record it", () => {
+  const bill = { month: "2026-12", only: true }, turns = ready({ payments: { state: "ready", counts: [{ holder: "manager", step: "confirm_payment", count: 1 }], yourTurn: 1, mine: [{ ...payment(11, "manager"), bill }], others: [] } });
+  const href = (who: Session) => { const view = todayGroups(turns, { session: who, year: "2026", wait: () => "" }); assert.ok(view.state === "ready"); return view.groups[0].rows.find(row => row.kind === "P1")!.href; };
+  assert.equal(href(session), todayRowHref({ type: "payment", row: { ...payment(11, "manager"), bill } } as never, {}, true));
+  assert.equal(href({ ...session, role: "manager" } as Session), todayRowHref({ type: "payment", row: { ...payment(11, "manager"), bill } } as never, {}, can("manager", "pay.record")));
+});
+
+test("the route: 4.0 only with the company's switch on and rows to group; otherwise the 3.0 page, with the same answers", () => {
+  const page = readFileSync("src/app/m/page.tsx", "utf8");
+  assert.match(page, /if \(await pageBrandV4\(session\.orgId\) && todayFitsV4\(session, all, steps, setupFailed\)\) return <TodayV4 /);
+  assert.equal(page.match(/readTodayPage\(/g)?.length, 1, "nothing more is read");
+});
+
+test("only the rows the 3.0 page lets you put away offer it; a put-away row leaves its group and the total", () => {
+  const rows = groups(ready()).groups.flatMap(group => group.rows);
+  assert.deepEqual(rows.filter(row => row.snooze?.length).map(row => row.kind).sort(), ["bank", "early_vacancy", "month-close", "renewal_ask", "repair-dispatch", "repair-dispatch", "vacant"]);
+  const opens = (page: string) => [...page.matchAll(/data-turn-kind="([^"]+)"><a[^>]*aria-haspopup="dialog"/g)].map(m => m[1]);
+  const four = ready({ payments: { state: "off" }, overdue: { state: "off" } });
+  assert.deepEqual(opens(html(four)), ["bank", "month-close", "repair-dispatch", "repair-dispatch", "renewal_ask", "vacant", "early_vacancy"], "a summary row that can be put away opens too; messages goes straight on");
+  assert.ok(!opens(html({ ...four, snoozes: undefined } as TodayTurns)).includes("bank"));
+  const hidden = ready({ snoozes: { state: "ready", today: "2026-12-22", matched: [{ key: `repair:${uuid(31)}`, until: "2026-12-23" }] } });
+  const view = groups(hidden);
+  assert.equal(view.mineCount, 10);
+  assert.deepEqual(view.groups.find(group => group.key === "repairs")!.rows.map(row => row.key), [`repair:${uuid(32)}`]);
+  assert.match(html(hidden), /已收起 1 件/);
+});
+
+test("a source that can't be read: its group says so, with a retry, and no total is given", () => {
+  const page = html(ready({ repairs: { state: "unavailable" } }));
+  assert.match(page, /today-headline">陳安禾早。</);
+  assert.match(page, /b4-today-repairs.*維修目前無法載入，請再試一次。.*再試一次/);
+  assert.doesNotMatch(page, /件事待你處理|等待他人 <span/);
+  assert.match(page, /等待他人/);
+});
+
+test("more than the page reads: the rest is one link away; nothing to do is said plainly", () => {
+  const view = groups(ready({ overdue: { state: "ready", count: 80, others: [late(21)] } }));
+  assert.deepEqual(view.groups[0].all, [{ href: "/m/rent", name: "收款", count: 80 }], "only the kind that is cut short");
+  assert.match(html(ready({ overdue: { state: "ready", count: 80, others: [late(21)] } })), />看全部 80 件</);
+  const many = ready({ leaseSteps: { state: "ready", rows: Array.from({ length: 57 }, (_, n) => step("invite", 100 + n)) }, rentals: { state: "ready", counts: { vacant: 60, renewalAsk: 70, earlyVacancy: 0 }, mine: [rental(43, "vacant"), rental(41, "renewal_ask")] } });
+  const leasing = groups(many).groups.find(group => group.key === "leasing")!;
+  assert.deepEqual([leasing.count, leasing.rows.length, ...leasing.rows.slice(0, 3).map(row => row.kind)], [187, 59, "renewal_ask", "vacant", "lease-invite"], "57 invitations push nothing out");
+  assert.match(html(many), />詢問續約意願・看全部 70 件<\/a><a[^>]*>找新租客・看全部 60 件</);
+  const none = { payments: { state: "ready", counts: [], yourTurn: 0, mine: [], others: [] }, overdue: { state: "ready", count: 0, others: [] }, rentals: { state: "ready", counts: { vacant: 0, renewalAsk: 0, earlyVacancy: 0 }, mine: [] }, roomUnits: {} } as unknown as TodayTurns;
+  const page = html(none);
+  assert.match(page, /今天沒有待你處理的事項。/);
+  assert.equal(count(page, "b4-btn"), 0);
+});
+
+test("等待他人 keeps every row that was read when many bills are late, and links to the whole lists", () => {
+  const owners = (n: number) => ({ state: "ready", counts: [{ holder: "owner", step: "approve_estimate", canAct: false, count: n }], yourTurn: 0, mine: [], others: Array.from({ length: Math.min(n, 50) }, (_, i) => repair(300 + i, "owner", "approve_estimate")) });
+  const lates = { state: "ready", count: 50, others: Array.from({ length: 50 }, (_, i) => late(100 + i)) }, off = { state: "off" };
+  const few = groups(ready({ payments: off, overdue: lates, repairs: owners(3) }));
+  assert.deepEqual([few.othersCount, few.others.length, few.othersAll], [3, 3, []]);
+  const many = ready({ payments: off, overdue: lates, repairs: owners(60) }), view = groups(many);
+  assert.deepEqual([view.othersCount, view.others.length, view.othersAll], [60, 50, [{ href: "/m/tickets", name: "維修", count: 60 }]]);
+  assert.match(html(many), />看全部 60 件<\/a><\/details>/);
+});
+
+test("a role that may not open leases keeps the 3.0 link to the bill", () => {
+  const first = (...keys: string[]) => { const who = { ...session, customRole: { nativeRole: "admin", orgId: "org", userId: "user", sessionId: "session", keys: ["dash.view", "pay.record", ...keys] } } as unknown as Session;
+    const view = todayGroups(ready(), { session: who, year: "2026", wait: () => "" }); assert.ok(view.state === "ready"); return view.groups[0].rows[0]; };
+  assert.equal(first("props.view").href, `/m/leases/${uuid(21)}`);
+  const row = first();
+  assert.deepEqual([row.kind, row.href, row.action, row.facts], ["overdue", todayRowHref({ type: "overdue", row: late(21) } as never, {}), undefined, undefined]);
+});
+
+test("the panel's words: whole sentences, nothing said twice, and the linked list's own number after a snooze", () => {
+  const status = (turns: TodayTurns, kind: string, locale = "zh-TW") => { const view = todayGroups(turns, { session: { ...session, locale } as Session, year: "2026", wait: () => "" }); assert.ok(view.state === "ready");
+    const row = view.groups.flatMap(group => group.rows).find(entry => entry.kind === kind)!; return [row.detail, row.facts!.at(-1)![1]]; };
+  assert.deepEqual(status(ready(), "vacant"), ["待出租，空了 21 天", "待出租，空了 21 天"]);
+  assert.deepEqual(status(ready(), "vacant", "en"), ["Vacant for 21 days", "Vacant for 21 days"]);
+  assert.match(status(ready(), "renewal_ask")[0], /^鄭俊宏，租約 .* 到期$/);
+  assert.doesNotMatch(status(ready(), "renewal_ask")[1], /鄭俊宏/);
+  const unshared = ready({ repairs: { state: "ready", counts: [{ holder: "manager", step: "dispatch", canAct: true, count: 1 }], yourTurn: 1, mine: [repair(31, "manager", "dispatch", { why: "unshared" })], others: [] } });
+  const [detail, panel] = status(unshared, "repair-dispatch");
+  assert.match(detail, /^冷氣不冷，第\u00a02\u00a0天。[^，]+。$/); assert.match(panel, /^第\u00a02\u00a0天。[^，]+。$/);
+  const cut = ready({ rentals: { state: "ready", counts: { vacant: 0, renewalAsk: 70, earlyVacancy: 0 }, mine: [rental(41, "renewal_ask"), rental(42, "renewal_ask")] }, snoozes: { state: "ready", today: "2026-12-22", matched: [{ key: rowKey({ type: "rental", row: rental(42, "renewal_ask") } as never), until: "2026-12-23" }] } });
+  const leasing = groups(cut).groups.find(group => group.key === "leasing")!;
+  assert.deepEqual([leasing.count, leasing.rows.length, leasing.all.map(entry => entry.count)], [69, 1, [70]]);
+});
+
+test("a repair says where it stands, in the row and in its panel, and how long it waits on somebody else", () => {
+  const one = (holder: "manager" | "owner" | "vendor", step: string, extra: object = {}, locale: "zh-TW" | "en" = "zh-TW") => {
+    const row = repair(31, holder, step, extra), mine = row.viewerCanAct;
+    const view = groups(ready({ repairs: { state: "ready", counts: [{ holder, step, canAct: mine, count: 1 }], yourTurn: mine ? 1 : 0, mine: mine ? [row] : [], others: mine ? [] : [row] } }), locale);
+    const line = mine ? view.groups.find(group => group.key === "repairs")!.rows[0] : view.others.find(entry => entry.kind.startsWith("repair-"))!;
+    return [line.detail, line.wait ?? line.facts!.at(-1)![1]];
+  };
+  assert.deepEqual(one("manager", "dispatch"), ["冷氣不冷，待派工，第\u00a02\u00a0天", "待派工，第\u00a02\u00a0天"]);
+  assert.deepEqual(one("manager", "dispatch", { dayNumber: null }), ["冷氣不冷，待派工", "待派工"], "no start that is certain: no number of days, but still a state");
+  assert.deepEqual(one("manager", "in_progress", { dayNumber: null }), ["冷氣不冷，處理中", "處理中"]);
+  assert.deepEqual(one("manager", "confirm_cost"), ["冷氣不冷，費用待核對，第\u00a02\u00a0天", "費用待核對，第\u00a02\u00a0天"]);
+  assert.deepEqual(one("manager", "re_estimate"), ["冷氣不冷，待重新估價，第\u00a02\u00a0天", "待重新估價，第\u00a02\u00a0天"]);
+  assert.deepEqual(one("manager", "dispatch", { why: "declined" }), ["冷氣不冷，廠商未接此案，第\u00a02\u00a0天", "廠商未接此案，第\u00a02\u00a0天"], "the reason is the state");
+  assert.deepEqual(one("vendor", "do_repair", { dayNumber: 3 }), ["冷氣不冷", "等廠商到場維修，第\u00a03\u00a0天"]);
+  assert.deepEqual(one("vendor", "do_repair", { dayNumber: null }), ["冷氣不冷", "等廠商到場維修"]);
+  assert.deepEqual(one("owner", "approve_estimate", {}, "en"), ["冷氣不冷", "Waiting for the owner to approve the estimate, day\u00a02"]);
+});
+
+test("the panel of a repair names its tenant, when there is one", () => {
+  const panel = (extra: object) => {
+    const view = groups(ready({ repairs: { state: "ready", counts: [{ holder: "manager", step: "dispatch", canAct: true, count: 1 }], yourTurn: 1, mine: [repair(31, "manager", "dispatch", extra)], others: [] } }));
+    const row = view.groups.find(group => group.key === "repairs")!.rows[0];
+    return [row.detail, row.facts!.map(([name, value]) => `${name} ${value}`)];
+  };
+  const line = "冷氣不冷，待派工，第\u00a02\u00a0天", state = "狀態 待派工，第\u00a02\u00a0天";
+  assert.deepEqual(panel({ tenant: "王小明" }), [line, ["房間 中和景平路套房 406", "租客 王小明", state]], "in the panel only, never in the row");
+  assert.deepEqual(panel({}), [line, ["房間 中和景平路套房 406", state]]);
+  const waiting = ready({ repairs: { state: "ready", counts: [{ holder: "vendor", step: "do_repair", canAct: false, count: 1 }], yourTurn: 0, mine: [], others: [repair(33, "vendor", "do_repair", { tenant: "王小明" })] } });
+  assert.match(html(waiting), /等廠商到場維修/); assert.doesNotMatch(html(waiting), /王小明/, "a row that waits for somebody else names no tenant");
+  assert.doesNotMatch(JSON.stringify(groups(waiting)), /王小明/, "and doesn't send the name to the browser");
+});
+
+test("the month: confirmed and due, and no NT$0 as an achievement", () => {
+  const month = (received: string) => html(ready(), { monthly: { month: 12, defaultCurrency: "TWD", rows: [{ currency: "TWD", due: "74250000", received }] } });
+  assert.match(month("69470000"), /12 月帳單已確認繳款 <b class="num">NT\$694,700<\/b><\/span><span class="b4-m num">應繳 NT\$742,500/);
+  assert.match(month("0"), /尚無已確認的繳款/);
+});
+
+test("setting up, off and unreadable stay in 3.0", () => {
+  const setup = (extra: object) => ({ hasUnits: true, checklistOn: true, checklist: { completedAt: "2026-12-01", steps: [], total: 4, completed: 4 }, permissions: [], ...extra }) as never;
+  assert.equal(todayFitsV4(session, ready(), setup({}), false), true);
+  assert.equal(todayFitsV4(session, ready(), setup({ hasUnits: false }), false), false);
+  assert.equal(todayFitsV4(session, ready(), setup({ checklist: { completedAt: null, steps: [{ index: 2, done: false }], total: 4, completed: 1 } }), false), false);
+  assert.equal(todayFitsV4(session, ready(), undefined, true), true, "one list that can't be read keeps the page, and says so");
+  const failed = html(ready(), { unread: true });
+  assert.match(failed, /data-missing-source="setup"[^>]*><p[^>]*>目前無法載入，請再試一次。/);
+  assert.doesNotMatch(failed, /件事待你處理|等待他人 <span/);
+  const nothing = { payments: { state: "ready", counts: [], yourTurn: 0, mine: [], others: [] }, overdue: { state: "ready", count: 0, others: [] }, rentals: { state: "ready", counts: { vacant: 0, renewalAsk: 0, earlyVacancy: 0 }, mine: [] }, roomUnits: {} } as unknown as TodayTurns;
+  assert.equal(todayFitsV4(session, nothing, undefined, true), false, "with no rows either there is nothing to show");
+  for (const state of ["off", "unavailable"]) assert.equal(todayFitsV4(session, { payments: { state }, rentals: { state }, overdue: { state }, roomUnits: {} } as unknown as TodayTurns, undefined, false), false, state);
+});
+
+test("the date is Taipei's", () => {
+  assert.equal(todayDate(new Date("2026-12-31T17:00:00Z"), "zh-TW"), "1 月 1 日，星期五");
+});

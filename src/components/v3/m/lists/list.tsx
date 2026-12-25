@@ -21,7 +21,9 @@ import { EmptyState } from "../../../empty-state";
 import { ManagerStatusTag } from "../status-tag";
 import { ResponsiveList } from "../responsive-list";
 import { listDate } from "../wide-list-format";
-import { mgt172RentTone, mgt172RoomPerson, mgt172RoomStatus } from "../properties/room-row-rules";
+import { mgt172RoomStatus, mgt172RowTone, roomBills } from "../properties/room-row-rules";
+import { RoomPerson } from "../properties/room-person";
+import { leaseEndCopy } from "../../../../i18n/lanes/b124-lease-end";
 import { RoomInviteListAction } from "./room-invite-action";
 import { staffInviteCopy } from "../../../../i18n/staff-invite";
 import { fill, listCounts, listPhone, listTab, rowsForTab, type ListTab } from "./rules";
@@ -41,7 +43,7 @@ export function summary(kind:ListKind,data:Extract<ListData,{state:"ready"}>,loc
     case "properties": return fill(c.properties,{n,a:rows.reduce((n,r)=>n+(r.occupied??0),0),b:rows.reduce((n,r)=>n+(r.rooms??0),0)});
     case "leases": return fill(c.leases,{n,k:listCounts(rows).mine});
     case "tenants": return fill(data.accountant?c.accountant:c.tenants,{n,k:rows.filter(r=>r.joined===false).length});
-    case "units": return fill(c.units,{n,a:rows.filter(r=>r.room?.leaseStatus==="active").length,k:rows.filter(r=>!r.room?.leaseStatus&&!r.room?.invite).length});
+    case "units": return fill(c.units,{n,a:rows.filter(r=>r.room?.leaseStatus==="active").length,k:rows.filter(r=>!r.room?.leaseStatus).length});
   }
 }
 export function searchRows(kind:ListKind,rows:ListRow[],q:string,accountant:boolean,phone:boolean) {
@@ -65,15 +67,15 @@ export function FilterTabs({kind,locale,tab,q,counts,onlyAll=false}:{kind:ListKi
   </nav>;
 }
 export function status(row:ListRow,locale:Locale) {
-  const t=makeT(locale),l=leasesCopy(locale),p=propertyCopy(locale),m=moneyPageCopy(locale),c=tenantsCopy(locale),today=brandV3TodayCopy(locale);
+  const t=makeT(locale),l=leasesCopy(locale),p=propertyCopy(locale),m=moneyPageCopy(locale),c=tenantsCopy(locale);
   if(row.room) return mgt172RoomStatus(row.room,locale);
   const words:Record<string,[string,string]> = {
-    occupied:[p.active,propertyCopy("zh-TW").active],vacant:[today.vacantBadge,brandV3TodayCopy("zh-TW").vacantBadge],
+    occupied:[p.active,propertyCopy("zh-TW").active],vacant:[p.vacant,propertyCopy("zh-TW").vacant],
     reported:[m.reported,moneyPageCopy("zh-TW").reported],overdue:[m.overdue,moneyPageCopy("zh-TW").overdue],
     renewal:[l.endingSoon,leasesCopy("zh-TW").endingSoon],gap:[l.gap,leasesCopy("zh-TW").gap],missing:[l.gap,leasesCopy("zh-TW").gap],
     inviteFailed:[mgt172Copy(locale).todayFailure.split(locale==="zh-TW"?"・":" · ")[0],mgt172Copy("zh-TW").todayFailure.split("・")[0]],
     joined:row.joined!==undefined?[c.joined,tenantsCopy("zh-TW").joined]:[mgt172Copy(locale).joined,mgt172Copy("zh-TW").joined],
-    invited:[mgt172Copy(locale).invited,"邀請中"],
+    invited:[mgt172Copy(locale).invited,"邀請中"],owed:[leaseEndCopy(locale).leaseEnded,leaseEndCopy("zh-TW").leaseEnded],
     notJoined:[c.notJoined,tenantsCopy("zh-TW").notJoined],active:[l.active,leasesCopy("zh-TW").active],
   };
   const [label,canonical]=words[row.status]??[t(statusKey(row.status)),makeT("zh-TW")(statusKey(row.status))];
@@ -83,6 +85,8 @@ function Pill({row,locale}:{row:ListRow;locale:Locale}){
   const s=status(row,locale);
   return <ManagerStatusTag status={s.canonical} data-testid="mgt175-status">{s.status}</ManagerStatusTag>;
 }
+/** An unsigned lease also says what it waits for, in the words of 今天. */
+const Line=({row}:{row:ListRow&{line?:string}})=>row.line?<small className="mgt175-line" data-testid="mgt175-line">{row.line}</small>:null;
 function roomActions(row:ListRow,locale:Locale,manage:boolean,instance:string) {
   if(!row.room||!manage)return [];
   const r=row.room,t=makeT(locale);
@@ -94,6 +98,10 @@ function roomActions(row:ListRow,locale:Locale,manage:boolean,instance:string) {
   ];
 }
 const fullDate=(value?:string|null)=>listDate(value,value,true);
+/** The lease's end date, or 「{date} 已搬出」 in its place (MGT-202-AC5c). `due`: the word before an end date. */
+export function leaseDay(row:Pick<ListRow,"endDate"|"movedOutOn">,locale:Locale,due="") {
+  return row.movedOutOn?leaseEndCopy(locale).movedOut.replace("{date}",fullDate(row.movedOutOn)):`${due}${fullDate(row.endDate)}`;
+}
 /** MGT-112-AC7: no count or value while waiting on the batched data. */
 export function Mgt175ListLoading({locale}:{locale:Locale}) {
   return <section className="mgt175-list" aria-busy="true" aria-label={propertyCopy(locale).loading}>
@@ -146,13 +154,13 @@ export function Mgt175List({kind,data,locale,params,canCreate=false,emptyAction,
       {data.manage&&<><span role="columnheader"><span className="sr-only">{t("i_nav_leases")}</span></span><span role="columnheader"><span className="sr-only">{t("s_74f19b0")}</span></span></>}
     </div>
     {rows.map(r=>{
-      const bill=r.room?.rent?.status,actions=roomActions(r,locale,data.manage,"wide");
+      const bill=r.room?.rent?.status,former=r.room&&roomBills(r.room,locale),actions=roomActions(r,locale,data.manage,"wide");
       return <div key={r.id} className="mgt172-room-grid mgt175-unit-row" role="row" data-testid="mgt175-row" data-turn={r.turn} data-money={data.money} data-manage={data.manage}>
         <div className="mgt175-unit-name" role="cell">{namelink(r,name(r))}</div>
         <div className="mgt172-room-state" role="cell"><Pill row={r} locale={locale}/></div>
-        <span className="mgt172-room-person" role="cell">{r.room?mgt172RoomPerson(r.room,locale):"—"}</span>
+        <span className="mgt172-room-person" role="cell">{r.room?<RoomPerson row={r.room} locale={locale}/>:"—"}</span>
         {data.money&&<><span className="mgt172-rent num" role="cell">{amount(r.room?.rent?.amount,r.room?.rent?.currency)}</span>
-          <span className="mgt172-month-status" role="cell" data-tone={mgt172RentTone(bill)}>{bill&&bill!=="stopped"?m[bill]:"—"}</span></>}
+          <span className="mgt172-month-status" role="cell" data-tone={r.room&&mgt172RowTone(r.room)}>{former?<Link href={former.href} data-testid="room-owed">{former.label}</Link>:bill&&bill!=="stopped"?m[bill]:"—"}</span></>}
         {data.manage&&<div className="mgt175-room-actions v3-wide-action">{[0,1].map(i=><div className="mgt172-room-place" role="cell" key={i}>{actions[i]}</div>)}</div>}
       </div>;
     })}
@@ -175,14 +183,14 @@ export function Mgt175List({kind,data,locale,params,canCreate=false,emptyAction,
       <LinkedRows>{rows.map(r=><tr key={r.id} data-testid="mgt175-row" data-turn={r.turn} data-clickable={data.clickable ? "" : undefined}>
         <td>{namelink(r,name(r))}</td>
         {kind==="properties"?<><td>{occupancy(r)}</td><td><Pill row={r} locale={locale}/></td><td>{r.owner??"—"}</td></>:
-          kind==="leases"?<><td><Pill row={r} locale={locale}/></td><td className="v3-wide-number">{fullDate(r.endDate)}</td>{data.money&&<><td className="v3-wide-number">{amount(r.rent,r.currency)}</td><td className={Number(r.debt)>0?"v3-wide-number mgt175-debt":"v3-wide-number"}>{Number(r.debt)>0?amount(r.debt,r.currency):"—"}</td></>}<td className="v3-wide-action">{confirm(r)}</td></>:
+          kind==="leases"?<><td><Pill row={r} locale={locale}/><Line row={r}/></td><td className="v3-wide-number">{leaseDay(r,locale)}</td>{data.money&&<><td className="v3-wide-number">{amount(r.rent,r.currency)}</td><td className={Number(r.debt)>0?"v3-wide-number mgt175-debt":"v3-wide-number"}>{Number(r.debt)>0?amount(r.debt,r.currency):"—"}</td></>}<td className="v3-wide-action">{confirm(r)}</td></>:
           <><td>{r.place??"—"}</td>{data.phone&&<td className="mgt175-phone">{listPhone(r.phone)??ten.absent}</td>}<td>{leaseWord(r)}</td>{!data.accountant&&<td><Pill row={r} locale={locale}/></td>}</>}
       </tr>)}</LinkedRows>
     </table></div>}>
       <div className="v3-narrow-only">{rows.map(r=><article className="mgt175-mobile-row" key={r.id} data-testid="mgt175-card-row" data-turn={r.turn}>
         <div className="mgt175-first">{namelink(r,name(r))}{!(kind==="tenants"&&data.accountant)&&<Pill row={r} locale={locale}/>}</div>
         {kind==="properties"?<><div>{c.occupied} {occupancy(r)}</div><div>{c.owner} {r.owner??"—"}</div></>:
-          kind==="leases"?<><div>{c.due} {fullDate(r.endDate)}</div>{data.money&&<><div>{c.rent} {amount(r.rent,r.currency)}</div><div className={Number(r.debt)>0?"mgt175-debt":undefined}>{c.debt} {Number(r.debt)>0?amount(r.debt,r.currency):"—"}</div></>}{mobileConfirm(r)}</>:
+          kind==="leases"?<><Line row={r}/><div>{leaseDay(r,locale,`${c.due} `)}</div>{data.money&&<><div>{c.rent} {amount(r.rent,r.currency)}</div><div className={Number(r.debt)>0?"mgt175-debt":undefined}>{c.debt} {Number(r.debt)>0?amount(r.debt,r.currency):"—"}</div></>}{mobileConfirm(r)}</>:
           <>{data.phone&&<div className="mgt175-phone">{listPhone(r.phone)??ten.absent}</div>}<div>{r.place??"—"}</div><div>{leaseWord(r)}</div></>}
       </article>)}</div>
     </ResponsiveList>}

@@ -22,7 +22,7 @@ import { GRID_SKIPPED_MAX, importGridEnabledForOrg, isGridMapping, parseGridAudi
 import * as errorsModule from "./errors";
 import { FlowError } from "./errors";
 import { readCappedJson } from "./read-capped-json";
-import { fieldLabel, templateHeaders, type ImportField, type ImportIssue } from "./owner-import";
+import { IMPORT_NOTICE, fieldLabel, templateHeaders, type ImportField, type ImportIssue } from "./owner-import";
 import { can } from "./perms";
 import { readImportBody } from "./import-batch";
 
@@ -320,6 +320,19 @@ function viewProps(parsed: ReturnType<typeof grid>, reviewed: Record<string, tru
   };
 }
 
+test("MGT-222-AC5: the notice stands beside its row in both views; the row stays importable", () => {
+  const lines = [dataRow(), dataRow({ unitLabel: "6F" })], vars = { a: "河岸大樓", b: "河岸" };
+  // As the server's preview sends it.
+  const parsed = grid(lines, { verdicts: new Map(grid(lines).rows.map((row, at) => [row.key, at === 1 ? [{ line: row.line, severity: "warn" as const, key: IMPORT_NOTICE, vars }] : []])) });
+  assert.equal(gridSummary(parsed.rows, {}).importable.length, 2);
+  for (const mode of ["fix", "all"] as const) {
+    const html = renderToStaticMarkup(<ImportGridView {...viewProps(parsed, {})} mode={mode} />);
+    assert.equal(html.match(/data-testid="imp-row"/g)?.length, mode === "fix" ? 1 : 2, mode);
+    assert.match(html, /<tr data-testid="imp-row-notice"><td colSpan="\d+"><p[^>]*>租多啦沒有名稱為「河岸」的物件。這個地址的這一戶登記在「河岸大樓」，匯入後，租約會放在「河岸大樓」。<\/p>/);
+    assert.match(html, /要處理 0 筆/);
+  }
+});
+
 test("MGT-117-AC4…AC9, AC13: the grid states carry the approved copy, the toggle, the legend and the sticky bar", () => {
   const parsed = checked([dataRow(), dataRow({ unitLabel: "6F", rent: "" }), dataRow({ unitLabel: "7F", startDate: "05/07/2027" })]);
   const fix = renderToStaticMarkup(<ImportGridView {...viewProps(parsed, {})} />);
@@ -437,6 +450,8 @@ test("MGT-117-AC9/AC12: the commit body's grid fields are strict, and only admin
     assert.throws(() => parseGridAudit(bad), (error: unknown) => error instanceof FlowError && error.key === "im_body", JSON.stringify(bad));
   }
   assert.equal(isGridMapping([null, "notes"]), true);
+  // MGT-185a-AC5: a page or a remembered mapping from before still names 期初欠款. Only that column is dropped.
+  assert.deepEqual(parseGridAudit({ mapping: ["rent", "opening", null] }), { mapping: ["rent", null, null] });
 });
 
 test("import body: grid fields are carried raw only on a commit; without them the body keys are exactly today's", async () => {
@@ -474,7 +489,7 @@ function compile(source: string, resolve: (name: string) => unknown) {
   }, exports);
   return exports;
 }
-type PageCase = { env: "on" | "off"; region: "ok" | "throws"; allowed: boolean; v3: boolean | "throw"; flag: boolean | "throw" };
+type PageCase = { env: "on" | "off"; region: "ok" | "throws"; allowed: boolean; v3: boolean | "throw"; flag: boolean | "throw"; bills?: boolean };
 async function renderPage(source: string, scenario: PageCase) {
   const calls: string[] = [];
   const touched: string[] = [];
@@ -492,9 +507,12 @@ async function renderPage(source: string, scenario: PageCase) {
     "@/server/import-region-context": { loadImportRegion: () => calls.push("region") },
     "@/server/brand-v3": { brandV3EnabledForOrg: (orgId: string) => brandV3EnabledForOrg(orgId, {}, async () => {
       calls.push("flag:brand_v3"); if (scenario.v3 === "throw") throw new Error("v3"); return scenario.v3; }, async () => true) },
+    "@/server/brand-v4": { pageBrandV4: async () => false },
     "@/server/b058-import-grid": { importGridEnabledForOrg: (orgId: string) => importGridEnabledForOrg(orgId, async () => {
       calls.push("flag:ai_import_grid"); if (scenario.flag === "throw") throw new Error("grid"); return scenario.flag; }) },
     "@/components/v3/m/import/import-grid": v3Module,
+    "@/server/j32-full-bill-preview": { fullBillEnabledForOrg: async () => scenario.bills === true },
+    "@/server/billing-preview-rules": { billingPreviewsEnabled: async () => true },
   };
   const previous = process.env.IMPORT_ERROR_DETAILS_ENABLED;
   if (scenario.env === "on") process.env.IMPORT_ERROR_DETAILS_ENABLED = "true"; else delete process.env.IMPORT_ERROR_DETAILS_ENABLED;
@@ -520,7 +538,10 @@ test("/m/import with ai_import_grid OFF (or brand_v3 OFF, or either lookup faili
     const label = JSON.stringify(scenario);
     const base = await renderPage(before, scenario);
     const head = await renderPage(now, scenario);
-    assert.equal(head.html, base.html, label);
+    // MGT-197-AC9: a company on brand 3.0 without the grid tells the wizard so, for the sentence about the management fee. Nothing else differs.
+    const told = off.v3 === true && head.html.includes("data-wizard");
+    assert.equal(head.html, told ? base.html.replace("}\"></div>", ",&quot;brandV3&quot;:true}\"></div>") : base.html, label);
+    assert.equal(head.html.includes("brandV3"), told, label);
     assert.deepEqual(head.calls.filter(call => !call.startsWith("flag:")), base.calls, `${label}: same reads in the same order`);
     assert.deepEqual(head.touched, [], `${label}: the v3 grid module is never used`);
     // The flags are read only after consent, session and permission, ai_import_grid only after brand_v3 ON, and never
@@ -531,6 +552,13 @@ test("/m/import with ai_import_grid OFF (or brand_v3 OFF, or either lookup faili
     compared += 1;
   }
   assert.equal(compared, 40);
+});
+
+test("MGT-186-AC8: the import speaks of bills only in a company that has the full bill preview", async () => {
+  for (const bills of [true, false]) {
+    const { html } = await renderPage(read(PAGE), { env: "off", region: "ok", allowed: true, v3: false, flag: false, bills });
+    assert.equal(html.includes("&quot;bills&quot;:true"), bills);
+  }
 });
 
 test("MGT-117-AC12: flag ON, a viewer without props.edit sees the no-permission line and no upload; admin/manager get the grid", async () => {
@@ -637,3 +665,9 @@ test("POST /api/import/mapping: props.edit (403), JSON only (415), a valid signa
   assert.deepEqual((await runMappingRoute({})).body, { mapping: null });
 });
 
+test("MGT-185a-AC5: a column about debts is never taken for another field", () => {
+  for (const header of ["期初欠款", "期初欠款（含電費）", "押金欠款", "租客欠款", "電費欠款", "期初欠款備註", "Opening balance notes", "Deposit arrears", "Rent in arrears"]) {
+    assert.deepEqual(proposeMapping(["物件名稱", header]), { mapping: ["propertyName", null], pending: [false, false] }, header);
+  }
+  assert.deepEqual(proposeMapping(["Rent (paid in arrears)"]).mapping, ["rent"]);
+});

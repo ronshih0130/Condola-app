@@ -2,8 +2,10 @@
 // These host lines are Brand 3.0 only (or need a supplied fact) and leave every flag-OFF render unchanged.
 // They are reversed, each exactly once, before the older byte pins compare (wired through withoutMgt172HostEdits,
 // which every lease-page and property-host pin already applies first).
+import { withoutBrandV4HostEdits } from "./brand-v4-reviewed-edits";
 import { withoutMgt180HostEdits } from "./mgt180-reviewed-edits";
 import { withoutMgt216HostEdits } from "./mgt216-reviewed-edits";
+import { withoutMgt226HostEdits } from "./mgt226-reviewed-edits";
 const edits: Record<string, readonly (readonly [string, string])[]> = {
   "src/app/m/leases/[id]/page.tsx": [
     ["", "  // Audit LP-4 and PLT-58-AC7, Brand 3.0 only: no signing gate on a signed lease; an absent phone is 「—」.\n  const v3Gaps = await brandV3EnabledForOrg(session.orgId).catch(() => false);\n"],
@@ -28,5 +30,5 @@ export function withoutR41R43GapEdits(file: string, text: string) {
   return (edits[file] ?? []).reduce((out, [before, after]) => {
     if (out.split(after).length - 1 !== 1) throw new Error(`R41/R43 gap edit must apply exactly once: ${file}`);
     return out.replace(after, before);
-  }, withoutMgt180HostEdits(file, withoutMgt216HostEdits(file, text)));
+  }, withoutMgt180HostEdits(file, withoutMgt216HostEdits(file, withoutMgt226HostEdits(file, withoutBrandV4HostEdits(file, text)))));
 }

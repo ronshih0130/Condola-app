@@ -1,4 +1,5 @@
 // PLT-76-AC11. The one card in the window LINE moved to. Real routes and transactions, a stand-in provider, one cookie jar per window.
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -13,9 +14,10 @@ import { lineHash } from "./line/login-token";
 import { openPhoneReturn, phoneCookieNames, phoneSlot, sealPhoneTicks } from "./line/phone-return";
 import { signedInElsewhere } from "./line/tenant-entry";
 import { resetAndSeed } from "./seed";
+import { shownTerms } from "./shown-terms";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
-import { phoneInvitation, seedPhoneTenant } from "./test-phone-tenant";
+import { phoneInvitation, seedPhoneOwner, seedPhoneTenant } from "./test-phone-tenant";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const origin = "https://app.condola.app", previousEnv = { ...process.env };
@@ -58,7 +60,7 @@ class Window {
   return { state, nonce: url.searchParams.get("nonce")!, slot: phoneSlot(state), names: phoneCookieNames(phoneSlot(state)) };
  }
  async agree(state: string, fields: Record<string, string> = {}, headers: Record<string, string> = {}) {
-  return this.post(handlers.flows, { purpose: "invite", handoff: "agree", state, agreed: "true", terms: TERMS_VERSION, privacy: PRIVACY_VERSION,
+  return this.post(handlers.flows, { purpose: "invite", handoff: "agree", state, agreed: "true", shownTerms: await shownTerms(),
    csrf: this.jar.get(LINE_CSRF_COOKIE) ?? "", ...fields }, headers);
  }
  async back(p: { state: string; nonce: string }, sub: string, params: Record<string, string> = {}) {
@@ -209,7 +211,7 @@ test("PLT-76 AC11 another window again, or too late, ends at the neutral page", 
 test("PLT-76 AC11 ticks need this window, this attempt, both current documents and CSRF", async t => {
  const f = await phoneInvitation(db, contact, lease), before = await consents();
  const { first, second, one, two } = await moved(f.token);
- for (const [fields, status] of [[{ terms: "2026-01-01" }, 409], [{ privacy: "2026-01-01" }, 409], [{ agreed: "yes" }, 400],
+ for (const [fields, status] of [[{ shownTerms: "2026-01-01" }, 409], [{ shownTerms: `${"0".repeat(64)}.${"0".repeat(64)}` }, 409], [{ agreed: "yes" }, 400],
   [{ csrf: randomProof() }, 403], [{ state: one.state }, 403], [{ state: "p75_" + randomProof() }, 403], [{ extra: "1" }, 400]] as const) {
   assert.equal((await second.agree(two.state, fields)).status, status, JSON.stringify(Object.keys(fields)));
  }
@@ -221,7 +223,7 @@ test("PLT-76 AC11 ticks need this window, this attempt, both current documents a
  assert.equal((await second.agree(two.state, { agreed: "false" })).status, 200);
  assert.equal(second.jar.has(two.names.ticks), false, "unticking clears them");
  assert.equal(await second.back(two, person()), "/liff?join=" + two.slot);
- const other = sealPhoneTicks(phoneSlot("p75_" + randomProof()), f.token);
+ const other = sealPhoneTicks(phoneSlot("p75_" + randomProof()), f.token, await shownTerms());
  for (const value of [undefined, (good.startsWith("a") ? "b" : "a") + good.slice(1), other]) {
   if (value) second.jar.set(two.names.ticks, value); else second.jar.delete(two.names.ticks);
   const view = await second.view(two.slot);
@@ -323,7 +325,7 @@ test("PLT-76 AC11 a failure while joining leaves no consent, link or session, an
  await second.back(two, person());
  await db.query(`CREATE FUNCTION public.plt76_stop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'stop'; END $$`);
  for (const table of ["public.consents", "public.line_account_links", "public.auth_sessions"]) {
-  second.jar.set(two.names.ticks, sealPhoneTicks(two.slot, f.token));
+  second.jar.set(two.names.ticks, sealPhoneTicks(two.slot, f.token, await shownTerms()));
   await db.query(`CREATE TRIGGER plt76_stop BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION public.plt76_stop()`);
   try {
    const r = await second.finish(two.slot);
@@ -350,4 +352,32 @@ test("PLT-76 AC11 the card's own address survives several tries, and only it may
  assert.equal((await start(first, from)).status, 410, "a window LINE did not move to");
  assert.equal((await start(second, "line-" + "a".repeat(24))).status, 410);
  assert.equal((await start(second, "elsewhere")).status, 400);
+});
+
+test("PLT-74-AC2 an owner on a phone: the boxes before LINE, one trip, and the join finishes; pressed again it changes nothing", async () => {
+ const owner = await seedPhoneOwner(db), before = await consents(), sub = person(), { second, two } = await moved(owner.token);
+ assert.equal((await second.agree(two.state)).status, 200);
+ assert.equal(await second.back(two, sub), "/liff?join=" + two.slot);
+ const view = await second.view(two.slot);
+ assert.deepEqual([view.config.persona, view.config.joinTicked], ["owner", true]);
+ const kept = new Map(second.jar), done = await second.finish(two.slot);
+ assert.equal(done.status, 200, await done.clone().text());
+ assert.equal((await done.json()).next, "/o/statements");
+ assert.equal(await consents(), before + 1);
+ const joined = (await db.query("SELECT c.user_id::text AS user,i.status,(SELECT count(*)::int FROM line_account_links l WHERE l.contact_id=c.id) AS links FROM contacts c JOIN invitations i ON i.contact_id=c.id WHERE c.id=$1", [owner.contact])).rows;
+ assert.deepEqual([joined.length, joined[0].status, joined[0].links], [1, "accepted", 1]);
+ second.jar = kept;
+ assert.ok([403, 404, 409, 410].includes((await second.finish(two.slot)).status));
+ assert.equal(await consents(), before + 1);
+});
+test("PLT-74-AC2 an owner's attempt on a phone ends after its time, and the invitation starts a new one", async () => {
+ const owner = await seedPhoneOwner(db), { second, two } = await moved(owner.token);
+ assert.equal((await second.agree(two.state)).status, 200);
+ await db.query("UPDATE app.b033_line_flows SET expires_at=now()-interval '1 second' WHERE persona='owner'");
+ assert.notEqual(await second.back(two, person()), "/liff?join=" + two.slot);
+ assert.equal((await db.query("SELECT status FROM invitations WHERE id=$1", [owner.id])).rows[0].status, "pending");
+ const again = await moved(owner.token);
+ assert.equal((await again.second.agree(again.two.state)).status, 200);
+ assert.equal(await again.second.back(again.two, person()), "/liff?join=" + again.two.slot);
+ assert.equal((await again.second.finish(again.two.slot)).status, 200);
 });

@@ -9,6 +9,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { inviteJoinPanel } from "./invite-join-panel";
+import { inviteAcceptCopy } from "../../i18n/lanes/brand-v3-invite-accept";
 import { lineEntryPanel } from "./entry";
 const script = readFileSync("public/line-bootstrap.js", "utf8");
 test("PLT-59 AC7: approved R38 card has identity, consent and solid LINE join, no password/code", () => {
@@ -117,6 +118,7 @@ test("PLT-59 AC7: tenant home renders the approved joined message only for its a
   const mocks: Record<string, unknown> = {
    "next/headers": { cookies: async () => ({ get: () => flash ? { value: flash } : undefined }) },
    "@/lib/cookie-names": await import("../../lib/cookie-names"),
+   "@/lib/lease-open": { openLeaseCompany: () => {} },
    "@/components/line-join-notice": { LineJoinNotice },
    "@/server/consent-gate": { requireCurrentConsent: async () => {} },
    "@/server/session": { getSession: async () => ({ orgId: "org", locale: "zh-TW", leaseId: "lease" }) },
@@ -204,20 +206,21 @@ const lastSteps = {
  emailCode: { lineJoin: true as const, verified: true, company: "Example", emailCode: { state: "code" as const, maskedEmail: "m***@example.test", requiresTotp: false } },
 };
 /** The rendered last step, with just enough of a document for the script: the card's own children, in order. */
-async function refusedLastStep(kind: keyof typeof lastSteps, flow: string, refusal: Record<string, unknown>) {
+async function refusedLastStep(kind: keyof typeof lastSteps, flow: string, refusal: Record<string, unknown>, locale: "zh-TW" | "en" = "zh-TW") {
  const config = { ...lastSteps[kind], persona: "tenant", purpose: "invite", unified: true, flow, csrf: "proof" };
- const html = inviteJoinPanel(config as Parameters<typeof inviteJoinPanel>[0], "zh-TW")!;
+ const html = inviteJoinPanel(config as Parameters<typeof inviteJoinPanel>[0], locale)!;
  const data = Object.fromEntries([...html.match(/<p id="line-status"[^>]*>/)![0].matchAll(/data-([a-z-]+)="([^"]*)"/g)].map(m => [m[1].replace(/-(.)/g, (_, c: string) => c.toUpperCase()), m[2]]));
  const box = () => ({ checked: true });
  const form = { id: "line-confirm", hidden: kind === "ticked", elements: { consent: box(), portalConsent: box(), emailCode: { value: "123456" } },
   onsubmit: undefined as undefined | ((e: { preventDefault(): void }) => Promise<void>) };
  const waiting = { id: "line-finishing", hidden: false }, extra = { id: "", hidden: false }, email = { id: "line-email-way", hidden: true };
- const status = { id: "line-status", hidden: true, textContent: "", dataset: data, parentElement: { children: [] as unknown[] } };
+ const status = { id: "line-status", hidden: true, textContent: "", dataset: data, parentElement: { children: [] as unknown[] }, after: (part: Record<string, unknown>) => { status.parentElement.children.push(part); } };
  status.parentElement.children = [extra, ...(kind === "ticked" ? [waiting] : []), form, status, ...(html.includes('id="line-email-way"') ? [email] : [])];
  const nodes: Record<string, unknown> = { "line-confirm": form, "line-status": status, "line-submit": { disabled: false }, ...(kind === "ticked" ? { "line-finishing": waiting } : {}) };
  const went: string[] = [];
  await runInNewContext(script + `\nrunLinePortal(${JSON.stringify(config)}, null);`, {
-  document: { getElementById: (id: string) => nodes[id] }, window: {}, location: { assign: (to: string) => went.push(to), replace: (to: string) => went.push(to) },
+  document: { getElementById: (id: string) => nodes[id] ?? (id === "line-email-way" && html.includes(`id="${id}"`) ? email : undefined), createElement: () => ({ hidden: false }) },
+  window: {}, location: { assign: (to: string) => went.push(to), replace: (to: string) => went.push(to) },
   setInterval: () => 0, clearInterval() {}, fetch: async () => ({ ok: false, json: async () => refusal }),
  });
  if (kind !== "ticked") await form.onsubmit!({ preventDefault() {} });
@@ -240,6 +243,21 @@ test("PLT-76 AC11: a LINE account linked to another login says so, with the way 
   assert.doesNotMatch(inLine.html, /line-email-way/, kind);
  }
  assert.ok(inviteJoinPanel(lastSteps.consent, "en")!.includes(`data-linked="${linkedText.en}"`));
+});
+test("PLT-59-AC10: a LINE that was disconnected says that Email works, with the way to the same invitation and nothing else to press", async () => {
+ for (const [locale, text] of [["zh-TW", "邀請仍然有效，你可以直接用 Email 加入。"], ["en", "Your invitation still works, and you can join with Email right away."]] as const) for (const kind of ["consent", "ticked", "emailCode"] as const) {
+  const refusal = { error: "join_by_email", company: "Example" };
+  const phone = await refusedLastStep(kind, slotFlow, { ...refusal, way: slotFlow }, locale);
+  assert.deepEqual([phone.status.textContent, phone.status.hidden, phone.form.hidden, phone.extra.hidden, phone.email.hidden, phone.went], [text, false, true, true, false, []], kind);
+  // Inside LINE the answer brings the address.
+  const inLine = await refusedLastStep(kind, "opaque", { ...refusal, way: "line-" + "b".repeat(24) }, locale);
+  const shown = (inLine.status.parentElement.children as { id: string; hidden: boolean; href?: string; className?: string; textContent?: string }[]).filter(part => !part.hidden);
+  assert.deepEqual(shown.map(part => part.id), ["line-status", "line-email-way"], kind);
+  assert.deepEqual([shown[1].href, shown[1].className, shown[1].textContent], [`/accept/line-${"b".repeat(24)}?mode=create`, "inv-v3-btn pri", inviteAcceptCopy(locale).email], kind);
+  // Only an address of this kind becomes a link.
+  const other = await refusedLastStep(kind, "opaque", { ...refusal, way: "https://example.test/" }, locale);
+  assert.equal(other.status.parentElement.children.some(part => (part as { id: string }).id === "line-email-way"), false, kind);
+ }
 });
 test("PLT-76 AC11: signed in as another person, every last step goes to the page with the sign-out button", async () => {
  for (const kind of ["consent", "ticked", "emailCode"] as const) {

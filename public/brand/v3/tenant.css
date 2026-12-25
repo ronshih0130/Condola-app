@@ -57,8 +57,16 @@ html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-cancel { align-self:c
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-outline { align-self:flex-start; display:inline-flex; align-items:center; justify-content:center; min-height:44px; min-width:44px; padding:10px 18px; border:1px solid var(--c-primary); border-radius:var(--r-pill); background:var(--c-surface); color:var(--c-primary); font-weight:600; text-decoration:none; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay :is(.t-pay-solid, .t-pay-text, .t-pay-outline, summary, input):focus-visible { outline:2px solid var(--c-focus); outline-offset:2px; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow { border-top:1px solid var(--c-divider); }
+/* TEN-59-AC2: a bill no longer asked for; its words go to the next line as a whole on a narrow phone. */
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-stopped { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 12px; min-height:44px; margin:0; padding:8px 0; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow summary { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:44px; cursor:pointer; list-style:none; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow summary::-webkit-details-marker { display:none; }
+/* The rows open: an arrow at the end, turned while open. */
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow summary::after { content:""; flex:none; width:8px; height:8px; margin-inline:2px 4px; border:solid var(--c-text-2); border-width:0 2px 2px 0; transform:translateY(-2px) rotate(45deg); }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow[open] summary::after { transform:translateY(2px) rotate(225deg); }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow summary > :first-child { margin-inline-end:auto; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-parts { display:grid; gap:6px; justify-items:end; padding-block:8px; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-parts > span { display:inline-flex; align-items:center; gap:8px; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow ul { margin:0 0 8px; padding:0; list-style:none; display:grid; gap:4px; color:var(--c-text-2); font-size:.875rem; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow li { display:flex; justify-content:space-between; gap:12px; overflow-wrap:anywhere; }
 /* TEN-52-AC3: how it was recorded moves to the next line as a whole; the status never breaks. */
@@ -77,6 +85,12 @@ html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-field small { font-we
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-field .t-pay-err { color:var(--c-danger); }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-alert { margin:0; color:var(--c-danger); display:flex; flex-direction:column; gap:8px; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-card.t-pay-alert { color:var(--c-text); }
+/* TEN-64: the bill of a lease that has ended; the whole card is the link. */
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-ended { color:var(--c-text); text-decoration:none; line-height:1.6; overflow-wrap:anywhere; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-ended:hover { border-color:var(--c-primary); }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-ended:focus-visible { outline:2px solid var(--c-focus); outline-offset:2px; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-ended-state { display:flex; align-items:flex-start; gap:4px; color:var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-ended-state .v3-wait { margin-top:.2em; flex:none; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-skel { border-radius:var(--r-lg); background:var(--c-surface-2); }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-skel-lead { min-height:72px; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-skel-card { min-height:120px; }
@@ -98,8 +112,8 @@ html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-bill-detail dl { margin:0
 html[data-brand="v2"][data-brand-v3] .v3-tenant-home .t-bill-detail dl > div,
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-bill-detail dl > div { display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:4px 0; }
 
-html[data-brand="v2"][data-brand-v3] .v3-tenant-home .t-bill-detail dl > div:last-child,
-html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-bill-detail dl > div:last-child { border-top:1px solid var(--c-border); font-weight:700; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-home .t-bill-detail dl > div:last-child:not(.t-bill-part),
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-bill-detail dl > div:last-child:not(.t-bill-part) { border-top:1px solid var(--c-border); font-weight:700; }
 
 html[data-brand="v2"][data-brand-v3] .v3-tenant-home .t-bill-detail dd,
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-bill-detail dd { margin:0; overflow-wrap:anywhere; }

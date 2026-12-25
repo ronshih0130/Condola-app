@@ -8,21 +8,25 @@ import { asApiRole } from "./esign/line-source-guard.test";
 import { createCapturedLineTransport } from "./line/transport";
 import { providerUserHash } from "./line/webhook";
 import { runLinePushes } from "./line/push-runner";
-import { bindFirstReleaseLinePolicy, SHARED_FIRST_RELEASE_LINE_EVENTS } from "./line/first-release-events";
 import { createLineRecipientResolver, rememberVerifiedRecipientOn } from "./line/recipient";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
+import { age, it, pepper, switches, useDatabase, withEnv, workerSwitchesOn } from "./test-line-now";
 import type { Session } from "./types";
 import { hashVendorToken, newVendorToken } from "./vendor-repair-rules";
 import {
   proposeVendorVisit,
 } from "./b095-vendor-visit";
+import { pushText } from "./test-line-text";
 
 // PLT-55-AC1 / PLT-57-AC4: capture B-137 repair handoffs on a disposable DB.
 // Run: CONDOLA_RLS_DISPOSABLE=YES DATABASE_URL=… (never staging). Synthetic users only.
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+// Spec-Change: PLT-55 / G4: these messages go out right after the save. So the switches are on at the save, the person is connected
+// and listed before it, and a job is announced before the vendor accepts it. What can't be sent then ends and isn't sent later.
+workerSwitchesOn();
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
 let db: Client;
@@ -152,9 +156,7 @@ async function estimate(ticket: string, amount: number) {
   return String(r.version_id);
 }
 
-const ready = { B137_LINE_PUSH_ENABLED: "true", LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_LIVE_TRANSPORT: "true",
-  LINE_PUSH_MONTHLY_LIMIT: "50", BRAND_V2: "true", LINE_RECIPIENT_ENCRYPTION_KEY: randomBytes(32).toString("base64") };
-const pepper = randomBytes(32).toString("hex");
+const ready = { ...switches, LINE_PUSH_MONTHLY_LIMIT: "50" };
 const resolver = createLineRecipientResolver(ready, async () => ({secret: "synthetic", identityPepper: pepper, destination: "synthetic"}));
 let channel: string, provider: string;
 const targets = new Map<string, { to: string; identityPepper: string }>();
@@ -165,7 +167,7 @@ async function linkContact(contact: string, user: string, persona: "tenant" | "o
     VALUES($1,$2,$3,$4,true) RETURNING id`, [channel,providerUserHash(provider,to,identityPepper),user,persona])).rows[0].id;
   await db.query(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,login_identity_id,
     identity_verified_at,notification_opt_in,consented_at,consent_text_key,persona)
-    VALUES($1,$2,$3,'linked',now(),true,$4,now(),true,now(),'line.binding.v1',$5)`, [ORG_ID,contact,channel,identity,persona]);
+    VALUES($1,$2,$3,'linked',now()-interval '60 days',true,$4,now(),true,now(),'line.binding.v1',$5)`, [ORG_ID,contact,channel,identity,persona]);
   assert.equal(await svc(null, c => rememberVerifiedRecipientOn(c, {orgId: ORG_ID, channelId: channel, contactId: contact, persona, providerId: provider, subject: to, identityPepper}, ready)), 1);
   return { to, identityPepper };
 }
@@ -177,23 +179,19 @@ async function bindVendor(contact: string) {
     VALUES($1,$2,$3,$4,$5,now()+interval '1 day',now()) RETURNING id`, [ORG_ID,contact,user,hash(randomUUID()),USERS.admin])).rows[0].id;
   await db.query("INSERT INTO app.b026_vendor_accounts(org_id,contact_id,user_id,invite_id) VALUES($1,$2,$3,$4)", [ORG_ID,contact,user,invite]);
   targets.set(contact, await linkContact(contact,user,"vendor"));
+  await db.query("UPDATE contacts SET locale='zh-TW' WHERE id=$1",[contact]);
+  await setPlatform("line_push", {...ON,allowed_contact_ids:[...targets.keys()]});
 }
 
 test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance; status update stays bell-only", async t => {
   // Pin the app origin as CI does not set one; otherwise vendor links fall back to the local http loopback.
-  const priorSite = process.env.CONDOLA_SITE_URL;
-  process.env.CONDOLA_SITE_URL = "https://staging.condola.app";
-  t.after(() => { if (priorSite === undefined) delete process.env.CONDOLA_SITE_URL; else process.env.CONDOLA_SITE_URL = priorSite; });
+  assert.equal(process.env.CONDOLA_SITE_URL, "https://staging.condola.app");
   const flags = ["line_platform","line_push","notification_delivery_v2","line_repair_push","line_dispatch_push",
     "line_tenant_portal","line_vendor_portal","notification_center_v2","handoff_notifications_v3","vendor_account"];
   for (const key of flags) await setPlatform(key, ON);
   await orgFlags(ORG_ID, Object.fromEntries(flags.map(key => [key,true])));
-  const ch = (await db.query("SELECT id,line_provider_id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0];
-  channel=ch.id; provider=ch.line_provider_id;
-  await db.query("SELECT app.b033_liff_configure($1,'local-tenant','local-vendor','local-owner')", [channel]);
-  await db.query("UPDATE line_channels SET login_channel_id='local-login',login_channel_secret_ref='local-ref' WHERE id=$1", [channel]);
-  await db.query("SELECT app.b033_channel_verify($1)", [channel]);
-  await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180)", [channel,ORG_ID]);
+  await useDatabase(db);
+  channel=it.channel; provider=it.provider;
   const other = (await db.query(`SELECT c.id,c.user_id FROM contacts c JOIN lease_parties lp ON lp.org_id=c.org_id AND lp.contact_id=c.id
     WHERE c.org_id=$1 AND c.is_tenant AND c.user_id IS NOT NULL AND c.id<>$2 AND c.user_id<>$3 AND lp.lease_id<>$4 LIMIT 1`,
     [ORG_ID,lease.contact,lease.user,lease.id])).rows[0];
@@ -201,15 +199,15 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
   targets.set(other.id, await linkContact(other.id,other.user_id,"tenant"));
   await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID,lease.id,other.id]);
   targets.set(lease.contact, await linkContact(lease.contact,lease.user,"tenant"));
-  const f=await fixture();
+  const f=await fixture({accept:null});
   await db.query("UPDATE contacts SET locale='zh-TW' WHERE id=ANY($1::uuid[])", [[f.contact,lease.contact,other.id]]);
   await setPlatform("line_push", {...ON,allowed_contact_ids:[...targets.keys()]});
-  const labels=(await db.query(`SELECT o.name company,p.name property,to_char($2::timestamptz AT TIME ZONE p.timezone,'YYYY-MM-DD') date,
+  const labels=(await db.query(`SELECT o.name company,p.name property,to_char($2::timestamptz AT TIME ZONE p.timezone,'FMMM/FMDD') date,to_char($2::timestamptz AT TIME ZONE p.timezone,'FMMonth FMDD') AS day,
     to_char($2::timestamptz AT TIME ZONE p.timezone,'HH24:MI') time FROM organizations o JOIN properties p ON p.org_id=o.id
     WHERE p.id=$1`,[lease.property,T1])).rows[0];
-  const run=async (origin: string | null = "https://example.invalid", mode: "accepted" | "timeout" = "accepted") => {
+  const run=async (origin: string = "https://example.invalid", mode: "accepted" | "timeout" = "accepted") => {
     const transport=createCapturedLineTransport({mode});
-    await runLinePushes({env:ready,transport,resolver,origin:origin ?? undefined});
+    await runLinePushes({env:ready,transport,resolver,origin});
     return transport.calls;
   };
   function expectPush(calls: Awaited<ReturnType<typeof run>>, contact: string, sentence: string, message: string) {
@@ -217,19 +215,21 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     const call=calls[0];
     assert.ok(call.method==="push");
     assert.equal(call.request.to,targets.get(contact)!.to);
-    assert.equal(call.request.messages[0].type,"text");
-    const messageText = (call.request.messages[0] as {text:string}).text;
+    assert.equal(call.request.messages[0].type,"flex");
+    const messageText = pushText(call.request.messages[0]);
     const lastBreak = messageText.lastIndexOf("\n");
     assert.equal(messageText.slice(0,lastBreak), sentence + "\n開啟租多啦");
     assert.match(messageText.slice(lastBreak+1), /^https:\/\//);
   }
-  const prepare = async (opts: Parameters<typeof fixture>[0] = {}) => {
-    const next = await fixture(opts);
-    await db.query("UPDATE contacts SET locale='zh-TW' WHERE id=$1",[next.contact]);
-    await setPlatform("line_push", {...ON,allowed_contact_ids:[...targets.keys()]});
-    return next;
-  };
+  const prepare = (opts: Parameters<typeof fixture>[0] = {}) => fixture({accept:null,...opts});
+  const accept = (next: Fixture) => db.query(`INSERT INTO app.b105_vendor_job_decisions(vendor_job_id,org_id,ticket_id,decision,request_id)
+    SELECT $1,$2,$3,'accepted',$4 WHERE NOT EXISTS(SELECT 1 FROM app.b105_vendor_job_decisions WHERE vendor_job_id=$1)`,[next.job,ORG_ID,next.ticket,randomUUID()]);
+  const delivery = async (kind: string, source: string) => (await db.query(`SELECT d.status,d.reason,d.held_reason FROM app.b120_handoff_deliveries d
+    JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
+    JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+    WHERE e.org_id=$1 AND e.source_id=$2 AND e.kind=$3`,[ORG_ID,source,kind])).rows;
   const propose = async (next: Fixture, start = T1) => {
+    await accept(next);
     const result = await proposeVendorVisit(next.token,{requestId:randomUUID(),start,reason:null});
     assert.equal(result.status,"recorded");
     assert.ok("appointmentId" in result);
@@ -249,23 +249,23 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
   const retire = async (next: Fixture) => {
     await db.query("UPDATE repair_vendor_jobs SET active=false,revoked_at=clock_timestamp() WHERE id=$1",[next.job]);
   };
-  // On the old head the proposal is never admitted, independent of runner behavior.
-  const proposal=await proposeVendorVisit(f.token,{requestId:randomUUID(),start:T1,reason:null});
-  assert.equal(proposal.status,"recorded");
-  assert.ok("appointmentId" in proposal);
-  const appointment=proposal.appointmentId;
-  assert.equal((await db.query("SELECT 1 FROM app.b120_handoff_events WHERE org_id=$1 AND kind='visit_proposed' AND source_id=$2",
-    [ORG_ID,appointment])).rowCount,1,"PLT55_VISIT_PROPOSED_ADMISSION");
-  // Dispatch uses its own flag; the visit question remains pending while its flag is off.
-  await orgFlags(ORG_ID,{line_repair_push:false});
   // Every fixture copies the same UUID-first seed category, which can vary across databases.
   const repairLabel = (await db.query(`SELECT CASE category WHEN 'plumbing' THEN '漏水' WHEN 'electrical' THEN '電力' END AS label
     FROM public.maintenance_tickets WHERE org_id=$1 AND id=$2`, [ORG_ID,f.ticket])).rows[0].label;
+  // Dispatch uses its own flag; the visit question has another one.
+  await orgFlags(ORG_ID,{line_repair_push:false});
   expectPush(await run(),f.contact,`${labels.company}派給你一件維修：${labels.property}・${repairLabel}。`,"dispatch");
   await orgFlags(ORG_ID,{line_repair_push:true});
+  // The tenant says no while the question is open: it ends, and saying yes again doesn't bring it back.
+  const refused=await propose(f,T2);
   await db.query("UPDATE line_account_links SET notification_opt_in=false WHERE org_id=$1 AND contact_id=$2",[ORG_ID,lease.contact]);
   assert.equal((await run()).length,0,"tenant LINE opt-in is required");
-  await db.query("UPDATE line_account_links SET notification_opt_in=true WHERE org_id=$1 AND contact_id=$2",[ORG_ID,lease.contact]);
+  assert.deepEqual(await delivery("visit_proposed",refused),[{status:"suppressed",reason:"turned_off",held_reason:null}]);
+  targets.set(lease.contact, await linkContact(lease.contact,lease.user,"tenant"));
+  assert.equal((await run()).length,0,"a question that has ended isn't sent later");
+  const appointment=await propose(f);
+  assert.equal((await db.query("SELECT 1 FROM app.b120_handoff_events WHERE org_id=$1 AND kind='visit_proposed' AND source_id=$2",
+    [ORG_ID,appointment])).rowCount,1,"PLT55_VISIT_PROPOSED_ADMISSION");
   expectPush(await run(),lease.contact,`${labels.company}安排的師傅希望於 ${labels.date} ${labels.time} 到場處理「${repairLabel}」，請確認是否方便。`,"tenant visit question; other bound tenant receives nothing");
   assert.equal((await run()).length,0,"no duplicate send");
   await db.query("BEGIN");
@@ -281,6 +281,10 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
   await saveRepairRecord(admin,f.ticket,{status:"in_progress",note:"Synthetic status change",internal:false,vendorName:"",
     estimated:"",finalCost:"",costBearer:"undecided",scheduledOn:"",completedOn:"",postExpense:false});
   assert.equal((await run()).length,0,"PLT55 status-only update");
+  // The older repair lane never runs for a 3.0 company, also with every switch on: no LINE message and no Email in its place.
+  assert.equal((await db.query("SELECT app.b038_repair_enabled($1) AS on",[ORG_ID])).rows[0].on,false,"PLT55 status-only update: the lane is off");
+  assert.equal((await db.query("SELECT 1 FROM app.b038_repair_pushes WHERE org_id=$1",[ORG_ID])).rowCount,0,"PLT55 status-only update: nothing is queued");
+  assert.equal((await db.query("SELECT 1 FROM app.b028_delivery_attempts d JOIN public.notifications n ON n.id=d.source_id WHERE d.org_id=$1 AND n.event_type='ticket_status'",[ORG_ID])).rowCount,0,"PLT55 status-only update: no Email");
   await t.test("hub #509: all three repair handoffs reach EN LINE recipients", async () => {
     const next=await prepare();
     await db.query("UPDATE contacts SET locale='en' WHERE id=ANY($1::uuid[])", [[next.contact,lease.contact]]);
@@ -290,8 +294,8 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
       const call=calls[0];
       assert.ok(call.method==="push");
       assert.equal(call.request.to,targets.get(contact)!.to);
-      assert.equal(call.request.messages[0].type,"text");
-      const text=(call.request.messages[0] as {text:string}).text;
+      assert.equal(call.request.messages[0].type,"flex");
+      const text=pushText(call.request.messages[0]);
       const lines=text.split("\n");
       assert.equal(lines.length,3);
       assert.equal(lines[0],sentence);
@@ -301,22 +305,22 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     try {
       await expectEnPush(next.contact,`${labels.company} has assigned you a repair job: ${labels.property} · ${repairLabel}.`);
       const appointmentId=await propose(next);
-      await expectEnPush(lease.contact,`${labels.company}'s technician would like to come on ${labels.date} at ${labels.time} to handle "${repairLabel}". Please confirm whether that works for you.`);
+      await expectEnPush(lease.contact,`${labels.company}'s technician would like to come on ${labels.day} at ${labels.time} to handle "${repairLabel}". Please confirm whether that works for you.`);
       await respond(next,appointmentId,"accepted");
-      await expectEnPush(next.contact,`The arrival time for ${labels.property}, ${labels.date} at ${labels.time}, is confirmed.`);
+      await expectEnPush(next.contact,`The arrival time for ${labels.property}, ${labels.day} at ${labels.time}, is confirmed.`);
       assert.equal((await run()).length,0);
     } finally {
       await db.query("UPDATE contacts SET locale='zh-TW' WHERE id=$1", [lease.contact]);
       await retire(next);
     }
   });
-  await t.test("no origin skips vendor dispatch and logs once", async t => {
+  // Spec-Change: PLT-55 / G4: the link's address comes from the server's own settings. Without it the messages are held back.
+  await t.test("no origin holds vendor dispatch back until there is one", async () => {
     const next=await prepare();
     const second=await prepare();
-    const log=t.mock.method(console,"error", () => {});
-    assert.equal((await run(null)).length,0);
-    assert.deepEqual(log.mock.calls.filter(call => call.arguments[0]==="b120_vendor_push_origin_unset").map(call => call.arguments),
-      [["b120_vendor_push_origin_unset",2]]);
+    await withEnv({CONDOLA_SITE_URL:undefined,CONDOLA_ENV:undefined}, async () => assert.equal((await run()).length,0));
+    for (const job of [next.job,second.job])
+      assert.deepEqual(await delivery("dispatch_assigned",job),[{status:"pending",reason:null,held_reason:"settings"}]);
     assert.equal((await run()).length,2);
     await retire(next);
     await retire(second);
@@ -327,33 +331,15 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     assert.equal((await run()).length,0);
     await retire(next);
   });
-  await t.test("old job shared four days ago is suppressed and settled", async () => {
+  // Spec-Change: PLT-55 / G4: a job message is over 72 hours after sharing was approved.
+  await t.test("old job shared four days ago is over", async () => {
     const next=await prepare({oldDispatch:true,oldSharing:true});
-    // F14: the org probe signals stale work without exposing a sendable claim.
-    const markers=await svc(null,async c=>{
-      await bindFirstReleaseLinePolicy(c);
-      const stale=await c.query("SELECT * FROM app.f14_b120_pending($1,true,100) WHERE stale",[ORG_ID]);
-      // A payment-only pass must leave this dispatch to its own lane.
-      await c.query("SELECT * FROM app.b120_pending_line($1,true,$2,1,$3::jsonb)",
-        [ORG_ID,["payment_confirmed"],JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)]);
-      return stale.rows;
-    });
-    assert.ok(markers.length>0);
-    for(const marker of markers)assert.deepEqual(marker,{claim_id:null,recipient_id:null,kind:null,persona:null,stale:true});
-    assert.deepEqual((await db.query(`SELECT d.status,d.attempted_at FROM app.b120_handoff_deliveries d
-      JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
-      JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
-      WHERE e.org_id=$1 AND e.source_id=$2 AND e.kind='dispatch_assigned'`,[ORG_ID,next.job])).rows,
-      [{status:"pending",attempted_at:null}]);
     assert.equal((await run()).length,0);
-    const delivery=(await db.query(`SELECT d.status,d.reason FROM app.b120_handoff_deliveries d
-      JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
-      JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
-      WHERE e.source_id=$1 AND e.kind='dispatch_assigned'`,[next.job])).rows[0];
-    assert.deepEqual(delivery,{status:"suppressed",reason:"repair_handoff_stale"});
+    assert.deepEqual(await delivery("dispatch_assigned",next.job),[{status:"withheld",reason:"line_not_sent",held_reason:null}]);
+    assert.equal((await run()).length,0);
     await retire(next);
   });
-  await t.test("F14 respects the personal action switch before settling a stale dispatch", async () => {
+  await t.test("the personal action switch counts before the time of a dispatch", async () => {
     const next=await prepare({oldDispatch:true,oldSharing:true});
     await db.query(`INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_action)
       VALUES($1,'vendor',$2,false)`,[ORG_ID,next.contact]);
@@ -362,14 +348,14 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
       JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
       JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
       WHERE e.org_id=$1 AND e.source_id=$2 AND e.kind='dispatch_assigned'`,[ORG_ID,next.job])).rows,
-      [{status:"suppressed",reason:"suppressed_by_preference"}]);
+      [{status:"suppressed",reason:"turned_off"}]);
     await retire(next);
   });
   await t.test("declined and reassigned jobs cannot dispatch", async () => {
     const declined=await prepare({accept:"declined"});
     assert.equal((await run()).length,0);
     await retire(declined);
-    const proxy=await prepare({accept:null});
+    const proxy=await prepare();
     const event=(await db.query(`INSERT INTO app.b119_vendor_acceptance_events
       (org_id,ticket_id,vendor_job_id,vendor_contact_id,kind,actor_user_id,source,request_id)
       VALUES($1,$2,$3,$4,'staff_proxy_accepted',$5,'phone',$6) RETURNING id`,
@@ -386,8 +372,6 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     await retire(reassigned);
     const replacementContact=await vendorContact();
     await bindVendor(replacementContact);
-    await db.query("UPDATE contacts SET locale='zh-TW' WHERE id=$1",[replacementContact]);
-    await setPlatform("line_push", {...ON,allowed_contact_ids:[...targets.keys()]});
     await db.query("UPDATE maintenance_tickets SET assigned_vendor_contact_id=$2 WHERE id=$1",[reassigned.ticket,replacementContact]);
     const replacementJob=randomUUID(), token=newVendorToken();
     await db.query(`INSERT INTO public.repair_vendor_jobs
@@ -406,6 +390,8 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     // An ambiguous provider timeout is retryable with the same LINE key.
     const failed=await run("https://example.invalid","timeout");
     assert.equal(failed.length,1);
+    assert.equal((await run()).length,0,"asked again after about 15 minutes");
+    await age({source:next.job},"16 minutes");
     const retried=await run();
     expectPush(retried,next.contact,`${labels.company}派給你一件維修：${labels.property}・${repairLabel}。`,"eventual dispatch");
     assert.ok(failed[0].method==="push" && retried[0].method==="push");
@@ -420,9 +406,31 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     assert.deepEqual(deliveries,[{status:"sent",reservation_status:"settled",attempt_count:2}]);
     await retire(next);
   });
+  // Spec-Change: PLT-55 / G4: the answer itself ends the question, also after an unclear LINE answer. Nothing is left to settle by hand.
+  await t.test("TEN-56 H2 accepted question after captured timeout ends with the answer", async () => {
+    const next=await prepare();
+    assert.equal((await run()).length,1);
+    const appointment=await propose(next);
+    const calls=await run("https://example.invalid","timeout");
+    assert.ok(calls.length===1 && calls[0].method==="push");
+    const claim=calls[0].request.headers["X-Line-Retry-Key"];
+    const state=async()=> (await db.query(`SELECT d.status,r.status reservation,x.status delivery,
+      app.b120_authorized(d.org_id,d.recipient_id,true) authorized FROM app.b120_handoff_deliveries d
+      JOIN app.b033_push_reservations r USING(org_id,claim_id) JOIN public.deliveries x ON x.org_id=r.org_id AND x.b033_claim_id=r.claim_id
+      WHERE d.org_id=$1 AND d.claim_id=$2 AND x.channel='line'`,[ORG_ID,claim])).rows;
+    assert.deepEqual(await state(),[{status:"pending",reservation:"unknown",delivery:"queued",authorized:true}]);
+    await respond(next,appointment,"accepted");
+    const ended=[{status:"suppressed",reservation:"expired",delivery:"failed",authorized:false}];
+    assert.deepEqual(await state(),ended);
+    await age({source:appointment},"16 minutes");
+    assert.ok(!(await run()).some(call => call.method==="push" && call.request.headers["X-Line-Retry-Key"]===claim),"the question isn't repeated");
+    assert.deepEqual(await state(),ended);
+    await retire(next);
+  });
   await t.test("a refused expired proposal leaves no handoff event", async subtest => {
     const next=await prepare();
     assert.equal((await run()).length,1);
+    await accept(next);
     const events=async()=>(await db.query("SELECT count(*)::int n FROM app.b120_handoff_events WHERE org_id=$1 AND kind='visit_proposed'",[ORG_ID])).rows[0].n as number;
     const before=await events();
     const clock=subtest.mock.method(Date,"now",()=>Date.parse(T1));
@@ -452,7 +460,7 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     const second=await propose(next,T2);
     const calls=await run();
     assert.equal(calls.length,1);
-    const local=(await db.query("SELECT to_char($1::timestamptz AT TIME ZONE timezone,'YYYY-MM-DD HH24:MI') AS time FROM properties WHERE id=$2",[T2,lease.property])).rows[0].time;
+    const local=(await db.query("SELECT to_char($1::timestamptz AT TIME ZONE timezone,'FMMM/FMDD HH24:MI') AS time FROM properties WHERE id=$2",[T2,lease.property])).rows[0].time;
     expectPush(calls,lease.contact,`${labels.company}安排的師傅希望於 ${local} 到場處理「${repairLabel}」，請確認是否方便。`,"latest proposal only");
     await respond(next,second,"accepted");
     await respond(next,second,"change_requested");
@@ -482,14 +490,17 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')",[ORG_ID,replacement,contact]);
     return replacement;
   }
-  await t.test("ended lease renewed by the reporter still receives the question", async () => {
+  // Spec-Change: PLT-55 / G4: a repair stays on the lease it was reported on, and no page shows a repair of a lease that has ended. So
+  // the button would lead nowhere: the reporter, who still lives there, gets no message, and staff read that it wasn't sent.
+  await t.test("ended lease renewed by the reporter: no page shows the repair, so no question goes out and it is written as not sent", async () => {
     const next=await prepare();
     assert.equal((await run()).length,1);
-    await propose(next);
+    const appointmentId=await propose(next);
     await db.query("UPDATE leases SET status='ended' WHERE id=$1",[lease.id]);
     const replacement=await replaceLease(lease.contact);
-    expectPush(await run(),lease.contact,`${labels.company}安排的師傅希望於 ${labels.date} ${labels.time} 到場處理「${repairLabel}」，請確認是否方便。`,"reporter on current lease");
+    assert.equal((await db.query("SELECT app.b088_lives_there($1,$2,$3) AS yes",[ORG_ID,lease.id,lease.contact])).rows[0].yes,true,"reporter on current lease");
     assert.equal((await run()).length,0);
+    assert.deepEqual(await delivery("visit_proposed",appointmentId),[{status:"withheld",reason:"line_not_sent",held_reason:null}]);
     await retire(next);
     await db.query("UPDATE leases SET status='ended' WHERE id=$1",[replacement]);
     await db.query("UPDATE leases SET status='active' WHERE id=$1",[lease.id]);
@@ -552,7 +563,11 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
       assert.equal((await run()).length,0,"newer lease alone excludes both recipients");
       await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')",
         [ORG_ID,replacement,lease.contact]);
-      expectPush(await run(),lease.contact,`${labels.company}安排的師傅希望於 ${labels.date} ${labels.time} 到場處理「${repairLabel}」，請確認是否方便。`,"reporter included on the newer overlapping lease");
+      // Spec-Change: PLT-55 / G4: a message that has ended stays over. The next question goes to the reporter again.
+      assert.equal((await run()).length,0,"a question that has ended isn't sent later");
+      await propose(next,T2);
+      const local=(await db.query("SELECT to_char($1::timestamptz AT TIME ZONE timezone,'FMMM/FMDD HH24:MI') AS time FROM properties WHERE id=$2",[T2,lease.property])).rows[0].time;
+      expectPush(await run(),lease.contact,`${labels.company}安排的師傅希望於 ${local} 到場處理「${repairLabel}」，請確認是否方便。`,"reporter included on the newer overlapping lease");
       assert.equal((await run()).length,0,"no duplicate send");
     } finally {
       // The overlap is the final fixture; the cloned database is cleaned up in test.after.

@@ -5,11 +5,13 @@ import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { one, tx } from "./db";
 import { FlowError, sqlStateForLog } from "./errors";
+import { leaseLastDaySql } from "./lease-last-day";
 import { depositExceedsCap } from "./lease-rules";
 import {
   IMPORT_DRY_BATCH,
   IMPORT_FIELD_MAX,
   IMPORT_MAX_ROWS,
+  IMPORT_NOTICE,
   IMPORT_PREVIEW_BATCH,
   addOwner,
   addressKey,
@@ -159,7 +161,7 @@ function previewIssues(plans: RowPlan[]) {
   const issues: ImportIssue[] = [];
   for (const plan of plans) {
     for (const issue of plan.issues) {
-      if (issue.severity === "error" || issue.key === "im_row_exists") issues.push(issue);
+      if (issue.severity === "error" || issue.key === "im_row_exists" || issue.key === IMPORT_NOTICE) issues.push(issue);
     }
   }
   return issues;
@@ -309,6 +311,7 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
     );
     for (const property of properties.rows) {
       const saved = { id: property.id, addressKey: property.address_key || addressKey(property.address_display ?? "") };
+      index.propertyNames.set(property.id, property.name);
       const other = index.properties.get(property.name);
       if (other) index.namesakes.set(property.name, [...(index.namesakes.get(property.name) ?? [other]), saved]);
       else index.properties.set(property.name, saved);
@@ -321,6 +324,7 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
       id: string;
       property_id: string;
       label: string;
+      property_name: string;
       archived: boolean;
       rental_mode: string;
       address_key: string;
@@ -328,7 +332,7 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
     }>(
       `SELECT u.id::text, u.property_id::text, u.label, u.archived_at IS NOT NULL AS archived, u.rental_mode::text AS rental_mode,
               coalesce(u.import_address_key, p.address_key, '') AS address_key,
-              p.address_display
+              p.address_display, p.name AS property_name
          FROM units u
          JOIN properties p ON p.id = u.property_id
         WHERE u.org_id = $1 AND u.archived_at IS NULL AND p.archived_at IS NULL
@@ -336,7 +340,7 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
        UNION
        SELECT u.id::text, u.property_id::text, u.label, u.archived_at IS NOT NULL AS archived, u.rental_mode::text AS rental_mode,
               coalesce(u.import_address_key, p.address_key, '') AS address_key,
-              p.address_display
+              p.address_display, p.name AS property_name
          FROM units u
          JOIN properties p ON p.id = u.property_id
         WHERE u.org_id = $1 AND u.archived_at IS NULL AND p.archived_at IS NULL
@@ -344,11 +348,12 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
        UNION
        SELECT u.id::text, u.property_id::text, u.label, u.archived_at IS NOT NULL AS archived, u.rental_mode::text AS rental_mode,
               coalesce(u.import_address_key, p.address_key, '') AS address_key,
-              p.address_display
+              p.address_display, p.name AS property_name
          FROM units u
          JOIN properties p ON p.id = u.property_id
         WHERE u.org_id = $1 AND p.archived_at IS NULL
-          AND p.name = ANY($3::text[])`,
+          AND p.name = ANY($3::text[])
+        ORDER BY 1`,
       [orgId, keys, names],
     );
     for (const unit of units.rows) {
@@ -356,9 +361,10 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
         index.archived.add(`${unit.property_id}\n${unit.label}`);
         continue;
       }
-      const known = { id: unit.id, propertyId: unit.property_id, mode: unit.rental_mode === "by_room" ? "room" as const : "whole_unit" as const };
-      index.unitsByLabel.set(unitLabelKey(unit.property_id, unit.label), known);
+      index.propertyNames.set(unit.property_id, unit.property_name);
       const key = unit.address_key || addressKey(unit.address_display ?? "");
+      const known = { id: unit.id, propertyId: unit.property_id, mode: unit.rental_mode === "by_room" ? "room" as const : "whole_unit" as const, addressKey: key };
+      index.unitsByLabel.set(unitLabelKey(unit.property_id, unit.label), known);
       if (key) index.units.set(`${key}\n${unit.label.normalize("NFKC").trim()}`, known);
     }
   }
@@ -379,6 +385,7 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
       target_unit: string | null;
       start: string;
       end: string;
+      last_day: string | null;
       phone: string | null;
       tenant_id: string;
       rent: string;
@@ -387,6 +394,7 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
     }>(
       `SELECT l.unit_id::text, r.label AS room_label, l.target_unit_id::text AS target_unit,
               l.start_date::text AS start, coalesce(l.end_date::text, '9999-12-31') AS end,
+              CASE WHEN l.moved_out_on < coalesce(l.end_date, 'infinity') THEN ${leaseLastDaySql("l")} END::text AS last_day,
               c.phone_e164 AS phone, lp.contact_id::text AS tenant_id,
               l.rent_amount_minor::text AS rent, l.deposit_amount_minor::text AS deposit, l.due_day
          FROM leases l
@@ -402,6 +410,7 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
         spaceKey: lease.room_label ? `room:${lease.unit_id}:${lease.room_label}` : `unit:${lease.target_unit ?? lease.unit_id}`,
         start: isoDate(lease.start),
         end: isoDate(lease.end),
+        ...(lease.last_day ? { lastDay: isoDate(lease.last_day) } : {}),
         phone: lease.phone,
         idHash: null,
         tenantId: lease.tenant_id,
@@ -917,14 +926,14 @@ async function upsertListingGroup(client: Client, orgId: string, plans: RowPlan[
   await client.query(
     `INSERT INTO listing_terms (
        org_id, unit_id, room_id, tenant_name, tenant_phone, tenant_email, lease_start, lease_end,
-       deposit_minor, rent_due_day, deposit_cap_reason, opening_arrears_minor
+       deposit_minor, rent_due_day, deposit_cap_reason
      )
      SELECT $1, NULLIF(t.unit_id, '')::uuid, NULLIF(t.room_id, '')::uuid, NULLIF(t.tenant_name, ''), NULLIF(t.phone, ''),
             NULLIF(t.email, ''), NULLIF(t.lease_start, '')::date, NULLIF(t.lease_end, '')::date,
-            NULLIF(t.deposit, '')::bigint, NULLIF(t.due_day, '')::smallint, NULLIF(t.reason, ''), t.opening
+            NULLIF(t.deposit, '')::bigint, NULLIF(t.due_day, '')::smallint, NULLIF(t.reason, '')
        FROM unnest(
-         $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::bigint[]
-       ) AS t(unit_id, room_id, tenant_name, phone, email, lease_start, lease_end, deposit, due_day, reason, opening)
+         $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[]
+       ) AS t(unit_id, room_id, tenant_name, phone, email, lease_start, lease_end, deposit, due_day, reason)
      ON CONFLICT ${conflict}
      DO UPDATE SET
        tenant_name = EXCLUDED.tenant_name,
@@ -935,7 +944,6 @@ async function upsertListingGroup(client: Client, orgId: string, plans: RowPlan[
        deposit_minor = EXCLUDED.deposit_minor,
        rent_due_day = EXCLUDED.rent_due_day,
        deposit_cap_reason = EXCLUDED.deposit_cap_reason,
-       opening_arrears_minor = EXCLUDED.opening_arrears_minor,
        updated_at = now()`,
     [
       orgId,
@@ -949,7 +957,6 @@ async function upsertListingGroup(client: Client, orgId: string, plans: RowPlan[
       plans.map((plan) => (plan.row.lease ? String(plan.row.depositMinor) : "")),
       plans.map((plan) => (plan.row.dueDay === null ? "" : String(plan.row.dueDay))),
       plans.map((plan) => plan.row.depositReason ?? ""),
-      plans.map((plan) => plan.row.openingMinor),
     ],
   );
 }

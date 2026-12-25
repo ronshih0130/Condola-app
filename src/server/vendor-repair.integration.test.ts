@@ -10,16 +10,16 @@ import { loadIncomeExpense } from "./income-expense";
 import { PHOTO_BUCKET, PHOTO_LIMIT, ticketPhotoPath } from "./repair-rules";
 import { issueVendorUploadGrant } from "./ticket-photos";
 import type { Session } from "./types";
+import { confirmCost } from "./confirm-cost-fixture";
 import {
   __setVendorLinkKillSwitchForTests,
   addVendor,
   approveVendorSharing,
-  confirmVendorCost,
   confirmVendorPhoto,
   dispatchVendor,
-  findVendorPhoto,
   loadVendorDispatch,
   loadVendorJob,
+  streamVendorPhoto,
   revokeVendorJob,
   submitVendorReport,
 } from "./vendor-repair";
@@ -214,6 +214,39 @@ describe("vendor repair dispatch", { concurrency: false }, () => {
     }
   });
 
+  test("Design 2026-12-24: the form to share starts with what staff shared last, never with the tenant's words", async () => {
+    const title = `repair-share-again-${randomUUID()}`, admin = staff(USERS.admin, "admin"), lease = await leaseFor(USERS.tenant2), names = [`${title}-first`, `${title}-next`];
+    const saved = await svc(null, c => c.query("SELECT feature_flags::text FROM organizations WHERE id = $1", [ORG]));
+    try {
+      __setVendorLinkKillSwitchForTests(true);
+      await svc(null, c => c.query(`UPDATE organizations SET feature_flags = feature_flags ||
+        '{"brand_v2":true,"brand_v3":true,"vendor_link":true,"vendor_dispatch":true}'::jsonb WHERE id = $1`, [ORG]));
+      const make = () => createTicket(tenant(USERS.tenant2), { leaseId: lease.id, category: "plumbing", title, description: "Tenant words, call 0900" });
+      const ticketId = await make(), other = await make();
+      const offered = async (id = ticketId) => (await loadVendorDispatch(admin, id, ORIGIN))?.job?.sharing?.description;
+      const send = async (id: string, name: string) => {
+        const vendorId = await addVendor(admin, id, { name, phone: "0912000333", trade: "water" });
+        return (await dispatchVendor(admin, id, { vendorId, vendorName: "", vendorPhone: "", contactWindow: "Monday" }, ORIGIN)).jobId;
+      };
+      const first = await send(ticketId, names[0]);
+      assert.equal(await offered(), undefined, "nothing was shared yet");
+      await approveVendorSharing(admin, ticketId, first, { description: "Staff words", attachmentIds: [] });
+      await approveVendorSharing(admin, ticketId, first, { description: "Staff words, corrected", attachmentIds: [] });
+      assert.equal(await offered(), "Staff words, corrected");
+      await revokeVendorJob(admin, ticketId, first);
+      await send(ticketId, names[1]);
+      const again = (await loadVendorDispatch(admin, ticketId, ORIGIN))?.job?.sharing;
+      assert.deepEqual([again?.approved, again?.description], [false, "Staff words, corrected"], "offered again, and not shared until staff confirm it");
+      await send(other, names[1]);
+      assert.equal(await offered(other), undefined, "another repair has its own");
+    } finally {
+      __setVendorLinkKillSwitchForTests(null);
+      await svc(null, c => c.query("UPDATE organizations SET feature_flags = $2::jsonb WHERE id = $1", [ORG, saved.rows[0].feature_flags]));
+      await cleanup(title);
+      await svc(null, c => c.query("DELETE FROM contacts WHERE org_id = $1 AND display_name = ANY($2::text[])", [ORG, names]));
+    }
+  });
+
   test("permissions, expiry, revocation, and the owner expense", async () => {
     const title = `師傅派工${Date.now()}`;
     const wang = await leaseFor(USERS.tenant2);
@@ -259,16 +292,16 @@ describe("vendor repair dispatch", { concurrency: false }, () => {
       assert.equal(readOnly?.job?.linkOpen, false);
       assert.equal(JSON.stringify(readOnly).includes(token), false);
       const editable = await loadVendorDispatch(admin, ticketId, ORIGIN);
-      assert.equal(editable?.job?.link, issued.url);
-      assert.equal(editable?.job?.linkOpen, true);
+      // Spec-Change: MGT-184-AC8, without vendor_link staff get no link; the job is open and says that the vendor can't open it.
+      assert.deepEqual([editable?.job?.link, editable?.job?.linkOpen, editable?.job?.unreachable], ["", true, true]);
+      assert.equal(JSON.stringify(editable).includes(token), false);
       await assert.rejects(
         () => dispatchVendor(accountant, ticketId, { vendorName: "陳水電", vendorPhone: "0912000111", contactWindow: "週三" }, ORIGIN),
         (error: unknown) => error instanceof FlowError && error.key === "errors.forbidden",
       );
       const page = await loadVendorJob(token);
-      assert.equal(page?.title, title);
-      assert.equal(page?.window, "週三 14:00-17:00");
-      assert.match(page?.address ?? "", /\S/);
+      // Spec-Change: VEN-01, without vendor_link the open link is the waiting page and shows nothing of the repair.
+      assert.deepEqual([page?.title, page?.window, page?.address, page?.vendorLink?.sharingApproved], ["", "", "", false]);
       assert.equal(page?.reported, false);
 
       const own = await tx(USERS.admin, (client) =>
@@ -355,19 +388,20 @@ describe("vendor repair dispatch", { concurrency: false }, () => {
           [ORG, ticketId, fileId, internalId, otherTicket, otherFile],
         );
       });
-      const visible = await findVendorPhoto(token, (
+      // Spec-Change: VEN-01, nothing is shared here, so no photo is delivered by address.
+      const ordinary = (
         await svc(null, (client) => client.query<{ id: string }>(`SELECT id::text FROM ticket_attachments WHERE file_id = $1`, [fileId]))
-      ).rows[0].id);
-      assert.equal(visible?.path, path);
+      ).rows[0].id;
+      assert.equal(await streamVendorPhoto(token, ordinary), null);
       const internalAttachment = (
         await svc(null, (client) => client.query<{ id: string }>(`SELECT id::text FROM ticket_attachments WHERE file_id = $1`, [internalId]))
       ).rows[0].id;
       const otherAttachment = (
         await svc(null, (client) => client.query<{ id: string }>(`SELECT id::text FROM ticket_attachments WHERE file_id = $1`, [otherFile]))
       ).rows[0].id;
-      assert.equal(await findVendorPhoto(token, internalAttachment), null);
-      assert.equal(await findVendorPhoto(token, otherAttachment), null);
-      assert.equal(await findVendorPhoto("not-a-token", visible?.path ? (await svc(null, (client) => client.query<{ id: string }>(`SELECT id::text FROM ticket_attachments WHERE file_id = $1`, [fileId]))).rows[0].id : ""), null);
+      assert.equal(await streamVendorPhoto(token, internalAttachment), null);
+      assert.equal(await streamVendorPhoto(token, otherAttachment), null);
+      assert.equal(await streamVendorPhoto("not-a-token", ordinary), null);
       assert.equal(await loadVendorJob("not-a-token"), null);
 
       await svc(null, async (client) => {
@@ -527,7 +561,7 @@ describe("vendor repair dispatch", { concurrency: false }, () => {
       await assert.rejects(() => submitVendorReport(token, { done: true, cost: "2400" }), (error: unknown) => {
         return error instanceof FlowError && error.key === "errors.notFound";
       });
-      assert.equal(await findVendorPhoto(token, (await svc(null, (client) => client.query<{ id: string }>(`SELECT id::text FROM ticket_attachments WHERE file_id = $1`, [fileId]))).rows[0].id), null);
+      assert.equal(await streamVendorPhoto(token, (await svc(null, (client) => client.query<{ id: string }>(`SELECT id::text FROM ticket_attachments WHERE file_id = $1`, [fileId]))).rows[0].id), null);
 
       const again = await dispatchVendor(admin, ticketId, {
         vendorName: "陳水電",
@@ -544,10 +578,10 @@ describe("vendor repair dispatch", { concurrency: false }, () => {
         client.query<{ cost: string }>(`SELECT reported_cost_minor::text AS cost FROM repair_vendor_jobs WHERE id = $1`, [again.jobId]),
       );
       assert.equal(costRow.rows[0].cost, "240000");
-      await assert.rejects(() => confirmVendorCost(maintenance, ticketId, again.jobId), (error: unknown) => {
+      await assert.rejects(() => confirmCost(maintenance, ticketId, again.jobId), (error: unknown) => {
         return error instanceof FlowError && error.key === "errors.forbidden";
       });
-      await assert.rejects(() => confirmVendorCost(coast, ticketId, again.jobId), (error: unknown) => {
+      await assert.rejects(() => confirmCost(coast, ticketId, again.jobId), (error: unknown) => {
         return error instanceof FlowError && error.key === "errors.notFound";
       });
 
@@ -557,7 +591,7 @@ describe("vendor repair dispatch", { concurrency: false }, () => {
           [ticketId],
         ),
       );
-      await confirmVendorCost(admin, ticketId, again.jobId);
+      await confirmCost(admin, ticketId, again.jobId);
       const expense = await tx(USERS.admin, (client) =>
         client.query<{
           status: string;

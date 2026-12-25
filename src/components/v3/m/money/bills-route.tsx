@@ -6,9 +6,11 @@ import { generateBillsAction } from "../../../../server/b169-actions";
 import { billPostingEnabledForOrg, billsView, readBillPreview } from "../../../../server/b169-bills";
 import { moveOutDateOffered } from "../../../../server/move-out-date";
 import { BILLS_PATH, billsHref, validBillMonth } from "../../../../server/b169-paths";
+import { taipeiToday } from "../../../../server/money";
 import { can } from "../../../../server/perms";
+import { logServerError } from "../../../../server/errors";
 import type { Session } from "../../../../server/types";
-import { fullBillEnabledForOrg, fullBillView, readFullBillPreview } from "../../../../server/j32-full-bill-preview";
+import { fullBillReadForOrg, fullBillView, readFullBillPreview } from "../../../../server/j32-full-bill-preview";
 import { BillsFailed, BillsLoading, BillsPage } from "./bills";
 import { FullBillsPage } from "./full-bills";
 
@@ -27,9 +29,15 @@ export function BillsRoute({ session, month }: { session: Session; month?: strin
 }
 
 export async function BillsBody({ session, month }: { session: Session; month?: string }) {
-  // J3 step 2 S1 UI: with full_bill_v1 ON the page is the complete bill (R36), with the S2 writer when posting is also ON. OFF, or a
-  // failed flag lookup, keeps the rent-only pilot exactly as before.
-  if (await fullBillEnabledForOrg(session.orgId)) return <FullBillsBody session={session} month={month} />;
+  // J3 step 2 S1 UI: with full_bill_v1 ON the page is the complete bill (R36), with the S2 writer when posting is also ON. OFF
+  // keeps the rent-only pilot exactly as before. A failed flag lookup is a read failure: the pilot shows other amounts.
+  let full: boolean;
+  try { full = await fullBillReadForOrg(session.orgId); }
+  catch (error) {
+    logServerError("j32_full_bill_flag", error);
+    return <BillsFailed locale={session.locale} retryHref={month ? billsHref(month) : BILLS_PATH} />;
+  }
+  if (full) return <FullBillsBody session={session} month={month} />;
   const preview = await readBillPreview(session, month);
   if (preview.state === "forbidden") redirect("/m/noperm?need=stmt.generate");
   if (preview.state !== "ready") return <BillsFailed locale={session.locale} retryHref={month ? billsHref(month) : BILLS_PATH} />;
@@ -37,7 +45,7 @@ export async function BillsBody({ session, month }: { session: Session; month?: 
   // R1-BILL empty frame: 「補上租約」 for admins only (Ron 2026-11-30).
   const addLease = session.kind === "staff" && (session.customRole?.nativeRole ?? session.role) === "admin" && can(session, "leases.edit");
   // #332: a fresh visit starts from the authoritative preview, never a prior redirect query.
-  return <BillsPage key={`${session.orgId}:${preview.month}`} view={billsView(preview, false)} locale={session.locale} posting={posting} action={generateBillsAction} addLease={addLease} />;
+  return <BillsPage key={`${session.orgId}:${preview.month}`} view={billsView(preview, false)} locale={session.locale} posting={posting} action={generateBillsAction} addLease={addLease} current={taipeiToday().slice(0, 7)} />;
 }
 
 async function FullBillsBody({ session, month }: { session: Session; month?: string }) {
@@ -47,5 +55,5 @@ async function FullBillsBody({ session, month }: { session: Session; month?: str
   const addLease = session.kind === "staff" && (session.customRole?.nativeRole ?? session.role) === "admin" && can(session, "leases.edit");
   const moveOut = await moveOutDateOffered(session);
   const posting = await billPostingEnabledForOrg(session.orgId);
-  return <FullBillsPage key={`${session.orgId}:${preview.month}`} view={fullBillView(preview)} locale={session.locale} addLease={addLease} moveOut={moveOut} action={posting ? generateFullBillsAction : undefined} />;
+  return <FullBillsPage key={`${session.orgId}:${preview.month}`} view={fullBillView(preview)} locale={session.locale} addLease={addLease} mayCorrect={can(session, "leases.edit")} current={taipeiToday().slice(0, 7)} moveOut={moveOut} action={posting ? generateFullBillsAction : undefined} />;
 }

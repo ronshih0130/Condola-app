@@ -1,10 +1,15 @@
 import { svc } from "./db";
 import { brandV3EnabledForOrg } from "./brand-v3";
+import { brandV4EnabledForOrg } from "./brand-v4";
 import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
 
 export type VendorTokenBrand = { name: string; company: string; property: string; status: string;
   /** Vendor accounts are on for this company. Off: the link has no tabs (MGT-206-AC5). */
-  accounts: boolean };
+  accounts: boolean;
+  /** VEN-33-AC4: false while the company has no vendor workbench. Then there is nothing for the tabs to open. */
+  workbench?: boolean;
+  /** Looks only, on top of brand_v3: the company that sent the link has the 4.0 look. Absent: 3.0. */
+  brandV4?: true };
 
 /** Independently admits the bearer via app.open_vendor_job. No member session or list reader. */
 export async function vendorTokenBrand(token: string, sharingApproved: boolean, requireVendorAccounts = false): Promise<VendorTokenBrand | null> {
@@ -23,7 +28,8 @@ export async function vendorTokenBrand(token: string, sharingApproved: boolean, 
       const context = await client.query<VendorTokenBrand>(
         `SELECT j.vendor_name AS name, o.name AS company,
                 CASE WHEN $5::boolean THEN p.name ELSE '' END AS property, t.status::text AS status,
-                app.b026_accounts_enabled(j.org_id) AS accounts
+                app.b026_accounts_enabled(j.org_id) AS accounts,
+                o.feature_flags->'vendor_workbench' IS NOT DISTINCT FROM 'true'::jsonb AS workbench
            FROM app.open_vendor_job($1) j
            JOIN organizations o ON o.id = j.org_id
            JOIN maintenance_tickets t ON t.id = j.ticket_id AND t.org_id = j.org_id
@@ -32,7 +38,9 @@ export async function vendorTokenBrand(token: string, sharingApproved: boolean, 
           ${requireVendorAccounts ? "AND app.b026_accounts_enabled(j.org_id)" : ""}`,
         [hash, job.job_id, job.org_id, job.ticket_id, sharingApproved],
       );
-      return context.rows[0] ?? null;
+      const found = context.rows[0];
+      if (!found) return null;
+      return await brandV4EnabledForOrg(job.org_id) ? { ...found, brandV4: true as const } : found;
     });
   } catch {
     // Presentation failure retains the admitted legacy page, like other v3 page flags.

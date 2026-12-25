@@ -9,7 +9,7 @@ import { contractVersionDigest } from "./document";
 import { emailCode, matchesEmailCode } from "./email";
 import { signaturePng } from "./evidence";
 import { EsignRepo, type Connection, type TransactionRunner } from "./repo";
-import { lockSigningCase, lockSigningLeaseForCreate, SigningAdmissionDenied } from "./lock";
+import { lockSigningCase, lockSigningLeaseForCreate, signerFitsSql, signerReadsSql, SigningAdmissionDenied } from "./lock";
 import { recordContentOpen, recordReviewDelivery, requireReviewDelivery } from "./review";
 import { auditView, replacementLine, type Version, type Stroke, type AuditEvent } from "./rules";
 import { generateContractPdf, stampSignature } from "./stamp";
@@ -51,6 +51,11 @@ type Dependencies = {
   secret?: string;
   now?: () => Date;
 };
+
+/** A signer of the version being replaced can't sign today. Names the lease, so that staff return to its page. */
+export class SignersChanged extends EsignDenied {
+  constructor(readonly leaseId: string) { super("Linked signers required"); }
+}
 
 function ensure(value: unknown, message = "Unavailable"): asserts value {
   if (!value) throw new EsignDenied(message);
@@ -96,14 +101,16 @@ export class EsignFlow {
   }
   private async candidates(c: Connection, session: Session, leaseId: string) {
     const rows = await c.query<Candidate>(
-      `SELECT DISTINCT c.user_id::text AS id, c.display_name AS name, c.email::text AS email, 'tenant'::text AS role
-       FROM lease_parties lp JOIN contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id
-       WHERE lp.lease_id=$1 AND lp.org_id=$2 AND c.user_id IS NOT NULL AND c.archived_at IS NULL
-       UNION
-       SELECT DISTINCT c.user_id::text, c.display_name, c.email::text, 'owner'::text
-       FROM leases l JOIN property_owners po ON po.property_id=l.property_id AND po.org_id=l.org_id
-       JOIN contacts c ON c.id=po.owner_contact_id AND c.org_id=po.org_id
-       WHERE l.id=$1 AND l.org_id=$2 AND c.user_id IS NOT NULL AND c.archived_at IS NULL`,
+      `SELECT DISTINCT p.id::text AS id, p.name, p.email, p.role FROM (
+         SELECT lp.org_id AS org, lp.lease_id AS lease, c.id::text AS contact, c.user_id AS id, c.display_name AS name, c.email::text AS email, 'tenant'::text AS role
+         FROM lease_parties lp JOIN contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id
+         WHERE lp.lease_id=$1 AND lp.org_id=$2 AND c.user_id IS NOT NULL
+         UNION ALL
+         SELECT l.org_id, l.id, c.id::text, c.user_id, c.display_name, c.email::text, 'owner'::text
+         FROM leases l JOIN property_owners po ON po.property_id=l.property_id AND po.org_id=l.org_id
+         JOIN contacts c ON c.id=po.owner_contact_id AND c.org_id=po.org_id
+         WHERE l.id=$1 AND l.org_id=$2 AND c.user_id IS NOT NULL) p
+       WHERE ${signerFitsSql("choice")}`,
       [leaseId, session.orgId],
     );
     return rows.rows.filter((r) => r.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(r.email));
@@ -290,6 +297,11 @@ export class EsignFlow {
           break;
         case "replace": {
           await this.company(c, session);
+          // The new version goes to the signers of this one, so each of them can still sign.
+          const signers = await c.query<{ fits: boolean }>(
+            `SELECT ${signerFitsSql("signer")} AS fits FROM esign_signers s JOIN esign_versions v ON v.id=s.version_id
+             JOIN esign_cases e ON e.id=v.case_id WHERE v.id=$1 AND e.id=$2`, [versionId, caseId]);
+          if (!signers.rows.length || !signers.rows.every((s) => s.fits)) throw new SignersChanged(loaded.leaseId);
           ensure(typeof command.body === "string" && command.body.trim().length > 0 && command.body.length <= 50000);
           let body = command.body;
           const effectiveId = loaded.state.effect === "effective" ? versionId : loaded.state.supersedes_version_id;
@@ -360,14 +372,18 @@ export class EsignFlow {
          WHERE e.lease_id=$1 AND e.org_id=$2 AND ($3::boolean OR EXISTS (
            SELECT 1 FROM esign_versions v JOIN esign_signers s ON s.version_id=v.id
            WHERE v.case_id=e.id AND s.id=$4 AND s.party_role=$5
-             AND NOT app.plt77_lease_lost(e.org_id,e.lease_id,s.id,s.party_role))) ORDER BY e.created_at`,
+             AND ${signerReadsSql("e")})) ORDER BY e.created_at`,
         [leaseId, session.orgId, management(session), session.userId, session.kind],
       );
       if (!management(session) && !cases.rowCount) throw new EsignDenied("No signing case");
       const versions: VersionView[] = [];
       for (const item of cases.rows) {
         const rows = await c.query<{ state: Version; pdf_bytes: Buffer; replacement_text: string | null }>(
-          "SELECT state,pdf_bytes,replacement_text FROM esign_versions WHERE case_id=$1 ORDER BY created_at,id", [item.id],
+          `SELECT v.state,v.pdf_bytes,v.replacement_text FROM esign_versions v JOIN esign_cases e ON e.id=v.case_id
+           WHERE v.case_id=$1 AND ($2::boolean OR EXISTS (SELECT 1 FROM esign_signers s
+             WHERE s.version_id=v.id AND s.id=$3 AND s.party_role=$4 AND ${signerReadsSql("e")}))
+           ORDER BY v.created_at,v.id`,
+          [item.id, management(session), session.userId, session.kind],
         );
         for (const row of rows.rows) {
           const v = row.state;

@@ -1,7 +1,8 @@
 /** PLT-57-AC1/2/4/5/6. Pure renderers: callers supply server-resolved brand/data. */
-import { accountCopy, emailShared, eventCopy, eventCopyEn, invitationCopy } from '../i18n/lanes/brand-v3-email';
+import { accountCopy, emailShared, eventCopy, eventCopyEn, invitationCopy, paymentCopyNoMonth } from '../i18n/lanes/brand-v3-email';
 import { isRepairCategory, type RepairCategory } from '../lib/repair-category';
 import type { REPAIR_CATS } from '../lib/repair-labels';
+import { shortDay } from '../lib/short-day';
 import { MAIL_FOOTER, passwordResetMail, renderTemplate, signupConfirmMail } from './mail-copy';
 
 function safeVars(vars: Record<string, string>): boolean {
@@ -88,7 +89,10 @@ export function repairTextWithheld(kind: string, vars: Record<string, string>,
     && Boolean(renderWithCategory({ ...vars, repair_category: '其他' }));
 }
 export function eventSentence(kind: string, locale: string, input: Record<string, string | undefined>) {
-  const copy = locale === 'zh-TW' && Object.hasOwn(eventCopy, kind) ? eventCopy[kind as keyof typeof eventCopy]
+  const oneMonth = /^(?:[1-9]|1[0-2])$/.test(input.month ?? '');
+  const copy: { subject: string; body: string } | null = locale === 'zh-TW' && !oneMonth && Object.hasOwn(paymentCopyNoMonth, kind)
+    ? { subject: eventCopy[kind as keyof typeof paymentCopyNoMonth].subject, body: paymentCopyNoMonth[kind as keyof typeof paymentCopyNoMonth] }
+    : locale === 'zh-TW' && Object.hasOwn(eventCopy, kind) ? eventCopy[kind as keyof typeof eventCopy]
     : locale === 'en' && Object.hasOwn(eventCopyEn, kind) ? eventCopyEn[kind as keyof typeof eventCopyEn] : null;
   if (!copy) return null;
   const vars: Record<string, string> = Object.fromEntries(Object.entries(input).map(([k,v]) => [k,v ?? '']));
@@ -109,10 +113,11 @@ export function eventSentence(kind: string, locale: string, input: Record<string
   delete vars.repair_label;
   // The EN LINE templates call the same controlled label {item} (hub #509).
   if (category) vars[locale === 'en' ? 'item' : 'repair_label'] = category;
-  if (copy.body.includes('{month}') && !/^(?:[1-9]|1[0-2])$/.test(vars.month ?? '')) return null;
+  if (copy.body.includes('{month}') && !oneMonth) return null;
   if (copy.body.includes('{date}') && !/^\d{4}-\d{2}-\d{2}$/.test(vars.date ?? '')) return null;
   if (copy.body.includes('{expiry}') && !/^\d{4}-\d{2}-\d{2}$/.test(vars.expiry ?? '')) return null;
   if (copy.body.includes('{time}') && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(vars.time ?? '')) return null;
+  if (copy.body.includes('{date}') && copy.body.includes('{time}')) vars.date = shortDay(vars.date, locale);
   if (copy.body.includes('{source}') && !/^(?:電話|LINE|當面|其他)$/.test(vars.source ?? '')) return null;
   const result = render(copy.subject, copy.body, vars);
   return result ? { title: result.subject, text: result.text.slice(0, -('\n\n' + MAIL_FOOTER).length) } : null;

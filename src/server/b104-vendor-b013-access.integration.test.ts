@@ -7,7 +7,7 @@ import { svc, svcOn } from "./db";
 import { staffRepairTurns, type StaffRepairTurns } from "./b3-repair-turns";
 import { loadVendorRepairTurns, loadVendorRepairTurnsOn } from "./b3-vendor-repair-turn";
 import { ownerPending, ownerHistory } from "./repair-approval";
-import { confirmVendorCost } from "./vendor-repair";
+import { confirmCost } from "./confirm-cost-fixture";
 import type { Session } from "./types";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
@@ -339,6 +339,12 @@ test("3b actual-role journeys R7b → completion/R7a → report/resolved/R2, aut
         (SELECT count(*)::int FROM app.b013_repair_appointments a WHERE a.org_id=j.org_id AND a.ticket_id=j.ticket_id AND a.repair_vendor_job_id=j.id) events
         FROM public.repair_vendor_jobs j JOIN public.maintenance_tickets t ON t.org_id=j.org_id AND t.id=j.ticket_id WHERE j.id=$1`, [f.job])).rows[0];
       assert.deepEqual(persisted, { reported: true, status: "resolved", events: 1 });
+      // Spec-Change: VEN-01, without vendor_link the link is the waiting page and says no step; shared, it says this one.
+      if (!share) {
+        const waiting = await loadVendorRepairTurns(f.token); assert.equal(waiting.state, "ready");
+        if (waiting.state === "ready") { assert.equal(waiting.job?.vendorLink?.sharingApproved, false); assert.equal(waiting.turn, null); }
+        await enhanced(f);
+      }
       const loaded = await loadVendorRepairTurns(f.token); assert.equal(loaded.state, "ready");
       if (loaded.state === "ready") { assert.ok(loaded.job?.reported); assert.equal(loaded.turn?.step, "confirm_cost"); }
     });
@@ -407,7 +413,7 @@ test("B-026 confirmation trigger denial rolls back job/ticket/expense; new head 
     if (change === "rejected" || change === "more_information") await decision(f, change);
     if (change === "dispatchOff") await flag("vendor_dispatch", false);
     await expectRule(f, change === "pending" ? "R3" : ["rejected", "more_information"].includes(change) ? "R5" : "R8-blocked", change === "rejected" || change === "more_information");
-    await assert.rejects(confirmVendorCost(staff, f.ticket, f.job), (e: unknown) => {
+    await assert.rejects(confirmCost(staff, f.ticket, f.job), (e: unknown) => {
       if (change === "dispatchOff") return (e as { key?: string }).key === "errors.forbidden";
       return (e as { code?: string }).code === "40001" || (e as { cause?: { code?: string } }).cause?.code === "40001";
     });
@@ -473,34 +479,45 @@ test("3b token denial matrix and actual writer no-partial-write guards", async (
   await notRecorded(submitVendorCompletion(a.token, { requestId: randomUUID(), versionId: b.version, reason: "No photo" }));
 });
 
-test("M3 two-connection barrier: head/event/report/flags/sharing/revocation/assignment never mix snapshots", async t => {
+// Spec-Change: VEN-01, a shared link's loader holds the repair until the read is over.
+test("M3 two connections: a change to the repair waits until the read is over, a flag lands in between, and no read mixes the two", async t => {
   for (const change of ["head", "event", "report", "flag", "sharing", "revoke", "assignment"] as const) {
     await t.test(change, async () => {
-      await flag("repair_approvals", true); await flag("vendor_dispatch", true); await flag("vendor_link", false);
-      const f = await fixture();
-      // Legacy links have no existing loader lock, so the second connection can
-      // commit between capability and M3. M3 must see its old snapshot or 40001.
+      await flag("repair_approvals", true); await flag("vendor_dispatch", true);
+      // Spec-Change: VEN-01, only a shared link reads a step, so the link is shared here. Its loader holds the repair and its
+      // jobs: every change to them is still waiting when M3 reads. Only the flag, which no read holds, is committed before M3.
+      const f = await fixture(); await enhanced(f);
       const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect();
+      let other: Promise<unknown> | undefined, landed = false;
       try {
         const outcome = await svcOn(c, null, async client => {
           assert.equal((await client.query("SHOW transaction_isolation")).rows[0].transaction_isolation, "repeatable read");
           assert.equal((await client.query("SELECT current_user role")).rows[0].role, "service_role");
           return loadVendorRepairTurnsOn(client, f.token, ORG_ID, async () => {
+            other = (async () => {
             if (change === "head") await version(f);
             if (change === "event") await submitVendorCompletion(f.token, { requestId: randomUUID(), versionId: f.version, reason: "No photo" });
             if (change === "report") await submitVendorReport(f.token, { done: true, cost: "10" });
             if (change === "flag") await flag("repair_approvals", false);
-            if (change === "sharing") await enhanced(f);
+            if (change === "sharing") await db.query("UPDATE public.repair_vendor_jobs SET sharing_approved_at=NULL,sharing_approved_by=NULL,shared_description=NULL WHERE id=$1", [f.job]);
             if (change === "revoke") await db.query("UPDATE public.repair_vendor_jobs SET revoked_at=clock_timestamp(),active=false WHERE id=$1", [f.job]);
             if (change === "assignment") await db.query("UPDATE public.maintenance_tickets SET assigned_vendor_contact_id=NULL,updated_at=clock_timestamp() WHERE id=$1", [f.ticket]);
+            landed = true;
+            })();
+            other.catch(() => {}); // awaited below
+            // The flag gets all the time it needs; the others get a moment in which they must not land.
+            await Promise.race([other, new Promise(resolve => setTimeout(resolve, change === "flag" ? 10_000 : 300))]);
+            assert.equal(landed, change === "flag", change === "flag" ? "the flag lands before M3" : "the change waits for the read");
           });
         }, { isolation: "repeatable read" }).catch((e: unknown) => {
           assert.equal((e as { code?: string }).code ?? (e as { cause?: { code?: string } }).cause?.code, "40001"); return { state: "unavailable" as const };
         });
         if (outcome.state === "ready") { assert.equal(outcome.job?.reported, false); assert.equal(outcome.turn?.step, "do_repair"); }
+        assert.ok(other, "the change ran between capability and M3"); await other;
         const next = await loadVendorRepairTurns(f.token);
         assert.equal(next.state, "ready");
         if (next.state === "ready") {
+          if (change === "sharing") { assert.equal(next.job?.vendorLink?.sharingApproved, false); assert.equal(next.turn, null); }
           if (change === "head") assert.equal(next.turn?.state, "restricted");
           if (change === "event") assert.equal(next.turn?.step, "report_cost");
           if (change === "report") { assert.equal(next.job?.reported, true); assert.equal(next.turn?.step, "confirm_cost"); }

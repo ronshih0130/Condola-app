@@ -12,12 +12,12 @@ const source = `
   import { MoveOutForm } from "./src/components/v3/m/leases/move-out-form";
   window.calls = [];
   const action = input => new Promise((resolve, reject) => window.calls.push({ input, resolve, reject }));
-  window.mount = facts => createRoot(document.getElementById("root")).render(
-    <section className="v3-lease-card"><MoveOutForm leaseId="${LEASE}" idempotencyKey="${KEY}" action={action} facts={facts} /></section>);
+  window.mount = (facts, settlementOn = false) => createRoot(document.getElementById("root")).render(
+    <section className="v3-lease-card"><MoveOutForm leaseId="${LEASE}" idempotencyKey="${KEY}" action={action} facts={facts} settlementOn={settlementOn} /></section>);
 `;
-type W = { calls: { input: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: unknown) => void }[]; mount: (facts: unknown) => void };
-const base: MoveOutFacts = { version: "v1", today: "2026-12-22", startDate: "2026-01-10", endDate: "2027-06-30", ended: false, day: null, planned: null, tenantNotice: false, blocked: null, place: "room",
-  monthly: true, fullBill: true, electricity: true, electricityTo: null, billable: true, dueDay: 5, covers: [], deadMonths: [], unpaid: 0, tenantTold: true, reminders: false, stopBills: false, autoEnds: true };
+type W = { calls: { input: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: unknown) => void }[]; mount: (facts: unknown, settlementOn?: boolean) => void };
+const base: MoveOutFacts = { version: "v1", today: "2026-12-22", startDate: "2026-01-10", endDate: "2027-06-30", ended: false, day: null, planned: null, tenantNotice: false, blocked: null,
+  monthly: true, fullBill: true, electricity: true, electricityTo: null, billable: true, dueDay: 5, covers: [], deadMonths: [], unpaid: 0, tenantTold: true, reminders: false, stopBills: false, autoEnds: true, nextLease: false };
 
 test("MGT-202 form mounted: names the bills while typing, keeps what was typed in every refusal, corrects and removes with a reason", { timeout: 180000 }, async t => {
   if (!await mountedBrowserAvailable()) { t.skip("No local Chromium or Chrome for the mounted form test"); return; }
@@ -34,7 +34,7 @@ test("MGT-202 form mounted: names the bills while typing, keeps what was typed i
   assert.doesNotMatch(bundle.outputFiles[0].text, /pg_advisory|mgt202_notify/, "no server code in the browser bundle");
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());
-  const open = async (over: Partial<MoveOutFacts> = {}) => {
+  const open = async (over: Partial<MoveOutFacts> = {}, settlementOn = false) => {
     const page = await browser.newPage({ viewport: { width: 390, height: 900 } });
     await page.route("**/*", route => {
       const file = `public${new URL(route.request().url()).pathname}`;
@@ -43,14 +43,15 @@ test("MGT-202 form mounted: names the bills while typing, keeps what was typed i
     });
     await page.goto("http://127.0.0.1/m/leases/x?edit=moveout");
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
-    await page.evaluate(facts => (window as unknown as W).mount(facts), { ...base, ...over });
+    await page.evaluate(([facts, on]) => (window as unknown as W).mount(facts, on), [{ ...base, ...over }, settlementOn] as const);
     return page;
   };
   type Page = Awaited<ReturnType<typeof open>>;
   const calls = (page: Page) => page.evaluate(() => (window as unknown as W).calls.map(c => c.input));
   const answer = (page: Page, at: number, value: unknown) => page.evaluate(([i, v]) => (window as unknown as W).calls[i as number].resolve(v), [at, value] as const);
   const save = (page: Page) => page.getByRole("button", { name: "儲存搬離日" }), effects = (page: Page) => page.getByTestId("mgt202-effects").locator("p");
-  const told = "儲存後，已加入的租客會在租多啦收到通知。", taken = "這個房間到 2027-06-30 為止仍算已出租，新租約的起租日須在這一天之後。";
+  const told = "儲存後，已加入的租客會在租多啦收到通知。",
+    free = (from: string) => `新租約最早可從 ${from} 起租。`; // Spec-Change: MGT-202-AC5b — in place of the sentence that the room stays taken up to the end date.
 
   await t.test("first record: nothing is said before a day is chosen; a wrong day stays and is named; one press, one save", async () => {
     const page = await open();
@@ -70,7 +71,7 @@ test("MGT-202 form mounted: names the bills while typing, keeps what was typed i
     assert.deepEqual(await calls(page), []);
     await page.getByLabel("搬離日", { exact: true }).fill("2026-12-15");
     await expect(page.getByRole("alert")).toHaveCount(0);
-    await expect(effects(page)).toHaveText(["12 月的帳單會計算到 2026-12-15，之後不再開立帳單。", "12 月的電費不會列入這張帳單，目前也無法另外開立帳單。請自行與租客結清。", told, taken]);
+    await expect(effects(page)).toHaveText(["12 月的帳單會計算到 2026-12-15，之後不再開立帳單。", "12 月的電費不會列入這張帳單，目前也無法另外開立帳單。請自行與租客結清。", told, free("2026-12-16")]);
     await save(page).click();
     await expect(save(page)).toBeDisabled();
     await answer(page, 0, { state: "failed", error: "" });
@@ -95,13 +96,14 @@ test("MGT-202 form mounted: names the bills while typing, keeps what was typed i
     await expect(page.getByRole("alert")).toHaveText("這份租約或帳單剛才有變動，因此尚未儲存。請確認目前的內容後，再重新修改。");
     await expect(page.getByLabel("搬離日", { exact: true })).toHaveValue("2026-12-18");
     await expect(effects(page)).toHaveText(["12 月的帳單已以整月開立，不會更動。之後不再開立帳單。", "11、12 月的電費不會列入這張帳單，目前也無法另外開立帳單。請自行與租客結清。", "如需退還差額，請自行與租客結清，目前無法在租多啦記錄。",
-      "租客還有 1 張帳單未繳。租約結束後，租客無法在租多啦回報繳款，請自行聯絡租客。", told, taken]);
+      "租客還有 1 張帳單未繳。租約結束後，已加入的租客仍可在租多啦回報繳款。", told, free("2026-12-19")]);
     // Another lease has these days: named with a link, and the day stays.
     await save(page).click();
     await expect.poll(async () => (await calls(page)).length).toBe(2);
-    await answer(page, 1, { state: "overlap", leaseId: OTHER, startDate: "2026-12-15", endDate: "2027-12-14" });
-    await expect(page.getByRole("alert")).toHaveText("此房間在 2026-12-15–2027-12-14 已有租約。請調整日期。 查看租約");
-    await expect(page.getByRole("link", { name: "查看租約" })).toHaveAttribute("href", `/m/leases/${OTHER}`);
+    await answer(page, 1, { state: "overlap", leaseId: OTHER, startDate: "2026-12-15", endDate: "2027-12-14", signed: false });
+    // Spec-Change: MGT-202-AC5b — a lease that follows is named by its start; the sentence of before stays for one that began earlier.
+    await expect(page.getByRole("alert")).toHaveText("下一份租約從 2026-12-15 開始，搬離日須早於這一天。如租客延後搬離，請先取消下一份租約，再以新的起租日重新建立。 查看下一份租約");
+    await expect(page.getByRole("link", { name: "查看下一份租約" })).toHaveAttribute("href", `/m/leases/${OTHER}`);
     await expect(page.getByLabel("搬離日", { exact: true })).toHaveValue("2026-12-18");
     await save(page).click();
     await expect.poll(async () => (await calls(page)).length).toBe(3);
@@ -118,7 +120,7 @@ test("MGT-202 form mounted: names the bills while typing, keeps what was typed i
   await t.test("correcting and removing need a reason; the bill made with the first day and the days after it are named", async () => {
     const page = await open({ day: "2026-12-10", covers: [{ from: "2026-12-01", to: "2026-12-10", state: "paid" }], tenantTold: false });
     await page.getByLabel("搬離日", { exact: true }).fill("2026-12-20");
-    await expect(effects(page)).toHaveText(["12 月的帳單已依原本的搬離日計算，不會更動。", "11、12 月的電費不會列入這張帳單，目前也無法另外開立帳單。請自行與租客結清。", "2026-12-11 至 2026-12-20 的租金不會另外開立帳單，請自行與租客結清。", taken]);
+    await expect(effects(page)).toHaveText(["12 月的帳單已依原本的搬離日計算，不會更動。", "11、12 月的電費不會列入這張帳單，目前也無法另外開立帳單。請自行與租客結清。", "2026-12-11 至 2026-12-20 的租金不會另外開立帳單，請自行與租客結清。", free("2026-12-21")]);
     await expect(save(page)).toBeDisabled();
     await page.getByLabel("更正原因（必填）").fill("日期填錯");
     await expect(save(page)).toBeEnabled();
@@ -132,14 +134,26 @@ test("MGT-202 form mounted: names the bills while typing, keeps what was typed i
     await page.getByRole("button", { name: "移除搬離日" }).click();
     assert.equal((await calls(page))[0].day, null);
     // Without a day the lease would run into the next one: named with a link, the reason stays and nothing is removed.
-    await answer(page, 0, { state: "overlap", leaseId: OTHER, startDate: "2027-07-01", endDate: "2028-06-30" });
-    await expect(page.getByRole("alert")).toHaveText("此房間在 2027-07-01–2028-06-30 已有租約。請調整日期。 查看租約");
-    await expect(page.getByRole("link", { name: "查看租約" })).toHaveAttribute("href", `/m/leases/${OTHER}`);
+    await answer(page, 0, { state: "overlap", leaseId: OTHER, startDate: "2027-07-01", endDate: "2028-06-30", signed: true });
+    // Spec-Change: MGT-202-AC5b — the sentence says the date can't be removed, and why.
+    await expect(page.getByRole("alert")).toHaveText("下一份租約從 2027-07-01 開始，因此不能移除搬離日。請先處理下一份租約。 查看下一份租約");
+    await expect(page.getByRole("link", { name: "查看下一份租約" })).toHaveAttribute("href", `/m/leases/${OTHER}`);
     await expect(page.getByLabel("更正原因（必填）")).toHaveValue("日期填錯");
     await page.getByRole("button", { name: "移除搬離日" }).click();
     await expect.poll(async () => (await calls(page)).length).toBe(2);
     await answer(page, 1, { state: "saved", day: null });
     await expect(page).toHaveURL(`http://127.0.0.1/m/leases/${LEASE}?saved=moveout-removed#lease-terms`);
+    await page.close();
+  });
+
+  await t.test("MGT-170-AC8: with 退租結算 on, the electricity goes there, also after a refusal brought newer facts", async () => {
+    const page = await open({}, true), words = "12 月的電費不會列入這張帳單，請在退租結算處理。";
+    await page.getByLabel("搬離日", { exact: true }).fill("2026-12-15");
+    await expect(effects(page).nth(1)).toHaveText(words);
+    await save(page).click();
+    await answer(page, 0, { state: "stale", facts: { ...base, version: "v2" } });
+    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(effects(page).nth(1)).toHaveText(words);
     await page.close();
   });
 
@@ -160,6 +174,17 @@ test("MGT-202 form mounted: names the bills while typing, keeps what was typed i
     await page.getByLabel("更正原因（必填）").fill("日期填錯");
     await save(page).click();
     await expect(page.getByRole("alert")).toHaveText("租約已結束，搬離日不能晚於今天。");
+    // AC5d: the next lease is signed. One that began before this one is named with its days, as before.
+    await page.getByLabel("搬離日", { exact: true }).fill("2026-12-20");
+    await save(page).click();
+    await answer(page, 0, { state: "overlap", leaseId: OTHER, startDate: "2026-12-16", endDate: "2027-12-15", signed: true });
+    await expect(page.getByRole("alert")).toHaveText("下一份租約已簽署，並從 2026-12-16 開始，因此搬離日須早於這一天。租客多住的天數，請自行與租客結清。 查看下一份租約");
+    await expect(page.getByLabel("更正原因（必填）")).toHaveValue("日期填錯");
+    await page.getByLabel("搬離日", { exact: true }).fill("2026-12-11");
+    await save(page).click();
+    await expect.poll(async () => (await calls(page)).length).toBe(2);
+    await answer(page, 1, { state: "overlap", leaseId: OTHER, startDate: "2025-12-15", endDate: "2026-12-14", signed: true });
+    await expect(page.getByRole("alert")).toHaveText("此房間在 2025-12-15–2026-12-14 已有租約。請調整日期。 查看租約");
     await page.close();
     page = await open({ blocked: { by: "renewal", leaseId: OTHER } });
     await expect(page.getByTestId("mgt202-blocked")).toHaveText("此租約已建立續約租約，因此無法登記搬離日。請先處理續約租約。 查看續約租約");

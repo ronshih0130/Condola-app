@@ -12,7 +12,7 @@ import type { Session } from "./types";
  * the company hides names (MGT-138); the phone is null unless the company phone switch AND the owner's own
  * property_owners row both allow it (the legacy owner page rule). Never an email.
  */
-export const MONTH_STATUSES = ["paid", "partial", "overdue", "none"] as const;
+export const MONTH_STATUSES = ["paid", "settled", "partial", "overdue", "none"] as const;
 export type MonthStatus = (typeof MONTH_STATUSES)[number];
 /** Open ticket statuses only: the gateway never returns resolved, closed or cancelled repairs. */
 export const OPEN_REPAIR_STATUSES = ["open", "triaged", "assigned", "in_progress", "on_hold"] as const;

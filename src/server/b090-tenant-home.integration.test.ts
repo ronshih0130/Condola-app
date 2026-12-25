@@ -14,6 +14,7 @@ import * as repairRules from "./repair-rules";
 import * as historyRules from "./tenant-payment-history-rules";
 import * as monthlyDue from "./tenant-monthly-due-rules";
 import * as leaseDue from "./tenant-lease-due";
+import * as samePayments from "./same-payment-reader";
 import { withF20TenantHistory } from "./f20-privacy-expectations";
 import { tenantHomeView } from "./b090-tenant-home";
 import { tenantPayView } from "./b090-tenant-pay";
@@ -268,7 +269,7 @@ function historyFrom(source: string, log: unknown[][]) {
   } });
   const mocks: Record<string, unknown> = {
     "@/server/b017-custom-role-governance": governance, "./consent": consentModule, "./errors": errors, "./money": money, "./pay-note": payNote,
-    "./repair-rules": repairRules, "./tenant-payment-history-rules": historyRules, "./tenant-monthly-due-rules": monthlyDue, "./tenant-lease-due": leaseDue,
+    "./repair-rules": repairRules, "./tenant-payment-history-rules": historyRules, "./tenant-monthly-due-rules": monthlyDue, "./tenant-lease-due": leaseDue, "./same-payment-reader": samePayments,
     "./db": { ...db, tx: (userId: string, fn: (c: never) => Promise<unknown>, ...rest: unknown[]) => (db.tx as (...a: unknown[]) => Promise<unknown>)(userId, (c: never) => fn(spy(c) as never), ...rest) },
   };
   const exports: Record<string, unknown> = {};
@@ -360,6 +361,17 @@ test("TEN-54-AC6 / TEN-52-AC6: the same visible first invoice supplies home and 
   assert.equal(pay.pay.restMinor, 6_080_000);
 });
 
+test("MGT-195-AC5: 首頁 and 繳款 read what issued the bill, and explain only the move-in bill's date", async () => {
+  const o = await makeOrg(), t = await makeTenant(o.orgId), l = await makeLease(o, [t], { due: "2090-04-01", period: "2090-04-01" });
+  await query("UPDATE leases SET due_day = 5 WHERE id = $1", [l.lease]);
+  for (const [source, day] of [["move_in", 5], ["recurring", undefined], ["utility", undefined]] as const) {
+    await query("UPDATE invoices SET issue_date = '2090-03-25', source = $2 WHERE id = $1", [l.invoice, source]);
+    const [homeView, payView] = [await tenantHomeView(t.s, l.lease), await tenantPayView(t.s, l.lease)];
+    assert.ok(homeView.state === "ready" && payView.state === "ready", source);
+    assert.deepEqual([homeView.lateDay, payView.lateDay], [day, day], source);
+  }
+});
+
 test("TEN-52-AC6 review: a deposit addressed to a co-tenant never reaches the other tenant's breakdown", async () => {
   const org = await makeOrg(), a = await makeTenant(org.orgId), b = await makeTenant(org.orgId);
   const l = await makeLease(org, [a, b], { due: "2090-03-05", period: "2090-03-01", amount: 1_280_000 });
@@ -371,7 +383,7 @@ test("TEN-52-AC6 review: a deposit addressed to a co-tenant never reaches the ot
   for (const view of [await tenantHomeView(a.s, l.lease), await tenantPayView(a.s, l.lease)]) {
     assert.equal(view.state, "ready");
     const json = JSON.stringify(view);
-    assert.equal(view.state === "ready" && view.detail, undefined, "no breakdown while a co-tenant's bill is hidden");
+    assert.deepEqual(view.state === "ready" && view.detail, { month: "2090-03", dueOn: "2090-03-05", overdueDays: 0, balanceMinor: 6_080_000, pendingMinor: 0, totalMinor: 6_080_000, rows: [] }, "no breakdown while a co-tenant's bill is hidden");
     assert.doesNotMatch(json, /deposit|4800000|Synthetic addressed/);
   }
   const own = await tenantHomeView(b.s, l.lease);

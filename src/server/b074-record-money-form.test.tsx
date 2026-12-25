@@ -20,6 +20,8 @@ async function mount(t: { after: (fn: () => unknown) => void }, contents: string
     bundle: true, write: false, platform: "browser", jsx: "automatic",
     plugins: [{ name: "router", setup(b) {
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "nav", namespace: "stub" }));
+      b.onResolve({ filter: /recording-question-actions$/ }, () => ({ path: "question", namespace: "stub" })); // MGT-226-AC10: a server action, asked only after a refusal.
+      b.onLoad({ filter: /^question$/, namespace: "stub" }, () => ({ contents: "export const recordingQuestionAction=async()=>null,sameAsRecordedAction=async()=>({ok:true});" }));
       b.onLoad({ filter: /^nav$/, namespace: "stub" }, () => ({ contents: "export const useRouter=()=>({refresh:()=>{window.refreshes++;window.onRefresh?.()}});" }));
     } }],
   });

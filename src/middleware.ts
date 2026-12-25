@@ -1,6 +1,7 @@
 import { cookieName } from "@/lib/cookie-names";
 import { NextResponse, type NextRequest } from "next/server";
 import { MAX_PHOTO_BYTES } from "@/lib/jpeg-size";
+import { ownerPaymentTarget, payLinkTarget } from "@/lib/pay-link";
 import { oldSigningMailTarget } from "@/lib/signing-mail";
 import { idUploadTooLarge } from "@/server/id-upload-guard";
 import { PORTAL_ROLE_COOKIE } from "@/server/portal-role";
@@ -32,6 +33,9 @@ export function middleware(request: NextRequest) {
   headers.delete("x-signing-mail");
   const mail = oldSigningMailTarget(path, request.nextUrl.searchParams);
   if (mail) headers.set("x-signing-mail", mail);
+  headers.delete("x-pay-link");
+  const payment = payLinkTarget(path, request.nextUrl.searchParams) ?? ownerPaymentTarget(path, request.nextUrl.searchParams);
+  if (payment) headers.set("x-pay-link", payment);
   const response = NextResponse.next({ request: { headers } });
   if (path === "/auth/enter") {
     for (const line of expiredEnvChoiceCookies()) response.headers.append("Set-Cookie", line);

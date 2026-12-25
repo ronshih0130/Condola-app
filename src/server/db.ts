@@ -6,6 +6,7 @@ import { finishAfterResponse } from "./after-response";
 import { logServerError, mapDbError } from "./errors";
 import { readEnvChoice, resolveStaffOrg, type OrgEnvironment } from "./org-scope";
 import { withUsageTransaction } from "./usage-events";
+import { transactionSettings } from "./tx-settings";
 
 function closedSocket(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
@@ -101,23 +102,33 @@ export function resolveConnectionString(
 }
 
 /**
- * One database connection for a single operation.
- * Cloudflare Workers close sockets when a request ends, so a module-level Pool
- * (or anything stored on globalThis) hands the next request a dead socket.
+ * A connection the caller ends itself. `pipeline`: pg sends each statement at once instead of waiting for the answer to
+ * the one before; the server still runs them one by one, in order.
  */
-export async function withClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {
+export async function openClient(options?: { pipeline?: boolean }): Promise<{ client: Client; end: () => Promise<void> }> {
   const client = new Client({
     connectionString: resolveConnectionString(),
     connectionTimeoutMillis: 8000,
+    ...(options?.pipeline ? { pipeline: true } : {}),
   });
   const ended = { current: false };
   client.on("error", () => {});
   await client.connect();
   guardSocketClose(client);
+  return { client, end: () => endOnce(client, ended) };
+}
+
+/**
+ * One database connection for a single operation.
+ * Cloudflare Workers close sockets when a request ends, so a module-level Pool
+ * (or anything stored on globalThis) hands the next request a dead socket.
+ */
+export async function withClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {
+  const { client, end } = await openClient();
   try {
     return await fn(client);
   } finally {
-    await endOnce(client, ended);
+    await end();
   }
 }
 
@@ -241,7 +252,7 @@ export async function projectSessionContext(client: Pick<Client, "query">, token
 }
 
 function authenticatedClaims() {
-  return `SELECT set_config('request.jwt.claim.role', 'authenticated', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`;
+  return `SELECT set_config('request.jwt.claim.role', 'authenticated', true), ${transactionSettings()}`;
 }
 
 async function setOrgContext(client: Client, scope: Extract<TxScope, { orgId: string }>, bearer: string | null) {
@@ -290,49 +301,55 @@ function statementLimit(ms: number | undefined): { sql: string; values: number[]
   return { sql: ", set_config('statement_timeout', $2::int::text, true)", values: [ms] };
 }
 
-/** Run as the signed-in persona so Postgres RLS applies. */
-export async function tx<T>(userId: string, fn: (client: Client, holds?: boolean) => Promise<T>, scope?: TxScope, options?: { isolation?: "repeatable read" | "serializable"; readOnly?: boolean; depositHold?: boolean; statementLimitMs?: number }): Promise<T> {
+type TxOptions = { isolation?: "repeatable read" | "serializable"; readOnly?: boolean; depositHold?: boolean; statementLimitMs?: number; first?: SvcOptions["first"] };
+/** tx() on a connection the caller already holds. */
+export async function txOn<T>(client: Client, userId: string, fn: (client: Client, holds?: boolean) => Promise<T>, scope?: TxScope, options?: TxOptions): Promise<T> {
   const limit = statementLimit(options?.statementLimitMs);
-  return withClient(async (client) => {
-    try {
-      const isolation = options?.isolation === "serializable" ? " ISOLATION LEVEL SERIALIZABLE" : options?.isolation === "repeatable read" ? " ISOLATION LEVEL REPEATABLE READ" : "";
-      await client.query(`BEGIN${isolation}${options?.readOnly ? " READ ONLY" : ""}`);
-      // The projection reads auth.uid(), so the sub must already be visible.
-      await client.query(`SELECT set_config('request.jwt.claim.sub', $1, true)${limit.sql}`, [userId, ...limit.values]);
-      const bearer = await requestSessionTokenHash();
-      const project = bearer && UUID_TEXT.test(userId);
-      const unpinned = scope && "pin" in scope;
-      if (scope && !unpinned && "orgId" in scope) {
-        await setOrgContext(client, scope, project ? bearer : null);
-      } else {
-        if (project) await projectSessionContext(client, bearer);
-        await client.query(authenticatedClaims());
-        if (!unpinned) {
-          // Request paths must pass requireOrgScope(session) or use txForSession.
-          // Seed and cron still need the live firm for post_reversal and
-          // fn_invoice_recalc, even when cookies() throws outside a request.
-          const choice = await readEnvChoice();
-          const firm = await resolveStaffOrg(
-            client,
-            userId,
-            choice?.preferred ?? null,
-            choice?.environment ?? null,
-          );
-          if (firm) await pinOrg(client, firm.orgId, firm.environment);
-        }
+  try {
+    const isolation = options?.isolation === "serializable" ? " ISOLATION LEVEL SERIALIZABLE" : options?.isolation === "repeatable read" ? " ISOLATION LEVEL REPEATABLE READ" : "";
+    await client.query(`BEGIN${isolation}${options?.readOnly ? " READ ONLY" : ""}`);
+    await options?.first?.(client);
+    // The projection reads auth.uid(), so the sub must already be visible.
+    await client.query(`SELECT set_config('request.jwt.claim.sub', $1, true)${limit.sql}`, [userId, ...limit.values]);
+    const bearer = await requestSessionTokenHash();
+    const project = bearer && UUID_TEXT.test(userId);
+    const unpinned = scope && "pin" in scope;
+    if (scope && !unpinned && "orgId" in scope) {
+      await setOrgContext(client, scope, project ? bearer : null);
+    } else {
+      if (project) await projectSessionContext(client, bearer);
+      await client.query(authenticatedClaims());
+      if (!unpinned) {
+        // Request paths must pass requireOrgScope(session) or use txForSession.
+        // Seed and cron still need the live firm for post_reversal and
+        // fn_invoice_recalc, even when cookies() throws outside a request.
+        const choice = await readEnvChoice();
+        const firm = await resolveStaffOrg(
+          client,
+          userId,
+          choice?.preferred ?? null,
+          choice?.environment ?? null,
+        );
+        if (firm) await pinOrg(client, firm.orgId, firm.environment);
       }
-      // PostgreSQL does not guarantee SELECT target evaluation order. Await
-      // all projection and pin work before switching roles transaction-locally.
-      const holds = options?.depositHold && scope && "orgId" in scope
-        ? await depositHoldEnabled(scope.orgId, client) : undefined;
-      await client.query("SET LOCAL ROLE authenticated");
-      const result = await withUsageTransaction(client, () => fn(client, holds));
-      await client.query("COMMIT");
-      return result;
-    } catch (error) {
-      return rollBack(client, error);
     }
-  });
+    // PostgreSQL does not guarantee SELECT target evaluation order. Await
+    // all projection and pin work before switching roles transaction-locally.
+    const holds = options?.depositHold && scope && "orgId" in scope
+      ? await depositHoldEnabled(scope.orgId, client) : undefined;
+    await client.query("SET LOCAL ROLE authenticated");
+    const result = await withUsageTransaction(client, () => fn(client, holds));
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    return rollBack(client, error);
+  }
+}
+
+/** Run as the signed-in persona so Postgres RLS applies. */
+export async function tx<T>(userId: string, fn: (client: Client, holds?: boolean) => Promise<T>, scope?: TxScope, options?: TxOptions): Promise<T> {
+  statementLimit(options?.statementLimitMs); // A wrong limit is refused before a connection is opened.
+  return withClient(client => txOn(client, userId, fn, scope, options));
 }
 
 async function rollBack(client: Client, error: unknown, errorLog?: SvcOptions["errorLog"]): Promise<never> {
@@ -354,6 +371,8 @@ export type SvcOptions = {
   isolation?: "read committed" | "repeatable read"; readOnly?: boolean;
   /** The caller logs the final mapped error once across read retries. */
   errorLog?: "caller";
+  /** First in the transaction, as the connection's own role: what person-lock.ts takes before everything else. */
+  first?: (client: Client) => Promise<void>;
 };
 
 /**
@@ -370,16 +389,17 @@ export function svcBeginStatement(options?: SvcOptions): string {
 export async function svcOn<T>(client: Client, userId: string | null, fn: (client: Client) => Promise<T>, options?: SvcOptions): Promise<T> {
   try {
     await client.query(svcBeginStatement(options));
+    await options?.first?.(client);
     if (userId) {
       await client.query(
-        `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`,
+        `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), ${transactionSettings()}`,
         [userId],
       );
       // Human service paths carry the same session projection (B-041 S-a2.4); system paths (userId null) do not.
       const bearer = await requestSessionTokenHash();
       if (bearer && UUID_TEXT.test(userId)) await projectSessionContext(client, bearer);
     } else {
-      await client.query(`SELECT set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`);
+      await client.query(`SELECT set_config('request.jwt.claim.role', 'service_role', true), ${transactionSettings()}`);
     }
     await client.query("SET LOCAL ROLE service_role");
     const result = await withUsageTransaction(client, () => fn(client));

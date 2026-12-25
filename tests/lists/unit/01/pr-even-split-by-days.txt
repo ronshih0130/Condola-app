@@ -1,0 +1,2 @@
+tsx --test --test-force-exit
+src/server/even-split-by-days.test.ts

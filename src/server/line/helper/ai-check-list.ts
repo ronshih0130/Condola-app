@@ -62,6 +62,12 @@ const LIST: Omit<CheckCase, "id">[] = [
   ...["車子卡住了", "他都沒反應", "我手機螢幕破了", "家裡沒水喝了", "我被塞車卡住了，會晚一點到", "傳訊息給他都沒反應", "雨傘一直滴水，我放在公司了",
     "公司的電腦壞掉了，今天要加班", "我的腳踏車輪胎破了", "這張優惠券不能用了", "機車開不了，我搭捷運過去", "咖啡店今天的咖啡不夠冷", "捷運站的手扶梯壞掉", "工作卡住了，好煩"]
     .map(text => ({ question: "none" as const, text, want: {}, quiet: true as const })),
+  // An hour in the evening, next to a fault (2026-12-23: the first of these, number 28, was asked for its time again).
+  { question: "none", text: "冷氣吹一下就停，晚上七點後我在", want: { item: /冷氣/, symptom: /就停/, slots: [evening] } },
+  { question: "none", text: "洗衣機不會轉，晚上八點以後我都在家", want: { item: /洗衣機/, symptom: /不會轉/, slots: [evening] } },
+  { question: "symptom", text: "插了電也沒反應，平日晚上七點半後有空", want: { symptom: /沒反應/, slots: [evening] } },
+  { question: "symptom", text: "按了會跳電，週六晚上七點後我在", want: { symptom: /跳電/, slots: [weekend] } },
+  { question: "symptom", text: "轉不動，七點後我在", want: { symptom: /轉不動/, slots: [day, evening] } },
 ];
 export const AI_CHECK_LIST: readonly CheckCase[] = LIST.map((one, index) => ({ id: index + 1, ...one }));
 

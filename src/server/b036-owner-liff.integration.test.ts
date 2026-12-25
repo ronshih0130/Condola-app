@@ -1,4 +1,5 @@
 import { insertTestAuthSession } from "./test-auth-session";
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test, { mock } from "node:test";
@@ -36,6 +37,7 @@ import { GET as ownerEntry } from "../app/(line)/o/liff/route";
 import { GET as tenantEntry } from "../app/(line)/t/liff/route";
 import { GET as vendorEntry } from "../app/(line)/v/liff/route";
 import { GET as statementApi } from "../app/api/pdf/statements/[id]/route";
+import { notificationLineHref } from "./line/tenant-entry";
 import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -85,11 +87,17 @@ async function inviteFlow() {
  const f = await flow({ purpose: "invite", inviteToken: raw, persona: "tenant", orgId: ORG2_ID });
  return { id, flow: f.flow as string };
 }
+// Spec-Change: PLT-74-AC9, the owner here joined by Email and connects LINE after signing in.
+async function bindFlow() {
+ const token = await emailSession(), f = await flow({ purpose: "bind", contactId: contact }, token);
+ return { token, flow: f.flow as string };
+}
+const bindWith = (f: { token: string; flow: string }, idToken = jwt()) => bind(req("/api/line/bind", { flow: f.flow, idToken, consentTextKey: "line.binding.v1" }, f.token));
+/** The owner has connected LINE and then signed in with it. */
 async function accepted() {
- const f = await inviteFlow();
- const response = await accept(req("/api/line/invites/accept", { flow: f.flow, idToken: jwt(), password: DEMO_PASSWORD, consentTextKey: "line.binding.v1" }));
- const value = await parsed(response);
- return { ...f, linkId: value.linkId as string, token: tokenOf(response), response, next: value.next };
+ const bound = await bindFlow(), linkId = (await parsed(await bindWith(bound))).linkId as string;
+ const f = await flow(), response = await session(req("/api/line/session", { flow: f.flow, idToken: jwt() })), value = await parsed(response);
+ return { flow: f.flow as string, bound, linkId, token: tokenOf(response), response, next: value.next };
 }
 async function step(token: string, orgId = ORG_ID, persona: LinePersona = "owner") {
  await parsed(await reauth(req("/api/line/reauth", { orgId, persona, password: DEMO_PASSWORD }, token)));
@@ -158,12 +166,11 @@ test.after(async () => {
  }
 });
 
-test("owner invitation derives company/persona atomically; only own properties/reports and PDF are visible", async () => {
+test("owner sign-in with LINE derives company/persona; only own properties/reports and PDF are visible", async () => {
  const before = (await db.query("SELECT count(*)::int n FROM property_owners")).rows[0].n;
  const a = await accepted(); assert.equal(a.next, "/o/statements");
  assert.match(a.response.headers.get("set-cookie")!, new RegExp(`condola_org=${ORG_ID}`));
  assert.match(a.response.headers.get("set-cookie")!, /condola_portal_role=owner/);
- assert.equal((await db.query("SELECT status FROM invitations WHERE id=$1", [a.id])).rows[0].status, "accepted");
  assert.equal((await db.query("SELECT count(*)::int n FROM property_owners")).rows[0].n, before);
  const s = ownerSession(), properties = await ownerPropertyNames(s), reports = await listStatements(s);
  assert.ok(properties.some(p => p.id === property)); assert.ok(reports.some(r => r.id === report));
@@ -332,33 +339,33 @@ test("future or archived ownership never opens properties/reports", async () => 
  await db.query("UPDATE contacts SET archived_at=now() WHERE id=$1", [contact]);
  assert.deepEqual(await ownerPropertyNames(ownerSession()), []); assert.equal(await statementDetail(ownerSession(), report), null);
 });
-test("late session failure rolls back invitation, mapping and link", async () => {
- const f = await inviteFlow(), before = await counts();
+test("late session failure of a LINE sign-in leaves no session behind", async () => {
+ await accepted();
+ const f = await flow(), before = await counts();
  await db.query("CREATE FUNCTION public.b036_fail_session() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'local injected fault'; END $$");
  await db.query("CREATE TRIGGER b036_fail_session BEFORE INSERT ON auth_sessions FOR EACH ROW EXECUTE FUNCTION public.b036_fail_session()");
  try {
-  await parsed(await accept(req("/api/line/invites/accept", { flow: f.flow, idToken: jwt(), password: DEMO_PASSWORD, consentTextKey: "line.binding.v1" })), 503);
+  await parsed(await session(req("/api/line/session", { flow: f.flow, idToken: jwt() })), 503);
   assert.deepEqual(await counts(), before);
-  assert.equal((await db.query("SELECT status FROM invitations WHERE id=$1", [f.id])).rows[0].status, "pending");
  } finally { await db.query("DROP TRIGGER b036_fail_session ON auth_sessions; DROP FUNCTION public.b036_fail_session()"); }
 });
 for (const [name, patch, key] of [["wrong channel", { aud: "foreign-channel" }, secret], ["wrong provider key", {}, "foreign-provider-secret"]] as const) {
  test(`${name} creates no identity/link/session`, async () => {
-  const f = await inviteFlow(), before = await counts();
-  await parsed(await accept(req("/api/line/invites/accept", { flow: f.flow, idToken: jwt(patch, key), password: DEMO_PASSWORD, consentTextKey: "line.binding.v1" })), 401);
+  const f = await bindFlow(), before = await counts();
+  await parsed(await bindWith(f, jwt(patch, key)), 401);
   assert.deepEqual(await counts(), before);
  });
 }
-test("reused accepted owner flow creates no additional mapping", async () => {
+test("reused owner flow creates no additional mapping", async () => {
  const a = await accepted(), before = await counts();
- await parsed(await accept(req("/api/line/invites/accept", { flow: a.flow, idToken: jwt(), password: DEMO_PASSWORD, consentTextKey: "line.binding.v1" })), 409);
+ await parsed(await bindWith(a.bound), 409);
  assert.deepEqual(await counts(), before);
 });
 for (const field of ["line_provider_id", "login_channel_id"] as const) test(`changed ${field} invalidates an outstanding owner flow before binding`, async () => {
  const f = await inviteFlow();
  await db.query(`UPDATE line_channels SET ${field}=$2 WHERE id=$1`, [channel, "changed-local-config"]);
  const before = await snapshot();
- await parsed(await accept(req("/api/line/invites/accept", { flow: f.flow, idToken: jwt(), password: DEMO_PASSWORD, consentTextKey: "line.binding.v1" })), 503);
+ await parsed(await accept(req("/api/line/invites/accept", { flow: f.flow, idToken: jwt(), consentTextKey: "line.binding.v1" })), 503);
  assert.deepEqual(await snapshot(), before);
  assert.equal((await db.query("SELECT status FROM invitations WHERE id=$1", [f.id])).rows[0].status, "pending");
 });
@@ -620,4 +627,82 @@ test("a real single-job capability opens only its job and cannot authenticate a 
   assert.ok([403, 404].includes(response.status));
   assert.deepEqual(await snapshot(), before);
  } finally { __setVendorLinkKillSwitchForTests(false); }
+});
+
+// ---- PLT-74-AC9: an owner who joined by Email connects LINE from the notifications page or 更多 ----
+const managePage = (token?: string, orgId = ORG_ID) => ownerEntry(req(`/o/liff?org=${orgId}&mode=manage`, undefined, token));
+/** What the page may tell somebody, and what changed. */
+async function nothingWritten(work: () => Promise<unknown>) {
+ const before = await counts(); await work(); assert.deepEqual(await counts(), before);
+}
+test("PLT-74-AC9 the LINE settings open for this owner at this company, connect LINE, and lead back to the notifications page", async () => {
+ for (const key of ["brand_v2", "brand_v3", "notification_center_v2"]) {
+  await db.query("INSERT INTO platform_settings(key,value) VALUES($1,'{}'::jsonb) ON CONFLICT DO NOTHING", [key]);
+  await gate(key);
+ }
+ const token = await createSession(USERS.owner, false, meta), page = await managePage(token), html = await page.text();
+ assert.equal(page.status, 200); assert.match(html, /id="line-confirm"/); assert.match(html, /name="password"/);
+ assert.match(html, new RegExp(contact)); assert.match(html, /"purpose":"manage"/);
+ await step(token);
+ const f = await flow({ purpose: "bind", contactId: contact }, token);
+ const old = process.env.BRAND_V2; process.env.BRAND_V2 = "true"; jar.set("condola_session", token); jar.set("condola_org", ORG_ID); jar.set("condola_portal_role", "owner");
+ try {
+  const answer = await parsed(await bind(req("/api/line/bind", { flow: f.flow, idToken: jwt(), consentTextKey: "line.binding.v1" }, token)));
+  assert.equal(answer.next, "/o/notifications");
+ } finally { if (old === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = old; }
+ assert.deepEqual((await db.query("SELECT contact_id::text AS contact,persona FROM line_account_links WHERE status='linked' AND login_identity_id IS NOT NULL")).rows, [{ contact, persona: "owner" }]);
+ const login = await flow(), signedIn = await session(req("/api/line/session", { flow: login.flow, idToken: jwt() }));
+ assert.equal((await parsed(signedIn)).next, "/o/statements");
+});
+test("PLT-74-AC9 the server checks company and role, not only the link", async () => {
+ for (const key of ["line_platform", "line_owner_portal"]) await gate(key, true, ORG2_ID);
+ // Nobody is signed in; a tenant on the owner's address; an owner of another company.
+ const tenant = await createSession(USERS.tenant, false, meta), owner = await createSession(USERS.owner, false, meta);
+ await nothingWritten(async () => {
+  for (const [token, org] of [[undefined, ORG_ID], [tenant, ORG_ID], [owner, ORG2_ID]] as const) {
+   const page = await managePage(token, org), text = await page.text();
+   assert.ok(!text.includes('"purpose":"manage"') && !text.includes(contact), text.slice(0, 200));
+  }
+  const other = await tenantEntry(req(`/t/liff?org=${ORG_ID}&mode=manage`, undefined, owner)), text = await other.text();
+  assert.ok(!text.includes('"purpose":"manage"'), "an owner on the tenant's address");
+ });
+ await step(tenant); await step(owner);
+ const theirs = (await db.query("SELECT id::text FROM contacts WHERE org_id=$1 AND user_id=$2", [ORG_ID, USERS.tenant])).rows[0].id as string;
+ await nothingWritten(async () => {
+  for (const [token, body] of [
+   [tenant, { orgId: ORG_ID, persona: "owner", contactId: contact }], [tenant, { orgId: ORG_ID, persona: "owner", contactId: theirs }],
+   [owner, { orgId: ORG_ID, persona: "tenant", contactId: contact }], [owner, { orgId: ORG2_ID, persona: "owner", contactId: contact }],
+  ] as const) await parsed(await flows(req("/api/line/flows", { purpose: "bind", ...body }, token)), 404);
+ });
+});
+test("PLT-74-AC9 a wrong password is named, counts towards the same ten tries, and is not named while the person is locked out", async () => {
+ const token = await createSession(USERS.owner, false, meta), ask = (password: string) => reauth(req("/api/line/reauth", { orgId: ORG_ID, persona: "owner", password }, token));
+ assert.deepEqual(await parsed(await ask("Wrong12345"), 401), { error: "password_wrong" });
+ const email = (await db.query("SELECT email FROM auth.users WHERE id=$1", [USERS.owner])).rows[0].email as string;
+ await db.query("INSERT INTO auth_login_attempts(email,failed_count,locked_until) VALUES($1,5,now()+interval '15 minutes') ON CONFLICT(email) DO UPDATE SET locked_until=excluded.locked_until", [email]);
+ assert.deepEqual(await parsed(await ask("Wrong12345"), 401), { error: "reauth_required" });
+ await db.query("DELETE FROM auth_login_attempts WHERE email=$1", [email]);
+ for (let n = 3; n <= 10; n++) await parsed(await ask("Wrong12345"), 401);
+ assert.deepEqual(await parsed(await ask(DEMO_PASSWORD), 429), { error: "rate_limited" });
+});
+test("PLT-74-AC9 a LINE of another account is told so, and nothing changes", async () => {
+ await accepted();
+ const user2 = USERS.owner2, second = (await db.query("SELECT id::text FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_owner", [ORG_ID, user2])).rows[0].id as string;
+ const token = await createSession(user2, false, meta); await step(token);
+ const f = await flow({ purpose: "bind", contactId: second }, token);
+ await nothingWritten(async () => assert.deepEqual(await parsed(await bind(req("/api/line/bind", { flow: f.flow, idToken: jwt(), consentTextKey: "line.binding.v1" }, token)), 409), { error: "identity_conflict", linked: true }));
+});
+test("PLT-74-AC9 connecting as an owner leaves the same person's tenant side alone", async () => {
+ const tenant = (await db.query("INSERT INTO contacts(org_id,display_name,email,user_id,is_tenant,is_owner) VALUES($1,'Fixture','b036-tenant@local.test',$2,true,false) RETURNING *", [ORG_ID, USERS.owner])).rows[0];
+ const a = await accepted();
+ assert.deepEqual((await db.query("SELECT * FROM contacts WHERE id=$1", [tenant.id])).rows[0], tenant);
+ assert.equal((await db.query("SELECT count(*)::int AS n FROM line_account_links WHERE contact_id=$1", [tenant.id])).rows[0].n, 0);
+ assert.equal((await db.query("SELECT persona FROM line_account_links WHERE id=$1", [a.linkId])).rows[0].persona, "owner");
+});
+test("PLT-74-AC9 with LINE off for owners neither the page nor the links are there", async () => {
+ const token = await createSession(USERS.owner, false, meta);
+ assert.equal(await notificationLineHref(ORG_ID, "owner"), `/o/liff?org=${ORG_ID}&mode=manage`);
+ await gate("line_owner_portal", false);
+ assert.equal(await notificationLineHref(ORG_ID, "owner"), undefined);
+ assert.equal((await managePage(token)).status, 404);
 });

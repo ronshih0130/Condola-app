@@ -22,15 +22,16 @@ export function canonicalSlots(values: readonly unknown[]): SlotKind[] | null {
 
 export type VisitInput = { choice: VisitChoice; slots: SlotKind[] };
 /**
- * TEN-56-AC1 form rule: a choice is required; 在家 needs at least one slot, 授權進入 may have none.
- * "required" for a missing choice or slot, "invalid" for anything that is not an approved value.
+ * TEN-56-AC1 form rule: a choice is required and 在家 needs at least one slot. 授權進入 is not offered to a tenant until
+ * somebody can be named to open the door (MGT-205-AC9), so a posted one is refused.
+ * "required" for a missing choice or slot, "invalid" for anything that is not offered.
  */
 export function visitFormInput(choice: unknown, slots: readonly unknown[]): VisitInput | "required" | "invalid" {
   if (choice === null || choice === undefined || choice === "") return "required";
-  if (choice !== "home" && choice !== "authorised_entry") return "invalid";
+  if (choice !== "home") return "invalid";
   const kinds = canonicalSlots(slots);
   if (!kinds) return "invalid";
-  if (choice === "home" && kinds.length === 0) return "required";
+  if (kinds.length === 0) return "required";
   return { choice, slots: kinds };
 }
 
@@ -124,7 +125,8 @@ export function timeLeadApplies(status: string): boolean {
 /** GS-02 (TEN-56-AC1): what the tenant typed on 新增報修, kept across a failed save (never stored, never in a URL). */
 export type RepairDraft = { repairCategory?: string; category: string; title: string; description: string; visit: string; slots: string[]; requestId: string };
 /** The 3.0 create action's state: null until a save fails; then the error key and the draft to show again. */
-export type RepairCreateState = null | { error: string; draft: RepairDraft; attempt: number };
+/** `sent`: the repair exists and the form still has photos to send (only a form that said `photos=1`). `lost`: no answer came. */
+export type RepairCreateState = null | { error: string; draft: RepairDraft; attempt: number; sent?: { id: string; href: string }; lost?: true };
 /** PLT-60: the LINE group draft a form was opened from, as createTicket takes it; nothing for every other form. */
 export function helperDraftInput(formData: FormData): { helperDraft?: string } {
   const value = formData.get("helperDraft");

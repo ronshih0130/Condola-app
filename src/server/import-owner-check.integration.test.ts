@@ -26,7 +26,7 @@ function row(line: number, property: string, overrides: Partial<ImportRequestRow
     line, propertyName: `${property}${stamp}`, address: `台北市大安區${property}路${stamp}號`, ownerName: `王大明${stamp}`, ownerEmail: "",
     rentalMode: "整層", unitLabel: `${line}F`, roomLabel: "", roomType: "", area: "", rent: "20000", tenantName: "", tenantPhone: "",
     tenantEmail: "", startDate: "", endDate: "", deposit: "", dueDay: "", electricity: "", rate: "", billKwh: "", billAmount: "",
-    opening: "", depositReason: "", rateReason: "", notes: "", ...overrides,
+    depositReason: "", rateReason: "", notes: "", ...overrides,
   };
 }
 function commit(name: string, rows: ImportRequestRow[], sameOwners?: SameOwners) {

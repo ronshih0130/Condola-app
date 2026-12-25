@@ -19,6 +19,7 @@ html[data-brand="v2"][data-brand-v3] .mgt175-card .v3-wide-table tr:last-child t
 html[data-brand="v2"][data-brand-v3] .mgt175-mobile-row {position:relative;display:grid;gap:var(--sp-2);border-top:1px solid var(--c-divider);padding:var(--sp-3) 0;color:var(--c-text-2)}
 html[data-brand="v2"][data-brand-v3] .mgt175-mobile-row strong {color:var(--c-text)}
 html[data-brand="v2"][data-brand-v3] .mgt175-mobile-row small {display:block;color:var(--c-text-2)}
+html[data-brand="v2"][data-brand-v3] .mgt175-line {display:block;color:var(--c-text-2);font-size:var(--fs-small)}
 html[data-brand="v2"][data-brand-v3] .mgt175-first {display:flex;align-items:flex-start;justify-content:space-between;gap:var(--sp-2)}
 html[data-brand="v2"][data-brand-v3] .mgt175-phone {white-space:nowrap;font-variant-numeric:tabular-nums}
 html[data-brand="v2"][data-brand-v3] .mgt175-debt {color:var(--c-danger)}
@@ -31,6 +32,7 @@ html[data-brand="v2"][data-brand-v3] .mgt175-room-actions>* {min-width:7rem}
 /* Only these positioned, non-table cards stretch the name link. */
 html[data-brand="v2"][data-brand-v3] :is(.mgt175-mobile-row > .mgt175-first,.mgt175-unit-row > .mgt175-unit-name) > a::after {content:"";position:absolute;inset:0}
 html[data-brand="v2"][data-brand-v3] :is(.mgt175-mobile-row,.mgt175-unit-row) .v3-wide-action :is(a,button,form) {position:relative;z-index:1}
+html[data-brand="v2"][data-brand-v3] .mgt175-unit-row :is(.mgt172-room-person,.mgt172-month-status) > a {position:relative;z-index:1}
 /* R43-ULIST: the MGT-172 room row (property.css grid); the whole row opens the room page, the two places stay on top. */
 html[data-brand="v2"][data-brand-v3] .mgt175-card.mgt175-unit-rows {padding:var(--sp-2) 0}
 html[data-brand="v2"][data-brand-v3] .mgt175-unit-row {position:relative}

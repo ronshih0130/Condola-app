@@ -46,8 +46,17 @@ export const vendorMatchGET = (request: Request) => lineResponse(async () => {
  const rows = jobs.map(j => `<li data-job="${escape(j.id)}"><span>${escape(j.description)}</span><button type="button" data-remove="${escape(j.id)}" class="v-token-secondary">${copy.remove}</button></li>`).join("");
  // 「先回到本案」 only when the proof-bound flow has its original job token to return to.
  const back = recovery.jobToken ? `<a href="${escape(recovery.back)}" referrerpolicy="no-referrer">${copy.back}</a>` : "";
- return page(shell(`<div id="match-review"${failed ? " hidden" : ""}><p>${copy.body}</p><ul id="match-jobs">${rows}</ul><button type="button" id="match-confirm" class="v-token-primary">${copy.continue}</button><p id="match-toast" role="status" data-template="${copy.removed}"></p><p id="match-note" hidden>${copy.note}</p></div><div id="match-error"${failed ? "" : " hidden"}><p role="alert">${copy.error}</p><button type="button" id="match-retry" class="v-token-secondary">${copy.retry}</button>${back}</div><script type="application/json" id="match-bootstrap">${data}</script><script src="/vendor-line-match.js" defer></script>`));
+ return page(shell(`<div id="match-review"${failed ? " hidden" : ""}><p>${copy.body}</p><ul id="match-jobs">${rows}</ul><button type="button" id="match-confirm" class="v-token-primary">${recovery.purpose ? copy.next : copy.continue}</button><p id="match-toast" role="status" data-template="${copy.removed}"></p><p id="match-note" hidden>${copy.note}</p></div><div id="match-error"${failed ? "" : " hidden"}><p role="alert">${copy.error}</p><button type="button" id="match-retry" class="v-token-secondary">${copy.retry}</button>${back}</div><script type="application/json" id="match-bootstrap">${data}</script><script src="/vendor-line-match.js" defer></script>`));
 });
+
+/** The browser is signed in as this vendor, in this company. */
+export function vendorSessionCookies(res: NextResponse, token: string, orgId: string) {
+ const session = sessionCookie(token, false);
+ res.cookies.set(session.name, session.value, { ...session.options, secure: true });
+ res.cookies.set(cookieName(ORG_COOKIE), orgId, { ...orgCookieOptions(), secure: true });
+ res.cookies.set(cookieName(PORTAL_ROLE_COOKIE), "vendor", { secure: true, httpOnly: true, sameSite: "lax", path: "/" });
+ res.cookies.set(cookieName(LEASE_COOKIE), "", { ...appCookieOptions({ maxAge: 0 }), secure: true });
+}
 
 export const vendorMatchPOST = (request: Request) => lineResponse(async () => {
  envGate(); const b = await body(request), proof = browserProof(request); csrfCheck(request, proof, b.csrf);
@@ -58,29 +67,29 @@ export const vendorMatchPOST = (request: Request) => lineResponse(async () => {
  // A second tab replaces the flow cookie: an action from a page rendered for another flow is refused before any write.
  const rendered = (f: { id: string }) => { if (f.id !== b.flow) rejectLine(404, "not_found"); };
  if (b.action === "retry") {
-  const { f, jobToken } = await lineTransaction(async c => { const r = await vendorMatchContextOn(c, handle, proof, true); rendered(r.f); return r; });
+  const { f, jobToken, purpose, back } = await lineTransaction(async c => { const r = await vendorMatchContextOn(c, handle, proof, true); rendered(r.f); return r; });
+  // VEN-33: the vendor has agreed and is connected already. LINE isn't asked a second time.
+  if (purpose) return NextResponse.json({ next: back }, { headers: privateHeaders });
   const flow = await createLineFlow({ purpose: "login", persona: "vendor", orgId: f.org_id, jobToken, vendorMatch: "true" }, proof);
   const res = NextResponse.json({ next: buildLiffFlowPath("vendor", flow.flow, flow.mode) }, { headers: privateHeaders });
   lineCookie(res, LINE_FLOW_COOKIE, flow.flow); return res;
  }
  const result = await lineTransaction(async c => {
-  const { f } = await vendorMatchContextOn(c, handle, proof); rendered(f);
+  const { f, purpose, back } = await vendorMatchContextOn(c, handle, proof); rendered(f);
   const review = await vendorMatchReviewOn(c, f, b.action as "remove" | "confirm", b.jobId, b.snapshot);
   const sessionToken = cookie(request, SESSION_COOKIE), existing = await sessionOn(c, sessionToken);
-  if (existing && existing.user_id !== review.userId) rejectLine(409, "account_mismatch");
+  // VEN-33: back to the job, which needs no sign-in. Somebody else's sign-in in this browser stays theirs.
+  const other = !!existing && existing.user_id !== review.userId;
+  if (other && !purpose) rejectLine(409, "account_mismatch");
   if (b.action === "remove") return { jobs: review.jobs, snapshot: review.snapshot };
+  if (purpose) return { next: `${back}?line=connected` };
   await credentialsOn(c, review.userId, { sessionToken }, false);
   const token = await lineSessionOn(c, f, review.userId, review.identityId, meta(request), sessionToken);
   // B026 portal path. B-063: /vendor-account itself is the workbench (V-HOME) when it is open for that org.
   const next = await consentNextOn(c, review.userId, { persona: "vendor", return_path: "/vendor-account" });
   return { next, token, orgId: review.orgId };
  });
- const res = NextResponse.json("token" in result ? { next: result.next } : result, { headers: privateHeaders });
- if ("token" in result && result.token) {
-  const co = sessionCookie(result.token, false); res.cookies.set(co.name, co.value, { ...co.options, secure: true });
-  const opts = { secure: true, httpOnly: true, sameSite: "lax" as const, path: "/" };
-  res.cookies.set(cookieName(ORG_COOKIE), result.orgId!, { ...orgCookieOptions(), secure: true }); res.cookies.set(cookieName(PORTAL_ROLE_COOKIE), "vendor", opts);
-  res.cookies.set(cookieName(LEASE_COOKIE), "", { ...appCookieOptions({ maxAge: 0 }), secure: true });
- }
+ const res = NextResponse.json("next" in result ? { next: result.next } : result, { headers: privateHeaders });
+ if ("token" in result && result.token) vendorSessionCookies(res, result.token, result.orgId!);
  return res;
 });

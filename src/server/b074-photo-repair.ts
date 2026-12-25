@@ -8,6 +8,7 @@ import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
 import { can, canTicketPhotos } from "./perms";
 import { isUuid } from "./repair-rules";
+import { staffAnswerFormOn } from "./staff-visit-answer";
 import type { Session } from "./types";
 
 /**
@@ -48,9 +49,16 @@ export function photoRepairAllowed(session: Session): boolean {
 export type PhotoRepairUnit = { unitId: string; propertyName: string; unitLabel: string; status: "one" | "vacant" | "multiple" };
 export type PhotoRepairChoices = { state: "forbidden" | "unavailable" } | { state: "ready"; units: PhotoRepairUnit[] };
 
-/** $1 org (session). Every unit on a non-archived property, with how many active leases it has (0, 1 or more). */
+const TODAY_SQL = "(SELECT (now() AT TIME ZONE lp.timezone)::date FROM properties lp WHERE lp.id = l.property_id)";
+const HAS_LEFT_SQL = (l: string) => `app.b124_lease_ended(${l}.status::text, ${l}.terminated_on, ${l}.moved_out_on, ${TODAY_SQL})`;
+/** MGT-202-AC5c: a repair belongs to who lives there today: never to a tenant who has left, nor to the next one while the present one is there. */
+const REPAIR_LEASE_SQL = `l.status = 'active' AND NOT ${HAS_LEFT_SQL("l")} AND (l.start_date <= ${TODAY_SQL} OR NOT EXISTS (SELECT 1 FROM leases o
+    WHERE o.org_id = l.org_id AND o.unit_id = l.unit_id AND o.id <> l.id AND o.status = 'active' AND o.start_date <= ${TODAY_SQL} AND NOT ${HAS_LEFT_SQL("o")}
+      AND (o.target_room_id = l.target_room_id OR o.target_unit_id IS NOT NULL OR l.target_unit_id IS NOT NULL)))`;
+
+/** $1 org (session). Every unit on a non-archived property, with how many active leases a repair can belong to (0, 1 or more). */
 export const PHOTO_REPAIR_UNITS_SQL = `SELECT u.id::text AS "unitId", p.name AS "propertyName", u.label AS "unitLabel",
-  (SELECT count(*) FROM leases l WHERE l.org_id = u.org_id AND l.unit_id = u.id AND l.status = 'active')::int AS active
+  (SELECT count(*) FROM leases l WHERE l.org_id = u.org_id AND l.unit_id = u.id AND ${REPAIR_LEASE_SQL})::int AS active
   FROM units u JOIN properties p ON p.id = u.property_id AND p.org_id = u.org_id
  WHERE u.org_id = $1 AND u.archived_at IS NULL AND p.archived_at IS NULL
  ORDER BY p.name, u.label, u.id`;
@@ -58,7 +66,7 @@ export const PHOTO_REPAIR_UNITS_SQL = `SELECT u.id::text AS "unitId", p.name AS 
 /** $1 org, $2 unit. The unit (if it is this organization's and not archived) and up to two of its active leases;
  * the writer needs exactly one. */
 const UNIT_LEASES_SQL = `SELECT u.id::text AS unit,
-  ARRAY(SELECT l.id::text FROM leases l WHERE l.org_id = u.org_id AND l.unit_id = u.id AND l.status = 'active' ORDER BY l.id LIMIT 2) AS leases
+  ARRAY(SELECT l.id::text FROM leases l WHERE l.org_id = u.org_id AND l.unit_id = u.id AND ${REPAIR_LEASE_SQL} ORDER BY l.id LIMIT 2) AS leases
   FROM units u JOIN properties p ON p.id = u.property_id AND p.org_id = u.org_id AND p.archived_at IS NULL
  WHERE u.org_id = $1 AND u.id = $2 AND u.archived_at IS NULL`;
 
@@ -161,7 +169,9 @@ export async function createPhotoRepair(input: Session, body: unknown, deps: Dep
     if (found.leases.length > 1) return { ok: false, error: "multiple" };
     const ticketId = await createTicket(session,
       { leaseId: found.leases[0], category: "other", title: description || PHOTO_REPAIR_DEFAULT_TITLE, description },
-      undefined, { requestId, digest });
+      undefined, { requestId, digest },
+      // MGT-205-AC5: the lease's one tenant is whose repair it is. Nobody is asked here, so with two or more the repair page asks.
+      ...(await staffAnswerFormOn(session) ? [{ requestId, contactId: null, slots: null, asked: false }] : []));
     return { ok: true, ticketId };
   } catch (error) {
     if (error instanceof FlowError && (error.key === "errors.forbidden" || error.key === "errors.notFound")) return { ok: false, error: error.key };

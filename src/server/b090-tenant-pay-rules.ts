@@ -26,41 +26,64 @@ export type TenantPayFacts = {
   /** B-117 (PR-061 a): the TEN-51 redo reason (the lease's newest refused report, if it is the caller's own), read
    * directly so a history page full of withdrawn reports can never hide it. */
   redoReason?: string | null;
+  /** TEN-59-AC2: the bills that are no longer asked for. */
+  stopped?: StoppedBill[];
   /** TEN-59-AC1, ended lease only: the lease's newest report was refused, is the caller's own, and nothing is waiting. */
   canReReport?: boolean;
 };
 
 export type OwnPendingReport = { id: string; amountMinor: number; currency: string; paidOn: string; last5: string | null; reference: string | null };
 export type BillMonth = { month: string; state: "due" | "overdue" | "paid" };
+/** TEN-59-AC2: a bill the company voided, or stopped collecting after the lease ended. The amount is what is no longer asked for.
+ * MGT-157-AC9: `settled`, what a sent 退租結算 took from the deposit for the bill. */
+export type StoppedBill = { month: string; kind: "void" | "written_off" | "settled"; amountMinor: number };
 export const OWN_PENDING_LIMIT = 20;
 
 /** Q38 (Round 10 batch 2; the design session confirmed Q10): the billing month's own state from its invoices (period
- * month, not draft/void, total > 0): any unpaid → 逾期未繳 when its earliest unpaid due date is before the property's
- * today, else 待繳; all paid → 已繳清. A month with no bill has no entry (no badge). */
-export function billMonths(invoices: { status: string; total: number; balance: number; dueOn: string; periodStart: string | null }[], today: string): BillMonth[] {
-  const by = new Map<string, { unpaidDue: string | null; any: boolean }>();
+ * month, not draft or stopped, total > 0): any unpaid → 逾期未繳 when its earliest unpaid due date is before the property's
+ * today, else 待繳; all paid → 已繳清. A month with no bill, or one that the deposit settled, has no entry (no badge). */
+export function billMonths(invoices: { status: string; total: number; settled?: number; balance: number; dueOn: string; periodStart: string | null }[], today: string): BillMonth[] {
+  const by = new Map<string, { unpaidDue: string | null; settled: boolean }>();
   for (const i of invoices) {
-    if (!i.periodStart || ["draft", "void"].includes(i.status) || !(i.total > 0)) continue;
-    const month = i.periodStart.slice(0, 7), m = by.get(month) ?? { unpaidDue: null, any: false };
-    m.any = true;
+    if (!i.periodStart || ["draft", "void", "written_off"].includes(i.status) || !(i.total > 0)) continue;
+    const month = i.periodStart.slice(0, 7), m = by.get(month) ?? { unpaidDue: null, settled: false };
+    if (i.settled) m.settled = true;
     if (["open", "partially_paid"].includes(i.status) && i.balance > 0 && (m.unpaidDue === null || i.dueOn < m.unpaidDue)) m.unpaidDue = i.dueOn;
     by.set(month, m);
   }
-  return [...by].sort(([a], [b]) => b.localeCompare(a)).map(([month, m]) =>
+  return [...by].filter(([, m]) => m.unpaidDue !== null || !m.settled).sort(([a], [b]) => b.localeCompare(a)).map(([month, m]) =>
     ({ month, state: m.unpaidDue === null ? "paid" : m.unpaidDue < today ? "overdue" : "due" }));
+}
+
+/** TEN-59-AC2: one line per stopped bill, newest month first, however old: where it is left out, the page would say that all was paid. Never the reason. */
+export function stoppedBills(invoices: { status: string; settled?: number; balance: number; dueOn: string; periodStart: string | null }[]): StoppedBill[] {
+  return invoices.flatMap((i): StoppedBill[] => { const month = (i.periodStart ?? i.dueOn).slice(0, 7); return [
+    ...((i.status === "void" || i.status === "written_off") && i.balance > 0 ? [{ month, kind: i.status, amountMinor: i.balance } as const] : []),
+    ...(i.settled ? [{ month, kind: "settled", amountMinor: i.settled } as const] : [])]; }).sort((a, b) => b.month.localeCompare(a.month));
+}
+
+/** Nothing is owed or waiting and a bill was stopped: the page says that nothing is due, never that all of it was paid.
+ * Not with a bill that the deposit settled: the settlement itself may still ask for the rest of it (租客應補). */
+export function onlyStopped(pay: TenantPayState, stopped: readonly StoppedBill[] | undefined): boolean {
+  return Boolean(stopped?.length) && !stopped!.some(bill => bill.kind === "settled") && pay.owedMinor === null && pay.pendingMinor === 0
+    && (pay.headline.kind === "paid" || (pay.headline.kind === "none" && pay.headline.state === "nonpayable"));
 }
 
 /** 「之前的繳款」 shows this many most recent months; each line lists at most PAY_MONTH_REPORTS of its reports. */
 export const PAY_HISTORY_MONTHS = 12;
+/** An ended lease lists every month: its page is the only place left for them, and nothing is added any more. */
+export const PAY_ENDED_MONTHS = 240;
 export const PAY_MONTH_REPORTS = 20;
 
 /** How a payment was recorded: by the caller, by staff, matched to a bank line, or reported by a roommate. */
 const RECORDED = ["own", "company", "bank", "roommate"] as const;
 export type PayRecordedBy = (typeof RECORDED)[number];
 /** One payment in one month. Only an own report has an id, and a roommate's has no day either: the server never sends them. */
-export type PayReport = { id: string | null; status: "submitted" | "confirmed" | "rejected" | "reversed" | "withdrawn" | "replaced"; amountMinor: number; currency: string; paidOn: string | null; rejectionReason: string | null; by?: PayRecordedBy };
-/** B-117: a tenant's withdrawn (撤回) or replaced (修改) report. Never counted, never decides a month's status. */
-export const TENANT_CHANGED = ["withdrawn", "replaced"] as const;
+export type PayReport = { id: string | null; status: "submitted" | "confirmed" | "rejected" | "recorded" | "reversed" | "withdrawn" | "replaced"; amountMinor: number; currency: string; paidOn: string | null; rejectionReason: string | null;
+  /** MGT-226 string 8b, with status "recorded": the amount the company recorded. Absent: string 8. */
+  recordedMinor?: number; by?: PayRecordedBy };
+/** B-117: a tenant's withdrawn (撤回) or replaced (修改) report, and MGT-226: one that was already recorded. Never counted, never decides a month's status. */
+export const TENANT_CHANGED = ["withdrawn", "replaced", "recorded"] as const;
 const changed = (status: string) => (TENANT_CHANGED as readonly string[]).includes(status);
 
 /** One bill month over everything the caller may see in it, computed in SQL by the reader. */
@@ -74,7 +97,7 @@ export type PayMonthRow = { ym: string; n: number; currencies: number; counted: 
   newest_live_status?: string | null; newest_live_amount?: string | null };
 export type PayMonthReportRow = { id: string | null; kind?: string; status: string; amount: string; currency: string; paid_on: string | null; rejected_reason: string | null; ym: string };
 
-const STATUSES = ["submitted", "confirmed", "rejected", "reversed", "withdrawn", "replaced"] as const;
+const STATUSES = ["submitted", "confirmed", "rejected", "recorded", "reversed", "withdrawn", "replaced"] as const;
 const isStatus = (v: string): v is PayReport["status"] => (STATUSES as readonly string[]).includes(v);
 const minor = (v: string) => {
   if (!/^-?\d+$/.test(v)) throw new Error("Invalid amount");
@@ -84,7 +107,7 @@ const minor = (v: string) => {
 };
 
 /** Shapes the reader's SQL rows; null (the reader answers "unavailable") on anything inconsistent, e.g. mixed currencies in a month. */
-export function payMonthFacts(months: PayMonthRow[], rows: PayMonthReportRow[]): PayMonthFacts[] | null {
+export function payMonthFacts(months: PayMonthRow[], rows: PayMonthReportRow[], recorded: ReadonlyMap<string, string | null> = new Map()): PayMonthFacts[] | null {
   const out: PayMonthFacts[] = [];
   try {
     for (const m of months) {
@@ -99,9 +122,10 @@ export function payMonthFacts(months: PayMonthRow[], rows: PayMonthReportRow[]):
         const by = r.kind === undefined ? undefined : RECORDED.find(kind => kind === r.kind);
         if (r.kind !== undefined && !by) return null;
         const own = by === undefined || by === "own";
+        const recordedMinor = r.status === "recorded" && r.id ? recorded.get(r.id) : undefined;
         if (!isStatus(r.status) || r.currency !== m.currency || own !== (r.id !== null)
           || (by === "roommate" ? r.paid_on !== null : !/^\d{4}-\d{2}-\d{2}$/.test(r.paid_on ?? ""))) return null;
-        reports.push({ id: r.id, status: r.status, amountMinor: minor(r.amount), currency: r.currency, paidOn: r.paid_on, rejectionReason: r.status === "rejected" ? r.rejected_reason : null, ...(by ? { by } : {}) });
+        reports.push({ id: r.id, status: r.status, amountMinor: minor(r.amount), currency: r.currency, paidOn: r.paid_on, rejectionReason: r.status === "rejected" ? r.rejected_reason : null, ...(recordedMinor ? { recordedMinor: minor(recordedMinor) } : {}), ...(by ? { by } : {}) });
       }
       out.push({
         month: m.ym, count: m.n, countedMinor: minor(m.counted), anySubmitted: m.any_submitted === true, anyConfirmed: m.any_confirmed === true,
@@ -146,7 +170,8 @@ export function tenantPayState(bill: TenantHomeBill, facts: TenantHomeFacts, lea
   const restMinor = unreportedRest(owed, pendingMinor);
   let badge: PayBadge;
   switch (headline.kind) {
-    case "total_due":
+    // Only a signer knows that the total is late (MGT-204-AC7); whoever else sees the total alone doesn't (F20).
+    case "total_due": badge = { kind: facts.signerBill && bill.overdue ? "overdue" : "due" }; break;
     case "due": badge = { kind: "due" }; break;
     case "overdue": badge = { kind: "overdue" }; break;
     case "reported": badge = { kind: "sent" }; break;
@@ -164,7 +189,8 @@ export function tenantPayState(bill: TenantHomeBill, facts: TenantHomeFacts, lea
 /** A history month's badge: a report status, or (B-117 Q38, every report withdrawn or replaced) the billing month's own
  * state, or none when that month has no bill. */
 export type PayHistoryStatus = PayReport["status"] | "bill_due" | "bill_overdue" | "bill_paid" | "none";
-export type PayHistoryLine = { month: string; status: PayHistoryStatus; amountMinor: number | null; currency: string; reason: string | null; count: number; reports: PayReport[] };
+export type PayHistoryLine = { month: string; status: PayHistoryStatus; amountMinor: number | null; currency: string; reason: string | null; count: number; reports: PayReport[];
+  /** Part of `amountMinor` that still waits, only where the rest of it is confirmed already. */ waitingMinor?: number };
 
 /**
  * TEN-52-AC3 「之前的繳款」: one line per bill month, newest first. A payment stands under the month of the bill it paid, not
@@ -185,6 +211,8 @@ export function payHistoryLines(months: PayMonthFacts[], bills: BillMonth[] = []
     return {
       month: m.month, status, amountMinor: m.anySubmitted || m.anyConfirmed ? m.countedMinor : (m.newestLiveAmountMinor === undefined || m.newestLiveAmountMinor === null ? m.newestAmountMinor : m.newestLiveAmountMinor), currency: m.currency,
       reason: status === "rejected" ? m.newestRejectedReason : null, count: m.count, reports: m.reports,
+      // Only from a complete list: the month's own total counts every report, the listed ones may be fewer.
+      ...(m.anySubmitted && m.anyConfirmed && m.reports.length === m.count ? { waitingMinor: m.reports.reduce((sum, r) => r.status === "submitted" ? sum + r.amountMinor : sum, 0) } : {}),
     };
   });
 }

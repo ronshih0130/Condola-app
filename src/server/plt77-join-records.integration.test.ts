@@ -107,7 +107,8 @@ const also: Record<string, { kind: Fixture["kind"]; as: string; leave: (f: Joine
 };
 
 test("PLT-77-AC1/AC4: Email and LINE joins are recorded once, with how and when", async () => {
-  for (const method of ["email", "line"] as const) for (const kind of ["tenant", "owner"] as const) {
+  // Spec-Change: PLT-74-AC2, an owner joins with LINE like a tenant.
+  for (const [method, kind] of [["email", "tenant"], ["email", "owner"], ["line", "tenant"], ["line", "owner"]] as const) {
     const f = await fixture(kind);
     assert.equal((await state(f.contact)).joined, false);
     if (method === "email") assert.equal((await web(f)).ok, true);

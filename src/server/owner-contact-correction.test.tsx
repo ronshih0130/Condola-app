@@ -304,5 +304,43 @@ test("MGT-160-AC10 every refused save reloads the form with the stored contact",
   assert.notEqual(first.searchParams.get("try"), second.searchParams.get("try"));
   assert.ok(!paths.join().includes("refused"));
   const page = readFileSync(new URL("../app/m/owners/[id]/page.tsx", import.meta.url), "utf8");
-  assert.equal(page.split('${query.try ?? ""}').length, 3);
+  // Once for each of the three pages: 4.0, 3.0 with the invitation, and any other owner.
+  assert.equal(page.split('${query.try ?? ""}').length, 4);
+});
+
+test("PLT-74-AC7 the page of an owner who joined with LINE offers no invitation, in both languages", async () => {
+  const id = randomUUID();
+  let language: Session["locale"] = "zh-TW", brand = true, state: "joined" | "none" = "joined";
+  const seen: Record<string, unknown>[] = [];
+  const page = load("../app/m/owners/[id]/page.tsx", {
+    "@/server/session": { getSession: async () => ({ role: "manager", kind: "staff", locale: language }) },
+    "@/server/consent-gate": { requireCurrentConsent: async () => undefined },
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: Session) => s },
+    "@/server/queries": { listProperties: async () => [], ownerEditor: async () => ({ id, name: "Owner", email: null, phone: null, propertyIds: [], invitePending: false }) },
+    "@/server/owner-invite-state": { ownerInviteState: async () => ({ revision: "1", open: false, withdrawn: false }) },
+    "@/server/brand-v3": { brandV3EnabledForOrg: async () => brand },
+    "@/server/contact-notification-state": { readOwnerContactNotificationOff: async () => false },
+    // Joining with LINE sets no password.
+    "@/server/portal-invite": { portalLoginReady: async () => false },
+    "@/server/invite-card": { inviteCardV3: async () => ({ state }) },
+    "@/server/join-card": { joinCard: async () => state === "joined" ? { joined: {} } : null },
+    "@/server/owner-contact-actions": { actionCorrectOwner: () => assert.fail("unexpected submit") },
+    "@/components/owner-form": { OwnerForm: () => null },
+    "@/components/owner-contact": { OwnerInviteArea: (props: { children?: React.ReactNode }) => <>{props.children}</> },
+    "@/components/portal-resend-entry": { PortalResendEntry: () => <b>resend</b> },
+    "@/components/portal-invite-button": { PortalInviteButton: (props: Record<string, unknown>) => { seen.push(props); return <i>{props.activated ? "active" : "copy"}</i>; } },
+    "@/components/v3/m/invite-card": { InviteCardV3: () => <i>invite</i> },
+    "@/components/v3/m/join-card": { JoinCardV3: () => <i>joined</i> },
+    "@/components/ui": { PageHeader: () => null, ErrorBanner: () => null },
+  }) as typeof import("../app/m/owners/[id]/page");
+  // A link that staff made while the page still said otherwise can be open: it isn't sent again either.
+  const shown = async () => [...renderToStaticMarkup(await page.default({ params: Promise.resolve({ id }), searchParams: Promise.resolve({}) })).matchAll(/<[ib]>(\w+)</g)].map(found => found[1]).join(" ");
+  assert.equal(await shown(), "joined");
+  language = "en";
+  assert.equal(await shown(), "active", "the English page has no join card, and no button to invite either");
+  state = "none";
+  assert.equal(await shown(), "invite");
+  brand = false;
+  assert.equal(await shown(), "copy resend", "the older design is as it was");
+  assert.equal(seen.length, 2);
 });

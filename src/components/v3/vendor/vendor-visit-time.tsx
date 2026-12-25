@@ -1,16 +1,25 @@
 "use client";
 
-import React,{useEffect,useId,useMemo,useRef,useState} from "react";
+import React,{useEffect,useId,useMemo,useRef,useState,type ReactNode} from "react";
 import type { VendorVisit } from "../../../server/b095-vendor-visit";
 import { insideVisitSlot,isFutureVisit,visitDays,visitInstant } from "../../../lib/b095-visit-time";
 import { vendorVisitCopy as copy } from "../../../i18n/lanes/brand-v3-vendor-visit";
+import { staffVisitAnswerCopy } from "../../../i18n/lanes/brand-v3-staff-visit-answer";
+import { brandV3TenantVisitCopy, fill } from "../../../i18n/lanes/brand-v3-tenant-visit";
 import { PhoneAgreementDialog } from "./vendor-visit-phone";
 import { CallTenant } from "./vendor-done";
 import type { Locale } from "../../../i18n";
 import { createVisitController } from "./vendor-visit-controller";
 
-type Props={ token:string; visit:VendorVisit; nowIso:string; autoAgree:boolean; phone?:string|null; locale?:Locale };
-export function VendorVisitTimeForm({token,visit,nowIso,autoAgree,phone,locale="zh-TW"}:Props) {
+type Props={ token:string; visit:VendorVisit; nowIso:string; autoAgree:boolean; phone?:string|null; locale?:Locale;
+ /** MGT-205-AC3: the company that wrote the tenant's times down; null for the tenant's own answer. */
+ recordedBy?:string|null;
+ /** Another look for the same form: the choices, the checks and what is sent stay here. */
+ draw?:(view:VisitTimeDrawing)=>ReactNode };
+export type VisitTimeDrawing={ days:ReturnType<typeof visitDays>; day:string; time:string; other:boolean; blocked:boolean; busy:boolean; valid:boolean;
+ available:boolean; inside:boolean; autoAgree:boolean; failed:boolean; locked:boolean; reason:string;
+ pick:(day:string,time:string)=>void; pickOther:(day:string,time:string)=>void; clear:()=>void; setReason:(text:string)=>void; submit:()=>void; setPhoneOpened:(opened:boolean)=>void };
+export function VendorVisitTimeForm({token,visit,nowIso,autoAgree,phone,locale="zh-TW",recordedBy=null,draw}:Props) {
   const id=useId();
   const [now, setNow] = useState(() => Date.parse(nowIso));
   useEffect(() => {
@@ -61,8 +70,13 @@ export function VendorVisitTimeForm({token,visit,nowIso,autoAgree,phone,locale="
   }
   if(!days.length)return <section className="v-token-card v-case-card" role="alert"><p>{copy.unavailable}</p><button type="button" className="v-token-secondary" onClick={()=>window.location.reload()}>{copy.retry}</button></section>;
   if(visit.blocker!==null||visit.choice!=="home")return null;
+  if(draw)return draw({days,day,time,other,blocked,busy,valid,available,inside,autoAgree,failed,locked,reason,setReason,setPhoneOpened,
+    pick:(d,t)=>{setDay(d);setTime(t);setOther(false);setReason("");setFailed(false);},
+    pickOther:(d,t)=>{setDay(d);setTime(t);setOther(true);setFailed(false);},clear:()=>pickDay(""),submit:()=>{void submit();}});
   return <section className="v-token-card v-case-card" data-testid="b095-visit-picker">
-    {visit.slots.length?<p className="v-case-help">{copy.tenantSlots}：{visit.slots.map(slot=>copy.slot[slot]).join("、")}</p>:null}
+    {visit.slots.length?<p className="v-case-help">{recordedBy?fill(staffVisitAnswerCopy(locale).vendor,{company:recordedBy,
+      slots:visit.slots.map(slot=>brandV3TenantVisitCopy(locale).slots[slot]).join(brandV3TenantVisitCopy(locale).slotJoin)})
+      :<>{copy.tenantSlots}：{visit.slots.map(slot=>copy.slot[slot]).join("、")}</>}</p>:null}
     <form onSubmit={event=>{event.preventDefault();void submit();}}>
       <fieldset className="v-visit-group" disabled={blocked}>
         <legend>{copy.day}</legend>
@@ -86,7 +100,7 @@ export function VendorVisitTimeForm({token,visit,nowIso,autoAgree,phone,locale="
       <button className="v-token-primary v-case-block" type="submit" disabled={!valid||busy||phoneOpened}>{failed&&locked?copy.retry:copy.submit}</button>
     </form>
     {phone?<CallTenant locale={locale} phone={phone}/>:null}
-    <PhoneAgreementDialog scope={{type:"vendor",token}} timezone={visit.timezone} slots={visit.slots} nowIso={nowIso}
+    <PhoneAgreementDialog scope={{type:"vendor",token,reopenId:visit.reopenId}} timezone={visit.timezone} slots={visit.slots} nowIso={nowIso}
       prefill={day&&time?{day,time}:null} disabled={busy||locked} onOpenChange={setPhoneOpened}/>
   </section>;
 }

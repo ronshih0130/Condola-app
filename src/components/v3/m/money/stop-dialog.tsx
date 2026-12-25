@@ -21,6 +21,7 @@ export const STOP_DIALOG_REASON_MAX = 500;
  * R11-STOP-COLLECT (MGT-157-AC8 amended, Ron Q13 = A): 「不再收這筆帳單？」, the bill line, and, when the row holds more
  * than one unpaid bill, a checkbox per bill, all ticked by default; the choice, the reason and 確定 apply to the ticked
  * bills only. 「帳單開錯了（作廢）」 / 「收不回來了（轉呆帳）」, 原因 (必填, placeholder 「寫下為什麼不再收」), the approved note,
+ * that it can't be undone (MGT-157-AC8a, read with 「確定」),
  * 「確定」 (the only solid button) and 「取消」. R11-STOP-PARTPAID (AC11, Q12 = A): when a ticked bill has money against it,
  * 作廢 is shown disabled with 「這張帳單已經收過一部分，不能作廢，只能轉呆帳。」. A failed save keeps every value and shows
  * 「沒有存成功，請再試一次。」 with 「再試一次」 (GS-02). The request key follows stop-sender.ts: kept until a definite
@@ -56,8 +57,9 @@ export function StopBillForm(props: {
         <textarea name="reason" required maxLength={STOP_DIALOG_REASON_MAX} value={props.reason} placeholder={c.reasonPlaceholder}
           onChange={event => props.onReason?.(event.target.value)} data-testid="money-stop-reason" /></label>
       <p className="v3-money-stop-note">{c.note}</p>
+      <p className="v3-money-stop-note" id={`${props.titleId}-final`} data-testid="money-stop-final">{c.final}</p>
       <p className="v3-money-stop-fail" role="alert" data-testid="money-stop-failed">{props.ineligible ? c.ineligible : props.failed ? c.saveFailed : null}</p>
-      <button type="submit" className="btn pri" disabled={props.saving || props.ticked.length === 0} aria-busy={props.saving} data-testid="money-stop-confirm">
+      <button type="submit" className="btn pri" disabled={props.saving || props.ticked.length === 0} aria-busy={props.saving} data-testid="money-stop-confirm" aria-describedby={`${props.titleId}-final`}>
         {props.failed ? c.retry : c.confirm}</button>
       <button type="button" className="btn txt" onClick={props.onClose} disabled={props.saving}>{c.cancel}</button>
     </form>

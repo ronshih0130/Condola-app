@@ -78,12 +78,16 @@ export function mgt180LineOne(input: { lease: Pick<Mgt180Lease, "status" | "esig
     const date = lease.movedOutOn ?? lease.endDate;
     return name && date ? { kind: "ended", text: mgt174Copy.former.replace("{單位}", "{房間}").replace("{date}", date) } : null;
   }
+  // A recorded move-out says more than the lease's end date. The day itself is still to come, as for the bills.
+  const movedOut = lease.status === "active" ? lease.movedOutOn : null;
+  if (name && movedOut && movedOut < lease.propertyToday) return { kind: "ended", text: mgt174Copy.former.replace("{單位}", "{房間}").replace("{date}", movedOut) };
   if (!imported) {
     if (signingLead) return { kind: "signing", text: signingLead };
     if (notJoined.length === 1) return { kind: "notJoined", text: inviteCardCopy("zh-TW").notJoined.replace("{name}", "{姓名}"), who: notJoined[0] };
     if (notJoined.length > 1) return { kind: "notJoined", text: mgt180Copy.notJoinedMany.replace("{n}", String(notJoined.length)) };
     if (lease.status === "draft") return { kind: tenants.length ? "notSent" : "noTenant", text: tenants.length ? mgt180Copy.notSent : mgt180Copy.noTenant };
   }
+  if (name && movedOut) return { kind: "active", text: mgt180Copy.movesOut.replace("{date}", movedOut) };
   if (lease.status !== "active" || !name || !lease.endDate) return null;
   if (lease.startDate && lease.startDate > lease.propertyToday) return { kind: "future", text: mgt174Copy.future.replace("{單位}", "{房間}").replace("{date}", lease.startDate) };
   if (lease.endDate < lease.propertyToday) return { kind: "activePast", text: mgt180Copy.activePast.replace("{date}", lease.endDate) };
@@ -98,7 +102,7 @@ export type Mgt180Urgent = { kind: "overdue" | "reported" | "inviteFailed" | "re
  * The whole sentence is the link; on the target tab the fragment scrolls to the row.
  */
 export function mgt180LineTwo(input: { leaseId: string; role: Mgt180Role; room: string;
-  lease: Pick<Mgt180Lease, "status" | "startDate" | "propertyToday">; bills: Pick<Mgt180Bill, "month" | "status">[];
+  lease: Pick<Mgt180Lease, "status" | "startDate" | "propertyToday"> & Partial<Pick<Mgt180Lease, "terminatedOn" | "movedOutOn">>; bills: Pick<Mgt180Bill, "month" | "status">[];
   failedInvites: string[]; renewal: { date: string } | null }): Mgt180Urgent | null {
   const { lease, room } = input;
   if (lease.status !== "active") return null;
@@ -115,7 +119,9 @@ export function mgt180LineTwo(input: { leaseId: string; role: Mgt180Role; room: 
     return { kind: "inviteFailed", tone: "danger", text: c.inviteFailed.replace("{房間}", room), href: `${base}?tab=summary#tenant-invite-${input.failedInvites[0]}` };
   }
   const started = !lease.startDate || lease.startDate <= lease.propertyToday;
-  if (started && input.renewal) return { kind: "renewal", tone: "warn", text: c.renewal.replace("{房間}", room).replace("{date}", input.renewal.date), href: `${base}?tab=renewal` };
+  // Nobody is asked to renew with a tenant who has left (app.b124_lease_ended).
+  const ended = !!lease.terminatedOn || (!!lease.movedOutOn && lease.movedOutOn < lease.propertyToday);
+  if (started && !ended && input.renewal) return { kind: "renewal", tone: "warn", text: c.renewal.replace("{房間}", room).replace("{date}", input.renewal.date), href: `${base}?tab=renewal` };
   return null;
 }
 

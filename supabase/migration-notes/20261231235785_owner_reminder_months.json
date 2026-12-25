@@ -1,0 +1,1 @@
+{"addOnly": false, "reason": "PLT-55-AC15: a new body for app.owner_payment_reminder_line_context (same signature, owner, search path and grants; both bodies checked by hash), so that a report over several months returns its range of months instead of being refused. Every other refusal stays. No table, data or flag change."}

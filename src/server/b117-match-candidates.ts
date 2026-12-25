@@ -6,6 +6,7 @@ import { withB079S0aQueriesEdits } from "./b079-s0a-reviewed-edits";
 import { withUx1207QueriesEdits } from "./ux1207-reviewed-edits";
 import { withR2RoomOwnerQueriesEdits } from "./r2-room-owner-reviewed-edits";
 import { withF20TenantMoney } from "./f20-privacy-expectations";
+import { withDepositSettledQueries } from "./mgt157-deposit-reviewed-edits";
 
 /**
  * B-117 (TEN-53-AC8; Codex code r1 SHOULD): a tenant-withdrawn or tenant-replaced report is never offered as a bank match.
@@ -99,10 +100,54 @@ const withLatePaymentImport = once("MGT-200 import", [
   ['import { requireOrgScope } from "./org-guard";\n', 'import { requireOrgScope } from "./org-guard";\nimport { latePaymentOwnerSql, ownedInMonthSql } from "./payment-report-month";\n'],
 ]);
 
+// Spec-Change: Design 2026-12-24 — 首頁 says for 7 days that a repair is finished, so the tenant's own repairs come with that day.
+const withFinishedRepairs = once("tenantRepairs completed_on", [
+  ["status: string; category: string; created_at: string }>(\n      client,\n", "status: string; category: string; created_at: string; completed_on: string | null }>(\n      client,\n"],
+  ["t.status::text, t.category::text,\n              t.created_at::text\n", "t.status::text, t.category::text,\n              t.created_at::text, t.completed_on::text\n"],
+]);
+
+// Spec-Change: 「出租 x／y」 no longer counts a tenant whose move-out day has passed. Only the two counts of dashboard() and the import change.
+const withRentedTodayEdits = once("rented today", [
+  ['import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql }', 'import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql, RENTED_LEASE_SQL }'],
+  ...["by_room", "whole_unit"].map((mode): [string, string] => [
+    `WHERE l.org_id = $1 AND l.status IN ('pending_signature','active') AND u.rental_mode = '${mode}'`, `WHERE l.org_id = $1 AND \${RENTED_LEASE_SQL} AND u.rental_mode = '${mode}'`]),
+]);
+
+// Spec-Change: 今天's old reader has a fixed order for leases with the same home and room, as today-page-load.ts has: by id. Nothing else changes.
+const withRentRollOrder = once("rent roll order", [["        ORDER BY p.name, space_label`,", "        ORDER BY p.name, space_label, l.id`,"]]);
+
+// Spec-Change: the property and room pages ask for the rents of their own home. Without a home the statement and its values are the same as before.
+const withRentRollHome = once("rent roll of one home", [
+  ["export async function rentRoll(session: Session) {", "export async function rentRoll(session: Session, propertyId?: string) {"],
+  ["        WHERE p.org_id = $1 AND p.archived_at IS NULL\n          AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL OR NOT EXISTS (",
+   "        WHERE p.org_id = $1 AND p.archived_at IS NULL${propertyId ? \" AND p.id = $2::uuid\" : \"\"}\n          AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL OR NOT EXISTS ("],
+  ["        ORDER BY p.name, space_label, l.id`,\n      [session.orgId],", "        ORDER BY p.name, space_label, l.id`,\n      propertyId ? [session.orgId, propertyId] : [session.orgId],"],
+]);
+
+// Spec-Change: MGT-202-AC5b — the list of rooms for a new lease gives a recorded move-out day as the last day, with the tenant's name. Only vacantRooms() changes.
+const withRoomFreeAfterMoveOut = once("room free after move-out", [
+  [
+    "export type RoomLeaseSpan = { start: string; end: string };\n",
+    "/** end: the recorded move-out day once there is one (leaves, with the tenant's name), else the end date; a lease without an end has its first day. */\nexport type RoomLeaseSpan = { start: string; end: string; leaves?: true; tenant?: string };\n",
+  ],
+  [
+    "          start_date: string;\n          end_date: string;\n        }>(\n          client,\n          `SELECT l.id::text, l.unit_id::text, l.target_room_id::text, l.target_unit_id::text,",
+    "          start_date: string;\n          end_date: string;\n          leaves: boolean;\n          tenant: string | null;\n        }>(\n          client,\n          `SELECT l.id::text, l.unit_id::text, l.target_room_id::text, l.target_unit_id::text,",
+  ],
+  [
+    "                  l.start_date::text AS start_date, coalesce(l.end_date, l.start_date)::text AS end_date\n",
+    "                  l.start_date::text AS start_date,\n                  CASE WHEN l.moved_out_on IS NULL THEN coalesce(l.end_date, l.start_date) ELSE greatest(l.start_date, l.moved_out_on) END::text AS end_date,\n                  l.moved_out_on IS NOT NULL AS leaves,\n                  CASE WHEN l.moved_out_on IS NOT NULL THEN (SELECT c.display_name FROM lease_parties lp JOIN contacts c ON c.org_id = lp.org_id AND c.id = lp.contact_id\n                    WHERE lp.org_id = l.org_id AND lp.lease_id = l.id AND lp.role = 'primary' ORDER BY lp.created_at, lp.id LIMIT 1) END AS tenant\n",
+  ],
+  [
+    ".map((lease) => ({ start: lease.start_date, end: lease.end_date })),",
+    ".map((lease) => ({ start: lease.start_date, end: lease.end_date, ...(lease.leaves ? { leaves: true as const, ...(lease.tenant ? { tenant: lease.tenant } : {}) } : {}) })),",
+  ],
+]);
+
 export const withQueriesEdits = (baseline: string) => [
   withB078QueriesEdits, withB124QueriesEdits, withB117QueriesEdits, withB079S0aQueriesEdits,
   withUx1207QueriesEdits, withCalc1bStatementQueriesEdits, withStatementVersionEdits,
-  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits,
+  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits, withFinishedRepairs, withRentRollOrder, withRentRollHome, withRoomFreeAfterMoveOut, withDepositSettledQueries,
 ].reduce((text, apply) => apply(text), baseline);
 
 export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [[
@@ -121,6 +166,7 @@ export const withB117UiEdits = once("ui.tsx", B117_UI_EDITS);
 // Spec-Change: MGT-200 — the roster also lists the former owner a late payment counts for (latePaymentOwnerSql).
 // Spec-Change: MGT-200-AC7 — the roster asks app.owned_in_month, the function the rule of the first report asks too; the same owners as before.
 // Spec-Change: MGT-213-AC1 — the PDF source passes on the date of a cost; only a Brand 3.0 PDF shows it.
+// Spec-Change: MGT-198-AC8h — the PDF source passes on every field of a line, so the PDF has the correction's sentence like the page. The rest is the same.
 // R3 / D8: only the roster and detail/property blocks gain per-row refusal.
 function withStatementVersionEdits(text: string) {
   const current = readFileSync("src/server/queries.ts", "utf8");
@@ -129,7 +175,7 @@ function withStatementVersionEdits(text: string) {
     ["import { ownerPropertyScope", "import { effectiveReadOptions", "61f3b1630ddb8229fd5368be80ded85ebdf046927d1237e65d8c4d5ea302cde5", "d522d43b53f97152997c48e74e4196a8c62de8c84f1a852253e7560618d77208"],
     ["export async function listStatements", "export async function rentRoll", "7b2c0204bebc4fd78dcb55a145b6ec3f5bbfb2d6a863ce1f61c3994fa363246b", "b733e54a0275044c19c82680f6ed5a6035847746e185d0561b8342e380dd72f5"],
     ["export async function statementDetail", "export async function listTicketProperties", "58af93c30a099a5522f12f88c594e6a71fa2c65dc83e498cb36c7d89c6034653", "e64321b28c1356c6c21d02a3bd4efa8b1540ef8a9be2d7ad6275414d14f26097"],
-    ["export async function statementPdfSource", "export async function counts", "5c7ea7c2f4ddc9b31994f94e3d62a771bbac43c2d8280c7f14856a3b210b5fc5", "b9610bf6bdc16c40d13375cb9c68ebf1b0624abfbb75f1229ca470433d987a6a"],
+    ["export async function statementPdfSource", "export async function counts", "5c7ea7c2f4ddc9b31994f94e3d62a771bbac43c2d8280c7f14856a3b210b5fc5", "a207d0218e8aeecd8cceaba225f24e5c52c9f1c7e7b6d141b5f15316ecb08812"],
   ]) {
     const block = (s: string) => s.slice(s.indexOf(start), s.indexOf(end, s.indexOf(start)));
     if (hash(block(text)) !== before || hash(block(current)) !== after) throw new Error("Unreviewed statement edit at " + start);

@@ -1,7 +1,9 @@
 "use client";
 import { defaultCsrfCookieName } from "@/lib/cookie-names";
+import { knownPermissionsHeader, linePermissions } from "@/lib/line-permissions";
 import { useState } from "react";
 import { lineTenantCopy } from "@/i18n/line-tenant";
+import { SHOWN_TERMS_FIELD, type TermsChange } from "../lib/shown-terms";
 export { phoneOutsideLine } from "../lib/line-phone";
 import type { Locale } from "@/i18n";
 
@@ -48,12 +50,14 @@ function validPhoneUrl(value: unknown): value is string {
  if (typeof value !== "string" || !value.startsWith("https://access.line.me/oauth2/v2.1/authorize?") || value.includes("#")) return false;
  const params = new URL(value).searchParams;
  const required: Record<string, string> = {
-  response_type: "code", redirect_uri: location.origin + "/api/line/login/callback", scope: "openid", code_challenge_method: "S256",
+  response_type: "code", redirect_uri: location.origin + "/api/line/login/callback", code_challenge_method: "S256",
  };
  if (Object.entries(required).some(([key, expected]) => params.get(key) !== expected)) return false;
+ // Only a tenant's or an owner's invitation has this page. The short list comes while the company's switch is off, or from an older server.
+ if (![linePermissions("tenant", true), linePermissions("owner", true), linePermissions("tenant", false)].includes(params.get("scope") ?? "")) return false;
  if (!/^[\w-]+$/.test(params.get("client_id") ?? "") || !/^p75_[\w-]{43}$/.test(params.get("state") ?? "")
   || !["code_challenge", "nonce"].every(key => /^[\w-]{43}$/.test(params.get(key) ?? ""))) return false;
- return [...params].length === 8 + (params.get("disable_auto_login") === "true" ? 1 : 0);
+ return [...params].length === 8 + (params.get("disable_auto_login") === "true" ? 1 : 0) + (params.get("bot_prompt") === "normal" ? 1 : 0);
 }
 
 function postPhoneInvite(fields: Record<string, string>) {
@@ -61,7 +65,8 @@ function postPhoneInvite(fields: Record<string, string>) {
  const csrf = document.cookie.split(";").map(v => v.trim()).find(v => v.startsWith(name + "="))?.split("=")[1] ?? "";
  return fetch("/api/line/flows", { method: "POST", credentials: "same-origin", cache: "no-store",
   // Suppress the entire Referer, but retain the Origin required by the same-origin CSRF check.
-  referrer: "", referrerPolicy: "origin", redirect: "error", headers: { "Content-Type": "application/json" },
+  referrer: "", referrerPolicy: "origin", redirect: "error",
+  headers: { "Content-Type": "application/json", [knownPermissionsHeader]: "profile" },
   body: JSON.stringify({ purpose: "invite", csrf, ...fields }) });
 }
 
@@ -77,12 +82,17 @@ export async function preparePhoneInvite(token: string, retry: boolean, again?: 
  return { url: result.url, expiresIn: result.expiresIn };
 }
 
-export type LegalVersions = { terms: string; privacy: string };
-/** PLT-76-AC11. Keep the two ticks with the attempt this link leads to. The server records consent only with the join. */
-export async function agreePhoneInvite(url: string, agreed: boolean, shown: LegalVersions): Promise<void> {
+/** `shown`: the checksums of the current texts. */
+export type OtherTerms = { change: TermsChange | "unknown"; shown: string };
+/** PLT-76-AC11. Keep the two ticks with the attempt this link leads to. The server records consent only with the join.
+ * An answer means that nothing was kept: the texts are other ones than `shown` names. */
+export async function agreePhoneInvite(url: string, agreed: boolean, shown: string): Promise<OtherTerms | null> {
  const state = new URL(url).searchParams.get("state") ?? "";
- const response = await postPhoneInvite({ handoff: "agree", state, agreed: String(agreed), ...shown });
- if (!response.ok) throw new Error("unavailable");
+ const response = await postPhoneInvite({ handoff: "agree", state, agreed: String(agreed), [SHOWN_TERMS_FIELD]: shown });
+ if (response.ok) return null;
+ const terms = response.status === 409 ? (await response.json().catch(() => null))?.terms : null;
+ if (typeof terms?.shown !== "string" || !["terms", "privacy", "both", "unknown"].includes(terms.change)) throw new Error("unavailable");
+ return terms;
 }
 
 /** Too many LINE attempts for this invitation within the hour. It opens again by itself. */
@@ -181,7 +191,7 @@ export async function startLineInvite(
 ): Promise<void> {
  const csrf = await bootstrapLineInvite({ orgId, persona });
  const response = await fetch("/api/line/flows", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ purpose: "invite", inviteToken: token, csrf, ...(persona === "tenant" ? { handoff: "true" } : {}) }) });
+  body: JSON.stringify({ purpose: "invite", inviteToken: token, csrf, handoff: "true" }) });
  const result = await response.json();
  if (response.ok && typeof result.handoffUrl === "string") {
   if (!handoffUrlPattern.test(result.handoffUrl)) throw new Error("unavailable");

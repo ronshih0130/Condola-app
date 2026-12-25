@@ -197,13 +197,15 @@ test("M1 (#1, G7, MGT-107-AC3/AC4): open → lines → send; T>D is 應補, refu
     ...version,
     lines: version.lines.map((line: Record<string, unknown>) => {
       assert.equal(line.sourceElectricityRegistrationId, null);
+      // Spec-Change: MGT-157-AC9 — which bill a deduction is for is staff-only too.
+      assert.equal(line.sourceInvoiceId, null);
       const publicLine = { ...line };
-      delete publicLine.sourceElectricityRegistrationId;
+      delete publicLine.sourceElectricityRegistrationId; delete publicLine.sourceInvoiceId;
       return publicLine;
     }),
   }));
   for (const portal of [tenant.versions, owner.versions]) {
-    for (const version of portal) for (const line of version.lines) assert.equal(Object.hasOwn(line, "sourceElectricityRegistrationId"), false);
+    for (const version of portal) for (const line of version.lines) for (const key of ["sourceElectricityRegistrationId", "sourceInvoiceId"]) assert.equal(Object.hasOwn(line, key), false);
     assert.deepEqual(portal, publicVersions);
   }
   assert.deepEqual(tenant.position, staff.position);

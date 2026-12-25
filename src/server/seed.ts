@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { Client } from "pg";
-import { withClient } from "./db";
+import { Client } from "pg";
+import { resolveConnectionString, withClient } from "./db";
 import { MAIL_DAILY_KEY } from "./mail-limit";
 import { captureHandoverBeforeDemoReset } from "./handover-demo-reset";
 import { buildStoredConsent, writeConsentSql } from "./consent";
@@ -29,12 +29,12 @@ async function wipe(client: Client) {
   await client.query("SET LOCAL session_replication_role = replica");
   // These specific private tables refer to demo rows wiped below. Older schemas
   // may not have them yet; leave unrelated private application data alone.
-  for (const table of ["owner_payment_reminders", "owner_statement_details", "owner_statement_offsets", "b005_firm_admission_events", "b005_firm_admissions", "b005_signup_cohorts", "b031_upload_items", "b031_upload_batches", "b027_partner_override_events", "b027_partner_overrides", "b009_row_identities", "b009_decisions"]) {
+  for (const table of ["payment_report_same", "owner_payment_reminders", "owner_statement_details", "expense_correction_settlements", "expense_correction_offsets", "expense_correction_differences", "expense_corrections", "owner_statement_offsets", "b005_firm_admission_events", "b005_firm_admissions", "b005_signup_cohorts", "b031_upload_items", "b031_upload_batches", "b027_partner_override_events", "b027_partner_overrides", "b009_row_identities", "b009_decisions"]) {
     if ((await client.query("SELECT to_regclass($1) AS name", [`app.${table}`])).rows[0].name) {
       await client.query(`DELETE FROM app.${table}`);
     }
   }
-  for (const name of ["mgt202_changes", "b120_line_cursors", "b137_line_recipients", "b137_member_exits", "plt59_liff_handoffs", "mgt172_invite_delivery", "mgt172_create_signing", "plt59_email_codes", "b136_rent_admissions", "b136_rent_event_owners", "b119_requests", "b119_vendor_acceptance_events", "b119_evidence_intents", "b118_slot_agreements", "b120_handoff_deliveries", "b120_handoff_recipients", "b120_handoff_events", "b120_handoff_preferences", "b120_admission_epochs", "b028_delivery_on_transitions", "b028_notification_event_recipients", "b028_notification_events", "b017_governance_receipts", "b017_assignments", "b017_role_revisions", "b017_roles", "b020_request_ids", "b020_data_requests", "b005_unit_qr_forms", "b005_unit_qr_selections", "b005_unit_qr_contacts", "b005_unit_qr_applicants", "b005_unit_qr_contexts", "b005_resend_requests", "b030_vendor_assignments", "b030_provider_events", "b030_subscriptions", "usage_events", "b025_profile_seals", "b025_paper_scans", "b025_received_marks", "b038_repair_pushes", "b038_repair_cursors", "b037_event_marks", "b037_rent_push_claims", "b039_dispatch_events", "case_shares", "b105_vendor_job_decisions", "b101_vendor_confirmations", "b035_vendor_flows", "b033_line_stepups", "b033_line_sessions", "b033_line_limits", "b033_push_fallbacks", "b033_quota_alerts", "b033_push_reservations", "b033_org_push_budgets", "b033_webhook_events", "b033_line_flows", "b033_line_identities", "b028_delivery_attempt_events", "b028_delivery_attempts", "b026_vendor_link_events", "b026_vendor_job_accounts", "b026_vendor_accounts", "b026_vendor_account_invites", "b026_vendor_estimates", "b022_report_replies", "b022_receipt_title_revisions", "b014_report_delivery_events", "b014_statement_versions", "b010_payment_confirmations", "b010_lease_collectors", "b008_monthly_rent_commands", "b008_monthly_rent_occurrences", "b013_policy_commands", "b013_override_revisions", "b013_default_revisions", "b013_default_roots", "b015_edit_commands", "b017_center_resolutions", "b028_center_mark_contexts", "b028_center_cursors", "b028_center_reads", "b028_center_recipients", "b028_center_events", "b062_rejection_actors", "m176_payment_attributions", "m176_lease_changes", "m176_selections", "mgt201_corrections", "b001s3_esign_notices", "lease_paper_void_signature_snapshots", "lease_paper_contract_files", "lease_paper_contracts", "lease_paper_staged_files", "b017_occurrences", "b017_old_source_transactions", "b028_read_markers", "b028_recipient_claims", "b010_payment_commands", "b010_source_events", "b010_tenant_due_preferences", "b112_address_saves", "b065_issuer_types", "b065_issuer_requests", "b097_requests", "b097_completions", "b095_time_agreements", "b095_requests", "b088_time_responses", "b088_visit_events", "b065_stamp_consents", "b065_stamp_versions", "b065_stamp_requests"]) {
+  for (const name of ["proved_emails", "mgt202_changes", "b120_line_cursors", "b137_line_recipients", "b137_member_exits", "plt59_liff_handoffs", "mgt172_invite_delivery", "mgt172_create_signing", "plt59_email_codes", "b136_rent_admissions", "b136_rent_event_owners", "b119_requests", "b119_vendor_acceptance_events", "b119_evidence_intents", "b118_slot_agreements", "b120_handoff_deliveries", "b120_handoff_recipients", "b120_handoff_events", "b120_handoff_preferences", "b120_admission_epochs", "b028_delivery_on_transitions", "b028_notification_event_recipients", "b028_notification_events", "b017_governance_receipts", "b017_assignments", "b017_role_revisions", "b017_roles", "b020_request_ids", "b020_data_requests", "b005_unit_qr_forms", "b005_unit_qr_selections", "b005_unit_qr_contacts", "b005_unit_qr_applicants", "b005_unit_qr_contexts", "b005_resend_requests", "b030_vendor_assignments", "b030_provider_events", "b030_subscriptions", "usage_events", "b025_profile_seals", "b025_paper_scans", "b025_received_marks", "b038_repair_pushes", "b038_repair_cursors", "b037_event_marks", "b037_rent_push_claims", "b039_dispatch_events", "case_shares", "b105_vendor_job_decisions", "b101_vendor_confirmations", "b035_vendor_flows", "b033_line_stepups", "b033_line_sessions", "b033_line_limits", "b033_push_fallbacks", "b033_quota_alerts", "b033_push_reservations", "b033_org_push_budgets", "b033_webhook_events", "b033_line_flows", "b033_line_identities", "b028_delivery_attempt_events", "b028_delivery_attempts", "b026_vendor_link_events", "b026_vendor_job_accounts", "b026_vendor_accounts", "b026_vendor_account_invites", "b026_vendor_estimates", "b022_report_replies", "b022_receipt_title_revisions", "b014_report_delivery_events", "b014_statement_versions", "b010_payment_confirmations", "b010_lease_collectors", "b008_monthly_rent_commands", "b008_monthly_rent_occurrences", "b013_policy_commands", "b013_override_revisions", "b013_default_revisions", "b013_default_roots", "b015_edit_commands", "b017_center_resolutions", "b028_center_mark_contexts", "b028_center_cursors", "b028_center_reads", "b028_center_recipients", "b028_center_events", "b062_rejection_actors", "m176_payment_attributions", "m176_lease_changes", "m176_selections", "mgt201_corrections", "b001s3_esign_notices", "lease_paper_void_signature_snapshots", "lease_paper_contract_files", "lease_paper_contracts", "lease_paper_staged_files", "b017_occurrences", "b017_old_source_transactions", "b028_read_markers", "b028_recipient_claims", "b010_payment_commands", "b010_source_events", "b010_tenant_due_preferences", "b112_address_saves", "b065_issuer_types", "b065_issuer_requests", "b097_requests", "b097_completions", "b095_time_agreements", "b095_requests", "b088_time_responses", "b088_visit_events", "b088_visit_reopens", "b088_repair_named", "b065_stamp_consents", "b065_stamp_versions", "b065_stamp_requests"]) {
     const exists = await client.query<{ present: boolean }>(`SELECT to_regclass($1) IS NOT NULL AS present`, [`app.${name}`]);
     if (!exists.rows[0].present) continue;
     // A local demo reset must not replenish today's environment-wide mail allowance.
@@ -70,7 +70,25 @@ const PEOPLE: UserSeed[] = [
   { id: USERS.coastAdmin, email: "admin@coast.demo", name: "高海明", phone: "+886921000099" },
 ];
 
+const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
+/**
+ * The reset deletes everything, so it runs only on a database on this computer. There is no setting that changes this.
+ * Asks the driver which host it would connect to (it also reads ?host= and PGHOST); no connection is opened here.
+ */
+export function assertLocalDatabase(address = resolveConnectionString()) {
+  let host: string | undefined;
+  try {
+    if (address?.trim()) host = new Client({ connectionString: address }).host.toLowerCase();
+  } catch {
+    // An address the driver can't read isn't a local one. Its text may hold a password, so it isn't repeated.
+  }
+  if (!host || !(LOCAL_HOSTS.has(host) || host.startsWith("/"))) {
+    throw new Error("The demo reset runs only on a local database (127.0.0.1, localhost, ::1 or a socket). DATABASE_URL is empty or names another host. Nothing was changed.");
+  }
+}
+
 export async function resetAndSeed() {
+  assertLocalDatabase();
   await withClient(async (client) => {
   try {
     await client.query("BEGIN");
@@ -397,12 +415,13 @@ export async function resetAndSeed() {
       );
       await client.query(`UPDATE invoices SET ledger_transaction_id = $2 WHERE id = $1`, [invoiceId, txn.rows[0].id]);
       if (!spec.paid) return;
+      // Over a week ago: a report that is confirmed right after a reset isn't asked about (MGT-226-AC3a).
       const payment = await client.query<{ id: string }>(
         `INSERT INTO payments (
            org_id, property_id, lease_id, payer_contact_id, currency, amount_minor, paid_on, method,
            payer_account_last5, status, source, submitted_by, confirmed_by, confirmed_at
          ) VALUES (
-           $1,$2,$3,$4,$5,$6, current_date - 3, 'bank_transfer', '13579', 'confirmed', 'manager_entry', $7, $7, now()
+           $1,$2,$3,$4,$5,$6, current_date - 9, 'bank_transfer', '13579', 'confirmed', 'manager_entry', $7, $7, now() - interval '9 days'
          ) RETURNING id`,
         [spec.org, spec.property, spec.lease, spec.contact, spec.currency, spec.amount, spec.user],
       );
@@ -413,7 +432,7 @@ export async function resetAndSeed() {
       );
       const payTxn = await client.query<{ id: string }>(
         `INSERT INTO ledger_transactions (org_id, property_id, lease_id, kind, currency, effective_date, description, source_table, source_id, created_by)
-         VALUES ($1,$2,$3,'payment',$4, current_date - 3, $5, 'payments', $6, $7) RETURNING id`,
+         VALUES ($1,$2,$3,'payment',$4, current_date - 9, $5, 'payments', $6, $7) RETURNING id`,
         [spec.org, spec.property, spec.lease, spec.currency, spec.number, payment.rows[0].id, spec.user],
       );
       await client.query(

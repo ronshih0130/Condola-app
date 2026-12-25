@@ -9,6 +9,7 @@ import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared
 import ts from "typescript";
 import * as i18n from "../i18n";
 import * as paymentCopy from "../i18n/lanes/brand-v3-owner-payment";
+import * as mgt226 from "../i18n/lanes/brand-v3-mgt226";
 import * as copy from "../i18n/lanes/brand-v3";
 import * as repairCopy from "../i18n/repair-approval";
 import * as rules from "./repair-approval-rules";
@@ -38,7 +39,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
 }
 const row: EstimateRow = { ticketId: "11111111-1111-4111-8111-111111111111", versionId: "22222222-2222-4222-8222-222222222222", requestId: "33333333-3333-4333-8333-333333333333", version: "2", property: "松山公寓", item: "水龍頭", amount: "NT$5,200", vendor: "水務廠商", scope: "更換進水零件", managementExplanation: "請依這個範圍施工", emergency: null };
 const emergency = compile(source("src/app/o/approvals/emergency.tsx"), { "@/server/repair-approval-rules": rules });
-const uiMocks = { "../../../i18n/lanes/brand-v3-owner-payment": paymentCopy, "./payment": {}, "../completion-check": {}, "../../../i18n": i18n, "../../../i18n/lanes/brand-v3": copy, "../../../i18n/repair-approval": repairCopy,
+const uiMocks = { "../../../i18n/lanes/brand-v3-owner-payment": paymentCopy, "../../../i18n/lanes/brand-v3-mgt226": mgt226, "./payment": {}, "../completion-check": {}, "../../../i18n": i18n, "../../../i18n/lanes/brand-v3": copy, "../../../i18n/repair-approval": repairCopy,
   "../../../server/repair-approval-rules": rules, "../../../app/o/approvals/decision-request": wire,
   "../../../app/o/approvals/emergency": emergency, "../illustrations": { Illustration }, "../wait-mark": { WaitMark },
   "../party-relay": partyRelay, "../../../i18n/lanes/brand-v3-ticket-relay": ticketRelayLane,
@@ -257,9 +258,13 @@ function pageMocks(v3: boolean, pending = [row], overview: boolean | "throws" = 
     "@/components/v3/o/decided/decided": { DecidedLoading: Stub },
     "@/components/v3/o/decided/page": { DecidedTicketPage: ({ ticketId }: { ticketId: string }) => <i data-decided-view={ticketId} /> },
     "next/navigation": { redirect: (url: string) => { throw new Error(`REDIRECT:${url}`); }, notFound: () => { throw new Error("NOT_FOUND"); } },
+    "next/headers": { cookies: async () => ({ get: () => undefined }) },
+    "@/lib/cookie-names": { joinedNoticeCookieName: () => "joined" }, "@/components/line-join-notice": { LineJoinNotice: () => null },
     // B-092 RO-UNITS replaces the interim tenant card under v3 (OQ-095).
     "@/server/b092-owner-units": { ownerUnits: async () => ({ state: "ready", rows: [] }) },
+    "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/owner-home": {}, "@/components/v4/owner-units": {},
     "@/components/v3/owner/units": { OwnerUnitsView: ({ result }: { result: { state: string } }) => <section data-owner-units={result.state} />, shownNext: () => undefined },
+    "@/components/v3/topup/entry": { OwnerSettlementCard: () => null },
     // B-064: the notification landing on 首頁 (via=n only); these renders carry no notification context.
     "@/components/v3/notifications/owner-landing": { ownerLanding: async () => ({ kind: "none" }) },
     // B001-S3 signer UI: the 3.0 signing card on 首頁; these renders have no 3.0 signing (OFF parity unchanged).

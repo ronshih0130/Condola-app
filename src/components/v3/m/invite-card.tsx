@@ -12,7 +12,7 @@ import { inviteCardCopy, inviteElsewhereLine } from "../../../i18n/lanes/brand-v
 import { resendText } from "../../../i18n/portal-resend";
 import { portalIssueFailureKey, startPortalCopy } from "../../../lib/portal-copy";
 import { signingOwnerInviteTarget } from "./leases/esign-invite-target";
-import { portalPageTarget, sameId, tenantInvitePageMatches } from "../../../lib/portal-page";
+import { portalPageTarget, sameId, tenantInvitePageMatches, ticketInvitePageMatches } from "../../../lib/portal-page";
 import { inviteQrSvg } from "../../../lib/staff-invite-qr";
 import { actionIssuePortalInvite } from "../../../server/auth-actions";
 import type { InviteCardData } from "../../../server/invite-card";
@@ -20,6 +20,10 @@ import { actionResendPortalInvite } from "../../../server/portal-resend-actions"
 
 type CardData = Exclude<InviteCardData, { state: "joined" }>;
 type Props = {
+  /** The repair whose page hosts this card (MGT-205-AC8). */
+  hostTicketId?: string;
+  /** Brand 4.0: the signer's row is the only place of this invitation, so it also says where it went and can be renewed. */
+  whole?: boolean;
   tenantPage?: boolean; targetId?: string; inline?: boolean; kind: "owner" | "tenant"; contactId: string; leaseId?: string; title: string; name: string;
   /** Tenant cards (R20-TEN-INVITE-MULTI): the party role shown on the 身分 row. */
   partyRole?: "primary" | "co_tenant";
@@ -62,7 +66,7 @@ export function InviteCardV3(props: Props) {
   return <InviteActions {...props} data={props.data} />;
 }
 
-function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, leaseId, title, name, partyRole, data, requestId, locale }: Props & { data: Extract<CardData, { state: "none" | "pending" }> }) {
+function InviteActions({ inline = false, whole = !inline, hostTicketId, tenantPage, targetId, kind, contactId, leaseId, title, name, partyRole, data, requestId, locale }: Props & { data: Extract<CardData, { state: "none" | "pending" }> }) {
   const c = inviteCardCopy(locale), t = makeT(locale);
   const router = useRouter();
   const pathname = usePathname() || "";
@@ -76,8 +80,8 @@ function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, 
   const [qrUrl, setQrUrl] = useState("");
   const regenDialog = useRef<HTMLDialogElement>(null), qrDialog = useRef<HTMLDialogElement>(null);
   const regenTrigger = useRef<HTMLButtonElement>(null), qrTrigger = useRef<HTMLButtonElement>(null);
-  const propsRef = useRef({ kind, contactId, leaseId, tenantPage, targetId });
-  propsRef.current = { kind, contactId, leaseId, tenantPage, targetId };
+  const propsRef = useRef({ kind, contactId, leaseId, tenantPage, targetId, hostTicketId });
+  propsRef.current = { kind, contactId, leaseId, tenantPage, targetId, hostTicketId };
 
   // A different page target starts clean (portal-invite-button.tsx does the same); a refresh of this one does not.
   useEffect(() => {
@@ -92,7 +96,8 @@ function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, 
     const current = propsRef.current;
     // B001-S3 AC19: the lease's owner row uses the existing owner action only while this lease is still open.
     const onTenant = current.tenantPage && current.kind === "tenant" && tenantInvitePageMatches(window.location.pathname,current.contactId);
-    const live = (onTenant ? {kind:"tenant" as const,pageId:current.contactId} : null) ?? (current.kind === "owner" ? signingOwnerInviteTarget(window.location.pathname, current.contactId, current.leaseId) : null)
+    const onTicket = current.kind === "tenant" && current.leaseId && current.hostTicketId && ticketInvitePageMatches(window.location.pathname, current.hostTicketId);
+    const live = (onTenant ? {kind:"tenant" as const,pageId:current.contactId} : null) ?? (onTicket ? {kind:"tenant" as const,pageId:current.leaseId!} : null) ?? (current.kind === "owner" ? signingOwnerInviteTarget(window.location.pathname, current.contactId, current.leaseId) : null)
       ?? portalPageTarget(window.location.pathname);
     if (!live || live.kind !== current.kind) { setError(t(rotate ? "i_portal_link_mismatch" : "i_portal_copy_failed")); return null; }
     const pageId = live.pageId;
@@ -114,6 +119,7 @@ function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, 
       const result = await actionIssuePortalInvite({ kind: live.kind, contactId: contact, pageId, leaseId: lease, rotate,
         ...(!clipboard && data.state === "pending" ? { qrInviteId: data.inviteId } : {}),
         ...(onTenant ? {targetId:current.targetId} : {}),
+        ...(onTicket ? {hostTicketId:current.hostTicketId} : {}),
         ...(live.kind === "owner" && current.leaseId ? {hostLeaseId:current.leaseId} : {}) });
       if (!result.ok) { rejectLink(new Error("issue")); await copyPromise; setError(errorText(t, result.error)); return null; }
       if (!sameId(result.contactId, contact)) { rejectLink(new Error("mismatch")); await copyPromise; setError(t("i_portal_link_mismatch")); return null; }
@@ -170,10 +176,10 @@ function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, 
     {!inline && kind === "tenant" && partyRole ? <dl className="v3-invite-kv">
       <div><dt>{c.identity}</dt><dd data-testid="v3-invite-role">{partyRole === "primary" ? c.primary : c.coTenant}</dd></div>
     </dl> : null}
-    {!inline && (pending ? <dl className="v3-invite-kv">
+    {whole && (pending ? <dl className="v3-invite-kv">
       <div><dt>{c.sentAt}</dt><dd className="num" data-testid="v3-invite-sent-at">{pending.sentAt}</dd></div>
       {pending.to && (!live || pending.delivery !== "link") ? <div><dt>{live ? c.sentTo : c.invitedPerson}</dt><dd className="num" data-testid="v3-invite-sent-to">{pending.to}</dd></div> : null}
-    </dl> : <p className="v3-invite-line" data-testid={issuedHere ? "v3-invite-issued" : "v3-invite-none"}>{issuedHere ? t("i_status_invited") : c.none}</p>)}
+    </dl> : <p className="v3-invite-line" data-testid={issuedHere ? "v3-invite-issued" : "v3-invite-none"}>{issuedHere ? t("i_status_invited") : data.state === "none" && data.lapsed ? c.lapsed.replace("{name}", () => name) : c.none}</p>)}
     {sendFailed && <p role="alert" className="v3-invite-error" data-testid="mgt172-mail-failed">{mgt172Copy(locale).sendFailed}</p>}
     {resend?.used ? <p className="v3-invite-line" data-testid="v3-invite-resent">{c.resent}</p> : null}
     <div className="v3-invite-actions">
@@ -182,9 +188,9 @@ function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, 
       {sendFailed && pending && !(tenantPage && !leaseId) ? <CreateSigningRetry invitationId={pending.inviteId} locale={locale} onDone={() => router.refresh()} /> : null}
       {!sendFailed && resend && !resend.used ? <InviteResend key={resend.sourceId} sourceId={resend.sourceId} requestId={requestId}
         label={inline ? esignCopy(locale).resendInvite : pending?.channel === "phone" ? c.resendSms : c.resendEmail} locale={locale} onDone={() => router.refresh()} /> : null}
-      {pending && !inline ? <button ref={regenTrigger} type="button" className="v3-invite-text" disabled={busy !== null} aria-busy={busy === "regenerate" || undefined} onClick={openRegen} data-testid="v3-invite-regenerate">{c.regenerate}</button> : null}
+      {pending && whole ? <button ref={regenTrigger} type="button" className="v3-invite-text" disabled={busy !== null} aria-busy={busy === "regenerate" || undefined} onClick={openRegen} data-testid="v3-invite-regenerate">{c.regenerate}</button> : null}
     </div>
-    {pending && !resend?.used && !inline ? <p className="v3-invite-note" data-testid="v3-invite-regen-line">{c.regenLine}</p> : null}
+    {pending && !resend?.used && whole ? <p className="v3-invite-note" data-testid="v3-invite-regen-line">{c.regenLine}</p> : null}
     {copied && url && !failed ? <p className="v3-invite-feedback" role="status" data-testid="v3-invite-copied" data-url={url}>
       {c.copied.replace("{name}", () => name)}</p> : null}
     {failed && url ? <div className="v3-invite-fallback" data-testid="v3-invite-fallback">

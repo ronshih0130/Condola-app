@@ -40,9 +40,11 @@ test("V-TOKEN real bearer gateway / per-org presentation / isolation", async t =
     const a = await issue(ORG_ID, "A"), otherSameOrg = await issue(ORG_ID, "other"), b = await issue(ORG2_ID, "B");
     await t.test("only the bearer job and its org's context are returned; no sibling/history data", async () => {
       const view = await loadVendorJob(a.token);
-      assert.equal(view?.title, a.title);
-      assert.deepEqual(await vendorTokenBrand(a.token, true), { name: a.vendor, company: a.company, property: a.property, status: "assigned", accounts: false });
-      assert.doesNotMatch(JSON.stringify(view), new RegExp(`${otherSameOrg.title}|${b.title}`));
+      // Spec-Change: VEN-33-AC4 — the page also learns whether the company has a vendor workbench.
+      // Spec-Change: VEN-01, without vendor_link the link is the waiting page: not even its own repair's title.
+      assert.deepEqual([view?.title, view?.address, view?.vendorLink?.sharingApproved], ["", "", false]);
+      assert.deepEqual(await vendorTokenBrand(a.token, true), { name: a.vendor, company: a.company, property: a.property, status: "assigned", accounts: false, workbench: false });
+      assert.doesNotMatch(JSON.stringify(view), new RegExp(`${a.title}|${otherSameOrg.title}|${b.title}`));
       assert.equal((await vendorTokenBrand(b.token, true))?.company, b.company);
     });
     await t.test("MGT-206-AC5: accounts follow the job's own company", async () => {
@@ -86,7 +88,7 @@ test("V-TOKEN real bearer gateway / per-org presentation / isolation", async t =
         await withClient(client => client.query(`UPDATE organizations SET feature_flags=(feature_flags-'brand_v3') || $2::jsonb WHERE id=$1`,
           [ORG_ID, JSON.stringify(flag === null ? {} : { brand_v3: flag })]));
         assert.equal(await vendorTokenBrand(a.token, true), null);
-        assert.equal((await loadVendorJob(a.token))?.title, a.title);
+        assert.equal((await loadVendorJob(a.token))?.vendorLink?.capability, "write");
       }
     });
   } finally { await clone.cleanup(); }

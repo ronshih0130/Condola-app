@@ -89,7 +89,7 @@ export function parseLiffSelectors(query: string, alias?: LinePersona): LiffSele
  }
  if (!params.has("org") && !params.has("next") && !params.has("mode")) return { kind: "persona", portal: portal as LinePersona };
  const org = params.get("org");
- if (!org || !LINE_UUID.test(org) || params.has("mode") && (portal !== "tenant" || params.get("mode") !== "manage")) rejectLine(400, "invalid_request");
+ if (!org || !LINE_UUID.test(org) || params.has("mode") && (portal === "vendor" || params.get("mode") !== "manage")) rejectLine(400, "invalid_request");
  const next = params.get("next") ?? undefined;
  if (next !== undefined) liffReturnPath(portal as LinePersona, next);
  return { kind: "portal", portal: portal as LinePersona, org, ...(next !== undefined ? { next } : {}), ...(params.has("mode") ? { mode: "manage" } : {}) };

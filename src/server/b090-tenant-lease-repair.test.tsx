@@ -19,6 +19,7 @@ import { tenantShellCurrent } from "../components/v3/tenant/shell";
 import { homeRepairStep } from "./b090-tenant-home-rules";
 import * as repairRules from "./repair-rules";
 import { repairStage, repairSteps, tenantLeaseTerms, tenantLeaseView, tenantRepairView, type TenantRepairProgress } from "./b090-tenant-lease-repair";
+import type { TenantVisit, TimeState } from "./b088-visit-rules";
 import type { Session } from "./types";
 
 // B-090 slice 3 re-land (PENDING-RON PR-043): RT-REPAIR (TEN-56-AC4/AC5, read part) and RT-LEASE (TEN-57-AC1, read part).
@@ -137,7 +138,7 @@ test("VEN-29-AC2/AC5: the reopen line gives way to the new agreed time without e
     reopenPending: async (_s: Session, leaseId: string, id: string) => {
       assert.equal(leaseId, "lease"); assert.equal(id, ID.open); return true;
     },
-    visitFlag: async () => true,
+    visitFlag: async () => true, recorded: async () => null,
     visits: async () => [{ticketId: ID.open, choice: "home" as const, slots: ["weekend" as const], currentSlots: ["weekend" as const],
       chosenAt: null, state: "question" as const, appointmentId: ID.closed, start: "2026-12-12T00:00:00Z", end: null, timezone: "Asia/Taipei"}],
   };
@@ -151,7 +152,7 @@ test("VEN-29-AC2/AC5: the reopen line gives way to the new agreed time without e
   assert.doesNotMatch(JSON.stringify(result), /reopenReason|reopen_reason|reopenedAt/);
   const rendered = renderToStaticMarkup(<TenantRepairProgressV3 repair={result.repair} locale="zh-TW" calendar="gregorian"
     company="安居物業" notices={null} category={{label:"",value:""}} cancel={null} thread={null}
-    controls={{sheet:null,requestId:ID.open,respond:async()=>{},withdraw:async()=>{}}} />);
+    controls={{sheet:null,requestId:ID.open,respond:async()=>{},withdraw:async()=>{},chooseAgain:async()=>{},changeAnswer:async()=>{}}} />);
   // Spec-Change: CoS 2026-12-11 RM-REOPEN r16 tone (Ron 11/23)
   assert.match(rendered,/安居物業已重開本案，將再安排處理。/);
   assert.match(rendered,/師傅想 .* 到，可以嗎？/);
@@ -233,6 +234,40 @@ test("RT-REPAIR list: the RT-HOME card per repair (報修・{title}, step badge,
   assert.match(empty, /<p><b>還沒有報修紀錄<\/b><\/p><p class="t-rp-muted">家裡有東西壞了<\/p>/);
   const unknown = renderToStaticMarkup(<TenantRepairListV3 repairs={[{ ...repairs[0], stage: null }]} locale="zh-TW" notices={null} empty={{ title: "", hint: "" }} newForm={null} />);
   assert.doesNotMatch(unknown, /t-rp-badge/, "no badge rather than a guessed one");
+});
+
+test("after-start 12/24: the list's badge is the step that the repair's own page marks", () => {
+  const badge = (status: string, state?: TimeState) => {
+    const row = rows[0];
+    const out = renderToStaticMarkup(<TenantRepairListV3 repairs={[{ id: row.id, number: row.number, title: row.title, category: row.category, stage: repairStage(status) }]}
+      visits={state ? [{ ticketId: row.id, state } as TenantVisit] : []} locale="zh-TW" notices={null} empty={{ title: "", hint: "" }} newForm={null} />);
+    return out.match(/<span class="t-rp-badge"[^>]*>([^<]+)</)![1];
+  };
+  assert.deepEqual((["agreed", "informed", "waiting", "question", "none", undefined] as const).map(state => badge("assigned", state)),
+    ["約好時間", "約好時間", "約好時間", "約時間・等你確認", "已派工", "已派工"]);
+  assert.equal(badge("open", "agreed"), "約好時間");
+  // Once the work starts, and after it, the time no longer counts.
+  assert.deepEqual(["in_progress", "closed", "cancelled"].map(status => badge(status, "agreed")), ["處理中", "已完成", "已取消"]);
+  // Another tenant's repair: its card says when somebody comes, and its badge says the same.
+  const shared = renderToStaticMarkup(<TenantRepairListV3 repairs={[]} shared={{ items: [{ repairCategory: null, category: "plumbing", stage: "dispatched", steps: [], when: { date: "11/20（五）", time: "10:30" } }], categoryLabel: () => "漏水" }}
+    locale="zh-TW" notices={null} empty={{ title: "", hint: "" }} newForm={null} />);
+  assert.match(shared, /<span class="t-rp-badge">約好時間<\/span>/);
+});
+
+test("after-start 12/24: the visits are read for the open repairs only, and a failed read leaves the list", async t => {
+  const asked: unknown[] = [], logged: unknown[] = [];
+  let fail = false;
+  const { openVisits } = compile(source("src/server/tenant-open-visits.ts"), {
+    "./b088-visit": { tenantVisits: async (_s: Session, lease: string, ids: string[]) => { asked.push([lease, ids]); if (fail) throw new Error("db"); return ids.map(ticketId => ({ ticketId })); } },
+    "./errors": { logServerError: (where: string) => { logged.push(where); } },
+  }) as typeof import("./tenant-open-visits");
+  const repairs = rows.map(r => ({ id: r.id, number: r.number, title: r.title, category: r.category, stage: repairStage(r.status) }));
+  assert.deepEqual(await openVisits(session, "lease-a", { state: "list", repairs, visitsOn: true }), [{ ticketId: ID.open }, { ticketId: ID.assigned }]);
+  assert.deepEqual(await openVisits(session, "lease-a", { state: "list", repairs }), [], "without tenant_visit nothing is read");
+  assert.deepEqual(asked, [["lease-a", [ID.open, ID.assigned]]]);
+  fail = true;
+  assert.deepEqual(await openVisits(session, "lease-a", { state: "list", repairs, visitsOn: true }), []);
+  assert.deepEqual(logged, ["tenant_repair_list_visits"]);
 });
 
 test("G-LOAD / G-ERR: skeletons carry no status, count or amount; errors show the approved pair with 「再試一次」", () => {
@@ -370,6 +405,7 @@ function repairRouteMocks(state: RepairState) {
     // B-088 modules the route imports (used only with tenant_visit ON), loaded only when the route asks for them.
     get "../../../i18n/lanes/brand-v3-tenant-visit"() { return requireHere("../i18n/lanes/brand-v3-tenant-visit"); },
     get "../../../server/b088-visit-rules"() { return requireHere("./b088-visit-rules"); },
+    "../../../server/tenant-open-visits": { openVisits: async () => [] }, // its own test above
     "../../../server/helper-report": { helperTenantAudience: () => false, readHelperForm: () => assert.fail("PLT-60: no draft is read outside the helper test") },
     "../../../server/queries": { tenantLeases: () => assert.fail("PLT-78: only a link from the LINE group reads the leases here") },
     "../../../server/errors": { logServerError: () => {} },
@@ -380,6 +416,7 @@ function repairRouteMocks(state: RepairState) {
     "../../../server/types": {},
     "../../repair-thread": { RepairThread: (p: { ticketId: string; comments: { id: string }[]; photos: { id: string }[]; allowInternal: boolean; returnTo: string }) =>
       <i data-stub="thread" data-ticket={p.ticketId} data-comments={p.comments.map(c => c.id).join(",")} data-photos={p.photos.map(f => f.id).join(",")} data-internal={String(p.allowInternal)} data-return={p.returnTo} /> },
+    "../../../server/brand-v4": { pageBrandV4: async () => false }, "../../v4/tenant-repair-route": {}, // 4.0 has its own test
     "../../ui": { ErrorBanner: ({ error }: { error?: string }) => error ? <div data-stub="error-banner">{error}</div> : null },
     "./repair": repairComponents,
   };
@@ -436,7 +473,7 @@ test("TEN-56 ON: /t/repair shows the list or the own repair's progress with toda
   assert.equal(renderToStaticMarkup((element.props as { fallback: React.ReactElement }).fallback), renderToStaticMarkup(<TenantRepairLoading />));
 });
 
-type LeaseState = { money?: unknown; signed?: unknown[]; fail?: boolean; intentEnabled?: boolean; inactive?: boolean; handover?: boolean; paper?: boolean; onIntentRead?: () => void };
+type LeaseState = { settled?: boolean; money?: unknown; signed?: unknown[]; fail?: boolean; intentEnabled?: boolean; inactive?: boolean; handover?: boolean; paper?: boolean; onIntentRead?: () => void };
 function leaseRouteMocks(state: LeaseState) {
   const fail = async <T,>(value: T) => { if (state.fail) throw new Error("db"); return value; };
   return {
@@ -450,6 +487,7 @@ function leaseRouteMocks(state: LeaseState) {
     "../../../server/paper-lease-history-time": { signedPdfUploadedAt: (v: string) => ({ label: `T(${v})` }) },
     // B001-S3: no 3.0 signing in these legacy lease renders.
     "../../../server/esign/signer-ui": { signerLeaseUI3: async () => null, signerCompletedUI3: async () => null, signerVoidedUI3: async () => null },
+    "../../esign-signer-v3": { SignerPage3: ({ children }: { children: React.ReactNode }) => <>{children}</> },
     "../../esign-signer-v3-route": { SignerRoute3: () => null, SignerPaper3: async () => state.paper ? <i data-stub="paper" /> : null, TenantSignedFile3: () => null, SignerVoidedNotice3: () => null },
     "./intent-entry": compile(source("src/components/v3/tenant/intent-entry.tsx"), {
       "../../../server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => !!state.intentEnabled, readTenantIntent: async () => { state.onIntentRead?.(); return ({
@@ -465,6 +503,8 @@ function leaseRouteMocks(state: LeaseState) {
     "../../first-period-summary": { FirstPeriodSummary: () => <i data-stub="first-period" /> },
     "../../pdf-download-button": { PdfDownloadButton: (p: { href: string; testId: string }) => <i data-stub="pdf" data-href={p.href} data-testid={p.testId} /> },
     "./lease": leaseComponents,
+    // Who may read the settlement: deposit-settlement-s1c.integration.test.ts.
+    "../topup/entry": { TenantSettlementEntry: ({ leaseId }: { leaseId: string }) => state.settled ? <a data-stub="settlement">{leaseId}</a> : null },
     // UI-only admission double preserves the production selected-lease invariant; real admission is covered by DB integration.
     "./handover-entry": compile(source("src/components/v3/tenant/handover-entry.tsx"), {
       "@/components/link": link, "../../../i18n/lanes/brand-v3-tenant-handover": requireHere("../i18n/lanes/brand-v3-tenant-handover"),
@@ -498,9 +538,15 @@ test("TEN-57-AC1 ON: the terms card with PDF, signed copies, first-period summar
   assert.equal(await renderLeaseRoute({ money: null }), "<p>i_empty</p>");
   assert.equal(await quietly(() => renderLeaseRoute({ fail: true })), renderToStaticMarkup(<TenantLeaseError locale="zh-TW" />));
   const { TenantLeaseV3Route } = compile(source("src/components/v3/tenant/lease-route.tsx"), leaseRouteMocks({})) as { TenantLeaseV3Route: (p: unknown) => React.ReactElement };
-  const element = TenantLeaseV3Route({ session, leaseId: "lease-a" });
+  // Spec-Change: TEN-60-AC3: the page is held while the tenant signs, so the loading boundary is one level further in.
+  const element = (TenantLeaseV3Route({ session, leaseId: "lease-a" }).props as { children: React.ReactElement }).children;
   assert.equal(element.type, Suspense);
   assert.equal(renderToStaticMarkup((element.props as { fallback: React.ReactElement }).fallback), renderToStaticMarkup(<TenantLeaseLoading />));
+});
+
+test("TEN-48: the way to the sent settlement, on the lease's page and when only its closed page is left", async () => {
+  for (const state of [{}, { intentEnabled: true, money: { currency: "TWD", lease: { ...leaseMoney, status: "ended" } } }])
+    assert.match(await renderLeaseRoute({ ...state, settled: true }), /<a data-stub="settlement">lease-a<\/a>/);
 });
 
 // DS-2: hub #210 af845ed5, TEN-57 / TEN-58 AC1/AC2.
@@ -565,9 +611,10 @@ async function runPageOn(path: string, params: Record<string, string>, lease: un
     "@/server/consent-gate": { requireCurrentConsent: rec("consent", undefined) },
     "@/server/session": { getSession: rec("session", currentSession) },
     "@/server/brand-v3": { brandV3EnabledForOrg: rec("flag", options.brandV3 ?? true) },
+    "@/lib/lease-open": { openLeaseCompany: (s: unknown, opened: unknown) => { assert.equal(options.brandV3 ?? true, true, "TEN-64-AC7 is Brand 3.0 only"); assert.equal(s, currentSession); assert.equal(opened, lease); } },
     "@/lib/tenant-lease": { selectedLease: async (s: unknown) => { calls.push(s === currentSession ? "lease(session)" : "lease(?)"); return { session: currentSession, lease }; } },
     // B-064: not a notification landing (no via=n) → the page uses selectedLease as before.
-    "@/components/v3/notifications/tenant-landing": { tenantNotificationScope: async () => ({ state: "none" }) },
+    "@/components/v3/notifications/tenant-landing": { tenantNotificationScope: async () => ({ state: "none" }), openRepairLease: async () => {} },
     "@/i18n": { makeT: tFn, dictionary: () => ({}) },
     "@/components/link": link,
     "@/server/actions": { actionCancelRepair: "/cancel", actionTicket: "/ticket" },
@@ -619,7 +666,8 @@ test("PLT-78-AC4 a tenant with two leases: whatever the app has selected, the gr
       ...Object.fromEntries(["illustrations", "@/i18n", "@/components/repair-thread", "@/components/ui", "@/lib/repair-labels", "@/server/queries", "@/server/upload-recovery"].map(name => [name, {}])),
       "@/components/v3/illustrations": {}, "@/i18n": { makeT: tFn }, "@/components/link": link, "@/server/repair-rules": repairRules, "@/server/actions": { actionTicket: "/ticket", actionCancelRepair: "/cancel" },
       "@/server/consent-gate": { requireCurrentConsent: async () => {} }, "@/server/session": { getSession: async () => ({ ...session, leaseId: "lease-a" }) },
-      "@/server/brand-v3": { brandV3EnabledForOrg: async () => true }, "@/components/v3/notifications/tenant-landing": { tenantNotificationScope: async () => ({ state: "none" }) },
+      "@/server/brand-v3": { brandV3EnabledForOrg: async () => true }, "@/components/v3/notifications/tenant-landing": { tenantNotificationScope: async () => ({ state: "none" }), openRepairLease: async () => {} },
+      "@/lib/lease-open": { openLeaseCompany: (_s: unknown, lease: { lease_id: string }) => assert.equal(lease.lease_id, "lease-a", "only the lease the page chose itself") },
       "@/lib/tenant-lease": { selectedLease: async (s: Session) => { calls.push("selected"); return { session: s, lease: leases[0] }; } }, "@/components/v3/tenant/repair-route": route }).default as (p: unknown) => Promise<React.ReactElement>;
     const html = await prerender(await Page({ searchParams: Promise.resolve(params) }));
     return { calls, seen, html, lease: html.match(/name="leaseId" value="([^"]+)"/)?.[1] ?? null };

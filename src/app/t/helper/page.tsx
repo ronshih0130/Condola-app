@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { HelperExplainPage } from "@/components/v3/tenant/helper-explain";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { hasHelperGroup, helperTenantAudience } from "@/server/helper-report";
-import { helperGroupTestEnabledForOrg } from "@/server/helper-urgent";
+import { helperGroupTestEnabledForOrg } from "@/server/helper-group-flag";
 import { withPageFlagGate } from "@/server/page-flag-gate";
 
 export const dynamic = "force-dynamic";
@@ -17,5 +17,5 @@ export default withPageFlagGate({
   },
 }, async (_props: object, session) => {
   if (!await hasHelperGroup(session)) notFound();
-  return <HelperExplainPage />;
+  return <HelperExplainPage locale={session.locale === "en" ? "en" : "zh-TW"} />;
 });

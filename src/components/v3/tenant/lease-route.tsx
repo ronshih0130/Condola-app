@@ -1,6 +1,7 @@
 import { signerLeaseUI3, signerCompletedUI3, signerVoidedUI3 } from "../../../server/esign/signer-ui";
 import { SignerRoute3, SignerPaper3, TenantSignedFile3, SignerVoidedNotice3 } from "../../esign-signer-v3-route";
 import React, { Suspense } from "react";
+import { SignerPage3 } from "../../esign-signer-v3";
 import { B089_COPY } from "../../../i18n/lanes/brand-v3-b089";
 import { makeT } from "../../../i18n";
 import { tenantSignedPdfStrings } from "../../../i18n/tenant-signed-pdf";
@@ -11,6 +12,7 @@ import type { Session } from "../../../server/types";
 import { FirstPeriodSummary } from "../../first-period-summary";
 import { PdfDownloadButton } from "../../pdf-download-button";
 import { TenantClosedLeaseHandoverEntry, TenantHandoverLeaseEntry } from "./handover-entry";
+import { TenantSettlementEntry } from "../topup/entry";
 import { tenantIntentEntry } from "./intent-entry";
 import { TenantLeaseError, TenantLeaseLoading, TenantLeaseV3 } from "./lease";
 
@@ -51,6 +53,7 @@ async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Prop
   const lease = <TenantLeaseV3 terms={view.terms} place={displaySampleName(money.lease.place)} locale={session.locale} calendar={session.calendar}
     before={<>{intent?.noLease ? null : intent?.node}{task?.needsIdPhotos ? <SignerRoute3 view={task} party="t" /> : null}</>}
     after={<>
+      <TenantSettlementEntry session={session} leaseId={leaseId} />
       {paper}
       <FirstPeriodSummary basis={money.lease.first_period_basis} locale={session.locale} />
       {!signed || signedOnline || signedPdfs.length > 0 ? <div className="t-ls-card t-ls-docs">
@@ -78,9 +81,9 @@ async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Prop
   return voided ? <><SignerVoidedNotice3 view={voided} />{lease}</> : lease;
 }
 
-/** DS-2: keep only the already-authorized TEN-58 handover entry for the closed lease. */
+/** DS-2: keep only the already-authorized TEN-58 handover entry for the closed lease, and its sent settlement (TEN-48). */
 export function TenantLeaseHandoverOnly({ session, leaseId }: Pick<Props, "session" | "leaseId">) {
-  return <><p>{B089_COPY.noLease}</p><TenantHandoverLeaseEntry session={session} leaseId={leaseId} /></>;
+  return <><p>{B089_COPY.noLease}</p><TenantHandoverLeaseEntry session={session} leaseId={leaseId} /><TenantSettlementEntry session={session} leaseId={leaseId} /></>;
 }
 
 /** NOLEASE entry: selection is deferred to the server GET, never cookie-less admission here. */
@@ -89,5 +92,6 @@ export function TenantLeaseHandoverSelection({ session }: Pick<Props, "session">
 }
 
 export function TenantLeaseV3Route(props: Props) {
-  return <Suspense fallback={<TenantLeaseLoading label={props.intentEnabled ? B089_COPY.loading : undefined} />}><TenantLeaseBody {...props} /></Suspense>;
+  // The held step is this person's: the root layout already sends a tenant their own user id on every page.
+  return <SignerPage3 key={`${props.session.userId}:${props.leaseId}`}><Suspense fallback={<TenantLeaseLoading label={props.intentEnabled ? B089_COPY.loading : undefined} />}><TenantLeaseBody {...props} /></Suspense></SignerPage3>;
 }

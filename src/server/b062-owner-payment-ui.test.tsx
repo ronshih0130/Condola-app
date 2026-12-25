@@ -7,6 +7,8 @@ import { createRequire } from "node:module";
 import ts from "typescript";
 import { moneyLabel } from "./format";
 import * as paymentCopy from "../i18n/lanes/brand-v3-owner-payment";
+import * as mgt226 from "../i18n/lanes/brand-v3-mgt226";
+import * as mgt169 from "../i18n/lanes/brand-v3-mgt169";
 import { PaymentRecords } from "../components/v3/owner/payment-records";
 import type { PaymentRow } from "../components/v3/owner/payment";
 
@@ -22,6 +24,8 @@ new Function("require", "exports", code)((name: string) => {
   if (name === "@/components/link") return { default: ({href,children}: React.PropsWithChildren<{href:string}>) => <a href={href}>{children}</a> };
   if (name.includes("b062-owner-payment-actions")) return {};
   if (name.includes("brand-v3-owner-payment")) return paymentCopy;
+  if (name.includes("brand-v3-mgt226")) return mgt226;
+  if (name.includes("brand-v3-mgt169")) return mgt169;
   if (name.includes("server/format")) return {moneyLabel};
   return requireHere(name);
 }, exported);
@@ -37,6 +41,41 @@ test("OWN-38-AC1 one row and stable deep link",()=>{
   assert.match(html,/11–12 月租金 NT\$20,000/);
   assert.match(html,new RegExp("/o\\?payment="+row.id));
   assert.equal((html.match(/待確認繳款/g)??[]).length,1);
+});
+test("OWN-38: a payment that also pays more than rent is called a bill, each part by its own bill", () => {
+  const mixed = { ...row, moreThanRent: ["2"] };
+  assert.match(renderToStaticMarkup(<Rows rows={[mixed]}/>), /信義路公寓 11–12 月帳單 NT\$20,000/);
+  const html = drawer(mixed);
+  assert.match(html, /確認已收到此筆款項/); assert.match(html, /11–12 月帳單，租客回報已繳 NT\$20,000，收到款項後請點選確認。/);
+  assert.match(html, /<dt>11 月租金<\/dt>/); assert.match(html, /<dt>12 月帳單<\/dt>/);
+  assert.doesNotMatch(drawer(row) + renderToStaticMarkup(<Rows rows={[row]}/>), /帳單|款項<\/h2>/);
+  const record = {id:row.id,property:row.property,amount_minor:row.amountMinor,currency:row.currency,months:["2026-12"],actor_role:"owner",actor_name:"Synthetic",confirmed_at:"2026-12-09 14:20"};
+  assert.match(renderToStaticMarkup(<PaymentRecords rows={[{...record,moreThanRent:true}]}/>), /信義路公寓 12 月帳單 NT\$20,000/);
+  assert.match(renderToStaticMarkup(<PaymentRecords rows={[record]}/>), /信義路公寓 12 月租金 NT\$20,000/);
+  assert.equal(paymentCopy.ownerPaymentWords("zh-TW", true).confirmed, "已記錄你確認收到此筆款項。");
+  assert.equal(paymentCopy.ownerPaymentWords("zh-TW", false).confirmed, "已記錄你確認收到此筆租金。");
+});
+test("OWN-38: months of two years carry their years, on the page and in the records", () => {
+  const plan = row.preview!.plan.map((part, at) => ({ ...part, periodStart: ["2026-12-01", "2027-01-01"][at] }));
+  const years = { ...row, preview: { ...row.preview!, plan } };
+  assert.match(renderToStaticMarkup(<Rows rows={[years]}/>), /信義路公寓 2026 年 12 月–2027 年 1 月租金 NT\$20,000/);
+  assert.match(renderToStaticMarkup(<Rows rows={[{ ...years, moreThanRent: ["1"] }]}/>), /2026 年 12 月–2027 年 1 月帳單 NT\$20,000/);
+  assert.match(renderToStaticMarkup(<Rows locale="en" rows={[years]}/>), /December 2026–January 2027 rent/);
+  const records = renderToStaticMarkup(<PaymentRecords rows={[{id:row.id,property:row.property,amount_minor:row.amountMinor,currency:row.currency,months:["2026-12","2027-01"],actor_role:"owner",actor_name:"Synthetic",confirmed_at:"2027-01-09 14:20"}]}/>);
+  assert.match(records, /2026 年 12 月–2027 年 1 月租金/);
+  assert.equal(paymentCopy.ownerPaymentPeriod(["2025-12-01", "2026-12-01"], "zh-TW"), "2025 年 12 月–2026 年 12");
+});
+test("PLT-55 bell: the owner's line names the bills a report pays, and asks for nothing once it is finished", () => {
+  const rent = { chargeType: "rent", amountMinor: "1500000" }, power = { chargeType: "utility", amountMinor: "80000" };
+  const line = (bills: { month: string; lines: typeof rent[] }[], waiting = true, locale: "zh-TW" | "en" = "zh-TW") =>
+    paymentCopy.ownerReportLine({ waiting, amountMinor: "1580000", currency: "TWD", bills }, locale);
+  assert.deepEqual(line([{ month: "2026-12", lines: [rent] }]), { title: "租客回報已繳，待你確認", lines: ["12 月租金，NT$15,800"] });
+  assert.deepEqual(line([{ month: "2026-12", lines: [rent] }, { month: "2027-01", lines: [rent, power] }], false),
+    { title: "此筆繳款回報已無需確認", lines: ["2026 年 12 月–2027 年 1 月帳單，NT$15,800"] });
+  assert.deepEqual(line([{ month: "2026-12", lines: [rent, power] }], true, "en"),
+    { title: "Tenant reported a payment. Please confirm", lines: ["December bill, NT$15,800"] });
+  assert.equal(line([], false, "en").title, "These payment details no longer need confirming");
+  assert.deepEqual(line([]).lines, []);
 });
 test("OWN-38-AC2 readonly report and cancel",()=>{
   const html=drawer(row);
@@ -107,7 +146,7 @@ test("OWN-38-AC4 AC5 AC9 mounted owner drawer decisions and scope", async t => {
         args.path==="next/navigation" ? "export const useRouter=()=>({replace(){},refresh(){}});" :
         args.path==="next/link" ? "import React from 'react'; export const useLinkStatus = () => ({ pending: false }); export default function Link(p){return React.createElement('a',p);}" :
         args.path==="renewal" ? "export const answerOwnerRenewalAction=()=>{throw Error('unexpected renewal');};" :
-        "export async function ownerConfirmPaymentAction(body){window.calls.push({kind:'confirm',body});return window.result;} export async function ownerRejectPaymentAction(body){window.calls.push({kind:'reject',body});return window.result;}"
+        "export async function ownerSamePaymentAction(){throw new Error('not asked');} export async function ownerConfirmPaymentAction(body){window.calls.push({kind:'confirm',body});return window.result;} export async function ownerRejectPaymentAction(body){window.calls.push({kind:'reject',body});return window.result;}"
       }));
     }}],
   });

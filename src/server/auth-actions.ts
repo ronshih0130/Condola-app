@@ -1,11 +1,16 @@
 "use server";
 
-import { cookieName, LEASE_COOKIE, ORG_COOKIE } from "@/lib/cookie-names";
+import { cookieName, LEASE_COOKIE, LINE_JOINED_COOKIE, ORG_COOKIE } from "@/lib/cookie-names";
 import { paymentReturnTo } from "./payment-return-to";
 
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 
 import { requireCurrentConsent } from "./consent-gate";
+import { compareShownTerms, refuseOtherTerms } from "./shown-terms";
+import { SHOWN_TERMS_FIELD, TERMS_CHANGED } from "../lib/shown-terms";
+import type { JoinAnswer } from "../lib/join-code";
+import { heldJoinAnswer, joinByCode, type JoinContext } from "./join-by-code";
+import { JOIN_CODE_SECONDS, joinCodeCookie, joinCodeSlot, openJoinCode, sealJoinCode, STAFF_SLOT, type HeldJoinCode } from "./join-code";
 
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
@@ -20,12 +25,12 @@ import {
   completeSecondFactor,
   confirmMfa,
   disableMfa,
+  endSession,
   inviteMember,
   completePasswordReset,
   requestPasswordReset,
   resendInvite,
   revokeInvite,
-  revokeAllSessions,
   revokeOtherSessions,
   revokeSession,
   sessionCookie,
@@ -34,6 +39,7 @@ import {
   setOwnerPrivacy,
   setRequireMfa,
   normalizeEmail,
+  peekChallenge,
   signIn,
   signInWithLine,
   startSignInStep,
@@ -50,7 +56,9 @@ import { testMailWithheld } from "./mail";
 import { closeMonth, reversePayment } from "./domain";
 import { addExpense, approveExpense, createExpense, updateExpense, voidExpense } from "./expenses";
 import { FlowError, isDbTimeout } from "./errors";
-import { portalPageTarget, sameId, tenantInvitePageMatches } from "@/lib/portal-page";
+import { losesPortal } from "./line/tenant-entry";
+import { portalPageTarget, sameId, tenantInvitePageMatches, ticketInvitePageMatches } from "@/lib/portal-page";
+import { can } from "./perms";
 import { issuePortalInvite, portalInviteOrigin } from "./portal-invite";
 import { openPhoneReturn, phoneAlias, phoneCookieNames, phoneReturnSeconds, sealPhoneReturn } from "./line/phone-return";
 import { acceptInviteV3Core } from "./invite-accept-v3";
@@ -59,7 +67,7 @@ import { PORTAL_ROLE_COOKIE } from "./portal-role";
 import { staysAtStaffCompany } from "./joined-company";
 import { appCookieOptions, orgCookieOptions, sameAppPath } from "./public-origin";
 import { clearAuthCookies, sessionEntryPath } from "./sign-out";
-import { getSession, readSession } from "./session";
+import { getSession, readSession, requestPrefs } from "./session";
 import { assertTeamInvitesAllowed, teamInvitesAllowedForOrg } from "./team-invites";
 import type { OrgRole } from "./types";
 
@@ -171,6 +179,9 @@ export async function actionSecondFactor(formData: FormData) {
   if (!result.ok) {
     // The wait is longer than the challenge, so the person starts again from sign-in and keeps the return path.
     if (result.error === "locked") redirect(`/login?error=wait${next ? `&next=${encodeURIComponent(next)}` : ""}`);
+    if (result.error === "unavailable") redirect(`/login?error=unavailable${next ? `&next=${encodeURIComponent(next)}` : ""}`);
+    // The step is over (it ended with the person's sessions, or its time passed): start again from sign-in.
+    if (!await peekChallenge(challengeId)) redirect(`/login?error=invalid${next ? `&next=${encodeURIComponent(next)}` : ""}`);
     const step = text(formData.get("step")) === "enroll" ? "enroll" : "2fa";
     redirect(`/login?step=${step}&error=invalid${next ? `&next=${encodeURIComponent(next)}` : ""}`);
   }
@@ -229,7 +240,7 @@ export async function actionReset(formData: FormData) {
   }
   const jar = await cookies();
   jar.delete(cookieName(SESSION_COOKIE));
-  redirect("/login?reset=1");
+  redirect(result.othersEnded ? "/login?reset=1" : "/login?reset=devices");
 }
 
 export async function actionEmailPrefs(formData: FormData) {
@@ -267,10 +278,14 @@ export async function actionOrgMail(formData: FormData) {
 
 export async function actionAccept(formData: FormData) {
   const token = text(formData.get("token"));
-  const invite = await describeInvite(token, await meta());
+  const { view: invite, page: company } = await describeInviteForPage(token, await meta());
   if (invite.kind === "team_member") {
     return { ok: false as const, error: "errors.teamInviteUnavailable" };
   }
+  const alias = text(formData.get("lineReturn"));
+  const page = `/accept/${phoneAlias.test(alias) ? alias : encodeURIComponent(token)}`;
+  // PLT-81: this form has no step for the code. The page is loaded anew and shows the company's own form.
+  if (company?.brandV3) redirect(`${page}?mode=create&error=${TERMS_CHANGED}`);
   const current = await guardEffectiveSession(await readSession(), null);
   const result = await acceptInvite(
     token,
@@ -296,8 +311,6 @@ export async function actionAccept(formData: FormData) {
       result.error === "bound" ||
       result.error === "failed" ||
       result.error === "account";
-    const alias = text(formData.get("lineReturn"));
-    const page = `/accept/${phoneAlias.test(alias) ? alias : encodeURIComponent(token)}`;
     if (portal && !fieldError) redirect(page);
     redirect(`${page}?error=${result.error}`);
   }
@@ -321,12 +334,38 @@ function teamLinkFailure(error: unknown) {
 /**
  * B-005 S1 — R17-ACCEPT-EMAIL (PLT-56-AC6): the 3.0 in-place Email join (「建立帳號並加入」) and sign-in join
  * (「登入並加入」). The decision logic is acceptInviteV3Core (invite-accept-v3.ts): create mode needs consent and
- * matching passwords; the invitation's organization must have brand_v3 ON (fail closed); then the same
- * acceptInvite path as actionAccept, recording the ticked portal consent, sign-in only for 「登入並加入」.
+ * matching passwords; the invitation's organization must have brand_v3 ON (fail closed). A new account comes with a code
+ * from the mail (PLT-81, join-by-code.ts); 「登入並加入」 takes the same acceptInvite path as actionAccept, sign-in only.
  * A new session goes through /consent/portal with the 3.0 marker, so a missing consent shows today's form in the
- * 3.0 card (PLT-56-AC7); the gate redirects straight on when consent is current. Sends nothing.
+ * 3.0 card (PLT-56-AC7); the gate redirects straight on when consent is current.
  */
 export async function actionAcceptInviteV3(formData: FormData) {
+  // Before the invitation is read: a refusal costs no attempt, and the link stays usable. Signing in accepts nothing.
+  if (text(formData.get("mode")) !== "signin") {
+    const alias = text(formData.get("lineReturn")), token = text(formData.get("token"));
+    const page = `/accept/${phoneAlias.test(alias) ? alias : encodeURIComponent(token)}`;
+    const anew = () => redirect(`${page}?mode=create&error=${TERMS_CHANGED}`);
+    const refused = await refuseOtherTerms(formData, anew);
+    if (refused) return refused;
+    // PLT-81: a form of an earlier release doesn't know the code.
+    const step = text(formData.get("step"));
+    if (step !== "send" && step !== "resend" && step !== "join") return anew();
+    const jar = await cookies(), slot = joinCodeSlot(token), cookie = joinCodeCookie(slot);
+    const outcome = await joinByCode({ step, token, email: text(formData.get("email")), password: text(formData.get("password")), confirm: text(formData.get("confirm")),
+      consent: formData.get("consent") === "on", shown: text(formData.get(SHOWN_TERMS_FIELD)), code: text(formData.get("code")) }, await joinContext(openJoinCode(slot, jar.get(cookie)?.value, token)));
+    if ("closed" in outcome) redirect(page);
+    if (!("accepted" in outcome)) {
+      if (outcome.hold !== undefined) holdJoinCode(jar, slot, outcome.hold);
+      keepPhoneReturn(jar, formData);
+      return outcome.answer;
+    }
+    holdJoinCode(jar, slot, null);
+    const { accepted } = outcome;
+    const destination = "destination" in accepted && accepted.destination ? accepted.destination : sessionEntryPath("/auth/continue");
+    // Nothing asks a new account for a second step today. If that changes, it comes first, as everywhere.
+    if ("step" in accepted) redirect(startSignInStep(jar, accepted, `/consent/portal?next=${encodeURIComponent(destination)}&v=3`));
+    return openJoinedPortal(jar, accepted.token, "orgId" in accepted ? accepted.orgId : undefined, destination);
+  }
   const outcome = await acceptInviteV3Core(formData, {
     describe: describeInviteForPage,
     accept: acceptInvite,
@@ -338,25 +377,48 @@ export async function actionAcceptInviteV3(formData: FormData) {
     redirect(startSignInStep(await cookies(), outcome, `/consent/portal?next=${encodeURIComponent(outcome.destination)}&v=3`));
   }
   if (outcome.kind === "redirect") {
-    const slot = phoneAlias.exec(text(formData.get("lineReturn")).trim())?.[1];
-    if (slot) {
-      const jar = await cookies();
-      const name = phoneCookieNames(slot).recovery;
-      const opened = openPhoneReturn(slot, jar.get(name)?.value);
-      if (opened && opened.token === text(formData.get("token")).trim()) {
-        jar.set(name, sealPhoneReturn(slot, opened.token, opened.created, opened.trip), { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: phoneReturnSeconds });
-      }
-    }
+    keepPhoneReturn(await cookies(), formData);
     redirect(outcome.to);
   }
   const jar = await cookies();
-  const cookie = sessionCookie(outcome.token, true);
+  holdJoinCode(jar, joinCodeSlot(text(formData.get("token")).trim()), null);
+  return openJoinedPortal(jar, outcome.token, outcome.orgId, outcome.destination || sessionEntryPath("/auth/continue"));
+}
+
+type Jar = Awaited<ReturnType<typeof cookies>>;
+
+/** The private address of somebody who came back from LINE stays good while they fill in the form. */
+function keepPhoneReturn(jar: Jar, formData: FormData) {
+  const slot = phoneAlias.exec(text(formData.get("lineReturn")).trim())?.[1];
+  if (!slot) return;
+  const name = phoneCookieNames(slot).recovery;
+  const opened = openPhoneReturn(slot, jar.get(name)?.value);
+  if (opened && opened.token === text(formData.get("token")).trim()) {
+    jar.set(name, sealPhoneReturn(slot, opened.token, opened.created, opened.trip), { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: phoneReturnSeconds });
+  }
+}
+
+/** The session of somebody who has joined by Email, and 「已加入{company}」 on their first page (PLT-81-AC4). */
+async function openJoinedPortal(jar: Jar, token: string, orgId: string | undefined, next: string): Promise<never> {
+  const cookie = sessionCookie(token, true);
   jar.set(cookie.name, cookie.value, cookie.options);
   clearStoredEnvChoice(jar);
   jar.delete(cookieName(PORTAL_ROLE_COOKIE));
-  await openJoinedCompany(jar, outcome.orgId, outcome.token);
-  const next = outcome.destination || sessionEntryPath("/auth/continue");
+  await openJoinedCompany(jar, orgId, token);
+  if (orgId) jar.set(cookieName(LINE_JOINED_COOKIE), orgId, orgCookieOptions({ httpOnly: false, maxAge: 900 }));
   redirect(`/consent/portal?next=${encodeURIComponent(next)}&v=3`);
+}
+
+async function joinContext(held: HeldJoinCode | null): Promise<JoinContext> {
+  const current = await guardEffectiveSession(await readSession(), null);
+  return { meta: await meta(), sessionEmail: current?.email ?? "", locale: (await requestPrefs()).locale, held };
+}
+
+/** What this browser keeps while somebody reads the mail. Only for this host, and never readable by the page. */
+function holdJoinCode(jar: Jar, slot: string, held: HeldJoinCode | null) {
+  const name = joinCodeCookie(slot);
+  if (held) jar.set(name, sealJoinCode(slot, held), orgCookieOptions({ maxAge: JOIN_CODE_SECONDS }));
+  else if (jar.get(name)) jar.set(name, "", orgCookieOptions({ maxAge: 0 }));
 }
 
 export async function actionDescribeTeamJoin(token: string) {
@@ -379,58 +441,82 @@ export async function actionDescribeTeamJoin(token: string) {
       role: invite.role,
       firm: invite.firm,
       inviter: invite.inviter,
+      // PLT-76-AC13: signed in as a tenant or an owner. Said at once; the join decides again.
+      portal: !!current && await losesPortal(current),
     };
   } catch {
     return { ok: false as const, error: "errors.teamInviteUnavailable" };
   }
 }
 
+/** PLT-81-AC9: /join keeps the token out of its address, so a page that is loaded again asks for the code it had. */
+export async function actionResumeTeamJoin() {
+  const held = openJoinCode(STAFF_SLOT, (await cookies()).get(joinCodeCookie(STAFF_SLOT))?.value);
+  if (!held) return null;
+  const description = await actionDescribeTeamJoin(held.token);
+  if (!description.ok) return null;
+  const { meta, sessionEmail } = await joinContext(held);
+  const answer = await heldJoinAnswer(held, description.email, sessionEmail, meta);
+  return answer && { token: held.token, name: held.name ?? "", description, answer };
+}
+
+/** `send`, `resend` and `join` as for tenants and owners. `signin`: the code was right and the account has a password already. */
 export async function actionAcceptTeamJoin(input: {
   token: string;
+  step?: string;
+  code?: string;
   name: string;
   password: string;
   confirm: string;
   consent: boolean;
+  /** Checksums of the texts the form showed. */
+  shown: string;
 }) {
   if (typeof input?.token !== "string") {
     return { ok: false as const, error: "errors.teamInviteUnavailable" };
   }
+  const { step } = input;
+  // A page of an earlier release doesn't know the code.
+  if (step !== "send" && step !== "resend" && step !== "join" && step !== "signin") return { ok: false as const, error: "errors.consentRequired" };
   const description = await actionDescribeTeamJoin(input.token);
   if (!description.ok) return description;
-  const current = await guardEffectiveSession(await readSession(), null);
-  let result: Awaited<ReturnType<typeof acceptInvite>>;
+  if (step === "send" && input.consent === true) {
+    const refused = await compareShownTerms(input.shown);
+    if (refused) return refused === "unknown" ? { ok: false as const, error: "errors.consentRequired" } : refused;
+  }
+  const string = (value: unknown) => typeof value === "string" ? value : "";
+  const jar = await cookies(), held = openJoinCode(STAFF_SLOT, jar.get(joinCodeCookie(STAFF_SLOT))?.value, input.token);
+  const context = await joinContext(held);
+  let result: Extract<Awaited<ReturnType<typeof joinByCode>>, { accepted: unknown }>["accepted"];
   try {
-    result = await acceptInvite(
-      input.token,
-      typeof input.name === "string" ? input.name : "",
-      typeof input.password === "string" ? input.password : "",
-      typeof input.confirm === "string" ? input.confirm : "",
-      await meta(),
-      "",
-      current?.email ?? "",
-      input.consent === true,
-    );
+    if (step === "signin") {
+      // The boxes were ticked with the code step, for the texts of then.
+      const refused = held ? await compareShownTerms(held.shown) : "unknown";
+      if (!held || refused === "unknown") return { step: "form", error: "expired" } satisfies JoinAnswer;
+      if (refused) return refused;
+      const signedIn = await acceptInvite(input.token, held.name ?? "", string(input.password), string(input.password), context.meta, "", context.sessionEmail, true, true);
+      if (!signedIn.ok && !("step" in signedIn)) {
+        const known: Record<string, string> = { account: "account", "errors.seatLimit": "errors.seatLimit", failed: "errors.generic", consent: "errors.consentRequired" };
+        if (signedIn.error === "portal_account") return { step: signedIn.error, email: held.email } satisfies JoinAnswer;
+        const wrong = ["auth", "code", "weak"].includes(signedIn.error);
+        return { ok: false as const, error: wrong ? "i_portal_password_wrong" : known[signedIn.error] ?? "errors.teamInviteUnavailable" };
+      }
+      result = signedIn;
+    } else {
+      const outcome = await joinByCode({ step, token: input.token, name: string(input.name), password: string(input.password), confirm: string(input.confirm),
+        consent: input.consent === true, shown: string(input.shown), code: string(input.code) }, context);
+      if ("closed" in outcome) return { ok: false as const, error: "errors.teamInviteUnavailable" };
+      if (!("accepted" in outcome)) {
+        if (outcome.hold !== undefined) holdJoinCode(jar, STAFF_SLOT, outcome.hold);
+        return outcome.answer;
+      }
+      result = outcome.accepted;
+    }
   } catch {
     return { ok: false as const, error: "errors.generic" };
   }
-  if ("step" in result) redirect(startSignInStep(await cookies(), result));
-  if (!result.ok) {
-    const fields: Record<string, string> = {
-      account: "account",
-      weak: "errors.weakPassword",
-      mismatch: "errors.mismatch",
-      required: "errors.required",
-      consent: "errors.consentRequired",
-      auth: "errors.authInvalid",
-      failed: "errors.generic",
-      "errors.seatLimit": "errors.seatLimit",
-    };
-    return {
-      ok: false as const,
-      error: fields[result.error] ?? "errors.teamInviteUnavailable",
-    };
-  }
-  const jar = await cookies();
+  holdJoinCode(jar, STAFF_SLOT, null);
+  if ("step" in result) redirect(startSignInStep(jar, result));
   const cookie = sessionCookie(result.token, true);
   jar.set(cookie.name, cookie.value, cookie.options);
   clearStoredEnvChoice(jar);
@@ -494,6 +580,8 @@ export async function actionIssuePortalInvite(input: {
   leaseId?: string;
   /** The owner's signer row sits on this lease's page (MGT-158-AC19). */
   hostLeaseId?: string;
+  /** The tenant's invitation sits on the page of a reopened repair that waits for their answer (MGT-205-AC8). */
+  hostTicketId?: string;
   targetId?: string;
   qrInviteId?: string;
   rotate?: boolean;
@@ -531,7 +619,13 @@ export async function actionIssuePortalInvite(input: {
     }
     const page = portalPageTarget(path);
     const signingHost = kind === "owner" && page?.kind === "tenant" && sameId(page.pageId, input.hostLeaseId ?? "") ? page.pageId : undefined;
-    if (!tenantPage && !signingHost && (!page || page.kind !== kind || !sameId(page.pageId, input.pageId))) {
+    let ticketHost = false;
+    if (kind === "tenant" && input.hostTicketId && ticketInvitePageMatches(path, input.hostTicketId)) {
+      const { loadStaffVisitAgain } = await import("./b095-vendor-visit");
+      const again = await loadStaffVisitAgain(session, input.hostTicketId);
+      ticketHost = again !== null && sameId(again.leaseId, input.leaseId ?? "") && again.tenants.some(t => sameId(t.contactId, input.contactId));
+    }
+    if (!tenantPage && !signingHost && !ticketHost && (!page || page.kind !== kind || !sameId(page.pageId, input.pageId))) {
       return { ok: false as const, error: "errors.portalMismatch" };
     }
     if (kind === "owner" && !sameId(input.pageId, input.contactId)) {
@@ -639,9 +733,9 @@ export async function actionMemberActive(formData: FormData) {
 export async function actionChangePassword(formData: FormData) {
   await requireCurrentConsent();
   try {
-    const session = await guardEffectiveSession(await getSession(), null);
-    await changePassword(session, text(formData.get("current")), text(formData.get("password")), text(formData.get("confirm")));
-    redirect("/m/account?saved=1");
+    const session = await getSession();
+    const { othersEnded } = await changePassword(session, text(formData.get("current")), text(formData.get("password")), text(formData.get("confirm")));
+    redirect(othersEnded ? "/m/account?saved=1" : "/m/account?saved=devices");
   } catch (error) {
     bounce("/m/account", error);
   }
@@ -650,7 +744,7 @@ export async function actionChangePassword(formData: FormData) {
 export async function actionBeginMfa() {
   await requireCurrentConsent();
   try {
-    const session = await guardEffectiveSession(await getSession(), null);
+    const session = await getSession();
     const started = await beginMfa(session);
     const jar = await cookies();
     const cookie = challengeCookie(started.challengeId);
@@ -664,7 +758,7 @@ export async function actionBeginMfa() {
 export async function actionConfirmMfa(formData: FormData) {
   await requireCurrentConsent();
   try {
-    const session = await guardEffectiveSession(await getSession(), null);
+    const session = await getSession();
     const jar = await cookies();
     const codes = await confirmMfa(session, jar.get(cookieName(CHALLENGE_COOKIE))?.value ?? "", text(formData.get("code")));
     jar.delete(cookieName(CHALLENGE_COOKIE));
@@ -678,7 +772,7 @@ export async function actionConfirmMfa(formData: FormData) {
 export async function actionDisableMfa() {
   await requireCurrentConsent();
   try {
-    const session = await guardEffectiveSession(await getSession(), null);
+    const session = await getSession();
     await disableMfa(session);
     redirect("/m/account?saved=1");
   } catch (error) {
@@ -712,7 +806,7 @@ export async function actionOwnerPrivacy(formData: FormData) {
 }
 
 export async function actionRevokeSession(formData: FormData, clientHandlesLogout = false) {
-  const session = await guardEffectiveSession(await getSession(), null);
+  const session = await getSession();
   const id = text(formData.get("sessionId"));
   await revokeSession(session.userId, id);
   if (id === session.sessionId) {
@@ -725,7 +819,7 @@ export async function actionRevokeSession(formData: FormData, clientHandlesLogou
 }
 
 export async function actionRevokeOthers() {
-  const session = await guardEffectiveSession(await getSession(), null);
+  const session = await getSession();
   await revokeOtherSessions(session.userId, session.sessionId);
   redirect("/m/account?saved=1");
 }
@@ -736,16 +830,10 @@ export async function actionClearBackup() {
 }
 
 export async function actionSignOut() {
-  const session = await guardEffectiveSession(await readSession(), null);
   const jar = await cookies();
+  const token = jar.get(cookieName(SESSION_COOKIE))?.value;
   clearAuthCookies(jar);
-  if (session) {
-    try {
-      await revokeAllSessions(session.userId);
-    } catch (error) {
-      console.error("sign out", error);
-    }
-  }
+  await endSession(token);
   redirect("/login");
 }
 
@@ -806,7 +894,7 @@ export async function actionApproveExpense(formData: FormData) {
   const id = text(formData.get("expenseId"));
   try {
     const session = await guardEffectiveSession(await getSession(), "exp.add");
-    await approveExpense(session, id);
+    await approveExpense(session, id, { seenPayer: text(formData.get("seenPayer")), ownerPart: text(formData.get("ownerPart")) });
     redirect(`/m/expenses/${id}?approved=1`);
   } catch (error) {
     bounce(id ? `/m/expenses/${id}` : "/m/expenses", error);
@@ -818,8 +906,9 @@ export async function actionVoidExpense(formData: FormData) {
   const id = text(formData.get("expenseId"));
   try {
     const session = await guardEffectiveSession(await getSession(), "exp.add");
-    await voidExpense(session, id, text(formData.get("reason")));
-    redirect(`/m/expenses/${id}?voided=1`);
+    const { ticketId } = await voidExpense(session, id, text(formData.get("reason")));
+    // MGT-218-AC5: back to the repair, where the cost can be confirmed again.
+    redirect(ticketId && can(session, "tickets.update") ? `/m/tickets/${ticketId}?voided=1` : `/m/expenses/${id}?voided=1`);
   } catch (error) {
     bounce(id ? `/m/expenses/${id}` : "/m/expenses", error);
   }
@@ -842,7 +931,7 @@ export async function actionCloseMonth(formData: FormData) {
   try {
     const session = await guardEffectiveSession(await getSession(), "month.close");
     const month = text(formData.get("month"));
-    const checked = await closeMonth(session, month, text(formData.get("note")));
+    const checked = await closeMonth(session, month, text(formData.get("note")), [...text(formData.get("unreadReports")).split(","), ...text(formData.get("missingReports")).split(",")]);
     redirect(checked ? `/m/close?month=${month}&saved=1` : "/m/close?saved=1");
   } catch (error) {
     // CoS 12/21: every bounce keeps a well-formed ?month= so the picker stays on the month the user chose.

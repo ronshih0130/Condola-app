@@ -1,3 +1,4 @@
+import { notForTheCode, proofIfNew } from "./join-code-test-helper";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -96,9 +97,11 @@ async function issue(label: string) {
   return inviteMember(admin(), { email: email(label), name: "Hire", role: "accountant" });
 }
 
+/** A new account comes with a code (PLT-81-AC10). */
 async function accept(token: string, sessionEmail = "") {
-  return withClient((client) =>
-    acceptTeamInvite(client, token, "Hire", password, meta, sessionEmail));
+  const proof = await proofIfNew(token);
+  return notForTheCode(await withClient((client) =>
+    acceptTeamInvite(client, token, "Hire", password, meta, sessionEmail, proof)));
 }
 
 async function row(id: string) {
@@ -184,6 +187,7 @@ test.after(async () => {
     const ids = users.rows.map(({ id }) => id);
 
     await query(`DELETE FROM auth_sessions WHERE user_id = ANY($1::uuid[])`, [ids]);
+    await query(`DELETE FROM app.plt59_email_codes WHERE invitation_id IN (SELECT id FROM invitations WHERE org_id = ANY($1::uuid[]))`, [orgIds]);
     await query(`DELETE FROM invitations WHERE org_id = ANY($1::uuid[])`, [orgIds]);
     await query(`DELETE FROM org_members WHERE org_id = ANY($1::uuid[])`, [orgIds]);
 
@@ -253,13 +257,15 @@ test("expired pending invitations cannot be reissued or mutated", async () => {
 });
 
 async function acceptConcurrently(firstToken: string, secondToken: string) {
+  // One code for both when they race for the same link.
+  const firstProof = await proofIfNew(firstToken), secondProof = firstToken === secondToken ? firstProof : await proofIfNew(secondToken);
   return withClient((first) => withClient(async (second) => {
     const firstBackend = await first.query<{ pid: number }>(`SELECT pg_backend_pid() AS pid`);
     const secondBackend = await second.query<{ pid: number }>(`SELECT pg_backend_pid() AS pid`);
     assert.notEqual(firstBackend.rows[0].pid, secondBackend.rows[0].pid);
     return Promise.all([
-      acceptTeamInvite(first, firstToken, "Hire", password, meta),
-      acceptTeamInvite(second, secondToken, "Hire", password, meta),
+      acceptTeamInvite(first, firstToken, "Hire", password, meta, "", firstProof),
+      acceptTeamInvite(second, secondToken, "Hire", password, meta, "", secondProof),
     ]);
   }));
 }
@@ -319,11 +325,11 @@ test("wrong signed-in email cannot provision a user or consume the invitation", 
 });
 
 test("acceptance ignores extra API role inputs and uses the invitation accountant role", async () => {
-  const invited = await issue("role");
+  const invited = await issue("role"), proof = await proofIfNew(invited.token);
   const result = await withClient((client) => {
     // Model callers sending surplus runtime arguments without changing the API.
     const args: Parameters<typeof acceptTeamInvite> = [
-      client, invited.token, "Hire", password, meta, "",
+      client, invited.token, "Hire", password, meta, "", proof,
     ];
     return Reflect.apply(acceptTeamInvite, undefined, [
       ...args, { role: "admin", userId: admin().userId }, "admin",
@@ -531,10 +537,10 @@ test("legacy actionAccept refuses a real team token without any account or invit
   const body = declaration.slice(opening + 3, declaration.lastIndexOf("}"))
     .replace(/ as const\b/g, "");
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-  const { describeInvite } = await import("./auth");
+  const { describeInviteForPage } = await import("./auth");
   let descriptions = 0;
   const run = new AsyncFunction(
-    "formData", "text", "describeInvite", "meta", "readSession", "acceptInvite", body,
+    "formData", "text", "describeInviteForPage", "meta", "readSession", "acceptInvite", body,
   );
   const form = new FormData();
   form.set("token", invited.token);
@@ -548,10 +554,10 @@ test("legacy actionAccept refuses a real team token without any account or invit
     (value: FormDataEntryValue | null) => String(value ?? ""),
     async (token: string, requestMeta: { ip: string | null }) => {
       descriptions++;
-      const view = await describeInvite(token, requestMeta);
-      assert.equal(view.state, "ready");
-      assert.equal(view.kind, "team_member");
-      return view;
+      const described = await describeInviteForPage(token, requestMeta);
+      assert.equal(described.view.state, "ready");
+      assert.equal(described.view.kind, "team_member");
+      return described;
     },
     async () => meta,
     unexpected,
@@ -651,7 +657,8 @@ test("MGT-133-AC2a: the typed name stays with the open invitation, in the list a
   assert.deepEqual([await teamInviteName(invited.token), await teamInviteName(renewed.token)], ["", "Synthetic Typed"]);
 
   // The colleague's own correction is what the account keeps.
-  const joined = await withClient((client) => acceptTeamInvite(client, renewed.token, "Synthetic Corrected", password, meta));
+  const proof = await proofIfNew(renewed.token);
+  const joined = await withClient((client) => acceptTeamInvite(client, renewed.token, "Synthetic Corrected", password, meta, "", proof));
   assert.equal(joined.ok, true);
   const profile = await query<{ display_name: string }>(`SELECT display_name FROM profiles WHERE lower(email::text) = lower($1)`, [target]);
   assert.deepEqual(profile.rows, [{ display_name: "Synthetic Corrected" }]);

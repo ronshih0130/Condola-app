@@ -11,12 +11,23 @@ import type { Session } from "./types";
 import { requireOrgScope } from "./org-guard";
 import { lockOwnerMonths } from "./owner-open-month";
 import { expenseReportMonth, placeLateCost, reportStartSql } from "./payment-report-month";
+import { MAX_EXPENSE_CENTS, parseAmountCents } from "./expense-amount";
+import { BOOKED_STATUSES, repairCostBooking } from "./repair-cost-rules";
+import { asService } from "./b109b-run-split";
+import { writeAudit } from "./audit";
+
+export { MAX_EXPENSE_CENTS, parseAmountCents };
 
 /** Statuses the owner monthly statement includes. Keep this list in the SQL fragment below. */
 export const STATEMENT_EXPENSE_STATUSES = ["approved", "posted"] as const;
+export const STATEMENT_EXPENSE_STATUS_SQL = "status IN ('approved','posted')";
 
 /** Same predicate as generateStatement and the partial index. bill_to stays owner. */
-export const STATEMENT_EXPENSE_SQL = "status IN ('approved','posted') AND bill_to = 'owner'";
+export const STATEMENT_EXPENSE_SQL = `${STATEMENT_EXPENSE_STATUS_SQL} AND bill_to = 'owner'`;
+
+/** MGT-218-AC3: the whole cost of the repair this expense was booked for, when that cost is split. Only the amount, no word of the repair. */
+export const SPLIT_COST_SQL = `(SELECT t.final_cost_minor::text FROM maintenance_tickets t WHERE t.org_id = expenses.org_id
+  AND t.id = expenses.ticket_id AND t.expense_id = expenses.id AND t.cost_bearer = 'split')`;
 
 export const EXPENSE_CATEGORIES = ["repair", "cleaning", "utility", "tax", "insurance", "other"] as const;
 
@@ -31,50 +42,15 @@ export function expenseCanBeApproved(status: string) {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** What 「計入屋主報表」 says: STATEMENT_EXPENSE_SQL, nothing else. A repair's own status decides nothing, so it isn't asked (MGT-218-AC4). */
 export function expenseCountsOnStatement(status: string, billTo: string) {
   return billTo === "owner" && (STATEMENT_EXPENSE_STATUSES as readonly string[]).includes(status);
-}
-
-/**
- * A repair cost reaches the owner settlement only after the ticket is closed.
- * Expenses with no ticket are unchanged.
- */
-export function repairCostOnStatement(input: {
-  status: string;
-  billTo: string;
-  ticketId: string | null;
-  ticketStatus: string | null;
-}) {
-  if (!expenseCountsOnStatement(input.status, input.billTo)) return false;
-  if (!input.ticketId) return true;
-  return input.ticketStatus === "closed";
 }
 
 /** A month is closed when its YYYY-MM is on or before the latest month_closes row. */
 export function monthIsClosed(isoDate: string, closedThrough: string | null) {
   if (!closedThrough) return false;
   return isoDate.slice(0, 7) <= closedThrough.slice(0, 7);
-}
-
-/** Largest amount a form may save, in cents (10,000,000.00). */
-export const MAX_EXPENSE_CENTS = 1_000_000_000;
-
-/**
- * Form text to integer cents. At most two decimal digits.
- * Digits are concatenated, so a float is never scaled and rounded into cents.
- * Scientific notation, hex, extra decimals, zero, and amounts over the cap are NaN.
- */
-export function parseAmountCents(raw: string) {
-  const text = raw.replace(/,/g, "").trim();
-  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(text);
-  if (!match) return Number.NaN;
-  const whole = match[1].replace(/^0+(?=\d)/, "");
-  const frac = (match[2] ?? "").padEnd(2, "0");
-  const digits = `${whole}${frac}`.replace(/^0+(?=\d)/, "");
-  if (digits.length > String(MAX_EXPENSE_CENTS).length) return Number.NaN;
-  const cents = Number(digits);
-  if (!Number.isSafeInteger(cents) || cents <= 0 || cents > MAX_EXPENSE_CENTS) return Number.NaN;
-  return cents;
 }
 
 /** Major-unit string for an edit field. Whole amounts stay without a decimal. */
@@ -153,8 +129,12 @@ export type ExpenseListRow = {
   receipt_name: string | null;
   ticket_id: string | null;
   ticket_number: string | null;
-  ticket_status: string | null;
   included: boolean;
+  /** MGT-218: who pays and what it cost, as saved on the repair it was made from. */
+  repair_payer?: string | null;
+  repair_cost?: string | null;
+  /** The last day of a Taipower bill (MGT-198). */
+  period_end?: string | null;
 };
 
 export type ExpenseDetail = ExpenseListRow & {
@@ -174,15 +154,6 @@ type ChoiceVendor = { id: string; name: string };
 
 function day(value: string) {
   return value.slice(0, 10);
-}
-
-function asIncluded(row: { status: string; bill_to: string; ticket_id: string | null; ticket_status: string | null }) {
-  return repairCostOnStatement({
-    status: row.status,
-    billTo: row.bill_to,
-    ticketId: row.ticket_id,
-    ticketStatus: row.ticket_status,
-  });
 }
 
 async function setReason(client: Client, reason: string) {
@@ -298,6 +269,9 @@ async function onIssuedStatement(client: Client, orgId: string, expenseId: strin
   return Boolean(row?.linked);
 }
 
+/** Repair `t` names expense `e` as its own. */
+const EXPENSE_REPAIR_SQL = "t.org_id = e.org_id AND t.expense_id = e.id";
+
 const LIST_SQL = `SELECT e.id::text, e.property_id::text, p.name AS property_name,
             e.unit_id::text,
             CASE
@@ -305,10 +279,12 @@ const LIST_SQL = `SELECT e.id::text, e.property_id::text, p.name AS property_nam
               ELSE coalesce(u.label, rm.label)
             END AS unit_label,
             e.category, coalesce(e.description, '') AS description,
-            e.currency, e.amount_minor::text, e.incurred_on::text, e.report_month::text, e.period_start::text,
+            e.currency, e.amount_minor::text, e.incurred_on::text, e.report_month::text, e.period_start::text, e.period_end::text,
             CASE WHEN e.report_month IS NOT NULL THEN ${reportStartSql("e.org_id", "e.property_id", "e.currency", "e.incurred_on")} END AS report_start, e.status::text, e.bill_to::text,
             c.display_name AS vendor_name, f.file_name AS receipt_name,
-            e.ticket_id::text, t.ticket_number::text AS ticket_number, t.status::text AS ticket_status
+            e.ticket_id::text, t.ticket_number::text AS ticket_number,
+            CASE WHEN ${EXPENSE_REPAIR_SQL} THEN t.cost_bearer::text END AS repair_payer,
+            CASE WHEN ${EXPENSE_REPAIR_SQL} THEN t.final_cost_minor::text END AS repair_cost
        FROM expenses e
        JOIN properties p ON p.id = e.property_id
        LEFT JOIN units u ON u.id = e.unit_id
@@ -322,12 +298,7 @@ function mapRow(row: Omit<ExpenseListRow, "included" | "incurred_on"> & { incurr
   return {
     ...row,
     incurred_on,
-    included: asIncluded({
-      status: row.status,
-      bill_to: row.bill_to,
-      ticket_id: row.ticket_id,
-      ticket_status: row.ticket_status,
-    }),
+    included: expenseCountsOnStatement(row.status, row.bill_to),
   };
 }
 
@@ -522,12 +493,37 @@ async function loadStored(client: Client, orgId: string, expenseId: string) {
   return { ...row, incurred_on: day(row.incurred_on) };
 }
 
+/**
+ * Holds that repair until commit, so nobody changes its payer or cost meanwhile. After the owner months, before the expense: everybody
+ * locks a repair before its expense. As service_role, because an accountant may change expenses and not repairs; the caller has
+ * checked the right to change expenses.
+ */
+async function lockRepair(client: Client, orgId: string, expenseId: string) {
+  return asService(client, () => maybe<{ id: string; payer: string; cost: string | null }>(client,
+    `SELECT t.id::text, t.cost_bearer::text AS payer, t.final_cost_minor::text AS cost
+       FROM maintenance_tickets t JOIN expenses e ON ${EXPENSE_REPAIR_SQL}
+      WHERE e.id = $1 AND e.org_id = $2 FOR UPDATE OF t`, [expenseId, orgId]));
+}
+
+/** MGT-218-AC5: 「實際費用」 on that repair follows its expense. Only this column, for the reason above, with its own audit line. */
+async function setRepairCost(client: Client, session: Session, expenseId: string, repair: { id: string; cost: string | null }, cost: number) {
+  await asService(client, async () => {
+    const written = await client.query(
+      `UPDATE maintenance_tickets t SET final_cost_minor = $4 FROM expenses e
+        WHERE ${EXPENSE_REPAIR_SQL} AND t.id = $1 AND t.org_id = $2 AND e.id = $3`, [repair.id, session.orgId, expenseId, cost]);
+    if (written.rowCount !== 1) throw new FlowError("errors.notFound");
+    await writeAudit(session.orgId, session.userId, "repair_cost_from_expense",
+      { ticketId: repair.id, expenseId, fromMinor: repair.cost === null ? null : Number(repair.cost), costMinor: cost }, client);
+  });
+}
+
 export async function updateExpense(session: Session, expenseId: string, input: ExpenseDraft) {
   session = await guardEffectiveSession(session, "exp.add");
   assertPerm(session, "exp.add");
   if (!UUID.test(expenseId)) throw new FlowError("errors.notFound");
   return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "exp.add", async () => {
     await lockOwnerMonths(client, session.orgId);
+    const repair = await lockRepair(client, session.orgId, expenseId);
     const current = await loadStored(client, session.orgId, expenseId);
     if (current.status === "void") throw new FlowError("errors.expenseVoid");
     const fields = normalizeExpense(input, current.category);
@@ -552,9 +548,15 @@ export async function updateExpense(session: Session, expenseId: string, input: 
       fields.amount !== Number(current.amount_minor) ||
       incurred !== current.incurred_on ||
       fields.propertyId !== current.property_id;
-    if (financial && (await onIssuedStatement(client, session.orgId, expenseId))) {
-      throw new FlowError("errors.expenseLocked");
+    // MGT-218-AC6: utilities are paid from the money for utilities first (CALC-S3), so moving a cost into or out of them changes the owner's amount too.
+    const utilityChange = (fields.category === "utility") !== (current.category === "utility");
+    if ((financial || utilityChange) && (await onIssuedStatement(client, session.orgId, expenseId))) {
+      throw new FlowError(financial ? "errors.expenseLocked" : "errors.expenseCategoryLocked");
     }
+    // MGT-218-AC5: once booked, the repair's cost follows. Of a split cost this is the owner's part, and the repair keeps the whole.
+    const corrected = repair && BOOKED_STATUSES.includes(current.status) && fields.amount !== Number(current.amount_minor) ? repair : null;
+    const ownerPart = corrected?.payer === "split" && current.bill_to === "owner";
+    if (ownerPart && corrected?.cost && fields.amount >= Number(corrected.cost)) throw new FlowError("errors.ownerPart");
     const vendorId = await vendorIdFor(client, session.orgId, fields.vendorName);
     const receiptId = fields.receiptName ? await insertReceipt(client, session, fields.receiptName) : null;
     const ownerLedger = current.bill_to === "owner" && (current.status === "posted" || Boolean(current.ledger_transaction_id));
@@ -605,17 +607,19 @@ export async function updateExpense(session: Session, expenseId: string, input: 
         amount: fields.amount,
       });
     }
+    if (corrected && !ownerPart) await setRepairCost(client, session, expenseId, corrected, fields.amount);
     return { expenseId };
   }), { orgId: session.orgId, environment: session.environment });
 }
 
+/** Returns the repair it was for, where its cost can be booked again. */
 export async function voidExpense(session: Session, expenseId: string, reason: string) {
   session = await guardEffectiveSession(session, "exp.add");
   assertPerm(session, "exp.add");
   const note = reason.trim();
   if (!UUID.test(expenseId)) throw new FlowError("errors.notFound");
   if (!note) throw new FlowError("errors.required");
-  await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "exp.add", async () => {
+  return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "exp.add", async () => {
     // A report being issued either holds this cost already or waits and leaves it out.
     await lockOwnerMonths(client, session.orgId);
     const current = await loadStored(client, session.orgId, expenseId);
@@ -638,6 +642,7 @@ export async function voidExpense(session: Session, expenseId: string, reason: s
     );
     if (updated.rowCount !== 1) throw new FlowError("errors.expenseVoid");
     await releaseRepairLink(client, session.orgId, expenseId, current.ticket_id);
+    return { ticketId: current.ticket_id };
   }), { orgId: session.orgId, environment: session.environment });
 }
 
@@ -668,9 +673,8 @@ async function releaseRepairLink(client: Client, orgId: string, expenseId: strin
 }
 
 /**
- * Posted owner repair from a confirmed vendor cost.
- * Same shape as a staff expense: bill_to owner, status posted, ledger entry.
- * The date stays the real one. When its month is closed or that owner's report is delivered, it counts in the next open month.
+ * The posted expense of a confirmed vendor cost, for whoever pays it. Only an owner's cost gets a ledger entry, as on approval.
+ * The date stays the real one. When its month is closed, or the owner pays and that owner's report is delivered, it counts in the next open month.
  */
 export async function insertPostedRepairExpense(
   client: Client,
@@ -684,13 +688,14 @@ export async function insertPostedRepairExpense(
     currency: string;
     amountCents: number;
     incurredOn: string;
+    billTo: "owner" | "tenant" | "manager";
   },
 ) {
   session = await guardEffectiveSession(session, "exp.add");
   if (!Number.isInteger(input.amountCents) || input.amountCents <= 0 || input.amountCents > MAX_EXPENSE_CENTS) {
     throw new FlowError("errors.expenseAmount");
   }
-  const reportMonth = await expenseReportMonth(client, { orgId: session.orgId, propertyId: input.propertyId, currency: input.currency, day: input.incurredOn }, true);
+  const reportMonth = await expenseReportMonth(client, { orgId: session.orgId, propertyId: input.propertyId, currency: input.currency, day: input.incurredOn }, true, input.billTo === "owner");
   await setReason(client, "repair_vendor_confirm");
   const vendorId = await vendorIdFor(client, session.orgId, input.vendorName);
   const description = input.description.trim().slice(0, 2000);
@@ -703,7 +708,7 @@ export async function insertPostedRepairExpense(
      ) VALUES (
        $1,$2,$3,$4,$5,
        'repair', NULLIF($6, ''), $7, $8, $9::date,
-       'manager_firm', 'owner', 'posted', $10, now(), $10, $11::date
+       'manager_firm', $12::cost_bearer, 'posted', $10, now(), $10, $11::date
      ) RETURNING id::text`,
     [
       session.orgId,
@@ -717,9 +722,10 @@ export async function insertPostedRepairExpense(
       input.incurredOn,
       session.userId,
       reportMonth,
+      input.billTo,
     ],
   );
-  await postLedger(client, session, {
+  if (input.billTo === "owner") await postLedger(client, session, {
     expenseId: expense.id,
     propertyId: input.propertyId,
     currency: input.currency.trim(),
@@ -734,31 +740,37 @@ export async function insertPostedRepairExpense(
  * Move a repair draft (or a submitted/rejected row) to posted.
  * Owner-billed rows get a ledger entry so they match a new staff expense.
  * ticket_id is left as the repair recorded it.
+ * `seenPayer` is who pays on the page. `ownerPart` is form text, read only for a split cost.
  */
-export async function approveExpense(session: Session, expenseId: string) {
+export async function approveExpense(session: Session, expenseId: string, choice: { seenPayer: string; ownerPart?: string }) {
   session = await guardEffectiveSession(session, "exp.add");
   assertPerm(session, "exp.add");
   if (!UUID.test(expenseId)) throw new FlowError("errors.notFound");
   return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "exp.add", async () => {
     await lockOwnerMonths(client, session.orgId);
+    const repair = await lockRepair(client, session.orgId, expenseId);
     const current = await loadStored(client, session.orgId, expenseId);
     if (current.status === "void") throw new FlowError("errors.expenseVoid");
     if (!expenseCanBeApproved(current.status)) throw new FlowError("errors.expenseState");
     // Until approval the payer is the one now chosen on the repair, whoever changed it there.
-    current.bill_to = (await maybe<{ payer: string }>(client,
-      `SELECT cost_bearer::text AS payer FROM maintenance_tickets WHERE org_id = $1 AND expense_id = $2`, [session.orgId, expenseId]))?.payer ?? current.bill_to;
+    const payer = repair?.payer ?? current.bill_to, cost = Number(current.amount_minor);
+    if (choice.seenPayer !== payer) throw new FlowError("errors.expensePayerChanged");
+    if (payer === "undecided") throw new FlowError("errors.expensePayerApprove");
+    // Compared whole, before the owner's part of a split cost is taken.
+    if (repair && repair.cost !== null && Number(repair.cost) !== cost) throw new FlowError("errors.repairCostDiffers");
+    const booking = repairCostBooking(payer, cost, choice.ownerPart ?? "");
+    current.bill_to = booking.billTo;
     current.report_month = current.bill_to !== "owner" ? null : current.period_start ? current.report_month
       : await placeLateCost(client, { orgId: session.orgId, propertyId: current.property_id, currency: current.currency, day: current.incurred_on });
     const closed = await closedThrough(client, session.orgId);
     if (monthIsClosed(countsIn(current), closed)) throw new FlowError("errors.monthClosed");
-    if (current.bill_to === "undecided") throw new FlowError("errors.expensePayerApprove");
     await setReason(client, "expense_approve");
     const updated = await client.query(
       `UPDATE expenses
-          SET status = 'posted', bill_to = $5::cost_bearer, approved_by = $3, approved_at = now(), report_month = $6::date
+          SET status = 'posted', bill_to = $5::cost_bearer, approved_by = $3, approved_at = now(), report_month = $6::date, amount_minor = $7
         WHERE id = $1 AND org_id = $2
           AND status = ANY($4::expense_status[])`,
-      [expenseId, session.orgId, session.userId, APPROVABLE_EXPENSE_STATUSES, current.bill_to, current.report_month],
+      [expenseId, session.orgId, session.userId, APPROVABLE_EXPENSE_STATUSES, current.bill_to, current.report_month, booking.amount],
     );
     if (updated.rowCount !== 1) throw new FlowError("errors.expenseState");
     if (current.bill_to === "owner" && !current.ledger_transaction_id) {
@@ -768,9 +780,10 @@ export async function approveExpense(session: Session, expenseId: string) {
         currency: current.currency.trim(),
         incurred: countsIn(current),
         memo: current.description?.trim() || current.category,
-        amount: Number(current.amount_minor),
+        amount: booking.amount,
       });
     }
+    if (repair && repair.cost === null) await setRepairCost(client, session, expenseId, repair, cost);
     return { expenseId, ticketId: current.ticket_id };
   }), requireOrgScope(session));
 }

@@ -18,6 +18,7 @@ import { TenantHomeError, TenantHomeLoading, TenantHomeState, TenantHomeV3, tena
 import { tenantShellContext, tenantShellCurrent } from "../components/v3/tenant/shell";
 import { lateBillDay, lateBillNote, homeRepairStep, homeRepairs, tenantHomeFacts, tenantHomeHeadline, tenantHomeWaiting, tenantReportRedo, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
 import { tenantHomeView, type TenantHomeView } from "./b090-tenant-home";
+import { finishedRepairs } from "./b090-finished-repairs";
 import { tenantPayState } from "./b090-tenant-pay-rules";
 import * as leaseDue from "./tenant-lease-due";
 import type { tenantHomeRead } from "./b090-tenant-home-reader";
@@ -39,6 +40,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
   new Function("require", "exports", code)((name: string) => {
     if (name === "@/lib/cookie-names") return requireHere("../lib/cookie-names");
     if (name === "@/lib/signing-mail") return requireHere("../lib/signing-mail");
+    if (name === "@/server/public-origin") return requireHere("./public-origin");
     if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
     // PLT-34-AC4: these existing shell cases exercise the unified rollout OFF.
@@ -137,7 +139,8 @@ test("TEN-53-AC7: the home reader uses the selected lease's existing turn read o
       statements.push(sql);
       if (sql.includes("platform_settings")) return { rows: [{ flags: { tenant_payment_history: scenario.enabled }, global: { enabled: true, allowed_org_ids: [orgId] } }] };
       if (sql.includes("FROM public.leases")) return { rows: [{ status: "active", currency: "TWD", timezone: "Asia/Taipei", consent: {} }] };
-      if (sql.includes("FROM public.invoices")) return { rows: [{ status: "open", total: "100", paid: "0", balance: "100", due_on: "2090-03-05", period_start: "2090-03-01", currency: "TWD" }] };
+      if (sql.includes("FROM public.payments")) return { rows: [{ signs: true, own: true }] };
+      if (sql.includes("FROM public.invoices")) return { rows: [{ status: "open", total: "100", paid: "0", settled: "0", balance: "100", due_on: "2090-03-05", period_start: "2090-03-01", currency: "TWD" }] };
       throw new Error("Unexpected home query");
     };
     const read = compile(source("src/server/b090-tenant-home-reader.ts"), {
@@ -152,6 +155,7 @@ test("TEN-53-AC7: the home reader uses the selected lease's existing turn read o
       "./b090-tenant-pay-rules": requireHere("./b090-tenant-pay-rules"),
       "./tenant-lease-due": {
         billWithLeaseDue: leaseDue.billWithLeaseDue,
+        readSignerLeaseBill: async () => null,
         readTenantLeaseDue: async (_client: unknown, org: string, lease: string) => {
           dueCalls.push([org, lease]);
           return { balanceMinor: 100, pendingMinor: Number(scenario.pending), canReReport: scenario.reReport };
@@ -198,7 +202,7 @@ test("F20: a currency mismatch hides invoice money but keeps admitted legacy lea
     withEffectiveReadAuthority: async (_c: unknown, _s: Session, _p: unknown, read: () => unknown) => read(),
   };
   const read = compile(source("src/server/queries.ts"), {
-    "./property-occupancy": { propertyOccupancySql: () => "" }, "./owner-scope": {}, "./owner-fee-rules": {}, "./payment-report-month": {}, "./statement-current": {}, "./owner-rent-payments": {},
+    "./property-occupancy": { propertyOccupancySql: () => "" }, "./owner-scope": {}, "./owner-fee-rules": {}, "./payment-report-month": { reportStartSql: () => "" }, "./statement-current": {}, "./owner-rent-payments": {},
     "./perms": {}, "./signed-pdf-http": {}, "./list-search": requireHere("./list-search"), "./money": {}, "./errors": {},
     "./tenant-signed-pdf-rules": {}, "./org-guard": { requireOrgScope: () => ({ orgId }) },
     "./b017-custom-role-governance": scope, "@/server/b017-custom-role-governance": scope,
@@ -210,7 +214,8 @@ test("F20: a currency mismatch hides invoice money but keeps admitted legacy lea
     },
   }).tenantLeaseMoney as typeof tenantLeaseMoney;
   assert.deepEqual(await read(session, leaseId), {
-    lease, currency: "TWD", dueMinor: 0, balance: 0, paidMinor: 0,
+    // Spec-Change: MGT-157-AC9 — says whether nothing is owed because the deposit settled it.
+    lease, currency: "TWD", dueMinor: 0, balance: 0, paidMinor: 0, depositSettled: false,
     rentLines: [], depositLines: [], utilityLines: [], otherLines: [],
   });
   await assert.rejects(leaseDue.readTenantLeaseDue(client as unknown as Client, orgId, leaseId), /errors.generic/);
@@ -224,7 +229,7 @@ test("TEN-54-AC1: facts come from the property's own date; months follow period_
     { status: "partially_paid", balance: 500, dueOn: "2026-11-05", periodStart: null },
     { status: "void", balance: 99, dueOn: "2026-01-01", periodStart: null },
   ], "2026-11-08", 700);
-  assert.deepEqual(f, { pendingMinor: 700, nextDue: { month: "2026-11", dueOn: "2026-11-05" }, overdue: { month: "2026-11", days: 3 }, paidMonth: "2026-10" });
+  assert.deepEqual(f, { pendingMinor: 700, nextDue: { month: "2026-11", dueOn: "2026-11-05" }, overdue: { month: "2026-11", days: 3 }, lateMonths: ["2026-11"], paidMonth: "2026-10" });
   assert.equal(tenantHomeFacts([{ status: "open", balance: 1, dueOn: "2026-11-08", periodStart: null }], "2026-11-08", 0).overdue, null, "due today is not overdue");
   assert.throws(() => tenantHomeFacts([], "11/8", 0));
   assert.throws(() => tenantHomeFacts([], "2026-11-08", -1));
@@ -257,6 +262,34 @@ test("PLT-51 / TEN-54-AC1: the tick only when the manager confirmed; the clock w
   assert.equal(w({ kind: "partial", month: "2026-11", restMinor: 5 }, 5), true);
   assert.equal(w({ kind: "partial", month: "2026-11", restMinor: 5 }, 0), false, "partly paid, nothing waiting: no clock");
   assert.equal(w({ kind: "due", month: "2026-11", amountMinor: 5, dueOn: "2026-11-05" }, 0), false);
+});
+
+test("after-start 12/24: for 7 days 首頁 says that a repair is finished, below what is still to be done", () => {
+  const own = (id: string, status: string, completed_on: string | null) => ({ id, title: `報修 ${id}`, status, completed_on });
+  const roommate = (category: string, status: string, completedOn: string | null) => ({ repairCategory: null, category, status, completedOn, visitAt: null, timezone: "Asia/Taipei" });
+  const names = (today: string) => finishedRepairs([own("a", "closed", "2026-12-20"), own("b", "resolved", "2026-12-18"), own("open", "in_progress", null), own("again", "in_progress", "2026-12-20"), own("no", "cancelled", "2026-12-20"), own("no-day", "closed", null)],
+    [roommate("plumbing", "closed", "2026-12-19"), roommate("other", "open", null)], today, "zh-TW").map(r => [r.id ?? null, r.name]);
+  assert.deepEqual(names("2026-12-20"), [["a", "報修 a"], [null, "給排水"], ["b", "報修 b"]], "latest first");
+  assert.deepEqual(names("2026-12-24"), [["a", "報修 a"], [null, "給排水"], ["b", "報修 b"]], "the seventh day of b");
+  assert.deepEqual(names("2026-12-25"), [["a", "報修 a"], [null, "給排水"]]);
+  assert.deepEqual(names("2026-12-27"), []);
+  assert.equal(names("2026-12-17").length, 3, "finished before the agreed day, which is what stands as its day");
+  const shared = (values: object) => finishedRepairs([], [{ ...roommate("other", "closed", "2026-12-20"), ...values }], "2026-12-20", "zh-TW")[0].name;
+  assert.equal(finishedRepairs([], [roommate("other", "closed", "2026-12-20")], "2026-12-20", "en")[0].name, "The repair");
+  assert.equal(shared({}), "報修", "never 「其他已完成。」, which reads as the other ones");
+  assert.equal(shared({ repairCategory: "冷氣" }), "冷氣");
+  assert.equal(finishedRepairs(["1", "2", "3", "4"].map(id => own(id, "closed", "2026-12-20")), [], "2026-12-20", "zh-TW").length, 3);
+
+  const view = ready({ kind: "paid", month: "2026-12" }, { repairs: [{ id: "open", title: "冷氣", step: "working" }], finished: [{ id: "a b", name: "浴室 $& 漏水" }, { name: "水管" }] });
+  {
+    const out = html(view);
+    const done = out.slice(out.indexOf('data-testid="tenant-home-repair-done"'));
+    assert.ok(out.indexOf('data-testid="tenant-home-repair"') < out.indexOf('data-testid="tenant-home-repair-done"'));
+    assert.match(done, /<p>浴室 \$&amp; 漏水已完成。<\/p><a class="[^"]+" href="\/t\/repair\?id=a%20b">查看報修<\/a>.*<p>水管已完成。<\/p><a class="[^"]+" href="\/t\/repair">查看報修<\/a>/);
+    assert.doesNotMatch(out, /tenant-home-empty/);
+  }
+  assert.match(html(view, "en"), /水管 is done\.<\/p><a[^>]*>View maintenance request</);
+  assert.doesNotMatch(html(ready({ kind: "paid", month: "2026-12" })), /repair-done/);
 });
 
 test("TEN-54-AC2: a repair card only for an open repair, newest first, with text links only", () => {
@@ -325,6 +358,7 @@ test("TEN-54-AC4: loading has no amount; a failed read shows the approved line w
   assert.deepEqual(ok, { state: "ready", headline: { kind: "due", month: "2026-11", amountMinor: 100, dueOn: "2026-11-05" }, waiting: false, redo: false, currency: "TWD", repairs: [{ id: "r", title: "t", step: "reported" }] });
   assert.deepEqual(asked, [["l"], "l"], "only the selected lease: the v3 reader, then the existing repair reader");
   const redoView = await tenantHomeView(session, "l", { read: readOf({ ...readyRead, redo: true } as R), repairs });
+  assert.deepEqual(await tenantHomeView(session, "l", { read: readOf(readyRead), repairs, shared: async () => { throw new Error("fixture"); } }), ok, "without the roommates' repairs the page is still there");
   assert.deepEqual(redoView, { ...ok, redo: true }, "TEN-53-AC7 passes only the redo boolean, leaving the headline unchanged");
   assert.deepEqual((await tenantHomeView(session, "l", { read: readOf({ state: "off" }), repairs })).state, "off");
   assert.deepEqual((await tenantHomeView(session, "l", { read: readOf({ state: "unavailable" }), repairs })).state, "error");
@@ -358,6 +392,9 @@ test("TEN-55-AC1: tenant tab bar 首頁／繳款／報修／訊息／更多 link
   const expected: Record<string, string | undefined> = { "/t": "home", "/t/": "home", "/t/pay": "pay", "/t/pay?done=1": "pay", "/t/repair": "repair",
     "/t/messages": "messages", "/t/lease": "lease", "/t/history/abc": "history", "/t/notifications": undefined, "/t/payments": undefined };
   for (const [path, id] of Object.entries(expected)) assert.equal(tenantShellCurrent(path, shellView.more), id, path);
+  // TEN-63-AC2: 切換租約 is on 首頁's own address, so it is never the current entry.
+  const more = [{ id: "switch-lease", href: "/t?leases=choose" }, ...shellView.more];
+  for (const [path, id] of Object.entries(expected)) assert.equal(tenantShellCurrent(path, more), id, path);
   for (const [path, id] of [["/t", "home"], ["/t/pay", "pay"], ["/t/repair", "repair"], ["/t/messages", "messages"]] as const) {
     const { TenantShellV3 } = shellModule(path);
     const out = renderToStaticMarkup(<TenantShellV3 locale="zh-TW" view={shellView}><main>page</main></TenantShellV3>);
@@ -416,6 +453,8 @@ function pageMocks(state: PageState, calls: unknown[] = []) {
     "@/server/brand-v2": { brandV2EnabledForOrg: read("brand_v2", true) },
     "@/server/brand-v3": { brandV3EnabledForOrg: read("brand_v3", state.v3) },
     "@/components/v3/tenant/home-route": { TenantHomeV3Route: stub("tenant-home-v3") },
+    "@/server/ended-lease-bills": { tenantEndedLeaseBills: async () => { assert.ok(state.v3, "TEN-64 is Brand 3.0 only"); return { state: "ready", bills: [], hasEnded: false }; } }, "@/components/v3/tenant/ended-bills": {},
+    "@/lib/lease-open": { openLeaseCompany: () => { assert.ok(state.v3, "TEN-64-AC7 is Brand 3.0 only"); } },
     "@/server/tenant-account": { tenantHomeLeases: async (session: Session) => ({
       leases: await read("leases", state.leases)(session),
       accountAllowed: await read("account_gate", state.account ?? false)(session),
@@ -524,6 +563,28 @@ test("TEN-55-AC1 / PLT-46: brand_v3 OFF, the tenant layout is unchanged; ON wrap
   }
   // P-TEN only: anyone else is still sent to /m first, flag ON or OFF.
   for (const v3 of [false, true]) await assert.rejects(render(source("src/app/t/layout.tsx"), layoutMocks({ v3, path: "/t", line: false, kind: "owner" })), /REDIRECT:\/m/);
+});
+
+test("MGT-195-AC5: a bill issued at move-in says why it isn't due on the payment day, also before the lease starts", () => {
+  const first = (over: Partial<Parameters<typeof lateBillDay>[0]> = {}) => ({ status: "open", balance: 100, dueOn: "2027-01-01", periodStart: "2027-01-01", issuedOn: "2026-12-25", dueDay: 5, source: "move_in", ...over });
+  assert.equal(lateBillDay(first()), 5, "seven days happen to end on the first day of the lease");
+  assert.equal(lateBillDay(first({ periodStart: "2027-02-05" })), 5, "signed six weeks ahead: still seven days after the issue day");
+  assert.equal(lateBillDay(first({ issuedOn: "2026-12-24", dueOn: "2026-12-31", dueDay: 28 })), 28);
+  // The date needs no reason, or 「開立後 7 天」 would not be true.
+  assert.equal(lateBillDay(first({ issuedOn: "2026-12-29", dueOn: "2027-01-05" })), undefined, "due on the payment day");
+  assert.equal(lateBillDay(first({ issuedOn: "2026-12-24", dueOn: "2026-12-31", dueDay: 31 })), undefined, "due on the last day, the payment day");
+  assert.equal(lateBillDay(first({ issuedOn: "2026-12-24" })), undefined, "eight days");
+  // A monthly bill never says it for this reason: issued on or before its payment day, it stays silent, whatever its due date.
+  for (const issuedOn of ["2026-12-01", "2026-12-25", "2027-01-05"]) for (const days of [0, 4, 7, 11]) {
+    const dueOn = new Date(Date.parse(`${issuedOn}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+    const monthly = tenantHomeFacts([first({ source: "recurring", issuedOn, dueOn })], "2026-12-25", 0);
+    assert.equal(lateBillNote(tenantHomeHeadline(bill(), monthly), monthly), undefined, `${issuedOn} + ${days}`);
+  }
+  // Nor does any other bill with the same dates.
+  for (const source of ["recurring", "utility", "one_off", "import", undefined]) assert.equal(lateBillDay(first({ source })), undefined, source);
+  const f = tenantHomeFacts([first()], "2026-12-25", 0), headline = tenantHomeHeadline(bill(), f);
+  assert.deepEqual(f.nextDue, { month: "2027-01", dueOn: "2027-01-01", lateDay: 5 });
+  assert.match(html(ready(headline, { lateDay: lateBillNote(headline, f) })), /這張帳單的期限是開立後 7 天。之後每月 5 日前繳。/);
 });
 
 test("MGT-203-AC1: a bill issued after its payment day tells the tenant why the date differs, and when to pay later on", () => {

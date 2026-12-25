@@ -39,6 +39,8 @@ export type EstimateFacts = {
     eventKind?: string | null; eventAt?: string | null } | null;
   /** Current active job reported a cost that is not confirmed. */
   pendingCost: boolean;
+  /** MGT-218-AC4: that cost is booked. The turn itself knows only the button, so a draft's approval leaves it at 核對費用 (R2). */
+  costBooked?: boolean;
   /** Public job facts (RLS) for blocked and end states. */
   jobs?: { currentCreatedAt: string | null;
     /** The current job's link has never been shared and hasn't expired (MGT-206-AC4). */
@@ -106,7 +108,7 @@ export function estimateRelay(f: EstimateFacts): EstimateRelay {
   if (!consistent(f)) { hidden.push("snapshot_mismatch"); return out(null, null, null); }
   const { rule, step } = f.turn, c = f.current, jobs = f.jobs ?? NO_JOBS, canAct = f.turn.viewerCanAct;
   const decided = !!c?.decision, showOwner = c?.requiresOwner === true;
-  const blocked = blockedKind(f, jobs);
+  const blocked = blockedKind(f, jobs), booked = f.costBooked === true, checked = rule === "R2" && booked;
   const isDispatch = rule === "R6" || ((rule === "R8" || rule === "R8-blocked") && step === "dispatch");
 
   // TK-WHY-RULE: one line only, by priority blocked → 已緊急處理 → 已標成已解決 → 費用還不能核對.
@@ -115,7 +117,7 @@ export function estimateRelay(f: EstimateFacts): EstimateRelay {
     why.push(blocked === "declined" ? "blocked_declined" : blocked === "link" ? "blocked_link" : blocked === "unshared" ? "blocked_unshared" : null);
     if (c?.emergency && c.requiresOwner && c.decision === null) why.push("emergency_open");
     if (c?.emergency && (c.decision === "rejected" || c.decision === "more_information")) why.push("emergency_back");
-    if (f.status === "resolved") {
+    if (f.status === "resolved" && !checked) {
       const resolved: RelayWhy | null = rule === "R3" ? "resolved_owner" : rule === "R7a" ? "resolved_vendor"
         : rule === "R7b" ? "resolved_vendor_repair"
         : rule === "R2" ? canAct ? "resolved_need_cost" : "resolved_manager_cost"
@@ -142,14 +144,22 @@ export function estimateRelay(f: EstimateFacts): EstimateRelay {
   const M = (s: RelayStep, state: RelayNode["state"]): RelayNode => ({ party: "m", step: s, state, subs: mgr(state) });
   const ownerState = decided ? "done" : "next";
 
-  // TK-RELAY-END: closed/resolved show every step done, cancelled only the steps done before it; a grey end pill, no tick.
+  // TK-RELAY-END: closed/resolved show every step done (but a cost still to confirm), cancelled only the steps done before it; a grey end pill, no tick.
   if (rule === "R1" || rule === "R4") {
     let nodes: RelayNode[];
     if (f.status === "cancelled") nodes = [T, ...(jobs.any ? [M("dispatch", "done")] : []), ...(decided ? O("done") : []),
       ...(jobs.reported ? [V("done")] : []), ...(jobs.confirmed ? [M("confirm_cost", "done")] : [])];
-    else if (rule === "R1") nodes = [T, M("dispatch", "done"), ...O("done"), V("done"), M("confirm_cost", "done")];
+    // MGT-218-AC4: a reported cost can still be confirmed on a closed repair; until then that step isn't done.
+    else if (rule === "R1") nodes = [T, M("dispatch", "done"), ...O("done"), V("done"), M("confirm_cost", f.pendingCost ? "next" : "done")];
     else nodes = [T, M("dispatch", "done"), ...O("done"), V("done"), ...(jobs.confirmed ? [M("confirm_cost", "done")] : [])];
     return out(nodes, null, null, f.status === "cancelled" ? "cancelled" : rule === "R1" ? "closed" : "resolved");
+  }
+
+  const cost = M("confirm_cost", booked ? "done" : "next");
+  // The booked cost is checked: a resolved repair is over, on any other the company goes on.
+  if (checked) {
+    const over = [T, M("dispatch", "done"), ...O(ownerState), V("done"), cost];
+    return f.status === "resolved" ? out(over, null, null, "resolved") : out([...over, M("in_progress", "now")], line, null);
   }
 
   let nodes: RelayNode[];
@@ -159,7 +169,7 @@ export function estimateRelay(f: EstimateFacts): EstimateRelay {
     else if (!who?.trim()) hidden.push("lead_no_name");
     else lead = { kind, name: who.trim() };
   };
-  if (rule === "R3") nodes = [T, M("dispatch", "done"), ...O("now"), V("next"), M("confirm_cost", "next")];
+  if (rule === "R3") nodes = [T, M("dispatch", "done"), ...O("now"), V("next"), cost];
   else if (rule === "R5") {
     // Approved re-estimate frames: 屋 done (退回 / 補資料), 管 重新估價 now, then 廠 到場維修.
     nodes = [T, M("dispatch", "done"), ...O("done"), M("re_estimate", "now"), V("next")];
@@ -167,11 +177,11 @@ export function estimateRelay(f: EstimateFacts): EstimateRelay {
   } else if (rule === "R2") nodes = [T, M("dispatch", "done"), ...O(ownerState), V("done"), M("confirm_cost", "now")];
   else if (rule === "R7a" || rule === "R7b") nodes = [T, M("dispatch", "done"), ...O(ownerState), V("now", rule === "R7a" ? "report_cost" : "do_repair"), M("confirm_cost", "next")];
   else if (isDispatch) {
-    nodes = [T, M("dispatch", "now"), ...O(ownerState), V("next"), M("confirm_cost", "next")];
+    nodes = [T, M("dispatch", "now"), ...O(ownerState), V("next"), cost];
     if (blocked === "declined") leadFor("declined", f.names.vendor);
   } else if (rule === "R8" || rule === "R8-blocked") {
     // Manager-held (TK-RELAY-END): the 管 step reads 處理中 instead of 派工, then 廠 and 管 核對費用 as usual.
-    nodes = [T, M("in_progress", "now"), ...O(ownerState), V("next"), M("confirm_cost", "next")];
+    nodes = [T, M("in_progress", "now"), ...O(ownerState), V("next"), cost];
   } else { hidden.push("snapshot_mismatch"); return out(null, null, null); }
   if (!lead && !hidden.some(h => h.startsWith("lead_"))) hidden.push("lead_other");
   return out(nodes, line, lead);

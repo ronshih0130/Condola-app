@@ -1,12 +1,10 @@
-"use client";
-
-import React, { useId, useRef, type CSSProperties, type ReactNode } from "react";
+import React, { useId, type CSSProperties, type ReactNode } from "react";
 import type { Locale } from "../../../i18n";
 import { vendorTokenCopy } from "../../../i18n/lanes/brand-v3-vendor-token";
-import { ownStatusCopy } from "../../../i18n/lanes/brand-v3-own-status";
 import type { VendorTokenBrand } from "../../../server/vendor-token-brand";
-import { ShellIcon } from "../shell/icon";
+import { VendorTokenTabs } from "./token-tabs";
 import { WaitMark } from "../wait-mark";
+import { linkShellV4 } from "../link-shell-v4";
 import baseTokens from "../../../brand/v2/tokens.json";
 import brandTokens from "../../../brand/v3/tokens.json";
 
@@ -31,29 +29,23 @@ export type VendorTokenShellProps = {
 /**
  * PLT-55-AC13: the notification tab can open the sign-in-only token page. Other tabs retain their existing sheet.
  * The legacy token page (brand_v3 OFF) is separate.
+ * Drawn on the server: the page's data holds what is on the page. Only the tabs and their sheet run in the browser.
  */
 export function VendorTokenShell({ locale, context, title, address, window, status, reported, canReport, loginEntry, caseView, children, notificationHref, notificationOnly }: VendorTokenShellProps) {
   const copy = vendorTokenCopy(locale);
-  const dialog = useRef<HTMLDialogElement>(null);
-  const sheetTitle = useId();
-  const sheetBody = useId();
   const reportId = useId();
-  const tabs = [
-    { label: copy.workbench, icon: "tool" as const },
-    { label: ownStatusCopy(locale).vendorTab, icon: "coin" as const },
-    { label: copy.notifications, icon: "bell" as const },
-  ];
-  // MGT-206-AC5: with vendor accounts off there is nothing to sign in to, so the link has no tabs.
-  const tabsOn = context.accounts && !notificationOnly;
-  function open() { dialog.current?.showModal(); }
-  function close() { dialog.current?.close(); }
-  return <div className="v-token-v3" data-testid="v-token-v3" style={tokens}>
+  // The company's 4.0 look: its name instead of ours at the top, and the 4.0 values and sheets on this element.
+  const v4 = linkShellV4(context.brandV4, tokens);
+  return <div className={context.brandV4 ? "v-token-v3 b4-vendor" : "v-token-v3"} data-testid="v-token-v3" {...v4.attributes}>
     {/* ON-only asset; every rule is scoped to this shell (including the legacy-header exclusion). */}
     {/* eslint-disable-next-line @next/next/no-css-tags -- bearer-org ON-only stylesheet, like RootLayout */}
     <link rel="stylesheet" href="/brand/v3/vendor-token.css" />
+    {/* eslint-disable-next-line @next/next/no-css-tags -- ON-only stylesheet, before the 4.0 page rules */}
+    {v4.sheets ? <link rel="stylesheet" href="/brand/v4/components.css" /> : null}
+    {v4.sheets}
     <header className="v-token-bar">
-      <div><strong>{copy.brand}</strong><p>{(context.name.trim() ? copy.context : copy.contextNoName)
-        .replace("{name}", context.name).replace("{company}", context.company)}</p></div>
+      {context.brandV4 ? <div><strong>{context.company}</strong></div> : <div><strong>{copy.brand}</strong><p>{(context.name.trim() ? copy.context : copy.contextNoName)
+        .replace("{name}", context.name).replace("{company}", context.company)}</p></div>}
     </header>
     <main className="v-token-main">
       {caseView ?? <>
@@ -73,15 +65,7 @@ export function VendorTokenShell({ locale, context, title, address, window, stat
       <div className="v-token-existing" id={reportId} tabIndex={-1}>{children}</div>
       </>}
     </main>
-    {tabsOn && <nav className="v-token-tabs" aria-label={copy.navigation}>
-      {tabs.map(tab => tab.icon === "bell" && notificationHref ? <a key={tab.icon} href={notificationHref}><ShellIcon name={tab.icon} /><span>{tab.label}</span></a> : <button key={tab.icon} type="button" onClick={open} aria-haspopup="dialog">
-        <ShellIcon name={tab.icon} /><span>{tab.label}</span>
-      </button>)}
-    </nav>}
-    {tabsOn && <dialog ref={dialog} className="v-token-sheet" aria-labelledby={sheetTitle} aria-describedby={sheetBody}>
-      <h2 id={sheetTitle}>{copy.sheetTitle}</h2><p id={sheetBody}>{copy.sheetBody}</p>
-      <button className="v-token-primary" type="button" onClick={close} autoFocus>{copy.back}</button>
-      {loginEntry}
-    </dialog>}
+    {/* MGT-206-AC5, VEN-33-AC4: with vendor accounts or the workbench off there is nothing to sign in to, so the link has no tabs. */}
+    {context.accounts && context.workbench !== false && !notificationOnly ? <VendorTokenTabs locale={locale} notificationHref={notificationHref} loginEntry={loginEntry} /> : null}
   </div>;
 }

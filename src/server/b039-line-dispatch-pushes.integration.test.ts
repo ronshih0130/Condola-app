@@ -33,6 +33,7 @@ import { POST as reauth } from "../app/api/line/reauth/route";
 import { POST as webhook } from "../app/api/line/webhook/route";
 import { POST as entryProof } from "../app/(line)/v/liff/route";
 import { GET as read, POST as report } from "../app/api/line/vendor-job/route";
+import { pushText } from "./test-line-text";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const origin = "https://app.condola.app", secret = "b039-local-secret", pepper = "b039-local-pepper";
@@ -193,18 +194,20 @@ for (const locale of ["zh-TW","en"] as const) test(`${locale}: committed assignm
  const claim = (await db.query("SELECT claim_id FROM app.b039_dispatch_events")).rows[0].claim_id;
  assert.equal(push.headers["X-Line-Retry-Key"],claim);
  assert.deepEqual(push.messages, vendorDispatchMessages("assigned",locale,`${origin}/v/${j.token}`));
- assert.match(push.messages[0].text, locale === "en" ? /^Condola: You have a new repair job/ : /^【Condola】您有一件新的維修工作/);
- for (const leak of ["PRIVATE",other.token,"0912111222",subA]) assert.ok(!push.messages[0].text.includes(leak));
- assert.equal(linkIn(push.messages[0].text),j.token);
+ assert.match(pushText(push.messages[0]), locale === "en" ? /^Condola: You have a new repair job/ : /^【Condola】您有一件新的維修工作/);
+ for (const leak of ["PRIVATE",other.token,"0912111222",subA]) assert.ok(!pushText(push.messages[0]).includes(leak));
+ assert.equal(linkIn(pushText(push.messages[0])),j.token);
  record("dispatch-payloads.json", redact({ locale, kind: "assigned", push }, [j.token]));
  assert.deepEqual(await fallbackRows(notification[0].id),[{channel:"line",status:"sent",error:null,counts_toward_quota:true}]);
  assert.deepEqual((await db.query("SELECT pushed_count,reserved_count FROM line_push_usage")).rows,[{pushed_count:1,reserved_count:0}]);
  assert.equal((await db.query("SELECT status FROM notifications WHERE id=$1",[notification[0].id])).rows[0].status,"succeeded");
  // The pushed link is the job capability; B-035 opens exactly this job.
- const opened = await claimFrom(linkIn(push.messages[0].text)!); assert.equal(opened.status,200);
- const view = await parsed(await read(req("/api/line/vendor-job",undefined,{claim:opened.credential})));
+ const opened = await claimFrom(linkIn(pushText(push.messages[0]))!); assert.equal(opened.status,200);
+ // Spec-Change: VEN-01, the job page shows what was shared only while vendor_link is in effect.
+ await parsed(await read(req("/api/line/vendor-job",undefined,{claim:opened.credential})),404);
+ const view = await parsed(await withKill(() => read(req("/api/line/vendor-job",undefined,{claim:opened.credential}))));
  assert.equal(view.description,"Approved scoped repair");
- await parsed(await read(req(`/api/line/vendor-job?jobId=${other.jobId}`,undefined,{claim:opened.credential})),404);
+ await parsed(await withKill(() => read(req(`/api/line/vendor-job?jobId=${other.jobId}`,undefined,{claim:opened.credential}))),404);
  const before = await snapshot(); assert.deepEqual(await run(t),[]); assert.equal(pushes(t).length,1); assert.deepEqual(await snapshot(),before);
  await share(j); assert.equal((await events()).length,1); // re-approval never re-notifies
 });
@@ -226,11 +229,11 @@ for (const mode of ["redispatch","reassigned","revoked","sharing","archived"] as
 
 test("reassignment to another vendor: only the new current assignee is pushed, with its own link; the old link is denied", async () => {
  const { j } = await assignedA(), first = transportFor("accepted"); await run(first);
- const oldLink = linkIn(pushes(first)[0].messages[0].text)!, held = await claimFrom(oldLink); assert.equal(held.status,200);
+ const oldLink = linkIn(pushText(pushes(first)[0].messages[0]))!, held = await claimFrom(oldLink); assert.equal(held.status,200);
  const next = await dispatchTo(j.ticketId); await bindVendor(next,USERS.tenant2,subB); await share(next);
  const t = transportFor("accepted"), results = await run(t);
  assert.deepEqual(results.map(r => [r.kind,r.status]),[["assigned","sent"]]);
- assert.deepEqual(pushes(t).map(p => p.to),[subB]); assert.equal(linkIn(pushes(t)[0].messages[0].text),next.token);
+ assert.deepEqual(pushes(t).map(p => p.to),[subB]); assert.equal(linkIn(pushText(pushes(t)[0].messages[0])),next.token);
  assert.ok(!pushes(t).some(p => p.to === subA)); // no LINE cancel to a vendor who is no longer assigned
  // Old recipient opens the previously pushed link: denied at entry, at flow creation, and for a claim taken earlier.
  const before = await snapshot();
@@ -243,11 +246,11 @@ test("reassignment to another vendor: only the new current assignee is pushed, w
 
 test("revoke pushes a link-free cancellation to the still-assigned vendor and the old link is denied", async () => {
  const { j } = await assignedA(), first = transportFor("accepted"); await run(first);
- const oldLink = linkIn(pushes(first)[0].messages[0].text)!;
+ const oldLink = linkIn(pushText(pushes(first)[0].messages[0]))!;
  await revokeJob(j);
  const t = transportFor("accepted"), results = await run(t);
  assert.deepEqual(results.map(r => [r.kind,r.status]),[["cancelled","sent"]]);
- const [cancel] = pushes(t); assert.equal(cancel.to,subA); assert.equal(linkIn(cancel.messages[0].text),undefined);
+ const [cancel] = pushes(t); assert.equal(cancel.to,subA); assert.equal(linkIn(pushText(cancel.messages[0])),undefined);
  assert.deepEqual(cancel.messages, vendorDispatchMessages("cancelled","zh-TW",null));
  record("dispatch-payloads.json", redact({ locale: "zh-TW", kind: "cancelled", push: cancel }));
  assert.equal((await claimFrom(oldLink)).status,404);
@@ -262,7 +265,7 @@ test("same-vendor re-dispatch sends a rescheduled push with the new link while t
  assert.equal(again.contact,j.contact); await share(again);
  const t = transportFor("accepted"), results = await run(t);
  assert.deepEqual(results.map(r => [r.kind,r.status]),[["rescheduled","sent"]]);
- const [push] = pushes(t); assert.equal(push.to,subA); assert.equal(linkIn(push.messages[0].text),again.token);
+ const [push] = pushes(t); assert.equal(push.to,subA); assert.equal(linkIn(pushText(push.messages[0])),again.token);
  assert.deepEqual(push.messages, vendorDispatchMessages("rescheduled","zh-TW",`${origin}/v/${again.token}`));
  record("dispatch-payloads.json", redact({ locale: "zh-TW", kind: "rescheduled", push }, [again.token]));
  assert.equal((await claimFrom(j.token)).status,404); assert.equal((await claimFrom(again.token)).status,200);
@@ -368,7 +371,7 @@ test("cross-organization: foreign jobs, tickets, claims and active-org scope nev
  assert.deepEqual(results.map(r => r.kind+":"+r.status),["assigned:sent"]); assert.deepEqual(pushes(t).map(p => p.to),[subA]);
  assert.deepEqual((await events(ORG2_ID)).map(e => e.status),["pending"]);
  const foreignRun = transportFor("accepted"); await run(foreignRun,ORG2_ID);
- assert.deepEqual(pushes(foreignRun).map(p => p.to),[subForeign]); assert.equal(linkIn(pushes(foreignRun)[0].messages[0].text),foreign.token);
+ assert.deepEqual(pushes(foreignRun).map(p => p.to),[subForeign]); assert.equal(linkIn(pushText(pushes(foreignRun)[0].messages[0])),foreign.token);
  await assert.rejects(db.query(`INSERT INTO notifications(org_id,event_type,template_key,recipient_contact_id,locale,lease_id,related_table,related_id)
   SELECT $1,'dispatch_assigned','line_dispatch_assigned',$2,'zh-TW',id,'repair_vendor_jobs',$3 FROM leases WHERE org_id=$1 LIMIT 1`,[ORG_ID,j.contact,j.jobId]),/notifications_b039_vendor_dispatch_ck/);
  assert.equal((await db.query("SELECT relrowsecurity FROM pg_class WHERE oid='app.b039_dispatch_events'::regclass")).rows[0].relrowsecurity,true);

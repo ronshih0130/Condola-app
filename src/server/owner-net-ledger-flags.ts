@@ -1,6 +1,6 @@
 import type { Client } from "pg";
 
-export type OwnerNetFlag = "owner_net_ledger" | "monthly_report_delivery";
+export type OwnerNetFlag = "owner_net_ledger" | "monthly_report_delivery" | "statement_money_check";
 export async function ownerNetLedgerEnabled(client: Client, orgId: string, key: OwnerNetFlag = "owner_net_ledger") {
   const row = (await client.query<{ value: unknown; feature_flags: unknown }>(
     `SELECT (SELECT value FROM public.platform_settings WHERE key=$2) AS value,feature_flags FROM public.organizations WHERE id=$1`, [orgId,key],

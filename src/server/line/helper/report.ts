@@ -2,7 +2,6 @@ import { helperGroupCopy as copy } from "@/i18n/lanes/line-helper";
 import type { LineReplyMessage } from "../transport";
 import type { HelperEvent } from "./events";
 import { checkedFields, labelledSlots, NO_FIELDS, type ExtractRepair, type RepairExtraction, type RepairFields } from "./extract";
-import { findDanger } from "./danger";
 import { matterHash, messageHash, newHandle, readHandle, sentenceHash } from "./hashes";
 import { helperLinks, type HelperLinks } from "./links";
 import { aiNoticeMessages, askSymptomMessages, askTimeMessages, draftMessages, formMessages, personMessages, postedAct, sentences, sentMessages, setUpMessages, textMessage, welcomeMessages, type CardAct } from "./messages";
@@ -21,22 +20,20 @@ export type Where = { channelId: string; pepper: string; group: string; person: 
   readBy?: number;
   /** Work for the moment LINE has accepted this event's reply. */
   onAccepted: (run: () => Promise<void>) => void };
-/** The buttons repeat these words: with a danger word in them a tap would be answered as an emergency. The form is offered instead. */
-const safe = (fields: RepairFields) => [[fields.item, fields.symptom, fields.started].filter(Boolean).join("，"), sentences(fields).send].every(text => !findDanger(text));
 /** 「房間冷氣」 is 「冷氣」; 「馬桶」 is not. */
 const sameThing = (one: string, other: string) => one.includes(other) || other.includes(one);
 type Words = Extract<HelperEvent, { kind: "message" | "edit" }>;
 
-/** Script sections 1, 2, 4 and 5, after the danger words. Returns the reply; an empty list is silence. */
+/** Script sections 1, 2, 4 and 5. Returns the reply; an empty list is silence. */
 export function createRepairReport({ store, extract, log, speaker, waitMs = EXTRACT_WAIT_MS }: ReportDeps) {
   const context = (at: Where) => store.context(at.channelId, at.group, at.person);
-  async function links(at: Where, known?: HelperContext | null): Promise<HelperLinks> {
+  async function links(at: Where, draftId?: string | null, known?: HelperContext | null): Promise<HelperLinks> {
     try {
       const found = known ?? await context(at);
       const entry = found ? await store.entry(at.channelId, found.orgId) : null;
       if (!entry) log("no_link");
-      return helperLinks(entry, found?.orgId ?? "");
-    } catch { log("no_link"); return helperLinks(null, ""); }
+      return helperLinks(entry, found, draftId);
+    } catch { log("no_link"); return helperLinks(null, null); }
   }
   /** This reply carries the AI notice: from the moment LINE accepts it, the group counts as told. Not noted = told again next time. */
   async function tells(at: Where) {
@@ -44,9 +41,9 @@ export function createRepairReport({ store, extract, log, speaker, waitMs = EXTR
     at.onAccepted(async () => { try { await note().catch(note); } catch { log("notice_not_saved"); } });
   }
   /** 「要建立報修嗎？」, once a day for one matter, unless the helper was called by name. */
-  async function offer(at: Where, called: boolean, matter: string): Promise<LineReplyMessage[]> {
+  async function offer(at: Where, called: boolean, matter: string, draftId?: string): Promise<LineReplyMessage[]> {
     const first = await store.sayOnce(at.channelId, at.group, `offer:${matterHash(at.channelId, matter, at.pepper)}`);
-    return first || called ? formMessages("offer", (await links(at)).form) : [];
+    return first || called ? formMessages("offer", (await links(at, draftId)).form) : [];
   }
 
   async function read(at: Where, text: string, question: "none" | "symptom" | "time", known: RepairFields): Promise<RepairExtraction> {
@@ -83,14 +80,14 @@ export function createRepairReport({ store, extract, log, speaker, waitMs = EXTR
       const shown = () => store.presented(draft.id, draft.version + 1);
       at.onAccepted(async () => { try { await shown().catch(shown); } catch { log("draft_not_shown"); } });
     }
-    return handle ? draftMessages(place, fields, (await links(at)).form, note, chosen) : askTimeMessages(fields, after, note);
+    return handle ? draftMessages(place, fields, (await links(at, draft.id)).form, note, chosen) : askTimeMessages(fields, after, note);
   }
 
   async function start(at: Where, event: Words, place: string, called: boolean, before?: RepairExtraction): Promise<LineReplyMessage[]> {
     const draft = await store.begin(at.channelId, at.group, at.person!, messageHash(at.channelId, event.messageId, at.pepper), event.text, event.at, event.kind === "edit");
     if (!draft) return [];
     const found = before ?? await read(at, draft.text, "none", NO_FIELDS);
-    if (found.status === "ok" && found.fields.item && safe(found.fields)) return next(at, place, draft, found.fields, { called, note: draft.replaced ? copy.replaced : "" });
+    if (found.status === "ok" && found.fields.item) return next(at, place, draft, found.fields, { called, note: draft.replaced ? copy.replaced : "" });
     // If the draft is gone already (unsent, withdrawn), silence; otherwise the form.
     return await store.drop(draft.id, draft.version, false) ? offer(at, called, repairMatter(event.text, event.at)) : [];
   }
@@ -98,14 +95,13 @@ export function createRepairReport({ store, extract, log, speaker, waitMs = EXTR
   async function answer(at: Where, event: Words, turn: HelperTurn, draft: HelperDraft): Promise<LineReplyMessage[]> {
     const question = draft.state === "ask_symptom" ? "symptom" as const : "time" as const;
     const found = await read(at, event.text, question, draft.fields);
-    if (found.status === "unavailable") return offer(at, event.mentioned, draft.id);
+    if (found.status === "unavailable") return offer(at, event.mentioned, draft.id, draft.id);
     const fields = found.status === "ok" ? {
       item: draft.fields.item, symptom: draft.fields.symptom ?? found.fields.symptom, started: draft.fields.started ?? found.fields.started,
       slots: found.fields.slots.length ? found.fields.slots : draft.fields.slots,
     } : null;
-    if (fields && !safe(fields)) return offer(at, event.mentioned, draft.id);
     if (!fields || (question === "symptom" ? !fields.symptom : !fields.slots.length))
-      return await store.unclear(draft.id, draft.version) ? formMessages("unclear", (await links(at)).form) : [];
+      return await store.unclear(draft.id, draft.version) ? formMessages("unclear", (await links(at, draft.id)).form) : [];
     const version = await store.answer(draft.id, draft.version, messageHash(at.channelId, event.messageId, at.pepper), event.text, event.at);
     return version ? next(at, turn.place, { id: draft.id, version }, fields, { after: true, called: event.mentioned }) : [];
   }
@@ -167,15 +163,17 @@ export function createRepairReport({ store, extract, log, speaker, waitMs = EXTR
     // 「平日晚上：七點以後都可以」 is no button: the answer to this person's own open question, or ordinary talk.
     if (posted && turn.draft?.state !== "ask_time") return [];
     const draft = turn.draft ?? turn.late ?? null;
+    const answers = turn.draft && (turn.draft.state === "ask_symptom" || turn.draft.state === "ask_time") && (event.mentioned || !event.others) && event.text;
     // Words that may not be read yet: `begin` refuses them and ends the old draft.
     if (event.kind === "edit") return draft?.hasMessage ? start(at, event, turn.place, true) : [];
     if (sends) {
       // Typed instead of tapped (PLT-78-AC3): it sends the person's own card, if LINE has shown it. Without a card, the form, so nobody believes it was sent.
-      if (draft?.state !== "review") return formMessages("offer", (await links(at)).form);
+      if (draft?.state !== "review") return formMessages("offer", (await links(at, draft?.id)).form);
       return (draft.presented ? await press(event, at, sentences(draft.fields).send) : null) ?? next(at, turn.place, draft, draft.fields, { after: true, called: true });
     }
     if (says(event.text, copy.noRepair) && !event.others) return draft && await store.drop(draft.id, draft.version, true) ? [textMessage(copy.noRepairDone)] : [];
-    const answers = turn.draft && (turn.draft.state === "ask_symptom" || turn.draft.state === "ask_time") && (event.mentioned || !event.others) && event.text;
+    // 「週末」 typed instead of tapped is read without AI, so it counts whenever it was said.
+    if (event.kind === "message" && !turn.reads && !turn.tell && turn.draft?.state === "ask_time" && answers && labelledSlots(event.text)) return answer(at, event, turn, turn.draft);
     if (answers && turn.reads) {
       // 「馬桶不通」 while the helper asks about the 冷氣 is a second report, not the answer.
       const other = starts ? await read(at, event.text, "none", NO_FIELDS) : null;
@@ -200,9 +198,9 @@ export function createRepairReport({ store, extract, log, speaker, waitMs = EXTR
     if (!event.mentioned) return [];
     const known = await context(at);
     if (!known) return [];
-    if (!event.text) return formMessages("need", (await links(at, known)).form);
+    if (!event.text) return formMessages("need", (await links(at, null, known)).form);
     if (needsPerson(event.text)) return personMessages(known.company);
-    return await store.sayOnce(at.channelId, at.group, "unclear") ? formMessages("unclear", (await links(at, known)).form) : [];
+    return await store.sayOnce(at.channelId, at.group, "unclear") ? formMessages("unclear", (await links(at, null, known)).form) : [];
   }
 
   /** The phrase was right. The reply always carries the notice: the tenant is in the group now, and may not have been when the helper joined. */

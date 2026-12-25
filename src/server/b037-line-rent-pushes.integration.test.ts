@@ -20,6 +20,7 @@ import { runDeliveryAttempts, type DeliveryAdapter, type DeliveryRequest } from 
 import { readB136RentStatusOn } from "./b136-rent-status";
 import { tenantsWithoutRentReminder } from "./rent-reminder-left-out";
 import type { Session } from "./types";
+import { pushText } from "./test-line-text";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const pepper = "local-b037-pepper", env = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" };
@@ -203,8 +204,9 @@ test("A1 committed unpaid rent_due event claims exactly one recipient/version/of
  assert.equal(transport.calls.length, 1);
  const call = transport.calls[0];
  assert.equal(call.to, l.to); assert.equal(call.headers["X-Line-Retry-Key"], rows[0].claim_id);
- assert.match(call.messages[0].text, /租金提醒/); assert.match(call.messages[0].text, /應繳日/);
- assertLiffOnly(call.messages[0].text);
+ // Spec-Change: PLT-55 / PLT-57 — the rent reminder is the mails' sentence.
+ assert.match(pushText(call.messages[0]), /提醒你：\d{1,2} 月帳單尚欠 NT\$[0-9,]+，將於 \d{4}年\d{1,2}月\d{1,2}日 到期。\n開啟租多啦\nhttps:/);
+ assertLiffOnly(pushText(call.messages[0]));
  // Replays and a second worker run never claim or push the same occurrence again.
  const again = await runLineRentPushes(at(0), transport, resolver, env);
  assert.deepEqual([again.claimed, again.results.length, transport.calls.length], [0, 0, 1]);
@@ -230,15 +232,15 @@ test("A1 payment results push from committed payment status; reversed/manual eve
  assert.equal((await claims(reversed)).length, 0);
  assert.deepEqual((await claims(confirmed)).map(r => [r.reminder_offset, r.state]), [[0, "sent"]]);
  assert.equal(transport.calls[0].to, l.to);
- assert.match(transport.calls[0].messages[0].text, /reconciled and confirmed/);
- assertLiffOnly(transport.calls[0].messages[0].text);
+ assert.match(pushText(transport.calls[0].messages[0]), /reconciled and confirmed/);
+ assertLiffOnly(pushText(transport.calls[0].messages[0]));
  // A rejected result follows its own committed status.
  const rejected = await paymentEvent("payment_rejected", await rejectedPayment());
  await runLineRentPushes(new Date(), transport, resolver, env);
  assert.deepEqual((await claims(rejected)).map(r => r.state), ["sent"]);
- assert.match(transport.calls[1].messages[0].text, /could not be reconciled/);
- assert.doesNotMatch(transport.calls[1].messages[0].text, /local reason/);
- assertLiffOnly(transport.calls[1].messages[0].text);
+ assert.match(pushText(transport.calls[1].messages[0]), /could not be reconciled/);
+ assert.doesNotMatch(pushText(transport.calls[1].messages[0]), /local reason/);
+ assertLiffOnly(pushText(transport.calls[1].messages[0]));
 });
 
 for (const scenario of ["paid", "terminated", "stale_day", "timezone_change", "recipient_lease", "payment_changed"] as const) {
@@ -710,12 +712,45 @@ for (const locale of ["zh-TW", "en"] as const) test(`evidence: captured ${locale
  assert.deepEqual(rows.map(r => r.kind), kinds);
  evidence.payloads[locale] = {};
  for (const [i, call] of transport.calls.entries()) {
-  assertLiffOnly(call.messages[0].text);
+  assertLiffOnly(pushText(call.messages[0]));
   assert.equal(call.headers["X-Line-Retry-Key"], rows[i].claim_id);
-  evidence.payloads[locale][kinds[i]] = call.messages[0].text;
+  evidence.payloads[locale][kinds[i]] = pushText(call.messages[0]);
  }
- if (locale === "en") assert.match(transport.calls[0].messages[0].text, /^\[.+\] Rent reminder: NT\$[0-9,]+ is due on \d{4}-\d{2}-\d{2}\./);
- else assert.match(transport.calls[0].messages[0].text, /^【.+】租金提醒：本期租金 NT\$[0-9,]+，應繳日為 \d{4}年\d{1,2}月\d{1,2}日。/);
+ // Spec-Change: PLT-55 / PLT-57 — before and after the due date the message is the mails' sentence, with the bill's own month.
+ const bill = (await db.query(`SELECT o.name company,i.due_date::text due,coalesce(i.period_start,i.due_date)::text period,
+  round(i.balance_minor/100.0)::int amount FROM app.b037_rent_push_claims c JOIN app.b010_source_events e ON e.id=c.event_id
+  JOIN invoices i ON i.id=e.invoice_id JOIN organizations o ON o.id=i.org_id WHERE c.kind='rent_due'`)).rows[0];
+ const amount = `NT$${bill.amount.toLocaleString("en-US")}`, [y, m, d] = bill.due.split("-").map(Number), month = Number(bill.period.slice(5, 7));
+ const name = (at: number) => new Date(Date.UTC(2026, at - 1, 1)).toLocaleString("en-US", { month: "long", timeZone: "UTC" });
+ const expected = locale === "en" ? [
+  `A reminder from ${bill.company}: ${amount} of your ${name(month)} bill is still unpaid. It is due on ${name(m)} ${d}, ${y}.`,
+  `A reminder from ${bill.company}: ${amount} of your ${name(month)} bill is still unpaid. It was due on ${name(m)} ${d}, ${y}.`,
+ ] : [`${bill.company}提醒你：${month} 月帳單尚欠 ${amount}，將於 ${y}年${m}月${d}日 到期。`, `${bill.company}提醒你：${month} 月帳單尚欠 ${amount}，已過繳款日 ${y}年${m}月${d}日。`];
+ for (const [i, sentence] of expected.entries()) {
+  const lines = pushText(transport.calls[i].messages[0]).split("\n");
+  assert.deepEqual(lines.slice(0, 2), [sentence, locale === "en" ? "Open Condola" : "開啟租多啦"]);
+  assert.equal(lines.length, 3); assert.match(lines[2], /^https:\/\/liff\.line\.me\//);
+ }
+});
+
+test("PLT-55 part of the bill is paid between reading and sending: only the new amount goes out, once", async () => {
+ await enableAll();
+ await db.query("UPDATE contacts SET locale='zh-TW' WHERE id=$1", [rent.contact]);
+ await link(rent.contact, rent.user);
+ await schedule(0);
+ const transport = capture();
+ const open = async () => Number((await db.query("SELECT balance_minor::text b FROM invoices WHERE id=$1", [rent.invoice])).rows[0].b);
+ const before = await open();
+ let reads = 0;
+ const paying: LineRecipientResolver = async input => {
+  if (!reads++) await db.query("UPDATE invoices SET paid_minor=paid_minor+100000,status='partially_paid' WHERE id=$1", [rent.invoice]);
+  return resolver(input);
+ };
+ await runLineRentPushes(at(0), transport, paying, env);
+ assert.equal(reads, 2, "read once more");
+ assert.equal(await open(), before - 100000);
+ assert.equal(transport.calls.length, 1);
+ assert.ok(pushText(transport.calls[0].messages[0]).includes(`尚欠 NT$${((before - 100000) / 100).toLocaleString("en-US")}，`));
 });
 
 for (const kind of ["payment", "rent"] as const) test(`no usable OA (${kind}): terminal line_unavailable with exactly one Email for the recipient`, async () => {
@@ -1124,6 +1159,7 @@ async function lineOnlyAdmission(closed=false) {
 test("MGT-216-AC2: a tenant without an Email who really gets the reminder in LINE isn't named on the lease page", async () => {
  await lineOnlyAdmission();
  await setFlag("rent_reminder_mail",{enabled:true,allowed_org_ids:[ORG_ID]});
+ await setFlag("notification_center_v2",{enabled:true,allowed_org_ids:[ORG_ID]});
  await db.query(`INSERT INTO reminder_rules(org_id,event_type,offsets_days,channels,is_enabled) VALUES($1,'rent_due','{-3}','{email}',true)
   ON CONFLICT(org_id,event_type) DO UPDATE SET offsets_days=excluded.offsets_days,channels=excluded.channels,is_enabled=true`,[ORG_ID]);
  const staff={kind:"staff",role:"admin",orgId:ORG_ID,liveOrgId:ORG_ID,userId:USERS.admin,sessionId:randomUUID(),environment:"live",locale:"zh-TW"} as Session;
@@ -1136,6 +1172,33 @@ test("MGT-216-AC2: a tenant without an Email who really gets the reminder in LIN
   assert.equal(await noEmail(),0);
   await setFlag("rent_reminders_v2",{enabled:false,allowed_org_ids:[]},{[ORG_ID]:false});
   assert.equal(await noEmail(),1,"MGT216_NO_LINE_REMINDERS: LINE carries none while rent_reminders_v2 is off");
+ } finally { await setFlag("rent_reminder_mail",{enabled:false,allowed_org_ids:[]}); }
+});
+
+test("TEN-65-AC1: in LINE too, with reminders on only 輪到我 decides; the older choice is not asked", async () => {
+ const choices=async(older:boolean,action:boolean)=>{
+  await db.query("INSERT INTO app.b010_tenant_due_preferences(org_id,user_id,due_enabled) VALUES($1,$2,$3) ON CONFLICT(org_id,user_id) DO UPDATE SET due_enabled=excluded.due_enabled",[ORG_ID,rent.user,older]);
+  await db.query("DELETE FROM app.b120_handoff_preferences WHERE org_id=$1 AND contact_id=$2",[ORG_ID,rent.contact]);
+  await db.query("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_action) VALUES($1,'tenant',$2,$3)",[ORG_ID,rent.contact,action]);
+ };
+ const current=async(id:string)=>{ // An internal function; the brand setting is the one the worker sets.
+  await db.query("BEGIN");
+  try {
+   await db.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.b120_env_v2','true',true)",[ORG_ID]);
+   return (await db.query("SELECT app.b136_admission_current($1,$2,$3) ok",[ORG_ID,id,at(-3).toISOString()])).rows[0].ok;
+  } finally { await db.query("ROLLBACK"); }
+ };
+ await setFlag("rent_reminder_mail",{enabled:true,allowed_org_ids:[ORG_ID]});
+ await setFlag("notification_center_v2",{enabled:true,allowed_org_ids:[ORG_ID]});
+ try {
+  await choices(false,true);
+  const admission=await lineOnlyAdmission();
+  assert.equal(await current(admission),true,"TEN65_LINE");
+  await choices(true,false);
+  assert.equal(await current(admission),false,"TEN65_LINE 輪到我 off");
+  // A company without these reminders keeps the older choice.
+  await choices(false,true); await setFlag("rent_reminder_mail",{enabled:false,allowed_org_ids:[]});
+  assert.equal(await current(admission),false,"TEN65_LINE_OTHER_COMPANY");
  } finally { await setFlag("rent_reminder_mail",{enabled:false,allowed_org_ids:[]}); }
 });
 

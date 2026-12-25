@@ -9,6 +9,7 @@ import type { CenterAdmission } from "./notification-center";
 import { archiveCopy } from "../i18n/record-archive";
 import { makeT, type Locale } from "../i18n";
 import { brandV3NavigationCopy, brandV3OwnerShellCopy, type NavigationCopyKey } from "../i18n/lanes/brand-v3";
+import { lineTenantCopy } from "../i18n/line-tenant";
 import { brandV3AssignCopy } from "../i18n/lanes/brand-v3-assign";
 import { can, hasPersonalReminders, noPermHref, type PermKey } from "./perms";
 import type { Session } from "./types";
@@ -64,6 +65,8 @@ function permitted(session: Session, item: NavV3Link, extra: NavV3Extra = {}) {
   if (item.href === "/m/roles") return can(session, "team.manage") && can(session, "settings.edit");
   // 通知設定 (R5-NOTIFY, MGT-135-AC1): everyone with personal reminders (admin, manager); the layout admits them.
   if (item.href === "/m/notify") return hasPersonalReminders(session);
+  // MGT-159-AC7: no price in 3.0. The entry stays in the list for areaForPath; the page itself sends everybody to 設定.
+  if (item.href === "/m/upgrade") return false;
   if (item.perm === "admin") return session.role === "admin" && !noPermHref(item.href, session);
   if (item.perm === "any") return item.href !== "/m/tickets" || !noPermHref(item.href, session);
   return can(session, item.perm);
@@ -124,6 +127,8 @@ export function areaForPath(pathname: string): ManagerAreaV3 | null {
   if (NO_AREA_PATHS_V3.some(href => pathWithin(path, href))) return null;
   if (pathWithin(path, "/m/notifications")) return MANAGER_AREAS_V3[0];
   if (pathWithin(path, "/m/handover") || pathWithin(path, "/m/settlement-r3mo")) return MANAGER_AREAS_V3[3];
+  // VEN-33: a vendor's page is opened from a repair or from the bell.
+  if (pathWithin(path, "/m/vendors")) return MANAGER_AREAS_V3.find(area => area.id === "maintenance") ?? null;
   // B-102: a room's own invite (/m/rooms/{room}/invite) sits under 物件與租客, like the unit invite under /m/units.
   if (pathWithin(path, "/m/rooms")) return MANAGER_AREAS_V3.find(area => area.id === "properties") ?? null;
   return MANAGER_AREAS_V3.find(area => area.links.length
@@ -149,11 +154,11 @@ export function crumbFor(pathname: string, session: Session) {
   return crumbsForAreas(pathname, areasFor(session), session.locale);
 }
 
-export type OwnerEntryV3 = { id: string; href: string; label: string; icon: "today" | "box" | "doc" | "bell" | "more" | "tool" };
+export type OwnerEntryV3 = { id: string; href: string; label: string; icon: "today" | "box" | "doc" | "bell" | "more" | "tool" | "chat" };
 export type OwnerNavigationV3 = { areas: OwnerEntryV3[]; more: OwnerEntryV3[] };
 
 /** OWN-27-AC5: local interim live entries only; do not infer access from property membership alone. */
-export function ownerNavigationV3(session: Session, properties: { id: string; name: string }[], repairPolicyIds: string[], admission: CenterAdmission, receiptTitleAvailable = false, decidedAvailable = false, rulesAvailable = false, overviewAvailable = false, payeeAvailable = false, paymentRecordsAvailable = false): OwnerNavigationV3 {
+export function ownerNavigationV3(session: Session, properties: { id: string; name: string }[], repairPolicyIds: string[], admission: CenterAdmission, receiptTitleAvailable = false, decidedAvailable = false, rulesAvailable = false, overviewAvailable = false, payeeAvailable = false, paymentRecordsAvailable = false, lineHref?: string): OwnerNavigationV3 {
   if (session.kind !== "owner") return { areas: [], more: [] };
   const copy = brandV3OwnerShellCopy(session.locale);
   const areas: OwnerEntryV3[] = [
@@ -176,6 +181,8 @@ export function ownerNavigationV3(session: Session, properties: { id: string; na
       id: `repair-policy-${property.id}`, href: `/o/repair-policy/${property.id}`,
       label: `${property.name} · ${ownerRepairCopy(session.locale).entry}`, icon: "tool" as const,
     })),
+    // PLT-74-AC9: as for tenants, and only where the company offers LINE to its owners.
+    ...(lineHref ? [{ id: "line", href: lineHref, label: lineTenantCopy(session.locale).manage, icon: "chat" as const }] : []),
   ];
   return { areas, more };
 }

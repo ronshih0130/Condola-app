@@ -64,8 +64,10 @@ test("request shapes: UUID request ids, an instant with an offset, an optional r
   assert.deepEqual([...BUSY_CODES].sort(), ["40P01", "55P03", "57014"]);
 });
 
-test("R10: nothing in the B-095 module reaches an outbound channel", () => {
-  const source = read("src/server/b095-vendor-visit.ts");
+// Spec-Change: PLT-55-AC1 (LINE messages right after the save). After the commit the module hands the saved time to
+// line/send-now, which sends only the message the database wrote, behind every LINE switch. No other way out.
+test("R10: nothing in the B-095 module reaches an outbound channel but the sending after the save", () => {
+  const source = read("src/server/b095-vendor-visit.ts").replace('import { scheduleLineSend } from "./line/send-now";\n', "");
   for (const imported of source.matchAll(/from "([^"]+)"/g)) {
     assert.doesNotMatch(imported[1], /line|sms|mail|push|notif|outbox|deliver|twilio|brevo|resend/i, imported[1]);
   }
@@ -260,8 +262,13 @@ test("MGT-146-AC7 AC11: the company's card says 等師傅提時間 only when not
  assert.equal(lead(card({},null)),"待派工");
  assert.equal(lead(card({blocker:"no_version"})),"等師傅送出估價，之後才能約到場時間。");
  assert.equal(lead(card({blocker:"no_version"},null)),"待派工");
- assert.equal(lead(card({choice:"authorised_entry",blocker:"authorised_entry"})),"授權進入");
- for(const blocker of ["work_not_allowed","closed","no_choice"]){
+ // Spec-Change: MGT-205-AC7 (CoS 2026-12-22): the lead says why no time can be agreed and what helps, instead of only 授權進入.
+ assert.equal(lead(card({choice:"authorised_entry",blocker:"authorised_entry"})),"租客選擇授權進入，目前無法在此約定時間。請聯絡租客，請對方在報修頁按「取消授權進入」，並選擇在家的時段。");
+ // Spec-Change: MGT-146-AC11 (Design 2026-12-22): an estimate that is not approved now has its own sentence.
+ assert.equal(lead(card({blocker:"work_not_allowed"})),"估價核准後才能約到場時間。");
+ assert.equal(lead(card({blocker:"work_not_allowed"},null)),"待派工");
+ assert.doesNotMatch(card({blocker:"work_not_allowed"}),/等師傅提時間|b095-phone-trigger|在等屋主核准估價/);
+ for(const blocker of ["closed","no_choice"]){
   assert.equal(lead(card({blocker})),null,blocker);
   assert.doesNotMatch(card({blocker}),/等師傅提時間|b095-phone-trigger/,blocker);
  }

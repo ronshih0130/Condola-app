@@ -99,6 +99,21 @@ export function attributePaymentBig(lines: BigChargeLine[], paidMinor: bigint) {
   return buckets;
 }
 
+/** Where `paidMinor` goes line by line, in the order and with the netted electricity credits of attributePaymentBig: per kind of charge the
+ * sums are its buckets. `asked` is what the line asks after its credits. Shown to staff only; no amount is calculated from it. */
+export function paidPerLineBig(lines: readonly BigChargeLine[], paidMinor: bigint): { asked: bigint; paid: bigint }[] {
+  const result = lines.map(() => ({ asked: zero, paid: zero }));
+  let left = paidMinor;
+  const sorted = (netElectricityCreditsBig(lines.map((line, at) => ({ ...line, at }))) as (BigChargeLine & { at: number })[]).sort(
+    (a, b) => PAYMENT_ORDER_BIG.indexOf(a.charge_type) - PAYMENT_ORDER_BIG.indexOf(b.charge_type));
+  for (const line of sorted) {
+    const available = line.amount_minor > zero ? line.amount_minor : zero, take = left < available ? left : available;
+    left -= take;
+    result[line.at] = { asked: line.amount_minor, paid: take };
+  }
+  return result;
+}
+
 /** Math.round(n / d) for bigint (half rounds toward +infinity), d > 0. */
 function roundDiv(n: bigint, d: bigint): bigint {
   const two = BigInt(2), num = n * two + d, den = d * two;

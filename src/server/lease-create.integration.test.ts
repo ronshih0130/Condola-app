@@ -134,7 +134,7 @@ test("a new tenant lease is saved in live and sandbox, including a whole unit th
       district: "大安區",
       street: "測試路5號",
       ownerContactId: dashed.ownerContactId,
-      electricity: { serial: "12-34-5678-90-1", split: "even", bill: "1000", usage: "200", rate: "4" },
+      electricity: { serial: "12-34-5678-90-1", split: "even", bill: "1000", usage: "200", rate: "4", opened: { bill: "", usage: "" } },
     });
     const setupMeter = await query<{ serial: string | null; split: string; rate: string; bill: string; usage: string }>(
       `SELECT m.serial_number AS serial, m.split_method::text AS split, m.rate_minor_per_unit::text AS rate,
@@ -566,6 +566,17 @@ test("a new tenant lease is saved in live and sandbox, including a whole unit th
       () => createLeaseFromForm(sandbox, form({ ...base, roomId: byRoom.roomIds[0], tenantName: "衝突租客", tenantEmail: clashEmail, startDate: "2027-11-01" })),
       (error: unknown) => error instanceof FlowError && error.key === "errors.roomLease" && error.vars?.start === "2026-11-01" && error.vars?.end === "2027-11-05",
     );
+    // MGT-202-AC5b: a day before the end date ends the days taken, in the list of rooms, in the sentence and for the next lease.
+    await query(`UPDATE leases SET moved_out_on = '2027-03-15' WHERE id = $1`, [roomLease.leaseId]);
+    assert.deepEqual((await vacantRooms(sandbox)).find((row) => row.id === byRoom.roomIds[0])?.leases, [{ start: "2026-11-01", end: "2027-03-15", leaves: true, tenant: "分租租客" }]);
+    await assert.rejects(
+      () => createLeaseFromForm(sandbox, form({ ...base, roomId: byRoom.roomIds[0], tenantName: "衝突租客", tenantEmail: clashEmail, startDate: "2027-03-15" })),
+      (error: unknown) => error instanceof FlowError && error.key === "errors.roomLease" && error.vars?.start === "2026-11-01" && error.vars?.end === "2027-03-15",
+    );
+    const nextTenant = await createLeaseFromForm(sandbox, form({ ...base, roomId: byRoom.roomIds[0], tenantName: "下一位租客", tenantEmail: `next.${stamp}@example.com`, startDate: "2027-03-16" }));
+    userIds.push(nextTenant.tenantUserId);
+    assert.deepEqual((await query(`SELECT status::text FROM leases WHERE id = $1`, [roomLease.leaseId])).rows, (await query(`SELECT status::text FROM leases WHERE id = $1`, [nextTenant.leaseId])).rows);
+    await query(`UPDATE leases SET status = 'cancelled' WHERE id = $1`, [nextTenant.leaseId]);
     await query(`UPDATE leases SET moved_out_on = NULL WHERE id = $1`, [roomLease.leaseId]);
     const renewal = await createLeaseFromForm(
       sandbox,

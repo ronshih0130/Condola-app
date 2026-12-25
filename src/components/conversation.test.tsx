@@ -39,7 +39,11 @@ function page(file: string, locale: Locale, over: Record<string, unknown> = {}) 
     "next/navigation": { notFound: () => { throw new Error("NOT_FOUND"); } }, "node:crypto": requireHere("node:crypto"),
     "@/i18n/lanes/brand-v3-mgt190": requireHere("../i18n/lanes/brand-v3-mgt190"),
     "@/server/tenant-thread": { tenantThreadCreateEnabled: async () => true }, "@/server/tenant-lease-history": { tenantCancelledThreads: async () => [] },
+    // TEN-64-AC7: the page first opens the company of the lease it shows; here it is the open one.
+    "@/lib/lease-open": { openLeaseCompany: () => undefined }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
     "@/lib/tenant-lease": { selectedLease: async () => ({ session: { ...session, kind: "tenant" }, lease: { lease_id: "l", thread_id: "t", firm_name: COMPANY, property_name: "信義路", room_label: "2 樓" } }) },
+    // Brand 4.0 is off here; its own drawing is tested in src/server/brand-v4-messages.test.tsx.
+    "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/messages": {}, "@/server/onboarding-progress": {},
     ...over,
   };
   const exports: { default?: (props: object) => Promise<React.ReactElement> } = {};
