@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import test from "node:test";
 import { launchMountedBrowser } from "./mounted-browser";
 
@@ -19,6 +20,8 @@ async function mount(t: { after: (fn: () => unknown) => void }, contents: string
     stdin: { contents, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic",
     plugins: [{ name: "router", setup(b) {
+      // The React the app runs on, Next's own. npm's 19.1 loses a second submit on a slow page: "Cannot read properties of null (reading 'queue')".
+      b.onResolve({ filter: /^react(-dom)?(\/(client|jsx-runtime))?$/ }, ({ path }) => ({ path: createRequire(import.meta.url).resolve(`next/dist/compiled/${path}`) }));
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "nav", namespace: "stub" }));
       b.onResolve({ filter: /recording-question-actions$/ }, () => ({ path: "question", namespace: "stub" })); // MGT-226-AC10: a server action, asked only after a refusal.
       b.onLoad({ filter: /^question$/, namespace: "stub" }, () => ({ contents: "export const recordingQuestionAction=async()=>null,sameAsRecordedAction=async()=>({ok:true});" }));
