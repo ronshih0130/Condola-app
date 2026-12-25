@@ -626,5 +626,6 @@
   "src/server/esign/create-signing-state.ts#deliverCreateSigning": "leases.edit",
   "src/server/esign/create-signing-state.ts#readCreateSigningCardFacts": "leases.edit",
   "src/server/esign/create-signing.ts#runLeaseCreateSigning": "leases.edit",
-  "src/server/room-invite.ts#readRoomInviteState": "leases.edit"
+  "src/server/room-invite.ts#readRoomInviteState": "leases.edit",
+  "src/server/room-invite.ts#readLeftRoomInvites": "leases.edit"
 }

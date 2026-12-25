@@ -9,6 +9,11 @@ export type Mgt178Kind = "room" | "whole_unit";
 /** The row's current lease (the MGT-172 row rule: current until it ends, then the next one). */
 export type Mgt178Lease = { status: "active" | "pending_signature" | "draft"; startDate: string | null; endDate: string | null; tenant: string | null };
 
+/** The lease before or after it, on one line of the page (MGT-202-AC5c). day: its start, or the day the tenant left. */
+export type Mgt178Neighbour = { leaseId: string; day: string; tenant: string | null; owed?: string | null; reported?: true };
+export type Mgt178Leases = { lease: Mgt178Lease | null; next: Mgt178Neighbour | null; former: Mgt178Neighbour | null;
+  /** The bills of a tenant before `former`, who is the last one and owes nothing (MGT-231). */ earlier?: { leaseId: string; owed: string; reported?: true } | null };
+
 /** MGT-178-AC1: CJK text next to a Latin/digit room name gets one space, as in the frames (「住 3G，」). */
 export function placeIn(before: string, place: string, after: string) {
   const cjk = /[㐀-鿿]/;
