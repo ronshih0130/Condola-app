@@ -79,13 +79,27 @@ export type VendorCaseViewProps = {
   lineDone?: ReactNode;
   /** VEN-33: the vendor's LINE, below the job's next step. */
   line?: ReactNode;
+  /** Another look for the same page: it gets what this one worked out, and decides nothing itself. */
+  draw?: (view: VendorCaseDrawing) => ReactNode;
 };
+export type VendorCaseDrawing = {
+  stage: VendorCaseStage | "unavailable"; path: string; lead: string | null; waitLead: string | null; proxyLead: string | null;
+  /** The company's sentence that sent the job, when `lead` is the reopen's. */ acceptLead: string | null; costLine: string | null; sent: boolean;
+  dispatch?: { address: string; contactWindow: string }; arrival: { day: string; time: string } | null; agreedLead: boolean;
+  description?: string; photos: { id: string; src: string; label: string }[]; decision: boolean; presetDate: string | null; scheduledOn: string | null; estimate: CaseEstimateView | null; revision: CaseRevision | null;
+  visit: VendorVisit | null; when: string | null; failed: boolean; pick: boolean; before: boolean; report: boolean;
+  others: { href: string; label: string }[]; completion: { href: string | null; missing: string | null } | null;
+};
+
+const nothing: Omit<VendorCaseDrawing, "stage" | "path"> = { lead: null, waitLead: null, proxyLead: null, acceptLead: null, costLine: null, sent: false, arrival: null, agreedLead: false,
+  photos: [], decision: false, presetDate: null, scheduledOn: null, estimate: null, revision: null, visit: null, when: null, failed: false, pick: false, before: false, report: false, others: [], completion: null };
 
 export function VendorCaseView(props: VendorCaseViewProps) {
   const copy = vendorCaseCopy(props.locale);
   const id = useId();
   const path = `/v/${encodeURIComponent(props.token)}`;
   if (props.stage === "unavailable") {
+    if (props.draw) return props.draw({ ...nothing, stage: "unavailable", path });
     return <>
       <CaseStyles />
       <section className="v-token-card v-case-card" aria-labelledby={`${id}-job`}>
@@ -98,6 +112,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
     </>;
   }
   if (props.stage === "declined") {
+    if (props.draw) return props.draw({ ...nothing, stage: "declined", path, lead: copy.declined.replace("{company}", props.company) });
     return <>
       <CaseStyles />
       <div className="v-token-lead" role="status"><h1>{copy.declined.replace("{company}", props.company)}</h1></div>
@@ -178,10 +193,19 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   const missing = need === null ? null : need === "photo" ? `${close.afterPhotos}　${close.atLeastOne}`
     : need === "pending_approval" ? estimateStateCopy(props.locale).pendingLine : estimateStateCopy(props.locale)[need];
   const reportButton = !reopened && props.stage === "open" && Boolean(props.report) && !noPrimary && !props.visitUnavailable && (!visit || visit.state === "agreed");
-  const completion = props.completion && !reportButton && relay !== "dispatch" ? <li className="v-case-completion" data-testid="vendor-case-completion">
+  const completes = Boolean(props.completion) && !reportButton && relay !== "dispatch";
+  const completion = completes ? <li className="v-case-completion" data-testid="vendor-case-completion">
     {need === null || need === "photo" ? <a href={`${path}/done`}>{close.report}</a> : <span>{close.report}</span>}
     {missing ? <p className="v-case-help">{missing}</p> : null}</li> : null;
   const waitLead = waits ? visitAgainCopy(props.locale).vendor : null;
+  const pick = (reopened && props.stage === "open" && !waits && props.reopenCanSchedule !== false) || visitPick;
+  if (props.draw) return props.draw({ stage: props.stage, path, lead, waitLead, proxyLead, acceptLead: reopened ? acceptLead : null,
+    costLine: props.stage === "closed" && props.closedByReport && props.cost ? vendorCostLine(props.locale, props.cost) : null,
+    sent: Boolean(props.visitSent && visit && (visit.state === "question" || visit.state === "agreed")), dispatch, arrival, agreedLead: lead !== null && lead === visitLead && visit?.state === "agreed",
+    description: props.sharedDescription, photos: photos.map((photo, index) => ({ id: photo.id, src: `/api/vendor-jobs/${encodeURIComponent(props.token)}/photos/${photo.id}`,
+      label: copy.sharedPhoto.replace("{n}", String(index + 1)) })),
+    decision: props.stage === "accept" || Boolean(proxy), presetDate: props.presetDate, scheduledOn: props.scheduledOn, estimate, revision, visit, when, failed: Boolean(props.visitUnavailable), pick, before: visitBefore, report: reportButton,
+    others, completion: completes ? { href: need === null || need === "photo" ? `${path}/done` : null, missing } : null });
   const report = reportButton ? <a className="v-token-primary v-case-block" href={`${path}/done`}
     data-testid="vendor-case-report">{vendorCloseCopy(props.locale).report}</a> : null;
   const details = badge || dispatch || props.sharedDescription ? <dl>
@@ -231,7 +255,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
       {visit?.state==="question"&&when?<dl><div><dt>{visitCopy.sentTime}</dt><dd>{when}</dd></div>
         {visit.proposalReason?<div><dt>{visitCopy.reason}</dt><dd>{visit.proposalReason}</dd></div>:null}</dl>:null}
       {visit?.state==="waiting"&&visit.priorStart?<dl><div><dt>{visitCopy.sentTime}</dt><dd><s>{visitDisplay(visit.priorStart,visit.timezone)}</s></dd></div></dl>:null}
-      {(reopened && props.stage === "open" && !waits && props.reopenCanSchedule !== false) || visitPick ? <a className="v-token-primary v-case-block" href={`${path}/time`} data-testid="b095-case-visit">{reopened ? vendorCloseCopy(props.locale).timeTitle : visitCopy.title}</a> : null}
+      {pick ? <a className="v-token-primary v-case-block" href={`${path}/time`} data-testid="b095-case-visit">{reopened ? vendorCloseCopy(props.locale).timeTitle : visitCopy.title}</a> : null}
       {visitBefore ? <a className="v-token-primary v-case-block" href={`${path}/photos?phase=before`} data-testid="b095-case-before">{visitCopy.beforePhoto}</a> : null}
       {/* RV-RELAY-WAIT: while the company holds the case the vendor has no solid primary. */}
       {props.line ? <>{report}{props.line}</> : report}

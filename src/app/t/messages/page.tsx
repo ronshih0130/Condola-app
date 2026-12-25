@@ -15,6 +15,8 @@ import { selectedLease } from "@/lib/tenant-lease";
 import { openLeaseCompany } from "@/lib/lease-open";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { getSession } from "@/server/session";
+import { pageBrandV4 } from "@/server/brand-v4";
+import { TenantMessagesV4 } from "@/components/v4/messages";
 
 export const dynamic = "force-dynamic";
 
@@ -31,6 +33,8 @@ export default async function TenantMessagesPage({ searchParams }: { searchParam
   const history = await tenantCancelledThreads(session)
     .then(threads => Promise.all(threads.map(async thread => ({ ...thread, messages: await conversationMessages(session, thread.id) }))))
     .catch(error => { logServerError("tenant_cancelled_threads", error); return []; });
+  const v4 = await pageBrandV4(session.orgId), old = { earlier: history, locale: session.locale, error: params.error };
+  if (v4 && !lease) return <TenantMessagesV4 {...old} lease={null} messages={[]} shared={false} box={null} />;
   const earlier = history.map(thread => <details key={thread.id} className="card pad">
     <summary>{thread.company} · {thread.start} · {(session.locale === "en" ? mgt190English : mgt190).cancelled}</summary>
     <ConversationMessages messages={thread.messages} locale={session.locale} />
@@ -39,7 +43,10 @@ export default async function TenantMessagesPage({ searchParams }: { searchParam
   const messages = lease.thread_id ? await conversationMessages(session, lease.thread_id) : [];
   const canStart = !lease.thread_id && await tenantThreadCreateEnabled(session);
   // MGT-207-AC2: above the box, whenever there is a box and a roommate who can read along.
-  const shared = (lease.thread_id || canStart) && await sharesLease(session, lease.lease_id)
+  const roommates = Boolean((lease.thread_id || canStart) && await sharesLease(session, lease.lease_id));
+  if (v4) return <TenantMessagesV4 {...old} lease={{ company: lease.firm_name, place: `${lease.property_name} ${lease.room_label ?? ""}`.trim() }} messages={messages} shared={roommates}
+    box={lease.thread_id ? { action: actionMessage, fields: { threadId: lease.thread_id, returnTo: "tenant" } } : canStart ? { action: actionStartTenantThread, fields: { leaseId: lease.lease_id, requestId: randomUUID() }, maxLength: 4000, testId: "tenant-thread-start" } : null} />;
+  const shared = roommates
     ? <p className="small muted" data-testid="conversation-shared">{conversationCopy(session.locale).shared}</p> : null;
   return (
     <div>

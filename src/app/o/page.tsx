@@ -6,6 +6,9 @@ import { Suspense } from "react";
 import { OwnerSigningHome3 } from "@/components/esign-signer-v3-route";
 import { OwnerHomeV3 } from "@/components/v3/owner/home";
 import { OwnerUnitsView, shownNext } from "@/components/v3/owner/units";
+import { OwnerHomeV4 } from "@/components/v4/owner-home";
+import { OwnerReportRowV4, OwnerUnitsV4 } from "@/components/v4/owner-units";
+import { pageBrandV4 } from "@/server/brand-v4";
 import { OwnerSettlementCard } from "@/components/v3/topup/entry";
 import { OWNER_OVERVIEW_HREF, OwnerSummaryLoading, ownerOverviewLandingHref } from "@/components/v3/owner/overview";
 import { OwnerSummaryRow } from "@/components/v3/o/overview/page";
@@ -93,6 +96,23 @@ export default async function OwnerHomePage({ searchParams }: { searchParams: Pr
   const upcoming = listed?.state === "ready" ? listed.rows.filter(shownNext) : [];
   const estimate = landing.kind === "estimate" ? landing.ticket : landing.kind === "parent" ? undefined : params.estimate;
   const joined = joinedNoticeCookieName();
+  if (await pageBrandV4(session.orgId)) return <>
+    {(await cookies()).get(joined)?.value === session.orgId ? <LineJoinNotice cookieName={joined} company={privacy.name} locale={session.locale} /> : null}
+    {landing.kind === "parent" ? landing.notice : null}
+    {/* The estimate panel, the renewal question and the waiting summary keep their 3.0 sheets. */}
+    {/* eslint-disable-next-line @next/next/no-css-tags -- as below */}
+    <link rel="stylesheet" href="/brand/v3/ticket-relay.css" />
+    {/* eslint-disable-next-line @next/next/no-css-tags -- as below */}
+    {renewal.state === "ready" ? <link rel="stylesheet" href="/brand/v3/owner-renewal.css" /> : null}
+    {/* eslint-disable-next-line @next/next/no-css-tags -- as below */}
+    {overview ? <link rel="stylesheet" href="/brand/v3/owner-overview.css" /> : null}
+    {/* The same readers as below. The homes stand here in both cases: with 總覽 they were read above for the summary. */}
+    <OwnerHomeV4 name={session.name} locale={session.locale} state={state} estimate={typeof estimate === "string" ? estimate : undefined}
+      payments={payments} payment={typeof params.payment === "string" ? params.payment : undefined} renewal={renewal} firm={privacy.name} {...await OwnerSigningHome3(session)}
+      overviewHref={overview ? OWNER_OVERVIEW_HREF : undefined} report={<OwnerReportRowV4 session={session} />}
+      units={state.status === "ready" ? <><OwnerUnitsV4 result={listed ?? await ownerUnits(session)} locale={session.locale} calendar={session.calendar} anchorProperty={landing.kind === "parent" ? landing.property : undefined}
+        summary={overview ? <Suspense fallback={<OwnerSummaryLoading />}><OwnerSummaryRow session={session} units={listed} /></Suspense> : undefined} /><OwnerSettlementCard session={session} /></> : undefined} />
+  </>;
   return <>
     {(await cookies()).get(joined)?.value === session.orgId ? <LineJoinNotice cookieName={joined} company={privacy.name} locale={session.locale} /> : null}
     {landing.kind === "parent" ? landing.notice : null}
