@@ -1,12 +1,13 @@
 import { cache } from "react";
 
-export type BrandSwitches = { v2: unknown; v3: unknown; v4: unknown };
+export type BrandSwitches = { v2: unknown; v3: unknown; v4: unknown; paper: unknown };
 
-/** The three organization brand switches in one read, shared by brand-v2, brand-v3 and brand-v4 for the whole page render. */
+/** The three organization brand switches in one read, shared by brand-v2, brand-v3 and brand-v4 for the whole page render.
+ * The signing pages take the switch for paper contracts from the same row, to say what to do when a contract cannot be shown. */
 export const readBrandSwitches = cache(async (orgId: string): Promise<BrandSwitches | undefined> => {
   const { query } = await import("./db");
   const { rows } = await query<BrandSwitches>(
-    "SELECT feature_flags -> 'brand_v2' AS v2, feature_flags -> 'brand_v3' AS v3, feature_flags -> 'brand_v4' AS v4 FROM public.organizations WHERE id = $1",
+    "SELECT feature_flags -> 'brand_v2' AS v2, feature_flags -> 'brand_v3' AS v3, feature_flags -> 'brand_v4' AS v4, feature_flags -> 'paper_contract_v3' AS paper FROM public.organizations WHERE id = $1",
     [orgId],
   );
   return rows[0];
