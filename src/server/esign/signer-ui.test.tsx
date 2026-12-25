@@ -401,6 +401,23 @@ test("S5: approved PDF page indicator, read error and frame element order", () =
   assert.ok(signature.indexOf(">清除<") < signature.indexOf("送出後無法修改。"));
 });
 
+test("TEN-60-AC2a: the signing page knows whether paper is another way from the switches it has already read; a failed read is no", async () => {
+  const paper = await import("../paper-contract-v3"), before = process.env.PAPER_CONTRACT_V3_ENABLED;
+  const open = (switches: () => unknown, v3 = true) => compile("src/components/esign-signer-v3-route.tsx", {
+    "../server/esign/actions-v3": {}, "../server/esign/signer-ui": {}, "./esign-signer-v3": ui, "../server/paper-contract-v3": paper,
+    "../server/brand-switches": { readBrandSwitches: async () => switches() }, "../server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
+  }).signerPaperOpen3("00000000-0000-4000-8000-000000000009") as Promise<boolean>;
+  try {
+    process.env.PAPER_CONTRACT_V3_ENABLED = "true";
+    assert.equal(await open(() => ({ paper: true })), true);
+    for (const value of ["true", 1, null]) assert.equal(await open(() => ({ paper: value })), false);
+    assert.equal(await open(() => undefined), false); assert.equal(await open(() => ({ paper: true }), false), false);
+    assert.equal(await open(() => { throw new Error("db"); }), false);
+    delete process.env.PAPER_CONTRACT_V3_ENABLED;
+    assert.equal(await open(() => ({ paper: true })), false);
+  } finally { if (before === undefined) delete process.env.PAPER_CONTRACT_V3_ENABLED; else process.env.PAPER_CONTRACT_V3_ENABLED = before; }
+});
+
 test("TEN-60 / OWN-37 S7: signing card is immediately after each home heading; the owner's is first in 待你處理", () => {
   const tenant = compile("src/components/v3/tenant/home.tsx", {});
   const owner = compile("src/components/v3/owner/home.tsx", { "./payment": {}, "../completion-check": {},

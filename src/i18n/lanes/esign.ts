@@ -20,6 +20,7 @@ export const esignUi = {
     requestFailed: "文件載入失敗，請重新載入。", read: "請逐頁閱讀並捲動至文末。", larger: "放大", smaller: "縮小",
     tooOld: "此瀏覽器版本過舊，無法顯示租約內容。請更新系統，或改用其他手機或電腦登入，繼續簽署。",
     tooOldHelp: "如需協助，請聯絡{company}。", tooOldPaper: "如無法改用其他裝置，請聯絡{company}，改為紙本簽約。",
+    tooOldPaperStaff: "如無法改用其他裝置，請由管理員作廢此份簽署，改用紙本簽約。",
   },
   en: {
     title: "Electronic signing", all: "All statuses", filter: "Filter signing progress", owner: "Owner", tenant: "Tenant", pdf: "Contract PDF (up to 7 MB, 100 pages)",
@@ -42,11 +43,13 @@ export const esignUi = {
     requestFailed: "The document could not load. Reload to retry.", read: "Read each page and scroll to the end.", larger: "Zoom in", smaller: "Zoom out",
     tooOld: "This browser is too old to show the lease. Update your device, or sign in on another phone or a computer to continue signing.",
     tooOldHelp: "If you need help, contact {company}.", tooOldPaper: "If you can't use another device, contact {company} to sign on paper instead.",
+    tooOldPaperStaff: "If you can't use another device, ask an administrator to void this signing, then sign on paper.",
   },
 } as const;
 
-/** For a browser that cannot show the contract at all. `company` is whom to ask; the company's own signer gets no such line. */
+/** For a browser that cannot show the contract at all. `company` is whom to ask, null for the company's own signer; `paper`: the company
+ * takes paper contracts, so there is another way. */
 export function tooOldText(locale: keyof typeof esignUi, company: string | null, paper = false): string {
-  const c = esignUi[locale];
-  return company === null ? c.tooOld : c.tooOld + (locale === "en" ? " " : "") + (paper ? c.tooOldPaper : c.tooOldHelp).replace("{company}", () => company);
+  const c = esignUi[locale], end = company === null ? paper ? c.tooOldPaperStaff : "" : paper ? c.tooOldPaper : c.tooOldHelp;
+  return [c.tooOld, end.replace("{company}", () => company ?? "")].filter(Boolean).join(locale === "en" ? " " : "");
 }

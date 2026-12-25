@@ -302,7 +302,7 @@ for (const kind of ["chromium", "webkit"] as const) test(`reading a contract, ${
   await t.test("a browser that cannot run pdf.js gets a sentence that says so, no offer to try again, and the download", async () => {
     const start = "此瀏覽器版本過舊，無法顯示租約內容。請更新系統，或改用其他手機或電腦登入，繼續簽署。";
     const said = [["/pdf.min.mjs", "t", "如需協助，請聯絡安居物業。"], ["/pdf.worker.min.mjs", "o", "如需協助，請聯絡安居物業。"],
-      ["/contract-pages-worker-", "t&paper=1", "如無法改用其他裝置，請聯絡安居物業，改為紙本簽約。"], ["/pdf.min.mjs", "m", ""]] as const;
+      ["/contract-pages-worker-", "t&paper=1", "如無法改用其他裝置，請聯絡安居物業，改為紙本簽約。"], ["/pdf.min.mjs", "m", ""], ["/pdf.min.mjs", "m&paper=1", "如無法改用其他裝置，請由管理員作廢此份簽署，改用紙本簽約。"]] as const;
     for (const [part, party, end] of said) {
       unreadable.add(part);
       try {
@@ -314,7 +314,7 @@ for (const kind of ["chromium", "webkit"] as const) test(`reading a contract, ${
         assert.equal(await next.isDisabled(), true); assert.equal(await noSidewaysPage(page), true);
         // Safari reports the unreadable script itself; nothing of ours breaks.
         assert.deepEqual(errors.filter(error => !/Invalid character/.test(error)), []);
-        if (end) await shot(page, `${kind}-phone-too-old-${party === "t&paper=1" ? "paper" : party}`);
+        if (end) await shot(page, `${kind}-phone-too-old-${party.replace("&paper=1", "-paper")}`);
         await close();
       } finally { unreadable.delete(part); }
     }

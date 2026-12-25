@@ -40,6 +40,8 @@ test("the sentence for a browser that is too old names whom to ask, and paper on
   const start = "此瀏覽器版本過舊，無法顯示租約內容。請更新系統，或改用其他手機或電腦登入，繼續簽署。";
   assert.equal(tooOldText("zh-TW", "安居$&物業"), start + "如需協助，請聯絡安居$&物業。");
   assert.equal(tooOldText("zh-TW", "安居物業", true), start + "如無法改用其他裝置，請聯絡安居物業，改為紙本簽約。");
-  assert.equal(tooOldText("zh-TW", null, true), start);
+  assert.equal(tooOldText("zh-TW", null), start);
+  assert.equal(tooOldText("zh-TW", null, true), start + "如無法改用其他裝置，請由管理員作廢此份簽署，改用紙本簽約。");
+  assert.equal(tooOldText("en", null, true), "This browser is too old to show the lease. Update your device, or sign in on another phone or a computer to continue signing. If you can't use another device, ask an administrator to void this signing, then sign on paper.");
   assert.equal(tooOldText("en", "Acme", true), "This browser is too old to show the lease. Update your device, or sign in on another phone or a computer to continue signing. If you can't use another device, contact Acme to sign on paper instead.");
 });
