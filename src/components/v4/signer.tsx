@@ -28,8 +28,9 @@ function StopSigning({ company, party, pending, error, alert, onBack, onStop }: 
 /** Drawings d-sign-*, te-sign-*, ow-sign to ow-draw. The step, its sentences and its actions come from SignerV3. */
 function SignerFrame({ view, party, state, step, title, heading, alert, pending, consenting, home, url, hasCode, emailPaused, outcome, seconds, canSend, error, shownError, send, review, canvas }: SignerDrawing) {
   const [stopping, setStopping] = useState(false), wrong = useId(), turned = useRef(-TOO_SOON), stopped = useRef(false);
-  const turn = (to: boolean) => { turned.current = performance.now(); setStopping(to); };
-  const meant = (step: "consent" | "object") => { if (performance.now() - turned.current >= TOO_SOON) send(step); };
+  const tooSoon = () => performance.now() - turned.current < TOO_SOON;
+  const turn = (to: boolean) => { if (tooSoon()) return; turned.current = performance.now(); setStopping(to); };
+  const meant = (step: "consent" | "object") => { if (!tooSoon()) send(step); };
   // Back at the step: its heading is read again, as when a step begins.
   useEffect(() => { if (stopped.current && !stopping) heading.current?.focus(); stopped.current = stopping; }, [stopping, heading]);
   const back = { t: null, o: null, m: "/m/leases" }[party];
