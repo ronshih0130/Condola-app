@@ -50,6 +50,7 @@ export const PROPERTY_SQL = `SELECT p.id::text,p.name,p.archived_at IS NOT NULL 
 // One row per rentable target, no pagination cap and no lease-party fan-out.
 // "rentedToday": the shared rule of every 「出租 x／y」. The lease of the row stays the selected one, also after its tenant has left.
 // Address belongs to property, floor to unit, owner to property, not to each room.
+// "OFFSET 0" under "tenantReady" looks each person up once per lease party; without it PostgreSQL goes through all contacts first.
 export const PROPERTY_ROOMS_SQL = `WITH targets AS (
  ${propertyTargetsSql("$1", "$2::uuid")}
 )
@@ -63,19 +64,17 @@ export const PROPERTY_ROOMS_SQL = `WITH targets AS (
    WHERE po.org_id=$1 AND po.property_id=p.id AND ${CURRENT_PRIMARY_OWNER_SQL}) AS "ownerReady",
  NULL::boolean AS "moneyReady",
  CASE WHEN EXISTS (SELECT 1 FROM leases l JOIN lease_parties lp ON lp.lease_id=l.id AND lp.org_id=l.org_id
-   JOIN contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id
+   CROSS JOIN LATERAL (SELECT c.is_tenant,c.archived_at FROM contacts c WHERE c.id=lp.contact_id AND c.org_id=lp.org_id OFFSET 0) c
    WHERE l.org_id=$1 AND l.property_id=p.id AND l.unit_id=t.unit_id
    AND ((t.kind='room' AND l.target_room_id=t.id) OR (t.kind='whole_unit' AND l.target_unit_id=t.id))
    AND l.status IN ('draft','pending_signature','active') AND lp.role IN ('primary','co_tenant')
    AND c.is_tenant AND c.archived_at IS NULL) THEN true ELSE NULL END AS "tenantReady",
- ${propertyLeaseStatusSql("$1", "p.id")} AS "leaseStatus",
- ${propertyLeaseStatusSql("$1", "p.id", "id")} AS "leaseId",
+ shown."leaseStatus",shown."leaseId",shown."startsOn",shown."leavesOn",
  ${propertyRentedSql("$1", "p.id")} AS "rentedToday",
- ${propertyLeaseStatusSql("$1", "p.id", "end_date")} AS "endDate",
- ${propertyLeaseStatusSql("$1", "p.id", "renewal_status")} AS "renewalStatus",
+ shown."endDate",shown."renewalStatus",
  (nullif(btrim(p.address->>'city'),'') IS NOT NULL
    AND coalesce(nullif(btrim(p.address->>'street'),''),nullif(btrim(p.address->>'line'),''),nullif(btrim(p.address->>'house_number'),'')) IS NOT NULL) AS "propertyAddressReady"
- FROM targets t JOIN properties p ON p.id=$2::uuid AND p.org_id=$1
+ FROM targets t JOIN properties p ON p.id=$2::uuid AND p.org_id=$1 LEFT JOIN LATERAL ${propertyLeaseStatusSql("$1", "p.id", "row")} shown ON true
  ORDER BY t.unit_label,t.label,t.id`;
 
 export async function brandProperty(session:Session,id:string,deps:Deps={}):Promise<PropertyResult> {
