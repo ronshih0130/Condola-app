@@ -147,7 +147,7 @@ test("the page: brand_v4 off is the 3.0 page, on is 4.0, with the same reads, in
     assert.ok(out.includes(`"topups":${JSON.stringify([row])}`)); assert.ok(out.includes(`"initialLeaseId":"${id(2)}"`)); assert.doesNotMatch(out, /"unread"/);
     // The settlements can't be read: the page doesn't say that nobody owes anything, and the way to try again keeps the address.
     const lost = (await run(v4, none, { from: "/m/leases/x" }, { state: "unavailable" })).out; assert.match(lost, /data-state="unavailable"/); assert.ok(lost.includes('"unread":{"retryHref":"/m/payments/record?from=%2Fm%2Fleases%2Fx"'));
-    assert.match((await run(v4, { state: "ready", choices: [choice] }, {}, { state: "unavailable" })).out, /data-state="ready".*"unread":/s);
+    assert.match((await run(v4, { state: "ready", choices: [choice] }, {}, { state: "unavailable" })).out, /data-state="ready"[\s\S]*"unread":/);
     for (const state of ["off", "forbidden"]) assert.match((await run(v4, none, {}, { state })).out, /data-state="empty"/);
   }
   const refused = await run(true, { state: "forbidden" }), failed = await run(true, { state: "unavailable" }, { from: "/m/leases/x?tab=money", lease: id(1) });
