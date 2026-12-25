@@ -154,9 +154,9 @@ async function TicketDetailBody({
         #{ticket.number} {ticket.title}
       </h2>}
       <p className="muted">
-        <Link href={`/m/properties/${ticket.property_id}`} data-testid="repair-property">
+        {can(session, "props.view") ? <Link href={`/m/properties/${ticket.property_id}`} data-testid="repair-property">
           {displaySampleName(ticket.property_name)}
-        </Link>
+        </Link> : displaySampleName(ticket.property_name)}
         {displaySampleName(ticket.place.replace(ticket.property_name, ""))} · {t(REPAIR_CAT_KEY[ticket.category] ?? "i_cat_other")}
       </p>
       {ticket.description ? <p>{ticket.description}</p> : null}
