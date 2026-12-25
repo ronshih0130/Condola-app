@@ -100,6 +100,20 @@ test("Brand 4.0 建立租約：從房間進來直接問租客；日期重疊就�
   await page.getByTestId("wizard-next").click(); await expect(page.getByRole("heading", { level: 1 })).toHaveText("確認租約條件"); await expect(page.getByTestId("lease-confirm-tenant")).toHaveText("周文彬");
 });
 
+test("Brand 4.0 建立租約：從邀請進來，房間和人都已經帶入；名單很長時先列八位", { timeout: 120_000 }, async t => {
+  if (!await mountedBrowserAvailable()) return t.skip("no browser");
+  const { expect } = await import("playwright/test");
+  const tenants = Array.from({ length: 30 }, (_, n) => ({ id: `p${n}`, name: `租客 ${n + 1}`, phone: "", email: "" }));
+  // r3 is let now: the invitation is for the next tenant.
+  const page = await open(t, { over: { initialRoomId: "r3", roomFixed: true, tenants, initialTenantId: "p24" } });
+  await expect(page.getByTestId("lease-room-fixed")).toContainText("永和中正路公寓 2F"); await expect(page.getByTestId("tenant-mode-existing")).toBeChecked();
+  await expect(page.getByTestId("tenant-option")).toHaveText(["租客 25"]); await expect(page.getByRole("radio", { name: "租客 25" })).toBeChecked();
+  await page.getByTestId("wizard-next").click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("租期、租金與押金"); await expect(page.locator(".b4-ln-page")).toContainText("永和中正路公寓 2F，租客 25");
+  await page.getByRole("button", { name: "上一步" }).click(); await page.getByTestId("tenant-search").fill("");
+  await expect(page.getByTestId("tenant-option")).toHaveCount(8); await page.getByRole("button", { name: "再看 22 位" }).click(); await expect(page.getByTestId("tenant-option")).toHaveCount(30);
+});
+
 test("Brand 4.0 建立租約：沒有開關就是現在的畫面；讀到權限之後才換", () => {
   const page = readFileSync("src/app/m/leases/new/page.tsx", "utf8");
   assert.ok(page.indexOf("i_forbidden") < page.indexOf("await pageBrandV4(session.orgId)"));

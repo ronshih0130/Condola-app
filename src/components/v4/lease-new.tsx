@@ -84,6 +84,7 @@ function RoomPage({ view: v, locale }: Part) {
 
 function TenantPage({ view: v, locale }: Part) {
   const t = useT(), c = brandV4LeaseNewCopy(locale), n = v.tenant, room = v.room;
+  const [everyone, setEveryone] = useState(false), people = everyone ? n.matches : n.matches.slice(0, 8);
   const reference = room && room.baseRentMinor > 0 ? c.reference.replace("{amount}", formatMajor(room.baseRentMinor / 100, room.currency, locale)) : null;
   const missing = (field: string) => t("i_step_incomplete", { field: t(field) });
   return <div className="b4-ln-page">
@@ -95,8 +96,9 @@ function TenantPage({ view: v, locale }: Part) {
     {n.mode === "existing" ? <div className="b4-ln-pick">
       <label className="b4-f">{t("i_tenant_pick")}<input className="b4-inp" type="search" data-testid="tenant-search" placeholder={t("i_tenant_search")} value={n.query} autoComplete="off" aria-invalid={n.pickBad || undefined} aria-describedby={n.pickBad ? "b4-pick-bad" : undefined} onChange={event => n.search(event.target.value)} /></label>
       {n.pickBad ? <Bad id="b4-pick-bad" testid="tenant-pick-error">{missing("i_existing_tenant")}</Bad> : null}
-      {n.matches.length ? <fieldset><legend className="sr-only">{t("i_tenant_pick")}</legend>{n.matches.map(item => <label key={item.id} className="b4-ln-room" data-testid="tenant-option"><input type="radio" name="b4-tenant" checked={item.id === n.pickedId} onChange={() => n.pick(item)} />
-        <span><b>{item.name}</b>{item.phone ? <span className="b4-m b4-line num">{item.phone}</span> : null}{item.email ? <span className="b4-m b4-line">{item.email}</span> : null}</span></label>)}</fieldset> : <p role="status" data-testid="tenant-none">{t("i_tenant_none")}</p>}
+      {n.matches.length ? <fieldset><legend className="sr-only">{t("i_tenant_pick")}</legend>{people.map(item => <label key={item.id} className="b4-ln-room" data-testid="tenant-option"><input type="radio" name="b4-tenant" checked={item.id === n.pickedId} onChange={() => n.pick(item)} />
+        <span><b>{item.name}</b>{item.phone ? <span className="b4-m b4-line num">{item.phone}</span> : null}{item.email ? <span className="b4-m b4-line">{item.email}</span> : null}</span></label>)}
+        {n.matches.length > people.length ? <button type="button" className="b4-lk" onClick={() => setEveryone(true)}>{c.morePeople.replace("{n}", String(n.matches.length - people.length))}</button> : null}</fieldset> : <p role="status" data-testid="tenant-none">{t("i_tenant_none")}</p>}
     </div> : <div className="b4-form">
       <div><label className="b4-f">{t("s_0c5acea")}<input className="b4-inp" data-testid="tenant-name" value={n.name} autoComplete="off" aria-invalid={n.nameBad || undefined} aria-describedby={n.nameBad ? "b4-name-bad" : undefined} onChange={event => n.setName(event.target.value)} /></label>
         {n.nameBad ? <Bad id="b4-name-bad" testid="tenant-name-error">{missing("s_0c5acea")}</Bad> : null}</div>
