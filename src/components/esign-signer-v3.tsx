@@ -21,9 +21,9 @@ export type SignerActions3 = {
 const HoldPage3 = createContext<(hold: boolean) => void>(() => {});
 
 /**
- * TEN-60-AC3: keeps the signing card on the screen after the last step, with 「你已完成簽署。」. The role cookie that the middleware
- * writes on /t makes Next send the page back with the answer of every action, and the page of a signed lease has no signing
- * card. The page that was there when the tenant signed stays until they go on: another page, or a link to this one.
+ * TEN-60-AC3 and OWN-39-AC3: keeps the signing card on the screen after the last step, with 「你已完成簽署。」. The role cookie that the
+ * middleware writes on /t and /o makes Next send the page back with the answer of every action, and the page of a signed lease has no
+ * signing card. The page that was there when the tenant or owner signed stays until they go on: another page, or a link to this one.
  */
 export function SignerPage3({ children }: { children: React.ReactNode }) {
   const [held, setHeld] = useState<{ page: React.ReactNode } | null>(null);

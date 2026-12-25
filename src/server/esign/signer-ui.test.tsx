@@ -336,7 +336,8 @@ test("OWN-37-AC3 B1: globally completed/halted/expired signing opens lease files
       "@/server/esign/flow": { esignFlow: { list: async () => { throw new Error("legacy not expected for v3 files"); } } },
       "@/components/esign-section": {},
     });
-    const result = await page.default({ params: Promise.resolve({ id: base.leaseId }) });
+    // Spec-Change: OWN-39-AC3: the owner's page is held while they sign, so the lease files are one level further in.
+    const result = (await page.default({ params: Promise.resolve({ id: base.leaseId }) })).props.children;
     assert.equal(result.type, fileMarker); assert.deepEqual(result.props.lease, files);
   }
 });

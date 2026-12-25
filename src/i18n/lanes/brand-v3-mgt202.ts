@@ -29,9 +29,11 @@ export const moveOutBillWords = (locale: Locale) => locale === "zh-TW"
 
 export const recordMoveOutLabel = (locale: Locale) => locale === "zh-TW" ? mgt202.record : "Record move-out date";
 
-/** MGT-170-AC8 (Design, 2026-12-24): with 退租結算 on, staff take this electricity from the deposit there. The form itself is zh-TW only. */
-export const moveOutElectricityWords = (locale: Locale) => locale === "zh-TW" ? "{month} 月的電費不會列入這張帳單，請在退租結算處理。"
-  : "Electricity used in {month} won't be on this bill. Please add it to the move-out settlement.";
+/** MGT-170-AC8 (Design, 2026-12-24): with 退租結算 on, staff take this electricity from the deposit there. bill: MoveOutLine. The form itself is zh-TW only. */
+export const moveOutElectricityWords = (locale: Locale) => locale === "zh-TW"
+  ? { bill: "{month} 月的電費不會列入這張帳單，請在退租結算處理。", noBill: "{month} 月的電費請在退租結算處理。" }
+  : { bill: "Electricity used in {month} won't be on this bill. Please add it to the move-out settlement.",
+      noBill: "Please handle electricity used in {month} in the move-out settlement." };
 
 /** 「11、12」, or 「2026 年 11、12 月、1」 when a month is in another year than today's. */
 export function monthList(months: string[], thisYear: string): string {
@@ -45,7 +47,7 @@ export function moveOutLineText(line: MoveOutLine, facts: Pick<MoveOutFacts, "to
   const list = (months: string[]) => monthList(months, facts.today.slice(0, 4)), month = (value: string) => list([value]);
   switch (line.key) {
     case "runs": return `${month(line.month)} 月的帳單會計算到 ${line.day}，之後不再開立帳單。`;
-    case "electricity": return line.bill && settlementOn ? moveOutElectricityWords("zh-TW").replace("{month}", list(line.months))
+    case "electricity": return settlementOn ? moveOutElectricityWords("zh-TW")[line.bill ? "bill" : "noBill"].replace("{month}", list(line.months))
       : line.bill ? `${list(line.months)} 月的電費不會列入這張帳單，目前也無法另外開立帳單。請自行與租客結清。`
       : `${list(line.months)} 月的電費目前無法在租多啦開立帳單，請直接與租客結清。`;
     case "skipped": return `${list(line.months)} 月尚未開立帳單，儲存後可在帳單預覽中產生。`;

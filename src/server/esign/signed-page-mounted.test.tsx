@@ -3,12 +3,13 @@ import test from "node:test";
 import { signerCopy3 } from "../../i18n/lanes/brand-v3-signer";
 import { launchMountedBrowser, mountedBrowserAvailable } from "../mounted-browser";
 
-// TEN-60-AC3 mounted: the real /t/lease body and the real signer card, on a phone. Only the reads, the actions and the parts
-// around the card are stubs. As on /t in the app, the answer of every action brings the page back: `window.refresh` resolves the
+// TEN-60-AC3 and OWN-39-AC3 mounted: the real /t/lease body, the real page of the owner and the real signer card, on a phone. Only
+// the reads, the actions and the parts around the card are stubs. As on /t and /o in the app, the answer of every action brings the page back: `window.refresh` resolves the
 // server components again and hands React the new page before the action returns.
 const entry = `
   import React from "react"; import { createRoot } from "react-dom/client";
   import { TenantLeaseV3Route } from "./src/components/v3/tenant/lease-route";
+  import OwnerEsignPage from "./src/app/o/leases/[id]/esign/page";
   window.React = React; window.signed = false; window.answer = { ok: true, leaseId: "lease", completion: "done" };
   const root = createRoot(document.getElementById("root")), session = { kind: "tenant", locale: "zh-TW", calendar: "gregorian", orgId: "org" };
   const isServer = type => typeof type === "function" && type.constructor.name === "AsyncFunction";
@@ -19,14 +20,22 @@ const entry = `
     const props = {}; for (const [name, value] of Object.entries(node.props)) props[name] = await resolve(value);
     return React.cloneElement(node, props);
   }
-  window.refresh = async () => { const page = await resolve(TenantLeaseV3Route({ session, leaseId: "lease" }));
-    root.render(<><nav onClick={event => { event.preventDefault(); void window.refresh(); }}><a href="/t/lease">menu</a></nav>{page}</>); };
+  window.refresh = async () => { const owner = location.pathname.startsWith("/o/");
+    const page = await resolve(owner ? await OwnerEsignPage({ params: Promise.resolve({ id: "lease" }) }) : TenantLeaseV3Route({ session, leaseId: "lease" }));
+    root.render(<><nav onClick={event => { event.preventDefault(); void window.refresh(); }}><a href={location.pathname}>menu</a></nav>{page}</>); };
   void window.refresh();`;
 const stubs: [RegExp, string][] = [
   [/server\/esign\/signer-ui$/, `const view = { caseId: "case", versionId: "version", leaseId: "lease", company: "安居物業", timezone: "Asia/Taipei", place: "信義路 2 樓", maskedEmail: null,
       versionStatus: "sent", digest: "digest", status: "pending_signature", identityMethods: ["email"], signBy: null, halted: null, expired: false, pages: 1, secondsUntilResend: 0, resendsLeftToday: 5,
       documentCheckPending: false, challenge: null, identityFailed: false, identityAvailable: { email: true, line: false }, tenantName: null };
-    export const signerLeaseUI3 = async () => window.signed ? null : view, signerCompletedUI3 = async () => null, signerVoidedUI3 = async () => null, signerTasksUI3 = async () => [], ownerLeaseFilesUI3 = async () => null;`],
+    export const signerLeaseUI3 = async () => window.signed ? null : view, signerCompletedUI3 = async () => null, signerVoidedUI3 = async () => null, signerTasksUI3 = async () => [];
+    export const ownerLeaseFilesUI3 = async () => ({ leaseId: "lease", v3: true, completed: window.answer.completion === "complete", waiting: window.answer.completion !== "complete", tenantName: null,
+      startDate: "2027-01-01", endDate: "2027-12-31", signedDate: "2026-12-24", caseId: "case", versionId: "version", pages: 1 });`],
+  [/^@\/server\/consent-gate$/, `export const requireCurrentConsent = async () => {};`],
+  [/^@\/server\/session$/, `export const getSession = async () => ({ kind: "owner", locale: "zh-TW", calendar: "gregorian", orgId: "org" });`],
+  [/^@\/server\/esign\/access$/, `export class EsignDenied extends Error {} export class EsignUnavailable extends Error {} export const esignEnabled = () => true, esignAvailableFor = async () => true;`],
+  [/^@\/server\/esign\/flow$/, `export const esignFlow = { list: async () => { throw new Error("unexpected"); } };`],
+  [/^@\/components\/esign-section$/, `export const EsignSection = () => null;`],
   [/server\/esign\/actions(-v3)?$/, `export const actionEsignEmail3 = async () => { throw new Error("unexpected"); }, actionEsignStep3 = actionEsignEmail3, actionEsignStep = actionEsignEmail3;
     export const actionEsignSign3 = async () => { if (window.answer.ok || window.elsewhere) window.signed = true; await window.refresh(); await new Promise(done => setTimeout(done, 50)); return window.answer; };`],
   [/server\/b090-tenant-lease-repair$/, `export const tenantLeaseView = async () => ({ state: "ready", signedPdfs: [], terms: null, money: { lease: { status: "active", start_date: "2027-01-01", place: "信義路 2 樓", firm: "安居物業", first_period_basis: null } } });`],
@@ -40,11 +49,11 @@ const stubs: [RegExp, string][] = [
   [/server\/errors$/, `export const logServerError = (code, error) => { throw error; };`],
   [/first-period-summary$/, `export const FirstPeriodSummary = () => null;`],
   [/pdf-download-button$/, `export const PdfDownloadButton = () => null;`],
-  [/^next\/navigation$/, `const router = { refresh() { void window.refresh(); }, push() {}, replace() {} }; export const useRouter = () => router, usePathname = () => "/t/lease";`],
+  [/^next\/navigation$/, `export const notFound = () => { throw new Error("404"); }; const router = { refresh() { void window.refresh(); }, push() {}, replace() {} }; export const useRouter = () => router, usePathname = () => "/t/lease";`],
   [/^(\.\/link|next\/link)$/, `export default function Link({ href, prefetch, children, ...rest }) { return <a href={href} {...rest}>{children}</a>; }`],
 ];
 
-test("TEN-60-AC3 on a phone: after the last step the tenant reads that they have signed, and goes on themselves", { timeout: 120_000 }, async t => {
+test("TEN-60-AC3 and OWN-39-AC3 on a phone: after the last step the tenant and the owner read that they have signed, and go on themselves", { timeout: 120_000 }, async t => {
   if (!await mountedBrowserAvailable()) return t.skip("no browser");
   const { build } = await import("esbuild");
   const js = (await build({ stdin: { contents: entry, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, format: "iife", platform: "browser", target: "es2022", jsx: "automatic", tsconfig: "tsconfig.json",
@@ -55,12 +64,12 @@ test("TEN-60-AC3 on a phone: after the last step the tenant reads that they have
       });
     } }] })).outputFiles[0].text;
   const browser = await launchMountedBrowser(); t.after(() => browser.close());
-  const open = async (set = "") => {
+  const open = async (set = "", at = "/t/lease") => {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     await page.route("**/*", route => { const path = new URL(route.request().url()).pathname;
-      return path === "/t/lease" ? route.fulfill({ contentType: "text/html", body: `<!doctype html><meta charset="utf-8"><div id="root"></div><script src="/a.js"></script>` })
+      return path === at ? route.fulfill({ contentType: "text/html", body: `<!doctype html><meta charset="utf-8"><div id="root"></div><script src="/a.js"></script>` })
         : path === "/a.js" ? route.fulfill({ contentType: "text/javascript; charset=utf-8", body: js }) : route.abort(); });
-    await page.goto("http://127.0.0.1/t/lease");
+    await page.goto(`http://127.0.0.1${at}`);
     const sign = page.getByRole("button", { name: signerCopy3.sign });
     await sign.waitFor(); if (set) await page.evaluate(set);
     const box = (await page.locator("canvas").boundingBox())!;
@@ -84,6 +93,26 @@ test("TEN-60-AC3 on a phone: after the last step the tenant reads that they have
     const { page } = await open("window.answer.completion = 'complete'");
     await page.getByRole("heading", { level: 1, name: signerCopy3.allDone }).waitFor({ timeout: 5000 });
     assert.equal(await page.getByRole("link", { name: signerCopy3.download }).getAttribute("href"), "/api/esign/case/version?final=1");
+    await page.close();
+  });
+  const OWNER = "/o/leases/lease/esign";
+  await t.test("OWN-39-AC3: the owner has signed, others still have to", async () => {
+    const { page, headings } = await open("", OWNER);
+    await page.getByRole("heading", { level: 1, name: signerCopy3.done }).waitFor({ timeout: 5000 });
+    assert.equal(await page.getByRole("link", { name: signerCopy3.home }).getAttribute("href"), "/o");
+    // The sentence about 「我的租約」 is the tenant's; the owner has no such page.
+    assert.equal(await page.getByText(signerCopy3.waiting).count(), 0);
+    await page.evaluate("window.refresh()"); assert.deepEqual(await headings(), [signerCopy3.done]);
+    await page.getByRole("link", { name: "menu" }).click();
+    await page.getByRole("heading", { level: 2, name: signerCopy3.waitingHeading }).waitFor({ timeout: 5000 }); assert.deepEqual(await headings(), ["租約與合約"]);
+    await page.close();
+  });
+  await t.test("OWN-39-AC3: the owner signs last", async () => {
+    const { page, headings } = await open("window.answer.completion = 'complete'", OWNER);
+    await page.getByRole("heading", { level: 1, name: signerCopy3.allDone }).waitFor({ timeout: 5000 });
+    assert.equal(await page.getByRole("link", { name: signerCopy3.download }).getAttribute("href"), "/api/esign/case/version?final=1");
+    await page.getByRole("link", { name: "menu" }).click();
+    await page.getByRole("heading", { level: 2, name: "已簽署的租約" }).waitFor({ timeout: 5000 }); assert.deepEqual(await headings(), ["租約與合約"]);
     await page.close();
   });
   await t.test("a refused signature claims nothing: the page shows what the server knows", async () => {
