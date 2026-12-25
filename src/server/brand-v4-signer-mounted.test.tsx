@@ -27,7 +27,7 @@ const source = `
     sign: async input => { window.calls.push("sign:" + input.strokes.length); if (window.refuse) { window.refuse = false; return { ok: false, error: "errors.forbidden" }; } return { ...ok, completion: "done" }; },
   };
   const root = createRoot(document.getElementById("root"));
-  window.refresh = () => { window.refreshes = (window.refreshes ?? 0) + 1; root.render(<SignerV4 key="version" view={view} party="t" actions={actions} />); };
+  window.refresh = () => { window.refreshes = (window.refreshes ?? 0) + 1; root.render(<SignerV4 key="version" view={view} party={new URLSearchParams(location.search).get("party") ?? "t"} actions={actions} />); };
   window.refresh();
 `;
 
@@ -57,14 +57,14 @@ test("4.0 簽署: four steps, and stopping takes a second press, at 390 px and o
     .map(file => readFileSync(file, "utf8")).join("\n");
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());
-  const open = async (viewport: { width: number; height: number }) => {
+  const open = async (viewport: { width: number; height: number }, party = "t") => {
     const page = await browser.newPage({ viewport }), errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.route("**/*", route => { const url = new URL(route.request().url());
       return url.pathname === "/api/esign/case/version" ? route.fulfill({ contentType: "application/pdf", body: pdf })
         : url.pathname === "/t/lease" ? route.fulfill({ contentType: "text/html", body: `<!doctype html><html lang="zh-TW" data-brand="v2" data-brand-v3="1" data-brand-v4="1"><meta name="viewport" content="width=device-width"><style>${css}</style><body><div id="root"></div></body></html>` })
         : url.pathname === "/page.html" ? route.fulfill({ contentType: "text/html", body: "<!doctype html><p>1</p>" }) : route.abort(); });
-    await page.goto("http://127.0.0.1/t/lease");
+    await page.goto(`http://127.0.0.1/t/lease?party=${party}`);
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
     return { page, errors };
   };
@@ -115,7 +115,7 @@ test("4.0 簽署: four steps, and stopping takes a second press, at 390 px and o
       const { page, errors } = await open(viewport);
       const stop = () => page.getByRole("button", { name: "不同意，改為紙本簽約" }).click(), go = page.getByRole("button", { name: "確認改為紙本簽約" });
       await stop();
-      await page.getByText("按下確認後，這份線上簽署會停止").waitFor(); assert.deepEqual(await calls(page), []);
+      await page.getByText("按下確認後，此份線上簽署會停止，其他簽署人也無法繼續線上簽署。").waitFor(); await page.getByText("請與測試管理公司約定紙本簽約的時間。").waitFor(); assert.deepEqual(await calls(page), []);
       assert.equal(await page.evaluate(() => document.activeElement?.tagName), "H1");
       if (shots) await page.screenshot({ path: `${shots}/${name}-stop.png`, fullPage: true });
       await page.getByRole("button", { name: "返回線上簽署" }).click();
@@ -124,6 +124,12 @@ test("4.0 簽署: four steps, and stopping takes a second press, at 390 px and o
       await page.getByRole("alert").filter({ hasText: "沒有存成功，請再試一次。" }).waitFor();
       await go.click(); await go.waitFor({ state: "detached" });
       assert.deepEqual(await calls(page), ["object", "object"]); assert.deepEqual(errors, []); await page.close();
+      // The company's own signer reads the same step, without a company to arrange a time with (TEN-60-AC16).
+      const { page: own, errors: ownErrors } = await open(viewport, "m");
+      await own.getByRole("button", { name: "不同意，改為紙本簽約" }).click(); await own.getByText("按下確認後，此份線上簽署會停止").waitFor();
+      assert.equal(await own.getByText("約定紙本簽約的時間").count(), 0); assert.deepEqual(await calls(own), []);
+      if (shots) await own.screenshot({ path: `${shots}/${name}-stop-company.png`, fullPage: true });
+      assert.deepEqual(ownErrors, []); await own.close();
     });
   }
 });

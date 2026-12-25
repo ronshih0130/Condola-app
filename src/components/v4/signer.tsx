@@ -16,7 +16,7 @@ function StopSigning({ company, party, pending, error, alert, onBack, onStop }: 
   return <section className="b4-sign-stop" data-testid="signer-v4-stop">
     <h1 ref={title} tabIndex={-1} className="b4-h1">{c4.stopTitle}</h1>
     <p>{c4.stopSay}</p>
-    <p>{party === "m" ? c4.stopNextCompany : c4.stopNext(company)}</p>
+    {party === "m" ? null : <p>{c4.stopNext(company)}</p>}
     {error ? <p ref={alert} tabIndex={-1} role="alert" className="b4-err">{error}</p> : null}
     <div className="b4-acts"><button className="b4-btn pri wide" type="button" disabled={pending} onClick={onStop}>{c4.stopGo}</button>
       <button className="b4-lk" type="button" disabled={pending} onClick={onBack}>{c4.stopBack}</button></div>
