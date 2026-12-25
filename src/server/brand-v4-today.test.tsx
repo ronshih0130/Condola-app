@@ -233,7 +233,7 @@ const every = (state: "off" | "unavailable") => ({ payments: { state }, rentals:
 const setupAt = (n: number, o: { completedAt?: string; rights?: (key: PermKey) => boolean; extra?: object } = {}) => { const rights = o.rights ?? (() => true);
   return { step: Math.min(n, 4), checklistOn: true, hasUnits: n > 0, inviteMode: "lease", inviteHref: "/m/tenants?invite=lease-1", unmappedEntryOk: true, customAuthority: false, v3: true, tenantJoined: n > 3,
     permissions: (["props.edit", "props.view", "leases.edit", "settings.edit", "tenants.contact"] as PermKey[]).filter(rights), checklist: setupChecklist([n > 0, n > 1, n > 2, n > 3] as never, o.completedAt ?? null, rights, true), ...o.extra } as unknown as SetupProgress; };
-const solid = (page: string) => [...page.matchAll(/class="b4-btn pri[^"]*" href="([^"]*)"[^>]*>([^<]*)</g)].map(m => [m[2], m[1].replaceAll("&amp;", "&")]);
+const solid = (page: string) => [...page.matchAll(/class="b4-btn pri[^"]*"[^>]* href="([^"]*)"[^>]*>([^<]*)</g)].map(m => [m[2], m[1].replaceAll("&amp;", "&")]);
 
 test("setting up, nothing else to do: the steps as a list, the number left, and the next step's one button", () => {
   const at = (n: number) => { assert.equal(todayFitsV4(session, nothing, setupAt(n)), true); return html(nothing, { setup: setupAt(n) }); };
@@ -286,7 +286,7 @@ test("finished: one folded line at the end of the page; other roles have no list
 
 test("今天 can't be read: no number, never 'nothing to do', and the steps stay when they were read", () => {
   for (const [turns, extra] of [[every("unavailable"), {}], [nothing, { unread: true }]] as const) {
-    const page = html(turns, extra); assert.match(page, /today-headline">陳安禾早。/); assert.match(page, /today-failure"><div><p class="b4-say">待辦暫時讀不到。<\/p><p class="b4-m">你的資料均已保留，請稍後再試。<\/p><\/div><button[^>]*>再試一次</); assert.doesNotMatch(page, /沒有待你處理|件事待你處理/);
+    const page = html(turns, extra); assert.match(page, /today-headline">陳安禾早。/); assert.match(page, /today-failure"[^>]*><div><p class="b4-say">待辦暫時讀不到。<\/p><p class="b4-m">你的資料均已保留，請稍後再試。<\/p><\/div><button[^>]*>再試一次</); assert.doesNotMatch(page, /沒有待你處理|件事待你處理/);
   }
   const both = html(every("unavailable"), { setup: setupAt(2) }); assert.ok(both.indexOf("live-onboarding") > 0 && both.indexOf("live-onboarding") < both.indexOf("today-failure")); assert.match(both, /b4-steps/);
   const month = html(every("unavailable"), { monthlyFailed: true, setup: setupAt(4, { completedAt: "2026-12-01T00:00:00Z" }) }); assert.match(month, /data-missing-source="monthly"/); assert.match(month, /設定完成/);
