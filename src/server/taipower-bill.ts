@@ -163,11 +163,13 @@ export async function readTaipowerView(client: Client, reader: { orgId: string; 
   const recorded = record.payer === "company" && !record.billMinor ? await maybe<{ amount: string; from: string; to: string; month: string }>(client, `SELECT amount_minor::text AS amount, period_start::text AS from, period_end::text AS to, to_char(coalesce(report_month, incurred_on), 'YYYY-MM') AS month
     FROM expenses WHERE org_id = $1 AND unit_id = $2 AND status <> 'void' AND utility_run_id IS NULL
       AND period_start <= $4::date AND period_end >= $3::date ORDER BY period_end DESC, id LIMIT 1`, [reader.orgId, run.unit_id, run.from, run.to]) : null;
-  // Typed by hand on 支出: category 水電, or 「台電」/「電費」 in the text; a water bill never counts.
+  // Typed by hand on 支出: category 水電, or 「台電」/「電費」 in the text; a water bill never counts. Also in the month after the last day, when the
+  // bill arrives (MGT-198-AC7); one from the bill's own months comes first.
   const earlier = record.payer === "company" ? await maybe<{ id: string; description: string; amount: string; month: string }>(client, `SELECT id::text, coalesce(nullif(btrim(description), ''), category) AS description, amount_minor::text AS amount, to_char(incurred_on, 'YYYY-MM') AS month
     FROM expenses WHERE org_id = $1 AND property_id = $2 AND status <> 'void' AND bill_to = 'owner' AND utility_run_id IS NULL AND period_end IS NULL
-      AND date_trunc('month', incurred_on::timestamp) BETWEEN date_trunc('month', $3::date::timestamp) AND date_trunc('month', $4::date::timestamp)
-      AND (category = 'utility' OR description ~ '台電|電費') AND coalesce(description, '') !~ '水費|自來水' ORDER BY incurred_on DESC, id LIMIT 1`, [reader.orgId, propertyId, run.from, run.to]) : null;
+      AND date_trunc('month', incurred_on::timestamp) BETWEEN date_trunc('month', $3::date::timestamp) AND date_trunc('month', $4::date::timestamp) + interval '1 month'
+      AND (category = 'utility' OR description ~ '台電|電費') AND coalesce(description, '') !~ '水費|自來水'
+    ORDER BY date_trunc('month', incurred_on::timestamp) > date_trunc('month', $4::date::timestamp), incurred_on DESC, id LIMIT 1`, [reader.orgId, propertyId, run.from, run.to]) : null;
   return { payer, effect: { ...record, billMinor: record.billMinor || null, expenseId: written?.id ?? null, tenantsMinor: Number(run.tenants), currency: run.currency.trim(), billMonth, countsIn,
     recorded: recorded && { amountMinor: Number(recorded.amount), from: recorded.from, to: recorded.to, countsIn: recorded.month },
     earlierExpense: earlier && { id: earlier.id, description: earlier.description, amountMinor: Number(earlier.amount), month: earlier.month } } };

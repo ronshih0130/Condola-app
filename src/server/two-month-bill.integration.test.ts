@@ -15,7 +15,7 @@ import { addMonth } from "./owner-fee-rules";
 import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures";
 import { calculateStatement } from "./statement-calculation";
 import { sameTaipowerBill, type ExpenseAsked } from "./same-bill";
-import { recordTaipowerBill } from "./taipower-bill";
+import { recordTaipowerBill, taipowerView } from "./taipower-bill";
 import type { Session } from "./types";
 import { confirmElectricityReview, openElectricity, reviewElectricity, typedElectricity } from "./utility-correction";
 import { readingView } from "./utility-last-reading";
@@ -25,7 +25,7 @@ import { takenDays } from "./utility-taken-days";
 
 let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session;
 const flow = (key: string) => (e: unknown) => e instanceof FlowError && e.key === key;
-const M1 = addMonth(currentUtilityPeriod().start.slice(0, 7), -4), [M2, M3] = [1, 2].map(n => addMonth(M1, n));
+const M1 = addMonth(currentUtilityPeriod().start.slice(0, 7), -4), [M2, M3, M4] = [1, 2, 3].map(n => addMonth(M1, n));
 const first = monthBounds(M1), second = monthBounds(M2), BOTH: BillPeriod = { start: first.start, end: second.end };
 const insert = async (sql: string, values: unknown[]) => (await h.db.query(`${sql} RETURNING id::text`, values)).rows[0].id as string;
 const rows = async <T>(sql: string, values: unknown[]) => (await h.db.query(sql, values)).rows as T[];
@@ -199,11 +199,30 @@ test("MGT-198-AC7: an expense that may be the same Taipower bill is named before
   const run = await register(x, BOTH, { pairs: [[0, 640], [0, 0]], bill: 6400 });
   const bill = { days: BOTH, amountMinor: 640000, currency: "TWD" };
   assert.deepEqual([await ask(), await ask({ day: `${M2}-02`, unitId: x.unit }), await ask({ category: "other", note: "11 月電費" })], [bill, bill, bill]);
-  for (const over of [{ day: `${M3}-01` }, { note: "自來水費" }, { category: "repair", note: "修水管" }, { propertyId: randomUUID() }, { day: "" }]) assert.equal(await ask(over), null, JSON.stringify(over));
+  assert.deepEqual([await ask({ day: `${M3}-01` }), await ask({ day: monthBounds(M3).end })], [bill, bill], "the bill arrives in the month after its last day");
+  const beside = await home("submeter");
+  for (const over of [{ day: `${M4}-01` }, { day: `${addMonth(M1, -1)}-28` }, { propertyId: beside.property, day: `${M3}-05` }, { note: "自來水費" }, { category: "repair", note: "修水管" }, { propertyId: randomUUID() }, { day: "" }]) assert.equal(await ask(over), null, JSON.stringify(over));
   await h.db.query("UPDATE expenses SET status='void' WHERE utility_run_id=$1", [run]);
   assert.equal(await ask(), null, "a bill that was voided");
   const own = await home("submeter", "owner");
   assert.equal(await ask({ propertyId: own.property }), "owner");
+});
+
+test("MGT-198-AC7: the expense came first: the result names it, also from the month after the bill's last day", async () => {
+  const x = await home("submeter"), beside = await home("submeter"), run = await register(x, BOTH, { pairs: [[0, 640], [0, 0]], bill: 6400 });
+  const named = async () => (await taipowerView(admin, x.property, run))!.effect!.earlierExpense;
+  const typed = (at: { property: string }, day: string, description: string) => insert(`INSERT INTO expenses(org_id,property_id,category,description,currency,amount_minor,paid_by,bill_to,incurred_on,status)
+    VALUES($1,$2,'utility',$3,'TWD',640000,'manager_firm','owner',$4,'posted')`, [ORG_ID, at.property, description, day]);
+  await typed(beside, `${M3}-05`, "台電");
+  await typed(x, `${M4}-01`, "台電");
+  await typed(x, `${addMonth(M1, -1)}-28`, "台電");
+  await typed(x, `${M3}-05`, "自來水費");
+  assert.equal(await named(), null, "another home, two months after, the month before, water");
+  const after = await typed(x, `${M3}-05`, "台電");
+  assert.deepEqual(await named(), { id: after, description: "台電", amountMinor: 640000, month: M3 });
+  const inside = await typed(x, `${M1}-20`, "電費");
+  assert.equal((await named())!.id, inside, "one from the bill's own months comes first");
+  assert.deepEqual(await deducted(x), [6400, 6400, 12800], "a warning only: every amount stays as it was entered");
 });
 
 test("the days that are taken, the open registration and the same bill are read with the right of their page only", async () => {
@@ -217,6 +236,7 @@ test("the days that are taken, the open registration and the same bill are read 
   await assert.rejects(openElectricity(as("maintenance"), x.unit, M1), flow("errors.forbidden"));
   await assert.rejects(takenDays(as("maintenance"), x.unit, first), flow("errors.forbidden"));
   await assert.rejects(sameTaipowerBill(as("maintenance"), asked), flow("errors.forbidden"));
+  for (const kind of ["tenant", "owner"] as const) await assert.rejects(sameTaipowerBill({ ...admin, userId: USERS[kind], kind, role: null } as unknown as Session, asked), flow("errors.forbidden"), kind);
 });
 
 const status = async (id: string) => (await rows<{ status: string; void_reason: string | null }>("SELECT status::text, void_reason FROM utility_allocation_runs WHERE id=$1", [id]))[0];
