@@ -132,7 +132,7 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
         {state === "done" && party === "t" ? <p>{c.waiting}</p> : null}
         {state === "complete" ? <a className="btn pri block" href={`${url}?final=1`} download>{c.download}</a> : null}
         {state === "document" ? <p>{c.document(view.company)}</p> : null}
-        {state === "review" ? <>
+        {state === "review" && view.pages !== null ? <>
           <EsignReview caseId={view.caseId} versionId={view.versionId} pages={view.pages} locale="zh-TW"
             presentation={{ label: c.review, read: c.pages(view.pages), next: c.next, buttonClassName: "btn pri block",
               page: c.page, loadError: c.readFailed, retry: c.retry, download: <a className="btn sec" href={url} target="_blank" rel="noreferrer">{c.pdf}</a> }} onReview={(form) => send("review", form)} />
