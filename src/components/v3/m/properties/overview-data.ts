@@ -68,11 +68,11 @@ export function renewalNeedsIntent(renewal: Awaited<ReturnType<typeof readRenewa
     && Array.isArray(renewal.owners) && renewal.owners.every(owner=>owner && owner.revision===0 && owner.choice==="undecided");
 }
 
-type ExpiringRow={id:string;leaseStatus:string|null;leaseId?:string|null;endDate?:string|null;renewalStatus?:string|null};
+type ExpiringRow={id:string;leaseStatus:string|null;leaseId?:string|null;endDate?:string|null;renewalStatus?:string|null;tenantLeft?:boolean};
 /** Active leases ending within 60 days with no renewal decision, one row a lease, earliest first. */
 export function expiringLeases<Row extends ExpiringRow>(rows:Row[],now=new Date()):Row[] {
   const today=taipeiDate(now), seen=new Set<string>();
-  return rows.filter(row=>row.leaseStatus==="active" && row.leaseId && row.endDate && row.renewalStatus==="none"
+  return rows.filter(row=>row.leaseStatus==="active" && !row.tenantLeft && row.leaseId && row.endDate && row.renewalStatus==="none"
     && daysBetween(today,row.endDate)>=0 && daysBetween(today,row.endDate)<=60)
     .sort((a,b)=>a.endDate!.localeCompare(b.endDate!))
     .filter(row=>!seen.has(row.leaseId!) && !!seen.add(row.leaseId!));

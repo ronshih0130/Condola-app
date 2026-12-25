@@ -266,8 +266,8 @@ ${CONFIRMED_OF_BILL}`],
 ];
 const inSteps = (sql: string, more: [from: string, to: string][] = []) => edited(sql, [...STEPS, ...more]);
 /** For the bills of the month $2: that month of every lease, and all months of the leases with a pending report. */
-const billsOnly = (sql: string) => anchored(sql, `i.status FROM invoices i\n      ${LEASE_BILLS} ${APART}`,
-  `i.status FROM invoices i\n      ${LEASE_BILLS} AND (${IN_MONTH}\n        OR i.lease_id = ANY(ARRAY(SELECT r.lease_id FROM report_leases r))) ${APART}`);
+const billsOnly = (sql: string, month = IN_MONTH) => anchored(sql, `i.status FROM invoices i\n      ${LEASE_BILLS} ${APART}`,
+  `i.status FROM invoices i\n      ${LEASE_BILLS} AND (${month}\n        OR i.lease_id = ANY(ARRAY(SELECT r.lease_id FROM report_leases r))) ${APART}`);
 /** For the pending reports: their leases only. A month of ANY lease with bills in two currencies makes the reports unavailable;
  * such a month has a bill in another currency than its lease, so those few leases are read as well. */
 const reportsOnly = (sql: string) => anchored(anchored(sql, REPORT_LEASES, `${REPORT_LEASES}  UNION
@@ -511,10 +511,17 @@ SELECT ${TENANT_MONTHS_COLUMNS}
   FROM bill_rows b CROSS JOIN calendar c
  WHERE b.lease_id = ANY($4::uuid[]) AND b.month >= ${TENANT_MONTHS_START}
  ORDER BY 2 DESC, 1`;
+/** The population of the leases `ids` alone, this month by the organization's calendar ($2 isn't asked): from each of them to its own bills, so that
+ * the rows read follow the leases shown and neither the company nor its ended leases. An ended lease counts only if it is one of `ids`. */
+const THIS_MONTH = IN_MONTH.replaceAll("$2::date", "(SELECT date_trunc('month', c.today)::date FROM calendar c)");
+const shownLeases = (ids: string) => anchored(billsOnly(B124_STEPS, THIS_MONTH), "   WHERE l.org_id = $1 AND l.status IN (",
+  `   WHERE l.org_id = $1 AND l.id = ANY(${ids}) AND l.status IN (`);
 /** MGT-175: batch the current month and its exact attached report for list rows.
  * This is the same rent status source as the record pages, not another ledger. */
-export function mgt175CurrentMonthSql(leaseEnd: boolean, ids: string, reports: boolean, allOpen = false) {
-  const source = leaseEnd ? B124_POPULATION_SQL : POPULATION_SQL;
+export const mgt175CurrentMonthSql = (ids: string, reports: boolean) => listMonthsSql(shownLeases(ids), ids, reports, false);
+/** The same for the lease list: of each lease the oldest month that is overdue or reported. */
+export const mgt175OpenMonthsSql = (leaseEnd: boolean, ids: string, reports: boolean) => listMonthsSql(leaseEnd ? B124_POPULATION_SQL : POPULATION_SQL, ids, reports, true);
+function listMonthsSql(source: string, ids: string, reports: boolean, allOpen: boolean) {
   const attached = "EXISTS (SELECT 1 FROM attachments a WHERE a.lease_id=b.lease_id AND a.month=b.month)";
   return `${source}
     SELECT ${allOpen?"DISTINCT ON (b.lease_id)":""} ${TENANT_MONTHS_COLUMNS},
