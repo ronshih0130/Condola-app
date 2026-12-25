@@ -241,6 +241,7 @@ DROP FUNCTION app.b011_owner_check(uuid);
 DROP FUNCTION app.b011_open_rent(uuid,integer);
 DROP FUNCTION app.b011_count_for_owner(uuid,uuid);
 DROP FUNCTION app.deposit_report_fee(jsonb,numeric);
+DROP FUNCTION app.deposit_report_turn(uuid,uuid,text,date);
 DROP FUNCTION app.deposit_report_held(uuid,uuid,uuid);
 DROP FUNCTION app.b011_owner_month(uuid,uuid[],text,date);
 DROP FUNCTION app.b011_topup_collector(uuid,uuid);

@@ -48,7 +48,8 @@ export function countSettled(buckets: Map<string, Bucket>, facts: SettledFacts) 
   let costs = zero, feeBack = zero, feeBase = zero;
   for (const entry of facts.entries) {
     const bucket = buckets.get(entry.property_id), amount = BigInt(entry.amount_minor);
-    // The owner no longer has the home, and the entry belongs to an earlier month without a report. It waits for that one; 月結 asks for it.
+    // The owner no longer has the home, and the entry belongs to an earlier month, whose report the app before this one made without it. It
+    // waits for 更正屋主報表 there.
     if (!bucket) continue;
     // What the owner collected is already the owner's: rent for the fee and for information, anything else nowhere (as for a payment).
     const counts = entry.collector === "company" || entry.kind === "rent";

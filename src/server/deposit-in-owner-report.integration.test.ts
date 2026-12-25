@@ -87,6 +87,29 @@ test("case 3, 3b: rent that the deposit covers in part; what is paid later count
   await topUp(y, 5000, `${m.last}-28`); assert.deepEqual(await issue(y.owner, m.last), [5000, 0, 500, 0, 4500]); assert.deepEqual(await issue(y.owner, m.now), [15000, 0, 1500, 0, 13500]);
 });
 
+test("two months open: an entry stands in the report of its own month alone, whichever report is made first", async () => {
+  const home = async () => { const sent = await sentHome({ deposit: 15000 }); await topUp(sent.x, 5000, `${m.last}-28`); return sent; };
+  const earlier: Figures = [5000, 0, 500, 0, 4500], own: Figures = [15000, 0, 1500, 0, 13500], months = async (x: Home) => (await raw(x)).ownerReport!.counts.map(line => line.months);
+  const { x } = await home(), all = async () => [await shows(x.owner, m.last), await shows(x.owner, m.now), await shows(x.owner, m.next)];
+  assert.deepEqual([await all(), await months(x)], [[earlier, own, NOTHING], [[m.last, m.now], [], []]]);
+  // A closed month can still get its report (MGT-182-AC6), so closing it moves nothing that has counted.
+  await query("INSERT INTO month_closes(org_id,period_month,closed_by) VALUES($1,$2::date,$3)", [ORG_ID, `${m.last}-01`, USERS.admin]);
+  try { assert.deepEqual([await all(), await months(x)], [[earlier, own, NOTHING], [[m.last, m.now], [], []]]); }
+  finally { await query("DELETE FROM month_closes WHERE org_id=$1", [ORG_ID]); }
+  assert.deepEqual([await issue(x.owner, m.last), await issue(x.owner, m.now), await issue(x.owner, m.next)], [earlier, own, NOTHING]);
+  const { x: y } = await home(); assert.deepEqual([await issue(y.owner, m.now), await issue(y.owner, m.last), await issue(y.owner, m.next)], [own, earlier, NOTHING]);
+});
+test("rent of an earlier month without a report, taken out today: nothing comes off before that report has counted it (AC12)", async () => {
+  for (const first of ["last", "now"] as const) {
+    const { x, s, rent } = await sentHome({ deposit: 15000 }); await topUp(x, 5000, `${m.last}-28`); await s.correct(() => s.change(rent, null));
+    const earlier: Figures = [5000, 0, 500, 0, 4500], own: Figures = [0, 1200, 0, 0, 1200];
+    assert.deepEqual([await shows(x.owner, m.last), await shows(x.owner, m.now), await openRent(x)], [earlier, own, []], first);
+    const made = { [first]: await issue(x.owner, m[first]) }, other = first === "last" ? "now" : "last"; made[other] = await issue(x.owner, m[other]);
+    assert.deepEqual([made.last, made.now, await openRent(x)], [earlier, own, [[x.owner, 5000, 4500]]], first);
+    await neighbour(x, 20000); assert.deepEqual([await issue(x.owner, m.next), await openRent(x)], [[15000, 0, 1500, 0, 13500], []], first);
+  }
+});
+
 test("case 3b, then money for the rest: electricity after the rent, the company's repair last and nowhere", async () => {
   const { x } = await sentHome({ deposit: 15000 }); await issue(x.owner, m.now);
   await topUp(x, 5000, m.today); await topUp(x, 1000, m.today); await topUp(x, 3200, m.today);
