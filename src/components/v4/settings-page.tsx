@@ -28,7 +28,7 @@ async function consentRead(session: Session) {
 }
 
 export async function SettingsV4Page({ session, query, mail, ...rest }: {
-  session: Session; query: SettingsQueryV4; mail: SettingsDataV4["mail"]; more: { retention: boolean; platform: boolean }; planNow: boolean; plan: ReactNode; notice: ReactNode; trial: ReactNode;
+  session: Session; query: SettingsQueryV4; mail: SettingsDataV4["mail"]; more: { retention: boolean; platform: boolean }; plan: ReactNode; notice: ReactNode; trial: ReactNode;
 }) {
   const payee = await part("b4_settings_payee", () => payeeRead(session)), view = await ownerViewRead(session), consents = await part("b4_settings_consent", () => consentRead(session));
   return <SettingsV4 locale={session.locale} query={query} data={{ payee, mail, view, consents }} {...rest} />;

@@ -18,7 +18,7 @@ const payee: PayeeV4 = { country: "TW", accounts: [account("a"), ownerAccount], 
 const base: SettingsDataV4 = { payee, mail: { contactEmail: "service@example.com", contactPhone: "0900-000-001" }, view: { state: "ready", privacy: { showName: true, showPhone: false }, company: { name: "安禾租賃管理", taxId: "00000000" } },
   consents: [{ doc_type: "privacy", version: "v1", consented_at: "2026-12-22T01:10:00Z", consenter: "陳安禾" }] };
 const show = (query: SettingsQueryV4 = {}, data: Partial<SettingsDataV4> = {}, retention = true) => renderToStaticMarkup(<AppRouterContext.Provider value={router}><LocaleProvider locale="zh-TW">
-  <SettingsV4 locale="zh-TW" query={query} data={{ ...base, ...data }} more={{ retention, platform: false }} planNow plan={null} notice={null} trial={null} /></LocaleProvider></AppRouterContext.Provider>);
+  <SettingsV4 locale="zh-TW" query={query} data={{ ...base, ...data }} more={{ retention, platform: false }} plan={null} notice={null} trial={null} /></LocaleProvider></AppRouterContext.Provider>);
 
 test("Brand 4.0 規則與資料：匯款資訊在最前面，表單按了才打開，頁面上不放整份租約清單", () => {
   const page = show(), order = ["匯款資訊", "租客提醒", "屋主看得到什麼", "公司資料", "合規同意紀錄", "身分證件照片保存期限", "法規檢查說明"].map(text => page.indexOf(text));
@@ -80,4 +80,9 @@ test("Brand 4.0 規則與資料、無法查看：權限檢查後才讀開關，�
   assert.match(renderToStaticMarkup(<NoPermissionV4 locale="zh-TW" homeHref="/m/tickets" />), /<h1[^>]*>你無法查看此頁<\/h1>\s*<p>[^<]+<\/p><a class="b4-btn" href="\/m\/tickets">/);
   const page = readFileSync("src/components/v4/settings-page.tsx", "utf8");
   assert.match(page, /startsWith\("NEXT_"\)\) throw error/, "a redirect is not a failed part");
+});
+test("MGT-159-AC7 Brand 4.0: a partner sees no plan and no price, and closing a panel keeps the place in the list", () => {
+  assert.doesNotMatch(show(), /方案|settings-plan|免費/);
+  const sheet = readFileSync("src/components/v4/sheet.tsx", "utf8");
+  assert.match(sheet, /router\.push\(back, \{ scroll: false \}\)/); assert.match(sheet, /href=\{back\} scroll=\{false\}/);
 });

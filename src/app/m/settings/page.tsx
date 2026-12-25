@@ -48,7 +48,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
     const usage = interimOn || trial ? <UsageCard locale={session.locale} plan={tier === "standard" || tier === "pro" || tier === "free" ? tier : "free"} units={await countActiveUnits(session.liveOrgId)} offer={trial?.offer}
       trial={trial?.plan.kind === "trial" && trial.plan.trial ? { plan: trial.plan.trial.plan, endsOn: formatTrialDate(trial.plan.trial.endsAt), daysLeft: trial.daysLeft! } : null} /> : null;
     return <Suspense fallback={<SettingsLoadingV4 locale={session.locale} />}><SettingsV4Page session={session} query={query} mail={mail} plan={usage}
-      more={{ retention: session.role === "admin", platform: isPlatformAdmin(session.email) }} planNow={!usage && !gate.redirectTo && session.environment !== "sandbox"}
+      more={{ retention: session.role === "admin", platform: isPlatformAdmin(session.email) }}
       notice={<><ErrorBanner t={t} error={query.error === "errors.email" ? undefined : query.error} />{!gate.redirectTo && session.environment === "sandbox" ? <p className="b4-note warn" data-testid="sandbox-plan">{t("i_sandbox_plan")}</p> : null}</>}
       trial={confirmPlan ? <TrialConfirm locale={session.locale} plan={confirmPlan} endsOn={formatTrialDate(previewTrialEnd(confirmPlan, new Date()))} /> : null} /></Suspense>;
   }

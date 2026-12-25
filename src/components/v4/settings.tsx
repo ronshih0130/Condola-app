@@ -55,9 +55,9 @@ export function SettingsLoadingV4({ locale }: { locale: Locale }) {
 }
 
 /** Brand 4.0 規則與資料 (hub wave6 `s-set*`): where the rent goes comes first. A form opens in a panel with its own address. */
-export function SettingsV4({ locale, data, query, more, planNow, plan, notice, trial }: {
+export function SettingsV4({ locale, data, query, more, plan, notice, trial }: {
   locale: Locale; data: SettingsDataV4; query: SettingsQueryV4; /** The administrator's own line about identity photos. */ more: { retention: boolean; platform: boolean };
-  /** Today's sentence about the partner's free plan; otherwise `plan` is today's plan card. */ planNow: boolean; plan: ReactNode; notice: ReactNode; trial: ReactNode;
+  /** Today's plan card of a company that signed up itself; a partner sees no plan and no price (MGT-159-AC7). */ plan: ReactNode; notice: ReactNode; trial: ReactNode;
 }) {
   const t = makeT(locale), c = brandV4SettingsCopy(locale), s = payeeStrings(locale), v = brandV3OwnViewCopy(locale), p = partnerConsentCopy(locale), { payee, mail, view, consents } = data;
   const known = payee && payee !== "failed" ? payee : null;
@@ -96,8 +96,7 @@ export function SettingsV4({ locale, data, query, more, planNow, plan, notice, t
         {view.state === "ready" ? <><p className="b4-m">{v.description}</p><OwnerViewV4 locale={locale} privacy={view.privacy} /></> : <Failed locale={locale} />}</section>}
       <section aria-labelledby="set-company"><Head id="set-company" title={c.company} />
         <dl className="b4-facts">{view.state === "ready" && view.company.name ? <div><dt>{c.name}</dt><dd>{view.company.name}</dd></div> : null}
-          {view.state === "ready" && view.company.taxId ? <div><dt>{c.taxId}</dt><dd className="num">{view.company.taxId}</dd></div> : null}
-          {planNow ? <div data-testid="settings-plan"><dt>{c.plan}</dt><dd>{c.planNow}</dd></div> : null}</dl>
+          {view.state === "ready" && view.company.taxId ? <div><dt>{c.taxId}</dt><dd className="num">{view.company.taxId}</dd></div> : null}</dl>
         {plan}{more.platform ? <p><Link className="b4-lk" href="/m/admin">{t("i_admin_title")}</Link></p> : null}
       </section>
       <ul className="b4-list b4-set-more">
