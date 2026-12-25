@@ -42,7 +42,7 @@ const markup = `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
 // Brand 3.0 slim list (public/brand/v3/ops-list.css, what brand_v3 orgs such as staging Org1 see).
 const v3Css = tokens + readFileSync(new URL("../../public/brand/v3/ops-list.css", import.meta.url), "utf8");
 const v3Row = (id: string, name: string) => `<tr data-testid="property-row"><td><a data-row-link="" class="v3-ops-row-link" href="/m/properties/${id}"><strong>${name}</strong><span>Address</span></a></td>
-  <td data-label="狀態"><span class="v3-ops-badges">招租中</span></td><td><a class="btn v3-ops-action" href="/m/properties/${id}/view">查看</a></td></tr>`;
+  <td data-label="狀態"><span class="v3-ops-badges">待出租</span></td><td><a class="btn v3-ops-action" href="/m/properties/${id}/view">查看</a></td></tr>`;
 const v3Markup = `<!doctype html><html lang="zh-Hant" data-brand="v2" data-brand-v3><head><meta charset="utf-8">
   <style>${v3Css}</style></head><body><main class="main" style="position:relative"><section class="v3-ops" data-testid="v3-property-list"><h1>物件</h1>
   <header class="v3-ops-head"><p class="v3-ops-lead">2 間</p><nav class="v3-ops-actions"><a class="btn txt" href="/m/archive">封存</a>

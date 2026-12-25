@@ -1,6 +1,7 @@
 import { daysBetween } from "@/lib/b071-renewal-ui";
 import type { Locale } from "@/i18n";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
+import { centerCopy } from "@/i18n/lanes/notification-center";
 import { propertyCopy } from "@/i18n/lanes/brand-v3-property";
 import { mgt172Copy } from "@/i18n/lanes/brand-v3-mgt172";
 import { mgt173Copy } from "@/i18n/lanes/brand-v3-mgt173";
@@ -18,6 +19,8 @@ import type { TodoRow } from "./property-todos";
 export type RoomKind = "overdue" | "reported" | "vacant" | "";
 export type RoomCell = {
   id: string; no: string; name: string; word: string; tone: "danger" | "warn" | "ok" | "mute";
+  /** MGT-231: a free room whose former tenant's bill still waits; the filters count it like the summary does. */
+  owed?: "overdue" | "reported";
   kind: RoomKind; ending: boolean; end: string; amount: string; href?: string; unit: string; floor: number | null;
 };
 export type Floor = { n: number; label: string; ids: string[] };
@@ -38,18 +41,19 @@ export function roomCells(rows: PropertyRoom[], rooms: Mgt172Rooms, { locale, to
   return rows.flatMap(row => {
     const room = rooms.rows.find(item => item.id === row.id);
     if (!room) return [];
-    const bill = rooms.money && row.leaseStatus === "active" ? room.rent?.status : null;
-    const unit = displaySampleName(row.unitLabel.trim()), vacant = !row.leaseStatus && !room.invite;
+    const month = rooms.money && row.leaseStatus === "active" ? room.rent?.status : null, bill = row.tenantLeft ? null : month;
+    const unit = displaySampleName(row.unitLabel.trim()), vacant = row.tenantLeft || (!row.leaseStatus && !room.invite);
     const floor = readFloor(row.floor);
     return [{
       id: row.id, unit, floor,
       no: twice && row.kind === "room" && unit ? `${unit} ${label(row)}` : label(row),
-      name: displaySampleName(room.invite?.name ?? room.personName ?? ""),
+      name: row.tenantLeft ? "" : displaySampleName(room.invite?.name ?? room.personName ?? ""),
       word: bill && bill !== "stopped" ? m[bill] : mgt172RoomStatus(room, locale).status,
       tone: bill === "overdue" ? "danger" : bill === "reported" || (!row.leaseStatus && room.invite?.state === "joined") ? "warn" : bill === "paid" ? "ok" : "mute",
       kind: bill === "overdue" || bill === "reported" ? bill : vacant ? "vacant" : "",
-      ending: row.leaseStatus === "active" && !!row.endDate && daysBetween(today, row.endDate) >= 0 && daysBetween(today, row.endDate) <= 60,
-      end: room.leaseId && room.endDate ? listDate(room.endDate, room.endDate, true) : "",
+      ...(row.tenantLeft && (month === "overdue" || month === "reported") ? { owed: month } : {}),
+      ending: row.leaseStatus === "active" && !row.tenantLeft && !!row.endDate && daysBetween(today, row.endDate) >= 0 && daysBetween(today, row.endDate) <= 60,
+      end: room.leaseId && room.endDate && !row.tenantLeft ? listDate(room.endDate, room.endDate, true) : "",
       amount: room.rent ? moneyLabel(room.rent.amount, room.rent.currency, locale) : "",
       href: hrefs?.[row.id],
     }];
@@ -68,7 +72,7 @@ export type TodoWords = Record<"confirm" | "record" | "create" | "room" | "lease
 export function todoRows(todos: RoomUrgency[], cells: RoomCell[], rooms: Mgt172Rooms, words: TodoWords, locale: Locale): TodoRow[] {
   const sentences = mgt173Copy(locale);
   return urgentList(cells.map(cell => ({ id: cell.id, label: cell.no })), todos).map(item => {
-    const cell = cells.find(entry => entry.id === item.roomId)!, invite = rooms.rows.find(row => row.id === item.roomId)?.invite;
+    const cell = cells.find(entry => entry.id === item.roomId)!, known = rooms.rows.find(row => row.id === item.roomId), invite = known?.invite;
     const money = item.kind === "overdue" || item.kind === "reported";
     const room = cell.href ? { label: words.room, href: cell.href } : undefined;
     const action = item.kind === "reported" && item.href ? { label: words.confirm, href: item.href }
@@ -78,7 +82,8 @@ export function todoRows(todos: RoomUrgency[], cells: RoomCell[], rooms: Mgt172R
     return {
       key: `${item.kind}-${item.roomId}`, roomId: item.roomId, tone: item.tone,
       text: sentences[item.kind].replace("{月}", rooms.month ?? "—").replace("{date}", item.date ?? "").replace("{房間}", () => cell.no),
-      detail: [cell.name, money ? cell.amount : ""].filter(Boolean).join(locale === "en" ? ", " : "，"),
+      // Money still owed names who owes it, also after the tenant has left.
+      detail: [cell.name || displaySampleName(known?.personName ?? ""), money ? cell.amount : ""].filter(Boolean).join(locale === "en" ? ", " : "，"),
       action: action && { ...action, about: `${action.label}${locale === "en" ? ", " : "，"}${cell.no}` },
     };
   });
@@ -92,7 +97,9 @@ export function roomPanels(property: string, rows: PropertyRoom[], cells: RoomCe
   return Object.fromEntries(cells.flatMap(cell => {
     const room = rooms.rows.find(item => item.id === cell.id)!, row = rows.find(item => item.id === cell.id)!;
     if (!cell.href) return [];
-    const bill = rooms.money && row.leaseStatus === "active" && room.rent?.status !== "stopped" ? room.rent?.status : null;
+    const bill = rooms.money && row.leaseStatus === "active" && !row.tenantLeft && room.rent?.status !== "stopped" ? room.rent?.status : null;
+    // The room is free, and its former tenant's bill still waits: the panel says both.
+    const owed: [string, string][] = cell.owed ? [[month, m[cell.owed]]] : [];
     const lease = rooms.manage && room.leaseId ? `/m/leases/${encodeURIComponent(room.leaseId)}` : undefined;
     const create = rooms.manage && !row.leaseStatus ? { label: words.create, href: `/m/leases/new?roomId=${encodeURIComponent(cell.id)}${room.invite ? `&tenantId=${encodeURIComponent(room.invite.contactId)}` : ""}` } : undefined;
     // The room's own first thing to do; 「看房間」 would only point back here.
@@ -101,9 +108,10 @@ export function roomPanels(property: string, rows: PropertyRoom[], cells: RoomCe
     return [[cell.id, {
       title: [property, cell.no].filter(Boolean).join(" "),
       say: bill ? `${month}${locale === "en" ? ": " : ""}${m[bill]}`
-        : row.leaseStatus ? cell.word : roomLine1({ kind: row.kind, place: cell.no, lease: null, invite: room.invite, today: "", locale }) ?? cell.word,
+        : rooms.moneyUnread && row.leaseStatus === "active" && !row.tenantLeft && room.rent?.status !== "stopped" ? centerCopy(locale).unknown
+        : row.leaseStatus && !row.tenantLeft ? cell.word : roomLine1({ kind: row.kind, place: cell.no, lease: null, invite: room.invite, today: "", locale }) ?? cell.word,
       tone: cell.tone === "mute" ? undefined : cell.tone,
-      facts: [...(cell.name ? [[words.tenant, cell.name]] : []), ...(rooms.money ? [[words.rent, cell.amount || words.empty]] : []), ...(cell.end ? [[words.due, cell.end]] : [])] as [string, string][],
+      facts: [...(cell.name ? [[words.tenant, cell.name]] : []), ...(rooms.money ? [[words.rent, cell.amount || words.empty]] : []), ...(cell.end ? [[words.due, cell.end]] : []), ...owed] as [string, string][],
       main, invite: rooms.manage && room.inviteAvailable ? { targetId: cell.id, place: room.place, callingCode: room.callingCode } : undefined,
       links: [lease && lease !== main?.href ? { label: words.lease, href: lease } : undefined, create && create.href !== main?.href ? create : undefined,
         rooms.manage && room.tenantHref ? { label: words.tenant, href: room.tenantHref } : undefined, { label: words.room, href: cell.href }].filter(link => !!link),
