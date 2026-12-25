@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { makeT, type Locale } from "../i18n";
 import { signedHomeCopy3, signerCopy3 as c } from "../i18n/lanes/brand-v3-signer";
 import { esignCopy } from "../i18n/lanes/brand-v3-esign";
+import { tooOldText } from "../i18n/lanes/esign";
 import { canResend3, resendSeconds3, signerState3, signerCanAct3, signerHasFrame3, signingDate3, type SignerView3 } from "../lib/esign-signer-v3";
 import type { Stroke } from "../server/esign/rules";
 import EsignSignatureCanvas from "./esign-signature-canvas";
@@ -19,7 +20,8 @@ export type SignerActions3 = {
 };
 
 /** R14-SIGN-T: same four steps for TEN-60, OWN-37 and the company signer in the staff app (MGT-158-AC6). No client-provided identity/role or step override. */
-export function SignerV3({ view, party, actions }: { view: SignerView3; party: "t" | "o" | "m"; actions: SignerActions3 }) {
+export function SignerV3({ view, party, actions, paper = false }: { view: SignerView3; party: "t" | "o" | "m"; actions: SignerActions3;
+  /** The company can still take a paper contract instead, once it has cancelled this signing. */ paper?: boolean }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false), [refreshing, startRefresh] = useTransition();
   const lock = useRef(false);
@@ -134,7 +136,8 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
         {state === "document" ? <p>{c.document(view.company)}</p> : null}
         {state === "review" ? <>
           <EsignReview caseId={view.caseId} versionId={view.versionId} pages={view.pages} locale="zh-TW"
-            presentation={{ label: c.review, read: c.pages(view.pages), next: c.next, buttonClassName: "btn pri block",
+            tooOld={tooOldText("zh-TW", party === "m" ? null : view.company, paper)}
+            presentation={{ label: c.review, read: c.pages(view.pages), next: c.next, buttonClassName: "btn pri block", toolClassName: "btn sec",
               page: c.page, loadError: c.readFailed, retry: c.retry, download: <a className="btn sec" href={url} target="_blank" rel="noreferrer">{c.pdf}</a> }} onReview={(form) => send("review", form)} />
         </> : null}
         {state === "signature" ? <EsignSignatureCanvas disabled={pending} presentation={{ help: c.draw, instructions: c.immutable, clear: c.clear, submit: c.sign, submitting: c.sign,

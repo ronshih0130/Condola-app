@@ -1,5 +1,5 @@
 import { logServerError } from "../server/errors";
-import React from "react";
+import React, { cache } from "react";
 import type { Session } from "../server/types";
 import Link from "./link";
 import { signerCanAct3, signerState3, type SignerView3 } from "../lib/esign-signer-v3";
@@ -26,8 +26,14 @@ export function SignerStyle3() {
   // eslint-disable-next-line @next/next/no-css-tags -- only rendered for the gated 3.0 signer slice
   return <link rel="stylesheet" href="/brand/v3/signer.css" />;
 }
-export function SignerRoute3({ view, party }: { view: SignerView3; party: "t" | "o" | "m" }) {
-  return <><SignerStyle3 /><SignerV3 key={view.versionId} view={view} party={party} actions={{ email: actionEsignEmail3, step: actionEsignStep3, sign: actionEsignSign3 }} /></>;
+/** Whether this company takes paper contracts; an open signing is cancelled first. Asked once per page: SignerPaper3 needs it before
+ * the signing is read, so the reading step gets the same answer. */
+export const signerPaperOpen3 = cache(async (orgId: string): Promise<boolean> => {
+  try { return await (await import("../server/paper-contract-v3")).paperContractAvailableFor({ orgId }); }
+  catch (error) { logServerError("esign.signer.optional-files", error); return false; }
+});
+export function SignerRoute3({ view, party, paper }: { view: SignerView3; party: "t" | "o" | "m"; paper?: boolean }) {
+  return <><SignerStyle3 /><SignerV3 key={view.versionId} view={view} party={party} paper={paper} actions={{ email: actionEsignEmail3, step: actionEsignStep3, sign: actionEsignSign3 }} /></>;
 }
 export async function SigningHome3({ session, leaseId }: { session: Session; leaseId?: string }) {
   const tasks = await signerTasksUI3(session, leaseId);
@@ -46,8 +52,8 @@ export async function TenantSigningHome3(session: Session, leaseId: string): Pro
 /** TEN-60-AC4/AC9 and OWN-37-AC2: the S3b reader omits voided files; no local history fallback. */
 export async function SignerPaper3({ session, leaseId }: { session: Session; leaseId: string }) {
   try {
-    const { paperContractAvailableFor, paperContractView3 } = await import("../server/paper-contract-v3");
-    if (!(await paperContractAvailableFor(session))) return null;
+    if (!(await signerPaperOpen3(session.orgId))) return null;
+    const { paperContractView3 } = await import("../server/paper-contract-v3");
     const view = await paperContractView3(session, leaseId);
     return view?.contract ? <SignerPaperFiles3 view={view} leaseId={leaseId} /> : null;
   } catch (error) { logServerError("esign.signer.optional-files", error); return null; }

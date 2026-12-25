@@ -387,7 +387,7 @@ test("S8 / OWN-37: optional RO-UNIT read errors hide the row; signed owner has n
 test("S5: approved PDF page indicator, read error and frame element order", () => {
   const presentation = elements(tree({ status: "pending_review" }, [])).find(n => n.props.onReview)!.props.presentation;
   for (const failed of [false, true]) {
-    const values = [["blob:synthetic"], failed, new Set([0]), true, 0];
+    const values = [1, failed ? "failed" : "", { 0: 1.4 }, true, 0, 0];
     const pdf = compile("src/components/esign-review.tsx", {
       "@/server/esign/actions": {}, react: { ...React, useState: () => [values.shift(), () => {}], useRef: () => ({ current: null }), useEffect() {} },
     });

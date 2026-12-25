@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { actionEsignCreate, actionEsignStep } from "@/server/esign/actions";
 import type { LeaseView, VersionView } from "@/server/esign/flow";
 import { esignCopy } from "@/server/esign/copy";
-import { esignUi } from "@/i18n/lanes/esign";
+import { esignUi, tooOldText } from "@/i18n/lanes/esign";
 import { EsignReview } from "./esign-review";
 import { EsignSign } from "./esign-sign";
 import { EsignNotice } from "./esign-notice";
@@ -67,7 +67,7 @@ export function EsignSection({ view, locale }: { view: LeaseView; locale: "zh-TW
             </>}
           </> : null}
           {v.own.identityLabel ? <p>{v.own.identityLabel}</p> : null}
-          {v.own.status === "pending_review" ? <EsignReview key={v.id} caseId={v.caseId} versionId={v.id} pages={v.pages} locale={locale} /> : null}
+          {v.own.status === "pending_review" ? <EsignReview key={v.id} caseId={v.caseId} versionId={v.id} pages={v.pages} locale={locale} tooOld={tooOldText(locale, view.company)} /> : null}
           {v.own.documentCheckPending ? <p>{c.pendingDocument}</p> : null}
           {v.own.status === "pending_signature" && !v.own.documentCheckPending ?
             <EsignSign caseId={v.caseId} versionId={v.id} digest={v.digest} locale={locale} /> : null}

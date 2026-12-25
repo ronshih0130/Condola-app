@@ -6,7 +6,8 @@ import { brandRoot } from "../../lib/brand-root";
 import { launchMountedBrowser } from "../mounted-browser";
 
 // MGT-158-AC6 mounted: the real signer component as the staff page renders it (party "m"), in the real staff shell with the
-// real 3.0 styles, at phone and desktop width. Only the server actions, the PDF response and the Next router are stubs;
+// real 3.0 styles, at phone and desktop width. Only the server actions, the PDF response, the drawing of its pages
+// (contract-pages-mounted.test.tsx has the real one) and the Next router are stubs;
 // the stub "server" moves the persisted state, and router.refresh re-reads it, as in the app.
 const source = `
   import React from "react";
@@ -15,8 +16,6 @@ const source = `
   import { ManagerShellV3 } from "./src/components/v3/shell/manager-shell";
   import { areasFor, tabsFor } from "./src/server/nav-v3";
   window.calls = [];
-  // A headless browser has no PDF viewer, so a frame would never load: show the fetched page as a blank document instead.
-  URL.createObjectURL = blob => { window.pages = (window.pages ?? 0) + (blob.type === "application/pdf" ? 1 : 0); return "/page.html"; };
   let view = { caseId: "case", versionId: "version", leaseId: "lease", company: "安居物業", timezone: "Asia/Taipei", place: "信義路 2 樓",
     maskedEmail: "c***@example.com", versionStatus: "sent", digest: "digest", status: "pending_consent", identityMethods: ["email"],
     signBy: "2026-12-01T16:00:00.000Z", halted: null, expired: false, pages: window.onePage ? 1 : 2, secondsUntilResend: 0, resendsLeftToday: 5, documentCheckPending: false,
@@ -53,6 +52,14 @@ test("the company signer completes the four steps at 390 px and on a desktop", {
       b.onLoad({ filter: /^next\/link$/, namespace: "stub" }, () => ({ loader: "jsx", resolveDir: process.cwd(),
         contents: "import React from 'react'; export const useLinkStatus = () => ({ pending: false }); export default function Link({ href, prefetch, children, ...rest }) { return <a href={href} {...rest}>{children}</a>; }" }));
       b.onLoad({ filter: /^chrome$/, namespace: "stub" }, () => ({ loader: "js", contents: "export const LocaleLinks = () => null, SignOutButton = () => null, ResetButton = () => null;" }));
+      b.onResolve({ filter: /lib\/contract-pages$/ }, () => ({ path: "drawing", namespace: "stub" }));
+      // A drawn page is 440 px high here, so that one page fits the box and two do not. window.held keeps it waiting.
+      b.onLoad({ filter: /^drawing$/, namespace: "stub" }, () => ({ loader: "js", contents: `
+        export const release = canvas => canvas.remove(), browserCannotDraw = async () => false;
+        export const openPageDrawer = async () => ({ close() {}, async draw(file, width) {
+          if (new TextDecoder().decode(file.slice(0, 5)) !== "%PDF-") throw new Error("Not a PDF");
+          await window.held; window.pages = (window.pages ?? 0) + 1;
+          return Object.assign(document.createElement("canvas"), { width, height: 440 }); } });` }));
       b.onLoad({ filter: /^actions$/, namespace: "stub" }, () => ({ contents: "export const actionEsignStep = () => { throw new Error('real action used'); };", loader: "js" }));
     } }],
   });
@@ -69,7 +76,7 @@ test("the company signer completes the four steps at 390 px and on a desktop", {
     await page.route("**/*", route => { const url = new URL(route.request().url());
       return url.pathname === "/api/esign/case/version" ? route.fulfill({ contentType: "application/pdf", body: pdf })
         : url.pathname === "/m/leases/lease/esign" ? route.fulfill({ contentType: "text/html", body: `<!doctype html><html lang="zh-TW" data-brand="v2" data-brand-v3><meta name="viewport" content="width=device-width"><style>${css}</style><body><div id="root"></div></body></html>` })
-        : url.pathname === "/page.html" ? route.fulfill({ contentType: "text/html", body: "<!doctype html><p>1</p>" }) : route.abort(); });
+        : route.abort(); });
     await page.addInitScript(one => { (window as unknown as { onePage: boolean }).onePage = one; }, onePage);
     await page.goto("http://127.0.0.1/m/leases/lease/esign");
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
@@ -93,7 +100,7 @@ test("the company signer completes the four steps at 390 px and on a desktop", {
     const read = await frame(3, "閱讀租約內容", "已閱讀，下一步");
     assert.equal(await read.isDisabled(), true, "not before the last page");
     const region = page.locator('[aria-label="閱讀租約內容"]');
-    await region.locator("iframe").last().waitFor();
+    await region.locator("canvas").last().waitFor();
     await page.waitForFunction(() => { const el = document.querySelector('[aria-label="閱讀租約內容"]')!; el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll"));
       return !document.querySelector<HTMLButtonElement>(".btn.pri")!.disabled; }, undefined, { polling: 100 });
     assert.ok(await page.evaluate(() => (window as unknown as { pages: number }).pages > 0), "the lease file was fetched");
@@ -125,7 +132,7 @@ test("the company signer completes the four steps at 390 px and on a desktop", {
     return { page, errors, region: page.locator('[aria-label="閱讀租約內容"]'), next: page.getByRole("button", { name: "已閱讀，下一步" }),
       confirm: async () => { await page.getByLabel("驗證碼").fill("123456"); await page.getByRole("button", { name: "確認" }).click(); } };
   };
-  const loaded = (page: Awaited<ReturnType<typeof open>>["page"]) => page.frameLocator('[aria-label="閱讀租約內容"] iframe').getByText("1", { exact: true }).waitFor();
+  const loaded = (page: Awaited<ReturnType<typeof open>>["page"]) => page.locator('[aria-label="閱讀租約內容"] canvas').waitFor();
   for (const [name, viewport] of [["phone", { width: 390, height: 844 }], ["desktop", { width: 1280, height: 900 }]] as const) await t.test(`a contract of one page that fits, ${name}`, async () => {
     const { page, errors, region, next, confirm } = await toRead(viewport);
     await confirm(); await loaded(page);
@@ -134,14 +141,13 @@ test("the company signer completes the four steps at 390 px and on a desktop", {
     await page.getByRole("heading", { level: 1, name: "手寫簽名" }).waitFor();
     assert.deepEqual(errors, []); await page.close();
   });
-  await t.test("a page that is still loading is not read, though nothing needs scrolling", async () => {
+  await t.test("a page that is still being drawn is not read, though its place has been scrolled to the end", async () => {
     const { page, errors, region, next, confirm } = await toRead({ width: 390, height: 844 });
-    let show = () => {}; const held = new Promise<void>(resolve => { show = resolve; });
-    await page.route("**/page.html*", async route => { await held; await route.fallback(); });
-    await confirm(); await region.locator("iframe").waitFor(); await page.waitForTimeout(300);
-    assert.equal(await region.evaluate(el => el.scrollHeight > el.clientHeight), false, "nothing to scroll");
+    await page.evaluate(() => { const w = window as unknown as { held: Promise<void>; show: () => void }; w.held = new Promise(resolve => { w.show = resolve; }); });
+    await confirm(); await region.getByRole("img", { name: "第 1 頁" }).waitFor(); await page.waitForTimeout(300);
+    await region.evaluate(el => { el.scrollTop = el.scrollHeight; }); await page.waitForTimeout(100);
     assert.equal(await next.isDisabled(), true, "not before the page is there");
-    show();
+    await page.evaluate(() => (window as unknown as { show: () => void }).show());
     await next.click({ timeout: 5000 });
     await page.getByRole("heading", { level: 1, name: "手寫簽名" }).waitFor();
     assert.deepEqual(errors, []); await page.close();

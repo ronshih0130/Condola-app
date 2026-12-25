@@ -47,6 +47,12 @@
       "walk": true,
       "exclude": ["jpeg-js", "pngjs"],
       "why": "Browser conversion uses canvas encoders; jpeg-js and pngjs belong exclusively to formats-node.js."
+    },
+    {
+      "name": "pdfjs-dist",
+      "walk": false,
+      "exclude": [],
+      "why": "Draws the pages of a lease contract at the reading step of signing. Its optional canvas package is for Node only."
     }
   ],
   "embedded": [
@@ -72,6 +78,12 @@
       "package": "libheif-js",
       "file": "libheif-wasm/libheif-bundle.mjs",
       "publicDir": "vendor/libheif-js/{version}"
+    },
+    {
+      "package": "pdfjs-dist",
+      "file": "legacy/build/pdf.min.mjs",
+      "publicDir": "vendor/pdfjs-dist/{version}",
+      "also": ["legacy/build/pdf.worker.min.mjs", "LICENSE", "cmaps", "standard_fonts", "wasm", "iccs"]
     }
   ],
   "selfHostedReleaseAssets": [
@@ -212,6 +224,7 @@
   },
   "notInWebpackBundle": {
     "libheif-js": "Delivered as a separate, unmodified file.",
+    "pdfjs-dist": "Delivered as separate, unmodified files.",
     "libheif": "Embedded in the libheif-js WebAssembly module.",
     "libde265": "Embedded in the libheif-js WebAssembly module.",
     "tailwindcss": "Delivered as generated CSS."

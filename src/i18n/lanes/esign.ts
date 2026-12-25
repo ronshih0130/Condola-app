@@ -17,7 +17,9 @@ export const esignUi = {
     pending_consent: "待同意", pending_identity: "待 Email 身分確認步驟",
     pending_review: "待審閱", pending_signature: "待簽署",
     reason: "作廢原因", previous: "前版", emptySigners: "請先完成屋主與租客的入口帳號連結。",
-    requestFailed: "文件載入失敗，請重新載入。", read: "請逐頁閱讀並捲動至文末。",
+    requestFailed: "文件載入失敗，請重新載入。", read: "請逐頁閱讀並捲動至文末。", larger: "放大", smaller: "縮小",
+    tooOld: "此瀏覽器版本過舊，無法顯示租約內容。請更新系統，或改用其他手機或電腦登入，繼續簽署。",
+    tooOldHelp: "如需協助，請聯絡{company}。", tooOldPaper: "如無法改用其他裝置，請聯絡{company}，改為紙本簽約。",
   },
   en: {
     title: "Electronic signing", all: "All statuses", filter: "Filter signing progress", owner: "Owner", tenant: "Tenant", pdf: "Contract PDF (up to 7 MB, 100 pages)",
@@ -37,6 +39,14 @@ export const esignUi = {
     pending_consent: "Awaiting consent", pending_identity: "Awaiting Email identity confirmation step",
     pending_review: "Awaiting review", pending_signature: "Awaiting signature",
     reason: "Reason for voiding", previous: "Previous version", emptySigners: "Link the owner and tenant portal accounts first.",
-    requestFailed: "The document could not load. Reload to retry.", read: "Read each page and scroll to the end.",
+    requestFailed: "The document could not load. Reload to retry.", read: "Read each page and scroll to the end.", larger: "Zoom in", smaller: "Zoom out",
+    tooOld: "This browser is too old to show the lease. Update your device, or sign in on another phone or a computer to continue signing.",
+    tooOldHelp: "If you need help, contact {company}.", tooOldPaper: "If you can't use another device, contact {company} to sign on paper instead.",
   },
 } as const;
+
+/** For a browser that cannot show the contract at all. `company` is whom to ask; the company's own signer gets no such line. */
+export function tooOldText(locale: keyof typeof esignUi, company: string | null, paper = false): string {
+  const c = esignUi[locale];
+  return company === null ? c.tooOld : c.tooOld + (locale === "en" ? " " : "") + (paper ? c.tooOldPaper : c.tooOldHelp).replace("{company}", () => company);
+}
