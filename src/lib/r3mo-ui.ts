@@ -9,13 +9,13 @@ export function refundInAll(t:R3moView['totals']):bigint {
 }
 export type R3moRead = Awaited<ReturnType<typeof loadR3mo>>;
 export type EditableLine = { clientId:string; lineId?:string; category:string; amount:string; note:string|null; dirty:boolean; failed?:boolean; requestId?:string;
-  /** The registered electricity this line belongs to. */ registrationId?:string };
+  /** The registered electricity this line belongs to. */ registrationId?:string; /** The bill this line settles. */ invoiceId?:string };
 export function decimal(minor:string, unit:number) {
   const padded=minor.padStart(unit+1,'0');
   return unit ? `${padded.slice(0,-unit)}.${padded.slice(-unit)}` : padded;
 }
 export function editableLines(view:R3moView):EditableLine[] {
-  return view.lines.map(l=>({clientId:l.lineId,lineId:l.lineId,category:l.category,amount:decimal(l.amountMinor,Number(view.minorUnit)),note:l.note,dirty:false,...(l.sourceElectricityRegistrationId?{registrationId:l.sourceElectricityRegistrationId}:{})}));
+  return view.lines.map(l=>({clientId:l.lineId,lineId:l.lineId,category:l.category,amount:decimal(l.amountMinor,Number(view.minorUnit)),note:l.note,dirty:false,...(l.sourceElectricityRegistrationId?{registrationId:l.sourceElectricityRegistrationId}:{}),...(l.sourceInvoiceId?{invoiceId:l.sourceInvoiceId}:{})}));
 }
 export function message(m:R3moMessage) {
   return Object.entries(m.params??{}).reduce((s,[k,v])=>s.replace(`{${k}}`,String(v)),R3MO_COPY[m.key] as string);

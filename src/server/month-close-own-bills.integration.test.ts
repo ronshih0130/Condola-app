@@ -168,7 +168,8 @@ test("ten times the leases, ten times the rows: right after an import and with s
       // Each payment of the month is asked for twice, by its own rule and by the rule of its share.
       assert.ok(large[kind].contacts <= (kind === "totals" ? 2 * 600 * 600 : 600) + 600, `${kind}, ${about}: ${large[kind].contacts} contacts with 600 leases`);
     }
-    for (const [i, size] of SIZES.entries()) { const open = about.startsWith("with statistics, nine"), x = [small, large][i]; assert.deepEqual(x.totals.answer, { currency: "TWD", billed: String(size * 1200000), confirmed: String(size * 1200000), open: "0", issues: [] }); assert.deepEqual([x.state.answer.earlier, x.first.answer.month], open ? [null, "2026-03"] : ["2025-06", "2025-06"], about); }
+    // Spec-Change: MGT-157-AC9, the statement also answers what was taken from the deposit; here nothing was.
+    for (const [i, size] of SIZES.entries()) { const open = about.startsWith("with statistics, nine"), x = [small, large][i]; assert.deepEqual(x.totals.answer, { currency: "TWD", billed: String(size * 1200000), confirmed: String(size * 1200000), deducted: "0", open: "0", issues: [] }); assert.deepEqual([x.state.answer.earlier, x.first.answer.month], open ? [null, "2026-03"] : ["2025-06", "2025-06"], about); }
   }
 });
 
@@ -299,13 +300,15 @@ test("random companies: the same money to the cent, the same open month and the 
       met.bills += Number(checks.totals!.length > 0); met.currencies += Number(checks.totals!.length > 1); met.issues += Number(checks.totals!.some((x) => x.issues.length > 0)); met[checks.earlier ? "earlier" : "no earlier"]++; met["can be closed"] += Number(closeStatus(checks).enabled);
     }
     await sameClose(session, one(MONTHS), `${about}, closing`);
-    // Every company's rows, for the one that is asked.
+    // Every company's rows, for the one that is asked. Spec-Change: MGT-157-AC9, the statement now also answers what was taken from the deposit.
+    // No bill here has such a part: it has to be zero, and everything else is the same as before.
+    const answered = async (kind: Kind, sql: string, values: unknown[]) => (await ask(sql, values)).map(({ deducted, ...row }) => { assert.equal(deducted, kind === "totals" ? "0" : undefined, about); return row; });
     for (const month of MONTHS) for (const kind of ["totals", "state", "first"] as const) for (const on of kind === "totals" ? [false, true] : [false]) {
       const values = kind === "first" ? [session.orgId, `${month}-20T04:00:00.000Z`] : [session.orgId, `${month}-01`, ...(kind === "totals" ? [on] : [])], old = await ask(MONTH_CLOSE_BEFORE[kind], values);
-      assert.deepEqual(await ask(now[kind], values), old, `${about}, ${kind}, ${month}, ${on}, as the owner of the tables`);
+      assert.deepEqual(await answered(kind, now[kind], values), old, `${about}, ${kind}, ${month}, ${on}, as the owner of the tables`);
       for (const [name, [kinds, what, to]] of Object.entries(WRONG)) if (kinds.includes(kind) && told.get(name)! < 4) {
         const wrong = now[kind].replaceAll(what, to); assert.notEqual(wrong, now[kind], `${name}: nothing to change in ${kind}`);
-        if (!isDeepStrictEqual(await ask(wrong, values), old)) told.set(name, told.get(name)! + 1);
+        if (!isDeepStrictEqual(await answered(kind, wrong, values), old)) told.set(name, told.get(name)! + 1);
       }
     }
   }
