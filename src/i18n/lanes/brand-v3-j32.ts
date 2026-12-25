@@ -46,6 +46,9 @@ const zh = {
   depositNote: "押金只列在第一期帳單。",
   roundNote: "金額四捨五入到元。",
   collapse: "收起", notMade: "{n} 份未產生", madeAndLeft: "合計 {n} 份",
+  // MGT-170-AC8 (adopted 2026-12-24): 電費登記, a deduction of another amount than the registered one; the sentence after registering.
+  deductedPart: "已用押金扣抵 {amount}",
+  registered: { bill: "電費已登記，會列入租客的下一張帳單。", settlement: "電費已登記。租客已登記搬離，請在退租結算處理此筆電費。" },
   // Planner refusals without an existing B-008 string (hub c6353784 MGT-169-AC6 amended items 1–8).
   reasons: {
     end_unknown: "租約已結束，但未填寫結束日期。請先在租約補上。",
@@ -96,6 +99,8 @@ const en: typeof zh = {
   depositNote: "The security deposit is only on the first bill.",
   roundNote: "Amounts are rounded to the dollar.",
   collapse: "Close", notMade: "{n} not generated", madeAndLeft: "Total: {n}",
+  deductedPart: "{amount} taken from the security deposit",
+  registered: { bill: "Electricity recorded. It goes on the tenant's next bill.", settlement: "Electricity recorded. The tenant's move-out is recorded, so please handle this electricity in the move-out settlement." },
   reasons: {
     end_unknown: "The lease has ended but has no end date. Add it on the lease first.",
     move_out_unconfirmed: "The planned move-out date has passed and the move-out isn't confirmed. Confirm it on the lease first.",
