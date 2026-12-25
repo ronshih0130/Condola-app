@@ -286,3 +286,21 @@ test("MGT-198-AC7: the same Taipower bill once more: the warning comes before sa
   await amount.fill("1,200"); assert.equal(await said.count(), 0); await wrong.getByTestId("expense-save").click();
   await wrong.waitForFunction(() => (window as unknown as { saved: string[] }).saved.length === 1);
 } });
+
+test("修改支出: the form sends the figures it was opened with, and shows the present ones once they are others", { timeout: 120000 }, async t => {
+  const page = await mount(t, `import React from 'react'; import {createRoot} from 'react-dom/client';
+    import {ExpenseForm} from './src/components/expense-form';
+    window.saved=[];
+    const root=createRoot(document.getElementById('root'));
+    window.show=(amount,note)=>root.render(<ExpenseForm action={f=>{window.saved.push([f.get('seen'),f.get('amount'),f.get('note')])}} properties={[{id:'p',name:'測試物件'}]} units={[]} vendors={[]} categories={[{value:'repair',label:'維修'}]} lockFinancial={false} submitLabel="儲存" locale="zh-TW"
+      defaults={{id:'e',propertyId:'p',unitId:'',category:'repair',amount,incurredOn:'2026-12-22',vendorName:'',note}}/>);
+    window.show('1000','A');`);
+  const show = (amount: string, note: string) => page.evaluate(([a, n]) => (window as unknown as { show: (a: string, n: string) => void }).show(a, n), [amount, note]);
+  const saved = async (count: number) => { await page.waitForFunction(n => (window as unknown as { saved: unknown[] }).saved.length === n, count); return page.evaluate(() => (window as unknown as { saved: unknown[] }).saved.at(-1)); };
+  const amount = page.getByTestId("expense-amount"), note = page.getByTestId("expense-note");
+  await amount.fill("1200"); await note.fill("B");
+  await show("1000", "A"); assert.deepEqual([await amount.inputValue(), await note.inputValue()], ["1200", "B"], "nothing changed: what was typed stays");
+  await page.getByTestId("expense-save").click(); assert.deepEqual(await saved(1), ["p||repair|100000|2026-12-22", "1200", "B"]);
+  await show("1500", "A"); await page.waitForFunction(() => document.querySelector<HTMLInputElement>("[data-testid=expense-amount]")!.value === "1500");
+  await page.getByTestId("expense-save").click(); assert.deepEqual(await saved(2), ["p||repair|150000|2026-12-22", "1500", "A"]);
+});
