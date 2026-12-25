@@ -9,6 +9,7 @@ import { mgt226Copy } from "@/i18n/lanes/brand-v3-mgt226";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
 import { propertyCopy } from "@/i18n/lanes/brand-v3-property";
 import { brandV4PaymentListCopy } from "@/i18n/lanes/brand-v4-payment-list";
+import { brandV4TenantCopy } from "@/i18n/lanes/brand-v4-tenant";
 import { moneyLabel } from "@/server/format";
 import type { PaymentListPage, PaymentMark } from "@/server/payment-list-page";
 import { displaySampleName } from "@/server/sandbox-data";
@@ -30,7 +31,7 @@ export type PaymentListData = { state: "forbidden" } | { state: "failed"; here: 
 /** Brand 4.0 繳款紀錄 (hub wave6 `mo-list*`): today's rows, rights and actions, the reports that wait for you first. Rejecting is in the
  * confirmation panel and reversing in one of its own, so nothing on a row takes effect at once. */
 export function PaymentListV4({ data, locale, error, sameSaved, reverseAction }: { data: PaymentListData; locale: Locale; error?: string; sameSaved?: boolean; reverseAction: (form: FormData) => void | Promise<void> }) {
-  const t = makeT(locale), m = moneyPageCopy(locale), c = brandV4PaymentListCopy(locale), p = propertyCopy(locale), name = t("s_81c4aab");
+  const t = makeT(locale), m = moneyPageCopy(locale), c = brandV4PaymentListCopy(locale), p = propertyCopy(locale), words = brandV4TenantCopy(locale), name = t("s_81c4aab");
   const frame = (children: ReactNode, top: ReactNode = null) => <div className="b4"><div className="b4-region"><section className="b4-pays" data-testid="payment-list-v4" data-state={data.state}>
     <Link className="b4-back" href="/m/payments"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>{brandV3NavigationCopy(locale).money}</Link>
     {top}{children}</section></div></div>;
@@ -53,15 +54,16 @@ export function PaymentListV4({ data, locale, error, sameSaved, reverseAction }:
     return row.status === "confirmed" && data.canReverse ? <Link className="b4-lk" href={paymentListHref(here, row.id)} scroll={false} aria-label={`${t("i_reverse")} ${what}`} data-testid="reverse-payment">{t("i_reverse")}</Link> : null;
   };
   const paid = (row: Row) => listDate(row.paid_on, data.today);
+  const sent = (row: Row) => row.last5 ? words.last5.replace("{date}", paid(row)).replace("{last5}", row.last5) : words.transfer.replace("{date}", paid(row));
   const table = <div className="v3-wide-only"><table className="b4-tb b4-pays-tb" aria-label={name}>
-    <thead><tr>{[t("s_74f19b0"), t("i_paid_on"), t("i_last5"), t("i_amount_label"), t("i_status"), ""].map((label, n) => <th key={n} scope="col" className={n === 3 || n === 5 ? "r" : undefined}>{label}</th>)}</tr></thead>
+    <thead><tr>{[m.property, t("i_paid_on"), t("i_last5"), t("i_amount_label"), t("i_status"), ""].map((label, n) => <th key={n} scope="col" className={n === 3 || n === 5 ? "r" : undefined}>{label}</th>)}</tr></thead>
     <tbody>{rows.map(row => <tr key={row.id} data-testid="payment-row" data-status={row.status}><td><b>{displaySampleName(row.place)}</b><span className="b4-m b4-line">{who(row)}</span></td><td className="num">{paid(row)}</td><td className="num">{row.last5 ?? "—"}</td>
       <td className="r num"><b>{money(row)}</b></td><td>{state(row)}</td><td className="r">{act(row)}</td></tr>)}</tbody></table></div>;
   const close = paymentListHref(here);
   return frame(<>
     <header><h1 className="b4-h1" data-testid="payment-list-title">{data.waiting ? m.pending.replace("{count}", String(data.waiting)) : name}</h1>{data.waiting ? <p className="b4-m">{c.waitingFirst}</p> : null}</header>
     <ResponsiveList className="b4-pays-list" enabled wide={table}><ul className="b4-list v3-narrow-only">{rows.map(row => <li key={row.id} data-testid="payment-card" data-status={row.status}>
-      <div><b>{displaySampleName(row.place)}</b><span className="b4-m b4-line">{who(row)}</span><span className="b4-m b4-line num">{t("i_paid_on")} {paid(row)}</span>{row.last5 ? <span className="b4-m b4-line num">{t("i_last5")} {row.last5}</span> : null}<span className="b4-line">{state(row)}</span></div>
+      <div><b>{displaySampleName(row.place)}</b><span className="b4-m b4-line">{who(row)}</span><span className="b4-m b4-line num">{sent(row)}</span><span className="b4-line">{state(row)}</span></div>
       <div className="b4-due"><b className="num">{money(row)}</b>{act(row)}</div></li>)}</ul></ResponsiveList>
     {data.canConfirm && !data.canReverse && rows.some(row => row.status === "confirmed") ? <p className="b4-m" data-testid="reverse-needs">{c.reverseNeeds.replace("{roles}", data.reverseRoles)}</p> : null}
     {previous || next ? <nav className="b4-row" aria-label={name}>

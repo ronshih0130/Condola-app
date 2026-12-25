@@ -33,7 +33,7 @@ test("the title counts every report that waits; each row says its state and has 
   assert.match(out, /<h1[^>]*>43 筆待你核對<\/h1><p class="b4-m">繳款紀錄，待核對的排在最前面。<\/p>/);
   assert.deepEqual(phone.map(card => /class="b4-st (\w+)">([^<]+)/.exec(card)!.slice(1).join(" ")), ["warn 已回報・待確認", "warn 已回報・待確認", "mute 未通過", "mute 已記錄", "ok 已確認繳款", "mute 已撤回", "mute 已沖銷"]);
   assert.deepEqual(phone.map(card => /<a [^>]*href="([^"]*)"[^>]*>([^<]*)</.exec(card)?.slice(1).join(" ") ?? ""), ["/m/payments?month=2026-12&tab=yours&confirm=1 確認已繳款", "/m/payments?tab=yours&confirm=2 確認已繳款", "", "", `/m/payments/list?reverse=${id(5)} 沖銷`, "", ""]);
-  assert.match(text(`<p ${phone[0]}`), /示範公寓 1 租客1 匯款日期 12\/22 帳號末五碼 60217 已回報・待確認 NT\$8,500 確認已繳款/); assert.match(text(`<p ${phone[4]}`), /匯款日期 2025\/12\/5 已確認繳款/);
+  assert.match(text(`<p ${phone[0]}`), /示範公寓 1 租客1 12\/22 匯款，末五碼 60217 已回報・待確認 NT\$8,500 確認已繳款/); assert.match(text(`<p ${phone[4]}`), /2025\/12\/5 匯款 已確認繳款/);
   assert.equal(out.match(/data-testid="payment-row"/g)?.length, 7, "the table on a wide screen has the same rows");
   assert.doesNotMatch(out, /<form|<input|<button/, "nothing on the list itself takes effect");
   assert.match(html(ready({ waiting: 0, rows: [row(5, "confirmed")] })), /<h1[^>]*>繳款紀錄<\/h1><\/header>/); assert.match(html(ready(), { locale: "en" }), /2 awaiting your confirmation/);

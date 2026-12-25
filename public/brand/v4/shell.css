@@ -624,6 +624,13 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-record .waiting-reports .btn.pri { border-color:var(--c-primary); background:var(--c-primary); color:var(--c-on-primary); }
 .b4.b4.b4.b4 .b4-record .waiting-reports .btn.txt { justify-self:start; min-height:44px; padding:0; border:0; background:none; color:var(--c-primary); }
 @container b4 (max-width:760px) { .b4.b4.b4.b4 .b4-record { max-width:none; } .b4.b4.b4.b4 .b4-record-end { display:grid; justify-items:center; } .b4.b4.b4.b4 .b4-record-end .b4-btn { width:100%; min-height:48px; font-size:1rem; } }
+.b4.b4.b4.b4 .b4-record textarea.b4-inp[rows="1"] { min-height:var(--h-control); resize:vertical; }
+.b4.b4.b4.b4 .b4-record fieldset:has(.waiting-reports) + .b4-record-end { margin-top:-12px; }
+/* 更正支出: the same column */
+.b4.b4.b4.b4 .b4-correct-panel { display:grid; gap:10px; min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-correct-choices { display:grid; gap:4px; min-width:0; }
+.b4.b4.b4.b4 .b4-correct-choices legend { margin-bottom:6px; font-size:.875rem; font-weight:600; }
+.b4.b4.b4.b4 .b4-correct-choices .b4-ra { align-items:flex-start; padding-block:10px; }
 /* 繳款紀錄 (wave6) */
 .b4.b4.b4.b4 .b4-pays { display:grid; gap:20px; min-width:0; }
 .b4.b4.b4.b4 .b4-pays > .b4-back { justify-self:start; margin-bottom:-12px; }
