@@ -21,6 +21,8 @@ import { mgt179OpenUnits, type Mgt179AddRoom } from "../../../../server/mgt179-r
 export type Mgt172Room = {
   id: string; label: string; place: string; leaseId: string | null; leaseStatus: string | null;
   callingCode?:string; inviteAvailable?: boolean; tenantHref?: string; personName?: string; invite?: RoomInviteRow;
+  /** MGT-231: the tenant of this lease has left and no other lease follows: the room reads 「待出租」, the lease stays linked. */
+  tenantLeft?: true;
   /** MGT-173-AC2 「租客・到期」: the selected lease's end date. */
   endDate?: string | null;
   rent?: { amount: string; currency: string; status: MoneyMonthRowStatus | null; dueDate?: string };

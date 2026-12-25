@@ -13,7 +13,7 @@ type Open = (event: MouseEvent, id: string) => void;
 /** kit.html 「樓層圖，一層 5 間以上」, and the filter row above 12 rooms, as drawn. */
 const MANY = 4, FILTER_FROM = 12;
 
-const matches = (cell: RoomCell, filter: Filter) => filter === "all" || (filter === "ending" ? cell.ending : cell.kind === filter);
+const matches = (cell: RoomCell, filter: Filter) => filter === "all" || (filter === "ending" ? cell.ending : cell.kind === filter || cell.owed === filter);
 
 function Cell({ cell, no, many, dim, ending, due, open }: { cell: RoomCell; no: string; many: boolean; dim: boolean; ending: boolean; due: string; open: Open }) {
   const vacant = cell.kind === "vacant";

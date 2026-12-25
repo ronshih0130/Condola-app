@@ -1054,10 +1054,11 @@ test("every visit function and table: owner, search_path, lock limit and grants,
 
 // ---------- One rule for which answer counts ----------
 
-/** The next weekday or weekend day at 10:00 in Taipei, at least three days ahead. */
+/** A weekday or weekend day at 10:00 in Taipei, three to six days ahead, or else tomorrow or the day after: a time is agreed at once only within
+ * seven days, and on a Friday the first weekend day from the third day on is the eighth. */
 const dayAt = (weekend: boolean) => {
   let n = 3;
-  while ([0, 6].includes(new Date(Date.now() + n * 86400000).getUTCDay()) !== weekend) n += 1;
+  while ([0, 6].includes(new Date(Date.now() + n * 86400000).getUTCDay()) !== weekend) n = n % 6 + 1;
   return new Date(Date.now() + n * 86400000).toISOString().slice(0, 10) + "T02:00:00.000Z";
 };
 const refused = (e: unknown) => e instanceof FlowError && e.key === "errors.notFound";

@@ -91,7 +91,7 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
     const rent=roll?.rent ?? draft?.lease.rent ?? (!row.leaseStatus ? listPrice(saved?.base_rent_minor) : undefined);
     const tenantHref = mgt172TenantHref(leaseId,lease,invite,tenantPageReady);
     return {id:row.id,label:row.label || row.unitLabel,place:roomPlace(data.name,row.unitLabel,row.label),
-      leaseId,leaseStatus:row.leaseStatus,...(leaseId && row.endDate ? {endDate:row.endDate} : {}),callingCode:country?.callingCode,tenantHref,personName:lease?.state==="ready" ? lease.tenant : undefined,invite,inviteAvailable,
+      leaseId,leaseStatus:row.leaseStatus,...(row.tenantLeft ? {tenantLeft:true as const} : {}),...(leaseId && row.endDate ? {endDate:row.endDate} : {}),callingCode:country?.callingCode,tenantHref,personName:lease?.state==="ready" ? lease.tenant : undefined,invite,inviteAvailable,
       ...(money && rent!==null && rent!==undefined ? {rent:{amount:rent,currency:roll?.currency ?? draft?.lease.currency ?? detail.property.currency,status:leaseId && row.leaseStatus==="active" ? statuses.get(leaseId) ?? null : null, ...(includeOverviewFacts && leaseId ? {dueDate:dueDates.get(leaseId)} : {})}} : {})};
   }));
   // MGT-179-AC1: R41's 「新增房間」, for the live admin/manager role (the guard above) with props.edit, on a property with a
