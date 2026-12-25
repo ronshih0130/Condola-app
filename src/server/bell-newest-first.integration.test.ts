@@ -15,7 +15,12 @@ import { hashVendorToken, newVendorToken } from "./vendor-repair-rules";
 // Nothing is left out and nothing comes twice, also when many entries have the same time or a new one arrives between two pages.
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 /** The functions' texts before the migration, read from a database that has all earlier ones. */
-const BEFORE = ["?", "?", "?", "?"];
+const BEFORE = [
+  "5579615e1c90cc8ff9aee5006f211a76baedf2feebacff971067d3b4df8cf0f6",
+  "5613226e6dc0f139bd65364447704c49a44a3b03f1cd15e4a2232f4b708d7903",
+  "6734fd46b7c0e57756f96e0bca150a6b0030fa5957e4049dfa539e4e4526d0b3",
+  "b75a1a69fedcce9dd9f0e081fb6e71478f50acd9c95821da4a0952e058dd0317",
+];
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 type Page = { items: { recipient_id: string; read_at: string | null }[]; continuation: string | null };
 type Party = { read: (cursor?: string) => Promise<Page>; where: string; who: string; oldPlace: string; placeOf: unknown[] };
