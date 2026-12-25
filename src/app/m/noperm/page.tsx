@@ -1,7 +1,9 @@
 import { landingV3 } from "@/server/nav-v3";
+import { pageBrandV4 } from "@/server/brand-v4";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "@/components/link";
+import { NotificationDeniedV4 } from "@/components/v4/notifications";
 import { NotificationDeniedV3, NotificationStyles } from "@/components/v3/notifications/notifications";
 import { makeT } from "@/i18n";
 import { PageHeader } from "@/components/ui";
@@ -18,6 +20,7 @@ export default async function NoPermPage({ searchParams }: { searchParams: Promi
   // 3.0 B1-NOPERM (illustration 26, the staff sentence, one primary 「回到首頁」). It was first shown only for a refusal
   // reached from a notification (B-064). With brand_v3 off, this page's legacy copy below is unchanged.
   if (v3) {
+    if (await pageBrandV4(session.orgId)) return <NotificationDeniedV4 locale={session.locale} party="m" company="" homeHref={landingV3(session)} />;
     return <><NotificationStyles /><NotificationDeniedV3 locale={session.locale} party="m" company="" homeHref={landingV3(session)} /></>;
   }
   const t = makeT(session.locale);
