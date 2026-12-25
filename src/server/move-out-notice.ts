@@ -18,7 +18,7 @@ export type MoveOutNoticeInput = {
 
 export type MoveOutNoticeResult =
   | { ok: true }
-  | { ok: false; reason: "disabled" | "not_found" | "forbidden" | "conflict" };
+  | { ok: false; reason: "disabled" | "not_found" | "forbidden" | "conflict" | "before_start" };
 
 // Same shape b002-move-out-actions.ts validates lease ids against.
 const UUID_RE =
@@ -151,7 +151,7 @@ export async function recordMoveOutNotice(
     // TEN-57 AC6/8, r3.1: authority -> parent lease -> notice. A stale legacy form
     // cannot overwrite an active tenant notice while B-089 is admitted (astra r1).
     const locked = await client.query(
-      "SELECT id, to_regprocedure('app.b089_legacy_notice_unmanaged(uuid,uuid)') AS notice_guard FROM leases WHERE org_id=$1 AND id=$2 FOR UPDATE",
+      "SELECT id, start_date::text AS start, to_regprocedure('app.b089_legacy_notice_unmanaged(uuid,uuid)') AS notice_guard FROM leases WHERE org_id=$1 AND id=$2 FOR UPDATE",
       [input.orgId,input.leaseId],
     );
     // Do not even parse a call to an optional function on a pre-B-089 schema.
@@ -162,6 +162,12 @@ export async function recordMoveOutNotice(
         await client.query("ROLLBACK");
         return { ok: false, reason: "conflict" };
       }
+    }
+    // MGT-202, as in the 3.0 form: a day before the lease's start would leave its first day to two tenants.
+    const start = (locked.rows[0] as { start?: string } | undefined)?.start;
+    if (start && input.movedOutOn < start) {
+      await client.query("ROLLBACK");
+      return { ok: false, reason: "before_start" };
     }
     await client.query("SET LOCAL ROLE authenticated");
 
