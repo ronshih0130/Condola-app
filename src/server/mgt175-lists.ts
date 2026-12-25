@@ -88,13 +88,15 @@ export function billStatus(bill:Month|null, reports:boolean): MoneyMonthRowStatu
 export function roomFactsSql(o:Options) {
   // PROPERTY_ROOMS_SQL already resolves the record page's target, missing
   // fields and lease precedence. The outer property id is fixed SQL, not input.
+  // "leaseKey": under row security a cast from text inside "people" keeps PostgreSQL from finding a lease's people by its
+  // number; it then reads the whole company's for every room.
   const roomSql=PROPERTY_ROOMS_SQL.replaceAll("$2::uuid","p0.id");
   return `WITH facts AS MATERIALIZED (
     SELECT p0.id::text AS property,p0.name AS "propertyName",${propertyAddressDisplaySql("p0")} AS address,
       (SELECT c.display_name FROM property_owners po JOIN contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id
         WHERE po.org_id=$1 AND po.property_id=p0.id AND ${CURRENT_PRIMARY_OWNER_SQL}
         ORDER BY po.id LIMIT 1) AS owner,
-      f.*,p0.currency::text AS currency,
+      f.*,f."leaseId"::uuid AS "leaseKey",p0.currency::text AS currency,
       ${o.financial ? "(app.b135b_read_custodian($1,$4::uuid,$5::text,$6::uuid,'property',p0.id) @> '{\"status\":\"ok\",\"resolved\":null}'::jsonb)" : "false"} AS "moneyMissing",
       ${o.money ? "coalesce(l.rent_amount_minor,r.base_rent_minor,u.base_rent_minor)::text" : "NULL::text"} AS rent
     FROM properties p0 LEFT JOIN LATERAL (${roomSql}) f ON true
@@ -106,7 +108,7 @@ export function roomFactsSql(o:Options) {
   SELECT f.*,to_jsonb(b) AS bill,
     ${renew(o,'f."leaseId"','f."leaseStatus"','f."endDate"','f."renewalStatus"')} AS renewal,
     ${o.manage ? `(SELECT jsonb_agg(jsonb_build_object('id',c.id,'name',c.display_name) ORDER BY CASE lp.role WHEN 'primary' THEN 0 ELSE 1 END,lp.created_at,lp.id)
-      FROM lease_parties lp JOIN contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id WHERE lp.org_id=$1 AND lp.lease_id=f."leaseId"::uuid AND lp.role IN ('primary','co_tenant'))`:"NULL::jsonb"} AS people,
+      FROM lease_parties lp JOIN contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id WHERE lp.org_id=$1 AND lp.lease_id=f."leaseKey" AND lp.role IN ('primary','co_tenant'))`:"NULL::jsonb"} AS people,
     ${o.invites ? `CASE WHEN f."leaseStatus" IS NULL AND f.id IS NOT NULL THEN
       (SELECT jsonb_agg(jsonb_build_object('state',i.state,'contactId',i.contact_id,'name',i.name,'inviteId',i.invitation_id,'invitedAt',i.invited_at,'joinedAt',i.joined_at)) FROM (${ROOM_INVITE_STATE_SQL.replaceAll("$2","f.id::uuid")}) i) END`:"NULL::jsonb"} AS invites,
     ${o.delivery ? rejectedSigningDeliverySql('f."leaseId"::uuid'):"false"} AS failed
