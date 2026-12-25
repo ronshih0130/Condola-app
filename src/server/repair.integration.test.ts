@@ -213,7 +213,7 @@ test("staff and a tenant at the same moment each get their own number, and neith
 });
 
 test("a repair saved twice by a double tap keeps its note once; a colleague's, another or a later note is kept", async () => {
-  const title = `測試重複備註${Date.now()}`, admin = staff(USERS.admin, "admin"), colleague = staff(USERS.accountant, "accountant");
+  const title = `測試重複備註${Date.now()}`, admin = staff(USERS.admin, "admin"), colleague = staff(USERS.manager, "manager");
   try {
     for (const actor of [admin, colleague]) actor.sessionId = await withClient((c) => insertTestAuthSession(c, actor.userId));
     const ticketId = await createTicket(admin, { leaseId: (await leaseFor(USERS.tenant2)).id, category: "plumbing", title, description: "漏水" });
