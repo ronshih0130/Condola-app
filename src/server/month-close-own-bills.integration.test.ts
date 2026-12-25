@@ -31,6 +31,8 @@ proto.query = function (...args) {
 const earlier = async <T>(work: () => Promise<T>) => { const list: Kind[] = before = []; try { return { value: await work(), list }; } finally { before = null; } };
 
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, db: Client;
+/** One person, signed in once, with every company: two sign-ins of one person in the same millisecond would be one consent. */
+let signedIn: Session;
 type Row = Record<string, unknown>;
 const q = <T extends object = Row>(sql: string, values: unknown[] = []) => db.query(sql, values).then((r) => r.rows as T[]);
 const TABLES = ["properties", "units", "contacts", "leases", "lease_parties", "invoices", "payments", "payment_allocations", "expenses", "ledger_transactions", "month_closes"] as const;
@@ -41,6 +43,7 @@ test.before(async () => {
   for (const { t } of await q<{ t: string }>("SELECT c.oid::regclass::text t FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='r' AND n.nspname IN ('app','public')")) await q(`ALTER TABLE ${t} SET (autovacuum_enabled=false)`);
   await q("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [ADMIN, `${ADMIN}@example.invalid`]);
   await q("INSERT INTO profiles(id,display_name) VALUES($1,'Synthetic') ON CONFLICT(id) DO NOTHING", [ADMIN]);
+  signedIn = { ...await decisionSession(db, ADMIN, "staff", "admin"), locale: "zh-TW" };
   for (const key of ["brand_v2", "brand_v3"]) await q("INSERT INTO platform_settings(key,value) VALUES($1,'{\"enabled\":true,\"allowed_org_ids\":[]}') ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key]);
 });
 test.after(async () => { proto.query = realQuery; try { await db?.end(); } finally { await clone?.cleanup(); } });
@@ -50,7 +53,7 @@ async function company(org = randomUUID(), timezone = "Asia/Taipei") {
   await q("INSERT INTO organizations(id,name,country_code,default_currency,timezone,feature_flags) VALUES($1,'Synthetic','TW','TWD',$2,'{\"brand_v2\":true,\"brand_v3\":true}')", [org, timezone]);
   await q("UPDATE platform_settings SET value=jsonb_set(value,'{allowed_org_ids}',value->'allowed_org_ids'||to_jsonb($1::text)) WHERE key IN ('brand_v2','brand_v3')", [org]);
   await q("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'admin','active')", [org, ADMIN]);
-  return { ...await decisionSession(db, ADMIN, "staff", "admin", org), locale: "zh-TW" } as Session;
+  return { ...signedIn, orgId: org, liveOrgId: org };
 }
 /** Rows only: no notices, no postings, no checks of the app, no check that a row's partner is in the same company. */
 async function plain<T>(work: () => Promise<T>) {
