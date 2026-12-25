@@ -77,7 +77,7 @@ function readingValue(value: number | null | undefined) {
 export default async function UtilityPostingPage({
   searchParams,
 }: {
-  searchParams: Promise<{ unit?: string; run?: string; error?: string; saved?: string; page?: string; month?: string; bill?: string; kwh?: string; runPage?: string; historyUnit?: string; rate?: string; typed?: string | string[]; review?: string; again?: string; meters?: string }>;
+  searchParams: Promise<{ unit?: string; run?: string; error?: string; saved?: string; page?: string; month?: string; bill?: string; kwh?: string; runPage?: string; historyUnit?: string; rate?: string; typed?: string | string[]; review?: string; again?: string; meters?: string; held?: string }>;
 }) {
   await requireCurrentConsent(undefined, "page");
   await connection();
@@ -153,6 +153,9 @@ export default async function UtilityPostingPage({
   const refusedAmount = v3 && typedHere && params.error === "errors.amount", noRate = refusedAmount && params.rate !== undefined && !params.rate.trim();
   const typedRows = Object.entries(reading?.typed ?? {}), emptyRow = typedRows.find(([, row]) => !row.prev !== !row.curr) ?? typedRows.find(([, row]) => !row.prev && !row.curr);
   const empty = refusedAmount && !noRate && emptyRow ? `${emptyRow[1].prev ? "curr" : "prev"}:${emptyRow[0]}` : null;
+  // The parts that the refusal named, as they are now: a settlement that was sent again without the deduction no longer stands in the way.
+  const held = v3 && params.held ? params.held.split(",") : null;
+  const deposits = held && (registration?.lines ?? []).flatMap((line) => line.lease_id && line.deductedFromDeposit && held.includes(line.id) ? [{ leaseId: line.lease_id, room: line.space_label }] : []);
   const rc = readingCopy(session.locale);
   const monthValue = (registration?.run.period_start ?? period.start).slice(0, 7);
   const ec = againCopy(session.locale);
@@ -195,6 +198,7 @@ export default async function UtilityPostingPage({
       {noRate ? <div className="alert bad" role="alert" data-testid="utility-incomplete" style={{ marginBottom: 12 }}>{t("i_field_incomplete", { field: t("i_rate") })}</div> : null}
       <ErrorBanner t={t} error={noRate || empty || unanswered || (v3 && (readingRefusal(params.error) || (registered && params.error === "errors.utilityAgain"))) ? undefined : params.error} />
       {v3 ? <ReadingRefusal locale={session.locale} error={params.error} billed={reading?.billed ?? null} order={reading?.order} unit={selected ?? null}
+        deposits={deposits} opensSettlements={can(session, "pay.record")}
         rooms={formSpaces.filter((space) => space.space_id !== selected?.id && reading?.order?.spaces.includes(space.space_id)).map((space) => space.space_label)} /> : null}
       {savedRun ? <div className="alert ok" data-testid="utility-saved">{goesTo ? j32Copy(session.locale).registered[goesTo] : t("i_utility_saved")}</div> : null}
       {params.saved === "void" ? <div className="alert ok">{t("i_utility_voided")}</div> : null}
