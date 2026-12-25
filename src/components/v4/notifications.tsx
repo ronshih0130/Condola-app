@@ -10,8 +10,9 @@ import { bellKindTitle } from "../v3/notifications/notifications";
 
 export type NotificationPartyV4 = "m" | "t" | "o";
 const Arrow = () => <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>;
-/** The owner's shell already draws 「通知」 as the page's heading. */
-const heading = (party: NotificationPartyV4, text: string) => party === "o" ? null : <h1 className="b4-h1">{text}</h1>;
+/** The page's sentence. The owner's shell already draws 「通知」 as the one h1, so theirs stands below it. */
+const Say = ({ party, children }: { party: NotificationPartyV4; children: ReactNode }) => party === "o" ? <h2 className="b4-say">{children}</h2> : <h1 className="b4-h1">{children}</h1>;
+const heading = (party: NotificationPartyV4, text: string) => party === "o" ? null : <Say party={party}>{text}</Say>;
 
 function Frame({ children, busy }: { children: ReactNode; busy?: boolean }) {
   return <div className="b4"><div className="b4-region"><section className="b4-notifications" data-testid="notifications-v4" aria-busy={busy || undefined}>{children}</section></div></div>;
@@ -32,18 +33,19 @@ function Row({ item, locale, party, action, now, marked }: { item: CenterRowV3; 
 
 /**
  * Brand 4.0 通知: the 3.0 page's rows and its open route. The database gives the oldest 100 first. When that is all of them, the newest
- * stands first and staff see how many are unread; with more than one page neither can be said, so the page keeps the given order and a plain title.
+ * stands first and the page says how many are unread; with more than one page neither can be said, so it keeps the given order and a plain title.
  */
 export function NotificationListV4({ page, paged, locale, party, action, now, empty, settings }: {
   page: CenterPageV3; /** Opened with 「下一頁」. */ paged: boolean; locale: Locale; party: NotificationPartyV4; action: string; now: Date; empty: ReactNode; settings?: ReactNode;
 }) {
   const center = centerCopy(locale), whole = !paged && !page.continuation, split = party === "m" && whole;
-  if (!page.items.length && whole) return <Frame>{empty}{settings}</Frame>;
+  // Exactly 100 notifications: the database still names a next page, and nothing stands there.
+  if (!page.items.length && !page.continuation) return <Frame>{empty}{settings}</Frame>;
   const items = whole ? [...page.items].reverse() : page.items, unread = items.filter(item => !item.read_at);
   const list = (rows: CenterRowV3[], label?: string) => <ul className={split ? "b4-list b4-noti-wide" : "b4-list"} aria-label={label}>{rows.map(item => <Row key={item.recipient_id} {...{ item, locale, party, action, now }} marked={!split} />)}</ul>;
   const group = (id: string, title: string, rows: CenterRowV3[]) => rows.length ? <section aria-labelledby={`b4-noti-${id}`} data-testid={`b4-noti-${id}`}><h2 className="b4-h2" id={`b4-noti-${id}`}>{title}</h2>{list(rows)}</section> : null;
   return <Frame>
-    {heading(party, !split ? center.title : unread.length ? brandV4NotificationsCopy(locale).unread(unread.length) : brandV3NotificationsCopy(locale).emptyTitle)}
+    {whole ? <Say party={party}>{unread.length ? brandV4NotificationsCopy(locale).unread(unread.length) : brandV3NotificationsCopy(locale).emptyTitle}</Say> : heading(party, center.title)}
     {split ? <>{group("unread", center.unread, unread)}{group("read", center.read, items.filter(item => item.read_at))}</> : items.length ? list(items, center.title) : null}
     {page.continuation ? <form method="get" className="b4-row"><input type="hidden" name="cursor" value={page.continuation} /><button type="submit" className="b4-btn">{center.next}</button></form> : null}
     {settings}
@@ -53,8 +55,8 @@ export function NotificationListV4({ page, paged, locale, party, action, now, em
 /** Nothing yet (`d-noti-empty`, `te-noti-empty`, `ow-noti-none`). `today`: staff who may open 今天 go back there. */
 export function NotificationEmptyV4({ locale, party, homeHref, today }: { locale: Locale; party: NotificationPartyV4; homeHref: string; today: boolean }) {
   const copy = brandV3NotificationsCopy(locale);
-  return <div className="b4-empty" data-testid="notifications-empty">{party === "o" ? <h2 className="b4-say">{copy.emptyTitle}</h2> : <h1 className="b4-h1">{copy.emptyTitle}</h1>}
-    <p className="b4-m">{party === "m" ? brandV4NotificationsCopy(locale).staffEmpty : copy.emptyBody}</p><Link className="b4-btn" href={homeHref}>{today ? makeT(locale)("es_NOTI_action") : copy.home}</Link></div>;
+  return <div className="b4-empty" data-testid="notifications-empty"><Say party={party}>{copy.emptyTitle}</Say>
+    <p className="b4-m">{party === "m" && today ? brandV4NotificationsCopy(locale).staffEmpty : copy.emptyBody}</p><Link className="b4-btn" href={homeHref}>{today ? makeT(locale)("es_NOTI_action") : copy.home}</Link></div>;
 }
 
 export function NotificationLoadingV4({ locale, party }: { locale: Locale; party: NotificationPartyV4 }) {
@@ -69,6 +71,6 @@ export function NotificationErrorV4({ locale, party, retryHref, settings }: { lo
 /** A notification the person may no longer open. The sentences are the 3.0 page's. */
 export function NotificationDeniedV4({ locale, party, company, homeHref }: { locale: Locale; party: NotificationPartyV4; company: string; homeHref: string }) {
   const copy = brandV3NotificationsCopy(locale);
-  return <Frame><div className="b4-empty" data-testid="notification-denied"><h1 className="b4-h1">{copy.deniedTitle}</h1>
+  return <Frame><div className="b4-empty" data-testid="notification-denied"><Say party={party}>{copy.deniedTitle}</Say>
     <p>{party === "m" ? copy.staffDenied : copy.deniedBody.replace("{company}", () => company)}</p><a className="b4-btn" href={homeHref}>{copy.home}</a></div></Frame>;
 }

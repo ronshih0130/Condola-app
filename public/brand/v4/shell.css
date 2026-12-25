@@ -532,6 +532,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] header.top .seg a:not(.on) {
 .b4.b4.b4.b4 .b4-noti-line { display:block; }
 .b4.b4.b4.b4 .b4-noti-sub i { font-style:normal; }
 .b4.b4.b4.b4 .b4-notifications .b4-ck b { font-weight:600; }
+.b4.b4.b4.b4 .b4-notifications .b4-facts dd { min-width:0; overflow-wrap:anywhere; }
 @container b4 (min-width:760.02px) {
   .b4.b4.b4.b4 .b4-noti-wide button { grid-template-columns:minmax(0,52fr) minmax(0,30fr) minmax(0,14fr) auto; gap:2px 20px; }
   .b4.b4.b4.b4 .b4-noti-wide button > .b4-noti-sub { display:contents; }

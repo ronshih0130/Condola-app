@@ -19,8 +19,8 @@ export function NotificationSettingsBody({ locale, persona, lineHref, prefs, cha
   const setup = (value: string | null) => value ?? <>{c.unset}{account ? link(account, c.setup) : null}</>;
   return <>
     <div className="b4-form">{([["handoffAction", c.action, persona === "tenant" ? c.tenantDescription : c.actionDescription], ["handoffResult", c.result, c.resultDescription]] as const).map(([field, name, sub]) =>
-      <div className="b4-ck" key={field}><input type="checkbox" id={`${id}-${field}`} checked={prefs[field]} aria-describedby={`${id}-${field}-sub`} aria-disabled={busy || undefined} onChange={() => toggle(field)} />
-        <span><label htmlFor={`${id}-${field}`}><b>{name}</b></label><br /><span className="b4-m" id={`${id}-${field}-sub`}>{sub}</span></span></div>)}</div>
+      <label className="b4-ck" key={field}><input type="checkbox" checked={prefs[field]} aria-labelledby={`${id}-${field}`} aria-describedby={`${id}-${field}-sub`} aria-disabled={busy || undefined} onChange={() => toggle(field)} />
+        <span><b id={`${id}-${field}`}>{name}</b><br /><span className="b4-m" id={`${id}-${field}-sub`}>{sub}</span></span></label>)}</div>
     {failed ? <p role="alert" className="b4-err">{c.saveFailed}</p> : null}
     <p className="b4-m">{c.footer}</p>
     {channels === undefined ? wait : channels === null ? unread : <dl className="b4-facts">

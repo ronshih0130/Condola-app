@@ -20,7 +20,7 @@ test("LINE／Email 通知 in 4.0, in a browser: the row says whether LINE is con
     if (path === "/") return route.fulfill({ contentType: "text/html", body: `<html data-brand="v2" data-brand-v3 data-brand-v4><style>${css}</style><div id="root"></div><script src="/a.js"></script></html>` });
     if (path === "/a.js") return route.fulfill({ contentType: "text/javascript", body: js });
     assert.deepEqual([request.headers()["x-notification-persona"], request.headers()["x-notification-org"]], ["owner", "O"]);
-    if (path.endsWith("/channels")) return route.fulfill({ json: { email: "a@example.test", phone: null, company: "示範", line: "unlinked", friendId: null } });
+    if (path.endsWith("/channels")) return route.fulfill({ json: { email: `${"long-address".repeat(5)}@example.test`, phone: null, company: "示範", line: "unlinked", friendId: null } });
     if (request.method() === "PATCH") { saves.push(request.postData() ?? ""); await new Promise(done => setTimeout(done, 150)); if (fail) return route.fulfill({ status: 500, json: {} }); Object.assign(prefs, request.postDataJSON()); }
     return route.fulfill({ json: prefs });
   });
@@ -32,7 +32,8 @@ test("LINE／Email 通知 in 4.0, in a browser: the row says whether LINE is con
   await result.evaluate((box: HTMLInputElement) => { box.click(); box.click(); });
   await page.waitForFunction(() => !document.querySelector('input[aria-disabled="true"]'));
   assert.deepEqual(saves, ['{"handoffResult":false}'], "two taps in one moment, one save"); assert.equal(await result.isChecked(), false);
-  fail = true; await result.click(); await panel.getByText("沒有存成功，請再試一次。").waitFor();
+  assert.equal(await panel.evaluate(box => box.scrollWidth > box.clientWidth), false, "a long address wraps");
+  fail = true; await panel.getByText("我處理過的事有結果時").click(); await panel.getByText("沒有存成功，請再試一次。").waitFor();
   assert.equal(await result.isChecked(), false); assert.equal(saves.length, 2);
   assert.equal(await panel.getByRole("link", { name: "綁定" }).getAttribute("href"), "/line");
   await page.keyboard.press("Escape"); await panel.waitFor({ state: "hidden" });

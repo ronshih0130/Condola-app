@@ -43,14 +43,19 @@ test("more than one page: no number, the given order, 「未讀」 on each unrea
   // A page whose rows are all gone still leads on, and is never called empty.
   const gone = list("m", [], { continuation: next });
   assert.doesNotMatch(gone, /EMPTY/); assert.match(gone, /下一頁/);
+  // Exactly 100: the last 「下一頁」 opens a page without rows, which says so and leads back.
+  for (const party of ["m", "t", "o"] as const) assert.match(list(party, [], { paged: true }), /EMPTY/);
 });
 
-test("tenant and owner: one list under 「通知」, newest first, the settings below it; the owner's shell draws the heading", () => {
+test("tenant and owner: the same sentence, one list, newest first, the settings below it; the owner's shell draws the h1", () => {
   const tenant = list("t", [item(1, read), item(2, { lines: ["甲公司已登記你的搬離日。"] })]);
-  assert.match(tenant, /<h1 class="b4-h1">通知<\/h1>/); assert.deepEqual(order(tenant), [2, 1]);
+  assert.match(tenant, /<h1 class="b4-h1">有 1 則未讀通知。<\/h1>/); assert.deepEqual(order(tenant), [2, 1]); assert.doesNotMatch(tenant, /<h2/);
   assert.match(text(tenant), /第 2 則 甲公司已登記你的搬離日。 未讀 ，/); assert.doesNotMatch(tenant, /4B/, "as in 3.0, the unit is shown to staff only");
   assert.ok(tenant.indexOf("SETTINGS") > tenant.lastIndexOf("</form>"));
-  assert.doesNotMatch(list("o", [item(1)]), /<h1/);
+  assert.match(list("t", [item(1, read)]), /<h1 class="b4-h1">目前沒有新通知<\/h1>/); assert.match(list("t", [item(1)], { continuation: next }), /<h1 class="b4-h1">通知<\/h1>/);
+  assert.match(list("o", [item(1), item(2)]), /<h2 class="b4-say">有 2 則未讀通知。<\/h2>/); assert.match(list("o", [item(1, read)]), /<h2 class="b4-say">目前沒有新通知<\/h2>/);
+  assert.doesNotMatch(list("o", [item(1)], { continuation: next }), /<h[12]/);
+  for (const out of [list("o", [item(1)]), list("o", []), html(<NotificationEmptyV4 locale="zh-TW" party="o" homeHref="/o" today={false} />), html(<NotificationDeniedV4 locale="zh-TW" party="o" company="安居物業" homeHref="/o" />)]) assert.doesNotMatch(out, /<h1/);
   assert.match(list("t", []), /EMPTY<\/p><p>SETTINGS/);
 });
 
@@ -70,7 +75,7 @@ test("loading, failed, no right and empty", () => {
   assert.match(text(html(<NotificationDeniedV4 locale="zh-TW" party="m" company="" homeHref="/m" />)), /你目前的角色無法查看此頁。如有需要，請公司管理員為你開啟權限。/);
   assert.equal(text(html(<NotificationEmptyV4 locale="zh-TW" party="m" homeHref="/m" today />)),
     "目前沒有新通知 有租客或屋主加入、租客修改或撤回繳款回報，或有簽署待你處理時，會在此處通知你。新的繳款回報和報修，請看「今天」。 回到今天");
-  assert.match(html(<NotificationEmptyV4 locale="zh-TW" party="m" homeHref="/m/tickets" today={false} />), /href="\/m\/tickets">回到首頁</);
+  assert.match(html(<NotificationEmptyV4 locale="zh-TW" party="m" homeHref="/m/tickets" today={false} />), /目前沒有新通知，有新事項時會在此處通知你。<\/p><a[^>]*href="\/m\/tickets">回到首頁</, "without 今天 the text doesn't send them there");
   assert.equal(text(html(<NotificationEmptyV4 locale="zh-TW" party="t" homeHref="/t" today={false} />)), "目前沒有新通知 目前沒有新通知，有新事項時會在此處通知你。 回到首頁");
 });
 
@@ -91,7 +96,7 @@ test("the switch: brand_v4 off is 3.0 in every state, on is 4.0, with the same r
   const real = createRequire(`${process.cwd()}/${file}`), missing = new Error("404");
   class Busy extends Error {} class Denied extends Error {}
   const run = async (v4: boolean, party: NotificationPartyV4, query: object = {}, { admission = "enabled", page = { items: [item(1)], continuation: null } as object | Error, role = "manager" } = {}) => {
-    const calls: string[] = [], note = <T,>(name: string, value: T) => async () => { calls.push(name); if (value instanceof Error) throw value; return value; };
+    let waiting = ""; const calls: string[] = [], note = <T,>(name: string, value: T) => async () => { calls.push(name); if (value instanceof Error) throw value; return value; };
     const stubs: Record<string, unknown> = {
       "next/navigation": { notFound: () => { throw missing; } }, "../../../server/auth": { ownerPrivacy: note("company", { name: "安居物業" }) }, "../../../server/brand-v4": { brandV4EnabledForOrg: async () => v4 },
       "../../../server/notification-center": { CenterBusyError: Busy, CenterDeniedError: Denied, centerSessionAdmission: note("admission", admission), centerSessionPage: note("page", page) },
@@ -103,12 +108,12 @@ test("the switch: brand_v4 off is 3.0 in every state, on is 4.0, with the same r
     const settle = async (node: React.ReactNode): Promise<React.ReactNode> => {
       if (Array.isArray(node)) return React.Children.toArray(await Promise.all(node.map(settle)));
       if (!React.isValidElement<{ children?: React.ReactNode }>(node)) return node;
-      if (node.type === React.Suspense) { const child = node.props.children as React.ReactElement<object>; return settle(await (child.type as (props: object) => Promise<React.ReactNode>)(child.props)); }
+      if (node.type === React.Suspense) { waiting = html((node.props as { fallback?: React.ReactNode }).fallback); const child = node.props.children as React.ReactElement<object>; return settle(await (child.type as (props: object) => Promise<React.ReactNode>)(child.props)); }
       return node.type === React.Fragment ? settle(node.props.children) : node;
     };
     const kind = party === "m" ? "staff" : party === "t" ? "tenant" : "owner";
-    try { return { out: html(await settle(await compiled.exports.NotificationsV3Route({ party, query, session: { kind, role: kind === "staff" ? role : null, orgId: "o", userId: "u", locale: "zh-TW" }, empty: <p>EMPTY3</p> }))), calls }; }
-    catch (error) { if (error !== missing) throw error; return { out: "404", calls }; }
+    try { return { out: html(await settle(await compiled.exports.NotificationsV3Route({ party, query, session: { kind, role: kind === "staff" ? role : null, orgId: "o", userId: "u", locale: "zh-TW" }, empty: <p>EMPTY3</p> }))), calls, waiting }; }
+    catch (error) { if (error !== missing) throw error; return { out: "404", calls, waiting }; }
   };
   const states: [string, object, Parameters<typeof run>[3]?][] = [["list", {}], ["empty", {}, { page: { items: [], continuation: null } }], ["denied", { denied: "1" }], ["busy", { busy: "1" }], ["busy admission", {}, { admission: "busy" }],
     ["failed", {}, { page: new Error("read") }], ["gone", {}, { page: new Denied() }], ["off", {}, { admission: "disabled" }], ["not admitted", {}, { admission: "denied" }], ["bad cursor", { cursor: "x" }]];
@@ -118,6 +123,7 @@ test("the switch: brand_v4 off is 3.0 in every state, on is 4.0, with the same r
     assert.deepEqual(now4.calls, old.calls, at); assert.equal(now4.out === "404", old.out === "404", at);
     if (old.out === "404") continue;
     assert.doesNotMatch(old.out, /b4-|SETTINGS4/, at); assert.match(now4.out, /class="b4"/, at); assert.doesNotMatch(now4.out, /v3-notifications|noti-row|SETTINGS3|EMPTY3|notifications\.css/, at);
+    if (name === "list") { assert.match(now4.waiting, /class="b4".*aria-busy="true"/, at); assert.doesNotMatch(old.waiting, /b4-/, at); }
     if (name === "list" || name === "failed") assert.equal(now4.out.includes("SETTINGS4"), party !== "m", at);
   }
   const empty = { page: { items: [], continuation: null } };
