@@ -1160,9 +1160,9 @@ test("owner report, the staff's list: later payments, a deposit, credits and unk
   const credited = [...both, chargeLine("l3", "credit", "-100000", null, "沖銷電費 11 月")];
   assert.deepEqual(list([paidFor("a", "full", 3700000, 0, credited, {})]).map(([, received]) => received), [3600000, 100000]);
   assert.deepEqual(list([paidFor("a", "full", 3800000, 0, credited, {})]), [["南京套房 201・1 月租金", 3600000, null], ["南京套房 201・12 月電費", 300000, null], ["南京套房 201・沖銷電費 11 月", -100000, null]]);
-  // Electricity without its own dates has no month: the bill's month is another one. Two months of use are both named.
+  // Electricity without its own dates has no month: the bill's month is another one. Spec-Change: MGT-198-AC4c — a period that isn't one calendar month is named by its days, not by its months.
   assert.deepEqual(list([paidFor("a", "full", 300000, 0, [chargeLine("l", "utility", "300000", null)], {})]), [["南京套房 201・電費", 300000, null]]);
-  assert.deepEqual(list([paidFor("a", "full", 300000, 0, [chargeLine("l", "utility", "300000", "[2026-10-05,2026-12-05)")], {})]), [["南京套房 201・10–12 月電費", 300000, null]]);
+  assert.deepEqual(list([paidFor("a", "full", 300000, 0, [chargeLine("l", "utility", "300000", "[2026-10-05,2026-12-05)")], {})]), [["南京套房 201・2026/10/5 至 12/4 電費", 300000, null]]);
   assert.deepEqual(list([paidFor("a", "gone", 300000, 0, [chargeLine("l", "rent", "300000", january)], {})], null), [["1 月租金", 300000, null]]);
 });
 
