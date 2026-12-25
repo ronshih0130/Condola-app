@@ -121,13 +121,15 @@ test("the next tenant, while the present one has a recorded move-out day: invite
     const part = (over: Over) => { const out = look(over), at = out.indexOf('data-testid="next-tenant"'); return at < 0 ? null : out.slice(at, out.indexOf("</section>", at)); };
     assert.equal(part({}), null, "without a recorded day the page is as it was");
     const invited = part(people())!; assert.match(invited, /可以先為下一位租客建立租約，起租日最早為搬離日的隔天。/);
-    assert.match(invited, /邀請租客/); assert.match(invited, /<a[^>]*href="\/m\/leases\/new\?roomId=r1"[^>]*>建立租約</, "also without anybody invited, for a paper lease"); assert.doesNotMatch(invited, /tenantId/);
+    assert.match(invited, /邀請租客/); assert.match(invited, /<a[^>]*href="\/m\/leases\/new\?roomId=r1"[^>]*>建立租約</, "also without anybody invited, for a paper lease"); assert.doesNotMatch(invited, /tenantId|為其他租客/);
     for (const [state, words] of [["pending", "已邀請・尚未加入"], ["joined", "已加入・尚未建立租約"]] as const) {
       const out = part(people(state))!;
-      assert.ok(out.includes(`下一位・${words}`)); assert.match(out, /href="\/m\/leases\/new\?roomId=r1&amp;tenantId=c1"[^>]*>建立租約</); assert.match(out, /href="\/m\/tenants\/c1"/);
+      assert.ok(out.includes(`下一位・${words}`)); assert.match(out, /<a[^>]*aria-label="為下一位建立租約"[^>]*href="\/m\/leases\/new\?roomId=r1&amp;tenantId=c1"[^>]*>建立租約</); assert.match(out, /href="\/m\/tenants\/c1"/);
       // Whoever is listed need not be the next tenant: a housemate who joined through the room's link, or an old invitation.
-      assert.match(out, /邀請租客/); assert.match(out, /href="\/m\/leases\/new\?roomId=r1"[^>]*>建立租約</, "and a lease for somebody else");
+      assert.match(out, /邀請租客/); assert.match(out, /href="\/m\/leases\/new\?roomId=r1"[^>]*>為其他租客建立租約</);
     }
+    const en = look(people("joined"), { locale: "en" });
+    assert.match(en, /aria-label="Create a lease for 下一位"/); assert.match(en, /href="\/m\/leases\/new\?roomId=r1"[^>]*>Create a lease for another tenant</);
   }
 });
 
