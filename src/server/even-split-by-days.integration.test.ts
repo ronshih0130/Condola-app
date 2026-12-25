@@ -590,6 +590,19 @@ test("both planners name the same parts of the same leases", async (t) => {
   }
 });
 
+test("a registration without stored days has nothing to compare: neither planner asks for its days, and it is billed as registered", async () => {
+  await fullBill(true);
+  const c = await change("2026-11-15", "2026-11-16", true), runId = await register(c.at, NOV, 3000);
+  // Without a role app.electricity_stays refuses to answer, so a plan that comes back never asked it.
+  await h.db.query("SELECT set_config('request.jwt.claim.role','',false)");
+  const both = [["app.j32_full_bill_plan($1,$2::uuid,$3::date,'2026-12-24'::date)", "one lease"], ["(SELECT p.plan FROM app.j32_full_bill_plans($1,ARRAY[$2::uuid],$3::date,'2026-12-24'::date) p)", "all leases"]] as const;
+  const electricity = async (call: string) => (await many<{ plan: { parts: { kind: string; state: string; amountMinor: string | null; reasonCode: string | null }[] } }>(`SELECT ${call} AS plan`, [ORG_ID, c.next, JANUARY]))[0]
+    .plan.parts.filter((p) => p.kind === "electricity").map((p) => [p.state, p.amountMinor, p.reasonCode]);
+  for (const [call, name] of both) await assert.rejects(electricity(call), /Electricity stays unavailable/, `${name}: with stored days they are asked for`);
+  await h.db.query("UPDATE utility_allocation_lines SET days_occupied=NULL WHERE run_id=$1", [runId]);
+  for (const [call, name] of both) assert.deepEqual(await electricity(call), [["ready", "150000", null]], name);
+});
+
 test("rows read for one lease don't grow with the company, for the planner and for one bill", async (t) => {
   await fullBill(true);
   const c = await change("2026-11-15", "2026-11-16", true); await register(c.at, NOV, 3000);
@@ -623,7 +636,7 @@ test("rows read for one lease don't grow with the company, for the planner and f
         else assert.equal((await client.query("SELECT * FROM app.j32_full_bill_plans($1,ARRAY[$2::uuid],$3::date,'2026-12-24'::date)", [ORG_ID, who, JANUARY])).rowCount, 1);
         const ms = Math.round(performance.now() - start);
         const tables = [...await read()].map(([table, v]) => [table, v - (before.get(table) ?? 0)] as [string, number]).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
-        result[name] = { rows: tables.reduce((sum, [, v]) => sum + v, 0), ms, tables: tables.slice(0, 6) };
+        result[name] = { rows: tables.reduce((sum, [, v]) => sum + v, 0), ms, tables };
       } finally { if (args) await h.close(client); else await client.query("ROLLBACK"); }
     }
     return result;
@@ -650,11 +663,13 @@ test("rows read for one lease don't grow with the company, for the planner and f
   await script("scripts/rollback"); let reviewed: Awaited<ReturnType<typeof measure>>;
   try { pages.before = await page(); reviewed = await measure(whole); } finally { await script("supabase/migrations"); }
   t.diagnostic(`pages ${JSON.stringify(pages)}`);
-  for (const [name, value] of Object.entries({ small, smallWhole, fresh, middle, large, largeWhole, reviewed })) t.diagnostic(name + JSON.stringify(value));
+  for (const [name, value] of Object.entries({ small, smallWhole, fresh, middle, large, largeWhole, reviewed })) t.diagnostic(name + JSON.stringify(Object.entries(value).map(([k, v]) => [k, v.rows, v.ms, v.tables.slice(0, 6)])));
   for (const name of ["plans", "issue"]) {
     // The days of the one space are looked up for the registered share, by index. With under about 1,000 leases in the whole table PostgreSQL may
     // read that small table once instead (as it does for app.electricity_stays anywhere); nothing else grows, and past that size nothing does.
-    const besides = (m: typeof small) => m[name].rows - (m[name].tables.find(([table]) => table === "leases")?.[1] ?? 0);
+    const of = (m: typeof small, wanted: string) => m[name].tables.find(([table]) => table === wanted)?.[1] ?? 0, besides = (m: typeof small) => m[name].rows - of(m, "leases");
+    // Whether a stay has a main tenant is looked up for the leases of this space, never in the whole table.
+    for (const at of [middle, large, largeWhole]) assert.ok(of(at, "lease_parties") <= of(reviewed, "lease_parties") + 20, `${name}, main tenants: ${JSON.stringify([of(reviewed, "lease_parties"), of(at, "lease_parties")])}`);
     assert.ok(besides(middle) <= reviewed[name].rows * 1.1 + 150 && middle[name].rows - besides(middle) < 1100, `${name}: ${JSON.stringify([reviewed, middle])}`);
     assert.ok(largeWhole[name].rows <= reviewed[name].rows * 1.1 + 150, `${name}: ${JSON.stringify([reviewed, largeWhole])}`);
     assert.ok(large[name].rows <= small[name].rows * 2, `${name}: ${JSON.stringify([small, large])}`);

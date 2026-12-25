@@ -129,11 +129,10 @@ BEGIN
   amended := body;
   amended := replace(amended, $old$  SELECT g.*, NOT g.deducted AND g.current_registration AND btrim(g.currency) = btrim(g.lease_currency) AS billable
   FROM registration_facts g WHERE NOT g.late AND g.unbilled
-$old$, $new$  -- MGT-208-AC9: a share that 更正 would change waits for it. MATERIALIZED: asked once for each registration.
+$old$, $new$  -- MGT-208-AC9: a share that 更正 would change waits for it. MATERIALIZED: asked once for each registration, and only where a day changed.
   SELECT s.*, s.sound AND coalesce(s.share = 'electricity_as_registered', true) AS billable
-  FROM (SELECT g.*, CASE WHEN g.sound THEN app.j32_electricity_on_bill(g.org_id, g.id) END AS share
-        FROM (SELECT f.*, NOT f.deducted AND f.current_registration AND btrim(f.currency) = btrim(f.lease_currency) AS sound
-              FROM registration_facts f WHERE NOT f.late AND f.unbilled) g) s
+  FROM (SELECT g.*, CASE WHEN g.sound AND g.run_id IN (SELECT c.run_id FROM changed_runs c) THEN app.j32_electricity_on_bill(g.org_id, g.id) END AS share
+        FROM month_shares g) s
 $new$);
   amended := replace(amended, $old$  WHERE NOT EXISTS (SELECT 1 FROM monthly_registrations g WHERE g.org_id = l.org_id AND g.lease_id = l.id)
 $old$, $new$  -- A share kept off since an earlier month doesn't hide that the last one isn't registered yet.
@@ -141,8 +140,37 @@ $old$, $new$  -- A share kept off since an earlier month doesn't hide that the l
     AND NOT (g.sound AND NOT g.billable AND g.period_end < (p_month - interval '1 month')::date))
 $new$);
   amended := replace(amended, $old$), monthly_registrations AS (
-$old$, $new$), monthly_registrations AS MATERIALIZED (
+$old$, $new$), month_shares AS MATERIALIZED (
+  SELECT f.*, NOT f.deducted AND f.current_registration AND btrim(f.currency) = btrim(f.lease_currency) AS sound
+  FROM registration_facts f WHERE NOT f.late AND f.unbilled
+), counted_days AS MATERIALIZED (
+  -- What each run counted. 平均分攤 from before the days counted and a run without stored days have nothing to compare, as in app.j32_electricity_on_bill.
+  SELECT c.*, al.lease_id, al.days_occupied AS days, bool_and(al.days_occupied IS NOT NULL) OVER (PARTITION BY c.run_id, c.room_id) AS complete
+  FROM (SELECT DISTINCT g.run_id, g.allocation_room AS room_id, g.meter_unit AS unit_id, g.run_start, g.run_end FROM month_shares g
+        WHERE g.sound AND (g.calculation ? 'days' OR NOT coalesce(g.calculation->>'shared' = 'true', g.calculation->>'method' = 'even', false))) c
+  JOIN public.utility_allocation_lines al ON al.org_id = p_org AND al.run_id = c.run_id AND al.room_id IS NOT DISTINCT FROM c.room_id
+  WHERE al.bearer = 'tenant' AND al.lease_id IS NOT NULL
+), counted_spaces AS MATERIALIZED (
+  SELECT DISTINCT c.run_id, c.room_id, c.unit_id, c.run_start, c.run_end FROM counted_days c WHERE c.complete
+), stays AS MATERIALIZED (
+  -- The days of all these spaces are read once. Outside a run's own period nothing of them counts, so one call covers every period.
+  SELECT s.unit_id, s.room_id, s.lease_id, s.first_day, s.last_day
+  FROM (SELECT array_agg(DISTINCT c.unit_id) AS units, min(c.run_start) AS from_day, max(c.run_end) AS to_day FROM counted_spaces c HAVING count(*) > 0) a
+  CROSS JOIN LATERAL app.electricity_stays(p_org, a.units, a.from_day, a.to_day) s
+  -- Counted, not EXISTS: PostgreSQL would read the whole table for that.
+  WHERE (SELECT count(*) FROM public.lease_parties p WHERE p.lease_id = s.lease_id AND p.role = 'primary') > 0
+), changed_runs AS MATERIALIZED (
+  -- The rule of app.j32_changed_days for all runs at once: a lease has other days than the run counted. app.j32_electricity_on_bill decides.
+  SELECT DISTINCT d.run_id FROM (
+    SELECT c.run_id, c.room_id, c.lease_id, c.days AS counted, NULL::integer AS today FROM counted_days c WHERE c.complete
+    UNION ALL
+    SELECT c.run_id, c.room_id, s.lease_id, NULL, least(s.last_day, c.run_end) - greatest(s.first_day, c.run_start) + 1
+    FROM counted_spaces c JOIN stays s ON s.unit_id = c.unit_id AND s.room_id IS NOT DISTINCT FROM c.room_id
+    WHERE least(s.last_day, c.run_end) >= greatest(s.first_day, c.run_start)
+  ) d GROUP BY d.run_id, d.room_id, d.lease_id HAVING max(d.counted) IS DISTINCT FROM max(d.today)
+), monthly_registrations AS MATERIALIZED (
 $new$);
+  amended := replace(amended, $old$         m.utility, CASE WHEN u.id IS NOT NULL$old$, $new$         m.utility, m.unit_id AS meter_unit, al.room_id AS allocation_room, CASE WHEN u.id IS NOT NULL$new$);
   amended := replace(amended, $old$WHEN NOT g.billable THEN 'electricity_changed' END,$old$, $new$WHEN NOT g.sound THEN 'electricity_changed' ELSE g.share END,$new$);
   amended := replace(amended, $old$jsonb_build_object('allocationLineId', g.allocation_line_id, 'runId', g.run_id) END)
 $old$, $new$jsonb_build_object('allocationLineId', g.allocation_line_id, 'runId', g.run_id)
@@ -154,7 +182,7 @@ $new$);
   amended := replace(amended, $old$AND g.run_start = g.period_start AND g.run_end = g.period_end
 $old$, $new$AND g.own_start = g.period_start AND g.own_end = g.period_end
 $new$);
-  IF md5(amended) <> '40ac7d7964e4a5eb797f797ee1408526' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans was not changed as reviewed'; END IF;
+  IF md5(amended) <> '47822d188eb6472efdf7e341040d989e' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 
