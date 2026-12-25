@@ -132,7 +132,7 @@ test("MGT-208: 更正 refused because a part was taken from a deposit: the sente
       return found && [...found.matchAll(/<p>(.*?)<\/p>/g)].map(([, p]) => p.replace(/<a [^>]*href="([^"]*)"[^>]*>/g, "[$1] ").replace(/<[^>]+>/g, ""));
     } finally { opensSettlements = true; }
   };
-  const says = "此筆電費已從租客的押金扣抵，目前無法更正。請先在該租客的退租結算移除此筆電費扣款；如結算已送出，請先按「更正」，移除後重新送出。接著更正電費登記，再將更正後的金額加入結算並送出。全部完成前，請勿退還押金。";
+  const says = "此筆電費已從租客的押金扣抵，目前無法更正。請先在該租客的退租結算按「更正」，移除此筆電費扣款並重新送出。接著更正電費登記，最後再次更正結算，加入更正後的金額並送出。全部完成前，請勿退還押金。";
   const link = (n: number, room: string) => `[/m/settlement-r3mo/${LEASES[n - 1]}] 前往${room}的退租結算`;
   assert.deepEqual(await notice("part1"), ["Synthetic · 1F", says, link(1, "A")], "not the other room's settlement, which isn't in the way");
   assert.deepEqual(await notice("part1,part2"), ["Synthetic · 1F", says, link(1, "A"), link(2, "B")]);
@@ -141,7 +141,7 @@ test("MGT-208: 更正 refused because a part was taken from a deposit: the sente
   // On a bill, or both: the server names no part, and the sentence about the bill stands alone.
   assert.deepEqual(await notice(null), ["Synthetic · 1F", "此筆電費已列入帳單，不能再修改。如需更正，請聯絡租多啦。", "[mailto:service@condola.app] 聯絡租多啦"]);
   const en = text(renderToStaticMarkup(<ReadingRefusal locale="en" error="errors.utilityBilled" billed={{ kind: "contact" }} deposits={[{ leaseId: LEASES[0], room: "A" }]} opensSettlements unit={null} />)).replaceAll("&#x27;", "'");
-  assert.equal(en, "|Part of this electricity was deducted from a tenant's security deposit, so it can't be corrected yet. First remove the electricity deduction in that tenant's move-out settlement. If the settlement was already sent, choose “Correct” first, remove the deduction and send it again. Then correct the registration, add the corrected amount to the settlement and send it. Don't refund the deposit until all of this is done.|Go to the move-out settlement for A|");
+  assert.equal(en, "|Part of this electricity was deducted from a tenant's security deposit, so it can't be corrected yet. First choose “Correct” in that tenant's move-out settlement, remove the electricity deduction and send it again. Then correct the registration. Finally, correct the settlement again, add the corrected amount and send it. Don't refund the deposit until all of this is done.|Go to the move-out settlement for A|");
 });
 
 test("MGT-219: the same electricity a second time: both months by name, only the way out that fits, and nothing once it is put right", async () => {
