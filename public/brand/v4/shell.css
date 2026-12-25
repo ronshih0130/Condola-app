@@ -1080,7 +1080,6 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-bills-todo > li > div { min-width:0; overflow-wrap:anywhere; }
 .b4.b4.b4.b4 .b4-bills-todo > li > :only-child { grid-column:1/-1; }
 .b4.b4.b4.b4 .b4-bills-part { margin-top:4px; }
-.b4.b4.b4.b4 .b4-bills-part .b4-lk { display:inline; min-height:0; }
 .b4.b4.b4.b4 .b4-bills-list > li { display:block; padding:0; }
 .b4.b4.b4.b4 .b4-bill { display:grid; width:100%; padding:12px 0; text-align:left; overflow-wrap:anywhere; }
 .b4.b4.b4.b4 .b4-bill:hover b { text-decoration:underline; text-underline-offset:.2em; }

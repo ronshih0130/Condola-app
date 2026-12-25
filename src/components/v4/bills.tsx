@@ -69,7 +69,8 @@ export function BillsV4({ view: initialView, locale, addLease = false, mayCorrec
   const notes = (row: FullBillRow) => [
     row.firstBill && row.moveInDate ? fill(c.firstBill, { date: md(row.moveInDate) }) : null,
     row.moveOutDate ? fill(c.moveOut, { date: md(row.moveOutDate) }) : null,
-    row.pastEndDate && row.endDate ? fill(words?.pastEnd ?? c.pastEnd, { date: md(row.endDate) }) : null,
+    // A lease refused for this very reason already says so.
+    row.pastEndDate && row.endDate && row.reason !== "move_out_unconfirmed" ? fill(words?.pastEnd ?? c.pastEnd, { date: md(row.endDate) }) : null,
     row.state === "ready" && row.lateDue ? fill(c.lateDue, { date: md(row.lateDue) }) : null,
     row.reason !== "deducted_from_deposit" && row.parts.some(p => p.state === "deducted_from_deposit") ? c.reasons.deducted_from_deposit : null,
     ...row.parts.map(p => p.reasonCode === "electricity_as_registered" && p.amountMinor !== null ? fill(c.daysAsRegistered, { start: md(p.periodStart), end: md(p.periodEnd), amount: money(p.amountMinor, row.currency) }) : null),

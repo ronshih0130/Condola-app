@@ -46,7 +46,7 @@ test("what needs a person stands above the button: the refused lease outside the
   assert.ok(todo.length > 0 && html.indexOf('data-testid="bills-todo"') < html.indexOf('data-testid="bills-generate"'));
   assert.match(todo, new RegExp(`data-testid="bills-refused" data-lease="${id(4)}"`)); assert.match(todo, new RegExp(`href="/m/leases/${id(4)}\\?edit=moveout#lease-terms"`));
   assert.match(strip(todo), /1 份租約有項目未列入此次帳單。測試公寓 4A 測試租客三：電費度數尚未登記，下期列入。/); assert.match(todo, /href="\/m\/rent\/utilities"/);
-  assert.match(strip(html), /電費 下期列入/);
+  assert.equal(strip(todo).match(/尚未登記搬離日|尚未確認退租|尚未記錄退租/g)?.length, 1, "one lease says it once"); assert.match(strip(html), /電費 下期列入/);
   assert.doesNotMatch(page(v, { moveOut: { act: false } }), /edit=moveout/, "who can't record the date gets no link to it");
 });
 
