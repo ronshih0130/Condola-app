@@ -1128,6 +1128,8 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-exp-row .b4-due { text-align:right; }
 .b4.b4.b4.b4 .b4-exp-one { max-width:560px; }
 .b4.b4.b4.b4 .b4-exp-one > header { display:grid; gap:6px; }
+/* The name is the note, and a note may have several lines. */
+.b4.b4.b4.b4 .b4-exp-one > header > .b4-h1 { white-space:pre-line; }
 .b4.b4.b4.b4 .b4-exp-one > section { display:grid; justify-items:start; gap:10px; }
 .b4.b4.b4.b4 .b4-exp-one > section > .b4-list { justify-self:stretch; }
 .b4.b4.b4.b4 .b4-exp-one .b4-form > .b4-lk { justify-self:start; min-height:44px; padding:0; border:0; background:none; font:inherit; font-weight:600; cursor:pointer; }
