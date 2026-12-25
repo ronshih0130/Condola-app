@@ -3,7 +3,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import type { BillPeriod } from "../lib/bill-period";
+import { periodName, type BillPeriod } from "../lib/bill-period";
+import { tenantHomeView } from "./b090-tenant-home";
+import { tenantPayView } from "./b090-tenant-pay";
+import { buildStoredConsent } from "./consent";
 import { withClient } from "./db";
 import { FlowError } from "./errors";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
@@ -16,7 +19,8 @@ import { recordTaipowerBill } from "./taipower-bill";
 import type { Session } from "./types";
 import { confirmElectricityReview, openElectricity, reviewElectricity, typedElectricity } from "./utility-correction";
 import { readingView } from "./utility-last-reading";
-import { currentUtilityPeriod, type UtilityRunInput } from "./utility-posting";
+import { monthDay } from "./utility-post";
+import { currentUtilityPeriod, utilityRunDetail, type UtilityRunInput } from "./utility-posting";
 import { takenDays } from "./utility-taken-days";
 
 let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session;
@@ -269,3 +273,67 @@ for (const [name, stays] of [["T1: change in the first month", [[1, 15], [16, DA
     assert.equal((await rows("SELECT 1 FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id WHERE i.lease_id=ANY($1) AND il.charge_type='utility'", [x.stays.slice(0, -1)])).length, 0);
   });
 }
+
+test("own meter, two months, out on day 40, the next from day 50: the usage is divided by their days, the empty days are nobody's, and the bill counts once", async () => {
+  const last = DAYS - 49, x = await changing("submeter", [[1, 40], [50, DAYS]]);
+  const run = await register(x, BOTH, { pairs: [[0, 10 * (40 + last)], [0, 0], [0, 0], [0, 0]], bill: 8000 }), got = await parts(run); // 10 kWh a day at NT$5
+  assert.deepEqual([x.stays.map(id => got[id]), x.others.map(id => got[id])], [[2000, 50 * last], [0, 0]]);
+  const detail = await utilityRunDetail(admin, run);
+  assert.deepEqual(x.stays.map(id => { const line = detail?.lines.find(line => line.lease_id === id); return [line?.part?.from, line?.part?.to, line?.noMoveOut ?? false]; }),
+    [[BOTH.start, addDays(BOTH.start, 39), false], [addDays(BOTH.start, 49), BOTH.end, false]]);
+  assert.deepEqual(await deducted(x), [0, 8000, 0]);
+  assert.equal(await onBill(x, M3, x.stays[1]), 50 * last);
+});
+
+async function command<T>(name: string, args: unknown[], commit = true) {
+  const c = await h.begin("admin");
+  try { const result = await h.call(c, name, args); if (commit) await c.query("COMMIT"); return result as unknown as T; } finally { await h.close(c); }
+}
+/** The electricity that 退租結算 offers for a former tenant, taken with one press: its amount in NT$ and its note. */
+async function settled(leaseId: string) {
+  type View = { postLeaseElectricity: { registrationId: string; state: string; amountMinor: string }[]; draft: { snapshot: { lines: { note: string; amountMinor: string }[] } } };
+  const opened = await command<{ settlementId: string; revision: number }>("b011_open", [randomUUID(), leaseId, null]);
+  const { postLeaseElectricity: [offer, ...more] } = await command<View>("b011_view", ["staff", leaseId], false);
+  assert.deepEqual([offer?.state, more], ["unbilled", []]);
+  const added = await command<{ status: string }>("b011_edit_draft", [randomUUID(), leaseId, opened.settlementId, opened.revision, "add_electricity", offer.registrationId, null, null, null, null, null]);
+  assert.equal(added.status, "saved", JSON.stringify(added));
+  const [line] = (await command<View>("b011_view", ["staff", leaseId], false)).draft.snapshot.lines;
+  assert.equal(line.amountMinor, offer.amountMinor);
+  return [Number(line.amountMinor) / 100, line.note.split("，")[0]] as const;
+}
+
+test("one tenant left in the first month and one in the second: each part goes to their own 退租結算, with its days", async () => {
+  const stays: [number, number][] = [[1, 15], [16, 45], [46, DAYS]], x = await changing("even", stays), got = await parts(await register(x, BOTH, { bill: 24000 }));
+  for (const [i, id] of x.stays.slice(0, 2).entries()) {
+    const [amount, note] = await settled(id), [from, to] = stays[i].map(n => monthDay(addDays(BOTH.start, n - 1)));
+    assert.equal(amount, got[id]);
+    assert.ok(note.startsWith(`${from}–${to}`), note);
+  }
+  assert.equal(await onBill(x, M3, x.stays[2]), got[x.stays[2]], "whoever lives there now has their own part on the bill, and nothing of the others");
+});
+
+test("both months are closed: the registration goes through, and the whole bill counts in the next open month", async () => {
+  const x = await home("submeter");
+  for (const month of [first, second]) await h.db.query("INSERT INTO month_closes(org_id,period_month,closed_by) VALUES($1,$2::date,$3)", [ORG_ID, month.start, USERS.admin]);
+  try {
+    await register(x, BOTH, { pairs: [[0, 640], [0, 0]], bill: 6400 });
+    assert.deepEqual(await deducted(x), [0, 0, 6400]);
+  } finally { await h.db.query("DELETE FROM month_closes WHERE org_id=$1", [ORG_ID]); }
+  assert.equal(await onBill(x, M3), 3200);
+});
+
+test("the tenant reads the bill's days beside the electricity, on 首頁 and on 繳款", async () => {
+  const x = await home("submeter"), consent = buildStoredConsent("signup");
+  await h.db.query("UPDATE lease_parties SET contact_id=(SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant LIMIT 1) WHERE lease_id=$3", [ORG_ID, USERS.tenant, x.lease]);
+  await h.db.query("INSERT INTO platform_settings(key,value) VALUES('tenant_payment_history',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [ORG_ID]);
+  await h.db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"tenant_payment_history\":true}' WHERE id=$1", [ORG_ID]);
+  await h.db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)", [USERS.tenant, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
+  await register(x, BOTH, { pairs: [[0, 640], [0, 0]], bill: 6400 });
+  assert.equal(await onBill(x, M3), 3200);
+  const tenant = { userId: USERS.tenant, sessionId: h.sessions.tenant, email: "tenant@example.invalid", name: "Synthetic", kind: "tenant", role: null, orgId: ORG_ID, liveOrgId: ORG_ID,
+    environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: x.lease, consent } as Session;
+  for (const view of [await tenantHomeView(tenant, x.lease), await tenantPayView(tenant, x.lease)]) {
+    assert.equal(view.state, "ready");
+    if (view.state === "ready") assert.deepEqual(view.detail?.rows.filter(row => row.key === "utility").map(row => [row.amountMinor, row.text]), [[320000, `${periodName(BOTH, "zh-TW")} 電費`]]);
+  }
+});
