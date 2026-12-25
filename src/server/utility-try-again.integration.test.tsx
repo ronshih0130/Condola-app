@@ -91,7 +91,7 @@ async function tryIt(html: string, typed: Record<string, string | string[]> = {}
     const over = typed[name], at = seen[name] = (seen[name] ?? -1) + 1;
     form.append(name, over === undefined ? value : Array.isArray(over) ? over[at] : over);
   }
-  if (typeof typed.taipowerPayer === "string") form.append("taipowerPayer", typed.taipowerPayer);
+  for (const answer of ["taipowerPayer", "again"]) if (typeof typed[answer] === "string" && !form.has(answer)) form.append(answer, typed[answer]);
   const thrown = await inRequest(() => actionPrepareUtility(form)).then(() => assert.fail("no redirect"), (error: { digest?: string }) => error);
   const to = thrown.digest?.match(/^NEXT_REDIRECT;\w+;(.*);\d+;$/)?.[1] ?? assert.fail(String(thrown));
   assert.doesNotMatch(to, /error=/);
@@ -285,4 +285,42 @@ test("only administrators and managers get what was typed, also when the server 
   await tryIt(await open(h.start), BILLED);
   for (const session of [manager, await as("admin")]) assert.equal((await typedMonth(session, h.unit, MONTH))?.typed?.billMajor, "6000");
   await assert.rejects(typedMonth(await as("accountant"), h.unit, MONTH), /errors\.forbidden/);
+});
+
+test("MGT-239: rooms with different saved prices: the page says which price counts for all, before 「試算」, before 確認登記電費 and in 更正, and no amount changes", async () => {
+  const note = (html: string, id: string) => html.match(new RegExp(`data-testid="${id}"[^>]*>(.*?)</p>`))?.[1].replace(/<[^>]+>/g, "") ?? null;
+  const amounts = async (href: string) => (await query("SELECT coalesce(r.label,'-') AS room, l.bearer, l.amount_minor::int AS amount FROM utility_allocation_lines l LEFT JOIN rooms r ON r.id=l.room_id WHERE l.run_id=$1 ORDER BY 1,2",
+    [new URL(href, "http://127.0.0.1").searchParams.get("run")])).rows;
+  /** Room A at 5, room B as given: new, tried, registered and corrected, for one month and for a bill over two. */
+  const walk = async (b: string, days: Record<string, string> = {}) => {
+    const h = await home("submeter");
+    // As an import leaves it: method and price stand in the rooms, and the unit has none that an empty room would fall back to.
+    await query("UPDATE units SET electricity_method=NULL, rate_per_kwh=NULL WHERE id=$1", [h.unit]);
+    await query(`UPDATE rooms SET ${b} WHERE id=$1`, [h.rooms[1]]);
+    const both = await query("SELECT 1 FROM rooms WHERE unit_id=$1 AND electricity_method IN ('submeter','by_reading')", [h.unit]).then(({ rows }) => rows.length === 2);
+    const read = { prevKwh: both ? ["100", "200"] : ["100"], currKwh: both ? ["200", "300"] : ["200"], taipowerPayer: "company", ...days };
+    const form = await open(h.start), tried = await tryIt(form, read), review = await open(tried), first = await amounts(tried);
+    await confirm(tried);
+    const registered = await open(tried), again = await tryIt(registered, { again: "correct", currKwh: both ? ["210", "300"] : ["210"] }), correction = await open(again);
+    const run = new URL(again, "http://127.0.0.1").searchParams.get("run")!, [{ id }] = (await query<{ id: string }>("SELECT id::text FROM app.utility_reviews WHERE run_id=$1", [run])).rows;
+    await confirmElectricityReview(manager, run, id);
+    return { notes: [note(form, "utility-prices"), note(review, "utility-prices"), note(review, "utility-prices-confirm"), note(registered, "utility-prices"), note(registered, "utility-prices-confirm"), note(correction, "utility-prices-confirm")], first, corrected: await amounts(again) };
+  };
+  const field = (b: string) => `此戶別各房間的每度電價設定不同：A（NT$5）、${b}。登記時，所有依度數計費的房間都以上方的電價計算。`,
+    before = (b: string) => `所有依度數計費的房間都以每度 NT$5 計算。以下房間的設定不同：${b}。如果和租客約定的電價不同，請先不要登記，並聯絡租多啦。`;
+  const said = (b: string) => [field(b), field(b), before(b), field(b), null, before(b)];
+  const same = await walk("rate_per_kwh=5"), six = await walk("rate_per_kwh=6"), long = { periodStart: "2026-10-01", periodEnd: "2026-11-30" };
+  assert.deepEqual(same.notes, Array(6).fill(null));
+  assert.deepEqual(six.notes, said("B（NT$6）"));
+  assert.deepEqual([six.first, six.corrected], [same.first, same.corrected], "the note changes no amount");
+  assert.deepEqual([six.first, six.corrected].map(rows => rows.map(row => row.amount)), [[50000, 50000], [55000, 50000]]);
+  const over = [await walk("rate_per_kwh=5", long), await walk("rate_per_kwh=6", long)];
+  assert.deepEqual([over[0].notes, over[1].notes], [Array(6).fill(null), said("B（NT$6）")]);
+  assert.deepEqual([over[1].first, over[1].corrected], [over[0].first, over[0].corrected]);
+  const empty = await walk("rate_per_kwh=NULL"), read = await walk("electricity_method='by_reading', rate_per_kwh=6");
+  assert.deepEqual([empty.notes, empty.first], [said("B（尚未設定）"), same.first], "a missing price is another one");
+  assert.deepEqual([read.notes, read.first], [said("B（NT$6）"), same.first], "依電表度數 beside 依分表度數: charged the same price, so counted");
+  for (const other of ["electricity_included=true", "electricity_included=false"]) // 包含, and no 電費方式 at all
+    assert.deepEqual((await walk(`electricity_method=NULL, rate_per_kwh=NULL, ${other}`)).notes, Array(6).fill(null), "not registered, so not counted");
+  assert.deepEqual((await walk("electricity_method='tenant_direct', rate_per_kwh=NULL")).notes, Array(6).fill(null), "租客自繳");
 });
