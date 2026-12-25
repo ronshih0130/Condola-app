@@ -16,13 +16,14 @@ import { isS3Statement, moneyLabel, s3StatementRows, shownMinor, statementSigned
 import type { Session } from "@/server/types";
 import { ConfirmScreenshot } from "../v3/m/money/screenshot";
 import { listDate } from "../v3/m/wide-list-format";
+import type { RepliesPanelView } from "../owner-report-replies";
 import { OwnerRepliesV4 } from "./owner-replies";
 
-type Report = Extract<OwnerReportData["reports"][number], { row: { status: string } }>;
+export type Report = Extract<OwnerReportData["reports"][number], { row: { status: string } }>;
 const opened = (report: OwnerReportData["reports"][number]): report is Report => !("unavailable" in report);
 const Frame = ({ children, ...rest }: { children: ReactNode } & React.HTMLAttributes<HTMLDivElement>) => <div className="b4"><div className="b4-region b4-owner b4-owner-report" {...rest}>{children}</div></div>;
 const Arrow = ({ back }: { back?: boolean }) => <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={back ? "M15 6l-6 6 6 6" : "M9 6l6 6-6 6"} /></svg>;
-const whole = (iso: string) => `${iso.slice(0, 4)}/${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
+export const whole = (iso: string) => `${iso.slice(0, 4)}/${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
 
 export const OwnerReportLoadingV4 = ({ locale }: { locale: Locale }) => <Frame aria-busy="true" data-testid="owner-report-loading"><h1 className="b4-h1">{brandV4OwnerCopy(locale).report}</h1>
   <div className="b4-sk" aria-hidden="true"><i /><i /><i /><i /></div></Frame>;
@@ -55,6 +56,13 @@ export function OwnerReportViewV4({ data, locale }: { data: OwnerReportData; loc
 }
 const Lead = ({ title, first }: { title: string; first: boolean }) => first ? <h1 className="b4-say">{title}</h1> : <h2 className="b4-say">{title}</h2>;
 
+/** 管理公司轉帳紀錄 of this report's period. */
+export function Transfers({ transfers, locale, children }: { transfers: NonNullable<RepliesPanelView["transfers"]>; locale: Locale; children?: ReactNode }) {
+  const r = reportRepliesCopy(locale);
+  return <section data-testid="owner-transfer-history"><h2 className="b4-h2">{r.transfersTitle}</h2>{transfers.length ? <><ul className="b4-list">{transfers.map(x => <li key={x.id}>
+    <div><b>{x.kind === "reversal" ? r.reversal : r.payout}</b><span className="b4-m">{whole(x.effectiveDate)}</span></div><b className="num">{x.amount}</b></li>)}</ul><p className="b4-m">{r.transfersNote}</p></> : <p>{r.noTransfers}</p>}{children}</section>;
+}
+
 function One({ report, month, first, locale }: { report: Report; month: string; first: boolean; locale: Locale }) {
   const t = makeT(locale), c = brandV4OwnerCopy(locale), copy = brandV3OwnerReportCopy(locale), book = ownerNetLedgerCopy(locale), r = reportRepliesCopy(locale), { row, ledger, replies } = report;
   const s3 = isS3Statement(row.calculationPolicy), n = Number(month.slice(5)), signed = (minor: bigint | string) => statementSignedMoney(minor, row.currency, locale);
@@ -82,8 +90,7 @@ function One({ report, month, first, locale }: { report: Report; month: string; 
       <div className="b4-owner-links">{source}{pdf}</div>
       {s3 ? <Below row={row} lines={lines} locale={locale} /> : null}
     </div><div>
-      {replies?.transfers ? <section data-testid="owner-transfer-history"><h2 className="b4-h2">{r.transfersTitle}</h2>{replies.transfers.length ? <><ul className="b4-list">{replies.transfers.map(x => <li key={x.id}>
-        <div><b>{x.kind === "reversal" ? r.reversal : r.payout}</b><span className="b4-m">{whole(x.effectiveDate)}</span></div><b className="num">{x.amount}</b></li>)}</ul><p className="b4-m">{r.transfersNote}</p></> : <p>{r.noTransfers}</p>}</section> : null}
+      {replies?.transfers ? <Transfers transfers={replies.transfers} locale={locale} /> : null}
       {replies?.replies ? <OwnerRepliesV4 view={replies} locale={locale} /> : null}
       {ledger ? <Versions ledger={ledger} locale={locale} /> : null}
     </div></div>
@@ -91,7 +98,7 @@ function One({ report, month, first, locale }: { report: Report; month: string; 
 }
 
 /** The lines that add up to 應匯, each with its sign. What is zero and changes nothing (期初, 公司已匯) is left out; 屋主直收 stands apart, below. */
-function Sum({ row, lines, opening, locale }: { row: Report["row"]; lines: StatementRow[]; opening: string | null; locale: Locale }) {
+export function Sum({ row, lines, opening, locale }: { row: Report["row"]; lines: StatementRow[]; opening: string | null; locale: Locale }) {
   const fees = statementGroups(lines, { ...row }, locale).find(group => group.key === "management_fee")?.rows ?? [];
   const under = (key: string): string[] => key === "opening" ? opening ? [opening] : [] : key === "management_fee" ? fees.flatMap(line => [fees.length > 1 ? `${line.label}，${statementSignedMoney(shownMinor("management_fee", line.amount), row.currency, locale)}` : line.label,
     ...(line.under ?? "").split("\n"), ...(line.notes ?? [])]).filter(text => text && text !== makeT(locale)("i_fee")) : [];
@@ -100,7 +107,7 @@ function Sum({ row, lines, opening, locale }: { row: Report["row"]; lines: State
     {shown.map(line => <div key={line.key} className={line.key === "closing" ? "tot" : undefined}><dt>{line.label}{under(line.key).map(text => <small key={text}>{text}</small>)}</dt><dd className="num">{line.amount}</dd></div>)}</dl>;
 }
 /** What a line above is made of. A single rent row only repeats it. */
-function Below({ row, lines, locale }: { row: Report["row"]; lines: StatementRow[]; locale: Locale }) {
+export function Below({ row, lines, locale }: { row: Report["row"]; lines: StatementRow[]; locale: Locale }) {
   const t = makeT(locale), signed = (minor: bigint | string) => statementSignedMoney(minor, row.currency, locale);
   const apart = s3StatementRows(row, locale).filter(line => !line.affectsBalance);
   const groups = statementGroups(lines, { ...row }, locale).filter(group => group.key !== "management_fee" && !(group.key === "rent" && group.rows.length === 1 && !group.rows[0].under && !group.rows[0].notes?.length));
@@ -115,7 +122,7 @@ function Below({ row, lines, locale }: { row: Report["row"]; lines: StatementRow
 }
 
 /** 報表版本 (MGT-213-AC3): closed while there is only the first version; else every version is a block, the newest first. */
-function Versions({ ledger, locale }: { ledger: LedgerPanelView; locale: Locale }) {
+export function Versions({ ledger, locale, action }: { ledger: LedgerPanelView; locale: Locale; /** Staff: 「產生新版本」 beside the heading; then the list is always open. */ action?: ReactNode }) {
   const t = ownerNetLedgerCopy(locale), c = brandV4OwnerCopy(locale), all = [...ledger.versions].reverse(), only = all.length === 1 ? all[0] : null, colon = locale === "zh-TW" ? "：" : ": ";
   const rows = all.map((version, index) => <li key={version.versionNo}><div><b>{t.version(version.versionNo)}</b><span className="b4-m">{c.made(version.createdAt)}</span><span className="b4-m">{version.actor ?? t.staffActor}</span>
     {version.reason ? <span className="b4-m">{t.reason}{colon}{version.reason}</span> : null}
@@ -123,6 +130,6 @@ function Versions({ ledger, locale }: { ledger: LedgerPanelView; locale: Locale 
       {version.deposit ? <li>{version.deposit}</li> : null}{version.items?.map((item, at) => <li key={at}>{item.label}{colon}{item.amount}</li>)}
       {version.breakdown.net === null ? null : <li>{version.breakdown.negative ? makeT(locale)("owner_owes") : t.net}{colon}{version.breakdown.net}</li>}</ul></details> : null}</div>
     <b className="num">{version.breakdown?.lines.find(line => line.key === "closing")?.amount ?? ""}</b></li>);
-  if (only) return <details className="b4-fold b4-owner-versions" data-testid="owner-net-ledger"><summary>{c.versions}<span className="b4-m">{c.firstMade(t.version(1), only.createdAt)}</span></summary><ul className="b4-list">{rows}</ul></details>;
-  return <section className="b4-owner-versions" data-testid="owner-net-ledger"><h2 className="b4-h2">{c.versions}</h2><ul className="b4-list">{rows}</ul></section>;
+  if (only && !action) return <details className="b4-fold b4-owner-versions" data-testid="owner-net-ledger"><summary>{c.versions}<span className="b4-m">{c.firstMade(t.version(1), only.createdAt)}</span></summary><ul className="b4-list">{rows}</ul></details>;
+  return <section className="b4-owner-versions" data-testid="owner-net-ledger">{action ? <div className="b4-report-head"><h2 className="b4-h2">{c.versions}</h2>{action}</div> : <h2 className="b4-h2">{c.versions}</h2>}<ul className="b4-list">{rows}</ul></section>;
 }
