@@ -1788,8 +1788,9 @@ async function existingInvoiceLineIds(client: Client, ids: string[]) {
   return found;
 }
 
+// A part that the deposit settled counts as money on the bill here (MGT-157-AC9).
 const FROZEN_INVOICE_SQL = `
-  i.status::text, i.paid_minor::text, i.einvoice_status::text,
+  i.status::text, (i.paid_minor + i.deposit_settled_minor)::text AS paid_minor, i.einvoice_status::text,
   (
     EXISTS (
       SELECT 1 FROM owner_statements s
@@ -2154,7 +2155,7 @@ async function findOpenInvoices(client: Client, orgId: string, posts: PostJob[])
        SELECT DISTINCT ON (s.lease_id) s.lease_id, i.id
          FROM jsonb_to_recordset($2::jsonb) AS s(lease_id uuid, period_start date, period_end date)
          JOIN invoices i ON i.org_id = $1 AND i.lease_id = s.lease_id
-          AND i.status = 'open' AND i.paid_minor = 0
+          AND i.status = 'open' AND i.paid_minor = 0 AND i.deposit_settled_minor = 0
           AND i.einvoice_status NOT IN ('issued', 'allowance_issued')
           AND i.source IN ('recurring', 'utility')
           AND i.period_start <= s.period_end AND i.period_end >= s.period_start

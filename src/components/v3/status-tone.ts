@@ -44,6 +44,7 @@ export const statusTones = {
     "使用中": "ok",
     "已加入": "ok",
     "已付清": "ok",
+    "已用押金扣抵": "mute",
     "未到期": "mute",
     "草稿": "mute",
     "已結束": "mute",

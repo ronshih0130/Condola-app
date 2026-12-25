@@ -17,7 +17,7 @@ export type TenantPaymentHistory = {state:'off'}|{state:'unavailable'}|{state:'r
 /** Brand 3.0 Batch 3a (TEN-51): whose turn, over ALL reports, independent of cursor, reportId and the page size. */
 export type TenantPaymentTurnSummary = { waiting:{amountMinor:number;currency:string}|null; reReport:boolean };
 type ReportRow={id:string;status:TenantPaymentReport['status'];amount:string;currency:string;paid_on:string;submitted_at:string;confirmed_at:string|null;rejected_reason:string|null;payer_contact_id:string|null};
-type InvoiceRow={id:string;status:string;total:string;paid:string;balance:string;due_on:string;currency:string};
+type InvoiceRow={id:string;status:string;total:string;paid:string;settled:string;balance:string;due_on:string;currency:string};
 type LineRow={invoice_id:string;charge_type:string;amount:string;description:string;period_start:string|null;line_no:number;invoice_number:string};
 const unavailable={state:'unavailable' as const},off={state:'off' as const};
 const valid=(s:Session)=>s.kind==='tenant'&&s.role===null&&!s.needsSandbox&&consentCoversCurrent(s.consent??null)&&[s.userId,s.sessionId,s.orgId,s.liveOrgId].every(isUuid)&&(s.environment==='live'||s.environment==='sandbox');
@@ -42,15 +42,17 @@ export async function tenantPaymentHistory(s:Session,leaseId:string,options:{vie
    FROM public.leases l JOIN public.organizations o ON o.id=l.org_id JOIN public.properties pr ON pr.org_id=l.org_id AND pr.id=l.property_id WHERE ${ctx} AND l.org_id=$1::uuid AND l.id=$6::uuid AND ${party}`,args);
   const lease=context.rows[0];if(!lease||!consentCoversCurrent(lease.consent))return unavailable;
   if(options.view==='ended' ? lease.status!=='ended' : !['active','pending_signature'].includes(lease.status))return unavailable;
-  const invoices=await c.query<InvoiceRow>(`SELECT id::text,status::text,total_minor::text total,paid_minor::text paid,balance_minor::text balance,due_date::text due_on,currency::text FROM public.invoices WHERE org_id=$1::uuid AND lease_id=$2::uuid ORDER BY due_date,id`,[s.orgId,leaseId]);
+  const invoices=await c.query<InvoiceRow>(`SELECT id::text,status::text,total_minor::text total,paid_minor::text paid,deposit_settled_minor::text settled,balance_minor::text balance,due_date::text due_on,currency::text FROM public.invoices WHERE org_id=$1::uuid AND lease_id=$2::uuid ORDER BY due_date,id`,[s.orgId,leaseId]);
   if(invoices.rows.some(i=>i.currency!==lease.currency))return unavailable;
-  const parsed=invoices.rows.map(i=>({status:i.status,total:safeMinor(i.total),paid:safeMinor(i.paid),balance:safeMinor(i.balance),dueOn:i.due_on}));
+  const parsed=invoices.rows.map(i=>({status:i.status,total:safeMinor(i.total),paid:safeMinor(i.paid),settled:safeMinor(i.settled),balance:safeMinor(i.balance),dueOn:i.due_on}));
   const due=await readTenantLeaseDue(c,s.orgId,leaseId);
   const bill=billWithLeaseDue(summarizeBill(lease.status,parsed,lease.timezone,new Date()),due);
   const open=invoices.rows.filter(i=>i.status==='open'||i.status==='partially_paid');
   let lines:TenantBillLine[]=[],monthlyDue:MonthlyDuePeriod[]=[];
   if(open.length) {
    const rows=await c.query<LineRow>(`SELECT il.invoice_id::text,il.charge_type::text,il.amount_minor::text amount,il.description,i.period_start::text,il.line_no,i.invoice_number FROM public.invoice_lines il JOIN public.invoices i ON i.org_id=il.org_id AND i.id=il.invoice_id WHERE il.org_id=$1::uuid AND il.invoice_id=ANY($2::uuid[]) ORDER BY il.invoice_id,il.line_no`,[s.orgId,open.map(i=>i.id)]);
+   // MGT-157-AC13: what the deposit took for a bill that is still open reads as an offset on it, never as something paid.
+   for(const i of open)if(i.settled!=='0'){const own=rows.rows.filter(x=>x.invoice_id===i.id);if(own.length)rows.rows.push({...own[0],charge_type:'other',amount:`-${i.settled}`,description:'',line_no:Math.max(...own.map(x=>x.line_no))+1});}
    // Bound every intermediate accumulation in the reused bill allocator.
    sumMinor(rows.rows.map(x=>Math.abs(safeMinor(x.amount))));
    lines=open.flatMap(i=>tenantBillLines(rows.rows.filter(x=>x.invoice_id===i.id).map(x=>({charge_type:x.charge_type,amount_minor:safeMinor(x.amount),description:x.description,period_start:x.period_start})),safeMinor(i.paid)));

@@ -40,10 +40,10 @@ const money = moneyPageCopy("zh-TW");
 /** One month of 繳款: its state and its amount, in the words of 收款. A month whose bills were all stopped names the stop and what had been received
  * before it (MGT-157-AC15); without received money it stays 「—」. */
 export function overviewMonth(month: OverviewMonth): { word: string; amount: string } {
-  const total = moneyLabel(month.totalMinor, month.currency, "zh-TW"), stops = leaseEndCopy("zh-TW");
-  if (month.status !== "stopped") return { word: money[month.status], amount: total };
-  if (!month.stopKind) return { word: "—", amount: total };
-  return { word: month.stopKind === "void" ? stops.voided : stops.writtenOff, amount: `${money.paid} ${moneyLabel(month.confirmedMinor, month.currency, "zh-TW")}` };
+  if (month.status !== "stopped") return { word: money[month.status], amount: moneyLabel(month.totalMinor, month.currency, "zh-TW") };
+  const received = moneyLabel(month.confirmedMinor, month.currency, "zh-TW"), stops = leaseEndCopy("zh-TW");
+  if (!month.stopKind) return { word: "—", amount: received };
+  return { word: month.stopKind === "void" ? stops.voided : stops.writtenOff, amount: `${money.paid} ${received}` };
 }
 const contact = tenantsCopy("zh-TW");
 const recovery = brandV3OwnerStateCopy("zh-TW");

@@ -53,9 +53,11 @@ test("MGT-140 AC5: independent failure preserves good data and empty sections ar
 test("MGT-157-AC15: a month written off after a part had been received shows that part and 「已轉呆帳」; without received money it stays 「NT$0」 and 「—」", () => {
   const month = { leaseId: "lease-id", status: "stopped" as const, currency: "TWD", dueDate: "2026-10-01", remainingMinor: "0" };
   const html = render({ state: "ready", id, name, lease, payments: { state: "ready", currentMonth: "2026-11", months: [
-    { ...month, month: "2026-10", totalMinor: "400000", confirmedMinor: "400000", stopKind: "written_off" }, { ...month, month: "2026-09", totalMinor: "0", confirmedMinor: "0" }] } });
+    { ...month, month: "2026-10", totalMinor: "400000", confirmedMinor: "400000", stopKind: "written_off" }, { ...month, month: "2026-09", totalMinor: "0", confirmedMinor: "0" },
+    // A part from the deposit and the rest written off: the deposit's part is not received, so it isn't the amount. A bill that the deposit settled keeps its word.
+    { ...month, month: "2026-08", totalMinor: "300000", confirmedMinor: "0" }, { ...month, month: "2026-07", status: "settled", totalMinor: "900000", confirmedMinor: "0" }] } });
   const rows = html.split('v3-overview-payment"').slice(1);
-  assert.equal(rows.length, 2);
+  assert.equal(rows.length, 4); assert.match(rows[2], /v3-overview-due">NT\$0<\/span><span class="v3-overview-amount">—</); assert.match(rows[3], /v3-overview-due">NT\$9,000<[\s\S]*data-manager-status="已用押金扣抵"/);
   assert.match(rows[0], /v3-overview-due">已繳 NT\$4,000<[\s\S]*data-manager-status="已轉呆帳"/); assert.doesNotMatch(rows[0], /—|還差/);
   assert.match(rows[1], /v3-overview-due">NT\$0<\/span><span class="v3-overview-amount">—</); assert.doesNotMatch(rows[1], /已繳|已轉呆帳|已作廢/);
 });

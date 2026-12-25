@@ -17,6 +17,7 @@ import { displaySampleName } from "../../../../server/sandbox-data";
 import type { RentReminderLeftOut } from "../../../../server/rent-reminder-left-out";
 import type { Mgt180Bill, Mgt180Lease, Mgt180Tenant } from "../../../../server/mgt180-lease-page";
 import { ManagerStatusTag } from "../status-tag";
+import { billShownMinor } from "../money/action-cell";
 import { LeaseEndChip, leaseEndAmount, leaseEndReceived, leaseEndStatus } from "../money/lease-end";
 import { mgt180BillHref, mgt180BillOrder, mgt180MoveOutHref, type Mgt180LineOne, type Mgt180Tab, type Mgt180Urgent } from "./mgt180-rules";
 
@@ -136,7 +137,7 @@ export function Mgt180BillsCard({ id, bills, payRecord, signingComplete, signing
       : mgt180BillOrder(bills).map(bill => {
         const owned = leaseEndStatus(bill, L);
         const word = bill.status === "stopped" ? null : m[bill.status];
-        const amount = leaseEndAmount(bill) ?? (bill.status === "stopped" ? null : bill.totalMinor), received = leaseEndReceived(bill);
+        const amount = leaseEndAmount(bill) ?? (bill.status === "stopped" ? null : billShownMinor(bill)), received = leaseEndReceived(bill);
         // MGT-141-AC1: a part-paid month (部分已繳, or 逾期未繳 after the due day) adds 「已繳 NT${paid}・還差 NT${balance}」.
         const partPaid = (bill.status === "overdue" || bill.status === "partial") && BigInt(bill.confirmedMinor) > BigInt(0) && BigInt(bill.remainingMinor) > BigInt(0);
         return <div className="v3-lease-bill" id={`bill-${bill.month}`} key={bill.month} data-month={bill.month} data-status={bill.status}>
@@ -146,7 +147,7 @@ export function Mgt180BillsCard({ id, bills, payRecord, signingComplete, signing
           {partPaid && <span className="v3-lease-sub num">{m.partialAmounts
             .replace("{paid}", moneyLabel(bill.confirmedMinor, bill.currency, L)).replace("{balance}", moneyLabel(bill.remainingMinor, bill.currency, L))}</span>}
           {received && <span className="v3-lease-sub num" data-testid="money-received-amount">{m.paid} {moneyLabel(received, bill.currency, L)}</span>}
-          {!["paid", "reported", "stopped"].includes(bill.status) && noReminder?.months.includes(bill.month) && leftOut.map(line => <span key={line.reason} className="v3-lease-sub v3-lease-noreminder" data-testid="bill-no-reminder" data-reason={line.reason}>
+          {!["paid", "settled", "reported", "stopped"].includes(bill.status) && noReminder?.months.includes(bill.month) && leftOut.map(line => <span key={line.reason} className="v3-lease-sub v3-lease-noreminder" data-testid="bill-no-reminder" data-reason={line.reason}>
             {line.text}{line.fill && <> <Link href={line.fill.href}>{line.fill.label}</Link></>}</span>)}
         </div>;
       })}

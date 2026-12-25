@@ -50,6 +50,10 @@ async function bill(of: Lease, month: string, amount: number, received = 0, char
   }
   return id;
 }
+/** What a sent 退租結算 took from the deposit for the bill, set by hand: deposit-settles-bills.integration.test.ts has the real way. */
+async function fromDeposit(invoice: string, amount: number) {
+  await q("ALTER TABLE invoices DISABLE TRIGGER USER"); try { await q("UPDATE invoices SET deposit_settled_minor=$2 WHERE id=$1", [invoice, amount * 100]); } finally { await q("ALTER TABLE invoices ENABLE TRIGGER USER"); }
+}
 const moveOut = (of: Lease) => q("UPDATE leases SET status='ended',moved_out_on=$2::date WHERE id=$1", [of.id, LEFT]);
 async function stop(of: Lease, month: string, kind: StopKind, invoice: string) {
   const done = await stopLeaseEndBill(admin, { requestId: randomUUID(), leaseId: of.id, month, kind, reason: "Synthetic", invoiceIds: [invoice] });
@@ -133,4 +137,17 @@ test("繳款 of the lease: every month as on 收款, what was received before a 
   assert.deepEqual((await onLeasePage(of)).map(r => [r.month, r.status, major(r.totalMinor), major(r.confirmedMinor), major(r.remainingMinor), r.leaseEnd!.stop!.kind, major(r.leaseEnd!.stop!.amountMinor)]), [
     ["2026-05", "stopped", 4000, 4000, 0, "written_off", 5000], ["2026-04", "stopped", 0, 0, 0, "written_off", 9000], ["2026-03", "stopped", 0, 0, 0, "void", 9000],
     ["2026-02", "overdue", 4600, 4000, 600, "written_off", 5000], ["2026-01", "paid", 5600, 5600, 0, "void", 600], [TOO_OLD, "stopped", 4000, 4000, 0, "written_off", 5000]]);
+});
+
+test("a part taken from the deposit (MGT-157-AC9) and the rest written off: all three pages the same; the deposit's part is not received", async () => {
+  const who = await person(), of = await lease(who);
+  const three = await bill(of, "2026-05", 9000, 4000), unpaid = await bill(of, "2026-04", 9000), mixed = await bill(of, "2026-03", 9000, 4000), settled = await bill(of, "2026-02", 9000, 4000); await bill(of, "2026-03", 600, 0, "utility");
+  await moveOut(of); await fromDeposit(three, 3000); await fromDeposit(unpaid, 3000); await fromDeposit(mixed, 3000); await fromDeposit(settled, 5000);
+  await q("ALTER TABLE invoices DISABLE TRIGGER USER"); try { await q("UPDATE invoices SET status='paid' WHERE id=$1", [settled]); } finally { await q("ALTER TABLE invoices ENABLE TRIGGER USER"); }
+  await stop(of, "2026-05", "written_off", three); await stop(of, "2026-04", "written_off", unpaid); await stop(of, "2026-03", "written_off", mixed);
+  await both(who, [of], [{ lease: of.id, month: "2026-05", status: "stopped", total: 7000, received: 4000, left: 0, stop: "written_off" }, { lease: of.id, month: "2026-04", status: "stopped", total: 3000, received: 0, left: 0, stop: null },
+    { lease: of.id, month: "2026-03", status: "overdue", total: 7600, received: 4000, left: 600, stop: null }, { lease: of.id, month: "2026-02", status: "settled", total: 9000, received: 4000, left: 0, stop: null }]);
+  await leasePageAgrees(of);
+  // What is no longer collected, on the lease page as on 收款.
+  assert.deepEqual((await onLeasePage(of)).map(r => r.leaseEnd!.stop && major(r.leaseEnd!.stop.amountMinor)), [2000, 6000, 2000, null]);
 });
