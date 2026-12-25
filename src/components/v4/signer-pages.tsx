@@ -45,9 +45,10 @@ export function OwnerLeaseV4({ lease, paper }: { lease: OwnerLeaseFile3; paper?:
   const signed = lease.completed && !paper;
   const facts = <dl className="b4-facts">{lease.tenantName ? <div><dt>{c4.tenant}</dt><dd>{lease.tenantName}</dd></div> : null}
     <div><dt>{c4.period}</dt><dd>{slashDay(lease.startDate)}～{slashDay(lease.endDate)}</dd></div>
-    {lease.completed && lease.signedDate ? <div><dt>{c4.signed}</dt><dd>{c4.signedOnline(lease.signedDate)}</dd></div> : null}</dl>;
+    {lease.completed && lease.signedOn ? <div><dt>{c4.signed}</dt><dd>{c4.signedOnline(slashDay(lease.signedOn))}</dd></div> : null}</dl>;
   return <Page data-testid="owner-lease-v4">
     <h1 className="b4-h1">{lease.waiting ? c.done : signed ? c.allDone : c4.lease}</h1>
+    {lease.place ? <p className="b4-m">{lease.place}</p> : null}
     {signed ? facts : <section><h2 className="b4-h2">{lease.waiting ? c.waitingHeading : c4.current}</h2>{facts}</section>}
     {paper ?? (lease.completed && lease.caseId && lease.versionId ? <Files title={c4.signedFile}><li><div>{c4.signedFile}{lease.pages !== null ? <><br /><span className="b4-m">{c4.pages(lease.pages)}</span></> : null}</div>
       <a className="b4-lk" href={`/api/esign/${lease.caseId}/${lease.versionId}?final=1&lease=${lease.leaseId}`} target="_blank" rel="noreferrer">{c4.download}</a></li></Files> : null)}

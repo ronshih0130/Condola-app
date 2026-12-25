@@ -8,6 +8,8 @@ import { SignerV3, type SignerActions3, type SignerDrawing } from "@/components/
 import type { SignerView3 } from "@/lib/esign-signer-v3";
 
 const t = makeT("zh-TW");
+/** After 不同意 or 返回 another button stands where the first one was. The second press of a double press must not agree or stop: nothing is sent this soon. */
+const TOO_SOON = 600;
 
 /** What stopping does, then a second press (DECISIONS 2). The first press only opens this; nothing has been sent. */
 function StopSigning({ company, party, pending, error, alert, onBack, onStop }: { company: string; party: SignerDrawing["party"]; pending: boolean; error: string; alert: SignerDrawing["alert"]; onBack: () => void; onStop: () => void }) {
@@ -25,17 +27,21 @@ function StopSigning({ company, party, pending, error, alert, onBack, onStop }: 
 
 /** Drawings d-sign-*, te-sign-*, ow-sign to ow-draw. The step, its sentences and its actions come from SignerV3. */
 function SignerFrame({ view, party, state, step, title, heading, alert, pending, consenting, home, url, hasCode, emailPaused, outcome, seconds, canSend, error, shownError, send, review, canvas }: SignerDrawing) {
-  const [stopping, setStopping] = useState(false), wrong = useId();
+  const [stopping, setStopping] = useState(false), wrong = useId(), turned = useRef(-TOO_SOON), stopped = useRef(false);
+  const turn = (to: boolean) => { turned.current = performance.now(); setStopping(to); };
+  const meant = (step: "consent" | "object") => { if (performance.now() - turned.current >= TOO_SOON) send(step); };
+  // Back at the step: its heading is read again, as when a step begins.
+  useEffect(() => { if (stopped.current && !stopping) heading.current?.focus(); stopped.current = stopping; }, [stopping, heading]);
   const back = { t: null, o: null, m: "/m/leases" }[party];
   const day = signingDay4(view.signBy, view.timezone);
-  const object = <button className="b4-lk" type="button" onClick={() => setStopping(true)}>{c.object}</button>;
+  const object = <button className="b4-lk" type="button" onClick={() => turn(true)}>{c.object}</button>;
   const goHome = <a className="b4-btn wide" href={home}>{c.home}</a>;
   const stops = stopping && (state === "consent" || state === "photos");
   // The tenant's own room already stands at the top of every page of theirs.
   const place = party === "t" || !view.place ? null : <p className="b4-m">{view.place}{view.tenantName ? `，${c4.tenant}${view.tenantName}` : ""}</p>;
   return <div className="b4"><div className="b4-region"><section className="b4-sign" data-testid="signer-v4" data-state={state} aria-busy={pending}>
     {back ? <a className="b4-back" href={back}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>{c4.back.m}</a> : null}
-    {stops ? <StopSigning company={view.company} party={party} pending={pending} error={error} alert={alert} onBack={() => setStopping(false)} onStop={() => send("object")} />
+    {stops ? <StopSigning company={view.company} party={party} pending={pending} error={error} alert={alert} onBack={() => turn(false)} onStop={() => meant("object")} />
     : state === "voided" ? <><header role="status"><h1 className="b4-h1">{c.voided(view.company)}</h1></header>{goHome}</> : <>
       <header>{step ? <p className="b4-m">{c.step(step)}</p> : null}
         <h1 ref={heading} tabIndex={-1} className="b4-h1">{state === "consent" && party === "m" ? c4.forCompany(view.company) : title}</h1>{state === "consent" && party === "o" ? null : place}</header>
@@ -45,7 +51,7 @@ function SignerFrame({ view, party, state, step, title, heading, alert, pending,
         {state === "consent" ? <>
           {party === "o" ? <dl className="b4-facts"><div><dt>{c4.place}</dt><dd>{view.place}</dd></div>{view.tenantName ? <div><dt>{c4.tenant}</dt><dd>{view.tenantName}</dd></div> : null}<div><dt>{c.deadline}</dt><dd>{day}</dd></div></dl> : null}
           <p>{c.consent(view.company, day)}</p>
-          <div className="b4-acts"><button className="b4-btn pri wide" type="button" aria-busy={consenting || undefined} onClick={() => send("consent")}>{consenting ? t("i_portal_working") : c.agree}</button>{object}</div>
+          <div className="b4-acts"><button className="b4-btn pri wide" type="button" aria-busy={consenting || undefined} onClick={() => meant("consent")}>{consenting ? t("i_portal_working") : c.agree}</button>{object}</div>
         </> : null}
         {state === "identity" && !emailPaused ? <>
           {outcome === "unknown" ? <p>{c.sendUnknown(seconds)}</p> :
