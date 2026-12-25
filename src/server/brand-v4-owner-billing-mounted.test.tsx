@@ -25,18 +25,21 @@ test("the fee first, then who holds the deposit", { timeout: 120_000 }, async t 
   const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic", logLevel: "silent", plugins: [stubs], define: { "process.env.NODE_ENV": '"test"' } });
   const browser = await launchMountedBrowser(); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 760 } });
-  await page.setContent('<!doctype html><html lang="zh-TW"><div id="root"></div></html>'); await page.addScriptTag({ content: bundle.outputFiles[0].text });
-  const fee = page.getByTestId("owner-fee"), holder = page.getByTestId("owner-custodian"), solid = () => page.locator(".b4-btn.pri").evaluateAll(all => all.map(b => b.closest("section")!.dataset.testid));
+  // An address of its own, not a blank page: the browser gives crypto.randomUUID only there.
+  await page.route("**/*", route => route.fulfill({ contentType: "text/html", body: '<!doctype html><html lang="zh-TW"><div id="root"></div></html>' })); await page.goto("http://127.0.0.1/"); await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  const fee = page.getByTestId("owner-fee"), holder = page.getByTestId("owner-custodian"), now = () => page.locator(".b4-btn.pri").evaluateAll(all => all.map(b => b.closest("section")!.dataset.testid));
+  // The button follows the form one drawing later, so the test waits for it, and then it has to stay.
+  const solid = async (want: string[], why?: string) => { for (let i = 0; i < 40 && String(await now()) !== String(want); i++) await page.waitForTimeout(50); await page.waitForTimeout(50); assert.deepEqual(await now(), want, why); };
   assert.equal(await holder.getByRole("button").isDisabled(), true);
   await fee.getByRole("radio", { name: /租金百分比/ }).check(); await fee.getByLabel("比例（%）").fill("0"); await fee.getByRole("button").click();
   await fee.getByText("請填大於 0、最多 100 的比例，例如 10。").waitFor();
-  assert.equal(await fee.getByLabel("比例（%）").inputValue(), "0"); assert.equal(await fee.getByRole("alert").evaluate(node => node.previousElementSibling?.tagName), "LABEL", "under its field"); assert.deepEqual(await solid(), ["owner-fee"]);
-  await holder.getByRole("radio", { name: /公司保管/ }).check(); assert.deepEqual(await solid(), ["owner-fee"], "the fee comes first"); assert.equal(await holder.getByRole("button").isDisabled(), false);
+  assert.equal(await fee.getByLabel("比例（%）").inputValue(), "0"); assert.equal(await fee.getByRole("alert").evaluate(node => node.previousElementSibling?.tagName), "LABEL", "under its field"); await solid(["owner-fee"]);
+  await holder.getByRole("radio", { name: /公司保管/ }).check(); await solid(["owner-fee"], "the fee comes first"); assert.equal(await holder.getByRole("button").isDisabled(), false);
   await fee.getByLabel("比例（%）").fill("10"); assert.equal(await fee.getByRole("alert").count(), 0); await fee.getByRole("button").click(); await fee.getByText("已儲存管理費設定。").waitFor();
-  assert.deepEqual(await page.evaluate("[window.fees.map(f => [f.kind, f.percent]), window.moves]"), [[["percent", "0"], ["percent", "10"]], ["refresh"]]); assert.deepEqual(await solid(), ["owner-custodian"]);
+  assert.deepEqual(await page.evaluate("[window.fees.map(f => [f.kind, f.percent]), window.moves]"), [[["percent", "0"], ["percent", "10"]], ["refresh"]]); await solid(["owner-custodian"]);
   const save = holder.getByRole("button"); await save.click(); await holder.getByText("沒有存成功，請再試一次。").waitFor();
-  assert.equal(await save.innerText(), "再試一次"); assert.equal(await holder.getByRole("radio", { name: /公司保管/ }).isChecked(), true); assert.deepEqual(await solid(), []);
-  await save.click(); await holder.getByRole("alert").waitFor({ state: "detached" }); assert.equal(await save.innerText(), "儲存變更"); assert.equal(await save.isDisabled(), true); assert.deepEqual(await solid(), []);
+  assert.equal(await save.innerText(), "再試一次"); assert.equal(await holder.getByRole("radio", { name: /公司保管/ }).isChecked(), true); await solid([]);
+  await save.click(); await holder.getByRole("alert").waitFor({ state: "detached" }); assert.equal(await save.innerText(), "儲存變更"); assert.equal(await save.isDisabled(), true); await solid([]);
   const sent = await page.evaluate("window.sent") as [string, { requestId: string; custodian: string }][]; assert.equal(sent.length, 2); assert.deepEqual(sent[0], sent[1], "the same request"); assert.equal(sent[0][0], "/api/custodian-settings"); assert.equal(sent[0][1].custodian, "company");
-  await fee.getByLabel("比例（%）").fill("12"); assert.deepEqual(await solid(), ["owner-fee"], "both stored: the one with a change");
+  await fee.getByLabel("比例（%）").fill("12"); await solid(["owner-fee"], "both stored: the one with a change");
 });

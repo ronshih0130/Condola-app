@@ -1262,10 +1262,12 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-reports-end { display:flex; flex-wrap:wrap; gap:4px 24px; }
 .b4.b4.b4.b4 .b4-report-parts { display:grid; gap:24px; min-width:0; }
 .b4.b4.b4.b4 .b4-report-parts > * { margin:0; }
+.b4.b4.b4.b4 .b4-report-parts section + .b4-fold { margin-top:-25px; }
 .b4.b4.b4.b4 .b4-report-parts .b4-fold .b4-h2 { margin:20px 0 0; }
 .b4.b4.b4.b4 .b4-report-make { display:grid; gap:12px; }
 .b4.b4.b4.b4 .b4-report-make > * { margin:0; }
-.b4.b4.b4.b4 .b4-report-make .btn.pri { width:100%; min-height:48px; }
+.b4.b4.b4.b4 .b4-report-make .btn.pri { width:100%; min-height:48px; border:1px solid var(--c-primary); border-radius:var(--r-btn); background:var(--c-primary); color:var(--c-on-primary); font-weight:600; }
+.b4.b4.b4.b4 .b4-report-make .btn.pri:disabled { border-color:var(--c-border); background:var(--c-surface-2); color:var(--c-text-2); }
 @media (min-width:64em) { .b4.b4.b4.b4 .b4-report-make .btn.pri { width:auto; min-width:220px; } }
 
 /* 屋主報表 of the staff (wave5 o-staff, o-desktop): one report and the transfers. The amounts use the owner's styles above. */
