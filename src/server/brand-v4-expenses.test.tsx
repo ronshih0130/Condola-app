@@ -56,6 +56,7 @@ test("closed, voided, on an issued report: only what the 3.0 page allows", () =>
   for (const more of [{ month_closed: true }, { status: "void" }]) for (const view of [null, "edit", "void"] as const) { const text = one(more, { view, canApprove: false }); assert.doesNotMatch(text, /expense-approve"|expense-edit"|expense-void|編輯表單/); }
   assert.match(one({ month_closed: true, status: "posted" }), /這個月份已月結，不能再修改、核准或作廢。/); assert.doesNotMatch(one({ status: "void" }, { canApprove: false }), /已月結/);
   const issued = one({ on_issued: true, status: "posted" }, { view: "void" }); assert.match(issued, /expense-edit"/); assert.doesNotMatch(issued, /expense-void/); assert.match(one({ on_issued: true, status: "posted" }, { view: "edit" }), /目前無法作廢。請保留原本的金額/);
+  assert.match(issued, /data-testid="expense-issued">[^<]*目前無法作廢/); assert.doesNotMatch(one(), /expense-issued/); assert.doesNotMatch(one({ on_issued: true, status: "posted", month_closed: true }), /expense-issued/);
   const said = { ...correctionText({ amount: "120000", owner: true, bill: false, currency: "TWD" }, { reported: ["2026-12"], older: [], steps: [], differences: [] }, "zh-TW") };
   assert.match(one({ on_issued: true, status: "posted" }, { reported: true, said }), /12 月的屋主報表.*\/correct"/);
 });
@@ -72,6 +73,8 @@ test("the words for what isn't confirmed are those of 月結", () => {
   assert.equal(brandV4ExpensesCopy("zh-TW").waiting(3), monthCloseCopy("zh-TW").expenses.replace("{n}", "3"));
 });
 test("what was saved and what went wrong are both said", () => {
+  // Once the repair and the draft agree, going back in the browser shows no old error: the rule of 3.0, in both looks.
+  assert.equal(count(readFileSync("src/app/m/expenses/[id]/page.tsx", "utf8"), 'query.error === "errors.repairCostDiffers" ? undefined : query.error'), 2);
   assert.match(one({}, { notices: [<p key="n">已儲存這筆支出。</p>] }), /role="status"><p>已儲存這筆支出。/); assert.match(one({}, { errorSays: "請先選擇費用由誰負擔。" }), /role="alert"[^>]*><p>請先選擇費用由誰負擔。/);
 });
 test("without the switch the pages are today's: the 4.0 line only returns early, after the permission check", () => {
