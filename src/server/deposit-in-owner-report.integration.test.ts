@@ -5,6 +5,10 @@ import { randomInt, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { StatementDocument } from "../components/statement-document";
+import { makeT } from "../i18n";
 import { decideOwnerPayment, ownerPendingPayments } from "./b062-owner-payments";
 import { selectOwnerAccount, setOwnerPaymentFlags, syntheticOwner } from "./b062-owner-payments.test.fixture";
 import { query, svc, tx } from "./db";
@@ -15,9 +19,12 @@ import { bill, counted, type Figures, type Home, insert, issue, leave, left, typ
   settlement, shows, staff, startSettledOwner, stored, TEN, topUp } from "./fixtures/settled-owner";
 import { ORG_ID, USERS } from "./ids";
 import { recordStatementVersion } from "./owner-net-ledger";
+import { loadOwnerReport } from "./owner-report-v3";
+import { statementPdfForSession } from "./pdf-download";
 import { collectSettledRent, ownerReportMarks } from "./statement-corrections";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
+import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const originalUrl = process.env.DATABASE_URL!, NAME = "20261231235860_deposit_in_owner_report.sql";
@@ -121,6 +128,34 @@ for (const [name, fee, then, last] of [
 ] as const) test(`case ${name}: the fee comes back as it was taken`, async () => {
   const { x, takeOut } = await rentOut(fee); await setFee(x.owner, then, m.next); await takeOut(); await issue(x.owner, m.next); await pays(x, 20000, m.today);
   const figures = await issue(x.owner, m.third); assert.deepEqual([figures[0], figures[4]], [5000, last]);
+});
+/** What the owner reads of a month: the page's own rows and headings, and those of the PDF that the page offers. */
+async function ownerReads(session: Session, month: string) {
+  const { reports: [found] } = await loadOwnerReport(session, month); assert.ok(found && !("unavailable" in found), "the owner can't open the report");
+  const html = renderToStaticMarkup(React.createElement(StatementDocument, { v2: true, headings: true, t: makeT("zh-TW"), locale: "zh-TW", row: found.row, lines: found.lines }));
+  const plain = (text: string) => text.replace(/<[^>]*>/g, ""), all = (from: string, tag: string) => [...from.matchAll(new RegExp(`<${tag}(?: [^>]*)?>(.*?)</${tag}>`, "g"))].map(row => row[1]);
+  const pdf = await statementPdfForSession(session, found.id, found.row.versionId ?? "base"); assert.ok(pdf);
+  const tables = pdf.blocks.flatMap(block => block.kind === "rows" ? [block] : []), texts = pdf.blocks.flatMap(block => block.kind === "text" ? block.lines : []);
+  return { id: found.id, page: { headings: all(html, "caption").map(plain), rows: all(html, "tr").map(row => all(row, "td").map(plain)), open: all(html, "p").map(plain).filter(text => text.includes("未扣回")) },
+    pdf: { headings: tables.map(table => table.heading).filter(Boolean), rows: tables.flatMap(table => table.rows.map(row => [row.label, row.value])), open: texts.filter(text => text.includes("未扣回")) } };
+}
+test("a fee below 0: issued, the same for the owner on the page and in the PDF, and the next report starts from it", async () => {
+  const owner = await syntheticOwner(db, ORG_ID, "Synthetic reading owner"), reader: Session = { ...owner.session, locale: "zh-TW" }; await setFee(owner.contact, TEN);
+  const { x, s, rent } = await sentHome({ deposit: 15000, owner: owner.contact }); assert.deepEqual(await issue(x.owner, m.now), [15000, 0, 1500, 0, 13500]);
+  // 5 % from now on. The rent of 15,000 is taken out, and the house has 9,000 of rent: 450 of its own, 900 back.
+  await setFee(x.owner, { kind: "percent", percent: "5" }, m.next); await s.correct(() => s.change(rent, null)); await neighbour(x, 9000);
+  const seen = await shows(x.owner, m.next); assert.deepEqual(seen, [0, 1200, -450, 0, 1650]); assert.deepEqual(await issue(x.owner, m.next), seen);
+  const { id, page, pdf } = await ownerReads(reader, m.next), house = (await one<{ name: string }>("SELECT name FROM properties WHERE id=$1", [x.property])).name;
+  assert.deepEqual(page.rows, [["期初", "NT$13,500"], ["租金", "NT$0"], ["代收水電及其他費用", "NT$1,200"], ["管理費", "NT$450"], ["代墊", "NT$0"], ["公司已匯給屋主", "NT$0"], ["應匯（期末）", "NT$15,150"],
+    [`${Number(m.last.slice(5))} 月租金（退租結算）`, "−NT$9,000"], [house, "NT$9,000"], ["電費（退租結算）", "NT$1,200"], ["已確認租金的 5%", "NT$450"]]);
+  assert.deepEqual(page.headings, ["租金", "代收水電及其他費用", "管理費"]);
+  assert.deepEqual(page.open, [`${house}的退租結算已更正。先前計入的租金尚有 NT$6,000 未扣回，將從之後的月報扣除，管理費也會一併調整。`]);
+  assert.deepEqual(pdf, page, "the PDF has the page's rows, headings and sentence");
+  const edges = async (statement: string) => { const row = await one<{ opening: string; closing: string }>("SELECT opening_balance_minor::text AS opening,closing_balance_minor::text AS closing FROM owner_statements WHERE id=$1", [statement]); return [Number(row.opening) / 100, Number(row.closing) / 100]; };
+  assert.deepEqual(await edges(id), [13500, 15150]);
+  // The other 6,000 with its 600, against 450 of the month's own.
+  await neighbour(x, 9000); assert.deepEqual(await issue(x.owner, m.third), [3000, 0, -150, 0, 3150]); assert.deepEqual(await openRent(x), []);
+  const last = await ownerReads(reader, m.third); assert.deepEqual(last.pdf, last.page); assert.deepEqual([last.page.open, await edges(last.id)], [[], [15150, 18300]]);
 });
 test("a fixed monthly fee: nothing of it comes back", async () => {
   const { x, takeOut } = await rentOut({ kind: "fixed", amount: "1000" }); await takeOut();
