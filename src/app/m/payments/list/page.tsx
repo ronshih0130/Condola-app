@@ -11,7 +11,7 @@ import { getSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
 
-export default async function PaymentsListPage({ searchParams }: { searchParams: Promise<{ error?: string; ask?: string; step?: string; done?: string; page?: string; reverse?: string }> }) {
+export default async function PaymentsListPage({ searchParams }: { searchParams: Promise<{ error?: string; ask?: string; step?: string; done?: string; after?: string; before?: string; reverse?: string }> }) {
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
   const params = await searchParams;
