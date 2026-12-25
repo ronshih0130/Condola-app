@@ -102,6 +102,9 @@ export const ERRORS: Record<string, string> = {
   "errors.utilityState": "i_utility_state",
   "errors.utilityOverlap": "i_utility_overlap",
   "errors.utilityPeriod": "i_utility_period",
+  // MGT-198-AC4c: the form shows its own sentence beside the two days.
+  "errors.billDaysOrder": "i_date_invalid",
+  "errors.billDaysLong": "i_date_invalid",
   "errors.taipowerPayer": "i_taipower_missing",
   // MGT-220-AC1: the form shows its own sentence beside the question. AC2: the registration changed after the 試算 was shown.
   "errors.utilityAgain": "i_required",

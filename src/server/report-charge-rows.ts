@@ -1,6 +1,7 @@
 import { mgt172RoomPlace } from "@/components/v3/m/properties/room-row-rules";
 import type { Locale } from "@/i18n";
 import { ownerPaymentPeriod } from "@/i18n/lanes/brand-v3-owner-payment";
+import { periodKey, periodName } from "@/lib/bill-period";
 import type { Client } from "pg";
 import { many } from "./db";
 import { addDays } from "./money";
@@ -27,11 +28,14 @@ export async function readBillHomes(client: Client, calc: Pick<StatementCalculat
   return Object.fromEntries(rows.map(row => [row.id, { place: displaySampleName(mgt172RoomPlace(row.property, row.unit?.trim(), row.room?.trim())), month: row.month }]));
 }
 
-/** 「1 月租金」, 「12 月電費」. Electricity is named after the months it was used in, and without them it has no month: the bill's own is another one. */
+/** 「1 月租金」, 「12 月電費」. Electricity is named after the month it was used in, or its days, and without them it has no month: the bill's own is another one. */
 function named(line: Line, bill: string | undefined, locale: Locale) {
   const name = chargeName(line, locale), used = line.service_period?.match(/^\[(\d{4}-\d{2})-\d{2},(\d{4}-\d{2}-\d{2})\)$/);
   if (line.charge_type !== "rent" && line.charge_type !== "utility") return name;
-  const months = used ? line.charge_type === "rent" ? [used[1]] : [used[1], addDays(used[2], -1)] : line.charge_type === "rent" && bill ? [bill] : [];
+  // MGT-198-AC4c: electricity of any period but one calendar month goes by its days.
+  const days = used && line.charge_type === "utility" ? { start: line.service_period!.slice(1, 11), end: addDays(used[2], -1) } : null;
+  if (days && periodKey(days).includes("/")) return `${periodName(days, locale)} ${locale === "en" ? name.toLowerCase() : name}`;
+  const months = used ? [used[1]] : line.charge_type === "rent" && bill ? [bill] : [];
   if (!months.length) return name;
   const month = ownerPaymentPeriod(months, locale);
   return locale === "en" ? `${month} ${name.toLowerCase()}` : `${month} 月${name}`;

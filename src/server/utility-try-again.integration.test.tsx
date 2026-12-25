@@ -20,7 +20,10 @@ import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
 import { updateProperty, updateSpace } from "./portfolio";
 import { changeTaipowerPayer } from "./taipower-bill";
-import { confirmElectricityReview, typedMonth } from "./utility-correction";
+import { monthBounds } from "./money";
+import { confirmElectricityReview, typedElectricity } from "./utility-correction";
+
+const typedMonth = (session: Parameters<typeof typedElectricity>[0], unit: string, month: string) => typedElectricity(session, unit, monthBounds(month));
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 Object.assign(globalThis, { React });

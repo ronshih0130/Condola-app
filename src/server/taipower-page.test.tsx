@@ -63,7 +63,7 @@ test("MGT-198-AC4b: without a bill nothing is deducted; staff who may register c
 });
 
 test("MGT-198-AC7: an expense entered first is named, with a link to it", () => {
-  const html = panel({ earlierExpense: { id: "e1", description: "台電 12 月", amountMinor: 600000 } });
+  const html = panel({ earlierExpense: { id: "e1", description: "台電 12 月", amountMinor: 600000, month: "2026-12" } });
   assert.match(text(html), /這個物件 12 月已有一筆支出「台電 12 月」NT\$6,000，可能是同一張台電帳單。請先到支出確認，避免重複扣款。/);
   assert.match(html, /href="\/m\/expenses\/e1"/);
 });
