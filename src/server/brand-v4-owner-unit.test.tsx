@@ -41,7 +41,8 @@ test("the line on top never passes over a month that is still open", () => {
   const at = (...months: [string, OwnerUnitDetail["months"][number]["status"]][]) => words(draw({ repairs: [], months: months.map(([month, status]) => ({ month, status, remainingMinor: status === "partial" ? "350000" : null })) })).split("|租客|")[0].split("信義路").at(-1);
   assert.equal(at(["2026-12", "paid"], ["2026-11", "overdue"]), "|11 月逾期未繳");
   assert.equal(at(["2026-12", "none"], ["2026-11", "overdue"]), "|11 月逾期未繳", "December isn't due yet");
-  assert.equal(at(["2026-12", "paid"], ["2026-11", "partial"], ["2026-10", "overdue"]), "|11 月部分已繳・還差 NT$3,500", "the newest of them");
+  assert.equal(at(["2026-12", "paid"], ["2026-11", "partial"], ["2026-10", "overdue"]), "|10 月逾期未繳", "late comes before partly paid");
+  assert.equal(at(["2026-12", "none"], ["2026-11", "partial"]), "|11 月部分已繳・還差 NT$3,500");
   assert.equal(at(["2026-12", "paid"], ["2026-11", "settled"]), "|12 月已確認繳款");
 });
 

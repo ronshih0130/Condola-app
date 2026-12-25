@@ -52,8 +52,8 @@ export const OwnerContractsRow = ({ href, title, status }: { href: string; title
 /** Brand 4.0, one home of an owner (hub wave6 `ow-unit*`): the names, the data and the words of `v3/owner/unit`, with this month's status first. Read-only. */
 export function OwnerUnitView({ unit, contracts, ...look }: Look & { unit: OwnerUnitDetail; /** 租約與合約, drawn by its own reader. */ contracts?: ReactNode }) {
   const { locale } = look, c = brandV3OwnerUnitsCopy(locale), mnt = ticketRelayCopy(locale).mntStatus, next = unit.next;
-  // A month that is still open comes before a newer one that is paid or not due yet.
-  const now = unit.months.find(m => m.status === "overdue" || m.status === "partial") ?? unit.months[0];
+  // A late month comes first, then one that is partly paid and not due yet, then the newest.
+  const now = unit.months.find(m => m.status === "overdue") ?? unit.months.find(m => m.status === "partial") ?? unit.months[0];
   const status = now ? monthStatusText(now, unit.currency, locale) : null;
   // The home's own lease is still being signed, or the home is empty and the next lease is all there is.
   const top = next && (unit.vacant || next.current) ? next : null;
