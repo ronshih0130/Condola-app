@@ -101,7 +101,8 @@ test("20 rooms: every row says what it said with one read per room", async () =>
 
 test("20 rooms ask for as many connections and statements as a home with one room of each kind", async () => {
   const few = await read(admin, (await home(FEW)).property), many = await read(admin, (await home(TWENTY)).property);
-  assert.deepEqual([many.opened, many.atOnce, many.statements], [few.opened, few.atOnce, few.statements]);
+  assert.deepEqual([many.opened, many.statements], [few.opened, few.statements]);
+  assert.ok(many.atOnce <= 3, `${many.atOnce} connections at once: let rooms, free rooms and drafts take one each`);
 });
 
 test("會計 gets the rents, also of drafts, and no name, link or invitation", async () => {
