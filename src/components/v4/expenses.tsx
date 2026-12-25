@@ -105,13 +105,15 @@ export function ExpenseV4({ session, row, view, left, said, reportedHeld, ownerB
     <header><h1 className="b4-h1">{name}</h1><p className="b4-amt num" data-testid="expense-amount">{money(row.amount_minor)}</p>
       <p><span className={`b4-st ${tone(row.status)}`} data-testid="expense-status">{t(expenseStatusKey(row.status))}</span><span className="b4-m b4-line" data-testid="expense-included"><ExpenseIncluded id={row.id} date={row.incurred_on} left={left} reported={reportedHeld} locale={locale} open>{row.included ? t("i_expense_included") : t("i_expense_excluded")}</ExpenseIncluded></span></p>
       {said.line ? <p data-testid="expense-correction">{said.line}</p> : null}</header>
+    {/* Open money stands directly below the amount; what is already settled further down, with the report it belongs to. */}
+    {said.settle.length || said.tell.length ? <section className="b4-exp-settle" data-testid="expense-settle"><link rel="stylesheet" href="/brand/v3/taipower.css" /><link rel="stylesheet" href="/brand/v3/esign.css" />
+      {said.settle.map(item => <div key={item.ids[0]}><p>{item.text}</p>{can(session, "stmt.generate") ? <SettleCorrection copy={cc} cancel={t("i_cancel")} button={item.button} ask={item.ask} amount={item.amount} ids={item.ids} expenseId={row.id} today={taipeiToday()} action={actionSettleCorrection} /> : null}</div>)}
+      {said.tell.map(text => <p key={text}>{text}</p>)}</section> : null}
     <dl className="b4-facts" data-testid="expense-summary">{facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
     {bill && row.period_start ? <p className="b4-m">{fill(tc.period, { from: day(row.period_start), to: day(row.period_end!) })}</p> : null}
     {changes.map((item, n) => <p className="b4-m" key={n} data-testid="expense-electricity-again">{fill(againCopy(locale).changed, { amount: money(item.amountMinor), name: item.name, day: formatDate(item.day, locale, session.calendar, dictionary(locale)) })}</p>)}
     {reported ? <section data-testid="expense-reported">{said.older ? <p data-testid="expense-older">{said.older}</p> : <><p>{said.reported}</p><Link className="b4-btn" href={`${here}/correct`} data-testid="expense-correct">{cc.correct}</Link></>}</section> : null}
-    {said.settle.length || said.tell.length || said.settled.length ? <section className="b4-exp-settle" data-testid="expense-settle"><link rel="stylesheet" href="/brand/v3/taipower.css" /><link rel="stylesheet" href="/brand/v3/esign.css" />
-      {said.settle.map(item => <div key={item.ids[0]}><p>{item.text}</p>{can(session, "stmt.generate") ? <SettleCorrection copy={cc} cancel={t("i_cancel")} button={item.button} ask={item.ask} amount={item.amount} ids={item.ids} expenseId={row.id} today={taipeiToday()} action={actionSettleCorrection} /> : null}</div>)}
-      {said.tell.map(text => <p key={text}>{text}</p>)}{said.settled.map(text => <p key={text} data-testid="expense-settled">{text}</p>)}</section> : null}
+    {said.settled.length ? <section data-testid="expense-settled-list">{said.settled.map(text => <p key={text} data-testid="expense-settled">{text}</p>)}</section> : null}
     {row.status !== "void" && row.month_closed && !reported ? <p className="b4-note" data-testid="expense-closed">{t("i_expense_closed_hint")}</p> : null}
     {undecided ? <div className="b4-note warn"><p>{t("i_expense_payer_approve")}</p></div> : null}
     {undecided && repair && can(session, "tickets.update") ? <Link className="b4-btn" href={`/m/tickets/${row.ticket_id}`}>{repair}</Link> : null}

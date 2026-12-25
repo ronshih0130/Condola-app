@@ -6,6 +6,9 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { ExpensesV4, ExpenseV4 } from "../components/v4/expenses";
+import { monthCloseCopy } from "../i18n/lanes/brand-v3-close";
+import { brandV4ExpensesCopy } from "../i18n/lanes/brand-v4-expenses";
+import { can } from "./perms";
 import { correctionText } from "./expense-correction-view";
 import type { ExpenseDetail } from "./expenses";
 import type { Session } from "./types";
@@ -55,6 +58,18 @@ test("closed, voided, on an issued report: only what the 3.0 page allows", () =>
   const issued = one({ on_issued: true, status: "posted" }, { view: "void" }); assert.match(issued, /expense-edit"/); assert.doesNotMatch(issued, /expense-void/); assert.match(one({ on_issued: true, status: "posted" }, { view: "edit" }), /目前無法作廢。請保留原本的金額/);
   const said = { ...correctionText({ amount: "120000", owner: true, bill: false, currency: "TWD" }, { reported: ["2026-12"], older: [], steps: [], differences: [] }, "zh-TW") };
   assert.match(one({ on_issued: true, status: "posted" }, { reported: true, said }), /12 月的屋主報表.*\/correct"/);
+});
+test("a cost in an issued report: open money, the facts, the report and its ways on, the history; a closed month leaves only 更正", () => {
+  const said = { ...correctionText({ amount: "120000", owner: true, bill: false, currency: "TWD" }, { reported: ["2026-12"], older: [], steps: [], differences: [] }, "zh-TW"),
+    settle: [{ text: "待向屋主收取 NT$600", button: "記錄已收取", ask: "確認？", amount: "NT$600", ids: ["d"] }], settled: ["12/20 已收回 NT$100"], history: ["12/19 更正"] };
+  const on = { on_issued: true, status: "posted" } as const, order = (text: string, ...parts: string[]) => { const at = parts.map(part => text.indexOf(part)); assert.ok(at.every(n => n >= 0), JSON.stringify(at)); assert.deepEqual(at, [...at].sort((a, b) => a - b), parts.join()); };
+  const open = one(on, { reported: true, said }); order(open, 'data-testid="expense-amount"', "expense-status", "待向屋主收取", "記錄已收取", "expense-summary", "12 月的屋主報表", 'data-testid="expense-correct"', 'data-testid="expense-edit"', "12/19 更正");
+  const closed = one({ ...on, month_closed: true }, { reported: true, said }); assert.match(closed, /expense-correct"/); assert.doesNotMatch(closed, /expense-edit"/);
+  const looks = one(on, { reported: true, said, session: { ...session, role: "manager" } }); assert.match(looks, /待向屋主收取/); assert.equal(looks.includes("記錄已收取"), can({ ...session, role: "manager" }, "stmt.generate"));
+  const older = one(on, { reported: true, said: { ...said, settle: [], older: "較早的報表。" } }); assert.match(older, /較早的報表。/); assert.doesNotMatch(older, /expense-correct"/);
+});
+test("the words for what isn't confirmed are those of 月結", () => {
+  assert.equal(brandV4ExpensesCopy("zh-TW").waiting(3), monthCloseCopy("zh-TW").expenses.replace("{n}", "3"));
 });
 test("what was saved and what went wrong are both said", () => {
   assert.match(one({}, { notices: [<p key="n">已儲存這筆支出。</p>] }), /role="status"><p>已儲存這筆支出。/); assert.match(one({}, { errorSays: "請先選擇費用由誰負擔。" }), /role="alert"[^>]*><p>請先選擇費用由誰負擔。/);
