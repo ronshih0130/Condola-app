@@ -416,7 +416,7 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    let actual = file === "src/server/vendor-repair.ts" ? withoutVen33(withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutCostAsSaved(withoutVendorLinkOff(withoutCostPayer(withoutSharedBefore(source(file)))))))))))) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutVen33(withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutCostAsSaved(withoutVendorLinkOff(withoutCostPayer(withoutSharedBefore(withoutSameName(source(file))))))))))))) : source(file);
     actual = withoutPlt55Pr4(file, actual);
     actual = withoutPhotosOver(file, actual);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
@@ -504,6 +504,28 @@ function withoutSharedBefore(text: string) {
 `],
     [" description: brandV3 && state?.before || undefined,", ""],
     [", ...(sharing.description ? { description: sharing.description } : {}) } } : {}),", " } } : {}),"],
+  ] as const) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
+
+// Spec-Change: CoS 2026-12-25, vendors with the same name and different phone numbers stay separate, and staff can tell them apart in the list.
+function withoutSameName(text: string) {
+  for (const [from, to] of [
+    ["  vendorListName,\n", ""],
+    [`/** The same name with another phone is another vendor: only the name and the phone together find a saved one. A name saved without a
+ * phone and never given a job, as an expense leaves it, gets the phone. */
+`, ""],
+    [`  // Two at once: the second waits, and finds what the first one saved.
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [\`vendor-contact:\${orgId}:\${phone}:\${name}\`]);
+`, ""],
+    [`        AND (phone_e164 = $3 OR (phone_e164 IS NULL AND NOT EXISTS (SELECT 1 FROM repair_vendor_jobs j WHERE j.vendor_contact_id = contacts.id)))
+      ORDER BY phone_e164 IS NULL, created_at
+`, "      ORDER BY created_at\n"],
+    ["    [orgId, name, phone],\n", "    [orgId, name],\n"],
+    ["    name: vendorListName(row, vendors.rows),\n", "    name: row.name,\n"],
   ] as const) {
     assert.equal(text.split(from).length, 2, from);
     text = text.replace(from, () => to);
