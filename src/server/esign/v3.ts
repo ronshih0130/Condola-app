@@ -546,7 +546,10 @@ export class EsignFlowV3 {
           ensure(command.digest === state.documentDigest, "Document changed");
           // The signature page no longer opens the file, so a damaged one is refused here, for every signer.
           const original = await originalFile(c, caseId, versionId);
-          ensure(await contractVersionDigest(original) === state.documentDigest, "Document digest mismatch");
+          const intact = await contractVersionDigest(original) === state.documentDigest;
+          // The signer only reads that it wasn't saved, and trying again can't help, so this line is how we hear of it.
+          if (!intact) console.error("esign.sign original does not match its checksum", { versionId });
+          ensure(intact, "Document digest mismatch");
           const imageBytes = signaturePng(command.strokes);
           let finalPdfBytes: Uint8Array | undefined;
           if (lastSigner(state, signerId)) {

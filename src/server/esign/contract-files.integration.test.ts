@@ -97,10 +97,13 @@ async function lease() {
   return { id, tenants, owner, company: await person("王怡君", "staff", "admin") };
 }
 type Lease = Awaited<ReturnType<typeof lease>>;
-async function send(l: Lease, pages: number): Promise<Sent> {
+async function pdf(pages: number, size?: [number, number]) {
   const d = await PDFDocument.create();
-  for (let i = 0; i < pages; i++) d.addPage();
-  const { caseId, versionId } = await flow.send(l.company, { leaseId: l.id, pair: "company_tenant", pdf: new Uint8Array(await d.save()), foreign: [] });
+  for (let i = 0; i < pages; i++) d.addPage(size);
+  return new Uint8Array(await d.save());
+}
+async function send(l: Lease, pages: number): Promise<Sent> {
+  const { caseId, versionId } = await flow.send(l.company, { leaseId: l.id, pair: "company_tenant", pdf: await pdf(pages), foreign: [] });
   return { caseId, versionId };
 }
 const digestOf = async (x: Sent) => (await query<{ d: string }>("SELECT content_digest AS d FROM esign_versions WHERE id=$1", [x.versionId])).rows[0].d;
@@ -254,7 +257,8 @@ test("the third version of a contract: only its own file is read", async () => {
 });
 
 /** The database checks every file against its checksum, so a damaged one exists only once those checks are gone. This clone is ours. */
-async function damage(x: Sent, column: "pdf_bytes" | "final_pdf_bytes") {
+const UNREADABLE = new TextEncoder().encode("damaged");
+async function replaceFile(x: Sent, column: "pdf_bytes" | "final_pdf_bytes", file: Uint8Array) {
   await withClient(async c => {
     await c.query("BEGIN");
     try {
@@ -262,7 +266,7 @@ async function damage(x: Sent, column: "pdf_bytes" | "final_pdf_bytes") {
         WHERE conrelid='public.esign_versions'::regclass AND contype='c' AND strpos(pg_get_constraintdef(oid), $1) > 0`, [`sha256(${column})`]);
       for (const { name } of checks.rows) await c.query(`ALTER TABLE public.esign_versions DROP CONSTRAINT "${name}"`);
       await c.query("SET LOCAL session_replication_role = replica");
-      await c.query(`UPDATE public.esign_versions SET ${column}=convert_to('damaged','UTF8') WHERE id=$1`, [x.versionId]);
+      await c.query(`UPDATE public.esign_versions SET ${column}=$2 WHERE id=$1`, [x.versionId, Buffer.from(file)]);
       await c.query("COMMIT");
     } catch (error) { await c.query("ROLLBACK"); throw error; }
   });
@@ -274,47 +278,58 @@ const upTo = async (s: Session, x: Sent, step: "review" | "sign") => {
 const fingerprint = async (x: Sent) => (await query<{ f: string }>(`SELECT md5(v.state::text || (SELECT count(*) FROM esign_audit_events a WHERE a.version_id=v.id)
   || (SELECT count(*) FROM esign_signature_images i WHERE i.version_id=v.id)) AS f FROM esign_versions v WHERE v.id=$1`, [x.versionId])).rows[0].f;
 
-test("a damaged file is refused wherever it is shown, stamped or delivered, and nothing is saved", async () => {
+test("a damaged file is refused wherever it is shown or delivered, and nothing is saved", async () => {
   const l = await lease(), x = await send(l, 2), [first, second] = l.tenants;
   await upTo(first, x, "sign"); await steps.sign(first, x);
   await upTo(l.company, x, "sign"); await steps.sign(l.company, x);
   await upTo(second, x, "review");
-  const last = await lease(), y = await send(last, 2);
-  for (const s of [...last.tenants, last.company]) await upTo(s, y, "sign");
-  for (const s of last.tenants) await steps.sign(s, y);
-  await damage(x, "pdf_bytes"); await damage(y, "pdf_bytes");
-  const before = [await fingerprint(x), await fingerprint(y)];
+  await replaceFile(x, "pdf_bytes", UNREADABLE);
+  const before = await fingerprint(x);
   await assert.rejects(flow.signerView(second, x.caseId, x.versionId), "the reading step");
   assert.equal(await signerUi.signerLeaseUI3(second, l.id, deps), null);
   for (const [s, page] of [[second, 1], [second, undefined], [l.company, undefined]] as const) await assert.rejects(content.pdf(s, x.caseId, x.versionId, false, page), "a page or the file");
   await assert.rejects(steps.review(second, x), "has read it");
-  await assert.rejects(steps.sign(last.company, y), "the last signature");
-  assert.deepEqual([await fingerprint(x), await fingerprint(y)], before);
+  assert.equal(await fingerprint(x), before);
 
   const signed = await lease(), z = await send(signed, 2);
   for (const s of [...signed.tenants, signed.company]) { await upTo(s, z, "sign"); await steps.sign(s, z); }
-  await damage(z, "final_pdf_bytes");
+  await replaceFile(z, "final_pdf_bytes", UNREADABLE);
   for (const s of [signed.tenants[0], signed.company]) await assert.rejects(content.pdf(s, z.caseId, z.versionId, true), "the signed file");
   await assert.rejects(flow.ownerFinalPdf(signed.owner, signed.id, z.caseId, z.versionId), "the owner's signed file");
   assert.equal(await signerUi.ownerLeaseFilesUI3(signed.owner, { leaseId: signed.id }, ownerDeps), null, "the owner's card counts its pages");
 });
 
-test("a damaged original: the pages that don't show it open, and nobody can sign it", async () => {
+test("an original that changed after it was read, still a PDF with as many pages: neither the first signer nor the last can sign it", async t => {
+  const l = await lease(), x = await send(l, 2), last = await lease(), y = await send(last, 2);
+  await upTo(l.tenants[0], x, "sign");
+  for (const s of [...last.tenants, last.company]) await upTo(s, y, "sign");
+  for (const s of last.tenants) await steps.sign(s, y);
+  const other = await pdf(2, [300, 300]), lines: unknown[][] = [];
+  t.mock.method(console, "error", (...line: unknown[]) => { lines.push(line); });
+  for (const [who, signer, signing] of [["the first", l.tenants[0], x], ["the last", last.company, y]] as const) {
+    await replaceFile(signing, "pdf_bytes", other);
+    const before = await fingerprint(signing);
+    lines.length = 0;
+    await assert.rejects(steps.sign(signer, signing), (error: { reason?: string }) => error.reason === "Document digest mismatch", who);
+    assert.equal(await fingerprint(signing), before, who);
+    // Our only notice of it: one line, with the version and nothing about people or the contract.
+    assert.deepEqual(lines, [["esign.sign original does not match its checksum", { versionId: signing.versionId }]], who);
+  }
+});
+
+test("a damaged original: the pages that don't show it open", async () => {
   const l = await lease(), x = await send(l, 2), [first, second] = l.tenants;
   await upTo(first, x, "sign");
-  await damage(x, "pdf_bytes");
+  await replaceFile(x, "pdf_bytes", UNREADABLE);
   assert.equal(signerState3(await flow.signerView(first, x.caseId, x.versionId)), "signature");
   assert.equal(signerState3(await flow.signerView(second, x.caseId, x.versionId)), "consent");
   const company = await signerUi.companySigningUI3(l.company, l.id, deps);
   assert.ok(company && "versionId" in company);
   assert.equal(staffPageSays(await staffPage(l, x)), "open, 1 opened, 1 checked, 0 signed");
-  const before = await fingerprint(x);
-  await assert.rejects(steps.sign(first, x), (error: { reason?: string }) => error.reason === "Document digest mismatch", "not even the first signature");
-  assert.equal(await fingerprint(x), before);
 
   const signed = await lease(), z = await send(signed, 2);
   for (const s of [...signed.tenants, signed.company]) { await upTo(s, z, "sign"); await steps.sign(s, z); }
-  await damage(z, "pdf_bytes");
+  await replaceFile(z, "pdf_bytes", UNREADABLE);
   assert.equal(tenantPageSays(await tenantPage(signed.tenants[0], signed.id)), "older 0, task null, in force, signed file offered");
   assert.equal(await fileSays(await content.pdf(signed.tenants[0], z.caseId, z.versionId, true)), "5 pages, digest of the file", "the signed file is another file");
 });
