@@ -758,3 +758,46 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-team .b4-dlg p { margin:0; }
 .b4.b4.b4.b4 .b4-team .b4-dlg .b4-acts form { display:grid; }
 .b4.b4.b4.b4 .b4-team .b4-dlg button.b4-lk { justify-self:start; padding:0; border:0; background:none; font-size:inherit; }
+
+/* 建立租約 (hub wave5 n-*, components/v4/lease-new.tsx) */
+.b4.b4.b4.b4 .b4-ln { display:grid; gap:16px; max-width:560px; }
+.b4.b4.b4.b4 .b4-ln-top { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+.b4.b4.b4.b4 :is(.b4-ln-body,.b4-ln-page) { display:grid; gap:24px; min-width:0; }
+.b4.b4.b4.b4 .b4-ln :is(p,h1,h2,dl) { margin:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-ln h1:focus { outline:none; }
+.b4.b4.b4.b4 .b4-ln .b4-imp-steps { justify-content:space-between; }
+.b4.b4.b4.b4 .b4-ln :is(header,.b4-ln-pick,.b4-ln-let,.b4-ln-page > section:not(.b4-form)) { display:grid; gap:8px; min-width:0; }
+.b4.b4.b4.b4 .b4-ln header { gap:4px; }
+.b4.b4.b4.b4 .b4-ln fieldset { min-width:0; margin:0; padding:0; border:0; }
+.b4.b4.b4.b4 .b4-ln legend.b4-h2 { width:100%; padding:0 0 8px; border-bottom:1px solid var(--c-text); }
+.b4.b4.b4.b4 .b4-ln-room { display:grid; grid-template-columns:20px minmax(0,1fr) auto; align-items:center; gap:12px; min-height:52px; padding:8px 0; border-bottom:1px solid var(--c-border); cursor:pointer; }
+.b4.b4.b4.b4 .b4-ln-room input { width:20px; height:20px; margin:0; accent-color:var(--c-primary); }
+.b4.b4.b4.b4 .b4-ln-let { border-top:1px solid var(--c-text); }
+.b4.b4.b4.b4 :is(.b4-ln-open,.b4-ln-fold summary) { display:flex; justify-content:space-between; align-items:center; gap:12px; width:100%; min-height:52px; padding:8px 0; border:0; border-bottom:1px solid var(--c-border); background:none; color:inherit; font:inherit; text-align:start; cursor:pointer; list-style:none; }
+.b4.b4.b4.b4 .b4-ln-fold summary::-webkit-details-marker { display:none; }
+.b4.b4.b4.b4 .b4-ln-fold[open] summary svg { transform:rotate(90deg); }
+.b4.b4.b4.b4 .b4-ln-fold > div { display:grid; gap:8px; padding:12px 0; border-bottom:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-ln-folds { border-top:1px solid var(--c-text); }
+.b4.b4.b4.b4 .b4-ln-mode { display:flex; flex-wrap:wrap; gap:0 24px; }
+.b4.b4.b4.b4 .b4-ln .phone-row { display:grid; grid-template-columns:96px minmax(0,1fr); gap:8px; margin-top:4px; }
+.b4.b4.b4.b4 .b4-ln .phone-row .inp { box-sizing:border-box; width:100%; min-height:48px; padding:0 12px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); color:inherit; font:inherit; }
+.b4.b4.b4.b4 .b4-ln .phone-row.err input { border-color:var(--c-danger); }
+.b4.b4.b4.b4 .b4-ln-two { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; align-items:start; }
+.b4.b4.b4.b4 .b4-ln .b4-note { display:grid; gap:8px; }
+.b4.b4.b4.b4 .b4-ln .b4-note.warn { background:var(--c-warning-soft); }
+.b4.b4.b4.b4 .b4-ln .b4-note.danger { background:var(--c-danger-soft); }
+.b4.b4.b4.b4 .b4-ln .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; border:0; }
+.b4.b4.b4.b4 .b4-ln-bill { border-top:1px solid var(--c-text); }
+.b4.b4.b4.b4 .b4-ln-bill > div { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:10px 0; border-bottom:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-ln-bill dd { margin:0; white-space:nowrap; }
+.b4.b4.b4.b4 .b4-ln-sum { display:grid; gap:4px; font-size:2.25rem; line-height:1.15; }
+.b4.b4.b4.b4 .b4-ln-acts { display:grid; justify-items:center; gap:12px; }
+.b4.b4.b4.b4 .b4-ln-acts > :is(.b4-btn,.b4-note) { width:100%; }
+.b4.b4.b4.b4 .b4-ln button.b4-lk { justify-self:start; min-height:44px; padding:0; border:0; background:none; font-size:inherit; }
+.b4.b4.b4.b4 .b4-ln-acts button.b4-lk { justify-self:center; }
+.b4.b4.b4.b4 .b4-ln .v3-esign-wizard > h2 { display:none; }
+.b4.b4.b4.b4 .b4-ln .v3-esign-wizard { margin:0; padding:0; border:0; gap:16px; }
+.b4.b4.b4.b4 .b4-ln .v3-esign-wizard input[type=file] { width:100%; padding:10px 0; border:0; font:inherit; font-weight:400; }
+.b4.b4.b4.b4 .b4-ln .v3-esign-wizard input[type=file]::file-selector-button { min-height:44px; margin-inline-end:12px; padding:0 16px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); color:var(--c-primary); font:inherit; font-weight:600; cursor:pointer; }
+.b4.b4.b4.b4 .b4-ln .v3-esign-wizard-file .btn.txt { min-height:44px; padding:0; border:0; background:none; color:var(--c-primary); font-weight:600; }
+.b4.b4.b4.b4 .b4-ln .v3-esign-wizard :is(input[type=date],select) { width:100%; max-width:none; min-height:48px; padding:0 12px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); font:inherit; font-weight:400; }
