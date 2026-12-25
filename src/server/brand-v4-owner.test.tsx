@@ -9,7 +9,7 @@ import { OwnerReportRows, OwnerUnitsV4 } from "../components/v4/owner-units";
 import { OwnerReportViewV4 } from "../components/v4/owner-report";
 import type { PaymentDrawing, PaymentRow } from "../components/v3/owner/payment";
 import type { OwnerUnitRow } from "./b092-owner-units";
-import type { OwnerReportData } from "./owner-report-v3";
+import { openingMonth, type OwnerReportData } from "./owner-report-v3";
 
 (globalThis as { React?: typeof React }).React = React;
 const router = { refresh() {}, replace() {}, push() {}, back() {}, forward() {}, prefetch() {} } as never;
@@ -63,7 +63,7 @@ test("我的物件: every home is there, the paid ones fold into one row, and a 
 const S3 = { period_start: "2026-12-01", currency: "TWD", opening: "5930000", rent: "6300000", other: "355000", directRent: "900000", fee: "720000", expenses: "600000", prepayDraws: "0", payouts: "5930000", closing: "5335000", deposit: "0", calculationPolicy: "calc-s3-v1",
   versionId: null, versionNo: 1, feeKind: "percent", feePercentBp: "1000", feeLimited: false, status: "issued" };
 const view = (over: Record<string, unknown> = {}, more: Record<string, unknown> = {}, data: Record<string, unknown> = {}) => html(<OwnerReportViewV4 locale="zh-TW" data={{ month: "2026-12", previous: "2026-11", next: undefined,
-  reports: [{ id: "s", properties: "測試公寓", row: { ...S3, ...over }, lines: [], source: null, rentPayments: [], ledger: null, replies: null, ...more }], ...data } as unknown as OwnerReportData} />);
+  reports: [{ id: "s", properties: "測試公寓", openingMonth: "2026-11", row: { ...S3, ...over }, lines: [], source: null, rentPayments: [], ledger: null, replies: null, ...more }], ...data } as unknown as OwnerReportData} />);
 const sum = (text: string) => [...text.match(/<dl class="b4-facts b4-owner-lines"[\s\S]*?<\/dl>/)![0].matchAll(/<dt>([^<]*)[\s\S]*?<dd class="num">([^<]*)</g)].map(m => [m[1], Number(m[2].replace("−", "-").replace(/[^0-9-]/g, ""))] as const);
 test("月報: one amount, and the lines under it add up to exactly that amount", () => {
   for (const over of [{}, { opening: "0", payouts: "0", closing: "5335000" }, { opening: "0", rent: "4600000", other: "0", fee: "460000", expenses: "0", payouts: "4600000", closing: "-460000" }]) {
@@ -73,11 +73,20 @@ test("月報: one amount, and the lines under it add up to exactly that amount",
     assert.ok(!lines.some(([label]) => label === "屋主直收"), "outside the sum");
   }
   assert.match(view(), /屋主直收[\s\S]*不計入應匯[\s\S]*NT\$9,000/); assert.match(view(), /11 月應匯/);
-  assert.doesNotMatch(view({}, {}, { previous: "2026-10" }), /月應匯/, "the opening amount is named after a month only when that month's report stands before it");
+  assert.doesNotMatch(view({}, { openingMonth: null }), /月應匯/, "the opening amount is named after a month only when that month's report stands before it");
 });
-test("a negative amount says that nothing is to be paid; an unreadable report shows no amount; no report says when there will be one", () => {
-  assert.match(view({ opening: "0", rent: "0", other: "0", directRent: "0", fee: "0", expenses: "460000", payouts: "0", closing: "-460000" }), /並非付款通知/);
-  assert.doesNotMatch(view(), /並非付款通知/);
+test("the month under 期初 is the same owner's, in the same currency, and only while that report closes with this amount", () => {
+  const list = (over: Record<string, unknown>) => [{ owner_id: "o", currency: "TWD", status: "issued", period_start: "2026-11-01", closing: "5930000", ...over }] as unknown as Parameters<typeof openingMonth>[0];
+  const report = { owner_id: "o", currency: "TWD", period_start: "2026-12-01" };
+  assert.equal(openingMonth(list({}), report, "5930000"), "2026-11");
+  assert.equal(openingMonth(list({ period_start: "2025-12-01" }), { ...report, period_start: "2026-01-01" }, "5930000"), "2025-12");
+  for (const over of [{ owner_id: "other" }, { currency: "USD" }, { status: "draft" }, { period_start: "2026-10-01" }, { closing: "1" }, { unavailable: true, closing: undefined }]) assert.equal(openingMonth(list(over), report, "5930000"), null, JSON.stringify(over));
+});
+test("the note about a negative month stands where 3.0 has it, never for a minus carried over; an unreadable report shows no amount; no report says when there will be one", () => {
+  const ledger = (negative: boolean) => ({ ledger: { statementId: "s", latest: { lines: [], net: null, negative, reconciles: true, hasDirectRent: false, versionNo: 1 }, latestVersionId: null, versions: [] } });
+  assert.match(view({}, ledger(true)), /並非付款通知/); assert.doesNotMatch(view({}, ledger(false)), /並非付款通知/); assert.doesNotMatch(view(), /並非付款通知/);
+  const carried = view({ opening: "-500000", rent: "300000", other: "0", directRent: "0", fee: "0", expenses: "0", payouts: "0", closing: "-200000" }, ledger(false));
+  assert.doesNotMatch(carried, /並非付款通知/); assert.deepEqual(sum(carried).at(0), ["期初", -5000]); assert.deepEqual(sum(carried).at(-1)![1], -2000);
   const broken = html(<OwnerReportViewV4 locale="zh-TW" data={{ month: "2026-12", previous: undefined, next: undefined, reports: [{ id: "z", currency: "TWD", unavailable: true, rentPayments: [] }] } as unknown as OwnerReportData} />);
   assert.match(broken, /role="alert"/); assert.doesNotMatch(broken, /NT\$/);
   assert.match(html(<OwnerReportViewV4 locale="zh-TW" data={{ month: undefined, previous: undefined, next: undefined, reports: [] } as unknown as OwnerReportData} />), /尚無月報/);
@@ -86,4 +95,12 @@ test("the home's report row shows the report's own amount, and none when the rep
   const rows = [{ id: "s", ...S3 }, { id: "z", currency: "TWD", period_start: "2026-12-01", unavailable: true }] as unknown as React.ComponentProps<typeof OwnerReportRows>["rows"];
   const text = html(<OwnerReportRows rows={rows} month="2026-12" locale="zh-TW" />);
   assert.equal(count(text, 'href="/o/statements?month=2026-12"'), 2); assert.deepEqual(text.match(/NT\$[\d,]+/g), ["NT$53,350"]);
+});
+test("several reports for one month each name their homes in full, and the currency only where two rows would read the same; one report reads as before", () => {
+  type Rows = React.ComponentProps<typeof OwnerReportRows>["rows"];
+  const said = (...rows: object[]) => [...html(<OwnerReportRows rows={rows as unknown as Rows} month="2026-12" locale="zh-TW" />).matchAll(/<span class="b4-m">([^<]*)</g)].map(m => m[1]);
+  assert.deepEqual(said({ id: "a", ...S3 }), ["應匯（期末）"]);
+  const long = "永和中正路公寓、中和景平路套房、松山民生社區三樓";
+  assert.deepEqual(said({ id: "a", ...S3, properties: long }, { id: "b", ...S3, properties: "測試公寓", currency: "USD" }), [`${long}，應匯（期末）`, "測試公寓，應匯（期末）"]);
+  assert.deepEqual(said({ id: "a", ...S3, properties: "測試公寓" }, { id: "b", ...S3, properties: "測試公寓", currency: "USD" }), ["測試公寓・TWD，應匯（期末）", "測試公寓・USD，應匯（期末）"]);
 });

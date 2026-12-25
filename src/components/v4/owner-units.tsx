@@ -7,7 +7,7 @@ import { brandV4OwnerCopy } from "@/i18n/lanes/brand-v4-owner";
 import type { OwnerUnitRow, OwnerUnits } from "@/server/b092-owner-units";
 import { moneyLabel } from "@/server/format";
 import { selectReportMonth } from "@/server/owner-report-v3";
-import { listStatements } from "@/server/queries";
+import { listStatements, ownerStatementPropertyNames } from "@/server/queries";
 import { displaySampleName } from "@/server/sandbox-data";
 import { isS3Statement, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
 import type { CalendarMode, Session } from "@/server/types";
@@ -48,17 +48,25 @@ export function OwnerReportRowV4({ session }: { session: Session }) {
   return <Suspense fallback={null}><ReportRow session={session} /></Suspense>;
 }
 async function ReportRow({ session }: { session: Session }) {
-  const newest = await listStatements(session).then(rows => selectReportMonth(rows, undefined)).catch(() => null);
+  const newest = await listStatements(session).then(rows => selectReportMonth(rows, undefined)).then(async found => {
+    if (found.rows.length < 2) return found;
+    // Several reports for one month: each says which homes it is about, with the names and in the order of 月報.
+    const names = new Map((await ownerStatementPropertyNames(session, found.rows.filter(row => !row.unavailable).map(row => row.id))).map(row => [row.id, row.properties]));
+    return selectReportMonth(found.rows.map(row => ({ ...row, properties: names.get(row.id) ?? "" })), found.month);
+  }).catch(() => null);
   return newest?.month ? <OwnerReportRows rows={newest.rows} month={newest.month} locale={session.locale} /> : null;
 }
-type Listed = Awaited<ReturnType<typeof listStatements>>[number];
+type Listed = Awaited<ReturnType<typeof listStatements>>[number] & { properties?: string };
 /** What the owner is to be sent: 應匯（期末）, or by the older calculation the month's own result. */
 function reportPayable(row: Extract<Listed, { closing: string }>) {
   return isS3Statement(row.calculationPolicy) ? BigInt(row.closing) : statementPeriodNetBig(ownerSettlementBig(row));
 }
 export function OwnerReportRows({ rows, month, locale }: { rows: Listed[]; month: string; locale: Locale }) {
-  const c = brandV4OwnerCopy(locale), t = makeT(locale);
+  const c = brandV4OwnerCopy(locale), t = makeT(locale), comma = locale === "zh-TW" ? "，" : ", ";
+  const says = (row: Listed, currency?: boolean) => [[row.properties, currency ? row.currency : ""].filter(Boolean).join("・"), t(isS3Statement(row.calculationPolicy) ? "i_stmt_payable_closing" : "i_net_owner")].filter(Boolean).join(comma);
+  // The currency stands there only where two rows would otherwise read the same.
+  const label = (row: Listed) => says(row, rows.some(other => other !== row && !other.unavailable && says(other) === says(row)));
   return <section data-testid="owner-report-row"><h2 className="b4-h2">{c.report}</h2><ul className="b4-list">{rows.map(row => <li key={row.id}><Link className="b4-lease" href={`/o/statements?month=${month}`}>
-    <span><b>{c.reportRow(Number(month.slice(5)))}</b>{row.unavailable ? null : <span className="b4-m">{t(isS3Statement(row.calculationPolicy) ? "i_stmt_payable_closing" : "i_net_owner")}</span>}</span>
+    <span><b>{c.reportRow(Number(month.slice(5)))}</b>{row.unavailable ? null : <span className="b4-m">{label(row)}</span>}</span>
     <span className="b4-owner-go">{row.unavailable ? null : <b className="num">{statementSignedMoney(reportPayable(row), row.currency, locale)}</b>}<Go /></span></Link></li>)}</ul></section>;
 }

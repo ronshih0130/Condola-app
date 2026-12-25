@@ -68,6 +68,19 @@ test("Brand 4.0 廠商的工單：先寫哪裡壞了；約好後先寫時間、�
   assert.doesNotMatch(now(states["reopened, waits"]), /平日晚上/);
 });
 
+test("Brand 4.0 廠商的工單：結案、讀不到或只能看的連結不寫房號；說明在結案後仍在", () => {
+  const shown = (over: Partial<VendorCaseViewProps>) => now(over).includes("3A"), readOnly = { dispatch: undefined };
+  // 3.0 has address and room only on a link that may act, on a job to accept, open or waiting for the owner.
+  assert.ok(shown({ stage: "accept" })); assert.ok(shown({})); assert.ok(shown({ stage: "owner_wait" }));
+  for (const over of [states.closed, states.reported, states.unavailable, states.declined, readOnly, { ...readOnly, stage: "accept" as const }, { ...readOnly, stage: "closed" as const }]) {
+    assert.ok(!shown(over), JSON.stringify(over)); assert.doesNotMatch(now(over), /中正路 218/);
+  }
+  assert.match(now(states.closed), /永和中正路公寓/); assert.match(now(states.unavailable), /永和中正路公寓/);
+  const long = "關緊後仍滴水，請檢查墊片和龍頭，需要更換整組時請先告知。";
+  assert.match(now({ ...states.closed, sharedDescription: long }), new RegExp(`<h1[^>]*>永和中正路公寓</h1>.*工作說明.*${long}`));
+  assert.match(now(states.closed), /<h1[^>]*>浴室水龍頭漏水<\/h1>.*關緊後仍滴水。/); assert.doesNotMatch(now(states.closed), /<img/);
+});
+
 test("Brand 4.0 廠商的工單：標題取工作說明的第一行；太長或沒有時用物件名稱，說明一個字都不少", () => {
   assert.deepEqual(vendorJobTitle("浴室水龍頭漏水。\r\n關緊後仍滴水。\n請帶墊片。", property), { title: "浴室水龍頭漏水", rest: "關緊後仍滴水。\n請帶墊片。" });
   const long = "關緊後仍滴水，請檢查墊片和龍頭，需要更換整組時請先告知。"; assert.deepEqual(vendorJobTitle(long, property), { title: property, rest: long });
