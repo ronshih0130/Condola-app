@@ -1,6 +1,12 @@
 import type { MoneyMonthBill } from "../../../../server/b3-money-month";
 import type { LeaseEndView } from "./lease-end";
 
+/** MGT-157-AC13: the amount beside a bill. Once a part was taken from the deposit, what is still open. */
+export function billShownMinor(bill: Pick<MoneyMonthBill, "totalMinor" | "confirmedMinor" | "remainingMinor">): string {
+  const open = BigInt(bill.remainingMinor);
+  return open > BigInt(0) && open < BigInt(bill.totalMinor) - BigInt(bill.confirmedMinor) ? bill.remainingMinor : bill.totalMinor;
+}
+
 /**
  * MGT-136-AC1: bill history is a fallback, not a replacement for any existing action.
  * Preserve the pre-history layout differences (future waits only on wide; wide lease-end
@@ -11,7 +17,7 @@ export function billActionCell(
   bill: MoneyMonthBill, hasReports: boolean, reportsReady: boolean, leaseEnd?: LeaseEndView, marked = false,
 ) {
   const end = bill.leaseEnd;
-  const collectible = end?.counted && bill.status !== "paid";
+  const collectible = end?.counted && bill.status !== "paid" && bill.status !== "settled";
   const leaseAction = !!(leaseEnd && end && (
     (leaseEnd.canStop && end.canStop && collectible)
     || (leaseEnd.canRead && end.stop)

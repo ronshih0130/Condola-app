@@ -5,6 +5,8 @@ export const R3MO_COPY = {
   electricityCalculation: 'NT${金額}・{n} 度 × NT${單價}', electricityShared: '分攤', electricityCategory: '電費',
   electricityNote: '{起}–{迄}，{n} 度', electricitySharedNote: '{起}–{迄}，分攤',
   electricitySentLocked: '結算已送出，請按「更正」加入扣款。', electricityAdd: '從押金扣', electricityAdded: '已加入扣款', electricityDeducted: '已用押金扣抵',
+  // MGT-157-AC9: the card's other words are those of the electricity card above.
+  unpaidBills: '尚未繳清的帳單',
   // MGT-170-AC8 (Design, adopted 2026-12-24): what was registered isn't this tenant's part any more, or never was.
   electricityWhole: '整段期間 {金額}',
   electricityAddByHand: '新增電費扣款', electricityByHandAdded: '已新增電費扣款，金額為人工填寫。',
