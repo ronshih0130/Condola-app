@@ -12,6 +12,7 @@ import type { Session } from "./types";
  * with brand_v3. OFF: /m/import renders today's wizard unchanged, POST /api/import/mapping is a 404 before its body,
  * and POST /api/import ignores the grid's commit fields, so it writes exactly what it writes today. Nothing here calls
  * a model or any network service (PLT-42-AC1…AC4 stay release-blocked; 0 outbound).
+ * Before it is switched on: the page then has to say that an outside AI service is involved (MGT-183-AC3); `im_local` doesn't say it.
  */
 export const IMPORT_GRID_FLAG = "ai_import_grid";
 /** gridSkipped bound (design note §7). */
