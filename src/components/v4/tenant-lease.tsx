@@ -14,6 +14,7 @@ import { firstInvoicePlan } from "@/server/first-invoice-plan";
 import { formatDate, moneyLabel } from "@/server/format";
 import { assertTenantHandoverAdmitted } from "@/server/handover";
 import type { PaperContractView } from "@/server/paper-contract-v3";
+import { taipeiToday } from "@/server/money";
 import { signedPdfUploadedAt } from "@/server/paper-lease-history-time";
 import { sentSettlement } from "@/server/sent-settlement";
 import type { CalendarMode, Session } from "@/server/types";
@@ -63,16 +64,16 @@ export function TenantPaperV4({ view, leaseId }: { view: PaperContractView | nul
 }
 
 /** te-lease and te-lease-paper. The renewal question (te-lease-ask and what follows it) stays in 3.0. */
-export function TenantLeaseV4({ terms, place, locale, calendar, closed, firm, photos, online, paper, draft, signedPdfs, firstPeriod, ways }: {
-  terms: TenantLeaseTerms; place: string; locale: Locale; calendar: CalendarMode; /** An ended lease doesn't "run until" a day. */ closed: boolean; firm: string;
+export function TenantLeaseV4({ terms, place, locale, calendar, status, today = taipeiToday(), firm, photos, online, paper, draft, signedPdfs, firstPeriod, ways }: {
+  terms: TenantLeaseTerms; place: string; locale: Locale; calendar: CalendarMode; /** Only a lease in force "runs until" a day: not one that still waits for a signature, and not after its last day. */ status: string; today?: string; firm: string;
   /** Signed, with ID photos still to come. */ photos: boolean; online: SignerView3 | null; paper: ReactNode; /** The file this app would make, offered while no copy is signed. */ draft: string | null;
   signedPdfs: readonly SignedPdf[]; firstPeriod: unknown; ways: (files: ReactNode) => ReactNode;
 }) {
   const c = brandV3TenantLeaseRepairCopy(locale).lease, own = brandV4TenantLeaseCopy(locale), t = makeT(locale), copies = tenantSignedPdfStrings(locale), day = (value: string) => dayOf(value, locale, calendar);
   const file = online && ["completed", "superseded"].includes(online.versionStatus) ? <li><a className="b4-lease" href={`/api/esign/${online.caseId}/${online.versionId}?final=1`} download><b>{signerCopy3.download}</b><Go /></a></li> : null;
   return <Frame data-testid="tenant-lease-v4">
-    <h1 className="b4-h1">{closed ? c.title : own.until(day(terms.end))}</h1>
-    {photos ? <div className="b4-note warn" data-testid="tenant-lease-photos"><p>{signerCopy3.photos}</p><a className="b4-lk" href="/t/id">{t("idv_start")}</a></div> : null}
+    <h1 className="b4-h1">{status === "active" && terms.end >= today ? own.until(day(terms.end)) : c.title}</h1>
+    {photos ? <div className="b4-note warn" data-testid="tenant-lease-photos"><p>{signerCopy3.done}</p><p>{signerCopy3.photos}</p><a className="b4-lk" href="/t/id">{t("idv_start")}</a></div> : null}
     <dl className="b4-facts" data-testid="tenant-lease-terms">
       <div><dt>{c.place}</dt><dd>{place}</dd></div>
       <div><dt>{c.period}</dt><dd>{c.periodValue.replace("{start}", day(terms.start)).replace("{end}", day(terms.end))}</dd></div>
