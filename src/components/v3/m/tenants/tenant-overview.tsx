@@ -19,6 +19,7 @@ import { tenantsCopy } from "../../../../i18n/lanes/brand-v3-tenants";
 import { tenantOneCopy } from "../../../../i18n/lanes/brand-v3-tenant-one";
 import { renewalCopy } from "../../../../i18n/renewal";
 import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
+import { leaseEndCopy } from "../../../../i18n/lanes/b124-lease-end";
 import { brandV3OwnerStateCopy } from "../../../../i18n/lanes/brand-v3";
 import { phoneHistoryCopy } from "../../../../i18n/lanes/brand-v3-phone-history";
 import { phoneHistoryHref } from "./phone-history";
@@ -27,7 +28,7 @@ import { moneyLabel } from "../../../../server/format";
 import { displaySampleName } from "../../../../server/sandbox-data";
 import { correctedTenantInvite } from "./overview-data";
 import type { TenantPageInvite } from "../../../../server/invite-card";
-import type { OverviewReach, TenantOneReady, TenantOverview } from "../../../../server/b3-tenant-one";
+import type { OverviewMonth, OverviewReach, TenantOneReady, TenantOverview } from "../../../../server/b3-tenant-one";
 import { statusKey } from "../../../ui";
 import { ManagerStatusTag } from "../../m/status-tag";
 import { ReminderEvidenceLines, type ReminderEvidence } from "./reminder-evidence";
@@ -36,6 +37,14 @@ import { tenantOneLead, TenantOneView } from "./tenant-one";
 type Section = keyof OverviewReach;
 const t = makeT("zh-TW");
 const money = moneyPageCopy("zh-TW");
+/** One month of 繳款: its state and its amount, in the words of 收款. A month whose bills were all stopped names the stop and what had been received
+ * before it (MGT-157-AC15); without received money it stays 「—」. */
+export function overviewMonth(month: OverviewMonth): { word: string; amount: string } {
+  const total = moneyLabel(month.totalMinor, month.currency, "zh-TW"), stops = leaseEndCopy("zh-TW");
+  if (month.status !== "stopped") return { word: money[month.status], amount: total };
+  if (!month.stopKind) return { word: "—", amount: total };
+  return { word: month.stopKind === "void" ? stops.voided : stops.writtenOff, amount: `${money.paid} ${moneyLabel(month.confirmedMinor, month.currency, "zh-TW")}` };
+}
 const contact = tenantsCopy("zh-TW");
 const recovery = brandV3OwnerStateCopy("zh-TW");
 const order: Section[] = ["contact", "lease", "payments", "repairs", "messages"];
@@ -175,14 +184,14 @@ export function TenantOverviewView({ data, id, editor, join, reminderEvidence = 
       {payments && <OverviewCard section="payments" action={<Action href={mgt180PaymentHistoryHref(leases, current)}>{c.paymentLink}</Action>}>
         {payments.state === "unavailable" ? <SectionError id={id} /> : payments.months.length === 0 ? <p>{c.emptyPayments}</p> :
           <ul>{payments.months.map(month => {
-            const label = month.status === "stopped" ? "—" : money[month.status];
+            const { word: label, amount } = overviewMonth(month);
             const place = leases.find(item => item.id === month.leaseId)?.place;
             return <li className="v3-overview-row v3-overview-payment" key={`${month.leaseId}:${month.month}`}>
               <span>{payments.currentMonth?.slice(0, 4) === month.month.slice(0, 4)
                 ? money.month.replace("{month}", String(Number(month.month.slice(5)))) : month.month}
                 {distinctLeases && place && <span className="v3-overview-sub">{displaySampleName(place)}</span>}
               </span>
-              <span className="num v3-overview-due">{moneyLabel(month.totalMinor, month.currency, "zh-TW")}</span>
+              <span className="num v3-overview-due">{amount}</span>
               <span className="v3-overview-amount"><ManagerStatusTag status={label}>{label}</ManagerStatusTag>
                 {month.status !== "stopped" && month.status !== "paid" && BigInt(month.remainingMinor) > BigInt(0) &&
                   <span className="num">{c.remaining.replace("{amount}", moneyLabel(month.remainingMinor, month.currency, "zh-TW"))}</span>}

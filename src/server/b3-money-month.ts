@@ -530,25 +530,17 @@ function listMonthsSql(source: string, ids: string, reports: boolean, allOpen: b
     ${allOpen ? `AND b.confirmed<b.total AND (b.due_date<b.property_today ${reports?`OR ${attached}`:""})
       ORDER BY b.lease_id,${reports?`CASE WHEN ${attached} THEN 0 ELSE 1 END,`:""} b.due_date,b.month` : "AND b.month=date_trunc('month',c.today)::date"}`;
 }
-/** lease_end_invoices ON: the B-124 population (ended leases with a collectible or stopped bill that month) plus the
- * stopped-only months, as B124_BILLS_LIST_SQL_FOR_TEST builds them for one selected month. */
-export const B124_TENANT_MONTHS_SQL_FOR_TEST = `${B124_POPULATION_SQL}, b079_tenant_stops AS (
-  SELECT i.lease_id, date_trunc('month', i.period_start)::date AS month, min(i.currency::text) AS currency,
-         count(DISTINCT i.currency)::int AS currency_count, min(i.due_date) AS due_date, e.property_today
-    FROM invoices i JOIN eligible_leases e ON e.lease_id = i.lease_id
-   WHERE i.org_id = $1 AND i.lease_id = ANY($4::uuid[]) AND i.status IN ('void','written_off') AND i.total_minor > 0
-     AND i.period_start IS NOT NULL
-   GROUP BY i.lease_id, date_trunc('month', i.period_start), e.property_today
-)
-SELECT ${TENANT_MONTHS_COLUMNS}
-  FROM bill_rows b CROSS JOIN calendar c
- WHERE b.lease_id = ANY($4::uuid[]) AND b.month >= ${TENANT_MONTHS_START}
-UNION ALL
-SELECT s.lease_id::text, to_char(s.month, 'YYYY-MM'), s.currency, s.currency_count, s.due_date::text, '0', '0', '0',
-       s.property_today::text, false, false, to_char(date_trunc('month', c.today), 'YYYY-MM')
-  FROM b079_tenant_stops s CROSS JOIN calendar c
- WHERE s.month >= ${TENANT_MONTHS_START}
-   AND NOT EXISTS (SELECT 1 FROM bill_rows b WHERE b.lease_id = s.lease_id AND b.month = s.month)
+/** lease_end_invoices ON: the rows of the money page itself (b124_rows), of these leases and of all their months at once instead of the month $2. So a
+ * bill that was written off after a part had been received adds that part to its month here too (MGT-157-AC15). "stopKind" is the latest stop. */
+const TENANT_MONTHS = (lease: string, month: string) => `${lease} = ANY($4::uuid[]) AND ${month} >= (SELECT ${TENANT_MONTHS_START} FROM calendar c)`;
+const STOPPED_MONTH = "date_trunc('month', i.period_start)::date";
+const B124_TENANT_POPULATION_SQL = edited(B124_POPULATION_SQL, [
+  ["FROM bill_rows b WHERE b.month = $2::date\n", `FROM bill_rows b WHERE ${TENANT_MONTHS("b.lease_id", "b.month")}\n`],
+  [`     AND ${STOPPED_MONTH} = $2::date\n), b124_stop_parts AS (`, `     AND ${TENANT_MONTHS("i.lease_id", STOPPED_MONTH)}\n), b124_stop_parts AS (`],
+]);
+export const B124_TENANT_MONTHS_SQL_FOR_TEST = `${B124_TENANT_POPULATION_SQL}
+SELECT ${anchored(TENANT_MONTHS_COLUMNS, "true AS counted", 'b.counted, b.stop_kind AS "stopKind"')}
+  FROM b124_rows b CROSS JOIN calendar c
  ORDER BY 2 DESC, 1`;
 
 // $4 status, $5 last due date, $6 last lease id, $7 lookahead limit. Stopped-only rows carry filter_status 'stopped'.
