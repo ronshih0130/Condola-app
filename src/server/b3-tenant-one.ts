@@ -1,7 +1,7 @@
 import { brandV3ReadForOrg } from "./brand-v3";
 import { guardEffectiveSession, withEffectiveReadAuthority, customAuthorityAllowsOn } from "./b017-custom-role-governance";
 import { B124_TENANT_MONTHS_SQL_FOR_TEST, moneyMonthStatus, TENANT_MONTHS_SQL_FOR_TEST, type MoneyMonthRowStatus } from "./b3-money-month";
-import { leaseEndEnabledForOrg, leaseEndReadForOrg } from "./b124-lease-end";
+import { leaseEndEnabledForOrg, leaseEndReadForOrg, type StopKind } from "./b124-lease-end";
 import { TENANTS_ADMISSION_SQL } from "./b3-tenants";
 import { svc, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
@@ -112,7 +112,8 @@ export const TENANT_OVERVIEW_FLAG = "tenant_overview";
 export const OVERVIEW_REPAIRS_LIMIT = 20;
 export type OverviewSection<T> = ({ state: "ready" } & T) | { state: "unavailable" };
 export type OverviewLease = { id: string; place: string; status: string; startDate: string | null; endDate: string | null; rentMinor: string; currency: string; rentFrequency: string; roomLabel?: string; renewalStatus?: string | null; movedOutDate?: string | null };
-export type OverviewMonth = { leaseId: string; month: string; status: MoneyMonthRowStatus; currency: string; dueDate: string; totalMinor: string; confirmedMinor: string; remainingMinor: string };
+export type OverviewMonth = { leaseId: string; month: string; status: MoneyMonthRowStatus; currency: string; dueDate: string; totalMinor: string; confirmedMinor: string; remainingMinor: string;
+  /** MGT-157-AC15: every bill of the month was stopped, and confirmedMinor had been received before. The latest stop, as the money page names it. */ stopKind?: StopKind };
 export type OverviewRepair = { id: string; number: number; title: string; status: string; leaseId: string | null };
 export type OverviewMessage = { threadId: string; leaseId: string; at: string; localDate: string; localTime: string; today: string; fromTenant: boolean; preview: string | null };
 export type TenantOverview =
@@ -235,7 +236,7 @@ async function monthsOf(client: import("pg").Client, orgId: string, leaseIds: st
   await client.query("SET LOCAL enable_seqscan = off");
   // The money month page's effective population: B-124 ON adds ended leases' collectible and stopped months.
   const rows = (await client.query<{ leaseId: string; month: string; currency: string; currency_count: number; dueDate: string; totalMinor: string;
-    confirmedMinor: string; remainingMinor: string; propertyToday: string; has_pending_report: boolean; counted: boolean; currentMonth: string }>(
+    confirmedMinor: string; remainingMinor: string; propertyToday: string; has_pending_report: boolean; counted: boolean; stopKind?: StopKind | null; currentMonth: string }>(
     leaseEnd ? B124_TENANT_MONTHS_SQL_FOR_TEST : TENANT_MONTHS_SQL_FOR_TEST, [orgId, `${now.slice(0, 7)}-01`, now, leaseIds])).rows;
   const current = (await client.query<{ m: string }>(
     "SELECT to_char(date_trunc('month', ($2::timestamptz AT TIME ZONE o.timezone)::date), 'YYYY-MM') AS m FROM organizations o WHERE o.id=$1", [orgId, now])).rows[0]?.m ?? null;
@@ -243,7 +244,8 @@ async function monthsOf(client: import("pg").Client, orgId: string, leaseIds: st
     if (row.currency_count !== 1 || !/^\d{4}-\d{2}-\d{2}$/.test(row.propertyToday)) throw new Error("Incomplete tenant month");
     return { leaseId: row.leaseId, month: row.month, currency: row.currency, dueDate: row.dueDate, totalMinor: row.totalMinor,
       confirmedMinor: row.confirmedMinor, remainingMinor: row.remainingMinor,
-      status: row.counted ? moneyMonthStatus(row.totalMinor, row.confirmedMinor, row.has_pending_report, row.dueDate, row.propertyToday, row.remainingMinor) : "stopped" };
+      status: row.counted ? moneyMonthStatus(row.totalMinor, row.confirmedMinor, row.has_pending_report, row.dueDate, row.propertyToday, row.remainingMinor) : "stopped",
+      ...(!row.counted && row.stopKind && BigInt(row.confirmedMinor) > BigInt(0) ? { stopKind: row.stopKind } : {}) };
   });
   return { currentMonth: current, months };
 }
