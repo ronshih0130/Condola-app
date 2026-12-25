@@ -281,6 +281,58 @@ for (const way of ["LINE", "Email"] as const) {
  });
 }
 
+for (const kind of ["tenant", "owner"] as const) for (const org of [ORG_ID, ORG2_ID])
+ test(`PLT-76-AC13 a colleague at ${org === ORG_ID ? "the same company" : "another company"} doesn't join as ${kind} with LINE, and hears why only after the code`, async () => {
+  const known = await account(PASSWORD), invitation = await invite(kind, known.email), flow = await start(invitation.token);
+  await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active')", [org, known.user]);
+  await verified(flow);
+  const asked = await sendCode(flow);
+  assert.equal(asked.status, 200, JSON.stringify(asked.body));
+  assert.ok(!JSON.stringify(asked.body).includes("staff_account"));
+  const before = await written();
+  for (let n = 0; n < 2; n++) { // The code stays good.
+   const answer = await join(flow, { portalConsent: "true", emailCode: code() });
+   assert.deepEqual([answer.status, answer.body], [409, { error: "staff_account", company }]);
+   assert.doesNotMatch(answer.cookies, /condola_session=[^;]/);
+  }
+  assert.deepEqual(await written(), before);
+  assert.deepEqual(await inviteState(invitation.id), { status: "pending", accepted_by: null });
+  assert.match(await card(kind, flow), new RegExp(`data-staff-account="你目前使用的是管理方帳號，暫時無法用同一個帳號加入為${kind === "owner" ? "屋主" : "租客"}。請聯絡\\{company\\}更正邀請的 Email。更正後請使用新的邀請連結。"`));
+ });
+test("PLT-76-AC13 a tenant who joined with LINE and is a colleague since then doesn't join as an owner with that LINE", async () => {
+ const known = `new.${randomUUID()}@example.test`, first = await invite("tenant", known);
+ assert.equal((await join(await start(first.token), { portalConsent: "true" })).status, 200);
+ const user = (await contactUser(first.contact))!;
+ await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active')", [ORG_ID, user]);
+ const second = await invite("owner", known), flow = await start(second.token);
+ await verified(flow);
+ const before = await written();
+ const answer = await join(flow, { portalConsent: "true" });
+ assert.deepEqual([answer.status, answer.body], [409, { error: "staff_line", company }]);
+ assert.deepEqual(await written(), before);
+ const html = await card("owner", flow);
+ assert.match(html, /data-staff-line="這個 LINE 已用於管理方帳號，暫時無法用來加入為屋主。請聯絡\{company\}更正邀請的 Email。更正後請使用新的邀請連結。"/);
+});
+test("PLT-76-AC13 a colleague's LINE opens an invitation for another Email: nothing is saved, and the same invitation joins by Email with a new account", async () => {
+ const colleague = `new.${randomUUID()}@example.test`, first = await invite("owner", colleague);
+ assert.equal((await join(await start(first.token), { portalConsent: "true" })).status, 200);
+ const user = (await contactUser(first.contact))!;
+ await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active')", [ORG2_ID, user]);
+ const second = await invite("tenant", `other.${randomUUID()}@example.test`), flow = await start(second.token);
+ await verified(flow);
+ const before = await written();
+ const answer = await join(flow, { portalConsent: "true" });
+ assert.deepEqual([answer.status, answer.body], [409, { error: "staff_line", company, linked: true }]);
+ assert.deepEqual(await written(), before);
+ assert.match(await card("tenant", flow), /data-staff-linked="這個 LINE 已用於管理方帳號，暫時無法用來加入為租客。請改用其他 Email 加入，邀請仍然有效。"/);
+ // What the sentence says. The colleague's account and its LINE stay as they are.
+ const own = async () => (await db.query("SELECT to_jsonb(i) AS line, (SELECT count(*)::int FROM org_members m WHERE m.user_id=i.user_id) AS jobs FROM app.b033_line_identities i WHERE i.user_id=$1", [user])).rows, was = await own();
+ const byEmail = await acceptInvite(second.token, "", PASSWORD, PASSWORD, { ua: "local-test", ip: null });
+ assert.ok(byEmail.ok, JSON.stringify(byEmail));
+ assert.notEqual(await contactUser(second.contact), user);
+ assert.deepEqual(await own(), was);
+});
+
 test("PLT-59-AC10 the end date passes while the card is open: the same sentence, and nothing is written", async () => {
  const NEW = `new.${randomUUID()}@example.test`;
  for (const address of [NEW, (await account(PASSWORD)).email]) {
@@ -615,6 +667,19 @@ test("PLT-74-AC4 an owner who can't join reads it before anything is ticked, and
  await joinsAsOwner(other.token);
  const next = await newOwner(), taken = await start(next.token);
  await verified(taken); await companyOnly(next, taken); await byEmailToo(next.token);
+ // PLT-76-AC13: that account is a colleague's. The reason and the other way stand there before anything is ticked.
+ const person2 = (await contactUser(other.contact))!;
+ await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active')", [ORG2_ID, person2]);
+ const third = await newOwner(), colleague = await start(third.token);
+ await verified(colleague);
+ const before = await written(), html = await card("owner", colleague);
+ assert.match(html, /這個 LINE 已用於管理方帳號，暫時無法用來加入為屋主。請改用其他 Email 加入，邀請仍然有效。/);
+ assert.doesNotMatch(html, /name="portalConsent"/);
+ const answer = await join(colleague, AGREED);
+ assert.deepEqual([answer.status, answer.body], [409, { error: "staff_line", company, linked: true }]);
+ assert.deepEqual(await written(), before);
+ await byEmailToo(third.token);
+ await db.query("DELETE FROM org_members WHERE user_id=$1", [person2]);
  // The account is another owner of this company already.
  const again = await newOwner(other.email), twice = await start(again.token);
  await verified(twice); await companyOnly(again, twice);
