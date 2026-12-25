@@ -16,14 +16,16 @@ html[data-brand="v2"][data-brand-v3] .v3-paper-dialog::backdrop { background:rgb
 html[data-brand="v2"][data-brand-v3] .v3-paper-dialog :is(h2,p,form,.v3-paper-record) { margin:0 0 12px; }
 html[data-brand="v2"][data-brand-v3] .v3-paper-dialog form { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
 html[data-brand="v2"][data-brand-v3] .v3-paper-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
-html[data-brand="v2"][data-brand-v3] .v3-paper-upload { display:grid; gap:12px; border:1px dashed var(--c-border); border-radius:var(--r-lg); padding:20px; }
-html[data-brand="v2"][data-brand-v3] .v3-paper-upload input { max-width:100%; }
+html[data-brand="v2"][data-brand-v3] .v3-paper-upload { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; border:1px dashed var(--c-border); border-radius:var(--r-lg); padding:20px; }
+/* A file input is as wide as its font makes it, about 340px here: without a width it sticks out of the dialog on a phone. */
+html[data-brand="v2"][data-brand-v3] .v3-paper-upload input { width:100%; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .v3-paper-field { grid-template-columns:minmax(0,1fr); }
 html[data-brand="v2"][data-brand-v3] .v3-paper-field :is(input,textarea) { box-sizing:border-box; width:100%; min-height:44px; padding:10px 12px; font:inherit; font-size:16px; color:var(--c-text); background:var(--c-surface); border:1px solid var(--c-border); border-radius:var(--r-sm); }
 html[data-brand="v2"][data-brand-v3] .v3-paper-field textarea { min-height:100px; resize:vertical; }
 html[data-brand="v2"][data-brand-v3] .v3-paper-dialog .btn { min-height:44px; }
 html[data-brand="v2"][data-brand-v3] .v3-paper-dialog :focus-visible { outline:2px solid var(--c-focus); outline-offset:3px; }
 /* MGT-158-AC13a: the chosen files, a photo's picture and its enlarged view. */
-html[data-brand="v2"][data-brand-v3] .v3-paper-uploads { display:grid; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .v3-paper-uploads { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; }
 html[data-brand="v2"][data-brand-v3] .v3-paper-row { display:grid; grid-template-columns:56px minmax(0,1fr) auto; gap:12px; align-items:center; padding:10px 0; border-top:1px solid var(--c-border); overflow-wrap:anywhere; }
 html[data-brand="v2"][data-brand-v3] .v3-paper-row small { display:block; color:var(--c-text-2); }
 html[data-brand="v2"][data-brand-v3] .v3-paper-row small[role="alert"] { color:var(--c-danger); }

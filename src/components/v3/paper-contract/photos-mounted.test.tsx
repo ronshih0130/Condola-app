@@ -29,12 +29,21 @@ type Sent = { op: "put" | "unstage" | "record"; id?: string; name?: string; type
 type Answer = (route: Route, sent: Sent, count: number) => Promise<unknown> | undefined;
 type Picked = { name: string; mimeType: string; buffer: Buffer };
 
+const WAIT = 15_000;
+/** Every wait has its own limit and says what it waited for: a page that hangs is then named, not only the test. */
+async function soon<T>(what: string, work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`After ${WAIT / 1000} s: ${what}`)), WAIT); });
+  try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
+}
+
 async function open(t: TestContext, brand: "3" | "4" = "3", locale = "zh-TW") {
   const { build } = await import("esbuild");
   const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", logLevel: "silent",
     jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' }, alias: { "@": `${process.cwd()}/src` }, plugins: [stubs] });
   const browser = await launchMountedBrowser(); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(WAIT + 5000); // For clicks and the like; Playwright then names the element.
   const sent: Sent[] = [], state = { answer: (() => undefined) as Answer, flying: 0, most: 0 };
   const root = brand === "4" ? attachBrandV4(brandRoot({ v2: true, v3: true })) : brandRoot({ v2: true, v3: true });
   const html = `<!doctype html><html lang="zh-Hant-TW" ${Object.entries(root.attributes).map(([k, v]) => `${k}="${v}"`).join(" ")}><head><meta name="viewport" content="width=device-width">
@@ -53,7 +62,7 @@ async function open(t: TestContext, brand: "3" | "4" = "3", locale = "zh-TW") {
     if (own) return own;
     return route.fulfill({ json: one.op === "put" ? { ok: true, stagedId: `staged-${one.id}`, replayed: false } : { ok: true } });
   });
-  await page.goto(`http://localhost/page?brand=${brand}&locale=${locale}`);
+  await soon("the page has not loaded", page.goto(`http://localhost/page?brand=${brand}&locale=${locale}`));
   await page.locator(".v3-paper-card > .btn.pri").click();
   return { page, sent, state };
 }
@@ -65,13 +74,13 @@ function read(request: Request): Sent {
 }
 /** A picture with one red corner (top left) on white, drawn by the browser. */
 async function picture(page: Page, width: number, height: number, type = "image/jpeg", clear = false): Promise<Buffer> {
-  const text = await page.evaluate(async ([width, height, type, clear]) => {
+  const text = await soon(`a picture of ${width} x ${height} has not been drawn`, page.evaluate(async ([width, height, type, clear]) => {
     const canvas = document.createElement("canvas"); canvas.width = width as number; canvas.height = height as number;
     const context = canvas.getContext("2d")!;
     if (!clear) { context.fillStyle = "#fff"; context.fillRect(0, 0, canvas.width, canvas.height); }
     context.fillStyle = "#f00"; context.fillRect(0, 0, canvas.width / 4, canvas.height / 4);
     return canvas.toDataURL(type as string, 0.95);
-  }, [width, height, type, clear] as const);
+  }, [width, height, type, clear] as const));
   return Buffer.from(text.split(",")[1], "base64");
 }
 /** The rotation mark a phone writes: the picture lies on its side and says how to turn it. */
@@ -81,22 +90,48 @@ function turned(jpeg: Buffer, orientation: number) {
   return Buffer.concat([jpeg.subarray(0, 2), Buffer.from([0xff, 0xe1, size >> 8, size & 255]), body, jpeg.subarray(2)]);
 }
 /** Size and the four corners' colours of a stored picture, without any rotation mark applied. */
-const look = (page: Page, bytes: Buffer) => page.evaluate(async base64 => {
+const look = (page: Page, bytes: Buffer) => soon("a stored picture has not been opened", page.evaluate<{ width: number; height: number; corners: string[] }>(`(async () => {
+  // As text: tsx gives a named function inside a function a helper that the browser doesn't have.
   const image = new Image(); image.style.imageOrientation = "none"; document.body.append(image);
-  image.src = `data:image/jpeg;base64,${base64}`; await image.decode();
+  image.src = "data:image/jpeg;base64,${bytes.toString("base64")}"; await image.decode();
   const canvas = document.createElement("canvas"); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
-  const context = canvas.getContext("2d")!; context.drawImage(image, 0, 0); image.remove();
-  const at = (x: number, y: number) => { const [r, g, b] = context.getImageData(x, y, 1, 1).data; return r > 200 && g < 60 && b < 60 ? "red" : r > 240 && g > 240 && b > 240 ? "white" : `${r},${g},${b}`; };
+  const context = canvas.getContext("2d"); context.drawImage(image, 0, 0); image.remove();
+  const at = (x, y) => { const [r, g, b] = context.getImageData(x, y, 1, 1).data; return r > 200 && g < 60 && b < 60 ? "red" : r > 240 && g > 240 && b > 240 ? "white" : [r, g, b].join(); };
   const right = canvas.width - 9, low = canvas.height - 9;
   return { width: canvas.width, height: canvas.height, corners: [at(8, 8), at(right, 8), at(right, low), at(8, low)] };
-}, bytes.toString("base64"));
+})()`));
 const jpg = (name: string, buffer: Buffer): Picked => ({ name, mimeType: "image/jpeg", buffer });
 const pdf = (name: string, bytes: number): Picked => ({ name, mimeType: "application/pdf", buffer: Buffer.concat([Buffer.from("%PDF-1.7"), Buffer.alloc(bytes - 8)]) });
 const pick = (page: Page, files: Picked[]) => page.locator('.v3-paper-upload input[type="file"]').setInputFiles(files);
 const rows = (page: Page) => page.locator(".v3-paper-row");
 /** Waits until so many files have gone out and the last answer is in. */
-const gone = async (page: Page, sent: Sent[], files: number) => { while (sent.filter(one => one.op === "put").length < files) await page.waitForTimeout(20); await idle(page); };
-const idle = (page: Page) => page.locator('form[aria-busy="false"]').waitFor();
+const gone = async (page: Page, sent: Sent[], files: number) => {
+  const puts = () => sent.filter(one => one.op === "put").length, end = Date.now() + WAIT;
+  while (puts() < files) {
+    if (Date.now() > end) throw new Error(`After ${WAIT / 1000} s: ${puts()} of ${files} files were sent; requests: ${sent.map(one => `${one.op} ${one.name ?? one.id ?? ""}`).join(", ")}; the page says: ${(await alerts(page)).join(" / ") || "nothing"}`);
+    await page.waitForTimeout(20);
+  }
+  await idle(page);
+};
+const idle = (page: Page) => soon("the form is still busy", page.locator('form[aria-busy="false"]').waitFor());
+const shown = (page: Page, text: string) => soon(`the page doesn't say: ${text}`, page.getByText(text).waitFor());
+const alerted = (page: Page) => soon("no message has appeared", page.getByRole("alert").waitFor());
+const listed = (page: Page, count: number) => soon(`the list doesn't have ${count} files`, page.waitForFunction(count => document.querySelectorAll(".v3-paper-row").length === count, count));
+const recorded = (page: Page) => soon("the contract has not been recorded", page.waitForFunction("window.refreshed"));
+const reopen = async (page: Page) => { await soon("the page has not loaded again", page.reload()); await page.locator(".v3-paper-card > .btn.pri").click(); };
+/** What the stand-in converter makes of the next HEIC. */
+const converts = async (page: Page, jpeg: Buffer) => {
+  await soon("the converted picture is not there", page.evaluate(`fetch("data:image/jpeg;base64,${jpeg.toString("base64")}").then(r => r.blob()).then(b => { window.converted = b; })`));
+};
+/** Empty when the dialog fits the screen; else the dialog and everything in it that sticks out, with sizes. */
+const tooWide = (page: Page, dialog: string) => page.evaluate(selector => {
+  const box = document.querySelector<HTMLElement>(selector)!, outer = box.getBoundingClientRect(), edge = outer.left + box.clientLeft + box.clientWidth;
+  if (box.scrollWidth <= box.clientWidth && outer.right <= innerWidth) return [];
+  return [`dialog: ${box.scrollWidth} wide inside ${box.clientWidth}, right edge ${outer.right} of ${innerWidth}`,
+    // The enlarged picture scrolls in its own frame.
+    ...Array.from(box.querySelectorAll("*")).filter(one => one.getClientRects().length && !one.parentElement!.closest(".v3-paper-page") && one.getBoundingClientRect().right > edge)
+      .map(one => `${one.tagName.toLowerCase()}.${one.className}: ${one.getBoundingClientRect().width} wide, right edge ${one.getBoundingClientRect().right}, font ${getComputedStyle(one).fontSize}`)];
+}, dialog);
 const alerts = (page: Page) => page.getByRole("alert").allTextContents();
 const skip = async (t: TestContext) => { if (await mountedBrowserAvailable()) return false; t.skip("No local Chromium or Chrome"); return true; };
 
@@ -119,7 +154,7 @@ test("MGT-158-AC13a photos are stored upright, at most 2,000 pixels long, in the
   assert.deepEqual(await rows(page).first().locator("button img").evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight]), [1500, 2000]);
   await page.locator('input[type="date"]').fill("2026-12-22");
   await page.locator('button[type="submit"]').click();
-  await page.waitForFunction("window.refreshed");
+  await recorded(page);
   assert.deepEqual(sent.at(-1), { op: "record", id: undefined, ids: sent.slice(0, 4).map(one => `staged-${one.id}`) });
   assert.equal(await page.evaluate("localStorage.length"), 0);
 });
@@ -134,23 +169,25 @@ for (const brand of ["3", "4"] as const) test(`MGT-158-AC13a ${brand}.0: a photo
   if (brand === "4") assert.deepEqual(await page.getByText("不能晚於今天。").evaluate(hint => { const size = document.querySelector(".v3-paper-row small")!;
     return [getComputedStyle(hint).fontWeight, getComputedStyle(hint).color === getComputedStyle(size).color]; }), ["400", true], "a grey hint, not bold");
   assert.equal(await page.getByText("點圖可以放大", { exact: true }).count(), 1);
-  const inside = () => page.evaluate(() => { const box = document.querySelector<HTMLElement>("dialog[open]")!; return box.scrollWidth <= box.clientWidth && box.getBoundingClientRect().right <= innerWidth; });
-  assert.ok(await inside(), "nothing sticks out at 390 pixels");
+  for (const width of [360, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    assert.deepEqual(await tooWide(page, "dialog[open]"), [], `nothing sticks out at ${width} pixels`);
+  }
   await rows(page).first().getByRole("button", { name: "放大第 1 頁.jpg" }).click();
   const view = page.locator(".v3-paper-view[open]");
-  await view.getByRole("heading", { name: "第 1 頁" }).waitFor();
+  await soon("the enlarged view has not opened", view.getByRole("heading", { name: "第 1 頁" }).waitFor());
   const large = view.locator("img");
   // An A4 page 1,000 pixels tall shows 10 point print at about 12 pixels; a whole page on the screen would be half of that.
   assert.deepEqual(await large.evaluate((image: HTMLImageElement) => [image.width, image.height]), [750, 1000]);
   assert.ok(await large.evaluate(image => { const box = image.parentElement!; box.scrollTo(9999, 9999); return box.scrollLeft > 300 && box.scrollTop > 300; }), "it scrolls both ways");
-  assert.ok(await view.evaluate(box => box.getBoundingClientRect().right <= innerWidth && box.scrollWidth <= box.clientWidth));
+  assert.deepEqual(await tooWide(page, ".v3-paper-view[open]"), []);
   await view.getByRole("button", { name: "關閉" }).click();
   assert.equal(await page.locator("dialog[open]").count(), 1, "the upload dialog is still there");
 
   await rows(page).first().locator("button.v3-paper-thumb").click();
   const chooser = page.waitForEvent("filechooser");
   await view.getByRole("button", { name: "重拍" }).click();
-  await (await chooser).setFiles(jpg("新的.jpg", await picture(page, 2400, 3200)));
+  await (await soon("「重拍」 has not opened the camera or the file list", chooser)).setFiles(jpg("新的.jpg", await picture(page, 2400, 3200)));
   await gone(page, sent, 3);
   assert.equal(await page.locator(".v3-paper-view[open]").count(), 0);
   assert.deepEqual(await rows(page).locator("b").allTextContents(), ["新的.jpg", "第 2 頁.jpg"]);
@@ -164,7 +201,7 @@ test("MGT-158-AC13a more than 10 MB in all: nothing is sent, every file stays, a
   const { page, sent } = await open(t), mb = 1024 * 1024;
   await pick(page, [pdf("租約掃描 1.pdf", 7.4 * mb), pdf("租約掃描 2.pdf", 5.2 * mb)]);
   const sentence = "檔案合計 12.6 MB，超過 10 MB 的上限。請改為逐頁拍照上傳，或改用較小的掃描檔。";
-  await page.getByText(sentence).waitFor(); await idle(page);
+  await shown(page, sentence); await idle(page);
   assert.deepEqual(await alerts(page), [sentence]);
   assert.deepEqual(await rows(page).locator("small").allTextContents(), ["7.4 MB", "5.2 MB"]);
   await page.locator('input[type="date"]').fill("2026-12-22");
@@ -179,7 +216,7 @@ test("MGT-158-AC13a more than 10 MB in all: nothing is sent, every file stays, a
   await pick(page, [pdf("附件.pdf", 10 * mb - 5.2 * mb | 0)]);
   await gone(page, sent, 2);
   await pick(page, [pdf("一頁.pdf", 100)]);
-  await page.getByText("檔案合計 10.1 MB，超過 10 MB 的上限。").waitFor();
+  await shown(page, "檔案合計 10.1 MB，超過 10 MB 的上限。");
   assert.equal(sent.length, 2);
 });
 
@@ -192,10 +229,9 @@ test("MGT-158-AC13a a photo that can't be made smaller goes up as it is, without
   assert.ok(sent[0].body!.equals(broken)); assert.equal(sent[0].name, "壞.jpg");
   assert.deepEqual(await alerts(page), []);
   const heic: Picked = { name: "IMG_1.HEIC", mimeType: "image/heic", buffer: Buffer.concat([Buffer.from([0, 0, 0, 32]), Buffer.from("ftypheic"), Buffer.alloc(300)]) };
-  await pick(page, [heic]); await page.getByText(CHOOSE_ANOTHER).waitFor(); await idle(page);
+  await pick(page, [heic]); await shown(page, CHOOSE_ANOTHER); await idle(page);
   assert.deepEqual(await alerts(page), [CHOOSE_ANOTHER, LIMITS]); assert.equal(await rows(page).count(), 2);
-  await page.evaluate(`fetch("data:image/jpeg;base64,${(await picture(page, 3000, 2000)).toString("base64")}").then(r => r.blob()).then(b => { window.converted = b; })`);
-  await page.waitForFunction("window.converted");
+  await converts(page, await picture(page, 3000, 2000));
   await pick(page, [heic]); await gone(page, sent, 2);
   assert.equal(sent[1].name, "IMG_1.jpg"); assert.equal(sent[1].type, "image/jpeg");
   assert.deepEqual(await look(page, sent[1].body!), { width: 2000, height: 1333, corners: ["red", "white", "white", "white"] });
@@ -216,11 +252,10 @@ test("MGT-158-AC13a a very long picture and a small photo go up as they are, and
   await pick(page, [jpg("兩頁.jpg", joined)]); await gone(page, sent, 4);
   assert.ok(sent[3].body!.equals(joined));
   // Chromium can't open a HEIC, so the converter makes a JPEG of it. That stays in full size when it's long.
-  await page.evaluate(`fetch("data:image/jpeg;base64,${long.toString("base64")}").then(r => r.blob()).then(b => { window.converted = b; })`);
-  await page.waitForFunction("window.converted");
+  await converts(page, long);
   await pick(page, [{ name: "長圖.HEIC", mimeType: "image/heic", buffer: Buffer.concat([Buffer.from([0, 0, 0, 32]), Buffer.from("ftypheic"), Buffer.alloc(300)]) }]); await gone(page, sent, 5);
   assert.deepEqual([sent[4].name, sent[4].type], ["長圖.jpg", "image/jpeg"]); assert.ok(sent[4].body!.equals(long));
-  await page.evaluate(() => { HTMLImageElement.prototype.decode = () => Promise.reject(new Error("no")); });
+  await page.evaluate(`void (HTMLImageElement.prototype.decode = () => Promise.reject(new Error("no")))`);
   const large = await picture(page, 3000, 2000);
   await pick(page, [jpg("大照片.jpg", large)]); await gone(page, sent, 6);
   assert.ok(sent[5].body!.equals(large)); assert.deepEqual(await alerts(page), []);
@@ -254,7 +289,7 @@ test("MGT-158-AC13a page 9 of 12 is refused: however often one tries again, the 
   await retry(page).click(); await gone(page, sent, 16);
   assert.deepEqual(sent.slice(12).map(one => one.name), all.slice(8));
   assert.deepEqual(await alerts(page), []); assert.equal(await retry(page).count(), 0);
-  await submit(page).click(); await page.waitForFunction("window.refreshed");
+  await submit(page).click(); await recorded(page);
   const last = new Map(sent.filter(one => one.op === "put").map(one => [one.name, `staged-${one.id}`]));
   assert.deepEqual(sent.filter(one => one.op === "record").map(one => one.ids), [all.map(name => last.get(name))], "one record, with all twelve in order");
 });
@@ -278,7 +313,7 @@ test("MGT-158-AC13a at the server's limit, removing a file is enough to go on, w
     assert.deepEqual(await alerts(page), [CHOOSE_ANOTHER, LIMITS]); assert.ok(await submit(page).isDisabled());
     assert.equal(await retry(page).count(), 0, "trying again would not help");
     await rows(page).nth(removed).getByRole("button", { name: "移除" }).click();
-    await page.waitForFunction(() => document.querySelectorAll(".v3-paper-row").length === 2); await idle(page);
+    await listed(page, 2); await idle(page);
     const left = files.map(file => file.name).filter((_, i) => i !== removed);
     assert.deepEqual(await names(page), left);
     assert.deepEqual(await alerts(page), []); assert.equal(await retry(page).count(), 0);
@@ -320,9 +355,9 @@ test("MGT-158-AC13a pages 6 to 10 are added and one can't be stored: the others 
   assert.equal(await rows(page).nth(6).getByRole("alert").count(), 1);
   assert.ok(await submit(page).isDisabled(), "nine of ten pages aren't the contract"); assert.equal(await retry(page).count(), 0);
   await rows(page).nth(6).getByRole("button", { name: "移除" }).click();
-  await page.waitForFunction(() => document.querySelectorAll(".v3-paper-row").length === 9); await idle(page);
+  await listed(page, 9); await idle(page);
   assert.equal(sent.length, 10, "the unusable file never travelled");
-  await submit(page).click(); await page.waitForFunction("window.refreshed");
+  await submit(page).click(); await recorded(page);
   const last = new Map(sent.filter(one => one.op === "put").map(one => [one.name, `staged-${one.id}`]));
   assert.deepEqual(sent.at(-1)!.ids, good.map(name => last.get(name)));
 });
@@ -342,10 +377,10 @@ test("MGT-158-AC13a 18 files and then 5 more: two are taken, three are refused a
     assert.deepEqual(await alerts(page), [...Array.from({ length: left }, () => CHOOSE_ANOTHER), LIMITS]);
     assert.ok(await submit(page).isDisabled()); assert.equal(await retry(page).count(), 0);
     await rows(page).nth(20).getByRole("button", { name: "移除" }).click();
-    await page.waitForFunction(count => document.querySelectorAll(".v3-paper-row").length === count, 19 + left); await idle(page);
+    await listed(page, 19 + left); await idle(page);
   }
   assert.deepEqual(await alerts(page), []); assert.equal(sent.length, 20, "the three never travelled");
-  await submit(page).click(); await page.waitForFunction("window.refreshed");
+  await submit(page).click(); await recorded(page);
   assert.deepEqual(sent.at(-1)!.ids, sent.slice(0, 20).map(one => `staged-${one.id}`));
 });
 
@@ -373,9 +408,9 @@ test("MGT-158-AC13a removing or refusing a file doesn't forget the ones an earli
   await pick(page, [pdf("舊 1.pdf", 1000), pdf("舊 2.pdf", 1001)]); await gone(page, sent, 2);
   const left = sent.map(one => `staged-${one.id}`), saved = () => page.evaluate(() => Object.values(localStorage).flatMap(value => JSON.parse(value) as string[]));
   assert.deepEqual(await saved(), left);
-  await page.reload(); await page.locator(".v3-paper-card > .btn.pri").click(); sent.length = 0;
+  await reopen(page); sent.length = 0;
   // Over 10 MB nothing is sent, so nothing has been taken back yet when one file is removed.
-  await pick(page, [pdf("新 1.pdf", 6 * mb), pdf("新 2.pdf", 6 * mb)]); await page.getByRole("alert").waitFor(); await idle(page);
+  await pick(page, [pdf("新 1.pdf", 6 * mb), pdf("新 2.pdf", 6 * mb)]); await alerted(page); await idle(page);
   state.answer = (route, one) => one.id === left[1] ? refuse(route, "busy") : undefined;
   await rows(page).first().getByRole("button", { name: "移除" }).click(); await gone(page, sent, 1);
   assert.deepEqual(sent.map(one => [one.op, one.op === "put" ? one.name : one.id]), [["unstage", left[0]], ["unstage", left[1]], ["put", "新 2.pdf"]]);
@@ -392,7 +427,7 @@ test("MGT-158-AC13a an upload that stops halfway goes on where it stopped, and a
   const { page, sent, state } = await open(t);
   const files = [1, 2, 3].map(n => pdf(`第 ${n} 頁.pdf`, 1000 + n));
   state.answer = (route, _one, count) => count === 2 ? route.abort() : undefined;
-  await pick(page, files); await page.getByRole("alert").waitFor(); await idle(page);
+  await pick(page, files); await alerted(page); await idle(page);
   assert.deepEqual(await alerts(page), ["沒有存成功，請再試一次。"]);
   assert.deepEqual(await rows(page).locator("small").allTextContents(), ["0.1 MB", "0.1 MB", "0.1 MB"]);
   await page.getByRole("button", { name: "再試一次" }).click(); await gone(page, sent, 4);
@@ -400,11 +435,17 @@ test("MGT-158-AC13a an upload that stops halfway goes on where it stopped, and a
   assert.equal(sent[2].id, sent[1].id, "the same request, so the server can't keep it twice");
 
   const left = [sent[0], sent[2], sent[3]].map(one => `staged-${one.id}`);
-  await page.reload(); await page.locator(".v3-paper-card > .btn.pri").click();
+  await reopen(page);
+  // The connection breaks at the second request once more, now while the old files are taken back: the page says so, sends
+  // nothing before they are gone, and doesn't stay busy.
   sent.length = 0;
-  await pick(page, files); await gone(page, sent, 3);
-  assert.deepEqual(sent.map(one => one.op), ["unstage", "unstage", "unstage", "put", "put", "put"]);
-  assert.deepEqual(sent.slice(0, 3).map(one => one.id), left);
+  await pick(page, files); await alerted(page); await idle(page);
+  assert.deepEqual(await alerts(page), [NOT_SAVED]); assert.deepEqual(await names(page), files.map(file => file.name));
+  assert.deepEqual(sent.map(one => [one.op, one.id]), [["unstage", left[0]], ["unstage", left[1]]]);
+  await retry(page).click(); await gone(page, sent, 3);
+  assert.deepEqual(sent.map(one => one.op), ["unstage", "unstage", "unstage", "unstage", "put", "put", "put"]);
+  assert.deepEqual(sent.slice(2, 4).map(one => one.id), left.slice(1));
+  assert.deepEqual(await alerts(page), []);
 });
 
 test("MGT-158-AC13a the approved English sentences", { timeout: 120_000 }, async t => {
@@ -412,10 +453,10 @@ test("MGT-158-AC13a the approved English sentences", { timeout: 120_000 }, async
   const { page, sent, state } = await open(t, "3", "en");
   assert.ok((await page.locator("form").textContent())!.includes(LIMITS_EN));
   await pick(page, [pdf("a.pdf", 6_500_000), pdf("b.pdf", 6_500_000)]);
-  await page.getByText("The files add up to 12.4 MB, over the limit of 10 MB. Please upload a photo of each page instead, or use smaller scans.").waitFor();
+  await shown(page, "The files add up to 12.4 MB, over the limit of 10 MB. Please upload a photo of each page instead, or use smaller scans.");
   await rows(page).first().getByRole("button", { name: "移除" }).click(); await gone(page, sent, 1);
   await pick(page, [jpg("Page 1.jpg", await picture(page, 600, 800))]); await gone(page, sent, 2);
-  await page.getByText("Select a photo to enlarge it", { exact: true }).waitFor();
+  await soon("the sentence about enlarging is not there", page.getByText("Select a photo to enlarge it", { exact: true }).waitFor());
   assert.equal(await page.getByRole("button", { name: "Enlarge Page 1.jpg", exact: true }).count(), 1);
   state.answer = route => refuse(route, "invalid");
   await pick(page, [pdf("c.pdf", 1000)]); await gone(page, sent, 3);
