@@ -35,14 +35,24 @@ export function propertyTargetsSql(org: string, property: string) {
  WHERE u.org_id=${org} AND u.property_id=${property} AND u.rental_mode = 'whole_unit' AND u.archived_at IS NULL`;
 }
 
+/** What a room's row says of its lease, in one read. "startsOn": it hasn't started (MGT-202-AC5c). "leavesOn": the recorded move-out day is today or later (AC5b). */
+const LEASE_ROW_SQL = `l.id::text AS "leaseId",l.status::text AS "leaseStatus",l.start_date::text AS "startDate",l.end_date::text AS "endDate",l.renewal_status::text AS "renewalStatus",o.turn,
+ CASE WHEN NOT (${STARTED_SQL}) THEN l.start_date::text END AS "startsOn",
+ CASE WHEN l.status='active' AND l.moved_out_on IS NOT NULL AND o.turn<>3 THEN l.moved_out_on::text END AS "leavesOn"`;
+
+/** What is still to be collected on lease `lease`: the bills a tenant who has left owes, 「已退租・待收」. For those who may see bills only. */
+export const leaseOwedSql = (org: string, lease: string) => `(SELECT nullif(sum(i.balance_minor),0)::text FROM invoices i
+ WHERE i.org_id=${org} AND i.lease_id=${lease} AND i.status IN ('open','partially_paid') AND i.balance_minor>0)`;
+
 /** The one lease a room shows (MGT-202-AC5c). 0: who lives there today, an active lease that has started and whose tenant hasn't left; of several the
  * last to start. 1: who comes next, signed for a later start or being signed, the earliest start first. 2: a draft, the earliest start first; it never
  * hides a lease that somebody is bound by, and the counts 「出租 x／y」 go on agreeing. 3: only a tenant who has left (MGT-231). The number of
- * the lease decides nothing but a full tie. */
-export function propertyLeaseStatusSql(org: string, property: string, projection: "status" | "id" | "end_date" | "renewal_status" = "status") {
-  return `(SELECT l.${projection}::text FROM leases l CROSS JOIN LATERAL (SELECT CASE l.status WHEN 'draft' THEN 2 WHEN 'pending_signature' THEN 1 ELSE CASE WHEN ${TENANT_LEFT_SQL} THEN 3 WHEN ${STARTED_SQL} THEN 0 ELSE 1 END END AS turn OFFSET 0) o WHERE l.org_id=${org} AND l.property_id=${property} AND l.unit_id=t.unit_id
+ * the lease decides nothing but a full tie. For a LATERAL join: "row" is everything the row says, "owed" the
+ * lease and what it still owes once its tenant has left. coming: only who comes next, 1 and 2. */
+export function propertyLeaseStatusSql(org: string, property: string, projection: "status" | "id" | "row" | "owed" = "status", coming = false) {
+  return `(SELECT ${projection === "row" ? LEASE_ROW_SQL : projection === "owed" ? `l.id::text AS lease_id,CASE WHEN o.turn=3 THEN ${leaseOwedSql(org, "l.id")} END AS owed` : `l.${projection}::text`} FROM leases l CROSS JOIN LATERAL (SELECT CASE l.status WHEN 'draft' THEN 2 WHEN 'pending_signature' THEN 1 ELSE CASE WHEN ${TENANT_LEFT_SQL} THEN 3 WHEN ${STARTED_SQL} THEN 0 ELSE 1 END END AS turn OFFSET 0) o WHERE l.org_id=${org} AND l.property_id=${property} AND l.unit_id=t.unit_id
  AND ((t.kind='room' AND l.target_room_id=t.id) OR (t.kind='whole_unit' AND l.target_unit_id=t.id))
- AND l.status IN ('draft','pending_signature','active')
+ AND l.status IN ('draft','pending_signature','active')${coming ? " AND o.turn IN (1,2)" : ""}
  ORDER BY o.turn,CASE WHEN o.turn IN (1,2) THEN l.start_date-date '2000-01-01' ELSE date '2000-01-01'-l.start_date END,
  CASE l.status WHEN 'active' THEN 0 ELSE 1 END,l.id LIMIT 1)`;
 }

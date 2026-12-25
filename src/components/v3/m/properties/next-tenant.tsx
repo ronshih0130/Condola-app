@@ -7,6 +7,28 @@ import type { NextTenant } from "../../../../server/next-tenant";
 import { displaySampleName } from "../../../../server/sandbox-data";
 import { RoomInviteListAction } from "../lists/room-invite-action";
 import { RoomInviteButtonV4 } from "../../../v4/room-invite-button";
+import { listDate } from "../wide-list-format";
+import { owedHref } from "./overview-rules";
+import type { Mgt178Neighbour } from "./room-page-rules";
+import { owedWords } from "./room-row-rules";
+
+/** MGT-202-AC5c, below the room's lease: 「下一份租約」 while the present tenant is there, and 「前一位租客」 after a move-out, each with the way to
+ * that lease; beside the former tenant what is still owed, for those who may see bills. */
+export function RoomLeaseLines({ next, former, currency, money, locale, v4 = false }: { next?: Mgt178Neighbour; former?: Mgt178Neighbour; currency: string; money: boolean; locale: Locale; v4?: boolean }) {
+  if (!next && !former) return null;
+  const words = letRoomsCopy(locale), link = v4 ? "b4-lk" : undefined;
+  const say = (text: string, lease: Mgt178Neighbour) => {
+    const [before, after] = text.replace("{date}", listDate(lease.day, lease.day, true)).split("{tenant}"), name = displaySampleName(lease.tenant ?? "");
+    return name ? `${before}${name}${after}` : `${before}${after.replace(/^(・| · )/, "")}`;
+  };
+  return <section className={v4 ? "b4-room-now" : "v3-property-card v3-property-overview-card mgt178-next"} data-testid="room-leases">
+    {next ? <div className={v4 ? "b4-room-go" : undefined} data-testid="room-next-lease"><span>{say(words.nextLease, next)}</span>
+      <Link className={link} href={`/m/leases/${encodeURIComponent(next.leaseId)}`}>{words.viewNext}</Link></div> : null}
+    {former ? <div className={v4 ? "b4-room-go" : undefined} data-testid="room-former-lease"><span>{say(words.formerLease, former)}</span>
+      <Link className={link} href={`/m/leases/${encodeURIComponent(former.leaseId)}`}>{words.viewLease}</Link>
+      {money && former.owed ? <Link className={link} href={owedHref(former.leaseId)} data-testid="room-owed">{owedWords({ amount: former.owed, currency }, locale)}</Link> : null}</div> : null}
+  </section>;
+}
 
 /** MGT-202-AC5e, the next tenant of a room whose present tenant has a recorded move-out day: who was invited or joined, each with 「建立租約」,
  * and always 「邀請租客」 beside 「建立租約」 for somebody else, because whoever joined the room need not be the next tenant.

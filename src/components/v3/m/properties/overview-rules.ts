@@ -17,6 +17,7 @@ export function propertySummary(rows: PropertyRoom[], projection?: Mgt172Rooms) 
 export type UrgencyKind = "overdue" | "reported" | "inviteFailed" | "joined" | "renewal" | "missing";
 export type RoomUrgency = {
   kind: Exclude<UrgencyKind, "missing">; roomId: string; date?: string; href?: string;
+  /** "overdue" of a tenant who has left: said as 「已退租・待收 {amount}」. */ owed?: { amount: string; currency: string };
 };
 export type Urgency = RoomUrgency & { label: string; tone: "danger" | "warn" } | {
   kind: "missing"; count: number; href: string; tone: "warn";
@@ -34,14 +35,17 @@ export function urgentList(rows: {id:string;label:string}[], candidates: RoomUrg
 export function mostUrgent(rows: {id:string;label:string}[], candidates: RoomUrgency[]): Urgency | undefined {
   return urgentList(rows, candidates)[0];
 }
+/** The bills of a lease, in both looks. */
+export const owedHref = (leaseId: string) => `/m/leases/${encodeURIComponent(leaseId)}?tab=ledger`;
 /** What the room rows already say: overdue, reported, and joined without a lease. No read. */
 export function rowUrgencies(projection: Mgt172Rooms | undefined): RoomUrgency[] {
   const candidates: RoomUrgency[] = [];
   for (const row of projection?.rows ?? []) {
     const status = projection?.money ? row.rent?.status : null;
+    if (projection?.money && row.owed?.late) candidates.push({kind:"overdue",roomId:row.id,date:row.rent?.dueDate,href:owedHref(row.owed.leaseId),owed:{amount:row.owed.amount,currency:row.owed.currency}});
     if (status === "overdue" || status === "reported") candidates.push({
       kind: status, roomId: row.id, date: row.rent?.dueDate,
-      href: row.leaseId ? `/m/leases/${encodeURIComponent(row.leaseId)}` : undefined,
+      href: row.leaseId ?? row.owed?.leaseId ? `/m/leases/${encodeURIComponent((row.leaseId ?? row.owed?.leaseId)!)}` : undefined,
     });
     if (!row.leaseStatus && row.invite?.state === "joined") candidates.push({
       kind: "joined", roomId: row.id, date:row.invite.joinedAt, href: row.tenantHref ?? (projection?.manage ? `/m/tenants/${encodeURIComponent(row.invite.contactId)}` : undefined),

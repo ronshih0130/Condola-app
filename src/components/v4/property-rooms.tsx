@@ -21,8 +21,8 @@ function Cell({ cell, no, many, dim, ending, due, open }: { cell: RoomCell; no: 
   const className = `b4-c${cell.kind === "overdue" ? " late" : cell.kind === "reported" ? " wait" : vacant ? " vacant" : ""}${dim ? " dim" : ""}`;
   const body = <>
     <span className="n"><span className="no">{no}</span> <span className="nm">{cell.name || (vacant && !many ? cell.word : "")}</span></span>
-    <span className={`s b4-st ${tone}`}>{ending && cell.ending ? `${due} ${cell.end.slice(5)}` : vacant && !many ? "" : cell.word}</span>
-    <span className="d">{cell.end ? `${due} ${cell.end}` : ""}</span>
+    <span className={`s b4-st ${tone}`}>{ending && cell.ending ? cell.day ?? `${due} ${cell.end.slice(5)}` : vacant && !many && !cell.name ? "" : cell.word}</span>
+    <span className="d">{cell.day ?? (cell.end ? `${due} ${cell.end}` : "")}</span>
     <span className="a">{vacant ? "" : cell.amount}</span>
   </>;
   return cell.href ? <Link className={className} href={cell.href} onClick={event => open(event, cell.id)} data-testid="b4-room">{body}</Link> : <div className={className} data-testid="b4-room">{body}</div>;
@@ -50,7 +50,7 @@ function Table({ cells, words, money, units, open }: { cells: RoomCell[]; words:
     <tbody>{cells.map((cell, index) => <Fragment key={cell.id}>
       {units && cell.unit !== cells[index - 1]?.unit ? <tr><th scope="colgroup" colSpan={money ? 5 : 4} className="b4-unit">{cell.unit}</th></tr> : null}
       <tr data-testid="b4-room-row"><td>{cell.href ? <Link className="b4-lk" href={cell.href} onClick={event => open(event, cell.id)}>{cell.no}</Link> : cell.no}</td>
-        <td>{cell.name || "—"}</td><td className="hm b4-m">{cell.end || "—"}</td>
+        <td>{cell.name || "—"}</td><td className="hm b4-m">{cell.day || cell.end || "—"}</td>
         {money ? <td className="r">{cell.amount || "—"}</td> : null}<td className={`r b4-st ${cell.tone}`}>{cell.word}</td></tr>
     </Fragment>)}</tbody>
   </table>;

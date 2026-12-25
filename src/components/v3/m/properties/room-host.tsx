@@ -8,7 +8,7 @@ import { dailyOpsPanelEnabledForOrg } from "../../../../server/b057-daily-ops-fl
 import { can, noPermHref } from "../../../../server/perms";
 import { FlowError, logServerError } from "../../../../server/errors";
 import { archiveScope } from "../../../../server/record-archive";
-import { mgt178CanEdit, readMgt178Lease, readMgt178Space, type Mgt178Space } from "../../../../server/mgt178-room";
+import { mgt178CanEdit, readMgt178Leases, readMgt178Space, type Mgt178Space } from "../../../../server/mgt178-room";
 import type { Session } from "../../../../server/types";
 import { pageBrandV4 } from "../../../../server/brand-v4";
 import { AuditHistory } from "../../../audit-log";
@@ -73,9 +73,10 @@ export async function readMgt178Model(live: Session, space: Mgt178Space): Promis
   // carries the B-040 invite link for managers instead of the room invite.
   const rows = await readMgt172RoomRows(live, own, detail, true);
   const overview = await readPropertyOverview(live, own, rows, false);
-  const urgency = propertyUrgency(own.rows, rows, overview.urgencyFacts, 0);
-  const leaseId = rows?.rows[0]?.leaseId ?? own.rows[0]?.leaseId ?? null;
-  const lease = leaseId ? await readMgt178Lease(live, leaseId) : null;
+  // What the former tenant still owes stands on their own line here (MGT-231), not in the urgent line and not in the row.
+  const urgency = propertyUrgency(own.rows, rows && { ...rows, rows: rows.rows.map(row => row.owed ? { ...row, owed: { ...row.owed, late: undefined } } : row) }, overview.urgencyFacts, 0);
+  const money = rows ? rows.money : mgt172MoneyAllowed(live);
+  const { lease, next: nextLease, former } = await readMgt178Leases(live, space, rows?.rows[0]?.leaseId ?? own.rows[0]?.leaseId ?? null, money);
   const units = new Set([...data.rows.map(row => row.unitId), ...detail.byRoomUnits.map(unit => unit.id)]).size;
   // The property page's rule: never link a denied lane; the room's own repairs only when it has any.
   const repairsAllowed = !noPermHref("/m/tickets", live) && (can(live, "tickets.update") || !await dailyOpsPanelEnabledForOrg(live.orgId));
@@ -83,7 +84,7 @@ export async function readMgt178Model(live: Session, space: Mgt178Space): Promis
   const repairsHref = repairs.length ? `/m/tickets?property=${encodeURIComponent(space.propertyId)}&${kind === "room" ? "room" : "unit"}=${encodeURIComponent(id)}` : undefined;
   // The rest of the page doesn't wait on it: a failed read shows no invitation, never another state.
   const next = lease ? await readNextTenant(live, id).catch(error => { logServerError("next_tenant", error); return null; }) : null;
-  return { space, rows, ...(next ? { next } : {}), lease, ...(own.rows[0]?.tenantLeft ? { tenantLeft: true as const } : {}), urgency, units, today: mgt178Today(), money: rows ? rows.money : mgt172MoneyAllowed(live),
+  return { space, rows, ...(next ? { next } : {}), lease, ...(nextLease ? { nextLease } : {}), ...(former ? { former } : {}), ...(own.rows[0]?.tenantLeft ? { tenantLeft: true as const } : {}), urgency, units, today: mgt178Today(), money,
     editable: mgt178CanEdit(live), repairsHref };
 }
 

@@ -4,7 +4,7 @@ import { requireOrgScope } from "./org-guard";
 import { tx } from "./db";
 import { propertyTargetsSql, propertyLeaseStatusSql } from "./property-occupancy";
 import { can } from "./perms";
-import { roomInviteEnabledForOrg, readRoomInviteState } from "./room-invite";
+import { roomInviteEnabledForOrg, readLeftRoomInvites, readRoomInviteState } from "./room-invite";
 import { loadOrgCountry } from "./org-country";
 import { rentRoll, leaseDetail, type propertyDetail } from "./queries";
 import { moneyMonthBills, moneyMonthReports, type MoneyMonthRowStatus } from "./b3-money-month";
@@ -25,6 +25,8 @@ const roomPlace = (...parts: (string | null | undefined)[]) =>
 export function mgt172MoneyAllowed(session: Session) {
   return session.kind === "staff" && can(session, "stmt.view");
 }
+/** MGT-231: this month's bill of a tenant who has left. A report still waits for staff; money still to be collected is said as 「已退租・待收」 (`owed`). */
+export const leftRentStatus = (status: MoneyMonthRowStatus | null) => status === "reported" || status === "paid" ? status : null;
 /** MGT-172 AC1 / MGT-174 AC5: one destination for the actual row scope. */
 export function mgt172TenantHref(leaseId: string | null, lease: Awaited<ReturnType<typeof brandLeasePanel>> | null,
   invite: Mgt172Room["invite"], tenantPageReady: boolean) {
@@ -39,10 +41,13 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
   const tenantPageReady=manage && session.locale==="zh-TW" && await tenantOverviewEnabledForOrg(session.orgId);
   const country=manage ? await loadOrgCountry(session.orgId) : undefined;
   // Reuse the property's exact lease precedence independently of money permission.
-  // This is the link target only, not another rent-roll calculation.
+  // This is the link target only, not another rent-roll calculation; with it, for those who may see bills, what a tenant who has left still owes.
+  const owedByRoom = new Map<string,string>();
   const leaseIdsByRoom = (manage || mgt172MoneyAllowed(session)) ? await tx(session.userId,c=>withEffectiveReadAuthority(c,session,"props.view",async()=>{
-    const {rows}=await c.query<{id:string;lease_id:string|null}>(`SELECT t.id::text, ${propertyLeaseStatusSql("$1","$2::uuid","id")} AS lease_id
-      FROM (${propertyTargetsSql("$1","$2::uuid")}) t`,[session.orgId,data.id]);
+    const {rows}=await c.query<{id:string;lease_id:string|null;owed?:string|null}>(mgt172MoneyAllowed(session)
+      ? `SELECT t.id::text, shown.lease_id, shown.owed FROM (${propertyTargetsSql("$1","$2::uuid")}) t LEFT JOIN LATERAL ${propertyLeaseStatusSql("$1","$2::uuid","owed")} shown ON true`
+      : `SELECT t.id::text, ${propertyLeaseStatusSql("$1","$2::uuid","id")} AS lease_id FROM (${propertyTargetsSql("$1","$2::uuid")}) t`,[session.orgId,data.id]);
+    for (const row of rows) if (row.owed) owedByRoom.set(row.id,row.owed);
     return new Map(rows.map(row=>[row.id,row.lease_id]));
   }),requireOrgScope(session),{readOnly:true}) : new Map<string,string|null>();
   let money = mgt172MoneyAllowed(session);
@@ -75,12 +80,15 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
       if (page.bills.state !== "ready") { money=false; moneyRows=[]; statuses.clear(); }
     } catch (error) { moneyUnread = (error as {key?:unknown} | null)?.key !== "errors.forbidden"; money=false; moneyRows=[]; statuses.clear(); }
   }
+  // MGT-231-AC4: a room whose tenant has left offers what every free room offers. Its invitations come in one read, without whoever lived there.
+  const leftRooms = manage ? data.rows.filter(row=>row.tenantLeft).map(row=>row.id) : [];
+  const leftInvites = leftRooms.length ? await readLeftRoomInvites(session,leftRooms,includeOverviewFacts) : null;
   const rows = await Promise.all(data.rows.map(async (row): Promise<Mgt172Room> => {
     const saved = row.kind === "room" ? detail.rooms.find(r=>r.id===row.id) : detail.wholes.find(r=>r.id===row.id);
     const authorityLeaseId=leaseIdsByRoom.get(row.id);
     const roll = moneyRows.find(r=>r.space_id===row.id && (authorityLeaseId===undefined || r.lease_id===authorityLeaseId));
-    const leaseId=leaseIdsByRoom.has(row.id) ? authorityLeaseId ?? null : roll?.lease_id ?? detail.rooms.find(r=>r.id===row.id)?.lease_id ?? null;
-    const people=manage && !row.leaseStatus ? await readRoomInviteState(session,row.id,includeOverviewFacts) : null;
+    const leaseId=(leaseIdsByRoom.has(row.id) ? authorityLeaseId : row.leaseId) ?? null;
+    const people=row.tenantLeft ? leftInvites?.get(row.id) ?? null : manage && !row.leaseStatus ? await readRoomInviteState(session,row.id,includeOverviewFacts) : null;
     const invite=people?.length===1 ? people[0] : undefined;
     const inviteAvailable = people?.length===0;
     const lease=manage && leaseId ? await brandLeasePanel(session,leaseId) : null;
@@ -89,10 +97,13 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
     const draft=money && leaseId && row.leaseStatus==="draft" && !roll?.rent ? await leaseDetail(session,leaseId) : null;
     // PLT-58-AC7: an unpriced room (stored NULL, read back as 0) shows 「—」, never NT$0.
     const rent=roll?.rent ?? draft?.lease.rent ?? (!row.leaseStatus ? listPrice(saved?.base_rent_minor) : undefined);
-    const tenantHref = mgt172TenantHref(leaseId,lease,invite,tenantPageReady);
+    const tenantHref = row.tenantLeft ? mgt172TenantHref(null,null,invite,tenantPageReady) : mgt172TenantHref(leaseId,lease,invite,tenantPageReady);
+    const month = leaseId && row.leaseStatus==="active" ? statuses.get(leaseId) ?? null : null, owed=money && leaseId ? owedByRoom.get(row.id) : undefined;
     return {id:row.id,label:row.label || row.unitLabel,place:roomPlace(data.name,row.unitLabel,row.label),
-      leaseId,leaseStatus:row.leaseStatus,...(row.tenantLeft ? {tenantLeft:true as const} : {}),...(leaseId && row.endDate ? {endDate:row.endDate} : {}),callingCode:country?.callingCode,tenantHref,personName:lease?.state==="ready" ? lease.tenant : undefined,invite,inviteAvailable,
-      ...(money && rent!==null && rent!==undefined ? {rent:{amount:rent,currency:roll?.currency ?? draft?.lease.currency ?? detail.property.currency,status:leaseId && row.leaseStatus==="active" ? statuses.get(leaseId) ?? null : null, ...(includeOverviewFacts && leaseId ? {dueDate:dueDates.get(leaseId)} : {})}} : {})};
+      ...(row.tenantLeft ? {leaseId:null,leaseStatus:null,tenantLeft:true as const} : {leaseId,leaseStatus:row.leaseStatus,...(leaseId && row.endDate ? {endDate:row.endDate} : {}),
+        ...(leaseId && row.startsOn ? {startsOn:row.startsOn} : {}),...(leaseId && row.leavesOn ? {leavesOn:row.leavesOn} : {})}),
+      ...(row.tenantLeft && owed ? {owed:{leaseId:leaseId!,amount:owed,currency:roll?.currency ?? detail.property.currency,...(month==="overdue" ? {late:true as const} : {})}} : {}),callingCode:country?.callingCode,tenantHref,personName:lease?.state==="ready" ? lease.tenant : undefined,invite,inviteAvailable,
+      ...(money && rent!==null && rent!==undefined ? {rent:{amount:rent,currency:roll?.currency ?? draft?.lease.currency ?? detail.property.currency,status:row.tenantLeft ? leftRentStatus(month) : month, ...(includeOverviewFacts && leaseId ? {dueDate:dueDates.get(leaseId)} : {})}} : {})};
   }));
   // MGT-179-AC1: R41's 「新增房間」, for the live admin/manager role (the guard above) with props.edit, on a property with a
   // 分房 戶. Only 分房 戶 are offered, each with its active room names (prefill and the 30-room check); the writer
@@ -118,7 +129,7 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
   const addRoom = addRoomAllowed && archivedNames
     ? {propertyId:data.id,propertyName:data.name,units:detail.byRoomUnits.map(unit=>({id:unit.id,label:unit.label,rooms:roomsOf(unit.id),
       archived:archivedNames!.filter(row=>row.unit_id===unit.id).map(row=>row.label)}))} : undefined;
-  return {rows,manage,money,month,...(moneyUnread || rows.some(row=>row.leaseId && withheld.has(row.leaseId)) ? {moneyUnread:true as const} : {}),...(addRoom ? {addRoom} : {})};
+  return {rows,manage,money,month,...(moneyUnread || data.rows.some(row=>{const id=leaseIdsByRoom.get(row.id);return id && withheld.has(id);}) ? {moneyUnread:true as const} : {}),...(addRoom ? {addRoom} : {})};
 }
 
 /** Audit P-6 (Brand 3.0 property page while room_invite_v1 is OFF): a let room's 月租 is the rent of the SAME

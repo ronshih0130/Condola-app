@@ -2,12 +2,14 @@ import { makeT, type Locale } from "../../../../i18n";
 import { mgt172Copy } from "../../../../i18n/lanes/brand-v3-mgt172";
 import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
 import { mgt175Copy } from "../../../../i18n/lanes/brand-v3-mgt175";
+import { letRoomsCopy } from "../../../../i18n/lanes/lease-let-rooms";
+import { leaseEndCopy } from "../../../../i18n/lanes/b124-lease-end";
+import { moneyLabel } from "../../../../server/format";
 import { listDate } from "../wide-list-format";
 import type { Mgt172Room } from "./room-rows";
 
 export function mgt172RoomStatus(row: Mgt172Room, locale: Locale) {
   const c=mgt172Copy(locale), t=makeT(locale), p=propertyCopy(locale);
-  if (row.tenantLeft) return {status:p.vacant,canonical:"待出租"};
   const status=row.leaseStatus === "active" ? p.active : row.leaseStatus === "pending_signature" ? t("i_st_pending") : row.leaseStatus === "draft" ? p.draft : row.invite?.state === "pending" ? c.invited : row.invite?.state === "joined" ? c.joined : p.vacant;
   const canonical=row.leaseStatus === "active" ? "出租中" : row.leaseStatus === "pending_signature" ? "待簽署" : row.leaseStatus === "draft" ? "租約草稿" : row.invite?.state === "pending" ? "邀請中" : "待出租";
   return {status,canonical};
@@ -23,12 +25,20 @@ export function mgt172ListPrice(value: string | number | null | undefined) {
   return value === null || value === undefined || value === "" || Number(value) === 0 ? undefined : String(value);
 }
 
-/** MGT-173-AC2 「租客・到期」: the row's person, with the lease end date (list format) when the room has a lease. */
-export function mgt172RoomPerson(row: Pick<Mgt172Room, "invite" | "personName" | "leaseId" | "endDate" | "tenantLeft">, locale: Locale) {
-  const name = row.invite?.name ?? row.personName;
-  if (!name || row.tenantLeft) return "—";
-  return row.leaseId && row.endDate && /^\d{4}-\d{2}-\d{2}$/.test(row.endDate)
-    ? `${name}${locale === "zh-TW" ? "・" : " · "}${mgt175Copy(locale).due} ${listDate(row.endDate, row.endDate, true)}` : name;
+/** 「{date} 起租」 while the lease hasn't started, 「{date} 搬離」 while a move-out day is recorded: in place of the end date (MGT-202-AC5b, AC5c). */
+export function roomDayWord(row: Pick<Mgt172Room, "startsOn" | "leavesOn">, locale: Locale) {
+  const day = row.startsOn ?? row.leavesOn, c = letRoomsCopy(locale);
+  return day ? (row.startsOn ? c.startsOn : c.leavesOn).replace("{date}", listDate(day, day, true)) : "";
+}
+/** 「已退租・待收 {amount}」: what the tenant who has left still owes (MGT-231). Never depends on lease_end_invoices. */
+export const owedWords = (owed: { amount: string; currency: string }, locale: Locale) => `${leaseEndCopy(locale).leaseEnded} ${moneyLabel(owed.amount, owed.currency, locale)}`;
+
+/** MGT-173-AC2 「租客・到期」: the row's person, with the lease's day (list format) when the room has a lease. Never the tenant who has left. */
+export function mgt172RoomPerson(row: Pick<Mgt172Room, "invite" | "personName" | "leaseId" | "endDate" | "startsOn" | "leavesOn" | "tenantLeft">, locale: Locale) {
+  const name = row.invite?.name ?? (row.tenantLeft ? undefined : row.personName);
+  if (!name) return "—";
+  const day = roomDayWord(row, locale) || (row.endDate && /^\d{4}-\d{2}-\d{2}$/.test(row.endDate) ? `${mgt175Copy(locale).due} ${listDate(row.endDate, row.endDate, true)}` : "");
+  return row.leaseId && day ? `${name}${locale === "zh-TW" ? "・" : " · "}${day}` : name;
 }
 
 /** MGT-172 rent-roll colours: 已繳 ok, 已回報・待確認 warn, 逾期未繳 danger, 未到期 and 待繳 info. */

@@ -13,8 +13,8 @@ import { moneyLabel } from "@/server/format";
 import { displaySampleName } from "@/server/sandbox-data";
 import type { Urgency } from "../v3/m/properties/overview-rules";
 import { Mgt178RoomFacts } from "../v3/m/properties/room-facts";
-import { mgt178Parts, type Mgt178Model, type Mgt178RoomView } from "../v3/m/properties/room-page";
-import { NextTenantCard } from "../v3/m/properties/next-tenant";
+import { mgt178Parts, mgt178Row, type Mgt178Model, type Mgt178RoomView } from "../v3/m/properties/room-page";
+import { NextTenantCard, RoomLeaseLines } from "../v3/m/properties/next-tenant";
 import { mgt172RentTone, mgt172RoomPlace, mgt172RoomStatus } from "../v3/m/properties/room-row-rules";
 import { MoneyUnreadLine, UrgentLine } from "../v3/m/properties/urgent-line";
 import { listDate } from "../v3/m/wide-list-format";
@@ -43,10 +43,10 @@ export function RoomErrorV4({ locale, space, href }: { locale: Locale; space?: S
 /** wave5 「房間頁」 2: at most one button, the same first thing to do as the room's panel on the property page, and the
  * other ways out as links. Every address is one the 3.0 row or its urgent line already links to. */
 export function roomActs(model: Mgt178Model, line2: Urgency | undefined, words: Record<"confirm" | "record" | "create" | "lease" | "tenant", string>): { act?: RoomAct; links: Go[] } {
-  const row = model.rows?.rows.find(item => item.id === model.space.id);
+  const { row, offered } = mgt178Row(model);
   if (!row || !model.rows?.manage) return { links: [] };
   const lease = row.leaseId ? { label: words.lease, href: `/m/leases/${row.leaseId}` } : undefined;
-  const create = !row.leaseId && !row.leaseStatus ? { label: words.create, href: `/m/leases/new?roomId=${encodeURIComponent(row.id)}${row.invite ? `&tenantId=${encodeURIComponent(row.invite.contactId)}` : ""}` } : undefined;
+  const create = !offered && !row.leaseId && !row.leaseStatus ? { label: words.create, href: `/m/leases/new?roomId=${encodeURIComponent(row.id)}${row.invite ? `&tenantId=${encodeURIComponent(row.invite.contactId)}` : ""}` } : undefined;
   const tenant = row.tenantHref ? { label: words.tenant, href: row.tenantHref } : undefined;
   const kind = line2?.kind, to = line2?.href;
   const act: RoomAct | undefined = kind === "reported" && to ? { label: words.confirm, href: to, solid: true }
@@ -71,13 +71,13 @@ export function RoomV4({ model, locale, query = {}, archiveEntry, auditHistory, 
   const month = rows?.month ?? "", late = line2 && line2.kind !== "missing" ? line2 : undefined;
   const [before, after] = late ? mgt173Copy(locale)[late.kind].replace("{月}", month).replace("{date}", day(late.date ?? "")).split("{房間}") : [];
 
-  const active = row?.leaseStatus === "active", bill = row?.rent?.status, tone = mgt172RentTone(bill);
+  const active = row?.leaseStatus === "active", left = !!row?.tenantLeft, bill = row?.rent?.status, tone = mgt172RentTone(bill);
   const state = row && !active && (row.leaseStatus || (row.invite?.state === "pending" && late?.kind !== "inviteFailed")) ? mgt172RoomStatus(row, locale).status : "";
   const now: { name: string; value: string; tone?: string }[] = [
     ...(state ? [{ name: c.status, value: state, tone: row?.leaseStatus === "pending_signature" ? "warn" : undefined }] : []),
     // Without a lease 月租 is the list price, and that stands under 房間資料.
-    ...(rows?.money && row?.leaseStatus ? [{ name: t("i_rent_label"), value: row.rent ? moneyLabel(row.rent.amount, row.rent.currency, locale) : "—" }] : []),
-    ...(rows?.money && active ? [{ name: mgt172Copy(locale).rentMonth.replace("{month}", rows.month ?? "—"), value: bill && bill !== "stopped" ? m[bill] : "—", tone: tone === "danger" || tone === "warn" ? tone : undefined }] : []),
+    ...(rows?.money && (row?.leaseStatus || left) && row ? [{ name: t("i_rent_label"), value: row.rent ? moneyLabel(row.rent.amount, row.rent.currency, locale) : "—" }] : []),
+    ...(rows?.money && row && (active || (left && bill)) ? [{ name: mgt172Copy(locale).rentMonth.replace("{month}", rows.month ?? "—"), value: bill && bill !== "stopped" ? m[bill] : "—", tone: tone === "danger" || tone === "warn" ? tone : undefined }] : []),
   ];
 
   const menu: ReactNode[][] = [
@@ -103,6 +103,7 @@ export function RoomV4({ model, locale, query = {}, archiveEntry, auditHistory, 
           {!act ? null : "invite" in act ? <RoomInviteButtonV4 targetId={space.id} place={row!.place} callingCode={row!.callingCode} locale={locale} />
             : <Link className={`b4-btn${act.solid ? " pri" : ""}`} href={act.href}>{act.label}</Link>}
           {links.map(link => <Link key={link.label} className="b4-lk" href={link.href}>{link.label}</Link>)}</div> : null}
+        <RoomLeaseLines v4 next={model.nextLease} former={model.former} currency={space.currency} money={model.money} locale={locale} />
         {model.next ? <NextTenantCard v4 filled={!(act && "solid" in act && act.solid)} next={model.next} targetId={space.id} place={mgt172RoomPlace(space.propertyName, space.unitLabel, space.label)} locale={locale} /> : null}
       </div>
       <Mgt178RoomFacts v4 locale={locale} kind={space.kind} id={space.id} facts={facts} values={values} showRent={showRent}

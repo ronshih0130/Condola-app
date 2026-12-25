@@ -4,10 +4,15 @@ import React from "react";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { renderToStaticMarkup as markup } from "react-dom/server";
 import { roomCells, roomPanels, todoRows } from "../components/v4/property-rules";
-import { Mgt175List, status, summary } from "../components/v3/m/lists/list";
+import { leaseDay, Mgt175List, status, summary } from "../components/v3/m/lists/list";
+import { leaseListTurn, roomListTurn } from "../components/v3/m/lists/rules";
+import { leaseStatusLabels } from "../components/v3/m/leases/leases";
+import { mgt180LineTwo } from "../components/v3/m/leases/mgt180-rules";
+import { propertySummary, rowUrgencies } from "../components/v3/m/properties/overview-rules";
 import { propertyStatusLabels } from "../components/v3/m/properties/list";
 import { mgt172RoomPerson, mgt172RoomStatus } from "../components/v3/m/properties/room-row-rules";
 import type { Mgt172Room, Mgt172Rooms } from "../components/v3/m/properties/room-rows";
+import { RoomLeaseLines } from "../components/v3/m/properties/next-tenant";
 import { Mgt178RoomView } from "../components/v3/m/properties/room-page";
 import type { Locale } from "../i18n";
 import { propertyRoomState, tenantHasLeft, type PropertyRoomFacts } from "./b3-property-rules";
@@ -21,8 +26,11 @@ const renderToStaticMarkup = (node: React.ReactNode) => markup(<AppRouterContext
 const facts = (extra: Partial<PropertyRoomFacts> = {}): PropertyRoomFacts => ({ id: "A", unitId: "u", kind: "room", label: "A", unitLabel: "3F", floor: "3", roomType: "suite",
   addressReady: true, ownerReady: true, moneyReady: true, tenantReady: true, leaseId: "lease-A", leaseStatus: "active", endDate: "2027-10-01", rentedToday: true, ...extra });
 const left = facts({ rentedToday: false });
-const row = (from: PropertyRoomFacts, extra: Partial<Mgt172Room> = {}): Mgt172Room => ({ id: from.id, label: from.label, place: `示範公寓 3F ${from.label}`, leaseId: from.leaseId ?? null,
-  leaseStatus: from.leaseStatus, ...(tenantHasLeft(from) ? { tenantLeft: true as const } : {}), endDate: from.endDate ?? undefined, personName: from.leaseStatus ? "示範租客" : undefined, ...extra });
+/** As the two readers build it (mgt172-room-rows.ts, mgt175-lists.ts): after the move-out the room has no lease of its own; what is still owed comes beside it. */
+const row = (from: PropertyRoomFacts, extra: Partial<Mgt172Room> = {}): Mgt172Room => ({ id: from.id, label: from.label, place: `示範公寓 3F ${from.label}`,
+  ...(tenantHasLeft(from) ? { leaseId: null, leaseStatus: null, tenantLeft: true as const } : { leaseId: from.leaseId ?? null, leaseStatus: from.leaseStatus, endDate: from.endDate ?? undefined }),
+  personName: from.leaseStatus ? "示範租客" : undefined, ...extra });
+const owed = { leaseId: "lease-A", amount: "1200000", currency: "TWD", late: true as const };
 const words = { "zh-TW": ["待出租", "出租中", "此房間待出租。", "此單位待出租。"], en: ["Available", "Occupied", "This room is available.", "This unit is available."] } as const;
 const locales = Object.keys(words) as Locale[];
 
@@ -34,7 +42,7 @@ test("only an active lease whose tenant has left, with no other lease, makes the
     assert.deepEqual([tenantHasLeft(next), propertyRoomState(next).status], [false, leaseStatus]);
   }
   const state = propertyRoomState(left);
-  assert.deepEqual([state.status, state.occupied, state.leaseId], ["vacant", false, "lease-A"], "the former tenant's lease stays linked");
+  assert.deepEqual([state.status, state.occupied, state.leaseId], ["vacant", false, "lease-A"], "the page still finds the former tenant's lease");
 });
 
 test("the room's row says so in both languages, without the former tenant's name and end date", () => {
@@ -60,14 +68,18 @@ test("物件: 「待出租」 when nothing is let there", () => {
 
 test("單位與房間: the word and the sentence above it count the same rooms", () => {
   const list = [left, facts({ id: "B", label: "B" }), facts({ id: "C", label: "C", leaseId: null, leaseStatus: null })];
-  const data = { state: "ready", rows: list.map(from => ({ id: from.id, name: from.label, place: "示範公寓", turn: "rest", status: "room", roomKind: "room", room: row(from) })),
-    manage: true, money: false, phone: false, accountant: false, clickable: true, canConfirm: false } as unknown as Extract<ListData, { state: "ready" }>;
+  const data = { state: "ready", rows: list.map(from => ({ id: from.id, name: from.label, place: "示範公寓", turn: roomListTurn(row(from)), status: "room", roomKind: "room", room: row(from, from === left ? { owed } : {}) })),
+    manage: true, money: true, month: "2026-12", phone: false, accountant: false, clickable: true, canConfirm: false } as unknown as Extract<ListData, { state: "ready" }>;
   assert.match(summary("units", data, "zh-TW"), /3.*1.*2/);
   const html = renderToStaticMarkup(<Mgt175List kind="units" data={data} locale="zh-TW" params={{}} />);
   const said = (word: string) => html.split(`>${word}</`).length - 1;
   assert.ok(said("出租中") > 0);
   assert.equal(said("待出租"), said("出租中") * 2);
-  assert.match(html, /href="\/m\/leases\/lease-A"/);
+  // MGT-231-AC4: 「建立租約」 as in every free room, no link to the former tenant's lease, and one to its bills while money is owed.
+  assert.doesNotMatch(html, /href="\/m\/leases\/lease-A"/);
+  assert.match(html, /href="\/m\/leases\/new\?roomId=A"[^>]*>建立租約</);
+  assert.match(html, /href="\/m\/leases\/lease-A\?tab=ledger"[^>]*>已退租・待收 NT\$12,000</);
+  assert.ok(!html.includes("逾期未繳"));
 });
 
 const roomPage = (from: PropertyRoomFacts, locale: Locale, kind: "room" | "whole_unit" = "room", invites = true) => renderToStaticMarkup(<Mgt178RoomView locale={locale} canAudit={false} model={{
@@ -90,17 +102,68 @@ test("the room's page: 「此房間待出租。」 and 「此單位待出租。�
 
 test("4.0: the cell, the filter and the panel say it; what is still owed stays, with the name of who owes it", () => {
   const states = [left, facts({ id: "B", label: "B" })].map(propertyRoomState);
-  const rooms: Mgt172Rooms = { manage: true, money: true, month: "12", rows: states.map(state => row(state, { rent: { amount: "1200000", currency: "TWD", status: "overdue" } })) };
+  const rooms: Mgt172Rooms = { manage: true, money: true, month: "12", rows: states.map(state => row(state, { rent: { amount: "1200000", currency: "TWD", status: tenantHasLeft(state) ? null : "overdue" }, ...(tenantHasLeft(state) ? { owed } : {}) })) };
   for (const locale of locales) {
     const cells = roomCells(states, rooms, { locale, today: "2026-12-24" });
     assert.deepEqual(cells.map(cell => [cell.word === words[locale][0], cell.kind, cell.name]), [[true, "vacant", ""], [false, "overdue", "示範租客"]]);
   }
   const cells = roomCells(states, rooms, { locale: "zh-TW", today: "2026-12-24", hrefs: { A: "/m/units/room/A" } });
-  const go = { tenant: "租客", rent: "月租", due: "到期", empty: "—", create: "建立租約", lease: "租約", room: "看房間", confirm: "去確認", record: "記錄" };
-  const todos = todoRows([{ kind: "overdue", roomId: "A", href: "/m/leases/lease-A" }], cells, rooms, go, "zh-TW");
-  assert.match(todos[0].detail, /^示範租客，NT\$12,000/);
+  const go = { tenant: "租客", rent: "月租", due: "到期", empty: "—", create: "建立租約", lease: "租約", room: "看房間", confirm: "去確認", record: "記錄", leases: "租約" };
+  const todos = todoRows(rowUrgencies(rooms).filter(item => item.roomId === "A"), cells, rooms, go, "zh-TW");
+  assert.deepEqual([todos[0].text, todos[0].detail, todos[0].action?.href], ["A 已退租・待收 NT$12,000", "示範租客", "/m/leases/lease-A?tab=ledger"]);
   const panels = JSON.stringify(roomPanels("示範公寓", states, cells, rooms, todos, go, "zh-TW").A);
-  assert.deepEqual(cells.map(cell => cell.owed), ["overdue", undefined], "the filter 「逾期未繳」 finds as many rooms as the summary counts");
-  assert.ok(panels.includes("此房間待出租。") && panels.includes("逾期未繳"), panels);
-  assert.ok(panels.includes("/m/leases/lease-A"), "the way to the former tenant's lease stays");
+  assert.deepEqual(cells.map(cell => [cell.kind, cell.owed]), [["vacant", undefined], ["overdue", undefined]]);
+  assert.deepEqual(propertySummary(states, rooms).counts, [{ status: "overdue", count: 1 }], "the filter 「逾期未繳」 finds as many rooms as the summary counts");
+  assert.ok(panels.includes("此房間待出租。") && !panels.includes("逾期未繳"), panels);
+  assert.equal(panels.split("/m/leases/lease-A").length, 2, "one way to the former tenant's lease");
+  assert.ok(panels.includes('"label":"已退租・待收 NT$12,000","href":"/m/leases/lease-A?tab=ledger"') && panels.includes("/m/leases/new?roomId=A"), panels);
+});
+
+// MGT-202-AC5b, AC5c and Design's words of 2026-12-24.
+test("a lease that hasn't started reads 「{date} 起租」 and a recorded move-out day 「{date} 搬離」, in place of the end date, in 3.0 and 4.0", () => {
+  const starts = facts({ leaseStatus: "pending_signature", rentedToday: true }), days = { startsOn: ["2026/12/28 起租", "Starts 2026/12/28"], leavesOn: ["2026/12/28 搬離", "Leaves 2026/12/28"] } as const;
+  for (const [key, said] of Object.entries(days)) for (const [n, locale] of locales.entries()) {
+    const from = key === "startsOn" ? starts : facts(), shown = row(from, { [key]: "2026-12-28" });
+    assert.equal(mgt172RoomPerson(shown, locale), `示範租客${locale === "zh-TW" ? "・" : " · "}${said[n]}`);
+    const states = [propertyRoomState(from)], rooms: Mgt172Rooms = { manage: true, money: false, rows: [shown] }, [cell] = roomCells(states, rooms, { locale, today: "2026-12-24", hrefs: { A: "/m/units/room/A" } });
+    assert.deepEqual([cell.day, cell.end], [said[n], ""]);
+    const panel = roomPanels("示範公寓", states, [cell], rooms, [], { tenant: "租客", rent: "月租", due: "到期", empty: "—", create: "建立租約", lease: "查看租約", room: "看房間", leases: "租約" }, locale).A;
+    assert.deepEqual(panel.facts, [["租客", "示範租客"], ["租約", said[n]]]);
+  }
+});
+
+test("a room whose tenant has left names who is invited or has joined, with 「建立租約」 filled in, and still counts as free", () => {
+  for (const [state, zh, en] of [["pending", "已邀請・尚未加入", "Invited · not yet joined"], ["joined", "已加入・尚未建立租約", "Joined · lease not yet created"]] as const) {
+    const invite = { state, contactId: "next", name: "下一位" } as Mgt172Room["invite"], shown = row(left, { invite });
+    assert.deepEqual(locales.map(locale => mgt172RoomStatus(shown, locale).status), [zh, en]);
+    assert.equal(mgt172RoomPerson(shown, "zh-TW"), "下一位");
+    const states = [propertyRoomState(left)], rooms: Mgt172Rooms = { manage: true, money: false, rows: [shown] }, [cell] = roomCells(states, rooms, { locale: "zh-TW", today: "2026-12-24" });
+    assert.deepEqual([cell.kind, cell.name, cell.word], ["vacant", "下一位", zh]);
+    assert.equal(propertySummary(states, rooms).occupied, 0);
+  }
+});
+
+test("租約: 「已結束」 from the day after the move-out in place of 「進行中」 and 「即將到期」, 「{date} 已搬出」 in place of the end date", () => {
+  const base = { status: "active", reported: false, overdue: false, renewal: false, gap: false, ended: true };
+  assert.deepEqual([base, { ...base, renewal: true }, { ...base, overdue: true }, { ...base, reported: true }, { ...base, ended: false, renewal: true }].map(leaseListTurn),
+    [{ turn: "rest", status: "ended" }, { turn: "rest", status: "ended" }, { turn: "waiting", status: "ended" }, { turn: "mine", status: "reported" }, { turn: "mine", status: "renewal" }]);
+  assert.deepEqual(locales.map(locale => status({ id: "l", name: "示範租客", turn: "rest", status: "ended" }, locale).status), ["已結束", "Ended"]);
+  assert.deepEqual(locales.map(locale => leaseStatusLabels({ status: "active", endingSoon: true, ended: true }, locale)), [["已結束"], ["Ended"]]);
+  assert.deepEqual(locales.map(locale => leaseDay({ endDate: "2027-10-01", movedOutOn: "2026-12-20" }, locale, "到期 ")), ["2026/12/20 已搬出", "Moved out 2026/12/20"]);
+  assert.equal(leaseDay({ endDate: "2027-10-01" }, "zh-TW", "到期 "), "到期 2027/10/1");
+  // The lease's page: no renewal is asked for once the tenant has left.
+  const page = (movedOutOn: string | null) => mgt180LineTwo({ leaseId: "l", role: "admin", room: "A", bills: [], failedInvites: [], renewal: { date: "2027-01-10" },
+    lease: { status: "active", startDate: "2026-01-01", propertyToday: "2026-12-24", terminatedOn: null, movedOutOn } })?.kind;
+  assert.deepEqual([page(null), page("2026-12-24"), page("2026-12-23")], ["renewal", "renewal", undefined]);
+});
+
+test("the room's page: 「下一份租約」 and 「前一位租客」, each with the way to that lease; what is owed only for those who may see bills", () => {
+  const nextLease = { leaseId: "lease-N", day: "2026-12-28", tenant: "接手租客" }, former = { leaseId: "lease-F", day: "2026-12-20", tenant: "前任租客", owed: "1200000" };
+  const draw = (locale: Locale, money: boolean, extra: object) => renderToStaticMarkup(<RoomLeaseLines currency="TWD" money={money} locale={locale} {...extra} />);
+  const zh = draw("zh-TW", true, { next: nextLease, former }), en = draw("en", true, { next: nextLease, former });
+  for (const said of ["下一份租約：接手租客・2026/12/28 起租", 'href="/m/leases/lease-N">查看下一份租約<', "前一位租客：前任租客・2026/12/20 已搬出", 'href="/m/leases/lease-F">查看租約<', ">已退租・待收 NT$12,000<"]) assert.ok(zh.includes(said), said);
+  for (const said of ["Next lease: 接手租客 · starts 2026/12/28", "Previous tenant: 前任租客 · moved out 2026/12/20", ">View lease<", ">View next lease<"]) assert.ok(en.includes(said), said);
+  assert.doesNotMatch(draw("zh-TW", false, { former }), /NT\$|已退租|tab=ledger/);
+  assert.equal(draw("zh-TW", true, {}), "");
+  assert.ok(draw("zh-TW", true, { next: { ...nextLease, tenant: null } }).includes("下一份租約：2026/12/28 起租"), "a draft without a tenant");
 });

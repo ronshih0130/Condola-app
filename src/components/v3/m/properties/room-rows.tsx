@@ -5,7 +5,8 @@ import Link from "@/components/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { mgt172Copy } from "../../../../i18n/lanes/brand-v3-mgt172";
 import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
-import { mgt172RentTone, mgt172RoomPerson, mgt172RoomStatus } from "./room-row-rules";
+import { mgt172RentTone, mgt172RoomPerson, mgt172RoomStatus, owedWords } from "./room-row-rules";
+import { owedHref } from "./overview-rules";
 import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
 import { moneyLabel } from "../../../../server/format";
 import type { RoomInviteRow } from "../../../../server/room-invite";
@@ -21,8 +22,13 @@ import { mgt179OpenUnits, type Mgt179AddRoom } from "../../../../server/mgt179-r
 export type Mgt172Room = {
   id: string; label: string; place: string; leaseId: string | null; leaseStatus: string | null;
   callingCode?:string; inviteAvailable?: boolean; tenantHref?: string; personName?: string; invite?: RoomInviteRow;
-  /** MGT-231: the tenant of this lease has left and no other lease follows: the room reads 「待出租」, the lease stays linked. */
+  /** MGT-231: the last tenant has left and no other lease follows: leaseId and leaseStatus are null and the room offers what every free room
+   * offers. personName stays, only to say whose bill `owed` is. */
   tenantLeft?: true;
+  /** What the tenant who has left still owes, for those who may see bills. late: this month's bill is past its due date. */
+  owed?: { leaseId: string; amount: string; currency: string; late?: true };
+  /** The shown lease starts after today, or its move-out day is recorded: said in place of the end date. */
+  startsOn?: string | null; leavesOn?: string | null;
   /** MGT-173-AC2 「租客・到期」: the selected lease's end date. */
   endDate?: string | null;
   rent?: { amount: string; currency: string; status: MoneyMonthRowStatus | null; dueDate?: string };
@@ -61,7 +67,7 @@ export function Mgt172RoomRows({data,locale,groups,heading=true,roomHref}:{data:
         <span className="mgt172-room-person" data-testid="mgt172-room-person">{mgt172RoomPerson(row,locale)}</span>
         {data.money && <><span className="mgt172-rent num" data-testid="mgt172-room-rent">{row.rent ? moneyLabel(row.rent.amount,row.rent.currency,locale) : "—"}</span>
           <span className="mgt172-month-status" data-testid="mgt172-room-rent-status" data-tone={tone}>
-            {bill && bill !== "stopped" ? m[bill] : "—"}
+            {row.owed && bill !== "reported" ? <Link href={owedHref(row.owed.leaseId)} data-testid="room-owed">{owedWords(row.owed,locale)}</Link> : bill && bill !== "stopped" ? m[bill] : "—"}
           </span></>}
         {data.manage && <>
           <div className="mgt172-room-place" data-testid="mgt172-lease-place">
