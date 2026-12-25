@@ -12,6 +12,7 @@ import { requireCurrentConsent } from "@/server/consent-gate";
 import { demoModeEnabled } from "@/server/demo";
 import { can, hasPersonalReminders, noPermHref } from "@/server/perms";
 import { companySwitchOn, loadShellV3, trialSwitchOn } from "@/server/company-switches";
+import { staffBellV4 } from "@/server/staff-bell-v4";
 import { loadManagerChrome } from "@/server/queries";
 import { getSession } from "@/server/session";
 import { trialBannerFor } from "@/server/b056-trial";
@@ -74,6 +75,7 @@ export default async function ManagerLayout({ children }: { children: React.Reac
       hasLiveCompany={Boolean(session.liveOrgId)}
       canSwitchCompany={session.kind === "staff" && Boolean(session.role && session.liveOrgId) && (!session.customRole || session.customRole.assigned === false)}
       todayTitle={shellTodayTitle(new Date(), session.locale)}
+      bell={await staffBellV4(session)}
       buildSha={BUILD_SHA}
       // The layout is kept across client navigation, so eligibility must not depend on the first path;
       // the shell shows the banner only on /m (SH-TRIAL), and dismissal returns to /m.

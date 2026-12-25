@@ -1,12 +1,15 @@
 import { svc } from "./db";
 import { brandV3EnabledForOrg } from "./brand-v3";
+import { brandV4EnabledForOrg } from "./brand-v4";
 import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
 
 export type VendorTokenBrand = { name: string; company: string; property: string; status: string;
   /** Vendor accounts are on for this company. Off: the link has no tabs (MGT-206-AC5). */
   accounts: boolean;
   /** VEN-33-AC4: false while the company has no vendor workbench. Then there is nothing for the tabs to open. */
-  workbench?: boolean };
+  workbench?: boolean;
+  /** Looks only, on top of brand_v3: the company that sent the link has the 4.0 look. Absent: 3.0. */
+  brandV4?: true };
 
 /** Independently admits the bearer via app.open_vendor_job. No member session or list reader. */
 export async function vendorTokenBrand(token: string, sharingApproved: boolean, requireVendorAccounts = false): Promise<VendorTokenBrand | null> {
@@ -35,7 +38,9 @@ export async function vendorTokenBrand(token: string, sharingApproved: boolean, 
           ${requireVendorAccounts ? "AND app.b026_accounts_enabled(j.org_id)" : ""}`,
         [hash, job.job_id, job.org_id, job.ticket_id, sharingApproved],
       );
-      return context.rows[0] ?? null;
+      const found = context.rows[0];
+      if (!found) return null;
+      return await brandV4EnabledForOrg(job.org_id) ? { ...found, brandV4: true as const } : found;
     });
   } catch {
     // Presentation failure retains the admitted legacy page, like other v3 page flags.

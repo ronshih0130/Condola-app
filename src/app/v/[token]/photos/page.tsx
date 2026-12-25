@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { VendorLineMatchEntry } from "@/components/v3/vendor/line-match-entry";
 import { VendorTokenShell } from "@/components/v3/vendor/token-shell";
 import { VendorCasePhotos } from "@/components/v3/vendor/vendor-case-photos";
+import { VendorBackV4, VendorPageV4 } from "@/components/v4/vendor-job";
 import { makeT } from "@/i18n";
 import { loadVendorCase, vendorCaseStage } from "@/server/b105-vendor-case";
 import { vendorLineEntryEnabled } from "@/server/line/vendor-entry";
@@ -31,11 +32,14 @@ export default async function VendorCasePhotosPage({ params, searchParams }: {
   const t = makeT(prefs.locale);
   const loginEntry = await vendorLineEntryEnabled(token, true) ? <VendorLineMatchEntry token={token} /> : null;
   const heading = [brand.property, job.title].filter(Boolean).join("・") || t("i_vendor_page_title");
+  // Brand 4.0, the company's own switch.
+  const back = brand.brandV4 ? <VendorBackV4 locale={prefs.locale} token={token} /> : undefined;
+  const view = <VendorCasePhotos back={back} locale={prefs.locale} token={token} heading={heading}
+    phase={phase === "before" ? "before" : "after"} value={loaded.state === "ready" ? loaded.value : null}
+    messages={{ size: t("i_photo_size"), type: t("i_photo_type"), heic: t("i_photo_heic"), limit: t("i_photo_limit") }} />;
   return <VendorTokenShell locale={prefs.locale} context={brand} loginEntry={loginEntry}
     title={job.title} address={job.address} window={job.window} status="" reported={false} canReport={false}
-    caseView={<VendorCasePhotos locale={prefs.locale} token={token} heading={heading}
-      phase={phase === "before" ? "before" : "after"} value={loaded.state === "ready" ? loaded.value : null}
-      messages={{ size: t("i_photo_size"), type: t("i_photo_type"), heic: t("i_photo_heic"), limit: t("i_photo_limit") }} />}>
+    caseView={back ? <VendorPageV4>{view}</VendorPageV4> : view}>
     {null}
   </VendorTokenShell>;
 }
