@@ -3,7 +3,10 @@ import { requireCurrentConsent } from "@/server/consent-gate";
 import { makeT } from "@/i18n";
 import { ErrorBanner, PageHeader } from "@/components/ui";
 import { CloseMonthSwitch, MonthCloseChecklist } from "@/components/v3/m/month-close";
+import { MonthCloseV4 } from "@/components/v4/month-close";
 import { monthCloseReadiness, monthToClose } from "@/server/b3-month-close";
+import { pageBrandV4 } from "@/server/brand-v4";
+import { tabsFor } from "@/server/nav-v3";
 import { readMonthLeft } from "@/server/report-left-over";
 import { can } from "@/server/perms";
 import { actionCloseMonth } from "@/server/auth-actions";
@@ -29,6 +32,12 @@ export default async function ClosePage({ searchParams }: { searchParams: Promis
   // MGT-228-AC10: only a line to read. Closing the month never asks for it.
   const left = checks && can(session, "stmt.view") ? await readMonthLeft(session, month) : [];
   const utility = !checks || can(session, "stmt.view") ? await utilityReconciliation(session, month) : null;
+  const refused = params.error === "errors.monthClosedFirst" ? errorText(t, params.error, { month: monthName(month, session.locale) }) : null;
+  if (checks && await pageBrandV4(session.orgId)) {
+    return <MonthCloseV4 locale={session.locale} month={month} today={taipeiToday().slice(0, 7)} checks={checks} left={left} utility={utility} action={actionCloseMonth}
+      notice={refused ? { text: refused, raced: true } : params.error ? { text: errorText(t, params.error), raced: false } : undefined}
+      justClosed={params.saved === "1" || refused !== null} backToMore={!tabsFor(session).some(area => area.id === "money")} />;
+  }
   const copy = billingPreviewCopy(session.locale);
   const closed = checks ? null : await tx(session.userId, async (client) =>
     maybe<{ period_month: string }>(
@@ -49,8 +58,8 @@ export default async function ClosePage({ searchParams }: { searchParams: Promis
         {/* eslint-disable-next-line @next/next/no-css-tags */}
         <link rel="stylesheet" href="/brand/v3/esign.css" />
       </> : <PageHeader title={t("i_nav_close")} />}
-      {params.error === "errors.monthClosedFirst"
-        ? <div className="alert bad" data-testid="error-banner" style={{ marginBottom: 12 }}>{errorText(t, params.error, { month: monthName(month, session.locale) })}</div>
+      {refused
+        ? <div className="alert bad" data-testid="error-banner" style={{ marginBottom: 12 }}>{refused}</div>
         : <ErrorBanner t={t} error={params.error} />}
       {!checks && params.saved === "1" ? <div className="alert ok">{t("i_month_closed")}</div> : null}
       {checks && monthSwitch}
