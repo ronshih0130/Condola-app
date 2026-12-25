@@ -1,6 +1,9 @@
 import Link from '@/components/link';
 import { notFound } from 'next/navigation';
 import { OwnerTransfers } from '@/components/owner-transfers';
+import { OwnerTransfersV4 } from '@/components/v4/owner-transfers';
+import { ReportFrameV4 } from '@/components/v4/staff-report';
+import { pageBrandV4 } from '@/server/brand-v4';
 import { brandV3Copy } from '@/i18n/lanes/brand-v3';
 import { ownerActorLabel } from '@/i18n/lanes/brand-v3-owner-payment';
 import { ownerTransferCopy } from '@/i18n/owner-transfer';
@@ -45,9 +48,11 @@ export default async function Page() {
   if (!view) notFound();
   const labels = await brandV3EnabledForOrg(s.orgId) ? await transferLabels(s, view) : undefined;
   const scope = `${s.orgId}:${s.userId}:${s.environment}`;
+  const expectedScope = { userId: s.userId, orgId: s.orgId, liveOrgId: s.liveOrgId, environment: s.environment };
+  if (labels && await pageBrandV4(s.orgId)) return <ReportFrameV4 locale={s.locale} data-testid="owner-transfers-v4"><OwnerTransfersV4 key={scope} view={view} locale={s.locale} scope={scope} labels={labels} expectedScope={expectedScope} /></ReportFrameV4>;
   return <>
     <p><Link href="/m/statements">{ownerTransferCopy(s.locale).back}</Link></p>
     <OwnerTransfers key={scope} view={view} locale={s.locale} scope={scope} labels={labels}
-      expectedScope={{ userId: s.userId, orgId: s.orgId, liveOrgId: s.liveOrgId, environment: s.environment }} />
+      expectedScope={expectedScope} />
   </>;
 }
