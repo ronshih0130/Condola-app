@@ -14,6 +14,7 @@ import {
 } from "./vendor-receipt";
 import { recordReceived, receivedSummary, vendorDocumentHistory, vendorDocumentAction } from "./vendor-documents-gate";
 import { svcOn } from "./db";
+import { BYTEA_CHUNK } from "./id-bytes";
 import { PHOTO_BUCKET } from "./repair-rules";
 import type { Session } from "./types";
 import { POST } from "../app/api/vendor-documents/route";
@@ -475,7 +476,7 @@ test("J5.11 interrupted PDF staging rolls back, then retry, replay and replaceme
     const response = await PDF(request({ token: f.token, documentId: stored.document.id }, true));
     assert.equal(response.status, 200);
     const bytes = Buffer.from(await response.arrayBuffer());
-    assert.ok(bytes.length > 3_000_000 && bytes.subarray(0, 5).toString() === "%PDF-");
+    assert.ok(bytes.length > 5 * BYTEA_CHUNK && bytes.subarray(0, 5).toString() === "%PDF-");
     assert.equal(digest(bytes), stored.sha256);
     const result = await db.query(`SELECT octet_length(bytes) AS n, encode(sha256(bytes),'hex') AS hash
       FROM public.vendor_document_pdf_bytes WHERE document_id=$1 AND org_id=$2`, [stored.document.id, ORG_ID]);
