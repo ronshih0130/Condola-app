@@ -522,10 +522,10 @@ test("PLT-81-AC8 an account with LINE only: a tenant hears it where LINE joins w
   assert.equal(await rightCode(await LINKS.owner(await withLine())), "company");
   assert.equal(await rightCode(await LINKS.tenant(await withLine())), "line");
   // PLT-76-AC13: the account is an owner's, so an invitation as a colleague says why. Without anything to lose it hears of LINE.
-  const portal = await withLine();
-  assert.equal(await rightCode(await LINKS.staff(portal), "Member"), "portal_account");
+  const portal = await withLine(), asStaff = await LINKS.staff(portal);
+  assert.equal(await rightCode(asStaff, "Member"), "portal_account");
   await query("UPDATE contacts SET archived_at=now() WHERE user_id=(SELECT id FROM auth.users WHERE lower(email)=lower($1))", [portal]);
-  assert.equal(await rightCode(await LINKS.staff(portal), "Member"), "line");
+  assert.equal(await rightCode(asStaff, "Member"), "line");
   await query("UPDATE organizations SET feature_flags=feature_flags||'{\"plt59_line_join\":false}'::jsonb WHERE id=$1", [ORG_ID]);
   try { assert.equal(await rightCode(await LINKS.tenant(await withLine())), "company"); }
   finally { await query("UPDATE organizations SET feature_flags=feature_flags||'{\"plt59_line_join\":true}'::jsonb WHERE id=$1", [ORG_ID]); }
