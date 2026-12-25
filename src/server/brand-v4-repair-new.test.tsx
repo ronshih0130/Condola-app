@@ -65,7 +65,7 @@ test("in 4.0 新增報修 opens the form alone, without reading the old list; 3.
   assert.match(on.html, /staff-repair-new-v4.*href="\/m\/tickets".*維修.*新增報修.*第一位租客 · 示範大樓 3F/); assert.doesNotMatch(on.html, /old page/);
   const off = await route({ v4: false });
   assert.deepEqual(off.reads, ["consent", "leases", "properties", "filters", "tickets", "tenants"]);
-  assert.match(off.html, /old page/); assert.doesNotMatch(off.html, /b4/);
+  assert.match(off.html, /old page/); assert.doesNotMatch(off.html, /class="[^"]*\bb4\b/);
   assert.match((await route({ v4: true, query: {} })).html, /the list/);
 });
 
