@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { reportRepliesCopy } from '@/i18n/owner-finance-replies';
 import { recordReportReplyAction } from '@/server/owner-finance-replies-actions';
 
@@ -16,8 +16,13 @@ type RecordedReply = Extract<Awaited<ReturnType<typeof recordReportReplyAction>>
 type ReplyAcknowledgement = RecordedReply & { body: string | null; refreshDeadline: number };
 const REFRESH_TIMEOUT_MS = 10_000;
 
+/** What another drawing of the owner's reply gets: the same states and actions. */
+export type ReplyDrawing = {
+  confirmed: boolean; said: string; stale: string | null; canReply: boolean; sending: boolean; retrying: 'confirm' | 'dispute' | null;
+  body: string; setBody: (body: string) => void; confirm: () => void; dispute: () => void; history: string[]; error: string; sent: string | null; late: string | null;
+};
 /** staff: the manager page only; owners never see the version-generation instruction (CoS 12/21). */
-export function OwnerReportReplies({ view, locale, staff = false }: { view: RepliesPanelView; locale: string; staff?: boolean }) {
+export function OwnerReportReplies({ view, locale, staff = false, draw }: { view: RepliesPanelView; locale: string; staff?: boolean; draw?: (reply: ReplyDrawing) => ReactNode }) {
   const t = reportRepliesCopy(locale);
   const [body, setBody] = useState(''), [request, setRequest] = useState<ReplyRequest | null>(null);
   const [error, setError] = useState(''), [sending, setSending] = useState(false);
@@ -71,6 +76,11 @@ export function OwnerReportReplies({ view, locale, staff = false }: { view: Repl
       setSending(false);
     }
   }
+  const said = r ? confirmed ? t.confirmed(r.latestVersionNo) : r.hadEarlierConfirm ? t.reconfirm : t.notConfirmed : '';
+  const asked = r ? questions.map(reply => `${t.version(r.latestVersionNo)} · ${t.kind.dispute} · ${t.byOwner}：${reply.body}`) : [];
+  const answered = r ? r.items.map((i) => `${i.createdAt} · ${t.version(i.versionNo)} · ${t.kind[i.kind] ?? i.kind}${i.byOwner ? ` · ${t.byOwner}` : ''}${i.body ? `：${i.body}` : ''}`) : [];
+  if (draw) return r ? draw({ confirmed, said, stale: r.stale ? t.stale : null, canReply: r.canReply, sending, retrying: retry?.kind ?? null, body, setBody,
+    confirm: () => void send('confirm'), dispute: () => void send('dispute'), history: [...asked, ...answered], error, sent: sent ? t.sent : null, late: refreshFailed && !error ? t.unavailable : null }) : null;
   return (
     <>
       {view.transfers && (

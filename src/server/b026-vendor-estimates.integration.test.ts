@@ -18,6 +18,7 @@ import { POST } from "../app/api/vendor-estimate/route";
 import type { VendorEstimateInput } from "./vendor-estimate-rules";
 import type { Session } from "./types";
 import { ticketDetail } from "./queries";
+import { withoutBrandV4HostEdits } from "./brand-v4-reviewed-edits";
 import { ApprovalPanel } from "../app/m/tickets/[id]/approval-panel";
 import { VendorEstimatePanel } from "../app/m/tickets/[id]/vendor-estimate-panel";
 import { isValidElement, type ReactNode } from "react";
@@ -394,7 +395,7 @@ import { cookies } from "next/headers";
         assert.equal(source.split(added).length, 2, "exact reviewed MGT-184-AC2 edit occurs once");
         return source.replace(added, "\n");
       };
-      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(withoutVisitWaits(withoutUnsaidLink(withoutPhotoSentences(withoutVen33(withoutCostSent(withoutClosedByReport(withoutSharedPhotos(source)))))))))))))
+      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(withoutVisitWaits(withoutUnsaidLink(withoutPhotoSentences(withoutVen33(withoutCostSent(withoutClosedByReport(withoutSharedPhotos(withoutBrandV4HostEdits("src/app/v/[token]/page.tsx", source))))))))))))))
         // B-066 (VEN-19-AC1, AC8, AC10, AC11): one import and one prop spread from the same case read.
         .replace('import { b066CaseProps } from "@/server/b066-estimate-versions";\n', "")
         .replace(' {...b066CaseProps(vendorCase.value)} /> :', ' /> :')

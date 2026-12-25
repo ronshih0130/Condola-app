@@ -7,6 +7,9 @@ import { conversationCopy } from "@/i18n/lanes/brand-v3-messages";
 import { listConversations } from "@/server/conversations";
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
+import { pageBrandV4 } from "@/server/brand-v4";
+import { readSetupStep } from "@/server/onboarding-progress";
+import { MessagesEmptyV4, MessagesV4 } from "@/components/v4/messages";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +19,7 @@ export default async function MessagesPage() {
   const t = makeT(session.locale);
   const copy = conversationCopy(session.locale);
   const threads = await listConversations(session);
+  if (await pageBrandV4(session.orgId)) return threads.length ? <MessagesV4 threads={threads} locale={session.locale} /> : <MessagesEmptyV4 setup={await readSetupStep(session)} locale={session.locale} />;
   return (
     <>
       <PageHeader title={t("i_nav_msg")} />

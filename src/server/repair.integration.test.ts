@@ -212,6 +212,39 @@ test("staff and a tenant at the same moment each get their own number, and neith
   }
 });
 
+test("a repair saved twice by a double tap keeps its note once; a colleague's, another or a later note is kept", async () => {
+  const title = `測試重複備註${Date.now()}`, admin = staff(USERS.admin, "admin"), colleague = staff(USERS.manager, "manager");
+  try {
+    for (const actor of [admin, colleague]) actor.sessionId = await withClient((c) => insertTestAuthSession(c, actor.userId));
+    const ticketId = await createTicket(admin, { leaseId: (await leaseFor(USERS.tenant2)).id, category: "plumbing", title, description: "漏水" });
+    const save = (note: string, more: { status?: string; internal?: boolean; actor?: Session } = {}) => saveRepairRecord(more.actor ?? admin, ticketId,
+      { status: more.status ?? "open", note, internal: more.internal ?? false, estimated: "", finalCost: "", costBearer: "undecided", scheduledOn: "", completedOn: "", postExpense: false });
+    const lines = async (note: string) => (await query<{ line: string }>(
+      "SELECT concat_ws(' ', status_from, status_to, CASE WHEN is_internal THEN 'internal' END) AS line FROM ticket_comments WHERE ticket_id = $1 AND body = $2 ORDER BY created_at", [ticketId, note])).rows.map((row) => row.line);
+    await Promise.all([save("已約師傅"), save("已約師傅")]);
+    assert.deepEqual(await lines("已約師傅"), [""]);
+    // With a new status the note stands on that line, and the second save adds none beside it.
+    await Promise.all([save("師傅已出發", { status: "in_progress" }), save("師傅已出發", { status: "in_progress" })]);
+    assert.deepEqual(await lines("師傅已出發"), ["open in_progress"]);
+    // The status was wrong: the same words with the right one stand on that line too.
+    await save("等零件", { status: "on_hold" }); await save("等零件", { status: "in_progress" });
+    assert.deepEqual(await lines("等零件"), ["in_progress on_hold", "on_hold in_progress"]);
+    // An internal note stays its own entry, once; the same words for the tenant are another note.
+    const now = { status: "in_progress" };
+    await Promise.all([save("報價偏高", { ...now, internal: true }), save("報價偏高", { ...now, internal: true })]);
+    await save("報價偏高", now);
+    assert.deepEqual(await lines("報價偏高"), ["internal", ""]);
+    await save("已約師傅", { ...now, actor: colleague });
+    assert.deepEqual(await lines("已約師傅"), ["", ""]);
+    await query("UPDATE ticket_comments SET created_at = created_at - interval '2 minutes' WHERE ticket_id = $1", [ticketId]);
+    await save("已約師傅", now);
+    assert.deepEqual(await lines("已約師傅"), ["", "", ""]);
+  } finally {
+    await cleanup(title);
+    await query("DELETE FROM auth_sessions WHERE id = ANY($1::uuid[])", [[admin, colleague].map((s) => s.sessionId).filter((id) => /^[0-9a-f-]{36}$/.test(id))]);
+  }
+});
+
 test("tenants see only their own repairs; staff can record cost, vendor, dates, comments, photos, and a draft expense link", async () => {
   const title = `測試修繕${Date.now()}`;
   const wang = await leaseFor(USERS.tenant2);

@@ -3,6 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { B062_HOST_BASE, B062_HOST_EDITS, withoutB062HostEdits, M176_OWNER_LAYOUT_EDITS, OWNER_MAIL_LAYOUT_EDITS, withoutM176OwnerLayoutEdits, withoutOwnerMailLayoutEdits, OWNER_PAYMENT_LINK_LAYOUT_EDITS, withoutOwnerPaymentLinkLayoutEdits, PLT74_OWNER_LAYOUT_EDITS, withoutPlt74LayoutEdits } from "./b062-owner-overview-reviewed-edits";
+import { withoutBrandV4HostEdits } from "./brand-v4-reviewed-edits";
 import { createRequire } from "node:module";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -262,7 +263,10 @@ test("CSS: its own file, every rule scoped to html[data-brand=v2][data-brand-v3]
 
 test("host files: /o layout and /o page differ from origin/main only by the reviewed B-062 edits, each exactly once", () => {
   for (const file of Object.keys(B062_HOST_EDITS)) {
-    const host = readFileSync(file, "utf8"), isLayout = file === "src/app/o/layout.tsx";
+    const written = readFileSync(file, "utf8"), isLayout = file === "src/app/o/layout.tsx";
+    // Spec-Change: Brand 4.0 (hub wave6 BUILD-ORDER B7) — take out the named 4.0 additions of /o first; the proofs below run on the source without them.
+    const host = withoutBrandV4HostEdits(file, written);
+    if (!isLayout) for (const other of [host, written + written]) assert.throws(() => withoutBrandV4HostEdits(file, other), /exactly once/);
     // Spec-Change: PLT-55-AC8 — prove each edit for the reminder's payment the same way, before the others.
     if (isLayout) for (const [, added] of OWNER_PAYMENT_LINK_LAYOUT_EDITS) {
       assert.throws(() => withoutOwnerPaymentLinkLayoutEdits(host.replace(added, "")), /exactly once/);

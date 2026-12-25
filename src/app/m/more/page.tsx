@@ -1,5 +1,7 @@
 import Link from "@/components/link";
+import { MoreV4 } from "@/components/v4/more";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
+import { pageBrandV4 } from "@/server/brand-v4";
 import { areasFor, tabsFor, navLabel } from "@/server/nav-v3";
 import { maintUnitAssignEnabledForOrg } from "@/server/b059-maint-unit-assign";
 import { brandV3NavigationCopy } from "@/i18n/lanes/brand-v3";
@@ -21,6 +23,7 @@ export default withPageFlagGate({
     .map(area => ({ ...area, links: area.links.filter(item => item.href !== "/m/account") }))
     // Some roles have only My account in Settings; leave that empty card out too.
     .filter(area => area.href !== "/m/account" || area.links.length > 0);
+  if (await pageBrandV4(session.orgId)) return <MoreV4 areas={remaining} locale={session.locale} />;
   return <div className="v3-more">
     <h1>{brandV3NavigationCopy(session.locale).more}</h1>
     <div className="sheet">

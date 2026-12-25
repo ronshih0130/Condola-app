@@ -38,6 +38,12 @@ export const moneyPageCopy = (locale: Locale) => ({
   next: tenantPaymentHistoryCopy(locale).next, first: tenantPaymentHistoryCopy(locale).first,
 });
 
+// MGT-127-AC2 (Design, 2026-12-24): the open balance counts every month and the number beside it counts leases. The reports
+// before it don't: those of the shown month, and those that fit no open bill.
+export const allMonthsBalance = (locale: Locale, amount: string, leases: number) => locale === "en"
+  ? `Outstanding, all months: ${amount} (${leases} ${leases === 1 ? "lease" : "leases"})` : `所有月份未結餘額 ${amount}（${leases} 份租約）`;
+export const moneyLeadSeparator = (locale: Locale) => locale === "en" ? " · " : "・";
+
 // MGT-165 / R25-PAY-SUMMARY, R25-PAY-FILTERED: approved zh-TW frame text only.
 // Empty sentence reuses MGT-126-AC6 (Round 10 batch 4 Q55), also used by brand-v3-pay-confirm.
 // English summary copy has not been approved in Round 25; omit rather than invent a translation.

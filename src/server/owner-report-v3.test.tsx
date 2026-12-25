@@ -145,6 +145,7 @@ test("O-RPT / OWN-27-AC4 / OWN-02: OFF list and detail preserve the pinned owner
       "@/server/brand-v2": { brandV2EnabledForOrg: async () => v2 }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => false },
       "@/components/v3/o/report/page": { OwnerReportPage: () => assert.fail("OFF v3"), OwnerReportLoading: () => assert.fail("OFF loading") },
       "@/components/owner-joined-notice": { OwnerJoinedNotice: () => assert.fail("OFF joined") },
+      "@/components/v4/owner-report": {}, "@/server/brand-v4": { pageBrandV4: async () => false },
       "@/server/queries": { listStatements: async () => empty ? [] : [{ ...row, rent }], statementDetail: async () => detail },
       "@/server/auth": { ownerPrivacy: async () => ({ showName: false }), tenantDisplayNames: async () => ["Private Tenant"] },
       "@/server/privacy": privacy, "@/components/pdf-download-button": pdf, "@/components/statement-document": document,
@@ -299,6 +300,7 @@ test("O-RPT: ON list resolves required searchParams and streams blank loading; d
     "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },
     "@/components/v3/o/report/page": { OwnerReportPage: (p: { month: string }) => <div data-month={p.month} />, OwnerReportLoading: () => <div aria-busy="true" /> },
     "@/components/owner-joined-notice": { OwnerJoinedNotice: () => <p data-joined="" /> },
+    "@/components/v4/owner-report": {}, "@/server/brand-v4": { pageBrandV4: async () => false },
     "@/server/queries": { listStatements: async () => assert.fail("ON legacy list"), statementDetail: async (_s: Session, id: string) => id === "allowed" ? { statement: row, lines } : null },
     "next/navigation": { redirect: (url: string) => { throw new Error(`REDIRECT ${url}`); }, notFound: () => { throw new Error("404"); } },
     "@/server/auth": { ownerPrivacy: async () => assert.fail("read after redirect") }, "@/server/privacy": privacy,
@@ -971,7 +973,7 @@ test("V1B-R5 / MGT-27: R1-STMT marks only issued corrections in a mixed roster",
 
 test("V1B-R3 / OWN-02: both owner lists keep the readable currency and refuse the incomplete one", async () => {
   const Page = compile<StatementPage>(source("src/app/o/statements/page.tsx"), {
-    ...listMocks, "@/components/v3/o/report/page": {}, "@/components/owner-joined-notice": {},
+    ...listMocks, "@/components/v3/o/report/page": {}, "@/components/owner-joined-notice": {}, "@/components/v4/owner-report": {}, "@/server/brand-v4": { pageBrandV4: async () => false },
   }).default;
   const legacy = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({}) }));
   assert.ok(legacy.includes(copy.brandV3OwnerStateCopy(actor.locale).error));

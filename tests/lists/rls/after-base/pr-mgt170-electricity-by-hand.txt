@@ -1,0 +1,4 @@
+tsx --test --test-concurrency=1
+src/server/mgt170-electricity-shares.integration.test.ts
+src/server/mgt170-planner-electricity.integration.test.ts
+src/server/mgt170-corrected-line.integration.test.ts

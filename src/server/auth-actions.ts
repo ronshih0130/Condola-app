@@ -56,6 +56,7 @@ import { testMailWithheld } from "./mail";
 import { closeMonth, reversePayment } from "./domain";
 import { addExpense, approveExpense, createExpense, updateExpense, voidExpense } from "./expenses";
 import { FlowError, isDbTimeout } from "./errors";
+import { losesPortal } from "./line/tenant-entry";
 import { portalPageTarget, sameId, tenantInvitePageMatches, ticketInvitePageMatches } from "@/lib/portal-page";
 import { can } from "./perms";
 import { issuePortalInvite, portalInviteOrigin } from "./portal-invite";
@@ -440,6 +441,8 @@ export async function actionDescribeTeamJoin(token: string) {
       role: invite.role,
       firm: invite.firm,
       inviter: invite.inviter,
+      // PLT-76-AC13: signed in as a tenant or an owner. Said at once; the join decides again.
+      portal: !!current && await losesPortal(current),
     };
   } catch {
     return { ok: false as const, error: "errors.teamInviteUnavailable" };
@@ -494,6 +497,7 @@ export async function actionAcceptTeamJoin(input: {
       const signedIn = await acceptInvite(input.token, held.name ?? "", string(input.password), string(input.password), context.meta, "", context.sessionEmail, true, true);
       if (!signedIn.ok && !("step" in signedIn)) {
         const known: Record<string, string> = { account: "account", "errors.seatLimit": "errors.seatLimit", failed: "errors.generic", consent: "errors.consentRequired" };
+        if (signedIn.error === "portal_account") return { step: signedIn.error, email: held.email } satisfies JoinAnswer;
         const wrong = ["auth", "code", "weak"].includes(signedIn.error);
         return { ok: false as const, error: wrong ? "i_portal_password_wrong" : known[signedIn.error] ?? "errors.teamInviteUnavailable" };
       }
