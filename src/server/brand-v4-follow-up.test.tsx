@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -114,4 +114,11 @@ test("公司同意頁：等待時寫公司名稱，讀不到名稱時照現在�
   for (const company of ["", undefined]) assert.match(page({ admin: false, documents: [], look: "v4", company }), />等待公司管理員同意</);
   assert.match(page({ look: "v4" }), />2026\/12\/1</); assert.match(page({}), /2026-12-01/);
   assert.match(page({ documents: [], look: "v4" }), /暫時無法顯示[^]*href="\/partner-consent"[^>]*>再試一次/); assert.doesNotMatch(page({ documents: [] }), /再試一次/);
+});
+
+test("每個會拒絕關閉的面板，被瀏覽器關掉時都會知道", () => {
+  // Its own address (sheet.tsx) or nothing being sent (notification-settings.tsx): these two may always close.
+  const free = ["sheet.tsx", "notification-settings.tsx"], asks = readdirSync("src/components/v4").filter(name => !free.includes(name) && readFileSync(`src/components/v4/${name}`, "utf8").includes("onCancel="));
+  assert.ok(asks.length >= 5, asks.join());
+  for (const name of asks) { const text = readFileSync(`src/components/v4/${name}`, "utf8"); assert.equal(text.split("onClose=").length, text.split("onCancel=").length, name); }
 });

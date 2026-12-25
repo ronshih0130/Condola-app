@@ -1019,6 +1019,8 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-bill > b { white-space:nowrap; }
 .b4.b4.b4.b4 .b4-bill > svg { margin-top:3px; color:var(--c-text-2); }
 .b4.b4.b4.b4 .b4-bills-nb { white-space:nowrap; }
+.b4.b4.b4.b4 .b4-bills-todo .b4-bills-why { font-weight:400; }
+.b4.b4.b4.b4 .b4-bills-tot :is(dt,dd) { color:var(--c-text); font-weight:700; }
 .b4.b4.b4.b4 .b4-bills-list > .b4-bills-sum { display:flex; justify-content:space-between; gap:16px; align-items:center; min-height:52px; }
 .b4.b4.b4.b4 .b4-bills-tb td { vertical-align:top; padding-top:12px; padding-bottom:8px; }
 .b4.b4.b4.b4 .b4-bills-tb td:first-child:has(> .b4-bill) { padding-top:0; padding-bottom:0; }

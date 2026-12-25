@@ -5,6 +5,7 @@ import { vendorVisitCopy as copy } from "../../i18n/lanes/brand-v3-vendor-visit"
 import { brandV4VendorCopy } from "../../i18n/lanes/brand-v4-vendor";
 import { visitDisplay, visitSelection } from "../../lib/b095-visit-time";
 import { CallTenant } from "../v3/vendor/vendor-done";
+import { panelClosed } from "./panel-closed";
 import { PhoneAgreementDialog } from "../v3/vendor/vendor-visit-phone";
 import { VendorVisitTimeForm, type VisitTimeDrawing } from "../v3/vendor/vendor-visit-time";
 
@@ -23,7 +24,7 @@ export function VendorTimeV4({ title, noPhone, ...props }: Props) {
 function PhonePanel({ title, cancel, busy, close, children }: { title: string; cancel: () => void; busy: boolean; close: string; children: ReactNode }) {
   const box = useRef<HTMLDialogElement>(null), id = useId();
   useLayoutEffect(() => { const dialog = box.current; if (dialog && !dialog.open) dialog.showModal(); return () => dialog?.close(); }, []);
-  return <dialog ref={box} className="b4-dlg b4-vendor-phone" aria-labelledby={id} data-testid="b095-phone-dialog" onCancel={event => { event.preventDefault(); cancel(); }}><div className="b4-pn">
+  return <dialog ref={box} className="b4-dlg b4-vendor-phone" aria-labelledby={id} data-testid="b095-phone-dialog" onCancel={event => { event.preventDefault(); cancel(); }} onClose={() => panelClosed(box.current, busy, cancel)}><div className="b4-pn">
     <div className="hd"><h2 id={id} className="b4-h1">{title}</h2>
       <button type="button" className="b4-x" aria-label={close} disabled={busy} onClick={cancel}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button></div>
     {children}</div></dialog>;
@@ -51,7 +52,7 @@ function TimeTable({ view, token, visit, nowIso, phone, noPhone, locale = "zh-TW
     {phone ? <CallTenant locale={locale} phone={phone} /> : noPhone ? <p>{c.noPhone}</p> : null}
     <PhoneAgreementDialog scope={{ type: "vendor", token, reopenId: visit.reopenId }} timezone={visit.timezone} slots={visit.slots} nowIso={nowIso}
       prefill={picked ? { day: view.day, time: view.time } : null} disabled={view.busy || view.locked} onOpenChange={view.setPhoneOpened} frame={phonePanel(locale)} />
-    <dialog ref={box} className="b4-dlg" aria-labelledby={id} onCancel={event => { event.preventDefault(); shut(); }}>
+    <dialog ref={box} className="b4-dlg" aria-labelledby={id} onCancel={event => { event.preventDefault(); shut(); }} onClose={() => panelClosed(box.current, view.busy || view.locked, view.other ? view.clear : undefined)}>
       <div className="b4-pn"><div className="hd"><h2 id={id} className="b4-h1">{copy.other}</h2>
         <button type="button" className="b4-x" aria-label={c.close} disabled={view.busy || view.locked} onClick={shut}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button></div>
         {view.other ? form(<>
