@@ -9,6 +9,7 @@ import { buildStoredConsent } from "./consent";
 import { depositHoldEnabled, svc, tx } from "./db";
 import { createLease, createProperty, signLease, uploadSignedLeasePdf } from "./domain";
 import { EsignRepo } from "./esign/repo";
+import { joinSigners } from "./esign/signing-party-fixture";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import { ORG2_ID } from "./ids";
 import { commitImportBatch } from "./import-batch";
@@ -31,9 +32,11 @@ const pdf = { bytes: Buffer.from("%PDF-1.4\nfixture\n%%EOF\n"), fileName: "signe
 const phone = () => "09" + Math.floor(1e7 + Math.random() * 8e7);
 const month = "2032-02";
 const migration = readFileSync("supabase/migrations/20261231234960_mgt185a_deposit_hold.sql", "utf8");
-// MGT-203-AC1 changed both planners later, so it is undone before MGT-185a and applied again after it.
-const lateBill = { undo: readFileSync("scripts/rollback/20261231235310_mgt203_late_bill_due.sql", "utf8"),
-  apply: readFileSync("supabase/migrations/20261231235310_mgt203_late_bill_due.sql", "utf8") };
+// MGT-203-AC1 and MGT-170-AC8 changed planners later, so both are undone before MGT-185a and applied again after it.
+const LATE = "20261231235310_mgt203_late_bill_due.sql", BY_HAND = "20261231235845_settlement_electricity_by_hand.sql";
+const sqlOf = (...files: string[]) => files.map(file => readFileSync(file, "utf8")).join("\n");
+const lateBill = { undo: sqlOf(`scripts/rollback/${BY_HAND}`, `scripts/rollback/${LATE}`),
+  apply: sqlOf(`supabase/migrations/${LATE}`, `supabase/migrations/${BY_HAND}`) };
 const bothOn = () => enableFullBillForTest(h.db, ORG_ID, [ORG2_ID]);
 const flags = (values: Record<string, boolean>) =>
   h.db.query("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, values]);
@@ -241,6 +244,7 @@ test("MGT-185a AC1/6 local day, immutable ordinary stamp, zero and draft promoti
 async function prepareLastSignature(leaseId: string, beforeSign = async () => {}, beforeCommit?: (c: Client) => Promise<void>) {
   const repo = new EsignRepo({ check: async () => true }, undefined, () => true);
   const staff = { ...admin, kind: "staff" as const }, caseId = randomUUID(), versionId = randomUUID();
+  await joinSigners(h.db, leaseId, { owner: [USERS.owner], tenant: [USERS.tenant] });
   let state = await repo.createCase(staff, { leaseId, caseId, versionId, body: "Synthetic contract", pdfBytes: pdf.bytes,
     signers: [{ id: USERS.owner, role: "owner", email: "owner@example.com" }, { id: USERS.tenant, role: "tenant", email: "tenant@example.com" }] });
   const at = new Date().toISOString(), expiresAt = new Date(Date.now() + 86400000).toISOString();

@@ -46,7 +46,6 @@ export const IMPORT_FIELDS = [
   "rate",
   "billKwh",
   "billAmount",
-  "opening",
   "depositReason",
   "rateReason",
   "notes",
@@ -91,7 +90,6 @@ const ZH_HEADERS: Record<ImportField, string> = {
   rate: "每度電價",
   billKwh: "台電帳單度數",
   billAmount: "台電帳單金額",
-  opening: "期初欠款",
   depositReason: "押金超過上限原因",
   rateReason: "電價超過上限原因",
   notes: "備註",
@@ -119,7 +117,6 @@ const EN_HEADERS: Record<ImportField, string> = {
   rate: "Rate",
   billKwh: "Bill kWh",
   billAmount: "Bill amount",
-  opening: "Opening balance",
   depositReason: "Deposit reason",
   rateReason: "Rate reason",
   notes: "Notes",
@@ -155,7 +152,6 @@ const EXTRA_ALIASES: Partial<Record<ImportField, string[]>> = {
   rate: ["電價", "per kwh"],
   billKwh: ["度數", "kwh"],
   billAmount: ["電費金額", "taipower"],
-  opening: ["欠款", "opening arrears"],
   depositReason: ["押金原因", "deposit cap reason"],
   rateReason: ["電價原因", "rate cap reason"],
   notes: ["note", "備註說明"],
@@ -214,9 +210,34 @@ export function ignoredNationalIdHeaders(headers: string[]): string[] {
   return found;
 }
 
+/** Every column of the file that the import doesn't take. The amounts still owed have a notice of their own (openingBalanceRows). */
+export function ignoredHeaders(headers: string[]): string[] {
+  const mapped = new Set(Object.values(matchColumns(headers)).filter((index): index is number => index !== null));
+  return [...new Set(headers.filter((header, index) => !mapped.has(index) && !isDebtHeader(header)).map((header) => header.trim()).filter(Boolean))];
+}
+
 function isNationalIdHeader(key: string) {
   return key.includes("身分證") || key.includes("nationalid") || key.includes("idnumber") || key === "tenantid";
 }
+
+/** A column about debts from before Condola (MGT-185a-AC5): never read, and never taken for another field. */
+export const isDebtHeader = (header: string) => /欠款|openingbalance|(?<!(?:paid|payable)in)arrears/.test(normHeader(header));
+
+/** The rows that have something other than 0 in such a column, readable or not, so the page can say so. */
+export function openingBalanceRows(table: string[][]): number {
+  const columns = (table[0] ?? []).flatMap((header, at) => (isDebtHeader(header) && !/(?:備註|說明|原因|日期|notes?|reason|(?<!to|asof)date)$/.test(normHeader(header).replace(/\(.*?\)|[^\p{L}\p{N})]+$/gu, "")) ? [at] : []));
+  return table.slice(1).filter((cells) => columns.some((at) => {
+    const text = String(cells[at] ?? "").normalize("NFKC").replace(/[\s()]/g, "");
+    return /[1-9]/.test(text) || (!text.includes("0") && !/^(?:[-–—/]*|[無零否]|零元|[無没沒未]有?欠款?|沒有|已?(?:結|繳|付)清|no(?:ne)?|n\/?a)$/i.test(text));
+  })).length;
+}
+
+/** Leases a file adds that began before today and have a deposit: it stays unconfirmed and off every bill (MGT-186-AC8). */
+export const hasOpenDeposit = (row: ParsedImportRow, today: string) => row.lease && row.startDate !== null && row.startDate < today && row.depositMinor > 0;
+
+/** Leases that start in this month or later, on another day than the 1st: an import bills that month in full. */
+export const hasFullFirstMonth = (row: ParsedImportRow, today: string) =>
+  row.lease && row.startDate !== null && row.startDate >= `${today.slice(0, 7)}-01` && !row.startDate.endsWith("-01") && row.rentMinor > 0;
 
 export function missingRequired(mapping: ColumnMapping) {
   return REQUIRED_FIELDS.filter((field) => mapping[field] === null);
@@ -351,7 +372,6 @@ export type ParsedImportRow = {
   rate: number | null;
   billKwh: number | null;
   billAmountMinor: number | null;
-  openingMinor: number;
   depositReason: string | null;
   rateReason: string | null;
   notes: string | null;
@@ -489,7 +509,6 @@ export function validateImportRows(
     const rate = numberField(raw.line, ZH_HEADERS.rate, raw.rate, issues, true, IMPORT_RATE_MAX);
     const billKwh = numberField(raw.line, ZH_HEADERS.billKwh, raw.billKwh, issues, true, IMPORT_KWH_MAX);
     const billAmount = numberField(raw.line, ZH_HEADERS.billAmount, raw.billAmount, issues, true, IMPORT_MONEY_MAX);
-    const opening = numberField(raw.line, ZH_HEADERS.opening, raw.opening, issues, true, IMPORT_MONEY_MAX);
     const deposit = numberField(raw.line, ZH_HEADERS.deposit, raw.deposit, issues, true, IMPORT_MONEY_MAX);
     const ownerEmail = emailField(raw.line, "ownerEmail", raw.ownerEmail, issues);
     const tenantEmail = emailField(raw.line, "tenantEmail", raw.tenantEmail, issues);
@@ -540,11 +559,6 @@ export function validateImportRows(
     } else if (rate !== null) {
       issues.push({ line: raw.line, severity: "warn", key: "im_w_nobill" });
     }
-    let openingMinor = opening === null ? 0 : toMinor(opening);
-    if (!lease && openingMinor > 0) {
-      issues.push({ line: raw.line, severity: "warn", key: "im_w_bal_vacant" });
-      openingMinor = 0;
-    }
     const key = propertyName && address && unitLabel ? `${unitKey(address, unitLabel)}\n${kind === "room" ? roomLabel : ""}` : "";
     if (key) {
       const first = seenSpace.get(key);
@@ -585,7 +599,6 @@ export function validateImportRows(
       rate,
       billKwh,
       billAmountMinor: billAmount === null ? null : toMinor(billAmount),
-      openingMinor,
       depositReason: blank(boundedText(raw.line, ZH_HEADERS.depositReason, raw.depositReason, issues)),
       rateReason: blank(boundedText(raw.line, ZH_HEADERS.rateReason, raw.rateReason, issues)),
       notes: blank(boundedText(raw.line, ZH_HEADERS.notes, raw.notes, issues)),
@@ -707,12 +720,16 @@ export type IndexedLease = {
   spaceKey: string;
   start: string;
   end: string;
+  /** MGT-202-AC5b: the last day the room is taken, when a recorded move-out day comes before the end date. */
+  lastDay?: string;
   phone: string | null;
   idHash: string | null;
   tenantId: string;
   rentMinor: number;
   depositMinor: number;
   dueDay: number;
+  /** From an earlier row of the same file. */
+  inFile?: true;
 };
 
 export function emptyIndex(): ExistingIndex {
@@ -749,6 +766,8 @@ export type RowPlan = {
   reuseUnit: boolean;
   reuseTenant: boolean;
   reuseLease: boolean;
+  /** What of it was in 租多啦 before this file. An earlier row of the same file isn't. */
+  before: { unit: string | null; tenant: string | null; lease: boolean };
   vacant: boolean;
   propertyId: string | null;
   unitId: string | null;
@@ -827,6 +846,7 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
     reuseUnit: false,
     reuseTenant: false,
     reuseLease: false,
+    before: { unit: null, tenant: null, lease: false },
     vacant: false,
     propertyId: null,
     unitId: null,
@@ -872,6 +892,7 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
     base.unitId = existingUnit.id;
     base.propertyId = existingUnit.propertyId;
     base.reuseUnit = true;
+    if (!existingUnit.id.startsWith("new-")) base.before.unit = existingUnit.id;
   } else if (named && (!named.addressKey || named.addressKey === row.addressKey)) {
     base.propertyId = named.id;
   } else {
@@ -905,10 +926,16 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
     if (matched) {
       base.tenantId = matched;
       base.reuseTenant = true;
+      if (!matched.startsWith("new-")) base.before.tenant = matched;
     } else base.createTenant = true;
     const spaceKey = roomSpaceKey(row, base.unitId);
-    const overlaps = index.leases.filter((lease) => lease.spaceKey === spaceKey && rangesOverlap(lease.start, lease.end, row.startDate, row.endDate));
-    if (overlaps.length === 1 && sameLeaseTerms(overlaps[0], row, base.tenantId)) base.reuseLease = true;
+    const overlaps = index.leases.filter((lease) => lease.spaceKey === spaceKey && rangesOverlap(lease.start, lease.lastDay ?? lease.end, row.startDate, row.endDate));
+    // The row of a tenant who has moved out early still has the agreed end date. The next tenant's lease may already have those days.
+    const same = overlaps.find((lease) => (overlaps.length === 1 || lease.lastDay !== undefined) && sameLeaseTerms(lease, row, base.tenantId));
+    if (same) {
+      base.reuseLease = true;
+      base.before.lease = !same.inFile;
+    }
     else if (overlaps.length > 0) {
       const samePerson = Boolean(base.tenantId) && overlaps.some((lease) => lease.tenantId === base.tenantId);
       issues.push({ line: row.line, severity: "error", key: samePerson ? "im_e_terms" : "im_e_occupied" });
@@ -1024,6 +1051,7 @@ function remember(index: ExistingIndex, plan: RowPlan) {
       rentMinor: row.rentMinor,
       depositMinor: row.depositMinor,
       dueDay: row.dueDay ?? -1,
+      inFile: true,
     });
   }
 }
@@ -1091,17 +1119,16 @@ export type ImportResult = {
   reused: { units: number; tenants: number; leases: number };
   /** Confirmed rows that already existed and were not inserted again. */
   duplicateRows: number;
-  openingMinor: number;
   errors: ImportIssue[];
   warnings: ImportIssue[];
 };
 
 export function totalsFromPlans(plans: RowPlan[], fileName: string, dryRun: boolean): ImportResult {
   const created: ImportTotals = { properties: 0, units: 0, rooms: 0, owners: 0, tenants: 0, leases: 0, vacant: 0 };
-  const reused = { units: 0, tenants: 0, leases: 0 };
+  const units = new Set<string>(), tenants = new Set<string>();
+  let leases = 0;
   const errors: ImportIssue[] = [];
   const warnings: ImportIssue[] = [];
-  let openingMinor = 0;
   let duplicateRows = 0;
   // A confirmed file is one write. One blocked row means none of the counts were saved.
   const writeNothing = !dryRun && plans.some((plan) => plan.blocked);
@@ -1117,14 +1144,13 @@ export function totalsFromPlans(plans: RowPlan[], fileName: string, dryRun: bool
     if (plan.createOwner) created.owners += 1;
     if (plan.createTenant) created.tenants += 1;
     if (plan.createLease) created.leases += 1;
-    if (plan.reuseUnit) reused.units += 1;
-    if (plan.reuseTenant) reused.tenants += 1;
-    if (plan.reuseLease) reused.leases += 1;
+    if (plan.before.unit) units.add(plan.before.unit);
+    if (plan.before.tenant) tenants.add(plan.before.tenant);
+    if (plan.before.lease) leases += 1;
     if (plan.vacant) created.vacant += 1;
     if (planIsDuplicate(plan)) duplicateRows += 1;
-    openingMinor += plan.row.openingMinor;
   }
-  return { dryRun, fileName, created, reused, duplicateRows, openingMinor, errors, warnings };
+  return { dryRun, fileName, created, reused: { units: units.size, tenants: tenants.size, leases }, duplicateRows, errors, warnings };
 }
 
 /** A confirmed row that matched data already stored, so this import does not insert it again. */
@@ -1199,36 +1225,24 @@ function dateField(line: number, field: "startDate" | "endDate", raw: string, is
     return null;
   }
   if (!text) return null;
-  const serial = excelSerialDate(text);
-  if (serial) return serial;
-  const roc = rocDate(text);
-  if (roc) {
-    if (roc === "invalid") issues.push({ line, severity: "error", key: "im_e_date", vars: { v: shown(text) }, fields: [field] });
-    return roc === "invalid" ? null : roc;
-  }
-  const western = /^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$/.exec(text);
-  const iso = western ? calendarDate(Number(western[1]), Number(western[2]), Number(western[3])) : null;
-  if (!iso || iso === "invalid") {
-    issues.push({ line, severity: "error", key: "im_e_date", vars: { v: shown(text) }, fields: [field] });
-    return null;
-  }
+  const iso = importDateIso(text);
+  if (!iso) issues.push({ line, severity: "error", key: "im_e_date", vars: { v: shown(text) }, fields: [field] });
   return iso;
 }
 
+/** ROC 80. A two-digit year such as 「26/12/1」 reads as ROC 26, 1937: no lease here is that old, so the person corrects the cell. */
+const LEASE_DATE_FROM = "1991-01-01";
+
 /**
- * B-058 grid display: one of the importer's own accepted date forms (Excel serial, the regional year form, Y-M-D)
- * as ISO, or null when the text is none of them. Same readers as dateField; nothing new is accepted here.
+ * A lease's start or end in one of the accepted forms (Excel serial, the regional year form, Y-M-D) as ISO, or null.
+ * The import and the B-058 grid both read with it.
  */
 export function importDateIso(raw: string): string | null {
   const text = raw.normalize("NFKC").trim().replace(/\s+/g, "");
   if (!text || text.length > IMPORT_FIELD_MAX) return null;
-  const serial = excelSerialDate(text);
-  if (serial) return serial;
-  const roc = rocDate(text);
-  if (roc) return roc === "invalid" ? null : roc;
   const western = /^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$/.exec(text);
-  const iso = western ? calendarDate(Number(western[1]), Number(western[2]), Number(western[3])) : null;
-  return iso && iso !== "invalid" ? iso : null;
+  const iso = excelSerialDate(text) ?? rocDate(text) ?? (western ? calendarDate(Number(western[1]), Number(western[2]), Number(western[3])) : null);
+  return iso && iso !== "invalid" && iso >= LEASE_DATE_FROM ? iso : null;
 }
 
 function excelSerialDate(text: string) {

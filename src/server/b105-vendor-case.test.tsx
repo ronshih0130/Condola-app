@@ -80,6 +80,21 @@ test("RV-JOB-ACCEPT: lead, 待接單, empty date with vendor help, one solid 接
   assert.match(outsideSheet(html), /class="v-token-secondary v-case-block"[^>]*aria-haspopup="dialog"[^>]*>不接受</);
 });
 
+test("MGT-184-AC2: the ticked photos stand below 「工作說明」, before the first button; none ticked, a closed or a declined job leaves the part out", () => {
+  const sharedPhotos = [{ id: "00000000-0000-4000-8000-00000000000a" }, { id: "00000000-0000-4000-8000-00000000000b" }];
+  for (const stage of ["accept", "open", "owner_wait"] as const) {
+    const html = view({ stage, sharedPhotos, sharedDescription: "天花板滴水" });
+    assert.match(html, /<div class="v-case-shared" role="group" aria-labelledby="([^"]+)"[^>]*><h3 id="\1">工作照片<\/h3>/, stage);
+    assert.deepEqual([...html.matchAll(/<a href="([^"]+)" target="_blank" rel="noreferrer"><img src="\1" alt="([^"]+)"/g)].map(m => [m[1].split("/").at(-1), m[2]]),
+      [[sharedPhotos[0].id, "照片 1"], [sharedPhotos[1].id, "照片 2"]], stage);
+    const at = html.indexOf("v-case-shared"), button = html.indexOf("v-case-block");
+    assert.ok(html.indexOf("天花板滴水") < at && (button < 0 || at < button), `${stage}: below the description, above the buttons`);
+  }
+  for (const html of [view({ sharedPhotos: [] }), view({}), view({ stage: "closed", sharedPhotos }), view({ stage: "declined", sharedPhotos }), view({ stage: "unavailable", sharedPhotos })])
+    assert.doesNotMatch(html, /工作照片|v-case-shared|<img/);
+  assert.match(view({ sharedPhotos, locale: "en" }), />Work photos<[\s\S]*alt="Photo 1"/);
+});
+
 test("RV-JOB-ACCEPT with a dispatch date: prefilled, the approved note shown, and it cannot be cleared", () => {
   const html = view({ presetDate: "2026-11-21" });
   assert.ok(html.includes("管理員已填寫約定完工日，接單時看得到、不會被清掉。"));
@@ -124,6 +139,22 @@ test("undrawn stages (GS-01, GS-44): open and closed show the card and photos on
   assert.ok(failed.includes("目前無法載入，請再試一次。") && failed.includes(">再試一次<"));
 });
 
+test("MGT-206-AC6: after 送出完工 the job page says that the job is reported and closed; closed by the company it says nothing", () => {
+  const html = view({ stage: "closed", closedByReport: true });
+  assert.match(html, /<div class="v-token-lead"><h1>已回報完工，本案已結案。<\/h1><\/div>/);
+  assert.ok(html.includes("處理前／後照片")); assert.equal(solids(html), 0);
+  assert.match(view({ stage: "closed", closedByReport: true, locale: "en" }), /<h1>You reported this work order as done\. It is now closed\.<\/h1>/);
+  assert.doesNotMatch(view({ stage: "closed", closedByReport: false }), /<h1/);
+  // MGT-218-AC9 stays: what became of the cost, below it.
+  for (const [checked, words] of [[false, "費用已送出，等示範公司核對。"], [true, "示範公司已核對費用。"]] as const) {
+    const out = view({ stage: "closed", closedByReport: true, cost: { company: "示範公司", checked } });
+    assert.ok(out.includes(`<h1>已回報完工，本案已結案。</h1><p role="status">${words}</p>`), out); assert.ok(view({ stage: "closed", cost: { company: "示範公司", checked } }).includes(`<h1>${words}</h1>`));
+  }
+  assert.doesNotMatch(view({ stage: "open", closedByReport: true }), /已結案/, "opened again: the sentence goes");
+  const page = readFileSync("src/app/v/[token]/page.tsx", "utf8");
+  assert.match(page, /const closedByReport = stage === "closed" && \(await loadVendorDone\(token\)\.catch\(\(\) => null\)\)\?\.closedByThisJob === true;/);
+});
+
 test("RV-PHOTOS: crumb, segmented 處理前／處理後, this set's tiles, one solid upload for that set", () => {
   const photos = [
     { id: "00000000-0000-4000-8000-0000000000a1", name: "天花板_修好.jpg", phase: "after" as const, viewable: true },
@@ -165,7 +196,7 @@ test("44px targets and 0 outbound: shell-scoped CSS and no messaging imports in 
   for (const rule of [/\.v-case-input \{[^}]*min-height: 44px/, /\.v-case-text \{[^}]*min-height: 44px/, /\.v-case-list a \{[^}]*min-height: 44px/, /\.v-case-seg a \{[^}]*min-height: 44px/]) assert.match(css, rule);
   for (const line of css.split("\n").filter(line => line.includes("{"))) assert.match(line, /^\.v-token-v3 /, line);
   for (const file of ["src/server/b105-vendor-case.ts", "src/app/api/vendor-jobs/case-decision/route.ts", "src/app/api/vendor-jobs/case-photos/confirm/route.ts",
-    "src/app/v/[token]/photos/page.tsx", "src/components/v3/vendor/vendor-case.tsx", "src/components/v3/vendor/vendor-case-photos.tsx",
+    "src/app/v/[token]/photos/page.tsx", "src/components/v3/vendor/vendor-case.tsx", "src/components/v3/vendor/vendor-case-photos.tsx", "src/components/v3/vendor/vendor-case-decision.tsx",
     "src/components/v3/vendor/vendor-case-photo-upload.tsx", "supabase/migrations/20261116160000_b105_vendor_case.sql"]) {
     assert.doesNotMatch(read(file), /line\/(?:push|messaging)|sendSms|sendEmail|resend|twilio|outbox|b039|b028_notification|pushMessage/i, file);
   }
@@ -271,6 +302,13 @@ test("upload controller: busy during prepare, file kept on retry, retry after up
     "/api/vendor-jobs/case-photos/confirm", "/api/vendor-jobs/case-photos/confirm", "/api/vendor-jobs/case-photos/confirm"]);
   for (const call of calls.slice(2)) assert.deepEqual(call.body, { token, phase: "before", path: "org/o/tickets/t/f.jpg", fileName: "修好.jpg", mime: "image/jpeg", size: 4, uploadToken: "grant" });
   assert.equal(c.kept, null); assert.equal(reloads, 1);
+
+  // VEN-29-AC4a: reported meanwhile, refused when it is signed or when it is confirmed. The file isn't kept for another try.
+  for (const answers of [[], [{ status: 200, body: { ok: true, uploadUrl: "https://storage.test/up", path: "org/o/tickets/t/g.jpg", uploadToken: "grant" } }, { status: 200, body: {} }]]) {
+    const over = createPhotoUploadController({ fetch: fakeFetch([...answers, { status: 400, body: { ok: false, error: "errors.vendorPhotosOver" } }]).fetch, reload: () => { reloads++; }, token, phase: "after",
+      prepare: async f => ({ file: f, mime: "image/jpeg" }) });
+    assert.equal(await over.pick(file), "over"); assert.equal(over.kept, null); assert.equal(reloads, 1);
+  }
 
   const refused = createPhotoUploadController({ fetch: fakeFetch([]).fetch, reload: () => { reloads++; }, token, phase: "after", prepare: async () => "too big" });
   assert.deepEqual(await refused.pick(file), { invalid: "too big" });

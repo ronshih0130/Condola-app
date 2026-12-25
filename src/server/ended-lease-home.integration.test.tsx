@@ -120,7 +120,7 @@ async function outcome(work: () => Promise<unknown>): Promise<string> {
   }
 }
 const pay = (query: Record<string, string> = {}) => outcome(() => TenantPayPage({ searchParams: Promise.resolve(query) }));
-const home = () => outcome(() => TenantHomePage());
+const home = () => outcome(() => TenantHomePage({}));
 const page = (id: string) => `redirect /t/history/${id}`;
 const join = (id: string, who: Tenant, role: string) => sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4::lease_party_role)", [ORG_ID, id, who.contact, role]);
 const reported = (id: string, amount: number) => sql(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source)

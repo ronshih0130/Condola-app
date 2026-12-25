@@ -90,14 +90,14 @@ test("same request replays across calls; source/request/payload/generation confl
   assert.equal(calls, 1);
 });
 
-test("unknown is terminal at the deadline even when transport later resolves", async () => {
-  const input = await fixture();
-  const started = deferred<void>(), transport = deferred<"accepted">();
+test("unknown is terminal at the deadline even when transport later resolves", async t => {
+  const input = await fixture(), transport = deferred<"accepted">(), begun = Date.now();
   let signal: AbortSignal | undefined;
-  const pending = resendPortalInvite(session, input, { timeoutMs: 200, transport: s => { signal = s; started.resolve(); return transport.promise; } });
-  await started.promise;
-  assert.deepEqual(await pending, simulatedResult("unknown"));
-  assert.equal(signal?.aborted, true);
+  // The app compares the deadline with this clock before it calls the transport. The clock stands still until then, so a slow
+  // machine calls it too. The deadline itself passes in real time.
+  const clock = t.mock.method(Date, "now", () => begun);
+  assert.deepEqual(await resendPortalInvite(session, input, { timeoutMs: 200, transport: s => { clock.mock.restore(); signal = s; return transport.promise; } }), simulatedResult("unknown"));
+  assert.equal(signal?.aborted, true, "the transport was called, and told to stop at the deadline");
   transport.resolve("accepted");
   assert.deepEqual(await resendPortalInvite(session, input), simulatedResult("unknown"));
   const late = await tx(session.userId, client => client.query(`SELECT app.b005_resend_settle($1,$2,'accepted') AS status`, [ORG_ID, input.requestId]), scope);

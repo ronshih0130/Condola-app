@@ -10,6 +10,12 @@ import { expenseFormOptions, listExpenses } from "@/server/expenses";
 import { moneyLabel } from "@/server/format";
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
+import { brandV3ReadForOrg } from "@/server/brand-v3";
+import { correctionText } from "@/server/expense-correction-view";
+import { expenseCorrectStaffCopy } from "@/i18n/lanes/brand-v3-expense-correct-staff";
+import { readExpenseCorrections } from "@/server/statement-corrections";
+import { ExpenseIncluded } from "@/components/v3/m/expenses/included";
+import { readExpensesLeft } from "@/server/report-left-over";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +34,19 @@ export default async function ExpensesPage({
     listExpenses(session, { propertyId: params.property, unitId: params.unit, status: params.status }),
     expenseFormOptions(session),
   ]);
+  // MGT-198-AC8m, 3.0 only: the row keeps the amount of the report, with the latest correction below it.
+  const corrections = await brandV3ReadForOrg(session.orgId) ? await readExpenseCorrections(session, rows.map((row) => row.id)) : null;
+  // MGT-228-AC9: what an issued report couldn't deduct of it, for staff who may read owner reports.
+  const left = corrections ? await readExpensesLeft(session, rows.map((row) => row.id)) : null;
+  const said = (row: typeof rows[number]) => corrections && correctionText({ amount: row.amount_minor, owner: row.bill_to === "owner", bill: Boolean(row.period_end), currency: row.currency }, corrections.get(row.id), session.locale);
+  const corrected = (row: typeof rows[number]) => said(row)?.short;
+  // In an issued report the amount is corrected, not edited: the same condition as on the expense's own page. An older report's expense can only be opened.
+  const action = (row: typeof rows[number]) => {
+    const text = said(row);
+    if (row.status === "void") return t("i_expense_open");
+    if (!text || text.reported === null || !["approved", "posted"].includes(row.status) || Number(row.amount_minor) <= 0) return t("i_edit");
+    return text.older ? t("i_expense_open") : expenseCorrectStaffCopy(session.locale).correct;
+  };
   const dash = "—";
   const newHref = params.property ? `/m/expenses/new?property=${encodeURIComponent(params.property)}` : "/m/expenses/new";
   const categoryLabel = (category: string) => {
@@ -124,18 +143,21 @@ export default async function ExpensesPage({
                   </Cell>
                   <Cell label={t("i_amount_label")} className="num">
                     {moneyLabel(row.amount_minor, row.currency, session.locale)}
+                    {corrected(row) ? <div className="small" data-testid="expense-correction">{corrected(row)}</div> : null}
                   </Cell>
                   <Cell label={t("i_status")}>
                     <span className={`chip ${expenseStatusClass(row.status)}`} data-testid="expense-status">
                       {t(expenseStatusKey(row.status))}
                     </span>
                     <div className="small" data-testid="expense-included">
-                      {row.included ? t("i_expense_included") : t("i_expense_excluded")}
+                      <ExpenseIncluded id={row.id} date={row.incurred_on} left={left} reported={Boolean(corrections?.get(row.id)?.reported.length)} locale={session.locale}>
+                        {row.included ? t("i_expense_included") : t("i_expense_excluded")}
+                      </ExpenseIncluded>
                     </div>
                   </Cell>
                   <Cell action>
                     <Link className="btn sm" href={`/m/expenses/${row.id}`}>
-                      {row.status === "void" ? t("i_expense_open") : t("i_edit")}
+                      {action(row)}
                     </Link>
                   </Cell>
                 </tr>

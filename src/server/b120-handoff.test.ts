@@ -10,12 +10,14 @@ import { NotificationListV3 } from "../components/v3/notifications/notifications
 import { sessionLanding } from "./b064-notification-landing";
 import type { CenterOpened } from "./notification-center";
 import type { Session } from "./types";
-import { handoffContent, handoffLiffUrl, handoffLineText, runHandoffPushes, type HandoffContext } from "./line/handoff-pushes";
+import { handoffContent, handoffLiffUrl, runHandoffPushes, type HandoffContext } from "./line/handoff-pushes";
+import { openButtonMessage } from "./line/open-button";
 import { handoffReturnPath } from "./line/handoff-return";
 import { returnPath } from "./line/login-token";
 import { createCapturedLineTransport } from "./line/transport";
 import { createCaptureAdapter, runDeliveryAttempts } from "./notification-delivery";
 import { legacyLineAllowed } from "./line/handoff-policy";
+import { pushText } from "./test-line-text";
 
 const id = "11111111-1111-4111-8111-111111111111";
 const ctx: HandoffContext = { kind: "handover_published", persona: "tenant", contactId: id, claimId: id,
@@ -76,6 +78,7 @@ test("PLT-55 amendments 5/6: legacy job uniqueness survives alongside B120 event
 
 test("PLT-55 AC3 amendment 10: only approved copy, formal R16, gaps and en fail closed", () => {
  assert.equal(renderB120Copy("tenant_joined", "zh-TW", { tenant: "測試租客" }), "測試租客已加入");
+ assert.equal(renderB120Copy("owner_joined", "zh-TW", { owner: "測試屋主" }), "測試屋主已加入");
  assert.equal(renderB120Copy("payment_report_edited", "zh-TW", {}), "租客已修改回報");
  assert.equal(renderB120Copy("payment_report_withdrawn", "zh-TW", {}), "租客已撤回回報");
  assert.equal(handoffContent(ctx)?.text, "測試公司已留下入住點交紀錄，請查看。");
@@ -88,21 +91,23 @@ test("PLT-55 AC3 amendment 10: only approved copy, formal R16, gaps and en fail 
 
 test("PLT-55 AC3: EN LINE handoff button is Open Condola on line 2", () => {
  const url = "https://example.invalid/t/repairs";
- assert.equal(handoffLineText("Example sentence.", "en", url).split("\n")[1], "Open Condola");
- assert.equal(handoffLineText("測試句子。", "zh-TW", url).split("\n")[1], "開啟租多啦");
+ assert.equal(pushText(openButtonMessage("Example sentence.", "en", url)).split("\n")[1], "Open Condola");
+ assert.equal(pushText(openButtonMessage("測試句子。", "zh-TW", url)).split("\n")[1], "開啟租多啦");
 });
 
 // Hub #509 EN copy + F15 / TEN-56-AC11: the item is the approved category, never the ticket title.
 for (const [kind, persona, destination, sentence] of [
- ["visit_proposed", "tenant", `/t/repair?id=${id}`, `Example Co's technician would like to come on 2026-12-20 at 14:00 to handle "漏水". Please confirm whether that works for you.`],
+ ["visit_proposed", "tenant", `/t/repair?id=${id}`, `Example Co's technician would like to come on December 20 at 14:00 to handle "漏水". Please confirm whether that works for you.`],
  ["dispatch_assigned", "vendor", "/v/synthetic", "Example Co has assigned you a repair job: Oak House · 漏水."],
- ["vendor_time_confirmed", "vendor", "/v/synthetic", "The arrival time for Oak House, 2026-12-20 at 14:00, is confirmed."],
+ ["vendor_time_confirmed", "vendor", "/v/synthetic", "The arrival time for Oak House, December 20 at 14:00, is confirmed."],
+ ["visit_agreed", "tenant", `/t/repair?id=${id}`, "The arrival time for Oak House, December 20 at 14:00, is confirmed."],
+ ["visit_agreed_in_slots", "tenant", `/t/repair?id=${id}`, "The arrival time for Oak House, December 20 at 14:00, is confirmed."],
 ] as const) test(`PLT-55 AC3: ${kind} full EN LINE text`, () => {
  const content = handoffContent({ ...ctx, kind, persona, destination, locale: "en", company: "Example Co",
   vars: { date: "2026-12-20", time: "14:00", property: "Oak House", item: "Leaking tap", repair_category: "plumbing" } });
  assert.ok(content);
  const url = `https://example.invalid${destination}`;
- assert.equal(handoffLineText(content.text, "en", url), `${sentence}\nOpen Condola\n${url}`);
+ assert.equal(pushText(openButtonMessage(content.text, "en", url)), `${sentence}\nOpen Condola\n${url}`);
 });
 for (const kind of ["visit_proposed", "dispatch_assigned"]) test(`F15: ${kind} EN LINE cannot fall back to a repair title`, () => {
  const vars = { date: "2026-12-20", time: "14:00", property: "Oak House", item: "Private title", repair_label: "Injected label" };
@@ -230,7 +235,7 @@ test("PLT-55 B2: every replaced function has its latest-source md5 preflight", (
 test("PLT-55 B3: browser allowlist exactly matches server handoff destinations", () => {
  const source=readFileSync("public/line-bootstrap.js","utf8");
  const browser=runInNewContext(source.slice(0,source.indexOf("(async function"))+";handoffReturnPath",{URLSearchParams});
- const paths=[ctx.destination,`/t/pay?lease=${id}&payment=${id}&month=2026-11`,`/o?property=${id}&ticket=${id}&version=${id}`,`/t/repair?id=${id}`];
+ const paths=[ctx.destination,`/t/pay?lease=${id}&payment=${id}&month=2026-11`,`/t/pay?lease=${id}&via=n&invoice=${id}`,`/o?property=${id}&ticket=${id}&version=${id}`,`/t/repair?id=${id}`,`/o?payment=${id}`];
  for (const persona of ["tenant","owner","vendor"] as const) for (const path of paths) {
   for (const value of [path,path+"&next=/evil",path+"#x",path+"?x",path+"&version="+id,path+"&id="+id,path.replace(id,"%31"),"//evil.test",path.replace("2026-11","2026-13")])
    assert.equal(browser(persona,value),handoffReturnPath(persona,value),persona+" "+value);
@@ -256,8 +261,7 @@ for (const reason of ["locale", "email", "legacy"] as const) test(`PLT-55 S2: ${
  assert.equal(closed.length,1);assert.equal(closed[0][1],denied);
 });
 
-test('PLT-55 B3: owner LIFF navigates its exact approval and preserves next across login',async()=>{
- const target=`/o?property=${id}&ticket=${id}&version=${id}`;
+for(const [what,target] of [['approval',`/o?property=${id}&ticket=${id}&version=${id}`],['payment',`/o?payment=${id}`]]) test(`PLT-55 B3: owner LIFF navigates its exact ${what} and preserves next across login`,async()=>{
  for(const loggedIn of [true,false]) {
   const navigations:string[]=[],redirects:string[]=[];
   const config={persona:'owner',purpose:'login',orgId:id,liffId:'synthetic',csrf:'synthetic',returnPath:target};
@@ -284,7 +288,7 @@ test('PLT-55 S1/S5: hook rejects before savepoint and vendor lookup binds curren
 test('PLT-55 r2 S1: consent wraps exactly one allowed persona destination', () => {
  const source=readFileSync('public/line-bootstrap.js','utf8');
  const browser=runInNewContext(source.slice(0,source.indexOf('(async function'))+';handoffReturnPath',{URLSearchParams});
- for(const [persona,path] of [['tenant',ctx.destination],['tenant',`/t/pay?lease=${id}&payment=${id}&month=2026-11`],['owner',`/o?property=${id}&ticket=${id}&version=${id}`],['tenant',`/t/repair?id=${id}`]]) {
+ for(const [persona,path] of [['tenant',ctx.destination],['tenant',`/t/pay?lease=${id}&payment=${id}&month=2026-11`],['tenant',`/t/pay?lease=${id}&via=n&invoice=${id}`],['owner',`/o?property=${id}&ticket=${id}&version=${id}`],['owner',`/o?payment=${id}`],['tenant',`/t/repair?id=${id}`]]) {
   const wrapper='/consent/portal?next='+encodeURIComponent(path);
   assert.equal(browser(persona,wrapper),wrapper);
   for(const bad of [wrapper+'&extra=1',wrapper+'&next='+encodeURIComponent(path),wrapper+'#x',
@@ -358,18 +362,21 @@ test('F15 repair free text withheld closes LINE and Email without retry', async 
 
 // F15 reason precedence: other invalid context keeps the B120 context-unavailable reason,
 // even when the same repair event also lacks a controlled category.
-for (const { label, overrides, lineReason, emailReason } of [
+for (const { label, vendorLink = true, overrides, lineReason, emailReason } of [
  { label: 'missing Email address', overrides: { email: null }, lineReason: 'f15_free_text_withheld', emailReason: 'b120_context_unavailable' },
  { label: 'invalid date', overrides: { vars: { date: 'invalid' } }, lineReason: 'b120_context_unavailable', emailReason: 'b120_context_unavailable' },
  { label: 'invalid destination', overrides: { destination: '/invalid' }, lineReason: 'b120_context_unavailable', emailReason: 'b120_context_unavailable' },
  { label: 'missing category only', overrides: {}, lineReason: 'f15_free_text_withheld', emailReason: 'f15_free_text_withheld' },
-] satisfies { label: string; overrides: Partial<HandoffContext>; lineReason: string; emailReason: string }[]) {
+ // VEN-01: complete, but the company's vendor_link is not in effect.
+ { label: 'vendor_link not in effect', vendorLink: false, overrides: { vars: { date: '2026-12-19', repair_category: '漏水' } }, lineReason: 'b120_context_unavailable', emailReason: 'b120_context_unavailable' },
+] satisfies { label: string; vendorLink?: boolean; overrides: Partial<HandoffContext>; lineReason: string; emailReason: string }[]) {
  test(`F15 repair withholding reason: ${label}`, async t => {
   const repair: HandoffContext = { ...ctx, kind: 'vendor_case_reopened', persona: 'vendor',
    vars: { date: '2026-12-19' }, destination: '/v/synthetic', ...overrides };
   const lineReasons: unknown[] = [], emailReasons: unknown[] = [];
   mockDb(t, (query, args) => {
    if (query.includes('app.f14_b120_pending')) return [{claim_id:id,recipient_id:id,kind:repair.kind,persona:repair.persona}];
+   if (query.includes('AS vendor_link')) return [{feature_flags:{vendor_link:vendorLink},vendor_link:{enabled:true,allowed_org_ids:[id]}}];
    if (query.includes('app.b120_context')) return [{context:repair}];
    if (query.includes('app.b120_withhold')) lineReasons.push(args[3] ?? 'b120_context_unavailable');
    if (query.includes('app.b028_delivery_claim')) return [{attempt_id:id,token:'synthetic',source_kind:'b120_handoff',source_id:id,recipient_key:'handoff:'+id,attempt:1}];

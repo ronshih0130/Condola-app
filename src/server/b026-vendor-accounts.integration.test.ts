@@ -1,3 +1,4 @@
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -7,6 +8,8 @@ import nextHeaders from "next/headers";
 import EnterPage from "../app/auth/enter/page";
 import { GET as enterGET } from "../app/api/auth/enter/route";
 import { actionAcceptReconsent } from "./consent-actions";
+import { shownTerms } from "./shown-terms";
+import { SHOWN_TERMS_FIELD } from "../lib/shown-terms";
 import { actionSignIn } from "./auth-actions";
 import { readSession } from "./session";
 import { withClient, svc } from "./db";
@@ -55,8 +58,7 @@ async function issue(contactId?: string, staff = admin) {
   const job = await dispatchVendor(staff, ticketId, { vendorId: contactId, vendorName: contactId ? "" : `Account-${randomUUID()}`,
     vendorPhone: "0912111222", vendorTrade: "plumbing", contactWindow: "Monday" }, origin);
   __setVendorLinkKillSwitchForTests(true);
-  try { await approveVendorSharing(staff, ticketId, job.jobId, { description: "Approved repair", attachmentIds: [] }); }
-  finally { __setVendorLinkKillSwitchForTests(false); }
+  await approveVendorSharing(staff, ticketId, job.jobId, { description: "Approved repair", attachmentIds: [] });
   const contact = (await sql("SELECT vendor_contact_id FROM repair_vendor_jobs WHERE id=$1", [job.jobId])).rows[0].vendor_contact_id as string;
   if (contactId) assert.equal(contact, contactId, "fixture must reuse the invited vendor contact");
   return { ...job, ticketId, contact, token: new URL(job.url).pathname.slice(3) };
@@ -82,7 +84,6 @@ test("B-026 account/job separation, V-12 and V-13", async t => {
     await sql("UPDATE maintenance_tickets SET status='cancelled' WHERE id=$1", [cancelled.ticketId]);
     const unassigned = await issue();
     const foreign = await issue(undefined, coast);
-    __setVendorLinkKillSwitchForTests(false);
     const legacy = JSON.stringify(await loadVendorJob(job.token));
     await flag(on);
     const invitation = await inviteVendorAccount(admin, job.contact, user);
@@ -236,8 +237,7 @@ test("B-026 account/job separation, V-12 and V-13", async t => {
       // Existing assignment triggers invalidate approval. Correct only to the current contact's accepted account.
       await sql("UPDATE repair_vendor_jobs SET vendor_contact_id=$2,active=true,revoked_at=NULL WHERE id=$1", [wrong.jobId, unassigned.contact]);
       __setVendorLinkKillSwitchForTests(true);
-      try { await approveVendorSharing(admin, wrong.ticketId, wrong.jobId, { description: "Corrected assignment", attachmentIds: [] }); }
-      finally { __setVendorLinkKillSwitchForTests(false); }
+      await approveVendorSharing(admin, wrong.ticketId, wrong.jobId, { description: "Corrected assignment", attachmentIds: [] });
       assert.ok(!(await vendorAccountHistory(credential)).jobs.some(j => j.jobId === wrong.jobId));
       assert.equal((await correctVendorJobAccount(admin, wrong.jobId, other)).status, "corrected");
       assert.ok((await vendorAccountHistory(otherCredential)).jobs.some(j => j.jobId === wrong.jobId));
@@ -324,7 +324,7 @@ test("B-026 account/job separation, V-12 and V-13", async t => {
           const accept = new FormData(); accept.set("next","/vendor-account");
           path = "/consent";
           await redirects(actionAcceptReconsent(accept),gate+"&error=consent");
-          accept.set("consent","on");
+          accept.set("consent","on"); accept.set(SHOWN_TERMS_FIELD, await shownTerms());
           await redirects(actionAcceptReconsent(accept),"/vendor-account");
           path = "/auth/enter";
           await redirects(EnterPage({ searchParams: Promise.resolve({ next: "/vendor-account" }) }),"/vendor-account");

@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
-import { recordPayment } from "./deposit-settlement";
+import { refundInAll } from "../lib/r3mo-ui";
+import { projectR3mo } from "./b011-r3mo-projection";
+import { depositSettlementView, recordPayment } from "./deposit-settlement";
 import { depositTopupView, recordDepositTopup } from "./mf3-deposit-topup";
 import type { Session } from "./types";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
@@ -341,6 +343,24 @@ test("OQ-3 (Ron PR-071): record the difference across corrections; remaining 應
     assert.ok(BigInt(r.p.remainingRefundMinor) >= BigInt(0) && BigInt(r.p.remainingTopupMinor) >= BigInt(0));
     assert.ok(r.p.remainingRefundMinor === "0" || r.p.remainingTopupMinor === "0");
   }
+});
+
+test("MGT-168: the tenant paid 3,000 on top and a correction lowers the deductions to 20,000: 7,000 goes back in all; after 4,000 at most 3,000 more", async () => {
+  await clean(); await flag(true);
+  const { id } = await sentSettlement(lease, "2400000", ["2700000"]);
+  assert.equal((await topup("admin", lease, id, "300000")).status, "recorded");
+  await correct(lease, id, "2000000");
+  const staff = async () => {
+    const read = await depositSettlementView(staffSession("manager", "manager"), lease);
+    assert.ok(read.state === "ready"); const { totals } = projectR3mo(read.view);
+    return [totals.toppedUpMinor, refundInAll(totals).toString(), totals.refundedMinor, totals.remainingRefundMinor];
+  };
+  assert.deepEqual(await staff(), ["300000", "700000", "0", "700000"]);
+  assert.equal((await refund("admin", lease, id, "400000")).status, "recorded");
+  assert.deepEqual(await staff(), ["300000", "700000", "400000", "300000"]);
+  assert.deepEqual(await refund("admin", lease, id, "300001"), { status: "over_refund", remainingRefundMinor: "300000", refundedMinor: "400000", toppedUpMinor: "300000" });
+  assert.equal((await refund("admin", lease, id, "300000")).status, "recorded");
+  assert.deepEqual(await staff(), ["300000", "700000", "700000", "0"]);
 });
 
 test("B011-R12 / R14: the r3 repro (D=1, C=10^15) records the last 應補 C; the total 2C−1 is recorded and readable through the TS writer and reader, on replay too", async () => {

@@ -15,6 +15,7 @@ import { buildStoredConsent } from "./consent";
 import { openSettlement } from "./deposit-settlement";
 import { confirmPayment, createLease, createProperty, uploadSignedLeasePdf } from "./domain";
 import { EsignRepo } from "./esign/repo";
+import { joinSigners } from "./esign/signing-party-fixture";
 import { confirmedPayment } from "./mgt195-after-confirm";
 import { issueMoveInInvoice } from "./move-in-invoice";
 import { moveInPreview } from "./move-in-preview";
@@ -69,6 +70,7 @@ async function record(leaseId: string, amount: number) {
 async function online(leaseId: string) {
   const repo = new EsignRepo({ check: async () => true }, undefined, () => true);
   const staff = { ...admin, kind: "staff" as const }, caseId = randomUUID(), versionId = randomUUID();
+  await joinSigners(h.db, leaseId, { owner: [USERS.owner], tenant: [USERS.tenant] });
   let state = await repo.createCase(staff, { leaseId, caseId, versionId, body: "Synthetic contract", pdfBytes: pdf.bytes,
     signers: [{ id: USERS.owner, role: "owner", email: "owner@example.com" }, { id: USERS.tenant, role: "tenant", email: "tenant@example.com" }] });
   const at = new Date().toISOString(), expiresAt = new Date(Date.now() + 86400000).toISOString();
@@ -261,17 +263,23 @@ test("MGT-224-AC2: on a shared lease only a signer who may read the bill reads w
   const { lease } = await active("a paper contract", PART);
   const people = { primary: await reads(lease, "primary"), co_tenant: await reads(lease, "co_tenant"), occupant: await reads(lease, "occupant") };
   const sentence = "押金 NT$20,000，簽約前已付 NT$14,000，這張帳單應繳 NT$6,000。";
+  const bills = (await h.db.query("SELECT to_char(coalesce(period_start,due_date),'YYYY-MM') AS month,due_date::text AS due FROM invoices WHERE lease_id=$1", [lease])).rows;
+  assert.equal(bills.length, 1, "the lease has exactly one bill");
+  const { month, due: dueOn } = bills[0];
   /** The deposit on the bill, as one person sees it on both pages, and the sentence in both designs. Null: only the lease's total. */
   const sees = async (role: keyof typeof people) => {
     const seen = [];
     for (const view of [await tenantHomeView(people[role], lease), await tenantPayView(people[role], lease)]) {
       if (view.state !== "ready") assert.fail(`${role}: ${view.state}`);
-      if (!view.detail) {
+      // Somebody else's bill: a signer reads its total, month and due date (MGT-204-AC7), anybody else the total.
+      if (!view.detail?.rows.length) {
         const headline = "headline" in view ? view.headline : view.pay.headline;
-        assert.deepEqual(headline, { kind: "total_due", amountMinor: RENT + REST }, `${role}: the total`);
+        assert.deepEqual(headline, role === "co_tenant" ? { kind: "due", month, amountMinor: RENT + REST, dueOn } : { kind: "total_due", amountMinor: RENT + REST }, `${role}: the total`);
         assert.match(tenantHomeSentence(headline, "TWD", "zh-TW", "Synthetic", "Synthetic"), /NT\$16,000/, role);
         // Everything the page is drawn from: no part of the deposit is in it.
         for (const amount of [PART, DEPOSIT, REST]) assert.doesNotMatch(JSON.stringify(view), new RegExp(`\\b${amount}\\b`), `${role} gets ${amount / 100}`);
+      }
+      if (!view.detail) {
         seen.push(null);
         continue;
       }
@@ -287,7 +295,9 @@ test("MGT-224-AC2: on a shared lease only a signer who may read the bill reads w
   const told = { deposit: REST, told: true }, bill = { deposit: REST, told: false };
   // The first bill is addressed to the first signer. The others may read only the lease's total (F-20).
   assert.deepEqual(await sees("primary"), [told, told, told, told], "the signer the bill is for isn't told");
-  for (const role of ["co_tenant", "occupant"] as const) assert.deepEqual(await sees(role), [null, null], `${role} reads somebody else's bill`);
+  const total = { deposit: undefined, told: false };
+  assert.deepEqual(await sees("co_tenant"), [total, total, total, total], "co_tenant reads somebody else's bill");
+  assert.deepEqual(await sees("occupant"), [null, null], "occupant reads somebody else's bill");
   // A bill that is addressed to nobody can be read by everybody on the lease.
   await h.db.query("UPDATE invoices SET bill_to_contact_id=NULL WHERE lease_id=$1", [lease]);
   for (const role of ["primary", "co_tenant"] as const) assert.deepEqual(await sees(role), [told, told, told, told], `${role} isn't told`);

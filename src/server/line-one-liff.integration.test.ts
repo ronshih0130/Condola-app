@@ -15,7 +15,7 @@ import { createSession } from "./auth";
 import { providerUserHash } from "./line/webhook";
 import { createLineFlow, exchangeLineSession, randomProof } from "./line/login-link";
 import { lineHash } from "./line/login-token";
-import { resolveBoundLineEntry, unifiedEntryAdmission } from "./line/entry";
+import { resolveBoundLineEntry, resolveLiffEntry, unifiedEntryAdmission } from "./line/entry";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let db: Client, clone: Awaited<ReturnType<typeof cloneTestDatabase>>, channel: string, identity: string, contact: string;
@@ -23,8 +23,8 @@ const previous = { ...process.env }, secret = "local-only-test-key", pepper = "l
 const proof = { browser: randomProof(), csrf: randomProof() }, meta = { ua: "PLT-34-AC4 fixture", ip: null };
 const hash = providerUserHash("local-provider", subject, pepper);
 const resolve = async () => ({ secret, identityPepper: pepper, destination: "local-bot" });
-function token(sub = subject) {
- const now = Math.floor(Date.now() / 1000);
+function token(sub = subject, age = 0) {
+ const now = Math.floor(Date.now() / 1000) - age;
  const content = [{ alg: "HS256" }, { iss: "https://access.line.me", aud: "local-login", sub, iat: now - 1, exp: now + 300 }].map(v => Buffer.from(JSON.stringify(v)).toString("base64url")).join(".");
  return `${content}.${createHmac("sha256", secret).update(content).digest("base64url")}`;
 }
@@ -87,6 +87,37 @@ test("PLT-34-AC4 ordinary admission writes last-used, does not expose it across 
  assert.deepEqual(await exchangeLineSession(wrong.flow, proof, token(), resolve, meta, {}), { action: "account_required" });
  const existing = await createSession(USERS.owner, false, meta);
  await assert.rejects(resolveBoundLineEntry(admission, token(), existing, resolve), /account_mismatch/);
+});
+test("PLT-34-AC4 a link with its company: an old proof is said at the opening, and the company in the address gives no right", async () => {
+ const admission = await unifiedEntryAdmission(); assert.ok(admission);
+ const open = (persona: "tenant" | "owner" | "vendor", idToken: string, more: { org?: string; next?: string; flow?: string } = {}) =>
+  resolveLiffEntry({ selectors: more.flow ? { kind: "flow", portal: persona, flow: more.flow } : { kind: "portal", portal: persona, org: more.org ?? ORG_ID, ...(more.next ? { next: more.next } : {}) }, admission, proof, idToken }, resolve);
+ const old = { status: 401, code: "invalid_line_token", unchecked: false };
+ for (const persona of ["tenant", "owner"] as const) {
+  await assert.rejects(open(persona, token(subject, 3700)), old, persona);
+  const begun = await createLineFlow({ purpose: "login", orgId: ORG_ID, persona }, proof);
+  await assert.rejects(open(persona, token(subject, 3700), { flow: begun.flow }), old, persona);
+  assert.equal((await open(persona, token(), { flow: begun.flow })).kind, "portal");
+  // Without a proof the page opens as before and asks LINE itself.
+  assert.equal((await open(persona, "")).kind, "portal");
+ }
+ // A vendor's job link needs no LINE sign-in, so nothing is said about one.
+ const job = (idToken: string) => open("vendor", idToken, { next: "/v/" + "a".repeat(43) }).then(r => r.kind as string, e => e.code as string);
+ assert.equal(await job(token(subject, 3700)), await job(""));
+ // The page opens alike for everybody. Who comes in is decided by the sign-in, for this company and this role.
+ const stranger = `U${"c".repeat(32)}`, sessions = async () => (await db.query("SELECT count(*)::int n FROM auth_sessions")).rows[0].n;
+ for (const [persona, who, enters] of [["tenant", subject, true], ["tenant", stranger, false], ["owner", stranger, false], ["owner", subject, false]] as const) {
+  const mine = await open(persona, token(subject)), theirs = await open(persona, token(who));
+  assert.deepEqual(theirs, mine, "the answer names nobody");
+  const { flow } = await createLineFlow({ purpose: "login", orgId: ORG_ID, persona }, proof), before = await sessions();
+  const result = await exchangeLineSession(flow, proof, token(who), resolve, meta, {});
+  if (enters) assert.ok("token" in result && result.token); else assert.deepEqual(result, { action: "account_required" }, `${persona}`);
+  assert.equal(await sessions(), before + (enters ? 1 : 0));
+ }
+ // Another company in the address: neither its page nor a sign-in.
+ const other = (await db.query("SELECT id FROM organizations WHERE id<>$1 LIMIT 1", [ORG_ID])).rows[0]?.id ?? "00000000-0000-4000-8000-0000000000aa";
+ await assert.rejects(open("tenant", token(), { org: other }));
+ await assert.rejects(createLineFlow({ purpose: "login", orgId: other, persona: "tenant" }, proof));
 });
 test("PLT-34-AC4 preference is discarded after unlink and cannot authorize remember for a foreign identity", async () => {
  await db.query("BEGIN");

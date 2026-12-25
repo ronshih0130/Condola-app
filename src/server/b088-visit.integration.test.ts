@@ -5,6 +5,7 @@ import { Client } from "pg";
 import { recordInitialVisitOn, respondTime, tenantVisits, withdrawEntry } from "./b088-visit";
 import { createTicket } from "./domain";
 import { FlowError } from "./errors";
+import { findSentReport } from "./report-again";
 import { ORG_ID, USERS } from "./ids";
 import { recordAppointment, recordVendorAppointment, submitEstimate } from "./repair-approval";
 import { resetAndSeed } from "./seed";
@@ -166,8 +167,9 @@ test("B-088 ACLs: tables revoked with RLS on; only service_role executes the thr
   for (const row of config) {
     // Spec-Change: review of #676 (CoS 2026-12-22): the three writes that name the reopen they answer wait 3 s for a lock like the other two.
     // Spec-Change: MGT-205-AC2, AC4 (CoS 2026-12-22): so do b088_staff_record_answer and b088_change_answer.
+    // Spec-Change: MGT-205-AC8 (CoS 2026-12-23): and b088_staff_agree, which saves that answer together with the time.
     const writer = ["b088_record_visit", "b088_respond_time", "b088_choose_again", "b088_vendor_phone", "b088_staff_phone",
-      "b088_staff_record_answer", "b088_change_answer"].includes(row.proname);
+      "b088_staff_record_answer", "b088_change_answer", "b088_staff_agree"].includes(row.proname);
     assert.deepEqual(row.proconfig, writer ? ["search_path=pg_catalog, pg_temp", "lock_timeout=3s"] : ["search_path=pg_catalog, pg_temp"], row.proname);
     assert.equal(row.prosecdef, row.proname !== "b088_slots_ok", row.proname);
   }
@@ -215,6 +217,19 @@ test("TEN-56-AC1: the tenant ticket and its visit choice are written in one tran
     { choice: "home", slots: ["weekend"], requestId: randomUUID() }), refused("errors.forbidden"));
   // without a visit choice createTicket is unchanged (no visit row)
   assert.deepEqual(await visitRows(await report(alice)), []);
+});
+
+test("4.0 form: a report sent twice with one request id is one repair, and the tenant who sent it finds that one again", async () => {
+  const title = `B-088 again ${randomUUID()}`, requestId = randomUUID(), input = { leaseId: lease, category: "plumbing", title, description: "Synthetic leak" };
+  const send = () => createTicket(alice, input, { choice: "home", slots: ["weekend"], requestId });
+  const draft = { category: "plumbing", title: ` ${title} `, description: "Synthetic leak", visit: "home", slots: ["weekend"], requestId };
+  assert.equal(await findSentReport(alice, lease, draft), null, "nothing was saved: the next try makes the repair");
+  const first = await send();
+  await assert.rejects(send(), refused("errors.required")); assert.equal(await ticketCount(title), 1);
+  assert.equal(await findSentReport(alice, lease, draft), first);
+  assert.equal(await findSentReport(alice, lease, { ...draft, title: `${title}x` }), null);
+  assert.equal(await findSentReport((await party("co_tenant")).session, lease, draft), null, "a roommate's report is not mine");
+  assert.equal(await findSentReport(admin, lease, draft), null);
 });
 
 test("B-088 fail-closed initial write: a refused or failing gateway call, or a failing role restore, aborts the transaction with nothing after it", async () => {

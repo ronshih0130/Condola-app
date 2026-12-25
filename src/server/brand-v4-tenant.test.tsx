@@ -54,6 +54,12 @@ test("home: a rent-only bill has no breakdown and keeps its approved sentence; l
   assert.equal(solids(sent), 0);
 });
 
+test("after-start 12/24: a finished repair stands below the open ones, with a text link", () => {
+  const html = homeHtml(home({ repairs: [{ id: "a", title: "熱水器不熱", step: "working" }], finished: [{ id: "b c", name: "浴室漏水" }, { name: "給排水" }] }));
+  assert.match(html, /報修・熱水器不熱.*<p>浴室漏水已完成。<\/p><a class="b4-lk" href="\/t\/repair\?id=b%20c">查看報修<\/a>.*<p>給排水已完成。<\/p><a class="b4-lk" href="\/t\/repair">查看報修<\/a>/);
+  assert.equal(solids(html), 1);
+});
+
 test("home: a repair keeps its words and link; the five-step line is not drawn yet", () => {
   const html = homeHtml(home({ repairs: [{ id: "a b", title: "熱水器不熱", step: "dispatched", time: { state: "question", date: "12/24", time: "14:00" } }] }));
   assert.match(html, /報修・熱水器不熱/);
@@ -173,7 +179,8 @@ test("part paid or part reported: both pages still say when it is due, or that i
     for (const html of [late.home, late.pay]) {
       assert.equal(count(html, "已逾期 17 天"), 1); assert.equal(at(html), n === 1 && !("pending" in o) ? "12/5 前繳。" : "12 月已逾期 17 天");
     }
-    assert.match(soon.home, /<dt>合計<\/dt>/, "the charges add up to a named total"); assert.doesNotMatch(soon.home + soon.pay, /tenant-bill-months/);
+    // Spec-Change: Design 2026-12-24 — once part of it is paid, 帳單金額, 已繳 and 還差 stand in the place of 合計.
+    assert.match(soon.home, "paid" in o ? /<dt>帳單金額<\/dt>.*<dt>已繳<\/dt><dd class="num b4-st">−NT\$1,000<.*<dt>還差<\/dt>/ : /<dt>合計<\/dt>/, "the charges add up to a named total"); assert.doesNotMatch(soon.home + soon.pay, /tenant-bill-months/);
   }
   assert.match(both({ pending: 600000 }).home, /已回報 NT\$6,000，還差 NT\$3,960.*合計<\/dt><dd class="num b4-st">NT\$9,960/);
   for (const n of [1, 2] as const) {
@@ -247,6 +254,9 @@ test("pay: TEN-52-AC3, each month says how a payment was recorded; a roommate's 
   assert.doesNotMatch(list(payHtml(sent({ history: [line("2026-12", [report({ id: null, by: "roommate", paidOn: null })])], editEnabled: true }))), /href="\/t\/messages"/, "nothing of the caller's to correct");
   for (const own of [[], history]) assert.match(list(payHtml(sent({ history: own, ownOnly: true }))), /data-testid="tenant-pay-own-only">此處只列出記在你名下的繳款。/, "also with an empty list");
   assert.doesNotMatch(payHtml(sent({ history: [], ownOnly: false })), /tenant-pay-history/);
+  // Design 2026-12-24: for whoever signed, one line with the total that waits for the lease, also with an empty list.
+  for (const own of [[], history]) assert.match(list(payHtml(sent({ history: own, leaseWaitingMinor: 1_000_000 }))), /<\/h2><p class="b4-m" data-testid="tenant-pay-lease-waiting">此份租約已回報 NT\$10,000，等待確認。<\/p>/);
+  assert.doesNotMatch(signer, /tenant-pay-lease-waiting/);
 });
 
 test("home and pay: a bill issued late says why its deadline differs (MGT-203-AC1)", () => {

@@ -276,7 +276,7 @@ flags:
     default: false
     ring: internal
     global_kill: "platform_settings.rent_reminder_mail enabled must be boolean true and allowed_org_ids must be an array of company ids; missing, malformed or unreadable is OFF"
-    org_override: "none; the company must be in allowed_org_ids and also have Brand 3.0, handoff_notifications_v3 and notification_delivery_v2 on. rent_reminders_v2 is not needed and stays OFF"
+    org_override: "none; the company must be in allowed_org_ids and also have Brand 3.0, handoff_notifications_v3, notification_delivery_v2 and the bell (notification_center_v2) on. rent_reminders_v2 is not needed and stays OFF"
     activation: "real Email to tenants, exactly two kinds: rent due (3 days before) and rent overdue (first day). Each company needs Ron's own yes. Staging sends only to the addresses, daily total and end date of the test mail settings"
 
   payment_results_v2:
@@ -404,6 +404,15 @@ flags:
     global_kill: "platform_settings.monthly_report_delivery requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
     org_override: "organizations.feature_flags.monthly_report_delivery must be boolean true"
     activation: "local synthetic validation only; no hosted activation or network delivery"
+
+  statement_money_check:
+    owner: Ron
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.statement_money_check requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
+    org_override: "organizations.feature_flags.statement_money_check must be boolean true"
+    activation: "MGT-182-AC6/AC9: owner reports that are missing or no longer fit hold up 月結; reads only, so it can be switched off at any time without a release; per-org admission stays default OFF"
 
   shared_meter:
     owner: Ron
@@ -545,7 +554,7 @@ flags:
     expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
-    global_kill: "LINE_PLATFORM_ENABLED must be exactly true; platform_settings.line_push requires strict boolean enabled and allowed_org_ids array containing the organization; missing/malformed is OFF"
+    global_kill: "LINE_PLATFORM_ENABLED must be exactly true; platform_settings.line_push requires strict boolean enabled and allowed_org_ids array containing the organization; missing/malformed is OFF. Optional daily_limit (whole number, 0 to 9999) refuses LINE messages above that number a day; malformed refuses all; missing means no daily limit, so set it BEFORE LINE is switched on anywhere"
     org_override: "organizations.feature_flags.line_push must be strict boolean true"
     activation: "Local captured transport only. LINE_PUSH_QUOTA_GUARD default ON; missing, disabled or malformed guard blocks push and claims Email fallback. B-137 scheduled runner and live transport additionally require B137_LINE_PUSH_ENABLED exactly true (default false, same owner and expiry as line_push); separate RD-08 activation required."
 
@@ -602,6 +611,15 @@ flags:
     global_kill: "LINE_PLATFORM_ENABLED must be exactly true; platform_settings.line_repair_push requires strict boolean enabled and allowed_org_ids array containing the organization; line_platform, line_push and notification_delivery_v2 must also be ON; missing/malformed is OFF"
     org_override: "organizations.feature_flags.line_repair_push must be strict boolean true"
     activation: "Local captured transport only. Repair status/approval pushes reuse the B-033 quota guard, reservation and B-028 Email fallback; OFF writes nothing and leaves repair flows unchanged. No hosted activation."
+
+  line_friend_check:
+    owner: Ron
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.line_friend_check enabled must be boolean true and allowed_org_ids an array containing the organization; LINE_PLATFORM_ENABLED and the LINE portal gates also apply; missing or malformed is OFF (app.line_friend_check_on). prompt must also be boolean true for the add-friend option on LINE's consent screen"
+    org_override: "organizations.feature_flags.line_friend_check must be strict boolean true"
+    activation: "PLT-55, two questions. In a browser: the LINE sign-in also asks for `profile`, and after LINE's answer the server asks LINE Login's friendship status once with that sign-in's own token. Inside LINE: the page asks LINE itself (liff.getFriendship) and sends yes or no with its ID token, which counts for that company only. The app keeps yes or no and the date. Sends no message. OFF: no question, no change, and the sign-in address is as before. Needs the official account linked to the LINE Login channel in LINE's console; without that link LINE gives no clear answer and nothing changes. Turn prompt on only after one join was tried on a phone"
 
   vendor_documents:
     owner: Ron
@@ -717,7 +735,7 @@ flags:
     ring: internal
     global_kill: "platform_settings.vendor_line_match requires boolean true enabled and an allowed_org_ids array containing the organization; absent or malformed is OFF"
     org_override: "organizations.feature_flags.vendor_line_match must be boolean true; vendor_account (with vendor_dispatch), line_vendor_portal (with line_platform and LINE_PLATFORM_ENABLED) and effective brand_v3 must also be enabled"
-    activation: "B-101 / VEN-31 vendor LINE sign-in matched to the token job's vendor contact (V-LINK). OFF by default everywhere; OFF keeps every pre-B-101 path, including the legacy /v/liff?org= LIFF ID-token login, and B-101-bound identities sign in through the existing B033 vendor path; app.b101_* gateways refuse while OFF; 0 outbound; rollback = platform_settings / org override to OFF (rows kept). Owner and expiry are assumptions pending Ron"
+    activation: "B-101 / VEN-31 vendor LINE sign-in matched to the token job's vendor contact (V-LINK). OFF by default everywhere; OFF keeps every pre-B-101 path, including the legacy /v/liff?org= LIFF ID-token login, and B-101-bound identities sign in through the existing B033 vendor path; app.b101_* gateways refuse while OFF; 0 outbound; rollback = platform_settings / org override to OFF (rows kept). VEN-33: while handoff_notifications_v3, line_push and line_dispatch_push are also on for the company, the job page offers a vendor who accepted the job to connect LINE; account and link are made only after the vendor agrees. OFF hides the offer; a connection already made stays, and an administrator can still cancel it on the vendor's page. Owner and expiry are assumptions pending Ron"
 
   vendor_workbench:
     owner: PE

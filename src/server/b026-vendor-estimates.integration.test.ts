@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import test, { mock } from "node:test";
@@ -72,8 +72,7 @@ async function issue() {
   const job = await dispatchVendor(admin, ticketId, { vendorName: `B026-${randomUUID()}`, vendorPhone: "0912000111",
     vendorTrade: "plumbing", contactWindow: "Monday" }, origin);
   __setVendorLinkKillSwitchForTests(true);
-  try { await approveVendorSharing(admin, ticketId, job.jobId, { description: "Approved work", attachmentIds: [] }); }
-  finally { __setVendorLinkKillSwitchForTests(false); }
+  await approveVendorSharing(admin, ticketId, job.jobId, { description: "Approved work", attachmentIds: [] });
   await withClient(client => client.query("UPDATE organizations SET feature_flags=feature_flags||'{\"repair_approvals\":true}' WHERE id=$1", [ORG_ID]));
   const token = new URL(job.url).pathname.slice(3);
   const region = await withClient(async client => (await client.query(`SELECT p.currency::text currency,r.minor_unit FROM maintenance_tickets t
@@ -281,7 +280,121 @@ import { estimateDay } from "@/lib/b066-estimate";
         }
         return source;
       };
-      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(withoutVisitWaits(source)))))))
+      // Spec-Change: VEN-29-AC4a (CoS and Design 2026-12-23): how many photos go along, above the two buttons that finish the job, and
+      // the sentence where the upload was once none can be added. Undo exactly those edits first.
+      const withoutPhotoSentences = (source: string) => {
+        for (const [before, after] of [
+          [`    failed: t("i_repair_photo_failed"),
+    over: t("i_vendor_photos_over"),
+  };
+  // VEN-29-AC4a: above each button that finishes the job, while photos wait to be sent with it.
+  const photosGo = job.unsentPhotos
+    ? <p data-testid="vendor-photos-go">{t(job.unsentPhotos === 1 ? "i_vendor_photo_goes" : "i_vendor_photos_go", { n: job.unsentPhotos })}</p> : null;
+`, `    failed: t("i_repair_photo_failed"),
+  };
+`],
+          [`    const upload = job!.photosOver !== undefined
+      ? <p data-testid="vendor-photos-over">{t("i_vendor_photos_over", { company: job!.photosOver })}</p> : (
+`, "    const upload = (\n"],
+          ["            {photosGo}\n", ""],
+          ["          {photosGo}\n", ""],
+        ]) {
+          assert.equal(source.split(before).length, 2, `exact reviewed VEN-29-AC4a edit occurs once: ${before}`);
+          source = source.replace(before, after);
+        }
+        return source;
+      };
+      // Spec-Change: VEN-01 (2026-12-23): the loader always says whether staff shared the repair, so the layout for a link without
+      // that answer is gone and no condition asks for it. The rest of the page's end is pinned; the earlier end stands in for it.
+      const withoutUnsaidLink = (source: string) => {
+        const end = (text: string, start: string) => {
+          assert.equal(text.split(start).length, 2, `the page ends once: ${start}`);
+          return text.slice(text.indexOf(start));
+        };
+        const last = end(source, "  return wrapTokenPage(\n    <VendorLinkDetails\n");
+        assert.equal(createHash("sha256").update(last).digest("hex"), "603ece38cbcff7091bb05cb10ba56768c75fde5f063ed2e479495bf8b323e840");
+        source = source.replace(last, () => end(execFileSync("git", ["show", `3cb0c1d3c:${file}`], { encoding: "utf8" }), "  if (job.vendorLink !== undefined) {\n"));
+        for (const [before, after] of [
+          ['  if (!job?.vendorLink || job.vendorLink.capability === "invalid") {', '  if (!job || job.vendorLink?.capability === "invalid") {'],
+          ["await vendorTokenBrand(token, job.vendorLink.sharingApproved);", "await vendorTokenBrand(token, !job.vendorLink || job.vendorLink.sharingApproved);"],
+          ["tokenBrand && job.vendorLink.sharingApproved ?", "tokenBrand && job.vendorLink?.sharingApproved ?"],
+          ['dispatch={job.vendorLink.capability === "write"', 'dispatch={job.vendorLink?.capability === "write"'],
+          ['  const vendorState = !job.vendorLink.sharingApproved || job.vendorLink.capability !== "write"\n',
+            '  const vendorState = job.vendorLink && (!job.vendorLink.sharingApproved || job.vendorLink.capability !== "write")\n'],
+          ["function renderReportControls() {", "function renderReportControls(enhanced = false) {"],
+          ['{t("i_vlink_done")}', '{t(enhanced ? "i_vlink_done" : "i_vendor_done")}'],
+          ['if (!job!.vendorLink!.sharingApproved || job!.vendorLink!.capability !== "write") return null;',
+            'if (job!.vendorLink && (!job!.vendorLink.sharingApproved || job!.vendorLink.capability !== "write")) return null;'],
+          ["const shared = job!.vendorLink!.sharingApproved;", "const shared = !job!.vendorLink || job!.vendorLink.sharingApproved;"],
+          ['const writable = job!.vendorLink!.capability === "write";', 'const writable = !job!.vendorLink || job!.vendorLink.capability === "write";'],
+        ]) {
+          assert.equal(source.split(before).length, 2, `exact reviewed VEN-01 edit occurs once: ${before}`);
+          source = source.replace(before, after);
+        }
+        return source;
+      };
+      // Spec-Change: VEN-33 (hub #799): the accepted case offers 「用 LINE 接收通知」 and shows its result. Each edit is undone exactly.
+      // Spec-Change: MGT-218-AC9, after the report the page says to whom the cost was sent or that it is checked, also on a link that only reads.
+      const withoutCostSent = (source: string) => {
+        const exact = (text: string, before: string, after: string) => {
+          assert.equal(text.split(before).length, 2, `exact reviewed MGT-218 edit occurs once: ${before}`);
+          return text.replace(before, () => after);
+        };
+        for (const [from, to] of [
+          ["import { vendorCostLine } from \"@/i18n/lanes/brand-v3-party-relay\";\n", ""],
+          ["      estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} cost={job.costSent} visit={visit} visitUnavailable={(stage === \"open\" && visitRead.failed) || reopenRead.failed} reopened={reopened} reopenCanSchedule={reopenCanSchedule} visitWaits={visitRead.waits} visitSent={query.visit===\"sent\"} lineDone={<VendorLineDone locale={prefs.locale} line={line} returned={lineReturned} />} line={lineSection} {...b066CaseProps(vendorCase.value)} /> : <VendorCaseView locale={prefs.locale} token={token} heading={heading}\n", "      estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} visit={visit} visitUnavailable={(stage === \"open\" && visitRead.failed) || reopenRead.failed} reopened={reopened} reopenCanSchedule={reopenCanSchedule} visitWaits={visitRead.waits} visitSent={query.visit===\"sent\"} lineDone={<VendorLineDone locale={prefs.locale} line={line} returned={lineReturned} />} line={lineSection} {...b066CaseProps(vendorCase.value)} /> : <VendorCaseView locale={prefs.locale} token={token} heading={heading}\n"],
+          ["  const costLine = job.costSent\n    ? <p data-testid=\"vendor-sent\" data-v2-status={v2 ? \"sent\" : undefined}>{vendorCostLine(prefs.locale, job.costSent)}</p> : null;\n", ""],
+          ["        {job!.reported ? costLine : (\n", "        {job!.reported ? (\n          <p data-testid=\"vendor-sent\" data-v2-status={v2 ? \"sent\" : undefined}>{t(\"i_vendor_sent\")}</p>\n        ) : (\n"],
+          ["      status={job!.costSent?.checked && statusKey ? t(statusKey) : reported ? t(\"i_vendor_reported_awaiting_company\")\n", "      status={reported ? t(\"i_vendor_reported_awaiting_company\")\n"],
+          ["      {job.vendorLink.capability !== \"write\" ? costLine : null}\n", ""],
+        ]) source = exact(source, from, to);
+        return source;
+      };
+      const withoutVen33 = (source: string) => {
+        const exact = (text: string, before: string, after: string) => {
+          assert.equal(text.split(before).length, 2, `exact reviewed VEN-33 edit occurs once: ${before}`);
+          return text.replace(before, after);
+        };
+        source = exact(source, `import { vendorJobLine } from "@/server/line/vendor-connect";
+import { VendorLineDone, VendorLineSection } from "@/components/v3/vendor/line-connect";
+import { vendorLineReturn } from "@/lib/vendor-line-return";
+import { cookieName, SESSION_COOKIE } from "@/lib/cookie-names";
+import { cookies } from "next/headers";
+`, "");
+        source = exact(source, "visit?: string; line?: string }>;", "visit?: string }>;");
+        source = exact(source, `    // VEN-33: read only where it can show. A connected vendor finds 「通知設定」 on a new job as well.
+    const showLine = await vendorLineEntryEnabled(token, true);
+    const lineReturned = vendorLineReturn(query.line);
+    const line = stage === "accept" || stage === "open" || stage === "owner_wait"
+      ? await vendorJobLine(token, (await cookies()).get(cookieName(SESSION_COOKIE))?.value, lineReturned === "connected") : { state: "none" as const };
+    const lineSection = <VendorLineSection locale={prefs.locale} token={token} company={tokenBrand.company} line={line} offer={showLine}
+      accepted={stage === "open" || stage === "owner_wait"} returned={lineReturned} failed={t("i_vendor_line_failed")} />;
+`, "");
+        source = exact(source, ' lineDone={<VendorLineDone locale={prefs.locale} line={line} returned={lineReturned} />} line={lineSection}', "");
+        return exact(source, "    const caseMatch = showLine ?", "    const caseMatch = await vendorLineEntryEnabled(token, true) ?");
+      };
+      // Spec-Change: MGT-206-AC6 (Design 2026-12-23): on the RV case one more token read, whether this vendor's own report closed the
+      // repair; then the page says so. Undo exactly those three edits first.
+      const withoutClosedByReport = (source: string) => {
+        for (const [before, after] of [
+          ["import { loadVendorDone, loadVendorReopenFacts } from", "import { loadVendorReopenFacts } from"],
+          [`    // MGT-206-AC6: closed by this vendor's own report, not by the company. Without an answer the page says neither.
+    const closedByReport = stage === "closed" && (await loadVendorDone(token).catch(() => null))?.closedByThisJob === true;
+`, ""],
+          [" closedByReport={closedByReport}", ""],
+        ]) {
+          assert.equal(source.split(before).length, 2, `exact reviewed MGT-206-AC6 edit occurs once: ${before}`);
+          source = source.replace(before, after);
+        }
+        return source;
+      };
+      // Spec-Change: MGT-184-AC2 (CoS 2026-12-24): the case view gets the photos staff ticked, from the same admitted job.
+      const withoutSharedPhotos = (source: string) => {
+        const added = " sharedPhotos={job.issuePhotos}\n";
+        assert.equal(source.split(added).length, 2, "exact reviewed MGT-184-AC2 edit occurs once");
+        return source.replace(added, "\n");
+      };
+      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(withoutVisitWaits(withoutUnsaidLink(withoutPhotoSentences(withoutVen33(withoutCostSent(withoutClosedByReport(withoutSharedPhotos(source)))))))))))))
         // B-066 (VEN-19-AC1, AC8, AC10, AC11): one import and one prop spread from the same case read.
         .replace('import { b066CaseProps } from "@/server/b066-estimate-versions";\n', "")
         .replace(' {...b066CaseProps(vendorCase.value)} /> :', ' /> :')
@@ -467,34 +580,30 @@ import { estimateDay } from "@/lib/b066-estimate";
         }
       }
     });
-    await t.test("appointment job-first interleaves with estimate without deadlock for either enhanced flag state", async () => {
-      for (const enhanced of [false, true]) {
-        const concurrent = await issue();
-        const first = await submitVendorEstimate(concurrent.token, { ...concurrent.input, amountMinor: BigInt(1) });
-        await withClient(client => client.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('vendor_link',$2::boolean) WHERE id=$1", [ORG_ID, enhanced]));
-        const appointment = new Client({ connectionString: process.env.DATABASE_URL }); await appointment.connect();
-        let pending: ReturnType<typeof submitVendorEstimate> | undefined;
-        try {
-          await appointment.query("BEGIN");
-          await appointment.query("SET LOCAL statement_timeout='8s'");
-          // Exact first lock in legacy b013_record_vendor_appointment.
-          await appointment.query("SELECT id FROM repair_vendor_jobs WHERE id=$1 FOR SHARE", [concurrent.jobId]);
-          pending = submitVendorEstimate(concurrent.token, { ...concurrent.input, requestId: randomUUID(),
-            expectedHeadId: String(first.version_id), amountMinor: BigInt(2) });
-          await waitForLock(appointment, "b026_submit_vendor_estimate", true);
-          // The estimate acquired ticket before failing on job; NOWAIT retry must release ticket.
-          await appointment.query("SELECT id FROM maintenance_tickets WHERE id=$1 FOR UPDATE NOWAIT", [concurrent.ticketId]);
-          const result = await appointment.query(`SELECT app.b013_record_vendor_appointment(
-            $1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,'vendor_proposed',
-            '2026-11-08T09:00:00Z','2026-11-08T10:00:00Z',NULL,NULL,NULL,$6::bytea) result`,
-          [ORG_ID, concurrent.jobId, hashVendorToken(concurrent.token), randomUUID(), first.version_id, Buffer.alloc(32, 1)]);
-          assert.equal(result.rows[0].result.status, "recorded");
-          await appointment.query("COMMIT");
-          assert.equal((await pending).status, "recorded", "both real gateways finish; no 40P01");
-        } finally {
-          await appointment.query("ROLLBACK"); await appointment.end(); if (pending) await pending.catch(() => undefined);
-          await withClient(client => client.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('vendor_link',true) WHERE id=$1", [ORG_ID]));
-        }
+    await t.test("appointment job-first interleaves with estimate without deadlock", async () => {
+      const concurrent = await issue();
+      const first = await submitVendorEstimate(concurrent.token, { ...concurrent.input, amountMinor: BigInt(1) });
+      const appointment = new Client({ connectionString: process.env.DATABASE_URL }); await appointment.connect();
+      let pending: ReturnType<typeof submitVendorEstimate> | undefined;
+      try {
+        await appointment.query("BEGIN");
+        await appointment.query("SET LOCAL statement_timeout='8s'");
+        // Exact first lock in legacy b013_record_vendor_appointment.
+        await appointment.query("SELECT id FROM repair_vendor_jobs WHERE id=$1 FOR SHARE", [concurrent.jobId]);
+        pending = submitVendorEstimate(concurrent.token, { ...concurrent.input, requestId: randomUUID(),
+          expectedHeadId: String(first.version_id), amountMinor: BigInt(2) });
+        await waitForLock(appointment, "b026_submit_vendor_estimate", true);
+        // The estimate acquired ticket before failing on job; NOWAIT retry must release ticket.
+        await appointment.query("SELECT id FROM maintenance_tickets WHERE id=$1 FOR UPDATE NOWAIT", [concurrent.ticketId]);
+        const result = await appointment.query(`SELECT app.b013_record_vendor_appointment(
+          $1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,'vendor_proposed',
+          '2026-11-08T09:00:00Z','2026-11-08T10:00:00Z',NULL,NULL,NULL,$6::bytea) result`,
+        [ORG_ID, concurrent.jobId, hashVendorToken(concurrent.token), randomUUID(), first.version_id, Buffer.alloc(32, 1)]);
+        assert.equal(result.rows[0].result.status, "recorded");
+        await appointment.query("COMMIT");
+        assert.equal((await pending).status, "recorded", "both real gateways finish; no 40P01");
+      } finally {
+        await appointment.query("ROLLBACK"); await appointment.end(); if (pending) await pending.catch(() => undefined);
       }
     });
     let first = "";

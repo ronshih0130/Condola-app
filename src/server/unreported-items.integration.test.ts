@@ -119,7 +119,7 @@ test("a draft approved after its month's report was issued goes into the next op
   assert.deepEqual(await list(f.property), []);
   await issue(owner, nov);
   assert.deepEqual(await list(f.property), [], "a draft isn't money yet");
-  await approveExpense(admin, draft);
+  await approveExpense(admin, draft, { seenPayer: "owner" });
   assert.equal(await text("SELECT to_char(report_month, 'YYYY-MM') AS v FROM expenses WHERE id=$1", [draft]), dec, "the approval chose the open month");
   assert.deepEqual(await list(f.property), [], "nothing left for staff to choose");
   await assert.rejects(count("expense", draft, dec), /statementPreviewChanged/, "it can't be counted a second time");
@@ -211,7 +211,7 @@ test("a correction of the old month and 「計入」 at the same time: the item 
   await issue(owner, nov);
   const draft = await text(`INSERT INTO expenses(org_id,property_id,category,description,currency,amount_minor,incurred_on,paid_by,bill_to,status)
     VALUES($1,$2,'repair','Synthetic draft','TWD',30000,$3,'manager_firm','owner','draft') RETURNING id::text AS v`, [ORG_ID, f.property, `${nov}-12`]);
-  await approveExpense(admin, draft);
+  await approveExpense(admin, draft, { seenPayer: "owner" });
   const statement = await text("SELECT id::text AS v FROM owner_statements WHERE owner_contact_id=$1", [owner]);
   await db.query("INSERT INTO platform_settings(key,value) VALUES('owner_net_ledger',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", [ORG_ID]);
   await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"owner_net_ledger":true}'::jsonb WHERE id=$1`, [ORG_ID]);

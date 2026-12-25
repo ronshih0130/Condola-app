@@ -23,6 +23,8 @@ import * as perms from "./perms";
 import { FlowError } from "./errors";
 import { setupChecklist } from "./onboarding-progress-rules";
 import type { SetupProgress } from "./onboarding-progress";
+import { remindersNotSentAllowed } from "./reminders-not-sent";
+import { withEndedBills } from "./today-ended-bills";
 import type { Session } from "./types";
 import type { PaymentTurnMatter, StaffPaymentTurns } from "./b3-payment-turns";
 import type { RentalTurnRow, StaffRentalTurns } from "./b3-rental-turns";
@@ -82,7 +84,7 @@ const todayModule = compile(source("src/components/v3/m/today/today.tsx"), {
   "./snooze": { SnoozeControl: () => null, SnoozedList: () => null, SnoozeProvider: ({ children }: { children: React.ReactNode }) => children },
   // MGT-169-AC5 (harness only, no assertion changed): the no-bill block renders only with monthly.noBills.
   "../../../../i18n/lanes/brand-v3-setup": requireHere("../i18n/lanes/brand-v3-setup"),
-  "../../../../i18n/lanes/brand-v3-mgt172": mgt172, "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../server/b169-paths": paths,
+  "../../../../i18n/lanes/brand-v3-mgt172": mgt172, "../../../../i18n/lanes/reminders-not-sent": requireHere("../i18n/lanes/reminders-not-sent"), "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../server/b169-paths": paths,
 });
 const TodayPage = todayModule.TodayPage as typeof import("../components/v3/m/today/today").TodayPage;
 const setupOnlyRemaining = todayModule.setupOnlyRemaining as typeof import("../components/v3/m/today/today").setupOnlyRemaining;
@@ -100,7 +102,9 @@ function readers(log: (tag: string) => void = () => undefined) {
     // B-077: only the default deps read snoozes; every caller here passes its own deps.
     "./b077-today-snooze": { readTodaySnoozes: unexpected, snoozeCandidates: () => [] },
     // MGT-169-AC5 (harness only): like snoozes, only the default deps read the no-bill notice.
-    "./b169-bills": { todayBillsNotice: unexpected },
+    // MGT-157-AC15 (harness only): so do the bills of leases that are over.
+    "./today-ended-bills": { readEndedBills: unexpected, withEndedBills },
+    "./b169-bills": { todayBillsNotice: unexpected }, "./reminders-not-sent": { remindersNotSentAllowed, remindersNotSentTurn: unexpected },
   }) as typeof import("./today-v3");
 }
 function readDeps() {
@@ -160,7 +164,7 @@ test("T-FAIL: with nothing read there are no turn counts or rows; monthly figure
 });
 
 test("MGT-193-AC1: one missing source costs its own rows and every total; the other rows stay", () => {
-  const names = { payments: "繳款", rentals: "租約", overdue: "逾期", repairs: "維修", bank: "銀行對帳", monthClose: "月結", reply: "訊息", inviteFailures: "邀請" } as const;
+  const names = { payments: "繳款", rentals: "租約", overdue: "逾期", repairs: "維修", bank: "銀行對帳", monthClose: "月結", reply: "訊息", inviteFailures: "邀請", reminders: "繳款提醒" } as const;
   const row = { payments: /陳先生/, rentals: /空了 16 天/, overdue: /林小姐/ } as const;
   for (const key of model.TODAY_SOURCES) {
     const html = render({ turns: { ...turns, [key]: { state: "unavailable" } } });
@@ -346,6 +350,18 @@ test("monthly adapter uses DB month, omits errors/forbidden and rollover instead
   for (const error of [new Error("unavailable"), new FlowError("errors.forbidden")]) assert.equal(await api.readTodayMonthly(session, { context, rows: async () => { throw error; } }), undefined);
   let calls = 0;
   assert.equal(await api.readTodayMonthly(session, { rows, context: async () => ({ period: calls++ ? "2026-12" : "2026-11", currency: "TWD" }) }), undefined);
+});
+
+test("MGT-157-AC15: a lease that is over is one more bill of the month; a part received before a write-off joins the lease's own row", async () => {
+  const rows = [{ lease_id: "a", currency: "TWD", due: "100", received: "40" }, { lease_id: null, currency: "TWD", due: "0", received: "0" }];
+  const ended = [{ lease_id: "a", currency: "TWD", due: "30", received: "30" }, { lease_id: "a", currency: "USD", due: "5", received: "5" }, { lease_id: "b", currency: "TWD", due: "7", received: "7" }];
+  const all = withEndedBills(rows, ended);
+  assert.deepEqual(all, [{ ...rows[0], due: "130", received: "70" }, rows[1], ended[1], ended[2]]); assert.equal(rows[0].due, "100"); assert.equal(ended.length, 3);
+  assert.deepEqual(model.monthlyBillTotals(all, "TWD").map(([currency, sum]) => [currency, Number(sum.due), Number(sum.received), sum.paid, sum.total]), [["TWD", 137, 77, 1, 2], ["USD", 5, 5, 1, 1]]);
+  // When that part can't be read there is no figure, never a smaller one.
+  const context = async () => ({ period: "2026-11", currency: "TWD" }), roll = async () => rows as unknown as Awaited<ReturnType<typeof import("./queries").rentRoll>>;
+  assert.equal(await readers().readTodayMonthly(session, { context, rows: roll, ended: async () => { throw new Error("unavailable"); } }), undefined);
+  assert.deepEqual((await readers().readTodayMonthly(session, { context, rows: roll, ended: async () => ended }))?.rows, all);
 });
 
 const signing = (patch: Partial<OpenSigningRow> = {}): OpenSigningRow => ({ leaseId: "00000000-0000-4000-8000-0000000000a1", versionId: "00000000-0000-4000-8000-0000000000b1",
@@ -534,7 +550,6 @@ test("flag OFF /m is byte-identical to the exact branch base, including reads an
       "@/server/today-v3": { readTodayTurns: () => assert.fail("OFF must not read turns"), readTodayMonthly: () => assert.fail("OFF must not read monthly") },
       "@/server/today-page-load": { readTodayPage: () => assert.fail("OFF must not read the 3.0 page") },
       "@/components/v3/m/today/today": { TodayPage: () => assert.fail("OFF must not render TodayPage") },
-      "@/components/v3/m/urgent/urgent-items": { UrgentItemsSection: () => assert.fail("OFF must not read urgent items") },
       "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/today": {},
       "@/components/esign-signer-v3-route": {}, "@/server/esign/signer-ui": { companySigningsToday3: () => assert.fail("OFF must not read signings") },
     };
@@ -648,7 +663,6 @@ test("v3 route preserves consent/dashboard guard; accountant skips setup and eve
     const api = readers();
     const mocks = {
       "@/components/notification-center-entry": {}, "@/components/dashboard-content": {},
-      "@/components/v3/m/urgent/urgent-items": { UrgentItemsSection: () => null },
       "@/lib/b3-today": model, "@/components/v3/m/today/today": { TodayPage }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
       "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/today": {},
       "@/components/esign-signer-v3-route": {},

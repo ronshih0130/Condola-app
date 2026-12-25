@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { makeT } from "../i18n";
 import {
   AUDIT_PAGE_SIZE,
   actionKey,
@@ -237,4 +238,16 @@ test("the screen and its record names are one statement each", () => {
   assert.equal(lookup.sql.split("UNION ALL").length, tables.length);
   assert.equal(lookup.params.length, 1 + tables.length);
   assert.equal(recordLookupQuery(orgId, new Map()), null);
+});
+
+test("the program's own code words show their sentence, and an unknown one shows nothing", () => {
+  const view = (reason: string) => presentAudit({ id: "1", occurred_key: "2026-10-20T16:30:00.000000Z", occurred_at: "2026-10-20T16:30:00.000Z", actor_name: "",
+    has_actor: false, table_name: "app.b120_handoff_deliveries", row_id: "10000000-0000-4000-8000-0000000000bb", action: "update", event_type: null, changed_cols: ["status"], reason }, null);
+  const shown = (reason: string, locale: "zh-TW" | "en") => { const v = view(reason); assert.equal(v.reason, ""); return v.reasonKey && makeT(locale)(v.reasonKey); };
+  assert.deepEqual(["operator_drain", "operator_settle"].map(reason => [shown(reason, "zh-TW"), shown(reason, "en")]), [
+    ["已不需要，由租多啦客服關閉，未送出", "No longer needed. Closed by Condola support, not sent"],
+    ["無法確認是否送出，由租多啦客服關閉", "We can't confirm that it was sent. Closed by Condola support"]]);
+  // A cancelled join is written on contacts, invitations, payout accounts, LINE links and visits, never on a message.
+  for (const unknown of ["join_cancelled", "line_guard", "some_new_code", "constructor_x"]) assert.deepEqual([view(unknown).reason, view(unknown).reasonKey], ["", null]);
+  for (const text of ["屋主同意", "Paid twice", "typo"]) assert.deepEqual([view(text).reason, view(text).reasonKey], [text, null]);
 });

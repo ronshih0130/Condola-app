@@ -7,10 +7,12 @@ import { tenantPayeeVisible } from './pay-note';
 import { isUuid } from './repair-rules';
 import { historyFlagEnabled, safeMinor, summarizeBill, sumMinor, type BillState } from './tenant-payment-history-rules';
 import { monthlyDuePeriods, type MonthlyDuePeriod } from './tenant-monthly-due-rules';
+import { sameReportsOf } from './same-payment-reader';
 import { billWithLeaseDue, readTenantLeaseDue } from './tenant-lease-due';
 import type { Session } from './types';
 
-export type TenantPaymentReport = { id:string; status:'submitted'|'confirmed'|'rejected'|'reversed'; current:{amountMinor:number;currency:string;paidOn:string}; submittedAt:string; confirmedAt:string|null; rejectionReason:string|null; reversalReason:'unavailable'; original:{state:'unavailable'}|{state:'available';amountMinor:number;currency:string;paidOn:string} };
+export type TenantPaymentReport = { id:string; status:'submitted'|'confirmed'|'rejected'|'recorded'|'reversed';
+  /** MGT-226, with status 'recorded': string 8, or 8b when it has the amount that the company recorded. */ recorded?:{company:string;amountMinor:number|null}; current:{amountMinor:number;currency:string;paidOn:string}; submittedAt:string; confirmedAt:string|null; rejectionReason:string|null; reversalReason:'unavailable'; original:{state:'unavailable'}|{state:'available';amountMinor:number;currency:string;paidOn:string} };
 export type TenantPaymentHistory = {state:'off'}|{state:'unavailable'}|{state:'ready';lease:{id:string;status:string;currency:string;canReport:boolean;legacyPayeeVisible:boolean};bill:{state:BillState;overdue:boolean;pending:boolean;balanceMinor:number;paidMinor:number;currency:string;lines:TenantBillLine[]};monthlyDue:MonthlyDuePeriod[];reports:TenantPaymentReport[];nextCursor:string|null;turn?:TenantPaymentTurnSummary};
 /** Brand 3.0 Batch 3a (TEN-51): whose turn, over ALL reports, independent of cursor, reportId and the page size. */
 export type TenantPaymentTurnSummary = { waiting:{amountMinor:number;currency:string}|null; reReport:boolean };
@@ -81,10 +83,13 @@ export async function tenantPaymentHistory(s:Session,leaseId:string,options:{vie
   await c.query('SET LOCAL ROLE authenticated');
   const finalContext=await c.query(`SELECT 1 FROM public.leases l JOIN public.organizations o ON o.id=l.org_id WHERE ${ctx} AND l.org_id=$1::uuid AND l.id=$6::uuid AND ${party}`,args);
   if(finalContext.rowCount!==1)return unavailable;
+  // MGT-226-AC6: closed as a payment that was already recorded ('recorded'), or that payment was taken back later ('reversed').
+  const same=new Map((selected.some(p=>p.status==='rejected')?await sameReportsOf(c,s.orgId,leaseId,s.userId):[]).map(r=>[r.id,r]));
   const result:TenantPaymentReport[]=selected.map(p=>{
+   const closed=p.status==='rejected'?same.get(p.id):undefined;
    const snapshots=original.rows.filter(x=>x.row_id===p.id);const a=snapshots[0];let evidence:TenantPaymentReport['original']={state:'unavailable'};
    if(snapshots.length===1&&a.actor===s.userId&&a.embedded_id===p.id&&a.embedded_org===s.orgId&&a.source==='tenant_portal'&&a.lease_id===leaseId&&a.submitted_by===s.userId&&a.payer===p.payer_contact_id&&a.amount&&a.currency===p.currency&&a.paid_on&&/^\d{4}-\d{2}-\d{2}$/.test(a.paid_on)) {try{const amountMinor=safeMinor(a.amount);if(amountMinor>0)evidence={state:'available',amountMinor,currency:a.currency,paidOn:a.paid_on};}catch{/* legacy evidence unavailable */}}
-   return {id:p.id,status:p.status,current:{amountMinor:safeMinor(p.amount),currency:p.currency,paidOn:p.paid_on},submittedAt:p.submitted_at,confirmedAt:p.confirmed_at,rejectionReason:p.status==='rejected'?p.rejected_reason:null,reversalReason:'unavailable',original:evidence};
+   return {id:p.id,status:closed?(closed.undone?'reversed':'recorded'):p.status,...(closed&&!closed.undone?{recorded:{company:closed.company,amountMinor:closed.amountMinor===null?null:safeMinor(closed.amountMinor)}}:{}),current:{amountMinor:safeMinor(p.amount),currency:p.currency,paidOn:p.paid_on},submittedAt:p.submitted_at,confirmedAt:p.confirmed_at,rejectionReason:p.status==='rejected'&&!closed?p.rejected_reason:null,reversalReason:'unavailable',original:evidence};
   });
   const canReport=options.view==='current'&&['active','pending_signature'].includes(lease.status)&&bill.balanceMinor>0;
   const turn:TenantPaymentTurnSummary|undefined=options.turn===true?{waiting:turnWaiting?{amountMinor:safeMinor(turnWaiting.amount),currency:turnWaiting.currency}:null,reReport:turnLatestRejectedOwn&&canReport}:undefined;

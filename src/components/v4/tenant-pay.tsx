@@ -12,10 +12,10 @@ import type { TenantPayAccount, TenantPayView } from "@/server/b090-tenant-pay";
 import { groupedMajor, serverErrorField, type ReportField, type ReportProblem } from "@/server/b090-tenant-pay-form";
 import { onlyStopped, type OwnPendingReport, type PayReport } from "@/server/b090-tenant-pay-rules";
 import { tenantNotice } from "@/server/mgt176-copy";
-import { payMonthLabel, type ChangeActions, type TenantPayMode } from "../v3/tenant/pay";
+import { alreadyRecorded, payMonthLabel, type ChangeActions, type TenantPayMode } from "../v3/tenant/pay";
 import { PayCopyButton, ReportDraftSweep, TenantReportForm, type DraftOwner, type ReportAction } from "../v3/tenant/pay-client";
 import { SheetV4 } from "./sheet";
-import { BillFacts, BillLead, BillMonths, ReportedLead, reportedRest } from "./tenant-bill";
+import { BillFacts, BillLead, BillMonths, listsMonths, ReportedLead, reportedRest, SignerNamedBill } from "./tenant-bill";
 
 type Ready = Extract<TenantPayView, { state: "ready" }>;
 
@@ -70,7 +70,7 @@ function PendingV4({ reports, today, editable, locale, page }: { reports: readon
   </ul>;
 }
 
-const TONE: Record<PayReport["status"], string> = { confirmed: "ok", submitted: "warn", rejected: "danger", reversed: "mute", withdrawn: "mute", replaced: "mute" };
+const TONE: Record<PayReport["status"], string> = { confirmed: "ok", submitted: "warn", rejected: "danger", recorded: "mute", reversed: "mute", withdrawn: "mute", replaced: "mute" };
 
 /**
  * 「之前的繳款」 (TEN-52-AC3): the payments of each bill month, newest first; the reports listed above are left out. Each line
@@ -84,7 +84,7 @@ function RecordsV4({ view, shown, company, anchorMonth, locale }: { view: Ready;
   for (const { month } of view.stopped ?? []) if (!months.some(line => line.month === month)) months.push({ month, reports: [] as PayReport[] } as (typeof months)[number]);
   months.sort((a, b) => b.month.localeCompare(a.month));
   // The line about other payments always shows where it applies: appearing only with a gap would say that somebody else has paid.
-  if (!months.length && !view.ownOnly) return null;
+  if (!months.length && !view.ownOnly && view.leaseWaitingMinor === undefined) return null;
   const dated = (r: PayReport) => {
     const day = r.paidOn ? shortDate(r.paidOn, view.today) : "";
     if (r.status === "withdrawn") return copy4.withdrawn.replace("{date}", day);
@@ -94,12 +94,14 @@ function RecordsV4({ view, shown, company, anchorMonth, locale }: { view: Ready;
   };
   const mineConfirmed = months.some(line => line.reports.some(r => r.status === "confirmed" && (!r.by || r.by === "own")));
   return <section data-testid="tenant-pay-history" data-older={view.olderMonths ? "true" : undefined}><h2 className="b4-h2">{copy.historyTitle}</h2>
+    {view.leaseWaitingMinor === undefined ? null : <p className="b4-m" data-testid="tenant-pay-lease-waiting">{copy.leaseWaiting.replace("{amount}", moneyLabel(view.leaseWaitingMinor, view.currency, locale))}</p>}
     {months.map(line => <div key={line.month} id={line.month === anchorMonth ? `pay-month-${line.month}` : undefined} data-month={line.month}><h3 className="b4-m b4-t">{payMonthLabel(line.month, view.today, locale)}</h3>
       <ul className="b4-list">{line.reports.map((r, i) => {
         const amount = moneyLabel(r.amountMinor, r.currency, locale), gone = r.status === "withdrawn" || r.status === "replaced", how = dated(r);
         return <li key={r.id ?? `r${i}`} data-status={r.status}>
           <div><b className="num">{gone ? <s>{amount}</s> : amount}</b>
             {how ? <><br /><span className="b4-m">{how}</span></> : null}
+            {r.status === "recorded" ? <><br /><span className="b4-m" data-testid="tenant-report-recorded">{alreadyRecorded(r, company, locale)}</span></> : null}
             {r.status === "rejected" ? <><br /><span className="b4-m">{r.rejectionReason ? copy4.reason.replace("{reason}", r.rejectionReason) : bill.rejectionReasonUnavailable}</span></> : null}</div>
           <span className={`b4-st ${TONE[r.status]}`}>{copy.history[r.status]}</span>
         </li>;
@@ -176,6 +178,7 @@ export function TenantPayV4({ view, locale, company, brand, owner, mode, action,
     {onlyStopped(pay, view.stopped) ? <h1 className="b4-h1">{copy.stopped.nothingDue}</h1>
       : reported ? <ReportedLead words={reported} rest={Boolean(pay.waiting?.restMinor)} headline={pay.headline} detail={detail} locale={locale} />
       : <BillLead headline={pay.headline} detail={detail} currency={currency} locale={locale} company={party} preparing={company} />}
+    <SignerNamedBill detail={detail} currency={currency} locale={locale} />
     {own.length ? <PendingV4 reports={own} today={view.today} editable={view.editEnabled === true && Boolean(change)} locale={locale} page={page} /> : null}
     {wait ? <p data-testid="tenant-pay-wait">{wait}</p> : null}
     {view.noticeMonth && account?.kind === "account" ? <p className="b4-note" data-testid="m176-tenant-notice">{tenantNotice(view.noticeMonth)}</p> : null}
@@ -183,7 +186,7 @@ export function TenantPayV4({ view, locale, company, brand, owner, mode, action,
     {pay.waiting ? null : <BillMonths detail={detail} currency={currency} locale={locale} />}
     {view.lateDay ? <p className="b4-m b4-t" data-testid="tenant-bill-late">{home.lateBill(view.lateDay)}</p> : null}
     {pay.canReport ? <Link className="b4-btn pri wide" href={`${page}?report=1`} data-testid="tenant-pay-report">{copy.report}</Link> : null}
-    {detail ? <details><summary className="b4-lk">{home.details}</summary><BillFacts detail={detail} currency={currency} locale={locale} /></details> : null}
+    {detail?.rows.length ? <details open={Boolean(detail.named) && !listsMonths(detail)}><summary className="b4-lk">{home.details}</summary><BillFacts detail={detail} currency={currency} locale={locale} /></details> : null}
     {endedLine}
     {account ? <AccountV4 account={account} locale={locale} brand={brand} page={page} /> : null}
     <RecordsV4 view={view} shown={shown} company={company} anchorMonth={anchorMonth} locale={locale} />

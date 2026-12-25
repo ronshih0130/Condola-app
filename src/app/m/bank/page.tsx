@@ -8,10 +8,15 @@ import { makeT } from "@/i18n";
 import { BankMatching } from "@/components/bank-matching";
 import { bankBoard, bankMatchingEnabled } from "@/server/bank-matching";
 import { ApproveForm, BankImport } from "@/components/dialogs";
+import { RecordedAlert } from "@/components/recorded-row";
+import { reportPanelOn } from "@/server/payment-panel-links";
+import { matchReportHref } from "@/server/waiting-report-rows";
 import { ErrorBanner, PageHeader } from "@/components/ui";
 import { sampleCsv } from "@/server/domain";
 import { moneyLabel } from "@/server/format";
-import { latestUnmatchedPayment, listMatches } from "@/server/queries";
+import { matchAbout } from "@/i18n/lanes/bank-suggestion";
+import { bankMatchRows } from "@/server/bank-match-rows";
+import { latestUnmatchedPayment } from "@/server/queries";
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
 
@@ -34,9 +39,11 @@ export default async function BankPage({ searchParams }: { searchParams: Promise
   if (matching) {
     const board = await bankBoard(session);
     if (!board) throw new Error("Bank matching unavailable");
-    return <><PageHeader title={t("i_nav_bank")} crumb={t("s_01cca89")} /><ErrorBanner t={t} error={params.error} /><BankMatching data={board} locale={session.locale} empty={<ManagementEmptyState session={session} page="BANK" />} /></>;
+    return <><PageHeader title={t("i_nav_bank")} crumb={t("s_01cca89")} /><ErrorBanner t={t} error={params.error} /><BankMatching data={board} locale={session.locale} recorded={params.recorded ? { payment: board.suggestions.find(s => s.id === params.recorded)?.payment ?? params.recorded, line: params.line, panel: await reportPanelOn(session) } : undefined} empty={<ManagementEmptyState session={session} page="BANK" />} /></>;
   }
-  const [payment, matches] = await Promise.all([latestUnmatchedPayment(session), listMatches(session)]);
+  const [payment, matches] = await Promise.all([latestUnmatchedPayment(session), bankMatchRows(session)]);
+  // MGT-226-AC7: the match that wasn't approved, because that payment may already be recorded.
+  const recordedHref = params.recorded ? await matchReportHref(session, params.recorded) : null;
   const sample = payment
     ? sampleCsv({
         paidOn: payment.paid_on,
@@ -63,15 +70,16 @@ export default async function BankPage({ searchParams }: { searchParams: Promise
                 {matches.map((match) => (
                   <tr key={match.id}>
                     <td>
-                      {displaySampleName(match.tenant)}
+                      <div>{matchAbout(displaySampleName(match.tenant), match.about, session.locale)}
                       <div className="small muted">
-                        {match.posted_on} · {match.last5} · {t("i_score", { score: match.score })}
-                      </div>
+                        {[match.posted_on, match.last5].filter(Boolean).join(" · ")}
+                      </div></div>
                     </td>
                     <td className="num" data-label={t("i_amount_label")}>
                       {moneyLabel(Number(match.amount), match.currency, session.locale)}
                     </td>
                     <td className="r">
+                      {params.recorded === match.id && recordedHref ? <RecordedAlert locale={session.locale} href={recordedHref} /> : null}
                       <ApproveForm id={match.id} />
                     </td>
                   </tr>

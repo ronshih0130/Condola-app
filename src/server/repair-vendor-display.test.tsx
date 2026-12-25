@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
-import { createElement, Suspense, type ReactElement, type ReactNode } from "react";
+import React, { createElement, Suspense, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { prerenderToNodeStream } from "react-dom/static";
 import ts from "typescript";
@@ -11,11 +11,14 @@ import * as repairsOps from "../i18n/lanes/brand-v3-repairs-ops";
 import * as repairLabels from "../lib/repair-labels";
 import * as sampleName from "../sample-name";
 import * as perms from "./perms";
+import * as repairCostRules from "./repair-cost-rules";
 import * as repairRules from "./repair-rules";
+import * as repairSeen from "../components/repair-seen";
 import * as listSearch from "./list-search";
 import type { Session } from "./types";
 
 const requireHere = createRequire(import.meta.url);
+(globalThis as { React?: typeof React }).React = React;
 const pageSource = readFileSync(new URL("../app/m/tickets/[id]/page.tsx", import.meta.url), "utf8");
 const compiled = ts.transpileModule(pageSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
@@ -51,10 +54,13 @@ function pageMocks(brandV3: boolean, assignedVendorName: string | null, onDispat
     "@/server/sandbox-data": sampleName,
     "@/server/session": { getSession: async () => session },
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => brandV3 },
+    "@/server/brand-v4": { pageBrandV4: async () => false },
+    "@/components/v4/staff-repair-route": { StaffRepairRouteV4: omit },
     "@/server/vendor-repair": { loadVendorDispatch: async () => { onDispatch(); return null; } },
     "@/server/upload-recovery": { ticketPhotoRecovery: async () => null },
     "@/server/b3-ticket-relay": { loadTicketRelay: async () => ({ state: "unavailable" }) },
     "@/server/b097-vendor-close": { loadStaffReopenOffer: async () => null },
+    "@/server/line/staff-note": { visitLineNote: async () => undefined },
     "@/server/b095-vendor-visit": { loadStaffVisit: async () => null },
     "@/server/join-card": { joinVisitNotice: async () => null, joinEstimateAnswer: async () => null },
     "@/server/gs32-vendor-docs": { loadTicketDocuments: async () => null },
@@ -64,6 +70,8 @@ function pageMocks(brandV3: boolean, assignedVendorName: string | null, onDispat
     "@/components/repair-thread": { RepairThread: omit },
     "@/components/repair-post-expense": { RepairPostExpense: omit, RepairPayerNote: omit },
     "@/components/repair-saved": { RepairSaved: omit },
+    "@/components/repair-seen": repairSeen,
+    "@/components/repair-cost-booked": { RepairCostBooked: omit }, "@/lib/repair-cost-words": { bookedCostLine: () => "" }, "@/server/repair-cost-rules": repairCostRules,
     "@/server/format": { moneyLabel: omit },
     "@/components/vendor-dispatch": { VendorDispatch: omit },
     "@/components/ui": { ErrorBanner: omit, PageHeader: omit, statusKey: () => "i_status" },
@@ -74,6 +82,7 @@ function pageMocks(brandV3: boolean, assignedVendorName: string | null, onDispat
     "@/components/v3/m/tickets/ticket-estimates": { TicketEstimatesV3: omit, EstimateApproverRemoved: omit },
     "@/components/v3/m/tickets/ticket-visit": { TicketVisitCard: omit },
     "@/components/v3/m/tickets/visit-again": { VisitAgainCard: omit },
+    "@/components/v3/m/tickets/agreement-words": { agreementStop: () => null },
     "@/components/v3/m/tickets/visit-answer": { VisitAnswer: omit, VisitAnswerCard: omit },
     "@/components/v3/m/tickets/vendor-acceptance-host": { VendorAcceptanceHost: omit },
     "@/components/v3/kit/skeleton": requireHere("../components/v3/kit/skeleton"),
@@ -124,6 +133,43 @@ test("MGT-150: v3 shows the assigned name or dash and submits no vendorName", as
   }
 });
 
+test("MGT-215-AC4: the page passes on the cost that the vendor reported and staff can still confirm", async () => {
+  const waits = async (job: Record<string, unknown> | null, ticket: Record<string, unknown> = {}) => {
+    const seen: unknown[] = [], mocks = pageMocks(false, null, () => {}), { ticketDetail } = mocks["@/server/queries"] as { ticketDetail(): Promise<{ ticket: object }> };
+    const page = await loadPage({ ...mocks,
+      "@/server/queries": { ticketDetail: async () => { const detail = await ticketDetail(); return { ...detail, ticket: { ...detail.ticket, ...ticket } }; } },
+      "@/server/vendor-repair": { loadVendorDispatch: async () => ({ job, vendors: [] }) },
+      "@/components/repair-post-expense": { RepairPayerNote: omit, RepairPostExpense: (props: { waitingCost: unknown }) => { seen.push(props.waitingCost); return null; } },
+    })({ params: Promise.resolve({ id: ticketId }), searchParams: Promise.resolve({}) });
+    for await (const chunk of (await prerenderToNodeStream(page)).prelude) void chunk;
+    return seen;
+  };
+  // Spec-Change: MGT-218-AC4, the job says whether its cost still waits ("check"), also after it was confirmed and that expense voided.
+  const job = { reported: true, reportedCost: "120000", confirmed: false, revoked: false, cost: "check" };
+  assert.deepEqual(await waits(null), [0]);
+  assert.deepEqual(await waits({ ...job, reported: false, reportedCost: null, cost: "done" }), [0]);
+  assert.deepEqual(await waits(job), [120000]);
+  assert.deepEqual(await waits(job, { status: "closed" }), [120000]);
+  assert.deepEqual(await waits({ ...job, confirmed: true, cost: "done" }), [0]);
+  assert.deepEqual(await waits({ ...job, confirmed: true }), [120000]);
+  assert.deepEqual(await waits({ ...job, revoked: true }), [0]);
+  assert.deepEqual(await waits({ ...job, cost: "done" }, { status: "cancelled" }), [0]);
+});
+
+test("MGT-215-AC4: the vendor card offers its confirmation only while the repair has no expense", async () => {
+  for (const [ticket, offered] of [[{}, true], [{ expense_id: ticketId, expense_status: "void" }, true],
+    [{ expense_id: ticketId, expense_status: "draft" }, false], [{ expense_id: ticketId, expense_status: "posted" }, false]] as const) {
+    const seen: unknown[] = [], mocks = pageMocks(false, null, () => {}), { ticketDetail } = mocks["@/server/queries"] as { ticketDetail(): Promise<{ ticket: object }> };
+    const page = await loadPage({ ...mocks,
+      "@/server/queries": { ticketDetail: async () => { const detail = await ticketDetail(); return { ...detail, ticket: { ...detail.ticket, ...ticket } }; } },
+      "@/server/vendor-repair": { loadVendorDispatch: async () => ({ job: { reported: true, reportedCost: "120000", confirmed: false, revoked: false }, vendors: [] }) },
+      "@/components/vendor-dispatch": { VendorDispatch: (props: { canConfirm: unknown }) => { seen.push(props.canConfirm); return null; } },
+    })({ params: Promise.resolve({ id: ticketId }), searchParams: Promise.resolve({}) });
+    for await (const chunk of (await prerenderToNodeStream(page)).prelude) void chunk;
+    assert.deepEqual(seen, [offered]);
+  }
+});
+
 test("MGT-150: v2 still posts the editable free-text value", async () => {
   const form = await renderPage(false, "Assigned Vendor");
   const input = form.match(/<input[^>]*name="vendorName"[^>]*>/)?.[0];
@@ -157,7 +203,7 @@ test("repair list and history readers project the contact only on v3 and scope t
     customRolesAdmitted: () => false,
   };
   const queries = loadSource<typeof import("./queries")>("src/server/queries.ts", {
-    "./property-occupancy": { propertyOccupancySql: () => "" }, "./owner-fee-rules": {}, "./payment-report-month": {}, "./owner-scope": {}, "./perms": {}, "./signed-pdf-http": {},
+    "./property-occupancy": { propertyOccupancySql: () => "" }, "./owner-fee-rules": {}, "./payment-report-month": { reportStartSql: () => "" }, "./owner-scope": {}, "./perms": {}, "./signed-pdf-http": {},
     "./statement-current": {}, "./owner-rent-payments": {},
     "./tenant-lease-due": {},
     "./list-search": listSearch, "./money": {}, "./errors": {}, "./tenant-signed-pdf-rules": {},
@@ -200,10 +246,15 @@ test("repair list and history readers project the contact only on v3 and scope t
   }
 
   statements.length = 0;
-  await queries.ticketDetail(session, ticketId);
+  // Spec-Change: MGT-218-AC5, the statement a tenant's page sends stays the baseline's; staff's own also asks for the repair's booked expense.
+  await queries.ticketDetail({ ...session, kind: "tenant", role: null }, ticketId);
   await queries.ticketDetail(session, ticketId, true);
+  await queries.ticketDetail(session, ticketId);
   const baseline: { "ticket-detail": string[] } = JSON.parse(readFileSync(new URL("./fixtures/b031-upload-off-sql.json", import.meta.url), "utf8"));
   assert.equal(statements[0].sql, baseline["ticket-detail"].find(sql => sql.includes("FROM maintenance_tickets t")));
+  assert.doesNotMatch(statements[0].sql, /expense_(payer|amount|day|month|start)/);
+  assert.equal(statements[2].sql.replace(/, e\.bill_to::text AS expense_payer[\s\S]*? AS expense_start/, ""), statements[0].sql);
+  assert.notEqual(statements[2].sql, statements[0].sql);
   assert.match(statements[1].sql, /vc\.display_name AS assigned_vendor_name/);
   assert.match(statements[1].sql, /vc\.org_id = t\.org_id AND vc\.id = t\.assigned_vendor_contact_id/);
   assert.doesNotMatch(statements[1].sql, /t\.vendor_name/);

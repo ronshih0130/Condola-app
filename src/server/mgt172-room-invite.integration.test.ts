@@ -6,7 +6,7 @@ import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { PDFDocument } from "pdf-lib";
 import { Client } from "pg";
-import { setup, staff, line, web, facts } from "./b005-s2b-test-fixture";
+import { setup, staff, line, web, emailJoin, facts } from "./b005-s2b-test-fixture";
 import { query, tx, withClient, svc } from "./db";
 import { ORG_ID,ORG2_ID,USERS } from "./ids";
 import { issuePortalInvite,hashInviteToken,readPortalTokenForSigning } from "./portal-invite";
@@ -374,7 +374,7 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       await query("UPDATE invitations SET status='revoked' WHERE org_id=$1 AND id=$2",[ORG_ID,issued.id]);
       const card=await tenantPageInviteV3(staff,c.id);
       assert.equal(card?.targetId,space.id);
-      assert.deepEqual(card?.data,{state:"none"});
+      assert.deepEqual(card?.data,{state:"none",lapsed:true});
     });
     await t.test("MGT-174 A1/B2 former lease history is not a new room association",async()=>{
       const space=await target(true),c=await contact(),old=await issue(space.id,c.id);
@@ -450,17 +450,17 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       const card=await tenantPageInviteV3(staff,c.id);
       assert.equal(card?.targetId,a.id);assert.ok(card?.data.state==="pending");assert.equal(card.data.resend,null);
       await query("UPDATE invitations SET status='revoked',created_at=now()-interval '3 days' WHERE id=$1",[first.id]);
-      assert.deepEqual((await tenantPageInviteV3(staff,c.id))?.data,{state:"none"});
+      assert.deepEqual((await tenantPageInviteV3(staff,c.id))?.data,{state:"none",lapsed:true});
       const second=await issue(b.id,c.id);
       await query("UPDATE invitations SET status='expired',created_at=now()-interval '2 days' WHERE id=$1",[second.id]);
       assert.equal((await tenantPageInviteV3(staff,c.id))?.targetId,b.id);
-      assert.deepEqual((await tenantPageInviteV3(staff,c.id))?.data,{state:"none"});
+      assert.deepEqual((await tenantPageInviteV3(staff,c.id))?.data,{state:"none",lapsed:true});
       const third=await issue(a.id,c.id);
       await query("UPDATE invitations SET created_at=now()-interval '4 days' WHERE id=$1",[third.id]);
       const elsewhere=await tenantPageInviteV3(staff,c.id);
       assert.equal(elsewhere?.targetId,b.id);assert.equal(elsewhere?.data.state,"elsewhere");
       await query("UPDATE invitations SET expires_at=now()-interval '1 day' WHERE id=$1",[third.id]);
-      assert.deepEqual((await tenantPageInviteV3(staff,c.id))?.data,{state:"none"});
+      assert.deepEqual((await tenantPageInviteV3(staff,c.id))?.data,{state:"none",lapsed:true});
       const before=await ruleACounts(),mailBefore=attempts;
       const copied=await issuePortalInvite(staff,{kind:"tenant",contactId:c.id,pageId:b.id,targetId:b.id,tenantPage:true},origin);
       assert.equal(copied.activated,false);assert.equal(attempts,mailBefore);
@@ -620,7 +620,7 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       await t.test(`AC2/5 archived ${kind}: web and LINE refuse without writes; fresh lease refuses`,async()=>{
         const space=await target(kind==="room"),c=await contact(),issued=await issue(space.id,c.id);
         const fixture={token:issued.token,id:issued.id,contact:c.id,lease:"",email:c.email!,kind:"tenant" as const};
-        const join=await line(fixture);
+        const join=await line(fixture), byEmail=await emailJoin(fixture);
         const ref={kind:kind==="room"?"room" as const:"unit" as const,id:space.id};
         const view=await archiveView(staff,ref);
         assert.equal(view.state,"ready");
@@ -642,7 +642,7 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
         });
         const before=await snapshot();
         // Assert the discriminant first so a failed acceptance cannot print a session.
-        const result=await web(fixture);
+        const result=await byEmail();
         assert.equal(result.ok,false);
         if(!result.ok) {
           assert.equal(result.error,"invalid");
@@ -889,7 +889,7 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
         await query("UPDATE organizations SET feature_flags=feature_flags||'{\"cotenant_portal_invite\":true}'::jsonb WHERE id=$1",[ORG_ID]);
       }
     });
-    await t.test("AC9 LINE-only joined tenant card survives esign OFF; room flag OFF retains legacy bytes",async()=>{
+    await t.test("AC9 LINE-only joined tenant card survives esign OFF and room flag OFF",async()=>{
       const space=await target(true),c=await contact();
       const old=(await query("SELECT value FROM platform_settings WHERE key='plt59_line_join'")).rows[0].value;
       const oldOrg=(await query("SELECT feature_flags FROM organizations WHERE id=$1",[ORG_ID])).rows[0].feature_flags;
@@ -899,7 +899,7 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
         const i=await issue(space.id,c.id),join=await line({token:i.token,id:i.id,contact:c.id,lease:"",email:c.email!,kind:"tenant"});
         assert.equal(await join.callback(await join.start()),200);
         // Spec-Change: PLT-59 PR 3 (#487) — a LINE-only join without credentials requires portal consent; refused and rolled back without it.
-        assert.equal(await join.run(true),403);
+        assert.equal(await join.run(true,null),403);
         assert.equal(await join.run(true,"true"),200);
         const made=await createLease(staff,await input(space.id,c.id));
         const facts=(await query(`SELECT (u.encrypted_password IS NULL OR btrim(u.encrypted_password)='') AS passwordless,
@@ -911,7 +911,8 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
         process.env.ESIGN_ENABLED="false";
         assert.deepEqual(await leaseInviteCardsV3(staff,made.leaseId),[]);
         await flag(false);
-        assert.equal(JSON.stringify(await leaseInviteCardsV3(staff,made.leaseId)),JSON.stringify([{contactId:c.id,name:"MGT172",role:"primary",data:{state:"none"}}]));
+        // Spec-Change: PLT-74-AC7 — with room invitations off, the page used to offer an invitation to a tenant who joined with LINE alone.
+        assert.deepEqual(await leaseInviteCardsV3(staff,made.leaseId),[]);
       } finally {
         process.env.ESIGN_ENABLED="true";
         await query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'",[old]);

@@ -7,32 +7,32 @@ Real loaders, HTTP handlers, session cookies, authorization and PostgreSQL RLS a
 | Surface | File:line | Role | Expected | Test name |
 |---|---|---|---|---|
 | /m/properties/[id] loader | src/server/queries.ts:306 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/properties/[id] loader |
-| /m/leases/[id] loader | src/server/queries.ts:684 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/leases/[id] loader |
-| /m/tenants/[id] loader | src/server/queries.ts:1858 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/tenants/[id] loader |
-| /m/statements/[id] loader | src/server/queries.ts:1029 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/statements/[id] loader |
-| /m/tickets/[id] loader | src/server/queries.ts:1188 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/tickets/[id] loader |
-| signed PDF bytes reader | src/server/queries.ts:800 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: signed PDF bytes reader |
+| /m/leases/[id] loader | src/server/queries.ts:691 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/leases/[id] loader |
+| /m/tenants/[id] loader | src/server/queries.ts:1876 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/tenants/[id] loader |
+| /m/statements/[id] loader | src/server/queries.ts:1036 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/statements/[id] loader |
+| /m/tickets/[id] loader | src/server/queries.ts:1199 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/tickets/[id] loader |
+| signed PDF bytes reader | src/server/queries.ts:807 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: signed PDF bytes reader |
 | lease PDF API | src/app/api/pdf/leases/[id]/route.ts:11 | foreign staff Admin; own Admin/Manager | 404, no body/filename/URL leakage; own 200 or photo 302 | B027 HTTP: lease PDF API |
 | statement PDF API | src/app/api/pdf/statements/[id]/route.ts:11 | foreign staff Admin; own Admin/Manager | 404, no body/filename/URL leakage; own 200 or photo 302 | B027 HTTP: statement PDF API |
 | signed PDF download | src/app/m/leases/[id]/signed/route.ts:11 | foreign staff Admin; own Admin/Manager | 404, no body/filename/URL leakage; own 200 or photo 302 | B027 HTTP: signed PDF download |
 | ticket photo redirect/bytes | src/app/api/tickets/photos/[id]/route.ts:7 | foreign staff Admin; own Admin/Manager | 404, no body/filename/URL leakage; own 200 or photo 302 | B027 HTTP: ticket photo redirect/bytes |
-| repair photo metadata + URL + byte route | src/server/repairs.ts:515 | Accountant / foreign staff; own Admin/Manager | forbidden/null/404; no storage call; own filename and bytes | B027 Accountant photo readers deny metadata URLs and bytes |
-| company audit screen/history + direct RLS | src/server/audit-read.ts:746 | Manager / Accountant / Staff=maintenance / foreign Admin; own Admin | empty entries; own Admin sees fixture | B027 company audit excludes every non-Admin role |
+| repair photo metadata + URL + byte route | src/server/repairs.ts:544 | Accountant / foreign staff; own Admin/Manager | forbidden/null/404; no storage call; own filename and bytes | B027 Accountant photo readers deny metadata URLs and bytes |
+| company audit screen/history + direct RLS | src/server/audit-read.ts:756 | Manager / Accountant / Staff=maintenance / foreign Admin; own Admin | empty entries; own Admin sees fixture | B027 company audit excludes every non-Admin role |
 | ID document URL and decrypted bytes readers | src/server/id-docs.ts:1085 | foreign staff / Accountant; own Admin/Manager | forbidden/null; own watermarked image bytes | B027 ID document bytes and URLs are scoped |
 | ID document photo API | src/app/api/id-documents/photo/route.ts:49 | foreign staff / Accountant; own Admin/Manager | 404 empty; own 200 image bytes | B027 HTTP ID photo reauthorizes known document and signed token |
-| vendor persisted document bytes | src/server/vendor-receipt.ts:843 | foreign staff / Accountant; own Admin/Manager | notFound/forbidden; own exact PDF bytes and hash | B027 vendor document reader denies foreign org and Accountant |
+| vendor persisted document bytes | src/server/vendor-receipt.ts:844 | foreign staff / Accountant; own Admin/Manager | notFound/forbidden; own exact PDF bytes and hash | B027 vendor document reader denies foreign org and Accountant |
 | direct photo file metadata and legacy attachment bytes | src/server/b027-denial-inventory.integration.test.ts:239 | foreign staff; own Admin/Manager | zero rows; same fixture exact filename/path/bytes | B027 direct photo data remains isolated across organizations |
 | direct files metadata via authenticated RLS | src/server/b027-denial-inventory.integration.test.ts:252 | Accountant; own Admin positive control | zero filename/path rows (GAP-01 fixed by 20261106232000) | B027 GAP-01 Accountant must not read ticket photo file metadata |
 | direct ticket attachment bytes via authenticated RLS | src/server/b027-denial-inventory.integration.test.ts:347 | Accountant; foreign staff and own Admin controls | zero bytes rows (GAP-02 fixed by 20261106232000) | B027 GAP-02 Accountant must not read legacy ticket attachment bytes |
-| /m/tickets/[id] photo metadata loader | src/server/queries.ts:1188 | Accountant; own Admin positive control | empty photos (no filenames/paths/ids), count only (GAP-03 fixed) | B027 GAP-03 Accountant ticket loader must not return photo metadata |
+| /m/tickets/[id] photo metadata loader | src/server/queries.ts:1199 | Accountant; own Admin positive control | empty photos (no filenames/paths/ids), count only (GAP-03 fixed) | B027 GAP-03 Accountant ticket loader must not return photo metadata |
 | public.id_document_objects catalog | src/server/b027-denial-inventory.integration.test.ts:388 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated none; RLS ON; FORCE false | B027 grants: public.id_document_objects |
 | public.lease_signed_pdfs catalog | src/server/b027-denial-inventory.integration.test.ts:389 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT/INSERT/DELETE; RLS ON; FORCE false | B027 grants: public.lease_signed_pdfs |
 | public.payee_account_numbers catalog | src/server/b027-denial-inventory.integration.test.ts:390 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated none; RLS ON; FORCE false | B027 grants: public.payee_account_numbers |
 | public.audit_log catalog | src/server/b027-denial-inventory.integration.test.ts:391 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT; RLS ON; FORCE false | B027 grants: public.audit_log |
 | public.consents catalog | src/server/b027-denial-inventory.integration.test.ts:392 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT; RLS ON; FORCE false | B027 grants: public.consents |
 | public.platform_settings catalog | src/server/b027-denial-inventory.integration.test.ts:393 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT; RLS ON; FORCE false | B027 grants: public.platform_settings |
-| public.files catalog | src/server/b027-denial-inventory.integration.test.ts:395 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT/INSERT/UPDATE/DELETE; RLS ON; FORCE false | B027 grants: public.files |
-| public.vendor_document_pdf_bytes catalog | src/server/b027-denial-inventory.integration.test.ts:397 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated none; RLS ON; FORCE true | B027 grants: public.vendor_document_pdf_bytes |
+| public.files catalog | src/server/b027-denial-inventory.integration.test.ts:396 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT/INSERT/UPDATE/DELETE; RLS ON; FORCE false | B027 grants: public.files |
+| public.vendor_document_pdf_bytes catalog | src/server/b027-denial-inventory.integration.test.ts:398 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated none; RLS ON; FORCE true | B027 grants: public.vendor_document_pdf_bytes |
 
 ## Seven-table grants contract
 
@@ -46,7 +46,7 @@ All seven tables are in `public`. Each checks effective table and every column p
 | public.audit_log | company activity and sensitive row snapshots | SELECT; anon none | Admin SELECT only + B-017 RESTRICTIVE b017_company_audit_floor | false |
 | public.consents | user legal consent evidence | SELECT; anon none | own-user SELECT; no client mutation | false |
 | public.platform_settings | global control plane and rollout settings | SELECT; anon none | authenticated SELECT intentionally global; no client mutation | false |
-| public.files | private object paths and filenames | SELECT, INSERT, UPDATE, DELETE; anon none | member CRUD (ticket-photo bucket SELECT only for tickets.update roles) + portal own/attached-photo policies; GAP-01 fixed; + B-017 RESTRICTIVE b017_file_photo_floor + PLT-77 RESTRICTIVE plt77_files_detached (no file of a contact whose join was cancelled) | false |
+| public.files | private object paths and filenames | SELECT, INSERT, UPDATE, DELETE; anon none | member CRUD (ticket-photo bucket SELECT only for tickets.update roles) + portal own/attached-photo policies; GAP-01 fixed; + B-017 RESTRICTIVE b017_file_photo_floor + PLT-77 RESTRICTIVE plt77_files_detached (no file of a contact whose join was cancelled) + VEN-29 RESTRICTIVE b097_unsent_photo (no photo of finished work before its report is sent) | false |
 
 These seven existing migrations enable RLS but do not FORCE it. The test pins that fact rather than claiming owner isolation. Supplemental `vendor_document_pdf_bytes` asserts ENABLE + FORCE and no client grants, exercising the forced expectation where the migration requires it. Service roles and table owners remain trusted. `platform_settings` reads are intentionally global; they are not an org-denial surface. Files' Accountant ticket-photo metadata exposure (GAP-01) is closed by 20261106232000.
 
@@ -61,6 +61,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/(line)/liff/sheet/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/(line)/o/liff/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/(line)/t/liff/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/(line)/v/connect/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/(line)/v/liff/job/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/(line)/v/liff/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/(line)/v/link/route.ts:1 | Enumerated only; outside representative selection |
@@ -70,6 +71,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/auth/sign-out/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/bank/matching/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/cron/helper-ai-check/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/cron/line-now/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/cron/line-push/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/cron/purge-id-documents/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/cron/reminders/route.ts:1 | Enumerated only; outside representative selection |
@@ -98,6 +100,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/line/bind/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/entry/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/flows/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/line/friendship/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/handoff/redeem/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/identity/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/invites/accept/route.ts:1 | Enumerated only; outside representative selection |
@@ -144,6 +147,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/repair-visit-phone/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/repairs/reopen/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/reset-flash/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/sent-settlement/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/settlement-r3mo/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/signup-verification/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/signup/unit-qr/route.ts:1 | Enumerated only; outside representative selection |
@@ -174,6 +178,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/vendor-jobs/case-complete/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-jobs/case-decision/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-jobs/case-photos/confirm/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/vendor-jobs/case-photos/remove/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-jobs/case-share/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-jobs/photos/confirm/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-jobs/photos/sign/route.ts:1 | Enumerated only; outside representative selection |

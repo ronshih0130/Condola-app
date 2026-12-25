@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { provedJoin } from "./join-code-test-helper";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
@@ -329,9 +330,9 @@ test("MGT-204-AC10: the wrong account, added by mistake and taken out: nothing o
   assert.ok((await recordPaperContract3(staff, { leaseId: l.id, requestId: randomUUID(), signedOn: day, stagedIds: [stage.stagedId] })).ok);
   await query("UPDATE leases SET status='active' WHERE id=$1 AND status<>'active'", [l.id]);
   const file = await id("SELECT f.id::text FROM app.lease_paper_contract_files f JOIN app.lease_paper_contracts c ON c.id=f.contract_id WHERE c.lease_id=$1", [l.id]);
-  const bill = async (at: Made, days = 3) => {
+  const bill = async (at: Made, days = 3, month = "2026-04-01") => {
     const made = await id(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,period_end,status,source)
-      SELECT $1,$2,$3,$4,'TWD',(now() AT TIME ZONE timezone)::date+$5::int,'2026-04-01','2026-04-30','open','one_off' FROM organizations WHERE id=$1 RETURNING id::text`, [ORG_ID, at.property, at.id, randomUUID(), days]);
+      SELECT $1,$2,$3,$4,'TWD',(now() AT TIME ZONE timezone)::date+$5::int,$6::date,($6::date+interval '1 month -1 day')::date,'open','one_off' FROM organizations WHERE id=$1 RETURNING id::text`, [ORG_ID, at.property, at.id, randomUUID(), days, month]);
     await query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Rent',1850000,1850000)", [ORG_ID, made]);
     return made;
   };
@@ -348,7 +349,7 @@ test("MGT-204-AC10: the wrong account, added by mistake and taken out: nothing o
     const sent = await runRentReminderMail();
     assert.deepEqual(mails.map(m => m.to).sort(), [main.email, wrong.email].sort(), `while they are on the lease: ${JSON.stringify(sent)}`);
     const link = new URL(/https?:\/\/[^\s)]+/.exec(mails.find(m => m.to === wrong.email)!.text!)![0]);
-    assert.deepEqual([link.pathname, link.search, link.hash], ["/t/pay", `?lease=${l.id}&via=n`, ""], "TEN-64-AC7: the mail names the lease, and carries no key of its own");
+    assert.deepEqual([link.pathname, link.search, link.hash], ["/t/pay", `?lease=${l.id}&via=n&invoice=${first}`, ""], "TEN-64-AC7, TEN-68-AC1: the mail names the lease and the bill, and carries no key of its own");
     // A notice in the bell, as the reminder writes it.
     const c = new Client({ connectionString: clone.url });
     await c.connect();
@@ -369,6 +370,14 @@ test("MGT-204-AC10: the wrong account, added by mistake and taken out: nothing o
       rows: (await rows(him, "SELECT id FROM leases WHERE id=$1 UNION ALL SELECT id FROM invoices WHERE lease_id=$1 UNION ALL SELECT id FROM payments WHERE lease_id=$1", [l.id])).length > 0,
     });
     assert.deepEqual(await reads(), { mail: l.id, page: "ready", home: "ready", pay: "ready", history: "ready", listed: true, file: true, bell: true, opened: l.id, rows: true });
+    // TEN-68-AC1: the bill's id from the mail, by the two readers of the page, also beside the id of their own lease.
+    const bills = async () => {
+      const named = link.searchParams.get("invoice")!;
+      const page = async (at: string, ended = false) => { const read = await tenantPayRead(him, at, ended, named); return read.state === "ready" ? read.named?.month ?? null : read.state; };
+      return { signer: (await rows(him, "SELECT state FROM app.signer_reminder_bill($1,$2,$3)", [ORG_ID, l.id, named])).map(x => x.state), page: await page(l.id), ended: await page(l.id, true),
+        besideOwn: await page(own.id), row: (await rows(him, "SELECT id FROM invoices WHERE id=$1", [named])).length };
+    };
+    assert.deepEqual(await bills(), { signer: ["due"], page: "2026-04", ended: "unavailable", besideOwn: null, row: 1 }, "TEN-68-AC1: while they are on the lease");
     const mine = async () => JSON.stringify([await tenantLeaseView(him, own.id), (await tenantHomeLeases(him, true)).leases.filter(x => x.lease_id !== l.id),
       await rows({ ...him, orgId: ORG2_ID, liveOrgId: ORG2_ID }, "SELECT id, status::text FROM leases WHERE id=$1", [theirs])]);
     const untouched = await mine();
@@ -377,15 +386,30 @@ test("MGT-204-AC10: the wrong account, added by mistake and taken out: nothing o
     // The same signed-in session, with the page still open.
     assert.equal((await remove(l, wrong.contact)).state, "saved");
     assert.deepEqual(await reads(), { mail: null, page: "empty", home: "unavailable", pay: "unavailable", history: "unavailable", listed: false, file: false, bell: false, opened: null, rows: false });
+    assert.deepEqual(await bills(), { signer: [], page: "unavailable", ended: "unavailable", besideOwn: null, row: 0 }, "TEN-68-AC1: the bill's id from the mail opens nothing either");
     assert.equal(await mine(), untouched, "their own leases");
     assert.deepEqual(await rows(him, "SELECT id FROM payments WHERE id=$1", [paid]), []);
 
     mails.length = 0;
-    await bill(l); await bill(own);
+    const later = await bill(l, 3, "2026-05-01"); await bill(own);
     await runRentReminderMail();
     assert.equal(mails.filter(m => m.to === main.email).length, 1, "the tenant of the lease");
     assert.equal(mails.filter(m => m.to === wrong.email).length, 1, "only for their own lease");
     assert.equal((await one("SELECT count(*)::int AS n FROM notifications WHERE recipient_contact_id=$1 AND lease_id=$2 AND status='queued'", [wrong.contact, l.id])).n, 0);
+
+    // TEN-68-AC1: the whole link from the mail, opened by what the page itself calls, and the same link with a bill issued after the removal.
+    const opens = (who: Session, named = link.searchParams.get("invoice")!, at = link.searchParams.get("lease")!) => tenantPayView(who, at, {}, false, named);
+    for (const [named, month] of [[first, "2026-04"], [later, "2026-05"]]) {
+      const seen = await opens(main.s!, named);
+      assert.ok(seen.state === "ready", "somebody still on the lease opens the same link");
+      assert.deepEqual([seen.detail?.named?.month, seen.detail?.rows.filter(row => row.month === month).map(row => row.amountMinor)], [month, [1850000]], "and sees the bill that it names");
+    }
+    const foreign = await lease(), foreignBill = await bill(foreign);
+    assert.equal((await opens(foreign.main.s!, foreignBill, foreign.id)).state, "ready");
+    const notTheirs = await opens(him, foreignBill, foreign.id);
+    assert.deepEqual(notTheirs, { state: "error" }, "a lease that isn't theirs: no bill, no amount, no month");
+    assert.deepEqual(await opens(him), notTheirs, "the link from their mail, after they were taken out");
+    assert.deepEqual(await opens(him, later), notTheirs, "a bill issued after they were taken out");
   } finally { setMailBinding(undefined); for (const key of Object.keys(process.env)) if (!(key in before)) delete process.env[key]; Object.assign(process.env, before); }
 });
 
@@ -754,7 +778,7 @@ test("MGT-204, an imported lease from start to end: import, add, the person join
     const sent = await issue({ contact: contactId, lease: l.id, kind: "tenant" } as Fixture);
     assert.ok(!sent.activated);
     // An imported tenant without an Email types one when they join.
-    const joined = await acceptInvite(sent.token, "", password, "", meta, email);
+    const joined = await acceptInvite(sent.token, "", password, "", meta, email, "", true, false, await provedJoin(sent.token, email || undefined));
     assert.ok(joined.ok, JSON.stringify(joined));
     return portalPerson(contactId, l.id);
   };

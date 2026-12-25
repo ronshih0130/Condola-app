@@ -50,7 +50,7 @@ export async function isDepositSettlementEnabled(
   }
 }
 
-export type SettlementFailure = "disabled" | "forbidden" | "invalid" | "state" | "exists" | "conflict" | "busy" | "failed" | "limit";
+export type SettlementFailure = "disabled" | "forbidden" | "invalid" | "state" | "exists" | "conflict" | "busy" | "failed" | "limit" | "electricity_replaced";
 export type SettlementPositionView = {
   versionNo: number; depositMinor: string; totalMinor: string; refundDueMinor: string; topupDueMinor: string;
   refundedMinor: string; toppedUpMinor: string; remainingRefundMinor: string; remainingTopupMinor: string;
@@ -119,7 +119,7 @@ export function parseWriteAnswer(op: "open" | "edit" | "send" | "attach", value:
     return out;
   }
   if (status === "exists" && uuid(v?.settlementId)) return { ok: false, reason: "exists", settlementId: v!.settlementId as string };
-  if (status === "disabled" || status === "invalid" || status === "state" || status === "conflict" || status === "limit") return { ok: false, reason: status };
+  if (status === "disabled" || status === "invalid" || status === "state" || status === "conflict" || status === "limit" || status === "electricity_replaced") return { ok: false, reason: status };
   logServerError("b011_write", new Error(`Unexpected settlement answer ${String(status)}`));
   return { ok: false, reason: "failed" };
 }
@@ -235,16 +235,20 @@ export async function addOrUpdateLine(input: Session, form: Target & DraftEdit, 
   }
 }
 
-/** MGT-170: all deduction terms are derived by the settlement writer under its lease lock. */
-export async function addPostLeaseElectricity(input:Session,form:Target & {registrationId:string},deps:Deps={}):Promise<DepositSettlementWriteResult> {
+/** MGT-170: all deduction terms are derived by the settlement writer under its lease lock. MGT-170-AC8: with `byHand`, staff entered the
+ * tenant's part of a period that can't be taken over; the writer keeps the link and checks everything else as before. */
+export async function addPostLeaseElectricity(input:Session,form:Target & {registrationId:string;byHand?:{category:string;amountMinor:string;note?:string|null}},deps:Deps={}):Promise<DepositSettlementWriteResult> {
   const guard = guardEffectiveSession(input, "pay.record");
   const session = await staffScope(await guard.catch(denied));
   if(!session)return {ok:false,reason:"forbidden"};
   if(!form||!uuid(form.requestId)||!uuid(form.leaseId)||!uuid(form.settlementId)||!uuid(form.registrationId)||!revisionText(form.expectedRevision))
     return {ok:false,reason:"invalid"};
+  const own=form.byHand,category=typeof own?.category==="string"?own.category.trim():"",note=typeof own?.note==="string"?own.note.trim():"";
+  if(own&&(!category||category.length>180||note.length>4000||!settlementMinor(own.amountMinor)||own.amountMinor==="0"))return {ok:false,reason:"invalid"};
   return call(session,`SELECT app.b011_edit_draft($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,
-    'add_electricity',$9::uuid,NULL,NULL,NULL,NULL,NULL) AS result`,
-    [session.orgId,session.liveOrgId,session.environment,session.sessionId,form.requestId,form.leaseId,form.settlementId,form.expectedRevision,form.registrationId],"edit",deps,form);
+    'add_electricity',$9::uuid,$10::text,$11::bigint,$12::text,NULL,NULL) AS result`,
+    [session.orgId,session.liveOrgId,session.environment,session.sessionId,form.requestId,form.leaseId,form.settlementId,form.expectedRevision,form.registrationId,
+      own?category:null,own?own.amountMinor:null,own?note:null],"edit",deps,form);
 }
 
 /** MGT-107-AC7 / MGT-131-AC6: attach verified evidence to one live draft line. */
@@ -372,8 +376,14 @@ export async function depositSettlementView(input: Session, leaseId: string, dep
     const view = await (deps.transaction ?? svc)(session.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
-      return (await client.query<{ result: unknown }>("SELECT app.b011_view($1::uuid,$2::uuid,$3::text,$4::uuid,$5::text,$6::uuid) AS result",
+      const result = (await client.query<{ result: unknown }>("SELECT app.b011_view($1::uuid,$2::uuid,$3::text,$4::uuid,$5::text,$6::uuid) AS result",
         [session.orgId, session.liveOrgId, session.environment, session.sessionId, session.kind, leaseId])).rows[0]?.result ?? null;
+      // The gateway admits everybody on the lease. The money is for the tenants who sign it, as for its photos and top-ups (TEN-52-AC3).
+      if (result !== null && session.kind === "tenant" && !(await client.query(`SELECT 1 FROM public.lease_parties lp
+        JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
+        WHERE lp.org_id=$1 AND lp.lease_id=$2 AND lp.role IN ('primary','co_tenant') AND c.user_id=$3 AND c.is_tenant AND c.archived_at IS NULL LIMIT 1`,
+        [session.orgId, leaseId, session.userId])).rowCount) throw new FlowError("errors.forbidden");
+      return result;
     }, { isolation: "repeatable read" });
     if (view === null) return { state: "none" };
     const v = view as Record<string, unknown>;

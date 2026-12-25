@@ -7,7 +7,7 @@ import { loadIncomeExpense,reportFilterOptions } from './income-expense';
 import { ownerTransferView,recordOwnerTransfer,reverseOwnerTransfer } from './owner-transfers';
 import { confirmPayment,rejectPayment,reversePayment } from './domain';
 import { listPayments,statementRoster } from './queries';
-import { confirmVendorCost } from './vendor-repair';
+import { confirmCost } from './confirm-cost-fixture';
 import { confirmUtilityRun,prepareUtilityRun,utilityRunDetail,voidUtilityRun } from './utility-posting';
 import { ORG_ID,USERS } from './ids';
 import { archiveCommand,archiveScope,archiveView } from './record-archive';
@@ -111,7 +111,8 @@ test('ended work with a partial invoice and submitted payment archives with a wa
  assert.equal((await query<{status:string}>(`SELECT status::text FROM payments WHERE id=$1`,[pending])).rows[0].status,'submitted');
  assert.ok((await listPayments(s)).some(p=>p.id===pending));await rejectPayment(s,pending,'Synthetic correction');
  assert.equal((await query<{status:string}>(`SELECT status::text FROM payments WHERE id=$1`,[pending])).rows[0].status,'rejected');
- const later=(await query<{id:string}>(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) VALUES($1,$2,$3,$4,'TWD',100,'2098-11-01','bank_transfer','submitted','manager_entry',$5) RETURNING id::text`,[ORG_ID,property,lease,payer.id,s.userId])).rows[0].id;
+ // Another amount than `paid`, so that it isn't asked about as the same money (MGT-226).
+ const later=(await query<{id:string}>(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) VALUES($1,$2,$3,$4,'TWD',200,'2098-11-01','bank_transfer','submitted','manager_entry',$5) RETURNING id::text`,[ORG_ID,property,lease,payer.id,s.userId])).rows[0].id;
  await confirmPayment(s,later);assert.equal((await query<{status:string}>(`SELECT status::text FROM payments WHERE id=$1`,[later])).rows[0].status,'confirmed');
  await reversePayment(s,later,'Synthetic reversal');assert.equal((await query<{status:string}>(`SELECT status::text FROM payments WHERE id=$1`,[later])).rows[0].status,'reversed');
 });
@@ -127,7 +128,7 @@ test('a completed vendor report remains confirmable after archive',async()=>{
  const job=(await query<{id:string}>(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,active,created_by,reported_at,reported_cost_minor) VALUES($1,$2,'Synthetic','+886912345678','daytime',$3,now()+interval '1 day',true,$4,now(),240000) RETURNING id::text`,[ORG_ID,ticket,randomBytes(32).toString('hex'),s.userId])).rows[0].id;
  const ref={kind:'property' as const,id:property};const view=await archiveView(s,ref);assert.equal(view.state,'ready');if(view.state!=='ready')throw new Error('View unavailable');assert.equal(view.blockers.length,0);assert.ok(view.warnings.some(x=>x.label==='finance_outstanding'));
  assert.equal((await archiveCommand(s,{ref,desired:'archived',expectedVersion:view.observed.version,renderedScope:archiveScope(s),reason:'Ended operations',requestId:randomUUID()})).state,'changed');
- await confirmVendorCost(s,ticket,job);
+ await confirmCost(s,ticket,job);
  const rows=await query<{status:string;amount:string;property_id:string}>(`SELECT t.status::text,e.amount_minor::text amount,e.property_id::text FROM maintenance_tickets t JOIN expenses e ON e.org_id=t.org_id AND e.id=t.expense_id WHERE t.id=$1`,[ticket]);assert.equal(rows.rowCount,1);assert.equal(rows.rows[0].status,'closed');assert.equal(rows.rows[0].amount,'240000');assert.equal(rows.rows[0].property_id,property);
 });
 

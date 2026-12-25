@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { buildStoredConsent } from "./consent";
+import { recordingQuestion } from "./recording-question";
 import { recordPayment } from "./domain";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
 import { recordMoneyChoices } from "./b074-record-money";
@@ -82,7 +83,7 @@ test.after(async () => {
   try { if (db) await db.end(); } finally { await clone?.cleanup(); }
 });
 
-test("MGT-143-AC2: admin, manager and accountant see this org's active leases that still owe money, with the writer's balance", async () => {
+test("MGT-143-AC2: admin, manager and accountant see this org's leases that still owe money, with the writer's balance", async () => {
   const owing = await lease({ tenant: "B074 王小明〔範例資料〕" });
   const room = await lease({ room: true });
   const ended = await lease({ status: "ended" });
@@ -92,7 +93,8 @@ test("MGT-143-AC2: admin, manager and accountant see this org's active leases th
     const mine = list.find(c => c.leaseId === owing.id);
     assert.deepEqual(mine, { leaseId: owing.id, tenant: "B074 王小明", spaceLabel: "3F", propertyName: owing.property, currency: "TWD", balanceMinor: 100000, paidMinor: 0 }, role);
     assert.equal(list.find(c => c.leaseId === room.id)?.spaceLabel, "3F-A", role);
-    assert.ok(!list.some(c => c.leaseId === ended.id), `${role}: an ended lease is not offered`);
+    // Spec-Change: MGT-157-AC14 offers an ended lease with an open balance, and says that it has ended.
+    assert.equal(list.find(c => c.leaseId === ended.id)?.ended, true, `${role}: an ended lease is offered as one`);
     assert.ok(!list.some(c => c.leaseId === other.id), `${role}: another organization's lease is never offered`);
   }
 });
@@ -120,8 +122,11 @@ test("MGT-143-AC4, AC4b: the form's cash body records through recordPayment; the
     assert.deepEqual(row, { method: "cash", last5: null, amount: "40000", n: 1 });
     const after = (await choices(staff.manager!)).find(c => c.leaseId === l.id);
     assert.deepEqual([after?.balanceMinor, after?.paidMinor], [60000, 40000], "部分已繳: paid 400, 600 still owed");
+    // MGT-226-AC3a, AC12: money would be left over, so 「金額超過待收金額。」 comes only after "another payment".
+    const over = { ...body, amountMajor: 601 }, question = await recordingQuestion(staff.manager!, over, "zh-TW");
+    assert.equal(question?.rows[0].id, first.paymentId);
     await assert.rejects(
-      () => recordPayment(staff.manager!, { ...body, amountMajor: 601, requestId: randomUUID() }),
+      () => recordPayment(staff.manager!, { ...over, requestId: randomUUID(), recordedShown: question!.shown }),
       (e: unknown) => (e as { key?: string }).key === "errors.amountTooHigh",
     );
     await recordPayment(staff.manager!, { ...body, amountMajor: 600, requestId: randomUUID() });

@@ -1,9 +1,11 @@
 import { isFutureVisit } from "../lib/b095-visit-time";
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
+import { canonicalSlots } from "./b088-visit-rules";
 import { brandV2Enabled } from "./brand-v2";
 import { svc } from "./db";
 import { FlowError } from "./errors";
 import { requireOrgScope } from "./org-guard";
+import { scheduleLineSend } from "./line/send-now";
 import type { Session } from "./types";
 import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
 
@@ -49,6 +51,9 @@ export type StaffVisit = {
   autoSlot?: SlotKind | null;
   /** The repair's latest reopen; the phone record sends it back. */
   reopenId?: string;
+  /** Why no time can be agreed by phone with the vendor now, when the tenant's side allows one; left out when nothing stops it, and
+   * on a database without app.b088_staff_agreement_refusal. */
+  refusal?: AgreementRefusal;
 };
 
 export const VENDOR_VISIT_KEYS = ["blocker", "choice", "phoneAgreed", "slots", "start", "state", "timezone"] as const;
@@ -124,6 +129,12 @@ export type PhoneInput = { requestId: string; start: string; reopenId?: string }
 export type StaffPhoneInput = PhoneInput & { ticketId: string };
 export type WriteResult = { status: "recorded"; appointmentId: string; replayed: boolean }
   | { status: "rejected_invalid" | "rejected_conflict" | "rejected_closed" | "rejected_state" | "busy" };
+/** The tenant staff called and when that tenant is home, saved together with the time (MGT-205-AC8). */
+export type StaffAgreementInput = StaffPhoneInput & { answer: { contactId: string; slots: SlotKind[] } };
+/** Why no time can be agreed: the estimate (no_version, work_not_allowed) or the vendor. */
+export const AGREEMENT_REFUSALS = ["no_version", "work_not_allowed", "link", "unshared", "undecided", "declined"] as const;
+export type AgreementRefusal = (typeof AGREEMENT_REFUSALS)[number];
+export type AgreementResult = WriteResult | { status: "rejected_state"; reason: AgreementRefusal };
 
 /** ISO only: JS and Postgres must read the same instant (a form like "10:00 UTC-08:00" flips its sign in one of them). */
 const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$/i;
@@ -177,10 +188,14 @@ export function parseVendorPhoneBody(value:unknown):{token:string;input:PhoneInp
  const input=parsePhoneInput({requestId:v.requestId,start:v.start,reopenId:v.reopenId});
  return input?{token:v.token,input}:null;
 }
-export function parseStaffPhoneBody(value:unknown):StaffPhoneInput|null{
+export function parseStaffPhoneBody(value:unknown):StaffPhoneInput|StaffAgreementInput|null{
  const v=wireObject(value);
- return !v||!keysWithin(v,["ticketId","requestId","start","reopenId","confirmed"])||v.confirmed!==true
-  ?null:parseStaffPhoneInput({ticketId:v.ticketId,requestId:v.requestId,start:v.start,reopenId:v.reopenId});
+ if(!v||!keysWithin(v,["ticketId","requestId","start","reopenId","confirmed","answer"])||v.confirmed!==true)return null;
+ const input=parseStaffPhoneInput({ticketId:v.ticketId,requestId:v.requestId,start:v.start,reopenId:v.reopenId});
+ if(!input||v.answer===undefined)return input;
+ const answer=wireObject(v.answer),slots=answer&&Array.isArray(answer.slots)?canonicalSlots(answer.slots):null;
+ return answer&&keysWithin(answer,["contactId","slots"])&&typeof answer.contactId==="string"&&UUID.test(answer.contactId)&&slots?.length
+  ?{...input,answer:{contactId:answer.contactId,slots}}:null;
 }
 
 export function sqlState(error: unknown): string | undefined {
@@ -204,9 +219,10 @@ function writeResult(raw: unknown): WriteResult {
 class ExpiredProposal extends FlowError {}
 
 /** Maps the gateway outcome. `denied` is thrown for 42501 (not admitted, or the gate OFF): nothing was written. */
-async function gateway(run: () => Promise<unknown>, denied: FlowError): Promise<WriteResult> {
+const gateway = (run: () => Promise<unknown>, denied: FlowError): Promise<WriteResult> => mapped(run, denied, writeResult);
+async function mapped<T>(run: () => Promise<unknown>, denied: FlowError, read: (raw: unknown) => T): Promise<T | WriteResult> {
   try {
-    return writeResult(await run());
+    return read(await run());
   } catch (error) {
     if (error instanceof ExpiredProposal) return { status: "rejected_invalid" };
     const code = sqlState(error);
@@ -246,7 +262,7 @@ export async function vendorVisitWaits(token: string): Promise<boolean> {
 /** 送出時間 (VEN-27-AC2). Throws FlowError("errors.notFound") when the bearer is not admitted (nothing written). */
 export async function proposeVendorVisit(token: string, input: ProposeInput): Promise<WriteResult> {
   if (!vendorTokenAcceptable(token)) throw new FlowError("errors.notFound");
-  return gateway(() => svc(null, async client => {
+  const saved = await gateway(() => svc(null, async client => {
     const result = writeResult((await client.query<{ r: unknown }>(
       "SELECT app.b095_vendor_propose($1,$2,$3::uuid,$4::timestamptz,$5) AS r",
       [hashVendorToken(token), brandV2Enabled(), input.requestId, input.start, input.reason])).rows[0]?.r);
@@ -257,6 +273,8 @@ export async function proposeVendorVisit(token: string, input: ProposeInput): Pr
     }
     return result;
   }), new FlowError("errors.notFound"));
+  if (saved.status === "recorded") scheduleLineSend("visit", saved.appointmentId);
+  return saved;
 }
 
 /** 記下電話約好的時間 by the vendor (VEN-27-AC3). */
@@ -275,6 +293,16 @@ function staffContext(session: Session) {
   return [session.orgId, session.liveOrgId, session.environment, session.sessionId, brandV2Enabled()];
 }
 
+/** Asked only when the page would offer the phone form. Without an answer, also on a database that doesn't have the function yet,
+ * the form stays and the save decides as before. svc notes a failed query. */
+async function agreementRefusal(session: Session, context: unknown[], ticketId: string): Promise<AgreementRefusal | null> {
+  try {
+    const word = await svc(session.userId, client => withEffectiveAuthority(client, session, "tickets.update", async () =>
+      (await client.query<{ r: string | null }>("SELECT app.b088_staff_agreement_refusal($1,$2,$3,$4,$5,$6::uuid) AS r", [...context, ticketId])).rows[0]?.r ?? null));
+    return AGREEMENT_REFUSALS.find(reason => reason === word) ?? null;
+  } catch { return null; }
+}
+
 /** RV-MGR read (MGT-146-AC1). null: OFF. Throws FlowError("errors.forbidden") without tickets.update or for another org. */
 export async function loadStaffVisit(session: Session, ticketId: string): Promise<StaffVisit | null> {
   session = await guardEffectiveSession(session, "tickets.update");
@@ -290,7 +318,9 @@ export async function loadStaffVisit(session: Session, ticketId: string): Promis
     if (sqlState(error) === "42501") throw new FlowError("errors.forbidden");
     throw error;
   }
-  return row?.r == null ? null : { ...parseStaffVisit(row.r), ...(row.reopen ? { reopenId: row.reopen } : {}) };
+  if (row?.r == null) return null;
+  const visit = parseStaffVisit(row.r), refusal = visit.choice === "home" && visit.blocker === null ? await agreementRefusal(session, context, ticketId) : null;
+  return { ...visit, ...(row.reopen ? { reopenId: row.reopen } : {}), ...(refusal ? { refusal } : {}) };
 }
 
 /** MGT-205-AC8: a reopened repair that waits for the tenant's new times, and the tenants who can choose them. */
@@ -324,7 +354,30 @@ export async function recordStaffPhone(session: Session, input: StaffPhoneInput)
   session = await guardEffectiveSession(session, "tickets.update");
   const context = staffContext(session);
   if (!UUID.test(input.ticketId) || !UUID.test(input.requestId)) throw new FlowError("errors.forbidden");
-  return gateway(() => svc(session.userId, client => withEffectiveAuthority(client, session, "tickets.update", async () =>
+  const saved = await gateway(() => svc(session.userId, client => withEffectiveAuthority(client, session, "tickets.update", async () =>
     (await client.query<{ r: unknown }>("SELECT app.b088_staff_phone($1,$2,$3,$4,$5,$6::uuid,$7::uuid,$8::timestamptz,$9::uuid) AS r",
       [...context, input.ticketId, input.requestId, input.start, input.reopenId ?? null])).rows[0]?.r)), new FlowError("errors.forbidden"));
+  if (saved.status === "recorded") scheduleLineSend("visit", saved.appointmentId, session);
+  return saved;
+}
+
+/**
+ * 記下電話約好的時間 while a visit is ahead that nobody living there agreed to (MGT-205-AC8): the tenant's answer and the time, or
+ * nothing. The gateway names why no time can be agreed; the visit stands until this is recorded.
+ */
+export async function recordStaffAgreement(session: Session, input: StaffAgreementInput): Promise<AgreementResult> {
+  session = await guardEffectiveSession(session, "tickets.update");
+  const context = staffContext(session);
+  if (![input.ticketId, input.requestId, input.answer.contactId].every(id => UUID.test(id))) throw new FlowError("errors.forbidden");
+  const saved = await mapped(() => svc(session.userId, client => withEffectiveAuthority(client, session, "tickets.update", async () =>
+    (await client.query<{ r: unknown }>("SELECT app.b088_staff_agree($1,$2,$3,$4,$5,$6::uuid,$7::uuid,$8::uuid,$9::uuid,$10::text[],$11::timestamptz) AS r",
+      [...context, input.ticketId, input.requestId, input.answer.contactId, input.reopenId ?? null, input.answer.slots, input.start])).rows[0]?.r)), new FlowError("errors.forbidden"),
+  (raw): AgreementResult => {
+    const result = writeResult(raw);
+    if (result.status !== "rejected_state") return result;
+    const reason = AGREEMENT_REFUSALS.find(r => r === object(raw).reason);
+    return reason ? { status: "rejected_state", reason } : malformed();
+  });
+  if (saved.status === "recorded") scheduleLineSend("visit", saved.appointmentId, session);
+  return saved;
 }

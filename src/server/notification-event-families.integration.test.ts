@@ -188,25 +188,27 @@ const payment: Family<PaymentCtx> = {
     await db.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')`, [ORG_ID, lease, other]);
     const invoice = (await db.query<{ id: string }>(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,status,total_minor) VALUES($1,$2,$3,$4,'TWD','2026-11-01','open',100000) RETURNING id::text`, [ORG_ID, property, lease, `B028-${randomUUID()}`])).rows[0].id;
     await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic',1,100000,100000)`, [ORG_ID, invoice]);
-    const submitted = async () => (await db.query<{ id: string }>(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by)
-      VALUES($1,$2,$3,$4,'TWD',100,'2026-11-01','bank_transfer','submitted','tenant_portal',$5) RETURNING id::text`, [ORG_ID, property, lease, payer, USERS.tenant])).rows[0].id;
-    const pair = async () => {
-      const id = await submitted();
+    const submitted = async (amount = 100) => (await db.query<{ id: string }>(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by)
+      VALUES($1,$2,$3,$4,'TWD',$6,'2026-11-01','bank_transfer','submitted','tenant_portal',$5) RETURNING id::text`, [ORG_ID, property, lease, payer, USERS.tenant, amount])).rows[0].id;
+    const pair = async (amount: number) => {
+      const id = await submitted(amount);
       const account = (await db.query<{ id: string }>(`INSERT INTO bank_accounts(org_id,nickname,bank_name,currency) VALUES($1,'Synthetic','Synthetic','TWD') RETURNING id::text`, [ORG_ID])).rows[0].id;
       const file = (await db.query<{ id: string }>(`INSERT INTO files(org_id,storage_bucket,storage_path,file_name,mime_type,size_bytes,uploaded_by) VALUES($1,'bank-imports',$2,'synthetic.csv','text/csv',1,$3) RETURNING id::text`, [ORG_ID, randomUUID(), USERS.admin])).rows[0].id;
       const imported = (await db.query<{ id: string }>(`INSERT INTO bank_statement_imports(org_id,bank_account_id,file_id,status,uploaded_by) VALUES($1,$2,$3,'completed',$4) RETURNING id::text`, [ORG_ID, account, file, USERS.admin])).rows[0].id;
-      const bank = (await db.query<{ id: string }>(`INSERT INTO bank_transactions(org_id,bank_account_id,import_id,row_number,posted_on,amount_minor,currency,raw,dedupe_hash,status) VALUES($1,$2,$3,1,'2026-11-01',100,'TWD','{}'::jsonb,$4,'suggested') RETURNING id::text`, [ORG_ID, account, imported, randomUUID()])).rows[0].id;
+      const bank = (await db.query<{ id: string }>(`INSERT INTO bank_transactions(org_id,bank_account_id,import_id,row_number,posted_on,amount_minor,currency,raw,dedupe_hash,status) VALUES($1,$2,$3,1,'2026-11-01',$5,'TWD','{}'::jsonb,$4,'suggested') RETURNING id::text`, [ORG_ID, account, imported, randomUUID(), amount])).rows[0].id;
       const suggestion = (await db.query<{ id: string }>(`INSERT INTO bank_match_suggestions(org_id,bank_transaction_id,payment_id,score,reasons,status) VALUES($1,$2,$3,1,'{}'::jsonb,'suggested') RETURNING id::text`, [ORG_ID, bank, id])).rows[0].id;
       return { payment: id, bank, suggestion };
     };
-    return { admin, confirmed: await submitted(), rejected: await submitted(), payer, lease, legacy: await pair(), enhanced: await pair() };
+    return { admin, confirmed: await submitted(), rejected: await submitted(), payer, lease, legacy: await pair(200), enhanced: await pair(300) };
   },
   async run(ctx) {
     await confirmPayment(ctx.admin, ctx.confirmed);
     await confirmPayment(ctx.admin, ctx.confirmed); // replay of a completed confirmation
     await rejectPayment(ctx.admin, ctx.rejected, "Synthetic reason");
     await reversePayment(ctx.admin, ctx.confirmed, "Synthetic reversal");
-    ctx.recorded = (await recordPayment(ctx.admin, { leaseId: ctx.lease, amountMajor: 1, paidOn: "2026-11-01", last5: "12345", reference: "Synthetic", requestId: randomUUID() })).paymentId;
+    ctx.recorded = (await recordPayment(ctx.admin, { leaseId: ctx.lease, amountMajor: 1, paidOn: "2026-11-01", last5: "12345", reference: "Synthetic", requestId: randomUUID(),
+      // Both still wait, and the form shows them. Their amounts are others, so confirming doesn't ask about this one (MGT-226).
+      reportsShown: [ctx.legacy.payment, ctx.enhanced.payment] })).paymentId;
     // Legacy match runs while the enhanced bank-matching control is OFF; the B-009 decision while it is ON.
     await db.query(`UPDATE platform_settings SET value=jsonb_set(value,'{enabled}','false'::jsonb) WHERE key='bank_matching'`);
     await approveMatch(ctx.admin, ctx.legacy.suggestion);

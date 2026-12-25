@@ -4,10 +4,10 @@ import { brandV3TenantHomeCopy } from "@/i18n/lanes/brand-v3-tenant-home";
 import { brandV3TenantPayCopy } from "@/i18n/lanes/brand-v3-tenant-pay";
 import { signerCopy3 } from "@/i18n/lanes/brand-v3-signer";
 import { brandV4TenantCopy } from "@/i18n/lanes/brand-v4-tenant";
-import { moneyLabel, signedMoneyLabel } from "@/server/format";
+import { moneyLabel, signedMoneyLabel, statementSignedMoney } from "@/server/format";
 import type { TenantBillDetail } from "@/server/b090-tenant-bill-detail";
 import type { TenantHomeHeadline } from "@/server/b090-tenant-home-rules";
-import { DepositRestLine, tenantHomeSentence } from "../v3/tenant/home";
+import { BillTotalRows, DepositRestLine, NamedBillRow, saysDate, signerBillLine, tenantHomeSentence } from "../v3/tenant/home";
 
 const lateDays = (month: string, days: number, locale: Locale) => {
   const copy = brandV3TenantHomeCopy(locale);
@@ -19,8 +19,13 @@ const lateDays = (month: string, days: number, locale: Locale) => {
  * to do. The late month is named only where it is known: with several months all reported, no fact says which one it is.
  */
 function BillWhen({ headline, detail, open, saidLate, locale }: { headline: TenantHomeHeadline; detail: TenantBillDetail | undefined; open: boolean; saidLate: boolean; locale: Locale }) {
-  if (!detail || (!open && detail.overdueDays <= 0)) return null;
-  const copy = brandV3TenantHomeCopy(locale), month = detail.month ?? (headline.kind === "partial" ? headline.month : null);
+  if (!detail) return null;
+  const copy = brandV3TenantHomeCopy(locale);
+  // MGT-204-AC7a: somebody else has reported all of it: that, then the date, never that it is late. Several months have no name.
+  if (detail.othersReport) return <>{detail.month ? <p className="b4-m" data-testid="tenant-bill-reported">{brandV4TenantCopy(locale).monthReported.replace("{month}", copy.month(detail.month))}</p> : null}
+    <p className="b4-m" data-testid="tenant-bill-when">{copy.dueBy.replace("{date}", copy.date(detail.dueOn))}</p></>;
+  if (saysDate(detail) || (!open && detail.overdueDays <= 0)) return null;
+  const month = detail.month ?? (headline.kind === "partial" ? headline.month : null);
   return detail.overdueDays > 0 && !saidLate
     ? <p className="b4-st danger" data-testid="tenant-bill-when">{month ? lateDays(month, detail.overdueDays, locale) : brandV3TenantPayCopy(locale).billOverdue}</p>
     : <p className="b4-m" data-testid="tenant-bill-when">{copy.dueBy.replace("{date}", copy.date(detail.dueOn))}</p>;
@@ -57,7 +62,8 @@ export function BillLead({ headline, detail, currency, locale, company, preparin
   if (headline.kind === "none" && headline.state === "unsigned" && locale === "zh-TW") {
     return <header><h1 className="b4-h1">{signerCopy3.preparing(preparing)}</h1><p>{signerCopy3.afterSigning}</p></header>;
   }
-  if (headline.kind === "total_due") return <Lead words={`${copy4.total} {amount}`} amount={money(headline.amountMinor)} />;
+  if (headline.kind === "total_due") return <Lead words={`${copy4.total} {amount}`} amount={money(headline.amountMinor)}
+    note={!detail || saysDate(detail) ? undefined : detail.overdueDays > 0 ? <span className="b4-st danger">{brandV3TenantPayCopy(locale).billOverdue}</span> : copy.dueBy.replace("{date}", copy.date(detail.dueOn))} />;
   if (detail && !detail.month && (headline.kind === "due" || late)) {
     return <Lead words={`${copy4.total} {amount}`} amount={money(detail.balanceMinor)}
       note={late ? <span className="b4-st danger">{lateDays(headline.month, headline.days, locale)}</span> : copy.dueBy.replace("{date}", copy.date(detail.dueOn))} />;
@@ -88,8 +94,9 @@ function monthName(ym: string, all: readonly string[], locale: Locale): string {
 }
 
 /** Several unpaid months, oldest first. Only while nothing is paid: after that the months no longer add up to the amount above. */
+export const listsMonths = (detail: TenantBillDetail) => detail.rows.length > 0 && !detail.month && detail.totalMinor === detail.balanceMinor && detail.pendingMinor === 0;
 export function BillMonths({ detail, currency, locale }: { detail: TenantBillDetail | undefined; currency: string; locale: Locale }): ReactNode {
-  if (!detail || detail.month || detail.totalMinor !== detail.balanceMinor || detail.pendingMinor > 0) return null;
+  if (!detail || !listsMonths(detail)) return null;
   const months = [...new Set(detail.rows.map(row => row.month))].sort();
   return <dl className="b4-facts" data-testid="tenant-bill-months">
     {months.map(ym => <div key={ym}><dt>{monthName(ym, months, locale)}{detail.lateMonths?.includes(ym) ? <> <span className="b4-st danger">{brandV3TenantPayCopy(locale).billOverdue}</span></> : null}</dt>
@@ -97,11 +104,21 @@ export function BillMonths({ detail, currency, locale }: { detail: TenantBillDet
   </dl>;
 }
 
+/** TEN-68-AC1 for a signer whose bill is addressed to another one: the bill that the reminder's link names, in one sentence. */
+export function SignerNamedBill({ detail, currency, locale }: { detail: TenantBillDetail | undefined; currency: string; locale: Locale }): ReactNode {
+  const named = detail?.signerNamed;
+  return named ? <p className={named.overdueDays > 0 ? "b4-st danger" : "b4-m"} data-testid="tenant-named-bill">{signerBillLine(named, currency, locale)}</p> : null;
+}
+
 /** What the bill is made of. The total shows only when it differs from the amount above (part of it is paid or reported). */
 export function BillFacts({ detail, currency, locale }: { detail: TenantBillDetail; currency: string; locale: Locale }): ReactNode {
   const copy = brandV3TenantHomeCopy(locale), months = detail.rows.map(row => row.month);
+  // TEN-68-AC1: the month a reminder's link names comes first. Nothing changes where the months stand above with their sums.
+  const named = listsMonths(detail) ? undefined : detail.named;
+  const charges = (first: boolean) => detail.rows.filter(row => row.amountMinor !== 0 && (row.month === named?.month) === first).map((row, i) => <div key={`${row.month}-${row.key}-${i}`}><dt>{detail.month ? null : `${monthName(row.month, months, locale)} · `}{copy.charges[row.key]}</dt><dd className="num">{statementSignedMoney(row.amountMinor, currency, locale)}</dd></div>);
   return <><dl className="b4-facts" data-testid="tenant-bill-facts">
-    {detail.rows.filter(row => row.amountMinor !== 0).map((row, i) => <div key={`${row.month}-${row.key}-${i}`}><dt>{detail.month ? null : `${monthName(row.month, months, locale)} · `}{copy.charges[row.key]}</dt><dd className="num">{signedMoneyLabel(row.amountMinor, currency, locale)}</dd></div>)}
-    {detail.totalMinor !== detail.balanceMinor || detail.pendingMinor > 0 ? <div><dt>{copy.total}</dt><dd className="num b4-st">{moneyLabel(detail.totalMinor, currency, locale)}</dd></div> : null}
+    {named ? <>{charges(true)}<NamedBillRow named={named} month={monthName(named.month, months, locale)} currency={currency} locale={locale} /></> : null}
+    {charges(false)}
+    {detail.totalMinor !== detail.balanceMinor || detail.pendingMinor > 0 ? <BillTotalRows detail={detail} currency={currency} locale={locale} strong /> : null}
   </dl><DepositRestLine detail={detail} currency={currency} locale={locale} /></>;
 }

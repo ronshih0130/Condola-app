@@ -48,7 +48,7 @@ const page = (rows: unknown[] = FRAME) => renderToStaticMarkup(<FullBillsPage vi
 
 test("copy: the approved R36 strings and the 13 strings Ron approved 12/06 (hub c6353784) are verbatim", () => {
   const c = j32Copy("zh-TW");
-  assert.equal(c.hint, "產生前請先核對。電費依上一期度數計算，破月依天數計算（月租 ÷ 30 × 天數）。");
+  assert.equal(c.hint, "產生前請先核對。電費依上一期度數計算。第一個月只有選擇按日計算的租約，才依天數計算；退租當月依天數計算（月租 ÷ 30 × 天數），住到月底則收整月租金。");
   assert.deepEqual([c.deposit, c.next, c.pending, c.excludedLead, c.toUtilities, c.toLease, c.firstBill, c.moveOut],
     ["押金", "下期列入", "待確認", "{n} 份租約有項目未列入此次帳單。", "前往電費登記", "查看租約", "{date} 起租・第一期", "{date} 退租"]);
   assert.deepEqual([c.rentPart, c.rentFormula, c.depositMonths, c.depositNote, c.roundNote, c.noReading, c.collapse],
@@ -72,7 +72,7 @@ test("R36-BILL-FULL (Q1–Q9): the frame's month totals NT$159,993; 下期列入
   assert.equal(v.rows[3].totalMinor, NT(15000));
   const html = page(), text = strip(html);
   assert.match(text, /12 月帳單尚未產生：5 份租約，應繳 NT\$159,993。/);
-  assert.match(text, /產生前請先核對。電費依上一期度數計算，破月依天數計算（月租 ÷ 30 × 天數）。/);
+  assert.match(text, /產生前請先核對。電費依上一期度數計算。第一個月只有選擇按日計算的租約，才依天數計算；退租當月依天數計算（月租 ÷ 30 × 天數），住到月底則收整月租金。/);
   assert.match(html, /<th scope="col">物件・租客<\/th><th scope="col">租金<\/th><th scope="col">電費<\/th><th scope="col">押金<\/th><th scope="col">其他<\/th><th scope="col">合計<\/th>/);
   assert.match(text, /1 份租約有項目未列入此次帳單。/);
   assert.match(text, /景興路套房 黃小姐：電費度數尚未登記，下期列入；網路費金額待確認。/);
@@ -168,7 +168,7 @@ test("full_bill_v1 lookup: ON only for a strict true; a failure or a missing org
   assert.equal(await fullBillEnabledForOrg(ORG, async () => { throw new Error("db down"); }), false);
   assert.equal(await fullBillEnabledForOrg(null, async () => true), false);
   const route = readFileSync("src/components/v3/m/money/bills-route.tsx", "utf8");
-  assert.ok(route.indexOf("fullBillEnabledForOrg(session.orgId)") < route.indexOf("readBillPreview(session, month)"), "the full page decides before the rent-only read");
+  assert.ok(route.indexOf("fullBillReadForOrg(session.orgId)") > -1 && route.indexOf("fullBillReadForOrg(session.orgId)") < route.indexOf("readBillPreview(session, month)"), "the full page decides before the rent-only read");
 });
 
 test("read: roles without stmt.generate are forbidden before any query; disabled or invalid gateway answers are a read failure", async () => {
@@ -327,6 +327,12 @@ test("MGT-169-AC7 S2c: mixed result renders only failed danger tags and retry se
   assert.match(strip(html), /狀態已變更，請重新整理。/);
   assert.match(strip(html), /此租約沒有指定帳單對象。/);
   assert.match(strip(html), /1 份已產生NT\$30,000NT\$1,280—NT\$1,500NT\$32,780/);
+  const sums = ["made", "left", "all"].map(key => strip(html.match(new RegExp(`<tr[^>]*data-sum="${key}".*?</tr>`))?.[0] ?? ""));
+  const both = initial.rows.slice(1).reduce((sum, row) => sum + Number(row.totalMinor), 0) / 100;
+  assert.match(sums[1], /^2 份未產生NT\$/);
+  assert.ok(sums[1].endsWith(`NT$${both.toLocaleString("en-US")}`), sums[1]);
+  assert.match(sums[2], /^合計 3 份NT\$/);
+  assert.ok(sums[2].endsWith(`NT$${(both + 32780).toLocaleString("en-US")}`), sums[2]);
   assert.equal((html.match(/class="btn pri"/g) ?? []).length, 1);
   assert.match(html, /data-testid="bills-generate"[^>]*>再試一次</);
   assert.doesNotMatch(html, /data-testid="bills-to-money"|>產生 12 月帳單</);

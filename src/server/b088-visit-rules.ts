@@ -125,7 +125,8 @@ export function timeLeadApplies(status: string): boolean {
 /** GS-02 (TEN-56-AC1): what the tenant typed on 新增報修, kept across a failed save (never stored, never in a URL). */
 export type RepairDraft = { repairCategory?: string; category: string; title: string; description: string; visit: string; slots: string[]; requestId: string };
 /** The 3.0 create action's state: null until a save fails; then the error key and the draft to show again. */
-export type RepairCreateState = null | { error: string; draft: RepairDraft; attempt: number };
+/** `sent`: the repair exists and the form still has photos to send (only a form that said `photos=1`). `lost`: no answer came. */
+export type RepairCreateState = null | { error: string; draft: RepairDraft; attempt: number; sent?: { id: string; href: string }; lost?: true };
 /** PLT-60: the LINE group draft a form was opened from, as createTicket takes it; nothing for every other form. */
 export function helperDraftInput(formData: FormData): { helperDraft?: string } {
   const value = formData.get("helperDraft");

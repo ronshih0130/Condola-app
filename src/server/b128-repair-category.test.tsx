@@ -153,7 +153,7 @@ function createBody(text: string) {
 }
 /** MGT-204-AC10: asked once in the tenant's half, right after the insert: did staff take this person off the lease meanwhile? */
 const STILL_TENANT = "SELECT app.is_lease_tenant($1) AS ok";
-function domainHarness(text: string, on = true, helperOpen = false, draftOpen = true, livesThere = true, stillTenant = true) {
+function domainHarness(text: string, on = true, helperOpen = false, draftOpen = true, livesThere = true, stillTenant = true, lived = true) {
   const statements: { sql: string; args: unknown[] }[] = [];
   let reads = 0, transactions = 0, asked = 0;
   const lease = { property_id: "property", unit_id: "unit", target_room_id: null, org_id: "org" };
@@ -168,7 +168,8 @@ function domainHarness(text: string, on = true, helperOpen = false, draftOpen = 
     assertCustomAuthorityOn: async () => {}, assertPerm: () => {}, assertCurrentArchiveCaller: async () => {},
     one: async (_c: unknown, sql: string, args: unknown[] = []) => sql.includes("helper_form_sent") ? (statements.push({ sql, args }), { open: draftOpen })
       : sql === "SELECT app.tenant_lives_there($1) AS ok" ? (asked++, assert.deepEqual(args, ["lease"]), { ok: livesThere })
-      : sql === STILL_TENANT ? (statements.push({ sql, args }), { ok: stillTenant }) : sql.includes("FROM leases") ? lease : { id: "ticket" },
+      : sql === STILL_TENANT ? (statements.push({ sql, args }), { ok: stillTenant })
+      : sql.includes("lp.role IN ('primary','co_tenant','occupant')") ? (assert.deepEqual(args, ["lease", "user"]), { lived }) : sql.includes("FROM leases") ? lease : { id: "ticket" },
     maybe: async () => ({ id: "contact" }), admitLeaseArchiveAncestry: async () => lease,
     nextTicketNumber: async () => 1001, requireOrgScope: () => "org", markTryout: async () => {},
     isUuid: (value: string) => /^[0-9a-f-]{36}$/.test(value),
@@ -223,7 +224,10 @@ test("a tenant who has moved out reports nothing new, on 2.0 and 3.0; staff are 
   for (const on of [true, false]) {
     const gone = domainHarness(head, on, true, true, false);
     await assert.rejects(gone.create(tenant, input), /errors\.repairMovedOut/);
-    assert.ok(!gone.statements.some(s => /INSERT INTO|helper_/.test(s.sql)), "nothing is written, and the open LINE draft stays as it is");
+    const never = domainHarness(head, on, true, true, false, true, false);
+    await assert.rejects(never.create(tenant, input), /errors\.repairNotLiving/, "a guarantor");
+    for (const h of [gone, never])
+      assert.ok(!h.statements.some(s => /INSERT INTO|helper_/.test(s.sql)), "nothing is written, and the open LINE draft stays as it is");
   }
   const staff = domainHarness(head, true, false, true, false);
   await staff.create({ ...tenant, kind: "staff" }, input);
@@ -271,6 +275,8 @@ test("TEN-56-AC11: migration is transactional, bounded, nullable and constrained
   const page = "src/app/t/repair/page.tsx";
   // Spec-Change: TEN-64-AC7 — a Brand 3.0 page opens the company of the lease it shows; the page is otherwise the one below.
   const added = ['import { openLeaseCompany } from "@/lib/lease-open";\n', '    if (!helper?.lease) openLeaseCompany(session, lease, "/t/repair");\n'];
+  // Spec-Change: PLT-55 / G4 — a LINE message about a repair on another of the tenant's leases opens that lease first, under brand_v3 only.
+  added.push('openRepairLease, ', '  if (scope?.state === "none" && !helper) await openRepairLease(current, asked.id);\n');
   for (const line of added) assert.equal(source(page).split(line).length, 2, line);
   assert.equal(added.reduce((text, line) => text.replace(line, ""), source(page)), execFileSync("git", ["show", `${BASE}:${page}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";')
     // Spec-Change: PLT-78-AC4 under brand_v3 only, a link from the LINE group opens the group's lease; the v2 page below is unchanged.

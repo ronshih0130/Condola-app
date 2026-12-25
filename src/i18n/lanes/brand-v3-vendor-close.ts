@@ -13,6 +13,8 @@ const copy = {
     note: "說明（選填）",
     closeLine: "送出就結案，租客會看到「已完成」。{company} 7 天內可以重開。",
     submit: "送出完工",
+    // MGT-206-AC6: on the job page, once this vendor's own report has closed it.
+    closedByReport: "已回報完工，本案已結案。",
     cancel: "取消",
     timeTitle: "約時間",
     callTenant: "打電話給租客",
@@ -26,6 +28,7 @@ const copy = {
     note: "Notes (optional)",
     closeLine: "Sending closes the work order and the tenant sees \"Completed\". {company} can reopen it within 7 days.",
     submit: "Send completion",
+    closedByReport: "You reported this work order as done. It is now closed.",
     cancel: "Cancel",
     timeTitle: "Set a time",
     callTenant: "Call the tenant",

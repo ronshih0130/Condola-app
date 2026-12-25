@@ -1,9 +1,11 @@
 "use client";
 
-import { createContext, useContext, useState } from "react";
+import { createContext, useCallback, useContext, useState } from "react";
 import Link from "@/components/link";
 import { PendingSubmit } from "./pending-submit";
 import { useT } from "./locale";
+import { TermsSentence, useShownTerms } from "./shown-terms";
+import { SHOWN_TERMS_FIELD, TERMS_CHANGED, type TermsChange, type TermsRefusal } from "@/lib/shown-terms";
 
 export type ConsentFieldControl = {
   required: boolean;
@@ -15,6 +17,8 @@ export type ConsentFieldControl = {
 export const ConsentFieldContext = createContext<ConsentFieldControl | null>(null);
 
 export function LegalConsentCheckbox({
+  shown,
+  changed,
   variant,
   checked,
   onChange,
@@ -27,6 +31,10 @@ export function LegalConsentCheckbox({
   errorKey,
   look,
 }: {
+  /** Checksums of the texts behind the two links; the form sends them back. Null only where the tick isn't sent by a form. */
+  shown: string | null;
+  /** The last submit saved nothing: this text is another one now, or the form didn't name it. */
+  changed?: TermsChange | "unknown";
   variant: "service" | "portal";
   checked?: boolean;
   onChange?: (checked: boolean) => void;
@@ -52,6 +60,7 @@ export function LegalConsentCheckbox({
   const message = errorKey || (variant === "portal" ? "i_portal_consent_error" : "i_signup_consent_error");
   return (
     <>
+      {shown === null ? null : <input type="hidden" name={SHOWN_TERMS_FIELD} value={shown} />}
       <label className={look ? "b4-ck" : "radio"} data-testid={labelTestId}>
         <input
           type="checkbox"
@@ -73,7 +82,9 @@ export function LegalConsentCheckbox({
           </Link>
         </span>
       </label>
-      {error ? (
+      {changed && !agreed ? (
+        <TermsSentence className={look ? "b4-err" : "alert bad"} loaded={changed === "unknown"}>{t(`i_terms_changed_${changed}`)}</TermsSentence>
+      ) : error ? (
         <p className={look ? "b4-err" : "hint"} data-testid={errorTestId}>
           {t(message)}
         </p>
@@ -83,6 +94,7 @@ export function LegalConsentCheckbox({
 }
 
 export function ConsentGateForm({
+  shown: served,
   action,
   variant,
   next,
@@ -91,7 +103,8 @@ export function ConsentGateForm({
   marker,
   look,
 }: {
-  action: (formData: FormData) => void | Promise<void>;
+  shown: string;
+  action: (formData: FormData) => Promise<TermsRefusal | void>;
   variant: "service" | "portal";
   next: string;
   error?: string;
@@ -105,10 +118,16 @@ export function ConsentGateForm({
   const [agreed, setAgreed] = useState(false);
   const [consentError, setConsentError] = useState(error === "consent");
   const errorKey = variant === "portal" ? "i_portal_consent_error" : "i_reconsent_error";
+  const untick = useCallback(() => {
+    setAgreed(false);
+    setConsentError(false);
+  }, []);
+  const terms = useShownTerms(served, untick);
   return (
     <form
+      ref={terms.ref}
       className={look ? "b4-form" : "card pad"}
-      action={action}
+      action={async (formData) => { await terms.send(() => action(formData)); }}
       data-testid="consent-gate"
       onSubmit={(event) => {
         if (agreed) return;
@@ -117,7 +136,7 @@ export function ConsentGateForm({
       }}
     >
       <h1 className={look ? "b4-h1" : undefined}>{t(titleKey)}</h1>
-      {error === "consent" && !look ? (
+      {error === "consent" && !look && !terms.refusal ? (
         <div className="alert bad" data-testid="consent-error">
           {t(errorKey)}
         </div>
@@ -125,6 +144,8 @@ export function ConsentGateForm({
       <input type="hidden" name="next" value={next} />
       {marker ? <input type="hidden" name="v" value={marker} /> : null}
       <LegalConsentCheckbox
+        shown={terms.shown}
+        changed={terms.refusal?.change ?? (error === TERMS_CHANGED || terms.reopened ? "unknown" : undefined)}
         variant={variant}
         checked={agreed}
         onChange={(value) => {

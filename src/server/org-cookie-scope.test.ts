@@ -7,10 +7,12 @@ import { RequestCookies, ResponseCookies } from "next/dist/server/web/spec-exten
 import { appendMutableCookies, MutableRequestCookiesAdapter } from "next/dist/server/web/spec-extension/adapters/request-cookies";
 import { NextResponse } from "next/server";
 import ts from "typescript";
+import * as joinCode from "./join-code";
 import * as names from "../lib/cookie-names";
 import * as auth from "./auth";
 import * as card from "./invite-accept-v3";
 import { coldStart } from "../../cold-start.mjs";
+import { staleForms } from "../../stale-form.mjs";
 import { cookie as lineCookieValue } from "./line/login-routes";
 import * as scope from "./org-scope";
 import * as origin from "./public-origin";
@@ -27,7 +29,7 @@ function environment(t: TestContext, value: string) {
 /** The deployed entry itself, around an app that answers with `response`. */
 async function deployed(response: Response): Promise<Response> {
   const source = readFileSync(new URL("../../custom-worker.mjs", import.meta.url), "utf8").replace(/^import .*;$/gm, "").replace("export default worker;", "worker;");
-  const worker = runInNewContext(source, { handler: { fetch: async () => response }, cjkFont: null, latinFont: null, coldStart, Request, console }) as
+  const worker = runInNewContext(source, { handler: { fetch: async () => response }, cjkFont: null, latinFont: null, coldStart, staleForms, Request, console }) as
     { fetch: (request: Request, env: Record<string, string | undefined>, ctx: unknown) => Promise<Response> };
   return worker.fetch(new Request("https://app.condola.app/"), { CONDOLA_ENV: process.env.CONDOLA_ENV }, { waitUntil: () => {} });
 }
@@ -57,10 +59,10 @@ async function submit(name: "actionAccept" | "actionAcceptInviteV3" | "actionSec
     "next/navigation": { redirect: (to: string) => { throw Object.assign(Error(to), { digest: "NEXT_REDIRECT" }); } },
     "@/lib/cookie-names": names, "./sign-out": entry, "./public-origin": origin, "./backup": names, "./org-scope": scope, "./portal-role": names,
     "./session": { readSession: async () => null }, "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => null },
-    "./invite-accept-v3": card, "./line/phone-return": { phoneAlias: /^$/ },
+    "./invite-accept-v3": card, "./join-code": joinCode, "./line/phone-return": { phoneAlias: /^$/ },
     "./joined-company": { staysAtStaffCompany: async (...args: unknown[]) => { asked.push(args); return state.stays === true; } },
     "./auth": { ...auth, describeInvite: async () => ({ kind: "owner", state: "ready" }),
-      describeInviteForPage: async () => ({ view: { kind: "owner", state: "ready" }, page: { brandV3: true } }),
+      describeInviteForPage: async () => ({ view: { kind: "owner", state: "ready" }, page: { brandV3: name !== "actionAccept" } }),
       acceptInvite: async () => state.accepted === false ? { ok: false, error: "auth", kind: "owner" }
         : { ok: true, token: "t", role: null, kind: "owner", destination: "/o/statements", orgId: joined },
       completeSecondFactor: async () => state.accepted === false ? { ok: false, error: "invalid" }

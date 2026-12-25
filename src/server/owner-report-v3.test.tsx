@@ -1,7 +1,7 @@
 import { listSuite } from "../../scripts/run-test-lists.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
 import React from "react";
@@ -18,18 +18,27 @@ import { ownerNetLedgerCopy } from "../i18n/owner-net-ledger";
 import { reportRepliesCopy } from "../i18n/owner-finance-replies";
 import { repliesPanelView } from "./owner-finance-replies-presentation";
 import { buildStatementPdf } from "./pdf-docs";
-import { buildSnapshot } from "./owner-net-ledger-rules";
+import { attributePaymentBig, buildSnapshot, paidPerLineBig } from "./owner-net-ledger-rules";
 import { ledgerPanelView } from "./owner-net-ledger-presentation";
 import * as copy from "../i18n/lanes/brand-v3";
+import * as correctStaff from "../i18n/lanes/brand-v3-expense-correct-staff";
+import * as taipowerWords from "../i18n/lanes/brand-v3-taipower";
+import * as leftWords from "../i18n/lanes/brand-v3-left-over";
+import * as leftNoteView from "../components/v3/m/left-over-note";
+import * as leftRules from "./report-left-over-rules";
 import * as format from "./format";
 import * as statementFormat from "./statement-format";
 import * as statementGroupsModule from "./statement-groups";
 import * as moneyCopy from "../i18n/lanes/brand-v3-money";
+import * as closeCopy from "../i18n/lanes/brand-v3-close";
+import * as money from "./money";
+import { monthLabel } from "../components/v3/m/month-close";
 import * as listFormat from "../components/v3/m/wide-list-format";
 import { ConfirmScreenshot } from "../components/v3/m/money/screenshot";
 import * as lateCopy from "../i18n/lanes/brand-v3-late-payment";
 import { MonthSwitch } from "../components/v3/month-switch";
 import * as privacy from "./privacy";
+import { LineJoinNotice } from "../components/line-join-notice";
 import { resolveStatements } from "./statement-current";
 import { firstReportLines } from "./owner-first-report-items";
 import type { Session } from "./types";
@@ -65,7 +74,10 @@ const link = { __esModule: true, default: "a" };
 const docMocks = { "@/components/brand": { BrandImage: () => <span data-testid="logo" /> }, "@/server/format": format, "@/server/statement-format": statementFormat,
   "@/components/v3/m/wide-list-format": listFormat, "@/server/statement-groups": statementGroupsModule };
 const document = compile(source("src/components/statement-document.tsx"), docMocks);
-const previewRows = { "@/components/statement-document": document, "@/server/statement-groups": statementGroupsModule };
+// Loaded this way, so that this file also runs, and fails in the tests of the list, on code from before it.
+const chargeRows = existsSync("src/server/report-charge-rows.ts") ? requireHere("./report-charge-rows") as typeof import("./report-charge-rows") : undefined;
+const previewRows = { "@/server/report-charge-rows": chargeRows, "@/components/statement-document": document, "@/server/statement-groups": statementGroupsModule, "@/server/report-left-over-rules": leftRules, "@/components/v3/m/left-over-note": leftNoteView, "@/server/format": format, "@/server/money": money,
+  "@/i18n/lanes/brand-v3-close": closeCopy, "@/components/v3/m/month-close": { monthLabel }, "@/server/owner-report-check": { previewEarlierReport: async () => null } };
 const pageHeader = compile(source("src/components/ui.tsx"), { "@/i18n/errors": {} });
 const pdf = { PdfDownloadButton: (props: Record<string, unknown>) => <button data-href={props.href}>{String(props.label)}</button> };
 const ledgerPanel = { OwnerNetLedgerPanel: ({ view }: { view: unknown }) => <div data-testid="ledger">{JSON.stringify(view)}</div> };
@@ -110,6 +122,18 @@ function model(overrides: Record<string, unknown> = {}) {
   return { ...loaded, reads };
 }
 
+test("PLT-81-AC4 the owner's report names the company just joined, only for the company that is open", async () => {
+  let open = "org";
+  const { OwnerJoinedNotice } = compile<{ OwnerJoinedNotice: () => Promise<React.ReactElement | null> }>(source("src/components/owner-joined-notice.tsx"), {
+    "next/headers": { cookies: async () => ({ get: (name: string) => name === "joined" ? { value: "org" } : undefined }) },
+    "@/lib/cookie-names": { joinedNoticeCookieName: () => "joined" }, "@/server/auth": { ownerPrivacy: async (id: string) => ({ name: `Firm ${id}` }) },
+    "@/server/session": { getSession: async () => ({ ...actor, orgId: open }) }, "./line-join-notice": { LineJoinNotice },
+  });
+  assert.match(renderToStaticMarkup((await OwnerJoinedNotice())!), /role="status"[^>]*>已加入Firm org/);
+  open = "other";
+  assert.equal(await OwnerJoinedNotice(), null);
+});
+
 test("O-RPT / OWN-27-AC4 / OWN-02: OFF list and detail preserve the pinned owner shell with the v1 PDF pin and identity", async () => {
   for (const locale of ["zh-TW", "en"] as const) for (const v2 of [false, true]) for (const rent of ["0", "1500000", "-100000"]) for (const empty of [false, true]) {
     const detail = empty ? null : { statement: { ...row, rent }, lines };
@@ -120,6 +144,7 @@ test("O-RPT / OWN-27-AC4 / OWN-02: OFF list and detail preserve the pinned owner
       "@/server/b017-custom-role-governance": statementGuard,
       "@/server/brand-v2": { brandV2EnabledForOrg: async () => v2 }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => false },
       "@/components/v3/o/report/page": { OwnerReportPage: () => assert.fail("OFF v3"), OwnerReportLoading: () => assert.fail("OFF loading") },
+      "@/components/owner-joined-notice": { OwnerJoinedNotice: () => assert.fail("OFF joined") },
       "@/server/queries": { listStatements: async () => empty ? [] : [{ ...row, rent }], statementDetail: async () => detail },
       "@/server/auth": { ownerPrivacy: async () => ({ showName: false }), tenantDisplayNames: async () => ["Private Tenant"] },
       "@/server/privacy": privacy, "@/components/pdf-download-button": pdf, "@/components/statement-document": document,
@@ -198,7 +223,7 @@ test("O-RPT / OWN-27-AC4 / OWN-02 / OWN-21: original document figures and lines,
     const { OwnerReportView } = ui();
     const html = renderToStaticMarkup(<OwnerReportView data={data} locale={locale} />);
     const Document = document.StatementDocument;
-    const expected = renderToStaticMarkup(<Document v2 t={i18n.makeT(locale)} locale={locale} row={row} lines={data.reports[0].lines} note={<p className="small">{i18n.makeT(locale)("i_actor")}</p>} />);
+    const expected = renderToStaticMarkup(<Document v2 headings t={i18n.makeT(locale)} locale={locale} row={row} lines={data.reports[0].lines} note={<p className="small">{i18n.makeT(locale)("i_actor")}</p>} />);
     for (const id of ["statement-opening", "statement-rent", "statement-fee", "statement-payouts", "statement-net", "statement-closing", "statement-formula", "statement-line", "statement-line-amount"]) {
       const matches = (text: string) => [...text.matchAll(new RegExp(`data-testid="${id}"[^>]*>(.*?)</(?:td|p)>`, "g"))].map(m => m[1]);
       assert.deepEqual(matches(html), matches(expected), id); assert.ok(matches(expected).length, id);
@@ -273,6 +298,7 @@ test("O-RPT: ON list resolves required searchParams and streams blank loading; d
     "@/server/b017-custom-role-governance": statementGuard,
     "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },
     "@/components/v3/o/report/page": { OwnerReportPage: (p: { month: string }) => <div data-month={p.month} />, OwnerReportLoading: () => <div aria-busy="true" /> },
+    "@/components/owner-joined-notice": { OwnerJoinedNotice: () => <p data-joined="" /> },
     "@/server/queries": { listStatements: async () => assert.fail("ON legacy list"), statementDetail: async (_s: Session, id: string) => id === "allowed" ? { statement: row, lines } : null },
     "next/navigation": { redirect: (url: string) => { throw new Error(`REDIRECT ${url}`); }, notFound: () => { throw new Error("404"); } },
     "@/server/auth": { ownerPrivacy: async () => assert.fail("read after redirect") }, "@/server/privacy": privacy,
@@ -284,6 +310,7 @@ test("O-RPT: ON list resolves required searchParams and streams blank loading; d
   const list = compile<Page>(source("src/app/o/statements/page.tsx"), mocks).default;
   const html = renderToStaticMarkup(await list({ searchParams: Promise.resolve({ month: "2026-07" }) }));
   assert.match(html, /data-month="2026-07"/);
+  assert.match(html, /<p data-joined=""><\/p><div data-month/); // PLT-81-AC4: the line about joining comes first.
   const detail = compile<Page>(source("src/app/o/statements/[id]/page.tsx"), mocks).default;
   await assert.rejects(detail({ params: Promise.resolve({ id: "allowed" }) }), /REDIRECT \/o\/statements\?month=2026-10/);
   await assert.rejects(detail({ params: Promise.resolve({ id: "foreign" }) }), /^Error: 404$/);
@@ -543,7 +570,7 @@ async function renderPreview(input: typeof row & { directRent: string }, locale:
     "@/server/queries": {statementRoster: async () => [{owner_id:ownerId,period_start:"2026-10-01"}]},
     "@/server/statement-preview": {statementPreview: async () => ({
       ...input, start:input.period_start, end:input.period_end, directRent:BigInt(input.directRent), payouts:BigInt(input.payouts),
-      fee:BigInt(input.fee), feeOffset:{assessed:BigInt(0),applied:BigInt(0),open:BigInt(0)}, rule:null, expenses:[], expenseTotal:BigInt(input.expenses), netInput:{prepayDraws:BigInt(prepay)}, propertyAmounts:[],payments,
+      fee:BigInt(input.fee), feeOffset:{assessed:BigInt(0),applied:BigInt(0),open:BigInt(0)}, rule:null, expenses:[], left:null, expenseTotal:BigInt(input.expenses), netInput:{prepayDraws:BigInt(prepay)}, propertyAmounts:[],payments,
     })},
   }).default;
   return renderToStaticMarkup(await Preview({searchParams:Promise.resolve({owner:ownerId,month:"2026-10"})}));
@@ -574,7 +601,8 @@ test("CALC-1b / MGT-60-AC3: preview, issued document, owner report, B014 and PDF
     assert.ok(ownerHtml.includes(payoutLabel));
     const preview = await renderPreview(directRow, locale);
     assert.ok(preview.includes(`<dt>${directLabel}</dt><dd>${fmt("10000")}</dd>`));
-    assert.ok(preview.includes(`<dt>${payoutLabel}</dt><dd>${fmt("5000")}</dd>`));
+    // Spec-Change: MGT-213-AC6 (2026-12-24) — what the company transferred is deducted, so it has a minus sign.
+    assert.ok(preview.includes(`<dt>${payoutLabel}</dt><dd>${fmt("-5000")}</dd>`));
     const pdfDoc = buildStatementPdf({...directRow,orgId:"org",ownerName:"Owner",periodStart:"2026-10-01",
       periodEnd:"2026-10-31",lines:[],addresses:[],audience:"owner"},locale,"gregorian",t);
     const pdfRows = pdfDoc.blocks.flatMap(block => block.kind === "rows" ? block.rows : []);
@@ -599,7 +627,8 @@ for (const locale of ["zh-TW", "en"] as const) {
       ? ["期初", "租金", "代收水電及其他費用", "屋主直收", "管理費", "代墊", "公司已匯給屋主", "應匯（期末）"]
       : ["Opening", "Rent", "Utilities and other charges", "Rent paid directly to the owner (shown only)",
         "Management fee", "Advances", "Recorded company-to-owner transfers", "Amount to transfer (closing balance)"];
-    const values = ["−NT$2", "NT$300", "NT$170", "NT$77", "NT$60", "NT$340", "−NT$3", "NT$71"];
+    // Spec-Change: MGT-213-AC6 (2026-12-24) — the fee and the costs have a minus sign, a transfer that came back has none.
+    const values = ["−NT$2", "NT$300", "NT$170", "NT$77", "−NT$60", "−NT$340", "NT$3", "NT$71"];
     const expected = labels.map((label,i) => [label,values[i]]);
     const current = { ...row, opening:"-200", rent:"30000", other:"17000", directRent:"7700", fee:"6000",
       expenses:"34000", payouts:"-300", closing:"7100", calculationPolicy:"calc-s3-v1" };
@@ -638,7 +667,7 @@ for (const locale of ["zh-TW", "en"] as const) {
     const sep = locale === "zh-TW" ? "：" : ": ";
     assert.deepEqual(history[3],expected.map(pair=>pair.join(sep)));
     assert.deepEqual(history[2],expected.filter(([label])=>label!==labels[2])
-      .map(([label,value])=>label+sep+(label===labels[7] ? "NT$1" : label===labels[5] ? "NT$240" : value)));
+      .map(([label,value])=>label+sep+(label===labels[7] ? "NT$1" : label===labels[5] ? "−NT$240" : value)));
     const legacy = ownerNetLedgerCopy(locale);
     for (const old of history.slice(0,2)) {
       assert.ok(old[2].startsWith(legacy.lines.direct_rent+sep));
@@ -738,7 +767,7 @@ test("MGT-27 / D8: manager pins the displayed version and refuses mixed ledger o
   let mismatch = "";
   const { default: Page } = compile<{ default: (props: unknown) => Promise<React.ReactNode> }>(
     source("src/app/m/statements/[id]/page.tsx"), {
-      "@/components/link": link, "next/navigation": { notFound: () => assert.fail("unexpected 404") },
+      ...leftMocks, "@/server/perms": { can: () => true }, "@/components/link": link, "next/navigation": { notFound: () => assert.fail("unexpected 404") },
       "@/components/statement-changed-chip": { StatementChangedChip }, "@/components/once-submit": { OnceSubmit: () => null },
       "@/components/ui": pageHeader,
       "@/components/statement-document": document, "@/components/pdf-download-button": pdf,
@@ -811,7 +840,17 @@ test("MGT-27 / OWN-02: PDF GET accepts a current pin or no pin, rejects stale an
 
 const unavailableRow = { id: "legacy", owner_id: "other", owner_name: "Legacy", period_start: row.period_start,
   period_end: row.period_end, status: "issued", currency: "USD", unavailable: true };
+/** MGT-198-AC5/AC8i: what the report list marks. */
+let marks: import("./statement-corrections").ReportMarks = { settle: [], open: {} }, marksFail = false;
+/** MGT-228: what the month's reports and one report couldn't deduct. */
+const nothingLeft: leftRules.MonthLeft = [{ statementId: row.id, ownerId: "o", currency: "TWD", left: "0" }];
+let monthLeft: leftRules.MonthLeft | "unreadable" = nothingLeft, reportLeft: leftRules.StoredReport | null | "unreadable" = null;
+const leftMocks = { "@/i18n/lanes/brand-v3-left-over": leftWords, "@/components/v3/m/left-over-note": leftNoteView, "@/server/report-left-over-rules": leftRules,
+  "@/server/report-left-over": { readMonthLeft: async () => monthLeft, readReportLeft: async () => reportLeft } };
 const listMocks = {
+  ...leftMocks, "@/server/perms": { can: () => true },
+  "@/i18n/lanes/brand-v3-taipower": taipowerWords, "@/i18n/lanes/brand-v3-expense-correct-staff": correctStaff,
+  "@/server/statement-corrections": { ownerReportMarks: async () => { if (marksFail) throw Error("Synthetic"); return marks; } }, "@/server/sandbox-data": { displaySampleName: (name: string) => name },
   "@/i18n/lanes/brand-v3-owner-fee": ownerFee,
   "@/components/link": link, "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/server/statement-format": statementFormat,
   "@/components/statement-changed-chip": { StatementChangedChip }, "@/components/once-submit": { OnceSubmit: () => null },
@@ -824,13 +863,14 @@ const listMocks = {
 };
 type StatementPage = { default: (props: unknown) => Promise<React.ReactNode> };
 
-async function renderManagerRoster(roster: unknown[], locale: i18n.Locale = actor.locale, generate = false, v3 = false, expense = false, unreported: unknown[] | null = []) {
+async function renderManagerRoster(roster: unknown[], locale: i18n.Locale = actor.locale, generate = false, v3 = false, expense = false, unreported: unknown[] | null = [], blocked: unknown[] = []) {
   const Page = compile<StatementPage>(source("src/app/m/statements/page.tsx"), {
     "@/i18n/lanes/brand-v3-unreported": unreportedWords, "@/server/unreported-items": { listUnreportedItems: async () => unreported ?? Promise.reject(new Error("synthetic")) },
     "@/server/errors": { logServerError: () => {} },
     ...listMocks, "@/components/management-empty-state": {}, "@/server/owner-transfers": {}, "@/i18n/owner-transfer": {},
     "@/components/dialogs": { StatementForm: () => null }, "@/components/rf": compile(source("src/components/rf.tsx"), {}),
-    "@/server/auth-actions": {}, "@/server/actions": {}, "@/server/money": {},
+    "@/server/auth-actions": {}, "@/server/actions": {}, "@/server/money": money,
+    "@/i18n/lanes/brand-v3-close": closeCopy, "@/components/v3/m/month-close": { monthLabel }, "@/server/owner-report-check": { blockedReports: async () => v3 ? blocked : assert.fail("only under 3.0") },
     "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "manager", locale }) },
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
     "@/server/perms": { can: (_s: Session, permission: string) => (generate && permission === "stmt.generate") || (expense && permission === "exp.add"), rolesFor: () => [] },
@@ -849,12 +889,50 @@ test("V1B-R3 / MGT-27: manager roster keeps good money and links a refused row t
   assert.match(good, /NT\$15,000/);
 });
 
+test("MGT-182-AC10: on 屋主報表 a report nobody can make says why, without a button; the others keep theirs", async () => {
+  const pending = { ...row, id: null, generated: false }, year = money.taipeiToday().slice(0, 4);
+  const rows = [{ ...pending, owner_id: "o1", owner_name: "王屋主", period_start: `${year}-10-01` }, { ...pending, owner_id: "o2", owner_name: "林屋主", period_start: `${year}-10-01` }];
+  const [stopped, other] = (await renderManagerRoster(rows, "zh-TW", true, true, false, [], [{ ownerId: "o1", currency: row.currency, before: `${year}-09` }])).split("<tbody>")[1].split("</tr>");
+  assert.match(stopped, /9 月報表目前無法更正，因此 10 月報表也無法製作。請聯絡租多啦。/);
+  assert.doesNotMatch(stopped, /<a |<button/);
+  assert.match(other, /預覽/);
+  assert.doesNotMatch(other, /無法更正/);
+});
+
 test("MGT-193-AC5: under 3.0 屋主報表 has the 支出紀錄 link and no second expense form; v2 is unchanged", async () => {
   const v3 = await renderManagerRoster([row], "zh-TW", true, true, true);
   assert.match(v3, /href="\/m\/expenses"[^>]*data-testid="open-expenses"/);
   assert.doesNotMatch(v3, /data-testid="expense-form"|範例檔名|name="receipt"/);
   const v2 = await renderManagerRoster([row], "zh-TW", true, false, true);
   assert.match(v2, /data-testid="open-expenses"/); assert.match(v2, /data-testid="expense-form"/);
+});
+
+test("MGT-198-AC5, AC8i: the list marks what a report couldn't deduct and what staff settle themselves; 2.0 shows neither", async () => {
+  marks = { settle: [{ expenseId: "e1", owner: "Former owner", property: "Synthetic", currency: "TWD", amount: "-700000" }, { expenseId: "e2", owner: "Other owner", property: "Synthetic", currency: "TWD", amount: "5000" }], open: {} };
+  monthLeft = [{ statementId: row.id, ownerId: "o", currency: "TWD", left: "200000" }];
+  try {
+    const html = await renderManagerRoster([row], "zh-TW", true, true, true);
+    assert.match(html, /href="\/m\/expenses\/e1">Former owner · Synthetic <span class="chip warn">待退還 NT\$7,000</);
+    assert.match(html, /待向屋主收取 NT\$50</);
+    assert.match(html, /data-testid="statement-open">尚有 NT\$2,000 未扣</);
+    // MGT-228-AC11: what can't be read says so on the rows, and the page stays.
+    monthLeft = "unreadable";
+    assert.match(await renderManagerRoster([row], "zh-TW", true, true, true), /data-testid="statement-open">目前無法顯示未扣的金額，請稍後再試一次。</);
+    monthLeft = [{ statementId: row.id, ownerId: "o", currency: "TWD", left: "older" }];
+    assert.match(await renderManagerRoster([row], "zh-TW", true, true, true), /data-testid="statement-open">這份報表是舊版，未保存扣款明細，因此無法顯示未扣的金額。</);
+    monthLeft = [];
+    assert.match(await renderManagerRoster([row], "zh-TW", true, true, true), /data-testid="statement-open">目前無法顯示/, "the read didn't give this report back");
+    monthLeft = nothingLeft;
+    assert.doesNotMatch(await renderManagerRoster([row], "zh-TW", true, true, true), /statement-open/);
+    marksFail = true;
+    const failed = await renderManagerRoster([row], "zh-TW", true, true, true);
+    assert.match(failed, /<p class="bd" role="alert">[^<]+<\/p>/, "what staff settle themselves can't be read: it says so in its place");
+    assert.ok(failed.includes(`/m/statements/${row.id}`), "and the list is still there");
+    marksFail = false;
+    const reader = await renderManagerRoster([row], "zh-TW", false, true, false);
+    assert.ok(reader.includes("待退還") && !reader.includes("/m/expenses/e1"), "no link without 支出");
+    assert.doesNotMatch(await renderManagerRoster([row], "zh-TW", true, false, true), /待退還|未扣/);
+  } finally { marks = { settle: [], open: {} }; marksFail = false; monthLeft = nothingLeft; }
 });
 
 test("MGT-200-AC8: the line stands above the list under 3.0 while an item is in no report, and is gone without one", async () => {
@@ -893,7 +971,7 @@ test("V1B-R5 / MGT-27: R1-STMT marks only issued corrections in a mixed roster",
 
 test("V1B-R3 / OWN-02: both owner lists keep the readable currency and refuse the incomplete one", async () => {
   const Page = compile<StatementPage>(source("src/app/o/statements/page.tsx"), {
-    ...listMocks, "@/components/v3/o/report/page": {},
+    ...listMocks, "@/components/v3/o/report/page": {}, "@/components/owner-joined-notice": {},
   }).default;
   const legacy = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({}) }));
   assert.ok(legacy.includes(copy.brandV3OwnerStateCopy(actor.locale).error));
@@ -959,12 +1037,13 @@ const groupsOf = (html: string) => [...html.matchAll(/<table[^>]*data-testid="st
 test("MGT-213-AC1/AC2: the preview shows the finished report's groups, rows and amounts, and no stored code", async () => {
   const owner = "00000000-0000-4000-8000-000000000011", figures = { ...row, opening: "0", rent: "1500000", other: "30000", fee: "150000", expenses: "250000", payouts: "0", closing: "1130000", calculationPolicy: "calc-s3-v1" };
   const line = { id: "l1", charge_type: "rent", description: "rent", quantity: "1", unit_amount_minor: "1200000", amount_minor: "1200000", service_period: null };
-  const allocation = { id: "a1", lines: [line], residual: big(0), attributed: { rent: big(1200000), utility: big(0), deposit: big(2400000), other: big(0) } };
+  const allocation = { id: "a1", amount_minor: "1200000", prior_minor: "0", lines: [line], residual: big(0), attributed: { rent: big(1200000), utility: big(0), deposit: big(2400000), other: big(0) } };
+  // Spec-Change: MGT-213-AC6 (2026-12-24) — the fee and the costs have a minus sign.
   const expected = {
-    "zh-TW": [["租金", "乙物件｜NT$3,000", "測試物件｜NT$12,000"], ["代收水電及其他費用", "電費｜NT$300"], ["管理費", "已確認租金的 10%｜NT$1,500"],
-      ["代墊", `${i18n.makeT("zh-TW")("i_exp_cat_cleaning")}｜10/5｜NT$500`, "更換水龍頭｜10/20｜NT$2,000"]],
-    en: [["Rent", "乙物件｜NT$3,000", "測試物件｜NT$12,000"], ["Utilities and other charges", "Electricity｜NT$300"], ["Management fee", "10% of confirmed rent｜NT$1,500"],
-      ["Advances", `${i18n.makeT("en")("i_exp_cat_cleaning")}｜10/5｜NT$500`, "更換水龍頭｜10/20｜NT$2,000"]],
+    "zh-TW": [["租金", "乙物件｜NT$3,000", "測試物件｜NT$12,000"], ["代收水電及其他費用", "電費｜NT$300"], ["管理費", "已確認租金的 10%｜−NT$1,500"],
+      ["代墊", `${i18n.makeT("zh-TW")("i_exp_cat_cleaning")}｜10/5｜−NT$500`, "更換水龍頭｜10/20｜−NT$2,000"]],
+    en: [["Rent", "乙物件｜NT$3,000", "測試物件｜NT$12,000"], ["Utilities and other charges", "Electricity｜NT$300"], ["Management fee", "10% of confirmed rent｜−NT$1,500"],
+      ["Advances", `${i18n.makeT("en")("i_exp_cat_cleaning")}｜10/5｜−NT$500`, "更換水龍頭｜10/20｜−NT$2,000"]],
   };
   for (const locale of ["zh-TW", "en"] as const) {
     const preview = renderToStaticMarkup(await compile<StatementPage>(source("src/app/m/statements/preview/page.tsx"), {
@@ -972,7 +1051,7 @@ test("MGT-213-AC1/AC2: the preview shows the finished report's groups, rows and 
       "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "admin", locale }) }, "@/server/perms": { can: () => true },
       "@/components/dialogs": { PreviewGenerateForm: () => null },
       "@/server/queries": { statementRoster: async () => [{ ...row, id: null, owner_id: owner, owner_name: "王屋主", generated: false }] },
-      "@/server/statement-preview": { statementPreview: async () => ({ ...figures, ...calculated, start: row.period_start, end: row.period_end, expenseTotal: big(250000), netInput: { prepayDraws: "0" },
+      "@/server/statement-preview": { statementPreview: async () => ({ ...figures, ...calculated, left: null, start: row.period_start, end: row.period_end, expenseTotal: big(250000), netInput: { prepayDraws: "0" },
         payments: [{ id: "x1", is_deposit: false, unallocated: big(0), allocations: [allocation] }] }) },
     }).default({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
     // What issuing stores, read back in any order.
@@ -994,16 +1073,134 @@ test("MGT-213-AC1/AC2: the preview shows the finished report's groups, rows and 
   }
 });
 
+// Words: hub partner-walk-words-1224.md, part 5.
+const chargeLine = (id: string, charge_type: string, amount_minor: string, service_period: string | null, description = charge_type) =>
+  ({ id, charge_type, description, quantity: "1", unit_amount_minor: amount_minor, amount_minor, service_period });
+const paidFor = (id: string, invoice_id: string, amount: number, prior: number, lines: ReturnType<typeof chargeLine>[], attributed: Partial<Record<"rent" | "utility" | "deposit" | "other", number>>, is_deposit = false,
+  // The second payment comes a day after the first.
+  paid_on = /[2b]$/.test(id) ? "2026-10-06" : "2026-10-05") => ({
+  id: `p-${id}`, is_deposit, paid_on, unallocated: big(0), allocations: [{ id, invoice_id, amount_minor: String(amount), prior_minor: String(prior), lines, residual: big(0),
+    attributed: { rent: big(attributed.rent ?? 0), utility: big(attributed.utility ?? 0), deposit: big(attributed.deposit ?? 0), other: big(attributed.other ?? 0) } }] });
+const january = "[2027-01-01,2027-02-01)", december = "[2026-12-01,2027-01-01)";
+const homes = { full: { place: "南京套房 201", month: "2027-01" }, part: { place: "民生東路 3F", month: "2027-01" }, moveIn: { place: "南京套房 202", month: "2027-01" } };
+
+test("owner report, the staff's list of recorded charges: each line names its home, and a partly paid bill shows what was received with the bill under it", async () => {
+  const owner = "00000000-0000-4000-8000-000000000011";
+  const payments = [
+    paidFor("a1", "full", 2300000, 0, [chargeLine("l1", "rent", "2100000", january), chargeLine("l2", "utility", "200000", december, "電費 12/1–12/31")], { rent: 2100000, utility: 200000 }),
+    paidFor("a2", "part", 2000000, 0, [chargeLine("l3", "rent", "3600000", january), chargeLine("l4", "add_on", "100000", null, "停車費")], { rent: 2000000 }),
+  ];
+  const expected = {
+    "zh-TW": [["南京套房 201・1 月租金", "NT$21,000", ""], ["南京套房 201・12 月電費", "NT$2,000", ""], ["民生東路 3F・1 月租金", "NT$20,000", "帳單 NT$36,000"]],
+    en: [["南京套房 201 · January rent", "NT$21,000", ""], ["南京套房 201 · December electricity", "NT$2,000", ""], ["民生東路 3F · January rent", "NT$20,000", "Bill NT$36,000"]],
+  };
+  const figures = { ...row, opening: "0", rent: "4100000", other: "200000", fee: "0", expenses: "0", payouts: "0", closing: "4300000", calculationPolicy: "calc-s3-v1" };
+  for (const locale of ["zh-TW", "en"] as const) {
+    const html = renderToStaticMarkup(await compile<StatementPage>(source("src/app/m/statements/preview/page.tsx"), {
+      ...listMocks, "@/i18n/billing-preview": billingPreview, ...previewRows, "next/navigation": { redirect: () => assert.fail("unrelated redirect") }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
+      "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "admin", locale }) }, "@/server/perms": { can: () => true },
+      "@/components/dialogs": { PreviewGenerateForm: () => null }, "@/server/queries": { statementRoster: async () => [{ ...row, id: null, owner_id: owner, owner_name: "王屋主", generated: false }] },
+      "@/server/statement-preview": { statementPreview: async () => ({ ...figures, ...calculated, expenses: [], left: null, homes, start: "2026-10-01", end: "2026-10-31", expenseTotal: big(0), netInput: { prepayDraws: "0" }, payments }) },
+    }).default({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
+    const list = html.slice(html.indexOf(`<h3>${billingPreview.billingPreviewCopy(locale).partial}</h3>`));
+    const rows = [...list.matchAll(/<tr><td>(.*?)<div class="small muted">.*?<\/div><\/td><td class="num"><div class="small muted">.*?<\/div>(.*?)(?:<div class="small muted"><span class="v3-finance-value">(.*?)<\/span><\/div>)?<\/td><\/tr>/g)].map(([, name, amount, under]) => [name, amount, under ?? ""]);
+    assert.deepEqual(rows, expected[locale]);
+    // The list adds up to the rent and the electricity above it.
+    assert.equal(rows.reduce((sum, [, amount]) => sum + Number(amount.replace(/\D/g, "")), 0), 43000);
+  }
+});
+
+test("owner report, the staff's list: later payments, a deposit, credits and unknown homes", () => {
+  assert.ok(chargeRows, "the staff's list names no home and shows whole bills");
+  const list = (payments: unknown[], of: typeof homes | null = homes) => chargeRows.reportChargeRows(payments as Parameters<NonNullable<typeof chargeRows>["reportChargeRows"]>[0], of, "zh-TW")
+    .map(({ name, received, bill }) => [name, Number(received), bill === null ? null : Number(bill)]);
+  const both = [chargeLine("l1", "rent", "3600000", january), chargeLine("l2", "utility", "300000", december)];
+  // The rest of the rent and the electricity come in a second payment.
+  assert.deepEqual(list([paidFor("a", "part", 2000000, 0, both, {}), paidFor("b", "part", 1900000, 2000000, both, {})]),
+    [["民生東路 3F・1 月租金", 2000000, 3600000], ["民生東路 3F・1 月租金", 1600000, 3600000], ["民生東路 3F・12 月電費", 300000, null]]);
+  const moveIn = [chargeLine("l1", "rent", "1200000", null, "rent"), chargeLine("l2", "deposit", "2400000", null, "deposit")];
+  assert.deepEqual(list([paidFor("a", "moveIn", 2400000, 0, moveIn, {}, true), paidFor("b", "moveIn", 1200000, 0, moveIn, {})]),
+    [["南京套房 202・押金", 2400000, null], ["南京套房 202・1 月租金", 1200000, null]]);
+  // A credit against electricity lowers what the electricity asks. A bill paid at once keeps its lines as they were made.
+  const credited = [...both, chargeLine("l3", "credit", "-100000", null, "沖銷電費 11 月")];
+  assert.deepEqual(list([paidFor("a", "full", 3700000, 0, credited, {})]).map(([, received]) => received), [3600000, 100000]);
+  assert.deepEqual(list([paidFor("a", "full", 3800000, 0, credited, {})]), [["南京套房 201・1 月租金", 3600000, null], ["南京套房 201・12 月電費", 300000, null], ["南京套房 201・沖銷電費 11 月", -100000, null]]);
+  // Electricity without its own dates has no month: the bill's month is another one. Two months of use are both named.
+  assert.deepEqual(list([paidFor("a", "full", 300000, 0, [chargeLine("l", "utility", "300000", null)], {})]), [["南京套房 201・電費", 300000, null]]);
+  assert.deepEqual(list([paidFor("a", "full", 300000, 0, [chargeLine("l", "utility", "300000", "[2026-10-05,2026-12-05)")], {})]), [["南京套房 201・10–12 月電費", 300000, null]]);
+  assert.deepEqual(list([paidFor("a", "gone", 300000, 0, [chargeLine("l", "rent", "300000", january)], {})], null), [["1 月租金", 300000, null]]);
+});
+
+test("owner report, the staff's list: by the day of the payment, then home, bill, line and id, whatever order the calculation has", () => {
+  assert.ok(chargeRows, "the staff's list names no home and shows whole bills");
+  const of = { ten: { place: "南京套房 10F", month: "2027-01" }, two: { place: "南京套房 2F", month: "2027-01" }, before: { place: "南京套房 2F", month: "2026-12" } };
+  const rent = (id: string) => chargeLine(id, "rent", "100000", null), parking = chargeLine("l2", "add_on", "20000", null, "停車費");
+  const pay = (id: string, bill: string, day: string, lines = [rent("l1")]) => paidFor(id, bill, lines.reduce((sum, line) => sum + Number(line.amount_minor), 0), 0, lines, {}, false, day);
+  const sorted = [pay("9", "ten", "2026-10-03"), pay("8", "before", "2026-10-05"), pay("7", "two", "2026-10-05", [rent("l1"), parking]), pay("1", "ten", "2026-10-05"), pay("2", "ten", "2026-10-05"), pay("0", "two", "2026-10-20")];
+  const keys = ["9:l1", "8:l1", "7:l1", "7:l2", "1:l1", "2:l1", "0:l1"];
+  // The calculation returns them by id. Any order gives the same list, and the calculation keeps its own.
+  const byId = [...sorted].sort((a, b) => a.id < b.id ? -1 : 1), kept = structuredClone(byId);
+  for (const payments of [byId, [...byId].reverse(), sorted]) assert.deepEqual(
+    chargeRows.reportChargeRows(payments as unknown as Parameters<NonNullable<typeof chargeRows>["reportChargeRows"]>[0], of, "zh-TW").map(line => line.key), keys);
+  assert.deepEqual(byId, kept);
+});
+
+test("the staff's list follows the calculation: per kind of charge, its amounts are the calculation's", () => {
+  const kinds = ["rent", "add_on", "late_fee", "one_off", "maintenance", "utility", "deposit", "adjustment", "credit"];
+  let seed = 12241;
+  const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  for (let turn = 0; turn < 3000; turn++) {
+    const lines = Array.from({ length: 1 + next(6) }, () => { const charge_type = kinds[next(kinds.length)]; const credit = charge_type === "credit";
+      return { charge_type, amount_minor: big(credit ? -next(500) : charge_type === "adjustment" ? next(400) - 200 : next(1000)), description: credit && next(2) ? "沖銷電費" : "x" }; });
+    const paid = big(next(4000)), each = paidPerLineBig(lines, paid), whole = attributePaymentBig(lines, paid);
+    const sum = (match: (type: string) => boolean) => each.reduce((total, line, n) => match(lines[n].charge_type) ? total + line.paid : total, big(0));
+    assert.deepEqual({ rent: sum(type => type === "rent"), utility: sum(type => type === "utility"), deposit: sum(type => type === "deposit"),
+      other: sum(type => !["rent", "utility", "deposit"].includes(type)) }, whole);
+  }
+});
+
+test("MGT-213-AC6: from top to bottom the shown amounts add up to 應匯, on the preview, the report and its PDF, and a deduction isn't red", async () => {
+  // Fee and costs; a cost and a transfer that come back; a report that ends below zero; nothing at all.
+  const cases = [{ opening: "20000", rent: "1500000", other: "30000", fee: "150000", expenses: "250000", payouts: "100000" }, { opening: "-20000", rent: "300000", other: "0", fee: "30000", expenses: "-9000", payouts: "-1000" },
+    { opening: "0", rent: "0", other: "0", fee: "0", expenses: "77000", payouts: "0" }, { opening: "0", rent: "0", other: "0", fee: "0", expenses: "0", payouts: "0" }];
+  const shown = (text: string) => { const plain = text.replace(/<[^>]+>/g, "").replaceAll(",", ""); assert.match(plain, /^−?NT\$\d+$/); return Number(plain.replace("−", "-").replace("NT$", "")); };
+  const minus = (value: string) => Number(value) > 0 ? "−" : "";
+  for (const figures of cases) for (const locale of ["zh-TW", "en"] as const) for (const calculationPolicy of ["calc-s3-v1", "calc-s1-v1", null]) {
+    const t = i18n.makeT(locale), s3 = calculationPolicy === "calc-s3-v1";
+    const closing = String(Number(figures.opening) + Number(figures.rent) + Number(figures.other) - Number(figures.fee) - Number(figures.expenses) - Number(figures.payouts));
+    const report = { ...row, ...figures, closing, directRent: "70000", calculationPolicy };
+    const lines = [{ line_type: "management_fee", description: "fee", amount: figures.fee }, { line_type: "expense", description: "Heater", amount: figures.expenses }];
+    // These don't count: rent paid directly to the owner, and, in the older calculations, the subtotal of the month.
+    const skip = [t("i_stmt_direct_rent"), t("i_net_owner"), t("owner_owes")];
+    const adds = (rows: string[][], where: string) => { const counted = rows.filter(([label]) => !skip.includes(label)); assert.ok(counted.length >= 6, where);
+      assert.equal(counted.slice(0, -1).reduce((sum, [, amount]) => sum + shown(amount), 0), shown(counted.at(-1)![1]), `${where} ${calculationPolicy}`); };
+    const html = renderToStaticMarkup(<document.StatementDocument v2 headings t={t} locale={locale} row={report} lines={lines} />);
+    adds(tableRows(html), "report");
+    if (s3) adds([...(await renderPreview(report, locale)).matchAll(/<dt>(.*?)<\/dt><dd>(.*?)<\/dd>/g)].map(m => m.slice(1)), "preview");
+    const pdf = buildStatementPdf({ ...report, orgId: "org", ownerName: "Owner", headings: true, audience: "owner", periodStart: row.period_start, periodEnd: row.period_end, addresses: [],
+      lines: lines.map(({ line_type, ...item }) => ({ lineType: line_type, ...item })) }, locale, "gregorian", t);
+    const [sum, ...groups] = pdf.blocks.flatMap(block => block.kind === "rows" ? [block.rows.map(item => [item.label, item.value])] : []);
+    adds(sum, "PDF");
+    // The rows below have the sign of their line above.
+    const under = groupsOf(html).map(([, ...rows]) => rows.map(text => text.split("｜").at(-1)!)).flat();
+    assert.deepEqual(under, groups.flat().map(([, amount]) => amount));
+    if (Number(figures.expenses)) assert.equal(under.at(-1), `${minus(figures.expenses)}NT$${Math.abs(Number(figures.expenses) / 100).toLocaleString("en-US")}`);
+    const reds = [...html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].filter(([, cells]) => cells.includes('class="amount-neg"')).map(([, cells]) => cells.match(/<td>(.*?)<\/td>/)![1].replace(/<[^>]+>/g, ""));
+    for (const label of reds) assert.ok(![t("i_fee"), t("i_stmt_advances"), t("i_payouts"), "fee", "Heater"].includes(label), label);
+  }
+});
+
 test("MGT-213-AC5: when less than the full fee was deducted, down to 0, the reason stands under the fee's row on the preview, the report and its PDF", async () => {
   const owner = "00000000-0000-4000-8000-000000000011";
   const sentences = { "zh-TW": "管理費以這份報表中公司收到的租金為上限，因此扣除的金額較少。",
     en: "The management fee is limited to the rent the company received in this report, so less was deducted." };
+  const heater = { expenseId: "e1", property: "測試物件", unit: "A", name: "Heater", date: "2026-10-12", bill: false, utility: false, total: "6000", deducted: "4000", left: "2000" }, money = (minor: number) => format.moneyLabel(String(minor), "TWD", "zh-TW");
   const percent = { ...calculated.rule!, kind: "percent", percent_bp: 1000 }, fixed = { ...percent, kind: "fixed", percent_bp: null };
   const cases = [{ rule: percent, assessed: 150000, applied: 60000 }, { rule: percent, assessed: 150000, applied: 0 },
     { rule: fixed, assessed: 98700, applied: 60000 }, { rule: fixed, assessed: 98700, applied: 0 }, { rule: fixed, assessed: 98700, applied: 98700 }];
   for (const locale of ["zh-TW", "en"] as const) for (const { rule, assessed, applied } of cases) {
     const fee = i18n.makeT(locale)("i_fee"), copyOf = ownerFee.ownerFeeCopy(locale), label = rule === fixed ? copyOf.fixed : copyOf.ofRent.replace("{n}", "10");
-    const limited = applied < assessed, amount = `NT$${applied / 100}`;
+    const limited = applied < assessed, amount = `${applied ? "−" : ""}NT$${applied / 100}`; // Spec-Change: MGT-213-AC6 — with its minus sign
     const calc = { ...calculated, propertyAmounts: [{ ...calculated.propertyAmounts[1], rent: big(applied) }], expenses: [], fee: big(applied), rule,
       feeOffset: { assessed: big(assessed), applied: big(applied), open: big(assessed - applied) } };
     const figures = { ...row, opening: "0", rent: String(applied), other: "0", fee: String(applied), expenses: "0", payouts: "0", closing: "0", calculationPolicy: "calc-s3-v1" };
@@ -1012,12 +1209,19 @@ test("MGT-213-AC5: when less than the full fee was deducted, down to 0, the reas
       "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "admin", locale }) }, "@/server/perms": { can: () => true },
       "@/components/dialogs": { PreviewGenerateForm: () => null },
       "@/server/queries": { statementRoster: async () => [{ ...row, id: null, owner_id: owner, owner_name: "王屋主", generated: false }] },
-      "@/server/statement-preview": { statementPreview: async () => ({ ...figures, ...calc, start: row.period_start, end: row.period_end, expenseTotal: big(0), netInput: { prepayDraws: "0" }, payments: [] }) },
+      "@/server/statement-preview": { statementPreview: async () => ({ ...figures, ...calc, left: limited ? { lines: [{ ...heater, expenseId: null, total: String(assessed), deducted: String(applied), left: String(assessed - applied) }, heater], rent: big(0) } : { lines: [], rent: big(0) }, start: row.period_start, end: row.period_end, expenseTotal: big(0), netInput: { prepayDraws: "0" }, payments: [] }) },
     }).default({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
     const stored = statementGroupsModule.statementLines(calc).map(({ line_type, description, amount: minor, date }) => ({ line_type, description, amount: minor, date }));
     const report = { ...figures, feeKind: rule.kind, feePercentBp: rule.percent_bp?.toString() ?? null, feeLimited: limited };
     const finished = renderToStaticMarkup(<document.StatementDocument v2 headings t={i18n.makeT(locale)} locale={locale} row={report} lines={stored} />);
     const under = limited ? `<p class="small muted" data-testid="statement-line-under">${sentences[locale]}</p>` : "";
+    // MGT-198-AC5, MGT-197-AC8: what is left is for staff, before they issue the report. The owner's report doesn't say it.
+    const left = preview.match(/data-testid="statement-left-over">(.*?)<\/div>/)?.[1].replace(/<[^>]+>/g, "|");
+    assert.doesNotMatch(preview, /amount-neg/, "MGT-213-AC6: a deduction isn't red");
+    if (!limited) assert.equal(left, undefined);
+    else if (locale === "zh-TW") assert.equal(left?.replace(/\|+/g, "|"), `|尚有 ${money(assessed - applied + 2000)} 未扣|管理費| ${money(assessed)}，這份報表扣了 ${money(applied)}，尚有 ${money(assessed - applied)} 未扣。|測試物件A：|Heater（10/12）|NT$60，這份報表扣了 NT$40，尚有 NT$20 未扣。|公司當月收到的房租不足以扣完。未扣的金額不會自動扣在下個月，請與屋主另行處理。|`);
+    else assert.match(left?.replace(/\|+/g, "|") ?? "", /^\|NT\$[\d,.]+ still open\|Of the NT\$[\d,]+ \|management fee\|, this report deducts .+ is still open\..+What is still open isn&#x27;t deducted next month/);
+    assert.doesNotMatch(finished, /statement-left-over|未扣|still open/);
     for (const html of [finished, preview]) assert.deepEqual(groupsOf(html).at(-1), [fee, `${label}${under}｜${amount}`]);
     const pdf = buildStatementPdf({ ...report, orgId: "org", ownerName: "Owner", headings: true, audience: "owner", periodStart: row.period_start, periodEnd: row.period_end, addresses: [],
       lines: stored.map(({ line_type, ...item }) => ({ lineType: line_type, ...item })) }, locale, "gregorian", i18n.makeT(locale));
@@ -1051,6 +1255,25 @@ test("MGT-213-AC1: an older report's sum has the names of the headings; without 
   assert.deepEqual(pdf(false).slice(1), [[t("pdf_lines"), "更換水龍頭", "租金百分比 10%", "測試物件"]]);
 });
 
+test("MGT-218-AC3: of a split cost the owner reads that it is their part, on the page and in the PDF, in their language; every other line keeps its words", () => {
+  const older = { ...row, opening: "0", rent: "1500000", other: "0", fee: "0", expenses: "400000", payouts: "0", closing: "1100000", calculationPolicy: null };
+  const stored = [{ line_type: "expense", description: "更換水龍頭", amount: "100000", date: "2026-10-20", ownerPart: true }, { line_type: "expense", description: "repair", amount: "100000", date: "2026-10-21", ownerPart: true },
+    { line_type: "expense", description: "更換水龍頭", amount: "200000", date: "2026-10-22" }, { line_type: "rent", description: "測試物件", amount: "1500000", date: null }];
+  for (const [locale, headed, plain] of [
+    ["zh-TW", ["更換水龍頭（屋主負擔部分）", "維修（屋主負擔部分）", "更換水龍頭"], ["更換水龍頭（屋主負擔部分）", "repair（屋主負擔部分）", "更換水龍頭", "測試物件"]],
+    ["en", ["更換水龍頭 (owner's part)", "Maintenance (owner's part)", "更換水龍頭"], ["更換水龍頭 (owner's part)", "repair (owner's part)", "更換水龍頭", "測試物件"]]] as const) {
+    const t = i18n.makeT(locale), text = (html: string) => html.replaceAll("&#x27;", "'");
+    const page = (headings: boolean) => text(renderToStaticMarkup(<document.StatementDocument v2 headings={headings} t={t} locale={locale} row={older} lines={stored} />));
+    const names = (html: string) => [...html.matchAll(/data-testid="statement-line">([^<]*)/g)].map(match => match[1]);
+    const pdf = (headings: boolean) => buildStatementPdf({ ...older, headings, orgId: "org", ownerName: "Owner", audience: "owner", periodStart: row.period_start, periodEnd: row.period_end, addresses: [],
+      lines: stored.map(({ line_type, ...item }) => ({ lineType: line_type, ...item })) }, locale, "gregorian", t).blocks.flatMap(block => block.kind === "rows" && block.heading ? [block.rows.map(item => item.label.split(" · ")[0])] : []);
+    assert.deepEqual(names(page(true)).filter(name => name !== "測試物件"), headed);
+    assert.deepEqual(pdf(true).at(-1), headed);
+    assert.deepEqual(names(page(false)), plain);
+    assert.deepEqual(pdf(false), [plain]);
+  }
+});
+
 test("MGT-213-AC1: the fee's row by how that report was charged; a report without the new fields keeps its stored words", () => {
   const fee = (terms: object, description: string | null = "規則名稱") => statementGroupsModule.statementGroups([{ line_type: "management_fee", description, amount: "1" }], terms, "zh-TW")[0].rows[0].label;
   assert.equal(fee({ feeKind: "percent", feePercentBp: "850" }), "已確認租金的 8.5%");
@@ -1073,7 +1296,7 @@ test("MGT-197-AC5: a report without a fee setting is refused on the preview; onl
     "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role, customRole }) }, "@/server/perms": { can: () => role !== "manager" },
     "@/components/dialogs": { PreviewGenerateForm: () => <button data-testid="issue" /> },
     "@/server/queries": { statementRoster: async () => [{ ...row, id: null, owner_id: owner, owner_name: "王屋主", generated: false }] },
-    "@/server/statement-preview": { statementPreview: async () => ({ ...row, start: row.period_start, end: row.period_end, expenseTotal: row.expenses,
+    "@/server/statement-preview": { statementPreview: async () => ({ ...row, left: null, start: row.period_start, end: row.period_end, expenseTotal: row.expenses,
       netInput: { prepayDraws: "0" }, propertyAmounts: [], expenses: [], payments: [], rule, feeOffset: calculated.feeOffset }) },
   }).default({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
   const admin = await show("admin", null);
@@ -1091,10 +1314,59 @@ test("MGT-197-AC5: a report without a fee setting is refused on the preview; onl
   assert.match(await show("admin", null, false), /data-testid="issue"/, "2.0 has no page to set it and keeps today's behaviour");
 });
 
+test("MGT-182-AC6: an earlier month without its report is named on the preview, with the way there instead of 「產生報表」", async () => {
+  const owner = "00000000-0000-4000-8000-000000000011", year = money.taipeiToday().slice(0, 4);
+  const show = async (earlier: string | null, role = "accountant", unreadable: { statementId: string; fixable: boolean } | null = null) => renderToStaticMarkup(await compile<StatementPage>(source("src/app/m/statements/preview/page.tsx"), {
+    ...listMocks, "@/i18n/billing-preview": billingPreview, ...previewRows, "next/navigation": { redirect: () => assert.fail("unrelated redirect") }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
+    "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role }) }, "@/server/perms": { can: (_s: Session, key: string) => key !== "stmt.generate" || role !== "manager" },
+    "@/components/dialogs": { PreviewGenerateForm: () => <button data-testid="issue" /> },
+    "@/server/queries": { statementRoster: async () => [{ ...row, id: null, owner_id: owner, owner_name: "王屋主", generated: false }] },
+    "@/server/statement-preview": { statementPreview: async () => unreadable ? assert.fail("it can't be calculated") : ({ ...row, start: row.period_start, end: row.period_end, expenseTotal: row.expenses,
+      netInput: { prepayDraws: "0" }, propertyAmounts: [], expenses: [], left: null, payments: [], rule: { name: "10%" }, feeOffset: calculated.feeOffset }) },
+    "@/server/owner-report-check": { previewEarlierReport: async (_s: Session, id: string, month: string) => { assert.deepEqual([id, month], [owner, "2026-10"]); return earlier && { month: earlier, unreadable }; } },
+  }).default({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
+  const html = await show(`${year}-03`);
+  assert.match(html, /3 月報表尚未製作，請先產生 3 月的報表。/);
+  assert.match(html, new RegExp(`href="/m/statements/preview\\?owner=${owner}&amp;month=${year}-03"[^>]*>前往 3 月<`));
+  assert.doesNotMatch(html, /data-testid="issue"/);
+  assert.match(await show("2019-12"), /2019 年 12 月報表尚未製作，請先產生 2019 年 12 月的報表。/);
+  assert.match(await show(null), /data-testid="issue"/);
+  assert.doesNotMatch(await show(`${year}-03`, "manager"), /報表尚未製作/, "a person who can't make reports isn't asked to");
+  // The report before it can't be read: that one is the reason, also when this one can't be calculated.
+  const fix = await show(`${year}-03`, "accountant", { statementId: "s9", fixable: true }), stuck = await show(`${year}-03`, "accountant", { statementId: "s9", fixable: false });
+  assert.match(fix, /目前無法讀取王屋主的 3 月報表，請更正報表。/);
+  assert.match(stuck, /3 月報表目前無法更正，因此 (2026 年 )?10 月報表也無法製作。請聯絡租多啦。/);
+  for (const page of [fix, stuck]) { assert.doesNotMatch(page, /data-testid="issue"|報表尚未製作/); }
+  assert.match(fix, /href="\/m\/statements\/s9#correct"[^>]*>去更正</);
+  assert.doesNotMatch(stuck, /去更正|class="btn/);
+});
+
 test("MGT-197-AC7: 「尚未設定」 is only for a report that isn't made yet; an issued one without a rule shows 「—」", async () => {
   const list = async (id: string | null) => renderManagerRoster([{ ...row, id, owner_id: "o1", fee_rule: null, generated: Boolean(id) }], "zh-TW", false, true);
   assert.match(await list(null), /尚未設定/);
   assert.doesNotMatch(await list("s1"), /尚未設定/);
+});
+
+test("MGT-228-AC5, AC11: staff read the note on the issued report, or that it can't be shown; the owner's page asks for nothing", async () => {
+  const stored = (applied: string): leftRules.StoredReport => ({ id: row.id, month: "2026-10", ownerId: "o", currency: "TWD", older: false, held: [], report: null,
+    lines: [{ expenseId: null, property: "", unit: null, name: "", date: null, bill: false, utility: false, assessed: "100000", applied }] });
+  const show = async (answer: typeof reportLeft, v3 = true) => {
+    reportLeft = answer;
+    try {
+      return renderToStaticMarkup(await compile<StatementPage>(source("src/app/m/statements/[id]/page.tsx"), { ...listMocks, "next/navigation": {}, "@/components/ui": { PageHeader: () => null },
+        "@/components/statement-document": document, "@/components/pdf-download-button": { PdfDownloadButton: () => null }, "@/components/owner-net-ledger-panel": {}, "@/components/owner-report-replies": {},
+        "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "manager" }) }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
+        "@/server/queries": { statementDetail: async () => ({ statement: { ...row, status: "issued" }, lines }) }, "@/server/owner-net-ledger": { ownerNetLedgerView: async () => null },
+        "@/server/owner-net-ledger-presentation": {}, "@/server/owner-finance-replies": { ownerTransferHistory: async () => null, reportRepliesView: async () => null }, "@/server/owner-finance-replies-presentation": {},
+      }).default({ params: Promise.resolve({ id: row.id }) }));
+    } finally { reportLeft = null; }
+  };
+  assert.match(await show(stored("40000")), /尚有 NT\$600 未扣<.*管理費<\/a> NT\$1,000，這份報表扣了 NT\$400，尚有 NT\$600 未扣。/);
+  assert.doesNotMatch(await show(stored("100000")), /statement-left-over/);
+  assert.match(await show("unreadable"), /目前無法顯示未扣的金額，請稍後再試一次。/);
+  assert.match(await show({ ...stored("0"), older: true, lines: [] }), /這份報表是舊版，未保存扣款明細，因此無法顯示未扣的金額。/);
+  assert.doesNotMatch(await show(stored("40000"), false), /未扣/, "2.0 stays as it is");
+  for (const file of ["src/app/o/statements/[id]/page.tsx", "src/app/o/statements/page.tsx", "src/server/owner-report-v3.ts", "src/server/statement-current.ts"]) assert.doesNotMatch(source(file), /left-over/, file);
 });
 
 test("V1B-R3 / MGT-27: refused manager detail offers only the admitted correction form", async () => {
@@ -1231,7 +1503,7 @@ test("J7 self-test #6: transfer copy explains the deduction and the need for a n
 
 test("J7 self-test #7: preview prices use bill currency and service periods end on the last covered day", async () => {
   const line = { description: "Rent", quantity: "1", unit_amount_minor: "800000.000000", amount_minor: "800000" };
-  const payments = [{ unallocated: BigInt(0), allocations: [{ id: "a", attributed: { deposit: BigInt(0) }, residual: BigInt(0), lines: [
+  const payments = [{ unallocated: BigInt(0), allocations: [{ id: "a", amount_minor: "2400000", prior_minor: "0", attributed: { deposit: BigInt(0) }, residual: BigInt(0), lines: [
     { ...line, id: "1", service_period: "[2026-12-01,2027-01-01)" },
     { ...line, id: "2", service_period: "[2024-02-29,2024-03-01)", unit_amount_minor: "345.500000" },
     { ...line, id: "3", service_period: null },

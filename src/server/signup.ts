@@ -13,12 +13,12 @@ import { redeemPartnerCode } from "./partners";
 import { countryByCode } from "@/countries";
 import { normalizePhone } from "./lease-rules";
 import { passwordAcceptable } from "./password";
-import { HOLD_LIMIT, markOf, PERSON_MARK, tryAgain } from "./person-lock";
+import { HAS_PASSWORD, HOLD_LIMIT, markOf, PERSON_MARK, tryAgain } from "./person-lock";
 import { seedSandboxForNewFirm } from "./sandbox";
 import { writeConsent, type ConsentRepository } from "./consent";
 import { passConsentGate } from "./consent-gate";
 import {
-  signupPartnerDocuments, insertSignupPartnerConsentOn,
+  signupPartnerDocuments, insertSignupPartnerConsentOn, refuseOtherPartnerText,
   type PartnerRequestMeta, type PartnerRuntime,
 } from "./partner-consent";
 import { signupConsentMetadata, signupRequestBody, type SignupConsentMetadata } from "./legal-versions";
@@ -672,6 +672,8 @@ export async function releaseGotrueConfirmToken(accessToken: string) {
   await query(`DELETE FROM gotrue_confirm_uses WHERE token_hash = $1`, [sha256(accessToken)]);
 }
 
+/** Only a company sign-up ends in the two steps below, and its account always has a password. An account without one
+ * (made by a lease, or joined with LINE) is not opened by a mail of the provider. */
 export async function confirmSupabaseAccessToken(accessToken: string, meta: RequestMeta) {
   const raw = accessToken.trim();
   // GoTrue GET /auth/v1/user does not consume the JWT. Lifetime is checked
@@ -694,7 +696,7 @@ export async function confirmSupabaseAccessToken(accessToken: string, meta: Requ
   const body = (await response.json()) as { id?: string; email?: string; email_confirmed_at?: string | null };
   if (!body.id || !body.email_confirmed_at) return { ok: false as const, error: "expired" as const };
   const email = normalizeEmail(body.email || "") || body.email || "";
-  const current = await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL`, [body.id,email]);
+  const current = await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL AND ${HAS_PASSWORD}`, [body.id,email]);
   if (!current.rows[0]) return {ok:false as const,error:"expired" as const};
   await markConfirmed(body.id, email);
   return verifiedSignup(body.id, email, meta, current.rows[0].mark);
@@ -704,6 +706,9 @@ export async function confirmSupabaseTokenHash(tokenHash: string, type: "signup"
   const { url, anon } = supabaseAuth();
   const hash = tokenHash.trim();
   if (!url || !anon || !hash) return { ok: false as const, error: "expired" as const };
+  // The provider would take the token of a reset mail as "email" too. It is for the reset only, and stays usable there.
+  // The mails of a sign-up carry the account's confirmation_token.
+  if ((await query("SELECT 1 FROM auth.users WHERE recovery_token = $1", [hash])).rows[0]) return { ok: false as const, error: "expired" as const };
   const response = await fetch(`${url}/auth/v1/verify`, {
     method: "POST",
     headers: { apikey: anon, "Content-Type": "application/json" },
@@ -713,7 +718,7 @@ export async function confirmSupabaseTokenHash(tokenHash: string, type: "signup"
   const user = parseGotrueUserId(await response.json().catch(() => ({})));
   if (!user) return { ok: false as const, error: "expired" as const };
   const email = normalizeEmail(user.email) || user.email;
-  const current = await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL`, [user.id,email]);
+  const current = await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL AND ${HAS_PASSWORD}`, [user.id,email]);
   if (!current.rows[0]) return {ok:false as const,error:"expired" as const};
   await markConfirmed(user.id, email);
   return verifiedSignup(user.id, email, meta, current.rows[0].mark);
@@ -761,6 +766,8 @@ export async function createFirm(input: {
   consentRepo?: ConsentRepository;
   partnerConsent?: boolean;
   partnerAuthority?: boolean;
+  /** Checksum of the privacy text the form showed. Without it nothing is accepted. */
+  partnerShown?: unknown;
   partnerLocale?: string;
   partnerMeta?: PartnerRequestMeta;
   partnerRuntime?: PartnerRuntime;
@@ -782,6 +789,8 @@ export async function createFirm(input: {
       && (input.partnerConsent !== true || input.partnerAuthority !== true))) {
     return { ok: false as const, error: "consent" as const };
   }
+  const refused = partnerDocuments.length ? refuseOtherPartnerText(input.partnerShown, partnerDocuments) : null;
+  if (refused) return { ok: false as const, error: "consent" as const, refused };
   const kind = input.kind === "firm" || input.kind === "self" ? input.kind : null;
   if (!kind || !contactName) return { ok: false as const, error: "required" as const };
   const firmName = firmDisplayName(kind, input.name, input.email);

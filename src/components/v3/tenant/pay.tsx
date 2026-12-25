@@ -5,6 +5,7 @@ import { makeT, type Locale } from "../../../i18n";
 import { errorText } from "../../../i18n/errors";
 import { brandV3TenantHomeCopy } from "../../../i18n/lanes/brand-v3-tenant-home";
 import { brandV3TenantPayCopy } from "../../../i18n/lanes/brand-v3-tenant-pay";
+import { mgt226Copy } from "../../../i18n/lanes/brand-v3-mgt226";
 import { payeeStrings } from "../../../i18n/payee";
 import { tenantPaymentHistoryCopy } from "../../../i18n/tenant-payment-history";
 import { moneyLabel } from "../../../server/format";
@@ -108,7 +109,7 @@ export function TenantPayAccountCard({ account, locale, brand, home: page = "/t/
 }
 
 const historyTone: Record<PayHistoryStatus, "ok" | "warn" | "mute" | "danger"> = {
-  confirmed: "ok", submitted: "warn", rejected: "warn", reversed: "mute", withdrawn: "mute", replaced: "mute",
+  confirmed: "ok", submitted: "warn", rejected: "warn", recorded: "mute", reversed: "mute", withdrawn: "mute", replaced: "mute",
   bill_due: "warn", bill_overdue: "danger", bill_paid: "ok", none: "mute",
 };
 function historyLabel(status: PayHistoryStatus, locale: Locale): string | null {
@@ -121,22 +122,31 @@ function historyLabel(status: PayHistoryStatus, locale: Locale): string | null {
     default: return copy.history[status];
   }
 }
+function HistoryBadge({ status, locale }: { status: PayHistoryStatus; locale: Locale }) {
+  const label = historyLabel(status, locale);
+  return label === null ? null : <span className={`t-pay-badge t-pay-${historyTone[status]}`}>{status === "confirmed" ? <CompletionCheck /> : status === "submitted" ? <WaitMark /> : null}{label}</span>;
+}
 /** B-117 (TEN-53-AC8/AC9a, Q36/Q37): what the caller may do on a report line. Without the gate: nothing. */
 export type HistoryActions = { enabled: boolean; pending: ReadonlySet<string>; company: string; home?: string };
+
+/** MGT-226 string 8, or 8b with the amount that the company recorded. */
+export const alreadyRecorded = (r: Pick<PayReport, "recordedMinor" | "currency">, company: string, locale: Locale) => r.recordedMinor === undefined
+  ? mgt226Copy(locale).tenant(company) : mgt226Copy(locale).tenantAmount(company, money(r.recordedMinor, r.currency, locale));
 
 /** One report inside an opened month: withdrawn/replaced struck through (AC9a); own waiting ones get 修改／撤回 (Q36);
  * a confirmed one gets the 「已經確認了…」 line in their place (Q37). */
 function HistoryReport({ r, locale, actions, showReason }: { r: PayReport; locale: Locale; actions?: HistoryActions; showReason: boolean }) {
   const copy = brandV3TenantPayCopy(locale), bill = tenantPaymentHistoryCopy(locale);
   const amount = money(r.amountMinor, r.currency, locale);
-  const struck = r.status === "withdrawn" || r.status === "replaced";
+  const struck = r.status === "withdrawn" || r.status === "replaced", mute = struck || r.status === "recorded";
   // TEN-52-AC3: how it was recorded. A roommate's payment has neither a day nor a label: only its amount.
   const recorded = r.by === "own" ? copy.by.own : r.by === "bank" ? copy.by.bank : r.by === "company" && actions?.company ? copy.by.company.replace("{company}", actions.company) : null;
   // The four original statuses render exactly as before; B-117 adds nodes only where they apply.
   return <li>
     <span>{r.paidOn ? <><time dateTime={r.paidOn}>{r.paidOn}</time>　</> : null}{struck ? <s className="num">{amount}</s> : <span className="num">{amount}</span>}{recorded ? <>　<span data-by={r.by}>{recorded}</span></> : null}</span>
-    {struck ? <span className="t-pay-badge t-pay-mute" data-status={r.status}>{copy.history[r.status]}</span> : <span>{copy.history[r.status]}</span>}
+    {mute ? <span className="t-pay-badge t-pay-mute" data-status={r.status}>{copy.history[r.status]}</span> : <span>{copy.history[r.status]}</span>}
     {showReason && r.status === "rejected" ? <p className="t-pay-reason">{r.rejectionReason ? `${bill.rejectionReason}${locale === "zh-TW" ? "：" : ": "}${r.rejectionReason}` : bill.rejectionReasonUnavailable}</p> : null}
+    {r.status === "recorded" && actions?.company ? <p className="t-pay-reason" data-testid="tenant-report-recorded">{alreadyRecorded(r, actions.company, locale)}</p> : null}
     {r.status === "withdrawn" ? <p className="t-pay-reason" data-testid="tenant-report-withdrawn">{copy.withdrawnLine}</p> : null}
     {actions?.enabled && r.status === "submitted" && r.id && actions.pending.has(r.id) ? <ReportActions id={r.id} locale={locale} home={actions.home} /> : null}
     {actions?.enabled && r.status === "confirmed" && (!r.by || r.by === "own") ? <p className="t-pay-reason" data-testid="tenant-report-confirmed-line">{copy.confirmedLine.replace("{company}", actions.company)}</p> : null}
@@ -151,19 +161,23 @@ function StoppedBillLine({ bill, currency, company, today, locale }: { bill: Sto
 }
 
 /** TEN-52-AC3: one line per bill month, newest first; the line opens that month's payments. */
-export function TenantPayHistory({ lines, today, locale, older = false, ownOnly = false, actions, anchorMonth, stopped }: { stopped?: { bills: StoppedBill[]; currency: string; company: string }; lines: PayHistoryLine[]; today: string; locale: Locale; older?: boolean; ownOnly?: boolean; actions?: HistoryActions; anchorMonth?: string }) {
+export function TenantPayHistory({ waiting, lines, today, locale, older = false, ownOnly = false, actions, anchorMonth, stopped }: { /** `leaseWaitingMinor`, as money. */ waiting?: string; stopped?: { bills: StoppedBill[]; currency: string; company: string }; lines: PayHistoryLine[]; today: string; locale: Locale; older?: boolean; ownOnly?: boolean; actions?: HistoryActions; anchorMonth?: string }) {
   // The line about other payments always shows where it applies: appearing only with a gap would say that somebody else has paid.
-  if (!lines.length && !ownOnly && !stopped?.bills.length) return null;
+  if (!lines.length && !ownOnly && !stopped?.bills.length && !waiting) return null;
   const copy = brandV3TenantPayCopy(locale), bill = tenantPaymentHistoryCopy(locale);
   // Only the most recent months are listed (complete totals each). Older months exist when `older`; there is no approved
   // wording or tenant page for them yet, so no link is shown (reported for Ron).
   return <div className="t-pay-card" data-testid="tenant-pay-history" data-older={older ? "true" : undefined}><h2>{copy.historyTitle}</h2>
+    {waiting ? <p className="t-pay-reason" data-testid="tenant-pay-lease-waiting">{copy.leaseWaiting.replace("{amount}", waiting)}</p> : null}
     {[...lines.map(line => {
       const month = payMonthLabel(line.month, today, locale);
       return { month: line.month, row: <details key={line.month} id={anchorMonth === line.month ? `pay-month-${line.month}` : undefined} className="t-pay-hrow" data-month={line.month} data-status={line.status} data-count={line.count}>
-        <summary><span>{month}{line.amountMinor === null ? null : <>　<span className="num">{money(line.amountMinor, line.currency, locale)}</span></>}</span>
-          {historyLabel(line.status, locale) === null ? null
-            : <span className={`t-pay-badge t-pay-${historyTone[line.status]}`}>{line.status === "confirmed" ? <CompletionCheck /> : line.status === "submitted" ? <WaitMark /> : null}{historyLabel(line.status, locale)}</span>}</summary>
+        <summary>{line.waitingMinor !== undefined && line.amountMinor !== null
+          // Some of it is confirmed and some waits: each amount beside its own word, never the sum as 「等待確認」.
+          ? <><span>{month}</span><span className="t-pay-parts">{([["submitted", line.waitingMinor], ["confirmed", line.amountMinor - line.waitingMinor]] as const).map(([status, amount]) =>
+            <span key={status}><span className="num">{money(amount, line.currency, locale)}</span><HistoryBadge status={status} locale={locale} /></span>)}</span></>
+          : <><span>{month}{line.amountMinor === null ? null : <>　<span className="num">{money(line.amountMinor, line.currency, locale)}</span></>}</span>
+            <HistoryBadge status={line.status} locale={locale} /></>}</summary>
         {line.status === "rejected" ? <p className="t-pay-reason">{line.reason ? `${bill.rejectionReason}${locale === "zh-TW" ? "：" : ": "}${line.reason}` : bill.rejectionReasonUnavailable}</p> : null}
         <ul aria-label={copy.reportsIn.replace("{month}", month)}>{line.reports.map((r, i) => <HistoryReport key={r.id ?? `r${i}`} r={r} locale={locale} actions={actions} showReason={r.by !== undefined && line.status !== "rejected"} />)}</ul>
       </details> };
@@ -181,6 +195,8 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
   const copy = brandV3TenantPayCopy(locale);
   const { pay } = view;
   const badge = badgeOf(pay.badge, view.currency, locale);
+  // MGT-204-AC7: the heading already says that all of it is reported; the line below is then for whoever sent a report.
+  const said = pay.headline.kind === "reported" && view.othersReport;
   // The waiting line carries 修改／撤回 of a single report; once nothing is owed there is no such line and the list carries them.
   const single = pay.waiting ? singleOwnPending(view) : null, stopped = onlyStopped(pay, view.stopped);
   // CoS 12/21: a confirmed report is corrected through the company, which relays to an owner-direct payee.
@@ -191,7 +207,7 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
       : <header className="v3-lead"><h1 className="t-pay-lead">{stopped ? copy.stopped.nothingDue : tenantHomeSentence(pay.headline, view.currency, locale, "", waitingParty(view, locale, company), view.detail)}</h1></header>}
     {notice ? <p className="t-pay-alert" role="alert" data-testid="tenant-pay-notice">{notice}</p> : null}
     <TenantPayRedo view={view} locale={locale} />
-    <TenantPayWaiting view={view} locale={locale} company={company} />
+    {said ? null : <TenantPayWaiting view={view} locale={locale} company={company} />}
     {stopped ? null : <div className="t-pay-card" data-testid="tenant-pay-bill">
       <p className="t-pay-kv"><span>{copy.place}</span><b>{place}</b></p>
       {pay.owedMinor !== null ? <p className="t-pay-kv"><span>{copy.amount}</span><b className="num" data-testid="tenant-pay-amount">{money(pay.owedMinor, view.currency, locale)}</b></p> : null}
@@ -203,7 +219,7 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
     {view.noticeMonth && view.account?.kind==="account" ? <p className="t-pay-card" data-testid="m176-tenant-notice">{tenantNotice(view.noticeMonth)}</p>:null}
     {view.account ? <TenantPayAccountCard account={view.account} locale={locale} brand={brand} home={view.home} /> : null}
     {endedLine}
-    <TenantPayHistory lines={view.history} today={view.today} locale={locale} older={view.olderMonths} ownOnly={view.ownOnly} actions={actions} anchorMonth={anchorMonth} stopped={view.stopped && { bills: view.stopped, currency: view.currency, company }} />
+    <TenantPayHistory waiting={view.leaseWaitingMinor === undefined ? undefined : money(view.leaseWaitingMinor, view.currency, locale)} lines={view.history} today={view.today} locale={locale} older={view.olderMonths} ownOnly={view.ownOnly} actions={actions} anchorMonth={anchorMonth} stopped={view.stopped && { bills: view.stopped, currency: view.currency, company }} />
     <ReportDraftSweep />
   </section>;
 }

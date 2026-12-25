@@ -11,12 +11,14 @@ import type { Session } from "./types";
 export type IncomeReportInput = { mode?: string; month?: string; from?: string; to?: string; property?: string; owner?: string; cursor?: string };
 export type IncomeReportPeriod = { mode: "month" | "range"; month: string; start: string; end: string };
 export type IncomeReportLine = {
-  key: string; date: string; kind: "income" | "expense" | "deposit" | "earlyRent" | "prepayment"; item: string;
+  key: string; date: string; kind: "income" | "expense" | "expenseCorrection" | "deposit" | "earlyRent" | "prepayment"; item: string;
+  /** MGT-128-AC8: the kind of charge; for an expense without a description, its category. */ itemType?: string | null;
   paidOn: string | null; serviceMonthStart: string | null; leaseId: string | null;
   propertyId: string; property: string; ownerId: string | null; owner: string | null;
   currency: string; amountMinor: string; sourceAmountMinor: string; sourceId: string; invoiceId: string | null; allocationId: string | null;
 };
-export type IncomeReportTotal = { currency: string; incomeMinor: string; expenseMinor: string; netMinor: string; depositMinor: string; earlyRentMinor: string; prepaymentMinor: string };
+export type IncomeReportTotal = { currency: string; incomeMinor: string; expenseMinor: string; netMinor: string; depositMinor: string; earlyRentMinor: string; prepaymentMinor: string;
+  /** Part of the expenses: corrections of earlier ones. Absent when there are none. */ correctionMinor?: string };
 export type IncomeReportReady = {
   state: "ready"; period: IncomeReportPeriod; timezone: string; count: number;
   totals: IncomeReportTotal[]; rows: IncomeReportLine[]; nextCursor: string | null;
@@ -140,36 +142,49 @@ export const INCOME_REPORT_POPULATION_SQL = `WITH props AS MATERIALIZED (
   SELECT il.invoice_id, il.id AS line_id, il.charge_type, il.line_no, il.description AS item, il.amount_minor AS line_amount
   FROM invoice_lines il JOIN (SELECT DISTINCT invoice_id FROM allocation_inputs) i ON i.invoice_id = il.invoice_id
   WHERE il.org_id = $1
-), ${INCOME_REPORT_WATERFALL_SQL}, ${INCOME_REPORT_RECOGNITION_SQL}, ${INCOME_REPORT_UNALLOCATED_SQL}, report_lines AS (
+), ${INCOME_REPORT_WATERFALL_SQL}, ${INCOME_REPORT_RECOGNITION_SQL}, ${INCOME_REPORT_UNALLOCATED_SQL}, corrections AS MATERIALIZED (
+  SELECT * FROM app.expense_corrections_booked($1, $2::date, $3::date)
+), report_lines AS (
   SELECT allocation_id::text || ':' || line_id::text AS key,
     CASE WHEN kind = 'income' THEN income_date ELSE date END AS date, kind,
-    item, property_id, property, owner_id, owner, currency, amount,
+    item, charge_type::text AS item_type, property_id, property, owner_id, owner, currency, amount,
     source_id, invoice_id, allocation_id, source_amount, paid_on, service_month_start, lease_id
   FROM recognized_portions
   UNION ALL
-  SELECT source_id::text, date, 'prepayment', '', property_id, property, owner_id, owner, currency, amount,
+  SELECT source_id::text, date, 'prepayment', '', NULL::text, property_id, property, owner_id, owner, currency, amount,
     source_id, NULL::uuid, NULL::uuid, source_amount, paid_on, NULL::date, lease_id
   FROM unallocated_payments WHERE amount > 0
   UNION ALL
   SELECT e.id::text, coalesce(e.report_month, e.incurred_on), 'expense', coalesce(e.description, e.category),
+    CASE WHEN nullif(btrim(e.description), '') IS NULL THEN e.category END,
     p.id, p.name, p.owner_id, p.owner_name, btrim(e.currency), e.amount_minor,
     e.id, NULL::uuid, NULL::uuid, e.amount_minor, NULL::date, NULL::date, NULL::uuid
   FROM expenses e JOIN props p ON p.id = e.property_id
   WHERE e.org_id = $1 AND e.status IN ('approved','posted') AND e.bill_to IN ('owner','manager')
     AND coalesce(e.report_month, e.incurred_on) BETWEEN $2::date AND $3::date
+    AND NOT EXISTS (SELECT 1 FROM corrections n WHERE n.expense_id = e.id AND n.entered)
+  UNION ALL
+  -- MGT-198-AC8m: a corrected expense keeps its row. The whole difference is a line of its own, in the month fixed when it was corrected.
+  -- A Taipower bill that was entered with its correction (AC8e, from 0) has only that line.
+  SELECT c.correction_id::text, c.booked, 'expenseCorrection', coalesce(nullif(btrim(e.description), ''), e.category),
+    CASE WHEN nullif(btrim(e.description), '') IS NULL THEN e.category END,
+    p.id, p.name, p.owner_id, p.owner_name, btrim(e.currency), c.amount_minor,
+    e.id, NULL::uuid, NULL::uuid, c.amount_minor, NULL::date, NULL::date, NULL::uuid
+  FROM corrections c JOIN expenses e ON e.id = c.expense_id AND e.org_id = $1 JOIN props p ON p.id = e.property_id
 )`;
 export const INCOME_REPORT_SUMMARY_SQL = `${INCOME_REPORT_POPULATION_SQL}
 SELECT (SELECT count(*)::int FROM report_lines) AS count,
-  coalesce(jsonb_agg(t ORDER BY currency), '[]'::jsonb) AS totals FROM (
+  coalesce(jsonb_agg(jsonb_strip_nulls(to_jsonb(t)) ORDER BY currency), '[]'::jsonb) AS totals FROM (
     SELECT currency, coalesce(sum(amount) FILTER (WHERE kind = 'income'), 0)::text AS "incomeMinor",
-      coalesce(sum(amount) FILTER (WHERE kind = 'expense'), 0)::text AS "expenseMinor",
-      (coalesce(sum(amount) FILTER (WHERE kind = 'income'), 0) - coalesce(sum(amount) FILTER (WHERE kind = 'expense'), 0))::text AS "netMinor",
+      coalesce(sum(amount) FILTER (WHERE kind IN ('expense','expenseCorrection')), 0)::text AS "expenseMinor",
+      (coalesce(sum(amount) FILTER (WHERE kind = 'income'), 0) - coalesce(sum(amount) FILTER (WHERE kind IN ('expense','expenseCorrection')), 0))::text AS "netMinor",
+      sum(amount) FILTER (WHERE kind = 'expenseCorrection')::text AS "correctionMinor",
       coalesce(sum(amount) FILTER (WHERE kind = 'deposit'), 0)::text AS "depositMinor",
       coalesce(sum(amount) FILTER (WHERE kind = 'earlyRent'), 0)::text AS "earlyRentMinor",
       coalesce(sum(amount) FILTER (WHERE kind = 'prepayment'), 0)::text AS "prepaymentMinor"
     FROM report_lines GROUP BY currency) t`;
 export const INCOME_REPORT_LIST_SQL = `${INCOME_REPORT_POPULATION_SQL}
-SELECT key, date::text, kind, item, paid_on::text AS "paidOn",
+SELECT key, date::text, kind, item, item_type AS "itemType", paid_on::text AS "paidOn",
   service_month_start::text AS "serviceMonthStart", lease_id::text AS "leaseId", property_id::text AS "propertyId", property,
   owner_id::text AS "ownerId", owner, currency, amount::text AS "amountMinor",
   source_amount::text AS "sourceAmountMinor", source_id::text AS "sourceId", invoice_id::text AS "invoiceId", allocation_id::text AS "allocationId"

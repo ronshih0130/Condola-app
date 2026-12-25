@@ -8,7 +8,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TenantRepairProgressV3, visitLead, type VisitControls } from "../components/v3/tenant/repair";
 import { TenantHomeV3 } from "../components/v3/tenant/home";
-import { keptVisit, newRepairLabels } from "../components/v3/tenant/repair-route";
+import { keptVisit, newRepairLabels, NewRepairError } from "../components/v3/tenant/repair-route";
 import { NewRepairVisitForm } from "../components/v3/tenant/repair-new-visit";
 import * as categoryModule from "./b128-repair-category";
 import * as errorsModule from "./errors";
@@ -255,6 +255,17 @@ const filled = () => {
   return form;
 };
 
+test("a refused 新增報修 says why, with the company's name and no retry: moved out, or never lived there", () => {
+  for (const [locale, error, text] of [["zh-TW", "errors.repairMovedOut", "依安居物業的紀錄，你已搬離此處，因此無法新增報修。如有需要，請聯絡安居物業。先前的報修和訊息仍可查看。"],
+    ["zh-TW", "errors.repairNotLiving", "只有目前住在此處的租客可以新增報修。如有需要，請聯絡安居物業。"],
+    ["en", "errors.repairNotLiving", "Only tenants who currently live here can report a repair. If you need help, please contact 安居物業."]] as const) {
+    const out = renderToStaticMarkup(<NewRepairVisitForm leaseId="lease-a" requestId={A1} action={(async () => null) as never} labels={newRepairLabels(((key: string) => key) as never, locale, "安居物業")}
+      initial={{ error, attempt: 1, draft: null } as never} />);
+    assert.ok(out.includes(`data-testid="repair-visit-failed"><p>${text}</p></div>`), error);
+    assert.equal(renderToStaticMarkup(<NewRepairError t={((key: string) => key) as never} error={error} locale={locale} company="安居物業" />).replace(/<[^>]+>/g, ""), text, "the form without visits");
+  }
+});
+
 test("GS-02 failed 新增報修: the action returns the typed draft; the form comes back with every value kept and 「再試一次」", async () => {
   let created = 0;
   const { actions, redirects } = compileActions({
@@ -283,6 +294,48 @@ test("GS-02 failed 新增報修: the action returns the typed draft; the form co
   const again = renderToStaticMarkup(<NewRepairVisitForm leaseId="lease-a" requestId={A1} action={(async () => null) as never} labels={labels} initial={required as never} />);
   assert.match(again, /data-testid="repair-visit-required"><p>i_required<\/p><\/div>/);
   assert.match(again, /name="title"[^>]*value="浴室天花板滴水"/);
+});
+
+test("photos with a report: only a form that says so gets the repair back; a refusal is the same", async () => {
+  const { actions, redirects } = compileActions({
+    "./domain": { createTicket: async () => "ticket-1" },
+    "./b088-visit": { tenantVisitEnabledForOrg: async () => true, respondTime: async () => "recorded", withdrawEntry: async () => "recorded" },
+  });
+  const withPhotos = (() => { const f = filled(); f.set("photos", "1"); return f; })();
+  const state = await actions.actionTenantRepairV3(null, withPhotos) as { error: string; sent?: object };
+  assert.deepEqual(redirects, []); assert.deepEqual([state.error, state.sent], ["", { id: "ticket-1", href: "/t/repair?done=1&id=ticket-1" }]);
+  withPhotos.delete("slots");
+  const refused = await actions.actionTenantRepairV3(null, withPhotos) as { error: string; sent?: object };
+  assert.deepEqual([refused.error, refused.sent], ["errors.required", undefined]);
+});
+
+test("a report sent again after a lost answer: the repair of the first try comes back, with or without photos; a first try never looks", async () => {
+  let found: string | null = "ticket-1"; const looked: unknown[] = [];
+  const again = (key: string) => compileActions({
+    "./domain": { createTicket: async () => { throw new errorsModule.FlowError(key); } },
+    "./b088-visit": { tenantVisitEnabledForOrg: async () => true, respondTime: async () => "recorded", withdrawEntry: async () => "recorded" },
+    "./report-again": { findSentReport: async (_: unknown, lease: string, draft: { title: string }) => { looked.push([lease, draft.title]); return found; } },
+  });
+  const form = (over: Record<string, string>) => { const f = filled(); for (const [k, v] of Object.entries(over)) f.set(k, v); return f; };
+  const required = again("errors.required"), changed = again("errors.helperDraftChanged");
+  assert.deepEqual((await required.actions.actionTenantRepairV3(null, form({ again: "1", photos: "1" })) as { sent: object }).sent, { id: "ticket-1", href: "/t/repair?done=1&id=ticket-1" });
+  await assert.rejects(changed.actions.actionTenantRepairV3(null, form({ again: "1" })), /NEXT_REDIRECT/); assert.deepEqual(changed.redirects, ["/t/repair?done=1&id=ticket-1"]);
+  assert.equal(looked.length, 2);
+  assert.equal((await required.actions.actionTenantRepairV3(null, form({ photos: "1" })) as { error: string }).error, "errors.required"); assert.equal(looked.length, 2, "only a repeated try");
+  found = null; assert.equal((await required.actions.actionTenantRepairV3(null, form({ again: "1" })) as { error: string }).error, "errors.required");
+});
+
+test("the repair of the first try: a tenant's own, the same words, of the last day, the newest", async () => {
+  const { findSentReport } = await import("./report-again");
+  const now = Date.parse("2026-12-24T03:00:00Z"), at = (hours: number) => new Date(now - hours * 3_600_000).toISOString().replace("T", " ").replace("Z", "+00");
+  const row = (id: string, title: string, hours: number) => ({ id, title, created_at: at(hours) });
+  const rows = [row("other-title", "x", 1), row("other-words", "水龍頭", 2), row("first", "水龍頭", 3), row("older", "水龍頭", 4), row("old", "水龍頭", 25)];
+  const words: Record<string, string> = { "other-words": "別的", first: "漏水", older: "漏水", old: "漏水" }, opened: string[] = [];
+  const find = (over: object = {}, list = rows, kind = "tenant") => findSentReport({ kind } as never, "L", { title: " 水龍頭 ", description: "漏水 ", ...over } as never,
+    { now, repairs: (async () => list) as never, open: (async (_: unknown, __: string, id: string) => { opened.push(id); return { state: "progress", repair: { description: words[id] } }; }) as never });
+  assert.equal(await find(), "first"); assert.deepEqual(opened, ["other-words", "first"], "only the same title is opened, and nothing after the match");
+  assert.equal(await find({}, rows.slice(4)), null, "a day ago is another report");
+  assert.equal(await find({ description: "冷氣" }), null); assert.equal(await find({ title: " " }), null); assert.equal(await find({}, rows, "staff"), null);
 });
 
 test("GS-02 stale 「換個時間」: the kept slots survive the failed save, a newer proposal and the reopened sheet (and 先不要)", async () => {
@@ -364,6 +417,8 @@ test("P52: every zh-TW string is verbatim from the approved frames / stories / T
     nobodyHome: "如到訪時無人在家，請聯絡{company}安排。",
     // Spec-Change: adopted by the CoS 2026-12-22: a new repair by somebody who has moved out is refused.
     movedOut: "依{company}的紀錄，你已搬離此處，因此無法新增報修。如有需要，請聯絡{company}。先前的報修和訊息仍可查看。",
+    // Spec-Change: adopted, Design 2026-12-23: the same place, somebody who never lived there, such as a guarantor.
+    notLiving: "只有目前住在此處的租客可以新增報修。如有需要，請聯絡{company}。",
     slotsLabel: "方便的時段（可以多選）", slots: { weekday_day: "平日白天", weekday_evening: "平日晚上", weekend: "週末" }, sentHome: "我會在家，請先與我約定時間",
     question: "師傅想 {date} {time} 到，可以嗎？", yes: "可以", change: "換個時間", changeHint: "「換個時間」會從你勾的時段（{slots}）再挑一個。", slotJoin: "、",
     changeSheetLine: "請從你方便的時段挑選，師傅會再提出時間。", send: "送出", notNow: "先不要", agreed: "師傅將於 {date} {time} 到場。",
@@ -447,11 +502,16 @@ test("B-088 parity (r1 NIT): createTicket without a visit runs the pinned baseli
     assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
     stripped = stripped.replace(line, "");
   }
-  // Spec-Change: CoS 2026-12-22. Remove only the check that a tenant who has moved out reports nothing new (exactly once). It reads one
-  // yes or no before the repair; DB behaviour: visit-choice-after-reopen.integration.test.ts.
+  // Spec-Change: CoS 2026-12-22; Design 2026-12-23. Remove only the check that somebody who doesn't live there reports nothing new
+  // (exactly once). It reads one yes or no before the repair, and only when it refuses whether they ever lived there; DB behaviour: visit-choice-after-reopen.integration.test.ts.
   for (const line of [
     "      // Somebody who has moved out reports nothing new; the insert policy says the same. First: after a terminated lease they can't read the home either.\n",
-    "      if (!(await one<{ ok: boolean }>(client, `SELECT app.tenant_lives_there($1) AS ok`, [input.leaseId])).ok) throw new FlowError(\"errors.repairMovedOut\");\n",
+    "      if (!(await one<{ ok: boolean }>(client, `SELECT app.tenant_lives_there($1) AS ok`, [input.leaseId])).ok) {\n" +
+      "        // A guarantor never lived there, so the sentence about moving out isn't theirs.\n" +
+      "        const { lived } = await one<{ lived: boolean }>(client, `SELECT EXISTS (SELECT 1 FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id\n" +
+      "          WHERE lp.lease_id = $1 AND c.user_id = $2 AND lp.role IN ('primary','co_tenant','occupant')) AS lived`, [input.leaseId, session.userId]);\n" +
+      "        throw new FlowError(lived ? \"errors.repairMovedOut\" : \"errors.repairNotLiving\");\n" +
+      "      }\n",
   ]) {
     assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
     stripped = stripped.replace(line, "");

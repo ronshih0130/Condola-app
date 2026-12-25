@@ -4,10 +4,13 @@ import { withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { FlowError } from "./errors";
 import { isUuid } from "./repair-rules";
 import { reconcileSnapshot } from "./owner-net-ledger-rules";
+import type { CorrectionNote } from "./correction-notes";
 import type { Session } from "./types";
 
 /** `date` is the day of a cost (MGT-213-AC1). */
-export type StatementLine = { line_type: string; description: string | null; amount: string; date?: string | null };
+export type StatementLine = { line_type: string; description: string | null; amount: string; date?: string | null;
+  /** MGT-198-AC8h: a correction of an earlier report, and what this one should take of it. */ due?: string; correction?: CorrectionNote;
+  /** MGT-218-AC3: only the owner's part of a cost that is split, as the report was issued. */ ownerPart?: boolean };
 type Identity = { versionId: string | null; versionNo: number };
 export type Figures = Identity & {
   opening: string; rent: string; directRent: string | null; other: string; fee: string;

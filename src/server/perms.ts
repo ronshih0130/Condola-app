@@ -130,7 +130,7 @@ export function noPermHref(pathname: string, subject: OrgRole | null | Session) 
   const role = session ? session.role : subject;
   if (session?.customRole) {
     if (requiresAdmin(pathname)) return validCustomRoleScope(session) && session.customRole.audit ? null : "/m/noperm?need=admin";
-    if (pathname === "/m/tickets" || pathname.startsWith("/m/tickets/"))
+    if (pathname === "/m/tickets" || pathname.startsWith("/m/tickets/") || pathname.startsWith("/m/vendors/"))
       return can(session, "tickets.update") ? null : "/m/noperm?need=tickets.update";
   }
   if (requiresAdmin(pathname)) return role === "admin" ? null : "/m/noperm?need=admin";
@@ -164,6 +164,7 @@ const ROUTE_PERM: { prefix: string; perm: PermKey; exact?: boolean }[] = [
   { prefix: "/m/units", perm: "props.view" },
   { prefix: "/m/archive", perm: "props.view" },
   { prefix: "/m/tenants", perm: "props.view" },
+  { prefix: "/m/vendors", perm: "tickets.update" },
   { prefix: "/m/leases", perm: "props.view" },
   { prefix: "/m/rent", perm: "stmt.view" },
   { prefix: "/m/payments", perm: "pay.record" },

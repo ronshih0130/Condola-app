@@ -67,6 +67,8 @@ test("MGT-166-AC7: repairs wide-off render equals origin/main, without wrappers"
 function withDueDateSpan(html: string) {
   return html.replace(/(2026年11月20日 到期|Due Nov 20, 2026)<\/span>/, '<span class="v3-money-due-date">$1</span></span>');
 }
+// Spec-Change: after-start 12/23: 「待繳 0 筆」 is no filter any more. The fixture has nothing due today, so the frozen side loses exactly that button.
+const withoutNoneDueToday = (html: string) => html.replace(/<button type="submit" value="needs_due_today" aria-pressed="false"[^>]*>.*?<\/button>/, "");
 test("MGT-166-AC7: eligible SSR includes both projections; narrow DOM keeps responsive classes and due date grouping", () => {
   for (const kind of ["money", "repair"]) {
     // Remove exactly the separately rendered wide slot; compare everything else,
@@ -75,10 +77,10 @@ test("MGT-166-AC7: eligible SSR includes both projections; narrow DOM keeps resp
     assert.ok(wide.includes('v3-wide-only'));
     assert.equal(ssr.split(wide).length, 2, `${kind}: exactly one SSR wide slot`);
     const current = ssr.replace(wide, "").replace(" v3-wide-container", "").replaceAll(" v3-narrow-only", "");
-    assert.equal(withoutFocusKeys(current), normalizeStatusTags(singleRepairLink(withDueDateSpan(render(fixture(kind, true))))));
+    assert.equal(withoutFocusKeys(current), normalizeStatusTags(singleRepairLink(withoutNoneDueToday(withDueDateSpan(render(fixture(kind, true)))))));
     for (const locale of ["zh-TW", "en"] as const) for (const panel of [false, true]) {
       if (locale === "zh-TW" && !panel) continue;
-      assert.equal(withoutFocusKeys(render(fixture(kind, false, locale, panel))), normalizeStatusTags(singleRepairLink(withDueDateSpan(render(fixture(kind, true, locale, panel))))));
+      assert.equal(withoutFocusKeys(render(fixture(kind, false, locale, panel))), normalizeStatusTags(singleRepairLink(withoutNoneDueToday(withDueDateSpan(render(fixture(kind, true, locale, panel)))))));
     }
   }
 });
@@ -185,7 +187,7 @@ test("MGT-166-AC1/AC7: real Chrome/full stack exact thresholds, row overflow, ta
       for(const locale of ["zh-TW","en"] as const) for(const panel of [false,true]) {
         if(locale==="zh-TW"&&!panel) continue;
         const off=fixture(kind,false,locale,panel), old=fixture(kind,true,locale,panel);
-        assert.equal(withoutFocusKeys(render(off)),normalizeStatusTags(singleRepairLink(withDueDateSpan(render(old)))),`${kind} ${locale} panel=${panel}: exact off DOM`);
+        assert.equal(withoutFocusKeys(render(off)),normalizeStatusTags(singleRepairLink(withoutNoneDueToday(withDueDateSpan(render(old))))),`${kind} ${locale} panel=${panel}: exact off DOM`);
         await page.setViewportSize({width:1600,height:900});
         await page.setContent(shell(render(off),cssStack(false)));
         assert.equal(await page.locator('.v3-wide-table').count(),0);
@@ -214,7 +216,7 @@ test("MGT-166-AC1 PR-092 a: scroll instead of clipping, no dead panel guard", ()
 });
 
 test("MGT-166-AC7 PR-092 a: history action keeps the bill anchor", () => {
-  const props = {...money, leaseEnd:{ui:{status:()=>null, Chip:()=>null, subline:()=>null, amount:()=>null,
+  const props = {...money, leaseEnd:{ui:{status:()=>null, Chip:()=>null, subline:()=>null, amount:()=>null,received:()=>undefined,
     Actions:({logHref}: {logHref:string})=><a href={logHref}>看紀錄</a>}, canStop:false, canRead:true, remind:false, history:null}};
   if (props.bills.state !== "ready") return;
   const stopped = {...bill, status:"stopped" as const, leaseEnd:{ended:true,endDate:"2026-11-20",canStop:false,canVoid:false,counted:false,bills:[],

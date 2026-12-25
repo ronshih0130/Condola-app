@@ -11,7 +11,7 @@ function row(line: number, overrides: Partial<ImportRequestRow>): ImportRequestR
   return {
     line, propertyName: "河岸大樓", address: "台北市大安區河岸路1號", ownerName: "王大明", ownerEmail: "", rentalMode: "整層",
     unitLabel: `${line}F`, roomLabel: "", roomType: "", area: "", rent: "20000", tenantName: "", tenantPhone: "", tenantEmail: "",
-    startDate: "", endDate: "", deposit: "", dueDay: "", electricity: "", rate: "", billKwh: "", billAmount: "", opening: "",
+    startDate: "", endDate: "", deposit: "", dueDay: "", electricity: "", rate: "", billKwh: "", billAmount: "",
     depositReason: "", rateReason: "", notes: "", ...overrides,
   };
 }

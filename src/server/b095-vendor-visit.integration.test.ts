@@ -593,6 +593,10 @@ test("R3 custom role: a native manager whose custom role lacks tickets.update is
     await assert.rejects(staffSql(USERS.manager, managerSession, ORG_ID, f.ticket), sqlRefused, "write");
     await assert.rejects(svc(USERS.manager, async c => (await c.query("SELECT app.b095_staff_visit($1,$1,'live',$2,false,$3) r",
       [ORG_ID, managerSession, f.ticket])).rows[0].r), sqlRefused, "read");
+    const why = (user: string, sessionId: string) => svc(user, async c => (await c.query("SELECT app.b088_staff_agreement_refusal($1,$1,'live',$2,false,$3) r",
+      [ORG_ID, sessionId, f.ticket])).rows[0].r);
+    await assert.rejects(why(USERS.manager, managerSession), sqlRefused, "why no time can be saved");
+    assert.equal(await why(USERS.admin, await session(USERS.admin)), null, "somebody with the right reads it");
     assert.deepEqual(await snapshot(), before);
   } finally {
     if (allow === undefined) delete process.env.CUSTOM_ROLES_ORG_ALLOWLIST; else process.env.CUSTOM_ROLES_ORG_ALLOWLIST = allow;

@@ -5,6 +5,7 @@ import test, { type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
 import { Client } from "pg";
 import { coldStart, WARM_UP_CRON } from "../../cold-start.mjs";
+import { staleForms } from "../../stale-form.mjs";
 
 type Env = Record<string, unknown>;
 type Worker = {
@@ -15,7 +16,7 @@ type Worker = {
 /** A new copy of the deployed entry: its real source, around an app that answers with `app`. */
 function copy(app: (request: Request) => Promise<Response>, wrap: (worker: Worker) => Worker = coldStart) {
   const source = readFileSync("custom-worker.mjs", "utf8").replace(/^import .*;$/gm, "").replace("export default worker;", "worker;");
-  const worker = runInNewContext(source, { handler: { fetch: app }, cjkFont: null, latinFont: null, coldStart: wrap, Request, console }) as Worker;
+  const worker = runInNewContext(source, { handler: { fetch: app }, cjkFont: null, latinFont: null, coldStart: wrap, staleForms, Request, console }) as Worker;
   const work: Promise<unknown>[] = [];
   const ctx = { waitUntil: (promise: Promise<unknown>) => { work.push(promise); } };
   const settle = async () => { while (work.length) await work.shift(); };
@@ -188,7 +189,8 @@ test("the address the warm-up asks for needs only the build number: no database,
 
 test("nothing starts the warm-up yet: no section of wrangler.jsonc has its schedule or its setting", () => {
   const config = JSON.parse(readFileSync("wrangler.jsonc", "utf8").replace(/^\s*\/\/.*$/gm, ""));
-  for (const name of ["staging", "production"]) assert.deepEqual(config.env[name].triggers.crons, ["0 1 * * *", "0 19 * * *"]);
+  // Spec-Change (PLT-55): the third schedule is the run for waiting LINE messages, not a warm-up.
+  for (const name of ["staging", "production"]) assert.deepEqual(config.env[name].triggers.crons, ["0 1 * * *", "0 19 * * *", "7,22,37,52 * * * *"]);
   assert.equal(config.triggers, undefined);
   for (const section of [config, config.env.staging, config.env.production]) assert.equal("COLD_START_WARM_UP" in section.vars, false);
 });

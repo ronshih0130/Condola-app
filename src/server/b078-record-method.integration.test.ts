@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
+import { recordingQuestion } from "./recording-question";
 import { buildStoredConsent } from "./consent";
 import { recordPayment } from "./domain";
 import { PAID_DATE_MARK } from "./paid-date";
@@ -11,6 +12,7 @@ import { ORG_ID, USERS } from "./ids";
 import { moneyMonthStatus } from "./b3-money-month";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
+import { transactionSettings } from "./tx-settings";
 import type { Session } from "./types";
 
 // B-078 (MGT-143-AC4, MGT-143-AC4b, CAP-M-49) on a cloned disposable database: the real staff record-payment
@@ -108,6 +110,19 @@ function withoutReportMonth(name: string, entries: TraceEntry[]): TraceEntry[] {
   assert.ok(count(lock) <= 1 && (!recorded || count(lock) === 1), `${name}: one owner-month lock`);
   return entries.filter((entry) => entry.text !== lock && entry.text !== read).map((entry) => inserts.includes(entry)
     ? { ...entry, text: parts.reduce((text, [now, before]) => { assert.equal(text.split(now).length, 2, now); return text.replace(now, before); }, String(entry.text)) } : entry);
+}
+
+/** MGT-226 came after the fixture: the lease's report lock, the reads of the reports that still wait and of money that already counts, and who collects the rent. */
+function withoutReportCheck(name: string, entries: TraceEntry[]): TraceEntry[] {
+  const lock = "SELECT pg_advisory_xact_lock(hashtextextended('b087:' || $1::uuid::text || ':' || $2::uuid::text, 0))";
+  const isRead = (entry: TraceEntry) => /^SELECT p\.id::text, p\.lease_id::text AS "leaseId",[\s\S]* AND p\.source='tenant_portal' AND p\.status='submitted' ORDER BY p\.submitted_at,p\.id$/.test(String(entry.text));
+  const recorded = name === "success" || name === "first";
+  assert.deepEqual([entries.filter((entry) => entry.text === lock).length, entries.filter(isRead).length], [1, recorded ? 1 : 0], `${name}: one report lock, one read before a new payment`);
+  const counts = (entry: TraceEntry) => /^WITH entry AS \([\s\S]* status='confirmed'\s[\s\S]* ORDER BY x\.days, x\.confirmed_at DESC, x\.id$/.test(String(entry.text));
+  assert.equal(entries.filter(counts).length, recorded ? 1 : 0, `${name}: one read of the money that already counts before a new payment`);
+  const collects = "SELECT app.b074_can_record_money($1,$2) AS ok";
+  assert.equal(entries.filter((entry) => entry.text === collects).length, recorded ? 1 : 0, `${name}: one read of who collects the rent before a new payment`);
+  return entries.filter((entry) => entry.text !== lock && entry.text !== collects && !isRead(entry) && !counts(entry));
 }
 
 async function tenant() {
@@ -210,7 +225,7 @@ test("MGT-143-AC4 (Codex code-review SHOULD 1): with no method, the full query t
     const r = await spied("observe", fn);
     assert.equal(r.result.status, expect, `${name}: ${r.result.status === "rejected" ? String(r.result.reason) : "fulfilled"}`);
     assert.ok(r.trace.length > 5, `${name}: the spy recorded the call`);
-    traces[name] = normalizeTrace(withoutReportMonth(name, withoutPaidDateCheck(r.trace)));
+    traces[name] = normalizeTrace(withoutReportCheck(name, withoutReportMonth(name, withoutPaidDateCheck(r.trace))));
   };
   await results(false);
   const a = await lease("TWD", "b0780000-0000-4000-8000-0000000000a1");
@@ -235,9 +250,10 @@ test("MGT-143-AC4 (Codex code-review SHOULD 1): with no method, the full query t
   // Preserve the recorded base fixture; upgrade only its exact setup pins for current-session parity.
   const setupPins = new Map([
     // Spec-Change: B-120 (PLT-55) adds app.b120_env_v2 to the session setup query
-    ["SELECT set_config('request.jwt.claim.role', 'authenticated', true)", `SELECT set_config('request.jwt.claim.role', 'authenticated', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`],
+    // Spec-Change: PLT-55 / G4: every own transaction says our LINE switch too (src/server/tx-settings.ts).
+    ["SELECT set_config('request.jwt.claim.role', 'authenticated', true)", `SELECT set_config('request.jwt.claim.role', 'authenticated', true), ${transactionSettings()}`],
     // Spec-Change: B-120 (PLT-55) adds app.b120_env_v2 to the session setup query
-    ["SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true)", `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`],
+    ["SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true)", `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), ${transactionSettings()}`],
   ]);
   for (const name of Object.keys(traces)) {
     const upgraded = fixture.traces[name].map(entry => ({ ...entry, text: typeof entry.text === "string" ? setupPins.get(entry.text) ?? entry.text : entry.text }));
@@ -286,7 +302,7 @@ test("MGT-143-AC4: last five stays required for TWD transfers, with or without a
   await refusedWithoutWrites(l.id, () => recordPayment(admin, { leaseId: l.id, amountMajor: 1, paidOn: "2026-11-02", last5: "", reference: "" }), key("errors.last5"));
   const legacy = await recordPayment(admin, { leaseId: l.id, amountMajor: 1, paidOn: "2026-11-02", last5: "13579", reference: "" });
   assert.deepEqual(await row(legacy.paymentId), { method: "bank_transfer", last5: "13579", status: "confirmed", source: "manager_entry", amount: "100" });
-  const explicit = await recordPayment(admin, { leaseId: l.id, amountMajor: 1, paidOn: "2026-11-02", last5: "24680", reference: "", method: "bank_transfer" });
+  const explicit = await recordPayment(admin, { leaseId: l.id, amountMajor: 2, paidOn: "2026-11-02", last5: "24680", reference: "", method: "bank_transfer" }); // MGT-226-AC12: the same amount on the same day is asked about.
   assert.equal((await row(explicit.paymentId)).method, "bank_transfer");
 });
 
@@ -330,7 +346,7 @@ test("MGT-143-AC4 (Codex SHOULD 3): a missing org row or a failing brand_v3 read
     assert.ok(key("errors.generic")((result as PromiseRejectedResult).reason), `${mode}: ${String((result as PromiseRejectedResult).reason)}`);
     assert.equal(flagReads(seen), 1, `${mode}: the flag read ran once`);
     assert.deepEqual(await writes(l.id), before, `${mode}: nothing written`);
-    const legacy = await spied(mode, () => recordPayment(admin, { leaseId: l.id, amountMajor: 1, paidOn: "2026-11-02", last5: "12345", reference: "" }));
+    const legacy = await spied(mode, () => recordPayment(admin, { leaseId: l.id, amountMajor: mode === "no_row" ? 1 : 2, paidOn: "2026-11-02", last5: "12345", reference: "" }));
     assert.equal(legacy.result.status, "fulfilled", `${mode}: legacy call is not affected`);
     assert.equal(flagReads(legacy.seen), 0);
   }
@@ -349,11 +365,11 @@ test("MGT-143-AC4 (Codex SHOULD 2): USD with no method writes zelle as today, an
   assert.equal(flagReads(seen), 0);
   assert.ok(seen.some((s) => /INSERT INTO payments/.test(s)), "the spy saw the staff insert");
   assert.deepEqual(await row((result as PromiseFulfilledResult<{ paymentId: string }>).value.paymentId), { method: "zelle", last5: null, status: "confirmed", source: "manager_entry", amount: "100" });
-  const cash = await spied("observe", () => recordPayment(admin, { leaseId: l.id, amountMajor: 1, paidOn: "2026-11-02", last5: "", reference: "", method: "cash" }));
+  const cash = await spied("observe", () => recordPayment(admin, { leaseId: l.id, amountMajor: 2, paidOn: "2026-11-02", last5: "", reference: "", method: "cash" }));
   assert.equal(cash.result.status, "fulfilled");
   assert.equal(flagReads(cash.seen), 1, "positive control: a present method reads the flag once");
   assert.equal((await row((cash.result as PromiseFulfilledResult<{ paymentId: string }>).value.paymentId)).method, "cash");
-  const explicit = await recordPayment(admin, { leaseId: l.id, amountMajor: 1, paidOn: "2026-11-02", last5: "", reference: "", method: "bank_transfer" });
+  const explicit = await recordPayment(admin, { leaseId: l.id, amountMajor: 3, paidOn: "2026-11-02", last5: "", reference: "", method: "bank_transfer" });
   assert.equal((await row(explicit.paymentId)).method, "zelle");
 });
 
@@ -377,9 +393,9 @@ test("MGT-143-AC4 B-010: retries with payment results ON", async (t) => {
       const r1 = randomUUID();
       await recordPayment(admin, { ...same, requestId: r1, method: "cash" });
       await digestConflictWithoutWrites(l.id, () => recordPayment(admin, { ...same, requestId: r1 }));
-      const r2 = randomUUID();
-      await recordPayment(admin, { ...same, requestId: r2 });
-      await digestConflictWithoutWrites(l.id, () => recordPayment(admin, { ...same, requestId: r2, method: "cash" }));
+      const r2 = randomUUID(), second = { ...same, amountMajor: 2 };
+      await recordPayment(admin, { ...second, requestId: r2 });
+      await digestConflictWithoutWrites(l.id, () => recordPayment(admin, { ...second, requestId: r2, method: "cash" }));
       assert.deepEqual(await writes(l.id), { payments: 2, allocations: 2, ledger: 2, commands: 2 });
     });
 
@@ -394,7 +410,8 @@ test("MGT-143-AC4 B-010: retries with payment results ON", async (t) => {
       assert.deepEqual(await writes(FIXTURE_LEASE), before);
       // The digest head stores for the same omitted-method payload is the pre-extension fixture itself.
       const fresh = randomUUID();
-      const other = await recordPayment(admin, { ...FIXTURE_INPUT, requestId: fresh });
+      // MGT-226-AC10: the answer "another payment" isn't part of the digest.
+      const other = await recordPayment(admin, { ...FIXTURE_INPUT, requestId: fresh, recordedShown: (await recordingQuestion(admin, FIXTURE_INPUT, "en"))!.shown });
       assert.equal((await db.query<{ d: string }>("SELECT payload_digest AS d FROM app.b010_payment_commands WHERE request_id=$1", [fresh])).rows[0].d, FIXTURE_DIGEST);
       assert.notEqual(other.paymentId, first.paymentId);
     });
@@ -416,7 +433,7 @@ test("MGT-143-AC4b: recording cash sends nothing (no fetch; every delivery row i
   await recordPayment(admin, { leaseId: l.id, amountMajor: 1, paidOn: "2026-11-02", last5: "", reference: "", method: "cash" });
   await results(true);
   try {
-    await recordPayment(admin, { leaseId: l.id, amountMajor: 1, paidOn: "2026-11-02", last5: "", reference: "", method: "cash", requestId: randomUUID() });
+    await recordPayment(admin, { leaseId: l.id, amountMajor: 2, paidOn: "2026-11-02", last5: "", reference: "", method: "cash", requestId: randomUUID() });
   } finally {
     await results(false);
   }

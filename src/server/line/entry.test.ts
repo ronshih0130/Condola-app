@@ -106,6 +106,21 @@ test("PLT-34-AC4 signed-out manage entry displays approved LIFF-REAUTH copy and 
   assert.deepEqual(fixture.events, ["/api/line/entry"]);
  }
 });
+test("PLT-34-AC4 somebody else is signed in: the sentence and 登出, never whose account; any other conflict keeps today's panel", async () => {
+ const other = await reauthClient("?portal=tenant", Response.json({ error: "account_mismatch" }, { status: 409 }));
+ assert.equal(await other.run(), null);
+ assert.equal(other.panel.innerHTML, '<p role="status">此瀏覽器目前登入的是另一個帳號。請先登出，再從 LINE 重新開啟。</p><form method="post" action="/api/auth/sign-out"><button type="submit">登出</button></form>');
+ for (const [status, error] of [[409, "already_consumed"], [401, "account_mismatch"], [500, "account_mismatch"]] as const) {
+  const fixture = await reauthClient("?portal=tenant", Response.json({ error }, { status }));
+  assert.equal(await fixture.run(), null);
+  assert.match(fixture.panel.innerHTML, /使用 Email 登入/); assert.doesNotMatch(fixture.panel.innerHTML, /登出/);
+ }
+ // The button may send its form: only to this site.
+ const page = await createUnifiedLiffHandlers({ admission: async () => admission }).GET(new Request("https://local.test/liff"));
+ assert.match(page.headers.get("Content-Security-Policy") ?? "", /(^|; )form-action 'self'(;|$)/);
+ const en = await (await createUnifiedLiffHandlers({ admission: async () => admission }).GET(new Request("https://local.test/liff", { headers: { Cookie: "condola_locale=en" } }))).text();
+ assert.match(JSON.parse(/id="line-bootstrap">(.*?)<\/script>/.exec(en)![1]).otherAccountPanel, /Another account is signed in on this browser\. Please sign out, then open this again from LINE\..*Sign out/);
+});
 test("PLT-34-AC4 other entry failures retain the existing error panel", async () => {
  for (const [search, status, error] of [
   [`?portal=tenant&org=${org}&mode=manage`, 500, "reauth_required"],
@@ -150,6 +165,21 @@ test("PLT-34-AC4 SDK failure performs no discovery or navigation", async () => {
  await assert.rejects(fixture.run()); assert.deepEqual(fixture.events, []);
 });
 
+test("PLT-55-AC1 a payment without one month: the browser and the server accept the lease and the payment, and nothing beside them", () => {
+ const id = "11111111-1111-4111-8111-111111111111", path = `/t/pay?lease=${id}&payment=${id}`;
+ const sandbox = { URL, URLSearchParams, document: { getElementById: () => null, querySelectorAll: () => [] }, window: {} };
+ runInNewContext(readFileSync("public/line-bootstrap.js", "utf8"), sandbox);
+ const both = (persona: LinePersona, value: string) => [handoffReturnPath(persona, value), runInNewContext(`handoffReturnPath(${JSON.stringify(persona)},${JSON.stringify(value)})`, sandbox) as string | null];
+ assert.deepEqual(both("tenant", path), [path, path]);
+ for (const persona of ["owner", "vendor"] as const) assert.deepEqual(both(persona, path), [null, null], persona);
+ for (const bad of ["/t/pay", `/t/pay?lease=${id}`, `/t/pay?payment=${id}`, `/t/pay?lease=${id}&payment=1`, `/t/pay?lease=1&payment=${id}`, `/t/pay?lease=${id}&payment=`, `${path}&payment=${id}`, `${path}&lease=${id}`,
+  `${path}&month=`, `${path}&month=2026-13`, `${path}&x=1`, `${path}&next=/m`, `${path}#x`, `${path}?`, `/t/pay?Lease=${id}&payment=${id}`, `/t/payment?lease=${id}&payment=${id}`, `/t/pay/x?lease=${id}&payment=${id}`, `/${path}`, ` ${path}`, `${path}\n`, path.replace("e", "%65")])
+  assert.deepEqual(both("tenant", bad), [null, null], bad);
+ // New terms come in between: the page may lead over the terms to this address, and to no changed one.
+ const overTerms = (inner: string) => { const value = `/consent/portal?next=${encodeURIComponent(inner)}`; return runInNewContext(`[handoffReturnPath("tenant",${JSON.stringify(value)}) !== null,lineLandingAllowed("tenant",${JSON.stringify(value)})].join()`, sandbox) as string; };
+ assert.equal(overTerms(path), "true,true");
+ for (const bad of [`/t/pay?lease=${id}`, `${path}&payment=${id}`, `${path}&x=1`, `/t/pay?lease=${id}&payment=1`, `/consent/portal?next=${encodeURIComponent(path)}`]) assert.equal(overTerms(bad), "false,false", bad);
+});
 test("PLT-34-AC4 unified owner adapter does not initialize twice and rejects tenant landing", async () => {
  const calls: string[] = [], navigations: string[] = [];
  const sandbox = { URL, URLSearchParams, document: { getElementById: () => null, querySelectorAll: () => [] }, window: {},
@@ -188,10 +218,13 @@ test("PLT-60 the browser and the server accept exactly the same return addresses
  const loaded = () => { const sandbox = { URL, URLSearchParams, document: { getElementById: () => null, querySelectorAll: () => [] }, window: {} }; runInNewContext(script, sandbox); return sandbox; };
  const browser = (persona: string, value: string) => runInNewContext(`handoffReturnPath(${JSON.stringify(persona)},${JSON.stringify(value)})`, loaded()) as string | null;
  const helper = ["/t/helper", "/t/repair?new=helper", "/t/repair?view=list", `/t/repair/new?group=${id}`, `/t/repair/new?group=${id}&card=${id}`];
- const good: [LinePersona, string][] = [...helper.map((path): [LinePersona, string] => ["tenant", path]), ["tenant", `/t/repair?id=${id}`], ["tenant", `/t/pay?lease=${id}&payment=${id}&month=2026-12`],
-  ["tenant", `/t/handover/${id}?phase=move_in&version=${id}`], ["owner", `/o?property=${id}&ticket=${id}&version=${id}`]];
+ const good: [LinePersona, string][] = [...helper.map((path): [LinePersona, string] => ["tenant", path]), ["tenant", `/t/repair?id=${id}`], ["tenant", `/t/pay?lease=${id}&payment=${id}&month=2026-12`], ["tenant", `/t/pay?lease=${id}&via=n&invoice=${id}`],
+  ["tenant", `/t/handover/${id}?phase=move_in&version=${id}`], ["owner", `/o?property=${id}&ticket=${id}&version=${id}`], ["owner", `/o?payment=${id}`]];
  const bad = ["", "/", "/t", "/t/helper/", "/t/helper/x", "/t/helperx", "/T/helper", "/t/repair", "/t/repair?new=", "/t/repair?new=other", "/t/repair?view=", "/t/repair?view=all", "/t/repair?new=helper&view=list",
   "/t/repair?id=1", "/t/repair/new", `/t/repair/new?card=${id}`, "/t/repair/new?group=1", `/t/repair/new?group=${id}&card=1`, `/t/repair/new?group=${id}&group=${id}`, `/t/repair/new?group=${id}&card=${id}&card=${id}`, "/t/pay", "/o", "/m", "/login", "https://evil.test/t/helper", "javascript:alert(1)"];
+ // TEN-68-AC1 a rent reminder's bill: exactly these three keys, once each, both ids, no other `via`.
+ bad.push(`/t/pay?lease=${id}&via=n`, `/t/pay?lease=${id}&invoice=${id}`, `/t/pay?via=n&invoice=${id}`, `/t/pay?lease=${id}&via=x&invoice=${id}`, `/t/pay?lease=${id}&via=N&invoice=${id}`, `/t/pay?lease=${id}&via=&invoice=${id}`, `/t/pay?lease=1&via=n&invoice=${id}`,
+  `/t/pay?lease=${id}&via=n&invoice=1`, `/t/pay?lease=${id}&via=n&invoice=${id}&invoice=${id}`, `/t/pay?lease=${id}&via=n&invoice=${id}&report=1`, `/t/pay?lease=${id}&via=n&invoice=${id}&payment=${id}&month=2026-12`, `/t/pay/x?lease=${id}&via=n&invoice=${id}`);
  const changed = (path: string) => [`${path}${path.includes("?") ? "&" : "?"}x=1`, `${path}#x`, `${path}?`, `${path}&id=${id}`, `/${path}`, ` ${path}`, `${path} `, `${path}\n`, path.replace("/t/", "/t/../m/"), path.replace("e", "%65"), path.replace("/", "\\"), path + "x".repeat(500)];
  for (const [persona, path] of good) { assert.equal(handoffReturnPath(persona, path), path); assert.equal(browser(persona, path), path); }
  // One list for both. An address that only one side knows fails here, whichever side it is.
@@ -363,11 +396,11 @@ test("PLT-59 stale SDK entry retries logout/login once, expires guard and clears
  const calls: string[] = [], values = new Map<string, string>();
  let now = 1_700_000_000_000, loggedIn = true, response = Response.json({ error: "invalid_line_token" }, { status: 401 });
  const panel = { innerHTML: "<span>loading</span>" };
- const sandbox = { URL, URLSearchParams, Date: { now: () => now }, document: { getElementById: (id: string) => id === "line-panel" ? panel : null }, window: {},
+ const sandbox = { URL, URLSearchParams, Date: { now: () => now }, document: { getElementById: (id: string) => id === "line-panel" ? panel : null }, window: {}, history: { replaceState() {} },
   location: { href: "https://local.test/liff" + search, origin: "https://local.test" },
   sessionStorage: { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value), removeItem: (key: string) => values.delete(key) },
   fetch: async () => response.clone(), config: { liffId: "id", csrf: "", fallbackPanel: "<a>使用 Email 登入</a>" },
-  sdk: { init: async () => {}, isLoggedIn: () => loggedIn, getIDToken: () => "fixture", logout: () => calls.push("logout"),
+  sdk: { init: async () => {}, isInClient: () => false, isLoggedIn: () => loggedIn, getIDToken: () => "fixture", logout: () => calls.push("logout"),
    login: ({ redirectUri }: { redirectUri: string }) => calls.push("login:" + redirectUri) },
  };
  runInNewContext(script, sandbox);
@@ -375,9 +408,11 @@ test("PLT-59 stale SDK entry retries logout/login once, expires guard and clears
  await run(); assert.deepEqual(calls, ["logout", "login:https://local.test/liff?portal=tenant"]);
  assert.deepEqual([...values.values()], [String(now)]);
  assert.doesNotMatch(panel.innerHTML, /使用 Email 登入/);
- await run(); assert.equal(calls.length, 2); assert.match(panel.innerHTML, /使用 Email 登入/);
- now -= 1_000; await run(); assert.equal(calls.length, 2); assert.match(panel.innerHTML, /使用 Email 登入/);
- now += 301_000; await run(); assert.equal(calls.length, 4);
+ // Spec-Change: refused again, the page also signs out of LINE (never inside LINE) and says so. The next opening is a new press.
+ sandbox.sdk.isInClient = () => true; await run(); assert.equal(calls.length, 2); assert.match(panel.innerHTML, /使用 Email 登入/);
+ sandbox.sdk.isInClient = () => false; await run(); assert.deepEqual(calls.splice(2), ["logout"]); assert.match(panel.innerHTML, /使用 Email 登入/); assert.equal(values.size, 0);
+ values.set("condola-line-entry-retry", String(now)); now -= 1_000; await run(); assert.deepEqual(calls.splice(2), ["logout"]); assert.match(panel.innerHTML, /使用 Email 登入/);
+ values.set("condola-line-entry-retry", String(now)); now += 301_000; await run(); assert.equal(calls.length, 4);
  response = Response.json({ kind: "portal", config: { persona: "tenant" }, panel: "<p>existing</p>" });
  await run(); assert.equal(values.size, 0);
  response = Response.json({ error: "invalid_line_token" }, { status: 401 });
@@ -386,18 +421,20 @@ test("PLT-59 stale SDK entry retries logout/login once, expires guard and clears
  for (const [status, error] of [[401, "reauth_required"], [400, "invalid_request"], [500, "invalid_line_token"]] as const) {
   response = Response.json({ error }, { status }); await run(); assert.equal(calls.length, 6);
  }
- // Neither logged-in nor logged-out flow entry retries; ordinary logged-out entry logs in.
+ // Spec-Change: a chosen account (flow) has the same one trip as the other addresses, and comes back to that flow.
+ // Logged out it doesn't retry; ordinary logged-out entry logs in.
  sandbox.location.href = "https://local.test/liff?portal=tenant&flow=" + "a".repeat(43);
  response = Response.json({ error: "invalid_line_token" }, { status: 401 });
  panel.innerHTML = "pending";
- await run(); assert.equal(calls.length, 6); assert.equal(panel.innerHTML, sandbox.config.fallbackPanel);
+ await run(); assert.deepEqual(calls.splice(6), ["logout", "login:" + sandbox.location.href]); assert.equal(panel.innerHTML, "pending");
+ await run(); assert.deepEqual(calls.splice(6), ["logout"]); assert.equal(panel.innerHTML, sandbox.config.fallbackPanel);
  loggedIn = false; panel.innerHTML = "pending";
  await run(); assert.equal(calls.length, 6); assert.equal(panel.innerHTML, sandbox.config.fallbackPanel);
  sandbox.location.href = "https://local.test/liff?portal=tenant";
  await run(); assert.deepEqual(calls.slice(6), ["login:https://local.test/liff?portal=tenant"]);
  loggedIn = true; panel.innerHTML = "pending";
  sandbox.sessionStorage.getItem = () => { throw new Error("storage unavailable"); };
- await run(); assert.equal(calls.length, 7); assert.equal(panel.innerHTML, sandbox.config.fallbackPanel);
+ await run(); assert.deepEqual(calls.splice(7), ["logout"]); assert.equal(panel.innerHTML, sandbox.config.fallbackPanel);
 });
 
 test("PLT-59 canonical SDK login returns from legacy portals with only app selectors", async () => {
@@ -592,9 +629,11 @@ test("PLT-59 handoff invalid cached LINE token retries once, cleaning the addres
   sdk:{init:async()=>{},isLoggedIn:()=>true,getIDToken:()=>"fixture",logout:()=>calls.push("logout"),login:({redirectUri}:{redirectUri:string})=>calls.push(redirectUri)}};
  runInNewContext(script,sandbox);
  await runInNewContext("runUnifiedEntry(config,sdk)",sandbox);
- assert.deepEqual(calls,["/liff","logout","https://local.test/liff?handoff="+code]);
+ // Spec-Change: what LINE added is cleaned as before; the invitation stays in the address until LINE's proof is accepted.
+ assert.deepEqual(calls,["/liff?handoff="+code,"logout","https://local.test/liff?handoff="+code]);
  await runInNewContext("runUnifiedEntry(config,sdk)",sandbox);
- assert.equal(calls.at(-1),"/liff"); assert.equal(calls.filter(x=>x==="logout").length,1);
+ // Spec-Change: refused again, the page also signs out of LINE. It still makes no second trip.
+ assert.deepEqual(calls.slice(3),["/liff?handoff="+code,"logout"]);
  assert.equal(panel.innerHTML,"<p>existing fallback</p>");
 });
 
@@ -711,4 +750,29 @@ test("PLT-78-AC4 a sign-in returns to the address it began at, from a list of tw
  assert.equal(signedIn[0], "/api/line/entry sheet"); assert.equal(signedIn.at(-1), sheetNext); assert.equal((await start("/liff", undefined, query, true)).calls[0], "/api/line/entry undefined");
  for (const search of [`?portal=tenant&flow=${"a".repeat(43)}`, `?handoff=${"a".repeat(43)}`]) for (const loggedIn of [true, false])
   assert.deepEqual(await start("/liff/sheet", "sheet", search, loggedIn), { calls: [], panel: "fallback" }, search);
+});
+test("PLT-55-AC8 the owner's payment is allowed with exactly one payment id, for an owner only, on both sides", () => {
+ const id = "11111111-1111-4111-8111-111111111111", path = `/o?payment=${id}`, sandbox = { document: { getElementById: () => null }, window: {}, URLSearchParams };
+ runInNewContext(readFileSync("public/line-bootstrap.js", "utf8"), sandbox);
+ const both = (persona: LinePersona, value: string) => [handoffReturnPath(persona, value), runInNewContext(`handoffReturnPath(${JSON.stringify(persona)},${JSON.stringify(value)})`, sandbox)];
+ assert.deepEqual(both("owner", path), [path, path]);
+ for (const persona of ["tenant", "vendor"] as const) assert.deepEqual(both(persona, path), [null, null], persona);
+ for (const value of [`${path}&payment=${id}`, `${path}&x=1`, `${path}&property=${id}`, `${path}&paymentRecords=1`, `/o?Payment=${id}`, `/o?payments=${id}`, `/o?payment%20=${id}`, "/o?payment=", "/o?payment=1", `/o?payment=${id}0`,
+  `/o?payment=${id},${id}`, `/o?payment=${id}/`, `/o/?payment=${id}`, `/o/statements?payment=${id}`, `/m?payment=${id}`, `${path}#x`, `${path}%0a`, `//evil.test${path}`, `https://evil.test${path}`]) assert.deepEqual(both("owner", value), [null, null], value);
+});
+
+test("PLT-34-AC4 when LINE's keys can't be read the answer is the general one, and every refused proof has the same answer", async () => {
+ const { generateKeyPairSync, sign } = await import("node:crypto"), { verifyLoginToken, rejectLine } = await import("./login-token"), { lineResponse } = await import("./login-routes");
+ const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" }), at = Math.floor(Date.now() / 1000);
+ const token = (claims: object = {}) => {
+  const raw = [{ alg: "ES256", kid: "fixture" }, { iss: "https://access.line.me", aud: "channel", sub: "U" + "a".repeat(32), iat: at - 1, exp: at + 300, ...claims }].map(v => Buffer.from(JSON.stringify(v)).toString("base64url")).join(".");
+  return `${raw}.${sign("sha256", Buffer.from(raw), { key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
+ };
+ const keys = (async () => Response.json({ keys: [{ ...publicKey.export({ format: "jwk" }), kid: "fixture" }] })) as unknown as typeof fetch;
+ const answer = async (idToken: string, fetcher: typeof fetch) => { const r = await lineResponse(async () => Response.json(await verifyLoginToken(idToken, "x", "channel", undefined, Date.now(), fetcher))); return [r.status, await r.text(), [...r.headers]]; };
+ const general = await lineResponse(async () => rejectLine(503, "line_unavailable")), unread = [general.status, await general.text(), [...general.headers]];
+ for (const fetcher of [async () => { throw new Error("no answer"); }, async () => new Response("", { status: 500 }), async () => new Response("no json")]) assert.deepEqual(await answer(token(), fetcher as unknown as typeof fetch), unread);
+ assert.equal((await answer(token(), keys))[0], 200);
+ const refused = await answer(token({ iat: at - 7200, exp: at - 3600 }), keys); assert.deepEqual(refused.slice(0, 2), [401, '{"error":"invalid_line_token"}']);
+ for (const other of [token({ aud: "another" }), token().slice(0, -4) + "AAAA", "not.a.proof", ""]) assert.deepEqual(await answer(other, keys), refused);
 });

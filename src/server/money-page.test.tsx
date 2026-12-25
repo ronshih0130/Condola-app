@@ -27,6 +27,7 @@ import * as brand from "../i18n/lanes/brand-v3";
 import * as ownStatus from "../i18n/lanes/brand-v3-own-status";
 import * as payConfirmCopy from "../i18n/lanes/brand-v3-pay-confirm";
 import * as mgt169 from "../i18n/lanes/brand-v3-mgt169";
+import * as mgt226 from "../i18n/lanes/brand-v3-mgt226";
 import * as center from "../i18n/lanes/notification-center";
 import * as format from "./format";
 import * as perms from "./perms";
@@ -71,7 +72,7 @@ const view = compile(source("src/components/v3/m/money/money.tsx"), {
   // MGT-169-AC3: the 來源 line and read recovery are flag-gated.
   "../../../../i18n/lanes/brand-v3-own-status": ownStatus, "../../../../i18n/lanes/brand-v3-pay-confirm": payConfirmCopy,
   "./reject-feedback": { MoneyRejectReadResult },
-  "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "./rejected-toast": { RejectedToast: () => null }, "./screenshot": { ConfirmScreenshot: () => null }, "../status-tag": { ManagerStatusTag: ({ children }: { children?: React.ReactNode }) => children },
+  "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../i18n/lanes/brand-v3-mgt226": mgt226, "./rejected-toast": { RejectedToast: () => null }, "./screenshot": { ConfirmScreenshot: () => null }, "../status-tag": { ManagerStatusTag: ({ children }: { children?: React.ReactNode }) => children },
 }).MoneyPage as typeof View;
 function bill(status: MoneyMonthBill["status"], leaseId: string = status): MoneyMonthBill {
   return { leaseId, status, month: "2026-11", place: `Property ${leaseId}`, tenantName: `Tenant ${leaseId}`, currency: "TWD", dueDate: "2026-11-10", propertyToday: "2026-11-14", totalMinor: "3200000", confirmedMinor: status === "paid" ? "3200000" : "1000000", remainingMinor: status === "paid" ? "0" : "2200000" };
@@ -349,6 +350,7 @@ test("/m/payments and /m/rent OFF render byte-identical legacy markup; ON render
       // B-010 fix-forward: with payment results OFF no row is owner-collected, so the proxy-owner field never renders.
       "@/components/proxy-owner-confirm": { ProxyOwnerConfirmField: () => { throw new Error("OFF renders proxy-owner field"); } },
       "@/server/payment-request-status": { ownerCollectedPaymentIds: async () => new Set<string>() },
+      "@/components/recorded-row": { recordedStep: () => undefined }, "@/server/waiting-report-rows": { recordedReportIds: async (_s: unknown, ids: string[]) => { assert.deepEqual(ids, []); return new Set<string>(); } },
     };
     Object.assign(mocks, { "@/components/legacy-payments-list": compile(source("src/components/legacy-payments-list.tsx"), mocks) });
     const trees: string[] = [];
@@ -687,10 +689,11 @@ test("MGT-136-AC1: live mount uses only the single recurring invoice projection,
   const page = compile(source("src/components/v3/m/money/page.tsx"), {
     "next/navigation": { redirect: () => assert.fail("no bill= link here") },
     "../../../../server/b086-screenshots": {}, "./screenshot": {}, "./money": { MoneyPage: view },
-    "../../../../server/mgt195-after-confirm": {}, "./confirmed-line": {},
+    "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/staff-money": { moneyParamsV4: (params: unknown) => params, StaffMoneyV4: () => null },
+    "../../../../server/line/staff-note": { paymentLineNotes: async () => new Map() }, "../../../../server/mgt195-after-confirm": {}, "./confirmed-line": {},
     "./reject-feedback": { MoneyRejectFeedback },
     "../../../../server/money-page": { ...model, readMoneyPage: (s: Session, p: Model.MoneyParams) => model.readMoneyPage(s, p, readerDeps) },
-    "../../../../server/b124-lease-end": { leaseEndEnabledForOrg: async () => leaseEndOn, canStopBills: () => false, canReadStops: () => true },
+    "../../../../server/b124-lease-end": { leaseEndReadForOrg: async () => leaseEndOn, canStopBills: () => false, canReadStops: () => true },
     "../../../../server/manual-reminders": { manualRemindersEnabled: async () => false }, "../../../../server/repair-rules": {},
     "./lease-end": { leaseEndUi, billName }, "../../notifications/notifications": {},
     "../../../../lib/notification-context": { fromNotification: () => false }, "../../../../server/actions": {},
@@ -783,7 +786,7 @@ test("MGT-136-AC1: a marked row with 寄提醒 retains its existing action on bo
   const row: MoneyMonthBill = { ...bill("overdue"), leaseEnd: { ended: true, endDate: "2026-11-01", counted: true, canStop: false, canVoid: false, stop: null, bills: [] } };
   const fixture = { ...bills, rows: [row], filteredTotals: [] };
   const leaseEnd = { canStop: false, canRead: false, remind: true, history: null,
-    ui: { status: () => null, Chip: () => null, subline: () => null, amount: () => null, Actions: () => <a href="#remind">寄提醒</a> } };
+    ui: { status: () => null, Chip: () => null, subline: () => null, amount: () => null, received: () => undefined, Actions: () => <a href="#remind">寄提醒</a> } };
   const props = { bills: fixture, reports: { ...reports, attached: [] }, leaseEnd };
   const before = render(props);
   assert.equal(render({ ...props, billHistory: { links: { [row.leaseId]: <a href="?billLog=marked">看紀錄</a> } } }), before);
@@ -836,4 +839,11 @@ test("MGT-200-AC6: a visit from 月結 keeps its month in every link and offers 
   for (const value of [...from.matchAll(/name="returnTo" value="([^"]*)"/g)]) assert.match(value[1], /&amp;close=2025-12$/);
   assert.doesNotMatch(render({ tab: "yours" }), /前往月結|close=/, "without a visit from 月結 the page is unchanged");
   assert.doesNotMatch(render({ close: "2025-12", session: { ...session, role: "manager" } }), /前往月結/, "a manager can't close a month");
+});
+
+test("after-start 12/23: nothing due today is no filter, but the one that is chosen stays so that it can be left", () => {
+  const none = { ...summaryBills, counts: { ...bills.counts, due_today: 0 } };
+  assert.doesNotMatch(render({ bills: none }), /money-summary-due_today/);
+  assert.match(render({ bills: none, tab: "needs_due_today" }), /aria-pressed="true"[^>]*data-testid="money-summary-due_today"/);
+  assert.match(render({ bills: summaryBills }), /money-summary-due_today/);
 });

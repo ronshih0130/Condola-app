@@ -1,8 +1,23 @@
 import { expect, test } from "@playwright/test";
+import { Client } from "pg";
+import { ORG_ID } from "../src/server/ids";
+import { disposableDbUrl } from "../src/server/test-disposable-db";
 import { ACCOUNTS, resetDemo, signIn } from "./session";
+
+/** VEN-01: a vendor reads what staff shared through vendor_link, so the company has it on. */
+async function vendorLinkOn() {
+  const client = new Client({ connectionString: disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE).href });
+  await client.connect();
+  try {
+    await client.query("INSERT INTO platform_settings(key,value) VALUES('vendor_link',$1::jsonb) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value",
+      [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+    await client.query("UPDATE organizations SET feature_flags=feature_flags||'{\"vendor_link\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+  } finally { await client.end(); }
+}
 
 test("a manager dispatches a repair, the vendor reports, and the cost is charged to the owner", async ({ page }) => {
   await resetDemo(page);
+  await vendorLinkOn();
   const title = `師傅到府${Date.now()}`;
   await signIn(page, ACCOUNTS.tenant2);
   await page.goto("/t/repair");
@@ -27,6 +42,9 @@ test("a manager dispatches a repair, the vendor reports, and the cost is charged
   const ticketUrl = page.url();
   const property = (await page.getByTestId("repair-property").textContent())?.trim() || "";
   expect(property.length).toBeGreaterThan(0);
+  await page.locator("#vendor-shared-description").fill("共用說明");
+  await page.getByTestId("vendor-sharing-form").getByRole("button").click();
+  await expect(page.getByTestId("vendor-link")).toHaveValue(link);
 
   await page.context().clearCookies();
   await page.goto("/v/not-a-token");
@@ -34,7 +52,8 @@ test("a manager dispatches a repair, the vendor reports, and the cost is charged
   await expect(page.getByTestId("vendor-issue")).toHaveCount(0);
 
   await page.goto(link);
-  await expect(page.getByTestId("vendor-issue")).toHaveText(title);
+  await expect(page.getByTestId("vendor-job")).toContainText("共用說明");
+  await expect(page.getByTestId("vendor-job")).not.toContainText(title);
   await expect(page.getByTestId("vendor-window-view")).toHaveText("週三 14:00-17:00");
   await expect(page.getByTestId("vendor-address")).not.toBeEmpty();
   const jpeg = Buffer.from(
@@ -51,6 +70,8 @@ test("a manager dispatches a repair, the vendor reports, and the cost is charged
   await signIn(page, ACCOUNTS.admin);
   await page.goto(ticketUrl);
   await expect(page.getByTestId("vendor-reported")).toContainText("2,400");
+  // Spec-Change: MGT-218-AC1, somebody has to choose who pays. The button booked for 屋主 without asking.
+  await page.getByTestId("repair-cost-payer").selectOption("owner");
   await page.getByTestId("vendor-confirm").click();
   await expect(page.getByTestId("vendor-confirmed")).toBeVisible();
 

@@ -6,6 +6,9 @@ import { FlowError, logServerError } from "../../../../server/errors";
 import { isUuid } from "../../../../server/repair-rules";
 import type { Session } from "../../../../server/types";
 import { loadVendorDispatch } from "../../../../server/vendor-repair";
+import { todayRepairRows } from "../../../../server/b3-today-repairs";
+import { pageBrandV4 } from "../../../../server/brand-v4";
+import { DispatchPanelV4, DispatchedPanelV4, ProgressPanelV4, StaffRepairsForbiddenV4, StaffRepairsV4 } from "../../../v4/staff-repairs";
 import { DispatchDrawer, DispatchedDrawer, ProgressDrawer, RepairsForbidden, RepairsView, repairsHref, type RepairsParams } from "./ops";
 
 /** A 403 from the reader becomes the drawer's no-permission state; anything else the drawer's read error. */
@@ -22,12 +25,16 @@ async function origin() {
 
 /** B-057 S2: the /m/tickets body while brand_v3 and daily_ops_panel are ON. */
 export async function RepairsV3Page({ session, params }: { session: Session; params: RepairsParams }) {
-  const locale = session.locale;
+  const locale = session.locale, v4 = await pageBrandV4(session.orgId);
+  const Forbidden = v4 ? StaffRepairsForbiddenV4 : RepairsForbidden, Dispatch = v4 ? DispatchPanelV4 : DispatchDrawer;
+  const Dispatched = v4 ? DispatchedPanelV4 : DispatchedDrawer, Progress = v4 ? ProgressPanelV4 : ProgressDrawer;
+  // 4.0 groups the list by whose turn it is, as 今天 does. Without an answer the rows keep their own stage.
+  const turns = v4 && canManageRepairs(session) ? todayRepairRows(session).catch((error: unknown) => { logServerError("b057_repair_turns", error); return null; }) : null;
   let data;
   try {
     data = await brandRepairList(session, { filter: params.filter });
   } catch (error) {
-    if (error instanceof FlowError && error.key === "errors.forbidden") return <RepairsForbidden locale={locale} />;
+    if (error instanceof FlowError && error.key === "errors.forbidden") return <Forbidden locale={locale} />;
     logServerError("b057_repairs_page", error);
     data = { state: "unavailable" as const };
   }
@@ -42,17 +49,18 @@ export async function RepairsV3Page({ session, params }: { session: Session; par
     if ((p.state === "ready" ? p.kind : requested) === "dispatch") {
       const dispatch = p.state === "ready" && p.dispatchable && canManageRepairs(session)
         ? await loadVendorDispatch(session, ticket, await origin()).catch(() => null) : null;
-      panel = <DispatchDrawer panel={p} locale={locale} params={params} closeHref={closeHref} action={actionOpsDispatch}
+      panel = <Dispatch panel={p} locale={locale} params={params} closeHref={closeHref} action={actionOpsDispatch}
         vendors={dispatch ? dispatch.vendors.map(v => ({ id: v.id, name: v.name })) : null} />;
     } else {
-      panel = <ProgressDrawer panel={p} locale={locale} params={params} closeHref={closeHref} action={actionOpsProgress} />;
+      panel = <Progress panel={p} locale={locale} params={params} closeHref={closeHref} action={actionOpsProgress} />;
     }
   } else if (data.state === "ready" && params.panel === "dispatched" && ticket && canManageRepairs(session)) {
     const dispatch = await loadVendorDispatch(session, ticket, await origin()).catch(() => null);
     const job = dispatch?.job;
-    panel = <DispatchedDrawer locale={locale} closeHref={closeHref}
-      dispatched={job && job.linkOpen && job.link ? { vendor: job.vendorName, link: job.link } : null}
+    panel = <Dispatched locale={locale} closeHref={closeHref}
+      dispatched={job?.unreachable ? { vendor: job.vendorName, link: null } : job && job.linkOpen && job.link ? { vendor: job.vendorName, link: job.link, ...(job.lineMessage ? { lineMessage: job.lineMessage } : {}) } : null}
       noteRetry={params.note === "failed" ? { ticketId: ticket, filter: params.filter && ["cancelled", "dispatch", "progress"].includes(params.filter) ? params.filter : "", action: actionOpsDispatchNote } : null} />;
   }
+  if (v4) return <StaffRepairsV4 data={data} turns={await turns} locale={locale} params={params} panel={panel} />;
   return <RepairsView viewerRole={session.role ?? "manager"} data={data} locale={locale} params={params} panel={panel} />;
 }

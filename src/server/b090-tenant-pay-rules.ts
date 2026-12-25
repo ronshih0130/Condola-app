@@ -76,9 +76,11 @@ export const PAY_MONTH_REPORTS = 20;
 const RECORDED = ["own", "company", "bank", "roommate"] as const;
 export type PayRecordedBy = (typeof RECORDED)[number];
 /** One payment in one month. Only an own report has an id, and a roommate's has no day either: the server never sends them. */
-export type PayReport = { id: string | null; status: "submitted" | "confirmed" | "rejected" | "reversed" | "withdrawn" | "replaced"; amountMinor: number; currency: string; paidOn: string | null; rejectionReason: string | null; by?: PayRecordedBy };
-/** B-117: a tenant's withdrawn (撤回) or replaced (修改) report. Never counted, never decides a month's status. */
-export const TENANT_CHANGED = ["withdrawn", "replaced"] as const;
+export type PayReport = { id: string | null; status: "submitted" | "confirmed" | "rejected" | "recorded" | "reversed" | "withdrawn" | "replaced"; amountMinor: number; currency: string; paidOn: string | null; rejectionReason: string | null;
+  /** MGT-226 string 8b, with status "recorded": the amount the company recorded. Absent: string 8. */
+  recordedMinor?: number; by?: PayRecordedBy };
+/** B-117: a tenant's withdrawn (撤回) or replaced (修改) report, and MGT-226: one that was already recorded. Never counted, never decides a month's status. */
+export const TENANT_CHANGED = ["withdrawn", "replaced", "recorded"] as const;
 const changed = (status: string) => (TENANT_CHANGED as readonly string[]).includes(status);
 
 /** One bill month over everything the caller may see in it, computed in SQL by the reader. */
@@ -92,7 +94,7 @@ export type PayMonthRow = { ym: string; n: number; currencies: number; counted: 
   newest_live_status?: string | null; newest_live_amount?: string | null };
 export type PayMonthReportRow = { id: string | null; kind?: string; status: string; amount: string; currency: string; paid_on: string | null; rejected_reason: string | null; ym: string };
 
-const STATUSES = ["submitted", "confirmed", "rejected", "reversed", "withdrawn", "replaced"] as const;
+const STATUSES = ["submitted", "confirmed", "rejected", "recorded", "reversed", "withdrawn", "replaced"] as const;
 const isStatus = (v: string): v is PayReport["status"] => (STATUSES as readonly string[]).includes(v);
 const minor = (v: string) => {
   if (!/^-?\d+$/.test(v)) throw new Error("Invalid amount");
@@ -102,7 +104,7 @@ const minor = (v: string) => {
 };
 
 /** Shapes the reader's SQL rows; null (the reader answers "unavailable") on anything inconsistent, e.g. mixed currencies in a month. */
-export function payMonthFacts(months: PayMonthRow[], rows: PayMonthReportRow[]): PayMonthFacts[] | null {
+export function payMonthFacts(months: PayMonthRow[], rows: PayMonthReportRow[], recorded: ReadonlyMap<string, string | null> = new Map()): PayMonthFacts[] | null {
   const out: PayMonthFacts[] = [];
   try {
     for (const m of months) {
@@ -117,9 +119,10 @@ export function payMonthFacts(months: PayMonthRow[], rows: PayMonthReportRow[]):
         const by = r.kind === undefined ? undefined : RECORDED.find(kind => kind === r.kind);
         if (r.kind !== undefined && !by) return null;
         const own = by === undefined || by === "own";
+        const recordedMinor = r.status === "recorded" && r.id ? recorded.get(r.id) : undefined;
         if (!isStatus(r.status) || r.currency !== m.currency || own !== (r.id !== null)
           || (by === "roommate" ? r.paid_on !== null : !/^\d{4}-\d{2}-\d{2}$/.test(r.paid_on ?? ""))) return null;
-        reports.push({ id: r.id, status: r.status, amountMinor: minor(r.amount), currency: r.currency, paidOn: r.paid_on, rejectionReason: r.status === "rejected" ? r.rejected_reason : null, ...(by ? { by } : {}) });
+        reports.push({ id: r.id, status: r.status, amountMinor: minor(r.amount), currency: r.currency, paidOn: r.paid_on, rejectionReason: r.status === "rejected" ? r.rejected_reason : null, ...(recordedMinor ? { recordedMinor: minor(recordedMinor) } : {}), ...(by ? { by } : {}) });
       }
       out.push({
         month: m.ym, count: m.n, countedMinor: minor(m.counted), anySubmitted: m.any_submitted === true, anyConfirmed: m.any_confirmed === true,
@@ -164,7 +167,8 @@ export function tenantPayState(bill: TenantHomeBill, facts: TenantHomeFacts, lea
   const restMinor = unreportedRest(owed, pendingMinor);
   let badge: PayBadge;
   switch (headline.kind) {
-    case "total_due":
+    // Only a signer knows that the total is late (MGT-204-AC7); whoever else sees the total alone doesn't (F20).
+    case "total_due": badge = { kind: facts.signerBill && bill.overdue ? "overdue" : "due" }; break;
     case "due": badge = { kind: "due" }; break;
     case "overdue": badge = { kind: "overdue" }; break;
     case "reported": badge = { kind: "sent" }; break;
@@ -182,7 +186,8 @@ export function tenantPayState(bill: TenantHomeBill, facts: TenantHomeFacts, lea
 /** A history month's badge: a report status, or (B-117 Q38, every report withdrawn or replaced) the billing month's own
  * state, or none when that month has no bill. */
 export type PayHistoryStatus = PayReport["status"] | "bill_due" | "bill_overdue" | "bill_paid" | "none";
-export type PayHistoryLine = { month: string; status: PayHistoryStatus; amountMinor: number | null; currency: string; reason: string | null; count: number; reports: PayReport[] };
+export type PayHistoryLine = { month: string; status: PayHistoryStatus; amountMinor: number | null; currency: string; reason: string | null; count: number; reports: PayReport[];
+  /** Part of `amountMinor` that still waits, only where the rest of it is confirmed already. */ waitingMinor?: number };
 
 /**
  * TEN-52-AC3 「之前的繳款」: one line per bill month, newest first. A payment stands under the month of the bill it paid, not
@@ -203,6 +208,8 @@ export function payHistoryLines(months: PayMonthFacts[], bills: BillMonth[] = []
     return {
       month: m.month, status, amountMinor: m.anySubmitted || m.anyConfirmed ? m.countedMinor : (m.newestLiveAmountMinor === undefined || m.newestLiveAmountMinor === null ? m.newestAmountMinor : m.newestLiveAmountMinor), currency: m.currency,
       reason: status === "rejected" ? m.newestRejectedReason : null, count: m.count, reports: m.reports,
+      // Only from a complete list: the month's own total counts every report, the listed ones may be fewer.
+      ...(m.anySubmitted && m.anyConfirmed && m.reports.length === m.count ? { waitingMinor: m.reports.reduce((sum, r) => r.status === "submitted" ? sum + r.amountMinor : sum, 0) } : {}),
     };
   });
 }

@@ -102,7 +102,8 @@ test("OWN-38 AC1–AC9 owner payment decisions use the selected account, preview
     assert.deepEqual(await allocations(id),p.plan.map(a=>({invoice_id:a.invoiceId,amount_minor:a.amountMinor})));
     assert.deepEqual((await q("SELECT status::text,balance_minor::text FROM public.invoices WHERE id=ANY($1::uuid[]) ORDER BY due_date",[[f.first,f.second]])).rows,p.plan.map(a=>({status:a.status,balance_minor:a.remainingMinor})));
     assert.deepEqual(await source(id),[{kind:"payment_confirmed",source:"payment_result_in_app_only",actor_id:owner.session.userId}]);
-    assert.equal((await q("SELECT 1 FROM app.b120_handoff_events WHERE source_table='payments' AND source_id=$1",[id])).rowCount,0);
+    // Spec-Change: OWN-38-AC6 (CoS 12/24): the payer's LINE message about the owner's decision; still no Email event below.
+    assert.deepEqual((await q("SELECT kind FROM app.b120_handoff_events WHERE source_table='payments' AND source_id=$1",[id])).rows.map(r=>r.kind).sort(),["owner_payment_reported","payment_confirmed"]);
     assert.equal((await q("SELECT 1 FROM app.b028_notification_events WHERE source_table='payments' AND source_id=$1",[id])).rowCount,0);
     const recipients=(await q("SELECT r.id::text,r.principal_user_id::text FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.org_id=r.org_id AND e.id=r.event_id JOIN app.b017_occurrences n ON n.org_id=e.org_id AND n.id=e.neutral_source_id WHERE n.payment_id=$1 AND e.kind='payment_confirmed'",[id])).rows;
     assert.equal(recipients.length,1);assert.equal(recipients[0].principal_user_id,payer.userId);
@@ -114,6 +115,22 @@ test("OWN-38 AC1–AC9 owner payment decisions use the selected account, preview
     assert.ok(!(await ownerPaymentRecords(other.session))?.some(row => row.id === id));
     assert.deepEqual(await decideOwnerPayment(owner.session,"confirm",{paymentId:id,version:p.version}),{ok:false,reason:"duplicate"});
     assert.deepEqual(await allocations(id),p.plan.map(a=>({invoice_id:a.invoiceId,amount_minor:a.amountMinor})));
+  });
+
+  await t.test("OWN-38: the page and the records know which payment paid more than rent",async()=>{
+    const f=await fixture();
+    const line=(bill:string,no:number,type:string,minor:number)=>q("INSERT INTO public.invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,$3,$4,'Synthetic',$5::bigint,$5::bigint)",[ORG_ID,bill,no,type,minor]);
+    await line(f.first,2,"utility",0);await line(f.second,2,"utility",50000);
+    const pending=async(id:string)=>{const listed=await ownerPendingPayments(owner.session,id);assert.ok(listed.state==="ready");return listed.rows[0];};
+    const confirm=async(id:string)=>assert.deepEqual(await decideOwnerPayment(owner.session,"confirm",{paymentId:id,version:(await preview(id)).version}),{ok:true});
+    const rent=await f.report(1500000);
+    assert.equal((await pending(rent)).moreThanRent,undefined,"rent, and electricity of 0");
+    await confirm(rent);
+    const mixed=await f.report(1000000);
+    assert.deepEqual((await pending(mixed)).moreThanRent,[f.second]);
+    await confirm(mixed);
+    const records=await ownerPaymentRecords(owner.session);
+    assert.deepEqual([rent,mixed].map(id=>records?.find(row=>row.id===id)?.moreThanRent),[undefined,true]);
   });
 
   await t.test("OWN-38-AC6 tenant RT-PAY renders paid after owner confirms", async () => {

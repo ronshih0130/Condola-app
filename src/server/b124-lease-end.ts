@@ -1,5 +1,5 @@
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
-import { brandV3EnabledForOrg } from "./brand-v3";
+import { brandV3EnabledForOrg, brandV3ReadForOrg } from "./brand-v3";
 import { svc } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { can } from "./perms";
@@ -63,6 +63,13 @@ export async function leaseEndEnabledForOrg(orgId: string | null | undefined, de
   } catch {
     return false;
   }
+}
+/** The same rule for readers whose amounts depend on it: a failed lookup THROWS, so the caller shows its read failure. */
+export async function leaseEndReadForOrg(orgId: string | null | undefined, deps: {
+  v3?: (orgId: string) => Promise<boolean>; item?: (orgId: string) => Promise<boolean>;
+} = {}): Promise<boolean> {
+  if (!orgId) return false;
+  return (await (deps.v3 ?? brandV3ReadForOrg)(orgId)) === true && (await (deps.item ?? leaseEndFlagOn)(orgId)) === true;
 }
 
 /** Native admin or manager with effective leases.edit (MGT-157-AC4). Display only; the gateway decides. */
@@ -226,7 +233,8 @@ export type MoneyLeaseEnd = {
   /** The row's collectible bills, oldest due first; empty when nothing can be stopped. */
   bills: MoneyStopBill[];
   canStop: boolean; canVoid: boolean;
-  /** False for a month whose every bill was stopped: shown in 全部, never counted (R11-STOPPED-ROW). */
+  /** False for a month whose every bill was stopped: nothing is left to collect (R11-STOPPED-ROW). Only what was received before a
+   * bill was written off counts in the month (AC15); the row carries it as confirmed. */
   counted: boolean;
 };
 

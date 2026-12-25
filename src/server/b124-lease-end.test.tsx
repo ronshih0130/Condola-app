@@ -5,6 +5,7 @@ import { ManagerStatusTag } from "../components/v3/m/status-tag";
 import * as ownStatus from "../i18n/lanes/brand-v3-own-status";
 import * as payConfirmCopy from "../i18n/lanes/brand-v3-pay-confirm";
 import * as mgt169 from "../i18n/lanes/brand-v3-mgt169";
+import * as mgt226 from "../i18n/lanes/brand-v3-mgt226";
 // Spec-Change: 07-brand/brand-3.0-1113/data-components-spec.md §5 (PLT-58-AC4 overdue and icons).
 import { ResponsiveList } from "../components/v3/m/responsive-list";
 import { listSlots } from "./b131-render-fixtures";
@@ -165,13 +166,18 @@ test("SQL: OFF is the base text with written_off excluded; ON variants are read-
   }
   assert.match((money as unknown as Record<string, string>).B124_BILLS_LIST_SQL_FOR_TEST, /FROM b124_rows b/);
   assert.match((money as unknown as Record<string, string>).B124_BILLS_LIST_SQL_FOR_TEST, /ORDER BY b\.due_date, b\.lease_id LIMIT \$7/);
-  assert.match((money as unknown as Record<string, string>).B124_BILLS_SUMMARY_SQL_FOR_TEST, /FROM selected_bills WHERE currency_count <> 1/, "stopped-only rows stay out of counts and totals");
+  // Spec-Change: MGT-157-AC15. A stopped month counts what was received before; without that it stays out, as before.
+  assert.match((money as unknown as Record<string, string>).B124_BILLS_SUMMARY_SQL_FOR_TEST, /FROM b124_counted WHERE currency_count <> 1/);
+  assert.match((money as unknown as Record<string, string>).B124_BILLS_SUMMARY_SQL_FOR_TEST, /b124_counted AS \(\s+SELECT \* FROM b124_rows WHERE filter_status <> 'stopped'/, "stopped-only rows stay out of counts and totals");
   assert.match((money as unknown as Record<string, string>).B124_BILLS_LIST_SQL_FOR_TEST, /sp\.status = 'submitted'/);
 });
 
 // The approved P52 strings, verbatim (stories.md § Round 11; screens.md R11-*).
 const APPROVED = ["已退租・待收", "不再收這筆", "寄提醒", "不再收這筆帳單？", "帳單開錯了（作廢）", "收不回來了（轉呆帳）", "原因", "確定", "取消",
-  "此筆將不再計入應收款項。租客會看到此筆已停止收取，但看不到原因。", "已作廢", "已轉呆帳", "看紀錄", "{管理者}把{帳單}{作廢／轉呆帳}・原因：{原因}・{時間}"];
+  "此筆將不再計入應收款項。租客會看到此筆已停止收取，但看不到原因。", "已作廢", "已轉呆帳", "看紀錄",
+  // MGT-157-AC8a (CoS and Design 2026-12-23).
+  "確定後無法復原，之後收到的款項也無法記錄在此筆帳單。",
+  "{管理者}把{帳單}{作廢／轉呆帳}・原因：{原因}・{時間}"];
 test("copy: every approved string is in the lane verbatim; the history line keeps the approved order", () => {
   need();
   const zh = leaseEndLane.leaseEndCopy("zh-TW");
@@ -201,7 +207,7 @@ const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
   "../../../ui": { ErrorBanner: () => null }, "../../role-avatar": { RoleAvatar: () => null },
   "./reject-feedback": { MoneyRejectReadResult },
   "../../../../i18n/lanes/brand-v3-own-status": ownStatus, "../../../../i18n/lanes/brand-v3-pay-confirm": payConfirmCopy,
-  "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "./rejected-toast": { RejectedToast: () => null }, "./screenshot": { ConfirmScreenshot: () => null }, "../status-tag": { ManagerStatusTag: ({ children }: { children?: React.ReactNode }) => children },
+  "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../i18n/lanes/brand-v3-mgt226": mgt226, "./rejected-toast": { RejectedToast: () => null }, "./screenshot": { ConfirmScreenshot: () => null }, "../status-tag": { ManagerStatusTag: ({ children }: { children?: React.ReactNode }) => children },
 }).MoneyPage as typeof View;
 const row = (status: MoneyMonthBill["status"], leaseId: string, leaseEnd?: MoneyLeaseEnd): MoneyMonthBill => ({ leaseId, status, month: "2026-11", place: "和平東路一段 5 樓",
   tenantName: "陳怡君", currency: "TWD", dueDate: "2026-11-05", propertyToday: "2026-12-02", totalMinor: "300000", confirmedMinor: status === "paid" ? "300000" : "0",
@@ -239,6 +245,12 @@ test("render: stopped-only shows the stop label and amount, no 寄提醒; paid +
   const stopped = page([row("stopped", LEASE, ended({ counted: false, canStop: false, bills: [], stop: { count: 1, amountMinor: "300000", kind: "written_off", items: [{ charge: "rent", kind: "written_off" }] } }))], {});
   assert.match(stopped, /data-testid="money-stopped">已轉呆帳/); assert.match(stopped, /NT\$3,000/); assert.match(stopped, /看紀錄/);
   assert.doesNotMatch(stopped, /寄提醒|money-stop"/);
+  assert.doesNotMatch(stopped, /money-received-amount/, "nothing was received");
+  // MGT-157-AC15: a part had been received before the write-off.
+  const part = { ...row("stopped", LEASE, ended({ counted: false, canStop: false, bills: [], stop: { count: 1, amountMinor: "200000", kind: "written_off", items: [{ charge: "rent", kind: "written_off" }] } })), totalMinor: "100000", confirmedMinor: "100000", remainingMinor: "0" };
+  const received = page([part], {});
+  assert.match(received, /data-testid="money-stopped">已轉呆帳/); assert.match(received, /data-testid="money-received-amount">已繳 NT\$1,000</); assert.match(received, /看紀錄/); assert.match(received, /11\/30 已搬出/);
+  assert.doesNotMatch(received, /寄提醒|money-stop"|還差/);
   const paid = page([row("paid", LEASE, ended({ canStop: false, bills: [], stop: { count: 1, amountMinor: "124000", kind: "void", items: [{ charge: "utility", kind: "void" }] } }))], {});
   assert.match(paid, /v3-check-tick/); assert.match(paid, /data-status-icon="i-ok"/); assert.match(paid, /data-testid="money-stop-chip">11 月電費 已作廢/, "B-124 S2: stop hidden behind paid (R11-ROW-MIXED)");
   assert.match(paid, /&amp;log=30000000-0000-4000-8000-000000000001#bill-/);
@@ -280,6 +292,12 @@ test("dialog: approved strings, 確定 the only solid button, only 轉呆帳 whe
   assert.match(form({ ticked: [] }), /disabled="" aria-busy="false" data-testid="money-stop-confirm"/, "no ticked bill: 確定 disabled");
   const failed = form({ failed: true, reason: "原本的原因", kind: "written_off" });
   assert.match(failed, /沒有存成功，請再試一次。/); assert.match(failed, />再試一次</); assert.match(failed, /原本的原因/);
+  // MGT-157-AC8a: it can't be undone. There from the start and for both choices, after the note, and read with 「確定」.
+  for (const state of [html, both, failed, form({ kind: "void" }), form({ kind: "written_off" })]) {
+    assert.match(state, /但看不到原因。<\/p><p class="v3-money-stop-note" id="t-final" data-testid="money-stop-final">確定後無法復原，之後收到的款項也無法記錄在此筆帳單。<\/p>/);
+    assert.match(state, /<button type="submit"[^>]*aria-describedby="t-final"/);
+  }
+  assert.match(form({ locale: "en" }), /This can&#x27;t be undone, and money you receive later can&#x27;t be recorded on this bill\./);
 });
 
 test("the server action applies consent first and delegates to the flag-first gate", () => {
@@ -313,6 +331,7 @@ const REVIEWED: Record<string, [number, string]> = {
   "src/server/utility-reconciliation.ts": [1, "utility_allocation_runs status"],
   "src/server/repairs.ts": [1, "expenses status"],
   "src/server/vendor-repair.ts": [1, "expenses status"],
+  "src/server/vendor-repair-rules.ts": [1, "Spec-Change: MGT-218, whether a repair has an expense that counts: expenses status, no invoice read"],
   "src/server/b3-today-kinds.ts": [1, "owner_statements status"],
   "src/server/utility-posting.ts": [2, "utility bills / runs status"],
   "src/server/domain.ts": [3, "utility bills and owner_statements status"],
@@ -578,7 +597,7 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
     "../../../../server/b086-screenshots": { screenshotsEnabledForOrg: async () => false, openScreenshot: async () => assert.fail("OFF") },
     "./screenshot": { ConfirmScreenshot: () => null },
     "../../../../server/money-page": { readMoneyPage: async () => data },
-    "../../../../server/b124-lease-end": { ...b124, leaseEndEnabledForOrg: async () => true, stopHistory: async () => ({ state: "ready", lines: [] }) },
+    "../../../../server/b124-lease-end": { ...b124, leaseEndReadForOrg: async () => true, stopHistory: async () => ({ state: "ready", lines: [] }) },
     "../../../../server/manual-reminders": reminders, "../../../../server/repair-rules": { isUuid: () => true },
     "./money": { MoneyPage: (p: Record<string, unknown>) => { props = p; return null; } }, "./lease-end": { leaseEndUi: {} },
     "./reject-feedback": { MoneyRejectFeedback },
@@ -591,7 +610,8 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
     // MGT-169 (harness only): read only for a submitted panel or ?rlog=, which this fixture never has.
     "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },
     "../../../../server/b169-history": { rejectedReportHistory: async () => assert.fail("only for ?rlog=") },
-    "../../../../server/mgt195-after-confirm": { confirmedPayment: async () => assert.fail("OFF") }, "./confirmed-line": {},
+    "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/staff-money": { moneyParamsV4: (params: unknown) => params, StaffMoneyV4: () => null },
+    "../../../../server/line/staff-note": { paymentLineNotes: async () => new Map() }, "../../../../server/mgt195-after-confirm": { confirmedPayment: async () => assert.fail("OFF") }, "./confirmed-line": {},
     "../../../../server/errors": { FlowError }, "./confirm-panel": { moneyConfirmBannerError, MoneyLoading: () => null, PayConfirmDrawer: () => null },
     "../../../../i18n/lanes/brand-v3-pay-confirm": { payConfirmCopy: () => ({ title: "", emptyMonth: "" }) },
   }) as { MoneyMonthPage: (p: { session: Session; params: object }) => Promise<React.ReactElement> };
@@ -709,7 +729,7 @@ async function renderMoneyPage(gate: (boolean | "throw")[], rows = [STOPPED_ROW]
       const on = given?.leaseEnd ?? await lookup().catch(() => false);
       return pageData(on ? rows : []);
     } },
-    "/server/b124-lease-end": { ...requirePage("../../../../server/b124-lease-end"), leaseEndEnabledForOrg: lookup },
+    "/server/b124-lease-end": { ...requirePage("../../../../server/b124-lease-end"), leaseEndReadForOrg: lookup },
     "/server/manual-reminders": { manualRemindersEnabled: async () => false },
   };
   const code = ts.transpileModule(read(PAGE), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText;

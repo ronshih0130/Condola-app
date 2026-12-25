@@ -9,6 +9,7 @@ import { createLease, createProperty, signLease, updateLease, uploadSignedLeaseP
 import { query, svc, withClient } from "./db";
 import { insertTestAuthSession } from "./test-auth-session";
 import { EsignRepo, type TransactionRunner } from "./esign/repo";
+import { joinSigners } from "./esign/signing-party-fixture";
 import { lockSigningCase } from "./esign/lock";
 import type { Session } from "./types";
 
@@ -155,6 +156,7 @@ test("a concurrent B001 signature wins before a waiting basis capture", async ()
   const property = (await query<{id:string}>(`INSERT INTO properties(org_id,name,country_code,currency,timezone,default_rental_mode) VALUES ($1,'B008 race','US','USD','America/Los_Angeles','whole_unit') RETURNING id::text`,[ORG_ID])).rows[0].id;
   const unit = (await query<{id:string}>(`INSERT INTO units(org_id,property_id,label,rental_mode) VALUES ($1,$2,'race','whole_unit') RETURNING id::text`,[ORG_ID,property])).rows[0].id;
   const lease = (await query<{id:string}>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$3,'draft','2032-12-16','2033-11-30','USD',30000,0) RETURNING id::text`,[ORG_ID,property,unit])).rows[0].id;
+  await joinSigners(query, lease, { owner: [USERS.owner] });
   const caseId=randomUUID(), versionId=randomUUID();
   const admin={userId:USERS.admin,sessionId:staff.sessionId,orgId:ORG_ID,liveOrgId:ORG_ID,environment:"live",kind:"staff",role:"admin"} as const, owner={userId:USERS.owner,sessionId:ownerSessionId,orgId:ORG_ID,liveOrgId:ORG_ID,environment:"live",kind:"owner",role:null} as const;
   const repo=new EsignRepo({check:async () => true});
@@ -203,7 +205,8 @@ test("capturing first fences B001 signing and concurrent case creation", async (
   const admin={userId:USERS.admin,sessionId:staff.sessionId,orgId:ORG_ID,liveOrgId:ORG_ID,environment:"live",kind:"staff",role:"admin"} as const, owner={userId:USERS.owner,sessionId:ownerSessionId,orgId:ORG_ID,liveOrgId:ORG_ID,environment:"live",kind:"owner",role:null} as const;
   const repo=new EsignRepo({check:async () => true});
   const caseInput = (leaseId:string) => ({caseId:randomUUID(),leaseId,versionId:randomUUID(),body:"Synthetic",pdfBytes:Buffer.from("%PDF-1.7 fixture"),signers:[{id:USERS.owner,role:"owner" as const,email:"owner@example.com"},{id:USERS.tenant,role:"tenant" as const,email:"tenant@example.com"}]});
-  const lease=await draft(), item=caseInput(lease), state=await repo.createCase(admin,item);
+  const lease=await draft(); await joinSigners(query, lease, { owner: [USERS.owner] });
+  const item=caseInput(lease), state=await repo.createCase(admin,item);
   const at="2026-10-26T12:00:00.000Z", expiry="2026-10-27T12:00:00.000Z", versionId=item.versionId;
   await repo.apply(admin,item.caseId,{type:"send",versionId,at,presumedConsentDeadline:expiry,termsVersion:"fixture"});
   await repo.apply(owner,item.caseId,{type:"consent",versionId,signerId:owner.userId,kind:"explicit",at});
@@ -298,6 +301,7 @@ test("actual disposal of an expired partially signed case keeps basis capture lo
     const property=(await client.query<{id:string}>(`INSERT INTO properties(org_id,name,country_code,currency,timezone,default_rental_mode) VALUES ($1,'B008 disposal','US','USD','UTC','whole_unit') RETURNING id::text`,[ORG_ID])).rows[0].id;
     const unit=(await client.query<{id:string}>(`INSERT INTO units(org_id,property_id,label,rental_mode) VALUES ($1,$2,'disposal','whole_unit') RETURNING id::text`,[ORG_ID,property])).rows[0].id;
     const lease=(await client.query<{id:string}>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$3,'draft','2032-01-01','2033-01-31','USD',30000,0) RETURNING id::text`,[ORG_ID,property,unit])).rows[0].id;
+    await joinSigners(client, lease, { owner: [USERS.owner] });
     const caseId=randomUUID(),versionId=randomUUID(),pdf=Buffer.from("%PDF-1.7 disposal fixture"),image=Buffer.from([137,80,78,71,13,10,26,10,1]);
     const runner:TransactionRunner=async (actor,work)=>{
       await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true)`,[actor]);

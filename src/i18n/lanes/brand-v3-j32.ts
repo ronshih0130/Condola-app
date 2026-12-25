@@ -13,7 +13,7 @@ const zh = {
   checkRent: "請確認本期租金是否已在租多啦以外收取。已收取的，產生帳單後請記錄收到的錢。",
   heldRow: "{lease}：{date} 起租。",
   heldDeposit: "押金尚未確認，未列入。收到押金後，請到租約的「押金」記錄。",
-  hint: "產生前請先核對。電費依上一期度數計算，破月依天數計算（月租 ÷ 30 × 天數）。",
+  hint: "產生前請先核對。電費依上一期度數計算。第一個月只有選擇按日計算的租約，才依天數計算；退租當月依天數計算（月租 ÷ 30 × 天數），住到月底則收整月租金。",
   electricity: "電費",
   deposit: "押金",
   other: "其他",
@@ -45,7 +45,10 @@ const zh = {
   noReading: "{date} 起租，本期沒有度數",
   depositNote: "押金只列在第一期帳單。",
   roundNote: "金額四捨五入到元。",
-  collapse: "收起",
+  collapse: "收起", notMade: "{n} 份未產生", madeAndLeft: "合計 {n} 份",
+  // MGT-170-AC8 (adopted 2026-12-24): 電費登記, a deduction of another amount than the registered one; the sentence after registering.
+  deductedPart: "已用押金扣抵 {amount}",
+  registered: { bill: "電費已登記，會列入租客的下一張帳單。", settlement: "電費已登記。租客已登記搬離，請在退租結算處理此筆電費。" },
   // Planner refusals without an existing B-008 string (hub c6353784 MGT-169-AC6 amended items 1–8).
   reasons: {
     end_unknown: "租約已結束，但未填寫結束日期。請先在租約補上。",
@@ -65,7 +68,7 @@ const en: typeof zh = {
   checkRent: "Check whether this period’s rent was collected outside Condola. If so, record the payment after generating the bill.",
   heldRow: "{lease}: Lease started on {date}.",
   heldDeposit: " Security deposit unconfirmed and excluded. Once it has been collected, record it on the lease's security deposit tab.",
-  hint: "Check before generating. Electricity uses the previous period's readings; part months are charged by day (monthly rent ÷ 30 × days).",
+  hint: "Check before generating. Electricity uses the previous period's readings. A partial first month is charged by day only for leases set that way; the move-out month is charged by day (monthly rent ÷ 30 × days), or in full if the tenant stays until the last day.",
   electricity: "Electricity",
   deposit: "Security deposit",
   other: "Other",
@@ -95,7 +98,9 @@ const en: typeof zh = {
   noReading: "Starts {date}, no reading this period",
   depositNote: "The security deposit is only on the first bill.",
   roundNote: "Amounts are rounded to the dollar.",
-  collapse: "Close",
+  collapse: "Close", notMade: "{n} not generated", madeAndLeft: "Total: {n}",
+  deductedPart: "{amount} taken from the security deposit",
+  registered: { bill: "Electricity recorded. It goes on the tenant's next bill.", settlement: "Electricity recorded. The tenant's move-out is recorded, so please handle this electricity in the move-out settlement." },
   reasons: {
     end_unknown: "The lease has ended but has no end date. Add it on the lease first.",
     move_out_unconfirmed: "The planned move-out date has passed and the move-out isn't confirmed. Confirm it on the lease first.",

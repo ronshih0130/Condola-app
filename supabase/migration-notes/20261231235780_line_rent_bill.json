@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "PLT-55 / PLT-57 / TEN-68-AC1: one new read-only, service-only function that returns the month, open amount, currency, due date, lease and id of the bill behind one company's own LINE rent claim. app.b136_email_start gets one more key, invoiceId, in what the reminder mail is written from: same signature, owner and grants, checked by md5 before and after. One new read-only function for signed-in tenants, app.signer_reminder_bill: state, month, open amount and due date of the one bill that a rent reminder to this second signer named; the same empty answer for anything else. No table, data, policy or flag changes."
+}

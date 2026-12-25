@@ -136,11 +136,15 @@ test("B-041 S-a2.2 catalog: pinned definer primitives, service-only EXECUTE, gua
     { proname: "b101_review", calls_require: false, calls_lock: true, calls_key: false },
     // B-137 option A: recipient capture uses the same canonical owner lock.
     { proname: "b137_recipient_save", calls_require: false, calls_lock: true, calls_key: false },
+    // Spec-Change: PLT-55 — the friendship answer is written under the same canonical owner lock.
+    { proname: "line_friend_write", calls_require: false, calls_lock: true, calls_key: false },
     { proname: "line_link_owner_guard", calls_require: false, calls_lock: true, calls_key: true },
     { proname: "line_owner_gate", calls_require: true, calls_lock: false, calls_key: false },
     { proname: "line_session_lineage_guard", calls_require: false, calls_lock: true, calls_key: true },
     { proname: "lock_line_owner", calls_require: false, calls_lock: false, calls_key: true },
-    { proname: "require_active_line_owner", calls_require: false, calls_lock: true, calls_key: false }]);
+    { proname: "require_active_line_owner", calls_require: false, calls_lock: true, calls_key: false },
+    // Spec-Change: VEN-33-AC7, cancelling a vendor's connection takes the same lock before it ends the connection and its sessions.
+    { proname: "ven33_cancel", calls_require: false, calls_lock: true, calls_key: false }]);
   const root = new URL("../..", import.meta.url).pathname;
   const files = (dir: string): string[] => readdirSync(join(root, dir), { withFileTypes: true })
     .flatMap(e => e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]);

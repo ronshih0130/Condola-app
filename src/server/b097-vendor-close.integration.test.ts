@@ -208,7 +208,9 @@ test("privileges: four service-only gateways, both private tables revoked with R
   }
   const fns = (await db.query(`SELECT proname,prosecdef,provolatile,proconfig FROM pg_proc
     WHERE pronamespace='app'::regnamespace AND proname ~ '^b09[78]_' ORDER BY 1`)).rows;
-  assert.deepEqual(fns.map(f => f.proname), ["b097_reopen_open", "b097_staff_reopen", "b097_supersede_completion", "b097_vendor_complete", "b097_vendor_done_view", "b098_vendor_tenant_phone"]);
+  // Spec-Change: VEN-29-AC4a — twelve more, for photos no report has sent. Three only read (STABLE); taking a photo back waits at most 3 s.
+  assert.deepEqual(fns.map(f => f.proname), ["b097_cost_sends_photos", "b097_drop_photo", "b097_file_shown", "b097_job_ended", "b097_photo_deleted", "b097_photo_shown", "b097_photos_open", "b097_refuse_upload", "b097_reopen_open", "b097_send_photos", "b097_staff_reopen", "b097_supersede_completion", "b097_sweep_photos", "b097_upload_over", "b097_vendor_complete", "b097_vendor_done_view", "b097_vendor_remove_photo",
+    "b098_vendor_tenant_phone"]);
   for (const role of ["anon", "authenticated", "service_role"]) {
     for (const helper of ["app.b097_reopen_open(app.b097_completions,timestamptz)", "app.b097_supersede_completion()"]) {
       assert.equal((await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, helper])).rows[0].ok, false, `${role} ${helper}`);
@@ -216,7 +218,8 @@ test("privileges: four service-only gateways, both private tables revoked with R
   }
   assert.equal((await db.query(`SELECT count(*)::int n FROM pg_trigger WHERE tgname='b097_supersede_completion'
     AND tgrelid='public.maintenance_tickets'::regclass AND tgenabled='O'`)).rows[0].n, 1);
-  for (const fn of fns) assert.deepEqual([fn.prosecdef, fn.provolatile, fn.proconfig], [true, "v", ["search_path=pg_catalog, pg_temp"]], fn.proname);
+  for (const fn of fns) assert.deepEqual([fn.prosecdef, fn.provolatile, fn.proconfig], [true, ["b097_file_shown", "b097_photo_shown", "b097_photos_open"].includes(fn.proname) ? "s" : "v",
+    ["search_path=pg_catalog, pg_temp", ...(fn.proname === "b097_vendor_remove_photo" ? ["lock_timeout=3s"] : [])]], fn.proname);
 });
 
 test("送出完工: one explicit after-photo closes the repair; completion, status note, audit and ledger rows; the B-105 case reads closed", async () => {
@@ -245,10 +248,14 @@ test("送出完工: one explicit after-photo closes the repair; completion, stat
   assert.equal((await db.query("SELECT count(*)::int n FROM app.b097_requests WHERE request_id=$1 AND kind='complete' AND actor_id=$2", [request, f.job])).rows[0].n, 1);
   const read = await loadVendorCase(f.token);
   assert.equal(read?.state === "ready" && read.value.closed, true, "B-105 sees the case closed (GS-51 read only)");
-  assert.equal((await loadVendorDone(f.token))?.closed, true);
+  const whoClosed = async () => { const view = await loadVendorDone(f.token); return [view?.closed, view?.closedByThisJob]; };
+  assert.deepEqual(await whoClosed(), [true, true], "MGT-206-AC6: closed by this vendor's report");
   // No outbound of any kind: every queue is unchanged by the close and by a reopen (in-app only; PR-022 keeps LINE OFF).
   assert.equal((await reopen(f.ticket)).status, "reopened");
   assert.deepEqual(await outbound(), queues);
+  assert.deepEqual(await whoClosed(), [false, false], "opened again");
+  await db.query("UPDATE public.maintenance_tickets SET status='closed',closed_at=clock_timestamp() WHERE id=$1", [f.ticket]);
+  assert.deepEqual(await whoClosed(), [true, false], "closed by the company afterwards");
   // A NUL in the note is invalid input, never a server error (it can never reach a PostgreSQL text value).
   assert.deepEqual(await completeVendorCase(f.token, { requestId: randomUUID(), note: "a\u0000b" }), { status: "rejected_invalid" });
   assert.deepEqual(await staffReopenRepair(admin, { ticketId: f.ticket, requestId: randomUUID(), reason: "a\u0000b" }), { status: "rejected_invalid" });

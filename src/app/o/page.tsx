@@ -6,6 +6,7 @@ import { Suspense } from "react";
 import { OwnerSigningHome3 } from "@/components/esign-signer-v3-route";
 import { OwnerHomeV3 } from "@/components/v3/owner/home";
 import { OwnerUnitsView, shownNext } from "@/components/v3/owner/units";
+import { OwnerSettlementCard } from "@/components/v3/topup/entry";
 import { OWNER_OVERVIEW_HREF, OwnerSummaryLoading, ownerOverviewLandingHref } from "@/components/v3/owner/overview";
 import { OwnerSummaryRow } from "@/components/v3/o/overview/page";
 import { ownerHomeV1EnabledForOrg } from "@/server/b062-owner-overview";
@@ -24,7 +25,10 @@ import { moneyLabel } from "@/server/format";
 import { ownerHome } from "@/server/queries";
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { LineJoinNotice } from "@/components/line-join-notice";
+import { joinedNoticeCookieName } from "@/lib/cookie-names";
 
 export const dynamic = "force-dynamic";
 
@@ -88,7 +92,9 @@ export default async function OwnerHomePage({ searchParams }: { searchParams: Pr
   const listed = overview && state.status === "ready" ? await ownerUnits(session) : undefined;
   const upcoming = listed?.state === "ready" ? listed.rows.filter(shownNext) : [];
   const estimate = landing.kind === "estimate" ? landing.ticket : landing.kind === "parent" ? undefined : params.estimate;
+  const joined = joinedNoticeCookieName();
   return <>
+    {(await cookies()).get(joined)?.value === session.orgId ? <LineJoinNotice cookieName={joined} company={privacy.name} locale={session.locale} /> : null}
     {landing.kind === "parent" ? landing.notice : null}
     {/* PLT-52-AC6…AC8: the O-EST relay reuses the TK-RELAY rail styles (ON-only asset, like /m/tickets/[id]). */}
     {/* eslint-disable-next-line @next/next/no-css-tags -- ON-only stylesheet, scoped to html[data-brand-v3] */}
@@ -108,6 +114,8 @@ export default async function OwnerHomePage({ searchParams }: { searchParams: Pr
     {/* B-062 OWN-33-AC1/AC3: while 總覽 is live (owner_home_v1) 「我的物件」 sits below its cards and leaves 首頁. */}
     {state.status === "ready" && !overview ? <OwnerUnitsView result={await ownerUnits(session)} locale={session.locale} calendar={session.calendar}
       anchorProperty={landing.kind === "parent" ? landing.property : undefined} /> : null}
+    {/* OWN-22: the sent settlements stay with 「我的物件」. */}
+    {state.status === "ready" && !overview ? <OwnerSettlementCard session={session} /> : null}
     {/* OWN-39-AC1: while 總覽 holds 「我的物件」, 首頁 still says how far a lease has come, for exactly those spaces. */}
     {upcoming.length ? <OwnerUnitsView result={{ state: "ready", rows: upcoming }} locale={session.locale} calendar={session.calendar} /> : null}
   </>;

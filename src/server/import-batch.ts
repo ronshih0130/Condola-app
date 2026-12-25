@@ -5,6 +5,7 @@ import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { one, tx } from "./db";
 import { FlowError, sqlStateForLog } from "./errors";
+import { leaseLastDaySql } from "./lease-last-day";
 import { depositExceedsCap } from "./lease-rules";
 import {
   IMPORT_DRY_BATCH,
@@ -384,6 +385,7 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
       target_unit: string | null;
       start: string;
       end: string;
+      last_day: string | null;
       phone: string | null;
       tenant_id: string;
       rent: string;
@@ -392,6 +394,7 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
     }>(
       `SELECT l.unit_id::text, r.label AS room_label, l.target_unit_id::text AS target_unit,
               l.start_date::text AS start, coalesce(l.end_date::text, '9999-12-31') AS end,
+              CASE WHEN l.moved_out_on < coalesce(l.end_date, 'infinity') THEN ${leaseLastDaySql("l")} END::text AS last_day,
               c.phone_e164 AS phone, lp.contact_id::text AS tenant_id,
               l.rent_amount_minor::text AS rent, l.deposit_amount_minor::text AS deposit, l.due_day
          FROM leases l
@@ -407,6 +410,7 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
         spaceKey: lease.room_label ? `room:${lease.unit_id}:${lease.room_label}` : `unit:${lease.target_unit ?? lease.unit_id}`,
         start: isoDate(lease.start),
         end: isoDate(lease.end),
+        ...(lease.last_day ? { lastDay: isoDate(lease.last_day) } : {}),
         phone: lease.phone,
         idHash: null,
         tenantId: lease.tenant_id,
@@ -922,14 +926,14 @@ async function upsertListingGroup(client: Client, orgId: string, plans: RowPlan[
   await client.query(
     `INSERT INTO listing_terms (
        org_id, unit_id, room_id, tenant_name, tenant_phone, tenant_email, lease_start, lease_end,
-       deposit_minor, rent_due_day, deposit_cap_reason, opening_arrears_minor
+       deposit_minor, rent_due_day, deposit_cap_reason
      )
      SELECT $1, NULLIF(t.unit_id, '')::uuid, NULLIF(t.room_id, '')::uuid, NULLIF(t.tenant_name, ''), NULLIF(t.phone, ''),
             NULLIF(t.email, ''), NULLIF(t.lease_start, '')::date, NULLIF(t.lease_end, '')::date,
-            NULLIF(t.deposit, '')::bigint, NULLIF(t.due_day, '')::smallint, NULLIF(t.reason, ''), t.opening
+            NULLIF(t.deposit, '')::bigint, NULLIF(t.due_day, '')::smallint, NULLIF(t.reason, '')
        FROM unnest(
-         $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::bigint[]
-       ) AS t(unit_id, room_id, tenant_name, phone, email, lease_start, lease_end, deposit, due_day, reason, opening)
+         $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[]
+       ) AS t(unit_id, room_id, tenant_name, phone, email, lease_start, lease_end, deposit, due_day, reason)
      ON CONFLICT ${conflict}
      DO UPDATE SET
        tenant_name = EXCLUDED.tenant_name,
@@ -940,7 +944,6 @@ async function upsertListingGroup(client: Client, orgId: string, plans: RowPlan[
        deposit_minor = EXCLUDED.deposit_minor,
        rent_due_day = EXCLUDED.rent_due_day,
        deposit_cap_reason = EXCLUDED.deposit_cap_reason,
-       opening_arrears_minor = EXCLUDED.opening_arrears_minor,
        updated_at = now()`,
     [
       orgId,
@@ -954,7 +957,6 @@ async function upsertListingGroup(client: Client, orgId: string, plans: RowPlan[
       plans.map((plan) => (plan.row.lease ? String(plan.row.depositMinor) : "")),
       plans.map((plan) => (plan.row.dueDay === null ? "" : String(plan.row.dueDay))),
       plans.map((plan) => plan.row.depositReason ?? ""),
-      plans.map((plan) => plan.row.openingMinor),
     ],
   );
 }

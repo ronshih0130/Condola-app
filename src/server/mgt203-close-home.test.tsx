@@ -84,12 +84,13 @@ test("MGT-203-AC4: a month that hasn't ended never says that everything is done"
   assert.match(close("2026-12", { notEnded: true }, "en"), /2026-12 isn&#x27;t over yet\. You can close it after the last day\./);
 });
 
-async function closePage(v3: boolean) {
+const read: string[] = [];
+async function closePage(v3: boolean, params: { month?: string } = { month: "2026-11" }) {
   const actor = { orgId: "org", userId: "user", locale: "zh-TW", kind: "staff" };
   const page = compile("src/app/m/close/page.tsx", {
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => actor },
     "@/server/consent-gate": { requireCurrentConsent: async () => {} }, "@/server/session": { getSession: async () => actor },
-    "@/server/b3-month-close": { monthCloseReadiness: async () => v3 ? clear : null },
+    "@/server/b3-month-close": { monthCloseReadiness: async (_session: unknown, month: string) => { read.push(month); return v3 ? clear : null; }, monthToClose: async () => v3 ? "2026-10" : null }, "@/server/report-left-over": { readMonthLeft: async () => v3 ? [] : assert.fail("only under 3.0") },
     "@/server/perms": { can: () => true }, "@/server/auth-actions": { actionCloseMonth: async () => {} },
     "@/server/money": { taipeiToday: () => "2026-12-22" }, "@/server/db": { tx: async () => null, maybe: async () => null },
     "@/server/org-guard": { requireOrgScope: () => ({}) }, "@/components/ui": { ErrorBanner: () => null, PageHeader: () => null },
@@ -97,7 +98,7 @@ async function closePage(v3: boolean) {
     "@/server/utility-reconciliation": { utilityReconciliation: async () => [{ id: "run", property: "測試公寓", unit: "2 樓", currency: "TWD",
       start: "2026-11-01", end: "2026-11-30", status: "approved", reconciliation: null }] },
   });
-  return renderToStaticMarkup(await (page.default as unknown as (p: unknown) => Promise<React.ReactElement>)({ searchParams: Promise.resolve({ month: "2026-11" }) }));
+  return renderToStaticMarkup(await (page.default as unknown as (p: unknown) => Promise<React.ReactElement>)({ searchParams: Promise.resolve(params) }));
 }
 test("MGT-203-AC3: 電費核對 shows the period without the stored status word on the 3.0 page; the old page is unchanged", async () => {
   const v3 = await closePage(true);
@@ -166,7 +167,7 @@ async function tenantLease({ status = "active", online, scans = 0, paper, open, 
       signedPdfs: Array.from({ length: scans }, (_, n) => ({ id: `scan${n}`, current: n === 0, created_at: "2026-01-01T00:00:00Z" })),
       money: { lease: { place: "測試公寓", firm: "公司", status } } }) },
     "./lease": { TenantLeaseV3: ({ before, after }: { before: React.ReactNode; after: React.ReactNode }) => <>{before}{after}</> },
-    "./handover-entry": { TenantHandoverLeaseEntry: () => null }, "./intent-entry": {},
+    "./handover-entry": { TenantHandoverLeaseEntry: () => null }, "./intent-entry": {}, "../topup/entry": { TenantSettlementEntry: () => null },
     "../../first-period-summary": { FirstPeriodSummary: () => null },
     "../../pdf-download-button": { PdfDownloadButton: ({ href, label }: { href: string; label: string }) => <a href={href}>{label}</a> },
   }).TenantLeaseV3Route as unknown as (p: unknown) => React.ReactElement<{ children: React.ReactElement }>;
@@ -224,4 +225,12 @@ test("MGT-203-AC7: the bill list doesn't name a lease that starts after its mont
     assert.equal(none.heldCount, 0);
     assert.equal(view({ state: "ready", month: "2026-01", rows: [] }, false).heldCount, undefined);
   }
+});
+
+test("MGT-193-AC2: 月結 from the menu opens the month that has to be closed first; an address with a month keeps it", async () => {
+  const opened = async (v3: boolean, params: { month?: string }) => { read.length = 0; await closePage(v3, params); return read[0]; };
+  assert.equal(await opened(true, {}), "2026-10");
+  assert.equal(await opened(true, { month: "2026-11" }), "2026-11");
+  assert.equal(await opened(true, { month: "2026-13" }), "2026-10", "no month at all");
+  assert.equal(await opened(false, {}), "2026-12", "the older design keeps the current month");
 });

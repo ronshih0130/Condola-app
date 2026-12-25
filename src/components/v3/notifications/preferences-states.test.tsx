@@ -50,7 +50,7 @@ test("PLT-55 AC11 failed save after channel read failure: revert and show approv
 
 test("PLT-55 AC10 owner missing Email and mobile have no setup action; messaging destinations stay", () => {
   for (const line of ["unlinked", "notFriend"] as const) {
-    const html = renderToStaticMarkup(<PreferenceCard locale="zh-TW" persona="owner" prefs={prefs} channels={{ ...channels, line }} />);
+    const html = renderToStaticMarkup(<PreferenceCard locale="zh-TW" persona="owner" prefs={prefs} channels={{ ...channels, line }} lineHref="/o/liff?org=synthetic" />);
     assert.match(html, /<dt>Email<\/dt><dd data-tone="mute">未設定<\/dd>/);
     assert.match(html, /<dt>手機<\/dt><dd data-tone="mute">未設定<\/dd>/);
     assert.doesNotMatch(html, />設定<\/(?:a|button)>/);
@@ -61,6 +61,17 @@ test("PLT-55 AC10 owner missing Email and mobile have no setup action; messaging
     const account = persona === "tenant" ? "/t/account" : "/vendor-account/account";
     assert.equal(html.split(`href="${account}">設定`).length - 1, 2);
   }
+});
+
+test("the row that connects links only to the address the page was given, and keeps its state without one", () => {
+  for (const persona of ["tenant", "owner"] as const) {
+    const off = renderToStaticMarkup(<PreferenceCard locale="zh-TW" persona={persona} prefs={prefs} channels={channels} />);
+    assert.match(off, /<dt>[^<]+<\/dt><dd data-tone="mute">未綁定<\/dd>/); assert.doesNotMatch(off, /liff/);
+  }
+  const on = renderToStaticMarkup(<PreferenceCard locale="zh-TW" persona="tenant" prefs={prefs} channels={channels} lineHref="/t/liff?org=synthetic&mode=manage" />);
+  assert.match(on, /未綁定<a class="v3-self-action" href="\/t\/liff\?org=synthetic&amp;mode=manage">綁定<\/a>/);
+  const linked = renderToStaticMarkup(<PreferenceCard locale="zh-TW" persona="tenant" prefs={prefs} channels={{ ...channels, line: "linked" }} lineHref="/t/liff?org=synthetic&mode=manage" />);
+  assert.match(linked, /已綁定/); assert.doesNotMatch(linked, /liff/);
 });
 
 test("PLT-55 retry re-reads failed data and PATCH rollback works with failed channels", { timeout: 120000 }, async t => {

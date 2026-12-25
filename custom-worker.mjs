@@ -1,8 +1,8 @@
-// Cron calls scheduled(): reminders and LINE pushes at 09:00 Asia/Taipei, ID-photo purge at 03:00.
-// Keep this entry under 4 KB, with no database driver. The TTFs are Wrangler Data
-// modules for the watermark code.
+// Taipei: 09:00 reminders and LINE, 03:00 ID-photo purge; every 15 min waiting LINE.
+// Under 4 KB, no database driver.
 import { default as handler } from "./.open-next/worker.js";
 import { coldStart } from "./cold-start.mjs";
+import { staleForms } from "./stale-form.mjs";
 import cjkFont from "./public/fonts/DroidSansFallback-subset.ttf";
 import latinFont from "./src/server/fonts/DejaVuSans.ttf";
 
@@ -10,6 +10,7 @@ globalThis.__CONDOLA_FONTS = { cjk: cjkFont, latin: latinFont };
 
 const REMINDER_CRON = "0 1 * * *";
 const PURGE_CRON = "0 19 * * *";
+const LINE_CRON = "7,22,37,52 * * * *";
 
 function siteRequest(env, pathname) {
   const origin = String(env.CONDOLA_SITE_URL || "https://app.condola.app").replace(/\/$/, "");
@@ -19,8 +20,7 @@ function siteRequest(env, pathname) {
   });
 }
 
-// PLT-34: writing this host's condola_org also expires a .condola.app copy.
-// Next's own cookie API keeps one Set-Cookie per name.
+// PLT-34: also expire a .condola.app copy.
 async function site(request, env, ctx) {
   const response = await handler.fetch(request, env, ctx);
   if (env.CONDOLA_ENV === "production" && response.headers.getSetCookie()
@@ -31,7 +31,7 @@ async function site(request, env, ctx) {
 }
 
 const worker = coldStart({
-  fetch: site,
+  fetch: staleForms(site),
   async scheduled(controller, env, ctx) {
     const secret = env.CRON_SECRET || "";
     if (controller.cron === REMINDER_CRON) {
@@ -39,7 +39,6 @@ const worker = coldStart({
         console.warn("cron reminders skipped: CRON_SECRET missing");
         return;
       }
-      // Reminders finish first: the LINE push can't cost them CPU time or stop them.
       ctx.waitUntil((async () => {
         try {
           await handler.fetch(siteRequest(env, "/api/cron/reminders"), env, ctx);
@@ -54,12 +53,16 @@ const worker = coldStart({
       })());
       return;
     }
+    if (controller.cron === LINE_CRON && secret) {
+      ctx.waitUntil(handler.fetch(siteRequest(env, "/api/cron/line-now"), env, ctx)
+        .then(r => r.ok, () => false).then(ok => ok || console.error("cron line-now failed")));
+    }
     if (controller.cron !== PURGE_CRON) return;
     if (!secret) {
       console.warn("cron id-purge skipped: CRON_SECRET missing");
       return;
     }
-    // Retention job: runs even when the ID purge is disabled.
+    // Runs even when the ID purge is off.
     ctx.waitUntil((async () => {
       try {
         const response = await handler.fetch(siteRequest(env, "/api/cron/purge-id-documents?task=esign-disposal"), env, ctx);
@@ -100,4 +103,4 @@ const worker = coldStart({
 
 export default worker;
 
-// Don't re-export handler.DOQueueHandler: it is undefined, so workerd won't start.
+// Don't re-export handler.DOQueueHandler: it is undefined.

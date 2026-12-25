@@ -1,4 +1,5 @@
 // B-005 S1 — R14-ACCEPT on Brand 3.0 (PLT-56-AC1, AC5, AC6, AC7; R10-JOIN-DEAD). Unit and source checks.
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -20,7 +21,7 @@ import { inviteBrandV3 } from "./invite-brand";
 import { makeT } from "../i18n";
 import { inviteJoinPanel } from "./line/invite-join-panel";
 import { inviteStateMessageKey } from "./team-invites";
-import type { Client } from "pg";
+import { Client } from "pg";
 import { lineCardEnabled } from "./line/card-gate";
 import type { EntryAdmission } from "./line/entry";
 import ts from "typescript";
@@ -28,8 +29,8 @@ import ts from "typescript";
 const TOKEN = "T".repeat(43);
 const noop = async () => {};
 const base = {
-  locale: "zh-TW" as const, token: TOKEN, action: noop, lead: "安居物業邀請你加入租多啦", identity: "租客・信義路 2 樓",
-  email: "tenant@example.com", collectEmail: false, initialMode: null, error: "",
+  shown: "x", locale: "zh-TW" as const, token: TOKEN, action: noop, lead: "安居物業邀請你加入租多啦", identity: "租客・信義路 2 樓",
+  email: "tenant@example.com", collectEmail: false, initialMode: null, error: "", company: "安居物業",
 };
 // LegalConsentCheckbox and PendingSubmit rely on the automatic JSX runtime; tsx uses the classic one.
 (globalThis as typeof globalThis & { React?: typeof React }).React = React;
@@ -69,12 +70,16 @@ test("PLT-56-AC5 no LINE entry: 「用 Email 加入」 is the solid button and n
   assert.ok(html.includes(inviteAcceptCopy("zh-TW").existing));
 });
 
-test("PLT-56-AC6 create mode expands Email, 密碼 twice, consent and 「建立帳號並加入」 in the same card", () => {
+// Spec-Change: PLT-81-AC2 — the button says what the press does: it sends a code. The steps are chosen by the form, not by a hidden field.
+test("PLT-56-AC6 / PLT-81-AC2 create mode expands Email, 密碼 twice, consent and 「寄送驗證碼」 in the same card", () => {
   const html = render({ initialMode: "create" });
   assert.match(html, /data-testid="invite-v3-form-create"/);
   for (const id of ["invite-v3-email-input", "invite-v3-password", "invite-v3-confirm", "invite-v3-consent"]) assert.ok(html.includes(`data-testid="${id}"`), id);
-  assert.ok(html.includes("建立帳號並加入"));
-  assert.match(html, /<input type="hidden" name="mode" value="create"\/>/);
+  assert.match(html, /data-testid="invite-v3-submit"[^>]*>寄送驗證碼</);
+  assert.equal(html.includes("建立帳號並加入"), false);
+  assert.ok(html.includes("會寄 6 位數驗證碼到這個 Email，確認是你本人。"));
+  assert.ok(html.includes("至少 8 個字元，同時包含英文字母與數字。"));
+  assert.equal(html.includes("Condola 帳號"), false);
   assert.match(html, /data-testid="invite-v3-submit"[^>]*>|disabled=""[^>]*data-testid="invite-v3-submit"/);
   assert.match(html, /<button[^>]*disabled=""[^>]*data-testid="invite-v3-submit"/, "submit waits for consent");
   assert.equal(html.includes("/login?next"), false);
@@ -89,11 +94,13 @@ test("PLT-56-AC6 sign-in mode expands Email and 密碼 with 「登入並加入�
   assert.ok(html.includes('href="/forgot"'));
 });
 
-test("PLT-56-AC6 collect-email invites get an editable Email field with today's hint; errors show in the card", () => {
+// Spec-Change: PLT-81-AC2 — the line under the Email says that a code goes there.
+test("PLT-56-AC6 collect-email invites get an editable Email field with the hint; errors show in the card", () => {
   const html = render({ initialMode: "create", collectEmail: true, email: "", error: "兩次密碼不一致。請再輸入一次。" });
-  assert.match(html, /<input class="inv-v3-inp" type="email" autoComplete="email" required=""[^>]*name="email" value=""\/>/);
+  assert.match(html, /<input class="inv-v3-inp" type="email" required="" autoComplete="email"[^>]*name="email" value=""\/>/);
   assert.equal(html.includes("readOnly"), false);
-  assert.ok(html.includes("請填寫你的 Email。"));
+  assert.equal(html.includes("這不是我的 Email"), false, "their own address: they can change it");
+  assert.ok(render({ initialMode: "create" }).includes("這不是我的 Email"));
   assert.match(html, /role="alert" data-testid="invite-v3-error">兩次密碼不一致/);
 });
 
@@ -221,7 +228,7 @@ function deps(page: { brandV3: boolean } | null | "throw", calls: string[], view
 }
 
 test("S1-R01 the 3.0 action accepts only when the invitation's org has brand_v3 ON (OFF and lookup failure fail closed)", async () => {
-  const fields = { token: TOKEN, mode: "create", password: "Fresh1234", confirm: "Fresh1234", consent: "on" };
+  const fields = { token: TOKEN, mode: "signin", password: "Fresh1234" };
   for (const page of [{ brandV3: false }, null, "throw"] as const) {
     const calls: string[] = [];
     const outcome = await acceptInviteV3Core(form(fields), deps(page, calls));
@@ -234,26 +241,32 @@ test("S1-R01 the 3.0 action accepts only when the invitation's org has brand_v3 
   assert.equal(calls.includes("describe") && !calls.some((call) => call.startsWith("accept")), true);
 });
 
-test("PLT-56-AC6 create mode needs consent and matching passwords before anything is read; then records consent", async () => {
-  for (const [fields, error] of [
-    [{ token: TOKEN, mode: "create", password: "Fresh1234", confirm: "Fresh1234" }, "consent"],
-    [{ token: TOKEN, mode: "create", password: "Fresh1234", confirm: "Other1234", consent: "on" }, "mismatch"],
-  ] as const) {
-    const calls: string[] = [];
-    assert.deepEqual(await acceptInviteV3Core(form(fields), deps({ brandV3: true }, calls)), { kind: "redirect", to: `/accept/${TOKEN}?mode=create&error=${error}` });
-    assert.deepEqual(calls, [], "no read before validation");
-  }
+// Spec-Change: PLT-81-AC1/AC4 — a new account takes the steps of join-by-code.ts (join-email-code.integration.test.ts).
+test("PLT-81-AC1 a form without the code step is loaded anew before anything is read, and accepts nothing", async () => {
   const calls: string[] = [];
-  const ok = await acceptInviteV3Core(form({ token: TOKEN, mode: "create", password: "Fresh1234", confirm: "Fresh1234", consent: "on" }), deps({ brandV3: true }, calls));
-  assert.deepEqual(ok, { kind: "session", token: "session-token", destination: "/t" });
-  assert.deepEqual(calls, ["describe", "accept:[true,false,true]"], "consent true, not sign-in only, record the 3.0 consent");
+  assert.deepEqual(await acceptInviteV3Core(form({ token: TOKEN, mode: "create", password: "Fresh1234", confirm: "Fresh1234", consent: "on" }), deps({ brandV3: true }, calls)),
+    { kind: "redirect", to: `/accept/${TOKEN}?mode=create&error=terms` });
+  assert.deepEqual(calls, []);
+});
+
+test("PLT-56-AC6 / PLT-81-AC2 asking for a code needs consent, matching passwords, a good one and a name before anything is read", async (t) => {
+  const { joinByCode } = await import("./join-by-code");
+  // No database and no mail in this test: anything read or sent would throw.
+  const context = { meta: { ua: null, ip: null }, sessionEmail: "", locale: "zh-TW" as const, held: null, mail: async () => assert.fail("no mail") };
+  const good = { step: "send" as const, token: TOKEN, password: "Fresh1234", confirm: "Fresh1234", consent: true, shown: "", code: "" };
+  for (const [change, error] of [[{ consent: false }, "consent"], [{ confirm: "Other1234" }, "mismatch"], [{ password: "short1", confirm: "short1" }, "weak"], [{ name: " " }, "required"]] as const) {
+    const calls = t.mock.method(Client.prototype, "connect", async () => assert.fail("nothing is read"));
+    assert.deepEqual(await joinByCode({ ...good, ...change }, context), { answer: { step: "form", error } });
+    assert.equal(calls.mock.callCount(), 0);
+    calls.mock.restore();
+  }
 });
 
 test("S1-R03 「登入並加入」 passes sign-in only (never creates an account) and needs no confirm or consent", async () => {
   const calls: string[] = [];
   const outcome = await acceptInviteV3Core(form({ token: TOKEN, mode: "signin", password: "Fresh1234" }), deps({ brandV3: true }, calls));
   assert.equal(outcome.kind, "session");
-  assert.deepEqual(calls, ["describe", "accept:[false,true,false]"], "sign-in only, no consent record");
+  assert.deepEqual(calls, ["describe", "accept:[false,true]"], "sign-in only, no code");
 });
 
 test("S1-R04 T-S1-10 both LINE buttons share runLineInvite: busy while starting, failed and retryable on error", async () => {
@@ -275,7 +288,7 @@ test("S1-R04 T-S1-10 both LINE buttons share runLineInvite: busy while starting,
 test("S1-R02 PLT-56-AC7 /consent/portal shows the 3.0 card only behind the 3.0 marker; v2 markup unchanged", () => {
   const page = readFileSync(new URL("../app/consent/portal/page.tsx", import.meta.url), "utf8");
   const v2 = page.slice(page.indexOf('  return (\n    <div className="auth-wrap">'));
-  assert.equal(createHash("sha256").update(v2).digest("hex"), "238c1e4544e28f1daa66d41b7a6f1845488860db2be73ab055865bf29104af50");
+  assert.equal(createHash("sha256").update(v2).digest("hex"), "74f50b53f3d230fe81c8b4f4b8bfd5f899dd33bc3a74164daa9b042b4e227ffc");
   assert.match(page, /const v3 = params\.v === "3" \? await inviteConsentBrand\(session\.orgId\) : null;/);
   assert.ok(page.indexOf("consentCoversCurrent(await readConsent(session.userId))") < page.indexOf("inviteConsentBrand("), "consent still enforced first");
   const actions = readFileSync(new URL("./auth-actions.ts", import.meta.url), "utf8");
@@ -285,19 +298,21 @@ test("S1-R02 PLT-56-AC7 /consent/portal shows the 3.0 card only behind the 3.0 m
   assert.match(consentActions, /&error=consent\$\{formData\.get\("v"\) === "3" \? "&v=3" : ""\}/, "a consent error keeps the marker");
 });
 
-test("S1-R05 only the 3.0 path sets the separate record-consent argument; actionAccept cannot reach it", () => {
+// Spec-Change: PLT-81-AC1/AC4 — the consent belongs to the code and is saved with the account.
+test("S1-R05 / PLT-81-AC1 actionAccept passes neither a code nor a consent record, and leaves a 3.0 company to its own form", () => {
   const actions = readFileSync(new URL("./auth-actions.ts", import.meta.url), "utf8");
   const legacy = actions.slice(actions.indexOf("export async function actionAccept("), actions.indexOf("function teamLinkFailure"));
   const call = legacy.slice(legacy.indexOf("acceptInvite("), legacy.indexOf(");", legacy.indexOf("acceptInvite(")));
   assert.equal(call.split("\n").filter((line) => line.trim().endsWith(",")).length, 8, "actionAccept passes exactly today's eight arguments");
+  assert.ok(legacy.indexOf("if (company?.brandV3) redirect(") > 0 && legacy.indexOf("if (company?.brandV3) redirect(") < legacy.indexOf("acceptInvite("));
   const auth = readFileSync(new URL("./auth.ts", import.meta.url), "utf8");
-  assert.match(auth, /return acceptPortalInvite\(token, password, meta, view\.kind, emailRaw, sessionEmail, recordPortalConsent, signInOnly\);/);
-  assert.match(auth, /if \(recordPortalConsent\) \{\n    try \{\n      await writeConsent\(saved\.userId, "portal"\);/);
+  assert.match(auth, /if \(page\?\.brandV3 === true && !signInOnly && !proof\) return \{ ok: false as const, error: "code" as const, kind: view\.kind \};\n    return acceptPortalInvite\(/);
+  assert.match(auth, /if \(proof\) await saveProvedJoinOn\(client, userId, proof, "portal"\);/);
 });
 
 test("S1-R02 ConsentGateForm markup is unchanged without the marker and adds one hidden field with it", () => {
-  const without = renderToStaticMarkup(<ConsentGateForm action={async () => {}} variant="portal" next="/t" titleKey="i_portal_consent_title" />);
-  const withMarker = renderToStaticMarkup(<ConsentGateForm action={async () => {}} variant="portal" next="/t" titleKey="i_portal_consent_title" marker="3" />);
+  const without = renderToStaticMarkup(<ConsentGateForm shown="x" action={async () => {}} variant="portal" next="/t" titleKey="i_portal_consent_title" />);
+  const withMarker = renderToStaticMarkup(<ConsentGateForm shown="x" action={async () => {}} variant="portal" next="/t" titleKey="i_portal_consent_title" marker="3" />);
   assert.equal(without.includes('name="v"'), false);
   assert.equal(withMarker.replace('<input type="hidden" name="v" value="3"/>', ""), without);
 });
@@ -825,9 +840,11 @@ test("PLT-59 /accept ignores obsolete native-start lineError in every lane", asy
   const show = async (enabled: boolean, kind: "tenant" | "owner", hasLine: boolean, lineError?: string) => {
     const mocks: Record<string, unknown> = {
       "@/server/line/card-gate": { lineCardEnabled: async () => enabled },
+      "@/server/shown-terms": { shownTerms: async () => "shown" },
       "@/server/line/invite-handoff": { handoffSecretReady: () => true },
       "@/server/line/tenant-entry": { lineInviteEntry: async () => hasLine ? { orgId: "org-1", persona: kind } : null },
-      "next/headers": { headers: async () => new Headers() },
+      "next/headers": { headers: async () => new Headers(), cookies: async () => ({ get: () => undefined }) },
+      "@/server/join-by-code": { heldJoinOn: async () => null },
       "@/i18n": { makeT: () => (key: string) => key },
       "@/server/session": { readSession: async () => null, requestPrefs: async () => ({ locale: "zh-TW" }) },
       "@/server/auth": { describeInviteForPage: async () => ({ view: { kind, state: "ready", email: "tenant@example.com", collectEmail: false }, page: { brandV3: true, firm: "安居物業" } }) },
@@ -856,9 +873,11 @@ test("PLT-59 accept page: card ON + secret missing renders no LINE button and a 
   const show = async (cardOn: boolean, secret: boolean) => {
     const mocks: Record<string, unknown> = {
       "@/server/line/card-gate": { lineCardEnabled: async () => cardOn },
+      "@/server/shown-terms": { shownTerms: async () => "shown" },
       "@/server/line/invite-handoff": { handoffSecretReady: () => secret },
       "@/server/line/tenant-entry": { lineInviteEntry: async () => ({ orgId: "org-1", persona: "tenant" }) },
-      "next/headers": { headers: async () => new Headers() },
+      "next/headers": { headers: async () => new Headers(), cookies: async () => ({ get: () => undefined }) },
+      "@/server/join-by-code": { heldJoinOn: async () => null },
       "@/i18n": { makeT: () => (key: string) => key },
       "@/server/session": { readSession: async () => null, requestPrefs: async () => ({ locale: "zh-TW" }) },
       "@/server/auth": { describeInviteForPage: async () => ({ view: { kind: "tenant", state: "ready", email: "tenant@example.com", collectEmail: false }, page: { brandV3: true, firm: "安居物業" } }) },
@@ -957,6 +976,7 @@ test("PLT-56-AC1 while the first mint is in flight the LINE anchor is busy, not 
   assert.doesNotMatch(anchor, /href=/);
 });
 
+// Spec-Change: PLT-81 — the same condition, with a name: the sentences that name LINE ask it too.
 test("PLT-56-AC5 when the LINE handoff is unavailable, 「用 Email 加入」 becomes the solid button (after effects)", async () => {
   const { lineHandoffUnavailable } = await import("../components/v3/invite/invite-accept");
   assert.equal(lineHandoffUnavailable({ href: null, failed: true }), true);
@@ -964,7 +984,7 @@ test("PLT-56-AC5 when the LINE handoff is unavailable, 「用 Email 加入」 be
   assert.equal(lineHandoffUnavailable({ href: null, failed: false }), false, "loading is busy, not hidden");
   assert.equal(lineHandoffUnavailable({ href: "https://liff.line.me/1234567890-Shared?handoff=" + "A".repeat(43), failed: false }), false);
   const source = readFileSync("src/components/v3/invite/invite-accept.tsx", "utf8");
-  assert.match(source, /className=\{`inv-v3-btn \$\{line && !lineDown \? "sec" : "pri"\}`\}/);
+  assert.match(source, /const offersLine = !!line && !lineDown;[^]*className=\{`inv-v3-btn \$\{offersLine \? "sec" : "pri"\}`\}/);
   assert.match(source, /onUnavailable=\{setLineDown\}/);
 });
 
@@ -978,7 +998,7 @@ test("PLT-59 /login and invite card: only an admitted tenant scope with both fla
    join: async () => join, brand: async () => brand,
   }), join && brand);
  }
- assert.equal(await lineCardEnabled("org", {
+ assert.equal(await lineCardEnabled({ orgId: "org", persona: "tenant" }, {
   admit: async () => null, tx: async () => assert.fail("OFF must not open another transaction"),
   join: async () => true, brand: async () => true,
  }), false);
@@ -990,25 +1010,17 @@ test("PLT-59 /login and invite card: only an admitted tenant scope with both fla
 
 test("PLT-59 login OFF byte pin: only the new gated outline link is added", () => {
  const source = readFileSync("src/app/login/page.tsx", "utf8");
- assert.match(source, /if \(!await lineCardEnabled\(\)\) return null;/);
+ // Spec-Change: PLT-81-AC11 — the check moved to its own module, which 「忘記密碼」 asks too.
+ assert.match(readFileSync("src/server/line/login-url.ts", "utf8"), /if \(!await lineCardEnabled\(\)\) return null;/);
  // Spec-Change: PLT-59 PR 3, CoS 12/07 A1 — strip only the live entry additions; demo markup stays pinned.
- const off = source.replace('import { lineCardEnabled } from "@/server/line/card-gate";\n', "")
+ const off = source.replace('import { loginLineUrl } from "@/server/line/login-url";\n', "")
   // PLT-56-AC6: pin the backup continuation separately and retain both original source checks.
   .replace('import { sameAppPath } from "@/server/public-origin";\n', "")
   .replace('href={sameAppPath(next) || "/auth/continue"}', 'href="/auth/continue"')
-  .replace('import { unifiedEntryAdmission } from "@/server/line/entry";\n', "")
-  .replace('import { buildLiffUrl, LIFF_ID } from "@/server/line/liff-url";\n', "")
   .replace('import { lineTenantCopy } from "@/i18n/line-tenant";\n', "")
   .replace(`async function loginLineEntry(locale: Parameters<typeof lineTenantCopy>[0]) {
-  // Fails closed: any flag, DB or configuration error hides the LINE link and leaves Email login working.
-  try {
-    if (!await lineCardEnabled()) return null;
-    const liffId = (await unifiedEntryAdmission())?.channel?.liff_id;
-    if (!liffId || !LIFF_ID.test(liffId)) return null;
-    return <a className="btn block" href={buildLiffUrl({ liffId })} data-testid="login-line-entry">{lineTenantCopy(locale).login}</a>;
-  } catch {
-    return null;
-  }
+  const href = await loginLineUrl();
+  return href ? <a className="btn block" href={href} data-testid="login-line-entry">{lineTenantCopy(locale).login}</a> : null;
 }
 
 `, "")
@@ -1064,12 +1076,12 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
   const offOn = async (enabled: boolean, liffId: string | null = "1234567890-Configured", demo = false, demoLogin = true, opts: Opts = {}) => {
     const noop = () => null;
     const mocks: Record<string, unknown> = {
-      "@/server/line/card-gate": { lineCardEnabled: async () => {
+      "./card-gate": { lineCardEnabled: async () => {
         opts.reads?.push("gate");
         if (opts.fail === "gate") throw new Error("flag store unavailable");
         return enabled;
       } },
-      "@/server/line/entry": { unifiedEntryAdmission: async () => {
+      "./entry": { unifiedEntryAdmission: async () => {
         opts.reads?.push("admission");
         assert.equal(enabled, true, "OFF must not read LIFF configuration");
         if (opts.fail === "admission") throw new Error("line_channels unavailable");
@@ -1083,7 +1095,7 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
       "@/server/auth": { CHALLENGE_COOKIE: "c", peekChallenge: async () => null },
       "@/server/backup": { BACKUP_COOKIE: "b", backupDisplay: () => (opts.backupCodes ? { codes: ["1111-2222"], clearCookie: true } : null) },
       "@/components/backup-codes": { BackupCodes: () => React.createElement("ol", { "data-testid": "backup-codes" }) },
-      "@/server/line/liff-url": await import("./line/liff-url"),
+      "./liff-url": await import("./line/liff-url"),
       "@/i18n/line-tenant": { lineTenantCopy },
       "next/headers": { cookies: async () => ({ get: () => undefined }) },
       "@/i18n": { makeT: () => (key: string) => key },
@@ -1096,6 +1108,9 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
       "@/server/session": { readSession: async () => (opts.session ? { userId: "u" } : null), requestPrefs: async () => ({ locale: "zh-TW" }) },
       "@/server/join-removed": { removedCompany: async () => { if (opts.removed instanceof Error) throw opts.removed; return opts.removed ?? null; } },
     };
+    const entry = ts.transpileModule(readFileSync("src/server/line/login-url.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+    const gate = {}; mocks["@/server/line/login-url"] = gate;
+    new Function("require", "exports", entry)((name: string) => mocks[name] ?? {}, gate);
     const exports: { default?: (props: { searchParams: Promise<object> }) => Promise<React.ReactNode> } = {};
     new Function("require", "exports", "React", code)((name: string) => mocks[name] ?? {}, exports, React);
     return renderToStaticMarkup(await exports.default!({ searchParams: Promise.resolve(opts.params ?? {}) }));
@@ -1220,7 +1235,7 @@ test("#490 /accept dead HTML carries no organization name anywhere", async () =>
   let lineReads = 0;
   let identityReads = 0;
   const page = compileInviteReader("../app/accept/[token]/page.tsx", {
-    "next/headers": { headers: async () => new Headers() },
+    "next/headers": { headers: async () => new Headers(), cookies: async () => ({ get: () => undefined }) },
     "@/server/auth": { describeInviteForPage: describe },
     "@/server/session": { readSession: async () => session, requestPrefs: async () => ({ locale }) },
     "@/server/auth-actions": { actionAccept: noop, actionAcceptInviteV3: noop },
@@ -1386,8 +1401,8 @@ test("PLT-75 AC3 only a failed return shows the retry line and preserves Email j
   assert.ok(email.includes('name="lineReturn" value="' + lineReturn + '"'));
   const fields = { token: TOKEN, mode: "create", lineReturn };
   const rejected = await acceptInviteV3Core(form(fields), deps({ brandV3: true }, []));
-  assert.deepEqual(rejected, { kind: "redirect", to: "/accept/" + lineReturn + "?mode=create&error=consent" });
-  const accepted = await acceptInviteV3Core(form({ ...fields, consent: "on" }), deps({ brandV3: true }, []));
+  assert.deepEqual(rejected, { kind: "redirect", to: "/accept/" + lineReturn + "?mode=create&error=terms" });
+  const accepted = await acceptInviteV3Core(form({ ...fields, mode: "signin" }), deps({ brandV3: true }, []));
   assert.equal(accepted.kind, "session");
 });
 
@@ -1443,14 +1458,14 @@ test("PLT-75 AC3 only a validated alias carries a failure reason, including afte
 });
 
 test("PLT-75 AC3 legacy refused submit keeps the private address for field and invitation errors", async () => {
-  let error = "auth";
+  let error = "auth", v3 = false;
   const actions = compileInviteReader("./auth-actions.ts", {
     "next/headers": { headers: async () => new Headers() },
     "next/navigation": { redirect: (path: string) => { throw Error(path); } },
-    "./line/phone-return": await import("./line/phone-return"),
+    "./line/phone-return": await import("./line/phone-return"), "../lib/shown-terms": await import("../lib/shown-terms"),
     "./session": { readSession: async () => null },
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => null },
-    "./auth": { describeInvite: async () => ({ kind: "tenant" }), acceptInvite: async (token: string) => {
+    "./auth": { describeInviteForPage: async () => ({ view: { kind: "tenant" }, page: { brandV3: v3 } }), acceptInvite: async (token: string) => {
       assert.ok(token === TOKEN);
       return { ok: false, kind: "tenant", error };
     } },
@@ -1460,6 +1475,9 @@ test("PLT-75 AC3 legacy refused submit keeps the private address for field and i
   await assert.rejects(submit(form({ token: TOKEN, lineReturn })), { message: "/accept/" + lineReturn + "?error=auth" });
   error = "expired";
   await assert.rejects(submit(form({ token: TOKEN, lineReturn })), { message: "/accept/" + lineReturn });
+  // PLT-81-AC1: a 3.0 company never takes this form.
+  v3 = true;
+  await assert.rejects(submit(form({ token: TOKEN, lineReturn })), { message: "/accept/" + lineReturn + "?mode=create&error=terms" });
 });
 
 test("PLT-75 AC3 Email validation error renews only a matching unexpired private return", async t => {
@@ -1480,12 +1498,15 @@ test("PLT-75 AC3 Email validation error renews only a matching unexpired private
     },
   };
   const actions = compileInviteReader("./auth-actions.ts", {
-    "next/headers": { cookies: async () => jar },
+    "next/headers": { cookies: async () => jar, headers: async () => new Headers() },
     "next/navigation": { redirect: (path: string) => { throw Error(path); } },
-    "./invite-accept-v3": { acceptInviteV3Core }, "./line/phone-return": phone,
+    "./invite-accept-v3": { acceptInviteV3Core }, "./line/phone-return": phone, "./shown-terms": await import("./shown-terms"),
+    "./join-code": await import("./join-code"), "./join-by-code": { joinByCode: async () => ({ answer: { step: "form", error: "weak" } }) },
+    "./session": { readSession: async () => null, requestPrefs: async () => ({ locale: "zh-TW" }) }, "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => null },
   });
   const submit = actions.actionAcceptInviteV3 as typeof import("./auth-actions").actionAcceptInviteV3;
-  const fail = (token: string) => assert.rejects(submit(form({ token, lineReturn })), /mode=create&error=consent/);
+  // Spec-Change: PLT-81-AC2 — the form answers in place, without a redirect.
+  const fail = async (token: string) => assert.deepEqual(await submit(form({ token, lineReturn, step: "send" })), { step: "form", error: "weak" });
   now += 1700000;
   await fail("X".repeat(43));
   assert.equal(writes, 0);
@@ -1552,7 +1573,7 @@ test("PLT-75 AC7 localized invitation, other account guard and neutral fallback 
 test("PLT-76 AC11 the window LINE moved to shows one card; a second trip never brings it back by itself", async () => {
   const real = createRequire(import.meta.url);
   const alias = "line-" + "a".repeat(24), phone = "iPhone Mobile Safari";
-  let trip = 1, session: { userId: string; email: string } | null = null, elsewhere = false, agent = phone, email = "fixture";
+  let trip = 1, session: { userId: string; email: string } | null = null, elsewhere = false, agent = phone, email = "fixture", offered = true;
   const page = compileInviteReader("../app/accept/[token]/page.tsx", {
     "next/headers": { headers: async () => new Headers({ "user-agent": agent }), cookies: async () => ({ get: () => undefined }) },
     "next/navigation": { redirect: (path: string) => { throw Error(path); } },
@@ -1560,7 +1581,7 @@ test("PLT-76 AC11 the window LINE moved to shows one card; a second trip never b
     "@/server/auth": { describeInviteForPage: async () => ({ view: { state: "ready", kind: "tenant", email, collectEmail: !email }, page: { brandV3: true, firm: "Example" } }) },
     "@/server/session": { readSession: async () => session, requestPrefs: async () => ({ locale: "zh-TW" }) },
     "@/server/invite-identity": { describeInviteIdentity: async () => ({ places: ["Room 1"] }) },
-    "@/server/line/tenant-entry": { lineInviteEntry: async () => ({ persona: "tenant", orgId: "fixture" }), signedInElsewhere: async () => elsewhere },
+    "@/server/line/tenant-entry": { lineInviteEntry: async () => offered ? { persona: "tenant", orgId: "fixture" } : null, signedInElsewhere: async () => elsewhere },
     "@/server/line/card-gate": { lineCardEnabled: async () => true },
     "@/server/line/invite-handoff": { handoffSecretReady: () => true },
     "@/server/auth-actions": { actionAcceptInviteV3: noop },
@@ -1582,6 +1603,11 @@ test("PLT-76 AC11 the window LINE moved to shows one card; a second trip never b
   // Inside LINE or on a computer there is no such trip: today's page.
   agent = "iPhone Mobile Line/14.0";
   assert.ok((await show({ line: "again" })).includes("請在這裡再按一次「用 LINE 加入」"));
+  // Loaded again when the company's LINE join is off: the way by Email, and no word about a button that isn't there.
+  offered = false;
+  const byEmail = await show({ line: "again" });
+  assert.ok(byEmail.includes(">用 Email 加入<") && !byEmail.includes("LINE"), byEmail);
+  offered = true;
   agent = phone;
   trip = 2;
   isCard(await show({ line: "incomplete" }));

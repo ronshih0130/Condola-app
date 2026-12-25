@@ -14,6 +14,7 @@ import * as repairRules from "./repair-rules";
 import * as historyRules from "./tenant-payment-history-rules";
 import * as monthlyDue from "./tenant-monthly-due-rules";
 import * as leaseDue from "./tenant-lease-due";
+import * as samePayments from "./same-payment-reader";
 import { withF20TenantHistory } from "./f20-privacy-expectations";
 import { tenantHomeView } from "./b090-tenant-home";
 import { tenantPayView } from "./b090-tenant-pay";
@@ -268,7 +269,7 @@ function historyFrom(source: string, log: unknown[][]) {
   } });
   const mocks: Record<string, unknown> = {
     "@/server/b017-custom-role-governance": governance, "./consent": consentModule, "./errors": errors, "./money": money, "./pay-note": payNote,
-    "./repair-rules": repairRules, "./tenant-payment-history-rules": historyRules, "./tenant-monthly-due-rules": monthlyDue, "./tenant-lease-due": leaseDue,
+    "./repair-rules": repairRules, "./tenant-payment-history-rules": historyRules, "./tenant-monthly-due-rules": monthlyDue, "./tenant-lease-due": leaseDue, "./same-payment-reader": samePayments,
     "./db": { ...db, tx: (userId: string, fn: (c: never) => Promise<unknown>, ...rest: unknown[]) => (db.tx as (...a: unknown[]) => Promise<unknown>)(userId, (c: never) => fn(spy(c) as never), ...rest) },
   };
   const exports: Record<string, unknown> = {};
@@ -371,7 +372,7 @@ test("TEN-52-AC6 review: a deposit addressed to a co-tenant never reaches the ot
   for (const view of [await tenantHomeView(a.s, l.lease), await tenantPayView(a.s, l.lease)]) {
     assert.equal(view.state, "ready");
     const json = JSON.stringify(view);
-    assert.equal(view.state === "ready" && view.detail, undefined, "no breakdown while a co-tenant's bill is hidden");
+    assert.deepEqual(view.state === "ready" && view.detail, { month: "2090-03", dueOn: "2090-03-05", overdueDays: 0, balanceMinor: 6_080_000, pendingMinor: 0, totalMinor: 6_080_000, rows: [] }, "no breakdown while a co-tenant's bill is hidden");
     assert.doesNotMatch(json, /deposit|4800000|Synthetic addressed/);
   }
   const own = await tenantHomeView(b.s, l.lease);

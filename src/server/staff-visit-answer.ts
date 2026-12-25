@@ -1,4 +1,4 @@
-import { BUSY_CODES, sqlState } from "./b095-vendor-visit";
+import { AGREEMENT_REFUSALS, BUSY_CODES, sqlState, type AgreementRefusal } from "./b095-vendor-visit";
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
 import { canonicalSlots, type SlotKind } from "./b088-visit-rules";
 import { STAFF_ANSWER_SQL, staffAnswerRole, tenantVisitEnabledForOrg, writeResult, type VisitWriteResult } from "./b088-visit";
@@ -12,7 +12,7 @@ import type { Session } from "./types";
 
 /**
  * MGT-205-AC1 to AC5 and AC8: staff write down when the tenant is home, on the new-repair form and on the repair page. The
- * service-only gateways (supabase/migrations/20261231235620_one_visit_answer.sql) repeat the admission, both
+ * service-only gateways (supabase/migrations/20261231235620_one_visit_answer.sql, 20261231235685_visit_after_leaving.sql) repeat the admission, both
  * flags and every rule; this module shapes input and maps results. 授權進入 is never one of the inputs (AC7).
  */
 
@@ -32,10 +32,16 @@ export type StaffAnswer = {
   reopenId: string | null;
   /** name: the tenant staff spoke with (AC12). */
   recorded: { slots: SlotKind[]; at: string; by: string | null; name: string } | null;
+  /** That tenant isn't the one the repair belongs to: they can't open it and get no notice (AC8). */
+  recordedForOther: boolean;
   /** 授權進入 was taken back, and nobody has answered since. */
   withdrawn: { at: string; name: string } | null;
   /** The visit ahead was agreed by somebody who has moved out; livedIn: a tenant lives there now. */
   agreedByLeft: { name: string; livedIn: boolean } | null;
+  /** The visit ahead was agreed when nobody who had answered lived there any more; livedIn as above. canRecord: staff may write
+   * down what the tenant who lives there says together with the time (recordStaffAgreement), never the answer alone. refusal: why
+   * no time can be agreed now, or null. */
+  agreedByNobody: { livedIn: boolean; canRecord: boolean; refusal: AgreementRefusal | null } | null;
 };
 export type StaffAnswerInput = { ticketId: string; requestId: string; contactId: string | null; reopenId: string | null; slots: SlotKind[] };
 export type StaffAnswerResult = VisitWriteResult | "busy";
@@ -55,23 +61,26 @@ const person = (raw: unknown): RepairTenant => {
   return typeof t.contactId === "string" && isUuid(t.contactId) && typeof t.name === "string" ? { contactId: t.contactId, name: t.name } : malformed();
 };
 
-/** Strict decode of app.b088_staff_answer; anything else is a read failure, never a guess. */
+/** Strict decode of app.b088_staff_answer_read; anything else is a read failure, never a guess. */
 export function parseStaffAnswer(raw: unknown): StaffAnswer {
   const row = object(raw);
-  only(row, "agreedByLeft,canRecord,joined,leaseId,recorded,reopenId,reopened,tenantLeft,tenants,waits,withdrawn");
-  if (typeof row.canRecord !== "boolean" || typeof row.reopened !== "boolean" || typeof row.waits !== "boolean" || typeof row.tenantLeft !== "boolean" || typeof row.leaseId !== "string" || !isUuid(row.leaseId) || !Array.isArray(row.tenants)) return malformed();
+  only(row, "agreedByLeft,agreedByNobody,canRecord,joined,leaseId,recorded,recordedForOther,reopenId,reopened,tenantLeft,tenants,waits,withdrawn");
+  if (typeof row.canRecord !== "boolean" || typeof row.reopened !== "boolean" || typeof row.waits !== "boolean" || typeof row.recordedForOther !== "boolean" || typeof row.tenantLeft !== "boolean" || typeof row.leaseId !== "string" || !isUuid(row.leaseId) || !Array.isArray(row.tenants)) return malformed();
   const reopenId = row.reopenId === null || (typeof row.reopenId === "string" && isUuid(row.reopenId)) ? row.reopenId : malformed();
   const tenants = row.tenants.map(person);
   const joined = Array.isArray(row.joined) ? row.joined.map(id => (tenants.some(t => t.contactId === id) ? id as string : malformed())) : malformed();
   const recorded = row.recorded === null ? null : object(row.recorded), withdrawn = row.withdrawn === null ? null : object(row.withdrawn);
-  const left = row.agreedByLeft === null ? null : object(row.agreedByLeft);
+  const left = row.agreedByLeft === null ? null : object(row.agreedByLeft), nobody = row.agreedByNobody === null ? null : object(row.agreedByNobody);
   if (recorded) only(recorded, "at,by,name,slots");
   if (withdrawn) only(withdrawn, "at,name");
   if (left) only(left, "livedIn,name");
-  return { leaseId: row.leaseId, canRecord: row.canRecord, waits: row.waits, reopened: row.reopened, reopenId, tenants, joined, tenantLeft: row.tenantLeft,
+  if (nobody) only(nobody, "canRecord,livedIn,refusal");
+  return { leaseId: row.leaseId, canRecord: row.canRecord, waits: row.waits, reopened: row.reopened, reopenId, tenants, joined, tenantLeft: row.tenantLeft, recordedForOther: row.recordedForOther,
     recorded: recorded && { slots: slotsOf(recorded.slots), at: when(recorded.at), by: recorded.by === null ? null : named(recorded.by), name: named(recorded.name) },
     withdrawn: withdrawn && { at: when(withdrawn.at), name: named(withdrawn.name) },
-    agreedByLeft: left && { name: named(left.name), livedIn: typeof left.livedIn === "boolean" ? left.livedIn : malformed() } };
+    agreedByLeft: left && { name: named(left.name), livedIn: typeof left.livedIn === "boolean" ? left.livedIn : malformed() },
+    agreedByNobody: nobody && { livedIn: typeof nobody.livedIn === "boolean" ? nobody.livedIn : malformed(), canRecord: typeof nobody.canRecord === "boolean" ? nobody.canRecord : malformed(),
+      refusal: nobody.refusal === null ? null : AGREEMENT_REFUSALS.find(r => r === nobody.refusal) ?? malformed() } };
 }
 
 function context(session: Session) {
@@ -94,7 +103,7 @@ export async function loadStaffAnswer(session: Session, ticketId: string): Promi
   let raw: unknown;
   try {
     raw = await svc(session.userId, client => withEffectiveAuthority(client, session, "tickets.update", async () =>
-      (await client.query<{ r: unknown }>("SELECT app.b088_staff_answer($1,$2,$3,$4,$5,$6::uuid) AS r", [...context(session), ticketId])).rows[0]?.r ?? null));
+      (await client.query<{ r: unknown }>("SELECT app.b088_staff_answer_read($1,$2,$3,$4,$5,$6::uuid) AS r", [...context(session), ticketId])).rows[0]?.r ?? null));
   } catch (error) {
     if (sqlState(error) === "42501") throw new FlowError("errors.forbidden");
     throw error;

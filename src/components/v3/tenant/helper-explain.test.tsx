@@ -15,9 +15,9 @@ import { NewRepairVisitForm } from "./repair-new-visit";
 test("PLT-69 the page explains and asks nothing: no button, no form, nothing to save", () => {
   for (const [locale, us] of [["zh-TW", /Anthropic.*美國/], ["en", /Anthropic.*United States/]] as const) {
     const html = renderToStaticMarkup(<HelperExplainPage locale={locale} />).replaceAll("&#x27;", "'").replaceAll("&quot;", '"');
-    const { title, say, steps, danger, small, privacy } = helperExplainCopy[locale];
-    for (const text of [title, ...say, ...steps, ...danger, ...small, privacy, 'href="/privacy"']) assert.ok(html.includes(text), text);
-    assert.match(html, us);
+    const { title, say, steps, small, privacy } = helperExplainCopy[locale];
+    for (const text of [title, ...say, ...steps, ...small, privacy, 'href="/privacy"']) assert.ok(html.includes(text), text);
+    assert.match(html, us); assert.doesNotMatch(html, /119/, "PLT-65-AC1, amended 2026-12-23");
     assert.doesNotMatch(html, /<(button|form|input|select)\b|使用 AI 整理|改用自行填寫/);
   }
 });
@@ -56,7 +56,7 @@ test("PLT-60 the button addresses: fixed, for tenants only, and naming nobody", 
 });
 test("PLT-60 「修改」 fills the existing form without its error line, and never chooses how the visit happens", () => {
   const labels = { heading: "h", short: "s", titlePlaceholder: "", detail: "d", submit: "go", required: "r", visitLabel: "v", home: "home", entry: "entry",
-    entryNote: "n", nobodyHome: "h", slotsLabel: "sl", slots: [{ value: "weekend", label: "週末" }, { value: "weekday_day", label: "平日白天" }], saveFailed: "f", retry: "t", movedOut: "m" };
+    entryNote: "n", nobodyHome: "h", slotsLabel: "sl", slots: [{ value: "weekend", label: "週末" }, { value: "weekday_day", label: "平日白天" }], saveFailed: "f", retry: "t", refused: {} };
   const html = renderToStaticMarkup(<NewRepairVisitForm leaseId="l" requestId="request" action={async state => state} labels={labels}
     prefill={{ repairCategory: "冷氣", category: "", title: "冷氣：不冷", description: "冷氣：不冷，昨天", visit: "", slots: ["weekend"], requestId: "" }} />);
   assert.match(html, /value="冷氣：不冷"/); assert.match(html, />冷氣：不冷，昨天<\/textarea>/); assert.match(html, /name="requestId" value="request"/);

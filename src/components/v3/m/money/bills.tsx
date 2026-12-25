@@ -1,7 +1,7 @@
 "use client";
 
 import { HeldLeases } from "./held-leases";
-import React, { useActionState } from "react";
+import React, { useActionState, type ReactNode } from "react";
 import Link from "@/components/link";
 import { unstable_rethrow } from "next/navigation";
 import type { Locale } from "../../../../i18n";
@@ -10,7 +10,8 @@ import { fill, mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
 import { monthlyRentCopy } from "../../../../i18n/monthly-rent-preview";
 import type { BillLease, BillTotals, BillsView } from "../../../../server/b169-bills";
 import { moneyLabel } from "../../../../server/format";
-import { billsHref } from "../../../../server/b169-paths";
+import { adjacentBillMonth, billsHref } from "../../../../server/b169-paths";
+import { MonthSwitch } from "../../month-switch";
 import { displaySampleName } from "@/sample-name";
 import { ManagerStatusTag } from "../status-tag";
 import { EmptyIllustration } from "../../../empty-illustration";
@@ -55,10 +56,24 @@ export async function submitBillsView(previous: BillsView | null, formData: Form
  *    either button sends only the leases that can still be generated.
  * The solid button exists only while monthly_rent_posting is ON too (posting); otherwise the page is a preview.
  */
-export function BillsPage({ view: initialView, locale, posting, action, addLease = false }: {
+/** The bill preview's way between this month and the next. Earlier months have no arrow: 「產生」 bills every lease of the page, also for months that were paid before Condola (MGT-225). */
+export function BillsMonth({ month, current, locale }: { month: string; current?: string; locale: Locale }) {
+  if (!current) return null;
+  const arrow = (offset: number, sign: string) => { const to = adjacentBillMonth(month, offset); return <Link href={billsHref(to)} aria-label={to}>{sign}</Link>; };
+  return <MonthSwitch month={month} locale={locale} previous={month > current && arrow(-1, "‹")} next={month <= current && arrow(1, "›")} />;
+}
+
+/** MGT-169-AC9: while the bills are made, how many, in the place of the small line under the lead. */
+export function BillsMaking({ n, pending, locale, children }: { n: number; pending: boolean; locale: Locale; children: ReactNode }) {
+  const c = mgt169Copy(locale);
+  return <>{pending ? null : children}<p className="v3-r169-making" role="status" data-testid="bills-making">{pending ? n === 1 ? c.makingOne : fill(c.making, { n }) : ""}</p></>;
+}
+
+export function BillsPage({ view: initialView, locale, posting, action, addLease = false, current }: {
   view: BillsView; locale: Locale; posting: boolean; action: BillsAction;
   /** R1-BILL empty frame: 「補上租約」 for admins only (Ron 2026-11-30). */
   addLease?: boolean;
+  /** This month, for the arrows (BillsMonth). */ current?: string;
 }) {
   const [view, submit, pending] = useActionState(
     (previous: BillsView | null, formData: FormData) => submitBillsView(previous, formData, action), initialView);
@@ -66,7 +81,7 @@ export function BillsPage({ view: initialView, locale, posting, action, addLease
   const c = mgt169Copy(locale), reasons = monthlyRentCopy(locale).reasons;
   const hasFailures = view.failures.length > 0;
   const month = Number(view.month.slice(5));
-  const title = <div className="v3-money-title"><span>{brandV3NavigationCopy(locale).money} › {c.billsTitle}</span></div>;
+  const title = <div className="v3-money-title"><span>{brandV3NavigationCopy(locale).money} › {c.billsTitle}</span><BillsMonth month={view.month} current={current} locale={locale} /></div>;
   // R1-BILL empty frame (no active lease): illustration, the sentence and 「補上租約」 for admins; never NT$0 or 0 份租約.
   if (view.mode === "empty") return <div className="v3-money v3-r169-bills" data-testid="bills-v3" data-mode="empty" data-month={view.month}>
     {title}
@@ -90,7 +105,7 @@ export function BillsPage({ view: initialView, locale, posting, action, addLease
   const form = (label: string) => posting && view.entries.length > 0 ? <form action={submit} className="v3-r169-generate">
     <input type="hidden" name="month" value={view.month} />
     {view.entries.map(entry => <input key={entry} type="hidden" name="lease" value={entry} />)}
-    <button type="submit" className="btn pri" disabled={pending} data-testid="bills-generate">{label}</button>
+    <button type="submit" className="btn pri" disabled={pending} aria-busy={pending || undefined} data-testid="bills-generate">{pending ? c.working : label}</button>
   </form> : null;
   const primary = view.mode === "preview" ? form(fill(c.generate, { month }))
     : view.mode === "done" ? <Link className="btn o" href={`/m/payments?month=${encodeURIComponent(view.month)}&tab=all`} data-testid="bills-to-money">{c.toMoney}</Link>
@@ -102,7 +117,7 @@ export function BillsPage({ view: initialView, locale, posting, action, addLease
     {title}
     <header className="v3-money-lead v3-r169-lead">
       <div><h1 data-testid="bills-lead">{lead}</h1>
-        {view.mode === "preview" ? <p data-testid="bills-rent-only">{c.rentOnly}</p> : hasFailures ? <p data-testid="bills-part-hint">{c.partHint}</p> : null}</div>
+        <BillsMaking n={view.entries.length} pending={pending} locale={locale}>{view.mode === "preview" ? <p data-testid="bills-rent-only">{c.rentOnly}</p> : hasFailures ? <p data-testid="bills-part-hint">{c.partHint}</p> : null}</BillsMaking></div>
       {primary}
     </header>
     <HeldLeases held={view.held} count={view.heldCount} locale={locale} />

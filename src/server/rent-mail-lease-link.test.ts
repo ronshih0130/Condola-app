@@ -14,5 +14,10 @@ test("TEN-64-AC7: the reminder Email's link names the lease; the text is the sam
     assert.equal(after.html.replaceAll(url.replace("&", "&amp;"), "https://example.test/t/pay"), before.html);
     assert.equal(after.subject, before.subject);
   }
+  // TEN-68-AC1: and the bill, once the database gives it; before that, the lease alone.
+  const B = "00000000-0000-4000-8000-0000000000b1", bill = renderB136RentMail({ ...context, leaseId: A, invoiceId: B }, "https://example.test")!;
+  assert.equal(bill.path, `/t/pay?lease=${A}&via=n&invoice=${B}`); assert.ok(bill.text.includes(`https://example.test${bill.path}`));
+  assert.equal(renderB136RentMail({ ...context, leaseId: A, invoiceId: "x" }, "https://example.test")!.path, `/t/pay?lease=${A}&via=n`);
+  assert.equal(renderB136RentMail({ ...context, invoiceId: B }, "https://example.test")!.path, "/t/pay");
   assert.equal(renderB136RentMail({ ...context, leaseId: "not an id" }, "https://example.test")!.path, "/t/pay");
 });

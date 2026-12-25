@@ -36,9 +36,11 @@ const copy = {
     noAccount: "管理方尚未提供匯款帳戶，請直接向管理方確認。",
     message: "傳訊息",
     historyTitle: "之前的繳款",
+    // Design 2026-12-24: for the people who signed, when not all of what waits is their own report.
+    leaseWaiting: "此份租約已回報 {amount}，等待確認。",
     // TEN-59-AC2 (Ron, Round 11 Q5 = A); the second one in its Round 16 formal version.
     stopped: { void: "已作廢", written_off: "{company}已停止向你收取此筆款項", nothingDue: "目前沒有要繳的。" },
-    history: { confirmed: "已確認", submitted: "等待確認", rejected: "未通過", reversed: "確認已撤銷", withdrawn: "已撤回", replaced: "已修改" },
+    history: { confirmed: "已確認", submitted: "等待確認", rejected: "未通過", recorded: "已記錄", reversed: "確認已撤銷", withdrawn: "已撤回", replaced: "已修改" },
     billOverdue: "逾期未繳",
     by: { own: "你回報的", company: "由{company}記錄", bank: "銀行對帳" },
     // TEN-52-AC3, adopted 2026-12-22 (tier 2).
@@ -91,8 +93,9 @@ const copy = {
     noAccount: "Your property management company has not added a payment account yet. Please ask them directly.",
     message: "Send a message",
     historyTitle: "Earlier payments",
+    leaseWaiting: "{amount} has been reported for this lease and is waiting for confirmation.",
     stopped: { void: "Voided", written_off: "{company} no longer asks you to pay this", nothingDue: "You have nothing to pay right now." }, // draft English
-    history: { confirmed: "Confirmed", submitted: "Waiting to be confirmed", rejected: "Not accepted", reversed: "Confirmation reversed", withdrawn: "Withdrawn", replaced: "Edited" },
+    history: { confirmed: "Confirmed", submitted: "Waiting to be confirmed", rejected: "Not accepted", recorded: "Recorded", reversed: "Confirmation reversed", withdrawn: "Withdrawn", replaced: "Edited" },
     billOverdue: "Overdue",
     by: { own: "Reported by you", company: "Recorded by {company}", bank: "Matched from the bank" },
     ownOnly: "Only payments recorded under your name are listed here. Other payments on this lease aren't listed, but they count toward what the bill shows as paid.",

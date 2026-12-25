@@ -8,7 +8,7 @@ import { moneyLabel } from "../../../../server/format";
 import { displaySampleName } from "../../../../server/sandbox-data";
 import { taipeiDate } from "../../../../lib/b071-renewal-ui";
 import type { Urgency } from "./overview-rules";
-import { UrgentLine } from "./urgent-line";
+import { MoneyUnreadLine, UrgentLine } from "./urgent-line";
 import { Mgt172RoomRows, type Mgt172Rooms } from "./room-rows";
 import { Mgt178RoomFacts, type Mgt178Fact, type Mgt178Option } from "./room-facts";
 import {
@@ -19,7 +19,9 @@ import type { Mgt178Space } from "../../../../server/mgt178-room";
 
 export type Mgt178Model = {
   /** The MGT-172 projection of this room only; absent when the row reader returns none (see room-host.tsx). */
-  space: Mgt178Space; rows?: Mgt172Rooms; lease: Mgt178Lease | null; urgency?: Urgency; units: number; today: string;
+  space: Mgt178Space; rows?: Mgt172Rooms; lease: Mgt178Lease | null;
+  /** MGT-231: the tenant of `lease` has left; also known when there are no rows (room_invite_v1 off). */
+  tenantLeft?: true; urgency?: Urgency; units: number; today: string;
   /** The room rows' money gate (rows.money, else mgt178MoneyAllowed with the live role). */
   money: boolean; editable: boolean; repairsHref?: string;
 };
@@ -33,17 +35,15 @@ export function mgt178Title(space: Pick<Mgt178Space, "kind" | "label">, locale: 
   return displaySampleName(space.label.trim()) || propertyCopy(locale).whole;
 }
 
-/** MGT-178-AC1…AC3, AC5, AC6: the page body. Pure, so the roles and states are unit-tested. */
-export function Mgt178RoomView({ model, locale, query = {}, archiveEntry, auditHistory, canAudit = false }: {
-  model: Mgt178Model; locale: Locale; query?: Mgt178Query; archiveEntry?: React.ReactNode; auditHistory?: React.ReactNode; canAudit?: boolean;
-}) {
-  const { space, rows, lease, editable } = model;
-  const t = makeT(locale), p = propertyCopy(locale), nav = brandV3NavigationCopy(locale);
+/** What the page says, once for both looks. Pure. */
+export function mgt178Parts(model: Mgt178Model, locale: Locale) {
+  const { space, rows, lease } = model;
+  const t = makeT(locale), p = propertyCopy(locale);
   const title = mgt178Title(space, locale);
   const property = displaySampleName(space.propertyName);
   const unit = displaySampleName(space.unitLabel.trim()) || p.whole;
   const row = rows?.rows.find(item => item.id === space.id);
-  const line1 = roomLine1({ kind: space.kind, place: title, lease, invite: row?.invite, today: model.today, locale });
+  const line1 = roomLine1({ kind: space.kind, place: title, lease: model.tenantLeft ? null : lease, invite: row?.invite, today: model.today, locale });
   const line2 = roomLine2(model.urgency, row);
   // MGT-178-AC3: 月租 (list price) only without a lease that has not ended, and only with the rows' money gate.
   const showRent = model.money && showsListPrice(row ? row.leaseStatus : lease?.status ?? null);
@@ -69,6 +69,16 @@ export function Mgt178RoomView({ model, locale, query = {}, archiveEntry, auditH
     .map(value => ({ value, label: (p as unknown as Record<string, string>)[value] ?? value }));
   const electricity: Mgt178Option[] = [...MGT178_ELECTRICITY, ...(space.electricity && !(MGT178_ELECTRICITY as readonly string[]).includes(space.electricity) ? [space.electricity] : [])]
     .map(value => ({ value, label: ELECTRICITY_KEYS[value] ? t(ELECTRICITY_KEYS[value]) : value }));
+  return { title, property, unit, row, line1, line2, twoUnits, propertyHref, facts, values, showRent, roomTypes, electricity };
+}
+
+/** MGT-178-AC1…AC3, AC5, AC6: the page body. Pure, so the roles and states are unit-tested. */
+export function Mgt178RoomView({ model, locale, query = {}, archiveEntry, auditHistory, canAudit = false }: {
+  model: Mgt178Model; locale: Locale; query?: Mgt178Query; archiveEntry?: React.ReactNode; auditHistory?: React.ReactNode; canAudit?: boolean;
+}) {
+  const { space, rows, editable } = model;
+  const t = makeT(locale), nav = brandV3NavigationCopy(locale);
+  const { title, property, unit, row, line1, line2, twoUnits, propertyHref, facts, values, showRent, roomTypes, electricity } = mgt178Parts(model, locale);
   const more = (editable && archiveEntry) || (canAudit && auditHistory) || model.repairsHref;
   return <section className="v3-property mgt178-room" data-testid="mgt178-room" data-kind={space.kind}>
     <p className="mgt178-crumb" data-testid="mgt178-crumb"><Link href="/m/properties">{nav.properties}</Link> › <Link href={propertyHref}>{property}</Link> › <span>{title}</span></p>
@@ -86,6 +96,7 @@ export function Mgt178RoomView({ model, locale, query = {}, archiveEntry, auditH
       </details>}
       <p className="muted v3-property-address" data-testid="mgt178-property"><Link href={propertyHref}>{twoUnits ? `${property}・${unit}` : property}</Link></p>
       {line1 && <p className="mgt178-line1" data-testid="mgt178-line1">{line1}</p>}
+      {rows?.moneyUnread && <MoneyUnreadLine locale={locale} />}
       {line2 && <UrgentLine item={line2} month={rows?.month ?? ""} locale={locale} />}
     </header>
     {/* MGT-178-AC2: the room's own MGT-172 row, unchanged, with no card heading and no row click. */}

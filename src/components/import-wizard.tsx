@@ -4,6 +4,8 @@ import Link from "@/components/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { claimFormSubmit, releaseFormSubmit } from "./submit-once";
 import { useLocale, useT } from "./locale";
+import { depositNote, firstMonthNote, openingNote } from "@/i18n/lanes/import-notes";
+import { importPageCopy } from "@/i18n/lanes/import-page";
 import { csvDocument, buildXlsx, readSpreadsheet, SpreadsheetError } from "@/lib/spreadsheet";
 import {
   IMPORT_FIELDS,
@@ -15,8 +17,11 @@ import {
   fieldLabel,
   mergeImportErrors,
   importProblemRows,
-  ignoredNationalIdHeaders,
+  ignoredHeaders,
+  hasFullFirstMonth,
+  hasOpenDeposit,
   matchColumns,
+  openingBalanceRows,
   missingRequired,
   previewBadColumns,
   rowHasError,
@@ -32,6 +37,7 @@ import {
   type SameOwners,
 } from "@/server/owner-import";
 
+import { taipeiToday } from "@/server/money";
 import type { ImportRegion } from "@/server/import-region";
 
 const PREVIEW_ROWS = 5;
@@ -44,12 +50,11 @@ const EMPTY: ImportResult = {
   created: { properties: 0, units: 0, rooms: 0, owners: 0, tenants: 0, leases: 0, vacant: 0 },
   reused: { units: 0, tenants: 0, leases: 0 },
   duplicateRows: 0,
-  openingMinor: 0,
   errors: [],
   warnings: [],
 };
 
-export function ImportWizard({ detailsEnabled = false, region = null }: { detailsEnabled?: boolean; region?: ImportRegion | null }) {
+export function ImportWizard({ detailsEnabled = false, region = null, bills = false, brandV3 = false }: { detailsEnabled?: boolean; region?: ImportRegion | null; bills?: boolean; brandV3?: boolean }) {
   const t = useT();
   const locale = useLocale();
   const steps = [t("im_s1"), t("im_s2"), t("im_s3")];
@@ -76,7 +81,8 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
   tRef.current = t;
 
   const mapping = useMemo(() => (table[0] ? matchColumns(table[0]) : null), [table]);
-  const ignoredIds = useMemo(() => ignoredNationalIdHeaders(table[0] ?? []), [table]);
+  const openingRows = useMemo(() => openingBalanceRows(table), [table]);
+  const ignored = useMemo(() => ignoredHeaders(table[0] ?? []), [table]);
   const parsed = useMemo(() => (mapping ? validateImportRows(tableToRows(table, mapping, detailsEnabled ? rowNumbers : undefined), undefined, region, sameOwners) : []), [mapping, table, rowNumbers, detailsEnabled, region, sameOwners]);
   const missing = mapping ? missingRequired(mapping) : [];
   const serverByLine = useMemo(() => {
@@ -102,13 +108,20 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
   const sendable = viewed.filter((row) => !rowHasError(row));
   const importable = sendable.filter((row) => !row.issues.some((issue) => issue.key === "im_row_exists"));
   const importableCount = importable.length;
+  // On the result page a row that turned out to be in Condola already added no lease.
+  const existing = new Set((step === 3 ? done.warnings : []).filter((issue) => issue.key === "im_row_exists").map((issue) => issue.line));
   // Rows refused only when saving can be anywhere in the file: all of them are shown, with the reason, in place of the first five.
   const refusedLines = new Set(serverErrors.map((issue) => issue.line));
   const refused = viewed.filter((row) => refusedLines.has(row.line));
-  const preview = refused.length ? refused : viewed.filter((row, at) => at < PREVIEW_ROWS || row.issues.some((issue) => issue.key === IMPORT_NOTICE));
-  const reasons = detailsEnabled || refused.length > 0;
+  const preview = refused.length ? refused : viewed.filter((row, at) => at < PREVIEW_ROWS || rowHasError(row) || row.issues.some((issue) => issue.key === IMPORT_NOTICE));
+  // MGT-222-AC6: with a problem anywhere in the file, the table says which row each one is and everything that is wrong with it.
+  const problems = !refused.length && problemRows.length > 0;
+  const reasons = detailsEnabled || refused.length > 0 || problems;
   // Without error details `line` counts the rows that were read; the file can have empty lines between them.
   const fileLine = (line: number) => (detailsEnabled ? line : rowNumbers[line - 1] ?? line);
+  const added = bills && previewDone ? importable.filter((row) => !existing.has(row.line)) : [], today = region?.today ?? taipeiToday();
+  const leaseNotes = [depositNote(locale, added.filter((row) => hasOpenDeposit(row, today)).length),
+    firstMonthNote(locale, added.filter((row) => hasFullFirstMonth(row, today)).map((row) => fileLine(row.line)), step === 3)].filter(Boolean);
   const stepperAt = step >= 2 ? 3 : step + 1;
   const canRun = previewDone && !busy && !previewing && !previewFailed && importableCount > 0 && ownerQuestions.length === 0;
 
@@ -455,31 +468,33 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
             </span>
           </div>
           {ownerQuestions.map((question) => (
-            <div className="alert" key={`${question.kind}-${question.value}`} data-testid="import-owner-question" role="group" aria-label={question.name}>
+            <div className="alert" style={{ display: "block" }} key={`${question.kind}-${question.value}`} data-testid="import-owner-question" role="group" aria-label={question.name}>
               <p>
                 {t(question.key, { name: question.name, props: question.count > 3 ? t("im_owner_q_props", { props: question.props, n: question.count }) : question.props, email: question.email })}
               </p>
               <p className="small">{t(question.email ? "im_owner_q_email_note" : "im_owner_q_no")}</p>
-              <button
-                className="btn sm"
-                type="button"
-                data-testid="import-owner-same"
-                disabled={busy || previewing}
-                onClick={() => answer((previous) => ({ ...previous, [question.kind]: [...previous[question.kind], question.value] }))}
-              >
-                {t("im_owner_q_yes")}
-              </button>
-              {question.email ? (
+              <div className="row wrap" style={{ marginTop: 8 }}>
                 <button
                   className="btn sm"
                   type="button"
-                  data-testid="import-owner-other"
+                  data-testid="import-owner-same"
                   disabled={busy || previewing}
-                  onClick={() => answer((previous) => ({ ...previous, other: [...previous.other, question.value] }))}
+                  onClick={() => answer((previous) => ({ ...previous, [question.kind]: [...previous[question.kind], question.value] }))}
                 >
-                  {t("im_owner_q_other")}
+                  {t("im_owner_q_yes")}
                 </button>
-              ) : null}
+                {question.email ? (
+                  <button
+                    className="btn sm"
+                    type="button"
+                    data-testid="import-owner-other"
+                    disabled={busy || previewing}
+                    onClick={() => answer((previous) => ({ ...previous, other: [...previous.other, question.value] }))}
+                  >
+                    {t("im_owner_q_other")}
+                  </button>
+                ) : null}
+              </div>
             </div>
           ))}
           {previewDone && importableCount === 0 ? (
@@ -488,12 +503,14 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
             </p>
           ) : null}
           <p className="small muted" data-testid="import-row-count">
-            {refused.length ? null : <>{t("im_preview_help")}{" "}</>}
+            {refused.length ? null : <>{problems ? importPageCopy(locale).problemRows : t("im_preview_help")}{" "}</>}
             <span data-testid="import-encoding-value">{detected}</span> {t("im_rows_n", { n: Math.max(0, table.length - 1) })}
           </p>
-          {ignoredIds.length ? (
+          {openingRows ? <p className="alert warn" data-testid="import-opening-notice">{openingNote(locale, openingRows, false)}</p> : null}
+          {leaseNotes.map((note) => <p className="alert" key={note} data-testid="import-lease-note">{note}</p>)}
+          {ignored.length ? (
             <p className="alert" data-testid="import-ignored-id">
-              {t("im_ignored", { cols: ignoredIds.join("、") })}
+              {importPageCopy(locale).ignored(ignored)}
             </p>
           ) : null}
           <div style={{ overflowX: "auto" }}>
@@ -516,7 +533,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
                     <tr key={row.line} data-testid="import-issue-row" data-line={row.line}>
                       {reasons ? <td>{fileLine(row.line)}</td> : null}
                       <td className={status.ok ? "import-ok" : "import-warn"} style={reasons ? { whiteSpace: "normal", minWidth: 180, maxWidth: 440, overflowWrap: "anywhere" } : undefined}>
-                        {reasons && !detailsEnabled ? null : status.text}
+                        {reasons && !detailsEnabled && rowHasError(row) ? null : status.text}
                         {reasons ? mergeImportErrors(row.issues).map((issue, index) => (
                           <div key={`${issue.key}-${index}`}>{describeIssue(issue)}</div>
                         )) : null}
@@ -569,9 +586,11 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
       {step === 3 ? (
         <div className="card pad" data-testid="import-result">
           <h2>{t("im_res_h")}</h2>
-          {ignoredIds.length ? (
+          {openingRows ? <p className="alert warn" data-testid="import-opening-notice">{openingNote(locale, openingRows, true)}</p> : null}
+          {leaseNotes.map((note) => <p className="alert" key={note} data-testid="import-lease-note">{note}</p>)}
+          {ignored.length ? (
             <p className="alert" data-testid="import-ignored-id">
-              {t("im_ignored", { cols: ignoredIds.join("、") })}
+              {importPageCopy(locale).ignored(ignored)}
             </p>
           ) : null}
           {done.duplicateRows > 0 ? (
@@ -582,7 +601,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
             </p>
           ) : null}
           <Summary result={done} />
-          <p>{t("im_next_fee")}</p>
+          <p>{brandV3 ? importPageCopy(locale).nextFee : t("im_next_fee")}</p>
           {serverErrors.length ? <p data-testid="import-server-errors">{t("im_err_n", { n: new Set(serverErrors.map((issue) => issue.line)).size })}</p> : null}
           <div className="row wrap" data-testid="import-result-actions" style={{ marginTop: 12 }}>
             <Link className="btn" href="/m/properties" data-testid="import-go-props">
@@ -597,6 +616,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
             <button
               className="btn"
               type="button"
+              data-testid="import-again"
               onClick={() => {
                 setStep(0);
                 setTable([]);
@@ -663,9 +683,9 @@ function Summary({ result }: { result: ImportResult }) {
       <p>
         {t("im_c_vacant")} <b>{result.created.vacant}</b>
       </p>
-      <p data-testid="import-reused-units">{t("im_reused_units", { n: result.reused.units })}</p>
-      <p data-testid="import-reused-tenants">{t("im_reused_tenants", { n: result.reused.tenants })}</p>
-      <p data-testid="import-reused-leases">{t("im_reused_leases", { n: result.reused.leases })}</p>
+      {result.reused.units ? <p data-testid="import-reused-units">{t("im_reused_units", { n: result.reused.units })}</p> : null}
+      {result.reused.tenants ? <p data-testid="import-reused-tenants">{t("im_reused_tenants", { n: result.reused.tenants })}</p> : null}
+      {result.reused.leases ? <p data-testid="import-reused-leases">{t("im_reused_leases", { n: result.reused.leases })}</p> : null}
     </div>
   );
 }
@@ -734,7 +754,6 @@ function requestRows(rows: ParsedImportRow[]): ImportRequestRow[] {
     rate: row.rate === null ? "" : String(row.rate),
     billKwh: row.billKwh === null ? "" : String(row.billKwh),
     billAmount: row.billAmountMinor === null ? "" : String(row.billAmountMinor / 100),
-    opening: row.openingMinor ? String(row.openingMinor / 100) : "",
     depositReason: row.depositReason ?? "",
     rateReason: row.rateReason ?? "",
     notes: row.notes ?? "",
