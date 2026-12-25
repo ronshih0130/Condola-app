@@ -6,13 +6,13 @@ import { makeT, translate, type Locale } from "@/i18n";
 import { brandV3OwnerReportCopy, brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { lateMoneyText } from "@/i18n/lanes/brand-v3-late-payment";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
-import { feeReturnedName, settledNotes } from "@/i18n/lanes/brand-v3-settled-report";
+import { feeReturnedName, settledNotes, type SettledNotes } from "@/i18n/lanes/brand-v3-settled-report";
 import { brandV4OwnerCopy } from "@/i18n/lanes/brand-v4-owner";
 import { reportRepliesCopy } from "@/i18n/owner-finance-replies";
 import { ownerNetLedgerCopy } from "@/i18n/owner-net-ledger";
 import type { LedgerPanelView } from "@/server/owner-net-ledger-presentation";
 import { loadOwnerReport, type OwnerReportData } from "@/server/owner-report-v3";
-import { statementGroups, type StatementRow } from "@/server/statement-groups";
+import { statementGroups, type StatementRow, type StatementTerms } from "@/server/statement-groups";
 import { isS3Statement, moneyLabel, s3StatementRows, shownMinor, statementSignedMoney } from "@/server/statement-format";
 import type { Session } from "@/server/types";
 import { ConfirmScreenshot } from "../v3/m/money/screenshot";
@@ -99,7 +99,9 @@ function One({ report, month, first, locale }: { report: Report; month: string; 
 }
 
 /** The lines that add up to 應匯, each with its sign. What is zero and changes nothing (期初, 公司已匯) is left out; 屋主直收 stands apart, below. */
-export function Sum({ row, lines, opening, locale }: { row: Report["row"]; lines: StatementRow[]; opening: string | null; locale: Locale }) {
+/** What `Sum` and `Below` need of a report; a preview has it too. */
+export type ReportFigures = Parameters<typeof s3StatementRows>[0] & StatementTerms & SettledNotes & { versionId?: string | null; versionNo?: number; deposit?: string | null };
+export function Sum({ row, lines, opening, locale }: { row: ReportFigures; lines: StatementRow[]; opening: string | null; locale: Locale }) {
   const fees = statementGroups(lines, { ...row }, locale).find(group => group.key === "management_fee")?.rows ?? [];
   const under = (key: string): string[] => key === "opening" ? opening ? [opening] : [] : key === "management_fee" ? fees.flatMap(line => [fees.length > 1 ? `${line.label}，${statementSignedMoney(shownMinor("management_fee", line.amount), row.currency, locale)}` : line.label,
     ...(line.under ?? "").split("\n"), ...(line.notes ?? [])]).filter(text => text && text !== makeT(locale)("i_fee") && text !== feeReturnedName(locale)) : [];
@@ -108,7 +110,7 @@ export function Sum({ row, lines, opening, locale }: { row: Report["row"]; lines
     {shown.map(line => <div key={line.key} className={line.key === "closing" ? "tot" : undefined}><dt>{line.label}{under(line.key).map(text => <small key={text}>{text}</small>)}</dt><dd className="num">{line.amount}</dd></div>)}</dl>;
 }
 /** What a line above is made of. A single rent row only repeats it, unless it comes from a move-out settlement (MGT-236-AC7). */
-export function Below({ row, lines, locale }: { row: Report["row"]; lines: StatementRow[]; locale: Locale }) {
+export function Below({ row, lines, locale }: { row: ReportFigures; lines: StatementRow[]; locale: Locale }) {
   const t = makeT(locale), signed = (minor: bigint | string) => statementSignedMoney(minor, row.currency, locale);
   const apart = s3StatementRows(row, locale).filter(line => !line.affectsBalance);
   const groups = statementGroups(lines, { ...row }, locale).filter(group => group.key !== "management_fee" && !(group.key === "rent" && group.rows.length === 1 && !lines.some(line => line.line_type === "rent" && line.settled) && !group.rows[0].under && !group.rows[0].notes?.length));

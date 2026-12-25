@@ -1195,6 +1195,21 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
   .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-grab { display:none; }
 }
 
+/* 屋主報表 of the staff: the list and the preview (hub wave5 o-staff-list, o-staff-preview) */
+.b4.b4.b4.b4 .b4-reports { display:grid; align-content:start; gap:20px; min-width:0; }
+.b4.b4.b4.b4 .b4-reports > * { min-width:0; margin:0; }
+.b4.b4.b4.b4 .b4-reports .b4-list > li > div:first-child { min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-reports .b4-due { display:grid; justify-items:end; align-content:start; gap:8px; text-align:right; }
+.b4.b4.b4.b4 .b4-reports-tb td { vertical-align:middle; }
+.b4.b4.b4.b4 .b4-reports-end { display:flex; flex-wrap:wrap; gap:4px 24px; }
+.b4.b4.b4.b4 .b4-report-parts { display:grid; gap:24px; min-width:0; }
+.b4.b4.b4.b4 .b4-report-parts > * { margin:0; }
+.b4.b4.b4.b4 .b4-report-parts .b4-fold .b4-h2 { margin:20px 0 0; }
+.b4.b4.b4.b4 .b4-report-make { display:grid; gap:12px; }
+.b4.b4.b4.b4 .b4-report-make > * { margin:0; }
+.b4.b4.b4.b4 .b4-report-make .btn.pri { width:100%; min-height:48px; }
+@media (min-width:64em) { .b4.b4.b4.b4 .b4-report-make .btn.pri { width:auto; min-width:220px; } }
+
 /* 屋主報表 of the staff (wave5 o-staff, o-desktop): one report and the transfers. The amounts use the owner's styles above. */
 .b4.b4.b4.b4 .b4-staff-report { display:grid; align-content:start; gap:20px; }
 .b4.b4.b4.b4 .b4-report-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; margin-bottom:8px; }
