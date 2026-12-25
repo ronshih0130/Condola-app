@@ -134,7 +134,8 @@ export function EsignReview({ caseId, versionId, pages, locale, tooOld, presenta
     style={{ minWidth: 44, minHeight: 44, marginBlock: 0, opacity: SIZES[to] ? undefined : 0.5 }} onClick={() => resize(to)}>{label}</button>;
   /** After an error without any page there is nothing to read or enlarge. */
   const bare = !!error && !Object.keys(drawn).length;
-  const message = { tabIndex: -1, role: "alert", style: { marginBlock: 16 } };
+  /** It takes the focus so that it is read out; a frame would make it look like a field to type in. */
+  const message = { tabIndex: -1, role: "alert", style: { marginBlock: 16, outline: "none" } };
   return <div>
     {presentation ? null : <><h4>{copy.label}</h4><p>{c.read}</p></>}
     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginBlock: 8 }}>

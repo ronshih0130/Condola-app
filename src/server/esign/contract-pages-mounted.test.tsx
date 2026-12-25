@@ -420,6 +420,7 @@ for (const kind of ["chromium", "webkit"] as const) test(`reading a contract, ${
       const [link, message, again, go] = await Promise.all([page.getByRole("link", { name: "下載 PDF" }), page.getByRole("alert"), page.getByRole("button", { name: "再試一次" }), next].map(async item => (await item.boundingBox())!));
       const gaps = [message.y - link.y - link.height, again.y - message.y - message.height, go.y - again.y - again.height];
       assert.ok(gaps.every(gap => Math.abs(gap - 16) <= 1), `16 pixels around the message and the button of its own line: ${gaps}`);
+      assert.deepEqual(await page.getByRole("alert").evaluate(el => [document.activeElement === el, getComputedStyle(el).outlineStyle]), [true, "none"], "it has the focus, without a frame");
       if (part === "/pdf.min.mjs") await shot(page, `${kind}-phone-error-no-page`);
       blocked.delete(part);
       await page.getByRole("button", { name: "再試一次" }).click(); await page.getByRole("alert").waitFor({ state: "detached" });
