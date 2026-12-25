@@ -788,6 +788,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       );
     }
 
+    if (v3 && !prior) await voidOtherDrafts(client, session, unit.id, meter.id, input.periodStart, input.periodEnd);
     await assertPeriodFree(client, session.orgId, unit.id, meter.id, input.periodStart, input.periodEnd);
     const existing = await maybe<{ id: string; status: string; utility_bill_id: string | null; inputs: unknown }>(
       client,
@@ -1442,6 +1443,22 @@ function recordedSpaceIds(inputs: unknown) {
     if (typeof spaceId === "string" && spaceId) ids.add(spaceId);
   }
   return ids;
+}
+
+/**
+ * MGT-198-AC4c (CoS, 2026-12-24): a 試算 that nobody registered doesn't keep other days of its unit from being entered. The new one voids it, under
+ * the unit's lock and in the same transaction, so it stays when the new one is refused. A draft that somebody is confirming right now is locked by
+ * them: it is left alone and counts as registered, and assertPeriodFree refuses. Everything but a draft is refused there too.
+ */
+async function voidOtherDrafts(client: Client, session: Session, unitId: string, meterId: string, periodStart: string, periodEnd: string) {
+  const drafts = await many<{ id: string }>(client, `SELECT r.id::text FROM utility_allocation_runs r JOIN meters m ON m.org_id = r.org_id AND m.id = r.meter_id
+     WHERE r.org_id = $1 AND r.unit_id = $2 AND m.utility = 'electricity' AND r.status = 'draft' AND r.period_start <= $4::date AND r.period_end >= $3::date
+       AND NOT (r.meter_id = $5 AND r.period_start = $3::date AND r.period_end = $4::date)
+     ORDER BY r.id FOR UPDATE OF r SKIP LOCKED`, [session.orgId, unitId, periodStart, periodEnd, meterId]);
+  for (const { id } of drafts) {
+    await client.query(`UPDATE utility_allocation_runs SET status = 'void', void_reason = '改以其他起訖日試算', voided_by = $3, voided_at = now() WHERE org_id = $1 AND id = $2 AND status = 'draft'`, [session.orgId, id, session.userId]);
+    await client.query(`SELECT app.audit_event($1::uuid, $2, $3::jsonb)`, [session.orgId, "utility_charge_voided", JSON.stringify({ runId: id, reversed: 0 })]);
+  }
 }
 
 async function assertPeriodFree(

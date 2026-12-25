@@ -201,3 +201,44 @@ test("MGT-198-AC7: an expense that may be the same Taipower bill is named before
   const own = await home("submeter", "owner");
   assert.equal(await ask({ propertyId: own.property }), "owner");
 });
+
+const status = async (id: string) => (await rows<{ status: string; void_reason: string | null }>("SELECT status::text, void_reason FROM utility_allocation_runs WHERE id=$1", [id]))[0];
+
+test("a 試算 that nobody registered gives way to other days, and whoever still has it open can't register it", async () => {
+  const x = await home("even"), other = await home("even");
+  const old = await reviewElectricity(admin, input(x, first, { bill: 3200 })), beside = await reviewElectricity(admin, input(other, first, { bill: 3200 }));
+  const run = await reviewElectricity(admin, input(x, BOTH, { bill: 6400 }));
+  assert.deepEqual([await status(old.runId), (await status(beside.runId)).status], [{ status: "void", void_reason: "改以其他起訖日試算" }, "draft"], "another unit's stays");
+  assert.equal((await rows("SELECT 1 FROM audit_log WHERE org_id=$1 AND event_type='utility_charge_voided' AND new_row->>'runId'=$2", [ORG_ID, old.runId])).length, 1);
+  await assert.rejects(confirmElectricityReview(admin, old.runId, old.review), flow("errors.utilityState"));
+  await confirmElectricityReview(admin, run.runId, run.review);
+  assert.deepEqual(await deducted(x), [0, 6400, 0]);
+});
+
+test("a registered month beside a draft: refused, and the draft stays", async () => {
+  const x = await home("even"), run = await register(x, first, { bill: 3200 }), draft = await reviewElectricity(admin, input(x, second, { bill: 3200 }));
+  await assert.rejects(reviewElectricity(admin, input(x, BOTH, { bill: 6400 })), flow("errors.utilityOverlap"));
+  assert.deepEqual([(await status(run)).status, (await status(draft.runId)).status], ["posted", "draft"]);
+  await h.db.query("UPDATE utility_allocation_runs SET status='pending_repost' WHERE id=$1", [run]);
+  await assert.rejects(reviewElectricity(admin, input(x, BOTH, { bill: 6400 })), flow("errors.utilityOverlap"), "a correction in progress");
+});
+
+test("somebody confirms the draft at the same moment: it counts as registered, and the new 試算 is refused", async () => {
+  const x = await home("even"), draft = await reviewElectricity(admin, input(x, first, { bill: 3200 }));
+  await h.db.query("BEGIN");
+  try {
+    await h.db.query("SELECT 1 FROM utility_allocation_runs WHERE id=$1 FOR UPDATE", [draft.runId]);
+    await assert.rejects(reviewElectricity(admin, input(x, BOTH, { bill: 6400 })), flow("errors.utilityOverlap"));
+  } finally { await h.db.query("ROLLBACK"); }
+  await confirmElectricityReview(admin, draft.runId, draft.review);
+  assert.equal((await status(draft.runId)).status, "posted");
+});
+
+test("two people at once, for different days: one 試算 is left, and only that one can be registered", async () => {
+  const x = await home("even");
+  const both = await Promise.all([first, BOTH].map(period => reviewElectricity(admin, input(x, period, { bill: 3200 }))));
+  const states = await Promise.all(both.map(async run => (await status(run.runId)).status));
+  assert.deepEqual([...states].sort(), ["draft", "void"]);
+  await assert.rejects(confirmElectricityReview(admin, both[states.indexOf("void")].runId, both[states.indexOf("void")].review), flow("errors.utilityState"));
+  await confirmElectricityReview(admin, both[states.indexOf("draft")].runId, both[states.indexOf("draft")].review);
+});
