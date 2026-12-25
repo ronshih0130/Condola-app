@@ -127,7 +127,7 @@ export function SignerV3({ view, party, actions, paper = false, draw }: { view: 
       lock.current = false; setBusy(false);
     }
   }
-  const review = state === "review" ? <EsignReview caseId={view.caseId} versionId={view.versionId} pages={view.pages} locale="zh-TW"
+  const review = state === "review" && view.pages !== null ? <EsignReview caseId={view.caseId} versionId={view.versionId} pages={view.pages} locale="zh-TW"
     tooOld={tooOldText("zh-TW", party === "m" ? null : view.company, paper)}
     presentation={{ label: c.review, read: c.pages(view.pages), next: c.next, buttonClassName: draw ? "b4-btn pri wide" : "btn pri block", toolClassName: draw ? "b4-btn" : "btn sec", below: Boolean(draw),
       page: c.page, loadError: c.readFailed, retry: c.retry, download: <a className={draw ? "b4-lk" : "btn sec"} href={url} target="_blank" rel="noreferrer" style={{ marginBlock: 0 }}>{c.pdf}</a> }} onReview={(form) => send("review", form)} /> : null;
