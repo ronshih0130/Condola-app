@@ -112,9 +112,10 @@ async function deduct(h: Home, amount: number, how: "take" | "by hand") {
   }
   return r3moAction(staff, async () => ({ action: "saveDraft", lines: [{ clientId: "a", form: { ...same, registrationId: row.registrationId, expectedRevision: String(v.revision) } }] }));
 }
-async function send(h: Home) {
+/** `ticked`: staff confirmed that a line is above what was registered. */
+async function send(h: Home, ticked = false) {
   const v = await view(h), total = v.lines!.reduce((a, l) => a + BigInt(l.amountMinor), BigInt(0));
-  return r3moAction(staff, async () => ({ action: "send", uploadsPending: false, notReceived: true, form: { leaseId: h.former, settlementId: v.settlementId, requestId: randomUUID(), expectedReceiptSourceRevision: String(v.receiptSourceRevision),
+  return r3moAction(staff, async () => ({ action: "send", uploadsPending: false, notReceived: true, electricityChecked: ticked ? v.lines!.map(l => ({ lineId: l.lineId, amountMinor: l.amountMinor })) : [], form: { leaseId: h.former, settlementId: v.settlementId, requestId: randomUUID(), expectedReceiptSourceRevision: String(v.receiptSourceRevision),
     expectedRevision: String(v.revision), expectedDepositMinor: v.totals?.depositMinor ?? "0", expectedTotalDeductionMinor: String(total), expectedLineCount: v.lines!.length } }) as never);
 }
 type Plan = { state: string; totalMinor: string | null; digest: string | null; parts: { kind: string; state: string; amountMinor: string | null; reasonCode?: string | null; calculation?: Record<string, unknown> | null }[] } | null;
@@ -704,7 +705,7 @@ test("MGT-208 平均分攤, 更正 is refused because the next tenant's billed p
   const h = await evenly("2026-11-10", true); assert.equal(await issue(h, "2026-12"), "issued"); assert.equal(await billed(h.next), 1000);
   await leave(h, "2026-11-15"); await query("UPDATE leases SET status='ended',moved_out_on='2026-11-25',end_date='2026-11-25' WHERE id=$1", [h.next]);
   assert.deepEqual(await row(h), [1000, "settled", "unbilled"]); await assert.rejects(correctNovember(h), refused("errors.utilityBilled"));
-  assert.ok(!(await press(h)).ok); assert.ok((await deduct(h, 1500, "by hand")).ok); assert.ok((await send(h)).ok);
+  assert.ok(!(await press(h)).ok); assert.ok((await deduct(h, 1500, "by hand")).ok); assert.ok((await send(h, true)).ok);
   assert.deepEqual([await deducted(h), await billed(h.next)], [1500, 1000]);
 });
 
@@ -729,7 +730,7 @@ test("MGT-208 平均分攤, 1,000 in the draft and the day changes: not sent unt
   await correctNovember(h); assert.ok(!(await send(h)).ok); assert.ok((await remove(h)).ok); assert.ok((await press(h)).ok);
   assert.ok((await send(h)).ok); assert.equal(await deducted(h), 2000);
   const hand = await evenly("2026-11-10"); await leave(hand, "2026-11-20"); assert.ok((await deduct(hand, 1900, "by hand")).ok);
-  await leave(hand, "2026-11-15"); assert.ok((await send(hand)).ok); assert.equal(await deducted(hand), 1900);
+  await leave(hand, "2026-11-15"); assert.ok((await send(hand, true)).ok); assert.equal(await deducted(hand), 1900);
 });
 
 test("MGT-208 平均分攤, E6: a next lease that is signed later changes no day of the former tenant: 1,500 keep their press and are sent", async () => {
@@ -787,7 +788,9 @@ const starts = (id: string, from: string) => query("UPDATE leases SET start_date
 const rentOf = async (id: string) => (await query<{ n: string }>("SELECT coalesce(sum(il.amount_minor),0)::text n FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id WHERE i.lease_id=$1 AND i.status<>'void' AND il.charge_type='rent'", [id])).rows.map(r => nt(r.n))[0];
 /** Taken with one press, before the days change. */
 const settled = async (h: Home) => { assert.ok((await press(h)).ok); assert.ok((await send(h)).ok); };
-const byHand = async (h: Home, amount: number) => { assert.ok((await deduct(h, amount, "by hand")).ok); assert.ok((await send(h)).ok); };
+const byHand = async (h: Home, amount: number) => { assert.ok((await deduct(h, amount, "by hand")).ok); assert.ok((await send(h, true)).ok); };
+/** The lease was to end that day, and nobody recorded that the tenant left: it still gets bills. */
+const unrecorded = (id: string, end: string) => query("UPDATE leases SET status='active',moved_out_on=NULL,end_date=$2 WHERE id=$1", [id, end]);
 
 test("MGT-208-AC9 own meter, 800 and 400, then 11/15 is recorded: the bill goes out with the rent and without the 400; after 更正 480 on the next bill, once", async () => {
   const h = await twenty(); assert.deepEqual(await sees(h.next), on(400)); const before = (await plan(h.next, DEC))!;
@@ -876,7 +879,7 @@ test("MGT-208-AC9 the days of nobody are the owner's: with 800, 400 and 100 regi
 
 /** Three tenants of one room, ten days and 400 each. Nobody recorded that the second one left, so both later leases get a bill. */
 async function thirds() {
-  const h = await flat("2026-11-10"); await nextIn(h, "2026-11-11"); const second = h.next; await nextIn(h, "2026-11-21"); await registerFlat(h);
+  const h = await flat("2026-11-10"); await nextIn(h, "2026-11-11"); const second = h.next; await unrecorded(second, "2026-11-20"); await nextIn(h, "2026-11-21"); await registerFlat(h);
   assert.deepEqual(await parts(h, h.former, second, h.next), [400, 400, 400]);
   return { ...h, second, third: h.next };
 }
@@ -930,7 +933,7 @@ for (const refund of ["not refunded", "19,100 refunded after the first settlemen
 });
 
 test("MGT-208-AC9 the former part is on a bill: this share stays off every bill, and stands once in this tenant's own 退租結算, by hand", async () => {
-  const h = await flat("2026-11-20"); await leave(h, null); await nextIn(h, "2026-11-21"); await registerFlat(h);
+  const h = await flat("2026-11-20"); await unrecorded(h.former, "2026-11-20"); await nextIn(h, "2026-11-21"); await registerFlat(h);
   assert.equal(await bill(h.former), "issued"); assert.equal(await billed(h.former), 800);
   await leave(h, "2026-11-15"); await starts(h.next, "2026-11-26");
   assert.deepEqual(await sees(h.next), off("held_billed")); assert.equal(await bill(h.next), "issued"); assert.deepEqual(await sees(h.next, JAN), [...off("held_billed"), ...LATER]);
@@ -943,23 +946,29 @@ test("MGT-208-AC9 the former part is on a bill: this share stays off every bill,
 });
 
 test("MGT-208-AC9 a former part on a voided bill counts as nothing charged, but 更正 stays refused", async () => {
-  const h = await flat("2026-11-20"); await leave(h, null); await nextIn(h, "2026-11-21"); await registerFlat(h); assert.equal(await bill(h.former), "issued");
+  const h = await flat("2026-11-20"); await unrecorded(h.former, "2026-11-20"); await nextIn(h, "2026-11-21"); await registerFlat(h); assert.equal(await bill(h.former), "issued");
   await query("UPDATE invoices SET status='void' WHERE lease_id=$1", [h.former]);
   await leave(h, "2026-11-15"); assert.deepEqual(await sees(h.next), on(400, "as_registered")); await assert.rejects(correctFlat(h), refused("errors.utilityBilled"));
 });
 
 test("MGT-208-AC9 every other lease gets the bill it had, row by row: only shares whose days changed differ", async () => {
-  const leases = (await query<{ id: string }>("SELECT id::text FROM leases WHERE org_id=$1 ORDER BY id", [ORG_ID])).rows.map(r => r.id);
-  const all = async () => Object.fromEntries(await Promise.all([DEC, JAN].map(async month => [month, Object.fromEntries((await query<{ id: string; plan: Plan }>(`WITH t AS MATERIALIZED (SELECT set_config('request.jwt.claim.role','service_role',true))
-    SELECT b.lease_id::text AS id,b.plan FROM t, app.j32_full_bill_plans($1,$2::uuid[],$3::date,'2026-12-24'::date) b`, [ORG_ID, leases, month])).rows.map(r => [r.id, r.plan]))])));
-  const script = (dir: string) => db.query(readFileSync(`${dir}/20261231235855_even_split_by_days.sql`, "utf8"));
-  const now = await all(); await script("scripts/rollback"); const before = await all(); await script("supabase/migrations");
-  let same = 0, changed = 0;
-  for (const month of [DEC, JAN]) for (const id of leases) {
-    const reasons = (now[month][id]?.parts ?? []).filter((p: { reasonCode?: string }) => /^electricity_(correct_first|as_registered|held_)/.test(p.reasonCode ?? ""));
-    if (reasons.length) changed++;
-    else { same++; assert.deepEqual(now[month][id], before[month][id]); }
+  const leases = (await query<{ id: string; days: boolean }>(`SELECT l.id::text,EXISTS (SELECT 1 FROM app.j32_electricity_registrations g WHERE g.lease_id=l.id AND g.calculation ? 'days') AS days FROM leases l WHERE l.org_id=$1 ORDER BY l.id`, [ORG_ID])).rows;
+  const all = async () => new Map((await Promise.all([DEC, JAN].map(async month => (await db.query<{ id: string; plan: Plan }>(`WITH t AS MATERIALIZED (SELECT set_config('request.jwt.claim.role','service_role',true))
+    SELECT $3||b.lease_id::text AS id,b.plan FROM t, app.j32_full_bill_plans($1,$2::uuid[],$3::text::date,'2026-12-24'::date) b`, [ORG_ID, leases.map(l => l.id), month])).rows))).flat().map(r => [r.id, r.plan]));
+  const script = (dir: string) => db.query(readFileSync(`${dir}/20261231235855_even_split_by_days.sql`, "utf8")), now = await all();
+  // Without this migration; and, for 平均分攤 by days, which it doesn't know, with the migration but without the comparison.
+  await script("scripts/rollback"); const before = await all(); await script("supabase/migrations");
+  await db.query("BEGIN"); let without: typeof now;
+  try {
+    await db.query("CREATE OR REPLACE FUNCTION app.j32_electricity_on_bill(p_org uuid,p_registration uuid) RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS 'SELECT NULL::text'");
+    without = await all();
+  } finally { await db.query("ROLLBACK"); }
+  const count = { same: 0, days: 0, changed: 0 };
+  for (const month of [DEC, JAN]) for (const { id, days } of leases) {
+    const key = month + id;
+    if ((now.get(key)?.parts ?? []).some(p => /^electricity_(correct_first|as_registered|held_)/.test(p.reasonCode ?? ""))) { count.changed++; continue; }
+    count[days ? "days" : "same"]++; assert.deepEqual(now.get(key), (days ? without : before).get(key));
   }
-  assert.ok(same > 20 && changed > 2, JSON.stringify({ same, changed }));
+  assert.ok(count.same > 20 && count.days > 10 && count.changed > 2, JSON.stringify(count));
   assert.deepEqual(await all(), now);
 });
