@@ -57,6 +57,9 @@ function compile<T = Record<string, React.ComponentType<Record<string, unknown>>
   new Function("require", "exports", js)((name: string) => {
     if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
+    // These pages are read here as they are without Brand 4.0; its own test draws the 4.0 ones.
+    if (/^@\/components\/v4\/(staff-reports|staff-reports-empty|report-preview)$/.test(name)) return {};
+    if (name === "@/server/brand-v4") return { pageBrandV4: async () => false };
     if (name === "react" || name === "react/jsx-runtime") return requireHere(name);
     throw new Error(`Unmocked ${name}`);
   }, exports);

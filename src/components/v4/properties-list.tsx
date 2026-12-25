@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import Link from "@/components/link";
 import { makeT, type Locale } from "@/i18n";
+import { brandV3NotificationsCopy } from "@/i18n/lanes/brand-v3-notifications";
 import { mgt175Copy } from "@/i18n/lanes/brand-v3-mgt175";
 import { brandV3TodayCopy } from "@/i18n/lanes/brand-v3";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
@@ -43,7 +44,7 @@ export function PropertiesListV4({ data, locale, params, canCreate, emptyAction 
     <input type="hidden" name="tab" value={tab} /><button type="submit" className="b4-btn">{t("i_search")}</button>
     {q ? <Link className="b4-lk" href={href({ tab })}>{ten.clearSearch}</Link> : null}
   </form>;
-  if (data.state === "forbidden") return frame(<p role="status">{p.permission}</p>);
+  if (data.state === "forbidden") return frame(<p role="status">{brandV3NotificationsCopy(locale).staffDenied}</p>);
   if (data.state !== "ready") return frame(<>{search}<div className="b4-empty" role="alert"><p>{p.failed}</p><Link className="b4-btn" href={href({ q, tab, page: String(page) })}>{p.retry}</Link></div></>);
 
   const searched = searchRows("properties", data.rows, q, data.accountant, data.phone), counts = listCounts(searched), selected = rowsForTab(searched, tab);

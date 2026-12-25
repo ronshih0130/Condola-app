@@ -45,7 +45,7 @@ test("what needs a person stands above the button: the refused lease outside the
   const todo = html.slice(html.indexOf('data-testid="bills-todo"'), html.indexOf('data-testid="bills-generate"'));
   assert.ok(todo.length > 0 && html.indexOf('data-testid="bills-todo"') < html.indexOf('data-testid="bills-generate"'));
   assert.match(todo, new RegExp(`data-testid="bills-refused" data-lease="${id(4)}"`)); assert.match(todo, new RegExp(`href="/m/leases/${id(4)}\\?edit=moveout#lease-terms"`));
-  assert.match(strip(todo), /1 份租約有項目未列入此次帳單。測試公寓 4A 測試租客三：電費度數尚未登記，下期列入。/); assert.match(todo, /href="\/m\/rent\/utilities"/);
+  assert.match(strip(todo), /1 份租約有項目未列入此次帳單。測試公寓 4A 測試租客三：電費度數尚未登記，下期列入。/); assert.match(todo, /href="\/m\/rent\/utilities"/); assert.match(todo, new RegExp(`data-testid="bills-to-lease" href="/m/leases/${id(3)}"`), "one lease: its own link");
   assert.equal(strip(todo).match(/尚未登記搬離日|尚未確認退租|尚未記錄退租/g)?.length, 1, "one lease says it once"); assert.match(strip(html), /電費 下期列入/);
   assert.doesNotMatch(page(v, { moveOut: { act: false } }), /edit=moveout/, "who can't record the date gets no link to it");
 });
@@ -63,13 +63,14 @@ test("many leases without a reading fold under their number; what has to be corr
   const few = page(view([10, 11, 12].map(next))), many = page(view([...[10, 11, 12, 13].map(next), days]), { mayCorrect: true });
   assert.doesNotMatch(few, /<details/); assert.equal(few.match(/bills-excluded-line/g)?.length, 3);
   const fold = many.slice(many.indexOf("<details"), many.indexOf("</details>")); assert.match(fold, /<summary>電費度數尚未登記，下期列入：4 份租約<\/summary>/); assert.equal(fold.match(/bills-excluded-line/g)?.length, 4);
+  for (const n of [10, 11, 12, 13]) assert.match(fold, new RegExp(`href="/m/leases/${id(n)}"`), "each name leads to its lease"); assert.match(many, new RegExp(`href="/m/leases/${id(30)}"`)); assert.doesNotMatch(many, /bills-to-lease|href="\/m\/leases"/);
   assert.match(strip(many), /5 份租約有項目未列入此次帳單。/); assert.match(many.slice(0, many.indexOf("<details")), /測試公寓 9F[\s\S]*bills-correct-electricity/);
 });
 
 test("the first bill of a lease whose deposit isn't confirmed: the warning of 3.0, and 待確認 instead of an amount", () => {
   const v = fullBillView({ state: "ready", month: "2030-12", rows: READY.map(parseFullBillRow), heldCount: 1, held: [{ leaseId: id(1), place: "測試公寓 2F", tenant: "測試租客一", start: "2030-12-01", pending: true }] });
   const html = page(v), text = strip(html);
-  assert.match(text, /1 份租約的押金或租金可能先前已收取，請先核對。/); assert.match(html, new RegExp(`href="/m/leases/${id(1)}\\?tab=deposit"`)); assert.match(text, /押金 待確認/);
+  assert.match(text, /1 份租約的押金或租金可能先前已收取，請先核對。/); assert.match(html, new RegExp(`href="/m/leases/${id(1)}\\?tab=deposit"`)); assert.match(text, /押金 待確認/); assert.match(text, /：2030\/12\/1 起租。/); assert.match(html, /<wbr\/><span class="b4-bills-nb num">・押金/, "the dot goes with what follows it");
 });
 
 test("some failed: they come first with their reason and 「—」, the button says 再試一次; all made: only the way to 收款", () => {

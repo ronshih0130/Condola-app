@@ -7,6 +7,8 @@ import { EsignDenied, EsignUnavailable, esignAvailableFor, esignEnabled } from "
 import { esignFlow } from "@/server/esign/flow";
 import { EsignSection } from "@/components/esign-section";
 import { SignerPage3 } from "@/components/esign-signer-v3";
+import { pageBrandV4 } from "@/server/brand-v4";
+import { OwnerLeaseV4, OwnerPaperOnlyV4, SignerPaperFilesV4, SignerRouteV4, SignerVoidedV4 } from "@/components/v4/signer-pages";
 import type { Session } from "@/server/types";
 
 export const dynamic = "force-dynamic";
@@ -25,16 +27,19 @@ export default async function OwnerEsignPage({ params }: { params: Promise<{ id:
 
 async function leasePage(session: Session, id: string) {
   try {
-    const paper = await SignerPaper3({ session, leaseId: id });
+    const v4 = await pageBrandV4(session.orgId);
+    const paper = await SignerPaper3({ session, leaseId: id, files: v4 ? SignerPaperFilesV4 : undefined });
     const signing = await signerLeaseUI3(session, id);
+    if (v4 && signing && !paper) return <SignerRouteV4 view={signing} party="o" paper={await signerPaperOpen3(session.orgId)} />;
     if (signing && !paper) return <SignerRoute3 view={signing} party="o" paper={await signerPaperOpen3(session.orgId)} />;
     const voided = await signerVoidedUI3(session, id);
-    if (voided?.cancelled) return <SignerVoidedNotice3 view={voided} />;
+    if (voided?.cancelled) return v4 ? <SignerVoidedV4 view={voided} home="/o" /> : <SignerVoidedNotice3 view={voided} />;
     const files = await ownerLeaseFilesUI3(session, { leaseId: id });
-    const lease = files && (files.v3 || paper || files.completed) ? <OwnerSignedFile3 lease={files} paper={paper} />
+    const lease = files && (files.v3 || paper || files.completed) ? v4 ? <OwnerLeaseV4 lease={files} paper={paper} /> : <OwnerSignedFile3 lease={files} paper={paper} />
+      : paper && v4 ? <OwnerPaperOnlyV4 paper={paper} />
       : paper ? <section><h1>租約與合約</h1>{paper}</section>
       : <EsignSection view={await esignFlow.list(session, id)} locale={session.locale} />;
-    return voided ? <><SignerVoidedNotice3 view={voided} />{lease}</> : lease;
+    return voided ? <>{v4 ? <SignerVoidedV4 view={voided} /> : <SignerVoidedNotice3 view={voided} />}{lease}</> : lease;
   } catch (error) {
     if (error instanceof EsignDenied || error instanceof EsignUnavailable) notFound();
     throw error;

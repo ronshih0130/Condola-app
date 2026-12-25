@@ -157,7 +157,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 const requireHere = createRequire(import.meta.url);
 class NotFound extends Error {} class Redirect extends Error {}
-function compilePage(path: string, state: { v3: boolean; flag: boolean; answer: { status: string; name?: string } ; calls: string[] }) {
+function compilePage(path: string, state: { v3: boolean; flag: boolean; answer: { status: string; name?: string } ; calls: string[]; v4?: boolean; payee?: boolean }) {
   const code = ts.transpileModule(readFileSync(path, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports: Record<string, unknown> = {};
   const mocks: Record<string, unknown> = {
@@ -165,8 +165,10 @@ function compilePage(path: string, state: { v3: boolean; flag: boolean; answer: 
     "next/navigation": { notFound: () => { state.calls.push("notFound"); throw new NotFound(); }, redirect: (to: string) => { state.calls.push(`redirect:${to}`); throw new Redirect(); } },
     "@/server/consent-gate": { requireCurrentConsent: async () => { state.calls.push("consent"); } },
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => { state.calls.push("brand_v3"); return state.v3; } },
-    "@/server/mgt176-payee": { m176Enabled: async () => false, m176Call: () => assert.fail("MGT-176 OFF") },
-    "@/components/v3/payee/settings": {},
+    "@/server/mgt176-payee": { m176Enabled: async () => state.payee === true, m176Call: async () => state.payee ? { status: "ok", name: state.answer.name } : assert.fail("MGT-176 OFF") },
+    "@/server/brand-v4": { pageBrandV4: async () => { state.calls.push("brand_v4"); return state.v4 === true; } },
+    "@/components/v4/owner-billing": { OwnerBillingV4: (p: { fee: { name: string }; custody: { status: string } | string | null; report?: string }) => `v4|${p.fee.name}|${p.custody === null || typeof p.custody === "string" ? p.custody : p.custody.status}|${p.report}` },
+    "@/components/v3/payee/settings": { StaffPayeeSettings: () => "payee" },
     "@/server/perms": { can: () => true },
     "@/server/owner-fee": { readOwnerFee: async () => ({ state: "ready", view: { name: state.answer.name } }) },
     "@/components/v3/m/owner-fee/section": { OwnerFeeSection: () => "fee" },
@@ -232,6 +234,25 @@ test("MGT-197: with the custodian flag off the owner page still opens and shows 
   const html = renderToStaticMarkup(await Body(page.props.children.props as never));
   assert.match(html, /測試屋主・帳務設定<\/h1>fee$/);
   assert.ok(!state.calls.some(call => call.startsWith("read:")));
+});
+
+test("Brand 4.0 帳務設定: the same reads and refusals; with the payee settings on, or brand_v4 off, 3.0's page", async () => {
+  const open = async ({ status = "ok", ...state }: Partial<Parameters<typeof compilePage>[1]> & { status?: string }) => {
+    const at = { v3: true, flag: true, v4: true, answer: { status, name: "測試屋主" }, calls: [] as string[], ...state };
+    const page = await compilePage(PAGES[1][0], at)({ params: Promise.resolve({ id: TARGET }), searchParams: Promise.resolve({ report: "2026-11" }) });
+    const Body = page.props.children.type as unknown as (p: unknown) => Promise<React.ReactElement>;
+    // The part under the fee is an async component, so it is resolved before drawing.
+    const settle = async (node: React.ReactNode): Promise<React.ReactNode> => { if (Array.isArray(node)) return Promise.all(node.map(settle)); if (!React.isValidElement<{ children?: React.ReactNode }>(node)) return node;
+      if (typeof node.type === "function" && node.type.constructor.name === "AsyncFunction") return settle(await (node.type as (p: unknown) => Promise<React.ReactNode>)(node.props)); return node.props.children === undefined ? node : React.cloneElement(node, {}, await settle(node.props.children)); };
+    try { return { html: renderToStaticMarkup(<>{await settle(await Body(page.props.children.props))}</>), calls: at.calls }; } catch (error) { return { error, calls: at.calls }; }
+  };
+  assert.equal((await open({})).html, "v4|測試屋主|ok|2026-11");
+  assert.equal((await open({ status: "unavailable" })).html, "v4|測試屋主|failed|2026-11");
+  const off = await open({ flag: false }); assert.equal(off.html, "v4|測試屋主|null|2026-11"); assert.ok(!off.calls.includes("read:owner"));
+  const refused = await open({ status: "forbidden" }); assert.ok(refused.error instanceof Redirect); assert.ok(refused.calls.includes("redirect:/m/noperm?need=props.view"));
+  for (const status of ["not_found", "disabled", "invalid"]) assert.ok((await open({ status })).error instanceof NotFound, status);
+  const old = await open({ v4: false }); assert.match(old.html!, /測試屋主・帳務設定<\/h1>feecard$/); assert.equal(old.calls.filter(call => call === "read:owner").length, 1);
+  const payee = await open({ payee: true }); assert.match(payee.html!, /feepayeecard$/); assert.ok(!payee.calls.includes("brand_v4"));
 });
 
 test("B-135(b) entry rows: 物件設定 › 金流設定 only when given; property page computes it from role and the custodian flag", async () => {

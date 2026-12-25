@@ -28,9 +28,9 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     ]);
     const all = withLeaseTurns(turns, signings, leaseSteps), steps = setup?.state === "ready" ? setup.setup : undefined;
     const setupFailed = setup?.state === "unavailable" || signings.state === "unavailable" || leaseSteps.state === "unavailable";
-    // Brand 4.0: the same answers, drawn in four groups. Setting up, and a 今天 that can't be read, stay on the 3.0 page.
-    if (await pageBrandV4(session.orgId) && todayFitsV4(session, all, steps, setupFailed)) return <TodayV4 session={session} turns={all} monthly={monthly}
-      monthlyFailed={failed?.monthly} unread={setupFailed} query={query} />;
+    // Brand 4.0: the same answers, drawn in four groups, with the steps of setting up a company above them.
+    if (await pageBrandV4(session.orgId) && todayFitsV4(session, all, steps)) return <TodayV4 session={session} turns={all} monthly={monthly}
+      monthlyFailed={failed?.monthly} setup={steps} unread={setupFailed} query={query} />;
     return <TodayPage session={session} turns={all} monthly={monthly} interim={interim} figuresFailed={failed} setup={steps} setupFailed={setupFailed} query={query} />;
   }
   const [v2, query, data, setup] = await Promise.all([

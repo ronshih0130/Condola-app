@@ -3,19 +3,19 @@
 import React, { type ReactNode } from "react";
 import Link from "@/components/link";
 import { useLocale, useT } from "@/components/locale";
-import { brandV3NavigationCopy } from "@/i18n/lanes/brand-v3";
+import { brandV3NavigationCopy, brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { brandV4ImportCopy } from "@/i18n/lanes/brand-v4-import";
 import type { ImportResult } from "@/server/owner-import";
 import { ResponsiveList } from "../v3/m/responsive-list";
 
 type Encoding = "auto" | "utf-8" | "big5";
-export type ImportRowV4 = { line: number; problem: boolean; /** Only the question above is open: no mistake in the file. */ ask: boolean; ok: boolean; status: string; reasons: string[]; property: string; space: string; tenant: string; rent: string };
+export type ImportRowV4 = { line: number; problem: boolean; /** Only the question above is open: no mistake in the file. */ ask: boolean; ok: boolean; status: string; /** It can be imported, but the lease goes to another property than the file says. */ notice: string; reasons: string[]; property: string; space: string; tenant: string; rent: string };
 export type ImportQuestionV4 = { id: string; name: string; text: string; note: string; other: boolean; yes: () => void; no: () => void };
 /** What the wizard knows and does. It keeps every rule; this file only draws it. */
 export type ImportViewV4 = {
   step: number; fileName: string; rows: number; encoding: { choice: Encoding; found: string; choose: (choice: Encoding) => void };
   notice: string; missing: string[]; template: (kind: "csv" | "xlsx" | "en") => void; pick: (file: File) => void; go: (step: number) => void;
-  checked: boolean; checkFailed: boolean; busy: boolean; failed: boolean; retry: boolean; canRun: boolean; run: () => void; progress: string;
+  checked: boolean; checkFailed: boolean; /** Ask the server again. */ recheck: () => void; busy: boolean; failed: boolean; retry: boolean; canRun: boolean; run: () => void; progress: string;
   ready: number; problems: number; refused: boolean; list: ImportRowV4[]; questions: ImportQuestionV4[]; notes: { id: string; text: string; warn: boolean }[]; download: () => void;
   result: ImportResult; imported: number; already: string; next: string; again: () => void;
 };
@@ -69,6 +69,7 @@ export function ImportV4({ view: v }: { view: ImportViewV4 }) {
     if (v.busy) return frame(<>{steps}<h1 className="b4-h1" aria-live="polite">{heading}</h1><p>{c.whole}</p><p className="b4-m num" role="status" data-testid="import-progress">{v.progress}</p></>);
     const groups = [{ id: "bad", title: t("im_problem"), rows: v.list.filter(row => row.problem) }, { id: "ok", title: v.checked ? t("im_can") : t("im_pre_h"), rows: v.list.filter(row => !row.problem) }].filter(group => group.rows.length);
     const why = (row: ImportRowV4) => row.reasons.length ? row.reasons.map((reason, n) => <span key={n} className={`b4-line b4-st ${row.ask ? "warn" : row.problem ? "danger" : "mute"}`}>{reason}</span>) : null;
+    const notice = (row: ImportRowV4) => row.notice ? <span className="b4-line b4-st warn" data-testid="import-row-notice">{row.notice}</span> : null;
     const place = (row: ImportRowV4) => [row.property, row.space].filter(Boolean).join(" ") || t("im_blank");
     return frame(<>
       {back(t("im_s2"), 1)}{steps}
@@ -76,7 +77,8 @@ export function ImportV4({ view: v }: { view: ImportViewV4 }) {
         {v.failed ? <p>{t("i_generic")}</p> : null}
         <p className="b4-m">{v.fileName}{c.comma}{v.encoding.found && !v.fileName.toLowerCase().endsWith(".xlsx") ? <><span data-testid="import-encoding-value">{v.encoding.found}</span>{c.comma}</> : null}<span data-testid="import-row-count">{t("im_rows_n", { n: v.rows })}</span>
           <button type="button" className="b4-lk" data-testid="import-restart" onClick={() => v.go(1)}>{t("im_restart")}</button></p></header>
-      {v.checkFailed && v.notice ? <p className="b4-note danger" role="alert" data-testid="import-notice">{v.notice}</p> : null}
+      {v.checkFailed && v.notice ? <p className="b4-note danger" role="alert" data-testid="import-notice">{v.notice === t("i_generic") ? brandV3OwnerStateCopy(locale).error : v.notice}</p> : null}
+      {v.checkFailed ? <div><button type="button" className="b4-btn" data-testid="import-recheck" onClick={v.recheck}>{t("im_retry")}</button></div> : null}
       {v.questions.map(question => <div key={question.id} className="b4-note b4-imp-ask" data-testid="import-owner-question" role="group" aria-label={question.name}><p><b>{question.text}</b></p>
         <div className="b4-row"><button type="button" className="b4-btn" data-testid="import-owner-same" disabled={!v.checked && !v.checkFailed} onClick={question.yes}>{t("im_owner_q_yes")}</button>
           {question.other ? <button type="button" className="b4-btn" data-testid="import-owner-other" disabled={!v.checked && !v.checkFailed} onClick={question.no}>{t("im_owner_q_other")}</button> : null}</div>
@@ -85,11 +87,11 @@ export function ImportV4({ view: v }: { view: ImportViewV4 }) {
       {groups.length ? <ResponsiveList className="b4-leases-list" enabled wide={<div className="v3-wide-only"><table className="b4-tb b4-imp-tb" data-testid="import-preview-table"><thead><tr>
         {[t("im_source_line"), t("im_col_status"), t("im_col_property"), t("im_col_space"), t("im_col_tenant"), t("im_col_rent")].map((name, n) => <th key={name} scope="col" className={n === 5 ? "r" : undefined}>{name}</th>)}</tr></thead>
         <tbody>{groups.flatMap(group => group.rows).map(row => <tr key={row.line} data-testid="import-issue-row" data-line={row.line} data-problem={row.problem || undefined}>
-          <td className="num">{row.line}</td><td>{why(row) ?? <span className={`b4-st ${row.ok ? "ok" : "mute"}`}>{row.status}</span>}</td><td>{row.property || t("im_blank")}</td><td>{row.space || t("im_blank")}</td><td>{row.tenant || t("im_blank")}</td><td className="r num">{row.rent || t("im_blank")}</td></tr>)}</tbody></table>
+          <td className="num">{row.line}</td><td>{why(row) ?? <span className={`b4-st ${row.ok ? "ok" : "mute"}`}>{row.status}</span>}{notice(row)}</td><td>{row.property || t("im_blank")}</td><td>{row.space || t("im_blank")}</td><td>{row.tenant || t("im_blank")}</td><td className="r num">{row.rent || t("im_blank")}</td></tr>)}</tbody></table>
         {download()}</div>}>
         <div className="v3-narrow-only">{groups.map(group => <section key={group.id} aria-labelledby={`b4-imp-${group.id}`}><div className="b4-lease-h"><h2 id={`b4-imp-${group.id}`} className="b4-h2">{group.title}</h2>{group.id === "bad" ? download() : null}</div>
           <ul className="b4-list">{group.rows.map(row => <li key={row.line} data-testid="import-card-row" data-line={row.line}><div><b>{place(row)}</b><span className="b4-m b4-line">{row.tenant || t("im_blank")}{c.comma}{t("im_col_rent")} {row.rent || t("im_blank")}</span>
-            {why(row) ?? (row.ok ? null : <span className="b4-line b4-m">{row.status}</span>)}</div><span className="b4-m num b4-imp-line">{c.row(row.line)}</span></li>)}</ul></section>)}</div>
+            {why(row) ?? (row.ok ? null : <span className="b4-line b4-m">{row.status}</span>)}{notice(row)}</div><span className="b4-m num b4-imp-line">{c.row(row.line)}</span></li>)}</ul></section>)}</div>
       </ResponsiveList> : null}
       {v.refused ? null : <p className="b4-m">{v.problems ? c.preview : c.first}</p>}
       {v.retry ? <div className="b4-imp-run"><button type="button" className="b4-btn pri wide" data-testid="import-retry" onClick={v.run}>{t("im_retry")}</button></div>

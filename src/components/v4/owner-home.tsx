@@ -8,6 +8,7 @@ import { mgt226Copy } from "../../i18n/lanes/brand-v3-mgt226";
 import { ownerPaymentCopy, ownerPaymentMonth, ownerPaymentWords } from "../../i18n/lanes/brand-v3-owner-payment";
 import { brandV4OwnerCopy } from "../../i18n/lanes/brand-v4-owner";
 import { moneyLabel } from "../../server/format";
+import { panelClosed } from "./panel-closed";
 import { CompletionCheck } from "../v3/completion-check";
 import { OwnerHomeV3, type OwnerHomeDrawing } from "../v3/owner/home";
 import { paymentHref, paymentMonths, type PaymentDrawing, type PaymentRow } from "../v3/owner/payment";
@@ -64,7 +65,7 @@ export function PaymentPanelV4({ view, locale }: { view: PaymentDrawing; locale:
   const { refresh } = brandV4OwnerCopy(locale), again = <div className="b4-acts">{main(refresh, view.refresh)}{!view.blocked && !reject ? link(copy.reject, view.toReject) : null}{link(copy.cancel, view.cancel)}</div>;
   const said = stopped ? <p className="b4-note warn" role="alert">{view.message || copy.changed}</p> : view.message ? <p className="b4-err" role="alert">{view.message}</p> : null;
   const facts = row ? <dl className="b4-facts"><div><dt>{copy.amount}</dt><dd>{money(row.amountMinor)}</dd></div><div><dt>{copy.paidOn}</dt><dd>{whole(row.paidOn)}</dd></div><div><dt>{copy.last5}</dt><dd>{row.last5 ?? "—"}</dd></div></dl> : null;
-  return <dialog ref={view.dialog} className="b4-dlg b4-owner-pay" aria-labelledby={view.title} onCancel={event => { event.preventDefault(); view.escape(); }}><div className="b4-pn">
+  return <dialog ref={view.dialog} className="b4-dlg b4-owner-pay" aria-labelledby={view.title} onCancel={event => { event.preventDefault(); view.escape(); }} onClose={() => panelClosed(view.dialog.current, view.busy, view.escape)}><div className="b4-pn">
     <div className="hd"><h2 id={view.title} className="b4-h1">{title}</h2>
       <button type="button" className="b4-x" aria-label={copy.cancel} disabled={view.busy} onClick={view.cancel}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button></div>
     {!row ? <><p className="b4-note warn" role="alert">{copy.changed}</p><div className="b4-acts">{main(refresh, view.cancel)}</div></>

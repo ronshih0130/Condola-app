@@ -52,7 +52,7 @@ test("Brand 4.0 團隊：權限表來自同一份規則、人數已滿時沒有�
   const perms = html(<TeamPermissionsV4 locale="zh-TW" />);
   assert.equal([...perms.matchAll(/data-perm=/g)].length, teamPermissionMatrix().length);
   assert.equal([...perms.matchAll(/✓/g)].length, teamPermissionMatrix().flatMap(one => Object.values(one.roles)).filter(Boolean).length);
-  const full = html(<TeamFullV4 locale="zh-TW" seats={{ used: 5, limit: 5 }} plans={false} />);
+  const full = html(<TeamFullV4 locale="zh-TW" seats={{ used: 5, limit: 5 }} />);
   assert.match(full, /團隊人數已滿（5／5）/); assert.doesNotMatch(full, /<form|看方案/);
   const rule = html(<TeamSecurityRow locale="zh-TW" required error look="v4" onToggle={() => {}} />);
   assert.match(rule, /type="checkbox"[^>]*checked=""/); assert.match(rule, /role="alert">沒有存成功，請再試一次。/);

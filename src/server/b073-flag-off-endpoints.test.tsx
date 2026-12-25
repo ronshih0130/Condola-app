@@ -594,7 +594,7 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/components/repair-thread": { RepairThread: stub("repair-thread") },
     // MGT-207: each message with its sender and time, and the line for a shared lease, are not behind the flag; this lease has no conversation and no roommate.
     "@/components/conversation": { ConversationMessages: () => null }, "@/i18n/lanes/brand-v3-messages": {},
-    "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/messages": {},
+    "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/messages": {}, "@/components/v4/tenant-lease": {},
     "@/server/conversations": { conversationMessages: () => assert.fail("no conversation to read"), sharesLease: async () => false },
     "@/components/line-join-notice": { LineJoinNotice: stub("line-join-notice") },
     "@/components/v3/illustrations": { Illustration: stub("illustration") },
@@ -1229,6 +1229,7 @@ async function runGatePage(source: string, page: GatePage, sc: PageScenario) {
     } },
     // Brand 4.0 draws a page of its own when it is on (brand-v4*.test.tsx, shell-v3.test.tsx). OFF, which this test runs, everything stays as it was.
     "@/server/brand-v4": { pageBrandV4: async () => false },
+    "@/server/bank-menu-v4": { bankMenuOffV4: async () => false },
     "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: (...args: unknown[]) => {
       calls.push(`item-flag:${args.length}:${String(args[0])}`);
       return maintUnitAssignEnabledForOrg(args[0] as string, async () => {
@@ -1470,7 +1471,7 @@ test("MGT-169 帳單預覽 layout + page: OFF, a failed lookup, or a refused rol
     const stub = () => null;
     const Layout = compile(read("src/app/m/layout.tsx"), {
       "@/i18n/lanes/brand-v3": { shellTodayTitle: () => "" }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("brand"); return true; } },
-      "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { loadQuickActions: async () => [] }, "@/server/staff-bell-v4": { staffBellV4: async () => false },
+      "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { loadQuickActions: async () => [] }, "@/server/staff-bell-v4": { staffBellV4: async () => false }, "@/server/bank-menu-v4": { bankMenuOffV4: async () => false },
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => false },
       "next/headers": { headers: async () => ({ get: () => path }), cookies: async () => { calls.push("cookies"); return { get: () => undefined }; } },
       "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); }, redirect: (to: string) => { calls.push(`redirect:${to}`); throw new Error("NEXT_REDIRECT"); } },
@@ -2439,6 +2440,7 @@ async function runManagerLayout(source: string, path: string, session: Record<st
     // B-074 R6-FAB: pure, from the session already admitted (no read).
     ["@/server/b074-quick-action-access", { loadQuickActions: async () => [] }],
     ["@/server/staff-bell-v4", { staffBellV4: async () => false }],
+    ["@/server/bank-menu-v4", { bankMenuOffV4: async () => false }],
     ["@/components/chrome", { Sidebar: () => null, TaskPanel: () => null }],
     ["@/components/b056-trial-banner", { TrialBanner: () => null }],
   ]);

@@ -71,7 +71,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
   const [busy, setBusy] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [previewDone, setPreviewDone] = useState(false);
-  const [previewFailed, setPreviewFailed] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false), [checks, setChecks] = useState(0);
   const [failed, setFailed] = useState(false);
   const [progress, setProgress] = useState("");
   const [done, setDone] = useState<ImportResult>(EMPTY);
@@ -168,7 +168,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
     return () => {
       cancelled = true;
     };
-  }, [step, table, rowNumbers, fileName, detailsEnabled, region, sameOwners]);
+  }, [step, table, rowNumbers, fileName, detailsEnabled, region, sameOwners, checks]);
 
   async function loadFile(file: File, choice: "auto" | "utf-8" | "big5") {
     setNotice("");
@@ -331,8 +331,8 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
   if (look) {
     const cell = (row: ParsedImportRow, field: (typeof IMPORT_FIELDS)[number]) => cellText(table, mapping, row.line, field, detailsEnabled ? rowNumbers : undefined);
     const list = preview.map((row): ImportRowV4 => {
-      const status = rowStatus(row, t, previewDone), rent = cell(row, "rent");
-      return { line: fileLine(row.line), problem: rowHasError(row), ok: status.ok, status: status.ok ? t("im_can") : status.text, reasons: mergeImportErrors(row.issues).map((issue) => locale === "zh-TW" ? describeIssue(issue, "：", "。") : describeIssue(issue, ": ", ".")),
+      const status = rowStatus(row, t, previewDone), rent = cell(row, "rent"), elsewhere = status.ok ? row.issues.find((issue) => issue.key === IMPORT_NOTICE) : undefined;
+      return { line: fileLine(row.line), problem: rowHasError(row), ok: status.ok, status: status.ok ? t("im_can") : status.text, notice: elsewhere ? t(elsewhere.key, elsewhere.vars) : "", reasons: mergeImportErrors(row.issues).map((issue) => locale === "zh-TW" ? describeIssue(issue, "：", "。") : describeIssue(issue, ": ", ".")),
         ask: rowHasError(row) && row.issues.every((issue) => issue.severity !== "error" || issue.key === "im_e_owner_ask" || issue.key === "im_e_owner_saved"),
         property: cell(row, "propertyName"), space: spaceText(table, mapping, row, detailsEnabled ? rowNumbers : undefined), tenant: cell(row, "tenantName"),
         rent: /^\d+$/.test(rent) ? `NT$${Number(rent).toLocaleString("en-US")}` : rent };
@@ -346,14 +346,14 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
       } },
       template: (kind) => kind === "en" ? downloadBlob("condola-import-en.csv", new Blob([csvDocument([templateHeaders("en")])], { type: "text/csv;charset=utf-8" })) : void downloadTemplate(kind),
       pick: (file) => void loadFile(file, encodingChoice), go: (to) => { setNotice(""); setFailed(false); setStep(to); },
-      checked: previewDone && !previewing, checkFailed: previewFailed, busy, failed, retry: failed && !busy && !refused.length, canRun, run: () => void runCommit(), progress,
+      checked: previewDone && !previewing, checkFailed: previewFailed, recheck: () => { setNotice(""); setChecks((n) => n + 1); }, busy, failed, retry: failed && !busy && !refused.length, canRun, run: () => void runCommit(), progress,
       ready: importableCount, problems: problemRows.length, refused: refused.length > 0, list,
       questions: ownerQuestions.map((question) => ({
         id: `${question.kind}-${question.value}`, name: question.name, other: Boolean(question.email), note: t(question.email ? "im_owner_q_email_note" : "im_owner_q_no"),
         text: t(question.key, { name: question.name, props: question.count > 3 ? t("im_owner_q_props", { props: question.props, n: question.count }) : question.props, email: question.email }),
         yes: () => answer((previous) => ({ ...previous, [question.kind]: [...previous[question.kind], question.value] })), no: () => answer((previous) => ({ ...previous, other: [...previous.other, question.value] })),
       })),
-      notes: [...(openingRows ? [{ id: "import-opening-notice", text: openingNote(locale, openingRows, result), warn: true }] : []), ...leaseNotes.map((text) => ({ id: "import-lease-note", text, warn: true })),
+      notes: [...(openingRows ? [{ id: "import-opening-notice", text: openingNote(locale, openingRows, result), warn: true }] : []), ...(noDeposit && !result ? [{ id: "import-no-deposit", text: noDeposit, warn: true }] : []), ...leaseNotes.map((text) => ({ id: "import-lease-note", text, warn: true })),
         ...(ignored.length ? [{ id: "import-ignored-id", text: importPageCopy(locale).ignored(ignored), warn: false }] : [])],
       download: downloadProblems, result: done, imported: importable.filter((row) => !existing.has(row.line)).length, already: done.duplicateRows > 0 ? created ? t("im_dup_some", { n: done.duplicateRows }) : t("im_already") : "",
       next: brandV3 ? importPageCopy(locale).nextFee : t("im_next_fee"), again: () => { setStep(0); setTable([]); setBytes(null); setFileName(""); setServerErrors([]); },

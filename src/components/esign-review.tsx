@@ -12,7 +12,8 @@ type Contract = {
   caseId: string; versionId: string; pages: number; locale: "zh-TW" | "en";
   /** Said instead of the error when this browser cannot draw any contract: trying again would not help. */
   tooOld: string;
-  presentation?: { label: string; read: string; next: string; buttonClassName: string; toolClassName: string; page: (n: number) => string; loadError: string; retry: string; download: ReactNode };
+  presentation?: { label: string; read: string; next: string; buttonClassName: string; toolClassName: string; page: (n: number) => string; loadError: string; retry: string; download: ReactNode;
+    /** What to do stands above the pages, the file below the button. */ below?: boolean };
   onReview?: (form: FormData) => Promise<void>;
 };
 
@@ -144,8 +145,9 @@ function Reading({ caseId, versionId, pages, locale, tooOld, presentation, onRev
   const message = { tabIndex: -1, role: "alert", style: { marginBlock: 16, outline: "none" } };
   return <div>
     {presentation ? null : <><h4>{copy.label}</h4><p>{c.read}</p></>}
+    {presentation?.below && !bare ? <p>{presentation.read}</p> : null}
     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginBlock: 8 }}>
-      {presentation?.download}
+      {presentation?.below ? null : presentation?.download}
       {bare ? null : <div style={{ display: "flex", alignItems: "center", gap: 8, marginInlineStart: "auto" }}>
         {tool(c.smaller, size - 1)}<span aria-live="polite">{SIZES[size] * 100}%</span>{tool(c.larger, size + 1)}
       </div>}
@@ -164,7 +166,7 @@ function Reading({ caseId, versionId, pages, locale, tooOld, presentation, onRev
       </div>
       {presentation ? <div aria-hidden="true" /> : <p aria-hidden="true">—</p>}
     </div>
-    {presentation && !bare ? <p>{presentation.read}</p> : null}
+    {presentation && !presentation.below && !bare ? <p>{presentation.read}</p> : null}
     </>}
     <form action={onReview ?? actionEsignStep}>
       <input type="hidden" name="caseId" value={caseId} />
@@ -172,5 +174,6 @@ function Reading({ caseId, versionId, pages, locale, tooOld, presentation, onRev
       <input type="hidden" name="step" value="review" />
       <button className={presentation?.buttonClassName} type="submit" disabled={!end || !allDrawn || !!error}>{copy.next}</button>
     </form>
+    {presentation?.below ? presentation.download : null}
   </div>;
 }

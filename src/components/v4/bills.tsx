@@ -19,6 +19,7 @@ const BACK = "M15 6l-6 6 6 6", NEXT = "M9 6l6 6-6 6";
 /** Nobody has to do anything about these: they stand at the end of the list with 「—」, not above the button. */
 const DONE_WITH: ReadonlySet<string | null> = new Set(["deducted_from_deposit", "voided_month"]);
 const FOLD = 3;
+const whole = (iso: string) => `${iso.slice(0, 4)}/${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
 const name = (r: { place: string; tenant: string | null }) => `${displaySampleName(r.place)}${r.tenant ? ` ${displaySampleName(r.tenant)}` : ""}`;
 
 function Frame({ locale, children, ...rest }: { locale: Locale; children: ReactNode } & Record<`data-${string}`, string | undefined> & { "aria-busy"?: "true"; "aria-label"?: string }) {
@@ -58,7 +59,7 @@ export function BillsV4({ view: initialView, locale, addLease = false, mayCorrec
   const at = { "data-testid": "bills-v4", "data-mode": view.mode, "data-month": view.month };
   const held = view.held?.length || view.heldCount ? <li data-testid="bills-held"><div><b>{fill(c.heldTitle, { n: view.heldCount ?? view.held?.length ?? 0 })}</b>
     <span className="b4-m b4-line">{c.heldEarlier}</span><span className="b4-m b4-line">{c.checkRent}</span>
-    {view.held?.map(h => <p key={h.leaseId} className="b4-bills-part">{fill(c.heldRow, { lease: name(h), date: h.start })}{h.pending ? c.heldDeposit : null} <Link className="b4-lk" href={`/m/leases/${h.leaseId}?tab=deposit`} aria-label={`${c.toLease} ${name(h)}`}>{c.toLease}</Link></p>)}</div></li> : null;
+    {view.held?.map(h => <p key={h.leaseId} className="b4-bills-part">{fill(c.heldRow, { lease: name(h), date: whole(h.start) })}{h.pending ? c.heldDeposit : null} <Link className="b4-lk" href={`/m/leases/${h.leaseId}?tab=deposit`} aria-label={`${c.toLease} ${name(h)}`}>{c.toLease}</Link></p>)}</div></li> : null;
   if (view.mode === "empty") return <Frame locale={locale} {...at}>{nav}{held ? <ul className="b4-list b4-bills-todo">{held}</ul> : null}
     <div className="b4-empty" data-testid="bills-empty"><h1 className="b4-h1">{fill(m.emptyTitle, { month })}</h1><p className="b4-m">{m.emptyReason}</p>
       {addLease ? <Link className="b4-btn" href="/m/leases/new" data-testid="bills-add-lease">{m.addLease}</Link> : null}</div></Frame>;
@@ -83,8 +84,9 @@ export function BillsV4({ view: initialView, locale, addLease = false, mayCorrec
   const isFailed = (row: FullBillRow) => Object.hasOwn(view.failures, row.leaseId);
   const bills = view.rows.filter(row => row.state !== "unsupported" || quiet(row)).sort((a, b) => Number(quiet(a)) - Number(quiet(b)) || Number(isFailed(b)) - Number(isFailed(a)));
   // Before the first readings every lease with a meter stands here: a long list folds, so that the button stays in reach. What somebody has to correct never folds.
-  const nextOnly = view.excluded.filter(e => e.items.every(item => item.type === "electricity_next")), folds = nextOnly.length > FOLD;
-  const excludedLine = (e: FullBillView["excluded"][number]) => <p key={e.leaseId} className="b4-m b4-bills-part" data-testid="bills-excluded-line">{fill(c.excludedLine, { lease: name(e), items: excludedText(e.items, c, mayCorrect) })}{mayCorrect ? e.items.map(item => item.type === "electricity_days" && item.why === "correct" && item.runId
+  // More than one: each name leads to its own lease, because nobody finds them again in the whole list.
+  const oneExcluded = view.excluded.length === 1, nextOnly = view.excluded.filter(e => e.items.every(item => item.type === "electricity_next")), folds = nextOnly.length > FOLD;
+  const excludedLine = (e: FullBillView["excluded"][number]) => <p key={e.leaseId} className="b4-m b4-bills-part" data-testid="bills-excluded-line">{oneExcluded ? name(e) : <Link className="b4-lk" href={`/m/leases/${encodeURIComponent(e.leaseId)}`}>{name(e)}</Link>}{fill(c.excludedLine, { lease: "", items: excludedText(e.items, c, mayCorrect) })}{mayCorrect ? e.items.map(item => item.type === "electricity_days" && item.why === "correct" && item.runId
     ? <React.Fragment key={item.runId}> <Link className="b4-lk" href={`/m/rent/utilities?run=${encodeURIComponent(item.runId)}`} data-testid="bills-correct-electricity">{c.correctElectricity}</Link></React.Fragment> : null) : null}</p>;
 
   const who = (row: FullBillRow) => <><b>{displaySampleName(row.place)}</b>{row.tenant ? <span className="b4-m b4-line">{displaySampleName(row.tenant)}</span> : null}
@@ -109,12 +111,12 @@ export function BillsV4({ view: initialView, locale, addLease = false, mayCorrec
         {pending ? null : view.mode === "preview" ? <p className="b4-m" data-testid="bills-hint">{first}</p> : failedAny ? <p className="b4-m" data-testid="bills-part-hint">{m.partHint}</p> : null}
         <p className="b4-m" role="status" data-testid="bills-making">{pending ? view.entries.length === 1 ? m.makingOne : fill(m.making, { n: view.entries.length }) : ""}</p></header>
       {refused.length || view.excluded.length || held ? <ul className="b4-list b4-bills-todo" data-testid="bills-todo">
-        {refused.map(row => <li key={row.leaseId} data-testid="bills-refused" data-lease={row.leaseId}><div>{who(row)}<span className="b4-st danger b4-line" data-testid="bills-reason">{row.reason === "move_out_unconfirmed" && words ? words.unconfirmed : reasonText(row.reason, locale)}</span></div>
+        {refused.map(row => <li key={row.leaseId} data-testid="bills-refused" data-lease={row.leaseId}><div>{who(row)}<span className="b4-st danger b4-line b4-bills-why" data-testid="bills-reason">{row.reason === "move_out_unconfirmed" && words ? words.unconfirmed : reasonText(row.reason, locale)}</span></div>
           {moveOutLink(row, "b4-btn") ?? <Link className="b4-lk" href={`/m/leases/${encodeURIComponent(row.leaseId)}`} aria-label={`${c.toLease} ${name(row)}`}>{c.toLease}</Link>}</li>)}
         {view.excluded.length ? <li data-testid="bills-excluded"><div><b>{fill(c.excludedLead, { n: view.excluded.length })}</b>
           {view.excluded.filter(e => !folds || !nextOnly.includes(e)).map(excludedLine)}
           {folds ? <details className="b4-bills-fold" data-testid="bills-excluded-fold"><summary>{c.electricityNext}{locale === "zh-TW" ? "：" : ": "}{fill(m.leases, { n: nextOnly.length })}</summary>{nextOnly.map(excludedLine)}</details> : null}
-          <Link className="b4-lk" href={view.excluded.length === 1 ? `/m/leases/${view.excluded[0].leaseId}` : "/m/leases"} data-testid="bills-to-lease">{c.toLease}</Link></div>
+          {oneExcluded ? <Link className="b4-lk" href={`/m/leases/${view.excluded[0].leaseId}`} data-testid="bills-to-lease">{c.toLease}</Link> : null}</div>
           {fullBillsWithoutElectricity(view) ? <Link className="b4-btn" href="/m/rent/utilities" data-testid="bills-to-utilities">{c.toUtilities}</Link> : null}</li> : null}
         {held}</ul> : null}
       {view.mode === "done" ? <Link className="b4-btn wide" href={`/m/payments?month=${encodeURIComponent(view.month)}&tab=all`} data-testid="bills-to-money">{m.toMoney}</Link>
@@ -122,14 +124,14 @@ export function BillsV4({ view: initialView, locale, addLease = false, mayCorrec
     </div>
     {bills.length ? <ResponsiveList className="b4-money-list" enabled wide={table}><ul className="b4-list b4-bills-list v3-narrow-only">
       {bills.map(row => { const { cells, total } = fullBillRowAmounts(row, view, locale, deposits), line = cells.filter(cell => cell.display !== "none"); return <li key={row.leaseId} data-testid="bills-card" data-lease={row.leaseId} data-state={row.state}>
-        {opens(row, <><span>{who(row)}{line.length ? <span className="b4-m b4-line" data-testid="bills-parts-line">{line.map((cell, i) => <React.Fragment key={cell.kind}>{i ? "・" : null}<span className="b4-bills-nb num">{head[cell.kind]} {cell.text}</span></React.Fragment>)}</span> : null}</span><b className="num">{total}</b>{quiet(row) ? null : <Arrow d={NEXT} />}</>)}
+        {opens(row, <><span>{who(row)}{line.length ? <span className="b4-m b4-line" data-testid="bills-parts-line">{line.map((cell, i) => <React.Fragment key={cell.kind}>{i ? <wbr /> : null}<span className="b4-bills-nb num">{i ? "・" : null}{head[cell.kind]} {cell.text}</span></React.Fragment>)}</span> : null}</span><b className="num">{total}</b>{quiet(row) ? null : <Arrow d={NEXT} />}</>)}
         {moveOutLink(row, "b4-lk")}</li>; })}
       {view.mode === "nothing" ? null : totalRows.map(({ key, label, sum }) => <li key={key} className="b4-bills-sum" data-testid="bills-total" data-sum={key}><b>{label}</b><b className="num">{money(sum.totalMinor, sum.currency)}</b></li>)}</ul></ResponsiveList> : null}
     {view.mode === "preview" && !pending && rest ? <p className="b4-m b4-bills-how" data-testid="bills-how">{rest}</p> : null}
   <dialog ref={box} className="b4-dlg" aria-labelledby={id} onClose={() => { setOpen(null); opener.current?.focus(); }}>{shown && detail ? <div className="b4-pn" data-testid="bills-breakdown">
     <div className="hd"><h2 id={id} className="b4-h1">{name(shown)}</h2>
       <button type="button" className="b4-x" aria-label={c.collapse} onClick={shut}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button></div>
-    <dl className="b4-facts">{detail.lines.map((l, i) => <div key={i}><dt>{l.label}{l.detail ? <span className="b4-m b4-line num">{l.detail}</span> : null}</dt><dd className="num">{l.amount}</dd></div>)}</dl>
+    <dl className="b4-facts">{detail.lines.map((l, i) => <div key={i} className={i === detail.lines.length - 1 && l.label === m.total ? "b4-bills-tot" : undefined}><dt>{l.label}{l.detail ? <span className="b4-m b4-line num">{l.detail}</span> : null}</dt><dd className="num">{l.amount}</dd></div>)}</dl>
     {detail.notes.map(note => <p key={note} className="b4-m">{note}</p>)}</div> : null}</dialog>
   </Frame>;
 }

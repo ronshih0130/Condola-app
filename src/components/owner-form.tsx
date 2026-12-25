@@ -1,7 +1,12 @@
 import type { T } from "@/i18n";
 import { displaySampleName } from "@/sample-name";
 import { OwnerContactField } from "./owner-contact";
+import { normalizeContactPhone } from "@/lib/owner-contact";
 import { PhoneField } from "./phone-field";
+import { listPhone } from "./v3/m/lists/rules";
+
+/** 4.0: beside +886 the number stands as staff write it. Only where that is read back as exactly the saved number. */
+const localPhone = (saved: string) => { const shown = listPhone(saved); return shown && normalizeContactPhone(shown) === saved ? shown : saved; };
 
 export function OwnerForm({
   t,
@@ -38,7 +43,7 @@ export function OwnerForm({
       </OwnerContactField>
       <OwnerContactField field="phone" saved={phone ?? ""} open={ownerInviteOpen}>
         <div className="b4-f" role="group" aria-labelledby="owner-phone-name"><span id="owner-phone-name">{t("i_phone_label")}</span>
-          <PhoneField name="phone" testId="owner-phone" callingCode="+886" defaultValue={phone ?? ""} /></div>
+          <PhoneField name="phone" testId="owner-phone" callingCode="+886" defaultValue={localPhone(phone ?? "")} /></div>
       </OwnerContactField>
       {notificationLabel ? <p className="b4-m">{notificationLabel}</p> : null}
       <fieldset className="b4-owner-homes"><legend>{t("i_assign_properties")}</legend>

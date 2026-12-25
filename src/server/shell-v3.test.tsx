@@ -39,6 +39,7 @@ function compile(source: string, mocks: Record<string, unknown>) {
     if (name === "../m/quick-actions/host") return { QuickActionsHost: () => null };
     if (name === "@/server/b074-quick-action-access") return { loadQuickActions: async () => [] };
     if (name === "@/server/staff-bell-v4") return { staffBellV4: async () => false };
+    if (name === "@/server/bank-menu-v4") return { bankMenuOffV4: async () => false };
     if (name === "../../../i18n/lanes/notification-center") return requireHere("../i18n/lanes/notification-center");
 
     // Lauren 2d: a migrated gate page imports the real page wrapper, compiled with the same mocks.

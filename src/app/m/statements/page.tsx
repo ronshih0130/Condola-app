@@ -34,10 +34,13 @@ import { displaySampleName } from "@/server/sandbox-data";
 import { settlementHref } from "@/components/v3/m/money/open-topups";
 import { readMonthLeft } from "@/server/report-left-over";
 import { monthMark } from "@/server/report-left-over-rules";
+import { REPORT_FILTERS_V4, StaffReportsFailedV4, StaffReportsV4 } from "@/components/v4/staff-reports";
+import { pageBrandV4 } from "@/server/brand-v4";
+import { emptyReportsCta } from "@/components/v4/staff-reports-empty";
 
 export const dynamic = "force-dynamic";
 
-export default async function StatementsPage({ searchParams }: { searchParams: Promise<{ error?: string; month?: string }> }) {
+export default async function StatementsPage({ searchParams }: { searchParams: Promise<{ error?: string; month?: string; show?: string }> }) {
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
   const v2 = await brandV2EnabledForOrg(session.orgId);
@@ -61,10 +64,13 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
     // MGT-228-AC5/AC11: what each report couldn't deduct.
     v3 ? readMonthLeft(session, month) : Promise.resolve([]),
   ]).catch(() => null);
-  if (!data) return <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
+  const v4 = v3 && await pageBrandV4(session.orgId);
+  if (!data) return v4 ? <StaffReportsFailedV4 session={session} month={month} /> : <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
   const [owners, statements, roster, properties, unreported, blocked, marks, left] = data;
   const marked = expenseCorrectStaffCopy(session.locale);
   const transferView = can(session, "month.close") ? await ownerTransferView(session) : null;
+  if (v4) return <StaffReportsV4 session={session} month={month} today={taipeiToday()} show={REPORT_FILTERS_V4.find(item => item === params.show) ?? "all"} rows={roster} blocked={blocked} left={left} marks={marks}
+    unreported={unreported.length} transfers={Boolean(transferView)} empty={roster.length ? undefined : await emptyReportsCta(session)} error={params.error} />;
   const canGenerate = can(session, "stmt.generate");
   const canExpense = can(session, "exp.add");
   const roleLabel: Record<string, string> = {

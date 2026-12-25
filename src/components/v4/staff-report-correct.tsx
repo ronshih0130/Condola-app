@@ -2,6 +2,7 @@
 
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { makeT, type Locale } from "../../i18n";
+import { panelClosed } from "./panel-closed";
 import { brandV4StaffReportsCopy } from "../../i18n/lanes/brand-v4-staff-reports";
 import { ownerNetLedgerCopy } from "../../i18n/owner-net-ledger";
 import { OwnerNetLedgerPanel, type VersionDrawing } from "../owner-net-ledger-panel";
@@ -28,7 +29,7 @@ function Correct({ drawing: d, next, locale }: { drawing: VersionDrawing; next: 
   return <div className="b4-report-correct" id="correct">
     <button type="button" className="b4-btn" onClick={() => setOpen(true)} data-testid="report-correct-open">{t.record}</button>
     {d.notice ? <p role="status">{d.notice}</p> : null}
-    <dialog ref={box} className="b4-dlg" aria-labelledby={`${id}-title`} onCancel={event => { event.preventDefault(); close(); }}><div className="b4-pn">
+    <dialog ref={box} className="b4-dlg" aria-labelledby={`${id}-title`} onCancel={event => { event.preventDefault(); close(); }} onClose={() => panelClosed(box.current, open && d.sending, close)}><div className="b4-pn">
       <div className="hd"><h2 id={`${id}-title`} className="b4-h1">{c.correct}</h2>
         <button type="button" className="b4-x" aria-label={makeT(locale)("i_close")} disabled={d.sending} onClick={close}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button></div>
       <p>{c.says(next)}</p>
