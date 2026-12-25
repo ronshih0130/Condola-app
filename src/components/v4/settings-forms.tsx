@@ -19,13 +19,15 @@ export function PayeeFormV4({ country, account, owners, first }: { country: stri
   const locale = useLocale(), t = useT(), s = payeeStrings(locale), c = brandV4SettingsCopy(locale);
   const [refused, action, pending] = useKeptForm(actionSavePayee), shown = refused ? typedAccount(refused.typed, account) : account, taiwan = country === "TW";
   // An owner's account can't be the company's default: the server refuses it, so the tick isn't offered while an owner is chosen.
+  // The company's default stays the company's: handing it to an owner would leave every lease that follows it without an account. Make another one the default first.
+  const keeps = !!account?.is_default_payee;
   const [picked, pick] = useState<string | null>(null), ofOwner = !!(picked ?? shown?.owner_contact_id);
   const field = (name: string, label: string, value: string | null | undefined, required: boolean, number = false) => <label className="b4-f">{label}
     <input className="b4-inp" name={name} defaultValue={value ?? ""} required={required} inputMode={number ? "numeric" : undefined} aria-describedby={name === "branchCode" ? "set-branch-help" : undefined} /></label>;
   return <form className="b4-form" action={action} data-testid="payee-form">
     {account ? <input type="hidden" name="id" value={account.id} /> : null}
     <Fragment key={refused?.attempt ?? 0}>
-      {owners.length || shown?.owner_contact_id ? <label className="b4-f">{c.kind}<select className="b4-inp" name="ownerContactId" defaultValue={shown?.owner_contact_id ?? ""} onChange={event => pick(event.target.value)}><option value="">{s.company}</option>
+      {!keeps && (owners.length || shown?.owner_contact_id) ? <label className="b4-f">{c.kind}<select className="b4-inp" name="ownerContactId" defaultValue={shown?.owner_contact_id ?? ""} onChange={event => pick(event.target.value)}><option value="">{s.company}</option>
         {owners.map(owner => <option key={owner.id} value={owner.id}>{`${s.owner}${c.separator}${owner.display_name}`}</option>)}</select></label> : null}
       {field("holderName", s.holder, shown?.holder_name, true)}{field("bankName", s.bank, shown?.bank_name, !taiwan)}
       {taiwan ? <div><div className="b4-set-two">{field("bankCode", s.bankCode, shown?.bank_code, true, true)}{field("branchCode", s.branchCode, shown?.branch_code, true, true)}</div><p className="b4-help" id="set-branch-help">{s.branchCodeHelp}</p></div>

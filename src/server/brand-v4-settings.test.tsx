@@ -47,6 +47,10 @@ test("Brand 4.0 規則與資料：表單的欄位名稱和現在送出的相同�
   const edit = show({ open: "bank-b" }); // An owner's account: no tick, and it says why.
   assert.doesNotMatch(edit, /name="isDefault"/); assert.match(edit, /屋主帳戶不能設為公司預設匯款帳戶。/); assert.doesNotMatch(add, /屋主帳戶不能設為/);
   assert.match(show({ open: "bank" }, { payee: { ...payee, accounts: [ownerAccount] } }), /name="isDefault" checked=""/, "the first company account is offered as the default");
+  // The company's default account can't be handed to an owner by mistake; any other company account can.
+  const second = { payee: { ...payee, accounts: [account("a"), account("c", { is_default_payee: false }), ownerAccount] } };
+  const own = show({ open: "bank-a" }, second); assert.match(own, /name="id" value="a"/); assert.doesNotMatch(own, /name="ownerContactId"/); assert.match(own, /name="isDefault" checked=""/);
+  const other = show({ open: "bank-c" }, second); assert.match(other, /name="id" value="c"/); assert.match(other, /name="ownerContactId"/); assert.match(other, /name="isDefault"\/?>/);
   assert.match(edit, /name="id" value="b"/); assert.match(edit, /name="holderName"[^>]*value="陳美玲"/); assert.match(edit, /<option value="o" selected="">屋主帳戶・陳美玲/);
   assert.doesNotMatch(show({ open: "bank-other" }), /<form/, "an account that isn't in the list opens nothing");
   assert.match(show({ open: "bank" }, { payee: { ...payee, country: "US" } }), /name="swift"[^]*name="routing"/);
