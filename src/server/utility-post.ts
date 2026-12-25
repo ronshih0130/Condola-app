@@ -86,6 +86,54 @@ export function evenSplitMinor(
   return { shareMinor: share * spec.minorPerUnit, remainderMinor: remainder * spec.minorPerUnit };
 }
 
+export type DayPart = { from: string; to: string; days: number; amountMinor: number };
+
+const DAY_MS = 86_400_000;
+const dayNumber = (iso: string) => Date.parse(`${iso}T00:00:00Z`) / DAY_MS;
+const isoDay = (day: number) => new Date(day * DAY_MS).toISOString().slice(0, 10);
+
+/**
+ * MGT-208: one room of an even split by the days lived there. Every part and every empty stretch is bill ÷ rooms × its days ÷ the days
+ * of the bill, rounded down once to a whole currency unit; `remainderMinor` is what that leaves of the room's share. Null when two
+ * stays claim one day or a stay lies outside the bill: then no split is right.
+ */
+export function evenSplitByDays<T extends { from: string; to: string }>(currency: string, billMinor: number, rooms: number, from: string, to: string, stays: T[]):
+  { parts: (T & DayPart)[]; empty: DayPart[]; remainderMinor: number } | null {
+  const first = dayNumber(from), last = dayNumber(to), total = last - first + 1;
+  const unit = currency === "TWD" ? 100 : 1, share = evenSplitMinor(currency, billMinor, rooms);
+  if (!Number.isInteger(total) || total <= 0 || !share) return null;
+  const amount = (days: number) => Number(BigInt(billMinor / unit) * BigInt(days) / BigInt(total * rooms)) * unit;
+  const parts: (T & DayPart)[] = [], empty: DayPart[] = [];
+  const gap = (start: number, end: number) => {
+    if (end >= start) empty.push({ from: isoDay(start), to: isoDay(end), days: end - start + 1, amountMinor: amount(end - start + 1) });
+  };
+  let next = first;
+  for (const stay of [...stays].sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))) {
+    const start = dayNumber(stay.from), end = dayNumber(stay.to);
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < next || end < start || end > last) return null;
+    gap(next, start - 1);
+    parts.push({ ...stay, days: end - start + 1, amountMinor: amount(end - start + 1) });
+    next = end + 1;
+  }
+  gap(next, last);
+  return { parts, empty, remainderMinor: share.shareMinor - [...parts, ...empty].reduce((sum, part) => sum + part.amountMinor, 0) };
+}
+
+/** 11/16 from 2026-11-16. */
+export const monthDay = (iso: string) => `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
+
+/** MGT-208-AC4: the bill line of a tenant who lived there for only some days of the bill. app.j32_full_bill_issue writes the same text. */
+export const evenDaysDescription = (part: { from: string; to: string; days: number }) =>
+  `電費（平均分攤，${monthDay(part.from)} 至 ${monthDay(part.to)}，共 ${part.days} 天）`;
+
+const EVEN_DAYS = /^電費（平均分攤，(\d+\/\d+) 至 (\d+\/\d+)，共 (\d+) 天）$/;
+export const isEvenDaysText = (description: string | null): description is string => description !== null && EVEN_DAYS.test(description);
+/** That line's text for the tenant who reads it; it is stored in Chinese. Any other line stays as it is. */
+export function tenantElectricityText(description: string, locale: string): string {
+  const own = locale === "en" ? EVEN_DAYS.exec(description) : null;
+  return own ? `Electricity (split evenly, ${own[1]} to ${own[2]}, ${own[3]} days)` : description;
+}
+
 /**
  * Bill usage when 平均分攤 has a bill and no total kWh.
  * utility_bills.total_usage must be > 0. Flooring to 0.001 kWh keeps the bill average at or above the rate.

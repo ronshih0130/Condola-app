@@ -14,10 +14,11 @@ export function linesAboveRegistered<L extends { sourceElectricityRegistrationId
 /** MGT-170-AC8: why staff enter the amount of an open period, and what they can do instead.
  * `correct`: 「更正」 in 電費登記 divides the period by the days of today, so its link comes first. It can still be refused there, so adding by
  * hand stays beside the link. `settled`: 更正 would change another tenant's part that is already billed or deducted. `ask`: this person may not
- * correct. `other`: 更正 changes nothing, as for 平均分攤 registered without days. */
+ * correct. `other`: 更正 changes nothing, as for 平均分攤 registered without days. MGT-208: 平均分攤 worked out from the days (`byDays`) is asked
+ * the same, only a next lease that isn't signed changes nothing of this tenant's part. */
 export function byHandReason(row: PostLeaseElectricity, mayCorrect: boolean): 'correct' | 'unsigned' | 'settled' | 'ask' | 'other' {
-  if (row.shared) return 'other';
-  if (!row.daysChanged && row.nextLease === 'unsigned') return 'unsigned';
+  if (row.shared && !row.byDays) return 'other';
+  if (!row.shared && !row.daysChanged && row.nextLease === 'unsigned') return 'unsigned';
   if (row.otherSettled) return 'settled';
   if (!row.daysChanged || !row.runId) return 'other';
   return mayCorrect ? 'correct' : 'ask';

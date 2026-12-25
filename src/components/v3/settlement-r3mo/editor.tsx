@@ -382,7 +382,8 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
         const details=p.byHand?(p.ownShare?c.electricityRegistered:c.electricityWhole).replace('{金額}',amounts):amounts, open=place!=='addedByHand'&&(p.state==='unbilled'||p.state==='sent_locked');
         return <div className="r3mo-electricity-row" key={p.registrationId}><div><b>{period}</b><div className="r3mo-muted">{details} {open&&<ManagerStatusTag status={c.electricityUnbilled}>{c.electricityUnbilled}</ManagerStatusTag>}</div>
           {p.byHand&&<p className="r3mo-muted">{open?byHandText(p):c.electricityByHandAdded}</p>}
-          {p.byHand&&open&&correctLink(p)}</div>
+          {p.byHand&&open&&correctLink(p)}
+          {p.unsignedNext&&<p className="r3mo-muted">{c.electricityOwnerUntilSigned.replace('{房間}',p.unsignedNext.space).replaceAll('{起租日}',shortDate(p.unsignedNext.start)).replace('{迄}',shortDate(p.unsignedNext.end))}</p>}</div>
           {place==='add'&&editable&&p.currency===currency?<button className="r3mo-text" type="button" disabled={busy||confirm||uploadsPending||!!conflict} onClick={()=>addByHand(p.registrationId,`${shortDate(p.periodStart)}–${shortDate(p.periodEnd)}`)}>{c.electricityAddByHand}</button>
            :p.byHand&&place==='locked'?view.canEditTerms&&p.currency===currency&&<span className="r3mo-muted">{c.electricitySentLocked}</span>
            :p.byHand&&p.state!=='deducted'?null:p.state==='unbilled'&&editable&&p.currency===currency?<button className="r3mo-text" type="button" disabled={busy||confirm||uploadsPending||!!conflict} onClick={()=>void addElectricity(p.registrationId)}>{c.electricityAdd}</button>
