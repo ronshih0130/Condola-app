@@ -91,7 +91,7 @@ test("the checksums of the smaller font are right", () => {
   }
 });
 
-test("a font that isn't as expected is refused, and the file then gets the whole font", async () => {
+test("a font that isn't as expected is refused, and the file then gets the whole font", async (t) => {
   const composed = Array.from({ length: whole.count }, (_, id) => id).find((id) => whole.outline(id).length && whole.outline(id).readInt16BE(0) < 0)!;
   const change = (edit: (font: ReturnType<typeof read>) => void) => {
     const font = DROID.slice();
@@ -105,6 +105,7 @@ test("a font that isn't as expected is refused, and the file then gets the whole
     ["no outlines", change((f) => f.buffer.write("glyx", f.buffer.indexOf("glyf"))), /no glyf table/],
     ["another number of glyphs", change((f) => f.tables.get("maxp")!.writeUInt16BE(whole.count - 1, 4)), /wrong length/],
     ["offsets out of order", change((f) => f.tables.get("loca")!.writeUInt32BE(0xffffff00, 4 * composed)), /damaged/],
+    ["short offsets", change((f) => f.tables.get("head")!.writeInt16BE(0, 50)), /short offsets/],
     ["a part that doesn't exist", change((f) => f.outline(composed).writeUInt16BE(0xffff, 12)), /No such glyph/],
   ] as [string, Uint8Array, RegExp | typeof RangeError][]) {
     assert.throws(() => emptyUnusedGlyphs(font, [composed]), message, label);
@@ -112,7 +113,10 @@ test("a font that isn't as expected is refused, and the file then gets the whole
   const loop = change((f) => f.outline(composed).writeUInt16BE(composed, 12));
   assert.ok(read(emptyUnusedGlyphs(loop, [composed])).outline(composed).length, "a glyph that names itself ends");
 
+  const said = t.mock.method(console, "error", () => {});
   const { documentDigest, bytes } = await generateContractPdf("測試合約", UNREADABLE);
+  assert.deepEqual(said.mock.calls.map((call) => call.arguments), [["[pdf_font] the whole font is embedded:", "Not a TrueType font"]]);
+  said.mock.restore();
   assert.equal(documentDigest, await contractVersionDigest(bytes));
   assert.equal((await readBack(bytes)).text, "測試合約");
   assert.deepEqual((await readBack(bytes)).programs.map((file) => file.length), [DROID.length]);
@@ -137,7 +141,7 @@ async function readBack(bytes: Uint8Array) {
     assert.ok(stream instanceof PDFRawStream);
     return Buffer.from(decodePDFRawStream(stream).decode());
   };
-  const programs: Buffer[] = [];
+  const programs: Buffer[] = [], names: string[] = [];
   let text = "";
   // pdf-lib names a font anew for every text it draws; the objects behind the names are few.
   const faces = new Map<PDFDict, { program: ReturnType<typeof read>; characters: Map<string, string> } | null>();
@@ -148,12 +152,17 @@ async function readBack(bytes: Uint8Array) {
     const code = Array.from({ length: contents.size() }, (_, i) => decode(contents.lookup(i)).toString("latin1")).join("\n");
     for (const [, name, hex] of code.matchAll(/\/(\S+) [\d.]+ Tf|<([0-9A-Fa-f]+)> Tj/g)) {
       if (name) {
-        const dict = face = dicts.lookup(PDFName.of(name), PDFDict), map = dict.lookup(PDFName.of("ToUnicode"));
+        const dict: PDFDict = face = dicts.lookup(PDFName.of(name), PDFDict), map = dict.lookup(PDFName.of("ToUnicode"));
         if (faces.has(dict)) continue;
         if (!map) { faces.set(dict, null); continue; }
-        const file = decode(dict.lookup(PDFName.of("DescendantFonts"), PDFArray).lookup(0, PDFDict)
-          .lookup(PDFName.of("FontDescriptor"), PDFDict).lookup(PDFName.of("FontFile2")));
+        const descendant = dict.lookup(PDFName.of("DescendantFonts"), PDFArray).lookup(0, PDFDict);
+        const descriptor = descendant.lookup(PDFName.of("FontDescriptor"), PDFDict);
+        const file = decode(descriptor.lookup(PDFName.of("FontFile2")));
         programs.push(file);
+        const called = [dict.lookup(PDFName.of("BaseFont"), PDFName), descendant.lookup(PDFName.of("BaseFont"), PDFName),
+          descriptor.lookup(PDFName.of("FontName"), PDFName)].map((part) => part.asString());
+        assert.equal(new Set(called).size, 1, "one name in all three places");
+        names.push(called[0].slice(1));
         faces.set(dict, { program: read(file), characters: new Map(Array.from(decode(map).toString("latin1").matchAll(/<([0-9A-F]{4})> <([0-9A-F]+)>/gi),
           ([, id, unicode]) => [id.toUpperCase(), Buffer.from(unicode, "hex").swap16().toString("utf16le")])) });
         continue;
@@ -171,7 +180,7 @@ async function readBack(bytes: Uint8Array) {
       }
     }
   }
-  return { text, programs };
+  return { text, programs, names };
 }
 
 const CONTRACT = ("住宅租賃契約書\n第一條 租賃標的：臺北市測試路１２３號５樓，含冷氣、熱水器、洗衣機。\n第二條 租金每月新臺幣二萬五千元整，"
@@ -217,6 +226,43 @@ test("a drawn glyph has its outline in its own page's font, also after the file 
     pdf.addPage().drawText("租賃契約", { font: await pdf.embedFont(emptyUnusedGlyphs(DROID, others), { subset: false }) });
     await assert.rejects(readBack(await pdf.save()), new RegExp(`${lost} has lost its outline`));
   }
+});
+
+test("every small font in a contract has its own name, marked as a subset, also when the signers' names are equally long", async () => {
+  const signers = ["王小明", "陳大文", "林美玲"];
+  let pdf = (await generateContractPdf("住宅租賃契約書\n甲方將房屋出租予乙方龘鑫", DROID)).bytes;
+  for (const [i, signer] of signers.entries()) {
+    pdf = await sign(pdf, signer);
+    const { names, programs, text } = await readBack(pdf); // Each character with its outline in its own page's font.
+    assert.ok(text.includes(`Signer:${signer}Signed at`));
+    assert.equal(names.length, i + 2);
+    assert.equal(new Set(names).size, names.length, names.join());
+    assert.equal(new Set(programs.map((file) => file.toString("latin1"))).size, names.length, "the fonts are different ones");
+    for (const name of names) assert.match(name, /^[A-Z]{6}\+DroidSansFallback$/);
+  }
+  // The name comes from the drawn glyphs alone: the same for the same ones, in whatever order they are drawn.
+  const named = async (text: string, fontBytes: Uint8Array) => {
+    const file = await PDFDocument.create();
+    file.registerFontkit(fontkit);
+    file.addPage().drawText(text, { font: await embedChineseFont(file, fontBytes) });
+    return (await readBack(await file.save())).names[0];
+  };
+  assert.equal(await named("王小明", DROID), await named("明小王王", DROID));
+  assert.notEqual(await named("王小明", DROID), await named("王小", DROID));
+  assert.match(await named("王小明", UNREADABLE), /^DroidSansFallback-\d+$/, "the whole font has no tag");
+});
+
+test("the other font is named the same way", async () => {
+  const pdf = await PDFDocument.create();
+  pdf.registerFontkit(fontkit);
+  const font = await embedChineseFont(pdf, KAI);
+  pdf.addPage().drawText("測試印章", { font });
+  const saved = await PDFDocument.load(await pdf.save());
+  const names = saved.context.enumerateIndirectObjects().flatMap(([, object]) => object instanceof PDFDict
+    ? ["BaseFont", "FontName"].flatMap((key) => object.lookupMaybe(PDFName.of(key), PDFName)?.asString() ?? []) : []);
+  assert.equal(names.length, 3);
+  assert.equal(new Set(names).size, 1);
+  assert.match(names[0], /^\/[A-Z]{6}\+LXGWWenKaiTC-Regular$/);
 });
 
 test("a contract begun with the whole font is finished with the small one, and the other way round", async () => {

@@ -1,7 +1,11 @@
 import type { PDFDocument, PDFFont, PDFHexString } from "pdf-lib";
 
-/** The two methods of pdf-lib's font embedder (1.17.1) that `embedChineseFont` wraps. */
-type Embedder = { encodeText(text: string): PDFHexString; serializeFont(): Promise<Uint8Array> };
+/**
+ * What `embedChineseFont` uses of pdf-lib's font embedder (1.17.1). It asks for
+ * the font file first and then writes `baseFontName` into the font, its
+ * descendant and its descriptor.
+ */
+type Embedder = { fontName: string; baseFontName: string; encodeText(text: string): PDFHexString; serializeFont(): Promise<Uint8Array> };
 
 /**
  * Embed a Chinese font without the outlines this document doesn't draw.
@@ -11,6 +15,10 @@ type Embedder = { encodeText(text: string): PDFHexString; serializeFont(): Promi
  * when the document is saved are the outlines of all others emptied. So a drawn
  * character can't lose its outline. fontkit's own subsetter is no option: it
  * drops Chinese outlines.
+ *
+ * A signed contract holds one such font for each signer. pdf-lib gave two of
+ * them the same name when the names of the signers were equally long, so each
+ * gets the tag that the standard asks for (ISO 32000-1, 9.6.4).
  */
 export async function embedChineseFont(pdf: PDFDocument, fontBytes: Uint8Array): Promise<PDFFont> {
   const font = await pdf.embedFont(fontBytes, { subset: false });
@@ -28,12 +36,25 @@ export async function embedChineseFont(pdf: PDFDocument, fontBytes: Uint8Array):
   };
   embedder.serializeFont = async () => {
     try {
-      return emptyUnusedGlyphs(fontBytes, drawn);
-    } catch {
-      return fontBytes; // A larger file is better than none.
+      const file = emptyUnusedGlyphs(fontBytes, drawn);
+      embedder.baseFontName = `${await subsetTag(drawn)}+${embedder.fontName}`;
+      return file;
+    } catch (error) {
+      // A larger file is better than none. These messages never hold text of the document.
+      console.error("[pdf_font] the whole font is embedded:", error instanceof Error ? error.message : "unknown");
+      return fontBytes;
     }
   };
   return font;
+}
+
+/** Six capital letters from the drawn glyphs: the same for the same glyphs, else 1 in 26^6 (309 million) to be the same. */
+async function subsetTag(drawn: Iterable<number>): Promise<string> {
+  // This file also runs in the browser, so no node:crypto.
+  const digest = await crypto.subtle.digest("SHA-256", Uint16Array.from(drawn).sort());
+  let rest = Number(new DataView(digest).getBigUint64(0) % BigInt(26 ** 6)), tag = "";
+  for (let i = 0; i < 6; i += 1, rest = Math.floor(rest / 26)) tag += String.fromCharCode(65 + rest % 26);
+  return tag;
 }
 
 /**
@@ -62,8 +83,7 @@ export function emptyUnusedGlyphs(font: Uint8Array, used: Iterable<number>): Uin
       glyf.set(outline, end);
       end += outline.length;
     }
-    if (source.longOffsets) locaView.setUint32(4 * (id + 1), end);
-    else locaView.setUint16(2 * (id + 1), end / 2);
+    locaView.setUint32(4 * (id + 1), end);
   }
 
   const parts = source.tables.map(({ tag, record, bytes }) => ({
@@ -118,12 +138,12 @@ function readFont(font: Uint8Array) {
     return found;
   };
   const glyphCount = view.getUint16(find("maxp").start + 4);
-  const longOffsets = view.getInt16(find("head").start + 50) === 1;
+  if (view.getInt16(find("head").start + 50) !== 1) throw new Error("Font has short offsets"); // Neither of our fonts has.
   const glyf = find("glyf").bytes, loca = find("loca");
-  if (loca.bytes.length !== (glyphCount + 1) * (longOffsets ? 4 : 2)) throw new Error("Glyph table has the wrong length");
-  const offset = (id: number) => longOffsets ? view.getUint32(loca.start + 4 * id) : 2 * view.getUint16(loca.start + 2 * id);
+  if (loca.bytes.length !== 4 * (glyphCount + 1)) throw new Error("Glyph table has the wrong length");
+  const offset = (id: number) => view.getUint32(loca.start + 4 * id);
   return {
-    tables, glyphCount, longOffsets,
+    tables, glyphCount,
     table: (tag: string) => find(tag).bytes,
     outline(id: number) {
       if (id >= glyphCount) throw new Error("No such glyph");
