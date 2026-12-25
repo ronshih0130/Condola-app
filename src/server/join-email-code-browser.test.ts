@@ -33,7 +33,7 @@ test("PLT-81 the code card for tenants, owners and staff", { timeout: 120_000 },
           }
           export const actionAcceptTeamJoin = act;
           const description = { ok: true, email: "${EMAIL}", firm: "松信租賃", inviter: "林", role: "manager", name: "" };
-          export const actionDescribeTeamJoin = async () => description;
+          export const actionDescribeTeamJoin = async () => ({ ...description, portal: !!window.portal });
           export const actionResumeTeamJoin = async () => window.held ? { token: "${TOKEN}", name: "Mei", answer: window.held, description } : null;` }));
     } }],
   });
@@ -230,6 +230,32 @@ test("PLT-81 the code card for tenants, owners and staff", { timeout: 120_000 },
     await at("join-change-email").click();
     assert.equal(await at("invite-v3-email-input").isEditable(), true);
     assert.equal(await at("invite-v3-email-input").inputValue(), EMAIL);
+  });
+  await t.test("PLT-76-AC13 a colleague's account changes the Email where it was typed, else only the company can", async () => {
+    const why = "你目前使用的是管理方帳號，暫時無法用同一個帳號加入為租客。", company = "請聯絡松信租賃更正邀請的 Email。更正後請使用新的邀請連結。";
+    for (const [what, sentence] of [["choose", `${why}請改用其他 Email 加入，邀請仍然有效。`], ["card", why + company]]) {
+      await open(what, CODE);
+      await at("join-code-input").fill("654321");
+      await at("invite-v3-password").fill("Synthetic1234"); await at("invite-v3-confirm").fill("Synthetic1234");
+      await next({ step: "staff_account", email: EMAIL }); await at("join-code-submit").click();
+      await page.getByText(sentence, { exact: true }).waitFor();
+      assert.equal(await page.locator("input:visible").count(), 0);
+      await shot(`${what}-staff`);
+      assert.equal(await at("join-change-email").count(), what === "choose" ? 1 : 0);
+    }
+    await open("choose", { step: "staff_account", email: EMAIL });
+    assert.equal(await at("join-change-email").innerText(), "改用其他 Email");
+    await at("join-change-email").click();
+    assert.equal(await at("invite-v3-email-input").isEditable(), true);
+    // A tenant or an owner who opens a staff invitation reads it before typing anything, and once more after the code.
+    const staff = "你目前使用的是租客或屋主帳號，暫時無法用同一個帳號加入為同事。" + company;
+    await page.addInitScript(() => { (window as unknown as { portal: boolean }).portal = true; });
+    await open("team", undefined, PAGES.team.path);
+    await page.getByText(staff, { exact: true }).waitFor();
+    assert.equal(await page.locator("input:visible, button:visible").count(), 0);
+    await shot("team-portal");
+    await open("team", { step: "portal_account", email: EMAIL });
+    await page.getByText(staff, { exact: true }).waitFor();
   });
   assert.deepEqual(failures, []);
 });
