@@ -18,7 +18,7 @@ type Report = NonNullable<R3moView['ownerReport']>;
 const line = (more: object = {}) => ({ lineId: id, category: '清潔', amountMinor: '3000', note: null, evidence: [], evidenceCount: 0, ...more });
 const report = (more: Partial<Report> = {}): Report => ({ hasOwner: true, keeper: 'company', ask: null, answer: null, openBill: false, openRent: false, counts: [], open: [], ...more });
 const view = (more: object = {}) => ({ settlementId: id, revision: '1', currency: 'TWD', minorUnit: 0, receiptSourceRevision: '1', draftVersion: 1, sentVersion: 0, lines: [line()], versions: [],
-  totals: { depositMinor: '30000', totalMinor: '3000', refundedMinor: '0', toppedUpMinor: '0', remainingRefundMinor: '27000', remainingTopupMinor: '0' }, actualDeposit: { amountMinor: '30000', currency: 'TWD' }, refunds: [],
+  totals: { depositMinor: '30000', totalMinor: '3000', refundedMinor: '0', toppedUpMinor: '0', remainingRefundMinor: '27000', remainingTopupMinor: '0' }, actualDeposit: { state: 'ready', amountMinor: '30000', keeper: null } satisfies R3moView['actualDeposit'], refunds: [],
   publishedPosition: null, canEditTerms: true, canPickHandover: true, ownerReport: report(), ...more }) as unknown as R3moView;
 const sent = (more: object = {}) => view({ draftVersion: null, sentVersion: 1, ...more });
 const markup = (v: R3moView, collect?: CollectRent) => {
