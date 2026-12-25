@@ -34,6 +34,7 @@ test("月結 in 4.0: when it can be closed the button stands under the title and
   order(html, "11 月月結：所有項目皆已處理完。", "close-month-submit", ">已完成<", 'data-check="reports"');
   assert.doesNotMatch(html, /待你處理|全部處理完才能月結/);
   assert.doesNotMatch(button(html), /disabled/);
+  assert.match(html, /<form class="b4-close-end"[^>]*><input type="hidden"[^>]*name="month" value="2026-11"\/>/, "the month goes with it");
   order(html, "<dialog", "完成 2026 年 11 月月結？", "月結後無法重新開啟。", 'name="note"', "完成月結", "取消", "</form>");
 });
 
@@ -91,18 +92,22 @@ test("月結 in 4.0: a closed month has no button; right after closing it leads 
 });
 
 test("月結: 4.0 says and links what 3.0 does, for every state of the checks", () => {
+  const fields = (html: string) => [...html.matchAll(/<input[^>]*>/g)].map(([tag]) => `${tag.match(/name="([^"]*)"/)?.[1]}=${tag.match(/value="([^"]*)"/)?.[1] ?? ""}`).sort();
   const text = (html: string) => html.replace(/<dialog[^]*?<\/dialog>/g, "").replace(/<script[^]*?<\/script>/g, "");
   const states: Partial<CloseChecks>[] = [{ bank: 2 }, { reports: 1, reportsMonth: "2026-10" }, { expenses: 4 }, { statements: 1, changed: 1 }, { undelivered: 2 }, { reportProblems: [problem("fee", "me", "甲屋主", "2026-11")] },
-    { reportProblems: [problem("mixed", "nobody", "甲屋主", "2026-11")] }, { reportProblems: [problem("opening", "nobody", "甲屋主", "2026-11", { why: "amounts" })] },
+    { reportProblems: [problem("mixed", "nobody", "甲屋主", "2026-11"), problem("unreadable", "nobody", "乙屋主", "2026-10", { missing: "2026-11" })] }, {}, { reportProblems: [problem("opening", "nobody", "甲屋主", "2026-11", { why: "amounts" })] },
     { totals: [{ currency: "TWD", billed: "100000", confirmed: "50050", open: "50000", issues: [] }] }, { totals: [{ currency: "TWD", billed: "100000", confirmed: "50000", open: "50000", issues: [] }] }];
   for (const checks of states) {
-    const old = text(renderToStaticMarkup(<MonthCloseChecklist locale="zh-TW" month="2026-11" today="2026-12" checks={{ ...clear, ...checks }} action={async () => {}} />)), html = text(close(checks));
-    const links = [...old.matchAll(/href="([^"]+)"/g)].map(match => match[1]), sentences = [...old.matchAll(/<(?:p|strong)>([^<]+)</g)].map(match => match[1].trim()).filter(Boolean);
+    const was = renderToStaticMarkup(<MonthCloseChecklist locale="zh-TW" month="2026-11" today="2026-12" checks={{ ...clear, ...checks }} action={async () => {}} />), now = close(checks), old = text(was), html = text(now);
+    assert.equal(button(now).includes("disabled"), button(was).includes("disabled"), "it can be closed in both or in neither");
+    if (!button(was).includes("disabled")) assert.deepEqual(fields(now), fields(was), "the same is sent");
+    const links = [...old.matchAll(/href="([^"]+)"/g)].map(match => match[1]), sentences = [...old.matchAll(/(?:<(?:p|strong)>|<\/strong>)([^<]+)</g)].map(match => match[1].trim()).filter(Boolean);
     assert.ok(sentences.length > 4, "3.0 says something to compare");
     for (const part of [...links.map(link => `href="${link}"`), ...sentences]) assert.ok(html.includes(part), `${JSON.stringify(checks)}: ${part}`);
   }
 });
 
+const CLOSE = async () => {};
 const requireHere = createRequire(import.meta.url);
 /** /m/close with the reads stood in for; the rest is the real module. */
 async function page(v4: boolean, params: Record<string, string>, money = true) {
@@ -111,7 +116,7 @@ async function page(v4: boolean, params: Record<string, string>, money = true) {
   const mocks: Record<string, unknown> = {
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async (_: unknown, right: string) => { assert.equal(right, "month.close"); return actor; } }, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
     "@/server/session": { getSession: async () => actor }, "@/server/b3-month-close": { monthCloseReadiness: async () => clear, monthToClose: async () => "2026-10" }, "@/server/report-left-over": { readMonthLeft: async () => [] },
-    "@/server/perms": { can: () => true }, "@/server/auth-actions": { actionCloseMonth: async () => {} }, "@/server/money": { taipeiToday: () => "2026-12-22" }, "@/server/db": {}, "@/server/org-guard": {},
+    "@/server/perms": { can: () => true }, "@/server/auth-actions": { actionCloseMonth: CLOSE }, "@/server/money": { taipeiToday: () => "2026-12-22" }, "@/server/db": {}, "@/server/org-guard": {},
     "@/server/brand-v4": { pageBrandV4: async (org: string) => { assert.equal(org, "org"); return v4; } }, "@/server/nav-v3": { tabsFor: () => money ? [{ id: "money" }] : [] },
     "@/server/utility-reconciliation": { utilityReconciliation: async () => [run] }, "@/components/v4/month-close": { MonthCloseV4: (props: Props) => { seen.push(props); return <i data-v4 />; } },
   };
@@ -125,6 +130,8 @@ test("/m/close: 4.0 only where the company has it, on the same month and reads; 
   const on = await page(true, {}, false);
   assert.equal(on.html, "<i data-v4=\"true\"></i>");
   assert.deepEqual([on.seen[0].month, on.seen[0].today, on.seen[0].backToMore, on.seen[0].justClosed, on.seen[0].notice], ["2026-10", "2026-12", true, false, undefined]);
+  assert.equal(on.seen[0].action, CLOSE);
+  assert.deepEqual([on.seen[0].checks, on.seen[0].left, on.seen[0].utility], [clear, [], [run]]);
   const raced = (await page(true, { month: "2026-11", error: "errors.monthClosedFirst" })).seen[0];
   assert.deepEqual([raced.notice, raced.justClosed, raced.backToMore], [{ text: "同事已先完成 11 月月結，你這次的操作未儲存。請重新整理。", raced: true }, true, false]);
   assert.equal((await page(true, { month: "2026-11", error: "errors.monthClosePending" })).seen[0].notice?.raced, false);
