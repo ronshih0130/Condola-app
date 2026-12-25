@@ -7,10 +7,10 @@ import { reportRepliesCopy } from "../../i18n/owner-finance-replies";
 import { OwnerReportReplies, type RepliesPanelView, type ReplyDrawing } from "../owner-report-replies";
 
 /** 報表確認與回覆: OwnerReportReplies' own states and actions; the question opens below its button. */
-export function OwnerRepliesV4({ view, locale }: { view: RepliesPanelView; locale: Locale }) {
-  return <OwnerReportReplies view={view} locale={locale} draw={reply => <Reply reply={reply} locale={locale} />} />;
+export function OwnerRepliesV4({ view, locale, staff = false }: { view: RepliesPanelView; locale: Locale; /** Staff read what the owner asked without opening anything. */ staff?: boolean }) {
+  return <OwnerReportReplies view={view} locale={locale} draw={reply => <Reply reply={reply} locale={locale} staff={staff} />} />;
 }
-function Reply({ reply, locale }: { reply: ReplyDrawing; locale: Locale }) {
+function Reply({ reply, locale, staff }: { reply: ReplyDrawing; locale: Locale; staff: boolean }) {
   const t = reportRepliesCopy(locale), [asking, setAsking] = useState(false), open = asking || reply.retrying === "dispute";
   return <section className="b4-owner-reply" data-testid="owner-report-replies"><h2 className="b4-h2">{t.repliesTitle}</h2>
     <p data-testid="owner-report-confirm-state">{reply.said}</p>
@@ -27,6 +27,7 @@ function Reply({ reply, locale }: { reply: ReplyDrawing; locale: Locale }) {
     {reply.error ? <p role="alert" className="b4-err">{reply.error}</p> : null}
     {reply.sent ? <p role="status">{reply.sent}</p> : null}
     {reply.late ? <p role="status">{reply.late}</p> : null}
-    {reply.history.length ? <details className="b4-fold"><summary>{t.history}</summary><ul className="b4-list">{reply.history.map((line, index) => <li key={index}>{line}</li>)}</ul></details> : null}
+    {!reply.history.length ? null : staff ? <ul className="b4-list" aria-label={t.history} data-testid="owner-report-history">{reply.history.map((line, index) => <li key={index}>{line}</li>)}</ul>
+      : <details className="b4-fold"><summary>{t.history}</summary><ul className="b4-list">{reply.history.map((line, index) => <li key={index}>{line}</li>)}</ul></details>}
   </section>;
 }

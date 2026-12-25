@@ -1,5 +1,5 @@
 "use client";
-import { useState, useTransition } from 'react';
+import { useState, useTransition, type FormEvent, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import { ownerNetLedgerCopy } from '@/i18n/owner-net-ledger';
 import { recordReportDeliveryAction, recordStatementVersionAction } from '@/server/owner-net-ledger-actions';
@@ -7,7 +7,10 @@ import type { LedgerPanelView } from '@/server/owner-net-ledger-presentation';
 
 type RecoveryView = { statementId: string; canRecord: true; recoveryOnly: true };
 
-export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: LedgerPanelView | RecoveryView; locale: string; negativeLabel: string }) {
+/** What another drawing of 「產生新版本」 gets: the same states and the same request. */
+export type VersionDrawing = { reason: string; setReason: (reason: string) => void; record: (event: FormEvent) => void; sending: boolean; /** The same request is still open. */ retrying: boolean; notes: string[] | null; error: string; notice: string };
+
+export function OwnerNetLedgerPanel({ view, locale, negativeLabel, draw }: { view: LedgerPanelView | RecoveryView; locale: string; negativeLabel: string; draw?: (drawing: VersionDrawing) => ReactNode }) {
   const t = ownerNetLedgerCopy(locale), router = useRouter();
   const [reason, setReason] = useState(''), [requestId, setRequestId] = useState<string | null>(null);
   const [deliveryId, setDeliveryId] = useState<string | null>(null);
@@ -39,6 +42,7 @@ export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: Led
       } catch { setError(t.unavailable); }
     });
   }
+  if (draw) return draw({ reason, setReason, record, sending: pending, retrying: !!requestId, notes: tooMuch?.notes ?? null, error, notice });
   return (
     <section className="card pad" data-testid="owner-net-ledger">
       <h2>{t.title}</h2>
