@@ -1,6 +1,7 @@
 import { signerLeaseUI3, signerCompletedUI3, signerVoidedUI3 } from "../../../server/esign/signer-ui";
 import { SignerRoute3, SignerPaper3, TenantSignedFile3, SignerVoidedNotice3 } from "../../esign-signer-v3-route";
 import React, { Suspense } from "react";
+import { SignerPage3 } from "../../esign-signer-v3";
 import { B089_COPY } from "../../../i18n/lanes/brand-v3-b089";
 import { makeT } from "../../../i18n";
 import { tenantSignedPdfStrings } from "../../../i18n/tenant-signed-pdf";
@@ -91,5 +92,5 @@ export function TenantLeaseHandoverSelection({ session }: Pick<Props, "session">
 }
 
 export function TenantLeaseV3Route(props: Props) {
-  return <Suspense fallback={<TenantLeaseLoading label={props.intentEnabled ? B089_COPY.loading : undefined} />}><TenantLeaseBody {...props} /></Suspense>;
+  return <SignerPage3 key={props.leaseId}><Suspense fallback={<TenantLeaseLoading label={props.intentEnabled ? B089_COPY.loading : undefined} />}><TenantLeaseBody {...props} /></Suspense></SignerPage3>;
 }

@@ -170,8 +170,8 @@ async function tenantLease({ status = "active", online, scans = 0, paper, open, 
     "./handover-entry": { TenantHandoverLeaseEntry: () => null }, "./intent-entry": {}, "../topup/entry": { TenantSettlementEntry: () => null },
     "../../first-period-summary": { FirstPeriodSummary: () => null },
     "../../pdf-download-button": { PdfDownloadButton: ({ href, label }: { href: string; label: string }) => <a href={href}>{label}</a> },
-  }).TenantLeaseV3Route as unknown as (p: unknown) => React.ReactElement<{ children: React.ReactElement }>;
-  const body = route({ session: { locale: "zh-TW", calendar: "gregorian", orgId: "org" }, leaseId: "lease" }).props.children;
+  }).TenantLeaseV3Route as unknown as (p: unknown) => React.ReactElement<{ children: React.ReactElement<{ children: React.ReactElement }> }>;
+  const body = route({ session: { locale: "zh-TW", calendar: "gregorian", orgId: "org" }, leaseId: "lease" }).props.children.props.children;
   return renderToStaticMarkup(await (body.type as (p: unknown) => Promise<React.ReactElement>)(body.props));
 }
 const UNSIGNED = /href="\/api\/pdf\/leases\/lease">下載 PDF<\/a>/;

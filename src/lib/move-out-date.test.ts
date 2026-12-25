@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mgt202, monthList, moveOutLineText, moveOutNoticeText, recordMoveOutLabel } from "../i18n/lanes/brand-v3-mgt202";
+import { mgt202, monthList, moveOutElectricityWords, moveOutLineText, moveOutNoticeText, recordMoveOutLabel } from "../i18n/lanes/brand-v3-mgt202";
 import { billRunsTo, moveOutLines, moveOutProblem, moveOutRemovalLines, type MoveOutFacts } from "./move-out-date";
 
 const base: MoveOutFacts = { version: "v", today: "2026-12-22", startDate: "2026-01-10", endDate: "2027-06-30", ended: false, day: null, planned: null, tenantNotice: false, blocked: null, place: "room",
@@ -97,6 +97,23 @@ test("MGT-202-AC3: every month whose electricity no later bill takes is named", 
   // November's bill is still to come; December has none for good.
   assert.equal(line({ covers: billed.slice(0, 1), deadMonths: ["2026-12"], electricityTo: "2026-09-30" }), noBill("11、12"));
   assert.equal(line({ startDate: "2026-12-05", covers: [{ from: "2026-12-05", to: "2026-12-31", state: "paid" }] }), electricity("12"), "not before the lease");
+});
+
+test("MGT-170-AC8: with 退租結算 on, electricity that isn't on the bill is taken there; every other sentence stays", () => {
+  assert.equal(moveOutElectricityWords("zh-TW"), "{month} 月的電費不會列入這張帳單，請在退租結算處理。");
+  assert.equal(moveOutElectricityWords("en"), "Electricity used in {month} won't be on this bill. Please add it to the move-out settlement.");
+  const billed = [whole("2026-10", 31), whole("2026-11", 30), whole("2026-12", 31)];
+  for (const over of [{}, { covers: billed }, { covers: billed, unpaid: 1, tenantTold: true }, { covers: billed.slice(0, 1), deadMonths: ["2026-12"] }, { electricity: false }, { monthly: false }] as Partial<MoveOutFacts>[]) {
+    for (const line of moveOutLines({ ...base, ...over }, "2026-12-15")) {
+      const off = moveOutLineText(line, base), on = moveOutLineText(line, base, true);
+      assert.equal(moveOutLineText(line, base, false), off);
+      if (line.key === "electricity" && line.bill) {
+        const months = line.months.map(month => Number(month.slice(5))).join("、");
+        assert.deepEqual([off, on], [electricity(months), `${months} 月的電費不會列入這張帳單，請在退租結算處理。`]);
+      } else assert.equal(on, off, line.key);
+    }
+  }
+  assert.equal(moveOutLineText({ key: "electricity", months: ["2026-12"], bill: false }, base, true), noBill("12"));
 });
 
 test("MGT-202-AC3: a month without the payment day gets no bill, so none is promised", () => {
