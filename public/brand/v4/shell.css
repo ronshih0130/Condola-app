@@ -579,6 +579,15 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] header.top .seg a:not(.on) {
 .b4.b4.b4.b4 .b4-money-panel .v3-ops-drawer .v3-r169-form textarea { border-width:1px; font:400 1rem/1.4 var(--font-sans); }
 @media (max-width:50em) { .b4.b4.b4.b4 .b4-money-panel .v3-ops-drawer { width:100%; max-height:88dvh; padding:22px 18px 28px; border-radius:var(--r-sheet) var(--r-sheet) 0 0; } .b4.b4.b4.b4 .b4-money-panel .v3-ops-grab { display:none; } }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-height:62px; border-radius:var(--r-sm); }
+/* 繳款紀錄 (wave6) */
+.b4.b4.b4.b4 .b4-pays { display:grid; gap:20px; min-width:0; }
+.b4.b4.b4.b4 .b4-pays > .b4-back { justify-self:start; margin-bottom:-12px; }
+.b4.b4.b4.b4 .b4-pays-list { min-width:0; }
+.b4.b4.b4.b4 .b4-pays-list .b4-list > li { align-items:start; padding:12px 0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-pays-list .b4-due { align-content:start; }
+.b4.b4.b4.b4 .b4-pays-tb td { padding-block:8px; min-height:62px; }
+.b4.b4.b4.b4 .b4-pays-tb :is(th,td):nth-child(5) { padding-left:28px; white-space:nowrap; }
+.b4.b4.b4.b4 .b4-pays-why { display:grid; gap:6px; }
 /* 不再收這筆 */
 .b4.b4.b4.b4 .v3-money-stop-dim { background:var(--c-dim); }
 .b4.b4.b4.b4 .v3-money-stop { padding:22px 24px 28px; border-radius:10px; text-align:left; white-space:normal; }

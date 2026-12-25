@@ -73,3 +73,13 @@ test("MGT-200-AC6: payment return keeps the month 月結 sent staff from, and no
   }
   assert.equal(paymentReturnTo("/m/payments?month=2025-11&tab=yours&close=//evil"), "/m/payments");
 });
+
+test("4.0 繳款紀錄: the way back to one payment's open panel, on its page, and nothing else", () => {
+  const id = "00000000-0000-4000-8000-000000000005";
+  for (const path of [`/m/payments/list?reverse=${id}`, `/m/payments/list?page=2&reverse=${id}`]) {
+    assert.equal(paymentReturnTo(path), path);
+    for (const suffix of ["0", "&next=//evil", "#x", "\n"]) assert.equal(paymentReturnTo(path + suffix), "/m/payments");
+    assert.equal(paymentReturnTo(path.replace("/m/payments/list", "/m/rent/list")), "/m/payments");
+  }
+  for (const path of ["/m/payments/list?page=2", "/m/payments/list?reverse=x", `/m/payments/list?page=0&reverse=${id}`, `/m/payments?reverse=${id}`]) assert.equal(paymentReturnTo(path), "/m/payments");
+});

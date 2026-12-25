@@ -14,6 +14,7 @@ import { confirmPayment } from "./domain";
 import { FlowError } from "./errors";
 import { readMoneyPage } from "./money-page";
 import { paymentPanelLinks } from "./payment-panel-links";
+import { listPayments, PAYMENT_PAGE_SIZE, paymentListPage } from "./queries";
 import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures";
 import type { Session } from "./types";
 
@@ -118,4 +119,28 @@ test("a payment the owner collected: the panel names the owner and confirms for 
     assert.equal(await status(f.payment), "confirmed");
     assert.deepEqual((await h.db.query("SELECT confirmed_via, on_behalf_of_owner_contact_id::text AS owner FROM app.b010_payment_confirmations WHERE payment_id=$1", [f.payment])).rows, [{ confirmed_via: "staff_proxy", owner }]);
   } finally { await flag("payment_results_v2", false); }
+});
+
+test("4.0's pages: the reports that wait come first however old they are, nothing is listed twice or left out, and another company's payments are never there", async () => {
+  // One old report and then more confirmed payments than a page holds: today's list of the newest 40 doesn't show the report.
+  const old = await reported("2026-01"), before = (await h.db.query("SELECT id::text FROM payments WHERE org_id=$1 AND status='submitted'", [ORG_ID])).rows.map(row => row.id as string);
+  await h.db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by,rejected_reason,created_at)
+    SELECT org_id,property_id,lease_id,payer_contact_id,currency,100+n,paid_on,method,'rejected',source,submitted_by,'synthetic','2027-01-01T00:00:00Z'::timestamptz + (n/3)*interval '1 minute'
+    FROM payments, generate_series(1,45) n WHERE id=$1`, [old.payment]);
+  const total = (await h.db.query("SELECT count(*)::int AS n FROM payments WHERE org_id=$1", [ORG_ID])).rows[0].n as number;
+  assert.ok(!(await listPayments(staff())).some(row => row.id === old.payment));
+  const first = await paymentListPage(staff(), 1), seen: string[] = [];
+  assert.deepEqual([first.rows.length, first.waiting, first.page, first.last, first.picked], [PAYMENT_PAGE_SIZE, before.length, 1, Math.ceil(total / PAYMENT_PAGE_SIZE), null]);
+  assert.deepEqual(first.rows.slice(0, before.length).map(row => row.id).sort(), [...before].sort()); assert.ok(first.rows.slice(before.length).every(row => row.status !== "submitted"));
+  for (let page = 1; page <= first.last; page++) seen.push(...(await paymentListPage(staff(), page)).rows.map(row => row.id));
+  assert.deepEqual([seen.length, new Set(seen).size], [total, total]);
+  assert.equal((await paymentListPage(staff(), 9999)).page, first.last, "a page that is gone is the last one");
+  // The same columns as today's list.
+  const today40 = await listPayments(staff()), same = today40[0]; assert.deepEqual((await paymentListPage(staff(), 1, same.id)).picked, same);
+  // The payment whose panel is open is found on another page too; one of another company is not.
+  const far = seen[seen.length - 1]; assert.equal((await paymentListPage(staff(), 1, far)).picked?.id, far); assert.equal((await paymentListPage(staff(), 1, randomUUID())).picked, null);
+  const other = { ...staff(), orgId: randomUUID() } as Session, answer = await paymentListPage(other, 1, old.payment).catch(error => error);
+  assert.ok(answer instanceof Error || answer.rows.length === 0 && answer.picked === null && answer.waiting === 0);
+  // The right to record money is asked for in the read itself, not only by the page's frame.
+  await assert.rejects(paymentListPage({ ...staff(), role: "maintenance" }, 1), (error: unknown) => error instanceof FlowError && error.key === "errors.forbidden");
 });

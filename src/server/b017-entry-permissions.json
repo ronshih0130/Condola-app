@@ -318,6 +318,7 @@
   "src/server/queries.ts#leaseDetail": "props.view",
   "src/server/queries.ts#signedLeasePdf": "props.view",
   "src/server/queries.ts#listPayments": "pay.record",
+  "src/server/queries.ts#paymentListPage": "pay.record",
   "src/server/queries.ts#listMatches": "bank.reconcile",
   "src/server/queries.ts#latestUnmatchedPayment": "bank.reconcile",
   "src/server/queries.ts#listStatements": "stmt.view",
