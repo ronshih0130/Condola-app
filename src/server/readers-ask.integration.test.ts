@@ -130,6 +130,19 @@ test("a tenant's and an owner's own pages read as before", async () => {
   assert.ok(reports.length > 0, "the owner's reports");
 });
 
+test("for a tenant and an owner a reader holds nobody else's name, phone or mail", async () => {
+  for (const [who, kind] of [["tenant2", "tenant"], ["owner", "owner"]] as const) {
+    const portal: Session = { ...as("admin"), userId: USERS[who], sessionId: live[who]!, kind, role: null };
+    const people = (await query<{ w: string | null }>(`SELECT unnest(ARRAY[c.display_name, c.phone_e164, c.email::text]) AS w FROM contacts c WHERE c.org_id = $1 AND c.user_id IS DISTINCT FROM $2
+      AND c.display_name NOT IN (SELECT display_name FROM contacts WHERE org_id = $1 AND user_id = $2)`, [ORG_ID, USERS[who]])).rows.flatMap(row => row.w && row.w.length > 1 ? [row.w] : []);
+    assert.ok(people.length > 5, "other people to look for");
+    for (const [name, , read] of READERS) {
+      const answer = JSON.stringify(await read(portal).catch((error: unknown) => { assert.ok(error instanceof FlowError, `${name}: ${String(error)}`); return null; })) ?? "";
+      assert.deepEqual(people.filter(word => answer.includes(word)), [], `${name} for ${kind}`);
+    }
+  }
+});
+
 test("the signed lease is for who may download it", async () => {
   for (const role of ROLES) await assert.doesNotReject(readers.signedLeasePdf(as(role), ids.lease), role);
   assert.equal(await readers.signedLeasePdf(as("maintenance"), ids.lease), null);
