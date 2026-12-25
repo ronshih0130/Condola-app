@@ -1292,3 +1292,5 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-billing-part .b4-ck > span { min-width:0; overflow-wrap:anywhere; }
 .b4.b4.b4.b4 .b4-billing-field { display:grid; gap:6px; max-width:312px; padding:4px 0 8px 32px; }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="true"] { padding:0; border:0; border-radius:0; background:none; box-shadow:none; }
+/* 核准並記帳 and 作廢 stay as far apart as the links on 押金 */
+.b4.b4.b4.b4 .b4-exp-one .b4-row { gap:0 34px; }
