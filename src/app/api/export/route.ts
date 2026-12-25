@@ -2,12 +2,13 @@ import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { NextResponse } from "next/server";
 import { withoutIdentityFields } from "@/lib/idv";
+import { can } from "@/server/perms";
 import { listProperties } from "@/server/queries";
 import { getSession } from "@/server/session";
 
 export async function GET() {
   const session = await guardEffectiveSession(await getSession(), "data.export");
-  if (session.kind !== "staff") return NextResponse.json({ error: "errors.forbidden" }, { status: 403 });
+  if (session.kind !== "staff" || !can(session, "props.view")) return NextResponse.json({ error: "errors.forbidden" }, { status: 403 });
   const blocked = await requireCurrentConsent(session, "api");
   if (blocked) return blocked;
   const rows = withoutIdentityFields((await listProperties(session)).map((row) => ({ ...row })));
