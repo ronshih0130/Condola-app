@@ -3,6 +3,7 @@ import {
   REQUIRED_FIELDS,
   fieldAliases,
   hasFullFirstMonth,
+  hasNoDeposit,
   hasOpenDeposit,
   ignoredNationalIdHeaders,
   isDebtHeader,
@@ -69,6 +70,8 @@ export type GridRow = {
   notices: ImportIssue[];
   /** A lease that began before today, with a deposit (MGT-186-AC8). */
   openDeposit: boolean;
+  /** A lease whose deposit field is empty or 0. */
+  noDeposit: boolean;
   /** A lease whose part first month is billed in full (MGT-185a-AC5). */
   fullFirstMonth: boolean;
 };
@@ -271,6 +274,7 @@ export function parseImportTable(input: GridInput): ParsedGrid {
       index, line: request.line, cells, rowIssues, request, key, checked: verdict !== undefined,
       exists: Boolean(verdict?.some(issue => issue.key === "im_row_exists")),
       openDeposit: Boolean(parsed[index] && hasOpenDeposit(parsed[index], day)),
+      noDeposit: Boolean(parsed[index] && hasNoDeposit(parsed[index])),
       fullFirstMonth: Boolean(parsed[index] && hasFullFirstMonth(parsed[index], day)),
       notices: (verdict ?? []).filter(issue => issue.key === IMPORT_NOTICE),
     };

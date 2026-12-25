@@ -235,6 +235,9 @@ export function openingBalanceRows(table: string[][]): number {
 /** Leases a file adds that began before today and have a deposit: it stays unconfirmed and off every bill (MGT-186-AC8). */
 export const hasOpenDeposit = (row: ParsedImportRow, today: string) => row.lease && row.startDate !== null && row.startDate < today && row.depositMinor > 0;
 
+/** Leases a file adds without a deposit: an empty field is taken as 0, and nothing asks for the deposit later. */
+export const hasNoDeposit = (row: ParsedImportRow) => row.lease && row.depositMinor === 0;
+
 /** Leases that start in this month or later, on another day than the 1st: an import bills that month in full. */
 export const hasFullFirstMonth = (row: ParsedImportRow, today: string) =>
   row.lease && row.startDate !== null && row.startDate >= `${today.slice(0, 7)}-01` && !row.startDate.endsWith("-01") && row.rentMinor > 0;

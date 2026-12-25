@@ -2,7 +2,7 @@ import { importErrorDetailsEnabled } from "./import-feature";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import test from "node:test";
-import { depositNote, firstMonthNote, openingNote } from "../i18n/lanes/import-notes";
+import { depositNote, firstMonthNote, noDepositNote, openingNote } from "../i18n/lanes/import-notes";
 import { buildXlsx, csvDocument, decodeBytes, readSpreadsheet, SpreadsheetError } from "../lib/spreadsheet";
 import { exactDepositMonths } from "../lib/deposit-months";
 import { FlowError } from "./errors";
@@ -30,6 +30,7 @@ import {
   issuePreviewColumns,
   matchColumns,
   hasFullFirstMonth,
+  hasNoDeposit,
   hasOpenDeposit,
   openingBalanceRows,
   phoneMatchKeys,
@@ -394,6 +395,18 @@ test("MGT-186-AC8: the note about deposits counts the leases that began before t
     started({ tenantName: "", tenantPhone: "", tenantEmail: "", startDate: "", endDate: "", deposit: "", dueDay: "" })], [1, 1, 0, 0, 0, 0]);
   assert.deepEqual([depositNote("zh-TW", 2), depositNote("en", 0)], ["2 份已經開始的租約，押金待確認。押金不會列入帳單，租金照常出帳。產生帳單前，請在帳單預覽逐份核對。", ""]);
   assert.match(depositNote("en", 1), /^1 lease has already started\. .* please check this lease in the bill preview\.$/);
+});
+
+test("MGT-222-AC7: the note about a missing deposit counts leases whose deposit is empty or 0, started or not, and no vacant room", () => {
+  const none = (over: Partial<ImportRequestRow>) => hasNoDeposit(validateImportRows([lease({ startDate: "2026-01-01", endDate: "2027-12-31", ...over })], "2026-10-21")[0]);
+  const vacant = { tenantName: "", tenantPhone: "", tenantEmail: "", startDate: "", endDate: "", deposit: "", dueDay: "" };
+  assert.deepEqual([none({ deposit: "" }), none({ deposit: "0" }), none({ deposit: "", startDate: "2026-11-01" }), none({}), none(vacant)], [true, true, true, false, false]);
+  assert.equal(noDepositNote("zh-TW", []), "");
+  assert.equal(noDepositNote("zh-TW", [3, 5]), "2 份租約的押金是空白或 0（檔案第 3、5 列），匯入後會視為沒有押金。如有押金，請先在檔案填上金額，再重新上傳。");
+  const eleven = Array.from({ length: 11 }, (_, i) => i + 2);
+  assert.match(noDepositNote("zh-TW", eleven), /^11 份租約的押金是空白或 0（檔案第 2、3、4、5、6、7、8、9、10、11 等列），/);
+  assert.equal(noDepositNote("en", [7]), "1 lease has no security deposit or a deposit of 0 (row 7 of the file). It will be imported without a deposit. If there is one, please enter the amount in the file first, then upload it again.");
+  assert.match(noDepositNote("en", eleven), /^11 leases have no security deposit or a deposit of 0 \(rows 2, .*, 11 and others of the file\)\. They will be imported without a deposit\. /);
 });
 
 test("MGT-185a-AC5: the note about a full first month names the leases that start in the import month or later, not on the 1st", () => {

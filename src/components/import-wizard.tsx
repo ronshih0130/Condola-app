@@ -4,7 +4,7 @@ import Link from "@/components/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { claimFormSubmit, releaseFormSubmit } from "./submit-once";
 import { useLocale, useT } from "./locale";
-import { depositNote, firstMonthNote, openingNote } from "@/i18n/lanes/import-notes";
+import { depositNote, firstMonthNote, noDepositNote, openingNote } from "@/i18n/lanes/import-notes";
 import { importPageCopy } from "@/i18n/lanes/import-page";
 import { csvDocument, buildXlsx, readSpreadsheet, SpreadsheetError } from "@/lib/spreadsheet";
 import {
@@ -19,6 +19,7 @@ import {
   importProblemRows,
   ignoredHeaders,
   hasFullFirstMonth,
+  hasNoDeposit,
   hasOpenDeposit,
   matchColumns,
   openingBalanceRows,
@@ -122,6 +123,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
   const added = bills && previewDone ? importable.filter((row) => !existing.has(row.line)) : [], today = region?.today ?? taipeiToday();
   const leaseNotes = [depositNote(locale, added.filter((row) => hasOpenDeposit(row, today)).length),
     firstMonthNote(locale, added.filter((row) => hasFullFirstMonth(row, today)).map((row) => fileLine(row.line)), step === 3)].filter(Boolean);
+  const noDeposit = previewDone ? noDepositNote(locale, importable.filter((row) => !existing.has(row.line) && hasNoDeposit(row)).map((row) => fileLine(row.line))) : "";
   const stepperAt = step >= 2 ? 3 : step + 1;
   const canRun = previewDone && !busy && !previewing && !previewFailed && importableCount > 0 && ownerQuestions.length === 0;
 
@@ -507,6 +509,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
             <span data-testid="import-encoding-value">{detected}</span> {t("im_rows_n", { n: Math.max(0, table.length - 1) })}
           </p>
           {openingRows ? <p className="alert warn" data-testid="import-opening-notice">{openingNote(locale, openingRows, false)}</p> : null}
+          {noDeposit ? <p className="alert" data-testid="import-no-deposit">{noDeposit}</p> : null}
           {leaseNotes.map((note) => <p className="alert" key={note} data-testid="import-lease-note">{note}</p>)}
           {ignored.length ? (
             <p className="alert" data-testid="import-ignored-id">
