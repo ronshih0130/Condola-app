@@ -133,6 +133,11 @@ test("MGT-236 rule 1: rent of another home of the same owner pays nothing back",
   assert.equal((await report({ second: 30000, settled: { back: [back(15000, 15000, percent(1000), { property_id: "sold", property_name: "Sold" })] } })).settledOpen![0].property, "Sold");
 });
 
+test("MGT-236: an entry of a home that isn't in this report any more waits: nothing counts, nothing is held, and the report can be issued", async () => {
+  const calc = await report({ second: 30000, settled: { entries: [entry("rent", 20000, { property_id: "sold" }), entry("utility", 1200, { property_id: "sold" })] } });
+  assert.deepEqual([sums(calc), calc.settled, calc.settledOpen], [[30000, 0, 3000, 0, 27000], [], []]);
+});
+
 test("A report without a settlement keeps its amounts and its fingerprint", async () => {
   const plain = await report({ rent: 20000, utility: 500, costs: [{ id: "c", amount: 1000 }] });
   const none = await report({ rent: 20000, utility: 500, costs: [{ id: "c", amount: 1000 }], settled: {} });

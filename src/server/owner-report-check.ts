@@ -41,6 +41,8 @@ const MISSING = (closing: boolean) => `WITH money AS MATERIALIZED (
       JOIN LATERAL (SELECT x.* FROM public.property_owners x WHERE x.property_id=m.property_id OFFSET 0) po ON po.org_id=$1
      WHERE CASE WHEN m.day IS NULL THEN ${ownedInMonthSql("po", "m.period")}
        ELSE po.owner_contact_id IN (SELECT app.property_owners_on($1, m.property_id, m.day)) END
+    -- MGT-236: money of a sent move-out settlement. Its entries name their owners.
+    UNION SELECT s.owner_id, s.currency, s.month FROM app.deposit_report_months($1::uuid, $2::date) s
     UNION SELECT moved.owner, moved.currency, moved.period FROM (
       SELECT e.contact_id AS owner, t.currency, date_trunc('month', t.effective_date::timestamp)::date AS period
         FROM public.ledger_transactions t JOIN public.ledger_entries e ON e.org_id=t.org_id AND e.transaction_id=t.id

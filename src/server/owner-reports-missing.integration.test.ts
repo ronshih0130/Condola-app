@@ -50,13 +50,13 @@ async function company() {
 /** Rows only: no notices, no postings, no check that a row's partner is in the same company. */
 async function plain<T>(work: () => Promise<T>) {
   try {
-    for (const t of [...TABLES, "lease_parties"]) await q(`ALTER TABLE ${t} DISABLE TRIGGER ALL`);
+    for (const t of [...TABLES, "lease_parties", "app.deposit_report_entries"]) await q(`ALTER TABLE ${t} DISABLE TRIGGER ALL`);
     return await work();
-  } finally { for (const t of [...TABLES, "lease_parties"]) await q(`ALTER TABLE ${t} ENABLE TRIGGER ALL`); }
+  } finally { for (const t of [...TABLES, "lease_parties", "app.deposit_report_entries"]) await q(`ALTER TABLE ${t} ENABLE TRIGGER ALL`); }
 }
 const asStaff = <T>(session: Session, work: (client: Client) => Promise<T>) => tx(session.userId, work, { orgId: session.orgId, environment: "live" });
 
-/** Homes, two to an owner, each with a paid bill for ten months. */
+/** Homes, two to an owner, each with a paid bill for ten months and a move-out settlement in the first (MGT-236). */
 const homes = (org: string, count: number, name: string) => plain(async () => {
   await q(`CREATE TABLE app.${name} AS SELECT n,gen_random_uuid() p,gen_random_uuid() l,gen_random_uuid() c FROM generate_series(1,${count}) n`);
   await q(`CREATE TABLE app.${name}_owners AS SELECT k,gen_random_uuid() o FROM generate_series(1,${count / 2}) k`);
@@ -68,6 +68,8 @@ const homes = (org: string, count: number, name: string) => plain(async () => {
   await q(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) SELECT $1,l,c,'primary' FROM app.${name}`, [org]);
   await q(`INSERT INTO payments(id,org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,confirmed_by,confirmed_at) SELECT y,$1,p,l,c,'TWD',1200000,d+4,'bank_transfer','confirmed','manager_entry',$2,d+4 FROM app.${name}_months`, [org, ADMIN]);
   await q(`INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) SELECT $1,y,i,1200000 FROM app.${name}_months`, [org]);
+  await q(`INSERT INTO app.deposit_report_entries(org_id,lease_id,settlement_id,version_no,property_id,source_id,kind,amount_minor,currency,collector,owner_ids,counted_on,first_month)
+    SELECT $1,h.l,gen_random_uuid(),1,h.p,gen_random_uuid(),'utility',50000,'TWD','company',ARRAY[w.o],'2025-07-05','2025-07-01' FROM app.${name} h JOIN app.${name}_owners w ON w.k=(h.n+1)/2`, [org]);
 });
 /** The rows read for the person who opened the page, with those of the access rules: the database's own count. The contacts stand apart: without
  * statistics, the rule for a payment looks its payer up among all contacts of the company. */

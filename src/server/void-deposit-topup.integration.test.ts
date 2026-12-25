@@ -95,6 +95,13 @@ test("rent: a voided entry takes its rent and its fee back in the next report, a
   assert.deepEqual(await shows(y.owner, m.next), [0, 0, 0, 0, 0]); await topUp(y, 5000, m.today); assert.deepEqual(await shows(y.owner, m.next), [0, 0, 0, 0, 0]);
 });
 
+test("two months open: the void counts from the day the entry was received, in the same month; when that month has its report, in the next open one", async () => {
+  const early = `${m.last}-28`, { x } = await short(); await topUp(x, 3000, early); assert.deepEqual([await shows(x.owner, m.last), await shows(x.owner, m.now)], [[0, 3000, 0, 0, 3000], [0, 17000, 0, 0, 17000]]);
+  await voiding(x, (await entries(x))[0].id); assert.deepEqual([await issue(x.owner, m.last), await issue(x.owner, m.now)], [[0, 0, 0, 0, 0], [0, 17000, 0, 0, 17000]]);
+  const { x: y } = await short(); await topUp(y, 3000, early); assert.deepEqual(await issue(y.owner, m.last), [0, 3000, 0, 0, 3000]);
+  await voiding(y, (await entries(y))[0].id); assert.deepEqual([await issue(y.owner, m.now), await issue(y.owner, m.next)], [[0, 14000, 0, 0, 14000], [0, 0, 0, 0, 0]]);
+});
+
 test("the bill that the settlement settled, payments and the ledger stay as they are; 應補 and the open list go up by the amount", async () => {
   const x = await settledHome({ deposit: 15000 }), rent = await bill(x, m.last, ["rent", 20000]); await leave(x, m.today);
   const s = await settlement(x); await s.take(rent); saved(await s.send()); await topUp(x, 2000, m.today); await topUp(x, 1000, m.today);

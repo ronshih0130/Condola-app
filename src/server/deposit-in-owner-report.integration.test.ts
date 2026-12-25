@@ -19,6 +19,7 @@ import { bill, counted, type Figures, type Home, insert, issue, leave, left, typ
   settlement, shows, staff, startSettledOwner, stored, TEN, topUp } from "./fixtures/settled-owner";
 import { ORG_ID, USERS } from "./ids";
 import { recordStatementVersion } from "./owner-net-ledger";
+import { ownerReportCheck } from "./owner-report-check";
 import { loadOwnerReport } from "./owner-report-v3";
 import { statementPdfForSession } from "./pdf-download";
 import { collectSettledRent, ownerReportMarks } from "./statement-corrections";
@@ -188,6 +189,28 @@ test("rule 5: sold between sending and correction: the difference belongs to the
   assert.deepEqual(await openRent(x), [[x.owner, 15000, 13500]]);
   assert.equal((await report(buyer, m.next)).settledOpen, undefined); assert.equal((await report(buyer, m.next)).settled, undefined);
   assert.deepEqual((await report(x.owner, m.next)).settledOpen?.map(row => row.rent), ["1500000"], "also without the house");
+});
+
+/** What 月結 of this month says about earlier reports of an owner. */
+const asked = async (owner: string, month: string) => (await tx(staff.userId, client => ownerReportCheck(client, ORG_ID, month, { make: true, setFee: true }), { orgId: ORG_ID, environment: "live" }))
+  .problems.filter(problem => problem.ownerId === owner).map(problem => [problem.kind, problem.month]);
+test("a home sold after the sending: the next month's report doesn't fail, the entries wait, and 月結 asks for the month they belong to", async () => {
+  const sold = async () => { const sent = await sentHome(); await settledHome({ owner: sent.x.owner, deposit: 0 }); // the owner keeps another home, without any money
+    await query("UPDATE property_owners SET effective_to=$2::date WHERE property_id=$1", [sent.x.property, m.today]); return sent; };
+  const { x } = await sold(); assert.deepEqual(await shows(x.owner, m.next), NOTHING); assert.deepEqual(await asked(x.owner, m.next), [["earlier", m.now]]);
+  assert.deepEqual(await issue(x.owner, m.now), [20000, 1200, 2000, 0, 19200]); assert.deepEqual(await asked(x.owner, m.next), []);
+  assert.deepEqual(await issue(x.owner, m.next), NOTHING, "once");
+  // Everything taken out again in the same month: no money, so nothing to ask for.
+  const { x: y, s, rent, power } = await sold(); await s.correct(async () => { await s.change(rent, null); await s.change(power, null); });
+  assert.deepEqual([await counted(y), await asked(y.owner, m.next), await shows(y.owner, m.next)], [{}, [], NOTHING]);
+});
+test("two owners of one home: each report has the whole of it with that owner's own fee, and a correction reaches both once", async () => {
+  const x = await settledHome(), second = await newOwner({ kind: "percent", percent: "5" }), rent = await bill(x, m.last, ["rent", 20000]), power = await bill(x, m.last, ["utility", 1200]);
+  await owns(x.property, second); await leave(x, m.today); const s = await settlement(x); await s.take(rent, power); saved(await s.send());
+  assert.deepEqual([await issue(x.owner, m.now), await issue(second, m.now)], [[20000, 1200, 2000, 0, 19200], [20000, 1200, 1000, 0, 20200]]);
+  await neighbour(x, 20000); await s.correct(() => s.change(rent, 18000));
+  assert.deepEqual([await issue(x.owner, m.next), await issue(second, m.next)], [[18000, 0, 1800, 0, 16200], [18000, 0, 900, 0, 17100]]);
+  assert.deepEqual([await openRent(x), await issue(x.owner, m.third), await issue(second, m.third)], [[], NOTHING, NOTHING]);
 });
 
 /** The sending as the app before this one does it: it answers none of the new questions. */

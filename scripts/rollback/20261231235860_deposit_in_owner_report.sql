@@ -222,6 +222,7 @@ $new$);
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $undo$;
 
+DROP FUNCTION app.deposit_report_months(uuid,date);
 DROP FUNCTION app.deposit_counts_in(uuid,uuid,uuid,date);
 DROP FUNCTION app.deposit_settled_before(uuid,uuid,timestamptz);
 DROP FUNCTION app.deposit_report_reader(uuid);
