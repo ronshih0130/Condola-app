@@ -44,6 +44,7 @@ const stubs: [RegExp, string][] = [
   [/topup\/entry$/, `export const TenantSettlementEntry = () => null;`],
   [/intent-entry$/, `export const tenantIntentEntry = async () => null;`],
   [/server\/paper-contract-v3$/, `export const paperContractAvailableFor = async () => false, paperContractView3 = async () => null;`],
+  [/server\/brand-(switches|v3)$/, `export const readBrandSwitches = async () => ({ paper: false }), brandV3EnabledForOrg = async () => true;`],
   [/server\/paper-lease-history-time$/, `export const signedPdfUploadedAt = () => null;`],
   [/server\/sandbox-data$/, `export const displaySampleName = name => name;`],
   [/server\/errors$/, `export const logServerError = (code, error) => { throw error; };`],

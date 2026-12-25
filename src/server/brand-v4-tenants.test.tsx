@@ -55,6 +55,15 @@ test("one tenant: payments and repairs first, contact last; the same facts and l
   // New: the way back to the list and the repair itself, which this role may already open from 維修.
   assert.deepEqual(hrefs(page), [...hrefs(old(overviewFixture)), "/m/tenants", "/m/tickets/repair-id"].sort());
 });
+test("MGT-157-AC15: a month written off after a part had been received shows that part and 「已轉呆帳」, as 3.0 does; without received money it stays 「NT$0」 and 「—」", () => {
+  const month = { leaseId: "lease-id", status: "stopped" as const, currency: "TWD", dueDate: "2026-10-01", remainingMinor: "0" };
+  const page = one({ state: "ready", id, name, lease, payments: { state: "ready", currentMonth: "2026-11", months: [
+    { ...month, month: "2026-10", totalMinor: "400000", confirmedMinor: "400000", stopKind: "written_off" }, { ...month, month: "2026-09", totalMinor: "0", confirmedMinor: "0" }] } });
+  const rows = page.split('<li data-status="stopped">').slice(1).map(part => part.slice(0, part.indexOf("</li>")));
+  assert.equal(rows.length, 2);
+  assert.match(rows[0], /，已繳 NT\$4,000<[\s\S]*>已轉呆帳</); assert.doesNotMatch(rows[0], /—|還差/);
+  assert.match(rows[1], /，NT\$0<[\s\S]*>—</); assert.doesNotMatch(rows[1], /已繳|已轉呆帳|已作廢/);
+});
 test("only the parts the read gave: 會計 sees money and lease, never contact, repairs or messages", () => {
   assert.deepEqual(parts(one(accountantFixture)), ["payments", "lease"]);
   assert.doesNotMatch(one(accountantFixture), /聯絡資料|手機|Email|加入|報修|訊息|tenant@example.test|\/m\/messages|\/m\/tickets/);

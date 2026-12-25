@@ -11,7 +11,7 @@ import { FlowError, logServerError } from "./errors";
 import { calculatedText, olderText, type CalculatedText } from "./expense-correction-view";
 import { parseAmountCents } from "./expenses";
 import { getSession } from "./session";
-import { correctReportedExpense, correctUnpaidBill, previewBillCorrection, previewExpenseCorrection, settleExpenseCorrections } from "./statement-corrections";
+import { correctReportedExpense, correctUnpaidBill, previewBillCorrection, previewExpenseCorrection, settleExpenseCorrections, collectSettledRent } from "./statement-corrections";
 
 const field = (form: FormData, name: string) => String(form.get(name) ?? "").trim();
 export type CorrectTyped = { amount: string; billTo: string; reason: string };
@@ -63,7 +63,7 @@ export async function actionCorrectExpense(previous: CorrectState, form: FormDat
   redirect(`/m/expenses/${encodeURIComponent(done)}?corrected=1`);
 }
 
-export type SettleState = { attempt: number; note: string; date: string; error?: { at: "note" | "top"; text: string } };
+export type SettleState = { attempt: number; note: string; date: string; error?: { at: "note" | "top"; text: string }; /** Recorded, and the page that asked stays open. */ done?: true };
 /** MGT-198-AC8i: 記錄已退還 and 記錄已收取. */
 export async function actionSettleCorrection(previous: SettleState, form: FormData): Promise<SettleState> {
   await requireCurrentConsent();
@@ -77,4 +77,19 @@ export async function actionSettleCorrection(previous: SettleState, form: FormDa
     return { attempt, note, date, error: { at: "top", text: errorText(makeT((await getSession()).locale), failed("mgt198_settle", error)) } };
   }
   redirect(`/m/expenses/${encodeURIComponent(expenseId)}`);
+}
+
+/** MGT-236-AC12: 記錄已收取 on 退租結算. */
+export async function actionCollectSettledRent(previous: SettleState, form: FormData): Promise<SettleState> {
+  await requireCurrentConsent();
+  const note = field(form, "note"), date = field(form, "date"), attempt = previous.attempt + 1;
+  try {
+    const session = await guardEffectiveSession(await getSession(), "stmt.generate"), c = expenseCorrectStaffCopy(session.locale);
+    if (!note) return { attempt, note, date, error: { at: "note", text: c.noNote } };
+    const result = await collectSettledRent(session, { settlementId: field(form, "settlementId"), ownerId: field(form, "ownerId"), netMinor: field(form, "amount"), collectedOn: date, note, requestId: field(form, "requestId") });
+    if (result.state !== "recorded") return { attempt, note, date, error: { at: "top", text: result.state === "changed" ? c.changed : errorText(makeT(session.locale), "errors.required") } };
+    return { attempt, note: "", date, done: true };
+  } catch (error) {
+    return { attempt, note, date, error: { at: "top", text: errorText(makeT((await getSession()).locale), failed("mgt236_collect", error)) } };
+  }
 }

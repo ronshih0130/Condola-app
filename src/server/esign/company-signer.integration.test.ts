@@ -151,6 +151,22 @@ for (const first of ["company", "tenant"] as const) test(`MGT-158-AC6: ${first} 
   assert.ok(after && "versionId" in after && after.versionStatus === "completed");
 });
 
+test("a tenant whose first device cannot show the contract reads and signs it on another one: no new code, and neither device blocks the other", async () => {
+  const signer = await staff("王怡君", "manager"), l = await lease(), x = trim(await send(signer, l.id)), first = l.tenant;
+  const at = async (s: Session) => { const v = await signerUi.signerLeaseUI3(s, l.id, deps()); assert.ok(v); return v.status; };
+  await steps.consent(first, x); await steps.email(first, x); await steps.confirm(first, x);
+  assert.equal(await at(first), "pending_review");
+  const codes = mails.length, second = await session({ userId: first.userId, email: first.email }, "tenant", null);
+  assert.notEqual(second.sessionId, first.sessionId, "a sign-in of its own");
+  assert.equal(await at(second), "pending_review", "it opens at the reading step");
+  await steps.review(second, x);
+  assert.equal(await at(first), "pending_signature", "the first device is still signed in and sees the same step");
+  await steps.sign(second, x);
+  const card = await flow.view(signer, l.id);
+  assert.ok(card.mode === "online" && card.signers.some(s => s.userId === first.userId && s.status === "signed"));
+  assert.equal(mails.length, codes, "no second code was sent");
+});
+
 test("only the named signer: other staff, administrators, other roles, another company and a deactivated member are refused on read and action", async () => {
   const sender = await staff("王怡君", "admin"), named = await staff("陳志明", "manager"), l = await lease();
   const x = trim(await send(sender, l.id, named.userId));

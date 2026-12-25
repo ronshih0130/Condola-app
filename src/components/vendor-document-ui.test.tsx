@@ -117,6 +117,8 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     ['canConfirm={canWrite && canPost && !hasExpense}', 'canConfirm={canWrite && canPost}'],
     ['            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint")} currency={currency} locale={session.locale}\n              waitingCost={ticket.status !== "cancelled" && dispatch?.job && !dispatch.job.confirmed && !dispatch.job.revoked ? Number(dispatch.job.reportedCost) : 0} />\n',
       '            <label className="small">\n              <input type="checkbox" name="postExpense" data-testid="repair-post-expense" /> {t("i_repair_post_expense")}\n              <div className="tiny muted">{t("i_repair_expense_hint", { amount: draftAmount })}</div>\n            </label>\n'],
+    // Spec-Change: the home is a link for who may open its page, else only its name.
+    ['        {can(session, "props.view") ? <Link href={`/m/properties/${ticket.property_id}`} data-testid="repair-property">\n          {displaySampleName(ticket.property_name)}\n        </Link> : displaySampleName(ticket.property_name)}\n', '        <Link href={`/m/properties/${ticket.property_id}`} data-testid="repair-property">\n          {displaySampleName(ticket.property_name)}\n        </Link>\n'],
     [vendorDisplay.join('\n'), vendorDisplay.slice(6, 10).map(line => line.slice(2)).join('\n')],
   ]) {
     assert.equal(page.split(before).length, 2, 'exact v3 change occurs once');

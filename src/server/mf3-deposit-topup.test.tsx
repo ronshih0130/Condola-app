@@ -4,11 +4,12 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
-import { depositTopupView, parseTopupView, recordDepositTopup, type TopupView } from "./mf3-deposit-topup";
+import { depositTopupView, parseTopupView, recordDepositTopup, voidDepositTopup, type TopupView } from "./mf3-deposit-topup";
+import { TopupEntries, VoidQuestion } from "../components/v3/topup/entries";
 import { TopupError, TopupStaffView } from "../components/v3/topup/topup";
 import { TopupDupToast, TopupSheetForm } from "../components/v3/topup/topup-sheet";
 import { brandV3TopupCopy } from "../i18n/lanes/brand-v3-topup";
-import { bigintMinor, checkTopupAmount, dateIn, latestLocalToday, parseTopupAmount, TOPUP_MAX_MINOR, topupDateAllowed, topupDay, topupMinorWithinCap, topupMoney, topupOver, validTopupDate } from "../lib/deposit-topup";
+import { bigintMinor, checkTopupAmount, dateIn, latestLocalToday, parseTopupAmount, refundedBeyond, TOPUP_MAX_MINOR, topupDateAllowed, topupDay, topupMinorWithinCap, topupMoney, topupOver, validTopupDate } from "../lib/deposit-topup";
 import { closedSheet, createTopupSender, topupSheetReducer, topupSignature, type TopupSheetState } from "../components/v3/topup/topup-controller";
 import type { TopupInput, TopupResult } from "./mf3-deposit-topup";
 import type { Session } from "./types";
@@ -129,7 +130,9 @@ test("reader: OFF never opens a transaction; pinned org/env; exact gateway args;
   assert.deepEqual(await depositTopupView({ ...owner, sessionId: "nope" }, LEASE, { v3: async () => true, transaction: never }), { state: "forbidden" });
   for (const [session, kind] of [[staff, "staff"], [tenant, "tenant"], [owner, "owner"]] as const) {
     const seen: { sql: string; args?: unknown[] }[] = [];
-    assert.deepEqual(await depositTopupView(session, LEASE, { v3: async () => true, transaction: client(view(kind), seen) }), { state: "ready", view: view(kind) });
+    // Spec-Change: MGT-236-AC14 — staff are also told whether they may void an entry; 經理 may not.
+    assert.deepEqual(await depositTopupView(session, LEASE, { v3: async () => true, transaction: client(view(kind), seen) }), { state: "ready", view: { ...view(kind), ...kind === "staff" && { canVoid: false } } });
+    assert.match(seen[2].sql, /set_config\('app\.deposit_voided_entries','1',true\)/);
     assert.match(seen[0].sql, /statement_timeout = '2s'/); assert.match(seen[1].sql, /lock_timeout = '1s'/);
     assert.deepEqual(seen[2].args, [ORG, "live"]);
     // B-011 S1b: the reader calls app.b011_topup_view (same JSON shape); app.mf3_topup_view has no service_role EXECUTE.
@@ -421,4 +424,65 @@ test("MO-TOPUP-DUP toast: the existing .toast, a mounted status region, approved
   assert.match(css, /\.toast\.v3-topup-toast \{ top:5\.5rem; bottom:auto;[^}]*background:var\(--c-primary\); color:var\(--c-on-primary\);/);
   assert.match(css, /\.toast\.v3-topup-toast:empty \{[^}]*clip-path:inset\(50%\)/);
   assert.match(read("src/app/globals.css"), /^\.toast\{position:fixed;/m, "reuses the existing global .toast");
+});
+
+// MGT-236-AC14: voiding an entry that was recorded by mistake.
+const E2 = "00000000-0000-4000-8000-0000000000e2", mark = { reason: "多打一個 0", by: "陳安禾", on: "2026-12-22" };
+const withVoided = (kind: "staff" | "tenant", voided: unknown = kind === "staff" ? mark : true, more: object = {}) => ({ ...view(kind),
+  entries: [{ id: E1, amountMinor: "100000", receivedOn: "2026-11-20", ...kind === "staff" && { counted: true } }, { id: E2, amountMinor: "3000000", receivedOn: "2026-11-22", voided }], ...more }) as TopupView;
+
+test("MGT-236-AC14 reading: a voided entry isn't in 已補; staff get who, when and why, the tenant and the owner never", () => {
+  assert.ok(parseTopupView(withVoided("staff"), LEASE, "staff")); assert.ok(parseTopupView(withVoided("tenant"), LEASE, "tenant"));
+  // Nothing owed and only a voided entry: it still stands there.
+  assert.ok(parseTopupView(withVoided("tenant", true, { owedMinor: "0", paidMinor: "0", entries: [{ id: E2, amountMinor: "3000000", receivedOn: "2026-11-22", voided: true }] }), LEASE, "tenant"));
+  for (const bad of [withVoided("staff", true), withVoided("staff", { ...mark, reason: "" }), withVoided("staff", { ...mark, note: "x" }), withVoided("staff", mark, { paidMinor: "3100000", canRecord: false })])
+    assert.throws(() => parseTopupView(bad, LEASE, "staff"));
+  for (const bad of [withVoided("tenant", mark), withVoided("tenant", { reason: "x" }), { ...withVoided("tenant"), entries: [{ id: E1, amountMinor: "100000", receivedOn: "2026-11-20", counted: true }] }])
+    assert.throws(() => parseTopupView(bad, LEASE, "tenant"));
+});
+
+test("MGT-236-AC14 staff page: crossed out with the reason, 作廢 only for those who may, 經理 told once who can", () => {
+  const may = render(<TopupStaffView view={{ ...withVoided("staff"), canVoid: true }} locale="zh-TW" />), body = text(may);
+  assert.match(may, /<s class="num">NT\$30,000<\/s> 已作廢/); assert.ok(body.includes("原因：多打一個 0，陳安禾 12/22 作廢"));
+  assert.equal((may.match(/data-testid="topup-void"/g) ?? []).length, 1, "not at the voided one"); assert.ok(!body.includes("如需更正"));
+  const manager = render(<TopupStaffView view={{ ...withVoided("staff"), canVoid: false }} locale="zh-TW" />);
+  assert.doesNotMatch(manager, /data-testid="topup-void"/); assert.equal(text(manager).split("如需更正，請由管理員或會計作廢後，再重新記錄。").length, 2);
+  const only = { ...withVoided("staff"), canVoid: false, owedMinor: "0", paidMinor: "0", canRecord: false, entries: withVoided("staff").entries.slice(1) }, left = text(render(<TopupStaffView view={only} locale="zh-TW" />));
+  assert.ok(!left.includes("如需更正") && !left.includes("扣款比押金多"), "nothing left to correct, nothing owed");
+  assert.ok(text(render(<TopupEntries view={{ ...withVoided("staff"), canVoid: true }} locale="en" />)).includes("Reason: 多打一個 0, voided by 陳安禾 on 12/22"));
+});
+
+test("MGT-236-AC14 the question: which entry, what happens, the owner's report and a refund only when they apply, a reason", () => {
+  const ask = (more: object = {}, entry: object = {}, state: object = {}) => {
+    const v = { ...withVoided("staff"), ...more } as TopupView;
+    return text(render(<VoidQuestion view={v} entry={{ ...v.entries[0], ...entry }} locale="zh-TW" reason="" problem={null} saving={false} titleId="t" {...state} />));
+  };
+  const plain = ask({}, { counted: false });
+  for (const s of ["作廢此筆補款紀錄？", "11/20，NT$1,000", "作廢後此筆不計入「租客已補」，原始紀錄與原因會保留。租客和屋主會看到此筆已作廢，但看不到原因。", "作廢原因（必填）", "取消"]) assert.ok(plain.includes(s), s);
+  assert.ok(!plain.includes("屋主報表") && !plain.includes("超過應退金額") && !plain.includes("請填作廢原因。"));
+  assert.ok(ask().includes("此筆已計入屋主報表，之後的報表會自動調整。"));
+  assert.ok(ask({}, {}, { problem: "missing" }).includes("請填作廢原因。")); assert.ok(ask({}, {}, { problem: "failed" }).includes("沒有存成功，請再試一次。"));
+  // Deposit 17,000, deductions 20,000, an entry of 30,000 by mistake, 27,000 refunded.
+  const refunded = { depositMinor: "1700000", deductionMinor: "2000000", owedMinor: "3000000", paidMinor: "3000000", canRecord: false };
+  assert.ok(ask(refunded, { amountMinor: "3000000" }).includes("作廢後，已退給租客的金額會超過應退金額，超過的 NT$27,000 會列入「租客應補」。"));
+  assert.equal(refundedBeyond({ ...refunded, paidMinor: "3300000" }, "3000000"), "2700000");
+  assert.equal(refundedBeyond({ ...refunded, owedMinor: "300000" }, "3000000"), "0", "nothing was refunded");
+  assert.equal(refundedBeyond({ ...refunded, depositMinor: "4000000", owedMinor: "0" }, "3000000"), "0", "the deposit covered the refund");
+});
+
+test("MGT-236-AC14 writer: 管理員 and 會計 only; a reason; statuses map; the same request is passed through", async () => {
+  const input = { leaseId: LEASE, settlementId: SETTLE, topupId: E1, requestId: "00000000-0000-4000-8000-0000000000f2", reason: " 多打一個 0 " }, v3 = async () => true;
+  for (const refused of [staff, { ...staff, role: "maintenance" as const }, tenant, owner]) assert.deepEqual(await voidDepositTopup(refused, input, { v3, transaction: never }), { ok: false, reason: "forbidden" });
+  const admin = { ...staff, role: "admin" as const }, accountant = { ...staff, role: "accountant" as const };
+  assert.deepEqual(await voidDepositTopup(admin, input, { v3: async () => false, transaction: never }), { ok: false, reason: "off" });
+  for (const bad of [{ reason: "  " }, { reason: "x".repeat(501) }, { topupId: "1" }, { requestId: "" }]) assert.deepEqual(await voidDepositTopup(admin, { ...input, ...bad }, { v3, transaction: never }), { ok: false, reason: "invalid" });
+  for (const session of [admin, accountant]) {
+    const seen: { sql: string; args?: unknown[] }[] = [];
+    assert.deepEqual(await voidDepositTopup(session, input, { v3, transaction: client({ status: "voided", topupId: E1, replayed: false }, seen) }), { ok: true, replayed: false });
+    assert.deepEqual(seen.at(-1)!.args, [ORG, ORG, "live", base.sessionId, input.requestId, LEASE, SETTLE, E1, "多打一個 0"]);
+  }
+  for (const [status, reason] of [["conflict", "conflict"], ["disabled", "off"], ["invalid", "invalid"], ["unavailable", "failed"]] as const)
+    assert.deepEqual(await voidDepositTopup(admin, input, { v3, transaction: client({ status }, []) }), { ok: false, reason });
+  const deny = (async () => { throw Object.assign(new Error("denied"), { cause: { code: "42501" } }); }) as never;
+  assert.deepEqual(await voidDepositTopup(admin, input, { v3, transaction: deny }), { ok: false, reason: "forbidden" });
 });
