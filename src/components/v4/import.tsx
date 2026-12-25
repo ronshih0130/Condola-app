@@ -25,7 +25,7 @@ const Chevron = () => <svg viewBox="0 0 24 24" width="18" height="18" fill="none
  * problem stand first with their reason, and one button is solid. */
 export function ImportV4({ view: v }: { view: ImportViewV4 }) {
   const t = useT(), locale = useLocale(), c = brandV4ImportCopy(locale), title = t("im_title");
-  const back = (label: string, to: number | string, off = false) => typeof to === "string" ? <Link className="b4-back" href={to}><Chevron />{label}</Link>
+  const back = (label: string, to: number | string, off = false) => typeof to === "string" ? <Link className="b4-back b4-phone" href={to}><Chevron />{label}</Link>
     : <button type="button" className="b4-back" disabled={off} onClick={() => v.go(to)} data-testid={to === 1 ? "import-back" : undefined}><Chevron />{label}</button>;
   const steps = <ol className="b4-imp-steps" aria-label={title}>{[t("im_s1"), t("im_s2"), t("im_s3")].map((name, n) => <li key={name} aria-current={n === Math.min(v.step, 2) ? "step" : undefined}><span className="num">{n + 1}</span> {name}</li>)}</ol>;
   const frame = (children: ReactNode, check = false) => <div className="b4"><div className="b4-region"><section className={`b4-imp${check ? " b4-imp-check" : ""}`} data-testid="import-wizard" data-step={v.step}>{children}</section></div></div>;
