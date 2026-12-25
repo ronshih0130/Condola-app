@@ -7,6 +7,7 @@ import { toMinor } from "./money";
 import { lockOwnerMonths } from "./owner-open-month";
 import { expenseReportMonth } from "./payment-report-month";
 import { requireOrgScope } from "./org-guard";
+import { assertPerm } from "./perms";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
 import { syncVacantOwnerExpense, TAIPOWER_BILL_DESCRIPTION } from "./utility-expense";
@@ -136,6 +137,7 @@ export type TaipowerView = { payer: TaipowerPayer | null; effect: TaipowerEffect
 export async function taipowerView(session: Session, propertyId: string, runId: string | null): Promise<TaipowerView | null> {
   if (!await brandV3ReadForOrg(session.orgId)) return null;
   session = await guardEffectiveSession(session, "stmt.view");
+  assertPerm(session, "stmt.view");
   if (!isUuid(propertyId) || (runId !== null && !isUuid(runId))) throw new FlowError("errors.notFound");
   const scoped = session;
   return tx(session.userId, async client => withEffectiveAuthority(client, scoped, "stmt.view", () => readTaipowerView(client, scoped, propertyId, runId)), requireOrgScope(session));

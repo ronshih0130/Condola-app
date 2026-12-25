@@ -8,6 +8,7 @@ import { many, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { addDays } from "./money";
 import { requireOrgScope } from "./org-guard";
+import { assertPerm } from "./perms";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
 import { rateMajorFromStored } from "./utility-post";
@@ -158,6 +159,7 @@ const same = (a: Set<string> | null, b: Set<string> | null) => a !== null && b !
 export async function readingView(session: Session, request: Request): Promise<ReadingView | null> {
   if (!await brandV3ReadForOrg(session.orgId)) return null;
   session = await guardEffectiveSession(session, "stmt.view");
+  assertPerm(session, "stmt.view");
   if (!isUuid(request.unitId) || !isPeriodKey(request.month)) throw new FlowError("errors.notFound");
   const typed = Object.fromEntries(request.spaceIds.flatMap(id => { const row = typedReading(request.typed, id); return row ? [[id, row]] : []; }));
   return tx(session.userId, async client => withEffectiveAuthority(client, session, "stmt.view", async () => {

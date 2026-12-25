@@ -61,6 +61,15 @@ export function topupOver(owedMinor: string, paidMinor: string, entryMinor: stri
   return over > ZERO ? over.toString() : "0";
 }
 
+/** MGT-236-AC14: what the tenant would have got back beyond what is due once this entry is voided, "0" when voiding it adds nothing to that. */
+export function refundedBeyond(view: { depositMinor: string; deductionMinor: string; owedMinor: string; paidMinor: string }, entryMinor: string): string {
+  const owed = BigInt(view.owedMinor), left = BigInt(view.depositMinor) - BigInt(view.deductionMinor);
+  if (owed <= ZERO) return "0"; // Nothing is owed, so no more went back than the deposit left over.
+  const beyond = (entries: bigint) => { const refunded = owed + left, due = left + entries > ZERO ? left + entries : ZERO; return refunded > due ? refunded - due : ZERO; };
+  const now = beyond(BigInt(view.paidMinor)), after = beyond(BigInt(view.paidMinor) - BigInt(entryMinor));
+  return after > now ? after.toString() : "0";
+}
+
 /** The frames' entry date, «11/20» (month/day, no leading zeros) from an ISO date. */
 export function topupDay(iso: string): string {
   const match = /^\d{4}-(\d{2})-(\d{2})$/.exec(iso);

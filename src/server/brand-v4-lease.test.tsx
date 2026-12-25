@@ -74,6 +74,17 @@ test("the bills: the same months, words, amounts and links as 3.0; an explanatio
   for (const complete of [true, false]) assert.equal(words(html(<LeaseBillsV4 {...props} bills={[]} signingComplete={complete} />)), words(html(<Mgt180BillsCard {...props} bills={[]} signingComplete={complete} />)));
 });
 
+test("MGT-157-AC15: 繳款 names what was received before a bill was written off, in 4.0 and in 3.0; a stopped month without it stays as it was", () => {
+  const stopped = (kind: string, amountMinor: string) => ({ ended: true, endDate: "2026-12-10", stop: { count: 1, amountMinor, kind, items: [{ charge: "rent", kind }] }, bills: [], canStop: false, canVoid: false, counted: false });
+  const props = { id: "L", payRecord: true, signingComplete: true, signingLink: true, bills: [bill("2026-11", "stopped", { totalMinor: "400000", confirmedMinor: "400000", remainingMinor: "0", leaseEnd: stopped("written_off", "500000") }),
+    bill("2026-10", "stopped", { totalMinor: "0", remainingMinor: "0", leaseEnd: stopped("void", "900000") })] };
+  for (const page of [html(<LeaseBillsV4 {...props} />), html(<Mgt180BillsCard {...props} />)]) {
+    const [, november, october] = page.split('data-month="');
+    assert.match(november, /^2026-11/); assert.match(november, /已轉呆帳/); assert.match(november, /NT\$5,000</); assert.match(november, /data-testid="money-received-amount">已繳 NT\$4,000</); assert.doesNotMatch(november, /還差/);
+    assert.match(october, /^2026-10/); assert.match(october, /已作廢/); assert.match(october, /NT\$9,000</); assert.doesNotMatch(october, /money-received-amount|已繳/);
+  }
+});
+
 test("MGT-157-AC9/AC13: a bill settled from the deposit, and one with a part taken from it, read as in 3.0", () => {
   const props = { id: "L", payRecord: true, signingComplete: true, signingLink: true, bills: [bill("2026-11", "settled", { remainingMinor: "0" }), bill("2026-12", "overdue", { remainingMinor: "450000" })],
     noReminder: { months: ["2026-11"], notJoined: [], turnedOff: [], noEmail: ["林家豪"], fillHref: "/m/tenants/c1" } as unknown as Parameters<typeof LeaseBillsV4>[0]["noReminder"] };

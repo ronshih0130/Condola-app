@@ -32,13 +32,15 @@ import { requireOrgScope } from "./org-guard";
 import { latePaymentOwnerSql, ownedInMonthSql, reportStartSql } from "./payment-report-month";
 import { readTenantLeaseDueOrNull } from "./tenant-lease-due";
 
-/** Layouts and pages render concurrently; every reader owns its admission. */
-async function admitCustomRead(session: Session, key: PermKey) {
+/** Layouts and pages render concurrently; every reader owns its admission.
+ * `shared`: a page that is also for staff without this right uses the reader. Repairs are for every staff role to read. */
+async function admitCustomRead(session: Session, key: PermKey, shared = false) {
   if (session.kind !== "staff") return;
   if (session.customRole || customRolesAdmitted(session.orgId)) {
     const current = customRolesAdmitted(session.orgId) ? await resolveCustomRoleSession(session) : session;
-    if (current.customRole) assertPerm(current, key);
+    if (current.customRole) return assertPerm(current, key);
   }
+  if (!shared && key !== "tickets.update") assertPerm(session, key);
 }
 
 export type Tryout = { property: boolean; lease: boolean; statement: boolean; repair: boolean };
@@ -104,7 +106,7 @@ export async function loadManagerChrome(session: Session) {
           name: row?.name ?? "",
           defaultLocale: (row?.default_locale === "en" ? "en" : "zh-TW") as "zh-TW" | "en",
         },
-        badge: { pending: Number(countsRow?.pending ?? 0), tickets: Number(countsRow?.tickets ?? 0) },
+        badge: { pending: can(session, "pay.record") ? Number(countsRow?.pending ?? 0) : 0, tickets: Number(countsRow?.tickets ?? 0) },
       };
     }), requireOrgScope(session), effectiveReadOptions(session));
   } catch {
@@ -676,7 +678,7 @@ async function queryLeases(session: Session, opts?: ListOpts) {
 
 export async function listLeases(session: Session) {
   session = await guardEffectiveSession(session, "props.view");
-  await admitCustomRead(session, "props.view");
+  await admitCustomRead(session, "props.view", true);
   return (await queryLeases(session)).rows;
 }
 
@@ -1291,7 +1293,7 @@ export async function ticketDetail(session: Session, ticketId: string, includeAs
 
 export async function threadMessages(session: Session, threadId: string) {
   session = await guardEffectiveSession(session, "messages.send");
-  await admitCustomRead(session, "messages.send");
+  await admitCustomRead(session, "messages.send", true);
   return tx(session.userId, async (client) =>
     withEffectiveReadAuthority(client, session, "messages.send", async () => many<{ id: string; body: string; at: string; mine: boolean }>(
       client,

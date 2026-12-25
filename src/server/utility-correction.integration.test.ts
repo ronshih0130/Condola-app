@@ -373,6 +373,21 @@ test("a correction that charges another month's kWh again is shown and refused a
   assert.equal(help?.other, M3);
 });
 
+test("管理員 and 管理者 each register a month, correct it and read it; 會計 reads it", async () => {
+  const as = (role: "manager" | "accountant") => ({ ...admin, userId: USERS[role], sessionId: h.sessions[role], role }) as Session;
+  for (const who of [admin, as("manager")]) {
+    const x = await home(), first = await review(x, M1, FIRST, undefined, who);
+    await confirmElectricityReview(who, first.runId, first.review);
+    const second = await review(x, M1, { pairs: [[1000, 1130]], bill: 1100 }, "correct", who);
+    assert.ok(await electricityReview(who, second.runId, second.review), who.role!);
+    await confirmElectricityReview(who, second.runId, second.review);
+    for (const reader of [who, as("accountant")]) {
+      const run = await registeredMonth(reader, x.unit, M1), detail = await utilityRunDetail(reader, run!);
+      assert.deepEqual([run, detail?.lines.map(line => [line.previousKwh, line.currentKwh].map(Number))], [second.runId, [[1000, 1130]]], `${who.role}'s correction, read by ${reader.role}`);
+    }
+  }
+});
+
 test("only those who may register electricity, only in 3.0, and nobody reads the reviews directly", async () => {
   const x = await home(), run = await register(x, M1, FIRST);
   const maintenance = { ...admin, userId: USERS.maintenance, sessionId: h.sessions.maintenance, role: "maintenance" } as Session;

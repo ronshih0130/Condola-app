@@ -180,9 +180,12 @@ test("MGT-96: admin sees both offers; query only selects a dialog; manager sees 
   }
   assert.equal((await trialCardState(o.admin.session))?.plan.kind, "free", "GET confirmation never starts a trial");
   for (const query of ["started", "invalid", ""]) assert.equal(byTestId(await settings(o.admin, query), "trial-confirm"), undefined);
-  const manager = await settings(o.manager, "premium");
-  assert.equal(text(byTestId(manager, "trial-note")), "請公司管理員開始試用");
-  for (const id of ["trial-start-pro", "trial-start-std", "trial-confirm"]) assert.equal(byTestId(manager, id), undefined);
+  // The company settings are the admin's page: the page asks like its layout. The card itself still has only the note for a manager.
+  await assert.rejects(settings(o.manager, "premium"), (error: { digest?: string }) => String(error.digest).includes("/m/noperm?need=settings.edit"));
+  const offer = (await trialCardState(o.manager.session))?.offer;
+  const card = UsageCard({ locale: "zh-TW", plan: "free", units: 0, trial: null, offer });
+  assert.equal(text(byTestId(card, "trial-note")), "請公司管理員開始試用");
+  for (const id of ["trial-start-pro", "trial-start-std", "trial-confirm"]) assert.equal(byTestId(card, id), undefined);
 });
 
 test("MGT-97-AC1 / MGT-96-AC4: trial card has paid units and no second offer or dialog", async () => {

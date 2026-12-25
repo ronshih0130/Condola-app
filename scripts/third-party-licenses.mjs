@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync, mkdirSync, readFileSync, readdirSync, realpathSync,
-  renameSync, rmSync, writeFileSync,
+  renameSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
@@ -607,6 +607,19 @@ export async function generate(rootDir, config, check = false) {
   return manifest;
 }
 
+/** Every file a vendored package delivers: its main file, then the files and whole folders in `also`. `to` is under public/. */
+export function vendoredFiles(rootDir, vendor) {
+  const directory = resolvePackageDir(rootDir, vendor.package);
+  const { version } = readJson(join(directory, "package.json"));
+  const files = [vendor.file, ...(vendor.also ?? [])].flatMap((path) =>
+    statSync(join(directory, path)).isDirectory()
+      ? walkFiles(join(directory, path)).map((file) => [`${path}/${file}`, `${basename(path)}/${file}`])
+      : [[path, basename(path)]]);
+  return files.map(([from, to]) => ({
+    from: join(directory, from), to: `${substitute(vendor.publicDir, version)}/${to}`,
+  }));
+}
+
 export async function vendorAssets(rootDir, config) {
   const collected = collectBrowserPackages(rootDir, config);
   const manifest = await buildManifest(rootDir, config, { verifyPublic: false });
@@ -628,6 +641,11 @@ export async function vendorAssets(rootDir, config) {
     atomicWrite(target, sourceBytes);
     if (hash(readFileSync(target)) !== entry.sha256) throw new Error(`Copied asset hash mismatch: ${target}`);
     if (vendor.package === "libheif-js") verifyDecoderProvenance(readFileSync(target), config.buildProvenance);
+    for (const { from, to } of vendoredFiles(rootDir, vendor).slice(1)) {
+      const bytes = readFileSync(from);
+      atomicWrite(join(rootDir, "public", to), bytes);
+      if (hash(readFileSync(join(rootDir, "public", to))) !== hash(bytes)) throw new Error(`Copied asset hash mismatch: ${to}`);
+    }
     const parent = dirname(targetDirectory);
     for (const other of readdirSync(parent, { withFileTypes: true })) {
       if (other.isDirectory() && other.name !== basename(targetDirectory)) {
