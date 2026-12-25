@@ -123,10 +123,30 @@ const withRentRollHome = once("rent roll of one home", [
   ["        ORDER BY p.name, space_label, l.id`,\n      [session.orgId],", "        ORDER BY p.name, space_label, l.id`,\n      propertyId ? [session.orgId, propertyId] : [session.orgId],"],
 ]);
 
+// Spec-Change: MGT-202-AC5b — the list of rooms for a new lease gives a recorded move-out day as the last day, with the tenant's name. Only vacantRooms() changes.
+const withRoomFreeAfterMoveOut = once("room free after move-out", [
+  [
+    "export type RoomLeaseSpan = { start: string; end: string };\n",
+    "/** end: the recorded move-out day once there is one (leaves, with the tenant's name), else the end date; a lease without an end has its first day. */\nexport type RoomLeaseSpan = { start: string; end: string; leaves?: true; tenant?: string };\n",
+  ],
+  [
+    "          start_date: string;\n          end_date: string;\n        }>(\n          client,\n          `SELECT l.id::text, l.unit_id::text, l.target_room_id::text, l.target_unit_id::text,",
+    "          start_date: string;\n          end_date: string;\n          leaves: boolean;\n          tenant: string | null;\n        }>(\n          client,\n          `SELECT l.id::text, l.unit_id::text, l.target_room_id::text, l.target_unit_id::text,",
+  ],
+  [
+    "                  l.start_date::text AS start_date, coalesce(l.end_date, l.start_date)::text AS end_date\n",
+    "                  l.start_date::text AS start_date,\n                  CASE WHEN l.moved_out_on IS NULL THEN coalesce(l.end_date, l.start_date) ELSE greatest(l.start_date, l.moved_out_on) END::text AS end_date,\n                  l.moved_out_on IS NOT NULL AS leaves,\n                  CASE WHEN l.moved_out_on IS NOT NULL THEN (SELECT c.display_name FROM lease_parties lp JOIN contacts c ON c.org_id = lp.org_id AND c.id = lp.contact_id\n                    WHERE lp.org_id = l.org_id AND lp.lease_id = l.id AND lp.role = 'primary' ORDER BY lp.created_at, lp.id LIMIT 1) END AS tenant\n",
+  ],
+  [
+    ".map((lease) => ({ start: lease.start_date, end: lease.end_date })),",
+    ".map((lease) => ({ start: lease.start_date, end: lease.end_date, ...(lease.leaves ? { leaves: true as const, ...(lease.tenant ? { tenant: lease.tenant } : {}) } : {}) })),",
+  ],
+]);
+
 export const withQueriesEdits = (baseline: string) => [
   withB078QueriesEdits, withB124QueriesEdits, withB117QueriesEdits, withB079S0aQueriesEdits,
   withUx1207QueriesEdits, withCalc1bStatementQueriesEdits, withStatementVersionEdits,
-  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits, withFinishedRepairs, withRentRollOrder, withRentRollHome,
+  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits, withFinishedRepairs, withRentRollOrder, withRentRollHome, withRoomFreeAfterMoveOut,
 ].reduce((text, apply) => apply(text), baseline);
 
 export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [[

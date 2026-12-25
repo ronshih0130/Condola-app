@@ -6,6 +6,8 @@ import { getSession } from "@/server/session";
 import { EsignDenied, EsignUnavailable, esignAvailableFor, esignEnabled } from "@/server/esign/access";
 import { esignFlow } from "@/server/esign/flow";
 import { EsignSection } from "@/components/esign-section";
+import { SignerPage3 } from "@/components/esign-signer-v3";
+import type { Session } from "@/server/types";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +18,12 @@ export default async function OwnerEsignPage({ params }: { params: Promise<{ id:
   if (session.kind !== "owner") notFound();
   if (!(await esignAvailableFor(session))) notFound();
   const { id } = await params;
+  // OWN-39-AC3: 「你已完成簽署。」 stays after the last step, as for the tenant, and only for this person. The name is what
+  // the owner's shell already shows; an id would be new on this page.
+  return <SignerPage3 key={`${session.name}:${id}`}>{await leasePage(session, id)}</SignerPage3>;
+}
+
+async function leasePage(session: Session, id: string) {
   try {
     const paper = await SignerPaper3({ session, leaseId: id });
     const signing = await signerLeaseUI3(session, id);

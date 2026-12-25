@@ -1,6 +1,7 @@
 import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-custom-role-governance";
 import { createHash } from "node:crypto";
 import { tx } from "./db";
+import { leaseLastDaySql } from "./lease-last-day";
 import { can } from "./perms";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
@@ -35,7 +36,7 @@ export async function compareRenewal(s:Session,id:string,expected:string,input:R
  try{return await tx(s.userId,async c=>withEffectiveAuthority(c, s, "leases.edit", async () => {
    const src=await source(c,s,id);if(!src)return {state:"unavailable" as const};if(src.fingerprint!==expected)return {state:"stale" as const};
    const proposed=parseRenewalInput(input,src.terms);if(!proposed)return {state:"invalid" as const};
-   const conflict=await c.query(`SELECT EXISTS(SELECT 1 FROM public.leases l WHERE l.org_id=$1 AND l.unit_id=$2 AND l.status IN ('pending_signature','active') AND l.term && daterange($3::date,$4::date,'[]') AND (l.target_unit_id IS NOT NULL OR $5::uuid IS NOT NULL OR l.target_room_id=$6::uuid)) AS present`,[s.orgId,src.row.unit_id,proposed.startDate,proposed.endDate,src.row.target_unit_id,src.row.target_room_id]);
+   const conflict=await c.query(`SELECT EXISTS(SELECT 1 FROM public.leases l WHERE l.org_id=$1 AND l.unit_id=$2 AND l.status IN ('pending_signature','active') AND daterange(l.start_date, ${leaseLastDaySql("l")}, '[]') && daterange($3::date,$4::date,'[]') AND (l.target_unit_id IS NOT NULL OR $5::uuid IS NOT NULL OR l.target_room_id=$6::uuid)) AS present`,[s.orgId,src.row.unit_id,proposed.startDate,proposed.endDate,src.row.target_unit_id,src.row.target_room_id]);
    if(!await authorized(c,s))return {state:"unavailable" as const};
    const fresh=await source(c,s,id);if(!fresh || fresh.fingerprint!==expected)return {state:"stale" as const};
    return {state:"ready" as const,current:src.terms,proposed,diff:renewalDiff(src.terms,proposed),overlap:conflict.rows[0].present as boolean};

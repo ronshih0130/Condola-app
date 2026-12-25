@@ -159,7 +159,7 @@ test("R22-BELL-DOCCHECK tenant/owner real landing + read wiring resolves to step
 // Exercise the real onClick/form callbacks without a browser, using deterministic hook storage.
 function tree(patch: Partial<SignerView3>, record: string[], sign = actions.sign) {
   const hooks = { useEffect() {}, useState: (v: unknown) => [v, () => {}], useRef: (v: unknown) => ({ current: v }),
-    useTransition: () => [false, (fn: () => void) => fn()] };
+    useContext: () => () => {}, useTransition: () => [false, (fn: () => void) => fn()] };
   const c = component(hooks);
   return c.SignerV3({ view: { ...base, ...patch }, party: "t", actions: {
     email: async () => { record.push("email"); return { ok: true, leaseId: base.leaseId }; },
@@ -336,7 +336,8 @@ test("OWN-37-AC3 B1: globally completed/halted/expired signing opens lease files
       "@/server/esign/flow": { esignFlow: { list: async () => { throw new Error("legacy not expected for v3 files"); } } },
       "@/components/esign-section": {},
     });
-    const result = await page.default({ params: Promise.resolve({ id: base.leaseId }) });
+    // Spec-Change: OWN-39-AC3: the owner's page is held while they sign, so the lease files are one level further in.
+    const result = (await page.default({ params: Promise.resolve({ id: base.leaseId }) })).props.children;
     assert.equal(result.type, fileMarker); assert.deepEqual(result.props.lease, files);
   }
 });
@@ -358,7 +359,7 @@ test("TEN-60-AC3 B1: RT-LEASE persists and contains final download only for comp
       "../../first-period-summary": { FirstPeriodSummary: () => null },
       "../../pdf-download-button": { PdfDownloadButton: () => <p>existing lease PDF</p> },
     });
-    const shell = route.TenantLeaseV3Route({ session: { ...session, locale: "zh-TW" }, leaseId: base.leaseId });
+    const shell = route.TenantLeaseV3Route({ session: { ...session, locale: "zh-TW" }, leaseId: base.leaseId }).props.children;
     const result = await shell.props.children.type(shell.props.children.props);
     assert.equal(result.type, leaseMarker, JSON.stringify(patch));
     const after = renderToStaticMarkup(result.props.after);
@@ -437,7 +438,7 @@ test("TEN-60 S10: each actionable step heading is focusable and step change focu
   for (const patch of [{}, { status: "pending_identity", challenge: { issuedAt: "2026-11-24T00:00:00Z", expiresAt: "2026-11-24T00:10:00Z" } }, { status: "pending_review", documentCheckPending: true }, { status: "pending_review" }, { status: "pending_signature" }] as Partial<SignerView3>[]) {
     const effects: { run: () => void; deps: unknown[] }[] = [];
     const comp = component({ useEffect: (run: () => void, deps: unknown[]) => effects.push({ run, deps }),
-      useState: (v: unknown) => [v, () => {}], useRef: (v: unknown) => ({ current: v }), useTransition: () => [false, () => {}] });
+      useState: (v: unknown) => [v, () => {}], useRef: (v: unknown) => ({ current: v }), useContext: () => () => {}, useTransition: () => [false, () => {}] });
     const nodes = elements(comp.SignerV3({ view: { ...base, ...patch }, party: "t", actions }));
     const h1 = nodes.find(n => n.type === "h1")!;
     assert.ok(h1.props.children); assert.equal(h1.props.tabIndex, -1);
@@ -453,7 +454,7 @@ test("TEN-60-AC5: a successful resend immediately clears the previous identity f
     const slot = index++;
     if (!(slot in values)) values[slot] = initial;
     return [values[slot], (value: unknown) => { values[slot] = value; }];
-  }, useRef: (v: unknown) => ({ current: v }), useTransition: () => [false, () => {}] });
+  }, useRef: (v: unknown) => ({ current: v }), useContext: () => () => {}, useTransition: () => [false, () => {}] });
   const view = { ...base, status: "pending_identity", identityFailed: true,
     challenge: { issuedAt: "2026-11-24T00:00:00Z", expiresAt: "2026-11-24T00:10:00Z" } };
   const draw = () => { index = 0; return elements(comp.SignerV3({ view, party: "t", actions })); };
@@ -545,7 +546,7 @@ function interactive(patch: Partial<SignerView3>, overrides: Partial<SignerActio
     return [slots[i], (v: unknown) => { slots[i] = typeof v === "function" ? v(slots[i]) : v; }]; };
   const effects: (() => void)[] = [];
   const comp = component({ useState: hook, useRef: (v: unknown) => hook({ current: v })[0],
-    useEffect: (run: () => void) => effects.push(run), useTransition: () => [false, (run: () => void) => run()] });
+    useEffect: (run: () => void) => effects.push(run), useContext: () => () => {}, useTransition: () => [false, (run: () => void) => run()] });
   return { effects, draw: () => { index = 0; effects.length = 0; return elements(comp.SignerV3({ view: { ...base, ...patch }, party: "t", actions: { ...actions, ...overrides } })); } };
 }
 

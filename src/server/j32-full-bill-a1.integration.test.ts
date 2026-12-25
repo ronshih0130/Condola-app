@@ -613,10 +613,12 @@ test("A1 electricity ordering, eligibility, post-lease visibility and equivalent
     [["pending_confirmation", null], ["ready", "0"], ["ready", "123457"]]);
   assert.equal(part(row(p, ownerMeter), "electricity").reasonCode, "not_tenant_metered");
   assert.equal(part(row(p, mismatched), "electricity").reasonCode, "electricity_changed");
-  for (const f of [offerable, room]) assert.equal(row(p, f).reason, "electricity_after_lease_end");
-  for (const f of [whole, invoiced]) assert.equal(row(p, f).reason, "electricity_changed");
+  // Spec-Change: MGT-170-AC8 whatever 退租結算 lists says so here: a share that stays theirs once the next tenant is billed, and a period that
+  // staff enter by hand because the next lease starts in it. Before: both said that the electricity had changed, and nothing had.
+  for (const f of [offerable, room, invoiced, whole]) assert.equal(row(p, f).reason, "electricity_after_lease_end");
   assert.equal(row(p, old).reason, "deducted_from_deposit");
-  assert.equal(part(row(p, successor), "electricity").state, "deducted_from_deposit");
+  // Spec-Change: MGT-170-AC8 a deduction settles only the share of its own lease. Before: the next tenant's share counted as deducted.
+  assert.deepEqual([part(row(p, successor), "electricity").state, part(row(p, successor), "electricity").amountMinor], ["ready", "861"]);
   assert.equal(part(row(p, separate), "electricity").state, "ready");
   const subset = await h.db.query(`SELECT b.lease_id,
     convert_to(b.plan::text,'UTF8') = convert_to(app.j32_full_bill_plan($1,$2,$3,$4)::text,'UTF8') AS identical
@@ -634,7 +636,9 @@ test("A1 electricity ordering, eligibility, post-lease visibility and equivalent
     await h.db.query("ROLLBACK");
     throw error;
   }
-  assert.equal(part(row(await compare(MONTH, "admin", ORG_ID, { planIds: [] }), successor), "electricity").state, "ready");
+  const voided = await compare(MONTH, "admin", ORG_ID, { planIds: [] });
+  assert.equal(row(voided, old).reason, "electricity_after_lease_end");
+  assert.equal(part(row(voided, successor), "electricity").state, "ready");
 });
 
 test("A1 byte equivalence for late registration visibility and successor boundaries", async () => {
@@ -674,7 +678,8 @@ test("A1 byte equivalence for late registration visibility and successor boundar
     ["electricity", deducted.id, "deducted_from_deposit", "deducted_from_deposit"],
   ]);
   for (const f of [billedOnly, withdrawnOnly]) assert.ok(!p.rows?.some(r => r.leaseId === f.lease));
-  assert.equal(row(p, pending).reason, "electricity_changed");
+  // Spec-Change: MGT-170-AC8 a period that staff enter by hand, because the next lease starts in it, waits for 退租結算. Before: "electricity_changed".
+  assert.equal(row(p, pending).reason, "electricity_after_lease_end");
   for (const f of [earlier, later]) assert.equal(row(p, f).reason, "electricity_after_lease_end");
 });
 
