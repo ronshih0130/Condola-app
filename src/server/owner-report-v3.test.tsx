@@ -1289,6 +1289,13 @@ test("MGT-213-AC1: an older report's sum has the names of the headings; without 
   assert.deepEqual(pdf(false).slice(1), [[t("pdf_lines"), "更換水龍頭", "租金百分比 10%", "測試物件"]]);
 });
 
+test("a note of several lines keeps its words apart in the owner's PDF", () => {
+  const older = { ...row, opening: "0", rent: "0", other: "0", fee: "0", expenses: "200000", payouts: "0", closing: "-200000", calculationPolicy: null };
+  const labels = buildStatementPdf({ ...older, headings: true, orgId: "org", ownerName: "Owner", audience: "owner", periodStart: row.period_start, periodEnd: row.period_end, addresses: [],
+    lines: [{ lineType: "expense", description: "冷氣\r\n兩台", amount: "200000", date: "2026-10-20" }] }, "zh-TW", "gregorian", i18n.makeT("zh-TW")).blocks.flatMap(block => block.kind === "rows" ? block.rows.map(item => item.label) : []);
+  assert.ok(labels.some(label => label.startsWith("冷氣 兩台")), JSON.stringify(labels));
+});
+
 test("MGT-218-AC3: of a split cost the owner reads that it is their part, on the page and in the PDF, in their language; every other line keeps its words", () => {
   const older = { ...row, opening: "0", rent: "1500000", other: "0", fee: "0", expenses: "400000", payouts: "0", closing: "1100000", calculationPolicy: null };
   const stored = [{ line_type: "expense", description: "更換水龍頭", amount: "100000", date: "2026-10-20", ownerPart: true }, { line_type: "expense", description: "repair", amount: "100000", date: "2026-10-21", ownerPart: true },
