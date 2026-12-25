@@ -1470,7 +1470,7 @@ test("MGT-169 帳單預覽 layout + page: OFF, a failed lookup, or a refused rol
     const stub = () => null;
     const Layout = compile(read("src/app/m/layout.tsx"), {
       "@/i18n/lanes/brand-v3": { shellTodayTitle: () => "" }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("brand"); return true; } },
-      "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { loadQuickActions: async () => [] },
+      "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { loadQuickActions: async () => [] }, "@/server/staff-bell-v4": { staffBellV4: async () => false },
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => false },
       "next/headers": { headers: async () => ({ get: () => path }), cookies: async () => { calls.push("cookies"); return { get: () => undefined }; } },
       "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); }, redirect: (to: string) => { calls.push(`redirect:${to}`); throw new Error("NEXT_REDIRECT"); } },
@@ -2436,6 +2436,7 @@ async function runManagerLayout(source: string, path: string, session: Record<st
     ["@/components/v3/shell/manager-shell", { ManagerShellV3: () => null }],
     // B-074 R6-FAB: pure, from the session already admitted (no read).
     ["@/server/b074-quick-action-access", { loadQuickActions: async () => [] }],
+    ["@/server/staff-bell-v4", { staffBellV4: async () => false }],
     ["@/components/chrome", { Sidebar: () => null, TaskPanel: () => null }],
     ["@/components/b056-trial-banner", { TrialBanner: () => null }],
   ]);

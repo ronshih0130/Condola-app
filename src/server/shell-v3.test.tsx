@@ -38,6 +38,8 @@ function compile(source: string, mocks: Record<string, unknown>) {
     // B-074 R6-FAB: existing shell cases render no 「＋」 (the mount is covered in b074-quick-action-access.test.ts).
     if (name === "../m/quick-actions/host") return { QuickActionsHost: () => null };
     if (name === "@/server/b074-quick-action-access") return { loadQuickActions: async () => [] };
+    if (name === "@/server/staff-bell-v4") return { staffBellV4: async () => false };
+    if (name === "../../../i18n/lanes/notification-center") return requireHere("../i18n/lanes/notification-center");
 
     // Lauren 2d: a migrated gate page imports the real page wrapper, compiled with the same mocks.
     if (name === "@/server/page-flag-gate") return compile(readFileSync("src/server/page-flag-gate.ts", "utf8"), mocks);
