@@ -1,2 +1,2 @@
-tsx --test --test-force-exit
+node --import tsx --test --test-concurrency=1 --test-force-exit
 src/server/settlement-owner-questions.test.tsx
