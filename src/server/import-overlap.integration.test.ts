@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { inspect } from "node:util";
 import { buildStoredConsent } from "./consent";
 import { commitImportBatch, dryRunImport, previewImport } from "./import-batch";
 import { csvDocument, readSpreadsheet } from "../lib/spreadsheet";
@@ -250,4 +251,27 @@ test("a unit that someone adds while the import runs is used, not refused", asyn
     const saved = await saving;
     assert.deepEqual([named(saved.errors), saved.created.units, saved.created.leases], [[], 0, 1]);
   } finally { await h.close(c); }
+});
+
+test("checking a file saves nothing and writes none of it to the log (MGT-117-AC18)", async () => {
+  const at = await place("whole_unit", true), mark = randomUUID().slice(0, 8);
+  const file = { fileName: `${mark}.csv`, rows: [
+    row(at, { ownerName: `屋主${mark}`, ownerEmail: `owner-${mark}@example.test`, tenantName: `租客${mark}`, tenantEmail: `tenant-${mark}@example.test`, notes: `備註${mark}` }),
+    row(at, { line: 8, unitLabel: "", startDate: `不是日期${mark}`, tenantName: `租客乙${mark}` }),
+  ] };
+  const tables = (await h.db.query("SELECT format('%I.%I', schemaname, tablename) AS name FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema') ORDER BY 1")).rows.map(({ name }) => name as string);
+  assert.ok(tables.includes("public.contacts") && tables.includes("public.audit_log") && tables.includes("public.import_jobs"));
+  const state = async () => {
+    const all: Record<string, string> = {};
+    for (const name of tables) all[name] = (await one(`SELECT count(*) || ':' || coalesce(md5(string_agg(t::text, '|' ORDER BY t::text)), '') AS state FROM ${name} t`, [])).state;
+    return all;
+  };
+  const written: string[] = [], methods = ["log", "info", "warn", "error", "debug"] as const, kept = methods.map(name => console[name]);
+  const before = await state();
+  let issues: Awaited<ReturnType<typeof previewImport>>;
+  for (const name of methods) console[name] = (...args: unknown[]) => { written.push(inspect(args, { depth: 9 })); };
+  try { issues = await previewImport(admin, file); } finally { methods.forEach((name, i) => { console[name] = kept[i]; }); }
+  assert.ok(issues.some(issue => issue.line === 8 && issue.severity === "error"), "the second row is refused, so a refusal is covered too");
+  assert.deepEqual(await state(), before);
+  assert.equal(written.join("\n").includes(mark), false);
 });
