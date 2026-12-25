@@ -81,6 +81,37 @@ export const moneyMonthsSql = (org: string) => `SELECT date_trunc('month', i.per
   UNION SELECT date_trunc('month', t.effective_date)::date
     FROM public.ledger_transactions t WHERE t.org_id=${org} AND t.source_table='b014_owner_transfer_v1' AND t.kind IN ('owner_payout','reversal')`;
 
+/**
+ * The earliest of those months that is before `before` and not closed; null when there is none. A month is closed exactly when it is not after
+ * the latest closed one (monthClosedSql), so the open ones are the months after that, and a company that never closed a month starts at its first.
+ * Each source gives only its first day in that range: the list above read all of the company's bills and payments, each with its row security.
+ */
+const firstOpenMonthSql = (org: string, before: string) => `(SELECT date_trunc('month', min(m.day))::date
+  FROM (SELECT coalesce((date_trunc('month', max(mc.period_month)) + interval '1 month')::date, '-infinity'::date) AS day
+          FROM public.month_closes mc WHERE mc.org_id=${org}) since
+  CROSS JOIN LATERAL (
+    (SELECT i.period_start AS day FROM public.invoices i
+      WHERE i.org_id=${org} AND i.status NOT IN ('void','written_off') AND i.period_start >= since.day AND i.period_start < ${before}
+      ORDER BY i.period_start LIMIT 1)
+    UNION ALL (SELECT coalesce(e.report_month, e.incurred_on) FROM public.expenses e
+      WHERE e.org_id=${org} AND e.status NOT IN ('void','rejected')
+        AND coalesce(e.report_month, e.incurred_on) >= since.day AND coalesce(e.report_month, e.incurred_on) < ${before}
+      ORDER BY 1 LIMIT 1)
+    -- The day of a payment is its report month or else the day it was paid (paymentMonthDaySql): one index for each.
+    UNION ALL (SELECT p.paid_on FROM public.payments p
+      WHERE p.org_id=${org} AND p.status='confirmed' AND NOT p.is_deposit AND p.report_month IS NULL
+        AND p.paid_on >= since.day AND p.paid_on < ${before}
+      ORDER BY p.paid_on LIMIT 1)
+    UNION ALL (SELECT p.report_month FROM public.payments p
+      WHERE p.org_id=${org} AND p.status='confirmed' AND NOT p.is_deposit AND p.paid_on IS NOT NULL
+        AND p.report_month IS NOT NULL AND p.report_month >= since.day AND p.report_month < ${before}
+      ORDER BY p.report_month LIMIT 1)
+    UNION ALL (SELECT t.effective_date FROM public.ledger_transactions t
+      WHERE t.org_id=${org} AND t.source_table='b014_owner_transfer_v1' AND t.kind IN ('owner_payout','reversal')
+        AND t.effective_date >= since.day AND t.effective_date < ${before}
+      ORDER BY t.effective_date LIMIT 1)
+  ) m)`;
+
 // MGT-26. Use the same authenticated current document as the statement list.
 // An implicit first version has a NULL id. Pick its event only when still current.
 // MGT-197: the owners come from who had a property that month, like the report list (statementRoster). An owner
@@ -205,8 +236,7 @@ async function checksOn(client: Client, s: Session, month: string, leaseEnd = fa
                        WHERE org_id=o.id AND period_month >= $2::date)
                     AT TIME ZONE o.timezone, 'YYYY-MM-DD HH24:MI') AS "closedAt",
             ($2::date + interval '1 month')::date > (CURRENT_TIMESTAMP AT TIME ZONE o.timezone)::date AS "notEnded",
-            (SELECT to_char(min(m.period), 'YYYY-MM') FROM (${moneyMonthsSql("o.id")}) m
-              WHERE m.period < $2::date AND NOT ${monthClosedSql("o.id", "m.period")}) AS earlier
+            to_char(${firstOpenMonthSql("$1::uuid", "$2::date")}, 'YYYY-MM') AS earlier
        FROM public.organizations o WHERE o.id=$1`, period);
   const checks: CloseChecks = { bank: null, statements: null, changed: 0, expenses: null, reports: null, totals: null, closedAt, notEnded, earlier };
   if (closedAt !== null) return checks;
@@ -296,11 +326,11 @@ async function unbookedRepairs(client: Client, s: Session, month: string): Promi
 export const MONTH_TO_CLOSE_SQL_FOR_TEST = `WITH cal AS (
     SELECT date_trunc('month', (coalesce($2::timestamptz, CURRENT_TIMESTAMP) AT TIME ZONE o.timezone)::date)::date AS this_month
       FROM public.organizations o WHERE o.id=$1::uuid
-  ), money AS (SELECT m.period FROM (${moneyMonthsSql("$1::uuid")}) m, cal WHERE m.period < cal.this_month)
+  )
   SELECT to_char(coalesce(
-    (SELECT min(money.period) FROM money WHERE NOT ${monthClosedSql("$1::uuid", "money.period")}),
-    CASE WHEN EXISTS (SELECT 1 FROM money)
-           OR EXISTS (SELECT 1 FROM public.month_closes mc WHERE mc.org_id=$1::uuid AND mc.period_month < cal.this_month)
+    ${firstOpenMonthSql("$1::uuid", "cal.this_month")},
+    CASE WHEN EXISTS (SELECT 1 FROM public.month_closes mc WHERE mc.org_id=$1::uuid AND mc.period_month < cal.this_month)
+           OR EXISTS (SELECT 1 FROM (${moneyMonthsSql("$1::uuid")}) m WHERE m.period < cal.this_month)
       THEN cal.this_month - interval '1 month' END), 'YYYY-MM') AS month
   FROM cal`;
 export async function monthToClose(session: Session, now?: Date, transaction: typeof tx = tx): Promise<string | null> {
