@@ -211,15 +211,19 @@ test("random companies: the same sums to the cent, rows, order and reports as be
   // Every row of the random companies: written as lists, one statement for each table.
   const rows = async (table: string, columns: string, list: unknown[]) => { if (list.length) await q(`INSERT INTO ${table}(${columns}) SELECT ${columns} FROM jsonb_populate_recordset(NULL::${table},$1::jsonb)`, [JSON.stringify(list)]); };
   // The old statements are slow, so there are few companies, and what is rare is placed on purpose: every kind of lease, each time zone,
-  // an archived property, bills in two currencies and the four moments around midnight. MONEY_MONTH_COMPANIES=24 compares as many as at first.
-  const COMPANIES = Number(process.env.MONEY_MONTH_COMPANIES ?? 5), ZONES = ["Asia/Taipei", "Pacific/Honolulu", "Pacific/Kiritimati"], perCompany: string[] = [];
+  // an archived property, bills in two currencies, a lease and its home in properties where the date differs, and the four moments around
+  // midnight. MONEY_MONTH_COMPANIES=24 compares as many as at first.
+  const COMPANIES = Number(process.env.MONEY_MONTH_COMPANIES ?? 4), ZONES = ["Asia/Taipei", "Pacific/Honolulu", "Pacific/Kiritimati"], perCompany: string[] = [];
   for (let round = 0; round < COMPANIES; round++) {
     const began = performance.now(), toldBefore = [...told.values()].reduce((a, b) => a + b, 0);
     const org = randomUUID(), other = randomUUID(), about = `round ${round}, MONEY_MONTH_SEED=${seed}`;
+    // Before and after midnight in Taipei, where Honolulu is a day behind and Kiritimati a day ahead.
+    const at = ["2026-12-09T15:59:59.999Z", "2026-12-09T16:00:00.000Z", "2026-12-10T09:59:00.000Z", "2026-12-10T10:00:00.000Z"][round % 4];
+    const day = (p: { timezone: string }) => new Date(at).toLocaleDateString("en-CA", { timeZone: p.timezone });
     await plain(async () => {
       for (const org_id of [org, other]) {
-        const properties = [0, 1, 2].map((n) => ({ id: randomUUID(), org_id, name: `Synthetic ${n}`, country_code: "TW", currency: "TWD", timezone: ZONES[(n + round) % 3], archived_at: (n !== 2 || round % 2 === 0) && pick(8) ? null : "2026-06-01" }));
-        const units = properties.flatMap((p) => ["A", "B"].map((label) => ({ id: randomUUID(), org_id, property_id: p.id, label, rental_mode: one(["whole_unit", "by_room"]) })));
+        const properties = [0, 1, 2].map((n) => ({ id: randomUUID(), org_id, name: `Synthetic ${n}`, country_code: "TW", currency: "TWD", timezone: ZONES[(n + round) % 3], archived_at: n === 0 || (n === 1 || round % 2 === 0) && pick(8) ? null : "2026-06-01" }));
+        const units = properties.flatMap((p, n) => ["A", "B"].map((label) => ({ id: randomUUID(), org_id, property_id: p.id, label, rental_mode: n ? one(["whole_unit", "by_room"]) : "whole_unit" })));
         const rooms = units.flatMap((u) => ["1", "2"].slice(pick(3)).map((label) => ({ id: randomUUID(), org_id, unit_id: u.id, label, archived_at: pick(3) ? null : "2026-06-01" })));
         // One lease after the other for each home or room; only two of them can be running or waiting for a signature at once.
         const leases = [...units.map((u) => ({ u, room: null as string | null })), ...rooms.map((r) => ({ u: units.find((u) => u.id === r.unit_id)!, room: r.id as string | null }))].flatMap(({ u, room }, k) => [0, 1].map((n) => {
@@ -227,13 +231,18 @@ test("random companies: the same sums to the cent, rows, order and reports as be
           return { id: randomUUID(), org_id, property_id: pick(8) ? u.property_id : one(properties).id, unit_id: u.id, target_unit_id: room ? null : u.id, target_room_id: room, status, esign_status: "imported", start_date: n ? "2026-10-01" : "2026-01-01", end_date: n ? null : "2026-09-30",
             terminated_on: status === "terminated" ? left : null, moved_out_on: status === "terminated" ? null : left, currency: pick(5) ? "TWD" : "USD", rent_amount_minor: 0 };
         }));
+        // The running leases of the first two homes. The first belongs to a property where it is another day: its bills are due on the earlier of both.
+        const away = leases[1], both = leases[3], elsewhere = properties.find((p) => day(p) !== day(properties[0]))!; away.status = both.status = "active"; away.property_id = elsewhere.id;
+        const dueAway = [day(properties[0]), day(elsewhere)].sort()[0];
         const contacts = leases.flatMap((l) => ["primary", "co_tenant"].slice(pick(3)).map((role) => ({ id: randomUUID(), org_id, display_name: `Synthetic ${randomUUID()}`, is_tenant: true, lease_id: l.id, role })));
         // Every other company has months with bills in two currencies, which makes the page unavailable; the others have none.
         const two = round % 2 === 1;
-        const invoices = leases.flatMap((l, k) => Array.from({ length: 3 + pick(6) }, (_, n) => {
+        const invoices = leases.flatMap((l) => Array.from({ length: l === away ? 2 : l === both && two ? 6 : 3 + pick(6) }, (_, n) => {
           const status = one(["open", "open", "open", "partially_paid", "paid", "paid", "draft", "void", "written_off"]), total_minor = one([1200000, 1200000, 85000, 33333, 1, 0, "9007199254740993"]), start = one(["2026-10-01", "2026-10-31", "2026-11-01", "2026-11-15", "2026-11-30", "2026-12-01", "2026-12-01", "2026-12-15", "2026-12-31", "2027-01-01", "2027-01-31", null]);
-          return { id: randomUUID(), org_id, property_id: l.property_id, lease_id: l.id, invoice_number: randomUUID(), currency: two && (n === 0 && k % 3 === 0 || !pick(12)) ? (l.currency === "TWD" ? "USD" : "TWD") : l.currency, issue_date: "2026-10-01", due_date: one(["2026-11-05", "2026-12-01", "2026-12-09", "2026-12-10", "2026-12-10", "2026-12-11", "2027-01-05"]), period_start: start, status,
-            total_minor, paid_minor: status === "paid" ? total_minor : status === "partially_paid" || !pick(6) ? 1 : 0, source: one(["recurring", "recurring", "utility", "one_off"]), einvoice_status: pick(8) ? "not_applicable" : one(["issued", "allowance_issued", "voided"]), void_reason: status === "void" ? "Synthetic" : null, created_at: "2026-10-01", updated_at: `2026-12-0${1 + pick(9)}` };
+          return { id: randomUUID(), org_id, property_id: l.property_id, lease_id: l.id, invoice_number: randomUUID(), currency: two && !pick(12) ? (l.currency === "TWD" ? "USD" : "TWD") : l.currency, issue_date: "2026-10-01", due_date: one(["2026-11-05", "2026-12-01", "2026-12-09", "2026-12-10", "2026-12-10", "2026-12-11", "2027-01-05"]), period_start: start, status,
+            total_minor, paid_minor: status === "paid" ? total_minor : status === "partially_paid" || !pick(6) ? 1 : 0, source: one(["recurring", "recurring", "utility", "one_off"]), einvoice_status: pick(8) ? "not_applicable" : one(["issued", "allowance_issued", "voided"]), void_reason: status === "void" ? "Synthetic" : null, created_at: "2026-10-01", updated_at: `2026-12-0${1 + pick(9)}`,
+            ...(l === away ? { status: "open", total_minor: 1200000, paid_minor: 0, void_reason: null, currency: l.currency, period_start: ["2026-11-01", "2026-12-01"][n], due_date: dueAway } : {}),
+            ...(l === both && two ? { status: "open", total_minor: 85000, paid_minor: 0, void_reason: null, currency: ["TWD", "USD"][n % 2], period_start: ["2026-10-01", "2026-12-01", "2027-01-01"][n >> 1] } : {}) };
         }));
         const lines = invoices.flatMap((i) => Array.from({ length: pick(3) }, (_, n) => ({ id: randomUUID(), org_id, invoice_id: i.id, line_no: n + 1, charge_type: one(["rent", "rent", "utility", "add_on", "credit"]), description: "Synthetic", quantity: 1, unit_amount_minor: 1, amount_minor: 1 })));
         const payments = leases.flatMap((l) => Array.from({ length: 2 + pick(5) }, () => {
@@ -257,8 +266,6 @@ test("random companies: the same sums to the cent, rows, order and reports as be
       }
     });
     for (const table of TABLES) await q(`ANALYZE ${table}`);
-    // Before and after midnight in Taipei, where Honolulu is a day behind and Kiritimati a day ahead.
-    const at = ["2026-12-09T15:59:59.999Z", "2026-12-09T16:00:00.000Z", "2026-12-10T09:59:00.000Z", "2026-12-10T10:00:00.000Z"][round % 4];
     await staff(org, async (client) => {
       await client.query("SET LOCAL statement_timeout = '30s'");
       const ask = async (sql: string, values: unknown[]) => (await client.query(sql, values)).rows as Record<string, unknown>[];
