@@ -1,6 +1,7 @@
 import * as fontkitModule from "@pdf-lib/fontkit";
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 import type { PdfDocument } from "@/lib/pdf-document";
+import { embedChineseFont } from "./pdf-font";
 
 const PAGE_W = 595.28;
 const PAGE_H = 841.89;
@@ -49,9 +50,9 @@ export async function renderPdf(doc: PdfDocument, fontBytes: Uint8Array): Promis
   pdf.registerFontkit(fontkit);
   const source = fontkit.create(fontBytes);
   // fontkit's subsetter drops CJK outlines, so poppler and some phone viewers
-  // paint blank glyphs while ToUnicode still extracts. Embed the face whole:
-  // CIDToGIDMap stays Identity and glyph ids match the font program.
-  const cjk = await pdf.embedFont(fontBytes, { subset: false });
+  // paint blank glyphs while ToUnicode still extracts. Only the outlines nobody
+  // draws are emptied: CIDToGIDMap stays Identity and glyph ids match the font program.
+  const cjk = await embedChineseFont(pdf, fontBytes);
   const latin = await pdf.embedFont(StandardFonts.Helvetica);
   const latinOk = new Map<string, boolean>();
 

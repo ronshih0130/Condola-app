@@ -223,11 +223,15 @@ test("direct review submission requires complete, signer/version/digest-bound de
         lockPhase = 4;
         return { rows: [{ id }], rowCount: 1 };
       }
-      if (sql.startsWith("SELECT state,pdf_bytes,final_pdf_bytes")) {
+      if (sql.startsWith("SELECT state,final_pdf_bytes IS NOT NULL AS finished")) {
         return { rows: [{
           state: { documentDigest: stateDigest, signers: [{ id: signer.userId, role: "tenant", status: "pending_review" }] },
-          pdf_bytes: bytes, final_pdf_bytes: null,
+          finished: false,
         }], rowCount: 1 };
+      }
+      if (sql.startsWith("SELECT pdf_bytes AS file")) {
+        assert.ok(lockPhase === 0 && authorizedLoads > 0, "a file is read after admission only"); assert.deepEqual(params, [id, id]);
+        return { rows: [{ file: bytes }], rowCount: 1 };
       }
       if (sql.startsWith("SELECT 1 FROM org_members")) return { rows: [], rowCount: 0 };
       if (sql.includes("INSERT INTO esign_audit_events")) {

@@ -55,6 +55,20 @@ test('1124b #320 Split by duty: static role views retain reads and published ref
   assert.match(render({...correcting,canEditTerms:true}),/>取消更正<\/button>/);
  }finally{runtime.React=previous;}
 });
+test('MGT-168-AC13: while a deduction is written, the form says who reads its text and files; where it is only read, nothing is added',()=>{
+ const runtime=globalThis as typeof globalThis & {React?:typeof React};const previous=runtime.React;runtime.React=React;
+ try{
+  const render=(view:R3moView)=>renderToStaticMarkup(<SettlementEditor leaseId={id} address="信義路 2 樓" tenant="林小美" owner="張先生" initial={{state:'ready',view}}/>);
+  const evidence=[{evidenceId:id,fileName:'proof.pdf',mime:'application/pdf',kind:'settlement_upload'}];
+  // Only an electricity deduction has its own text.
+  const draft:R3moView={...fixture,lines:[{...fixture.lines[0],sourceElectricityRegistrationId:id,evidence,evidenceCount:1}]};
+  const form=render(draft);
+  assert.match(form,/<label>說明（租客和屋主看得到）<input/);assert.match(form,/<span>佐證（租客和屋主看得到）<\/span>/);
+  for(const view of [{...draft,draftVersion:null,sentVersion:1},{...draft,canEditTerms:false,canPickHandover:false}]){
+   const read=render(view);assert.match(read,/<span>佐證<\/span>/);assert.doesNotMatch(read,/租客和屋主看得到/);
+  }
+ }finally{runtime.React=previous;}
+});
 test('1124b #320 Split by duty: no settlement renders existing no-permission message for accountant',()=>{
  const runtime=globalThis as typeof globalThis & {React?:typeof React};const previous=runtime.React;runtime.React=React;
  try{

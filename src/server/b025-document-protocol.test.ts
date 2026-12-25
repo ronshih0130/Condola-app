@@ -211,7 +211,7 @@ test("J5.11 paid receipt issue and download fit the PostgreSQL message limit", a
   assert.equal(download.status, 200);
   const { pdf, reads, inserts, verified } = db.stats();
   assert.equal(inserts, 1);
-  assert.ok(pdf.length > 3_000_000 && pdf.subarray(0, 5).toString() === "%PDF-");
+  assert.ok(pdf.length > cap && pdf.length > 5 * BYTEA_CHUNK && pdf.subarray(0, 5).toString() === "%PDF-");
   assert.equal(digest(Buffer.from(await download.arrayBuffer())), stored.sha256);
   db.checkSizes();
   assert.equal(reads, Math.ceil(pdf.length / BYTEA_CHUNK));

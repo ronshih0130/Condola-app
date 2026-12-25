@@ -1,5 +1,7 @@
 // The tenant and Today parity tests still pin every byte outside the 12/12 vendor display changes.
 const queryEdits = [
+  // A repair's history shows the company's day, not the day in UTC (CoS 2026-12-25).
+  ["(c.created_at AT TIME ZONE coalesce((SELECT o.timezone FROM organizations o WHERE o.id = c.org_id), 'Asia/Taipei'))::text AS at, coalesce(p.display_name", "c.created_at::text AS at, coalesce(p.display_name", 1],
   // MGT-218-AC5: the staff repair page also gets the repair's booked expense. Nobody else does.
   ["import { latePaymentOwnerSql, ownedInMonthSql, reportStartSql } from \"./payment-report-month\";\n", "import { latePaymentOwnerSql, ownedInMonthSql } from \"./payment-report-month\";\n", 1],
   ["const REPAIR_EXPENSE_COLUMNS = `, e.bill_to::text AS expense_payer, e.amount_minor::text AS expense_amount,\n              e.incurred_on::text AS expense_day, e.report_month::text AS expense_month,\n              CASE WHEN e.report_month IS NOT NULL THEN ${reportStartSql(\"e.org_id\", \"e.property_id\", \"e.currency\", \"e.incurred_on\")} END AS expense_start`;\n\n", "", 1],

@@ -852,7 +852,8 @@ let marks: import("./statement-corrections").ReportMarks = { settle: [], open: {
 const nothingLeft: leftRules.MonthLeft = [{ statementId: row.id, ownerId: "o", currency: "TWD", left: "0" }];
 let monthLeft: leftRules.MonthLeft | "unreadable" = nothingLeft, reportLeft: leftRules.StoredReport | null | "unreadable" = null;
 const leftMocks = { "@/i18n/lanes/brand-v3-left-over": leftWords, "@/components/v3/m/left-over-note": leftNoteView, "@/server/report-left-over-rules": leftRules,
-  "@/server/report-left-over": { readMonthLeft: async () => monthLeft, readReportLeft: async () => reportLeft } };
+  "@/server/report-left-over": { readMonthLeft: async () => monthLeft, readReportLeft: async () => reportLeft },
+  "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/staff-report": {} }; // 4.0 has its own test
 const listMocks = {
   ...leftMocks, "@/server/perms": { can: () => true },
   "@/i18n/lanes/brand-v3-taipower": taipowerWords, "@/i18n/lanes/brand-v3-expense-correct-staff": correctStaff,

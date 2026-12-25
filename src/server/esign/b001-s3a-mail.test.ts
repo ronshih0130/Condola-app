@@ -154,9 +154,12 @@ test('single approved source renders escaped HTML and refuses missing legal/CTA 
   assert.throws(() => renderMail3('code', { code: '123456', minutes: '10' }));
 });
 
-test('mail defaults OFF in every Worker config and has no v3 legacy copy fallback', () => {
+test('signing mail is OFF by default, ON in staging and production, and has no v3 legacy copy fallback', () => {
   const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8').replace(/^\s*\/\/.*$/gm, ''));
-  for (const vars of [config.vars, config.env.production.vars]) { assert.equal(vars.ESIGN_V3_MAIL_ENABLED, 'false'); assert.notEqual(vars.ESIGN_ENABLED, 'true'); }
+  assert.equal(config.vars.ESIGN_V3_MAIL_ENABLED, 'false'); assert.notEqual(config.vars.ESIGN_ENABLED, 'true');
+  // Production signs online from the first partner on. The company setting still decides, and a deploy without the code key is refused.
+  for (const name of ['ESIGN_ENABLED', 'ESIGN_V3_MAIL_ENABLED', 'PAPER_CONTRACT_V3_ENABLED', 'MOVE_OUT_NOTICE_ENABLED']) assert.equal(config.env.production.vars[name], 'true', name);
+  assert.ok(config.env.production.secrets.required.includes('ESIGN_EMAIL_SECRET'));
   assert.equal(config.env.staging.vars.ESIGN_V3_MAIL_ENABLED, 'true');
   assert.equal(config.env.staging.vars.ESIGN_ENABLED, 'true');
   const workerTest = JSON.parse(readFileSync('src/server/esign/wrangler.test.jsonc', 'utf8'));

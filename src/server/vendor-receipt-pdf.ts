@@ -138,11 +138,14 @@ export async function renderVendorReceiptPdf(
   }
   const model = buildVendorReceiptPdf(input);
   const pdf = await PDFDocument.create();
+  // These two only measure. Their document is never saved, so the finished file
+  // holds just the fonts its pages are drawn with (renderPdf embeds those).
+  const ruler = await PDFDocument.create();
   type Fontkit = Parameters<PDFDocument["registerFontkit"]>[0];
   const fontkit = fontkitModule as unknown as Fontkit & { default?: Fontkit };
-  pdf.registerFontkit(fontkit.default ?? fontkit);
-  const cjk = await pdf.embedFont(fontBytes, { subset: false });
-  const latin = await pdf.embedFont(StandardFonts.Helvetica);
+  ruler.registerFontkit(fontkit.default ?? fontkit);
+  const cjk = await ruler.embedFont(fontBytes, { subset: false });
+  const latin = await ruler.embedFont(StandardFonts.Helvetica);
 
   // Measure conservatively using both faces: renderPdf selects its face per
   // glyph. Keeping a small width margin also avoids floating-point rewrapping.
