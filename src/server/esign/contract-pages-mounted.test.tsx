@@ -40,7 +40,7 @@ const source = `
 
 const LINE = "第一條　出租人將房屋出租給承租人居住使用，承租人應於每月五日前支付租金給出租人。";
 const FONT = "public/fonts/DroidSansFallback-subset.ttf";
-/** A page as the app itself writes a contract: 12 points, the whole font in the file (a reduced one loses characters). */
+/** A page as the app itself writes a contract: 12 points, with the font as the app embeds it: only the outlines it draws. */
 const contract = async () => PDFDocument.load((await generateContractPdf(Array(34).fill(LINE).join("\n"), readFileSync(FONT))).bytes);
 /** The same words in white. */
 async function whiteWords() {

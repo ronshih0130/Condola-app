@@ -1,9 +1,13 @@
 import { visitWhen } from "../server/b088-visit-rules";
 import type { EsignFlowV3 } from "../server/esign/v3";
+import type { Signer, Version } from "../server/esign/rules";
 export type SignerView3 = Awaited<ReturnType<EsignFlowV3["signerView"]>>;
 export type SignerState3 = "photos" | "wait-for-id" | "consent" | "identity" | "method-unavailable" | "document" | "review" | "signature" | "done" | "complete" | "halted" | "expired" | "voided";
+/** What decides the step. The server asks with it too, before it counts the pages for the reading step. */
+type SignerFacts3 = Pick<Signer, "status"> & { versionStatus: Version["status"]; halted: NonNullable<Version["halted"]> | null; expired: boolean;
+  needsIdPhotos?: boolean; waitingForId?: boolean; identityMethods: readonly string[]; documentCheckPending: boolean };
 /** Persisted state wins over all URL hints (TEN-60-AC2/7; R22-BELL-DOCCHECK). */
-export function signerState3(view: SignerView3): SignerState3 {
+export function signerState3(view: SignerFacts3): SignerState3 {
   if (view.versionStatus === "voided") return "voided";
   if (view.versionStatus === "completed" || view.versionStatus === "superseded") return "complete";
   if (view.expired) return "expired";
