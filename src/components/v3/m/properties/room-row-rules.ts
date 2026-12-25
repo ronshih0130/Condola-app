@@ -41,6 +41,14 @@ export function mgt172RoomPerson(row: Pick<Mgt172Room, "invite" | "personName" |
   return row.leaseId && day ? `${name}${locale === "zh-TW" ? "・" : " · "}${day}` : name;
 }
 
+/** The way to the lease of a tenant who has left, in both looks: 「{租客}・{date} 已搬出」. Name, day and lease belong together, to the lease in `owed` if there is one. */
+export function formerLease(row: Pick<Mgt172Room, "tenantLeft" | "leftOn" | "personName" | "leaseId" | "owed">, locale: Locale) {
+  const id = row.owed?.leaseId ?? row.leaseId;
+  if (!row.tenantLeft || !row.leftOn || !id) return undefined;
+  const day = leaseEndCopy(locale).movedOut.replace("{date}", listDate(row.leftOn, row.leftOn, true));
+  return { label: row.personName ? `${row.personName}${locale === "zh-TW" ? "・" : " · "}${day}` : day, href: `/m/leases/${encodeURIComponent(id)}` };
+}
+
 /** MGT-172 rent-roll colours: 已繳 ok, 已回報・待確認 warn, 逾期未繳 danger, 未到期 and 待繳 info. */
 export function mgt172RentTone(status: NonNullable<Mgt172Room["rent"]>["status"] | undefined) {
   return !status || status === "stopped" ? undefined : status === "paid" ? "ok" : status === "reported" ? "warn" : status === "overdue" ? "danger" : "info";

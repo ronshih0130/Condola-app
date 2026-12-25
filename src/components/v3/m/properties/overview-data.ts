@@ -25,8 +25,8 @@ type OverviewReaders = Omit<typeof readers,"readInviteFailureTurns"> & {
 export function failuresByRoom(failures:Awaited<ReturnType<OverviewReaders["readInviteFailureTurns"]>>|null,rows:PropertyReady["rows"],roomRows:Mgt172Rooms) {
   if(failures?.state!=="ready") return [];
   return failures.rows.flatMap(failure=>{
-    const room=roomRows.rows.find(row=>failure.leaseId ? row.leaseId===failure.leaseId
-      : !row.leaseId && row.invite?.state==="pending" && row.invite.inviteId===failure.invitationId);
+    const room=roomRows.rows.find(row=>failure.leaseId ? row.leaseId===failure.leaseId && !row.tenantLeft
+      : (row.tenantLeft || !row.leaseId) && row.invite?.state==="pending" && row.invite.inviteId===failure.invitationId);
     return room && rows.some(row=>row.id===room.id) ? [{failure,roomId:room.id}] : [];
   }).sort((a,b)=>a.failure.failedAt.localeCompare(b.failure.failedAt)
     || rows.findIndex(row=>row.id===a.roomId)-rows.findIndex(row=>row.id===b.roomId));

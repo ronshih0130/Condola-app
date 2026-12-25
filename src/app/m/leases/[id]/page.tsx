@@ -224,7 +224,7 @@ export default async function LeasePage({
                 <tr>
                   <td>{t("i_status")}</td>
                   <td>
-                    <span className={`chip ${statusClass(lease.ended ? "ended" : lease.status)}`}>{t(statusKey(lease.ended ? "ended" : lease.status))}</span>
+                    <span className={`chip ${statusClass(lease.status)}`}>{t(statusKey(lease.status))}</span>
                     {lease.esign === "imported" ? (
                       <span className="chip" data-testid="lease-imported" style={{ marginLeft: 8 }}>
                         {t("i_esign_imported")}

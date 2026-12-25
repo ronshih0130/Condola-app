@@ -80,7 +80,8 @@ const FREE_ROOM_INVITES_SQL = `SELECT q.* FROM (${ROOM_INVITE_STATE_SQL}) q WHER
  * Return no raw addresses, phone, login identifiers or secret. */
 export async function readRoomInviteState(session: Session, targetId: string, includeJoinedAt = false): Promise<RoomInviteRow[] | null> {
   if (typeof targetId !== "string") return null;
-  return readInvites(session, FREE_ROOM_INVITES_SQL, targetId, includeJoinedAt).then(rows => rows && rows.map(row => row.invite));
+  const rows = await readInvites(session, FREE_ROOM_INVITES_SQL, targetId, includeJoinedAt);
+  return rows && rows.map(row => row.invite);
 }
 /** The same for rooms whose tenant has left: by room, never whoever lived there before. */
 export async function readLeftRoomInvites(session: Session, targetIds: string[], includeJoinedAt = false): Promise<Map<string, RoomInviteRow[]> | null> {

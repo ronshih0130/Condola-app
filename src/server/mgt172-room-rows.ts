@@ -65,9 +65,9 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
   if (money) {
     try {
       moneyRows = await rentRoll(session,data.id);
-      const formerIds = [...formerByRoom.values()].map(former=>former.leaseId);
-      const leaseIds = [...new Set([...moneyRows.flatMap(row=>row.lease_id ? [row.lease_id] : []),...formerIds])];
-      // lease_end_invoices adds ended leases to 收款. Here a payment reported before the nightly job keeps its word after it, whatever the switch says.
+      const formerIds = Array.from(formerByRoom.values(),former=>former.leaseId);
+      const leaseIds = Array.from(new Set([...moneyRows.flatMap(row=>row.lease_id ? [row.lease_id] : []),...formerIds]));
+      // lease_end_invoices adds ended leases to the rent page. Here a payment reported before the nightly job keeps its word after it, whatever the switch says.
       const withEnded = <D extends object>(deps: D | undefined) => formerIds.length ? {...deps,leaseEnd:async()=>true} : deps;
       // The same 3.0 rent page reader, including its month correction and report visibility, asked for this home's leases only.
       const page = await readMoneyPage(session, {}, {bills:(s,input,deps)=>moneyMonthBills(s,{...input,leaseIds},withEnded(deps)),
@@ -98,7 +98,7 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
     const invite=people?.length===1 ? people[0] : undefined;
     const inviteAvailable = people?.length===0;
     const former=money ? formerByRoom.get(row.id) : undefined, left=row.tenantLeft || !!former;
-    const lease=manage && leaseId && !left ? await brandLeasePanel(session,leaseId) : null;
+    const lease=manage && leaseId && !former ? await brandLeasePanel(session,leaseId) : null, leftOn=left && manage ? former ? former.day : row.leftOn : undefined;
     // Drafts are not in the rent-roll population. Its monthly amount comes
     // from the existing lease reader, only after the same admitted money read.
     const draft=money && leaseId && row.leaseStatus==="draft" && !roll?.rent ? await leaseDetail(session,leaseId) : null;
@@ -107,7 +107,7 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
     const tenantHref = left ? mgt172TenantHref(null,null,invite,tenantPageReady) : mgt172TenantHref(leaseId,lease,invite,tenantPageReady);
     const billLease=former?.leaseId ?? leaseId, month = billLease && (former || row.leaseStatus==="active") ? statuses.get(billLease) ?? null : null;
     return {id:row.id,label:row.label || row.unitLabel,place:roomPlace(data.name,row.unitLabel,row.label),
-      ...(left ? {leaseId:null,leaseStatus:null,tenantLeft:true as const} : {leaseId,leaseStatus:row.leaseStatus,...(leaseId && row.endDate ? {endDate:row.endDate} : {}),
+      leaseId,...(left ? {leaseStatus:null,tenantLeft:true as const,...(leftOn ? {leftOn} : {})} : {leaseStatus:row.leaseStatus,...(leaseId && row.endDate ? {endDate:row.endDate} : {}),
         ...(leaseId && row.startsOn ? {startsOn:row.startsOn} : {}),...(leaseId && row.leavesOn ? {leavesOn:row.leavesOn} : {})}),
       ...(former ? {owed:{leaseId:former.leaseId,amount:former.amount,currency:detail.property.currency,...(former.late ? {late:former.late} : {})}} : {}),callingCode:country?.callingCode,tenantHref,
       personName:former ? former.tenant ?? undefined : lease?.state==="ready" ? lease.tenant : undefined,invite,inviteAvailable,

@@ -718,11 +718,9 @@ export async function leaseDetail(session: Session, id: string) {
       first_period_basis: unknown;
       rent_frequency: string;
       archiveState: "active" | "archived" | "inherited";
-      ended: boolean;
     }>(
       client,
       `SELECT l.id::text, l.status::text, l.esign_status::text AS esign, l.currency,
-              l.status = 'active' AND app.b124_lease_ended(l.status::text, l.terminated_on, l.moved_out_on, (now() AT TIME ZONE p.timezone)::date) AS ended,
               l.rent_amount_minor::text AS rent, l.deposit_amount_minor::text AS deposit, l.due_day,
               l.deposit_months::text AS deposit_months, l.deposit_override_reason,
               l.updated_at::text AS updated_at, l.signed_at::text AS signed_at,

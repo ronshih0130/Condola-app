@@ -35,10 +35,12 @@ export function propertyTargetsSql(org: string, property: string) {
  WHERE u.org_id=${org} AND u.property_id=${property} AND u.rental_mode = 'whole_unit' AND u.archived_at IS NULL`;
 }
 
-/** What a room's row says of its lease, in one read. "startsOn": it hasn't started (MGT-202-AC5c). "leavesOn": the recorded move-out day is today or later (AC5b). */
+/** What a room's row says of its lease, in one read. "startsOn": it hasn't started (MGT-202-AC5c). "leavesOn": the recorded move-out day is today or later (AC5b).
+ * "leftOn": the tenant has left and no other lease follows (MGT-231). */
 const LEASE_ROW_SQL = `l.id::text AS "leaseId",l.status::text AS "leaseStatus",l.start_date::text AS "startDate",l.end_date::text AS "endDate",l.renewal_status::text AS "renewalStatus",o.turn,
  CASE WHEN NOT (${STARTED_SQL}) THEN l.start_date::text END AS "startsOn",
- CASE WHEN l.status='active' AND l.moved_out_on IS NOT NULL AND o.turn<>3 THEN l.moved_out_on::text END AS "leavesOn"`;
+ CASE WHEN l.status='active' AND l.moved_out_on IS NOT NULL AND o.turn<>3 THEN l.moved_out_on::text END AS "leavesOn",
+ CASE WHEN o.turn=3 THEN coalesce(l.moved_out_on,l.terminated_on)::text END AS "leftOn"`;
 
 /** What is still to be collected on lease `lease`: `amount` is all of its open bills, 「已退租・待收」; `late` is the due day of the oldest one if that is
  * before `today`, the property's own day. null when nothing is owed. For those who may see bills only. */
@@ -52,7 +54,7 @@ const leaseOwedSql = (org: string, lease: string, today: string) => `(SELECT CAS
 
 /** The former lease of target `t` whose bills are still to be collected (MGT-231); null when there is none. It stands beside propertyLeaseStatusSql,
  * for rooms where nobody lives or comes next, and reads the same before and after the nightly job (expire_formed_leases) that sets a lease to
- * `ended`. Of several the latest that still owes: 收款 gives each of them its own row, and a room has place for one. day: as in 收款, the move-out,
+ * `ended`. Of several the latest that still owes: the rent page gives each of them its own row, and a room has place for one. day: as there, the move-out,
  * else the day it was terminated or its last day. who: an SQL condition for the tenant's name. */
 export type FormerOwed = LeaseOwed & { leaseId: string; day: string | null; rent: string | null; tenant: string | null };
 // The leases are looked up by the room's own number, or the whole home's, and then each one's bills by the lease's.

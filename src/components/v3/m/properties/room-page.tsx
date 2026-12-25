@@ -45,7 +45,7 @@ export function mgt178Title(space: Pick<Mgt178Space, "kind" | "label">, locale: 
  * them (`offered`). What the former tenant owes stands on their own line. */
 export function mgt178Row(model: Mgt178Model) {
   const offered = !!model.tenantLeft && !!model.next, found = model.rows?.rows.find(item => item.id === model.space.id);
-  return { offered, row: found && { ...found, owed: undefined, ...(offered ? { invite: undefined, inviteAvailable: false, tenantHref: undefined } : {}) } };
+  return { offered, row: found && { ...found, owed: undefined, ...(found.tenantLeft ? { personName: undefined, leftOn: undefined } : {}), ...(offered ? { invite: undefined, inviteAvailable: false, tenantHref: undefined } : {}) } };
 }
 /** What the page says, once for both looks. Pure. */
 export function mgt178Parts(model: Mgt178Model, locale: Locale) {

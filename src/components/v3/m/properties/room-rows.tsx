@@ -5,7 +5,8 @@ import Link from "@/components/link";
 import { makeT, type Locale } from "../../../../i18n";
 import { mgt172Copy } from "../../../../i18n/lanes/brand-v3-mgt172";
 import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
-import { mgt172RentTone, mgt172RoomPerson, mgt172RoomStatus, owedWords } from "./room-row-rules";
+import { mgt172RentTone, mgt172RoomStatus, owedWords } from "./room-row-rules";
+import { RoomPerson } from "./room-person";
 import { owedHref } from "./overview-rules";
 import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
 import { moneyLabel } from "../../../../server/format";
@@ -22,9 +23,10 @@ import { mgt179OpenUnits, type Mgt179AddRoom } from "../../../../server/mgt179-r
 export type Mgt172Room = {
   id: string; label: string; place: string; leaseId: string | null; leaseStatus: string | null;
   callingCode?:string; inviteAvailable?: boolean; tenantHref?: string; personName?: string; invite?: RoomInviteRow;
-  /** MGT-231: the last tenant has left and no other lease follows: leaseId and leaseStatus are null and the room offers what every free room
-   * offers. personName stays, only to say whose bill `owed` is. */
-  tenantLeft?: true;
+  /** MGT-231: the last tenant has left and no other lease follows: leaseStatus is null and the room offers what every free room offers. leaseId is
+   * their lease until the nightly job has ended it. personName and leftOn are theirs, of the lease in `owed` if there is one: the way to it
+   * (formerLease), and whose bill it is. leftOn only for those who may open the lease. */
+  tenantLeft?: true; leftOn?: string;
   /** What the tenant who has left still owes, for those who may see bills. late: the due day of the oldest bill, once it is past. */
   owed?: { leaseId: string; amount: string; currency: string; late?: string };
   /** The shown lease starts after today, or its move-out day is recorded: said in place of the end date. */
@@ -64,14 +66,14 @@ export function Mgt172RoomRows({data,locale,groups,heading=true,roomHref}:{data:
         <div className="mgt172-room-state" data-testid="mgt172-room-status">
           <ManagerStatusTag status={canonical}>{status}</ManagerStatusTag>
         </div>
-        <span className="mgt172-room-person" data-testid="mgt172-room-person">{mgt172RoomPerson(row,locale)}</span>
+        <span className="mgt172-room-person" data-testid="mgt172-room-person"><RoomPerson row={row} locale={locale}/></span>
         {data.money && <><span className="mgt172-rent num" data-testid="mgt172-room-rent">{row.rent ? moneyLabel(row.rent.amount,row.rent.currency,locale) : "—"}</span>
-          <span className="mgt172-month-status" data-testid="mgt172-room-rent-status" data-tone={tone}>
+          <span className="mgt172-month-status" data-testid="mgt172-room-rent-status" data-tone={row.owed && bill !== "reported" ? "owed" : tone}>
             {row.owed && bill !== "reported" ? <Link href={owedHref(row.owed.leaseId)} data-testid="room-owed">{owedWords(row.owed,locale)}</Link> : bill && bill !== "stopped" ? m[bill] : "—"}
           </span></>}
         {data.manage && <>
           <div className="mgt172-room-place" data-testid="mgt172-lease-place">
-            {row.leaseId ? <Link href={`/m/leases/${row.leaseId}`} data-testid="mgt172-lease-link">{t("i_nav_leases")}</Link>
+            {row.leaseId && !row.tenantLeft ? <Link href={`/m/leases/${row.leaseId}`} data-testid="mgt172-lease-link">{t("i_nav_leases")}</Link>
               : !row.leaseStatus ? <Link className="btn o" data-testid="mgt172-lease-create" href={`/m/leases/new?roomId=${encodeURIComponent(row.id)}${row.invite ? `&tenantId=${encodeURIComponent(row.invite.contactId)}` : ""}`}>{t("s_f426ede")}</Link> : <span>—</span>}
           </div>
           <div className="mgt172-room-place" data-testid="mgt172-tenant-place">

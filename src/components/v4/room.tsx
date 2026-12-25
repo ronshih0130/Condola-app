@@ -45,8 +45,8 @@ export function RoomErrorV4({ locale, space, href }: { locale: Locale; space?: S
 export function roomActs(model: Mgt178Model, line2: Urgency | undefined, words: Record<"confirm" | "record" | "create" | "lease" | "tenant", string>): { act?: RoomAct; links: Go[] } {
   const { row, offered } = mgt178Row(model);
   if (!row || !model.rows?.manage) return { links: [] };
-  const lease = row.leaseId ? { label: words.lease, href: `/m/leases/${row.leaseId}` } : undefined;
-  const create = !offered && !row.leaseId && !row.leaseStatus ? { label: words.create, href: `/m/leases/new?roomId=${encodeURIComponent(row.id)}${row.invite ? `&tenantId=${encodeURIComponent(row.invite.contactId)}` : ""}` } : undefined;
+  const lease = row.leaseId && !row.tenantLeft ? { label: words.lease, href: `/m/leases/${row.leaseId}` } : undefined;
+  const create = !offered && (row.tenantLeft || !row.leaseId) && !row.leaseStatus ? { label: words.create, href: `/m/leases/new?roomId=${encodeURIComponent(row.id)}${row.invite ? `&tenantId=${encodeURIComponent(row.invite.contactId)}` : ""}` } : undefined;
   const tenant = row.tenantHref ? { label: words.tenant, href: row.tenantHref } : undefined;
   const kind = line2?.kind, to = line2?.href;
   const act: RoomAct | undefined = kind === "reported" && to ? { label: words.confirm, href: to, solid: true }

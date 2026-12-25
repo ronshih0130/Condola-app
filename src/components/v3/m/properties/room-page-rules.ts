@@ -49,7 +49,7 @@ export function roomLine1({ kind, place, lease, invite, today, locale }: {
  * lease page's invite card when there is a lease, otherwise to the tenant page's invite card (MGT-174-AC1). */
 export function roomLine2(urgency: Urgency | undefined, row: Mgt172Room | undefined): Urgency | undefined {
   if (!urgency || urgency.kind === "missing" || urgency.kind === "joined") return undefined;
-  if (urgency.kind === "inviteFailed" && !urgency.href && row?.tenantHref && !row.leaseId)
+  if (urgency.kind === "inviteFailed" && !urgency.href && row?.tenantHref && (row.tenantLeft || !row.leaseId))
     return { ...urgency, href: `${row.tenantHref.split("#")[0]}#tenant-invite` };
   return urgency;
 }

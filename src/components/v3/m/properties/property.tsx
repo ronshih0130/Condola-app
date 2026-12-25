@@ -60,17 +60,16 @@ export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHis
         <tbody>{data.rows.map((row,index)=>{
           const invite=data.canInvite && !data.archived ? invites.find(i=>i.rowId===row.id) : undefined;
           const roomType=row.kind==="whole_unit" ? c.whole : c[row.roomType as "suite"|"shared_bath"|"studio"|"other"|"whole_home"] ?? c.unspecified;
-          // The one lease the room shows (MGT-202-AC5c), and none once its tenant has left (MGT-231).
-          const lease=row.kind==="room" && row.leaseId && !row.tenantLeft ? legacy?.detail.rooms.find(room=>room.id===row.id && room.lease_id===row.leaseId) : undefined;
+          const leases=row.kind==="room" ? legacy?.detail.rooms.filter(room=>room.id===row.id && room.lease_id) : [];
           const saved=row.kind==="room" ? legacy?.detail.rooms.find(room=>room.id===row.id) : legacy?.detail.wholes.find(unit=>unit.id===row.id);
           return <React.Fragment key={row.id}>{groups?.[row.id] && groups[row.id].id!==groups[data.rows[index-1]?.id]?.id && <tr><th className="v3-property-group" colSpan={data.canInvite && invites.length>0 ? 5 : 4}>{groups[row.id].label}</th></tr>}<tr data-testid={row.kind==="whole_unit" ? "whole-unit-saved" : undefined}>
             <th scope="row">{row.kind==="room" && <span className="v3-property-unit">{displaySampleName(row.unitLabel)}</span>}
               {displaySampleName(row.label.trim()) || c.whole}
               {saved && legacy && <span className="small muted v3-property-rent">{!leaseRents ? moneyLabel(Number(saved.base_rent_minor),legacy.detail.property.currency,locale)
-                : row.leaseStatus ? leaseRents[row.id] ? moneyLabel(leaseRents[row.id].amount,leaseRents[row.id].currency,locale) : "—"
+                : row.leaseStatus || leases?.length ? leaseRents[row.id] ? moneyLabel(leaseRents[row.id].amount,leaseRents[row.id].currency,locale) : "—"
                 : mgt172ListPrice(saved.base_rent_minor) ? moneyLabel(Number(saved.base_rent_minor),legacy.detail.property.currency,locale) : "—"}</span>}
-              {row.kind==="room" && saved && !lease && <span className="chip bad">{t("i_vacant")}</span>}
-              {lease && <Link className="v3-property-room-lease" href={`/m/leases/${lease.lease_id}`}>{displaySampleName(lease.tenant || "")}</Link>}</th>
+              {row.kind==="room" && saved && !leases?.length && <span className="chip bad">{t("i_vacant")}</span>}
+              {leases?.map((room,index)=><Link className="v3-property-room-lease" key={`${room.lease_id}-${index}`} href={`/m/leases/${room.lease_id}`}>{displaySampleName(room.tenant || "")}</Link>)}</th>
             <td data-label={c.type}>{roomType}</td><td data-label={c.status}><ManagerStatusTag status={propertyCopy("zh-TW")[row.status]}>{c[row.status]}</ManagerStatusTag></td>
             <td data-label={c.pending}><details open={row.pending.length>0 || row.unknown.length>0}>
               <summary>{row.unknown.length ? c.unknown : row.pending.length ? `${c.pending} ${row.pending.length}` : c.done}</summary>

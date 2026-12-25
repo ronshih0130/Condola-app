@@ -70,6 +70,10 @@ html[data-brand="v2"][data-brand-v3] .mgt172-month-status[data-tone="ok"] {color
 html[data-brand="v2"][data-brand-v3] .mgt172-rooms > h2 {padding:16px 16px 0;}
 html[data-brand="v2"][data-brand-v3] .mgt172-rooms > .v3-property-urgent {margin:0; padding:8px 16px 0;}
 html[data-brand="v2"][data-brand-v3] .mgt172-room-place > a:not(.btn) {text-decoration:underline;}
+/* A room whose tenant has left: who comes next and who has left, one below the other, and the way to the open bills. */
+html[data-brand="v2"][data-brand-v3] .mgt172-room-person > span {display:block;overflow-wrap:anywhere;}
+html[data-brand="v2"][data-brand-v3] :is(.mgt172-room-person,.mgt172-month-status) > a {display:inline-flex;align-items:center;min-height:44px;text-decoration:underline;overflow-wrap:anywhere;}
+html[data-brand="v2"][data-brand-v3] .mgt172-room-person > a {display:flex;}
 html[data-brand="v2"][data-brand-v3] .mgt172-invite-dialog form {display:grid;gap:8px;}
 /* The dialog sits inside a centred row place; its form reads left-aligned (audit P-7). */
 html[data-brand="v2"][data-brand-v3] .mgt172-invite-dialog {text-align:start;}
