@@ -50,6 +50,22 @@ test("what needs a person stands above the button: the refused lease outside the
   assert.doesNotMatch(page(v, { moveOut: { act: false } }), /edit=moveout/, "who can't record the date gets no link to it");
 });
 
+test("what nobody has to do anything about stands at the end of the list, plain and with 「—」, outside every sum and not above the button", () => {
+  const over = (n: number, reason: string) => ({ ...raw(n, `測試套房 ${n}`, "測試租客", []), state: "unsupported", reason, totalMinor: null, digest: null });
+  const html = page(view([over(5, "deducted_from_deposit"), over(6, "voided_month"), ...READY]));
+  assert.doesNotMatch(html, /data-testid="bills-todo"|b4-st danger/); assert.deepEqual(cards(html), [id(1), id(2), id(5), id(6)]); assert.match(strip(html), /2 份租約，應繳 NT\$27,800。/);
+  const last = html.slice(html.indexOf(`data-testid="bills-card" data-lease="${id(5)}"`), html.lastIndexOf('data-testid="bills-total"'));
+  assert.doesNotMatch(last, /<button|<a /); assert.match(strip(last), /已用押金扣抵—/); assert.match(strip(last), /本月帳單已作廢或轉呆帳，此次不會重新產生。—/);
+});
+
+test("many leases without a reading fold under their number; what has to be corrected stays in sight", () => {
+  const next = (n: number) => ({ ...NEXT, leaseId: id(n) }), days = { ...NEXT, leaseId: id(30), place: "測試公寓 9F", parts: [rent(9200), part("electricity", "pending_confirmation", null, { reasonCode: "electricity_correct_first", periodStart: "2030-11-01", periodEnd: "2030-11-30", calculation: { runId: id(40) } }), ...rest] };
+  const few = page(view([10, 11, 12].map(next))), many = page(view([...[10, 11, 12, 13].map(next), days]), { mayCorrect: true });
+  assert.doesNotMatch(few, /<details/); assert.equal(few.match(/bills-excluded-line/g)?.length, 3);
+  const fold = many.slice(many.indexOf("<details"), many.indexOf("</details>")); assert.match(fold, /<summary>電費度數尚未登記，下期列入：4 份租約<\/summary>/); assert.equal(fold.match(/bills-excluded-line/g)?.length, 4);
+  assert.match(strip(many), /5 份租約有項目未列入此次帳單。/); assert.match(many.slice(0, many.indexOf("<details")), /測試公寓 9F[\s\S]*bills-correct-electricity/);
+});
+
 test("the first bill of a lease whose deposit isn't confirmed: the warning of 3.0, and 待確認 instead of an amount", () => {
   const v = fullBillView({ state: "ready", month: "2030-12", rows: READY.map(parseFullBillRow), heldCount: 1, held: [{ leaseId: id(1), place: "測試公寓 2F", tenant: "測試租客一", start: "2030-12-01", pending: true }] });
   const html = page(v), text = strip(html);
