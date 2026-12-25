@@ -31,6 +31,7 @@ import { leftOverCopy } from "@/i18n/lanes/brand-v3-left-over";
 import { expenseCorrectStaffCopy } from "@/i18n/lanes/brand-v3-expense-correct-staff";
 import { ownerReportMarks } from "@/server/statement-corrections";
 import { displaySampleName } from "@/server/sandbox-data";
+import { settlementHref } from "@/components/v3/m/money/open-topups";
 import { readMonthLeft } from "@/server/report-left-over";
 import { monthMark } from "@/server/report-left-over-rules";
 
@@ -152,11 +153,16 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
         <div className="hd">
           <h3>{t("i_statement_list")}</h3>
         </div>
-        {marks === "unreadable" ? <p className="bd" role="alert">{brandV3OwnerStateCopy(session.locale).error}</p> : marks?.settle.length ? <ul className="bd" data-testid="statement-settle">
+        {marks === "unreadable" ? <p className="bd" role="alert">{brandV3OwnerStateCopy(session.locale).error}</p> : marks && marks.settle.length + (marks.rent?.length ?? 0) ? <ul className="bd" data-testid="statement-settle">
           {marks.settle.map((mark) => {
             const back = mark.amount.startsWith("-"), amount = moneyLabel(BigInt(back ? mark.amount.slice(1) : mark.amount), mark.currency, session.locale);
             const text = <>{mark.owner} · {displaySampleName(mark.property)} <span className="chip warn">{fill(back ? marked.toReturn : marked.toCollect, { amount })}</span></>;
             return <li key={`${mark.expenseId}-${mark.owner}`}>{canExpense ? <Link href={`/m/expenses/${mark.expenseId}`}>{text}</Link> : text}</li>;
+          })}
+          {/* MGT-236-AC12: rent of a corrected move-out settlement. */}
+          {marks.rent?.map((mark) => {
+            const text = <>{displaySampleName(mark.owner)} · {displaySampleName(mark.property)} <span className="chip warn">{fill(marked.toCollect, { amount: moneyLabel(BigInt(mark.netMinor), mark.currency, session.locale) })}</span></>;
+            return <li key={`${mark.settlementId}-${mark.ownerId}`} data-testid="statement-settle-rent">{can(session, "pay.record") ? <Link href={settlementHref(mark.leaseId, session.locale)}>{text}</Link> : text}</li>;
           })}
         </ul> : null}
         {roster.length === 0 ? (
