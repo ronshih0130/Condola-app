@@ -244,13 +244,13 @@ test("MGT-200-AC7: before the owner's first report the note names that report, f
   assert.equal(await page.getByTestId("payment-month-saved").textContent(), "此屋主的報表從 12 月開始，此筆款項因此計入 12 月的報表。");
 });
 
-test("MGT-198-AC7: the same Taipower bill once more: the warning comes before saving, another one is saved once, and a failed check never stops it", { timeout: 120000 }, async t => {
+test("MGT-198-AC7: the same Taipower bill once more: the warning comes before saving, another one is saved once, and a failed check never stops it, in both designs", { timeout: 240000 }, async t => { for (const [file, form] of [["expense-form", "ExpenseForm"], ["v4/expense-form", "ExpenseFormV4"]]) {
   const open = () => mount(t, `import React from 'react'; import {createRoot} from 'react-dom/client';
-    import {ExpenseForm} from './src/components/expense-form';
+    import {${form}} from './src/components/${file}';
     window.saved=[];window.checks=[];
     const defaults={propertyId:'p',unitId:'',category:'utility',amount:'',incurredOn:'2026-12-22',vendorName:'',note:''};
     const ask=async f=>{window.checks.push(f.get('note'));if(f.get('note')==='慢')await new Promise(done=>{window.answer=done});if(f.get('note')==='offline')throw new Error('offline');return f.get('note').includes('台電')?'WARNING':null;};
-    createRoot(document.getElementById('root')).render(<ExpenseForm action={f=>{window.saved.push(f.get('note'))}} check={{ask,leave:<a href="/m/expenses">不記入</a>}} properties={[{id:'p',name:'測試物件'}]} units={[]} vendors={[]} categories={[{value:'utility',label:'水電'}]} defaults={defaults} lockFinancial={false} submitLabel="儲存支出" locale="zh-TW"/>);`);
+    createRoot(document.getElementById('root')).render(<${form} action={f=>{window.saved.push(f.get('note'))}} check={{ask,leave:<a href="/m/expenses">不記入</a>}} properties={[{id:'p',name:'測試物件'}]} units={[]} vendors={[]} categories={[{value:'utility',label:'水電'}]} defaults={defaults} lockFinancial={false} submitLabel="儲存支出" locale="zh-TW"/>);`);
   const page = await open(), save = page.getByTestId("expense-save"), warning = page.getByTestId("same-bill");
   const saved = (of = page) => of.evaluate(() => (window as unknown as { saved: string[] }).saved);
   const write = async (note: string) => { await page.getByTestId("expense-amount").fill("6400"); await page.getByTestId("expense-note").fill(note); };
@@ -273,4 +273,34 @@ test("MGT-198-AC7: the same Taipower bill once more: the warning comes before sa
     await fresh.waitForFunction(() => (window as unknown as { saved: string[] }).saved.length > 0);
     assert.deepEqual([await saved(fresh), await fresh.getByTestId("same-bill").count()], [[note], 0]);
   }
+  if (form === "ExpenseForm") continue;
+  // 4.0 says at the field what the server would refuse, before asking or saving, and nothing typed is lost.
+  const wrong = await open(), amount = wrong.getByTestId("expense-amount"), said = wrong.getByTestId("expense-amount-error");
+  await wrong.getByTestId("expense-note").fill("清潔");
+  for (const value of ["0", "10,000,001", "1.234"]) {
+    await amount.fill(value); await wrong.getByTestId("expense-save").click(); await said.waitFor();
+    assert.equal(await said.textContent(), "請輸入大於 0、且不超過 10,000,000 的金額。");
+    assert.equal(await amount.evaluate(e => document.activeElement === e && document.getElementById(e.getAttribute("aria-describedby")!)!.dataset.testid), "expense-amount-error");
+    assert.deepEqual([await saved(wrong), await wrong.evaluate(() => (window as unknown as { checks: string[] }).checks), await wrong.getByTestId("expense-note").inputValue()], [[], [], "清潔"]);
+  }
+  await amount.fill("1,200"); assert.equal(await said.count(), 0); await wrong.getByTestId("expense-save").click();
+  await wrong.waitForFunction(() => (window as unknown as { saved: string[] }).saved.length === 1);
+} });
+
+test("修改支出: the form sends the figures it was opened with, and shows the present ones once they are others", { timeout: 120000 }, async t => {
+  const page = await mount(t, `import React from 'react'; import {createRoot} from 'react-dom/client';
+    import {ExpenseForm} from './src/components/expense-form';
+    window.saved=[];
+    const root=createRoot(document.getElementById('root'));
+    window.show=(amount,note)=>root.render(<ExpenseForm action={f=>{window.saved.push([f.get('seen'),f.get('amount'),f.get('note')])}} properties={[{id:'p',name:'測試物件'}]} units={[]} vendors={[]} categories={[{value:'repair',label:'維修'}]} lockFinancial={false} submitLabel="儲存" locale="zh-TW"
+      defaults={{id:'e',propertyId:'p',unitId:'',category:'repair',amount,incurredOn:'2026-12-22',vendorName:'',note}}/>);
+    window.show('1000','A');`);
+  const show = (amount: string, note: string) => page.evaluate(([a, n]) => (window as unknown as { show: (a: string, n: string) => void }).show(a, n), [amount, note]);
+  const saved = async (count: number) => { await page.waitForFunction(n => (window as unknown as { saved: unknown[] }).saved.length === n, count); return page.evaluate(() => (window as unknown as { saved: unknown[] }).saved.at(-1)); };
+  const amount = page.getByTestId("expense-amount"), note = page.getByTestId("expense-note");
+  await amount.fill("1200"); await note.fill("B");
+  await show("1000", "A"); assert.deepEqual([await amount.inputValue(), await note.inputValue()], ["1200", "B"], "nothing changed: what was typed stays");
+  await page.getByTestId("expense-save").click(); assert.deepEqual(await saved(1), ["p||repair|100000|2026-12-22", "1200", "B"]);
+  await show("1500", "A"); await page.waitForFunction(() => document.querySelector<HTMLInputElement>("[data-testid=expense-amount]")!.value === "1500");
+  await page.getByTestId("expense-save").click(); assert.deepEqual(await saved(2), ["p||repair|150000|2026-12-22", "1500", "A"]);
 });

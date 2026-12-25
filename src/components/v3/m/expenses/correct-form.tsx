@@ -10,67 +10,74 @@ type Props = {
   /** 目前記錄為…; null for a bill that was never entered. */ now: string | null; initial: { amount: string; billTo: string };
   choices: Choice[]; expenseId: string; runId?: string; bill: boolean;
   action: (state: CorrectState, form: FormData) => Promise<CorrectState>;
+  /** In the 4.0 look. The fields, steps and sentences are 3.0's. */ v4?: boolean;
 };
+const LOOK = { form: "card pad v3-expense-correct", panel: "v3-taipower-panel", facts: undefined as string | undefined, title: undefined as string | undefined, field: "fg", label: "f", input: "inp", hint: "small muted", quiet: "muted",
+  wrong: "v3-taipower-missing", choices: "v3-taipower-choice", choice: undefined as string | undefined, go: "btn pri", other: "btn", end: "row", endStyle: { gap: 12, flexWrap: "wrap" } as React.CSSProperties | undefined };
+const LOOK_V4: typeof LOOK = { form: "b4-form", panel: "b4-correct-panel", facts: "b4-facts", title: "b4-h2", field: "b4-record-field", label: "b4-f", input: "b4-inp", hint: "b4-help", quiet: "b4-m b4-line",
+  wrong: "b4-err", choices: "b4-correct-choices", choice: "b4-ra", go: "b4-btn pri", other: "b4-btn", end: "b4-record-end", endStyle: undefined };
 
 /** MGT-198-AC8f/AC8g: one form in two steps. Nothing is stored before 確認更正. */
-export function CorrectForm({ copy: c, calculate, edit, now, initial, choices, expenseId, runId, bill, action }: Props) {
+export function CorrectForm({ copy: c, calculate, edit, now, initial, choices, expenseId, runId, bill, action, v4 }: Props) {
+  const l = v4 ? LOOK_V4 : LOOK;
   const [state, send, pending] = useActionState(action, { typed: { ...initial, reason: "" }, attempt: 0 });
   const { typed, error, check } = state, alert = useRef<HTMLParagraphElement>(null);
   useEffect(() => { if (error) alert.current?.scrollIntoView({ block: "center" }); }, [error]);
-  const beside = (at: "amount" | "reason" | "top" | "result") => error?.at === at ? <p ref={alert} id={`correct-${at}-error`} role="alert" className="v3-taipower-missing" data-testid={`correct-error-${at}`}>{error.text}</p> : null;
+  const beside = (at: "amount" | "reason" | "top" | "result") => error?.at === at ? <p ref={alert} id={`correct-${at}-error`} role="alert" className={l.wrong} data-testid={`correct-error-${at}`}>{error.text}</p> : null;
   const hidden = <><input type="hidden" name="expenseId" value={check?.expenseId ?? expenseId} /><input type="hidden" name="runId" value={runId ?? ""} /><input type="hidden" name="bill" value={bill ? "1" : ""} /></>;
   const payer = choices.find(choice => choice.value === typed.billTo);
-  if (check) return <form action={send} className="card pad v3-expense-correct" aria-busy={pending} data-testid="correct-check">
+  if (check) return <form action={send} className={l.form} aria-busy={pending} data-testid="correct-check">
     {hidden}
     <input type="hidden" name="amount" value={typed.amount} /><input type="hidden" name="billTo" value={typed.billTo} /><input type="hidden" name="reason" value={typed.reason} />
     <input type="hidden" name="token" value={check.token} /><input type="hidden" name="requestId" value={check.requestId} />
-    <section className="v3-taipower-panel"><dl>
+    <section className={l.panel}><dl className={l.facts}>
       {check.text.was && <div><dt>{c.was}</dt><dd>{check.text.was}</dd></div>}
       <div><dt>{c.amount}</dt><dd>{check.text.now}</dd></div>
       {typed.billTo !== initial.billTo && payer && <div><dt>{bill ? c.billPayer : c.bearer}</dt><dd>{payer.label}</dd></div>}
       <div><dt>{c.reason}</dt><dd>{typed.reason}</dd></div>
     </dl></section>
-    <section className="v3-taipower-panel" data-testid="correct-reports">
-      <h3>{c.panel}</h3>
+    <section className={l.panel} data-testid="correct-reports">
+      <h3 className={l.title}>{c.panel}</h3>
       {check.text.counts && <p>{check.text.counts}</p>}
       {check.text.reports.map((report, index) => <div key={index} data-testid="correct-report">
         {report.owner && <h4>{report.owner}</h4>}
-        <dl>{report.rows.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
+        <dl className={l.facts}>{report.rows.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
         {report.notes.map(note => <p key={note}>{note}</p>)}
       </div>)}
     </section>
-    <div className="row" style={{ gap: 12, flexWrap: "wrap" }}>
-      <button className="btn pri" name="intent" value="confirm" disabled={pending} data-testid="correct-confirm">{c.confirm}</button>
-      <button className="btn" name="intent" value="edit" disabled={pending} data-testid="correct-edit">{edit}</button>
+    <div className={l.end} style={l.endStyle}>
+      <button className={l.go} name="intent" value="confirm" disabled={pending} data-testid="correct-confirm">{c.confirm}</button>
+      <button className={l.other} name="intent" value="edit" disabled={pending} data-testid="correct-edit">{edit}</button>
     </div>
   </form>;
-  return <form action={send} key={state.attempt} className="card pad v3-expense-correct" aria-busy={pending} data-testid="correct-form" noValidate>
+  const go = <button className={l.go} name="intent" value="calculate" disabled={pending} data-testid="correct-calculate">{calculate}</button>;
+  return <form action={send} key={state.attempt} className={l.form} aria-busy={pending} data-testid="correct-form" noValidate>
     {hidden}
     {beside("top")}
-    <div className="fg">
-      <label className="f" htmlFor="correct-amount">{c.amount}</label>
-      <input className="inp" id="correct-amount" name="amount" inputMode="decimal" autoComplete="off" defaultValue={typed.amount} data-testid="correct-amount"
+    <div className={l.field}>
+      <label className={l.label} htmlFor="correct-amount">{c.amount}</label>
+      <input className={l.input} id="correct-amount" name="amount" inputMode="decimal" autoComplete="off" defaultValue={typed.amount} data-testid="correct-amount"
         aria-invalid={error?.at === "amount" || undefined} aria-describedby={[now ? "correct-now" : "", error?.at === "amount" ? "correct-amount-error" : ""].filter(Boolean).join(" ") || undefined} />
-      {now && <p className="small muted" id="correct-now">{now}</p>}
+      {now && <p className={l.hint} id="correct-now">{now}</p>}
       {beside("amount")}
     </div>
-    <fieldset className="v3-taipower-choice" data-testid="correct-payer">
+    <fieldset className={l.choices} data-testid="correct-payer">
       <legend>{bill ? c.billPayer : c.bearer}</legend>
-      {choices.map(choice => <label key={choice.value}>
+      {choices.map(choice => <label key={choice.value} className={l.choice}>
         <input type="radio" name="billTo" value={choice.value} defaultChecked={typed.billTo === choice.value} />
-        <span><b>{choice.label}</b>{choice.effect && <span className="muted">{choice.effect}</span>}</span>
+        <span><b>{choice.label}</b>{choice.effect && <span className={l.quiet}>{choice.effect}</span>}</span>
       </label>)}
     </fieldset>
-    <div className="fg">
-      <label className="f" htmlFor="correct-reason">{c.reason}</label>
-      <textarea className="inp" id="correct-reason" name="reason" rows={3} maxLength={500} defaultValue={typed.reason} data-testid="correct-reason"
+    <div className={l.field}>
+      <label className={l.label} htmlFor="correct-reason">{c.reason}</label>
+      <textarea className={l.input} id="correct-reason" name="reason" rows={3} maxLength={500} defaultValue={typed.reason} data-testid="correct-reason"
         aria-invalid={error?.at === "reason" || undefined} aria-describedby={`correct-private${error?.at === "reason" ? " correct-reason-error" : ""}`} />
-      <p className="small muted" id="correct-private">{c.private}</p>
+      <p className={l.hint} id="correct-private">{c.private}</p>
       {beside("reason")}
     </div>
-    <button className="btn pri" name="intent" value="calculate" disabled={pending} data-testid="correct-calculate">{calculate}</button>
+    {v4 ? <div className={l.end}>{go}</div> : go}
     {beside("result")}
-    {!runId && <p className="small muted">{c.otherField}</p>}
+    {!runId && <p className={l.hint}>{c.otherField}</p>}
   </form>;
 }
 

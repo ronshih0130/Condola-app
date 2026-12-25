@@ -33,6 +33,18 @@ test("staff: the headline counts what is unread, and unread and read stand apart
   assert.match(all, /<h1 class="b4-h1">目前沒有新通知<\/h1>/); assert.doesNotMatch(all, /b4-noti-unread/); assert.deepEqual(order(all), [2, 1]);
 });
 
+test("one page: the newest stands first whether the database gives the oldest or the newest first", () => {
+  const at = (n: number, occurred_at: string, extra: Partial<CenterRowV3> = {}) => item(n, { occurred_at, ...extra });
+  // 2 and 3 have the same time, so the id decides; 4 is a few microseconds after them.
+  const rows = [at(1, "2026-11-21 03:00:00+00", read), at(2, "2026-11-21 03:00:00.123+00"), at(3, "2026-11-21 03:00:00.123+00"), at(4, "2026-11-21 03:00:00.123456+00"), at(5, "2026-11-21 04:00:00+00", read)];
+  for (const given of [rows, [...rows].reverse(), [rows[2], rows[4], rows[0], rows[3], rows[1]]]) {
+    assert.deepEqual(order(list("m", given)), [4, 3, 2, 5, 1], "unread, then read");
+    for (const party of ["t", "o"] as const) assert.deepEqual(order(list(party, given)), [5, 4, 3, 2, 1], party);
+  }
+  // With more pages the order is the database's.
+  for (const given of [rows, [...rows].reverse()]) assert.deepEqual(order(list("t", given, { continuation: next })), given.map(row => rows.indexOf(row) + 1));
+});
+
 test("more than one page: no number, the given order, 「未讀」 on each unread row and 「下一頁」", () => {
   for (const extra of [{ continuation: next }, { paged: true }]) {
     const out = list("m", [item(1, read), item(2), item(3)], extra);

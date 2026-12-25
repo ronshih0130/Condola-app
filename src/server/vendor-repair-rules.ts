@@ -111,6 +111,13 @@ export function displayVendorPhone(e164: string) {
   return e164;
 }
 
+/** For staff, where they choose a vendor: two with the same name are told apart by the end of the phone, the whole phone if that is the same too. */
+export function vendorListName(vendor: { id: string; name: string; phone: string | null }, all: readonly { id: string; name: string; phone: string | null }[]) {
+  const phone = vendor.phone, others = all.filter(other => other.id !== vendor.id && other.name === vendor.name);
+  if (!phone || !others.length) return vendor.name;
+  return `${vendor.name} ${others.some(other => other.phone?.slice(-4) === phone.slice(-4)) ? displayVendorPhone(phone) : `…${phone.slice(-4)}`}`;
+}
+
 export function cleanContactWindow(raw: string) {
   const value = raw.trim().replace(/\s+/g, " ");
   if (!value || [...value].length > 160) throw new FlowError("errors.required");

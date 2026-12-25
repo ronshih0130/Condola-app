@@ -15,6 +15,7 @@ import {
   vendorLinkOpen,
   lastCooperationParts,
   vendorCategory,
+  vendorListName,
   vendorMenuLabel,
   vendorName,
   vendorPhone,
@@ -225,4 +226,12 @@ test("cancelled status, the cancel toast, and back follow the copy supplement", 
     assert.equal(typeof en[key], "string", key);
     assert.equal(zh[key].includes("LINE"), false, key);
   }
+});
+
+test("vendors with the same name are told apart by the end of the phone, and by all of it when the end is the same", () => {
+  const of = (...phones: (string | null)[]) => { const all = phones.map((phone, n) => ({ id: String(n), name: "陳師傅", phone })); return all.map(vendor => vendorListName(vendor, [...all, { id: "x", name: "好家修繕", phone: "+886912000111" }])); };
+  assert.deepEqual(of("+886912000111"), ["陳師傅"]);
+  assert.deepEqual(of("+886912000111", "+886912000222"), ["陳師傅 …0111", "陳師傅 …0222"]);
+  assert.deepEqual(of("+886912000111", "+886987000111", "+886912000333"), ["陳師傅 0912000111", "陳師傅 0987000111", "陳師傅 …0333"]);
+  assert.deepEqual(of("+886912000111", null), ["陳師傅 …0111", "陳師傅"]);
 });

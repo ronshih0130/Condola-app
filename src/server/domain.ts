@@ -621,7 +621,7 @@ export async function setMeterSerial(session: Session, propertyId: string, seria
     await client.query(
       `INSERT INTO meters (
          org_id, property_id, unit_id, utility, usage_unit, label, serial_number, payer, split_method, rate_source
-       ) VALUES ($1,$2,$3,'electricity','kWh','main',$4,'tenant','even','bill_average')
+       ) VALUES ($1,$2,$3,'electricity','kWh','main',$4,'tenant','none','bill_average')
        ON CONFLICT (unit_id) WHERE utility = 'electricity' AND room_id IS NULL AND archived_at IS NULL
        DO UPDATE SET serial_number = EXCLUDED.serial_number`,
       [session.orgId, propertyId, unit.id, value],

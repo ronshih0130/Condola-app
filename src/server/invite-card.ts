@@ -76,7 +76,7 @@ async function withJoin(session: Session, contactId: string, read: Read, ownerCa
   return recorded ? { ...read, pending: null, recorded } : { ...read, ...(read.asked && !signsIn ? { lapsed: true } : {}) };
 }
 /** The writer's contact-wide pending read (portal-invite.ts), without its row lock, plus the display place. */
-async function readOn(client: Client, session: Session, contact: { id: string; user_id: string | null }, tenantCard = false): Promise<Read> {
+async function readOn(client: Client, session: Session, contact: { id: string; user_id: string | null }): Promise<Read> {
   const pending = (await client.query<Pending>(
     `SELECT i.id::text, i.kind::text, i.lease_id::text AS lease_id, i.target_room_id::text, i.target_unit_id::text, i.email::text AS email, i.phone_e164,
             i.created_at, o.name AS company,
@@ -103,13 +103,16 @@ async function readOn(client: Client, session: Session, contact: { id: string; u
   if (pending && await portalResendEnabled(client, session.orgId)) {
     used = (await client.query<{ used: boolean }>(`SELECT app.b005_resend_used($1, $2) AS used`, [session.orgId, pending.id])).rows[0]?.used === true;
   }
-  const facts = tenantCard
-    ? await readCreateSigningCardFacts(session,contact.id,pending?.id) : null;
   const closed = !pending && await asService(client, () => reinviteClosedOn(client, session.orgId, contact.id));
   const asked = !pending && !closed && (await client.query(
     `SELECT 1 FROM invitations WHERE org_id = $1 AND contact_id = $2 AND kind IN ('owner', 'tenant') LIMIT 1`, [session.orgId, contact.id])).rowCount === 1;
-  return { userId: contact.user_id, pending, used, ...(closed ? {closed} : {}), ...(asked ? {asked} : {}),
-    ...(facts ? {joined:facts.joined,...(facts.delivery?{delivery:facts.delivery}:{})} : {}) };
+  return { userId: contact.user_id, pending, used, ...(closed ? {closed} : {}), ...(asked ? {asked} : {}) };
+}
+/** Joined, and whether the invitation was sent. Read once the card's transaction has ended: these facts have a connection of their own, and a
+ *  request that holds one while it waits for a second can wait forever. When they can't be read, the card stands without them. */
+async function withFacts(session: Session, contactId: string, read: Read): Promise<Read> {
+  const facts = await readCreateSigningCardFacts(session, contactId, read.pending?.id);
+  return facts ? { ...read, joined: facts.joined, ...(facts.delivery ? { delivery: facts.delivery } : {}) } : read;
 }
 
 async function decide(read: Read, orgId: string, kind: "owner" | "tenant", contactId: string, leaseId?: string, targetId?: string): Promise<InviteCardData> {
@@ -176,12 +179,12 @@ export async function leaseInviteCardsV3(session: Session, leaseId: string): Pro
       [session.orgId, leaseId],
     )).rows;
     const out: Array<{ party: (typeof parties)[number]; read: Read }> = [];
-    for (const party of parties) out.push({ party, read: await readOn(client, session, party, roomInvite) });
+    for (const party of parties) out.push({ party, read: await readOn(client, session, party) });
     return out;
   }), { orgId: session.orgId, environment: session.environment }, { readOnly: true });
   const cards: TenantInviteCard[] = [];
   for (const { party, read } of reads) {
-    const data = await decide(await withJoin(session, party.id, read), session.orgId, "tenant", party.id, leaseId);
+    const data = await decide(await withJoin(session, party.id, roomInvite ? await withFacts(session, party.id, read) : read), session.orgId, "tenant", party.id, leaseId);
     if (data.state !== "joined") cards.push({ contactId: party.id, name: party.name, role: party.role, data });
   }
   return cards;
@@ -213,10 +216,11 @@ export async function signingInviteElsewhere(session: Session, leaseId: string, 
       [session.orgId, leaseId, owners],
     )).rows;
     const out: Array<{ signer: (typeof signers)[number]; read: Read }> = [];
-    for (const signer of signers) out.push({ signer, read: await readOn(client, session, signer, true) });
+    for (const signer of signers) out.push({ signer, read: await readOn(client, session, signer) });
     return out;
   }), { orgId: session.orgId, environment: session.environment }, { readOnly: true });
-  for (const { signer, read } of reads) {
+  for (const { signer, read: found } of reads) {
+    const read = await withFacts(session, signer.id, found);
     if (read.joined) continue;
     const data = await decide(read, session.orgId, signer.kind, signer.id, leaseId);
     if (data.state === "elsewhere" && data.place) return { name: displaySampleName(signer.name), role: data.role, place: data.place, href: data.href };
@@ -299,10 +303,10 @@ export async function tenantPageInviteV3(session: Session, contactId: string, le
     const contact = (await c.query<{id:string;user_id:string|null}>(
       "SELECT id::text,user_id::text FROM contacts WHERE org_id=$1 AND id=$2 AND is_tenant AND archived_at IS NULL",
       [session.orgId,contactId])).rows[0];
-    return contact ? readOn(c,session,contact,true) : null;
+    return contact ? readOn(c,session,contact) : null;
   }),{orgId:session.orgId,environment:session.environment},{readOnly:true});
   if (!read) return null;
-  const data = await decide(await withJoin(session,contactId,read),session.orgId,"tenant",contactId,undefined,at.targetId);
+  const data = await decide(await withJoin(session,contactId,await withFacts(session,contactId,read)),session.orgId,"tenant",contactId,undefined,at.targetId);
   // app.b005_resend_claim refuses 「再寄一次」 while the former tenant's lease still runs, so it isn't offered. The link can be copied or renewed.
   if (leaving && data.state === "pending" && data.resend) return {...at,data:{...data,resend:null}};
   if (data.state === "pending" && data.resend) {

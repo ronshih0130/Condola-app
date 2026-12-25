@@ -46,8 +46,8 @@ async function read(broken: Broken, who: Session = session, of = data): Promise<
     "./org-guard": { requireOrgScope: () => ({}) },
     "./db": { tx: async (_id: unknown, run: (c: unknown) => unknown) => run({ query: async () => ({ rows: rows.map(row => ({ id: row.id, lease_id: `lease-${row.id}` })) }) }) },
     "./property-occupancy": { propertyTargetsSql: () => "", propertyLeaseStatusSql: () => "" },
-    "./perms": { can }, "./room-invite": { roomInviteEnabledForOrg: async () => true, readRoomInviteState: async () => [] }, "./org-country": { loadOrgCountry: async () => undefined },
-    "./b3-lease-panel": { brandLeasePanel: async () => null }, "./b3-tenant-one": { tenantOverviewEnabledForOrg: async () => false },
+    "./perms": { can }, "./room-invite": { roomInviteEnabledForOrg: async () => true, readFreeRoomInvites: async (_s: unknown, ids: string[]) => new Map(ids.map(id => [id, []])) }, "./org-country": { loadOrgCountry: async () => undefined },
+    "./b3-lease-panel": { brandLeasePanels: async () => new Map() }, "./b3-tenant-one": { tenantOverviewEnabledForOrg: async () => false },
     "./queries": { rentRoll: async () => {
       if (broken === "rentRoll") fail();
       if (broken === "refused") throw new FlowError("errors.forbidden");
