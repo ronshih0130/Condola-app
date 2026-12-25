@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { FlowError } from "./errors";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
+import { setMeterSerial } from "./domain";
 import { commitImportBatch } from "./import-batch";
 import { monthBounds } from "./money";
 import { addMonth } from "./owner-fee-rules";
@@ -45,7 +46,7 @@ type Property = Awaited<ReturnType<typeof imported>>;
 async function register(unit: string, month: string, confirm = true) {
   const { start, end } = monthBounds(month), from = month === FIRST ? 0 : 100;
   const board = (await listUtilityBoard(admin, start, end, 1, undefined, 1, undefined, unit)).spaces.filter(space => space.unit_id === unit);
-  const run = await prepareUtilityRun(admin, { unitId: unit, periodStart: start, periodEnd: end, rateMajor: Number(board.find(space => space.rate)?.rate), totalKwh: null, billTotalMajor: null, overrideReason: "",
+  const { runId: run } = await prepareUtilityRun(admin, { unitId: unit, periodStart: start, periodEnd: end, rateMajor: Number(board.find(space => space.rate)?.rate), totalKwh: null, billTotalMajor: null, overrideReason: "",
     readings: board.map(space => ({ spaceId: space.space_id, kwh: 100, previousKwh: from, currentKwh: from + 100 })) });
   if (confirm) await confirmUtilityRun(admin, run);
   return (await h.db.query("SELECT r.label, l.amount_minor::int / 100 AS amount FROM utility_allocation_lines l JOIN rooms r ON r.id=l.room_id WHERE l.run_id=$1 AND l.bearer='tenant' ORDER BY r.label", [run])).rows.map(row => `${row.label} ${row.amount}`);
@@ -92,7 +93,7 @@ test("the serial number and the bill are saved, and the electricity stays", asyn
   const rooms = await spaces(p), [meter] = await meters(p);
   await (await open(p))({ serial: "SYN-238", bill: "3000", usage: "600" });
   assert.deepEqual([await spaces(p), await meters(p)], [rooms, [{ ...meter, serial: "SYN-238" }]]);
-  assert.deepEqual((await h.db.query("SELECT b.total_amount_minor::int AS amount, b.total_usage::float8 AS usage FROM utility_bills b JOIN meters m ON m.id=b.meter_id WHERE m.property_id=$1", [p.id])).rows, [{ amount: 300000, usage: 600 }]);
+  assert.deepEqual((await h.db.query("SELECT b.total_amount_minor::int AS amount, b.total_usage::float8 AS usage FROM utility_bills b JOIN meters m ON m.id=b.meter_id WHERE m.property_id=$1 AND b.provider='Taipower'", [p.id])).rows, [{ amount: 300000, usage: 600 }]);
 });
 
 test("one of the two changed on purpose: both go to every home and room of the property, as before", async () => {
@@ -119,6 +120,16 @@ test("a page from before this change: what the meter has, or nothing, is kept; a
   const fresh = await imported();
   await (await open(fresh, false))({ split: "sub", rate: "7" });
   assert.ok((await spaces(fresh)).every(row => row.rate === 7));
+});
+
+test("only the serial number entered on the property's page: nobody chose a split, so 編輯物件 opens without one, and 平均分攤 can be chosen", async () => {
+  const p = await imported(), before = await spaces(p);
+  await setMeterSerial(admin, p.id, "SYN-239");
+  const page = await open(p);
+  assert.deepEqual([page.split, page.rate, await spaces(p)], ["", "", before], "SPLIT_NOBODY_CHOSE");
+  await page({ split: "even" });
+  assert.deepEqual([...new Set((await spaces(p)).map(row => row.method))], ["even"]);
+  assert.deepEqual((await meters(p)).map(row => [row.split, row.serial]), [["even", "SYN-239"]]);
 });
 
 test("平均分攤 chosen after the import, while both fields are still empty: every home and room gets it", async () => {
