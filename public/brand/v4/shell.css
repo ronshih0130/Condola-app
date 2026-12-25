@@ -676,4 +676,4 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-owner .b4-owner-homes legend { padding:0 0 4px; font-size:.875rem; font-weight:600; }
 .b4.b4.b4.b4 .b4-owner .fg .hint { margin-top:8px; padding:14px; border-radius:var(--r-md); background:var(--c-warning-soft); color:var(--c-text)!important; font-weight:400!important; font-size:1rem!important; }
 .b4.b4.b4.b4 .b4-owner .empty-state { display:grid; justify-items:start; gap:12px; max-width:none; margin:0; padding:0; text-align:start; }
-.b4.b4.b4.b4 .b4-owner .empty-state :is(h2,p) { margin:0; text-align:start; }
+.b4.b4.b4.b4 .b4-owner .empty-state > :not(.es-primary) { margin:0; text-align:start; }

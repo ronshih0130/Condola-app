@@ -6,11 +6,12 @@ import { inviteCardCopy } from "@/i18n/lanes/brand-v3-invite-card";
 import { brandV3CustodianCopy } from "@/i18n/lanes/brand-v3-custodian";
 import { tenantOneCopy } from "@/i18n/lanes/brand-v3-tenant-one";
 import { displaySampleName } from "@/sample-name";
+import { listPhone } from "../v3/m/lists/rules";
 import { ResponsiveList } from "../v3/m/responsive-list";
 import { SheetV4 } from "./sheet";
 
-/** A Taiwanese mobile number the way staff write it, as on the lease and the tenant's page. */
-export const phoneV4 = (phone: string | null) => phone?.replace(/^\+886(9\d{2})(\d{3})(\d{3})$/, "0$1-$2-$3") || "—";
+/** A Taiwanese mobile number the way staff write it, as in the lists. */
+export const phoneV4 = (phone: string | null) => listPhone(phone) ?? "—";
 const Icon = ({ d, className }: { d: string; className?: string }) => <svg className={className} viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 const go = <Icon className="go" d="M9 6l6 6-6 6" />;
 const Frame = ({ children, ...rest }: { children: ReactNode; "data-testid": string; "data-owner-page"?: string }) =>
