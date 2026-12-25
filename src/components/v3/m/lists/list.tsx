@@ -43,7 +43,7 @@ export function summary(kind:ListKind,data:Extract<ListData,{state:"ready"}>,loc
     case "properties": return fill(c.properties,{n,a:rows.reduce((n,r)=>n+(r.occupied??0),0),b:rows.reduce((n,r)=>n+(r.rooms??0),0)});
     case "leases": return fill(c.leases,{n,k:listCounts(rows).mine});
     case "tenants": return fill(data.accountant?c.accountant:c.tenants,{n,k:rows.filter(r=>r.joined===false).length});
-    case "units": return fill(c.units,{n,a:rows.filter(r=>r.room?.leaseStatus==="active"&&!r.room.tenantLeft).length,k:rows.filter(r=>r.room?.tenantLeft||(!r.room?.leaseStatus&&!r.room?.invite)).length});
+    case "units": return fill(c.units,{n,a:rows.filter(r=>r.room?.leaseStatus==="active").length,k:rows.filter(r=>!r.room?.leaseStatus).length});
   }
 }
 export function searchRows(kind:ListKind,rows:ListRow[],q:string,accountant:boolean,phone:boolean) {

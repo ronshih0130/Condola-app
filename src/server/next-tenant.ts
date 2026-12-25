@@ -15,7 +15,7 @@ export type NextTenant = { people: { contactId: string; name: string; state: "pe
 /** Whoever is invited to the room or joined it, and has had no lease there since: those who lived there before don't count. */
 const NEXT_TENANT_SQL = `SELECT s.leaving, coalesce((SELECT jsonb_agg(jsonb_build_object('contactId',q.contact_id,'name',q.name,'state',q.state) ORDER BY q.name,q.contact_id)
       FROM (${ROOM_INVITE_STATE_SQL}) q
-     WHERE ${nextTenantSql("q", "s.unit_id")}),'[]'::jsonb) AS people
+     WHERE ${nextTenantSql("q", "l.unit_id=s.unit_id")}),'[]'::jsonb) AS people
   FROM (SELECT u.id AS unit_id, count(l.id)>0 AND count(l.id) FILTER (WHERE ${leaseHoldsHomeSql("l")})=0 AS leaving
       FROM public.units u LEFT JOIN public.rooms r ON r.org_id=u.org_id AND r.unit_id=u.id AND r.id=$2
       LEFT JOIN public.leases l ON l.org_id=u.org_id AND l.unit_id=u.id AND l.status NOT IN ('ended','terminated','cancelled')

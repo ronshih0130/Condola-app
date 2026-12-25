@@ -17,7 +17,7 @@ export type LeaseListRow = {
   id: string; tenant: string; place: string; status: string; endDate: string | null;
   /** 即將到期: an active lease whose end date falls in the next 60 days of its property's calendar. */
   endingSoon: boolean;
-  /** MGT-202-AC5c: the recorded move-out day, once it is past. ended: an active lease that has ended by the rule of the bills, the word 「已結束」. */
+  /** MGT-202-AC5c: the recorded move-out day, once it is past. ended: also an active lease that has ended by the rule of the bills, the word 「已結束」. */
   movedOutOn?: string | null; ended?: boolean;
 };
 export type LeasesResult = { state: "off" | "unavailable" } | {
@@ -38,7 +38,8 @@ export function leasesSearchTerms(contact: boolean) {
     : [textSearch(LEASE_PLACE), textSearch(["c.display_name", "coalesce(c.legal_name, '')"])].join(" OR ");
 }
 const TODAY = "($3::timestamptz AT TIME ZONE p.timezone)::date";
-const ENDED = `(l.status='active' AND app.b124_lease_ended(l.status::text,l.terminated_on,l.moved_out_on,${TODAY}))`;
+// The nightly job sets such a lease to `ended`; the word stays what it was.
+const ENDED = `(l.status='ended' OR l.status='active' AND app.b124_lease_ended(l.status::text,l.terminated_on,l.moved_out_on,${TODAY}))`;
 const POPULATION = `FROM leases l
  JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id
  JOIN units u ON u.id=l.unit_id AND u.org_id=l.org_id

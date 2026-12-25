@@ -149,13 +149,22 @@ test("a room whose tenant has left names who is invited or has joined, with 「�
     const states = [propertyRoomState(left)], rooms: Mgt172Rooms = { manage: true, money: false, rows: [shown] }, [cell] = roomCells(states, rooms, { locale: "zh-TW", today: "2026-12-24" });
     assert.deepEqual([cell.kind, cell.name, cell.word], ["vacant", "下一位", zh]);
     assert.equal(propertySummary(states, rooms).occupied, 0);
+    // The same for a room that was never let: free until somebody has a lease for it.
+    const never = facts({ leaseId: null, leaseStatus: null }), [same] = roomCells([propertyRoomState(never)], { ...rooms, rows: [row(never, { invite })] }, { locale: "zh-TW", today: "2026-12-24" });
+    assert.deepEqual([same.kind, same.name, same.word], [cell.kind, cell.name, cell.word]);
   }
+});
+
+test("once the nightly job has ended the former lease, the room has no lease any more and 4.0 says the same", () => {
+  const ended = facts({ leaseId: null, leaseStatus: null, endDate: null, rentedToday: false }), extra = { owed, personName: "示範租客", rent: { amount: "1200000", currency: "TWD", status: null } };
+  const cell = (from: PropertyRoomFacts) => roomCells([propertyRoomState(from)], { manage: true, money: true, month: "12", rows: [row(left, extra)] }, { locale: "zh-TW", today: "2026-12-24" })[0];
+  assert.deepEqual(cell(ended), cell(left)); assert.deepEqual([cell(ended).owed, cell(ended).name], ["overdue", ""]);
 });
 
 test("租約: 「已結束」 from the day after the move-out in place of 「進行中」 and 「即將到期」, 「{date} 已搬出」 in place of the end date", () => {
   const base = { status: "active", reported: false, overdue: false, renewal: false, gap: false, ended: true };
-  assert.deepEqual([base, { ...base, renewal: true }, { ...base, overdue: true }, { ...base, reported: true }, { ...base, ended: false, renewal: true }].map(leaseListTurn),
-    [{ turn: "rest", status: "ended" }, { turn: "rest", status: "ended" }, { turn: "waiting", status: "ended" }, { turn: "mine", status: "reported" }, { turn: "mine", status: "renewal" }]);
+  assert.deepEqual([base, { ...base, renewal: true }, { ...base, gap: true }, { ...base, overdue: true }, { ...base, reported: true }, { ...base, ended: false, renewal: true }].map(leaseListTurn),
+    [{ turn: "rest", status: "ended" }, { turn: "rest", status: "ended" }, { turn: "rest", status: "ended" }, { turn: "waiting", status: "ended" }, { turn: "mine", status: "reported" }, { turn: "mine", status: "renewal" }]);
   assert.deepEqual(locales.map(locale => status({ id: "l", name: "示範租客", turn: "rest", status: "ended" }, locale).status), ["已結束", "Ended"]);
   assert.deepEqual(locales.map(locale => leaseStatusLabels({ status: "active", endingSoon: true, ended: true }, locale)), [["已結束"], ["Ended"]]);
   assert.deepEqual(locales.map(locale => leaseDay({ endDate: "2027-10-01", movedOutOn: "2026-12-20" }, locale, "到期 ")), ["2026/12/20 已搬出", "Moved out 2026/12/20"]);

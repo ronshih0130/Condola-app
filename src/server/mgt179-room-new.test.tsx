@@ -73,7 +73,7 @@ function readRows(mocks: Record<string, unknown> = {}) {
     // The archived-name read (MGT-179 prefill) answers with two archived rooms; every other read is empty.
     "./db": { tx: async (_id: unknown, fn: (c: unknown) => unknown) => fn({ query: async (sql: string) => ({ rows: /r\.archived_at IS NOT NULL/.test(sql)
       ? [{ unit_id: "u1", label: "D" }, { unit_id: "u3", label: "Z9" }] : [] }) }) },
-    "./property-occupancy": { propertyTargetsSql: () => "", propertyLeaseStatusSql: () => "" },
+    "./property-occupancy": { propertyTargetsSql: () => "", propertyLeaseStatusSql: () => "", formerOwedSql: () => "" },
     "./perms": { can }, "./room-invite": { roomInviteEnabledForOrg: async () => true, readRoomInviteState: async () => [] },
     "./org-country": { loadOrgCountry: async () => ({ callingCode: "+886" }) }, "./b3-lease-panel": { brandLeasePanel: async () => null },
     "./queries": { rentRoll: async () => [] }, "./b3-money-month": {},

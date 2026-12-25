@@ -42,18 +42,20 @@ export function roomCells(rows: PropertyRoom[], rooms: Mgt172Rooms, { locale, to
   return rows.flatMap(row => {
     const room = rooms.rows.find(item => item.id === row.id);
     if (!room) return [];
-    const month = rooms.money && row.leaseStatus === "active" ? roomRentWord(room) : null, bill = row.tenantLeft ? null : month;
-    const unit = displaySampleName(row.unitLabel.trim()), vacant = row.tenantLeft || (!row.leaseStatus && !room.invite);
+    // Also after the nightly job: then the room has no lease any more, and room.tenantLeft still says whose bill is open.
+    const left = row.tenantLeft || !!room.tenantLeft, month = rooms.money && (row.leaseStatus === "active" || left) ? roomRentWord(room) : null, bill = left ? null : month;
+    // A room is free until somebody has a lease for it, also when the next tenant is already invited (MGT-231-AC4).
+    const unit = displaySampleName(row.unitLabel.trim()), vacant = left || !row.leaseStatus;
     const floor = readFloor(row.floor), day = roomDayWord(room, locale);
     return [{
       id: row.id, unit, floor,
       no: twice && row.kind === "room" && unit ? `${unit} ${label(row)}` : label(row),
-      name: displaySampleName(room.invite?.name ?? (row.tenantLeft ? "" : room.personName) ?? ""),
+      name: displaySampleName(room.invite?.name ?? (left ? "" : room.personName) ?? ""),
       word: bill && bill !== "stopped" ? m[bill] : mgt172RoomStatus(room, locale).status,
       tone: bill === "overdue" ? "danger" : bill === "reported" || (!room.leaseStatus && room.invite?.state === "joined") ? "warn" : bill === "paid" ? "ok" : "mute",
       kind: bill === "overdue" || bill === "reported" ? bill : vacant ? "vacant" : "",
-      ...(row.tenantLeft && (month === "overdue" || month === "reported") ? { owed: month } : {}),
-      ending: row.leaseStatus === "active" && !row.tenantLeft && !room.startsOn && !!row.endDate && daysBetween(today, row.endDate) >= 0 && daysBetween(today, row.endDate) <= 60,
+      ...(left && (month === "overdue" || month === "reported") ? { owed: month } : {}),
+      ending: row.leaseStatus === "active" && !left && !room.startsOn && !!row.endDate && daysBetween(today, row.endDate) >= 0 && daysBetween(today, row.endDate) <= 60,
       end: room.leaseId && room.endDate && !day ? listDate(room.endDate, room.endDate, true) : "", ...(room.leaseId && day ? { day } : {}),
       amount: room.rent ? moneyLabel(room.rent.amount, room.rent.currency, locale) : "",
       href: hrefs?.[row.id],
@@ -83,8 +85,8 @@ export function todoRows(todos: RoomUrgency[], cells: RoomCell[], rooms: Mgt172R
     return {
       key: `${item.kind}-${item.roomId}`, roomId: item.roomId, tone: item.tone,
       text: item.owed ? `${cell.no} ${owedWords(item.owed, locale)}` : sentences[item.kind].replace("{月}", rooms.month ?? "—").replace("{date}", item.date ?? "").replace("{房間}", () => cell.no),
-      // Money still owed names who owes it, also after the tenant has left.
-      detail: [cell.name || displaySampleName(known?.personName ?? ""), money && !item.owed ? cell.amount : ""].filter(Boolean).join(locale === "en" ? ", " : "，"),
+      // Money still owed names who owes it, also after the tenant has left and when the next one is already invited.
+      detail: [(!(money && cell.owed) && cell.name) || displaySampleName(known?.personName ?? ""), money && !item.owed ? cell.amount : ""].filter(Boolean).join(locale === "en" ? ", " : "，"),
       action: action && { ...action, about: `${action.label}${locale === "en" ? ", " : "，"}${cell.no}` },
     };
   });

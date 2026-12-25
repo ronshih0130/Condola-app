@@ -43,17 +43,34 @@ const LEASE_ROW_SQL = `l.id::text AS "leaseId",l.status::text AS "leaseStatus",l
 /** What is still to be collected on lease `lease`: `amount` is all of its open bills, 「已退租・待收」; `late` is the due day of the oldest one if that is
  * before `today`, the property's own day. null when nothing is owed. For those who may see bills only. */
 export type LeaseOwed = { amount: string; late: string | null };
-export const leaseOwedSql = (org: string, lease: string, today: string) => `(SELECT CASE WHEN count(*)>0 THEN
-   jsonb_build_object('amount',sum(i.balance_minor)::text,'late',CASE WHEN min(i.due_date)<${today} THEN min(i.due_date)::text END) END FROM invoices i
- WHERE i.org_id=${org} AND i.lease_id=${lease} AND i.status IN ('open','partially_paid') AND i.balance_minor>0)`;
+// The bills are looked up by the lease's own number alone and the company is compared outside, as in b3-money-month.ts: otherwise PostgreSQL,
+// knowing nothing of the table yet, reads all bills of the company for each lease.
+const leaseOwedSql = (org: string, lease: string, today: string) => `(SELECT CASE WHEN count(*)>0 THEN
+   jsonb_build_object('amount',sum(i.balance_minor)::text,'late',CASE WHEN min(i.due_date)<${today} THEN min(i.due_date)::text END) END
+ FROM (SELECT i.org_id,i.status,i.due_date,i.balance_minor FROM invoices i WHERE i.lease_id=${lease} OFFSET 0) i
+ WHERE i.org_id=${org} AND i.status IN ('open','partially_paid') AND i.balance_minor>0)`;
+
+/** The former lease of target `t` whose bills are still to be collected (MGT-231); null when there is none. It stands beside propertyLeaseStatusSql,
+ * for rooms where nobody lives or comes next, and reads the same before and after the nightly job (expire_formed_leases) that sets a lease to
+ * `ended`. Of several the latest that still owes: 收款 gives each of them its own row, and a room has place for one. day: as in 收款, the move-out,
+ * else the day it was terminated or its last day. who: an SQL condition for the tenant's name. */
+export type FormerOwed = LeaseOwed & { leaseId: string; day: string | null; rent: string | null; tenant: string | null };
+export const formerOwedSql = (org: string, today: string, who: string) => `(SELECT o.owed||jsonb_build_object('leaseId',l.id::text,'day',l.day::text,'rent',l.rent_amount_minor::text,
+   'tenant',CASE WHEN ${who} THEN (SELECT c.display_name FROM lease_parties lp CROSS JOIN LATERAL (SELECT c.org_id,c.display_name FROM contacts c WHERE c.id=lp.contact_id OFFSET 0) c
+     WHERE lp.lease_id=l.id AND lp.org_id=${org} AND lp.role='primary' AND c.org_id=${org} ORDER BY lp.id LIMIT 1) END)
+ FROM (SELECT l.id,l.org_id,l.target_room_id,l.target_unit_id,l.status,l.start_date,l.moved_out_on,l.terminated_on,l.rent_amount_minor,
+   coalesce(l.moved_out_on,l.terminated_on,l.end_date) AS day FROM leases l WHERE l.unit_id=t.unit_id OFFSET 0) l
+ CROSS JOIN LATERAL (SELECT ${leaseOwedSql(org, "l.id", today)} AS owed OFFSET 0) o
+ WHERE l.org_id=${org} AND CASE t.kind WHEN 'room' THEN l.target_room_id=t.id ELSE l.target_unit_id=t.id END AND l.status IN ('active','ended','terminated')
+   AND app.b124_lease_ended(l.status::text,l.terminated_on,l.moved_out_on,${today}) AND o.owed IS NOT NULL
+ ORDER BY l.day DESC NULLS LAST,l.start_date DESC,l.id LIMIT 1)`;
 
 /** The one lease a room shows (MGT-202-AC5c). 0: who lives there today, an active lease that has started and whose tenant hasn't left; of several the
  * last to start. 1: who comes next, signed for a later start or being signed, the earliest start first. 2: a draft, the earliest start first; it never
  * hides a lease that somebody is bound by, and the counts 「出租 x／y」 go on agreeing. 3: only a tenant who has left (MGT-231). The number of
- * the lease decides nothing but a full tie. For a LATERAL join: "row" is everything the row says, "owed" the
- * lease and what it still owes once its tenant has left. coming: only who comes next, 1 and 2. */
-export function propertyLeaseStatusSql(org: string, property: string, projection: "status" | "id" | "row" | "owed" = "status", coming = false) {
-  return `(SELECT ${projection === "row" ? LEASE_ROW_SQL : projection === "owed" ? `l.id::text AS lease_id,CASE WHEN o.turn=3 THEN ${leaseOwedSql(org, "l.id", "(SELECT (now() AT TIME ZONE rp.timezone)::date FROM properties rp WHERE rp.id=l.property_id)")} END AS owed` : `l.${projection}::text`} FROM leases l CROSS JOIN LATERAL (SELECT CASE l.status WHEN 'draft' THEN 2 WHEN 'pending_signature' THEN 1 ELSE CASE WHEN ${TENANT_LEFT_SQL} THEN 3 WHEN ${STARTED_SQL} THEN 0 ELSE 1 END END AS turn OFFSET 0) o WHERE l.org_id=${org} AND l.property_id=${property} AND l.unit_id=t.unit_id
+ * the lease decides nothing but a full tie. "row" is everything the row says, for a LATERAL join. coming: only who comes next, 1 and 2. */
+export function propertyLeaseStatusSql(org: string, property: string, projection: "status" | "id" | "row" = "status", coming = false) {
+  return `(SELECT ${projection === "row" ? LEASE_ROW_SQL : `l.${projection}::text`} FROM leases l CROSS JOIN LATERAL (SELECT CASE l.status WHEN 'draft' THEN 2 WHEN 'pending_signature' THEN 1 ELSE CASE WHEN ${TENANT_LEFT_SQL} THEN 3 WHEN ${STARTED_SQL} THEN 0 ELSE 1 END END AS turn OFFSET 0) o WHERE l.org_id=${org} AND l.property_id=${property} AND l.unit_id=t.unit_id
  AND ((t.kind='room' AND l.target_room_id=t.id) OR (t.kind='whole_unit' AND l.target_unit_id=t.id))
  AND l.status IN ('draft','pending_signature','active')${coming ? " AND o.turn IN (1,2)" : ""}
  ORDER BY o.turn,CASE WHEN o.turn IN (1,2) THEN l.start_date-date '2000-01-01' ELSE date '2000-01-01'-l.start_date END,

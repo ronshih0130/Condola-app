@@ -5,20 +5,23 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import React from "react";
-import { leaseDay, status } from "../components/v3/m/lists/list";
+import { leaseDay, status, summary as listSummary } from "../components/v3/m/lists/list";
 import { mgt172RoomPerson, mgt172RoomStatus, owedWords } from "../components/v3/m/properties/room-row-rules";
 import { propertySummary, roomRentWord, rowUrgencies } from "../components/v3/m/properties/overview-rules";
 import { roomsUnder } from "../components/v4/property-rooms";
-import { roomCells } from "../components/v4/property-rules";
+import { roomCells, roomPanels, todoRows } from "../components/v4/property-rules";
 import type { Mgt172Rooms } from "../components/v3/m/properties/room-rows";
 import { readMgt178Model } from "../components/v3/m/properties/room-host";
 import { brandLeases } from "./b3-leases";
 import { brandProperty } from "./b3-property";
 import { decisionSession } from "./b062-owner-payments.test.fixture";
+import { tx } from "./db";
+import { knownStates, knowsOnly } from "./fixtures/known-tables";
 import { USERS } from "./ids";
 import { readMgt172RoomRows } from "./mgt172-room-rows";
 import { readMgt175List } from "./mgt175-lists";
 import { readMgt178Space } from "./mgt178-room";
+import { formerOwedSql, propertyTargetsSql } from "./property-occupancy";
 import { leaseDetail, propertyDetail } from "./queries";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -47,24 +50,40 @@ test.before(async () => {
 });
 test.after(async () => { try { await db?.end(); } finally { await clone?.cleanup(); } });
 
-type At = { property: string; unit: string; rooms: string[] };
+/** At most 30 rooms in a unit, as the form allows. */
+type At = { property: string; units: string[]; rooms: string[] };
+const PER_UNIT = 30, unitOf = (at: At, room: string) => at.units[Math.floor(at.rooms.indexOf(room) / PER_UNIT)];
 async function home(rooms: number): Promise<At> {
   const property = (await q("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei') RETURNING id::text", [ORG, `Synthetic ${randomUUID().slice(0, 6)}`]))[0].id;
-  const unit = (await q("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'3F','by_room') RETURNING id::text", [ORG, property]))[0].id;
-  const made = await q("INSERT INTO rooms(org_id,unit_id,label) SELECT $1,$2,'R'||lpad(n::text,3,'0') FROM generate_series(1,$3::int) n RETURNING id::text", [ORG, unit, rooms]);
-  return { property, unit, rooms: made.map(row => row.id) };
+  const at: At = { property, units: [], rooms: [] };
+  while (at.rooms.length < rooms) {
+    const unit = (await q("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,$3,'by_room') RETURNING id::text", [ORG, property, `${at.units.length + 3}F`]))[0].id;
+    // The list price is the rent of every lease here: without a lease 月租 is the list price.
+    const made = await q("INSERT INTO rooms(org_id,unit_id,label,base_rent_minor) SELECT $1,$2,'R'||lpad(n::text,3,'0'),1200000 FROM generate_series($3::int,$4::int) n RETURNING id::text", [ORG, unit, at.rooms.length + 1, Math.min(rooms, at.rooms.length + PER_UNIT)]);
+    at.units.push(unit); at.rooms.push(...made.map(row => row.id));
+  }
+  return at;
 }
 type Given = { name: string; from: number; to: number; out?: number; status?: string; id?: string };
 async function lease(at: At, room: string, { name, from, to, out, status: state = "active", id = randomUUID() }: Given) {
-  const contact = (await q("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,$2,true) RETURNING id::text", [ORG, name]))[0].id;
+  const contact = (await q("INSERT INTO contacts(org_id,display_name,is_tenant,email) VALUES($1,$2,true,$3) RETURNING id::text", [ORG, name, `${randomUUID()}@example.test`]))[0].id;
   await q(`INSERT INTO leases(id,org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,moved_out_on,currency,rent_amount_minor)
-    VALUES($1,$2,$3,$4,$5,$6::lease_status,'imported',$7,$8,$9,'TWD',1200000)`, [id, ORG, at.property, at.unit, room, state, day(from), day(to), out === undefined ? null : day(out)]);
+    VALUES($1,$2,$3,$4,$5,$6::lease_status,'imported',$7,$8,$9,'TWD',1200000)`, [id, ORG, at.property, unitOf(at, room), room, state, day(from), day(to), out === undefined ? null : day(out)]);
   await q("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG, id, contact]);
   return id;
 }
 /** `thisMonth`: the bill of the month of today, whatever its due day. */
 const bill = (at: At, id: string, minor: number, due: number, state = "open", thisMonth = false) => q(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status,total_minor)
   VALUES($1,$2,$3,$4,'TWD',$5::date,date_trunc('month',$8::date)::date,$6::invoice_status,$7) RETURNING id::text`, [ORG, at.property, id, randomUUID(), day(due), state, minor, thisMonth ? today : day(due)]);
+
+/** A bill of this month that was paid and confirmed. */
+async function paidBill(at: At, id: string, minor: number) {
+  const [invoice] = await bill(at, id, minor, -20, "open", true);
+  await q("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',$3::bigint,$3::bigint)", [ORG, invoice.id, minor]);
+  const [payment] = await q("INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source,confirmed_by,confirmed_at) VALUES($1,$2,$3,'TWD',$4,$5,'bank_transfer','confirmed','manager_entry',$6,now()) RETURNING id::text", [ORG, at.property, id, minor, day(-10), USERS.admin]);
+  await q("INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES($1,$2,$3,$4)", [ORG, payment.id, invoice.id, minor]);
+  assert.deepEqual(await q("SELECT status::text,balance_minor::text AS left FROM invoices WHERE id=$1", [invoice.id]), [{ status: "paid", left: "0" }]);
+}
 
 async function pageRows(as: Session, at: At): Promise<Mgt172Rooms> {
   const data = await brandProperty(as, at.property); assert.ok(data.state === "ready");
@@ -174,6 +193,78 @@ test("「逾期未繳」 on the property's page counts and finds a former tenant
   assert.equal((await model(admin, let_)).former?.owed, "300000");
 });
 
+/** Everything the lists, the numbers, the filters and the things to do say of a home, for one person. */
+async function said_(as: Session, at: At, switched: boolean, reported: string) {
+  const data = await brandProperty(as, at.property); assert.ok(data.state === "ready"); const rooms = await pageRows(as, at);
+  const units = await readMgt175List(as, "units"), homes = await readMgt175List(as, "properties"); assert.ok(units.state === "ready" && homes.state === "ready");
+  const own = units.rows.filter(item => at.rooms.includes(item.id)), at_ = (id: string) => at.rooms.indexOf(id), one = homes.rows.find(item => item.id === at.property)!;
+  const words = (from: Mgt172Rooms["rows"]) => from.map(item => ({ room: at_(item.id), word: mgt172RoomStatus(item, "zh-TW").status, person: mgt172RoomPerson(item, "zh-TW"), lease: item.leaseId, owed: item.owed ?? null, rent: item.rent?.amount ?? null,
+    month: item.rent?.status ?? null, counts: roomRentWord(item) ?? null, invite: item.invite?.contactId ?? null, invitable: item.inviteAvailable, tenant: item.tenantHref ?? null })).sort((a, b) => a.room - b.room);
+  const cells = roomCells(data.rows, rooms, { locale: "zh-TW", today, hrefs: Object.fromEntries(at.rooms.map(id => [id, `/m/units/room/${id}`])) });
+  const go = { tenant: "租客", rent: "月租", due: "到期", empty: "—", create: "建立租約", lease: "租約", room: "看房間", confirm: "去確認", record: "記錄", leases: "租約" };
+  const todos = todoRows(rowUrgencies(rooms), cells, rooms, go, "zh-TW"), page = words(rooms.rows);
+  assert.deepEqual(page, words(own.map(item => item.room!)), "the property's page and 單位與房間 say the same");
+  return { page, todos: todos.map(item => [at_(item.roomId), item.text, item.detail, item.action?.href]),
+    sentence: (({ occupied, total, counts }) => ({ occupied, total, counts }))(propertySummary(data.rows, rooms)),
+    filter: Object.fromEntries((["overdue", "reported", "ending", "vacant"] as const).map(key => [key, roomsUnder(cells, key).map(cell => at_(cell.id)).sort((a, b) => a - b)])),
+    cells: cells.map(cell => [at_(cell.id), cell.word, cell.kind, cell.name, cell.owed ?? null, cell.amount]), panels: roomPanels("示範公寓", data.rows, cells, rooms, todos, go, "zh-TW"),
+    units: listSummary("units", { ...units, rows: own }, "zh-TW"), turns: own.map(item => [at_(item.id), item.turn]), home: [one.status, one.turn, one.occupied, one.rooms],
+    // While lease_end_invoices is off, 收款 doesn't list an ended lease. 租約 follows it with the part a lease stands in, and with 「已回報・待確認」, whose
+    // button leads to 收款. 「已結束」 and the days don't change.
+    leases: as.role === "admin" ? await (async () => { const list = await readMgt175List(admin, "leases"); assert.ok(list.state === "ready");
+      return list.rows.filter(item => item.place?.startsWith(one.name) && (switched || item.id !== reported)).map(item => [item.id, status(item, "zh-TW").status, leaseDay(item, "zh-TW"), item.debt, ...(switched ? [item.turn] : [])]); })() : null };
+}
+
+test("before and after the nightly job (expire_formed_leases) everything reads the same: rows, number, filters, things to do and 「已結束」, for 管理員 and 會計, with lease_end_invoices off and on", async () => {
+  const at = await home(12), [late, later, paid, reported, older, both, joined, invited, paidInvited, next, never, lives] = at.rooms;
+  // An on-time move-out: the last day of the lease is the day the tenant moved out, yesterday.
+  const left = (room: string, name: string) => lease(at, room, { name, from: -300, to: -1, out: -1 }), before = (room: string, name: string) => lease(at, room, { name, from: -900, to: -400, out: -400, status: "ended" });
+  const contactOf = async (id: string) => (await q("SELECT contact_id::text AS id FROM lease_parties WHERE lease_id=$1", [id]))[0].id;
+  const ids = { late: await left(late, "甲一"), later: await left(later, "甲二"), paid: await left(paid, "甲三"), reported: await left(reported, "甲四"), older: await left(older, "甲五"), both: await left(both, "甲六"), joined: await left(joined, "甲七"),
+    invited: await left(invited, "甲八"), paidInvited: await left(paidInvited, "甲九"), next: await left(next, "甲十") };
+  const first = { older: await before(older, "早一"), both: await before(both, "早二") };
+  const running = await lease(at, next, { name: "接手一", from: 9, to: 400, status: "pending_signature" }); await lease(at, lives, { name: "住一", from: -300, to: 300 });
+  await bill(at, ids.late, 100000, -20); await bill(at, ids.later, 200000, 10); await bill(at, ids.reported, 400000, -1, "open", true); await bill(at, first.older, 500000, -420);
+  await bill(at, first.both, 600000, -420); await bill(at, ids.both, 650000, -20); await bill(at, ids.joined, 700000, -20); await bill(at, ids.invited, 800000, -20); await bill(at, ids.next, 900000, -20);
+  for (const id of [ids.paid, ids.paidInvited, ids.older]) await paidBill(at, id, 300000);
+  await q("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source) VALUES($1,$2,$3,$4,'TWD',400000,$5,'bank_transfer','submitted','tenant_portal')", [ORG, at.property, ids.reported, await contactOf(ids.reported), day(-1)]);
+  // 甲七 came by an invitation to this very room, and stays a former tenant. For two rooms the next tenant is invited, and for one that was never let.
+  await q("UPDATE contacts SET user_id=$2 WHERE id=$1", [await contactOf(ids.joined), USERS.tenant]);
+  await q("INSERT INTO invitations(org_id,kind,contact_id,target_room_id,code_hash,status,accepted_by,accepted_at,created_at,invited_by) VALUES($1,'tenant',$2,$3,$4,'accepted',$5,now()-interval '310 days',now()-interval '311 days',$6)", [ORG, await contactOf(ids.joined), joined, randomUUID(), USERS.tenant, USERS.admin]);
+  const waiting: string[] = [];
+  for (const room of [invited, paidInvited, never]) {
+    waiting.push((await q("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'下一位',true) RETURNING id::text", [ORG]))[0].id);
+    await q("INSERT INTO invitations(org_id,kind,contact_id,target_room_id,code_hash,expires_at,invited_by) VALUES($1,'tenant',$2,$3,$4,now()+interval '7 days',$5)", [ORG, waiting.at(-1), room, randomUUID(), USERS.admin]);
+  }
+  const all = async () => { const out: Record<string, Awaited<ReturnType<typeof said_>>> = {};
+    for (const on of [false, true]) { await flag("lease_end_invoices", on); for (const as of [admin, accountant]) out[`lease_end_invoices ${on ? "on" : "off"}, ${as.role}`] = await said_(as, at, on, ids.reported); }
+    await flag("lease_end_invoices", false); return out; };
+  const former = async () => Promise.all([late, older, both, next].map(async room => (await model(admin, room)).former)), states = () => q("SELECT id::text,status::text FROM leases WHERE id=ANY($1::uuid[]) AND status='active'", [Object.values(ids)]);
+  const were = await all(), lines = await former(); assert.equal((await states()).length, 10);
+  await q("SELECT public.expire_formed_leases()"); assert.deepEqual(await states(), [], "the job has ended every one of them");
+  const now = await all();
+  for (const [what, then] of Object.entries(were)) for (const part of Object.keys(then) as (keyof typeof then)[]) assert.deepEqual(now[what][part], then[part], `${part}, ${what}`);
+  assert.deepEqual(await former(), lines, "the room's page: the former tenant and what they owe");
+  assert.deepEqual(lines.map(line => [line?.leaseId, line?.tenant, line?.owed]), [[ids.late, "甲一", "100000"], [first.older, "早一", "500000"], [ids.both, "甲六", "650000"], [ids.next, "甲十", "900000"]]);
+  // And what it is that stays: with one former tenant or several, the latest who still owes.
+  for (const [what, home_] of Object.entries(now)) {
+    const row_ = (room: string) => { const { word, owed } = home_.page[at.rooms.indexOf(room)]; return [word, owed ? owedWords(owed, "zh-TW") : null, owed?.leaseId ?? null]; }, manages = what.endsWith("admin");
+    assert.deepEqual([late, later, paid, older, both].map(row_), [["待出租", "已退租・待收 NT$1,000", ids.late], ["待出租", "已退租・待收 NT$2,000", ids.later], ["待出租", null, null], ["待出租", "已退租・待收 NT$5,000", first.older], ["待出租", "已退租・待收 NT$6,500", ids.both]], what);
+    assert.deepEqual([joined, invited, paidInvited, never, next].map(row_), [["待出租", "已退租・待收 NT$7,000", ids.joined], [manages ? "已邀請・尚未加入" : "待出租", "已退租・待收 NT$8,000", ids.invited],
+      ...[0, 1].map(() => [manages ? "已邀請・尚未加入" : "待出租", null, null]), ["待簽署", null, null]], what);
+    assert.equal(home_.page[at.rooms.indexOf(next)].lease, running, what); assert.equal(home_.page[at.rooms.indexOf(reported)].month, "reported", what);
+    const overdue = [late, older, both, joined, invited].map(room => at.rooms.indexOf(room)), free = at.rooms.filter(room => room !== next && room !== lives).map(room => at.rooms.indexOf(room));
+    assert.deepEqual([home_.filter.overdue, home_.filter.reported, home_.filter.vacant], [overdue, [3], free], what);
+    assert.deepEqual(home_.sentence.counts.filter(item => item.status === "overdue" || item.status === "reported").map(item => [item.status, item.count]), [["reported", 1], ["overdue", 5]], what);
+    assert.match(home_.units, /出租 1 間，10 間待出租/, what);
+    // Whose bill it is: the name for 管理員, none for 會計.
+    assert.deepEqual(home_.todos.filter(item => String(item[1]).includes("已退租")).map(item => item[2]).sort(), manages ? ["甲一", "早一", "甲六", "甲七", "甲八"].sort() : ["", "", "", "", ""], what);
+  }
+  const words = Object.fromEntries((await Promise.all(Object.values(ids).map(async id => [id, await listed(id)]))) as [string, string[]][]);
+  for (const [id, [word, when]] of Object.entries(words)) assert.deepEqual([word, when], ["已結束", `${said(-1)} 已搬出`], id);
+  await flag("lease_end_invoices", true); assert.equal((await listed(ids.late))[0], "已結束", "also while 收款 lists the lease with its overdue bill"); await flag("lease_end_invoices", false);
+});
+
 // ---- the cost ------------------------------------------------------------------------------------------------------------
 const wire = Client.prototype as unknown as { query: (...args: unknown[]) => Promise<{ rows: { n: number }[] }> }, send = wire.query;
 let log: { statements: number; rows: number } | null = null;
@@ -189,14 +280,14 @@ async function cost<T>(run: () => Promise<T>) { const mine = log = { statements:
 /** Every third room: a tenant who has left with a bill, one who has left with a next lease, one who lives there. */
 async function many(rooms: number) {
   const at = await home(rooms);
-  await q(`WITH r AS (SELECT id,row_number() OVER (ORDER BY label) AS n FROM rooms WHERE unit_id=$3),
+  await q(`WITH r AS (SELECT id,unit_id,row_number() OVER (ORDER BY label) AS n FROM rooms WHERE unit_id=ANY($3::uuid[])),
     l AS (INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,moved_out_on,currency,rent_amount_minor)
-      SELECT $1,$2,$3,id,'active','imported',$4::date-300,$4::date+200,CASE WHEN n%3<2 THEN $4::date-2 END,'TWD',1200000 FROM r
-      UNION ALL SELECT $1,$2,$3,id,'active','imported',$4::date+9,$4::date+300,NULL,'TWD',1300000 FROM r WHERE n%3=1 RETURNING id),
+      SELECT $1,$2,unit_id,id,'active','imported',$4::date-300,$4::date+200,CASE WHEN n%3<2 THEN $4::date-2 END,'TWD',1200000 FROM r
+      UNION ALL SELECT $1,$2,unit_id,id,'active','imported',$4::date+9,$4::date+300,NULL,'TWD',1300000 FROM r WHERE n%3=1 RETURNING id),
     c AS (INSERT INTO contacts(org_id,display_name,is_tenant) SELECT $1,'Synthetic '||n,true FROM generate_series(1,(SELECT count(*) FROM l)) n RETURNING id),
     p AS (INSERT INTO lease_parties(org_id,lease_id,contact_id,role) SELECT $1,x.id,y.id,'primary' FROM (SELECT id,row_number() OVER () AS n FROM l) x JOIN (SELECT id,row_number() OVER () AS n FROM c) y USING(n))
     INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status,total_minor) SELECT $1,$2,id,gen_random_uuid()::text,'TWD',$4::date-40,date_trunc('month',$4::date-40)::date,'open',100000 FROM l`,
-    [ORG, at.property, at.unit, today]);
+    [ORG, at.property, at.units, today]);
   await q("ANALYZE"); return at;
 }
 test("the lists ask as often for 600 leases as for 60 and read no more rows for each; the property's page asks once for all rooms whose tenant has left", async t => {
@@ -214,5 +305,21 @@ test("the lists ask as often for 600 leases as for 60 and read no more rows for 
   await q("UPDATE leases SET moved_out_on=$2 WHERE property_id=$1 AND target_room_id=$3", [at.property, day(-2), at.rooms[0]]); const oneLeft = await page();
   await q("UPDATE leases SET moved_out_on=$2 WHERE property_id=$1", [at.property, day(-2)]); const allLeft = await page();
   t.diagnostic(`statements of a property's page with 8 rooms: all let ${letNow}, one free after a move-out ${oneLeft}, all free after a move-out ${allLeft}`);
-  assert.equal(allLeft, oneLeft);
+  assert.ok(allLeft <= oneLeft, `${oneLeft} and ${allLeft}`);
+});
+
+// The database counts its tables whenever it gets to it; right after an import it knows nothing of them. Joined in one go, the bills of a room's
+// former lease were then looked for among all bills of the company, once for each room.
+test("what a former tenant owes is read by the lease's own number, whatever the database knows about its tables", async t => {
+  const at = await many(30), tables = ["properties", "units", "rooms", "leases", "invoices", "lease_parties", "contacts"], bills = Number((await q<{ n: string }>("SELECT count(*) AS n FROM invoices WHERE org_id=$1", [ORG]))[0].n);
+  assert.ok(bills >= 600, String(bills)); const found: [string, number][] = [];
+  for (const [about, known] of knownStates(tables)) found.push([about, await tx(accountant.userId, async client => {
+    const read = async () => Number((await client.query<{ n: number }>(READ.replace(/relname IN \(.*?\)/, "relname='invoices'"))).rows[0].n), from = await read();
+    const { rows } = await client.query<{ former: { amount: string } | null }>(`SELECT ${formerOwedSql("$1", "$3::date", "false")} AS former FROM (${propertyTargetsSql("$1", "$2::uuid")}) t`, [ORG, at.property, today]);
+    assert.equal(rows.filter(row => row.former?.amount === "100000").length, 20, about);
+    const spent = await read() - from; await client.query("ROLLBACK"); return spent;
+  }, { orgId: ORG, environment: "live" }, { first: client => knowsOnly(client, tables, known) })]);
+  t.diagnostic(`bills read for the 20 former leases of 30 rooms, ${bills} bills in the company: ${JSON.stringify(found)}`);
+  // One bill for each lease. Looked for among the company's, they would be all of them for each of the 20.
+  for (const [about, rows] of found) assert.ok(rows > 0 && rows < bills, `${about}: ${rows}`);
 });

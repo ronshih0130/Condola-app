@@ -36,11 +36,11 @@ export function propertyListTurn(rows: PropertyRoom[], projection: Mgt172Rooms, 
   return waiting ? {turn:"waiting",urgency:waiting} : projection.rows.some(r=>r.leaseStatus==="pending_signature"||r.invite?.state==="pending") ? {turn:"waiting"} : {turn:"rest"};
 }
 
-/** ended: the tenant has left. The word is 「已結束」, never 「即將到期」 or 「逾期未繳」; what is still open keeps the lease in its part of the list. */
+/** ended: the tenant has left, or the nightly job has ended the lease. The word is 「已結束」, never 「即將到期」, 「待補資料」 or 「逾期未繳」; what is still open keeps the lease in its part of the list. */
 export function leaseListTurn(facts: {status: string; reported: boolean; overdue: boolean; renewal: boolean; gap: boolean; ended?: boolean}) {
   if (facts.reported) return {turn:"mine",status:"reported"} as const;
   if (facts.renewal && !facts.ended) return {turn:"mine",status:"renewal"} as const;
-  if (facts.gap) return {turn:"mine",status:"gap"} as const;
+  if (facts.gap && !facts.ended) return {turn:"mine",status:"gap"} as const;
   if (facts.ended) return {turn:facts.overdue ? "waiting" : "rest",status:"ended"} as const;
   if (facts.overdue) return {turn:"waiting",status:"overdue"} as const;
   if (facts.status === "pending_signature") return {turn:"waiting",status:"pending_signature"} as const;
