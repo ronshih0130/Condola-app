@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures";
 import type { Session } from "./types";
+import { confirmCost } from "./confirm-cost-fixture";
 import { addVendor, dispatchVendor, loadVendorDispatch } from "./vendor-repair";
 
 let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session, property = "";
@@ -88,6 +89,26 @@ test("a name saved without a phone gets it when it is the only one, never had a 
 test("where staff choose a vendor, two with the same name show the end of the phone; one alone shows only the name", async () => {
   const name = someone(), alone = someone(), ticket = await repair();
   for (const [who, phone] of [[name, "0912000111"], [name, "0912000222"], [alone, "0912000333"]]) await addVendor(admin, ticket, { name: who, phone, trade: "water" });
-  const { vendors } = await loadVendorDispatch(admin, ticket, ORIGIN);
+  const vendors = (await loadVendorDispatch(admin, ticket, ORIGIN))?.vendors ?? [];
   assert.deepEqual(vendors.map(v => v.name).filter(n => n.startsWith(name) || n.startsWith(alone)).sort(), [`${name} …0111`, `${name} …0222`, alone].sort());
+});
+
+test("the second of two with the same name, chosen from the list: the job keeps the plain name, and the confirmed cost is booked to that vendor", async () => {
+  const name = someone(), ticket = await repair(), first = await addVendor(admin, ticket, { name, phone: "0912000111", trade: "water" });
+  const second = await addVendor(admin, ticket, { name, phone: "0912000222", trade: "water" });
+  const choice = (await loadVendorDispatch(admin, ticket, ORIGIN))?.vendors.find(v => v.id === second);
+  assert.equal(choice?.name, `${name} …0222`);
+  // As the lists send it: only the id.
+  await dispatchVendor(admin, ticket, { vendorId: second, vendorName: "", vendorPhone: "", contactWindow: "daytime" }, ORIGIN);
+  const job = (await h.db.query("SELECT id::text, vendor_name, vendor_contact_id::text AS vendor FROM repair_vendor_jobs WHERE ticket_id=$1 AND active", [ticket])).rows[0];
+  assert.deepEqual([job.vendor_name, job.vendor], [name, second]);
+  assert.equal((await loadVendorDispatch(admin, ticket, ORIGIN))?.job?.vendorName, name);
+  // What the vendor's report leaves behind.
+  await h.db.query("UPDATE repair_vendor_jobs SET reported_at=now(), reported_cost_minor=240000 WHERE id=$1", [job.id]);
+  await h.db.query("UPDATE maintenance_tickets SET status='resolved', final_cost_minor=240000 WHERE id=$1", [ticket]);
+  await confirmCost(admin, ticket, job.id);
+  const booked = (await h.db.query("SELECT vendor_contact_id::text AS vendor, amount_minor::int AS amount FROM expenses WHERE ticket_id=$1", [ticket])).rows;
+  assert.deepEqual(booked, [{ vendor: second, amount: 240000 }]);
+  assert.notEqual(booked[0].vendor, first);
+  assert.deepEqual((await saved(name)).map(row => row.display_name), [name, name]);
 });

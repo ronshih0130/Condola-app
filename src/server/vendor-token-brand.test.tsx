@@ -612,7 +612,21 @@ function withoutVendorLinkOff(text: string) {
 }
 
 // Spec-Change: MGT-218-AC1 to AC5 and AC9, 「核對費用」 books what is saved for whoever is chosen, a booked cost stays, and the vendor reads whether it is checked.
+/** Vendors with the same name: a confirmed cost is booked to the vendor who had the job, not looked up by name. */
+function withoutCostVendor(text: string) {
+  for (const [from, to] of [
+    ["      vendor_name: string;\n      vendor_contact_id: string | null;\n      reported_cost: string | null;\n", "      vendor_name: string;\n      reported_cost: string | null;\n"],
+    ["`SELECT id::text, vendor_name, vendor_contact_id::text, reported_cost_minor", "`SELECT id::text, vendor_name, reported_cost_minor"],
+    ["      vendorId: job.vendor_contact_id,\n", ""],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
+
 function withoutCostPayer(text: string) {
+  text = withoutCostVendor(text);
   for (const [from, to] of [
     ["import { BOOKED_STATUSES, repairCostBooking } from \"./repair-cost-rules\";\n", ""],
     ["  COST_CHECKED_SQL,\n", "  booksWhatIsSaved,\n"],

@@ -1059,11 +1059,12 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
     const job = await maybe<{
       id: string;
       vendor_name: string;
+      vendor_contact_id: string | null;
       reported_cost: string | null;
       reported: boolean;
     }>(
       client,
-      `SELECT id::text, vendor_name, reported_cost_minor::text AS reported_cost, reported_at IS NOT NULL AS reported
+      `SELECT id::text, vendor_name, vendor_contact_id::text, reported_cost_minor::text AS reported_cost, reported_at IS NOT NULL AS reported
          FROM repair_vendor_jobs
         WHERE id = $1 AND ticket_id = $2 AND org_id = $3 AND active AND revoked_at IS NULL
         FOR UPDATE`,
@@ -1097,6 +1098,7 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
       unitId: ticket.unit_id,
       ticketId: ticket.id,
       vendorName: job.vendor_name,
+      vendorId: job.vendor_contact_id,
       description: ticket.title,
       currency,
       amountCents: booking.amount,
