@@ -99,14 +99,27 @@ test("two months open: an entry stands in the report of its own month alone, whi
   assert.deepEqual([await issue(x.owner, m.last), await issue(x.owner, m.now), await issue(x.owner, m.next)], [earlier, own, NOTHING]);
   const { x: y } = await home(); assert.deepEqual([await issue(y.owner, m.now), await issue(y.owner, m.last), await issue(y.owner, m.next)], [own, earlier, NOTHING]);
 });
-test("rent of an earlier month without a report, taken out today: nothing comes off before that report has counted it (AC12)", async () => {
+test("rent of an earlier month without a report, taken out today: it comes off once, in the next report that is made after the one that counts it, or together with it (AC12)", async () => {
   for (const first of ["last", "now"] as const) {
     const { x, s, rent } = await sentHome({ deposit: 15000 }); await topUp(x, 5000, `${m.last}-28`); await s.correct(() => s.change(rent, null));
     const earlier: Figures = [5000, 0, 500, 0, 4500], own: Figures = [0, 1200, 0, 0, 1200];
     assert.deepEqual([await shows(x.owner, m.last), await shows(x.owner, m.now), await openRent(x)], [earlier, own, []], first);
     const made = { [first]: await issue(x.owner, m[first]) }, other = first === "last" ? "now" : "last"; made[other] = await issue(x.owner, m[other]);
-    assert.deepEqual([made.last, made.now, await openRent(x)], [earlier, own, [[x.owner, 5000, 4500]]], first);
-    await neighbour(x, 20000); assert.deepEqual([await issue(x.owner, m.next), await openRent(x)], [[15000, 0, 1500, 0, 13500], []], first);
+    // This month's report first: last month's is then the next open one, and has the rent and what was taken back of it.
+    const early = first === "last"; assert.deepEqual([made.last, made.now, await openRent(x)], early ? [earlier, own, [[x.owner, 5000, 4500]]] : [NOTHING, own, []], first);
+    await neighbour(x, 20000); assert.deepEqual([await issue(x.owner, m.next), await openRent(x)], [early ? [15000, 0, 1500, 0, 13500] : [20000, 0, 2000, 0, 18000], []], first);
+  }
+});
+test("electricity and an owner's cost of an earlier month without a report, corrected today: the two reports come to the corrected amount, whichever is made first", async () => {
+  for (const first of ["last", "now"] as const) {
+    const x = await settledHome({ deposit: 0 }), power = await bill(x, m.last, ["utility", 1200]); await leave(x, m.today);
+    const s = await settlement(x); await s.take(power); await s.type("repair", 3000, "owner"); saved(await s.send()); await topUp(x, 4200, `${m.last}-28`);
+    await s.correct(async () => { await s.change(power, null); await s.change("repair", 1000); }); assert.deepEqual(await counted(x), { cost: 1000 });
+    const months = async () => (await raw(x)).ownerReport!.counts.map(line => line.months);
+    assert.deepEqual([await shows(x.owner, m.last), await shows(x.owner, m.now), await months()], [[0, 4200, 0, 0, 4200], NOTHING, [[m.last]]], first);
+    const made = { [first]: await issue(x.owner, m[first]) }, other = first === "last" ? "now" : "last"; made[other] = await issue(x.owner, m[other]);
+    assert.deepEqual([made.last, made.now], first === "last" ? [[0, 4200, 0, 0, 4200], [0, -3200, 0, 0, -3200]] : [[0, 1000, 0, 0, 1000], NOTHING], first);
+    assert.deepEqual([await issue(x.owner, m.next), await months()], [NOTHING, [[m.last]]], first);
   }
 });
 

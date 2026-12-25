@@ -511,8 +511,9 @@ END $$;
 REVOKE ALL ON FUNCTION app.b011_owner_view(uuid) FROM PUBLIC,anon,authenticated,service_role;
 
 -- What the report of one month takes of the settlements, for the calculation (src/server/statement-calculation.ts), read by the connection owner
--- after staff were admitted. entries: count in full. back: rent of an earlier report, of which this one takes what its own rent allows. Rent
--- taken back from an entry whose earlier month has no report yet stands in neither: it becomes back once that report is made.
+-- after staff were admitted. entries: count in full. back: rent of an earlier report, of which this one takes what its own rent allows.
+-- What a correction takes back from an entry that no report has yet: it waits while the entry's month is an earlier one. If that month's report
+-- is made first, the correction's own month has it, as usual. If the correction's month went first, the entry's report has both.
 CREATE FUNCTION app.deposit_report_facts(p_org uuid,p_owner uuid,p_currency text,p_month date) RETURNS jsonb
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  WITH own AS (
@@ -524,12 +525,19 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
   WHERE e.org_id=p_org AND p_owner=ANY(e.owner_ids) AND btrim(e.currency)=p_currency AND NOT e.before_release AND e.first_month<=p_month
    AND app.deposit_report_turn(p_org,p_owner,p_currency,e.first_month)>=p_month
    AND NOT EXISTS (SELECT 1 FROM app.deposit_report_held(p_org,e.id,p_owner) r WHERE r.statement_id IS DISTINCT FROM own.id)
+ ), stands AS (
+  SELECT f.* FROM free f WHERE f.amount_minor>0 OR CASE WHEN f.later THEN f.kind<>'rent' ELSE NOT EXISTS (SELECT 1 FROM app.deposit_report_entries x
+    WHERE x.org_id=f.org_id AND x.id=f.reverses_id AND CASE WHEN x.before_release THEN f.kind='rent'
+     ELSE app.deposit_report_turn(p_org,p_owner,p_currency,x.first_month)<p_month END) END
+  UNION ALL
+  SELECT e.*,false FROM own CROSS JOIN free f JOIN app.deposit_report_entries e ON e.org_id=f.org_id AND e.reverses_id=f.id
+  WHERE e.first_month>p_month AND app.deposit_report_turn(p_org,p_owner,p_currency,e.first_month)>e.first_month
+   AND NOT EXISTS (SELECT 1 FROM app.deposit_report_held(p_org,e.id,p_owner) r WHERE r.statement_id IS DISTINCT FROM own.id)
  )
  SELECT jsonb_build_object(
   'entries',coalesce((SELECT jsonb_agg(jsonb_build_object('id',f.id,'property_id',f.property_id,'kind',f.kind,'amount_minor',f.amount_minor::text,'collector',f.collector,
      'counted_on',f.counted_on,'month',(SELECT app.deposit_report_month(e) FROM app.deposit_report_entries e WHERE e.id=f.id)) ORDER BY f.seq)
-    FROM free f WHERE f.amount_minor>0 OR f.kind<>'rent' OR (NOT f.later AND NOT EXISTS (SELECT 1 FROM app.deposit_report_entries x WHERE x.org_id=f.org_id AND x.id=f.reverses_id
-      AND (x.before_release OR app.deposit_report_turn(p_org,p_owner,p_currency,x.first_month)<p_month)))),'[]'),
+    FROM stands f),'[]'),
   'back',coalesce((SELECT jsonb_agg(jsonb_build_object('id',b.entry_id,'property_id',b.property_id,'property_name',pr.name,'collector',b.collector,'open_minor',b.open_minor::text,
      'rule',b.rule,'rent_from',b.rent_from::text,'direct_minor',b.direct_minor::text,'before_release',b.before_release,'month',app.deposit_report_month(e)) ORDER BY e.seq)
     FROM own CROSS JOIN LATERAL app.deposit_report_back(p_org,p_owner,own.id) b JOIN app.deposit_report_entries e ON e.org_id=p_org AND e.id=b.entry_id
