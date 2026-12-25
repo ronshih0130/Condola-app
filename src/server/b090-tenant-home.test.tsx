@@ -565,6 +565,28 @@ test("TEN-55-AC1 / PLT-46: brand_v3 OFF, the tenant layout is unchanged; ON wrap
   for (const v3 of [false, true]) await assert.rejects(render(source("src/app/t/layout.tsx"), layoutMocks({ v3, path: "/t", line: false, kind: "owner" })), /REDIRECT:\/m/);
 });
 
+test("MGT-195-AC5: a bill issued at move-in says why it isn't due on the payment day, also before the lease starts", () => {
+  const first = (over: Partial<Parameters<typeof lateBillDay>[0]> = {}) => ({ status: "open", balance: 100, dueOn: "2027-01-01", periodStart: "2027-01-01", issuedOn: "2026-12-25", dueDay: 5, source: "move_in", ...over });
+  assert.equal(lateBillDay(first()), 5, "seven days happen to end on the first day of the lease");
+  assert.equal(lateBillDay(first({ periodStart: "2027-02-05" })), 5, "signed six weeks ahead: still seven days after the issue day");
+  assert.equal(lateBillDay(first({ issuedOn: "2026-12-24", dueOn: "2026-12-31", dueDay: 28 })), 28);
+  // The date needs no reason, or 「開立後 7 天」 would not be true.
+  assert.equal(lateBillDay(first({ issuedOn: "2026-12-29", dueOn: "2027-01-05" })), undefined, "due on the payment day");
+  assert.equal(lateBillDay(first({ issuedOn: "2026-12-24", dueOn: "2026-12-31", dueDay: 31 })), undefined, "due on the last day, the payment day");
+  assert.equal(lateBillDay(first({ issuedOn: "2026-12-24" })), undefined, "eight days");
+  // A monthly bill never says it for this reason: issued on or before its payment day, it stays silent, whatever its due date.
+  for (const issuedOn of ["2026-12-01", "2026-12-25", "2027-01-05"]) for (const days of [0, 4, 7, 11]) {
+    const dueOn = new Date(Date.parse(`${issuedOn}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+    const monthly = tenantHomeFacts([first({ source: "recurring", issuedOn, dueOn })], "2026-12-25", 0);
+    assert.equal(lateBillNote(tenantHomeHeadline(bill(), monthly), monthly), undefined, `${issuedOn} + ${days}`);
+  }
+  // Nor does any other bill with the same dates.
+  for (const source of ["recurring", "utility", "one_off", "import", undefined]) assert.equal(lateBillDay(first({ source })), undefined, source);
+  const f = tenantHomeFacts([first()], "2026-12-25", 0), headline = tenantHomeHeadline(bill(), f);
+  assert.deepEqual(f.nextDue, { month: "2027-01", dueOn: "2027-01-01", lateDay: 5 });
+  assert.match(html(ready(headline, { lateDay: lateBillNote(headline, f) })), /這張帳單的期限是開立後 7 天。之後每月 5 日前繳。/);
+});
+
 test("MGT-203-AC1: a bill issued after its payment day tells the tenant why the date differs, and when to pay later on", () => {
   const issued = (over: Partial<Parameters<typeof lateBillDay>[0]> = {}) => ({ status: "open", balance: 100, dueOn: "2027-01-06", periodStart: "2026-12-01", issuedOn: "2026-12-30", dueDay: 5, ...over });
   assert.equal(lateBillDay(issued()), 5);

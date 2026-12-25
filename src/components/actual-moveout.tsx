@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { makeT } from "@/i18n";
 import { actualMoveOutCopy } from "@/i18n/actual-moveout";
+import { mgt202 } from "@/i18n/lanes/brand-v3-mgt202";
 import { actionRecordMoveOut } from "@/server/b002-move-out-actions";
 
 export function ActualMoveOut({ leaseId, currentDate, locale }: { leaseId: string; currentDate: string | null; locale: string }) {
@@ -26,7 +27,7 @@ export function ActualMoveOut({ leaseId, currentDate, locale }: { leaseId: strin
       if (result.ok) {
         setSavedDate(date); setReason(""); setMessage({ ok:true, text:copy.saved }); router.refresh();
       } else {
-        const text = result.reason === "invalid" ? copy.invalid : result.reason === "disabled" ? copy.disabled : result.reason === "forbidden" ? copy.forbidden : result.reason === "occupied" ? makeT(locale === "zh-TW" ? "zh-TW" : "en")("i_occupied") : copy.missing;
+        const text = result.reason === "before_start" && locale === "zh-TW" ? mgt202.beforeStart : result.reason === "invalid" || result.reason === "before_start" ? copy.invalid : result.reason === "disabled" ? copy.disabled : result.reason === "forbidden" ? copy.forbidden : result.reason === "occupied" ? makeT(locale === "zh-TW" ? "zh-TW" : "en")("i_occupied") : copy.missing;
         setMessage({ ok:false, text });
       }
     } catch {

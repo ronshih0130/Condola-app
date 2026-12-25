@@ -166,7 +166,7 @@ async function Mgt180Body({ id, query, read, v4 }: { id: string; query: Mgt180Qu
       : <RenewalPageV3 session={viewer} params={Promise.resolve({ id })} />;
   const noReminder = route.tab === "pay" && bills.state === "ready" ? await tenantsWithoutRentReminder(viewer, id) : undefined;
   const summary = route.tab === "summary" ? <Summary viewer={viewer} id={id} query={query} lease={lease} tenants={tenants} role={role} cards={cards} joined={joined}
-        signingCard={signingCard} signingV3={signingV3} paperV3={paperV3} leasesEdit={leasesEdit} depositTab={gates.deposit} room={room}
+        signingCard={signingCard} signingV3={signingV3} paperV3={paperV3} leasesEdit={leasesEdit} depositTab={gates.deposit} settlementTab={gates.settlement} room={room}
         successor={renewal.successor} v4={v4 ? { headline: line?.kind === "signing", inRow: signing?.inRow ?? [] } : undefined} /> : null;
   if (v4) return <LeaseFrameV4 tab={route.tab}>
     {lease.archiveState !== "active" && <p className="b4-note">{archiveCopy("zh-TW")[lease.archiveState === "inherited" ? "inherited" : "archived"]}</p>}
@@ -318,9 +318,9 @@ function coTenantChange(id: string, lease: Mgt180Lease, tenants: Mgt180Tenant[],
 }
 
 /** AC3 概要: cards side by side in the page (never nested), in the story's order, each only when it applies. */
-async function Summary({ viewer, id, query, lease, tenants, role, cards, joined, signingCard, signingV3, paperV3, leasesEdit, depositTab, room, successor, v4 }: {
+async function Summary({ viewer, id, query, lease, tenants, role, cards, joined, signingCard, signingV3, paperV3, leasesEdit, depositTab, settlementTab, room, successor, v4 }: {
   viewer: Session; id: string; query: Mgt180Query; lease: Mgt180Lease; tenants: Mgt180Tenant[]; role: string; cards: TenantInviteCard[] | null;
-  joined: Set<string> | null; signingCard: boolean; signingV3: boolean; paperV3: boolean; leasesEdit: boolean; depositTab: boolean;
+  joined: Set<string> | null; signingCard: boolean; signingV3: boolean; paperV3: boolean; leasesEdit: boolean; depositTab: boolean; settlementTab: boolean;
   room: { label: string; href: string }; successor: string | null;
   /** Brand 4.0: the heading already says the signing sentence; these tenants have their invitation in the signing card. */
   v4?: { headline: boolean; inRow: string[] };
@@ -369,7 +369,7 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
               rentFrequency: lease.rentFrequency, depositMinor: lease.depositMinor }}
             depositMonths={lease.depositMonths ?? ""} depositReason={lease.depositReason ?? ""} billingEnabled={billing}
             startDate={lease.startDate ?? ""} endDate={lease.endDate ?? ""} currency={lease.currency} updatedAt={editing.version} />
-        : lease.moveOut?.form ? <MoveOutForm key={lease.moveOut.form.version} leaseId={id} facts={lease.moveOut.form} idempotencyKey={randomUUID()} action={actionSaveMoveOutDate} />
+        : lease.moveOut?.form ? <MoveOutForm key={lease.moveOut.form.version} leaseId={id} facts={lease.moveOut.form} settlementOn={settlementTab} idempotencyKey={randomUUID()} action={actionSaveMoveOutDate} />
         : query.saved === "moveout" && lease.moveOut?.act && lease.movedOutOn ? <LeaseTermsSaved text={mgt202.saved} />
         : query.saved === "moveout-removed" && lease.moveOut?.act && !lease.movedOutOn ? <LeaseTermsSaved text={mgt202.removed} />
         : query.edit === "terms" && lease.correction ? lease.correction.facts.blocked ? <ImportedLeaseTermsBlocked blocked={lease.correction.facts.blocked} />
