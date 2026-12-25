@@ -1060,6 +1060,5 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
   .b4.b4.b4.b4 .b4-owner-cols { grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:28px 56px; }
 }
 /* Design's follow-up list, 2026-12-24 */
-html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell :is(.snav,.subchips) a[href="/m/upgrade"] { display:none; }
 .b4.b4.b4.b4 .b4-imp-file[hidden] { display:none; }
 .b4.b4.b4.b4 .b4-owner[data-testid="owner-v4"] { max-width:560px; }

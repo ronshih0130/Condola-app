@@ -6,9 +6,7 @@ import { brandV3NavigationCopy } from "@/i18n/lanes/brand-v3";
 import { navLabel, type ManagerAreaV3 } from "@/server/nav-v3";
 
 /** Brand 4.0 更多 on the phone (hub wave2 `more`): the areas without a place in the bottom menu, their pages in two columns. The page decides which ones a role gets. */
-export function MoreV4({ areas: all, bank = true, locale }: { areas: readonly ManagerAreaV3[]; /** The company's bank matching is on. */ bank?: boolean; locale: Locale }) {
-  // 4.0 shows no plan or price; the side bar hides the same link (shell.css).
-  const areas = all.map(area => ({ ...area, links: area.links.filter(item => item.href !== "/m/upgrade" && (bank || item.href !== "/m/bank")) }));
+export function MoreV4({ areas, locale }: { areas: readonly ManagerAreaV3[]; locale: Locale }) {
   return <div className="b4"><div className="b4-region"><section className="b4-more" data-testid="more-v4">
     <h1 className="b4-h1">{brandV3NavigationCopy(locale).more}</h1>
     {areas.map(area => {

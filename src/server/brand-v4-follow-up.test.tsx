@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { LocaleProvider } from "@/components/locale";
 import { OwnerForm } from "@/components/owner-form";
@@ -17,17 +18,39 @@ import { makeT } from "@/i18n";
 import { brandV4LeaseNewCopy } from "@/i18n/lanes/brand-v4-lease-new";
 import { brandV4TeamCopy } from "@/i18n/lanes/brand-v4-team";
 import { normalizeContactPhone } from "@/lib/owner-contact";
-import { MANAGER_AREAS_V3 } from "@/server/nav-v3";
+import { areaForPath, areasFor, type NavV3Extra } from "@/server/nav-v3";
+import { can } from "@/server/perms";
+import type { Session } from "@/server/types";
 
 /* Design's follow-up list of 2026-12-24 for the first 4.0 pages. */
 (globalThis as { React?: typeof React }).React = React;
 const router = { push() {}, replace() {}, refresh() {}, back() {}, forward() {}, prefetch() {} } as never;
 const html = (node: React.ReactNode) => renderToStaticMarkup(<AppRouterContext.Provider value={router}><LocaleProvider locale="zh-TW">{node}</LocaleProvider></AppRouterContext.Provider>).replaceAll("<!-- -->", "");
 
-test("更多：沒有方案與價格；銀行對帳只在公司開了對帳時出現；其他入口都在", () => {
-  const all = MANAGER_AREAS_V3.flatMap(area => area.links.map(link => link.href)), shown = (bank: boolean) => html(<MoreV4 areas={MANAGER_AREAS_V3} bank={bank} locale="zh-TW" />);
-  for (const bank of [true, false]) for (const href of all) assert.equal(shown(bank).includes(`href="${href}"`), href !== "/m/upgrade" && (bank || href !== "/m/bank"), `${href} ${bank}`);
-  assert.match(readFileSync("src/app/m/more/page.tsx", "utf8"), /item\.href === "\/m\/bank"\)\) && await bankMatchingEnabled\(session\)\.catch\(\(\) => false\)/);
+test("選單：沒開對帳的公司，側邊選單和更多都沒有銀行對帳，其他入口不變；3.0 照舊", () => {
+  const staff = { kind: "staff", role: "admin", orgId: "org", liveOrgId: "org", locale: "zh-TW", environment: "live" } as unknown as Session;
+  const links = (extra: NavV3Extra) => areasFor(staff, extra).flatMap(area => area.links.map(link => link.href)), before = links({});
+  assert.ok(before.includes("/m/bank")); assert.ok(!before.includes("/m/upgrade"));
+  assert.deepEqual(links({ bankOff: false }), before); assert.deepEqual(links({ bankOff: true }), before.filter(href => href !== "/m/bank"));
+  assert.equal(areaForPath("/m/bank")?.id, "money"); // the address still works, inside 收款
+  for (const bankOff of [true, false]) assert.equal(html(<MoreV4 areas={areasFor(staff, { bankOff })} locale="zh-TW" />).includes('href="/m/bank"'), !bankOff);
+  for (const host of ["layout.tsx", "more/page.tsx"]) assert.match(readFileSync(`src/app/m/${host}`, "utf8"), /, bankOff: await bankMenuOffV4\(session\) \};/);
+});
+
+test("選單：對帳開關用側邊選單已經讀過的那一次；3.0 的公司和不能對帳的角色什麼都不問", async () => {
+  const source = ts.transpileModule(readFileSync("src/server/bank-menu-v4.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const run = async (v4: boolean, on: boolean | Error, role = "admin", kind = "staff") => {
+    const asked: unknown[] = [], exports = {} as { bankMenuOffV4: (value: Session) => Promise<boolean> };
+    const stubs: Record<string, unknown> = { "./perms": { can }, "./brand-v4": { brandV4EnabledForOrg: async (org: string) => { asked.push(org); return v4; } },
+      "./company-switches": { companySwitchOn: async (...args: unknown[]) => { asked.push(args); if (on instanceof Error) throw on; return on; } } };
+    // Only these three modules: nothing here can open a transaction or take a lock.
+    new Function("require", "exports", source)((name: string) => stubs[name] ?? assert.fail(name), exports);
+    return [await exports.bankMenuOffV4({ kind, role, orgId: "org" } as unknown as Session), asked];
+  };
+  const read = ["org", ["org", "bank_matching"]];
+  assert.deepEqual(await run(true, true), [false, read]); assert.deepEqual(await run(true, false), [true, read]); assert.deepEqual(await run(true, new Error("read")), [true, read]);
+  assert.deepEqual(await run(false, false), [false, ["org"]]);
+  assert.deepEqual(await run(true, false, "maintenance"), [false, []]); assert.deepEqual(await run(true, false, "admin", "owner"), [false, []]);
 });
 
 test("團隊人數已滿：說自己能做的事，不提方案；暫停的同事只寫已暫停", () => {

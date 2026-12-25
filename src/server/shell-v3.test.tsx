@@ -39,6 +39,7 @@ function compile(source: string, mocks: Record<string, unknown>) {
     if (name === "../m/quick-actions/host") return { QuickActionsHost: () => null };
     if (name === "@/server/b074-quick-action-access") return { loadQuickActions: async () => [] };
     if (name === "@/server/staff-bell-v4") return { staffBellV4: async () => false };
+    if (name === "@/server/bank-menu-v4") return { bankMenuOffV4: async () => false };
     if (name === "../../../i18n/lanes/notification-center") return requireHere("../i18n/lanes/notification-center");
 
     // Lauren 2d: a migrated gate page imports the real page wrapper, compiled with the same mocks.
@@ -382,7 +383,7 @@ test("SH-MORE / MGT-47-AC3: More is staff-only, navigation-only, admits custom r
     "next/navigation": { notFound: () => { throw new Error("404"); } }, "@/components/link": link,
     "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
     "@/server/session": { getSession: async () => actor },
-    "@/server/brand-v4": { brandV4ForRequest: async () => false, pageBrandV4: async () => v4 }, "@/components/v4/more": { MoreV4 }, "@/server/bank-matching": { bankMatchingEnabled: async () => true }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("flag"); return on; } },
+    "@/server/brand-v4": { brandV4ForRequest: async () => false, pageBrandV4: async () => v4 }, "@/components/v4/more": { MoreV4 }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("flag"); return on; } },
     "@/server/nav-v3": nav, "@/i18n/lanes/brand-v3": copy, "@/components/v3/shell/icon": { ShellIcon },
     // B-059 (GS-46): read after the brand flag, admin/manager only; OFF here, so the links below are unchanged.
     "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => { calls.push("item-flag"); return false; } },
