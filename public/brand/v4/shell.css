@@ -638,6 +638,28 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-record .waiting-reports .btn.pri { border-color:var(--c-primary); background:var(--c-primary); color:var(--c-on-primary); }
 .b4.b4.b4.b4 .b4-record .waiting-reports .btn.txt { justify-self:start; min-height:44px; padding:0; border:0; background:none; color:var(--c-primary); }
 @container b4 (max-width:760px) { .b4.b4.b4.b4 .b4-record { max-width:none; } .b4.b4.b4.b4 .b4-record-end { display:grid; justify-items:center; } .b4.b4.b4.b4 .b4-record-end .b4-btn { width:100%; min-height:48px; font-size:1rem; } }
+/* 月結 (wave5 `c-*`) */
+.b4.b4.b4.b4 .b4-close { display:grid; gap:28px; min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-close > .b4-back { justify-self:start; margin-bottom:-20px; }
+.b4.b4.b4.b4 .b4-close header { display:grid; gap:4px; }
+.b4.b4.b4.b4 .b4-close section { min-width:0; }
+.b4.b4.b4.b4 .b4-close .b4-h2 + .b4-list { margin-top:8px; }
+.b4.b4.b4.b4 .b4-close .b4-list > li { padding:10px 0; }
+.b4.b4.b4.b4 .b4-close .b4-list > li > div > p { margin:0; }
+.b4.b4.b4.b4 .b4-close .b4-list p.b4-st { font-weight:400; }
+.b4.b4.b4.b4 .b4-close .b4-close-done > li { min-height:44px; }
+.b4.b4.b4.b4 .b4-close .b4-list > li:has(+ .b4-close-sub) { border-bottom-color:transparent; }
+.b4.b4.b4.b4 .b4-close .b4-list > li.b4-close-sub { margin-left:14px; border-top:1px solid var(--c-border); border-bottom-color:transparent; }
+.b4.b4.b4.b4 .b4-close .b4-list > li.b4-close-sub:not(:has(+ .b4-close-sub)) { border-bottom-color:var(--c-border); }
+.b4.b4.b4.b4 .b4-close-end { display:grid; gap:16px; }
+.b4.b4.b4.b4 .b4-close > .b4-close-power { margin-top:0; border-top-color:var(--c-text); }
+.b4.b4.b4.b4 .b4-close-power > summary { display:flex; justify-content:space-between; align-items:center; gap:12px; list-style:none; }
+.b4.b4.b4.b4 .b4-close-power > summary::-webkit-details-marker { display:none; }
+.b4.b4.b4.b4 .b4-close-power[open] > summary svg { transform:rotate(90deg); }
+.b4.b4.b4.b4 .b4-close-power > :not(summary) { margin:0 0 16px; }
+.b4.b4.b4.b4 .b4-close-power .b4-facts { margin-top:8px; }
+.b4.b4.b4.b4 .b4-close [data-testid="close-next"] { display:grid; gap:8px; }
+@media (min-width:64em) { .b4.b4.b4.b4 :is(.b4-close-go,.b4-close-end > .b4-btn) { justify-self:start; width:auto; } .b4.b4.b4.b4 .b4-close-end > .b4-form { max-width:560px; } }
 /* 繳款紀錄 (wave6) */
 .b4.b4.b4.b4 .b4-pays { display:grid; gap:20px; min-width:0; }
 .b4.b4.b4.b4 .b4-pays > .b4-back { justify-self:start; margin-bottom:-12px; }
