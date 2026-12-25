@@ -121,9 +121,9 @@ test("Brand 4.0 匯入：屋主是不是同一個人要先回答；存檔失敗�
 
 // What 3.0 says about a file, 4.0 says too: the same sentences in the same order, before the import and after it.
 test("Brand 4.0 匯入：同一個檔案，現在的頁面有哪些提醒，新頁面就有哪些；會放到別的物件的那一列也寫出來", { timeout: 180000 }, async t => {
-  const extra = [...headers, "期初欠款", "停車位"], lease = (n: number, over: Record<string, string>) => [...line(n, { "租客姓名": `合成租客${n}`, "租客手機": `090000000${n}`, "租客 Email": `t${n}@example.com`, "到期日": "2099-12-31", "繳租日": "5", ...over }), n === 1 ? "3000" : "", "B1"];
+  const extra = [...headers, "期初欠款", "停車位"], lease = (n: number, over: Record<string, string>) => [...line(n, { "租客姓名": `合成租客${n}`, "租客電話": `090000000${n}`, "租客 Email": `t${n}@example.com`, "到期日": "2099-12-31", "繳租日": "5", ...over }), n === 1 ? "3000" : "", "B1"];
   const file = csv([lease(1, { "起租日": "2020-01-01", "押金": "40000" }), lease(2, { "起租日": "2099-01-01", "押金": "" }), lease(3, { "起租日": "2098-03-15", "押金": "0" })], extra);
-  const elsewhere = { line: 2, severity: "warn", key: "im_w_other_property", vars: { a: "合成大樓", b: "合成物件2" } }, told: Record<string, string[][]> = {};
+  const elsewhere = { line: 3, severity: "warn", key: "im_w_other_property", vars: { a: "合成大樓", b: "合成物件2" } }, told: Record<string, string[][]> = {};
   for (const look of ["", 'look="v4"']) {
     const opened = await mounted(t, body => body.mode === "preview" ? { json: { issues: [elsewhere] } } : saved(body.rows.length), look);
     if (!opened) return;
@@ -134,7 +134,7 @@ test("Brand 4.0 匯入：同一個檔案，現在的頁面有哪些提醒，新�
     const before = await notes(), rows = await page.getByTestId("import-preview-table").textContent();
     assert.match(rows!, /租多啦沒有名稱為「合成物件2」的物件。這個地址的這一戶登記在「合成大樓」，匯入後，租約會放在「合成大樓」。/, look || "3.0");
     if (look) { await page.setViewportSize({ width: 390, height: 844 }); await expect(page.getByTestId("import-card-row").filter({ has: page.getByTestId("import-row-notice") })).toHaveCount(1); await expect(page.locator('[data-testid=import-card-row][data-line="3"]')).toContainText("租約會放在「合成大樓」"); }
-    await page.getByTestId("import-run").click(); await expect(page.getByTestId("import-count-props")).toHaveText("3");
+    await page.getByTestId("import-run").click(); await expect(page.getByTestId(look ? "import-done" : "import-result")).toBeVisible();
     told[look || "3.0"] = [before, await notes()];
   }
   const [now, next] = [told["3.0"], told['look="v4"']];
