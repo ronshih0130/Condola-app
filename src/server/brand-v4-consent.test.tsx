@@ -4,6 +4,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ConsentGateForm } from "../components/consent-check";
+import { PartnerConsentScreen } from "../components/partner-consent-form";
 import { GateV4 } from "../components/v4/gate";
 
 (globalThis as { React?: typeof React }).React = React;
@@ -50,4 +51,34 @@ test("both pages keep every redirect ahead of the look, and the same action", ()
     const forms = page.match(/<ConsentGateForm action=\{(\w+)\}/g) ?? [];
     assert.ok(forms.length >= 2 && forms.every(f => f.includes(action)), path);
   }
+});
+
+const partner = (extra: object = {}) => renderToStaticMarkup(<PartnerConsentScreen locale="zh-TW" admin name="陳安禾" action={async () => {}} logout={async () => {}}
+  documents={[{ doc_type: "privacy", version: "1.0", effective_date: "2026-12-01", locale: "zh-TW", fallback: false, full_text_url: "/privacy", sha256: "abc" } as never]} {...extra} />);
+
+test("the company's consent in 4.0: the same document, ticks, name field, hidden fields, buttons and wording", () => {
+  for (const extra of [{}, { error: "name" }, { error: "consent" }, { error: "terms" }]) {
+    const today = partner(extra), v4 = partner({ ...extra, look: "v4" });
+    const fields = (html: string) => (bare(html).match(/<(?:input|button|a|label)\b[^>]*>/g) ?? []);
+    assert.deepEqual(fields(v4), fields(today));
+    for (const text of ["確認隱私權政策", "本服務可能委託第三方 AI 服務協助處理資料。", "1.0", "閱讀全文", "我已閱讀並代表公司同意《隱私權政策》", "本人有權代表公司同意", "同意並開始使用", "登出"])
+      assert.ok(v4.includes(text) && today.includes(text), text);
+    assert.equal(v4.match(/role="alert"/g)?.length, today.match(/role="alert"/g)?.length);
+    assert.equal(v4.match(/b4-btn pri/g)?.length, 1);
+    assert.doesNotMatch(v4, /class="(?:[^"]* )?(?:card|pad|row|col|inp|btn|alert|auth-wrap)[ "]/);
+    assert.doesNotMatch(today, /b4-/);
+  }
+});
+
+test("a colleague who came before the administrator, and a text that can't be shown: no form in either look", () => {
+  for (const extra of [{ admin: false, documents: [] }, { documents: [] }]) {
+    const today = partner(extra), v4 = partner({ ...extra, look: "v4" });
+    assert.equal(bare(v4).replace(/<a href="\/partner-consent">再試一次<\/a>/, ""), bare(today).replace(/<\/?main>/g, ""));
+    assert.doesNotMatch(v4, /partner-consent-submit/);
+  }
+});
+
+test("/partner-consent reads the switch after every redirect", () => {
+  const page = readFileSync("src/app/partner-consent/page.tsx", "utf8");
+  assert.ok(page.lastIndexOf("redirect(") < page.indexOf("await pageBrandV4("));
 });

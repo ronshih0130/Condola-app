@@ -48,6 +48,7 @@ export const ERRORS: Record<string, string> = {
   "errors.ownerReplace": "i_owner_replace",
   "errors.expenseState": "i_expense_state",
   "errors.expensePayerChanged": "i_cost_payer_changed", // MGT-218-AC1
+  "errors.expenseChanged": "i_expense_changed", // MGT-237-AC1: 「修改支出」 while somebody else changed the figures
   "errors.repairChanged": "i_repair_changed", // 2026-12-24: 「修繕紀錄」 changed by somebody else meanwhile
   // MGT-218: the pages these two return to say them with the amounts, so this general text only shows for a caller without a page.
   "errors.ownerPart": "i_generic",
@@ -102,6 +103,9 @@ export const ERRORS: Record<string, string> = {
   "errors.utilityState": "i_utility_state",
   "errors.utilityOverlap": "i_utility_overlap",
   "errors.utilityPeriod": "i_utility_period",
+  // MGT-198-AC4c: the form shows its own sentence beside the two days.
+  "errors.billDaysOrder": "i_date_invalid",
+  "errors.billDaysLong": "i_date_invalid",
   "errors.taipowerPayer": "i_taipower_missing",
   // MGT-220-AC1: the form shows its own sentence beside the question. AC2: the registration changed after the 試算 was shown.
   "errors.utilityAgain": "i_required",

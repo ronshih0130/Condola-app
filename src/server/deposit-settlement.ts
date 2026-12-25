@@ -1,5 +1,6 @@
 import { parseSettlementEvidenceList } from "./deposit-settlement-evidence";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
+import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
 import { svc } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
@@ -7,6 +8,7 @@ import { assertPerm } from "./perms";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
 import { settlementBigint, settlementMinor, SETTLEMENT_MAX_LINES } from "../lib/deposit-settlement";
+import { OWNER_PARTS, type OwnerPart } from "../lib/owner-report-part";
 
 /**
  * B-011 S1a deposit-settlement writers (design note r3, hub 20-build/receipts/b011/): open, edit the draft and send.
@@ -17,7 +19,7 @@ import { settlementBigint, settlementMinor, SETTLEMENT_MAX_LINES } from "../lib/
  * require 'leases.edit' (TS here and SQL); recording refund and top-up money stays pay.record. Readers are unchanged.
  * MGT-107-AC7 as amended: admin and manager open/edit/send; admin, manager and accountant record refunds and top-ups.
  * S1b money and S1c evidence gateways remain behind deposit_settlement; no UI in S1c.
- * Nothing here sends anything, and nothing posts to the ledger or the owner report (Ron PR-071, OQ-11).
+ * Nothing here sends anything, and nothing posts to the ledger (Ron PR-071, OQ-11). What a sent version counts in the owner's report: MGT-236.
  */
 export type DepositSettlementStatus = { enabled: false };
 
@@ -50,7 +52,7 @@ export async function isDepositSettlementEnabled(
   }
 }
 
-export type SettlementFailure = "disabled" | "forbidden" | "invalid" | "state" | "exists" | "conflict" | "busy" | "failed" | "limit";
+export type SettlementFailure = "disabled" | "forbidden" | "invalid" | "state" | "exists" | "conflict" | "busy" | "failed" | "limit" | "electricity_replaced";
 export type SettlementPositionView = {
   versionNo: number; depositMinor: string; totalMinor: string; refundDueMinor: string; topupDueMinor: string;
   refundedMinor: string; toppedUpMinor: string; remainingRefundMinor: string; remainingTopupMinor: string;
@@ -59,7 +61,12 @@ export type DepositSettlementWriteResult =
   | { ok: true; settlementId: string; revision: string; draftVersion?: number; lineId?: string | null; versionNo?: number;
       cancelled?: true; evidenceId?: string; assetId?: string; position?: SettlementPositionView; replayed: boolean }
   | { ok: false; reason: "stale"; revision: string; depositMinor?: string; totalMinor?: string; lineCount?: number; lastEditorName?: string }
+  /** MGT-168-AC10: nothing was sent; these bill deductions no longer match their bill, or a payment report still waits. */
+  | { ok: false; reason: "bills"; lines: BillLineProblem[] }
+  /** MGT-236-AC3, AC10, AC11: nothing was sent; where these deductions count for the owner isn't answered, or can't be read. */
+  | { ok: false; reason: "owner_report"; problem: "unread" | "keeper" | "lines"; lines: { lineId: string; problem: "part" | "open_bill" }[] }
   | { ok: false; reason: SettlementFailure; settlementId?: string };
+export type BillLineProblem = { lineId: string; problem: "changed" | "reported" };
 type Deps = { transaction?: typeof svc };
 
 const str = (value: unknown): value is string => typeof value === "string";
@@ -118,8 +125,14 @@ export function parseWriteAnswer(op: "open" | "edit" | "send" | "attach", value:
       return { ...out, depositMinor: v!.depositMinor as string, totalMinor: v!.totalMinor as string, lineCount: v!.lineCount as number };
     return out;
   }
+  if (status === "bills" && op === "send" && Array.isArray(v?.lines) && v.lines.length > 0
+    && v.lines.every((line: Record<string, unknown> | null) => uuid(line?.lineId) && (line?.problem === "changed" || line?.problem === "reported")))
+    return { ok: false, reason: "bills", lines: v.lines.map((line: BillLineProblem) => ({ lineId: line.lineId, problem: line.problem })) };
+  if (status === "owner_report" && op === "send" && (v?.problem === "unread" || v?.problem === "keeper" || v?.problem === "lines") && Array.isArray(v.lines)
+    && v.lines.every((line: Record<string, unknown> | null) => uuid(line?.lineId) && (line?.problem === "part" || line?.problem === "open_bill")))
+    return { ok: false, reason: "owner_report", problem: v.problem, lines: v.lines.map(line => ({ lineId: line.lineId, problem: line.problem })) };
   if (status === "exists" && uuid(v?.settlementId)) return { ok: false, reason: "exists", settlementId: v!.settlementId as string };
-  if (status === "disabled" || status === "invalid" || status === "state" || status === "conflict" || status === "limit") return { ok: false, reason: status };
+  if (status === "disabled" || status === "invalid" || status === "state" || status === "conflict" || status === "limit" || status === "electricity_replaced") return { ok: false, reason: status };
   logServerError("b011_write", new Error(`Unexpected settlement answer ${String(status)}`));
   return { ok: false, reason: "failed" };
 }
@@ -148,12 +161,44 @@ async function staffScope(session: Session | null, duty: "terms" | "money" = "te
   return session;
 }
 
-async function call(session: Session, sql: string, params: unknown[], op: "open" | "edit" | "send" | "attach", deps: Deps, target?: Target): Promise<DepositSettlementWriteResult> {
+/** Taking a bill from the deposit has a switch of its own: the company's flag and the platform's row with its list. No row, a wrong value or a
+ * failed read is closed. The app role can't call the gateways, so asking here, in the transaction that writes, is enough. */
+export const DEPOSIT_BILLS_FLAG = "deposit_settles_bills";
+type Reader = Pick<import("pg").Client, "query">;
+const billsOpen = async (client: Reader, session: Session) =>
+  (await client.query<{ on: boolean }>(DAILY_OPS_FLAG_SQL, [session.orgId, DEPOSIT_BILLS_FLAG])).rows[0]?.on === true;
+
+/** Closed while a draft held a bill: only what the settlement sent last already took may be sent again, or less. The settlement's tables can be
+ * read through its gateway alone. No draft means that there is nothing to send. A draft without such a line never asks the switch, so an
+ * unreadable switch doesn't hold it up. Lines that can't be read, or another settlement's, are refused while the switch is closed. */
+async function billsBeyondSent(client: Reader, session: Session, form: { leaseId: string; settlementId: string }): Promise<DepositSettlementWriteResult | null> {
+  const { rows } = await client.query<{ same: boolean; result: { draft?: { snapshot?: { lines?: unknown } } | null } | null }>(
+    `SELECT v.result, v.result->>'settlementId' = $6::uuid::text AS same
+       FROM (SELECT app.b011_view($1::uuid,$2::uuid,$3::text,$4::uuid,'staff',$5::uuid) AS result) v`,
+    [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.leaseId, form.settlementId]);
+  const view = rows[0]?.same === true ? rows[0].result : null;
+  if (view?.draft === null) return null;
+  const lines = view?.draft?.snapshot?.lines;
+  if (!Array.isArray(lines)) return await billsOpen(client, session) ? null : { ok: false, reason: "disabled" };
+  const taken = (lines as { lineId: string; amountMinor: string; sourceInvoiceId?: string | null }[]).filter(line => line.sourceInvoiceId);
+  if (!taken.length) return null;
+  const sent = new Map((await client.query<{ id: string; part: string }>("SELECT id::text, deposit_settled_minor::text AS part FROM public.invoices WHERE org_id=$1 AND id=ANY($2::uuid[])",
+    [session.orgId, taken.map(line => line.sourceInvoiceId)])).rows.map(row => [row.id, BigInt(row.part)]));
+  const more = taken.filter(line => BigInt(line.amountMinor) > (sent.get(line.sourceInvoiceId!) ?? BigInt(0)));
+  return more.length && !await billsOpen(client, session) ? { ok: false, reason: "bills", lines: more.map(line => ({ lineId: line.lineId, problem: "changed" })) } : null;
+}
+
+async function call(session: Session, sql: string, params: unknown[], op: "open" | "edit" | "send" | "attach", deps: Deps, target?: Target,
+  refuse?: (client: Reader) => Promise<DepositSettlementWriteResult | null>, setting?: { name: "app.deposit_owner_answers" | "app.deposit_owner_part"; value: string }): Promise<DepositSettlementWriteResult> {
   let staleWithoutName: Extract<DepositSettlementWriteResult, { reason: "stale" }> | undefined;
   try {
     const result = await (deps.transaction ?? svc)(session.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '5s'");
       await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
+      // MGT-236: the signature of the writers stays, so the release before works on this database. For this transaction only.
+      if (setting) await client.query("SELECT set_config($1,$2,true)", [setting.name, setting.value]);
+      const refused = await refuse?.(client);
+      if (refused) return refused;
       const answer = parseWriteAnswer(op, (await client.query<{ result: unknown }>(sql, params)).rows[0]?.result ?? null);
       // The gateway admitted and locked this settlement. Only a newer revision establishes someone changed it;
       // replay-key conflicts and same-revision figure mismatches do not establish a last editor.
@@ -196,7 +241,9 @@ export async function openSettlement(input: Session, form: { requestId: string; 
 }
 
 export type DraftEdit =
-  | { op: "save_line"; lineId?: string | null; category: string; amountMinor: string; note?: string | null; sourceLeaseChargeId?: string | null }
+  | { op: "save_line"; lineId?: string | null; category: string; amountMinor: string; note?: string | null; sourceLeaseChargeId?: string | null; ownerPart?: OwnerPart }
+  /** MGT-236-AC11: who holds the deposit, answered for this settlement. */
+  | { op: "set_keeper"; keeper: "company" | "owner" }
   | { op: "remove_line"; lineId: string }
   | { op: "set_deposit"; depositHeldMinor: string }
   | { op: "begin_correction" | "cancel_correction" };
@@ -218,12 +265,16 @@ export async function addOrUpdateLine(input: Session, form: Target & DraftEdit, 
       note = form.note === undefined || form.note === null ? "" : typeof form.note === "string" ? form.note.trim() : "\u0000";
       if (!category || category.length > 180 || note === "\u0000" || note.length > 4000 || !settlementMinor(form.amountMinor) || form.amountMinor === "0"
         || (form.lineId !== undefined && form.lineId !== null && !uuid(form.lineId))
-        || (form.sourceLeaseChargeId !== undefined && form.sourceLeaseChargeId !== null && !uuid(form.sourceLeaseChargeId)))
+        || (form.sourceLeaseChargeId !== undefined && form.sourceLeaseChargeId !== null && !uuid(form.sourceLeaseChargeId))
+        || (form.ownerPart !== undefined && !OWNER_PARTS.includes(form.ownerPart)))
         return { ok: false, reason: "invalid" };
       line = form.lineId ?? null; amount = form.amountMinor; charge = form.sourceLeaseChargeId ?? null;
     } else if (form.op === "remove_line") {
       if (!uuid(form.lineId)) return { ok: false, reason: "invalid" };
       line = form.lineId;
+    } else if (form.op === "set_keeper") {
+      if (form.keeper !== "company" && form.keeper !== "owner") return { ok: false, reason: "invalid" };
+      category = form.keeper;
     } else if (form.op === "set_deposit") {
       if (!settlementMinor(form.depositHeldMinor)) return { ok: false, reason: "invalid" };
       return { ok: false, reason: "invalid" }; // Spec-Change: PR-097(a), receipt source only.
@@ -231,20 +282,37 @@ export async function addOrUpdateLine(input: Session, form: Target & DraftEdit, 
     return call(session, `SELECT app.b011_edit_draft($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::text,
         $10::uuid,$11::text,$12::bigint,$13::text,$14::uuid,$15::bigint) AS result`,
       [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId,
-        form.expectedRevision, form.op, line, category, amount, note, charge, deposit], "edit", deps, form);
+        form.expectedRevision, form.op, line, category, amount, note, charge, deposit], "edit", deps, form, undefined,
+      form.op === "save_line" && form.ownerPart ? { name: "app.deposit_owner_part", value: form.ownerPart } : undefined);
   }
 }
 
-/** MGT-170: all deduction terms are derived by the settlement writer under its lease lock. */
-export async function addPostLeaseElectricity(input:Session,form:Target & {registrationId:string},deps:Deps={}):Promise<DepositSettlementWriteResult> {
+/** MGT-170: all deduction terms are derived by the settlement writer under its lease lock. MGT-170-AC8: with `byHand`, staff entered the
+ * tenant's part of a period that can't be taken over; the writer keeps the link and checks everything else as before. */
+export async function addPostLeaseElectricity(input:Session,form:Target & {registrationId:string;byHand?:{category:string;amountMinor:string;note?:string|null}},deps:Deps={}):Promise<DepositSettlementWriteResult> {
   const guard = guardEffectiveSession(input, "pay.record");
   const session = await staffScope(await guard.catch(denied));
   if(!session)return {ok:false,reason:"forbidden"};
   if(!form||!uuid(form.requestId)||!uuid(form.leaseId)||!uuid(form.settlementId)||!uuid(form.registrationId)||!revisionText(form.expectedRevision))
     return {ok:false,reason:"invalid"};
+  const own=form.byHand,category=typeof own?.category==="string"?own.category.trim():"",note=typeof own?.note==="string"?own.note.trim():"";
+  if(own&&(!category||category.length>180||note.length>4000||!settlementMinor(own.amountMinor)||own.amountMinor==="0"))return {ok:false,reason:"invalid"};
   return call(session,`SELECT app.b011_edit_draft($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,
-    'add_electricity',$9::uuid,NULL,NULL,NULL,NULL,NULL) AS result`,
-    [session.orgId,session.liveOrgId,session.environment,session.sessionId,form.requestId,form.leaseId,form.settlementId,form.expectedRevision,form.registrationId],"edit",deps,form);
+    'add_electricity',$9::uuid,$10::text,$11::bigint,$12::text,NULL,NULL) AS result`,
+    [session.orgId,session.liveOrgId,session.environment,session.sessionId,form.requestId,form.leaseId,form.settlementId,form.expectedRevision,form.registrationId,
+      own?category:null,own?own.amountMinor:null,own?note:null],"edit",deps,form);
+}
+
+/** MGT-157-AC9: take an unpaid bill from the deposit. The writer reads the bill and what is still owed on it, under its locks. */
+export async function addUnpaidBill(input: Session, form: Target & { invoiceId: string }, deps: Deps = {}): Promise<DepositSettlementWriteResult> {
+  const guard = guardEffectiveSession(input, "pay.record");
+  const session = await staffScope(await guard.catch(denied));
+  if (!session) return { ok: false, reason: "forbidden" };
+  if (!form || ![form.requestId, form.leaseId, form.settlementId, form.invoiceId].every(uuid) || !revisionText(form.expectedRevision)) return { ok: false, reason: "invalid" };
+  return call(session, `SELECT app.b011_edit_draft($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,
+    'add_bill',$9::uuid,NULL,NULL,NULL,NULL,NULL) AS result`,
+    [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId, form.expectedRevision, form.invoiceId], "edit", deps, form,
+    async client => await billsOpen(client, session) ? null : { ok: false, reason: "disabled" });
 }
 
 /** MGT-107-AC7 / MGT-131-AC6: attach verified evidence to one live draft line. */
@@ -297,7 +365,8 @@ export async function finalizeSettlement(input: Session, form: Omit<Target, "exp
       return { ok: false, reason: "invalid" };
     return call(session, `SELECT app.b011_send($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,$9::bigint,$10::bigint,$11::int,$12::bigint) AS result`,
       [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId,
-        form.expectedRevision, form.expectedDepositMinor, form.expectedTotalDeductionMinor, form.expectedLineCount, form.expectedReceiptSourceRevision], "send", deps, form);
+        form.expectedRevision, form.expectedDepositMinor, form.expectedTotalDeductionMinor, form.expectedLineCount, form.expectedReceiptSourceRevision], "send", deps, form,
+      client => billsBeyondSent(client, session, form), { name: "app.deposit_owner_answers", value: "1" });
   }
 }
 
@@ -359,6 +428,8 @@ export type SettlementRead =
   | { state: "off" | "none" | "forbidden" | "unavailable" }
   | { state: "ready"; view: Record<string, unknown> & { settlementId: string; position: SettlementPositionView | null } };
 
+const offered = (bill: { state?: unknown } | null) => bill?.state === "open" || bill?.state === "sent_locked";
+
 /** OWN-22-AC1/AC3/AC4/AC5, TEN-48-AC1/AC2/AC4/AC5, MGT-107-AC3: one version history for staff, the tenant and the owner. */
 export async function depositSettlementView(input: Session, leaseId: string, deps: Deps = {}): Promise<SettlementRead> {
   // Tenants and owners pass through the guard unchanged (portal authority is the gateway's lease / property check).
@@ -371,7 +442,8 @@ export async function depositSettlementView(input: Session, leaseId: string, dep
       || !["live", "sandbox"].includes(session.environment)) return { state: "forbidden" };
     const view = await (deps.transaction ?? svc)(session.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
-      await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
+      // MGT-236-AC14: with the voided entries under 租客應補, marked. A page that doesn't ask gets only those that count.
+      await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true),set_config('app.deposit_voided_entries','1',true)", [session.orgId, session.environment]);
       const result = (await client.query<{ result: unknown }>("SELECT app.b011_view($1::uuid,$2::uuid,$3::text,$4::uuid,$5::text,$6::uuid) AS result",
         [session.orgId, session.liveOrgId, session.environment, session.sessionId, session.kind, leaseId])).rows[0]?.result ?? null;
       // The gateway admits everybody on the lease. The money is for the tenants who sign it, as for its photos and top-ups (TEN-52-AC3).
@@ -387,7 +459,7 @@ export async function depositSettlementView(input: Session, leaseId: string, dep
       throw new Error("Invalid settlement view");
     const position = v.position === null ? null : parsePosition(v.position);
     if (v.position !== null && !position) throw new Error("Invalid settlement position");
-    if (session.kind !== "staff" && (v.draft !== null || v.agreedDepositMinor !== null || "postLeaseElectricity" in v)) throw new Error("Staff-only fields in a portal view");
+    if (session.kind !== "staff" && (v.draft !== null || v.agreedDepositMinor !== null || "postLeaseElectricity" in v || "unpaidBills" in v)) throw new Error("Staff-only fields in a portal view");
     const normalizeLines = (lines: unknown) => {
       if (!Array.isArray(lines)) throw new Error("Invalid settlement lines");
       return lines.map((line: Record<string, unknown>) => {
@@ -402,7 +474,13 @@ export async function depositSettlementView(input: Session, leaseId: string, dep
       if (!snapshot) throw new Error("Invalid settlement draft");
       draft = { ...d, snapshot: { ...snapshot, lines: normalizeLines(snapshot.lines) } };
     }
-    return { state: "ready", view: { ...v, versions, draft, settlementId: v.settlementId, position } };
+    // With the switch closed no bill is offered. One that a draft holds, or that was settled, stays.
+    let bills = v.unpaidBills;
+    if (Array.isArray(bills) && bills.some(offered) && !await (deps.transaction ?? svc)(session.userId, async client => {
+      await client.query("SET LOCAL statement_timeout = '2s'");
+      return billsOpen(client, session);
+    }).catch(() => false)) bills = bills.filter(bill => !offered(bill));
+    return { state: "ready", view: { ...v, ...("unpaidBills" in v ? { unpaidBills: bills } : {}), versions, draft, settlementId: v.settlementId, position } };
   } catch (error) {
     if (sqlCode(error) === "42501" || (error instanceof FlowError && error.key === "errors.forbidden")) return { state: "forbidden" };
     logServerError("b011_view", error);

@@ -120,6 +120,7 @@ async function visit(patch: Partial<SignerView3>, party: 't' | 'o') {
     const page = compile('src/app/o/leases/[id]/esign/page.tsx', {
       '@/server/esign/signer-ui': { ...reads, ownerLeaseFilesUI3: async () => ({ leaseId: 'lease', v3: true,
         completed: false, startDate: '2026-01-01', endDate: '2027-01-01' }) },
+      '@/server/brand-v4': { pageBrandV4: async () => false }, '@/components/v4/signer-pages': {}, // 4.0 has its own test
       '@/components/esign-signer-v3-route': parts,
       '@/server/consent-gate': { requireCurrentConsent: async () => {} },
       '@/server/session': { getSession: async () => actor },
@@ -130,6 +131,7 @@ async function visit(patch: Partial<SignerView3>, party: 't' | 'o') {
     return renderToStaticMarkup(await page.default({ params: Promise.resolve({ id: 'lease' }) }));
   }
   const route = compile('src/components/v3/tenant/lease-route.tsx', {
+    '../../../server/brand-v4': { pageBrandV4: async () => false }, '../../v4/signer-pages': {}, '../../v4/tenant-lease': {}, // 4.0 has its own test
     '../../../server/esign/signer-ui': reads, '../../esign-signer-v3-route': parts,
     '../../../server/b090-tenant-lease-repair': { tenantLeaseView: async () => ({ state: 'ready',
       terms: { start: '2026-01-01', end: '2027-01-01', rentMinor: 100000, depositMinor: 200000, currency: 'TWD', dueDay: 5 },
@@ -139,7 +141,7 @@ async function visit(patch: Partial<SignerView3>, party: 't' | 'o') {
     '../../first-period-summary': { FirstPeriodSummary: () => <p>existing first period</p> },
     '../../pdf-download-button': { PdfDownloadButton: () => <p>existing lease PDF</p> },
   });
-  const shell = route.TenantLeaseV3Route({ session: actor, leaseId: 'lease' });
+  const shell = route.TenantLeaseV3Route({ session: actor, leaseId: 'lease' }).props.children;
   return renderToStaticMarkup(await shell.props.children.type(shell.props.children.props));
 }
 test('TEN-62-AC2: a personally signed open lease keeps its terms alongside the upload step', async () => {
@@ -173,7 +175,7 @@ for (const party of ['t', 'o'] as const) {
     for (const completion of ['done', 'complete'] as const) {
       const slots: unknown[] = []; let index = 0;
       const ui = compile('src/components/esign-signer-v3.tsx', {
-        react: { ...React, useEffect() {}, useRef: () => ({ current: null }), useTransition: () => [false, () => {}],
+        react: { ...React, useEffect() {}, useRef: () => ({ current: null }), useContext: () => () => {}, useTransition: () => [false, () => {}],
           useState: (initial: unknown) => { const i = index++; if (!(i in slots)) slots[i] = initial;
             return [slots[i], (value: unknown) => { slots[i] = value; }]; } },
         'next/navigation': { useRouter: () => ({ refresh() { throw new Error('completion must stay local'); } }) },

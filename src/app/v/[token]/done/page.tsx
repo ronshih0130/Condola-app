@@ -3,6 +3,7 @@ import { VendorLineMatchEntry } from "@/components/v3/vendor/line-match-entry";
 import { VendorTokenShell } from "@/components/v3/vendor/token-shell";
 import { CaseStyles } from "@/components/v3/vendor/vendor-case";
 import { VendorDoneForm } from "@/components/v3/vendor/vendor-done";
+import { VendorBackV4, VendorPageV4 } from "@/components/v4/vendor-job";
 import { makeT } from "@/i18n";
 import { vendorCaseCopy } from "@/i18n/lanes/brand-v3-vendor-case";
 import { loadVendorCase, vendorCaseStage } from "@/server/b105-vendor-case";
@@ -31,12 +32,14 @@ export default async function VendorCaseDonePage({ params }: { params: Promise<{
   if (done === null || done?.closed || done?.accepted === false) notFound();
   const loginEntry = await vendorLineEntryEnabled(token, true) ? <VendorLineMatchEntry token={token} /> : null;
   const caseCopy = vendorCaseCopy(prefs.locale);
-  const view = done ? <VendorDoneForm locale={prefs.locale} token={token} company={done.company} photos={done.afterPhotos}
+  // Brand 4.0, the company's own switch.
+  const back = brand.brandV4 ? <VendorBackV4 locale={prefs.locale} token={token} /> : undefined;
+  const view = done ? <VendorDoneForm back={back} locale={prefs.locale} token={token} company={done.company} photos={done.afterPhotos}
     messages={{ size: t("i_photo_size"), type: t("i_photo_type"), heic: t("i_photo_heic"), limit: t("i_photo_limit") }} />
-    : <><CaseStyles /><div className="v-case-error" role="alert"><p>{caseCopy.readError}</p>
+    : <><CaseStyles />{back}<div className="v-case-error" role="alert"><p>{caseCopy.readError}</p>
       <a className="v-token-secondary" href={`/v/${encodeURIComponent(token)}/done`}>{caseCopy.retry}</a></div></>;
   return <VendorTokenShell locale={prefs.locale} context={brand} loginEntry={loginEntry}
-    title={job.title} address={job.address} window={job.window} status="" reported={false} canReport={false} caseView={view}>
+    title={job.title} address={job.address} window={job.window} status="" reported={false} canReport={false} caseView={back ? <VendorPageV4>{view}</VendorPageV4> : view}>
     {null}
   </VendorTokenShell>;
 }

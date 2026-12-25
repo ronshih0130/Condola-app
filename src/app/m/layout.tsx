@@ -12,6 +12,8 @@ import { requireCurrentConsent } from "@/server/consent-gate";
 import { demoModeEnabled } from "@/server/demo";
 import { can, hasPersonalReminders, noPermHref } from "@/server/perms";
 import { companySwitchOn, loadShellV3, trialSwitchOn } from "@/server/company-switches";
+import { staffBellV4 } from "@/server/staff-bell-v4";
+import { bankMenuOffV4 } from "@/server/bank-menu-v4";
 import { loadManagerChrome } from "@/server/queries";
 import { getSession } from "@/server/session";
 import { trialBannerFor } from "@/server/b056-trial";
@@ -66,7 +68,7 @@ export default async function ManagerLayout({ children }: { children: React.Reac
     // B-059 (GS-46): the 設定 › 單位分派 row needs brand_v3 AND maint_unit_assign (as its page does), and only for
     // admin and manager; a failed lookup hides it.
     const nav = { maintAssign: brandV3 === true && ["admin", "manager"].includes(session.customRole?.nativeRole ?? session.role ?? "")
-      ? await maintUnitAssignEnabledForOrg(session.orgId, orgId => companySwitchOn(orgId, "maint_unit_assign")) : false };
+      ? await maintUnitAssignEnabledForOrg(session.orgId, orgId => companySwitchOn(orgId, "maint_unit_assign")) : false, bankOff: await bankMenuOffV4(session) };
     // /api/env accepts native staff roles; its null-key guard refuses assigned custom roles.
     return <ManagerShellV3 areas={areasFor(session, nav)} tabs={tabsFor(session, nav)}
       locale={session.locale} name={session.name} role={session.role} firm={firm.name}
@@ -74,6 +76,7 @@ export default async function ManagerLayout({ children }: { children: React.Reac
       hasLiveCompany={Boolean(session.liveOrgId)}
       canSwitchCompany={session.kind === "staff" && Boolean(session.role && session.liveOrgId) && (!session.customRole || session.customRole.assigned === false)}
       todayTitle={shellTodayTitle(new Date(), session.locale)}
+      bell={await staffBellV4(session)}
       buildSha={BUILD_SHA}
       // The layout is kept across client navigation, so eligibility must not depend on the first path;
       // the shell shows the banner only on /m (SH-TRIAL), and dismissal returns to /m.

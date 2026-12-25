@@ -32,6 +32,11 @@ export async function fullBillEnabledForOrg(orgId: string | null | undefined, lo
     return false;
   }
 }
+/** The same setting for a page whose amounts depend on it: a failed lookup THROWS, so the page says that it can't read. */
+export async function fullBillReadForOrg(orgId: string | null | undefined, lookup?: Lookup): Promise<boolean> {
+  if (!orgId || !isUuid(orgId)) return false;
+  return (await (lookup ?? fullBillFlagOn)(orgId)) === true;
+}
 
 const AMOUNT = /^(?:0|[1-9][0-9]*)$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -46,7 +51,7 @@ const date = (v: unknown) => typeof v === "string" && DATE.test(v) ? v : null;
 function displayCalculation(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
-  const fields = ["basis", "monthlyMinor", "days", "kwh", "unitPriceMinor", "method", "shared", "months", "label"];
+  const fields = ["basis", "monthlyMinor", "days", "kwh", "unitPriceMinor", "method", "shared", "months", "label", "runId"];
   return Object.fromEntries(fields.filter(key => ["string", "number", "boolean"].includes(typeof raw[key])).map(key => [key, raw[key]]));
 }
 

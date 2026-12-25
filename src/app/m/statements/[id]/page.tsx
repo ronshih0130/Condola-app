@@ -22,6 +22,8 @@ import { leftOverCopy } from "@/i18n/lanes/brand-v3-left-over";
 import { can } from "@/server/perms";
 import { readReportLeft } from "@/server/report-left-over";
 import { leftNote, reportLines } from "@/server/report-left-over-rules";
+import { StaffReportUnreadV4, StaffReportV4 } from "@/components/v4/staff-report";
+import { pageBrandV4 } from "@/server/brand-v4";
 
 export const dynamic = "force-dynamic";
 
@@ -32,11 +34,13 @@ export default async function StatementPage({ params }: { params: Promise<{ id: 
   const v2 = await brandV2EnabledForOrg(session.orgId);
   const v3 = await brandV3EnabledForOrg(session.orgId);
   const t = makeT(session.locale);
-  const failure = <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
   const detail = await statementDetail(session, id).catch(() => undefined);
+  const v4 = v3 && await pageBrandV4(session.orgId);
+  const failure = v4 ? <StaffReportUnreadV4 id={id} locale={session.locale} /> : <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
   if (detail === undefined) {
     const canRecord = session.kind === "staff" && await canRecoverStatement(session, id).catch(() => false);
     if (!canRecord) return failure;
+    if (v4) return <StaffReportUnreadV4 id={id} locale={session.locale} canRecord />;
     return <>
       {failure}
       <OwnerNetLedgerPanel view={{ statementId: id, canRecord, recoveryOnly: true }}
@@ -53,6 +57,9 @@ export default async function StatementPage({ params }: { params: Promise<{ id: 
   const left = v3 && row.status === "issued" ? await readReportLeft(session, id) : null, lines = left && left !== "unreadable" && !left.older ? reportLines(left) : null;
   const note = lines && left && left !== "unreadable" ? leftNote(lines, left.currency, left.month, session.locale) : null;
   const versionNumbers = new Map((ledger?.versions ?? []).map((v) => [v.id, v.version_no]));
+  if (v4) return <StaffReportV4 session={session} id={id} row={row} lines={detail.lines} properties={detail.properties} ledger={ledger && ledgerPanelView(ledger, { statementId: id, locale: session.locale, headings: true })}
+    left={note && left && left !== "unreadable" ? { note, ownerId: left.ownerId } : left && !lines ? { says: leftOverCopy(session.locale)[left !== "unreadable" && left.older ? "older" : "unreadable"] } : null}
+    replies={transfers || replies ? repliesPanelView({ statementId: id, locale: session.locale, transfers, replies, versionNumbers, displayedVersionId: row.versionId }) : null} />;
   return (
     <>
       <PageHeader

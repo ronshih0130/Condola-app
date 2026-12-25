@@ -3,11 +3,13 @@ import { notFound, redirect } from "next/navigation";
 import { ownerHomeHref, ownerUnitLanding } from "@/components/v3/notifications/owner-landing";
 import { ownerPrivacy } from "@/server/auth";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
-import { OwnerUnitError, OwnerUnitNoPerm, OwnerUnitView } from "@/components/v3/owner/unit";
+import * as unitV3 from "@/components/v3/owner/unit";
+import * as unitV4 from "@/components/v4/owner-unit";
 import { ownerUnitHref } from "@/components/v3/owner/units";
 import { ownerUnit } from "@/server/b092-owner-unit";
 import { nextLeaseFiles } from "@/server/own39-next-lease-files";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
+import { pageBrandV4 } from "@/server/brand-v4";
 import { withPageFlagGate } from "@/server/page-flag-gate";
 
 export const dynamic = "force-dynamic";
@@ -30,6 +32,7 @@ export default withPageFlagGate({
   const roomId = room ?? null;
   const result = await ownerUnit(session, unitId, roomId);
   if (result.state === "off") notFound();
+  const { OwnerUnitError, OwnerUnitNoPerm, OwnerUnitView } = await pageBrandV4(session.orgId) ? unitV4 : unitV3;
   // B-064 notification landing (via=n only): forbidden → N-DEEP; vacant → 首頁 at the property; the repair gone → line.
   // Without via=n nothing below calls a B-064 helper, so the page reads exactly what it read before.
   const viaNotification = query.via === "n";

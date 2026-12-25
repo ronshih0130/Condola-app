@@ -115,6 +115,10 @@ test("E11: reset awaits original handover admission before any private or parent
     const locks = calls.filter(q => q.startsWith("LOCK TABLE app.deposit_settlement_records"));
     assert.equal(locks.length, 1);
     for (const table of ["deposit_settlement_versions", "deposit_settlement_lines", "deposit_settlement_evidence", "b011_evidence_assets", "b011_settlement_upload_intents", "handover_records", "handover_versions", "handover_attachments"]) assert.ok(locks[0].includes(`app.${table}`));
+    // MGT-236: what a settlement counted in the owner's report is locked with it and deleted before it.
+    assert.ok(locks[0].includes("app.deposit_report_entries"));
+    assert.ok(calls.indexOf("DELETE FROM app.deposit_report_entries") < calls.indexOf("DELETE FROM app.deposit_settlement_records"));
+    assert.ok(calls.includes("DELETE FROM app.deposit_report_entries"));
     assert.ok(!calls.includes("LOCK TABLE public.platform_settings IN ACCESS EXCLUSIVE MODE"));
   } finally {
     release(); await reset;

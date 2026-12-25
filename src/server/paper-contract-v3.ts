@@ -23,6 +23,8 @@ const isUuid = (value: unknown): value is string => typeof value === "string" &&
 
 export const PAPER_MAX_BYTES = 8 * 1024 * 1024;
 export const PAPER_MAX_FILES = 20;
+/** MGT-158-AC13a: all files of one contract together. The page checks it before it sends anything; this is the check behind it. */
+export const PAPER_MAX_TOTAL_BYTES = 10 * 1024 * 1024;
 
 /** Env kill switch: exactly "true" turns the paper path on for this Worker. */
 export function paperContractEnabled(env: Record<string, string | undefined> = process.env): boolean {
@@ -221,6 +223,7 @@ export async function recordPaperContract3(input: Session, form: { requestId: st
       if (v.replayed) return { ok: true as const, contractId: v.contractId, activated: false, invoiceId: null, replayed: true, voided: v.voided === true };
       const files = Array.isArray(v.files) ? v.files as { id: unknown; size: unknown }[] : [];
       if (!files.length || !files.every((f) => isUuid(f.id) && Number.isInteger(f.size)) || typeof v.recordedAt !== "string") throw new Refused("failed");
+      if ((files as { size: number }[]).reduce((sum, file) => sum + file.size, 0) > PAPER_MAX_TOTAL_BYTES) throw new Refused("limit");
       const activation = await activatePaperContract3(client, session, form.leaseId, {
         contractId: v.contractId, recordedAt: v.recordedAt, files: files as { id: string; size: number }[] });
       const after = (await client.query<{ property_id: string; unit_id: string; target_room_id: string | null }>(

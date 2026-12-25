@@ -84,7 +84,7 @@ function page(text: string, scenario: Scenario) {
   }
   const mocks = {
     "@/i18n": i18n, "@/i18n/lanes/vendor-link": linkCopy, "@/i18n/lanes/brand-v3-party-relay": relayCopy,
-    "@/components/v3/vendor/token-shell": { VendorTokenShell },
+    "@/components/v3/vendor/token-shell": { VendorTokenShell }, "@/components/v4/vendor-job-route": {},
     "@/components/v3/vendor/line-match-entry": { VendorLineMatchEntry: () => <aside data-testid="line-match-entry" /> },
     "@/server/vendor-token-brand": { vendorTokenBrand: async (value: string, shared: boolean) => {
       assert.equal(value, token); calls.push(`brand:${shared}`); return scenario.enabled ? { ...context, property: shared ? context.property : "" } : null;
@@ -306,6 +306,7 @@ test("server brand reader: org comes only from bearer gateway; exact job/org/tic
       assert.deepEqual(params, [rules.hashVendorToken(token)]);
       return { rows: admitted ? [{ job_id: "job-a", org_id: "org-a", ticket_id: "ticket-a" }] : [] };
     } }); } },
+    "./brand-v4": { brandV4EnabledForOrg: async () => false },
     "./brand-v3": { brandV3EnabledForOrg: async (org: string) => { flags.push(org); return enabled; } },
     "./vendor-repair-rules": rules,
   }).vendorTokenBrand as (token: string, shared: boolean) => Promise<VendorTokenBrand | null>;
@@ -338,6 +339,7 @@ function tokenNotificationsPage(accountsEnabled: boolean, admission: CenterAdmis
         return { rows: [{ job_id: "job-a", org_id: "org-a", ticket_id: "ticket-a" }] };
       } });
     } },
+    "./brand-v4": { brandV4EnabledForOrg: async () => false },
     "./brand-v3": { brandV3EnabledForOrg: async (org: string) => {
       assert.equal(org, "org-a"); return true;
     } },
@@ -401,7 +403,7 @@ test("PLT-55-AC13 vendor token notifications page 404s while notification_center
 
 test("server brand reader failure falls back to legacy without a new error or fabricated empty list", async () => {
   const reader = compile(source("src/server/vendor-token-brand.ts"), {
-    "./db": { svc: async () => { throw new Error("unavailable"); } }, "./brand-v3": {}, "./vendor-repair-rules": rules,
+    "./db": { svc: async () => { throw new Error("unavailable"); } }, "./brand-v3": {}, "./brand-v4": {}, "./vendor-repair-rules": rules,
   }).vendorTokenBrand as (token: string, shared: boolean) => Promise<unknown>;
   assert.equal(await reader(token, true), null);
 });
@@ -414,7 +416,7 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    let actual = file === "src/server/vendor-repair.ts" ? withoutVen33(withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutCostAsSaved(withoutVendorLinkOff(withoutCostPayer(withoutSharedBefore(source(file)))))))))))) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutVen33(withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutCostAsSaved(withoutVendorLinkOff(withoutCostPayer(withoutSharedBefore(withoutSecondConnection(source(file))))))))))))) : source(file);
     actual = withoutPlt55Pr4(file, actual);
     actual = withoutPhotosOver(file, actual);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
@@ -509,6 +511,21 @@ function withoutSharedBefore(text: string) {
   return text;
 }
 
+// Spec-Change: the vendor's report reads the company's two switches on its own open connection. What is allowed or refused is the same.
+function withoutSecondConnection(text: string) {
+  for (const [from, to] of [
+    ["import { FlowError, mapDbError } from \"./errors\";\n", "import { FlowError } from \"./errors\";\n"],
+    ["/** `held`: the caller's open transaction. A second connection beside it can wait forever; a failed read is reported as `svc` reports it. */\nexport async function orgVendorDispatchPolicy(orgId: string, held?: Client) {\n  const read = (client: Client) =>\n    maybe<", "export async function orgVendorDispatchPolicy(orgId: string) {\n  const row = await svc(null, (client) =>\n    maybe<"],
+    ["         FROM organizations WHERE id = $1`,\n      [orgId],\n    );\n  const row = await (held ? read(held).catch((error) => { throw mapDbError(error); }) : svc(null, read));\n  return {\n    dispatch:", "         FROM organizations WHERE id = $1`,\n      [orgId],\n    ),\n  );\n  return {\n    dispatch:"],
+    ["export async function orgVendorDispatchEnabled(orgId: string, held?: Client) {\n  return (await orgVendorDispatchPolicy(orgId, held)).dispatch;", "export async function orgVendorDispatchEnabled(orgId: string) {\n  return (await orgVendorDispatchPolicy(orgId)).dispatch;"],
+    ["if (await orgVendorDispatchEnabled(job.org_id, client) && await repairApprovalsEnabled(job.org_id, client)) {", "if (await orgVendorDispatchEnabled(job.org_id) && await repairApprovalsEnabled(job.org_id)) {"],
+  ] as const) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
+
 // Spec-Change: VEN-33-AC5 and AC7, the company's repair page says what became of the LINE message and links the vendor's page.
 function withoutVen33(text: string) {
   for (const [from, to] of [
@@ -545,8 +562,33 @@ function withoutVen33(text: string) {
   return text;
 }
 
+// Spec-Change: CoS 2026-12-25, vendors with the same name and different phone numbers stay separate, and staff can tell them apart in the list.
+function withoutSameName(text: string) {
+  for (const [from, to] of [
+    ["  vendorListName,\n", ""],
+    [`/** The same name with another phone is another vendor: only the name and the phone together find a saved one. The only vendor of that name,
+ * saved without a phone as an expense leaves it, never given a job and not connected to LINE, gets the phone. */
+`, ""],
+    [`  // Two at once: the second waits, and finds what the first one saved.
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [\`vendor-contact:\${orgId}:\${name}\`]);
+`, ""],
+    [`        AND (phone_e164 = $3 OR (phone_e164 IS NULL
+          AND NOT EXISTS (SELECT 1 FROM contacts o WHERE o.org_id = $1 AND o.is_vendor AND o.archived_at IS NULL AND o.display_name = $2 AND o.id <> contacts.id)
+          AND NOT EXISTS (SELECT 1 FROM repair_vendor_jobs j WHERE j.vendor_contact_id = contacts.id)
+          AND NOT EXISTS (SELECT 1 FROM line_account_links l WHERE l.contact_id = contacts.id)))
+`, ""],
+    ["    [orgId, name, phone],\n", "    [orgId, name],\n"],
+    ["    name: vendorListName(row, vendors.rows),\n", "    name: row.name,\n"],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
+
 // Spec-Change: MGT-177-AC9, naming a vendor job never matches or overwrites a tenant's or owner's saved phone.
 function withoutContactMatch(text: string) {
+  text = withoutSameName(text);
   for (const [from, to] of [
     ["AND is_vendor AND NOT is_tenant AND NOT is_owner AND archived_at IS NULL AND display_name", "AND is_vendor AND archived_at IS NULL AND display_name"],
     ["      LIMIT 1 FOR NO KEY UPDATE`,", "      LIMIT 1`,"],
@@ -584,8 +626,22 @@ function withoutVendorLinkOff(text: string) {
     .replace("export const openVendorPhoto = streamVendorPhoto;\n", () => block(prior, "export async function openVendorPhoto("));
 }
 
+/** Vendors with the same name: a confirmed cost is booked to the vendor who had the job, not looked up by name. */
+function withoutCostVendor(text: string) {
+  for (const [from, to] of [
+    ["      vendor_name: string;\n      vendor_contact_id: string | null;\n      reported_cost: string | null;\n", "      vendor_name: string;\n      reported_cost: string | null;\n"],
+    ["`SELECT id::text, vendor_name, vendor_contact_id::text, reported_cost_minor", "`SELECT id::text, vendor_name, reported_cost_minor"],
+    ["      vendorId: job.vendor_contact_id,\n", ""],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
+
 // Spec-Change: MGT-218-AC1 to AC5 and AC9, 「核對費用」 books what is saved for whoever is chosen, a booked cost stays, and the vendor reads whether it is checked.
 function withoutCostPayer(text: string) {
+  text = withoutCostVendor(text);
   for (const [from, to] of [
     ["import { BOOKED_STATUSES, repairCostBooking } from \"./repair-cost-rules\";\n", ""],
     ["  COST_CHECKED_SQL,\n", "  booksWhatIsSaved,\n"],

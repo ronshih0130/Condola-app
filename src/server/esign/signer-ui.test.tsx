@@ -159,7 +159,7 @@ test("R22-BELL-DOCCHECK tenant/owner real landing + read wiring resolves to step
 // Exercise the real onClick/form callbacks without a browser, using deterministic hook storage.
 function tree(patch: Partial<SignerView3>, record: string[], sign = actions.sign) {
   const hooks = { useEffect() {}, useState: (v: unknown) => [v, () => {}], useRef: (v: unknown) => ({ current: v }),
-    useTransition: () => [false, (fn: () => void) => fn()] };
+    useContext: () => () => {}, useTransition: () => [false, (fn: () => void) => fn()] };
   const c = component(hooks);
   return c.SignerV3({ view: { ...base, ...patch }, party: "t", actions: {
     email: async () => { record.push("email"); return { ok: true, leaseId: base.leaseId }; },
@@ -322,6 +322,34 @@ test("OWN-37-AC3 S6: current lease metadata, completed date, final PDF pages and
   assert.doesNotMatch(paper, /線上簽署|final=1/);
 });
 
+test("TEN-60-AC2a: the tenant's and the owner's signing pages pass on whether the company takes paper contracts", async () => {
+  for (const [paper, v4] of [[true, false], [false, false], [true, true], [false, true]]) {
+    // With Brand 4.0 on, the 4.0 drawing gets the same answer: `SignerRoute3` stands for the drawing that is right here, `other` for the wrong one.
+    const SignerRoute3 = () => null, other = () => null, brand = { pageBrandV4: async () => v4 }, drawn = { SignerRouteV4: v4 ? SignerRoute3 : other }, asked: string[] = [];
+    const route = { SignerRoute3: v4 ? other : SignerRoute3, SignerPaper3: async () => null, signerPaperOpen3: async (org: string) => { asked.push(org); return paper; } };
+    const reads = { signerVoidedUI3: async () => null, signerCompletedUI3: async () => null, signerLeaseUI3: async () => ({ ...base, status: "pending_review" }) };
+    const { default: Owner } = compile("src/app/o/leases/[id]/esign/page.tsx", {
+      "@/server/brand-v4": brand, "@/components/v4/signer-pages": drawn,
+      "@/server/esign/signer-ui": reads, "@/components/esign-signer-v3-route": route, "@/components/esign-signer-v3": ui, "@/components/esign-section": {},
+      "@/server/consent-gate": { requireCurrentConsent: async () => {} }, "@/server/session": { getSession: async () => ({ ...session, kind: "owner" }) },
+      "@/server/esign/access": { esignEnabled: () => true, esignAvailableFor: async () => true }, "@/server/esign/flow": { esignFlow: {} },
+    });
+    const { TenantLeaseV3Route } = compile("src/components/v3/tenant/lease-route.tsx", {
+      "../../../server/brand-v4": brand, "../../v4/signer-pages": drawn,
+      "../../../server/esign/signer-ui": reads, "../../esign-signer-v3-route": route, "../../esign-signer-v3": ui, "./lease": {}, "./handover-entry": {}, "../topup/entry": {},
+      "../../../server/b090-tenant-lease-repair": { tenantLeaseView: async () => ({ state: "ready", terms: {}, signedPdfs: [], money: { lease: { place: "信義路", firm: "公司" } } }) },
+      "../../first-period-summary": {}, "../../pdf-download-button": {},
+    });
+    const owner = (await Owner({ params: Promise.resolve({ id: base.leaseId }) })).props.children;
+    let tenant = TenantLeaseV3Route({ session: { ...session, locale: "zh-TW" }, leaseId: base.leaseId }).props.children;
+    tenant = await (tenant.props.children.type)(tenant.props.children.props);
+    for (const [shown, party] of [[owner, "o"], [tenant, "t"]] as const) {
+      assert.equal(shown.type, SignerRoute3); assert.equal(shown.props.party, party); assert.equal(shown.props.paper, paper, party);
+    }
+    assert.deepEqual(asked, [session.orgId, session.orgId]);
+  }
+});
+
 test("OWN-37-AC3 B1: globally completed/halted/expired signing opens lease files", async () => {
   for (const patch of [{ versionStatus: "completed" }, { halted: "objection" }, { expired: true }] as Partial<SignerView3>[]) {
     const d = deps([]); d.flow.signerView = async () => ({ ...base, ...patch });
@@ -329,6 +357,7 @@ test("OWN-37-AC3 B1: globally completed/halted/expired signing opens lease files
     const fileMarker = () => null, signMarker = () => null;
     const page = compile("src/app/o/leases/[id]/esign/page.tsx", {
       "@/server/esign/signer-ui": { signerVoidedUI3: async () => null, signerLeaseUI3: (s: Session, id: string) => signerLeaseUI3(s, id, d), ownerLeaseFilesUI3: async () => files },
+      "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/signer-pages": {}, // 4.0 has its own test
       "@/components/esign-signer-v3-route": { SignerRoute3: signMarker, SignerPaper3: async () => null, OwnerSignedFile3: fileMarker },
       "@/server/consent-gate": { requireCurrentConsent: async () => {} },
       "@/server/session": { getSession: async () => ({ ...session, kind: "owner" }) },
@@ -336,7 +365,8 @@ test("OWN-37-AC3 B1: globally completed/halted/expired signing opens lease files
       "@/server/esign/flow": { esignFlow: { list: async () => { throw new Error("legacy not expected for v3 files"); } } },
       "@/components/esign-section": {},
     });
-    const result = await page.default({ params: Promise.resolve({ id: base.leaseId }) });
+    // Spec-Change: OWN-39-AC3: the owner's page is held while they sign, so the lease files are one level further in.
+    const result = (await page.default({ params: Promise.resolve({ id: base.leaseId }) })).props.children;
     assert.equal(result.type, fileMarker); assert.deepEqual(result.props.lease, files);
   }
 });
@@ -351,6 +381,7 @@ test("TEN-60-AC3 B1: RT-LEASE persists and contains final download only for comp
     const route = compile("src/components/v3/tenant/lease-route.tsx", {
       "../../../server/esign/signer-ui": { signerVoidedUI3: async () => null, signerLeaseUI3: (s: Session, id: string) => signerLeaseUI3(s, id, d),
         signerCompletedUI3: async () => view.versionStatus === "completed" ? view : null },
+      "../../../server/brand-v4": { pageBrandV4: async () => false }, "../../v4/signer-pages": {}, "../../v4/tenant-lease": {}, // 4.0 has its own test
       "../../esign-signer-v3-route": { ...signingRoute, SignerPaper3: async () => null },
       "../../../server/b090-tenant-lease-repair": { tenantLeaseView: async () => ({ state: "ready", terms: {}, signedPdfs: [], money: { lease: { place: "信義路", firm: "公司" } } }) },
       "./lease": { TenantLeaseV3: leaseMarker },
@@ -358,7 +389,7 @@ test("TEN-60-AC3 B1: RT-LEASE persists and contains final download only for comp
       "../../first-period-summary": { FirstPeriodSummary: () => null },
       "../../pdf-download-button": { PdfDownloadButton: () => <p>existing lease PDF</p> },
     });
-    const shell = route.TenantLeaseV3Route({ session: { ...session, locale: "zh-TW" }, leaseId: base.leaseId });
+    const shell = route.TenantLeaseV3Route({ session: { ...session, locale: "zh-TW" }, leaseId: base.leaseId }).props.children;
     const result = await shell.props.children.type(shell.props.children.props);
     assert.equal(result.type, leaseMarker, JSON.stringify(patch));
     const after = renderToStaticMarkup(result.props.after);
@@ -387,7 +418,7 @@ test("S8 / OWN-37: optional RO-UNIT read errors hide the row; signed owner has n
 test("S5: approved PDF page indicator, read error and frame element order", () => {
   const presentation = elements(tree({ status: "pending_review" }, [])).find(n => n.props.onReview)!.props.presentation;
   for (const failed of [false, true]) {
-    const values = [["blob:synthetic"], failed, new Set([0]), true, 0];
+    const values = [0, 1, failed ? "failed" : "", { 0: 1.4 }, true, 0];
     const pdf = compile("src/components/esign-review.tsx", {
       "@/server/esign/actions": {}, react: { ...React, useState: () => [values.shift(), () => {}], useRef: () => ({ current: null }), useEffect() {} },
     });
@@ -399,6 +430,23 @@ test("S5: approved PDF page indicator, read error and frame element order", () =
   }
   const signature = render({ status: "pending_signature" });
   assert.ok(signature.indexOf(">清除<") < signature.indexOf("送出後無法修改。"));
+});
+
+test("TEN-60-AC2a: the signing page knows whether paper is another way from the switches it has already read; a failed read is no", async () => {
+  const paper = await import("../paper-contract-v3"), before = process.env.PAPER_CONTRACT_V3_ENABLED;
+  const open = (switches: () => unknown, v3 = true) => compile("src/components/esign-signer-v3-route.tsx", {
+    "../server/esign/actions-v3": {}, "../server/esign/signer-ui": {}, "./esign-signer-v3": ui, "../server/paper-contract-v3": paper,
+    "../server/brand-switches": { readBrandSwitches: async () => switches() }, "../server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
+  }).signerPaperOpen3("00000000-0000-4000-8000-000000000009") as Promise<boolean>;
+  try {
+    process.env.PAPER_CONTRACT_V3_ENABLED = "true";
+    assert.equal(await open(() => ({ paper: true })), true);
+    for (const value of ["true", 1, null]) assert.equal(await open(() => ({ paper: value })), false);
+    assert.equal(await open(() => undefined), false); assert.equal(await open(() => ({ paper: true }), false), false);
+    assert.equal(await open(() => { throw new Error("db"); }), false);
+    delete process.env.PAPER_CONTRACT_V3_ENABLED;
+    assert.equal(await open(() => ({ paper: true })), false);
+  } finally { if (before === undefined) delete process.env.PAPER_CONTRACT_V3_ENABLED; else process.env.PAPER_CONTRACT_V3_ENABLED = before; }
 });
 
 test("TEN-60 / OWN-37 S7: signing card is immediately after each home heading; the owner's is first in 待你處理", () => {
@@ -420,7 +468,7 @@ test("TEN-60 S10: each actionable step heading is focusable and step change focu
   for (const patch of [{}, { status: "pending_identity", challenge: { issuedAt: "2026-11-24T00:00:00Z", expiresAt: "2026-11-24T00:10:00Z" } }, { status: "pending_review", documentCheckPending: true }, { status: "pending_review" }, { status: "pending_signature" }] as Partial<SignerView3>[]) {
     const effects: { run: () => void; deps: unknown[] }[] = [];
     const comp = component({ useEffect: (run: () => void, deps: unknown[]) => effects.push({ run, deps }),
-      useState: (v: unknown) => [v, () => {}], useRef: (v: unknown) => ({ current: v }), useTransition: () => [false, () => {}] });
+      useState: (v: unknown) => [v, () => {}], useRef: (v: unknown) => ({ current: v }), useContext: () => () => {}, useTransition: () => [false, () => {}] });
     const nodes = elements(comp.SignerV3({ view: { ...base, ...patch }, party: "t", actions }));
     const h1 = nodes.find(n => n.type === "h1")!;
     assert.ok(h1.props.children); assert.equal(h1.props.tabIndex, -1);
@@ -436,7 +484,7 @@ test("TEN-60-AC5: a successful resend immediately clears the previous identity f
     const slot = index++;
     if (!(slot in values)) values[slot] = initial;
     return [values[slot], (value: unknown) => { values[slot] = value; }];
-  }, useRef: (v: unknown) => ({ current: v }), useTransition: () => [false, () => {}] });
+  }, useRef: (v: unknown) => ({ current: v }), useContext: () => () => {}, useTransition: () => [false, () => {}] });
   const view = { ...base, status: "pending_identity", identityFailed: true,
     challenge: { issuedAt: "2026-11-24T00:00:00Z", expiresAt: "2026-11-24T00:10:00Z" } };
   const draw = () => { index = 0; return elements(comp.SignerV3({ view, party: "t", actions })); };
@@ -528,7 +576,7 @@ function interactive(patch: Partial<SignerView3>, overrides: Partial<SignerActio
     return [slots[i], (v: unknown) => { slots[i] = typeof v === "function" ? v(slots[i]) : v; }]; };
   const effects: (() => void)[] = [];
   const comp = component({ useState: hook, useRef: (v: unknown) => hook({ current: v })[0],
-    useEffect: (run: () => void) => effects.push(run), useTransition: () => [false, (run: () => void) => run()] });
+    useEffect: (run: () => void) => effects.push(run), useContext: () => () => {}, useTransition: () => [false, (run: () => void) => run()] });
   return { effects, draw: () => { index = 0; effects.length = 0; return elements(comp.SignerV3({ view: { ...base, ...patch }, party: "t", actions: { ...actions, ...overrides } })); } };
 }
 

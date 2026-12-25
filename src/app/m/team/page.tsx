@@ -1,5 +1,9 @@
 import { Suspense } from "react";
+import { redirect } from "next/navigation";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
+import { pageBrandV4 } from "@/server/brand-v4";
+import { TeamLoadingV4 } from "@/components/v4/team";
+import { TeamV4Section } from "@/components/v4/team-page";
 import { TeamLoading } from "@/components/v3/m/settings/team";
 import { TeamV3Section } from "@/components/v3/m/settings/team-page";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
@@ -14,6 +18,7 @@ import { formatTaipei, formatTaipeiDate } from "@/server/time";
 import { mfaStatus } from "@/server/auth";
 import { demoModeEnabled } from "@/server/demo";
 import { seatLimit } from "@/server/billing";
+import { noPermHref } from "@/server/perms";
 import { listTeam } from "@/server/queries";
 import { commercialTier, seatUsage } from "@/server/seats";
 import { getSession } from "@/server/session";
@@ -31,6 +36,8 @@ export default async function TeamPage({
 }) {
   await requireCurrentConsent(undefined, "page");
   const session = await guardEffectiveSession(await getSession(), "team.manage");
+  const refused = noPermHref("/m/team", session);
+  if (refused) redirect(refused);
   const invitesOpen = session.kind === "staff" && session.role === "admin" &&
     session.environment === "live" && teamInvitesAllowedForOrg(session.orgId);
   const legacyInvitesOpen = session.environment !== "live" && teamInvitesAllowedForOrg(session.orgId);
@@ -40,6 +47,7 @@ export default async function TeamPage({
   // exactly as before.
   if (await brandV3EnabledForOrg(session.orgId)) {
     const invites = invitesOpen ? "live" : legacyInvitesOpen ? "legacy" : "closed";
+    if (await pageBrandV4(session.orgId)) return <Suspense fallback={<TeamLoadingV4 locale={session.locale} />}><TeamV4Section session={session} invites={invites} query={params} /></Suspense>;
     // eslint-disable-next-line @next/next/no-css-tags
     return <><link rel="stylesheet" href="/brand/v3/settings-team.css" /><link rel="stylesheet" href="/brand/v3/invite-card.css" /><Suspense key={`${params.add ?? ""}:${params.perms ?? ""}`} fallback={<TeamLoading locale={session.locale} />}><TeamV3Section session={session} invites={invites} query={params} /></Suspense></>;
   }

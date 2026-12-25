@@ -1,7 +1,7 @@
 import { guardEffectiveSession, withEffectiveReadAuthority, customAuthorityAllowsOn } from "./b017-custom-role-governance";
 import { B124_LEASE_MONTHS_SQL, LEASE_MONTHS_SQL, leaseMonthEnd, moneyMonthStatus, type MoneyMonthBill } from "./b3-money-month";
 import { OVERVIEW_ADMISSION_SQL } from "./b3-tenant-one";
-import { leaseEndEnabledForOrg } from "./b124-lease-end";
+import { leaseEndReadForOrg } from "./b124-lease-end";
 import { tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
@@ -193,7 +193,8 @@ export async function readMgt180Bills(session: Session, leaseId: string, deps: D
     assertPerm(admitted, "stmt.view");
     if (!admissible(admitted) || !isUuid(leaseId)) return { state: "forbidden" };
     const now = (deps.now ?? (() => new Date()))().toISOString();
-    const leaseEnd = await (deps.leaseEnd ?? leaseEndEnabledForOrg)(admitted.orgId).catch(() => false) === true;
+    // OFF leaves out the stopped months, so a failed lookup is a failed read.
+    const leaseEnd = await (deps.leaseEnd ?? leaseEndReadForOrg)(admitted.orgId) === true;
     return await (deps.transaction ?? tx)(admitted.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, admitted, "stmt.view", async (): Promise<Mgt180Bills> => {
@@ -210,7 +211,7 @@ export async function readMgt180Bills(session: Session, leaseId: string, deps: D
           if (row.currency_count !== 1 || row.leaseId !== leaseId.toLowerCase() || !/^\d{4}-\d{2}-\d{2}$/.test(row.propertyToday)) throw new Error("Incomplete lease month");
           return { leaseId: row.leaseId, month: row.month, place: "", tenantName: null, currency: row.currency, dueDate: row.dueDate,
             totalMinor: row.totalMinor, confirmedMinor: row.confirmedMinor, remainingMinor: row.remainingMinor, propertyToday: row.propertyToday,
-            status: row.counted ? moneyMonthStatus(row.totalMinor, row.confirmedMinor, row.has_pending_report, row.dueDate, row.propertyToday) : "stopped",
+            status: row.counted ? moneyMonthStatus(row.totalMinor, row.confirmedMinor, row.has_pending_report, row.dueDate, row.propertyToday, row.remainingMinor) : "stopped",
             ...(leaseEnd ? { leaseEnd: leaseMonthEnd(row) } : {}),
             reportId: row.reportId && isUuid(row.reportId) ? row.reportId : null };
         });

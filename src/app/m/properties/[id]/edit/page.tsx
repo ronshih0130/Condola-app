@@ -8,6 +8,7 @@ import { actionUpdateProperty } from "@/server/actions";
 import { listOwners, propertyEditor } from "@/server/queries";
 import { displaySampleName } from "@/server/sandbox-data";
 import { archiveView } from "@/server/record-archive";
+import { shownElectricity } from "@/server/property-electricity";
 import { getSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -28,14 +29,6 @@ export default async function EditPropertyPage({
   if (!property) notFound();
   const address = property.address ?? {};
   const street = address.street || address.line || "";
-  const split =
-    property.split_method === "days_occupied"
-      ? "days"
-      : property.split_method === "sub_meter"
-        ? "sub"
-        : property.split_method === "even"
-          ? "even"
-          : "";
   const major = (minor: string | null) => {
     if (!minor) return "";
     const value = Number(minor) / 100;
@@ -50,8 +43,8 @@ export default async function EditPropertyPage({
         save={actionUpdateProperty}
         stored={{
           name: property.name, city: address.city ?? "", district: address.district ?? "", street,
-          ownerContactId: property.owner_contact_id ?? "", meterSerial: property.meter_serial ?? "", split,
-          bill: major(property.bill_minor), usage: property.usage ?? "", rate: major(property.rate_minor),
+          ownerContactId: property.owner_contact_id ?? "", meterSerial: property.meter_serial ?? "", ...shownElectricity(property),
+          bill: major(property.bill_minor), usage: property.usage ?? "",
         }}
       />
     </>

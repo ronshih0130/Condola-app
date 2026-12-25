@@ -2,6 +2,8 @@ import { logServerError } from "../server/errors";
 import React from "react";
 import type { Session } from "../server/types";
 import Link from "./link";
+import { readBrandSwitches } from "../server/brand-switches";
+import { brandV3EnabledForOrg } from "../server/brand-v3";
 import { signerCanAct3, signerState3, type SignerView3 } from "../lib/esign-signer-v3";
 import { actionEsignEmail3, actionEsignSign3, actionEsignStep3 } from "../server/esign/actions-v3";
 import { signerTasksUI3, signerLeaseUI3, ownerLeaseFilesUI3 } from "../server/esign/signer-ui";
@@ -26,8 +28,16 @@ export function SignerStyle3() {
   // eslint-disable-next-line @next/next/no-css-tags -- only rendered for the gated 3.0 signer slice
   return <link rel="stylesheet" href="/brand/v3/signer.css" />;
 }
-export function SignerRoute3({ view, party }: { view: SignerView3; party: "t" | "o" | "m" }) {
-  return <><SignerStyle3 /><SignerV3 key={view.versionId} view={view} party={party} actions={{ email: actionEsignEmail3, step: actionEsignStep3, sign: actionEsignSign3 }} /></>;
+/** Whether this company takes paper contracts; an open signing is voided first. The switches come from the read that every page makes
+ * for its look, so this asks the database nothing more. A failed read is no. */
+export async function signerPaperOpen3(orgId: string): Promise<boolean> {
+  try {
+    const { paperContractAvailableFor } = await import("../server/paper-contract-v3");
+    return await paperContractAvailableFor({ orgId }, { lookupFlag: async id => (await readBrandSwitches(id))?.paper, brand: id => brandV3EnabledForOrg(id) });
+  } catch (error) { logServerError("esign.signer.optional-files", error); return false; }
+}
+export function SignerRoute3({ view, party, paper }: { view: SignerView3; party: "t" | "o" | "m"; paper?: boolean }) {
+  return <><SignerStyle3 /><SignerV3 key={view.versionId} view={view} party={party} paper={paper} actions={{ email: actionEsignEmail3, step: actionEsignStep3, sign: actionEsignSign3 }} /></>;
 }
 export async function SigningHome3({ session, leaseId }: { session: Session; leaseId?: string }) {
   const tasks = await signerTasksUI3(session, leaseId);
@@ -36,20 +46,20 @@ export async function SigningHome3({ session, leaseId }: { session: Session; lea
 }
 
 /** The tenant's 首頁. `signed`: they have signed, and who is still left; the page's lead says so while there is no bill. */
-export async function TenantSigningHome3(session: Session, leaseId: string): Promise<{ signing: React.ReactNode; signed?: SignedWait3 }> {
+export async function TenantSigningHome3(session: Session, leaseId: string): Promise<{ signing: React.ReactNode; signed?: SignedWait3; tasks?: SignerView3[] }> {
   const tasks = await signerTasksUI3(session, leaseId);
   if (!tasks.length) return { signing: null };
-  return { signed: tasks.every(view => signerState3(view) === "done") ? tasks[0].waitingFor ?? "others" : undefined,
+  return { tasks, signed: tasks.every(view => signerState3(view) === "done") ? tasks[0].waitingFor ?? "others" : undefined,
     signing: <><SignerStyle3 />{tasks.map(view => <SigningTaskV3 key={view.versionId} view={view} party="t" locale={session.locale} />)}</> };
 }
 
 /** TEN-60-AC4/AC9 and OWN-37-AC2: the S3b reader omits voided files; no local history fallback. */
-export async function SignerPaper3({ session, leaseId }: { session: Session; leaseId: string }) {
+export async function SignerPaper3({ session, leaseId, files }: { session: Session; leaseId: string; /** Another drawing of the same files. */ files?: typeof SignerPaperFiles3 }) {
   try {
     const { paperContractAvailableFor, paperContractView3 } = await import("../server/paper-contract-v3");
     if (!(await paperContractAvailableFor(session))) return null;
     const view = await paperContractView3(session, leaseId);
-    return view?.contract ? <SignerPaperFiles3 view={view} leaseId={leaseId} /> : null;
+    return view?.contract ? React.createElement(files ?? SignerPaperFiles3, { view, leaseId }) : null;
   } catch (error) { logServerError("esign.signer.optional-files", error); return null; }
 }
 export function SignerPaperFiles3({ view, leaseId }: { view: import("../server/paper-contract-v3").PaperContractView | null; leaseId: string }) {

@@ -19,8 +19,9 @@ export function leasesHref(input: LeasesInput = {}) {
   return `/m/leases${p.size ? `?${p}` : ""}`;
 }
 /** 進行中 for an active lease (plus 即將到期); other lease states keep their existing labels. */
-export function leaseStatusLabels(row: Pick<LeaseListRow, "status" | "endingSoon">, locale: Locale) {
+export function leaseStatusLabels(row: Pick<LeaseListRow, "status" | "endingSoon" | "ended">, locale: Locale) {
   const c = leasesCopy(locale);
+  if (row.ended) return [makeT(locale)("i_st_ended")];
   if (row.status !== "active") return [makeT(locale)(statusKey(row.status))];
   return row.endingSoon ? [c.endingSoon, c.active] : [c.active];
 }

@@ -57,8 +57,8 @@ export function termsEffects(form: Pick<ImportedLeaseForm, "facts" | "fullBill">
   return lines;
 }
 
-/** settlementOn: 退租結算 is on for this company, so the sentence may point to it. */
-export function problemText(problem: TermsProblem, facts: ImportedLeaseFacts, settlementOn: boolean, amount: string, date: string): string {
+/** moveOutOn: 「登記搬離日」 is on this page for this viewer, so the sentence may point to it. */
+export function problemText(problem: TermsProblem, facts: ImportedLeaseFacts, moveOutOn: boolean, amount: string, date: string): string {
   switch (problem.why) {
     case "amount": return problem.field === "rent" ? brandV3TenantPayCopy("zh-TW").amountPositive : amount;
     case "date": return date;
@@ -66,11 +66,11 @@ export function problemText(problem: TermsProblem, facts: ImportedLeaseFacts, se
     case "billed": return mgt201.locked;
     case "afterMoveOut": return "起租日不能晚於搬離日。";
     case "beforeStart": return "到期日不能早於起租日。";
-    case "beforeToday": return "到期日不能早於今天。" + (settlementOn ? "租客已搬離時，請使用「退租結算」。" : "");
+    case "beforeToday": return "到期日不能早於今天。" + (moveOutOn ? "租客已搬離時，請登記搬離日。" : "");
     case "beforeMoveOut": return `租客預定 ${problem.on} 搬離，到期日不能早於這一天。`;
     case "beforeBilled": {
       const month = correctionMonth(problem.month, facts.today.slice(0, 4), "zh-TW");
-      return `${month} 月的帳單已開立，到期日不能早於 ${month} 月 1 日。` + (settlementOn ? "租客提前搬離時，請使用「退租結算」。" : "");
+      return `${month} 月的帳單已開立，到期日不能早於 ${month} 月 1 日。` + (moveOutOn ? "租客提前搬離時，請登記搬離日。" : "");
     }
   }
 }

@@ -487,7 +487,9 @@ function leaseRouteMocks(state: LeaseState) {
     "../../../server/paper-lease-history-time": { signedPdfUploadedAt: (v: string) => ({ label: `T(${v})` }) },
     // B001-S3: no 3.0 signing in these legacy lease renders.
     "../../../server/esign/signer-ui": { signerLeaseUI3: async () => null, signerCompletedUI3: async () => null, signerVoidedUI3: async () => null },
-    "../../esign-signer-v3-route": { SignerRoute3: () => null, SignerPaper3: async () => state.paper ? <i data-stub="paper" /> : null, TenantSignedFile3: () => null, SignerVoidedNotice3: () => null },
+    "../../esign-signer-v3": { SignerPage3: ({ children }: { children: React.ReactNode }) => <>{children}</> },
+    "../../../server/brand-v4": { pageBrandV4: async () => false }, "../../v4/signer-pages": {}, "../../v4/tenant-lease": {}, // 4.0 has its own test
+    "../../esign-signer-v3-route": { signerPaperOpen3: async () => false, SignerRoute3: () => null, SignerPaper3: async () => state.paper ? <i data-stub="paper" /> : null, TenantSignedFile3: () => null, SignerVoidedNotice3: () => null },
     "./intent-entry": compile(source("src/components/v3/tenant/intent-entry.tsx"), {
       "../../../server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => !!state.intentEnabled, readTenantIntent: async () => { state.onIntentRead?.(); return ({
         status: "ready", today: "2026-11-28", endDate: "2027-01-15", calendar: "gregorian", active: !state.inactive,
@@ -537,7 +539,8 @@ test("TEN-57-AC1 ON: the terms card with PDF, signed copies, first-period summar
   assert.equal(await renderLeaseRoute({ money: null }), "<p>i_empty</p>");
   assert.equal(await quietly(() => renderLeaseRoute({ fail: true })), renderToStaticMarkup(<TenantLeaseError locale="zh-TW" />));
   const { TenantLeaseV3Route } = compile(source("src/components/v3/tenant/lease-route.tsx"), leaseRouteMocks({})) as { TenantLeaseV3Route: (p: unknown) => React.ReactElement };
-  const element = TenantLeaseV3Route({ session, leaseId: "lease-a" });
+  // Spec-Change: TEN-60-AC3: the page is held while the tenant signs, so the loading boundary is one level further in.
+  const element = (TenantLeaseV3Route({ session, leaseId: "lease-a" }).props as { children: React.ReactElement }).children;
   assert.equal(element.type, Suspense);
   assert.equal(renderToStaticMarkup((element.props as { fallback: React.ReactElement }).fallback), renderToStaticMarkup(<TenantLeaseLoading />));
 });

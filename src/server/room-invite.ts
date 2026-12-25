@@ -26,7 +26,7 @@ export type RoomInviteRow =
   | { state: "pending"; inviteId: string; contactId: string; name: string; invitedAt: string; maskedEmail: string }
   | { state: "joined"; contactId: string; name: string; joinedAt?: string };
 
-type Row = { state: "pending" | "joined"; invitation_id: string | null; contact_id: string; name: string; invited_at: Date | null; email: string | null; joined_at?: Date | null };
+type Row = { state: "pending" | "joined"; invitation_id: string | null; contact_id: string; name: string; invited_at: Date | null; email: string | null; joined_at?: Date | null; target?: string };
 
 export const ROOM_INVITE_STATE_SQL = `WITH target AS (
       SELECT u.id AS unit_id, r.id AS room_id
@@ -62,23 +62,54 @@ export const ROOM_INVITE_STATE_SQL = `WITH target AS (
           AND l.unit_id=t.unit_id)
       ORDER BY q.contact_id, q.state DESC, q.invited_at DESC NULLS LAST`;
 
+/** The leases `l` of one room or whole unit. */
+export const OWN_LEASE_SQL = (target: string) => `${target} IN (l.target_room_id,l.target_unit_id)`;
+/** For a row `q` of ROOM_INVITE_STATE_SQL: whoever lived there before isn't the next tenant. there: which leases `l` are meant, all of the unit while a
+ * former lease is still active, and once the nightly job has ended it the room's own. Nobody has lived there by a cancelled one. */
+export const nextTenantSql = (q: string, there: string) => `(${q}.state='pending' OR NOT EXISTS (SELECT 1 FROM public.lease_parties lp JOIN public.leases l ON l.org_id=lp.org_id AND l.id=lp.lease_id
+         JOIN public.properties p ON p.org_id=l.org_id AND p.id=l.property_id
+       WHERE lp.org_id=$1 AND lp.contact_id=${q}.contact_id AND l.status<>'cancelled' AND (${there}) AND (${q}.joined_at IS NULL OR l.created_at>=${q}.joined_at
+         OR (${q}.joined_at AT TIME ZONE p.timezone)::date<=coalesce(l.moved_out_on,l.terminated_on,l.end_date))))`;
+/** Many rooms in one statement, each by the same rule as one alone. */
+const roomsInvitesSql = (there: string) => `SELECT t.id::text AS target,q.* FROM unnest($2::uuid[]) t(id) CROSS JOIN LATERAL (${ROOM_INVITE_STATE_SQL.replaceAll("$2", "t.id")}) q
+  WHERE ${nextTenantSql("q", there)}`;
+/** The rooms whose tenant has left (MGT-231-AC4). */
+const LEFT_ROOMS_INVITES_SQL = roomsInvitesSql("l.unit_id=coalesce((SELECT r.unit_id FROM public.rooms r WHERE r.org_id=$1 AND r.id=t.id),t.id)");
+const FREE_ROOMS_INVITES_SQL = roomsInvitesSql(OWN_LEASE_SQL("t.id"));
+const FREE_ROOM_INVITES_SQL = `SELECT q.* FROM (${ROOM_INVITE_STATE_SQL}) q WHERE ${nextTenantSql("q", OWN_LEASE_SQL("$2"))}`;
+
 /** AC3/AC4: staff-only projection. Old bindings are read only; no unit secret is used.
  * All service-role reads are bounded by the selected org and the admitted target.
  * Return no raw addresses, phone, login identifiers or secret. */
 export async function readRoomInviteState(session: Session, targetId: string, includeJoinedAt = false): Promise<RoomInviteRow[] | null> {
+  if (typeof targetId !== "string") return null;
+  const rows = await readInvites(session, FREE_ROOM_INVITES_SQL, targetId, includeJoinedAt);
+  return rows && rows.map(row => row.invite);
+}
+/** The same for all free rooms of a home, by room and on one connection. */
+export async function readFreeRoomInvites(session: Session, targetIds: string[], includeJoinedAt = false): Promise<Map<string, RoomInviteRow[]> | null> {
+  return byRoom(targetIds, await readInvites(session, FREE_ROOMS_INVITES_SQL, targetIds, includeJoinedAt));
+}
+/** The same for rooms whose tenant has left: by room, never whoever lived there before. */
+export async function readLeftRoomInvites(session: Session, targetIds: string[], includeJoinedAt = false): Promise<Map<string, RoomInviteRow[]> | null> {
+  return byRoom(targetIds, await readInvites(session, LEFT_ROOMS_INVITES_SQL, targetIds, includeJoinedAt));
+}
+const byRoom = (targetIds: string[], rows: Awaited<ReturnType<typeof readInvites>>) =>
+  rows && new Map(targetIds.map(id => [id, rows.filter(row => row.target === id).map(row => row.invite)]));
+async function readInvites(session: Session, sql: string, target: string | string[], includeJoinedAt: boolean): Promise<{ target?: string; invite: RoomInviteRow }[] | null> {
   if (session.kind !== "staff" || !["admin", "manager"].includes(session.role ?? "")) return null;
   session = await guardEffectiveSession(session, "leases.edit");
   assertStaff(session, ["admin", "manager"], "leases.edit");
   if (!await roomInviteEnabledForOrg(session.orgId)) return null;
-  if (typeof targetId !== "string" || !uuid.test(targetId)) return null;
+  if (![target].flat().every(id => uuid.test(id))) return null;
   return svc(session.userId, async c => withEffectiveAuthority(c, session, "leases.edit", async () => {
     if (!await roomInviteEnabledOn(c, session.orgId)) return null;
     await assertCurrentArchiveCaller(c, session);
-    const { rows } = await c.query<Row>(ROOM_INVITE_STATE_SQL, [session.orgId,targetId]);
-    return rows.map(row => row.state === "pending" && row.invitation_id && row.invited_at
+    const { rows } = await c.query<Row>(sql, [session.orgId,target]);
+    return rows.map(row => ({ target: row.target, invite: row.state === "pending" && row.invitation_id && row.invited_at
       ? { state: "pending" as const, inviteId: row.invitation_id, contactId: row.contact_id, name: row.name,
           invitedAt: row.invited_at.toISOString(), maskedEmail: maskInviteEmail(inviteStoredEmail(row.email) ?? "") }
-      : { state: "joined" as const, contactId: row.contact_id, name: row.name, ...(includeJoinedAt && row.joined_at ? {joinedAt:row.joined_at.toISOString()} : {}) });
+      : { state: "joined" as const, contactId: row.contact_id, name: row.name, ...(includeJoinedAt && row.joined_at ? {joinedAt:row.joined_at.toISOString()} : {}) } }));
   }));
 }
 

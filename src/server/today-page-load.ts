@@ -147,7 +147,7 @@ const MONTH_BILLS_SQL = `SELECT coalesce(jsonb_agg(to_jsonb(b)), '[]'::jsonb) AS
   JOIN leases l ON l.status IN ('pending_signature','active')
    AND ((r.id IS NOT NULL AND l.target_room_id = r.id) OR (r.id IS NULL AND l.target_unit_id = u.id))
   LEFT JOIN lease_parties lp ON lp.lease_id = l.id AND lp.role = 'primary'
-  LEFT JOIN (SELECT i.lease_id, sum(i.total_minor) AS due, sum(i.paid_minor) AS received FROM invoices i
+  LEFT JOIN (SELECT i.lease_id, sum(i.total_minor - i.deposit_settled_minor) AS due, sum(i.paid_minor) AS received FROM invoices i
      WHERE i.org_id = $1 AND i.status NOT IN ('void','written_off') AND i.period_start >= date_trunc('month', current_date)::date
        AND i.period_start < (date_trunc('month', current_date) + interval '1 month')::date
      GROUP BY i.lease_id) inv ON inv.lease_id = l.id
@@ -214,7 +214,10 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
   const month: Ask<Admission, TodayMonthly> = { ...FIGURE, by: figuresBy,
     ask: ({ period, currency }) => {
       if (!period || !currency) throw new Error("Missing monthly context");
-      return { sql: gate.state === "ready" && leaseEndSwitchOn(gate.switches) ? MONTH_BILLS_WITH_ENDED_SQL : MONTH_BILLS_SQL, values: [org] };
+      // Without the switches nobody knows whether ended leases belong in it: no number then, never a smaller one. (Whoever may see
+      // the number may see one of the lists, so the switches have been asked.)
+      if (gate.state !== "ready") throw new Error("Missing company switches");
+      return { sql: leaseEndSwitchOn(gate.switches) ? MONTH_BILLS_WITH_ENDED_SQL : MONTH_BILLS_SQL, values: [org] };
     },
     from: (row: { bills: (BillRow & { lease_id: string })[]; ended?: EndedBill[] }, { period, currency }) => ({ rows: row.ended ? withEndedBills(row.bills, row.ended) : row.bills, month: Number(period!.slice(5)), defaultCurrency: currency! }) };
 
@@ -229,7 +232,7 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     const replying = switches !== null && ownSwitch(switches, TODAY_KIND_FLAGS.reply) && tenantThreadCreateOn(switches.tenant_thread, switches.flags, org);
     const asked: Record<NumberKey, boolean> = {
       bank: switches !== null && settled && access.bankAllowed, monthClose: switches !== null && settled && access.monthCloseAllowed,
-      reply: switches !== null && settled && access.replyAllowed && replying, interim: true, repairs: repairIds !== null,
+      reply: switches !== null && settled && access.replyAllowed && replying, interim: can(session, "dash.view"), repairs: repairIds !== null,
     };
     const statement = (keys: NumberKey[]) => ({ sql: NUMBERS_SQL, values: [org, null,
       ...(["bank", "monthClose", "reply", "interim"] as const).map(key => keys.includes(key)), keys.includes("repairs") ? repairIds : null] });

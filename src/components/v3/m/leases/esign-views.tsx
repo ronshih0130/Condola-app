@@ -12,11 +12,11 @@ export function SigningAlert({ message }: { message?: string }) {
   return message ? <p role="alert" className="v3-esign-alert">{message}</p> : null;
 }
 function useSigningFields({ data, pair, companySigner, date, foreign, busy = false, reusePdf = false,
-  onPair, onCompany, onDate, onForeign, locale = "zh-TW", wizard = false, fileSelected = false, fileName, onFile,
+  onPair, onCompany, onDate, onForeign, locale = "zh-TW", wizard = false, fileSelected = false, fileName, onFile, fileWords,
 }: { data: SendForm; leaseId: string; pair: string; companySigner: string; date: string; foreign: readonly string[];
   busy?: boolean; error?: string; reusePdf?: boolean; paperEntry?: ReactNode; locale?: Locale;
   onPair?: (pair: string) => void; onCompany?: (id: string) => void; onDate?: (date: string) => void;
-  onForeign?: (id: string, checked: boolean) => void; onSubmit?: (event: React.FormEvent<HTMLFormElement>) => void; wizard?: boolean; fileSelected?: boolean; fileName?: string; showDetails?: boolean; onFile?: (file: File | null) => void }) {
+  onForeign?: (id: string, checked: boolean) => void; onSubmit?: (event: React.FormEvent<HTMLFormElement>) => void; wizard?: boolean; fileSelected?: boolean; fileName?: string; /** Brand 4.0: a drawn field instead of the browser's own, whose words follow the browser. */ fileWords?: { label: string; pick: string }; showDetails?: boolean; onFile?: (file: File | null) => void }) {
   const c = esignCopy(locale);
   const id = useId(), self = data.organization.firm_kind === "self";
   const pdfInput = useRef<HTMLInputElement>(null);
@@ -47,7 +47,9 @@ function useSigningFields({ data, pair, companySigner, date, foreign, busy = fal
       </details> : null}
     </fieldset>
   </>;
-  const pdfField = <label className="v3-esign-field">{c.file}<input ref={pdfInput} type="file" name={!wizard || fileSelected ? "pdf" : undefined} accept="application/pdf,.pdf" required={!wizard && !reusePdf} disabled={busy} hidden={wizard && Boolean(fileName) ? true : undefined} onChange={wizard ? e => onFile?.(e.currentTarget.files?.[0] ?? null) : undefined} /></label>;
+  const pdfInputField = <input ref={pdfInput} type="file" name={!wizard || fileSelected ? "pdf" : undefined} accept="application/pdf,.pdf" required={!wizard && !reusePdf} disabled={busy} hidden={wizard && Boolean(fileName) ? true : undefined} onChange={wizard ? e => onFile?.(e.currentTarget.files?.[0] ?? null) : undefined} />;
+  const pdfField = fileWords ? <div className="b4-f"><span aria-hidden="true">{fileWords.label}</span><label className="b4-imp-file" hidden={Boolean(fileName) || undefined}><span className="b4-lk"><span className="sr-only">{fileWords.label} </span>{fileWords.pick}</span>{pdfInputField}</label></div>
+    : <label className="v3-esign-field">{c.file}{pdfInputField}</label>;
   const changeFile = <button className="btn txt" type="button" disabled={busy} onClick={() => pdfInput.current?.click()}>{c.changeFile}</button>;
   const file = wizard && fileName ? <div className="v3-esign-wizard-file">
     {pdfField}<div><strong>{fileName}</strong>{changeFile}</div>

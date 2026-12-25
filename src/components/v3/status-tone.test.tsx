@@ -19,12 +19,13 @@ import { reminderEvidenceCopy } from "../../i18n/lanes/notification-center";
 // Spec-Change: MGT-170 / Round 37 (Ron 2026-12-06), frames.html warn tag.
 // Spec-Change: MGT-175-AC2 — approved failure and joined-without-lease row words.
 // Spec-Change: MGT-181-AC3 / Round 52 no-channel reminder danger.
+// Spec-Change: MGT-157-AC9 amended — a bill settled from the deposit owes nothing and isn't a payment: mute.
 const table = {
   danger: [reminderEvidenceCopy["zh-TW"].no_channel, "邀請寄送失敗", "已過期", "逾期未繳", "逾期 N 天", "不同意電子簽署", "簽署已過期", "身分驗證未通過", "未產生"],
   warn: ["已加入・尚未建立租約", "未列帳", "即將到期", "待出租", "即將空出", "續租倒數", "屋主退回了估價", "屋主要求補充資料", "新進", "已分類", "已回報・待確認", "待派工", "待補", "待補資料", "待核對證件", "待你回覆・N 小時", "待你簽署", "尚未確認", "尚未決定", "不續約", "有變動"],
   info: ["未加入", "招租中", "待簽約", "待加入並簽署", "已指派", "待繳", "部分已繳", "已退租・待收", "處理中", "已派工", "待到場", "待約時間", "待租客確認", "等師傅提時間", "待屋主核准", "待簽署", "邀請中", "已送出", "進行中", "待接單"],
   ok: ["出租中", "估價已核准", "已解決", "已結案", "已繳", "已簽署", "已完成", "已核准", "使用中", "已加入", "已付清", "要續約", "依授權規則：交給管理方"],
-  mute: ["已取消", "租約草稿", "待確認", "暫停", "停用", "提前結束", "未到期", "草稿", "已結束", "已作廢", "已更正", "已轉呆帳", "已撤回", "已刪除", "已修改", "未通過"],
+  mute: ["已取消", "租約草稿", "待確認", "暫停", "停用", "提前結束", "未到期", "草稿", "已結束", "已作廢", "已更正", "已轉呆帳", "已撤回", "已刪除", "已修改", "未通過", "已用押金扣抵"],
 };
 test("PLT-58-AC4: entire manager table and maintenance override, no inferred aliases", () => {
   assert.deepEqual(statusTones, { maintenance: { "待派工": "info" }, manager: Object.fromEntries(Object.entries(table).flatMap(([tone, statuses]) => statuses.map(status => [status, tone]))) });

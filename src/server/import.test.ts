@@ -2,7 +2,7 @@ import { importErrorDetailsEnabled } from "./import-feature";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import test from "node:test";
-import { depositNote, firstMonthNote, openingNote } from "../i18n/lanes/import-notes";
+import { depositNote, firstMonthNote, noDepositNote, openingNote } from "../i18n/lanes/import-notes";
 import { buildXlsx, csvDocument, decodeBytes, readSpreadsheet, SpreadsheetError } from "../lib/spreadsheet";
 import { exactDepositMonths } from "../lib/deposit-months";
 import { FlowError } from "./errors";
@@ -29,7 +29,9 @@ import {
   indexTenantPhone,
   issuePreviewColumns,
   matchColumns,
+  missingRequired,
   hasFullFirstMonth,
+  hasNoDeposit,
   hasOpenDeposit,
   openingBalanceRows,
   phoneMatchKeys,
@@ -394,6 +396,18 @@ test("MGT-186-AC8: the note about deposits counts the leases that began before t
     started({ tenantName: "", tenantPhone: "", tenantEmail: "", startDate: "", endDate: "", deposit: "", dueDay: "" })], [1, 1, 0, 0, 0, 0]);
   assert.deepEqual([depositNote("zh-TW", 2), depositNote("en", 0)], ["2 份已經開始的租約，押金待確認。押金不會列入帳單，租金照常出帳。產生帳單前，請在帳單預覽逐份核對。", ""]);
   assert.match(depositNote("en", 1), /^1 lease has already started\. .* please check this lease in the bill preview\.$/);
+});
+
+test("MGT-222-AC7: the note about a missing deposit counts leases whose deposit is empty or 0, started or not, and no vacant room", () => {
+  const none = (over: Partial<ImportRequestRow>) => hasNoDeposit(validateImportRows([lease({ startDate: "2026-01-01", endDate: "2027-12-31", ...over })], "2026-10-21")[0]);
+  const vacant = { tenantName: "", tenantPhone: "", tenantEmail: "", startDate: "", endDate: "", deposit: "", dueDay: "" };
+  assert.deepEqual([none({ deposit: "" }), none({ deposit: "0" }), none({ deposit: "", startDate: "2026-11-01" }), none({}), none(vacant)], [true, true, true, false, false]);
+  assert.equal(noDepositNote("zh-TW", []), "");
+  assert.equal(noDepositNote("zh-TW", [3, 5]), "2 份租約的押金是空白或 0（檔案第 3、5 列），匯入後會視為沒有押金。如有押金，請先在檔案填上金額，再重新上傳。");
+  const eleven = Array.from({ length: 11 }, (_, i) => i + 2);
+  assert.match(noDepositNote("zh-TW", eleven), /^11 份租約的押金是空白或 0（檔案第 2、3、4、5、6、7、8、9、10、11 等列），/);
+  assert.equal(noDepositNote("en", [7]), "1 lease has no security deposit or a deposit of 0 (row 7 of the file). It will be imported without a deposit. If there is one, please enter the amount in the file first, then upload it again.");
+  assert.match(noDepositNote("en", eleven), /^11 leases have no security deposit or a deposit of 0 \(rows 2, .*, 11 and others of the file\)\. They will be imported without a deposit\. /);
 });
 
 test("MGT-185a-AC5: the note about a full first month names the leases that start in the import month or later, not on the 1st", () => {
@@ -833,18 +847,62 @@ test("import detail flag requires explicit global and organization opt-ins", () 
 });
 
 // A minimal stored ZIP lets the actual XLSX reader inspect row metadata.
-function testXlsx(sheet: string): Uint8Array {
-  const name = Buffer.from("xl/worksheets/sheet1.xml");
-  const data = Buffer.from(sheet);
-  const local = Buffer.alloc(30);
-  local.writeUInt32LE(0x04034b50, 0); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(name.length, 26);
-  const central = Buffer.alloc(46);
-  central.writeUInt32LE(0x02014b50, 0); central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24); central.writeUInt16LE(name.length, 28);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10);
-  end.writeUInt32LE(central.length + name.length, 12); end.writeUInt32LE(local.length + name.length + data.length, 16);
-  return Buffer.concat([local, name, data, central, name, end]);
+function testXlsx(sheet: string, shared?: string): Uint8Array {
+  const parts = [["xl/worksheets/sheet1.xml", sheet], ...(shared === undefined ? [] : [["xl/sharedStrings.xml", shared]])];
+  const locals: Buffer[] = [], centrals: Buffer[] = [];
+  let offset = 0;
+  for (const [file, xml] of parts) {
+    const name = Buffer.from(file), data = Buffer.from(xml), local = Buffer.alloc(30), central = Buffer.alloc(46);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(name.length, 26);
+    central.writeUInt32LE(0x02014b50, 0); central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24); central.writeUInt16LE(name.length, 28); central.writeUInt32LE(offset, 42);
+    locals.push(local, name, data); centrals.push(central, name); offset += local.length + name.length + data.length;
+  }
+  const directory = Buffer.concat(centrals), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(parts.length, 8); end.writeUInt16LE(parts.length, 10);
+  end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, directory, end]);
 }
+
+// MGT-186-AC1: openpyxl writes every character outside ASCII as its number; other programs only the rare ones.
+const inlineCell = (text: string) => testXlsx(`<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${text}</t></is></c></row></sheetData></worksheet>`);
+const oneCell = async (text: string) => (await readSpreadsheet("one.xlsx", inlineCell(text))).rows[0][0];
+
+test("an xlsx whose text is written as character codes reads like any other: every column is found and every value is whole", async () => {
+  const headers = templateHeaders("zh-TW"), values = headers.map((header, at) => at === 0 ? "青田街 <A&B> 公寓" : at === 1 ? "林𡘙𠮷" : `${header}值`);
+  const codes = (text: string, hex: boolean) => Array.from(text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"), (char) => {
+    const code = char.codePointAt(0)!;
+    return code < 128 ? char : hex ? `&#x${code.toString(16)};` : `&#${code};`;
+  }).join("");
+  for (const hex of [false, true]) {
+    const texts = [...headers, ...values].map((text) => codes(text, hex));
+    const cells = (row: number, from: number) => headers.map((_, at) => `<c r="${String.fromCharCode(65 + Math.floor(at / 26) - 1).replace("@", "")}${String.fromCharCode(65 + at % 26)}${row}" t="s"><v>${from + at}</v></c>`).join("");
+    const shared = `<sst>${texts.map((text) => `<si><t>${text}</t></si>`).join("")}</sst>`;
+    assert.ok(Array.from(shared).every((char) => char.codePointAt(0)! < 128), "nothing but ASCII in the file");
+    const read = await readSpreadsheet("openpyxl.xlsx", testXlsx(`<worksheet><sheetData><row r="1">${cells(1, 0)}</row><row r="2">${cells(2, headers.length)}</row></sheetData></worksheet>`, shared));
+    assert.deepEqual(read.rows, [headers, values]);
+    assert.deepEqual(missingRequired(matchColumns(read.rows[0])), []);
+  }
+});
+
+test("a name with a single coded character is whole, also above U+FFFF, and a text that only looks like a code is left as it is", async () => {
+  assert.equal(await oneCell("林&#22531;明"), "林堃明");
+  assert.equal(await oneCell("林&#x5803;明"), "林堃明");
+  assert.equal(await oneCell("林&#134681;明"), "林𠸙明");
+  assert.equal(await oneCell("林&#x20BB7;明"), "林𠮷明");
+  // The file says the characters &#29289; here: read once, never twice.
+  assert.equal(await oneCell("&amp;#29289;"), "&#29289;");
+  assert.equal(await oneCell("&#38;#29289;"), "&#29289;");
+  assert.equal(await oneCell("&#38;lt;"), "&lt;");
+  assert.equal(await oneCell("&amp;lt;&lt;&gt;&quot;&apos;&amp;"), "&lt;<>\"'&");
+});
+
+test("a code that is no character refuses the file: the name is never read without it", async () => {
+  for (const code of ["&#0;", "&#x0;", "&#xD800;", "&#57343;", "&#x110000;", "&#99999999999999999999;", "&#;", "&#x;", "&#abc;", "&#xZZ;", "&#-5;", "&#22531", "&#22531明;", "&#X5803;", "&#1;", "&#xFFFF;"]) {
+    const refused = (error: unknown) => error instanceof SpreadsheetError && error.code === "xlsx";
+    await assert.rejects(readSpreadsheet("inline.xlsx", inlineCell(`林${code}明`)), refused, code);
+    await assert.rejects(readSpreadsheet("shared.xlsx", testXlsx('<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>', `<sst><si><t>林${code}明</t></si></sst>`)), refused, code);
+  }
+});
 
 test("real CSV and XLSX readers preserve source records through validation and error export", async () => {
   const headers = templateHeaders("en");

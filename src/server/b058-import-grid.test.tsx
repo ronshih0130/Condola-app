@@ -507,6 +507,7 @@ async function renderPage(source: string, scenario: PageCase) {
     "@/server/import-region-context": { loadImportRegion: () => calls.push("region") },
     "@/server/brand-v3": { brandV3EnabledForOrg: (orgId: string) => brandV3EnabledForOrg(orgId, {}, async () => {
       calls.push("flag:brand_v3"); if (scenario.v3 === "throw") throw new Error("v3"); return scenario.v3; }, async () => true) },
+    "@/server/brand-v4": { pageBrandV4: async () => false },
     "@/server/b058-import-grid": { importGridEnabledForOrg: (orgId: string) => importGridEnabledForOrg(orgId, async () => {
       calls.push("flag:ai_import_grid"); if (scenario.flag === "throw") throw new Error("grid"); return scenario.flag; }) },
     "@/components/v3/m/import/import-grid": v3Module,

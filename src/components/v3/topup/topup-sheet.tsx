@@ -4,6 +4,7 @@ import React, { useEffect, useId, useReducer, useRef } from "react";
 import { useRouter } from "next/navigation";
 import type { Locale } from "../../../i18n";
 import { brandV3TopupCopy } from "../../../i18n/lanes/brand-v3-topup";
+import { ownStatusCopy } from "../../../i18n/lanes/brand-v3-own-status";
 import { checkTopupAmount, dateIn, parseTopupAmount, TOPUP_NOTE_MAX, topupDateAllowed, topupMoney, topupOver } from "../../../lib/deposit-topup";
 import { closedSheet, createTopupSender, topupSheetReducer, topupSignature } from "./topup-controller";
 import { recordDepositTopupAction } from "../../../server/mf3-deposit-topup-actions";
@@ -11,6 +12,7 @@ import type { TopupInput, TopupResult } from "../../../server/mf3-deposit-topup"
 
 type Props = {
   locale: Locale; leaseId: string; settlementId: string; currency: string; minorUnit: number;
+  /** MGT-236: the owner receives this lease's money, so staff only record it. */ toOwner?: boolean;
   owedMinor: string; paidMinor: string; submit?: (input: TopupInput) => Promise<TopupResult>;
 };
 const newRequest = () => globalThis.crypto.randomUUID();
@@ -52,6 +54,7 @@ export function TopupSheetForm(props: FormProps) {
       <label className="v3-topup-field"><span>{c.note}</span>
         <input name="note" type="text" maxLength={TOPUP_NOTE_MAX} value={props.note}
           onChange={event => props.onNote?.(event.target.value)} data-testid="topup-note" /></label>
+      {props.toOwner && <p className="v3-ops-note v3-proxy-note" data-testid="topup-to-owner">{ownStatusCopy(props.locale).proxyNote}</p>}
       <p className="v3-topup-warn" role="status" aria-live="polite" data-testid="topup-over">{over !== "0" ? <b>
         {c.over.replace("{amount}", topupMoney(over, props.currency, props.minorUnit))}</b> : null}</p>
       <p className="v3-topup-fail" role="alert" data-testid="topup-failed">{props.failed ? c.saveFailed : null}</p>

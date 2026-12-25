@@ -20,3 +20,5 @@ html[data-brand-v3] .signer-v3-card .sec { border-color: var(--c-border); }
 html[data-brand-v3] .signer-v3-card .txt { padding-inline: 0; }
 html[data-brand-v3] .signer-v3-card .block { display: flex; }
 html[data-brand-v3] .signer-v3-card :is(button,a,input):focus-visible { outline: 2px solid var(--c-brand-ink); outline-offset: 3px; }
+/* The contract's pages use the whole width of the card on a phone. */
+@media (max-width: 640px) { html[data-brand-v3] .signer-v3-card .esign-pages { margin-inline: -1.25rem; } }

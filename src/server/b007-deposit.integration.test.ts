@@ -406,6 +406,8 @@ async function b007HeldRow(row: "setting" | "organization") {
 
 test("B007 fix: exhausted setting lock retries return 55P03 and createLease maps errors.busy", { timeout: 10_000 }, async () => {
   const { session, property } = await b007DomainFixture("B007 exhausted lock fixture");
+  // Two leases of one unit are created one after the other (MGT-202-AC5b), so each writer has a home of its own here.
+  const second = await b007DomainFixture("B007 exhausted lock fixture, second home");
   const holder = new Client({ connectionString: url });
   const writer = new Client({ connectionString: url });
   await Promise.all([holder.connect(), writer.connect()]);
@@ -438,8 +440,8 @@ test("B007 fix: exhausted setting lock retries return 55P03 and createLease maps
       (error: unknown) => (error as { code?: string }).code === "55P03",
     );
     const domain = assert.rejects(
-      createLease(session, {
-        roomId: property.roomIds[1], tenantName: "Busy fixture tenant",
+      createLease(second.session, {
+        roomId: second.property.roomIds[0], tenantName: "Busy fixture tenant",
         tenantPhone: "0912000555", tenantEmail: "b007-busy@example.com", lineUserId: "",
         startDate: "2032-01-01", endDate: "2032-12-31",
         rentMajor: 100, depositMonths: 2, depositReason: "", dueDay: 5,

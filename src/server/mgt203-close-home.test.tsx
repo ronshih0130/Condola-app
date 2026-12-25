@@ -162,6 +162,7 @@ async function tenantLease({ status = "active", online, scans = 0, paper, open, 
   const route = compile("src/components/v3/tenant/lease-route.tsx", {
     "../../../server/esign/signer-ui": { signerCompletedUI3: async () => online ? view : null, signerVoidedUI3: async () => voided ? view : null,
       signerLeaseUI3: async () => open ? { ...view, status: "completed", versionStatus: "signing" } : null },
+    "../../../server/brand-v4": { pageBrandV4: async () => false }, "../../v4/signer-pages": {}, "../../v4/tenant-lease": {}, // 4.0 has its own test
     "../../esign-signer-v3-route": { ...parts, SignerPaper3: async () => paper ? <p>signed on paper</p> : null },
     "../../../server/b090-tenant-lease-repair": { tenantLeaseView: async () => ({ state: "ready", terms: {},
       signedPdfs: Array.from({ length: scans }, (_, n) => ({ id: `scan${n}`, current: n === 0, created_at: "2026-01-01T00:00:00Z" })),
@@ -170,8 +171,8 @@ async function tenantLease({ status = "active", online, scans = 0, paper, open, 
     "./handover-entry": { TenantHandoverLeaseEntry: () => null }, "./intent-entry": {}, "../topup/entry": { TenantSettlementEntry: () => null },
     "../../first-period-summary": { FirstPeriodSummary: () => null },
     "../../pdf-download-button": { PdfDownloadButton: ({ href, label }: { href: string; label: string }) => <a href={href}>{label}</a> },
-  }).TenantLeaseV3Route as unknown as (p: unknown) => React.ReactElement<{ children: React.ReactElement }>;
-  const body = route({ session: { locale: "zh-TW", calendar: "gregorian", orgId: "org" }, leaseId: "lease" }).props.children;
+  }).TenantLeaseV3Route as unknown as (p: unknown) => React.ReactElement<{ children: React.ReactElement<{ children: React.ReactElement }> }>;
+  const body = route({ session: { locale: "zh-TW", calendar: "gregorian", orgId: "org" }, leaseId: "lease" }).props.children.props.children;
   return renderToStaticMarkup(await (body.type as (p: unknown) => Promise<React.ReactElement>)(body.props));
 }
 const UNSIGNED = /href="\/api\/pdf\/leases\/lease">下載 PDF<\/a>/;

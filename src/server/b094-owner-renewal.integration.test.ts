@@ -251,7 +251,7 @@ for (const legacy of [true, false]) for (const leaseRenewal of [false, true]) {
     const r = find(view?.renewed, next);
     assert.ok(r);
     assert.equal(r.rentMinor, "1900000"); assert.equal(r.currency, "TWD"); assert.equal(r.minorUnit, 2, "TWD is stored with two minor digits and displayed with none"); assert.equal(r.frequency, "monthly");
-    // Move both terms back without overlapping (leases_target_unit_id_term_excl): the old lease ends the day before.
+    // Move both terms back without overlapping (leases_target_unit_id_days_excl): the old lease ends the day before.
     await h.db.query(`UPDATE leases SET start_date=${T}-400, end_date=${T}-32 WHERE id=$1`, [l]);
     await h.db.query(`UPDATE leases SET start_date=${T}-31, end_date=${T}+300 WHERE id=$1`, [next]);
     assert.equal(find((await home())?.renewed, next), undefined, "gone 30 days after the renewed term starts");

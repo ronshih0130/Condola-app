@@ -8,6 +8,7 @@ import { assertCustomAuthorityOn, guardEffectiveSession, withEffectiveAuthority 
 import { tx } from "./db";
 import { depositPolicyState, resolveDepositPolicy, type DepositPolicy } from "./deposit-rules";
 import { FlowError, isDbTimeout } from "./errors";
+import { leaseLastDaySql } from "./lease-last-day";
 import { lockLeaseBrandOn, lockLeaseSigningOn } from "./lease-signing-void";
 import { requireOrgScope } from "./org-guard";
 import { SIGNING_OPEN_SQL } from "./portal-invite";
@@ -133,15 +134,17 @@ export async function correctImportedLease(input: Session, change: CorrectImport
       const problems = termsProblems(facts, next);
       if (problems.length) return { state: "fields", problems };
       if (changed.includes("startDate") || changed.includes("endDate")) {
-        // MGT-202: a recorded move-out day also takes the days after the end date, and those of a lease that has ended (app.mgt202_space_guard).
+        // MGT-202: up to the recorded move-out day, for this lease and the other one. Such a day also takes the days after the end date, and
+        // those of a lease that has ended (app.mgt202_space_guard).
         const other = (await client.query<{ leaseId: string; startDate: string; endDate: string | null }>(
           `SELECT o.id::text AS "leaseId", o.start_date::text AS "startDate",
-                CASE WHEN o.status IN ('ended','terminated') THEN o.moved_out_on WHEN o.end_date IS NOT NULL THEN greatest(o.end_date, o.moved_out_on) END::text AS "endDate"
+                CASE WHEN o.status IN ('ended','terminated') THEN o.moved_out_on ELSE coalesce(o.moved_out_on, o.end_date) END::text AS "endDate"
              FROM leases l JOIN leases o ON o.org_id=l.org_id AND o.unit_id=l.unit_id AND o.id<>l.id
-            WHERE l.org_id=$1 AND l.id=$2 AND (o.status IN ('pending_signature','active') AND o.term && daterange($3::date,$4::date,'[]')
+            WHERE l.org_id=$1 AND l.id=$2 AND (o.status IN ('pending_signature','active') AND daterange(o.start_date, ${leaseLastDaySql("o")}, '[]')
+                  && daterange($3::date, CASE WHEN l.moved_out_on IS NULL THEN $4::date ELSE greatest($3::date, least($4::date, l.moved_out_on)) END, '[]')
                 OR o.status IN ('pending_signature','active','ended','terminated')
                   AND o.moved_out_on >= greatest($3::date, CASE WHEN o.status IN ('ended','terminated') THEN o.start_date ELSE o.end_date + 1 END)
-                  AND coalesce($4::date, 'infinity'::date) >= CASE WHEN o.status IN ('ended','terminated') THEN o.start_date ELSE o.end_date + 1 END)
+                  AND coalesce(l.moved_out_on, $4::date, 'infinity'::date) >= CASE WHEN o.status IN ('ended','terminated') THEN o.start_date ELSE o.end_date + 1 END)
               AND (o.target_room_id=l.target_room_id OR o.target_unit_id IS NOT NULL OR l.target_unit_id IS NOT NULL)
             ORDER BY o.start_date, o.id LIMIT 1`, [orgId, leaseId, next.startDate, next.endDate])).rows[0];
         if (other) return { state: "overlap", ...other };

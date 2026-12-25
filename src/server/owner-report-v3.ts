@@ -22,6 +22,14 @@ export function selectReportMonth<T extends { id: string; period_start: string; 
       .sort((a, b) => compare(a.properties ?? "", b.properties ?? "") || compare(a.currency, b.currency) || compare(a.id, b.id)) };
 }
 
+/** The month whose 應匯 this report opens with: the issued report of the month before, of the same owner and currency (there is one at most),
+ * while its closing amount still is this opening amount. Otherwise none is named. */
+export function openingMonth(rows: Awaited<ReturnType<typeof listStatements>>, report: { owner_id: string; currency: string; period_start: string }, opening: string): string | null {
+  const month = new Date(Date.UTC(Number(report.period_start.slice(0, 4)), Number(report.period_start.slice(5, 7)) - 2, 1)).toISOString().slice(0, 7);
+  return rows.some(row => row.status === "issued" && !row.unavailable && row.owner_id === report.owner_id && row.currency === report.currency
+    && row.period_start.slice(0, 7) === month && row.closing === opening) ? month : null;
+}
+
 type UnavailableReport = {
   id: string; currency: string; unavailable: true;
   row?: never; lines?: never; source?: never; rentPayments: [];
@@ -29,7 +37,7 @@ type UnavailableReport = {
 
 /** Same detail readers, privacy masking and presentation as /o/statements/[id]. */
 export async function loadOwnerReport(session: Session, requested: unknown) {
-  const selected = selectReportMonth(await listStatements(session), requested);
+  const listing = await listStatements(session), selected = selectReportMonth(listing, requested);
   const { month, previous, next } = selected;
   if (!month) return { month, previous, next, reports: [] };
   const readableIds = selected.rows.filter(row => !row.unavailable).map(row => row.id);
@@ -77,7 +85,7 @@ export async function loadOwnerReport(session: Session, requested: unknown) {
       }
       rentPayments.push({ ...payment, hasScreenshot, beforeFirst: early.some(item => item.payment === payment.paymentId) });
     }
-    return { id: listed.id, rentPayments, properties: listed.properties ?? "", row: detail.statement, lines, source,
+    return { id: listed.id, rentPayments, properties: listed.properties ?? "", openingMonth: openingMonth(listing, listed, detail.statement.opening), row: detail.statement, lines, source,
       ledger: ledger ? ledgerPanelView(ledger, { statementId: listed.id, locale: session.locale, headings: true }) : null,
       replies: transfers || replies ? repliesPanelView({ statementId: listed.id, locale: session.locale, transfers, replies, versionNumbers, displayedVersionId: versionId }) : null };
   }));

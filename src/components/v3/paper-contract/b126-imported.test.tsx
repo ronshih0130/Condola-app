@@ -247,6 +247,8 @@ test("TEN-60-AC15 R25-TEN-LEASE-IMPORTED: the tenant's 我的租約 shows the te
       "../../../server/paper-lease-history-time": { signedPdfUploadedAt: () => null },
       // An imported lease has no signing case: no 「待簽署的租約」 view, no completed or voided signing.
       "../../../server/esign/signer-ui": { signerLeaseUI3: async () => null, signerCompletedUI3: async () => null, signerVoidedUI3: async () => null },
+      "../../esign-signer-v3": { SignerPage3: ({ children }: { children: React.ReactNode }) => <>{children}</> },
+      "../../../server/brand-v4": { pageBrandV4: async () => false }, "../../v4/signer-pages": {}, "../../v4/tenant-lease": {}, // 4.0 has its own test
       "../../esign-signer-v3-route": { SignerRoute3: () => <p>待簽署的租約</p>, SignerPaper3: async () => paper ? <section data-testid="signer-paper-v3">已簽約（紙本）</section> : null,
         TenantSignedFile3: () => null, SignerVoidedNotice3: () => null },
       "./intent-entry": { tenantIntentEntry: async () => null }, "../../../server/sandbox-data": { displaySampleName: (s: string) => s },
@@ -270,6 +272,7 @@ test("TEN-60-AC15 owner: an imported lease with no paper adds no contract entry;
     // No signing case on an imported lease: neither a completed online contract nor a 3.0 signing.
     "../../../server/esign/signer-ui": { ownerLeaseFilesUI3: async () => { fileReads++; return { leaseId: id, completed: false, v3: false }; }, signerLeaseUI3: async () => null },
     "../../../lib/esign-signer-v3": { signerCanAct3: () => false }, "./copy": { paperCopy: c },
+    "../../../server/brand-v4": { pageBrandV4: async () => assert.fail("nothing to draw") }, "../../v4/owner-unit": {},
   });
   assert.equal(await (mod.OwnerPaperEntry as (p: unknown) => Promise<unknown>)({ session: { kind: "owner" }, unitId: id, roomId: null }), null);
   assert.equal(fileReads, 1);

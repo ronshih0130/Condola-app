@@ -213,6 +213,7 @@ export function TenantRepairProgressV4({ view, kept, locale, calendar, company, 
       <Link className="b4-lk" href="/t/messages" data-testid="tenant-repair-message">{copy.message}</Link>
       {repair.status === "open" ? <Link className="b4-lk" href={`${page}&cancel=1`} data-testid="repair-cancel">{t("i_repair_cancel")}</Link> : null}
     </div>
+    {repair.status !== "open" && !over ? <p className="b4-m" data-testid="repair-cancel-locked">{t("i_repair_cancel_locked")}</p> : null}
   </Page>;
 }
 

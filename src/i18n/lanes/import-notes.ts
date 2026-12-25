@@ -18,6 +18,15 @@ export function depositNote(locale: Locale, leases: number): string {
     : `${leases} leases have already started. Their security deposits are to be confirmed. The deposits won't be billed; rent is billed as usual. Before you generate bills, please check each of these leases in the bill preview.`;
 }
 
+/** MGT-222-AC7: leases in the file without a deposit, said before the import only. An empty field counts as none, and nothing asks for it later. */
+export function noDepositNote(locale: Locale, rows: number[]): string {
+  if (!rows.length) return "";
+  const n = rows.length, more = n > 10, zh = locale !== "en", list = rows.slice(0, 10).join(zh ? "、" : ", ");
+  if (zh) return `${n} 份租約的押金是空白或 0（檔案第 ${list} ${more ? "等" : ""}列），匯入後會視為沒有押金。如有押金，請先在檔案填上金額，再重新上傳。`;
+  return `${n === 1 ? `1 lease has no security deposit or a deposit of 0 (row ${list} of the file). It`
+    : `${n} leases have no security deposit or a deposit of 0 (rows ${list}${more ? " and others" : ""} of the file). They`} will be imported without a deposit. If there is one, please enter the amount in the file first, then upload it again.`;
+}
+
 /** MGT-185a-AC5: leases whose first month isn't whole. The import bills it in full; only a lease made by hand has the choice. */
 export function firstMonthNote(locale: Locale, rows: number[], done: boolean): string {
   if (!rows.length) return "";

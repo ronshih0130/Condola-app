@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { errorText } from "@/i18n/errors";
 import { inviteCardCopy } from "@/i18n/lanes/brand-v3-invite-card";
@@ -59,7 +59,7 @@ export function TeamInviteLinkDisplay({ link, initiallyCopied = false }: {
 
 /** `label` / `buttonClassName` let the brand_v3 team page (R5-TEAM) draw this as the text action 「重新產生連結」;
  * without them it renders exactly as before. The issuing path and its gates are unchanged. */
-export function TeamInviteLinkButton({ invitationId, label, buttonClassName = "btn sm", legacy = false }: { invitationId: string; label?: string; buttonClassName?: string; legacy?: boolean }) {
+export function TeamInviteLinkButton({ invitationId, label, buttonClassName = "btn sm", legacy = false, draw }: { invitationId: string; label?: string; buttonClassName?: string; legacy?: boolean; /** Brand 4.0 (v4/team-invite.tsx) draws the same request itself. */ draw?: (view: { issue: () => void; busy: boolean; error: string; link: TeamInviteLink | null; copied: boolean }) => ReactNode }) {
   const t = useT();
   const c = inviteCardCopy(useLocale());
   const pathname = usePathname();
@@ -139,6 +139,8 @@ export function TeamInviteLinkButton({ invitationId, label, buttonClassName = "b
       if (current === generation.current) setBusy(false);
     }
   }
+
+  if (draw) return draw({ issue: () => void issue(), busy, error, link, copied });
 
   return (
     <div className="col">

@@ -8,6 +8,8 @@ import type { Locale } from "../index";
 const zh = {
   headline: "{month} 月 {total} 筆應繳，{paid} 筆已確認繳款。", month: "{month} 月",
   all: "全部", yours: "待你處理", overdue: "逾期未繳", future: "未到期", paid: "已繳",
+  // MGT-157-AC9: a bill a sent 退租結算 took from the deposit. The words of the electricity card and the tenant's bill.
+  settled: "已用押金扣抵",
   reported: "已回報・待確認", due_today: "待繳", other: "其他回報",
   partial: "部分已繳", partialAmounts: "已繳 {paid}・還差 {balance}",
   property: "物件・租客", due: "應繳", status: "狀態", source: "來源", turn: "輪到誰",
@@ -24,6 +26,7 @@ const zh = {
 const en: typeof zh = {
   headline: "{month}: {total} bills due, {paid} confirmed paid.", month: "{month}",
   all: "All", yours: "Your turn", overdue: "Overdue", future: "Not due", paid: "Paid",
+  settled: "Deducted from security deposit",
   reported: "Payment details submitted · awaiting confirmation", due_today: "Due", other: "Payment details not linked to this month",
   partial: "Partially paid", partialAmounts: "Paid {paid} · Remaining {balance}",
   property: "Property · tenant", due: "Due", status: "Status", source: "Source", turn: "Whose turn",
@@ -37,6 +40,12 @@ export const moneyPageCopy = (locale: Locale) => ({
   ...(locale === "en" ? en : zh),
   next: tenantPaymentHistoryCopy(locale).next, first: tenantPaymentHistoryCopy(locale).first,
 });
+
+// MGT-127-AC2 (Design, 2026-12-24): the open balance counts every month and the number beside it counts leases. The reports
+// before it don't: those of the shown month, and those that fit no open bill.
+export const allMonthsBalance = (locale: Locale, amount: string, leases: number) => locale === "en"
+  ? `Outstanding, all months: ${amount} (${leases} ${leases === 1 ? "lease" : "leases"})` : `所有月份未結餘額 ${amount}（${leases} 份租約）`;
+export const moneyLeadSeparator = (locale: Locale) => locale === "en" ? " · " : "・";
 
 // MGT-165 / R25-PAY-SUMMARY, R25-PAY-FILTERED: approved zh-TW frame text only.
 // Empty sentence reuses MGT-126-AC6 (Round 10 batch 4 Q55), also used by brand-v3-pay-confirm.

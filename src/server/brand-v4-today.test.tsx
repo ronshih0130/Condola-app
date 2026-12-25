@@ -9,8 +9,12 @@ import { readFileSync } from "node:fs";
 import type { LeaseStepRow, TodayTurns } from "../lib/b3-today";
 import type { OpenSigningRow } from "./esign/v3";
 import { rowKey, todayRowHref } from "../lib/b3-today";
-import { can } from "./perms";
+import { can, type PermKey } from "./perms";
 import { todayDate } from "../i18n/lanes/brand-v4-today";
+import { makeT } from "../i18n";
+import { TodayPage } from "../components/v3/m/today/today";
+import type { SetupProgress } from "./onboarding-progress";
+import { setupChecklist } from "./onboarding-progress-rules";
 import type { Session } from "./types";
 
 (globalThis as { React?: typeof React }).React = React;
@@ -103,7 +107,7 @@ test("a reported payment opens its own bill for who may record it", () => {
 
 test("the route: 4.0 only with the company's switch on and rows to group; otherwise the 3.0 page, with the same answers", () => {
   const page = readFileSync("src/app/m/page.tsx", "utf8");
-  assert.match(page, /if \(await pageBrandV4\(session\.orgId\) && todayFitsV4\(session, all, steps, setupFailed\)\) return <TodayV4 /);
+  assert.match(page, /if \(await pageBrandV4\(session\.orgId\) && todayFitsV4\(session, all, steps\)\) return <TodayV4 /); assert.match(page, /return <TodayV4 [^;]*setup=\{steps\} unread=\{setupFailed\}/);
   assert.equal(page.match(/readTodayPage\(/g)?.length, 1, "nothing more is read");
 });
 
@@ -118,7 +122,15 @@ test("only the rows the 3.0 page lets you put away offer it; a put-away row leav
   const view = groups(hidden);
   assert.equal(view.mineCount, 10);
   assert.deepEqual(view.groups.find(group => group.key === "repairs")!.rows.map(row => row.key), [`repair:${uuid(32)}`]);
-  assert.match(html(hidden), /已收起 1 件/);
+  assert.match(html(hidden), /已收起 1 件/); assert.doesNotMatch(html(hidden), /已暫時收合/, "there is still something to do");
+});
+
+test("everything put away: the line under the heading says so, but not when something couldn't be read", () => {
+  const away = { payments: { state: "ready", counts: [], yourTurn: 0, mine: [], others: [] }, overdue: { state: "ready", count: 0, others: [] }, rentals: { state: "ready", counts: { vacant: 0, renewalAsk: 0, earlyVacancy: 0 }, mine: [] }, repairs: { state: "ready", counts: [{ holder: "manager", step: "dispatch", canAct: true, count: 1 }], yourTurn: 1, mine: [repair(31, "manager", "dispatch")], others: [] },
+    snoozes: { state: "ready", today: "2026-12-22", matched: [{ key: `repair:${uuid(31)}`, until: "2026-12-23" }] }, roomUnits: {} } as unknown as TodayTurns;
+  const page = html(away); assert.deepEqual([groups(away).mineCount, groups(away).collapsed.length], [0, 1]);
+  assert.match(page, /today-headline">陳安禾早。<\/h1><p class="b4-m" data-testid="today-all-snoozed">待你處理的事項已暫時收合。<\/p>/); assert.match(page, /已收起 1 件/); assert.doesNotMatch(page, /今天沒有待你處理的事項/);
+  assert.doesNotMatch(html({ ...away, rentals: { state: "unavailable" } } as unknown as TodayTurns), /已暫時收合/); assert.doesNotMatch(html(away, { unread: true }), /已暫時收合/);
 });
 
 test("a source that can't be read: its group says so, with a retry, and no total is given", () => {
@@ -214,18 +226,83 @@ test("the month: confirmed and due, and no NT$0 as an achievement", () => {
   assert.match(month("0"), /尚無已確認的繳款/);
 });
 
-test("setting up, off and unreadable stay in 3.0", () => {
-  const setup = (extra: object) => ({ hasUnits: true, checklistOn: true, checklist: { completedAt: "2026-12-01", steps: [], total: 4, completed: 4 }, permissions: [], ...extra }) as never;
-  assert.equal(todayFitsV4(session, ready(), setup({}), false), true);
-  assert.equal(todayFitsV4(session, ready(), setup({ hasUnits: false }), false), false);
-  assert.equal(todayFitsV4(session, ready(), setup({ checklist: { completedAt: null, steps: [{ index: 2, done: false }], total: 4, completed: 1 } }), false), false);
-  assert.equal(todayFitsV4(session, ready(), undefined, true), true, "one list that can't be read keeps the page, and says so");
+// hub wave6 `f-*` (N1): steps, links, rights and the number still left are those of 3.0 (MGT-54-AC8 to AC10, MGT-210).
+const nothing = { payments: { state: "ready", counts: [], yourTurn: 0, mine: [], others: [] }, overdue: { state: "ready", count: 0, others: [] }, rentals: { state: "ready", counts: { vacant: 0, renewalAsk: 0, earlyVacancy: 0 }, mine: [] }, roomUnits: {} } as unknown as TodayTurns;
+const every = (state: "off" | "unavailable") => ({ payments: { state }, rentals: { state }, overdue: { state }, roomUnits: {} }) as unknown as TodayTurns;
+/** `n` steps done, as the server hands them over. */
+const setupAt = (n: number, o: { completedAt?: string; rights?: (key: PermKey) => boolean; extra?: object } = {}) => { const rights = o.rights ?? (() => true);
+  return { step: Math.min(n, 4), checklistOn: true, hasUnits: n > 0, inviteMode: "lease", inviteHref: "/m/tenants?invite=lease-1", unmappedEntryOk: true, customAuthority: false, v3: true, tenantJoined: n > 3,
+    permissions: (["props.edit", "props.view", "leases.edit", "settings.edit", "tenants.contact"] as PermKey[]).filter(rights), checklist: setupChecklist([n > 0, n > 1, n > 2, n > 3] as never, o.completedAt ?? null, rights, true), ...o.extra } as unknown as SetupProgress; };
+const solid = (page: string) => [...page.matchAll(/class="b4-btn pri[^"]*"[^>]* href="([^"]*)"[^>]*>([^<]*)</g)].map(m => [m[2], m[1].replaceAll("&amp;", "&")]);
+
+test("setting up, nothing else to do: the steps as a list, the number left, and the next step's one button", () => {
+  const at = (n: number) => { assert.equal(todayFitsV4(session, nothing, setupAt(n)), true); return html(nothing, { setup: setupAt(n) }); };
+  const zero = at(0);
+  assert.match(zero, /today-headline">陳安禾，還有 4 個設定步驟尚未完成。/); assert.match(zero, /開始使用 <span class="b4-m">0／4</);
+  // A computer imports, a phone adds one property; the width shows one of the two.
+  assert.deepEqual(solid(zero), [["匯入物件與租約", "/m/import"], ["新增物件", "/m/properties/new"]]); assert.match(zero, /手動新增<.*先看看範例公司<.*匯入多筆請用電腦開啟租多啦。/);
+  assert.deepEqual([1, 2, 3].map(n => solid(at(n))), [[["建立租約", "/m/leases/new"]], [["邀請租客", "/m/tenants?invite=lease-1"]], [["邀請租客", "/m/tenants?invite=lease-1"]]]);
+  const three = at(3); assert.match(three, /還有 1 個設定步驟/); assert.equal(count(three, 'class="dn"'), 3); assert.equal(count(three, 'aria-current="step"'), 1); assert.match(three, /租客加入<br\/><span class="b4-m">等租客用邀請加入/);
+  assert.doesNotMatch(at(2), /等租客用邀請加入|今天沒有待你處理|b4-steps/);
+  // No name: the same sentence without it.
+  assert.match(renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayV4 session={{ ...session, name: " " }} turns={nothing} setup={setupAt(2)} query={{}} now={NOW} /></AppRouterContext.Provider>), /today-headline">還有 2 個設定步驟尚未完成。/);
+});
+
+test("setting up: the same steps, links and number as the 3.0 page, for each step and right", () => {
+  const links = (page: string, from: string) => [...page.slice(page.indexOf(from)).matchAll(/href="([^"]*)"/g)].map(m => m[1]).sort();
+  for (const n of [0, 1, 2, 3]) for (const rights of [() => true, (key: PermKey) => key !== "props.edit", (key: PermKey) => key !== "leases.edit"]) {
+    const setup = setupAt(n, { rights }), props = { session, turns: nothing, setup, query: {}, now: NOW };
+    if (!setup.checklist!.steps.some(step => !step.done)) continue;
+    const old = renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayPage {...props} /></AppRouterContext.Provider>).replaceAll("<!-- -->", ""), next = html(nothing, { setup });
+    const name = (page: string) => page.match(/today-headline">([^<]*)</)![1], at = `${n} done, ${setup.permissions}`;
+    assert.equal(name(next), name(old), at); assert.deepEqual(links(next, "live-onboarding"), links(old, "live-onboarding"), at); assert.equal(count(next, "aria-current"), count(old, "aria-current"), at);
+    for (const step of setup.checklist!.steps) assert.ok(next.includes(makeT("zh-TW")(step.key)), at);
+  }
+});
+
+test("setting up: a lease that waits for a signature stands above the steps, mine first, and the others are not folded", () => {
+  const turns = { ...nothing, signings: { state: "ready", rows: [signing(2), signing(1, { mine: true, companySigner: "陳安禾" })] } } as TodayTurns, page = html(turns, { setup: setupAt(2) });
+  assert.match(page, /還有 2 個設定步驟/); assert.ok(page.indexOf('data-turn-kind="sign-company"') > 0);
+  assert.ok(page.indexOf('data-turn-kind="sign-company"') < page.indexOf("等待他人")); assert.ok(page.indexOf('data-turn-kind="signing"') < page.indexOf("live-onboarding")); assert.doesNotMatch(page, /<details/);
+  assert.deepEqual(solid(page).map(([name]) => name), ["邀請租客"], "one solid button");
+  assert.match(html(turns, { setup: setupAt(2), unread: true }), /data-missing-source="setup"/);
+});
+
+test("setting up, with work to do: the steps are one strip above the groups, and theirs is the solid button", () => {
+  const page = html(ready(), { setup: setupAt(3) });
+  assert.match(page, /today-headline">今天有 \d+ 件事待你處理/); assert.match(page, /<ol class="b4-steps" role="list"><li class="dn">新增物件<\/li>/); assert.match(page, /<\/ol><p class="b4-m b4-setup-wait">等租客用邀請加入<\/p>/); assert.doesNotMatch(page, /b4-setup-no/);
+  assert.ok(page.indexOf("live-onboarding") < page.indexOf("b4-today-money")); assert.deepEqual(solid(page).map(([name]) => name), ["邀請租客"]);
+  // Nobody has a button for the next step: the first row keeps it.
+  const without = setupAt(1, { extra: { permissions: [] } }); assert.deepEqual(solid(html(ready(), { setup: without })).length, 1); assert.ok(html(ready(), { setup: without }).includes("live-onboarding"));
+  assert.equal(solid(html(ready())).length, 1);
+});
+
+test("finished: one folded line at the end of the page; other roles have no list", () => {
+  const page = html(nothing, { setup: setupAt(4, { completedAt: "2026-12-01T00:00:00Z" }), monthly: { month: 12, defaultCurrency: "TWD", rows: [{ currency: "TWD", due: "74250000", received: "0" }] } });
+  assert.match(page, /今天沒有待你處理的事項。/); assert.match(page, /<details class="b4-fold b4-setup-done"[^>]*><summary><span><b>設定完成<\/b><br\/><span class="b4-m">第一位租客已加入，清單先收起來/);
+  assert.ok(page.indexOf("設定完成") > page.indexOf("confirmed-bills")); assert.equal(count(page, 'class="dn"'), 4); assert.equal(solid(page).length, 0);
+  // Every folded line shows that it opens.
+  for (const [at, folds] of [[page, 1], [html(ready(), { setup: setupAt(4, { completedAt: "2026-12-01T00:00:00Z" }) }), 2]] as const) { assert.equal(count(at, "<details"), folds); assert.equal(count(at, '<path d="M9 6l6 6-6 6"></path></svg></summary>'), folds); }
+  const page2 = renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayV4 session={{ ...session, role: "accountant" } as unknown as Session} turns={nothing} setup={setupAt(2)} query={{}} now={NOW} /></AppRouterContext.Provider>); assert.doesNotMatch(page2, /live-onboarding|設定步驟/);
+});
+
+test("今天 can't be read: no number, never 'nothing to do', and the steps stay when they were read", () => {
+  for (const [turns, extra] of [[every("unavailable"), {}], [nothing, { unread: true }]] as const) {
+    const page = html(turns, extra); assert.match(page, /today-headline">陳安禾早。/); assert.match(page, /today-failure"[^>]*><div><p class="b4-say">待辦暫時讀不到。<\/p><p class="b4-m">你的資料均已保留，請稍後再試。<\/p><\/div><button[^>]*>再試一次</); assert.doesNotMatch(page, /沒有待你處理|件事待你處理/);
+  }
+  assert.match(renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayV4 session={{ ...session, environment: "sandbox" } as Session} turns={every("unavailable")} query={{}} now={NOW} /></AppRouterContext.Provider>), /today-supporting.*today-failure/, "a test company says so here too");
+  const both = html(every("unavailable"), { setup: setupAt(2) }); assert.ok(both.indexOf("live-onboarding") > 0 && both.indexOf("live-onboarding") < both.indexOf("today-failure")); assert.match(both, /b4-steps/);
+  const month = html(every("unavailable"), { monthlyFailed: true, setup: setupAt(4, { completedAt: "2026-12-01T00:00:00Z" }) }); assert.match(month, /data-missing-source="monthly"/); assert.match(month, /設定完成/);
   const failed = html(ready(), { unread: true });
   assert.match(failed, /data-missing-source="setup"[^>]*><p[^>]*>目前無法載入，請再試一次。/);
   assert.doesNotMatch(failed, /件事待你處理|等待他人 <span/);
-  const nothing = { payments: { state: "ready", counts: [], yourTurn: 0, mine: [], others: [] }, overdue: { state: "ready", count: 0, others: [] }, rentals: { state: "ready", counts: { vacant: 0, renewalAsk: 0, earlyVacancy: 0 }, mine: [] }, roomUnits: {} } as unknown as TodayTurns;
-  assert.equal(todayFitsV4(session, nothing, undefined, true), false, "with no rows either there is nothing to show");
-  for (const state of ["off", "unavailable"]) assert.equal(todayFitsV4(session, { payments: { state }, rentals: { state }, overdue: { state }, roomUnits: {} } as unknown as TodayTurns, undefined, false), false, state);
+});
+
+test("still 3.0: no list of steps and no unit, and a 今天 with nothing this person may see", () => {
+  assert.equal(todayFitsV4(session, ready(), setupAt(0, { extra: { checklistOn: false, checklist: null } })), false);
+  assert.equal(todayFitsV4(session, ready(), setupAt(4, { completedAt: "2026-12-01T00:00:00Z", extra: { hasUnits: false } })), false);
+  assert.equal(todayFitsV4(session, every("off"), undefined), false); assert.equal(todayFitsV4(session, every("off"), setupAt(1)), true, "the steps are there");
+  for (const setup of [undefined, setupAt(0), setupAt(4, { completedAt: "2026-12-01T00:00:00Z" })]) { assert.equal(todayFitsV4(session, ready(), setup), true); assert.equal(todayFitsV4(session, every("unavailable"), setup), true); }
 });
 
 test("the date is Taipei's", () => {
