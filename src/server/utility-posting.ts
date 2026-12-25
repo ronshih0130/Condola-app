@@ -6,7 +6,7 @@ import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import { recordArchiveEnabledFor } from "./record-archive";
 import { maybe, many, one, tx } from "./db";
 import { FlowError } from "./errors";
-import { can } from "./perms";
+import { assertPerm, can } from "./perms";
 import { reserveInvoiceNumbers } from "./invoice-number";
 import { inclusiveDays, monthBounds, taipeiToday, toMinor } from "./money";
 import { assertStaff, type Session } from "./types";
@@ -135,6 +135,7 @@ export async function listUtilityBoard(
   unitId?: string,
 ) {
   session = await guardEffectiveSession(session, "stmt.view");
+  assertPerm(session, "stmt.view");
   assertPeriod(periodStart, periodEnd);
   if (!Number.isSafeInteger(runPage) || runPage < 1 || runPage > 100000 || (historyUnit !== undefined && !isUuid(historyUnit))) throw new FlowError("errors.notFound");
   const safePage = Number.isInteger(page) && page > 0 ? page : 1;
@@ -239,6 +240,7 @@ export async function listUtilityBoard(
 export type UtilityRunDetail = NonNullable<Awaited<ReturnType<typeof utilityRunDetail>>>;
 export async function utilityRunDetail(session: Session, runId: string, within?: WithinCorrection) {
   session = await guardEffectiveSession(session, "stmt.view");
+  assertPerm(session, "stmt.view");
   const read = async (client: Client) => {
     const detail = await loadRun(client, session.orgId, runId);
     if (!detail) return null;
@@ -266,6 +268,7 @@ export async function utilityRunDetail(session: Session, runId: string, within?:
 export async function registeredElectricityGoesTo(session: Session, runId: string): Promise<"bill" | "settlement" | null> {
   if (!await fullBillEnabledForOrg(session.orgId)) return null;
   session = await guardEffectiveSession(session, "stmt.view");
+  assertPerm(session, "stmt.view");
   const row = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.view", () => maybe<{ left: boolean | null }>(client,
     `SELECT bool_and(coalesce(l.moved_out_on <= r.period_end, false)) AS left
        FROM utility_allocation_runs r JOIN utility_allocation_lines al ON al.org_id=r.org_id AND al.run_id=r.id AND al.bearer='tenant'
