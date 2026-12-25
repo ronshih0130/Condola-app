@@ -71,7 +71,8 @@ async function row(as: Session, at: At, room: string) {
   const page = (await pageRows(as, at)).rows.find(item => item.id === room)!, units = await readMgt175List(as, "units"); assert.ok(units.state === "ready");
   const listed = units.rows.find(item => item.id === room)!.room!;
   const words = (from: typeof page) => ({ word: mgt172RoomStatus(from, "zh-TW").status, person: mgt172RoomPerson(from, "zh-TW"), lease: from.leaseId, owed: from.owed ? owedWords(from.owed, "zh-TW") : null, bills: from.owed?.leaseId ?? null });
-  assert.deepEqual(words(page), as.role === "accountant" ? { ...words(listed), person: words(page).person } : words(listed));
+  assert.deepEqual(words(page), words(listed));
+  if (as.role === "accountant") assert.equal(words(page).person, "—", "會計 reads no tenant's name in the lists");
   return words(page);
 }
 const model = async (as: Session, room: string) => { const space = await readMgt178Space(as, "room", room); assert.ok(space); const read = await readMgt178Model(as, space); assert.ok(read); return read; };
