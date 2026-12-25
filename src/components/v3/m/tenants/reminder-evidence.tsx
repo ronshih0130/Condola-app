@@ -43,7 +43,7 @@ export function isUnpaidMonth(month: OverviewMonth): boolean {
   return month.status !== "paid" && month.status !== "stopped" && BigInt(month.remainingMinor) > BigInt(0);
 }
 
-export function ReminderEvidenceLines({ month, evidence, locale = "zh-TW" }: { month: OverviewMonth; evidence: ReminderEvidence[]; locale?: Locale }) {
+export function ReminderEvidenceLines({ month, evidence, locale = "zh-TW", day = value => value }: { month: OverviewMonth; evidence: ReminderEvidence[]; locale?: Locale; /** how the date is written */ day?: (value: string) => string }) {
   if (!isUnpaidMonth(month)) return null;
   const matching = evidence.filter(item => item.leaseId === month.leaseId && item.month === month.month);
   const labels = centerCopy(locale).kinds;
@@ -62,7 +62,7 @@ export function ReminderEvidenceLines({ month, evidence, locale = "zh-TW" }: { m
     {lines.map(({ kind, label, date, status }) => <div className="v3-tenant-reminder" key={kind}>
       <span>{labels[kind]}</span>
       <span className="v3-tenant-reminder-value"><ManagerStatusTag status={status}>{label}</ManagerStatusTag></span>
-      <time className="num" dateTime={date}>{date}</time>
+      <time className="num" dateTime={date}>{day(date)}</time>
     </div>)}
   </div>;
 }

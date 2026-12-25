@@ -11,6 +11,8 @@ export type HomeInvoice = {
   status: string; balance: number; dueOn: string; periodStart: string | null;
   /** MGT-203-AC1: the day the bill was issued and the lease's payment day (31 = last day of the month). */
   issuedOn?: string | null; dueDay?: number | null;
+  /** MGT-195-AC5: what issued the bill; 'move_in' for the first one. */
+  source?: string | null;
 };
 export type TenantHomeFacts = {
   /** F20: addressed invoices hidden by RLS mean only the lease total is known. */
@@ -25,7 +27,7 @@ export type TenantHomeFacts = {
    */
   pendingMinor: number;
   /** Earliest invoice with an open balance: its billing month and due date. */
-  nextDue: { month: string; dueOn: string; /** The lease's payment day, only for a bill issued after it. */ lateDay?: number } | null;
+  nextDue: { month: string; dueOn: string; /** The lease's payment day, only for a bill that lateBillDay explains. */ lateDay?: number } | null;
   /** Earliest open invoice already past its due date (property's own date): its billing month and days past. */
   overdue: { month: string; days: number } | null;
   /** Billing months with an open balance past its due date, oldest first; only while the open bills span several months. */
@@ -38,18 +40,24 @@ const month = (i: HomeInvoice) => (i.periodStart ?? i.dueOn).slice(0, 7);
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const dayNumber = (d: string) => Date.parse(`${d}T00:00:00Z`) / 86_400_000;
 
+/** The payment day in the month of `date`; 31 is its last day. Nothing when the month has no such day. */
+function payDate(date: string, dueDay: number): string | undefined {
+  const [year, monthNo] = date.split("-").map(Number), last = new Date(Date.UTC(year, monthNo, 0)).getUTCDate();
+  const day = dueDay === 31 ? last : dueDay;
+  return day > last ? undefined : `${date.slice(0, 7)}-${String(day).padStart(2, "0")}`;
+}
+
 /**
- * MGT-203-AC1: a bill issued after its month's payment day is due 7 days after the issue day. Returns the lease's payment
+ * MGT-203-AC1: a bill issued after its month's payment day is due 7 days after the issue day. MGT-195-AC5: so is every bill
+ * issued at move-in, also before the lease starts, and it says so when that isn't the payment day. Returns the lease's payment
  * day for such a bill, otherwise nothing.
  */
 export function lateBillDay(i: HomeInvoice): number | undefined {
   if (!i.issuedOn || !DATE.test(i.issuedOn) || !DATE.test(i.dueOn) || !i.periodStart || !DATE.test(i.periodStart) || !i.dueDay) return;
   if (dayNumber(i.dueOn) - dayNumber(i.issuedOn) !== 7) return;
-  const [year, monthNo] = i.periodStart.split("-").map(Number);
-  const last = new Date(Date.UTC(year, monthNo, 0)).getUTCDate();
-  const day = i.dueDay === 31 ? last : i.dueDay;
-  if (day > last) return;
-  return i.issuedOn > `${i.periodStart.slice(0, 7)}-${String(day).padStart(2, "0")}` ? i.dueDay : undefined;
+  const planned = payDate(i.periodStart, i.dueDay);
+  const late = planned !== undefined && i.issuedOn > planned;
+  return late || (i.source === "move_in" && i.dueOn !== payDate(i.dueOn, i.dueDay)) ? i.dueDay : undefined;
 }
 
 /** `today` is the property's local date (YYYY-MM-DD), as used for the bill's own overdue flag. */
@@ -79,8 +87,9 @@ export type TenantHomeBill = { state: BillState; overdue: boolean; balanceMinor:
  * enough while they add up to the open total; with nothing open, the last paid month is the lease's.
  */
 export function withSignerBill(bill: TenantHomeBill, facts: TenantHomeFacts, signer: SignerLeaseBill | null, today: string): { bill: TenantHomeBill; facts: TenantHomeFacts } {
-  if (!signer || (signer.state === "paid") !== (bill.balanceMinor === 0) || (bill.balanceMinor !== 0 && !facts.leaseTotalOnly)) return { bill, facts };
+  if (!signer || (signer.state === "paid" || signer.state === "settled") !== (bill.balanceMinor === 0) || (bill.balanceMinor !== 0 && !facts.leaseTotalOnly)) return { bill, facts };
   const { pendingMinor } = facts;
+  if (signer.state === "settled") return { bill: { ...bill, state: "nonpayable", overdue: false }, facts: { pendingMinor, nextDue: null, overdue: null, paidMonth: null } };
   if (signer.state === "paid") return { bill: { ...bill, state: "paid", overdue: false }, facts: { pendingMinor, nextDue: null, overdue: null, paidMonth: signer.month } };
   const { month, dueOn } = signer, overdueDays = Math.max(0, dayNumber(today) - dayNumber(dueOn));
   return {

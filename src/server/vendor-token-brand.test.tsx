@@ -84,7 +84,7 @@ function page(text: string, scenario: Scenario) {
   }
   const mocks = {
     "@/i18n": i18n, "@/i18n/lanes/vendor-link": linkCopy, "@/i18n/lanes/brand-v3-party-relay": relayCopy,
-    "@/components/v3/vendor/token-shell": { VendorTokenShell },
+    "@/components/v3/vendor/token-shell": { VendorTokenShell }, "@/components/v4/vendor-job-route": {},
     "@/components/v3/vendor/line-match-entry": { VendorLineMatchEntry: () => <aside data-testid="line-match-entry" /> },
     "@/server/vendor-token-brand": { vendorTokenBrand: async (value: string, shared: boolean) => {
       assert.equal(value, token); calls.push(`brand:${shared}`); return scenario.enabled ? { ...context, property: shared ? context.property : "" } : null;
@@ -306,6 +306,7 @@ test("server brand reader: org comes only from bearer gateway; exact job/org/tic
       assert.deepEqual(params, [rules.hashVendorToken(token)]);
       return { rows: admitted ? [{ job_id: "job-a", org_id: "org-a", ticket_id: "ticket-a" }] : [] };
     } }); } },
+    "./brand-v4": { brandV4EnabledForOrg: async () => false },
     "./brand-v3": { brandV3EnabledForOrg: async (org: string) => { flags.push(org); return enabled; } },
     "./vendor-repair-rules": rules,
   }).vendorTokenBrand as (token: string, shared: boolean) => Promise<VendorTokenBrand | null>;
@@ -338,6 +339,7 @@ function tokenNotificationsPage(accountsEnabled: boolean, admission: CenterAdmis
         return { rows: [{ job_id: "job-a", org_id: "org-a", ticket_id: "ticket-a" }] };
       } });
     } },
+    "./brand-v4": { brandV4EnabledForOrg: async () => false },
     "./brand-v3": { brandV3EnabledForOrg: async (org: string) => {
       assert.equal(org, "org-a"); return true;
     } },
@@ -401,7 +403,7 @@ test("PLT-55-AC13 vendor token notifications page 404s while notification_center
 
 test("server brand reader failure falls back to legacy without a new error or fabricated empty list", async () => {
   const reader = compile(source("src/server/vendor-token-brand.ts"), {
-    "./db": { svc: async () => { throw new Error("unavailable"); } }, "./brand-v3": {}, "./vendor-repair-rules": rules,
+    "./db": { svc: async () => { throw new Error("unavailable"); } }, "./brand-v3": {}, "./brand-v4": {}, "./vendor-repair-rules": rules,
   }).vendorTokenBrand as (token: string, shared: boolean) => Promise<unknown>;
   assert.equal(await reader(token, true), null);
 });

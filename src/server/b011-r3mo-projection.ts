@@ -4,14 +4,30 @@ import { isUuid } from './repair-rules';
 const object = (x: unknown): Record<string, unknown> => { if(!x || typeof x !== 'object' || Array.isArray(x)) throw Error('Invalid projection'); return x as Record<string,unknown>; };
 const money = (x: unknown): string => { if(typeof x !== 'string' || !/^(0|[1-9][0-9]{0,18})$/.test(x)) throw Error('Invalid money'); return x; };
 const array = (x: unknown): unknown[] => { if(!Array.isArray(x)) throw Error('Invalid rows'); return x; };
-export type R3moLine = { lineId: string; copiedFromLineId?: string | null; sourceElectricityRegistrationId?: string | null; category: string; amountMinor: string; note: string | null; evidence: ReturnType<typeof parseSettlementEvidenceList>; evidenceCount: number };
+export type R3moLine = { lineId: string; copiedFromLineId?: string | null; /** MGT-157-AC9: the bill this deduction settles. */ sourceInvoiceId?: string; sourceElectricityRegistrationId?: string | null; category: string; amountMinor: string; note: string | null; evidence: ReturnType<typeof parseSettlementEvidenceList>; evidenceCount: number };
 function lines(value: unknown): R3moLine[] {
  return array(value).map(x=>{
   const l=object(x); if(typeof l.lineId !== 'string' || !isUuid(l.lineId) || typeof l.category !== 'string' || !(l.note===null || typeof l.note==='string')) throw Error('Invalid line');
   const evidence=parseSettlementEvidenceList(l.evidence);
   if(l.copiedFromLineId!=null&&(typeof l.copiedFromLineId!=='string'||!isUuid(l.copiedFromLineId)))throw Error('Invalid line ancestry');
   if(l.sourceElectricityRegistrationId!=null&&(typeof l.sourceElectricityRegistrationId!=='string'||!isUuid(l.sourceElectricityRegistrationId)))throw Error('Invalid electricity source');
-  return {...('sourceElectricityRegistrationId' in l?{sourceElectricityRegistrationId:l.sourceElectricityRegistrationId as string|null}:{}),...('copiedFromLineId' in l?{copiedFromLineId:l.copiedFromLineId as string|null}:{}),lineId:l.lineId,category:l.category,amountMinor:money(l.amountMinor),note:l.note,evidence,evidenceCount:evidence.length};
+  if(l.sourceInvoiceId!=null&&(typeof l.sourceInvoiceId!=='string'||!isUuid(l.sourceInvoiceId)))throw Error('Invalid bill source');
+  return {...(l.sourceInvoiceId!=null?{sourceInvoiceId:l.sourceInvoiceId as string}:{}),...('sourceElectricityRegistrationId' in l?{sourceElectricityRegistrationId:l.sourceElectricityRegistrationId as string|null}:{}),...('copiedFromLineId' in l?{copiedFromLineId:l.copiedFromLineId as string|null}:{}),lineId:l.lineId,category:l.category,amountMinor:money(l.amountMinor),note:l.note,evidence,evidenceCount:evidence.length};
+ });
+}
+/** MGT-157-AC9: one bill the tenant still owed after the lease ended. Staff only. `problem` (MGT-168-AC10): the draft's deduction no longer
+ * matches the bill, or a payment report of the tenant still waits. */
+export type UnpaidBill = { invoiceId:string; month:string; charge:'rent'|'utility'|'bill'; amountMinor:string; /** Something is owed on the bill as it stands now, whatever the draft says. */ owed:boolean; state:'open'|'added'|'sent_locked'|'settled'; problem?:'changed'|'reported' };
+export function projectUnpaidBills(value:unknown):UnpaidBill[] {
+ const seen=new Set<string>();
+ return array(value).map(raw=>{
+  const r=object(raw);
+  if(typeof r.invoiceId!=='string'||!isUuid(r.invoiceId)||seen.has(r.invoiceId)||typeof r.month!=='string'||!/^\d{4}-(0[1-9]|1[0-2])$/.test(r.month)
+   ||!['rent','utility','bill'].includes(r.charge as string)||!['open','added','sent_locked','settled'].includes(r.state as string)
+   ||typeof r.owed!=='boolean'||!(r.problem===null||r.state==='added'&&['changed','reported'].includes(r.problem as string)))throw Error('Invalid unpaid bill');
+  seen.add(r.invoiceId);
+  return {invoiceId:r.invoiceId,month:r.month,charge:r.charge as UnpaidBill['charge'],amountMinor:money(r.amountMinor),owed:r.owed as boolean,state:r.state as UnpaidBill['state'],
+   ...(r.problem===null?{}:{problem:r.problem as 'changed'|'reported'})};
  });
 }
 /** A line of the draft whose registration was corrected since: entered by hand, or taken with 「從押金扣」. */
@@ -24,6 +40,8 @@ export type PostLeaseElectricity = {
  /** The registration, while 「更正」 may still change this lease's part and the others of the same space. */ runId?:string;
  /** The registration holds a share of this lease's own, not the whole period. */ ownShare?:true;
  /** 「更正」 would divide the period by other days today. */ daysChanged?:true; /** Another lease's part is already billed or deducted. */ otherSettled?:true;
+ /** MGT-208: 平均分攤 worked out from the tenant's own days, not the whole period on one tenant. */ byDays?:true;
+ /** MGT-208: a lease of the same space that isn't signed by everybody yet. The owner bears the electricity of its days. */ unsignedNext?:{start:string;end:string;space:string};
  /** A line of the draft for a registration that was corrected since. This row took its place. */ replaced?:ReplacedElectricity;
  /** What the sent settlement really took, when that isn't the whole amount. */ deductedMinor?:string;
 };
@@ -41,6 +59,7 @@ export function projectPostLeaseElectricity(value:unknown):PostLeaseElectricity[
   if(typeof x!=='string'||!/^\d+(?:\.\d+)?$/.test(x))throw Error('Invalid electricity calculation');
   return x;
  };
+ const unsignedNext=(x:unknown)=>{const l=object(x);return {start:date(l.start),end:date(l.end),space:typeof l.space==='string'?l.space:''};};
  const seen=new Set<string>();
  return array(value).map(raw=>{
   const r=object(raw);
@@ -56,6 +75,7 @@ export function projectPostLeaseElectricity(value:unknown):PostLeaseElectricity[
    ...(r.nextLease==='unsigned'?{nextLeaseStart:date(r.nextLeaseStart),space:typeof r.space==='string'?r.space:''}:{}),
    ...(r.byHand===true&&typeof r.runId==='string'&&isUuid(r.runId)?{runId:r.runId}:{}),
    ...(r.byHand===true?{...(r.ownShare===true?{ownShare:true as const}:{}),...(r.daysChanged===true?{daysChanged:true as const}:{}),...(r.otherSettled===true?{otherSettled:true as const}:{})}:{}),
+   ...(r.byDays===true?{byDays:true as const}:{}),...(r.unsignedNext!=null?{unsignedNext:unsignedNext(r.unsignedNext)}:{}),
    ...(r.replaced!=null?{replaced:replaced(r.replaced)}:{}),...(r.deductedMinor!=null&&r.deductedMinor!==r.amountMinor?{deductedMinor:money(r.deductedMinor)}:{})};
  });
 }
@@ -82,6 +102,6 @@ export function projectR3mo(view: Extract<SettlementRead,{state:'ready'}>['view'
  return {settlementId:view.settlementId,...(typeof view.agreedDepositMinor==='string'?{agreedDepositMinor:money(view.agreedDepositMinor)}:{}),revision:String(view.revision),currency:view.currency,minorUnit:view.minorUnit,
   receiptSourceRevision:draft?.receiptSourceRevision??null,draftVersion:draft?.versionNo??null,sentVersion:view.sentVersion,lines:activeLines,versions,
   totals:{depositMinor,totalMinor,refundedMinor,toppedUpMinor,remainingRefundMinor:net===null?null:(net>BigInt(0)?net:BigInt(0)).toString(),remainingTopupMinor:net===null?null:(net<BigInt(0)?-net:BigInt(0)).toString()},
-   ...('postLeaseElectricity' in view?{postLeaseElectricity:projectPostLeaseElectricity(view.postLeaseElectricity)}:{}),...(projectReplaced(view.replacedElectricity).length?{replacedElectricity:projectReplaced(view.replacedElectricity)}:{}),publishedPosition:view.position,refunds:view.refunds,topups:view.topups};
+   ...('unpaidBills' in view?{unpaidBills:projectUnpaidBills(view.unpaidBills)}:{}),...('postLeaseElectricity' in view?{postLeaseElectricity:projectPostLeaseElectricity(view.postLeaseElectricity)}:{}),...(projectReplaced(view.replacedElectricity).length?{replacedElectricity:projectReplaced(view.replacedElectricity)}:{}),publishedPosition:view.position,refunds:view.refunds,topups:view.topups};
 }
 export { parseR3moAmount } from '../lib/r3mo-amount';

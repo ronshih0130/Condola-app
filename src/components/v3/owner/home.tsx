@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import Link from "@/components/link";
 import { useRouter } from "next/navigation";
 import { makeT, type Locale } from "../../../i18n";
@@ -21,7 +21,7 @@ import { OwnerRenewalQuestion, OwnerRenewalNotices } from "../o/renewal/renewal"
 import { mgt226Copy } from "../../../i18n/lanes/brand-v3-mgt226";
 import { ownerPaymentCopy, ownerPaymentWords } from "../../../i18n/lanes/brand-v3-owner-payment";
 import { CompletionCheck } from "../completion-check";
-import { PaymentDrawer, PaymentRows, type PaymentState } from "./payment";
+import { PaymentDrawer, PaymentRows, type PaymentDrawing, type PaymentRow, type PaymentState } from "./payment";
 
 export type EstimateRow = {
   ticketId: string; versionId: string; version: string; requestId: string;
@@ -29,15 +29,21 @@ export type EstimateRow = {
   managementExplanation: string | null; emergency: OwnerHistoryRow | null;
 };
 export type OwnerHomeState = { status: "ready"; rows: EstimateRow[] } | { status: "error" };
+/** What another drawing of this page gets: the same rows, counts and panels. */
+export type OwnerHomeDrawing = {
+  title: string; heading: RefObject<HTMLHeadingElement | null>; toast: { text: string; confirmed: boolean } | null; failed: boolean; retry: () => void; allClear: boolean; count: number;
+  signing: ReactNode; stale: string; questions: ReactNode[]; payments: PaymentRow[]; estimates: EstimateRow[]; openEstimate: (row: EstimateRow, opener: HTMLElement) => void; notices: ReactNode; panels: ReactNode;
+};
 
 /**
  * FE-OWNEMPTY: `summary` (the O-HOME summary row) renders only when its reader supplies data, and the
  * O-EMPTY 「看總覽」 link renders only when 總覽 is live (`overviewHref`); neither is invented here.
  */
-export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHref, firm = null, signing, signings = 0, renewal, payments, payment }: {
+export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHref, firm = null, signing, signings = 0, renewal, payments, payment, draw, drawPayment }: {
   name: string; locale: Locale; state: OwnerHomeState; estimate?: string; summary?: React.ReactNode; overviewHref?: string;
   /** The management company's name for the O-EST relay subs (GS-43: company, never a person). */
   firm?: string | null; signing?: React.ReactNode; signings?: number; renewal?: OwnerRenewalHome; payments?: PaymentState; payment?: string;
+  draw?: (view: OwnerHomeDrawing) => ReactNode; drawPayment?: (view: PaymentDrawing) => ReactNode;
 }) {
   const router = useRouter();
   const copy = brandV3OwnerHomeCopy(locale);
@@ -86,6 +92,22 @@ export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHr
     : state.status === "error" || rows.some(row => row.emergency) || ((renewalUnavailable || paymentUnavailable || signing) && count === 0) ? brandV3OwnerShellCopy(locale).home
     : count === 0 ? (named ? copy.leadEmpty : copy.leadEmptyNoName).replace("{name}", name.trim())
     : (named ? copy.lead : copy.leadNoName).replace("{name}", name.trim()).replace("{count}", String(count));
+  const asked = questions.map(question => <OwnerRenewalQuestion key={questionKey(question)} question={question} rule={renewal?.state === "ready" ? renewal.rule : ""} locale={locale} onStale={setRenewalStale}
+    onRemove={() => setRemovedQuestions(previous => [...previous, questionKey(question)])} />);
+  const notices = renewal?.state === "ready" ? <OwnerRenewalNotices renewed={renewal.renewed} moveOuts={renewal.moveOuts} locale={locale} company={firm ?? ""} /> : null;
+  const drawer = payment && payments?.state === "ready" && !payments.rows.some(row => row.id === payment && handledPayments.includes(row.rejectionVersion)) && <PaymentDrawer draw={drawPayment} locale={locale} key={payment} row={paymentRows.find(row => row.id === payment)}
+      onClose={() => router.replace("/o", { scroll: false })}
+      onDone={(id, rejected) => {
+        const handled = paymentRows.find(row => row.id === id);
+        if (handled) setHandledPayments(previous => [...previous, handled.rejectionVersion]);
+        setPaymentToast(rejected === "same" ? mgt226Copy(locale).sameDone : rejected ? paymentCopy.rejectedToast : ownerPaymentWords(locale, Boolean(handled?.moreThanRent)).confirmed);
+        router.replace("/o", { scroll: false });
+        router.refresh();
+      }} />;
+  const panel = selected ? <EstimatePanel key={selected.versionId} row={selected} locale={locale} onClose={close} firm={firm} /> : null;
+  if (draw) return draw({ title, heading, toast: paymentToast ? { text: paymentToast, confirmed: paymentConfirmed } : null, failed: state.status === "error" || renewalUnavailable || paymentUnavailable, retry: () => router.refresh(),
+    allClear: allClear && !signing, count, signing, stale: renewal?.state === "ready" ? renewalStale : "", questions: asked, payments: paymentRows, estimates: rows,
+    openEstimate: (row, opener) => { trigger.current = opener; setSelected(row); }, notices, panels: <>{drawer}{panel}</> });
   return <section className="v3-owner-home" data-testid="owner-home-v3">
     <header className="v3-lead"><h1 ref={heading} tabIndex={-1}>{title}</h1></header>
     {paymentToast && <p role="status" className="owner-recorded">{paymentConfirmed && <CompletionCheck />} {paymentToast} {paymentConfirmed && <Link href="/o?paymentRecords=1">{paymentCopy.viewRecords}</Link>}</p>}
@@ -94,8 +116,7 @@ export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHr
       <h2 id="owner-tasks-title">{copy.tasks}</h2>
       {signing}
       {renewal?.state === "ready" && renewalStale ? <p role="alert" className="owner-renewal-failed">{renewalStale}</p> : null}
-      {questions.map(question => <OwnerRenewalQuestion key={questionKey(question)} question={question} rule={renewal?.state === "ready" ? renewal.rule : ""} locale={locale} onStale={setRenewalStale}
-        onRemove={() => setRemovedQuestions(previous => [...previous, questionKey(question)])} />)}
+      {asked}
       {state.status === "error" || renewalUnavailable || paymentUnavailable ? <div role="alert"><p>{copy.failure}</p>
         <button className="owner-action owner-primary" onClick={() => router.refresh()}>{brandV3TodayCopy(locale).retry}</button>
       </div> : null}
@@ -106,17 +127,9 @@ export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHr
       </li>)}</ul> : allClear && !signing ? <div className="owner-empty" data-testid="owner-empty"><Illustration name="20" />
         {overviewHref ? <Link className="owner-text-link" href={overviewHref}>{copy.overview}</Link> : null}</div> : null}
     </section>
-    {renewal?.state === "ready" ? <OwnerRenewalNotices renewed={renewal.renewed} moveOuts={renewal.moveOuts} locale={locale} company={firm ?? ""} /> : null}
-    {payment && payments?.state === "ready" && !payments.rows.some(row => row.id === payment && handledPayments.includes(row.rejectionVersion)) && <PaymentDrawer locale={locale} key={payment} row={paymentRows.find(row => row.id === payment)}
-      onClose={() => router.replace("/o", { scroll: false })}
-      onDone={(id, rejected) => {
-        const handled = paymentRows.find(row => row.id === id);
-        if (handled) setHandledPayments(previous => [...previous, handled.rejectionVersion]);
-        setPaymentToast(rejected === "same" ? mgt226Copy(locale).sameDone : rejected ? paymentCopy.rejectedToast : ownerPaymentWords(locale, Boolean(handled?.moreThanRent)).confirmed);
-        router.replace("/o", { scroll: false });
-        router.refresh();
-      }} />}
-    {selected ? <EstimatePanel key={selected.versionId} row={selected} locale={locale} onClose={close} firm={firm} /> : null}
+    {notices}
+    {drawer}
+    {panel}
   </section>;
 }
 

@@ -332,7 +332,10 @@ test("MGT-138 route move (brand_v3 ON): /m/roles has no privacy checkboxes and d
   assert.ok(header >= 0 && header < section && section < mail, "lead, then the block, then the rest of today's page");
   assert.ok(settings.html.includes(JSON.stringify({ title: "規則與資料：公司資料、管理費規則，和屋主看得到什麼。" }).replace(/"/g, "&quot;")));
   assert.doesNotMatch(settings.html, /i_nav_settings/);
-  for (const id of ["settings-plan", "idv-retain-days", "org-contact-email"]) assert.match(settings.html, new RegExp(`data-testid="${id}"`), id);
+  for (const id of ["idv-retain-days", "org-contact-email"]) assert.match(settings.html, new RegExp(`data-testid="${id}"`), id);
+  // MGT-159-AC7: no plan or price in 3.0; without brand_v3 the line stays.
+  assert.doesNotMatch(settings.html, /data-testid="settings-plan"/);
+  assert.match((await renderPage(read("src/app/m/settings/page.tsx"), false, staff("admin"))).html, /data-testid="settings-plan"/);
   assert.equal((settings.html.match(/data-test="owner-view-section"/g) ?? []).length, 1);
 });
 

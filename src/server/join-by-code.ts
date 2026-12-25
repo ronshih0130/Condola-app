@@ -104,7 +104,7 @@ async function join(request: JoinRequest, { meta, sessionEmail }: JoinContext, h
   const result = await acceptInvite(request.token, held.name ?? "", request.password, request.confirm, meta, email, sessionEmail, true, false,
     { id: held.id, email, code: request.code, agreedAt: new Date(held.agreedAt) });
   if (result.ok || "step" in result) return { accepted: result };
-  if (result.error === "exists" || result.error === "line" || result.error === "company") return { answer: { step: result.error, email } };
+  if (result.error === "exists" || result.error === "line" || result.error === "company" || result.error === "staff_account" || result.error === "portal_account") return { answer: { step: result.error, email } };
   if (result.error === "code_expired") return again();
   const error = JOIN_ERRORS[result.error];
   return error ? again(error) : { closed: true };

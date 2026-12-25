@@ -13,7 +13,7 @@ import { monthCloseReadiness, monthToClose } from "./b3-month-close";
 import { todayMonthCloseTurn } from "./b3-today-kinds";
 import { closeMonth } from "./domain";
 import { USERS } from "./ids";
-import { readMoneyPage } from "./money-page";
+import { moneyBillMatchesTab, readMoneyPage } from "./money-page";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { inRequest } from "./test-request-cache";
@@ -22,7 +22,7 @@ import { readTodayMonthlyTurn } from "./today-v3";
 import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
-const ORGS = Array.from({ length: 13 }, () => randomUUID()); let used = 0;
+const ORGS = Array.from({ length: 15 }, () => randomUUID()); let used = 0;
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined, db: Client, month: string;
 const q = async <T extends object = { id: string }>(sql: string, values: unknown[] = []) => (await db.query(sql, values)).rows as T[];
 const earlier = (by: number) => { const [y, m] = month.split("-").map(Number), at = new Date(Date.UTC(y, m - 1 - by, 1)); return at.toISOString().slice(0, 7); };
@@ -182,6 +182,22 @@ test("older months: a closed one stays closed with its record as it was; an open
   assert.deepEqual(now?.totals, [{ currency: "TWD", billed: "400000", confirmed: "400000", open: "0", issues: [] }]);
   assert.deepEqual([(await money(c, true, closed)).figure, (await money(c, true, open)).figure], [{ due: 9600, confirmed: 9600, paid: 1, bills: 1 }, { due: 4000, confirmed: 4000, paid: 1, bills: 1 }]);
   assert.deepEqual(await kept(), before);
+});
+
+// MGT-157-AC9. The settled part itself is written by the settlement's own functions (deposit-settles-bills.integration.test.ts); here it is set by hand.
+for (const [name, paid, want, status] of [
+  ["9,000 settled from the deposit", 0, NOTHING, "settled"],
+  ["4,000 paid of 9,000, 5,000 settled from the deposit", 4000, { due: 4000, confirmed: 4000, paid: 1, bills: 1 }, "settled"],
+] as const) test(`${name}: neither due nor received, and the same open amount in 收款, 今天 and 月結`, async () => {
+  const c = await company(), at = await home(c), id = await lease(c, at), rent = await bill(c, at, id, 9000); if (paid) await pay(c, at, id, rent, paid); await moveOut(id);
+  const open = (r: Awaited<ReturnType<typeof read>>) => [r.page.outstanding.currencies.reduce((sum, o) => sum + major(o.amountMinor), 0), r.money.due - r.money.confirmed, r.today.due - r.today.confirmed, r.todayPage.due - r.todayPage.confirmed, r.close.open];
+  const owed = 9000 - paid; assert.deepEqual(open(await read(c, true)), [owed, owed, owed, owed, owed], "before");
+  await q("ALTER TABLE invoices DISABLE TRIGGER USER"); try { await q("UPDATE invoices SET deposit_settled_minor=$2,status='paid' WHERE id=$1", [rent, owed * 100]); } finally { await q("ALTER TABLE invoices ENABLE TRIGGER USER"); }
+  const on = await read(c, true); assert.deepEqual([on.money, on.today, on.todayPage], [want, want, want]); assert.deepEqual(open(on), [0, 0, 0, 0, 0], "after");
+  assert.deepEqual(on.close, { due: 9000, confirmed: paid, open: 0 });
+  assert.equal((await monthCloseReadiness(c.admin, month))?.totals?.[0].deducted, String(owed * 100), "月結 shows what makes the difference");
+  const one = row(on.page, id)!; assert.deepEqual([one.status, major(one.totalMinor), major(one.confirmedMinor), major(one.remainingMinor)], [status, 9000, paid, 0]);
+  assert.equal(moneyBillMatchesTab(one, "paid"), want.paid === 1, "the tab 已繳 shows the row that it counts");
 });
 
 for (const since of ["archived", "let by the room"] as const) test(`a home that is ${since} since, with 5,000 of 9,000 still owed on the ended lease: 收款, 今天 and 月結 show the same amounts`, async () => {

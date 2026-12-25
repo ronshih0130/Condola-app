@@ -545,6 +545,7 @@ function teamMocks(v3: boolean, trace: string[], session: Session) {
   return {
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => { trace.push("flag"); return v3; } },
     "@/components/v3/m/settings/team": { TeamLoading: box("team-loading") },
+    "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/team": { TeamLoadingV4: box("team-loading-v4") }, "@/components/v4/team-page": { TeamV4Section: box("team-section-v4") },
     "@/components/v3/m/settings/team-page": { TeamV3Section: box("team-section") },
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: Session, key: string) => { trace.push(`guard:${key}`); return s; } },
     "@/server/consent-gate": { requireCurrentConsent: async () => { trace.push("consent"); return null; } },

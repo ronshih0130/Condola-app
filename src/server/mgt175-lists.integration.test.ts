@@ -268,7 +268,8 @@ test("MGT-175 seeded four-list parity, org scope, roles and bounded result",asyn
         const ended=await lease();assert.deepEqual([ended.status,ended.turn],["ended","rest"]);
         await query("INSERT INTO platform_settings(key,value) VALUES('lease_end_invoices',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",[{enabled:true,allowed_org_ids:[ORG_ID]}]);
         await query(`UPDATE organizations SET feature_flags=feature_flags||'{"lease_end_invoices":true}'::jsonb WHERE id=$1`,[ORG_ID]);
-        const collectible=await lease();assert.deepEqual([collectible.status,collectible.turn],["overdue","waiting"]);
+        // Spec-Change: MGT-202-AC5c — an ended lease reads 「已結束」, also with an open bill; that bill still keeps it among those that wait.
+        const collectible=await lease();assert.deepEqual([collectible.status,collectible.turn],["ended","waiting"]);
         assert.equal(collectible.debt,String(f.amount));
       }finally{
         await query("UPDATE organizations SET feature_flags=$2::jsonb WHERE id=$1",[ORG_ID,original]);
