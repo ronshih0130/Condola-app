@@ -1,6 +1,6 @@
 /**
  * Brand 4.0 row B4 (hub 07-brand/brand-4.0/wave6/BUILD-ORDER.md), following b074-reviewed-edits.ts: the inherited manager
- * layout tells the v3 shell whether staff have a bell (staffBellV4: brand_v4 on, and the notifications page admits them).
+ * layout tells the v3 shell whether staff have a bell (staffBellV4: brand_v4 and the notification switch on, no assigned custom role).
  * Reversing exactly these two edits (with the other reviewed ones) must restore the layout of KIT_LAYOUT_BASE byte for byte.
  */
 export const B4_BELL_IMPORT_ANCHOR = `import { companySwitchOn, loadShellV3, trialSwitchOn } from "@/server/company-switches";
