@@ -120,7 +120,7 @@ export function TeamJoin({ shown, brandV2 }: { shown: string; brandV2?: boolean 
     accountant: "i_role_accountant",
     maintenance: "i_role_maintenance",
   };
-  const step = answer?.step ?? "form", firm = description?.ok ? description.firm : "";
+  const step = answer?.step ?? (description?.ok && description.portal ? "portal_account" : "form"), firm = description?.ok ? description.firm : "";
   const problem = answer ? joinErrorText(answer.error, copy, t, OTHER_WAY) : "";
 
   /** `from`: the form that was sent, for its password. Without one, the password of the hidden form. */
@@ -211,7 +211,7 @@ export function TeamJoin({ shown, brandV2 }: { shown: string; brandV2?: boolean 
           </form> : step === "line" ? <div data-testid="team-join-line">
             <h2>{copy.hasAccount}</h2>
             <p role="status">{lineAccountText(copy, firm, OTHER_WAY)}</p>
-          </div> : step === "company" ? <p role="status" data-testid="join-cannot">{copy.cannotJoin.replaceAll("{company}", () => firm)}</p> : null}
+          </div> : step === "company" || step === "portal_account" ? <p role="status" data-testid="join-cannot">{(step === "company" ? copy.cannotJoin : copy.portalAccount + copy.wrongEmail).replaceAll("{company}", () => firm)}</p> : null}
           <form ref={formRef} key={token} hidden={wrongEmail || step !== "form"} data-testid="team-join-form" onInvalidCapture={() => {
             if (!agreed) setConsentError(true);
           }} onSubmit={(event) => {
