@@ -314,6 +314,8 @@ test("MGT-138 / MGT-135 / MGT-137 flag OFF: /m/settings, /m/roles, /m/notify and
     for (const session of [staff("admin"), staff("admin", "en"), { ...staff("admin"), environment: "sandbox" as const }, staff("manager"), staff("accountant")])
       // R5-ACCT (MGT-137) adds today's enrollment / backup / name-result returns to the /m/account parity check.
       for (const query of [{}, { saved: "1", error: "errors.forbidden" }, { enroll: "1", backup: "1", profile: "stale" }] as Record<string, string>[]) {
+        // The company settings ask for settings.edit themselves, not only in their layout.
+        if (file === "src/app/m/settings/page.tsx" && session.role !== "admin") { await assert.rejects(renderPage(read(file), false, session, query), { to: "/m/noperm?need=settings.edit" }, `${session.role}`); continue; }
         assert.deepEqual(await renderPage(read(file), false, session, query), await renderPage(baseline(file), false, session, query), `${file} ${session.role} ${JSON.stringify(query)}`);
       }
   }

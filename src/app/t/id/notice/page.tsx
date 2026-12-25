@@ -1,4 +1,5 @@
 import { requireCurrentConsent } from "@/server/consent-gate";
+import { redirect } from "next/navigation";
 import Link from "@/components/link";
 import { makeT } from "@/i18n";
 import { ID_NOTICE_PATH } from "@/lib/id-notice";
@@ -11,6 +12,7 @@ export const dynamic = "force-dynamic";
 export default async function IdNoticePage() {
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
+  if (session.kind !== "tenant") redirect("/m");
   const t = makeT(session.locale);
   const firm = await loadFirmNoticeContact(session);
   return (
