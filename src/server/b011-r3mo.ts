@@ -31,11 +31,11 @@ export type R3moCommand =
  | { action: 'send'; form: Form<typeof ds.finalizeSettlement>; uploadsPending: boolean; notReceived?: boolean; electricityChecked?: ElectricityChecked }
  | { action: 'refund'; form: Form<typeof ds.recordPayment> }
  | { action: 'topup'; form: Form<typeof recordDepositTopup> }
- | { action: 'saveDraft'; lines: Array<{ clientId: string; form: Exclude<Form<typeof ds.addOrUpdateLine>, { op: 'set_deposit' } | { op: 'begin_correction' | 'cancel_correction' }>
+ | { action: 'saveDraft'; lines: Array<{ clientId: string; form: Exclude<Form<typeof ds.addOrUpdateLine>, { op: 'set_deposit' } | { op: 'set_keeper' } | { op: 'begin_correction' | 'cancel_correction' }>
      /** MGT-170-AC8: a new line for this registered period, with an amount entered by staff. */ & { registrationId?: string } }> };
 /** MGT-170-AC8: the lines above the registered electricity that staff ticked in the confirmation, with the amounts they saw. */
 export type ElectricityChecked = { lineId: string; amountMinor: string }[];
-export type R3moCode = ds.SettlementFailure | 'stale' | 'bills' | 'over_refund' | 'off' | 'unavailable'
+export type R3moCode = ds.SettlementFailure | 'stale' | 'bills' | 'owner_report' | 'over_refund' | 'off' | 'unavailable'
  | 'uploads_pending' | 'deposit_unrecorded' | 'electricity_unchecked' | 'deposit_source_unavailable' | 'not_attempted' | 'upload_type' | 'upload_size' | 'partial_save';
 export type R3moFailure = { ok: false; reason: R3moCode; message?: R3moMessage; fields?: Partial<Record<'category'|'amountMinor',R3moMessage>> };
 export type R3moResult = (ds.DepositSettlementWriteResult | ds.RefundResult | Awaited<ReturnType<typeof recordDepositTopup>> | R3moFailure) & { message?: R3moMessage };
@@ -161,7 +161,7 @@ export async function r3moAction(input: Session, readInput: () => Promise<R3moCo
     return mapped(await (g.open ?? ds.openSettlement)(s, { requestId:command.form.requestId, leaseId:command.form.leaseId }, deps));
    }
    case 'edit':
-    if (!['save_line','remove_line','begin_correction','cancel_correction'].includes(command.form.op)) return failure('invalid');
+    if (!['save_line','remove_line','begin_correction','cancel_correction','set_keeper'].includes(command.form.op)) return failure('invalid');
     return validateLine(command.form) ?? mapped(await (g.edit ?? ds.addOrUpdateLine)(s, command.form, deps));
    case 'evidenceLink': return mapped(await (g.evidenceLink ?? ds.changeEvidence)(s, command.form, deps));
    case 'attach':
