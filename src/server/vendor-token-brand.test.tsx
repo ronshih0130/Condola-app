@@ -416,7 +416,7 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    let actual = file === "src/server/vendor-repair.ts" ? withoutVen33(withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutCostAsSaved(withoutVendorLinkOff(withoutCostPayer(withoutSharedBefore(source(file)))))))))))) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutVen33(withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutCostAsSaved(withoutVendorLinkOff(withoutCostPayer(withoutSharedBefore(withoutSecondConnection(source(file))))))))))))) : source(file);
     actual = withoutPlt55Pr4(file, actual);
     actual = withoutPhotosOver(file, actual);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
@@ -504,6 +504,21 @@ function withoutSharedBefore(text: string) {
 `],
     [" description: brandV3 && state?.before || undefined,", ""],
     [", ...(sharing.description ? { description: sharing.description } : {}) } } : {}),", " } } : {}),"],
+  ] as const) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
+
+// Spec-Change: the vendor's report reads the company's two switches on its own open connection. What is allowed or refused is the same.
+function withoutSecondConnection(text: string) {
+  for (const [from, to] of [
+    ["import { FlowError, mapDbError } from \"./errors\";\n", "import { FlowError } from \"./errors\";\n"],
+    ["/** `held`: the caller's open transaction. A second connection beside it can wait forever; a failed read is reported as `svc` reports it. */\nexport async function orgVendorDispatchPolicy(orgId: string, held?: Client) {\n  const read = (client: Client) =>\n    maybe<", "export async function orgVendorDispatchPolicy(orgId: string) {\n  const row = await svc(null, (client) =>\n    maybe<"],
+    ["         FROM organizations WHERE id = $1`,\n      [orgId],\n    );\n  const row = await (held ? read(held).catch((error) => { throw mapDbError(error); }) : svc(null, read));\n  return {\n    dispatch:", "         FROM organizations WHERE id = $1`,\n      [orgId],\n    ),\n  );\n  return {\n    dispatch:"],
+    ["export async function orgVendorDispatchEnabled(orgId: string, held?: Client) {\n  return (await orgVendorDispatchPolicy(orgId, held)).dispatch;", "export async function orgVendorDispatchEnabled(orgId: string) {\n  return (await orgVendorDispatchPolicy(orgId)).dispatch;"],
+    ["if (await orgVendorDispatchEnabled(job.org_id, client) && await repairApprovalsEnabled(job.org_id, client)) {", "if (await orgVendorDispatchEnabled(job.org_id) && await repairApprovalsEnabled(job.org_id)) {"],
   ] as const) {
     assert.equal(text.split(from).length, 2, from);
     text = text.replace(from, () => to);
