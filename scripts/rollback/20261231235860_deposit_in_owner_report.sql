@@ -30,7 +30,7 @@ DO $undo$
 DECLARE fn regprocedure := 'app.statement_document(uuid,text,uuid,text,uuid)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> '563ae340abc14209d9dd7e8a9f9a7e23' THEN RAISE EXCEPTION 'deposit in owner report: app.statement_document differs from the reviewed text'; END IF;
+  IF md5(body) <> '2486b6fe846817232656acbbe5741ace' THEN RAISE EXCEPTION 'deposit in owner report: app.statement_document differs from the reviewed text'; END IF;
   amended := body;
   amended := replace(amended, $old$    || CASE WHEN l->>'settled' IN ('rent','utility','other') THEN jsonb_build_object('settled',l->>'settled','month',l->>'month') ELSE '{}'::jsonb END
     || CASE WHEN jsonb_typeof(l->'correction')='object'$old$, $new$    || CASE WHEN jsonb_typeof(l->'correction')='object'$new$);
@@ -44,7 +44,7 @@ $new$);
         amount_minor numeric) WHERE x.kind='rent' AND x.collector='company'),0);
 $old$, $new$       AND sum(amount_minor)=(m->>'company_rent_minor')::numeric;
 $new$);
-  IF md5(amended) <> '7053eebeca978009fc941159bf48e5f4' THEN RAISE EXCEPTION 'deposit in owner report: app.statement_document was not changed as reviewed'; END IF;
+  IF md5(amended) <> '3dc4f1c0bb628503562f528fb2e045c3' THEN RAISE EXCEPTION 'deposit in owner report: app.statement_document was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $undo$;
 

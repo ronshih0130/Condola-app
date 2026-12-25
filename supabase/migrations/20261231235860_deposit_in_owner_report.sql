@@ -764,7 +764,7 @@ DO $patch$
 DECLARE fn regprocedure := 'app.statement_document(uuid,text,uuid,text,uuid)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> '7053eebeca978009fc941159bf48e5f4' THEN RAISE EXCEPTION 'deposit in owner report: app.statement_document differs from the reviewed text'; END IF;
+  IF md5(body) <> '3dc4f1c0bb628503562f528fb2e045c3' THEN RAISE EXCEPTION 'deposit in owner report: app.statement_document differs from the reviewed text'; END IF;
   amended := body;
   amended := replace(amended, $old$       AND sum(amount_minor)=(m->>'company_rent_minor')::numeric;
 $old$, $new$       -- MGT-236: rent from a move-out settlement isn't a payment of the tenant. It stands in the report, not in this list.
@@ -778,7 +778,7 @@ $old$, $new$  RETURN result || jsonb_build_object('lines',visible_lines) || CASE
 $new$);
   amended := replace(amended, $old$    || CASE WHEN jsonb_typeof(l->'correction')='object'$old$, $new$    || CASE WHEN l->>'settled' IN ('rent','utility','other') THEN jsonb_build_object('settled',l->>'settled','month',l->>'month') ELSE '{}'::jsonb END
     || CASE WHEN jsonb_typeof(l->'correction')='object'$new$);
-  IF md5(amended) <> '563ae340abc14209d9dd7e8a9f9a7e23' THEN RAISE EXCEPTION 'deposit in owner report: app.statement_document was not changed as reviewed'; END IF;
+  IF md5(amended) <> '2486b6fe846817232656acbbe5741ace' THEN RAISE EXCEPTION 'deposit in owner report: app.statement_document was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 
