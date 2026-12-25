@@ -19,7 +19,7 @@ import { latePaymentOwnerSql, ownedInMonthSql, paymentMonthDaySql } from "./paym
 import type { Session } from "./types";
 import { REPORTED_COST_WAITS_SQL } from "./vendor-repair-rules";
 
-type Total = { currency: string; billed: string; confirmed: string; open: string; issues: string[] };
+type Total = { currency: string; billed: string; confirmed: string; /** MGT-157-AC9: taken from the deposit, not received. */ deducted?: string; open: string; issues: string[] };
 // null is missing authority. An optional source can pass only on a known
 // disabled flag or a successful read with no work outstanding.
 type FeatureCheck = number | "off" | "retry" | null;
@@ -47,8 +47,10 @@ export type CloseChecks = {
 };
 
 export function reconciles(t: Total) {
-  return t.issues.length === 0 && BigInt(t.billed) - BigInt(t.confirmed) === BigInt(t.open);
+  return t.issues.length === 0 && unexplained(t) === BigInt(0);
 }
+/** Billed − received − taken from the deposit = open. */
+export const unexplained = (t: Total) => BigInt(t.billed) - BigInt(t.confirmed) - BigInt(t.deducted ?? 0) - BigInt(t.open);
 
 export function closeStatus(checks: CloseChecks) {
   const problems = checks.reportProblems ?? [];
@@ -158,17 +160,18 @@ SELECT CASE WHEN bool_or(id IS NOT NULL AND unavailable) THEN NULL
 // Step by step, like the money page (b3-money-month.ts): the month's bills, then each bill's shares, then each share's payment by its key.
 // OFFSET 0 keeps the planner from merging the steps. Merged and without statistics, it read every payment of the company once per bill.
 // The payments stand beside the bill, not in a step of their own: joined by the bill's id, that step was done again for every bill.
-// Something else that settles a part of a bill, like a deposit, belongs beside the payments in the same way: one LATERAL subquery for this bill,
-// ended by OFFSET 0, whose sum is added to `confirmed` wherever that is used. paid_minor has to hold the part too, or the bill is an issue.
+// What a settlement took from the deposit is a column of the bill itself: it comes with the bill and stays apart from `confirmed` and paid_minor.
+// balance_minor already has it taken off, so a part that is too small or too large makes the bill an issue.
 const TOTALS = `WITH selected AS (
-  SELECT i.id,i.invoice_number,i.lease_id,i.currency,i.status,i.total_minor,i.paid_minor,i.balance_minor
+  SELECT i.id,i.invoice_number,i.lease_id,i.currency,i.status,i.total_minor,i.paid_minor,i.deposit_settled_minor AS settled,i.balance_minor
     FROM public.invoices i
    WHERE i.org_id=$1 AND i.period_start >= $2::date AND i.period_start < $2::date + interval '1 month'
 ), bills AS (
   SELECT * FROM selected WHERE status IN ('open','partially_paid','paid') OR $3::boolean AND status='written_off'
 ), reviewed AS (
   -- MGT-157-AC15, $3 lease_end_invoices: of a written-off bill, what was received before stays in its month, as billed and as confirmed.
-  SELECT i.currency, CASE WHEN i.status='written_off' THEN a.confirmed ELSE i.total_minor END AS billed, coalesce(a.confirmed,0) AS confirmed,
+  -- MGT-157-AC9: what a sent settlement took from the deposit is neither open nor received.
+  SELECT i.currency, CASE WHEN i.status='written_off' THEN coalesce(a.confirmed,0)+i.settled ELSE i.total_minor END AS billed, coalesce(a.confirmed,0) AS confirmed, i.settled,
        CASE WHEN i.status IN ('open','partially_paid') THEN i.balance_minor ELSE 0 END AS outstanding,
        CASE WHEN i.status<>'written_off' AND (a.invalid
          OR i.paid_minor<>coalesce(a.confirmed,0) OR i.balance_minor<0
@@ -182,13 +185,13 @@ const TOTALS = `WITH selected AS (
       JOIN LATERAL (SELECT x.org_id,x.status,x.currency,x.lease_id FROM public.payments x WHERE x.id=pa.payment_id OFFSET 0) p
         ON p.org_id=$1 AND p.status='confirmed'
   ) a ON true
-  WHERE i.status<>'written_off' OR a.confirmed>0
+  WHERE i.status<>'written_off' OR a.confirmed>0 OR i.settled>0
   UNION ALL
   -- Drafts require review. B-124 written_off and void are terminal: neither holds up a close.
-  SELECT currency,0,0,0,invoice_number FROM selected
+  SELECT currency,0,0,0,0,invoice_number FROM selected
    WHERE status = 'draft'
 )
-SELECT currency::text, sum(billed)::text AS billed, sum(confirmed)::text AS confirmed,
+SELECT currency::text, sum(billed)::text AS billed, sum(confirmed)::text AS confirmed, sum(settled)::text AS deducted,
        sum(outstanding)::text AS open,
        coalesce(array_agg(issue ORDER BY issue) FILTER (WHERE issue IS NOT NULL), '{}'::text[]) AS issues
   FROM reviewed GROUP BY currency ORDER BY currency`;
@@ -275,7 +278,8 @@ async function checksOn(client: Client, s: Session, month: string, leaseEnd = fa
       checks.undelivered = row?.undelivered ?? 0;
       return reports.missing;
     });
-    checks.totals = (await client.query<Total>(TOTALS, [...period, leaseEnd])).rows;
+    // Named only where something was taken from a deposit: every other month reads, and is kept, as before.
+    checks.totals = (await client.query<Total>(TOTALS, [...period, leaseEnd])).rows.map(({ deducted, ...total }) => BigInt(deducted ?? 0) ? { ...total, deducted } : total);
   }
   return checks;
 }

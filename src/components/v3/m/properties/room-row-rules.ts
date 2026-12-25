@@ -50,7 +50,7 @@ export function mgt172RoomPerson(row: Pick<Mgt172Room, "invite" | "personName" |
 
 /** MGT-172 rent-roll colours: 已繳 ok, 已回報・待確認 warn, 逾期未繳 danger, 未到期 and 待繳 info. */
 export function mgt172RentTone(status: NonNullable<Mgt172Room["rent"]>["status"] | undefined) {
-  return !status || status === "stopped" ? undefined : status === "paid" ? "ok" : status === "reported" ? "warn" : status === "overdue" ? "danger" : "info";
+  return !status || status === "stopped" || status === "settled" ? undefined : status === "paid" ? "ok" : status === "reported" ? "warn" : status === "overdue" ? "danger" : "info";
 }
 /** The colour of the row's month: 「已退租・待收 {amount}」 has its own. */
 export const mgt172RowTone = (row: Pick<Mgt172Room, "owed" | "rent">) => row.owed && !row.owed.reported ? "owed" : mgt172RentTone(roomRentWord(row));

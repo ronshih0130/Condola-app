@@ -121,7 +121,7 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
             <p className="b" data-testid="tenant-bill">{t("i_pay_total")} {moneyLabel(money.dueMinor, money.currency, session.locale)}</p>
             {tenantPayeeVisible(money.lease.status, billEmpty, payeeLines) && <TenantPayee session={session} leaseId={lease.lease_id} />}
             {money.dueMinor <= 0 ? (
-              <div className="alert ok" data-testid="pay-status">{t("i_pay_settled")}</div>
+              <div className={money.depositSettled ? "alert" : "alert ok"} data-testid="pay-status">{money.depositSettled ? tenantPaymentHistoryCopy(session.locale).nonpayable : t("i_pay_settled")}</div>
             ) : (
               <PayDialog
                 leaseId={lease.lease_id}
