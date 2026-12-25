@@ -256,6 +256,7 @@ function page(scenario: Scenario, calls: string[]) {
     [`${S}db`]: { tx: async () => false },
     [`${S}b076-record-history`]: { leaseRecordHistory: async () => ({ state: "off" }), recordHistoryEnabledForOrg: async () => false },
     [`${S}b073-audit`]: { presentAuditV3: stub("audit") },
+    "./move-out-form": { MoveOutForm: ({ settlementOn }: { settlementOn: boolean }) => <aside data-testid="move-out-form" data-settlement={settlementOn} /> },
     "../invite-card": { InviteCardV3: () => <aside data-testid="invite-card" /> },
     "./esign-panel": { EsignPanelV3: () => <aside data-testid="esign-card" /> },
     "./esign-model": { signingLead: () => scenario.lead ?? "" },
@@ -325,6 +326,15 @@ test("MGT-172-AC8 / walk finding W8: after creating with online signing off, the
   for (const html of [await run("joined", false), await run("none", true)]) {
     assert.match(html, /data-testid="lease-created">租約已建立。<\/div>/);
     assert.doesNotMatch(html, /簽署連結|data-banner/);
+  }
+});
+
+test("MGT-170-AC8: 「登記搬離日」 is told whether 退租結算 is on, by the same answer that shows its tab", async () => {
+  for (const r3mo of [true, false]) {
+    const html = await prerender(await page({ read: ready("admin", undefined, { moveOut: { act: true, form: { version: "v1" } } } as Partial<Mgt180Lease>), r3mo }, [])
+      .mgt180LeasePage({ session: staff("admin"), id: LEASE, query: { edit: "moveout" } }));
+    assert.match(html, new RegExp(`data-testid="move-out-form" data-settlement="${r3mo}"`));
+    assert.equal(/data-tab="settlement"/.test(html), r3mo);
   }
 });
 
