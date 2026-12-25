@@ -31,6 +31,7 @@ import { assertPaidOn } from "./paid-date";
 import { latePaymentOwnerSql, paymentMonthDaySql, paymentReportMonthSql, placeLateCost, reportStartSql } from "./payment-report-month";
 import { maybe, many, one, svc, tx } from "./db";
 import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
+import { leaseLastDaySql } from "./lease-last-day";
 import { lockFreshLeaseTarget } from "./lease-target";
 import { validateWizardSigning, WIZARD_TENANT } from "./esign/send-preflight";
 import { holdWizardNotices3 } from "./esign/wizard-mail";
@@ -1054,11 +1055,11 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
     const override = leaseDepositOverride(depositPolicy, depositMonths, input.depositReason ?? "", session.userId, toMinor(rentMajor));
     const clash = await maybe<{ start_date: string; end_date: string }>(
       client,
-      `SELECT l.start_date::text AS start_date, coalesce(l.end_date, l.start_date)::text AS end_date
+      `SELECT l.start_date::text AS start_date, coalesce(${leaseLastDaySql("l")}, l.start_date)::text AS end_date
          FROM leases l
         WHERE l.org_id = $1
           AND l.status IN ('pending_signature','active')
-          AND daterange(l.start_date, CASE WHEN $7::boolean THEN l.end_date ELSE coalesce(l.end_date,l.start_date) END, '[]') && daterange($2::date, $3::date, '[]')
+          AND daterange(l.start_date, CASE WHEN $7::boolean THEN ${leaseLastDaySql("l")} ELSE coalesce(${leaseLastDaySql("l")}, l.start_date) END, '[]') && daterange($2::date, $3::date, '[]')
           AND (
             ($4 = 'room' AND (l.target_room_id = $5::uuid OR l.target_unit_id = $6::uuid))
             OR ($4 = 'whole_unit' AND (l.target_unit_id = $5::uuid OR (l.unit_id = $6::uuid AND l.target_room_id IS NOT NULL)))

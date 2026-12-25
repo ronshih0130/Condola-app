@@ -20,7 +20,7 @@ import type { Mgt172Rooms } from "./room-rows";
 import { missingPropertyItems, propertySummary, propertyUrgency, type RoomUrgency } from "./overview-rules";
 
 
-import { UrgentLine } from "./urgent-line";
+import { MoneyUnreadLine, UrgentLine } from "./urgent-line";
 import { sharedMeterCopy } from "../../../../i18n/lanes/brand-v3-shared-meter";
 
 export function PropertyOverview({data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,payeeMissing=false,payeeAgain=false,rooms,repairHistoryAllowed,advancedMeter=false,electricity}:{
@@ -71,6 +71,7 @@ export function PropertyOverview({data,locale,id,legacy,query,auditHistory,setti
       <p className="num v3-property-summary">{occupancy}{sentenceEnd}{summary.counts.length>0 && month && <>
         {locale==="en"?" ":""}{prefix}{summary.counts.map(({status,count},i)=><React.Fragment key={status}>{i>0 && (locale==="zh-TW"?"，":", ")}<span className="v3-property-rent-count">{m[status]}{countSuffix.replace("{k}",String(count))}</span></React.Fragment>)}{sentenceEnd}
       </>}</p>
+      {roomRows?.moneyUnread && <MoneyUnreadLine locale={locale}/>}
       {urgency && <UrgentLine item={urgency} month={month} locale={locale}/>}
     </header>
     {query.created==="1" && <p className="alert ok" data-testid="property-created">{t("i_created_prop")}</p>}
