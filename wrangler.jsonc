@@ -106,7 +106,10 @@
         "B137_LINE_PUSH_ENABLED": "false",
         "STAGING_AUTODEPLOY": "false",
         "MAIL_PROVIDER": "cloudflare",
-        "ESIGN_V3_MAIL_ENABLED": "false",
+        "ESIGN_ENABLED": "true",
+        "ESIGN_V3_MAIL_ENABLED": "true",
+        "PAPER_CONTRACT_V3_ENABLED": "true",
+        "MOVE_OUT_NOTICE_ENABLED": "true",
         "ESIGN_DISPOSAL_MODE": "off"
       },
       "send_email": [{ "name": "EMAIL", "remote": true }],
@@ -120,7 +123,8 @@
           "ID_DOC_ENCRYPTION_KEY",
           "ID_DOC_HMAC_KEY",
           "ID_DOC_SIGNING_SECRET",
-          "CRON_SECRET"
+          "CRON_SECRET",
+          "ESIGN_EMAIL_SECRET"
         ]
       },
       "services": [
