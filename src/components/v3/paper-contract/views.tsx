@@ -88,7 +88,7 @@ export const PaperLimits = ({ locale }: { locale: Locale }) => <p>{paperFileCopy
  * MGT-158-AC13a: the chosen files as they will be stored, with one sentence under them. A refused file says so in its row.
  * Where trying again can't help, that row only offers 「移除」.
  */
-export function PaperUploads<T extends { id: string; file: File; refused?: PaperFailure }>({ items, over, locale, disabled, onRemove, onRetake }: {
+export function PaperUploads<T extends { id: string; file: File; refused?: PaperFailure; held?: boolean }>({ items, over, locale, disabled, onRemove, onRetake }: {
   items: readonly T[]; over: boolean; locale: Locale; disabled: boolean; onRemove: (item: T) => void; onRetake: (item: T, file: File) => void;
 }) {
   if (!items.length) return null;
@@ -97,12 +97,13 @@ export function PaperUploads<T extends { id: string; file: File; refused?: Paper
     {items.map(item => {
       const about = <span><b>{item.file.name}</b><small>{megabytes(item.file.size)} MB</small>{item.refused && <small role="alert">{isFinal(item.refused) ? words.refused : c.failed}</small>}</span>;
       const remove = <button type="button" className="btn txt" disabled={disabled} onClick={() => onRemove(item)}>{c.remove}</button>;
-      return item.file.type.startsWith("image/")
+      // A held photo still has its original size, and there can be many, so no picture is opened for it.
+      return item.file.type.startsWith("image/") && !item.held
         ? <PaperPhoto key={item.id} file={item.file} words={{ enlarge: words.enlargeFile.replace("{file}", item.file.name), retake: words.retake, close: c.close }} about={about} remove={remove} disabled={disabled} onRetake={isFinal(item.refused) ? undefined : file => onRetake(item, file)} />
-        : <div className="v3-paper-row" key={item.id}><span className="v3-paper-thumb" aria-hidden="true">{c.pdf}</span>{about}<span className="v3-paper-row-actions">{remove}</span></div>;
+        : <div className="v3-paper-row" key={item.id}><span className="v3-paper-thumb" aria-hidden="true">{item.file.type === "application/pdf" && c.pdf}</span>{about}<span className="v3-paper-row-actions">{remove}</span></div>;
     })}
-    {over ? <p role="alert">{words.tooLarge.replace("{n}", megabytes(totalBytes(items.map(item => item.file))))}</p>
-      : items.some(item => item.file.type.startsWith("image/")) && <p>{words.enlarge}</p>}
+    {over ? <p role="alert">{words.tooLarge.replace("{n}", megabytes(totalBytes(items.filter(item => !item.held).map(item => item.file))))}</p>
+      : items.some(item => item.file.type.startsWith("image/") && !item.held) && <p>{words.enlarge}</p>}
   </div>;
 }
 export function PaperUploadError({ reason, locale }: { reason: PaperFailure | "save" | "read"; locale: Locale }) {

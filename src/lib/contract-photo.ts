@@ -8,8 +8,11 @@ export const CONTRACT_PHOTO_LONG_EDGE = 2000;
  * by page always fits. Safari's files are about twice as large as Chrome's at the same quality. 0.5 is still clear at 8 point.
  */
 export const CONTRACT_PHOTO_AIM = (10 * 1024 * 1024) / 20;
-/** A longer picture, such as a screenshot of a whole page, would get too narrow to read at 2,000 pixels. It stays as it is. */
-const LONGEST_SHAPE = 3;
+/**
+ * A longer picture would get too narrow to read at 2,000 pixels, so it stays as it is: two A4 pages that a scan app joined
+ * (2.8 times as long as wide), or a screenshot of a whole page. A phone's ordinary screenshot (2.2) is made smaller.
+ */
+const LONGEST_SHAPE = 2.5;
 /** What the server stores. Anything else, an iPhone's HEIC, has to become a JPEG. */
 const STORED = ["image/jpeg", "image/png", "image/webp"];
 const QUALITIES = [0.8, 0.7, 0.6, 0.5];

@@ -21,7 +21,7 @@ const source = `
 const stubs: Plugin = { name: "stubs", setup(build) {
   build.onResolve({ filter: /^next\/navigation$|esign\/actions-v3$|leases\/esign-card$|\/heic-browser$/ }, args => ({ path: args.path, namespace: "stub" }));
   build.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ contents: args.path === "next/navigation" ? "export const useRouter = () => ({ refresh() { window.refreshed = true; } });"
-    : args.path.endsWith("heic-browser") ? "export const heicFileToJpeg = async file => { if (!window.converted) throw Error('no'); return new File([window.converted], file.name, { type: 'image/jpeg' }); };"
+    : args.path.endsWith("heic-browser") ? "export const heicFileToJpeg = async file => { if (!window.converted) throw Error('no'); return new File([window.converted], file.name.replace(/\\.[^.]+$/, '.jpg'), { type: 'image/jpeg' }); };"
     : args.path.endsWith("actions-v3") ? "export const actionEsignStep3 = async () => { throw Error('unexpected'); };"
     : "export const EsignCardV3 = () => null, importedSigningShown = () => false;" }));
 } };
@@ -183,7 +183,7 @@ test("MGT-158-AC13a more than 10 MB in all: nothing is sent, every file stays, a
   assert.equal(sent.length, 2);
 });
 
-test("MGT-158-AC13a a photo that can't be made smaller goes up as it is, without a sentence; one that is no picture we store is refused", { timeout: 120_000 }, async t => {
+test("MGT-158-AC13a a photo that can't be made smaller goes up as it is, without a sentence; one that is no picture we store stays in the list", { timeout: 120_000 }, async t => {
   if (await skip(t)) return;
   const { page, sent } = await open(t);
   const broken = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(3000, 7)]);
@@ -192,8 +192,8 @@ test("MGT-158-AC13a a photo that can't be made smaller goes up as it is, without
   assert.ok(sent[0].body!.equals(broken)); assert.equal(sent[0].name, "壞.jpg");
   assert.deepEqual(await alerts(page), []);
   const heic: Picked = { name: "IMG_1.HEIC", mimeType: "image/heic", buffer: Buffer.concat([Buffer.from([0, 0, 0, 32]), Buffer.from("ftypheic"), Buffer.alloc(300)]) };
-  await pick(page, [heic]); await page.getByRole("alert").waitFor(); await idle(page);
-  assert.deepEqual(await alerts(page), [LIMITS]); assert.equal(await rows(page).count(), 1);
+  await pick(page, [heic]); await page.getByText(CHOOSE_ANOTHER).waitFor(); await idle(page);
+  assert.deepEqual(await alerts(page), [CHOOSE_ANOTHER, LIMITS]); assert.equal(await rows(page).count(), 2);
   await page.evaluate(`fetch("data:image/jpeg;base64,${(await picture(page, 3000, 2000)).toString("base64")}").then(r => r.blob()).then(b => { window.converted = b; })`);
   await page.waitForFunction("window.converted");
   await pick(page, [heic]); await gone(page, sent, 2);
@@ -211,10 +211,19 @@ test("MGT-158-AC13a a very long picture and a small photo go up as they are, and
   assert.ok(sent[0].body!.equals(long), "still 1080 x 8000");
   const { width, height } = await look(page, sent[1].body!); assert.deepEqual([width, height], [900, 2000]);
   assert.ok(sent[2].body!.equals(small), "under 2,000 pixels and 512 KB nothing is written anew");
+  // Two A4 pages that a scan app joined: at 2,000 pixels each page would be only 1,000 high.
+  const joined = await picture(page, 1654, 4678);
+  await pick(page, [jpg("兩頁.jpg", joined)]); await gone(page, sent, 4);
+  assert.ok(sent[3].body!.equals(joined));
+  // Chromium can't open a HEIC, so the converter makes a JPEG of it. That stays in full size when it's long.
+  await page.evaluate(`fetch("data:image/jpeg;base64,${long.toString("base64")}").then(r => r.blob()).then(b => { window.converted = b; })`);
+  await page.waitForFunction("window.converted");
+  await pick(page, [{ name: "長圖.HEIC", mimeType: "image/heic", buffer: Buffer.concat([Buffer.from([0, 0, 0, 32]), Buffer.from("ftypheic"), Buffer.alloc(300)]) }]); await gone(page, sent, 5);
+  assert.deepEqual([sent[4].name, sent[4].type], ["長圖.jpg", "image/jpeg"]); assert.ok(sent[4].body!.equals(long));
   await page.evaluate(() => { HTMLImageElement.prototype.decode = () => Promise.reject(new Error("no")); });
   const large = await picture(page, 3000, 2000);
-  await pick(page, [jpg("大照片.jpg", large)]); await gone(page, sent, 4);
-  assert.ok(sent[3].body!.equals(large)); assert.deepEqual(await alerts(page), []);
+  await pick(page, [jpg("大照片.jpg", large)]); await gone(page, sent, 6);
+  assert.ok(sent[5].body!.equals(large)); assert.deepEqual(await alerts(page), []);
 });
 
 const refuse = (route: Route, reason: string) => route.fulfill({ status: 409, json: { ok: false, reason } });
@@ -291,6 +300,53 @@ test("MGT-158-AC13a a photo that the server can't read only offers 「移除」,
   assert.deepEqual(await names(page), ["第 2 頁.jpg"]); assert.deepEqual(await alerts(page), []);
   assert.deepEqual(sent.map(one => [one.op, one.name]), [["put", "第 1 頁.jpg"], ["put", "第 2 頁.jpg"]]);
   assert.ok(await submit(page).isEnabled());
+});
+
+test("MGT-158-AC13a pages 6 to 10 are added and one can't be stored: the others are sent, and 「上傳」 waits until that one is removed", { timeout: 120_000 }, async t => {
+  if (await skip(t)) return;
+  const { page, sent, state } = await open(t), first = [1, 2, 3, 4, 5].map(n => pdf(`第 ${n} 頁.pdf`, 1000 + n));
+  await page.locator('input[type="date"]').fill("2026-12-22");
+  await pick(page, first); await gone(page, sent, 5);
+  const added = [6, 7, 8, 9, 10].map(n => pdf(`第 ${n} 頁.pdf`, 1000 + n));
+  added[1] = { name: "第 7 頁.txt", mimeType: "text/plain", buffer: Buffer.from("7") };
+  const all = [...first, ...added].map(file => file.name), good = all.filter(name => !name.endsWith(".txt"));
+  state.answer = (route, one) => one.name === "第 9 頁.pdf" ? refuse(route, "busy") : undefined;
+  await pick(page, added); await gone(page, sent, 8);
+  assert.deepEqual(await names(page), all);
+  assert.deepEqual(await alerts(page), [CHOOSE_ANOTHER, NOT_SAVED, LIMITS]); assert.ok(await submit(page).isDisabled());
+  state.answer = () => undefined;
+  await retry(page).click(); await gone(page, sent, 10);
+  assert.deepEqual(await names(page), all); assert.deepEqual(await alerts(page), [CHOOSE_ANOTHER, LIMITS]);
+  assert.equal(await rows(page).nth(6).getByRole("alert").count(), 1);
+  assert.ok(await submit(page).isDisabled(), "nine of ten pages aren't the contract"); assert.equal(await retry(page).count(), 0);
+  await rows(page).nth(6).getByRole("button", { name: "移除" }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".v3-paper-row").length === 9); await idle(page);
+  assert.equal(sent.length, 10, "the unusable file never travelled");
+  await submit(page).click(); await page.waitForFunction("window.refreshed");
+  const last = new Map(sent.filter(one => one.op === "put").map(one => [one.name, `staged-${one.id}`]));
+  assert.deepEqual(sent.at(-1)!.ids, good.map(name => last.get(name)));
+});
+
+test("MGT-158-AC13a 18 files and then 5 more: two are taken, three are refused at once, and 「上傳」 waits until those are removed", { timeout: 120_000 }, async t => {
+  if (await skip(t)) return;
+  const { page, sent } = await open(t), files = Array.from({ length: 23 }, (_, i) => pdf(`第 ${i + 1} 頁.pdf`, 1000 + i));
+  // Larger than everything together may be: it isn't made smaller, and doesn't keep the two from going.
+  files[21] = jpg("第 22 頁.jpg", Buffer.alloc(11 * 1024 * 1024));
+  const all = files.map(file => file.name);
+  await page.locator('input[type="date"]').fill("2026-12-22");
+  await pick(page, files.slice(0, 18)); await gone(page, sent, 18);
+  await pick(page, files.slice(18)); await gone(page, sent, 20);
+  assert.deepEqual(await names(page), all);
+  assert.equal(await rows(page).nth(21).locator("small").first().textContent(), "11.0 MB");
+  for (let left = 3; left > 0; left--) {
+    assert.deepEqual(await alerts(page), [...Array.from({ length: left }, () => CHOOSE_ANOTHER), LIMITS]);
+    assert.ok(await submit(page).isDisabled()); assert.equal(await retry(page).count(), 0);
+    await rows(page).nth(20).getByRole("button", { name: "移除" }).click();
+    await page.waitForFunction(count => document.querySelectorAll(".v3-paper-row").length === count, 19 + left); await idle(page);
+  }
+  assert.deepEqual(await alerts(page), []); assert.equal(sent.length, 20, "the three never travelled");
+  await submit(page).click(); await page.waitForFunction("window.refreshed");
+  assert.deepEqual(sent.at(-1)!.ids, sent.slice(0, 20).map(one => `staged-${one.id}`));
 });
 
 test("MGT-158-AC13a 「重拍」 after an uncertain upload never loses the page", { timeout: 120_000 }, async t => {

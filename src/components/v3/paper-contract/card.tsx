@@ -13,8 +13,9 @@ import { canPrepare, forget, isFinal, MAX_FILES, MAX_TOTAL_BYTES, paperPost, pre
 /**
  * `file` is what will be stored: a photo is already smaller here. `sent` is true once the server may have it. `refused`: why
  * the server said no. Such a file stays in the list, so a contract is never recorded without a page that was chosen.
+ * `held`: the same, but this page said no, because the file can't be stored or is beyond the 20. It is never sent.
  */
-type Upload = { id: string; file: File; requestId: string; sent?: boolean; refused?: PaperFailure; stagedId?: string };
+type Upload = { id: string; file: File; requestId: string; sent?: boolean; refused?: PaperFailure; held?: boolean; stagedId?: string };
 /** The server answers these before it looks whether an earlier, uncertain upload has arrived. */
 const UNKNOWN: readonly PaperFailure[] = ["busy", "failed", "disabled", "forbidden"];
 export type PaperCardProps = {
@@ -38,8 +39,9 @@ export function PaperCard(props: PaperCardProps) {
   const [history, setHistory] = useState<PaperVoidHistory["items"]>([]);
   const recordId = useRef<string | null>(null), voidId = useRef<string | null>(null);
   const blocked = !!online && !onlineVoided;
-  const over = totalBytes(uploads.map(item => item.file)) > MAX_TOTAL_BYTES;
-  const next = uploads.find(item => !item.stagedId); // 「再試一次」 starts with this one.
+  const tooLarge = (items: Upload[]) => totalBytes(items.filter(item => !item.held).map(item => item.file)) > MAX_TOTAL_BYTES;
+  const over = tooLarge(uploads), held = uploads.some(item => item.held);
+  const next = uploads.find(item => !item.stagedId && !item.held); // 「再試一次」 starts with this one.
   const canSwitch = canUpload || (role === "admin" && online?.halted && online.canVoid);
   function begin() { if (lock.current) return false; lock.current = true; setBusy(true); setError(""); return true; }
   function end() { lock.current = false; setBusy(false); }
@@ -52,15 +54,15 @@ export function PaperCard(props: PaperCardProps) {
     if (online?.halted && !onlineVoided && role === "admin" && online.canVoid) { startVoid(true); return; }
     setError(""); uploadDialog.current?.showModal();
   }
-  /** Sends what is not on the server yet, one file at a time. Over 10 MB in all, nothing goes. The caller holds the lock. */
+  /** Sends what is not on the server yet and not held, one file at a time. Over 10 MB in all, nothing goes. The caller holds the lock. */
   async function send(items: Upload[]) {
-    if (totalBytes(items.map(item => item.file)) > MAX_TOTAL_BYTES) return;
+    if (tooLarge(items)) return;
     // Files that an earlier page left behind count towards the 20, so they go first.
     for (const stagedId of waiting(leaseId)) {
       if (!items.some(item => item.stagedId === stagedId)) await unstage(stagedId);
     }
     for (const item of items) {
-      if (item.stagedId) continue;
+      if (item.stagedId || item.held) continue;
       const again = item.sent;
       item.sent = true; item.refused = undefined;
       setUploads([...items]);
@@ -91,13 +93,14 @@ export function PaperCard(props: PaperCardProps) {
     const chosen = Array.from(files ?? []);
     if (!chosen.length || recordId.current || !begin()) return;
     try {
-      if (uploads.length + chosen.length > MAX_FILES || !canPrepare(chosen)) { setError("limit"); return; }
       let items = uploads;
-      for (const file of chosen) {
-        items = [...items, { id: crypto.randomUUID(), file: await prepareFile(file), requestId: crypto.randomUUID() }];
+      for (const original of chosen) {
+        const fits = items.filter(item => !item.held).length < MAX_FILES;
+        const file = fits && canPrepare([original]) ? await prepareFile(original) : original;
+        const refused: PaperFailure | undefined = !fits ? "limit" : validFiles([file]) ? undefined : "invalid";
+        items = [...items, { id: crypto.randomUUID(), file, requestId: crypto.randomUUID(), refused, held: !!refused }];
         setUploads(items);
       }
-      if (!validFiles(items.map(item => item.file))) { setUploads(uploads); setError("limit"); return; }
       await send(items);
     } catch { setError("save"); } finally { end(); }
   }
@@ -178,7 +181,7 @@ export function PaperCard(props: PaperCardProps) {
         <PaperUploads items={uploads} over={over} locale={props.dates.locale} disabled={busy || !!recordId.current} onRemove={item => void remove(item)} onRetake={(item, file) => void retake(item, file)} />
         <label className="v3-paper-field"><span>{c.date}</span><input type="date" required max={today} value={signedOn} disabled={busy || !!recordId.current} onChange={e => setSignedOn(e.target.value)} /><small>{c.dateHint}</small></label>
         <p>{c.visibility}</p>
-        {error && <PaperUploadError reason={error} locale={props.dates.locale} />}
+        {(error || held) && <PaperUploadError reason={error || "limit"} locale={props.dates.locale} />}
         {!busy && !over && next && !isFinal(next.refused) && <button className="btn txt" type="button" onClick={() => void stage(uploads)}>{c.retry}</button>}
         <div className="v3-paper-actions"><button type="button" className="btn txt" disabled={busy} onClick={() => uploadDialog.current?.close()}>{c.cancel}</button>
           <button type="submit" className="btn pri" disabled={busy || !signedOn || signedOn > today || !uploads.length || uploads.some(x => !x.stagedId)}>{c.upload}</button></div>
