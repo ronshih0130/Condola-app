@@ -176,13 +176,14 @@ before(async () => {
 after(() => stop());
 
 const PHONE = { width: 390, height: 844 };
-async function open(browser: Browser, name: string, pages: number, options: { party?: string; viewport?: { width: number; height: number }; scale?: number; clock?: boolean } = {}) {
+async function open(browser: Browser, name: string, pages: number, options: { party?: string; viewport?: { width: number; height: number }; scale?: number; clock?: boolean; script?: string } = {}) {
   const context = await browser.newContext({ viewport: options.viewport ?? PHONE, deviceScaleFactor: options.scale ?? 3, locale: "zh-TW", timezoneId: "Asia/Taipei" });
   const page = await context.newPage(), errors: string[] = [], outside: string[] = [];
   page.setDefaultTimeout(20_000);
   page.on("pageerror", error => errors.push(error.message));
   page.on("request", request => { if (!request.url().startsWith(origin) && !/^(blob|data):/.test(request.url())) outside.push(request.url()); });
   if (options.clock) await page.clock.install();
+  if (options.script) await page.addInitScript(options.script);
   await page.goto(`${origin}/sign?case=${name}&pages=${pages}&party=${options.party ?? "t"}`);
   const next = page.getByRole("button", { name: NEXT }), region = page.locator(REGION);
   return { page, next, region, errors, outside, close: () => context.close(),
@@ -408,6 +409,25 @@ for (const kind of ["chromium", "webkit"] as const) test(`reading a contract, ${
     await page.getByRole("button", { name: "放大" }).click(); await page.getByRole("alert").waitFor();
     assert.equal(await next.isDisabled(), true); assert.equal(await region.isVisible(), true, "the pages stay");
     await close();
+  });
+
+  await t.test("trying again after a failed redraw starts from nothing: the button opens only when the end is reached again", async () => {
+    // Between the click and the clean-up the browser may still call the watcher of the earlier attempt while the box is empty. That moment
+    // is short, so the test calls every such watcher itself as soon as the pages are gone.
+    const script = `{ const Real = ResizeObserver, earlier = []; let armed = false;
+      window.ResizeObserver = class extends Real { constructor(call) { super(call); if (!armed) earlier.push(call); } };
+      window.arm = () => { armed = true; window.called = 0; new MutationObserver(() => { if (!document.querySelector('${REGION} [role="img"]')) for (const call of earlier) { call([]); window.called++; } }).observe(document.body, { childList: true, subtree: true }); }; }`;
+    const { page, next, toEnd, errors, close } = await open(browser, "good", 2, { script });
+    await allDrawn(page); await page.waitForTimeout(300); assert.equal(await next.isDisabled(), true, "all drawn, the end not reached");
+    await page.evaluate(() => { const real = CanvasRenderingContext2D.prototype.getImageData, w = window as unknown as { mend: () => void };
+      w.mend = () => { CanvasRenderingContext2D.prototype.getImageData = real; }; CanvasRenderingContext2D.prototype.getImageData = function () { throw new Error("gone"); } as never; });
+    await page.getByRole("button", { name: "放大" }).click(); await page.getByRole("alert").waitFor();
+    await page.evaluate(() => { const w = window as unknown as { mend: () => void; arm: () => void }; w.mend(); w.arm(); });
+    await page.getByRole("button", { name: "再試一次" }).click(); await page.getByRole("alert").waitFor({ state: "detached" });
+    await page.waitForFunction(region => document.querySelectorAll(`${region} canvas`).length === 2, REGION); await allDrawn(page); await page.waitForTimeout(500);
+    assert.ok(await page.evaluate(() => (window as unknown as { called: number }).called) > 0, "the earlier watchers were called on the empty box");
+    assert.equal(await next.isDisabled(), true, "the end has not been reached since");
+    await toEnd(); await page.waitForTimeout(300); assert.equal(await next.isDisabled(), false); assert.deepEqual(errors, []); await close();
   });
 
   await t.test("when pdf.js or its worker does not arrive there is a message, and trying again helps", async () => {

@@ -8,23 +8,30 @@ import { browserCannotDraw, fetchFile, openPageDrawer, release, startWait, type 
 
 const SIZES = [1, 1.5, 2, 3], A4 = 297 / 210;
 
-/** We draw each page ourselves: a browser without a PDF viewer shows nothing in a frame, and may still say it has loaded.
- * A page counts once all of it has been drawn. Pictures of pages far from view are dropped and drawn again on the way back.
- * Whatever does not answer, a file or the drawing, ends in the message after a minute without progress.
- */
-export function EsignReview({ caseId, versionId, pages, locale, tooOld, presentation, onReview }: {
+type Contract = {
   caseId: string; versionId: string; pages: number; locale: "zh-TW" | "en";
   /** Said instead of the error when this browser cannot draw any contract: trying again would not help. */
   tooOld: string;
   presentation?: { label: string; read: string; next: string; buttonClassName: string; toolClassName: string; page: (n: number) => string; loadError: string; retry: string; download: ReactNode };
   onReview?: (form: FormData) => Promise<void>;
-}) {
+};
+
+/** Each attempt is a new component: nothing left over from an earlier one can say that pages were drawn or the end was reached. */
+export function EsignReview(props: Contract) {
+  const [attempt, setAttempt] = useState(0);
+  return <Reading key={[props.caseId, props.versionId, props.pages, attempt].join("/")} {...props} again={attempt > 0} onRetry={() => setAttempt(n => n + 1)} />;
+}
+
+/** We draw each page ourselves: a browser without a PDF viewer shows nothing in a frame, and may still say it has loaded.
+ * A page counts once all of it has been drawn. Pictures of pages far from view are dropped and drawn again on the way back.
+ * Whatever does not answer, a file or the drawing, ends in the message after a minute without progress.
+ */
+function Reading({ caseId, versionId, pages, locale, tooOld, presentation, onReview, again, onRetry }: Contract & { again: boolean; onRetry: () => void }) {
   const [fetched, setFetched] = useState(0);
   const [error, setError] = useState<"" | "failed" | "too-old">("");
   /** Height over width of each page that has been drawn in full. */
   const [drawn, setDrawn] = useState<Record<number, number>>({});
   const [end, setEnd] = useState(false);
-  const [retry, setRetry] = useState(0);
   const [size, setSize] = useState(0);
   const alert = useRef<HTMLParagraphElement>(null);
   useEffect(() => { if (error && presentation) alert.current?.focus(); }, [error, presentation]);
@@ -38,7 +45,6 @@ export function EsignReview({ caseId, versionId, pages, locale, tooOld, presenta
   useEffect(() => {
     let active = true, busy = false, failed = false, drawer: PageDrawer | undefined;
     const files: Uint8Array[] = [], done = new Set<number>(), shown = new Map<number, { canvas: HTMLCanvasElement; width: number }>();
-    setError(""); setEnd(false); setDrawn({}); setFetched(0);
     const say = (what: "failed" | "too-old") => { failed = true; if (active) setError(what); };
     const reading = startWait(() => say("failed")), drawing = startWait(() => say("failed"));
     /** Opening or drawing failed, not the way to our server. Once a page has been drawn, it is not the browser. */
@@ -85,7 +91,7 @@ export function EsignReview({ caseId, versionId, pages, locale, tooOld, presenta
       } catch { drawer?.close(); drawer = undefined; void cannotDraw(); }
       finally { busy = false; }
     };
-    openPageDrawer(retry ? "reload" : "default", drawing.signal, drawing.alive).then(opened => { drawing.rest(); drawer = opened; look.current(); }).catch(cannotDraw);
+    openPageDrawer(again ? "reload" : "default", drawing.signal, drawing.alive).then(opened => { drawing.rest(); drawer = opened; look.current(); }).catch(cannotDraw);
     (async () => {
       // One request at a time, and no part of a contract: the first failure stops it.
       for (let page = 1; page <= pages && !failed; page++) {
@@ -98,7 +104,7 @@ export function EsignReview({ caseId, versionId, pages, locale, tooOld, presenta
       active = false; look.current = () => {}; reading.end(); drawing.end();
       shown.forEach(({ canvas }) => release(canvas));
     };
-  }, [caseId, versionId, pages, retry]);
+  }, [caseId, versionId, pages, again]);
   useEffect(() => { look.current(); }, [fetched, size]);
   useLayoutEffect(() => {
     const el = region.current, point = hold.current;
@@ -146,7 +152,7 @@ export function EsignReview({ caseId, versionId, pages, locale, tooOld, presenta
     </div>
     {error === "too-old" ? <p ref={alert} {...message}>{tooOld}</p> : <>
     {error ? <><p ref={alert} {...message}>{copy.loadError}{c.orDownload}</p>
-      <div style={{ marginBlock: 16 }}><button type="button" className={presentation?.toolClassName} style={{ minHeight: 44, marginBlock: 0 }} onClick={() => setRetry((n) => n + 1)}>{presentation?.retry ?? c.retry}</button></div></> : null}
+      <div style={{ marginBlock: 16 }}><button type="button" className={presentation?.toolClassName} style={{ minHeight: 44, marginBlock: 0 }} onClick={onRetry}>{presentation?.retry ?? c.retry}</button></div></> : null}
     <div ref={region} hidden={bare} className="esign-pages" onScroll={scroll} tabIndex={0} aria-label={copy.label} aria-busy={!allDrawn && !error}
       style={{ height: 480, overflow: "auto", border: "1px solid #aaa" }}>
       <div style={{ width: `${SIZES[size] * 100}%` }}>
