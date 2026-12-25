@@ -6,7 +6,7 @@ import { loadOrgCountry } from "./org-country";
 import { can } from "./perms";
 import { roomInviteEnabledOn } from "./portal-tenant-gate";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
-import { ROOM_INVITE_STATE_SQL } from "./room-invite";
+import { nextTenantSql, ROOM_INVITE_STATE_SQL } from "./room-invite";
 import type { Session } from "./types";
 
 /** tenantPage: this person's page can be opened, as on the room's row. */
@@ -15,10 +15,7 @@ export type NextTenant = { people: { contactId: string; name: string; state: "pe
 /** Whoever is invited to the room or joined it, and has had no lease there since: those who lived there before don't count. */
 const NEXT_TENANT_SQL = `SELECT s.leaving, coalesce((SELECT jsonb_agg(jsonb_build_object('contactId',q.contact_id,'name',q.name,'state',q.state) ORDER BY q.name,q.contact_id)
       FROM (${ROOM_INVITE_STATE_SQL}) q
-     WHERE q.state='pending' OR NOT EXISTS (SELECT 1 FROM public.lease_parties lp JOIN public.leases l ON l.org_id=lp.org_id AND l.id=lp.lease_id
-         JOIN public.properties p ON p.org_id=l.org_id AND p.id=l.property_id
-       WHERE lp.org_id=$1 AND lp.contact_id=q.contact_id AND l.unit_id=s.unit_id AND (q.joined_at IS NULL OR l.created_at>=q.joined_at
-         OR (q.joined_at AT TIME ZONE p.timezone)::date<=coalesce(l.moved_out_on,l.terminated_on,l.end_date)))),'[]'::jsonb) AS people
+     WHERE ${nextTenantSql("q", "l.unit_id=s.unit_id")}),'[]'::jsonb) AS people
   FROM (SELECT u.id AS unit_id, count(l.id)>0 AND count(l.id) FILTER (WHERE ${leaseHoldsHomeSql("l")})=0 AS leaving
       FROM public.units u LEFT JOIN public.rooms r ON r.org_id=u.org_id AND r.unit_id=u.id AND r.id=$2
       LEFT JOIN public.leases l ON l.org_id=u.org_id AND l.unit_id=u.id AND l.status NOT IN ('ended','terminated','cancelled')

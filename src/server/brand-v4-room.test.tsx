@@ -97,7 +97,7 @@ test("host: 4.0 only with the switch on, for loading, the page and both kinds of
     const stubs: Record<string, object> = {
       "server/brand-v4": { pageBrandV4: async (org: unknown) => { asked.push(org); return on; } },
       "server/b017-custom-role-governance": { guardEffectiveSession: async () => live },
-      "server/mgt178-room": { mgt178CanEdit: () => true, readMgt178Lease: async () => lease, readMgt178Space: async () => { if (fail === "space") throw new Error("down"); return own.space; } },
+      "server/mgt178-room": { mgt178CanEdit: () => true, readMgt178Leases: async () => ({ lease, next: null, former: null }), readMgt178Space: async () => { if (fail === "space") throw new Error("down"); return own.space; } },
       "server/b3-property": { brandProperty: async () => { if (fail === "body") throw new Error("down"); return { state: "ready", rows: [{ id: "r1", unitId: "u3", label: "3G", unitLabel: "3F" }] }; } },
       "server/queries": { propertyDetail: async () => ({ byRoomUnits: [] }), spaceRepairs: async () => [] },
       "server/mgt172-room-rows": { mgt172MoneyAllowed: () => true, readMgt172RoomRows: async () => rows }, "server/b057-daily-ops-flags": { dailyOpsPanelEnabledForOrg: async () => false },
