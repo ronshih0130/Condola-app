@@ -212,7 +212,12 @@ test("ACL: the S1b gateways are service_role only; the MF-3 entry points are clo
   try {
     await db.query(`INSERT INTO app.deposit_settlement_records(org_id,lease_id,basis,status,deposit_held_minor,currency,created_by,document_revision,sent_version,
       draft_version,draft_deposit_minor,minor_unit) VALUES ($1,$2,'move_out','draft',1,'TWD',$3,1,0,1,1,2)`, [ORG_ID, lease3, USERS.admin]);
-    await assert.rejects(db.query("TRUNCATE app.deposit_settlement_topups"), code("23514"));
+    // Spec-Change: MGT-236-AC14: the voided entries point at this table, so PostgreSQL refuses a plain TRUNCATE (0A000) before any trigger
+    // runs. With the tables that point at it, the guard of this table itself refuses, as before (23514).
+    await db.query("SAVEPOINT plain");
+    await assert.rejects(db.query("TRUNCATE app.deposit_settlement_topups"), code("0A000"));
+    await db.query("ROLLBACK TO SAVEPOINT plain");
+    await assert.rejects(db.query("TRUNCATE app.deposit_settlement_topups CASCADE"), code("23514"));
   } finally { await db.query("ROLLBACK"); }
 });
 
