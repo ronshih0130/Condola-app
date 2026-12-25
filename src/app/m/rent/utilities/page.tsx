@@ -153,7 +153,7 @@ export default async function UtilityPostingPage({
   // What was typed goes back only into the form it was typed in: the same unit and month.
   // And only after a refusal: a link on its own puts nothing into the form.
   const typedHere = !!params.error && (!v3 || (params.unit === selected?.id && (refusedDays ? !correctionDetail || params.error === "errors.utilityAgain" : params.month === formPeriod.start.slice(0, 7))));
-  const reading = selected ? await readingView(session, { unitId: selected.id, spaceIds: formSpaces.map((space) => space.space_id), month: registration || (isDay(formPeriod.start) && formPeriod.end >= formPeriod.start) ? periodKey(formPeriod) : month, error: params.error, reviewed: review?.inputs, ...(typedHere ? { typed: params.typed, rate: params.rate } : {}) }) : null;
+  const reading = selected ? await readingView(session, { unitId: selected.id, spaceIds: formSpaces.map((space) => space.space_id), month: registration || (isDay(formPeriod.start) && isDay(formPeriod.end) && formPeriod.end >= formPeriod.start) ? periodKey(formPeriod) : month, error: params.error, reviewed: review?.inputs, ...(typedHere ? { typed: params.typed, rate: params.rate } : {}) }) : null;
   // 3.0: the empty field is named. 「請輸入金額」 names no field of this form. A row with one of its two figures first: that one is certain.
   const refusedAmount = v3 && typedHere && params.error === "errors.amount", noRate = refusedAmount && params.rate !== undefined && !params.rate.trim();
   const typedRows = Object.entries(reading?.typed ?? {}), emptyRow = typedRows.find(([, row]) => !row.prev !== !row.curr) ?? typedRows.find(([, row]) => !row.prev && !row.curr);
