@@ -24,7 +24,7 @@ export type SentSettlement = {
   currency: string; minorUnit: number; position: SettlementPositionView;
   /** The newest first. */
   versions: SentVersion[];
-  refunds: { amountMinor: string; on: string }[]; topups: { amountMinor: string; on: string }[];
+  refunds: { amountMinor: string; on: string }[]; topups: { amountMinor: string; on: string; /** MGT-236-AC14: the mark alone, never the reason or the name. */ voided: boolean }[];
 };
 /** none: this reader may see it, and nothing was sent yet. */
 export type SentSettlementRead = { state: "off" | "forbidden" | "unavailable" } | { state: "none"; firm: string } | { state: "ready"; view: SentSettlement };
@@ -65,7 +65,7 @@ export function sentSettlementOf(view: Row & { settlementId: string; position: S
     settlementId: view.settlementId, leaseId: text(view.leaseId), firm, place, currency: text(view.currency), minorUnit: view.minorUnit as number,
     position: view.position, versions: versions.reverse(),
     refunds: list(view.refunds).map(r => ({ amountMinor: minor(r.amountMinor), on: day(r.paidOn) })),
-    topups: list(view.topups).map(r => ({ amountMinor: minor(r.amountMinor), on: day(r.receivedOn) })),
+    topups: list(view.topups).map(r => ({ amountMinor: minor(r.amountMinor), on: day(r.receivedOn), voided: r.voided === undefined ? false : r.voided === true || bad() })),
   };
 }
 

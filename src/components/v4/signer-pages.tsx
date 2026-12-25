@@ -13,8 +13,8 @@ import { SignerV4 } from "./signer";
 const t = makeT("zh-TW");
 const Page = ({ children, ...rest }: { children: ReactNode; "data-testid": string }) => <div className="b4"><div className="b4-region"><section {...rest} className="b4-sign">{children}</section></div></div>;
 
-export function SignerRouteV4({ view, party }: { view: SignerView3; party: "t" | "o" | "m" }) {
-  return <SignerV4 key={view.versionId} view={view} party={party} actions={{ email: actionEsignEmail3, step: actionEsignStep3, sign: actionEsignSign3 }} />;
+export function SignerRouteV4({ view, party, paper }: { view: SignerView3; party: "t" | "o" | "m"; paper?: boolean }) {
+  return <SignerV4 key={view.versionId} view={view} party={party} paper={paper} actions={{ email: actionEsignEmail3, step: actionEsignStep3, sign: actionEsignSign3 }} />;
 }
 
 /** ow-void, d-sign-void: the page when nothing else is left. Above a lease (`home` left out) it is only the notice. */

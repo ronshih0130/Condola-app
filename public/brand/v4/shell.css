@@ -178,6 +178,13 @@ body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:var(--c-s
 .b4.b4.b4.b4 .b4-lease-page :is(.v3-esign-dialog,.v3-paper-dialog) form { display:grid; gap:16px; }
 .b4.b4.b4.b4 .b4-lease-page :is(.v3-esign-dialog,.v3-paper-dialog) :is(.v3-esign-actions,.v3-paper-actions) { display:flex; flex-flow:column-reverse; align-items:stretch; gap:4px; }
 .b4.b4.b4.b4 .b4-lease-page :is(.v3-esign-dialog,.v3-paper-dialog) :is(.v3-esign-actions,.v3-paper-actions) .btn { width:100%; min-height:48px; justify-content:center; font-size:1rem; }
+/* the hint under 「簽約日」 */
+.b4.b4.b4.b4 .b4-lease-page .v3-paper-field > input[type=date] + small { color:var(--c-text-2); font-weight:400; }
+.b4.b4.b4.b4 .b4-lease-page .v3-paper-row-actions { gap:0 12px; }
+.b4.b4.b4.b4 .b4-lease-page .v3-paper-row-actions .btn { padding:0; min-width:0; }
+.b4.b4.b4.b4 .b4-lease-page .v3-paper-row small { font-size:.875rem; font-weight:400; }
+.b4.b4.b4.b4 .b4-lease-page .v3-paper-row small[role=alert] { padding:0; background:none; color:var(--c-danger); }
+@media (min-width:761px) { .b4.b4.b4.b4 .b4-lease-page .v3-paper-dialog.v3-paper-view { width:fit-content; } }
 /* what cannot be undone is red text, not a solid button: the forms that ask for a reason */
 .b4.b4.b4.b4 .b4-lease-page :is(.v3-esign-dialog,.v3-paper-dialog) form:has(textarea[required]) .btn.pri { border-color:var(--c-line-2); background:var(--c-surface); color:var(--c-danger); }
 .b4.b4.b4.b4 .b4-lease-page .b4-keep { min-width:0; }
@@ -520,6 +527,27 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] header.top .seg a:not(.on) {
 .b4.b4.b4.b4 .b4-share .btn.pri { background:var(--c-primary); border-color:var(--c-primary); color:var(--c-on-primary); }
 .b4.b4.b4.b4 .b4-share .v3-ops-toast { position:static; margin:0; padding:0; background:none; color:var(--c-text); text-align:center; }
 .b4.b4.b4.b4 .b4-share .v3-ops-toast:empty { display:none; }
+/* 通知: one frame for staff, tenants and owners (wave6) */
+.b4.b4.b4.b4 .b4-notifications { display:grid; gap:20px; }
+.b4.b4.b4.b4 .b4-notifications > section { display:grid; gap:10px; }
+.b4.b4.b4.b4 .b4-notifications form { margin:0; }
+.b4.b4.b4.b4 .b4-open button { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:2px 12px; align-items:center; width:100%; min-height:62px; padding:10px 0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-open button:hover b { text-decoration:underline; text-underline-offset:.2em; }
+.b4.b4.b4.b4 .b4-open button > svg { grid-column:2; grid-row:1/span 2; }
+.b4.b4.b4.b4 .b4-open button > :not(svg) { grid-column:1; }
+.b4.b4.b4.b4 .b4-open button > span:only-of-type { grid-row:1/span 2; }
+.b4.b4.b4.b4 .b4-noti-line { display:block; }
+.b4.b4.b4.b4 .b4-noti-sub i { font-style:normal; }
+.b4.b4.b4.b4 .b4-notifications .b4-ck b { font-weight:600; }
+.b4.b4.b4.b4 .b4-notifications .b4-facts dd { min-width:0; overflow-wrap:anywhere; }
+@container b4 (min-width:760.02px) {
+  .b4.b4.b4.b4 .b4-noti-wide button { grid-template-columns:minmax(0,52fr) minmax(0,30fr) minmax(0,14fr) auto; gap:2px 20px; }
+  .b4.b4.b4.b4 .b4-noti-wide button > .b4-noti-sub { display:contents; }
+  .b4.b4.b4.b4 .b4-noti-wide button > .b4-noti-sub > i { display:none; }
+  .b4.b4.b4.b4 .b4-noti-wide button > .b4-noti-sub > span { color:var(--c-text-2); }
+  .b4.b4.b4.b4 .b4-noti-wide button > .b4-noti-sub > span:last-child { text-align:right; }
+  .b4.b4.b4.b4 .b4-noti-wide button > svg { grid-column:4; grid-row:1; }
+}
 /* 收款: /m/rent and /m/payments (wave4) */
 .b4.b4.b4.b4 .b4-money { display:grid; gap:20px; }
 .b4.b4.b4.b4 .b4-money > :is(.b4-back,.b4-lk) { justify-self:start; }
@@ -529,6 +557,13 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] header.top .seg a:not(.on) {
 .b4.b4.b4.b4 .b4-mth b { font-weight:600; }
 .b4.b4.b4.b4 .b4-mth a { display:inline-grid; place-items:center; width:44px; height:44px; border:1px solid var(--c-line-2); border-radius:var(--r-md); color:var(--c-text); }
 @media (min-width:64em) { .b4.b4.b4.b4 .b4-money-top { grid-template-columns:minmax(0,1fr) auto; } .b4.b4.b4.b4 .b4-money-top > header { grid-area:1/1; } .b4.b4.b4.b4 .b4-mth { grid-area:1/2; align-self:start; } .b4.b4.b4.b4 .b4-money-top > :is(.b4-confirmed,.b4-note) { grid-column:1/-1; } }
+/* 「另有退租結算應補」 (MGT-151-AC7) for several leases: the line opens the list, one lease under the other */
+.b4.b4.b4.b4 .b4-money .open-topups > summary { min-height:44px; padding:10px 0; color:var(--c-primary); cursor:pointer; }
+.b4.b4.b4.b4 .b4-money .open-topups > h2 { margin:8px 0; font-size:var(--fs-h2); font-weight:700; }
+.b4.b4.b4.b4 .b4-money .open-topups > ul { border-top:1px solid var(--c-text); }
+.b4.b4.b4.b4 .b4-money .open-topups li { display:flex; flex-wrap:wrap; align-items:center; gap:0 16px; padding:8px 0; border-bottom:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-money .open-topups li > span:first-child { flex:1 1 200px; min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-money .open-topups li > a { display:inline-flex; align-items:center; min-height:44px; }
 .b4.b4.b4.b4 .b4-line { display:block; }
 .b4.b4.b4.b4 .b4-money-list { min-width:0; }
 .b4.b4.b4.b4 .b4-money .b4-list > li { align-items:start; padding:12px 0; overflow-wrap:anywhere; }
@@ -579,6 +614,39 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] header.top .seg a:not(.on) {
 .b4.b4.b4.b4 .b4-money-panel .v3-ops-drawer .v3-r169-form textarea { border-width:1px; font:400 1rem/1.4 var(--font-sans); }
 @media (max-width:50em) { .b4.b4.b4.b4 .b4-money-panel .v3-ops-drawer { width:100%; max-height:88dvh; padding:22px 18px 28px; border-radius:var(--r-sheet) var(--r-sheet) 0 0; } .b4.b4.b4.b4 .b4-money-panel .v3-ops-grab { display:none; } }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-height:62px; border-radius:var(--r-sm); }
+/* 記錄收到的錢 (wave6): one column, also on a wide screen; the questions about money already there keep their 3.0 code */
+.b4.b4.b4.b4 .b4-record { display:grid; gap:20px; max-width:420px; }
+.b4.b4.b4.b4 .b4-record > .b4-back { justify-self:start; margin-bottom:-12px; }
+.b4.b4.b4.b4 .b4-record fieldset { min-width:0; }
+.b4.b4.b4.b4 .b4-owe { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; }
+.b4.b4.b4.b4 .b4-record-field { display:grid; gap:6px; }
+.b4.b4.b4.b4 .b4-record-field [data-testid="payment-month-note"] { color:var(--c-text-2); font-size:.875rem; }
+.b4.b4.b4.b4 .b4-record-end { display:flex; flex-wrap:wrap; align-items:center; gap:4px 20px; }
+.b4.b4.b4.b4 .b4-record .b4-facts dd { min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-record .waiting-reports { display:grid; gap:14px; margin:0; padding:0; border:0; background:none; }
+.b4.b4.b4.b4 .b4-record .waiting-reports > p:first-child { padding:14px; border-radius:var(--r-md); background:var(--c-warning-soft); overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-record .waiting-reports > p[role=alert] { color:var(--c-danger); font-size:.875rem; }
+.b4.b4.b4.b4 .b4-record .waiting-reports ul { display:block; margin:0; border-top:1px solid var(--c-text); }
+.b4.b4.b4.b4 .b4-record .waiting-reports li { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:14px; align-items:center; padding:10px 0; border-bottom:1px solid var(--c-border); overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-record .waiting-reports dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:0; margin:0; border-top:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-record .waiting-reports :is(dt,dd) { padding:10px 0; border-bottom:1px solid var(--c-border); font-weight:400; }
+.b4.b4.b4.b4 .b4-record .waiting-reports dt { color:var(--c-text-2); }
+.b4.b4.b4.b4 .b4-record .waiting-reports dd { padding-left:16px; text-align:right; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-record .waiting-reports .same-or-other { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:0; }
+.b4.b4.b4.b4 .b4-record .waiting-reports .btn { display:inline-flex; align-items:center; justify-content:center; width:auto; min-height:48px; margin:0; padding:0 14px; border:1px solid var(--c-line-2); border-radius:var(--r-btn); background:var(--c-surface); color:var(--c-text); font-size:1rem; font-weight:600; box-shadow:none; text-decoration:none; }
+.b4.b4.b4.b4 .b4-record .waiting-reports .btn:disabled { border-color:var(--c-border); background:var(--c-surface-2); color:var(--c-text-2); cursor:default; }
+.b4.b4.b4.b4 .b4-record .waiting-reports .btn.pri { border-color:var(--c-primary); background:var(--c-primary); color:var(--c-on-primary); }
+.b4.b4.b4.b4 .b4-record .waiting-reports .btn.txt { justify-self:start; min-height:44px; padding:0; border:0; background:none; color:var(--c-primary); }
+@container b4 (max-width:760px) { .b4.b4.b4.b4 .b4-record { max-width:none; } .b4.b4.b4.b4 .b4-record-end { display:grid; justify-items:center; } .b4.b4.b4.b4 .b4-record-end .b4-btn { width:100%; min-height:48px; font-size:1rem; } }
+/* 繳款紀錄 (wave6) */
+.b4.b4.b4.b4 .b4-pays { display:grid; gap:20px; min-width:0; }
+.b4.b4.b4.b4 .b4-pays > .b4-back { justify-self:start; margin-bottom:-12px; }
+.b4.b4.b4.b4 .b4-pays-list { min-width:0; }
+.b4.b4.b4.b4 .b4-pays-list .b4-list > li { align-items:start; padding:12px 0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-pays-list .b4-due { align-content:start; }
+.b4.b4.b4.b4 .b4-pays-tb td { padding-block:8px; min-height:62px; }
+.b4.b4.b4.b4 .b4-pays-tb :is(th,td):nth-child(5) { padding-left:28px; white-space:nowrap; }
+.b4.b4.b4.b4 .b4-pays-why { display:grid; gap:6px; }
 /* 不再收這筆 */
 .b4.b4.b4.b4 .v3-money-stop-dim { background:var(--c-dim); }
 .b4.b4.b4.b4 .v3-money-stop { padding:22px 24px 28px; border-radius:10px; text-align:left; white-space:normal; }
@@ -678,6 +746,8 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-owner .fg .hint { margin-top:8px; padding:14px; border-radius:var(--r-md); background:var(--c-warning-soft); color:var(--c-text)!important; font-weight:400!important; font-size:1rem!important; }
 .b4.b4.b4.b4 .b4-owner .empty-state { display:grid; justify-items:start; gap:12px; max-width:none; margin:0; padding:0; text-align:start; }
 .b4.b4.b4.b4 .b4-owner .empty-state > :not(.es-primary) { margin:0; text-align:start; }
+.b4.b4.b4.b4 .b4-owner [data-testid="owner-open-rent"] { display:grid; gap:8px; }
+.b4.b4.b4.b4 .b4-owner .b4-note.danger { background:var(--c-danger-soft); }
 .b4.b4.b4.b4 .b4-tenant .b4-tenant-edit .v3-invite-inline { justify-content:flex-start; justify-items:start; text-align:left; }
 .b4.b4.b4.b4 .b4-tenant .v3-tenant-reminders { margin:4px 0 0; padding:0; border:0; font-size:.875rem; }
 /* 租客: the list of 租約 and the frame of one lease, without tabs */
@@ -932,6 +1002,33 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
   .b4.b4.b4.b4 .b4-vendor-job > .b4-vendor-work { grid-column:2; grid-row:1 / span 2; }
 }
 
+/* 簽署 (wave6 d-sign, te-sign, ow-sign): one step at a time, a narrow column on the computer. The reader and the pad are those of 3.0. */
+.b4.b4.b4.b4 .b4-sign { display:grid; gap:20px; max-width:560px; min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-sign > header { display:grid; gap:4px; }
+.b4.b4.b4.b4 .b4-sign :is(h1):focus { outline:none; }
+.b4.b4.b4.b4 .b4-sign-set,.b4.b4.b4.b4 .b4-sign-stop { display:grid; gap:20px; min-width:0; }
+.b4.b4.b4.b4 .b4-sign-set:empty { display:none; }
+.b4.b4.b4.b4 .b4-sign .b4-btn.wide { white-space:normal; }
+.b4.b4.b4.b4 .b4-sign > section { display:grid; gap:8px; min-width:0; }
+.b4.b4.b4.b4 .b4-sign > .b4-sign-stop { gap:16px; }
+.b4.b4.b4.b4 .b4-sign-file { overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-sign-set > .b4-lk { justify-self:start; }
+.b4.b4.b4.b4 .b4-sign-read > div,.b4.b4.b4.b4 .b4-sign-pad > div { display:grid; gap:14px; min-width:0; }
+.b4.b4.b4.b4 .b4-sign-read [tabindex="0"] { border:1px solid var(--c-line-2) !important; border-radius:var(--r-md); background:var(--c-surface-2); }
+.b4.b4.b4.b4 .b4-sign-read [tabindex="0"] p { padding:8px 12px; color:var(--c-text-2); font-size:var(--fs-note); }
+.b4.b4.b4.b4 .b4-sign-read form { display:grid; }
+.b4.b4.b4.b4 .b4-sign-read > div > * { margin-block:0 !important; }
+.b4.b4.b4.b4 .b4-sign-read [role=alert] { color:var(--c-danger); font-size:.875rem; }
+.b4.b4.b4.b4 .b4-sign-pad canvas { display:block; border:1px solid var(--c-border-strong) !important; border-radius:var(--r-md); background:var(--c-surface); }
+.b4.b4.b4.b4 .b4-sign-pad .b4-lk { justify-self:start; }
+/* The pad says that a signature wasn't saved above the button that sends it again, and the note stays right above that button. */
+.b4.b4.b4.b4 .b4-sign-pad [role=alert] { order:1; color:var(--c-danger); font-size:.875rem; }
+.b4.b4.b4.b4 .b4-sign-pad #esign-signature-instructions { order:2; }
+.b4.b4.b4.b4 .b4-sign-pad .b4-btn { order:3; }
+.b4.b4.b4.b4 .b4-tenant-sign { display:grid; gap:14px; min-width:0; }
+.b4.b4.b4.b4 .b4-tenant-sign > .b4-lk { justify-self:start; }
+@media (min-width:1024px) { .b4.b4.b4.b4 .b4-sign[data-state=review] { max-width:760px; } }
+
 /* Owner: the home and the monthly report (hub wave5 o-*). */
 .b4.b4.b4.b4 .b4-owner { display:grid; gap:32px; min-width:0; max-width:760px; }
 .b4.b4.b4.b4 .b4-owner > * { min-width:0; }
@@ -1003,28 +1100,68 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
   .b4.b4.b4.b4 .b4-owner-cols { grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:28px 56px; }
 }
 
-/* 簽署 (wave6 d-sign, te-sign, ow-sign): one step at a time, a narrow column on the computer. The reader and the pad are those of 3.0. */
-.b4.b4.b4.b4 .b4-sign { display:grid; gap:20px; max-width:560px; min-width:0; overflow-wrap:anywhere; }
-.b4.b4.b4.b4 .b4-sign > header { display:grid; gap:4px; }
-.b4.b4.b4.b4 .b4-sign :is(h1):focus { outline:none; }
-.b4.b4.b4.b4 .b4-sign-set,.b4.b4.b4.b4 .b4-sign-stop { display:grid; gap:20px; min-width:0; }
-.b4.b4.b4.b4 .b4-sign-set:empty { display:none; }
-.b4.b4.b4.b4 .b4-sign .b4-btn.wide { white-space:normal; }
-.b4.b4.b4.b4 .b4-sign > section { display:grid; gap:8px; min-width:0; }
-.b4.b4.b4.b4 .b4-sign > .b4-sign-stop { gap:16px; }
-.b4.b4.b4.b4 .b4-sign-file { overflow-wrap:anywhere; }
-.b4.b4.b4.b4 .b4-sign-set > .b4-lk { justify-self:start; }
-.b4.b4.b4.b4 .b4-sign-read > div,.b4.b4.b4.b4 .b4-sign-pad > div { display:grid; gap:14px; min-width:0; }
-.b4.b4.b4.b4 .b4-sign-read [tabindex="0"] { border:1px solid var(--c-line-2) !important; border-radius:var(--r-md); background:var(--c-surface-2); }
-.b4.b4.b4.b4 .b4-sign-read [tabindex="0"] p { padding:8px 12px; color:var(--c-text-2); font-size:var(--fs-note); }
-.b4.b4.b4.b4 .b4-sign-read form { display:grid; }
-.b4.b4.b4.b4 .b4-sign-read [role=alert] button { min-height:var(--tap-min); color:var(--c-primary); font-weight:600; }
-.b4.b4.b4.b4 .b4-sign-pad canvas { display:block; border:1px solid var(--c-border-strong) !important; border-radius:var(--r-md); background:var(--c-surface); }
-.b4.b4.b4.b4 .b4-sign-pad .b4-lk { justify-self:start; }
-/* The pad says that a signature wasn't saved above the button that sends it again, and the note stays right above that button. */
-.b4.b4.b4.b4 .b4-sign-pad [role=alert] { order:1; color:var(--c-danger); font-size:.875rem; }
-.b4.b4.b4.b4 .b4-sign-pad #esign-signature-instructions { order:2; }
-.b4.b4.b4.b4 .b4-sign-pad .b4-btn { order:3; }
-.b4.b4.b4.b4 .b4-tenant-sign { display:grid; gap:14px; min-width:0; }
-.b4.b4.b4.b4 .b4-tenant-sign > .b4-lk { justify-self:start; }
-@media (min-width:1024px) { .b4.b4.b4.b4 .b4-sign[data-state=review] { max-width:760px; } }
+/* 支出 (wave6 po-exp, po-one): the list by month, and one expense. */
+.b4.b4.b4.b4 .b4-exp { display:grid; gap:20px; min-width:0; }
+.b4.b4.b4.b4 .b4-exp > * { min-width:0; }
+.b4.b4.b4.b4 .b4-exp > :is(.b4-back,.b4-lk,.b4-btn) { justify-self:start; }
+.b4.b4.b4.b4 .b4-exp > .b4-back { margin-bottom:-12px; }
+.b4.b4.b4.b4 .b4-exp-top { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:14px 24px; }
+.b4.b4.b4.b4 .b4-exp-pick { display:none; }
+.b4.b4.b4.b4 .b4-exp-months { display:grid; gap:24px; }
+.b4.b4.b4.b4 .b4-exp-months > section { display:grid; gap:10px; }
+.b4.b4.b4.b4 .b4-exp-months .b4-list > li { display:block; padding:0; }
+.b4.b4.b4.b4 .b4-exp-row { align-items:start; padding:12px 0; }
+.b4.b4.b4.b4 .b4-exp-row .b4-due { text-align:right; }
+.b4.b4.b4.b4 .b4-exp-one { max-width:560px; }
+.b4.b4.b4.b4 .b4-exp-one > header { display:grid; gap:6px; }
+.b4.b4.b4.b4 .b4-exp-one > section { display:grid; justify-items:start; gap:10px; }
+.b4.b4.b4.b4 .b4-exp-one > section > .b4-list { justify-self:stretch; }
+.b4.b4.b4.b4 .b4-exp-one .b4-form > .b4-lk { justify-self:start; min-height:44px; padding:0; border:0; background:none; font:inherit; font-weight:600; cursor:pointer; }
+.b4.b4.b4.b4 .b4-exp-one .b4-note { display:grid; gap:4px; }
+.b4.b4.b4.b4 .b4-exp-one > .card { display:grid; gap:18px; max-width:none !important; margin:0; padding:0; border:0; border-radius:0; background:none; box-shadow:none; }
+.b4.b4.b4.b4 .b4-exp-one > .card .fg { display:grid; gap:6px; margin:0; }
+.b4.b4.b4.b4 .b4-exp-one > .card .f { margin:0; color:var(--c-text); font-size:.875rem; font-weight:600; }
+.b4.b4.b4.b4 .b4-exp-one > .card .inp { width:100%; min-height:48px; padding:0 14px; border:1px solid var(--c-line-2); border-radius:var(--r-btn); background:var(--c-surface); color:var(--c-text); font-size:1rem; box-shadow:none; }
+.b4.b4.b4.b4 .b4-exp-one :is(.card,.b4-exp-settle) .btn.pri { justify-self:start; min-height:48px; padding:0 20px; border:0; border-radius:var(--r-btn); background:var(--c-primary); color:var(--c-surface); font-weight:600; box-shadow:none; }
+@media (min-width:64em) {
+  .b4.b4.b4.b4 .b4-exp-pick { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) auto; gap:16px; align-items:end; max-width:760px; }
+}
+
+/* 押金 (wave6 x-dep*): the 3.0 tab with its own reads and rules, in the 4.0 look. Styles only. */
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] { gap:20px; margin:0; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-card { gap:0; padding:0; border:0; border-radius:0; background:none; box-shadow:none; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-heading { align-items:center; padding-bottom:12px; border-bottom:1px solid var(--c-text); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-heading h2 { font-size:var(--fs-h2); font-weight:700; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-kv { align-items:center; min-height:44px; border-bottom:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-kv b { font-weight:400; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-kv + .v3-topup-kv + .v3-topup-kv b { font-weight:700; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-card > p:not(.v3-topup-kv) { margin-top:12px; color:var(--c-text-2); font-size:.875rem; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-empty { margin-top:20px; padding:0; border:0; text-align:left; color:var(--c-text); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row { gap:4px 16px; margin-top:0; padding:14px 0; border-top:0; border-bottom:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] :not(.deposit-row) + .deposit-row { margin-top:28px; border-top:1px solid var(--c-text); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row p { margin:2px 0 0; font-size:.875rem; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row :is(a,summary) { display:inline-flex; align-items:center; min-height:44px; color:var(--c-primary); font-weight:600; text-decoration:none; cursor:pointer; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row details { font-size:.875rem; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-mute { margin-left:6px; padding:0; border-radius:0; background:none; font-size:.875rem; font-weight:600; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-actions { gap:4px 20px; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-skeleton { margin-bottom:14px; background:var(--c-surface-2); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] > p { color:var(--c-text-2); font-size:.875rem; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-warn { padding:14px; border-radius:var(--r-md); background:var(--c-warning-soft); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .btn { min-height:var(--h-btn); padding:0 14px; border:1px solid var(--c-line-2); border-radius:var(--r-btn); background:var(--c-surface); color:var(--c-text); font-size:.9375rem; font-weight:600; box-shadow:none; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .btn.pri { border-color:var(--c-primary); background:var(--c-primary); color:var(--c-on-primary); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .btn.txt { min-height:44px; padding:0; border-color:transparent; background:none; color:var(--c-primary); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .btn:disabled { opacity:.55; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-layer { place-items:stretch end; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-dim { background:var(--c-dim); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-sheet { align-content:start; gap:18px; width:420px; max-width:100vw; max-height:none; height:100dvh; padding:22px 24px 28px; border:0; border-radius:0; box-shadow:var(--shadow-panel); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-sheet h2 { font-size:var(--fs-h1); line-height:var(--lh-h1); font-weight:700; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] :is(.v3-topup-sheet form,.deposit-fields) { gap:18px; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-field { gap:6px; font-size:.875rem; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-field :is(input:not([type=file]),select,textarea) { width:100%; min-height:var(--h-control); padding:10px 12px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); font:400 1rem/1.4 var(--font-sans); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-field [aria-invalid=true] { border-color:var(--c-danger); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-fields > [role=alert]:not(.v3-topup-warn) { margin-top:-12px; color:var(--c-danger); font-size:.875rem; }
+@media (max-width:760px) {
+  .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-layer { place-items:end stretch; }
+  .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-sheet { width:100vw; height:auto; max-height:88dvh; padding:22px 18px calc(28px + env(safe-area-inset-bottom)); border-radius:var(--r-sheet) var(--r-sheet) 0 0; }
+  .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-grab { display:none; }
+}

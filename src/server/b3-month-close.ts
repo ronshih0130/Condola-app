@@ -19,7 +19,7 @@ import { latePaymentOwnerSql, ownedInMonthSql, paymentMonthDaySql } from "./paym
 import type { Session } from "./types";
 import { REPORTED_COST_WAITS_SQL } from "./vendor-repair-rules";
 
-type Total = { currency: string; billed: string; confirmed: string; open: string; issues: string[] };
+type Total = { currency: string; billed: string; confirmed: string; /** MGT-157-AC9: taken from the deposit, not received. */ deducted?: string; open: string; issues: string[] };
 // null is missing authority. An optional source can pass only on a known
 // disabled flag or a successful read with no work outstanding.
 type FeatureCheck = number | "off" | "retry" | null;
@@ -47,8 +47,10 @@ export type CloseChecks = {
 };
 
 export function reconciles(t: Total) {
-  return t.issues.length === 0 && BigInt(t.billed) - BigInt(t.confirmed) === BigInt(t.open);
+  return t.issues.length === 0 && unexplained(t) === BigInt(0);
 }
+/** Billed − received − taken from the deposit = open. */
+export const unexplained = (t: Total) => BigInt(t.billed) - BigInt(t.confirmed) - BigInt(t.deducted ?? 0) - BigInt(t.open);
 
 export function closeStatus(checks: CloseChecks) {
   const problems = checks.reportProblems ?? [];
@@ -80,6 +82,37 @@ export const moneyMonthsSql = (org: string) => `SELECT date_trunc('month', i.per
     FROM public.payments p WHERE p.org_id=${org} AND p.status='confirmed' AND NOT p.is_deposit AND p.paid_on IS NOT NULL
   UNION SELECT date_trunc('month', t.effective_date)::date
     FROM public.ledger_transactions t WHERE t.org_id=${org} AND t.source_table='b014_owner_transfer_v1' AND t.kind IN ('owner_payout','reversal')`;
+
+/**
+ * The earliest of those months that is before `before` and not closed; null when there is none. A month is closed exactly when it is not after
+ * the latest closed one (monthClosedSql), so the open ones are the months after that, and a company that never closed a month starts at its first.
+ * Each source gives only its first day in that range: the list above read all of the company's bills and payments, each with its row security.
+ */
+const firstOpenMonthSql = (org: string, before: string) => `(SELECT date_trunc('month', min(m.day))::date
+  FROM (SELECT coalesce((date_trunc('month', max(mc.period_month)) + interval '1 month')::date, '-infinity'::date) AS day
+          FROM public.month_closes mc WHERE mc.org_id=${org}) since
+  CROSS JOIN LATERAL (
+    (SELECT i.period_start AS day FROM public.invoices i
+      WHERE i.org_id=${org} AND i.status NOT IN ('void','written_off') AND i.period_start >= since.day AND i.period_start < ${before}
+      ORDER BY i.period_start LIMIT 1)
+    UNION ALL (SELECT coalesce(e.report_month, e.incurred_on) FROM public.expenses e
+      WHERE e.org_id=${org} AND e.status NOT IN ('void','rejected')
+        AND coalesce(e.report_month, e.incurred_on) >= since.day AND coalesce(e.report_month, e.incurred_on) < ${before}
+      ORDER BY 1 LIMIT 1)
+    -- The day of a payment is its report month or else the day it was paid (paymentMonthDaySql): one index for each.
+    UNION ALL (SELECT p.paid_on FROM public.payments p
+      WHERE p.org_id=${org} AND p.status='confirmed' AND NOT p.is_deposit AND p.report_month IS NULL
+        AND p.paid_on >= since.day AND p.paid_on < ${before}
+      ORDER BY p.paid_on LIMIT 1)
+    UNION ALL (SELECT p.report_month FROM public.payments p
+      WHERE p.org_id=${org} AND p.status='confirmed' AND NOT p.is_deposit AND p.paid_on IS NOT NULL
+        AND p.report_month IS NOT NULL AND p.report_month >= since.day AND p.report_month < ${before}
+      ORDER BY p.report_month LIMIT 1)
+    UNION ALL (SELECT t.effective_date FROM public.ledger_transactions t
+      WHERE t.org_id=${org} AND t.source_table='b014_owner_transfer_v1' AND t.kind IN ('owner_payout','reversal')
+        AND t.effective_date >= since.day AND t.effective_date < ${before}
+      ORDER BY t.effective_date LIMIT 1)
+  ) m)`;
 
 // MGT-26. Use the same authenticated current document as the statement list.
 // An implicit first version has a NULL id. Pick its event only when still current.
@@ -124,21 +157,21 @@ SELECT CASE WHEN bool_or(id IS NOT NULL AND unavailable) THEN NULL
 
 // Recompute from confirmed allocations independently of paid_minor, which
 // drives the generated balance_minor. Never net two broken invoices together.
+// Step by step, like the money page (b3-money-month.ts): the month's bills, then each bill's shares, then each share's payment by its key.
+// OFFSET 0 keeps the planner from merging the steps. Merged and without statistics, it read every payment of the company once per bill.
+// The payments stand beside the bill, not in a step of their own: joined by the bill's id, that step was done again for every bill.
+// What a settlement took from the deposit is a column of the bill itself: it comes with the bill and stays apart from `confirmed` and paid_minor.
+// balance_minor already has it taken off, so a part that is too small or too large makes the bill an issue.
 const TOTALS = `WITH selected AS (
-  SELECT i.id,i.invoice_number,i.lease_id,i.currency,i.status,i.total_minor,i.paid_minor,i.balance_minor
+  SELECT i.id,i.invoice_number,i.lease_id,i.currency,i.status,i.total_minor,i.paid_minor,i.deposit_settled_minor AS settled,i.balance_minor
     FROM public.invoices i
    WHERE i.org_id=$1 AND i.period_start >= $2::date AND i.period_start < $2::date + interval '1 month'
 ), bills AS (
   SELECT * FROM selected WHERE status IN ('open','partially_paid','paid') OR $3::boolean AND status='written_off'
-), allocated AS (
-  SELECT a.invoice_id,sum(a.amount_minor) AS confirmed,
-         bool_or(p.currency<>i.currency OR p.lease_id<>i.lease_id) AS invalid
-    FROM bills i JOIN public.payment_allocations a ON a.org_id=$1 AND a.invoice_id=i.id
-    JOIN public.payments p ON p.org_id=a.org_id AND p.id=a.payment_id AND p.status='confirmed'
-   GROUP BY a.invoice_id
 ), reviewed AS (
   -- MGT-157-AC15, $3 lease_end_invoices: of a written-off bill, what was received before stays in its month, as billed and as confirmed.
-  SELECT i.currency, CASE WHEN i.status='written_off' THEN a.confirmed ELSE i.total_minor END AS billed, coalesce(a.confirmed,0) AS confirmed,
+  -- MGT-157-AC9: what a sent settlement took from the deposit is neither open nor received.
+  SELECT i.currency, CASE WHEN i.status='written_off' THEN coalesce(a.confirmed,0)+i.settled ELSE i.total_minor END AS billed, coalesce(a.confirmed,0) AS confirmed, i.settled,
        CASE WHEN i.status IN ('open','partially_paid') THEN i.balance_minor ELSE 0 END AS outstanding,
        CASE WHEN i.status<>'written_off' AND (a.invalid
          OR i.paid_minor<>coalesce(a.confirmed,0) OR i.balance_minor<0
@@ -146,14 +179,19 @@ const TOTALS = `WITH selected AS (
          OR (i.status='open' AND i.paid_minor<>0)
          OR (i.status='partially_paid' AND (i.paid_minor=0 OR i.balance_minor=0)))
          THEN i.invoice_number END AS issue
-  FROM bills i LEFT JOIN allocated a ON a.invoice_id=i.id
-  WHERE i.status<>'written_off' OR a.confirmed>0
+  FROM bills i LEFT JOIN LATERAL (
+    SELECT sum(pa.amount_minor) AS confirmed, bool_or(p.currency<>i.currency OR p.lease_id<>i.lease_id) AS invalid
+      FROM (SELECT x.payment_id,x.amount_minor FROM public.payment_allocations x WHERE x.org_id=$1 AND x.invoice_id=i.id OFFSET 0) pa
+      JOIN LATERAL (SELECT x.org_id,x.status,x.currency,x.lease_id FROM public.payments x WHERE x.id=pa.payment_id OFFSET 0) p
+        ON p.org_id=$1 AND p.status='confirmed'
+  ) a ON true
+  WHERE i.status<>'written_off' OR a.confirmed>0 OR i.settled>0
   UNION ALL
   -- Drafts require review. B-124 written_off and void are terminal: neither holds up a close.
-  SELECT currency,0,0,0,invoice_number FROM selected
+  SELECT currency,0,0,0,0,invoice_number FROM selected
    WHERE status = 'draft'
 )
-SELECT currency::text, sum(billed)::text AS billed, sum(confirmed)::text AS confirmed,
+SELECT currency::text, sum(billed)::text AS billed, sum(confirmed)::text AS confirmed, sum(settled)::text AS deducted,
        sum(outstanding)::text AS open,
        coalesce(array_agg(issue ORDER BY issue) FILTER (WHERE issue IS NOT NULL), '{}'::text[]) AS issues
   FROM reviewed GROUP BY currency ORDER BY currency`;
@@ -201,8 +239,7 @@ async function checksOn(client: Client, s: Session, month: string, leaseEnd = fa
                        WHERE org_id=o.id AND period_month >= $2::date)
                     AT TIME ZONE o.timezone, 'YYYY-MM-DD HH24:MI') AS "closedAt",
             ($2::date + interval '1 month')::date > (CURRENT_TIMESTAMP AT TIME ZONE o.timezone)::date AS "notEnded",
-            (SELECT to_char(min(m.period), 'YYYY-MM') FROM (${moneyMonthsSql("o.id")}) m
-              WHERE m.period < $2::date AND NOT ${monthClosedSql("o.id", "m.period")}) AS earlier
+            to_char(${firstOpenMonthSql("$1::uuid", "$2::date")}, 'YYYY-MM') AS earlier
        FROM public.organizations o WHERE o.id=$1`, period);
   const checks: CloseChecks = { bank: null, statements: null, changed: 0, expenses: null, reports: null, totals: null, closedAt, notEnded, earlier };
   if (closedAt !== null) return checks;
@@ -241,7 +278,8 @@ async function checksOn(client: Client, s: Session, month: string, leaseEnd = fa
       checks.undelivered = row?.undelivered ?? 0;
       return reports.missing;
     });
-    checks.totals = (await client.query<Total>(TOTALS, [...period, leaseEnd])).rows;
+    // Named only where something was taken from a deposit: every other month reads, and is kept, as before.
+    checks.totals = (await client.query<Total>(TOTALS, [...period, leaseEnd])).rows.map(({ deducted, ...total }) => BigInt(deducted ?? 0) ? { ...total, deducted } : total);
   }
   return checks;
 }
@@ -292,11 +330,11 @@ async function unbookedRepairs(client: Client, s: Session, month: string): Promi
 export const MONTH_TO_CLOSE_SQL_FOR_TEST = `WITH cal AS (
     SELECT date_trunc('month', (coalesce($2::timestamptz, CURRENT_TIMESTAMP) AT TIME ZONE o.timezone)::date)::date AS this_month
       FROM public.organizations o WHERE o.id=$1::uuid
-  ), money AS (SELECT m.period FROM (${moneyMonthsSql("$1::uuid")}) m, cal WHERE m.period < cal.this_month)
+  )
   SELECT to_char(coalesce(
-    (SELECT min(money.period) FROM money WHERE NOT ${monthClosedSql("$1::uuid", "money.period")}),
-    CASE WHEN EXISTS (SELECT 1 FROM money)
-           OR EXISTS (SELECT 1 FROM public.month_closes mc WHERE mc.org_id=$1::uuid AND mc.period_month < cal.this_month)
+    ${firstOpenMonthSql("$1::uuid", "cal.this_month")},
+    CASE WHEN EXISTS (SELECT 1 FROM public.month_closes mc WHERE mc.org_id=$1::uuid AND mc.period_month < cal.this_month)
+           OR EXISTS (SELECT 1 FROM (${moneyMonthsSql("$1::uuid")}) m WHERE m.period < cal.this_month)
       THEN cal.this_month - interval '1 month' END), 'YYYY-MM') AS month
   FROM cal`;
 export async function monthToClose(session: Session, now?: Date, transaction: typeof tx = tx): Promise<string | null> {

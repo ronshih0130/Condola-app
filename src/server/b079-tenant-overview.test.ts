@@ -41,7 +41,8 @@ test("before any transaction: maintenance has no tenant page; 訊息 context is 
 test("MGT-140-AC6: the 繳款 months use the money month page's own population text", () => {
   // Spec-Change: the month page reads this same population step by step. money-month-once.integration.test.ts compares that form with the plain
   // one below, statement by statement; the tenant's months still use the plain one, word for word.
-  const plain = MONEY_MONTH_BEFORE.off.sums, population = plain.slice(0, plain.indexOf("\nSELECT c.today::text"));
+  // Spec-Change: MGT-157-AC9 — the month's totals leave out a bill settled from the deposit in a step of their own, after the population.
+  const plain = MONEY_MONTH_BEFORE.off.sums, population = plain.slice(0, plain.indexOf(", counted_bills AS ("));
   assert.ok(population.length > 2000);
   assert.ok(TENANT_MONTHS_SQL_FOR_TEST.startsWith(population));
   assert.match(TENANT_MONTHS_SQL_FOR_TEST, /WHERE b\.lease_id = ANY\(\$4::uuid\[\]\)/);

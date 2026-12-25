@@ -450,6 +450,15 @@ flags:
     org_override: "organizations.feature_flags.deposit_settlement must be boolean true"
     activation: "B-011 / PROP-09 build-only (merged SEG2); registry entry added by PROP-05 consistency check; OFF; activation Ron decides"
 
+  deposit_settles_bills:
+    owner: Ron
+    expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.deposit_settles_bills enabled must be boolean true and allowed_org_ids must include this organization; missing, malformed or read error is OFF (no row is seeded)"
+    org_override: "organizations.feature_flags.deposit_settles_bills must be boolean true; deposit_settlement (same strict check) and brand_v3 must also be ON"
+    activation: "MGT-157-AC9: take an unpaid bill from the deposit in the move-out settlement. OFF: no bill is offered, a direct call is refused, and a settlement can't be sent if it takes more for a bill than the one sent before; settled bills stay readable and correctable. Keep OFF for real companies until the owner's report counts these deductions (MGT-236); exact-SHA GO required before any ON"
+
   owner_transfers:
     owner: Ron
     expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"

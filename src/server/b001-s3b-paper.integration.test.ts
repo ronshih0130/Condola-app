@@ -12,7 +12,7 @@ import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import { EsignRepo, type TransactionRunner } from "./esign/repo";
 import {
-  PAPER_MAX_BYTES, paperContractAvailableFor, paperContractFile3, paperContractView3, recordPaperContract3,
+  PAPER_MAX_BYTES, PAPER_MAX_TOTAL_BYTES, paperContractAvailableFor, paperContractFile3, paperContractView3, recordPaperContract3,
   paperContractReference, runPaperStageSweep, stagePaperFile3, unstagePaperFile3,
 } from "./paper-contract-v3";
 import type { Session } from "./types";
@@ -480,6 +480,25 @@ test("MGT-158-AC13: types by magic bytes, 8 MiB per file, 20 staged / per contra
   const r = await recordPaperContract3(admin, { requestId: randomUUID(), leaseId: l.lease, signedOn: await today(), stagedIds: ids });
   assert.ok(r.ok, JSON.stringify(r));
   assert.equal((await c.query(`SELECT file_count FROM app.lease_paper_contracts WHERE lease_id=$1`, [l.lease])).rows[0].file_count, 20);
+});
+
+test("MGT-158-AC13a: the server refuses more than 10 MB in all, for somebody who goes around the page, and keeps nothing of it", async () => {
+  const admin = await member("admin"), l = await makeLease(), signedOn = await today();
+  const size = (bytes: number, tag: string) => Buffer.concat([PDF(tag), Buffer.alloc(bytes - PDF(tag).length)]);
+  const state = async () => (await c.query(`SELECT status::text, esign_status::text AS esign, signed_at::text,
+    (SELECT count(*)::int FROM app.lease_paper_contracts p WHERE p.lease_id=l.id) AS contracts,
+    (SELECT count(*)::int FROM app.lease_paper_staged_files s WHERE s.lease_id=l.id) AS waiting,
+    (SELECT count(*)::int FROM audit_log a WHERE a.org_id=l.org_id AND a.new_row->>'leaseId'=l.id::text) AS audits FROM leases l WHERE id=$1`, [l.lease])).rows[0];
+  const rest = PAPER_MAX_TOTAL_BYTES - PAPER_MAX_BYTES;
+  const [large, over, exact] = await staged(admin, l, [["1.pdf", size(PAPER_MAX_BYTES, "1")], ["2.pdf", size(rest + 1, "2")], ["3.pdf", size(rest, "3")]]);
+  const before = await state(), requestId = randomUUID();
+  assert.equal(before.contracts, 0); assert.equal(before.waiting, 3);
+  assert.deepEqual(await recordPaperContract3(admin, { requestId, leaseId: l.lease, signedOn, stagedIds: [large, over] }), { ok: false, reason: "limit" });
+  assert.deepEqual(await state(), before, "no contract, no active lease, no record of one; the files still wait");
+  // Exactly 10 MB is allowed, with the same request.
+  const saved = await recordPaperContract3(admin, { requestId, leaseId: l.lease, signedOn, stagedIds: [large, exact] });
+  assert.ok(saved.ok, JSON.stringify(saved));
+  assert.equal((await state()).contracts, 1);
 });
 
 test("S3B-R05: replay only for the same request payload; stage replay by request id", async () => {

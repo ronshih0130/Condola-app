@@ -40,7 +40,7 @@ export function SentSettlementView({ view, kind, locale, messagesHref }: { view:
   </li>)}</ul>;
   const nothing = none && BigInt(now.depositMinor) === zero, allBack = none && !nothing;
   const nothingSaid = kind === "owner" ? c.nothingOwner : messagesHref ? c.nothingMessage : c.nothingContact;
-  const entries = view.topups.length ? <ul className="v3-topup-entries" data-testid="topup-entries">{view.topups.map((t, i) => <li key={i}><time className="num" dateTime={t.on}>{topupDay(t.on)}</time><span className="num">{money(t.amountMinor)}</span></li>)}</ul> : null;
+  const entries = view.topups.length ? <ul className="v3-topup-entries" data-testid="topup-entries">{view.topups.map((t, i) => <li key={i}><time className="num" dateTime={t.on}>{topupDay(t.on)}</time>{t.voided ? <span><s className="num">{money(t.amountMinor)}</s> {topup.voided}</span> : <span className="num">{money(t.amountMinor)}</span>}</li>)}</ul> : null;
   return <section className="v3-topup" data-testid={`sent-settlement-${kind}`}>
     <div className="v3-topup-head"><h1>{view.place ? c.titleWith(displaySampleName(view.place)) : c.title}</h1></div>
     {allBack ? <div className="v3-topup-card" data-testid="sent-all-back"><h2>{c.allBack}</h2><p>{c.allBackBody(view.firm, money(p.refundDueMinor))}</p></div> : null}

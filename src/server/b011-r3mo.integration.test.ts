@@ -46,7 +46,7 @@ test('MGT-107-AC2 / MGT-168-AC3 all action adapters: roles, replay/conflict, par
  const settlementId=opened.settlementId;
  let revision: string=opened.revision;
  const target=()=>({requestId:randomUUID(),leaseId,settlementId,expectedRevision:revision});
- const add: R3moCommand={action:'edit',form:{...target(),op:'save_line',category:'Cleaning',amountMinor:'20'}};
+ const add: R3moCommand={action:'edit',form:{...target(),op:'save_line',category:'Cleaning',amountMinor:'20',ownerPart:'company'}};
  const added=await run(add,'manager'); assert.ok(added.ok && 'lineId' in added && added.lineId); assert.ok('revision' in added); revision=added.revision;
  const lineId=added.lineId;
  const duplicate=await run(add,'manager'); assert.ok(duplicate.ok && 'replayed' in duplicate && duplicate.replayed);
@@ -83,6 +83,8 @@ test('MGT-107-AC2 / MGT-168-AC3 all action adapters: roles, replay/conflict, par
  assert.ok(owner);
  for(const role of ['admin','manager','accountant'] as const){const metadata=await leasePdfSource(sessions[role],leaseId);assert.equal(metadata?.orgId,ORG_ID);assert.equal(metadata?.ownerName,owner);}
 
+ // Spec-Change: MGT-236-AC3, AC11: before sending, staff say who holds the deposit and what a typed deduction is for.
+ const kept=await run({action:'edit',form:{...target(),op:'set_keeper',keeper:'company'}},'manager'); assert.ok(kept.ok&&'revision' in kept&&kept.revision); revision=kept.revision;
  const batch=await run({action:'saveDraft',lines:[{clientId:'one',form:{...target(),op:'save_line',lineId,category:'Cleaning',amountMinor:'20'}},{clientId:'two',form:{...target(),op:'save_line',category:'',amountMinor:'0'}}]});
  assert.ok('rows' in batch && batch.rows); assert.equal(batch.ok,false); assert.ok(batch.revision); revision=batch.revision;
  const pick={leaseId,settlementId,lineId};
@@ -125,7 +127,7 @@ test('MGT-107-AC2 / MGT-168-AC3 all action adapters: roles, replay/conflict, par
  const draftLine=(await db.query('SELECT id FROM app.deposit_settlement_lines WHERE settlement_id=$1 AND version_no=2 AND removed_at IS NULL',[settlementId])).rows[0].id;
  // Spec-Change: 1124b #320 「Split by duty」: a manager removes the draft line.
  const removed=await run({action:'edit',form:{...target(),op:'remove_line',lineId:draftLine}},'manager'); assert.ok(removed.ok && 'revision' in removed && removed.revision); revision=removed.revision;
- const debt=await run({action:'edit',form:{...target(),op:'save_line',category:'Repair',amountMinor:'200'}}); assert.ok(debt.ok && 'revision' in debt && debt.revision); revision=debt.revision;
+ const debt=await run({action:'edit',form:{...target(),op:'save_line',category:'Repair',amountMinor:'200',ownerPart:'company'}}); assert.ok(debt.ok && 'revision' in debt && debt.revision); revision=debt.revision;
  const corrected=await run({action:'send',uploadsPending:false,form:{...target(),expectedReceiptSourceRevision:'1',expectedDepositMinor:'100',expectedTotalDeductionMinor:'200',expectedLineCount:1}}); assert.ok(corrected.ok);
  const topup: R3moCommand={action:'topup',form:{requestId:randomUUID(),leaseId,settlementId,amountMinor:'20',receivedOn:'2026-11-20'}};
  assert.equal((await run(topup,'accountant')).ok,true); assert.equal((await run(topup,'accountant')).ok,true);

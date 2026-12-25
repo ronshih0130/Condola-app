@@ -34,35 +34,38 @@ export type TenantPayFacts = {
 
 export type OwnPendingReport = { id: string; amountMinor: number; currency: string; paidOn: string; last5: string | null; reference: string | null };
 export type BillMonth = { month: string; state: "due" | "overdue" | "paid" };
-/** TEN-59-AC2: a bill the company voided, or stopped collecting after the lease ended. The amount is what is no longer asked for. */
-export type StoppedBill = { month: string; kind: "void" | "written_off"; amountMinor: number };
+/** TEN-59-AC2: a bill the company voided, or stopped collecting after the lease ended. The amount is what is no longer asked for.
+ * MGT-157-AC9: `settled`, what a sent 退租結算 took from the deposit for the bill. */
+export type StoppedBill = { month: string; kind: "void" | "written_off" | "settled"; amountMinor: number };
 export const OWN_PENDING_LIMIT = 20;
 
 /** Q38 (Round 10 batch 2; the design session confirmed Q10): the billing month's own state from its invoices (period
  * month, not draft or stopped, total > 0): any unpaid → 逾期未繳 when its earliest unpaid due date is before the property's
- * today, else 待繳; all paid → 已繳清. A month with no bill has no entry (no badge). */
-export function billMonths(invoices: { status: string; total: number; balance: number; dueOn: string; periodStart: string | null }[], today: string): BillMonth[] {
-  const by = new Map<string, { unpaidDue: string | null; any: boolean }>();
+ * today, else 待繳; all paid → 已繳清. A month with no bill, or one that the deposit settled, has no entry (no badge). */
+export function billMonths(invoices: { status: string; total: number; settled?: number; balance: number; dueOn: string; periodStart: string | null }[], today: string): BillMonth[] {
+  const by = new Map<string, { unpaidDue: string | null; settled: boolean }>();
   for (const i of invoices) {
     if (!i.periodStart || ["draft", "void", "written_off"].includes(i.status) || !(i.total > 0)) continue;
-    const month = i.periodStart.slice(0, 7), m = by.get(month) ?? { unpaidDue: null, any: false };
-    m.any = true;
+    const month = i.periodStart.slice(0, 7), m = by.get(month) ?? { unpaidDue: null, settled: false };
+    if (i.settled) m.settled = true;
     if (["open", "partially_paid"].includes(i.status) && i.balance > 0 && (m.unpaidDue === null || i.dueOn < m.unpaidDue)) m.unpaidDue = i.dueOn;
     by.set(month, m);
   }
-  return [...by].sort(([a], [b]) => b.localeCompare(a)).map(([month, m]) =>
+  return [...by].filter(([, m]) => m.unpaidDue !== null || !m.settled).sort(([a], [b]) => b.localeCompare(a)).map(([month, m]) =>
     ({ month, state: m.unpaidDue === null ? "paid" : m.unpaidDue < today ? "overdue" : "due" }));
 }
 
 /** TEN-59-AC2: one line per stopped bill, newest month first, however old: where it is left out, the page would say that all was paid. Never the reason. */
-export function stoppedBills(invoices: { status: string; balance: number; dueOn: string; periodStart: string | null }[]): StoppedBill[] {
-  return invoices.flatMap(i => (i.status === "void" || i.status === "written_off") && i.balance > 0
-    ? [{ month: (i.periodStart ?? i.dueOn).slice(0, 7), kind: i.status, amountMinor: i.balance } as StoppedBill] : []).sort((a, b) => b.month.localeCompare(a.month));
+export function stoppedBills(invoices: { status: string; settled?: number; balance: number; dueOn: string; periodStart: string | null }[]): StoppedBill[] {
+  return invoices.flatMap((i): StoppedBill[] => { const month = (i.periodStart ?? i.dueOn).slice(0, 7); return [
+    ...((i.status === "void" || i.status === "written_off") && i.balance > 0 ? [{ month, kind: i.status, amountMinor: i.balance } as const] : []),
+    ...(i.settled ? [{ month, kind: "settled", amountMinor: i.settled } as const] : [])]; }).sort((a, b) => b.month.localeCompare(a.month));
 }
 
-/** Nothing is owed or waiting and a bill was stopped: the page says that nothing is due, never that all of it was paid. */
+/** Nothing is owed or waiting and a bill was stopped: the page says that nothing is due, never that all of it was paid.
+ * Not with a bill that the deposit settled: the settlement itself may still ask for the rest of it (租客應補). */
 export function onlyStopped(pay: TenantPayState, stopped: readonly StoppedBill[] | undefined): boolean {
-  return Boolean(stopped?.length) && pay.owedMinor === null && pay.pendingMinor === 0
+  return Boolean(stopped?.length) && !stopped!.some(bill => bill.kind === "settled") && pay.owedMinor === null && pay.pendingMinor === 0
     && (pay.headline.kind === "paid" || (pay.headline.kind === "none" && pay.headline.state === "nonpayable"));
 }
 

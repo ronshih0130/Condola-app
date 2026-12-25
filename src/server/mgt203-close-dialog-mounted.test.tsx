@@ -26,8 +26,9 @@ test("MGT-203-AC3 mounted: 月結 asks once, by mouse and keyboard, and saves on
       b.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ loader: "js", resolveDir: process.cwd(), contents:
         args.path === "link" ? "import React from 'react'; export const useLinkStatus = () => ({ pending: false }); export default p => React.createElement('a', p);"
         : args.path === "money" ? "export const adjacentMoneyMonth = m => m; export const moneyHref = () => '/m/payments';"
+        // Spec-Change: MGT-157-AC9, the page also asks the module for the unexplained difference; there is none here.
         // The server module's own rule is proved in b3-month-close.test.ts; here every check is clear.
-        : "export const reconciles = () => true; export const closeStatus = () => ({ passed: { bank: true, statements: true, expenses: true, reports: true, totals: true }, pending: 0, enabled: true });" }));
+        : "export const reconciles = () => true; export const unexplained = () => 0n; export const closeStatus = () => ({ passed: { bank: true, statements: true, expenses: true, reports: true, totals: true }, pending: 0, enabled: true });" }));
     } }],
   });
   const css = ["src/app/tokens.css", "public/brand/v3/data-tokens.css", "public/brand/v3/theme.css", "public/brand/v3/month-close.css", "public/brand/v3/esign.css"]

@@ -197,13 +197,15 @@ test("M1 (#1, G7, MGT-107-AC3/AC4): open → lines → send; T>D is 應補, refu
     ...version,
     lines: version.lines.map((line: Record<string, unknown>) => {
       assert.equal(line.sourceElectricityRegistrationId, null);
+      // Spec-Change: MGT-157-AC9 — which bill a deduction is for is staff-only too.
+      assert.equal(line.sourceInvoiceId, null);
       const publicLine = { ...line };
-      delete publicLine.sourceElectricityRegistrationId;
+      delete publicLine.sourceElectricityRegistrationId; delete publicLine.sourceInvoiceId;
       return publicLine;
     }),
   }));
   for (const portal of [tenant.versions, owner.versions]) {
-    for (const version of portal) for (const line of version.lines) assert.equal(Object.hasOwn(line, "sourceElectricityRegistrationId"), false);
+    for (const version of portal) for (const line of version.lines) for (const key of ["sourceElectricityRegistrationId", "sourceInvoiceId"]) assert.equal(Object.hasOwn(line, key), false);
     assert.deepEqual(portal, publicVersions);
   }
   assert.deepEqual(tenant.position, staff.position);
@@ -547,11 +549,15 @@ test("TS wrappers: staff writers and the reader map gateway answers; maintenance
   assert.deepEqual(await addOrUpdateLine(session("accountant", "staff", "accountant"), { requestId: randomUUID(), leaseId: lease, settlementId: o.settlementId,
     expectedRevision: o.revision, op: "save_line", category: "清潔費", amountMinor: "1200000" }), { ok: false, reason: "forbidden" });
   const l = await addOrUpdateLine(session("manager", "staff", "manager"), { requestId: randomUUID(), leaseId: lease, settlementId: o.settlementId,
-    expectedRevision: o.revision, op: "save_line", category: "清潔費", amountMinor: "1200000" });
+    expectedRevision: o.revision, op: "save_line", category: "清潔費", amountMinor: "1200000", ownerPart: "company" });
   assert.equal(l.ok, true);
   if (!l.ok) return;
+  // Spec-Change: MGT-236-AC3, AC11: before sending, staff say who holds the deposit and what a typed deduction is for.
+  const k = await addOrUpdateLine(session("manager", "staff", "manager"), { requestId: randomUUID(), leaseId: lease, settlementId: o.settlementId, expectedRevision: l.revision, op: "set_keeper", keeper: "company" });
+  assert.equal(k.ok, true);
+  if (!k.ok) return;
   const f = await finalizeSettlement(session("manager", "staff", "manager"), { requestId: randomUUID(), leaseId: lease, settlementId: o.settlementId,
-    expectedReceiptSourceRevision: "1", expectedRevision: l.revision, expectedDepositMinor: "1000000", expectedTotalDeductionMinor: "1200000", expectedLineCount: 1 });
+    expectedReceiptSourceRevision: "1", expectedRevision: k.revision, expectedDepositMinor: "1000000", expectedTotalDeductionMinor: "1200000", expectedLineCount: 1 });
   assert.equal(f.ok, true);
   if (f.ok) assert.equal(f.position?.remainingTopupMinor, "200000");
   const read = await depositSettlementView(session("owner", "owner"), lease);

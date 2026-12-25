@@ -23,6 +23,8 @@ import {
   billMinorCeil,
   billAverageBelowRate,
   evenBillUsageMilli,
+  evenDaysDescription,
+  evenSplitByDays,
   evenSplitMinor,
   isPostableMethod,
   kwhMilli,
@@ -62,7 +64,12 @@ type Occupant = {
   contactId: string;
   tenant: string;
   days: number;
+  /** The first and last of these days in the period. Null only where an old registration kept just their number. */
+  stay: { from: string; to: string } | null;
 };
+
+/** MGT-208: days of the bill without a tenant, beside the parts of a room that is split by days. */
+type EmptyDays = { from: string; to: string; days: number; amountMinor: number };
 
 type Share = {
   spaceId: string;
@@ -80,6 +87,11 @@ type Share = {
   currentKwh: number | null;
   /** B-109b: the shared-meter kWh included in kwhMilli (absent when none). */
   sharedMilli?: number;
+  /** MGT-208: a part of an even split by days: the tenant's own days, or the owner's empty ones. */
+  stay?: { from: string; to: string };
+  empty?: EmptyDays[];
+  /** MGT-208-AC3: the days of one of several tenants of a room with its own meter. Only shown: it is registered with the bill's period. */
+  lived?: { from: string; to: string };
 };
 
 export type UtilityRunInput = {
@@ -236,6 +248,15 @@ export async function listUtilityBoard(
   }), scope(session));
 }
 
+/** The parts of a registration that a sent 退租結算 takes from a deposit. */
+async function deductedParts(client: Client, session: Session, runId: string) {
+  const ids = await asService(client, async () => (await client.query<{ids:string[]}>(
+    "SELECT app.j32_deducted_allocations($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid) AS ids",
+    [session.orgId,session.liveOrgId,session.environment,session.sessionId,runId])).rows[0]?.ids);
+  if (!Array.isArray(ids) || !ids.every(isUuid)) throw new FlowError("errors.generic");
+  return ids;
+}
+
 export type UtilityRunDetail = NonNullable<Awaited<ReturnType<typeof utilityRunDetail>>>;
 export async function utilityRunDetail(session: Session, runId: string, within?: WithinCorrection) {
   session = await guardEffectiveSession(session, "stmt.view");
@@ -243,9 +264,7 @@ export async function utilityRunDetail(session: Session, runId: string, within?:
     const detail = await loadRun(client, session.orgId, runId);
     if (!detail) return null;
     const scoped = [session.orgId,session.liveOrgId,session.environment,session.sessionId,runId];
-    const deducted = await asService(client, async () => (await client.query<{ids:string[]}>(
-      "SELECT app.j32_deducted_allocations($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid) AS ids", scoped)).rows[0]?.ids);
-    if (!Array.isArray(deducted) || !deducted.every(isUuid)) throw new FlowError("errors.generic");
+    const deducted = await deductedParts(client, session, runId);
     // MGT-170-AC8: staff can have entered another amount than the registered one. The settlement's own reader names it, for the few leases
     // of this registration with a deduction, and only to who may read a settlement.
     const amounts = new Map<string,string>();
@@ -254,24 +273,41 @@ export async function utilityRunDetail(session: Session, runId: string, within?:
         "SELECT app.b011_view($1::uuid,$2::uuid,$3::text,$4::uuid,'staff',$5::uuid) AS view", [...scoped.slice(0,4),lease])).rows[0]?.view);
       for (const row of view?.postLeaseElectricity ?? []) if (row.deductedMinor) amounts.set(row.allocationLineId,row.deductedMinor);
     }
-    const ids = new Set(deducted);
+    const ids = new Set(deducted), undated = await partsWithoutMoveOut(client, session.orgId, detail);
     return {...detail, lines:detail.lines.map(line=>({...line,deductedFromDeposit:ids.has(line.id),
+      ...(undated.has(line.id) ? {noMoveOut:true} : {}),
       ...(amounts.has(line.id) && amounts.get(line.id) !== line.amount ? {deductedMinor:amounts.get(line.id)} : {})}))};
   };
   return within?.client ? read(within.client) : tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.view", () => read(client)), scope(session));
 }
 
+/** MGT-208-AC8: parts that end within the bill only because the next lease starts, while the tenant's move-out day is neither recorded nor
+ * announced. The day alone doesn't tell: a tenant who leaves on 11/25 also pays until 11/20 when the next lease starts on 11/21. */
+async function partsWithoutMoveOut(client: Client, orgId: string, detail: NonNullable<Awaited<ReturnType<typeof loadRun>>>) {
+  const ends = detail.lines.flatMap((line) => (line.lease_id && line.part && line.part.to < detail.run.period_end ? [{ line: line.id, lease: line.lease_id, to: line.part.to }] : []));
+  if (!ends.length) return new Set<string>();
+  const rows = await asService(client, async () => (await client.query<{ line: string }>(
+    `SELECT part.line::text FROM jsonb_to_recordset($2::jsonb) AS part(line uuid, lease uuid, "to" date)
+       JOIN leases l ON l.org_id = $1::uuid AND l.id = part.lease
+       LEFT JOIN LATERAL app.read_effective_move_out_notice(l.org_id, l.id, part."to") notice ON true
+      WHERE coalesce(l.moved_out_on, l.terminated_on, notice.planned_on, CASE WHEN l.status = 'ended' THEN l.end_date END) IS NULL
+        AND EXISTS (SELECT 1 FROM leases next WHERE next.org_id = l.org_id AND next.unit_id = l.unit_id AND next.id <> l.id
+          AND (next.target_room_id IS NULL OR l.target_room_id IS NULL OR next.target_room_id = l.target_room_id)
+          AND next.status IN ('active','ended','terminated') AND next.start_date = part."to" + 1)`, [orgId, JSON.stringify(ends)])).rows);
+  return new Set(rows.map((row) => row.line));
+}
+
 /** With complete bills on, where the electricity just registered goes: the tenant's next bill, or 退租結算 when every tenant of the
- * registration moved out in its period or before. Null: complete bills are off. */
-export async function registeredElectricityGoesTo(session: Session, runId: string): Promise<"bill" | "settlement" | null> {
+ * registration moved out in its period or before. both: only some of them did. Null: complete bills are off. */
+export async function registeredElectricityGoesTo(session: Session, runId: string): Promise<"bill" | "settlement" | "both" | null> {
   if (!await fullBillEnabledForOrg(session.orgId)) return null;
   session = await guardEffectiveSession(session, "stmt.view");
-  const row = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.view", () => maybe<{ left: boolean | null }>(client,
-    `SELECT bool_and(coalesce(l.moved_out_on <= r.period_end, false)) AS left
+  const row = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.view", () => maybe<{ all: boolean | null; some: boolean | null }>(client,
+    `SELECT bool_and(coalesce(l.moved_out_on <= r.period_end, false)) AS all, bool_or(coalesce(l.moved_out_on <= r.period_end, false)) AS some
        FROM utility_allocation_runs r JOIN utility_allocation_lines al ON al.org_id=r.org_id AND al.run_id=r.id AND al.bearer='tenant'
        JOIN leases l ON l.org_id=al.org_id AND l.id=al.lease_id
       WHERE r.org_id=$1 AND r.id=$2`, [session.orgId, runId])), scope(session));
-  return row?.left === true ? "settlement" : "bill";
+  return row?.all ? "settlement" : row?.some ? "both" : "bill";
 }
 
 async function loadRun(client: Client, orgId: string, runId: string) {
@@ -321,6 +357,10 @@ async function loadRun(client: Client, orgId: string, runId: string) {
     bearer: string;
     previous_kwh: string | null;
     current_kwh: string | null;
+    days: number | null;
+    from: string | null;
+    to: string | null;
+    empty: EmptyDays[] | null;
   }>(
     client,
     `SELECT l.id::text, l.lease_id::text, l.room_id::text, coalesce(room.label, u.label) AS space_label,
@@ -329,7 +369,9 @@ async function loadRun(client: Client, orgId: string, runId: string) {
             coalesce(room.electricity_method, u.electricity_method) AS method,
             l.bearer::text AS bearer,
             l.explanation->>'previousKwh' AS previous_kwh,
-            l.explanation->>'currentKwh' AS current_kwh
+            l.explanation->>'currentKwh' AS current_kwh,
+            l.days_occupied AS days, coalesce(l.explanation->>'from', l.explanation->'lived'->>'from') AS from,
+            coalesce(l.explanation->>'to', l.explanation->'lived'->>'to') AS to, l.explanation->'empty' AS empty
        FROM utility_allocation_lines l
        JOIN utility_allocation_runs r ON r.id = l.run_id
        JOIN meters m ON m.id = r.meter_id
@@ -339,7 +381,7 @@ async function loadRun(client: Client, orgId: string, runId: string) {
          SELECT lp.contact_id FROM lease_parties lp WHERE lp.lease_id = l.lease_id AND lp.role = 'primary' LIMIT 1
        )
       WHERE l.run_id = $1
-      ORDER BY space_label`,
+      ORDER BY space_label, coalesce(l.explanation->>'from', l.explanation->'lived'->>'from') NULLS LAST`,
     [runId],
   );
   const rateMajor = rateMajorFromStored(run.rate);
@@ -354,7 +396,9 @@ async function loadRun(client: Client, orgId: string, runId: string) {
     const numeric=(n:unknown)=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=1000000;
     if(typeof spaceId!=='string'||!isUuid(spaceId)||!['submeter','by_reading','even'].includes(String(method))||!numeric(kwh)||!(previous===null||numeric(previous))||!(current===null||numeric(current))||((previous===null)!==(current===null))){correctionAvailable=false;break;}
     const signature=JSON.stringify([method,kwh,previous,current]),old=seen.get(spaceId);if(old!==undefined){if(old!==signature)correctionAvailable=false;continue;}seen.set(spaceId,signature);
-    const line=lines.find(l=>(l.room_id??run.unit_id)===spaceId);if(!line||line.method!==method){correctionAvailable=false;break;}
+    const own=lines.filter(l=>(l.room_id??run.unit_id)===spaceId);
+    // Of a room split by days, the tenant who moved in last, as on the page's list.
+    const line=own.filter(l=>l.from).at(-1)??own[0];if(!line||line.method!==method){correctionAvailable=false;break;}
     correctionSpaces.push({unit_id:run.unit_id,property_id:run.property_id,property_name:run.property_name,unit_label:run.unit_label,currency:run.currency,space_id:spaceId,space_label:line.space_label,method:String(method),rate:null,lease_id:line.lease_id,tenant:line.tenant,kwh:kwh as number,previousKwh:previous as number|null,currentKwh:current as number|null});
   }
   const total=stored?.totalKwh;
@@ -376,8 +420,11 @@ async function loadRun(client: Client, orgId: string, runId: string) {
     correctionTotalKwh:typeof total==='number'?total:null,
     // A 試算 that isn't registered: what was typed for it (3.0).
     ...(run.status === "draft" && taipower && { typed: { billMajor: taipower.billMinor === null ? null : String(taipower.billMinor / 100), totalKwh: typedTotal(stored, belowPrice) } }),
-    lines: lines.map((line) => ({
+    lines: lines.map(({ from, to, days, empty, ...line }) => ({
       ...line,
+      // MGT-208-AC3: a part of the bill's days. A tenant of the whole bill reads as before.
+      ...(from && to && days && (from > run.period_start || to < run.period_end) ? { part: { from, to, days } } : {}),
+      ...(empty?.length ? { empty } : {}),
       description: line.method === "even" ? "電費（平均分攤）" : utilityLineDescription(usageMilliFromText(line.usage), rateMajor),
       previousKwh: readingNumber(line.previous_kwh),
       currentKwh: readingNumber(line.current_kwh),
@@ -480,6 +527,9 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       ? taipowerRecord(await runInputs(client, prior.id))?.payer ?? null
       : await requireTaipowerPayer(client, session, unit.property_id, input.taipowerPayer);
     const evenMode = postable.every((row) => row.space.method === "even");
+    // MGT-208-AC6: an even split that was registered before it went by days keeps its split when it is corrected.
+    const keepsOldSplit = prior !== null && await maybe(client, "SELECT 1 FROM utility_allocation_runs WHERE org_id = $1 AND id = $2 AND split_method = 'even' AND inputs->'evenByDays' IS NULL", [session.orgId, prior.id]) !== null;
+    const byDays = evenMode && !keepsOldSplit;
     const meterRows = postable.filter((row) => row.space.method === "submeter" || row.space.method === "by_reading");
     if (!evenMode && meterRows.some((row) => !readingBySpace.has(row.space.space_id))) {
       throw new FlowError("errors.amount", { field: "i_usage" });
@@ -537,6 +587,10 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       previousKwh: number | null;
       currentKwh: number | null;
       sharedMilli?: number;
+      amountMinor?: number;
+      stay?: Share["stay"];
+      lived?: Share["lived"];
+      empty?: EmptyDays[];
     }[] = [];
     const pushMeter = (rows: { space: SpaceRow; people: Occupant[] }[], method: "submeter" | "by_reading") => {
       for (const row of rows) {
@@ -578,6 +632,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
             days: person.days,
             bearer: "tenant",
             ...ends,
+            ...(row.people.length > 1 && person.stay ? { lived: person.stay } : {}),
           });
         }
       }
@@ -624,6 +679,23 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       if (!split) throw new FlowError("errors.amount");
       remainderMinor = split.remainderMinor;
       for (const row of postable) {
+        if (byDays && row.people.length) {
+          const room = evenSplitByDays(unit.currency, billMinor, postable.length, input.periodStart, input.periodEnd,
+            row.people.flatMap((person) => (person.stay ? [{ person, ...person.stay }] : [])));
+          if (!room || room.parts.length !== row.people.length) throw new FlowError("errors.generic");
+          const even = { space: row.space, method: "even" as const, rawMilli: 0, kwhMilli: 0, previousKwh: null, currentKwh: null };
+          for (const { person, from, to, days, amountMinor } of room.parts) {
+            expanded.push({ ...even, key: `${row.space.space_id}:${person.leaseId}`, leaseId: person.leaseId, contactId: person.contactId,
+              days, bearer: "tenant", amountMinor, stay: { from, to } });
+          }
+          // One line of the owner holds every empty stretch of the room; what rounding leaves joins the rooms' remainder.
+          if (room.empty.length) {
+            expanded.push({ ...even, key: `${row.space.space_id}:owner`, leaseId: null, contactId: null, bearer: "owner",
+              days: room.empty.reduce((sum, gap) => sum + gap.days, 0), amountMinor: room.empty.reduce((sum, gap) => sum + gap.amountMinor, 0), empty: room.empty });
+          }
+          remainderMinor += room.remainderMinor;
+          continue;
+        }
         const bearer = row.people.length === 0 ? "owner" : "tenant";
         const person = row.people[0];
         expanded.push({
@@ -659,12 +731,15 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       method: row.method,
       rawMilli: row.rawMilli,
       kwhMilli: row.kwhMilli,
-      amountMinor: row.method === "even" ? (evenShare?.shareMinor ?? 0) : (priceByKey.get(row.key) ?? 0),
+      amountMinor: row.amountMinor ?? (row.method === "even" ? (evenShare?.shareMinor ?? 0) : (priceByKey.get(row.key) ?? 0)),
       days: row.days,
       bearer: row.bearer,
       previousKwh: row.previousKwh,
       currentKwh: row.currentKwh,
       ...(row.sharedMilli ? { sharedMilli: row.sharedMilli } : {}),
+      ...(row.stay ? { stay: row.stay } : {}),
+      ...(row.lived ? { lived: row.lived } : {}),
+      ...(row.empty ? { empty: row.empty } : {}),
     }));
     // B-109b: with the split, the run's usage (and the bill's, which sets the per-kWh cap average) is every kWh billed:
     // the room meters plus the shared kWh given to rooms. Without it (distributedMilli 0) this is unchanged.
@@ -809,6 +884,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
         previousKwh: share.previousKwh,
         currentKwh: share.currentKwh,
       })),
+      ...(byDays ? { evenByDays: true } : {}),
       ...(sharedRecord ? { sharedMeter: sharedRecord } : {}),
       ...(taipowerPayer ? { taipower: { payer: taipowerPayer, billMinor: enteredBill } satisfies TaipowerRecord } : {}),
       ...(v3 && input.twoMeters ? { meters: 2 } : {}),
@@ -877,13 +953,39 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       );
     }
 
+    const registered = prior && v3 ? await tenantParts(client, session.orgId, runId) : null;
     await writeShares(client, session.orgId, runId, shares, ratePerUnit, totalMinor);
+    if (registered) await client.query("SAVEPOINT correction_check");
     // S2b (Q13): a correction may not change 電費 a complete bill already billed; refuse it here, not at 確認登記電費.
-    if (prior) await syncElectricityRegistrations(client, session, runId, "check");
+    try {
+      if (prior) await syncElectricityRegistrations(client, session, runId, "check");
+    } catch (error) {
+      throw registered ? await namingDeducted(client, session, runId, registered, error) : error;
+    }
+    if (registered) await client.query("RELEASE SAVEPOINT correction_check");
     if (prior && v3 && await fullBillEnabledForOrg(session.orgId)) await assertPostedElectricityKept(client, runId);
     await assertCurrentArchiveCaller(client, session);
     return { runId };
   });
+}
+
+type TenantPart = { id: string; share: string; billed: boolean };
+/** Who pays how much, and whether it is on a bill. */
+const tenantParts = (client: Client, orgId: string, runId: string) => asService(client, () => many<TenantPart>(client, `SELECT al.id::text,
+    CASE WHEN al.bearer = 'tenant' THEN concat_ws(':', al.lease_id, al.amount_minor) ELSE '' END AS share,
+    al.posted_ledger_transaction_id IS NOT NULL OR EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = al.org_id AND il.allocation_line_id = al.id) AS billed
+  FROM utility_allocation_lines al WHERE al.org_id = $1 AND al.run_id = $2`, [orgId, runId]));
+
+/** 3.0: a correction refused only because it changes parts that were taken from a deposit names them in `held`: staff can put that right themselves.
+ *  A part on a bill that would change too can't be, so then the refusal stays as it is. Needs the savepoint from before the check. */
+async function namingDeducted(client: Client, session: Session, runId: string, registered: TenantPart[], error: unknown) {
+  if (!(error instanceof FlowError && error.key === "errors.utilityBilled")) return error;
+  await client.query("ROLLBACK TO SAVEPOINT correction_check");
+  const before = new Map(registered.map((part) => [part.id, part.share]));
+  const changed = (await tenantParts(client, session.orgId, runId)).filter((part) => before.has(part.id) && before.get(part.id) !== part.share);
+  if (changed.some((part) => part.billed)) return error;
+  const deducted = await deductedParts(client, session, runId), held = changed.flatMap((part) => deducted.includes(part.id) ? [part.id] : []);
+  return held.length ? new FlowError(error.key, { held: held.join(",") }) : error;
 }
 
 /** Electricity put on a bill before complete bills can't change either: 確認登記 refuses it, so it is refused here, before the readings are replaced. */
@@ -911,6 +1013,9 @@ type PostedLine = {
   period_start: string;
   period_end: string;
   rate: string;
+  days: number | null;
+  from: string | null;
+  to: string | null;
 };
 
 const POSTED_LINE_SQL = `SELECT l.id::text, l.lease_id::text, l.amount_minor::text, l.allocated_usage::text, l.bearer::text,
@@ -918,7 +1023,8 @@ const POSTED_LINE_SQL = `SELECT l.id::text, l.lease_id::text, l.amount_minor::te
             l.posted_ledger_transaction_id::text, l.posted_description,
             coalesce(room.electricity_method, u.electricity_method) AS method,
             ls.currency, ls.property_id::text, lp.contact_id::text,
-            r.period_start::text, r.period_end::text, r.rate_minor_per_unit::text AS rate
+            r.period_start::text, r.period_end::text, r.rate_minor_per_unit::text AS rate,
+            l.days_occupied AS days, l.explanation->>'from' AS from, l.explanation->>'to' AS to
        FROM utility_allocation_lines l
        JOIN utility_allocation_runs r ON r.id = l.run_id
        JOIN meters m ON m.id = r.meter_id
@@ -986,9 +1092,10 @@ export async function confirmUtilityRun(session: Session, runId: string, within?
     // First of all, as in voidUtilityRun and recordTaipowerBill. Also when nothing is left for the owner: the cost written before is voided then.
     await lockOwnerMonths(client, session.orgId);
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`utility-post:${runId}`]);
-    const run = await maybe<{ id: string; status: string; utility_bill_id: string | null; review: string | null }>(
+    const run = await maybe<{ id: string; status: string; utility_bill_id: string | null; review: string | null; old_split: boolean }>(
       client,
-      `SELECT id::text, status::text, utility_bill_id::text, inputs->>'review' AS review
+      `SELECT id::text, status::text, utility_bill_id::text, inputs->>'review' AS review,
+              status = 'draft' AND split_method = 'even' AND inputs->'evenByDays' IS NULL AS old_split
          FROM utility_allocation_runs WHERE id = $1 AND org_id = $2 FOR UPDATE`,
       [runId, session.orgId],
     );
@@ -997,6 +1104,8 @@ export async function confirmUtilityRun(session: Session, runId: string, within?
     // A month has one draft, and somebody else's 試算 takes its place. Only the figures that this person saw are registered.
     if (v3 && !within?.client && run.review !== (within?.review ?? null)) throw new FlowError("errors.utilityStale");
     if (run.status === "void") throw new FlowError("errors.utilityState");
+    // MGT-208: a 試算 from before the split by days shows one tenant with the other's days. It is worked out again, never registered.
+    if (run.old_split) throw new FlowError("errors.utilityStale");
     if (!run.utility_bill_id) throw new FlowError("errors.amount", { field: "i_usage" });
     await verifyArchivedUtilitySubjects(client,session.orgId,runId);
     await assertRunCoversOccupied(client, session.orgId, runId);
@@ -1026,7 +1135,9 @@ export async function confirmUtilityRun(session: Session, runId: string, within?
     for (const line of fullBill.status === "off" ? lines.filter((row) => !frozen.has(row.id)) : []) {
       const rateMajor = rateMajorFromStored(line.rate);
       const description =
-        line.method === "even" ? "電費（平均分攤）" : utilityLineDescription(usageMilliFromText(line.allocated_usage), rateMajor);
+        line.method !== "even" ? utilityLineDescription(usageMilliFromText(line.allocated_usage), rateMajor)
+          : line.from && line.to && line.days && (line.from > line.period_start || line.to < line.period_end)
+            ? evenDaysDescription({ from: line.from, to: line.to, days: line.days }) : "電費（平均分攤）";
       const postable = Boolean(line.lease_id) && line.bearer === "tenant" && isPostableMethod(line.method);
       const desired = postable ? Number(line.amount_minor) : 0;
       if (!Number.isSafeInteger(desired) || desired < 0) throw new FlowError("errors.amount");
@@ -1452,12 +1563,13 @@ async function historicalUtilityOccupants(client:Client,orgId:string,unit:{id:st
   const inputs=run?.inputs && typeof run.inputs==='object' && !Array.isArray(run.inputs) ? run.inputs as Record<string,unknown> : null;
   const readings=Array.isArray(inputs?.readings)?inputs.readings:null;
   if(!readings?.length)throw new FlowError('errors.notFound');
-  const lines=await many<{id:string;room_id:string|null;lease_id:string|null;bearer:string;days:number|null;contact_id:string|null;contact_count:number;invoice_contact:string|null;invoice_lease:string|null;invoice_property:string|null;invoice_currency:string|null;invoice_line:string|null;ledger_id:string|null;method:string|null;lease_unit:string|null;lease_room:string|null;lease_property:string|null;lease_currency:string|null}>(client,`SELECT al.id::text,al.room_id::text,al.lease_id::text,al.bearer::text,al.days_occupied AS days,
+  const lines=await many<{id:string;room_id:string|null;lease_id:string|null;bearer:string;days:number|null;contact_id:string|null;contact_count:number;invoice_contact:string|null;invoice_lease:string|null;invoice_property:string|null;invoice_currency:string|null;invoice_line:string|null;ledger_id:string|null;method:string|null;lease_unit:string|null;lease_room:string|null;lease_property:string|null;lease_currency:string|null;from:string|null;to:string|null;empty:boolean}>(client,`SELECT al.id::text,al.room_id::text,al.lease_id::text,al.bearer::text,al.days_occupied AS days,
     (SELECT min(lp.contact_id::text) FROM lease_parties lp WHERE lp.org_id=al.org_id AND lp.lease_id=al.lease_id AND lp.role='primary') AS contact_id,
     (SELECT count(*)::int FROM lease_parties lp WHERE lp.org_id=al.org_id AND lp.lease_id=al.lease_id AND lp.role='primary') AS contact_count,
     i.bill_to_contact_id::text AS invoice_contact,i.lease_id::text AS invoice_lease,i.property_id::text AS invoice_property,i.currency::text AS invoice_currency,
     il.id::text AS invoice_line,al.posted_ledger_transaction_id::text AS ledger_id,al.explanation->>'method' AS method,
-    l.unit_id::text AS lease_unit,l.target_room_id::text AS lease_room,l.property_id::text AS lease_property,l.currency::text AS lease_currency
+    l.unit_id::text AS lease_unit,l.target_room_id::text AS lease_room,l.property_id::text AS lease_property,l.currency::text AS lease_currency,
+    coalesce(al.explanation->>'from',al.explanation->'lived'->>'from') AS from,coalesce(al.explanation->>'to',al.explanation->'lived'->>'to') AS to,al.explanation ? 'empty' AS empty
     FROM utility_allocation_lines al LEFT JOIN leases l ON l.org_id=al.org_id AND l.id=al.lease_id
     LEFT JOIN invoices i ON i.org_id=al.org_id AND i.id=al.posted_invoice_id
     LEFT JOIN invoice_lines il ON il.org_id=al.org_id AND il.invoice_id=i.id AND il.id=al.posted_invoice_line_id
@@ -1470,10 +1582,12 @@ async function historicalUtilityOccupants(client:Client,orgId:string,unit:{id:st
     seen.add(key);
     const matched=readings.filter(x=>x && typeof x==='object' && !Array.isArray(x) && (x as Record<string,unknown>).spaceId===spaceId && ((x as Record<string,unknown>).leaseId??null)===line.lease_id && (x as Record<string,unknown>).method===line.method && (x as Record<string,unknown>).days===line.days);
     if(matched.length!==1)throw new FlowError('errors.notFound');
+    // The empty days of a room that is split by days stand beside its tenants. The split counts them again from the tenants' days.
+    if(line.bearer==='owner' && line.lease_id===null && line.days>0 && line.empty){if(!await utilityPostingProof(client,orgId,line.id,null,unit))throw new FlowError('errors.notFound');continue;}
     if(line.bearer==='owner' && line.lease_id===null && line.days===0){if(subjects.has(spaceId)||!await utilityPostingProof(client,orgId,line.id,null,unit))throw new FlowError('errors.notFound');subjects.set(spaceId,[]);continue;}
     if(line.bearer!=='tenant'||!line.lease_id||line.days<=0||line.contact_count!==1||!line.contact_id||line.lease_unit!==unit.id||line.lease_room!==line.room_id||line.lease_property!==unit.property_id||line.lease_currency?.trim()!==unit.currency.trim()||!await utilityPostingProof(client,orgId,line.id,line.contact_id,unit))throw new FlowError('errors.notFound');
     const people=subjects.get(spaceId);if(people?.length===0)throw new FlowError('errors.notFound');
-    subjects.set(spaceId,[...(people??[]),{leaseId:line.lease_id,contactId:line.contact_id,tenant:'',days:line.days}]);
+    subjects.set(spaceId,[...(people??[]),{leaseId:line.lease_id,contactId:line.contact_id,tenant:'',days:line.days,stay:line.from&&line.to?{from:line.from,to:line.to}:null}]);
   }
   if(spaces.some(space=>isPostableMethod(space.method)&&!subjects.has(space.space_id)))throw new FlowError('errors.notFound');
   return subjects;
@@ -1512,7 +1626,7 @@ async function loadOccupants(client: Client, orgId: string, unitId: string, peri
        FROM app.electricity_stays($1, ARRAY[$2::uuid], $3::date, $4::date) s
        JOIN lease_parties lp ON lp.lease_id = s.lease_id AND lp.role = 'primary'
        JOIN contacts c ON c.id = lp.contact_id
-      ORDER BY s.first_day DESC, s.lease_id`, // The same person first as on the page: an even split bills only the first.
+      ORDER BY s.first_day DESC, s.lease_id`, // The same person first as on the page: an even split from before MGT-208 bills only the first.
     [orgId, unitId, periodStart, periodEnd],
   );
   // Over but nobody recorded when, or a planned move-out nobody confirmed: ask, never charge the owner silently.
@@ -1528,6 +1642,7 @@ async function loadOccupants(client: Client, orgId: string, unitId: string, peri
       contactId: row.contact_id,
       tenant: row.tenant,
       days,
+      stay: { from: row.start_date > periodStart ? row.start_date : periodStart, to: row.end_date < periodEnd ? row.end_date : periodEnd },
     });
     occupants.set(row.space_id, people);
   }
@@ -1563,6 +1678,11 @@ async function writeShares(
         previousKwh: share.previousKwh,
         currentKwh: share.currentKwh,
         ...(share.sharedMilli ? { sharedKwh: share.sharedMilli / 1000 } : {}),
+        // MGT-208: app.j32_electricity_sync registers a tenant's part with these days.
+        ...(share.stay ?? {}),
+        // Not `from` and `to`: a room with its own meter is registered with the period of the bill.
+        ...(share.lived ? { lived: share.lived } : {}),
+        ...(share.empty ? { empty: share.empty } : {}),
       },
     });
   }
@@ -1604,7 +1724,7 @@ async function writeShares(
   const kept = `jsonb_to_recordset($2::jsonb) AS s(lease_id uuid, room_id uuid)`;
   await client.query(
     `UPDATE utility_allocation_lines AS l
-        SET amount_minor = 0, allocated_usage = 0, share_ratio = 0
+        SET amount_minor = 0, allocated_usage = 0, share_ratio = 0, explanation = l.explanation - 'from' - 'to'
       WHERE l.run_id = $1::uuid
         AND l.posted_ledger_transaction_id IS NOT NULL
         AND NOT EXISTS (
@@ -1668,8 +1788,9 @@ async function existingInvoiceLineIds(client: Client, ids: string[]) {
   return found;
 }
 
+// A part that the deposit settled counts as money on the bill here (MGT-157-AC9).
 const FROZEN_INVOICE_SQL = `
-  i.status::text, i.paid_minor::text, i.einvoice_status::text,
+  i.status::text, (i.paid_minor + i.deposit_settled_minor)::text AS paid_minor, i.einvoice_status::text,
   (
     EXISTS (
       SELECT 1 FROM owner_statements s
@@ -2034,7 +2155,7 @@ async function findOpenInvoices(client: Client, orgId: string, posts: PostJob[])
        SELECT DISTINCT ON (s.lease_id) s.lease_id, i.id
          FROM jsonb_to_recordset($2::jsonb) AS s(lease_id uuid, period_start date, period_end date)
          JOIN invoices i ON i.org_id = $1 AND i.lease_id = s.lease_id
-          AND i.status = 'open' AND i.paid_minor = 0
+          AND i.status = 'open' AND i.paid_minor = 0 AND i.deposit_settled_minor = 0
           AND i.einvoice_status NOT IN ('issued', 'allowance_issued')
           AND i.source IN ('recurring', 'utility')
           AND i.period_start <= s.period_end AND i.period_end >= s.period_start

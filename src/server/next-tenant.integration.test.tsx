@@ -118,7 +118,8 @@ for (const kind of ["room", "whole_unit"] as const) for (const [label, by] of [[
     assert.deepEqual((await inRequest(() => tenantPageInviteV3(staff, sent.contact)))?.data, { state: "joined" });
     const page = await model(at);
     assert.deepEqual(page.next?.people.map(p => [p.contactId, p.state]), [[sent.contact, "joined"]]);
-    assert.equal(mgt178Parts(page, "zh-TW").row?.leaseId, now.lease, "the row still shows the present lease");
+    // MGT-231-AC4, MGT-202-AC5c: from the day after the move-out the room's row is free, and 「前一位租客」 leads to that lease.
+    assert.deepEqual([mgt178Parts(page, "zh-TW").row?.leaseId, page.former?.leaseId], label === "passed" ? [null, now.lease] : [now.lease, undefined], "the row shows the present lease until the move-out day has passed");
     assert.ok(!mgt178Parts(page, "zh-TW").row?.inviteAvailable, "one 「邀請租客」 on the page at most");
     for (const contact of now.people) {
       assert.equal(await row(contact), null, "no new lease is asked for whoever still lives there");
