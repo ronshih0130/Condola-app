@@ -36,7 +36,7 @@ export async function sameTaipowerBill(session: Session, asked: ExpenseAsked): P
   }), requireOrgScope(session), { statementLimitMs: 2_000 }); // A slow answer never holds up the saving.
 }
 
-/** The expense in force with the same property, unit, category, amount and date that this person recorded within the last 10 minutes, or null. */
+/** MGT-237-AC2: the expense in force with the same property, unit, category, amount and date that this person recorded within the last 10 minutes, or null. */
 export async function sameExpenseJustNow(session: Session, asked: ExpenseAsked & { amount: string }): Promise<{ day: string; amountMinor: number; currency: string } | null> {
   const amount = parseAmountCents(asked.amount);
   if (!amount || !Number.isInteger(amount) || !isUuid(asked.propertyId) || asked.unitId && !isUuid(asked.unitId) || !isDay(asked.day)) return null;

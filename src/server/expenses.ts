@@ -534,7 +534,7 @@ export async function updateExpense(session: Session, expenseId: string, input: 
     const closed = await closedThrough(client, session.orgId);
     if (monthIsClosed(countsIn(current), closed)) throw new FlowError("errors.monthClosed");
     const incurred = fields.incurredOn ?? current.incurred_on;
-    // A page left open must not put old figures back. The same change sent twice is no clash.
+    // MGT-237-AC1: a page left open must not put old figures back. The same change sent twice is no clash.
     const stored = expenseFigures({ propertyId: current.property_id, unitId: current.unit_id, category: current.category, amount: Number(current.amount_minor), day: current.incurred_on });
     if (input.seen && input.seen !== stored && stored !== expenseFigures({ ...fields, day: incurred })) throw new FlowError("errors.expenseChanged");
     // MGT-198-AC4: unit and period say which bill this is, and its date gave it the month it counts in.
