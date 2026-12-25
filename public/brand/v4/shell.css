@@ -1280,3 +1280,15 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-staff-report .b4-note .b4-lk { display:inline; min-height:0; }
 .b4.b4.b4.b4 .b4-staff-report .b4-list > li > div { min-width:0; overflow-wrap:anywhere; }
 .b4.b4.b4.b4 .b4-report-transfer { max-width:420px; }
+
+/* an owner's 帳務設定 (wave6 b-*): two parts under each other, each with its own save */
+.b4.b4.b4.b4 .b4-billing { max-width:560px; }
+.b4.b4.b4.b4 :is(.b4-billing-part,.b4-billing-part > form) { display:grid; justify-items:start; gap:14px; min-width:0; }
+.b4.b4.b4.b4 .b4-billing-part > * { min-width:0; margin:0; }
+.b4.b4.b4.b4 .b4-billing-part + .b4-billing-part { padding-top:24px; border-top:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-billing-part > form { justify-self:stretch; }
+.b4.b4.b4.b4 .b4-billing-part fieldset { display:grid; gap:8px; justify-self:stretch; min-width:0; margin:0; padding:0; border:0; }
+.b4.b4.b4.b4 .b4-billing-part form > .b4-f { justify-self:stretch; }
+.b4.b4.b4.b4 .b4-billing-part .b4-ck > span { min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-billing-field { display:grid; gap:6px; max-width:312px; padding:4px 0 8px 32px; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="true"] { padding:0; border:0; border-radius:0; background:none; box-shadow:none; }
