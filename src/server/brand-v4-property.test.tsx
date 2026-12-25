@@ -189,7 +189,7 @@ test("the list: most urgent first with the one solid button, three shown, each t
   assert.doesNotMatch(accountant, />記下意向<|>建立租約<|>看房間</);
 });
 
-const words = { tenant: "租客", rent: "月租", due: "租約到期", empty: "尚未填寫", create: "建立租約", lease: "查看租約", room: "看完整資料" };
+const words = { tenant: "租客", rent: "月租", due: "租約到期", empty: "尚未填寫", create: "建立租約", lease: "查看租約", room: "看完整資料", leases: "租約" };
 function panels(rows: Room[], rooms: Mgt172Rooms, { hrefs = true, todos = [] as Parameters<typeof roomPanels>[4] } = {}) {
   const cells = roomCells(rows, rooms, { locale: "zh-TW", today: "2026-12-22", hrefs: hrefs ? Object.fromEntries(rows.map(row => [row.id, `/m/units/room/${row.id}`])) : undefined });
   return roomPanels("示範公寓", rows, cells, rooms, todos, words, "zh-TW");
