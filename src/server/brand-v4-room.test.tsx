@@ -102,7 +102,7 @@ test("host: 4.0 only with the switch on, for loading, the page and both kinds of
       "server/queries": { propertyDetail: async () => ({ byRoomUnits: [] }), spaceRepairs: async () => [] },
       "server/mgt172-room-rows": { mgt172MoneyAllowed: () => true, readMgt172RoomRows: async () => rows }, "server/b057-daily-ops-flags": { dailyOpsPanelEnabledForOrg: async () => false },
       "server/perms": { can: () => true, noPermHref: () => null }, "server/errors": { FlowError: class extends Error {}, logServerError: () => {} }, "server/record-archive": { archiveScope: () => ({}) },
-      "overview-data": { readPropertyOverview: async () => ({ urgencyFacts: [] }) }, "audit-log": { AuditHistory: () => null }, "archive/controls": { ArchiveEntryV3: () => null },
+      "server/next-tenant": { readNextTenant: async () => null }, "overview-data": { readPropertyOverview: async () => ({ urgencyFacts: [] }) }, "audit-log": { AuditHistory: () => null }, "archive/controls": { ArchiveEntryV3: () => null },
     };
     const compiled = { exports: {} as { mgt178RoomPage: (...args: unknown[]) => Promise<Page> } };
     new Function("require", "exports", "module", source)((name: string) => stubs[Object.keys(stubs).find(key => name.endsWith(key)) ?? ""] ?? real(name), compiled.exports, compiled);
@@ -113,4 +113,35 @@ test("host: 4.0 only with the switch on, for loading, the page and both kinds of
   assert.deepEqual(await draw(false), [Mgt178RoomLoading, Mgt178RoomView]); assert.deepEqual(await draw(true), [RoomLoadingV4, RoomV4]);
   assert.deepEqual(await draw(false, "body"), [Mgt178RoomLoading, Mgt178RoomError]); assert.deepEqual(await draw(true, "body"), [RoomLoadingV4, RoomErrorV4]);
   assert.deepEqual(await draw(false, "space"), [Mgt178RoomError]); assert.deepEqual(await draw(true, "space"), [RoomErrorV4]);
+});
+
+test("the next tenant, while the present one has a recorded move-out day: invite, and who was invited or joined with 「建立租約」, in both looks", () => {
+  const people = (state?: "pending" | "joined") => ({ model: { next: { callingCode: "+886", people: state ? [{ contactId: "c1", name: "下一位", state, tenantPage: true }] : [] } } });
+  for (const look of [v3, v4]) {
+    const part = (over: Over) => { const out = look(over), at = out.indexOf('data-testid="next-tenant"'); return at < 0 ? null : out.slice(at, out.indexOf("</section>", at)); };
+    assert.equal(part({}), null, "without a recorded day the page is as it was");
+    const invited = part(people())!; assert.match(invited, /可以先為下一位租客建立租約，起租日最早為搬離日的隔天。/);
+    assert.match(invited, /邀請租客/); assert.match(invited, /<a[^>]*href="\/m\/leases\/new\?roomId=r1"[^>]*>建立租約</, "also without anybody invited, for a paper lease"); assert.doesNotMatch(invited, /tenantId|為其他租客/);
+    for (const [state, words] of [["pending", "已邀請・尚未加入"], ["joined", "已加入・尚未建立租約"]] as const) {
+      const out = part(people(state))!;
+      assert.ok(out.includes(`下一位・${words}`)); assert.match(out, /<a[^>]*aria-label="為下一位建立租約"[^>]*href="\/m\/leases\/new\?roomId=r1&amp;tenantId=c1"[^>]*>建立租約</); assert.match(out, /href="\/m\/tenants\/c1"/);
+      // Whoever is listed need not be the next tenant: a housemate who joined through the room's link, or an old invitation.
+      assert.match(out, /邀請租客/); assert.match(out, /href="\/m\/leases\/new\?roomId=r1"[^>]*>為其他租客建立租約</);
+    }
+    const en = look(people("joined"), { locale: "en" });
+    assert.match(en, /aria-label="Create a lease for 下一位"/); assert.match(en, /href="\/m\/leases\/new\?roomId=r1"[^>]*>Create a lease for another tenant</);
+  }
+});
+
+test("4.0: 「建立租約」 is filled for whoever has joined, unless the present tenant's part has a filled button; never two", () => {
+  const person = (contactId: string, state: "pending" | "joined") => ({ contactId, name: "下一位", state, tenantPage: true });
+  const page = (people: ReturnType<typeof person>[], over: Partial<Mgt178Model> = {}) => v4({ model: { next: { callingCode: "+886", people }, ...over } }).replace(/<dialog[\s\S]*?<\/dialog>/g, "");
+  const filled = (out: string) => [...out.matchAll(/<(?:a|button)[^>]*class="[^"]*\bpri\b[^"]*"[^>]*>([^<]*)/g)].map(m => m[1]);
+  assert.deepEqual(filled(page([])), [], "「邀請租客」 is outlined");
+  assert.deepEqual(filled(page([person("c1", "pending")])), [], "nobody has joined");
+  assert.deepEqual(filled(page([person("c1", "joined")])), ["建立租約"]);
+  assert.deepEqual(filled(page([person("c0", "pending"), person("c1", "joined"), person("c2", "joined")])), ["建立租約"], "one, for the first who joined");
+  for (const kind of ["reported", "renewal"] as const) for (const people of [[], [person("c1", "joined")]]) assert.equal(filled(page(people, late(kind))).length, 1, kind);
+  assert.deepEqual(filled(page([person("c1", "joined")], late("reported"))), ["去確認"]);
+  assert.doesNotMatch(v3({ model: { next: { callingCode: "+886", people: [person("c1", "joined")] } } }).replace(/<dialog[\s\S]*?<\/dialog>/g, ""), /class="[^"]*\bpri\b/, "3.0 stays outlined");
 });

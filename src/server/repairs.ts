@@ -154,7 +154,7 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
   if (!seen) datesInOrder(typed.scheduledOn, completionDate(typed.status, typed.completedOn, taipeiToday()));
   /** What this save stores on top of `row`. */
   const onTopOf = (row: StoredFields) => seen ? keepNewerRepairFields(typed, seen, storedFields(row)) : { fields: typed, touched: null, clash: false };
-  const note = input.note.trim() || null;
+  const typedNote = input.note.trim() || null;
   if (input.postExpense && !can(session, "exp.add")) throw new FlowError("errors.forbidden");
 
   return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "tickets.update", async () => {
@@ -286,6 +286,11 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
     );
 
     const statusChanged = status !== ticket.status;
+    // A double tap saves the form twice: the same note by the same person stays one entry. The repair is locked, so the first is visible here.
+    const again = typedNote && (input.internal || !statusChanged) && await maybe(client,
+      `SELECT 1 FROM ticket_comments WHERE org_id=$1 AND ticket_id=$2 AND author_user_id=$3 AND body=$4 AND is_internal=$5
+         AND created_at > clock_timestamp() - interval '1 minute' LIMIT 1`, [session.orgId, ticket.id, session.userId, typedNote, input.internal]);
+    const note = again ? null : typedNote;
     if (statusChanged) {
       await insertTimeline(client, {
         orgId: session.orgId,

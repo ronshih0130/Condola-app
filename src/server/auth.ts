@@ -40,7 +40,7 @@ import { assertSeatAvailableOn, lockSeatOrganization } from "./seats";
 import { clearSecondStep, releaseSecondStep, reserveSecondStep } from "./second-step-limit";
 import { inviteBrandV3 } from "./invite-brand";
 import { joinCodeFits, markEmailProvedOn, spendJoinCodeOn, type JoinInvitation, type JoinProof } from "./join-code";
-import { noPasswordAnswerOn, pristineWizardUserOn, unusedAccountOn } from "./line/invite-join";
+import { losesPortalOn, noPasswordAnswerOn, pristineWizardUserOn, staffAccountOn, unusedAccountOn } from "./line/invite-join";
 import { acceptedInviteLanding } from "./signing-invite";
 import { assertTeamInvitesAllowed, teamInvitesAllowedForOrg } from "./team-invites";
 
@@ -1572,6 +1572,7 @@ async function acceptPortalInvite(
   // PLT-81-AC8: the mailbox is theirs, so they may know that it has an account. The typed password never replaces the old one.
   if (proof && existing && (existing.has_password || existing.id !== row.user_id)) {
     if (!(await joinCodeFits(proof, { id: row.id, orgId: row.org_id }))) return { ok: false as const, error: "code_expired" as const, kind };
+    if (await withClient((client) => staffAccountOn(client, existing.id))) return { ok: false as const, error: "staff_account" as const, kind };
     return { ok: false as const, error: existing.has_password ? "exists" as const
       : await withClient((client) => noPasswordAnswerOn(client, target, kind, row.org_id, row.contact_id)), kind };
   }
@@ -1595,7 +1596,7 @@ async function acceptPortalInvite(
     return { ok: false as const, error: "auth" as const, kind };
   }
 
-  let saved: { userId: string; mark?: string } | { conflict: true } | { refused: "code_expired" | "exists" | "line" | "company" } | null = null;
+  let saved: { userId: string; mark?: string } | { conflict: true } | { refused: "code_expired" | "exists" | "line" | "company" | "staff_account" } | null = null;
   try {
     saved = await withClient(async (client) => {
       try {
@@ -1655,6 +1656,10 @@ async function acceptPortalInvite(
             return proof ? { refused: "exists" as const } : { conflict: true as const };
           }
           userId = created;
+        } else if (signInOnly && passwordVerified && await staffAccountOn(client, userId)) {
+          // Only for who has the password, and before anything is written: the link stays good.
+          await client.query("ROLLBACK");
+          return { refused: "staff_account" as const };
         } else if (!passwordVerified) {
           // Lock the login and recheck it here: a password set since the lookup, or one
           // the lookup never saw (no account matched the shown email), is never replaced.
@@ -1897,14 +1902,20 @@ export async function acceptTeamInvite(
       return { ok: false as const, error: "account" as const, kind: "team_member" as const };
     }
     await assertSeatAvailableOn(client, row.org_id, organization, false);
-    const passwordNow = async () => (await client.query<{ has: boolean; mark: string }>(
-      `SELECT coalesce(btrim(encrypted_password), '') <> '' AS has, ${PERSON_MARK} AS mark FROM auth.users WHERE lower(email) = lower($1)`, [row.email])).rows[0];
+    const passwordNow = async () => (await client.query<{ id: string; has: boolean; mark: string }>(
+      `SELECT id::text, coalesce(btrim(encrypted_password), '') <> '' AS has, ${PERSON_MARK} AS mark FROM auth.users WHERE lower(email) = lower($1)`, [row.email])).rows[0];
     const before = await passwordNow();
+    // PLT-76-AC13: a tenant or an owner who signs in with LINE hears the same as one with a password.
+    const answerWithoutPassword = async (id: string) => {
+      const answer = await noPasswordAnswerOn(client, row.email, "team_member", row.org_id);
+      return answer === "line" && await losesPortalOn(client, id) ? "portal_account" as const : answer;
+    };
     // PLT-81-AC10: a new account comes with a code. Before the sign-in service is asked, because it keeps what it makes.
     // The code comes first: only who has it hears about an account. A refusal rolls back, so the code stays good.
     const refused = proof
       ? normalizeEmail(row.email) !== proof.email || !(await spendJoinCodeOn(client, proof, { id: row.id, orgId: row.org_id })) ? "code_expired" as const
-        : before?.has ? "exists" as const : before && !(await unusedAccountOn(client, row.email)) ? await noPasswordAnswerOn(client, row.email, "team_member", row.org_id) : null
+        : before?.has ? await losesPortalOn(client, before.id) ? "portal_account" as const : "exists" as const
+        : before && !(await unusedAccountOn(client, row.email)) ? await answerWithoutPassword(before.id) : null
       : before?.has ? null : "code" as const;
     if (refused) {
       await client.query("ROLLBACK");
@@ -1922,6 +1933,10 @@ export async function acceptTeamInvite(
     if (!userId) {
       await client.query("ROLLBACK");
       return { ok: false as const, error: "auth" as const, kind: "team_member" as const };
+    }
+    if (before?.has && await losesPortalOn(client, userId)) {
+      await client.query("ROLLBACK");
+      return { ok: false as const, error: "portal_account" as const, kind: "team_member" as const };
     }
     // The password that is checked here, or the one that has just been set.
     const relied = { mark: (before?.has ? before : await passwordNow())?.mark, member: true };
