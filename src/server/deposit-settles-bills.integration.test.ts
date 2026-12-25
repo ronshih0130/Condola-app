@@ -27,7 +27,7 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { readEndedBills } from "./today-ended-bills";
 import type { Session } from "./types";
-import { confirmUtilityRun, prepareUtilityRun } from "./utility-posting";
+import { confirmUtilityRun, prepareUtilityRun, voidUtilityRun } from "./utility-posting";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const originalUrl = process.env.DATABASE_URL!;
@@ -155,17 +155,25 @@ for (const keeper of ["company", "owner"] as const) test(`it isn't a payment any
   assert.deepEqual(close.issues, before.close.issues); assert.equal(reconciles(close), reconciles(before.close));
 });
 
+/** A month before all other money here, so that one bill alone decides whether it can be closed. */
+const monthBefore = async () => (await one<{ month: string }>(`SELECT to_char(min(period)-interval '1 month','YYYY-MM') AS month FROM (${moneyMonthsSql("$1")}) m`, [ORG_ID])).month;
+const closing = async (month: string) => { const c = await monthCloseReadiness(staff, month); assert.ok(c); return { totals: c.totals, passed: closeStatus(c).passed.totals, enabled: closeStatus(c).enabled }; };
+const closed = async () => (await query("SELECT 1 FROM month_closes WHERE org_id=$1", [ORG_ID])).rowCount;
+/** The month shows these amounts and is really closed, and then opened again. */
+async function closes(month: string, amounts: object) {
+  assert.deepEqual(await closing(month), { totals: [amounts], passed: true, enabled: true });
+  try { assert.equal(await closeMonth(staff, month, ""), true); assert.equal(await closed(), 1); }
+  finally { await query("DELETE FROM month_closes WHERE org_id=$1", [ORG_ID]); }
+}
+
 test("月結: a month whose bill was partly paid and partly settled from the deposit can be closed; with a settled part that is off by one dollar it can't", async () => {
-  // A month before all other money here, so that this bill alone decides.
-  const { month } = await one<{ month: string }>(`SELECT to_char(min(period)-interval '1 month','YYYY-MM') AS month FROM (${moneyMonthsSql("$1")}) m`, [ORG_ID]);
+  const month = await monthBefore();
   const x = await home(), rent = await bill(x, [["rent", 300_000]], month); await leave(x);
   await recordPayment(staff, { leaseId: x.lease, amountMajor: 1000, paidOn: end, last5: "12345", reference: "", requestId: randomUUID() });
   const s = await settlement(x); saved(await s.take(rent)); saved(await s.send());
   assert.deepEqual(await stored(rent), { status: "paid", paid: "100000", settled: "200000", balance: "0" });
   const { number } = await one<{ number: string }>("SELECT invoice_number AS number FROM invoices WHERE id=$1", [rent]);
   const TWD = { currency: "TWD", billed: "300000", confirmed: "100000", deducted: "200000", open: "0", issues: [] as string[] };
-  const read = async () => { const c = await monthCloseReadiness(staff, month); assert.ok(c); return { totals: c.totals, passed: closeStatus(c).passed.totals, enabled: closeStatus(c).enabled }; };
-  const closes = async () => (await query("SELECT 1 FROM month_closes WHERE org_id=$1", [ORG_ID])).rowCount;
   // The functions of the settlement refuse such a part: only the row itself is changed here.
   const part = async (minor: number) => {
     await query("ALTER TABLE invoices DISABLE TRIGGER ALL");
@@ -173,13 +181,22 @@ test("月結: a month whose bill was partly paid and partly settled from the dep
   };
   for (const wrong of [199_900, 200_100]) {
     await part(wrong);
-    assert.deepEqual(await read(), { totals: [{ ...TWD, deducted: String(wrong), issues: [number] }], passed: false, enabled: false });
-    await assert.rejects(closeMonth(staff, month, "")); assert.equal(await closes(), 0);
+    assert.deepEqual(await closing(month), { totals: [{ ...TWD, deducted: String(wrong), issues: [number] }], passed: false, enabled: false });
+    await assert.rejects(closeMonth(staff, month, "")); assert.equal(await closed(), 0);
   }
   await part(200_000);
-  assert.deepEqual(await read(), { totals: [TWD], passed: true, enabled: true });
-  try { assert.equal(await closeMonth(staff, month, ""), true); assert.equal(await closes(), 1); }
-  finally { await query("DELETE FROM month_closes WHERE org_id=$1", [ORG_ID]); }
+  await closes(month, TWD);
+});
+
+test("月結: a bill of which the deposit settled only a part stays open, and its month can be closed; the same after the deduction was taken out again", async () => {
+  const month = await monthBefore(), x = await home(), rent = await bill(x, [["rent", 300_000]], month); await leave(x);
+  const s = await settlement(x); saved(await s.take(rent)); const line = await s.line(rent);
+  saved(await s.edit({ op: "save_line", lineId: line.lineId, category: line.category, amountMinor: "100000" })); saved(await s.send());
+  assert.deepEqual(await stored(rent), { status: "open", paid: "0", settled: "100000", balance: "200000" });
+  await closes(month, { currency: "TWD", billed: "300000", confirmed: "0", deducted: "100000", open: "200000", issues: [] });
+  saved(await s.edit({ op: "begin_correction" })); saved(await s.edit({ op: "remove_line", lineId: (await s.line(rent)).lineId })); saved(await s.send());
+  assert.deepEqual(await stored(rent), { status: "open", paid: "0", settled: "0", balance: "300000" });
+  await closes(month, { currency: "TWD", billed: "300000", confirmed: "0", open: "300000", issues: [] });
 });
 
 test("the whole deduction settles the bill, also when the deposit is too small; the rest is owed in the settlement alone", async () => {
@@ -530,6 +547,58 @@ test("lock order: the owner confirms a payment while staff send the settlement",
   });
 });
 
+test("lock order: voiding a registration that was billed before full bills were switched on: PostgreSQL ends one of the two whole, and pressing again works", async () => {
+  const ended = new Set<string>(), earlier = (await one<{ m: string }>("SELECT to_char(($1||'-01')::date-interval '1 month','YYYY-MM') AS m", [last])).m;
+  // PostgreSQL looks for a circle once a side has waited for a second: whoever looks after the circle has closed is the one that ends.
+  for (const late of [false, true]) {
+    const x = await home(), { unit } = await one<{ unit: string }>("UPDATE units SET electricity_method='by_reading',rate_per_kwh=5 WHERE id=(SELECT unit_id FROM leases WHERE id=$1) RETURNING id::text AS unit", [x.lease]);
+    await query("INSERT INTO app.property_taipower_payers(org_id,property_id,payer,set_by) VALUES($1,$2,'company',$3)", [ORG_ID, x.property, USERS.admin]);
+    const register = async (month: string, kwh: number) => {
+      const day = (await one<{ d: string }>("SELECT to_char(($1||'-01')::date+interval '1 month'-interval '1 day','YYYY-MM-DD') AS d", [month])).d;
+      const { runId } = await prepareUtilityRun(staff, { unitId: unit, periodStart: `${month}-01`, periodEnd: day, rateMajor: 5, totalKwh: null, billTotalMajor: kwh * 5, overrideReason: "", readings: [{ spaceId: unit, kwh }], taipowerPayer: "company" });
+      await confirmUtilityRun(staff, runId); return runId;
+    };
+    await query(`UPDATE organizations SET feature_flags=feature_flags||'{"full_bill_v1":false}'::jsonb WHERE id=$1`, [ORG_ID]);
+    let run: string; try { run = await register(earlier, 200); } finally { await enableFullBillForTest(db, ORG_ID); }
+    const { old } = await one<{ old: string }>("SELECT posted_invoice_id::text AS old FROM utility_allocation_lines WHERE run_id=$1 AND posted_invoice_id IS NOT NULL", [run]);
+    await register(last, 240); await leave(x);
+    const s = await settlement(x); saved(await s.take(old));
+    const rows = ((await raw(x)) as unknown as { postLeaseElectricity?: { registrationId: string }[] }).postLeaseElectricity; assert.equal(rows?.length, 1, JSON.stringify(rows));
+    const electricity = { ...await s.target(), registrationId: rows![0].registrationId }; saved(await r3moAction(staff, async () => ({ action: "addElectricity", form: electricity }), {}, "addElectricity") as { ok: boolean });
+    const form = await formOf(s), clean = await stored(old); assert.deepEqual(clean, { status: "open", paid: "0", settled: "0", balance: "100000" });
+    // All that voiding writes, and all that sending writes.
+    const electric = () => one(`SELECT (SELECT to_jsonb(r) FROM utility_allocation_runs r WHERE r.id=$1) AS run, (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM utility_allocation_lines l WHERE l.run_id=$1) AS lines,
+      (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM ledger_transactions t WHERE t.property_id=$2) AS ledger, (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM expenses e WHERE e.property_id=$2) AS costs,
+      (SELECT jsonb_agg(to_jsonb(i)-'deposit_settled_minor'-'balance_minor'-'status'-'updated_at' ORDER BY i.id) FROM invoices i WHERE i.lease_id=$3) AS bills, (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM invoice_lines l JOIN invoices i ON i.id=l.invoice_id WHERE i.lease_id=$3) AS bill_lines`, [run, x.property, x.lease]);
+    const settled = () => one(`SELECT to_jsonb(h) AS record, (SELECT count(*)::int FROM app.deposit_settlement_versions v WHERE v.settlement_id=h.id) AS versions, (SELECT count(*)::int FROM app.deposit_settlement_revisions v WHERE v.settlement_id=h.id) AS revisions,
+      (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM app.deposit_settlement_lines l WHERE l.settlement_id=h.id) AS lines, (SELECT sum(i.deposit_settled_minor)::text FROM invoices i WHERE i.lease_id=h.lease_id) AS part FROM app.deposit_settlement_records h WHERE h.lease_id=$1`, [x.lease]);
+    const before = { electric: await electric(), settled: await settled() }, voiding = () => side(() => voidUtilityRun(staff, run, "synthetic"));
+    // The sending has the bill and waits for the settlement; the voiding has the home's electricity and waits for the bill. Then the sending wants the electricity.
+    const [sent, voided, codes] = await holding(KEY, [`b011/lease/${ORG_ID}/${x.lease}`], async release => {
+      const a = sending(form); assert.equal(await waiting(a.end), true, "the sending waits for the settlement");
+      const b = voiding(); assert.equal(await waiting(Promise.race([a.end, b.end]), 2), true, "the voiding waits for the bill");
+      if (late) while (!(await one<{ looked: boolean }>("SELECT coalesce(bool_and(waitstart < clock_timestamp()-interval '1.3 seconds'),true) AS looked FROM pg_locks WHERE NOT granted AND pid IN (SELECT pid FROM pg_stat_activity WHERE datname=current_database())")).looked) await new Promise(resolve => setTimeout(resolve, 50));
+      await release(); return [await a.end, await b.end, [...a.codes, ...b.codes]] as const;
+    });
+    assert.ok(codes.includes(DEADLOCK), String(codes));
+    if (voided.error) {
+      // The person at the electricity gets the general message; the settlement is sent.
+      ended.add("voiding"); assert.equal(dbCodeOf(voided.error), DEADLOCK); saved(sent.value!);
+      assert.deepEqual(await electric(), before.electric, "a part of the voiding was written");
+      assert.deepEqual(await stored(old), { status: "paid", paid: "0", settled: "100000", balance: "0" });
+      assert.equal((await voidUtilityRun(staff, run, "synthetic")).reversed, 1, "pressed again");
+      assert.deepEqual(await stored(old), { status: "paid", paid: "0", settled: "100000", balance: "0" }, "a settled bill stays; the credit is a bill of its own");
+    } else {
+      // The person at the settlement is told that it wasn't saved; the registration is void and its bill credited.
+      ended.add("sending"); assert.deepEqual(sent.value, { ok: false, reason: "failed" }); assert.equal(voided.value!.reversed, 1);
+      assert.deepEqual(await settled(), before.settled, "a part of the sending was written");
+      const again = await finalizeSettlement(staff, form); assert.equal((again as { reason?: string }).reason, "bills", "pressed again: the bill isn't what it was");
+      saved(await s.edit({ op: "remove_line", lineId: (await s.line(old)).lineId })); saved(await s.send());
+    }
+  }
+  assert.deepEqual([...ended].sort(), ["sending", "voiding"], "each of the two was ended once");
+});
+
 test("nobody else can write the settled part, and a settled bill can't be voided", async () => {
   const x = await home(), rent = await bill(x, [["rent", 300_000]]); await leave(x);
   const s = await settlement(x); saved(await s.take(rent)); saved(await s.send());
@@ -538,6 +607,6 @@ test("nobody else can write the settled part, and a settled bill can't be voided
 });
 
 test("the undo refuses while a bill is settled from a deposit", async () => {
-  await assert.rejects(db.query(readFileSync(`scripts/rollback/${NAME}`, "utf8")), /deposit/); await db.query("ROLLBACK");
+  await assert.rejects(db.query(readFileSync(`scripts/rollback/${NAME}`, "utf8")), /bills are settled from a deposit .* would make those bills owed again/); await db.query("ROLLBACK");
   assert.ok((await one<{ n: number }>("SELECT count(*)::int AS n FROM invoices WHERE deposit_settled_minor>0")).n > 0);
 });
