@@ -113,7 +113,7 @@ export const OVERVIEW_REPAIRS_LIMIT = 20;
 export type OverviewSection<T> = ({ state: "ready" } & T) | { state: "unavailable" };
 export type OverviewLease = { id: string; place: string; status: string; startDate: string | null; endDate: string | null; rentMinor: string; currency: string; rentFrequency: string; roomLabel?: string; renewalStatus?: string | null; movedOutDate?: string | null };
 export type OverviewMonth = { leaseId: string; month: string; status: MoneyMonthRowStatus; currency: string; dueDate: string; totalMinor: string; confirmedMinor: string; remainingMinor: string;
-  /** MGT-157-AC15: every bill of the month was stopped, and confirmedMinor had been received before. The latest stop, as 收款 names it. */ stopKind?: StopKind };
+  /** MGT-157-AC15: every bill of the month was stopped, and confirmedMinor had been received before. The latest stop, as the money page names it. */ stopKind?: StopKind };
 export type OverviewRepair = { id: string; number: number; title: string; status: string; leaseId: string | null };
 export type OverviewMessage = { threadId: string; leaseId: string; at: string; localDate: string; localTime: string; today: string; fromTenant: boolean; preview: string | null };
 export type TenantOverview =

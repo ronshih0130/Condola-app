@@ -37,7 +37,7 @@ import { tenantOneLead, TenantOneView } from "./tenant-one";
 type Section = keyof OverviewReach;
 const t = makeT("zh-TW");
 const money = moneyPageCopy("zh-TW");
-/** One month of 繳款: its state and its amount, in the words of 收款. A month whose bills were all stopped names the stop and what had been received
+/** One month of 繳款: its state and its amount, in the words of the money page. A month whose bills were all stopped names the stop and what had been received
  * before it (MGT-157-AC15); without received money it stays 「—」. */
 export function overviewMonth(month: OverviewMonth): { word: string; amount: string } {
   if (month.status !== "stopped") return { word: money[month.status], amount: moneyLabel(month.totalMinor, month.currency, "zh-TW") };
