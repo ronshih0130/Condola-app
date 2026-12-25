@@ -15,8 +15,9 @@ export function ReadingOverlap({ locale, label, months }: { locale: Locale; labe
 }
 
 /** Why a reading was refused on 電費登記, and the way on that ends at the right amount. */
-export function ReadingRefusal({ locale, error, billed, order = null, rooms = [], unit }: { locale: Locale; error: string | undefined; billed: BilledHelp | null; order?: OrderHelp | null;
-  /** The labels of the rooms `order` is about; none for a whole unit. */ rooms?: string[]; unit: { id: string; label: string } | null }) {
+export function ReadingRefusal({ locale, error, billed, order = null, rooms = [], unit, deposits = null, opensSettlements = false }: { locale: Locale; error: string | undefined; billed: BilledHelp | null; order?: OrderHelp | null;
+  /** The labels of the rooms `order` is about; none for a whole unit. */ rooms?: string[]; unit: { id: string; label: string } | null;
+  /** 更正 is refused only because of these parts, which were taken from a deposit. None any more: that is put right. */ deposits?: { leaseId: string; room: string }[] | null; opensSettlements?: boolean }) {
   const c = readingCopy(locale);
   const contact = <a href="mailto:service@condola.app">{c.contact}</a>;
   if (error === "errors.capReason") return <div className="alert warn" data-testid="reading-price">{c.price}</div>;
@@ -38,6 +39,8 @@ export function ReadingRefusal({ locale, error, billed, order = null, rooms = []
         : <><p>{say("order")}</p><p>{say("orderDo")}</p><p><Link href={`/m/rent/utilities?${query}`}>{say("orderNext")}</Link></p></>}</div>;
   }
   if (error !== "errors.utilityBilled") return null;
+  if (deposits) return !deposits.length ? null : <div className="alert bad v3-reading-refusal" role="alert" data-testid="reading-deducted">{name}<p>{c.deducted}</p>
+    {opensSettlements && deposits.map(({ leaseId, room }) => <p key={leaseId}><Link href={`/m/settlement-r3mo/${leaseId}`}>{fill(c.toSettlement, { room })}</Link></p>)}</div>;
   if (billed?.kind !== "next" || !unit) return <div className="alert bad v3-reading-refusal" role="alert" data-testid="reading-billed-contact">{name}<p>{c.billedContact}</p><p>{contact}</p></div>;
   const query = new URLSearchParams({ unit: unit.id, month: billed.month, ...(billed.runId ? { run: billed.runId } : {}) });
   return <div className="alert bad v3-reading-refusal" role="alert" data-testid="reading-billed">{name}<p>{c.billed}</p><p><Link href={`/m/rent/utilities?${query}`}>{c.next}</Link></p></div>;
