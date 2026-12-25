@@ -5,7 +5,12 @@ import { randomInt, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { SettlementEditor } from "../components/v3/settlement-r3mo/editor";
+import { loadR3mo } from "./b011-r3mo";
 import { query, svc, tx } from "./db";
+import { DEPOSIT_BILLS_FLAG } from "./deposit-settlement";
 import { dbCodeOf } from "./domain";
 import { bill, counted, type Home, issue, leave, left, type Months, one, raw, receiveDeposit, refund, saved, settledHome, settlement, shows, staff, startSettledOwner, topUp } from "./fixtures/settled-owner";
 import { ORG_ID, USERS } from "./ids";
@@ -54,6 +59,31 @@ test("case 10: 30,000 by mistake, 27,000 refunded, then voided: the owner keeps 
   // The right amount, the same day.
   await topUp(x, 3000, m.today); assert.deepEqual([await counted(x), await left(x)], [{ cost: 20000 }, -27000]); assert.deepEqual(await shows(x.owner, m.next), [0, 0, 0, 0, 0]);
   await topUp(x, 27000, m.today); assert.deepEqual([await counted(x), await left(x), await openAmount(x)], [{ cost: 20000 }, 0, 0]);
+});
+
+/** What the 退租結算 tab says under the deductions, from its own reader: the sum's rows and the link to the page with the entries. */
+const tab = async (x: Home, session = staff) => {
+  const initial = await loadR3mo(session, async () => x.lease); if (initial.state !== "ready") return initial.state;
+  const runtime = globalThis as typeof globalThis & { React?: typeof React }, previous = runtime.React; runtime.React = React;
+  try {
+    const html = renderToStaticMarkup(React.createElement(SettlementEditor, { leaseId: x.lease, address: "A", tenant: "Tenant", owner: null, initial }));
+    const figure = (label: string) => html.match(new RegExp(`<span>${label}</span><b>([^<]*)</b>`))?.[1] ?? null;
+    return { owes: figure("租客應補"), back: figure("應退給租客"), links: [...html.matchAll(new RegExp(`<a [^>]*href="/m/leases/${x.lease}/settlement"[^>]*>([^<]*)</a>`, "g"))].map(found => found[1]) };
+  } finally { runtime.React = previous; }
+};
+test("the tab leads to the entries once nothing is owed any more; after the void 3,000 is owed and can be recorded again", async () => {
+  const { x } = await short(); assert.deepEqual(await tab(x), { owes: "NT$3,000", back: null, links: ["記錄已收"] });
+  const { x: y } = await short(), over = { owes: null, back: "NT$27,000", links: ["查看收到的補款"] };
+  for (const home of [x, y]) { await topUp(home, 30000, m.today); assert.deepEqual(await tab(home), over); }
+  assert.equal(await tab(x, await colleague(USERS.maintenance, "maintenance")), "forbidden", "without pay.record there is no tab");
+  await voiding(x, (await entries(x))[0].id);
+  const again = { owes: "NT$3,000", back: null, links: ["記錄已收"] }; assert.deepEqual(await tab(x), again);
+  // The figure is the same with the switch for bills closed, and for an app that doesn't ask for voided entries.
+  await query("UPDATE platform_settings SET value=jsonb_set(value,'{enabled}','false') WHERE key=$1", [DEPOSIT_BILLS_FLAG]);
+  try {
+    assert.deepEqual([await tab(x), await tab(y)], [again, over]); await voiding(y, (await entries(y))[0].id); assert.deepEqual(await tab(y), again, "voided with the switch closed");
+  } finally { await query("UPDATE platform_settings SET value=jsonb_set(value,'{enabled}','true') WHERE key=$1", [DEPOSIT_BILLS_FLAG]); }
+  assert.deepEqual([await left(x), await left(y)], [-3000, -3000]);
 });
 
 test("rent: a voided entry takes its rent and its fee back in the next report, and nothing when no report had it yet", async () => {

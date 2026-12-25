@@ -3,7 +3,7 @@ import type { Locale } from "../index";
 // MO-TOPUP (MF-3 / MGT-151-AC1…AC5; 租約 › {租客} › 退租結算). zh-TW is verbatim from the approved frames
 // in brand-3.0.html 「第七輪・第二批」 (Ron's standing delegation 2026-11-16, screens.md § "Round 7 batch 2").
 // New words (P52, approved with the batch): 記錄已收, 應補…・已補…, 扣款比押金多，租客要補…。, 比應補多收…，確定嗎？
-// MGT-236-AC14 (void*), zh and en by Design 2026-12-24, picture x-settle-topvoid.
+// MGT-236-AC14 (void*, seeEntries), zh and en by Design 2026-12-24, picture x-settle-topvoid.
 // Save failure and read error are the GS-02 pattern. MO-TOPUP-DUP (Round 7 batch 4, OQ-081, P52 approved by the
 // standing delegation): 這筆已經記錄過了，剛剛的修改沒有存。 EN is a translation.
 const copy = {
@@ -17,6 +17,7 @@ const copy = {
     line: "應補 {owed}・已補 {paid}",
     entries: "收到的補款",
     record: "記錄已收",
+    seeEntries: "查看收到的補款",
     amount: "金額（必填）",
     date: "日期（必填）",
     note: "備註（選填）",
@@ -47,6 +48,7 @@ const copy = {
     line: "Owed {owed} · Paid {paid}",
     entries: "Top-ups received",
     record: "Record received",
+    seeEntries: "View top-ups received",
     amount: "Amount (required)",
     date: "Date (required)",
     note: "Note (optional)",
