@@ -111,13 +111,14 @@ test("MGT-202-AC5b: a whole unit and its rooms see each other's move-out day", a
 });
 
 test("MGT-202-AC5b: a day before the start and a lease without an end are safe", async () => {
-  // The form refuses it, the older action writes it: the lease then keeps its first day.
+  // Spec-Change: MGT-202-AC5b. The older action refuses it like the form; before: it stored the day. A row that has such a day keeps its first day.
   const start = days(today, -30), at = await place(), id = await lease(at, { start });
   assert.deepEqual(await save(id, days(start, -5)), { state: "beforeStart" });
   const old = new Client({ connectionString: process.env.DATABASE_URL });
   await old.connect();
-  try { await recordMoveOutNotice(old, { orgId: ORG_ID, actorUserId: USERS.admin, liveOrgId: ORG_ID, environment: "live", leaseId: id, movedOutOn: days(start, -5) }); } finally { await old.end(); }
-  assert.equal(await stored(id), days(start, -5));
+  try { assert.deepEqual(await recordMoveOutNotice(old, { orgId: ORG_ID, actorUserId: USERS.admin, liveOrgId: ORG_ID, environment: "live", leaseId: id, movedOutOn: days(start, -5) }), { ok: false, reason: "before_start" }); } finally { await old.end(); }
+  assert.equal(await stored(id), null);
+  await h.db.query("UPDATE leases SET moved_out_on=$2 WHERE id=$1", [id, days(start, -5)]);
   await taken(lease(at, { start }), "its first day");
   assert.ok(await lease(at, { start: days(start, 1) }));
 
