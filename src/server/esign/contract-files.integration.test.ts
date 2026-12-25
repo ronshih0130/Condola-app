@@ -79,7 +79,7 @@ async function person(name: string, kind: Session["kind"], role: Session["role"]
 async function lease(roomLabel?: string) {
   const property = randomUUID(), unit = randomUUID(), id = randomUUID(), room = roomLabel ? randomUUID() : null;
   await query("INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'信義路','TW','TWD','Asia/Taipei')", [property, ORG_ID]);
-  await query("INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'2 樓')", [unit, ORG_ID, property]);
+  await query("INSERT INTO units(id,org_id,property_id,label,rental_mode) VALUES($1,$2,$3,'2 樓',$4)", [unit, ORG_ID, property, room ? "by_room" : "whole_unit"]);
   if (room) await query("INSERT INTO rooms(id,org_id,unit_id,label,room_type) VALUES($1,$2,$3,$4,'suite')", [room, ORG_ID, unit, roomLabel]);
   await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,target_room_id,status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor)
     VALUES($1,$2,$3,$4,$5,$6,'pending_signature',current_date,current_date+365,'TWD',0,0)`, [id, ORG_ID, property, unit, room ? null : unit, room]);
