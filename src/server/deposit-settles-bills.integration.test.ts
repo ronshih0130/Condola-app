@@ -9,7 +9,7 @@ import { r3moAction } from "./b011-r3mo";
 import { stopLeaseEndBill } from "./b124-lease-end";
 import { incomeExpenseLines } from "./b3-income-report";
 import { monthCloseReadiness, reconciles, unexplained } from "./b3-month-close";
-import { moneyMonthBills } from "./b3-money-month";
+import { moneyMonthBills, moneyMonthReports } from "./b3-money-month";
 import { recordMoneyChoices } from "./b074-record-money";
 import { invoiceRecordHistory } from "./b076-record-history";
 import { query, svc, tx } from "./db";
@@ -150,7 +150,9 @@ for (const keeper of ["company", "owner"] as const) test(`it isn't a payment any
   // 月結: billed − received − from the deposit = open.
   const close = await totals();
   assert.equal(BigInt(before.close.open) - BigInt(close.open), BigInt(2_000_000)); assert.equal(BigInt(close.deducted ?? 0) - BigInt(before.close.deducted ?? 0), BigInt(2_000_000));
-  assert.equal(close.confirmed, before.close.confirmed); assert.equal(unexplained(close), BigInt(0)); assert.ok(!close.issues.length || !reconciles(before.close));
+  assert.equal(close.confirmed, before.close.confirmed); assert.equal(unexplained(close), BigInt(0)); 
+  // The bills that hold up the close are the same ones as before: a settled bill is never one of them.
+  assert.deepEqual(close.issues, before.close.issues); assert.equal(reconciles(close), reconciles(before.close));
 });
 
 test("the whole deduction settles the bill, also when the deposit is too small; the rest is owed in the settlement alone", async () => {
@@ -291,6 +293,21 @@ test("a settlement sent earlier with the rent typed by hand changes nothing by i
   saved(await s.edit({ op: "begin_correction" })); const typed = (await raw(x)).draft!.snapshot.lines[0];
   saved(await s.edit({ op: "remove_line", lineId: typed.lineId })); saved(await s.take(rent)); saved(await s.send());
   assert.deepEqual(await stored(rent), { status: "paid", paid: "0", settled: "300000", balance: "0" });
+});
+
+test("moved out, the lease still running, November settled from the deposit: a payment reported without a bill stands under December for staff and for the tenant", async () => {
+  const x = await home(), { now } = await one<{ now: string }>("SELECT to_char(clock_timestamp() AT TIME ZONE 'Asia/Taipei','YYYY-MM') AS now"), november = await bill(x, [["rent", 300_000]]), december = await bill(x, [["rent", 300_000]], now);
+  await query("UPDATE leases SET moved_out_on=$2::date WHERE id=$1", [x.lease, end]);
+  const user = randomUUID(); await query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [user, `${user}@example.invalid`]);
+  await query("INSERT INTO profiles(id,display_name) VALUES($1,'Synthetic') ON CONFLICT(id) DO NOTHING", [user]); await query("UPDATE contacts SET user_id=$2 WHERE id=$1", [x.tenant, user]);
+  const s = await settlement(x); saved(await s.take(november)); saved(await s.send()); assert.deepEqual([(await stored(november)).balance, (await stored(december)).balance], ["0", "300000"]);
+  const report = await insert(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) VALUES($1,$2,$3,$4,'TWD',300000,current_date,'bank_transfer','submitted','tenant_portal',$5)`, [ORG_ID, x.property, x.lease, x.tenant, user]);
+  for (const month of [last, now]) {
+    const staffSee = await moneyMonthReports(staff, { month, leaseIds: [x.lease] }); assert.ok(staffSee.state === "ready", JSON.stringify(staffSee));
+    assert.deepEqual(staffSee.attached.map(r => [r.id, r.billRows]), month === now ? [[report, [{ leaseId: x.lease, month: now }]]] : [], month);
+  }
+  const tenantSees = await tx(user, async client => (await client.query<{ month: string }>("SELECT to_char(month,'YYYY-MM') AS month FROM app.tenant_lease_payments($1,$2) WHERE payment_id=$3", [ORG_ID, x.lease, report])).rows, { orgId: ORG_ID, environment: "live" });
+  assert.deepEqual(tenantSees, [{ month: now }]);
 });
 
 /** Two real sessions in a fixed order: the first holds its work open until the second is seen waiting for a lock. */

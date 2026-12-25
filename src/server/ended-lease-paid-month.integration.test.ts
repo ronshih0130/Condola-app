@@ -13,7 +13,7 @@ import { monthCloseReadiness, monthToClose } from "./b3-month-close";
 import { todayMonthCloseTurn } from "./b3-today-kinds";
 import { closeMonth } from "./domain";
 import { USERS } from "./ids";
-import { readMoneyPage } from "./money-page";
+import { moneyBillMatchesTab, readMoneyPage } from "./money-page";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { inRequest } from "./test-request-cache";
@@ -197,6 +197,7 @@ for (const [name, paid, want, status] of [
   assert.deepEqual(on.close, { due: 9000, confirmed: paid, open: 0 });
   assert.equal((await monthCloseReadiness(c.admin, month))?.totals?.[0].deducted, String(owed * 100), "月結 shows what makes the difference");
   const one = row(on.page, id)!; assert.deepEqual([one.status, major(one.totalMinor), major(one.confirmedMinor), major(one.remainingMinor)], [status, 9000, paid, 0]);
+  assert.equal(moneyBillMatchesTab(one, "paid"), want.paid === 1, "the tab 已繳 shows the row that it counts");
 });
 
 for (const since of ["archived", "let by the room"] as const) test(`a home that is ${since} since, with 5,000 of 9,000 still owed on the ended lease: 收款, 今天 and 月結 show the same amounts`, async () => {

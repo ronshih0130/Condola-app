@@ -12,7 +12,7 @@ import { decisionSession } from "./b062-owner-payments.test.fixture";
 import { tx } from "./db";
 import { MONEY_MONTH_BEFORE, type MonthStatement } from "./fixtures/money-month-before";
 import { readMgt172RoomRows } from "./mgt172-room-rows";
-import { moneyBillMatchesTab, readMoneyPage, type MoneyParams } from "./money-page";
+import { moneyBillMatchesTab, moneyReadStatus, readMoneyPage, type MoneyParams, type MoneyTab } from "./money-page";
 import { propertyDetail, rentRoll } from "./queries";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -60,7 +60,7 @@ function company(org_id: string, name: string, unit: number) {
   };
   /** Amounts are given in units, so that the two companies never share one. */
   const bill = (h: Home, month = MONTH, units = 12, more: Row = {}) => {
-    const id = randomUUID(); out.invoices.push({ id, org_id, property_id: h.p, lease_id: h.l, invoice_number: id, currency: "TWD", issue_date: "2026-10-01", due_date: `${month.slice(0, 8)}20`, period_start: month, status: "open", total_minor: units * unit, paid_minor: 0, source: "recurring", einvoice_status: "not_applicable", void_reason: null, created_at: "2026-10-01", updated_at: "2026-12-02", ...more });
+    const id = randomUUID(); out.invoices.push({ id, org_id, property_id: h.p, lease_id: h.l, invoice_number: id, currency: "TWD", issue_date: "2026-10-01", due_date: `${month.slice(0, 8)}20`, period_start: month, status: "open", total_minor: units * unit, paid_minor: 0, deposit_settled_minor: 0, source: "recurring", einvoice_status: "not_applicable", void_reason: null, created_at: "2026-10-01", updated_at: "2026-12-02", ...more });
     out.invoice_lines.push({ id: randomUUID(), org_id, invoice_id: id, line_no: 1, charge_type: "rent", description: "Synthetic", quantity: 1, unit_amount_minor: 1, amount_minor: 1 }); return id;
   };
   const share = (payment_id: string, invoice_id: string, units: number, more: Row = {}) => out.payment_allocations.push({ id: randomUUID(), org_id, payment_id, invoice_id, amount_minor: units * unit, created_at: "2026-12-01", ...more });
@@ -116,6 +116,13 @@ function cases(org: string, name: string, unit: number, people: boolean) {
   h.writtenOpen = x.home("written off and open", { lease: over }); x.pay(h.writtenOpen, 5, [[x.bill(h.writtenOpen, MONTH, 12, { status: "written_off", ...half }), 5]]); x.bill(h.writtenOpen, MONTH, 1);
   h.endedArchived = x.home("ended archived", { property: { archived_at: "2026-12-06" }, room: { archived_at: "2026-12-06" }, lease: over }); x.pay(h.endedArchived, 12, [[x.bill(h.endedArchived, MONTH, 12, { status: "paid", paid_minor: 12 * unit }), 12]]);
   h.onlyMarked = x.home("only marked as paid", { lease: over }); x.bill(h.onlyMarked, MONTH, 12, { status: "paid", paid_minor: 12 * unit });
+  // Settled from the deposit (MGT-157-AC9): the whole bill, the rest of a part-paid one, and 12 corrected to 4. The last two leases have moved out and still run.
+  const settled = (home: Home, paid: number, taken: number, status: string) => { const id = x.bill(home, MONTH, 12, { status, paid_minor: paid * unit, deposit_settled_minor: taken * unit }); if (paid) x.pay(home, paid, [[id, paid]]); };
+  h.settledWhole = x.home("settled whole", { lease: over }); settled(h.settledWhole, 0, 12, "paid");
+  h.settledRest = x.home("settled rest", { lease: over }); settled(h.settledRest, 5, 7, "paid");
+  h.settledCorrected = x.home("settled corrected", { lease: over }); settled(h.settledCorrected, 0, 4, "open");
+  h.movedWhole = x.home("moved out, settled whole", { lease: { moved_out_on: "2026-12-05" } }); settled(h.movedWhole, 0, 12, "paid");
+  h.movedRest = x.home("moved out, settled rest", { lease: { moved_out_on: "2026-12-05" } }); settled(h.movedRest, 5, 7, "paid");
   if (people) for (const [who, from, to] of [["owner", "2026-01-01", null], ["owner until November", "2026-01-01", "2026-11-30"]] as const)
     x.out.property_owners.push({ id: randomUUID(), org_id: org, property_id: h.part.p, owner_contact_id: x.contact(who, { is_tenant: false, is_owner: true, user_id: PEOPLE[who] }), effective_from: from, effective_to: to });
   // More than one page of overdue bills, and more than one page of reports.
@@ -185,7 +192,10 @@ test("each kind of lease and bill has its amounts, to the cent, with and without
     currencies: ["2026-11-01", "4/0/4 USD", "4/0/4 USD"], archivedRoom: [MONTH, "none", "none"], onlyArchived: [MONTH, "12/0/12 TWD", "12/0/12 TWD"], room: [MONTH, "12/0/12 TWD", "12/0/12 TWD"], archivedUnit: [MONTH, "12/0/12 TWD", "12/0/12 TWD"], archivedHome: [MONTH, "none", "none"],
     elsewhere: [MONTH, "12/0/12 TWD", "12/0/12 TWD"],
     endedPaid: [MONTH, "none", "12/12/0 TWD ended"], endedPart: [MONTH, "none", "12/5/7 TWD ended"], writtenOff: [MONTH, "none", "5/5/0 TWD ended 1 stopped 7"], writtenOpen: [MONTH, "none", "6/5/1 TWD ended 1 stopped 7"],
-    endedArchived: [MONTH, "none", "12/12/0 TWD ended"], onlyMarked: [MONTH, "none", "none"] };
+    endedArchived: [MONTH, "none", "12/12/0 TWD ended"], onlyMarked: [MONTH, "none", "none"],
+    settledWhole: [MONTH, "none", "12/0/0 TWD ended"], settledRest: [MONTH, "none", "12/5/0 TWD ended"], settledCorrected: [MONTH, "none", "12/0/8 TWD ended"], movedWhole: [MONTH, "12/0/0 TWD", "12/0/0 TWD ended"], movedRest: [MONTH, "12/5/0 TWD", "12/5/0 TWD ended"] };
+  // Spec-Change: MGT-157-AC9, what the deposit settled is neither due nor received, and a month settled whole, with no payment, is in no count.
+  const taken = new Map([["settledRest", 7], ["settledCorrected", 4], ["movedRest", 7]].map(([name, units]) => [ours.h[name].l, Number(units) * U])), whole = [ours.h.settledWhole.l, ours.h.movedWhole.l];
   await as(PEOPLE.accountant, OURS, async (ask) => {
     for (const [n, way] of WAYS.entries()) {
       const month = async (m: string) => new Map((await ask(NOW[way].list, [OURS, m, AT, null, null, null, 501])).map((row) => [row.leaseId, row])), december = await month(MONTH), november = await month("2026-11-01"), october = await month("2026-10-01");
@@ -195,8 +205,8 @@ test("each kind of lease and bill has its amounts, to the cent, with and without
       const reports = new Map((await ask(NOW[way].reportList, [OURS, "2026-10-01", AT, null, null, null, 501])).map((row) => [row.leaseId, row]));
       assert.deepEqual([reports.get(ours.h.older.l)!.attachment, reports.get(ours.h.older.l)!.billRows], ["oldest_unpaid", [{ leaseId: ours.h.older.l, month: "2026-10" }]]);
       assert.deepEqual([reports.get(ours.h.nowhere.l)!.attachment, reports.get(ours.h.nowhere.l)!.billRows], ["other", []]);
-      const [sums] = await ask(NOW[way].sums, [OURS, MONTH, AT]), all = [...december.values()].filter((row) => way === "off" || row.counted || Number(row.confirmedMinor) > 0);
-      assert.equal(sums.all_count, all.length); assert.deepEqual((sums.totals as Row[]).map((t) => [t.currency, t.totalMinor, t.confirmedMinor]), [["TWD", String(all.reduce((s, r) => s + Number(r.totalMinor), 0)), String((5 + 8 + 12 + (way === "on" ? 12 + 5 + 5 + 5 + 12 : 0)) * U)]]);
+      const [sums] = await ask(NOW[way].sums, [OURS, MONTH, AT]), all = [...december.values()].filter((row) => !whole.includes(row.leaseId as string) && (way === "off" || row.counted || Number(row.confirmedMinor) > 0));
+      assert.equal(sums.all_count, all.length); assert.deepEqual((sums.totals as Row[]).map((t) => [t.currency, t.totalMinor, t.confirmedMinor]), [["TWD", String(all.reduce((s, r) => s + Number(r.totalMinor) - (taken.get(r.leaseId as string) ?? 0), 0)), String((5 + 8 + 12 + 5 + (way === "on" ? 12 + 5 + 5 + 5 + 12 + 5 : 0)) * U)]]);
       assert.equal((sums.totals as Row[])[0].billedRows, all.length); assert.equal((sums.totals as Row[])[0].paidRows, all.filter((r) => r.remainingMinor === "0").length); assert.equal((sums.counts as Row).paid, (sums.totals as Row[])[0].paidRows);
     }
   });
@@ -236,6 +246,29 @@ test("the page is the same for each role: filters, both pages of a filter, both 
     }
   }
   t.diagnostic(`${second} second pages`); assert.ok(second >= 3 * 2 * 3, `only ${second} second pages`);
+});
+
+test("the number on a tab is the number of its rows, on every tab, with and without ended leases", async () => {
+  const COUNTED = ["needs_overdue", "needs_reported", "needs_due_today", "future", "paid"] as const satisfies MoneyTab[];
+  for (const leaseEnd of [false, true]) {
+    const rowsOf = async (tab: MoneyTab) => {
+      const rows = []; let cursor: string | undefined, counts: Record<string, number> = {}, all = 0;
+      do {
+        const page = await readMoneyPage(sessions.admin, { month: "2026-12", tab, cursor }, { leaseEnd, now: () => new Date(AT), fullBill: async () => false }); assert.ok(page.bills.state === "ready", tab);
+        rows.push(...page.bills.rows); counts = page.bills.counts; all = page.bills.counts.all; cursor = page.bills.nextCursor ?? undefined;
+      } while (cursor);
+      return { rows, shown: rows.filter((row) => moneyBillMatchesTab(row, tab)), counts, all };
+    };
+    const said = `ended leases ${leaseEnd}`, all = await rowsOf("all"); let sum = 0;
+    for (const tab of [...COUNTED, "overdue"] as const) {
+      const one = await rowsOf(tab), key = moneyReadStatus(tab)!; assert.equal(one.shown.length, one.counts[key], `${tab}, ${said}`); assert.equal(one.rows.length, one.shown.length, `${tab}, ${said}: nothing is read and then left out`);
+      assert.deepEqual(one.shown.map((row) => row.leaseId).sort(), all.rows.filter((row) => moneyBillMatchesTab(row, tab)).map((row) => row.leaseId).sort(), `${tab}, ${said}`); if (tab !== "overdue") sum += one.shown.length;
+    }
+    // 「全部」 also lists what is in no count: a bill that was stopped or settled from the deposit with nothing received.
+    assert.equal(all.all, sum, said); const none = all.rows.filter((row) => !COUNTED.some((tab) => moneyBillMatchesTab(row, tab)));
+    for (const row of none) assert.ok(["stopped", "settled"].includes(row.status) && row.confirmedMinor === "0", `${row.place}, ${said}`);
+    const paid = (await rowsOf("paid")).shown.map((row) => row.leaseId); assert.ok(none.some((row) => row.leaseId === ours.h.movedWhole.l)); assert.ok(paid.includes(ours.h.movedRest.l)); assert.equal(paid.includes(ours.h.settledRest.l), leaseEnd);
+  }
 });
 
 /** The property page's figures as they were read until now: the whole company's rents and bills, page by page, and then this home's own. */
@@ -289,7 +322,7 @@ test("one home alone has the figures it had when the whole company was read: eac
     }
   }
   t.diagnostic(`${compared} rooms compared, the company's list up to page ${furthest}`); for (const line of lines) t.diagnostic(line);
-  assert.ok(furthest > 1); for (const word of ["overdue", "reported", "due_today", "future", "paid", "stopped"]) assert.ok(words.has(word), `no home reads ${word}`);
+  assert.ok(furthest > 1); for (const word of ["overdue", "reported", "due_today", "future", "paid", "stopped", "settled"]) assert.ok(words.has(word), `no home reads ${word}`);
   // The statements themselves, for one home and for all of them at once, more than one page: the same rows as in the company's list, in its order.
   const all = async (leaseEnd: boolean) => { const rows = []; let cursor: string | undefined; do { const page = await moneyMonthBills(sessions.admin, { month: "2026-12", cursor }, { leaseEnd: async () => leaseEnd }); assert.ok(page.state === "ready"); rows.push(...page.rows); cursor = page.nextCursor ?? undefined; } while (cursor); return rows; };
   const allReports = async (leaseEnd: boolean) => { const rows = []; let cursor: string | undefined; do { const page = await moneyMonthReports(sessions.admin, { month: "2026-12", cursor }, { leaseEnd: async () => leaseEnd }); assert.ok(page.state === "ready"); rows.push(...page.other, ...page.attached); cursor = page.nextCursor ?? undefined; } while (cursor); return rows; };

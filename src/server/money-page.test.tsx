@@ -196,6 +196,16 @@ test("MGT-141 partial amounts use existing formatting in both locales and curren
   assert.doesNotMatch(render({ bills: { ...bills, rows: [{ ...bill("due_today"), confirmedMinor: "0", remainingMinor: "3200000" }] } }), /money-partial-amounts|部分已繳/);
 });
 
+// MGT-157-AC9
+test("a bill that the deposit settled, wholly or for the rest: no 還差 line, and 已繳 shows only the one with money received", () => {
+  for (const confirmedMinor of ["0", "1000000"]) {
+    const row = { ...bill("settled"), confirmedMinor, remainingMinor: "0" }, received = confirmedMinor !== "0";
+    for (const tab of ["all", "yours", "overdue", "future", "paid"] as const) assert.equal(model.moneyBillMatchesTab(row, tab), tab === "all" || tab === "paid" && received, `${confirmedMinor}, ${tab}`);
+    const html = render({ bills: { ...bills, rows: [row] } }); assert.match(html, /已用押金扣抵/); assert.doesNotMatch(html, /money-partial-amounts|還差|v3-check-tick/);
+    assert.equal((render({ tab: "paid", bills: { ...bills, rows: [row] } }).match(/data-testid="money-bill"/g) ?? []).length, received ? 1 : 0);
+  }
+});
+
 test("no pay.record: bills remain, but no report source, turn count, row action, or reported-state disclosure", async () => {
   const limited: Session = { ...session, customRole: { orgId: "org", userId: "user", sessionId: "session", nativeRole: "admin", assigned: true, keys: ["stmt.view"], photos: false, audit: false } };
   const data = await model.readMoneyPage(limited, {}, { ...deps, reports: async () => assert.fail("must not read reports") });

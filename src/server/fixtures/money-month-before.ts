@@ -73,7 +73,7 @@ WITH calendar AS (
 ), selected_bill_states AS (
   SELECT b.*, CASE
            WHEN b.confirmed >= b.total THEN 'paid'
-           WHEN b.confirmed + b.settled >= b.total THEN CASE WHEN b.confirmed > 0 THEN 'paid' ELSE 'settled' END
+           WHEN b.confirmed + b.settled >= b.total THEN 'settled'
            WHEN b.has_pending_report THEN 'reported'
            WHEN b.due_date < b.property_today THEN 'overdue'
            WHEN b.confirmed > 0 AND b.confirmed < b.total THEN 'partial'
@@ -85,6 +85,8 @@ WITH calendar AS (
   -- (no dedicated due_today tab). Pending reports still belong to reported.
   SELECT b.*, CASE WHEN b.status = 'partial'
                   THEN CASE WHEN b.due_date = b.property_today THEN 'due_today' ELSE 'future' END
+                  -- MGT-157-AC9: a part was received and the deposit settled the rest: that part stays in the month, as paid. moneyBillMatchesTab has the same rule.
+                  WHEN b.status = 'settled' AND b.confirmed > 0 THEN 'paid'
                   ELSE b.status END AS filter_status
     FROM selected_bill_states b
 ), selected_reports AS (
@@ -172,7 +174,7 @@ WITH calendar AS (
 ), selected_bill_states AS (
   SELECT b.*, CASE
            WHEN b.confirmed >= b.total THEN 'paid'
-           WHEN b.confirmed + b.settled >= b.total THEN CASE WHEN b.confirmed > 0 THEN 'paid' ELSE 'settled' END
+           WHEN b.confirmed + b.settled >= b.total THEN 'settled'
            WHEN b.has_pending_report THEN 'reported'
            WHEN b.due_date < b.property_today THEN 'overdue'
            WHEN b.confirmed > 0 AND b.confirmed < b.total THEN 'partial'
@@ -184,6 +186,8 @@ WITH calendar AS (
   -- (no dedicated due_today tab). Pending reports still belong to reported.
   SELECT b.*, CASE WHEN b.status = 'partial'
                   THEN CASE WHEN b.due_date = b.property_today THEN 'due_today' ELSE 'future' END
+                  -- MGT-157-AC9: a part was received and the deposit settled the rest: that part stays in the month, as paid. moneyBillMatchesTab has the same rule.
+                  WHEN b.status = 'settled' AND b.confirmed > 0 THEN 'paid'
                   ELSE b.status END AS filter_status
     FROM selected_bill_states b
 ), selected_reports AS (
@@ -245,7 +249,7 @@ SELECT c.today::text, c.timezone,
          (SELECT filter_status AS status, count(*)::int AS n FROM counted_bills GROUP BY filter_status) s) AS counts,
        (SELECT coalesce(jsonb_agg(t ORDER BY t.currency), '[]'::jsonb) FROM (
          SELECT currency, sum(total - settled)::text AS "totalMinor", sum(confirmed)::text AS "confirmedMinor",
-                count(*)::int AS "billedRows", count(*) FILTER (WHERE status = 'paid')::int AS "paidRows"
+                count(*)::int AS "billedRows", count(*) FILTER (WHERE filter_status = 'paid')::int AS "paidRows"
            FROM counted_bills GROUP BY currency) t) AS totals,
        (SELECT coalesce(jsonb_agg(o ORDER BY o.currency), '[]'::jsonb) FROM (
          SELECT currency, sum(remaining)::text AS "amountMinor"
@@ -337,5 +341,5 @@ const statements = (population: string, list: string, rows: string, sums = SUMS)
   reportList: population + REPORT_LIST, place: population + PLACE.replaceAll("FROM selected_bills ", `FROM ${rows} `) });
 export type MonthStatement = keyof ReturnType<typeof statements>;
 /** With ended leases the sums leave out only the months in which every bill was stopped and nothing had been received. */
-const SUMS_WITH_ENDED = SUMS.replaceAll("FROM selected_bills", "FROM b124_counted").replace("FILTER (WHERE status = 'paid')", "FILTER (WHERE filter_status = 'paid')");
+const SUMS_WITH_ENDED = SUMS.replaceAll("FROM selected_bills", "FROM b124_counted").replace("FILTER (WHERE filter_status = 'paid')", "FILTER (WHERE filter_status = 'paid')");
 export const MONEY_MONTH_BEFORE = { off: statements(POPULATION, LIST, "selected_bills"), on: statements(WITH_ENDED, LIST_WITH_ENDED, "b124_rows", SUMS_WITH_ENDED) };

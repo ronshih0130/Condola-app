@@ -329,6 +329,26 @@ BEGIN
 END $patch$;
 
 DO $patch$
+DECLARE fn regprocedure := 'app.b117_report_bill_rows(uuid,uuid)'::regprocedure; body text; amended text;
+BEGIN
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> 'c1ca6dc693c17bec7ded20a4b1916f3c' THEN RAISE EXCEPTION 'deposit settles bills: app.b117_report_bill_rows differs from the reviewed text'; END IF;
+  amended := body;
+  amended := replace(amended, $old$i.total_minor, coalesce(a.confirmed, 0) AS confirmed
+$old$, $new$i.total_minor, coalesce(a.confirmed, 0) AS confirmed, i.deposit_settled_minor AS settled
+$new$);
+  amended := replace(amended, $old$sum(confirmed) AS confirmed,
+$old$, $new$sum(confirmed) AS confirmed, sum(settled) AS settled,
+$new$);
+  amended := replace(amended, $old$FILTER (WHERE confirmed < total_minor)$old$, $new$FILTER (WHERE confirmed + settled < total_minor)$new$);
+  amended := replace(amended, $old$WHERE b.confirmed < b.total
+$old$, $new$WHERE b.confirmed + b.settled < b.total
+$new$);
+  IF md5(amended) <> '1d9df887a36bbde5dd806d653b437cbf' THEN RAISE EXCEPTION 'deposit settles bills: app.b117_report_bill_rows was not changed as reviewed'; END IF;
+  EXECUTE replace(pg_get_functiondef(fn), body, amended);
+END $patch$;
+
+DO $patch$
 DECLARE fn regprocedure := 'app.b011_topup_view(uuid,uuid,text,uuid,text,uuid)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
