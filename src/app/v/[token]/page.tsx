@@ -5,6 +5,7 @@ import { loadVendorVisit, vendorVisitWaits } from "@/server/b095-vendor-visit";
 import { VendorLineMatchEntry } from "@/components/v3/vendor/line-match-entry";
 import type { ReactNode } from "react";
 import { VendorTokenShell } from "@/components/v3/vendor/token-shell";
+import { vendorJobDrawV4 } from "@/components/v4/vendor-job-route";
 import { vendorTokenBrand } from "@/server/vendor-token-brand";
 import { VendorNotificationCenterEntry } from "@/components/notification-center-entry";
 import { vendorCostLine } from "@/i18n/lanes/brand-v3-party-relay";
@@ -91,12 +92,15 @@ export default async function VendorJobPage({
       ? await vendorJobLine(token, (await cookies()).get(cookieName(SESSION_COOKIE))?.value, lineReturned === "connected") : { state: "none" as const };
     const lineSection = <VendorLineSection locale={prefs.locale} token={token} company={tokenBrand.company} line={line} offer={showLine}
       accepted={stage === "open" || stage === "owner_wait"} returned={lineReturned} failed={t("i_vendor_line_failed")} />;
-    const caseView = vendorCase.state === "ready" ? <VendorCaseView locale={prefs.locale} token={token} heading={heading} sharedDescription={job.description} sharedPhotos={job.issuePhotos}
+    // Brand 4.0, the company's own switch: the same case view, drawn differently.
+    const draw = tokenBrand.brandV4 ? await vendorJobDrawV4({ locale: prefs.locale, token, brand: tokenBrand, place: job.place, open: stage === "open",
+      line: lineSection, lineDone: <VendorLineDone locale={prefs.locale} line={line} returned={lineReturned} /> }) : undefined;
+    const caseView = vendorCase.state === "ready" ? <VendorCaseView draw={draw} locale={prefs.locale} token={token} heading={heading} sharedDescription={job.description} sharedPhotos={job.issuePhotos}
       dispatch={job.vendorLink.capability === "write" && (stage === "accept" || stage === "open" || stage === "owner_wait")
         ? { address: job.address, contactWindow: job.window, status: t(statusKey(tokenBrand.status)) } : undefined}
       company={vendorCase.value.company} stage={stage} closedByReport={closedByReport} presetDate={null}
       proxy={vendorCase.value.proxy} scheduledOn={vendorCase.value.scheduledOn} ownerWaitVersion={vendorCase.value.ownerWaitVersion}
-      estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} cost={job.costSent} visit={visit} visitUnavailable={(stage === "open" && visitRead.failed) || reopenRead.failed} reopened={reopened} reopenCanSchedule={reopenCanSchedule} visitWaits={visitRead.waits} visitSent={query.visit==="sent"} lineDone={<VendorLineDone locale={prefs.locale} line={line} returned={lineReturned} />} line={lineSection} {...b066CaseProps(vendorCase.value)} /> : <VendorCaseView locale={prefs.locale} token={token} heading={heading}
+      estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} cost={job.costSent} visit={visit} visitUnavailable={(stage === "open" && visitRead.failed) || reopenRead.failed} reopened={reopened} reopenCanSchedule={reopenCanSchedule} visitWaits={visitRead.waits} visitSent={query.visit==="sent"} lineDone={<VendorLineDone locale={prefs.locale} line={line} returned={lineReturned} />} line={lineSection} {...b066CaseProps(vendorCase.value)} /> : <VendorCaseView draw={draw} locale={prefs.locale} token={token} heading={heading}
       company="" stage="unavailable" presetDate={null} scheduledOn={null} ownerWaitVersion={null} estimates={false} />;
     const caseMatch = showLine ? <VendorLineMatchEntry token={token} /> : null;
     return <VendorTokenShell locale={prefs.locale} context={tokenBrand} notificationHref={`/v/${encodeURIComponent(token)}/notifications`}
