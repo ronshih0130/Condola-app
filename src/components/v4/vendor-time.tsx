@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useId, useRef, type ReactNode } from "react";
+import React, { useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { vendorVisitCopy as copy } from "../../i18n/lanes/brand-v3-vendor-visit";
 import { brandV4VendorCopy } from "../../i18n/lanes/brand-v4-vendor";
-import { visitSelection } from "../../lib/b095-visit-time";
+import { visitDisplay, visitSelection } from "../../lib/b095-visit-time";
 import { CallTenant } from "../v3/vendor/vendor-done";
 import { PhoneAgreementDialog } from "../v3/vendor/vendor-visit-phone";
 import { VendorVisitTimeForm, type VisitTimeDrawing } from "../v3/vendor/vendor-visit-time";
@@ -18,6 +18,17 @@ export function VendorTimeV4({ title, noPhone, ...props }: Props) {
   return <><h1 className="b4-h1">{title}</h1>
     <VendorVisitTimeForm {...props} draw={view => <TimeTable view={view} {...props} noPhone={noPhone} />} /></>;
 }
+
+/** 記下電話約好的時間 (`v-phone`): PhoneAgreementDialog's own form, in the same panel as 其他時間. */
+function PhonePanel({ title, cancel, busy, close, children }: { title: string; cancel: () => void; busy: boolean; close: string; children: ReactNode }) {
+  const box = useRef<HTMLDialogElement>(null), id = useId();
+  useLayoutEffect(() => { const dialog = box.current; if (dialog && !dialog.open) dialog.showModal(); return () => dialog?.close(); }, []);
+  return <dialog ref={box} className="b4-dlg b4-vendor-phone" aria-labelledby={id} data-testid="b095-phone-dialog" onCancel={event => { event.preventDefault(); cancel(); }}><div className="b4-pn">
+    <div className="hd"><h2 id={id} className="b4-h1">{title}</h2>
+      <button type="button" className="b4-x" aria-label={close} disabled={busy} onClick={cancel}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button></div>
+    {children}</div></dialog>;
+}
+const phonePanel = (locale: NonNullable<Props["locale"]>): NonNullable<React.ComponentProps<typeof PhoneAgreementDialog>["frame"]> => (form, panel) => <PhonePanel {...panel} close={brandV4VendorCopy(locale).close}>{form}</PhonePanel>;
 
 function TimeTable({ view, token, visit, nowIso, phone, noPhone, locale = "zh-TW" }: Omit<Props, "title"> & { view: VisitTimeDrawing }) {
   const box = useRef<HTMLDialogElement>(null), opener = useRef<HTMLButtonElement>(null), id = useId(), c = brandV4VendorCopy(locale);
@@ -39,7 +50,7 @@ function TimeTable({ view, token, visit, nowIso, phone, noPhone, locale = "zh-TW
     </>)}
     {phone ? <CallTenant locale={locale} phone={phone} /> : noPhone ? <p>{c.noPhone}</p> : null}
     <PhoneAgreementDialog scope={{ type: "vendor", token, reopenId: visit.reopenId }} timezone={visit.timezone} slots={visit.slots} nowIso={nowIso}
-      prefill={picked ? { day: view.day, time: view.time } : null} disabled={view.busy || view.locked} onOpenChange={view.setPhoneOpened} />
+      prefill={picked ? { day: view.day, time: view.time } : null} disabled={view.busy || view.locked} onOpenChange={view.setPhoneOpened} frame={phonePanel(locale)} />
     <dialog ref={box} className="b4-dlg" aria-labelledby={id} onCancel={event => { event.preventDefault(); shut(); }}>
       <div className="b4-pn"><div className="hd"><h2 id={id} className="b4-h1">{copy.other}</h2>
         <button type="button" className="b4-x" aria-label={c.close} disabled={view.busy || view.locked} onClick={shut}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button></div>
@@ -59,6 +70,7 @@ function TimeTable({ view, token, visit, nowIso, phone, noPhone, locale = "zh-TW
 
 /** The vendor has sent a time and waits: only what was agreed by phone can still be written down. */
 export function VendorPhoneTimeV4({ token, visit, nowIso, phone, locale = "zh-TW" }: Omit<Props, "title" | "noPhone" | "autoAgree">) {
-  return <><h1 className="b4-h1">{copy.title}</h1><div className="b4-vendor-time">{phone ? <CallTenant locale={locale} phone={phone} /> : null}
-    <PhoneAgreementDialog scope={{ type: "vendor", token, reopenId: visit.reopenId }} timezone={visit.timezone} slots={visit.slots} nowIso={nowIso} prefill={visitSelection(visit.start, visit.timezone)} /></div></>;
+  const when = visitDisplay(visit.start, visit.timezone);
+  return <><h1 className="b4-h1">{copy.title}</h1>{when ? <p className="b4-say" role="status" data-testid="vendor-time-sent">{copy.waiting.replace("{when}", when)}</p> : null}<div className="b4-vendor-time">{phone ? <CallTenant locale={locale} phone={phone} /> : null}
+    <PhoneAgreementDialog scope={{ type: "vendor", token, reopenId: visit.reopenId }} timezone={visit.timezone} slots={visit.slots} nowIso={nowIso} prefill={visitSelection(visit.start, visit.timezone)} frame={phonePanel(locale)} /></div></>;
 }

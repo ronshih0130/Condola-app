@@ -3,7 +3,7 @@
 import React, { type ReactNode } from "react";
 import Link from "@/components/link";
 import { useLocale, useT } from "@/components/locale";
-import { brandV3NavigationCopy } from "@/i18n/lanes/brand-v3";
+import { brandV3NavigationCopy, brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { brandV4ImportCopy } from "@/i18n/lanes/brand-v4-import";
 import type { ImportResult } from "@/server/owner-import";
 import { ResponsiveList } from "../v3/m/responsive-list";
@@ -15,7 +15,7 @@ export type ImportQuestionV4 = { id: string; name: string; text: string; note: s
 export type ImportViewV4 = {
   step: number; fileName: string; rows: number; encoding: { choice: Encoding; found: string; choose: (choice: Encoding) => void };
   notice: string; missing: string[]; template: (kind: "csv" | "xlsx" | "en") => void; pick: (file: File) => void; go: (step: number) => void;
-  checked: boolean; checkFailed: boolean; busy: boolean; failed: boolean; retry: boolean; canRun: boolean; run: () => void; progress: string;
+  checked: boolean; checkFailed: boolean; /** Ask the server again. */ recheck: () => void; busy: boolean; failed: boolean; retry: boolean; canRun: boolean; run: () => void; progress: string;
   ready: number; problems: number; refused: boolean; list: ImportRowV4[]; questions: ImportQuestionV4[]; notes: { id: string; text: string; warn: boolean }[]; download: () => void;
   result: ImportResult; imported: number; already: string; next: string; again: () => void;
 };
@@ -76,7 +76,8 @@ export function ImportV4({ view: v }: { view: ImportViewV4 }) {
         {v.failed ? <p>{t("i_generic")}</p> : null}
         <p className="b4-m">{v.fileName}{c.comma}{v.encoding.found && !v.fileName.toLowerCase().endsWith(".xlsx") ? <><span data-testid="import-encoding-value">{v.encoding.found}</span>{c.comma}</> : null}<span data-testid="import-row-count">{t("im_rows_n", { n: v.rows })}</span>
           <button type="button" className="b4-lk" data-testid="import-restart" onClick={() => v.go(1)}>{t("im_restart")}</button></p></header>
-      {v.checkFailed && v.notice ? <p className="b4-note danger" role="alert" data-testid="import-notice">{v.notice}</p> : null}
+      {v.checkFailed && v.notice ? <p className="b4-note danger" role="alert" data-testid="import-notice">{v.notice === t("i_generic") ? brandV3OwnerStateCopy(locale).error : v.notice}</p> : null}
+      {v.checkFailed ? <div><button type="button" className="b4-btn" data-testid="import-recheck" onClick={v.recheck}>{t("im_retry")}</button></div> : null}
       {v.questions.map(question => <div key={question.id} className="b4-note b4-imp-ask" data-testid="import-owner-question" role="group" aria-label={question.name}><p><b>{question.text}</b></p>
         <div className="b4-row"><button type="button" className="b4-btn" data-testid="import-owner-same" disabled={!v.checked && !v.checkFailed} onClick={question.yes}>{t("im_owner_q_yes")}</button>
           {question.other ? <button type="button" className="b4-btn" data-testid="import-owner-other" disabled={!v.checked && !v.checkFailed} onClick={question.no}>{t("im_owner_q_other")}</button> : null}</div>

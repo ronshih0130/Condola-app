@@ -1,5 +1,5 @@
 "use client";
-import React,{useId,useRef,useState} from "react";
+import React,{useId,useRef,useState,type ReactNode} from "react";
 import type { SlotKind } from "../../../server/b095-vendor-visit";
 import { visitButtons,visitDays,visitInstant } from "../../../lib/b095-visit-time";
 import { vendorVisitCopy as copy } from "../../../i18n/lanes/brand-v3-vendor-visit";
@@ -11,12 +11,14 @@ import { createPhoneAgreementController,type PhoneAgreementScope } from "./vendo
 export type PhoneAgreementAsk=PhoneAgreementWords&{tenants:readonly {contactId:string;name:string}[];kinds:readonly {kind:SlotKind;label:string}[];
  which:string;when:string};
 export type PhoneAgreementWords={refused:Readonly<Record<string,string>>;changed:string;failed:string};
-export function PhoneAgreementDialog({scope,timezone,slots:known,nowIso,prefill,subject,disabled=false,onOpenChange,ask,words=ask,initialOpen=false}:{
+export function PhoneAgreementDialog({scope,timezone,slots:known,nowIso,prefill,subject,disabled=false,onOpenChange,ask,words=ask,initialOpen=false,frame}:{
  /** slots: the tenant's times. With `ask` they aren't known yet: every time is offered, and nothing is ticked. */
  scope:PhoneAgreementScope;timezone:string;slots:readonly SlotKind[];nowIso:string;
  prefill?:{day:string;time:string}|null;subject?:string;disabled?:boolean;onOpenChange?:(opened:boolean)=>void;ask?:PhoneAgreementAsk;initialOpen?:boolean;
  /** Staff pages: a refused time is said in the open form, which keeps what was typed. Without them the page is read again. */
  words?:PhoneAgreementWords;
+ /** Another place for the opened form (Brand 4.0: a panel). `cancel` is 取消; it does nothing while a request is open. */
+ frame?:(form:ReactNode,panel:{title:string;cancel:()=>void;busy:boolean})=>ReactNode;
 }){
  const only=ask?.tenants.length===1?ask.tenants[0].contactId:"";
  const [said,setSaid]=useState<readonly SlotKind[]>([]),[tenant,setTenant]=useState(only);
@@ -52,10 +54,9 @@ export function PhoneAgreementDialog({scope,timezone,slots:known,nowIso,prefill,
   if(words&&result==="invalid")setNote(copy.invalid);
   else if(result==="invalid"||result==="retry")setFailed(true);
  }
- return <>
-  <button type="button" className="v-case-text b095-phone-trigger" onClick={open} disabled={disabled||busy||opened||!days.length}>{copy.phoneTitle}</button>
-  {opened?<div className="b095-phone-dialog" role="dialog" aria-labelledby={`${id}-title`} data-testid="b095-phone-dialog">
-    <h3 id={`${id}-title`}>{copy.phoneTitle}</h3>{subject?<p>{subject}</p>:null}
+ function cancel(){if(blocked||ctl.current?.pending)return;setOpened(false);onOpenChange?.(false);}
+ const form=!opened?null:<>
+    {subject?<p>{subject}</p>:null}
     <form onSubmit={e=>{e.preventDefault();void save();}}>
      {ask&&ask.tenants.length>1?<fieldset className="v-visit-group" disabled={blocked}><legend>{ask.which}</legend>
       <div className="v-visit-options">{ask.tenants.map(p=><button type="button" key={p.contactId} className="v-token-secondary v-visit-choice"
@@ -81,10 +82,15 @@ export function PhoneAgreementDialog({scope,timezone,slots:known,nowIso,prefill,
       onChange={e=>setConfirmed(e.target.checked)} /> {copy.phoneConfirm}</label>
      {note??(failed?words?.failed??copy.unavailable:null)?<p role="alert">{note??words?.failed??copy.unavailable}</p>:null}
      <div className="b095-phone-actions">
-      <button type="button" className="v-case-text" disabled={blocked} onClick={()=>{if(blocked||ctl.current?.pending)return;setOpened(false);onOpenChange?.(false);}}>{copy.cancel}</button>
+      <button type="button" className="v-case-text" disabled={blocked} onClick={cancel}>{copy.cancel}</button>
       <button type="submit" className="v-token-primary" disabled={!valid||busy}>{failed?copy.retry:copy.phoneSave}</button>
      </div>
     </form>
-  </div>:null}
+  </>;
+ return <>
+  <button type="button" className="v-case-text b095-phone-trigger" onClick={open} disabled={disabled||busy||opened||!days.length}>{copy.phoneTitle}</button>
+  {!opened?null:frame?frame(form,{title:copy.phoneTitle,cancel,busy:blocked}):<div className="b095-phone-dialog" role="dialog" aria-labelledby={`${id}-title`} data-testid="b095-phone-dialog">
+    <h3 id={`${id}-title`}>{copy.phoneTitle}</h3>{form}
+  </div>}
  </>;
 }

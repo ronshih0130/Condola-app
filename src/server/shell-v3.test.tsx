@@ -380,7 +380,7 @@ test("SH-MORE / MGT-47-AC3: More is staff-only, navigation-only, admits custom r
     "next/navigation": { notFound: () => { throw new Error("404"); } }, "@/components/link": link,
     "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
     "@/server/session": { getSession: async () => actor },
-    "@/server/brand-v4": { brandV4ForRequest: async () => false, pageBrandV4: async () => v4 }, "@/components/v4/more": { MoreV4 }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("flag"); return on; } },
+    "@/server/brand-v4": { brandV4ForRequest: async () => false, pageBrandV4: async () => v4 }, "@/components/v4/more": { MoreV4 }, "@/server/bank-matching": { bankMatchingEnabled: async () => true }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("flag"); return on; } },
     "@/server/nav-v3": nav, "@/i18n/lanes/brand-v3": copy, "@/components/v3/shell/icon": { ShellIcon },
     // B-059 (GS-46): read after the brand flag, admin/manager only; OFF here, so the links below are unchanged.
     "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => { calls.push("item-flag"); return false; } },

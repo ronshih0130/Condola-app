@@ -48,7 +48,7 @@ export function OwnerReportViewV4({ data, locale }: { data: OwnerReportData; loc
   return <Frame data-testid="owner-report" data-month={data.month}>
     {data.previous || data.next ? <nav className="b4-owner-month" aria-label={brandV4OwnerCopy(locale).report}>{step(data.previous, true)}<b>{name(data.month)}</b>{step(data.next)}</nav> : null}
     {data.reports.map((report, index) => !opened(report) ? <article key={report.id} data-testid="owner-report-item">
-      <Lead title={brandV4OwnerCopy(locale).reportRow(Number(data.month!.slice(5)))} first={!index} /><p role="alert" className="b4-note danger">{brandV3OwnerStateCopy(locale).error}</p></article>
+      <Lead title={brandV4OwnerCopy(locale).reportRow(Number(data.month!.slice(5)))} first={!index} /><div role="alert" className="b4-note danger"><p>{brandV3OwnerStateCopy(locale).error}</p><a className="b4-btn" href={`/o/statements?month=${encodeURIComponent(data.month!)}`}>{brandV3OwnerStateCopy(locale).retry}</a></div></article>
       : <One key={report.id} report={report} month={data.month!} first={!index} locale={locale} />)}
     <p className="b4-m">{t("i_actor")}{copy.note}</p>
   </Frame>;

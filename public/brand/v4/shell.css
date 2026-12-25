@@ -797,8 +797,6 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-ln-acts button.b4-lk { justify-self:center; }
 .b4.b4.b4.b4 .b4-ln .v3-esign-wizard > h2 { display:none; }
 .b4.b4.b4.b4 .b4-ln .v3-esign-wizard { margin:0; padding:0; border:0; gap:16px; }
-.b4.b4.b4.b4 .b4-ln .v3-esign-wizard input[type=file] { width:100%; padding:10px 0; border:0; font:inherit; font-weight:400; }
-.b4.b4.b4.b4 .b4-ln .v3-esign-wizard input[type=file]::file-selector-button { min-height:44px; margin-inline-end:12px; padding:0 16px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); color:var(--c-primary); font:inherit; font-weight:600; cursor:pointer; }
 .b4.b4.b4.b4 .b4-ln .v3-esign-wizard-file .btn.txt { min-height:44px; padding:0; border:0; background:none; color:var(--c-primary); font-weight:600; }
 .b4.b4.b4.b4 .b4-ln .v3-esign-wizard :is(input[type=date],select) { width:100%; max-width:none; min-height:48px; padding:0 12px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); font:inherit; font-weight:400; }
 
@@ -909,9 +907,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-vendor-page .v-token-sheet[open] { margin:auto; inset:0; height:fit-content; }
 @media (max-width:760px) { .b4.b4.b4.b4 .b4-vendor-page .v-token-sheet[open] { width:100vw; margin:auto 0 0; border-radius:var(--r-sheet) var(--r-sheet) 0 0; } }
 .b4.b4.b4.b4 .b4-vendor-page .v-token-sheet h2 { font-size:1.25rem; }
-.b4.b4.b4.b4 .b4-vendor-page .b095-phone-dialog { display:grid; gap:14px; margin:0; padding:16px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); }
-.b4.b4.b4.b4 .b4-vendor-page .b095-phone-dialog h3 { font-size:1.125rem; }
-.b4.b4.b4.b4 .b4-vendor-page .b095-phone-dialog form { display:grid; gap:14px; }
+.b4.b4.b4.b4 .b4-vendor-page .b4-vendor-phone form { display:grid; gap:14px; }
 .b4.b4.b4.b4 .b4-vendor-page .v-visit-group { border:0; min-width:0; }
 .b4.b4.b4.b4 .b4-vendor-page .v-visit-group legend { margin:0 0 8px; padding:0; font-size:.875rem; font-weight:600; }
 .b4.b4.b4.b4 .b4-vendor-page .v-visit-options { display:flex; flex-wrap:wrap; gap:8px; }
@@ -1001,3 +997,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
   .b4.b4.b4.b4 .b4-owner-report:has(.b4-owner-cols) { max-width:none; }
   .b4.b4.b4.b4 .b4-owner-cols { grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:28px 56px; }
 }
+/* Design's follow-up list, 2026-12-24 */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell :is(.snav,.subchips) a[href="/m/upgrade"] { display:none; }
+.b4.b4.b4.b4 .b4-imp-file[hidden] { display:none; }
+.b4.b4.b4.b4 .b4-owner[data-testid="owner-v4"] { max-width:560px; }

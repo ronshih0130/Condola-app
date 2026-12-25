@@ -48,14 +48,14 @@ export function LeasesListV4({ data, turns = { signings: [], steps: [] }, locale
 }) {
   const c = mgt175Copy(locale), t = makeT(locale), l = leasesCopy(locale), p = propertyCopy(locale), ten = tenantsCopy(locale), m = moneyPageCopy(locale), today = brandV3TodayCopy(locale);
   const { q, page } = parseListQuery(params), tab = listTab(params.tab), href = (next: ListParams) => mgt175Href("leases", next), name = t("i_nav_leases");
-  const search = <form role="search" action="/m/leases" className="b4-find">
+  const search = (none = false) => <form role="search" action="/m/leases" className="b4-find">
     <label className="sr-only" htmlFor="b4-lease-search">{c.leaseSearch}</label>
     <input id="b4-lease-search" className="b4-inp" type="search" name="q" defaultValue={q} maxLength={80} placeholder={c.leaseSearch} />
     <input type="hidden" name="tab" value={tab} /><button type="submit" className="b4-btn">{t("i_search")}</button>
-    {q ? <Link className="b4-lk" href={href({ tab })}>{ten.clearSearch}</Link> : null}
+    {q && !none ? <Link className="b4-lk" href={href({ tab })}>{ten.clearSearch}</Link> : null}
   </form>;
   if (data.state === "forbidden") return <Frame><h1 className="b4-h1">{name}</h1><div role="status"><p className="b4-say">{l.permission}</p><p className="b4-m">{l.permissionHint}</p></div></Frame>;
-  if (data.state !== "ready") return <Frame><h1 className="b4-h1">{name}</h1>{search}<div className="b4-empty" role="alert"><p className="b4-say">{p.failed}</p><Link className="b4-btn" href={href({ q, tab, page: String(page) })}>{p.retry}</Link></div></Frame>;
+  if (data.state !== "ready") return <Frame><h1 className="b4-h1">{name}</h1>{search()}<div className="b4-empty" role="alert"><p className="b4-say">{p.failed}</p><Link className="b4-btn" href={href({ q, tab, page: String(page) })}>{p.retry}</Link></div></Frame>;
 
   const all = leaseRows(data.rows, turns, locale), searched = searchRows("leases", all, q, data.accountant, data.phone) as typeof all, counts = listCounts(searched);
   if (!all.length && !q) return <Frame panel={panel}><h1 className="b4-h1">{name}</h1><div className="b4-empty" role="status"><p className="b4-say">{l.empty}</p><p className="b4-m">{l.emptyHint}</p>
@@ -96,8 +96,8 @@ export function LeasesListV4({ data, turns = { signings: [], steps: [] }, locale
   return <Frame panel={panel}>
     <header className="b4-ttl"><h1 className="b4-h1" data-testid="mgt175-summary">{fill(c.leases, { n: all.length, k: listCounts(all).mine })}</h1>
       {canCreate && (!q || searched.length > 0) ? <Link className="b4-btn" href="/m/leases/new">{l.create}</Link> : null}</header>
-    {search}
-    {q && !searched.length ? <div className="b4-empty" role="status"><p className="b4-say">{ten.noResult}</p><p className="b4-m">{ten.noResultHint}</p><Link className="b4-btn pri" href={href({ tab: "all" })}>{ten.clearSearch}</Link></div> : <>
+    {search(Boolean(q && !searched.length))}
+    {q && !searched.length ? <div className="b4-empty" role="status"><p className="b4-say">{ten.noResult}</p><p className="b4-m">{ten.noResultHint}</p><Link className="b4-btn" href={href({ tab: "all" })}>{ten.clearSearch}</Link></div> : <>
       <nav className="b4-flt" aria-label={c.status}>{(["mine", "waiting", "all"] as const).map(key => <Link key={key} href={href({ q, tab: key })} aria-current={key === tab ? "page" : undefined}>{names[key]} <span className="num">{counts[key]}</span></Link>)}</nav>
       {groups.length ? <ResponsiveList className="b4-leases-list" enabled wide={table}><div className="v3-narrow-only">{groups.map((group, n) => <section key={n} aria-label={group.title || undefined}>{group.title ? <h2 className="b4-h2">{group.title}</h2> : null}<ul className="b4-list">{group.rows.map(phone)}</ul></section>)}</div></ResponsiveList>
         : <p className="b4-empty" role="status">{c.emptyTab}</p>}

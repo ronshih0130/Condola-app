@@ -43,7 +43,7 @@ test("51 tenants: somebody who waits for you is on page 1 even when the name com
 test("nothing yet, nothing found, no permission and a failed read each say so", () => {
   assert.match(list(data({ rows: [] }), {}, true), /尚無租客加入[\s\S]*href="\/m\/units"/); assert.doesNotMatch(list(data({ rows: [] })), /href="\/m\/units"/);
   assert.match(list(data(), { q: "沒有這個人" }), /找不到符合的結果/);
-  assert.match(list({ state: "forbidden" }), /請管理者完成設定。/); assert.match(list({ state: "unavailable" }), /資料載入失敗[\s\S]*再試一次/);
+  assert.match(list({ state: "forbidden" }), /你目前的角色無法查看此頁。/); assert.match(list({ state: "unavailable" }), /資料載入失敗[\s\S]*再試一次/);
 });
 
 const one = (d: TenantOverview, extra = {}) => html(<TenantV4 data={d} id={id} {...extra} />), old = (d: TenantOverview) => html(<TenantOverviewView data={d} id={id} />);
@@ -63,7 +63,7 @@ test("only the parts the read gave: 會計 sees money and lease, never contact, 
 test("a part that failed leaves the others; a page that is refused or failed says so", () => {
   const page = one({ ...overviewFixture, repairs: { state: "unavailable" } });
   assert.match(page, /目前無法載入，請再試一次。[\s\S]*href="\/m\/tenants\/contact-id">再試一次/); assert.match(page, /部分已繳/); assert.doesNotMatch(page, /測試報修/);
-  assert.match(one({ state: "forbidden" }), /請管理者完成設定。/); assert.match(one({ state: "unavailable" }), /資料載入失敗/);
+  assert.match(one({ state: "forbidden" }), /你目前的角色無法查看此頁。/); assert.match(one({ state: "unavailable" }), /資料載入失敗/);
 });
 test("a tenant without a lease gets 「建立租約」 exactly where 3.0 gives it", () => {
   const none: TenantOverview = { ...overviewFixture, lease: { state: "ready", leases: [] } };

@@ -70,7 +70,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
   const [busy, setBusy] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [previewDone, setPreviewDone] = useState(false);
-  const [previewFailed, setPreviewFailed] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false), [checks, setChecks] = useState(0);
   const [failed, setFailed] = useState(false);
   const [progress, setProgress] = useState("");
   const [done, setDone] = useState<ImportResult>(EMPTY);
@@ -166,7 +166,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
     return () => {
       cancelled = true;
     };
-  }, [step, table, rowNumbers, fileName, detailsEnabled, region, sameOwners]);
+  }, [step, table, rowNumbers, fileName, detailsEnabled, region, sameOwners, checks]);
 
   async function loadFile(file: File, choice: "auto" | "utf-8" | "big5") {
     setNotice("");
@@ -344,7 +344,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
       } },
       template: (kind) => kind === "en" ? downloadBlob("condola-import-en.csv", new Blob([csvDocument([templateHeaders("en")])], { type: "text/csv;charset=utf-8" })) : void downloadTemplate(kind),
       pick: (file) => void loadFile(file, encodingChoice), go: (to) => { setNotice(""); setFailed(false); setStep(to); },
-      checked: previewDone && !previewing, checkFailed: previewFailed, busy, failed, retry: failed && !busy && !refused.length, canRun, run: () => void runCommit(), progress,
+      checked: previewDone && !previewing, checkFailed: previewFailed, recheck: () => { setNotice(""); setChecks((n) => n + 1); }, busy, failed, retry: failed && !busy && !refused.length, canRun, run: () => void runCommit(), progress,
       ready: importableCount, problems: problemRows.length, refused: refused.length > 0, list,
       questions: ownerQuestions.map((question) => ({
         id: `${question.kind}-${question.value}`, name: question.name, other: Boolean(question.email), note: t(question.email ? "im_owner_q_email_note" : "im_owner_q_no"),
