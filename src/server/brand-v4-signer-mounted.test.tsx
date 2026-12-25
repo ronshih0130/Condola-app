@@ -14,7 +14,7 @@ const source = `
   window.calls = [];
   let view = { caseId: "case", versionId: "version", leaseId: "lease", company: "測試管理公司", timezone: "Asia/Taipei", place: "測試公寓 4B",
     maskedEmail: "c***@example.com", versionStatus: "sent", digest: "digest", status: "pending_consent", identityMethods: ["email"],
-    signBy: "2026-12-01T16:00:00.000Z", halted: null, expired: false, pages: 2, secondsUntilResend: 0, resendsLeftToday: 5, documentCheckPending: false,
+    signBy: "2026-12-01T16:00:00.000Z", halted: null, expired: false, pages: null, secondsUntilResend: 0, resendsLeftToday: 5, documentCheckPending: false,
     challenge: null, identityFailed: false, identityAvailable: { email: true, line: false }, tenantName: null };
   const next = { consent: "pending_identity", confirm: "pending_review", review: "pending_signature" };
   const ok = { ok: true, leaseId: "lease" };
@@ -25,7 +25,7 @@ const source = `
     sign: async input => { window.calls.push("sign:" + input.strokes.length); if (window.refuse) { window.refuse = false; return { ok: false, error: "errors.forbidden" }; } return { ...ok, completion: "done" }; },
   };
   const root = createRoot(document.getElementById("root"));
-  window.refresh = () => { window.refreshes = (window.refreshes ?? 0) + 1; root.render(<SignerV4 key="version" view={view} party={new URLSearchParams(location.search).get("party") ?? "t"} actions={actions} />); };
+  window.refresh = () => { window.refreshes = (window.refreshes ?? 0) + 1; root.render(<SignerV4 key="version" view={{ ...view, pages: view.status === "pending_review" ? 2 : null }} party={new URLSearchParams(location.search).get("party") ?? "t"} actions={actions} />); };
   window.refresh();
 `;
 
