@@ -6,6 +6,7 @@ import { lineTenantCopy } from "../../i18n/line-tenant";
 import { inviteTokens } from "../v3/invite/invite-shell";
 import { linkShellV4 } from "../v3/link-shell-v4";
 import { GateV4 } from "./gate";
+import type { StaffHere } from "../v3/invite/invite-states";
 
 /** Brand 4.0 invitation page (wave1 `accept*`): the name, then one task on white. A page opened by link has no
  * company at the document root, so this element carries the 4.0 values and sheets itself. */
@@ -20,14 +21,15 @@ export function InviteFrameV4({ locale, children }: { locale: Locale; children: 
 }
 
 /** PLT-56-AC7 / PLT-76-AC11, 4.0 look: signed in as another account. Names neither account. */
-export function InviteOtherAccountV4({ locale, company, signOutAction }: { locale: Locale; company: string; signOutAction: string }) {
+export function InviteOtherAccountV4({ locale, company, signOutAction, staff }: { locale: Locale; company: string; signOutAction: string; staff?: StaffHere }) {
   const copy = inviteAcceptCopy(locale), fill = (text: string) => text.replaceAll("{company}", company);
   return <InviteFrameV4 locale={locale}>
     <h1 className="b4-h1" data-testid="portal-invite-title">{fill(copy.lead)}</h1>
-    <p data-testid="portal-other-account">{fill(copy.otherAccount)}</p>
-    <form action={signOutAction} method="post">
-      <button className="b4-btn pri wide" type="submit" data-testid="portal-sign-out-continue">{makeT(locale)("i_portal_sign_out_continue")}</button>
-    </form>
+    <p data-testid="portal-other-account">{staff?.text ?? fill(copy.otherAccount)}</p>
+    {staff?.out ? <p className="b4-help">{staff.out.first}</p> : null}
+    {staff && !staff.out ? null : <form action={signOutAction} method="post">
+      <button className="b4-btn pri wide" type="submit" data-testid="portal-sign-out-continue">{staff?.out?.button ?? makeT(locale)("i_portal_sign_out_continue")}</button>
+    </form>}
   </InviteFrameV4>;
 }
 
