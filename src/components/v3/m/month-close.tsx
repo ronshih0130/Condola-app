@@ -60,7 +60,7 @@ export function MonthCloseChecklist({ action, ...facts }: CloseFacts & { action:
         <span>{tick.text}</span>
       </label>)}
       <MonthCloseConfirm tickFirst={copy.tickFirst} label={view.submit} disabled={!view.enabled} title={view.confirmTitle}
-        text={`${copy.confirmOnce}${locale === "en" ? " " : ""}${copy.confirmFixed}`} confirm={copy.confirmClose} cancel={copy.cancel} />
+        text={copy.confirmText} confirm={copy.confirmClose} cancel={copy.cancel} />
     </header>
     <ul className="card">
       {[bank, statements, expenses].map(row)}

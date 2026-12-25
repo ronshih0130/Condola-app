@@ -14,7 +14,9 @@ const zh = {
   unbooked: "有 {n} 筆修繕費用尚未記帳。", unbookedOne: "有 1 筆修繕費用尚未記帳。",
   notEnded: "{month} 月尚未結束，月底後才能月結。", earlier: "請先完成 {month} 月月結。", goEarlier: "前往 {month} 月月結", optional: "（選填）", off: "未啟用", readFailed: "暫時無法讀取，請稍後再試一次。", closed: "{month} 月已月結。", closedHint: "{month} 月的金額已固定；要修改只能更正並重新交付。",
   // MGT-203-AC3: asked once before anything is saved.
-  confirmTitle: "完成 {year} 年 {month} 月月結？", confirmOnce: "月結後無法重新開啟。", confirmFixed: "這個月和更早月份的金額都會固定，要修改只能更正並重新交付。",
+  confirmTitle: "完成 {year} 年 {month} 月月結？", confirmText: "月結後無法重新開啟。這個月和更早月份的金額都會固定，要修改只能更正並重新交付。",
+  // MGT-203-AC3a, 4.0 only: whoever closes November does it in December, so the panel names the month. Its button is `submit`.
+  confirmOnceV4: "月結後無法重新開啟。", confirmFixedV4: "{month} 月和更早月份的金額都會固定，要修改只能更正並重新交付。",
   confirmClose: "完成月結", cancel: "取消",
   // MGT-182, Design 2026-12-23 (word for word) and its approved strings 5, 6, 17, 20, 21 and 22. {month} is the report's month.
   undelivered: "{n} 份屋主報表尚未交付",
@@ -45,7 +47,8 @@ const en: typeof zh = {
   balanced: "Billed amounts and confirmed payments reconcile", unbalanced: "Billed amounts and confirmed payments do not reconcile", unexplained: "Unexplained difference {amount}", explained: "Unpaid bills account for the {amount} difference.",
   unbooked: "{n} maintenance costs aren't booked yet.", unbookedOne: "1 maintenance cost isn't booked yet.",
   notEnded: "{month} isn't over yet. You can close it after the last day.", earlier: "Close {month} first.", goEarlier: "Go to {month}", optional: " (optional)", off: "Not enabled", readFailed: "This can't be loaded right now. Please try again in a moment.", closed: "{month} is closed.", closedHint: "Amounts for {month} are fixed; changes require a corrected report and a new delivery.",
-  confirmTitle: "Close {month} {year}?", confirmOnce: "A closed month can't be opened again.", confirmFixed: "Amounts for this month and all earlier months are fixed; changes need a correction and a new report.",
+  confirmTitle: "Close {month} {year}?", confirmText: "A closed month can't be opened again. Amounts for this month and all earlier months are fixed; changes need a correction and a new report.",
+  confirmOnceV4: "A closed month can't be opened again.", confirmFixedV4: "Amounts for {month} and all earlier months are fixed; changes need a correction and a new report.",
   confirmClose: "Close month", cancel: "Cancel",
   undelivered: "Owner reports not delivered yet · {n}",
   earlierReport: "The {month} report hasn't been made yet. Please make the {month} report first.", goReport: "Go to {month}",

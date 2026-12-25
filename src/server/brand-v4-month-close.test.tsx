@@ -36,7 +36,9 @@ test("月結 in 4.0: when it can be closed the button stands under the title and
   assert.doesNotMatch(button(html), /disabled/);
   assert.match(html, /<form class="b4-close-end"[^>]*><input type="hidden"[^>]*name="month" value="2026-11"\/>/, "the month goes with it");
   assert.match(html, /^<div class="b4">/, "one element around everything: the panel has the 4.0 styles only inside it");
-  order(html, "<dialog", "完成 2026 年 11 月月結？", "月結後無法重新開啟。", 'name="note"', "完成月結", "取消", "</form>");
+  order(html, "<dialog", "完成 2026 年 11 月月結？", "月結後無法重新開啟。", "11 月和更早月份的金額都會固定，要修改只能更正並重新交付。", 'name="note"', 'data-testid="close-month-confirm"', "完成 11 月月結", "取消", "</form>");
+  assert.doesNotMatch(html, /這個月|完成月結/, "the month is named: it is closed in the month after");
+  order(close({}, { locale: "en" }), "<dialog", "A closed month can&#x27;t be opened again.", "Amounts for 2026-11 and all earlier months are fixed; changes need a correction and a new report.", 'data-testid="close-month-confirm"', "Close 2026-11");
 });
 
 test("月結 in 4.0: the reason a month can't be closed is the title, and the way on is one press away", () => {

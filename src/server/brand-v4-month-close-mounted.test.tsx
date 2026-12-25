@@ -14,7 +14,7 @@ test("MGT-203-AC3 in 4.0, mounted: 月結 asks once in a panel, by mouse and key
       import { createRoot } from "react-dom/client";
       import { MonthCloseEnd } from "./src/components/v4/month-close-end";
       window.saves = [];
-      const words = { submit: "完成 11 月月結", tickFirst: "請先勾選，再月結。", title: "完成 2026 年 11 月月結？", once: "月結後無法重新開啟。", text: "金額都會固定。", note: "備註", optional: "（選填）", confirm: "完成月結", cancel: "取消", close: "關閉" };
+      const words = { submit: "完成 11 月月結", tickFirst: "請先勾選，再月結。", title: "完成 2026 年 11 月月結？", once: "月結後無法重新開啟。", text: "金額都會固定。", note: "備註", optional: "（選填）", confirm: "完成 11 月月結", cancel: "取消", close: "關閉" };
       const action = form => new Promise(resolve => { window.saves.push(Object.fromEntries(form)); window.finish = resolve; });
       createRoot(document.getElementById("root")).render(<div className="b4"><form className="b4-close-end" action={action}><input type="hidden" name="month" value="2026-11" /><MonthCloseEnd ticks={window.ticks ?? []} enabled words={words} /></form></div>);
     `, resolveDir: process.cwd(), loader: "tsx" },
@@ -59,6 +59,10 @@ test("MGT-203-AC3 in 4.0, mounted: 月結 asks once in a panel, by mouse and key
     await page.locator('[data-testid="close-month-confirm"][aria-busy="true"]').waitFor();
     await page.keyboard.press("Escape");
     assert.equal(await dialog.isVisible(), true, "the panel stays while the save is running");
+    await page.keyboard.press("Escape");
+    await dialog.evaluate((node: HTMLDialogElement) => node.close());
+    await page.waitForFunction(() => document.querySelector("dialog")!.open);
+    assert.equal(await page.locator('[data-testid="close-month-confirm"][aria-busy="true"]').count(), 1, "also when the browser closes it without asking");
     assert.deepEqual(await saves(), [{ month: "2026-11", note: "已核對" }], "one save with the month and the note");
     // A refused save returns to the same page: the panel leaves, and the next attempt works.
     await page.evaluate(() => (window as unknown as Harness).finish());

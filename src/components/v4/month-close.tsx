@@ -62,8 +62,8 @@ export function MonthCloseV4({ utility, notice, justClosed, backToMore, action, 
   /** Under the lead when the month can be closed, otherwise after everything there is to do. */
   const end = closed ? null : <>{looks}<form className="b4-close-end" action={action} key={month}>
     <input type="hidden" name="month" value={month} data-testid="close-month" />
-    <MonthCloseEnd ticks={view.enabled ? view.ticks : []} enabled={view.enabled} words={{ submit: view.submit, tickFirst: copy.tickFirst, title: view.confirmTitle, once: copy.confirmOnce, text: copy.confirmFixed,
-      note: t("i_note"), optional: copy.optional, confirm: copy.confirmClose, cancel: copy.cancel, close: t("i_close") }} />
+    <MonthCloseEnd ticks={view.enabled ? view.ticks : []} enabled={view.enabled} words={{ submit: view.submit, tickFirst: copy.tickFirst, title: view.confirmTitle, once: copy.confirmOnceV4, text: translate(copy, "confirmFixedV4", { month: monthLabel(month, today, locale) }),
+      note: t("i_note"), optional: copy.optional, confirm: view.submit, cancel: copy.cancel, close: t("i_close") }} />
   </form></>;
 
   const amounts = (item: NonNullable<Props["utility"]>[number]) => item.reconciliation && ([[bill.storedBill, item.reconciliation.bill], [bill.tenant, item.reconciliation.tenant], [bill.owner, item.reconciliation.owner],

@@ -37,7 +37,11 @@ export function MonthCloseEnd({ ticks, enabled, words }: { ticks: CloseTick[]; e
         dialog.current?.showModal(); setOpen(true);
       }}>{words.submit}</button>
     <dialog ref={dialog} className="b4-dlg" aria-labelledby={id} aria-describedby={`${id}-text`} data-testid="close-month-dialog"
-      onCancel={event => { if (sent.current) event.preventDefault(); }} onClose={() => { setOpen(false); opener.current?.focus(); }}>
+      onCancel={event => { if (sent.current) event.preventDefault(); }} onClose={() => {
+        // A second Esc or Back closes a dialog without asking first. While the save runs it opens again.
+        if (sent.current) { dialog.current?.showModal(); return; }
+        setOpen(false); opener.current?.focus();
+      }}>
       <div className="b4-pn">
         <div className="hd"><h2 id={id} className="b4-h1">{words.title}</h2>
           <button type="button" className="b4-x" aria-label={words.close} disabled={pending} onClick={shut}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button></div>
