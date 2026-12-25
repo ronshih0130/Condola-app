@@ -13,7 +13,9 @@ export function OwnerTransfersV4(props: Omit<React.ComponentProps<typeof OwnerTr
   return <OwnerTransfers {...props} draw={drawing => <Drawing drawing={drawing} locale={props.locale === "zh-TW" ? "zh-TW" : "en"} />} />;
 }
 function Drawing({ drawing: d, locale }: { drawing: TransfersDrawing; locale: Locale }) {
-  const t = ownerTransferCopy(locale), id = useId(), [undoing, setUndoing] = useState<string | null>(null), /* What was sent last: an error stands only where it belongs. */ [last, setLast] = useState<"record" | "undo" | null>(null), chosen = d.records.find(record => record.id === undoing && record.canReverse), locked = d.disabled || d.locked;
+  const t = ownerTransferCopy(locale), id = useId(), [undoing, setUndoing] = useState<string | null>(null), /* What was sent last, "record" or the number of the record to reverse: an error stands only where it belongs. */ [last, setLast] = useState(""), chosen = d.records.find(record => record.id === undoing && record.canReverse), locked = d.disabled || d.locked;
+  // Nothing is being sent and still nothing may be: this browser can't keep an open request. That holds for the whole page, so it stands by the form too.
+  const broken = d.disabled && !d.sending && Boolean(d.error);
   useEffect(() => { if (d.notice) setUndoing(null); }, [d.notice]);
   return <>
     <h1 className="b4-h1">{t.title}</h1><p>{t.intro}</p>
@@ -23,12 +25,12 @@ function Drawing({ drawing: d, locale }: { drawing: TransfersDrawing; locale: Lo
       <div className="b4-f"><label htmlFor={`${id}-date`}>{t.date}</label><input id={`${id}-date`} className="b4-inp" type="date" value={d.date} disabled={locked} required onChange={event => d.setDate(event.target.value)} /></div>
       <div className="b4-f"><label htmlFor={`${id}-amount`}>{t.amount}</label><input id={`${id}-amount`} className="b4-inp" inputMode="decimal" value={d.amount} disabled={locked} required aria-describedby={`${id}-hint`} onChange={event => d.setAmount(event.target.value)} /><p id={`${id}-hint`} className="b4-help">{t.amountHint}</p></div>
       <div className="b4-f"><label htmlFor={`${id}-reference`}>{t.reference}</label><input id={`${id}-reference`} className="b4-inp" maxLength={500} value={d.reference} disabled={locked} onChange={event => d.setReference(event.target.value)} /></div>
-      {d.error && last !== "undo" ? <p className="b4-err" role="alert">{d.error}</p> : null}
-      <button type="submit" className="b4-btn pri wide" disabled={d.disabled} aria-busy={d.sending || undefined}>{d.sending && last !== "undo" ? t.loading : d.locked ? t.retryRecord : t.record}</button>
+      {d.error && (last === "record" || broken) ? <p className="b4-err" role="alert">{d.error}</p> : null}
+      <button type="submit" className="b4-btn pri wide" disabled={d.disabled} aria-busy={d.sending || undefined}>{d.sending && last === "record" ? t.loading : d.locked ? t.retryRecord : t.record}</button>
     </form>
     {d.notice ? <p role="status" className="b4-note">{d.notice}</p> : null}
     <section><h2 className="b4-h2">{t.history}</h2>{d.records.length ? <ul className="b4-list">{d.records.map(record => <Row key={record.id} record={record} locale={locale} disabled={d.disabled} undo={() => setUndoing(record.id)} />)}</ul> : <p>{t.none}</p>}</section>
-    {chosen ? <Undo key={chosen.id} record={{ ...chosen, reverse: () => { setLast("undo"); chosen.reverse(); } }} error={last === "undo" ? d.error : ""} disabled={d.disabled} sending={d.sending} close={() => setUndoing(null)} locale={locale} /> : null}
+    {chosen ? <Undo key={chosen.id} record={{ ...chosen, reverse: () => { setLast(chosen.id); chosen.reverse(); } }} error={last === chosen.id ? d.error : ""} disabled={d.disabled} sending={d.sending} close={() => setUndoing(null)} locale={locale} /> : null}
   </>;
 }
 function Row({ record, locale, disabled, undo }: { record: TransferRecordDrawing; locale: Locale; disabled: boolean; undo: () => void }) {
@@ -38,7 +40,7 @@ function Row({ record, locale, disabled, undo }: { record: TransferRecordDrawing
     {record.reference ? <span className="b4-m">{t.referenceLabel}{colon}{record.reference}</span> : null}{record.reason ? <span className="b4-m">{t.reasonLabel}{colon}{record.reason}</span> : null}
     <span className="b4-m">{t.createdBy}{colon}{record.recorder}，{record.createdAt}</span>
     {record.reversal ? <span className="b4-st mute">{t.reversal}</span> : record.cancelled ? <span className="b4-st mute">{t.cancelled}</span> : null}
-    {record.canReverse ? <button type="button" className="b4-lk" disabled={disabled} onClick={undo}>{t.reverse}</button> : null}</div><b className="num">{record.amount}</b></li>;
+    {record.canReverse ? <button type="button" className="b4-lk" disabled={disabled} onClick={undo}>{record.retrying ? t.retryReversal : t.reverse}</button> : null}</div><b className="num">{record.amount}</b></li>;
 }
 function Undo({ record, error, disabled, sending, close, locale }: { record: TransferRecordDrawing; error: string; disabled: boolean; sending: boolean; close: () => void; locale: Locale }) {
   const t = ownerTransferCopy(locale), id = useId(), box = useRef<HTMLDialogElement>(null), locked = disabled || record.retrying, leave = () => { if (!sending) close(); };

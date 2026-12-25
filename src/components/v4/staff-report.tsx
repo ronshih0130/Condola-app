@@ -47,10 +47,13 @@ export function StaffReportV4({ session, id, row, lines, properties, left, ledge
   left: { note: LeftNote; ownerId: string } | { /** Why there is no note. */ says: string } | null; ledger: LedgerPanelView | null; replies: RepliesPanelView | null;
 }) {
   const locale = session.locale, t = makeT(locale), c = brandV4StaffReportsCopy(locale), month = Number(row.period_start.slice(5, 7)), s3 = isS3Statement(row.calculationPolicy), owner = displaySampleName(row.owner_name);
+  // Without the list of versions nothing else would say that this isn't the first one; 3.0's mark says it then.
+  const changed = !ledger && row.status === "issued" && (row.versionNo ?? 0) > 1;
   const next = ledger ? Math.max(...ledger.versions.map(version => version.versionNo)) + 1 : null;
   return <ReportFrameV4 locale={locale} data-testid="staff-report" data-statement-id={id}><article>
     <header><h1 className="b4-say">{s3 ? c.lead(owner, month) : c.plain(owner, month)}</h1>
       {s3 ? <p className="b4-amt" data-testid="report-amount">{statementSignedMoney(row.closing, row.currency, locale)}</p> : null}
+      {changed ? <p><span className="b4-st mute" data-testid="statement-changed">{t("i_stmt_changed")}</span></p> : null}
       <p className="b4-m">{[properties && displaySampleName(properties), c.period(whole(row.period_start), whole(row.period_end)), row.currency === "TWD" ? "" : row.currency].filter(Boolean).join(locale === "zh-TW" ? "，" : ", ")}</p></header>
     {left ? "note" in left ? <LeftNoteV4 note={left.note} ownerId={left.ownerId} session={session} /> : <div className="b4-note warn" role="status" data-testid="statement-left-over"><p>{left.says}</p></div> : null}
     {ledger?.latest?.negative ? <p className="b4-note" data-testid="owner-net-negative-note">{ownerNetLedgerCopy(locale).negativeNote}</p> : null}

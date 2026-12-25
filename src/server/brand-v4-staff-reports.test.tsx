@@ -33,6 +33,9 @@ test("who may not correct sees the versions, no button; an older calculation kee
   const read = page({ ledger: ledger(false) }); assert.match(read, /第 1 版/); assert.doesNotMatch(read, /report-correct-open|<dialog/);
   const old = page({ row: { ...row, calculationPolicy: null } as Props["row"] }); assert.match(old, /測試屋主，11 月月報<\/h1>/); assert.match(old, /data-testid="statement-document"/); assert.doesNotMatch(old, /report-amount/);
 });
+test("without the list of versions a corrected report keeps 3.0's mark; with it, the list says so", () => {
+  const second = { ...row, versionNo: 2 } as Props["row"]; assert.match(page({ row: second, ledger: null }), /data-testid="statement-changed">已變更</); assert.doesNotMatch(page({ row: second }), /statement-changed/); assert.doesNotMatch(page({ ledger: null }), /statement-changed/);
+});
 test("a report that can't be read says so; only whoever may correct it gets the form", () => {
   const plain = html(<StaffReportUnreadV4 id={id(9)} locale="zh-TW" />); assert.match(plain, /role="alert"[^>]*><p>目前無法載入/); assert.doesNotMatch(plain, /report-correct|NT\$/);
   const may = html(<StaffReportUnreadV4 id={id(9)} locale="zh-TW" canRecord />); assert.match(may, /report-correct-open/); assert.match(may, /產生新版本，先前的版本保留。/); assert.doesNotMatch(may, /NT\$/);
@@ -55,7 +58,8 @@ test("屋主轉帳紀錄: one owner per choice, and a reversal only for what isn
     records: [{ amountMinor: "5930000", ownerId: id(4), header: header(50) }, { amountMinor: "100000", ownerId: id(4), header: header(51) }, { amountMinor: "100000", ownerId: id(4), header: header(52, { kind: "reversal", reverses_transaction_id: id(51), reason: "金額寫錯" }) }] };
   const label = (amount: string) => ({ amount, createdAt: "2026-12-22 10:00", recorder: "會計測試" }), scope = { userId: id(2), orgId: id(1), liveOrgId: id(1), environment: "live" };
   const text = html(<OwnerTransfersV4 view={view as never} locale="zh-TW" scope="s" expectedScope={scope as never} labels={{ [id(50)]: label("NT$59,300"), [id(51)]: label("NT$1,000"), [id(52)]: label("NT$1,000") }} />);
-  assert.match(text, /測試屋主（測試公寓）<\/option>/); assert.equal(count(text, "owner-transfer-record"), 3); assert.equal(count(text, ">沖銷紀錄</button>"), 1); assert.match(text, /已沖銷/); assert.match(text, /原因：金額寫錯/); assert.doesNotMatch(text, /<dialog|00000000-0000-4000-8000-000000000050/);
+  assert.match(text, /測試屋主（測試公寓）<\/option>/); assert.equal(count(text, "owner-transfer-record"), 3); assert.equal(count(text, ">沖銷紀錄</button>"), 1); assert.match(text, /已沖銷/); assert.match(text, /原因：金額寫錯/); assert.doesNotMatch(text, /已封存/);
+  const sold = { ...view, options: view.options.map(option => ({ ...option, archiveState: "archived" })) }; assert.equal(count(html(<OwnerTransfersV4 view={sold as never} locale="zh-TW" scope="s" expectedScope={scope as never} labels={{}} />), "已封存"), 4, "in the choice and in each of the three records"); assert.doesNotMatch(text, /<dialog|00000000-0000-4000-8000-000000000050/);
 });
 test("without the switch the pages are today's: 4.0 only returns early, after consent and the report's own read", () => {
   const report = readFileSync("src/app/m/statements/[id]/page.tsx", "utf8"), transfers = readFileSync("src/app/m/statements/transfers/page.tsx", "utf8");

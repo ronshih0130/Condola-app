@@ -13,8 +13,9 @@ export function StaffReportCorrectV4({ statementId, next, locale }: { statementI
 }
 function Correct({ drawing: d, next, locale }: { drawing: VersionDrawing; next: number | null; locale: Locale }) {
   const t = ownerNetLedgerCopy(locale), c = brandV4StaffReportsCopy(locale), id = useId(), box = useRef<HTMLDialogElement>(null), [open, setOpen] = useState(false);
-  // 月結 and the preview link to `#correct`: they mean the form, so it is open on arrival.
-  useEffect(() => { if (window.location.hash === "#correct") setOpen(true); }, []);
+  // 月結 and the preview link to `#correct`: they mean the form, so it is open on arrival. Once: a report that can be read again is a new page part,
+  // and an address that still said so would open the empty form after a correction, as if nothing had been saved.
+  useEffect(() => { if (window.location.hash !== "#correct") return; setOpen(true); window.history.replaceState(null, "", window.location.pathname + window.location.search); }, []);
   useEffect(() => { if (d.notice) setOpen(false); }, [d.notice]);
   useLayoutEffect(() => { const dialog = box.current; if (!dialog) return; if (open && !dialog.open) dialog.showModal(); else if (!open && dialog.open) dialog.close(); }, [open]);
   const close = () => { if (!d.sending) setOpen(false); };
