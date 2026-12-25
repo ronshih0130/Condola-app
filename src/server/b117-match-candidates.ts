@@ -143,7 +143,7 @@ const withRoomFreeAfterMoveOut = once("room free after move-out", [
   ],
 ]);
 
-// Spec-Change: a reader asks for the right it names, for a standard role too (admitCustomRead). The lease list of the repairs page and the
+// Spec-Change: each reader asks for the right it names (admitCustomRead). The lease list of the repairs page and the
 // lease page's messages stay as they were (`shared`). Nothing else changes.
 const withReadersAsk = once("readers ask for their right", [
   ["/** Layouts and pages render concurrently; every reader owns its admission. */\nasync function admitCustomRead(session: Session, key: PermKey) {\n  if (session.kind !== \"staff\") return;\n  if (session.customRole || customRolesAdmitted(session.orgId)) {\n    const current = customRolesAdmitted(session.orgId) ? await resolveCustomRoleSession(session) : session;\n    if (current.customRole) assertPerm(current, key);\n  }\n}\n",

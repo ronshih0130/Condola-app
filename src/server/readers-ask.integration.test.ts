@@ -2,21 +2,27 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { after, before } from "node:test";
 import { conversationHead, conversationMessages, listConversations } from "./conversations";
-import { query } from "./db";
+import { query, withClient } from "./db";
 import { FlowError } from "./errors";
 import { ORG_ID, USERS } from "./ids";
 import { blockedReports, previewEarlierReport } from "./owner-report-check";
 import { can, type PermKey } from "./perms";
 import * as readers from "./queries";
 import { resetAndSeed } from "./seed";
+import { taipowerView } from "./taipower-bill";
+import { insertTestAuthSession } from "./test-auth-session";
 import { cloneTestDatabase } from "./test-database-clone";
 import type { OrgRole, Session } from "./types";
+import { registeredMonth } from "./utility-correction";
+import { readingView } from "./utility-last-reading";
+import { listUtilityBoard, registeredElectricityGoesTo, utilityRunDetail } from "./utility-posting";
 
 // Every shared staff reader asks for the right it names, for the four standard roles. Seeded sample company, own database.
 const ROLES = ["admin", "manager", "accountant", "maintenance"] as const satisfies readonly OrgRole[];
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>;
-const ids: Record<"lease" | "property" | "owner" | "tenant" | "statement" | "thread" | "room", string> = { lease: "", property: "", owner: "", tenant: "", statement: "", thread: "", room: "" };
-const as = (role: OrgRole): Session => ({ userId: USERS[role], sessionId: randomUUID(), email: "", name: role, kind: "staff", role, orgId: ORG_ID, liveOrgId: ORG_ID,
+const ids: Record<"lease" | "property" | "owner" | "tenant" | "statement" | "thread" | "room" | "unit", string> = { lease: "", property: "", owner: "", tenant: "", statement: "", thread: "", room: "", unit: "" };
+const live: Partial<Record<keyof typeof USERS, string>> = {};
+const as = (role: OrgRole): Session => ({ userId: USERS[role], sessionId: live[role]!, email: "", name: role, kind: "staff", role, orgId: ORG_ID, liveOrgId: ORG_ID,
   environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null });
 const refused = (error: unknown) => error instanceof FlowError && error.key === "errors.forbidden";
 
@@ -24,13 +30,17 @@ before(async () => {
   clone = await cloneTestDatabase();
   process.env.DEMO_MODE = "true";
   await resetAndSeed();
-  const first = async (sql: string) => (await query<{ id: string }>(sql, [ORG_ID])).rows[0]?.id ?? randomUUID();
+  // The electricity page's readers answer in 3.0 only, one of them with complete bills only.
+  await query(`UPDATE organizations SET feature_flags = feature_flags || '{"brand_v2":true,"brand_v3":true,"full_bill_v1":true}'::jsonb WHERE id = $1`, [ORG_ID]);
+  for (const who of [...ROLES, "tenant2", "owner"] as const) live[who] = await withClient(client => insertTestAuthSession(client, USERS[who]));
+  const first = async (sql: string) => { const row = (await query<{ id: string }>(sql, [ORG_ID])).rows[0]; assert.ok(row, sql); return row.id; };
   ids.lease = await first("SELECT id::text FROM leases WHERE org_id=$1 AND status='active' ORDER BY id LIMIT 1");
   ids.property = await first("SELECT id::text FROM properties WHERE org_id=$1 ORDER BY id LIMIT 1");
   ids.owner = await first("SELECT id::text FROM contacts WHERE org_id=$1 AND is_owner ORDER BY id LIMIT 1");
   ids.tenant = await first("SELECT c.id::text FROM contacts c JOIN lease_parties p ON p.contact_id=c.id WHERE c.org_id=$1 ORDER BY c.id LIMIT 1");
-  ids.statement = await first("SELECT id::text FROM owner_statements WHERE org_id=$1 ORDER BY id LIMIT 1");
+  ids.statement = await first("SELECT id::text FROM owner_statements WHERE org_id=$1 AND status='issued' ORDER BY id LIMIT 1");
   ids.thread = await first("SELECT t.id::text FROM message_threads t JOIN messages m ON m.thread_id=t.id WHERE t.org_id=$1 AND t.kind='lease' ORDER BY t.id LIMIT 1");
+  ids.unit = await first("SELECT id::text FROM units WHERE org_id=$1 ORDER BY id LIMIT 1");
   ids.room = await first("SELECT id::text FROM rooms WHERE org_id=$1 ORDER BY id LIMIT 1");
 });
 after(async () => { await clone?.cleanup(); });
@@ -58,6 +68,16 @@ const READERS: [string, PermKey, (s: Session) => Promise<unknown>][] = [
   ["rentRoll", "stmt.view", s => readers.rentRoll(s)],
   ["listStatements", "stmt.view", s => readers.listStatements(s)],
   ["statementDetail", "stmt.view", s => readers.statementDetail(s, ids.statement)],
+  ["statementRoster", "stmt.view", s => readers.statementRoster(s, MONTH)],
+  ["listSpaces", "props.view", s => readers.listSpaces(s)],
+  ["spaceEditor", "props.edit", s => readers.spaceEditor(s, "room", ids.room)],
+  ["leasePdfSource", "props.view", s => readers.leasePdfSource(s, ids.lease)],
+  ["listUtilityBoard", "stmt.view", s => listUtilityBoard(s, `${MONTH}-01`, `${MONTH}-30`)],
+  ["utilityRunDetail", "stmt.view", s => utilityRunDetail(s, randomUUID())],
+  ["registeredElectricityGoesTo", "stmt.view", s => registeredElectricityGoesTo(s, randomUUID())],
+  ["registeredMonth", "stmt.view", s => registeredMonth(s, ids.unit, MONTH)],
+  ["taipowerView", "stmt.view", s => taipowerView(s, ids.property, null)],
+  ["readingView", "stmt.view", s => readingView(s, { unitId: ids.unit, spaceIds: [], month: MONTH })],
   ["listTeam", "team.manage", s => readers.listTeam(s)],
   ["listConversations", "messages.send", s => listConversations(s)],
   ["conversationHead", "messages.send", s => conversationHead(s, ids.thread)],
@@ -81,6 +101,10 @@ test("the sample company has something to read, so an answer above isn't empty b
   assert.ok((await readers.listPayments(admin)).length > 0, "payments");
   assert.ok((await listConversations(admin)).length > 0, "conversations");
   assert.ok(await readers.leaseDetail(admin, ids.lease), "a lease");
+  for (const role of ["admin", "manager", "accountant"] as const) {
+    assert.ok((await readers.listStatements(as(role))).length > 0, `${role}: reports`);
+    assert.ok(await readers.statementDetail(as(role), ids.statement), `${role}: a report`);
+  }
 });
 
 test("the repairs page still reads for every staff role, its lease list included", async () => {
@@ -99,9 +123,14 @@ test("the lease page still reads its messages for the roles that open it", async
 });
 
 test("a tenant's and an owner's own pages read as before", async () => {
-  const tenant: Session = { ...as("admin"), userId: USERS.tenant, kind: "tenant", role: null };
-  const owner: Session = { ...as("admin"), userId: USERS.owner, kind: "owner", role: null };
-  await assert.doesNotReject(conversationMessages(tenant, ids.thread));
-  await assert.doesNotReject(readers.listStatements(owner));
-  await assert.doesNotReject(readers.statementDetail(owner, ids.statement));
+  const tenant: Session = { ...as("admin"), userId: USERS.tenant2, sessionId: live.tenant2!, kind: "tenant", role: null };
+  const owner: Session = { ...as("admin"), userId: USERS.owner, sessionId: live.owner!, kind: "owner", role: null };
+  assert.ok((await conversationMessages(tenant, ids.thread)).length > 0, "the tenant's messages");
+  const reports = await readers.listStatements(owner);
+  assert.ok(reports.length > 0, "the owner's reports");
+});
+
+test("the signed lease is for who may download it", async () => {
+  for (const role of ROLES) await assert.doesNotReject(readers.signedLeasePdf(as(role), ids.lease), role);
+  assert.equal(await readers.signedLeasePdf(as("maintenance"), ids.lease), null);
 });

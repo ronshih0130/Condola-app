@@ -12,7 +12,7 @@ import { makeT } from "@/i18n";
 import { ErrorBanner, PageHeader } from "@/components/ui";
 import { actionOrgMail } from "@/server/auth-actions";
 import { orgMailSettings } from "@/server/mail-settings";
-import { can } from "@/server/perms";
+import { assertPerm, can } from "@/server/perms";
 import { isPlatformAdmin } from "@/server/platform";
 import { getSession } from "@/server/session";
 import { PartnerConsentHistory } from "@/components/partner-consent-history";
@@ -31,6 +31,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
   await requireCurrentConsent(undefined, "page");
   const query = await searchParams;
   const session = await guardEffectiveSession(await getSession(), "settings.edit");
+  assertPerm(session, "settings.edit");
   const gate = await upgradeGate(session, FREE_UNITS);
   const t = makeT(session.locale);
   // R5-OWNVIEW (MGT-138): under brand_v3 the page opens with the approved lead and 「屋主看得到什麼」; the rest of

@@ -232,7 +232,7 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     const replying = switches !== null && ownSwitch(switches, TODAY_KIND_FLAGS.reply) && tenantThreadCreateOn(switches.tenant_thread, switches.flags, org);
     const asked: Record<NumberKey, boolean> = {
       bank: switches !== null && settled && access.bankAllowed, monthClose: switches !== null && settled && access.monthCloseAllowed,
-      reply: switches !== null && settled && access.replyAllowed && replying, interim: true, repairs: repairIds !== null,
+      reply: switches !== null && settled && access.replyAllowed && replying, interim: can(session, "dash.view"), repairs: repairIds !== null,
     };
     const statement = (keys: NumberKey[]) => ({ sql: NUMBERS_SQL, values: [org, null,
       ...(["bank", "monthClose", "reply", "interim"] as const).map(key => keys.includes(key)), keys.includes("repairs") ? repairIds : null] });
