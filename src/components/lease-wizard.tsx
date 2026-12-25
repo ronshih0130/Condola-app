@@ -1,12 +1,12 @@
 "use client";
 
-import { useActionState, useEffect, useMemo, useRef, useState } from "react";
+import { useActionState, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "@/components/link";
 import { useRouter } from "next/navigation";
 import { dictionary } from "@/i18n";
 import { formatDate } from "@/server/format";
 import { errorText } from "@/i18n/errors";
-import { confirmDeposit, confirmSpace, confirmSpaceFromSnapshot, depositMonthsOnHalfStep, formatMajor, nextSpaceSnapshot, twdRentIsWhole } from "@/lease-confirm";
+import { confirmDeposit, confirmSpace, confirmSpaceFromSnapshot, depositAmountMinor, depositMonthsOnHalfStep, formatMajor, nextSpaceSnapshot, twdRentIsWhole } from "@/lease-confirm";
 import { actionCreateLease, type ActionState } from "@/server/actions";
 import { actionDepositPolicy } from "@/server/deposit-rules-actions";
 import { depositPolicyCap, depositPolicyState, settleDepositPolicy, type DepositPolicy } from "@/server/deposit-rules";
@@ -61,6 +61,26 @@ export type LeaseWizardRenewal = {
   messages: Record<string, string>;
 };
 
+type WizardRoom = RoomOption & { isLet: boolean; note: string };
+/** What another drawing of this wizard gets (Brand 4.0, v4/lease-new.tsx). The rules, the fields that are sent and the submit stay here.
+ * Its pages are 1 房間, 2 租客, 3 條件 (steps 3 to 7) and 4 確認 (step 8). */
+export type LeaseWizardView = {
+  page: 1 | 2 | 3 | 4; first: boolean; next: () => void; back: () => void; nextBlocked: boolean;
+  rooms: WizardRoom[]; room: RoomOption | undefined; roomId: string; chooseRoom: (id: string) => void; letNote: string | null;
+  tenant: { mode: "new" | "existing"; chooseNew: () => void; chooseExisting: () => void; query: string; search: (value: string) => void; matches: TenantOption[]; pickedId: string; pick: (item: TenantOption) => void; pickBad: boolean;
+    name: string; setName: (value: string) => void; nameBad: boolean; phone: string; setPhone: (value: string) => void; code: string; setCode: (value: string) => void; phoneBad: false | "required" | "format";
+    email: string; setEmail: (value: string) => void; duplicate: TenantOption | null; adopt: (match: TenantOption) => void; line: { value: string; set: (value: string) => void } | null };
+  terms: { start: string; setStart: (value: string) => void; startBad: boolean; months: string; setMonths: (value: string) => void; monthsBad: boolean; /** The first and last day, as written on the page. */ from: string; end: string; rent: string; setRent: (value: string) => void; rentBad: boolean;
+    prorate: { on: boolean; set: (value: boolean) => void } | null; deposit: string; setDeposit: (value: string) => void; depositBad: false | "incomplete" | "step"; reason: string; setReason: (value: string) => void;
+    dueDay: string; setDueDay: (value: string) => void; dueBad: boolean; overlap: { start: string; end: string } | undefined };
+  policy: { checking: boolean; failed: boolean; missing: boolean; state: "none" | "warn" | "block" | "reason"; cap: number | null };
+  template: { choice: "zh-TW" | "en" | "both"; set: (value: "zh-TW" | "en" | "both") => void };
+  /** The first bill, as the server makes it; null while something is missing, and for a lease that has already begun (that bill is held, MGT-185a). */
+  bill: { rentMinor: number; depositMinor: number; currency: string; period: { start: string; end: string; days: number; prorated: boolean } | null } | null;
+  signing: { on: boolean; hasFile: boolean; lead: string; fields: ReactNode; problem: string | null; refusal: string | null };
+  /** What the audit log says about the electricity price. */ priceNote: string; leavingNote: string | null; error: string | null; network: boolean; slow: boolean; creating: boolean; created: string | null; submitBlocked: boolean;
+};
+
 export function LeaseWizard({
   rooms,
   tenants,
@@ -75,6 +95,7 @@ export function LeaseWizard({
   invitationEmailEnabled = false,
   v3 = false,
   roomFixed = false,
+  draw,
 }: {
   rooms: RoomOption[];
   tenants: TenantOption[];
@@ -93,6 +114,8 @@ export function LeaseWizard({
   /** Audit C-2 (principle 5): a room carried in from a room row is not asked again; the wizard opens on
    * step 2 with that room shown read only. Only a room in the session-scoped options qualifies. */
   roomFixed?: boolean;
+  /** Draws the pages instead of the ones below, with the same state and the same submit. */
+  draw?: (view: LeaseWizardView) => ReactNode;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -228,7 +251,7 @@ export function LeaseWizard({
     }).sort((a, b) => Number(a.isLet) - Number(b.isLet) || order.compare(a.propertyName, b.propertyName) || order.compare(a.unitLabel, b.unitLabel) || order.compare(a.label, b.label));
   }, [rooms, locale, letCopy]);
   const letRoom = roomList.find((item) => item.id === roomId && item.isLet);
-  const leaving = !renewal && confirmStart ? letRoom?.leaving : undefined, dayText = (day: string) => formatDate(day, locale, "gregorian", dictionary(locale));
+  const leaving = !renewal && confirmStart ? letRoom?.leaving : undefined, dayText = (day: string) => draw ? day.slice(0, 10).replace(/-0?/g, "/") : formatDate(day, locale, "gregorian", dictionary(locale));
   const blocked = depositBlocked || (Boolean(overlap) && step >= 3);
   const creating = pending || Boolean(state.leaseHref);
   const signingOn = wizardSigningOn && !renewal && Boolean(tenant.trim());
@@ -403,7 +426,10 @@ export function LeaseWizard({
         return;
       }
     }
-    const next = step + 1;
+    arrive(step + 1);
+  }
+
+  function arrive(next: number) {
     if (next === 8) {
       setSubmitReady(false);
       if (armSubmit.current) window.clearTimeout(armSubmit.current);
@@ -412,18 +438,44 @@ export function LeaseWizard({
     setStep(next);
   }
 
-  function goBack() {
+  function goBack() { backTo(step - 1); }
+
+  function backTo(to: number) {
     if (armSubmit.current) window.clearTimeout(armSubmit.current);
     armSubmit.current = null;
     setSubmitReady(false);
-    setStep(Math.max(firstStep, step - 1));
+    setStep(Math.max(firstStep, to));
   }
+
+  const createdSentence = signingOn && signingFile && state.signing?.state === "email" ? (invitationEmailEnabled ? t("i_lease_created_sent") : mgt172Copy(locale).linkCreated) : mgt172Copy(locale).leaseCreated;
+  const refusalSentence = signingRefusal ? createRefusalSentence(signingRefusal, signingData?.companySigners.find(s => s.id === signingCompany)?.name, signingData?.organization.name, locale) : null;
+  const errorSentence = () => renewal && renewal.messages[state.error]
+    ? renewal.messages[state.error]
+    : !showLine && state.error === "errors.lineId"
+    ? t("i_generic")
+    : state.error === "errors.roomLease"
+      ? t("i_room_lease_exists", { start: state.vars?.start ?? "", end: state.vars?.end ?? "" })
+      : state.field && (state.error === "errors.required" || state.error === "errors.amount")
+        ? t("i_field_incomplete", { field: t(state.field) })
+        : errorText(t, state.error);
+  const signingFields = signingOn && step === 8 ? <WizardSigningFields data={signingData ?? {organization:{name:"",timezone:"",firm_kind:null,created_by:"",today:"",maximum:""},companySigners:[],defaultCompanySigner:null,tenants:[],owners:[],ownerOption:false,onlineSendBlocked:false}} leaseId="" locale={locale}
+            pair={signingPair} companySigner={signingCompany} date={signingDate} foreign={signingForeign} fileSelected={Boolean(signingFile)} showDetails={Boolean(signingData)} fileName={signingFile?.name}
+            onFile={setSigningFile} onPair={value => {
+              setSigningPair(value);
+              // The no-pair frame already allows 外籍 on the tenant row; keep
+              // those selections when the company/owner rows become visible.
+              const retained = new Set([...(signingData?.tenants.map(p=>p.contactId) ?? []),
+                ...(value === "company_tenant" ? [signingCompany] : signingData?.owners.map(p=>p.contactId) ?? [])]);
+              setSigningForeign(old => old.filter(id => retained.has(id)));
+            }}
+            onCompany={value => {setSigningCompany(value); setSigningForeign(old => old.filter(id => id !== signingCompany));}}
+            onDate={setSigningDate} onForeign={(id, checked) => setSigningForeign(old => checked ? [...old,id] : old.filter(value => value !== id))}/> : null;
 
   const step8Footer = () => (
           <div className={signingOn ? "mgt172-step8-submit" : undefined}>
             {state.leaseHref ? (
               <div className="alert ok" data-testid="lease-created-toast" role="status" style={{ marginBottom: 12 }}>
-                {signingOn && signingFile && state.signing?.state === "email" ? (invitationEmailEnabled ? t("i_lease_created_sent") : mgt172Copy(locale).linkCreated) : mgt172Copy(locale).leaseCreated}
+                {createdSentence}
               </div>
             ) : null}
             {state.error === "errors.leaseNetwork" ? (
@@ -437,9 +489,45 @@ export function LeaseWizard({
             {signingOn ? <button className="btn sec" type="button" onClick={goBack} disabled={creating}>{t("s_5bf6faa")}</button> : null}
             {signingOn && signingFile && signingOptionsFailed ? <p className="v3-esign-alert" role="alert">{signingCopy.readFailure}</p> : null}
             {signingOn && signingFile && signingData && !signingPair ? <p className="v3-esign-note">{signingCopy.choosePair}</p> : null}
-            {signingOn && signingRefusal ? <p role="alert" data-testid="lease-error" className="v3-esign-alert">{createRefusalSentence(signingRefusal, signingData?.companySigners.find(s => s.id === signingCompany)?.name, signingData?.organization.name, locale)}</p> : null}
+            {signingOn && signingRefusal ? <p role="alert" data-testid="lease-error" className="v3-esign-alert">{refusalSentence}</p> : null}
           </div>
   );
+
+  function drawn(): LeaseWizardView {
+    const begun = !startBad && start < taipeiToday(), billRent = firstPeriod?.rentMinor ?? (!billingEnabled && amountOk(rent) ? Math.round(Number(rent) * 100) : null);
+    const waiting = !startBad && (policyLoading || !depositPolicy);
+    return {
+      page: step <= 2 ? step as 1 | 2 : step === 8 ? 4 : 3, first: step <= firstStep,
+      next: () => {
+        if (step <= 2) { goNext(); return; }
+        const day = Number(dueDay), dueBad = !dueDay.trim() || !Number.isInteger(day) || day < 1 || day > 31, depositBad = !amountOk(depositMonths) ? "incomplete" : depositMonthsOnHalfStep(Number(depositMonths)) ? false : "step";
+        const termsOk = checkTerms();
+        setDepositError(depositBad);
+        setDueError(dueBad);
+        if (termsOk && !depositBad && !dueBad && !blocked && !waiting && !overlap) arrive(8);
+      },
+      back: () => backTo(step === 8 ? 3 : step === 2 ? 1 : 2), nextBlocked: step === 1 ? !roomId : step === 2 ? false : blocked || waiting,
+      rooms: roomList, room, roomId, chooseRoom, letNote: letRoom ? (letRoom.leaving ? letCopy.nextLeaves : letCopy.next) : null,
+      tenant: { mode: tenantMode, chooseNew: chooseNewTenant, chooseExisting: chooseExistingTenant, query: tenantQuery, matches: tenantMatches, pickedId, pickBad: tenantPickError,
+        search: value => { setTenantQuery(value); setTenantContactId(""); setTenant(""); setPhone(""); setTenantPickError(false); }, pick: adoptTenant,
+        name: tenant, setName: value => { setTenant(value); setTenantError(false); }, nameBad: tenantError, phone, setPhone: value => { setPhone(value); setPhoneError(false); }, code: phoneCode, setCode: setPhoneCode, phoneBad: phoneError,
+        email: tenantEmail, setEmail: noteTenantEmail, duplicate: duplicateTenant, adopt: adoptTenant, line: showLine ? { value: lineId, set: setLineId } : null },
+      terms: { start, setStart: value => { setStart(value); setStartError(false); }, startBad: startError, months, setMonths: value => { setMonths(value); setMonthsError(false); }, monthsBad: monthsError, from: dayText(confirmStart), end: termEnd ? dayText(termEnd) : "",
+        rent, setRent: value => { setRent(value); setRentError(false); }, rentBad: rentError, prorate: billingEnabled ? { on: prorateFirst, set: setProrateFirst } : null,
+        deposit: depositMonths, setDeposit: value => { setDepositMonths(value); setDepositError(false); }, depositBad: depositError, reason: depositReason, setReason: setDepositReason,
+        dueDay, setDueDay: value => { setDueDay(value); setDueError(false); }, dueBad: dueError, overlap: overlap && !creating ? { start: dayText(overlap.start), end: dayText(overlap.end) } : undefined },
+      policy: { checking: policyLoading, failed: !policyLoading && !startBad && !depositPolicy, missing: Boolean(depositPolicy?.regionalEnabled && depositPolicy.maxMonths === null), state: depositState, cap: depositCap },
+      template: { choice: bilingual ? "both" : templateLang, set: value => { setBilingual(value === "both"); if (value !== "both") setTemplateLang(value); } },
+      bill: begun || !termEnd || overlap || billRent === null || !amountOk(depositMonths) || !depositMonthsOnHalfStep(Number(depositMonths)) || !twdRentIsWhole(currency, Number(rent)) ? null
+        : { rentMinor: billRent, depositMinor: depositAmountMinor(currency, Number(rent), Number(depositMonths)), currency,
+          period: firstPeriod ? { start: dayText(firstPeriod.periodStart), end: dayText(firstPeriod.periodEnd), days: firstPeriod.days, prorated: firstPeriod.prorated } : null },
+      signing: { on: signingOn, hasFile: Boolean(signingOn && signingFile), lead: signingLead, fields: signingFields, refusal: refusalSentence,
+        problem: signingOn && signingFile ? signingOptionsFailed ? signingCopy.readFailure : signingData && !signingPair ? signingCopy.choosePair : null : null },
+      priceNote: confirmTail, leavingNote: leaving?.tenant ? letCopy.limit.replace("{tenant}", () => leaving.tenant!).replace("{date}", dayText(leaving.end)).replace("{start}", dayText(confirmStart)) : null,
+      error: !state.leaseHref && state.error && !signingRefusal && state.error !== "errors.leaseNetwork" ? errorSentence() : null, network: state.error === "errors.leaseNetwork", slow: slowSubmit,
+      creating, created: state.leaseHref ? createdSentence : null, submitBlocked: blocked || creating || !submitReady || signingBlocked,
+    };
+  }
 
   return (
     <form
@@ -491,18 +579,11 @@ export function LeaseWizard({
       }}
     >
       <ImplicitSubmitSink />
+      {draw ? draw(drawn()) : <>
       <Stepper steps={steps} current={step} />
       {!state.leaseHref && state.error && !signingRefusal && state.error !== "errors.leaseNetwork" ? (
         <div className="alert bad" data-testid="lease-error" role="alert" tabIndex={-1} style={{ marginBottom: 12 }}>
-          {renewal && renewal.messages[state.error]
-            ? renewal.messages[state.error]
-            : !showLine && state.error === "errors.lineId"
-            ? t("i_generic")
-            : state.error === "errors.roomLease"
-              ? t("i_room_lease_exists", { start: state.vars?.start ?? "", end: state.vars?.end ?? "" })
-              : state.field && (state.error === "errors.required" || state.error === "errors.amount")
-                ? t("i_field_incomplete", { field: t(state.field) })
-                : errorText(t, state.error)}
+          {errorSentence()}
         </div>
       ) : null}
       {overlap && step >= 3 && !creating ? (
@@ -516,6 +597,7 @@ export function LeaseWizard({
           <Link href="/m/leases" data-testid="lease-slow-link">{t("s_fba85ae")}</Link>
         </div>
       ) : null}
+      </>}
       <input type="hidden" name="idempotencyKey" defaultValue="" />
       {renewal ? <input type="hidden" name="renewalHandoffId" value={renewal.handoffId} /> : null}
       <input type="hidden" name="roomId" value={roomId} />
@@ -531,6 +613,7 @@ export function LeaseWizard({
       <input type="hidden" name="depositReason" value={depositReason} />
       <input type="hidden" name="dueDay" value={dueDay} />
 
+      {draw ? null : <>
       <div hidden={step !== 1}>
         <div className="card pad" style={{ maxWidth: 760 }}>
           {rooms.length === 0 ? <div className="alert warn">{t("i_empty")}</div> : null}
@@ -824,18 +907,7 @@ export function LeaseWizard({
             </tbody>
           </table>
           {leaving?.tenant ? <p className="hint" data-testid="lease-leaving">{letCopy.limit.replace("{tenant}", () => leaving.tenant!).replace("{date}", dayText(leaving.end)).replace("{start}", dayText(confirmStart))}</p> : null}
-          {signingOn && step === 8 ? <WizardSigningFields data={signingData ?? {organization:{name:"",timezone:"",firm_kind:null,created_by:"",today:"",maximum:""},companySigners:[],defaultCompanySigner:null,tenants:[],owners:[],ownerOption:false,onlineSendBlocked:false}} leaseId="" locale={locale}
-            pair={signingPair} companySigner={signingCompany} date={signingDate} foreign={signingForeign} fileSelected={Boolean(signingFile)} showDetails={Boolean(signingData)} fileName={signingFile?.name}
-            onFile={setSigningFile} onPair={value => {
-              setSigningPair(value);
-              // The no-pair frame already allows 外籍 on the tenant row; keep
-              // those selections when the company/owner rows become visible.
-              const retained = new Set([...(signingData?.tenants.map(p=>p.contactId) ?? []),
-                ...(value === "company_tenant" ? [signingCompany] : signingData?.owners.map(p=>p.contactId) ?? [])]);
-              setSigningForeign(old => old.filter(id => retained.has(id)));
-            }}
-            onCompany={value => {setSigningCompany(value); setSigningForeign(old => old.filter(id => id !== signingCompany));}}
-            onDate={setSigningDate} onForeign={(id, checked) => setSigningForeign(old => checked ? [...old,id] : old.filter(value => value !== id))}/> : null}
+          {signingFields}
           {signingOn && step === 8 ? step8Footer() : null}
         </div>
       </div>
@@ -855,6 +927,7 @@ export function LeaseWizard({
           step8Footer()
         )}
       </div> : null}
+      </>}
     </form>
   );
 }

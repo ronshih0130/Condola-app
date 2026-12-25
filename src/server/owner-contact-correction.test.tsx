@@ -304,7 +304,8 @@ test("MGT-160-AC10 every refused save reloads the form with the stored contact",
   assert.notEqual(first.searchParams.get("try"), second.searchParams.get("try"));
   assert.ok(!paths.join().includes("refused"));
   const page = readFileSync(new URL("../app/m/owners/[id]/page.tsx", import.meta.url), "utf8");
-  assert.equal(page.split('${query.try ?? ""}').length, 3);
+  // Once for each of the three pages: 4.0, 3.0 with the invitation, and any other owner.
+  assert.equal(page.split('${query.try ?? ""}').length, 4);
 });
 
 test("PLT-74-AC7 the page of an owner who joined with LINE offers no invitation, in both languages", async () => {
