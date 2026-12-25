@@ -56,6 +56,8 @@ test("the company signer completes the four steps at 390 px and on a desktop", {
       // A drawn page is 440 px high here, so that one page fits the box and two do not. window.held keeps it waiting.
       b.onLoad({ filter: /^drawing$/, namespace: "stub" }, () => ({ loader: "js", contents: `
         export const release = canvas => canvas.remove(), browserCannotDraw = async () => false;
+        export const startWait = () => ({ signal: new AbortController().signal, begin() {}, alive() {}, rest() {}, end() {} });
+        export const fetchFile = async address => { const answer = await fetch(address); if (!answer.ok) throw new Error("Not the file"); return new Uint8Array(await answer.arrayBuffer()); };
         export const openPageDrawer = async () => ({ close() {}, async draw(file, width) {
           if (new TextDecoder().decode(file.slice(0, 5)) !== "%PDF-") throw new Error("Not a PDF");
           await window.held; window.pages = (window.pages ?? 0) + 1;
@@ -171,7 +173,7 @@ test("the company signer completes the four steps at 390 px and on a desktop", {
     await page.getByRole("alert").waitFor(); await page.waitForTimeout(300);
     assert.equal(await next.isDisabled(), true, "nothing was shown, so nothing was read");
     await page.unroute(file);
-    await page.getByRole("alert").getByRole("button").click();
+    await page.getByRole("button", { name: "再試一次" }).click();
     await next.click({ timeout: 5000 });
     await page.getByRole("heading", { level: 1, name: "手寫簽名" }).waitFor();
     assert.deepEqual(errors, []); await page.close();
