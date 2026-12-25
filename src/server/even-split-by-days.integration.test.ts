@@ -634,23 +634,23 @@ test("rows read for one lease don't grow with the company, for the planner and f
     await h.db.query("BEGIN; SELECT set_config('request.jwt.claim.role','service_role',true)");
     try { const start = performance.now(); await h.db.query("SELECT * FROM app.j32_full_bill_plans($1,$2::uuid[],$3::date,'2026-12-24'::date)", [ORG_ID, ids, JANUARY]); return [ids.length, Math.round(performance.now() - start)]; } finally { await h.db.query("ROLLBACK"); }
   };
-  await seed(60); const small = await measure(c.next), smallWhole = await measure(whole);
-  await seed(600); const large = await measure(c.next), largeWhole = await measure(whole);
+  // Rows are compared with statistics: without them PostgreSQL chooses anew from run to run, and may read a small table once for each row.
+  const analyze = () => h.db.query("ANALYZE");
+  await seed(60); await analyze(); const small = await measure(c.next), smallWhole = await measure(whole);
+  await seed(600); const pages: Record<string, number[]> = { fresh: await page() }, fresh = await measure(c.next);
+  await analyze(); pages.analyzed = await page(); const large = await measure(c.next), largeWhole = await measure(whole);
   const script = (dir: string) => h.db.query(readFileSync(`${dir}/20261231235855_even_split_by_days.sql`, "utf8"));
-  const pages: Record<string, number[]> = { fresh: await page() };
-  const without = async () => { await script("scripts/rollback"); try { pages[pages.before ? "beforeAgain" : "before"] = await page(); return await measure(whole); } finally { await script("supabase/migrations"); } };
-  // Twice each, and the lower one: without statistics the first call can read a whole table where the second uses an index.
-  const reviewed = await without(), again = await measure(whole), reviewedAgain = await without();
-  await h.db.query("ANALYZE"); pages.analyzed = await page(); t.diagnostic(`pages ${JSON.stringify(pages)}`);
-  for (const [name, value] of Object.entries({ small, smallWhole, large, largeWhole, again, reviewed, reviewedAgain })) t.diagnostic(name + JSON.stringify(value));
+  await script("scripts/rollback"); let reviewed: Awaited<ReturnType<typeof measure>>;
+  try { pages.before = await page(); reviewed = await measure(whole); } finally { await script("supabase/migrations"); }
+  t.diagnostic(`pages ${JSON.stringify(pages)}`);
+  for (const [name, value] of Object.entries({ small, smallWhole, fresh, large, largeWhole, reviewed })) t.diagnostic(name + JSON.stringify(value));
   for (const name of ["plans", "issue"]) {
     // The days of the one space are looked up for the registered share; nothing of the company.
-    assert.ok(Math.min(largeWhole[name].rows, again[name].rows) <= Math.min(reviewed[name].rows, reviewedAgain[name].rows) * 1.1 + 150, `${name} reads only the days of its space more than before`);
-    // Without statistics PostgreSQL may choose to read the rooms once for each run when a bill is issued, with this migration and without it.
-    assert.ok(large[name].rows <= Math.max(small[name].rows * 2, name === "issue" ? Math.max(reviewed.issue.rows, reviewedAgain.issue.rows) * 1.1 : 0), `${name}: ${JSON.stringify([small, large])}`);
-    assert.ok(large[name].ms < 2000, name);
-    for (const [n, ms] of Object.values(pages)) assert.ok(n > 600 && ms < 5000, JSON.stringify(pages));
+    assert.ok(largeWhole[name].rows <= reviewed[name].rows * 1.1 + 150, `${name}: ${JSON.stringify([reviewed, largeWhole])}`);
+    assert.ok(large[name].rows <= small[name].rows * 2, `${name}: ${JSON.stringify([small, large])}`);
+    for (const at of [fresh, large]) assert.ok(at[name].ms < 2000, name);
   }
+  for (const [n, ms] of Object.values(pages)) assert.ok(n > 600 && ms < 5000, JSON.stringify(pages));
 });
 
 test("the undo brings the reviewed functions back; the migration applies again and changes no right", async () => {
