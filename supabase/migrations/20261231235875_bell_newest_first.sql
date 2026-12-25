@@ -7,12 +7,14 @@
 -- During the release somebody can hold a page whose 「下一頁」 was made in the old order. Its place says "after the oldest hundred", which
 -- the new order can't follow: it would lead to entries they have already seen and leave out all newer ones. So a place now says in which
 -- order it was made (newest_first), and an old one starts at the newest entry. Every entry can be reached from there. Places live for
--- 15 minutes. The app is the same before and after: it hands the place back unread.
+-- 15 minutes, and the app hands them back unread. The 4.0 page puts a list that fits on one page in order by itself, so it shows the newest
+-- first before and after this migration; every other page shows the entries as they come.
 -- Undo: scripts/rollback/20261231235875_bell_newest_first.sql
 --
 -- Changed functions: app.b028_center_session (app.b064_center_session lists through it), app.b064_center_vendor_account,
 -- app.b028_center_vendor and app.b026_center_vendor (the vendor's link). Each piece has to be found exactly once, or nothing is applied.
--- Signatures, owner, grants and settings stay. Opening one entry and marking it as read use none of these pieces.
+-- Signatures, owner, grants and settings stay. Opening one entry and marking it as read use none of these pieces;
+-- for an owner they do use the second part.
 --
 -- Second part, speed only: for a repair or a signing, an owner's list asked the database's list of all time zones whether it knows the
 -- company's zone, once in the loop and again in the re-check, for every entry. That list is built anew each time it is asked. The zone belongs to the
