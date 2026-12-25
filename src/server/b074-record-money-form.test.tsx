@@ -246,7 +246,7 @@ test("MGT-198-AC7: the same Taipower bill once more: the warning comes before sa
     import {ExpenseForm} from './src/components/expense-form';
     window.saved=[];window.checks=[];
     const defaults={propertyId:'p',unitId:'',category:'utility',amount:'',incurredOn:'2026-12-22',vendorName:'',note:''};
-    const ask=async f=>{window.checks.push(f.get('note'));if(f.get('note')==='offline')throw new Error('offline');return f.get('note').includes('台電')?'WARNING':null;};
+    const ask=async f=>{window.checks.push(f.get('note'));if(f.get('note')==='慢')await new Promise(done=>{window.answer=done});if(f.get('note')==='offline')throw new Error('offline');return f.get('note').includes('台電')?'WARNING':null;};
     createRoot(document.getElementById('root')).render(<ExpenseForm action={f=>{window.saved.push(f.get('note'))}} check={{ask,leave:<a href="/m/expenses">不記入</a>}} properties={[{id:'p',name:'測試物件'}]} units={[]} vendors={[]} categories={[{value:'utility',label:'水電'}]} defaults={defaults} lockFinancial={false} submitLabel="儲存支出" locale="zh-TW"/>);`);
   const page = await open(), save = page.getByTestId("expense-save"), warning = page.getByTestId("same-bill");
   const saved = (of = page) => of.evaluate(() => (window as unknown as { saved: string[] }).saved);
@@ -259,6 +259,11 @@ test("MGT-198-AC7: the same Taipower bill once more: the warning comes before sa
   await save.click(); await warning.waitFor(); await page.getByTestId("same-bill-keep").click();
   await page.waitForFunction(() => (window as unknown as { saved: string[] }).saved.length === 1);
   assert.deepEqual(await saved(), ["台電"]);
+  // Changed while the answer is on its way: asked again about what is there now.
+  const slow = await open(); await slow.getByTestId("expense-amount").fill("6400"); await slow.getByTestId("expense-note").fill("慢"); await slow.getByTestId("expense-save").click();
+  await slow.waitForFunction(() => "answer" in window); await slow.getByTestId("expense-note").fill("台電"); await slow.evaluate(() => (window as unknown as { answer: () => void }).answer());
+  await slow.getByTestId("same-bill").waitFor(); assert.deepEqual([await saved(slow), await slow.evaluate(() => (window as unknown as { checks: string[] }).checks)], [[], ["慢", "台電"]]);
+  assert.equal(await slow.evaluate(() => document.activeElement?.textContent), "WARNING");
   for (const note of ["清潔", "offline"]) {
     const fresh = await open();
     await fresh.getByTestId("expense-amount").fill("6400"); await fresh.getByTestId("expense-note").fill(note); await fresh.getByTestId("expense-save").click();

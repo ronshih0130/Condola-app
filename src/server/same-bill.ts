@@ -4,6 +4,7 @@ import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-rol
 import { brandV3ReadForOrg } from "./brand-v3";
 import { maybe, tx } from "./db";
 import { requireOrgScope } from "./org-guard";
+import { assertPerm } from "./perms";
 import { isUuid } from "./repair-rules";
 import { readTaipowerPayer } from "./taipower-bill";
 import type { Session } from "./types";
@@ -19,6 +20,7 @@ export const maybeTaipower = ({ category, note }: Pick<ExpenseAsked, "category" 
 export async function sameTaipowerBill(session: Session, asked: ExpenseAsked): Promise<{ days: BillPeriod; amountMinor: number; currency: string } | "owner" | null> {
   if (!maybeTaipower(asked) || !isUuid(asked.propertyId) || !isDay(asked.day) || !await brandV3ReadForOrg(session.orgId)) return null;
   session = await guardEffectiveSession(session, "exp.add");
+  assertPerm(session, "exp.add");
   return tx(session.userId, client => withEffectiveAuthority(client, session, "exp.add", async () => {
     if (!await maybe(client, "SELECT 1 FROM properties WHERE org_id = $1 AND id = $2", [session.orgId, asked.propertyId])) return null;
     if (await readTaipowerPayer(client, session.orgId, asked.propertyId) === "owner") return "owner" as const;
@@ -29,5 +31,5 @@ export async function sameTaipowerBill(session: Session, asked: ExpenseAsked): P
         AND coalesce(c.bill_to, e.bill_to::text) = 'owner' AND coalesce(c.amount_minor, e.amount_minor) > 0
       ORDER BY coalesce(r.unit_id, e.unit_id)::text = $4 DESC NULLS LAST, e.period_end DESC, e.id LIMIT 1`, [session.orgId, asked.propertyId, asked.day, asked.unitId]);
     return bill && { days: { start: bill.start, end: bill.end }, amountMinor: Number(bill.amount), currency: bill.currency.trim() };
-  }), requireOrgScope(session));
+  }), requireOrgScope(session), { statementLimitMs: 2_000 }); // A slow answer never holds up the saving.
 }

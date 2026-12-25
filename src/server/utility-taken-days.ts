@@ -6,6 +6,7 @@ import { brandV3ReadForOrg } from "./brand-v3";
 import { many, tx } from "./db";
 import { addDays } from "./money";
 import { requireOrgScope } from "./org-guard";
+import { assertPerm } from "./perms";
 import { isUuid } from "./repair-rules";
 import { readTaipowerPayer } from "./taipower-bill";
 import type { Session } from "./types";
@@ -32,6 +33,7 @@ const bills = (client: Client, orgId: string, unitId: string, bill: BillPeriod) 
 export async function takenDays(session: Session, unitId: string, bill: BillPeriod): Promise<{ registered: (TakenDays & { rest: Exclude<RestOfBill, "even"> }) | null; bill: TakenDays | null } | null> {
   if (!isUuid(unitId) || !isDay(bill.start) || !isDay(bill.end) || bill.end < bill.start || !await brandV3ReadForOrg(session.orgId)) return null;
   session = await guardEffectiveSession(session, "stmt.view");
+  assertPerm(session, "stmt.view");
   return tx(session.userId, client => withEffectiveAuthority(client, session, "stmt.view", async () => {
     const [unit] = await many<{ property: string }>(client, "SELECT property_id::text AS property FROM units WHERE org_id = $1 AND id = $2", [session.orgId, unitId]);
     if (!unit) return null;

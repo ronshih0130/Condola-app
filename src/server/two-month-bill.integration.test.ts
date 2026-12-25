@@ -206,6 +206,19 @@ test("MGT-198-AC7: an expense that may be the same Taipower bill is named before
   assert.equal(await ask({ propertyId: own.property }), "owner");
 });
 
+test("the days that are taken, the open registration and the same bill are read with the right of their page only", async () => {
+  const x = await home("submeter"), as = (role: "manager" | "accountant" | "maintenance") => ({ ...admin, userId: USERS[role], role }) as Session;
+  const run = await register(x, BOTH, { pairs: [[0, 640], [0, 0]], bill: 6400 }), asked = { propertyId: x.property, unitId: "", category: "utility", note: "", day: `${M1}-20` };
+  for (const role of ["manager", "accountant"] as const) {
+    assert.equal((await openElectricity(as(role), x.unit, M1)).id, run, role);
+    assert.equal((await takenDays(as(role), x.unit, first))?.registered?.kind, "all", role);
+    assert.equal(((await sameTaipowerBill(as(role), asked)) as { amountMinor: number }).amountMinor, 640000, role);
+  }
+  await assert.rejects(openElectricity(as("maintenance"), x.unit, M1), flow("errors.forbidden"));
+  await assert.rejects(takenDays(as("maintenance"), x.unit, first), flow("errors.forbidden"));
+  await assert.rejects(sameTaipowerBill(as("maintenance"), asked), flow("errors.forbidden"));
+});
+
 const status = async (id: string) => (await rows<{ status: string; void_reason: string | null }>("SELECT status::text, void_reason FROM utility_allocation_runs WHERE id=$1", [id]))[0];
 
 test("a 試算 that nobody registered gives way to other days, and whoever still has it open can't register it", async () => {

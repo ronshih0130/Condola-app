@@ -9,6 +9,7 @@ import { FlowError } from "./errors";
 import { addDays, monthBounds } from "./money";
 import { requireOrgScope } from "./org-guard";
 import { lockOwnerMonths } from "./owner-open-month";
+import { assertPerm } from "./perms";
 import { isUuid } from "./repair-rules";
 import { readTaipowerView, registeredBill, type TaipowerEffect } from "./taipower-bill";
 import { assertStaff, type Session } from "./types";
@@ -132,6 +133,7 @@ export async function openElectricity(session: Session, unitId: string, month: s
   if (!isUuid(unitId) || !await brandV3ReadForOrg(session.orgId)) return { id: null, period: whole };
   if (typed && !(isDay(typed.start) && isDay(typed.end))) return blank;
   session = await guardEffectiveSession(session, "stmt.view");
+  assertPerm(session, "stmt.view");
   return tx(session.userId, client => withEffectiveAuthority(client, session, "stmt.view", async () => {
     if (typed) return { ...blank, id: (await registration(client, session.orgId, unitId, typed))?.id ?? null };
     // Of any meter: one registration per unit and day.
