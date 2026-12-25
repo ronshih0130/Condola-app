@@ -19,6 +19,8 @@ import { RepairsLoading } from "@/components/v3/m/tickets/ops";
 import { StaffRepairForm } from "@/components/v3/m/tickets/new-repair-form";
 import { actionStaffRepair } from "@/server/staff-visit-actions";
 import { leaseTenants, staffAnswerFormOn } from "@/server/staff-visit-answer";
+import { pageBrandV4 } from "@/server/brand-v4";
+import { StaffRepairNewFrame, StaffRepairNewV4 } from "@/components/v4/staff-repair-new";
 
 export const dynamic = "force-dynamic";
 
@@ -39,6 +41,15 @@ export default async function TicketsPage({
   }
   const t = makeT(session.locale);
   const params = await searchParams;
+  // Brand 4.0: 新增報修 is a page of its own, without the old list. While tenant_visit is OFF the page below stays.
+  if (params.new === "1" && await pageBrandV4(session.orgId)) {
+    if (!can(session, "tickets.update")) return <StaffRepairNewFrame locale={session.locale}><p>{t("i_repair_readonly_role")}</p></StaffRepairNewFrame>;
+    if (await staffAnswerFormOn(session)) {
+      const [leases, tenants] = await Promise.all([listLeases(session), leaseTenants(session)]);
+      return <StaffRepairNewFrame locale={session.locale}><StaffRepairNewV4 requestId={globalThis.crypto.randomUUID()} locale={session.locale} action={actionStaffRepair}
+        leases={leases.map((lease) => ({ id: lease.id, label: `${displaySampleName(lease.tenant)} · ${displaySampleName(lease.place)}`, tenants: tenants[lease.id] ?? [] }))} /></StaffRepairNewFrame>;
+    }
+  }
   const propertyId = params.property && isUuid(params.property) ? params.property : "";
   const requestedUnit = params.unit && isUuid(params.unit) ? params.unit : "";
   const requestedRoom = params.room && isUuid(params.room) ? params.room : "";

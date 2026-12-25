@@ -85,6 +85,14 @@ test("what has to be done first stands at the top; who may not make a report get
   for (const role of [...roles, "maintenance"] as const) { const as = { ...session, role } as Session; const own = draft({ session: as }); assert.equal(own.includes("preview-generate"), can(as, "stmt.generate"), role); assert.equal(own.includes('data-testid="report-make-needs">需要以下角色：'), !can(as, "stmt.generate"), role); }
   assert.match(draft({ changed: true }), /role="alert">資料已變更，請重新檢視試算後再產生。/); assert.match(draft({ preview: null }), /這個月的報表還沒產生/); assert.doesNotMatch(html(<ReportPreviewFailedV4 session={session} href="/m/statements/preview?owner=x&month=2026-11" />), /NT\$|preview-generate/);
 });
+test("a manager is told about the missing report too, and whose turn it is, without a way they may not go", () => {
+  const as = { ...session, role: "manager" } as Session, needs = "需要以下角色：管理員、會計", missing = { month: "2026-10", unreadable: null } as never;
+  const told = draft({ session: as, earlier: missing }); assert.match(told, /10 月報表尚未製作，請先產生 10 月的報表。/); assert.equal(count(told, needs), 1); assert.match(told, /11 月月報<\/h1>/); assert.doesNotMatch(told, /應匯|b4-btn|preview-generate/);
+  for (const fixable of [true, false]) { const text = draft({ session: as, preview: null, earlier: { month: "2026-10", unreadable: { statementId: id(22), fixable } } as never }); assert.equal(count(text, needs), fixable ? 1 : 0); assert.doesNotMatch(text, /b4-btn|#correct/); }
+  assert.match(draft(), /服務期間：<span class="num">2026\/11\/1 至 2026\/11\/30</);
+  // 3.0 asks only for people who may make a report; that stays.
+  assert.match(readFileSync("src/app/m/statements/preview/page.tsx", "utf8"), /const earlier = can\(session, "stmt\.generate"\) \|\| await v4\(\) \? await previewEarlierReport\(session, owner, month\) : null;/);
+});
 test("a corrected move-out settlement: the owner's sentence, then the staff's own", () => {
   const open = [{ property: "甲物件", rent: "300000", net: "270000", fee: true, taken: true }, { property: "乙物件", rent: "100000", net: "90000", fee: true, taken: false }], text = draft({ preview: { ...preview, settledOpen: open } as Page["preview"] });
   assert.equal(count(text, 'data-testid="statement-settled-note"'), 1); assert.equal(count(text, 'data-testid="settled-open-staff"'), 2); assert.match(text, /減去管理費後為 NT\$2,700/);
