@@ -317,6 +317,7 @@ test("a report that the app before this one issued took nothing: the next report
 test("random orders of receipts, refunds, entries and corrections: what has counted is always the lines, in their order, that the money still there covers", async () => {
   const pick = <T,>(list: readonly T[]) => list[randomInt(list.length)];
   for (let round = 0; round < 8; round++) {
+    // An entry is refused while the tenant owes nothing; one above what is owed is stored.
     let deposit = 1000 * randomInt(1, 12), out = 0, back = 0; const log: string[] = [`deposit ${deposit}`];
     const amounts = { rent: 1000 * randomInt(1, 9), owner: 1000 * randomInt(1, 5), company: 1000 * randomInt(1, 5) };
     const x = await settledHome({ deposit: 40000, received: deposit }); await leave(x, m.today); const s = await settlement(x);
@@ -331,7 +332,7 @@ test("random orders of receipts, refunds, entries and corrections: what has coun
       const due = await left(x), what = pick(["receipt", "refund", "entry", "entry", "correction", "correction"]);
       if (what === "receipt" && deposit < 38000) { const more = 1000 * randomInt(1, 3); await receiveDeposit(x, more); deposit += more; await s.correct(async () => {}); log.push(`receipt ${more}`); }
       else if (what === "refund" && due > 0) { const amount = pick([due, Math.min(due, 1000)]); await refund(x, amount, m.today); out += amount; log.push(`refund ${amount}`); }
-      else if (what === "entry") { const amount = 1000 * randomInt(1, 6); await topUp(x, amount, m.today); back += amount; log.push(`entry ${amount}`); }
+      else if (what === "entry" && due < 0) { const amount = 1000 * randomInt(1, 6); await topUp(x, amount, m.today); back += amount; log.push(`entry ${amount}`); }
       else if (what === "correction") { const part = pick(["rent", "owner", "company"] as const), amount = 1000 * randomInt(1, 9); await s.correct(() => s.change(part, amount)); amounts[part] = amount; log.push(`${part} ${amount}`); }
       else continue;
       await check();
