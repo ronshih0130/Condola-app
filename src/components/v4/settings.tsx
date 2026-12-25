@@ -88,7 +88,7 @@ export function SettingsV4({ locale, data, query, more, plan, notice, trial }: {
       {mail ? <section aria-labelledby="set-contact"><Head id="set-contact" title={t("i_mail_org")}><Link className="b4-lk" href={at({ open: "contact" })} scroll={false} data-testid="contact-edit">{reached ? c.edit : c.fill}</Link></Head>
         {reached ? null : <p className="b4-st warn">{c.noContact}</p>}
         <dl className="b4-facts">{reached ? <><div><dt>{t("i_mail_contact_email")}</dt><dd>{mail.contactEmail || "—"}</dd></div><div><dt>{t("i_mail_contact_phone")}</dt><dd className="num">{mail.contactPhone || "—"}</dd></div></> : null}
-          <div><dt>{v.notify}</dt><dd><Link className="b4-lk" href={NOTIFY_HREF}>{v.notifyWhere}</Link></dd></div></dl>
+          <div><dt>{v.notify}</dt><dd><Link className="b4-lk" href={NOTIFY_HREF}>{c.notify}</Link></dd></div></dl>
         <p className="b4-m">{reached ? c.contactWhy : t("i_mail_contact_hint")}</p>
       </section> : null}
     </div><div>

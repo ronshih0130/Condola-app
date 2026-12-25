@@ -29,6 +29,7 @@ test("Brand 4.0 規則與資料：匯款資訊在最前面，表單按了才打�
   assert.doesNotMatch(page, /<form|安和公寓/);
   assert.doesNotMatch(show({}, {}, false), /身分證件照片保存期限/);
   assert.doesNotMatch(show({ open: "keep" }, {}, false), /idv-retain-days/);
+  assert.match(page, /<a [^>]*href="\/m\/notify"[^>]*>前往通知設定<\/a>/); assert.doesNotMatch(page, /在「通知設定」/);
 });
 
 test("Brand 4.0 規則與資料：尚未設定帳戶時先說租客看不到，並寫出有幾份租約沒有帳戶", () => {

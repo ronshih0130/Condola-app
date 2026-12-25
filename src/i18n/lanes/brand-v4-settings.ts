@@ -2,6 +2,7 @@ import type { Locale } from "../index";
 
 /** Brand 4.0 settings (hub wave6 `s-set*`, NOTES-setup.md 新字; MGT-212 for the leases). Everything else is the words of today's page. */
 const zh = {
+  notify: "前往通知設定",
   notSet: "匯款資訊尚未設定", notSetWhy: "設定前，租客看不到要匯到哪個帳戶。", isDefault: "公司預設匯款帳戶", kind: "公司帳戶或屋主帳戶", edit: "修改", editTitle: "修改帳戶",
   noContact: "尚未填寫聯絡 Email 和電話", fill: "填寫", contactWhy: "寄給租客的信會附上聯絡方式。",
   leases: "各租約的匯款帳戶", counts: "{n} 份使用公司預設帳戶，{m} 份另外指定", none: "{n} 份租約尚無匯款帳戶", noAccount: "尚無匯款帳戶", account: "匯款帳戶", from: "{d} 起",
@@ -12,6 +13,7 @@ const zh = {
   separator: "・", comma: "，", colon: "：", bank: "{bank}（{code}）",
 };
 const en: typeof zh = {
+  notify: "Go to notifications",
   notSet: "Payment details not set up yet", notSetWhy: "Until this is set, tenants can't see which account to pay into.", isDefault: "Company default account", kind: "Company or owner account", edit: "Edit", editTitle: "Edit account",
   noContact: "No contact Email or phone yet", fill: "Add", contactWhy: "Emails to tenants include these contact details.",
   leases: "Payment account for each lease", counts: "{n} use the company default, {m} are set separately", none: "Leases without a payment account: {n}", noAccount: "No payment account yet", account: "Payment account", from: "From {d}",
