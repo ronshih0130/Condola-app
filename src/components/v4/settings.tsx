@@ -13,9 +13,11 @@ import { payeeAccount, type PayeeAccount } from "@/server/payee-rules";
 import { formatTaipei } from "@/server/time";
 import { NOTIFY_HREF } from "../v3/m/settings/owner-view";
 import { ContactFormV4, LeaseAccountFormV4, OwnerViewV4, PayeeFormV4 } from "./settings-forms";
+import { statusKey } from "../ui";
 import { SheetV4 } from "./sheet";
 
-export type PayeeV4 = { country: string; accounts: PayeeAccount[]; owners: { id: string; display_name: string }[]; leases: { id: string; payee_bank_account_id: string | null; label?: string }[] };
+export type PayeeV4 = { country: string; accounts: PayeeAccount[]; owners: { id: string; display_name: string }[]; leases: { id: string; payee_bank_account_id: string | null; label?: string; status?: string }[];
+  /** Owners' accounts that stand on a page of their own (MGT-176): some tenants do see where to pay. */ elsewhere?: boolean };
 export type SettingsQueryV4 = { saved?: string; error?: string; open?: string; leases?: string; lease?: string; q?: string; p?: string };
 /** null: there is nothing for this company; "failed": it could not be read, and only that part says so. */
 export type SettingsDataV4 = { payee: PayeeV4 | null | "failed"; mail: { contactEmail: string; contactPhone: string } | null; view: OwnerViewRead; consents: readonly PartnerHistoryRow[] | "failed" };
@@ -34,15 +36,17 @@ const Row = ({ href, title, sub, testid }: { href: string; title: string; sub?: 
 
 const ownerOf = (payee: PayeeV4, account: PayeeAccount) => payee.owners.find(owner => owner.id === account.owner_contact_id)?.display_name ?? account.holder_name ?? "";
 const when = (time: Date | string) => formatTaipei(time).replaceAll("-", "/");
+const isActive = (lease: PayeeV4["leases"][number]) => lease.status === "active";
 const companyDefault = (payee: PayeeV4) => payee.accounts.some(account => account.is_default_payee && !account.owner_contact_id);
 
-/** Whether a lease has an account the tenant can see: its own, else the company's default. The same rule as the tenant's page. */
+/** Whether a lease has an account the tenant can see: its own, else the company's default. The same rule as the tenant's page.
+ * Only active leases are counted, and they come first; the read gives every lease the company ever had. */
 export function leaseAccountsV4(payee: PayeeV4, search = "") {
   const byDefault = companyDefault(payee), wanted = search.trim().toLowerCase();
   const missing = (lease: PayeeV4["leases"][number]) => !lease.payee_bank_account_id && !byDefault;
-  const own = payee.leases.filter(lease => lease.payee_bank_account_id).length, rest = payee.leases.length - own;
+  const active = payee.leases.filter(isActive), own = active.filter(lease => lease.payee_bank_account_id).length, rest = active.length - own;
   const found = payee.leases.filter(lease => !wanted || (lease.label ?? "").toLowerCase().includes(wanted));
-  return { own, missing: byDefault ? 0 : rest, following: byDefault ? rest : 0, rows: [...found.filter(missing), ...found.filter(lease => !missing(lease))] };
+  return { own, missing: byDefault ? 0 : rest, following: byDefault ? rest : 0, rows: [...found.filter(lease => isActive(lease) && missing(lease)), ...found.filter(lease => isActive(lease) && !missing(lease)), ...found.filter(lease => !isActive(lease))] };
 }
 /** 「物件 · 房間 · 2026-01-01」, as the read gives it: the home, and the day the lease starts. */
 function leaseName(label: string | undefined, locale: Locale) {
@@ -77,13 +81,13 @@ export function SettingsV4({ locale, data, query, more, plan, notice, trial }: {
     <div className="b4-set-cols"><div>
       {payee ? <section aria-labelledby="set-bank"><Head id="set-bank" title={s.title}>{accounts.length ? add : null}</Head>
         {!known ? <Failed locale={locale} /> : <>
-          {accounts.length ? null : <div className="b4-set-first"><p className="b4-st warn">{c.notSet}</p><p className="b4-m">{c.notSetWhy}</p>{add}</div>}
+          {accounts.length ? null : <div className="b4-set-first"><p className="b4-st warn">{c.notSet}</p>{known.elsewhere ? null : <p className="b4-m">{c.notSetWhy}</p>}{add}</div>}
           {accounts.length || leases ? <ul className="b4-list" data-testid="bank-list">{accounts.map(account => <li key={account.id}><div><b>{account.owner_contact_id ? `${s.owner}${c.separator}${ownerOf(known, account)}` : s.company}</b>
             {account.holder_name ? <span className="b4-line">{account.holder_name}</span> : null}{bankName(account) ? <span className="b4-m b4-line">{bankName(account)}</span> : null}
             <span className="b4-m b4-line num">{payeeAccount(account.account_number, account.account_last5) || "—"}</span>{account.is_default_payee ? <span className="b4-st ok b4-line">{c.isDefault}</span> : null}</div>
             <Link className="b4-lk" href={at({ open: `bank-${account.id}` })} scroll={false} aria-label={`${c.edit}${c.separator}${account.holder_name || s.company}`}>{c.edit}</Link></li>)}
           {leases ? <Row href={at({ leases: "1" })} title={c.leases} testid="bank-leases" sub={leases.missing ? <span className="b4-st warn">{c.none.replace("{n}", String(leases.missing))}</span>
-            : c.counts.replace("{n}", String(leases.following)).replace("{m}", String(leases.own))} /> : null}</ul> : null}</>}
+            : leases.following || leases.own ? c.counts.replace("{n}", String(leases.following)).replace("{m}", String(leases.own)) : undefined} /> : null}</ul> : null}</>}
       </section> : null}
       {mail ? <section aria-labelledby="set-contact"><Head id="set-contact" title={t("i_mail_org")}><Link className="b4-lk" href={at({ open: "contact" })} scroll={false} data-testid="contact-edit">{reached ? c.edit : c.fill}</Link></Head>
         {reached ? null : <p className="b4-st warn">{c.noContact}</p>}
@@ -124,7 +128,7 @@ function LeasesV4({ locale, payee, query }: { locale: Locale; payee: PayeeV4; qu
   const nameOf = (account: PayeeAccount) => `${account.owner_contact_id ? s.owner : s.company}${c.colon}${account.holder_name || account.bank_name || ""}`;
   const accountOf = (lease: PayeeV4["leases"][number]) => {
     const own = payee.accounts.find(account => account.id === lease.payee_bank_account_id);
-    return own ? nameOf(own) : lease.payee_bank_account_id ? "—" : byDefault ? s.inherit : <span className="b4-st warn">{c.noAccount}</span>;
+    return own ? nameOf(own) : !isActive(lease) ? null : lease.payee_bank_account_id ? "—" : byDefault ? s.inherit : <span className="b4-st warn">{c.noAccount}</span>;
   };
   const chosen = query.lease ? payee.leases.find(lease => lease.id === query.lease) : undefined, name = chosen ? leaseName(chosen.label, locale) : null;
   return <Frame data-testid="settings-leases-v4">
@@ -134,7 +138,7 @@ function LeasesV4({ locale, payee, query }: { locale: Locale; payee: PayeeV4; qu
     <form className="b4-set-find" action={HOME} role="search"><input type="hidden" name="leases" value="1" />
       <label className="b4-f">{mgt175Copy(locale).unitSearch}<input className="b4-inp" type="search" name="q" defaultValue={search} /></label><button className="b4-btn" type="submit">{c.search}</button></form>
     {rows.length ? <ul className="b4-list" data-testid="lease-accounts">{rows.slice((page - 1) * PAGE, page * PAGE).map(lease => { const one = leaseName(lease.label, locale); return <li key={lease.id}>
-      <Link className="b4-lease" href={here({ lease: lease.id })} scroll={false}><span><b>{one.home}</b>{one.from ? <span className="b4-m b4-line num">{one.from}</span> : null}<span className="b4-line">{accountOf(lease)}</span></span>{go}</Link></li>; })}</ul>
+      <Link className="b4-lease" href={here({ lease: lease.id })} scroll={false}><span><b>{one.home}</b>{one.from ? <span className="b4-m b4-line num">{one.from}</span> : null}{isActive(lease) || !lease.status ? null : <span className="b4-m b4-line">{t(statusKey(lease.status))}</span>}<span className="b4-line">{accountOf(lease)}</span></span>{go}</Link></li>; })}</ul>
       : <p>{c.noMatch}</p>}
     {page < pages ? <p><Link className="b4-lk" href={here({ p: String(page + 1) })}>{c.next}</Link></p> : null}
     {chosen && name ? <SheetV4 title={name.home} close={t("i_close")} back={here()}>{name.from ? <p className="b4-m num">{name.from}</p> : null}

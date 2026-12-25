@@ -18,18 +18,21 @@ import { OwnerViewSwitches } from "../v3/m/settings/owner-view-switches";
 export function PayeeFormV4({ country, account, owners, first }: { country: string; account: PayeeAccount | null; owners: { id: string; display_name: string }[]; /** The company has no default yet. */ first: boolean }) {
   const locale = useLocale(), t = useT(), s = payeeStrings(locale), c = brandV4SettingsCopy(locale);
   const [refused, action, pending] = useKeptForm(actionSavePayee), shown = refused ? typedAccount(refused.typed, account) : account, taiwan = country === "TW";
+  // An owner's account can't be the company's default: the server refuses it, so the tick isn't offered while an owner is chosen.
+  const [picked, pick] = useState<string | null>(null), ofOwner = !!(picked ?? shown?.owner_contact_id);
   const field = (name: string, label: string, value: string | null | undefined, required: boolean, number = false) => <label className="b4-f">{label}
     <input className="b4-inp" name={name} defaultValue={value ?? ""} required={required} inputMode={number ? "numeric" : undefined} aria-describedby={name === "branchCode" ? "set-branch-help" : undefined} /></label>;
   return <form className="b4-form" action={action} data-testid="payee-form">
     {account ? <input type="hidden" name="id" value={account.id} /> : null}
     <Fragment key={refused?.attempt ?? 0}>
-      {owners.length || shown?.owner_contact_id ? <label className="b4-f">{c.kind}<select className="b4-inp" name="ownerContactId" defaultValue={shown?.owner_contact_id ?? ""}><option value="">{s.company}</option>
+      {owners.length || shown?.owner_contact_id ? <label className="b4-f">{c.kind}<select className="b4-inp" name="ownerContactId" defaultValue={shown?.owner_contact_id ?? ""} onChange={event => pick(event.target.value)}><option value="">{s.company}</option>
         {owners.map(owner => <option key={owner.id} value={owner.id}>{`${s.owner}${c.separator}${owner.display_name}`}</option>)}</select></label> : null}
       {field("holderName", s.holder, shown?.holder_name, true)}{field("bankName", s.bank, shown?.bank_name, !taiwan)}
       {taiwan ? <div><div className="b4-set-two">{field("bankCode", s.bankCode, shown?.bank_code, true, true)}{field("branchCode", s.branchCode, shown?.branch_code, true, true)}</div><p className="b4-help" id="set-branch-help">{s.branchCodeHelp}</p></div>
         : <>{field("swift", s.swift, shown?.details.swift, false)}{field("routing", s.routing, shown?.details.routing, false)}</>}
       {field("accountNumber", s.number, shown?.account_number, true, taiwan)}
-      <label className="b4-ck"><input type="checkbox" name="isDefault" defaultChecked={shown ? shown.is_default_payee : first} /><span>{s.defaultPayee}</span></label>
+      {ofOwner ? <p className="b4-help" data-testid="payee-owner-no-default">{c.ownerNoDefault}</p>
+        : <label className="b4-ck"><input type="checkbox" name="isDefault" defaultChecked={shown ? shown.is_default_payee : first} /><span>{s.defaultPayee}</span></label>}
     </Fragment>
     {refused ? <p className="b4-err" role="alert" data-testid="payee-refused" key={`e${refused.attempt}`}>{refused.error === "invalid" ? s.saveRefused : t("i_generic")}</p> : null}
     <button className="b4-btn pri wide" type="submit" disabled={pending}>{s.save}</button>

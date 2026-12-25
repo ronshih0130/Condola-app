@@ -13,7 +13,7 @@ import type { PayeeAccount } from "@/server/payee-rules";
 const router = { push() {}, replace() {}, refresh() {}, back() {}, forward() {}, prefetch() {} } as never;
 const account = (id: string, over: Partial<PayeeAccount> = {}): PayeeAccount => ({ id, holder_name: "安禾租賃管理", bank_name: "示範銀行", bank_code: "000", branch_code: "0000", account_number: "0000-0000-0000", account_last5: "00000", owner_contact_id: null, is_default_payee: true, details: {}, ...over });
 const ownerAccount = account("b", { holder_name: "陳美玲", owner_contact_id: "o", is_default_payee: false, account_number: "0000-0000-0017" });
-const leases = Array.from({ length: 25 }, (_, n) => ({ id: `l${n}`, payee_bank_account_id: n === 24 ? "b" : null, label: `安和公寓 · ${100 + n} · 2026-01-${String(n + 1).padStart(2, "0")}` }));
+const leases = Array.from({ length: 25 }, (_, n) => ({ id: `l${n}`, payee_bank_account_id: n === 24 ? "b" : null, status: "active", label: `安和公寓 · ${100 + n} · 2026-01-${String(n + 1).padStart(2, "0")}` }));
 const payee: PayeeV4 = { country: "TW", accounts: [account("a"), ownerAccount], owners: [{ id: "o", display_name: "陳美玲" }], leases };
 const base: SettingsDataV4 = { payee, mail: { contactEmail: "service@example.com", contactPhone: "0900-000-001" }, view: { state: "ready", privacy: { showName: true, showPhone: false }, company: { name: "安禾租賃管理", taxId: "00000000" } },
   consents: [{ doc_type: "privacy", version: "v1", consented_at: "2026-12-22T01:10:00Z", consenter: "陳安禾" }] };
@@ -44,7 +44,9 @@ test("Brand 4.0 規則與資料：尚未設定帳戶時先說租客看不到，�
 test("Brand 4.0 規則與資料：表單的欄位名稱和現在送出的相同；Email 有誤時表單重新打開", () => {
   const add = show({ open: "bank" }), names = [...add.matchAll(/<(?:input|select)[^>]* name="(\w+)"/g)].map(match => match[1]);
   assert.deepEqual(names.sort(), ["accountNumber", "bankCode", "bankName", "branchCode", "holderName", "isDefault", "ownerContactId"]);
-  const edit = show({ open: "bank-b" });
+  const edit = show({ open: "bank-b" }); // An owner's account: no tick, and it says why.
+  assert.doesNotMatch(edit, /name="isDefault"/); assert.match(edit, /屋主帳戶不能設為公司預設匯款帳戶。/); assert.doesNotMatch(add, /屋主帳戶不能設為/);
+  assert.match(show({ open: "bank" }, { payee: { ...payee, accounts: [ownerAccount] } }), /name="isDefault" checked=""/, "the first company account is offered as the default");
   assert.match(edit, /name="id" value="b"/); assert.match(edit, /name="holderName"[^>]*value="陳美玲"/); assert.match(edit, /<option value="o" selected="">屋主帳戶・陳美玲/);
   assert.doesNotMatch(show({ open: "bank-other" }), /<form/, "an account that isn't in the list opens nothing");
   assert.match(show({ open: "bank" }, { payee: { ...payee, country: "US" } }), /name="swift"[^]*name="routing"/);
@@ -65,6 +67,26 @@ test("MGT-212 Brand 4.0：找一份租約再換帳戶，一頁最多 20 份，�
   assert.match(change, /name="leaseId" value="l24"/); assert.match(change, /<option value="b" selected=""/);
   assert.match(change, /儲存後，租客會看到新的帳戶。尚未繳清的帳單也請匯到新帳戶。[^]*指定匯款帳戶/);
   assert.doesNotMatch(show({ leases: "1", lease: "nope" }), /name="leaseId"/);
+});
+
+test("Brand 4.0 規則與資料：只數生效中的租約；其他狀態排在後面、寫出狀態，仍可換帳戶", () => {
+  const old = (["ended", "cancelled", "draft", "pending_signature", "terminated"] as const).map((status, n) => ({ id: `o${n}`, payee_bank_account_id: null, status, label: `舊宅 · ${n} · 2024-01-01` }));
+  const some = { ...payee, accounts: [ownerAccount], leases: [...old, ...leases.slice(22)] }, counts = leaseAccountsV4(some);
+  assert.deepEqual([counts.missing, counts.own, counts.following], [2, 1, 0]); assert.deepEqual(counts.rows.map(lease => lease.id), ["l22", "l23", "l24", "o0", "o1", "o2", "o3", "o4"]);
+  assert.match(show({}, { payee: some }), /2 份租約尚無匯款帳戶/); assert.match(show({}, { payee: { ...some, accounts: [account("a")], leases: some.leases.slice(0, 7) } }), /2 份使用公司預設帳戶，0 份另外指定/);
+  const list = show({ leases: "1" }, { payee: some });
+  for (const word of ["已結束", "已取消", "草稿", "待簽署", "提前結束"]) assert.match(list, new RegExp(`舊宅 \\d</b>[^]*?${word}`)); assert.equal([...list.matchAll(/>尚無匯款帳戶</g)].length, 2);
+  assert.match(show({ leases: "1", lease: "o3" }, { payee: some }), /name="leaseId" value="o3"/);
+  assert.doesNotMatch(show({}, { payee: { ...some, leases: old } }), /尚無匯款帳戶|使用公司預設帳戶/);
+});
+
+test("Brand 4.0 規則與資料：只有屋主帳戶時不說租客看不到；租約狀態只給 4.0", () => {
+  const none = { ...payee, accounts: [], owners: [], leases: [] };
+  assert.match(show({}, { payee: none }), /設定前，租客看不到要匯到哪個帳戶。/);
+  const elsewhere = show({}, { payee: { ...none, elsewhere: true } }); assert.match(elsewhere, /匯款資訊尚未設定/); assert.doesNotMatch(elsewhere, /租客看不到/);
+  const read = readFileSync("src/server/payee.ts", "utf8"), host = readFileSync("src/components/v4/settings-page.tsx", "utf8");
+  assert.match(host, /elsewhere: data\.accounts\.some\(account => account\.owner_contact_id\)/); assert.match(host, /payeeSettings\(session, true\)/);
+  assert.match(read, /withStatus = false/); assert.match(read, /\.\.\.\(withStatus \? \{ status:/); assert.match(readFileSync("src/components/payee-settings.tsx", "utf8"), /payeeSettings\(session\);/);
 });
 
 test("Brand 4.0 規則與資料：一段讀不到時只有那一段說明，其他照常", () => {

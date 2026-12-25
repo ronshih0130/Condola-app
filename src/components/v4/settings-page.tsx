@@ -18,9 +18,9 @@ async function part<T>(name: string, read: () => Promise<T>): Promise<T | "faile
 
 /** Today's reads, with today's rule while MGT-176 is on: owners' accounts and the leases then have their own pages. */
 async function payeeRead(session: Session): Promise<PayeeV4 | null> {
-  const data = await payeeSettings(session);
+  const data = await payeeSettings(session, true);
   if (!data || !await m176Enabled(session)) return data;
-  return { ...data, accounts: data.accounts.filter(account => !account.owner_contact_id), owners: [], leases: [] };
+  return { ...data, accounts: data.accounts.filter(account => !account.owner_contact_id), owners: [], leases: [], elsewhere: data.accounts.some(account => account.owner_contact_id) };
 }
 async function consentRead(session: Session) {
   const state = session.partnerConsent ?? await readPartnerState(session);
