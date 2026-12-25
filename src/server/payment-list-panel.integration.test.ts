@@ -14,6 +14,8 @@ import { confirmPayment } from "./domain";
 import { FlowError } from "./errors";
 import { readMoneyPage } from "./money-page";
 import { paymentPanelLinks } from "./payment-panel-links";
+import { PAYMENT_PAGE_SIZE, paymentListPage, type PaymentListPage } from "./payment-list-page";
+import { listPayments } from "./queries";
 import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures";
 import type { Session } from "./types";
 
@@ -118,4 +120,70 @@ test("a payment the owner collected: the panel names the owner and confirms for 
     assert.equal(await status(f.payment), "confirmed");
     assert.deepEqual((await h.db.query("SELECT confirmed_via, on_behalf_of_owner_contact_id::text AS owner FROM app.b010_payment_confirmations WHERE payment_id=$1", [f.payment])).rows, [{ confirmed_via: "staff_proxy", owner }]);
   } finally { await flag("payment_results_v2", false); }
+});
+
+/** All pages from the first one on, by their own links; `between` runs after the first page was read. */
+async function pages(between?: (first: PaymentListPage) => Promise<void>) {
+  const all = [await paymentListPage(staff(), null)]; await between?.(all[0]);
+  while (all[all.length - 1].next) all.push(await paymentListPage(staff(), all[all.length - 1].next));
+  return all;
+}
+const ids = (all: PaymentListPage[]) => all.flatMap(page => page.rows.map(row => row.id));
+const waitingNow = async () => (await h.db.query("SELECT id::text FROM payments WHERE org_id=$1 AND source='tenant_portal' AND status='submitted' ORDER BY created_at DESC,id DESC", [ORG_ID])).rows.map(row => row.id as string);
+const total = async () => (await h.db.query("SELECT count(*)::int AS n FROM payments WHERE org_id=$1", [ORG_ID])).rows[0].n as number;
+/** Copies of one payment, three at each moment. */
+const copies = (payment: string, n: number, status: "submitted" | "rejected", from: string) => h.db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by,rejected_reason,created_at,updated_at)
+  SELECT org_id,property_id,lease_id,payer_contact_id,currency,100+n,paid_on,method,$3::payment_status,source,submitted_by,'synthetic',$4::timestamptz+(n/3)*interval '1 minute',$4::timestamptz+(n/3)*interval '1 minute'
+  FROM payments, generate_series(1,$2::int) n WHERE id=$1`, [payment, n, status, from]);
+
+test("4.0's pages: waiting reports first however old they are, then newest first; three at one moment are neither listed twice nor left out", async () => {
+  // One old report and then more answered payments than a page holds: today's list of the newest 40 doesn't show the report.
+  const old = await reported("2026-01"); await h.db.query("UPDATE payments SET created_at='2025-01-01' WHERE id=$1", [old.payment]);
+  await copies(old.payment, 95, "rejected", "2026-02-01");
+  assert.ok(!(await listPayments(staff())).some(row => row.id === old.payment));
+  const all = await pages(), waits = await waitingNow(), seen = ids(all), count = await total();
+  assert.deepEqual([all[0].rows.length, all[0].waiting, all[0].here, all[0].previous], [PAYMENT_PAGE_SIZE, waits.length, null, null]);
+  assert.deepEqual(all[0].rows.slice(0, waits.length).map(row => row.id), waits); assert.ok(waits.includes(old.payment));
+  assert.deepEqual([seen.length, new Set(seen).size, all.length], [count, count, Math.ceil(count / PAYMENT_PAGE_SIZE)]);
+  assert.deepEqual(seen.slice(waits.length), (await h.db.query("SELECT id::text FROM payments WHERE org_id=$1 AND status<>'submitted' ORDER BY created_at DESC,id DESC", [ORG_ID])).rows.map(row => row.id));
+  // Back again: the same pages.
+  const second = await paymentListPage(staff(), all[2].previous); assert.deepEqual(second.rows.map(row => row.id), all[1].rows.map(row => row.id));
+  assert.deepEqual((await paymentListPage(staff(), second.previous)).rows.map(row => row.id), all[0].rows.map(row => row.id)); assert.deepEqual((await paymentListPage(staff(), second.next)).rows.map(row => row.id), all[2].rows.map(row => row.id));
+  // The same columns as today's list; the payment whose panel is open is found on another page too.
+  const same = (await listPayments(staff()))[0], last = seen[seen.length - 1]; assert.deepEqual((await paymentListPage(staff(), null, same.id)).picked, same);
+  assert.equal((await paymentListPage(staff(), null, last)).picked?.id, last); assert.equal((await paymentListPage(staff(), null, randomUUID())).picked, null);
+  await assert.rejects(paymentListPage({ ...staff(), role: "maintenance" }, null), (error: unknown) => error instanceof FlowError && error.key === "errors.forbidden");
+});
+
+test("4.0's pages: reports answered and money recorded after the first page was opened: no entry twice, none left out", async () => {
+  const f = await reported("2026-05"); await copies(f.payment, 60, "submitted", "2026-03-01");
+  const waits = await waitingNow(), count = await total(), shown = waits[3], later = waits[50]; let added = "";
+  const all = await pages(async first => {
+    assert.ok(first.rows.some(row => row.id === shown) && !first.rows.some(row => row.id === later) && first.rows.every(row => row.status === "submitted"));
+    // One of the first page and one of the second are answered in each way there is, and the last one of the page too: the next page starts there.
+    for (const id of [shown, later]) await h.db.query("UPDATE payments SET status='confirmed',confirmed_by=$2,confirmed_at=now() WHERE id=$1", [id, USERS.admin]);
+    for (const id of [waits[4], waits[51]]) await h.db.query("UPDATE payments SET status='rejected',rejected_reason='synthetic' WHERE id=$1", [id]);
+    // The tenant's own change is possible only inside its function, so this stands in for it.
+    const owner = (await h.db.query("SELECT quote_ident(pg_get_userbyid(proowner)) AS name FROM pg_proc WHERE proname='b117_change_report'")).rows[0].name;
+    for (const id of [waits[5], waits[52], first.next!.id]) await h.db.query(`BEGIN; SET LOCAL ROLE ${owner}; SET LOCAL app.b117_change='${id}'; UPDATE payments SET status='withdrawn',tenant_changed_at=clock_timestamp() WHERE id='${id}'; COMMIT`);
+    added = (await reported("2026-06")).payment;
+  });
+  const seen = ids(all).filter(id => id !== added); assert.deepEqual([seen.length, new Set(seen).size], [count, count]);
+  assert.equal(all[1].rows.find(row => row.id === later)?.status, "confirmed", "the status is the one of now"); assert.equal(all[1].waiting, waits.length - 7 + 1);
+  assert.deepEqual((await paymentListPage(staff(), null)).rows.slice(0, 40).map(row => row.id), (await waitingNow()).slice(0, 40), "opened again, the first page is in the order of now");
+});
+
+test("4.0's pages: a page mark that is wrong, old or of another company is the first page", async () => {
+  const first = await paymentListPage(staff(), null), next = first.next!, list = (page: PaymentListPage) => [page.here, page.rows.map(row => row.id)];
+  // A payment of a second company is in no page, and its address opens no panel.
+  const second = randomUUID();
+  await h.db.query("INSERT INTO organizations(id,name,country_code,default_currency,timezone) VALUES($1,'Second synthetic','TW','TWD','Asia/Taipei')", [second]);
+  const elsewhere = await insert("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,'Elsewhere','TW','TWD','Asia/Taipei')", [second]);
+  const unit = await insert("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'A','whole_unit')", [second, elsewhere]);
+  const lease = await insert("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,'active','imported','2025-01-01','TWD',1200000)", [second, elsewhere, unit]);
+  const theirs = await insert("INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source) VALUES($1,$2,$3,'TWD',1200000,'2026-01-10','bank_transfer','submitted','tenant_portal')", [second, elsewhere, lease]);
+  for (const mark of [{ ...next, id: theirs }, { ...next, id: randomUUID() }, { ...next, way: "before" as const, id: theirs }, { ...next, at: "9999999999999999" }, { ...next, at: String(BigInt(next.at) - BigInt(2 * 86_400e6)).padStart(16, "0") }, { ...next, way: "before" as const, id: first.rows[2].id }])
+    assert.deepEqual(list(await paymentListPage(staff(), mark)), [null, first.rows.map(row => row.id)]);
+  const after = await paymentListPage(staff(), null, theirs); assert.deepEqual([after.picked, after.waiting], [null, first.waiting]);
+  assert.ok(!ids(await pages()).includes(theirs));
 });
