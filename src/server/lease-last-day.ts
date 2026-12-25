@@ -1,0 +1,8 @@
+/**
+ * MGT-202-AC5b: the last day on which lease `l` keeps its room or unit while it is active or waiting for signatures: the recorded move-out day
+ * when it comes before the end date, never before the start. NULL: no end. The same words as the two rules on public.leases
+ * (leases_target_unit_id_days_excl, leases_target_room_id_days_excl) and fn_lease_target_guard. A move-out day after the end date takes the
+ * days up to it as well; app.mgt202_space_guard keeps those.
+ */
+export const leaseLastDaySql = (l: string) =>
+  `CASE WHEN ${l}.moved_out_on IS NULL THEN ${l}.end_date ELSE greatest(${l}.start_date, least(${l}.end_date, ${l}.moved_out_on)) END`;
