@@ -281,6 +281,8 @@ test("finished: one folded line at the end of the page; other roles have no list
   const page = html(nothing, { setup: setupAt(4, { completedAt: "2026-12-01T00:00:00Z" }), monthly: { month: 12, defaultCurrency: "TWD", rows: [{ currency: "TWD", due: "74250000", received: "0" }] } });
   assert.match(page, /今天沒有待你處理的事項。/); assert.match(page, /<details class="b4-fold b4-setup-done"[^>]*><summary><span><b>設定完成<\/b><br\/><span class="b4-m">第一位租客已加入，清單先收起來/);
   assert.ok(page.indexOf("設定完成") > page.indexOf("confirmed-bills")); assert.equal(count(page, 'class="dn"'), 4); assert.equal(solid(page).length, 0);
+  // Every folded line shows that it opens.
+  for (const [at, folds] of [[page, 1], [html(ready(), { setup: setupAt(4, { completedAt: "2026-12-01T00:00:00Z" }) }), 2]] as const) { assert.equal(count(at, "<details"), folds); assert.equal(count(at, '<path d="M9 6l6 6-6 6"></path></svg></summary>'), folds); }
   const page2 = renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayV4 session={{ ...session, role: "accountant" } as unknown as Session} turns={nothing} setup={setupAt(2)} query={{}} now={NOW} /></AppRouterContext.Provider>); assert.doesNotMatch(page2, /live-onboarding|設定步驟/);
 });
 
@@ -288,6 +290,7 @@ test("今天 can't be read: no number, never 'nothing to do', and the steps stay
   for (const [turns, extra] of [[every("unavailable"), {}], [nothing, { unread: true }]] as const) {
     const page = html(turns, extra); assert.match(page, /today-headline">陳安禾早。/); assert.match(page, /today-failure"[^>]*><div><p class="b4-say">待辦暫時讀不到。<\/p><p class="b4-m">你的資料均已保留，請稍後再試。<\/p><\/div><button[^>]*>再試一次</); assert.doesNotMatch(page, /沒有待你處理|件事待你處理/);
   }
+  assert.match(renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayV4 session={{ ...session, environment: "sandbox" } as Session} turns={every("unavailable")} query={{}} now={NOW} /></AppRouterContext.Provider>), /today-supporting.*today-failure/, "a test company says so here too");
   const both = html(every("unavailable"), { setup: setupAt(2) }); assert.ok(both.indexOf("live-onboarding") > 0 && both.indexOf("live-onboarding") < both.indexOf("today-failure")); assert.match(both, /b4-steps/);
   const month = html(every("unavailable"), { monthlyFailed: true, setup: setupAt(4, { completedAt: "2026-12-01T00:00:00Z" }) }); assert.match(month, /data-missing-source="monthly"/); assert.match(month, /設定完成/);
   const failed = html(ready(), { unread: true });

@@ -23,6 +23,9 @@ export function setupNext(setup: SetupProgress) {
 
 const Tick = () => <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>;
 
+/** The sign that a folded line opens; the browser's own one is gone, because the line is a flex row. */
+export const FoldMark = () => <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>;
+
 /** The steps under each other: alone on the page, and in the folded 「設定完成」. */
 function StepList({ setup, step, locale }: { setup: SetupProgress; step: number; locale: Locale }) {
   const t = makeT(locale);
@@ -50,6 +53,6 @@ export function SetupV4({ setup, locale, strip }: { setup: SetupProgress; locale
 /** `f-4`: finished. The last thing on the page, folded. */
 export function SetupDoneV4({ setup, locale }: { setup: SetupProgress; locale: Locale }) {
   const t = makeT(locale);
-  return <details className="b4-fold b4-setup-done" data-testid="live-onboarding"><summary><span><b>{t("es_setup_done")}</b><br /><span className="b4-m">{t("es_setup_collapsed")}</span></span></summary>
+  return <details className="b4-fold b4-setup-done" data-testid="live-onboarding"><summary><span><b>{t("es_setup_done")}</b><br /><span className="b4-m">{t("es_setup_collapsed")}</span></span><FoldMark /></summary>
     <StepList setup={setup} step={4} locale={locale} /></details>;
 }

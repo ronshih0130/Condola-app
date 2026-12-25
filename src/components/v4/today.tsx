@@ -12,7 +12,7 @@ import { SignupNotice } from "../v3/m/today/signup-notice";
 import { SnoozedList, SnoozeProvider } from "../v3/m/today/snooze";
 import { TodayGroupV4 } from "./today-group";
 import { todayGroups, type TodayLine } from "./today-rules";
-import { SetupDoneV4, setupNext, setupStage, SetupV4 } from "./today-setup";
+import { FoldMark, SetupDoneV4, setupNext, setupStage, SetupV4 } from "./today-setup";
 
 const SOURCE = { payments: "sourcePayments", rentals: "sourceRentals", overdue: "sourceOverdue", repairs: "sourceRepairs", bank: "sourceBank", monthClose: "sourceMonthClose", reply: "sourceReply", inviteFailures: "sourceInvites", reminders: "sourceReminders" } as const;
 
@@ -66,11 +66,13 @@ export function TodayV4({ session, turns, monthly, setup, query, monthlyFailed =
       : monthlyFailed ? <Retry source="monthly" text={translate(old, "sourceFailed", { item: t("i_invoice") })} label={old.retry} /> : null;
   const done = setup && stage === "done" ? <SetupDoneV4 setup={setup} locale={locale} /> : null;
 
+  const sandbox = session.environment === "sandbox" ? <p className="b4-m" data-testid="today-supporting">{old.sandbox}</p> : null;
+
   // Nothing could be read: no number, and never "nothing to do". The steps stand above it when they were read.
   if (view.state !== "ready" || (unread && !rows)) return view.state === "off" ? null : page(name ? hello : old.failure, <>
     {strip}
     <form className="b4-empty" action="/m" method="get" data-testid="today-failure"><div>{name ? <p className="b4-say">{old.failure}</p> : null}<p className="b4-m">{old.failureDetail}</p></div><button className="b4-btn" type="submit">{old.retry}</button></form>
-    {month}{done}</>);
+    {month}{done}</>, sandbox);
 
   const partial = view.missing.length > 0 || unread, snoozeOn = turns.snoozes?.state === "ready" || turns.snoozes?.state === "unavailable";
   const headline = partial || (!view.mineCount && view.collapsed.length) ? hello : view.mineCount ? translate(copy, "headline", { count: view.mineCount }) : old.waitingHeadline;
@@ -85,13 +87,13 @@ export function TodayV4({ session, turns, monthly, setup, query, monthlyFailed =
       {group.missing.map(source => <Retry key={source} source={source} text={translate(old, "sourceFailed", { item: old[SOURCE[source]] })} label={old.retry} />)}
     </TodayGroupV4>)}
     {missed}
-    {view.othersCount ? <details className="b4-fold" data-testid="b4-today-others"><summary>{copy.waiting}{partial ? null : <> <span className="b4-m num">{translate(copy, "items", { count: view.othersCount })}</span></>}</summary>
+    {view.othersCount ? <details className="b4-fold" data-testid="b4-today-others"><summary>{copy.waiting}{partial ? null : <> <span className="b4-m num">{translate(copy, "items", { count: view.othersCount })}</span></>}<FoldMark /></summary>
       {waiting(view.others)}{whole(view.othersAll)}</details> : null}
     {month}
     {snoozeOn && !(partial && !collapsed.length) ? <div className="b4-keep"><SnoozeProvider><SnoozedList rows={collapsed} count={translate(snooze, "collapsed", { count: collapsed.length })} copy={snooze} failed={turns.snoozes?.state === "unavailable"} /></SnoozeProvider></div> : null}
     {done}</>, <>
     {!partial && !view.mineCount && view.collapsed.length ? <p className="b4-m" data-testid="today-all-snoozed">{snooze.allSnoozed}</p> : null}
-    {session.environment === "sandbox" ? <p className="b4-m" data-testid="today-supporting">{old.sandbox}</p> : null}</>);
+    {sandbox}</>);
 }
 
 function todayYear(now: Date): string {
