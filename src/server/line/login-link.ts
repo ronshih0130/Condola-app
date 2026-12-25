@@ -1,5 +1,5 @@
 import { acceptInviteEmailCode, emailCodeViewOn } from "./invite-email-code";
-import { joinCompanyOn, inviteFlowSeconds, inviteJoinBranchOn, contactRoleSql, hereAlreadyOn, lineInviteJoinOn, mintedWizardJoinOn, ownerCannotJoinOn, type JoinAccount, type JoinView } from "./invite-join";
+import { joinCompanyOn, inviteFlowSeconds, inviteJoinBranchOn, contactRoleSql, hereAlreadyOn, lineInviteJoinOn, mintedWizardJoinOn, ownerCannotJoinOn, staffAccountOn, type JoinAccount, type JoinView } from "./invite-join";
 import { portalTenantPartyAllowedOn, roomInviteTargetSql, roomInviteTargetAllowedOn } from "../portal-tenant-gate";
 import { lineHandoffBrandOn, mintLiffHandoffOn, recordPhoneMintOn } from "./invite-handoff";
 import { buildLiffFlowPath, unifiedChannelOn, type LiffMode } from "./liff-url";
@@ -585,7 +585,7 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
     if (input.email && normalizeEmail(input.email) !== target) rejectLine(409, "account_mismatch");
     const account = (await c.query<Account & JoinAccount>(`SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at,${HOLD_LIMIT} FROM auth.users WHERE lower(btrim(email))=lower($1) FOR UPDATE`, [target])).rows[0];
     if (contact.user_id && account && contact.user_id !== account.id) await refuseToCompany();
-    if (await ownerCannotJoinOn(c, f, account?.id ?? null)) await refuseToCompany();
+    await requireOwnerCanJoinOn(c, f, account?.id ?? null);
     const branch = await inviteJoinBranchOn(c, f, contact.user_id, account, pinnedEmail);
     if (account) {
      if (branch === "existing") rejectLine(401, "email_code_required");
@@ -599,6 +599,7 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
      if (!userId) rejectLine(409, "account_mismatch");
     }
     if (session && session.user_id !== userId) rejectLine(409, "account_mismatch");
+    if (account && await staffAccountOn(c, userId)) rejectLine(409, "staff_line", await joinCompanyOn(c, f.org_id));
     if (await hereAlreadyOn(c, f, userId)) await refuseToCompany();
     await c.query("UPDATE contacts SET user_id=$3 WHERE org_id=$1 AND id=$2 AND (user_id IS NULL OR user_id=$3)", [f.org_id, f.contact_id, userId]);
    }
@@ -616,6 +617,20 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
 export async function lineLinkedToAnother(c: Client, f: Pick<LineFlow, "line_channel_id" | "verified_hash">, userId: string): Promise<boolean> {
  return !!(await c.query(`SELECT 1 FROM app.b033_line_identities
   WHERE line_channel_id=$1 AND provider_user_hash=$2 AND user_id<>$3 AND status='linked' AND unlinked_at IS NULL`, [f.line_channel_id, f.verified_hash, userId])).rows[0];
+}
+
+/** PLT-76-AC13: this LINE account signs a colleague in. */
+async function staffLineOn(c: Client, f: LineFlow): Promise<boolean> {
+ const owner = (await c.query<{ user_id: string }>("SELECT user_id::text FROM app.b033_line_identities WHERE line_channel_id=$1 AND provider_user_hash=$2 AND status='linked' AND unlinked_at IS NULL", [f.line_channel_id, f.verified_hash])).rows[0];
+ return !!owner && staffAccountOn(c, owner.user_id);
+}
+
+/** PLT-74-AC4, PLT-76-AC13: the join and its Email code refuse with the reason that the card gives. */
+export async function requireOwnerCanJoinOn(c: Client, f: LineFlow, userId: string | null) {
+ if (!await ownerCannotJoinOn(c, f, userId)) return;
+ const company = await joinCompanyOn(c, f.org_id);
+ if (await staffLineOn(c, f)) throw new LineError(409, "staff_line", company, true);
+ rejectLine(409, "contact_company", company);
 }
 
 /** PLT-59-AC10: what the login of this LINE account can do with the invitation, if both have one address. With a password it
@@ -638,6 +653,7 @@ export async function finishInviteLinkOn(c: Client, f: LineFlow, userId: string,
    ? new JoinByEmailError(company, await readPortalTokenForSigning(c, f.org_id, invitation.id)) : null;
   if (await lineLinkedToAnother(c, f, userId)) {
    if (login?.connected && !login.password) rejectLine(409, "contact_company", company);
+   if (invitation && await staffLineOn(c, f)) throw new LineError(409, "staff_line", company, true);
    throw new LineError(409, "identity_conflict", undefined, true);
   }
   const linkId = (await c.query("SELECT app.b033_link($1,$2,$3,$4) AS id", [f.id, f.verified_hash, userId, consentTextKey]).catch((error: { code?: string; message?: string }) => {
@@ -709,7 +725,7 @@ export async function inviteJoinViewOn(c: Client, handle: string, proof: Browser
   FROM auth.users WHERE lower(btrim(email))=lower($1) FOR UPDATE`, [target])).rows[0];
  if (contact.user_id && account?.id !== contact.user_id) return { lineJoin: true, joinContactCompany: true };
  // PLT-74-AC4: an owner reads this before anything is ticked.
- if (await ownerCannotJoinOn(c, f, account?.id ?? null)) return { lineJoin: true, joinContactCompany: true };
+ if (await ownerCannotJoinOn(c, f, account?.id ?? null)) return { lineJoin: true, joinContactCompany: true, ...(await staffLineOn(c, f) ? { joinStaffLine: true as const } : {}) };
  const branch = await inviteJoinBranchOn(c, f, contact.user_id, account, pinned);
  if (branch === "existing" && (!account?.email_confirmed_at || mintedLoginEmail(account.email))) return { lineJoin: true, joinContactCompany: true };
  const place = await inviteJoinPlaceOn(c, f, invitation.lease_id);
