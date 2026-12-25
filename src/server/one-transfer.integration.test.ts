@@ -703,7 +703,9 @@ test("after-start 12/24: a bank line suggested for a report that was the same pa
     assert.deepEqual(await recordSamePayment(manager, { paymentId: report, recordedShown: await shownOf(report) }), { ok: true });
     return { f, report, line, id, hand, row: async () => (await bankMatchRows(admin)).find(row => row.id === id) };
   };
-  const month = (offset: number) => new Date(Date.now() + 8 * 3600_000 + offset * 86400_000).toISOString().slice(0, 7);
+  // The months of the two bills, by the database's own day like the bills themselves: around a month's end Taipei is already in the next one.
+  const months = new Map((await db.query("SELECT v AS day, to_char(current_date + v, 'YYYY-MM') AS month FROM unnest(ARRAY[-30,-1]) v")).rows.map(row => [row.day as number, row.month as string]));
+  const month = (offset: -30 | -1) => months.get(offset)!;
 
   await t.test("approving ties the line and books nothing", async () => {
     const c = await closed();

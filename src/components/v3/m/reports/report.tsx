@@ -82,7 +82,7 @@ export function IncomeReportView({ session, input, data }: { session: Session; i
             {kind === "earlyRent" && <p>{c.serviceMonthHint}</p>}
             {data.totals.map(total => <p key={total.currency}>{c[kind]} {money(total[kind === "deposit" ? "depositMinor" : kind === "earlyRent" ? "earlyRentMinor" : "prepaymentMinor"], total.currency)}</p>)}
             {data.rows.filter(row => row.kind === kind).map(row => <div key={row.key} className={styles.deposit} data-kind={kind}>
-              <p>{date(row.date)} · {row.property} · {row.owner || "—"}</p><p>{row.item} · {money(row.amountMinor, row.currency)}</p>
+              <p>{date(row.date)} · {row.property} · {row.owner || "—"}</p><p>{reportName(row, session.locale).item} · {money(row.amountMinor, row.currency)}</p>
               {row.leaseId && <p>{c.lease} · {row.leaseId}</p>}
               {row.serviceMonthStart && <p>{c.serviceMonth} · {date(row.serviceMonthStart)}</p>}
               {source(row)}

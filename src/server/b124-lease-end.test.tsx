@@ -72,7 +72,8 @@ test.after(() => { if (savedCustom === undefined) delete process.env.CUSTOM_ROLE
 
 test("the six pending answers keep their documented defaults in one place", () => {
   need();
-  assert.deepEqual(b124.B124_DEFAULTS, { ledgerPosting: "none", voidRequiresUnpaid: true, stopUnit: "bill", depositSettles: false, ownerWrittenOff: "exclude", paidPlusStopped: "chip" });
+  // Spec-Change: MGT-157-AC9 — a bill can now be settled from the deposit, by staff in 退租結算.
+  assert.deepEqual(b124.B124_DEFAULTS, { ledgerPosting: "none", voidRequiresUnpaid: true, stopUnit: "bill", depositSettles: true, ownerWrittenOff: "exclude", paidPlusStopped: "chip" });
   const sql = read("supabase/migrations/20261121210000_b124_s2_bill_stop.sql");
   assert.match(sql, /MGT-157-AC11 \(Ron Q12 = A\): void only a bill with no money against it/); assert.match(sql, /\(MGT-157-AC12, Ron Q15 = A\)/);
   assert.match(sql, /p_reason text, p_invoices uuid\[\]\)/, "B-124 S2: the writer does not take the ticked bills (MGT-157-AC8 amended)");
@@ -166,7 +167,9 @@ test("SQL: OFF is the base text with written_off excluded; ON variants are read-
   }
   assert.match((money as unknown as Record<string, string>).B124_BILLS_LIST_SQL_FOR_TEST, /FROM b124_rows b/);
   assert.match((money as unknown as Record<string, string>).B124_BILLS_LIST_SQL_FOR_TEST, /ORDER BY b\.due_date, b\.lease_id LIMIT \$7/);
-  assert.match((money as unknown as Record<string, string>).B124_BILLS_SUMMARY_SQL_FOR_TEST, /FROM selected_bills WHERE currency_count <> 1/, "stopped-only rows stay out of counts and totals");
+  // Spec-Change: MGT-157-AC15. A stopped month counts what was received before; without that it stays out, as before.
+  assert.match((money as unknown as Record<string, string>).B124_BILLS_SUMMARY_SQL_FOR_TEST, /FROM b124_counted WHERE currency_count <> 1/);
+  assert.match((money as unknown as Record<string, string>).B124_BILLS_SUMMARY_SQL_FOR_TEST, /b124_counted AS \(\s+SELECT \* FROM b124_rows WHERE counted OR filter_status = 'paid'/, "stopped-only rows stay out of counts and totals");
   assert.match((money as unknown as Record<string, string>).B124_BILLS_LIST_SQL_FOR_TEST, /sp\.status = 'submitted'/);
 });
 
@@ -243,6 +246,12 @@ test("render: stopped-only shows the stop label and amount, no 寄提醒; paid +
   const stopped = page([row("stopped", LEASE, ended({ counted: false, canStop: false, bills: [], stop: { count: 1, amountMinor: "300000", kind: "written_off", items: [{ charge: "rent", kind: "written_off" }] } }))], {});
   assert.match(stopped, /data-testid="money-stopped">已轉呆帳/); assert.match(stopped, /NT\$3,000/); assert.match(stopped, /看紀錄/);
   assert.doesNotMatch(stopped, /寄提醒|money-stop"/);
+  assert.doesNotMatch(stopped, /money-received-amount/, "nothing was received");
+  // MGT-157-AC15: a part had been received before the write-off.
+  const part = { ...row("stopped", LEASE, ended({ counted: false, canStop: false, bills: [], stop: { count: 1, amountMinor: "200000", kind: "written_off", items: [{ charge: "rent", kind: "written_off" }] } })), totalMinor: "100000", confirmedMinor: "100000", remainingMinor: "0" };
+  const received = page([part], {});
+  assert.match(received, /data-testid="money-stopped">已轉呆帳/); assert.match(received, /data-testid="money-received-amount">已繳 NT\$1,000</); assert.match(received, /看紀錄/); assert.match(received, /11\/30 已搬出/);
+  assert.doesNotMatch(received, /寄提醒|money-stop"|還差/);
   const paid = page([row("paid", LEASE, ended({ canStop: false, bills: [], stop: { count: 1, amountMinor: "124000", kind: "void", items: [{ charge: "utility", kind: "void" }] } }))], {});
   assert.match(paid, /v3-check-tick/); assert.match(paid, /data-status-icon="i-ok"/); assert.match(paid, /data-testid="money-stop-chip">11 月電費 已作廢/, "B-124 S2: stop hidden behind paid (R11-ROW-MIXED)");
   assert.match(paid, /&amp;log=30000000-0000-4000-8000-000000000001#bill-/);
@@ -588,8 +597,9 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
     "next/navigation": { redirect: () => assert.fail("no bill= link here") },
     "../../../../server/b086-screenshots": { screenshotsEnabledForOrg: async () => false, openScreenshot: async () => assert.fail("OFF") },
     "./screenshot": { ConfirmScreenshot: () => null },
+    "./open-topups": { OpenTopupLine: () => null }, "../../../../server/open-topups": { openTopups: async () => ({ state: "off" }) },
     "../../../../server/money-page": { readMoneyPage: async () => data },
-    "../../../../server/b124-lease-end": { ...b124, leaseEndEnabledForOrg: async () => true, stopHistory: async () => ({ state: "ready", lines: [] }) },
+    "../../../../server/b124-lease-end": { ...b124, leaseEndReadForOrg: async () => true, stopHistory: async () => ({ state: "ready", lines: [] }) },
     "../../../../server/manual-reminders": reminders, "../../../../server/repair-rules": { isUuid: () => true },
     "./money": { MoneyPage: (p: Record<string, unknown>) => { props = p; return null; } }, "./lease-end": { leaseEndUi: {} },
     "./reject-feedback": { MoneyRejectFeedback },
@@ -721,8 +731,8 @@ async function renderMoneyPage(gate: (boolean | "throw")[], rows = [STOPPED_ROW]
       const on = given?.leaseEnd ?? await lookup().catch(() => false);
       return pageData(on ? rows : []);
     } },
-    "/server/b124-lease-end": { ...requirePage("../../../../server/b124-lease-end"), leaseEndEnabledForOrg: lookup },
-    "/server/manual-reminders": { manualRemindersEnabled: async () => false },
+    "/server/b124-lease-end": { ...requirePage("../../../../server/b124-lease-end"), leaseEndReadForOrg: lookup },
+    "/server/manual-reminders": { manualRemindersEnabled: async () => false }, "/server/open-topups": { openTopups: async () => ({ state: "off" }) },
   };
   const code = ts.transpileModule(read(PAGE), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports: Record<string, unknown> = {};

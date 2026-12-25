@@ -1,4 +1,7 @@
 import { ManagementEmptyState } from "@/components/management-empty-state";
+import { ExpensesV4 } from "@/components/v4/expenses";
+import { pageBrandV4 } from "@/server/brand-v4";
+import { taipeiToday } from "@/server/money";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "@/components/link";
 import { redirect } from "next/navigation";
@@ -22,7 +25,7 @@ export const dynamic = "force-dynamic";
 export default async function ExpensesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string; property?: string; unit?: string; status?: string }>;
+  searchParams: Promise<{ error?: string; property?: string; unit?: string; status?: string; filter?: string }>;
 }) {
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
@@ -49,6 +52,8 @@ export default async function ExpensesPage({
   };
   const dash = "—";
   const newHref = params.property ? `/m/expenses/new?property=${encodeURIComponent(params.property)}` : "/m/expenses/new";
+  if (corrections && await pageBrandV4(session.orgId)) return <ExpensesV4 session={session} rows={rows} choices={choices} filter={{ property: params.property, unit: params.unit, status: params.status }} panel={params.filter === "1"} newHref={newHref}
+    left={left} said={corrected} reported={(row) => Boolean(corrections.get(row.id)?.reported.length)} action={action} today={taipeiToday()} error={params.error} />;
   const categoryLabel = (category: string) => {
     const key = expenseCategoryKey(category);
     return key ? t(key) : category;

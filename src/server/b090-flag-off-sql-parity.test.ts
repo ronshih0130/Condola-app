@@ -1,3 +1,4 @@
+import { withoutBrandV4HostEdits } from "./brand-v4-reviewed-edits";
 import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
 import { withoutRepairVendorDisplayEdits } from "./repair-vendor-display-reviewed-edits";
 import assert from "node:assert/strict";
@@ -66,7 +67,7 @@ function respond(sql: string, db: Db) {
     return rows(db.lease ? [{ status: db.lease.status, currency: "TWD", timezone: "Asia/Taipei", flags: {}, global: {}, consent: stored }] : []);
   }
   if (sql.includes("FROM public.invoices WHERE")) {
-    return rows([{ id: INVOICE, status: "partially_paid", total: "1850000", paid: "350000", balance: "1500000", due_on: "2090-03-05", currency: "TWD" }]);
+    return rows([{ id: INVOICE, status: "partially_paid", total: "1850000", paid: "350000", settled: "0", balance: "1500000", due_on: "2090-03-05", currency: "TWD" }]);
   }
   if (sql.includes("FROM app.f20_lease_due(")) {
     return rows([{ balance: "1500000", pending: "350000", can_re_report: false }]);
@@ -368,7 +369,8 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     // Spec-Change: MGT-226 — minus exactly the lines about a payment that was already recorded.
-    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, withoutMgt226HostEdits(file, readFileSync(file, "utf8")))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
+    // Spec-Change: Brand 4.0 (A2) — minus exactly the named edits to the settings read; without `withStatus` its answer is what it was, and the tenant's read stays byte for byte.
+    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, withoutMgt226HostEdits(file, withoutBrandV4HostEdits(file, readFileSync(file, "utf8"))))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
   }
 });
 
@@ -689,6 +691,8 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
       : file === "src/server/actions.ts" ? show(S3_BASE, file)
         // Spec-Change: MGT-198-AC1 — 試算 also sends who pays the Taipower bill; nothing else in the shared action changes.
         .replace('    overrideReason: text(formData.get("overrideReason")),\n', '$&    taipowerPayer: text(formData.get("taipowerPayer")) || undefined,\n')
+        // Spec-Change: MGT-208 (Design 2026-12-24) — under 3.0 a refused 更正 also says which parts were taken from a deposit.
+        .replace('  params.set("error", key);\n', '$&  if (error instanceof FlowError && error.vars?.held) params.set("held", String(error.vars.held));\n')
         // Spec-Change: a billed electricity reading (CoS 2026-12-22) — under 3.0 a refused 試算 keeps the typed readings and price; without it the address is the same.
         .replace('import { meterUsageKwh } from "./utility-post";\n', '$&import { brandV3ReadForOrg } from "./brand-v3";\nimport { typedReadingParams } from "../lib/typed-readings";\n')
         .replace("function utilityBack(formData: FormData) {\n", "/** `keep` (3.0): the readings and the price too, so a refused registration isn't typed again. */\nfunction utilityBack(formData: FormData, keep = false) {\n")

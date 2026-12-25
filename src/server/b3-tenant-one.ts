@@ -1,7 +1,7 @@
 import { brandV3ReadForOrg } from "./brand-v3";
 import { guardEffectiveSession, withEffectiveReadAuthority, customAuthorityAllowsOn } from "./b017-custom-role-governance";
 import { B124_TENANT_MONTHS_SQL_FOR_TEST, moneyMonthStatus, TENANT_MONTHS_SQL_FOR_TEST, type MoneyMonthRowStatus } from "./b3-money-month";
-import { leaseEndEnabledForOrg } from "./b124-lease-end";
+import { leaseEndEnabledForOrg, leaseEndReadForOrg, type StopKind } from "./b124-lease-end";
 import { TENANTS_ADMISSION_SQL } from "./b3-tenants";
 import { svc, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
@@ -112,7 +112,8 @@ export const TENANT_OVERVIEW_FLAG = "tenant_overview";
 export const OVERVIEW_REPAIRS_LIMIT = 20;
 export type OverviewSection<T> = ({ state: "ready" } & T) | { state: "unavailable" };
 export type OverviewLease = { id: string; place: string; status: string; startDate: string | null; endDate: string | null; rentMinor: string; currency: string; rentFrequency: string; roomLabel?: string; renewalStatus?: string | null; movedOutDate?: string | null };
-export type OverviewMonth = { leaseId: string; month: string; status: MoneyMonthRowStatus; currency: string; dueDate: string; totalMinor: string; confirmedMinor: string; remainingMinor: string };
+export type OverviewMonth = { leaseId: string; month: string; status: MoneyMonthRowStatus; currency: string; dueDate: string; totalMinor: string; confirmedMinor: string; remainingMinor: string;
+  /** MGT-157-AC15: every bill of the month was stopped, and confirmedMinor had been received before. The latest stop, as the money page names it. */ stopKind?: StopKind };
 export type OverviewRepair = { id: string; number: number; title: string; status: string; leaseId: string | null };
 export type OverviewMessage = { threadId: string; leaseId: string; at: string; localDate: string; localTime: string; today: string; fromTenant: boolean; preview: string | null };
 export type TenantOverview =
@@ -133,7 +134,7 @@ export type TenantContext =
       /** Open repairs on this lease (chip 2). Absent without tickets.update. */
       repairs?: OverviewSection<{ open: number }> };
 type OverviewDeps = { notificationOff?: typeof import("./contact-notification-state").readTenantContactNotificationOff; enabled?: (orgId: string) => Promise<boolean>; transaction?: typeof tx; now?: () => Date;
-  /** B-124 item flag (lease_end_invoices), as moneyMonthBills reads it; a failed lookup is OFF. */
+  /** B-124 item flag (lease_end_invoices), as moneyMonthBills reads it. A failed lookup fails the overview's 繳款 section; for tenantContext it is OFF. */
   leaseEnd?: (orgId: string) => Promise<boolean>;
   /** R42 page only; legacy shared overview result remains unchanged. */
   page174?: boolean;
@@ -235,7 +236,7 @@ async function monthsOf(client: import("pg").Client, orgId: string, leaseIds: st
   await client.query("SET LOCAL enable_seqscan = off");
   // The money month page's effective population: B-124 ON adds ended leases' collectible and stopped months.
   const rows = (await client.query<{ leaseId: string; month: string; currency: string; currency_count: number; dueDate: string; totalMinor: string;
-    confirmedMinor: string; remainingMinor: string; propertyToday: string; has_pending_report: boolean; counted: boolean; currentMonth: string }>(
+    confirmedMinor: string; remainingMinor: string; propertyToday: string; has_pending_report: boolean; counted: boolean; stopKind?: StopKind | null; currentMonth: string }>(
     leaseEnd ? B124_TENANT_MONTHS_SQL_FOR_TEST : TENANT_MONTHS_SQL_FOR_TEST, [orgId, `${now.slice(0, 7)}-01`, now, leaseIds])).rows;
   const current = (await client.query<{ m: string }>(
     "SELECT to_char(date_trunc('month', ($2::timestamptz AT TIME ZONE o.timezone)::date), 'YYYY-MM') AS m FROM organizations o WHERE o.id=$1", [orgId, now])).rows[0]?.m ?? null;
@@ -243,7 +244,8 @@ async function monthsOf(client: import("pg").Client, orgId: string, leaseIds: st
     if (row.currency_count !== 1 || !/^\d{4}-\d{2}-\d{2}$/.test(row.propertyToday)) throw new Error("Incomplete tenant month");
     return { leaseId: row.leaseId, month: row.month, currency: row.currency, dueDate: row.dueDate, totalMinor: row.totalMinor,
       confirmedMinor: row.confirmedMinor, remainingMinor: row.remainingMinor,
-      status: row.counted ? moneyMonthStatus(row.totalMinor, row.confirmedMinor, row.has_pending_report, row.dueDate, row.propertyToday) : "stopped" };
+      status: row.counted ? moneyMonthStatus(row.totalMinor, row.confirmedMinor, row.has_pending_report, row.dueDate, row.propertyToday, row.remainingMinor) : "stopped",
+      ...(!row.counted && row.stopKind && BigInt(row.confirmedMinor) > BigInt(0) ? { stopKind: row.stopKind } : {}) };
   });
   return { currentMonth: current, months };
 }
@@ -276,7 +278,8 @@ export async function tenantOverview(session: Session, contactId: string, deps: 
     if (!overviewAdmissible(admitted)) return { state: "forbidden" };
     if (!isUuid(contactId)) return { state: "not_found" };
     const now = (deps.now ?? (() => new Date()))().toISOString();
-    const leaseEnd = await (deps.leaseEnd ?? leaseEndEnabledForOrg)(admitted.orgId).catch(() => false) === true;
+    // OFF leaves out an ended lease's months, so after a failed lookup the 繳款 section, and only that, is a failed read.
+    const [leaseEnd] = await Promise.allSettled([(deps.leaseEnd ?? leaseEndReadForOrg)(admitted.orgId)]);
     const overview = await (deps.transaction ?? tx)(admitted.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, admitted, "props.view", async (): Promise<TenantOverview> => {
@@ -296,7 +299,10 @@ export async function tenantOverview(session: Session, contactId: string, deps: 
         if (reach.lease) out.lease = await section(client, "lease", async () => ({
           leases: (await client.query<OverviewLease>(deps.page174 ? MGT174_LEASES_SQL : OVERVIEW_LEASES_SQL, [admitted.orgId, leaseIds])).rows
             .map(({ id, place, status, startDate, endDate, rentMinor, currency, rentFrequency, roomLabel, renewalStatus, movedOutDate }) => ({ id, place, status, startDate, endDate, rentMinor, currency, rentFrequency, ...(deps.page174 ? {roomLabel, renewalStatus, movedOutDate} : {}) })) }));
-        if (reach.payments) out.payments = await section(client, "payments", () => monthsOf(client, admitted.orgId, leaseIds, now, leaseEnd));
+        if (reach.payments) out.payments = await section(client, "payments", async () => {
+          if (leaseEnd.status === "rejected") throw leaseEnd.reason;
+          return monthsOf(client, admitted.orgId, leaseIds, now, leaseEnd.value === true);
+        });
         if (reach.repairs) out.repairs = await section(client, "repairs", async () => ({
           open: await repairsOf(client, admitted.orgId, leaseIds, contactId), total: await repairCount(client, admitted.orgId, leaseIds, contactId) }));
         if (reach.messages) out.messages = await section(client, "messages", async () => {
@@ -366,7 +372,7 @@ export async function tenantContext(session: Session, leaseId: string, deps: Ove
         if (reach.payments) out.rent = await section(client, "rent", async () => {
           const { currentMonth, months } = await monthsOf(client, admitted.orgId, [leaseId], now, leaseEnd);
           // Not 已繳 and still owed: a stopped month (R11-STOPPED-ROW) is not receivable, so it shows no chip.
-          const month = months.find(m => m.month === currentMonth && m.status !== "paid" && m.status !== "stopped") ?? null;
+          const month = months.find(m => m.month === currentMonth && m.status !== "paid" && m.status !== "settled" && m.status !== "stopped") ?? null;
           return { month };
         });
         if (reach.repairs) out.repairs = await section(client, "context_repairs", async () => ({ open: await repairCount(client, admitted.orgId, [leaseId], null) }));

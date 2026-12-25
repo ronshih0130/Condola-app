@@ -138,6 +138,8 @@ test("actual sparse XLSX 1900 dates and organization-OFF diagnostics",async({pag
     await setDetails(db,true); await page.goto("/api/demo/locale?set=zh-TW&next=/m/import");
     const {file,valid,invalid}=instantiateXlsx(randomUUID().slice(0,8));
     await upload(page,"b006-sparse-1900.xlsx",file,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    // Both rows name one owner: the page asks whether that is one person before it takes the row that is right.
+    await page.getByTestId("import-owner-same").click();
     await expect(page.getByTestId("import-ok-count")).toHaveText("1"); await expect(page.getByTestId("import-err-count")).toHaveText("1");
     await expect(page.locator('[data-testid="import-issue-row"][data-line="9"]')).toContainText("起租日");
     await page.getByTestId("import-run").click(); await expect(page.getByTestId("import-result")).toBeVisible();
@@ -146,7 +148,9 @@ test("actual sparse XLSX 1900 dates and organization-OFF diagnostics",async({pag
     expect(await records(db,[invalid])).toHaveLength(0);
     expect(watch.requests.filter(r=>r.mode==="commit").at(-1)?.rows.map(r=>r.line)).toEqual([5]);
     await setDetails(db,false); await page.goto("/m/import"); await upload(page,"b006-sparse-1900.xlsx",file,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    await expect(page.getByTestId("import-preview-table").locator("thead")).not.toContainText("原始列號");
+    // Spec-Change: MGT-222-AC6, without error details too the table says which row has the problem.
+    await expect(page.getByTestId("import-preview-table").locator("thead")).toContainText("原始列號");
+    await page.getByTestId("import-owner-same").click();
     await expect(page.getByTestId("import-err-count")).toHaveText("1");
     await expect(page.locator('[data-testid="import-issue-row"][data-line="3"]')).toBeVisible();
     expect(watch.errors).toEqual([]);

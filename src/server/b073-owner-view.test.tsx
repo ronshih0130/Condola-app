@@ -278,6 +278,8 @@ function settingsMocks(v3: boolean, trace: string[], session: Session) {
     "@/server/b056-trial": { trialCardState: async () => null },
     "@/server/b056-trial-rules": { formatTrialDate: () => "", parseTrialPlan: () => null, previewTrialEnd: () => new Date(0) },
     "@/components/b056-trial-confirm": { TrialConfirm: box("trial-confirm") },
+    "@/server/brand-v4": { pageBrandV4: async () => false },
+    "@/components/v4/settings": { SettingsLoadingV4: box("settings-loading-v4") }, "@/components/v4/settings-page": { SettingsV4Page: box("settings-v4") },
     "@/server/auth": { ownerPrivacy: async () => { trace.push("privacy"); return { showName: true, showPhone: false, name: "x" }; },
       // R5-NOTIFY (MGT-135): /m/account reads.
       CHALLENGE_COOKIE: "challenge", listSessions: async () => { trace.push("sessions"); return [{ id: "d1", user_agent: "UA", ip: "IP" }]; },
@@ -312,6 +314,8 @@ test("MGT-138 / MGT-135 / MGT-137 flag OFF: /m/settings, /m/roles, /m/notify and
     for (const session of [staff("admin"), staff("admin", "en"), { ...staff("admin"), environment: "sandbox" as const }, staff("manager"), staff("accountant")])
       // R5-ACCT (MGT-137) adds today's enrollment / backup / name-result returns to the /m/account parity check.
       for (const query of [{}, { saved: "1", error: "errors.forbidden" }, { enroll: "1", backup: "1", profile: "stale" }] as Record<string, string>[]) {
+        // The company settings ask for settings.edit themselves, not only in their layout.
+        if (file === "src/app/m/settings/page.tsx" && session.role !== "admin") { await assert.rejects(renderPage(read(file), false, session, query), { to: "/m/noperm?need=settings.edit" }, `${session.role}`); continue; }
         assert.deepEqual(await renderPage(read(file), false, session, query), await renderPage(baseline(file), false, session, query), `${file} ${session.role} ${JSON.stringify(query)}`);
       }
   }
@@ -332,7 +336,10 @@ test("MGT-138 route move (brand_v3 ON): /m/roles has no privacy checkboxes and d
   assert.ok(header >= 0 && header < section && section < mail, "lead, then the block, then the rest of today's page");
   assert.ok(settings.html.includes(JSON.stringify({ title: "規則與資料：公司資料、管理費規則，和屋主看得到什麼。" }).replace(/"/g, "&quot;")));
   assert.doesNotMatch(settings.html, /i_nav_settings/);
-  for (const id of ["settings-plan", "idv-retain-days", "org-contact-email"]) assert.match(settings.html, new RegExp(`data-testid="${id}"`), id);
+  for (const id of ["idv-retain-days", "org-contact-email"]) assert.match(settings.html, new RegExp(`data-testid="${id}"`), id);
+  // MGT-159-AC7: no plan or price in 3.0; without brand_v3 the line stays.
+  assert.doesNotMatch(settings.html, /data-testid="settings-plan"/);
+  assert.match((await renderPage(read("src/app/m/settings/page.tsx"), false, staff("admin"))).html, /data-testid="settings-plan"/);
   assert.equal((settings.html.match(/data-test="owner-view-section"/g) ?? []).length, 1);
 });
 

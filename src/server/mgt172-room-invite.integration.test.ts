@@ -889,7 +889,7 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
         await query("UPDATE organizations SET feature_flags=feature_flags||'{\"cotenant_portal_invite\":true}'::jsonb WHERE id=$1",[ORG_ID]);
       }
     });
-    await t.test("AC9 LINE-only joined tenant card survives esign OFF; room flag OFF retains legacy bytes",async()=>{
+    await t.test("AC9 LINE-only joined tenant card survives esign OFF and room flag OFF",async()=>{
       const space=await target(true),c=await contact();
       const old=(await query("SELECT value FROM platform_settings WHERE key='plt59_line_join'")).rows[0].value;
       const oldOrg=(await query("SELECT feature_flags FROM organizations WHERE id=$1",[ORG_ID])).rows[0].feature_flags;
@@ -911,7 +911,8 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
         process.env.ESIGN_ENABLED="false";
         assert.deepEqual(await leaseInviteCardsV3(staff,made.leaseId),[]);
         await flag(false);
-        assert.equal(JSON.stringify(await leaseInviteCardsV3(staff,made.leaseId)),JSON.stringify([{contactId:c.id,name:"MGT172",role:"primary",data:{state:"none"}}]));
+        // Spec-Change: PLT-74-AC7 — with room invitations off, the page used to offer an invitation to a tenant who joined with LINE alone.
+        assert.deepEqual(await leaseInviteCardsV3(staff,made.leaseId),[]);
       } finally {
         process.env.ESIGN_ENABLED="true";
         await query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'",[old]);

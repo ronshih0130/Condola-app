@@ -138,14 +138,15 @@ test("a next lease that never began doesn't end the stay, and an old lease witho
   assert.deepEqual(await bill(o, "dec"), [[now, 31, 50000]]);
 });
 
-test("an even split bills the person the page names, whoever left that month", async () => {
+test("an even split bills each tenant their days, and the page names the one who lives there now", async () => {
   for (let i = 0; i < 6; i++) {
     const h = await home("whole_unit"); await query("UPDATE units SET electricity_method='even' WHERE id=$1", [h.unit]);
-    await lease(h, { start: "2025-12-01", end: "2026-11-30", status: "ended", moved: "2026-12-01" });
+    const old = await lease(h, { start: "2025-12-01", end: "2026-11-30", status: "ended", moved: "2026-12-01" });
     const next = await lease(h, { start: "2026-12-02", end: "2027-12-01" });
     const { runId } = await prepareUtilityRun(admin, { unitId: h.unit, periodStart: MONTHS.dec[0], periodEnd: MONTHS.dec[1], rateMajor: 5, totalKwh: null, billTotalMajor: 3000, overrideReason: "", readings: [] });
-    const { rows } = await query("SELECT lease_id::text, amount_minor::text AS amount FROM utility_allocation_lines WHERE run_id=$1", [runId]);
-    assert.deepEqual(rows, [{ lease_id: next, amount: "300000" }]);
+    const { rows } = await query("SELECT lease_id::text, amount_minor::text AS amount FROM utility_allocation_lines WHERE run_id=$1 ORDER BY amount_minor DESC", [runId]);
+    // Spec-Change (MGT-208-AC1): one of 31 days is the former tenant's; the one the page names had paid them all.
+    assert.deepEqual(rows, [{ lease_id: next, amount: "290300" }, { lease_id: old, amount: "9600" }]);
     const board = await listUtilityBoard(admin, ...MONTHS.dec, 1, 200);
     assert.equal(board.spaces.find((space) => space.unit_id === h.unit)?.lease_id, next);
   }

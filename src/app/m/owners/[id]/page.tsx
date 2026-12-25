@@ -25,6 +25,14 @@ import { isUuid } from "@/server/repair-rules";
 import { getSession } from "@/server/session";
 import Link from "@/components/link";
 import { brandV3CustodianCopy } from "@/i18n/lanes/brand-v3-custodian";
+import { openRentText } from "@/i18n/lanes/brand-v3-settled-staff";
+import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
+import { settlementHref } from "@/components/v3/m/money/open-topups";
+import { displaySampleName } from "@/server/sandbox-data";
+import { openRentOf } from "@/server/statement-corrections";
+import { moneyLabel } from "@/server/statement-format";
+import { OwnerV4 } from "@/components/v4/owners";
+import { pageBrandV4 } from "@/server/brand-v4";
 
 export const dynamic = "force-dynamic";
 
@@ -33,7 +41,7 @@ export default async function EditOwnerPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ error?: string; try?: string }>;
+  searchParams: Promise<{ error?: string; try?: string; edit?: string }>;
 }) {
   await requireCurrentConsent(undefined, "page");
   const { id } = await params;
@@ -54,6 +62,16 @@ export default async function EditOwnerPage({
         <Link className="btn" href={`/m/owners/${encodeURIComponent(owner.id)}/billing`}>{brandV3CustodianCopy(session.locale).billingEntry} ›</Link>
       </nav>
     : null;
+  // MGT-236-AC12: rent that a corrected move-out settlement still has to take back from this owner, also after the home was sold.
+  const openRent = can(session, "stmt.view") ? await openRentOf(session, owner.id).catch(() => null) : [];
+  const takeBack = (card: string, alert: string, link?: string) => openRent === null ? <p className={alert} role="alert">{brandV3OwnerStateCopy(session.locale).error}</p> : openRent.length ? <section className={card} data-testid="owner-open-rent">
+      {openRent.map((row) => {
+        const text = openRentText({ property: displaySampleName(row.property), owner: displaySampleName(row.owner), fee: row.rentMinor !== row.netMinor,
+          rent: moneyLabel(BigInt(row.rentMinor), row.currency, session.locale), net: moneyLabel(BigInt(row.netMinor), row.currency, session.locale) }, session.locale);
+        return <p key={`${row.settlementId}`}>{can(session, "pay.record") ? <Link className={link} href={settlementHref(row.leaseId, session.locale)}>{text}</Link> : text}</p>;
+      })}
+    </section> : null;
+  const toTakeBack = takeBack("card", "card");
   // B-005 S2a (R14-OWN-INVITE, R17-*, R20-INVITE-ELSEWHERE-O; MGT-160-AC1…AC6, AC9): under brand_v3 a not-joined owner gets the 3.0 page head,
   // the 「邀請」 card and today's OwnerForm below it. Any other state, or any failure, keeps today's page.
   const card: InviteCardData | null = staffInviter && await brandV3EnabledForOrg(session.orgId).catch(() => false)
@@ -68,6 +86,23 @@ export default async function EditOwnerPage({
     withdrawn: invite.withdrawn && (!card || card.state === "none"),
     canInvite: staffInviter && can(session, "leases.edit"),
   };
+  // Brand 4.0: the same reads and parts; the form opens in a panel, also after a refusal, whose reason stands above its fields.
+  if (await pageBrandV4(session.orgId)) {
+    const joined = card ? card.state === "joined" : null;
+    const inviteCard = cardData ? <InviteCardV3 key={`owner:${owner.id}`} kind="owner" contactId={owner.id} title={inviteCardCopy(session.locale).ownerTitle} name={owner.name} data={cardData}
+      requestId={randomUUID()} locale={session.locale} /> : null;
+    return <OwnerV4 key={`${owner.id}:${invite.revision}:${query.try ?? ""}`} owner={owner} joined={joined} billing={Boolean(billing)} locale={session.locale} openRent={takeBack("b4-note", "b4-note danger", "b4-lk")}
+      homes={properties.filter(property => owner.propertyIds.includes(property.id)).map(property => ({ id: property.id, name: property.name, address: property.address_display }))}
+      editing={query.edit === "1" || Boolean(query.error)}
+      invite={<>{/* eslint-disable-next-line @next/next/no-css-tags */}
+        <link rel="stylesheet" href="/brand/v3/invite-card.css" /><OwnerInviteArea {...inviteArea}>
+        {join && (join.joined || inviteCard) ? <JoinCardV3 card={join} kind="owner" contactId={owner.id} name={owner.name} live={!join.joined && cardData?.state !== "none"}>{inviteCard}</JoinCardV3>
+          : inviteCard ?? (staffInviter ? <><PortalInviteButton key={owner.id} kind="owner" contactId={owner.id} activated={joined === true || !owner.invitePending && await portalLoginReady(owner.user_id)} reinviting={inviteArea.withdrawn} />
+            {joined ? null : <PortalResendEntry session={session} kind="owner" contactId={owner.id} />}</> : null)}
+      </OwnerInviteArea></>}
+      form={<><ErrorBanner t={t} error={query.error} /><OwnerForm key={owner.id} t={t} action={actionCorrectOwner} notificationLabel={notificationLabel} ownerInviteOpen={invite.open && cardData?.state !== "none"} ownerId={owner.id}
+        name={owner.name} email={owner.email ?? ""} phone={owner.phone ?? ""} properties={properties.map(({ id, name }) => ({ id, name }))} selected={owner.propertyIds} look="v4" /></>} />;
+  }
   if (cardData) {
     const c = inviteCardCopy(session.locale);
     return (
@@ -100,13 +135,14 @@ export default async function EditOwnerPage({
             properties={properties.map((property) => ({ id: property.id, name: property.name }))}
             selected={owner.propertyIds}
           />
-          {billing}
+          {toTakeBack}{billing}
         </div>
       </>
     );
   }
   const ready = session.role === "admin" || session.role === "manager" ? await portalLoginReady(owner.user_id) : false;
-  const activated = ready && !owner.invitePending;
+  // The 3.0 reader also knows an owner who joined with LINE and has no password (PLT-74-AC7).
+  const activated = card?.state === "joined" || ready && !owner.invitePending;
   return (
     <>
       <PageHeader title={t("i_owner_edit")} crumb={t("i_owners_title")} />
@@ -118,7 +154,7 @@ export default async function EditOwnerPage({
           ) : staffInviter ? (
             <PortalInviteButton key={owner.id} kind="owner" contactId={owner.id} activated={activated} reinviting={inviteArea.withdrawn} />
           ) : null}
-          <PortalResendEntry session={session} kind="owner" contactId={owner.id} />
+          {card?.state !== "joined" && <PortalResendEntry session={session} kind="owner" contactId={owner.id} />}
         </OwnerInviteArea>
         <OwnerForm
           key={owner.id}
@@ -133,7 +169,7 @@ export default async function EditOwnerPage({
           properties={properties.map((property) => ({ id: property.id, name: property.name }))}
           selected={owner.propertyIds}
         />
-        {billing}
+        {toTakeBack}{billing}
       </div>
     </>
   );

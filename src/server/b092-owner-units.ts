@@ -12,7 +12,7 @@ export { sqlDenied } from "./read-retry";
  * B-013 owner admission and the PR-015 org-local current-owner rule per property itself. brand_v3 gates the
  * presentation. The tenant name is null when the company hides names (MGT-138); phones are never returned.
  */
-export const UNIT_STATUSES = ["paid", "partial", "overdue", "vacant", "none"] as const;
+export const UNIT_STATUSES = ["paid", "settled", "partial", "overdue", "vacant", "none"] as const;
 export type UnitStatus = (typeof UNIT_STATUSES)[number];
 export type OwnerUnitRow = {
   propertyId: string; property: string; unitId: string; roomId: string | null; space: string;

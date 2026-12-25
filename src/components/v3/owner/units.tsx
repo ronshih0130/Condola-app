@@ -34,6 +34,7 @@ export function statusText(row: OwnerUnitRow, locale: Locale, calendar: Calendar
   const c = brandV3OwnerUnitsCopy(locale), next = shownNext(row);
   if (next) return nextLeaseText(next, locale, calendar);
   if (row.status === "paid") return c.paid;
+  if (row.status === "settled") return c.settled;
   if (row.status === "overdue") return c.overdue;
   if (row.status === "partial" && row.remainingMinor && row.currency) return c.partial(moneyLabel(row.remainingMinor, row.currency, locale));
   if (row.status === "vacant" && row.vacantDays !== null) return row.vacantDays === 0 ? c.available : c.vacant(row.vacantDays);

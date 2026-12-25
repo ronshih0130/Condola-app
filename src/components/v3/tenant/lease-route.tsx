@@ -1,6 +1,7 @@
 import { signerLeaseUI3, signerCompletedUI3, signerVoidedUI3 } from "../../../server/esign/signer-ui";
-import { SignerRoute3, SignerPaper3, TenantSignedFile3, SignerVoidedNotice3 } from "../../esign-signer-v3-route";
+import { SignerRoute3, SignerPaper3, signerPaperOpen3, TenantSignedFile3, SignerVoidedNotice3 } from "../../esign-signer-v3-route";
 import React, { Suspense } from "react";
+import { SignerPage3 } from "../../esign-signer-v3";
 import { B089_COPY } from "../../../i18n/lanes/brand-v3-b089";
 import { makeT } from "../../../i18n";
 import { tenantSignedPdfStrings } from "../../../i18n/tenant-signed-pdf";
@@ -26,7 +27,7 @@ async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Prop
   const task = paper ? null : await signerLeaseUI3(session, leaseId);
   // TEN-60-AC3: after a personal signature keep the lease visible, even if a new upload is needed.
   const signing = task?.status === "completed" ? null : task;
-  if (signing) return <SignerRoute3 view={signing} party="t" />;
+  if (signing) return <SignerRoute3 view={signing} party="t" paper={await signerPaperOpen3(session.orgId)} />;
   const voided = await signerVoidedUI3(session, leaseId);
   if (voided?.cancelled) return <SignerVoidedNotice3 view={voided} />;
   const t = makeT(session.locale);
@@ -91,5 +92,6 @@ export function TenantLeaseHandoverSelection({ session }: Pick<Props, "session">
 }
 
 export function TenantLeaseV3Route(props: Props) {
-  return <Suspense fallback={<TenantLeaseLoading label={props.intentEnabled ? B089_COPY.loading : undefined} />}><TenantLeaseBody {...props} /></Suspense>;
+  // The held step is this person's: the root layout already sends a tenant their own user id on every page.
+  return <SignerPage3 key={`${props.session.userId}:${props.leaseId}`}><Suspense fallback={<TenantLeaseLoading label={props.intentEnabled ? B089_COPY.loading : undefined} />}><TenantLeaseBody {...props} /></Suspense></SignerPage3>;
 }

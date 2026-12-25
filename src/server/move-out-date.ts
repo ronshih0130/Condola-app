@@ -24,11 +24,11 @@ export type MoveOutSaved =
   | { state: "saved"; day: string | null }
   /** Something changed meanwhile, or blocks the change: the facts now, so the form can say it and keep what was typed. */
   | { state: "stale"; facts: MoveOutFacts | null }
-  /** Another lease in the same room or unit has days this lease would get, up to the day or without an end once it is removed; both would be charged. */
-  | { state: "overlap"; leaseId: string; startDate: string; endDate: string | null }
+  /** Another lease in the same room or unit has days this lease would get, up to the day or without an end once it is removed; both would be charged. signed: by everybody, so it can't be cancelled any more (MGT-190). */
+  | { state: "overlap"; leaseId: string; startDate: string; endDate: string | null; signed: boolean }
   | { state: MoveOutProblem };
 
-type Row = Pick<MoveOutFacts, "version" | "today" | "startDate" | "endDate" | "ended" | "day" | "place" | "monthly" | "electricity" | "covers" | "unpaid" | "autoEnds" | "electricityTo" | "billable" | "dueDay">
+type Row = Pick<MoveOutFacts, "version" | "today" | "startDate" | "endDate" | "ended" | "day" | "monthly" | "electricity" | "covers" | "unpaid" | "autoEnds" | "nextLease" | "electricityTo" | "billable" | "dueDay">
   & { renewalId: string | null };
 // covers reads a rent line's period as the planner does: a move-in bill without one covers the first month.
 // billable: what the planner refuses for good (a missing payer can still be put right). electricityTo: the last day on a standing bill.
@@ -48,7 +48,7 @@ const FACTS_SQL = `WITH l AS (
   SELECT n.id::text AS id FROM l JOIN leases n ON n.org_id=l.org_id AND n.previous_lease_id=l.id AND n.status<>'cancelled' ORDER BY n.created_at DESC, n.id LIMIT 1
 )
 SELECT l.today::text AS today, l.start_date::text AS "startDate", l.end_date::text AS "endDate", l.status='ended' AS ended, l.moved_out_on::text AS day,
-  CASE WHEN l.target_room_id IS NULL THEN 'unit' ELSE 'room' END AS place, l.rent_frequency='monthly' AS monthly,
+  l.rent_frequency='monthly' AS monthly,
   coalesce(l.elec IN ('submeter','by_reading','even'), false) AS electricity,
   coalesce((SELECT jsonb_agg(jsonb_build_object('from', lower(b.period), 'to', upper(b.period) - 1, 'state',
       CASE WHEN b.status IN ('open','partially_paid') THEN 'unpaid' ELSE b.status END) ORDER BY lower(b.period), b.id) FROM bills b WHERE b.period IS NOT NULL), '[]') AS covers,
@@ -61,6 +61,8 @@ SELECT l.today::text AS today, l.start_date::text AS "startDate", l.end_date::te
   (SELECT count(DISTINCT b.id)::int FROM bills b WHERE b.status IN ('open','partially_paid')) AS unpaid,
   l.status='active' AND l.terminated_on IS NULL AND l.id_retention_auto_end IS FALSE AND l.renewal_status::text IS DISTINCT FROM 'month_to_month'
     AND l.esign_status::text NOT IN ('voided','declined') AS "autoEnds",
+  EXISTS(SELECT 1 FROM leases o WHERE o.org_id=l.org_id AND o.unit_id=l.unit_id AND o.start_date>l.start_date AND o.status IN ('pending_signature','active','ended','terminated')
+    AND (o.target_room_id=l.target_room_id OR o.target_unit_id IS NOT NULL OR l.target_unit_id IS NOT NULL)) AS "nextLease",
   (SELECT id FROM renewal) AS "renewalId",
   md5(concat_ws('|', l.status, l.start_date, l.end_date, coalesce(l.moved_out_on::text, '-'), l.renewal_status, l.rent_frequency, l.due_day, coalesce((SELECT id FROM renewal), '-'),
     (SELECT string_agg(b.id::text || CASE WHEN b.status IN ('void','written_off') THEN b.status ELSE 'live' END || coalesce(b.period::text, ''), ',' ORDER BY b.id, b.period)
@@ -151,8 +153,10 @@ export async function saveMoveOutDate(input: Session, change: MoveOutChange): Pr
       // change. Removing the day asks as well: the lease then runs on without an end.
       const other = await asService(client, async () => {
         await client.query("SELECT app.mgt202_space_lock(unit_id) FROM leases WHERE org_id=$1 AND id=$2", [orgId, leaseId]);
-        return (await client.query<{ leaseId: string; startDate: string; endDate: string | null }>(
-          `SELECT lease_id::text AS "leaseId", start_date::text AS "startDate", end_date::text AS "endDate" FROM app.mgt202_overlap($1,$2,$3::date)`, [orgId, leaseId, day])).rows[0];
+        return (await client.query<{ leaseId: string; startDate: string; endDate: string | null; signed: boolean }>(
+          `SELECT o.lease_id::text AS "leaseId", o.start_date::text AS "startDate", o.end_date::text AS "endDate",
+             l.status<>'pending_signature' OR l.signed_at IS NOT NULL OR l.esign_status='fully_signed' AS signed
+           FROM app.mgt202_overlap($1,$2,$3::date) o JOIN leases l ON l.org_id=$1 AND l.id=o.lease_id`, [orgId, leaseId, day])).rows[0];
       });
       if (other) return { state: "overlap", ...other };
       await client.query("SELECT set_config('app.change_reason',$1,true), set_config('app.request_id',$2,true)", [reason, request]);

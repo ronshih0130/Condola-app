@@ -29,7 +29,7 @@ export type TenantHomeRead =
   | { state: "unavailable" }
   | { state: "ready"; bill: TenantHomeBill; facts: TenantHomeFacts; redo: boolean };
 
-type InvoiceRow = { status: string; total: string; paid: string; balance: string; due_on: string; period_start: string | null; issued_on: string | null; currency: string };
+type InvoiceRow = { status: string; total: string; paid: string; settled: string; balance: string; due_on: string; period_start: string | null; issued_on: string | null; source: string; currency: string };
 const unavailable = { state: "unavailable" as const }, off = { state: "off" as const };
 
 export async function tenantHomeRead(s: Session, leaseId: string, readHistory = tenantPaymentHistory): Promise<TenantHomeRead> {
@@ -52,15 +52,15 @@ export async function tenantHomeRead(s: Session, leaseId: string, readHistory = 
       if (!lease || !consentCoversCurrent(lease.consent)) return unavailable;
       if (!["active", "pending_signature"].includes(lease.status)) return unavailable;
       const invoices = await c.query<InvoiceRow>(
-        `SELECT status::text,total_minor::text total,paid_minor::text paid,balance_minor::text balance,due_date::text due_on,period_start::text period_start,issue_date::text issued_on,currency::text
+        `SELECT status::text,total_minor::text total,paid_minor::text paid,deposit_settled_minor::text settled,balance_minor::text balance,due_date::text due_on,period_start::text period_start,issue_date::text issued_on,source,currency::text
          FROM public.invoices WHERE org_id=$1::uuid AND lease_id=$2::uuid ORDER BY due_date,period_start,id`, [s.orgId, leaseId]);
       if (invoices.rows.some(i => i.currency !== lease.currency)) return unavailable;
       const now = new Date(), today = localReminderDate(now, lease.timezone);
-      const visibleBill = summarizeBill(lease.status, invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), paid: safeMinor(i.paid), balance: safeMinor(i.balance), dueOn: i.due_on })), lease.timezone, now);
+      const visibleBill = summarizeBill(lease.status, invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), paid: safeMinor(i.paid), settled: safeMinor(i.settled), balance: safeMinor(i.balance), dueOn: i.due_on })), lease.timezone, now);
       const due = await readTenantLeaseDue(c, s.orgId, leaseId);
       const bill = billWithLeaseDue(visibleBill, due);
       const facts = tenantHomeFacts(
-        invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start, issuedOn: i.issued_on, dueDay: lease.due_day })),
+        invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start, issuedOn: i.issued_on, dueDay: lease.due_day, source: i.source })),
         today, due.pendingMinor);
       if (visibleBill.balanceMinor !== due.balanceMinor) facts.leaseTotalOnly = true;
       const known = withSignerBill({ ...bill, currency: lease.currency }, facts, await readSignerLeaseBill(c, s.orgId, leaseId), today);

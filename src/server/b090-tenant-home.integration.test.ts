@@ -361,6 +361,17 @@ test("TEN-54-AC6 / TEN-52-AC6: the same visible first invoice supplies home and 
   assert.equal(pay.pay.restMinor, 6_080_000);
 });
 
+test("MGT-195-AC5: 首頁 and 繳款 read what issued the bill, and explain only the move-in bill's date", async () => {
+  const o = await makeOrg(), t = await makeTenant(o.orgId), l = await makeLease(o, [t], { due: "2090-04-01", period: "2090-04-01" });
+  await query("UPDATE leases SET due_day = 5 WHERE id = $1", [l.lease]);
+  for (const [source, day] of [["move_in", 5], ["recurring", undefined], ["utility", undefined]] as const) {
+    await query("UPDATE invoices SET issue_date = '2090-03-25', source = $2 WHERE id = $1", [l.invoice, source]);
+    const [homeView, payView] = [await tenantHomeView(t.s, l.lease), await tenantPayView(t.s, l.lease)];
+    assert.ok(homeView.state === "ready" && payView.state === "ready", source);
+    assert.deepEqual([homeView.lateDay, payView.lateDay], [day, day], source);
+  }
+});
+
 test("TEN-52-AC6 review: a deposit addressed to a co-tenant never reaches the other tenant's breakdown", async () => {
   const org = await makeOrg(), a = await makeTenant(org.orgId), b = await makeTenant(org.orgId);
   const l = await makeLease(org, [a, b], { due: "2090-03-05", period: "2090-03-01", amount: 1_280_000 });

@@ -11,7 +11,6 @@ export type MoveOutFacts = {
   /** The day in a move-out notice that still stands. It is prefilled, never saved for staff. tenantNotice: the tenant gave it. */
   planned: string | null; tenantNotice: boolean;
   blocked: { by: "settlement" } | { by: "renewal"; leaseId: string } | null;
-  place: "room" | "unit";
   monthly: boolean; fullBill: boolean; electricity: boolean;
   /** The last day of electricity on a bill that still stands. */
   electricityTo: string | null;
@@ -22,6 +21,8 @@ export type MoveOutFacts = {
   /** Rent periods on this lease's bills, and months the planner never bills again. */
   covers: RentCover[]; deadMonths: string[]; unpaid: number;
   tenantTold: boolean; reminders: boolean; stopBills: boolean; autoEnds: boolean;
+  /** A later lease of this room or unit exists already. */
+  nextLease: boolean;
 };
 export type MoveOutLine =
   | { key: "runs" | "whole" | "part" | "refund" | "earlierDay"; month: string; day: string }
@@ -31,7 +32,7 @@ export type MoveOutLine =
   | { key: "gap"; from: string; to: string }
   | { key: "later"; months: string[]; stop: boolean }
   | { key: "unpaid"; count: number; reminders: boolean }
-  | { key: "notMonthly" } | { key: "told" } | { key: "ends" } | { key: "taken"; until: string };
+  | { key: "notMonthly" } | { key: "told" } | { key: "ends" } | { key: "free"; from: string };
 
 export const isDay = (value: unknown): value is string => {
   if (typeof value !== "string" || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(value)) return false;
@@ -140,7 +141,7 @@ export function moveOutLines(facts: MoveOutFacts, day: string): MoveOutLine[] {
   if (facts.tenantTold) lines.push({ key: "told" });
   // The nightly run ends a lease once both its end date and this day have passed.
   if (!facts.ended && facts.autoEnds && facts.endDate && facts.endDate < facts.today && day <= facts.today) lines.push({ key: "ends" });
-  if (!facts.ended && facts.endDate && facts.endDate >= facts.today && day < facts.endDate) lines.push({ key: "taken", until: facts.endDate });
+  if (!facts.nextLease) lines.push({ key: "free", from: nextDay(day) });
   return joinGaps(lines);
 }
 /** What stays after the date is removed. */

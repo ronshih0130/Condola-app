@@ -16,7 +16,8 @@ import type { Mgt180Lease } from "@/server/mgt180-lease-page";
 import { displaySampleName } from "@/server/sandbox-data";
 import { mgt180BillHref, mgt180BillOrder, mgt180MoveOutHref, type Mgt180LineOne, type Mgt180Tab } from "../v3/m/leases/mgt180-rules";
 import { MGT180_SIGNING_ANCHOR, mgt180Rent, type Mgt180BillsCard, type Mgt180Header, type Mgt180TenantsCard, type Mgt180TermsCard } from "../v3/m/leases/mgt180-view";
-import { LeaseEndChip, leaseEndAmount, leaseEndStatus } from "../v3/m/money/lease-end";
+import { billShownMinor } from "../v3/m/money/action-cell";
+import { LeaseEndChip, leaseEndAmount, leaseEndReceived, leaseEndStatus } from "../v3/m/money/lease-end";
 import { managerStatusTone } from "../v3/status-tone";
 import { listDate } from "../v3/m/wide-list-format";
 import { MenuV4 } from "./menu";
@@ -109,14 +110,15 @@ export function LeaseBillsV4({ id, bills, payRecord, signingComplete, signingLin
     {!bills.length ? <p data-testid="mgt180-bills-empty">{signingComplete ? mgt180Copy.noBills : <>{t("i_no_invoice_yet")}{signingLink ? <> <Link className="b4-lk" href={`${page(id)}#${MGT180_SIGNING_ANCHOR}`}>{esignCopy(L).title}</Link></> : null}</>}</p>
       : <ul className="b4-list">{mgt180BillOrder(bills).map(bill => {
         const owned = leaseEndStatus(bill, L), word = bill.status === "stopped" ? null : m[bill.status];
-        const amount = leaseEndAmount(bill) ?? (bill.status === "stopped" ? null : bill.totalMinor);
+        const amount = leaseEndAmount(bill) ?? (bill.status === "stopped" ? null : billShownMinor(bill)), received = leaseEndReceived(bill);
         const part = (bill.status === "overdue" || bill.status === "partial") && BigInt(bill.confirmedMinor) > BigInt(0) && BigInt(bill.remainingMinor) > BigInt(0);
         return <li id={`bill-${bill.month}`} key={bill.month} data-month={bill.month} data-status={bill.status}>
           <Link className="b4-lease b4-lease-bill" href={mgt180BillHref(bill, payRecord)}><span><b>{pay.monthWithYear.replace("{year}", bill.month.slice(0, 4)).replace("{month}", String(Number(bill.month.slice(5, 7))))}</b>
             <span className="b4-line">{owned ?? (word ? <span className={`b4-st ${managerStatusTone(word) ?? "mute"}`}>{word}</span> : null)}<LeaseEndChip bill={bill} locale={L} /></span>
-            {part ? <span className="b4-m b4-line num">{m.partialAmounts.replace("{paid}", moneyLabel(bill.confirmedMinor, bill.currency, L)).replace("{balance}", moneyLabel(bill.remainingMinor, bill.currency, L))}</span> : null}</span>
+            {part ? <span className="b4-m b4-line num">{m.partialAmounts.replace("{paid}", moneyLabel(bill.confirmedMinor, bill.currency, L)).replace("{balance}", moneyLabel(bill.remainingMinor, bill.currency, L))}</span> : null}
+            {received ? <span className="b4-m b4-line num" data-testid="money-received-amount">{m.paid} {moneyLabel(received, bill.currency, L)}</span> : null}</span>
             <b className="num">{amount === null ? "—" : moneyLabel(amount, bill.currency, L)}</b><Arrow d="M9 6l6 6-6 6" /></Link>
-          {!["paid", "reported", "stopped"].includes(bill.status) && noReminder?.months.includes(bill.month) ? leftOut.map(line => <p key={line.reason} className="b4-m" data-testid="bill-no-reminder" data-reason={line.reason}>
+          {!["paid", "settled", "reported", "stopped"].includes(bill.status) && noReminder?.months.includes(bill.month) ? leftOut.map(line => <p key={line.reason} className="b4-m" data-testid="bill-no-reminder" data-reason={line.reason}>
             {line.text}{line.fill ? <> <Link className="b4-lk" href={line.fill.href}>{line.fill.label}</Link></> : null}</p>) : null}
         </li>;
       })}</ul>}

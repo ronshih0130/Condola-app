@@ -7,7 +7,7 @@ import { leaseEndCopy } from "@/i18n/lanes/b124-lease-end";
 import { brandV3NavigationCopy } from "@/i18n/lanes/brand-v3";
 import { fill, mgt169Copy } from "@/i18n/lanes/brand-v3-mgt169";
 import { mgt226Copy } from "@/i18n/lanes/brand-v3-mgt226";
-import { moneyPageCopy, moneySummaryCopy } from "@/i18n/lanes/brand-v3-money";
+import { allMonthsBalance, moneyLeadSeparator, moneyPageCopy, moneySummaryCopy } from "@/i18n/lanes/brand-v3-money";
 import { ownStatusCopy } from "@/i18n/lanes/brand-v3-own-status";
 import { payConfirmCopy } from "@/i18n/lanes/brand-v3-pay-confirm";
 import { wideListCopy } from "@/i18n/lanes/brand-v3-wide-lists";
@@ -18,7 +18,7 @@ import { adjacentMoneyMonth, isMoneySummaryTab, moneyBillMatchesTab, moneyHref, 
 import { tabsFor } from "@/server/nav-v3";
 import { can } from "@/server/perms";
 import { displaySampleName } from "@/server/sandbox-data";
-import { billActionCell } from "../v3/m/money/action-cell";
+import { billActionCell, billShownMinor } from "../v3/m/money/action-cell";
 import { billName, LeaseEndHistory, stopLabel } from "../v3/m/money/lease-end";
 import type { MoneyPage } from "../v3/m/money/money";
 import { MoneyRejectReadResult } from "../v3/m/money/reject-feedback";
@@ -47,7 +47,7 @@ const Arrow = ({ d }: { d: string }) => <svg viewBox="0 0 24 24" width="18" heig
 const BACK = "m15 5-7 7 7 7", NEXT = "m9 5 7 7-7 7";
 
 /** Brand 4.0 money page (wave4 `r-*`): /m/rent and /m/payments, from the same reads as the 3.0 page. */
-export function StaffMoneyV4({ session, month, tab, bills, reports, error, cursor, notice, highlight, changes, leaseEnd, panel, emptyMonth, confirmed, rejectedToast = false, rejectedRetryHref, rejectedHistory, billHistory, proxyAudit, close, billLog }: StaffMoneyPropsV4) {
+export function StaffMoneyV4({ topups, session, month, tab, bills, reports, error, cursor, notice, highlight, changes, leaseEnd, panel, emptyMonth, confirmed, rejectedToast = false, rejectedRetryHref, rejectedHistory, billHistory, proxyAudit, close, billLog }: StaffMoneyPropsV4) {
   const locale = session.locale, t = makeT(locale), c = moneyPageCopy(locale), summary = moneySummaryCopy(locale), c169 = mgt169Copy(locale), c226 = mgt226Copy(locale), end = leaseEndCopy(locale);
   const ready = bills.state === "ready" ? bills : null, reported = reports.state === "ready" ? reports : null, zone = ready?.timezone ?? reported?.timezone ?? null, today = ready?.today ?? reported?.today;
   const money = (minor: string, currency: string) => moneyLabel(minor, currency, locale), href = (at: string, view: MoneyTab, from?: string) => moneyHref(at, view, from, close);
@@ -67,10 +67,10 @@ export function StaffMoneyV4({ session, month, tab, bills, reports, error, curso
   const nextCursor = (tab === "yours" ? reported : ready)?.nextCursor;
 
   const lead = [reported && reported.yourTurn > 0 ? translate(c, "pending", { count: reported.yourTurn }) : "", ...(ready ? ready.outstanding.currencies.filter(sum => BigInt(sum.amountMinor) > BigInt(0))
-    .map(sum => `${t("i_open_balance")} ${money(sum.amountMinor, sum.currency)}・${t("i_tenant_count", { count: sum.leaseCount })}`) : [])].filter(Boolean).join("・");
+    .map(sum => allMonthsBalance(locale, money(sum.amountMinor, sum.currency), sum.leaseCount)) : [])].filter(Boolean).join(moneyLeadSeparator(locale));
   // MGT-165: the whole month's overdue amount, and only in NT$ (the approved words have no other currency).
   const late = ready && summary && ready.counts.overdue > 0 && ready.overdue?.every(sum => sum.currency === "TWD")
-    ? summary.overdue.replace("{amount}", money(ready.overdue.reduce((sum, item) => sum + BigInt(item.amountMinor), BigInt(0)).toString(), "TWD")).replace("{count}", String(ready.counts.overdue)) : null;
+    ? translate(c, "month", { month: Number(month.slice(5)) }) + summary.overdue.replace("{amount}", money(ready.overdue.reduce((sum, item) => sum + BigInt(item.amountMinor), BigInt(0)).toString(), "TWD")).replace("{count}", String(ready.counts.overdue)) : null;
 
   const status = (bill: MoneyMonthBill): { text: string; tone: string } | null => {
     const view = leaseEnd ? moneyStopPresentation(bill.status, bill.leaseEnd).status : "keep";
@@ -112,20 +112,21 @@ export function StaffMoneyV4({ session, month, tab, bills, reports, error, curso
 
   const phoneRow = (bill: MoneyMonthBill) => {
     const items = forBill(bill), cell = billActionCell(bill, items.length > 0, !!reported, leaseEnd, !!billHistory?.links[bill.leaseId]);
-    const part = bill.status !== "stopped" && BigInt(bill.confirmedMinor) > BigInt(0) && BigInt(bill.remainingMinor) > BigInt(0);
+    const received = leaseEnd?.ui.received(bill), part = bill.status !== "stopped" && BigInt(bill.confirmedMinor) > BigInt(0) && BigInt(bill.remainingMinor) > BigInt(0);
     return <li key={bill.leaseId} id={`bill-${bill.leaseId}`} {...marked(bill)} data-testid="money-bill" data-status={bill.status}>
       <div><b>{displaySampleName(bill.place)}</b><span className="b4-m b4-line">{[who(bill.tenantName), translate(c, "dueDate", { date: listDate(bill.dueDate, bill.propertyToday) }), leaseEnd?.ui.subline(bill, locale)].filter(Boolean).join(comma)}</span>
         <span className="b4-line"><Status bill={bill} /></span>
         {part ? <span className="b4-m b4-line num" data-testid="money-partial-amounts">{translate(c, "partialAmounts", { paid: money(bill.confirmedMinor, bill.currency), balance: money(bill.remainingMinor, bill.currency) })}</span> : null}
+        {received ? <span className="b4-m b4-line num" data-testid="money-received-amount">{c.paid} {money(received, bill.currency)}</span> : null}
         <Lines of={lines(bill, items)} />{cell.narrowWaiting ? <span className="b4-m b4-line">{c.waiting}</span> : null}</div>
-      <div className="b4-due"><b className="num">{money(leaseEnd?.ui.amount(bill) ?? bill.totalMinor, bill.currency)}</b>
+      <div className="b4-due"><b className="num">{money(leaseEnd?.ui.amount(bill) ?? billShownMinor(bill), bill.currency)}</b>
         {items.length === 1 ? <Confirm report={items[0]} /> : null}<Acts bill={bill} one={false} />{cell.history ? billHistory?.links[bill.leaseId] : null}</div><Several items={items} /></li>;
   };
   const looseTitle = ({ report, other }: typeof loose[number]) => <><b>{other ? c.other : displaySampleName(report.place)}</b><span className="b4-m b4-line">{[other ? displaySampleName(report.place) : "", who(report.tenantName)].filter(Boolean).join(comma)}</span></>;
   const looseStatus = (report: MoneyMonthReport) => <><span className="b4-line"><span className="b4-st warn">{c.reported}</span></span><Lines of={[reportLine(report)]} /></>;
 
   const total = ready ? filteredMoneyTotal(ready.filteredTotals, tab) : null, wide = locale === "zh-TW" && !!ready?.filteredTotals;
-  const figure = (bill: MoneyMonthBill, minor: string) => <td className="r num">{bill.status === "stopped" ? "—" : money(minor, bill.currency)}</td>;
+  const figure = (bill: MoneyMonthBill, minor: string, stopped?: string) => <td className="r num">{bill.status !== "stopped" ? money(minor, bill.currency) : stopped ? money(stopped, bill.currency) : "—"}</td>;
   const table = wide ? <div className="v3-wide-only"><table className="b4-tb b4-money-tb" aria-label={brandV3NavigationCopy(locale).money} data-testid="money-wide">
     <thead><tr>{wideListCopy.money.map((label, n) => n === 5 || n === 7 ? null : <th key={label} scope="col" className={[1, 2, 3, 8].includes(n) ? "r" : undefined}>{label}</th>)}</tr></thead>
     <LinkedRows>{loose.map(line => <tr key={line.report.id} data-clickable={confirms ? "" : undefined}><td>{looseTitle(line)}</td>{[0, 1, 2].map(n => <td key={n} className="r">—</td>)}<td>—</td><td>{looseStatus(line.report)}</td><td className="r"><Confirm report={line.report} row /></td></tr>)}
@@ -133,7 +134,7 @@ export function StaffMoneyV4({ session, month, tab, bills, reports, error, curso
         const items = forBill(bill), cell = billActionCell(bill, items.length > 0, !!reported, leaseEnd, !!billHistory?.links[bill.leaseId]);
         return <tr key={bill.leaseId} id={`bill-${bill.leaseId}`} {...marked(bill)} data-clickable={items.length && confirms ? "" : undefined}>
           <td><b>{displaySampleName(bill.place)}</b><span className="b4-m b4-line">{[who(bill.tenantName), leaseEnd?.ui.subline(bill, locale)].filter(Boolean).join(comma)}</span></td>
-          {figure(bill, bill.totalMinor)}{figure(bill, bill.confirmedMinor)}{figure(bill, bill.remainingMinor)}<td className="num">{listDate(bill.dueDate, bill.propertyToday)}</td>
+          {figure(bill, bill.totalMinor)}{figure(bill, bill.confirmedMinor, leaseEnd?.ui.received(bill))}{figure(bill, bill.remainingMinor)}<td className="num">{listDate(bill.dueDate, bill.propertyToday)}</td>
           {items.length > 1 ? <td colSpan={2}><Status bill={bill} /><Several items={items} row /><Lines of={lines(bill, items)} /></td> : <><td><Status bill={bill} /><Lines of={lines(bill, items)} /></td>
           <td className="r">{cell.wide === "report" ? <div className="b4-due">{items.map(report => <Confirm key={report.id} report={report} row />)}</div> : cell.wide === "lease" ? <Acts bill={bill} one /> : cell.wide === "waiting" ? <span className="b4-m">{c.waiting}</span> : cell.wide === "history" ? billHistory?.links[bill.leaseId] : "—"}</td></>}</tr>;
       })}</LinkedRows>
@@ -156,7 +157,7 @@ export function StaffMoneyV4({ session, month, tab, bills, reports, error, curso
       {confirmed ? <div className="b4-confirmed">{confirmed}</div> : null}
       {error ? <div className="b4-note danger" role="alert"><p>{errorText(t, error)}</p>{error === "errors.firstBillCustodianMissing" || error === "errors.firstBillDepositReversalRefused" ? null : <Link className="b4-lk" href={first}>{c169.retry}</Link>}</div> : null}
       <header><h1 className="b4-h1">{ready ? translate(c, "headline", { month: Number(month.slice(5)), total: ready.counts.all, paid: ready.counts.paid }) : brandV3NavigationCopy(locale).money}</h1>
-        {lead ? <p className="b4-m num" data-testid="money-supporting">{lead}</p> : null}{late ? <p className="b4-st danger num" data-testid="money-late">{late}</p> : null}</header>
+        {lead ? <p className="b4-m num" data-testid="money-supporting">{lead}</p> : null}{late ? <p className="b4-st danger num" data-testid="money-late">{late}</p> : null}{topups}</header>
     </div>
     {close && can(session, "month.close") ? <Link className="b4-lk" href={`/m/close?month=${close}`} data-testid="money-to-close">{c.toClose}</Link> : null}
     <MoneyRejectReadResult locale={locale} rejectedToast={rejectedToast} retryHref={retryHref} />

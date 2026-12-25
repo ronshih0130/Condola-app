@@ -1,7 +1,7 @@
 import type { Locale } from "../index";
 // R2-PROP, MGT-82, MGT-127-AC4 and Round 2 chosen strings.
 // list: B-057 S1 slim 物件 list (daily-ops prop-list row rule 「出租 {occupied}／{rooms}」; MGT-112-AC6 search words;
-// Round 10 batch 4 Q56 招租中 (the existing `vacant`) and Q57 header: 「新增物件」 solid, 「匯入」「匯出」「封存」 text).
+// MGT-231-AC2 待出租 (`vacant`; until 2026-12-24 Round 10 batch 4 Q56 招租中) and Q57 header: 「新增物件」 solid, 「匯入」「匯出」「封存」 text).
 const copy = {
   "zh-TW": {
     title:"物件",lead:"{name}：{n} 間房，還有 {k} 件待補。",leadPartial:"{name}：{n} 間房。",
@@ -9,7 +9,7 @@ const copy = {
     invite:"邀請",settings:"物件設定",money:"金流設定",fees:"固定月費",advanced:"進階設定",address:"地址與樓層",
     override:"覆寫部分設定",inherit:"全部恢復沿用屋主",bulkInvite:"一次邀請全部房間",
     permission:"請管理者完成設定。",failed:"資料載入失敗",retry:"再試一次",loading:"載入中",
-    whole:"整戶",unspecified:"未設定",vacant:"招租中",draft:"租約草稿",pending_signature:"待簽約",active:"出租中",
+    whole:"整戶",unspecified:"未設定",vacant:"待出租",draft:"租約草稿",pending_signature:"待簽約",active:"出租中",
     suite:"套房",shared_bath:"雅房",studio:"獨立套房",other:"其他",whole_home:"整戶",
     done:"皆已處理完成",details:"檢視各項完成狀態",unknown:"待確認",complete:"已完成",
     incomplete:"部分待補狀態尚待確認，待補總數暫不顯示。",

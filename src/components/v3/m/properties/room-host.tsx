@@ -8,11 +8,12 @@ import { dailyOpsPanelEnabledForOrg } from "../../../../server/b057-daily-ops-fl
 import { can, noPermHref } from "../../../../server/perms";
 import { FlowError, logServerError } from "../../../../server/errors";
 import { archiveScope } from "../../../../server/record-archive";
-import { mgt178CanEdit, readMgt178Lease, readMgt178Space, type Mgt178Space } from "../../../../server/mgt178-room";
+import { mgt178CanEdit, readMgt178Leases, readMgt178Space, type Mgt178Space } from "../../../../server/mgt178-room";
 import type { Session } from "../../../../server/types";
 import { pageBrandV4 } from "../../../../server/brand-v4";
 import { AuditHistory } from "../../../audit-log";
 import { ArchiveEntryV3 } from "../archive/controls";
+import { readNextTenant } from "../../../../server/next-tenant";
 import { readPropertyOverview } from "./overview-data";
 import { propertyUrgency } from "./overview-rules";
 import { Mgt178RoomError, Mgt178RoomLoading, Mgt178RoomView, mgt178Href, mgt178Today, type Mgt178Model, type Mgt178Query } from "./room-page";
@@ -71,16 +72,21 @@ export async function readMgt178Model(live: Session, space: Mgt178Space): Promis
   // Undefined until R41 (#549) lands when room_invite_v1 is OFF; the page then shows no row, and after R41 the row
   // carries the B-040 invite link for managers instead of the room invite.
   const rows = await readMgt172RoomRows(live, own, detail, true);
-  const overview = await readPropertyOverview(live, own, rows, false);
-  const urgency = propertyUrgency(own.rows, rows, overview.urgencyFacts, 0);
-  const leaseId = rows?.rows[0]?.leaseId ?? own.rows[0]?.leaseId ?? null;
-  const lease = leaseId ? await readMgt178Lease(live, leaseId) : null;
+  // What the former tenant still owes stands on their own line here (MGT-231), not in the urgent line and not in the row. A payment they reported waits
+  // for staff, so it is the thing to do here too, with the same words and link.
+  const asked = rows && { ...rows, rows: rows.rows.map(row => row.owed && !row.owed.reported ? { ...row, owed: undefined } : row) };
+  const overview = await readPropertyOverview(live, own, asked, false);
+  const urgency = propertyUrgency(own.rows, asked, overview.urgencyFacts, 0);
+  const money = rows ? rows.money : mgt172MoneyAllowed(live);
+  const { lease, next: nextLease, former, earlier } = await readMgt178Leases(live, space, rows?.rows[0]?.leaseId ?? own.rows[0]?.leaseId ?? null, money);
   const units = new Set([...data.rows.map(row => row.unitId), ...detail.byRoomUnits.map(unit => unit.id)]).size;
   // The property page's rule: never link a denied lane; the room's own repairs only when it has any.
   const repairsAllowed = !noPermHref("/m/tickets", live) && (can(live, "tickets.update") || !await dailyOpsPanelEnabledForOrg(live.orgId));
   const repairs = repairsAllowed ? await spaceRepairs(live, kind === "room" ? { roomId: id } : { unitId: id }, true).catch(() => []) : [];
   const repairsHref = repairs.length ? `/m/tickets?property=${encodeURIComponent(space.propertyId)}&${kind === "room" ? "room" : "unit"}=${encodeURIComponent(id)}` : undefined;
-  return { space, rows, lease, urgency, units, today: mgt178Today(), money: rows ? rows.money : mgt172MoneyAllowed(live),
+  // The rest of the page doesn't wait on it: a failed read shows no invitation, never another state.
+  const next = lease ? await readNextTenant(live, id).catch(error => { logServerError("next_tenant", error); return null; }) : null;
+  return { space, rows, ...(next ? { next } : {}), lease, ...(nextLease ? { nextLease } : {}), ...(former ? { former } : {}), ...(earlier ? { earlier } : {}), ...(own.rows[0]?.tenantLeft ? { tenantLeft: true as const } : {}), urgency, units, today: mgt178Today(), money,
     editable: mgt178CanEdit(live), repairsHref };
 }
 

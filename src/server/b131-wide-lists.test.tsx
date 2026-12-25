@@ -46,9 +46,12 @@ test("MGT-166-AC3: 45-row filtered totals survive a one-row rendered page; all i
   assert.match(html,/合計（45 筆）/); assert.match(html,/NT\$540,000/); assert.match(html,/NT\$450,000/);
   assert.equal(filteredMoneyTotal(undefined,"all"),null);
   assert.equal(filteredMoneyTotal([{...totals[0],currency:"USD"}],"all"),null);
-  for(const sql of [BILLS_SUMMARY_SQL_FOR_TEST,B124_BILLS_SUMMARY_SQL_FOR_TEST]) {
+  // Spec-Change: MGT-157-AC15 (stories.md, 2026-12-24). With ended leases the totals add up every row but the ones with nothing received.
+  for(const [sql,rows] of [[BILLS_SUMMARY_SQL_FOR_TEST,"selected_bills"],[B124_BILLS_SUMMARY_SQL_FOR_TEST,"b124_counted"]]) {
     assert.match(sql,/sum\(remaining\)::text AS "remainingMinor"/);
-    assert.match(sql,/FROM selected_bills GROUP BY filter_status, currency/);
+    // MGT-157-AC9: the counts leave out the months settled from the deposit without any payment; the last row of the table adds up every row it shows.
+    assert.ok(sql.includes(`counted_bills AS (\n  SELECT * FROM ${rows} WHERE filter_status <> 'settled'\n)`));
+    assert.ok(sql.includes(`FROM ${rows} GROUP BY filter_status, currency`));
     assert.doesNotMatch(sql,/\$[4567]/);
   }
 });

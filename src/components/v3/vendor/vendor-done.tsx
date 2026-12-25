@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { Locale } from "../../../i18n";
 import { vendorCaseCopy } from "../../../i18n/lanes/brand-v3-vendor-case";
 import { completionHeldText, vendorCloseCopy } from "../../../i18n/lanes/brand-v3-vendor-close";
@@ -101,12 +101,14 @@ function tabStore(): DraftStore | null {
 type DoneFormProps = {
   locale: Locale; token: string; company: string; photos: DonePhoto[];
   messages: { size: string; type: string; heic: string; limit: string };
+  /** 4.0: the way back to the job, and the note before the optional photos. */
+  back?: ReactNode;
 };
 /** Keyed by token: another case is always a fresh form (note, saver and draft), never the previous case's state. */
 export function VendorDoneForm(props: DoneFormProps) {
   return <DoneForm key={props.token} {...props} />;
 }
-function DoneForm({ locale, token, company, photos, messages }: DoneFormProps) {
+function DoneForm({ locale, token, company, photos, messages, back }: DoneFormProps) {
   const copy = vendorCloseCopy(locale), caseCopy = vendorCaseCopy(locale);
   const id = useId();
   const path = `/v/${encodeURIComponent(token)}`;
@@ -129,10 +131,22 @@ function DoneForm({ locale, token, company, photos, messages }: DoneFormProps) {
     if (outcome === "estimate") held.current = true;
     setState(outcome === "saved" || outcome === "closed" || outcome === "busy" ? "idle" : outcome === "estimate" ? "estimate" : "failed");
   }
+  // R8 RV-DONE-OPT: before photos remain optional. The close condition still depends only on admission and at least one existing after photo.
+  const before = <>
+      <p className="v-case-field">{copy.beforeOptional}</p>
+      <VendorCasePhotoUpload token={token} phase="before" tone="secondary" label={caseCopy.uploadBefore}
+        messages={{ ...messages, saveError: caseCopy.saveError, retry: caseCopy.retry, over: caseCopy.photosOver.replace("{company}", company) }} />
+  </>;
+  const noteField = <>
+      <label className="v-case-field" htmlFor={`${id}-note`}>{copy.note}</label>
+      <textarea id={`${id}-note`} className="v-case-input v-done-note" name="note" maxLength={500} rows={3} value={note}
+        onChange={event => { edited.current = true; setNote(event.target.value); draft.save(event.target.value); if (state === "failed" || state === "estimate") setState("idle"); }} />
+  </>;
   return <>
     <CaseStyles />
     {/* eslint-disable-next-line @next/next/no-css-tags -- bearer-org ON-only stylesheet, scoped like vendor-case.css */}
     <link rel="stylesheet" href="/brand/v3/vendor-close.css" />
+    {back}
     <div className="v-token-lead"><h1>{copy.doneTitle}</h1></div>
     <form className="v-token-card v-case-card v-case-form v-done" aria-labelledby={`${id}-photos`} data-testid="vendor-done"
       onSubmit={event => { event.preventDefault(); void submit(); }}>
@@ -149,14 +163,7 @@ function DoneForm({ locale, token, company, photos, messages }: DoneFormProps) {
       </ul> : null}
       <VendorCasePhotoUpload token={token} phase="after" tone="secondary" label={caseCopy.uploadAfter}
         messages={{ ...messages, saveError: caseCopy.saveError, retry: caseCopy.retry, over: caseCopy.photosOver.replace("{company}", company) }} />
-      {/* R8 RV-DONE-OPT: before photos remain optional. The close condition
-          still depends only on admission and at least one existing after photo. */}
-      <p className="v-case-field">{copy.beforeOptional}</p>
-      <VendorCasePhotoUpload token={token} phase="before" tone="secondary" label={caseCopy.uploadBefore}
-        messages={{ ...messages, saveError: caseCopy.saveError, retry: caseCopy.retry, over: caseCopy.photosOver.replace("{company}", company) }} />
-      <label className="v-case-field" htmlFor={`${id}-note`}>{copy.note}</label>
-      <textarea id={`${id}-note`} className="v-case-input v-done-note" name="note" maxLength={500} rows={3} value={note}
-        onChange={event => { edited.current = true; setNote(event.target.value); draft.save(event.target.value); if (state === "failed" || state === "estimate") setState("idle"); }} />
+      {back ? <>{noteField}<div className="v-done-before">{before}</div></> : <>{before}{noteField}</>}
       <p className="v-case-help">{copy.closeLine.replace("{company}", company)}</p>
       {state === "estimate" ? <div className="v-case-error" role="alert"><p>{completionHeldText(locale, company)}</p></div> : null}
       {state === "failed" ? <div className="v-case-error" role="alert">

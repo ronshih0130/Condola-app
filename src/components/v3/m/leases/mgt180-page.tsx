@@ -9,6 +9,8 @@ import { randomUUID } from "node:crypto";
 import { brandV3EnabledForOrg } from "../../../../server/brand-v3";
 import { readMgt180Bills, readMgt180Lease, type Mgt180Bills, type Mgt180Lease, type Mgt180LeaseRead, type Mgt180Tenant } from "../../../../server/mgt180-lease-page";
 import { can } from "../../../../server/perms";
+import { taipeiToday } from "../../../../server/money";
+import { actionCollectSettledRent } from "../../../../server/expense-correction-action";
 import { FlowError, logServerError } from "../../../../server/errors";
 import type { Session } from "../../../../server/types";
 import { displaySampleName } from "../../../../server/sandbox-data";
@@ -264,9 +266,10 @@ async function Settlement({ viewer, id, lease, tenant }: { viewer: Session; id: 
   if (initial.state === "off" || initial.state === "invalid") notFound();
   if (initial.state === "forbidden") redirect("/m/noperm?need=pay.record");
   // eslint-disable-next-line @next/next/no-css-tags
-  return <><link rel="stylesheet" href="/brand/v3/settlement-r3mo.css" />
+  return <><link rel="stylesheet" href="/brand/v3/settlement-r3mo.css" /><link rel="stylesheet" href="/brand/v3/taipower.css" /><link rel="stylesheet" href="/brand/v3/esign.css" />
     <SettlementEditor leaseId={id} address={displaySampleName(`${lease.propertyName} ${lease.unitLabel}${lease.roomLabel ? ` ${lease.roomLabel}` : ""}`)}
-      tenant={tenant} owner={lease.owners[0] ? displaySampleName(lease.owners[0]) : null} initial={initial} /></>;
+      tenant={tenant} owner={lease.owners[0] ? displaySampleName(lease.owners[0]) : null} initial={initial}
+      collect={can(viewer, "stmt.generate") ? { today: taipeiToday(), action: actionCollectSettledRent } : undefined} /></>;
 }
 
 /** 「更多 › 看紀錄」 (MGT-136-AC1/AC3): this lease's history from the B-076 reader, P-ADM and P-MGR only. */
@@ -366,11 +369,11 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
               rentFrequency: lease.rentFrequency, depositMinor: lease.depositMinor }}
             depositMonths={lease.depositMonths ?? ""} depositReason={lease.depositReason ?? ""} billingEnabled={billing}
             startDate={lease.startDate ?? ""} endDate={lease.endDate ?? ""} currency={lease.currency} updatedAt={editing.version} />
-        : lease.moveOut?.form ? <MoveOutForm key={lease.moveOut.form.version} leaseId={id} facts={lease.moveOut.form} idempotencyKey={randomUUID()} action={actionSaveMoveOutDate} />
+        : lease.moveOut?.form ? <MoveOutForm key={lease.moveOut.form.version} leaseId={id} facts={lease.moveOut.form} settlementOn={settlementTab} idempotencyKey={randomUUID()} action={actionSaveMoveOutDate} />
         : query.saved === "moveout" && lease.moveOut?.act && lease.movedOutOn ? <LeaseTermsSaved text={mgt202.saved} />
         : query.saved === "moveout-removed" && lease.moveOut?.act && !lease.movedOutOn ? <LeaseTermsSaved text={mgt202.removed} />
         : query.edit === "terms" && lease.correction ? lease.correction.facts.blocked ? <ImportedLeaseTermsBlocked blocked={lease.correction.facts.blocked} />
-          : <ImportedLeaseTermsForm key={lease.correction.facts.version} leaseId={id} form={lease.correction} settlementOn={settlementTab}
+          : <ImportedLeaseTermsForm key={lease.correction.facts.version} leaseId={id} form={lease.correction} moveOutOn={lease.moveOut?.act === true}
               changedMeanwhile={query.changed !== undefined} idempotencyKey={randomUUID()} action={actionCorrectImportedLease} />
         : query.saved === "terms" && lease.correction ? <LeaseTermsSaved text={t("i_saved")} />
         : query.saved === "rent" && leasesEdit ? <LeaseTermsSaved /> : undefined;
