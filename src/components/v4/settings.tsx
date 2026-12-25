@@ -51,7 +51,7 @@ export function leaseAccountsV4(payee: PayeeV4, search = "") {
 /** 「物件 · 房間 · 2026-01-01」, as the read gives it: the home, and the day the lease starts. */
 function leaseName(label: string | undefined, locale: Locale) {
   const parts = (label ?? "").split(" · "), day = /^\d{4}-\d{2}-\d{2}$/.test(parts.at(-1) ?? "") ? parts.pop()! : null;
-  return { home: parts.join(" ") || payeeStrings(locale).lease, from: day ? brandV4SettingsCopy(locale).from.replace("{d}", day.replaceAll("-", "/")) : "" };
+  return { home: parts.join(" ") || payeeStrings(locale).lease, from: day ? brandV4SettingsCopy(locale).from.replace("{d}", day.split("-").map(Number).join("/")) : "" };
 }
 
 export function SettingsLoadingV4({ locale }: { locale: Locale }) {
@@ -68,7 +68,7 @@ export function SettingsV4({ locale, data, query, more, plan, notice, trial }: {
   if (known && query.leases === "1") return <LeasesV4 locale={locale} payee={known} query={query} />;
   const accounts = known?.accounts ?? [], leases = known?.leases.length ? leaseAccountsV4(known) : null, reached = !!(mail?.contactEmail || mail?.contactPhone);
   // The server refuses an Email it can't use and comes back with the reason: that opens the form again.
-  const badEmail = query.error === "errors.email", open = badEmail ? "contact" : query.open;
+  const named = view.state === "ready" && Boolean(view.company.name || view.company.taxId), badEmail = query.error === "errors.email", open = badEmail ? "contact" : query.open;
   const editing = open?.startsWith("bank-") ? accounts.find(account => `bank-${account.id}` === open) : undefined;
   const bankName = (account: PayeeAccount) => account.bank_code ? c.bank.replace("{bank}", () => account.bank_name ?? "").replace("{code}", () => account.bank_code!) : account.bank_name;
   const docName = (row: PartnerHistoryRow) => row.doc_type === "partner_agreement" ? (locale === "zh-TW" ? "合作夥伴合約" : "Partner Agreement") : p.privacy;
@@ -98,13 +98,13 @@ export function SettingsV4({ locale, data, query, more, plan, notice, trial }: {
     </div><div>
       {view.state === "forbidden" ? null : <section aria-labelledby="set-view"><Head id="set-view" title={v.title} />
         {view.state === "ready" ? <><p className="b4-m">{v.description}</p><OwnerViewV4 locale={locale} privacy={view.privacy} /></> : <Failed locale={locale} />}</section>}
-      <section aria-labelledby="set-company"><Head id="set-company" title={c.company} />
-        <dl className="b4-facts">{view.state === "ready" && view.company.name ? <div><dt>{c.name}</dt><dd>{view.company.name}</dd></div> : null}
-          {view.state === "ready" && view.company.taxId ? <div><dt>{c.taxId}</dt><dd className="num">{view.company.taxId}</dd></div> : null}</dl>
+      {named || plan || more.platform ? <section aria-labelledby="set-company"><Head id="set-company" title={c.company} />
+        {named ? <dl className="b4-facts">{view.state === "ready" && view.company.name ? <div><dt>{c.name}</dt><dd>{view.company.name}</dd></div> : null}
+          {view.state === "ready" && view.company.taxId ? <div><dt>{c.taxId}</dt><dd className="num">{view.company.taxId}</dd></div> : null}</dl> : null}
         {plan}{more.platform ? <p><Link className="b4-lk" href="/m/admin">{t("i_admin_title")}</Link></p> : null}
-      </section>
+      </section> : null}
       <ul className="b4-list b4-set-more">
-        {consents === "failed" ? <li><Failed locale={locale} /></li> : consents.length ? <Row href={at({ open: "consent" })} title={p.history} testid="settings-consent"
+        {consents === "failed" ? <li><div><b>{p.history}</b><Failed locale={locale} /></div></li> : consents.length ? <Row href={at({ open: "consent" })} title={p.history} testid="settings-consent"
           sub={[docName(consents[0]), when(consents[0].consented_at), consents[0].consenter].join(c.comma)} /> : null}
         {more.retention ? <Row href={at({ open: "keep" })} title={t("idv_ret_h")} testid="settings-keep" /> : null}
         <Row href={at({ open: "law" })} title={c.law} testid="settings-law" />

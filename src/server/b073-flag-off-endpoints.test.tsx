@@ -3289,6 +3289,7 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
  const {makeT}=await import("../i18n");
  const format=await import("./format");
  const money=await import("./money");
+ const billPeriod=await import("../lib/bill-period");
  const utilityPost=await import("./utility-post");
  const zh=j32Copy("zh-TW"),asToday="電費已記入租客本期帳單";
  // MGT-170-AC8: a part names its amount; after registering, the sentence follows where the electricity goes (null: complete bills are off).
@@ -3310,7 +3311,7 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
    "@/i18n/lanes/brand-v3-taipower":{taipowerCopy:()=>({})},"@/i18n/lanes/brand-v3-expense-correct-staff":{expenseCorrectStaffCopy:()=>({})},"@/server/statement-corrections":{},"@/server/expense-correction-view":{},"@/server/taipower-bill":{taipowerView:async()=>null},"@/server/taipower-action":{actionRecordTaipowerBill:noop},
    // 3.0 only too: the last registered reading.
    "@/server/brand-v3":{brandV3ReadForOrg:async()=>false},
-   "@/components/v3/m/utilities/electricity-fields":{ElectricityFields:noop},"@/i18n/lanes/brand-v3-electricity-again":{againCopy:()=>({})},"@/server/utility-correction":{registeredMonth:async()=>null,electricityReview:async()=>null},
+   "@/components/v3/m/utilities/electricity-fields":{ElectricityFields:noop},"@/i18n/lanes/brand-v3-electricity-again":{againCopy:()=>({})},"@/server/utility-correction":{openElectricity:async()=>null,typedElectricity:async()=>null,electricityReview:async()=>null},"@/server/utility-taken-days":{takenDays:async()=>null},"@/i18n/lanes/brand-v3-bill-days":{billDaysCopy:()=>({})},"@/lib/bill-period":billPeriod,
    "@/components/v3/m/utilities/reading-refusal":{ReadingRefusal:noop,readingRefusal:()=>false},
    "@/i18n/lanes/brand-v3-reading":{readingCopy:()=>({})},"@/server/utility-last-reading":{readingView:async()=>null},
    "@/server/utility-posting":{listUtilityBoard:async()=>({spaces:[],runs:status==="approved"?[{...detail.run,property_name:"Synthetic board"}]:[],page:1,runPage:1,hasMore:false,runHasMore:false}),utilityRunDetail:async()=>detail,registeredElectricityGoesTo:async()=>goesTo},

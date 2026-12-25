@@ -42,3 +42,30 @@ test("a panel that may not close comes back after a second Esc; one that may clo
   assert.equal(await retry.isVisible(), true, "no answer yet: the form with 再試一次 stays");
   await retry.click(); await page.waitForTimeout(200); assert.equal(sent.length, 2); assert.equal(sent[0], sent[1], "the same request again, not a second one");
 });
+
+// After 產生新版本 the page is read again, as Next does it: a transition whose new state is a promise. Until then the form still counts as busy, but its panel has closed itself.
+const correcting = `
+  import React, { startTransition, Suspense, use, useState } from "react"; import { createRoot } from "react-dom/client"; import { StaffReportCorrectV4 } from "./src/components/v4/staff-report-correct";
+  function App() { const [state, set] = useState(0); if (typeof state === "object") use(state);
+    window.refreshed = () => startTransition(() => set(new Promise(done => { window.read = () => done(1); })));
+    return <StaffReportCorrectV4 statementId="00000000-0000-4000-8000-000000000009" next={3} locale="zh-TW" />; }
+  createRoot(document.getElementById("root")).render(<Suspense fallback={null}><App /></Suspense>);
+`;
+
+test("產生新版本: the panel stays while the version is being saved, and stays closed once it is saved, however long the page takes to be read again", { timeout: 180_000 }, async t => {
+  if (!await mountedBrowserAvailable()) return t.skip("No local Chromium or Chrome");
+  const js = (await build({ stdin: { contents: correcting, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"production"' }, alias: { "@": `${process.cwd()}/src` },
+    plugins: [{ name: "server", setup(b) { b.onResolve({ filter: /owner-net-ledger-actions$|^next\/navigation$/ }, args => ({ path: args.path, namespace: "stub" }));
+      b.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ loader: "js", contents: args.path === "next/navigation" ? "const router = { refresh() { window.refreshed(); } }; export const useRouter = () => router;"
+        : 'export const recordStatementVersionAction = () => new Promise(done => { window.saved = () => done({ state: "recorded" }); }); export const recordReportDeliveryAction = async () => ({ state: "recorded" });' })); } }] })).outputFiles[0].text;
+  const browser = await launchMountedBrowser(); t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } }), open = () => page.locator("dialog[open]").count();
+  await page.route("**/*", route => route.fulfill({ contentType: "text/html", body: '<!doctype html><html lang="zh-TW"><body><div id="root"></div></body></html>' }));
+  await page.goto("http://127.0.0.1/m/statements/one"); await page.addScriptTag({ content: js });
+  await page.getByTestId("report-correct-open").click(); await page.getByRole("textbox").fill("電費記錯對象"); await page.getByTestId("report-correct-form").locator("[type=submit]").click();
+  await page.waitForFunction("window.saved"); for (let n = 0; n < 3; n++) { await page.keyboard.press("Escape"); await page.waitForTimeout(60); }
+  assert.equal(await open(), 1, "while it is being saved");
+  await page.evaluate("window.saved()"); await page.waitForFunction("window.read"); await page.waitForTimeout(300); assert.equal(await open(), 0, "saved: closed while the page is read again");
+  await page.evaluate("window.read()"); await page.waitForTimeout(300); assert.equal(await open(), 0, "and afterwards");
+  await page.getByTestId("report-correct-open").click(); assert.equal(await open(), 1); await page.locator("dialog .b4-x").click(); assert.equal(await open(), 0, "by hand it opens and closes");
+});

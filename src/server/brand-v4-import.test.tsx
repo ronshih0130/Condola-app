@@ -6,21 +6,21 @@ import { launchMountedBrowser } from "@/server/mounted-browser";
 import { templateHeaders } from "@/server/owner-import";
 
 // 匯入 in the 4.0 look, in a local headless browser: the wizard's own rules, only drawn differently. Only /api/import is answered here.
-const source = `
+const source = (look: string) => `
   import React from "react";
   import { createRoot } from "react-dom/client";
   import { LocaleProvider } from "./src/components/locale";
   import { ImportWizard } from "./src/components/import-wizard";
-  createRoot(document.getElementById("root")).render(<LocaleProvider locale="zh-TW"><ImportWizard bills brandV3 look="v4" /></LocaleProvider>);
+  createRoot(document.getElementById("root")).render(<LocaleProvider locale="zh-TW"><ImportWizard bills brandV3 ${look} /></LocaleProvider>);
 `;
 type Sent = { mode: string; rows: { line: number; ownerName: string }[]; sameOwners: { file: string[] } };
 
-async function mounted(t: TestContext, answer: (body: Sent) => { json?: object; status?: number; body?: string }) {
+async function mounted(t: TestContext, answer: (body: Sent) => { json?: object; status?: number; body?: string }, look = 'look="v4"') {
   const { build } = await import("esbuild");
   const { chromium, expect } = await import("@playwright/test");
   if (!existsSync(chromium.executablePath()) && !existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")) { t.skip("No local Chromium or Chrome"); return null; }
   const bundle = await build({
-    stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" },
+    stdin: { contents: source(look), resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' }, alias: { "@": `${process.cwd()}/src` },
     plugins: [{ name: "stubs", setup(b) {
       b.onResolve({ filter: /^next\/link$|components\/link$/ }, () => ({ path: "link", namespace: "stub" }));
@@ -119,6 +119,34 @@ test("Brand 4.0 匯入：屋主是不是同一個人要先回答；存檔失敗�
   assert.deepEqual(sent.at(-1)!.sameOwners.file, ["合成屋主"]);
 });
 
+// What 3.0 says about a file, 4.0 says too: the same sentences in the same order, before the import and after it.
+test("Brand 4.0 匯入：同一個檔案，現在的頁面有哪些提醒，新頁面就有哪些；會放到別的物件的那一列也寫出來", { timeout: 180000 }, async t => {
+  const extra = [...headers, "期初欠款", "停車位"], lease = (n: number, over: Record<string, string>) => [...line(n, { "租客姓名": `合成租客${n}`, "租客電話": `090000000${n}`, "租客 Email": `t${n}@example.com`, "到期日": "2099-12-31", "繳租日": "5", ...over }), n === 1 ? "3000" : "", "B1"];
+  const file = csv([lease(1, { "起租日": "2020-01-01", "押金": "40000" }), lease(2, { "起租日": "2099-01-01", "押金": "" }), lease(3, { "起租日": "2098-03-15", "押金": "0" })], extra);
+  const elsewhere = { line: 3, severity: "warn", key: "im_w_other_property", vars: { a: "合成大樓", b: "合成物件2" } }, told: Record<string, string[][]> = {};
+  for (const look of ["", 'look="v4"']) {
+    const opened = await mounted(t, body => body.mode === "preview" ? { json: { issues: [elsewhere] } } : saved(body.rows.length), look);
+    if (!opened) return;
+    const { page, expect } = opened, notes = () => page.locator(look ? ".b4-imp-notes .b4-note" : "p.alert[data-testid^=import-]").allTextContents();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.getByTestId("import-to-upload").click(); await page.getByTestId("import-file").setInputFiles(file);
+    await expect(page.getByTestId("import-run")).toBeEnabled();
+    const before = await notes(), rows = await page.getByTestId("import-preview-table").textContent();
+    assert.match(rows!, /租多啦沒有名稱為「合成物件2」的物件。這個地址的這一戶登記在「合成大樓」，匯入後，租約會放在「合成大樓」。/, look || "3.0");
+    if (look) { await page.setViewportSize({ width: 390, height: 844 }); await expect(page.getByTestId("import-card-row").filter({ has: page.getByTestId("import-row-notice") })).toHaveCount(1); await expect(page.locator('[data-testid=import-card-row][data-line="3"]')).toContainText("租約會放在「合成大樓」"); }
+    await page.getByTestId("import-run").click(); await expect(page.getByTestId(look ? "import-done" : "import-result")).toBeVisible();
+    told[look || "3.0"] = [before, await notes()];
+  }
+  const [now, next] = [told["3.0"], told['look="v4"']];
+  assert.equal(now[0].length, 5, now[0].join("\n")); assert.match(now[0].join("\n"), /2 份租約的押金是空白或 0（檔案第 3、4 列）/);
+  assert.deepEqual(next[0], now[0], "before the import"); assert.deepEqual(next[1], now[1], "after it"); assert.doesNotMatch(next[1].join("\n"), /押金是空白或 0/);
+});
+test("Brand 4.0 匯入：現在頁面的每一種提醒，在新頁面都有同一個編號", () => {
+  const wizard = readFileSync("src/components/import-wizard.tsx", "utf8"), at = wizard.indexOf("  return (\n    <div data-testid=\"import-wizard\">"), old = wizard.slice(at), next = wizard.slice(wizard.indexOf("  if (look) {"), at) + readFileSync("src/components/v4/import.tsx", "utf8");
+  const ids = [...new Set([...old.matchAll(/<p className="alert[^"]*"[^>]*data-testid="([^"]+)"/g)].map(m => m[1]))]; assert.ok(ids.length >= 5, ids.join(", "));
+  // 「沒有可以匯入的資料」 is the heading in 4.0.
+  assert.deepEqual(ids.filter(name => name !== "import-nothing" && !next.includes(`"${name}"`)), []);
+});
 test("Brand 4.0 匯入：開關關閉、權限不足、地區設定讀不到或用表格版匯入時，頁面和現在相同", () => {
   const page = readFileSync("src/app/m/import/page.tsx", "utf8");
   assert.ok(page.indexOf("pageBrandV4(session.orgId)") > page.indexOf('data-testid="forbidden"'));
