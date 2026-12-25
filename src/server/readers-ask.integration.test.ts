@@ -119,8 +119,10 @@ test("the repairs page still reads for every staff role, its lease list included
 });
 
 test("the 2.0 menu counts waiting payments for the roles that record payments, and open repairs for everybody", async () => {
+  await query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by)
+    SELECT $1,$2,$3,c.id,'TWD',100,'2026-11-01','bank_transfer','submitted','tenant_portal',c.user_id FROM contacts c WHERE c.org_id=$1 AND c.user_id=$4`, [ORG_ID, ids.property, ids.lease, USERS.tenant2]);
   const waiting = Number((await query<{ n: string }>("SELECT count(*)::text AS n FROM payments WHERE org_id=$1 AND status='submitted'", [ORG_ID])).rows[0].n);
-  assert.ok(waiting > 0, "a payment waits");
+  assert.equal(waiting, 1, "a payment waits");
   for (const role of ROLES) {
     const { firm, badge } = await readers.loadManagerChrome(as(role));
     assert.ok(firm.name.length > 0, `${role}: the company's name`);
