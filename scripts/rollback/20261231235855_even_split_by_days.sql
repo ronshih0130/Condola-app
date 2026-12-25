@@ -9,17 +9,46 @@ DO $undo$
 DECLARE fn regprocedure := 'app.j32_postlease_rows(uuid,uuid,uuid,integer,integer)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> '1d0096cee0b0cc71700c5daf944e4d7f' THEN RAISE EXCEPTION 'even split by days: app.j32_postlease_rows differs from the reviewed text'; END IF;
+  IF md5(body) <> '4b3507c92fc5bded2d9fd34aa3d8e54d' THEN RAISE EXCEPTION 'even split by days: app.j32_postlease_rows differs from the reviewed text'; END IF;
   amended := body;
   amended := replace(amended, $old$  'byDays',g.calculation ? 'days','unsignedNext',app.j32_even_unsigned_next(g),
   'state',CASE WHEN p_draft IS NOT NULL THEN
 $old$, $new$  'state',CASE WHEN p_draft IS NOT NULL THEN
 $new$);
-  IF md5(amended) <> '00de69ca7fd36aba2867eb8c1be9a7af' THEN RAISE EXCEPTION 'even split by days: app.j32_postlease_rows was not changed as reviewed'; END IF;
+  amended := replace(amended, $old$FROM app.j32_changed_days(g) c WHERE CASE WHEN g.calculation ? 'days' THEN c.lease_id=g.lease_id ELSE c.with_others END)$old$, $new$FROM app.j32_changed_days(g) c WHERE c.with_others)$new$);
+  IF md5(amended) <> '59e7654221b4aedabe687ea5c754b72b' THEN RAISE EXCEPTION 'even split by days: app.j32_postlease_rows was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $undo$;
 
 DROP FUNCTION app.j32_even_unsigned_next(app.j32_electricity_registrations);
+
+DO $undo$
+DECLARE fn regprocedure := 'app.j32_other_share_settled(app.j32_electricity_registrations)'::regprocedure; body text; amended text;
+BEGIN
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> 'f0e53d4f0031ca27428dbe0290a59a19' THEN RAISE EXCEPTION 'even split by days: app.j32_other_share_settled differs from the reviewed text'; END IF;
+  amended := body;
+  amended := replace(amended, $old$part.lease_id<>own.lease_id
+   AND (NOT g.calculation ? 'days' OR EXISTS (SELECT 1 FROM app.j32_changed_days(g) c WHERE c.lease_id=part.lease_id))
+$old$, $new$part.lease_id<>own.lease_id
+$new$);
+  IF md5(amended) <> 'c29977b3c8cd2e022a047f659aeb092d' THEN RAISE EXCEPTION 'even split by days: app.j32_other_share_settled was not changed as reviewed'; END IF;
+  EXECUTE replace(pg_get_functiondef(fn), body, amended);
+END $undo$;
+
+DO $undo$
+DECLARE fn regprocedure := 'app.j32_postlease_offerable(app.j32_electricity_registrations,date)'::regprocedure; body text; amended text;
+BEGIN
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> '5345a9896b27597e199804f60a80cc64' THEN RAISE EXCEPTION 'even split by days: app.j32_postlease_offerable differs from the reviewed text'; END IF;
+  amended := body;
+  amended := replace(amended, $old$THEN g.period_end<=p_end
+   AND NOT (g.calculation ? 'days' AND EXISTS (SELECT 1 FROM app.j32_changed_days(g) c WHERE c.lease_id=g.lease_id))
+$old$, $new$THEN g.period_end<=p_end
+$new$);
+  IF md5(amended) <> '64d7e7e2a45cf50fde3c86d6a1474407' THEN RAISE EXCEPTION 'even split by days: app.j32_postlease_offerable was not changed as reviewed'; END IF;
+  EXECUTE replace(pg_get_functiondef(fn), body, amended);
+END $undo$;
 
 DO $undo$
 DECLARE fn regprocedure := 'app.j32_full_bill_issue(uuid,uuid,text,uuid,uuid,uuid,date,text)'::regprocedure; body text; amended text;
@@ -48,7 +77,7 @@ DO $undo$
 DECLARE fn regprocedure := 'app.j32_full_bill_plans(uuid,uuid[],date,date)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> '360737cfb6d0f86686e26710d147c674' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans differs from the reviewed text'; END IF;
+  IF md5(body) <> '32d77e712c5ce27b9e7f612fae0d87b7' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans differs from the reviewed text'; END IF;
   amended := body;
   amended := replace(amended, $old$AND g.own_start = g.period_start AND g.own_end = g.period_end
 $old$, $new$AND g.run_start = g.period_start AND g.run_end = g.period_end
@@ -56,7 +85,7 @@ $new$);
   amended := replace(amended, $old$         ru.period_start AS run_start, ru.period_end AS run_end,
          coalesce((al.explanation->>'from')::date, ru.period_start) AS own_start,
          coalesce((al.explanation->>'to')::date, ru.period_end) AS own_end, $old$, $new$         ru.period_start AS run_start, ru.period_end AS run_end, $new$);
-  IF md5(amended) <> '0d49b1e72f9376038df879fabb8e8e59' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans was not changed as reviewed'; END IF;
+  IF md5(amended) <> 'a297823b8b25b1a0827a017f5de4297e' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $undo$;
 

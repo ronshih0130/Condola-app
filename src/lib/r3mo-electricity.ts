@@ -1,4 +1,4 @@
-import type { PostLeaseElectricity } from '../server/b011-r3mo-projection';
+import type { PostLeaseElectricity, ReplacedElectricity } from '../server/b011-r3mo-projection';
 /** A deduction as the page holds it. `saved`: the settlement has it, it isn't only typed. `known`: it had it, with this amount, when the rows were read. */
 type Line = { sourceElectricityRegistrationId?: string | null; category: string; saved: boolean; known: boolean };
 export type ElectricityPlace = 'take' | 'add' | 'typing' | 'added' | 'addedByHand' | 'locked' | 'deducted';
@@ -11,23 +11,33 @@ export function linesAboveRegistered<L extends { sourceElectricityRegistrationId
   });
 }
 
-/** MGT-170-AC8: why staff enter the amount of an open period, and what they can do instead. One place for both kinds of electricity.
- * `correct`: 「更正」 in 電費登記 divides the period by days, so its link comes first. For a meter of its own once the next lease is signed,
- * for 平均分攤 that was worked out from the days (MGT-208: also without a next lease, `correctDays`), and until a sent settlement holds the
- * period. It can still be refused there, so adding by hand stays beside the link. */
-export function byHandReason(row: PostLeaseElectricity, mayCorrect: boolean): 'correct' | 'correctDays' | 'unsigned' | 'meter' | 'days' | 'movedOut' {
-  if (row.shared && row.byDays && mayCorrect && row.runId) return row.nextLease === 'signed' ? 'correct' : 'correctDays';
-  if (row.shared) return row.nextLease ? 'days' : 'movedOut';
-  if (row.nextLease === 'unsigned') return 'unsigned';
-  return mayCorrect && row.runId ? 'correct' : 'meter';
+/** MGT-170-AC8: why staff enter the amount of an open period, and what they can do instead.
+ * `correct`: 「更正」 in 電費登記 divides the period by the days of today, so its link comes first. It can still be refused there, so adding by
+ * hand stays beside the link. `settled`: 更正 would change another tenant's part that is already billed or deducted. `ask`: this person may not
+ * correct. `other`: 更正 changes nothing, as for 平均分攤 registered without days. MGT-208: 平均分攤 worked out from the days (`byDays`) is asked
+ * the same, only a next lease that isn't signed changes nothing of this tenant's part. */
+export function byHandReason(row: PostLeaseElectricity, mayCorrect: boolean): 'correct' | 'unsigned' | 'settled' | 'ask' | 'other' {
+  if (row.shared && !row.byDays) return 'other';
+  if (!row.shared && !row.daysChanged && row.nextLease === 'unsigned') return 'unsigned';
+  if (row.otherSettled) return 'settled';
+  if (!row.daysChanged || !row.runId) return 'other';
+  return mayCorrect ? 'correct' : 'ask';
 }
 
-/** Lines entered by hand whose registration was corrected since, each with the row that took its place and can be taken with one press. */
-export function replacedLines<L extends { lineId?: string }>(lines: L[], rows: PostLeaseElectricity[] | undefined): { line: L; row: PostLeaseElectricity }[] {
-  return (rows ?? []).flatMap(row => {
-    const line = row.replaced && row.byHand !== true ? lines.find(l => l.lineId === row.replaced!.lineId) : undefined;
-    return line ? [{ line, row }] : [];
-  });
+/** A line of the draft that has to go, or be corrected, before anything is added beside it or sent. `corrected`: its registration was corrected
+ * since; `row` is what took its place, if anything is left for this tenant. `changed`: the line was taken with 「從押金扣」, and the days or the
+ * leases changed afterwards. An amount entered by hand is never held back for that. */
+export type BlockedLine<L> = { line: L; kind: 'corrected' | 'changed'; byHand: boolean; periodStart: string; periodEnd: string; row?: PostLeaseElectricity };
+export function blockedLines<L extends { lineId?: string; sourceElectricityRegistrationId?: string | null; edited?: boolean }>(lines: L[], rows: PostLeaseElectricity[] | undefined, left: ReplacedElectricity[] | undefined): BlockedLine<L>[] {
+  const corrected = (was: ReplacedElectricity, row?: PostLeaseElectricity): BlockedLine<L>[] => {
+    const line = lines.find(l => l.lineId === was.lineId);
+    return line ? [{ line, kind: 'corrected', byHand: was.byHand, periodStart: was.periodStart, periodEnd: was.periodEnd, row }] : [];
+  };
+  return [...(rows ?? []).flatMap(row => {
+    if (row.replaced) return corrected(row.replaced, row);
+    const line = row.byHand && row.state === 'unbilled' ? lines.find(l => l.lineId && !l.edited && l.sourceElectricityRegistrationId === row.registrationId) : undefined;
+    return line ? [{ line, kind: 'changed' as const, byHand: false, periodStart: row.periodStart, periodEnd: row.periodEnd, row }] : [];
+  }), ...(left ?? []).flatMap(was => corrected(was))];
 }
 
 /** MGT-170: what stands beside each listed period, and whether an electricity deduction without a period leaves it open which of them it
