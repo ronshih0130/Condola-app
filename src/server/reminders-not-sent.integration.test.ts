@@ -41,6 +41,7 @@ test.after(async () => {
   await clone.cleanup();
 });
 test.beforeEach(async () => {
+  await oneDay();
   process.env = { ...saved, DATABASE_URL: clone.url, HYPERDRIVE_ENABLED: "false", DEMO_MODE: "true", ID_DOC_ENCRYPTION_KEY: randomBytes(32).toString("hex") } as NodeJS.ProcessEnv;
   await resetAndSeed();
   process.env.CONDOLA_ENV = "staging"; // The seed runs only without it. The links in the mails need it.
@@ -61,7 +62,13 @@ const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei" }
 /** That time in Taipei, `days` after today. */
 const at = (time: string, days = 0) => new Date(Date.parse(`${today()}T${time}:00+08:00`) + days * 86_400_000);
 const day = (days: number) => new Date(Date.parse(`${today()}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
-const TEN = at("10:00");
+let TEN: Date;
+/** The job, the page and the database read the real clock, so no test begins on one day in Taipei and ends on the next. */
+const oneDay = async () => {
+  const left = at("00:00", 1).getTime() - Date.now();
+  if (left < 60_000) await new Promise(done => setTimeout(done, left + 100));
+  TEN = at("10:00");
+};
 const row = (now = TEN) => svc(null, client => readRemindersNotSentOn(client, ORG_ID, now));
 const none = { state: "ready", people: 0, brokenOn: null }, people = (n: number) => ({ ...none, people: n }), broken = (on: string) => ({ ...none, brokenOn: on });
 const admin = { kind: "staff", role: "admin", orgId: ORG_ID, liveOrgId: ORG_ID, userId: USERS.admin, name: "Staff", email: "", environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null } as unknown as Session;

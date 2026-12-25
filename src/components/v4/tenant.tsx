@@ -20,7 +20,7 @@ import { listPhone } from "../v3/m/lists/rules";
 import { UrgentLine } from "../v3/m/properties/urgent-line";
 import { phoneHistoryHref } from "../v3/m/tenants/phone-history";
 import { ReminderEvidenceLines } from "../v3/m/tenants/reminder-evidence";
-import { overviewParts, type TenantOverviewView } from "../v3/m/tenants/tenant-overview";
+import { overviewMonth, overviewParts, type TenantOverviewView } from "../v3/m/tenants/tenant-overview";
 import { managerStatusTone } from "../v3/status-tone";
 import { listDate } from "../v3/m/wide-list-format";
 
@@ -58,9 +58,9 @@ export function TenantV4({ data, id, editor, join, reminderEvidence = [] }: Para
       {join?.joined ? null : card}
       {payments ? <Part name="payments">{payments.state === "unavailable" ? <Failed id={id} /> : !payments.months.length ? <p className="b4-m">{c.emptyPayments}</p>
         : <ul className="b4-list">{payments.months.map(month => {
-          const word = month.status === "stopped" ? "—" : money[month.status], place = distinctLeases && leases.find(item => item.id === month.leaseId)?.place;
+          const { word, amount } = overviewMonth(month), place = distinctLeases && leases.find(item => item.id === month.leaseId)?.place;
           const name = payments.currentMonth?.slice(0, 4) === month.month.slice(0, 4) ? money.month.replace("{month}", String(Number(month.month.slice(5)))) : month.month.replace("-", "/");
-          return <li key={`${month.leaseId}:${month.month}`} data-status={month.status}><div><span className="num">{name}，{moneyLabel(month.totalMinor, month.currency, L)}</span>
+          return <li key={`${month.leaseId}:${month.month}`} data-status={month.status}><div><span className="num">{name}，{amount}</span>
             {place ? <span className="b4-m b4-line">{displaySampleName(place)}</span> : null}
             <ReminderEvidenceLines month={month} evidence={reminderEvidence} day={slashes} /></div>
             <span className="b4-tenant-due"><span className={`b4-st ${managerStatusTone(word) ?? "mute"}`}>{word}</span>
