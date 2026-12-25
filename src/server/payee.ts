@@ -22,7 +22,7 @@ function writeFailure(result: Result<unknown>) {
 }
 
 type Result<T> = { ok: boolean; reason: string; data: T | null };
-type Settings = { country: string; accounts: PayeeAccount[]; owners: { id: string; display_name: string }[]; leases: { id: string; payee_bank_account_id: string | null; label?: string }[] };
+type Settings = { country: string; accounts: PayeeAccount[]; owners: { id: string; display_name: string }[]; leases: { id: string; payee_bank_account_id: string | null; label?: string; status?: string }[] };
 type PayeeContext = Pick<Session, "sessionId" | "userId"> & { orgId: string | null; environment: "live" | "sandbox" | null };
 
 /** Preserve a verified identity even when no organization can be resolved. */
@@ -63,7 +63,8 @@ async function gateway<T>(session: PayeeContext | null, op: "settings" | "tenant
   }
 }
 
-export async function payeeSettings(session: Session): Promise<Settings | null> {
+/** `withStatus`: Brand 4.0 counts the leases, so it needs to know which ones are active. Today's page gets what it always got. */
+export async function payeeSettings(session: Session, withStatus = false): Promise<Settings | null> {
   session = await guardEffectiveSession(session, "settings.edit");
   const result = await gateway<Settings>(session, "settings");
   const data = result.data;
@@ -72,15 +73,15 @@ export async function payeeSettings(session: Session): Promise<Settings | null> 
   // same-org display labels here so the settings form does not expose UUIDs.
   const scope = requireOrgScope(session) as { orgId: string; environment: "live" | "sandbox" };
   const { orgId } = scope;
-  const labels = await txForSession(session, async (client) => client.query<{ id: string; label: string }>(
-    `SELECT l.id::text, concat_ws(' · ', p.name, u.label, l.start_date::text) AS label
+  const labels = await txForSession(session, async (client) => client.query<{ id: string; label: string; status: string }>(
+    `SELECT l.id::text, concat_ws(' · ', p.name, u.label, l.start_date::text) AS label, l.status::text
        FROM leases l JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id
        LEFT JOIN units u ON u.id=l.unit_id AND u.org_id=l.org_id
       WHERE l.org_id=$1 AND l.id=ANY($2::uuid[])`,
     [orgId, data.leases.map(lease => lease.id)],
   ), { readOnly: true });
-  const byId = new Map(labels.rows.map(lease => [lease.id, lease.label]));
-  return { ...data, leases: data.leases.map(lease => ({...lease, label: byId.get(lease.id)})) };
+  const byId = new Map(labels.rows.map(lease => [lease.id, lease]));
+  return { ...data, leases: data.leases.map(lease => ({...lease, label: byId.get(lease.id)?.label, ...(withStatus ? { status: byId.get(lease.id)?.status } : {})})) };
 }
 
 export async function tenantPayee(session: Session, leaseId: string, unavailableOnDenied = false): Promise<TenantPayeeView> {
