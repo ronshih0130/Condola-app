@@ -30,28 +30,32 @@ export function projectUnpaidBills(value:unknown):UnpaidBill[] {
    ...(r.problem===null?{}:{problem:r.problem as 'changed'|'reported'})};
  });
 }
+/** A line of the draft whose registration was corrected since: entered by hand, or taken with 「從押金扣」. */
+export type ReplacedElectricity = {lineId:string;byHand:boolean;periodStart:string;periodEnd:string};
 export type PostLeaseElectricity = {
  registrationId:string; periodStart:string; periodEnd:string; amountMinor:string; currency:string;
  kwh:string|null; rateMinor:string|null; shared:boolean; state:'unbilled'|'added'|'sent_locked'|'deducted';
  /** MGT-170-AC8: part of this period isn't this tenant's and nobody split it, so staff enter the tenant's part. */ byHand?:true;
  /** The next lease of the same space starts inside the period. 電費登記 divides a period only among signed ones. */ nextLease?:'signed'|'unsigned'; nextLeaseStart?:string; /** The room, or the unit of a whole flat. */ space?:string;
- /** The registration, while no sent settlement holds it: 「更正」 is refused after that. */ runId?:string;
- /** A line of the draft entered by hand for a registration that was corrected since. This row took its place. */ replaced?:{lineId:string;periodStart:string;periodEnd:string};
+ /** The registration, while 「更正」 may still change this lease's part and the others of the same space. */ runId?:string;
+ /** The registration holds a share of this lease's own, not the whole period. */ ownShare?:true;
+ /** 「更正」 would divide the period by other days today. */ daysChanged?:true; /** Another lease's part is already billed or deducted. */ otherSettled?:true;
+ /** A line of the draft for a registration that was corrected since. This row took its place. */ replaced?:ReplacedElectricity;
  /** What the sent settlement really took, when that isn't the whole amount. */ deductedMinor?:string;
 };
+const date=(x:unknown):string=>{
+ if(typeof x!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(x)||!Number.isFinite(Date.parse(x))||new Date(x).toISOString().slice(0,10)!==x)throw Error('Invalid period');
+ return x;
+};
+const replaced=(x:unknown):ReplacedElectricity=>{
+ const l=object(x);if(typeof l.lineId!=='string'||!isUuid(l.lineId))throw Error('Invalid electricity row');
+ return {lineId:l.lineId,byHand:l.byHand===true,periodStart:date(l.periodStart),periodEnd:date(l.periodEnd)};
+};
 export function projectPostLeaseElectricity(value:unknown):PostLeaseElectricity[] {
- const date=(x:unknown):string=>{
-  if(typeof x!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(x)||!Number.isFinite(Date.parse(x))||new Date(x).toISOString().slice(0,10)!==x)throw Error('Invalid period');
-  return x;
- };
  const decimal=(x:unknown):string|null=>{
   if(x===null)return null;
   if(typeof x!=='string'||!/^\d+(?:\.\d+)?$/.test(x))throw Error('Invalid electricity calculation');
   return x;
- };
- const replaced=(x:unknown)=>{
-  const l=object(x);if(typeof l.lineId!=='string'||!isUuid(l.lineId))throw Error('Invalid electricity row');
-  return {lineId:l.lineId,periodStart:date(l.periodStart),periodEnd:date(l.periodEnd)};
  };
  const seen=new Set<string>();
  return array(value).map(raw=>{
@@ -66,13 +70,17 @@ export function projectPostLeaseElectricity(value:unknown):PostLeaseElectricity[
    kwh:decimal(r.kwh),rateMinor:decimal(r.rateMinor),shared:r.shared,state:r.state as PostLeaseElectricity['state'],
    ...(r.byHand===true?{byHand:true as const}:{}),...(r.nextLease==='signed'||r.nextLease==='unsigned'?{nextLease:r.nextLease as 'signed'|'unsigned'}:{}),
    ...(r.nextLease==='unsigned'?{nextLeaseStart:date(r.nextLeaseStart),space:typeof r.space==='string'?r.space:''}:{}),
-   ...(r.byHand===true&&typeof r.runId==='string'&&isUuid(r.runId)?{runId:r.runId}:{}),...(r.replaced!=null?{replaced:replaced(r.replaced)}:{}),...(r.deductedMinor!=null&&r.deductedMinor!==r.amountMinor?{deductedMinor:money(r.deductedMinor)}:{})};
+   ...(r.byHand===true&&typeof r.runId==='string'&&isUuid(r.runId)?{runId:r.runId}:{}),
+   ...(r.byHand===true?{...(r.ownShare===true?{ownShare:true as const}:{}),...(r.daysChanged===true?{daysChanged:true as const}:{}),...(r.otherSettled===true?{otherSettled:true as const}:{})}:{}),
+   ...(r.replaced!=null?{replaced:replaced(r.replaced)}:{}),...(r.deductedMinor!=null&&r.deductedMinor!==r.amountMinor?{deductedMinor:money(r.deductedMinor)}:{})};
  });
 }
+/** MGT-170-AC8: lines whose corrected registration leaves nothing for this lease, so no row names them. */
+const projectReplaced=(value:unknown):ReplacedElectricity[]=>value==null?[]:array(value).map(replaced);
 /** MGT-170-AC8: the draft's lines and the listed electricity, as much as the check before sending needs. */
-export function projectDraftElectricity(view:Extract<SettlementRead,{state:'ready'}>['view']):{lines:R3moLine[];rows:PostLeaseElectricity[]} {
- if(view.draft==null||view.postLeaseElectricity==null)return {lines:[],rows:[]};
- return {lines:lines(object(object(view.draft).snapshot).lines),rows:projectPostLeaseElectricity(view.postLeaseElectricity)};
+export function projectDraftElectricity(view:Extract<SettlementRead,{state:'ready'}>['view']):{lines:R3moLine[];rows:PostLeaseElectricity[];left:ReplacedElectricity[]} {
+ if(view.draft==null||view.postLeaseElectricity==null)return {lines:[],rows:[],left:[]};
+ return {lines:lines(object(object(view.draft).snapshot).lines),rows:projectPostLeaseElectricity(view.postLeaseElectricity),left:projectReplaced(view.replacedElectricity)};
 }
 /** MGT-168: display projection, exact string minor units, sent history distinct from the editable draft. */
 export function projectR3mo(view: Extract<SettlementRead,{state:'ready'}>['view']) {
@@ -90,6 +98,6 @@ export function projectR3mo(view: Extract<SettlementRead,{state:'ready'}>['view'
  return {settlementId:view.settlementId,...(typeof view.agreedDepositMinor==='string'?{agreedDepositMinor:money(view.agreedDepositMinor)}:{}),revision:String(view.revision),currency:view.currency,minorUnit:view.minorUnit,
   receiptSourceRevision:draft?.receiptSourceRevision??null,draftVersion:draft?.versionNo??null,sentVersion:view.sentVersion,lines:activeLines,versions,
   totals:{depositMinor,totalMinor,refundedMinor,toppedUpMinor,remainingRefundMinor:net===null?null:(net>BigInt(0)?net:BigInt(0)).toString(),remainingTopupMinor:net===null?null:(net<BigInt(0)?-net:BigInt(0)).toString()},
-   ...('unpaidBills' in view?{unpaidBills:projectUnpaidBills(view.unpaidBills)}:{}),...('postLeaseElectricity' in view?{postLeaseElectricity:projectPostLeaseElectricity(view.postLeaseElectricity)}:{}),publishedPosition:view.position,refunds:view.refunds,topups:view.topups};
+   ...('unpaidBills' in view?{unpaidBills:projectUnpaidBills(view.unpaidBills)}:{}),...('postLeaseElectricity' in view?{postLeaseElectricity:projectPostLeaseElectricity(view.postLeaseElectricity)}:{}),...(projectReplaced(view.replacedElectricity).length?{replacedElectricity:projectReplaced(view.replacedElectricity)}:{}),publishedPosition:view.position,refunds:view.refunds,topups:view.topups};
 }
 export { parseR3moAmount } from '../lib/r3mo-amount';

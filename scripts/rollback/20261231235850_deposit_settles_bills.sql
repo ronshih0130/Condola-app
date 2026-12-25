@@ -72,7 +72,7 @@ DO $undo$
 DECLARE fn regprocedure := 'app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,integer,bigint)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> 'c9d4cd2a903da47c0862991fa710f24a' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_send differs from the reviewed text'; END IF;
+  IF md5(body) <> '7f2e9a9ebebf2974942459d5365da281' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_send differs from the reviewed text'; END IF;
   amended := body;
   amended := replace(amended, $old$ PERFORM app.b011_settle_bills(h.id);
  INSERT INTO app.deposit_settlement_revisions$old$, $new$ INSERT INTO app.deposit_settlement_revisions$new$);
@@ -84,7 +84,7 @@ BEGIN
  lines :=$new$);
   amended := replace(amended, $old$ PERFORM app.b011_lock_bills(p_org,p_lease,p_settlement,NULL);
  IF p_lease IS NOT NULL THEN PERFORM pg_advisory_xact_lock(hashtextextended('b011/lease/'$old$, $new$ IF p_lease IS NOT NULL THEN PERFORM pg_advisory_xact_lock(hashtextextended('b011/lease/'$new$);
-  IF md5(amended) <> '83fa9626249830246cb8cda29786d712' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_send was not changed as reviewed'; END IF;
+  IF md5(amended) <> '435e84829ea5920c4867af89c3780c2e' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_send was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $undo$;
 
@@ -92,11 +92,11 @@ DO $undo$
 DECLARE fn regprocedure := 'app.b011_view(uuid,uuid,text,uuid,text,uuid)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> '67b1ae82bb4414ac6581dd88d1586d73' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_view differs from the reviewed text'; END IF;
+  IF md5(body) <> '4ecb009aec1d3576e74a18b104a3145c' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_view differs from the reviewed text'; END IF;
   amended := body;
   amended := replace(amended, $old$'refunds',refunds,'topups',topups,'draft',draft,'canEdit',staff) || CASE WHEN staff THEN
   jsonb_build_object('unpaidBills',app.b011_bill_rows(h.id)) ELSE '{}'::jsonb END ||$old$, $new$'refunds',refunds,'topups',topups,'draft',draft,'canEdit',staff) ||$new$);
-  IF md5(amended) <> '04d24027efb29f596ba94b4b891db3e2' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_view was not changed as reviewed'; END IF;
+  IF md5(amended) <> '7d43a6ff88ca290089e2ae1f07330d41' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_view was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $undo$;
 

@@ -34,10 +34,54 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION app.j32_next_lease_in_period(app.j32_electricity_registrations,boolean) FROM PUBLIC,anon,authenticated,service_role;
 
--- The only place that decides between one press and by hand. One press takes a share of its own: the registration also gave one to another
--- lease of the same space, or it worked this one out from the tenant's own days (calculation has "days"). A period put on the tenant as a
--- whole is taken only if no next lease starts in it. Electricity split evenly is never taken for days after the tenant left; a meter of
--- its own counted what this tenant used.
+-- Whether the registration holds a share of this lease's own: it also gave one to another lease of the same space, or it worked this one out
+-- from the tenant's own days (calculation has "days").
+CREATE FUNCTION app.j32_own_share(g app.j32_electricity_registrations) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT g.calculation ? 'days' OR EXISTS (SELECT 1 FROM public.utility_allocation_lines own
+  JOIN public.utility_allocation_lines part ON part.org_id=own.org_id AND part.run_id=own.run_id AND part.room_id IS NOT DISTINCT FROM own.room_id
+  WHERE own.org_id=g.org_id AND own.id=g.allocation_line_id AND part.lease_id<>own.lease_id AND part.amount_minor>0)
+$$;
+REVOKE ALL ON FUNCTION app.j32_own_share(app.j32_electricity_registrations) FROM PUBLIC,anon,authenticated,service_role;
+
+-- The leases whose days in this period differ between the registration and today: other days, a lease that came later, or one that has none any
+-- more. Each is compared, not the sum. Lines without a lease (days that stay with the owner) don't count. The app stores the days with every
+-- registration; if a line has none, nothing is compared. with_others: more than one lease lived in the space in this period. A meter's reading
+-- is divided among all of them, so there any difference counts, but only then: alone, the whole reading stays with the tenant.
+CREATE FUNCTION app.j32_changed_days(g app.j32_electricity_registrations) RETURNS TABLE(lease_id uuid,with_others boolean)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ WITH own AS (
+  SELECT al.run_id,al.room_id,m.unit_id,ru.period_start,ru.period_end FROM public.utility_allocation_lines al
+  JOIN public.utility_allocation_runs ru ON ru.org_id=al.org_id AND ru.id=al.run_id JOIN public.meters m ON m.org_id=ru.org_id AND m.id=ru.meter_id
+  WHERE al.org_id=g.org_id AND al.id=g.allocation_line_id
+ ), counted AS (
+  SELECT part.lease_id,part.days_occupied AS days FROM own JOIN public.utility_allocation_lines part ON part.org_id=g.org_id
+   AND part.run_id=own.run_id AND part.room_id IS NOT DISTINCT FROM own.room_id WHERE part.bearer='tenant' AND part.lease_id IS NOT NULL
+ ), today AS (
+  SELECT s.lease_id,least(s.last_day,own.period_end)-greatest(s.first_day,own.period_start)+1 AS days
+  FROM own CROSS JOIN LATERAL app.electricity_stays(g.org_id,ARRAY[own.unit_id],own.period_start,own.period_end) s
+  WHERE s.room_id IS NOT DISTINCT FROM own.room_id AND least(s.last_day,own.period_end)>=greatest(s.first_day,own.period_start)
+   AND EXISTS (SELECT 1 FROM public.lease_parties p WHERE p.lease_id=s.lease_id AND p.role='primary')
+ )
+ SELECT d.lease_id,d.with_others FROM (SELECT coalesce(c.lease_id,t.lease_id) AS lease_id,count(*) OVER ()>1 AS with_others,
+   c.lease_id IS NULL OR t.lease_id IS NULL OR c.days<>t.days AS differs FROM counted c FULL JOIN today t ON t.lease_id=c.lease_id) d
+ WHERE d.differs AND NOT EXISTS (SELECT 1 FROM counted n WHERE n.days IS NULL)
+$$;
+REVOKE ALL ON FUNCTION app.j32_changed_days(app.j32_electricity_registrations) FROM PUBLIC,anon,authenticated,service_role;
+
+-- Whether the share of another lease of the same space is already billed or deducted, so that 更正 may not change it.
+CREATE FUNCTION app.j32_other_share_settled(g app.j32_electricity_registrations) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT EXISTS (SELECT 1 FROM public.utility_allocation_lines own
+  JOIN public.utility_allocation_lines part ON part.org_id=own.org_id AND part.run_id=own.run_id AND part.room_id IS NOT DISTINCT FROM own.room_id
+  WHERE own.org_id=g.org_id AND own.id=g.allocation_line_id AND part.lease_id<>own.lease_id
+   AND (EXISTS (SELECT 1 FROM public.invoice_lines il WHERE il.org_id=part.org_id AND il.allocation_line_id=part.id) OR app.j32_allocation_deducted(part.org_id,part.id)))
+$$;
+REVOKE ALL ON FUNCTION app.j32_other_share_settled(app.j32_electricity_registrations) FROM PUBLIC,anon,authenticated,service_role;
+
+-- The only place that decides between one press and by hand; adding and sending ask it again. One press takes a share of this lease's own, and
+-- from a meter of its own only while the days of the space are those of the registration. A period put on the tenant as a whole is taken only if no next
+-- lease starts in it. Electricity split evenly is never taken for days after the tenant left; a meter of its own counted what this tenant used.
 DO $patch$
 DECLARE fn regprocedure := 'app.j32_postlease_offerable(app.j32_electricity_registrations,date)'::regprocedure; body text; amended text;
 BEGIN
@@ -52,12 +96,10 @@ BEGIN
   AND next.unit_id=old.unit_id AND (next.target_room_id=old.target_room_id OR next.target_unit_id IS NOT NULL OR old.target_unit_id IS NOT NULL)
   WHERE old.org_id=g.org_id AND old.id=g.lease_id AND next.id<>old.id
    AND next.status::text IN ('active','ended','terminated','pending_signature')
-   AND next.start_date>=old.start_date AND next.start_date BETWEEN g.period_start AND g.period_end)$old$, $new$ AND (g.period_end<=p_end OR NOT coalesce(g.calculation->>'shared'='true',g.calculation->>'method'='even',false))
- AND (g.calculation ? 'days' OR EXISTS (SELECT 1 FROM public.utility_allocation_lines own
-  JOIN public.utility_allocation_lines part ON part.org_id=own.org_id AND part.run_id=own.run_id AND part.room_id IS NOT DISTINCT FROM own.room_id
-  WHERE own.org_id=g.org_id AND own.id=g.allocation_line_id AND part.lease_id<>own.lease_id AND part.amount_minor>0)
- OR app.j32_next_lease_in_period(g,false) IS NULL)$new$);
-  IF md5(amended) <> '6c245c18c69b6f4578960863c9495c1a' THEN RAISE EXCEPTION 'electricity by hand: app.j32_postlease_offerable was not changed as reviewed'; END IF;
+   AND next.start_date>=old.start_date AND next.start_date BETWEEN g.period_start AND g.period_end)$old$, $new$ AND CASE WHEN coalesce(g.calculation->>'shared'='true',g.calculation->>'method'='even',false) THEN g.period_end<=p_end
+  ELSE NOT EXISTS (SELECT 1 FROM app.j32_changed_days(g) c WHERE c.with_others) END
+ AND (app.j32_own_share(g) OR app.j32_next_lease_in_period(g,false) IS NULL)$new$);
+  IF md5(amended) <> '64d7e7e2a45cf50fde3c86d6a1474407' THEN RAISE EXCEPTION 'electricity by hand: app.j32_postlease_offerable was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 
@@ -79,7 +121,9 @@ $new$);
 $old$, $new$ AND g.id = x.source_electricity_registration_id
 $new$);
   amended := replace(amended, $old$ WHERE x.org_id = p_org AND x.removed_at IS NULL AND EXISTS (SELECT 1 FROM registrations r WHERE r.org_id = x.org_id)$old$, $new$ WHERE x.org_id = p_org AND x.removed_at IS NULL AND x.lease_id = ANY (ARRAY(SELECT DISTINCT r.lease_id FROM registrations r))$new$);
-  amended := replace(amended, $old$ AND d.allocation_line_id = g.allocation_line_id
+  amended := replace(amended, $old$), deductions AS (
+  SELECT g.org_id, g.id
+  FROM registrations g JOIN sent_deductions d ON d.org_id = g.org_id AND d.allocation_line_id = g.allocation_line_id
   UNION
   -- Match the candidate allocation against sent registrations from any lease in the organization.
   SELECT g.org_id, g.id
@@ -89,13 +133,19 @@ $new$);
       AND (d.target_room_id = next.target_room_id OR d.target_unit_id IS NOT NULL OR next.target_unit_id IS NOT NULL)
       AND d.period_start = g.run_start AND d.period_end = g.run_end
   WHERE g.bearer = 'tenant' AND g.allocation_amount > 0 AND g.utility = 'electricity' AND g.method IN ('submeter', 'by_reading', 'even')
-$old$, $new$ AND d.allocation_line_id = g.allocation_line_id
+), registration_facts AS MATERIALIZED (
+  SELECT g.*, d.id IS NOT NULL AS deducted,$old$, $new$), registration_facts AS MATERIALIZED (
+  SELECT g.*, d.allocation_line_id IS NOT NULL AS deducted,$new$);
+  amended := replace(amended, $old$  LEFT JOIN deductions d ON d.org_id = g.org_id AND d.id = g.id
+$old$, $new$  LEFT JOIN sent_deductions d ON d.org_id = g.org_id AND d.allocation_line_id = g.allocation_line_id
 $new$);
-  amended := replace(amended, $old$  -- An undeducted current registration still needs both successor checks.
+  amended := replace(amended, $old$), late_offers AS (
+  -- An undeducted current registration still needs both successor checks.
   -- Compare physical lease targets, using the invoice allocation's room only for its metering method.
-$old$, $new$  -- What app.j32_postlease_open lists in 退租結算, also when staff enter the tenant's part by hand.
-$new$);
-  amended := replace(amended, $old$ AND btrim(g.currency) = btrim(g.lease_currency)
+  SELECT g.org_id, g.id
+  FROM registration_facts g
+  WHERE g.late AND NOT g.no_departure AND g.unbilled AND NOT g.deducted AND g.current_registration
+    AND g.period_start <= g.effective_end AND g.amount_minor > 0 AND btrim(g.currency) = btrim(g.lease_currency)
     AND NOT EXISTS (
       SELECT 1 FROM public.leases next
       WHERE next.org_id = g.org_id AND next.unit_id = g.lease_unit AND next.id <> g.lease_id
@@ -118,10 +168,14 @@ $new$);
         AND ru.period_start = g.period_start AND ru.period_end = g.period_end
     )
 ), late_parts AS (
-$old$, $new$ AND btrim(g.currency) = btrim(g.lease_currency)
-), late_parts AS (
-$new$);
-  IF md5(amended) <> '0d49b1e72f9376038df879fabb8e8e59' THEN RAISE EXCEPTION 'electricity by hand: app.j32_full_bill_plans was not changed as reviewed'; END IF;
+  SELECT g.org_id, g.lease_id, bool_or(o.id IS NOT NULL) AS offerable,$old$, $new$), late_parts AS (
+  -- offerable: what app.j32_postlease_open lists in 退租結算, also when staff enter the tenant's part by hand.
+  SELECT g.org_id, g.lease_id, bool_or((NOT g.no_departure AND g.unbilled AND NOT g.deducted AND g.current_registration
+           AND g.period_start <= g.effective_end AND g.amount_minor > 0 AND btrim(g.currency) = btrim(g.lease_currency)) IS TRUE) AS offerable,$new$);
+  amended := replace(amended, $old$  FROM registration_facts g LEFT JOIN late_offers o ON o.org_id = g.org_id AND o.id = g.id
+  WHERE g.late AND CASE$old$, $new$  FROM registration_facts g
+  WHERE g.late AND CASE$new$);
+  IF md5(amended) <> 'a297823b8b25b1a0827a017f5de4297e' THEN RAISE EXCEPTION 'electricity by hand: app.j32_full_bill_plans was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 
@@ -134,18 +188,33 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION app.j32_postlease_open(app.j32_electricity_registrations,date,boolean) FROM PUBLIC,anon,authenticated,service_role;
 
--- A line of this draft whose amount staff entered for a registration that was corrected since. This one took its place, so the two must not
--- stand side by side: staff remove the line first.
+-- A line of this draft for a registration that was corrected since, entered by hand or taken with one press. This one took its place, so the
+-- two must not stand side by side: staff remove the line first.
 CREATE FUNCTION app.j32_replaced_line(g app.j32_electricity_registrations,p_settlement uuid,p_version integer) RETURNS jsonb
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT jsonb_build_object('lineId',x.id,'periodStart',w.registration->>'period_start','periodEnd',w.registration->>'period_end')
+ SELECT jsonb_build_object('lineId',x.id,'byHand',x.amount_by_hand,'periodStart',w.registration->>'period_start','periodEnd',w.registration->>'period_end')
  FROM app.deposit_settlement_lines x
  JOIN app.j32_electricity_withdrawals w ON w.org_id=x.org_id AND w.registration_id=x.source_electricity_registration_id
- WHERE x.org_id=g.org_id AND x.lease_id=g.lease_id AND x.settlement_id=p_settlement AND x.version_no=p_version AND x.removed_at IS NULL AND x.amount_by_hand
+ WHERE x.org_id=g.org_id AND x.lease_id=g.lease_id AND x.settlement_id=p_settlement AND x.version_no=p_version AND x.removed_at IS NULL
   AND (w.registration->>'period_start')::date<=g.period_end AND (w.registration->>'period_end')::date>=g.period_start
  ORDER BY x.seq LIMIT 1
 $$;
 REVOKE ALL ON FUNCTION app.j32_replaced_line(app.j32_electricity_registrations,uuid,integer) FROM PUBLIC,anon,authenticated,service_role;
+
+-- The same lines when the corrected registration leaves nothing for this lease to take, so no row can name them.
+CREATE FUNCTION app.j32_replaced_left(p_org uuid,p_lease uuid,p_settlement uuid,p_version integer) RETURNS jsonb
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT coalesce(jsonb_agg(jsonb_build_object('lineId',x.id,'byHand',x.amount_by_hand,'periodStart',w.registration->>'period_start','periodEnd',w.registration->>'period_end')
+  ORDER BY x.seq),'[]'::jsonb)
+ FROM app.deposit_settlement_lines x
+ JOIN app.j32_electricity_withdrawals w ON w.org_id=x.org_id AND w.registration_id=x.source_electricity_registration_id
+ JOIN public.organizations o ON o.id=x.org_id
+ WHERE x.org_id=p_org AND x.lease_id=p_lease AND x.settlement_id=p_settlement AND x.version_no=p_version AND x.removed_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM app.j32_electricity_registrations g WHERE g.org_id=p_org AND g.lease_id=p_lease
+   AND (w.registration->>'period_start')::date<=g.period_end AND (w.registration->>'period_end')::date>=g.period_start
+   AND app.j32_postlease_open(g,app.j32_postlease_end(p_org,p_lease,(clock_timestamp() AT TIME ZONE o.timezone)::date),true))
+$$;
+REVOKE ALL ON FUNCTION app.j32_replaced_left(uuid,uuid,uuid,integer) FROM PUBLIC,anon,authenticated,service_role;
 
 -- The single planner: what is listed in 退租結算 says so on the billing page, also when staff enter the part by hand.
 DO $patch$
@@ -172,7 +241,9 @@ BEGIN
   'nextLease',CASE WHEN app.j32_next_lease_in_period(g,true) IS NOT NULL THEN 'signed' WHEN app.j32_next_lease_in_period(g,false) IS NOT NULL THEN 'unsigned' END,
   'nextLeaseStart',app.j32_next_lease_in_period(g,false),
   'space',(SELECT coalesce(rm.label,un.label) FROM public.leases le JOIN public.units un ON un.org_id=le.org_id AND un.id=le.unit_id
-   LEFT JOIN public.rooms rm ON rm.org_id=le.org_id AND rm.id=le.target_room_id WHERE le.org_id=g.org_id AND le.id=g.lease_id),'runId',CASE WHEN NOT app.j32_electricity_deducted(g.org_id,g.id) THEN g.run_id END,'replaced',app.j32_replaced_line(g,p_settlement,p_draft),
+   LEFT JOIN public.rooms rm ON rm.org_id=le.org_id AND rm.id=le.target_room_id WHERE le.org_id=g.org_id AND le.id=g.lease_id),
+  'ownShare',app.j32_own_share(g),'daysChanged',EXISTS (SELECT 1 FROM app.j32_changed_days(g) c WHERE c.with_others),'otherSettled',app.j32_other_share_settled(g),
+  'runId',CASE WHEN NOT app.j32_electricity_deducted(g.org_id,g.id) AND NOT app.j32_other_share_settled(g) THEN g.run_id END,'replaced',app.j32_replaced_line(g,p_settlement,p_draft),
   'allocationLineId',g.allocation_line_id,
   'deductedMinor',(SELECT sent.amount_minor::text FROM app.deposit_settlement_lines sent WHERE sent.org_id=p_org AND sent.settlement_id=p_settlement
    AND sent.version_no=p_sent AND sent.removed_at IS NULL AND sent.source_electricity_registration_id=g.id),
@@ -186,7 +257,7 @@ BEGIN
   AND x.version_no=coalesce(p_draft,p_sent) AND x.removed_at IS NULL AND x.source_electricity_registration_id=g.id
  WHERE g.org_id=p_org AND g.lease_id=p_lease AND btrim(g.currency)=settlement_currency
   AND (app.j32_postlease_open(g,lease_end,true) OR$new$);
-  IF md5(amended) <> '00de69ca7fd36aba2867eb8c1be9a7af' THEN RAISE EXCEPTION 'electricity by hand: app.j32_postlease_rows was not changed as reviewed'; END IF;
+  IF md5(amended) <> '59e7654221b4aedabe687ea5c754b72b' THEN RAISE EXCEPTION 'electricity by hand: app.j32_postlease_rows was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 
@@ -238,10 +309,30 @@ BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
   IF md5(body) <> '48f1349883b8e2df5acf8d186141b07b' THEN RAISE EXCEPTION 'electricity by hand: app.b011_send differs from the reviewed text'; END IF;
   amended := body;
+  amended := replace(amended, $old$ PERFORM 1 FROM public.leases x WHERE x.org_id=p_org AND x.id=p_lease FOR KEY SHARE;
+$old$, $new$ PERFORM 1 FROM public.leases x WHERE x.org_id=p_org AND x.id=p_lease FOR KEY SHARE;
+ -- One press depends on who lived here and when. The key that a move-out day and a new lease take for the unit: one being saved is waited for.
+ PERFORM app.mgt202_space_lock(l.unit_id) FROM public.leases l WHERE l.org_id=p_org AND l.id=p_lease
+  AND EXISTS (SELECT 1 FROM app.deposit_settlement_records r JOIN app.deposit_settlement_lines x ON x.settlement_id=r.id AND x.version_no=r.draft_version
+   WHERE r.org_id=p_org AND r.lease_id=p_lease AND r.id=p_settlement AND x.removed_at IS NULL
+    AND x.source_electricity_registration_id IS NOT NULL AND NOT x.amount_by_hand);
+$new$);
   amended := replace(amended, $old$NOT coalesce(app.j32_postlease_offerable(g,app.j32_postlease_end(p_org,p_lease,
        (SELECT (clock_timestamp() AT TIME ZONE o.timezone)::date FROM public.organizations o WHERE o.id=p_org))),false)$old$, $new$NOT coalesce(app.j32_postlease_open(g,app.j32_postlease_end(p_org,p_lease,
        (SELECT (clock_timestamp() AT TIME ZONE o.timezone)::date FROM public.organizations o WHERE o.id=p_org)),x.amount_by_hand),false)$new$);
-  IF md5(amended) <> '83fa9626249830246cb8cda29786d712' THEN RAISE EXCEPTION 'electricity by hand: app.b011_send was not changed as reviewed'; END IF;
+  IF md5(amended) <> '435e84829ea5920c4867af89c3780c2e' THEN RAISE EXCEPTION 'electricity by hand: app.b011_send was not changed as reviewed'; END IF;
+  EXECUTE replace(pg_get_functiondef(fn), body, amended);
+END $patch$;
+
+DO $patch$
+DECLARE fn regprocedure := 'app.b011_view(uuid,uuid,text,uuid,text,uuid)'::regprocedure; body text; amended text;
+BEGIN
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> '04d24027efb29f596ba94b4b891db3e2' THEN RAISE EXCEPTION 'electricity by hand: app.b011_view differs from the reviewed text'; END IF;
+  amended := body;
+  amended := replace(amended, $old$app.j32_postlease_rows(p_org,p_lease,h.id,h.draft_version,h.sent_version))$old$, $new$app.j32_postlease_rows(p_org,p_lease,h.id,h.draft_version,h.sent_version),
+   'replacedElectricity',app.j32_replaced_left(p_org,p_lease,h.id,h.draft_version))$new$);
+  IF md5(amended) <> '7d43a6ff88ca290089e2ae1f07330d41' THEN RAISE EXCEPTION 'electricity by hand: app.b011_view was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 

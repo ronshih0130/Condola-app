@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { fullBillEnabledForOrg } from './j32-full-bill-preview';
 import { readReceipts } from './b011-receipts';
 import { projectDraftElectricity, projectR3mo } from './b011-r3mo-projection';
-import { linesAboveRegistered, replacedLines } from '../lib/r3mo-electricity';
+import { linesAboveRegistered, blockedLines } from '../lib/r3mo-electricity';
 import { brandV3EnabledForOrg } from './brand-v3';
 import { svc } from './db';
 import { guardEffectiveSession } from './b017-custom-role-governance';
@@ -190,9 +190,13 @@ export async function r3moAction(input: Session, readInput: () => Promise<R3moCo
      // read and the send: the send refuses every revision but the one the form was read at.
      const checked = Array.isArray(command.electricityChecked) ? command.electricityChecked : [], electricity = projectDraftElectricity(read.view);
      if (linesAboveRegistered(electricity.lines, electricity.rows).some(l => !checked.some(x => x?.lineId === l.lineId && x.amountMinor === l.amountMinor))) return failure('electricity_unchecked');
-     if (replacedLines(electricity.lines, electricity.rows).length) return failure('electricity_replaced');
+     if (blockedLines(electricity.lines, electricity.rows, electricity.left).length) return failure('electricity_replaced');
+     const sent = mapped(await (g.send ?? ds.finalizeSettlement)(s, command.form, deps));
+     if (sent.ok || sent.reason !== 'stale') return sent;
+     // A move-out day or a lease saved between this read and the send: the send refused, and the line says why.
+     const now = await (g.view ?? ds.depositSettlementView)(s, command.form.leaseId, deps), later = now.state === 'ready' ? projectDraftElectricity(now.view) : null;
+     return later && blockedLines(later.lines, later.rows, later.left).length ? failure('electricity_replaced') : sent;
     }
-    return mapped(await (g.send ?? ds.finalizeSettlement)(s, command.form, deps));
    case 'refund': {
     const r = await (g.refund ?? ds.recordPayment)(s, command.form, deps);
     // Keep amount in minor units; the view's currency/minorUnit formats c, never Number/float conversion.
