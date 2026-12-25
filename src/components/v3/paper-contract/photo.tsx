@@ -17,7 +17,7 @@ export function PaperPhoto({ file, words, about, remove, disabled, onRetake }: {
   const picture = (alt: string) => url && <img src={url} alt={alt} />;
   const retake = (className: string) => <button type="button" className={className} disabled={disabled} onClick={() => camera.current?.click()}>{words.retake}</button>;
   return <div className="v3-paper-row">
-    <button type="button" className="v3-paper-thumb" aria-label={`${words.enlarge}：${file.name}`} onClick={() => view.current?.showModal()}>{picture("")}</button>
+    <button type="button" className="v3-paper-thumb" aria-label={words.enlarge} onClick={() => view.current?.showModal()}>{picture("")}</button>
     {about}
     <span className="v3-paper-row-actions">{retake("btn txt")}{remove}</span>
     {/* As in the ID photo steps: on a phone 「重拍」 opens the camera. */}

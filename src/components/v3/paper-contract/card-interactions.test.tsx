@@ -92,7 +92,7 @@ test("AC5/AC13 choose stages; definite refusal drops file, uncertain retry retai
   fail = "uncertain"; h.choose(); await flush(); assert.match(h.html(), /租約.pdf/);
   assert.match(h.html(), /role="alert"/); const uncertainId = calls.at(-1);
   fail = "none"; h.fire(h.button(paperCopy.retry), "onClick"); await flush();
-  assert.equal(calls.at(-1), uncertainId); assert.match(h.html(), /已上傳/); assert.doesNotMatch(h.html(), /role="alert"/);
+  assert.equal(calls.at(-1), uncertainId); assert.equal(h.nodes().filter(n => n.type === "button" && n.props.children === paperCopy.retry).length, 0); assert.doesNotMatch(h.html(), /role="alert"/);
 });
 
 test("AC5 remove resolves uncertain staging once and discards; refusal needs no unstage", async () => {

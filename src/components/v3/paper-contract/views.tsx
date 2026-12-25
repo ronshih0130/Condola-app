@@ -85,17 +85,17 @@ function ImportedFacts({ day, dates, children }: { day: string; dates: PaperDate
 }
 export const PaperLimits = ({ locale }: { locale: Locale }) => <p>{paperFileCopy(locale).limits}</p>;
 /** MGT-158-AC13a: the chosen files as they will be stored, with one sentence under them. */
-export function PaperUploads<T extends { id: string; file: File; stagedId?: string }>({ items, over, locale, disabled, onRemove, onRetake }: {
+export function PaperUploads<T extends { id: string; file: File }>({ items, over, locale, disabled, onRemove, onRetake }: {
   items: readonly T[]; over: boolean; locale: Locale; disabled: boolean; onRemove: (item: T) => void; onRetake: (item: T, file: File) => void;
 }) {
   if (!items.length) return null;
   const words = paperFileCopy(locale);
   return <div className="v3-paper-uploads">
     {items.map(item => {
-      const about = <span><b>{item.file.name}</b><small>{[`${megabytes(item.file.size)} MB`, item.stagedId && c.uploaded].filter(Boolean).join("・")}</small></span>;
+      const about = <span><b>{item.file.name}</b><small>{megabytes(item.file.size)} MB</small></span>;
       const remove = <button type="button" className="btn txt" disabled={disabled} onClick={() => onRemove(item)}>{c.remove}</button>;
       return item.file.type.startsWith("image/")
-        ? <PaperPhoto key={item.id} file={item.file} words={{ enlarge: words.enlarge, retake: words.retake, close: c.close }} about={about} remove={remove} disabled={disabled} onRetake={file => onRetake(item, file)} />
+        ? <PaperPhoto key={item.id} file={item.file} words={{ enlarge: words.enlargeFile.replace("{file}", item.file.name), retake: words.retake, close: c.close }} about={about} remove={remove} disabled={disabled} onRetake={file => onRetake(item, file)} />
         : <div className="v3-paper-row" key={item.id}><span className="v3-paper-thumb" aria-hidden="true">{c.pdf}</span>{about}<span className="v3-paper-row-actions">{remove}</span></div>;
     })}
     {over ? <p role="alert">{words.tooLarge.replace("{n}", megabytes(totalBytes(items.map(item => item.file))))}</p>

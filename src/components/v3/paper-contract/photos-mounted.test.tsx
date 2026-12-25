@@ -94,6 +94,8 @@ const jpg = (name: string, buffer: Buffer): Picked => ({ name, mimeType: "image/
 const pdf = (name: string, bytes: number): Picked => ({ name, mimeType: "application/pdf", buffer: Buffer.concat([Buffer.from("%PDF-1.7"), Buffer.alloc(bytes - 8)]) });
 const pick = (page: Page, files: Picked[]) => page.locator('.v3-paper-upload input[type="file"]').setInputFiles(files);
 const rows = (page: Page) => page.locator(".v3-paper-row");
+/** Waits until so many files have gone out and the last answer is in. */
+const gone = async (page: Page, sent: Sent[], files: number) => { while (sent.filter(one => one.op === "put").length < files) await page.waitForTimeout(20); await idle(page); };
 const idle = (page: Page) => page.locator('form[aria-busy="false"]').waitFor();
 const alerts = (page: Page) => page.getByRole("alert").allTextContents();
 const skip = async (t: TestContext) => { if (await mountedBrowserAvailable()) return false; t.skip("No local Chromium or Chrome"); return true; };
@@ -104,7 +106,7 @@ test("MGT-158-AC13a photos are stored upright, at most 2,000 pixels long, in the
   assert.ok((await page.locator("form").textContent())!.includes(LIMITS));
   const lying = await picture(page, 4032, 3024), scan = pdf("掃描.pdf", 5000);
   await pick(page, [jpg("第 1 頁.jpeg", turned(lying, 6)), scan, jpg("第 2 頁.jpg", turned(lying, 3)), { name: "第 3 頁.png", mimeType: "image/png", buffer: await picture(page, 1200, 900, "image/png", true) }]);
-  await page.getByText("已上傳").nth(3).waitFor(); await idle(page);
+  await gone(page, sent, 4);
   assert.deepEqual(sent.map(one => [one.op, one.name, one.type]), [["put", "第 1 頁.jpg", "image/jpeg"], ["put", "掃描.pdf", "application/pdf"], ["put", "第 2 頁.jpg", "image/jpeg"], ["put", "第 3 頁.jpg", "image/jpeg"]]);
   assert.equal(state.most, 1, "one at a time");
   // Orientation 6 is turned a quarter to the right: the red corner goes to the top right. 3 is upside down.
@@ -127,11 +129,14 @@ for (const brand of ["3", "4"] as const) test(`MGT-158-AC13a ${brand}.0: a photo
   const { page, sent } = await open(t, brand);
   const tall = await picture(page, 3024, 4032);
   await pick(page, [jpg("第 1 頁.jpg", tall), jpg("第 2 頁.jpg", tall)]);
-  await page.getByText("已上傳").nth(1).waitFor(); await idle(page);
+  await gone(page, sent, 2);
+  assert.doesNotMatch((await page.locator("form").textContent())!, /已上傳/, "only 「上傳」 records the contract");
+  if (brand === "4") assert.deepEqual(await page.getByText("不能晚於今天。").evaluate(hint => { const size = document.querySelector(".v3-paper-row small")!;
+    return [getComputedStyle(hint).fontWeight, getComputedStyle(hint).color === getComputedStyle(size).color]; }), ["400", true], "a grey hint, not bold");
   assert.equal(await page.getByText("點圖可以放大", { exact: true }).count(), 1);
   const inside = () => page.evaluate(() => { const box = document.querySelector<HTMLElement>("dialog[open]")!; return box.scrollWidth <= box.clientWidth && box.getBoundingClientRect().right <= innerWidth; });
   assert.ok(await inside(), "nothing sticks out at 390 pixels");
-  await rows(page).first().getByRole("button", { name: "點圖可以放大：第 1 頁.jpg" }).click();
+  await rows(page).first().getByRole("button", { name: "放大第 1 頁.jpg" }).click();
   const view = page.locator(".v3-paper-view[open]");
   await view.getByRole("heading", { name: "第 1 頁" }).waitFor();
   const large = view.locator("img");
@@ -146,7 +151,7 @@ for (const brand of ["3", "4"] as const) test(`MGT-158-AC13a ${brand}.0: a photo
   const chooser = page.waitForEvent("filechooser");
   await view.getByRole("button", { name: "重拍" }).click();
   await (await chooser).setFiles(jpg("新的.jpg", await picture(page, 2400, 3200)));
-  await page.getByText("新的.jpg").first().waitFor(); await page.getByText("已上傳").nth(1).waitFor(); await idle(page);
+  await gone(page, sent, 3);
   assert.equal(await page.locator(".v3-paper-view[open]").count(), 0);
   assert.deepEqual(await rows(page).locator("b").allTextContents(), ["新的.jpg", "第 2 頁.jpg"]);
   assert.deepEqual(sent.slice(2).map(one => [one.op, one.op === "put" ? one.name : one.id]), [["unstage", `staged-${sent[0].id}`], ["put", "新的.jpg"]]);
@@ -167,12 +172,12 @@ test("MGT-158-AC13a more than 10 MB in all: nothing is sent, every file stays, a
   assert.equal(await page.getByRole("button", { name: "再試一次" }).count(), 0, "trying again would not help");
   assert.equal(sent.length, 0);
   await rows(page).first().getByRole("button", { name: "移除" }).click();
-  await page.getByText("5.2 MB・已上傳").waitFor(); await idle(page);
+  await gone(page, sent, 1);
   assert.deepEqual(sent.map(one => [one.op, one.name]), [["put", "租約掃描 2.pdf"]], "the removed file never travelled");
   assert.ok(await page.locator('button[type="submit"]').isEnabled());
   // Exactly 10 MB is allowed; one byte more is not, and never reads 「10 MB」.
   await pick(page, [pdf("附件.pdf", 10 * mb - 5.2 * mb | 0)]);
-  await page.getByText("附件.pdf").waitFor(); await page.getByText("已上傳").nth(1).waitFor(); await idle(page);
+  await gone(page, sent, 2);
   await pick(page, [pdf("一頁.pdf", 100)]);
   await page.getByText("檔案合計 10.1 MB，超過 10 MB 的上限。").waitFor();
   assert.equal(sent.length, 2);
@@ -183,7 +188,7 @@ test("MGT-158-AC13a a photo that can't be made smaller goes up as it is, without
   const { page, sent } = await open(t);
   const broken = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(3000, 7)]);
   await pick(page, [jpg("壞.jpg", broken)]);
-  await page.getByText("已上傳").waitFor(); await idle(page);
+  await gone(page, sent, 1);
   assert.ok(sent[0].body!.equals(broken)); assert.equal(sent[0].name, "壞.jpg");
   assert.deepEqual(await alerts(page), []);
   const heic: Picked = { name: "IMG_1.HEIC", mimeType: "image/heic", buffer: Buffer.concat([Buffer.from([0, 0, 0, 32]), Buffer.from("ftypheic"), Buffer.alloc(300)]) };
@@ -191,7 +196,7 @@ test("MGT-158-AC13a a photo that can't be made smaller goes up as it is, without
   assert.deepEqual(await alerts(page), [LIMITS]); assert.equal(await rows(page).count(), 1);
   await page.evaluate(`fetch("data:image/jpeg;base64,${(await picture(page, 3000, 2000)).toString("base64")}").then(r => r.blob()).then(b => { window.converted = b; })`);
   await page.waitForFunction("window.converted");
-  await pick(page, [heic]); await page.getByText("已上傳").nth(1).waitFor(); await idle(page);
+  await pick(page, [heic]); await gone(page, sent, 2);
   assert.equal(sent[1].name, "IMG_1.jpg"); assert.equal(sent[1].type, "image/jpeg");
   assert.deepEqual(await look(page, sent[1].body!), { width: 2000, height: 1333, corners: ["red", "white", "white", "white"] });
 });
@@ -203,23 +208,27 @@ test("MGT-158-AC13a an upload that stops halfway goes on where it stopped, and a
   state.answer = (route, _one, count) => count === 2 ? route.abort() : undefined;
   await pick(page, files); await page.getByRole("alert").waitFor(); await idle(page);
   assert.deepEqual(await alerts(page), ["沒有存成功，請再試一次。"]);
-  assert.deepEqual(await rows(page).locator("small").allTextContents(), ["0.1 MB・已上傳", "0.1 MB", "0.1 MB"]);
-  await page.getByRole("button", { name: "再試一次" }).click(); await page.getByText("已上傳").nth(2).waitFor(); await idle(page);
+  assert.deepEqual(await rows(page).locator("small").allTextContents(), ["0.1 MB", "0.1 MB", "0.1 MB"]);
+  await page.getByRole("button", { name: "再試一次" }).click(); await gone(page, sent, 4);
   assert.deepEqual(sent.map(one => one.name), ["第 1 頁.pdf", "第 2 頁.pdf", "第 2 頁.pdf", "第 3 頁.pdf"]);
   assert.equal(sent[2].id, sent[1].id, "the same request, so the server can't keep it twice");
 
   const left = [sent[0], sent[2], sent[3]].map(one => `staged-${one.id}`);
   await page.reload(); await page.locator(".v3-paper-card > .btn.pri").click();
   sent.length = 0;
-  await pick(page, files); await page.getByText("已上傳").nth(2).waitFor(); await idle(page);
+  await pick(page, files); await gone(page, sent, 3);
   assert.deepEqual(sent.map(one => one.op), ["unstage", "unstage", "unstage", "put", "put", "put"]);
   assert.deepEqual(sent.slice(0, 3).map(one => one.id), left);
 });
 
 test("MGT-158-AC13a the approved English sentences", { timeout: 120_000 }, async t => {
   if (await skip(t)) return;
-  const { page } = await open(t, "3", "en");
+  const { page, sent } = await open(t, "3", "en");
   assert.ok((await page.locator("form").textContent())!.includes(LIMITS_EN));
   await pick(page, [pdf("a.pdf", 6_500_000), pdf("b.pdf", 6_500_000)]);
   await page.getByText("The files add up to 12.4 MB, over the limit of 10 MB. Please upload a photo of each page instead, or use smaller scans.").waitFor();
+  await rows(page).first().getByRole("button", { name: "移除" }).click(); await gone(page, sent, 1);
+  await pick(page, [jpg("Page 1.jpg", await picture(page, 600, 800))]); await gone(page, sent, 2);
+  await page.getByText("Select a photo to enlarge it", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Enlarge Page 1.jpg", exact: true }).count(), 1);
 });

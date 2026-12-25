@@ -6,9 +6,9 @@ export const paperCopy = {
   choose: "點此上傳 PDF 或照片", limits: "可上傳 PDF、JPG、PNG、WebP，最多 20 個。每個檔案 8 MB 以內，合計 10 MB 以內。照片會自動縮小。",
   // MGT-158-AC13a. The two short words are in the app already (b086, idv_retake).
   tooLarge: "檔案合計 {n} MB，超過 10 MB 的上限。請改為逐頁拍照上傳，或改用較小的掃描檔。",
-  enlarge: "點圖可以放大", retake: "重拍",
+  enlarge: "點圖可以放大", retake: "重拍", enlargeFile: "放大{file}",
   date: "簽約日", dateHint: "不能晚於今天。", visibility: "租客可以查看及下載這份租約。屋主在租約開始後也可以。",
-  upload: "上傳", uploaded: "已上傳", remove: "移除", cancel: "取消", download: "下載", missing: "未填",
+  upload: "上傳", remove: "移除", cancel: "取消", download: "下載", missing: "未填",
   old: "（舊資料）", blocked: "線上簽署尚在進行中，須先作廢該份簽署，才能改用紙本。",
   onlineVoid: "作廢線上簽署", onlineManager: "請由管理員作廢線上簽署。",
   halted: "此份簽署已暫停，須先作廢，才能改用紙本或重新送出。", haltVoid: "作廢並改用紙本",
@@ -28,6 +28,6 @@ export const paperCopy = {
 const en = {
   limits: "PDF, JPG, PNG or WebP, up to 20 files. Up to 8 MB each and 10 MB in all. Photos are made smaller automatically.",
   tooLarge: "The files add up to {n} MB, over the limit of 10 MB. Please upload a photo of each page instead, or use smaller scans.",
-  retake: "Retake",
+  retake: "Retake", enlarge: "Select a photo to enlarge it", enlargeFile: "Enlarge {file}",
 } as const;
 export const paperFileCopy = (locale: Locale) => ({ ...paperCopy, ...(locale === "en" ? en : {}) });
