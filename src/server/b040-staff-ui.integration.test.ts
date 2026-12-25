@@ -103,6 +103,23 @@ test("MGT-39 / MGT-51 / R-a4: opening and issue never mint a dead card; private 
   assert.equal(entries[0].unitId, f.unit); assert.ok(!JSON.stringify(entries).includes(first.token));
 });
 
+test("MGT-202-AC5c: with two active leases the invitation is about who lives there today, and from the day after the move-out day about the next one", async () => {
+  const session = await login(), f = await fixture(), current = async () => (await staffInviteData(session, f.unit)).currentLeaseId;
+  const { yesterday, today, soon, after } = (await query<Record<"yesterday" | "today" | "soon" | "after", string>>(`SELECT (d-1)::text AS yesterday, d::text AS today, (d+20)::text AS soon, (d+21)::text AS after
+    FROM (SELECT (now() AT TIME ZONE 'Asia/Taipei')::date AS d) x`)).rows[0];
+  const next = async (start: string) => (await query<{ id: string }>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor)
+    VALUES($1,$2,$3,$3,'active',$4,'2035-12-31','TWD',10000) RETURNING id::text`, [ORG_ID, f.property, f.unit, start])).rows[0].id;
+  await query("UPDATE leases SET start_date='2025-01-01',end_date='2034-12-31',moved_out_on=$2 WHERE id=$1", [f.lease, soon]);
+  const coming = await next(after);
+  assert.equal(await current(), f.lease, "the present tenant, while the next lease hasn't begun");
+  await query("UPDATE leases SET moved_out_on=$2 WHERE id=$1", [f.lease, today]);
+  assert.equal(await current(), f.lease, "the move-out day itself is still theirs");
+  await query("UPDATE leases SET moved_out_on=$2 WHERE id=$1", [f.lease, yesterday]);
+  assert.equal(await current(), coming, "they have left, the next lease begins later");
+  await query("UPDATE leases SET start_date=$2 WHERE id=$1", [coming, today]);
+  assert.equal(await current(), coming, "the next tenant lives there");
+});
+
 test("MGT-40 / MGT-50 / R-c3: rotate revokes the old secret and preserves bindings; remove frees a full seat without deleting data", async () => {
   const session = await login(); const f = await fixture();
   const invite = await issueInvite(session, f.unit);

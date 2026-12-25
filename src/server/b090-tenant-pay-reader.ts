@@ -37,7 +37,7 @@ export type TenantPayRead =
   | { state: "unavailable" }
   | { state: "ready"; bill: TenantHomeBill; facts: TenantHomeFacts; pay: TenantPayFacts; /** TEN-68-AC1 */ named?: ReminderBill };
 
-type InvoiceRow = { status: string; total: string; paid: string; balance: string; due_on: string; period_start: string | null; issued_on: string | null; currency: string };
+type InvoiceRow = { status: string; total: string; paid: string; balance: string; due_on: string; period_start: string | null; issued_on: string | null; source: string; currency: string };
 const unavailable = { state: "unavailable" as const }, off = { state: "off" as const };
 
 /**
@@ -68,7 +68,7 @@ export async function tenantPayRead(s: Session, leaseId: string, ended = false, 
       // After the end the payment page is for the people who signed (CoS, 2026-12-23).
       if (ended && !lease.signs) return unavailable;
       const invoices = await c.query<InvoiceRow>(
-        `SELECT status::text,total_minor::text total,paid_minor::text paid,balance_minor::text balance,due_date::text due_on,period_start::text period_start,issue_date::text issued_on,currency::text
+        `SELECT status::text,total_minor::text total,paid_minor::text paid,balance_minor::text balance,due_date::text due_on,period_start::text period_start,issue_date::text issued_on,source,currency::text
          FROM public.invoices WHERE org_id=$1::uuid AND lease_id=$2::uuid ORDER BY due_date,period_start,id`, [s.orgId, leaseId]);
       if (invoices.rows.some(i => i.currency !== lease.currency)) return unavailable;
       const now = new Date(), today = localReminderDate(now, lease.timezone);
@@ -76,7 +76,7 @@ export async function tenantPayRead(s: Session, leaseId: string, ended = false, 
       const due = await readTenantLeaseDue(c, s.orgId, leaseId);
       const bill = billWithLeaseDue(visibleBill, due);
       const facts = tenantHomeFacts(
-        invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start, issuedOn: i.issued_on, dueDay: lease.due_day })),
+        invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start, issuedOn: i.issued_on, dueDay: lease.due_day, source: i.source })),
         today, due.pendingMinor);
       if (visibleBill.balanceMinor !== due.balanceMinor) facts.leaseTotalOnly = true;
       const signerBill = lease.signs ? await readSignerLeaseBill(c, s.orgId, leaseId) : null;

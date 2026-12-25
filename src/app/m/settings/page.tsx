@@ -98,7 +98,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
             } : null}
             offer={trial?.offer}
           />
-        ) : gate.redirectTo || session.environment === "sandbox" ? null : (
+        ) : v3 /* MGT-159-AC7: no plan or price in 3.0 */ || gate.redirectTo || session.environment === "sandbox" ? null : (
           <p data-testid="settings-plan">{t("i_settings_plan")}</p>
         )}
         {isPlatformAdmin(session.email) ? (
