@@ -881,7 +881,7 @@ test("MGT-208-AC9 the days of nobody are the owner's: with 800, 400 and 100 regi
 async function thirds() {
   const h = await flat("2026-11-10"); await nextIn(h, "2026-11-11"); const second = h.next; await unrecorded(second, "2026-11-20"); await nextIn(h, "2026-11-21"); await registerFlat(h);
   assert.deepEqual(await parts(h, h.former, second, h.next), [400, 400, 400]);
-  return { ...h, second, third: h.next };
+  return { ...h, second, third: h.next, otherRoom: h.second };
 }
 for (const order of ["second first", "third first"] as const) test(`MGT-208-AC9 three tenants, ${order}: 500 by hand for the first keep both others off, with 300 both go out`, async () => {
   for (const [amount, answer, each] of [[500, off("held_deducted"), 0], [300, on(400, "as_registered"), 400]] as const) {
@@ -945,7 +945,7 @@ test("MGT-208: a refused 更正 names the parts that were taken from a deposit, 
   const onBill = await twenty(); assert.equal(await issue(onBill, "2026-12"), "issued"); await leave(onBill, "2026-11-15");
   assert.equal(await named(() => correctFlat(onBill)), null, "on a bill only");
   const both = await thirds(); assert.equal(await bill(both.second), "issued"); await settled(both); await leave(both, "2026-11-05");
-  assert.equal(await named(() => correctFlat(both)), null, "one on a bill, another from a deposit");
+  assert.equal(await named(() => correctFlat({ ...both, second: both.otherRoom })), null, "one on a bill, another from a deposit");
   // 平均分攤: the next tenant's 1,000 are on a bill and stay 1,000. Only the former one's part changes.
   const kept = await evenly("2026-11-10", true); assert.equal(await issue(kept, "2026-12"), "issued"); await settled(kept); await leave(kept, "2026-11-15");
   assert.deepEqual(await named(() => correctNovember(kept)), [kept.former], "a part on a bill that stays the same isn't in the way");

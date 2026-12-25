@@ -53,7 +53,7 @@ const en: typeof zh = {
   billed: "This electricity is already on a bill and can't be changed. Correct it in next month's registration: keep this month's current reading as the previous reading, and the next bill makes up the difference.",
   next: "Go to next month's registration",
   billedContact: "This electricity is already on a bill and can't be changed. To correct it, contact Condola support.", contact: "Contact Condola support",
-  deducted: "Part of this electricity was deducted from a tenant's security deposit, so it can't be corrected yet. First choose “Correct” in that tenant's move-out settlement, remove the electricity deduction and send it again. Then correct the registration. Finally, correct the settlement again, add the corrected amount and send it. Don't refund the deposit until all of this is done.",
+  deducted: "Part of this electricity was deducted from a tenant's security deposit, so it can't be corrected yet. First choose “Correct” in that tenant's move-out settlement, remove the electricity deduction and send it again. Then correct the registration. Finally, correct the settlement again, add the corrected amount and send it. Don't refund the security deposit until all of this is done.",
   toSettlement: "Go to the move-out settlement for {room}",
   lower: "The current reading is below the previous one. If the last one was entered wrong, enter the same number as the previous reading, so this month's electricity is 0. Register the real reading once the meter has passed it. If the meter was replaced, change the previous reading to the new meter's starting number.",
   lowerContact: "If the difference is very large or the tenant is about to leave, contact Condola support.",

@@ -147,7 +147,7 @@ test("MGT-208: 更正 refused because a part was taken from a deposit: the sente
   // On a bill, or both: the server names no part, and the sentence about the bill stands alone.
   assert.deepEqual(await notice(null), ["Synthetic · 1F", "此筆電費已列入帳單，不能再修改。如需更正，請聯絡租多啦。", "[mailto:service@condola.app] 聯絡租多啦"]);
   const en = text(renderToStaticMarkup(<ReadingRefusal locale="en" error="errors.utilityBilled" billed={{ kind: "contact" }} deposits={[{ leaseId: LEASES[0], room: "A" }]} opensSettlements unit={null} />)).replaceAll("&#x27;", "'");
-  assert.equal(en, "|Part of this electricity was deducted from a tenant's security deposit, so it can't be corrected yet. First choose “Correct” in that tenant's move-out settlement, remove the electricity deduction and send it again. Then correct the registration. Finally, correct the settlement again, add the corrected amount and send it. Don't refund the deposit until all of this is done.|Go to the move-out settlement for A|");
+  assert.equal(en, "|Part of this electricity was deducted from a tenant's security deposit, so it can't be corrected yet. First choose “Correct” in that tenant's move-out settlement, remove the electricity deduction and send it again. Then correct the registration. Finally, correct the settlement again, add the corrected amount and send it. Don't refund the security deposit until all of this is done.|Go to the move-out settlement for A|");
 });
 
 test("MGT-219: the same electricity a second time: both months by name, only the way out that fits, and nothing once it is put right", async () => {

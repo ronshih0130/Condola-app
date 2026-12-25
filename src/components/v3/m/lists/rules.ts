@@ -28,7 +28,7 @@ export function listPhone(phone?: string | null) {
 // AC1/AC2: preserve the MGT-173 priority within each turn, but never let an
 // overdue rent (waiting) hide a manager's work. Missing is below room urgency.
 export function propertyListTurn(rows: PropertyRoom[], projection: Mgt172Rooms, extra: RoomUrgency[], missing: number): {turn: Turn; urgency?: Urgency; vacant?: boolean} {
-  const mine = propertyUrgency(rows, {...projection, rows:projection.rows.map(r => r.rent?.status === "overdue" ? {...r,rent:undefined} : r)}, extra.filter(r=>r.kind!=="overdue"), missing);
+  const mine = propertyUrgency(rows, {...projection, rows:projection.rows.map(r => ({...r,rent:r.rent?.status === "overdue" ? undefined : r.rent,owed:r.owed?.reported ? r.owed : undefined}))}, extra.filter(r=>r.kind!=="overdue"), missing);
   if (mine) return {turn:"mine",urgency:mine};
   const vacant = projection.rows.some(r => !r.leaseStatus && !r.invite);
   if (vacant) return {turn:"mine",vacant:true};
@@ -36,10 +36,12 @@ export function propertyListTurn(rows: PropertyRoom[], projection: Mgt172Rooms, 
   return waiting ? {turn:"waiting",urgency:waiting} : projection.rows.some(r=>r.leaseStatus==="pending_signature"||r.invite?.state==="pending") ? {turn:"waiting"} : {turn:"rest"};
 }
 
-export function leaseListTurn(facts: {status: string; reported: boolean; overdue: boolean; renewal: boolean; gap: boolean}) {
+/** ended: the tenant has left, or the nightly job has ended the lease. The word is 「已結束」, never 「即將到期」, 「待補資料」 or 「逾期未繳」; what is still open keeps the lease in its part of the list. */
+export function leaseListTurn(facts: {status: string; reported: boolean; overdue: boolean; renewal: boolean; gap: boolean; ended?: boolean}) {
   if (facts.reported) return {turn:"mine",status:"reported"} as const;
-  if (facts.renewal) return {turn:"mine",status:"renewal"} as const;
-  if (facts.gap) return {turn:"mine",status:"gap"} as const;
+  if (facts.renewal && !facts.ended) return {turn:"mine",status:"renewal"} as const;
+  if (facts.gap && !facts.ended) return {turn:"mine",status:"gap"} as const;
+  if (facts.ended) return {turn:facts.overdue ? "waiting" : "rest",status:"ended"} as const;
   if (facts.overdue) return {turn:"waiting",status:"overdue"} as const;
   if (facts.status === "pending_signature") return {turn:"waiting",status:"pending_signature"} as const;
   return {turn:"rest",status:facts.status} as const;
