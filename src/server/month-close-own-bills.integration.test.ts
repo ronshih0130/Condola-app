@@ -54,7 +54,10 @@ async function company(org = randomUUID(), timezone = "Asia/Taipei") {
 }
 /** Rows only: no notices, no postings, no checks of the app, no check that a row's partner is in the same company. */
 async function plain<T>(work: () => Promise<T>) {
-  await q("SET session_replication_role = replica"); try { return await work(); } finally { await q("RESET session_replication_role"); }
+  try {
+    for (const t of TABLES) await q(`ALTER TABLE ${t} DISABLE TRIGGER ALL`);
+    return await work();
+  } finally { for (const t of TABLES) await q(`ALTER TABLE ${t} ENABLE TRIGGER ALL`); }
 }
 const write = (all: Books) => plain(async () => {
   for (const t of TABLES) if (all[t].length) { const columns = Object.keys(all[t][0]).join(","); await q(`INSERT INTO ${t}(${columns}) SELECT ${columns} FROM jsonb_populate_recordset(NULL::${t},$1::jsonb)`, [JSON.stringify(all[t])]); }
