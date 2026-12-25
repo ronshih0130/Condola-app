@@ -26,6 +26,7 @@ export type Mgt178Model = {
   /** While the present lease has a recorded move-out day and no other follows. */ next?: NextTenant;
   lease: Mgt178Lease | null;
   /** Who comes next while the present tenant is there, and the last tenant who has left (MGT-202-AC5c). */ nextLease?: Mgt178Neighbour; former?: Mgt178Neighbour;
+  /** What a tenant before them still owes, when they owe nothing. */ earlier?: { leaseId: string; owed: string };
   /** MGT-231: the tenant of `lease` has left; also known when there are no rows (room_invite_v1 off). */
   tenantLeft?: true; urgency?: Urgency; units: number; today: string;
   /** The room rows' money gate (rows.money, else mgt178MoneyAllowed with the live role). */
@@ -45,7 +46,7 @@ export function mgt178Title(space: Pick<Mgt178Space, "kind" | "label">, locale: 
  * them (`offered`). What the former tenant owes stands on their own line. */
 export function mgt178Row(model: Mgt178Model) {
   const offered = !!model.tenantLeft && !!model.next, found = model.rows?.rows.find(item => item.id === model.space.id);
-  return { offered, row: found && { ...found, owed: undefined, ...(found.tenantLeft ? { personName: undefined, leftOn: undefined } : {}), ...(offered ? { invite: undefined, inviteAvailable: false, tenantHref: undefined } : {}) } };
+  return { offered, row: found && { ...found, owed: undefined, ...(offered ? { invite: undefined, inviteAvailable: false, tenantHref: undefined } : {}) } };
 }
 /** What the page says, once for both looks. Pure. */
 export function mgt178Parts(model: Mgt178Model, locale: Locale) {
@@ -113,7 +114,7 @@ export function Mgt178RoomView({ model, locale, query = {}, archiveEntry, auditH
     </header>
     {/* MGT-178-AC2: the room's own MGT-172 row, unchanged, with no card heading and no row click. */}
     {rows && row && <Mgt172RoomRows data={{ ...rows, manage: rows.manage && !offered, rows: [row] }} locale={locale} heading={false} />}
-    <RoomLeaseLines next={model.nextLease} former={model.former} currency={space.currency} money={model.money} locale={locale} />
+    <RoomLeaseLines next={model.nextLease} former={model.former} earlier={model.earlier} currency={space.currency} money={model.money} locale={locale} />
     {model.next && <NextTenantCard next={model.next} targetId={space.id} place={mgt172RoomPlace(space.propertyName, space.unitLabel, space.label)} locale={locale} />}
     <Mgt178RoomFacts locale={locale} kind={space.kind} id={space.id} facts={facts} values={values} showRent={showRent}
       editable={editable} roomTypes={roomTypes} electricity={electricity} openOn={query.edit === "roomType" ? "roomType" : undefined} />

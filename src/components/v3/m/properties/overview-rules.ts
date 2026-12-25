@@ -52,7 +52,7 @@ export function rowUrgencies(projection: Mgt172Rooms | undefined): RoomUrgency[]
     if (status === "overdue" && row.owed) candidates.push({kind:"overdue",roomId:row.id,date:row.owed.late,href:owedHref(row.owed.leaseId),owed:{amount:row.owed.amount,currency:row.owed.currency}});
     else if (status === "overdue" || status === "reported") candidates.push({
       kind: status, roomId: row.id, date: row.rent?.dueDate,
-      href: row.owed?.leaseId ?? row.leaseId ? `/m/leases/${encodeURIComponent((row.owed?.leaseId ?? row.leaseId)!)}` : undefined,
+      href: row.leaseId ?? row.owed?.leaseId ? `/m/leases/${encodeURIComponent((row.leaseId ?? row.owed?.leaseId)!)}` : undefined,
     });
     if (!row.leaseStatus && row.invite?.state === "joined") candidates.push({
       kind: "joined", roomId: row.id, date:row.invite.joinedAt, href: row.tenantHref ?? (projection?.manage ? `/m/tenants/${encodeURIComponent(row.invite.contactId)}` : undefined),

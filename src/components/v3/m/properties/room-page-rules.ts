@@ -11,7 +11,8 @@ export type Mgt178Lease = { status: "active" | "pending_signature" | "draft"; st
 
 /** The lease before or after it, on one line of the page (MGT-202-AC5c). day: its start, or the day the tenant left. */
 export type Mgt178Neighbour = { leaseId: string; day: string; tenant: string | null; owed?: string | null };
-export type Mgt178Leases = { lease: Mgt178Lease | null; next: Mgt178Neighbour | null; former: Mgt178Neighbour | null };
+export type Mgt178Leases = { lease: Mgt178Lease | null; next: Mgt178Neighbour | null; former: Mgt178Neighbour | null;
+  /** The bills of a tenant before `former`, who is the last one and owes nothing (MGT-231). */ earlier?: { leaseId: string; owed: string } | null };
 
 /** MGT-178-AC1: CJK text next to a Latin/digit room name gets one space, as in the frames (「住 3G，」). */
 export function placeIn(before: string, place: string, after: string) {
@@ -49,7 +50,7 @@ export function roomLine1({ kind, place, lease, invite, today, locale }: {
  * lease page's invite card when there is a lease, otherwise to the tenant page's invite card (MGT-174-AC1). */
 export function roomLine2(urgency: Urgency | undefined, row: Mgt172Room | undefined): Urgency | undefined {
   if (!urgency || urgency.kind === "missing" || urgency.kind === "joined") return undefined;
-  if (urgency.kind === "inviteFailed" && !urgency.href && row?.tenantHref && (row.tenantLeft || !row.leaseId))
+  if (urgency.kind === "inviteFailed" && !urgency.href && row?.tenantHref && !row.leaseId)
     return { ...urgency, href: `${row.tenantHref.split("#")[0]}#tenant-invite` };
   return urgency;
 }

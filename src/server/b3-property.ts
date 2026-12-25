@@ -69,7 +69,7 @@ export const PROPERTY_ROOMS_SQL = `WITH targets AS (
    AND ((t.kind='room' AND l.target_room_id=t.id) OR (t.kind='whole_unit' AND l.target_unit_id=t.id))
    AND l.status IN ('draft','pending_signature','active') AND lp.role IN ('primary','co_tenant')
    AND c.is_tenant AND c.archived_at IS NULL) THEN true ELSE NULL END AS "tenantReady",
- shown."leaseStatus",shown."leaseId",shown."startsOn",shown."leavesOn",shown."leftOn",
+ shown."leaseStatus",shown."leaseId",shown."startsOn",shown."leavesOn",
  ${propertyRentedSql("$1", "p.id")} AS "rentedToday",
  shown."endDate",shown."renewalStatus",
  (nullif(btrim(p.address->>'city'),'') IS NOT NULL

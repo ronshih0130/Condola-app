@@ -35,12 +35,10 @@ export function propertyTargetsSql(org: string, property: string) {
  WHERE u.org_id=${org} AND u.property_id=${property} AND u.rental_mode = 'whole_unit' AND u.archived_at IS NULL`;
 }
 
-/** What a room's row says of its lease, in one read. "startsOn": it hasn't started (MGT-202-AC5c). "leavesOn": the recorded move-out day is today or later (AC5b).
- * "leftOn": the tenant has left and no other lease follows (MGT-231). */
+/** What a room's row says of its lease, in one read. "startsOn": it hasn't started (MGT-202-AC5c). "leavesOn": the recorded move-out day is today or later (AC5b). */
 const LEASE_ROW_SQL = `l.id::text AS "leaseId",l.status::text AS "leaseStatus",l.start_date::text AS "startDate",l.end_date::text AS "endDate",l.renewal_status::text AS "renewalStatus",o.turn,
  CASE WHEN NOT (${STARTED_SQL}) THEN l.start_date::text END AS "startsOn",
- CASE WHEN l.status='active' AND l.moved_out_on IS NOT NULL AND o.turn<>3 THEN l.moved_out_on::text END AS "leavesOn",
- CASE WHEN o.turn=3 THEN coalesce(l.moved_out_on,l.terminated_on)::text END AS "leftOn"`;
+ CASE WHEN l.status='active' AND l.moved_out_on IS NOT NULL AND o.turn<>3 THEN l.moved_out_on::text END AS "leavesOn"`;
 
 /** What is still to be collected on lease `lease`: `amount` is all of its open bills, 「已退租・待收」; `late` is the due day of the oldest one if that is
  * before `today`, the property's own day. null when nothing is owed. For those who may see bills only. */

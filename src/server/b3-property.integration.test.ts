@@ -252,7 +252,7 @@ test("出租 x／y: a tenant whose move-out day has passed no longer counts, on 
   assert.deepEqual([kept.leaseId, kept.leaseStatus, kept.status, kept.occupied], [home, "active", "vacant", false]);
   const units = await readMgt175List(s, "units");
   assert.ok(units.state === "ready");
-  assert.deepEqual(units.rows.filter(row => row.room?.tenantLeft).map(row => [row.id, row.room!.leaseId]), [[whole, home]], "單位與房間 marks the same room, and only that one");
+  assert.deepEqual(units.rows.filter(row => row.room?.tenantLeft).map(row => [row.id, row.room!.leaseId, row.room!.leaseStatus]), [[whole, null, null]], "單位與房間 marks the same room, and only that one");
   assert.ok((await read(s, f.property)).rows.some(row => row.leaseId === running && row.occupied));
 });
 
@@ -310,8 +310,8 @@ test("MGT-202-AC5c: with several leases a room shows who lives there today, then
     // Word, end date, rent and link come from that one lease, on the property's page and in 單位與房間.
     const own = (await db.query("SELECT end_date::text AS e,status::text AS s,rent_amount_minor::text AS r FROM leases WHERE id=$1", [row.leaseId])).rows[0];
     assert.deepEqual([row.endDate, row.leaseStatus, rents[room].amount], [own.e, own.s, own.r]);
-    // MGT-231-AC4: a room whose tenant has left is a free one there. It still leads to the former lease, and its rent stays as the last amount.
-    assert.deepEqual([listed.leaseId, listed.leaseStatus, listed.endDate, listed.rent?.amount], row.tenantLeft ? [row.leaseId, null, undefined, own.r] : [row.leaseId, own.s, own.e, own.r]);
+    // MGT-231-AC4: a room whose tenant has left is a free one there, without the former lease; its rent stays as the last amount.
+    assert.deepEqual([listed.leaseId, listed.leaseStatus, listed.endDate, listed.rent?.amount], row.tenantLeft ? [null, null, undefined, own.r] : [row.leaseId, own.s, own.e, own.r]);
     // The page counts the room as every other 「出租 x／y」 does, also when another lease than the shown one is the reason.
     assert.equal(row.occupied, (await db.query(`SELECT ${propertyRentedSql("$1", "$2::uuid")} AS r FROM (${propertyTargetsSql("$1", "$2::uuid")}) t`, [f.org, f.property])).rows[0].r, given[at][0]);
     return given[at][0];

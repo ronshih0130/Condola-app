@@ -13,8 +13,6 @@ export type PropertyRoomFacts = {
   leaseId?: string | null; endDate?: string | null; renewalStatus?: string | null; propertyAddressReady?: boolean;
   /** The shown lease starts after today, or its recorded move-out day is today or later; null otherwise (MGT-202-AC5b, AC5c). */
   startsOn?: string | null; leavesOn?: string | null;
-  /** The day the tenant of the shown lease left, once tenantHasLeft. */
-  leftOn?: string | null;
   /** The target's 樓層 alone (addressReady also needs the structured property address). */
   floorReady?: boolean;
   /** The same 樓層 as typed (free text), for the Brand 4.0 floor drawing. */

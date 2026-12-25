@@ -10,7 +10,7 @@ import type { PropertyRoom } from "@/server/b3-property-rules";
 import { displaySampleName } from "@/server/sandbox-data";
 import { owedHref, roomRentWord, urgentList, type RoomUrgency } from "../v3/m/properties/overview-rules";
 import { roomLine1 } from "../v3/m/properties/room-page-rules";
-import { formerLease, mgt172RoomStatus, owedWords, roomDayWord } from "../v3/m/properties/room-row-rules";
+import { mgt172RoomStatus, owedWords, roomDayWord } from "../v3/m/properties/room-row-rules";
 import type { Mgt172Rooms } from "../v3/m/properties/room-rows";
 import { listDate } from "../v3/m/wide-list-format";
 import type { RoomPanel } from "./room-panel";
@@ -103,7 +103,7 @@ export function roomPanels(property: string, rows: PropertyRoom[], cells: RoomCe
     const bill = rooms.money && row.leaseStatus === "active" && !row.tenantLeft && room.rent?.status !== "stopped" ? room.rent?.status : null;
     // The room is free, and its former tenant's bill still waits: the panel says both.
     const owed: [string, string][] = cell.owed === "reported" ? [[month, m.reported]] : [];
-    const lease = rooms.manage && room.leaseId && !room.tenantLeft ? `/m/leases/${encodeURIComponent(room.leaseId)}` : undefined;
+    const lease = rooms.manage && room.leaseId ? `/m/leases/${encodeURIComponent(room.leaseId)}` : undefined;
     const bills = rooms.money && room.owed ? { label: owedWords(room.owed, locale), href: owedHref(room.owed.leaseId) } : undefined;
     const create = rooms.manage && !room.leaseStatus ? { label: words.create, href: `/m/leases/new?roomId=${encodeURIComponent(cell.id)}${room.invite ? `&tenantId=${encodeURIComponent(room.invite.contactId)}` : ""}` } : undefined;
     // The room's own first thing to do; 「看房間」 would only point back here.
@@ -117,7 +117,7 @@ export function roomPanels(property: string, rows: PropertyRoom[], cells: RoomCe
       tone: cell.tone === "mute" ? undefined : cell.tone,
       facts: [...(cell.name ? [[words.tenant, cell.name]] : []), ...(rooms.money ? [[words.rent, cell.amount || words.empty]] : []), ...(cell.day ? [[words.leases, cell.day]] : cell.end ? [[words.due, cell.end]] : []), ...owed] as [string, string][],
       main, invite: rooms.manage && room.inviteAvailable ? { targetId: cell.id, place: room.place, callingCode: room.callingCode } : undefined,
-      links: [bills, rooms.manage ? formerLease(room, locale) : undefined, lease && lease !== main?.href ? { label: words.lease, href: lease } : undefined, create && create.href !== main?.href ? create : undefined,
+      links: [bills, lease && lease !== main?.href ? { label: words.lease, href: lease } : undefined, create && create.href !== main?.href ? create : undefined,
         rooms.manage && room.tenantHref ? { label: words.tenant, href: room.tenantHref } : undefined, { label: words.room, href: cell.href }].filter(link => !!link),
     } satisfies RoomPanel]];
   }));

@@ -126,13 +126,13 @@ export function roomFactsSql(o:Options) {
 type RoomFact = PropertyRoomFacts & {property:string;propertyName:string;address:string;owner:string|null;currency:string;rent:string|null;former:FormerOwed|null;bill:Month|null;renewal:RenewalResult|null;people:{id:string;name:string}[]|null;invites:RoomInviteRow[]|null;failed:boolean;moneyMissing:boolean};
 function roomModel(f:RoomFact,o:Options,callingCode:string|undefined,tenantReady:boolean):Mgt172Room {
   const invite=f.invites?.length===1 ? f.invites[0]:undefined;
-  const people=f.people??[], former=o.money ? f.former:null, left=tenantHasLeft(f)||!!former, leftOn=left && o.manage ? former ? former.day:f.leftOn:null, month=former||f.leaseStatus==="active"?billStatus(f.bill,o.reports):null;
+  const people=f.people??[], former=o.money ? f.former:null, left=tenantHasLeft(f)||!!former, month=former||f.leaseStatus==="active"?billStatus(f.bill,o.reports):null;
   const tenantHref=left ? invite && (invite.state==="joined"||tenantReady) ? `/m/tenants/${invite.contactId}`:undefined : people.length>1 ? `/m/leases/${f.leaseId}#tenant-invite` : people[0] ? `/m/tenants/${people[0].id}`
     : invite && (invite.state==="joined"||tenantReady) ? `/m/tenants/${invite.contactId}`:undefined;
   // PLT-58-AC7: without a lease the amount is the list price; an unpriced (0) room shows 「—」.
   const rent=former?.rent ?? (f.leaseId ? f.rent : mgt172ListPrice(f.rent) ?? null);
-  return {id:f.id,label:f.label||f.unitLabel,place:mgt172RoomPlace(f.propertyName,f.unitLabel,f.label),leaseId:f.leaseId??null,...(left ? {leaseStatus:null,tenantLeft:true as const,...(leftOn ? {leftOn}:{})}
-      :{leaseStatus:f.leaseStatus,...(f.leaseId && f.endDate ? {endDate:f.endDate}:{}),...(f.startsOn ? {startsOn:f.startsOn}:{}),...(f.leavesOn ? {leavesOn:f.leavesOn}:{})}),
+  return {id:f.id,label:f.label||f.unitLabel,place:mgt172RoomPlace(f.propertyName,f.unitLabel,f.label),...(left ? {leaseId:null,leaseStatus:null,tenantLeft:true as const}
+      :{leaseId:f.leaseId??null,leaseStatus:f.leaseStatus,...(f.leaseId && f.endDate ? {endDate:f.endDate}:{}),...(f.startsOn ? {startsOn:f.startsOn}:{}),...(f.leavesOn ? {leavesOn:f.leavesOn}:{})}),
     ...(former ? {owed:{leaseId:former.leaseId,amount:former.amount,currency:f.currency,...(former.late ? {late:former.late}:{})}}:{}),
     ...(callingCode?{callingCode}:{}),tenantHref,personName:(former ? former.tenant : people[0]?.name)??undefined,invite,inviteAvailable:o.invites && (left || !f.leaseStatus) && !f.invites?.length,
     ...(o.money && rent!==null ? {rent:{amount:rent,currency:f.currency,status:left ? leftRentStatus(month):month,dueDate:f.bill?.dueDate}}:{})};

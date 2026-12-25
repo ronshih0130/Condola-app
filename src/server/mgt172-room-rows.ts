@@ -98,7 +98,7 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
     const invite=people?.length===1 ? people[0] : undefined;
     const inviteAvailable = people?.length===0;
     const former=money ? formerByRoom.get(row.id) : undefined, left=row.tenantLeft || !!former;
-    const lease=manage && leaseId && !former ? await brandLeasePanel(session,leaseId) : null, leftOn=left && manage ? former ? former.day : row.leftOn : undefined;
+    const lease=manage && leaseId && !left ? await brandLeasePanel(session,leaseId) : null;
     // Drafts are not in the rent-roll population. Its monthly amount comes
     // from the existing lease reader, only after the same admitted money read.
     const draft=money && leaseId && row.leaseStatus==="draft" && !roll?.rent ? await leaseDetail(session,leaseId) : null;
@@ -107,7 +107,7 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
     const tenantHref = left ? mgt172TenantHref(null,null,invite,tenantPageReady) : mgt172TenantHref(leaseId,lease,invite,tenantPageReady);
     const billLease=former?.leaseId ?? leaseId, month = billLease && (former || row.leaseStatus==="active") ? statuses.get(billLease) ?? null : null;
     return {id:row.id,label:row.label || row.unitLabel,place:roomPlace(data.name,row.unitLabel,row.label),
-      leaseId,...(left ? {leaseStatus:null,tenantLeft:true as const,...(leftOn ? {leftOn} : {})} : {leaseStatus:row.leaseStatus,...(leaseId && row.endDate ? {endDate:row.endDate} : {}),
+      ...(left ? {leaseId:null,leaseStatus:null,tenantLeft:true as const} : {leaseId,leaseStatus:row.leaseStatus,...(leaseId && row.endDate ? {endDate:row.endDate} : {}),
         ...(leaseId && row.startsOn ? {startsOn:row.startsOn} : {}),...(leaseId && row.leavesOn ? {leavesOn:row.leavesOn} : {})}),
       ...(former ? {owed:{leaseId:former.leaseId,amount:former.amount,currency:detail.property.currency,...(former.late ? {late:former.late} : {})}} : {}),callingCode:country?.callingCode,tenantHref,
       personName:former ? former.tenant ?? undefined : lease?.state==="ready" ? lease.tenant : undefined,invite,inviteAvailable,

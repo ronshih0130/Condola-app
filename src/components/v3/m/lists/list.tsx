@@ -92,7 +92,7 @@ function roomActions(row:ListRow,locale:Locale,manage:boolean,instance:string) {
   if(!row.room||!manage)return [];
   const r=row.room,t=makeT(locale);
   return [
-    r.leaseId&&!r.tenantLeft?<Link href={`/m/leases/${r.leaseId}`}>{t("i_nav_leases")}</Link>:
+    r.leaseId?<Link href={`/m/leases/${r.leaseId}`}>{t("i_nav_leases")}</Link>:
       !r.leaseStatus && row.turn==="mine"?<Link className="btn o" href={`/m/leases/new?roomId=${encodeURIComponent(r.id)}${r.invite?`&tenantId=${encodeURIComponent(r.invite.contactId)}`:""}`}>{t("s_f426ede")}</Link>:<span>—</span>,
     r.tenantHref?<Link href={r.tenantHref}>{t("s_74f19b0")}</Link>:
       r.inviteAvailable && row.turn==="mine"?<RoomInviteListAction targetId={r.id} place={r.place} locale={locale} callingCode={r.callingCode} instance={instance}/>:row.legacyInviteHref && row.turn==="mine"?<Link className="btn o" href={row.legacyInviteHref}>{staffInviteCopy(locale).text("invite")}</Link>:r.invite?.state==="pending"||r.leaseStatus?<span>{t("s_74f19b0")}</span>:<span>—</span>,

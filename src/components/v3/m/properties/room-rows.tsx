@@ -23,10 +23,9 @@ import { mgt179OpenUnits, type Mgt179AddRoom } from "../../../../server/mgt179-r
 export type Mgt172Room = {
   id: string; label: string; place: string; leaseId: string | null; leaseStatus: string | null;
   callingCode?:string; inviteAvailable?: boolean; tenantHref?: string; personName?: string; invite?: RoomInviteRow;
-  /** MGT-231: the last tenant has left and no other lease follows: leaseStatus is null and the room offers what every free room offers. leaseId is
-   * their lease until the nightly job has ended it. personName and leftOn are theirs, of the lease in `owed` if there is one: the way to it
-   * (formerLease), and whose bill it is. leftOn only for those who may open the lease. */
-  tenantLeft?: true; leftOn?: string;
+  /** MGT-231: the last tenant has left and no other lease follows: leaseId and leaseStatus are null and the room offers what every free room
+   * offers. personName stays, only to say whose bill `owed` is. */
+  tenantLeft?: true;
   /** What the tenant who has left still owes, for those who may see bills. late: the due day of the oldest bill, once it is past. */
   owed?: { leaseId: string; amount: string; currency: string; late?: string };
   /** The shown lease starts after today, or its move-out day is recorded: said in place of the end date. */
@@ -73,7 +72,7 @@ export function Mgt172RoomRows({data,locale,groups,heading=true,roomHref}:{data:
           </span></>}
         {data.manage && <>
           <div className="mgt172-room-place" data-testid="mgt172-lease-place">
-            {row.leaseId && !row.tenantLeft ? <Link href={`/m/leases/${row.leaseId}`} data-testid="mgt172-lease-link">{t("i_nav_leases")}</Link>
+            {row.leaseId ? <Link href={`/m/leases/${row.leaseId}`} data-testid="mgt172-lease-link">{t("i_nav_leases")}</Link>
               : !row.leaseStatus ? <Link className="btn o" data-testid="mgt172-lease-create" href={`/m/leases/new?roomId=${encodeURIComponent(row.id)}${row.invite ? `&tenantId=${encodeURIComponent(row.invite.contactId)}` : ""}`}>{t("s_f426ede")}</Link> : <span>—</span>}
           </div>
           <div className="mgt172-room-place" data-testid="mgt172-tenant-place">
