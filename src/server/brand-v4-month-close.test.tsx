@@ -64,12 +64,16 @@ test("MGT-182, MGT-218-AC4 in 4.0: what only warns stands above the button, with
   order(html, "可以月結，但還有 2 項請先查看", "目前無法讀取甲屋主的 11 月報表", "再試一次", "有 1 筆修繕費用尚未記帳。", "/m/tickets/r1", 'name="unreadReports"', "close-month-submit", ">已完成<");
   assert.doesNotMatch(html, /待你處理|checked/);
   assert.match(html, /value="id-甲屋主:2026-11"/);
+  assert.match(html, /<li data-check="statements" data-state="look"[^>]*><div><b>屋主報表<\/b><p class="b4-st warn">目前無法讀取甲屋主的 11 月報表[^<]*<\/p><\/div><a class="b4-btn"[^>]*>再試一次<\/a><\/li>/, "one warning is one row");
+  assert.doesNotMatch(html, /b4-close-sub/);
+  const two = close({ reportProblems: ["甲屋主", "乙屋主"].map(owner => problem("unreadable", "nobody", owner, "2026-11")) });
+  assert.equal(two.match(/class="b4-close-sub"/g)?.length, 2, "two stand under the heading");
 });
 
 test("月結 in 4.0: a row that can't be read says so and can be read again; a feature that is off is no work", () => {
   const html = close({ bank: "retry", statements: "off", expenses: null });
   assert.match(html, /data-check="bank" data-state="unread">.*?role="alert">暫時無法讀取，請稍後再試一次。<\/p><\/div><a class="b4-btn" href="\/m\/close\?month=2026-11">再試一次<\/a>/);
-  assert.match(html, /data-check="expenses" data-state="unread">.*?role="alert">[^<]+<\/p><\/div><\/li>/, "a missing right isn't cured by reading again");
+  assert.match(html, /data-check="expenses" data-state="unread">.*?role="alert">[^<]+<\/p><\/div><a class="b4-btn" href="\/m\/close\?month=2026-11">再試一次<\/a><\/li>/, "its sentence asks to try again too");
   order(html, ">已完成<", 'data-check="statements" data-state="off"', "未啟用");
 });
 

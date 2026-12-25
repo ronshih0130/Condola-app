@@ -40,8 +40,15 @@ export function MonthCloseV4({ utility, notice, justClosed, backToMore, action, 
   const closed = checks.closedAt !== null, lead = closed ? view.closed.lead : view.reason ?? view.lead;
   const say = closed ? view.closed.hint : view.reason ? view.pending ? view.lead : null : view.hint;
 
-  const row = ({ key, state, again, label, says, alert, step, problems, leftOver }: CloseRow): ReactNode => {
-    const open = state !== "done" && state !== "off", retry = again ? { label: copy.retry, href: href(month), to: "plain" } as CloseStep : null;
+  const row = ({ key, state, label, says, alert, step, problems, leftOver }: CloseRow): ReactNode => {
+    // Every sentence of a row that can't be read asks to try again, so each has the button.
+    const open = state !== "done" && state !== "off", retry = state === "unread" ? { label: copy.retry, href: href(month), to: "plain" } as CloseStep : null;
+    // One warning alone needs no heading of its own: the row says it.
+    if (state === "look" && problems.length === 1) {
+      const [problem] = problems, line = reportStep(problem, month, today, locale);
+      return <li key={key} data-check={key} data-state={state} data-report={problem.kind} data-by={problem.by}><div><b>{label}</b>{line.title ? <p className="b4-m">{line.title}</p> : null}
+        <p className="b4-st warn">{line.sentence}</p></div>{line.step ? <Step of={line.step} /> : null}</li>;
+    }
     return <React.Fragment key={key}>
       <li data-check={key} data-state={state}><div>{open ? <b>{label}</b> : label}
         {alert ? <p className="b4-st danger" role="alert">{alert}</p> : says.map((line, n) => <p key={n} className={line.bad ? "b4-st danger" : "b4-m"}>{line.text}</p>)}

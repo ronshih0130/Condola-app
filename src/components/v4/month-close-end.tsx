@@ -13,7 +13,7 @@ export type CloseEndWords = Record<"submit" | "tickFirst" | "title" | "once" | "
  */
 export function MonthCloseEnd({ ticks, enabled, words }: { ticks: CloseTick[]; enabled: boolean; words: CloseEndWords }) {
   const { pending } = useFormStatus();
-  const dialog = useRef<HTMLDialogElement>(null), opener = useRef<HTMLButtonElement>(null), boxes = useRef<HTMLDivElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null), heading = useRef<HTMLHeadingElement>(null), opener = useRef<HTMLButtonElement>(null), boxes = useRef<HTMLDivElement>(null);
   const sent = useRef(false), wasPending = useRef(false);
   const [open, setOpen] = useState(false), [untold, setUntold] = useState(false);
   const id = useId();
@@ -23,6 +23,7 @@ export function MonthCloseEnd({ ticks, enabled, words }: { ticks: CloseTick[]; e
     wasPending.current = pending;
   }, [pending]);
   const unticked = () => boxes.current?.querySelector<HTMLInputElement>("input:not(:checked)");
+  const show = () => { dialog.current?.showModal(); heading.current?.focus(); };
   const shut = () => { if (!sent.current) dialog.current?.close(); };
   return <>
     {ticks.length ? <div className="b4-form" ref={boxes} onChange={() => { if (!unticked()) setUntold(false); }}>{ticks.map(tick => <label className="b4-ck" key={tick.value}>
@@ -34,16 +35,16 @@ export function MonthCloseEnd({ ticks, enabled, words }: { ticks: CloseTick[]; e
         const box = unticked();
         setUntold(Boolean(box));
         if (box) { box.focus(); return; }
-        dialog.current?.showModal(); setOpen(true);
+        show(); setOpen(true);
       }}>{words.submit}</button>
     <dialog ref={dialog} className="b4-dlg" aria-labelledby={id} aria-describedby={`${id}-text`} data-testid="close-month-dialog"
       onCancel={event => { if (sent.current) event.preventDefault(); }} onClose={() => {
         // A second Esc or Back closes a dialog without asking first. While the save runs it opens again.
-        if (sent.current) { dialog.current?.showModal(); return; }
+        if (sent.current) { show(); return; }
         setOpen(false); opener.current?.focus();
       }}>
       <div className="b4-pn">
-        <div className="hd"><h2 id={id} className="b4-h1">{words.title}</h2>
+        <div className="hd"><h2 id={id} className="b4-h1" ref={heading} tabIndex={-1}>{words.title}</h2>
           <button type="button" className="b4-x" aria-label={words.close} disabled={pending} onClick={shut}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button></div>
         <div id={`${id}-text`} className="b4-form"><p className="b4-say">{words.once}</p><p>{words.text}</p></div>
         <label className="b4-f">{words.note}{words.optional}<input className="b4-inp" name="note" autoComplete="off" data-testid="close-note"

@@ -556,7 +556,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] header.top .seg a:not(.on) {
 .b4.b4.b4.b4 .b4-close .b4-h2 + .b4-list { margin-top:8px; }
 .b4.b4.b4.b4 .b4-close .b4-list > li { padding:10px 0; }
 .b4.b4.b4.b4 .b4-close .b4-list > li > div > p { margin:0; }
-.b4.b4.b4.b4 .b4-close .b4-list p.b4-st { font-weight:400; }
+.b4.b4.b4.b4 .b4-close :is(.b4-list,.b4-close-power) p.b4-st { font-weight:400; }
 .b4.b4.b4.b4 .b4-close .b4-close-done > li { min-height:44px; }
 .b4.b4.b4.b4 .b4-close .b4-list > li:has(+ .b4-close-sub) { border-bottom-color:transparent; }
 .b4.b4.b4.b4 .b4-close .b4-list > li.b4-close-sub { margin-left:14px; border-top:1px solid var(--c-border); border-bottom-color:transparent; }

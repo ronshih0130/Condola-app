@@ -55,8 +55,8 @@ export function reportStep(problem: ReportProblem, closing: string, today: strin
 }
 
 type Key = keyof ReturnType<typeof closeStatus>["passed"];
-/** `look` only warns. `unread`: it can't be read now, and `again` says whether trying again can help. */
-export type CloseRow = { key: Key; state: "open" | "done" | "look" | "off" | "unread"; again: boolean; label: string; says: Say[]; alert: string | null; step: CloseStep | null; problems: ReportProblem[]; leftOver: boolean };
+/** `look` only warns. `unread`: it can't be read now. */
+export type CloseRow = { key: Key; state: "open" | "done" | "look" | "off" | "unread"; label: string; says: Say[]; alert: string | null; step: CloseStep | null; problems: ReportProblem[]; leftOver: boolean };
 /** `bad`: an amount nobody can explain yet. */
 type Say = { text: string; bad?: boolean };
 export type CloseTick = { name: "unreadReports" | "missingReports"; testId: string; value: string; text: string };
@@ -98,7 +98,7 @@ export function monthCloseView({ locale, month, today, checks, left = [] }: Clos
   function row(key: Key, label: string, link: string, href: string | null, says: (Say | false | null)[], more: Partial<CloseRow> = {}): CloseRow {
     const value = checks[key], unreadable = value === null || value === "retry", look = key === "statements" && passed[key] && warnings.length > 0;
     const state = value === "off" ? "off" : unreadable ? "unread" : look ? "look" : passed[key] ? "done" : "open";
-    return { key, state, label, again: value === "retry", alert: state !== "unread" ? null : value === "retry" ? copy.readFailed : unavailable, says: says.filter(line => !!line),
+    return { key, state, label, alert: state !== "unread" ? null : value === "retry" ? copy.readFailed : unavailable, says: says.filter(line => !!line),
       step: state === "open" && href ? { label: link, href: href.includes("?") ? href : `${href}?month=${month}`, to: "page" } : null, problems: [], leftOver: false, ...more };
   }
   const rows = [

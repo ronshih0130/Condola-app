@@ -35,6 +35,7 @@ test("MGT-203-AC3 in 4.0, mounted: 月結 asks once in a panel, by mouse and key
     const { page, open, dialog, confirm, saves, focused } = await start(width, height);
     await open.click();
     await dialog.waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), "H2", "the panel starts at its heading");
     const box = await dialog.boundingBox();
     assert.ok(box && box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= height, "fits the screen");
     // The note stands in the panel, so the browser would send the form on Enter.
