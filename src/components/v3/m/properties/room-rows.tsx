@@ -11,6 +11,7 @@ import { moneyLabel } from "../../../../server/format";
 import type { RoomInviteRow } from "../../../../server/room-invite";
 import type { MoneyMonthRowStatus } from "../../../../server/b3-money-month";
 import { ManagerStatusTag } from "../status-tag";
+import { centerCopy } from "../../../../i18n/lanes/notification-center";
 import { EmptyState } from "../../../empty-state";
 import { RoomInvitePanel } from "./room-invite-panel";
 import { Mgt179AddRoomEntry } from "./room-new";
@@ -20,11 +21,14 @@ import { mgt179OpenUnits, type Mgt179AddRoom } from "../../../../server/mgt179-r
 export type Mgt172Room = {
   id: string; label: string; place: string; leaseId: string | null; leaseStatus: string | null;
   callingCode?:string; inviteAvailable?: boolean; tenantHref?: string; personName?: string; invite?: RoomInviteRow;
+  /** MGT-231: the tenant of this lease has left and no other lease follows: the room reads 「待出租」, the lease stays linked. */
+  tenantLeft?: true;
   /** MGT-173-AC2 「租客・到期」: the selected lease's end date. */
   endDate?: string | null;
   rent?: { amount: string; currency: string; status: MoneyMonthRowStatus | null; dueDate?: string };
 };
 export type Mgt172Rooms = { rows: Mgt172Room[]; manage: boolean; money: boolean; month?: string;
+  /** This person may see money, but the month's bills or payment reports could not be read. */ moneyUnread?: true;
   /** MGT-179-AC1: R41 only, for admin/manager on a property with a 分房 戶. */ addRoom?: Mgt179AddRoom };
 
 export function Mgt172RoomRows({data,locale,groups,heading=true,roomHref}:{data:Mgt172Rooms;locale:Locale;groups?:Record<string,{id:string;label:string}>;
@@ -37,6 +41,7 @@ export function Mgt172RoomRows({data,locale,groups,heading=true,roomHref}:{data:
       <Mgt179AddRoomEntry data={data.addRoom} locale={locale} onCreated={label => setToast({id: Date.now(), text: mgt179Copy.created.replace("{房間}", () => label)})}/>
     </div> : <h2>{t("i_room")}</h2>)}
     <ToastRegion toast={toast} onDone={()=>setToast(null)} />
+    {data.moneyUnread && <p className="v3-property-urgent" data-tone="warn" data-testid="money-unread">{centerCopy(locale).unknown}</p>}
     {!data.rows.length && <EmptyState id="UNIT" locale={locale} compact />}
     {data.rows.length > 0 && <div className="mgt172-room-grid mgt172-room-header" aria-hidden="true" data-money={data.money} data-manage={data.manage} data-testid="mgt172-room-header">
       <span>{t("i_room")}</span><span>{p.status}</span><span>{t("s_74f19b0")}</span>

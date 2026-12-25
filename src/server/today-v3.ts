@@ -10,6 +10,7 @@ import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
 import { assertPerm, can } from "./perms";
 import { rentRoll } from "./queries";
+import { readEndedBills, withEndedBills } from "./today-ended-bills";
 import type { Session } from "./types";
 import type { TodayMonthly, TodayTurns } from "../lib/b3-today";
 import { todayBillsNotice } from "./b169-bills";
@@ -54,11 +55,13 @@ async function monthlyContext(session: Session) {
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 type MonthlyDeps = { context: typeof monthlyContext; rows: typeof rentRoll;
+  /** MGT-157-AC15: what leases that are over add to the rent roll; nothing without lease_end_invoices. */
+  ended?: typeof readEndedBills;
   /** MGT-169-AC5 (R35-TODAY-NOBILL, billing_previews): only the default deps read it, so callers passing their own deps
    * get exactly today's result. */
   bills?: typeof todayBillsNotice };
 export type TodayFigure<T> = { state: "ready"; data: T } | { state: "off" } | { state: "unavailable" };
-const MONTHLY_READS: MonthlyDeps = { context: monthlyContext, rows: rentRoll, bills: todayBillsNotice };
+const MONTHLY_READS: MonthlyDeps = { context: monthlyContext, rows: rentRoll, ended: readEndedBills, bills: todayBillsNotice };
 export async function readTodayMonthly(session: Session, deps: MonthlyDeps = MONTHLY_READS): Promise<TodayMonthly | undefined> {
   const read = await readTodayMonthlyTurn(session, deps);
   return read.state === "ready" ? read.data : undefined;
@@ -69,7 +72,7 @@ export async function readTodayMonthlyTurn(session: Session, deps: MonthlyDeps =
   try {
     // Bracket the unchanged rentRoll call with the DB calendar; omit across month rollover.
     const before = await deps.context(session);
-    const rows = await deps.rows(session);
+    const roll = await deps.rows(session), rows = deps.ended ? withEndedBills(roll, await deps.ended(session)) : roll;
     const after = await deps.context(session);
     if (before.period !== after.period || before.currency !== after.currency) return { state: "off" };
     const monthly: TodayMonthly = { rows, month: Number(before.period.slice(5)), defaultCurrency: before.currency };

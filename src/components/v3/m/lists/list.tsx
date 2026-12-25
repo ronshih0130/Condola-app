@@ -41,7 +41,7 @@ export function summary(kind:ListKind,data:Extract<ListData,{state:"ready"}>,loc
     case "properties": return fill(c.properties,{n,a:rows.reduce((n,r)=>n+(r.occupied??0),0),b:rows.reduce((n,r)=>n+(r.rooms??0),0)});
     case "leases": return fill(c.leases,{n,k:listCounts(rows).mine});
     case "tenants": return fill(data.accountant?c.accountant:c.tenants,{n,k:rows.filter(r=>r.joined===false).length});
-    case "units": return fill(c.units,{n,a:rows.filter(r=>r.room?.leaseStatus==="active").length,k:rows.filter(r=>!r.room?.leaseStatus&&!r.room?.invite).length});
+    case "units": return fill(c.units,{n,a:rows.filter(r=>r.room?.leaseStatus==="active"&&!r.room.tenantLeft).length,k:rows.filter(r=>r.room?.tenantLeft||(!r.room?.leaseStatus&&!r.room?.invite)).length});
   }
 }
 export function searchRows(kind:ListKind,rows:ListRow[],q:string,accountant:boolean,phone:boolean) {
@@ -65,10 +65,10 @@ export function FilterTabs({kind,locale,tab,q,counts,onlyAll=false}:{kind:ListKi
   </nav>;
 }
 export function status(row:ListRow,locale:Locale) {
-  const t=makeT(locale),l=leasesCopy(locale),p=propertyCopy(locale),m=moneyPageCopy(locale),c=tenantsCopy(locale),today=brandV3TodayCopy(locale);
+  const t=makeT(locale),l=leasesCopy(locale),p=propertyCopy(locale),m=moneyPageCopy(locale),c=tenantsCopy(locale);
   if(row.room) return mgt172RoomStatus(row.room,locale);
   const words:Record<string,[string,string]> = {
-    occupied:[p.active,propertyCopy("zh-TW").active],vacant:[today.vacantBadge,brandV3TodayCopy("zh-TW").vacantBadge],
+    occupied:[p.active,propertyCopy("zh-TW").active],vacant:[p.vacant,propertyCopy("zh-TW").vacant],
     reported:[m.reported,moneyPageCopy("zh-TW").reported],overdue:[m.overdue,moneyPageCopy("zh-TW").overdue],
     renewal:[l.endingSoon,leasesCopy("zh-TW").endingSoon],gap:[l.gap,leasesCopy("zh-TW").gap],missing:[l.gap,leasesCopy("zh-TW").gap],
     inviteFailed:[mgt172Copy(locale).todayFailure.split(locale==="zh-TW"?"・":" · ")[0],mgt172Copy("zh-TW").todayFailure.split("・")[0]],

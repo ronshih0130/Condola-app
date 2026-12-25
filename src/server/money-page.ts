@@ -26,8 +26,10 @@ export function moneyReadStatus(tab: MoneyTab): MoneyMonthFilterStatus | undefin
 // Partial on the due day appears in all (there is no due_today tab), never paid.
 // A pending report retains precedence and belongs to yours, even on a partial bill.
 // PLT-54: the partial bucket uses the row's own property date, the same one the reader classified with.
+/** MGT-157-AC15: every bill of the month was stopped, and a part had been received before: that part stays in the month, as paid. */
+const receivedBeforeStop = (row: Pick<MoneyMonthBill, "status" | "confirmedMinor">) => row.status === "stopped" && BigInt(row.confirmedMinor) > BigInt(0);
 export function moneyBillMatchesTab(row: MoneyMonthBill, tab: MoneyTab): boolean {
-  const bucket = row.status === "partial" ? row.dueDate > row.propertyToday ? "future" : "due_today" : row.status;
+  const bucket = row.status === "partial" ? row.dueDate > row.propertyToday ? "future" : "due_today" : receivedBeforeStop(row) ? "paid" : row.status;
   return tab === "all" || bucket === moneyReadStatus(tab);
 }
 export function moneyTab(value?: string): MoneyTab {

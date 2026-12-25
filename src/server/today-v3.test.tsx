@@ -24,6 +24,7 @@ import { FlowError } from "./errors";
 import { setupChecklist } from "./onboarding-progress-rules";
 import type { SetupProgress } from "./onboarding-progress";
 import { remindersNotSentAllowed } from "./reminders-not-sent";
+import { withEndedBills } from "./today-ended-bills";
 import type { Session } from "./types";
 import type { PaymentTurnMatter, StaffPaymentTurns } from "./b3-payment-turns";
 import type { RentalTurnRow, StaffRentalTurns } from "./b3-rental-turns";
@@ -101,6 +102,8 @@ function readers(log: (tag: string) => void = () => undefined) {
     // B-077: only the default deps read snoozes; every caller here passes its own deps.
     "./b077-today-snooze": { readTodaySnoozes: unexpected, snoozeCandidates: () => [] },
     // MGT-169-AC5 (harness only): like snoozes, only the default deps read the no-bill notice.
+    // MGT-157-AC15 (harness only): so do the bills of leases that are over.
+    "./today-ended-bills": { readEndedBills: unexpected, withEndedBills },
     "./b169-bills": { todayBillsNotice: unexpected }, "./reminders-not-sent": { remindersNotSentAllowed, remindersNotSentTurn: unexpected },
   }) as typeof import("./today-v3");
 }
@@ -347,6 +350,18 @@ test("monthly adapter uses DB month, omits errors/forbidden and rollover instead
   for (const error of [new Error("unavailable"), new FlowError("errors.forbidden")]) assert.equal(await api.readTodayMonthly(session, { context, rows: async () => { throw error; } }), undefined);
   let calls = 0;
   assert.equal(await api.readTodayMonthly(session, { rows, context: async () => ({ period: calls++ ? "2026-12" : "2026-11", currency: "TWD" }) }), undefined);
+});
+
+test("MGT-157-AC15: a lease that is over is one more bill of the month; a part received before a write-off joins the lease's own row", async () => {
+  const rows = [{ lease_id: "a", currency: "TWD", due: "100", received: "40" }, { lease_id: null, currency: "TWD", due: "0", received: "0" }];
+  const ended = [{ lease_id: "a", currency: "TWD", due: "30", received: "30" }, { lease_id: "a", currency: "USD", due: "5", received: "5" }, { lease_id: "b", currency: "TWD", due: "7", received: "7" }];
+  const all = withEndedBills(rows, ended);
+  assert.deepEqual(all, [{ ...rows[0], due: "130", received: "70" }, rows[1], ended[1], ended[2]]); assert.equal(rows[0].due, "100"); assert.equal(ended.length, 3);
+  assert.deepEqual(model.monthlyBillTotals(all, "TWD").map(([currency, sum]) => [currency, Number(sum.due), Number(sum.received), sum.paid, sum.total]), [["TWD", 137, 77, 1, 2], ["USD", 5, 5, 1, 1]]);
+  // When that part can't be read there is no figure, never a smaller one.
+  const context = async () => ({ period: "2026-11", currency: "TWD" }), roll = async () => rows as unknown as Awaited<ReturnType<typeof import("./queries").rentRoll>>;
+  assert.equal(await readers().readTodayMonthly(session, { context, rows: roll, ended: async () => { throw new Error("unavailable"); } }), undefined);
+  assert.deepEqual((await readers().readTodayMonthly(session, { context, rows: roll, ended: async () => ended }))?.rows, all);
 });
 
 const signing = (patch: Partial<OpenSigningRow> = {}): OpenSigningRow => ({ leaseId: "00000000-0000-4000-8000-0000000000a1", versionId: "00000000-0000-4000-8000-0000000000b1",
