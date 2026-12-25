@@ -5,6 +5,7 @@ import { ImplicitSubmitSink, blockImplicitEnter } from '../../form-enter';
 import {refundInAll,editableLines, removedInLaterVersion, mergeLatest, validateLines, conflictBanner, type EditableLine, type R3moRead, type R3moView } from '../../../lib/r3mo-ui';
 import { parseR3moAmount } from '../../../lib/r3mo-amount';
 import { topupMoney } from '../../../lib/deposit-topup';
+import { byHandReason, electricityPlaces, linesAboveRegistered, blockedLines } from '../../../lib/r3mo-electricity';
 import { EvidenceField, type EvidenceTarget } from './evidence';
 import { ManagerStatusTag } from '../m/status-tag';
 import { RefundSheet } from './refund';
@@ -79,7 +80,8 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
   const lastFailed=useRef<FailedAttempt|null>(null);
   const [sent,setSent]=useState(false), [commandEpoch,setCommandEpoch]=useState(0);
   const [retainedEdits,setRetainedEdits]=useState<EditableLine[]>([]);
-  const [notReceived,setNotReceived]=useState(false), [askDeposit,setAskDeposit]=useState(false), notReceivedBox=useRef<HTMLInputElement>(null);
+  const [checkedAbove,setCheckedAbove]=useState('');
+  const [notReceived,setNotReceived]=useState(false), [askDeposit,setAskDeposit]=useState(false), [askReplaced,setAskReplaced]=useState(false), notReceivedBox=useRef<HTMLInputElement>(null);
   const lock=useRef(false), openId=useRef(''), sendId=useRef('');
   async function refresh() {
     if(lock.current)return; lock.current=true;setLoading(true);setError(false);setNoPermission(false);
@@ -117,6 +119,13 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
   const draftActive=!!view&&view.draftVersion!=null&&!sent;
   // Split by duty: pay.record staff without leases.edit read the saved terms; money keeps its existing lifecycle.
   const editable=view?.canEditTerms===true&&draftActive;
+  // MGT-170-AC8: the lines as they stand here, and those of more than was registered. The tick counts for exactly these amounts.
+  const minorOf=(value:string)=>{const parsed=parseR3moAmount(value,unit);return parsed.ok?parsed.amountMinor:null;};
+  const held=(editable||!view?lines:editableLines(view)).map(l=>({clientId:l.clientId,lineId:l.lineId,amount:l.amount,edited:!!l.dirty&&!view?.lines.some(v=>v.lineId===l.lineId&&v.amountMinor===minorOf(l.amount)),registrationId:l.registrationId,sourceElectricityRegistrationId:l.registrationId,category:l.category,amountMinor:minorOf(l.amount),
+    saved:!!l.lineId,known:!!l.lineId&&!!view?.lines.some(v=>v.lineId===l.lineId&&(l.dirty||v.amountMinor===minorOf(l.amount)))}));
+  const above=editable?linesAboveRegistered(held,view?.postLeaseElectricity):[], aboveKey=above.map(l=>`${l.clientId}:${l.amountMinor}`).join(), checked=!!aboveKey&&checkedAbove===aboveKey;
+  const wholeOf=(registrationId?:string|null)=>view?.postLeaseElectricity?.find(p=>p.registrationId===registrationId);
+  const electricity=electricityPlaces(view?.postLeaseElectricity??[],held), replaced=editable?blockedLines(held,view?.postLeaseElectricity,view?.replacedElectricity):[];
   const deposit=view?(editable?view.actualDeposit.state==='ready'?view.actualDeposit.amountMinor:null:view.totals.depositMinor):null;
   // MGT-168-AC11: an agreed deposit and nothing recorded as received: said on the page, and answered before sending.
   const unrecorded=draftActive&&deposit==='0'&&BigInt(view?.agreedDepositMinor??'0')>0?view!.agreedDepositMinor!:null;
@@ -136,7 +145,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     catch{lastFailed.current={kind:'run',send:false};setSaveFailed(true);}finally{setBusy(false);lock.current=false;}
   }
   /** Every way to send passes here, the retry of a failed one as well. */
-  function unanswered(){if(!unrecorded||notReceived)return false;setConfirm(false);setAskDeposit(true);notReceivedBox.current?.focus();return true;}
+  function unanswered(){if(replaced.length){setConfirm(false);setAskReplaced(true);return true;}if(!unrecorded||notReceived)return false;setConfirm(false);setAskDeposit(true);notReceivedBox.current?.focus();return true;}
   function change(id:string,key:'category'|'amount'|'note',value:string){lastFailed.current=null;setSaveFailed(false);sendId.current='';setLines(ls=>ls.map(l=>l.clientId===id?{...l,[key]:value,dirty:true,requestId:undefined}:l));setToast('');}
   function validate(){const v=validateLines(lines,unit);setFields(v.fields);return Object.keys(v.fields).length===0;}
   async function save(skipClientId?:string):Promise<{settlementId:string;revision:string;lines:EditableLine[]}|null> {
@@ -151,7 +160,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     const rows=prepared.filter(l=>l.dirty&&l.clientId!==skipClientId).map(l=>{
       const parsed=parseR3moAmount(l.amount,unit);
       if(!parsed.ok)throw Error('invalid');
-      return {clientId:l.clientId,form:{op:'save_line' as const,requestId:l.requestId!,leaseId,settlementId:base.settlementId,expectedRevision:base.revision,lineId:l.lineId??null,category:l.category.trim(),amountMinor:parsed.amountMinor,note:l.note}};
+      return {clientId:l.clientId,form:{op:'save_line' as const,requestId:l.requestId!,leaseId,settlementId:base.settlementId,expectedRevision:base.revision,lineId:l.lineId??null,category:l.category.trim(),amountMinor:parsed.amountMinor,note:l.note,...(l.registrationId&&!l.lineId?{registrationId:l.registrationId}:{})}};
     });
     const result=await post({action:'saveDraft',lines:rows});
     let stale: string|null=null;
@@ -178,7 +187,8 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     try {
       const saved=await save();if(!saved){lastFailed.current={kind:'add',registrationId};return;}
       const {result}=await settleAttempt<AddElectricityCommand,SaveResult>(attempt,()=>({action:'addElectricity',form:{requestId:uid(),leaseId,settlementId:saved.settlementId,registrationId,expectedRevision:saved.revision}}),post);
-      if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));failed();return;}
+      if(!result.ok&&result.reason==='electricity_replaced')setAskReplaced(true);
+      else if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));failed();return;}
       try{const next=await read(leaseId);if(next.state!=='ready')throw Error('read failed');setView(next.view);setLines(editableLines(next.view));}catch{setError(true);}
     }catch{failed();}finally{setBusy(false);lock.current=false;}
   }
@@ -204,17 +214,20 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
   async function run(send:boolean,retry=false) {
     if(uploadsPending){setUploadBlocked(true);return;}
     if(lock.current||conflict||!view||unavailable||!editable||send&&unanswered()||!validate())return;
+    if(send&&aboveKey&&!checked){setConfirm(true);return;}
     lastFailed.current=null;if(!retry)sendId.current='';
     lock.current=true;setBusy(true);setToast('');setSaveFailed(false);setConfirm(false);
     try {
       const saved=await save();if(!saved){lastFailed.current={kind:'run',send};return;}
       if(!send){setToast(c.draftSaved);return;}
       sendId.current ||= uid();
-      const result=await post({action:'send',uploadsPending,...(unrecorded?{notReceived}:{}),form:{requestId:sendId.current,leaseId,settlementId:saved.settlementId,expectedRevision:saved.revision,expectedDepositMinor:deposit!,expectedTotalDeductionMinor:total,expectedLineCount:saved.lines.length,expectedReceiptSourceRevision:view.receiptSourceRevision==null?undefined:String(view.receiptSourceRevision)}});
+      const result=await post({action:'send',uploadsPending,...(unrecorded?{notReceived}:{}),...(aboveKey?{electricityChecked:above.map(a=>({lineId:saved.lines.find(l=>l.clientId===a.clientId)?.lineId??'',amountMinor:a.amountMinor!}))}:{}),form:{requestId:sendId.current,leaseId,settlementId:saved.settlementId,expectedRevision:saved.revision,expectedDepositMinor:deposit!,expectedTotalDeductionMinor:total,expectedLineCount:saved.lines.length,expectedReceiptSourceRevision:view.receiptSourceRevision==null?undefined:String(view.receiptSourceRevision)}});
       sendId.current='';
       // The agreed deposit came after this page was loaded: say so, and let the newer page ask.
       if(!result.ok&&result.reason==='deposit_unrecorded'){setConflict(c.unrecordedAsk);return;}
-      if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));lastFailed.current={kind:'run',send};setSaveFailed(true);return;}
+      // The registration was corrected after this page was loaded: show the newer rows, with the sentence at its line.
+      if(!result.ok&&result.reason==='electricity_replaced'){const next=await read(leaseId);if(next.state!=='ready')throw Error('read failed');setView(next.view);setLines(editableLines(next.view));setAskReplaced(true);return;}
+      if(!result.ok){if(result.reason==='stale'||result.reason==='conflict'||result.reason==='electricity_unchecked')setConflict(conflictBanner(result));lastFailed.current={kind:'run',send};setSaveFailed(true);return;}
       setNotReceived(false);
       // The accepted send is not a fresh read. Keep the old draft off-screen until the server returns the authoritative view.
       setSent(true);setLoading(true);setToast(c.sent);
@@ -233,8 +246,11 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
         || lines.some(l=>l.dirty&&l.lineId&&(!fresh.view.lines.some(f=>f.lineId===l.lineId)
           || fresh.view.lines.some(f=>f.lineId===l.lineId&&view?.lines.some(old=>old.lineId===l.lineId&&(old.category!==f.category||old.amountMinor!==f.amountMinor||old.note!==f.note))))));
       // Old line IDs must never be sent into a replacement draft. Keep their values visible for recovery.
+      // A colleague added the same period meanwhile: it can't be deducted twice, so what was typed for it is kept below.
+      const twice=lines.filter(l=>!l.lineId&&l.registrationId&&fresh.view.lines.some(f=>f.sourceElectricityRegistrationId===l.registrationId));
+      if(!replaced&&twice.length)setRetainedEdits(ls=>[...ls,...twice]);
       if(replaced){setRetainedEdits(ls=>[...ls,...lines.filter(l=>l.dirty).map(l=>({...l,requestId:undefined}))]);setLines(editableLines(fresh.view));}
-      else setLines(mergeLatest(fresh.view,lines).map(l=>({...l,requestId:undefined})));
+      else setLines(mergeLatest(fresh.view,lines.filter(l=>!twice.includes(l))).map(l=>({...l,requestId:undefined})));
       setView(fresh.view);setSent(false);setConflict(null);setSaveFailed(false);setError(false);setFields({});setConfirm(false);
     }catch{setSaveFailed(true);}finally{setBusy(false);lock.current=false;}
   }
@@ -292,31 +308,58 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
       refresh:()=>{lastFailed.current=null;void latest();},
     });
   }
+  /** MGT-170-AC8: a line for this period, saved with the draft like every other line. The amount is left to staff. */
+  function addByHand(registrationId:string,note:string){if(replaced.some(r=>r.row?.registrationId===registrationId)){setAskReplaced(true);return;}lastFailed.current=null;setSaveFailed(false);sendId.current='';setToast('');setLines(ls=>[...ls,{clientId:uid(),category:c.electricityCategory,amount:'',note,dirty:true,registrationId}]);}
+  const wholeAmount=(registrationId?:string)=>{const p=wholeOf(registrationId);return p?amount(p.amountMinor):'';};
+  const aboveText=(registrationId?:string)=>(wholeOf(registrationId)?.ownShare?c.electricityAboveOwnPart:c.electricityAbove).replace('{金額}',wholeAmount(registrationId));
+  const shortDate=(date:string)=>date.slice(5).split('-').map(part=>part.replace(/^0/, '')).join('/');
+  type ElectricityRow=NonNullable<R3moView['postLeaseElectricity']>[number];
+  const reasonOf=(p:ElectricityRow)=>byHandReason(p,!!view?.canEditTerms);
+  const correctLink=(p:ElectricityRow)=>reasonOf(p)==='correct'&&<a className="r3mo-text" href={`/m/rent/utilities?run=${p.runId}`} onClick={e=>void toDeposit(e)}>{c.electricityCorrectLink}</a>;
+  // The sentence names the button that the period has now: one press, by hand, or none when nothing is left for this tenant.
+  const replacedText=({line,kind,byHand,periodStart,periodEnd,row:p}:(typeof replaced)[number])=>{
+    const text=kind==='changed'?reasonOf(p!)==='correct'?c.electricityChanged:c.electricityChangedRemove
+      :!p?byHand?c.electricityReplacedLeft:c.electricityEarlierLeft:p.byHand?byHand?c.electricityReplacedByHand:c.electricityEarlierByHand:byHand?c.electricityReplaced:c.electricityEarlier;
+    return text.replace('{起}',shortDate(periodStart)).replace('{迄}',shortDate(periodEnd)).replace('{金額}',line.amountMinor===null?line.amount:amount(line.amountMinor))
+      .replace('{按鈕}',c.electricityAddByHand).replace('{分攤金額}',p?amount(p.amountMinor):'');};
+  const byHandText=(p:ElectricityRow)=>({correct:c.electricityCorrect,unsigned:c.electricityUnsigned.replace('{房間}',p.space??'').replaceAll('{起租日}',p.nextLeaseStart?shortDate(p.nextLeaseStart):'').replace('{迄}',shortDate(p.periodEnd)),
+    settled:p.shared?c.electricitySettledDays:c.electricitySettledMeter,ask:p.shared?c.electricityAskDays:c.electricityAskMeter,other:p.shared?c.electricityOtherDays:c.electricityOtherMeter})[reasonOf(p)];
+  function electricityHint(l:EditableLine){
+    const taken=replaced.find(r=>r.line.clientId===l.clientId);if(taken)return <><p role="status">{replacedText(taken)}</p>{taken.row&&taken.kind==='changed'&&correctLink(taken.row)}</>;
+    const p=wholeOf(l.registrationId);if(!p)return null;
+    const typed=minorOf(l.amount), rest=typed!==null&&BigInt(typed)>BigInt(0)?BigInt(p.amountMinor)-BigInt(typed):BigInt(0);
+    return <>{p.byHand&&<p className="r3mo-muted">{(p.ownShare?c.electricityOwnPart:c.electricityOnlyPart).replace('{金額}',wholeAmount(l.registrationId))}</p>}{above.some(a=>a.clientId===l.clientId)&&<p role="status">{aboveText(l.registrationId)}</p>}{rest>BigInt(0)&&<p role="status">{c.electricityRest.replace('{金額}',amount(String(rest)))}</p>}</>;
+  }
   const row=(label:string,value:string)=><p className="r3mo-kv"><span>{label}</span><b>{value}</b></p>;
   return <main className="r3mo"><div className="r3mo-crumb"><a href={`/m/leases/${leaseId}`}>{c.lease}</a> › {address}</div><h1>{c.title}・{tenant}</h1><p className="r3mo-muted">{c.owner}：{owner??'—'}</p>
     {start&&!begun&&!loading&&!error?<div className="r3mo-card r3mo-start" data-testid="r3mo-start"><p>{c.noNotice}</p>{start.canStart&&<button type="button" className="r3mo-primary" onClick={()=>setBegun(true)}>{c.start}</button>}{start.canStart&&start.recordNotice&&<a className="r3mo-text" href={`/m/handover/${leaseId}`}>{c.recordNotice}</a>}</div>:loading?<div className="r3mo-skeleton" aria-busy="true"><span/><span/><span/></div>:noPermission?<div className="r3mo-card" role="alert">{c.noPermission}</div>:unavailable?<div className="r3mo-card" role="alert">{c.readFailed} <button type="button" onClick={()=>void refresh()}>{c.retry}</button></div>:<>
     {conflict&&<div className="r3mo-banner" role="alert">{conflict}<button type="button" disabled={busy} onClick={()=>void latest()}>{c.latest}</button></div>}
     {editable&&!!view?.sentVersion&&<div className="r3mo-banner" role="status">{c.correcting.replaceAll('{N}',String(view.sentVersion)).replace('{N+1}',String(Number(view.sentVersion)+1))}<button type="button" disabled={busy||uploadsPending} onClick={()=>void correction('cancel_correction')}>{c.cancelCorrection}</button></div>}
     {!!view?.postLeaseElectricity?.length&&<section className="r3mo-card r3mo-electricity"><h2>{c.postLeaseElectricity}</h2>
-      {view.postLeaseElectricity.map(p=>{
-        const shortDate=(date:string)=>date.slice(5).split('-').map(part=>part.replace(/^0/, '')).join('/');
+      {view.postLeaseElectricity.map((p,at)=>{const place=electricity.places[at];
         const period=c.electricityPeriod.replace('{起}',shortDate(p.periodStart)).replace('{迄}',shortDate(p.periodEnd));
         const rowUnit=p.currency===currency?unit:2;
         const price=p.rateMinor===null?null:exactRate(p.rateMinor,rowUnit);
         const value=topupMoney(p.amountMinor,p.currency,rowUnit);
-        const details=p.shared?`${value}・${c.electricityShared}`:p.kwh!==null&&price!==null&&p.currency==='TWD'
+        const amounts=p.shared?`${value}・${c.electricityShared}`:p.kwh!==null&&price!==null&&p.currency==='TWD'
           ?c.electricityCalculation.replace('{金額}',value.slice(3)).replace('{n}',p.kwh).replace('{單價}',price):value;
-        return <div className="r3mo-electricity-row" key={p.registrationId}><div><b>{period}</b><div className="r3mo-muted">{details} {(p.state==='unbilled'||p.state==='sent_locked')&&<ManagerStatusTag status={c.electricityUnbilled}>{c.electricityUnbilled}</ManagerStatusTag>}</div></div>
-          {p.state==='unbilled'&&editable&&p.currency===currency?<button className="r3mo-text" type="button" disabled={busy||confirm||uploadsPending||!!conflict} onClick={()=>void addElectricity(p.registrationId)}>{c.electricityAdd}</button>
-           :p.state==='added'?<span className="r3mo-muted">{c.electricityAdded}</span>:p.state==='deducted'?<span>{c.electricityDeducted}</span>:null}</div>;
+        const details=p.byHand?(p.ownShare?c.electricityRegistered:c.electricityWhole).replace('{金額}',amounts):amounts, open=place!=='addedByHand'&&(p.state==='unbilled'||p.state==='sent_locked');
+        return <div className="r3mo-electricity-row" key={p.registrationId}><div><b>{period}</b><div className="r3mo-muted">{details} {open&&<ManagerStatusTag status={c.electricityUnbilled}>{c.electricityUnbilled}</ManagerStatusTag>}</div>
+          {p.byHand&&<p className="r3mo-muted">{open?byHandText(p):c.electricityByHandAdded}</p>}
+          {p.byHand&&open&&correctLink(p)}</div>
+          {place==='add'&&editable&&p.currency===currency?<button className="r3mo-text" type="button" disabled={busy||confirm||uploadsPending||!!conflict} onClick={()=>addByHand(p.registrationId,`${shortDate(p.periodStart)}–${shortDate(p.periodEnd)}`)}>{c.electricityAddByHand}</button>
+           :p.byHand&&place==='locked'?view.canEditTerms&&p.currency===currency&&<span className="r3mo-muted">{c.electricitySentLocked}</span>
+           :p.byHand&&p.state!=='deducted'?null:p.state==='unbilled'&&editable&&p.currency===currency?<button className="r3mo-text" type="button" disabled={busy||confirm||uploadsPending||!!conflict} onClick={()=>void addElectricity(p.registrationId)}>{c.electricityAdd}</button>
+           :p.state==='added'?<span className="r3mo-muted">{c.electricityAdded}</span>:p.state==='deducted'?<span>{p.deductedMinor?c.electricityPart.replace('{金額}',topupMoney(p.deductedMinor,p.currency,rowUnit)):c.electricityDeducted}</span>:null}</div>;
       })}
-      {view.canEditTerms&&view.postLeaseElectricity.some(p=>p.state==='sent_locked'&&p.currency===currency)&&<p className="r3mo-muted">{c.electricitySentLocked}</p>}
+      {electricity.unspecified&&<p>{c.electricityUnspecified}</p>}
+      {view.canEditTerms&&view.postLeaseElectricity.some(p=>p.state==='sent_locked'&&!p.byHand&&p.currency===currency)&&<p className="r3mo-muted">{c.electricitySentLocked}</p>}
     </section>}
     <div className="r3mo-grid"><form className="r3mo-card" onSubmit={e=>e.preventDefault()} onKeyDownCapture={blockImplicitEnter}><ImplicitSubmitSink/>
       <h2>{c.deductions}</h2><p className="r3mo-muted">{c.guidance}</p>
       {editable?lines.map(l=><div key={l.clientId} className={`r3mo-line ${l.failed?'r3mo-failed':''}`}><div className="r3mo-fields">
         <label>{c.category} <small>{c.required}</small><input value={l.category} disabled={busy||confirm||uploadsPending} onChange={e=>change(l.clientId,'category',e.target.value)} aria-invalid={!!fields[l.clientId]?.category}/>{fields[l.clientId]?.category&&<span role="alert">{fields[l.clientId].category}</span>}</label>
-        <label>{c.amount}（{currency==='TWD'?'NT$':currency}） <small>{c.required}</small><input inputMode="decimal" value={l.amount} disabled={busy||confirm||uploadsPending} onChange={e=>change(l.clientId,'amount',e.target.value)} aria-invalid={!!fields[l.clientId]?.amount}/>{fields[l.clientId]?.amount&&<span role="alert">{fields[l.clientId].amount}</span>}</label></div>{view?.lines.find(row=>row.lineId===l.lineId)?.sourceElectricityRegistrationId&&<div className="r3mo-fields">
+        <label>{c.amount}（{currency==='TWD'?'NT$':currency}） <small>{c.required}</small><input inputMode="decimal" value={l.amount} disabled={busy||confirm||uploadsPending} onChange={e=>change(l.clientId,'amount',e.target.value)} aria-invalid={!!fields[l.clientId]?.amount}/>{fields[l.clientId]?.amount&&<span role="alert">{fields[l.clientId].amount}</span>}</label></div>{electricityHint(l)}{l.registrationId&&<div className="r3mo-fields">
         <label>{c.description}<input value={l.note??''} disabled={busy||confirm||uploadsPending} onChange={e=>change(l.clientId,'note',e.target.value)}/></label>
       </div>}<EvidenceField commandEpoch={commandEpoch} evidence={view?.lines.find(row=>row.lineId===l.lineId)?.evidence??[]} versionNo={Number(view?.draftVersion)} leaseId={leaseId} settlementId={view!.settlementId} lineId={l.lineId} canPick={view!.canPickHandover} editable disabled={busy||confirm||uploadsPending||!!conflict} begin={()=>evidenceBegin(l.clientId)} finish={evidenceFinish} attach={evidenceAttach} changeLink={(op,id,request)=>evidenceLink(l.lineId,op,id,request)}/>{l.failed&&<p role="alert">{c.lineFailed}</p>}<div className="r3mo-remove-item"><button className="r3mo-text" type="button" disabled={busy||confirm||uploadsPending||!!conflict} onClick={()=>void removeLine(l)}>{c.removeItem}</button></div></div>):view?.lines.map(l=><div key={l.lineId}><div className="r3mo-kv"><span>{l.category}</span><b>{amount(l.amountMinor)}</b></div><EvidenceField commandEpoch={commandEpoch} evidence={l.evidence} versionNo={Number(view.draftVersion??view.sentVersion)} leaseId={leaseId} settlementId={view!.settlementId} lineId={l.lineId} canPick={false} editable={false} disabled begin={async()=>null} finish={()=>{}} attach={async()=>false}/></div>)}
       {view?.canEditTerms&&retainedEdits.map((l,i)=><div className="r3mo-line r3mo-failed" key={`${l.clientId}-${i}`}><p>{c.lineFailed}</p><label>{c.category}<input readOnly value={l.category}/></label><label>{c.amount}<input readOnly value={l.amount}/></label></div>)}
@@ -327,13 +370,14 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
       {unrecorded&&!notReceived?null:deposit==='0'&&!paid&&(editable?lines.length:view?.lines.length)===0?<p>{c.empty}</p>:net!==null&&<>{row(c.deposit,amount(deposit!))}{row(c.total,`−${amount(total)}`)}{paid>0&&back>0?<>{row(c.toppedUp,amount(paid.toString()))}{row(c.refundDue,amount(back.toString()))}</>:row(net<0?c.topupDue:c.refundDue,amount((net<0?-net:net).toString()))}{back>0&&<p className="r3mo-muted">{view?.actualDeposit.state==='ready'?view.actualDeposit.keeper==='owner'?c.refundHint:view.actualDeposit.keeper==='company'?c.refundHintCompany:c.refundHintUnknown:c.refundHintUnknown}</p>}</>}
       {editable&&!!Object.keys(fields).length&&<p role="alert">{c.invalidFields}</p>}
       {view?.canEditTerms&&saveFailed&&<div className="r3mo-banner" role="alert">{c.saveFailed}<button type="button" disabled={busy||!!conflict} onClick={retryFailed}>{c.retry}</button></div>}
+      {askReplaced&&replaced.map(r=><p role="alert" key={r.line.clientId}>{replacedText(r)}</p>)}
       {editable&&uploadBlocked&&uploadsPending&&<p role="alert">{c.uploading}</p>}
-      {editable&&<div className="r3mo-actions"><button className="r3mo-primary" type="button" disabled={busy||confirm} onClick={()=>{if(uploadsPending){setUploadBlocked(true);return;}if(unanswered())return;if(!conflict&&validate()){lastFailed.current=null;setSaveFailed(false);setConfirm(true);}}}>{c.sendAction}</button><button type="button" disabled={busy||confirm||uploadsPending} onClick={()=>void run(false)}>{busy?c.saving:c.draft}</button></div>}
+      {editable&&<div className="r3mo-actions"><button className="r3mo-primary" type="button" disabled={busy||confirm} onClick={()=>{if(uploadsPending){setUploadBlocked(true);return;}if(unanswered())return;if(!conflict&&validate()){lastFailed.current=null;setSaveFailed(false);setCheckedAbove('');setConfirm(true);}}}>{c.sendAction}</button><button type="button" disabled={busy||confirm||uploadsPending} onClick={()=>void run(false)}>{busy?c.saving:c.draft}</button></div>}
       {!draftActive&&!!view?.sentVersion&&<>{view.canEditTerms&&<button type="button" disabled={busy} onClick={()=>void correction('begin_correction')}>{c.correct}</button>}<p>{c.refundPosition.replace('{a}',amount((back>0?back:BigInt(0)).toString())).replace('{b}',amount(view.totals.refundedMinor))}</p><button type="button" disabled={busy} onClick={()=>setRefund(true)}>{c.refund}</button></>}
       {toast&&<p role="status">{toast}{toast===c.sent&&<><br/>{c.sentTell}</>}</p>}
     </form><aside className="r3mo-card"><h2>{c.sharedVersion}</h2>{row(c.tenant,tenant)}{row(c.owner,owner??'—')}{row(c.version,view?.sentVersion?String(view.sentVersion):c.unpublished)}<p className="r3mo-muted">{c.sharedHint}</p>{view&&view.versions.length>0&&<><h2>{c.history}</h2>{[...view.versions].reverse().map(version=><section key={version.versionNo}><h3>{c.version} {version.versionNo}</h3>{version.lines.map(line=>{const removed=removedInLaterVersion(view,version.versionNo,line.lineId);return <div className="r3mo-kv" key={line.lineId}><span>{removed?<><s>{line.category}</s> <ManagerStatusTag status={c.deleted}>{c.deleted}</ManagerStatusTag></>:line.category}</span>{removed?<s>{amount(line.amountMinor)}</s>:<b>{amount(line.amountMinor)}</b>}</div>;})}</section>)}</>}</aside></div>
     {refund&&view&&<RefundSheet leaseId={leaseId} view={view} context={`${address}・${tenant}`} close={()=>setRefund(false)} saved={async text=>{setRefund(false);setToast(text);await refresh();}}/>}
-    {editable&&confirm&&<div className="r3mo-scrim"><section role="dialog" aria-modal="true" aria-labelledby="r3mo-confirm" className="r3mo-card r3mo-dialog"><h2 id="r3mo-confirm">{c.sendTitle}</h2><p className="r3mo-muted">{address}・{tenant}</p>{unrecorded&&<p>{c.unrecordedSend.replace('{零}',amount('0'))}</p>}<p>{c.sendBody}</p><div className="r3mo-actions"><button type="button" onClick={()=>setConfirm(false)}>{c.cancel}</button><button className="r3mo-primary" type="button" onClick={()=>void run(true)}>{c.send}</button></div></section></div>}
+    {editable&&confirm&&<div className="r3mo-scrim"><section role="dialog" aria-modal="true" aria-labelledby="r3mo-confirm" className="r3mo-card r3mo-dialog"><h2 id="r3mo-confirm">{c.sendTitle}</h2><p className="r3mo-muted">{address}・{tenant}</p>{unrecorded&&<p>{c.unrecordedSend.replace('{零}',amount('0'))}</p>}<p>{c.sendBody}</p>{above.length>0&&<div className="r3mo-banner r3mo-unrecorded">{above.map(l=><p key={l.clientId}>{aboveText(l.registrationId)}</p>)}<label><input type="checkbox" checked={checked} onChange={e=>setCheckedAbove(e.target.checked?aboveKey:'')}/>{c.electricityChecked}</label></div>}<div className="r3mo-actions"><button type="button" onClick={()=>setConfirm(false)}>{c.cancel}</button><button className="r3mo-primary" type="button" disabled={above.length>0&&!checked} onClick={()=>void run(true)}>{c.send}</button></div></section></div>}
     </>}
   </main>;
 }
