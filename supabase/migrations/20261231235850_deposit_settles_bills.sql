@@ -159,7 +159,14 @@ $old$, $new$  ELSIF p_op='add_bill' THEN
    SELECT count(*) INTO live_count FROM app.deposit_settlement_lines x WHERE x.settlement_id=h.id AND x.version_no=v AND x.removed_at IS NULL;
    IF live_count>=200 THEN RETURN '{"status":"invalid"}'; END IF;
    SELECT coalesce(max(x.seq),0)+1 INTO next_seq FROM app.deposit_settlement_lines x WHERE x.settlement_id=h.id AND x.version_no=v;
-   cat:='逾期未繳的租金';
+   -- MGT-236-AC3b: a payment goes to the rent first, so only rent is open when it isn't paid up and the bill charges nothing else. A credit
+   -- for electricity takes electricity off, as when a payment is counted. The words only: the amount is the bill's.
+   SELECT CASE WHEN z.rent>bill.paid_minor AND z.other<=least(z.power,z.credit) THEN '尚未繳清的租金' ELSE '尚未繳清的帳單' END INTO cat
+    FROM (SELECT coalesce(sum(il.amount_minor) FILTER (WHERE il.charge_type='rent' AND il.amount_minor>0),0) AS rent,
+      coalesce(sum(il.amount_minor) FILTER (WHERE il.charge_type<>'rent' AND il.amount_minor>0),0) AS other,
+      coalesce(sum(il.amount_minor) FILTER (WHERE il.charge_type='utility' AND il.amount_minor>0),0) AS power,
+      coalesce(-sum(il.amount_minor) FILTER (WHERE il.charge_type='credit' AND il.description LIKE '沖銷電費%'),0) AS credit
+     FROM public.invoice_lines il WHERE il.org_id=p_org AND il.invoice_id=bill.id) z;
    note:=to_char(coalesce(bill.period_start,bill.due_date),'FMMM')||' 月';
    INSERT INTO app.deposit_settlement_lines(org_id,lease_id,settlement_id,seq,item_key,amount_minor,currency,reason,source_invoice_id,created_by,version_no)
    VALUES(p_org,p_lease,h.id,next_seq,cat,app.b011_bill_takeable(bill),h.currency,note,bill.id,a.actor,v) RETURNING id INTO new_line;
@@ -169,7 +176,7 @@ $old$, $new$  ELSIF p_op='add_bill' THEN
   ELSE -- save_line
 $new$);
   amended := replace(amended, $old$p_op IN ('save_line','add_electricity') THEN 'insert'$old$, $new$p_op IN ('save_line','add_electricity','add_bill') THEN 'insert'$new$);
-  IF md5(amended) <> '47950f73c7dba8bbdc16e2cdc6b44d23' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_edit_draft was not changed as reviewed'; END IF;
+  IF md5(amended) <> 'e56e30096701a9aa8154fdc98ad2c449' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_edit_draft was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 

@@ -119,7 +119,7 @@ if(command.action==='edit'){if(fixture.postLeaseElectricity)for(const p of fixtu
 if(command.action==='refund'){if(window.response==='lost'){window.response='success';throw Error('lost reply');}return Response.json({ok:true});}
 if(command.action==='addBill'){
   const bill=fixture.unpaidBills.find(b=>b.invoiceId===command.form.invoiceId);bill.state='added';
-  fixture.lines.push({lineId:crypto.randomUUID(),category:'逾期未繳的租金',note:Number(bill.month.slice(5))+' 月',amountMinor:bill.amountMinor,evidence:[],evidenceCount:0,sourceInvoiceId:bill.invoiceId});
+  fixture.lines.push({lineId:crypto.randomUUID(),category:'尚未繳清的租金',note:Number(bill.month.slice(5))+' 月',amountMinor:bill.amountMinor,evidence:[],evidenceCount:0,sourceInvoiceId:bill.invoiceId});
   fixture.revision=String(Number(fixture.revision)+1);return Response.json({ok:true,revision:fixture.revision});
 }
 if(scenario==='bills'&&command.action==='send'&&!fixture.unpaidBills[0].problem){

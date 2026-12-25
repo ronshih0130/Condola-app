@@ -67,7 +67,7 @@ async function home(depositMinor = 4_000_000, keeper: "company" | "owner" = "com
   assert.equal((await receiptAction(staff, async () => ({ action: "record", form: { requestId: randomUUID(), leaseId: lease, amountMinor: String(depositMinor), receivedOn: "2026-01-01" } }))).status, "saved");
   return { property, owner, lease, tenant };
 }
-type Charge = [type: "rent" | "utility" | "deposit" | "add_on", minor: number];
+type Charge = [type: "rent" | "utility" | "deposit" | "add_on" | "late_fee", minor: number];
 async function bill(x: Home, charges: Charge[], month = last) {
   const id = await insert(`INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,period_start,status,source) VALUES($1,$2,$3,$4,$5,'TWD',$6::date,$6::date,'open','recurring')`, [ORG_ID, x.property, x.lease, x.tenant, randomUUID(), `${month}-01`]);
   for (const [n, [type, minor]] of charges.entries())
@@ -120,7 +120,7 @@ test("a bill taken from the deposit is settled when the settlement is sent, and 
   assert.deepEqual(await s.row(rent), { invoiceId: rent, month: last, dueOn: `${last}-01`, charge: "rent", amountMinor: "2000000", owed: true, state: "open", problem: null });
   saved(await s.take(rent));
   const line = await s.line(rent);
-  assert.equal(line.category, "逾期未繳的租金"); assert.equal(line.amountMinor, "2000000");
+  assert.equal(line.category, "尚未繳清的租金"); assert.equal(line.amountMinor, "2000000");
   assert.equal((await s.row(rent))!.state, "added");
   assert.equal((await s.take(rent)).ok, false, "the same bill twice in one version");
   assert.deepEqual(await stored(rent), { status: "open", paid: "0", settled: "0", balance: "2000000" }, "a draft changes no bill");
@@ -128,6 +128,31 @@ test("a bill taken from the deposit is settled when the settlement is sent, and 
   saved(await s.send());
   assert.deepEqual(await stored(rent), { status: "paid", paid: "0", settled: "2000000", balance: "0" });
   assert.equal((await s.row(rent))!.state, "settled");
+});
+
+test("MGT-236-AC3b: the deduction says 尚未繳清的租金 only while rent alone is open on the bill, due or not; staff's own words stay", async () => {
+  const pay = (x: Home, major: number) => recordPayment(staff, { leaseId: x.lease, amountMajor: major, paidOn: end, last5: "12345", reference: "", requestId: randomUUID() });
+  const RENT = "尚未繳清的租金", BILL = "尚未繳清的帳單";
+  const { next } = await one<{ next: string }>("SELECT to_char((clock_timestamp() AT TIME ZONE 'Asia/Taipei')+interval '1 month','YYYY-MM') AS next");
+  const cases: [name: string, charges: Charge[], paid: number, month: string, category: string, amount: string][] = [
+    ["only rent", [["rent", 2_000_000]], 0, last, RENT, "2000000"], ["rent that isn't due yet", [["rent", 2_000_000]], 0, next, RENT, "2000000"], ["rent paid in part", [["rent", 2_000_000]], 5000, last, RENT, "1500000"],
+    ["rent and electricity", [["rent", 2_000_000], ["utility", 120_000]], 0, last, BILL, "2120000"], ["rent paid in part, and electricity", [["utility", 120_000], ["rent", 2_000_000]], 5000, last, BILL, "1620000"],
+    ["only the electricity is left", [["rent", 2_000_000], ["utility", 120_000]], 20000, last, BILL, "120000"], ["a bill for electricity", [["utility", 120_000]], 0, last, BILL, "120000"],
+    ["rent and a late fee", [["rent", 2_000_000], ["late_fee", 50_000]], 0, last, BILL, "2050000"],
+  ];
+  for (const [name, charges, paid, month, category, amount] of cases) {
+    const x = await home(), id = await bill(x, charges, month); await leave(x); if (paid) await pay(x, paid);
+    const s = await settlement(x); saved(await s.take(id)); const line = await s.line(id);
+    assert.deepEqual([line.category, line.amountMinor], [category, amount], name);
+  }
+  // Electricity that was taken back with a credit isn't open any more.
+  const x = await home(), id = await bill(x, [["rent", 2_000_000], ["utility", 120_000]]);
+  await query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor) VALUES($1,$2,3,'credit','沖銷電費',1,-120000,-120000)", [ORG_ID, id]); await leave(x);
+  const s = await settlement(x); saved(await s.take(id)); const line = await s.line(id); assert.deepEqual([line.category, line.amountMinor], [RENT, "2000000"], "electricity taken back");
+  // The words are staff's to change; the line stays linked to its bill and settles it.
+  saved(await s.edit({ op: "save_line", lineId: line.lineId, category: "十月租金", amountMinor: "2000000" })); saved(await s.send());
+  assert.deepEqual(await stored(id), { status: "paid", paid: "0", settled: "2000000", balance: "0" });
+  saved(await s.edit({ op: "begin_correction" })); assert.equal((await s.line(id)).category, "十月租金");
 });
 
 for (const keeper of ["company", "owner"] as const) test(`it isn't a payment anywhere (deposit with the ${keeper})`, async () => {
