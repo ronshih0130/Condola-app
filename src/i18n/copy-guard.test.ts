@@ -931,8 +931,8 @@ test("MGT-170-AC8 approved copy, both languages",async()=>{
   electricityCorrect:"The move-out date or a lease changed after this electricity was registered, so it can't be filled in automatically. Please correct the registration. If the readings and amounts are right, leave them as they are, then calculate and confirm. The electricity is then worked out again by the days lived here.",
   electricitySettledMeter:"The move-out date or a lease changed after this electricity was registered, but another tenant's part is already on a bill or taken from a security deposit, so the registration can't be corrected. Please add this tenant's electricity from the meter reading on the move-out day.",
   electricitySettledDays:"The move-out date or a lease changed after this electricity was registered, but another tenant's part is already on a bill or taken from a security deposit, so the registration can't be corrected. Please add this tenant's electricity for the days they lived here.",
-  electricityAskMeter:"The move-out date or a lease changed after this electricity was registered, so it can't be filled in automatically. Please ask an administrator or manager to correct the registration. If that isn't possible, add this tenant's electricity from the meter reading on the move-out day.",
-  electricityAskDays:"The move-out date or a lease changed after this electricity was registered, so it can't be filled in automatically. Please ask an administrator or manager to correct the registration. If that isn't possible, add this tenant's electricity for the days they lived here.",
+  electricityAskMeter:"The move-out date or a lease changed after this electricity was registered, so it can't be filled in automatically. Please ask an administrator or property manager to correct the registration. If that isn't possible, add this tenant's electricity from the meter reading on the move-out day.",
+  electricityAskDays:"The move-out date or a lease changed after this electricity was registered, so it can't be filled in automatically. Please ask an administrator or property manager to correct the registration. If that isn't possible, add this tenant's electricity for the days they lived here.",
   electricityOtherMeter:"The electricity registered doesn't match the days this tenant lived here, so it can't be filled in automatically. Please add this tenant's electricity from the meter reading on the move-out day.",
   electricityOtherDays:"The electricity registered doesn't match the days this tenant lived here, so it can't be filled in automatically. Please add this tenant's electricity for the days they lived here.",
   electricityRegistered:"{金額} registered",
@@ -945,6 +945,7 @@ test("MGT-170-AC8 approved copy, both languages",async()=>{
   electricityChanged:"The move-out date or a lease changed after this electricity was registered, so the electricity deduction in this settlement ({起}–{迄}, {金額}) has to be worked out again. Please correct the registration first. If the readings and amounts are right, leave them as they are, then calculate and confirm.",
   electricityChangedRemove:"The move-out date or a lease changed after this electricity was registered, so the electricity deduction in this settlement ({起}–{迄}, {金額}) has to be worked out again. Please remove it first, then choose “{按鈕}” and enter the amount.",
   electricityUnsigned:"The lease for {房間} from {起租日} isn't signed by everybody yet, so this tenant's amount includes the electricity for {起租日} to {迄}. Have the lease signed and correct the electricity registration before you send this settlement, or add this tenant's electricity from the meter reading on the move-out day. After it is sent, the registration can't be corrected.",
+  electricityOwnerUntilSigned:"The lease for {房間} from {起租日} isn't signed by everybody yet, so the owner bears the electricity for {起租日} to {迄} for now. To charge it to that tenant, correct the electricity registration once the lease is signed.",
   electricityCorrectLink:"Correct registration",
   electricityReplaced:"The electricity registration was corrected, but this settlement still has an electricity deduction entered by hand ({起}–{迄}, {金額}). Please remove it first, then deduct this tenant's part, {分攤金額}, from the security deposit.",
   electricityReplacedByHand:"The electricity registration was corrected, but this settlement still has an electricity deduction entered by hand ({起}–{迄}, {金額}). Please remove it first, then choose “{按鈕}” and enter the amount again.",
@@ -958,6 +959,8 @@ test("MGT-170-AC8 approved copy, both languages",async()=>{
   "電費登記已更正，此份結算仍有人工填寫的電費扣款（{起}–{迄}，{金額}）。請先移除此筆扣款，再按「從押金扣」加入分攤後的 {分攤金額}。",
   "電費登記已更正，此份結算仍有人工填寫的電費扣款（{起}–{迄}，{金額}）。請先移除此筆扣款，再按「{按鈕}」重新填寫金額。",
   "此金額高於整段期間的電費 {金額}，請確認是否正確。","我已確認電費扣款金額","另有未指定期間的電費扣款，請確認是否已包含上列期間。","已用押金扣抵 {金額}"]);
+ // MGT-208 (Design, adopted 2026-12-24)
+ assert.equal(c.electricityOwnerUntilSigned,"{房間}自 {起租日} 起的租約尚未完成簽署，因此 {起租日} 至 {迄} 的電費暫由屋主負擔。如要向該租客收取，請於簽署完成後更正電費登記。");
  for(const [key,text] of Object.entries({
   electricityCorrect:"登記電費後，搬離日或租約有變更，因此無法自動帶入。請更正此筆電費登記：度數和金額正確時無需修改，按「試算」和「確認登記電費」後，系統會依入住天數重新計算。",
   electricitySettledMeter:"登記電費後，搬離日或租約有變更，但另一位租客的電費已列入帳單或已用押金扣抵，因此無法更正。請依搬離日的電表度數，新增這位租客的電費扣款。",
