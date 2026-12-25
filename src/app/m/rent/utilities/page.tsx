@@ -15,7 +15,7 @@ import { UtilityUnitSelect } from "@/components/utility-unit-select";
 import { electricityMonthLabel, signedMoney } from "@/server/format";
 import { monthBounds, taipeiToday, toMinor } from "@/server/money";
 import { can } from "@/server/perms";
-import { listUtilityBoard, utilityRunDetail } from "@/server/utility-posting";
+import { listUtilityBoard, registeredElectricityGoesTo, utilityRunDetail } from "@/server/utility-posting";
 import { getSession } from "@/server/session";
 import { TaipowerChoice } from "@/components/v3/m/utilities/taipower-form";
 import { TaipowerPanel } from "@/components/v3/m/utilities/taipower-panel";
@@ -124,6 +124,8 @@ export default async function UtilityPostingPage({
   // A month with only a 試算, chosen again: its form opens with what was typed for it. A blank one could be registered without the bill. The
   // result isn't shown: it stands as it was at that 試算. After a refusal, what was typed last stands in the form instead.
   const kept = v3 && canPost && selected && !registration && !params.error ? await typedMonth(session, selected.id, month) : null;
+  const savedRun = params.saved === "posted" && registration?.run.status === "posted" ? registration.run.id : null;
+  const goesTo = savedRun ? await registeredElectricityGoesTo(session, savedRun) : null;
   const correctionDetail = registration && (registration.run.status === "posted" || registration.run.status === "pending_repost") ? registration : null;
   const formSpaces = correctionDetail ? correctionDetail.correctionSpaces : selected?.spaces ?? [];
   const canPrepare = !!selected && (correctionDetail ? correctionDetail.correctionAvailable : selected.spaces.length > 0);
@@ -191,7 +193,7 @@ export default async function UtilityPostingPage({
       <ErrorBanner t={t} error={noRate || empty || unanswered || (v3 && (readingRefusal(params.error) || (registered && params.error === "errors.utilityAgain"))) ? undefined : params.error} />
       {v3 ? <ReadingRefusal locale={session.locale} error={params.error} billed={reading?.billed ?? null} order={reading?.order} unit={selected ?? null}
         rooms={formSpaces.filter((space) => space.space_id !== selected?.id && reading?.order?.spaces.includes(space.space_id)).map((space) => space.space_label)} /> : null}
-      {params.saved === "posted" && registration?.run.status === "posted" ? <div className="alert ok" data-testid="utility-saved">{t("i_utility_saved")}</div> : null}
+      {savedRun ? <div className="alert ok" data-testid="utility-saved">{goesTo ? j32Copy(session.locale).registered[goesTo] : t("i_utility_saved")}</div> : null}
       {params.saved === "void" ? <div className="alert ok">{t("i_utility_voided")}</div> : null}
       <p className="small">{t("i_utility_hint")}</p>
       <form method="get" action="/m/rent/utilities" className="card pad" data-testid="utility-month-form" style={{ maxWidth: 760 }}>
@@ -322,7 +324,7 @@ export default async function UtilityPostingPage({
                   <td>
                     {line.bearer === "owner" ? t("i_utility_owner_vacant") : line.tenant || t("i_vacant")}
                     <div className="small muted" data-testid="utility-share-desc">{electricityMonthLabel(detail.run.period_start, line.description)}</div>
-                    {line.deductedFromDeposit&&<div className="small muted">{j32Copy(session.locale).reasons.deducted_from_deposit}</div>}
+                    {line.deductedFromDeposit&&<div className="small muted">{line.deductedMinor ? j32Copy(session.locale).deductedPart.replace("{amount}", money(Number(line.deductedMinor), detail.run.currency)) : j32Copy(session.locale).reasons.deducted_from_deposit}</div>}
                   </td>
                   <td className="num">{money(Number(line.amount), detail.run.currency)}</td>
                 </tr>
