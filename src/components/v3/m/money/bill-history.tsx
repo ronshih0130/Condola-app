@@ -36,7 +36,7 @@ export function BillHistoryPanel({ session, invoiceId, place, bill, closeHref, h
               action: row.action, event_type: row.event, changed_cols: [...row.changes.map(change => change.field.split(".")[1]), ...(row.other ? ["other"] : [])],
               reason: row.reason ?? null }, { text: bill }, session, Date.now());
             const t = makeT(session.locale), money = moneyPageCopy(session.locale), stop = leaseEndCopy(session.locale);
-            const status: Record<string, string> = { draft: t("i_st_draft"), open: money.due_today, partially_paid: money.partial, paid: money.paid, void: stop.voided, written_off: stop.writtenOff };
+            const status: Record<string, string> = { draft: t("i_st_draft"), open: money.due_today, partially_paid: money.partial, paid: money.paid, /** MGT-157-AC9: the gateway's word for a bill that the deposit settled. */ settled: money.settled, void: stop.voided, written_off: stop.writtenOff };
             const labels: Record<string, string> = { "invoices.status": money.status, "invoices.total_minor": money.due, "invoices.paid_minor": money.paid, "invoices.due_date": t("i_audit_f_due") };
             const formatted = (field: string, value: string | null) => value === null ? null : field === "invoices.status" ? status[value] ?? null
               : field === "invoices.due_date" ? formatDate(value, session.locale, session.calendar, dictionary(session.locale))

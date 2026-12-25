@@ -72,7 +72,8 @@ test.after(() => { if (savedCustom === undefined) delete process.env.CUSTOM_ROLE
 
 test("the six pending answers keep their documented defaults in one place", () => {
   need();
-  assert.deepEqual(b124.B124_DEFAULTS, { ledgerPosting: "none", voidRequiresUnpaid: true, stopUnit: "bill", depositSettles: false, ownerWrittenOff: "exclude", paidPlusStopped: "chip" });
+  // Spec-Change: MGT-157-AC9 — a bill can now be settled from the deposit, by staff in 退租結算.
+  assert.deepEqual(b124.B124_DEFAULTS, { ledgerPosting: "none", voidRequiresUnpaid: true, stopUnit: "bill", depositSettles: true, ownerWrittenOff: "exclude", paidPlusStopped: "chip" });
   const sql = read("supabase/migrations/20261121210000_b124_s2_bill_stop.sql");
   assert.match(sql, /MGT-157-AC11 \(Ron Q12 = A\): void only a bill with no money against it/); assert.match(sql, /\(MGT-157-AC12, Ron Q15 = A\)/);
   assert.match(sql, /p_reason text, p_invoices uuid\[\]\)/, "B-124 S2: the writer does not take the ticked bills (MGT-157-AC8 amended)");
@@ -168,7 +169,7 @@ test("SQL: OFF is the base text with written_off excluded; ON variants are read-
   assert.match((money as unknown as Record<string, string>).B124_BILLS_LIST_SQL_FOR_TEST, /ORDER BY b\.due_date, b\.lease_id LIMIT \$7/);
   // Spec-Change: MGT-157-AC15. A stopped month counts what was received before; without that it stays out, as before.
   assert.match((money as unknown as Record<string, string>).B124_BILLS_SUMMARY_SQL_FOR_TEST, /FROM b124_counted WHERE currency_count <> 1/);
-  assert.match((money as unknown as Record<string, string>).B124_BILLS_SUMMARY_SQL_FOR_TEST, /b124_counted AS \(\s+SELECT \* FROM b124_rows WHERE filter_status <> 'stopped'/, "stopped-only rows stay out of counts and totals");
+  assert.match((money as unknown as Record<string, string>).B124_BILLS_SUMMARY_SQL_FOR_TEST, /b124_counted AS \(\s+SELECT \* FROM b124_rows WHERE counted OR filter_status = 'paid'/, "stopped-only rows stay out of counts and totals");
   assert.match((money as unknown as Record<string, string>).B124_BILLS_LIST_SQL_FOR_TEST, /sp\.status = 'submitted'/);
 });
 
@@ -596,6 +597,7 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
     "next/navigation": { redirect: () => assert.fail("no bill= link here") },
     "../../../../server/b086-screenshots": { screenshotsEnabledForOrg: async () => false, openScreenshot: async () => assert.fail("OFF") },
     "./screenshot": { ConfirmScreenshot: () => null },
+    "./open-topups": { OpenTopupLine: () => null }, "../../../../server/open-topups": { openTopups: async () => ({ state: "off" }) },
     "../../../../server/money-page": { readMoneyPage: async () => data },
     "../../../../server/b124-lease-end": { ...b124, leaseEndReadForOrg: async () => true, stopHistory: async () => ({ state: "ready", lines: [] }) },
     "../../../../server/manual-reminders": reminders, "../../../../server/repair-rules": { isUuid: () => true },
@@ -730,7 +732,7 @@ async function renderMoneyPage(gate: (boolean | "throw")[], rows = [STOPPED_ROW]
       return pageData(on ? rows : []);
     } },
     "/server/b124-lease-end": { ...requirePage("../../../../server/b124-lease-end"), leaseEndReadForOrg: lookup },
-    "/server/manual-reminders": { manualRemindersEnabled: async () => false },
+    "/server/manual-reminders": { manualRemindersEnabled: async () => false }, "/server/open-topups": { openTopups: async () => ({ state: "off" }) },
   };
   const code = ts.transpileModule(read(PAGE), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports: Record<string, unknown> = {};

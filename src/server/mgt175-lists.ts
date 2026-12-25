@@ -81,7 +81,7 @@ export function billStatus(bill:Month|null, reports:boolean): MoneyMonthRowStatu
   if (!bill) return null;
   if (bill.currency_count!==1) throw Error("Incomplete list month");
   if (!bill.counted) return "stopped";
-  const status=moneyMonthStatus(bill.totalMinor,bill.confirmedMinor,reports && bill.has_pending_report,bill.dueDate,bill.propertyToday);
+  const status=moneyMonthStatus(bill.totalMinor,bill.confirmedMinor,reports && bill.has_pending_report,bill.dueDate,bill.propertyToday,bill.remainingMinor);
   return status==="partial" ? bill.dueDate===bill.propertyToday ? "due_today":"future" : status;
 }
 

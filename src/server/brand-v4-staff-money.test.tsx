@@ -76,6 +76,15 @@ test("the phone's row shows the whole bill, and below it what is paid and what i
   assert.doesNotMatch(row(page(), "paid"), /還差|等租客繳款|確認已繳款/);
 });
 
+test("MGT-157-AC9/AC13: a bill that the deposit settled says so and is never 「已繳」; with a part taken, the row shows what is still open", () => {
+  const rows = [bill("settled", "all", { remainingMinor: "0" }), bill("overdue", "rest", { remainingMinor: "450000" })], html = page({ bills: bills(rows) }), all = row(html, "all"), rest = row(html, "rest");
+  assert.match(all, /<span class="b4-st mute">已用押金扣抵<\/span>/); assert.match(all, /<div class="b4-due"><b class="num">NT\$9,500<\/b>/); assert.doesNotMatch(all, /已繳|還差|等租客繳款|確認已繳款/);
+  assert.match(rest, /<div class="b4-due"><b class="num">NT\$4,500<\/b>/); assert.match(rest, /逾期未繳/); assert.match(rest, /等租客繳款/); assert.doesNotMatch(rest, /已繳/);
+  // On the computer: billed, nothing received, nothing open, and nobody's turn.
+  const wide = page({ bills: bills(rows, { filteredTotals: [] }) }), line = /<tr[^>]*id="bill-all".*?<\/tr>/.exec(wide)?.[0] ?? assert.fail("no line");
+  assert.deepEqual([...line.matchAll(/<td class="r num">([^<]*)/g)].map(match => match[1]), ["NT$9,500", "NT$0", "NT$0"]); assert.match(line, /已用押金扣抵/); assert.match(line, /<td class="r">—<\/td>/);
+});
+
 test("every report opens its own panel; the amount is written only when it isn't the whole rest", () => {
   const one = row(page(), "reported");
   // Reported at 02:00 on 12/21 in Taipei.

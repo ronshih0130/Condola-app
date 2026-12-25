@@ -66,7 +66,7 @@ function respond(sql: string, db: Db) {
     return rows(db.lease ? [{ status: db.lease.status, currency: "TWD", timezone: "Asia/Taipei", flags: {}, global: {}, consent: stored }] : []);
   }
   if (sql.includes("FROM public.invoices WHERE")) {
-    return rows([{ id: INVOICE, status: "partially_paid", total: "1850000", paid: "350000", balance: "1500000", due_on: "2090-03-05", currency: "TWD" }]);
+    return rows([{ id: INVOICE, status: "partially_paid", total: "1850000", paid: "350000", settled: "0", balance: "1500000", due_on: "2090-03-05", currency: "TWD" }]);
   }
   if (sql.includes("FROM app.f20_lease_due(")) {
     return rows([{ balance: "1500000", pending: "350000", can_re_report: false }]);

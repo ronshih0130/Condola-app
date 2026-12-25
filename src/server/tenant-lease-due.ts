@@ -36,7 +36,8 @@ export async function readTenantLeaseDueOrNull(client: Client, orgId: string, le
  * the state, the month (null while several months are open) and the earliest due date. Null for anybody else, for a lease that
  * isn't active, and on a database without this function yet: the pages then read as before it.
  */
-export type SignerLeaseBill = { state: "due" | "partial"; month: string | null; dueOn: string } | { state: "paid"; month: string };
+export type SignerLeaseBill = { state: "due" | "partial"; month: string | null; dueOn: string } | { state: "paid"; month: string }
+  /** MGT-157-AC9: nothing is owed, and the deposit settled the newest bill. */ | { state: "settled" };
 
 export async function readSignerLeaseBill(client: Client, orgId: string, leaseId: string): Promise<SignerLeaseBill | null> {
   if ((await client.query<{ present: boolean }>("SELECT to_regprocedure('app.signer_lease_bill(uuid,uuid)') IS NOT NULL AS present")).rows[0]?.present !== true) return null;
@@ -45,6 +46,7 @@ export async function readSignerLeaseBill(client: Client, orgId: string, leaseId
   if (!rows.length) return null;
   const { state, month, due_on: dueOn } = rows[0];
   if (rows.length === 1 && state === "paid" && month) return { state, month };
+  if (rows.length === 1 && state === "settled") return { state };
   if (rows.length === 1 && (state === "due" || state === "partial") && dueOn) return { state, month, dueOn };
   throw new FlowError("errors.generic");
 }

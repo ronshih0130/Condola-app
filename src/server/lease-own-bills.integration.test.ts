@@ -64,7 +64,7 @@ function company(org_id: string, name: string, unit: number) {
   };
   const line = (invoice_id: string, line_no: number, charge_type: string, more: Row = {}) => out.invoice_lines.push({ id: randomUUID(), org_id, invoice_id, line_no, charge_type, description: "Synthetic", quantity: 1, unit_amount_minor: 1, amount_minor: 1, ...more });
   const bill = (h: Home, month: string, units = 12, more: Row = {}, charge = "rent") => {
-    const id = randomUUID(); out.invoices.push({ id, org_id, property_id: h.p, lease_id: h.l, invoice_number: id, currency: "TWD", issue_date: "2026-10-01", due_date: `${month}-20`, period_start: `${month}-01`, status: "open", total_minor: units * unit, paid_minor: 0, source: "recurring", void_reason: null, created_at: "2026-10-01", updated_at: "2026-12-02", ...more });
+    const id = randomUUID(); out.invoices.push({ id, org_id, property_id: h.p, lease_id: h.l, invoice_number: id, currency: "TWD", issue_date: "2026-10-01", due_date: `${month}-20`, period_start: `${month}-01`, status: "open", total_minor: units * unit, paid_minor: 0, deposit_settled_minor: 0, source: "recurring", void_reason: null, created_at: "2026-10-01", updated_at: "2026-12-02", ...more });
     line(id, 1, charge); return id;
   };
   const share = (payment_id: string, invoice_id: string, units: number) => out.payment_allocations.push({ id: randomUUID(), org_id, payment_id, invoice_id, amount_minor: units * unit, created_at: "2026-12-01" });
@@ -115,6 +115,9 @@ function cases(org: string, name: string, unit: number, people: boolean) {
   h.late = x.home("late", { lease: LEFT }); const after = { paid_on: "2026-12-08", confirmed_at: "2026-12-09" }; x.pay(h.late, 12, [[x.bill(h.late, "2026-10", 12, paid()), 12]], after); x.pay(h.late, 4, [[x.bill(h.late, "2026-11", 9, { status: "written_off", paid_minor: 4 * unit }), 4]], after); x.bill(h.late, "2026-09", 12, paid());
   h.gone = x.home("gone", { property: { archived_at: "2026-12-09" }, lease: LEFT }); x.pay(h.gone, 12, [[x.bill(h.gone, "2026-10", 12, paid()), 12]], after);
   h.rooms = x.home("rooms since", { unit: { rental_mode: "by_room" }, lease: LEFT }); x.out.rooms.push({ id: randomUUID(), org_id: org, unit_id: h.rooms.u, label: "1", archived_at: null }); x.pay(h.rooms, 8, [[x.bill(h.rooms, "2026-10", 12, { status: "partially_paid", paid_minor: 8 * unit }), 8]], after);
+  // A sent 退租結算 took bills from the deposit (MGT-157-AC9): one completely, one after a payment, and a part of one that is still owed and gets the report.
+  h.settled = x.home("settled", { lease: LEFT }); const fromDeposit = (n: number, paidUnits: number, status: string) => ({ status, paid_minor: paidUnits * unit, deposit_settled_minor: n * unit });
+  x.bill(h.settled, "2026-10", 12, fromDeposit(12, 0, "paid")); x.pay(h.settled, 8, [[x.bill(h.settled, "2026-11", 12, fromDeposit(3, 4, "partially_paid")), 4], [x.bill(h.settled, "2026-12", 12, fromDeposit(8, 4, "paid")), 4]]); x.report(h.settled, 5);
   if (people) x.out.property_owners.push({ id: randomUUID(), org_id: org, property_id: h.part.p, owner_contact_id: x.contact("owner", { is_tenant: false, is_owner: true, ...user("owner of one property") }), effective_from: "2026-01-01" });
   return { ...x, h };
 }
@@ -178,7 +181,8 @@ test("each kind of lease has its months and amounts, to the cent, without and wi
     stopped: ["12 12/0/12", "12 12/0/12 2 stopped 5 written_off, 11 0/0/0 1 stopped 7 written_off, 10 0/0/0 1 stopped 9 written_off"], back: ["12 12/0/12"], credit: ["12 10/4/6, 11 10/12/0"], couple: ["12 12/5/7 reported"],
     before: ["12 2/0/2", "12 2/0/2 ended"], after: ["12 10/0/10 reported, 11 10/10/0"], older: ["12 12/0/12, 10 12/0/12 reported"], named: ["11 12/0/12 reported, 10 12/0/12"], payer: ["12 12/0/12"], helped: ["12 12/0/12 reported"],
     dollars: ["12 12/0/12, 11 4/0/4 USD reported"], archived: ["12 12/0/12", "12 12/0/12 ended"], waiting: ["01 12/0/12"], draft: [""], elsewhere: ["12 12/0/12"], none: [""],
-    late: ["10 12/12/0, 09 12/0/12", "11 0/0/0 ended 1 stopped 5 written_off, 10 12/12/0 ended, 09 12/0/12 ended"], gone: ["10 12/12/0", "10 12/12/0 ended"], rooms: ["10 12/8/4", "10 12/8/4 ended"] };
+    late: ["10 12/12/0, 09 12/0/12", "11 0/0/0 ended 1 stopped 5 written_off, 10 12/12/0 ended, 09 12/0/12 ended"], gone: ["10 12/12/0", "10 12/12/0 ended"], rooms: ["10 12/8/4", "10 12/8/4 ended"],
+    settled: ["12 12/4/0, 11 12/4/5 reported, 10 12/0/0", "12 12/4/0 ended, 11 12/4/5 reported ended, 10 12/0/0 ended"] };
   const U = 100_000, n = (value: unknown) => Number(value) / U;
   await as(PEOPLE.accountant, OURS, async (ask) => {
     for (const [i, way] of WAYS.entries()) for (const [name, lines] of Object.entries(want)) {
@@ -216,10 +220,10 @@ test("every tab of the page is the same, in 3.0 and in 4.0, for each role, witho
   let pages = 0, amounts = 0;
   for (const v4 of [false, true]) for (const leaseEnd of [false, true]) {
     await setting("brand_v4", v4); await setting("lease_end_invoices", leaseEnd);
-    for (const role of ["admin", "manager", "accountant"] as const) for (const name of role === "admin" ? ["part", "ended", "stopped", "couple", "after", "late"] : ["part", "ended"]) for (const tab of ["", "pay", "fees", "deposit", "handover", "settlement"]) {
+    for (const role of ["admin", "manager", "accountant"] as const) for (const name of role === "admin" ? ["part", "ended", "stopped", "couple", "after", "late", "settled"] : ["part", "ended"]) for (const tab of ["", "pay", "fees", "deposit", "handover", "settlement"]) {
       const id = ours.h[name].l, about = `${role}, ${name}, ${tab || "summary"}, ${v4 ? "4.0" : "3.0"}, ended leases ${leaseEnd}`, now = await pageOf(sessions[role], id, tab);
       plainForm = 0; const old = await pageOf(sessions[role], id, tab).finally(() => { assert.ok(plainForm! >= 1, `${about}: the statement is used`); plainForm = null; });
-      assert.equal(now, old, about); pages++; if (tab === "pay" && name === "part") { assert.match(now, /8,000/, about); amounts++; }
+      assert.equal(now, old, about); pages++; if (tab === "pay" && name === "settled") assert.match(now, /已用押金扣抵/, about); if (tab === "pay" && name === "part") { assert.match(now, /8,000/, about); amounts++; }
     }
     // Maintenance staff, also with this home given to them, never read a bill; the other company's lease is not found.
     assert.deepEqual(await readMgt180Bills(sessions.maintenance, ours.h.part.l), { state: "forbidden" });
