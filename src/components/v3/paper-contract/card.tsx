@@ -162,7 +162,7 @@ export function PaperCard(props: PaperCardProps) {
         <label className="v3-paper-field"><span>{c.date}</span><input type="date" required max={today} value={signedOn} disabled={busy || !!recordId.current} onChange={e => setSignedOn(e.target.value)} /><small>{c.dateHint}</small></label>
         <p>{c.visibility}</p>
         {error && <PaperUploadError reason={error} locale={props.dates.locale} />}
-        {!over && uploads.some(x => !x.stagedId) && <button className="btn txt" type="button" disabled={busy} onClick={() => void stage(uploads)}>{c.retry}</button>}
+        {!busy && !over && uploads.some(x => !x.stagedId) && <button className="btn txt" type="button" onClick={() => void stage(uploads)}>{c.retry}</button>}
         <div className="v3-paper-actions"><button type="button" className="btn txt" disabled={busy} onClick={() => uploadDialog.current?.close()}>{c.cancel}</button>
           <button type="submit" className="btn pri" disabled={busy || !signedOn || signedOn > today || !uploads.length || uploads.some(x => !x.stagedId)}>{c.upload}</button></div>
       </form>}
