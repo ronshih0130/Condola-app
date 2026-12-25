@@ -56,7 +56,9 @@ test("我的物件: every home is there, the paid ones fold into one row, and a 
   for (const space of ["1F", "2F", "3F", "4F"]) assert.equal(count(list, `測試公寓 ${space}`), 1, space);
   assert.match(list, /<summary>.*已確認繳款.*2 間/); assert.match(list, /空租 21 天/); assert.equal(count(list, "測試租客"), 2);
   assert.ok(list.indexOf("2F") < list.indexOf("<details"), "what needs a look stands before the fold");
-  const other = html(<OwnerUnitsV4 locale="zh-TW" result={{ state: "ready", rows: [unit("5F", "partial", { remainingMinor: "350000" }), unit("6F", "vacant", { next: { current: false, waitingFor: null, tenant: "何宇軒", startDate: "2027-01-11", endDate: "2028-01-10", rentMinor: "900000", currency: "TWD" } as never })] }} />);
+  const other = html(<OwnerUnitsV4 locale="zh-TW" result={{ state: "ready", rows: [unit("5F", "partial", { remainingMinor: "350000" }), unit("6F", "vacant", { next: { current: false, waitingFor: null, tenant: "何宇軒", startDate: "2027-01-11", endDate: "2028-01-10", rentMinor: "900000", currency: "TWD" } as never }),
+    unit("7F", "vacant", { next: { current: false, waitingFor: { who: "tenant", name: "瑪麗亞・桑托斯" }, tenant: "瑪麗亞・桑托斯", startDate: "2027-01-11", endDate: "2028-01-10", rentMinor: "900000", currency: "TWD" } as never })] }} />);
+  assert.match(other, /等待瑪麗亞・桑托斯簽署/, "a name keeps its dot");
   assert.match(other, /部分已繳，還差 NT\$3,500/); assert.match(other, /已簽約，2027\/1\/11 起租/);
   assert.match(html(<OwnerUnitsV4 locale="zh-TW" result={{ state: "unavailable" }} />), /role="alert"/);
   assert.equal(html(<OwnerUnitsV4 locale="zh-TW" result={{ state: "forbidden" }} />), "");

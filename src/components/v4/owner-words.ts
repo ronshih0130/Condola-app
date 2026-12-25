@@ -8,7 +8,8 @@ import type { CalendarMode } from "@/server/types";
 import { monthStatusText } from "../v3/owner/unit";
 import { nextLeaseText, shownNext, statusText } from "../v3/owner/units";
 
-/** The words of 3.0 as Brand 4.0 writes them on the owner's 首頁 and on one home: a comma instead of 「・」, and 2027/1/11. */
+/** The words of 3.0 as Brand 4.0 writes them on the owner's 首頁 and on one home: a comma instead of 「・」, and 2027/1/11.
+ * Never around a sentence with a name in it: 「瑪麗亞・桑托斯」 is one person. */
 const comma = (text: string) => text.replace("・", "，");
 
 /** 2027/1/11; a company that counts in ROC years keeps its own form. */
@@ -18,13 +19,15 @@ export function ownerDate(value: string | null, locale: Locale, calendar: Calend
 }
 /** 「已簽約，2027/1/11 起租」: figures and characters keep a space between them. */
 export const nextLeaseWords = (next: NextLease, locale: Locale, calendar: CalendarMode = "gregorian") =>
-  comma(next.waitingFor ? nextLeaseText(next, locale, calendar) : brandV3OwnerUnitsCopy(locale).signed(ownerDate(next.startDate, locale, calendar).replace(/(\/\d+)$/, "$1 ")));
+  next.waitingFor ? nextLeaseText(next, locale, calendar) : comma(brandV3OwnerUnitsCopy(locale).signed(ownerDate(next.startDate, locale, calendar).replace(/(\/\d+)$/, "$1 ")));
 
 export function monthWords(month: OwnerUnitMonth, currency: string | null, locale: Locale) {
   const text = monthStatusText(month, currency, locale);
   return text && comma(text);
 }
 export function rowWords(row: OwnerUnitRow, locale: Locale, calendar?: CalendarMode) {
-  const next = shownNext(row), text = next ? nextLeaseWords(next, locale, calendar) : statusText(row, locale, calendar);
+  const next = shownNext(row);
+  if (next) return nextLeaseWords(next, locale, calendar);
+  const text = statusText(row, locale, calendar);
   return text && comma(text);
 }

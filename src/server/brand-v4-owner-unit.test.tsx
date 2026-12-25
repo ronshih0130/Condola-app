@@ -60,6 +60,7 @@ test("OWN-39-AC2: the next lease, on an empty home, beside a running lease and w
   assert.match(words(draw({ next: signed })), /下一份租約\|已簽約，2027\/4\/1 起租\|租客\|何宇軒/);
   assert.match(words(draw({ next: signed }, { calendar: "roc" })), /已簽約，[^|]*116[^|]*起租/, "ROC years keep their own form");
   assert.match(draw({ next: signed }), /<p data-testid="owner-unit-next-state">/, "beside a running lease it is no second heading");
+  assert.match(words(draw({ next: { ...next, waitingFor: { who: "tenant", name: "瑪麗亞・桑托斯" } } as NextLease })), /等待瑪麗亞・桑托斯簽署/, "a name keeps its dot");
   const own = words(draw({ months: [], next: { ...next, current: true } }));
   assert.match(own, /信義路\|你已簽署，等待租客簽署\|租客\|陳怡君/); assert.doesNotMatch(own, /下一份租約/);
 });
