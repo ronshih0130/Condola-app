@@ -125,6 +125,9 @@ test("4.0 登記搬離日: a panel that says what happens, keeps what was typed,
     await expect(page.getByText("之後的月份會繼續開立帳單。")).toBeVisible();
     await page.getByRole("button", { name: "取消" }).click();
     await expect(day(page)).toHaveValue("2026-12-31");
+    await day(page).fill("2026-12-20");
+    const said = await effects(page).allTextContents();
+    assert.ok(said.length > 1);
     await page.getByRole("button", { name: "租客沒有搬離" }).click();
     await page.getByRole("button", { name: "移除搬離日" }).click();
     await expect.poll(async () => (await calls(page)).length).toBe(1);
@@ -132,6 +135,12 @@ test("4.0 登記搬離日: a panel that says what happens, keeps what was typed,
     await answer(page, 0, { state: "overlap", leaseId: OTHER, startDate: "2027-07-01", endDate: "2028-06-30", signed: true });
     await expect(page.getByRole("alert")).toHaveText("下一份租約從 2027/7/1 開始，因此不能移除搬離日。請先處理下一份租約。");
     await expect(page.getByRole("link", { name: "查看下一份租約" })).toHaveAttribute("href", `/m/leases/${OTHER}`);
+    // Back at the day: the refused removal says nothing about it, and what the day does is listed again.
+    await page.getByRole("button", { name: "取消" }).click();
+    await expect(day(page)).toHaveValue("2026-12-20");
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(day(page)).not.toHaveAttribute("aria-invalid", "true");
+    await expect(effects(page)).toHaveText(said);
     await page.close();
   });
 

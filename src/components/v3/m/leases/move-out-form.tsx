@@ -82,9 +82,11 @@ export function MoveOutForm({ leaseId, facts: initial, settlementOn, idempotency
 
   const wrong = !problem ? "" : problem === "invalid" ? t("i_date_invalid") : copy[problem];
   const change = (value: string) => { setDay(value); setProblem(null); }, remove = (on: boolean) => { if (on) { setProblem(null); setRefusal(null); } setRemoving(on); };
-  if (draw) return draw({ page, facts, day, reason, removing, correcting, busy, ready, problem: wrong, refusal, lines: lines.map(line => moveOutLineText(line, facts, settlementOn)), date, alert, setReason,
+  if (draw) return draw({ page, facts, day, reason, removing, correcting, busy, ready, problem: wrong, refusal, lines: lines.map(line => moveOutLineText(line, facts, settlementOn)), date, alert, setReason, submit,
     // In the panel the other lease is what is wrong with this day; with another day it is not said any more.
-    setDay: value => { change(value); if (refusal?.link) setRefusal(null); }, remove, submit });
+    setDay: value => { change(value); if (refusal?.link) setRefusal(null); },
+    // A refused removal says nothing about the day it goes back to.
+    remove: on => { remove(on); if (!on && refusal?.link) setRefusal(null); } });
 
   return <form noValidate method="post" className="v3-move-out" data-testid="mgt202-form" aria-busy={busy} onSubmit={submit}>
     {(refusal || facts.blocked) && <div className="alert bad" role="alert" ref={alert}><span>{facts.blocked ? <Blocked blocked={facts.blocked} /> : refusal && <>{refusal.text}{refusal.link && <> <Link href={refusal.link.href}>{refusal.link.text}</Link></>}</>}</span></div>}
