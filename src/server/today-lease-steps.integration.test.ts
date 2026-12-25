@@ -181,11 +181,16 @@ test("changing rooms inside one unit: a running lease for room A doesn't answer 
     assert.deepEqual(rows.filter(x => x.contactId === mover.id).map(x => [x.kind, x.targetId, x.room]), [["create", b.id, "B 室"]], `room B, move-out day of A: ${day}`);
     assert.equal(await page(), b.id);
   }
-  // Their own room, and a lease for the whole unit: whoever still has one there is not the next tenant.
+  // The room they leave, and a whole unit they leave: whoever still has a lease there is not the next tenant.
   await query("UPDATE invitations SET target_room_id=$2 WHERE contact_id=$1", [mover.id, a.id]);
   assert.equal(await step({ person: mover.id }), null); assert.equal(await page(), null);
-  await query("UPDATE invitations SET target_room_id=$2 WHERE contact_id=$1", [mover.id, b.id]);
-  await query("UPDATE leases SET target_room_id=NULL,target_unit_id=unit_id WHERE id=$1", [old]);
+  const whole = await one("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'3 樓','whole_unit') RETURNING id::text", [ORG_ID, a.property]);
+  const flat = await one(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,moved_out_on,currency,rent_amount_minor)
+    VALUES($1,$2,$3,$3,'active','imported','2025-01-01','2033-01-01','2032-06-30','TWD',0) RETURNING id::text`, [ORG_ID, a.property, whole]);
+  await query("UPDATE leases SET created_at=now()-interval '300 days' WHERE id=$1", [flat]);
+  await query("UPDATE invitations SET target_room_id=NULL,target_unit_id=$2 WHERE contact_id=$1", [mover.id, whole]);
+  assert.deepEqual([await step({ person: mover.id }), await page()], [["create", mover.name, false], whole], "somebody else leaves the unit");
+  await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, flat, mover.id]);
   assert.equal(await step({ person: mover.id }), null); assert.equal(await page(), null);
 });
 
