@@ -362,7 +362,7 @@ test("/m/payments and /m/rent OFF render byte-identical legacy markup; ON render
       // B-010 fix-forward: with payment results OFF no row is owner-collected, so the proxy-owner field never renders.
       "@/components/proxy-owner-confirm": { ProxyOwnerConfirmField: () => { throw new Error("OFF renders proxy-owner field"); } },
       "@/server/payment-request-status": { ownerCollectedPaymentIds: async () => new Set<string>() },
-      "@/components/recorded-row": { recordedStep: () => undefined }, "@/server/waiting-report-rows": { recordedReportIds: async (_s: unknown, ids: string[]) => { assert.deepEqual(ids, []); return new Set<string>(); } },
+      "@/components/v4/payment-list-route": {}, "@/server/brand-v4": {}, "@/server/b169-reject": {}, "@/components/recorded-row": { recordedStep: () => undefined }, "@/server/waiting-report-rows": { recordedReportIds: async (_s: unknown, ids: string[]) => { assert.deepEqual(ids, []); return new Set<string>(); } },
     };
     Object.assign(mocks, { "@/components/legacy-payments-list": compile(source("src/components/legacy-payments-list.tsx"), mocks) });
     const trees: string[] = [];
@@ -410,7 +410,7 @@ test("v3 layout admits either reader only on the two exact money routes; OFF/nes
       const stub = () => null;
       const Layout = compile(source("src/app/m/layout.tsx"), {
         "@/i18n/lanes/brand-v3": brand, "@/server/brand-v3": { brandV3EnabledForOrg: async () => flag },
-        "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { loadQuickActions: async () => [] },
+        "@/server/nav-v3": { areasFor: () => [], tabsFor: () => [] }, "@/components/v3/shell/manager-shell": { ManagerShellV3: stub }, "@/server/b074-quick-action-access": { loadQuickActions: async () => [] }, "@/server/staff-bell-v4": { staffBellV4: async () => false },
         "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => false }, // B-059 nav row flag (v3 branch only)
         "next/headers": { headers: async () => ({ get: () => path }), cookies: async () => ({ get: () => undefined }) },
         "next/navigation": { redirect: (href: string) => { throw new Error(href); } }, "@/build-info": { BUILD_SHA: "fixture" },

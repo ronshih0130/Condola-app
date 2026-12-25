@@ -29,7 +29,7 @@ export type RecordMoneyChoice = {
   reports?: readonly WaitingReportRow[];
 };
 
-function money(minor: number, currency: string) {
+export function money(minor: number, currency: string) {
   return (currency === "USD" ? "US$" : "NT$") + (minor / 100).toLocaleString("en-US", {
     minimumFractionDigits: currency === "USD" && minor % 100 !== 0 ? 2 : 0,
     maximumFractionDigits: 2,
@@ -52,7 +52,7 @@ function errorLine(key: unknown) {
 
 /** 「{tenant}・{spaceLabel}・{propertyName}」, with replacer functions (a name may contain `$&`) and no leading 「・」
  * when a lease has no primary tenant name. A lease that is over says so at the end (MGT-157-AC14). */
-function optionLabel(choice: Pick<RecordMoneyChoice, "tenant" | "spaceLabel" | "propertyName" | "ended">) {
+export function optionLabel(choice: Pick<RecordMoneyChoice, "tenant" | "spaceLabel" | "propertyName" | "ended">) {
   const text = c.option.replace("{tenant}", () => choice.tenant).replace("{spaceLabel}", () => choice.spaceLabel).replace("{propertyName}", () => choice.propertyName);
   return (choice.tenant ? text : text.replace(/^・/, "")) + (choice.ended ? `・${leaseEndCopy("zh-TW").leaseEnded}` : "");
 }
@@ -64,7 +64,7 @@ function definiteRefusal(status: number, result: unknown): result is { ok: false
     && (result as { ok?: unknown }).ok === false && typeof (result as { error?: unknown }).error === "string";
 }
 
-export function RecordMoneyForm({ choices, topups = [], today, initialLeaseId, cancelHref, endpoint }: {
+export type RecordMoneyProps = {
   /** May become empty after a save refreshes the page (the last owing lease paid off); the done view stays. */
   choices: readonly RecordMoneyChoice[];
   /** MGT-151-AC7: leases that still owe something after a sent 退租結算. That money is recorded there, never on a bill here. */
@@ -73,7 +73,10 @@ export function RecordMoneyForm({ choices, topups = [], today, initialLeaseId, c
   initialLeaseId?: string | null;
   cancelHref: string;
   endpoint: string;
-}) {
+};
+
+/** What the form knows and does, the same for the 3.0 and the 4.0 markup. */
+export function useRecordMoney({ choices, topups = [], today, initialLeaseId, endpoint }: Omit<RecordMoneyProps, "cancelHref">) {
   const router = useRouter();
   const settlementOnly = topups.filter(row => !choices.some(choice => choice.leaseId === row.leaseId));
   const known = [...choices, ...settlementOnly];
@@ -88,7 +91,7 @@ export function RecordMoneyForm({ choices, topups = [], today, initialLeaseId, c
   const inFlight = useRef(false);
   const [error, setError] = useState("");
   const [pending, setPending] = useState<Payload | null>(null);
-  const [done, setDone] = useState<{ remainder: number; paid: number; currency: string; late: LateMoney | null } | "same" | null>(null);
+  const [done, setDone] = useState<{ who: string; remainder: number; paid: number; currency: string; late: LateMoney | null } | "same" | null>(null);
   const alertRef = useRef<HTMLParagraphElement>(null);
   // On a phone the line sits below the fold: bring it into view and announce it.
   useEffect(() => { if (error) { alertRef.current?.scrollIntoView?.({ block: "center" }); alertRef.current?.focus({ preventScroll: true }); } }, [error]);
@@ -112,7 +115,6 @@ export function RecordMoneyForm({ choices, topups = [], today, initialLeaseId, c
   const [maybe, setMaybe] = useState<{ typed: string; question: RecordingQuestion; other: boolean } | null>(null);
   const recorded = maybe?.typed === typed ? maybe : null, asks = pending === null && recorded !== null && !recorded.other;
   const needsLast5 = method === "bank_transfer" && lease?.currency === "TWD";
-  const partial = moneyPageCopy("zh-TW"), owed = openTopupCopy("zh-TW");
 
   function reset() {
     if (!known.some(choice => choice.leaseId === leaseId)) setLeaseId(known[0]?.leaseId ?? "");
@@ -163,7 +165,7 @@ export function RecordMoneyForm({ choices, topups = [], today, initialLeaseId, c
       const minor = Math.round(payload.amountMajor * 100);
       // MGT-200-AC1: the month is fixed by the save, and can be a later one than the note under the date said.
       const { reportMonth: month, reportStart: start } = (result as { result?: { reportMonth?: unknown; reportStart?: unknown } }).result ?? {};
-      setDone({ remainder: chosen.balanceMinor - minor, paid: chosen.paidMinor + minor, currency: chosen.currency,
+      setDone({ who: optionLabel({ ...chosen, ended: undefined }), remainder: chosen.balanceMinor - minor, paid: chosen.paidMinor + minor, currency: chosen.currency,
         late: typeof month === "string" ? { day: payload.paidOn, month, start: typeof start === "string" ? start : null } : null });
       router.refresh();
     } finally {
@@ -171,6 +173,19 @@ export function RecordMoneyForm({ choices, topups = [], today, initialLeaseId, c
       setSaving(false);
     }
   }
+  /** Another tenant: a new request, and the answers given about the last one are gone. */
+  function choose(id: string) {
+    setLeaseId(id); setRequestId(crypto.randomUUID()); setLast5(""); setError(""); setAnswered(null);
+  }
+
+  return { known, settlementOnly, topup, lease, leaseId, choose, amount, setAmount, paidOn, setPaidOn, method, setMethod, last5, setLast5, needsLast5, reference, setReference, reports, seen, unseen, other,
+    recorded, asks, setMaybe, saving, pending, error, alertRef, done, setDone, reset, submit };
+}
+
+export function RecordMoneyForm({ cancelHref, ...props }: RecordMoneyProps) {
+  const { choices } = props, partial = moneyPageCopy("zh-TW"), owed = openTopupCopy("zh-TW");
+  const { known, settlementOnly, topup, lease, leaseId, choose, amount, setAmount, paidOn, setPaidOn, method, setMethod, last5, setLast5, needsLast5, reference, setReference, reports, seen, unseen, other,
+    recorded, asks, setMaybe, saving, pending, error, alertRef, done, setDone, reset, submit } = useRecordMoney(props);
 
   return <>
     <link rel="stylesheet" href="/brand/v3/record-money.css" />
@@ -191,9 +206,7 @@ export function RecordMoneyForm({ choices, topups = [], today, initialLeaseId, c
     </section> : !known.length ? <p data-testid="record-money-empty">{c.empty}</p> : <form className="v3-record-money" onSubmit={submit}>
       <fieldset className="v3-record-fields" disabled={saving || pending !== null}>
         <label>{c.tenant}
-          <select required value={leaseId} onChange={event => {
-            setLeaseId(event.target.value); setRequestId(crypto.randomUUID()); setLast5(""); setError(""); setAnswered(null);
-          }}>
+          <select required value={leaseId} onChange={event => choose(event.target.value)}>
             {choices.map(choice => <option key={choice.leaseId} value={choice.leaseId}>{optionLabel(choice)}</option>)}
             {settlementOnly.length ? <optgroup label={owed.list}>{settlementOnly.map(row => <option key={row.leaseId} value={row.leaseId}>{optionLabel(row)}</option>)}</optgroup> : null}
           </select>
@@ -212,7 +225,7 @@ export function RecordMoneyForm({ choices, topups = [], today, initialLeaseId, c
         {needsLast5 && <label>{c.last5}<input required inputMode="numeric" maxLength={5} pattern="[0-9]{5}" value={last5} onChange={event => setLast5(event.target.value)} /></label>}
         <label>{c.reference}<textarea value={reference} onChange={event => setReference(event.target.value)} /></label>
         {unseen ? <WaitingReports locale="zh-TW" reports={reports.filter(report => !seen.includes(report.id))} onOther={other} />
-          : asks ? <MaybeRecorded key={recorded.question.shown} locale="zh-TW" question={recorded.question} onSame={() => setDone("same")} onOther={() => setMaybe({ ...recorded, other: true })} />
+          : asks && recorded ? <MaybeRecorded key={recorded.question.shown} locale="zh-TW" question={recorded.question} onSame={() => setDone("same")} onOther={() => setMaybe({ ...recorded, other: true })} />
           : <>{reports.length > 0 && <StillWaiting locale="zh-TW" />}<button className="btn pri" type="submit" disabled={saving || !lease}>{c.submit}</button></>}
         </>}
       </fieldset>

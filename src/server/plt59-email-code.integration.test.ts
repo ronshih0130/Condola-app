@@ -184,17 +184,11 @@ test("PLT-59 PR2 code cannot replay in another flow, account or LINE subject",as
   await db.query("UPDATE app.plt59_email_codes SET user_id=$2,flow_id=$3,subject_hash=$4 WHERE id=$1",[challenge.id,challenge.user_id,challenge.flow_id,challenge.subject_hash]);
  }
 });
-for(const source of ['own','org'] as const)test(`PLT-59 PR2 ${source} 2FA requires correct TOTP as well as email code`,async()=>{
+test("PLT-59 PR2 own 2FA requires correct TOTP as well as email code",async()=>{
  const secret=randomBase32();
  await db.query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2) ON CONFLICT(user_id) DO UPDATE SET enabled=true,totp_secret=$2",[USERS.tenant,secret]);
- if(source==='org') {
-  await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance','active')",[ORG2_ID,USERS.tenant]);
-  await db.query("UPDATE organizations SET settings=settings||'{\"require_2fa\":true}'::jsonb WHERE id=$1",[ORG2_ID]);
-  await db.query("UPDATE user_mfa SET enabled=false WHERE user_id=$1",[USERS.tenant]);
- }
  const f=await start();assert.match(await page(f.flow),/name="secondFactor"/);
  await parsed(await accept(f.flow,{emailCode:code(),portalConsent:"true"}),401);await unbound(f.id);
- if(source==='org') {await parsed(await accept(f.flow,{emailCode:code(),secondFactor:totpCode(secret),portalConsent:"true"}),401);await db.query("UPDATE user_mfa SET enabled=true WHERE user_id=$1",[USERS.tenant]);}
  // PLT-34: while the person waits, a right code is not read and the emailed code is not used up.
  const key=secondStepKey(USERS.tenant,"2fa");
  await db.query("INSERT INTO app.b033_line_limits(key_hash,attempts,reset_at) VALUES($1,5,now()+interval '15 minutes') ON CONFLICT(key_hash) DO UPDATE SET attempts=5,reset_at=EXCLUDED.reset_at",[key]);
@@ -214,6 +208,14 @@ for(const source of ['own','org'] as const)test(`PLT-59 PR2 ${source} 2FA requir
   await parsed(await accept(f.flow,{emailCode:code(),secondFactor:totpCode(secret),portalConsent:"true"}));
  }finally{Client.prototype.connect=connect;}
  assert.equal(most,1);
+});
+// Spec-Change: PLT-76-AC13. Only a colleague's company can ask for the second step, and a colleague is refused before it now.
+test("PLT-76-AC13 a colleague whose company asks for a second step hears the reason after the right code, and nothing is used up",async()=>{
+ await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance','active')",[ORG2_ID,USERS.tenant]);
+ await db.query("UPDATE organizations SET settings=settings||'{\"require_2fa\":true}'::jsonb WHERE id=$1",[ORG2_ID]);
+ const f=await start();await page(f.flow);
+ assert.equal((await parsed(await accept(f.flow,{emailCode:code(),portalConsent:"true"}),409)).error,"staff_account");
+ await unbound(f.id);assert.equal((await row(f.flow)).wrong_attempts,0);assert.equal((await row(f.flow)).consumed_at,null);
 });
 test("PLT-59 PR2 consent unticked and cross-org hints refuse without consumption",async()=>{
  const f=await start();await parsed(await accept(f.flow,{emailCode:code(),consentTextKey:undefined}),403);

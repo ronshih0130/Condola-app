@@ -9,6 +9,7 @@ import { tx } from "@/server/db";
 import { loadImportRegion } from "@/server/import-region-context";
 import type { ImportRegion } from "@/server/import-region";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
+import { pageBrandV4 } from "@/server/brand-v4";
 import { billingPreviewsEnabled } from "@/server/billing-preview-rules";
 import { fullBillEnabledForOrg } from "@/server/j32-full-bill-preview";
 import { importGridEnabledForOrg } from "@/server/b058-import-grid";
@@ -45,6 +46,7 @@ export default async function ImportPage() {
   // What the import says about bills (MGT-185a-AC5, MGT-186-AC8) holds only where bills are made from the full preview.
   const bills = !regionUnavailable && await fullBillEnabledForOrg(session.orgId) && await tx(session.userId, client => billingPreviewsEnabled(client, session.orgId),
     { orgId: session.orgId, environment: session.environment }, { readOnly: true }).then(Boolean, () => false);
+  if (v3 && !grid && await pageBrandV4(session.orgId)) return <ImportWizard detailsEnabled={Boolean(region)} region={region} bills={bills || undefined} brandV3 look="v4" />;
   return (
     <>
       <PageHeader title={t("im_title")} crumb={t("s_e03a6ec")} />
