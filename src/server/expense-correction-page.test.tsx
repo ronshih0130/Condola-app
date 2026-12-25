@@ -39,15 +39,16 @@ const overview = (more: Partial<CorrectionOverview> = {}): CorrectionOverview =>
 const corrected = overview({ steps: [{ id: "s", on: "2027-01-08", by: "Colleague", was: "6000000", wasOwner: true, now: "600000", nowOwner: true, reason: "typed wrong" }],
   differences: [{ id: "d", correctionId: "s", on: "2027-01-08", month: "2026-12", ownerId: "o", owner: "Owner", amount: "-5400000", follows: false, held: null, next: "2027-01", settled: null }] });
 
-async function page(file: string, { v3 = true, item = row, found = overview(), query = {}, may = true }: { v3?: boolean; item?: typeof row; found?: CorrectionOverview | null; query?: Record<string, string>; may?: boolean } = {}) {
+async function page(file: string, { v3 = true, v4 = false, item = row, found = overview(), query = {}, may = true }: { v3?: boolean; v4?: boolean; item?: typeof row; found?: CorrectionOverview | null; query?: Record<string, string>; may?: boolean } = {}) {
   const none = () => null, shown = (name: string) => function Shown(props: Record<string, unknown>) { return <i data-form={name}>{JSON.stringify({ ...props, copy: undefined })}</i>; };
   const mocks: Record<string, unknown> = {
+    "@/server/brand-v4": { pageBrandV4: async () => v4 }, "@/components/v4/expense-frame": compile("src/components/v4/expense-frame.tsx", { "@/components/link": { default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a> } }),
     "@/server/consent-gate": { requireCurrentConsent: async () => null }, "@/components/link": { default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a> },
     "next/navigation": { notFound: () => { throw gone("404"); }, redirect: (to: string) => { throw gone(to); } },
     "@/i18n": i18n, "@/i18n/record-archive": archive, "@/i18n/lanes/brand-v3-late-payment": late, "@/i18n/lanes/brand-v3-expense-correct-staff": staff, "@/i18n/lanes/brand-v3-taipower": taipower,
     "@/i18n/lanes/brand-v3-electricity-again": again, "@/server/utility-correction": { costChanges: async () => [] },
     "@/lib/repair-labels": repairLabels, "@/server/repair-cost-rules": repairCostRules, "@/components/repair-cost-check": { OwnerPartField: shown("owner part") },
-    "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/expenses": {}, // 4.0 has its own test
+    "@/components/v4/expenses": {}, // 4.0 has its own test
     "@/components/expense-form": { ExpenseForm: () => <b>expense form</b> }, "@/components/v3/m/expenses/correct-form": { SettleCorrection: shown("settle"), CorrectForm: shown("correct") },
     "@/components/ui": { ErrorBanner: none, PageHeader: ({ title, crumb }: { title: string; crumb: React.ReactNode }) => <h1>{title}{crumb}</h1>, expenseCategoryKey: parts.keys, expenseStatusClass: () => "", expenseStatusKey: () => "i_save" },
     "@/server/brand-v3": { brandV3ReadForOrg: async () => v3, brandV3EnabledForOrg: async () => v3 }, "@/server/expense-correction-action": {}, "@/server/expense-correction-view": view, "@/server/money": { taipeiToday: () => "2027-01-09" },
@@ -184,4 +185,17 @@ test("AC8g: before 確認更正 staff read the old and new amount, and each owne
   assert.match(text(html), /原本金額\|NT\$60,000\|正確金額\|NT\$6,000\|費用負擔\|管理公司\|更正原因\|typed wrong\|屋主報表會怎麼變\|Owner\|差額\|加回 NT\$54,000\|Note\|/);
   assert.match(text(html), /修改.*確認更正|確認更正.*修改/);
   assert.match(html, /name="token" value="token"/);
+});
+
+test("Brand 4.0: 更正 of an expense and of a bill never entered: the same form with the same data in the 4.0 frame, the same refusals", async () => {
+  const props = (html: string) => { const { v4, ...rest } = JSON.parse(html.match(/data-form="correct">([^<]+)</)![1].replace(/&quot;/g, '"')); return { v4, rest }; };
+  for (const [file, more, back] of [[CORRECT, {}, "/m/expenses/e1"], [BILL, { query: { run: "run" } }, "/m/rent/utilities?run=run"]] as const) {
+    const old = await page(file, more), now = await page(file, { ...more, v4: true });
+    assert.deepEqual([props(old).v4, props(now).v4], [false, true]); assert.deepEqual(props(now).rest, props(old).rest);
+    assert.doesNotMatch(old, /b4/); assert.match(now, /^<div class="b4">.*data-testid="expense-correct-v4"/); assert.doesNotMatch(now, /taipower\.css/);
+    assert.ok(now.includes(`<a href="${back}">`), file); assert.equal(now.match(/<h1/g)?.length, 1);
+    assert.equal(now.match(/<p class="b4-m">([^<]+)</)![1], old.match(/<p>([^<]+)</)![1], "the same line about what is corrected");
+  }
+  await assert.rejects(page(CORRECT, { v4: true, found: overview({ older: ["2026-12"] }) }), to("/m/expenses/e1"));
+  await assert.rejects(page(CORRECT, { v4: true, v3: false }), to("404"));
 });

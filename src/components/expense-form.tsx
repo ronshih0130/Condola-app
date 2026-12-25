@@ -28,6 +28,8 @@ export type ExpenseFormProps = {
     note: string;
   };
   lockFinancial: boolean;
+  /** 4.0 only: 備註 has several lines. */
+  longNote?: boolean;
   submitLabel: string;
   locale: Locale;
   /** "changed": a saved expense keeps its month until its date or property changes. "off": it isn't placed by its date, or the owner doesn't pay it. */
@@ -178,7 +180,8 @@ export function ExpenseForm(props: ExpenseFormProps) {
       </div>
       <div className="fg">
         <label className="f">{t("i_note")}</label>
-        <input className="inp" name="note" data-testid="expense-note" defaultValue={defaults.note} />
+        {props.longNote ? <textarea className="inp" rows={3} name="note" data-testid="expense-note" defaultValue={defaults.note} />
+          : <input className="inp" name="note" data-testid="expense-note" defaultValue={defaults.note} />}
       </div>
       {check && warning ? <div data-testid="same-bill">
         <p className="alert warn" role="alert" ref={said} tabIndex={-1}>{warning}</p>

@@ -660,6 +660,17 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-record .waiting-reports .btn.pri { border-color:var(--c-primary); background:var(--c-primary); color:var(--c-on-primary); }
 .b4.b4.b4.b4 .b4-record .waiting-reports .btn.txt { justify-self:start; min-height:44px; padding:0; border:0; background:none; color:var(--c-primary); }
 @container b4 (max-width:760px) { .b4.b4.b4.b4 .b4-record { max-width:none; } .b4.b4.b4.b4 .b4-record-end { display:grid; justify-items:center; } .b4.b4.b4.b4 .b4-record-end .b4-btn { width:100%; min-height:48px; font-size:1rem; } }
+.b4.b4.b4.b4 .b4-record textarea.b4-inp[rows="1"] { min-height:var(--h-control); resize:vertical; }
+/* A field that is locked for good, not one that waits while the form is sent. */
+.b4.b4.b4.b4 .b4-record .b4-inp[disabled] { background:var(--c-surface-2); color:var(--c-text-2); opacity:1; -webkit-text-fill-color:currentColor; }
+@container b4 (max-width:760px) { .b4.b4.b4.b4 .b4-record-end .b4-btn + .b4-btn { margin-top:8px; } }
+.b4.b4.b4.b4 .b4-record fieldset:has(.waiting-reports) + .b4-record-end { margin-top:-12px; }
+/* 更正支出: the same column */
+.b4.b4.b4.b4 .b4-correct-panel { display:grid; gap:10px; min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-correct-panel .b4-facts dt { max-width:60%; }
+.b4.b4.b4.b4 .b4-correct-choices { display:grid; gap:4px; min-width:0; }
+.b4.b4.b4.b4 .b4-correct-choices legend { margin-bottom:6px; font-size:.875rem; font-weight:600; }
+.b4.b4.b4.b4 .b4-correct-choices .b4-ra { align-items:flex-start; padding-block:10px; }
 /* 繳款紀錄 (wave6) */
 .b4.b4.b4.b4 .b4-pays { display:grid; gap:20px; min-width:0; }
 .b4.b4.b4.b4 .b4-pays > .b4-back { justify-self:start; margin-bottom:-12px; }
@@ -1163,6 +1174,8 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-exp-row .b4-due { text-align:right; }
 .b4.b4.b4.b4 .b4-exp-one { max-width:560px; }
 .b4.b4.b4.b4 .b4-exp-one > header { display:grid; gap:6px; }
+/* The name is the note, and a note may have several lines. */
+.b4.b4.b4.b4 .b4-exp-one > header > .b4-h1 { white-space:pre-line; }
 .b4.b4.b4.b4 .b4-exp-one > section { display:grid; justify-items:start; gap:10px; }
 .b4.b4.b4.b4 .b4-exp-one > section > .b4-list { justify-self:stretch; }
 .b4.b4.b4.b4 .b4-exp-one .b4-form > .b4-lk { justify-self:start; min-height:44px; padding:0; border:0; background:none; font:inherit; font-weight:600; cursor:pointer; }

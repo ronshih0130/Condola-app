@@ -74,9 +74,10 @@ export default async function ExpenseDetailPage({
       {row.ticket_id && row.ticket_number && can(session, "tickets.update") ? <Link href={`/m/tickets/${row.ticket_id}`} data-testid="expense-differs-ticket">{t("i_expense_ticket", { number: row.ticket_number })}</Link> : null}</> : undefined;
   // MGT-200: where it really counts, once it is saved or approved.
   const counted = row.report_month && (row.report_start || !row.period_start) ? <p data-testid="expense-month-saved">{lateMoneyText(session.locale, "saved", { day: row.incurred_on, month: row.report_month.slice(0, 7), start: row.report_start, item: "expense" })}</p> : null;
-  const form = (
+  const form = (longNote = false) => (
     <ExpenseForm
       action={actionUpdateExpense}
+      longNote={longNote}
       properties={choices.properties.map(property=>({...property,name:property.archiveState==="archived"?`${property.name} (${archiveCopy(session.locale).archived})`:property.name}))}
       units={choices.units.map((unit) => ({ id: unit.id, propertyId: unit.property_id, label: unit.archiveState!=="active"?`${unit.label} (${archiveCopy(session.locale).archived})`:unit.label }))}
       vendors={choices.vendors}
@@ -98,7 +99,7 @@ export default async function ExpenseDetailPage({
     />
   );
   if (v3 && await pageBrandV4(session.orgId)) return <ExpenseV4 session={session} row={row} view={query.edit === "1" ? "edit" : query.void === "1" ? "void" : null} left={left} said={said} reportedHeld={Boolean(overview?.reported.length)}
-    ownerBears={ownerBears} changes={changes} reported={reported} canApprove={canApprove} payer={payer} differs={differs} form={form}
+    ownerBears={ownerBears} changes={changes} reported={reported} canApprove={canApprove} payer={payer} differs={differs} form={form(true)}
     errorSays={errorSays} error={query.error === "errors.repairCostDiffers" ? undefined : query.error}
     notices={[query.saved === "1" ? <><p>{t("i_expense_saved")}</p>{counted}</> : null, query.voided === "1" ? <p>{t("i_expense_voided")}</p> : null, query.approved === "1" ? <><p>{t("i_expense_approved")}</p>{counted}</> : null,
       query.corrected === "1" && last ? <p>{c.done}</p> : null].filter(Boolean)} />;
@@ -186,7 +187,7 @@ export default async function ExpenseDetailPage({
               <p className="small muted">{t("i_expense_approve_hint")}</p>
             </form>
           ) : null}
-          {form}
+          {form()}
           {editable && !row.on_issued ? (
             <form className="card pad" action={actionVoidExpense} data-testid="expense-void-form" style={{ maxWidth: 640, marginTop: 16 }}>
               <h3>{t("i_expense_void")}</h3>

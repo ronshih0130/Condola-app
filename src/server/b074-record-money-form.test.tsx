@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import test from "node:test";
 import { launchMountedBrowser } from "./mounted-browser";
 
@@ -19,6 +20,8 @@ async function mount(t: { after: (fn: () => unknown) => void }, contents: string
     stdin: { contents, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic",
     plugins: [{ name: "router", setup(b) {
+      // The React the app runs on, Next's own. npm's 19.1 loses a second submit on a slow page: "Cannot read properties of null (reading 'queue')".
+      b.onResolve({ filter: /^react(-dom)?(\/(client|jsx-runtime))?$/ }, ({ path }) => ({ path: createRequire(import.meta.url).resolve(`next/dist/compiled/${path}`) }));
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "nav", namespace: "stub" }));
       b.onResolve({ filter: /recording-question-actions$/ }, () => ({ path: "question", namespace: "stub" })); // MGT-226-AC10: a server action, asked only after a refusal.
       b.onLoad({ filter: /^question$/, namespace: "stub" }, () => ({ contents: "export const recordingQuestionAction=async()=>null,sameAsRecordedAction=async()=>({ok:true});" }));
@@ -241,13 +244,13 @@ test("MGT-200-AC7: before the owner's first report the note names that report, f
   assert.equal(await page.getByTestId("payment-month-saved").textContent(), "此屋主的報表從 12 月開始，此筆款項因此計入 12 月的報表。");
 });
 
-test("MGT-198-AC7: the same Taipower bill once more: the warning comes before saving, another one is saved once, and a failed check never stops it", { timeout: 120000 }, async t => {
+test("MGT-198-AC7: the same Taipower bill once more: the warning comes before saving, another one is saved once, and a failed check never stops it, in both designs", { timeout: 240000 }, async t => { for (const [file, form] of [["expense-form", "ExpenseForm"], ["v4/expense-form", "ExpenseFormV4"]]) {
   const open = () => mount(t, `import React from 'react'; import {createRoot} from 'react-dom/client';
-    import {ExpenseForm} from './src/components/expense-form';
+    import {${form}} from './src/components/${file}';
     window.saved=[];window.checks=[];
     const defaults={propertyId:'p',unitId:'',category:'utility',amount:'',incurredOn:'2026-12-22',vendorName:'',note:''};
     const ask=async f=>{window.checks.push(f.get('note'));if(f.get('note')==='慢')await new Promise(done=>{window.answer=done});if(f.get('note')==='offline')throw new Error('offline');return f.get('note').includes('台電')?'WARNING':null;};
-    createRoot(document.getElementById('root')).render(<ExpenseForm action={f=>{window.saved.push(f.get('note'))}} check={{ask,leave:<a href="/m/expenses">不記入</a>}} properties={[{id:'p',name:'測試物件'}]} units={[]} vendors={[]} categories={[{value:'utility',label:'水電'}]} defaults={defaults} lockFinancial={false} submitLabel="儲存支出" locale="zh-TW"/>);`);
+    createRoot(document.getElementById('root')).render(<${form} action={f=>{window.saved.push(f.get('note'))}} check={{ask,leave:<a href="/m/expenses">不記入</a>}} properties={[{id:'p',name:'測試物件'}]} units={[]} vendors={[]} categories={[{value:'utility',label:'水電'}]} defaults={defaults} lockFinancial={false} submitLabel="儲存支出" locale="zh-TW"/>);`);
   const page = await open(), save = page.getByTestId("expense-save"), warning = page.getByTestId("same-bill");
   const saved = (of = page) => of.evaluate(() => (window as unknown as { saved: string[] }).saved);
   const write = async (note: string) => { await page.getByTestId("expense-amount").fill("6400"); await page.getByTestId("expense-note").fill(note); };
@@ -270,4 +273,16 @@ test("MGT-198-AC7: the same Taipower bill once more: the warning comes before sa
     await fresh.waitForFunction(() => (window as unknown as { saved: string[] }).saved.length > 0);
     assert.deepEqual([await saved(fresh), await fresh.getByTestId("same-bill").count()], [[note], 0]);
   }
-});
+  if (form === "ExpenseForm") continue;
+  // 4.0 says at the field what the server would refuse, before asking or saving, and nothing typed is lost.
+  const wrong = await open(), amount = wrong.getByTestId("expense-amount"), said = wrong.getByTestId("expense-amount-error");
+  await wrong.getByTestId("expense-note").fill("清潔");
+  for (const value of ["0", "10,000,001", "1.234"]) {
+    await amount.fill(value); await wrong.getByTestId("expense-save").click(); await said.waitFor();
+    assert.equal(await said.textContent(), "請輸入大於 0、且不超過 10,000,000 的金額。");
+    assert.equal(await amount.evaluate(e => document.activeElement === e && document.getElementById(e.getAttribute("aria-describedby")!)!.dataset.testid), "expense-amount-error");
+    assert.deepEqual([await saved(wrong), await wrong.evaluate(() => (window as unknown as { checks: string[] }).checks), await wrong.getByTestId("expense-note").inputValue()], [[], [], "清潔"]);
+  }
+  await amount.fill("1,200"); assert.equal(await said.count(), 0); await wrong.getByTestId("expense-save").click();
+  await wrong.waitForFunction(() => (window as unknown as { saved: string[] }).saved.length === 1);
+} });
