@@ -65,14 +65,20 @@ test("two at once make one entry for one name and phone, and two for two phones"
   assert.deepEqual((await saved(other)).map(row => row.phone_e164).sort(), ["+886912000111", "+886912000222"]);
 });
 
-test("a name saved without a phone gets it, unless that vendor already had a job", async () => {
+test("a name saved without a phone gets it when it is the only one, never had a job and isn't connected to LINE", async () => {
   const bare = (name: string) => insert("INSERT INTO contacts(org_id,is_vendor,display_name) VALUES($1,true,$2)", [ORG_ID, name]), ticket = await repair();
+  const add = (name: string, phone: string) => addVendor(admin, ticket, { name, phone, trade: "water" });
   const name = someone(), kept = await bare(name);
-  assert.equal(await addVendor(admin, ticket, { name, phone: "0912000111", trade: "water" }), kept);
-  const known = someone(), had = await addVendor(admin, ticket, { name: known, phone: "0912000333", trade: "water" });
+  assert.equal(await add(name, "0912000111"), kept);
+  // The only one of that name no longer: the entry without a phone could be either of them, and stays as it is.
+  const two = someone(), known = await add(two, "0912000111"), unknown = await bare(two), before = (await saved(two)).find(row => row.id === unknown);
+  const third = await add(two, "0912000222");
+  assert.equal(new Set([known, unknown, third]).size, 3);
+  assert.deepEqual((await saved(two)).find(row => row.id === unknown), before);
+  const busy = someone(), had = await add(busy, "0912000333");
   await dispatchVendor(admin, ticket, { vendorId: had, vendorName: "", vendorPhone: "", contactWindow: "daytime" }, ORIGIN);
   await h.db.query("UPDATE contacts SET phone_e164=NULL WHERE id=$1", [had]);
-  assert.notEqual(await addVendor(admin, await repair(), { name: known, phone: "0912000111", trade: "water" }), had);
+  assert.notEqual(await add(busy, "0912000111"), had);
 });
 
 test("where staff choose a vendor, two with the same name show the end of the phone; one alone shows only the name", async () => {

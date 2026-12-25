@@ -416,7 +416,7 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    let actual = file === "src/server/vendor-repair.ts" ? withoutVen33(withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutCostAsSaved(withoutVendorLinkOff(withoutCostPayer(withoutSharedBefore(withoutSameName(source(file))))))))))))) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutVen33(withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutCostAsSaved(withoutVendorLinkOff(withoutCostPayer(withoutSharedBefore(source(file)))))))))))) : source(file);
     actual = withoutPlt55Pr4(file, actual);
     actual = withoutPhotosOver(file, actual);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
@@ -511,28 +511,6 @@ function withoutSharedBefore(text: string) {
   return text;
 }
 
-// Spec-Change: CoS 2026-12-25, vendors with the same name and different phone numbers stay separate, and staff can tell them apart in the list.
-function withoutSameName(text: string) {
-  for (const [from, to] of [
-    ["  vendorListName,\n", ""],
-    [`/** The same name with another phone is another vendor: only the name and the phone together find a saved one. A name saved without a
- * phone and never given a job, as an expense leaves it, gets the phone. */
-`, ""],
-    [`  // Two at once: the second waits, and finds what the first one saved.
-  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [\`vendor-contact:\${orgId}:\${phone}:\${name}\`]);
-`, ""],
-    [`        AND (phone_e164 = $3 OR (phone_e164 IS NULL AND NOT EXISTS (SELECT 1 FROM repair_vendor_jobs j WHERE j.vendor_contact_id = contacts.id)))
-      ORDER BY phone_e164 IS NULL, created_at
-`, "      ORDER BY created_at\n"],
-    ["    [orgId, name, phone],\n", "    [orgId, name],\n"],
-    ["    name: vendorListName(row, vendors.rows),\n", "    name: row.name,\n"],
-  ] as const) {
-    assert.equal(text.split(from).length, 2, from);
-    text = text.replace(from, () => to);
-  }
-  return text;
-}
-
 // Spec-Change: VEN-33-AC5 and AC7, the company's repair page says what became of the LINE message and links the vendor's page.
 function withoutVen33(text: string) {
   for (const [from, to] of [
@@ -569,8 +547,33 @@ function withoutVen33(text: string) {
   return text;
 }
 
+// Spec-Change: CoS 2026-12-25, vendors with the same name and different phone numbers stay separate, and staff can tell them apart in the list.
+function withoutSameName(text: string) {
+  for (const [from, to] of [
+    ["  vendorListName,\n", ""],
+    [`/** The same name with another phone is another vendor: only the name and the phone together find a saved one. The only vendor of that name,
+ * saved without a phone as an expense leaves it, never given a job and not connected to LINE, gets the phone. */
+`, ""],
+    [`  // Two at once: the second waits, and finds what the first one saved.
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [\`vendor-contact:\${orgId}:\${name}\`]);
+`, ""],
+    [`        AND (phone_e164 = $3 OR (phone_e164 IS NULL
+          AND NOT EXISTS (SELECT 1 FROM contacts o WHERE o.org_id = $1 AND o.is_vendor AND o.archived_at IS NULL AND o.display_name = $2 AND o.id <> contacts.id)
+          AND NOT EXISTS (SELECT 1 FROM repair_vendor_jobs j WHERE j.vendor_contact_id = contacts.id)
+          AND NOT EXISTS (SELECT 1 FROM line_account_links l WHERE l.contact_id = contacts.id)))
+`, ""],
+    ["    [orgId, name, phone],\n", "    [orgId, name],\n"],
+    ["    name: vendorListName(row, vendors.rows),\n", "    name: row.name,\n"],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
+
 // Spec-Change: MGT-177-AC9, naming a vendor job never matches or overwrites a tenant's or owner's saved phone.
 function withoutContactMatch(text: string) {
+  text = withoutSameName(text);
   for (const [from, to] of [
     ["AND is_vendor AND NOT is_tenant AND NOT is_owner AND archived_at IS NULL AND display_name", "AND is_vendor AND archived_at IS NULL AND display_name"],
     ["      LIMIT 1 FOR NO KEY UPDATE`,", "      LIMIT 1`,"],

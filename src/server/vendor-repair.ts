@@ -385,17 +385,20 @@ async function loadTicket(client: Client, ticketId: string, orgId: string) {
   );
 }
 
-/** The same name with another phone is another vendor: only the name and the phone together find a saved one. A name saved without a
- * phone and never given a job, as an expense leaves it, gets the phone. */
+/** The same name with another phone is another vendor: only the name and the phone together find a saved one. The only vendor of that name,
+ * saved without a phone as an expense leaves it, never given a job and not connected to LINE, gets the phone. */
 async function vendorContact(client: Client, orgId: string, name: string, phone: string, trade: string) {
   // Two at once: the second waits, and finds what the first one saved.
-  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`vendor-contact:${orgId}:${phone}:${name}`]);
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`vendor-contact:${orgId}:${name}`]);
   const existing = await maybe<{ id: string }>(
     client,
     `SELECT id::text FROM contacts
       WHERE org_id = $1 AND is_vendor AND NOT is_tenant AND NOT is_owner AND archived_at IS NULL AND display_name = $2
-        AND (phone_e164 = $3 OR (phone_e164 IS NULL AND NOT EXISTS (SELECT 1 FROM repair_vendor_jobs j WHERE j.vendor_contact_id = contacts.id)))
-      ORDER BY phone_e164 IS NULL, created_at
+        AND (phone_e164 = $3 OR (phone_e164 IS NULL
+          AND NOT EXISTS (SELECT 1 FROM contacts o WHERE o.org_id = $1 AND o.is_vendor AND o.archived_at IS NULL AND o.display_name = $2 AND o.id <> contacts.id)
+          AND NOT EXISTS (SELECT 1 FROM repair_vendor_jobs j WHERE j.vendor_contact_id = contacts.id)
+          AND NOT EXISTS (SELECT 1 FROM line_account_links l WHERE l.contact_id = contacts.id)))
+      ORDER BY created_at
       LIMIT 1 FOR NO KEY UPDATE`,
     [orgId, name, phone],
   );
