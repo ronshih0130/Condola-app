@@ -5,7 +5,7 @@ import { billActionCell } from "./action-cell";
 import Link from "@/components/link";
 import { dictionary, makeT, translate, type Locale } from "../../../../i18n";
 import { centerCopy } from "../../../../i18n/lanes/notification-center";
-import { moneyPageCopy, moneySummaryCopy } from "../../../../i18n/lanes/brand-v3-money";
+import { allMonthsBalance, moneyLeadSeparator, moneyPageCopy, moneySummaryCopy } from "../../../../i18n/lanes/brand-v3-money";
 import { brandV3NavigationCopy, brandV3TodayCopy } from "../../../../i18n/lanes/brand-v3";
 import { actionConfirmPayment } from "../../../../server/actions";
 import type { MoneyMonthBill, MoneyMonthReport } from "../../../../server/b3-money-month";
@@ -141,8 +141,8 @@ export function MoneyPage({ topups, session, month, tab, bills, reports, error, 
   const displayed = visible.length + unmatched.length + (tab === "yours" && reportReady ? reports.other.length : 0);
   const supporting = [reportReady && reports.yourTurn > 0 ? text("pending", { count: reports.yourTurn }) : "",
     ...(bills.state === "ready" ? bills.outstanding.currencies.filter(value => BigInt(value.amountMinor) > BigInt(0)).map(value =>
-      `${t("i_open_balance")} ${moneyLabel(value.amountMinor, value.currency, locale)}・${t("i_tenant_count", { count: value.leaseCount })}`) : []),
-  ].filter(Boolean).join("・");
+      allMonthsBalance(locale, moneyLabel(value.amountMinor, value.currency, locale), value.leaseCount)) : []),
+  ].filter(Boolean).join(moneyLeadSeparator(locale));
   const notice = (kind: "bills" | "reports", state: MoneyBills["state"]) => state === "ready" || (state === "unavailable" && rejectReadFailed) ? null :
     <p className="v3-money-notice" role="status" data-testid={`money-${kind}-${state}`}>
       {kind === "bills" ? copy.due : copy.turn}・{state === "forbidden" ? t("i_forbidden") : centerCopy(locale).unknown}
@@ -191,9 +191,11 @@ export function MoneyPage({ topups, session, month, tab, bills, reports, error, 
         const selected = tab === `needs_${state}`;
         const label = summaryCopy[state].replace("{amount}", overdueAmount ?? "").replace("{count}", String(bills.counts[state]));
         const separator = label.indexOf(" ");
+        // The late amount is the shown month's. The month stands outside the label, which is cut at its first space.
+        const of = state === "overdue" ? text("month", { month: Number(month.slice(5)) }) : "";
         return <button key={state} type="submit" name="tab" value={selected ? "all" : `needs_${state}`} aria-pressed={selected}
           className={`v3-money-summary-${state}`} data-testid={`money-summary-${state}`}>
-          <span>{label.slice(0, separator)}</span>{" "}<b>{label.slice(separator + 1)}</b>
+          <span>{of + label.slice(0, separator)}</span>{" "}<b>{label.slice(separator + 1)}</b>
         </button>;
       })}
     </form>}

@@ -7,7 +7,7 @@ import { leaseEndCopy } from "@/i18n/lanes/b124-lease-end";
 import { brandV3NavigationCopy } from "@/i18n/lanes/brand-v3";
 import { fill, mgt169Copy } from "@/i18n/lanes/brand-v3-mgt169";
 import { mgt226Copy } from "@/i18n/lanes/brand-v3-mgt226";
-import { moneyPageCopy, moneySummaryCopy } from "@/i18n/lanes/brand-v3-money";
+import { allMonthsBalance, moneyLeadSeparator, moneyPageCopy, moneySummaryCopy } from "@/i18n/lanes/brand-v3-money";
 import { ownStatusCopy } from "@/i18n/lanes/brand-v3-own-status";
 import { payConfirmCopy } from "@/i18n/lanes/brand-v3-pay-confirm";
 import { wideListCopy } from "@/i18n/lanes/brand-v3-wide-lists";
@@ -67,10 +67,10 @@ export function StaffMoneyV4({ topups, session, month, tab, bills, reports, erro
   const nextCursor = (tab === "yours" ? reported : ready)?.nextCursor;
 
   const lead = [reported && reported.yourTurn > 0 ? translate(c, "pending", { count: reported.yourTurn }) : "", ...(ready ? ready.outstanding.currencies.filter(sum => BigInt(sum.amountMinor) > BigInt(0))
-    .map(sum => `${t("i_open_balance")} ${money(sum.amountMinor, sum.currency)}・${t("i_tenant_count", { count: sum.leaseCount })}`) : [])].filter(Boolean).join("・");
+    .map(sum => allMonthsBalance(locale, money(sum.amountMinor, sum.currency), sum.leaseCount)) : [])].filter(Boolean).join(moneyLeadSeparator(locale));
   // MGT-165: the whole month's overdue amount, and only in NT$ (the approved words have no other currency).
   const late = ready && summary && ready.counts.overdue > 0 && ready.overdue?.every(sum => sum.currency === "TWD")
-    ? summary.overdue.replace("{amount}", money(ready.overdue.reduce((sum, item) => sum + BigInt(item.amountMinor), BigInt(0)).toString(), "TWD")).replace("{count}", String(ready.counts.overdue)) : null;
+    ? translate(c, "month", { month: Number(month.slice(5)) }) + summary.overdue.replace("{amount}", money(ready.overdue.reduce((sum, item) => sum + BigInt(item.amountMinor), BigInt(0)).toString(), "TWD")).replace("{count}", String(ready.counts.overdue)) : null;
 
   const status = (bill: MoneyMonthBill): { text: string; tone: string } | null => {
     const view = leaseEnd ? moneyStopPresentation(bill.status, bill.leaseEnd).status : "keep";
