@@ -8,6 +8,7 @@ import { FlowError } from "./errors";
 import { monthBounds } from "./money";
 import { requireOrgScope } from "./org-guard";
 import { lockOwnerMonths } from "./owner-open-month";
+import { assertPerm } from "./perms";
 import { isUuid } from "./repair-rules";
 import { readTaipowerView, registeredBill, type TaipowerEffect } from "./taipower-bill";
 import { assertStaff, type Session } from "./types";
@@ -120,6 +121,7 @@ export async function confirmElectricityReview(session: Session, runId: string, 
 export async function registeredMonth(session: Session, unitId: string, month: string) {
   if (!isUuid(unitId) || !await brandV3ReadForOrg(session.orgId)) return null;
   session = await guardEffectiveSession(session, "stmt.view");
+  assertPerm(session, "stmt.view");
   return tx(session.userId, client => withEffectiveAuthority(client, session, "stmt.view", async () => (await registration(client, session.orgId, unitId, monthBounds(month).start))?.id ?? null), requireOrgScope(session));
 }
 
