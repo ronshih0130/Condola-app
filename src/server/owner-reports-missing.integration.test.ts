@@ -106,7 +106,7 @@ const sorted = (rows: Row[]) => {
 const WRONG: Record<string, [from: string, to: string]> = {
   "a share of another company": ["a.org_id=p.org_id AND ", ""], "an owner of another company's row": ["po ON po.org_id=$1\n     WHERE CASE", "po ON true\n     WHERE CASE"],
   "a contact of another company": ["c ON c.org_id=$1 AND", "c ON"], "a contact that is no owner": ["AND c.is_owner ", ""], "an owner in the archive": [" AND c.archived_at IS NULL", ""],
-  "a report of another company": ["s\n       WHERE s.org_id=$1 AND s.currency", "s\n       WHERE s.currency"], "a report in another currency": [" AND s.currency=d.currency\n", "\n"], "a report of another month": ["s.period_start=d.period", "true"],
+  "a report of another company": ["OFFSET 0) s\n       WHERE s.org_id=$1)", "OFFSET 0) s)"], "a report in another currency": [" AND x.currency=d.currency", ""], "a report of another month": ["x.period_start=d.period", "true"],
   "a report that is void": ["x.status IN ('draft','issued')", "true"], "a draft counts as not made": ["x.status IN ('draft','issued')", "x.status='issued'"], "currencies by another company's row": ["p ON p.org_id=po.org_id\n           WHERE po.org_id=$1", "p ON p.org_id=po.org_id\n           WHERE true"],
   "currencies by another company's home": ["p ON p.org_id=po.org_id\n           WHERE", "p ON true\n           WHERE"], "one currency is mixed": [") > 1 AS mixed", ") > 0 AS mixed"],
   "a deposit": [" AND NOT p.is_deposit", ""], "a payment that is not confirmed": [" AND p.status='confirmed'", ""], "the owner of the month, not of the day": ["CASE WHEN m.day IS NULL", "CASE WHEN true"],

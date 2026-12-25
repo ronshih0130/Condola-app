@@ -64,9 +64,8 @@ const MISSING = (closing: boolean) => `WITH money AS MATERIALIZED (
            AND s.status='issued' AND s.period_end<d.period ORDER BY s.period_end DESC, s.id DESC LIMIT 1) AS previous
     FROM due d JOIN LATERAL (SELECT x.* FROM public.contacts x WHERE x.id=d.owner OFFSET 0) c ON c.org_id=$1 AND c.is_owner AND c.archived_at IS NULL
    WHERE ($3::uuid IS NULL OR c.id=$3::uuid)
-     AND NOT EXISTS (SELECT 1 FROM (SELECT x.* FROM public.owner_statements x WHERE x.owner_contact_id=c.id AND x.status IN ('draft','issued') OFFSET 0) s
-       WHERE s.org_id=$1 AND s.currency=d.currency
-         AND s.period_start=d.period)
+     AND NOT EXISTS (SELECT 1 FROM (SELECT x.* FROM public.owner_statements x WHERE x.owner_contact_id=c.id AND x.currency=d.currency AND x.period_start=d.period AND x.status IN ('draft','issued') OFFSET 0) s
+       WHERE s.org_id=$1)
    ORDER BY d.period, c.display_name, c.id`;
 type Missing = { ownerId: string; owner: string; month: string; currency: string; mixed: boolean; fee: boolean; previous: string | null };
 type Receipt = { allocation_id: string; rent: string; utility: string; other: string; deposit: string };
