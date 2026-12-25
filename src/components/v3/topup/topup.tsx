@@ -2,10 +2,11 @@ import React from "react";
 import Link from "@/components/link";
 import { makeT, type Locale } from "../../../i18n";
 import { brandV3TopupCopy } from "../../../i18n/lanes/brand-v3-topup";
-import { topupDay, topupMoney } from "../../../lib/deposit-topup";
+import { topupMoney } from "../../../lib/deposit-topup";
 import type { TopupView } from "../../../server/mf3-deposit-topup";
 import { displaySampleName } from "../../../server/sandbox-data";
 import { TopupSheet } from "./topup-sheet";
+import { TopupEntries } from "./entries";
 
 /**
  * MO-TOPUP (MGT-151-AC1/AC2; frames 「第七輪・第二批」) for staff: the crumb, the lead, the card titled 結算（三方同一版） and
@@ -21,12 +22,6 @@ function Figures({ view, locale }: { view: TopupView; locale: Locale }) {
     <p className="v3-topup-sum" data-testid="topup-line"><b>{fill(c.line, { owed: money(view.owedMinor), paid: money(view.paidMinor) })}</b></p>
   </>;
 }
-function Entries({ view }: { view: TopupView }) {
-  return <ul className="v3-topup-entries" data-testid="topup-entries">{view.entries.map(entry => <li key={entry.id} data-testid="topup-entry">
-    <time className="num" dateTime={entry.receivedOn}>{topupDay(entry.receivedOn)}</time>
-    <span className="num">{topupMoney(entry.amountMinor, view.currency, view.minorUnit)}</span>
-  </li>)}</ul>;
-}
 
 export function TopupStaffView({ view, locale }: { view: TopupView; locale: Locale }) {
   const c = brandV3TopupCopy(locale), t = makeT(locale);
@@ -40,12 +35,13 @@ export function TopupStaffView({ view, locale }: { view: TopupView; locale: Loca
     </nav>
     <div className="v3-topup-head">
       <h1>{tenant ? fill(c.titleWith, { tenant }) : c.title}</h1>
-      <p data-testid="topup-lead"><b>{fill(c.lead, { amount: owed })}</b></p>
+      {/* Nothing owed and only voided entries: the sentence would be wrong. */}
+      {view.owedMinor === "0" && view.entries.every(entry => entry.voided) ? null : <p data-testid="topup-lead"><b>{fill(c.lead, { amount: owed })}</b></p>}
     </div>
     <div className="v3-topup-card">
       <h2>{c.card}</h2>
       <Figures view={view} locale={locale} />
-      {view.entries.length ? <><h3>{c.entries}</h3><Entries view={view} /></> : null}
+      {view.entries.length ? <><h3>{c.entries}</h3><TopupEntries view={view} locale={locale} /></> : null}
       {view.canRecord ? <TopupSheet locale={locale} leaseId={view.leaseId} settlementId={view.settlementId}
         currency={view.currency} minorUnit={view.minorUnit} owedMinor={view.owedMinor} paidMinor={view.paidMinor} toOwner={view.collector === "owner"} /> : null}
     </div>

@@ -14,9 +14,9 @@ export async function captureHandoverBeforeDemoReset(client: Client) {
   await client.query("LOCK TABLE public.platform_settings IN EXCLUSIVE MODE");
   const evidence = await client.query<{ present: boolean }>("SELECT to_regclass('app.b011_evidence_assets') IS NOT NULL AS present");
   const screenshots = await client.query<{ present: boolean }>("SELECT to_regclass('app.b086_upload_intents') IS NOT NULL AS present");
-  // MGT-236: what a settlement counted in the owner's report refers to the settlement, so it goes before it.
+  // MGT-236: what a settlement counted in the owner's report, and a voided entry, refer to the settlement, so they go before it.
   const counted: string[] = [];
-  for (const name of ["deposit_report_collections", "deposit_report_offsets", "deposit_report_entries"])
+  for (const name of ["deposit_settlement_topup_voids", "deposit_report_collections", "deposit_report_offsets", "deposit_report_entries"])
     if ((await client.query<{ present: boolean }>("SELECT to_regclass($1) IS NOT NULL AS present", [`app.${name}`])).rows[0].present) counted.push(name);
   // B-086 tables join the same single statement, last: no settlement or handover reader touches them.
   const b086Tables = screenshots.rows[0].present ? ", app.b086_upload_intents, app.b086_report_screenshots, app.b086_report_screenshot_links" : "";

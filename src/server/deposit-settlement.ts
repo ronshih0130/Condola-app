@@ -442,7 +442,8 @@ export async function depositSettlementView(input: Session, leaseId: string, dep
       || !["live", "sandbox"].includes(session.environment)) return { state: "forbidden" };
     const view = await (deps.transaction ?? svc)(session.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
-      await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
+      // MGT-236-AC14: with the voided entries under 租客應補, marked. A page that doesn't ask gets only those that count.
+      await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true),set_config('app.deposit_voided_entries','1',true)", [session.orgId, session.environment]);
       const result = (await client.query<{ result: unknown }>("SELECT app.b011_view($1::uuid,$2::uuid,$3::text,$4::uuid,$5::text,$6::uuid) AS result",
         [session.orgId, session.liveOrgId, session.environment, session.sessionId, session.kind, leaseId])).rows[0]?.result ?? null;
       // The gateway admits everybody on the lease. The money is for the tenants who sign it, as for its photos and top-ups (TEN-52-AC3).

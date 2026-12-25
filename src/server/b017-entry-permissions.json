@@ -551,6 +551,7 @@
   "src/server/b093-owner-decided.ts#ownerDecidedTicket": null,
   "src/server/mf3-deposit-topup.ts#depositTopupView": "pay.record",
   "src/server/mf3-deposit-topup.ts#recordDepositTopup": "pay.record",
+  "src/server/mf3-deposit-topup.ts#voidDepositTopup": "pay.reverse",
   "src/server/b117-report-actions.ts#actionEditTenantReport": "pay.record",
   "src/server/b117-report-actions.ts#actionWithdrawTenantReport": "pay.record",
   "src/server/b091-owner-rules.ts#ownerRuleView": null,
