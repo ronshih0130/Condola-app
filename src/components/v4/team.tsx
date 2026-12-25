@@ -10,7 +10,7 @@ import { handoverTargets, offboardingBlock } from "@/server/b073-offboarding";
 import { teamPermissionMatrix, type TeamRowActions, type TeamRowV3, type TeamSeats } from "@/server/b073-team";
 import { ROLE_KEYS } from "@/server/perms";
 import { ResponsiveList } from "../v3/m/responsive-list";
-import { PLANS_HREF, roleLabel, seatLead, TEAM_HREF } from "../v3/m/settings/team";
+import { roleLabel, seatLead, TEAM_HREF } from "../v3/m/settings/team";
 import { SheetV4 } from "./sheet";
 import { RoleSelectV4 } from "./team-role";
 
@@ -34,9 +34,8 @@ export function TeamPermissionsV4({ locale }: { locale: Locale }) {
       <tbody>{teamPermissionMatrix().map(row => <tr key={row.key} data-perm={row.key}><th scope="row">{t(row.label)}</th>{ROLE_KEYS.map(role => <td key={role}>{row.roles[role] ? "✓" : "—"}</td>)}</tr>)}</tbody></table></Frame>;
 }
 
-const statusOf = (locale: Locale, row: TeamRowV3) => { const c = brandV3TeamCopy(locale); return { active: c.statusActive, invited: c.statusInvited, paused: c.statusPaused, disabled: makeT(locale)("i_status_disabled") }[row.status]; };
-const Status = ({ locale, row }: { locale: Locale; row: TeamRowV3 }) => <><span className={`b4-st ${row.status === "invited" ? "warn" : "mute"}`}>{statusOf(locale, row)}</span>
-  {row.status === "paused" ? <span className="b4-m b4-line">{brandV3TeamCopy(locale).pausedSub}</span> : null}</>;
+const statusOf = (locale: Locale, row: TeamRowV3) => { const c = brandV3TeamCopy(locale); return { active: c.statusActive, invited: c.statusInvited, paused: brandV4TeamCopy(locale).paused, disabled: makeT(locale)("i_status_disabled") }[row.status]; };
+const Status = ({ locale, row }: { locale: Locale; row: TeamRowV3 }) => <><span className={`b4-st ${row.status === "invited" ? "warn" : "mute"}`}>{statusOf(locale, row)}</span></>;
 
 /** Brand 4.0 團隊 (hub wave6 `s-team*`): the same people, seats, actions and gates as today (MGT-133). Whoever hasn't joined comes first, and the rest of a
  * person's actions are in one panel. */
@@ -67,11 +66,10 @@ export function TeamV4({ locale, rows, seats, actionsOf, assignOf, security, not
   </Frame>;
 }
 
-/** MGT-133-AC5: the team is full, so nothing is invited. */
-export function TeamFullV4({ locale, seats, plans }: { locale: Locale; seats: TeamSeats; plans: boolean }) {
+/** MGT-133-AC5: the team is full, so nothing is invited. 4.0 shows no plan or price, so it only says what the company can do itself. */
+export function TeamFullV4({ locale, seats }: { locale: Locale; seats: TeamSeats }) {
   const c = brandV3TeamCopy(locale);
-  return <SheetV4 title={c.fullTitle} close={c.close} back={TEAM_HREF}><p data-testid="team-full">{fill(c.fullBody, { used: seats.used, limit: seats.limit ?? "" })}</p>
-    {plans ? <Link className="b4-btn wide" href={PLANS_HREF}>{c.plans}</Link> : null}</SheetV4>;
+  return <SheetV4 title={c.fullTitle} close={c.close} back={TEAM_HREF}><p data-testid="team-full">{fill(brandV4TeamCopy(locale).full, { used: seats.used, limit: seats.limit ?? "" })}</p></SheetV4>;
 }
 
 export function TeamPersonV4({ locale, row, colleagues, actions, assignHref, off }: { locale: Locale; row: TeamRowV3; colleagues: TeamRowV3[]; actions: TeamRowActions; assignHref: string | null; off: boolean }) {

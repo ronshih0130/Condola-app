@@ -49,7 +49,7 @@ test("a draft: amount, who pays and its repair, then one solid button", () => {
 });
 test("who pays isn't decided, or the repair says another amount: the way there comes first", () => {
   const open = one({ repair_payer: "undecided" }); assert.match(open, /尚未決定這筆修繕費用由誰負擔/); assert.doesNotMatch(open, /expense-approve"/); assert.match(open, /b4-btn" href="\/m\/tickets\//);
-  const other = one({}, { differs: "150000" }); assert.match(other, /這筆草稿是 NT\$1,200，報修儲存的實際費用是 NT\$1,500/); assert.match(other, /b4-btn pri"[^>]*data-testid="expense-edit"/); assert.match(other, /b4-lk" type="submit" data-testid="expense-approve"/);
+  const other = one({}, { differs: "150000" }); assert.match(other, /這筆草稿是 NT\$1,200，報修儲存的實際費用是 NT\$1,500/); assert.match(other, /b4-btn pri wide"[^>]*data-testid="expense-edit"[^>]*>[^<]*<\/a><div class="b4-row"><form/); assert.match(other, /b4-lk" type="submit" data-testid="expense-approve"/);
   assert.match(one({ repair_payer: "split" }), /name="ownerPart"/);
 });
 test("closed, voided, on an issued report: only what the 3.0 page allows", () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "@/components/link";
 import { R3MO_COPY as copy } from "../../../i18n/lanes/brand-v3-r3mo";
 import { mgt195Copy } from "../../../i18n/lanes/brand-v3-mgt195";
@@ -24,7 +24,8 @@ export type ReceiptView = {
   /** MGT-224-AC5: the part of the agreed deposit that is on no bill and won't be billed by itself. */
   billDeposit?: { openMinor: string };
 };
-type Props = { initial: ReceiptAnswer; leaseId: string };
+type Props = { initial: ReceiptAnswer; leaseId: string;
+  /** Brand 4.0: what is owed and the payments stand apart, the payments under a heading, and an entry's links in one line. */ apart?: boolean };
 const methods = { bank_transfer: "轉帳", cash: "現金", other: "其他" } as const;
 const endpoint = "/api/deposit-receipts";
 const freshId = () => crypto.randomUUID();
@@ -79,7 +80,7 @@ async function jsonRequest(url: string, init?: RequestInit): Promise<ReceiptAnsw
 const post = (body: object) => jsonRequest(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 type Draft = { mode: "record" | "correct" | "void"; row?: ReceiptRow; requestId: string; date: string; amount: string; method: ReceiptForm["method"]; reason: string; proofId: string | null };
 
-export function DepositView({ initial, leaseId }: Props) {
+export function DepositView({ initial, leaseId, apart }: Props) {
   const [view, setView] = useState(() => viewOf(initial));
   const { address = "", tenant = "", start = "", state: leaseState = "", minorUnit = 0 } = view?.lease ?? {};
   const [loading, setLoading] = useState(false);
@@ -105,6 +106,7 @@ export function DepositView({ initial, leaseId }: Props) {
   const [conflict, setConflict] = useState<ReceiptView | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [menu, setMenu] = useState<string | null>(null);
+  const [history, setHistory] = useState<string | null>(null);
   const proofRequest = useRef<string | null>(null);
   const query = endpoint + "?leaseId=" + encodeURIComponent(leaseId);
   const money = (minor: string) => topupMoney(minor, view?.currency ?? "", minorUnit);
@@ -197,6 +199,8 @@ export function DepositView({ initial, leaseId }: Props) {
   }
   const groups = view ? receiptHeads(view.receipts) : [];
   const difference = view ? BigInt(view.agreedMinor) - BigInt(view.amountMinor) : BigInt(0);
+  const revisions = (group: ReceiptRow[]) => group.map(row => <p key={row.revision}>{day(row.createdAt)}・{actor(row)}・{money(row.amountMinor)} {row.eventType === "void" ? "作廢" : row.eventType === "correct" ? "更正" : "記錄"} {row.proofId && <a href={query + "&action=proof&intentId=" + encodeURIComponent(row.proofId)}>收款證明</a>}</p>);
+  const parts = (due: ReactNode, kept: ReactNode) => apart ? <><div>{due}</div><section aria-labelledby="deposit-payments"><h2 id="deposit-payments">{"收款紀錄"}</h2>{kept}</section></> : <>{due}{kept}</>;
   const banner = conflict && <div className="v3-topup-warn" role="alert">{receiptConflictMessage(conflict.receipts)} <button type="button" className="btn sec" onClick={acceptLatest}>查看最新內容</button></div>;
   return <section className="v3-topup" data-testid="deposit-page">
     <div className="v3-topup-crumb"><Link href="/m/leases">租約</Link> › <Link href={"/m/leases/" + leaseId}>{address}</Link></div>
@@ -206,29 +210,34 @@ export function DepositView({ initial, leaseId }: Props) {
     {loading ? <section className="v3-topup-card" aria-busy="true"><div className="deposit-skeleton" /><div className="deposit-skeleton" /><div className="deposit-skeleton" /></section>
       : !view ? <section className="v3-topup-card" role="alert"><p>{copy.readFailed}</p><button type="button" className="btn sec" onClick={() => void refresh()}>再試一次</button></section>
       : <section className="v3-topup-card">
-        <div className="deposit-heading"><h2>押金</h2>{canRecord(leaseState) && <button className={groups.length ? "btn sec" : "btn pri"} type="button" onClick={() => open("record")}>記錄收到押金</button>}</div>
+        {parts(<><div className="deposit-heading"><h2>押金</h2>{canRecord(leaseState) && <button className={groups.length ? "btn sec" : "btn pri"} type="button" onClick={() => open("record")}>記錄收到押金</button>}</div>
         <p className="v3-topup-kv"><span>約定押金</span><b>{money(view.agreedMinor)}</b></p>
         <p className="v3-topup-kv"><span>已收</span><b>{money(view.amountMinor)}</b></p>
         <p className="v3-topup-kv"><span>{difference < BigInt(0) ? "多收" : "還差"}</span><b>{money((difference < BigInt(0) ? -difference : difference).toString())}</b></p>
-        {(view.paidDepositBill || !openPart(view)) && <p>{view.paidDepositBill ? mgt195Copy("zh-TW").depositTab(view.paidDepositBill.month ? Number(view.paidDepositBill.month.slice(5)) : null, money(view.paidDepositBill.amountMinor)) : `${day(start)} 起租。少收可以先存，之後再補記。`}</p>}
-        {openPart(view) && <p data-testid="deposit-open">{mgt224Copy("zh-TW").open(money(view.billDeposit!.openMinor))}</p>}
+        {(view.paidDepositBill || !openPart(view)) && (!apart || view.paidDepositBill || difference > BigInt(0)) && <p>{view.paidDepositBill ? mgt195Copy("zh-TW").depositTab(view.paidDepositBill.month ? Number(view.paidDepositBill.month.slice(5)) : null, money(view.paidDepositBill.amountMinor)) : `${day(start)} 起租。少收可以先存，之後再補記。`}</p>}
+        {openPart(view) && <p data-testid="deposit-open">{mgt224Copy("zh-TW").open(money(view.billDeposit!.openMinor))}</p>}</>, <>
         {!groups.length && <div className="deposit-empty"><p>尚無收到押金的紀錄。</p></div>}
         {groups.map(group => {
           const head = group[group.length - 1], original = group[0], voided = head.eventType === "void", current = voided ? group[group.length - 2] ?? original : head;
           const label = <>{day(current.receivedOn)} 收到 {money(current.amountMinor)}</>;
+          const proof = current.proofId && <a href={query + "&action=proof&intentId=" + encodeURIComponent(current.proofId)}>收款證明</a>;
           return <div className="deposit-row" key={head.receiptId}>
             <div><b>{voided ? <s>{label}</s> : label} {voided ? <span className="deposit-mute">已作廢</span> : head.revision > 1 ? <span className="deposit-mute">已更正</span> : null}</b>
               <p>{current.method ? methods[current.method] + "・" : ""}{actor(original)} 記錄</p>
               {receiptSourceLabel(head) && <p>{receiptSourceLabel(head)}</p>}
               {voided ? <p>原因：{head.voidReason}・{actor(head)} {day(head.createdAt)} 作廢</p> : head.revision > 1 && <p>原本 {money(original.amountMinor)}，{actor(head)} {day(head.createdAt)} 更正</p>}
-              {group.length > 1 && <details><summary>紀錄</summary>{group.map(row => <p key={row.revision}>{day(row.createdAt)}・{actor(row)}・{money(row.amountMinor)} {row.eventType === "void" ? "作廢" : row.eventType === "correct" ? "更正" : "記錄"} {row.proofId && <a href={query + "&action=proof&intentId=" + encodeURIComponent(row.proofId)}>收款證明</a>}</p>)}</details>}
-              {current.proofId && <a href={query + "&action=proof&intentId=" + encodeURIComponent(current.proofId)}>收款證明</a>}
+              {!apart && group.length > 1 && <details><summary>紀錄</summary>{revisions(group)}</details>}
+              {!apart && proof}
             </div>
-            {!voided && <div className="deposit-actions">{canRecord(leaseState) && <button type="button" className="btn txt" onClick={() => open("correct", head)}>更正</button>}
+            {(!voided || apart && (group.length > 1 || current.proofId)) && <div className="deposit-actions">
+              {apart && proof}
+              {apart && group.length > 1 && <button type="button" className="btn txt" aria-expanded={history === head.receiptId} aria-controls={`history-${head.receiptId}`} onClick={() => setHistory(history === head.receiptId ? null : head.receiptId)}>紀錄</button>}
+              {!voided && <>{canRecord(leaseState) && <button type="button" className="btn txt" onClick={() => open("correct", head)}>更正</button>}
               <button type="button" className="btn txt" aria-expanded={menu === head.receiptId} onClick={() => setMenu(menu === head.receiptId ? null : head.receiptId)}>更多</button>
-              {menu === head.receiptId && <button type="button" className="btn txt" onClick={() => open("void", head)}>作廢</button>}</div>}
+              {menu === head.receiptId && <button type="button" className="btn txt" onClick={() => open("void", head)}>作廢</button>}</>}</div>}
+            {apart && history === head.receiptId && <div className="deposit-history" id={`history-${head.receiptId}`}>{revisions(group)}</div>}
           </div>;
-        })}
+        })}</>)}
       </section>}
     <p>確認房租入帳和記錄押金是兩件事，押金不會算進租金收入。</p>
     {draft && view && <div className="v3-topup-layer"><div className="v3-topup-dim" /><section ref={sheetRef} className="v3-topup-sheet" role="dialog" aria-modal="true" aria-labelledby="deposit-sheet-title" onKeyDown={event => {

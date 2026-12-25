@@ -4,6 +4,7 @@ import { GateV4 } from "@/components/v4/gate";
 import { actionSignOut } from "@/server/auth-actions";
 import { actionAcceptReconsent } from "@/server/consent-actions";
 import { pageBrandV4 } from "@/server/brand-v4";
+import { loadShellV3 } from "@/server/company-switches";
 import { consentCoversCurrent } from "@/server/consent";
 import { readPartnerState } from "@/server/partner-consent";
 import { roleHome } from "@/server/perms";
@@ -31,6 +32,7 @@ export default async function PartnerConsentPage({
       logout={actionSignOut}
       error={params.error}
       look={v4 ? "v4" : undefined}
+      company={v4 && !state.admin ? (await loadShellV3(session)).firm.name : undefined}
     />
   );
   return v4 ? <GateV4>{screen}</GateV4> : screen;

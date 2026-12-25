@@ -2,6 +2,7 @@ import React, { type ReactNode } from "react";
 import Link from "@/components/link";
 import { LinkedRows } from "@/components/row-links";
 import { makeT, type Locale } from "@/i18n";
+import { brandV3NotificationsCopy } from "@/i18n/lanes/brand-v3-notifications";
 import { brandV3TodayCopy } from "@/i18n/lanes/brand-v3";
 import { leasesCopy } from "@/i18n/lanes/brand-v3-leases";
 import { mgt175Copy } from "@/i18n/lanes/brand-v3-mgt175";
@@ -24,14 +25,14 @@ export function TenantsListV4({ data, locale, params, canInvite = false }: { dat
   const c = mgt175Copy(locale), t = makeT(locale), l = leasesCopy(locale), p = propertyCopy(locale), ten = tenantsCopy(locale), m = moneyPageCopy(locale), today = brandV3TodayCopy(locale), zh = locale === "zh-TW";
   const ready = data.state === "ready", { q, page } = parseListQuery(params), tab = listTab(ready && data.accountant ? "all" : params.tab), href = (next: ListParams) => mgt175Href("tenants", next);
   const title = <h1 className="b4-h1">{ten.title}</h1>, label = ready && data.accountant ? ten.searchAccountant : ready && !data.phone ? ten.searchPrivate : ten.search;
-  const search = <form role="search" action="/m/tenants" className="b4-find">
+  const search = (none = false) => <form role="search" action="/m/tenants" className="b4-find">
     <label className="sr-only" htmlFor="b4-tenant-search">{label}</label>
     <input id="b4-tenant-search" className="b4-inp" type="search" name="q" defaultValue={q} maxLength={80} placeholder={label} />
     <input type="hidden" name="tab" value={tab} /><button type="submit" className="b4-btn">{t("i_search")}</button>
-    {q ? <Link className="b4-lk" href={href({ tab })}>{ten.clearSearch}</Link> : null}
+    {q && !none ? <Link className="b4-lk" href={href({ tab })}>{ten.clearSearch}</Link> : null}
   </form>;
-  if (data.state === "forbidden") return <Frame>{title}<p className="b4-say" role="status">{p.permission}</p></Frame>;
-  if (!ready) return <Frame>{title}{search}<div className="b4-empty" role="alert"><p className="b4-say">{p.failed}</p><Link className="b4-btn" href={href({ q, tab, page: String(page) })}>{p.retry}</Link></div></Frame>;
+  if (data.state === "forbidden") return <Frame>{title}<p className="b4-say" role="status">{brandV3NotificationsCopy(locale).staffDenied}</p></Frame>;
+  if (!ready) return <Frame>{title}{search()}<div className="b4-empty" role="alert"><p className="b4-say">{p.failed}</p><Link className="b4-btn" href={href({ q, tab, page: String(page) })}>{p.retry}</Link></div></Frame>;
   if (!data.rows.length && !q) return <Frame>{title}<div className="b4-empty" role="status"><p className="b4-say">{t("es_TEN_title")}</p><p className="b4-m">{t("es_TEN_reason")}</p>
     {canInvite ? <Link className="b4-btn pri" href="/m/units">{ten.invite}</Link> : null}</div></Frame>;
 
@@ -51,8 +52,8 @@ export function TenantsListV4({ data, locale, params, canInvite = false }: { dat
   const columns = [c.tenant, c.room, ...(data.phone ? [c.phone] : []), c.lease, ...(data.accountant ? [] : [c.joined]), ...(data.clickable ? [""] : [])];
   return <Frame>
     <header>{title}<p className="b4-m" data-testid="mgt175-summary">{summary("tenants", data, locale)}</p></header>
-    {search}
-    {q && !searched.length ? <div className="b4-empty" role="status"><p className="b4-say">{ten.noResult}</p><p className="b4-m">{ten.noResultHint}</p><Link className="b4-btn pri" href={href({ tab: "all" })}>{ten.clearSearch}</Link></div> : <>
+    {search(Boolean(q && !searched.length))}
+    {q && !searched.length ? <div className="b4-empty" role="status"><p className="b4-say">{ten.noResult}</p><p className="b4-m">{ten.noResultHint}</p><Link className="b4-btn" href={href({ tab: "all" })}>{ten.clearSearch}</Link></div> : <>
       {data.accountant ? null : <nav className="b4-flt" aria-label={c.status}>{(["mine", "waiting", "all"] as const).map(key => <Link key={key} href={href({ q, tab: key })} aria-current={key === tab ? "page" : undefined}>{names[key]} <span className="num">{counts[key]}</span></Link>)}</nav>}
       {rows.length ? <ResponsiveList className="b4-leases-list" enabled wide={<div className="v3-wide-only"><table className="b4-tb b4-tenants-tb" aria-label={ten.title}>
         <thead><tr>{columns.map((name, n) => <th key={n} scope="col">{name}</th>)}</tr></thead>

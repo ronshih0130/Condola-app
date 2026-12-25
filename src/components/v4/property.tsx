@@ -1,6 +1,7 @@
 import { Fragment, Suspense, type ComponentProps, type ReactNode } from "react";
 import Link from "@/components/link";
 import { makeT, type Locale } from "@/i18n";
+import { brandV3NotificationsCopy } from "@/i18n/lanes/brand-v3-notifications";
 import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
 import { renewalV3Copy } from "@/i18n/lanes/brand-v3-renewal";
 import { leasesCopy } from "@/i18n/lanes/brand-v3-leases";
@@ -69,7 +70,7 @@ export function PropertyV4({ data, locale, id, legacy, query = {}, auditHistory,
   const c = propertyCopy(locale), t = makeT(locale), c4 = brandV4PropertyCopy(locale), m = moneyPageCopy(locale);
   const base = `/m/properties/${encodeURIComponent(id)}`;
   if (data.state !== "ready" || !roomRows || !legacy) return <Frame><h1 className="b4-h1">{c.title}</h1>
-    {data.state === "forbidden" ? <p role="status">{c.permission}</p>
+    {data.state === "forbidden" ? <p role="status">{brandV3NotificationsCopy(locale).staffDenied}</p>
       : <div className="b4-empty" role="alert"><p>{c.failed}</p><Link className="b4-btn" href={base}>{c.retry}</Link></div>}</Frame>;
 
   const { session, detail } = legacy, zh = locale === "zh-TW", name = displaySampleName(data.name), month = roomRows.month ?? "";

@@ -1,6 +1,7 @@
 import React, { type ReactNode } from "react";
 import Link from "@/components/link";
 import { makeT } from "@/i18n";
+import { brandV3NotificationsCopy } from "@/i18n/lanes/brand-v3-notifications";
 import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { mgt175Copy } from "@/i18n/lanes/brand-v3-mgt175";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
@@ -94,6 +95,6 @@ export function TenantV4({ data, id, editor, join, reminderEvidence = [] }: Para
   </Frame>;
 }
 function TenantRefusedV4({ state, id }: { state: Exclude<TenantOverview["state"], "ready">; id: string }) {
-  return <Frame><Back /><h1 className="b4-h1">{contact.title}</h1>{state === "forbidden" ? <p className="b4-say" role="status">{contact.permission}</p>
+  return <Frame><Back /><h1 className="b4-h1">{contact.title}</h1>{state === "forbidden" ? <p className="b4-say" role="status">{brandV3NotificationsCopy(L).staffDenied}</p>
     : <div role="alert"><p className="b4-say">{contact.failed}</p><a className="b4-btn" href={page(id)}>{contact.retry}</a></div>}</Frame>;
 }

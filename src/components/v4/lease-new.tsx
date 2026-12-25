@@ -135,9 +135,10 @@ function TermsPage({ view: v, locale }: Part) {
     <header><h1 className="b4-h1" tabIndex={-1}>{c.terms}</h1><p className="b4-m">{[home, v.tenant.name].filter(Boolean).join(c.comma)}</p></header>
     <section className="b4-form" aria-labelledby="b4-term-rent"><h2 className="b4-h2" id="b4-term-rent">{c.termRent}</h2>
       <div><div className="b4-ln-two">
-        <label className="b4-f">{t("s_28aabc4")}<input className="b4-inp" type="date" data-testid="start-date" value={x.start} aria-invalid={x.startBad || Boolean(x.overlap) || undefined} aria-describedby={x.startBad ? "b4-start-bad" : x.overlap ? "b4-overlap" : undefined} onChange={event => x.setStart(event.target.value)} /></label>
-        <label className="b4-f">{t("s_02229b6")}<input className="b4-inp" data-testid="term-months" inputMode="numeric" value={x.months} aria-invalid={x.monthsBad || undefined} aria-describedby={x.monthsBad ? "b4-months-bad" : undefined} onChange={event => x.setMonths(event.target.value)} /></label></div>
-        {x.startBad ? <Bad id="b4-start-bad" testid="start-date-error">{t("i_lease_start_required")}</Bad> : null}{x.monthsBad ? <Bad id="b4-months-bad" testid="term-months-error">{t("i_lease_months_required")}</Bad> : null}
+        <div><label className="b4-f">{t("s_28aabc4")}<input className="b4-inp" type="date" data-testid="start-date" value={x.start} aria-invalid={x.startBad || Boolean(x.overlap) || undefined} aria-describedby={x.startBad ? "b4-start-bad" : x.overlap ? "b4-overlap" : undefined} onChange={event => x.setStart(event.target.value)} /></label>
+          {x.startBad ? <Bad id="b4-start-bad" testid="start-date-error">{t("i_lease_start_required")}</Bad> : null}</div>
+        <div><label className="b4-f">{t("s_02229b6")}<input className="b4-inp" data-testid="term-months" inputMode="numeric" value={x.months} aria-invalid={x.monthsBad || undefined} aria-describedby={x.monthsBad ? "b4-months-bad" : undefined} onChange={event => x.setMonths(event.target.value)} /></label>
+          {x.monthsBad ? <Bad id="b4-months-bad" testid="term-months-error">{t("i_lease_months_required")}</Bad> : null}</div></div>
         {x.overlap ? <Bad id="b4-overlap" testid="room-lease-overlap">{c.overlap.replace("{a}", x.overlap.start).replace("{b}", x.overlap.end)}</Bad> : x.end ? <p className="b4-m num">{c.until.replace("{d}", x.end)}</p> : null}</div>
       <div><label className="b4-f">{t("i_base_rent")}<input className="b4-inp" data-testid="rent" inputMode="decimal" value={x.rent} aria-invalid={x.rentBad || undefined} aria-describedby={x.rentBad ? "b4-rent-bad" : undefined} onChange={event => x.setRent(event.target.value)} /></label>
         {x.rentBad ? <Bad id="b4-rent-bad" testid="rent-error">{missing("i_base_rent")}</Bad> : null}

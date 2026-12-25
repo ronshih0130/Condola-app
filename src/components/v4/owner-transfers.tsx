@@ -2,6 +2,7 @@
 
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { makeT, type Locale } from "../../i18n";
+import { panelClosed } from "./panel-closed";
 import { reportRepliesCopy } from "../../i18n/owner-finance-replies";
 import { ownerTransferCopy } from "../../i18n/owner-transfer";
 import { OwnerTransfers, type TransferRecordDrawing, type TransfersDrawing } from "../owner-transfers";
@@ -45,7 +46,7 @@ function Row({ record, locale, disabled, undo }: { record: TransferRecordDrawing
 function Undo({ record, error, disabled, sending, close, locale }: { record: TransferRecordDrawing; error: string; disabled: boolean; sending: boolean; close: () => void; locale: Locale }) {
   const t = ownerTransferCopy(locale), id = useId(), box = useRef<HTMLDialogElement>(null), locked = disabled || record.retrying, leave = () => { if (!sending) close(); };
   useLayoutEffect(() => { const dialog = box.current; if (dialog && !dialog.open) dialog.showModal(); return () => dialog?.close(); }, []);
-  return <dialog ref={box} className="b4-dlg" aria-labelledby={`${id}-title`} onCancel={event => { event.preventDefault(); leave(); }}><div className="b4-pn">
+  return <dialog ref={box} className="b4-dlg" aria-labelledby={`${id}-title`} onCancel={event => { event.preventDefault(); leave(); }} onClose={() => panelClosed(box.current, sending, close)}><div className="b4-pn">
     <div className="hd"><h2 id={`${id}-title`} className="b4-h1">{t.reverse}</h2>
       <button type="button" className="b4-x" aria-label={makeT(locale)("i_close")} disabled={sending} onClick={leave}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button></div>
     <dl className="b4-facts"><div><dt>{t.owner}</dt><dd>{record.owner}</dd></div><div><dt>{t.date}</dt><dd>{whole(record.day)}</dd></div><div><dt>{t.amount}</dt><dd>{record.amount}</dd></div></dl>
