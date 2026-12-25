@@ -31,5 +31,5 @@ export async function sameTaipowerBill(session: Session, asked: ExpenseAsked): P
         AND coalesce(c.bill_to, e.bill_to::text) = 'owner' AND coalesce(c.amount_minor, e.amount_minor) > 0
       ORDER BY coalesce(r.unit_id, e.unit_id)::text = $4 DESC NULLS LAST, e.period_end DESC, e.id LIMIT 1`, [session.orgId, asked.propertyId, asked.day, asked.unitId]);
     return bill && { days: { start: bill.start, end: bill.end }, amountMinor: Number(bill.amount), currency: bill.currency.trim() };
-  }), requireOrgScope(session));
+  }), requireOrgScope(session), { statementLimitMs: 2_000 }); // A slow answer never holds up the saving.
 }

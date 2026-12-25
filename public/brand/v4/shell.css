@@ -628,6 +628,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-record fieldset:has(.waiting-reports) + .b4-record-end { margin-top:-12px; }
 /* 更正支出: the same column */
 .b4.b4.b4.b4 .b4-correct-panel { display:grid; gap:10px; min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-correct-panel .b4-facts dt { max-width:60%; }
 .b4.b4.b4.b4 .b4-correct-choices { display:grid; gap:4px; min-width:0; }
 .b4.b4.b4.b4 .b4-correct-choices legend { margin-bottom:6px; font-size:.875rem; font-weight:600; }
 .b4.b4.b4.b4 .b4-correct-choices .b4-ra { align-items:flex-start; padding-block:10px; }

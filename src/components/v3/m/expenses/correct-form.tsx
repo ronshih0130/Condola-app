@@ -50,6 +50,7 @@ export function CorrectForm({ copy: c, calculate, edit, now, initial, choices, e
       <button className={l.other} name="intent" value="edit" disabled={pending} data-testid="correct-edit">{edit}</button>
     </div>
   </form>;
+  const go = <button className={l.go} name="intent" value="calculate" disabled={pending} data-testid="correct-calculate">{calculate}</button>;
   return <form action={send} key={state.attempt} className={l.form} aria-busy={pending} data-testid="correct-form" noValidate>
     {hidden}
     {beside("top")}
@@ -74,7 +75,7 @@ export function CorrectForm({ copy: c, calculate, edit, now, initial, choices, e
       <p className={l.hint} id="correct-private">{c.private}</p>
       {beside("reason")}
     </div>
-    <button className={l.go} name="intent" value="calculate" disabled={pending} data-testid="correct-calculate">{calculate}</button>
+    {v4 ? <div className={l.end}>{go}</div> : go}
     {beside("result")}
     {!runId && <p className={l.hint}>{c.otherField}</p>}
   </form>;

@@ -54,7 +54,8 @@ export function PaymentListV4({ data, locale, error, sameSaved, reverseAction }:
     return row.status === "confirmed" && data.canReverse ? <Link className="b4-lk" href={paymentListHref(here, row.id)} scroll={false} aria-label={`${t("i_reverse")} ${what}`} data-testid="reverse-payment">{t("i_reverse")}</Link> : null;
   };
   const paid = (row: Row) => listDate(row.paid_on, data.today);
-  const sent = (row: Row) => row.last5 ? words.last5.replace("{date}", paid(row)).replace("{last5}", row.last5) : words.transfer.replace("{date}", paid(row));
+  // Without the last five digits it may have been cash: the list doesn't know, so only the day is said.
+  const sent = (row: Row) => row.last5 ? words.last5.replace("{date}", paid(row)).replace("{last5}", row.last5) : paid(row);
   const table = <div className="v3-wide-only"><table className="b4-tb b4-pays-tb" aria-label={name}>
     <thead><tr>{[m.property, t("i_paid_on"), t("i_last5"), t("i_amount_label"), t("i_status"), ""].map((label, n) => <th key={n} scope="col" className={n === 3 || n === 5 ? "r" : undefined}>{label}</th>)}</tr></thead>
     <tbody>{rows.map(row => <tr key={row.id} data-testid="payment-row" data-status={row.status}><td><b>{displaySampleName(row.place)}</b><span className="b4-m b4-line">{who(row)}</span></td><td className="num">{paid(row)}</td><td className="num">{row.last5 ?? "—"}</td>

@@ -1,6 +1,6 @@
 "use client";
 
-import { startTransition, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { startTransition, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useT } from "./locale";
 import { PaymentMonthNote } from "./v3/m/money/payment-month-note";
 import type { Locale } from "../i18n";
@@ -43,12 +43,15 @@ export function useExpenseForm({ units, defaults, lockFinancial, monthNote = "al
   const [incurredOn, setIncurredOn] = useState(defaults.incurredOn);
   const visibleUnits = units.filter((unit) => unit.propertyId === propertyId);
   const [warning, setWarning] = useState<string | null>(null);
-  const checked = useRef(false), checking = useRef(false);
+  const checked = useRef(false), checking = useRef(false), touched = useRef(false), said = useRef<HTMLParagraphElement>(null);
+  // 「新增支出」 is hidden then, so the focus goes to what to read.
+  useEffect(() => { if (warning) said.current?.focus(); }, [warning]);
   const submit = check && ((event: FormEvent<HTMLFormElement>) => {
     if (checked.current) { checked.current = false; return; }
     event.preventDefault();
     if (checking.current) return;
     checking.current = true;
+    touched.current = false;
     const form = event.currentTarget, sent = new FormData(form);
     startTransition(async () => {
       // A warning only: without an answer it is saved as before.
@@ -56,18 +59,20 @@ export function useExpenseForm({ units, defaults, lockFinancial, monthNote = "al
       // A browser ignores a second submit while the first one's event still runs.
       await new Promise((done) => setTimeout(done));
       checking.current = false;
+      // Something was changed meanwhile: the answer is about the old values, so it is asked again.
+      if (touched.current) { form.requestSubmit(); return; }
       if (text) { setWarning(text); return; }
       checked.current = true;
       form.requestSubmit();
     });
   });
   return {
-    propertyId, unitId: visibleUnits.some((unit) => unit.id === unitId) ? unitId : "", setUnitId, incurredOn, setIncurredOn, visibleUnits, warning, submit,
+    propertyId, unitId: visibleUnits.some((unit) => unit.id === unitId) ? unitId : "", setUnitId, incurredOn, setIncurredOn, visibleUnits, warning, said, submit,
     chooseProperty(next: string) {
       setPropertyId(next);
       if (!units.some((unit) => unit.propertyId === next && unit.id === unitId)) setUnitId("");
     },
-    changed: check && (() => { checked.current = false; setWarning(null); }),
+    changed: check && (() => { checked.current = false; touched.current = true; setWarning(null); }),
     keep(form: HTMLFormElement | null) { checked.current = true; form?.requestSubmit(); },
     showMonth: !(lockFinancial || monthNote === "off" || (monthNote === "changed" && propertyId === defaults.propertyId && incurredOn === defaults.incurredOn)),
   };
@@ -76,7 +81,7 @@ export function useExpenseForm({ units, defaults, lockFinancial, monthNote = "al
 export function ExpenseForm(props: ExpenseFormProps) {
   const { action, properties, vendors, categories, defaults, lockFinancial, submitLabel, locale, check } = props;
   const t = useT();
-  const { propertyId, unitId, setUnitId, incurredOn, setIncurredOn, visibleUnits, warning, submit, chooseProperty, changed, keep, showMonth } = useExpenseForm(props);
+  const { propertyId, unitId, setUnitId, incurredOn, setIncurredOn, visibleUnits, warning, said, submit, chooseProperty, changed, keep, showMonth } = useExpenseForm(props);
   return (
     <form className="card pad" action={action} onSubmit={submit} onChange={changed} data-testid="expense-form" style={{ maxWidth: 640 }}>
       {defaults.id ? <input type="hidden" name="expenseId" value={defaults.id} /> : null}
@@ -176,7 +181,7 @@ export function ExpenseForm(props: ExpenseFormProps) {
         <input className="inp" name="note" data-testid="expense-note" defaultValue={defaults.note} />
       </div>
       {check && warning ? <div data-testid="same-bill">
-        <p className="alert warn" role="alert">{warning}</p>
+        <p className="alert warn" role="alert" ref={said} tabIndex={-1}>{warning}</p>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
           {check.leave}
           <button className="btn" type="button" data-testid="same-bill-keep" onClick={(event) => keep(event.currentTarget.form)}>{sameBillCopy(locale).keep}</button>
