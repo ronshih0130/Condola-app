@@ -19,7 +19,6 @@ import {
   assertTicketStatus,
   cleanVendorName,
   completionDate,
-  draftExpenseDay,
   datesInOrder,
   expenseLinkPlan,
   liveExpenseId,
@@ -31,7 +30,7 @@ import {
   photoFileId,
   tenantCancelAllowed,
 } from "./repair-rules";
-import { BOOKED_STATUSES } from "./repair-cost-rules";
+import { BOOKED_STATUSES, draftExpenseDay } from "./repair-cost-rules";
 import { keepNewerRepairFields, oneLine, type RepairFields } from "./repair-seen-rules";
 import type { Session } from "./types";
 import { requireOrgScope } from "./org-guard";

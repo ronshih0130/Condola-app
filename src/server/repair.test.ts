@@ -18,7 +18,6 @@ import {
   assertPhotoMeta,
   cleanVendorName,
   completionDate,
-  draftExpenseDay,
   datesInOrder,
   expenseLinkPlan,
   isTicketPhotoPath,
@@ -32,6 +31,7 @@ import {
   tenantCancelAllowed,
   ticketPhotoPath,
 } from "./repair-rules";
+import { draftExpenseDay } from "./repair-cost-rules";
 import { confirmTicketPhoto, discardUploadAllowed, issueUploadGrant, ticketPhotoResponse, uploadGrantMatches } from "./ticket-photos";
 import type { Session } from "./types";
 

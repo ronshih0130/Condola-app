@@ -21,6 +21,25 @@ export function repairCostBooking(payer: string, cost: number, ownerPart: string
   return { billTo: "owner", amount };
 }
 
+/**
+ * The day of the draft expense made on the repair page. The completed day stays while its month is open (MGT-200: the real date);
+ * one in a month the company closed moves to the first open day. Without one, a planned
+ * day of this month counts, else today. Never a day ahead, except while today's own month is closed. `closedMonth`: the last one, YYYY-MM.
+ */
+export function draftExpenseDay(input: { completedOn: string | null; scheduledOn: string | null; closedMonth: string | null; today: string }) {
+  const { completedOn, scheduledOn, closedMonth, today } = input, month = today.slice(0, 7);
+  const firstOpen = !closedMonth || month > closedMonth ? today : firstDayAfter(closedMonth);
+  const day = completedOn || scheduledOn;
+  if (!day || day > today) return firstOpen;
+  const moves = completedOn ? closedMonth !== null && day.slice(0, 7) <= closedMonth : day.slice(0, 7) < firstOpen.slice(0, 7);
+  return moves ? firstOpen : day;
+}
+
+function firstDayAfter(closedMonth: string) {
+  const [year, month] = closedMonth.split("-").map(Number);
+  return month === 12 ? `${year + 1}-01-01` : `${year}-${String(month + 1).padStart(2, "0")}-01`;
+}
+
 /** An expense of a repair that is on the books. A draft isn't: until approval the repair decides who pays. */
 export const BOOKED_STATUSES = ["approved", "posted"];
 
