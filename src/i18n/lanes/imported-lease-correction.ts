@@ -6,6 +6,8 @@ export type CorrectionField = "rent" | "deposit" | "startDate" | "endDate" | "du
 export type CorrectionNotice = {
   persona: "tenant" | "owner"; company: string; place: string; currency: string;
   changes: { field: CorrectionField; from: string | number | null; to: string | number | null }[];
+  /** MGT-201-AC10, the tenant only: the bill of this month was issued again. */
+  bill?: { month: string; totalMinor: number; dueOn: string } | null;
   applies: "first" | "from" | "none" | null; month: string | null;
 };
 

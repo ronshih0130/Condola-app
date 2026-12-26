@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Client } from "pg";
-import { changedTerms, termsApplyFrom, termsProblems, type ImportedLeaseFacts, type ImportedLeaseForm, type ImportedTerms, type TermsProblem } from "@/lib/imported-lease-terms";
+import { changedTerms, termsApplyFrom, termsProblems, type ImportedLeaseFacts, type ImportedLeaseForm, type ImportedTerms, type ReplacedBill, type TermsProblem } from "@/lib/imported-lease-terms";
 import { exactDepositMonths } from "../lib/deposit-months";
 import { asService } from "./b109b-run-split";
 import { EFFECTIVE_MOVE_OUT_NOTICE_SQL } from "./b089-effective-notice";
@@ -24,6 +24,8 @@ import { assertStaff, type Session } from "./types";
  */
 export type CorrectImportedTerms = ImportedTerms & {
   leaseId: string; version: string; reason: string; depositReason: string; idempotencyKey: string;
+  /** MGT-201-AC10: the replacement the dialog named; none, or a page from before this rule, is null. */
+  bill?: ReplacedBill | null;
 };
 export type CorrectedTerms =
   | { state: "saved"; depositWarn: boolean }

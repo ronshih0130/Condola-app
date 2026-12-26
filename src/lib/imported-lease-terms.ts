@@ -1,4 +1,5 @@
 import type { DepositPolicy } from "../server/deposit-rules";
+import { firstInvoicePlan } from "../server/first-invoice-plan";
 /**
  * MGT-201: correcting the terms of an imported lease. The form and the server share these rules, so what the form says
  * before 「儲存」 is what the server checks. Months are 「YYYY-MM」, days 「YYYY-MM-DD」, money is in minor units.
@@ -29,10 +30,23 @@ export type ImportedLeaseFacts = ImportedTerms & {
   /** The same tenant has another lease in this unit, which can hold the deposit too. Only the database knows for which dates. */
   otherLease: boolean;
   blocked: { by: "signing" | "signed" | "settlement" } | { by: "renewal"; leaseId: string } | null;
+  /** MGT-201-AC9: a lease made here whose contract was recorded on paper, valid or voided. Absent for an imported one. */
+  paperLease?: { bill: PaperBill | null };
 };
+/** MGT-201-AC10: why the only bill of a paper lease keeps its amount. In the order they are named; the first that holds counts. */
+export type BillKept = "paid" | "reported" | "deducted" | "statement" | "closed" | "charges" | "preview";
+/**
+ * The bills of a paper lease that aren't voided (null: none). "own" is the one made when the paper was recorded and may be replaced:
+ * dueOn is the due day of a bill made today, depositPaidMinor what is recorded as received, basis the stored first-month
+ * calculation the bill was made with.
+ */
+export type PaperBill = { state: "several" } | { state: "kept"; month: string; why: BillKept }
+  | { state: "own"; invoiceId: string; month: string; totalMinor: number; dueOn: string; depositPaidMinor: number; basis: Record<string, unknown> | null };
+/** What the dialog said about the bill. The save compares it with its own answer, and anything else is "stale". */
+export type ReplacedBill = { invoiceId: string; month: string; oldMinor: number; newMinor: number; dueOn: string };
 export type TermsProblem =
   | { field: "rent" | "deposit" | "dueDay"; why: "amount" | "day" }
-  | { field: "startDate"; why: "billed" | "date" | "afterMoveOut" }
+  | { field: "startDate"; why: "billed" | "paperLease" | "date" | "afterMoveOut" }
   | { field: "endDate"; why: "date" | "beforeStart" | "beforeToday" }
   | { field: "endDate"; why: "beforeBilled"; month: string }
   | { field: "endDate"; why: "beforeMoveOut"; on: string };
@@ -70,6 +84,7 @@ export function termsProblems(facts: ImportedLeaseFacts, next: ImportedTerms): T
   if (changed.has("startDate")) {
     if (!realDay(next.startDate)) return [...problems, { field: "startDate", why: "date" }];
     if (facts.billed) problems.push({ field: "startDate", why: "billed" });
+    else if (facts.paperLease) problems.push({ field: "startDate", why: "paperLease" });
     else if (facts.leftOn !== null && next.startDate > facts.leftOn) problems.push({ field: "startDate", why: "afterMoveOut" });
   }
   // An open-ended lease may stay open-ended; an end date can be corrected but not removed.
@@ -99,6 +114,19 @@ export function termsApplyFrom(facts: ImportedLeaseFacts, startDate: string): Te
   const month = newest ? nextMonth(newest) : first;
   if (stop && month > stop) return { applies: "none", month: null, gaps };
   return newest ? { applies: "from", month, gaps } : { applies: "first", month: null, gaps };
+}
+
+/**
+ * MGT-201-AC10: the paper lease's own first bill, made again with these terms. Null when it stays: there is none that may be
+ * replaced, only the end date or the due day changed, or its total is the same. The amounts come from the first bill's own plan.
+ */
+export function replacedBill(facts: ImportedLeaseFacts, next: ImportedTerms): ReplacedBill | null {
+  const bill = facts.paperLease?.bill;
+  if (bill?.state !== "own" || (next.rentMinor === facts.rentMinor && next.depositMinor === facts.depositMinor)) return null;
+  const { totalMinor } = firstInvoicePlan({ rentMinor: next.rentMinor, depositMinor: Math.max(next.depositMinor - bill.depositPaidMinor, 0), utility: null,
+    basis: bill.basis && { ...bill.basis, monthlyRentMinor: next.rentMinor, endDate: next.endDate } });
+  return totalMinor === bill.totalMinor ? null
+    : { invoiceId: bill.invoiceId, month: bill.month, oldMinor: bill.totalMinor, newMinor: totalMinor, dueOn: bill.dueOn };
 }
 
 /** AC8: what a new start date does to the deposit. null when it changes nothing. The database decides again while saving. */
