@@ -232,7 +232,8 @@ test("TEN-54-AC1: facts come from the property's own date; months follow period_
   assert.deepEqual(f, { pendingMinor: 700, nextDue: { month: "2026-11", dueOn: "2026-11-05" }, overdue: { month: "2026-11", days: 3 }, lateMonths: ["2026-11"], lateMinor: 500, paidMonth: "2026-10" });
   assert.equal(tenantHomeFacts([{ status: "open", balance: 1, dueOn: "2026-11-08", periodStart: null }], "2026-11-08", 0).overdue, null, "due today is not overdue");
   // How much is late: never with a bill that is not due yet in the same month (also one due today); the same deposit in a later month is no hindrance.
-  const late = (dueOn: string, periodStart: string) => tenantHomeFacts([{ status: "open", balance: 1_800_000, dueOn: "2026-11-05", periodStart: "2026-11-01" }, { status: "open", balance: 3_600_000, dueOn, periodStart }], "2026-11-08", 0);
+  const late = (dueOn: string, periodStart: string) => tenantHomeFacts([{ status: "open", balance: 1_800_000, dueOn: "2026-11-05", periodStart: "2026-11-01" }, { status: "open", balance: 3_600_000, dueOn, periodStart },
+    { status: "open", balance: 1_800_000, dueOn: "2026-12-05", periodStart: "2026-12-01" }], "2026-11-08", 0);
   for (const dueOn of ["2026-11-15", "2026-11-08"]) { const same = late(dueOn, "2026-11-01"); assert.equal(same.lateMinor, undefined, dueOn); assert.deepEqual(same.lateMonths, ["2026-11"]); }
   assert.equal(late("2026-11-07", "2026-11-01").lateMinor, 5_400_000); assert.equal(late("2026-12-05", "2026-12-01").lateMinor, 1_800_000);
   assert.throws(() => tenantHomeFacts([], "11/8", 0));

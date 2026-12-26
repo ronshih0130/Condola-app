@@ -59,7 +59,7 @@ export type EstimateRelay = {
 
 const name = (text: string | null | undefined): RelaySub[] => text?.trim() ? [{ kind: "name", text: text.trim() }] : [];
 const TERMINAL: RepairRule[] = ["R1", "R4"];
-const NO_JOBS = { currentCreatedAt: null, any: false, latestRevoked: false, reported: false, confirmed: false };
+const NO_JOBS: NonNullable<EstimateFacts["jobs"]> = { currentCreatedAt: null, any: false, latestRevoked: false, reported: false, confirmed: false };
 
 /** Separate snapshots (turn gateway, approval view) must agree, or nothing is drawn. */
 function consistent(f: EstimateFacts): boolean {
