@@ -641,8 +641,10 @@ function withoutCostDay(text: string) {
   for (const [from, to] of [
     ["  completed_on: string | null;\n", ""],
     ["t.scheduled_on::text, t.completed_on::text, t.currency", "t.scheduled_on::text, t.currency"],
-    ["    // MGT-218-AC5: the cost keeps the day the repair was completed, which may lie ahead (vendorCompletedOn). The cost's never does.\n    const completed = ticket.completed_on ?? vendorCompletedOn(ticket.scheduled_on, today);\n    const incurredOn = completed > today ? today : completed;\n", "    const incurredOn = vendorCompletedOn(ticket.scheduled_on, today);\n"],
-    ["nextStatus, completed, openAgain, choice.payer]", "nextStatus, posted.incurred, openAgain, choice.payer]"],
+    ["      /** The day of the vendor's report in Taipei. */\n      reported_on: string;\n", ""],
+    ["reported_at IS NOT NULL AS reported,\n              (reported_at AT TIME ZONE 'Asia/Taipei')::date::text AS reported_on\n", "reported_at IS NOT NULL AS reported\n"],
+    ["    // MGT-218-AC5: the cost keeps its real day. The report may have written an appointment still ahead into completed_on (vendorCompletedOn), so the earlier day counts.\n    const incurredOn = ticket.completed_on && ticket.completed_on < job.reported_on ? ticket.completed_on : job.reported_on;\n", "    const incurredOn = vendorCompletedOn(ticket.scheduled_on, today);\n"],
+    ["nextStatus, vendorCompletedOn(ticket.scheduled_on, today), openAgain, choice.payer]", "nextStatus, posted.incurred, openAgain, choice.payer]"],
   ]) {
     assert.equal(text.split(from).length, 2, from);
     text = text.replace(from, () => to);

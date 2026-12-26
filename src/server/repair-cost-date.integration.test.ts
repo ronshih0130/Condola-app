@@ -50,7 +50,7 @@ async function repair(): Promise<Repair> {
     VALUES($1,(SELECT coalesce(max(ticket_number),0)+1 FROM maintenance_tickets WHERE org_id=$1),$2,'other','normal','assigned','Synthetic repair','TWD')`, [ORG_ID, property]);
   return { property, owner, ticket };
 }
-/** A vendor reported NT$1,800 today, or on `on`. */
+/** A vendor reported NT$1,800 today, or on `on` half an hour after midnight in Taipei, when the day in UTC is still the one before. */
 async function reported(on?: string, planned?: string) {
   const f = await repair(), token = newVendorToken();
   const vendor = await insert("INSERT INTO contacts(org_id,is_vendor,display_name,phone_e164,vendor_trade) VALUES($1,true,'Synthetic vendor','+886900000218','plumbing')", [ORG_ID]);
@@ -62,7 +62,10 @@ async function reported(on?: string, planned?: string) {
   await query("INSERT INTO files(id,org_id,storage_bucket,storage_path,file_name,mime_type,size_bytes) VALUES($1,$2,'ticket-photos-private',$3,'after.jpg','image/jpeg',100)", [file, ORG_ID, `org/${ORG_ID}/tickets/${f.ticket}/${file}.jpg`]);
   await query("INSERT INTO ticket_attachments(org_id,ticket_id,file_id,is_internal,vendor_job_id,phase) VALUES($1,$2,$3,false,$4,'after')", [ORG_ID, f.ticket, file, job]);
   await submitVendorReport(token, { done: true, cost: "1800" });
-  if (on) await query("UPDATE maintenance_tickets SET completed_on=$2::date WHERE id=$1", [f.ticket, on]);
+  if (on) {
+    await query("UPDATE maintenance_tickets SET completed_on=greatest($2::date, scheduled_on) WHERE id=$1", [f.ticket, on]);
+    await query("UPDATE repair_vendor_jobs SET reported_at=($2||' 00:30')::timestamp AT TIME ZONE 'Asia/Taipei' WHERE id=$1", [job, on]);
+  }
   return { ...f, job, token };
 }
 const save = (f: Repair, costBearer: string, dates: { completedOn?: string; scheduledOn?: string; status?: string }, finalCost = "1800", postExpense = true) =>
@@ -168,13 +171,27 @@ test("確認費用: the agreed day is ahead: the repair keeps it, the cost is to
   assert.deepEqual([(await dated(f)).on, await completed(f), await counts(f)], [[today, null], ahead, [0, 180000, 0, 180000]]);
 });
 
-test("確認費用: a repair taken up again has no completed day: today, and the repair stays as it is", async () => {
+test("確認費用: reported before the appointment: the day of the report, though the repair says the appointment", async () => {
+  const appointment = `${now}-01`, f = await reported(done, appointment);
+  assert.equal(await completed(f), appointment);
+  await confirmCost(staff, f.ticket, f.job);
+  assert.deepEqual([(await dated(f)).on, await completed(f), await counts(f)], [[done, null], appointment, [180000, 0, 180000, 0]]);
+});
+
+test("確認費用: staff corrected the completed day to an earlier one: that day", async () => {
+  const f = await reported();
+  await save(f, "undecided", { completedOn: done }, "1800", false);
+  await confirmCost(staff, f.ticket, f.job);
+  assert.deepEqual([(await dated(f)).on, await completed(f), await counts(f)], [[done, null], done, [180000, 0, 180000, 0]]);
+});
+
+test("確認費用: a repair taken up again has no completed day: the day of the report, and the repair stays as it is", async () => {
   const f = await reported(done);
   assert.equal((await completeVendorCase(f.token, { requestId: randomUUID(), note: null })).status, "recorded");
   assert.equal((await staffReopenRepair(staff, { ticketId: f.ticket, requestId: randomUUID(), reason: "Synthetic: still leaking" })).status, "reopened");
   assert.equal(await completed(f), null);
   await confirmCost(staff, f.ticket, f.job);
-  assert.deepEqual([(await dated(f)).on, await completed(f)], [[today, null], null]);
+  assert.deepEqual([(await dated(f)).on, await completed(f)], [[done, null], null]);
 });
 
 test("what is booked stays: another completed day on the repair moves no expense", async () => {
