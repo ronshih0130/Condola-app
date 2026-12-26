@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Client } from "pg";
 import { pristineWizardUserOn } from "./line/invite-join";
 import { joinStateOn } from "./join-records";
+import { cancelledEmailOn, joinEmailTakenKey } from "./join-email";
 import { authEmailTaken, mintedLoginEmail, mintPortalLoginEmail, portalLoginEmail } from "./portal-login";
 import { writeAudit } from "./audit";
 import { maybe, one, query, tx, withClient } from "./db";
@@ -598,6 +599,9 @@ export async function issuePortalInvite(
         // PLT-77-AC9: closed while a cancelled join's messages, ID or reported payments are on this contact.
         const join = await withServiceRole(client, () => joinStateOn(client, session.orgId, contact.id), "authenticated");
         if (!join || join.inviteClosed) throw new FlowError("errors.joinInviteClosed");
+        // PLT-77-AC4: a signing mails this address by itself. A link that staff copy goes only where they send it.
+        if (input.signing && join.cancellations.length && await withServiceRole(client, () => cancelledEmailOn(client, session.orgId, contact.id), "authenticated"))
+          throw new FlowError(joinEmailTakenKey(input.kind));
         if (input.kind === "tenant" && !target) {
           // #324: primary remains eligible; co-tenant requires its own strict opt-in.
           // The authenticated party lock remains under RLS. Only the known

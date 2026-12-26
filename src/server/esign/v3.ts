@@ -7,6 +7,7 @@
  */
 import { joinedContactSql, signingJoinedSql, readCreateSigningOn, persistCreateSigningOn, queueJoinedSigningNoticeOn } from "./create-signing-state";
 import { ownerPrivacy } from "../auth";
+import { cancelledEmailOn, joinEmailTakenKey } from "../join-email";
 import { brandV3ReadForOrg } from "../brand-v3";
 import { maskSignerEmail3, signerState3 } from "../../lib/esign-signer-v3";
 import { isIP } from "node:net";
@@ -282,6 +283,8 @@ export class EsignFlowV3 {
             signers.push({ id: p.userId, role, email, contactId: p.contactId, identityMethods: methods(email, p.lineLinked),
               documentCheckRequired: foreign.has(p.contactId) });
           } else {
+            // The join can be cancelled after the first look (PLT-77-AC4).
+            ensure(!await cancelledEmailOn(c, session.orgId, p.contactId), "Invitation unavailable: " + joinEmailTakenKey(role));
             // The invitation is the signing entry (MGT-158-AC17 / AC19): it must be live now.
             const invitation = await c.query<{ id: string }>(
               `SELECT id::text FROM invitations WHERE org_id=$1 AND contact_id=$2 AND kind=$3::invitation_kind
