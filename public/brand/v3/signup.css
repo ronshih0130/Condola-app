@@ -12,3 +12,7 @@
 .signup-v3 [role=alert] { color:#8d3434; }
 .signup-v3 .signup-v3-waiting dd { margin:0 0 16px; overflow-wrap:anywhere; }
 @media(max-width:480px) { .signup-v3 .inv-v3-pad { padding:16px; } }
+.signup-v3 .signup-v3-field { display:flex; flex-direction:column; gap:6px; }
+.signup-v3 .signup-v3-field p { margin:0; font-size:13px; line-height:1.5; }
+.signup-v3 .signup-v3-field input { width:100%; }
+.signup-v3 .signup-v3-expired p { margin:0; }

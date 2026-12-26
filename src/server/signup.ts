@@ -5,14 +5,14 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Client } from "pg";
 import { cookies } from "next/headers";
 import { writeAudit } from "./audit";
-import { createSession, normalizeEmail, requestPasswordReset, resetPassword, SESSION_COOKIE, signInChallenge, type RequestMeta, type SignInStep } from "./auth";
+import { createSession, describeReset, normalizeEmail, requestPasswordReset, resetPassword, SESSION_COOKIE, signInChallenge, type RequestMeta, type SignInStep } from "./auth";
 import { firmDisplayName, normalizePartnerCode } from "./billing";
 import { query, withClient } from "./db";
 import { recordFunnel } from "./funnel";
 import { redeemPartnerCode } from "./partners";
 import { countryByCode } from "@/countries";
 import { normalizePhone } from "./lease-rules";
-import { passwordAcceptable } from "./password";
+import { passwordAcceptable, passwordIssues } from "./password";
 import { HAS_PASSWORD, HOLD_LIMIT, markOf, PERSON_MARK, tryAgain } from "./person-lock";
 import { seedSandboxForNewFirm } from "./sandbox";
 import { writeConsent, type ConsentRepository } from "./consent";
@@ -23,7 +23,7 @@ import {
 } from "./partner-consent";
 import { signupConsentMetadata, signupRequestBody, type SignupConsentMetadata } from "./legal-versions";
 import { createSignupLink, deliverSignupMail, gateSignupMail, signupMailWaits } from "./signup-mail";
-import { settlePasswordOn, signupPasswordOpen, signupProof } from "./signup-proof";
+import { closePasswordOn, settlePasswordOn, signupPasswordOpen, signupProof } from "./signup-proof";
 import { holdMail, mailLimited, mailReady, mailRecipientAllowed, releaseMail, spendHeldAddress, testMailWithheld, type MailHold } from "./mail";
 import { gotrueEndpoint, gotrueVerifyBody, parseGotrueUserId, parseSupabaseSignup, signupConfirmUrl, signupMailVia } from "./signup-gotrue";
 
@@ -234,7 +234,7 @@ export async function supabaseResend(email: string, requestOrigin: string, send:
 /** `settle`: the browser that confirms, with what it kept from the sign-up. The answer is the ticket for a new password, or null. */
 async function markConfirmed(userId: string, email: string, settle?: { proof?: string | null }) {
   return inTx(async (client) => {
-    const ticket = settle ? await settlePasswordOn(client, userId, settle.proof) : null;
+    const ticket = settle ? await settlePasswordOn(client, userId, email, settle.proof) : null;
     const updated = await client.query(
       `UPDATE auth.users SET email_confirmed_at = now(), updated_at = now()
         WHERE id = $1 AND email_confirmed_at IS NULL RETURNING ${HOLD_LIMIT}`,
@@ -257,14 +257,27 @@ async function markConfirmed(userId: string, email: string, settle?: { proof?: s
 /** The address is confirmed, and this browser sets the password before it is signed in. */
 const passwordFirst = (ticket: string) => ({ ok: false as const, error: "password" as const, ticket });
 
+/** What is wrong with the form, read before the link of the mail is used. */
+export function signupPasswordRefusal(input: { password: string; confirm: string; consent: boolean }) {
+  if (!input.consent) return "consent" as const;
+  const issues = passwordIssues(input.password);
+  if (issues.length) return issues.every((issue) => issue === "common") ? "common" as const : "weak" as const;
+  return input.password === input.confirm ? null : "mismatch" as const;
+}
+
 /** The new password of a confirmed sign-up. The ticket works once and ends with SIGNUP_PASSWORD_MINUTES. */
-export async function setSignupPassword(input: { ticket: string; password: string; confirm: string }, meta: RequestMeta) {
+export async function setSignupPassword(input: { ticket: string; password: string; confirm: string; consent: boolean }, meta: RequestMeta) {
+  const refused = signupPasswordRefusal(input);
+  if (refused) return { ok: false as const, error: refused };
+  const acceptedAt = new Date();
   const owner = (await query<{ id: string; email: string }>(
     `SELECT u.id::text AS id, lower(u.email::text) AS email FROM auth_password_resets r JOIN auth.users u ON u.id = r.user_id WHERE r.token_hash = $1`,
     [sha256(input.ticket.trim())])).rows[0];
+  if (!owner || await describeReset(input.ticket.trim()) !== "ready") return { ok: false as const, error: "expired" as const };
+  // Whoever sets the password agrees to the terms here; the tick of the sign-up came from another browser.
+  await writeConsent(owner.id, "signup", acceptedAt);
   const reset = await resetPassword(input.ticket.trim(), input.password, input.confirm);
   if (!reset.ok) return reset;
-  if (!owner) return { ok: false as const, error: "expired" as const };
   const mark = (await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id = $1`, [owner.id])).rows[0]?.mark;
   return verifiedSignup(owner.id, owner.email, meta, mark);
 }
@@ -455,13 +468,12 @@ async function unfinishedSignup(userId: string, email: string, input: SignupInpu
   const verify = { ok: true as const, status: "verify" as const, email, devToken: null, proof: newToken() };
   if (testMailWithheld(email, "signup_verification")) return { ...verify, mail: "failed" };
   if (supabaseAuth().url) {
+    // The day's limit comes first, as for a new address.
+    const slot = input.v3 ? await holdSignupMail(email, signupMailVia() !== "supabase", holds) : undefined;
+    if (slot === "limit") return { ok: false, error: "mail_limit" };
     // A mail to this address has just gone out. That is said by a resend only, never here.
     if (await signupMailWaits(userId)) return verify;
-    if (input.v3) {
-      const slot = await holdSignupMail(email, signupMailVia() !== "supabase", holds);
-      if (slot === "limit") return { ok: false, error: "mail_limit" };
-      return { ...verify, ...await resendSignup(email, input.origin, input.meta.ip, slot) };
-    }
+    if (slot) return { ...verify, ...await resendSignup(email, input.origin, input.meta.ip, slot) };
   }
   return { ...verify, ...await resendSignup(email, input.origin, input.meta.ip) };
 }
@@ -563,6 +575,15 @@ async function changeEmail(input: ChangeSignupInput, holds: MailHold[]) {
       body: JSON.stringify({ email: next, email_confirm: false }),
     });
     if (!response.ok) return { ok: false as const, error: "required" as const };
+    // The confirmation of the address before may have come through meanwhile. It says nothing about the new one.
+    const confirmed = await inTx(async (client) => {
+      const moved = await findUser(client, next);
+      if (moved?.id !== checked.id || !moved.email_confirmed_at) return false;
+      await closePasswordOn(client, checked.id);
+      await client.query("UPDATE profiles SET email = $2 WHERE id = $1", [checked.id, next]);
+      return true;
+    });
+    if (confirmed) return { ok: false as const, error: "required" as const };
   }
   let hashedToken: string | null = null;
   if (appMail) {
@@ -647,6 +668,7 @@ async function changeSignupEmailV3Core(input: ChangeSignupInput, holds: MailHold
     await client.query("UPDATE signup_verifications SET used_at=now() WHERE user_id=$1 AND used_at IS NULL",[existing.id]);
     // Provider confirmation can race the network request. Refuse local rotation if it won.
     const latest=await findUser(client,next);
+    if(latest?.id===existing.id && latest.email_confirmed_at) await closePasswordOn(client,existing.id);
     if(!latest || latest.id!==existing.id || latest.email_confirmed_at || latest.has_firm) return {ok:false as const,error:"required" as const};
     let hashedToken:string|null=null;
     if(appMail) {
@@ -679,7 +701,7 @@ export async function confirmSignupToken(token: string, meta: RequestMeta, proof
       AND EXISTS(SELECT 1 FROM auth.users u WHERE u.id=signup_verifications.user_id AND lower(u.email)=lower(signup_verifications.email))
       RETURNING user_id::text,email`,[sha256(raw)]);
     const row=used.rows[0]; if(!row)return null;
-    const ticket=await settlePasswordOn(client,row.user_id,proof);
+    const ticket=await settlePasswordOn(client,row.user_id,row.email,proof);
     const mark=(await client.query<{mark:string}>(`UPDATE auth.users SET email_confirmed_at=coalesce(email_confirmed_at,now()),updated_at=now() WHERE id=$1 RETURNING ${PERSON_MARK} AS mark,${HOLD_LIMIT}`,[row.user_id])).rows[0]?.mark;
     await recordFunnel("email_confirmed",{userId:row.user_id,email:row.email},client);
     await writeAudit(null,row.user_id,"email_confirmed",{email:row.email},client);

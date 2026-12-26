@@ -25,7 +25,7 @@ import { orgCookieOptions } from "./public-origin";
 import { getSession, requestPrefs } from "./session";
 import { partnerRequestMeta } from "./partner-consent";
 import { refuseOtherTerms } from "./shown-terms";
-import { SHOWN_PRIVACY_FIELD, TERMS_CHANGED } from "../lib/shown-terms";
+import { SHOWN_PRIVACY_FIELD, TERMS_CHANGED, type TermsRefusal } from "../lib/shown-terms";
 import { sessionEntryPath } from "./sign-out";
 import { signupVerifyType } from "./signup-gotrue";
 import { clearSignupBrowser, keepSignupProof, keepSignupTicket, signupProofOf, signupTicketOf } from "./signup-browser";
@@ -37,6 +37,7 @@ import {
   createFirm,
   readSignupIdentity,
   setSignupPassword,
+  signupPasswordRefusal,
   signupResendAcknowledgement,
   startSignup,
 } from "./signup";
@@ -152,7 +153,7 @@ export async function actionConfirmSupabaseHash(formData: FormData) {
   return finishConfirmation(result);
 }
 
-async function finishConfirmation(result: Awaited<ReturnType<typeof confirmSignupToken>>) {
+async function finishConfirmation(result: Awaited<ReturnType<typeof confirmSignupToken>>): Promise<never> {
   const jar = await cookies();
   if ("ticket" in result) {
     keepSignupTicket(jar, result.ticket);
@@ -168,16 +169,41 @@ async function finishConfirmation(result: Awaited<ReturnType<typeof confirmSignu
   redirect(sessionEntryPath("/signup/firm"));
 }
 
-/** The confirmation came from another browser than the sign-up: this one sets the password, then goes on to the company. */
-export async function actionSetSignupPassword(formData: FormData) {
+/**
+ * The confirmation comes from another browser than the sign-up: this one sets the password, then goes on to the company.
+ * With the link of the mail in the form, the link is used only after the form is in order. Without it, a ticket is there.
+ */
+export async function actionSetSignupPassword(_previous: string, formData: FormData): Promise<string | TermsRefusal> {
   const jar = await cookies();
-  const result = await setSignupPassword({
-    ticket: signupTicketOf(jar),
-    password: String(formData.get("password") ?? ""),
-    confirm: String(formData.get("confirm") ?? ""),
-  }, await meta());
-  if ("error" in result && (result.error === "weak" || result.error === "mismatch")) redirect(`/signup/password?error=${result.error}`);
-  if ("error" in result && result.error === "expired") redirect("/signup/password?expired=1");
+  const token = text(formData.get("token")), tokenHash = text(formData.get("token_hash")), type = signupVerifyType(text(formData.get("type")));
+  const back = new URLSearchParams({ ...(tokenHash ? { token_hash: tokenHash, type: type || "signup" } : token ? { token } : {}), error: TERMS_CHANGED });
+  const refused = await refuseOtherTerms(formData, () => redirect(`${token || tokenHash ? "/signup/confirm" : "/signup/password"}?${back}`));
+  if (refused) return refused;
+  const input = { password: String(formData.get("password") ?? ""), confirm: String(formData.get("confirm") ?? ""), consent: formData.get("consent") === "on" };
+  const wrong = signupPasswordRefusal(input);
+  if (wrong) return wrong;
+  let ticket = signupTicketOf(jar);
+  if (token || tokenHash) {
+    if (tokenHash && !type) redirect("/signup/confirm?expired=1");
+    const confirmed = tokenHash && type
+      ? await confirmSupabaseTokenHash(tokenHash, type, await meta(), signupProofOf(jar))
+      : await confirmSignupToken(token, await meta(), signupProofOf(jar));
+    if (!("ticket" in confirmed)) return finishConfirmation(confirmed);
+    ticket = confirmed.ticket;
+    // The link is used now. If saving fails, the next page asks again with this.
+    keepSignupTicket(jar, ticket);
+  }
+  let result;
+  try { result = await setSignupPassword({ ticket, ...input }, await meta()); }
+  catch (error) {
+    console.error("signup password", error instanceof Error ? error.name : "failed");
+    if (token || tokenHash) redirect("/signup/password?error=save");
+    return "save";
+  }
+  if ("error" in result) {
+    if (result.error === "expired") redirect("/signup/password?expired=1");
+    if (result.error && result.error !== "unavailable") return result.error;
+  }
   return finishConfirmation(result as Awaited<ReturnType<typeof confirmSignupToken>>);
 }
 

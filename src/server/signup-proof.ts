@@ -43,20 +43,33 @@ const UNUSED = `NOT (EXISTS (SELECT 1 FROM public.org_members m WHERE m.user_id 
   OR EXISTS (SELECT 1 FROM public.user_mfa f WHERE f.user_id = u.id AND f.enabled)
   OR EXISTS (SELECT 1 FROM public.auth_sessions s WHERE s.user_id = u.id))`;
 
-/** A sign-up whose confirmation hasn't come through here yet, also when the mail provider has already confirmed the address. */
-export async function signupPasswordOpen(userId: string): Promise<boolean> {
-  return Boolean((await query<{ open: boolean }>(`SELECT (${SIGNED_UP} AND NOT ${SETTLED}) AS open FROM auth.users u WHERE u.id = $1`, [userId])).rows[0]?.open);
+/** The confirmation of `u` asks for a password when the browser has no fitting proof. */
+const ASKS = `(NOT ${SETTLED} AND (${SIGNED_UP} OR ${UNUSED}))`;
+
+/** For the page of a confirmation link: true when this browser sets the password there. Reading it uses nothing. */
+export async function signupLinkAsksPassword(link: { token?: string; tokenHash?: string }, proof: string | null | undefined): Promise<boolean> {
+  const token = link.token?.trim(), tokenHash = link.tokenHash?.trim();
+  if (!token && !tokenHash) return false;
+  const person = (await query<{ id: string; encrypted: string | null; open: boolean }>(tokenHash
+    ? `SELECT u.id::text AS id, u.encrypted_password AS encrypted, ${ASKS} AS open FROM auth.users u WHERE u.confirmation_token = $1`
+    : `SELECT u.id::text AS id, u.encrypted_password AS encrypted, ${ASKS} AS open
+         FROM public.signup_verifications v JOIN auth.users u ON u.id = v.user_id AND lower(u.email) = lower(v.email)
+        WHERE v.token_hash = $1 AND v.used_at IS NULL AND v.expires_at > now()`,
+    [tokenHash || createHash("sha256").update(token!).digest("hex")])).rows[0];
+  return Boolean(person?.open) && !proofFits(proof, person.id, person.encrypted);
 }
 
-/**
- * Inside the confirmation, before it is written down. Null: the password stays. Otherwise the stored password is gone,
- * with every session, waiting step, second factor and open link of the account, and the ticket lets this browser set a new one.
- */
-export async function settlePasswordOn(client: Db, userId: string, proof: string | null | undefined): Promise<string | null> {
-  const person = (await client.query<{ encrypted: string | null; open: boolean }>(
-    `SELECT ${HOLD_LIMIT}, u.encrypted_password AS encrypted, (NOT ${SETTLED} AND (${SIGNED_UP} OR ${UNUSED})) AS open
-       FROM auth.users u WHERE u.id = $1::uuid FOR NO KEY UPDATE OF u`, [userId])).rows[0];
-  if (!person?.open || proofFits(proof, userId, person.encrypted)) return null;
+/** A sign-up whose confirmation hasn't come through here yet, also when the mail provider has already confirmed the address. */
+const OPEN = `SELECT (${SIGNED_UP} AND NOT ${SETTLED}) AS open FROM auth.users u WHERE u.id = $1`;
+export async function signupPasswordOpen(userId: string): Promise<boolean> {
+  return Boolean((await query<{ open: boolean }>(OPEN, [userId])).rows[0]?.open);
+}
+export async function signupPasswordOpenOn(client: Db, userId: string): Promise<boolean> {
+  return Boolean((await client.query<{ open: boolean }>(OPEN, [userId])).rows[0]?.open);
+}
+
+/** The stored password is gone, with every session, waiting step, second factor and open link of the account. */
+export async function closePasswordOn(client: Db, userId: string) {
   await client.query(`UPDATE auth.users SET encrypted_password = crypt($2, gen_salt('bf')), updated_at = now() WHERE id = $1 RETURNING ${HOLD_LIMIT}`,
     [userId, randomBytes(32).toString("base64url")]);
   await endSessionsOn(client, userId);
@@ -64,6 +77,18 @@ export async function settlePasswordOn(client: Db, userId: string, proof: string
   await client.query("DELETE FROM public.user_mfa WHERE user_id = $1", [userId]);
   await client.query("UPDATE public.auth_password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL", [userId]);
   await client.query("UPDATE public.signup_verifications SET used_at = now() WHERE user_id = $1 AND used_at IS NULL", [userId]);
+}
+
+/**
+ * Inside the confirmation of `email`, before it is written down. Null: the password stays. Otherwise it is closed, and the
+ * ticket lets this browser set a new one.
+ */
+export async function settlePasswordOn(client: Db, userId: string, email: string, proof: string | null | undefined): Promise<string | null> {
+  const person = (await client.query<{ encrypted: string | null; open: boolean }>(
+    `SELECT ${HOLD_LIMIT}, u.encrypted_password AS encrypted, ${ASKS} AS open
+       FROM auth.users u WHERE u.id = $1::uuid AND lower(u.email) = lower($2) FOR NO KEY UPDATE OF u`, [userId, email])).rows[0];
+  if (!person?.open || proofFits(proof, userId, person.encrypted)) return null;
+  await closePasswordOn(client, userId);
   const ticket = randomBytes(32).toString("base64url");
   await client.query("INSERT INTO public.auth_password_resets (user_id, token_hash, expires_at) VALUES ($1, $2, now() + make_interval(mins => $3))",
     [userId, createHash("sha256").update(ticket).digest("hex"), SIGNUP_PASSWORD_MINUTES]);

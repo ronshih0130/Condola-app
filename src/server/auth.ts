@@ -21,7 +21,7 @@ import { errorLogFields, FlowError, mapDbError } from "./errors";
 import { LOCKOUT_LIMIT, lockActive, nextFailure } from "./lockout";
 import { passwordAcceptable } from "./password";
 import { answerInTime, connectionLost, dropSetUpsOn, dropStepsOn, endSessionsOn, HAS_PASSWORD, HOLD_LIMIT, lockPersonOn, MAY_RESET, PERSON_MARK, SIGN_IN_LOCK_WAIT, SignInAgain, tryAgain } from "./person-lock";
-import { signupPasswordOpen } from "./signup-proof";
+import { signupPasswordOpen, signupPasswordOpenOn } from "./signup-proof";
 import { authEmailTaken } from "./portal-login";
 import { portalTenantPartyAllowedOn, roomInviteTargetSql, roomInviteTargetAllowedOn } from "./portal-tenant-gate";
 import {
@@ -1577,6 +1577,8 @@ async function acceptPortalInvite(
     [target, password],
   );
   const existing = account.rows[0];
+  // MGT-159: as at sign-in, a sign-up that nobody confirmed doesn't sign in here either.
+  if (existing?.matches && await signupPasswordOpen(existing.id)) existing.matches = false;
   // PLT-81-AC8: the mailbox is theirs, so they may know that it has an account. The typed password never replaces the old one.
   if (proof && existing && (existing.has_password || existing.id !== row.user_id)) {
     if (!(await joinCodeFits(proof, { id: row.id, orgId: row.org_id }))) return { ok: false as const, error: "code_expired" as const, kind };
@@ -1938,7 +1940,8 @@ export async function acceptTeamInvite(
       await client.query("ROLLBACK");
       return { ok: false as const, error: "failed" as const, kind: "team_member" as const };
     }
-    if (!userId) {
+    // MGT-159: as at sign-in, a sign-up that nobody confirmed doesn't sign in here either.
+    if (!userId || before?.has && await signupPasswordOpenOn(client, userId)) {
       await client.query("ROLLBACK");
       return { ok: false as const, error: "auth" as const, kind: "team_member" as const };
     }

@@ -54,7 +54,7 @@ export async function startSignupV3(_previous: string, form: FormData): Promise<
     redirect(sessionEntryPath("/signup/firm"));
   }
   keepSignupProof(await cookies(), result.proof);
-  redirect(`/signup/verify?${new URLSearchParams({ email: result.email, lane: "v3", ...(result.mail ? {error:"save"} : {}) })}`);
+  redirect(`/signup/verify?${new URLSearchParams({ email: result.email, lane: "v3", ...(result.mail ? {error:result.mail === "wait" ? "wait" : "save"} : {}) })}`);
 }
 export async function resendSignupV3(_previous: string, form: FormData): Promise<string> {
   if (!await brandV3SignupEnabled()) return "load";

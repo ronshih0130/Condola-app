@@ -1,13 +1,12 @@
 import type { Metadata } from "next";
 import { makeT } from "@/i18n";
 import { AuthBrand } from "@/components/brand";
-import { PasswordFields } from "@/components/password-field";
-import { PendingSubmit } from "@/components/pending-submit";
+import { SignupPasswordForm } from "@/components/signup-password";
 import { SignupShell } from "@/components/v3/signup/signup-shell";
 import { describeReset } from "@/server/auth";
 import { brandV2Enabled } from "@/server/brand-v2";
 import { requestPrefs } from "@/server/session";
-import { actionSetSignupPassword } from "@/server/signup-actions";
+import { shownTerms } from "@/server/shown-terms";
 import { brandV3SignupEnabled } from "@/server/signup-admission";
 import { signupTicketOf } from "@/server/signup-browser";
 import { cookies } from "next/headers";
@@ -25,20 +24,16 @@ export default async function SignupPasswordPage({ searchParams }: { searchParam
   const t = makeT((await requestPrefs()).locale);
   const ticket = signupTicketOf(await cookies());
   const ready = params.expired !== "1" && ticket !== "" && await describeReset(ticket) === "ready";
-  const error = params.error === "weak" ? t("i_pw_weak") : params.error === "mismatch" ? t("i_pw_mismatch") : "";
+  const v3 = await brandV3SignupEnabled();
   const body = ready ? (
-    <form action={actionSetSignupPassword} className="col">
-      {error ? <div className="alert bad" role="alert">{error}</div> : null}
-      <PasswordFields />
-      <PendingSubmit className="btn pri" idle={t("i_reset_save")} pending={t("i_signup_confirming")} testId="signup-password-submit" />
-    </form>
+    <SignupPasswordForm shown={await shownTerms()} error={params.error} v3={v3} />
   ) : (
     <>
       <div className="alert bad" data-testid="signup-password-expired">{t("i_reset_expired")}</div>
       <a className="btn pri block" href="/forgot">{t("i_reset_resend")}</a>
     </>
   );
-  if (await brandV3SignupEnabled()) return <SignupShell step={2} title={t("i_reset_title")}><div className="col" style={{ marginTop: 16 }}>{body}</div></SignupShell>;
+  if (v3) return <SignupShell step={2} title={t("i_reset_title")}><div className="col" style={{ marginTop: 16 }}>{body}</div></SignupShell>;
   return (
     <div className="auth-wrap">
       <AuthBrand name={t("i_brand")} v2={brandV2Enabled()} />
