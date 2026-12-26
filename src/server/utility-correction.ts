@@ -15,7 +15,7 @@ import { readTaipowerView, registeredBill, type TaipowerEffect } from "./taipowe
 import { assertStaff, type Session } from "./types";
 import { REREGISTERED_REASON } from "./utility-expense";
 import type { ReviewOrder } from "./utility-last-reading";
-import { confirmUtilityRun, prepareUtilityRun, utilityRunDetail, type UtilityRunDetail, type UtilityRunInput } from "./utility-posting";
+import { confirmUtilityRun, prepareUtilityRun, utilityRunDetail, type CorrectionTransaction, type UtilityRunDetail, type UtilityRunInput } from "./utility-posting";
 
 /** MGT-220-AC1: correct the month's registration, or register the sums of the unit's two meters in its place. */
 export type Again = "correct" | "second";
@@ -35,8 +35,9 @@ const stateOf = async (client: Client, orgId: string, runId: string) => (await o
   FROM utility_allocation_runs r WHERE r.org_id = $1 AND r.id = $2`, [orgId, runId])).state;
 
 /** The corrected month as it stands in this transaction. */
-async function shownNow(client: Client, session: Session, runId: string, bill: number | null): Promise<Shown> {
-  const detail = await utilityRunDetail(session, runId, { client });
+async function shownNow(within: CorrectionTransaction, session: Session, runId: string, bill: number | null): Promise<Shown> {
+  const { client } = within;
+  const detail = await utilityRunDetail(session, runId, within);
   if (!detail) throw new FlowError("errors.notFound");
   const { effect } = await readTaipowerView(client, session, detail.run.property_id, runId);
   const { inputs } = await one<{ inputs: Shown["inputs"] }>(client, "SELECT inputs FROM utility_allocation_runs WHERE org_id = $1 AND id = $2", [session.orgId, runId]);
@@ -54,7 +55,8 @@ const figures = ({ detail, effect }: Shown) => JSON.stringify([detail.run.total,
  */
 export async function reviewElectricity(session: Session, input: UtilityRunInput, again?: string): Promise<{ runId: string; review: string }> {
   session = await guardEffectiveSession(session, "leases.edit");
-  if (!await brandV3ReadForOrg(session.orgId)) throw new FlowError("errors.notFound");
+  const v3 = await brandV3ReadForOrg(session.orgId);
+  if (!v3) throw new FlowError("errors.notFound");
   if (!isUuid(input.unitId)) throw new FlowError("errors.notFound");
   // MGT-198-AC4c: the days are typed from the Taipower bill.
   const period = { start: input.periodStart, end: input.periodEnd };
@@ -72,10 +74,11 @@ export async function reviewElectricity(session: Session, input: UtilityRunInput
     await lockOwnerMonths(client, session.orgId); // first of all, as 確認登記電費 does
     const base = await stateOf(client, session.orgId, found.id), bill = await registeredBill(client, session.orgId, found.id);
     await client.query("SAVEPOINT utility_review");
-    await prepareUtilityRun(session, typed, { client });
-    const { detail, ...rest } = await shownNow(client, session, found.id, bill?.amountMinor ?? null);
+    const within = { client, v3 };
+    await prepareUtilityRun(session, typed, within);
+    const { detail, ...rest } = await shownNow(within, session, found.id, bill?.amountMinor ?? null);
     try {
-      await confirmUtilityRun(session, found.id, { client });
+      await confirmUtilityRun(session, found.id, within);
     } catch (error) {
       // Somebody corrected the month while this 試算 waited for its turn: it was typed over the registration before that.
       const { code, message } = error as { code?: string; message?: string };
@@ -101,7 +104,8 @@ const reviewRow = (client: Client, orgId: string, runId: string, id: string) => 
 /** 確認登記電費 for the 試算 `id`. For a registered month: the correction and its confirmation, both or neither. */
 export async function confirmElectricityReview(session: Session, runId: string, id: string) {
   session = await guardEffectiveSession(session, "leases.edit");
-  if (!isUuid(runId) || !isUuid(id) || !await brandV3ReadForOrg(session.orgId)) throw new FlowError("errors.notFound");
+  const v3 = isUuid(runId) && isUuid(id) && await brandV3ReadForOrg(session.orgId);
+  if (!v3) throw new FlowError("errors.notFound");
   const corrected = await tx(session.userId, client => withEffectiveAuthority(client, session, "leases.edit", async () => {
     await lockOwnerMonths(client, session.orgId);
     const row = await reviewRow(client, session.orgId, runId, id);
@@ -112,10 +116,11 @@ export async function confirmElectricityReview(session: Session, runId: string, 
     }
     if (row.base !== await stateOf(client, session.orgId, runId)) throw new FlowError("errors.utilityStale");
     const bill = await registeredBill(client, session.orgId, runId);
-    await prepareUtilityRun(session, row.typed, { client, review: id, shown: { seen: row.shown.inputs.order?.seen ?? {}, sums: row.shown.inputs.order?.sums } });
+    const within = { client, v3 };
+    await prepareUtilityRun(session, row.typed, { ...within, review: id, shown: { seen: row.shown.inputs.order?.seen ?? {}, sums: row.shown.inputs.order?.sums } });
     // A tenant who moved in or out, another payer, another month of the owner's report: not what was shown.
-    if (figures(await shownNow(client, session, runId, bill?.amountMinor ?? null)) !== figures(row.shown)) throw new FlowError("errors.utilityStale");
-    const { changed } = await confirmUtilityRun(session, runId, { client });
+    if (figures(await shownNow(within, session, runId, bill?.amountMinor ?? null)) !== figures(row.shown)) throw new FlowError("errors.utilityStale");
+    const { changed } = await confirmUtilityRun(session, runId, within);
     await asService(client, () => client.query("DELETE FROM app.utility_reviews WHERE org_id = $1 AND run_id = $2", [session.orgId, runId]));
     return { runId, changed };
   }), requireOrgScope(session));
