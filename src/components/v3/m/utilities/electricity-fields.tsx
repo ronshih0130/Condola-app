@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState, type ReactNode } from "react";
+import React, { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { AgainCopy } from "../../../../i18n/lanes/brand-v3-electricity-again";
 import { PrevReading, type LastFigure } from "./prev-reading";
 
@@ -9,7 +9,7 @@ export type AgainAnswer = "correct" | "second";
 export type SplitKind = "whole" | "rooms" | "even";
 /** bill, total and per space prev:<id> and curr:<id>. */
 export type FieldValues = Record<string, string>;
-type Space = { id: string; name: string; label: string; /** Used when a registration has no readings. */ kwh: string; last: LastFigure | null };
+export type Space = { id: string; name: string; label: string; /** Used when a registration has no readings. */ kwh: string; last: LastFigure | null };
 type Props = {
   copy: AgainCopy; labels: { bill: string; total: string; rooms: string; evenHelp: string; prev: string; curr: string };
   kind: SplitKind; spaces: Space[];
@@ -22,10 +22,17 @@ type Props = {
   /** What the registration has, or the figures to continue from. */ values: FieldValues; /** What was typed before. */ typed: FieldValues;
   /** The reading that was left empty when the form was refused, and what the page asks for there. */ empty?: string | null; asks?: { prev: string; curr: string };
   children?: ReactNode; /** Between the question and the fields. */ head: ReactNode;
+  /** 4.0 only: draws the same fields from what this component knows. Without it the markup below stands. */ look?: (parts: FieldParts) => ReactNode;
+};
+/** What the fields know and do, for another look. The refs belong to the parts that take the focus after a refusal. */
+export type FieldParts = {
+  again: AgainAnswer | null; choose: (answer: AgainAnswer) => void; missing: boolean; miss: () => void; twoMeters: boolean;
+  /** 「…登記的是兩個電表的合計」 has to be said. */ remind: boolean; single: () => void; /** The value of the hidden `kwh`. */ kwh: (space: Space) => string;
+  value: (field: string) => string; type: (field: string) => (value: string) => void; asked: RefObject<HTMLDivElement | null>; dates: RefObject<HTMLDivElement | null>;
 };
 
 /** The fields of 電費登記 in 3.0. MGT-220: for a registered month, first whether this corrects it or adds the unit's other meter. */
-export function ElectricityFields({ copy, labels, kind, spaces, registered, sums, values, head, children, support, empty = null, asks, days = null, ...start }: Props) {
+export function ElectricityFields({ copy, labels, kind, spaces, registered, sums, values, head, children, support, empty = null, asks, days = null, look, ...start }: Props) {
   const [again, setAgain] = useState(start.again), [one, setOne] = useState(start.one), [missing, setMissing] = useState(start.refused);
   const alert = useRef<HTMLParagraphElement>(null), asked = useRef<HTMLDivElement>(null), dates = useRef<HTMLDivElement>(null), wrongDays = !!days?.wrong;
   // The page starts at its top after a refusal; the field can be far below.
@@ -43,21 +50,24 @@ export function ElectricityFields({ copy, labels, kind, spaces, registered, sums
     ? <p role="alert" className="v3-taipower-missing" data-testid="utility-empty">{asks[which]}</p> : null;
   const type = (field: string) => (value: string) => setTyped(all => ({ ...all, [again ?? ""]: { ...all[again ?? ""], [field]: value } }));
   const remind = sums !== null && !one && again !== "second" && !(registered && !again);
+  const single = () => {
+    setOne(true);
+    if (kind === "whole") setTyped(all => Object.fromEntries(Object.entries(all).map(([answer, fields]) => [answer, Object.fromEntries(Object.entries(fields).filter(([field]) => !field.startsWith("prev:")))])));
+  };
   const reminder = remind ? <div className="v3-electricity-sums" data-testid="electricity-sums">
     <p>{sums}</p>
-    <button type="button" className="btn txt" data-testid="electricity-one-meter" onClick={() => {
-      setOne(true);
-      if (kind === "whole") setTyped(all => Object.fromEntries(Object.entries(all).map(([answer, fields]) => [answer, Object.fromEntries(Object.entries(fields).filter(([field]) => !field.startsWith("prev:")))])));
-    }}>{copy.one}</button>
+    <button type="button" className="btn txt" data-testid="electricity-one-meter" onClick={single}>{copy.one}</button>
   </div> : null;
-  const twoMeters = again === "second" || (sums !== null && !one);
+  const twoMeters = again === "second" || (sums !== null && !one), kwh = (space: Space) => kind === "whole" && (again === "second" || one) ? "" : space.kwh;
+  const choose = (answer: AgainAnswer) => { setMissing(false); setAgain(answer); };
+  if (look) return look({ again, choose, missing, miss: () => setMissing(true), twoMeters, remind, single, kwh, value, type, asked, dates });
   return <>
     {registered !== null && <p data-testid="electricity-registered"><b>{registered}</b></p>}
     {registered !== null && <fieldset className="v3-taipower-choice" data-testid="electricity-again" aria-describedby={missing ? "electricity-again-missing" : undefined}>
       <legend>{copy.question}</legend>
       {(["correct", "second"] as const).map(answer => <label key={answer}>
         <input type="radio" name="again" value={answer} required checked={again === answer}
-          onInvalid={event => { event.preventDefault(); setMissing(true); alert.current?.scrollIntoView({ block: "center" }); }} onChange={() => { setMissing(false); setAgain(answer); }} />
+          onInvalid={event => { event.preventDefault(); setMissing(true); alert.current?.scrollIntoView({ block: "center" }); }} onChange={() => choose(answer)} />
         <span><b>{copy[answer]}</b></span>
       </label>)}
       <p className="muted">{copy.replaces}</p>
@@ -90,7 +100,7 @@ export function ElectricityFields({ copy, labels, kind, spaces, registered, sums
       {spaces.map(space => <div className="fg" key={space.id} ref={empty?.endsWith(`:${space.id}`) ? asked : undefined}>
         <label className="f">{space.label}</label>
         <input type="hidden" name="spaceId" value={space.id} />
-        <input type="hidden" name="kwh" value={kind === "whole" && (again === "second" || one) ? "" : space.kwh} />
+        <input type="hidden" name="kwh" value={kwh(space)} />
         <div className="grid2">
           {/* The whole unit's last registered figure says nothing about sums, nor the last sum about one meter. A room's is its own. */}
           <PrevReading testId={`kwh-prev-${space.name}`} label={`${space.name} ${labels.prev}`} placeholder={labels.prev} value={value(`prev:${space.id}`)} onChange={type(`prev:${space.id}`)}
