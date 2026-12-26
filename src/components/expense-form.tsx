@@ -1,27 +1,19 @@
 "use client";
 
-import { useState } from "react";
+import { startTransition, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useT } from "./locale";
 import { PaymentMonthNote } from "./v3/m/money/payment-month-note";
 import type { Locale } from "../i18n";
+import { parseAmountCents } from "../server/expense-amount";
+import { expenseFigures } from "../server/expense-seen-rules";
+import { sameBillCopy } from "../i18n/lanes/brand-v3-same-bill";
 import { OnceSubmit } from "./once-submit";
 
 type Option = { id: string; name: string };
 type UnitOption = { id: string; propertyId: string; label: string };
 type CategoryOption = { value: string; label: string };
 
-export function ExpenseForm({
-  action,
-  properties,
-  units,
-  vendors,
-  categories,
-  defaults,
-  lockFinancial,
-  submitLabel,
-  locale,
-  monthNote = "always",
-}: {
+export type ExpenseFormProps = {
   action: (formData: FormData) => void | Promise<void>;
   properties: Option[];
   units: UnitOption[];
@@ -38,19 +30,70 @@ export function ExpenseForm({
     note: string;
   };
   lockFinancial: boolean;
+  /** 4.0 only: 備註 has several lines. */
+  longNote?: boolean;
   submitLabel: string;
   locale: Locale;
   /** "changed": a saved expense keeps its month until its date or property changes. "off": it isn't placed by its date, or the owner doesn't pay it. */
   monthNote?: "always" | "changed" | "off";
-}) {
-  const t = useT();
+  /** MGT-198-AC7: `ask` says what to read before this is saved, or null. `leave` is the way out beside it. */
+  check?: { ask: (formData: FormData) => Promise<string | null>; leave: ReactNode };
+};
+
+/** An edited expense: what the page showed. Saving refuses when somebody else has changed it since. */
+export const shownFigures = ({ id, amount, incurredOn, ...rest }: ExpenseFormProps["defaults"]) => id ? expenseFigures({ ...rest, amount: parseAmountCents(amount), day: incurredOn }) : null;
+
+/** What both designs of the form share: the fields that depend on each other, and the question before saving. */
+export function useExpenseForm({ units, defaults, lockFinancial, monthNote = "always", check }: ExpenseFormProps) {
   const [propertyId, setPropertyId] = useState(defaults.propertyId);
   const [unitId, setUnitId] = useState(defaults.unitId);
   const [incurredOn, setIncurredOn] = useState(defaults.incurredOn);
   const visibleUnits = units.filter((unit) => unit.propertyId === propertyId);
+  const [warning, setWarning] = useState<string | null>(null);
+  const checked = useRef(false), checking = useRef(false), touched = useRef(false), said = useRef<HTMLParagraphElement>(null);
+  // 「新增支出」 is hidden then, so the focus goes to what to read.
+  useEffect(() => { if (warning) said.current?.focus(); }, [warning]);
+  const submit = check && ((event: FormEvent<HTMLFormElement>) => {
+    if (checked.current) { checked.current = false; return; }
+    event.preventDefault();
+    if (checking.current) return;
+    checking.current = true;
+    touched.current = false;
+    const form = event.currentTarget, sent = new FormData(form);
+    startTransition(async () => {
+      // A warning only: without an answer it is saved as before.
+      const text = await check.ask(sent).catch(() => null);
+      // A browser ignores a second submit while the first one's event still runs.
+      await new Promise((done) => setTimeout(done));
+      checking.current = false;
+      // Something was changed meanwhile: the answer is about the old values, so it is asked again.
+      if (touched.current) { form.requestSubmit(); return; }
+      if (text) { setWarning(text); return; }
+      checked.current = true;
+      form.requestSubmit();
+    });
+  });
+  return {
+    propertyId, unitId: visibleUnits.some((unit) => unit.id === unitId) ? unitId : "", setUnitId, incurredOn, setIncurredOn, visibleUnits, warning, said, submit,
+    chooseProperty(next: string) {
+      setPropertyId(next);
+      if (!units.some((unit) => unit.propertyId === next && unit.id === unitId)) setUnitId("");
+    },
+    changed: check && (() => { checked.current = false; touched.current = true; setWarning(null); }),
+    keep(form: HTMLFormElement | null) { checked.current = true; form?.requestSubmit(); },
+    showMonth: !(lockFinancial || monthNote === "off" || (monthNote === "changed" && propertyId === defaults.propertyId && incurredOn === defaults.incurredOn)),
+  };
+}
+
+/** With other figures it is another form, so it never mixes what was typed on the old ones with the new ones. */
+export function ExpenseForm(props: ExpenseFormProps) { return <Fields key={shownFigures(props.defaults)} {...props} />; }
+function Fields(props: ExpenseFormProps) {
+  const { action, properties, vendors, categories, defaults, lockFinancial, submitLabel, locale, check } = props;
+  const t = useT();
+  const { propertyId, unitId, setUnitId, incurredOn, setIncurredOn, visibleUnits, warning, said, submit, chooseProperty, changed, keep, showMonth } = useExpenseForm(props);
   return (
-    <form className="card pad" action={action} data-testid="expense-form" style={{ maxWidth: 640 }}>
-      {defaults.id ? <input type="hidden" name="expenseId" value={defaults.id} /> : null}
+    <form className="card pad" action={action} onSubmit={submit} onChange={changed} data-testid="expense-form" style={{ maxWidth: 640 }}>
+      {defaults.id ? <><input type="hidden" name="expenseId" value={defaults.id} /><input type="hidden" name="seen" value={shownFigures(defaults)!} /></> : null}
       <div className="fg">
         <label className="f">{t("i_col_property")}</label>
         {lockFinancial ? <input type="hidden" name="propertyId" value={propertyId} /> : null}
@@ -61,11 +104,7 @@ export function ExpenseForm({
           value={propertyId}
           disabled={lockFinancial}
           required
-          onChange={(event) => {
-            const next = event.target.value;
-            setPropertyId(next);
-            if (!units.some((unit) => unit.propertyId === next && unit.id === unitId)) setUnitId("");
-          }}
+          onChange={(event) => chooseProperty(event.target.value)}
         >
           <option value="">{t("i_choose")}</option>
           {properties.map((property) => (
@@ -81,7 +120,7 @@ export function ExpenseForm({
           className="inp"
           name="unitId"
           data-testid="expense-unit"
-          value={visibleUnits.some((unit) => unit.id === unitId) ? unitId : ""}
+          value={unitId}
           onChange={(event) => setUnitId(event.target.value)}
         >
           <option value="">{t("i_expense_none")}</option>
@@ -129,7 +168,7 @@ export function ExpenseForm({
           required
           disabled={lockFinancial}
         />
-        {lockFinancial || monthNote === "off" || (monthNote === "changed" && propertyId === defaults.propertyId && incurredOn === defaults.incurredOn) ? null : <PaymentMonthNote locale={locale} of={{ propertyId }} day={incurredOn} />}
+        {showMonth ? <PaymentMonthNote locale={locale} of={{ propertyId }} day={incurredOn} /> : null}
       </div>
       <div className="fg">
         <label className="f">{t("i_expense_vendor")}</label>
@@ -148,9 +187,17 @@ export function ExpenseForm({
       </div>
       <div className="fg">
         <label className="f">{t("i_note")}</label>
-        <input className="inp" name="note" data-testid="expense-note" defaultValue={defaults.note} />
+        {props.longNote ? <textarea className="inp" rows={3} name="note" data-testid="expense-note" defaultValue={defaults.note} />
+          : <input className="inp" name="note" data-testid="expense-note" defaultValue={defaults.note} />}
       </div>
-      <OnceSubmit className="btn pri" testId="expense-save" label={submitLabel} />
+      {check && warning ? <div data-testid="same-bill">
+        <p className="alert warn" role="alert" ref={said} tabIndex={-1}>{warning}</p>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
+          {check.leave}
+          <button className="btn" type="button" data-testid="same-bill-keep" onClick={(event) => keep(event.currentTarget.form)}>{sameBillCopy(locale).keep}</button>
+        </div>
+      </div> : null}
+      <div hidden={!!warning}><OnceSubmit className="btn pri" testId="expense-save" label={submitLabel} /></div>
     </form>
   );
 }

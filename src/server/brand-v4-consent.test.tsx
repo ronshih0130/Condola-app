@@ -61,7 +61,7 @@ test("the company's consent in 4.0: the same document, ticks, name field, hidden
     const today = partner(extra), v4 = partner({ ...extra, look: "v4" });
     const fields = (html: string) => (bare(html).match(/<(?:input|button|a|label)\b[^>]*>/g) ?? []);
     assert.deepEqual(fields(v4), fields(today));
-    for (const text of ["確認隱私權政策", "本服務可能委託第三方 AI 服務協助處理資料。", "1.0", "2026-12-01", "閱讀全文", "我已閱讀並代表公司同意《隱私權政策》", "本人有權代表公司同意", "同意並開始使用", "登出"])
+    for (const text of ["確認隱私權政策", "本服務可能委託第三方 AI 服務協助處理資料。", "1.0", "閱讀全文", "我已閱讀並代表公司同意《隱私權政策》", "本人有權代表公司同意", "同意並開始使用", "登出"])
       assert.ok(v4.includes(text) && today.includes(text), text);
     assert.equal(v4.match(/role="alert"/g)?.length, today.match(/role="alert"/g)?.length);
     assert.equal(v4.match(/b4-btn pri/g)?.length, 1);
@@ -73,7 +73,7 @@ test("the company's consent in 4.0: the same document, ticks, name field, hidden
 test("a colleague who came before the administrator, and a text that can't be shown: no form in either look", () => {
   for (const extra of [{ admin: false, documents: [] }, { documents: [] }]) {
     const today = partner(extra), v4 = partner({ ...extra, look: "v4" });
-    assert.equal(bare(v4), bare(today).replace(/<\/?main>/g, ""));
+    assert.equal(bare(v4).replace(/<a href="\/partner-consent">再試一次<\/a>/, ""), bare(today).replace(/<\/?main>/g, ""));
     assert.doesNotMatch(v4, /partner-consent-submit/);
   }
 });

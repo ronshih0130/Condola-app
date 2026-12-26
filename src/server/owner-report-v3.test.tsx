@@ -57,6 +57,9 @@ function compile<T = Record<string, React.ComponentType<Record<string, unknown>>
   new Function("require", "exports", js)((name: string) => {
     if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
+    // These pages are read here as they are without Brand 4.0; its own test draws the 4.0 ones.
+    if (/^@\/components\/v4\/(staff-reports|staff-reports-empty|report-preview)$/.test(name)) return {};
+    if (name === "@/server/brand-v4") return { pageBrandV4: async () => false };
     if (name === "react" || name === "react/jsx-runtime") return requireHere(name);
     throw new Error(`Unmocked ${name}`);
   }, exports);
@@ -852,7 +855,8 @@ let marks: import("./statement-corrections").ReportMarks = { settle: [], open: {
 const nothingLeft: leftRules.MonthLeft = [{ statementId: row.id, ownerId: "o", currency: "TWD", left: "0" }];
 let monthLeft: leftRules.MonthLeft | "unreadable" = nothingLeft, reportLeft: leftRules.StoredReport | null | "unreadable" = null;
 const leftMocks = { "@/i18n/lanes/brand-v3-left-over": leftWords, "@/components/v3/m/left-over-note": leftNoteView, "@/server/report-left-over-rules": leftRules,
-  "@/server/report-left-over": { readMonthLeft: async () => monthLeft, readReportLeft: async () => reportLeft } };
+  "@/server/report-left-over": { readMonthLeft: async () => monthLeft, readReportLeft: async () => reportLeft },
+  "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/staff-report": {} }; // 4.0 has its own test
 const listMocks = {
   ...leftMocks, "@/server/perms": { can: () => true },
   "@/i18n/lanes/brand-v3-taipower": taipowerWords, "@/i18n/lanes/brand-v3-expense-correct-staff": correctStaff,
@@ -1159,9 +1163,9 @@ test("owner report, the staff's list: later payments, a deposit, credits and unk
   const credited = [...both, chargeLine("l3", "credit", "-100000", null, "沖銷電費 11 月")];
   assert.deepEqual(list([paidFor("a", "full", 3700000, 0, credited, {})]).map(([, received]) => received), [3600000, 100000]);
   assert.deepEqual(list([paidFor("a", "full", 3800000, 0, credited, {})]), [["南京套房 201・1 月租金", 3600000, null], ["南京套房 201・12 月電費", 300000, null], ["南京套房 201・沖銷電費 11 月", -100000, null]]);
-  // Electricity without its own dates has no month: the bill's month is another one. Two months of use are both named.
+  // Electricity without its own dates has no month: the bill's month is another one. Spec-Change: MGT-198-AC4c — a period that isn't one calendar month is named by its days, not by its months.
   assert.deepEqual(list([paidFor("a", "full", 300000, 0, [chargeLine("l", "utility", "300000", null)], {})]), [["南京套房 201・電費", 300000, null]]);
-  assert.deepEqual(list([paidFor("a", "full", 300000, 0, [chargeLine("l", "utility", "300000", "[2026-10-05,2026-12-05)")], {})]), [["南京套房 201・10–12 月電費", 300000, null]]);
+  assert.deepEqual(list([paidFor("a", "full", 300000, 0, [chargeLine("l", "utility", "300000", "[2026-10-05,2026-12-05)")], {})]), [["南京套房 201・2026/10/5 至 12/4 電費", 300000, null]]);
   assert.deepEqual(list([paidFor("a", "gone", 300000, 0, [chargeLine("l", "rent", "300000", january)], {})], null), [["1 月租金", 300000, null]]);
 });
 
@@ -1287,6 +1291,13 @@ test("MGT-213-AC1: an older report's sum has the names of the headings; without 
   assert.ok(pdf(true)[0].includes("租金") && pdf(true)[0].includes("代墊"));
   assert.ok(pdf(false)[0].includes("已繳租金") && pdf(false)[0].includes("支出"));
   assert.deepEqual(pdf(false).slice(1), [[t("pdf_lines"), "更換水龍頭", "租金百分比 10%", "測試物件"]]);
+});
+
+test("a note of several lines keeps its words apart in the owner's PDF", () => {
+  const older = { ...row, opening: "0", rent: "0", other: "0", fee: "0", expenses: "200000", payouts: "0", closing: "-200000", calculationPolicy: null };
+  const labels = buildStatementPdf({ ...older, headings: true, orgId: "org", ownerName: "Owner", audience: "owner", periodStart: row.period_start, periodEnd: row.period_end, addresses: [],
+    lines: [{ lineType: "expense", description: "冷氣\r\n兩台", amount: "200000", date: "2026-10-20" }] }, "zh-TW", "gregorian", i18n.makeT("zh-TW")).blocks.flatMap(block => block.kind === "rows" ? block.rows.map(item => item.label) : []);
+  assert.ok(labels.some(label => label.startsWith("冷氣 兩台")), JSON.stringify(labels));
 });
 
 test("MGT-218-AC3: of a split cost the owner reads that it is their part, on the page and in the PDF, in their language; every other line keeps its words", () => {

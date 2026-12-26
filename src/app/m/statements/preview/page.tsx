@@ -24,6 +24,8 @@ import { LeftOverNote } from "@/components/v3/m/left-over-note";
 import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
 import { openRentText } from "@/i18n/lanes/brand-v3-settled-staff";
 import { displaySampleName } from "@/server/sandbox-data";
+import { ReportPreviewFailedV4, ReportPreviewV4 } from "@/components/v4/report-preview";
+import { pageBrandV4 } from "@/server/brand-v4";
 
 export const dynamic = "force-dynamic";
 
@@ -56,25 +58,29 @@ export default async function StatementPreviewPage({
   const month = params.month && /^\d{4}-\d{2}$/.test(params.month) ? params.month : "";
   const owner = params.owner ?? "";
   if (!month || !/^[0-9a-f-]{36}$/i.test(owner)) redirect("/m/statements");
-  const failure = <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
+  const v4 = async () => await brandV3EnabledForOrg(session.orgId) && await pageBrandV4(session.orgId);
+  const failure = async () => await v4() ? <ReportPreviewFailedV4 session={session} href={`/m/statements/preview?owner=${encodeURIComponent(owner)}&month=${month}`} /> : <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
   const roster = await statementRoster(session, month).catch(() => null);
-  if (!roster) return failure;
+  if (!roster) return failure();
   const matches = roster.filter(item => item.owner_id === owner && item.period_start.slice(0, 7) === month);
   // An issued row for a different currency must not steal the pending preview.
   // The calculator still enforces a single eligible property currency.
   const row = matches.find(item => !item.id) ?? matches[0];
   if (!row) redirect("/m/statements");
   if (row.id) redirect(`/m/statements/${row.id}`);
-  if (row.unavailable) return failure;
+  if (row.unavailable) return failure();
   // MGT-182-AC6: what has to be done before this report, in the place of 「產生報表」. The server refuses too.
-  const earlier = can(session, "stmt.generate") ? await previewEarlierReport(session, owner, month) : null;
+  // In 4.0 whoever may see the preview is told: its sum lacks that month.
+  const earlier = can(session, "stmt.generate") || await v4() ? await previewEarlierReport(session, owner, month) : null;
   const preview = await statementPreview(session, owner, month).catch(() => undefined);
-  if (preview === undefined && !earlier?.unreadable) return failure;
+  if (preview === undefined && !earlier?.unreadable) return failure();
   const v3 = await brandV3EnabledForOrg(session.orgId);
   const copy = billingPreviewCopy(session.locale);
   // MGT-197-AC5: without a fee setting the refusal stands where 「產生報表」 would be. The server refuses too.
   const fee = ownerFeeCopy(session.locale), unset = v3 && (preview ? !preview.rule : !row.fee_rule);
   const left = v3 && preview?.left ? leftNote(preview.left.lines, preview.currency, month, session.locale, preview.left.rent) : null;
+  if (v3 && await v4()) return <ReportPreviewV4 session={session} row={row} month={month} today={taipeiToday()} preview={preview ?? null} left={left} earlier={earlier} unset={unset} changed={params.changed === "1"}
+    generate={<PreviewGenerateForm ownerId={row.owner_id} month={month} label={t("s_705a524")} fingerprint={preview?.fingerprint} />} />;
   const close = monthCloseCopy(session.locale), earlierMonth = earlier && { owner: row.owner_name, month: monthLabel(earlier.month, taipeiToday(), session.locale) };
   return (
     <>

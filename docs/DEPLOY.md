@@ -25,10 +25,14 @@ Plain vars:
 | `LINE_LOGIN_ENABLED` | `false` |
 | `STAGING_AUTODEPLOY` | `false` |
 | `MAIL_PROVIDER` | `cloudflare` |
+| `ESIGN_ENABLED` | `true` (each company also needs `esign`) |
+| `ESIGN_V3_MAIL_ENABLED` | `true` (Email codes and notices for online signing) |
+| `PAPER_CONTRACT_V3_ENABLED` | `true` (each company also needs `paper_contract_v3`) |
+| `MOVE_OUT_NOTICE_ENABLED` | `true` (each company also needs `move_out_notice`) |
 
 `CONDOLA_ENV=production` refuses to start if `DEMO_MODE` or `LINE_LOGIN_ENABLED` is `true`. `workers.dev` is off.
 
-Required secret names. Each `ID_DOC_*` value is exactly 32 bytes (64 hex characters, or standard base64 that decodes to 32 bytes). `openssl rand -hex 32` prints one. Do not reuse one key for all three.
+Required secret names. Each `ID_DOC_*` value is exactly 32 bytes (64 hex characters, or standard base64 that decodes to 32 bytes). `openssl rand -hex 32` prints one. Do not reuse one key for all three. `ESIGN_EMAIL_SECRET` is a key of its own, too.
 
 - `DATABASE_URL` — production transaction pooler, port **6543**, Tokyo
 - `SUPABASE_URL`
@@ -38,6 +42,7 @@ Required secret names. Each `ID_DOC_*` value is exactly 32 bytes (64 hex charact
 - `ID_DOC_HMAC_KEY` — raw HMAC-SHA256 key for the ID number
 - `ID_DOC_SIGNING_SECRET` — raw HMAC-SHA256 key for photo tokens
 - `CRON_SECRET` — shared secret for the Worker crons. `0 1 * * *` (09:00 Asia/Taipei) sends it as `x-cron-secret` to `/api/cron/reminders`. `7,22,37,52 * * * *` sends the same header to `/api/cron/line-now`, which writes down the ends of the LINE messages that are sent right after a save and, with every switch on, asks LINE again. `0 19 * * *` (03:00 Asia/Taipei) sends the same header to `/api/cron/purge-id-documents`. Cron Triggers are on the Workers Free plan.
+- `ESIGN_EMAIL_SECRET` — at least 32 bytes. Makes the six-digit codes for online signing and for joining with an invitation. Save it before the first deploy that has it on its list: Wrangler refuses the deploy while a required name is missing. A new value ends the codes that are still open
 
 Optional, not required to boot, and not one of the required secrets above:
 
@@ -59,6 +64,7 @@ npx wrangler@4.151.2 secret put ID_DOC_ENCRYPTION_KEY --env production
 npx wrangler@4.151.2 secret put ID_DOC_HMAC_KEY --env production
 npx wrangler@4.151.2 secret put ID_DOC_SIGNING_SECRET --env production
 npx wrangler@4.151.2 secret put CRON_SECRET --env production
+npx wrangler@4.151.2 secret put ESIGN_EMAIL_SECRET --env production
 ```
 
 Build, then check the bundle, then deploy. `--env production` is required. Without it, Wrangler publishes the top-level name `condola`.
@@ -69,7 +75,7 @@ npx wrangler@4.151.2 deploy --env production --dry-run
 npx wrangler@4.151.2 deploy --env production
 ```
 
-Export `CLOUDFLARE_API_TOKEN` for the deploy. Export `CLOUDFLARE_ACCOUNT_ID` only when the token can see more than one account. Do not export `DATABASE_URL`, the Supabase keys, the `ID_DOC_*` keys, or `CRON_SECRET` in that shell. The Worker reads them from the secrets above. Cron `0 1 * * *` sends reminders at 09:00 Asia/Taipei. Cron `0 19 * * *` purges ID photos at 03:00 Asia/Taipei as `service_role`.
+Export `CLOUDFLARE_API_TOKEN` for the deploy. Export `CLOUDFLARE_ACCOUNT_ID` only when the token can see more than one account. Do not export `DATABASE_URL`, the Supabase keys, the `ID_DOC_*` keys, `CRON_SECRET`, or `ESIGN_EMAIL_SECRET` in that shell. The Worker reads them from the secrets above. Cron `0 1 * * *` sends reminders at 09:00 Asia/Taipei. Cron `0 19 * * *` purges ID photos at 03:00 Asia/Taipei as `service_role`.
 
 `wrangler versions upload` and `versions deploy` leave the Worker's cron times as they are. When a release changes them in `wrangler.jsonc`, `scripts/wr-prod.sh triggers deploy` (under `secrets-run-prod.sh`, from the release's own checkout, no options) sets them after the 100% rollout. It stops if anything but the times would change, and reads them back.
 

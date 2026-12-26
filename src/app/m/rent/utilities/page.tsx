@@ -12,7 +12,7 @@ import { brandV2EnabledForOrg } from "@/server/brand-v2";
 import { brandV3ReadForOrg } from "@/server/brand-v3";
 import { PendingSubmit, UtilityConfirmForm } from "@/components/utility-confirm";
 import { UtilityUnitSelect } from "@/components/utility-unit-select";
-import { electricityMonthLabel, signedMoney } from "@/server/format";
+import { signedMoney } from "@/server/format";
 import { monthDay } from "@/server/utility-post";
 import { monthBounds, taipeiToday, toMinor } from "@/server/money";
 import { can } from "@/server/perms";
@@ -30,9 +30,12 @@ import { actionRecordTaipowerBill } from "@/server/taipower-action";
 import { ElectricityFields, type FieldValues, type SplitKind } from "@/components/v3/m/utilities/electricity-fields";
 import { againCopy } from "@/i18n/lanes/brand-v3-electricity-again";
 import { ReadingOverlap, ReadingRefusal, readingRefusal } from "@/components/v3/m/utilities/reading-refusal";
-import { fill, readingCopy, readingMonth } from "@/i18n/lanes/brand-v3-reading";
+import { fill, readingCopy, readingMonth, roomPricesNote } from "@/i18n/lanes/brand-v3-reading";
 import { readingView } from "@/server/utility-last-reading";
-import { electricityReview, registeredMonth, typedMonth } from "@/server/utility-correction";
+import { electricityReview, openElectricity, typedElectricity } from "@/server/utility-correction";
+import { takenDays } from "@/server/utility-taken-days";
+import { billDaysCopy, longBillText, takenBillText, takenDaysText } from "@/i18n/lanes/brand-v3-bill-days";
+import { electricityPeriodLabel, isDay, periodKey } from "@/lib/bill-period";
 
 export const dynamic = "force-dynamic";
 export const fetchCache = "force-no-store";
@@ -77,7 +80,7 @@ function readingValue(value: number | null | undefined) {
 export default async function UtilityPostingPage({
   searchParams,
 }: {
-  searchParams: Promise<{ unit?: string; run?: string; error?: string; saved?: string; page?: string; month?: string; bill?: string; kwh?: string; runPage?: string; historyUnit?: string; rate?: string; typed?: string | string[]; review?: string; again?: string; meters?: string; held?: string }>;
+  searchParams: Promise<{ unit?: string; run?: string; error?: string; saved?: string; page?: string; month?: string; bill?: string; kwh?: string; runPage?: string; historyUnit?: string; rate?: string; typed?: string | string[]; review?: string; again?: string; meters?: string; from?: string; to?: string; billFrom?: string; billTo?: string; billAmount?: string; held?: string }>;
 }) {
   await requireCurrentConsent(undefined, "page");
   await connection();
@@ -122,11 +125,13 @@ export default async function UtilityPostingPage({
   }
   const selected = (resultUnit ? units.get(resultUnit.unit_id) : undefined) ?? (params.unit ? units.get(params.unit) : undefined) ?? (asked ? undefined : [...units.values()][0]);
   // MGT-220: a month that is registered shows its registration, however the page was opened.
-  const registeredId = v3 && !opened && selected ? await registeredMonth(session, selected.id, month) : null;
-  const registration = opened ?? (registeredId ? await utilityRunDetail(session, registeredId) : null);
+  // MGT-198-AC4c: days that were refused stay in the form they were typed in, whatever is registered in that month.
+  const refusedDays = v3 && params.error && !params.run && params.unit === selected?.id && params.from !== undefined && params.to !== undefined ? { start: params.from, end: params.to } : undefined;
+  const open = v3 && !opened && selected ? await openElectricity(session, selected.id, month, refusedDays) : null;
+  const registration = opened ?? (open?.id ? await utilityRunDetail(session, open.id) : null);
   // A month with only a 試算, chosen again: its form opens with what was typed for it. A blank one could be registered without the bill. The
   // result isn't shown: it stands as it was at that 試算. After a refusal, what was typed last stands in the form instead.
-  const kept = v3 && canPost && selected && !registration && !params.error ? await typedMonth(session, selected.id, month) : null;
+  const kept = v3 && canPost && selected && !registration && !params.error && open ? await typedElectricity(session, selected.id, open.period) : null;
   const savedRun = params.saved === "posted" && registration?.run.status === "posted" ? registration.run.id : null;
   const goesTo = savedRun ? await registeredElectricityGoesTo(session, savedRun) : null;
   const correctionDetail = registration && (registration.run.status === "posted" || registration.run.status === "pending_repost") ? registration : null;
@@ -143,12 +148,12 @@ export default async function UtilityPostingPage({
   const statusLabel = utilityStatusLabel(t, review ? undefined : registration?.run.status);
   const formPeriod = registration
     ? { start: registration.run.period_start, end: registration.run.period_end }
-    : period;
+    : kept?.period ?? open?.period ?? period;
   // 3.0 only, as above: the figures to continue from, what was typed, and the way on after a refusal.
   // What was typed goes back only into the form it was typed in: the same unit and month.
   // And only after a refusal: a link on its own puts nothing into the form.
-  const typedHere = !!params.error && (!v3 || (params.unit === selected?.id && params.month === formPeriod.start.slice(0, 7)));
-  const reading = selected ? await readingView(session, { unitId: selected.id, spaceIds: formSpaces.map((space) => space.space_id), month: formPeriod.start.slice(0, 7), error: params.error, reviewed: review?.inputs, ...(typedHere ? { typed: params.typed, rate: params.rate } : {}) }) : null;
+  const typedHere = !!params.error && (!v3 || (params.unit === selected?.id && (refusedDays ? !correctionDetail || params.error === "errors.utilityAgain" : params.month === formPeriod.start.slice(0, 7))));
+  const reading = selected ? await readingView(session, { unitId: selected.id, spaceIds: formSpaces.map((space) => space.space_id), month: registration || (isDay(formPeriod.start) && isDay(formPeriod.end) && formPeriod.end >= formPeriod.start) ? periodKey(formPeriod) : month, error: params.error, reviewed: review?.inputs, ...(typedHere ? { typed: params.typed, rate: params.rate } : {}) }) : null;
   // 3.0: the empty field is named. 「請輸入金額」 names no field of this form. A row with one of its two figures first: that one is certain.
   const refusedAmount = v3 && typedHere && params.error === "errors.amount", noRate = refusedAmount && params.rate !== undefined && !params.rate.trim();
   const typedRows = Object.entries(reading?.typed ?? {}), emptyRow = typedRows.find(([, row]) => !row.prev !== !row.curr) ?? typedRows.find(([, row]) => !row.prev && !row.curr);
@@ -157,7 +162,16 @@ export default async function UtilityPostingPage({
   const held = v3 && params.held ? params.held.split(",") : null;
   const deposits = held && (registration?.lines ?? []).flatMap((line) => line.lease_id && line.deductedFromDeposit && held.includes(line.id) ? [{ leaseId: line.lease_id, room: line.space_label }] : []);
   const rc = readingCopy(session.locale);
-  const monthValue = (registration?.run.period_start ?? period.start).slice(0, 7);
+  // Any month a registration covers opens it, and stays the chosen one.
+  const covered = registration && params.month === month && registration.run.period_start <= period.end && registration.run.period_end >= period.start;
+  const monthValue = (covered ? period.start : registration?.run.period_start ?? period.start).slice(0, 7), periodValue = registration ? periodKey(formPeriod) : monthValue;
+  // The refusal beside the two days, and the one of 「記入台電帳單」 in place of the general sentence.
+  const taken = selected && refusedDays && params.error === "errors.utilityOverlap" ? (await takenDays(session, selected.id, refusedDays))?.registered : null;
+  const takenBill = v3 && selected && params.error === "errors.taipowerBillExists" && params.billFrom && params.billTo ? (await takenDays(session, selected.id, { start: params.billFrom, end: params.billTo }))?.bill : null;
+  const bdc = billDaysCopy(session.locale);
+  const wrongDays = !refusedDays ? null : params.error === "errors.billDaysOrder" ? bdc.order : params.error === "errors.billDaysLong" ? longBillText(session.locale)
+    : params.error === "errors.date" ? t("i_date_invalid") : taken ? takenDaysText(session.locale, taken, formSpaces.every((space) => space.method === "even") ? "even" : taken.rest) : null;
+  const billSentence = takenBill?.kind === "first" || takenBill?.kind === "all" ? takenBillText(session.locale, takenBill.days) : null;
   const ec = againCopy(session.locale);
   const again = (typedHere ? params.again : undefined) ?? review?.again;
   const registered = v3 ? correctionDetail : null;
@@ -179,13 +193,17 @@ export default async function UtilityPostingPage({
     return { space, last, kwh: String(saved?.kwh ?? prior?.usage ?? ""),
       prev: readingValue(saved?.previousKwh ?? prior?.previousKwh ?? before?.previousKwh ?? (registration || last?.blank ? null : last?.kwh)), curr: readingValue(saved?.currentKwh ?? prior?.currentKwh ?? before?.currentKwh) };
   });
+  // MGT-239, 3.0: one price counts for every room of the registration, so rooms with other saved prices are named.
+  const pricesNote = (price?: number) => (v3 && selected ? roomPricesNote(session.locale, selected.spaces.filter((space) => formSpaces.some((row) => row.space_id === space.space_id)), price) : null);
+  const prices = pricesNote();
   const head = selected ? <>
           <div className="row wrap" data-testid="utility-method" style={{ gap: 16, alignItems: "center", background: "#F6EEE6", borderRadius: 10, padding: "10px 14px" }}>
             <span>{t("i_split")}：<b>{methodLabel(t, formSpaces[0]?.method ?? null)}</b></span>
             <span className="row" style={{ gap: 16, alignItems: "center" }}><span style={{ whiteSpace: "nowrap" }}>{t("i_rate")}：<b>NT$</b></span>
-              <input className="inp" name="rate" data-testid="utility-rate" inputMode="decimal" defaultValue={reading?.rate ?? (registration ? String(registration.rateMajor) : kept?.rateMajor != null ? String(kept.rateMajor) : selected.rate)} style={{ maxWidth: 120 }} /></span>
+              <input className="inp" name="rate" data-testid="utility-rate" aria-describedby={prices ? "utility-prices" : undefined} inputMode="decimal" defaultValue={reading?.rate ?? (registration ? String(registration.rateMajor) : kept?.rateMajor != null ? String(kept.rateMajor) : selected.rate)} style={{ maxWidth: 120 }} /></span>
             <Link href={`/m/properties/${selected.propertyId}/edit`} style={{ marginLeft: "auto" }}>{t("i_utility_settings")}</Link>
           </div>
+          {prices ? <p id="utility-prices" className="alert warn" data-testid="utility-prices" style={{ marginTop: 12 }}>{prices}</p> : null}
           <h3 style={{ marginTop: 16 }}>{t("i_utility_section_bill")}</h3>
           {taipower && !correctionDetail ? taipower.payer ? (
             <p data-testid="taipower-answer">{tc.question} <b>{tc[taipower.payer]}</b></p>
@@ -196,7 +214,8 @@ export default async function UtilityPostingPage({
       <PageHeader title={t("i_utility_title")} crumb={<Link href="/m/rent">{t("i_rentroll_title")}</Link>} />
       {taipower || v3 ? <link rel="stylesheet" href="/brand/v3/taipower.css" /> : null}
       {noRate ? <div className="alert bad" role="alert" data-testid="utility-incomplete" style={{ marginBottom: 12 }}>{t("i_field_incomplete", { field: t("i_rate") })}</div> : null}
-      <ErrorBanner t={t} error={noRate || empty || unanswered || (v3 && (readingRefusal(params.error) || (registered && params.error === "errors.utilityAgain"))) ? undefined : params.error} />
+      {billSentence ? <div className="alert bad" role="alert" data-testid="taipower-bill-taken">{billSentence}</div> : null}
+      <ErrorBanner t={t} error={noRate || empty || unanswered || wrongDays || billSentence || (v3 && (readingRefusal(params.error) || (registered && params.error === "errors.utilityAgain"))) ? undefined : params.error} />
       {v3 ? <ReadingRefusal locale={session.locale} error={params.error} billed={reading?.billed ?? null} order={reading?.order} unit={selected ?? null}
         deposits={deposits} opensSettlements={can(session, "pay.record")}
         rooms={formSpaces.filter((space) => space.space_id !== selected?.id && reading?.order?.spaces.includes(space.space_id)).map((space) => space.space_label)} /> : null}
@@ -240,11 +259,12 @@ export default async function UtilityPostingPage({
         <form className="card pad" action={actionPrepareUtility} style={{ maxWidth: 760 }} data-testid="utility-form" key={v3 && selected ? `${selected.id} ${formPeriod.start} ${registration?.run.id ?? kept?.id ?? ""} ${review?.id ?? ""} ${params.saved ?? ""} ${params.error ?? ""}` : undefined}>
           <input type="hidden" name="unitId" value={selected.id} />
           {correctionDetail && <input type="hidden" name="sourceRunId" value={correctionDetail.run.id} />}
-          <input type="hidden" name="periodStart" value={formPeriod.start} />
-          <input type="hidden" name="periodEnd" value={formPeriod.end} />
+          {v3 && !correctionDetail ? null : <><input type="hidden" name="periodStart" value={formPeriod.start} />
+          <input type="hidden" name="periodEnd" value={formPeriod.end} /></>}
           {v3 ? <ElectricityFields copy={ec} kind={kind} head={head} support={<a href="mailto:service@condola.app">{rc.contact}</a>} again={again === "correct" || again === "second" ? again : null} refused={params.error === "errors.utilityAgain"}
+            days={correctionDetail ? null : { from: formPeriod.start, to: formPeriod.end, fromLabel: tc.from, toLabel: tc.to, help: bdc.help, wrong: wrongDays }}
             labels={{ bill: t("i_bill_total"), total: t("i_utility_total_kwh"), rooms: t("i_utility_section_rooms"), evenHelp: t("i_utility_even_help"), prev: t("i_utility_prev_kwh"), curr: t("i_utility_curr_kwh") }}
-            registered={registered && fill(registeredBill === null ? ec.registeredNoBill : ec.registered, { month: readingMonth(monthValue, session.locale), bill: money(registeredBill ?? 0, registered.run.currency),
+            registered={registered && fill(registeredBill === null ? ec.registeredNoBill : ec.registered, { month: readingMonth(periodValue, session.locale), bill: money(registeredBill ?? 0, registered.run.currency),
               tenants: money(registered.lines.reduce((sum, line) => line.bearer === "tenant" ? sum + Number(line.amount) : sum, 0), registered.run.currency) })}
             sums={reading?.sums ? fill(ec[`later${kindKey}`], { month: readingMonth(reading.sums, session.locale) }) : null}
             one={typedHere && params.meters !== undefined ? params.meters !== "2" : review ? !review.typed.twoMeters : reading?.one === true}
@@ -330,7 +350,7 @@ export default async function UtilityPostingPage({
                 <tr key={`${line.id}-${gap.from}`} data-testid="utility-share-empty">
                   <td>
                     {t("i_utility_part_empty", dayWords(gap))}
-                    <div className="small muted">{electricityMonthLabel(detail.run.period_start, line.description)}</div>
+                    <div className="small muted">{electricityPeriodLabel({ start: detail.run.period_start, end: detail.run.period_end }, line.description, session.locale)}</div>
                   </td>
                   <td className="num">{money(gap.amountMinor, detail.run.currency)}</td>
                 </tr>
@@ -338,7 +358,7 @@ export default async function UtilityPostingPage({
                 <tr key={line.id} data-testid="utility-share">
                   <td>
                     {line.bearer === "owner" ? t("i_utility_owner_vacant") : line.part ? t("i_utility_part", { tenant: line.tenant || t("i_vacant"), ...dayWords(line.part) }) : line.tenant || t("i_vacant")}
-                    <div className="small muted" data-testid="utility-share-desc">{electricityMonthLabel(detail.run.period_start, line.description)}</div>
+                    <div className="small muted" data-testid="utility-share-desc">{electricityPeriodLabel({ start: detail.run.period_start, end: detail.run.period_end }, line.description, session.locale)}</div>
                     {line.noMoveOut && line.part ? <div className="small muted" data-testid="utility-no-move-out">{t("i_utility_no_move_out", { day: dayWords(line.part).to })}</div> : null}
                     {line.deductedFromDeposit&&<div className="small muted">{line.deductedMinor ? j32Copy(session.locale).deductedPart.replace("{amount}", money(Number(line.deductedMinor), detail.run.currency)) : j32Copy(session.locale).reasons.deducted_from_deposit}</div>}
                   </td>
@@ -367,7 +387,7 @@ export default async function UtilityPostingPage({
           </table>
           {review && review.voided !== null ? <p className="alert warn" data-testid="electricity-voided">{fill(ec.voided, { amount: money(review.voided, detail.run.currency) })}</p> : null}
           {(review ?? taipower)?.effect ? (
-            <TaipowerPanel locale={session.locale} effect={(review ?? taipower)!.effect!} money={money} canPost={canPost && !review} unitId={detail.run.unit_id} runId={detail.run.id} record={actionRecordTaipowerBill}
+            <TaipowerPanel locale={session.locale} effect={(review ?? taipower)!.effect!} money={money} canPost={canPost && !review} unitId={detail.run.unit_id} runId={detail.run.id} record={actionRecordTaipowerBill} typed={params.error && params.billFrom !== undefined ? { amount: params.billAmount ?? "", from: params.billFrom, to: params.billTo ?? "" } : undefined}
               correct={review || !taipower?.effect ? null : await correctBill(session, detail.run, taipower.effect)} />
           ) : null}
           {canPost && detail.run.status !== "void" && detail.run.status !== "posted" ? (
@@ -382,6 +402,7 @@ export default async function UtilityPostingPage({
                   {overlaps ? <ReadingOverlap locale={session.locale} label={line.space_label} months={overlaps} /> : null}
                 </Fragment>;
               })}
+              {prices ? <p className="alert warn" data-testid="utility-prices-confirm"><span>{pricesNote(detail.rateMajor)}<a href="mailto:service@condola.app">{rc.pricesContact}</a>{rc.pricesEnd}</span></p> : null}
               <UtilityConfirmForm
                 runId={detail.run.id}
                 review={review?.id ?? (v3 ? detail.review : undefined)}

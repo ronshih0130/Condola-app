@@ -265,7 +265,7 @@ test("home and pay: a bill issued late says why its deadline differs (MGT-203-AC
 });
 
 test("the routes ask for the switch only after the data fits, and fall through to the 3.0 page", () => {
-  for (const [file, fits, old] of [["home-route", "tenantHomeFitsV4(view, [signing, intent, waitsForOthers, ...handover])", "return <TenantHomeState"], ["pay-route", 'view.state === "ready"', "<TenantPayState"]]) {
+  for (const [file, fits, old] of [["home-route", "tenantHomeFitsV4(view, [intent, ...handover])", "return <TenantHomeState"], ["pay-route", 'view.state === "ready"', "<TenantPayState"]]) {
     const source = readFileSync(`src/components/v3/tenant/${file}.tsx`, "utf8");
     const at = source.indexOf(`if (${fits} && await pageBrandV4(session.orgId)) return`);
     assert.ok(at > 0 && at < source.lastIndexOf(old), file);

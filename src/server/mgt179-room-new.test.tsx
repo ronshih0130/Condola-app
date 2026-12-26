@@ -74,8 +74,8 @@ function readRows(mocks: Record<string, unknown> = {}) {
     "./db": { tx: async (_id: unknown, fn: (c: unknown) => unknown) => fn({ query: async (sql: string) => ({ rows: /r\.archived_at IS NOT NULL/.test(sql)
       ? [{ unit_id: "u1", label: "D" }, { unit_id: "u3", label: "Z9" }] : [] }) }) },
     "./property-occupancy": { propertyTargetsSql: () => "", propertyLeaseStatusSql: () => "", formerOwedSql: () => "" },
-    "./perms": { can }, "./room-invite": { roomInviteEnabledForOrg: async () => true, readRoomInviteState: async () => [] },
-    "./org-country": { loadOrgCountry: async () => ({ callingCode: "+886" }) }, "./b3-lease-panel": { brandLeasePanel: async () => null },
+    "./perms": { can }, "./room-invite": { roomInviteEnabledForOrg: async () => true, readFreeRoomInvites: async (_s: unknown, ids: string[]) => new Map(ids.map(id => [id, []])) },
+    "./org-country": { loadOrgCountry: async () => ({ callingCode: "+886" }) }, "./b3-lease-panel": { brandLeasePanels: async () => new Map() },
     "./queries": { rentRoll: async () => [] }, "./b3-money-month": {},
     "./b3-tenant-one": { tenantOverviewEnabledForOrg: async () => false },
     "./money-page": { readMoneyPage: async () => ({ month: "2026-12", reports: { state: "ready" }, bills: { state: "ready", rows: [] } }), moneyBillMatchesTab: () => false },

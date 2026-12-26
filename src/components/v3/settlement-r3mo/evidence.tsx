@@ -60,7 +60,7 @@ export function EvidenceField({evidence,versionNo,leaseId,settlementId,lineId,ca
    setSelected(ids=>ids.filter(id=>id!==photo.attachmentId));
   }setPhotos(null);
  }catch(e){setError(e instanceof DefinitiveReplyError?e.message:c.saveFailed);}finally{setPending(false);finish();}}
- return <div className="r3mo-evidence"><span>{c.evidence}</span><div className="r3mo-thumbnails">{evidence.map(e=>{
+ return <div className="r3mo-evidence"><span>{editable?c.evidenceField:c.evidence}</span><div className="r3mo-thumbnails">{evidence.map(e=>{
   const url=`${R3MO_ENDPOINT}?${new URLSearchParams({action:'evidence',leaseId,settlementId,lineId:lineId??'',versionNo:String(versionNo),evidenceId:String(e.evidenceId)})}`;
   return <div className="r3mo-thumbnail" key={String(e.evidenceId)}><a href={url} target="_blank" rel="noreferrer">{String(e.mime).startsWith('image/')?
    /* eslint-disable-next-line @next/next/no-img-element */

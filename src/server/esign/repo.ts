@@ -8,6 +8,7 @@ import { ensureThread, issueMoveInInvoice, moveInHeld, validateFirstPeriodSource
 import { lockSigningCase, lockSigningConsentCase, lockSigningLeaseForCreate, type SigningActor } from "./lock";
 import { assertCurrentArchiveCaller } from "../record-archive-caller";
 import { esignEnabled } from "./access";
+import { signedFile } from "./contract-files";
 import {
   createCase as createDomainCase,
   createCase3 as createDomainCase3,
@@ -56,8 +57,7 @@ export type SignerInput = {
 type StoredVersion = {
   id: string;
   state: Version;
-  pdf_bytes: Buffer;
-  final_pdf_bytes: Buffer | null;
+  finished: boolean;
 };
 
 type SafeEvent = Exclude<Event, {
@@ -167,9 +167,10 @@ export class EsignRepo {
     requireValue(role === "company_admin" || role === "company_staff", "Company management required");
   }
 
+  /** Every version of the case, without its files: contract-files.ts. */
   private async load(client: Connection, caseId: string) {
     const rows = await client.query<StoredVersion>(
-      `SELECT id, state, pdf_bytes, final_pdf_bytes FROM esign_versions
+      `SELECT id, state, final_pdf_bytes IS NOT NULL AS finished FROM esign_versions
        WHERE case_id = $1 ORDER BY created_at, id`,
       [caseId],
     );
@@ -588,8 +589,8 @@ export class EsignRepo {
       const row = loaded.rows.find((x) => x.id === versionId);
       requireValue(row, "Unknown version");
       await this.role(client, actor, row.state);
-      requireValue(row.state.status === "completed" && row.final_pdf_bytes, "Both parties must sign");
-      return { bytes: new Uint8Array(row.final_pdf_bytes), digest: row.state.finalDigest! };
+      requireValue(row.state.status === "completed" && row.finished, "Both parties must sign");
+      return { bytes: new Uint8Array(await signedFile(client, caseId, versionId)), digest: row.state.finalDigest! };
     });
   }
 

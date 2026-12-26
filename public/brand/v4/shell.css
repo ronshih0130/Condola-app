@@ -313,12 +313,38 @@ body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:var(--c-s
 .b4.b4.b4.b4 .b4-today-row { display:block; min-height:44px; color:inherit; text-decoration:none; overflow-wrap:anywhere; }
 .b4.b4.b4.b4 .b4-today-row:hover b { text-decoration:underline; }
 .b4.b4.b4.b4 .b4-today-miss { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; min-height:62px; border-bottom:1px solid var(--c-border); }
-.b4.b4.b4.b4 .b4-today .b4-fold > summary { display:flex; justify-content:space-between; gap:12px; }
+.b4.b4.b4.b4 .b4-today .b4-fold > summary { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+.b4.b4.b4.b4 .b4-today .b4-fold > summary > .b4-m { margin-left:auto; }
+.b4.b4.b4.b4 .b4-today .b4-fold > summary > svg { flex:none; }
+.b4.b4.b4.b4 .b4-today .b4-fold[open] > summary > svg { transform:rotate(90deg); }
 .b4.b4.b4.b4 .b4-today .b4-fold > .b4-list { margin-bottom:16px; }
+.b4.b4.b4.b4 .b4-today .b4-fold > :last-child:is(.b4-list,.b4-setup) { margin-bottom:0; }
+.b4.b4.b4.b4 .b4-today .b4-fold > :last-child:is(.b4-list,.b4-setup) > li:last-child { border-bottom:0; }
 .b4.b4.b4.b4 .b4-today a.b4-month { color:inherit; text-decoration:none; }
 .b4.b4.b4.b4 .b4-today .v3-today-snoozed { padding:0; border-top:0; }
 .b4.b4.b4.b4 .b4-today .b4-more { margin-right:20px; }
 .b4.b4.b4.b4 .b4-today > .b4-keep:empty { display:none; }
+/* setting up a company: the steps as a list, or as one strip above the day's work */
+.b4.b4.b4.b4 .b4-setup { display:grid; margin:0; padding:0; border-top:1px solid var(--c-border); list-style:none; }
+.b4.b4.b4.b4 .b4-setup li { display:flex; align-items:center; gap:12px; min-height:48px; padding:8px 0; border-bottom:1px solid var(--c-border); color:var(--c-text-2); }
+.b4.b4.b4.b4 .b4-setup li > span { min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-setup .b4-setup-no { display:inline-grid; flex:none; place-items:center; width:28px; height:28px; border-radius:50%; background:var(--c-surface-2); font-size:.875rem; font-weight:600; }
+.b4.b4.b4.b4 .b4-setup :is(.dn,.nw) { color:var(--c-text); }
+.b4.b4.b4.b4 .b4-setup .nw { font-weight:700; }
+.b4.b4.b4.b4 .b4-setup .nw .b4-m { font-weight:400; }
+.b4.b4.b4.b4 .b4-setup .nw .b4-setup-no { background:var(--c-text); color:var(--c-surface); }
+.b4.b4.b4.b4 .b4-today .b4-steps { grid-template-columns:none; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); }
+.b4.b4.b4.b4 .b4-setup-wait { margin-top:10px; }
+.b4.b4.b4.b4 .b4-setup-go { margin-top:20px; }
+.b4.b4.b4.b4 .b4-setup-wide { display:none; }
+.b4.b4.b4.b4 .b4-setup-phone > .b4-m { margin-top:10px; }
+.b4.b4.b4.b4 .b4-setup-done > summary .b4-m { font-weight:400; }
+.b4.b4.b4.b4 .b4-setup-done > .b4-setup { border-top:0; }
+@media (max-width:63.99em) { .b4.b4.b4.b4 .b4-setup-go > .b4-btn { width:100%; } }
+@media (min-width:64em) {
+  .b4.b4.b4.b4 .b4-setup-wide { display:flex; flex-wrap:wrap; align-items:center; gap:8px 24px; }
+  .b4.b4.b4.b4 .b4-setup-phone { display:none; }
+}
 /* the header bar already gives the date on a wide screen */
 @media (min-width:64em) { .b4.b4.b4.b4 .b4-today-date { display:none; } }
 
@@ -548,6 +574,28 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] header.top .seg a:not(.on) {
   .b4.b4.b4.b4 .b4-noti-wide button > .b4-noti-sub > span:last-child { text-align:right; }
   .b4.b4.b4.b4 .b4-noti-wide button > svg { grid-column:4; grid-row:1; }
 }
+/* 月結 (wave5 `c-*`) */
+.b4.b4.b4.b4 .b4-close { display:grid; gap:28px; min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-close > .b4-back { justify-self:start; margin-bottom:-20px; }
+.b4.b4.b4.b4 .b4-close header { display:grid; gap:4px; }
+.b4.b4.b4.b4 .b4-close section { min-width:0; }
+.b4.b4.b4.b4 .b4-close .b4-h2 + .b4-list { margin-top:8px; }
+.b4.b4.b4.b4 .b4-close .b4-list > li { padding:10px 0; }
+.b4.b4.b4.b4 .b4-close .b4-list > li > div > p { margin:0; }
+.b4.b4.b4.b4 .b4-close :is(.b4-list,.b4-close-power) p.b4-st { font-weight:400; }
+.b4.b4.b4.b4 .b4-close .b4-close-done > li { min-height:44px; }
+.b4.b4.b4.b4 .b4-close .b4-list > li:has(+ .b4-close-sub) { border-bottom-color:transparent; }
+.b4.b4.b4.b4 .b4-close .b4-list > li.b4-close-sub { margin-left:14px; border-top:1px solid var(--c-border); border-bottom-color:transparent; }
+.b4.b4.b4.b4 .b4-close .b4-list > li.b4-close-sub:not(:has(+ .b4-close-sub)) { border-bottom-color:var(--c-border); }
+.b4.b4.b4.b4 .b4-close-end { display:grid; gap:16px; }
+.b4.b4.b4.b4 .b4-close > .b4-close-power { margin-top:0; border-top-color:var(--c-text); }
+.b4.b4.b4.b4 .b4-close-power > summary { display:flex; justify-content:space-between; align-items:center; gap:12px; list-style:none; }
+.b4.b4.b4.b4 .b4-close-power > summary::-webkit-details-marker { display:none; }
+.b4.b4.b4.b4 .b4-close-power[open] > summary svg { transform:rotate(90deg); }
+.b4.b4.b4.b4 .b4-close-power > :not(summary) { margin:0 0 16px; }
+.b4.b4.b4.b4 .b4-close-power .b4-facts { margin-top:8px; }
+.b4.b4.b4.b4 .b4-close [data-testid="close-next"] { display:grid; gap:8px; }
+@media (min-width:64em) { .b4.b4.b4.b4 :is(.b4-close-go,.b4-close-end > .b4-btn) { justify-self:start; width:auto; } .b4.b4.b4.b4 .b4-close-end > .b4-form { max-width:560px; } }
 /* 收款: /m/rent and /m/payments (wave4) */
 .b4.b4.b4.b4 .b4-money { display:grid; gap:20px; }
 .b4.b4.b4.b4 .b4-money > :is(.b4-back,.b4-lk) { justify-self:start; }
@@ -556,7 +604,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] header.top .seg a:not(.on) {
 .b4.b4.b4.b4 .b4-mth { display:flex; align-items:center; gap:12px; justify-self:start; }
 .b4.b4.b4.b4 .b4-mth b { font-weight:600; }
 .b4.b4.b4.b4 .b4-mth a { display:inline-grid; place-items:center; width:44px; height:44px; border:1px solid var(--c-line-2); border-radius:var(--r-md); color:var(--c-text); }
-@media (min-width:64em) { .b4.b4.b4.b4 .b4-money-top { grid-template-columns:minmax(0,1fr) auto; } .b4.b4.b4.b4 .b4-money-top > header { grid-area:1/1; } .b4.b4.b4.b4 .b4-mth { grid-area:1/2; align-self:start; } .b4.b4.b4.b4 .b4-money-top > :is(.b4-confirmed,.b4-note) { grid-column:1/-1; } }
+@media (min-width:64em) { .b4.b4.b4.b4 .b4-money-top { grid-template-columns:minmax(0,1fr) auto; } .b4.b4.b4.b4 .b4-money-top > header { grid-area:1/1; } .b4.b4.b4.b4 .b4-money-top > .b4-mth { grid-area:1/2; align-self:start; } .b4.b4.b4.b4 .b4-money-top > :is(.b4-confirmed,.b4-note) { grid-column:1/-1; } }
 /* 「另有退租結算應補」 (MGT-151-AC7) for several leases: the line opens the list, one lease under the other */
 .b4.b4.b4.b4 .b4-money .open-topups > summary { min-height:44px; padding:10px 0; color:var(--c-primary); cursor:pointer; }
 .b4.b4.b4.b4 .b4-money .open-topups > h2 { margin:8px 0; font-size:var(--fs-h2); font-weight:700; }
@@ -638,6 +686,17 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-record .waiting-reports .btn.pri { border-color:var(--c-primary); background:var(--c-primary); color:var(--c-on-primary); }
 .b4.b4.b4.b4 .b4-record .waiting-reports .btn.txt { justify-self:start; min-height:44px; padding:0; border:0; background:none; color:var(--c-primary); }
 @container b4 (max-width:760px) { .b4.b4.b4.b4 .b4-record { max-width:none; } .b4.b4.b4.b4 .b4-record-end { display:grid; justify-items:center; } .b4.b4.b4.b4 .b4-record-end .b4-btn { width:100%; min-height:48px; font-size:1rem; } }
+.b4.b4.b4.b4 .b4-record textarea.b4-inp[rows="1"] { min-height:var(--h-control); resize:vertical; }
+/* A field that is locked for good, not one that waits while the form is sent. */
+.b4.b4.b4.b4 .b4-record .b4-inp[disabled] { background:var(--c-surface-2); color:var(--c-text-2); opacity:1; -webkit-text-fill-color:currentColor; }
+@container b4 (max-width:760px) { .b4.b4.b4.b4 .b4-record-end .b4-btn + .b4-btn { margin-top:8px; } }
+.b4.b4.b4.b4 .b4-record fieldset:has(.waiting-reports) + .b4-record-end { margin-top:-12px; }
+/* 更正支出: the same column */
+.b4.b4.b4.b4 .b4-correct-panel { display:grid; gap:10px; min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-correct-panel .b4-facts dt { max-width:60%; }
+.b4.b4.b4.b4 .b4-correct-choices { display:grid; gap:4px; min-width:0; }
+.b4.b4.b4.b4 .b4-correct-choices legend { margin-bottom:6px; font-size:.875rem; font-weight:600; }
+.b4.b4.b4.b4 .b4-correct-choices .b4-ra { align-items:flex-start; padding-block:10px; }
 /* 繳款紀錄 (wave6) */
 .b4.b4.b4.b4 .b4-pays { display:grid; gap:20px; min-width:0; }
 .b4.b4.b4.b4 .b4-pays > .b4-back { justify-self:start; margin-bottom:-12px; }
@@ -726,6 +785,33 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-more ul { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 20px; margin:0; padding:0; list-style:none; }
 .b4.b4.b4.b4 .b4-more li { border-bottom:1px solid var(--c-border); }
 .b4.b4.b4.b4 .b4-more li a { display:flex; align-items:center; min-height:48px; color:var(--c-text); text-decoration:none; overflow-wrap:anywhere; }
+/* 簽署 (wave6 d-sign, te-sign, ow-sign): one step at a time, a narrow column on the computer. The reader and the pad are those of 3.0. */
+.b4.b4.b4.b4 .b4-sign { display:grid; gap:20px; max-width:560px; min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-sign > header { display:grid; gap:4px; }
+.b4.b4.b4.b4 .b4-sign :is(h1):focus { outline:none; }
+.b4.b4.b4.b4 .b4-sign-set,.b4.b4.b4.b4 .b4-sign-stop { display:grid; gap:20px; min-width:0; }
+.b4.b4.b4.b4 .b4-sign-set:empty { display:none; }
+.b4.b4.b4.b4 .b4-sign .b4-btn.wide { white-space:normal; }
+.b4.b4.b4.b4 .b4-sign > section { display:grid; gap:8px; min-width:0; }
+.b4.b4.b4.b4 .b4-sign > .b4-sign-stop { gap:16px; }
+.b4.b4.b4.b4 .b4-sign-file { overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-sign-set > .b4-lk { justify-self:start; }
+.b4.b4.b4.b4 .b4-sign-read > div,.b4.b4.b4.b4 .b4-sign-pad > div { display:grid; gap:14px; min-width:0; }
+.b4.b4.b4.b4 .b4-sign-read [tabindex="0"] { border:1px solid var(--c-line-2) !important; border-radius:var(--r-md); background:var(--c-surface-2); }
+.b4.b4.b4.b4 .b4-sign-read [tabindex="0"] p { padding:8px 12px; color:var(--c-text-2); font-size:var(--fs-note); }
+.b4.b4.b4.b4 .b4-sign-read form { display:grid; }
+.b4.b4.b4.b4 .b4-sign-read > div > * { margin-block:0 !important; }
+.b4.b4.b4.b4 .b4-sign-read [role=alert] { color:var(--c-danger); font-size:.875rem; }
+.b4.b4.b4.b4 .b4-sign-pad canvas { display:block; border:1px solid var(--c-border-strong) !important; border-radius:var(--r-md); background:var(--c-surface); }
+.b4.b4.b4.b4 .b4-sign-pad .b4-lk { justify-self:start; }
+/* The pad says that a signature wasn't saved above the button that sends it again, and the note stays right above that button. */
+.b4.b4.b4.b4 .b4-sign-pad [role=alert] { order:1; color:var(--c-danger); font-size:.875rem; }
+.b4.b4.b4.b4 .b4-sign-pad #esign-signature-instructions { order:2; }
+.b4.b4.b4.b4 .b4-sign-pad .b4-btn { order:3; }
+.b4.b4.b4.b4 .b4-tenant-sign { display:grid; gap:14px; min-width:0; }
+.b4.b4.b4.b4 .b4-tenant-sign > .b4-lk { justify-self:start; }
+@media (min-width:1024px) { .b4.b4.b4.b4 .b4-sign[data-state=review] { max-width:760px; } }
+
 /* 屋主: the frame of one lease, without tabs */
 .b4.b4.b4.b4 .b4-owner > header { display:grid; gap:4px; overflow-wrap:anywhere; }
 .b4.b4.b4.b4 .b4-owner > .b4-ttl { display:flex; justify-content:space-between; align-items:center; gap:12px; }
@@ -750,6 +836,21 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-owner .b4-note.danger { background:var(--c-danger-soft); }
 .b4.b4.b4.b4 .b4-tenant .b4-tenant-edit .v3-invite-inline { justify-content:flex-start; justify-items:start; text-align:left; }
 .b4.b4.b4.b4 .b4-tenant .v3-tenant-reminders { margin:4px 0 0; padding:0; border:0; font-size:.875rem; }
+/* 租客的「我的租約」和選擇租約 (wave6 te-lease): terms, then files and ways on. */
+.b4.b4.b4.b4 .b4-tenant-lease { display:grid; gap:24px; max-width:560px; min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-tenant-lease > * { min-width:0; }
+.b4.b4.b4.b4 .b4-tenant-lease > section { display:grid; gap:10px; }
+.b4.b4.b4.b4 .b4-tenant-lease > .b4-btn { justify-self:start; }
+.b4.b4.b4.b4 .b4-tenant-ways > li,.b4.b4.b4.b4 .b4-tenant-pick { display:block; padding:0; }
+.b4.b4.b4.b4 .b4-tenant-ways .b4-lease { min-height:62px; }
+.b4.b4.b4.b4 .b4-tenant-pick .b4-lease { grid-template-columns:minmax(0,1fr) auto auto; width:100%; min-height:62px; padding:8px 0; }
+.b4.b4.b4.b4 .b4-tenant-lease svg { flex:none; color:var(--c-text-2); }
+.b4.b4.b4.b4 .b4-tenant-pick .b4-lease > svg { grid-column:3; }
+.b4.b4.b4.b4 .b4-tenant-first > summary { min-height:44px; display:flex; align-items:center; font-weight:600; color:var(--c-primary); cursor:pointer; }
+.b4.b4.b4.b4 .b4-tenant-first > .b4-m { margin-top:10px; }
+.b4.b4.b4.b4 .b4-tenant-draft .btn { min-height:44px; padding:0; border:0; background:none; box-shadow:none; color:var(--c-primary); font-weight:600; }
+.b4.b4.b4.b4 .b4-tenant-draft [role=alert] { display:block; margin:0 !important; color:var(--c-danger); font-size:.875rem; }
+
 /* 租客: the list of 租約 and the frame of one lease, without tabs */
 .b4.b4.b4.b4 .b4-tenants > header { display:grid; gap:4px; }
 .b4.b4.b4.b4 .b4-tenants-tb :is(th,td):not(:last-child) { padding-right:16px; }
@@ -804,6 +905,29 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
   .b4.b4.b4.b4 .b4-imp-check > .b4-imp-run { grid-column:2; grid-row:3; align-self:start; }
   .b4.b4.b4.b4 .b4-imp-notes { grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); align-items:start; }
 }
+/* 規則與資料 (hub wave6 s-set*, MGT-138, MGT-212) */
+.b4.b4.b4.b4 .b4-set { display:grid; gap:24px; }
+.b4.b4.b4.b4 .b4-set > :not(.b4-dlg) { min-width:0; margin:0; }
+.b4.b4.b4.b4 .b4-set > .b4-back { justify-self:start; margin-bottom:-18px; }
+.b4.b4.b4.b4 .b4-set p { margin:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-set-cols, .b4.b4.b4.b4 .b4-set-cols > div { display:grid; gap:32px; min-width:0; align-content:start; }
+.b4.b4.b4.b4 .b4-set-cols section, .b4.b4.b4.b4 .b4-set-first, .b4.b4.b4.b4 .b4-set-see { display:grid; gap:8px; min-width:0; }
+.b4.b4.b4.b4 .b4-set .b4-lease-h { display:flex; justify-content:space-between; align-items:center; gap:12px; min-height:44px; }
+.b4.b4.b4.b4 .b4-set .b4-lease-h .b4-h2 { margin:0; }
+.b4.b4.b4.b4 .b4-set .b4-list { margin:0; padding:0; list-style:none; }
+.b4.b4.b4.b4 .b4-set .b4-list > li { min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-set .b4-facts { margin:0; }
+.b4.b4.b4.b4 .b4-set [role="alert"]:not(.b4-err) { display:grid; justify-items:start; gap:8px; }
+.b4.b4.b4.b4 .b4-set-first + .b4-list { margin-top:12px; }
+.b4.b4.b4.b4 .b4-set-two { display:grid; grid-template-columns:1fr 1fr; gap:10px; align-items:end; }
+.b4.b4.b4.b4 .b4-set-find { display:flex; align-items:end; gap:8px; max-width:560px; }
+.b4.b4.b4.b4 .b4-set-find .b4-f { flex:1; min-width:0; }
+.b4.b4.b4.b4 .b4-set .b4-dlg .b4-h2 { margin:0; }
+@media (min-width:1024px) {
+  .b4.b4.b4.b4 .b4-set-cols { grid-template-columns:repeat(2,minmax(0,1fr)); gap:32px 48px; }
+  .b4.b4.b4.b4 .b4-set[data-testid="settings-leases-v4"] { max-width:720px; }
+}
+
 /* 團隊: people in one list, the rest of their actions in a panel */
 .b4.b4.b4.b4 .b4-team { display:grid; gap:24px; }
 .b4.b4.b4.b4 .b4-team > :not(.b4-dlg) { min-width:0; margin:0; }
@@ -817,7 +941,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-team .b4-list .b4-btn { min-width:0; }
 .b4.b4.b4.b4 .b4-team-acts { display:flex; align-items:center; gap:20px; white-space:nowrap; }
 .b4.b4.b4.b4 .b4-team-tb .b4-team-acts { justify-content:flex-end; }
-.b4.b4.b4.b4 .b4-team-tb td { overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-team-tb td { padding-block:8px; overflow-wrap:anywhere; }
 .b4.b4.b4.b4 .b4-team section > .b4-h2 { margin:0 0 10px; }
 .b4.b4.b4.b4 .b4-team .b4-ck { max-width:520px; }
 .b4.b4.b4.b4 .b4-team-perms { max-width:760px; }
@@ -868,10 +992,12 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-ln-acts button.b4-lk { justify-self:center; }
 .b4.b4.b4.b4 .b4-ln .v3-esign-wizard > h2 { display:none; }
 .b4.b4.b4.b4 .b4-ln .v3-esign-wizard { margin:0; padding:0; border:0; gap:16px; }
-.b4.b4.b4.b4 .b4-ln .v3-esign-wizard input[type=file] { width:100%; padding:10px 0; border:0; font:inherit; font-weight:400; }
-.b4.b4.b4.b4 .b4-ln .v3-esign-wizard input[type=file]::file-selector-button { min-height:44px; margin-inline-end:12px; padding:0 16px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); color:var(--c-primary); font:inherit; font-weight:600; cursor:pointer; }
 .b4.b4.b4.b4 .b4-ln .v3-esign-wizard-file .btn.txt { min-height:44px; padding:0; border:0; background:none; color:var(--c-primary); font-weight:600; }
 .b4.b4.b4.b4 .b4-ln .v3-esign-wizard :is(input[type=date],select) { width:100%; max-width:none; min-height:48px; padding:0 12px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); font:inherit; font-weight:400; }
+
+/* Design's follow-up list, 2026-12-24 */
+.b4.b4.b4.b4 .b4-imp-file[hidden] { display:none; }
+.b4.b4.b4.b4 .b4-owner[data-testid="owner-v4"] { max-width:560px; }
 
 /* 訊息 (hub wave6 d-msg*, d-chat*, te-msg*, components/v4/messages.tsx) */
 .b4.b4.b4.b4 .b4-talks:not(.b4-talks-all) { max-width:640px; }
@@ -980,9 +1106,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-vendor-page .v-token-sheet[open] { margin:auto; inset:0; height:fit-content; }
 @media (max-width:760px) { .b4.b4.b4.b4 .b4-vendor-page .v-token-sheet[open] { width:100vw; margin:auto 0 0; border-radius:var(--r-sheet) var(--r-sheet) 0 0; } }
 .b4.b4.b4.b4 .b4-vendor-page .v-token-sheet h2 { font-size:1.25rem; }
-.b4.b4.b4.b4 .b4-vendor-page .b095-phone-dialog { display:grid; gap:14px; margin:0; padding:16px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); }
-.b4.b4.b4.b4 .b4-vendor-page .b095-phone-dialog h3 { font-size:1.125rem; }
-.b4.b4.b4.b4 .b4-vendor-page .b095-phone-dialog form { display:grid; gap:14px; }
+.b4.b4.b4.b4 .b4-vendor-page .b4-vendor-phone form { display:grid; gap:14px; }
 .b4.b4.b4.b4 .b4-vendor-page .v-visit-group { border:0; min-width:0; }
 .b4.b4.b4.b4 .b4-vendor-page .v-visit-group legend { margin:0 0 8px; padding:0; font-size:.875rem; font-weight:600; }
 .b4.b4.b4.b4 .b4-vendor-page .v-visit-options { display:flex; flex-wrap:wrap; gap:8px; }
@@ -1019,6 +1143,9 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-bill > b { white-space:nowrap; }
 .b4.b4.b4.b4 .b4-bill > svg { margin-top:3px; color:var(--c-text-2); }
 .b4.b4.b4.b4 .b4-bills-nb { white-space:nowrap; }
+.b4.b4.b4.b4 .b4-bills-todo .b4-bills-why { font-weight:400; }
+.b4.b4.b4.b4 .b4-bills .b4-dlg .b4-facts > div,.b4.b4.b4.b4 #b4-conditions + .b4-facts > div { padding-block:8px; }
+.b4.b4.b4.b4 .b4-bills-tot :is(dt,dd) { color:var(--c-text); font-weight:700; }
 .b4.b4.b4.b4 .b4-bills-list > .b4-bills-sum { display:flex; justify-content:space-between; gap:16px; align-items:center; min-height:52px; }
 .b4.b4.b4.b4 .b4-bills-tb td { vertical-align:top; padding-top:12px; padding-bottom:8px; }
 .b4.b4.b4.b4 .b4-bills-tb td:first-child:has(> .b4-bill) { padding-top:0; padding-bottom:0; }
@@ -1110,13 +1237,18 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-exp > .b4-back { margin-bottom:-12px; }
 .b4.b4.b4.b4 .b4-exp-top { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:14px 24px; }
 .b4.b4.b4.b4 .b4-exp-pick { display:none; }
-.b4.b4.b4.b4 .b4-exp-months { display:grid; gap:24px; }
+/* No `display` here: on a wide page this list is hidden from the first paint on. */
+.b4.b4.b4.b4 .b4-exp-months > section + section { margin-top:24px; }
 .b4.b4.b4.b4 .b4-exp-months > section { display:grid; gap:10px; }
 .b4.b4.b4.b4 .b4-exp-months .b4-list > li { display:block; padding:0; }
 .b4.b4.b4.b4 .b4-exp-row { align-items:start; padding:12px 0; }
 .b4.b4.b4.b4 .b4-exp-row .b4-due { text-align:right; }
+.b4.b4.b4.b4 .b4-exp-tb td { padding-top:12px; padding-bottom:12px; vertical-align:top; }
+.b4.b4.b4.b4 .b4-exp-tb td .b4-lk { display:inline; min-height:0; padding:0; }
 .b4.b4.b4.b4 .b4-exp-one { max-width:560px; }
 .b4.b4.b4.b4 .b4-exp-one > header { display:grid; gap:6px; }
+/* The name is the note, and a note may have several lines. */
+.b4.b4.b4.b4 .b4-exp-one > header > .b4-h1 { white-space:pre-line; }
 .b4.b4.b4.b4 .b4-exp-one > section { display:grid; justify-items:start; gap:10px; }
 .b4.b4.b4.b4 .b4-exp-one > section > .b4-list { justify-self:stretch; }
 .b4.b4.b4.b4 .b4-exp-one .b4-form > .b4-lk { justify-self:start; min-height:44px; padding:0; border:0; background:none; font:inherit; font-weight:600; cursor:pointer; }
@@ -1125,6 +1257,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-exp-one > .card .fg { display:grid; gap:6px; margin:0; }
 .b4.b4.b4.b4 .b4-exp-one > .card .f { margin:0; color:var(--c-text); font-size:.875rem; font-weight:600; }
 .b4.b4.b4.b4 .b4-exp-one > .card .inp { width:100%; min-height:48px; padding:0 14px; border:1px solid var(--c-line-2); border-radius:var(--r-btn); background:var(--c-surface); color:var(--c-text); font-size:1rem; box-shadow:none; }
+.b4.b4.b4.b4 .b4-exp-one > .card textarea.inp { min-height:96px; padding:12px 14px; }
 .b4.b4.b4.b4 .b4-exp-one :is(.card,.b4-exp-settle) .btn.pri { justify-self:start; min-height:48px; padding:0 20px; border:0; border-radius:var(--r-btn); background:var(--c-primary); color:var(--c-surface); font-weight:600; box-shadow:none; }
 @media (min-width:64em) {
   .b4.b4.b4.b4 .b4-exp-pick { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) auto; gap:16px; align-items:end; max-width:760px; }
@@ -1138,21 +1271,22 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-kv { align-items:center; min-height:44px; border-bottom:1px solid var(--c-border); }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-kv b { font-weight:400; }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-kv + .v3-topup-kv + .v3-topup-kv b { font-weight:700; }
-.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-card > p:not(.v3-topup-kv) { margin-top:12px; color:var(--c-text-2); font-size:.875rem; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] :is(.v3-topup-card,.v3-topup-card > div:not([class])) > p:not(.v3-topup-kv) { margin-top:12px; color:var(--c-text-2); font-size:.875rem; }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-empty { margin-top:20px; padding:0; border:0; text-align:left; color:var(--c-text); }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row { gap:4px 16px; margin-top:0; padding:14px 0; border-top:0; border-bottom:1px solid var(--c-border); }
-.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] :not(.deposit-row) + .deposit-row { margin-top:28px; border-top:1px solid var(--c-text); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] #deposit-payments { margin:28px 0 0; padding-bottom:12px; border-bottom:1px solid var(--c-text); font-size:var(--fs-h2); font-weight:700; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row > div:first-child { flex:1 0 100%; min-width:0; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-history { flex:1 0 100%; }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row p { margin:2px 0 0; font-size:.875rem; }
-.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row :is(a,summary) { display:inline-flex; align-items:center; min-height:44px; color:var(--c-primary); font-weight:600; text-decoration:none; cursor:pointer; }
-.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row details { font-size:.875rem; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-row a { display:inline-flex; align-items:center; min-height:44px; color:var(--c-primary); font-weight:600; text-decoration:none; cursor:pointer; }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-mute { margin-left:6px; padding:0; border-radius:0; background:none; font-size:.875rem; font-weight:600; }
-.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-actions { gap:4px 20px; }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-actions { flex:1 0 100%; gap:4px 20px; margin-bottom:-10px; }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-skeleton { margin-bottom:14px; background:var(--c-surface-2); }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] > p { color:var(--c-text-2); font-size:.875rem; }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-warn { padding:14px; border-radius:var(--r-md); background:var(--c-warning-soft); }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .btn { min-height:var(--h-btn); padding:0 14px; border:1px solid var(--c-line-2); border-radius:var(--r-btn); background:var(--c-surface); color:var(--c-text); font-size:.9375rem; font-weight:600; box-shadow:none; }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .btn.pri { border-color:var(--c-primary); background:var(--c-primary); color:var(--c-on-primary); }
-.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .btn.txt { min-height:44px; padding:0; border-color:transparent; background:none; color:var(--c-primary); }
+.b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .btn.txt { min-height:44px; padding:0; justify-content:flex-start; text-align:left; border-color:transparent; background:none; color:var(--c-primary); }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .btn:disabled { opacity:.55; }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-layer { place-items:stretch end; }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-dim { background:var(--c-dim); }
@@ -1163,8 +1297,85 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-field :is(input:not([type=file]),select,textarea) { width:100%; min-height:var(--h-control); padding:10px 12px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); font:400 1rem/1.4 var(--font-sans); }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-field [aria-invalid=true] { border-color:var(--c-danger); }
 .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .deposit-fields > [role=alert]:not(.v3-topup-warn) { margin-top:-12px; color:var(--c-danger); font-size:.875rem; }
+@media (min-width:64em) {
+  .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-card:has(#deposit-payments) { display:grid; grid-template-columns:minmax(0,5fr) minmax(0,7fr); gap:48px; align-items:start; }
+  .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] #deposit-payments { min-height:calc(var(--h-btn) + 13px); display:flex; align-items:center; margin-top:0; }
+}
+@media (max-width:47.99em) { .b4.b4.b4.b4 .b4-exp-one > .card .btn.pri { width:100%; } }
 @media (max-width:760px) {
   .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-layer { place-items:end stretch; }
   .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-sheet { width:100vw; height:auto; max-height:88dvh; padding:22px 18px calc(28px + env(safe-area-inset-bottom)); border-radius:var(--r-sheet) var(--r-sheet) 0 0; }
   .b4.b4.b4.b4 .b4-lease-page [data-testid="deposit-page"] .v3-topup-grab { display:none; }
 }
+
+/* 屋主報表 of the staff: the list and the preview (hub wave5 o-staff-list, o-staff-preview) */
+.b4.b4.b4.b4 .b4-reports { display:grid; align-content:start; gap:20px; min-width:0; }
+.b4.b4.b4.b4 .b4-reports > * { min-width:0; margin:0; }
+.b4.b4.b4.b4 .b4-reports .b4-list > li > div:first-child { min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-reports .b4-due { display:grid; justify-items:end; align-content:start; gap:8px; text-align:right; }
+.b4.b4.b4.b4 .b4-reports-tb td { padding-block:8px; vertical-align:middle; }
+.b4.b4.b4.b4 .b4-reports-tb .r:nth-child(5) { padding-right:24px; }
+.b4.b4.b4.b4 .b4-reports-end { display:flex; flex-wrap:wrap; gap:4px 24px; }
+.b4.b4.b4.b4 .b4-report-parts { display:grid; gap:24px; min-width:0; }
+.b4.b4.b4.b4 .b4-report-parts > * { margin:0; }
+.b4.b4.b4.b4 .b4-report-parts section + .b4-fold { margin-top:-25px; }
+.b4.b4.b4.b4 .b4-report-parts .b4-h2 { margin:0 0 12px; }
+.b4.b4.b4.b4 .b4-report-parts .b4-fold .b4-h2 { margin-top:20px; }
+.b4.b4.b4.b4 .b4-report-parts .b4-facts > div { padding-block:8px; }
+.b4.b4.b4.b4 .b4-report-parts .b4-fold > summary { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+.b4.b4.b4.b4 .b4-report-parts .b4-fold > summary > svg { flex:none; }
+.b4.b4.b4.b4 .b4-report-parts .b4-fold[open] > summary > svg { transform:rotate(90deg); }
+.b4.b4.b4.b4 .b4-report-parts .b4-fold > .b4-keep { padding-bottom:0; }
+.b4.b4.b4.b4 .b4-report-parts .b4-fold > .b4-keep > .b4-list > li:last-child,.b4.b4.b4.b4 .b4-report-parts .b4-fold > .b4-keep > .b4-facts:last-child > div:last-child { border-bottom:0; }
+.b4.b4.b4.b4 .b4-report-make { display:grid; gap:12px; }
+.b4.b4.b4.b4 .b4-report-make > * { margin:0; }
+.b4.b4.b4.b4 .b4-report-make .btn.pri { width:100%; min-height:48px; border:1px solid var(--c-primary); border-radius:var(--r-btn); background:var(--c-primary); color:var(--c-on-primary); font-weight:600; }
+.b4.b4.b4.b4 .b4-report-make .btn.pri:disabled { border-color:var(--c-border); background:var(--c-surface-2); color:var(--c-text-2); }
+@media (min-width:64em) { .b4.b4.b4.b4 .b4-report-make .btn.pri { width:auto; min-width:220px; } }
+
+/* 屋主報表 of the staff (wave5 o-staff, o-desktop): one report and the transfers. The amounts use the owner's styles above. */
+.b4.b4.b4.b4 .b4-staff-report { display:grid; align-content:start; gap:20px; }
+.b4.b4.b4.b4 .b4-report-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; margin-bottom:8px; }
+.b4.b4.b4.b4 .b4-report-head > .b4-h2 { margin:0; }
+.b4.b4.b4.b4 .b4-report-correct { min-width:0; }
+.b4.b4.b4.b4 .b4-report-correct > [role=status] { margin:8px 0 0; }
+.b4.b4.b4.b4 .b4-owner .b4-note > p + .b4-btn { margin-top:12px; }
+.b4.b4.b4.b4 .b4-staff-report .b4-h2 + p { margin:8px 0; }
+.b4.b4.b4.b4 .b4-staff-report .b4-note > p { margin:4px 0 0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-staff-report .b4-note .b4-lk { display:inline; min-height:0; }
+.b4.b4.b4.b4 .b4-staff-report .b4-list > li > div { min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-report-transfer { max-width:420px; }
+
+/* an owner's 帳務設定 (wave6 b-*): two parts under each other, each with its own save */
+.b4.b4.b4.b4 .b4-billing { max-width:560px; }
+.b4.b4.b4.b4 :is(.b4-billing-part,.b4-billing-part > form) { display:grid; justify-items:start; gap:14px; min-width:0; }
+.b4.b4.b4.b4 .b4-billing-part > * { min-width:0; margin:0; }
+.b4.b4.b4.b4 .b4-billing-part + .b4-billing-part { padding-top:24px; border-top:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-billing-part > form { justify-self:stretch; }
+.b4.b4.b4.b4 .b4-billing-part fieldset { display:grid; gap:8px; justify-self:stretch; min-width:0; margin:0; padding:0; border:0; }
+.b4.b4.b4.b4 .b4-billing-part form > .b4-f { justify-self:stretch; }
+.b4.b4.b4.b4 .b4-billing-part .b4-ck > span { min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-billing-field { display:grid; gap:6px; max-width:312px; padding:4px 0 8px 32px; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="true"] { padding:0; border:0; border-radius:0; background:none; box-shadow:none; }
+/* 核准並記帳 and 作廢 stay as far apart as the links on 押金 */
+.b4.b4.b4.b4 .b4-exp-one .b4-row { gap:0 34px; }
+/* An owner's one home (wave6 ow-unit*) and 代租客新增報修 (d-new*) */
+.b4.b4.b4.b4 .b4-owner-unit { gap:28px; max-width:560px; }
+.b4.b4.b4.b4 .b4-owner-unit > .b4-back { justify-self:start; margin-bottom:-18px; }
+.b4.b4.b4.b4 .b4-owner-unit > .b4-st { margin-top:-12px; }
+.b4.b4.b4.b4 .b4-owner-unit section > .b4-h2 { margin-bottom:8px; }
+.b4.b4.b4.b4 .b4-owner-unit section > :is(.b4-say,p) { margin-block:8px; }
+.b4.b4.b4.b4 .b4-owner-unit .b4-facts dd { min-width:0; overflow-wrap:anywhere; text-align:end; }
+.b4.b4.b4.b4 .b4-repair-new { display:grid; gap:24px; max-width:560px; }
+.b4.b4.b4.b4 .b4-repair-new fieldset { min-width:0; }
+.b4.b4.b4.b4 .b4-repair-new form > .b4-btn { margin-top:4px; }
+/* 登記搬離日 (wave6 x-day*): a panel over the lease */
+.b4.b4.b4.b4 .b4-move-out > * { min-width:0; margin:0; }
+.b4.b4.b4.b4 .b4-move-out [data-testid="mgt202-effects"] { display:grid; gap:8px; }
+.b4.b4.b4.b4 .b4-move-out [data-testid="mgt202-effects"]:empty { display:none; }
+.b4.b4.b4.b4 .b4-move-out .b4-err { margin-top:6px; }
+.b4.b4.b4.b4 .b4-move-out .b4-list { border-top-color:var(--c-border); }
+.b4.b4.b4.b4 .b4-move-out .b4-list > li { display:block; min-height:0; padding:10px 0; }
+.b4.b4.b4.b4 .b4-move-out .b4-move-lks { gap:0 20px; }
+.b4.b4.b4.b4 .b4-move-out button.b4-lk { border:0; background:none; font:inherit; font-weight:600; cursor:pointer; }
+.b4.b4.b4.b4 .b4-lease-page #lease-terms > .b4-note { margin:4px 0 12px; }

@@ -134,7 +134,7 @@ test("a new tenant lease is saved in live and sandbox, including a whole unit th
       district: "大安區",
       street: "測試路5號",
       ownerContactId: dashed.ownerContactId,
-      electricity: { serial: "12-34-5678-90-1", split: "even", bill: "1000", usage: "200", rate: "4", opened: { bill: "", usage: "" } },
+      electricity: { serial: "12-34-5678-90-1", split: "even", bill: "1000", usage: "200", rate: "4", opened: { bill: "", usage: "", split: "", rate: "" } },
     });
     const setupMeter = await query<{ serial: string | null; split: string; rate: string; bill: string; usage: string }>(
       `SELECT m.serial_number AS serial, m.split_method::text AS split, m.rate_minor_per_unit::text AS rate,

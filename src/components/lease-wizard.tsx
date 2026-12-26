@@ -28,6 +28,7 @@ import { mgt172Copy, mgt172Step8Sentence } from "@/i18n/lanes/brand-v3-mgt172";
 import { actionMgt172SigningOptions } from "@/server/mgt172-actions";
 import { firstPeriodCopy } from "@/i18n/first-period";
 import { letRoomsCopy } from "@/i18n/lanes/lease-let-rooms";
+import { brandV4LeaseNewCopy } from "@/i18n/lanes/brand-v4-lease-new";
 
 function amountOk(raw: string) {
   const trimmed = raw.trim();
@@ -460,7 +461,7 @@ export function LeaseWizard({
         : errorText(t, state.error);
   const signingFields = signingOn && step === 8 ? <WizardSigningFields data={signingData ?? {organization:{name:"",timezone:"",firm_kind:null,created_by:"",today:"",maximum:""},companySigners:[],defaultCompanySigner:null,tenants:[],owners:[],ownerOption:false,onlineSendBlocked:false}} leaseId="" locale={locale}
             pair={signingPair} companySigner={signingCompany} date={signingDate} foreign={signingForeign} fileSelected={Boolean(signingFile)} showDetails={Boolean(signingData)} fileName={signingFile?.name}
-            onFile={setSigningFile} onPair={value => {
+            {...(draw ? { fileWords: { label: brandV4LeaseNewCopy(locale).file, pick: brandV4LeaseNewCopy(locale).pickFile } } : {})} onFile={setSigningFile} onPair={value => {
               setSigningPair(value);
               // The no-pair frame already allows 外籍 on the tenant row; keep
               // those selections when the company/owner rows become visible.

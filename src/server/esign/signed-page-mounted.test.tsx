@@ -31,6 +31,7 @@ const stubs: [RegExp, string][] = [
     export const signerLeaseUI3 = async () => window.signed ? null : view, signerCompletedUI3 = async () => null, signerVoidedUI3 = async () => null, signerTasksUI3 = async () => [];
     export const ownerLeaseFilesUI3 = async () => ({ leaseId: "lease", v3: true, completed: window.answer.completion === "complete", waiting: window.answer.completion !== "complete", tenantName: null,
       startDate: "2027-01-01", endDate: "2027-12-31", signedDate: "2026-12-24", caseId: "case", versionId: "version", pages: 1 });`],
+  [/server\/brand-v4$/, `export const pageBrandV4 = async () => false;`], [/v4\/signer-pages$/, `export const SignerRouteV4 = null, SignerVoidedV4 = null, OwnerLeaseV4 = null, OwnerPaperOnlyV4 = null, SignerPaperFilesV4 = null;`], [/v4\/tenant-lease$/, `export const LeaseWaysV4 = null, TenantLeaseErrorV4 = null, TenantLeaseV4 = null, TenantNoLeaseV4 = null, TenantPaperV4 = null;`], // 4.0 has its own test
   [/^@\/server\/consent-gate$/, `export const requireCurrentConsent = async () => {};`],
   [/^@\/server\/session$/, `export const getSession = async () => ({ kind: "owner", userId: window.person, name: window.person, locale: "zh-TW", calendar: "gregorian", orgId: "org" });`],
   [/^@\/server\/esign\/access$/, `export class EsignDenied extends Error {} export class EsignUnavailable extends Error {} export const esignEnabled = () => true, esignAvailableFor = async () => true;`],

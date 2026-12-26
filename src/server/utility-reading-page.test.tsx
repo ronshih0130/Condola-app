@@ -9,7 +9,9 @@ import { ElectricityFields } from "../components/v3/m/utilities/electricity-fiel
 import { ReadingOverlap, ReadingRefusal, readingRefusal } from "../components/v3/m/utilities/reading-refusal";
 import { makeT } from "../i18n";
 import * as again from "../i18n/lanes/brand-v3-electricity-again";
+import * as days from "../i18n/lanes/brand-v3-bill-days";
 import * as copy from "../i18n/lanes/brand-v3-reading";
+import * as billPeriod from "../lib/bill-period";
 import { typedReading, typedReadingParams } from "../lib/typed-readings";
 import { FlowError } from "./errors";
 import * as format from "./format";
@@ -26,9 +28,9 @@ async function page(reading: ReadingView | null, params: Record<string, string> 
   const noop = () => null;
   const space = { unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", space_id: ROOM, space_label: "A", method: "by_reading", rate: "4", lease_id: null, tenant: null };
   // The list has 48 units a page; this one is the last of them, and is listed as well when it is asked for.
-  const spaces = (asked?: string) => [...Array.from({ length: others }, (_, n) => ({ ...space, unit_id: `other-${n}`, unit_label: `other ${n}`, rate: "3" })), space].filter((row, n) => n < 48 || row.unit_id === asked);
+  const spaces = (asked?: string) => [...Array.from({ length: others }, (_, n) => ({ ...space, unit_id: `other-${n}`, unit_label: `other ${n}`, rate: "3" })), space].filter((row, n) => n < 48 || row.unit_id === asked).flatMap(row => row === space && savedPrices ? savedPrices.map(room => ({ ...space, ...room })) : [row]);
   const detail = run && { run: { id: RUN, unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", status: run.status, period_start: "2026-12-01", period_end: "2026-12-31" }, rateMajor: 4, twoMeters: run.twoMeters === true, ...(run.review && { review: run.review }), ...(run.typed && { typed: run.typed }),
-    correctionSpaces: run.open ? [space] : [], correctionAvailable: !!run.open, correctionBillMajor: run.bill ?? null, adjustments: { publicKwhMilli: 0, billGapWarn: false, publicAmountMinor: 0, billGapMinor: 0, remainderMinor: 0 },
+    correctionSpaces: run.open ? (savedPrices ?? [{}]).map(room => ({ ...space, ...room, ...(savedPrices && { rate: null }) })) : [], correctionAvailable: !!run.open, correctionBillMajor: run.bill ?? null, adjustments: { publicKwhMilli: 0, billGapWarn: false, publicAmountMinor: 0, billGapMinor: 0, remainderMinor: 0 },
     lines: run.lines ?? [1, 2].map(n => ({ id: `line${n}`, room_id: ROOM, space_label: "A", bearer: "tenant", tenant: "Synthetic", description: "電費", amount: "100", usage: "1", previousKwh: run.previousKwh, currentKwh: 1170 })) };
   const mocks: Record<string, unknown> = {
     "next/server": { connection: async () => {} }, "@/components/link": { default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a> },
@@ -40,8 +42,9 @@ async function page(reading: ReadingView | null, params: Record<string, string> 
     "@/components/v3/m/utilities/taipower-form": { TaipowerChoice: noop }, "@/components/v3/m/utilities/taipower-panel": { TaipowerPanel: noop }, "@/i18n/lanes/brand-v3-taipower": { taipowerCopy: () => ({}) }, "@/i18n/lanes/brand-v3-expense-correct-staff": { expenseCorrectStaffCopy: () => ({}) }, "@/server/statement-corrections": {}, "@/server/expense-correction-view": {},
     "@/server/taipower-bill": { taipowerView: async () => null }, "@/server/taipower-action": {},
     "@/server/utility-posting": { listUtilityBoard: async (...args: unknown[]) => ({ spaces: spaces(args[7] as string | undefined), runs: [], page: 1, runPage: 1, hasMore: false, runHasMore: false }), utilityRunDetail: async () => detail },
-    "@/components/v3/m/utilities/electricity-fields": { ElectricityFields }, "@/i18n/lanes/brand-v3-electricity-again": again, "@/server/utility-correction": { registeredMonth: async () => null, typedMonth: async () => null, electricityReview: async (_: unknown, runId: string, id?: string) => review && runId === RUN && id === "review" ? { ...review, detail: { ...detail, run: { ...detail!.run, status: "pending_repost" } } } : null },
+    "@/components/v3/m/utilities/electricity-fields": { ElectricityFields }, "@/i18n/lanes/brand-v3-electricity-again": again, "@/server/utility-correction": { openElectricity: async (_: unknown, _unit: string, month: string, typed?: BillPeriod) => ({ id: null, period: typed ?? billDays.open ?? money.monthBounds(month) }), typedElectricity: async () => null, electricityReview: async (_: unknown, runId: string, id?: string) => review && runId === RUN && id === "review" ? { ...review, detail: { ...detail, run: { ...detail!.run, status: "pending_repost" } } } : null },
     "@/components/v3/m/utilities/reading-refusal": { ReadingOverlap, ReadingRefusal, readingRefusal }, "@/i18n/lanes/brand-v3-reading": copy, "@/server/brand-v3": { brandV3ReadForOrg: async () => !!reading },
+    "@/server/utility-taken-days": { takenDays: async () => billDays.taken }, "@/i18n/lanes/brand-v3-bill-days": days, "@/lib/bill-period": billPeriod,
     "@/server/utility-last-reading": { readingView: async (_: unknown, request: { typed?: string; rate?: string; error?: string }) => { asked.push(request); return reading && { ...reading, rate: reading.rate ?? (request.error ? request.rate ?? null : null) }; } },
   };
   const { outputText } = ts.transpileModule(readFileSync("src/app/m/rent/utilities/page.tsx", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } });
@@ -49,6 +52,11 @@ async function page(reading: ReadingView | null, params: Record<string, string> 
   new Function("require", "exports", outputText)((name: string) => name.startsWith("react") ? requireHere(name) : mocks[name] ?? assert.fail(name), exports);
   return renderToStaticMarkup(await exports.default!({ searchParams: Promise.resolve({ month: "2026-12", ...params, ...(run ? { run: RUN } : {}) }) }));
 }
+type BillPeriod = billPeriod.BillPeriod;
+/** What the unit has registered: the days that a new form starts with, and those that are in the way after a refusal. */
+const billDays: { open: BillPeriod | null; taken: { registered: (days.TakenDays & { rest: "meter" | "rest" | "owner" }) | null; bill: days.TakenDays | null } | null } = { open: null, taken: null };
+/** The rooms of the unit with their saved prices, instead of its one space. */
+let savedPrices: { space_id: string; space_label: string; method: string; rate: string | null }[] | null = null;
 const asked: { typed?: string; rate?: string }[] = [];
 /** Whether the person may open a 退租結算. */
 let opensSettlements = true;
@@ -340,6 +348,46 @@ test("the address fills the form only after a refusal, for a new 試算 and for 
   assert.deepEqual(shown(await page(null, { ...sent, error: "errors.utilityState" })), ["999", "888"]);
 });
 
+test("MGT-198-AC4c: a new registration has the bill's first and last day, from the month that was chosen, and a correction keeps its own", async () => {
+  const both = (html: string) => ["bill-from", "bill-to"].map(id => field(html, id)), hidden = (html: string) => [...html.matchAll(/<input type="hidden" name="(period\w+)" value="([^"]*)"/g)].map(([, name, value]) => [name, value]);
+  const fresh = await page(view());
+  assert.deepEqual([both(fresh), hidden(fresh)], [["2026-12-01", "2026-12-31"], []]);
+  assert.match(text(fresh), /請依台電帳單填寫。兩個月的帳單，請填寫完整的起訖日。/);
+  billDays.open = { start: "2026-12-16", end: "2026-12-31" };
+  try { assert.deepEqual(both(await page(view())), ["2026-12-16", "2026-12-31"], "the days that aren't registered yet"); } finally { billDays.open = null; }
+  const correction = await page(view(), {}, { status: "posted", previousKwh: 1100, open: true });
+  assert.deepEqual([both(correction), hidden(correction)], [[null, null], [["periodStart", "2026-12-01"], ["periodEnd", "2026-12-31"]]]);
+  const old = await page(null);
+  assert.deepEqual([both(old), hidden(old)], [[null, null], [["periodStart", "2026-12-01"], ["periodEnd", "2026-12-31"]]], "outside 3.0 as before");
+});
+
+test("MGT-198-AC4c: days that were refused stay, with the reason beside them and not in the general banner", async () => {
+  const typed = { unit: UNIT, from: "2026-11-01", to: "2026-12-31" };
+  const says = (html: string) => html.match(/data-testid="bill-days-wrong">([^<]*)</)?.[1] ?? null;
+  const refused = async (error: string, over: Record<string, string> = {}) => {
+    const html = await page(view(), { ...typed, ...over, error });
+    assert.deepEqual([field(html, "bill-from"), field(html, "bill-to")], [over.from ?? typed.from, over.to ?? typed.to]);
+    assert.equal(html.includes("banner"), says(html) === null, error);
+    return says(html);
+  };
+  assert.equal(await refused("errors.billDaysOrder", { to: "2026-10-31" }), "帳單訖日不能早於帳單起日，請重新選擇。");
+  assert.equal(await refused("errors.billDaysLong", { from: "2025-12-01" }), "帳單期間最長為 366 天，請確認起訖日。");
+  const november = { start: "2026-11-01", end: "2026-11-30" };
+  billDays.taken = { registered: { kind: "first", days: november, rest: "meter" }, bill: null };
+  try {
+    assert.equal(await refused("errors.utilityOverlap"), "2026/11/1 至 11/30 的電費已登記。請將帳單起日改為 2026/12/1，帳單金額留空。登記後，請用「記入台電帳單」記入整張帳單。");
+    billDays.taken = { registered: { kind: "all", days: november, rest: "meter" }, bill: null };
+    assert.equal(await refused("errors.utilityOverlap"), "此期間的電費已登記。如需修改，請更正原登記。");
+    billDays.taken = { registered: null, bill: { kind: "first", days: november } };
+    const bill = await page(view(), { unit: UNIT, billFrom: "2026-11-01", billTo: "2026-12-31", error: "errors.taipowerBillExists" });
+    assert.match(text(bill), /這個單位 2026\/11\/1 至 11\/30 的台電帳單已記入。請將帳單起日改為 2026\/12\/1，並只填寫尚未記入的金額。/);
+    assert.doesNotMatch(bill, /banner/);
+  } finally { billDays.taken = null; }
+  assert.equal(await refused("errors.utilityOverlap"), null, "nothing is in the way any more: the general sentence");
+  const other = await page(view(), { ...typed, unit: "other-1", error: "errors.utilityOverlap" });
+  assert.notEqual(field(other, "bill-from"), "2026-11-01", "another unit's form doesn't get them");
+});
+
 test("MGT-208-AC3: 分攤結果 of a room split by days names each part's days, and one tenant for the whole bill reads as before", async () => {
   const line = (id: string, over: object) => ({ id, room_id: ROOM, space_label: "A", method: "even", bearer: "tenant", tenant: "Synthetic", description: "電費（平均分攤）", amount: "150000", usage: "0", previousKwh: null, currentKwh: null, ...over });
   const rows = async (...lines: object[]) => [...(await page(view(), {}, { status: "draft", previousKwh: 1100, lines })).matchAll(/<tr data-testid="utility-share(?:-empty)?">([\s\S]*?)<\/tr>/g)].map(([, row]) => text(row).split("|").filter(Boolean));
@@ -357,4 +405,40 @@ test("MGT-208-AC3: 分攤結果 of a room split by days names each part's days, 
   assert.equal(makeT("en")("i_utility_no_move_out", { day: "12/20" }), "No move-out date recorded. Electricity is counted through 12/20.");
   assert.equal((await rows(line("1", {})))[0][0], "Synthetic");
   assert.equal((await rows(line("1", { bearer: "owner", tenant: null })))[0][0], makeT("zh-TW")("i_utility_owner_vacant"));
+});
+
+test("MGT-239: rooms with different saved prices: named beside the price and again before 確認登記電費, in a correction too; nothing where all rooms have one price", async () => {
+  const room = (label: string, rate: string | null, method = "submeter") => ({ space_id: `00000000-0000-4000-8000-0000000000a${label.charCodeAt(0) - 64}`, space_label: label, method, rate });
+  const note = (html: string, id: string) => html.match(new RegExp(`data-testid="${id}"[^>]*>(.*?)</p>`))?.[1].replace(/<[^>]+>/g, "") ?? null;
+  const draft = { status: "draft", previousKwh: 1100 };
+  try {
+    savedPrices = [room("A", "4.0000"), room("B", "6.0000"), room("C", null)];
+    const form = await page(view());
+    assert.equal(note(form, "utility-prices"), "此戶別各房間的每度電價設定不同：A（NT$4）、B（NT$6）、C（尚未設定）。登記時，所有依度數計費的房間都以上方的電價計算。");
+    assert.match(form, /<input[^>]*data-testid="utility-rate"[^>]*aria-describedby="utility-prices"/);
+    assert.equal(field(form, "utility-rate"), "4.0000", "the price itself stays what it was");
+    assert.equal(note(form, "utility-prices-confirm"), null, "nothing to confirm yet");
+    const review = await page(view(), {}, draft);
+    assert.equal(note(review, "utility-prices-confirm"), "所有依度數計費的房間都以每度 NT$4 計算。以下房間的設定不同：B（NT$6）、C（尚未設定）。如果和租客約定的電價不同，請先不要登記，並聯絡租多啦。");
+    assert.ok(review.indexOf("utility-prices-confirm") < review.indexOf("<i>confirm"));
+    assert.match(review, /請先不要登記，並<a href="mailto:service@condola\.app">聯絡租多啦<\/a>。/);
+    assert.equal(copy.roomPricesNote("en", savedPrices), "The rooms in this unit have different rates per kWh: A (NT$4), B (NT$6), C (not set). This registration charges every metered room at the rate above.");
+    assert.equal(copy.roomPricesNote("en", savedPrices, 4), "Every metered room is charged at NT$4 per kWh. These rooms are set differently: B (NT$6), C (not set). If you agreed on different rates with your tenants, don't register yet. Please ");
+    // 「修改」 sets the way of each room, so 依分表度數 and 依電表度數 can stand in one 戶別. Both are charged the one price.
+    assert.match(copy.roomPricesNote("zh-TW", [room("A", "4"), room("B", "6", "by_reading")]) ?? "", /A（NT\$4）、B（NT\$6）/);
+    // A registered month: its own readings have no saved price, the rooms do.
+    const registered = await page(view(), {}, { ...draft, status: "posted", open: true });
+    assert.match(note(registered, "utility-prices") ?? "", /A（NT\$4）、B（NT\$6）、C（尚未設定）/);
+    assert.equal(note(registered, "utility-prices-confirm"), null);
+    const correction = await page(view(), { review: "review" }, { ...draft, status: "posted", open: true }, 0,
+      { id: "review", again: "correct", effect: null, voided: null, inputs: {}, typed: { billTotalMajor: null, totalKwh: null, readings: [] } });
+    assert.match(note(correction, "utility-prices-confirm") ?? "", /以每度 NT\$4 計算。以下房間的設定不同：B（NT\$6）、C（尚未設定）。/);
+    for (const same of [[room("A", "4.0000"), room("B", "4")], [room("A", null), room("B", null)], [room("A", "4", "even"), room("B", "6", "even")]]) {
+      savedPrices = same;
+      for (const html of [await page(view()), await page(view(), {}, draft)]) assert.doesNotMatch(html, /utility-prices/);
+    }
+    savedPrices = [room("A", "4"), room("B", "6")];
+    assert.doesNotMatch(await page(null, {}, draft), /utility-prices/, "2.0 stays as it is");
+  } finally { savedPrices = null; }
+  assert.doesNotMatch(await page(view(), {}, draft), /utility-prices/, "a unit let as a whole has one price");
 });

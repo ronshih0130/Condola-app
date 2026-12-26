@@ -70,9 +70,12 @@ export const nextTenantSql = (q: string, there: string) => `(${q}.state='pending
          JOIN public.properties p ON p.org_id=l.org_id AND p.id=l.property_id
        WHERE lp.org_id=$1 AND lp.contact_id=${q}.contact_id AND l.status<>'cancelled' AND (${there}) AND (${q}.joined_at IS NULL OR l.created_at>=${q}.joined_at
          OR (${q}.joined_at AT TIME ZONE p.timezone)::date<=coalesce(l.moved_out_on,l.terminated_on,l.end_date))))`;
-/** The rooms whose tenant has left, all in one statement (MGT-231-AC4). */
-const LEFT_ROOMS_INVITES_SQL = `SELECT t.id::text AS target,q.* FROM unnest($2::uuid[]) t(id) CROSS JOIN LATERAL (${ROOM_INVITE_STATE_SQL.replaceAll("$2", "t.id")}) q
-  WHERE ${nextTenantSql("q", "l.unit_id=coalesce((SELECT r.unit_id FROM public.rooms r WHERE r.org_id=$1 AND r.id=t.id),t.id)")}`;
+/** Many rooms in one statement, each by the same rule as one alone. */
+const roomsInvitesSql = (there: string) => `SELECT t.id::text AS target,q.* FROM unnest($2::uuid[]) t(id) CROSS JOIN LATERAL (${ROOM_INVITE_STATE_SQL.replaceAll("$2", "t.id")}) q
+  WHERE ${nextTenantSql("q", there)}`;
+/** The rooms whose tenant has left (MGT-231-AC4). */
+const LEFT_ROOMS_INVITES_SQL = roomsInvitesSql("l.unit_id=coalesce((SELECT r.unit_id FROM public.rooms r WHERE r.org_id=$1 AND r.id=t.id),t.id)");
+const FREE_ROOMS_INVITES_SQL = roomsInvitesSql(OWN_LEASE_SQL("t.id"));
 const FREE_ROOM_INVITES_SQL = `SELECT q.* FROM (${ROOM_INVITE_STATE_SQL}) q WHERE ${nextTenantSql("q", OWN_LEASE_SQL("$2"))}`;
 
 /** AC3/AC4: staff-only projection. Old bindings are read only; no unit secret is used.
@@ -83,11 +86,16 @@ export async function readRoomInviteState(session: Session, targetId: string, in
   const rows = await readInvites(session, FREE_ROOM_INVITES_SQL, targetId, includeJoinedAt);
   return rows && rows.map(row => row.invite);
 }
+/** The same for all free rooms of a home, by room and on one connection. */
+export async function readFreeRoomInvites(session: Session, targetIds: string[], includeJoinedAt = false): Promise<Map<string, RoomInviteRow[]> | null> {
+  return byRoom(targetIds, await readInvites(session, FREE_ROOMS_INVITES_SQL, targetIds, includeJoinedAt));
+}
 /** The same for rooms whose tenant has left: by room, never whoever lived there before. */
 export async function readLeftRoomInvites(session: Session, targetIds: string[], includeJoinedAt = false): Promise<Map<string, RoomInviteRow[]> | null> {
-  const rows = await readInvites(session, LEFT_ROOMS_INVITES_SQL, targetIds, includeJoinedAt);
-  return rows && new Map(targetIds.map(id => [id, rows.filter(row => row.target === id).map(row => row.invite)]));
+  return byRoom(targetIds, await readInvites(session, LEFT_ROOMS_INVITES_SQL, targetIds, includeJoinedAt));
 }
+const byRoom = (targetIds: string[], rows: Awaited<ReturnType<typeof readInvites>>) =>
+  rows && new Map(targetIds.map(id => [id, rows.filter(row => row.target === id).map(row => row.invite)]));
 async function readInvites(session: Session, sql: string, target: string | string[], includeJoinedAt: boolean): Promise<{ target?: string; invite: RoomInviteRow }[] | null> {
   if (session.kind !== "staff" || !["admin", "manager"].includes(session.role ?? "")) return null;
   session = await guardEffectiveSession(session, "leases.edit");

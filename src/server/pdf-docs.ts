@@ -185,7 +185,8 @@ export function buildStatementPdf(source: StatementPdfSource<number | string | b
     blocks.push({
       kind: "rows",
       heading: group.heading,
-      rows: group.rows.map(row => ({
+      // A note may have several lines. A row is one text, and the drawing leaves line breaks out, so they are spaces here.
+      rows: group.rows.map(row => ({ ...row, label: row.label.replace(/\s*\n\s*/g, " ") })).map(row => ({
         label: row.date ? `${row.label} · ${formatDate(row.date, locale, calendar, dict)}` : row.label,
         value: signed(shownMinor(group.key, row.amount)),
         ...(row.under || row.notes?.length ? { note: [row.under, ...row.notes ?? []].filter(Boolean).join(locale === "en" ? " " : "") } : {}),

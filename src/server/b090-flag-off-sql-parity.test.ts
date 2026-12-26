@@ -712,6 +712,8 @@ $&`)
         .replace('import { brandV3ReadForOrg } from "./brand-v3";\n', '$&import { confirmElectricityReview, reviewElectricity } from "./utility-correction";\n')
         .replace('    taipowerPayer: text(formData.get("taipowerPayer")) || undefined,\n', '$&    twoMeters: text(formData.get("meters")) === "2",\n')
         .replace("  if (keep) {\n", `$&    for (const [key, field] of [["bill", "billTotal"], ["kwh", "totalKwh"], ["again", "again"], ["meters", "meters"]]) if (formData.has(field)) params.set(key, text(formData.get(field)).trim().slice(0, 16));\n`)
+        // Spec-Change: MGT-198-AC4c — the typed days of a refused registration stay as well.
+        .replace('    params.set("rate", text(formData.get("rate")).trim().slice(0, 16));\n', `    // MGT-198-AC4c: a new registration's days are typed. A correction keeps its own.\n    if (!sourceRunId) for (const [key, field] of [["from", "periodStart"], ["to", "periodEnd"]]) params.set(key, text(formData.get(field)).trim().slice(0, 10));\n$&`)
         .replace("    const result = await prepareUtilityRun(session, utilityInput(formData));\n", '    const result = keep ? await reviewElectricity(session, utilityInput(formData), text(formData.get("again"))) : { ...await prepareUtilityRun(session, utilityInput(formData)), review: null };\n')
         .replace("&month=${encodeURIComponent(month)}`);\n  } catch (error) {\n    bounce(utilityBack", () => '&month=${encodeURIComponent(month)}${result.review ? `&review=${result.review}` : ""}`);\n  } catch (error) {\n    bounce(utilityBack')
         .replace("    await confirmUtilityRun(session, runId);\n", '    const review = text(formData.get("review"));\n    if (review) next.set("review", review);\n    await (review ? confirmElectricityReview(session, runId, review) : confirmUtilityRun(session, runId));\n    next.delete("review");\n')
@@ -760,6 +762,8 @@ $&`)
         .replace("  const back = `/m/properties/${propertyId}/edit`;\n", "")
         // Spec-Change: 編輯物件 also sends the last bill as it was shown, so that an unchanged one isn't registered again for this month.
         .replace('        rate: text(formData.get("rate")),\n      },\n    });\n    redirect(`/m/properties/${propertyId}`);', '        rate: text(formData.get("rate")),\n        ...(formData.has("openedBill") ? { opened: { bill: text(formData.get("openedBill")), usage: text(formData.get("openedUsage")) } } : {}),\n      },\n    });\n    redirect(`/m/properties/${propertyId}`);')
+        // Spec-Change: MGT-238-AC1, and the split and the price, so that unchanged ones aren't written to every home and room.
+        .replace('usage: text(formData.get("openedUsage")) } } : {}),', 'usage: text(formData.get("openedUsage")),\n          ...(formData.has("openedSplit") ? { split: text(formData.get("openedSplit")), rate: text(formData.get("openedRate")) } : {}) } } : {}),')
         .replace("    redirect(`/m/properties/${propertyId}`);\n  } catch (error) {\n    bounce(back, error);\n", "    redirect(`/m/properties/${propertyId}`);\n  } catch (error) {\n    if (!(error instanceof FlowError) && !isRedirect(error)) console.error(\"action failed:\", error instanceof Error ? error.message : String(error));\n    return actionError(error);\n")
       : show(S3_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15

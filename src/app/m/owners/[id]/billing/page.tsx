@@ -4,6 +4,8 @@ import { Suspense } from "react";
 import { notFound, redirect } from "next/navigation";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
+import { pageBrandV4 } from "@/server/brand-v4";
+import { OwnerBillingV4 } from "@/components/v4/owner-billing";
 import { custodianSettingsEnabled, readCustodian, type OwnerCustodianView } from "@/server/b135b-custodian";
 import { isUuid } from "@/server/repair-rules";
 import { getSession } from "@/server/session";
@@ -42,6 +44,13 @@ async function Body({ session, id, custody, payee, report }: {session: Session; 
   if (!can(session, "stmt.view")) redirect("/m/noperm?need=stmt.view");
   const fee = await readOwnerFee(session, id).catch(() => null);
   if (fee?.state === "missing") notFound();
+  // Brand 4.0 has no drawing for the payee settings: with them on the whole page stays 3.0.
+  if (!payee && await pageBrandV4(session.orgId)) {
+    const held = custody ? await readCustodian(session, "owner", id) : null;
+    if (held?.status === "forbidden") redirect("/m/noperm?need=props.view");
+    if (held && held.status !== "ok" && held.status !== "unavailable") notFound();
+    return <OwnerBillingV4 locale={session.locale} ownerId={id} fee={fee ? fee.view : "failed"} custody={!held ? null : held.status === "ok" ? held as unknown as OwnerCustodianView : "failed"} report={report} />;
+  }
   const section = fee ? <OwnerFeeSection locale={session.locale} ownerId={id} view={fee.view} report={report} />
     : <CustodianLoadError locale={session.locale} retryHref={`/m/owners/${id}/billing`} />;
   if (payee) {

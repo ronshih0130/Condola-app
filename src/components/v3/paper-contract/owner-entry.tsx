@@ -5,6 +5,8 @@ import { paperContractAvailableFor, paperContractView3 } from "../../../server/p
 import { ownerPaperLease } from "../../../server/paper-contract-ui";
 import { ownerLeaseFilesUI3, signerLeaseUI3 } from "../../../server/esign/signer-ui";
 import { signerCanAct3 } from "../../../lib/esign-signer-v3";
+import { pageBrandV4 } from "../../../server/brand-v4";
+import { OwnerContractsRow } from "../../v4/owner-unit";
 import { paperCopy as c } from "./copy";
 
 export function ownerPaperHref(unitId: string, roomId: string | null) {
@@ -23,6 +25,7 @@ export async function OwnerPaperEntry({ session, unitId, roomId }: { session: Se
     const signing = files.completed ? null : await signerLeaseUI3(session, files.leaseId);
     status = files.completed ? "已完成簽署・線上" : signing && signerCanAct3(signing) ? "待簽署" : "";
   }
+  if (await pageBrandV4(session.orgId)) return <OwnerContractsRow href={ownerPaperHref(unitId, roomId)} title={c.ownerTitle} status={status} />;
   return <Link className="owner-units-link" href={ownerPaperHref(unitId, roomId)} data-testid="owner-paper-entry">
     <span className="owner-units-place">{c.ownerTitle}</span>
     {status && <small className="owner-units-sub">{status}</small>}

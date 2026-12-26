@@ -33,6 +33,7 @@ test("the bill's panel and the one press", { timeout: 120_000 }, async t => {
   const first = page.getByTestId("bills-card").first().getByTestId("bills-open"), panel = page.locator("dialog[open]");
   await first.click(); assert.match(await panel.innerText(), /測試公寓 1F 測試租客[\s\S]*NT\$18,000/);
   assert.equal(await panel.evaluate(node => !!node.closest(".b4")), true, "the 4.0 styles reach the panel");
+  assert.match(await panel.locator(".b4-bills-tot").innerText(), /合計/);
   await page.keyboard.press("Escape"); assert.equal(await panel.count(), 0); assert.equal(await first.evaluate(node => node === document.activeElement), true, "the focus goes back to the row");
   await first.click(); assert.equal(await panel.count(), 1, "it opens again"); await panel.locator(".b4-x").click();
   const button = page.getByTestId("bills-generate");

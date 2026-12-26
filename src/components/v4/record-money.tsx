@@ -62,7 +62,7 @@ export function RecordMoneyFormV4({ cancelHref, unread, ...props }: RecordMoneyP
         <label className="b4-f">{c.method}<select className="b4-inp" value={f.method} onChange={event => f.setMethod(event.target.value === "bank_transfer" ? "bank_transfer" : "cash")}>
           <option value="cash">{c.cash}</option><option value="bank_transfer">{c.transfer}</option></select></label>
         {f.needsLast5 ? <div className="b4-record-field"><label className="b4-f">{c.last5}<input className="b4-inp" required inputMode="numeric" maxLength={5} pattern="[0-9]{5}" value={f.last5} {...told("last5")} onChange={event => f.setLast5(event.target.value)} /></label>{line("last5")}</div> : null}
-        <label className="b4-f">{c.reference}<textarea className="b4-inp" value={f.reference} onChange={event => f.setReference(event.target.value)} /></label>
+        <label className="b4-f">{c.reference}<textarea className="b4-inp" rows={1} value={f.reference} onChange={event => f.setReference(event.target.value)} /></label>
         {f.unseen ? <WaitingReports locale={locale} reports={f.reports.filter(report => !f.seen?.includes(report.id))} onOther={f.other} />
           : f.asks && f.recorded ? <MaybeRecorded key={f.recorded.question.shown} locale={locale} question={f.recorded.question} onSame={() => f.setDone("same")} onOther={() => f.recorded && f.setMaybe({ ...f.recorded, other: true })} />
           : f.reports.length > 0 ? <div className="b4-note"><StillWaiting locale={locale} /></div> : null}

@@ -1,5 +1,6 @@
 import * as fontkitModule from "@pdf-lib/fontkit";
 import { PDFDocument, StandardFonts } from "pdf-lib";
+import { embedChineseFont } from "../../lib/pdf-font";
 import { contractVersionDigest } from "./document";
 
 export type GeneratedContractProof = Readonly<{ body: string; documentDigest: string }>;
@@ -25,7 +26,7 @@ export async function generateContractPdf(body: string, fontBytes: Uint8Array) {
   pdf.registerFontkit(mod.default ?? (
     fontkitModule as unknown as Parameters<typeof pdf.registerFontkit>[0]
   ));
-  const font = await pdf.embedFont(fontBytes, { subset: false });
+  const font = await embedChineseFont(pdf, fontBytes);
   const latin = await pdf.embedFont(StandardFonts.Helvetica);
   const supported = new Set(font.getCharacterSet());
   let page = pdf.addPage([595.28, 841.89]);
@@ -101,8 +102,9 @@ export async function stampSignature(
       fontkitModule as unknown as Parameters<typeof pdf.registerFontkit>[0]
     );
     pdf.registerFontkit(fontkit);
-    const cjk = await pdf.embedFont(input.fontBytes, { subset: false });
+    const cjk = await embedChineseFont(pdf, input.fontBytes);
     const supported = new Set(cjk.getCharacterSet());
+    supported.delete(0xffff); // Ends the font's character table; it has no glyph.
     // The CJK face has no Latin letters, digits or ASCII punctuation, so a mixed
     // name such as "Ann（代表公司）" needs both faces. A character in neither face
     // must not block the last signature: use its base letter, else a visible 〓.
