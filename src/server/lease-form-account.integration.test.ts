@@ -19,7 +19,6 @@ const person = (userId: string, kind: "staff" | "tenant", role: "admin" | "manag
   kind, role, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null });
 const staff = [person(USERS.admin, "staff", "admin"), person(USERS.manager, "staff", "manager"), person(USERS.accountant, "staff", "accountant")];
 const tenant = person(USERS.tenant, "tenant", null);
-const KEYS = ["payee_details", "mgt176_payee_s1"];
 
 test.before(async () => {
   clone = await cloneTestDatabase(); process.env.DATABASE_URL = clone.url;
@@ -28,8 +27,9 @@ test.before(async () => {
 });
 test.after(async () => { try { await clone?.cleanup(); } finally { process.env.DATABASE_URL = originalUrl; } });
 
-async function switches(on: boolean) {
-  for (const key of KEYS) {
+/** The payment account settings, and an owner's own account as the payee. */
+async function switches(settings: boolean, ownerAccounts = settings) {
+  for (const [key, on] of [["payee_details", settings], ["mgt176_payee_s1", ownerAccounts]] as const) {
     await query(`INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',$3::boolean,'allowed_org_ids',jsonb_build_array($2::text),'expires_at','2027-02-01T07:59:59Z'))
       ON CONFLICT (key) DO UPDATE SET value=excluded.value`, [key, ORG_ID, on]);
     await query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,$3::boolean) WHERE id=$1", [ORG_ID, key, on]);
@@ -59,10 +59,12 @@ async function onTheBill(leaseId: string) {
   assert.ok(result.ok, result.reason);
   return result.data.account?.bank_name ?? null;
 }
+/** The bank on the form as staff download it (every role alike), and as the tenant does. */
 async function onTheForm(leaseId: string) {
-  const read = await Promise.all([...staff, tenant].map(async session => { const row = await leasePdfSource(session, leaseId); assert.ok(row); return row.bankName; }));
-  assert.equal(new Set(read).size, 1, `staff and the tenant read the same form: ${read.join(", ")}`);
-  return read[0];
+  const [first, ...rest] = await Promise.all([...staff, tenant].map(async session => { const row = await leasePdfSource(session, leaseId); assert.ok(row); return row.bankName; }));
+  const forTenant = rest.pop() ?? null;
+  for (const other of rest) assert.equal(other, first, "every staff role reads the same form");
+  return { staff: first, tenant: forTenant };
 }
 
 test("the lease form names the bank of the account on the lease's bills, or none", async () => {
@@ -73,7 +75,9 @@ test("the lease form names the bank of the account on the lease's bills, or none
     ($1,'Older of the company','甲舊銀行','TWD',NULL,true,'2001-01-01'),($1,'Older of the home','乙舊銀行','TWD',$2,true,'2001-01-02')`, [ORG_ID, home]);
   const same = async (expected: string | null, why: string) => {
     assert.equal(await onTheBill(id), expected, `the bill: ${why}`);
-    assert.equal(await onTheForm(id), expected, `LEASE_FORM_NAMES_ANOTHER_ACCOUNT: ${why}`);
+    const form = await onTheForm(id);
+    assert.equal(form.staff, expected, `LEASE_FORM_NAMES_ANOTHER_ACCOUNT: ${why}`);
+    assert.equal(form.tenant, expected, `the tenant's copy: ${why}`);
   };
   await same(null, "no account is chosen");
   const company = await account("公司銀行", { standard: true });
@@ -97,17 +101,22 @@ test("the lease form names the bank of the account on the lease's bills, or none
 });
 
 test("a company without the payment account settings keeps its form as it was", async () => {
-  await switches(true);
+  // Only the accounts of this test are visible to tenants.
+  await query("UPDATE bank_accounts SET archived_at=now() WHERE org_id=$1 AND archived_at IS NULL", [ORG_ID]);
+  await switches(true, false);
   const { id, home } = await lease();
-  await query("INSERT INTO bank_accounts(org_id,nickname,bank_name,currency,property_id,show_to_tenants) VALUES($1,'Of the home','丙舊銀行','TWD',$2,true)", [ORG_ID, home]);
-  assert.equal(await onTheForm(id), null, "with the settings nobody chose this account");
-  const before = async (why: string) => assert.equal(await onTheForm(id), "丙舊銀行", `the property's visible account, as before: ${why}`);
+  const visible = (bank: string, forHome: string | null) => query("INSERT INTO bank_accounts(org_id,nickname,bank_name,currency,property_id,show_to_tenants) VALUES($1,$2,$2,'TWD',$3,true)", [ORG_ID, bank, forHome]);
+  const reads = async (expected: string | null, why: string) => assert.deepEqual(await onTheForm(id), { staff: expected, tenant: expected }, why);
+  await visible("丙舊銀行", home);
+  await reads(null, "with the settings nobody chose this account");
   await query("UPDATE organizations SET feature_flags=feature_flags-'payee_details' WHERE id=$1", [ORG_ID]);
-  await before("the company's own switch is missing");
-  await switches(true);
+  await reads("丙舊銀行", "as before: the company's own switch is missing");
+  await switches(true, false);
   await query("UPDATE platform_settings SET value=jsonb_set(value,'{allowed_org_ids}','[]') WHERE key='payee_details'");
-  await before("the company isn't on the list");
+  await reads("丙舊銀行", "as before: the company isn't on the list");
   await switches(false);
-  await before("everything is off");
-  assert.match(JSON.stringify(await leasePdfForSession(staff[0], id)), /丙舊銀行/);
+  await reads("丙舊銀行", "as before: everything is off");
+  await visible("丁舊銀行", null);
+  await reads("丁舊銀行", "as before: a visible account of the whole company comes first");
+  assert.match(JSON.stringify(await leasePdfForSession(staff[0], id)), /丁舊銀行/);
 });
