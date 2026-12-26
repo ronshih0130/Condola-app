@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "MGT-169 item 9 and payment day 29 or 30 in shorter months: replaces the text of the two bill planners, checked before and after. No table, right or stored bill changes. The earlier app reads the new refusal codes as its general sentence. Undo restores both texts."
+}

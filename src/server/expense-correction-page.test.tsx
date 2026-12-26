@@ -6,6 +6,8 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { expenseStatusKey } from "../components/ui";
+import { ExpenseV4 } from "../components/v4/expenses";
 import * as i18n from "../i18n";
 import * as errorTexts from "../i18n/errors";
 import * as archive from "../i18n/record-archive";
@@ -23,6 +25,7 @@ import * as repairCostRules from "./repair-cost-rules";
 import { parseAmountCents } from "./expenses";
 import type { CorrectionOverview } from "./statement-corrections";
 
+Object.assign(globalThis, { React });
 const requireHere = createRequire(import.meta.url), text = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
 const gone = (to: string) => Object.assign(new Error(to), { to });
 const parts = { vendor: [] as (string | undefined)[], error: "", keys: (key: string) => ({ repair: "i_cat_repair" } as Record<string, string>)[key] ?? "" };
@@ -50,9 +53,9 @@ async function page(file: string, { v3 = true, v4 = false, item = row, found = o
     "@/i18n": i18n, "@/i18n/record-archive": archive, "@/i18n/lanes/brand-v3-late-payment": late, "@/i18n/lanes/brand-v3-expense-correct-staff": staff, "@/i18n/lanes/brand-v3-taipower": taipower,
     "@/i18n/lanes/brand-v3-electricity-again": again, "@/server/utility-correction": { costChanges: async () => [] },
     "@/lib/repair-labels": repairLabels, "@/server/repair-cost-rules": repairCostRules, "@/components/repair-cost-check": { OwnerPartField: shown("owner part") },
-    "@/components/v4/expenses": {}, // 4.0 has its own test
+    "@/components/v4/expenses": { ExpenseV4 },
     "@/components/expense-form": { ExpenseForm: ({ defaults }: { defaults: { vendorId?: string; vendorName: string; vendorTyped?: string } }) => { parts.vendor = [defaults.vendorId, defaults.vendorName, defaults.vendorTyped]; return <b>expense form</b>; } }, "@/components/v3/m/expenses/correct-form": { SettleCorrection: shown("settle"), CorrectForm: shown("correct") },
-    "@/components/ui": { ErrorBanner: none, PageHeader: ({ title, crumb }: { title: string; crumb: React.ReactNode }) => <h1>{title}{crumb}</h1>, expenseCategoryKey: parts.keys, expenseStatusClass: () => "", expenseStatusKey: () => "i_save" },
+    "@/components/ui": { ErrorBanner: none, PageHeader: ({ title, crumb }: { title: string; crumb: React.ReactNode }) => <h1>{title}{crumb}</h1>, expenseCategoryKey: parts.keys, expenseStatusClass: () => "", expenseStatusKey },
     "@/server/brand-v3": { brandV3ReadForOrg: async () => v3, brandV3EnabledForOrg: async () => v3 }, "@/server/expense-correction-action": {}, "@/server/expense-correction-view": view, "@/server/money": { taipeiToday: () => "2027-01-09" },
     "@/components/v3/m/expenses/included": { ExpenseIncluded: ({ children }: { children: React.ReactNode }) => children }, "@/server/report-left-over": { readExpensesLeft: async () => { assert.ok(v3, "2.0 reads nothing new"); return new Map(); } },
     "@/server/perms": { can: () => may, noPermHref: () => null }, "@/components/management-empty-state": { ManagementEmptyState: none },
@@ -102,6 +105,25 @@ test("after-start 12/23: the list says what the expense's own page offers: 更�
   // The same answer as the page behind it.
   for (const found of [overview(), corrected, overview({ older: ["2026-12"] }), overview({ reported: [] })])
     assert.equal(await button({ found }) === c.correct, (await page(EXPENSE, { found })).includes('href="/m/expenses/e1/correct"'));
+});
+
+for (const v4 of [false, true]) test(`${v4 ? "4.0" : "3.0"}: the page of an expense that was changed or voided since shows it as it is now, and never says that a voided one was saved`, async () => {
+  const SAVED = i18n.makeT("zh-TW")("i_expense_saved"), free = { ...row, on_issued: false }, none = overview({ reported: [] });
+  const shown = async (item: typeof row, query: Record<string, string>, found = none) => text(await page(EXPENSE, { v4, item, query, found }));
+  // Just saved, and nothing happened since.
+  const saved = await shown(free, { saved: "1" }); assert.ok(saved.includes(SAVED) && saved.includes("NT$60,000") && saved.includes("已核准"));
+  // A colleague changed the amount and the note: the retry opens it without `saved`.
+  const changed = await shown({ ...free, amount_minor: "5000000", description: "Boiler" }, {});
+  assert.ok(changed.includes("NT$50,000") && changed.includes("Boiler") && !changed.includes("NT$60,000") && !changed.includes("Heater") && !changed.includes(SAVED));
+  // Voided: said as its status, also when the address still has `saved`.
+  for (const query of [{}, { saved: "1" }] as Record<string, string>[]) {
+    const voided = await shown({ ...free, status: "void", included: false }, query);
+    assert.ok(voided.includes("已作廢") && voided.includes("不計入屋主報表") && !voided.includes(SAVED) && !voided.includes("已核准"), JSON.stringify(query));
+  }
+  // Corrected after the owner's report was issued: the amount that counts now stands with it.
+  const later = await shown(row, { saved: "1", again: "1" }, corrected); assert.ok(later.includes("已更正為 NT$6,000") && !later.includes(SAVED));
+  // A retry that found it unchanged, and a change of the note of a corrected one, were saved.
+  assert.ok((await shown(free, { saved: "1", again: "1" })).includes(SAVED)); assert.ok((await shown(row, { saved: "1" }, corrected)).includes(SAVED));
 });
 
 test("AC8m, AC8i: the correction under the amount, its history, and who may record a return", async () => {

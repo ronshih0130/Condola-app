@@ -118,15 +118,13 @@ test("MGT-170-AC8: with 退租結算 on, electricity that no bill takes is taken
   assert.equal(seen.size, 2, "with and without a bill");
 });
 
-test("MGT-202-AC3: a month without the payment day gets no bill, so none is promised", () => {
+// Spec-Change: CoS 2026-12-26, payment day 29 or 30 in a shorter month is its last day, as 31. Before: no bill, so none was promised.
+test("MGT-202-AC3: a month without the payment day has its last day instead, so its bill is promised", () => {
   const day = "2027-02-10", promised = "2027 年 2 月的帳單會計算到 2027-02-10，之後不再開立帳單。";
-  for (const dueDay of [29, 30]) {
-    assert.equal(billRunsTo({ ...base, dueDay }, day), false);
-    assert.equal(text({ dueDay }, day)[0], gap("2027-02-01", day));
-    assert.equal(billRunsTo({ ...base, dueDay }, "2027-03-10"), true);
+  for (const dueDay of [28, 29, 30, 31]) {
+    assert.equal(billRunsTo({ ...base, dueDay }, day), true, String(dueDay)); assert.equal(text({ dueDay }, day)[0], promised, String(dueDay));
+    for (const other of ["2027-03-10", "2028-02-10"]) assert.equal(billRunsTo({ ...base, dueDay }, other), true, `${dueDay}, ${other}`);
   }
-  for (const dueDay of [28, 31]) assert.equal(text({ dueDay }, day)[0], promised, "31 is the last day of the month");
-  assert.equal(billRunsTo({ ...base, dueDay: 29 }, "2028-02-10"), true, "a leap year");
 });
 
 test("MGT-202-AC4b/5/6: when the lease ends, from when a new one can start, and who is told", () => {
