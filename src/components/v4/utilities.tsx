@@ -73,7 +73,7 @@ export function UtilitiesV4(props: UtilitiesV4Props) {
       <div className={fields && shares ? "b4-power-cols" : "b4-power-one"}>{waiting && !billed ? <>{fields}{shares}</> : <>{shares}{fields}</>}</div></>}
     {voiding && result && !result.review ? <SheetV4 title={t("i_utility_void")} close={taipowerCopy(locale).cancel} back={here()}>
       <form className="b4-form" action={result.discard}><input type="hidden" name="runId" value={result.detail.run.id} />
-        <label className="b4-f">{t("i_utility_void_reason")}<input className="b4-inp" name="reason" data-testid="utility-void-reason" /></label>
+        <label className="b4-f">{t("i_utility_void_reason")}<input className="b4-inp" name="reason" required data-testid="utility-void-reason" /></label>
         <div className="b4-acts"><PendingSubmit label={t("i_utility_void")} pendingLabel={t("i_utility_working")} testId="utility-void" className="b4-btn del wide" />
           <Link className="b4-lk" href={here()} scroll={false}>{taipowerCopy(locale).cancel}</Link></div></form></SheetV4> : null}
   </section></div></div>;

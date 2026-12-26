@@ -66,6 +66,8 @@
   "src/server/mgt190-action.ts#actionCancelLease": "leases.edit",
   "src/server/tenant-lease-history.ts#tenantCancellation": null,
   "src/server/tenant-lease-history.ts#tenantCancelledThreads": "messages.send",
+  "src/server/tenant-lease-history.ts#tenantEndedThreads": "messages.send",
+  "src/server/tenant-lease-history.ts#tenantMovedOutOn": null,
   "src/server/actions.ts#actionUpdateLease": "leases.edit",
   "src/server/actions.ts#actionSimulateSign": "leases.edit",
   "src/server/actions.ts#actionUploadSignedPdf": "leases.edit",

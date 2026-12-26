@@ -35,7 +35,7 @@ export function StaffReportUnreadV4({ id, locale, canRecord = false }: { id: str
 /** MGT-228: what a report can't deduct, for staff. A cost and the fee open their own page for those who may open it. */
 export function LeftNoteV4({ note, ownerId, session }: { note: LeftNote; ownerId: string; session: Session }) {
   return <div className="b4-note warn" role="status" data-testid="statement-left-over"><b>{note.sum}</b>
-    {note.lines.map(line => <p key={line.expenseId ?? "fee"}>{line.before}{can(session, line.expenseId === null ? "props.view" : "exp.add")
+    {note.lines.map(line => <p key={line.expenseId ?? "fee"}>{line.before}{can(session, line.expenseId === null ? "props.edit" : "exp.add")
       ? <Link className="b4-lk" href={line.expenseId === null ? `/m/owners/${ownerId}/billing#management-fee` : `/m/expenses/${line.expenseId}`}>{line.link}</Link> : line.link}{line.after}</p>)}
     <p>{note.why}</p>{note.unpaid ? <p>{note.unpaid}</p> : null}</div>;
 }

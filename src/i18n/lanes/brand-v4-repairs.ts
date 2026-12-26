@@ -1,4 +1,5 @@
-import type { Locale } from "..";
+import { makeT, type Locale } from "..";
+import { REPAIR_CAT_KEY } from "@/lib/repair-labels";
 
 /**
  * One repair for staff in 4.0 (hub brand-4.0/wave3), built with the CoS's yes of 2026-12-23; Ron has not seen these words yet.
@@ -14,4 +15,6 @@ const en: typeof zh = {
   waitTime: "Waiting for the vendor to suggest a time", estimateFirst: "Waiting for the vendor's estimate. A time can be agreed after that.", cost: "Cost reported by the vendor",
   linkHint: "Send the link to the vendor yourself. It stops working after {days} days, or earlier if you turn it off.",
 };
+/** What kind of repair it is, in the word the tenant chose: 「冷氣」. The other kinds, and 3.0, keep the shared words. */
+export const repairTypeV4 = (category: string, locale: Locale) => category === "hvac" && locale === "zh-TW" ? "冷氣" : makeT(locale)(REPAIR_CAT_KEY[category] ?? "i_cat_other");
 export function brandV4RepairsCopy(locale: Locale) { return locale === "en" ? en : zh; }

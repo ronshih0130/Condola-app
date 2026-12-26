@@ -31,7 +31,8 @@ const day = (value: string | null | undefined) => value ? listDate(value, value,
 const slashes = (text: string) => text.replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, (_, y, m, d) => `${y}/${Number(m)}/${Number(d)}`);
 const Arrow = ({ d }: { d: string }) => <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 const Frame = ({ children, ...rest }: { children: ReactNode } & React.ComponentProps<"section">) => <div className="b4"><div className="b4-region"><section {...rest} className="b4-lease-page">{children}</section></div></div>;
-const Back = () => <Link className="b4-back" href="/m/leases"><Arrow d="M15 6l-6 6 6 6" />{t("s_fba85ae")}</Link>;
+/** Without a way into the lease list (lease-menu.ts) the word stays and leads nowhere. */
+const Back = ({ noList }: { noList?: boolean }) => noList ? <span className="b4-back">{t("s_fba85ae")}</span> : <Link className="b4-back" href="/m/leases"><Arrow d="M15 6l-6 6 6 6" />{t("s_fba85ae")}</Link>;
 
 /** The first sentence of 3.0 as the heading, with its links. */
 function Sentence({ line, tenant, room }: { line: Mgt180LineOne } & Pick<Parameters<typeof Mgt180Header>[0], "tenant" | "room">) {
@@ -40,13 +41,13 @@ function Sentence({ line, tenant, room }: { line: Mgt180LineOne } & Pick<Paramet
     : part === "{房間}" ? <Link key={n} href={room.href}>{room.label}</Link> : <React.Fragment key={n}>{slashes(part)}</React.Fragment>);
 }
 
-export function LeaseHeaderV4({ id, title, line, lineLink, urgent, tenant, room, menu, tabs, current, names, children }: Omit<Parameters<typeof Mgt180Header>[0], "crumb"> & {
+export function LeaseHeaderV4({ id, title, line, lineLink, urgent, tenant, room, menu, tabs, current, noList, names, children }: Omit<Parameters<typeof Mgt180Header>[0], "crumb"> & {
   /** everybody who rents, for the line under the heading; children: what has to be read before anything else */
   names: string[]; children?: ReactNode;
 }) {
   const label: Record<Mgt180Tab, string> = { ...mgt180Copy.tabs, renewal: renewalV3Copy(L).entry };
   return <>
-    <Back />
+    <Back noList={noList} />
     <header className="b4-lease-head" data-testid="mgt180-head">
       <div><h1 id="mgt180-title" className="b4-h1" data-line={line?.kind}>{line ? <Sentence line={line} tenant={tenant} room={room} /> : title}</h1>
         {/* The names stand here unless the heading already says one of them. */}
@@ -103,6 +104,8 @@ export function LeaseTermsV4({ id, lease, lessor, room, edit, locked, depositTab
   </section>;
 }
 
+/** As a row of 今天: `bill` lets the money page start its list at a bill that stands after the first fifty. */
+const rowHref = (href: string, leaseId: string) => href.replace("#bill-", `&bill=${encodeURIComponent(leaseId)}#bill-`);
 /** 繳款: month, its state, what is due on the right. A line that explains something stays outside the row's link. */
 export function LeaseBillsV4({ id, bills, payRecord, signingComplete, signingLink, noReminder }: Parameters<typeof Mgt180BillsCard>[0]) {
   const m = moneyPageCopy(L), pay = brandV3TenantPayCopy(L), leftOut = rentReminderLines(noReminder, L);
@@ -114,7 +117,7 @@ export function LeaseBillsV4({ id, bills, payRecord, signingComplete, signingLin
         const amount = leaseEndAmount(bill) ?? (bill.status === "stopped" ? null : billShownMinor(bill)), received = leaseEndReceived(bill);
         const part = (bill.status === "overdue" || bill.status === "partial") && BigInt(bill.confirmedMinor) > BigInt(0) && BigInt(bill.remainingMinor) > BigInt(0);
         return <li id={`bill-${bill.month}`} key={bill.month} data-month={bill.month} data-status={bill.status}>
-          <Link className="b4-lease b4-lease-bill" href={mgt180BillHref(bill, payRecord)}><span><b>{pay.monthWithYear.replace("{year}", bill.month.slice(0, 4)).replace("{month}", String(Number(bill.month.slice(5, 7))))}</b>
+          <Link className="b4-lease b4-lease-bill" href={rowHref(mgt180BillHref(bill, payRecord), bill.leaseId)}><span><b>{pay.monthWithYear.replace("{year}", bill.month.slice(0, 4)).replace("{month}", String(Number(bill.month.slice(5, 7))))}</b>
             <span className="b4-line">{owned ?? (word ? <span className={`b4-st ${managerStatusTone(word) ?? "mute"}`}>{word}</span> : null)}<LeaseEndChip bill={bill} locale={L} /></span>
             {part ? <span className="b4-m b4-line num">{m.partialAmounts.replace("{paid}", moneyLabel(bill.confirmedMinor, bill.currency, L)).replace("{balance}", moneyLabel(bill.remainingMinor, bill.currency, L))}</span> : null}
             {received ? <span className="b4-m b4-line num" data-testid="money-received-amount">{m.paid} {moneyLabel(received, bill.currency, L)}</span> : null}</span>
@@ -136,8 +139,8 @@ export function LeaseCancelledV4({ lease, copy, create }: { lease: Pick<Mgt180Le
     {create ? <Link className="b4-btn wide" href={create}>{copy.create}</Link> : null}
   </div>;
 }
-export function LeaseErrorV4({ id }: { id: string }) {
+export function LeaseErrorV4({ id, noList }: { id: string; noList?: boolean }) {
   const c = brandV3OwnerStateCopy(L);
-  return <Frame role="alert" data-testid="mgt180-error"><Back /><p className="b4-say">{c.error}</p><p><a className="b4-btn" href={page(id)}>{c.retry}</a></p></Frame>;
+  return <Frame role="alert" data-testid="mgt180-error"><Back noList={noList} /><p className="b4-say">{c.error}</p><p><a className="b4-btn" href={page(id)}>{c.retry}</a></p></Frame>;
 }
-export const LeaseLoadingV4 = () => <Frame aria-busy="true" aria-label={tenantsCopy(L).loading} data-testid="mgt180-loading"><Back /><div className="b4-sk" aria-hidden="true"><i /><i /><i /><i /></div></Frame>;
+export const LeaseLoadingV4 = ({ noList }: { noList?: boolean }) => <Frame aria-busy="true" aria-label={tenantsCopy(L).loading} data-testid="mgt180-loading"><Back noList={noList} /><div className="b4-sk" aria-hidden="true"><i /><i /><i /><i /></div></Frame>;

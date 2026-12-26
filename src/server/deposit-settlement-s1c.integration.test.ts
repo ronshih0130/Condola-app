@@ -839,8 +839,13 @@ test("the sent settlement: the tenant who signs and the current owner read it, n
   assert.equal((await gw("b011_edit_draft", [randomUUID(), lease, f.id, f.rev, "begin_correction", null, null, null, null, null, null])).status, "saved");
   const tenant = await read("tenant", "tenant"), owner = await read("owner", "owner");
   assert.ok(tenant.state === "ready" && owner.state === "ready");
-  assert.deepEqual({ ...tenant.view, place: null }, { ...owner.view, place: null }, "one version for both");
-  assert.equal(tenant.view.place, null); assert.ok(owner.view.place); assert.ok(owner.view.firm);
+  assert.deepEqual(tenant.view, owner.view, "one version for both, and the same home in the heading");
+  // The home is the one of the settlement's own lease, whichever lease the tenant has chosen at the top.
+  const home = async (id: string) => (await db.query("SELECT p.name||' '||u.label||coalesce(' '||r.label,'') AS place FROM public.leases l JOIN public.properties p ON p.id=l.property_id JOIN public.units u ON u.id=l.unit_id LEFT JOIN public.rooms r ON r.id=l.target_room_id WHERE l.id=$1", [id])).rows[0].place as string;
+  const other = (await db.query("SELECT l.id::text AS id FROM public.leases l WHERE l.org_id=$1 AND l.unit_id<>(SELECT x.unit_id FROM public.leases x WHERE x.id=$2) ORDER BY l.id LIMIT 1", [ORG_ID, lease])).rows[0].id as string;
+  assert.notEqual(await home(other), await home(lease));
+  const chosenOther = await sentSettlement({ ...as("tenant", "tenant"), leaseId: other }, lease, deps);
+  assert.ok(chosenOther.state === "ready"); assert.equal(chosenOther.view.place, await home(lease)); assert.ok(owner.view.firm);
   assert.deepEqual(tenant.view.versions.map(v => [v.versionNo, v.depositMinor, v.totalMinor, v.lines.map(l => [l.category, l.amountMinor, l.files])]),
     [[1, "1000", "100", [["cleaning", "100", [attached.evidenceId]]]]]);
   for (const id of [USERS.admin, USERS.manager, "createdBy", "sourceLeaseCharge", "draft", "custod", "storage"]) assert.equal(JSON.stringify(owner.view).includes(id), false, id);

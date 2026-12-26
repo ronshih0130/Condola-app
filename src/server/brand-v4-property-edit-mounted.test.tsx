@@ -143,6 +143,29 @@ test("MGT-223 and MGT-238-AC1: the mounted property edit form keeps drafts and s
     }
   }
 
+  // MGT-238-AC2: below 分攤方式, before anybody saves, and gone again when both are as they were.
+  for (const [locale, look, sentence] of [["zh-TW", undefined, "更改分攤方式或每度電價，會套用到此物件的所有戶別和房間。"], ["zh-TW", "v4", "更改分攤方式或每度電價，會套用到此物件的所有戶別和房間。"],
+    ["en", "v4", "Changing the split or the rate applies to every unit and room in this property."]] as const) {
+    await open(locale, look);
+    if (look) await toggle(true);
+    const all = page.getByTestId("property-electricity-all");
+    const said = async (text: string, when: string) => { await page.waitForFunction(text => document.querySelector('[data-testid="property-electricity-all"]')!.textContent === text, text, { timeout: 5_000 }).catch(() => assert.fail(when)); };
+    await said("", "nothing is said when the page opens");
+    await field("street").fill("範例路3號");
+    await said("", "another address says nothing");
+    await field("rate").fill("5.5");
+    await said(sentence, "another price");
+    assert.equal(await all.evaluate(node => node.previousElementSibling!.contains(document.querySelector('[name="split"]'))), true, "directly below the split");
+    await field("rate").fill("5.0");
+    await said("", "the same price again");
+    await field("split").selectOption("even");
+    await said(sentence, "another split");
+    await send({ error: "errors.notFound" }, { ...stored, street: "範例路3號", split: "even", rate: "5.0" });
+    await said(sentence, "a refused save keeps what was typed and the sentence");
+    await field("split").selectOption("sub");
+    await said("", "both as they were");
+  }
+
   for (const [locale, sentence] of [["zh-TW", "最近一期台電帳單已有變更。請重新整理頁面，確認後再修改。"], ["en", "The latest Taipower bill has changed. Reload the page and check it before you edit."]] as const) {
     await open(locale, "v4");
     await toggle(true);

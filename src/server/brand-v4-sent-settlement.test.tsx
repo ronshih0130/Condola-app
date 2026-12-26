@@ -49,7 +49,7 @@ const CASES: Record<string, Case> = {
 };
 const WAYS = [["tenant", "/t/messages"], ["tenant", undefined], ["owner", undefined]] as const;
 const way = (kind: "tenant" | "owner", locale: "zh-TW" | "en", messagesHref?: string): four.SettlementWay => ({ kind, locale, leaseId: LEASE, messagesHref, leaseHref: messagesHref && "/t/lease" });
-const both = (one: Case, kind: "tenant" | "owner", messagesHref?: string, locale: "zh-TW" | "en" = "zh-TW") => { const view = viewOf(one, kind === "owner" ? PLACE : null);
+const both = (one: Case, kind: "tenant" | "owner", messagesHref?: string, locale: "zh-TW" | "en" = "zh-TW") => { const view = viewOf(one, PLACE);
   return [render(<sent.SentSettlementView view={view} kind={kind} locale={locale} messagesHref={messagesHref} />), render(<four.SentSettlementV4 view={view} way={way(kind, locale, messagesHref)} />)]; };
 /** The one row of 3.0 that 4.0 leaves out: deductions less deposit, once a refund was made. What the tenant owes is more than that. */
 const step = ({ deposit, total, refunds = [], paid = [] }: Case) => { const sum = (list: number[]) => list.reduce((a, b) => a + b, 0), back = deposit - total + sum(paid);
@@ -132,12 +132,12 @@ test("what the tenant paid counts once in the rows, which add up to what goes ba
   assert.deepEqual(rows({ deposit: 1000000, total: 1300000, paid: [100000, 100000] }).slice(2), ["租客已補，12/24: NT$1,000", "租客已補，12/25: NT$1,000"]);
 });
 
-test("tenant and owner read the same version; the place, the way back and the last sentence are their own", () => {
+test("tenant and owner read the same version under the same home; the way back and the last sentence are their own", () => {
   const body = (html: string) => html.slice(html.indexOf('data-testid="sent-head"'), html.indexOf('<div class="b4-sent-ask"'));
   for (const one of [CASES.back, CASES.paid, CASES.all]) assert.equal(body(both(one, "tenant", "/t/messages")[1]), body(both(one, "owner")[1]));
   const [ended, owner] = [both(CASES.back, "tenant")[1], both(CASES.back, "owner")[1]];
   assert.ok(ended.includes(`href="/t/history/${LEASE}"`)); assert.ok(both(CASES.back, "tenant", "/t/messages")[1].includes('href="/t/lease"')); assert.match(owner, /class="b4-back"[^>]*href="\/o"|href="\/o"[^>]*class="b4-back"/); assert.match(owner, /<\/svg>首頁<\/a>/);
-  assert.ok(owner.includes("此份結算僅供查看。")); assert.ok(ended.includes("如有疑問，請聯絡範例物業。")); assert.ok(!ended.includes(PLACE));
+  assert.ok(owner.includes("此份結算僅供查看。")); assert.ok(ended.includes("如有疑問，請聯絡範例物業。")); assert.ok(ended.includes(PLACE)); assert.ok(owner.includes(PLACE));
 });
 
 /** The page itself, with its answers replaced. */
@@ -163,6 +163,11 @@ test("who may not read it gets 3.0's answer before 4.0 is asked for; with brand_
   // Another running lease of this tenant is chosen: 我的租約 opens this one.
   assert.ok((await page("tenant", ready, true, { messagesHref: "/x" })).html.includes('href="/t/lease"'));
   assert.ok((await page("tenant", ready, true, { leaseId: ID, messagesHref: "/x" })).html.includes(leaseOpenHref(LEASE, "/t/lease").replace("&", "&amp;")));
+  // Whichever lease is chosen at the top, the heading names the home of this settlement, in both designs.
+  for (const leaseId of [LEASE, ID, null]) {
+    assert.ok(words((await page("tenant", ready, true, { leaseId, messagesHref: "/x" })).html).includes(PLACE));
+    assert.ok(words((await page("tenant", ready, false, { leaseId, messagesHref: "/x" })).html).includes(`退租結算・${PLACE}`));
+  }
 });
 
 test("the owner's way in: the same homes, days and addresses as 3.0's card, the older ones folded, and none without one", () => {

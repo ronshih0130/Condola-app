@@ -19,6 +19,7 @@ import * as errors from "./errors";
 import type { CorrectState } from "./expense-correction-action";
 import * as view from "./expense-correction-view";
 import * as format from "./format";
+import * as emptyCta from "../lib/empty-cta";
 import * as repairLabels from "../lib/repair-labels";
 import * as repairCostRules from "./repair-cost-rules";
 import { parseAmountCents } from "./expenses";
@@ -46,6 +47,7 @@ async function page(file: string, { v3 = true, v4 = false, item = row, found = o
   const none = () => null, shown = (name: string) => function Shown(props: Record<string, unknown>) { return <i data-form={name}>{JSON.stringify({ ...props, copy: undefined })}</i>; };
   const mocks: Record<string, unknown> = {
     "@/server/brand-v4": { pageBrandV4: async () => v4 }, "@/components/v4/expense-frame": compile("src/components/v4/expense-frame.tsx", { "@/components/link": { default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a> } }),
+    "@/lib/empty-cta": emptyCta, "@/server/onboarding-progress": { readSetupStep: async () => assert.fail("4.0's empty list alone asks for the setup") },
     "@/server/consent-gate": { requireCurrentConsent: async () => null }, "@/components/link": { default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a> },
     "next/navigation": { notFound: () => { throw gone("404"); }, redirect: (to: string) => { throw gone(to); } },
     "@/i18n": i18n, "@/i18n/record-archive": archive, "@/i18n/lanes/brand-v3-late-payment": late, "@/i18n/lanes/brand-v3-expense-correct-staff": staff, "@/i18n/lanes/brand-v3-taipower": taipower,
