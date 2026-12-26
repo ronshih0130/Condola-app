@@ -237,9 +237,11 @@ test("two months on one bill: the days stand with the result where no line of th
   assert.doesNotMatch(await page({ params: REGISTERED, status: "posted", bill: null }), /utility-days/, "one calendar month");
 });
 
-test("平均分攤 shows 總表度數 only where one was registered: the result can warn about it", async () => {
+test("平均分攤 offers 總表度數 to check the bill, and says that the shares don't use it", async () => {
   const given = { params: REGISTERED, status: "posted", open: true, method: "even" };
-  assert.match(await page(given), /總表度數（可空白）/);
-  const none = await page({ ...given, total: null });
-  assert.doesNotMatch(none, /總表度數（可空白）/); assert.match(none, /type="hidden" name="totalKwh" value=""/);
+  for (const view of [await page(given), await page({ ...given, total: null })]) {
+    assert.match(view, /總表度數（可空白）/); assert.match(view, /平均分攤只依帳單金額計算。填寫總表度數，可核對帳單。/); assert.doesNotMatch(view, /總表度數空白，則用各房加總/);
+    assert.equal(view.match(/name="totalKwh"/g)?.length, 1); assert.doesNotMatch(view, /type="hidden" name="totalKwh"/);
+  }
+  assert.match(await page({ ...given, method: undefined }), /總表度數空白，則用各房加總/);
 });

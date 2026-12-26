@@ -67,7 +67,9 @@ test("the page: the date, one headline, three rows a group, one solid button, an
 test("each button goes where that work is done today, and a declined repair says so", () => {
   const rows = groups(ready()).groups.flatMap(group => group.rows);
   const go = (kind: string) => rows.filter(row => row.kind === kind).map(row => [row.action, row.href, row.detail]);
-  assert.deepEqual(go("overdue")[0], ["看租約", `/m/leases/${uuid(21)}`, "林家豪，NT$9,500"], "no reminder is offered while the app cannot send one by hand");
+  assert.deepEqual(go("overdue")[0], ["看租約", `/m/leases/${uuid(21)}`, "林家豪，12 月帳單 NT$9,500"], "no reminder is offered while the app cannot send one by hand");
+  const several = groups(ready({ overdue: { state: "ready", count: 1, others: [{ ...late(21), singleRentInvoice: false }] } })).groups[0].rows[0];
+  assert.equal(several.detail, "林家豪，NT$9,500", "more than one bill, or more than rent on it: the reader doesn't say whose month");
   assert.deepEqual(go("P1")[0], ["去確認", "/m/payments?tab=yours", "張志明，已回報 NT$9,800"]);
   assert.deepEqual(go("bank")[0].slice(0, 2), ["去對帳", "/m/bank?month=2026-11"]);
   assert.deepEqual(go("repair-dispatch"), [["派工", `/m/tickets/${uuid(31)}`, "冷氣不冷，待派工，第\u00a02\u00a0天"], ["重新派工", `/m/tickets/${uuid(32)}`, "冷氣不冷，廠商未接此案，第\u00a02\u00a0天"]]);

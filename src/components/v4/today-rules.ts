@@ -81,8 +81,9 @@ export function todayLine(item: TodayRow, { session, roomUnits, today, year, wai
   }
   if (item.type === "overdue") {
     const amount = moneyLabel(item.row.amountMinor, item.row.currency, locale), late = translate(old, "overdue", { days: item.row.dayNumber });
+    // The reader knows the month only of a single bill; for several, or one with more than rent on it, the sum stands alone.
     // The drawing says 「提醒租客」. A reminder by hand is only recorded so far, never sent (/m/rent/remind), so the row opens the lease.
-    const row = { ...base, kind: "overdue", title, detail: say(name, amount), comma, late };
+    const row = { ...base, kind: "overdue", title, detail: say(name, item.row.singleRentInvoice ? translate(copy, "bill", { month: item.row.oldestMonth, amount }) : amount), comma, late };
     // Who may not open leases keeps the 3.0 row: a plain link to the bill.
     if (!can(session, "props.view")) return row;
     return { ...row, href: `/m/leases/${encodeURIComponent(item.row.leaseId)}`, action: copy.lease, facts: facts([copy.tenant, name], [copy.amount, amount]) };
