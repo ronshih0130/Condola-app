@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderToStaticMarkup as markup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { ImportDepositConfirmation, ImportDepositResult, ImportDepositSummary, ImportDepositsV4 } from "@/components/v4/import-deposits";
 import { importDepositCopy } from "@/i18n/lanes/import-deposit-list";
@@ -9,6 +9,9 @@ import {
   chosenDepositDate, depositAnswerUnknown, depositBlock, depositDateAllowed, depositGroups, depositOutcomes, depositRequestId,
   depositStorageKey, depositSummary, parseDepositGroup, readDepositIds, type DepositRow,
 } from "@/lib/import-deposit-list";
+
+/** With apostrophes as a person reads them, so that "says it" and "doesn't say it" both really look for the sentence. */
+const renderToStaticMarkup = (element: React.ReactElement) => markup(element).replaceAll("&#x27;", "'");
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const today = "2028-03-01";
