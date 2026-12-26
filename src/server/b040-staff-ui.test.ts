@@ -96,6 +96,7 @@ test("MGT-175 AC6: /m/units brand_v3 ON reads and renders the units list only", 
     "@/server/mgt175-lists": { readMgt175List: async (s: Session, kind: ListKind) => {
       assert.equal(s, session); seen.push(kind); return data;
     } },
+    "@/server/brand-v4": { pageBrandV4: async () => false },
     "@/components/v3/m/lists/list": { Mgt175List, Mgt175ListLoading },
     "@/components/management-empty-state": { ManagementEmptyState: () => null },
     "@/server/consent-gate": { requireCurrentConsent: async () => { seen.push("consent"); } },

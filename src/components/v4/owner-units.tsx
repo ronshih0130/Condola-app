@@ -31,7 +31,8 @@ export function OwnerUnitsV4({ result, locale, calendar, anchorProperty, summary
     const body = <><span><b>{displaySampleName(`${row.property} ${row.space}`)}</b>
       {lease ? <span className="b4-m">{lease.tenant === null ? c.tenantHidden : displaySampleName(lease.tenant)}</span> : null}
       {status ? <span className={`b4-st${tone}`}>{status}</span> : null}</span>
-      {lease?.rentMinor && lease.currency ? <b className="num">{moneyLabel(lease.rentMinor, lease.currency, locale)}</b> : null}</>;
+      {/* The rent says that it is the rent: beside 「逾期未繳」 it would read as the sum owed. */}
+      {lease?.rentMinor && lease.currency ? <b className="num">{`${makeT(locale)("i_rent_label")}\u00a0${moneyLabel(lease.rentMinor, lease.currency, locale)}`}</b> : null}</>;
     // PLT-43-AC8: a notification's property stands at that property's first line.
     return <li key={`${row.unitId}:${row.roomId ?? ""}`} id={row === first ? `owner-property-${anchorProperty}` : undefined}>{lease ? <Link className="b4-lease" href={ownerUnitHref(row)}>{body}</Link> : <div className="b4-lease">{body}</div>}</li>;
   };

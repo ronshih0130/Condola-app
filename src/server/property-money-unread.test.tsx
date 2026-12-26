@@ -24,7 +24,7 @@ import { can } from "./perms";
 // the task would stand. Before, a reported payment vanished and 「還有 1 件待補資料。」 stood alone, as if that were all.
 (globalThis as { React?: typeof React }).React = React;
 type Session = LegacyPropertyControls["session"];
-const say = centerCopy("zh-TW").unknown, task = "A 的租客已回報 12 月租金，待你確認。", gap = "還有 1 件待補資料。";
+const say = centerCopy("zh-TW").unknown, task = { v3: "A 的租客已回報 12 月租金，待你確認。", v4: "A 的租客已回報 12 月帳單，待你確認。" }, gap = "還有 1 件待補資料。";
 const session: Session = { userId: "user", sessionId: "session", email: "", name: "", kind: "staff", role: "admin", orgId: "org", liveOrgId: "org", environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
 const facts = { unitId: "u", kind: "room" as const, unitLabel: "3F", floor: "3", roomType: "suite" as const, addressReady: true, ownerReady: true, moneyReady: true, tenantReady: true, leaseStatus: "active" as const, endDate: "2028-10-01" };
 const rows = ["A", "B"].map(id => propertyRoomState({ ...facts, id, label: id }));
@@ -32,15 +32,15 @@ const data: PropertyReady = { state: "ready", id: "p", name: "示範公寓", arc
 const detail: LegacyPropertyControls["detail"] = { property: { id: "p", name: "示範公寓", address_display: "示範路 1 號", currency: "TWD", rental_mode: "by_room", archiveState: "active" },
   owner: null, rooms: [], wholes: [], byRoomUnits: [], meterSerial: null, repairs: [] };
 
-type Broken = "ok" | "bills" | "reports" | "reports, none waiting" | "both" | "rentRoll" | "refused";
+type Broken = "ok" | "more reports" | "bills" | "reports" | "reports, none waiting" | "both" | "rentRoll" | "refused";
 /** The real room reader over the real money page; only the database reads are replaced. */
 async function read(broken: Broken, who: Session = session, of = data): Promise<Mgt172Rooms> {
-  const bill = (id: string, status: string) => ({ leaseId: `lease-${id}`, status, dueDate: "2026-12-05", propertyToday: "2026-12-24" });
+  const bill = (id: string, status: string) => ({ leaseId: `lease-${id}`, status, dueDate: "2026-12-05", propertyToday: "2026-12-24", remainingMinor: "690000", currency: "TWD" });
   const fail = () => { throw Object.assign(new Error("canceling statement due to statement timeout"), { code: "57014" }); };
   const bills = async () => broken === "bills" || broken === "both" ? fail()
     : { state: "ready", today: "2026-12-24", nextCursor: null, rows: [bill("A", broken === "reports, none waiting" ? "overdue" : "reported"), bill("B", "paid")] };
   const reports = async () => broken.startsWith("reports") || broken === "both" ? fail()
-    : { state: "ready", today: "2026-12-24", nextCursor: null, attached: [{ id: "r", billRows: [{ month: "2026-12", leaseId: "lease-A" }] }], other: [] };
+    : { state: "ready", today: "2026-12-24", nextCursor: broken === "more reports" ? "next" : null, attached: [{ id: "r", amountMinor: "400000", currency: "TWD", billRows: [{ month: "2026-12", leaseId: "lease-A" }] }], other: [] };
   const mocks: Record<string, unknown> = {
     "./b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => s, withEffectiveReadAuthority: async (_c: unknown, _s: unknown, _k: unknown, run: () => unknown) => run() },
     "./org-guard": { requireOrgScope: () => ({}) },
@@ -83,8 +83,9 @@ const times = (text: string, part: string) => text.split(part).length - 1;
 test("everything read: the reported payment stands there and the sentence does not", async () => {
   const all = await read("ok"), page = pages(all), room = roomPages(all);
   assert.equal("moneyUnread" in all, false);
+  assert.match(page.v4, /(?:，|>)NT\$4,000</, "what the tenant reported, not the rent of NT$12,000");
   for (const out of [...Object.values(page), ...Object.values(room)]) assert.doesNotMatch(out, new RegExp(say));
-  for (const out of Object.values(page)) { assert.match(out.replace(/<[^>]+>/g, ""), new RegExp(task)); assert.doesNotMatch(out, new RegExp(gap)); }
+  for (const look of ["v3", "v4"] as const) { const out = page[look]; assert.match(out.replace(/<[^>]+>/g, ""), new RegExp(task[look])); assert.doesNotMatch(out, new RegExp(gap)); }
 });
 
 for (const [name, broken] of [["the bills fail", "bills"], ["only the reports fail", "reports"], ["both fail", "both"], ["the rent list fails", "rentRoll"]] as const)
@@ -103,10 +104,16 @@ for (const [name, broken] of [["the bills fail", "bills"], ["only the reports fa
     for (const [look, out] of Object.entries(roomPages(all))) assert.equal(times(out, 'data-testid="money-unread-task"'), 1, `room page ${look}`);
   });
 
+test("more payments wait than one read holds: the task stands there without an amount, for a second one could be missing", async () => {
+  const all = await read("more reports"), out = pages(all).v4; assert.equal(all.rows[0].rent?.waits, undefined);
+  assert.match(out.replace(/<[^>]+>/g, ""), new RegExp(task.v4)); assert.doesNotMatch(out, /NT\$4,000/);
+});
+
 test("only the reports fail: a page where no payment is reported has everything and says nothing", async () => {
   const none = await quiet(() => read("reports, none waiting"));
   assert.equal("moneyUnread" in none, false);
   assert.deepEqual(none.rows.map(row => row.rent?.status), ["overdue", "paid"]);
+  assert.match(pages(none).v4, /(?:，|>)NT\$6,900</, "what is still open of the bill, not the rent");
   // The page of a room reads its own room only: B is paid, A's report is A's.
   for (const [id, unread] of [["A", true], ["B", undefined]] as const) assert.equal((await quiet(() => read("reports", session, { ...data, rows: rows.filter(row => row.id === id) }))).moneyUnread, unread, id);
 });
