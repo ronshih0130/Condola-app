@@ -31,6 +31,7 @@ test("the list says how many are made and how many are missing, the missing ones
   assert.match(rows[0], /測試屋主3.*測試公寓3.*尚未製作.*—/); assert.ok(rows[0].includes(`/m/statements/preview?owner=${id(13)}&amp;month=2026-11`));
   assert.match(rows[1], /測試屋主1.*已產生.*NT\$61,100/); assert.ok(rows[1].includes(`href="/m/statements/${id(21)}"`)); assert.doesNotMatch(rows[1], /已變更|本期淨額為負/);
   assert.match(rows[2], /已變更.*−NT\$4,600.*本期淨額為負/); assert.match(rows[2], new RegExp(`data-version-id="${id(40)}"`));
+  assert.match(rows[0], /data-testid="report-fee-rule">管理費：/, "the rule is on the phone too");
   assert.doesNotMatch(rows[0], /report-fee-unset/); assert.equal(count(phone(list({ rows: [report(1, { fee_rule: null }), pending(3, { fee_rule: null })] as List["rows"] })), 'data-testid="report-fee-unset">管理費尚未設定<'), 1, "only where a report is still to be made");
   assert.match(list({ rows: [report(1)] as List["rows"] }), /11 月屋主報表已產生：1 份。<\/h1>/); assert.doesNotMatch(text, /<form|新增支出/);
 });

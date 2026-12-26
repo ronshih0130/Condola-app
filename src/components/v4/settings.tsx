@@ -110,7 +110,7 @@ export function SettingsV4({ locale, data, query, more, plan, notice, trial }: {
         <Row href={at({ open: "law" })} title={c.law} testid="settings-law" />
       </ul>
     </div></div>
-    {known && (open === "bank" || editing) ? panel(editing ? c.editTitle : s.create, <PayeeFormV4 key={editing?.id ?? "new"} country={known.country} account={editing ?? null} owners={known.owners} first={!companyDefault(known)} />)
+    {known && (open === "bank" || editing) ? panel(editing ? c.editTitle : s.create, <PayeeFormV4 key={editing?.id ?? "new"} country={known.country} account={editing ?? null} owners={known.owners} first={known.accounts.every(account => account.owner_contact_id)} />)
       : open === "contact" && mail ? panel(t("i_mail_org"), <ContactFormV4 email={mail.contactEmail} phone={mail.contactPhone} refused={badEmail} />)
       : open === "keep" && more.retention ? panel(t("idv_ret_h"), <p id="idvRetainDays" data-testid="idv-retain-days">{t("i_id_retain")}</p>)
       : open === "law" ? panel(c.law, <><p>{c.lawText}</p><p>{t("s_c6a6031")}</p><p className="b4-m">{t("s_ff6ff46")}</p></>)
@@ -142,6 +142,6 @@ function LeasesV4({ locale, payee, query }: { locale: Locale; payee: PayeeV4; qu
       : <p>{c.noMatch}</p>}
     {page < pages ? <p><Link className="b4-lk" href={here({ p: String(page + 1) })}>{c.next}</Link></p> : null}
     {chosen && name ? <SheetV4 title={name.home} close={t("i_close")} back={here()}>{name.from ? <p className="b4-m num">{name.from}</p> : null}
-      <LeaseAccountFormV4 key={chosen.id} leaseId={chosen.id} chosen={chosen.payee_bank_account_id} accounts={payee.accounts.map(account => ({ id: account.id, label: nameOf(account) }))} /></SheetV4> : null}
+      <LeaseAccountFormV4 key={chosen.id} leaseId={chosen.id} chosen={chosen.payee_bank_account_id} accounts={payee.accounts.map(account => ({ id: account.id, label: nameOf(account) }))} byDefault={byDefault} /></SheetV4> : null}
   </Frame>;
 }
