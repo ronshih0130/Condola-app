@@ -15,7 +15,7 @@ import type { Locale } from "@/i18n";
 import { OwnerViewSwitches } from "../v3/m/settings/owner-view-switches";
 
 /** One account. The fields and the save are today's; a refused save keeps what was typed. */
-export function PayeeFormV4({ country, account, owners, first }: { country: string; account: PayeeAccount | null; owners: { id: string; display_name: string }[]; /** The company has no default yet. */ first: boolean }) {
+export function PayeeFormV4({ country, account, owners, first }: { country: string; account: PayeeAccount | null; owners: { id: string; display_name: string }[]; /** The company has no account of its own yet. */ first: boolean }) {
   const locale = useLocale(), t = useT(), s = payeeStrings(locale), c = brandV4SettingsCopy(locale);
   const [refused, action, pending] = useKeptForm(actionSavePayee), shown = refused ? typedAccount(refused.typed, account) : account, taiwan = country === "TW";
   // An owner's account can't be the company's default: the server refuses it, so the tick isn't offered while an owner is chosen.
@@ -34,7 +34,7 @@ export function PayeeFormV4({ country, account, owners, first }: { country: stri
         : <>{field("swift", s.swift, shown?.details.swift, false)}{field("routing", s.routing, shown?.details.routing, false)}</>}
       {field("accountNumber", s.number, shown?.account_number, true, taiwan)}
       {ofOwner ? <p className="b4-help" data-testid="payee-owner-no-default">{c.ownerNoDefault}</p>
-        : <label className="b4-ck"><input type="checkbox" name="isDefault" defaultChecked={shown ? shown.is_default_payee : first} /><span>{s.defaultPayee}</span></label>}
+        : <div><label className="b4-ck"><input aria-describedby="set-default-help" type="checkbox" name="isDefault" defaultChecked={shown ? shown.is_default_payee : first} /><span>{s.defaultPayee}</span></label><p className="b4-help" id="set-default-help">{c.defaultMeans}</p></div>}
     </Fragment>
     {refused ? <p className="b4-err" role="alert" data-testid="payee-refused" key={`e${refused.attempt}`}>{refused.error === "invalid" ? s.saveRefused : t("i_generic")}</p> : null}
     <button className="b4-btn pri wide" type="submit" disabled={pending}>{s.save}</button>

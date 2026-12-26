@@ -110,7 +110,7 @@ export function SettingsV4({ locale, data, query, more, plan, notice, trial }: {
         <Row href={at({ open: "law" })} title={c.law} testid="settings-law" />
       </ul>
     </div></div>
-    {known && (open === "bank" || editing) ? panel(editing ? c.editTitle : s.create, <PayeeFormV4 key={editing?.id ?? "new"} country={known.country} account={editing ?? null} owners={known.owners} first={!companyDefault(known)} />)
+    {known && (open === "bank" || editing) ? panel(editing ? c.editTitle : s.create, <PayeeFormV4 key={editing?.id ?? "new"} country={known.country} account={editing ?? null} owners={known.owners} first={known.accounts.every(account => account.owner_contact_id)} />)
       : open === "contact" && mail ? panel(t("i_mail_org"), <ContactFormV4 email={mail.contactEmail} phone={mail.contactPhone} refused={badEmail} />)
       : open === "keep" && more.retention ? panel(t("idv_ret_h"), <p id="idvRetainDays" data-testid="idv-retain-days">{t("i_id_retain")}</p>)
       : open === "law" ? panel(c.law, <><p>{c.lawText}</p><p>{t("s_c6a6031")}</p><p className="b4-m">{t("s_ff6ff46")}</p></>)

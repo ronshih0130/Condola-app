@@ -47,6 +47,9 @@ test("Brand 4.0 規則與資料：表單的欄位名稱和現在送出的相同�
   const edit = show({ open: "bank-b" }); // An owner's account: no tick, and it says why.
   assert.doesNotMatch(edit, /name="isDefault"/); assert.match(edit, /屋主帳戶不能設為公司預設匯款帳戶。/); assert.doesNotMatch(add, /屋主帳戶不能設為/);
   assert.match(show({ open: "bank" }, { payee: { ...payee, accounts: [ownerAccount] } }), /name="isDefault" checked=""/, "the first company account is offered as the default");
+  assert.match(add, /租約未另外指定匯款帳戶時，使用這個帳戶。/); assert.doesNotMatch(edit, /租約未另外指定匯款帳戶時/, "the tick says what it does");
+  // Never a second one, also while the company has no default.
+  for (const is_default_payee of [true, false]) assert.match(show({ open: "bank" }, { payee: { ...payee, accounts: [account("a", { is_default_payee }), ownerAccount] } }), /name="isDefault"\/?>/);
   // The company's default account can't be handed to an owner by mistake; any other company account can.
   const second = { payee: { ...payee, accounts: [account("a"), account("c", { is_default_payee: false }), ownerAccount] } };
   const own = show({ open: "bank-a" }, second); assert.match(own, /name="id" value="a"/); assert.doesNotMatch(own, /name="ownerContactId"/); assert.match(own, /name="isDefault" checked=""/);
