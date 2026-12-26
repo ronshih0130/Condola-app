@@ -14,6 +14,7 @@ import * as origin from "./public-origin";
 import * as terms from "./shown-terms";
 import * as shown from "../lib/shown-terms";
 import * as entry from "./sign-out";
+import * as signupBrowser from "./signup-browser";
 import * as totp from "./totp";
 
 // As in PLT-56, exercise the real actions with an in-memory request and cookie jar.
@@ -96,6 +97,7 @@ function request(kind: "tenant" | "owner" | "team_member" = "tenant", step = "2f
         inviteDestination: kind === "team_member" ? "/auth/continue" : kind === "tenant" ? "/t" : "/o/statements",
         ...(step === "enroll" ? { backupCodes: [crypto.randomUUID()] } : {}) }),
     },
+    "./signup-browser": signupBrowser,
     "./signup": { startSignup: async () => pending, confirmSignupToken: async () => pending,
       confirmSupabaseAccessToken: async () => pending, confirmSupabaseTokenHash: async () => pending },
     "./signup-gotrue": { signupVerifyType: () => "email" },

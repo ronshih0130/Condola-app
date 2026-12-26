@@ -11,6 +11,7 @@ import { clearStoredEnvChoice, ORG_COOKIE, ENV_COOKIE_MAX_AGE } from "./org-scop
 import { orgCookieOptions } from "./public-origin";
 import { sessionEntryPath } from "./sign-out";
 import { requestPrefs } from "./session";
+import { keepSignupProof } from "./signup-browser";
 import { unitQrClientIp, unitQrIngress } from "./unit-qr-ingress";
 import { refuseOtherTerms } from "./shown-terms";
 import { SHOWN_PRIVACY_FIELD, TERMS_CHANGED, type TermsRefusal } from "../lib/shown-terms";
@@ -52,7 +53,8 @@ export async function startSignupV3(_previous: string, form: FormData): Promise<
     jar.set(cookie.name,cookie.value,cookie.options); clearStoredEnvChoice(jar);
     redirect(sessionEntryPath("/signup/firm"));
   }
-  redirect(`/signup/verify?${new URLSearchParams({ email: result.email, lane: "v3", ...(result.mail ? {error:"save"} : {}) })}`);
+  keepSignupProof(await cookies(), result.proof);
+  redirect(`/signup/verify?${new URLSearchParams({ email: result.email, lane: "v3", ...(result.mail ? {error:result.mail === "wait" ? "wait" : "save"} : {}) })}`);
 }
 export async function resendSignupV3(_previous: string, form: FormData): Promise<string> {
   if (!await brandV3SignupEnabled()) return "load";
