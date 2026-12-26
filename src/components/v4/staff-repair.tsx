@@ -87,9 +87,10 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
   const canDispatch = !!dispatch && can.write && (!job || job.revoked || (!job.linkOpen && !awaiting && !job.confirmed));
   const hidden = !!job && !job.revoked && !!job.sharing && !job.sharing.approved && !job.reported, unshared = hidden && stage !== "done" && can.write && job.linkOpen && !job.unreachable;
   // Finished without the vendor: the cost is booked (not only a draft), the link was never sent, or nobody has the job any more. The turn still names
-  // somebody, but nobody is waited for; the gateway lets no one act on it (can_act of R8-blocked). An owner who still has to approve is waited for.
+  // somebody, but nobody is waited for; the gateway lets no one act on it (can_act of R6 and R8-blocked). An owner who still has to approve is
+  // waited for, and so is an estimate that staff can still send again (R5).
   const booked = !!detail.ticket.expense_id && ["approved", "posted"].includes(detail.ticket.expense_status ?? "");
-  const alone = stage === "done" && !awaiting && now?.party !== "o" && (booked || hidden || now?.party === "m" && now.step === "dispatch" && !declined);
+  const alone = stage === "done" && !awaiting && now?.party !== "o" && (booked || !now?.you && (hidden || now?.party === "m" && now.step === "dispatch"));
   const ended = stage === "cancelled" || (stage === "done" && (!now || alone) && !checks);
   // The vendor's link ran out or staff stopped it: that is what is said first, and the job goes out again. Where it can't, but a link still stands, what is shared with it can be looked at.
   const dead = !!now?.you && (now.step === "dispatch" && why === "blocked_link" || plan?.stopped === true && canDispatch), shareable = can.write && !!job?.linkOpen && !job.unreachable && !!job.sharing;
@@ -115,7 +116,7 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
     : now ? translate(old, now.party === "o" ? "waitOwner" : now.party === "v" ? "waitVendor" : "waitManager", { step: steps[now.step as "dispatch"] })
     : word;
   // The line steps back when the vendor declined, and is not over while the cost still has to be checked.
-  const at = declined && now?.step === "dispatch" ? "reported" as const : stage === "done" && !ended ? "working" as const : stage;
+  const at = declined && now?.step === "dispatch" && !ended ? "reported" as const : stage === "done" && !ended ? "working" as const : stage;
   return { say, why: why && !alone && c.why[why] !== say && !(declined && plan?.lead) ? c.why[why] : null, primary, awaiting, checks, hasExpense, ended, canDispatch, declined, vendor, visitLine: visitLine === say || awaiting || ended || declined || hidden ? null : visitLine,
     // The vendor can't act on this link: declined, or its content isn't approved yet. No time can be agreed then (app.b095_staff_record_phone refuses it).
     idle: declined || hidden || stop?.reason === "unshared", stop,

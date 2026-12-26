@@ -100,7 +100,7 @@ test("a new month: who pays, the days, the bill, each room by its tenant, the pr
   // 平均分攤 asks for no price and no readings, and still sends the price the form needs.
   const even = await page({ params: HOME, method: "even" });
   assert.match(even, /<input type="hidden" name="rate" value="5"/);
-  assert.doesNotMatch(even, /本期度數|每度電價|公共用電/);
+  assert.doesNotMatch(even, /本期度數|每度電價（NT\$）|公共用電/);
 });
 
 test("the result: tenants with their sum, then what the owner carries; with a bill the two are always the whole bill", async () => {

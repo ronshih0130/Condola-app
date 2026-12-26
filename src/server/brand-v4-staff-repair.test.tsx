@@ -61,6 +61,10 @@ test("a dead link: the sentence once, 派工 is the button and 更新進度 a li
   assert.match(page({ relay: relay("m", "dispatch", false, "blocked_unshared"), detail: detail("resolved"), dispatch: with_({ sharing: unshared }) }), /vendor-revoke/);
   // Marked as done while the vendor still has a link that works and no cost is booked, or while the owner still has to approve: as before.
   assert.match(page({ relay: relay("v", "do_repair", false, "resolved_vendor_repair"), detail: detail("resolved"), dispatch: with_({}) }), /還在等廠商到場維修/);
+  // A vendor who declined isn't waited for either, and the steps don't go back. An estimate the owner sent back can still be sent again.
+  const refused = page({ relay: relay("m", "dispatch", false, "blocked_declined"), detail: detail("resolved"), dispatch: with_({}) });
+  assert.match(refused, /這件報修已經完成。/); assert.doesNotMatch(refused, /廠商未接此案|等管理方|b4-btn pri/);
+  assert.doesNotMatch(page({ relay: relay("m", "re_estimate", true, null), detail: detail("resolved"), dispatch: with_({ sharing: unshared }) }), /這件報修已經完成。/);
   // A cost that is only a draft isn't booked yet, and a link that was never shared doesn't take the owner's approval away.
   assert.match(page({ relay: relay("v", "do_repair", false, "resolved_vendor_repair"), detail: detail("resolved", { expense_id: "e1", expense_status: "draft" }), dispatch: with_({}) }), /還在等廠商到場維修/);
   assert.match(page({ relay: relay("o", "approve_estimate", false, "resolved_owner"), detail: detail("resolved"), dispatch: with_({ sharing: unshared }) }), /還在等屋主核准估價/);
