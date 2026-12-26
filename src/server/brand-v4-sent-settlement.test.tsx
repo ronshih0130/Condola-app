@@ -42,7 +42,7 @@ const CASES: Record<string, Case> = {
   "paid too much": { deposit: 1000000, total: 1300000, paid: [350000] }, "corrected down after paying": { deposit: 1000000, total: 800000, paid: [300000], before: { deposit: 1000000, total: 1300000 } },
   "all of that given back": { deposit: 1000000, total: 800000, paid: [300000], refunds: [500000], before: { deposit: 1000000, total: 1300000 } },
   "corrected up after the refund": { deposit: 1000000, total: 300000, refunds: [1000000] }, "that partly paid": { deposit: 1000000, total: 300000, refunds: [1000000], paid: [100000] }, "that paid": { deposit: 1000000, total: 300000, refunds: [1000000], paid: [300000] },
-  "above the deposit after the refund": { deposit: 1000000, total: 1200000, refunds: [1000000], paid: [100000] }, "that nearly paid": { deposit: 1000000, total: 1200000, refunds: [1000000], paid: [1100000] },
+  "above the deposit after the refund, nothing paid": { deposit: 1000000, total: 1200000, refunds: [1000000] }, "above the deposit after the refund": { deposit: 1000000, total: 1200000, refunds: [1000000], paid: [100000] }, "that nearly paid": { deposit: 1000000, total: 1200000, refunds: [1000000], paid: [1100000] },
   "another deposit": { deposit: 900000, total: 250000, before: { deposit: 1000000, total: 350000 } }, "nothing deducted any more": { deposit: 1000000, total: 0, before: { deposit: 1000000, total: 350000 } },
   "no deposit, paid, nothing deducted any more": { deposit: 0, total: 0, paid: [300000], before: { deposit: 0, total: 300000 } }, "partly given back": { deposit: 0, total: 0, paid: [1000000], refunds: [300000], before: { deposit: 0, total: 1000000 } },
   "paid on top, nothing deducted any more": { deposit: 1000000, total: 0, paid: [300000], before: { deposit: 1000000, total: 1300000 } },
@@ -51,6 +51,11 @@ const WAYS = [["tenant", "/t/messages"], ["tenant", undefined], ["owner", undefi
 const way = (kind: "tenant" | "owner", locale: "zh-TW" | "en", messagesHref?: string): four.SettlementWay => ({ kind, locale, leaseId: LEASE, messagesHref, leaseHref: messagesHref && "/t/lease" });
 const both = (one: Case, kind: "tenant" | "owner", messagesHref?: string, locale: "zh-TW" | "en" = "zh-TW") => { const view = viewOf(one, kind === "owner" ? PLACE : null);
   return [render(<sent.SentSettlementView view={view} kind={kind} locale={locale} messagesHref={messagesHref} />), render(<four.SentSettlementV4 view={view} way={way(kind, locale, messagesHref)} />)]; };
+/** The one row of 3.0 that 4.0 leaves out: deductions less deposit, once a refund was made. What the tenant owes is more than that. */
+const step = ({ deposit, total, refunds = [], paid = [] }: Case) => { const sum = (list: number[]) => list.reduce((a, b) => a + b, 0), back = deposit - total + sum(paid);
+  return total > deposit && sum(refunds) > 0 && !(sum(paid) > 0 && back > 0) ? `NT$${((total - deposit) / 100).toLocaleString("en-US")}` : null; };
+/** Every amount of 3.0's page, without that row. */
+const kept = (old: string, one: Case) => amounts(step(one) ? old.replace(/<p[^>]*data-testid="sent-owed">.*?<\/p>/, "") : old);
 const head = (html: string) => { const at = html.indexOf('data-testid="sent-head"'); return at < 0 ? [] : words(html.slice(at, html.indexOf("</div>", at))).slice(1); };
 
 test("every name, date, sentence and amount of 3.0's page is on the 4.0 page, and no other amount", () => {
@@ -60,22 +65,28 @@ test("every name, date, sentence and amount of 3.0's page is on the 4.0 page, an
     for (const word of words(old)) {
       // The place has its own line; a refund's day and amount are a row; and nothing "will be" refunded once it was.
       if (word.includes(PLACE)) { assert.ok(said.includes(PLACE)); continue; }
+      if (word === step(one)) continue;
       if (refunded && ["押金會全額退還", "The security deposit is refunded in full"].includes(word)) continue;
       for (const part of word.split(/\s?[・·]\s?/)) assert.ok(all.includes(part), `${name}, ${kind}, ${locale}: ${word} | ${all}`);
     }
-    assert.deepEqual(amounts(now), amounts(old), `${name}, ${kind}, ${locale}`);
+    assert.deepEqual(amounts(now), kept(old, one), `${name}, ${kind}, ${locale}`);
     // The same files, the same way to the messages, and nothing to press or fill in.
     const hrefs = (html: string) => [...html.matchAll(/href="([^"]*)"/g)].map(([, href]) => href).filter(href => !/^\/(o|t\/lease|t\/history\/.*)$/.test(href));
     assert.deepEqual(hrefs(now), hrefs(old)); assert.doesNotMatch(now, /<button|<form|<input/); compared++;
   }
   assert.equal(compared, Object.keys(CASES).length * 6);
+  // The row that is left out: never without a refund; after a refund and a correction, also once a part is paid.
+  assert.deepEqual(["owed", "owed, part paid", "above the deposit after the refund, nothing paid", "above the deposit after the refund"].map(name => step(CASES[name])), [null, null, "NT$2,000", "NT$2,000"]);
 });
 
 test("no position loses an amount, or puts 押金會全額退還 over another one", () => {
   let seen = 0;
   for (const deposit of [0, 1000000, 1900000]) for (const total of [0, 300000, 1000000, 1300000, 2200000]) for (const refund of [0, 300000, 1000000, 1900000]) for (const topup of [0, 100000, 300000, 1000000]) {
     const one: Case = { deposit, total, refunds: refund ? [refund] : [], paid: topup ? [topup] : [] }, at = JSON.stringify(one), [old, now] = both(one, "owner"), [label, sum] = head(now);
-    assert.deepEqual(amounts(now), amounts(old), at);
+    assert.deepEqual(amounts(now), kept(old, one), at);
+    // What the tenant owes stands there with one amount.
+    if (label === "租客應補") { const p = viewOf(one, null).position; assert.equal(sum, `NT$${((Number(p.remainingTopupMinor) + topup) / 100).toLocaleString("en-US")}`, `${at}: what the server says is open, with what was paid of it`); }
+    if (label === "租客應補") assert.ok(!words(now.slice(now.indexOf("<dl"))).includes("租客應補"), at);
     if (label === "押金會全額退還") assert.equal(sum, `NT$${(deposit / 100).toLocaleString("en-US")}`, at);
     if (words(old).includes("押金會全額退還")) assert.ok(label === "已退" || words(now).includes("押金會全額退還"), at);
     if (topup || refund) assert.ok(label, `${at}: money moved, so there is a large amount`);
@@ -96,6 +107,16 @@ test("the large amount is what still has to happen, and afterwards what did", ()
   // No deposit and no deductions any more: what the tenant had paid goes back.
   assert.equal(said("no deposit, paid, nothing deducted any more"), "應退給租客 NT$3,000"); assert.equal(said("partly given back"), "應退給租客 NT$10,000"); assert.ok(both(CASES["partly given back"], "owner")[1].includes("已退 NT$3,000，12/22"));
   assert.equal(said("paid on top, nothing deducted any more"), "應退給租客 NT$13,000"); assert.match(words(both(CASES["paid on top, nothing deducted any more"], "owner")[1]).join("|"), /\|押金會全額退還\|[^|]*NT\$10,000/);
+});
+
+test("a refund, then deductions above the deposit: every figure follows what the tenant owes in all", () => {
+  const at = (paid: number[]) => { const html = both({ deposit: 1000000, total: 1200000, refunds: [1000000], paid }, "tenant")[1]; return { html, head: head(html).join(" "), rows: words(html.slice(html.indexOf("<dl"), html.indexOf("</dl>"))).join(" ") }; };
+  const open = at([]);
+  assert.equal(open.head, "租客應補 NT$12,000 應補 NT$12,000，已補 NT$0 已退 NT$10,000，12/22"); assert.equal(open.rows, "實收押金 NT$10,000 扣款合計 −NT$12,000"); assert.doesNotMatch(open.html, /NT\$2,000/);
+  const part = at([100000]);
+  assert.equal(part.head, "租客應補 NT$12,000 應補 NT$12,000，已補 NT$1,000 已退 NT$10,000，12/22"); assert.equal(part.rows, "實收押金 NT$10,000 扣款合計 −NT$12,000 租客已補，12/24 NT$1,000"); assert.doesNotMatch(part.html, /NT\$2,000/);
+  const all = at([100000, 1100000]);
+  assert.equal(all.head, "租客已補 NT$12,000 已退 NT$10,000，12/22"); assert.doesNotMatch(all.html, /NT\$2,000/);
 });
 
 test("tenant and owner read the same version; the place, the way back and the last sentence are their own", () => {

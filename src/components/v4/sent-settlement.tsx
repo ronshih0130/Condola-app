@@ -54,7 +54,9 @@ export function SentSettlementV4({ view, way }: { view: SentSettlement; way: Set
   const money = (minor: string | bigint) => topupMoney(String(minor), view.currency, view.minorUnit), less = (minor: string) => BigInt(minor) > BigInt(0) ? `−${money(minor)}` : money(minor);
   const [now, ...earlier] = view.versions, p = view.position, { none, nothing, allBack, owes, paid, owed, back, addsUp, showsLine, noRefundYet } = sentFigures(view);
   const due = addsUp ? { label: c.refundDue, minor: back } : owes ? { label: c.topupDue, minor: BigInt(p.topupDueMinor) } : { label: c.refundDue, minor: BigInt(p.refundDueMinor) };
-  const waits = BigInt(p.remainingTopupMinor) > BigInt(0), goesBack = BigInt(p.remainingRefundMinor) > BigInt(0), refunded = !waits && !goesBack && BigInt(p.refundedMinor) > BigInt(0);
+  const waits = BigInt(p.remainingTopupMinor) > BigInt(0), goesBack = BigInt(p.remainingRefundMinor) > BigInt(0), gaveBack = BigInt(p.refundedMinor) > BigInt(0);
+  // Deductions above the deposit: the tenant pays in the end, also what had been refunded before.
+  const refunded = !waits && !goesBack && gaveBack && !(owes && paid > BigInt(0));
   // While something is open, the whole amount that the tenant owes or gets back, as 3.0 says it, with what was paid of it below. Once
   // nothing is open, what was paid. No deposit and no deductions: nothing, unless the tenant had paid and gets that back.
   const head = waits ? { label: c.topupDue, minor: owed } : refunded ? { label: c.refunded, minor: BigInt(p.refundedMinor) } : !goesBack && paid > BigInt(0) ? { label: c.toppedUp, minor: paid }
@@ -79,7 +81,8 @@ export function SentSettlementV4({ view, way }: { view: SentSettlement; way: Set
       {fact("deposit", c.deposit, money(now.depositMinor))}
       {fact("total", c.total, less(now.totalMinor))}
       {addsUp ? fact("paid", c.toppedUp, money(p.toppedUpMinor)) : null}
-      {head && head.label === due.label && head.minor === due.minor ? null : fact("due", due.label, money(due.minor))}
+      {/* After a refund, deductions less deposit is only a step: with the refund the rows come to the large amount. A second 租客應補 would confuse. */}
+      {(head && head.label === due.label && head.minor === due.minor) || (owes && !addsUp && gaveBack) ? null : fact("due", due.label, money(due.minor))}
       {refunded ? view.refunds.map((r, i) => fact("refunded", `${c.refunded}${comma}${topupDay(r.on)}`, money(r.amountMinor), `refund-${i}`)) : null}
       {view.topups.map((t, i) => fact("topup", `${c.toppedUp}${comma}${topupDay(t.on)}`, t.voided ? <><s>{money(t.amountMinor)}</s> {topup.voided}</> : money(t.amountMinor), `topup-${i}`))}
     </dl>
