@@ -1,0 +1,177 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { createSession, requestPasswordReset, resetPassword, signIn } from "./auth";
+import { query } from "./db";
+import * as signup from "./signup";
+import { cloneTestDatabase } from "./test-database-clone";
+
+const { changeSignupEmail, confirmSignupToken, confirmSupabaseAccessToken, confirmSupabaseTokenHash, setSignupPassword, startSignup } = signup;
+const meta = { ip: "127.0.0.1", ua: "signup confirmation test" };
+const origin = "http://127.0.0.1:43123";
+const BEGUN = "Begun12345", OWN = "Own1234567", NEXT = "Next123456";
+const saved = { ...process.env };
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>>;
+
+const provider = () => { process.env.SUPABASE_URL = "https://auth.invalid"; process.env.SUPABASE_ANON_KEY = randomUUID(); };
+const local = () => { for (const key of ["SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_ANON_KEY", "CONDOLA_ENV"]) delete process.env[key]; };
+test.before(async () => { clone = await cloneTestDatabase(); });
+test.beforeEach(local);
+test.after(async () => { for (const key of ["SUPABASE_URL", "SUPABASE_ANON_KEY", "SIGNUP_MAIL_VIA", "NEXT_PUBLIC_SUPABASE_URL", "CONDOLA_ENV"]) if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; await clone.cleanup(); });
+
+const address = () => `confirm.${randomUUID()}@example.test`;
+const idOf = async (email: string) => (await query<{ id: string }>("SELECT id::text AS id FROM auth.users WHERE email = $1", [email])).rows[0].id;
+const answer = async (email: string, password: string) => { const r = await signIn(email, password, false, meta); return r.ok ? "signed in" : "error" in r ? r.error : "step"; };
+const sessions = async (id: string) => (await query<{ n: number }>("SELECT count(*)::int AS n FROM auth_sessions WHERE user_id = $1 AND revoked_at IS NULL", [id])).rows[0].n;
+
+for (const v3 of [false, true]) {
+  const lane = v3 ? "3.0" : "2.0";
+  const begin = async (email: string, password: string) => {
+    await query("INSERT INTO platform_settings(key, value) VALUES ('brand_v3_signup', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [JSON.stringify({ enabled: v3 })]);
+    const result = await startSignup({ email, password, confirm: password, partnerCode: "", origin, meta, consent: true, ...(v3 ? { v3: true } : {}) });
+    assert.ok(result.ok && "status" in result && result.status === "verify", JSON.stringify(result));
+    return result;
+  };
+  const ticketOf = (result: object) => {
+    assert.ok("ticket" in result && "error" in result && result.error === "password" && !("token" in result), Object.keys(result).join());
+    return result.ticket as string;
+  };
+
+  test(`MGT-159 ${lane}: the browser that signed up confirms without another step`, async () => {
+    const email = address(), begun = await begin(email, OWN);
+    const confirmed = await confirmSignupToken(begun.devToken!, meta, begun.proof);
+    assert.ok(confirmed.ok && confirmed.token);
+    assert.equal(await answer(email, OWN), "signed in");
+  });
+
+  test(`MGT-159 ${lane}: another browser sets the password, and only that one signs in`, async () => {
+    const email = address(), begun = await begin(email, BEGUN), id = await idOf(email);
+    const ticket = ticketOf(await confirmSignupToken(begun.devToken!, meta));
+    assert.deepEqual([await sessions(id), await answer(email, BEGUN)], [0, "invalid"]);
+    assert.deepEqual(await setSignupPassword({ ticket, password: "short", confirm: "short" }, meta), { ok: false, error: "weak" });
+    assert.deepEqual(await setSignupPassword({ ticket, password: OWN, confirm: NEXT }, meta), { ok: false, error: "mismatch" });
+    const set = await setSignupPassword({ ticket, password: OWN, confirm: OWN }, meta);
+    assert.ok(set.ok && "token" in set && set.token);
+    assert.equal(await sessions(id), 1);
+    assert.deepEqual([await answer(email, BEGUN), await answer(email, OWN)], ["invalid", "signed in"]);
+    assert.deepEqual(await setSignupPassword({ ticket, password: NEXT, confirm: NEXT }, meta), { ok: false, error: "expired" });
+  });
+
+  test(`MGT-159 ${lane}: a second sign-up with another password gets the page of a new address and changes nothing`, async () => {
+    const email = address(), begun = await begin(email, BEGUN), id = await idOf(email);
+    const stored = (await query("SELECT encrypted_password FROM auth.users WHERE id = $1", [id])).rows[0];
+    const again = await begin(email, OWN);
+    assert.deepEqual([again.proof?.length, again.mail, again.email], [begun.proof?.length, undefined, email]);
+    assert.deepEqual((await query("SELECT encrypted_password FROM auth.users WHERE id = $1", [id])).rows[0], stored);
+    // The newest mail counts, and it leads to a new password in this browser too.
+    assert.deepEqual(await confirmSignupToken(begun.devToken!, meta, begun.proof), { ok: false, error: "expired" });
+    const ticket = ticketOf(await confirmSignupToken(again.devToken!, meta, again.proof));
+    assert.ok((await setSignupPassword({ ticket, password: OWN, confirm: OWN }, meta)).ok);
+    assert.deepEqual([await answer(email, BEGUN), await answer(email, OWN)], ["invalid", "signed in"]);
+  });
+
+  test(`MGT-159 ${lane}: what another account or an earlier password left in the browser doesn't count`, async () => {
+    const other = await begin(address(), OWN), email = address(), begun = await begin(email, OWN);
+    assert.ok(begun.proof && other.proof && begun.proof !== other.proof);
+    ticketOf(await confirmSignupToken(begun.devToken!, meta, other.proof));
+    const changed = address(), first = await begin(changed, BEGUN);
+    await query("UPDATE auth.users SET encrypted_password = crypt($2, gen_salt('bf')) WHERE email = $1", [changed, NEXT]);
+    ticketOf(await confirmSignupToken(first.devToken!, meta, first.proof));
+  });
+
+  test(`MGT-159 ${lane}: the address changed before the confirmation asks the new mailbox for a password`, async () => {
+    const email = address(), next = address();
+    await begin(email, BEGUN);
+    const moved = await changeSignupEmail({ currentEmail: email, nextEmail: next, password: BEGUN, origin });
+    assert.ok(moved.ok && moved.devToken);
+    ticketOf(await confirmSignupToken(moved.devToken!, meta));
+    assert.equal(await answer(next, BEGUN), "invalid");
+  });
+
+  test(`MGT-159 ${lane}: confirmed at the mail provider only, the password doesn't sign in yet`, async t => {
+    const email = address();
+    await begin(email, BEGUN);
+    const id = await idOf(email);
+    await query("UPDATE auth.users SET email_confirmed_at = now() WHERE id = $1", [id]);
+    assert.equal(await answer(email, BEGUN), "unconfirmed");
+    assert.deepEqual(await startSignup({ email, password: BEGUN, confirm: BEGUN, partnerCode: "", origin, meta, consent: true, ...(v3 ? { v3: true } : {}) }), { ok: false, error: "duplicate" });
+    provider();
+    t.mock.method(globalThis, "fetch", async () => Response.json({ id, email, email_confirmed_at: new Date() }));
+    const iat = Math.floor(Date.now() / 1000), jwt = ["a", Buffer.from(JSON.stringify({ iat, exp: iat + 60 })).toString("base64url"), randomUUID()].join(".");
+    const ticket = ticketOf(await confirmSupabaseAccessToken(jwt, meta));
+    local();
+    assert.ok((await setSignupPassword({ ticket, password: OWN, confirm: OWN }, meta)).ok);
+    assert.deepEqual([await answer(email, BEGUN), await answer(email, OWN)], ["invalid", "signed in"]);
+  });
+}
+
+test("MGT-159: the link of our own mail follows the same rule at the provider", async t => {
+  for (const same of [true, false]) {
+    local();
+    const email = address();
+    const begun = await startSignup({ email, password: BEGUN, confirm: BEGUN, partnerCode: "", origin, meta, consent: true, v3: true });
+    assert.ok(begun.ok && "proof" in begun && begun.proof);
+    const id = await idOf(email);
+    provider();
+    t.mock.method(globalThis, "fetch", async () => {
+      await query("UPDATE auth.users SET email_confirmed_at = now() WHERE id = $1", [id]);
+      return Response.json({ user: { id, email } });
+    });
+    const confirmed = await confirmSupabaseTokenHash(randomUUID(), "signup", meta, same ? begun.proof : undefined);
+    assert.deepEqual([confirmed.ok, "ticket" in confirmed], [same, !same]);
+  }
+});
+
+test("MGT-159: a confirmation without the sign-up's browser ends what the account had", async () => {
+  const email = address();
+  const begun = await startSignup({ email, password: BEGUN, confirm: BEGUN, partnerCode: "", origin, meta, consent: true, v3: true });
+  assert.ok(begun.ok && "devToken" in begun && begun.devToken);
+  const id = await idOf(email);
+  await createSession(id, true, meta);
+  await query("INSERT INTO user_mfa(user_id, totp_secret, enabled) VALUES ($1, 'x', true)", [id]);
+  const link = (await requestPasswordReset(email)).token!;
+  assert.ok(link);
+  const confirmed = await confirmSignupToken(begun.devToken!, meta);
+  assert.ok("ticket" in confirmed);
+  assert.equal(await sessions(id), 0);
+  assert.equal((await query("SELECT 1 FROM user_mfa WHERE user_id = $1", [id])).rows.length, 0);
+  assert.deepEqual(await resetPassword(link, NEXT, NEXT), { ok: false, error: "expired" });
+});
+
+test("MGT-159: a password from a reset mail is the person's own, an old sign-up link leaves it", async () => {
+  const email = address();
+  const begun = await startSignup({ email, password: BEGUN, confirm: BEGUN, partnerCode: "", origin, meta, consent: true, v3: true });
+  assert.ok(begun.ok && "devToken" in begun && begun.devToken);
+  assert.ok((await resetPassword((await requestPasswordReset(email)).token!, OWN, OWN)).ok);
+  const confirmed = await confirmSignupToken(begun.devToken!, meta);
+  assert.ok(confirmed.ok && confirmed.token);
+  assert.deepEqual([await answer(email, BEGUN), await answer(email, OWN)], ["invalid", "signed in"]);
+});
+
+test("MGT-159: a second sign-up sends the mail again within the limit, and its answer is that of a new address", async t => {
+  const known = address(), fresh = address();
+  const begun = await startSignup({ email: known, password: BEGUN, confirm: BEGUN, partnerCode: "", origin, meta, consent: true, v3: true });
+  assert.ok(begun.ok);
+  provider();
+  process.env.CONDOLA_ENV = "production"; // Production has no address list. The provider is mocked.
+  process.env.SIGNUP_MAIL_VIA = "supabase";
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: unknown, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname, body = JSON.parse(String(init?.body)) as { email: string; password?: string };
+    calls.push(`${path} ${body.email === known ? "known" : "new"}`);
+    if (path !== "/auth/v1/signup") return Response.json({});
+    const id = randomUUID();
+    await query("INSERT INTO auth.users(id, email, encrypted_password, role, aud) VALUES ($1, $2, crypt($3, gen_salt('bf')), 'authenticated', 'authenticated')", [id, body.email, body.password]);
+    return Response.json({ id, email: body.email, email_confirmed_at: null });
+  });
+  const start = async (email: string) => {
+    const result = await startSignup({ email, password: OWN, confirm: OWN, partnerCode: "", origin, meta, consent: true, v3: true });
+    return Object.fromEntries(Object.entries(result).map(([key, value]) => [key, key === "proof" ? String(value).length : value === email ? "the address" : value]));
+  };
+  const plain = await start(fresh);
+  assert.deepEqual(await start(known), plain);
+  assert.deepEqual(calls, ["/auth/v1/signup new"], "a mail has just gone out");
+  await query("UPDATE signup_verifications SET created_at = now() - interval '10 minutes' WHERE email = $1", [known]);
+  assert.deepEqual(await start(known), plain);
+  assert.deepEqual(calls, ["/auth/v1/signup new", "/auth/v1/resend known"]);
+});
