@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import React, { useLayoutEffect, useRef, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Link from "@/components/link";
 

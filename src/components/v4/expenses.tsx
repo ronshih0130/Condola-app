@@ -90,6 +90,7 @@ export function ExpenseV4({ session, row, view, left, said, reportedHeld, ownerB
   const editable = row.status !== "void" && !row.month_closed, voids = editable && !row.on_issued;
   const repair = row.ticket_id && row.ticket_number ? t("i_expense_ticket", { number: row.ticket_number }) : null, undecided = canApprove && payer === "undecided";
   if (view === "edit" && editable) return <div className="b4"><div className="b4-region"><section className="b4-exp b4-exp-one" data-testid="expense-edit-v4"><Back href={here} label={name} /><h1 className="b4-h1">{c.editTitle}</h1>
+    {errorSays ? <p className="b4-note danger" role="alert" data-testid="error-banner">{errorSays}</p> : null}
     {row.on_issued && !reported ? <p className="b4-m">{t("i_expense_issued_hint")}</p> : null}{form}<Link className="b4-lk" href={here}>{t("i_cancel")}</Link></section></div></div>;
   const facts: [string, ReactNode][] = [[t("i_col_property"), placeOf(row, locale)], [t("i_expense_date"), day(row.incurred_on)], [t("i_category"), categoryOf(row.category, locale)],
     ...row.vendor_name ? [[t("i_expense_vendor"), row.vendor_name] as [string, ReactNode]] : [], ...row.repair_payer ? [[t("i_repair_bearer"), <span key="payer" data-testid="expense-payer">{t(COST_BEARER_KEY[payer])}</span>] as [string, ReactNode]] : [],

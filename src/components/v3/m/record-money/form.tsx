@@ -2,6 +2,8 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { makeT } from "../../../../i18n";
+import { errorText } from "../../../../i18n/errors";
 import { recordMoneyCopy as c } from "../../../../i18n/lanes/brand-v3-record-money";
 import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
 import { leaseEndCopy } from "../../../../i18n/lanes/b124-lease-end";
@@ -41,11 +43,14 @@ type Payload = { leaseId: string; amountMajor: number; paidOn: string; method: "
 /**
  * Refusals that prove a request id never recorded money: errors.amount and errors.last5 depend only on the payload (the
  * first try failed the same way). errors.amountTooHigh and the date refusals are raised after the B-010 replay lookup in
- * recordPayment, and roll the payment back. So are errors.paymentReportWaiting and errors.paymentMaybeRecorded (MGT-226-AC2, AC10).
+ * recordPayment, and roll the payment back. So are errors.paymentReportWaiting and errors.paymentMaybeRecorded (MGT-226-AC2, AC10),
+ * and errors.firstBillCustodianMissing (MGT-169-AC6).
  */
-const PROVES_NOT_RECORDED = new Set(["errors.amount", "errors.last5", "errors.amountTooHigh", "errors.date", "errors.paidFuture", "errors.paymentReportWaiting", "errors.paymentMaybeRecorded"]);
+const PROVES_NOT_RECORDED = new Set(["errors.amount", "errors.last5", "errors.amountTooHigh", "errors.date", "errors.paidFuture", "errors.paymentReportWaiting", "errors.paymentMaybeRecorded", "errors.firstBillCustodianMissing"]);
 
 function errorLine(key: unknown) {
+  // The sentence that the page with the payments shows for the same refusal.
+  if (key === "errors.firstBillCustodianMissing") return errorText(makeT("zh-TW"), key);
   return typeof key === "string" && Object.prototype.hasOwnProperty.call(c.errors, key)
     ? c.errors[key as keyof typeof c.errors] : c.fallback;
 }

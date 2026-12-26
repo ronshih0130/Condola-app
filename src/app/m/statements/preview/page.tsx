@@ -70,7 +70,8 @@ export default async function StatementPreviewPage({
   if (row.id) redirect(`/m/statements/${row.id}`);
   if (row.unavailable) return failure();
   // MGT-182-AC6: what has to be done before this report, in the place of 「產生報表」. The server refuses too.
-  const earlier = can(session, "stmt.generate") ? await previewEarlierReport(session, owner, month) : null;
+  // In 4.0 whoever may see the preview is told: its sum lacks that month.
+  const earlier = can(session, "stmt.generate") || await v4() ? await previewEarlierReport(session, owner, month) : null;
   const preview = await statementPreview(session, owner, month).catch(() => undefined);
   if (preview === undefined && !earlier?.unreadable) return failure();
   const v3 = await brandV3EnabledForOrg(session.orgId);

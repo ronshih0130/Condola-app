@@ -5,6 +5,7 @@ import test from "node:test";
 import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures";
 import type { Session } from "./types";
 import { confirmCost } from "./confirm-cost-fixture";
+import { createExpense, expenseFormOptions, getExpense, updateExpense } from "./expenses";
 import { addVendor, dispatchVendor, loadVendorDispatch } from "./vendor-repair";
 
 let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session, property = "";
@@ -111,4 +112,108 @@ test("the second of two with the same name, chosen from the list: the job keeps 
   assert.deepEqual(booked, [{ vendor: second, amount: 240000 }]);
   assert.notEqual(booked[0].vendor, first);
   assert.deepEqual((await saved(name)).map(row => row.display_name), [name, name]);
+  // 修改支出 afterwards, with only another note.
+  const expense = (await h.db.query("SELECT id::text FROM expenses WHERE ticket_id=$1", [ticket])).rows[0].id as string;
+  await save(expense, await page(expense), { description: "another note" });
+  assert.equal(await payee(expense), second, "a new note leaves the cost with the vendor who did the job");
+});
+
+/** What the page of an expense sends back when nothing on it was changed. */
+async function page(expense: string) {
+  const row = (await getExpense(admin, expense))! as NonNullable<Awaited<ReturnType<typeof getExpense>>> & { vendor_id?: string | null }, { vendors } = await expenseFormOptions(admin, expense);
+  const name = row.vendor_name ?? "", id = row.vendor_id ?? "";
+  return { vendors, sent: { propertyId: row.property_id, unitId: row.unit_id ?? "", category: row.category, amountText: String(Number(row.amount_minor) / 100), incurredOn: row.incurred_on, description: row.description,
+    vendorName: name, vendorId: id, vendorShown: { id, name } as { id: string; name: string } | undefined } };
+}
+const save = (expense: string, opened: Awaited<ReturnType<typeof page>>, change: Partial<typeof opened.sent>) => updateExpense(admin, expense, { ...opened.sent, ...change });
+const payee = async (expense: string) => (await h.db.query("SELECT vendor_contact_id::text AS id FROM expenses WHERE id=$1", [expense])).rows[0].id as string | null;
+const called = async (name: string) => (await h.db.query("SELECT count(*)::int AS n FROM contacts WHERE org_id=$1 AND display_name LIKE $2||'%'", [ORG_ID, name])).rows[0].n as number;
+/** Two vendors with one name; the cost belongs to the one saved later. */
+async function costOfSecond() {
+  const name = someone(), ticket = await repair(), first = await addVendor(admin, ticket, { name, phone: "0912000111", trade: "water" }), second = await addVendor(admin, ticket, { name, phone: "0912000222", trade: "water" });
+  const expense = await insert(`INSERT INTO expenses(org_id,property_id,vendor_contact_id,category,description,currency,amount_minor,incurred_on,paid_by,bill_to,status)
+    VALUES($1,$2,$3,'repair','Synthetic','TWD',240000,'2099-06-15','manager_firm','owner','draft')`, [ORG_ID, property, second]);
+  return { name, first, second, expense };
+}
+
+test("修改支出 says which of two with the same name it is, and moves the cost only when staff choose the other one", async () => {
+  const { name, first, second, expense } = await costOfSecond(), opened = await page(expense);
+  assert.deepEqual(opened.vendors.filter(v => v.name === name), [{ id: first, name, label: `${name} …0111・水電` }, { id: second, name, label: `${name} …0222・水電` }]);
+  // As 派工 lists them, with the digits after the name also when the trades differ.
+  await h.db.query("UPDATE contacts SET vendor_trade='lock' WHERE id=$1", [first]);
+  assert.deepEqual((await page(expense)).vendors.filter(v => v.name === name).map(v => (v as { label?: string }).label), [`${name} …0111・門窗門鎖`, `${name} …0222・水電`]);
+  // The month is this company's own last repair.
+  await h.db.query("UPDATE maintenance_tickets SET assigned_vendor_contact_id=$1, scheduled_on='2026-11-03' WHERE id=$2", [first, await repair()]);
+  assert.ok((await page(expense)).vendors.some(v => v.id === first && (v as { label?: string }).label?.endsWith("上次合作 2026年11月")));
+  await save(expense, opened, { vendorId: first });
+  assert.equal(await payee(expense), first);
+  await save(expense, await page(expense), { vendorId: second });
+  assert.equal(await payee(expense), second);
+  await save(expense, await page(expense), { vendorId: undefined, vendorShown: undefined, description: "a page from before this release" });
+  assert.equal(await payee(expense), second);
+  assert.equal(await called(name), 2, "nobody was added");
+  await save(expense, await page(expense), { vendorName: "", vendorId: "" });
+  assert.equal(await payee(expense), null, "an emptied field takes the vendor away");
+  await assert.rejects(save(expense, await page(expense), { vendorName: name, vendorId: "" }), (error: unknown) => (error as { key?: string }).key === "errors.vendorChoose" && [first, second].includes(String((error as { vars?: { vendor?: string } }).vars?.vendor)), "nobody guesses which one");
+  const other = someone();
+  await save(expense, await page(expense), { vendorName: other, vendorId: "" });
+  assert.equal(await payee(expense), (await saved(other))[0].id, "a new name is a new vendor, as before");
+});
+
+test("修改支出 with only another note keeps a vendor who was renamed or archived, before the page was opened or while it was open", async () => {
+  for (const change of ["display_name=display_name||' new'", "archived_at=now()"]) for (const open of [false, true]) {
+    const { name, second, expense } = await costOfSecond(), before = await page(expense);
+    await h.db.query(`UPDATE contacts SET ${change} WHERE id=$1`, [second]);
+    await save(expense, open ? before : await page(expense), { description: "another note" });
+    assert.equal(await payee(expense), second, `${change}, page open: ${open}`);
+    assert.equal(await called(name), 2, "nobody was added");
+  }
+});
+
+test("somebody else gave the cost to the other vendor meanwhile: a page left open with only another note doesn't take that back", async () => {
+  const { first, expense } = await costOfSecond(), before = await page(expense);
+  await h.db.query("UPDATE expenses SET vendor_contact_id=$2 WHERE id=$1", [expense, first]);
+  await save(expense, before, { description: "another note" });
+  assert.equal(await payee(expense), first);
+});
+
+test("新增支出: each of two with the same name can be chosen, also with the very same number; without a choice nothing is recorded", async () => {
+  const { name, first, second } = await costOfSecond();
+  const add = async (vendorId: string, requestId = randomUUID()) => payee((await createExpense(admin, { propertyId: property, category: "repair", amountText: "2400", incurredOn: "2099-06-15", vendorName: name, vendorId, requestId })).expenseId);
+  assert.equal(await add(second), second, "the one saved later"); assert.equal(await add(first), first, "the one saved first");
+  await h.db.query("UPDATE contacts SET phone_e164=NULL WHERE id=ANY($1::uuid[])", [[first, second]]);
+  assert.deepEqual((await expenseFormOptions(admin)).vendors.filter(v => v.name === name).map(v => [v.id, (v as { label?: string }).label]), [[first, `${name} (1)・水電`], [second, `${name} (2)・水電`]]);
+  assert.equal(await add(second), second);
+  const count = async () => (await h.db.query("SELECT count(*)::int AS n FROM expenses WHERE vendor_contact_id=ANY($1::uuid[])", [[first, second]])).rows[0].n, before = await count();
+  await assert.rejects(add(""), (error: unknown) => (error as { key?: string }).key === "errors.vendorChoose"); assert.equal(await count(), before);
+  // The same press again is the same expense; with the other vendor chosen it isn't.
+  const press = randomUUID();
+  assert.deepEqual([await add(first, press), await add(first, press), await add(second, press)], [first, first, second]); assert.equal(await count(), before + 2);
+  assert.equal(await called(name), 2, "nobody was added");
+});
+
+test("a vendor is chosen and a colleague renames or archives it before the form is saved: the chosen one is saved, once", async () => {
+  for (const change of ["display_name=display_name||' new'", "archived_at=now()"]) {
+    const { name, first, second, expense } = await costOfSecond(), opened = await page(expense), press = randomUUID();
+    const input = { propertyId: property, category: "repair", amountText: "2400", incurredOn: "2099-06-15", vendorName: name, vendorId: first, vendorFor: name, requestId: press };
+    const before = (await createExpense(admin, input)).expenseId;
+    await h.db.query(`UPDATE contacts SET ${change} WHERE id=$1`, [first]);
+    assert.equal((await createExpense(admin, input)).expenseId, before, "the same press again");
+    assert.equal(await payee((await createExpense(admin, { ...input, requestId: randomUUID() })).expenseId), first, change);
+    await save(expense, opened, { vendorId: first });
+    assert.equal(await payee(expense), first, change);
+    assert.equal(await called(name), 2, "nobody was added");
+    // The choice was for another text of the field: the text counts.
+    const other = someone();
+    await save(expense, await page(expense), { vendorName: other, vendorId: second, vendorFor: name } as never);
+    assert.equal(await payee(expense), (await saved(other))[0].id);
+  }
+});
+
+test("the vendor of another company is never taken by its id", async () => {
+  const other = await insert("INSERT INTO organizations(name,country_code,default_currency) VALUES('Synthetic other',$1,'TWD')", ["TW"]), name = someone();
+  const foreign = await insert("INSERT INTO contacts(org_id,is_vendor,display_name) VALUES($1,true,$2)", [other, name]);
+  const input = { propertyId: property, category: "repair", amountText: "2400", incurredOn: "2099-06-15", vendorName: name, vendorId: foreign, vendorFor: name, requestId: randomUUID() };
+  const { expenseId } = await createExpense(admin, input); assert.equal((await createExpense(admin, input)).expenseId, expenseId, "the same press again");
+  assert.equal(await payee(expenseId), (await saved(name))[0].id); assert.notEqual(await payee(expenseId), foreign);
 });

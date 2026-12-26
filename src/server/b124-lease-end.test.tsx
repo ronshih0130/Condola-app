@@ -598,7 +598,7 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
     "../../../../server/b086-screenshots": { screenshotsEnabledForOrg: async () => false, openScreenshot: async () => assert.fail("OFF") },
     "./screenshot": { ConfirmScreenshot: () => null },
     "./open-topups": { OpenTopupLine: () => null }, "../../../../server/open-topups": { openTopups: async () => ({ state: "off" }) },
-    "../../../../server/money-page": { readMoneyPage: async () => data },
+    "../../../../server/money-page": { readMoneyPage: async () => data, moneyHref: () => "/m/payments" },
     "../../../../server/b124-lease-end": { ...b124, leaseEndReadForOrg: async () => true, stopHistory: async () => ({ state: "ready", lines: [] }) },
     "../../../../server/manual-reminders": reminders, "../../../../server/repair-rules": { isUuid: () => true },
     "./money": { MoneyPage: (p: Record<string, unknown>) => { props = p; return null; } }, "./lease-end": { leaseEndUi: {} },
@@ -612,7 +612,7 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
     // MGT-169 (harness only): read only for a submitted panel or ?rlog=, which this fixture never has.
     "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },
     "../../../../server/b169-history": { rejectedReportHistory: async () => assert.fail("only for ?rlog=") },
-    "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/staff-money": { moneyParamsV4: (params: unknown) => params, StaffMoneyV4: () => null },
+    "../../../../server/money-ways": { moneyWays: async () => [] }, "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/staff-money": { moneyParamsV4: (params: unknown) => params, StaffMoneyV4: () => null },
     "../../../../server/line/staff-note": { paymentLineNotes: async () => new Map() }, "../../../../server/mgt195-after-confirm": { confirmedPayment: async () => assert.fail("OFF") }, "./confirmed-line": {},
     "../../../../server/errors": { FlowError }, "./confirm-panel": { moneyConfirmBannerError, MoneyLoading: () => null, PayConfirmDrawer: () => null },
     "../../../../i18n/lanes/brand-v3-pay-confirm": { payConfirmCopy: () => ({ title: "", emptyMonth: "" }) },
@@ -726,7 +726,7 @@ async function renderMoneyPage(gate: (boolean | "throw")[], rows = [STOPPED_ROW]
   const lookup = async () => { const result = gate[Math.min(calls++, gate.length - 1)]; if (result === "throw") throw new Error("flag lookup failed"); return result; };
   const handed: (boolean | undefined)[] = [];
   const mocks: Record<string, unknown> = {
-    "/server/money-page": { readMoneyPage: async (_s: Session, _p: object, given?: { leaseEnd?: boolean }) => {
+    "/server/money-page": { moneyHref: () => "/m/payments", readMoneyPage: async (_s: Session, _p: object, given?: { leaseEnd?: boolean }) => {
       handed.push(given?.leaseEnd);
       const on = given?.leaseEnd ?? await lookup().catch(() => false);
       return pageData(on ? rows : []);

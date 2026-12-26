@@ -7,9 +7,10 @@ import { SPLIT_COST_SQL, STATEMENT_EXPENSE_SQL, STATEMENT_EXPENSE_STATUS_SQL } f
 import { feeRuleInForceSql } from "./owner-fee-rules";
 import { monthBounds } from "./money";
 import { latePaymentOwnerSql, paymentTurnDaySql } from "./payment-report-month";
-import { attributePaymentBig, managementFeeBig, computeOwnerNet, type OwnerNetInput } from "./owner-net-ledger-rules";
+import { attributePaymentBig, managementFeeBig, computeOwnerNet, type BigFeeRule, type OwnerNetInput } from "./owner-net-ledger-rules";
 import { allocateReport, CALC_S3_POLICY, type AdvanceOffset, type Offset } from "./statement-offsets";
 import { countSettled, feeReturned, type SettledOpen, type SettledRow } from "./statement-settled";
+import { loadBillHistories, placeBill } from "./bill-placement";
 import { selectStatementAccountingFacts, type CorrectionFact, type PreviousStatementClosing } from "./statement-opening";
 
 type Property = { property_id: string; ownership_id: string; effective_from: string; effective_to: string | null; currency: string; name: string; owner_version: string; property_version: string };
@@ -18,16 +19,33 @@ type Allocation = {
   id: string; version: string; payment_id: string; paid_on: string; confirmed_at: string | null;
   amount_minor: string; invoice_id: string; invoice_version: string; invoice_status: string;
   prior_minor: string; history_hash: string | null; lines: Charge[];
+  /** Cash on each line when corrections leave gaps in the bill. */
+  paidByLine?: bigint[];
 };
 type Charge = { id: string; version: string; charge_type: string; amount_minor: string; description: string; service_period: string | null; quantity: string; unit_amount_minor: string };
 type Expense = { receipt_file_id: string | null; id: string; version: string; amount_minor: string; description: string | null; category: string; property_id: string; status: string; incurred_on: string; ticket_id: string | null; utility_run_id: string | null; correction_id?: string;
   /** MGT-218-AC3: of a cost that is split, only the owner's part. Absent for every other cost. */ ownerPart?: true };
-export type FeeTerms = { kind: string; hybrid_mode: string | null; percent_bp: number | null; fixed_amount_minor: string | null; minimum_minor: string | null; name: string };
+export type FeeTerms = BigFeeRule & { name: string };
+/** A named rule, explicit no fee, or an import with no terms at all. */
+export type IssuedFee = FeeTerms | { name: null; rounding?: number } | null | "unrecorded";
 /** Without ids: the terms an issued report stored. */
 type Rule = FeeTerms & { id?: string; agreement_id?: string; agreement_version?: string; version?: string };
 const sameTerms = (a: FeeTerms, b: FeeTerms) =>
-  (["kind", "hybrid_mode", "percent_bp", "fixed_amount_minor", "minimum_minor", "name"] as const).every(key => (a[key] ?? null) === (b[key] ?? null));
+  (["kind", "hybrid_mode", "percent_bp", "fixed_amount_minor", "minimum_minor", "name", "rounding"] as const).every(key => (a[key] ?? null) === (b[key] ?? null));
+// Use the original scale even if the active agreement still matches. Imports use the
+// agreement in force with legacy rounding. Only a fresh preview/issue takes today's unit.
+function reportFee(active: Rule | null, issued: IssuedFee | undefined, unit: number) {
+  if (issued === "unrecorded") return { rule: active };
+  if (issued === null || issued?.name === null) return { rule: null, noRuleRounding: issued?.rounding };
+  if (!active) return issued ? { rule: issued } : { rule: null, noRuleRounding: unit };
+  // Keep row ids for an unchanged preview, but never upgrade an unmarked issue.
+  const current = { ...active, rounding: unit };
+  return { rule: !issued || sameTerms(issued, current) ? current : issued };
+}
+
 export type StatementCalculation = {
+  /** Brand 2.0 can issue a report with no agreement. Keep its marker separate from a chargeable rule. */
+  noRuleRounding?: number;
   orgId: string; ownerContactId: string; start: string; end: string; currency: string;
   properties: Property[]; payments: Array<Payment & { collector: "company" | "owner_direct"; allocations: Array<Allocation & { attributed: { rent: bigint; utility: bigint; deposit: bigint; other: bigint }; residual: bigint }>; unallocated: bigint }>;
   calculationPolicy: typeof CALC_S3_POLICY; feeOffset: Offset; grossExpenses: bigint; netInput: OwnerNetInput;
@@ -52,13 +70,13 @@ export type StatementCalculation = {
 async function statementAllocations(client: Client, orgId: string, paymentIds: string[], currency: string, start: string, turns?: Record<string, string>) {
   const byPayment = new Map<string, Allocation[]>();
   if (!paymentIds.length) return byPayment;
-  const rows = await many<Allocation>(client, `
+  const rows = await many<Allocation & { has_sent_deduction: boolean }>(client, `
     WITH selected_allocations AS (
       SELECT a.id, a.invoice_id FROM payment_allocations a
       WHERE a.org_id = $1 AND a.payment_id = ANY($2::uuid[])
     ), inputs AS (
       SELECT a.org_id, a.id AS allocation_id, a.xmin::text AS version, a.amount_minor,
-             a.invoice_id, i.xmin::text AS invoice_version, i.status::text AS invoice_status,
+             a.invoice_id, i.has_sent_deduction, i.xmin::text AS invoice_version, i.status::text AS invoice_status,
              a.payment_id, p.paid_on, ${turns ? `coalesce(($5::jsonb->>p.id::text)::date, ${paymentTurnDaySql("p")})` : paymentTurnDaySql("p")} AS month_day, p.confirmed_at, p.is_deposit, p.xmin::text AS payment_version
       FROM payment_allocations a
       JOIN invoices i ON i.org_id = $1 AND i.id = a.invoice_id
@@ -85,8 +103,7 @@ async function statementAllocations(client: Client, orgId: string, paymentIds: s
     SELECT r.allocation_id AS id, r.version, r.payment_id, r.paid_on::text,
            (r.confirmed_at AT TIME ZONE 'UTC')::text AS confirmed_at,
            r.amount_minor::text, r.invoice_id, r.invoice_version, r.invoice_status,
-           -- MGT-236-AC6: a payment confirmed after a settlement took part of the bill pays what comes after that part.
-           (r.prior_minor::bigint + app.deposit_settled_before($1::uuid, r.invoice_id, r.confirmed_at))::text AS prior_minor, h.history_hash,
+           r.prior_minor, h.history_hash, r.has_sent_deduction AND NOT r.is_deposit AS has_sent_deduction,
            (SELECT coalesce(json_agg(line), '[]'::json) FROM (
               SELECT id, xmin::text AS version, charge_type::text, amount_minor::text,
                      description, service_period::text, quantity::text, unit_amount_minor::text
@@ -96,7 +113,18 @@ async function statementAllocations(client: Client, orgId: string, paymentIds: s
     FROM selected_ranges r
     LEFT JOIN history h ON h.org_id = $1 AND h.invoice_id = r.invoice_id
     ORDER BY r.payment_id, r.allocation_id`, [orgId, paymentIds, currency, start, ...(turns ? [JSON.stringify(turns)] : [])]);
-  for (const row of rows) {
+  const histories = await loadBillHistories(client, orgId, rows.map(r => ({ id: r.invoice_id, has_sent_deduction: r.has_sent_deduction })), turns);
+  const placed = new Map<string, ReturnType<typeof placeBill>>();
+  for (const { has_sent_deduction, ...row } of rows) {
+    // MGT-200-AC8 and the statement use the same per-allocation amounts.
+    // Keep the ordinary invoice marker out of the preview fingerprint.
+    if (has_sent_deduction) {
+      const bill = row.invoice_id;
+      if (!placed.has(bill)) placed.set(bill, placeBill(row.lines, histories.get(bill)!));
+      const paid = placed.get(bill)!.byAllocation.get(row.id);
+      if (!paid) throw new FlowError("errors.statementPreviewChanged");
+      row.paidByLine = paid;
+    }
     const group = byPayment.get(row.payment_id) ?? [];
     group.push(row);
     byPayment.set(row.payment_id, group);
@@ -112,6 +140,14 @@ function attributeAllocation(allocation: Allocation, allocated: bigint, isDeposi
     throw new Error("Unsupported positive deposit_refund in statement attribution");
   }
   if (isDeposit) return { rent: BigInt(0), utility: BigInt(0), deposit: allocated, other: BigInt(0) };
+  const paid = allocation.paidByLine;
+  if (paid) {
+    const totals = { rent: BigInt(0), utility: BigInt(0), deposit: BigInt(0), other: BigInt(0) };
+    lines.forEach(({ charge_type: t }, i) => {
+      totals[t === "rent" || t === "utility" || t === "deposit" ? t : "other"] += paid[i];
+    });
+    return totals;
+  }
   // Use the same credit netting and charge priority at both ends of [P, P+A).
   const prior = BigInt(allocation.prior_minor);
   const before = attributePaymentBig(lines, prior);
@@ -132,11 +168,19 @@ export async function ownerShareOfPayments(client: Client, orgId: string, curren
 }
 
 /** Read source rows and calculate exactly the amounts used to issue a statement.
- * MGT-197-AC4: `issuedFee` is what the issued report being corrected charged by, null for no rule. Without it, the rule in force counts. */
-export async function calculateStatement(client: Client, orgId: string, ownerContactId: string, month: string, issuedFee?: FeeTerms | null): Promise<StatementCalculation> {
+ * MGT-197-AC4: corrections pass the issued terms. A new report uses the agreement in force. */
+export async function calculateStatement(client: Client, orgId: string, ownerContactId: string, month: string, issuedFee?: IssuedFee): Promise<StatementCalculation> {
   if (!/^\d{4}-\d{2}$/.test(month)) throw new FlowError("errors.required");
   const bounds = monthBounds(month);
-  const properties = await many<Property>(client, `SELECT po.property_id::text,po.id::text AS ownership_id,po.effective_from::text,po.effective_to::text,p.currency,p.name,po.xmin::text AS owner_version,p.xmin::text AS property_version FROM property_owners po JOIN properties p ON p.org_id=$1 AND p.id=po.property_id WHERE po.org_id=$1 AND po.owner_contact_id=$2 AND (po.effective_to IS NULL OR po.effective_to > $3::date OR ${latePaymentOwnerSql("po", "$3::date")}) ORDER BY po.property_id,po.effective_from,po.id`, [orgId,ownerContactId,bounds.start]);
+  const properties = await many<Property & { fee_unit: number }>(client, `SELECT
+    power(10::numeric, c.minor_unit - c.display_decimals)::int AS fee_unit,
+    po.property_id::text,po.id::text AS ownership_id,po.effective_from::text,po.effective_to::text,
+    p.currency,p.name,po.xmin::text AS owner_version,p.xmin::text AS property_version
+    FROM property_owners po JOIN properties p ON p.org_id=$1 AND p.id=po.property_id
+    JOIN public.currencies c ON c.code=p.currency
+    WHERE po.org_id=$1 AND po.owner_contact_id=$2
+      AND (po.effective_to IS NULL OR po.effective_to > $3::date OR ${latePaymentOwnerSql("po", "$3::date")})
+    ORDER BY po.property_id,po.effective_from,po.id`, [orgId,ownerContactId,bounds.start]);
   if (!properties.length) throw new FlowError("errors.notFound");
   const currencies = [...new Set(properties.map((p) => p.currency))];
   if (currencies.length !== 1) throw new FlowError("errors.currency");
@@ -197,10 +241,9 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
   })
     .filter(e => !corrected[e.id] || corrected[e.id].bill_to === "owner" && corrected[e.id].amount_minor !== "0");
   const inForce = await maybe<Rule>(client, `SELECT fr.id::text,ma.id::text AS agreement_id,ma.xmin::text AS agreement_version,fr.xmin::text AS version,fr.kind::text,fr.hybrid_mode::text,fr.percent_bp,fr.fixed_amount_minor::text,fr.minimum_minor::text,fr.name ${feeRuleInForceSql("$1","$2","$3::date","$4")}`, [orgId,ownerContactId,bounds.end,currency]);
-  // Unchanged terms keep the rule row, so a correction still matches the preview made from it.
-  const rule = issuedFee === undefined || (issuedFee && inForce && sameTerms(issuedFee, inForce)) ? inForce : issuedFee;
-  // Preserve B014's existing registered-rent fee basis and minor-unit rounding.
-  // CALC-S2 is separate; direct rent is not cash held by the management company.
+  const terms = reportFee(inForce, issuedFee, properties[0].fee_unit);
+  const { rule } = terms;
+  // All registered rent counts together. Subtract earlier fees only after this month's fee is complete.
   const assessedFee = (rule ? managementFeeBig(rule, rent + directRent + (fromSettlements?.feeBase ?? zero)) : zero) - (fromSettlements?.feeBack ?? zero);
   const returned = fromSettlements && settled ? feeReturned(fromSettlements.rows, settled, rule) : null;
   const { corrections: earlier, ...offsets } = allocateReport(rent, assessedFee, sources, companyUtility > zero ? companyUtility : zero, corrections, fromSettlements?.costs);
@@ -226,7 +269,7 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
     managementFee: offsets.fee, expenses: offsets.expenseTotal, payouts, prepayDraws: zero,
   };
   const closing = computeOwnerNet(netInput).closing.toString();
-  const data: Omit<StatementCalculation, "fingerprint"> = { orgId, ownerContactId, start:bounds.start, end:bounds.end, currency, properties, payments, rule, previous,
+  const data: Omit<StatementCalculation, "fingerprint"> = { orgId, ownerContactId, start:bounds.start, end:bounds.end, currency, properties, payments, ...terms, previous,
     propertyAmounts, rent, directRent, companyUtility, companyOther, other, calculationPolicy: CALC_S3_POLICY, ...offsets, ...(earlier.length ? { corrections: earlier } : {}), ...(fromSettlements ? { settled: fromSettlements.rows, settledOpen: fromSettlements.open } : {}), ...(fromSettlements?.taken.length ? { settledTaken: fromSettlements.taken } : {}), ...(returned ? { feeReturned: returned } : {}), transfers:payoutTotal.transfers, payouts, opening, closing, netInput };
   // Canonical decimal strings for JSON/fingerprint only, never floating point.
   const serializable = JSON.parse(JSON.stringify(data,(_,v)=>typeof v==="bigint" ? v.toString() : v));

@@ -32,7 +32,8 @@ function feeWith(back: SettledBack, taken: bigint, amount: bigint) {
 }
 
 /** Whether two rules charge the same. Their names don't matter. */
-const sameFee = (a: BigFeeRule, b: BigFeeRule | null) => b !== null && a.kind === b.kind && (a.hybrid_mode ?? "") === (b.hybrid_mode ?? "") &&
+const sameFee = (a: BigFeeRule, b: BigFeeRule | null) => b !== null && (a.rounding ?? 1) === (b.rounding ?? 1) &&
+  a.kind === b.kind && (a.hybrid_mode ?? "") === (b.hybrid_mode ?? "") &&
   (["percent_bp", "fixed_amount_minor", "minimum_minor"] as const).every(key => BigInt(a[key] ?? 0) === BigInt(b[key] ?? 0));
 
 /** AC15: what comes back of the fee, when any of it was taken at other terms than this report's own. The same terms need no words. */

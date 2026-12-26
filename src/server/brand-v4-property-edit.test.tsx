@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import { LocaleProvider } from "../components/locale";
+import { PropertyEditForm } from "../components/property-edit-form";
+import { PageHeader } from "../components/ui";
+import { makeT, type Locale } from "../i18n";
+import { shownElectricity } from "./property-electricity";
+
+Object.assign(globalThis, { React });
+const save = async () => ({ error: "errors.notFound" });
+const owners = [{ id: "o1", name: "Sample owner" }];
+const stored = { name: "Sample property", city: "", district: "", street: "Sample address", ownerContactId: "o1", meterSerial: "",
+  split: "sub", bill: "980.5", usage: "210.000", rate: "5" };
+const form = (look?: "v4", values = stored) => <PropertyEditForm look={look} propertyId="p1" owners={owners} save={save} stored={values} />;
+const render = (node: React.ReactNode, locale: Locale = "zh-TW") => renderToStaticMarkup(<LocaleProvider locale={locale}>{node}</LocaleProvider>);
+
+test("MGT-238-AC1: both looks render the same controls, options and original values", () => {
+  const controls = (html: string) => [...html.matchAll(/<(?:input|select|option)\b[^>]*>/g)].map(([tag]) => tag.replace(/ class="[^"]*"/g, ""));
+  for (const values of [stored, { ...stored, bill: "", usage: "", split: "", rate: "" }]) {
+    const old = render(form(undefined, values)), next = render(form("v4", values));
+    assert.deepEqual(controls(next), controls(old));
+    assert.deepEqual([...next.matchAll(/name="([^"]+)"/g)].map(match => match[1]), [
+      "propertyId", "openedBill", "openedUsage", "openedSplit", "openedRate",
+      "name", "city", "district", "street", "ownerContactId", "meterSerial", "split", "bill", "usage", "rate",
+    ]);
+    assert.match(old, /<div class="card pad" style="max-width:760px"><div class="fg"><label class="f" for="property-name">/);
+    assert.match(old, /<div class="grid2">.*<div class="grid3">.*<button class="btn pri"/);
+    assert.doesNotMatch(old, /class="b4|<details\b/);
+    assert.match(next, /name="ownerContactId".*<details class="b4-fold"><summary class="b4-h2">進階設定/);
+    assert.deepEqual([...next.match(/<details\b.*?<\/details>/)![0].matchAll(/name="([^"]+)"/g)].map(match => match[1]),
+      ["meterSerial", "split", "bill", "usage", "rate"]);
+    assert.equal((next.match(/class="b4-btn pri/g) ?? []).length, 1);
+    assert.doesNotMatch(next, /role="alert"|<details[^>]*\bopen=/);
+  }
+  assert.match(render(form("v4"), "en"), /<summary class="b4-h2">Advanced settings/);
+});
+
+const requireHere = createRequire(import.meta.url);
+const route = "src/app/m/properties/[id]/edit/page.tsx";
+const code = ts.transpileModule(readFileSync(route, "utf8"), { compilerOptions: {
+  module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true,
+} }).outputText;
+
+async function drawPage({ on = false, stop }: { on?: boolean; stop?: "consent" | "archive" | "archived" | "property" } = {}) {
+  const calls: string[] = [];
+  const property = { id: "p1", name: stored.name, address: { line: stored.street }, owner_contact_id: "o1",
+    meter_serial: null, split_method: "sub_meter", rate_minor: "500", bill_minor: "98050", usage: stored.usage };
+  const read = (name: string, value: unknown, expected?: unknown[]) => async (...args: unknown[]) => {
+    calls.push(name);
+    if (expected) assert.deepEqual(args, expected);
+    if (name === "consent" && stop === "consent") throw new Error("consent required");
+    return value;
+  };
+  const session = { locale: "zh-TW", orgId: "org-1" };
+  const mocks: Record<string, unknown> = {
+    "@/server/consent-gate": { requireCurrentConsent: read("consent", null, [undefined, "page"]) },
+    "@/components/link": { __esModule: true, default: "a" },
+    "next/navigation": {
+      notFound: () => { throw new Error("not found"); },
+      redirect: (href: string) => { throw new Error(href); },
+    },
+    "@/i18n": { makeT },
+    "@/components/property-edit-form": { PropertyEditForm },
+    "@/components/ui": { PageHeader },
+    "@/server/actions": { actionUpdateProperty: save },
+    "@/server/queries": {
+      propertyEditor: read("property", stop === "property" ? null : property, [session, "p1"]),
+      listOwners: read("owners", owners, [session, "p1"]),
+    },
+    "@/server/sandbox-data": { displaySampleName: (name: string) => name },
+    "@/server/record-archive": { archiveView: read("archive", stop === "archive" ? { state: "missing" }
+      : { state: "ready", observed: { archivedAtUtc: stop === "archived" ? "2026-01-01" : null, inherited: [] } }, [session, { kind: "property", id: "p1" }]) },
+    "@/server/brand-v4": { pageBrandV4: read("brand", on, ["org-1"]) },
+    "@/server/property-electricity": { shownElectricity },
+    "@/server/session": { getSession: read("session", session) },
+  };
+  const exports: { default?: (args: { params: Promise<{ id: string }> }) => Promise<React.ReactNode> } = {};
+  new Function("require", "exports", code)((name: string) => name in mocks ? mocks[name] : name.startsWith("react") ? requireHere(name) : assert.fail(name), exports);
+  const page = exports.default!({ params: Promise.resolve({ id: "p1" }) });
+  return { page, calls };
+}
+
+test("the edit route draws its original header and form with the switch off", async () => {
+  const { page, calls } = await drawPage();
+  const html = render(await page);
+  const back = React.createElement("a", { href: "/m/properties/p1" }, "Sample property"); // what the mocked Link draws
+  assert.equal(html, render(<><PageHeader title="編輯物件" crumb={back} />{form()}</>));
+  assert.deepEqual(calls, ["consent", "session", "archive", "property", "owners", "brand"]);
+});
+
+test("the edit route only asks for the organization switch after consent, archive and notFound", async () => {
+  for (const [stop, message, expected] of [
+    ["consent", /consent required/, ["consent"]],
+    ["archive", /not found/, ["consent", "session", "archive"]],
+    ["archived", /\/m\/archive\/property\/p1/, ["consent", "session", "archive"]],
+    ["property", /not found/, ["consent", "session", "archive", "property", "owners"]],
+  ] as const) {
+    const { page, calls } = await drawPage({ on: true, stop });
+    await assert.rejects(page, message);
+    assert.deepEqual(calls, expected);
+  }
+  const { page, calls } = await drawPage({ on: true });
+  const html = render(await page);
+  assert.deepEqual(calls, ["consent", "session", "archive", "property", "owners", "brand"]);
+  assert.match(html, /class="b4".*class="b4-lk b4-back" href="\/m\/properties\/p1".*Sample property<\/a><h1 class="b4-h1">編輯物件<\/h1>/);
+  assert.equal((html.match(/<a\b/g) ?? []).length, 1);
+  // React puts its own script after the outermost element.
+  assert.ok(html.includes(render(form("v4")).replace(/<script>[\s\S]*<\/script>$/, "")));
+});

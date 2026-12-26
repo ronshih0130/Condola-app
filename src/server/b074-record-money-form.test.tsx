@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { makeT } from "../i18n";
 import { appReact, launchMountedBrowser } from "./mounted-browser";
 
 type Harness = { calls: { url: string; method: string; headers: Record<string, string>; body: Record<string, unknown> }[]; result: unknown; httpStatus?: number; next?: unknown[]; refreshes: number; uuidCount: number };
@@ -21,6 +22,8 @@ async function mount(t: { after: (fn: () => unknown) => void }, contents: string
     plugins: [appReact, { name: "router", setup(b) {
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "nav", namespace: "stub" }));
       b.onResolve({ filter: /recording-question-actions$/ }, () => ({ path: "question", namespace: "stub" })); // MGT-226-AC10: a server action, asked only after a refusal.
+      b.onResolve({ filter: /components\/link$/ }, () => ({ path: "link", namespace: "stub" }));
+      b.onLoad({ filter: /^link$/, namespace: "stub" }, () => ({ contents: "export default 'a';" }));
       b.onLoad({ filter: /^question$/, namespace: "stub" }, () => ({ contents: "export const recordingQuestionAction=async()=>null,sameAsRecordedAction=async()=>({ok:true});" }));
       b.onLoad({ filter: /^nav$/, namespace: "stub" }, () => ({ contents: "export const useRouter=()=>({refresh:()=>{window.refreshes++;window.onRefresh?.()}});" }));
     } }],
@@ -301,3 +304,28 @@ test("修改支出: the form sends the figures it was opened with, and shows the
   await show("1500", "A"); await page.waitForFunction(() => document.querySelector<HTMLInputElement>("[data-testid=expense-amount]")!.value === "1500");
   await page.getByTestId("expense-save").click(); assert.deepEqual(await saved(2), ["p||repair|150000|2026-12-22", "1500", "A"]);
 });
+
+for (const [design, from, name] of [["3.0", "./src/components/v3/m/record-money/form", "RecordMoneyForm"], ["4.0", "./src/components/v4/record-money", "RecordMoneyFormV4"]]) {
+  test(`MGT-169-AC6: ${design} says that nobody is set to keep the deposit, in the words of the page with the payments, and the form stays open`, { timeout: 120000 }, async t => {
+    const page = await mount(t, `import React from 'react'; import {createRoot} from 'react-dom/client';
+      import {${name} as Form} from '${from}';
+      window.calls=[];window.refreshes=0;window.result={ok:false,error:'errors.firstBillCustodianMissing'};
+      ${FETCH_STUB}
+      createRoot(document.getElementById('root')).render(<Form choices={[{leaseId:'a',tenant:'甲',spaceLabel:'101',propertyName:'測試物件',currency:'TWD',balanceMinor:2400000,paidMinor:1200000}]} today="2026-12-05" initialLeaseId="a" cancelHref="/m" endpoint="/api/flows/recordPayment"/>);`);
+    const amount = page.getByLabel("金額（必填）"), save = page.getByRole("button", { name: "儲存" }), alert = page.getByRole("alert");
+    const calls = () => page.evaluate(() => (window as unknown as Harness).calls);
+    await amount.fill("24000"); await save.click(); await alert.waitFor();
+    assert.equal(await alert.textContent(), makeT("zh-TW")("i_first_bill_custodian_missing"));
+    assert.deepEqual([await amount.inputValue(), await amount.isDisabled(), await save.count()], ["24000", false, 1]);
+    // No answer, then this refusal for exactly the same request: nothing was recorded, so the fields open again.
+    const answer = (value: unknown) => page.evaluate(v => { (window as unknown as Harness).result = v; }, value);
+    await answer("throw"); await save.click(); await page.getByText("沒有存成功，請再試一次。已填的內容都還在。").waitFor(); assert.equal(await amount.isDisabled(), true);
+    await answer({ ok: false, error: "errors.firstBillCustodianMissing" }); await page.getByRole("button", { name: "再試一次" }).click();
+    await page.getByText(makeT("zh-TW")("i_first_bill_custodian_missing")).waitFor(); assert.equal(await amount.isDisabled(), false);
+    // After an admin has set it: the same amount, as a new request.
+    await answer({ ok: true }); await save.click(); await page.getByText("已記下此筆款項。").waitFor();
+    const [refused, lost, again, saved] = await calls();
+    assert.deepEqual(again.body, lost.body); assert.equal(saved.body.amountMajor, 24000);
+    assert.equal(new Set([refused, lost, saved].map(call => call.body.requestId)).size, 3);
+  });
+}

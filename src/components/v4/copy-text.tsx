@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type RefObject } from "react";
+import React, { useState, type RefObject } from "react";
 
 /** Copies `text`. When the browser refuses, the text on the page (`source`) is selected and a line says so, so nobody
  * leaves believing it was copied. */

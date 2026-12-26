@@ -24,7 +24,7 @@ import type { CorrectionOverview } from "./statement-corrections";
 
 const requireHere = createRequire(import.meta.url), text = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
 const gone = (to: string) => Object.assign(new Error(to), { to });
-const parts = { error: "", keys: (key: string) => ({ repair: "i_cat_repair" } as Record<string, string>)[key] ?? "" };
+const parts = { vendor: [] as (string | undefined)[], error: "", keys: (key: string) => ({ repair: "i_cat_repair" } as Record<string, string>)[key] ?? "" };
 function compile<T>(file: string, mocks: Record<string, unknown>): T {
   const { outputText } = ts.transpileModule(readFileSync(file, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } });
   const exports = {};
@@ -34,7 +34,7 @@ function compile<T>(file: string, mocks: Record<string, unknown>): T {
 type Page = { default: (props: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string>> }) => Promise<React.ReactElement> };
 const session = { orgId: "org", locale: "zh-TW" as const, kind: "staff", role: "accountant" };
 const row = { id: "e1", property_id: "p", property_name: "Synthetic", unit_id: null, unit_label: "1F", category: "repair", description: "Heater", amount_minor: "6000000", currency: "TWD", incurred_on: "2026-12-10", status: "approved",
-  vendor_name: null, bill_to: "owner", on_issued: true, month_closed: false, report_month: null, period_start: null as string | null, period_end: null as string | null, included: true };
+  vendor_name: null as string | null, vendor_id: null as string | null, bill_to: "owner", on_issued: true, month_closed: false, report_month: null, period_start: null as string | null, period_end: null as string | null, included: true };
 const overview = (more: Partial<CorrectionOverview> = {}): CorrectionOverview => ({ reported: ["2026-12"], older: [], steps: [], differences: [], ...more });
 const corrected = overview({ steps: [{ id: "s", on: "2027-01-08", by: "Colleague", was: "6000000", wasOwner: true, now: "600000", nowOwner: true, reason: "typed wrong" }],
   differences: [{ id: "d", correctionId: "s", on: "2027-01-08", month: "2026-12", ownerId: "o", owner: "Owner", amount: "-5400000", follows: false, held: null, next: "2027-01", settled: null }] });
@@ -49,7 +49,7 @@ async function page(file: string, { v3 = true, v4 = false, item = row, found = o
     "@/i18n/lanes/brand-v3-electricity-again": again, "@/server/utility-correction": { costChanges: async () => [] },
     "@/lib/repair-labels": repairLabels, "@/server/repair-cost-rules": repairCostRules, "@/components/repair-cost-check": { OwnerPartField: shown("owner part") },
     "@/components/v4/expenses": {}, // 4.0 has its own test
-    "@/components/expense-form": { ExpenseForm: () => <b>expense form</b> }, "@/components/v3/m/expenses/correct-form": { SettleCorrection: shown("settle"), CorrectForm: shown("correct") },
+    "@/components/expense-form": { ExpenseForm: ({ defaults }: { defaults: { vendorId?: string; vendorName: string; vendorTyped?: string } }) => { parts.vendor = [defaults.vendorId, defaults.vendorName, defaults.vendorTyped]; return <b>expense form</b>; } }, "@/components/v3/m/expenses/correct-form": { SettleCorrection: shown("settle"), CorrectForm: shown("correct") },
     "@/components/ui": { ErrorBanner: none, PageHeader: ({ title, crumb }: { title: string; crumb: React.ReactNode }) => <h1>{title}{crumb}</h1>, expenseCategoryKey: parts.keys, expenseStatusClass: () => "", expenseStatusKey: () => "i_save" },
     "@/server/brand-v3": { brandV3ReadForOrg: async () => v3, brandV3EnabledForOrg: async () => v3 }, "@/server/expense-correction-action": {}, "@/server/expense-correction-view": view, "@/server/money": { taipeiToday: () => "2027-01-09" },
     "@/components/v3/m/expenses/included": { ExpenseIncluded: ({ children }: { children: React.ReactNode }) => children }, "@/server/report-left-over": { readExpensesLeft: async () => { assert.ok(v3, "2.0 reads nothing new"); return new Map(); } },
@@ -57,7 +57,7 @@ async function page(file: string, { v3 = true, v4 = false, item = row, found = o
     "@/components/rf": { RfTable: ({ children }: { children: React.ReactNode }) => <table>{children}</table>, Cell: ({ children }: { children: React.ReactNode }) => <td>{children}</td> }, "@/server/auth-actions": {}, "@/server/format": format, "@/server/sandbox-data": { displaySampleName: (name: string) => name }, "@/server/session": { getSession: async () => session },
     "@/server/statement-corrections": { readExpenseCorrections: async () => { assert.ok(v3, "2.0 reads nothing new"); return new Map(found ? [["e1", found]] : []); },
       unpaidBillFor: async (_: unknown, run: string) => run === "run" ? { property: "Synthetic", unit: "1F", unitId: "u", amount: null, currency: "TWD", from: "2026-12-01", to: "2026-12-31", older: found?.older ?? [] } : null },
-    "@/server/expenses": { listExpenses: async () => [item], EXPENSE_CATEGORIES: ["repair"], expenseCanBeApproved: () => false, expenseFormOptions: async () => ({ properties: [], units: [], vendors: [] }), getExpense: async () => item, majorInput: (minor: string | number) => String(Number(minor) / 100) },
+    "@/server/expenses": { listExpenses: async () => [item], EXPENSE_CATEGORIES: ["repair"], expenseCanBeApproved: () => false, expenseFormOptions: async () => ({ properties: [], units: [], vendors: [{ id: "v9", name: "Typed" }] }), getExpense: async () => item, majorInput: (minor: string | number) => String(Number(minor) / 100) },
   };
   return renderToStaticMarkup(await compile<Page>(file, mocks).default({ params: Promise.resolve({ id: "e1" }), searchParams: Promise.resolve(query) }));
 }
@@ -198,4 +198,11 @@ test("Brand 4.0: 更正 of an expense and of a bill never entered: the same form
   }
   await assert.rejects(page(CORRECT, { v4: true, found: overview({ older: ["2026-12"] }) }), to("/m/expenses/e1"));
   await assert.rejects(page(CORRECT, { v4: true, v3: false }), to("404"));
+});
+
+test("修改支出 gets the stored vendor's id with its name, and after an unanswered choice the typed name too", async () => {
+  const item = { ...row, on_issued: false, vendor_id: "v1", vendor_name: "Stored" };
+  await page(EXPENSE, { item, found: null }); assert.deepEqual(parts.vendor, ["v1", "Stored", undefined]);
+  await page(EXPENSE, { item, found: null, query: { edit: "1", vendor: "v9" } }); assert.deepEqual(parts.vendor, ["v1", "Stored", "Typed"]);
+  await page(EXPENSE, { item, found: null, query: { edit: "1", vendor: "other" } }); assert.deepEqual(parts.vendor, ["v1", "Stored", undefined]);
 });

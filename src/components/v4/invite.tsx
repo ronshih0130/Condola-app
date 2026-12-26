@@ -8,15 +8,14 @@ import { linkShellV4 } from "../v3/link-shell-v4";
 import { GateV4 } from "./gate";
 import type { StaffHere } from "../v3/invite/invite-states";
 
-/** Brand 4.0 invitation page (wave1 `accept*`): the name, then one task on white. A page opened by link has no
- * company at the document root, so this element carries the 4.0 values and sheets itself. */
-export function InviteFrameV4({ locale, children }: { locale: Locale; children: ReactNode }) {
+// Link pages carry their own 4.0 styles. PLT-81 provides the wordmark from the existing client locale.
+export function InviteFrameV4({ locale, children }: { locale?: Locale; children: ReactNode }) {
   const shell = linkShellV4(true, inviteTokens);
   return <div className="b4-invite" data-testid="invite-accept-v4" {...shell.attributes}>
     {/* eslint-disable-next-line @next/next/no-css-tags -- ON-only stylesheet, like the 3.0 invitation shell */}
     <link rel="stylesheet" href="/brand/v4/components.css" />
     {shell.sheets}
-    <main><GateV4><p className="wm">{inviteAcceptCopy(locale).brand}</p>{children}</GateV4></main>
+    <main><GateV4>{locale ? <p className="wm">{inviteAcceptCopy(locale).brand}</p> : null}{children}</GateV4></main>
   </div>;
 }
 

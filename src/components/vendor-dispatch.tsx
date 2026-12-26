@@ -5,23 +5,13 @@ import { actionAddVendor, actionConfirmVendor, actionDispatchVendor, actionRevok
 import { formatDate, moneyLabel } from "@/server/format";
 import type { CalendarMode } from "@/server/types";
 import type { VendorChoice, VendorDispatchView } from "@/server/vendor-repair";
-import { VENDOR_CATEGORIES, VENDOR_CATEGORY_KEY, VENDOR_LINK_DAYS, vendorMenuLabel } from "@/server/vendor-repair-rules";
+import { VENDOR_CATEGORIES, VENDOR_CATEGORY_KEY, VENDOR_LINK_DAYS } from "@/server/vendor-repair-rules";
+import { vendorLine } from "@/server/vendor-line";
 import { vendorLinkCopy, vendorUnreachable } from "@/i18n/lanes/vendor-link";
 import { actionApproveVendorSharing } from "@/server/vendor-link-actions";
 import { repairsOpsCopy } from "@/i18n/lanes/brand-v3-repairs-ops";
 import { VendorLineMessageLines } from "@/components/v3/m/vendor-line-message";
 import { VendorLinkField, VendorLinkShare } from "./vendor-link-field";
-
-export function vendorOption(vendor: VendorChoice, t: T) {
-  const tradeKey = VENDOR_CATEGORY_KEY[vendor.trade as (typeof VENDOR_CATEGORIES)[number]];
-  const trade = tradeKey ? t(tradeKey) : vendor.trade;
-  const menu = vendorMenuLabel({ name: vendor.name, trade, lastOn: vendor.lastOn });
-  if (menu.key === "i_vendor_option_past") {
-    return t(menu.key, { name: menu.name, trade: menu.trade, year: menu.year, month: menu.month });
-  }
-  if (menu.key === "i_vendor_option") return t(menu.key, { name: menu.name, trade: menu.trade });
-  return menu.name;
-}
 
 export function VendorDispatch({
   ticketId,
@@ -171,7 +161,7 @@ export function VendorDispatch({
               <option value="">{t("i_vendor_choose")}</option>
               {vendors.map((vendor) => (
                 <option key={vendor.id} value={vendor.id}>
-                  {vendorOption(vendor, t)}
+                  {vendorLine(vendor, t)}
                 </option>
               ))}
             </select>

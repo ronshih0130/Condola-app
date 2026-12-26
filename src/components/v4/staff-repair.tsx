@@ -34,7 +34,7 @@ import { RepairCostCheck } from "../repair-cost-check";
 import { RepairPayerNote, RepairPostExpense } from "../repair-post-expense";
 import { RepairSeen } from "../repair-seen";
 import { statusKey } from "../ui";
-import { vendorOption } from "../vendor-dispatch";
+import { vendorLine } from "../../server/vendor-line";
 import { DispatchLink } from "../v3/m/ops-drawer";
 import { agreementStop, agreementWords, stopLine, visitStop } from "../v3/m/tickets/agreement-words";
 import { repairLead } from "../v3/tenant/repair";
@@ -163,8 +163,8 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
       <dl className="b4-facts">{fact(ops.vendor, vendor ? job && !job.revoked && job.vendorHref ? <Link className="b4-lk" href={job.vendorHref} data-testid="vendor-page">{vendor}</Link> : vendor : visitNotice ? plt77.noVendor : "")}{fact(plt77.arrival, arrival)}
         {fact(copy.cost, job?.reported && job.reportedCost && !turn.ended ? money(job.reportedCost) : null, "vendor-reported")}
         {turn.ended && ticket.completed_on ? fact(t("i_repair_completed"), day(ticket.completed_on)) : null}
-        {/* The vendor reported after staff had booked: another amount than the booked one is still said. */}
-        {turn.ended && booked && job?.reported && job.reportedCost !== booked.cost ? fact(copy.cost, money(job.reportedCost!), "vendor-reported") : null}
+        {/* The vendor reported another amount than the one booked, or than staff closed the repair with: it is still said. */}
+        {turn.ended && job?.reported && job.reportedCost && job.reportedCost !== (booked ? booked.cost : ticket.final_cost) ? fact(copy.cost, money(job.reportedCost), "vendor-reported") : null}
         {turn.ended && !booked && relay?.state === "ready" && relay.view === "estimate" && ticket.final_cost ? <>{fact(t("i_repair_final"), money(ticket.final_cost))}{fact(t("i_repair_bearer"), t(COST_BEARER_KEY[ticket.cost_bearer as keyof typeof COST_BEARER_KEY]))}</> : null}
         {job && !job.revoked ? <>{fact(t("i_vendor_phone"), job.phone)}{fact(ops.window, job.window)}</> : null}</dl>
       {jobLine && running ? <p className="b4-m" data-testid="vendor-job-status">{jobLine}</p> : null}
@@ -183,9 +183,10 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
         {canPhone ? <PhoneAgreementDialog words={words} scope={{ type: "staff", ticketId: ticket.id, reopenId: visit.reopenId }} timezone={visit.timezone} slots={visit.currentSlots} nowIso={props.nowIso}
           subject={`${ticket.title}・${vendor}`} prefill={visitNotice ? null : visitSelection(visit.start ?? visit.priorStart, visit.timezone)} /> : null}
       </div> : null}
-      {job && !turn.ended && (linked || (job.linkOpen && writes)) ? <div className="b4-row b4-ways">
-        {linked && !turn.declined ? <Link className="b4-lk" href={open("link")} scroll={false}>{ops.shareLink}</Link> : null}
-        {writes && job.linkOpen && !job.unreachable && job.sharing?.approved && !turn.declined ? <Link className="b4-lk" href={open("sharing")} scroll={false}>{share.review}</Link> : null}
+      {/* A closed repair's link can still be open: then it can be withdrawn, and nothing else. */}
+      {job && (!turn.ended && linked || job.linkOpen && writes) ? <div className="b4-row b4-ways">
+        {linked && !turn.ended && !turn.declined ? <Link className="b4-lk" href={open("link")} scroll={false}>{ops.shareLink}</Link> : null}
+        {writes && !turn.ended && job.linkOpen && !job.unreachable && job.sharing?.approved && !turn.declined ? <Link className="b4-lk" href={open("sharing")} scroll={false}>{share.review}</Link> : null}
         {writes && job.linkOpen && !job.confirmed ? <form action={actionRevokeVendor}><Hidden ticket={ticket.id} job={job.jobId} /><button className="b4-lk" type="submit" data-testid="vendor-revoke">{t("i_vendor_revoke")}</button></form> : null}
       </div> : null}
     </section> : null}
@@ -236,7 +237,7 @@ function VendorForms({ ticket, vendors, picked, window, t }: { ticket: string; v
     <button className={vendors.length ? "b4-btn wide" : "b4-btn pri wide"} type="submit">{t("i_vendor_add_title")}</button></form>;
   if (!vendors.length) return <div className="b4-form" data-testid="vendor-empty"><p>{t("i_vendor_none")}<br /><span className="b4-m">{t("i_vendor_none_hint")}</span></p>{add}</div>;
   return <div className="b4-form"><form action={actionDispatchVendor} className="b4-form" data-testid="vendor-dispatch-form"><Hidden ticket={ticket} />
-    <label className="b4-f">{t("i_vendor_pick")}<select className="b4-inp" name="vendorId" required defaultValue={vendors.some(v => v.id === picked) ? picked : ""}><option value="">{t("i_vendor_choose")}</option>{vendors.map(v => <option key={v.id} value={v.id}>{vendorOption(v, t)}</option>)}</select></label>
+    <label className="b4-f">{t("i_vendor_pick")}<select className="b4-inp" name="vendorId" required defaultValue={vendors.some(v => v.id === picked) ? picked : ""}><option value="">{t("i_vendor_choose")}</option>{vendors.map(v => <option key={v.id} value={v.id}>{vendorLine(v, t)}</option>)}</select></label>
     <label className="b4-f">{t("i_vendor_contact_hours")}<input className="b4-inp" name="contactWindow" required data-required-message={t("i_vendor_contact_hours_empty")} defaultValue={window} /></label>
     <p className="b4-m">{t("i_vendor_record_only")}<br />{t("i_vendor_notify_tenant")}<br />{t("i_vendor_notify_tenant_hint")}</p>
     <button className="b4-btn pri wide" type="submit">{t("i_vendor_dispatch_send")}</button></form>
