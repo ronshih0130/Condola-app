@@ -74,7 +74,8 @@ export function BillLead({ headline, detail, currency, locale, company, preparin
       words={(late ? copy.billOverdue : copy.billDue).replace("{month}", copy.month(detail.month)).replace("{days}", copy.days(late ? headline.days : 0))} />;
   }
   if (headline.kind === "due") return <Lead amount={money(headline.amountMinor)} words={copy.dueNoName.replace("{month}", copy.month(headline.month)).replace("{date}", copy.date(headline.dueOn))} />;
-  return <h1 className={`b4-h1${late ? " b4-st danger" : ""}`}>{tenantHomeSentence(headline, currency, locale, "", "", detail)}</h1>;
+  if (headline.kind === "overdue") return <h1 className="b4-h1 b4-st danger">{copy4.overdue.replace("{month}", copy.month(headline.month)).replace("{days}", copy.days(headline.days))}</h1>;
+  return <h1 className="b4-h1">{tenantHomeSentence(headline, currency, locale, "", "", detail)}</h1>;
 }
 
 /** An approved sentence around {amount}, read as one heading. */
