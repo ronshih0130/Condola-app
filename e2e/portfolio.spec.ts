@@ -10,19 +10,51 @@ test("admin and manager keep buildings, spaces, and 屋主 inside the firm", asy
   await page.getByTestId("owner-name").fill("範屋主丁");
   await page.getByTestId("owner-email").fill("owner4.demo@example.com");
   await page.getByTestId("save-owner").click();
-  await expect(page.getByTestId("owner-row-owner4.demo@example.com")).toContainText("範屋主丁");
-
-  await page.getByTestId("owner-row-owner4.demo@example.com").getByRole("link", { name: "編輯" }).click();
-  await page.getByTestId("owner-name").fill("範屋主丁改");
-  await page.locator("label", { hasText: "信義松仁" }).locator("input").check();
-  await page.getByTestId("save-owner").click();
   const ownerRow = page.getByTestId("owner-row-owner4.demo@example.com");
+  await expect(ownerRow).toContainText("範屋主丁");
+
+  await ownerRow.getByRole("link", { name: "編輯" }).click();
+  const seededHome = page.getByRole("checkbox", { name: "信義松仁", exact: true });
+  await seededHome.check();
+  await page.getByTestId("save-owner").click();
+  await expect(page.getByTestId("error-banner")).toHaveText("目前無法更換屋主。如需更換，請聯絡租多啦。");
+  await expect(seededHome).not.toBeChecked();
+
+  const home = "組合測試物件";
+  await page.goto("/m/properties/new");
+  await page.getByTestId("property-name").fill(home);
+  await page.getByTestId("property-city").fill("台北市");
+  await page.getByTestId("property-street").fill("測試路");
+  await page.getByRole("radio", { name: "現有屋主", exact: true }).check();
+  await page.getByRole("combobox").selectOption({ label: "範屋主丁" });
+  await page.getByTestId("wizard-next").click();
+  await page.getByRole("radio", { name: "分房出租", exact: true }).check();
+  await page.getByTestId("wizard-next").click();
+  await page.getByTestId("unit-floor").fill("8F");
+  await page.getByTestId("room-0-label").fill("A");
+  await page.getByTestId("room-0-type").selectOption("suite");
+  await page.getByTestId("wizard-next").click();
+  await page.getByTestId("property-split").selectOption("owner");
+  await page.getByTestId("submit-property").click();
+  await expect(page.getByRole("heading", { name: home, exact: true })).toBeVisible();
+
+  // The wizard requires an owner. Unlink this unused home before testing assignment.
+  await page.goto("/m/owners");
+  await ownerRow.getByRole("link", { name: "編輯" }).click();
+  const unownedHome = page.getByRole("checkbox", { name: home, exact: true });
+  await unownedHome.uncheck();
+  await page.getByTestId("save-owner").click();
+  await expect(ownerRow).not.toContainText(home);
+  await ownerRow.getByRole("link", { name: "編輯" }).click();
+  await page.getByTestId("owner-name").fill("範屋主丁改");
+  await unownedHome.check();
+  await page.getByTestId("save-owner").click();
   await expect(ownerRow).toContainText("範屋主丁改");
-  await expect(ownerRow).toContainText("信義松仁");
+  await expect(ownerRow).toContainText(home);
 
   await page.goto("/m/units/new");
   await page.getByTestId("space-kind-room").check();
-  await page.getByTestId("space-property").selectOption({ label: "信義松仁" });
+  await page.getByTestId("space-property").selectOption({ label: home });
   await page.getByTestId("space-owner").selectOption({ label: "範屋主丁改" });
   await page.getByTestId("space-floor").fill("6F");
   await page.getByTestId("space-room").fill("A");
@@ -50,7 +82,7 @@ test("admin and manager keep buildings, spaces, and 屋主 inside the firm", asy
   await page.getByTestId("new-space").click();
   await page.getByTestId("space-kind-whole").check();
   await expect(page.getByTestId("space-room")).toHaveCount(0);
-  await page.getByTestId("space-property").selectOption({ label: "大安和平" });
+  await page.getByTestId("space-property").selectOption({ label: home });
   await page.getByTestId("space-owner").selectOption({ label: "範屋主丁改" });
   await page.getByTestId("space-floor").fill("9F");
   await page.getByTestId("space-area").fill("25");
