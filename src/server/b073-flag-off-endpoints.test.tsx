@@ -598,7 +598,7 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/server/conversations": { conversationMessages: () => assert.fail("no conversation to read"), sharesLease: async () => false },
     "@/components/line-join-notice": { LineJoinNotice: stub("line-join-notice") },
     "@/components/v3/illustrations": { Illustration: stub("illustration") },
-    "@/server/ended-lease-bills": recordingDependency("v3:@/server/ended-lease-bills", calls), "@/components/v3/tenant/ended-bills": {}, "@/lib/tenant-pay-home": {},
+    "@/server/ended-lease-bills": recordingDependency("v3:@/server/ended-lease-bills", calls), "@/components/v3/tenant/ended-bills": {}, "@/components/v4/tenant-past": {}, "@/lib/tenant-pay-home": {},
     "@/lib/lease-open": { openLeaseCompany: () => assert.fail("TEN-64-AC7 is Brand 3.0 only") },
     "@/components/pdf-download-button": { PdfDownloadButton: stub("pdf") },
     "@/components/first-period-summary": { FirstPeriodSummary: stub("first-period") },
