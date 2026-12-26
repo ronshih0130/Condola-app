@@ -198,10 +198,11 @@ test("PLT-77-AC4: the new-lease form refuses before the lease is written", async
   assert.equal((await one("SELECT user_id FROM contacts WHERE id=$1", [f.contact])).user_id, null, "no account was attached");
 });
 
-test("PLT-77-AC4: staff read the sentence of the tenant's and of the owner's page", () => {
-  assert.equal(refusalSentence("join_email_tenant"), plt77.emailTaken.tenant);
-  assert.equal(refusalSentence("join_email_owner"), plt77.emailTaken.owner);
-  for (const key of ["i_join_email_taken_tenant", "i_join_email_taken_owner"]) assert.doesNotMatch(makeT("en")(key), /[一-鿿]|^i_/);
+test("PLT-77-AC4: staff read the sentence of the tenant's and of the owner's page, with the ending of a signing", () => {
+  for (const [reason, said] of [["join_email_tenant", plt77.emailTaken.tenant], ["join_email_owner", plt77.emailTaken.owner]] as const) {
+    assert.ok(said.endsWith("再重新邀請。")); assert.equal(refusalSentence(reason), said.replace("再重新邀請。", "再送出簽署。"));
+  }
+  for (const key of ["i_join_email_taken_tenant", "i_join_email_taken_owner", "i_join_email_signing_tenant", "i_join_email_signing_owner"]) assert.doesNotMatch(makeT("en")(key), /[一-鿿]|^i_/);
 });
 
 test("PLT-77-AC3: a link that was still open and the code mailed for it are dead after the cancel", async () => {

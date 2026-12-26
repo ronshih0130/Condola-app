@@ -51,8 +51,8 @@ export function refusalSentence(reason: string | undefined, name = "", company =
     case "deadline": return c.deadlineFailure;
     case "resend_too_soon": return seconds && seconds > 0 ? esignText(c.resendSoon, { n: Math.ceil(seconds) }) : c.saveFailure;
     case "join_closed": return makeT(locale)("i_join_invite_closed");
-    case "join_email_tenant": return makeT(locale)("i_join_email_taken_tenant");
-    case "join_email_owner": return makeT(locale)("i_join_email_taken_owner");
+    case "join_email_tenant": return makeT(locale)("i_join_email_signing_tenant");
+    case "join_email_owner": return makeT(locale)("i_join_email_signing_owner");
     case "resend_limit": return company ? esignText(c.resendLimit, { company }) : c.saveFailure;
     case "recipient": return c.recipientFailure;
     case "mail_limit": return c.mailLimitFailure;

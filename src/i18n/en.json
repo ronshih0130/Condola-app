@@ -2093,6 +2093,8 @@
  "i_join_invite_closed": "The earlier join left messages, maintenance requests, ID documents, payment details or other records, so this person can't be invited again for now. If you need help, please contact Condola.",
  "i_join_email_taken_tenant": "This email belongs to the account that joined earlier. Change it to another email of the tenant's own, then invite them again.",
  "i_join_email_taken_owner": "This email belongs to the account that joined earlier. Change it to another email of the owner's own, then invite them again.",
+ "i_join_email_signing_tenant": "This email belongs to the account that joined earlier. Please change it to another email of the tenant's own, then send it for signing.",
+ "i_join_email_signing_owner": "This email belongs to the account that joined earlier. Please change it to another email of the owner's own, then send it for signing.",
  "i_join_changed": "The status has changed. Please refresh the page.",
  "i_portal_copy_failed": "The link was not copied. Press Copy, or long-press the link to copy it yourself.",
  "i_portal_issuing": "Creating the invite link…",
