@@ -19,7 +19,7 @@ export type SentSettlement = {
   settlementId: string; leaseId: string;
   /** The company that sent it. */
   firm: string;
-  /** Only for the owner, who may have several. */
+  /** The home of this lease. An owner may have several homes, and a tenant several leases in one company. */
   place: string | null;
   currency: string; minorUnit: number; position: SettlementPositionView;
   /** The newest first. */
@@ -84,7 +84,7 @@ export async function sentSettlement(session: Session, leaseId: string, deps: { 
     const named = await (deps.transaction ?? svc)(session.userId, async client => (await client.query<{ firm: string; place: string }>(
       `SELECT o.name AS firm, ${PLACE} AS place FROM public.leases l JOIN public.organizations o ON o.id=l.org_id ${PLACE_JOINS} WHERE l.org_id=$1 AND l.id=$2`, [session.orgId, leaseId])).rows[0]);
     if (read.state !== "ready") return { state: "none", firm: text(named?.firm) };
-    return { state: "ready", view: sentSettlementOf(read.view, text(named?.firm), session.kind === "tenant" ? null : named.place) };
+    return { state: "ready", view: sentSettlementOf(read.view, text(named?.firm), named.place) };
   }
   catch (error) { logServerError("sent_settlement", error); return { state: "unavailable" }; }
 }
