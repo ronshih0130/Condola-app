@@ -11,7 +11,7 @@ import TenantHomePage from "../app/t/page";
 import TenantPayPage from "../app/t/pay/page";
 import { buildStoredConsent } from "./consent";
 import { withClient } from "./db";
-import { ORG_ID } from "./ids";
+import { ORG_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -72,7 +72,7 @@ async function lease(at: Room, who: Tenant, from: string, to: string, rent: numb
   await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, id, who.contact]);
   const invoice = (await sql("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,'TWD',$5,$6,'open') RETURNING id::text",
     [ORG_ID, at.property, id, randomUUID(), due, `${due.slice(0, 7)}-01`])).rows[0].id;
-  await sql("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',$3,$3)", [ORG_ID, invoice, rent]);
+  await sql("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',$3::bigint,$3::bigint)", [ORG_ID, invoice, rent]);
   return id;
 }
 const reported = (id: string, who: Tenant, amount: number, on: string) => sql(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by)
@@ -118,7 +118,8 @@ for (const v4 of [true, false]) test(`moved out: nothing of the lease that follo
   const pages = async (owes: boolean) => {
     const start = await home(), money = await pay(), all = await pay({ ended: "1" }), leases = await list(), own = await past(old), form = await past(old, { report: "1" }), foreign = await past(now);
     for (const [page, html] of Object.entries({ start, money, all, leases, own, form, foreign })) silent(page === "foreign" ? html.replaceAll(now, "") : html, page);
-    if (owes) { assert.match(start, /1,234/); assert.equal(money, `redirect /t/history/${old}`); assert.match(form, /name="amount"/); }
+    if (owes) { assert.match(start, /NT\$56(?!\d).*1,178/); // 1,234 less the 56 reported
+      assert.equal(money, `redirect /t/history/${old}`); assert.match(form, /name="amount"/); }
     assert.ok(leases.includes(old)); assert.ok(own.includes("合成物件信義")); assert.equal(/1,234/.test(own), true, "their own bill or payment");
     // Another lease's address says the same as one that doesn't exist.
     const nobody = randomUUID(); assert.equal(foreign.replaceAll(now, ""), (await past(nobody)).replaceAll(nobody, "")); assert.ok(!foreign.includes("合成物件信義"));
@@ -131,7 +132,7 @@ for (const v4 of [true, false]) test(`moved out: nothing of the lease that follo
   // All paid: the page stays, with the payment.
   await sql("UPDATE payments SET status='rejected',rejected_reason='Synthetic' WHERE lease_id=$1", [old]);
   await sql("UPDATE invoices SET status='paid',paid_minor=total_minor WHERE lease_id=$1", [old]);
-  await sql(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by)
-    SELECT org_id,property_id,id,$2,'TWD',123400,'2025-03-04','bank_transfer','12345','confirmed','tenant_portal',$3 FROM leases WHERE id=$1`, [old, former.contact, former.user]);
+  await sql(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by,confirmed_by,confirmed_at)
+    SELECT org_id,property_id,id,$2,'TWD',123400,'2025-03-04','bank_transfer','12345','confirmed','tenant_portal',$3,$4,now() FROM leases WHERE id=$1`, [old, former.contact, former.user, USERS.admin]);
   as(former); await pages(false);
 });
