@@ -44,11 +44,12 @@ async function page(file: string, { v3 = true, v4 = false, item = row, found = o
   const none = () => null, shown = (name: string) => function Shown(props: Record<string, unknown>) { return <i data-form={name}>{JSON.stringify({ ...props, copy: undefined })}</i>; };
   const mocks: Record<string, unknown> = {
     "@/server/brand-v4": { pageBrandV4: async () => v4 }, "@/components/v4/expense-frame": compile("src/components/v4/expense-frame.tsx", { "@/components/link": { default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a> } }),
+    "@/lib/empty-cta": emptyCta, "@/server/onboarding-progress": { readSetupStep: async () => assert.fail("4.0's empty list alone asks for the setup") },
     "@/server/consent-gate": { requireCurrentConsent: async () => null }, "@/components/link": { default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a> },
     "next/navigation": { notFound: () => { throw gone("404"); }, redirect: (to: string) => { throw gone(to); } },
     "@/i18n": i18n, "@/i18n/record-archive": archive, "@/i18n/lanes/brand-v3-late-payment": late, "@/i18n/lanes/brand-v3-expense-correct-staff": staff, "@/i18n/lanes/brand-v3-taipower": taipower,
     "@/i18n/lanes/brand-v3-electricity-again": again, "@/server/utility-correction": { costChanges: async () => [] },
-    "@/lib/empty-cta": emptyCta, "@/server/onboarding-progress": { readSetupStep: async () => assert.fail("4.0's empty list alone asks for the setup") }, "@/lib/repair-labels": repairLabels, "@/server/repair-cost-rules": repairCostRules, "@/components/repair-cost-check": { OwnerPartField: shown("owner part") },
+    "@/lib/repair-labels": repairLabels, "@/server/repair-cost-rules": repairCostRules, "@/components/repair-cost-check": { OwnerPartField: shown("owner part") },
     "@/components/v4/expenses": {}, // 4.0 has its own test
     "@/components/expense-form": { ExpenseForm: ({ defaults }: { defaults: { vendorId?: string; vendorName: string; vendorTyped?: string } }) => { parts.vendor = [defaults.vendorId, defaults.vendorName, defaults.vendorTyped]; return <b>expense form</b>; } }, "@/components/v3/m/expenses/correct-form": { SettleCorrection: shown("settle"), CorrectForm: shown("correct") },
     "@/components/ui": { ErrorBanner: none, PageHeader: ({ title, crumb }: { title: string; crumb: React.ReactNode }) => <h1>{title}{crumb}</h1>, expenseCategoryKey: parts.keys, expenseStatusClass: () => "", expenseStatusKey: () => "i_save" },
