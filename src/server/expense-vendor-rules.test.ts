@@ -5,7 +5,7 @@ import { makeT } from "../i18n";
 import { expenseVendors } from "./expense-vendor-rules";
 import { vendorLine } from "./vendor-line";
 
-const lines = (...vendors: [name: string, phone: string | null, more?: string][]) => expenseVendors(vendors.map(([name, phone, more = ""], n) => ({ id: `v${n}`, name, phone, more })), row => `${row.name}${row.more}`);
+const lines = (...vendors: [name: string, phone: string | null, more?: string][]) => expenseVendors(vendors.map(([name, phone, more = ""], n) => ({ id: `v${n}`, name, phone, more })), (row, name) => `${name}${row.more}`);
 
 test("a name that one vendor has comes without anything about the phone", () => {
   assert.deepEqual(lines(["A", "+886912000111"], ["B", "+886912000111"], ["C", null]), [{ id: "v0", name: "A" }, { id: "v1", name: "B" }, { id: "v2", name: "C" }]);
@@ -35,7 +35,11 @@ test("three with the same name: every line is another one", () => {
 
 test("the line itself tells two apart when it can: then nothing about the phone; of three, digits only for the two alike", () => {
   assert.deepEqual(lines(["A", "+886912000111", "・water"], ["A", "+886912000222", "・lock"]).map(v => v.label), ["A・water", "A・lock"]);
-  assert.deepEqual(lines(["A", "+886912000111", "・water"], ["A", "+886912000222", "・lock"], ["A", "+886912000333", "・lock"], ["A", null, "・water"]).map(v => v.label), ["A・water …0111", "A・lock …0222", "A・lock …0333", "A・water"]);
+  assert.deepEqual(lines(["A", "+886912000111", "・water"], ["A", "+886912000222", "・lock"], ["A", "+886912000333", "・lock"], ["A", null, "・water"]).map(v => v.label), ["A …0111・water", "A …0222・lock", "A …0333・lock", "A・water"]);
+});
+
+test("what tells two apart stands directly after the name, before the trade and the month", () => {
+  assert.deepEqual(lines(["A", null, "・water"], ["A", null, "・water"], ["A", "+886912000111", "・lock"], ["A", "+886912000111", "・lock"]).map(v => v.label), ["A (1)・water", "A (2)・water", "A …0111 (1)・lock", "A …0111 (2)・lock"]);
 });
 
 test("both forms of 派工 and the expense take a vendor's line from one place", () => {

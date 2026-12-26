@@ -128,6 +128,10 @@ test("what a manager and an accountant receive about two vendors with the same n
     const form = await open(who, expenseId); form.set("vendorId", ids[0]);
     assert.equal(await save(who, form), `/m/expenses/${expenseId}?saved=1`);
     assert.equal((await getExpense(who, expenseId))!.vendor_id, ids[0]);
+    // Nobody said which: nothing is saved, and the form opens again with that name, so the choice stands there. The address has an id, no name.
+    const { expenseId: plain } = await createExpense(who, draft()), unsaid = await open(who, plain); unsaid.set("vendorName", name);
+    assert.equal(await save(who, unsaid), `/m/expenses/${plain}?edit=1&vendor=${ids[0]}&error=errors.vendorChoose`);
+    assert.equal((await getExpense(who, plain))!.vendor_id, null);
   }
 });
 

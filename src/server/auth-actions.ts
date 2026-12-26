@@ -107,6 +107,11 @@ function bounce(path: string, error: unknown): never {
   redirect(`${pathname}?${params.toString()}`);
 }
 
+/** Several vendors have the typed name and nobody said which: the form opens again with that name, so the choice stands there. Only an id is in the address. */
+function askWhichVendor(path: string, error: unknown) {
+  if (error instanceof FlowError && error.key === "errors.vendorChoose" && error.vars?.vendor) bounce(`${path}${path.includes("?") ? "&" : "?"}vendor=${error.vars.vendor}`, error);
+}
+
 async function rememberBackup(codes: string[]) {
   const jar = await cookies();
   jar.set(cookieName(BACKUP_COOKIE), codes.join(" "), appCookieOptions({ maxAge: 300 }));
@@ -846,6 +851,7 @@ function expenseFields(formData: FormData) {
     incurredOn: text(formData.get("incurredOn")),
     vendorName: text(formData.get("vendorName")),
     vendorId: text(formData.get("vendorId")),
+    ...(formData.has("vendorFor") && { vendorFor: text(formData.get("vendorFor")) }),
     description: text(formData.get("note")),
   };
 }
@@ -874,6 +880,7 @@ export async function actionCreateExpense(formData: FormData) {
     const created = await createExpense(session, { ...expenseFields(formData), requestId: text(formData.get("requestId")) });
     redirect(`/m/expenses/${created.expenseId}?saved=1`);
   } catch (error) {
+    askWhichVendor("/m/expenses/new", error);
     bounce("/m/expenses/new", error);
   }
 }
@@ -887,6 +894,7 @@ export async function actionUpdateExpense(formData: FormData) {
       ...(formData.has("vendorShown") && { vendorShown: { id: text(formData.get("vendorShownId")), name: text(formData.get("vendorShown")) } }) });
     redirect(`/m/expenses/${id}?saved=1`);
   } catch (error) {
+    if (id) askWhichVendor(`/m/expenses/${id}?edit=1`, error);
     bounce(id ? `/m/expenses/${id}` : "/m/expenses", error);
   }
 }

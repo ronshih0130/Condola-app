@@ -30,6 +30,8 @@ export type ExpenseFormProps = {
     vendorName: string;
     /** The vendor of a saved expense. */
     vendorId?: string;
+    /** Instead of its name: what was typed, when several have that name and nobody said which. */
+    vendorTyped?: string;
     note: string;
   };
   lockFinancial: boolean;
@@ -51,7 +53,7 @@ export function useExpenseForm({ units, vendors, defaults, lockFinancial, monthN
   const [propertyId, setPropertyId] = useState(defaults.propertyId);
   const [unitId, setUnitId] = useState(defaults.unitId);
   const [incurredOn, setIncurredOn] = useState(defaults.incurredOn);
-  const [vendorName, setVendorName] = useState(defaults.vendorName);
+  const [vendorName, setVendorName] = useState(defaults.vendorTyped ?? defaults.vendorName);
   const visibleUnits = units.filter((unit) => unit.propertyId === propertyId);
   const [warning, setWarning] = useState<string | null>(null);
   const checked = useRef(false), checking = useRef(false), touched = useRef(false), said = useRef<HTMLParagraphElement>(null);
@@ -98,12 +100,14 @@ export function VendorShown({ defaults }: Pick<ExpenseFormProps, "defaults">) {
 /** The vendor with the name in the field. When several have it, staff say which one; nobody is chosen for them, except who is already saved. */
 export function WhichVendor({ found, own, v4 }: { found: VendorOption[]; own?: string; v4?: boolean }) {
   const t = useT(), id = useId();
-  if (found.length < 2) return found.length ? <input type="hidden" name="vendorId" value={found[0].id} /> : null;
+  if (!found.length) return null;
+  const named = <input type="hidden" name="vendorFor" value={found[0].name} />;
+  if (found.length < 2) return <><input type="hidden" name="vendorId" value={found[0].id} />{named}</>;
   const select = <select key={found[0].name} id={id} className={v4 ? "b4-inp" : "inp"} name="vendorId" data-testid="expense-vendor-which" required defaultValue={found.some((vendor) => vendor.id === own) ? own : ""}>
     <option value="">{t("i_choose")}</option>
     {found.map((vendor) => <option key={vendor.id} value={vendor.id}>{vendor.label ?? vendor.name}</option>)}
   </select>;
-  return v4 ? <label className="b4-f">{t("i_vendor_choose")}{select}</label> : <div className="fg"><label className="f" htmlFor={id}>{t("i_vendor_choose")}</label>{select}</div>;
+  return v4 ? <>{named}<label className="b4-f">{t("i_vendor_choose")}{select}</label></> : <div className="fg">{named}<label className="f" htmlFor={id}>{t("i_vendor_choose")}</label>{select}</div>;
 }
 
 /** With other figures it is another form, so it never mixes what was typed on the old ones with the new ones. */

@@ -77,6 +77,8 @@ export type ExpenseDraft = {
   vendorName?: string;
   /** Which vendor of that name the form means. */
   vendorId?: string;
+  /** The name `vendorId` was chosen for. Other than `vendorName`: the choice belongs to an earlier text of the field and doesn't count. */
+  vendorFor?: string;
   /** Only for a change: the vendor the page showed when it was opened. The same one sent back means that nobody touched the field. */
   vendorShown?: { id: string; name: string };
   description?: string;
@@ -218,19 +220,27 @@ async function vendorChoices(client: Client, session: Session, own: string | nul
     `SELECT c.id::text, c.phone_e164 AS phone, c.vendor_trade AS trade, ${VENDOR_LAST_ON_SQL} AS last_on FROM contacts c WHERE c.org_id = $1 AND c.id = ANY($2::uuid[])`,
     [session.orgId, same])).map((row) => [row.id, row]) : []);
   return expenseVendors(rows.map((row) => ({ ...row, phone: more.get(row.id)?.phone ?? null })),
-    ({ id, name }) => vendorLine({ name, trade: more.get(id)?.trade ?? "", lastOn: more.get(id)?.last_on ?? null }, t));
+    ({ id }, name) => vendorLine({ name, trade: more.get(id)?.trade ?? "", lastOn: more.get(id)?.last_on ?? null }, t));
 }
 
-/** The vendor a form means. The id decides, and the name only while one vendor has it; `own` is who is stored on a saved expense. */
+/** The id a form sends for its vendor, or "". */
+function vendorIdOf(input: ExpenseDraft) {
+  const id = (input.vendorId ?? "").trim();
+  return UUID.test(id) && (input.vendorFor === undefined || vendorText(input.vendorFor) === vendorText(input.vendorName)) ? id : "";
+}
+
+/** The vendor a form means. The id decides, also when that vendor was renamed or archived meanwhile; `own` is who is stored on a saved expense. */
 async function chosenVendor(client: Client, orgId: string, input: ExpenseDraft, own: string | null = null) {
-  const name = vendorText(input.vendorName), id = (input.vendorId ?? "").trim(), shown = input.vendorShown;
+  const name = vendorText(input.vendorName), id = vendorIdOf(input), shown = input.vendorShown;
   // Untouched: whoever is stored stays, also under a new name, archived, or chosen by somebody else meanwhile.
   if (shown && vendorText(shown.name) === name && (!id || id === shown.id)) return own;
   if (!name) return null;
-  const rows = await vendorRows(client, orgId, own, name), meant = rows.find((row) => row.id === id) ?? (rows.length > 1 ? rows.find((row) => row.id === own) : rows[0]);
+  const chosen = id ? await maybe<{ id: string }>(client, "SELECT id::text FROM contacts WHERE org_id = $1 AND id = $2 AND (is_vendor OR id = $3::uuid)", [orgId, id, own]) : null;
+  if (chosen) return chosen.id;
+  const rows = await vendorRows(client, orgId, own, name), meant = rows.length > 1 ? rows.find((row) => row.id === own) : rows[0];
   if (meant) return meant.id;
   // Several have that name and nobody said which: the form asks, and here nobody guesses.
-  if (rows.length) throw new FlowError("errors.required");
+  if (rows.length) throw new FlowError("errors.vendorChoose", { vendor: rows[0].id });
   return vendorIdFor(client, orgId, name);
 }
 
@@ -429,7 +439,7 @@ export async function createExpense(session: Session, input: ExpenseDraft) {
     let id = request.value ?? randomUUID();
     if (request.value) {
       await client.query(`SELECT pg_advisory_xact_lock(hashtextextended('expense-create:' || $1 || ':' || $2, 0))`, [session.orgId, id]);
-      const prior = await priorPress(client, session, id, fields, input.vendorId);
+      const prior = await priorPress(client, session, id, fields, vendorIdOf(input));
       if (prior?.same) return { expenseId: id, incurred: prior.incurred };
       if (prior) id = randomUUID();
     }
@@ -485,13 +495,13 @@ async function priorPress(client: Client, session: Session, id: string, fields: 
     `SELECT e.incurred_on::text AS incurred,
             (e.status <> 'void' AND e.created_by = $3 AND e.property_id = $4 AND e.unit_id IS NOT DISTINCT FROM NULLIF($5, '')::uuid
              AND e.category = $6 AND e.amount_minor = $7 AND ($8::date IS NULL OR e.incurred_on = $8::date)
-             AND coalesce(e.description, '') = $9 AND coalesce(c.display_name, '') = $10 AND ($12 = '' OR e.vendor_contact_id::text = $12) AND coalesce(f.file_name, '') = $11) AS same
+             AND coalesce(e.description, '') = $9 AND CASE WHEN $12 = '' THEN coalesce(c.display_name, '') = $10 ELSE e.vendor_contact_id::text = $12 END AND coalesce(f.file_name, '') = $11) AS same
        FROM expenses e
        LEFT JOIN contacts c ON c.id = e.vendor_contact_id
        LEFT JOIN files f ON f.id = e.receipt_file_id
       WHERE e.id = $1 AND e.org_id = $2`,
     [id, session.orgId, session.userId, fields.propertyId, fields.unitId, fields.category, fields.amount, fields.incurredOn,
-      fields.description, fields.vendorName, fields.receiptName, vendorId.trim()],
+      fields.description, fields.vendorName, fields.receiptName, vendorId],
   );
 }
 
