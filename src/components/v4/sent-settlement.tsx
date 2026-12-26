@@ -62,6 +62,8 @@ export function SentSettlementV4({ view, way }: { view: SentSettlement; way: Set
   const head = waits ? { label: c.topupDue, minor: owed } : refunded ? { label: c.refunded, minor: BigInt(p.refundedMinor) } : !goesBack && paid > BigInt(0) ? { label: c.toppedUp, minor: paid }
     : allBack && !addsUp ? { label: c.allBack, minor: due.minor } : nothing && due.minor === BigInt(0) ? null : due;
   const fact = (id: string, label: ReactNode, value: ReactNode, key?: string) => <div key={key ?? id} data-testid={`sent-${id}`}><dt>{label}</dt><dd className="num">{value}</dd></div>;
+  // The rows add up, so what the tenant paid counts once: one payment has its date in the row, several stand under their sum.
+  const entry = (t: SentSettlement["topups"][number]) => t.voided ? <><s>{money(t.amountMinor)}</s> {topup.voided}</> : money(t.amountMinor), under = addsUp && view.topups.length > 1;
   const lines = (version: SentVersion) => <ul className="b4-list b4-sent-lines">{version.lines.map(line => <li key={line.lineId} data-testid="sent-line">
     <div><b>{line.category}</b>{line.corrected ? <> <span className="b4-st mute">{c.corrected}</span></> : null}
       {line.note ? <span className="b4-m b4-sent-text">{line.note}</span> : null}
@@ -80,11 +82,11 @@ export function SentSettlementV4({ view, way }: { view: SentSettlement; way: Set
     <dl className="b4-facts">
       {fact("deposit", c.deposit, money(now.depositMinor))}
       {fact("total", c.total, less(now.totalMinor))}
-      {addsUp ? fact("paid", c.toppedUp, money(p.toppedUpMinor)) : null}
+      {under ? fact("paid", <>{c.toppedUp}{view.topups.map((t, i) => <span key={i} className="b4-sent-text" data-testid="sent-topup">{topupDay(t.on)}{comma}{entry(t)}</span>)}</>, money(p.toppedUpMinor)) : null}
       {/* After a refund, deductions less deposit is only a step: with the refund the rows come to the large amount. A second 租客應補 would confuse. */}
       {(head && head.label === due.label && head.minor === due.minor) || (owes && !addsUp && gaveBack) ? null : fact("due", due.label, money(due.minor))}
       {refunded ? view.refunds.map((r, i) => fact("refunded", `${c.refunded}${comma}${topupDay(r.on)}`, money(r.amountMinor), `refund-${i}`)) : null}
-      {view.topups.map((t, i) => fact("topup", `${c.toppedUp}${comma}${topupDay(t.on)}`, t.voided ? <><s>{money(t.amountMinor)}</s> {topup.voided}</> : money(t.amountMinor), `topup-${i}`))}
+      {under ? null : view.topups.map((t, i) => fact("topup", `${c.toppedUp}${comma}${topupDay(t.on)}`, entry(t), `topup-${i}`))}
     </dl>
     {none ? <p className="b4-m">{c.card(now.versionNo)}{comma}{c.same}</p> : <section><h2 className="b4-h2">{c.card(now.versionNo)}</h2><p className="b4-m">{c.same}</p>{lines(now)}</section>}
     {nothing && !messagesHref ? null : <div className="b4-sent-ask">{nothing ? null : <p className="b4-m">{(kind === "owner" ? c.readOnly : messagesHref ? c.ask : c.contact)(view.firm)}</p>}

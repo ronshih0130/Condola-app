@@ -119,6 +119,16 @@ test("a refund, then deductions above the deposit: every figure follows what the
   assert.equal(all.head, "租客已補 NT$12,000 已退 NT$10,000，12/22"); assert.doesNotMatch(all.html, /NT\$2,000/);
 });
 
+test("what the tenant paid counts once in the rows, which add up to what goes back", () => {
+  const rows = (one: Case) => { const html = both(one, "tenant")[1]; return [...html.slice(html.indexOf("<dl"), html.indexOf("</dl>")).matchAll(/<dt>(.*?)<\/dt><dd[^>]*>(.*?)<\/dd>/g)].map(([, label, value]) => `${words(label).join(" ")}: ${words(value).join(" ")}`); };
+  const one = { deposit: 1000000, total: 0, before: { deposit: 1000000, total: 1300000 } };
+  assert.deepEqual(rows({ ...one, paid: [300000] }), ["實收押金: NT$10,000", "扣款合計: NT$0", "租客已補，12/24: NT$3,000"]);
+  assert.deepEqual(rows({ ...one, paid: [100000, 200000] }), ["實收押金: NT$10,000", "扣款合計: NT$0", "租客已補 12/24，NT$1,000 12/25，NT$2,000: NT$3,000"]);
+  assert.deepEqual(rows({ ...one, paid: [300000], voided: true })[2], "租客已補 12/24，NT$3,000 12/26， NT$77,700 已作廢: NT$3,000");
+  // While the tenant still owes, the line under the large amount has the sum, and each payment its own row.
+  assert.deepEqual(rows({ deposit: 1000000, total: 1300000, paid: [100000, 100000] }).slice(2), ["租客已補，12/24: NT$1,000", "租客已補，12/25: NT$1,000"]);
+});
+
 test("tenant and owner read the same version; the place, the way back and the last sentence are their own", () => {
   const body = (html: string) => html.slice(html.indexOf('data-testid="sent-head"'), html.indexOf('<div class="b4-sent-ask"'));
   for (const one of [CASES.back, CASES.paid, CASES.all]) assert.equal(body(both(one, "tenant", "/t/messages")[1]), body(both(one, "owner")[1]));

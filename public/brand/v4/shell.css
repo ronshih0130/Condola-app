@@ -858,6 +858,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-sent > section > .b4-h2 { margin:0 0 4px; }
 .b4.b4.b4.b4 .b4-sent-text { display:block; }
 .b4.b4.b4.b4 .b4-sent-files { gap:0 16px; }
+.b4.b4.b4.b4 .b4-sent .b4-facts > div:has(.b4-sent-text) { align-items:flex-start; padding-block:12px; }
 .b4.b4.b4.b4 .b4-sent-lines { margin-top:8px; }
 .b4.b4.b4.b4 .b4-sent-lines > li { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; padding:12px 0; }
 .b4.b4.b4.b4 .b4-sent-lines > li > div { min-width:0; }
