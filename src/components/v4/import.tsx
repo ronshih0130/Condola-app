@@ -40,7 +40,7 @@ export function ImportV4({ view: v }: { view: ImportViewV4 }) {
         <button type="button" className="b4-lk" data-testid="import-template-en" onClick={() => v.template("en")}>{t("im_tpl_en")}</button></div>
       {v.notice ? <p className="b4-m" role="status" data-testid="import-notice">{v.notice}</p> : null}</div>
     <section aria-labelledby="b4-imp-take"><h2 id="b4-imp-take" className="b4-h2">{c.take}</h2>
-      <ul className="b4-list">{[t("im_tpl_r1"), t("im_tpl_r2"), t(v.asksEnded ? "im_tpl_r3_ask" : "im_tpl_r3"), t("im_tpl_r4", { cap: 2 }), t("im_tpl_r5")].map(rule => <li key={rule}>{rule}</li>)}</ul></section>
+      <ul className="b4-list">{[t("im_tpl_r1"), t("im_tpl_r2"), t(v.asksEnded ? "im_tpl_r3_ask" : "im_tpl_r3"), t("im_tpl_r4", { cap: 2 })].map(rule => <li key={rule}>{rule}</li>)}</ul></section>
     <button type="button" className="b4-btn pri wide" data-testid="import-to-upload" onClick={() => v.go(1)}>{t("im_next_upload")}</button>
   </>);
 

@@ -1,6 +1,7 @@
 import type { Locale } from "@/i18n";
 import { depositMonthsShown } from "../lib/deposit-months";
 import { payDayExists } from "../lib/pay-day";
+import { RATE_NOTE } from "../lib/rate-note";
 import { FlowError } from "./errors";
 import { DEPOSIT_CAP_MONTHS, depositExceedsCap, depositReasonOk, normalizePhone } from "./lease-rules";
 import { taipeiToday, toMinor } from "./money";
@@ -297,7 +298,6 @@ export function issueFields(issue: ImportIssue): ImportField[] {
     im_e_due: ["dueDay"], im_e_elec: ["electricity"], im_e_order: ["startDate", "endDate"],
     im_e_ended: ["endDate"], im_e_ended_ask: ["endDate"], im_e_ended_gone: ["endDate"], im_e_phone: ["tenantPhone"], im_e_phone_dup: ["tenantPhone"],
     im_e_phone_name: ["tenantPhone", "tenantName"], im_e_dep: ["deposit", "depositReason"],
-    im_e_cap: ["rate", "billKwh", "billAmount", "rateReason"],
     im_e_dup: ["unitLabel", "roomLabel"], im_e_mode: ["rentalMode", "unitLabel"],
     im_e_exists: ["propertyName", "address"], im_e_occupied: ["unitLabel", "roomLabel", "startDate", "endDate"],
     im_e_property_which: ["propertyName", "address"], im_e_other_property: ["propertyName", "address"], im_e_other_property_new: ["propertyName", "address"], im_e_archived: ["unitLabel", "roomLabel"], im_e_tenant_email: ["tenantEmail"], im_e_tenant_email_no_phone: ["tenantEmail"], im_e_saved: ["propertyName", "unitLabel", "roomLabel"],
@@ -567,16 +567,8 @@ export function validateImportRows(
         issues.push({ line: raw.line, severity: "warn", key: "im_w_dep", vars: { v: depositMonths, cap: DEPOSIT_CAP_MONTHS } });
       }
     }
-    if (rate !== null && billKwh !== null && billAmount !== null && billKwh > 0) {
-      const average = Math.round((billAmount / billKwh) * 100) / 100;
-      if (rate > average + 1e-9) {
-        const reason = raw.rateReason.trim();
-        if (!reason) issues.push({ line: raw.line, severity: "error", key: "im_e_cap", vars: { rate, a: average } });
-        else issues.push({ line: raw.line, severity: "warn", key: "im_w_cap", vars: { rate, a: average } });
-      }
-    } else if (rate !== null) {
-      issues.push({ line: raw.line, severity: "warn", key: "im_w_nobill" });
-    }
+    // MGT-241-AC6: a price above the average of the Taipower bill is taken as it is. Nobody is asked or told; the app keeps its own note.
+    const aboveAverage = rate !== null && billKwh !== null && billAmount !== null && billKwh > 0 && rate > Math.round((billAmount / billKwh) * 100) / 100 + 1e-9;
     const key = propertyName && address && unitLabel ? `${unitKey(address, unitLabel)}\n${kind === "room" ? roomLabel : ""}` : "";
     if (key) {
       const first = seenSpace.get(key);
@@ -623,7 +615,7 @@ export function validateImportRows(
       billKwh,
       billAmountMinor: billAmount === null ? null : toMinor(billAmount),
       depositReason: blank(boundedText(raw.line, ZH_HEADERS.depositReason, raw.depositReason, issues)),
-      rateReason: blank(boundedText(raw.line, ZH_HEADERS.rateReason, raw.rateReason, issues)),
+      rateReason: blank(boundedText(raw.line, ZH_HEADERS.rateReason, raw.rateReason, issues)) ?? (aboveAverage ? RATE_NOTE : null),
       notes: blank(boundedText(raw.line, ZH_HEADERS.notes, raw.notes, issues)),
       lease,
       ...(stays ? { stays } : {}),

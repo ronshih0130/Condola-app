@@ -254,6 +254,14 @@ test("a registration from before: its amounts, its price in every row and its te
   assert.deepEqual((await shown(run)).lines, ["A tenant 100×5=500", "B tenant 100×6=600"]);
 });
 
+test("a registration from before the question who pays Taipower, corrected without a bill: the made-up one is never offered as 台電帳單金額", async () => {
+  const x = await home([5, 6]), run = await register(x, M1, { bill: null, total: null });
+  await h.db.query("UPDATE utility_allocation_runs SET inputs=inputs-'taipower' WHERE id=$1", [run]);
+  await register(x, M1, { bill: null, total: null }, "correct");
+  const [{ asked }] = await many<{ asked: boolean }>("SELECT inputs ? 'taipower' AS asked FROM utility_allocation_runs WHERE id=$1", [run]);
+  assert.deepEqual([asked, (await utilityRunDetail(admin, run))!.correctionBillMajor], [false, null], "MADE_UP_BILL_OFFERED");
+});
+
 test("the owner's report: Taipower's bill once, and the electricity the tenants paid, each at the room's price; without a bill no cost", async () => {
   const report = async (x: Home, month: string) => {
     const c = await tx(admin.userId, client => calculateStatement(client, ORG_ID, x.owner, month), { orgId: ORG_ID, environment: "live" });

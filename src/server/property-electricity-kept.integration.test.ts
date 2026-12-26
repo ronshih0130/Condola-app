@@ -12,6 +12,8 @@ import { matchColumns, tableToRows } from "./owner-import";
 import { updateProperty } from "./portfolio";
 import { shownRates } from "./property-electricity";
 import { propertyEditor } from "./queries";
+import { RATE_NOTE } from "../lib/rate-note";
+import { readMgt178Space, saveMgt178Space } from "./mgt178-room";
 import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures";
 import type { Session } from "./types";
 import { confirmUtilityRun, currentUtilityPeriod, listUtilityBoard, prepareUtilityRun } from "./utility-posting";
@@ -181,4 +183,33 @@ test("MGT-241-AC8: rooms with different prices: the field opens empty; left so, 
   const fresh = await imported(), methods = (await spaces(fresh)).map(row => [row.at, row.method]);
   await (await opened(fresh))({ rate: "7" });
   assert.deepEqual((await spaces(fresh)).map(row => [row.at, row.method, row.rate]), methods.map(row => [...row, 7]), "PRICE_FOR_ALL_LOST");
+});
+
+test("MGT-241-AC8: a room without a price of its own has the 戶別's; that is also a different price while 平均分攤 is on", async () => {
+  const p = await imported();
+  await h.db.query("UPDATE rooms SET rate_per_kwh=CASE label WHEN 'A' THEN 5 END WHERE unit_id=ANY($1::uuid[])", [[p.second, p.third]]);
+  await h.db.query("UPDATE units SET rate_per_kwh=6 WHERE property_id=$1", [p.id]);
+  await h.db.query("UPDATE rooms SET electricity_method='submeter', electricity_included=false WHERE unit_id=ANY($1::uuid[])", [[p.second, p.third]]);
+  await register(p.second, FIRST);
+  await (await opened(p))({ split: "even" });
+  await h.db.query("UPDATE meters SET rate_source='fixed_rate', rate_minor_per_unit=600 WHERE property_id=$1", [p.id]);
+  const before = (await spaces(p)).map(row => [row.at, row.rate]), even = await opened(p);
+  assert.deepEqual([even.split, even.rate, even.mixed], ["even", "", true], "INHERITED_PRICE_HIDDEN");
+  await even({ split: "sub" });
+  assert.deepEqual((await spaces(p)).map(row => [row.at, row.rate]), before, "PRICE_OVERWRITTEN");
+});
+
+test("MGT-241-AC6: a file with a price above the average of its Taipower bill comes in; 房間資料 saved as it opens keeps the app's note", async () => {
+  const name = `Synthetic ${randomUUID().slice(0, 8)}`, table = [["物件名稱", "地址", "屋主姓名", "出租型態", "戶別／樓層", "房號", "月租", "電費方式", "每度電價", "台電帳單度數", "台電帳單金額", "電價超過上限原因"],
+    ...[["A", "6", "200", "1000", ""], ["B", "6", "200", "1000", "屋主同意"], ["C", "5", "200", "1000", ""], ["D", "6", "", "", ""]].map(([room, ...rest]) => [name, `${name} 測試路 1 號`, `Owner ${name}`, "分租", "2F", room, "8000", "分表", ...rest])];
+  const done = await commitImportBatch(admin, { fileName: `${name}.csv`, rows: tableToRows(table, matchColumns(table[0])) });
+  assert.deepEqual(done.errors, [], "ROW_REFUSED");
+  const rooms = async () => (await h.db.query("SELECT r.id::text, r.label, r.rate_per_kwh::float8 AS rate, r.rate_cap_reason AS reason FROM rooms r JOIN units u ON u.id=r.unit_id JOIN properties p ON p.id=u.property_id WHERE p.name=$1 ORDER BY r.label", [name])).rows as { id: string; label: string; rate: number; reason: string | null }[];
+  const saved = await rooms();
+  assert.deepEqual(saved.map(room => [room.label, room.rate, room.reason]), [["A", 6, RATE_NOTE], ["B", 6, "屋主同意"], ["C", 5, null], ["D", 6, null]]);
+  // As room-page.tsx fills the form.
+  const space = (await readMgt178Space(admin, "room", saved[0].id))!;
+  assert.deepEqual(await saveMgt178Space(admin, "room", space.id, { label: space.label, roomType: space.roomType ?? "", area: space.area ? String(Number(space.area)) : "", rent: String(BigInt(space.rentMinor!) / BigInt(100)),
+    electricity: space.electricity ?? "", notes: space.notes ?? "", rate: String(Number(space.rate)), rateReason: space.rateReason ?? "" }), { state: "saved" });
+  assert.deepEqual(await rooms(), saved);
 });

@@ -18,6 +18,7 @@ import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
 import { fullBillEnabledForOrg } from "./j32-full-bill-preview";
 import { NEXT_LEASE_STARTED_SQL } from "./leases-without-bill";
 import { isUuid } from "./repair-rules";
+import { RATE_NOTE } from "../lib/rate-note";
 import {
   allocateUtilityMinor,
   billGapExceedsWarning,
@@ -440,7 +441,7 @@ async function loadRun(client: Client, orgId: string, runId: string) {
   if(total!==null && total!==undefined && (typeof total!=='number'||!Number.isFinite(total)||total<0||total>1000000))correctionAvailable=false;
   // MGT-198-AC4b: without a bill the stored amount is kWh × price. A correction must never offer that as the Taipower bill.
   const taipower = taipowerRecord(run.inputs);
-  const billMinor = !taipower ? run.bill_amount_minor
+  const billMinor = !taipower ? (stored?.billTyped === false ? null : run.bill_amount_minor)
     : taipower.payer === "company" && run.status === "posted" ? (await registeredBill(client, orgId, runId))?.amountMinor ?? null : taipower.billMinor;
   return {
     run,
@@ -908,7 +909,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
         // A reason from before this rule stays with the figures that it was recorded for.
         || (prior !== null && !!existing?.reason && pureGap < 0)
       : pureGap < 0 || averageBelow;
-    const capReason = belowPrice ? input.overrideReason.trim() || (prior && existing?.reason) || (v3 ? "系統自動記錄：帳單低於每度電價" : "帳單低於每度電價，差額記入屋主") : "";
+    const capReason = belowPrice ? input.overrideReason.trim() || (prior && existing?.reason) || (v3 ? RATE_NOTE : "帳單低於每度電價，差額記入屋主") : "";
 
     let billId = existing?.utility_bill_id ?? null;
     const exceeds = capReason !== "";
