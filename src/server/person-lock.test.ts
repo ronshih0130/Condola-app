@@ -93,7 +93,8 @@ test("every statement that takes the person's row limits how long a silent conne
     // The pooler gives the connection to somebody else, so it is never set for the connection.
     assert.doesNotMatch(source, /\bSET (?!LOCAL\b)(?:SESSION )?idle_in_transaction|'idle_in_transaction_session_timeout'[^)]*false\)/i, file);
   }
-  assert.equal(found, 7);
+  // Spec-Change: MGT-159, the confirmation of a sign-up (settlePasswordOn) takes the row with the limit.
+  assert.equal(found, 8);
 });
 
 /** An UPDATE of the row without the limit, and why it needs none. The pattern stands in the same function, before the UPDATE. */
@@ -129,7 +130,8 @@ test("an UPDATE of the person's row has the limit too, or needs none", () => {
       assert.match(source.slice(start?.index ?? 0, hit.index), UPDATES[place].before, `${place}: ${UPDATES[place].why}`);
     }
   }
-  assert.equal(limited, 5);
+  // Spec-Change: MGT-159, as above.
+  assert.equal(limited, 6);
   assert.deepEqual([...without].sort(), Object.keys(UPDATES).sort());
   const all = appFiles().map(file => readFileSync(file, "utf8")).join("\n");
   assert.equal(all.match(/\breplaceWizardEmail\(/g)?.length, 2);

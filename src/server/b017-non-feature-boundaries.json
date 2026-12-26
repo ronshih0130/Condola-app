@@ -188,8 +188,8 @@
     "sha256": "bfde3408bcae324c92bd16656e313c30db94a2ecda4d07459cb04212b533e3f5"
   },
   "src/server/signup-actions.ts#actionStartSignup": {
-    "reason": "Public signup or firm creation before staff membership exists; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-23: when only signing in has to wait, the person goes to sign-in with the existing try-again sentence; no new authority; re-reviewed 2026-12-23: refuses before anything is written when the shown legal text isn't the served one, no new authority",
-    "sha256": "713ae8c60bc2ade1ad2aaf348a1f4f05ca3917d58208321a095416db842f0d54"
+    "reason": "Public signup or firm creation before staff membership exists; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-23: when only signing in has to wait, the person goes to sign-in with the existing try-again sentence; no new authority; re-reviewed 2026-12-23: refuses before anything is written when the shown legal text isn't the served one, no new authority; re-reviewed 2026-12-26: keeps in this browser that it began the sign-up, no new authority",
+    "sha256": "ce6990b32b6d6a2a5abcfe3ee95d706f8fd806ee3b935dccd4511010d6d9a60f"
   },
   "src/server/signup-actions.ts#actionResendSignup": {
     "reason": "Public signup or firm creation before staff membership exists",
@@ -200,16 +200,20 @@
     "sha256": "c451b384b97ef755a21df16b71dfc9a01df8c4ae68ab227d4ccfa15f925968ec"
   },
   "src/server/signup-actions.ts#actionConfirmToken": {
-    "reason": "Public signup or firm creation before staff membership exists; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
-    "sha256": "0849144f0b50b1859bb369b37f662d1320f7c3dbff3a88d30a7c29e25f7180e9"
+    "reason": "Public signup or firm creation before staff membership exists; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-26: without the browser that began the sign-up, goes on to setting a password, no new authority",
+    "sha256": "91d141755668205a2457bebf9c51a574b98ec1c14459f8c3f2d14d00c7d1cb00"
   },
   "src/server/signup-actions.ts#actionConfirmSupabaseHash": {
-    "reason": "Public signup or firm creation before staff membership exists; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
-    "sha256": "029bed9c9e95e1d9aa517a2204332fe089645c7f6582348b2c98ea6ab6306be6"
+    "reason": "Public signup or firm creation before staff membership exists; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-26: without the browser that began the sign-up, goes on to setting a password, no new authority",
+    "sha256": "48a48fbefa9dcfb48546e4930be03560768c17dc35d950ac17961d3df26ef4e8"
   },
   "src/server/signup-actions.ts#actionConfirmSupabase": {
-    "reason": "Public signup or firm creation before staff membership exists; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
-    "sha256": "1903558b4dd28a448b087c23aac2c0eff94fd6bb74ac4cf1b5aba98ada416497"
+    "reason": "Public signup or firm creation before staff membership exists; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-26: without the browser that began the sign-up, goes on to setting a password, no new authority",
+    "sha256": "8547206d3352915fac6ee96e1dd900b654233252bcb7c2e66abda86d30c6d81c"
+  },
+  "src/server/signup-actions.ts#actionSetSignupPassword": {
+    "reason": "Public signup or firm creation before staff membership exists; reviewed 2026-12-26: sets the password of the account whose address this browser has just confirmed, known only by the one-time ticket in its cookie, then the standard sign-in step; no company authority",
+    "sha256": "8269351e8e0471253e9ab13c2c3dc3aab3c85a0703f2c47a8f0a6f609ba462b6"
   },
   "src/server/signup-actions.ts#actionCreateFirm": {
     "reason": "Public signup or firm creation before staff membership exists; re-reviewed 2026-12-22 (PLT-34): only the scope of the remembered-company cookie changed, to this host; re-reviewed 2026-12-23: refuses before anything is written when the shown legal text isn't the served one, no new authority",
@@ -778,6 +782,10 @@
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
     "sha256": "a554661c671b2b489622e2ead6727e960e08bbcca436117a2b38b3add8bdd5ba"
   },
+  "src/app/signup/password/page.tsx#SignupPasswordPage": {
+    "reason": "Public signup before staff membership exists; reviewed 2026-12-26: reads only whether the one-time ticket in this browser's own cookie is still open, shows no account or company data",
+    "sha256": "227ab954c6f7fdeed855fab6cac803c10725cacdedf732e130fc85885e8adb9f"
+  },
   "src/app/signup/verify/page.tsx#generateMetadata": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
     "sha256": "2b5a4d64434052e185ccca3e1ba3686fff770554227452dc260e6be6cd929df6"
@@ -795,8 +803,8 @@
     "sha256": "fc860056791d5716360f2a2eaa5b4d829fe222b3d33e70657ab0ecdb7db172f7"
   },
   "src/server/signup-v3.ts#startSignupV3": {
-    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-23: when only signing in has to wait, the person goes to sign-in with the existing try-again sentence; no new authority; re-reviewed 2026-12-23: refuses before anything is written when the shown legal text isn't the served one, no new authority",
-    "sha256": "7694b1c8a5ed3c8656eb36a087291fef080f961c310aaa13bba6128aece147f1"
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-23: when only signing in has to wait, the person goes to sign-in with the existing try-again sentence; no new authority; re-reviewed 2026-12-23: refuses before anything is written when the shown legal text isn't the served one, no new authority; re-reviewed 2026-12-26: keeps in this browser that it began the sign-up, no new authority",
+    "sha256": "e47aea30068bd2ca21849a7ab0a2864073eb00bbc4bf2ebe4748023b18324f79"
   },
   "src/server/signup-v3.ts#resendSignupV3": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
