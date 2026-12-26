@@ -21,6 +21,7 @@ import { errorLogFields, FlowError, mapDbError } from "./errors";
 import { LOCKOUT_LIMIT, lockActive, nextFailure } from "./lockout";
 import { passwordAcceptable } from "./password";
 import { answerInTime, connectionLost, dropSetUpsOn, dropStepsOn, endSessionsOn, HAS_PASSWORD, HOLD_LIMIT, lockPersonOn, MAY_RESET, PERSON_MARK, SIGN_IN_LOCK_WAIT, SignInAgain, tryAgain } from "./person-lock";
+import { signupPasswordOpen } from "./signup-proof";
 import { authEmailTaken } from "./portal-login";
 import { portalTenantPartyAllowedOn, roomInviteTargetSql, roomInviteTargetAllowedOn } from "./portal-tenant-gate";
 import {
@@ -136,6 +137,13 @@ async function localPasswordCheck(email: string, password: string): Promise<stri
 }
 
 export async function verifyPassword(email: string, password: string): Promise<string | "unconfirmed" | "unavailable" | null> {
+  const answer = await checkPassword(email, password);
+  if (answer === null || answer === "unconfirmed" || answer === "unavailable") return answer;
+  // MGT-159: confirmed with the mail provider only. The sign-up's own confirmation settles the password first.
+  return await signupPasswordOpen(answer) ? "unconfirmed" : answer;
+}
+
+async function checkPassword(email: string, password: string): Promise<string | "unconfirmed" | "unavailable" | null> {
   const url = supabaseUrl();
   const anon = process.env.SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
   if (url && anon) {

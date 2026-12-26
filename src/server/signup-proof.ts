@@ -1,0 +1,67 @@
+import { randomBytes, timingSafeEqual, createHash } from "node:crypto";
+import type { Client } from "pg";
+import { query } from "./db";
+import { dropStepsOn, endSessionsOn, HOLD_LIMIT } from "./person-lock";
+
+/**
+ * MGT-159: the confirmation of a sign-up asks for a password, unless this browser is the one that set it.
+ *
+ * The browser that signs up keeps a digest of the salted password that was stored for the account. It says nothing about
+ * the password, needs no key, and stops fitting as soon as the password changes.
+ */
+type Db = Pick<Client, "query">;
+
+export const SIGNUP_PROOF_SECONDS = 7 * 86400;
+/** As long as the link of a reset mail: the ticket is a row of auth_password_resets. */
+export const SIGNUP_PASSWORD_MINUTES = 60;
+
+const digest = (userId: string, encrypted: string) => createHash("sha256").update(`signup-proof-v1:${userId}:${encrypted}`).digest("base64url");
+
+export async function signupProof(userId: string): Promise<string | undefined> {
+  const row = (await query<{ encrypted: string | null }>("SELECT encrypted_password AS encrypted FROM auth.users WHERE id = $1", [userId])).rows[0];
+  return row?.encrypted?.trim() ? digest(userId, row.encrypted) : undefined;
+}
+
+function proofFits(proof: string | null | undefined, userId: string, encrypted: string | null) {
+  if (!proof || !encrypted?.trim()) return false;
+  const given = Buffer.from(proof), kept = Buffer.from(digest(userId, encrypted));
+  return given.length === kept.length && timingSafeEqual(given, kept);
+}
+
+/** Whoever confirmed the address, or set a new password from a mail to it, has settled the password (`u`: auth.users). */
+const SETTLED = `(EXISTS (SELECT 1 FROM public.funnel_events f WHERE f.user_id = u.id AND f.event_type = 'email_confirmed')
+  OR EXISTS (SELECT 1 FROM public.audit_log a WHERE a.actor_user_id = u.id AND a.event_type = 'password_reset'))`;
+const SIGNED_UP = `EXISTS (SELECT 1 FROM public.funnel_events f WHERE f.user_id = u.id AND f.event_type = 'signup_started')`;
+/** An account that nobody has used here: no company, home, work, second factor or session. */
+const UNUSED = `NOT (EXISTS (SELECT 1 FROM public.org_members m WHERE m.user_id = u.id)
+  OR EXISTS (SELECT 1 FROM public.contacts c WHERE c.user_id = u.id)
+  OR EXISTS (SELECT 1 FROM app.b026_vendor_accounts v WHERE v.user_id = u.id)
+  OR EXISTS (SELECT 1 FROM public.user_mfa f WHERE f.user_id = u.id AND f.enabled)
+  OR EXISTS (SELECT 1 FROM public.auth_sessions s WHERE s.user_id = u.id))`;
+
+/** A sign-up whose confirmation hasn't come through here yet, also when the mail provider has already confirmed the address. */
+export async function signupPasswordOpen(userId: string): Promise<boolean> {
+  return Boolean((await query<{ open: boolean }>(`SELECT (${SIGNED_UP} AND NOT ${SETTLED}) AS open FROM auth.users u WHERE u.id = $1`, [userId])).rows[0]?.open);
+}
+
+/**
+ * Inside the confirmation, before it is written down. Null: the password stays. Otherwise the stored password is gone,
+ * with every session, waiting step, second factor and open link of the account, and the ticket lets this browser set a new one.
+ */
+export async function settlePasswordOn(client: Db, userId: string, proof: string | null | undefined): Promise<string | null> {
+  const person = (await client.query<{ encrypted: string | null; open: boolean }>(
+    `SELECT ${HOLD_LIMIT}, u.encrypted_password AS encrypted, (NOT ${SETTLED} AND (${SIGNED_UP} OR ${UNUSED})) AS open
+       FROM auth.users u WHERE u.id = $1::uuid FOR NO KEY UPDATE OF u`, [userId])).rows[0];
+  if (!person?.open || proofFits(proof, userId, person.encrypted)) return null;
+  await client.query(`UPDATE auth.users SET encrypted_password = crypt($2, gen_salt('bf')), updated_at = now() WHERE id = $1 RETURNING ${HOLD_LIMIT}`,
+    [userId, randomBytes(32).toString("base64url")]);
+  await endSessionsOn(client, userId);
+  await dropStepsOn(client, userId);
+  await client.query("DELETE FROM public.user_mfa WHERE user_id = $1", [userId]);
+  await client.query("UPDATE public.auth_password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL", [userId]);
+  await client.query("UPDATE public.signup_verifications SET used_at = now() WHERE user_id = $1 AND used_at IS NULL", [userId]);
+  const ticket = randomBytes(32).toString("base64url");
+  await client.query("INSERT INTO public.auth_password_resets (user_id, token_hash, expires_at) VALUES ($1, $2, now() + make_interval(mins => $3))",
+    [userId, createHash("sha256").update(ticket).digest("hex"), SIGNUP_PASSWORD_MINUTES]);
+  return ticket;
+}

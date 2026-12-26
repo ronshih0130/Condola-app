@@ -28,6 +28,7 @@ import { refuseOtherTerms } from "./shown-terms";
 import { SHOWN_PRIVACY_FIELD, TERMS_CHANGED } from "../lib/shown-terms";
 import { sessionEntryPath } from "./sign-out";
 import { signupVerifyType } from "./signup-gotrue";
+import { clearSignupBrowser, keepSignupProof, keepSignupTicket, signupProofOf, signupTicketOf } from "./signup-browser";
 import {
   changeSignupEmail,
   confirmSignupToken,
@@ -35,6 +36,7 @@ import {
   confirmSupabaseTokenHash,
   createFirm,
   readSignupIdentity,
+  setSignupPassword,
   signupResendAcknowledgement,
   startSignup,
 } from "./signup";
@@ -107,6 +109,7 @@ export async function actionStartSignup(formData: FormData) {
     await setSession(result.token);
     redirect(sessionEntryPath("/signup/firm"));
   }
+  keepSignupProof(await cookies(), result.proof);
   redirect(verifyTarget(result.email, result, false));
 }
 
@@ -138,27 +141,49 @@ export async function actionChangeSignupEmail(formData: FormData) {
 }
 
 export async function actionConfirmToken(formData: FormData) {
-  const result = await confirmSignupToken(text(formData.get("token")), await meta());
+  const result = await confirmSignupToken(text(formData.get("token")), await meta(), signupProofOf(await cookies()));
   return finishConfirmation(result);
 }
 
 export async function actionConfirmSupabaseHash(formData: FormData) {
   const type = signupVerifyType(text(formData.get("type")));
   if (!type) redirect("/signup/confirm?expired=1");
-  const result = await confirmSupabaseTokenHash(text(formData.get("token_hash")), type, await meta());
+  const result = await confirmSupabaseTokenHash(text(formData.get("token_hash")), type, await meta(), signupProofOf(await cookies()));
   return finishConfirmation(result);
 }
 
 async function finishConfirmation(result: Awaited<ReturnType<typeof confirmSignupToken>>) {
-  if ("step" in result) redirect(startSignInStep(await cookies(), result, "/signup/firm"));
+  const jar = await cookies();
+  if ("ticket" in result) {
+    keepSignupTicket(jar, result.ticket);
+    redirect("/signup/password");
+  }
+  if ("step" in result) {
+    clearSignupBrowser(jar);
+    redirect(startSignInStep(jar, result, "/signup/firm"));
+  }
   if (!result.ok) redirect(result.error === "unavailable" ? "/login?error=unavailable" : "/signup/confirm?expired=1");
+  clearSignupBrowser(jar);
   await setSession(result.token);
   redirect(sessionEntryPath("/signup/firm"));
 }
 
+/** The confirmation came from another browser than the sign-up: this one sets the password, then goes on to the company. */
+export async function actionSetSignupPassword(formData: FormData) {
+  const jar = await cookies();
+  const result = await setSignupPassword({
+    ticket: signupTicketOf(jar),
+    password: String(formData.get("password") ?? ""),
+    confirm: String(formData.get("confirm") ?? ""),
+  }, await meta());
+  if ("error" in result && (result.error === "weak" || result.error === "mismatch")) redirect(`/signup/password?error=${result.error}`);
+  if ("error" in result && result.error === "expired") redirect("/signup/password?expired=1");
+  return finishConfirmation(result as Awaited<ReturnType<typeof confirmSignupToken>>);
+}
+
 export async function actionConfirmSupabase(accessToken: string) {
   try {
-    const result = await confirmSupabaseAccessToken(accessToken, await meta());
+    const result = await confirmSupabaseAccessToken(accessToken, await meta(), signupProofOf(await cookies()));
     return await finishConfirmation(result);
   } catch (error) {
     if (isRedirect(error)) throw error;

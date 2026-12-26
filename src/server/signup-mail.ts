@@ -48,6 +48,11 @@ async function verificationCounts(userId: string | null) {
   }
 }
 
+/** This account's own limit is reached: a mail has just gone out, or several within the hour. */
+export async function signupMailWaits(userId: string) {
+  const counts = await verificationCounts(userId);
+  return counts !== null && signupSendBlock(counts) === "wait";
+}
 
 /**
  * Per-email window, then the project brake, then the shared IP budget.
