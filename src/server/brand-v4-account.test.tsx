@@ -7,6 +7,7 @@ import React, { type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { makeT } from "../i18n";
+import { brandV3AcctCopy } from "../i18n/lanes/brand-v3-r5-acct";
 import type { AccountRead } from "./b073-account";
 import type { AccountParams } from "../components/v3/m/settings/account-page";
 import type { Session } from "./types";
@@ -169,6 +170,16 @@ test("MGT-137 returns use the relevant sheet, field and existing status copy", a
   const loading = render(<v4.AccountLoadingV4 locale="zh-TW" />);
   assert.match(loading, /aria-busy="true"/);
   assert.doesNotMatch(loading, /<form|type="password"/);
+});
+
+test("PLT-61 a set-up whose time is over says so beside 「設定」; a wrong code in time keeps its field and sentence", async () => {
+  const params: AccountParams = { enroll: "1", error: "errors.authInvalid" }, sentence = brandV3AcctCopy("zh-TW").setUpOver;
+  const draw = async (read: AccountRead) => render(await pageMock(read).page.AccountSection({ session, params, v4 }));
+  const over = await draw({ ...ready, setUpOver: true });
+  assert.equal(over.split(sentence).length, 2); assert.match(over, /<dialog[^>]*>[\s\S]*role="alert"[^>]*>設定時間已過/);
+  assert.match(over, /action="actionBeginMfa"/); assert.doesNotMatch(over, /驗證碼不正確|name="code"/);
+  const wrong = await draw({ ...ready, challenge: { secret: "S".repeat(8), otpauth: "otpauth://test.invalid" } });
+  assert.match(wrong, /name="code"/); assert.match(wrong, /驗證碼不正確，請再試一次。/); assert.ok(!wrong.includes(sentence));
 });
 
 test("MGT-137 devices use the existing browser families and fall back to the original text", () => {

@@ -22,6 +22,8 @@ const copy = {
     mfa: "兩步驟驗證",
     mfaOn: "已開啟",
     mfaOff: "未開啟",
+    // Words by Design (2026-12-25), only when the ten minutes of a set-up are really over.
+    setUpOver: "設定時間已過，請重新開始設定。驗證器 App 裡剛才加入的那一筆已失效，請改加入新的一筆。",
     devices: "登入中的裝置",
     deviceCount: (count: number) => `${count} 台`,
     language: "介面語言",
@@ -43,6 +45,7 @@ const copy = {
     mfa: "Two-step verification",
     mfaOn: "On",
     mfaOff: "Off",
+    setUpOver: "This set-up has expired. Please start again. The entry you just added in your authenticator app no longer works, so add the new one.",
     devices: "Signed-in devices",
     deviceCount: (count: number) => `${count} ${count === 1 ? "device" : "devices"}`,
     language: "Language",
