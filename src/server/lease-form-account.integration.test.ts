@@ -1,4 +1,5 @@
-// The lease form names the bank of the account that the lease's bills show, or none. On a disposable clone, made-up accounts only.
+// With the payment account settings the lease form names the bank of the account that the lease's bills show, or none.
+// Without them it reads what it read before. On a disposable clone, made-up accounts only.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -95,10 +96,18 @@ test("the lease form names the bank of the account on the lease's bills, or none
   await same(null, "no account left");
 });
 
-test("a company without the payment account settings gets an empty line, never a guess", async () => {
-  await switches(false);
+test("a company without the payment account settings keeps its form as it was", async () => {
+  await switches(true);
   const { id, home } = await lease();
   await query("INSERT INTO bank_accounts(org_id,nickname,bank_name,currency,property_id,show_to_tenants) VALUES($1,'Of the home','丙舊銀行','TWD',$2,true)", [ORG_ID, home]);
-  assert.equal(await onTheForm(id), null);
-  assert.doesNotMatch(JSON.stringify(await leasePdfForSession(staff[0], id)), /丙舊銀行/);
+  assert.equal(await onTheForm(id), null, "with the settings nobody chose this account");
+  const before = async (why: string) => assert.equal(await onTheForm(id), "丙舊銀行", `the property's visible account, as before: ${why}`);
+  await query("UPDATE organizations SET feature_flags=feature_flags-'payee_details' WHERE id=$1", [ORG_ID]);
+  await before("the company's own switch is missing");
+  await switches(true);
+  await query("UPDATE platform_settings SET value=jsonb_set(value,'{allowed_org_ids}','[]') WHERE key='payee_details'");
+  await before("the company isn't on the list");
+  await switches(false);
+  await before("everything is off");
+  assert.match(JSON.stringify(await leasePdfForSession(staff[0], id)), /丙舊銀行/);
 });
