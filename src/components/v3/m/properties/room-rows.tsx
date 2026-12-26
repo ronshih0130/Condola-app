@@ -33,7 +33,8 @@ export type Mgt172Room = {
   /** MGT-173-AC2 「租客・到期」: the selected lease's end date. */
   endDate?: string | null;
   /** 「月租」 of that lease and its month; without a present or next one the list price and no month. */
-  rent?: { amount: string; currency: string; status: MoneyMonthRowStatus | null; dueDate?: string };
+  rent?: { amount: string; currency: string; status: MoneyMonthRowStatus | null; dueDate?: string;
+    /** What 「待你處理」 names beside the word, never the monthly rent: overdue, what is still open of the month's bill; reported, the one payment that waits. */ waits?: { amount: string; currency: string } };
 };
 export type Mgt172Rooms = { rows: Mgt172Room[]; manage: boolean; money: boolean; month?: string;
   /** This person may see money, but the month's bills or payment reports could not be read. */ moneyUnread?: true;

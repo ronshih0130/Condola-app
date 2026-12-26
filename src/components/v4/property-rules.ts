@@ -75,7 +75,7 @@ export type TodoWords = Record<"confirm" | "record" | "create" | "room" | "lease
 export function todoRows(todos: RoomUrgency[], cells: RoomCell[], rooms: Mgt172Rooms, words: TodoWords, locale: Locale): TodoRow[] {
   const sentences = mgt173Copy(locale);
   return urgentList(cells.map(cell => ({ id: cell.id, label: cell.no })), todos).map(item => {
-    const cell = cells.find(entry => entry.id === item.roomId)!, known = rooms.rows.find(row => row.id === item.roomId), invite = known?.invite;
+    const cell = cells.find(entry => entry.id === item.roomId)!, known = rooms.rows.find(row => row.id === item.roomId), invite = known?.invite, waits = known?.rent?.waits;
     const money = item.kind === "overdue" || item.kind === "reported";
     const room = cell.href ? { label: words.room, href: cell.href } : undefined;
     const action = item.kind === "reported" && item.href ? { label: words.confirm, href: item.href }
@@ -85,8 +85,9 @@ export function todoRows(todos: RoomUrgency[], cells: RoomCell[], rooms: Mgt172R
     return {
       key: `${item.kind}-${item.roomId}`, roomId: item.roomId, tone: item.tone,
       text: item.owed ? `${cell.no} ${owedWords(item.owed, locale)}` : sentences[item.kind].replace("{月}", rooms.month ?? "—").replace("{date}", item.date ?? "").replace("{房間}", () => cell.no),
+      // The amount is what waits, not the monthly rent; unknown, it is left out.
       // Money still owed names who owes it, also after the tenant has left and when the next one is already invited.
-      detail: [(!(money && cell.owed) && cell.name) || displaySampleName(known?.personName ?? ""), money && !item.owed ? cell.amount : ""].filter(Boolean).join(locale === "en" ? ", " : "，"),
+      detail: [(!(money && cell.owed) && cell.name) || displaySampleName(known?.personName ?? ""), money && !item.owed && waits ? moneyLabel(waits.amount, waits.currency, locale) : ""].filter(Boolean).join(locale === "en" ? ", " : "，"),
       action: action && { ...action, about: `${action.label}${locale === "en" ? ", " : "，"}${cell.no}` },
     };
   });

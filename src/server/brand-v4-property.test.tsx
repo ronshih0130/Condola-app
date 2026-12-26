@@ -180,6 +180,8 @@ test("the list: most urgent first with the one solid button, three shown, each t
   const rows = [lease("A"), lease("B"), lease("C", { endDate: "2027-01-20" }), lease("D", { leaseStatus: null, endDate: undefined })];
   const rooms = projection(rows, { A: "reported", B: "overdue" });
   rooms.rows[3].invite = { state: "joined", contactId: "t1", name: "新租客" };
+  // 9,900 with 3,000 paid, and a payment of 4,000 that waits: the rent of NT$12,000 is neither.
+  rooms.rows[1].rent!.waits = { amount: "690000", currency: "TWD" }; rooms.rows[0].rent!.waits = { amount: "400000", currency: "TWD" };
   const list: Props["todos"] = [{ kind: "renewal", roomId: "C", date: "2027-01-20", href: "/m/leases/lease-C/renewal" }, { kind: "joined", roomId: "D" }, { kind: "reported", roomId: "A", href: "/m/leases/lease-A" }, { kind: "overdue", roomId: "B", href: "/m/leases/lease-B" }];
   const out = html(props(rows, rooms, { todos: list }));
   assert.match(out, /待你處理 <span class="num">4</);
@@ -187,8 +189,11 @@ test("the list: most urgent first with the one solid button, three shown, each t
   assert.match(out, /查看全部 <span class="num">4</);
   assert.equal((out.match(/b4-btn pri/g) ?? []).length, 1);
   const items = out.split('data-testid="b4-todo"').slice(1);
-  for (const [index, parts] of [["b4-st danger\">B 的 12 月租金逾期未繳。", "租客B，NT$12,000", "href=\"/m/units/room/B\"", ">看房間<"], ["A 的租客已回報", "href=\"/m/leases/lease-A\"", ">去確認<"],
+  for (const [index, parts] of [["b4-st danger\">B 的 12 月租金逾期未繳。", "租客B，NT$6,900<", "href=\"/m/units/room/B\"", ">看房間<"], ["A 的租客已回報", "租客A，NT$4,000<", "href=\"/m/leases/lease-A\"", ">去確認<"],
     ["href=\"/m/leases/new?roomId=D&amp;tenantId=t1\"", ">建立租約<"]].entries()) for (const part of parts) assert.ok(items[index].includes(part), part);
+  assert.ok(items.every(item => !item.split("</li>")[0].includes("NT$12,000")), "never the monthly rent");
+  delete rooms.rows[1].rent!.waits; const unknown = html(props(rows, rooms, { todos: list.slice(3) })).split('data-testid="b4-todo"')[1];
+  assert.match(unknown, /租客B<\/span>/, "an amount that isn't known is left out");
   assert.match(html(props(rows, rooms, { todos: list.slice(0, 1) })), /href="\/m\/leases\/lease-C\/renewal"[^>]*>記下意向</);
   const accountant = html(props(rows, { ...rooms, manage: false }, { todos: list.slice(0, 2) }, "accountant"));
   assert.doesNotMatch(accountant, />記下意向<|>建立租約<|>看房間</);
