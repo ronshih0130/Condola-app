@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { Client } from "pg";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
@@ -36,12 +37,12 @@ const DAY = "2099-06-15";
 const draft = (more: object = {}) => ({ propertyId: home.property, unitId: home.unit, category: "repair", amountText: "1000", incurredOn: DAY, vendorName: "", description: "示範", ...more });
 
 const requireHere = createRequire(import.meta.url);
-function action(file: string, name: string, who: Session) {
+function action(file: string, name: string, who: Session, more: Record<string, unknown> = {}) {
   const code = ts.transpileModule(readFileSync(new URL(file, import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const went = { to: "" }, exports: Record<string, unknown> = {};
   const mocks: Record<string, unknown> = {
     "./session": { getSession: async () => who }, "./consent-gate": { requireCurrentConsent: async () => {} }, "next/headers": {}, "next/cache": { revalidatePath() {} },
-    "next/navigation": { redirect: (href: string) => { went.to = href; throw Object.assign(new Error("redirect"), { digest: "NEXT_REDIRECT;replace;/;307;" }); } },
+    "next/navigation": { redirect: (href: string) => { went.to = href; throw Object.assign(new Error("redirect"), { digest: "NEXT_REDIRECT;replace;/;307;" }); } }, ...more,
   };
   new Function("require", "exports", code)((id: string) => mocks[id] ?? requireHere(id.startsWith("@/") ? id.replace("@/", "../") : id), exports);
   return { run: exports[name] as (form: FormData) => Promise<unknown>, went };
@@ -152,14 +153,14 @@ test("what a manager and an accountant receive about two vendors with the same n
 const ask = async (who: Session, more: Record<string, string> = {}) => {
   const form = new FormData();
   for (const [name, value] of Object.entries({ propertyId: home.property, unitId: home.unit, category: "repair", amount: "2,345", incurredOn: DAY, vendorName: "", note: "", ...more })) form.set(name, value);
-  return await action("./taipower-action.ts", "actionSameTaipowerBill", who).run(form) as string | null;
+  return await action("./taipower-action.ts", "actionSameTaipowerBill", who).run(form) as string | null | { failed: true };
 };
 test("the answer was lost and the same expense is entered again: it is asked before it is saved twice", async () => {
   assert.equal(await ask(ann), null, "nothing recorded yet");
   const { expenseId } = await createExpense(ann, draft({ amountText: "2345", requestId: randomUUID() }));
   const asked = await ask(ann);
   assert.ok(asked, "the same expense, recorded a moment ago, is named before saving");
-  assert.ok(asked.includes("2,345") && asked.includes("2099"), asked);
+  assert.ok(typeof asked === "string" && asked.includes("2,345") && asked.includes("2099"), JSON.stringify(asked));
   assert.ok(await ask(ann, { note: "另一個備註" }), "a different note is still the same expense");
   assert.equal(await ask(ben), null, "somebody else's");
   for (const more of [{ amount: "2346" }, { unitId: "" }, { category: "cleaning" }, { incurredOn: "2099-06-16" }, { propertyId: home.other, unitId: "" }, { amount: "" }, { amount: "0" }, { incurredOn: "" }] as Record<string, string>[]) assert.equal(await ask(ann, more), null, JSON.stringify(more));
@@ -176,4 +177,61 @@ test("an expense for the whole property is found too, and who may not record exp
   assert.ok(await ask(ann, { amount: "777", unitId: "" }));
   assert.equal(await ask({ ...ann, userId: USERS.maintenance, role: "maintenance" }, { amount: "777", unitId: "" }), null);
   await assert.rejects(updateExpense(staff(USERS.maintenance, "maintenance"), randomUUID(), draft()), (error: unknown) => error instanceof FlowError && error.key === "errors.forbidden");
+});
+
+test("saving a new expense: after an answer that got lost the same request opens the expense that is there, and a refusal comes back to the form with nothing saved", async () => {
+  const count = async () => (await query<{ n: number }>("SELECT count(*)::int AS n FROM expenses WHERE org_id = $1", [ORG_ID]))[0].n, before = await count();
+  const form = (more: Record<string, string> = {}) => { const out = new FormData(); for (const [name, value] of Object.entries({ propertyId: home.property, unitId: home.unit, category: "repair", amount: "3,210", incurredOn: DAY, vendorName: "", note: "示範", requestId: randomUUID(), ...more })) out.set(name, value); return out; };
+  const press = async (what: FormData, more?: Record<string, unknown>) => { const { run, went } = action("./auth-actions.ts", "actionCreateExpense", ann, more); return await run(what).catch((error: { digest?: string }) => { if (!error.digest) throw error; return went.to; }); };
+  // Really saved; then what the server says when the answer to COMMIT gets lost.
+  let saved = "";
+  const lost = { "./expenses": { ...requireHere("./expenses"), createExpense: async (...of: Parameters<typeof createExpense>) => { saved = (await createExpense(...of)).expenseId; throw new FlowError("errors.generic"); } } };
+  const first = form();
+  assert.deepEqual(await press(first, lost), { error: "errors.generic" }); assert.equal(await count(), before + 1);
+  for (let n = 0; n < 2; n++) assert.equal(await press(first), `/m/expenses/${saved}?saved=1`);
+  assert.equal(await count(), before + 1);
+  // Not saved the first time: the same request saves it, once.
+  const second = form({ note: "示範二" }), never = { "./expenses": { ...requireHere("./expenses"), createExpense: async () => { throw new Error("the connection ended"); } } };
+  assert.deepEqual(await press(second, never), { error: "errors.generic" }); assert.equal(await count(), before + 1);
+  const opened = await press(second); assert.match(String(opened), /^\/m\/expenses\/[0-9a-f-]{36}\?saved=1$/); assert.equal(await press(second), opened); assert.equal(await count(), before + 2);
+  assert.deepEqual(await press(form({ amount: "0" })), { error: "errors.expenseAmount" }); assert.equal(await count(), before + 2);
+});
+
+test("a retry after a lost answer opens the expense this person recorded, whatever it says by now, and records nothing; without the mark, or for somebody else, it is as before", async () => {
+  const count = async () => (await query<{ n: number }>("SELECT count(*)::int AS n FROM expenses WHERE org_id = $1", [ORG_ID]))[0].n;
+  const charged = async () => (await query<{ n: number }>("SELECT count(*)::int AS n FROM ledger_transactions WHERE org_id = $1 AND source_table = 'expenses'", [ORG_ID]))[0].n;
+  const press = async (who: Session, input: ReturnType<typeof draft>, more: Record<string, string>) => {
+    const form = new FormData(), { run, went } = action("./auth-actions.ts", "actionCreateExpense", who);
+    for (const [name, value] of Object.entries({ propertyId: input.propertyId, unitId: input.unitId, category: input.category, amount: input.amountText, incurredOn: input.incurredOn, vendorName: input.vendorName, note: input.description, ...more })) form.set(name, value);
+    return await run(form).catch((error: { digest?: string }) => { if (!error.digest) throw error; return went.to; });
+  };
+  for (const [what, change] of [
+    ["the note", (id: string) => updateExpense(ben, id, draft({ description: "Ben" }))], ["the amount", (id: string) => updateExpense(ben, id, draft({ amountText: "1600" }))], ["voided", (id: string) => voidExpense(ben, id, "示範")],
+  ] as const) {
+    const requestId = randomUUID(), { expenseId } = await createExpense(ann, draft({ requestId })); assert.equal(expenseId, requestId);
+    await change(expenseId);
+    const kept = await getExpense(ann, expenseId), before = await count(), posted = await charged();
+    for (let n = 0; n < 2; n++) assert.equal(await press(ann, draft(), { requestId, again: "1" }), `/m/expenses/${expenseId}`, `${what}: that expense, without the line that it was saved`);
+    assert.deepEqual([await count(), await charged(), await getExpense(ann, expenseId)], [before, posted, kept], what);
+    // Without the mark, and for a number that somebody else used: another expense, as before.
+    for (const [who, more] of [[ann, {}], [ben, { again: "1" }]] as [Session, Record<string, string>][]) {
+      const to = String(await press(who, draft(), { requestId, ...more })), other = to.slice(12, 48); assert.match(other, /^[0-9a-f-]{36}$/);
+      assert.equal(to, `/m/expenses/${other}?saved=1${more.again ? "&again=1" : ""}`); assert.notEqual(other, expenseId, what);
+    }
+    assert.equal(await count(), before + 2, what);
+  }
+  // Nothing changed: the same expense, said to be saved. Nothing there yet: saved once.
+  const requestId = randomUUID(), before = await count();
+  for (let n = 0; n < 2; n++) assert.equal(await press(ann, draft(), { requestId, again: "1" }), `/m/expenses/${requestId}?saved=1&again=1`);
+  assert.equal(await count(), before + 1);
+  // Who may no longer record expenses isn't shown it, and a number of another company opens nothing.
+  assert.deepEqual(await press({ ...ann, role: "maintenance" }, draft(), { requestId, again: "1" }), { error: "errors.forbidden" });
+  const elsewhere = randomUUID(), db = new Client({ connectionString: clone!.url }); await db.connect();
+  try {
+    const add = async (sql: string, values: unknown[]) => (await db.query<{ id: string }>(`${sql} RETURNING id::text`, values)).rows[0].id;
+    const other = await add("INSERT INTO organizations(name,country_code,default_currency) VALUES('Synthetic other',$1,'TWD')", ["TW"]);
+    const property = await add("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,'Synthetic','TW','TWD','Asia/Taipei')", [other]);
+    await add("INSERT INTO expenses(id,org_id,property_id,category,currency,amount_minor,incurred_on,paid_by,bill_to,status,created_by) VALUES($1,$2,$3,'repair','TWD',100000,$4,'manager_firm','owner','draft',$5)", [elsewhere, other, property, DAY, ann.userId]);
+  } finally { await db.end(); }
+  assert.deepEqual(await press(ann, draft(), { requestId: elsewhere, again: "1" }), { error: "errors.generic" }); assert.equal(await count(), before + 1);
 });
