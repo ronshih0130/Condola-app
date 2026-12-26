@@ -194,32 +194,35 @@ export async function brandRepairPanel(session: Session, ticketId: string, kind:
   if (kind === "dispatch" && !manages(admitted)) return { state: "forbidden" };
   if (!isUuid(ticketId)) return { state: "not_found" };
   try {
-    return await (deps.transaction ?? tx)(admitted.userId, async client => {
+    const panel = await (deps.transaction ?? tx)(admitted.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, admitted, "tickets.update", async () => {
         const t = (await client.query<TicketFacts>(REPAIR_TICKET_SQL, [admitted.orgId, ticketId])).rows[0];
-        if (!t || !isTicketStatus(t.status)) return { state: "not_found" as const };
-        // A bookmarked progress drawer can outlive the vendor's decision. Never offer
-        // internal assignment while the declined job is still active (writer guard G4).
-        if (manages(admitted) && t.jobId && dispatchableTicket(t.status) &&
-            (await readDeclines(admitted, [t.id], deps))?.get(t.id) === t.jobId) {
-          return {
-            state: "ready" as const, kind: "dispatch" as const, ticket: { id: t.id, number: t.number, title: t.title, place: t.place, status: t.status },
-            jobDeclined: true as const, handler: null, value: null, options: [], canReassign: false,
-            memberId: null, members: [], dispatchable: canTicketPhotos(admitted),
-          };
-        }
-        const facts: ProgressFacts = { status: t.status, hasAssignee: t.memberId !== null, vendorJob: t.vendorJob === true,
-          estimatePending: await (deps.estimate ?? estimatePending)(admitted, t.id) };
-        const canReassign = kind === "progress" && manages(admitted) && progressOptions(facts).length > 0 && !facts.vendorJob;
+        if (!t || !isTicketStatus(t.status)) return null;
         const members = manages(admitted) ? (await client.query<RepairMember>(REPAIR_MEMBERS_SQL, [admitted.orgId])).rows : [];
-        return {
-          state: "ready" as const, kind, ticket: { id: t.id, number: t.number, title: t.title, place: t.place, status: t.status },
-          handler: t.handler, value: progressValue(t.status), options: progressOptions(facts), canReassign,
-          memberId: t.memberId, members, dispatchable: dispatchable(t.status) && !facts.vendorJob && t.memberId === null,
-        };
+        const ticket = { id: t.id, number: t.number, title: t.title, place: t.place, status: t.status };
+        return { t, ticket, members };
       });
     }, requireOrgScope(admitted), READ);
+    if (!panel) return { state: "not_found" };
+    const { t, ticket, members } = panel;
+    // These separate reads only shape the panel. The writers read the ticket and its job again
+    // under lock, and b026_work_guard checks vendor estimate approval on the update.
+    if (manages(admitted) && t.jobId && dispatchableTicket(ticket.status) &&
+        (await readDeclines(admitted, [t.id], deps))?.get(t.id) === t.jobId) {
+      return {
+        state: "ready", kind: "dispatch", ticket, jobDeclined: true, handler: null, value: null, options: [],
+        canReassign: false, memberId: null, members: [], dispatchable: canTicketPhotos(admitted),
+      };
+    }
+    const facts: ProgressFacts = { status: ticket.status, hasAssignee: t.memberId !== null, vendorJob: t.vendorJob === true,
+      estimatePending: await (deps.estimate ?? estimatePending)(admitted, t.id) };
+    const options = progressOptions(facts);
+    const canReassign = kind === "progress" && manages(admitted) && options.length > 0 && !facts.vendorJob;
+    return {
+      state: "ready", kind, ticket, handler: t.handler, value: progressValue(ticket.status), options, canReassign,
+      memberId: t.memberId, members, dispatchable: dispatchable(ticket.status) && !facts.vendorJob && t.memberId === null,
+    };
   } catch (error) {
     logServerError("b057_repair_panel", error);
     return { state: "unavailable" };
