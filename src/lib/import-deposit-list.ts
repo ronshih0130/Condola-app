@@ -20,6 +20,7 @@ export type DepositEntry = {
   leaseId: string;
   requestId: string;
   receivedOn: string;
+  /** The date is the lease's start date as the page showed it. */ fromStart: boolean;
   amountMinor: string;
   keeper: Keeper;
 };
@@ -33,7 +34,7 @@ export const depositAnswerUnknown = (status: DepositOutcome | "unknown" | "unsen
   status === "unknown" || status === "unavailable";
 
 export function depositDateAllowed(value: string, today: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000") || value > today) return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0") || value > today) return false;
   const date = new Date(value + "T00:00:00.000Z");
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
@@ -80,12 +81,12 @@ export function parseDepositGroup(input: unknown): DepositEntry[] | null {
   if (!Array.isArray(input) || input.length === 0 || input.length > DEPOSIT_GROUP_SIZE) return null;
   const entries: DepositEntry[] = [];
   for (const item of input) {
-    if (!item || typeof item !== "object" || Object.keys(item).length !== 5) return null;
-    const { leaseId, requestId, receivedOn, amountMinor, keeper } = item;
+    if (!item || typeof item !== "object" || Object.keys(item).length !== 6) return null;
+    const { leaseId, requestId, receivedOn, fromStart, amountMinor, keeper } = item;
     if (typeof leaseId !== "string" || !uuid.test(leaseId) || typeof requestId !== "string" || !uuid.test(requestId) ||
-        typeof receivedOn !== "string" || receivedOn.length > 10 || !depositAmountAllowed(amountMinor) ||
+        typeof receivedOn !== "string" || receivedOn.length > 10 || typeof fromStart !== "boolean" || !depositAmountAllowed(amountMinor) ||
         (keeper !== "owner" && keeper !== "company")) return null;
-    entries.push({ leaseId: leaseId.toLowerCase(), requestId: requestId.toLowerCase(), receivedOn, amountMinor, keeper });
+    entries.push({ leaseId: leaseId.toLowerCase(), requestId: requestId.toLowerCase(), receivedOn, fromStart, amountMinor, keeper });
   }
   if (new Set(entries.map(row => row.leaseId)).size !== entries.length ||
       new Set(entries.map(row => row.requestId)).size !== entries.length) return null;

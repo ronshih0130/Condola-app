@@ -168,15 +168,29 @@ export async function readImportDeposits(input: Session, transaction = svc): Pro
   }
 }
 
-type WrittenFacts = { today: string; eligible: boolean; agreed: string; paid: string; currency: string;
+type WrittenFacts = { today: string; start: string; eligible: boolean; agreed: string; paid: string; currency: string;
   onBill: boolean; earlier: boolean; custody: KeeperAnswer };
 
 async function writtenFacts(client: Client, s: Session, leaseId: string) {
   return (await client.query<WrittenFacts>(`
     WITH selected AS (${org})
-    SELECT o.today::text AS today, (${active}) AS eligible, d.agreed::text AS agreed, d.paid::text AS paid,
+    SELECT o.today::text AS today, l.start_date::text AS start, (${active}) AS eligible, d.agreed::text AS agreed, d.paid::text AS paid,
       btrim(l.currency) AS currency, ${conflicts}, ${readKeeper}p.id) AS custody
     FROM selected o ${fromLease} WHERE l.id=$5::uuid`, [...pins(s), leaseId])).rows[0];
+}
+
+/** What a repeated request says: "saved" only while the record it made then still stands, with its date. */
+async function repeatedOutcome(client: Client, s: Session, row: DepositEntry, receiptId: unknown): Promise<DepositOutcome | undefined> {
+  const facts = await writtenFacts(client, s, row.leaseId);
+  if (!facts) return "unavailable";
+  if (facts.paid === "0") return "changed";
+  if (receiptId === undefined || facts.paid !== facts.agreed) return "alreadyRecorded";
+  const { rows } = await client.query<{ result: { status?: string; receipts?: { receiptId: string; revision: number; eventType: string; receivedOn: string }[] } }>(
+    "SELECT app.b011_receipt_access($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,'read','{}'::jsonb) AS result", [...pins(s), row.leaseId]);
+  const receipts = rows[0]?.result.receipts;
+  if (rows[0]?.result.status !== "ready" || !receipts) return "unavailable";
+  const own = receipts.filter(receipt => receipt.receiptId === receiptId).sort((a, b) => b.revision - a.revision)[0];
+  return own?.eventType === "receipt" && own.receivedOn === row.receivedOn ? undefined : "alreadyRecorded";
 }
 
 class RefuseReceipt extends Error {
@@ -187,22 +201,25 @@ async function recordDeposit(s: Session, row: DepositEntry, transaction: typeof 
   try {
     const before = await transaction(s.userId, async client => {
       await setScope(client, s);
-      return (await client.query<{ today: string; amount: string; currency: string }>(`
+      return (await client.query<{ today: string; amount: string | null; paid: string; currency: string }>(`
         WITH selected AS (${org})
-        SELECT o.today::text AS today,l.deposit_amount_minor::text AS amount,btrim(l.currency) AS currency
-        FROM selected o JOIN public.leases l ON l.org_id=o.id WHERE l.id=$4::uuid`,
+        SELECT o.today::text AS today,l.deposit_amount_minor::text AS amount,d.paid::text AS paid,btrim(l.currency) AS currency
+        FROM selected o JOIN public.leases l ON l.org_id=o.id
+          CROSS JOIN LATERAL app.mgt224_first_bill_deposit(l.org_id,l.id) d WHERE l.id=$4::uuid`,
       [...pins(s).slice(0, 3), row.leaseId])).rows[0];
     }, { readOnly: true });
     if (!before) return "notAllowed";
     if (!depositDateAllowed(row.receivedOn, before.today)) return "invalidDate";
-    if (!depositAmountAllowed(before.amount)) return "unavailable";
+    // The agreed amount was changed to none, or to more than can be recorded, after the page was opened.
+    const amount = before.amount;
+    if (!depositAmountAllowed(amount)) return before.paid === "0" ? "changed" : "alreadyRecorded";
 
     let refused: DepositOutcome | undefined;
     let limitReason: DepositOutcome | undefined;
     let replay: DepositOutcome | undefined;
     const result = await receiptAction(s, async () => ({
       action: "record",
-      form: { leaseId: row.leaseId, requestId: row.requestId, receivedOn: row.receivedOn, amountMinor: before.amount, method: null },
+      form: { leaseId: row.leaseId, requestId: row.requestId, receivedOn: row.receivedOn, amountMinor: amount, method: null },
     }), {
       // The request gate checked the switches. The writer rechecks its switch under lock.
       enabled: async () => true,
@@ -218,19 +235,20 @@ async function recordDeposit(s: Session, row: DepositEntry, transaction: typeof 
         if (!answer || typeof answer !== "object" || !("status" in answer)) throw new Error("Missing receipt result");
         // New receipts still hold the writer's locks and are taken back when a check fails.
         if (answer.status === "saved" && "replayed" in answer && answer.replayed === true) {
-          // An earlier request committed. The list only calls it recorded while that amount still stands.
-          const facts = await writtenFacts(client, s, row.leaseId);
-          if (facts?.paid === "0") replay = "changed";
-          else if (facts && facts.paid !== facts.agreed) replay = "alreadyRecorded";
+          replay = await repeatedOutcome(client, s, row, "receiptId" in answer ? answer.receiptId : null);
+        } else if (answer.status === "conflict") {
+          // The same number with another amount: the agreed deposit was changed after an earlier press.
+          replay = await repeatedOutcome(client, s, row, undefined);
         } else if (answer.status === "saved") {
           const facts = await writtenFacts(client, s, row.leaseId);
           const keeper = facts && keeperOf(facts.custody);
           if (!facts?.eligible) refused = "notAllowed";
           else if (!depositDateAllowed(row.receivedOn, facts.today)) refused = "invalidDate";
+          else if (row.fromStart && row.receivedOn !== facts.start) refused = "invalidDate";
           else if (!keeper) refused = "noKeeper";
           else if (facts.onBill) refused = "onBill";
           else if (facts.earlier) refused = "earlierLease";
-          else if (facts.agreed !== row.amountMinor || before.amount !== facts.agreed ||
+          else if (facts.agreed !== row.amountMinor || amount !== facts.agreed ||
                    before.currency !== facts.currency || keeper !== row.keeper) refused = "changed";
           else if (facts.paid !== facts.agreed) refused = "alreadyRecorded";
           if (refused) throw new RefuseReceipt();
@@ -250,7 +268,7 @@ async function recordDeposit(s: Session, row: DepositEntry, transaction: typeof 
     if (refused) return refused;
     switch (result.status) {
       case "saved": return replay ?? "saved";
-      case "conflict": return "alreadyRecorded";
+      case "conflict": return replay ?? "alreadyRecorded";
       case "over_receipt":
       case "limit": return limitReason ?? "unavailable";
       case "custodian_missing": return "noKeeper";

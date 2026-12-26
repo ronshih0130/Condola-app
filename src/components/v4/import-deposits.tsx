@@ -140,7 +140,8 @@ export function ImportDepositsV4({ rows, today, orgId, locale, calendar, canSetK
   useEffect(() => { if (!busy && round.size) outcome.current?.focus(); }, [busy, round]);
 
   const byResult = new Map(results.map(item => [item.row.leaseId, item]));
-  const remaining = rows.filter(row => byResult.get(row.leaseId)?.status !== "saved");
+  // A recorded row goes at once. If the server lists it again afterwards, its record was voided and it's open again.
+  const remaining = rows.filter(row => { const result = byResult.get(row.leaseId); return result?.status !== "saved" || result.row !== row; });
   const startsLater = (row: DepositRow) => mode === "start" && row.start > today;
   const canPick = (row: DepositRow): row is DepositRow & { keeper: Keeper } => {
     const result = byResult.get(row.leaseId);
@@ -193,7 +194,7 @@ export function ImportDepositsV4({ rows, today, orgId, locale, calendar, canSetK
           const receivedOn = dateOf(row);
           // Another date gets another number. If the earlier request was saved after all, the writer refuses this one: the deposit is full.
           const requestId = depositRequestId(ids, row.leaseId, receivedOn, () => crypto.randomUUID());
-          group.push({ leaseId: row.leaseId, requestId, receivedOn, amountMinor: row.amountMinor, keeper: row.keeper });
+          group.push({ leaseId: row.leaseId, requestId, receivedOn, fromStart: mode === "start", amountMinor: row.amountMinor, keeper: row.keeper });
         }
         store(ids);
         const groupIds = group.map(row => row.leaseId);

@@ -33,11 +33,12 @@ test("MGT-240-AC2 dates use the company day and require an explicit choice", () 
   assert.equal(chosenDepositDate(one.start, today, "one", today), today);
   assert.equal(chosenDepositDate(one.start, today, "one", ""), "");
   assert.equal(chosenDepositDate("2028-03-02", today, "one", today), today);
+  assert.equal(depositDateAllowed("0026-01-05", today), false, "a year typed with two digits");
 });
 
 test("MGT-185a-AC5/AC10 groups are bounded and the server input is strict", () => {
   const entries = Array.from({ length: 12 }, (_, i) => ({
-    leaseId: id(i), requestId: id(i + 50), receivedOn: today, amountMinor: "10000", keeper: "company",
+    leaseId: id(i), requestId: id(i + 50), receivedOn: today, fromStart: false, amountMinor: "10000", keeper: "company",
   }));
   const groups = depositGroups(entries);
   assert.deepEqual(groups.map(g => g.length), [5, 5, 2]);
@@ -46,7 +47,7 @@ test("MGT-185a-AC5/AC10 groups are bounded and the server input is strict", () =
   for (const bad of [null, entries, [], [entries[0], entries[0]],
     [entries[0], { ...entries[1], requestId: entries[0].requestId }], [{ ...entries[0], amountMinor: 10000 }],
     [{ ...entries[0], requestId: null }], [{ ...entries[0], leaseId: "not-a-uuid" }],
-    [{ ...entries[0], receivedOn: false }], [{ ...entries[0], amountMinor: "0" }], [{ ...entries[0], keeper: "tenant" }],
+    [{ ...entries[0], receivedOn: false }], [{ ...entries[0], fromStart: undefined }], [{ ...entries[0], amountMinor: "0" }], [{ ...entries[0], keeper: "tenant" }],
     [{ ...entries[0], confirm: true }]]) assert.equal(parseDepositGroup(bad), null);
 });
 
@@ -151,6 +152,8 @@ test("MGT-110 writes the server amount, rolls back stale values, and a replay is
     { amount: "10000", keeper: "company", replayed: false, status: "saved" },
     { amount: "10000", keeper: null, replayed: true, status: "saved" },
     { amount: "10000", keeper: "company", replayed: true, paid: "0", status: "changed" },
+    { amount: "10000", keeper: "company", replayed: true, own: "void", status: "alreadyRecorded" },
+    { amount: "10000", keeper: "company", replayed: true, own: "2020-01-01", status: "alreadyRecorded" },
     { amount: "10000", keeper: "company", replayed: true, paid: "4000", status: "alreadyRecorded" },
     { amount: "10000", keeper: "company", replayed: false, earlier: true, status: "earlierLease" },
   ] as const) {
@@ -163,14 +166,19 @@ test("MGT-110 writes the server amount, rolls back stale values, and a replay is
           if (before) {
             assert.match(sql, /deposit_amount_minor::text AS amount/);
             events.push("read");
-            return { rows: [{ today, amount: scenario.amount, currency: "TWD" }] };
+            return { rows: [{ today, amount: scenario.amount, paid: "0", currency: "TWD" }] };
           }
           if (sql.includes("app.b011_receipt_write")) {
             assert.equal(args[9], scenario.amount);
             assert.equal(args[10], null);
             assert.equal(args[12], false);
             events.push("write");
-            return { rows: [{ result: { status: "saved", replayed: scenario.replayed } }] };
+            return { rows: [{ result: { status: "saved", replayed: scenario.replayed, receiptId: id(9) } }] };
+          }
+          if (sql.includes("app.b011_receipt_access")) {
+            const own = "own" in scenario ? scenario.own : today;
+            return { rows: [{ result: { status: "ready", receipts: [{ receiptId: id(9), revision: 1, eventType: "receipt", receivedOn: today },
+              { receiptId: id(9), revision: 2, eventType: own === "void" ? own : "receipt", receivedOn: own === "void" ? today : own }] } }] };
           }
           assert.match(sql, /app\.mgt224_first_bill_deposit/);
           assert.match(sql, /app\.b135b_read_custodian/);
@@ -189,7 +197,7 @@ test("MGT-110 writes the server amount, rolls back stale values, and a replay is
         throw error;
       }
     };
-    const group = [{ leaseId: one.leaseId, requestId: id(8), receivedOn: today, keeper: one.keeper, amountMinor: one.amountMinor }];
+    const group = [{ leaseId: one.leaseId, requestId: id(8), receivedOn: today, fromStart: false, keeper: one.keeper, amountMinor: one.amountMinor }];
     assert.deepEqual(await saveImportDeposits(session, async () => group, transaction), [{ leaseId: one.leaseId, status: scenario.status }]);
     assert.deepEqual(events, [
       "read", "write", "check", scenario.status === "saved" || scenario.replayed ? "commit" : "rollback",
@@ -201,13 +209,13 @@ test("MGT-240 gateway conflict is named and an unexplained limit or lost commit 
   const { saveImportDeposits } = await import("./import-deposit-list");
   const session = { kind: "staff", role: "admin", orgId: id(5), liveOrgId: id(5), userId: id(6), sessionId: id(7),
     environment: "live", locale: "en", calendar: "gregorian", leaseId: null, email: "", name: "Synthetic" } as const;
-  const group = [{ leaseId: one.leaseId, requestId: id(8), receivedOn: today, keeper: one.keeper, amountMinor: one.amountMinor }];
-  for (const [answer, expected] of [["conflict", "alreadyRecorded"], ["limit", "unavailable"], ["saved", "unavailable"]] as const) {
+  const group = [{ leaseId: one.leaseId, requestId: id(8), receivedOn: today, fromStart: false, keeper: one.keeper, amountMinor: one.amountMinor }];
+  for (const [answer, expected] of [["conflict", "changed"], ["limit", "unavailable"], ["saved", "unavailable"]] as const) {
     const transaction: typeof import("./db").svc = async (_user, operation, options) => {
       const connection = {
         async query(sql: string) {
           if (sql.startsWith("SET LOCAL") || sql.startsWith("SELECT set_config")) return { rows: [] };
-          if (options?.readOnly) return { rows: [{ today, amount: one.amountMinor, currency: one.currency }] };
+          if (options?.readOnly) return { rows: [{ today, amount: one.amountMinor, paid: "0", currency: one.currency }] };
           if (sql.includes("app.b011_receipt_write")) return { rows: [{ result: { status: answer, replayed: answer === "saved" } }] };
           return { rows: [{ today, eligible: true, agreed: one.amountMinor, paid: "0", currency: one.currency }] };
         },

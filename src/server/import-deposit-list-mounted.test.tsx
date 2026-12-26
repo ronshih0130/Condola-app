@@ -15,6 +15,7 @@ const source = `
   import React from "react";
   import { createRoot } from "react-dom/client";
   import { ImportDepositsV4 } from "./src/components/v4/import-deposits";
+  import { ImportDepositLink, ImportDepositOffer } from "./src/components/import-deposit-link";
   const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
   const all = Array.from({ length: 8 }, (_, i) => ({ leaseId: id(i + 1), propertyId: id(100), place: "Home " + (i + 1), tenant: "Tenant " + (i + 1),
     start: "2028-02-0" + (i + 1), amountMinor: "1000000", paidMinor: "0", currency: "TWD", keeper: "company", block: null }));
@@ -23,7 +24,8 @@ const source = `
   // As the real one: a repeated request number answers as the first time, and a full deposit takes no second record.
   const record = row => { const same = window.records.find(r => r.requestId === row.requestId); if (same) return "saved";
     if (window.records.some(r => r.leaseId === row.leaseId)) return "alreadyRecorded"; window.records.push(row); return "saved"; };
-  window.fetch = async (url, init) => { const group = JSON.parse(init.body), answer = window.answers.shift() || "ok"; window.requests.push(group);
+  window.asked = 0;
+  window.fetch = async (url, init) => { if (!init.body) { window.asked++; return new Response("true", { status: 200 }); } const group = JSON.parse(init.body), answer = window.answers.shift() || "ok"; window.requests.push(group);
     if (answer === "request lost") throw new TypeError("Failed to fetch");
     const results = group.map(row => ({ leaseId: row.leaseId, status: answer[row.leaseId] || record(row) }));
     if (answer === "reply lost") throw new TypeError("Failed to fetch");
@@ -33,9 +35,11 @@ const source = `
     today="2028-03-01" orgId={id(200)} locale="zh-TW" calendar="gregorian" billPreview />);
   window.router = { refresh: () => { window.refreshed++; draw(); } };
   draw();
+  const link = document.body.appendChild(document.createElement("div")), linkRoot = createRoot(link);
+  window.offer = on => linkRoot.render(<ImportDepositOffer key={String(on)} on={on}><p>{String(on)}</p><ImportDepositLink className="link" /></ImportDepositOffer>);
 `;
-type Sent = { leaseId: string; requestId: string; receivedOn: string };
-type W = { requests: Sent[][]; records: Sent[]; answers: unknown[]; refreshed: number };
+type Sent = { leaseId: string; requestId: string; receivedOn: string; fromStart: boolean };
+type W = { requests: Sent[][]; records: Sent[]; answers: unknown[]; refreshed: number; asked: number; offer: (on: boolean) => void; router: { refresh: () => void } };
 
 test("MGT-240 groups go out one after the other, and a lost answer never makes a second record", { timeout: 120_000 }, async t => {
   if (!await mountedBrowserAvailable()) { t.skip("No local Chromium or Chrome"); return; }
@@ -79,11 +83,26 @@ test("MGT-240 groups go out one after the other, and a lost answer never makes a
   await plain.record(8);
   let now = await plain.state();
   assert.deepEqual(now.requests.map(group => group.length), [5, 3]);
-  assert.ok(now.records.every(row => row.receivedOn === `2028-02-0${Number(row.leaseId.slice(-1))}`));
+  assert.ok(now.records.every(row => row.fromStart && row.receivedOn === `2028-02-0${Number(row.leaseId.slice(-1))}`));
   assert.equal(now.refreshed, 1);
   assert.match(await plain.result.innerText(), new RegExp(c.result(8)));
   assert.equal(await plain.page.getByRole("link", { name: "預覽帳單" }).count(), 1);
   assert.equal(await plain.page.evaluate(() => sessionStorage.length), 0, "no request number is kept after definite answers");
+  // A record voided elsewhere: the server lists the lease again, and so does this page.
+  await plain.page.evaluate(() => { const w = window as unknown as W; w.records = w.records.filter(row => !row.leaseId.endsWith("3")); w.router.refresh(); });
+  await plain.box(3).check();
+  await plain.page.getByRole("radio", { name: c.oneDate }).check();
+  await plain.page.getByLabel(c.commonDate).fill("2028-02-20");
+  await plain.record(1);
+  now = await plain.state();
+  assert.deepEqual([now.records.length, now.records[7].receivedOn, now.records[7].fromStart], [8, "2028-02-20", false]);
+
+  // The link on an import's last page asks only while the switch is on.
+  await plain.page.evaluate(() => (window as unknown as W).offer(false));
+  await plain.page.getByText("false", { exact: true }).waitFor();
+  assert.deepEqual([await plain.page.evaluate(() => (window as unknown as W).asked), await plain.page.locator("a.link").count()], [0, 0]);
+  await plain.page.evaluate(() => (window as unknown as W).offer(true));
+  await plain.page.locator("a.link").waitFor();
 
   // The first group's answer is lost, whether or not it was saved. The rest is recorded without a reload.
   for (const lost of ["reply lost", "request lost"]) {

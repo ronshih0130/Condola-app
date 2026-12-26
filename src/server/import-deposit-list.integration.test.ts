@@ -110,7 +110,7 @@ async function displayed(id: string) {
 }
 
 function entry(row: DepositRow, receivedOn = today, expectedKeeper: Keeper = row.keeper ?? "company"): DepositEntry {
-  return { leaseId: row.leaseId, requestId: randomUUID(), receivedOn, amountMinor: row.amountMinor, keeper: expectedKeeper };
+  return { leaseId: row.leaseId, requestId: randomUUID(), receivedOn, fromStart: false, amountMinor: row.amountMinor, keeper: expectedKeeper };
 }
 
 async function save(rows: DepositEntry[], who = admin, transaction = svc) {
@@ -301,6 +301,39 @@ test("MGT-240-AC4 the same request again after its record was voided says that n
   assert.equal((await displayed(home.id)).paidMinor, "0");
   assert.deepEqual(await save([entry(await displayed(home.id))]), ["saved"]);
   assert.ok((await listed()).every(row => row.leaseId !== home.id));
+});
+
+const voided = async (leaseId: string, receiptId: string) => assert.equal((await receiptAction(admin, async () => ({
+  action: "void", form: { leaseId, receiptId, requestId: randomUUID(), expectedRevision: 1, reason: "Wrong date" },
+}))).status, "saved");
+const agree = (leaseId: string, amount: string) => h.db.query("UPDATE leases SET deposit_amount_minor=$2 WHERE id=$1", [leaseId, amount]);
+
+test("MGT-240-AC4 a repeated request never calls somebody else's record its own", async () => {
+  const home = await lease(), request = entry(await displayed(home.id));
+  assert.deepEqual(await save([request]), ["saved"]);
+  assert.deepEqual(await save([request]), ["saved"]);
+  await voided(home.id, (await receipts(home.id))[0].id);
+  assert.deepEqual(await save([entry(await displayed(home.id), shift(-3))]), ["saved"]);
+  assert.deepEqual(await save([request]), ["alreadyRecorded"]);
+});
+
+test("MGT-240-AC4 a repeated request with another agreed amount says changed when nothing stands", async () => {
+  const home = await lease(), request = entry(await displayed(home.id));
+  assert.deepEqual(await save([request]), ["saved"]);
+  await voided(home.id, (await receipts(home.id))[0].id);
+  await agree(home.id, "1200000");
+  assert.deepEqual(await save([request]), ["changed"]);
+  assert.deepEqual(await save([entry(await displayed(home.id))]), ["saved"]);
+});
+
+test("MGT-185a-AC5 a start date or an agreed amount changed after the page was opened is not recorded", async () => {
+  const home = await lease({ start: shift(-9) }), row = await displayed(home.id), request = { ...entry(row, row.start), fromStart: true };
+  await h.db.query("UPDATE leases SET start_date=$2::date WHERE id=$1", [home.id, shift(-5)]);
+  assert.deepEqual(await save([request]), ["invalidDate"]);
+  await noWrite(request);
+  await agree(home.id, "0");
+  assert.deepEqual(await save([request]), ["changed"]);
+  await noWrite(request);
 });
 
 test("MGT-185a-AC5 a deposit bill, prior lease and linked renewal are listed but refused", async () => {
