@@ -303,11 +303,13 @@ for (const v3 of [false, true]) for (const kind of ["reset of the address before
         return Response.json({ id, email: last });
       }
       assert.equal((await resetPassword(link, NEXT, NEXT)).ok, false);
+      await query("INSERT INTO auth_sessions(user_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '1 day')", [id, randomUUID()]);
       if (kind === "lost answer") throw new Error("connection lost");
       return Response.json({ id, email: last });
     });
     await changeSignupEmail({ currentEmail: first, nextEmail: last, password: BEGUN, origin }).catch(() => null);
     local(); delete process.env.SIGNUP_MAIL_VIA; delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (kind !== "own confirmation of the new address") assert.equal(await sessions(id), 0);
     assert.equal((await resetPassword(link, NEXT, NEXT)).ok, false);
     assert.deepEqual([await answer(last, BEGUN), await answer(last, NEXT)], [kind === "lost answer" ? "unconfirmed" : "invalid", "invalid"]);
     if (kind === "own confirmation of the new address") return assert.equal(await answer(last, OWN), "signed in");

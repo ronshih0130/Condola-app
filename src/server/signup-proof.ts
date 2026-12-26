@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual, createHash } from "node:crypto";
 import type { Client } from "pg";
-import { query } from "./db";
+import { query, withClient } from "./db";
 import { dropStepsOn, endSessionsOn, HOLD_LIMIT } from "./person-lock";
 
 /**
@@ -76,6 +76,12 @@ export async function resetSettlesOn(client: Db, userId: string, email: string) 
 /** A change of address asks first: links of a reset went to the address before. */
 export async function dropResets(userId: string) {
   await query("UPDATE public.auth_password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL", [userId]);
+}
+
+/** The provider's answer to a change of address is missing: whatever the address before has opened, ends. */
+export async function changeUnknown(userId: string) {
+  await dropResets(userId);
+  await withClient((client) => endSessionsOn(client, userId));
 }
 
 /** The provider says that the new address is confirmed. Unless its own confirmation came through here, that was about the

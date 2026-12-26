@@ -23,7 +23,7 @@ import {
 } from "./partner-consent";
 import { signupConsentMetadata, signupRequestBody, type SignupConsentMetadata } from "./legal-versions";
 import { createSignupLink, deliverSignupMail, gateSignupMail, signupMailWaits } from "./signup-mail";
-import { closeMovedOn, dropResets, settlePasswordOn, signupPasswordOpen, signupProof } from "./signup-proof";
+import { changeUnknown, closeMovedOn, dropResets, settlePasswordOn, signupPasswordOpen, signupProof } from "./signup-proof";
 import { holdMail, mailLimited, mailReady, mailRecipientAllowed, releaseMail, spendHeldAddress, testMailWithheld, type MailHold } from "./mail";
 import { gotrueEndpoint, gotrueVerifyBody, parseGotrueUserId, parseSupabaseSignup, signupConfirmUrl, signupMailVia } from "./signup-gotrue";
 
@@ -278,7 +278,8 @@ export async function setSignupPassword(input: { ticket: string; password: strin
   if (!owner || await describeReset(input.ticket.trim()) !== "ready") return { ok: false as const, error: "expired" as const };
   // Whoever sets the password agrees to the terms here; the tick of the sign-up came from another browser.
   await writeConsent(owner.id, "signup", acceptedAt);
-  const reset = await resetPassword(input.ticket.trim(), input.password, input.confirm);
+  // Null: the confirmation has already noted the address, and the ticket says nothing about another one.
+  const reset = await resetPassword(input.ticket.trim(), input.password, input.confirm, null);
   if (!reset.ok) return reset;
   const mark = (await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id = $1`, [owner.id])).rows[0]?.mark;
   return verifiedSignup(owner.id, owner.email, meta, mark);
@@ -576,7 +577,8 @@ async function changeEmail(input: ChangeSignupInput, holds: MailHold[]) {
       method: "PUT",
       headers: { apikey: service, Authorization: `Bearer ${service}`, "Content-Type": "application/json" },
       body: JSON.stringify({ email: next, email_confirm: false }),
-    }).catch(async (error: unknown) => { await dropResets(checked.id); throw error; });
+    }).catch(async (error: unknown) => { await changeUnknown(checked.id); throw error; });
+    if (!response.ok) await changeUnknown(checked.id);
     if (!response.ok) return { ok: false as const, error: "required" as const };
     // The confirmation of the address before may have come through meanwhile. It says nothing about the new one.
     const confirmed = await inTx(async (client) => {
@@ -659,10 +661,10 @@ async function changeSignupEmailV3Core(input: ChangeSignupInput, holds: MailHold
         try {
           const response=await fetch(`${url}/auth/v1/admin/users/${existing.id}`,{method:"PUT",headers:{apikey:service,Authorization:`Bearer ${service}`,"Content-Type":"application/json"},body:JSON.stringify({email:next,email_confirm:false})});
           // On an unknown outcome invalidate local links; no automatic mail retry.
-          if(!response.ok) return {ok:false as const,error:"required" as const};
+          if(!response.ok) {await changeUnknown(existing.id);return {ok:false as const,error:"required" as const};}
         } catch {
           await client.query("UPDATE signup_verifications SET used_at=now() WHERE user_id=$1 AND used_at IS NULL",[existing.id]);
-          await dropResets(existing.id);
+          await changeUnknown(existing.id);
           return {ok:true as const,email:current,devToken:null,mail:"failed" as const};
         }
       }
