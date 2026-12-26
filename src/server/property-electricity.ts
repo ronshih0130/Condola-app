@@ -4,3 +4,10 @@ export function shownElectricity(meter: { split_method: string | null; rate_mino
   const rate = Number(meter.rate_minor || NaN) / 100;
   return { split, rate: Number.isFinite(rate) ? String(rate) : "" };
 }
+
+/** MGT-241-AC8, 3.0: 每度電價 as the homes and rooms that are read have it. `rates`: their different prices, 0 for none, or null when
+ * nothing is read; then the meter's price stands, as before. With several there is none to show, and an empty field changes none. */
+export function shownRates(property: { split_method: string | null; rate_minor: string | null; rates: number[] | null }) {
+  const { split, rate } = shownElectricity(property), prices = property.rates ?? [];
+  return { split, rate: !prices.length ? rate : prices.length === 1 && prices[0] > 0 ? String(prices[0]) : "", mixed: prices.length > 1 };
+}

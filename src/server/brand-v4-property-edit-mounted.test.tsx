@@ -32,7 +32,7 @@ test("MGT-223 and MGT-238-AC1: the mounted property edit form keeps drafts and s
   if (!await mountedBrowserAvailable()) { t.skip("No local Chromium or Chrome"); return; }
   const { build } = await import("esbuild");
   const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false,
-    platform: "browser", plugins: [appReact], jsx: "automatic", tsconfig: "tsconfig.json", define: { "process.env.NODE_ENV": '"test"' } });
+    platform: "browser", plugins: [appReact], jsx: "automatic", tsconfig: "tsconfig.json", define: { "process.env.NODE_ENV": '"test"', "process.env": "{}" } });
   const css = ["tokens", "components", "shell"].map(name => readFileSync(`public/brand/v4/${name}.css`, "utf8")).join("\n");
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());

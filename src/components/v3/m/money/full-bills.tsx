@@ -23,6 +23,13 @@ export const md = (iso: string | null) => iso ? `${Number(iso.slice(5, 7))}/${Nu
 const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && /^\d+(\.\d+)?$/.test(v) ? Number(v) : null;
 const minor = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? String(v) : typeof v === "string" && /^(?:0|[1-9]\d*)$/.test(v) ? v : null;
 
+/** MGT-241-AC4: the price per kWh with its decimals, NT$5.5. An amount is shown in whole dollars, a price never is. */
+const unitPrice = (v: unknown, currency: string, money: (minor: string) => string) => {
+  if (currency !== "TWD") return minor(v) && money(minor(v)!);
+  const price = minor(v) === null ? typeof v === "string" && /^\d+\.\d+$/.test(v) ? Number(v) : null : Number(v);
+  return price === null ? null : `${money(String(Math.floor(price / 100) * 100))}${String(Math.round((price % 100) * 100) / 10_000).slice(1)}`;
+};
+
 export function reasonText({ reason, reissued }: Pick<FullBillRow, "reason" | "reissued">, locale: Locale): string | null {
   if (!reason) return null;
   if (reason === "voided_month" && reissued === true) return j32Copy(locale).reissued;
@@ -83,8 +90,8 @@ export function breakdownLines(row: FullBillRow, locale: Locale): { lines: Line[
           detail: fill(c.rentFormula, { monthly: money(monthly), n: days }), amount: value });
       } else lines.push({ label: fill(c.rentFull, { start: md(p.periodStart), end: md(p.periodEnd) }), amount: value });
     } else if (p.kind === "electricity" && (p.state === "ready" || p.state === "already_issued") && p.periodStart && p.periodEnd) {
-      const kwh = num(p.calculation?.kwh), unit = minor(p.calculation?.unitPriceMinor);
-      const detail = kwh !== null && unit !== null ? fill(c.electricityFormula, { amount: value, kwh, unit: money(unit) })
+      const kwh = num(p.calculation?.kwh), unit = unitPrice(p.calculation?.unitPriceMinor, row.currency, money);
+      const detail = kwh !== null && unit !== null ? fill(c.electricityFormula, { amount: value, kwh, unit })
         : p.calculation?.method === "even" || p.calculation?.shared === true ? c.shared : undefined;
       lines.push({ label: fill(c.electricityPeriod, { start: md(p.periodStart), end: md(p.periodEnd) }), detail, amount: value });
     } else if (p.kind === "electricity" && p.reasonCode === "moved_in_this_month" && row.moveInDate) {

@@ -29,3 +29,21 @@ html[data-brand-v3] .v3-electricity-guide:empty { display:none; }
 html[data-brand-v3] .v3-electricity-sums { margin:8px 0; }
 html[data-brand-v3] .v3-electricity-sums p { margin:0; overflow-wrap:anywhere; }
 html[data-brand-v3] .v3-electricity-sums button { min-height:44px; padding-inline:0; }
+/* MGT-241: each room's two readings and its price, a line in its row. What it says stands below the whole row. */
+html[data-brand-v3] .v3-room-readings { display:grid; grid-template-columns:minmax(0,1fr); gap:8px 16px; }
+html[data-brand-v3] .v3-room-readings .room-rate { display:contents; }
+html[data-brand-v3] .v3-room-readings .room-rate > * { margin:0; min-width:0; overflow-wrap:anywhere; }
+html[data-brand-v3] .v3-room-readings .room-rate-line { display:flex; flex-wrap:wrap; align-items:center; gap:0 8px; min-height:44px; }
+html[data-brand-v3] .v3-room-readings .room-rate-line .btn { min-height:44px; }
+html[data-brand-v3] .v3-room-readings .room-rate > label { display:grid; gap:4px; }
+html[data-brand-v3] .v3-room-readings .room-rate > label .inp { min-width:0; font-size:.875rem; font-weight:400; }
+html[data-brand-v3] .v3-room-readings .room-rate-last { color:var(--c-warning); }
+html[data-brand-v3] .v3-room-readings .room-rate-last:empty { display:none; }
+@media (max-width:47.99em) { html[data-brand-v3] .v3-room-readings .room-rate > label .inp { font-size:1rem; } }
+@media (min-width:48em) {
+  html[data-brand-v3] .v3-room-readings { grid-template-columns:repeat(2,minmax(0,1fr)) minmax(200px,1fr); }
+  html[data-brand-v3] .v3-room-readings .room-rate > :is(.room-rate-line,label) { grid-column:3; grid-row:1; align-self:start; }
+  html[data-brand-v3] .v3-room-readings .room-rate > label { display:flex; align-items:center; gap:8px; }
+  html[data-brand-v3] .v3-room-readings .room-rate > label > span { flex:none; }
+  html[data-brand-v3] .v3-room-readings .room-rate > p:not(.room-rate-line) { grid-column:1/-1; }
+}

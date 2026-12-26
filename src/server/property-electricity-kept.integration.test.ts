@@ -10,6 +10,7 @@ import { monthBounds } from "./money";
 import { addMonth } from "./owner-fee-rules";
 import { matchColumns, tableToRows } from "./owner-import";
 import { updateProperty } from "./portfolio";
+import { shownRates } from "./property-electricity";
 import { propertyEditor } from "./queries";
 import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures";
 import type { Session } from "./types";
@@ -140,4 +141,34 @@ test("平均分攤 chosen after the import, while both fields are still empty: e
     assert.deepEqual((await spaces(p)).map(row => [row.method, row.rate]), Array.from({ length: 6 }, () => ["even", rate]));
     assert.deepEqual((await meters(p)).map(row => [row.split, row.rate]), [["even", rate === null ? null : rate * 100]]);
   }
+});
+
+/** 編輯物件 in 3.0 and 4.0: the price shown is that of the homes and rooms, not the meter's. */
+async function opened(p: Property) {
+  const shown = (await propertyEditor(admin, p.id))!, { split, rate, mixed } = shownRates(shown);
+  const send = (typed: { street?: string; split?: string; rate?: string } = {}) => updateProperty(admin, p.id, { name: p.name, city: "台北市", district: "信義區", street: typed.street ?? "範例路6號", ownerContactId: shown.owner_contact_id ?? "",
+    electricity: { serial: shown.meter_serial ?? "", split: typed.split ?? split, bill: "", usage: "", rate: typed.rate ?? rate, opened: { bill: "", usage: "", split, rate, rooms: true } } });
+  return Object.assign(send, { split, rate, mixed });
+}
+
+test("MGT-241-AC8: rooms with different prices: the field opens empty; left so, no price changes, also with another 分攤方式; filled in, it counts for all", async () => {
+  const p = await imported(), before = await spaces(p), page = await opened(p);
+  assert.deepEqual([page.split, page.rate, page.mixed], ["", "", true], "imported at 5 and 6");
+  await page({ street: "範例路7號" });
+  assert.deepEqual([await street(p), await spaces(p), await meters(p)], ["範例路7號", before, []]);
+  // After a registration the meter has a price of its own; the page still shows the rooms'.
+  assert.deepEqual(await register(p.second, FIRST), ["A 500"]);
+  const [meter] = await meters(p), later = await opened(p);
+  assert.deepEqual([later.split, later.rate, later.mixed], ["sub", "", true]);
+  await later({ split: "even" });
+  assert.deepEqual((await spaces(p)).map(row => [row.at, row.method, row.rate]), before.map(row => [row.at, "even", row.rate]), "PRICES_CHANGED_WITH_THE_SPLIT");
+  assert.deepEqual((await meters(p)).map(row => [row.split, row.source, row.rate]), [["even", meter.source, meter.rate]]);
+  await (await opened(p))({ split: "sub" });
+  assert.deepEqual((await spaces(p)).map(row => [row.at, row.method, row.rate]), before.map(row => [row.at, "submeter", row.rate]));
+  await (await opened(p))({ rate: "7" });
+  assert.deepEqual([...new Set((await spaces(p)).map(row => row.rate))], [7], "one price for all, because it was typed");
+  const same = await opened(p);
+  assert.deepEqual([same.rate, same.mixed], ["7", false]);
+  await same({ split: "even" });
+  assert.deepEqual([...new Set((await spaces(p)).map(row => `${row.method} ${row.rate}`))], ["even 7"]);
 });

@@ -157,10 +157,17 @@ const withReadersAsk = once("readers ask for their right", [
    "badge: { pending: can(session, \"pay.record\") ? Number(countsRow?.pending ?? 0) : 0, tickets: Number(countsRow?.tickets ?? 0) },"],
 ]);
 
+// Spec-Change: MGT-241-AC8 — 編輯物件 also reads the different prices per kWh of the property's homes and rooms. Only propertyEditor() changes.
+const withRoomRates = once("prices of the rooms", [
+  ["      rate_minor: string | null;\n      bill_minor: string | null;\n", "      rate_minor: string | null;\n      rates: number[] | null;\n      bill_minor: string | null;\n"],
+  ["              m.rate_minor_per_unit::text AS rate_minor,\n",
+   "              m.rate_minor_per_unit::text AS rate_minor,\n              (SELECT jsonb_agg(DISTINCT coalesce(r.rate_per_kwh, u.rate_per_kwh, 0)::float8) FROM units u\n                 LEFT JOIN rooms r ON r.unit_id = u.id AND r.archived_at IS NULL AND u.rental_mode = 'by_room'\n                WHERE u.property_id = p.id AND u.org_id = p.org_id AND u.archived_at IS NULL AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL)\n                  AND coalesce(r.electricity_method, u.electricity_method) IN ('submeter', 'by_reading')) AS rates,\n"],
+]);
+
 export const withQueriesEdits = (baseline: string) => [
   withB078QueriesEdits, withB124QueriesEdits, withB117QueriesEdits, withB079S0aQueriesEdits,
   withUx1207QueriesEdits, withCalc1bStatementQueriesEdits, withStatementVersionEdits,
-  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits, withFinishedRepairs, withRentRollOrder, withRentRollHome, withRoomFreeAfterMoveOut, withReadersAsk, withDepositSettledQueries,
+  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits, withFinishedRepairs, withRentRollOrder, withRentRollHome, withRoomFreeAfterMoveOut, withReadersAsk, withDepositSettledQueries, withRoomRates,
 ].reduce((text, apply) => apply(text), baseline);
 
 export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [[

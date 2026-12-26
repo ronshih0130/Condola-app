@@ -3,7 +3,9 @@
 import React, { Fragment, useActionState, useEffect, useRef } from "react";
 import { errorText } from "@/i18n/errors";
 import { propertyCopy } from "@/i18n/lanes/brand-v3-property";
+import { roomRateCopy } from "@/i18n/lanes/brand-v3-room-rate";
 import { useLocale, useT } from "./locale";
+import { LinkedText } from "./v3/m/utilities/room-rate";
 import { claimFormSubmit, isNextRedirect, releaseFormSubmit } from "./submit-once";
 
 const FIELDS = ["name", "city", "district", "street", "ownerContactId", "meterSerial", "split", "bill", "usage", "rate"] as const;
@@ -16,9 +18,10 @@ const LABELS: Record<Field, string> = {
 type Refused = { error: string; field?: string; typed: Values; attempt: number } | null;
 
 /** MGT-223: a refused save names the field and everything typed stays, also when the answer never arrives. */
-export function PropertyEditForm({ propertyId, stored, owners, save, look }: {
+export function PropertyEditForm({ propertyId, stored, owners, save, rates, look }: {
   propertyId: string; stored: Values; owners: { id: string; name: string }[];
   save: (form: FormData) => Promise<{ error: string; field?: string }>;
+  /** 3.0. mixed: the rooms have different prices, so the field is empty, and left empty it changes none of them. */ rates?: { mixed: boolean };
   look?: "v4";
 }) {
   const t = useT();
@@ -54,13 +57,16 @@ export function PropertyEditForm({ propertyId, stored, owners, save, look }: {
   const marked = (name: Field) => wrong === name || (both && name === "usage");
   const message = <p className={v4 ? "b4-err" : "errmsg"} id="property-edit-error" role="alert" data-testid="property-edit-error">{reason}</p>;
   const inp = v4 ? "b4-inp" : "inp";
+  const described: Partial<Record<Field, string>> = rates ? { split: "property-split-all", ...(rates.mixed && { rate: "property-rate-mixed" }) } : {};
   const props = (name: Field) => ({ id: `property-${name}`, name, defaultValue: shown[name],
-    ...(marked(name) ? { "aria-invalid": true as const, "aria-describedby": "property-edit-error" } : {}) });
-  const field = (name: Field, control: React.ReactNode) => (
+    ...(marked(name) ? { "aria-invalid": true as const, "aria-describedby": "property-edit-error" } : described[name] ? { "aria-describedby": described[name] } : {}) });
+  const help = (id: string, children: React.ReactNode) => <p id={id} className={v4 ? "b4-help" : "small"} data-testid={id}>{children}</p>;
+  const field = (name: Field, control: React.ReactNode, below?: React.ReactNode) => (
     <div className={v4 ? "b4-f" : marked(name) ? "fg err" : "fg"}>
       <label className={v4 ? undefined : "f"} htmlFor={`property-${name}`}>{t(LABELS[name])}</label>
       {control}
       {wrong === name && !both ? message : null}
+      {below}
     </div>
   );
 
@@ -78,7 +84,8 @@ export function PropertyEditForm({ propertyId, stored, owners, save, look }: {
       </select>
     ))}
   </>;
-  const rate = field("rate", <input className={inp} data-testid="property-rate" inputMode="decimal" {...props("rate")} />);
+  const rate = field("rate", <input className={inp} data-testid="property-rate" inputMode="decimal" {...props("rate")} />,
+    rates?.mixed ? help("property-rate-mixed", <LinkedText text={roomRateCopy(locale).mixed} href={`/m/properties/${propertyId}`} />) : null);
   const electricity = <>
     {field("meterSerial", <input className={inp} data-testid="meter-serial" placeholder={t("i_ph_meter")} {...props("meterSerial")} />)}
     {field("split", (
@@ -90,7 +97,7 @@ export function PropertyEditForm({ propertyId, stored, owners, save, look }: {
         <option value="days">{t("s_c8e758d")}</option>
         <option value="owner">{t("s_aecc842")}</option>
       </select>
-    ))}
+    ), rates ? help("property-split-all", roomRateCopy(locale).all) : null)}
     <div className={v4 ? "b4-cols" : "grid3"}>
       {field("bill", <input className={inp} data-testid="property-bill" inputMode="decimal" placeholder={t("i_ph_bill")} {...props("bill")} />)}
       {field("usage", <input className={inp} data-testid="property-usage" inputMode="decimal" placeholder={t("i_ph_kwh")} {...props("usage")} />)}
@@ -112,6 +119,8 @@ export function PropertyEditForm({ propertyId, stored, owners, save, look }: {
       {/* MGT-238-AC1: unchanged, they aren't written to every home and room of the property. */}
       <input type="hidden" name="openedSplit" value={stored.split} />
       <input type="hidden" name="openedRate" value={stored.rate} />
+      {/* MGT-241-AC8: opened and left without a price, no home's or room's price changes. */}
+      {rates ? <input type="hidden" name="openedRates" value="rooms" /> : null}
       {refused && !wrong ? <div className={v4 ? "b4-err" : "alert bad"} role="alert" data-testid="error-banner" style={v4 ? undefined : { marginBottom: 12 }}>{errorText(t, refused.error)}</div> : null}
       {v4 ? <>
         <Fragment key={attempt}>{basics}</Fragment>

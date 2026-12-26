@@ -10,7 +10,7 @@ const copy = againCopy("zh-TW"), S = "s1";
 type Props = React.ComponentProps<typeof ElectricityFields>;
 const labels = { bill: "台電帳單金額", total: "總表度數", rooms: "2　各房度數", evenHelp: "平均", prev: "上期度數", curr: "本期度數" };
 const last = { kwh: 1660, sums: false, source: "上次登記", filled: null, differs: "不同" };
-const render = (over: Partial<Props> = {}) => renderToStaticMarkup(<ElectricityFields copy={copy} labels={labels} kind="whole" spaces={[{ id: S, name: "1F", label: "1F", kwh: "120", last }]} registered="2026 年 12 月已登記：租客應繳 NT$600，台電帳單 NT$1,000。"
+const render = (over: Partial<Props> = {}) => renderToStaticMarkup(<ElectricityFields locale="zh-TW" copy={copy} labels={labels} kind="whole" spaces={[{ id: S, name: "1F", label: "1F", kwh: "120", last, rate: { href: "/m/units/whole/s1", unset: false, last: null, missing: false } }]} registered="2026 年 12 月已登記：租客應繳 NT$600，台電帳單 NT$1,000。"
   sums={null} one={false} again={null} refused={false} values={{ bill: "1000", total: "", [`prev:${S}`]: "1000", [`curr:${S}`]: "1120" }} typed={{}} head={<i>head</i>} {...over} />);
 const text = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
 const value = (html: string, name: string) => html.match(new RegExp(`<input[^>]*name="${name}"[^>]*>`))?.[0].match(/ value="([^"]*)"/)?.[1];
@@ -44,11 +44,11 @@ test("MGT-220-AC3/AC4: a correction starts from the whole registration, the othe
 });
 
 test("MGT-220-AC6: after two meters the form says so where the sum stands, and offers one meter", () => {
-  const later = render({ registered: null, sums: "合計提醒", values: { [`prev:${S}`]: "1660" }, spaces: [{ id: S, name: "1F", label: "1F", kwh: "", last: { ...last, sums: true } }] });
+  const later = render({ registered: null, sums: "合計提醒", values: { [`prev:${S}`]: "1660" }, spaces: [{ id: S, name: "1F", label: "1F", kwh: "", last: { ...last, sums: true }, rate: { href: "/m/units/whole/s1", unset: false, last: null, missing: false } }] });
   assert.deepEqual(values(later), ["", "1660", "", "", "2"]);
   assert.match(text(later), /各房度數\|合計提醒\|現在只有一個電表\|1F\|上次登記\|/, "beside 上期度數");
   assert.match(text(render({ registered: null, sums: "合計提醒", kind: "even" })), /head\|合計提醒\|現在只有一個電表\|台電帳單金額\|/, "beside the bill");
-  const one = render({ registered: null, sums: "合計提醒", one: true, values: { [`prev:${S}`]: "1660" }, spaces: [{ id: S, name: "1F", label: "1F", kwh: "", last: { ...last, sums: true } }] });
+  const one = render({ registered: null, sums: "合計提醒", one: true, values: { [`prev:${S}`]: "1660" }, spaces: [{ id: S, name: "1F", label: "1F", kwh: "", last: { ...last, sums: true }, rate: { href: "/m/units/whole/s1", unset: false, last: null, missing: false } }] });
   assert.deepEqual(values(one), ["", "", "", "", "1"]);
   assert.doesNotMatch(one, /合計提醒|現在只有一個電表|不同/);
   assert.match(render({ again: "correct", sums: "合計提醒" }), /合計提醒/, "a correction of the month itself");

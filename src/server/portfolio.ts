@@ -518,7 +518,8 @@ export type PropertyElectricityInput = {
   usage: string;
   rate: string;
   /** The last bill, 分攤方式 and 每度電價 as the page showed them when it was opened. Missing: the page is from before they were sent along. */
-  opened?: { bill: string; usage: string; split?: string; rate?: string };
+  opened?: { bill: string; usage: string; split?: string; rate?: string;
+    /** MGT-241-AC8, 3.0: the page showed the price of the rooms, so an empty one says that they have several or none. */ rooms?: true };
 };
 
 function electricityChoice(value: string): { meterSplit: "none" | "even" | "days_occupied" | "sub_meter"; method: string; rate: boolean } | null {
@@ -604,6 +605,8 @@ async function savePropertyElectricity(
     [propertyId, session.orgId],
   );
   const kept = electricityKept(input, meter);
+  // MGT-241-AC8: opened without a price and left so: every home, room and the meter keep theirs, also with another 分攤方式.
+  const ratesStay = !!input.opened?.rooms && !input.opened.rate?.trim() && !input.rate.trim();
   const rateMinor = rate === null ? null : Math.round(rate * 100 * 1e6) / 1e6;
   const rateSource = rate === null ? "bill_average" : "fixed_rate";
   let meterId = meter?.id ?? "";
@@ -630,11 +633,11 @@ async function savePropertyElectricity(
       `UPDATE meters
           SET serial_number = NULLIF($2, ''),
               split_method = $3::split_method,
-              rate_source = $4::rate_source,
-              rate_minor_per_unit = $5,
+              rate_source = CASE WHEN $7 THEN rate_source ELSE $4::rate_source END,
+              rate_minor_per_unit = CASE WHEN $7 THEN rate_minor_per_unit ELSE $5 END,
               updated_at = now()
         WHERE id = $1 AND org_id = $6`,
-      [meter.id, serial, split, rateSource, rateMinor, session.orgId],
+      [meter.id, serial, split, rateSource, rateMinor, session.orgId, ratesStay],
     );
   }
   if (bill !== null && usage !== null && await billToRegister(client, session.orgId, meterId, { bill, usage }, input.opened)) {
@@ -657,16 +660,16 @@ async function savePropertyElectricity(
     const appliedRate = choice.rate ? rate : null;
     await client.query(
       `UPDATE units
-          SET electricity_method = $3, rate_per_kwh = $4, updated_at = now()
+          SET electricity_method = $3, rate_per_kwh = CASE WHEN $5 THEN rate_per_kwh ELSE $4 END, updated_at = now()
         WHERE property_id = $1 AND org_id = $2 AND archived_at IS NULL`,
-      [propertyId, session.orgId, choice.method, appliedRate],
+      [propertyId, session.orgId, choice.method, appliedRate, ratesStay],
     );
     await client.query(
       `UPDATE rooms
-          SET electricity_method = $3, rate_per_kwh = $4, updated_at = now()
+          SET electricity_method = $3, rate_per_kwh = CASE WHEN $5 THEN rate_per_kwh ELSE $4 END, updated_at = now()
         WHERE org_id = $2 AND archived_at IS NULL
           AND unit_id IN (SELECT id FROM units WHERE property_id = $1 AND org_id = $2 AND archived_at IS NULL)`,
-      [propertyId, session.orgId, choice.method, appliedRate],
+      [propertyId, session.orgId, choice.method, appliedRate, ratesStay],
     );
   }
 }

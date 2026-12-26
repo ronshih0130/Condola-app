@@ -3314,7 +3314,7 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
    "@/server/brand-v4":{pageBrandV4:async()=>false},"@/components/v4/utilities":{},
    "@/components/v3/m/utilities/electricity-fields":{ElectricityFields:noop},"@/i18n/lanes/brand-v3-electricity-again":{againCopy:()=>({})},"@/server/utility-correction":{openElectricity:async()=>null,typedElectricity:async()=>null,electricityReview:async()=>null},"@/server/utility-taken-days":{takenDays:async()=>null},"@/i18n/lanes/brand-v3-bill-days":{billDaysCopy:()=>({})},"@/lib/bill-period":billPeriod,
    "@/components/v3/m/utilities/reading-refusal":{ReadingRefusal:noop,readingRefusal:()=>false},
-   "@/i18n/lanes/brand-v3-reading":{readingCopy:()=>({})},"@/server/utility-last-reading":{readingView:async()=>null},
+   "@/i18n/lanes/brand-v3-reading":{readingCopy:()=>({})},"@/i18n/lanes/brand-v3-room-rate":{roomRateCopy:()=>({})},"@/server/utility-last-reading":{readingView:async()=>null},
    "@/server/utility-posting":{listUtilityBoard:async()=>({spaces:[],runs:status==="approved"?[{...detail.run,property_name:"Synthetic board"}]:[],page:1,runPage:1,hasMore:false,runHasMore:false}),utilityRunDetail:async()=>detail,registeredElectricityGoesTo:async()=>goesTo},
   });
   const jsx=await (mod.default as (p:unknown)=>Promise<React.ReactElement>)({searchParams:Promise.resolve({run:ORG,month:"2030-11",saved:"posted"})});

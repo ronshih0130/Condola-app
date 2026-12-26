@@ -32,7 +32,8 @@ import { actionRecordTaipowerBill } from "@/server/taipower-action";
 import { ElectricityFields, type FieldValues, type SplitKind } from "@/components/v3/m/utilities/electricity-fields";
 import { againCopy } from "@/i18n/lanes/brand-v3-electricity-again";
 import { ReadingOverlap, ReadingRefusal, readingRefusal } from "@/components/v3/m/utilities/reading-refusal";
-import { fill, readingCopy, readingMonth, roomPricesNote } from "@/i18n/lanes/brand-v3-reading";
+import { fill, readingCopy, readingMonth } from "@/i18n/lanes/brand-v3-reading";
+import { plainRate, roomRateCopy } from "@/i18n/lanes/brand-v3-room-rate";
 import { readingView } from "@/server/utility-last-reading";
 import { electricityReview, openElectricity, typedElectricity } from "@/server/utility-correction";
 import { takenDays } from "@/server/utility-taken-days";
@@ -157,8 +158,11 @@ export default async function UtilityPostingPage({
   const typedHere = !!params.error && (!v3 || (params.unit === selected?.id && (refusedDays ? !correctionDetail || params.error === "errors.utilityAgain" : params.month === formPeriod.start.slice(0, 7))));
   const reading = selected ? await readingView(session, { unitId: selected.id, spaceIds: formSpaces.map((space) => space.space_id), month: registration || (isDay(formPeriod.start) && isDay(formPeriod.end) && formPeriod.end >= formPeriod.start) ? periodKey(formPeriod) : month, error: params.error, reviewed: review?.inputs, ...(typedHere ? { typed: params.typed, rate: params.rate } : {}) }) : null;
   // 3.0: the empty field is named. 「請輸入金額」 names no field of this form. A row with one of its two figures first: that one is certain.
-  const refusedAmount = v3 && typedHere && params.error === "errors.amount", noRate = refusedAmount && params.rate !== undefined && !params.rate.trim();
+  const refusedAmount = v3 && typedHere && params.error === "errors.amount", kind: SplitKind = formSpaces.every((space) => space.method === "even") ? "even" : formSpaces.every((space) => space.space_id === selected?.id) ? "whole" : "rooms";
+  const noRate = refusedAmount && kind === "even" && params.rate !== undefined && !params.rate.trim();
   const typedRows = Object.entries(reading?.typed ?? {}), emptyRow = typedRows.find(([, row]) => !row.prev !== !row.curr) ?? typedRows.find(([, row]) => !row.prev && !row.curr);
+  // MGT-241: each room without a price is named too.
+  const unpriced = new Set(refusedAmount && kind !== "even" ? typedRows.flatMap(([id, row]) => (row.rate !== undefined && !plainRate(row.rate) ? [id] : [])) : []);
   const empty = refusedAmount && !noRate && emptyRow ? `${emptyRow[1].prev ? "curr" : "prev"}:${emptyRow[0]}` : null;
   // The parts that the refusal named, as they are now: a settlement that was sent again without the deduction no longer stands in the way.
   const held = v3 && params.held ? params.held.split(",") : null;
@@ -179,36 +183,34 @@ export default async function UtilityPostingPage({
   const registered = v3 ? correctionDetail : null;
   // As it is today: its cost can have been corrected or voided on 支出.
   const registeredBill = registered && registered.correctionBillMajor !== null ? toMinor(Number(registered.correctionBillMajor)) : null;
-  const kind: SplitKind = formSpaces.every((space) => space.method === "even") ? "even" : formSpaces.every((space) => space.space_id === selected?.id) ? "whole" : "rooms";
   const kindKey = kind === "whole" ? "Whole" as const : kind === "rooms" ? "Rooms" as const : "Even" as const;
   // 4.0: 確認登記電費 was refused, so the address has no figures: the form keeps those of the 試算, never the registered ones it was to replace.
   const reviewed = review && (!params.error || (v4 && params.bill === undefined && params.kwh === undefined && params.typed === undefined)) ? review : null;
   const typedFields: FieldValues = reviewed ? {
     bill: readingValue(reviewed.typed.billTotalMajor), total: readingValue(reviewed.typed.totalKwh),
-    ...Object.fromEntries(reviewed.typed.readings.flatMap((row) => [[`prev:${row.spaceId}`, readingValue(row.previousKwh)], [`curr:${row.spaceId}`, readingValue(row.currentKwh)]])),
+    ...Object.fromEntries(reviewed.typed.readings.flatMap((row) => [[`prev:${row.spaceId}`, readingValue(row.previousKwh)], [`curr:${row.spaceId}`, readingValue(row.currentKwh)], [`rate:${row.spaceId}`, plainRate(row.rateMajor ?? reviewed.typed.rateMajor)]])),
   } : {
     ...(typedHere && params.bill !== undefined && { bill: params.bill }), ...(typedHere && params.kwh !== undefined && { total: params.kwh }),
-    ...Object.fromEntries(Object.entries(reading?.typed ?? {}).flatMap(([id, row]) => [[`prev:${id}`, row.prev], [`curr:${id}`, row.curr]])),
+    ...Object.fromEntries(Object.entries(reading?.typed ?? {}).flatMap(([id, row]) => [[`prev:${id}`, row.prev], [`curr:${id}`, row.curr], ...(row.rate === undefined ? [] : [[`rate:${id}`, row.rate]])])),
   };
   const fields = formSpaces.map((space) => {
     const prior = registration?.lines.find((line) => (line.room_id ?? registration.run.unit_id) === space.space_id);
     const saved = correctionDetail?.correctionSpaces.find((item) => item.space_id === space.space_id);
     const last = reading?.last[space.space_id], before = kept?.readings.get(space.space_id);
-    return { space, last, kwh: String(saved?.kwh ?? prior?.usage ?? ""),
+    // MGT-241: the price it was registered with, or typed for this bill, and otherwise the room's own.
+    const own = selected?.spaces.find((item) => item.space_id === space.space_id)?.rate, rate = plainRate(registration ? saved?.rate ?? prior?.rateMajor : (kept?.priced ? before?.rateMajor : null) ?? own);
+    return { space, last, rate, unset: !plainRate(own), kwh: String(saved?.kwh ?? prior?.usage ?? ""),
       prev: readingValue(saved?.previousKwh ?? prior?.previousKwh ?? before?.previousKwh ?? (registration || last?.blank ? null : last?.kwh)), curr: readingValue(saved?.currentKwh ?? prior?.currentKwh ?? before?.currentKwh) };
   });
-  // MGT-239, 3.0: one price counts for every room of the registration, so rooms with other saved prices are named.
-  const pricesNote = (price?: number) => (v3 && selected ? roomPricesNote(session.locale, selected.spaces.filter((space) => formSpaces.some((row) => row.space_id === space.space_id)), price) : null);
-  const prices = pricesNote();
-  const rate = reading?.rate ?? (v4 && reviewed?.detail.rateMajor != null ? String(reviewed.detail.rateMajor) : null) ?? (registration ? String(registration.rateMajor) : kept?.rateMajor != null ? String(kept.rateMajor) : selected?.rate ?? "");
+  // 平均分攤 in 3.0, and every split outside it: the form has one price. MGT-241: in 3.0 each room that is read has its own, in its row.
+  const rate = reading?.rate ?? (v4 && reviewed ? String(reviewed.detail.rateMajor) : null) ?? (registration ? String(registration.rateMajor) : kept?.priced && fields[0] ? plainRate(kept.readings.get(fields[0].space.space_id)?.rateMajor) : selected?.rate ?? "");
   const head = selected ? <>
           <div className="row wrap" data-testid="utility-method" style={{ gap: 16, alignItems: "center", background: "#F6EEE6", borderRadius: 10, padding: "10px 14px" }}>
             <span>{t("i_split")}：<b>{methodLabel(t, formSpaces[0]?.method ?? null)}</b></span>
-            <span className="row" style={{ gap: 16, alignItems: "center" }}><span style={{ whiteSpace: "nowrap" }}>{t("i_rate")}：<b>NT$</b></span>
-              <input className="inp" name="rate" data-testid="utility-rate" aria-describedby={prices ? "utility-prices" : undefined} inputMode="decimal" defaultValue={rate} style={{ maxWidth: 120 }} /></span>
+            {v3 && kind !== "even" ? null : <span className="row" style={{ gap: 16, alignItems: "center" }}><span style={{ whiteSpace: "nowrap" }}>{t("i_rate")}：<b>NT$</b></span>
+              <input className="inp" name="rate" data-testid="utility-rate" inputMode="decimal" defaultValue={rate} style={{ maxWidth: 120 }} /></span>}
             <Link href={`/m/properties/${selected.propertyId}/edit`} style={{ marginLeft: "auto" }}>{t("i_utility_settings")}</Link>
           </div>
-          {prices ? <p id="utility-prices" className="alert warn" data-testid="utility-prices" style={{ marginTop: 12 }}>{prices}</p> : null}
           <h3 style={{ marginTop: 16 }}>{t("i_utility_section_bill")}</h3>
           {taipower && !correctionDetail ? taipower.payer ? (
             <p data-testid="taipower-answer">{tc.question} <b>{tc[taipower.payer]}</b></p>
@@ -216,7 +218,7 @@ export default async function UtilityPostingPage({
   </> : null;
   // The form's figures, answers and words, for 3.0 and 4.0 alike.
   const form: Omit<ComponentProps<typeof ElectricityFields>, "head"> | null = !v3 ? null : {
-    copy: ec, kind, support: <a href="mailto:service@condola.app">{rc.contact}</a>, again: again === "correct" || again === "second" ? again : null, refused: params.error === "errors.utilityAgain",
+    locale: session.locale, copy: ec, kind, support: <a href="mailto:service@condola.app">{rc.contact}</a>, again: again === "correct" || again === "second" ? again : null, refused: params.error === "errors.utilityAgain",
     days: correctionDetail ? null : { from: formPeriod.start, to: formPeriod.end, fromLabel: tc.from, toLabel: tc.to, help: bdc.help, wrong: wrongDays },
     labels: { bill: t("i_bill_total"), total: t("i_utility_total_kwh"), rooms: t("i_utility_section_rooms"), evenHelp: t("i_utility_even_help"), prev: t("i_utility_prev_kwh"), curr: t("i_utility_curr_kwh") },
     registered: registered && fill(registeredBill === null ? ec.registeredNoBill : ec.registered, { month: readingMonth(periodValue, session.locale), bill: money(registeredBill ?? 0, registered.run.currency),
@@ -224,9 +226,10 @@ export default async function UtilityPostingPage({
     sums: reading?.sums ? fill(ec[`later${kindKey}`], { month: readingMonth(reading.sums, session.locale) }) : null,
     one: typedHere && params.meters !== undefined ? params.meters !== "2" : review ? !review.typed.twoMeters : reading?.one === true,
     values: { bill: (registered ? registered.correctionBillMajor : (registration ?? kept)?.typed?.billMajor) ?? "", total: readingValue(registered ? registered.correctionTotalKwh : (registration ?? kept)?.typed?.totalKwh),
-      ...Object.fromEntries(fields.flatMap(({ space, prev, curr }) => [[`prev:${space.space_id}`, prev], [`curr:${space.space_id}`, curr]])) },
+      ...Object.fromEntries(fields.flatMap(({ space, prev, curr, rate }) => [[`prev:${space.space_id}`, prev], [`curr:${space.space_id}`, curr], [`rate:${space.space_id}`, rate]])) },
     typed: typedFields, empty, asks: { prev: rc.emptyPrev, curr: rc.emptyCurr },
-    spaces: fields.map(({ space, last, kwh }) => ({ id: space.space_id, name: space.space_label, label: `${space.space_label} · ${space.tenant || t("i_vacant")} · ${methodLabel(t, space.method)}`, kwh,
+    spaces: fields.map(({ space, last, kwh, unset }) => ({ id: space.space_id, name: space.space_label, label: `${space.space_label} · ${space.tenant || t("i_vacant")} · ${methodLabel(t, space.method)}`, kwh,
+      rate: { href: `/m/units/${space.space_id === selected?.id ? "whole" : "room"}/${space.space_id}`, unset, last: plainRate(reading?.lastRates?.[space.space_id]) || null, missing: unpriced.has(space.space_id) },
       last: last ? { kwh: last.kwh, sums: last.sums === true, source: fill(rc.source, { month: readingMonth(last.month, session.locale), kwh: String(last.kwh) }),
         filled: correctionDetail || last.blank ? null : last.sameTenant ? rc.filled : rc.filledOther, differs: rc.differs } : null })),
   };
@@ -243,9 +246,8 @@ export default async function UtilityPostingPage({
         {overlaps ? <ReadingOverlap locale={session.locale} label={line.space_label} months={overlaps} /> : null}
       </Fragment>;
     })}
-    {prices ? <p className="alert warn" data-testid="utility-prices-confirm"><span>{pricesNote(unconfirmed.rateMajor)}<a href="mailto:service@condola.app">{rc.pricesContact}</a>{rc.pricesEnd}</span></p> : null}
   </> : null;
-  const said = noRate || empty || unanswered || wrongDays || billSentence || (v3 && (readingRefusal(params.error) || (registered && params.error === "errors.utilityAgain"))) ? undefined : params.error;
+  const said = noRate || empty || unpriced.size > 0 || unanswered || wrongDays || billSentence || (v3 && (readingRefusal(params.error) || (registered && params.error === "errors.utilityAgain"))) ? undefined : params.error;
   const refusal = v3 ? <ReadingRefusal locale={session.locale} error={params.error} billed={reading?.billed ?? null} order={reading?.order} unit={selected ?? null}
     deposits={deposits} opensSettlements={can(session, "pay.record")}
     rooms={formSpaces.filter((space) => space.space_id !== selected?.id && reading?.order?.spaces.includes(space.space_id)).map((space) => space.space_label)} /> : null;
@@ -270,7 +272,7 @@ export default async function UtilityPostingPage({
       answer={[params.run, params.review, params.saved, params.error].join(" ")}
       notices={!billSentence && !said && (refusedRoom || !readingRefusal(params.error)) ? null : <>{billSentence ? <div className="alert bad" role="alert" data-testid="taipower-bill-taken">{billSentence}</div> : null}<ErrorBanner t={t} error={said} />{refusedRoom ? null : refusal}</>}
       saved={savedText ?? (params.saved === "void" ? t("i_utility_voided") : null)} editing={params.open === "edit" || !!refusedRoom} voiding={!!unconfirmed && params.open === "void"} here={here}
-      form={editable && form ? { key: formKey!, action: actionPrepareUtility, method: methodLabel(t, formSpaces[0]?.method ?? null), prices, noRate, settings: `/m/properties/${editable.propertyId}/edit`,
+      form={editable && form ? { key: formKey!, action: actionPrepareUtility, method: methodLabel(t, formSpaces[0]?.method ?? null), noRate, settings: `/m/properties/${editable.propertyId}/edit`,
         hidden: { unitId: editable.id, ...(correctionDetail && { sourceRunId: correctionDetail.run.id, periodStart: formPeriod.start, periodEnd: formPeriod.end }) },
         // 「5」, not the 「5.0000」 that is saved: the same number.
         rate: /^\d+\.\d*$/.test(rate) ? rate.replace(/\.?0*$/, "") : rate,
@@ -278,6 +280,8 @@ export default async function UtilityPostingPage({
         fields: { ...form, labels: { ...form.labels, rooms: form.labels.rooms.replace(/^\d\s+/, "") }, spaces: form.spaces.map((space, index) => ({ ...space, label: fields[index].space.tenant || t("i_vacant") })), refusal: refusedRoom ? { id: refusedRoom, says: several ? refusal : <div className="b4-power-own">{refusal}</div> } : null } } : null}
       result={detail ? { detail, review, status: statusLabel, effect, correct: await correct(), typed: typedBill, record: actionRecordTaipowerBill, discard: actionVoidUtility, checks, sent: review?.id ?? detail.review, month: (detail.run.period_start || monthValue).slice(0, 7) } : null} />;
   }
+  // MGT-241-AC5: 公共用電 without a price. With a bill its cost is in 帳單差額.
+  const unpricedInBill = !!detail?.adjustments.publicUnpriced && detail.correctionBillMajor !== null;
   return (
     <>
       <PageHeader title={t("i_utility_title")} crumb={<Link href="/m/rent">{t("i_rentroll_title")}</Link>} />
@@ -420,15 +424,15 @@ export default async function UtilityPostingPage({
                   <td className="num">{money(Number(line.amount), detail.run.currency)}</td>
                 </tr>
               ))}
-              {detail.adjustments.publicAmountMinor !== 0 ? (
+              {detail.adjustments.publicAmountMinor !== 0 || detail.adjustments.publicUnpriced ? (
                 <tr data-testid="utility-public">
                   <td>{t("i_utility_owner_public")}<div className="small muted">{t("i_utility_public_help", { kwh: String(detail.adjustments.publicKwhMilli / 1000) })}</div></td>
-                  <td className="num">{money(detail.adjustments.publicAmountMinor, detail.run.currency)}</td>
+                  <td className="num">{detail.adjustments.publicUnpriced ? null : money(detail.adjustments.publicAmountMinor, detail.run.currency)}</td>
                 </tr>
               ) : null}
-              {detail.adjustments.billGapMinor !== 0 ? (
+              {detail.adjustments.billGapMinor !== 0 || unpricedInBill ? (
                 <tr data-testid="utility-gap">
-                  <td>{t("i_utility_gap")}</td>
+                  <td>{t("i_utility_gap")}{unpricedInBill ? <div className="small muted" data-testid="utility-gap-rates">{roomRateCopy(session.locale).gap}</div> : null}</td>
                   <td className="num">{money(detail.adjustments.billGapMinor, detail.run.currency)}</td>
                 </tr>
               ) : null}

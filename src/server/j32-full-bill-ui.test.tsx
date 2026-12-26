@@ -505,3 +505,10 @@ test("MGT-208-AC9: electricity whose days changed after it was registered: why i
     part("electricity", "pending_confirmation", null, { reasonCode: "electricity_changed" })])]);
   assert.match(strip(two), /電費（11\/1–11\/30）.*；電費（10\/1–10\/31）.*；電費資料已更改，待確認。/); assert.match(two, /前往電費登記/);
 });
+
+test("MGT-241-AC4: the price per kWh keeps its decimals beside the amount", () => {
+  for (const [unitPriceMinor, price] of [["550", "5.5"], ["600", "6"], ["512.5", "5.125"], ["512.34", "5.1234"], ["5", "0.05"], ["12345", "123.45"]]) {
+    const row = parseFullBillRow(raw(1, "測試公寓 2F", "測試租客", [part("electricity", "ready", 550, { periodStart: "2030-11-01", periodEnd: "2030-11-30", calculation: { kwh: 100, unitPriceMinor } })]));
+    assert.equal(breakdownLines(row, "zh-TW").lines[0].detail, `NT$550・100 度 × NT$${price}`);
+  }
+});

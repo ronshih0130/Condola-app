@@ -1591,6 +1591,7 @@ export async function propertyEditor(session: Session, id: string) {
       meter_serial: string | null;
       split_method: string | null;
       rate_minor: string | null;
+      rates: number[] | null;
       bill_minor: string | null;
       usage: string | null;
     }>(
@@ -1601,6 +1602,10 @@ export async function propertyEditor(session: Session, id: string) {
               m.serial_number AS meter_serial,
               m.split_method::text,
               m.rate_minor_per_unit::text AS rate_minor,
+              (SELECT jsonb_agg(DISTINCT coalesce(r.rate_per_kwh, u.rate_per_kwh, 0)::float8) FROM units u
+                 LEFT JOIN rooms r ON r.unit_id = u.id AND r.archived_at IS NULL AND u.rental_mode = 'by_room'
+                WHERE u.property_id = p.id AND u.org_id = p.org_id AND u.archived_at IS NULL AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL)
+                  AND coalesce(r.electricity_method, u.electricity_method) IN ('submeter', 'by_reading')) AS rates,
               b.total_amount_minor::text AS bill_minor,
               b.total_usage::text AS usage
          FROM properties p
