@@ -11,6 +11,7 @@ import { tx } from "./db";
 import { knownStates, knowsOnly } from "./fixtures/known-tables";
 import { USERS } from "./ids";
 import { readMgt172RoomRows } from "./mgt172-room-rows";
+import { readMgt175List } from "./mgt175-lists";
 import { propertyDetail } from "./queries";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -77,16 +78,20 @@ async function home(kinds: Kind[]) {
   }
   return { property, expected: [...expected].sort(([, a], [, b]) => Number(a.label.startsWith("9F")) - Number(b.label.startsWith("9F"))) };
 }
-/** The page's read, how many connections it opened, how many were open at once, and how many statements it sent. */
-async function read(as: Session, property: string, fail?: (sql: string) => boolean) {
-  const data = await brandProperty(as, property), detail = await propertyDetail(as, property, true); assert.ok(data.state === "ready" && detail);
+/** What `run` gives, how many connections it opened, how many were open at once, and how many statements it sent. */
+async function counted<T>(run: () => Promise<T>, fail?: (sql: string) => boolean) {
   const proto = Client.prototype as unknown as Record<"connect" | "end" | "query", (this: unknown, ...args: unknown[]) => unknown>;
   const { connect, end, query } = proto, count = { opened: 0, atOnce: 0, statements: 0 }; let open = 0;
   proto.connect = function (...args) { count.opened += 1; count.atOnce = Math.max(count.atOnce, open += 1); return connect.apply(this, args); };
   proto.end = function (...args) { open -= 1; return end.apply(this, args); };
   proto.query = function (...args) { count.statements += 1; if (fail?.(String(args[0]))) return Promise.reject(new Error("synthetic")); return query.apply(this, args); };
-  try { const rows = await readMgt172RoomRows(as, data, detail, true); assert.ok(rows); return { rows: rows.rows, ...count }; }
+  try { const result = await run(); return { result, ...count }; }
   finally { Object.assign(proto, { connect, end, query }); }
+}
+/** The property page's read. */
+async function read(as: Session, property: string, fail?: (sql: string) => boolean) {
+  const data = await brandProperty(as, property), detail = await propertyDetail(as, property, true); assert.ok(data.state === "ready" && detail);
+  const { result, ...count } = await counted(() => readMgt172RoomRows(as, data, detail, true), fail); assert.ok(result); return { rows: result.rows, ...count };
 }
 const says = (row: Awaited<ReturnType<typeof read>>["rows"][number]): Expected => ({ label: row.label, ...(row.personName ? { name: row.personName } : {}), ...(row.tenantHref ? { href: row.tenantHref } : {}),
   ...(row.invite ? { invite: row.invite.name } : {}), inviteAvailable: row.inviteAvailable === true, rent: row.rent?.amount ?? "none", lease: row.leaseId ?? null });
@@ -103,6 +108,12 @@ test("20 rooms ask for as many connections and statements as a home with one roo
   const few = await read(admin, (await home(FEW)).property), many = await read(admin, (await home(TWENTY)).property);
   assert.deepEqual([many.opened, many.statements], [few.opened, few.statements]);
   assert.ok(many.atOnce <= 3, `${many.atOnce} connections at once: let rooms, free rooms and drafts take one each`);
+});
+
+test("單位與房間 (3.0 and 4.0 draw the same read) asks for no more with 20 rooms more", async () => {
+  const list = async () => { const { result, ...count } = await counted(() => readMgt175List(admin, "units")); assert.ok(result.state === "ready"); return { rooms: result.rows.length, ...count }; };
+  await home(FEW); const few = await list(); await home(TWENTY); const many = await list();
+  assert.equal(many.rooms, few.rooms + TWENTY.length); assert.deepEqual([many.opened, many.atOnce, many.statements], [few.opened, few.atOnce, few.statements]);
 });
 
 test("會計 gets the rents, also of drafts, and no name, link or invitation", async () => {

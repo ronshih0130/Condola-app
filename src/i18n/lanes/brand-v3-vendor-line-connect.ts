@@ -9,6 +9,10 @@ const copy = {
     // The page after LINE, before anything is written.
     confirmTitle: "LINE 已確認，最後一步",
     confirmBody: "日後的派工和到場時間會傳到這個 LINE。同意後會為你建立廠商帳號，不必設定密碼。",
+    // The vendor has an account already: signed in to it, not signed in, signed in to another one.
+    confirmBodyOwn: "日後的派工和到場時間會傳到這個 LINE。",
+    signInTitle: "請先登入廠商帳號", signInBody: "此廠商已有帳號，請先登入，再連結 LINE。不登入也可以回到本案繼續處理。", back: "先回到本案",
+    otherTitle: "請改用廠商帳號登入", otherBody: "你目前登入的不是此廠商的帳號。請先登出，再用廠商帳號登入。",
     agree: "同意並開啟",
     done: "已連結 LINE，日後的派工會用 LINE 通知你。", settings: "通知設定",
     notFriend: "已連結 LINE，但尚未加入好友，因此收不到通知。", addFriend: "加入好友",
@@ -26,6 +30,9 @@ const copy = {
     offer: "{company} can use LINE to tell you about new work orders and confirmed visit times.", offerButton: "Get LINE messages",
     confirmTitle: "LINE confirmed. One last step",
     confirmBody: "New work orders and visit times will be sent to this LINE. When you agree, a vendor account is created for you. You don't need a password.",
+    confirmBodyOwn: "New work orders and visit times will be sent to this LINE.",
+    signInTitle: "Please sign in to your vendor account first", signInBody: "This vendor already has an account. Sign in, then connect LINE. You can also go back to this work order and carry on without signing in.", back: "Back to this work order",
+    otherTitle: "Please sign in with the vendor account", otherBody: "You're signed in with a different account. Sign out, then sign in with the vendor account.",
     agree: "Agree and turn on",
     done: "LINE is connected. We'll message you there about new work orders.", settings: "Notification settings",
     notFriend: "LINE is connected, but you haven't added Condola as a friend, so messages can't reach you.", addFriend: "Add friend",
