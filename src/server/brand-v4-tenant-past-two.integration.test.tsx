@@ -108,11 +108,18 @@ const past = (leaseId: string) => outcome(() => TenantHistoryPage({ params: Prom
 const list = () => outcome(() => TenantHistoryListPage({ searchParams: Promise.resolve({}) }));
 const talk = () => outcome(() => TenantMessagesPage({ searchParams: Promise.resolve({}) }));
 const home = () => outcome(() => TenantHomePage({}));
-/** A download by its address, as the browser asks for it. */
-async function download(work: () => Promise<Response>): Promise<{ status: number; pdf: boolean; size: number }> {
-  try { const answer = await work(), body = Buffer.from(await answer.arrayBuffer()); return { status: answer.status, pdf: body.includes("%PDF"), size: body.length }; }
-  catch (error) { if ((error as { digest?: string }).digest === "NEXT_HTTP_ERROR_FALLBACK;404") return { status: 404, pdf: false, size: 0 }; throw error; }
+/** A download by its address, as the browser asks for it. `to`: somebody without any tenant record left is sent away before the file is looked up. */
+async function download(work: () => Promise<Response>): Promise<{ status: number; pdf: boolean; to?: string }> {
+  try { const answer = await work(), body = Buffer.from(await answer.arrayBuffer()); return { status: answer.status, pdf: body.includes("%PDF") }; }
+  catch (error) {
+    const digest = String((error as { digest?: string }).digest), redirect = /^NEXT_REDIRECT;[a-z]+;([^;]+);(\d+);$/.exec(digest);
+    if (redirect) return { status: Number(redirect[2]), pdf: false, to: redirect[1] };
+    if (digest === "NEXT_HTTP_ERROR_FALLBACK;404") return { status: 404, pdf: false }; throw error;
+  }
 }
+/** An archived contact has no tenant page left and is sent to the sign-in; for the others the file isn't there. */
+const refused = (answer: { status: number; pdf: boolean; to?: string }, why: string) =>
+  assert.deepEqual(answer, why === "archived contact" ? { status: 307, pdf: false, to: "/login" } : { status: 404, pdf: false }, why);
 type Signed = { caseId: string; versionId: string };
 const onlineFile = (x: Signed) => download(() => signedOnline(new Request(`http://127.0.0.1/api/esign/${x.caseId}/${x.versionId}?final=1`), { params: Promise.resolve(x) }));
 const paperFile = (leaseId: string, fileId: string) => download(() => signedOnPaper(new Request(`http://127.0.0.1/api/paper-contract/${leaseId}/${fileId}`), { params: Promise.resolve({ leaseId, fileId }) }));
@@ -159,7 +166,7 @@ test("signed online: after the end each signer still has the version they signed
   for (const [why, who] of Object.entries(p.nobody)) {
     as(who); const page = await past(old);
     assert.ok(!page.includes("/api/esign/") && !page.includes(x.caseId) && !page.includes("下載已簽署的租約"), why);
-    const file = await onlineFile(x); assert.equal(file.pdf, false, why); assert.ok(file.status >= 400 && file.status < 500, `${why}: ${file.status}`);
+    refused(await onlineFile(x), why);
   }
   // 3.0's page stays as it is: this gap is closed in 4.0 only.
   await look(false); as(p.signers[0]); assert.ok(!(await past(old)).includes("/api/esign/"));
@@ -187,7 +194,7 @@ test("signed on paper: the same two people have the files after the end, the sam
   for (const who of p.signers) { as(who); assert.ok((await past(old)).includes(`/api/paper-contract/${old}/${file}`), who.name); assert.equal((await paperFile(old, file)).pdf, true); }
   for (const [why, who] of Object.entries(p.nobody)) {
     as(who); const page = await past(old); assert.ok(!page.includes("/api/paper-contract/") && !page.includes(file) && !page.includes("合成租約.pdf"), why);
-    const answer = await paperFile(old, file); assert.equal(answer.pdf, false, why); assert.ok(answer.status >= 400 && answer.status < 500, `${why}: ${answer.status}`);
+    refused(await paperFile(old, file), why);
   }
 });
 
@@ -211,7 +218,7 @@ test("the old conversation: to read only, also what the company wrote the day af
     for (const text of [EARLY, REPLY, LATE, AFTER]) assert.ok(page.includes(text), `${who.name}: ${text}`);
     assert.ok(!page.includes(THEIRS) && !page.includes(next.name) && !page.includes(other) && !page.includes(mate.name), "nothing of the next tenant, and a roommate's name is masked");
     assert.doesNotMatch(page, /<textarea|<form|name="threadId"/); assert.ok(!page.includes(thread), "the conversation's own address isn't given out");
-    assert.match(page, /此租約已結束，無法在此傳送訊息。/); assert.match(page, /href="tel:02-0000-1234"/); assert.match(page, /href="mailto:company@example\.invalid"/);
+    assert.match(page, /此租約已結束，無法在此傳送訊息。/); assert.match(page, /href="tel:0200001234"/); assert.match(page, /href="mailto:company@example\.invalid"/);
   }
   as(left); for (const [where, page] of Object.entries({ messages: await talk(), home: await home(), list: await list(), lease: await past(old) }))
     for (const text of [LATE, AFTER, THEIRS]) assert.ok(!page.includes(text), `taken off, ${where}: ${text}`);
