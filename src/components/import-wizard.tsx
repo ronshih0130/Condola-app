@@ -5,6 +5,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { claimFormSubmit, releaseFormSubmit } from "./submit-once";
 import { useLocale, useT } from "./locale";
 import { depositNote, firstMonthNote, noDepositNote, openingNote } from "@/i18n/lanes/import-notes";
+import { importDepositCopy } from "@/i18n/lanes/import-deposit-list";
+import { IMPORT_DEPOSITS_API, IMPORT_DEPOSITS_PATH } from "@/lib/import-deposit-list";
 import { importPageCopy } from "@/i18n/lanes/import-page";
 import { csvDocument, buildXlsx, readSpreadsheet, SpreadsheetError } from "@/lib/spreadsheet";
 import {
@@ -75,6 +77,20 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
   const [failed, setFailed] = useState(false);
   const [progress, setProgress] = useState("");
   const [done, setDone] = useState<ImportResult>(EMPTY);
+  const [offeredFor, setOfferedFor] = useState<ImportResult | null>(null);
+  useEffect(() => {
+    if (step !== 3) return;
+    setOfferedFor(null);
+    const controller = new AbortController();
+    void fetch(IMPORT_DEPOSITS_API, { cache: "no-store", signal: controller.signal })
+      .then(async response => response.ok && await response.json() === true)
+      .then(offered => { if (offered && !controller.signal.aborted) setOfferedFor(done); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [step, done]);
+  const depositLink = step === 3 && offeredFor === done
+    ? <Link className={look ? "b4-lk" : "btn txt"} href={IMPORT_DEPOSITS_PATH}>{importDepositCopy(locale).title}</Link>
+    : null;
   const [serverIssues, setServerIssues] = useState<ImportIssue[]>([]);
   const [serverErrors, setServerErrors] = useState<ImportIssue[]>([]);
   const [sameOwners, setSameOwners] = useState<SameOwners>(NO_ANSWERS);
@@ -338,7 +354,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
         rent: /^\d+$/.test(rent) ? `NT$${Number(rent).toLocaleString("en-US")}` : rent };
     });
     const created = Object.values(done.created).some((n) => n > 0), result = step === 3;
-    return <ImportV4 view={{
+    return <ImportV4 depositLink={depositLink} view={{
       step, fileName, rows: Math.max(0, table.length - 1), notice, missing: table.length ? missing.map((field) => fieldLabel(field, locale)) : [],
       encoding: { choice: encodingChoice, found: detected, choose: (choice) => {
         setEncodingChoice(choice);
@@ -639,6 +655,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
           <p>{brandV3 ? importPageCopy(locale).nextFee : t("im_next_fee")}</p>
           {serverErrors.length ? <p data-testid="import-server-errors">{t("im_err_n", { n: new Set(serverErrors.map((issue) => issue.line)).size })}</p> : null}
           <div className="row wrap" data-testid="import-result-actions" style={{ marginTop: 12 }}>
+            {depositLink}
             <Link className="btn" href="/m/properties" data-testid="import-go-props">
               {t("im_go_props")}
             </Link>

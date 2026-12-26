@@ -3,6 +3,7 @@ import {
   depositAmountAllowed, depositBlock, depositDateAllowed, parseDepositGroup,
   type DepositEntry, type DepositOutcome, type DepositResult, type DepositRow, type Keeper,
 } from "@/lib/import-deposit-list";
+import { billsRouteEnabledForOrg } from "./b169-bills";
 import { receiptsEnabled, receiptAction } from "./b011-receipts";
 import { custodianSettingsEnabled } from "./b135b-custodian";
 import { guardEffectiveSession, requireEffectivePerm } from "./b017-custom-role-governance";
@@ -47,7 +48,7 @@ export async function importDepositSwitches(s: Session, transaction = svc, brand
 }
 
 export async function admitImportDeposits(input: Session) {
-  if (input.kind !== "staff" || !roles.includes(input.role ?? "")) throw new FlowError("errors.forbidden");
+  if (input.kind !== "staff" || input.needsSandbox || !roles.includes(input.role ?? "")) throw new FlowError("errors.forbidden");
   const pay = await guardEffectiveSession(input, "pay.record");
   const s = await guardEffectiveSession(pay, "props.view");
   if (!can(s, "pay.record") || !can(s, "props.view")) throw new FlowError("errors.forbidden");
@@ -55,10 +56,14 @@ export async function admitImportDeposits(input: Session) {
 }
 
 export async function importDepositLinkOffered(session: Session) {
-  if (!await importDepositSwitches(session)) return false;
+  return await importDepositSwitches(session) && await hasImportDepositRows(session);
+}
+
+export async function importDepositBillPreviewOffered(input: Session) {
   try {
-    await admitImportDeposits(session);
-    return true;
+    const s = await guardEffectiveSession(input, "stmt.generate");
+    return s.kind === "staff" && !s.needsSandbox && can(s, "stmt.generate") && can(s, "pay.record") &&
+      await billsRouteEnabledForOrg(s.orgId);
   } catch {
     return false;
   }
@@ -72,13 +77,22 @@ const fromLease = `JOIN public.leases l ON l.org_id=o.id
   JOIN public.units u ON u.org_id=l.org_id AND u.id=l.unit_id
   LEFT JOIN public.rooms r ON r.org_id=l.org_id AND r.id=l.target_room_id
   CROSS JOIN LATERAL app.mgt224_first_bill_deposit(l.org_id,l.id) d`;
+const outstanding = `${active} AND d.agreed>0 AND d.paid<d.agreed`;
 const conflicts = `EXISTS (
     SELECT 1 FROM public.invoices i JOIN public.invoice_lines il ON il.org_id=i.org_id AND il.invoice_id=i.id
     WHERE i.org_id=l.org_id AND i.lease_id=l.id AND i.status<>'void' AND il.charge_type='deposit'
   ) AS "onBill",
   (l.previous_lease_id IS NOT NULL OR EXISTS (
-    SELECT 1 FROM public.leases prior WHERE prior.org_id=l.org_id AND prior.unit_id=l.unit_id
+    SELECT 1 FROM public.leases prior
+    JOIN public.lease_parties a ON a.org_id=prior.org_id AND a.lease_id=prior.id AND a.role IN ('primary','co_tenant')
+    JOIN public.contacts ca ON ca.org_id=a.org_id AND ca.id=a.contact_id
+    JOIN public.lease_parties b ON b.org_id=l.org_id AND b.lease_id=l.id AND b.role IN ('primary','co_tenant')
+    JOIN public.contacts cb ON cb.org_id=b.org_id AND cb.id=b.contact_id
+    WHERE prior.org_id=l.org_id AND prior.unit_id=l.unit_id
       AND prior.start_date<l.start_date AND prior.status<>'cancelled'
+      AND (ca.id=cb.id
+        OR nullif(lower(btrim(ca.phone_e164)),'')=lower(btrim(cb.phone_e164))
+        OR nullif(lower(btrim(ca.display_name)),'')=lower(btrim(cb.display_name)))
   )) AS earlier`;
 const org = `SELECT o.id, (statement_timestamp() AT TIME ZONE o.timezone)::date AS today
   FROM public.organizations o WHERE ${selectedOrg} AND ${importFlag}`;
@@ -93,22 +107,41 @@ async function setScope(client: Client, s: Session) {
   await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [s.orgId, s.environment]);
 }
 
+export async function hasImportDepositRows(input: Session, transaction = svc): Promise<boolean> {
+  try {
+    const s = await admitImportDeposits(input);
+    return await transaction(s.userId, async client => {
+      await setScope(client, s);
+      await requireEffectivePerm(client, s, "pay.record");
+      await requireEffectivePerm(client, s, "props.view");
+      const { rows } = await client.query<{ offered: boolean }>(`
+        WITH selected AS (${org})
+        SELECT EXISTS (SELECT 1 FROM selected o ${fromLease} WHERE ${outstanding}) AS offered`, pins(s).slice(0, 3));
+      return rows[0]?.offered === true;
+    });
+  } catch (error) {
+    if (!denied(error)) logServerError("import_deposit_list_offer", error);
+    return false;
+  }
+}
+
 type ListFact = Omit<DepositRow, "keeper" | "block"> & { custody: KeeperAnswer; onBill: boolean; earlier: boolean };
 export async function readImportDeposits(input: Session, transaction = svc): Promise<
-  { state: "ready"; today: string; rows: DepositRow[] } | { state: "unavailable" | "notAllowed" }
+  { state: "ready"; today: string; rows: DepositRow[]; canSetKeeper: boolean } | { state: "unavailable" | "notAllowed" }
 > {
   try {
     const s = await admitImportDeposits(input);
     return await transaction(s.userId, async client => {
       await setScope(client, s);
       await requireEffectivePerm(client, s, "pay.record");
+      await requireEffectivePerm(client, s, "props.view");
       const { rows } = await client.query<{ today: string; fact: ListFact | null }>(`
         WITH selected AS (${org}), candidates AS MATERIALIZED (
           SELECT l.id AS "leaseId", p.id AS "propertyId", concat_ws(' · ',p.name,u.label,r.label) AS place,
-            l.start_date::text AS start, btrim(l.currency) AS currency, d.agreed::text AS "amountMinor",
+            l.start_date::text AS start, btrim(l.currency) AS currency, d.agreed::text AS "amountMinor", d.paid::text AS "paidMinor",
             ${conflicts}
           FROM selected o ${fromLease}
-          WHERE ${active} AND d.agreed>0 AND d.paid=0
+          WHERE ${outstanding}
           ORDER BY place,l.id LIMIT $5
         )
         SELECT o.today::text AS today, CASE WHEN f."leaseId" IS NOT NULL THEN to_jsonb(f) ||
@@ -119,11 +152,12 @@ export async function readImportDeposits(input: Session, transaction = svc): Pro
           )) END AS fact
         FROM selected o LEFT JOIN candidates f ON true ORDER BY f.place,f."leaseId"`, [...pins(s), BILL_LEASE_LIMIT]);
       if (!rows.length) return { state: "notAllowed" };
-      return { state: "ready", today: rows[0].today, rows: rows.flatMap(({ fact }) => {
+      return { state: "ready", today: rows[0].today, canSetKeeper: s.role === "admin" && can(s, "settings.edit"), rows: rows.flatMap(({ fact }) => {
         if (!fact) return [];
         const { custody, onBill, earlier, ...row } = fact;
         const keeper = keeperOf(custody);
-        const block = depositBlock(keeper, onBill, earlier) ?? (depositAmountAllowed(row.amountMinor) ? null : "amountLimit");
+        const block = row.paidMinor !== "0" ? "partRecorded" :
+          depositBlock(keeper, onBill, earlier) ?? (depositAmountAllowed(row.amountMinor) ? null : "amountLimit");
         return [{ ...row, keeper, block }];
       }) };
     });
@@ -161,9 +195,10 @@ async function recordDeposit(s: Session, row: DepositEntry, transaction: typeof 
     }, { readOnly: true });
     if (!before) return "notAllowed";
     if (!depositDateAllowed(row.receivedOn, before.today)) return "invalidDate";
-    if (!depositAmountAllowed(before.amount)) return before.amount === row.amountMinor ? "unavailable" : "changed";
+    if (!depositAmountAllowed(before.amount)) return "unavailable";
 
     let refused: DepositOutcome | undefined;
+    let limitReason: DepositOutcome | undefined;
     const result = await receiptAction(s, async () => ({
       action: "record",
       form: { leaseId: row.leaseId, requestId: row.requestId, receivedOn: row.receivedOn, amountMinor: before.amount, method: null },
@@ -171,7 +206,14 @@ async function recordDeposit(s: Session, row: DepositEntry, transaction: typeof 
       // The request gate checked the switches. The writer rechecks its switch under lock.
       enabled: async () => true,
       transaction: (user, write) => transaction(user, async client => {
-        const answer = await write(client);
+        let answer;
+        try {
+          answer = await write(client);
+          await requireEffectivePerm(client, s, "props.view");
+        } catch (error) {
+          if (denied(error)) refused = "notAllowed";
+          throw error;
+        }
         if (!answer || typeof answer !== "object" || !("status" in answer)) throw new Error("Missing receipt result");
         // Exact replay has already committed. New receipts still hold the writer's locks.
         if (answer.status === "saved" && (!("replayed" in answer) || answer.replayed !== true)) {
@@ -181,7 +223,7 @@ async function recordDeposit(s: Session, row: DepositEntry, transaction: typeof 
           else if (!depositDateAllowed(row.receivedOn, facts.today)) refused = "invalidDate";
           else if (!keeper) refused = "noKeeper";
           else if (facts.onBill) refused = "onBill";
-          else if (facts.earlier) refused = "notAllowed";
+          else if (facts.earlier) refused = "earlierLease";
           else if (facts.agreed !== row.amountMinor || before.amount !== facts.agreed ||
                    before.currency !== facts.currency || keeper !== row.keeper) refused = "changed";
           else if (facts.paid !== facts.agreed) refused = "alreadyRecorded";
@@ -189,24 +231,22 @@ async function recordDeposit(s: Session, row: DepositEntry, transaction: typeof 
         } else if (answer.status === "over_receipt" || answer.status === "limit") {
           // The agreed amount can fall while the writer is waiting for its lease lock.
           const facts = await writtenFacts(client, s, row.leaseId);
-          if (facts && facts.paid !== "0") refused = "alreadyRecorded";
-          else if (facts && facts.agreed !== row.amountMinor) refused = "changed";
+          if (facts && facts.paid !== "0") limitReason = "alreadyRecorded";
+          else if (facts && facts.agreed !== row.amountMinor) limitReason = "changed";
         }
         return answer;
       }, { isolation: "read committed", errorLog: "caller" }).catch(error => {
-        if (!(error instanceof RefuseReceipt) && !refused) {
-          if (denied(error)) refused = "notAllowed";
-          else logServerError("import_deposit_write", error);
-        }
-        throw error;
+        if (refused) throw error;
+        logServerError("import_deposit_write", error);
+        throw new Error("Unconfirmed receipt transaction");
       }),
     });
     if (refused) return refused;
     switch (result.status) {
       case "saved": return "saved";
-      case "conflict":
-      case "stale": return "changed";
-      case "over_receipt": return "alreadyRecorded";
+      case "conflict": return "alreadyRecorded";
+      case "over_receipt":
+      case "limit": return limitReason ?? "unavailable";
       case "custodian_missing": return "noKeeper";
       case "invalid": return "invalidDate";
       case "disabled":

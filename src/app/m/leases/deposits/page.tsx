@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { ImportDepositsV4, ImportDepositsFrame } from "@/components/v4/import-deposits";
 import { importDepositCopy } from "@/i18n/lanes/import-deposit-list";
 import { IMPORT_DEPOSITS_PATH } from "@/lib/import-deposit-list";
-import { importDepositSwitches, readImportDeposits } from "@/server/import-deposit-list";
+import { importDepositBillPreviewOffered, importDepositSwitches, readImportDeposits } from "@/server/import-deposit-list";
 import { withPageFlagGate } from "@/server/page-flag-gate";
 
 export const dynamic = "force-dynamic";
@@ -22,5 +22,6 @@ export default withPageFlagGate({
     </ImportDepositsFrame>;
   }
   return <ImportDepositsV4 key={session.orgId} orgId={session.orgId} locale={session.locale}
-    calendar={session.calendar} today={list.today} rows={list.rows} />;
+    calendar={session.calendar} today={list.today} rows={list.rows} canSetKeeper={list.canSetKeeper}
+    billPreview={await importDepositBillPreviewOffered(session)} />;
 });

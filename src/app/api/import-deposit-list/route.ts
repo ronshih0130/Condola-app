@@ -1,6 +1,6 @@
 import { FlowError } from "@/server/errors";
 import { withFlagGate } from "@/server/flag-gate";
-import { importDepositSwitches, saveImportDeposits } from "@/server/import-deposit-list";
+import { hasImportDepositRows, importDepositSwitches, saveImportDeposits } from "@/server/import-deposit-list";
 import { readCappedJson } from "@/server/read-capped-json";
 
 const headers = { "Cache-Control": "private, no-store", Vary: "Cookie" };
@@ -22,3 +22,9 @@ export const POST = withFlagGate({
     throw error;
   }
 });
+
+export const GET = withFlagGate({
+  flagKey: "import_deposit_list",
+  flag: session => importDepositSwitches(session),
+  tag: "import_deposit_list_offer",
+}, async (_request, session) => Response.json(await hasImportDepositRows(session), { headers }));

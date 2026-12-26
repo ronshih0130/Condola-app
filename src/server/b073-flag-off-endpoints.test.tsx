@@ -3711,7 +3711,7 @@ test("MGT-185a-AC5/AC10 bulk security deposit registry refuses OFF and failed lo
         "@/server/errors": { FlowError, logServerError: () => {} },
         "@/server/import-deposit-list": {
           importDepositSwitches: () => real.importDepositSwitches(session as never, transaction, async () => key !== "brand_v4" || off()),
-          readImportDeposits: absent, saveImportDeposits: absent,
+          readImportDeposits: absent, saveImportDeposits: absent, hasImportDepositRows: absent,
         },
         "@/components/v4/import-deposits": {},
         "@/i18n/lanes/import-deposit-list": {},
@@ -3719,7 +3719,12 @@ test("MGT-185a-AC5/AC10 bulk security deposit registry refuses OFF and failed lo
         "@/server/read-capped-json": { readCappedJson: absent },
       };
       const page = compile(read(importDepositGatePaths.page), mocks).default as ((props: unknown) => Promise<unknown>) & { [FLAG_GATE]: string };
-      const post = compile(read(importDepositGatePaths.route), mocks).POST as ((request: Request) => Promise<Response>) & { [FLAG_GATE]: string };
+      type ImportDepositHandler = ((request: Request) => Promise<Response>) & { [FLAG_GATE]: string };
+      const { POST: post, GET: get } = compile(read(importDepositGatePaths.route), mocks) as Record<string, ImportDepositHandler>;
+      assert.equal(get[FLAG_GATE], "import_deposit_list");
+      const offer = await get(new Request(URL + "/api/import-deposit-list"));
+      assert.equal(offer.status, 404);
+      assert.equal(offer.headers.get("cache-control"), "private, no-store");
       assert.equal(page[FLAG_GATE], "import_deposit_list");
       assert.equal(post[FLAG_GATE], "import_deposit_list");
       await assert.rejects(page(new Proxy({}, { get: absent })), /404/);

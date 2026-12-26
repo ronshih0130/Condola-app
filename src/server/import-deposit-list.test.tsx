@@ -3,22 +3,23 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
-import { ImportDepositResult, ImportDepositSummary, ImportDepositsV4 } from "@/components/v4/import-deposits";
+import { ImportDepositConfirmation, ImportDepositResult, ImportDepositSummary, ImportDepositsV4 } from "@/components/v4/import-deposits";
 import { importDepositCopy } from "@/i18n/lanes/import-deposit-list";
 import {
-  chosenDepositDate, depositBlock, depositDateAllowed, depositGroups, depositOutcomes, depositRequestId,
+  chosenDepositDate, depositAnswerUnknown, depositBlock, depositDateAllowed, depositGroups, depositOutcomes, depositRequestId,
   depositStorageKey, depositSummary, parseDepositGroup, readDepositIds, type DepositRow,
 } from "@/lib/import-deposit-list";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const today = "2028-03-01";
 const one: DepositRow = { leaseId: id(1), propertyId: id(10), place: "Home A · Unit 2 · Room B", tenant: "Tenant A",
-  start: "2028-02-29", amountMinor: "10000", currency: "TWD", keeper: "company", block: null };
+  start: "2028-02-29", amountMinor: "10000", paidMinor: "0", currency: "TWD", keeper: "company", block: null };
 const noKeeper: DepositRow = { ...one, leaseId: id(2), place: "Home B", keeper: null, block: "noKeeper" };
 const onBill: DepositRow = { ...one, leaseId: id(3), place: "Home C", block: "onBill" };
 const earlier: DepositRow = { ...one, leaseId: id(4), place: "Home D", block: "earlierLease" };
+const partial: DepositRow = { ...one, leaseId: id(5), place: "Home E", paidMinor: "2500", block: "partRecorded" };
 
-test("MGT-185a-AC5/AC10 dates use the company day and preserve an individual change", () => {
+test("MGT-240-AC2 dates use the company day and require an explicit choice", () => {
   for (const date of ["2028-03-02", "2027-02-29", "2028-01-32", "", "0000-01-01", "2028-3-1"]) {
     assert.equal(depositDateAllowed(date, today), false, date);
   }
@@ -27,8 +28,8 @@ test("MGT-185a-AC5/AC10 dates use the company day and preserve an individual cha
   assert.equal(chosenDepositDate(one.start, today, "start", ""), one.start);
   assert.equal(chosenDepositDate("2028-03-02", today, "start", ""), "");
   assert.equal(chosenDepositDate(one.start, today, "one", today), today);
-  assert.equal(chosenDepositDate(one.start, today, "one", today, "2027-12-01"), "2027-12-01");
-  assert.equal(chosenDepositDate(one.start, today, "start", today, ""), "");
+  assert.equal(chosenDepositDate(one.start, today, "one", ""), "");
+  assert.equal(chosenDepositDate("2028-03-02", today, "one", today), today);
 });
 
 test("MGT-185a-AC5/AC10 groups are bounded and the server input is strict", () => {
@@ -72,32 +73,55 @@ test("MGT-185a-AC5/AC10 totals stay separate per currency and block reasons are 
 test("MGT-185a-AC5/AC10 renders an empty selection and links for each blocked reason", () => {
   const nothing = () => assert.fail("navigated during render");
   const router = { back: nothing, forward: nothing, refresh: nothing, push: nothing, replace: nothing, prefetch: nothing, hmrRefresh: nothing };
-  const html = renderToStaticMarkup(<AppRouterContext.Provider value={router}>
-    <ImportDepositsV4 rows={[one, noKeeper, onBill, earlier]} orgId={id(9)} locale="zh-TW" calendar="gregorian" today={today} />
+  const render = (canSetKeeper: boolean) => renderToStaticMarkup(<AppRouterContext.Provider value={router}>
+    <ImportDepositsV4 rows={[one, noKeeper, onBill, earlier, partial]} orgId={id(9)} locale="zh-TW"
+      calendar="gregorian" today={today} canSetKeeper={canSetKeeper} />
   </AppRouterContext.Provider>);
+  const html = render(true);
   assert.equal(html.match(/<h1\b/g)?.length, 1);
-  assert.doesNotMatch(html, /checked=""|type="date"/);
-  assert.equal(html.match(/<input[^>]*type="checkbox"[^>]*disabled=""/g)?.length, 3);
-  assert.match(html, /type="submit" disabled="">登記 0 份押金/);
-  assert.match(html, new RegExp(`尚未設定押金保管方。.*href="/m/properties/${noKeeper.propertyId}/financial"`));
-  assert.match(html, new RegExp(`押金已列在帳單上.*href="/m/leases/${onBill.leaseId}\\?tab=deposit"`));
-  assert.match(html, new RegExp(`可能沿用前一份租約的押金.*href="/m/leases/${earlier.leaseId}\\?tab=deposit"`));
+  assert.doesNotMatch(html, /checked=""|type="date"|<dialog[^>]*\bopen/);
+  assert.equal(html.match(/<input[^>]*type="checkbox"[^>]*disabled=""/g)?.length, 8);
+  assert.match(html, /type="submit">記錄 0 份押金/);
+  assert.match(html, /<table\b/);
+  assert.match(html, /b4-import-deposits-phone/);
+  assert.match(html, new RegExp(`設定後才能記錄押金。.*href="/m/properties/${noKeeper.propertyId}/financial"[^>]*>前往設定<`));
+  assert.match(html, new RegExp(`押金已列入帳單.*href="/m/leases/${onBill.leaseId}\\?tab=deposit"`));
+  assert.match(html, new RegExp(`同一戶有較早的租約.*href="/m/leases/${earlier.leaseId}\\?tab=deposit"`));
+  assert.match(html, /已記錄 NT\$25，請到租約記錄其餘押金。/);
+  const staff = render(false);
+  assert.match(staff, /請管理員設定後再記錄押金。/);
+  assert.doesNotMatch(staff, /\/financial/);
 });
 
-test("MGT-185a-AC5/AC10 renders the summary, the save button and named results in both languages", () => {
+test("MGT-240-AC3 and AC6 the bar and confirmation show the right totals and keeper counts", () => {
   for (const locale of ["zh-TW", "en"] as const) {
     const c = importDepositCopy(locale);
-    const summary = renderToStaticMarkup(<ImportDepositSummary locale={locale}
-      picked={[one, { ...one, currency: "USD", keeper: "owner" }]} valid busy={false} />);
+    const picked = [one, { ...one, currency: "USD", keeper: "owner" as const }];
+    const summary = renderToStaticMarkup(<ImportDepositSummary locale={locale} picked={picked} valid busy={false} />);
     assert.match(summary, /TWD .*USD /);
     assert.ok(summary.includes(c.save(2)));
     assert.doesNotMatch(summary, /disabled/);
+    assert.ok(!summary.includes(c.keeperNote));
+    const confirmation = renderToStaticMarkup(<ImportDepositConfirmation locale={locale} picked={[one]} record={() => {}} />);
+    for (const word of [c.confirmTitle(1), c.confirmSummary("NT$100", 1, 0), c.keeperNote, c.confirm, c.cancel]) {
+      assert.ok(confirmation.includes(word), word);
+    }
+    assert.ok(!confirmation.includes(c.owner));
+  }
+});
+
+test("MGT-240 unknown results are distinct from named refusals", () => {
+  for (const locale of ["zh-TW", "en"] as const) {
+    const c = importDepositCopy(locale);
     const result = renderToStaticMarkup(<ImportDepositResult locale={locale}
-      results={[{ row: one, status: "saved" }, { row: onBill, status: "onBill" }, { row: earlier, status: "unknown" }]} />);
-    for (const word of [c.result(1), c.saved, c.reasons.onBill, c.reasons.unknown, c.interrupted, one.place, earlier.place]) {
+      results={[{ row: one, status: "saved" }, { row: onBill, status: "onBill" }, { row: earlier, status: "unavailable" }]} />);
+    for (const word of [c.resultPartial(1, 1), c.reasons.onBill, c.unknown, onBill.place, earlier.place]) {
       assert.ok(result.includes(word), word);
     }
-    for (const reason of depositOutcomes) if (reason !== "saved") assert.ok(c.reasons[reason]);
+    const lost = renderToStaticMarkup(<ImportDepositResult locale={locale} results={[{ row: one, status: "unknown" }]} />);
+    assert.ok(lost.includes(one.place));
+    assert.ok(!lost.includes(c.resultPartial(0, 1)));
+    assert.deepEqual(depositOutcomes.filter(depositAnswerUnknown), ["unavailable"]);
     assert.doesNotMatch(JSON.stringify(c), /您|房東|收款/);
   }
 });
@@ -120,6 +144,7 @@ test("MGT-110 writes the server amount, rolls back stale values and skips post-w
     { amount: "10000", keeper: null, replayed: false, status: "noKeeper" },
     { amount: "10000", keeper: "company", replayed: false, status: "saved" },
     { amount: "10000", keeper: null, replayed: true, status: "saved" },
+    { amount: "10000", keeper: "company", replayed: false, earlier: true, status: "earlierLease" },
   ] as const) {
     const events: string[] = [];
     const transaction: typeof import("./db").svc = async (_user, operation) => {
@@ -143,7 +168,7 @@ test("MGT-110 writes the server amount, rolls back stale values and skips post-w
           assert.match(sql, /app\.b135b_read_custodian/);
           events.push("check");
           return { rows: [{ today, currency: "TWD", eligible: true, agreed: scenario.amount, paid: scenario.amount,
-            earlier: false, onBill: false, custody: { status: "ok", resolved: scenario.keeper } }] };
+            earlier: "earlier" in scenario && scenario.earlier, onBill: false, custody: { status: "ok", resolved: scenario.keeper } }] };
         },
       } as unknown as import("pg").Client;
       try {
@@ -160,5 +185,28 @@ test("MGT-110 writes the server amount, rolls back stale values and skips post-w
     assert.deepEqual(events, [
       "read", "write", ...(scenario.replayed ? [] : ["check"]), scenario.status === "saved" ? "commit" : "rollback",
     ]);
+  }
+});
+
+test("MGT-240 gateway conflict is named and an unexplained limit or lost commit reply stays unknown", async () => {
+  const { saveImportDeposits } = await import("./import-deposit-list");
+  const session = { kind: "staff", role: "admin", orgId: id(5), liveOrgId: id(5), userId: id(6), sessionId: id(7),
+    environment: "live", locale: "en", calendar: "gregorian", leaseId: null, email: "", name: "Synthetic" } as const;
+  const group = [{ leaseId: one.leaseId, requestId: id(8), receivedOn: today, keeper: one.keeper, amountMinor: one.amountMinor }];
+  for (const [answer, expected] of [["conflict", "alreadyRecorded"], ["limit", "unavailable"], ["saved", "unavailable"]] as const) {
+    const transaction: typeof import("./db").svc = async (_user, operation, options) => {
+      const connection = {
+        async query(sql: string) {
+          if (sql.startsWith("SET LOCAL") || sql.startsWith("SELECT set_config")) return { rows: [] };
+          if (options?.readOnly) return { rows: [{ today, amount: one.amountMinor, currency: one.currency }] };
+          if (sql.includes("app.b011_receipt_write")) return { rows: [{ result: { status: answer, replayed: answer === "saved" } }] };
+          return { rows: [{ today, eligible: true, agreed: one.amountMinor, paid: "0", currency: one.currency }] };
+        },
+      } as unknown as import("pg").Client;
+      const result = await operation(connection);
+      if (!options?.readOnly && answer === "saved") throw new Error("Lost commit reply");
+      return result;
+    };
+    assert.deepEqual(await saveImportDeposits(session, async () => group, transaction), [{ leaseId: one.leaseId, status: expected }]);
   }
 });

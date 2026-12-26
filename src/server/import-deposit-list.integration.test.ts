@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import test, { mock } from "node:test";
 import nextHeaders from "next/headers";
 import { Client } from "pg";
-import { POST } from "@/app/api/import-deposit-list/route";
+import { GET, POST } from "@/app/api/import-deposit-list/route";
 import page from "@/app/m/leases/deposits/page";
 import { ENV_COOKIE, ORG_COOKIE, SESSION_COOKIE, cookieName } from "@/lib/cookie-names";
 import { depositGroups, type DepositEntry, type DepositRow, type Keeper } from "@/lib/import-deposit-list";
@@ -76,8 +76,8 @@ async function keeper(property: string, value: Keeper, company = ORG_ID) {
     VALUES($1,$2,$3,$4,$5)`, [company, property, value, company === ORG_ID ? USERS.admin : USERS.coastAdmin, randomUUID()]);
 }
 
-async function lease({ start = shift(-1), custody = "company", company = ORG_ID }: {
-  start?: string; custody?: Keeper | null; company?: string;
+async function lease({ start = shift(-1), custody = "company", company = ORG_ID, amount = AMOUNT }: {
+  start?: string; custody?: Keeper | null; company?: string; amount?: string;
 } = {}) {
   const insert = async (sql: string, args: unknown[]) => (await h.db.query<{ id: string }>(sql + " RETURNING id", args)).rows[0].id;
   const property = await insert(`INSERT INTO properties(org_id,name,country_code,currency,timezone,jurisdiction_id)
@@ -85,11 +85,11 @@ async function lease({ start = shift(-1), custody = "company", company = ORG_ID 
   const unit = await insert(`INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'A','whole_unit')`, [company, property]);
   const id = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,
     rent_amount_minor,deposit_amount_minor,due_day)
-    VALUES($1,$2,$3,$3,'active','imported',$4::date,$4::date+365,'TWD',1000000,$5,5)`, [company, property, unit, start, AMOUNT]);
+    VALUES($1,$2,$3,$3,'active','imported',$4::date,$4::date+365,'TWD',1000000,$5,5)`, [company, property, unit, start, amount]);
   const contact = await insert(`INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic tenant',true)`, [company]);
   await h.db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [company, id, contact]);
   if (custody) await keeper(property, custody, company);
-  return { id, property, unit, start };
+  return { id, property, unit, start, contact };
 }
 
 async function listed() {
@@ -157,6 +157,41 @@ const post = (rows: DepositEntry[], origin = ORIGIN) => new Request(ORIGIN + "/a
 });
 const notFound = (error: unknown) => String((error as { digest?: string })?.digest).endsWith(";404");
 
+test("MGT-240-AC7 the completion read only offers the link to admitted staff with rows", async () => {
+  const get = () => GET(new Request(ORIGIN + "/api/import-deposit-list"), {});
+  const offered = async (expected: boolean) => {
+    const response = await get();
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.equal(await response.json(), expected);
+  };
+  await offered(false);
+  const zero = await lease({ amount: "0" });
+  await offered(false);
+  assert.ok((await listed()).every(row => row.leaseId !== zero.id));
+  const home = await lease();
+  await offered(true);
+  actor = "maintenance";
+  try { await offered(false); } finally { actor = "admin"; }
+  await flags({ import_deposit_list: false });
+  try { assert.equal((await get()).status, 404); } finally { await flags({ import_deposit_list: true }); }
+  assert.deepEqual(await save([entry(await displayed(home.id))]), ["saved"]);
+  await offered(false);
+});
+
+test("MGT-240-AC1 partial security deposits are listed and cannot be recorded in bulk", async () => {
+  const home = await lease();
+  const request = entry(await displayed(home.id));
+  assert.equal((await receiptAction(admin, async () => ({
+    action: "record", form: { ...request, requestId: randomUUID(), amountMinor: "400000", method: null },
+  }))).status, "saved");
+  const row = await displayed(home.id);
+  assert.deepEqual([row.amountMinor, row.paidMinor, row.block], [AMOUNT, "400000", "partRecorded"]);
+  assert.deepEqual(await save([request]), ["alreadyRecorded"]);
+  assert.equal((await receipts(home.id)).length, 1);
+  assert.equal((await h.db.query("SELECT 1 FROM app.b011_requests WHERE org_id=$1 AND request_id=$2", [ORG_ID, request.requestId])).rowCount, 0);
+});
+
 test("MGT-185a-AC5/AC10 and MGT-110 record in full for past, current and future starts before the first bill", async () => {
   const homes = [await lease({ custody: "owner" }), await lease({ start: today }), await lease({ start: shift(1) })];
   assert.equal(await hold(homes[0].id), "pending");
@@ -213,12 +248,26 @@ test("MGT-110 replay after a lost response is saved once, and simultaneous staff
   assert.deepEqual(await save([request]), ["saved"]);
   assert.equal((await receipts(home.id)).length, 1);
   await h.db.query("UPDATE leases SET deposit_amount_minor=1200000 WHERE org_id=$1 AND id=$2", [ORG_ID, home.id]);
-  assert.deepEqual(await save([request]), ["changed"]);
+  assert.deepEqual(await save([request]), ["alreadyRecorded"]);
   assert.equal((await receipts(home.id)).length, 1);
   const other = await lease(), row = await displayed(other.id);
   const both = await Promise.all([save([entry(row)]), save([entry(row)], session("accountant"))]);
   assert.deepEqual(both.flat().sort(), ["alreadyRecorded", "saved"]);
   assert.equal((await receipts(other.id)).length, 1);
+});
+
+test("MGT-240-AC4 a lost commit reply leaves the request replayable", async () => {
+  const home = await lease();
+  const request = entry(await displayed(home.id));
+  const loseReply: typeof svc = async (user, operation, options) => {
+    const answer = await svc(user, operation, options);
+    if (!options?.readOnly) throw new Error("Synthetic lost commit reply");
+    return answer;
+  };
+  assert.deepEqual(await save([request], admin, loseReply), ["unavailable"]);
+  assert.equal((await receipts(home.id)).length, 1);
+  assert.deepEqual(await save([request]), ["saved"]);
+  assert.equal((await receipts(home.id)).length, 1);
 });
 
 test("MGT-185a-AC5 a deposit bill, prior lease and linked renewal are listed but refused", async () => {
@@ -233,16 +282,61 @@ test("MGT-185a-AC5 a deposit bill, prior lease and linked renewal are listed but
   const prior = (await h.db.query<{ id: string }>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,
     start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,'ended','imported',$4::date-60,$4::date-31,'TWD',1000000)
     RETURNING id`, [ORG_ID, home.property, home.unit, today])).rows[0].id;
+  await h.db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, prior, home.contact]);
   const carry = await displayed(home.id);
   assert.equal(carry.block, "earlierLease");
   const unsafe = entry(carry);
-  assert.deepEqual(await save([unsafe]), ["notAllowed"]);
+  assert.deepEqual(await save([unsafe]), ["earlierLease"]);
   await noWrite(unsafe);
   await h.db.query("UPDATE leases SET status='cancelled' WHERE org_id=$1 AND id=$2", [ORG_ID, prior]);
   await h.db.query("UPDATE leases SET previous_lease_id=$3 WHERE org_id=$1 AND id=$2", [ORG_ID, home.id, prior]);
   assert.equal((await displayed(home.id)).block, "earlierLease");
-  assert.deepEqual(await save([unsafe]), ["notAllowed"]);
+  assert.deepEqual(await save([unsafe]), ["earlierLease"]);
   await noWrite(unsafe);
+});
+
+test("MGT-240 independent rooms can save, including after a different tenant in the same room", async () => {
+  const home = await lease({ start: shift(-10) });
+  await h.db.query("UPDATE leases SET status='cancelled' WHERE id=$1", [home.id]);
+  await h.db.query("UPDATE units SET rental_mode='by_room' WHERE id=$1", [home.unit]);
+  const insert = async (sql: string, args: unknown[]) =>
+    (await h.db.query<{ id: string }>(sql + " RETURNING id", args)).rows[0].id;
+  const rooms = [];
+  for (const label of ["A", "B", "C", "D", "E", "F"]) {
+    rooms.push(await insert("INSERT INTO rooms(org_id,unit_id,label) VALUES($1,$2,$3)", [ORG_ID, home.unit, label]));
+  }
+  async function roomLease(room: string, offset: number, name: string, options: {
+    status?: "ended" | "active"; contact?: string; phone?: string; role?: "primary" | "co_tenant";
+  } = {}) {
+    const id = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor,due_day)
+      VALUES($1,$2,$3,$4,$5,'imported',$6::date,$6::date+365,'TWD',1000000,$7,5)`,
+    [ORG_ID, home.property, home.unit, room, options.status ?? "active", shift(offset), AMOUNT]);
+    const contact = options.contact ?? await insert("INSERT INTO contacts(org_id,display_name,phone_e164,is_tenant) VALUES($1,$2,$3,true)",
+      [ORG_ID, name, options.phone ?? null]);
+    await h.db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4)", [ORG_ID, id, contact, options.role ?? "primary"]);
+    return { id, contact };
+  }
+  await roomLease(rooms[0], -500, "Former tenant", { status: "ended" });
+  const a = await roomLease(rooms[0], -3, "Tenant A");
+  const b = await roomLease(rooms[1], -2, "Tenant B");
+  const c = await roomLease(rooms[2], -1, "Tenant C");
+  const rows = await Promise.all([a, b, c].map(item => displayed(item.id)));
+  assert.deepEqual(rows.map(row => row.block), [null, null, null]);
+  assert.deepEqual(await save(rows.map(row => entry(row))), ["saved", "saved", "saved"]);
+  for (const item of [a, b, c]) assert.equal((await receipts(item.id)).length, 1);
+
+  const moved = await roomLease(rooms[3], 0, "", { contact: a.contact });
+  const byName = await roomLease(rooms[4], 0, " tenant b ", { role: "co_tenant" });
+  const phone = "+886912345679";
+  await h.db.query("UPDATE contacts SET phone_e164=$2 WHERE id=$1", [c.contact, phone]);
+  const byPhone = await roomLease(rooms[5], 0, "Different name", { phone });
+  for (const item of [moved, byName, byPhone]) {
+    const row = await displayed(item.id);
+    assert.equal(row.block, "earlierLease");
+    const request = entry(row);
+    assert.deepEqual(await save([request]), ["earlierLease"]);
+    await noWrite(request);
+  }
 });
 
 test("MGT-185a-AC5 the first deposit bill can win between the list and save", async () => {
@@ -286,6 +380,9 @@ test("MGT-185a-AC5 custom staff need both permissions before page or action inpu
       assert.equal((await governCustomRole(admin, { operation: "assign", roleId: role.roleId, memberId, requestId: randomUUID() })).roleId, role.roleId);
       actor = "manager";
       await assert.rejects(page({}), notFound);
+      const offer = await GET(new Request(ORIGIN + "/api/import-deposit-list"), {});
+      assert.equal(offer.status, 200);
+      assert.equal(await offer.json(), false);
       const http = post([request]);
       assert.equal((await POST(http, {})).status, 404);
       assert.equal(http.bodyUsed, false);

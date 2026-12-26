@@ -602,6 +602,7 @@
   "src/app/api/tenant-intent/route.ts#POST": "leases.edit",
   "src/app/api/deposit-receipts/route.ts#GET": "pay.record",
   "src/app/api/deposit-receipts/route.ts#POST": "pay.record",
+  "src/app/api/import-deposit-list/route.ts#GET": "pay.record",
   "src/app/api/import-deposit-list/route.ts#POST": "pay.record",
   "src/app/signup/waiting/page.tsx#WaitingPage": null,
   "src/server/signup-v3.ts#previewSignupV3": null,

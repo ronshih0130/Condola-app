@@ -3,7 +3,7 @@ export const IMPORT_DEPOSITS_API = "/api/import-deposit-list";
 export const DEPOSIT_GROUP_SIZE = 5;
 
 export type Keeper = "company" | "owner";
-export type DepositBlock = "noKeeper" | "onBill" | "earlierLease" | "amountLimit";
+export type DepositBlock = "noKeeper" | "onBill" | "earlierLease" | "amountLimit" | "partRecorded";
 export type DepositRow = {
   leaseId: string;
   propertyId: string;
@@ -12,6 +12,7 @@ export type DepositRow = {
   start: string;
   currency: string;
   amountMinor: string;
+  paidMinor: string;
   keeper: Keeper | null;
   block: DepositBlock | null;
 };
@@ -23,10 +24,13 @@ export type DepositEntry = {
   keeper: Keeper;
 };
 export const depositOutcomes = [
-  "saved", "alreadyRecorded", "changed", "onBill", "noKeeper", "invalidDate", "notAllowed", "unavailable",
+  "saved", "alreadyRecorded", "changed", "onBill", "noKeeper", "earlierLease", "invalidDate", "notAllowed", "unavailable",
 ] as const;
 export type DepositOutcome = typeof depositOutcomes[number];
 export type DepositResult = { leaseId: string; status: DepositOutcome };
+
+export const depositAnswerUnknown = (status: DepositOutcome | "unknown" | "unsent") =>
+  status === "unknown" || status === "unavailable";
 
 export function depositDateAllowed(value: string, today: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000") || value > today) return false;
@@ -34,8 +38,7 @@ export function depositDateAllowed(value: string, today: string) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
-export function chosenDepositDate(start: string, today: string, mode: "" | "start" | "one", common: string, override?: string) {
-  if (override !== undefined) return override;
+export function chosenDepositDate(start: string, today: string, mode: "" | "start" | "one", common: string) {
   if (mode === "start") return depositDateAllowed(start, today) ? start : "";
   return mode === "one" ? common : "";
 }
