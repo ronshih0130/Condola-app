@@ -223,7 +223,8 @@ type ContactLogin = {
   is_tenant: boolean;
 };
 
-async function setPortalRole(client: Client, role: "authenticated" | "service_role") {
+/** Also for join-email, so that the reviewed role SQL stays in this file (line-source-guard.test.ts). */
+export async function setPortalRole(client: Pick<Client, "query">, role: "authenticated" | "service_role") {
   await client.query(role === "authenticated" ? `SET LOCAL ROLE authenticated` : `SET LOCAL ROLE service_role`);
 }
 

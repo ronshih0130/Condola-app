@@ -1,4 +1,5 @@
 import type { Client } from "pg";
+import { setPortalRole } from "./portal-invite";
 
 /**
  * PLT-77-AC4: this contact has not joined, and the Email on the record belongs to a login whose join here was cancelled.
@@ -19,7 +20,7 @@ export async function cancelledEmailOn(client: Pick<Client, "query">, orgId: str
       JOIN app.plt77_join_cancellations x ON x.org_id=c.org_id AND x.contact_id=c.id
       JOIN auth.users u ON u.id=x.user_id AND lower(u.email::text)=lower(btrim(c.email::text))
      WHERE c.org_id=$1 AND c.id=$2) AS taken`, [orgId, contactId])).rows[0].taken;
-  await client.query("SET LOCAL ROLE service_role");
+  await setPortalRole(client, "service_role");
   return taken;
 }
 
