@@ -178,7 +178,10 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
     };
   }, [step, table, rowNumbers, fileName, detailsEnabled, region, sameOwners, checks]);
 
+  // The file chosen last. One that is read more slowly than the next must not take its place, with the answers given for that one.
+  const reading = useRef(0);
   async function loadFile(file: File, choice: "auto" | "utf-8" | "big5") {
+    const turn = ++reading.current;
     setNotice("");
     setFailed(false);
     setPreviewFailed(false);
@@ -188,10 +191,12 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
     setServerErrors([]);
     setSameOwners(noAnswers(bills));
     const buffer = new Uint8Array(await file.arrayBuffer());
+    if (turn !== reading.current) return;
     setBytes(buffer);
     setFileName(file.name);
     try {
       const read = await readSpreadsheet(file.name, buffer, file.name.toLowerCase().endsWith(".xlsx") ? "auto" : choice, { reject1904: detailsEnabled });
+      if (turn !== reading.current) return;
       if (read.rows.length < 2) {
         setNotice(t("im_empty"));
         setTable([]);
@@ -218,6 +223,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
       setPreviewing(true);
       setStep(2);
     } catch (error) {
+      if (turn !== reading.current) return;
       const code = error instanceof SpreadsheetError ? error.code : "xlsx";
       setNotice(code === "epoch" ? t("im_xlsx_epoch") : code === "xls" ? t("im_xls_note") : code === "empty" ? t("im_empty") : t("im_xlsx_bad"));
       setTable([]);

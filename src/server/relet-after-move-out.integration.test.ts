@@ -249,10 +249,10 @@ test("import: a tenant who still lives there comes in with the real end date, an
   assert.equal((await read()).status, "active", "the nightly run doesn't end it");
   const c = await h.begin("admin");
   try {
-    const { rows } = (await h.call(c, "j32_full_bill_preview", [`${today.slice(0, 7)}-01`])) as unknown as { rows: { leaseId: string; periodStart: string; periodEnd: string }[] };
+    const { rows } = (await h.call(c, "j32_full_bill_preview", [`${today.slice(0, 7)}-01`])) as unknown as { rows: { leaseId: string; state: string; periodStart: string; periodEnd: string }[] };
     const [bill] = rows.filter(r => r.leaseId === lease.id);
     assert.ok(bill, "it is in the bill preview");
-    assert.deepEqual([bill.periodStart, bill.periodEnd], [`${today.slice(0, 7)}-01`, days(`${months(today.slice(0, 7), 1)}-01`, -1)], "the whole month");
+    assert.deepEqual([bill.state, bill.periodStart, bill.periodEnd], ["ready", `${today.slice(0, 7)}-01`, days(`${months(today.slice(0, 7), 1)}-01`, -1)], "the whole month");
   } finally { await h.close(c); }
   assert.deepEqual(await run([row()], ["2"]), { errors: [], leases: 0, units: 0 }, "the same file again makes nothing new");
 

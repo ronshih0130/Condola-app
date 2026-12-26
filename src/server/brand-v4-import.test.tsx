@@ -169,7 +169,33 @@ test("匯入：租約已到期的那幾列要先回答租客是否仍住在這�
     await expect(note.filter({ hasText: "沒有匯入，也沒有新增房間。" })).toHaveCount(1);
     const last = sent.at(-1)!;
     assert.deepEqual([last.mode, last.rows.length, last.sameOwners.stay?.length], ["commit", 2, 1]);
-    assert.ok(last.rows.some(row => String(row.line) === last.sameOwners.stay![0]));
+    assert.deepEqual([last.rows.map(row => row.line), last.sameOwners.stay], [[2, 3], ["3"]], "the answer goes with the row it was given for");
+  }
+});
+test("匯入：連續選了兩個檔案，先選的讀得比較慢也不會蓋掉後選的，也不會沿用它的回答", { timeout: 180000 }, async t => {
+  const past = (n: number) => line(n, { "租客姓名": `合成租客${n}`, "租客電話": `090000000${n}`, "起租日": "2020-01-01", "到期日": "2021-12-31", "押金": "0", "繳租日": "5" });
+  for (const look of ["", 'look="v4"']) {
+    const opened = await mounted(t, body => body.mode === "preview" ? { json: { issues: [] } } : saved(body.rows.length), look);
+    if (!opened) return;
+    const { page, expect } = opened, questions = page.getByTestId("import-stay-question");
+    await page.getByTestId("import-to-upload").click();
+    // The first file is read only when the test lets it.
+    await page.evaluate(() => {
+      const read = Blob.prototype.arrayBuffer; let first = true;
+      Blob.prototype.arrayBuffer = function (this: Blob) {
+        if (!first) return read.call(this);
+        first = false;
+        return new Promise(done => { (window as unknown as { go: () => void }).go = () => done(read.call(this)); });
+      };
+    });
+    await page.getByTestId("import-file").setInputFiles(csv([past(1)]));
+    await page.getByTestId("import-file").setInputFiles(csv([past(2)]));
+    await expect(questions).toContainText("合成租客2");
+    await questions.getByRole("button", { name: "仍住在這裡" }).click();
+    await expect(page.getByTestId("import-run")).toBeEnabled();
+    await page.evaluate(async () => { (window as unknown as { go: () => void }).go(); await new Promise(done => setTimeout(done, 300)); });
+    await expect(page.locator("body")).toContainText("合成物件2");
+    await expect(page.locator("body")).not.toContainText("合成物件1");
   }
 });
 test("匯入：沒有完整帳單的公司不會被問，已到期的租約和現在一樣不匯入", { timeout: 180000 }, async t => {
