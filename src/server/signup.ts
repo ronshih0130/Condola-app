@@ -23,7 +23,7 @@ import {
 } from "./partner-consent";
 import { signupConsentMetadata, signupRequestBody, type SignupConsentMetadata } from "./legal-versions";
 import { createSignupLink, deliverSignupMail, gateSignupMail, signupMailWaits } from "./signup-mail";
-import { closePasswordOn, settlePasswordOn, signupPasswordOpen, signupProof } from "./signup-proof";
+import { closeMovedOn, dropResets, settlePasswordOn, signupPasswordOpen, signupProof } from "./signup-proof";
 import { holdMail, mailLimited, mailReady, mailRecipientAllowed, releaseMail, spendHeldAddress, testMailWithheld, type MailHold } from "./mail";
 import { gotrueEndpoint, gotrueVerifyBody, parseGotrueUserId, parseSupabaseSignup, signupConfirmUrl, signupMailVia } from "./signup-gotrue";
 
@@ -231,14 +231,16 @@ export async function supabaseResend(email: string, requestOrigin: string, send:
   }
 }
 
-/** `settle`: the browser that confirms, with what it kept from the sign-up. The answer is the ticket for a new password, or null. */
+/** `settle`: the browser that confirms, with what it kept from the sign-up. The answer is the ticket for a new password, or null.
+ * Undefined: the account has another address by now, and nothing is written. */
 async function markConfirmed(userId: string, email: string, settle?: { proof?: string | null }) {
   return inTx(async (client) => {
     const ticket = settle ? await settlePasswordOn(client, userId, email, settle.proof) : null;
+    if (ticket === undefined) return undefined;
     const updated = await client.query(
       `UPDATE auth.users SET email_confirmed_at = now(), updated_at = now()
-        WHERE id = $1 AND email_confirmed_at IS NULL RETURNING ${HOLD_LIMIT}`,
-      [userId],
+        WHERE id = $1 AND email_confirmed_at IS NULL AND lower(email) = lower($2) RETURNING ${HOLD_LIMIT}`,
+      [userId, email],
     );
     if (updated.rowCount === 1) {
       await recordFunnel("email_confirmed", { userId, email }, client);
@@ -246,8 +248,8 @@ async function markConfirmed(userId: string, email: string, settle?: { proof?: s
       return ticket;
     }
     const prior = await client.query(
-      `SELECT 1 FROM funnel_events WHERE event_type = 'email_confirmed' AND user_id = $1 LIMIT 1`,
-      [userId],
+      `SELECT 1 FROM funnel_events WHERE event_type = 'email_confirmed' AND user_id = $1 AND lower(email) = lower($2) LIMIT 1`,
+      [userId, email],
     );
     if (!prior.rows[0]) await recordFunnel("email_confirmed", { userId, email }, client);
     return ticket;
@@ -569,17 +571,18 @@ async function changeEmail(input: ChangeSignupInput, holds: MailHold[]) {
   const held = url ? await holdSignupMail(next, appMail, holds) : undefined;
   if (held === "limit") return { ok: false as const, error: "mail_limit" as const };
   if (url && service) {
+    await dropResets(checked.id);
     const response = await fetch(`${url}/auth/v1/admin/users/${checked.id}`, {
       method: "PUT",
       headers: { apikey: service, Authorization: `Bearer ${service}`, "Content-Type": "application/json" },
       body: JSON.stringify({ email: next, email_confirm: false }),
-    });
+    }).catch(async (error: unknown) => { await dropResets(checked.id); throw error; });
     if (!response.ok) return { ok: false as const, error: "required" as const };
     // The confirmation of the address before may have come through meanwhile. It says nothing about the new one.
     const confirmed = await inTx(async (client) => {
       const moved = await findUser(client, next);
       if (moved?.id !== checked.id || !moved.email_confirmed_at) return false;
-      await closePasswordOn(client, checked.id);
+      await closeMovedOn(client, checked.id);
       await client.query("UPDATE profiles SET email = $2 WHERE id = $1", [checked.id, next]);
       return true;
     });
@@ -652,12 +655,14 @@ async function changeSignupEmailV3Core(input: ChangeSignupInput, holds: MailHold
       if(remote.id!==existing.id || remote.email_confirmed_at || ![current,next].includes(normalizeEmail(remote.email || "") || "")) return {ok:false as const,error:"required" as const};
       actual=normalizeEmail(remote.email || "")!;
       if(actual!==next) {
+        await dropResets(existing.id);
         try {
           const response=await fetch(`${url}/auth/v1/admin/users/${existing.id}`,{method:"PUT",headers:{apikey:service,Authorization:`Bearer ${service}`,"Content-Type":"application/json"},body:JSON.stringify({email:next,email_confirm:false})});
           // On an unknown outcome invalidate local links; no automatic mail retry.
           if(!response.ok) return {ok:false as const,error:"required" as const};
         } catch {
           await client.query("UPDATE signup_verifications SET used_at=now() WHERE user_id=$1 AND used_at IS NULL",[existing.id]);
+          await dropResets(existing.id);
           return {ok:true as const,email:current,devToken:null,mail:"failed" as const};
         }
       }
@@ -668,7 +673,7 @@ async function changeSignupEmailV3Core(input: ChangeSignupInput, holds: MailHold
     await client.query("UPDATE signup_verifications SET used_at=now() WHERE user_id=$1 AND used_at IS NULL",[existing.id]);
     // Provider confirmation can race the network request. Refuse local rotation if it won.
     const latest=await findUser(client,next);
-    if(latest?.id===existing.id && latest.email_confirmed_at) await closePasswordOn(client,existing.id);
+    if(latest?.id===existing.id && latest.email_confirmed_at) await closeMovedOn(client,existing.id);
     if(!latest || latest.id!==existing.id || latest.email_confirmed_at || latest.has_firm) return {ok:false as const,error:"required" as const};
     let hashedToken:string|null=null;
     if(appMail) {
@@ -761,6 +766,7 @@ export async function confirmSupabaseAccessToken(accessToken: string, meta: Requ
   const current = await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL AND ${HAS_PASSWORD}`, [body.id,email]);
   if (!current.rows[0]) return {ok:false as const,error:"expired" as const};
   const ticket = await markConfirmed(body.id, email, { proof });
+  if (ticket === undefined) return { ok: false as const, error: "expired" as const };
   if (ticket) return passwordFirst(ticket);
   return verifiedSignup(body.id, email, meta, current.rows[0].mark);
 }
@@ -784,6 +790,7 @@ export async function confirmSupabaseTokenHash(tokenHash: string, type: "signup"
   const current = await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL AND ${HAS_PASSWORD}`, [user.id,email]);
   if (!current.rows[0]) return {ok:false as const,error:"expired" as const};
   const ticket = await markConfirmed(user.id, email, { proof });
+  if (ticket === undefined) return { ok: false as const, error: "expired" as const };
   if (ticket) return passwordFirst(ticket);
   return verifiedSignup(user.id, email, meta, current.rows[0].mark);
 }

@@ -28,13 +28,12 @@ function proofFits(proof: string | null | undefined, userId: string, encrypted: 
   return given.length === kept.length && timingSafeEqual(given, kept);
 }
 
-/** Whoever confirmed the address, or set a new password from a mail to it, has settled the password (`u`: auth.users).
- * A reset counts once the address is confirmed. An account that already works in a company has settled it too: earlier, a
- * confirmation at the provider alone wasn't noted here. */
-const SETTLED = `(EXISTS (SELECT 1 FROM public.funnel_events f WHERE f.user_id = u.id AND f.event_type = 'email_confirmed')
-  OR (u.email_confirmed_at IS NOT NULL
-    AND (EXISTS (SELECT 1 FROM public.audit_log a WHERE a.actor_user_id = u.id AND a.event_type = 'password_reset')
-      OR EXISTS (SELECT 1 FROM public.org_members m WHERE m.user_id = u.id AND m.status = 'active'))))`;
+/** Whoever confirmed the address the account has now, or set a new password from a mail to it, has settled the password
+ * (`u`: auth.users). An account that already works in a company has settled it too: earlier, a confirmation at the provider
+ * alone wasn't noted here. */
+const CONFIRMED = `SELECT 1 FROM public.funnel_events f WHERE f.user_id = u.id AND f.event_type = 'email_confirmed' AND lower(f.email) = lower(u.email)`;
+const SETTLED = `(EXISTS (${CONFIRMED})
+  OR (u.email_confirmed_at IS NOT NULL AND EXISTS (SELECT 1 FROM public.org_members m WHERE m.user_id = u.id AND m.status = 'active')))`;
 const SIGNED_UP = `EXISTS (SELECT 1 FROM public.funnel_events f WHERE f.user_id = u.id AND f.event_type = 'signup_started')`;
 /** An account that nobody has used here: no company, home, work, second factor or session. */
 const UNUSED = `NOT (EXISTS (SELECT 1 FROM public.org_members m WHERE m.user_id = u.id)
@@ -68,6 +67,24 @@ export async function signupPasswordOpenOn(client: Db, userId: string): Promise<
   return Boolean((await client.query<{ open: boolean }>(OPEN, [userId])).rows[0]?.open);
 }
 
+/** The mail of a reset went to `email`, and its link has set the password. For a sign-up that is as good as the confirmation. */
+export async function resetSettlesOn(client: Db, userId: string, email: string) {
+  await client.query(`INSERT INTO public.funnel_events (event_type, user_id, email, detail)
+    SELECT 'email_confirmed', u.id, $2, '{"via":"reset"}'::jsonb FROM auth.users u WHERE u.id = $1 AND ${SIGNED_UP} AND NOT ${SETTLED}`, [userId, email]);
+}
+
+/** A change of address asks first: links of a reset went to the address before. */
+export async function dropResets(userId: string) {
+  await query("UPDATE public.auth_password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL", [userId]);
+}
+
+/** The provider says that the new address is confirmed. Unless its own confirmation came through here, that was about the
+ * address before. */
+export async function closeMovedOn(client: Db, userId: string) {
+  const own = (await client.query(`SELECT 1 FROM auth.users u WHERE u.id = $1 AND EXISTS (${CONFIRMED} AND f.detail->>'via' IS NULL)`, [userId])).rows[0];
+  if (!own) await closePasswordOn(client, userId);
+}
+
 /** The stored password is gone, with every session, waiting step, second factor and open link of the account. */
 export async function closePasswordOn(client: Db, userId: string) {
   await client.query(`UPDATE auth.users SET encrypted_password = crypt($2, gen_salt('bf')), updated_at = now() WHERE id = $1 RETURNING ${HOLD_LIMIT}`,
@@ -80,14 +97,15 @@ export async function closePasswordOn(client: Db, userId: string) {
 }
 
 /**
- * Inside the confirmation of `email`, before it is written down. Null: the password stays. Otherwise it is closed, and the
- * ticket lets this browser set a new one.
+ * Inside the confirmation of `email`, before it is written down. Null: the password stays. Undefined: the account has another
+ * address by now. Otherwise the password is closed, and the ticket lets this browser set a new one.
  */
-export async function settlePasswordOn(client: Db, userId: string, email: string, proof: string | null | undefined): Promise<string | null> {
+export async function settlePasswordOn(client: Db, userId: string, email: string, proof: string | null | undefined): Promise<string | null | undefined> {
   const person = (await client.query<{ encrypted: string | null; open: boolean }>(
     `SELECT ${HOLD_LIMIT}, u.encrypted_password AS encrypted, ${ASKS} AS open
        FROM auth.users u WHERE u.id = $1::uuid AND lower(u.email) = lower($2) FOR NO KEY UPDATE OF u`, [userId, email])).rows[0];
-  if (!person?.open || proofFits(proof, userId, person.encrypted)) return null;
+  if (!person) return undefined;
+  if (!person.open || proofFits(proof, userId, person.encrypted)) return null;
   await closePasswordOn(client, userId);
   const ticket = randomBytes(32).toString("base64url");
   await client.query("INSERT INTO public.auth_password_resets (user_id, token_hash, expires_at) VALUES ($1, $2, now() + make_interval(mins => $3))",

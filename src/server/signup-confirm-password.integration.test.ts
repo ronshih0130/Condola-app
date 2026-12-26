@@ -170,19 +170,20 @@ test("MGT-159: a confirmation without the sign-up's browser ends what the accoun
   assert.deepEqual(await resetPassword(link, NEXT, NEXT), { ok: false, error: "expired" });
 });
 
-test("MGT-159: a password from a reset mail stays when the provider has confirmed the address with it", async t => {
+test("MGT-159: a reset before the address is confirmed leaves the confirmation as the step that sets the password", async t => {
   const email = address();
   const begun = await startSignup({ email, password: BEGUN, confirm: BEGUN, partnerCode: "", origin, meta, consent: true, v3: true });
   assert.ok(begun.ok && "devToken" in begun && begun.devToken);
   assert.ok((await resetPassword((await requestPasswordReset(email)).token!, OWN, OWN)).ok);
   const id = await idOf(email);
   await query("UPDATE auth.users SET email_confirmed_at = now() WHERE id = $1", [id]);
-  assert.equal(await answer(email, OWN), "signed in");
+  assert.equal(await answer(email, OWN), "unconfirmed");
   provider();
   t.mock.method(globalThis, "fetch", async () => Response.json({ user: { id, email } }));
   const confirmed = await confirmSupabaseTokenHash(randomUUID(), "signup", meta);
   local();
-  assert.ok(confirmed.ok && confirmed.token);
+  assert.ok("ticket" in confirmed);
+  assert.ok((await setSignupPassword({ ticket: confirmed.ticket as string, password: OWN, confirm: OWN }, meta)).ok);
   assert.deepEqual([await answer(email, BEGUN), await answer(email, OWN)], ["invalid", "signed in"]);
 });
 
@@ -280,6 +281,52 @@ for (const v3 of [false, true]) {
     assert.equal(await answer(last, OWN), "signed in");
   });
 }
+
+for (const v3 of [false, true]) for (const kind of ["reset of the address before", "own confirmation of the new address", "lost answer"] as const) {
+  test(`MGT-159 ${v3 ? "3.0" : "2.0"}: a change of the address that meets a confirmation, with the ${kind}`, async t => {
+    await query("INSERT INTO platform_settings(key, value) VALUES ('brand_v3_signup', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [JSON.stringify({ enabled: v3 })]);
+    const first = address(), last = address();
+    const begun = await startSignup({ email: first, password: BEGUN, confirm: BEGUN, partnerCode: "", origin, meta, consent: true, ...(v3 ? { v3: true } : {}) });
+    assert.ok(begun.ok);
+    const id = await idOf(first), link = (await requestPasswordReset(first)).token!;
+    provider();
+    process.env.CONDOLA_ENV = "production"; // Production has no address list. The provider is mocked.
+    process.env.SIGNUP_MAIL_VIA = "supabase";
+    process.env.SUPABASE_SERVICE_ROLE_KEY = randomUUID();
+    t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => {
+      if (init?.method !== "PUT") return Response.json({ id, email: first });
+      if (JSON.parse(String(init.body)).password) return new Response("", { status: 503 }); // Then the row here is written.
+      await query("UPDATE auth.users SET email = $2, email_confirmed_at = now() WHERE id = $1", [id, last]);
+      if (kind === "own confirmation of the new address") {
+        await query("INSERT INTO funnel_events(event_type, user_id, email) VALUES ('email_confirmed', $1, $2)", [id, last]);
+        await query("UPDATE auth.users SET encrypted_password = crypt($2, gen_salt('bf')) WHERE id = $1", [id, OWN]);
+        return Response.json({ id, email: last });
+      }
+      assert.equal((await resetPassword(link, NEXT, NEXT)).ok, false);
+      if (kind === "lost answer") throw new Error("connection lost");
+      return Response.json({ id, email: last });
+    });
+    await changeSignupEmail({ currentEmail: first, nextEmail: last, password: BEGUN, origin }).catch(() => null);
+    local(); delete process.env.SIGNUP_MAIL_VIA; delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    assert.equal((await resetPassword(link, NEXT, NEXT)).ok, false);
+    assert.deepEqual([await answer(last, BEGUN), await answer(last, NEXT)], [kind === "lost answer" ? "unconfirmed" : "invalid", "invalid"]);
+    if (kind === "own confirmation of the new address") return assert.equal(await answer(last, OWN), "signed in");
+    assert.ok((await resetPassword((await requestPasswordReset(last)).token!, OWN, OWN)).ok);
+    assert.equal(await answer(last, OWN), "signed in");
+  });
+}
+
+test("MGT-159: the confirmation of an address the account no longer has does not count for the new one", async () => {
+  const first = address(), last = address();
+  const begun = await startSignup({ email: first, password: BEGUN, confirm: BEGUN, partnerCode: "", origin, meta, consent: true, v3: true });
+  assert.ok(begun.ok && "proof" in begun);
+  const id = await idOf(first);
+  await query("UPDATE auth.users SET email_confirmed_at = now() WHERE id = $1", [id]);
+  await query("INSERT INTO funnel_events(event_type, user_id, email) VALUES ('email_confirmed', $1, $2)", [id, first]);
+  assert.equal(await answer(first, BEGUN), "signed in");
+  await query("UPDATE auth.users SET email = $2 WHERE id = $1", [id, last]);
+  assert.equal(await answer(last, BEGUN), "unconfirmed");
+});
 
 test("MGT-159: a second sign-up sends the mail again within the limit, and its answer is that of a new address", async t => {
   const known = address(), fresh = address();

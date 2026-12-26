@@ -21,7 +21,7 @@ import { errorLogFields, FlowError, mapDbError } from "./errors";
 import { LOCKOUT_LIMIT, lockActive, nextFailure } from "./lockout";
 import { passwordAcceptable } from "./password";
 import { answerInTime, connectionLost, dropSetUpsOn, dropStepsOn, endSessionsOn, HAS_PASSWORD, HOLD_LIMIT, lockPersonOn, MAY_RESET, PERSON_MARK, SIGN_IN_LOCK_WAIT, SignInAgain, tryAgain } from "./person-lock";
-import { signupPasswordOpen, signupPasswordOpenOn } from "./signup-proof";
+import { resetSettlesOn, signupPasswordOpen, signupPasswordOpenOn } from "./signup-proof";
 import { authEmailTaken } from "./portal-login";
 import { portalTenantPartyAllowedOn, roomInviteTargetSql, roomInviteTargetAllowedOn } from "./portal-tenant-gate";
 import {
@@ -969,6 +969,7 @@ export async function resetPassword(token: string, password: string, confirm: st
   await setUserPassword(reset.user_id, password);
   const proved = provesBefore === undefined ? reset.proves : provesBefore;
   if (proved) {
+    await withClient((client) => resetSettlesOn(client, reset.user_id, proved));
     try { await withClient((client) => markEmailProvedOn(client, reset.user_id, proved)); }
     catch (error) { console.error("proved address", error instanceof Error ? error.name : "failed"); }
   }
