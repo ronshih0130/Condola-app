@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { Client } from "pg";
+import { brandV2Enabled } from "../brand-v2";
+import { MAY_RESET } from "../person-lock";
 import { lockTicketThenJobs, vendorLinkEnabledOn } from "../vendor-repair";
 import { COST_CHECKED_SQL } from "../vendor-repair-rules";
 import { vendorLinkCapability, vendorLinkSafeView } from "../vendor-link-rules";
@@ -65,4 +67,20 @@ export async function vendorViewOn(c: Client, job: VendorScope) {
   [job.job_id, job.org_id])).rows[0];
  if (!row) rejectLine(404, "not_found");
  return { ...vendorLinkSafeView(row), currency: row.currency, reported: row.reported, company: row.company as string, checked: row.checked as boolean, capability: job.capability, ...(row.unsent ? { unsentPhotos: row.unsent as number } : {}) };
+}
+/** The account the vendor of this job already has and can sign in to without LINE. LINE is only connected to it by whoever is signed in to
+ * it in this browser. Null: no account yet; this LINE is connected to it now; or the account has no such sign-in (LINE made it, or it has
+ * neither a password nor an address that may set one).
+ * `taken`: another LINE is connected to the account now.
+ * `hold`: read under the company's vendor-account lock, so the answer stays the same until this transaction ends. */
+export async function vendorOwnAccountOn(c: Client, f: LineFlow, hold: boolean): Promise<{ id: string; taken: boolean } | null> {
+ if (hold) await c.query("SELECT app.b101_lock($1,$2)", [f.org_id, brandV2Enabled()]);
+ return (await c.query<{ id: string; taken: boolean }>(`WITH own AS (SELECT u.id, x.id AS contact FROM app.b035_vendor_flows v JOIN contacts x ON x.org_id=$2 AND x.id=v.b101_contact_id
+   LEFT JOIN app.b026_vendor_accounts a ON a.org_id=x.org_id AND a.contact_id=x.id JOIN auth.users u ON u.id=coalesce(a.user_id,x.user_id)
+   WHERE v.flow_id=$1 AND u.email NOT LIKE '%@line.invalid' AND ${MAY_RESET}),
+  known AS (SELECT i.id, i.line_channel_id=$3 AND i.provider_user_hash=$4 AS this, l.org_id, l.contact_id FROM own JOIN app.b033_line_identities i ON i.user_id=own.id
+   LEFT JOIN line_account_links l ON l.login_identity_id=i.id AND l.status='linked' AND l.unlinked_at IS NULL)
+  SELECT own.id, EXISTS (SELECT 1 FROM known k WHERE NOT k.this AND k.contact_id IS NOT NULL) AS taken FROM own
+  WHERE NOT EXISTS (SELECT 1 FROM known k WHERE k.this AND k.org_id=$2 AND k.contact_id=own.contact)`,
+  [f.id, f.org_id, f.line_channel_id, f.verified_hash])).rows[0] ?? null;
 }
