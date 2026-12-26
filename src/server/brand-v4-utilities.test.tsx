@@ -25,12 +25,12 @@ const text = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|"
 type Line = { id: string; room_id: string | null; space_label: string; bearer: string; tenant: string | null; description: string; amount: string; method: string; [more: string]: unknown };
 const line = (room: string, label: string, tenant: string | null, kwh: number, more: object = {}): Line => ({ id: `line-${label}-${tenant}`, room_id: room, space_label: label, bearer: tenant ? "tenant" : "owner", tenant, description: `電費 ${kwh} 度 × 5 元`, amount: String(kwh * 500), method: "submeter", previousKwh: 100, currentKwh: 100 + kwh, usage: String(kwh), ...more });
 const LINES = [line(A, "4A", "測試甲", 420), line(B, "4B", null, 60), line(C, "4C", "測試乙", 480)];
-type Given = { v4?: boolean; params?: Record<string, string | string[]>; staff?: "manager" | "accountant"; status?: string; lines?: Line[]; bill?: number | null; method?: string; open?: boolean; order?: ReadingView["order"]; adjustments?: object; locale?: "zh-TW" | "en"; /** A correction worked out and not confirmed: other readings and another price than the registration. */ review?: boolean; days?: [string, string]; total?: number | null };
+type Given = { v4?: boolean; params?: Record<string, string | string[]>; staff?: "manager" | "accountant"; status?: string; lines?: Line[]; bill?: number | null; method?: string; open?: boolean; order?: ReadingView["order"]; adjustments?: object; locale?: "zh-TW" | "en"; /** A correction worked out and not confirmed: other readings and another price than the registration. */ review?: boolean; days?: [string, string]; total?: number | null; /** The bill as it was registered. */ registeredBill?: string };
 
-async function page({ v4 = true, params = {}, staff = "manager", status, lines = LINES, bill = 600000, method = "submeter", open = false, order, adjustments, locale = "zh-TW", review = false, days = ["2026-12-01", "2026-12-31"], total = 1200 }: Given = {}) {
+async function page({ v4 = true, params = {}, staff = "manager", status, lines = LINES, bill = 600000, method = "submeter", open = false, order, adjustments, locale = "zh-TW", review = false, days = ["2026-12-01", "2026-12-31"], total = 1200, registeredBill = "600000" }: Given = {}) {
   const base = { unit_id: UNIT, property_id: UNIT, property_name: "測試公寓", unit_label: "4F", currency: "TWD", method, rate: "5.0000", lease_id: null };
   const spaces = [[A, "4A", "測試甲"], [B, "4B", null], [C, "4C", "測試乙"]].map(([space_id, space_label, tenant]) => ({ ...base, space_id, space_label, tenant }));
-  const run = { id: RUN, unit_id: UNIT, property_id: UNIT, property_name: "測試公寓", unit_label: "4F", currency: "TWD", status, period_start: days[0], period_end: days[1] };
+  const run = { id: RUN, unit_id: UNIT, property_id: UNIT, property_name: "測試公寓", unit_label: "4F", currency: "TWD", status, period_start: days[0], period_end: days[1], bill_amount_minor: registeredBill };
   const detail = status ? { run, rateMajor: 5, twoMeters: false, correctionSpaces: open ? spaces : [], correctionAvailable: open, correctionBillMajor: "6000", correctionTotalKwh: total, lines,
     adjustments: { publicKwhMilli: 240000, publicAmountMinor: 120000, billGapMinor: 0, billGapWarn: false, remainderMinor: 0, ...adjustments } } : null;
   const tenants = lines.filter(row => row.bearer === "tenant").reduce((sum, row) => sum + Number(row.amount), 0);
@@ -121,6 +121,10 @@ test("the result: tenants with their sum, then what the owner carries; with a bi
   // 總表度數 left empty: the server only knows the rooms, and the rest of the bill is still the owner's.
   const empty = await page({ params: REGISTERED, status: "draft", adjustments: { publicKwhMilli: 0, publicAmountMinor: 0 } });
   assert.equal(total(empty, "owner"), "NT$1,500"); assert.match(owner(empty), /空房，4B\|60 度 × 5 元\|NT\$300\|帳單差額\|未填總表度數，含公共用電\|NT\$1,200/);
+  // The sentence about 總表度數 only where it can be true: not in a home let as a whole, nor when the bill was exactly the rooms and changed later.
+  const whole = await page({ params: REGISTERED, status: "draft", lines: [{ ...line(A, "4F", "測試甲", 900), room_id: null }], adjustments: { publicKwhMilli: 0, publicAmountMinor: 0 } });
+  assert.match(owner(whole), /帳單差額\|NT\$1,500/); assert.doesNotMatch(whole, /未填總表度數/);
+  assert.doesNotMatch(await page({ params: REGISTERED, status: "posted", bill: 500000, registeredBill: "480000", adjustments: { publicKwhMilli: 0, publicAmountMinor: 0 } }), /未填總表度數/);
   // The tenants pay more than the bill.
   const less = await page({ params: REGISTERED, status: "draft", bill: 400000, adjustments: { publicKwhMilli: 0, publicAmountMinor: 0, billGapMinor: -80000 } });
   assert.equal(total(less, "owner"), "NT$500"); assert.match(owner(less), /屋主多收\|NT\$500\|空房，4B\|60 度 × 5 元\|NT\$300\|帳單差額\|[−–-]NT\$800/);
@@ -188,6 +192,10 @@ test("a registration that is on a bill: the way to the next month, the result, a
   const order = ["前往下個月的電費登記", 'data-testid="utility-review"', '<details class="b4-power-fold"', "這次要做什麼", 'value="7000"', 'data-testid="utility-preview"'].map(words => html.indexOf(words));
   assert.deepEqual(order, [...order].sort((a, b) => a - b)); assert.ok(order[0] > 0);
   assert.doesNotMatch(await page({ params: REGISTERED, status: "posted", open: true }), /b4-power-fold/);
+  // The bill went out between 試算 and 確認: 修改 opens the form on the phone too, and there is one 修改.
+  const late = await page({ params: { ...REGISTERED, review: RUN, error: "errors.utilityBilled" }, status: "posted", open: true, review: true });
+  assert.ok(late.indexOf('data-testid="utility-review"') < late.indexOf("b4-power-fold")); assert.ok(late.includes("b4-power-fold"));
+  assert.doesNotMatch(late.match(/<section[^>]*data-testid="utility-edit"[^>]*>/)![0], /b4-power-wide/); assert.doesNotMatch(late, /data-testid="utility-change"/);
 });
 
 test("屋主報表會怎麼變 without the 4.0 setting is 3.0's; with it 更正 stands in the row of the bill and the days come first, and the same is sent", () => {

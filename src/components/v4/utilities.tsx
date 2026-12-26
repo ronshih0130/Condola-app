@@ -51,7 +51,7 @@ export function UtilitiesV4(props: UtilitiesV4Props) {
     <div className="b4-f"><label htmlFor="utility-unit">{t("i_property_name")}</label><UtilityUnitSelect units={units.map(unit => ({ ...unit, label: displaySampleName(unit.label) }))} selectedId={chosen?.id ?? units[0]?.id ?? ""} /></div>
     <div className="b4-f"><label htmlFor="utility-month">{t("i_utility_month")}</label><input id="utility-month" className="inp" type="month" name="month" data-testid="utility-month" key={month} defaultValue={month} /></div>
     <button className={`b4-btn${chosen ? "" : " pri"}`} type="submit">{t("i_utility_month_apply")}</button></form>;
-  const edit = form ? <section className={waiting && !editing ? "b4-power-wide" : undefined} id="utility-edit" data-testid="utility-edit">
+  const edit = form ? <section className={waiting && !editing && !billed ? "b4-power-wide" : undefined} id="utility-edit" data-testid="utility-edit">
     {status === "posted" || status === "pending_repost" ? result?.review ? null : <h2 className="b4-h2">{c.again}</h2> : null}
     <FormV4 {...{ locale, form }} first={!waiting} /></section> : null;
   // What was typed stays in the folded form.
@@ -70,7 +70,7 @@ export function UtilitiesV4(props: UtilitiesV4Props) {
       {archived ? <p className="b4-note" role="status">{archived}</p> : null}
       {!result && !canPost ? <p data-testid="utility-none">{fill(c.none, { month: named })}</p> : null}
       {/* A 試算 follows its fields; what is registered stands before the question about changing it. */}
-      <div className={fields && shares ? "b4-power-cols" : "b4-power-one"}>{waiting ? <>{fields}{shares}</> : <>{shares}{fields}</>}</div></>}
+      <div className={fields && shares ? "b4-power-cols" : "b4-power-one"}>{waiting && !billed ? <>{fields}{shares}</> : <>{shares}{fields}</>}</div></>}
     {voiding && result && !result.review ? <SheetV4 title={t("i_utility_void")} close={taipowerCopy(locale).cancel} back={here()}>
       <form className="b4-form" action={result.discard}><input type="hidden" name="runId" value={result.detail.run.id} />
         <label className="b4-f">{t("i_utility_void_reason")}<input className="b4-inp" name="reason" data-testid="utility-void-reason" /></label>
@@ -98,7 +98,7 @@ function FormV4({ locale, form, first }: { locale: Locale; form: NonNullable<Uti
     </ElectricityFieldsV4></form>;
 }
 
-function ResultV4({ locale, money, canPost, form, result, waiting, notices, saved, answer, editing, here }: UtilitiesV4Props & { result: NonNullable<UtilitiesV4Props["result"]>; waiting: boolean }) {
+function ResultV4({ locale, money, canPost, billed, form, result, waiting, notices, saved, answer, editing, here }: UtilitiesV4Props & { result: NonNullable<UtilitiesV4Props["result"]>; waiting: boolean }) {
   const t = makeT(locale), c = brandV4UtilitiesCopy(locale), ec = againCopy(locale), comma = locale === "zh-TW" ? "，" : ", ";
   const { detail, review, effect } = result, { run, adjustments: extra } = detail, amount = (minor: number) => money(minor, run.currency), period = { start: run.period_start, end: run.period_end };
   const day = (iso: string) => `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
@@ -122,7 +122,8 @@ function ResultV4({ locale, money, canPost, form, result, waiting, notices, save
   // With a bill the owner's part is what the tenants don't pay of it, as in the report. 帳單差額 is the rest of it: the server only
   // works it out from 總表度數, and it changes with the bill's cost on 支出.
   const bill = effect?.billMinor ?? null, whole = bill !== null, gap = whole ? bill - tenantsMinor - known : extra.billGapMinor, ownerMinor = known + gap;
-  const unmetered = whole && extra.billGapMinor === 0 && extra.publicKwhMilli === 0 && detail.lines.every(line => line.method !== "even");
+  // Without 總表度數, a home let by the room; not when the bill was exactly the rooms and only its cost changed later.
+  const unmetered = whole && extra.billGapMinor === 0 && extra.publicKwhMilli === 0 && Number(run.bill_amount_minor) !== tenantsMinor + known && detail.lines.some(line => line.room_id) && detail.lines.every(line => line.method !== "even");
   const owner = gap === 0 ? parts : [...parts, { minor: gap, at: row("utility-gap", "utility-gap", c.gap, [unmetered ? c.gapHelp : null], gap) }];
   const top = <><h2 className="b4-h2">{unnumbered(t("i_utility_section_result"))}</h2><span className={`b4-st ${review ? "warn" : tone(run.status)}`} data-testid="utility-status">{result.status}</span></>;
   const open = canPost && run.status !== "void" && run.status !== "posted";
@@ -145,7 +146,7 @@ function ResultV4({ locale, money, canPost, form, result, waiting, notices, save
       {result.checks}
       {review ? <p className="b4-help">{ec.replaces}</p> : null}
       <UtilityConfirmForm runId={run.id} review={result.sent} month={result.month} unitId={run.unit_id} label={t("i_utility_confirm")} pendingLabel={t("i_utility_working")} />
-      <div className="b4-row b4-power-lks">{form && waiting && !editing ? <Link className="b4-lk b4-phone" href={here("edit")} data-testid="utility-change">{c.change}</Link> : null}
+      <div className="b4-row b4-power-lks">{form && waiting && !editing && !billed ? <Link className="b4-lk b4-phone" href={here("edit")} data-testid="utility-change">{c.change}</Link> : null}
         {review ? null : <Link className="b4-lk" href={here("void")} scroll={false} data-testid="utility-void-open">{t("i_utility_void")}</Link>}</div></div> : null}
   </section>;
 }
