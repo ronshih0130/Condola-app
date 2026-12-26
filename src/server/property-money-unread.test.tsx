@@ -32,7 +32,7 @@ const data: PropertyReady = { state: "ready", id: "p", name: "示範公寓", arc
 const detail: LegacyPropertyControls["detail"] = { property: { id: "p", name: "示範公寓", address_display: "示範路 1 號", currency: "TWD", rental_mode: "by_room", archiveState: "active" },
   owner: null, rooms: [], wholes: [], byRoomUnits: [], meterSerial: null, repairs: [] };
 
-type Broken = "ok" | "bills" | "reports" | "reports, none waiting" | "both" | "rentRoll" | "refused";
+type Broken = "ok" | "more reports" | "bills" | "reports" | "reports, none waiting" | "both" | "rentRoll" | "refused";
 /** The real room reader over the real money page; only the database reads are replaced. */
 async function read(broken: Broken, who: Session = session, of = data): Promise<Mgt172Rooms> {
   const bill = (id: string, status: string) => ({ leaseId: `lease-${id}`, status, dueDate: "2026-12-05", propertyToday: "2026-12-24", remainingMinor: "690000", currency: "TWD" });
@@ -40,7 +40,7 @@ async function read(broken: Broken, who: Session = session, of = data): Promise<
   const bills = async () => broken === "bills" || broken === "both" ? fail()
     : { state: "ready", today: "2026-12-24", nextCursor: null, rows: [bill("A", broken === "reports, none waiting" ? "overdue" : "reported"), bill("B", "paid")] };
   const reports = async () => broken.startsWith("reports") || broken === "both" ? fail()
-    : { state: "ready", today: "2026-12-24", nextCursor: null, attached: [{ id: "r", amountMinor: "400000", currency: "TWD", billRows: [{ month: "2026-12", leaseId: "lease-A" }] }], other: [] };
+    : { state: "ready", today: "2026-12-24", nextCursor: broken === "more reports" ? "next" : null, attached: [{ id: "r", amountMinor: "400000", currency: "TWD", billRows: [{ month: "2026-12", leaseId: "lease-A" }] }], other: [] };
   const mocks: Record<string, unknown> = {
     "./b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => s, withEffectiveReadAuthority: async (_c: unknown, _s: unknown, _k: unknown, run: () => unknown) => run() },
     "./org-guard": { requireOrgScope: () => ({}) },
@@ -103,6 +103,11 @@ for (const [name, broken] of [["the bills fail", "bills"], ["only the reports fa
     }
     for (const [look, out] of Object.entries(roomPages(all))) assert.equal(times(out, 'data-testid="money-unread-task"'), 1, `room page ${look}`);
   });
+
+test("more payments wait than one read holds: the task stands there without an amount, for a second one could be missing", async () => {
+  const all = await read("more reports"), out = pages(all).v4; assert.equal(all.rows[0].rent?.waits, undefined);
+  assert.match(out.replace(/<[^>]+>/g, ""), new RegExp(task)); assert.doesNotMatch(out, /NT\$4,000/);
+});
 
 test("only the reports fail: a page where no payment is reported has everything and says nothing", async () => {
   const none = await quiet(() => read("reports, none waiting"));

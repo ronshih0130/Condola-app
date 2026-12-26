@@ -1571,3 +1571,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="tru
   .b4.b4.b4.b4 .b4-power-reading .b4-f > span { display:none; }
   .b4.b4.b4.b4 .b4-power-try > .b4-btn { width:auto; min-width:120px; }
 }
+/* Four rooms a floor between the phone and a wide screen: 「到期 …」 and 「月租 …」 don't fit beside each other. */
+@container b4 (min-width:760.02px) and (max-width:1060px) {
+  .b4.b4.b4.b4 :is(.b4-c:first-child:nth-last-child(4),.b4-c:first-child:nth-last-child(4) ~ .b4-c) > :is(.d,.a) { grid-column:1/-1; text-align:left; }
+}

@@ -80,8 +80,8 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
           statuses.set(bill.leaseId,bill.status === "partial" ? (moneyBillMatchesTab(bill,"future") ? "future" : "due_today") : bill.status);
           if (includeOverviewFacts) dueDates.set(bill.leaseId,bill.dueDate);
           if (includeOverviewFacts && bill.status === "overdue") waits.set(bill.leaseId,{amount:bill.remainingMinor,currency:bill.currency});
-          // Several payments that wait have no single amount; 「去確認」 shows each.
-          const sent = includeOverviewFacts && bill.status === "reported" && page.reports.state === "ready" ? page.reports.attached.filter(report => report.billRows.some(target => target.leaseId === bill.leaseId && target.month === page.month)) : [];
+          // Several payments that wait, or more than one read holds, have no single amount; 「去確認」 shows each.
+          const sent = includeOverviewFacts && bill.status === "reported" && page.reports.state === "ready" && !page.reports.nextCursor ? page.reports.attached.filter(report => report.billRows.some(target => target.leaseId === bill.leaseId && target.month === page.month)) : [];
           if (sent.length === 1) waits.set(bill.leaseId,{amount:sent[0].amountMinor,currency:sent[0].currency});
         }
       }
