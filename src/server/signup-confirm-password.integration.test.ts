@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { createSession, requestPasswordReset, resetPassword, signIn } from "./auth";
+import { acceptInvite, createSession, inviteMember, requestPasswordReset, resetPassword, signIn } from "./auth";
 import { query } from "./db";
+import { ORG_ID, USERS } from "./ids";
+import { hashInviteToken } from "./portal-invite";
 import * as signup from "./signup";
+import { signupLinkAsksPassword } from "./signup-proof";
 import { cloneTestDatabase } from "./test-database-clone";
 
-const { changeSignupEmail, confirmSignupToken, confirmSupabaseAccessToken, confirmSupabaseTokenHash, resendSignup, setSignupPassword, startSignup } = signup;
+const { changeSignupEmail, confirmSignupToken, confirmSupabaseAccessToken, confirmSupabaseTokenHash, resendSignup, startSignup } = signup;
 const meta = { ip: "127.0.0.1", ua: "signup confirmation test" };
 const origin = "http://127.0.0.1:43123";
 const BEGUN = "Begun12345", OWN = "Own1234567", NEXT = "Next123456";
+const setSignupPassword = (input: { ticket: string; password: string; confirm: string }, from: typeof meta, consent = true) => signup.setSignupPassword({ ...input, consent }, from);
 const saved = { ...process.env };
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>;
 
@@ -17,7 +21,7 @@ const provider = () => { process.env.SUPABASE_URL = "https://auth.invalid"; proc
 const local = () => { for (const key of ["SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_ANON_KEY", "CONDOLA_ENV"]) delete process.env[key]; };
 test.before(async () => { clone = await cloneTestDatabase(); });
 test.beforeEach(local);
-test.after(async () => { for (const key of ["SUPABASE_URL", "SUPABASE_ANON_KEY", "SIGNUP_MAIL_VIA", "NEXT_PUBLIC_SUPABASE_URL", "CONDOLA_ENV"]) if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; await clone.cleanup(); });
+test.after(async () => { for (const key of ["SUPABASE_URL", "SUPABASE_ANON_KEY", "SIGNUP_MAIL_VIA", "NEXT_PUBLIC_SUPABASE_URL", "CONDOLA_ENV", "TEAM_INVITES_ORG_ALLOWLIST", "SUPABASE_SERVICE_ROLE_KEY"]) if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; await clone.cleanup(); });
 
 const address = () => `confirm.${randomUUID()}@example.test`;
 const idOf = async (email: string) => (await query<{ id: string }>("SELECT id::text AS id FROM auth.users WHERE email = $1", [email])).rows[0].id;
@@ -55,6 +59,34 @@ for (const v3 of [false, true]) {
     assert.equal(await sessions(id), 1);
     assert.deepEqual([await answer(email, BEGUN), await answer(email, OWN)], ["invalid", "signed in"]);
     assert.deepEqual(await setSignupPassword({ ticket, password: NEXT, confirm: NEXT }, meta), { ok: false, error: "expired" });
+  });
+
+  test(`MGT-159 ${lane}: the page of the link asks for the password in another browser only, and opening it uses nothing`, async () => {
+    const email = address(), begun = await begin(email, BEGUN), token = begun.devToken!;
+    for (let opened = 0; opened < 2; opened += 1) {
+      assert.deepEqual([await signupLinkAsksPassword({ token }, begun.proof), await signupLinkAsksPassword({ token }, undefined)], [false, true]);
+    }
+    await query("UPDATE auth.users SET confirmation_token = $2 WHERE email = $1", [email, `hash-${email}`]);
+    assert.deepEqual([await signupLinkAsksPassword({ tokenHash: `hash-${email}` }, begun.proof), await signupLinkAsksPassword({ tokenHash: `hash-${email}` }, undefined)], [false, true]);
+    ticketOf(await confirmSignupToken(token, meta));
+    assert.deepEqual([await signupLinkAsksPassword({ token }, undefined), await signupLinkAsksPassword({}, undefined)], [false, false]);
+  });
+
+  test(`MGT-159 ${lane}: whoever sets the password agrees to the terms, and may use the password of the sign-up`, async () => {
+    const email = address(), begun = await begin(email, BEGUN), id = await idOf(email);
+    const consents = async () => (await query<{ accepted_at: Date; source: string }>("SELECT accepted_at, source FROM consents WHERE user_id = $1 ORDER BY recorded_at", [id])).rows;
+    const ticket = ticketOf(await confirmSignupToken(begun.devToken!, meta)), before = await consents();
+    assert.equal(before.length, 1);
+    const form = { ticket, password: BEGUN, confirm: BEGUN };
+    assert.deepEqual(await setSignupPassword(form, meta, false), { ok: false, error: "consent" });
+    assert.deepEqual(await setSignupPassword({ ticket, password: "password123", confirm: "password123" }, meta), { ok: false, error: "common" });
+    assert.deepEqual([(await consents()).length, await answer(email, BEGUN)], [1, "invalid"]);
+    const at = Date.now(), set = await setSignupPassword(form, { ...meta, ua: "the browser that confirms" });
+    assert.ok(set.ok);
+    const after = await consents();
+    assert.ok(after.length === 2 && after[1].source === "signup" && after[1].accepted_at.getTime() >= at - 1000);
+    assert.deepEqual((await query("SELECT user_agent FROM auth_sessions WHERE user_id = $1", [id])).rows, [{ user_agent: "the browser that confirms" }]);
+    assert.equal(await answer(email, BEGUN), "signed in");
   });
 
   test(`MGT-159 ${lane}: a second sign-up with another password gets the page of a new address and changes nothing`, async () => {
@@ -196,6 +228,56 @@ for (const v3 of [false, true]) for (const reset of ["before", "after"] as const
     assert.equal(await answer(last, NEXT), "invalid");
     assert.ok((await setSignupPassword({ ticket: confirmed.ticket as string, password: OWN, confirm: OWN }, meta)).ok);
     assert.deepEqual([await answer(last, NEXT), await answer(last, OWN)], ["invalid", "signed in"]);
+  });
+}
+
+test("MGT-159: an invitation takes the password of a sign-up once that is confirmed", async () => {
+  process.env.TEAM_INVITES_ORG_ALLOWLIST = ORG_ID;
+  const admin = { userId: USERS.admin, sessionId: "x", email: "", name: "x", kind: "staff", role: "admin", orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null } as Parameters<typeof inviteMember>[0];
+  for (const kind of ["team_member", "owner"] as const) {
+    const email = address();
+    const begun = await startSignup({ email, password: BEGUN, confirm: BEGUN, partnerCode: "", origin, meta, consent: true, v3: true });
+    assert.ok(begun.ok && "devToken" in begun && begun.devToken);
+    const id = await idOf(email);
+    let token: string = randomUUID();
+    if (kind === "team_member") token = (await inviteMember(admin, { email, name: "Synthetic", role: "manager" })).token;
+    else {
+      const contact = (await query<{ id: string }>(`INSERT INTO contacts (org_id, is_owner, display_name, email) VALUES ($1, true, 'Synthetic', $2) RETURNING id::text`, [ORG_ID, email])).rows[0].id;
+      await query(`INSERT INTO invitations (org_id, kind, contact_id, email, code_hash, status, expires_at, invited_by) VALUES ($1, 'owner', $2, $3, $4, 'pending', now() + interval '7 days', $5)`,
+        [ORG_ID, contact, email, hashInviteToken(token), USERS.manager]);
+    }
+    const join = async (password: string) => acceptInvite(token, "Synthetic", password, password, meta, "", "", true, true);
+    const early = await join(BEGUN);
+    assert.deepEqual([kind, early.ok, "error" in early && early.error, await sessions(id)], [kind, false, "auth", 0]);
+    const confirmed = await confirmSignupToken(begun.devToken, meta);
+    assert.ok("ticket" in confirmed);
+    assert.ok((await setSignupPassword({ ticket: confirmed.ticket as string, password: OWN, confirm: OWN }, meta)).ok);
+    const joined = await join(OWN);
+    assert.deepEqual([kind, joined.ok, "error" in joined && joined.error], [kind, true, false]);
+  }
+});
+
+for (const v3 of [false, true]) {
+  test(`MGT-159 ${v3 ? "3.0" : "2.0"}: an address confirmed while it is being changed leaves no password behind`, async t => {
+    await query("INSERT INTO platform_settings(key, value) VALUES ('brand_v3_signup', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [JSON.stringify({ enabled: v3 })]);
+    const first = address(), last = address();
+    const begun = await startSignup({ email: first, password: BEGUN, confirm: BEGUN, partnerCode: "", origin, meta, consent: true, ...(v3 ? { v3: true } : {}) });
+    assert.ok(begun.ok);
+    const id = await idOf(first);
+    provider();
+    process.env.CONDOLA_ENV = "production"; // Production has no address list. The provider is mocked.
+    process.env.SIGNUP_MAIL_VIA = "supabase";
+    process.env.SUPABASE_SERVICE_ROLE_KEY = randomUUID();
+    t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => {
+      if (init?.method === "PUT") await query("UPDATE auth.users SET email = $2, email_confirmed_at = now() WHERE id = $1", [id, last]);
+      return Response.json({ id, email: init?.method === "PUT" ? last : first });
+    });
+    const changed = await changeSignupEmail({ currentEmail: first, nextEmail: last, password: BEGUN, origin });
+    local(); delete process.env.SIGNUP_MAIL_VIA; delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    assert.deepEqual(changed, { ok: false, error: "required" });
+    assert.equal(await answer(last, BEGUN), "invalid");
+    assert.ok((await resetPassword((await requestPasswordReset(last)).token!, OWN, OWN)).ok);
+    assert.equal(await answer(last, OWN), "signed in");
   });
 }
 

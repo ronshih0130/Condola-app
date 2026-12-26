@@ -33,6 +33,7 @@ test.beforeEach(() => {
       email: "staff@example.com", consent: buildStoredConsent("reconsent"),
     }] };
     if (sql.includes("UPDATE auth_sessions")) return { rows: [] };
+    if (sql.includes("signup_started")) return { rows: [{ open: false }] }; // The account wasn't made by a sign-up.
     if (sql.includes("FROM org_members m")) return { rows: [{
       org_id: "unit-org", role: "admin", live_enabled: true, has_live_data: true,
     }] };
