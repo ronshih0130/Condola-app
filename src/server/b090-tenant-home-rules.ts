@@ -32,6 +32,12 @@ export type TenantHomeFacts = {
   overdue: { month: string; days: number } | null;
   /** Billing months with an open balance past its due date, oldest first; only while the open bills span several months. */
   lateMonths?: string[];
+  /**
+   * What is left of those months together, as staff read it on their page of the month's rent. Absent where no single amount is right for
+   * both: a credit is open (their page leaves it out, the tenant's total takes it off), or one of those months also holds a bill that is not due yet (their page
+   * counts the month whole).
+   */
+  lateMinor?: number;
   /** Billing month of the latest fully paid invoice (staff-confirmed), if any. */
   paidMonth: string | null;
 };
@@ -71,12 +77,13 @@ export function tenantHomeFacts(invoices: HomeInvoice[], today: string, pendingM
   const late = open.find(i => i.dueOn < today);
   const lateDay = open[0] && lateBillDay(open[0]);
   const lateMonths = new Set(open.map(month)).size > 1 ? [...new Set(open.filter(i => i.dueOn < today).map(month))].sort() : [];
+  const lateMinor = unpaid.some(i => i.balance < 0) || open.some(i => i.dueOn >= today && lateMonths.includes(month(i))) ? 0 : open.reduce((sum, i) => lateMonths.includes(month(i)) ? sum + i.balance : sum, 0);
   const paid = invoices.filter(i => i.status === "paid").sort((a, b) => month(b).localeCompare(month(a)) || b.dueOn.localeCompare(a.dueOn))[0];
   return {
     pendingMinor,
     nextDue: open[0] ? { month: month(open[0]), dueOn: open[0].dueOn, ...(lateDay && { lateDay }) } : null,
     overdue: late ? { month: month(late), days: dayNumber(today) - dayNumber(late.dueOn) } : null,
-    ...(lateMonths.length && { lateMonths }),
+    ...(lateMonths.length && { lateMonths }), ...(lateMinor > 0 && { lateMinor }),
     paidMonth: paid ? month(paid) : null,
   };
 }

@@ -44,7 +44,8 @@ export type EstimateFacts = {
   /** Public job facts (RLS) for blocked and end states. */
   jobs?: { currentCreatedAt: string | null;
     /** The current job's link has never been shared and hasn't expired (MGT-206-AC4). */
-    currentUnshared?: boolean; any: boolean; latestRevoked: boolean; reported: boolean; confirmed: boolean };
+    currentUnshared?: boolean; any: boolean; latestRevoked: boolean; reported: boolean; confirmed: boolean;
+    /** Somebody of the company's own staff has the repair. Absent when it wasn't read. */ ownStaff?: boolean };
   names: { tenant: string | null; vendor: string | null; owner: string | null };
 };
 export type EstimateRelay = {
@@ -52,11 +53,13 @@ export type EstimateRelay = {
   /** For the aria label: who holds the current step. */
   now: { party: RelayParty; step: RelayStep; you: boolean; name: string | null } | null;
   hidden: RelayHidden[];
+  /** Staff stopped the vendor's link and nobody has taken over, nor written any progress since it was sent out. The turn says 處理中 (R8), as if the vendor were still on it. Read by 4.0 only. */
+  stopped?: true;
 };
 
 const name = (text: string | null | undefined): RelaySub[] => text?.trim() ? [{ kind: "name", text: text.trim() }] : [];
 const TERMINAL: RepairRule[] = ["R1", "R4"];
-const NO_JOBS = { currentCreatedAt: null, any: false, latestRevoked: false, reported: false, confirmed: false };
+const NO_JOBS: NonNullable<EstimateFacts["jobs"]> = { currentCreatedAt: null, any: false, latestRevoked: false, reported: false, confirmed: false };
 
 /** Separate snapshots (turn gateway, approval view) must agree, or nothing is drawn. */
 function consistent(f: EstimateFacts): boolean {
@@ -184,7 +187,8 @@ export function estimateRelay(f: EstimateFacts): EstimateRelay {
     nodes = [T, M("in_progress", "now"), ...O(ownerState), V("next"), cost];
   } else { hidden.push("snapshot_mismatch"); return out(null, null, null); }
   if (!lead && !hidden.some(h => h.startsWith("lead_"))) hidden.push("lead_other");
-  return out(nodes, line, lead);
+  const stopped = f.status === "assigned" && rule === "R8" && step === "in_progress" && canAct && !jobs.currentCreatedAt && jobs.any && jobs.latestRevoked && jobs.ownStaff === false;
+  return { ...out(nodes, line, lead), ...(stopped ? { stopped } : {}) };
 }
 
 /** TK-RELAY-MNT-STATES: the approved progress words for the maintenance head 「狀態：{狀態}」. */

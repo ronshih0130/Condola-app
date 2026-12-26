@@ -86,7 +86,9 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
   // As in 3.0: a new dispatch only without a job, or with one that is over.
   const canDispatch = !!dispatch && can.write && (!job || job.revoked || (!job.linkOpen && !awaiting && !job.confirmed));
   const hidden = !!job && !job.revoked && !!job.sharing && !job.sharing.approved && !job.reported, unshared = hidden && can.write && job.linkOpen && !job.unreachable;
-  const primary = ended ? null : checks && can.write && can.post ? Number(job.savedCost ?? job.reportedCost) ? "confirm" as const : "record" as const : unshared ? "sharing" as const : now?.you && now.step === "dispatch" ? canDispatch ? "dispatch" as const : declined || can.progress ? "panel" as const : null
+  // The vendor's link ran out or staff stopped it: that is what is said first, and the job goes out again. Where it can't, but a link still stands, what is shared with it can be looked at.
+  const dead = !!now?.you && (now.step === "dispatch" && why === "blocked_link" || plan?.stopped === true && canDispatch), shareable = can.write && !!job?.linkOpen && !job.unreachable && !!job.sharing;
+  const primary = ended ? null : checks && can.write && can.post ? Number(job.savedCost ?? job.reportedCost) ? "confirm" as const : "record" as const : unshared ? "sharing" as const : dead && (canDispatch || shareable) ? canDispatch ? "dispatch" as const : "sharing" as const : now?.you && now.step === "dispatch" ? canDispatch ? "dispatch" as const : declined || can.progress ? "panel" as const : null
     : can.progress && (now?.you && now.step === "in_progress" || relay?.state === "ready" && relay.view === "maintenance" && stage !== "reported") ? "progress" as const
     // Whose turn it is could not be read: a repair nobody has yet can still be dispatched.
     : !now && stage === "reported" && canDispatch ? "dispatch" as const : null;
@@ -99,6 +101,7 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
   const word = c.statusLine.replace("{status}", c.mntStatus[MAINTENANCE_STATUS_WORD[status as keyof typeof MAINTENANCE_STATUS_WORD]] ?? "");
   const say = ended ? repairLead(stage!, locale, "")
     : unshared ? c.why.blocked_unshared
+    : dead ? c.why.blocked_link
     // A closed repair is nobody's turn, but its cost can still wait.
     : !now && (primary === "confirm" || primary === "record") ? `${moneyPageCopy(locale).yours}${colon}${steps.confirm_cost}`
     : plan?.lead ? c.lead[plan.lead.kind].replace("{name}", () => plan.lead!.name)
@@ -142,7 +145,7 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
     // 0 is saved: the card says why nothing can be booked, and the amount is changed in 修繕紀錄.
     : turn.primary === "record" ? <>{check}<Link className="b4-btn pri wide" href={open("record")} scroll={false}>{t("i_repair_history")}</Link></>
     : turn.primary === "sharing" ? <Link className="b4-btn pri wide" href={open("sharing")} scroll={false}>{share.review}</Link>
-    : turn.primary === "dispatch" ? <Link className="b4-btn pri wide" href={open("dispatch")} scroll={false}>{job ? brandV4TodayCopy(locale).again : ops.actDispatch}</Link>
+    : turn.primary === "dispatch" ? <Link className="b4-btn pri wide" href={open("dispatch")} scroll={false}>{ops.actDispatch}</Link>
     // A declined job is still open: the list's panel is the one that replaces it.
     : turn.primary === "panel" ? <Link className="b4-btn pri wide" href={`/m/tickets?panel=dispatch&ticket=${ticket.id}`}>{turn.declined ? brandV4TodayCopy(locale).again : ops.actDispatch}</Link>
     : turn.primary === "progress" ? <Link className="b4-btn pri wide" href={open("progress")} scroll={false}>{ops.actProgress}</Link> : null;
