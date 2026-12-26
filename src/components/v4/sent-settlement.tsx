@@ -47,7 +47,7 @@ export function SettlementErrorV4({ way, retryHref }: { way: SettlementWay; retr
   return <Frame way={way} data-testid="topup-error"><h1 className="b4-h1">{c.title}</h1><div role="alert"><p className="b4-say">{c.readFailed}</p></div><a className="b4-btn" href={retryHref}>{c.retry}</a></Frame>;
 }
 
-/** Brand 4.0 退租結算 for the tenant and the owner (hub wave6 `x-tset*`, `x-oset*`): what is still to happen in one amount, then how it comes about.
+/** Brand 4.0 退租結算 for the tenant and the owner (hub wave6 `x-tset*`, `x-oset*`): one amount first, then how it comes about.
  * Every figure, name and rule is 3.0's (TEN-48, OWN-22, MGT-151); both read the same version. */
 export function SentSettlementV4({ view, way }: { view: SentSettlement; way: SettlementWay }) {
   const { kind, locale, messagesHref } = way, c = sentSettlementCopy(locale), topup = brandV3TopupCopy(locale), comma = locale === "zh-TW" ? "，" : ", ";
@@ -55,9 +55,10 @@ export function SentSettlementV4({ view, way }: { view: SentSettlement; way: Set
   const [now, ...earlier] = view.versions, p = view.position, { none, nothing, allBack, owes, paid, owed, back, addsUp, showsLine, noRefundYet } = sentFigures(view);
   const due = addsUp ? { label: c.refundDue, minor: back } : owes ? { label: c.topupDue, minor: BigInt(p.topupDueMinor) } : { label: c.refundDue, minor: BigInt(p.refundDueMinor) };
   const waits = BigInt(p.remainingTopupMinor) > BigInt(0), goesBack = BigInt(p.remainingRefundMinor) > BigInt(0), refunded = !waits && !goesBack && BigInt(p.refundedMinor) > BigInt(0);
-  // What still has to happen; once nothing has, what did.
+  // While something is open, the whole amount that the tenant owes or gets back, as 3.0 says it, with what was paid of it below. Once
+  // nothing is open, what was paid. No deposit and no deductions: nothing, unless the tenant had paid and gets that back.
   const head = waits ? { label: c.topupDue, minor: owed } : refunded ? { label: c.refunded, minor: BigInt(p.refundedMinor) } : !goesBack && paid > BigInt(0) ? { label: c.toppedUp, minor: paid }
-    : allBack ? { label: c.allBack, minor: due.minor } : nothing ? null : due;
+    : allBack && !addsUp ? { label: c.allBack, minor: due.minor } : nothing && due.minor === BigInt(0) ? null : due;
   const fact = (id: string, label: ReactNode, value: ReactNode, key?: string) => <div key={key ?? id} data-testid={`sent-${id}`}><dt>{label}</dt><dd className="num">{value}</dd></div>;
   const lines = (version: SentVersion) => <ul className="b4-list b4-sent-lines">{version.lines.map(line => <li key={line.lineId} data-testid="sent-line">
     <div><b>{line.category}</b>{line.corrected ? <> <span className="b4-st mute">{c.corrected}</span></> : null}
@@ -70,10 +71,10 @@ export function SentSettlementV4({ view, way }: { view: SentSettlement; way: Set
     <div><h1 className="b4-h1">{c.title}</h1>{view.place ? <p className="b4-m">{displaySampleName(view.place)}</p> : null}</div>
     {nothing ? <p>{(kind === "owner" ? c.nothingOwner : messagesHref ? c.nothingMessage : c.nothingContact)(view.firm)}</p> : null}
     {head ? <div className="b4-sent-head" data-testid="sent-head"><p className="b4-say">{head.label}</p><p className="b4-amt num">{money(head.minor)}</p>
-      {showsLine ? <p data-testid="topup-line">{topup.line.replace("{owed}", money(owed)).replace("{paid}", money(p.toppedUpMinor))}</p> : null}
-      {refunded ? null : view.refunds.length ? <p data-testid="sent-refunded">{c.refunded} {view.refunds.map(r => `${money(r.amountMinor)}・${topupDay(r.on)}`).join(locale === "zh-TW" ? "、" : ", ")}</p>
+      {showsLine ? <p data-testid="topup-line">{topup.line.replace(/\s?[・·]\s?/, comma).replace("{owed}", money(owed)).replace("{paid}", money(p.toppedUpMinor))}</p> : null}
+      {refunded ? null : view.refunds.length ? <p data-testid="sent-refunded">{c.refunded} {view.refunds.map(r => `${money(r.amountMinor)}${comma}${topupDay(r.on)}`).join(locale === "zh-TW" ? "、" : "; ")}</p>
         : noRefundYet ? <p data-testid="sent-refunded">{c.refunded} {money("0")}</p> : null}</div> : null}
-    {allBack ? <p data-testid="sent-all-back">{c.allBackBody(view.firm, money(p.refundDueMinor))}</p> : null}
+    {allBack ? <div data-testid="sent-all-back">{refunded || head?.label === c.allBack ? null : <p className="b4-say">{c.allBack}</p>}<p>{c.allBackBody(view.firm, money(p.refundDueMinor))}</p></div> : null}
     <dl className="b4-facts">
       {fact("deposit", c.deposit, money(now.depositMinor))}
       {fact("total", c.total, less(now.totalMinor))}

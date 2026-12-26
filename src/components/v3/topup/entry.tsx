@@ -22,13 +22,13 @@ export async function TenantSettlementEntry({ session, leaseId }: { session: Ses
   return <div className="v3-sent-entry" data-testid="tenant-settlement-entry"><Styles /><Link href={sentSettlementHref(leaseId)}><span>{c.title}</span><span aria-hidden="true">{c.view}</span></Link></div>;
 }
 
-/** The rest of 首頁 doesn't wait for it. */
-export function OwnerSettlementCard({ session }: { session: Session }) {
-  return <Suspense fallback={null}><OwnerSettlementRead session={session} /></Suspense>;
+/** The rest of 首頁 doesn't wait for it. 總覽 is still 3.0's page, whatever the company's look is, and asks for 3.0's card. */
+export function OwnerSettlementCard({ session, only3 = false }: { session: Session; only3?: boolean }) {
+  return <Suspense fallback={null}><OwnerSettlementRead session={session} only3={only3} /></Suspense>;
 }
-async function OwnerSettlementRead({ session }: { session: Session }) {
+export async function OwnerSettlementRead({ session, only3 }: { session: Session; only3: boolean }) {
   const rows = await ownerSentSettlements(session);
-  if (rows.length && await pageBrandV4(session.orgId)) return <OwnerSettlementsV4 rows={rows} locale={session.locale} calendar={session.calendar} />;
+  if (rows.length && !only3 && await pageBrandV4(session.orgId)) return <OwnerSettlementsV4 rows={rows} locale={session.locale} calendar={session.calendar} />;
   return <OwnerSettlementList rows={rows} session={session} />;
 }
 export function OwnerSettlementList({ rows, session: { locale, calendar } }: { rows: OwnerSettlementRow[]; session: Pick<Session, "locale" | "calendar"> & { locale: Locale } }) {
