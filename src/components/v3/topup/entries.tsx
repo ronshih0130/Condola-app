@@ -38,8 +38,13 @@ export function VoidQuestion({ view, entry, locale, reason, problem, saving, tit
   </div>;
 }
 
+/** What a page of another look draws: the same question, request id and save. */
+export type VoidDrawing = Pick<QuestionProps, "reason" | "problem" | "saving"> & { entry: TopupEntry | null; done: boolean; start: (entry: TopupEntry, button: HTMLButtonElement) => void; close: () => void;
+  setReason: (value: string) => void; save: (event: React.FormEvent<HTMLFormElement>) => void; first: React.Ref<HTMLInputElement>; message: React.Ref<HTMLDivElement> };
+
 /** 收到的補款 for staff. A voided entry stays, crossed out, with who voided it, when and why. */
-export function TopupEntries({ view, locale, submit = voidDepositTopupAction }: { view: TopupView; locale: Locale; submit?: (input: VoidTopupInput) => Promise<VoidTopupResult> }) {
+export function TopupEntries({ view, locale, submit = voidDepositTopupAction, draw, onSaved }: { view: TopupView; locale: Locale; submit?: (input: VoidTopupInput) => Promise<VoidTopupResult>;
+  draw?: (drawing: VoidDrawing) => React.ReactNode; onSaved?: () => void }) {
   const c = brandV3TopupCopy(locale), router = useRouter(), titleId = useId();
   const [open, setOpen] = useState<{ entry: TopupEntry; requestId: string } | null>(null), [reason, setReason] = useState(""), [problem, setProblem] = useState<QuestionProps["problem"]>(null);
   const [saving, setSaving] = useState(false), [done, setDone] = useState(false);
@@ -59,8 +64,9 @@ export function TopupEntries({ view, locale, submit = voidDepositTopupAction }: 
     busy.current = false; setSaving(false);
     // conflict: somebody voided it in the meantime. The page read again shows by whom and why.
     if (!result || !result.ok && result.reason !== "conflict") { setProblem("failed"); return; }
-    setOpen(null); setDone(result.ok); message.current?.focus(); router.refresh();
+    setOpen(null); setDone(result.ok); message.current?.focus(); router.refresh(); onSaved?.();
   }
+  if (draw) return draw({ entry: open?.entry ?? null, reason, problem, saving, done, start, close, setReason: value => { setReason(value); setProblem(null); }, save: event => void save(event), first, message });
   return <>
     <ul className="v3-topup-entries" data-testid="topup-entries">{view.entries.map(entry => {
       const amount = topupMoney(entry.amountMinor, view.currency, view.minorUnit), mark = typeof entry.voided === "object" ? entry.voided : null;
