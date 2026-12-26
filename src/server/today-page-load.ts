@@ -20,13 +20,14 @@ import { isMoveOutNoticeGloballyEnabled, moveOutNoticeAdmitted } from "./move-ou
 import { requireOrgScope } from "./org-guard";
 import { RENTED_LEASE_SQL } from "./property-occupancy";
 import { PageConnection } from "./page-connection";
+import { companyDaySql } from "./paid-date";
 import { can } from "./perms";
 import { dashboard } from "./queries";
 import { remindersNamed } from "./reminders-not-sent";
 import { SharedRead, type Answers, type Ask, type ReadSettings } from "./shared-read";
 import { tenantThreadCreateOn } from "./tenant-thread";
 import { LEASES_WITHOUT_BILL_SQL } from "./leases-without-bill";
-import { ENDED_BILLS_SQL, withEndedBills, type EndedBill } from "./today-ended-bills";
+import { ENDED_BILLS_SQL, MONTH_BILLS_SQL, withEndedBills, type EndedBill } from "./today-ended-bills";
 import { readTodayMonthlyTurn, readTodayTurn, readTodayTurns, TODAY_READS, todayAccess, type TodayFigure } from "./today-v3";
 import type { Session } from "./types";
 import { vendorLinkOn } from "./vendor-link-rules";
@@ -109,7 +110,7 @@ export async function readTodaySeparately(session: Session): Promise<TodayPageDa
 const ADMISSION_SQL = `SELECT app.has_role($1::uuid, '{admin,manager,accountant}'::org_role[]) AS money,
   app.has_role($1::uuid, '{admin,manager}'::org_role[]) AS lead, app.has_role($1::uuid, '{admin,accountant}'::org_role[]) AS books,
   bank.valid_scope AND bank.valid_session AS live, bank.enabled AS bank,
-  (SELECT to_char(current_date, 'YYYY-MM') FROM organizations WHERE id = $1) AS period,
+  (SELECT to_char(${companyDaySql("now()")}, 'YYYY-MM') FROM organizations WHERE id = $1) AS period,
   (SELECT default_currency FROM organizations WHERE id = $1) AS currency,
   set_config('enable_seqscan', $6::text, true)
  FROM (${BANK_ADMISSION_SQL_FOR_TEST}) bank`;
@@ -140,22 +141,6 @@ type Numbers = {
   repairs: RepairFactRow[] | null;
 };
 type NumberKey = keyof Numbers;
-/** This month's bill of every rented space: rentRoll()'s rows, joins and amounts, with only the columns the figure adds up. */
-const MONTH_BILLS_SQL = `SELECT coalesce(jsonb_agg(to_jsonb(b)), '[]'::jsonb) AS bills FROM (SELECT p.currency, l.id::text AS lease_id, coalesce(inv.due, 0)::text AS due, coalesce(inv.received, 0)::text AS received
-  FROM properties p
-  JOIN units u ON u.property_id = p.id
-  LEFT JOIN rooms r ON r.unit_id = u.id AND r.archived_at IS NULL AND u.rental_mode = 'by_room'
-  JOIN leases l ON l.status IN ('pending_signature','active')
-   AND ((r.id IS NOT NULL AND l.target_room_id = r.id) OR (r.id IS NULL AND l.target_unit_id = u.id))
-  LEFT JOIN lease_parties lp ON lp.lease_id = l.id AND lp.role = 'primary'
-  LEFT JOIN (SELECT i.lease_id, sum(i.total_minor - i.deposit_settled_minor) AS due, sum(i.paid_minor) AS received FROM invoices i
-     WHERE i.org_id = $1 AND i.status NOT IN ('void','written_off') AND i.period_start >= date_trunc('month', current_date)::date
-       AND i.period_start < (date_trunc('month', current_date) + interval '1 month')::date
-     GROUP BY i.lease_id) inv ON inv.lease_id = l.id
- WHERE p.org_id = $1 AND p.archived_at IS NULL
-   AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL OR NOT EXISTS (
-     SELECT 1 FROM rooms rx WHERE rx.unit_id = u.id AND rx.archived_at IS NULL AND u.rental_mode = 'by_room'))
- ORDER BY p.name, u.label, r.label, l.id) b`;
 /** With lease_end_invoices: also what leases that are over add to the figure. */
 const MONTH_WITH_ENDED_SQL = `SELECT m.bills, (SELECT coalesce(jsonb_agg(to_jsonb(e)), '[]'::jsonb) FROM (${ENDED_BILLS_SQL}) e) AS ended FROM (${MONTH_BILLS_SQL}) m`;
 

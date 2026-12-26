@@ -247,6 +247,8 @@ test("MGT-143-AC4 (Codex code-review SHOULD 1): with no method, the full query t
   }
   const fixture = JSON.parse(readFileSync(TRACE_FIXTURE, "utf8")) as { traces: Record<string, TraceEntry[]> };
   assert.deepEqual(Object.keys(traces), ["success", "refusal", "first", "replay"]);
+  const ledgerInsert = (day: string) => `INSERT INTO ledger_transactions (org_id, property_id, lease_id, kind, currency, effective_date, description, source_table, source_id, created_by)
+     VALUES ($1,$2,$3,'payment',$4,${day},'payment','payments',$5,$6) RETURNING id`;
   // Preserve the recorded base fixture; upgrade only its exact setup pins for current-session parity.
   const setupPins = new Map([
     // Spec-Change: B-120 (PLT-55) adds app.b120_env_v2 to the session setup query
@@ -254,6 +256,8 @@ test("MGT-143-AC4 (Codex code-review SHOULD 1): with no method, the full query t
     ["SELECT set_config('request.jwt.claim.role', 'authenticated', true)", `SELECT set_config('request.jwt.claim.role', 'authenticated', true), ${transactionSettings()}`],
     // Spec-Change: B-120 (PLT-55) adds app.b120_env_v2 to the session setup query
     ["SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true)", `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), ${transactionSettings()}`],
+    // Spec-Change: a confirmed payment is booked on the day it is where the company is, not the database's (UTC).
+    [ledgerInsert("current_date"), ledgerInsert("(SELECT (now() AT TIME ZONE timezone)::date FROM organizations WHERE id = $1)")],
   ]);
   for (const name of Object.keys(traces)) {
     const upgraded = fixture.traces[name].map(entry => ({ ...entry, text: typeof entry.text === "string" ? setupPins.get(entry.text) ?? entry.text : entry.text }));
