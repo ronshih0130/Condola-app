@@ -6,6 +6,8 @@ export const ERRORS: Record<string, string> = {
   "errors.required": "i_required",
   "errors.ownerFeeMissing": "i_owner_fee_missing",
   "errors.generic": "i_generic",
+  // The joining form of a colleague who already has an account sends this key as it is.
+  "i_portal_password_wrong": "i_portal_password_wrong",
   "errors.firstBillCustodianMissing": "i_first_bill_custodian_missing",
   "errors.firstBillDepositReversalRefused": "i_first_bill_deposit_reversal_refused",
   "errors.leaseFailed": "i_lease_failed",

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import React, { useEffect, useRef, useState, type ReactNode } from "react";
 import { PendingSubmit } from "@/components/pending-submit";
 import { CopyText } from "./copy-text";
 
@@ -17,6 +17,19 @@ export function backupCode(text: string) {
 /** The page is built again after a wrong code, so the tab remembers which field it was. Never the code itself. */
 const WAY = "condola-two-step-way";
 
+export function TwoStepKeyV4({ secret, otpauth, qr, words }: {
+  secret: string; otpauth?: string; qr: ReactNode;
+  words: Pick<TwoStepWords, "openApp" | "byHand" | "copy" | "copied" | "copyFailed">;
+}) {
+  const key = useRef<HTMLElement>(null);
+  return <div data-testid="enroll-key">
+    {otpauth ? <a className="b4-btn wide b4-two-phone" href={otpauth}>{words.openApp}</a> : null}
+    {qr ? <div className="b4-qr b4-two-wide">{qr}</div> : null}
+    <p className="b4-m b4-t">{words.byHand}</p>
+    <div className="b4-key"><code ref={key}>{secret.match(/.{1,4}/g)?.join(" ")}</code><CopyText text={secret} source={key} className="b4-lk" words={words} /></div>
+  </div>;
+}
+
 /** Drawings login-code, login-backup, mfa-setup, mfa-desktop. One field, one action and one name (`code`), as in 3.0; the
  * choice between the app and a backup code is only which field is drawn, and it stays after a wrong code. */
 export function TwoStepV4({ setup, enroll, next, wrong, words, action }: {
@@ -27,7 +40,6 @@ export function TwoStepV4({ setup, enroll, next, wrong, words, action }: {
   next: string; wrong: boolean; words: TwoStepWords; action: Action;
 }) {
   const [backup, setBackup] = useState(false), [failed, setFailed] = useState<"app" | "backup">("app");
-  const key = useRef<HTMLElement>(null);
   const show = wrong && failed === (backup ? "backup" : "app"), way = backup ? "backup" : "app";
   useEffect(() => {
     try { if (wrong && !enroll && sessionStorage.getItem(WAY) === "backup") { setBackup(true); setFailed("backup"); } } catch { /* storage is off: the app field shows */ }
@@ -41,12 +53,7 @@ export function TwoStepV4({ setup, enroll, next, wrong, words, action }: {
     {setup ? <><p className="b4-two-phone">{words.setupSay}</p><p className="b4-two-wide">{setup.qr ? words.scanSay : words.setupSay}</p></> : <p>{backup ? words.backupSay : words.say}</p>}
     <input type="hidden" name="step" value={enroll ? "enroll" : "2fa"} />
     <input type="hidden" name="next" value={next} />
-    {setup ? <div data-testid="enroll-key">
-      <a className="b4-btn wide b4-two-phone" href={setup.otpauth}>{words.openApp}</a>
-      {setup.qr ? <div className="b4-qr b4-two-wide">{setup.qr}</div> : null}
-      <p className="b4-m b4-t">{words.byHand}</p>
-      <div className="b4-key"><code ref={key}>{setup.secret.match(/.{1,4}/g)?.join(" ")}</code><CopyText text={setup.secret} source={key} className="b4-lk" words={words} /></div>
-    </div> : null}
+    {setup ? <TwoStepKeyV4 {...setup} words={words} /> : null}
     <label className="b4-f" key={way}>{backup ? words.backup : words.code}
       <input className="b4-inp" name="code" data-testid="mfa-code" autoFocus={!setup} aria-invalid={show || undefined} aria-describedby={show ? "two-step-wrong" : undefined}
         {...(backup ? { autoCapitalize: "characters", autoComplete: "off", spellCheck: false } : { inputMode: "numeric" as const, autoComplete: "one-time-code" })} />

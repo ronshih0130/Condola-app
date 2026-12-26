@@ -1,3 +1,4 @@
+import React from "react";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "@/components/link";
 import { notFound, redirect } from "next/navigation";
@@ -8,6 +9,7 @@ import { actionUpdateProperty } from "@/server/actions";
 import { listOwners, propertyEditor } from "@/server/queries";
 import { displaySampleName } from "@/server/sandbox-data";
 import { archiveView } from "@/server/record-archive";
+import { pageBrandV4 } from "@/server/brand-v4";
 import { shownElectricity } from "@/server/property-electricity";
 import { getSession } from "@/server/session";
 
@@ -27,6 +29,7 @@ export default async function EditPropertyPage({
   if (archivedView.observed.archivedAtUtc || archivedView.observed.inherited.length) redirect(`/m/archive/property/${id}`);
   const [property, owners] = await Promise.all([propertyEditor(session, id), listOwners(session, id)]);
   if (!property) notFound();
+  const look = await pageBrandV4(session.orgId) ? "v4" : undefined;
   const address = property.address ?? {};
   const street = address.street || address.line || "";
   const major = (minor: string | null) => {
@@ -34,19 +37,30 @@ export default async function EditPropertyPage({
     const value = Number(minor) / 100;
     return Number.isFinite(value) ? String(value) : "";
   };
+  const form = (
+    <PropertyEditForm
+      look={look}
+      propertyId={property.id}
+      owners={owners.map((owner) => ({ id: owner.id, name: owner.name }))}
+      save={actionUpdateProperty}
+      stored={{
+        name: property.name, city: address.city ?? "", district: address.district ?? "", street,
+        ownerContactId: property.owner_contact_id ?? "", meterSerial: property.meter_serial ?? "", ...shownElectricity(property),
+        bill: major(property.bill_minor), usage: property.usage ?? "",
+      }}
+    />
+  );
+  if (look) return (
+    <div className="b4"><div className="b4-region"><section className="b4-property-edit">
+      <div><Link className="b4-lk b4-back" href={`/m/properties/${id}`}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>{displaySampleName(property.name)}</Link>
+        <h1 className="b4-h1">{t("i_property_edit")}</h1></div>
+      {form}
+    </section></div></div>
+  );
   return (
     <>
       <PageHeader title={t("i_property_edit")} crumb={<Link href={`/m/properties/${id}`}>{displaySampleName(property.name)}</Link>} />
-      <PropertyEditForm
-        propertyId={property.id}
-        owners={owners.map((owner) => ({ id: owner.id, name: owner.name }))}
-        save={actionUpdateProperty}
-        stored={{
-          name: property.name, city: address.city ?? "", district: address.district ?? "", street,
-          ownerContactId: property.owner_contact_id ?? "", meterSerial: property.meter_serial ?? "", ...shownElectricity(property),
-          bill: major(property.bill_minor), usage: property.usage ?? "",
-        }}
-      />
+      {form}
     </>
   );
 }

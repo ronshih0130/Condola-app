@@ -1,6 +1,6 @@
 "use client";
 
-import type { CSSProperties } from "react";
+import React, { type CSSProperties } from "react";
 import { useFormStatus } from "react-dom";
 
 export function PendingSubmit({
