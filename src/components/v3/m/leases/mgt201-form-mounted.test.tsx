@@ -60,6 +60,7 @@ test("MGT-201 form mounted: effects, field errors, dialog, refusals that keep wh
   let page = await open({ form: form({}, { paper: true }) });
   const save = () => page.getByRole("button", { name: "儲存", exact: true }), effects = () => page.getByTestId("mgt201-effects").locator("p");
   await expect(save()).toBeDisabled();
+  await expect(page.getByText("請在此更正填錯的租約資料，並依雙方已簽署的租約填寫。")).toBeVisible();
   await expect(page.getByText("請確認修改後的內容與已上傳的租約檔案一致。")).toBeVisible();
   await expect(page.getByText("約 2.08 個月租金")).toBeVisible();
   // Changing the rent never changes the deposit; here it takes the deposit under two months.
@@ -110,11 +111,37 @@ test("MGT-201 form mounted: effects, field errors, dialog, refusals that keep wh
   await dialog.getByLabel("修改原因（必填）").fill("匯入時填錯");
   await dialog.getByRole("button", { name: "確認修改" }).click();
   await expect.poll(async () => (await calls(page)).length).toBe(3);
-  assert.deepEqual((await calls(page))[2], { rentMinor: 1350000, depositMinor: 2500000, startDate: "2026-11-01", endDate: "2027-05-31", dueDay: 10,
+  const { bill, ...importedSave } = (await calls(page))[2];
+  assert.equal(bill, null);
+  assert.deepEqual(importedSave, { rentMinor: 1350000, depositMinor: 2500000, startDate: "2026-11-01", endDate: "2027-05-31", dueDay: 10,
     leaseId: LEASE, version: "v1", reason: "匯入時填錯", depositReason: "", idempotencyKey: KEY });
   await answer(page, 2, { state: "saved", depositWarn: false });
   await expect(page).toHaveURL(`http://127.0.0.1/m/leases/${LEASE}?saved=terms`);
   await page.close();
+
+  await t.test("a paper lease shows the replacement in the form and dialog and sends that bill with the save", async () => {
+    const own = { state: "own", invoiceId: OTHER, month: "2027-01", totalMinor: 6600000, dueOn: "2027-01-12", depositPaidMinor: 0, basis: null } as const;
+    page = await open({ form: form({ rentMinor: 2200000, depositMinor: 4400000, startDate: "2027-01-01", billed: true,
+      billedMonth: "2027-01", rentMonths: ["2027-01"], paperLease: { bill: own } }, { paper: true }) });
+    await expect(page.locator("#mgt201-start")).toBeDisabled();
+    await page.getByLabel("月租", { exact: true }).fill("20000");
+    await page.locator("#mgt201-deposit").fill("40000");
+    await page.getByLabel("每月繳租日").fill("10");
+    const replacement = "2027 年 1 月的帳單會作廢，並以新的金額重新開立：NT$66,000 → NT$60,000，繳款期限為 2027-01-12。";
+    const applies = "新租金和繳租日從 2027 年 1 月的帳單開始適用。";
+    await expect(effects()).toHaveText([replacement, applies]);
+    await save().click();
+    await expect(dialog.getByText("請確認修改後的內容與已上傳的租約檔案一致。")).toBeVisible();
+    await expect(dialog.getByText(replacement)).toBeVisible();
+    await expect(dialog.getByText(applies)).toBeVisible();
+    await expect(dialog.getByText(/已開立的帳單不會更動|修改押金不會產生或更動帳單/)).toHaveCount(0);
+    await dialog.getByLabel("修改原因（必填）").fill("更正填錯的資料");
+    await dialog.getByRole("button", { name: "確認修改" }).click();
+    await expect.poll(async () => (await calls(page)).map(call => call.bill)).toEqual([
+      { invoiceId: OTHER, month: "2027-01", oldMinor: 6600000, newMinor: 6000000, dueOn: "2027-01-12" },
+    ]);
+    await page.close();
+  });
 
   await t.test("with bills: the start is locked, months and gaps are named, the deposit makes no bill, over two months asks why", async () => {
     page = await open({ form: form({ billed: true, billedMonth: "2027-01", rentMonths: ["2026-11", "2027-01"], depositDecides: false }, { joined: { tenant: false, owner: true } }), moveOutOn: true });

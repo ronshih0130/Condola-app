@@ -1,5 +1,5 @@
 import { exactDepositMonths, depositMonthsShown } from "../../lib/deposit-months";
-import { changedTerms, depositAfterStart, termsApplyFrom, toldOnSave, type ImportedLeaseFacts, type ImportedLeaseForm, type ImportedTerms, type TermsProblem } from "../../lib/imported-lease-terms";
+import { changedTerms, depositAfterStart, replacedBill, termsApplyFrom, toldOnSave, type BillKept, type ImportedLeaseFacts, type ImportedLeaseForm, type ImportedTerms, type TermsProblem } from "../../lib/imported-lease-terms";
 import { moneyLabel } from "../../server/format";
 import { mgt180Copy } from "./brand-v3-mgt180";
 import { mgt190 } from "./brand-v3-mgt190";
@@ -8,10 +8,11 @@ import { correctionMonth } from "./imported-lease-correction";
 
 /** MGT-201: texts adopted by the CoS (2026-12-22). MGT-180 has no English page, so neither does this form. */
 export const mgt201 = {
-  intro: "請在此更正匯入時填錯的資料，並依雙方已簽署的租約填寫。",
+  intro: "請在此更正填錯的租約資料，並依雙方已簽署的租約填寫。",
   paper: "請確認修改後的內容與已上傳的租約檔案一致。",
   rent: "月租", startDate: "起租日", endDate: "到期日", dueDay: "每月繳租日", deposit: mgt180Copy.tabs.deposit,
   locked: "已開立的帳單是依起租日計算的，因此無法更改。",
+  paperLocked: "起租日目前無法在此更正。如有錯誤，請聯絡租多啦。",
   title: "確認修改租約條件", reason: "修改原因（必填）", confirm: "確認修改",
   dueDayRange: "繳租日須為 1–28",
   stale: "這份租約或帳單剛才有變動，因此尚未儲存。請確認目前的內容後，再重新修改。",
@@ -24,6 +25,11 @@ export const mgt201 = {
   months: (n: number) => `約 ${n} 個月租金`,
 };
 
+const keptReason: Record<BillKept, string> = {
+  paid: "已收到款項", reported: "有租客回報的繳款", deducted: "已用押金扣抵", statement: "已列入屋主報表",
+  closed: "所屬月份已月結", charges: "含有電費或其他費用", preview: "是在「帳單預覽」產生的",
+};
+
 /** 「11、12」, or 「2026 年 11、12 月、1」 when some are in another year. The sentence adds the last 「月」. */
 export function monthList(months: string[], thisYear: string): string {
   const years = [...new Set(months.map(month => month.slice(0, 4)))];
@@ -34,10 +40,19 @@ export function monthList(months: string[], thisYear: string): string {
 export function termsEffects(form: Pick<ImportedLeaseForm, "facts" | "fullBill">, next: ImportedTerms): string[] {
   const { facts } = form, changed = new Set(changedTerms(facts, next)), year = facts.today.slice(0, 4), lines: string[] = [];
   const month = (value: string) => correctionMonth(value, year, "zh-TW");
+  const paperBill = facts.paperLease?.bill, replacement = replacedBill(facts, next);
+  if (replacement) {
+    const money = (minor: number) => moneyLabel(minor, facts.currency, "zh-TW");
+    lines.push(`${month(replacement.month)} 月的帳單會作廢，並以新的金額重新開立：${money(replacement.oldMinor)} → ${money(replacement.newMinor)}，繳款期限為 ${replacement.dueOn}。`);
+  } else if (changed.has("rentMinor") || changed.has("depositMinor")) {
+    if (paperBill?.state === "kept") lines.push(`${month(paperBill.month)} 月的帳單${keptReason[paperBill.why]}，因此不會重新開立，金額維持不變。如需調整，請聯絡租多啦。`);
+    else if (paperBill?.state === "several") lines.push("此租約已開立多張帳單，因此都不會重新開立，金額維持不變。如需調整，請聯絡租多啦。");
+  }
   if (changed.has("rentMinor") || changed.has("dueDay")) {
     const item = !changed.has("dueDay") ? "新租金" : changed.has("rentMinor") ? "新租金和繳租日" : "新繳租日";
     const apply = termsApplyFrom(facts, next.startDate);
-    if (apply.applies !== "none" || !apply.gaps.length) lines.push(apply.applies === "none" ? "這份租約之後不會再開立帳單，修改只會更新租約內容。"
+    if (replacement) lines.push(`${item}從 ${month(replacement.month)} 月的帳單開始適用。`);
+    else if (apply.applies !== "none" || !apply.gaps.length) lines.push(apply.applies === "none" ? "這份租約之後不會再開立帳單，修改只會更新租約內容。"
       : apply.applies === "first" ? `${item}從第一張帳單開始適用。` : `${item}從 ${month(apply.month!)} 月的帳單開始適用。已開立的帳單不會更動。`);
     if (apply.gaps.length) lines.push(`${monthList(apply.gaps, year)} 月尚未在租多啦開立帳單，如有開立，也會適用。如租金已在其他地方收取，請勿開立。`);
   }
@@ -47,11 +62,15 @@ export function termsEffects(form: Pick<ImportedLeaseForm, "facts" | "fullBill">
   else if (deposit === "billed" && form.fullBill) lines.push("押金會列入第一張帳單。");
   // A planned or recorded move-out is where bills stop, so neither sentence holds then.
   if (changed.has("endDate") && next.endDate && !facts.leftOn && !facts.plannedMoveOut) {
-    if (form.fullBill) lines.push("修改到期日不會停止開立帳單，最後一個月也以整月計算。");
+    const endMonth = next.endDate.slice(0, 7);
     const nextDay = new Date(Date.parse(`${next.endDate}T00:00:00Z`) + 86_400_000).toISOString().slice(8, 10);
-    if (facts.rentMonths.includes(next.endDate.slice(0, 7)) && nextDay !== "01") lines.push(`${month(next.endDate.slice(0, 7))} 月的帳單已依整月開立，不會更動。`);
+    const replacesEndMonth = replacement?.month === endMonth;
+    const proratedEnd = replacesEndMonth && paperBill?.state === "own" && paperBill.basis?.prorateFirstPeriod === true
+      && (next.startDate !== `${endMonth}-01` || nextDay !== "01");
+    if (form.fullBill && !proratedEnd) lines.push("修改到期日不會停止開立帳單，最後一個月也以整月計算。");
+    if (!replacesEndMonth && facts.rentMonths.includes(endMonth) && nextDay !== "01") lines.push(`${month(endMonth)} 月的帳單已依整月開立，不會更動。`);
   }
-  if (changed.has("depositMinor") && facts.billed) lines.push(next.depositMinor > facts.depositMinor
+  if (!replacement && changed.has("depositMinor") && facts.billed) lines.push(next.depositMinor > facts.depositMinor
     ? "修改押金不會產生或更動帳單。如向租客補收差額，請在收到後到「押金」記錄。"
     : "修改押金不會產生或更動帳單。如退還差額給租客，目前尚無法在租多啦記錄。");
   return lines;
@@ -64,6 +83,7 @@ export function problemText(problem: TermsProblem, facts: ImportedLeaseFacts, mo
     case "date": return date;
     case "day": return mgt201.dueDayRange;
     case "billed": return mgt201.locked;
+    case "paperLease": return mgt201.paperLocked;
     case "afterMoveOut": return "起租日不能晚於搬離日。";
     case "beforeStart": return "到期日不能早於起租日。";
     case "beforeToday": return "到期日不能早於今天。" + (moveOutOn ? "租客已搬離時，請登記搬離日。" : "");

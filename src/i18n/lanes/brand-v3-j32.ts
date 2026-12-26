@@ -1,4 +1,5 @@
 import type { Locale } from "../index";
+import { brandV3NavigationCopy } from "./brand-v3";
 
 // J3 step 2 S1 UI: the complete 帳單預覽 (MGT-169-AC6 amended; R36-BILL-FULL, R36-BILL-FULL-390).
 // Approved (Ron 2026-12-06, hub full-bill-1206/questions.md 「新字」 list, P52): lead hint, 押金, 其他, 電費, 下期列入, 待確認,
@@ -53,6 +54,7 @@ const zh = {
   depositNote: "押金只列在第一期帳單。",
   roundNote: "金額四捨五入到元。",
   collapse: "收起", notMade: "{n} 份未產生", madeAndLeft: "合計 {n} 份",
+  reissued: "本月帳單已在更正租約時重新開立，請到「收款」查看。",
   // MGT-170-AC8 (adopted 2026-12-24): 電費登記, a deduction of another amount than the registered one; the sentence after registering.
   deductedPart: "已用押金扣抵 {amount}",
   registered: { bill: "電費已登記，會列入租客的下一張帳單。", settlement: "電費已登記。租客已登記搬離，請在退租結算處理此筆電費。",
@@ -113,6 +115,7 @@ const en: typeof zh = {
   depositNote: "The security deposit is only on the first bill.",
   roundNote: "Amounts are rounded to the dollar.",
   collapse: "Close", notMade: "{n} not generated", madeAndLeft: "Total: {n}",
+  reissued: `This month's bill was issued again when the lease was corrected. You can see it under ${brandV3NavigationCopy("en").money}.`,
   deductedPart: "{amount} taken from the security deposit",
   registered: { bill: "Electricity recorded. It goes on the tenant's next bill.", settlement: "Electricity recorded. The tenant's move-out is recorded, so please handle this electricity in the move-out settlement.",
     both: "Electricity recorded. For tenants whose move-out is recorded, please handle it in the move-out settlement. For all other tenants, it goes on their next bill." },
