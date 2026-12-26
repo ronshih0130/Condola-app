@@ -125,6 +125,7 @@ type TicketRow = {
   property_id: string;
   unit_id: string | null;
   scheduled_on: string | null;
+  completed_on: string | null;
   currency: string | null;
   property_currency: string;
   expense_id: string | null;
@@ -377,7 +378,7 @@ async function loadTicket(client: Client, ticketId: string, orgId: string) {
   return maybe<TicketRow>(
     client,
     `SELECT t.id::text, t.status::text, t.title, t.property_id::text, t.unit_id::text,
-            t.scheduled_on::text, t.currency, p.currency AS property_currency, t.expense_id::text,
+            t.scheduled_on::text, t.completed_on::text, t.currency, p.currency AS property_currency, t.expense_id::text,
             t.assigned_vendor_contact_id::text, t.final_cost_minor::text, t.cost_bearer::text
        FROM maintenance_tickets t
        JOIN properties p ON p.id = t.property_id
@@ -1056,9 +1057,12 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
       vendor_contact_id: string | null;
       reported_cost: string | null;
       reported: boolean;
+      /** The day of the vendor's report in Taipei. */
+      reported_on: string;
     }>(
       client,
-      `SELECT id::text, vendor_name, vendor_contact_id::text, reported_cost_minor::text AS reported_cost, reported_at IS NOT NULL AS reported
+      `SELECT id::text, vendor_name, vendor_contact_id::text, reported_cost_minor::text AS reported_cost, reported_at IS NOT NULL AS reported,
+              (reported_at AT TIME ZONE 'Asia/Taipei')::date::text AS reported_on
          FROM repair_vendor_jobs
         WHERE id = $1 AND ticket_id = $2 AND org_id = $3 AND active AND revoked_at IS NULL
         FOR UPDATE`,
@@ -1085,7 +1089,8 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
     const openAgain = openAgainAfterReport(ticket.status), nextStatus = openAgain ? ticket.status : "closed";
     if (openAgain) await assertEstimateLetsClose(client, session.orgId, ticket.id);
     const today = taipeiToday();
-    const incurredOn = vendorCompletedOn(ticket.scheduled_on, today);
+    // MGT-218-AC5: the cost keeps its real day. The report may have written an appointment still ahead into completed_on (vendorCompletedOn), so the earlier day counts.
+    const incurredOn = ticket.completed_on && ticket.completed_on < job.reported_on ? ticket.completed_on : job.reported_on;
     const currency = (ticket.currency || ticket.property_currency).trim();
     const posted = await insertPostedRepairExpense(client, session, {
       propertyId: ticket.property_id,
@@ -1110,7 +1115,7 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
               resolved_at = CASE WHEN $8 THEN resolved_at ELSE coalesce(resolved_at, now()) END,
               closed_at = CASE WHEN $8 THEN closed_at ELSE coalesce(closed_at, now()) END
         WHERE id = $1 AND org_id = $2`,
-      [ticket.id, session.orgId, posted.expenseId, amount, currency, nextStatus, posted.incurred, openAgain, choice.payer],
+      [ticket.id, session.orgId, posted.expenseId, amount, currency, nextStatus, vendorCompletedOn(ticket.scheduled_on, today), openAgain, choice.payer],
     );
     await client.query(
       `UPDATE repair_vendor_jobs

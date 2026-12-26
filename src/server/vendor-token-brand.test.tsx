@@ -417,7 +417,7 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    let actual = file === "src/server/vendor-repair.ts" ? withoutVendorLine(withoutVen33(withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutCostAsSaved(withoutVendorLinkOff(withoutCostPayer(withoutSharedBefore(withoutSecondConnection(source(file)))))))))))))) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutVendorLine(withoutVen33(withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutCostAsSaved(withoutVendorLinkOff(withoutCostPayer(withoutSharedBefore(withoutSecondConnection(withoutCostDay(source(file))))))))))))))) : source(file);
     actual = withoutPlt55Pr4(file, actual);
     actual = withoutPhotosOver(file, actual);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
@@ -634,6 +634,22 @@ function withoutVendorLinkOff(text: string) {
     .replace(loader, () => block(prior, "/** Internal: caller owns", report))
     .replace(stream, () => block(prior, "export async function findVendorPhoto(", stream) + stream)
     .replace("export const openVendorPhoto = streamVendorPhoto;\n", () => block(prior, "export async function openVendorPhoto("));
+}
+
+// Spec-Change: MGT-218-AC5, a confirmed cost keeps the day the repair was completed; it took the day of confirming.
+function withoutCostDay(text: string) {
+  for (const [from, to] of [
+    ["  completed_on: string | null;\n", ""],
+    ["t.scheduled_on::text, t.completed_on::text, t.currency", "t.scheduled_on::text, t.currency"],
+    ["      /** The day of the vendor's report in Taipei. */\n      reported_on: string;\n", ""],
+    ["reported_at IS NOT NULL AS reported,\n              (reported_at AT TIME ZONE 'Asia/Taipei')::date::text AS reported_on\n", "reported_at IS NOT NULL AS reported\n"],
+    ["    // MGT-218-AC5: the cost keeps its real day. The report may have written an appointment still ahead into completed_on (vendorCompletedOn), so the earlier day counts.\n    const incurredOn = ticket.completed_on && ticket.completed_on < job.reported_on ? ticket.completed_on : job.reported_on;\n", "    const incurredOn = vendorCompletedOn(ticket.scheduled_on, today);\n"],
+    ["nextStatus, vendorCompletedOn(ticket.scheduled_on, today), openAgain, choice.payer]", "nextStatus, posted.incurred, openAgain, choice.payer]"],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
 }
 
 /** Vendors with the same name: a confirmed cost is booked to the vendor who had the job, not looked up by name. */

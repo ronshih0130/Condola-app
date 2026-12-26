@@ -7,6 +7,7 @@ import { brandV3ReadForOrg } from "./brand-v3";
 import { maybe, one, svc, tx } from "./db";
 import { FlowError } from "./errors";
 import { taipeiToday } from "./money";
+import { lockOwnerMonths } from "./owner-open-month";
 import { can, canTicketPhotos, assertPerm } from "./perms";
 import { admitTicketArchiveAncestry } from "./record-archive-admission";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
@@ -30,7 +31,7 @@ import {
   photoFileId,
   tenantCancelAllowed,
 } from "./repair-rules";
-import { BOOKED_STATUSES } from "./repair-cost-rules";
+import { BOOKED_STATUSES, draftExpenseDay } from "./repair-cost-rules";
 import { keepNewerRepairFields, oneLine, type RepairFields } from "./repair-seen-rules";
 import type { Session } from "./types";
 import { requireOrgScope } from "./org-guard";
@@ -99,25 +100,13 @@ async function loadTicket(client: Client, ticketId: string, orgId: string) {
   );
 }
 
-async function openDay(client: Client, orgId: string) {
+async function lastClosedMonth(client: Client, orgId: string) {
   const closed = await maybe<{ m: string | null }>(
     client,
     `SELECT max(period_month)::text AS m FROM month_closes WHERE org_id = $1`,
     [orgId],
   );
-  const today = taipeiToday();
-  if (!closed?.m) return today;
-  const closedMonth = closed.m.slice(0, 7);
-  if (today.slice(0, 7) > closedMonth) return today;
-  const [year, month] = closedMonth.split("-").map(Number);
-  const nextYear = month === 12 ? year + 1 : year;
-  const nextMonth = month === 12 ? 1 : month + 1;
-  return `${nextYear}-${String(nextMonth).padStart(2, "0")}-01`;
-}
-
-function incurredOn(preferred: string | null, firstOpen: string) {
-  const day = preferred || firstOpen;
-  return day.slice(0, 7) < firstOpen.slice(0, 7) ? firstOpen : day;
+  return closed?.m?.slice(0, 7) ?? null;
 }
 
 async function insertTimeline(
@@ -158,6 +147,8 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
   if (input.postExpense && !can(session, "exp.add")) throw new FlowError("errors.forbidden");
 
   return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "tickets.update", async () => {
+    // Before any row: a month can't be closed between reading the last closed one and saving the expense.
+    if (input.postExpense) await lockOwnerMonths(client, session.orgId);
     const prior = await maybe<StoredFields>(client,
       `SELECT status::text, scheduled_on::text, vendor_name, estimated_cost_minor::text, final_cost_minor::text, cost_bearer::text, completed_on::text FROM maintenance_tickets WHERE id=$1 AND org_id=$2`,[ticketId,session.orgId]);
     if (!prior) throw new FlowError("errors.notFound");
@@ -327,7 +318,7 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
       return null;
     }
 
-    const day = incurredOn(completedOn || scheduledOn, await openDay(client, session.orgId));
+    const day = draftExpenseDay({ completedOn, scheduledOn, closedMonth: await lastClosedMonth(client, session.orgId), today: taipeiToday() });
     const expense = await one<{ id: string }>(
       client,
       `INSERT INTO expenses (

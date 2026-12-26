@@ -31,6 +31,7 @@ import {
   tenantCancelAllowed,
   ticketPhotoPath,
 } from "./repair-rules";
+import { draftExpenseDay } from "./repair-cost-rules";
 import { confirmTicketPhoto, discardUploadAllowed, issueUploadGrant, ticketPhotoResponse, uploadGrantMatches } from "./ticket-photos";
 import type { Session } from "./types";
 
@@ -384,6 +385,23 @@ test("the repair migration follows 20261023090000 and posts only a draft link", 
   // Spec-Change: CoS 2026-12-22 repair costs need a payer: the checkbox moved to its own component.
   assert.match(page, /<RepairPostExpense /);
   assert.match(readFileSync("src/components/repair-post-expense.tsx", "utf8"), /data-testid="repair-post-expense"/);
+});
+
+test("the day of a repair's draft expense: the completed day unless its month is closed, never ahead", () => {
+  const day = (completedOn: string | null, scheduledOn: string | null, closedMonth: string | null, today = "2026-12-02") => draftExpenseDay({ completedOn, scheduledOn, closedMonth, today });
+  assert.equal(day("2026-11-28", null, null), "2026-11-28");
+  assert.equal(day("2026-11-28", "2026-11-20", "2026-10"), "2026-11-28");
+  assert.equal(day("2026-11-28", null, "2026-11"), "2026-12-02", "closed: the first open day");
+  assert.equal(day("2026-10-28", null, "2026-11"), "2026-12-02", "before the last closed month too");
+  assert.equal(day("2026-12-01", null, "2026-11"), "2026-12-01");
+  assert.equal(day("2026-12-05", null, null), "2026-12-02", "never ahead");
+  assert.equal(day(null, null, null), "2026-12-02");
+  assert.equal(day(null, "2026-11-28", null), "2026-12-02", "only planned last month, as before");
+  assert.equal(day(null, "2026-12-01", null), "2026-12-01", "only planned this month, as before");
+  assert.equal(day(null, "2026-12-05", null), "2026-12-02", "only planned, ahead");
+  // This month is closed already: the next one's first day, as before.
+  assert.equal(day("2026-12-01", null, "2026-12"), "2027-01-01");
+  assert.equal(day(null, null, "2026-11", "2026-11-30"), "2026-12-01");
 });
 
 test("confirm returns an attached photo and deletes only an unattached upload issued to this caller", async () => {
