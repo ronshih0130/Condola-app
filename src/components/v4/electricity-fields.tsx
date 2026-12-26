@@ -14,7 +14,7 @@ type Extra = {
 };
 const Bad = ({ id, testId, children }: { id: string; testId: string; children: ReactNode }) => <p id={id} role="alert" className="b4-err" data-testid={testId}>{children}</p>;
 
-function Drawn({ copy, labels, kind, spaces, registered, sums, typed, values, empty = null, asks, days = null, support, locale, title, payer, price, filled, refusal, children,
+function Drawn({ copy, labels, kind, spaces, registered, sums, typed, empty = null, asks, days = null, support, locale, title, payer, price, filled, refusal, children,
   again, choose, missing, miss, twoMeters, remind, single, kwh, value, type, asked, dates }: Fields & Extra & FieldParts) {
   const c = brandV4UtilitiesCopy(locale), id = useId(), question = useRef<HTMLFieldSetElement>(null), alert = useRef<HTMLParagraphElement>(null), refused = useRef<HTMLDivElement>(null), comma = locale === "zh-TW" ? "，" : ", ";
   // MGT-220-AC1: a registered month asks first. The fields are there from the start, so what was typed or filled in is always sent, and a refusal shows them again.
