@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual, createHash } from "node:crypto";
 import type { Client } from "pg";
-import { query, withClient } from "./db";
+import { query } from "./db";
 import { dropStepsOn, endSessionsOn, HOLD_LIMIT } from "./person-lock";
 
 /**
@@ -81,21 +81,6 @@ export async function dropResets(userId: string) {
   if ((await query<{ present: boolean }>("SELECT to_regclass('auth.one_time_tokens') IS NOT NULL AS present")).rows[0]?.present) {
     await query("DELETE FROM auth.one_time_tokens WHERE user_id = $1 AND token_type::text = 'recovery_token'", [userId]);
   }
-}
-
-/** The provider's answer to a change of address is missing: whatever the address before has opened, ends. */
-export async function changeUnknown(userId: string) {
-  await dropResets(userId);
-  await withClient(async (client) => {
-    await client.query("BEGIN");
-    try {
-      await endSessionsOn(client, userId);
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw error;
-    }
-  });
 }
 
 /** The provider says that the new address is confirmed. Unless its own confirmation came through here, that was about the

@@ -13,7 +13,7 @@ import { redeemPartnerCode } from "./partners";
 import { countryByCode } from "@/countries";
 import { normalizePhone } from "./lease-rules";
 import { passwordAcceptable, passwordIssues } from "./password";
-import { HAS_PASSWORD, HOLD_LIMIT, markOf, PERSON_MARK, tryAgain } from "./person-lock";
+import { endSessionsOn, HAS_PASSWORD, HOLD_LIMIT, markOf, PERSON_MARK, tryAgain } from "./person-lock";
 import { seedSandboxForNewFirm } from "./sandbox";
 import { writeConsent, type ConsentRepository } from "./consent";
 import { passConsentGate } from "./consent-gate";
@@ -23,7 +23,7 @@ import {
 } from "./partner-consent";
 import { signupConsentMetadata, signupRequestBody, type SignupConsentMetadata } from "./legal-versions";
 import { createSignupLink, deliverSignupMail, gateSignupMail, signupMailWaits } from "./signup-mail";
-import { changeUnknown, closeMovedOn, dropOpenPasswordOn, dropResets, settlePasswordOn, signupPasswordOpen, signupProof } from "./signup-proof";
+import { closeMovedOn, dropOpenPasswordOn, dropResets, settlePasswordOn, signupPasswordOpen, signupProof } from "./signup-proof";
 import { holdMail, mailLimited, mailReady, mailRecipientAllowed, releaseMail, spendHeldAddress, testMailWithheld, type MailHold } from "./mail";
 import { gotrueEndpoint, gotrueVerifyBody, parseGotrueUserId, parseSupabaseSignup, signupConfirmUrl, signupMailVia } from "./signup-gotrue";
 
@@ -98,6 +98,12 @@ async function inTx<T>(fn: (client: Client) => Promise<T>): Promise<T> {
       throw error;
     }
   });
+}
+
+/** The provider's answer to a change of address is missing: whatever the address before has opened, ends. */
+async function changeUnknown(userId: string) {
+  await dropResets(userId);
+  await inTx((client) => endSessionsOn(client, userId));
 }
 
 async function findUser(client: Client, email: string) {
