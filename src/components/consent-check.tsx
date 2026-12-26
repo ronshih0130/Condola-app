@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useState } from "react";
+import React, { createContext, useCallback, useContext, useState } from "react";
 import Link from "@/components/link";
 import { PendingSubmit } from "./pending-submit";
 import { useT } from "./locale";
@@ -68,6 +68,7 @@ export function LegalConsentCheckbox({
           value="on"
           checked={agreed}
           required
+          aria-invalid={look && (error || (changed && !agreed)) ? true : undefined}
           data-testid={inputTestId}
           onChange={(event) => setAgreed?.(event.target.checked)}
         />
@@ -85,7 +86,7 @@ export function LegalConsentCheckbox({
       {changed && !agreed ? (
         <TermsSentence className={look ? "b4-err" : "alert bad"} loaded={changed === "unknown"}>{t(`i_terms_changed_${changed}`)}</TermsSentence>
       ) : error ? (
-        <p className={look ? "b4-err" : "hint"} data-testid={errorTestId}>
+        <p className={look ? "b4-err" : "hint"} role={look ? "alert" : undefined} data-testid={errorTestId}>
           {t(message)}
         </p>
       ) : null}

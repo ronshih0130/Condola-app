@@ -1379,3 +1379,11 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="tru
 .b4.b4.b4.b4 .b4-move-out .b4-move-lks { gap:0 20px; }
 .b4.b4.b4.b4 .b4-move-out button.b4-lk { border:0; background:none; font:inherit; font-weight:600; cursor:pointer; }
 .b4.b4.b4.b4 .b4-lease-page #lease-terms > .b4-note { margin:4px 0 12px; }
+
+/* Team invitation (PLT-81) */
+.b4.b4.b4.b4 .b4-team-join { display:grid; gap:16px; min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-team-join form[hidden] { display:none; }
+.b4.b4.b4.b4 .b4-team-join .b4-lk { justify-self:start; min-height:44px; }
+.b4.b4.b4.b4 .b4-team-join button.b4-lk { border:0; padding:0; background:none; }
+.b4.b4.b4.b4 .b4-team-join .b4-inp { min-width:0; min-height:44px; }
+.b4.b4.b4.b4 .b4-team-join .b4-ck a { display:inline-flex; align-items:center; min-height:44px; }

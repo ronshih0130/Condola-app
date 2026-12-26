@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import React, { type ReactNode } from "react";
 
 /** Brand 4.0 frame for pages without the app shell (kit.html 「登入與同意條款的外框」): one task. The site header already shows the name. */
 export function GateV4({ children }: { children: ReactNode }) {
