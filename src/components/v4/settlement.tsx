@@ -148,7 +148,7 @@ function Settlement({ leaseId, address, tenant, owner, collect, topup, s, view }
         {sent && view.canEditTerms ? <button type="button" className="b4-lk" disabled={busy} onClick={() => void s.correction("begin_correction")}>{c.correct}</button> : null}</div>
       {editable && !lines.length ? <p className="b4-m">{c.guidance}</p> : null}
       {editable ? lines.length ? <ul className="b4-list b4-settle-lines">{lines.map(line => <Line key={line.clientId} {...row} line={line} adding={open?.before === null && line === opened}
-          open={line === opened} hidden={open?.before === null && line === opened && !line.lineId} onOpen={() => setOpen({ clientId: line.clientId, lineId: line.lineId, before: line })} onClose={() => { toAdder.current = open?.before === null; setOpen(null); }} before={open?.before ?? null} saveAgain={() => { again.current = true; }} />)}</ul> : null
+          open={line === opened} hidden={open?.before === null && line === opened && !line.lineId} onOpen={() => setOpen({ clientId: line.clientId, lineId: line.lineId, before: line })} onDone={() => { toAdder.current = open?.before === null; setOpen(null); }} before={open?.before ?? null} saveAgain={() => { again.current = true; }} />)}</ul> : null
         : view.lines.length ? <ul className="b4-list b4-settle-lines">{view.lines.map(line => <li key={line.lineId} data-testid="r3mo-sent-line"><div className="b4-settle-line"><span><b>{line.category}</b>
             {line.note ? <span className="b4-m b4-settle-text">{line.note}</span> : null}<Files view={view} leaseId={leaseId} line={line} /><Counts s={s} lineId={line.lineId} /></span><b className="num">{less(line.amountMinor)}</b></div></li>)}</ul>
         : empty ? null : <p className="b4-m">{sentWords.noLines}</p>}
@@ -227,9 +227,9 @@ function Choice<V extends string>({ legend, why = [], options, value, problem, d
     {problem ? <p className="b4-err" role="alert" id={`${id}-ask`}>{problem}</p> : null}</fieldset>;
 }
 
-type LineProps = { s: SettlementState; view: R3moView; leaseId: string; line: EditableLine; open: boolean; adding: boolean; hidden: boolean; before: EditableLine | null; onOpen: () => void; onClose: () => void; saveAgain: () => void };
+type LineProps = { s: SettlementState; view: R3moView; leaseId: string; line: EditableLine; open: boolean; adding: boolean; hidden: boolean; before: EditableLine | null; onOpen: () => void; onDone: () => void; saveAgain: () => void };
 /** One deduction: its row, and the panel with its fields. The panel stays on the page while it is closed, so a file that failed can still be sent again. */
-function Line({ s, view, leaseId, line, open, adding, hidden, before, onOpen, onClose, saveAgain }: LineProps) {
+function Line({ s, view, leaseId, line, open, adding, hidden, before, onOpen, onDone, saveAgain }: LineProps) {
   const { amount, busy, confirm, uploadsPending, conflict, ownerReport } = s, frozen = busy || confirm || uploadsPending, stopped = frozen || !!conflict, id = useId();
   const [tried, setTried] = useState(false), saved = useRef(false), first = useRef<HTMLInputElement>(null);
   if (open && (uploadsPending || busy)) saved.current = true;
@@ -246,10 +246,10 @@ function Line({ s, view, leaseId, line, open, adding, hidden, before, onOpen, on
     {problem ? <p className="b4-err" role="alert" data-testid="r3mo-bill-problem">{billProblem(problem)}</p> : null}
     {line.failed ? <p className="b4-err" role="alert">{c.lineFailed}</p> : null}</>;
   /** 新增扣款 and 確定 save the draft, so nothing is lost with the page. If that fails, the panel stays with what was typed. */
-  const done = async () => { setTried(true); if (Object.keys(validateLines([line], unit).fields).length) return; if (!line.dirty || await s.run(false)) onClose(); };
+  const done = async () => { setTried(true); if (Object.keys(validateLines([line], unit).fields).length) return; if (!line.dirty || await s.run(false)) onDone(); };
   /** 取消: the list as it was before the panel opened, also where an upload or a failed save already stored something. */
   const cancel = () => {
-    onClose();
+    onDone();
     if (adding) { if (line.lineId) void s.removeLine(line); else s.dropNew(line.clientId); return; }
     if (!before || (!line.dirty && before.category === line.category && before.amount === line.amount && before.note === line.note && before.ownerPart === line.ownerPart)) return;
     s.putBack({ ...before, clientId: line.clientId }, saved.current); if (saved.current) saveAgain();
@@ -274,10 +274,10 @@ function Line({ s, view, leaseId, line, open, adding, hidden, before, onOpen, on
         {part ? <Choice legend={ownerWords.belongs} value={line.ownerPart} disabled={frozen} testid="r3mo-part" why={ownerReport!.openBill ? [ownerWords.openBill] : []} problem={unanswered === "part" ? ownerWords.choosePart : null}
           options={OWNER_PARTS.map(value => ({ value, label: ownerWords[value], hint: ownerWords[`${value}Hint`], off: value === "rent" && ownerReport!.openRent === true }))} onChange={value => s.change(line.clientId, "ownerPart", value)} /> : null}
         <Evidence s={s} view={view} leaseId={leaseId} line={line} files={files} disabled={stopped} />
-        {open ? <Problems s={s} close={onClose} /> : null}
+        {open ? <Problems s={s} close={onDone} /> : null}
         <div className="b4-acts"><button type="submit" className="b4-btn pri wide" disabled={stopped}>{busy ? c.saving : adding ? line.registrationId ? c.electricityAddByHand : ADD : topupWords.confirm}</button>
           <button type="button" className="b4-lk" disabled={frozen} onClick={cancel}>{c.cancel}</button></div>
-        {adding ? null : <button type="button" className="b4-btn del b4-settle-remove" disabled={stopped} onClick={() => { onClose(); void s.removeLine(line); }}>{c.removeItem}</button>}
+        {adding ? null : <button type="button" className="b4-btn del b4-settle-remove" disabled={stopped} onClick={() => { onDone(); void s.removeLine(line); }}>{c.removeItem}</button>}
       </form>
     </Panel>
   </li>;
