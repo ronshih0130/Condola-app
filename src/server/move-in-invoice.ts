@@ -56,7 +56,9 @@ export async function moveInHeld(client: Client, leaseId: string) {
   return depositHoldEnabled(org_id, client);
 }
 
-export async function issueMoveInInvoice(client: Client, leaseId: string, actualActor?: string) {
+/** reissue (MGT-201-AC10): the same first bill made again on the property's own day `on`, with rent and deposit only. Electricity
+ * registered since then goes on the next bill, as staff were told when they registered it. */
+export async function issueMoveInInvoice(client: Client, leaseId: string, actualActor?: string, reissue?: { on: string }) {
   if (await moveInHeld(client, leaseId)) return null;
   const existing = await maybe<{ id: string }>(
     client,
@@ -64,7 +66,7 @@ export async function issueMoveInInvoice(client: Client, leaseId: string, actual
     [leaseId],
   );
   if (existing) return existing.id;
-  const { lease, allocation, deposit, plan } = await readMoveInPlan(client, leaseId);
+  const { lease, allocation, deposit, plan } = await readMoveInPlan(client, leaseId, !reissue);
   const party = await one<{ contact_id: string }>(
     client,
     `SELECT contact_id FROM lease_parties WHERE lease_id = $1 AND role = 'primary' LIMIT 1`,
@@ -85,10 +87,10 @@ export async function issueMoveInInvoice(client: Client, leaseId: string, actual
     `INSERT INTO invoices (
        org_id, property_id, lease_id, bill_to_contact_id, invoice_number, currency, issue_date, due_date,
        period_start, period_end, status, source, created_by, einvoice_status
-     ) VALUES ($1,$2,$3,$4,$5,$6,current_date, current_date + 7, $7, $8, 'open', 'move_in', $9, 'not_applicable')
+     ) VALUES ($1,$2,$3,$4,$5,$6,coalesce($10::date,current_date), coalesce($10::date,current_date) + 7, $7, $8, 'open', 'move_in', $9, 'not_applicable')
      RETURNING id`,
     [lease.org_id, lease.property_id, leaseId, party.contact_id, number, lease.currency,
-      plan.calculation?.periodStart ?? lease.start_date, plan.calculation?.periodEnd ?? lease.end_date, actor],
+      plan.calculation?.periodStart ?? lease.start_date, plan.calculation?.periodEnd ?? lease.end_date, actor, reissue?.on ?? null],
   );
   const lines = plan.lines;
   for (let index = 0; index < lines.length; index += 1) {
@@ -109,8 +111,8 @@ export async function issueMoveInInvoice(client: Client, leaseId: string, actual
   const txn = await one<{ id: string }>(
     client,
     `INSERT INTO ledger_transactions (org_id, property_id, lease_id, kind, currency, effective_date, description, source_table, source_id, created_by)
-     VALUES ($1,$2,$3,'invoice',$4,current_date,$5,'invoices',$6,$7) RETURNING id`,
-    [lease.org_id, lease.property_id, leaseId, lease.currency, number, invoice.id, actor],
+     VALUES ($1,$2,$3,'invoice',$4,coalesce($8::date,current_date),$5,'invoices',$6,$7) RETURNING id`,
+    [lease.org_id, lease.property_id, leaseId, lease.currency, number, invoice.id, actor, reissue?.on ?? null],
   );
   await client.query(
     `INSERT INTO ledger_entries (org_id, transaction_id, account, amount_minor, currency, contact_id, property_id, lease_id, invoice_id, memo)

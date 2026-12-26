@@ -38,7 +38,7 @@ export type Mgt180Lease = {
   moveOut?: LeaseMoveOut;
   /** MGT-204-AC3, AC10: adding a co-tenant and taking one out; for those who may edit leases. */
   coTenants?: CoTenantState;
-  /** MGT-201: an active imported lease, for a company admin only. */
+  /** MGT-201: an active imported or paper lease, for a company admin only. */
   correction?: ImportedLeaseForm;
   updatedAt: string; signed: boolean; depositMonths: string | null; depositReason: string | null; firstPeriodBasis: unknown; savedProrate: boolean | null;
   propertyId: string; propertyName: string; unitId: string; unitLabel: string; rentalMode: string;
@@ -156,7 +156,8 @@ export async function readMgt180Lease(session: Session, leaseId: string, deps: D
             logServerError("mgt204_cotenants", error);
           }
         }
-        if (money && role === "admin" && lease.status === "active" && lease.esign === "imported" && lease.archiveState === "active" && can(admitted, "leases.edit")
+        if (money && role === "admin" && lease.status === "active" && lease.rentFrequency === "monthly"
+          && ["imported", "fully_signed", "not_sent"].includes(lease.esign) && lease.archiveState === "active" && can(admitted, "leases.edit")
           && await customAuthorityAllowsOn(client, admitted, "leases.edit") && await customAuthorityAllowsOn(client, admitted, null)) {
           // Its own savepoint: without this read the page still shows the lease, only without 「修改」.
           await client.query("SAVEPOINT mgt201_form");

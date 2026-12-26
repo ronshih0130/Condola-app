@@ -27,7 +27,7 @@ export async function OwnerOverviewPage({ session, params = {} }: { session: Ses
     <OwnerOverviewView units={result.units} money={result.money} locale={session.locale} calendar={session.calendar} />
     {/* OWN-33-AC1: 「我的物件」 (RO-UNITS, with the RO-UNIT panel links) below the O-OVW cards. */}
     <OwnerUnitsView result={{ state: "ready", rows: result.units }} locale={session.locale} calendar={session.calendar} anchorProperty={anchor} />
-    <OwnerSettlementCard session={session} />
+    <OwnerSettlementCard session={session} only3 />
   </>;
 }
 

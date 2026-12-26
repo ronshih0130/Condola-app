@@ -17,7 +17,8 @@ export function validateFirstPeriodSource(lease: FirstPeriodLeaseSource, checkEn
 }
 
 
-export async function readMoveInSource(client: Client, leaseId: string, lockAllocations = false) {
+/** withUtility false: electricity waiting for a bill stays where it is, for the next one. */
+export async function readMoveInSource(client: Client, leaseId: string, lockAllocations = false, withUtility = true) {
   const lease = await one<{
     property_id: string;
     org_id: string;
@@ -38,7 +39,7 @@ export async function readMoveInSource(client: Client, leaseId: string, lockAllo
   );
   // Read the same lease-visible candidates before the internal service-only filter.
   // A previously billed or deposit-settled allocation cannot become a first-invoice charge.
-  const candidates = await many<{ id: string }>(
+  const candidates = !withUtility ? [] : await many<{ id: string }>(
     client,
     `SELECT l.id::text
        FROM utility_allocation_lines l
@@ -76,7 +77,7 @@ export function planMoveInSource({ lease, allocation, deposit }: Awaited<ReturnT
   return plan;
 }
 
-export async function readMoveInPlan(client: Client, leaseId: string) {
-  const source = await readMoveInSource(client, leaseId, true);
+export async function readMoveInPlan(client: Client, leaseId: string, withUtility = true) {
+  const source = await readMoveInSource(client, leaseId, true, withUtility);
   return { ...source, plan: planMoveInSource(source) };
 }

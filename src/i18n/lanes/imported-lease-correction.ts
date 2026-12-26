@@ -6,6 +6,8 @@ export type CorrectionField = "rent" | "deposit" | "startDate" | "endDate" | "du
 export type CorrectionNotice = {
   persona: "tenant" | "owner"; company: string; place: string; currency: string;
   changes: { field: CorrectionField; from: string | number | null; to: string | number | null }[];
+  /** MGT-201-AC10, the tenant only: the bill of this month was issued again. dueDayFrom: the first month of a new due day, if a bill follows. */
+  bill?: { month: string; totalMinor: number; dueOn: string; dueDayFrom: string | null } | null;
   applies: "first" | "from" | "none" | null; month: string | null;
 };
 
@@ -15,6 +17,7 @@ const copy = {
     items: { rent: "月租", deposit: "押金", startDate: "起租日", endDate: "到期日", dueDay: "每月繳租日" }, day: "{n} 日",
     applies: { rent: "新租金", dueDay: "新繳租日", both: "新租金和繳租日" },
     from: "{item}從 {month} 月的帳單開始適用。", firstBill: "{item}從第一張帳單開始適用。", yearMonth: "{y} 年 {m}",
+    reissued: "{month} 月的帳單已重新開立，應繳 {amount}，請在 {date} 前繳款。原本的帳單已作廢。",
     tenant: "如與你簽署的租約不同，請聯絡{company}。", owner: "如有疑問，請聯絡{company}。",
   },
   en: {
@@ -22,6 +25,7 @@ const copy = {
     items: { rent: "Rent", deposit: "Deposit", startDate: "Start date", endDate: "End date", dueDay: "Due day" }, day: "{n}",
     applies: { rent: "rent", dueDay: "due day", both: "rent and due day" },
     from: "The new {item} applies from the {month} bill.", firstBill: "The new {item} applies from the first bill.", yearMonth: "",
+    reissued: "Your {month} bill was issued again: {amount}, due {date}. The earlier bill was voided.",
     tenant: "If this differs from the lease you signed, please contact {company}.", owner: "If you have questions, please contact {company}.",
   },
 } as const satisfies Record<Locale, unknown>;
@@ -43,13 +47,18 @@ export function correctionNoticeText(notice: CorrectionNotice, thisYear: string,
       : field === "dueDay" ? fill(c.day, { n: String(raw) }) : String(raw);
   const has = (field: CorrectionField) => notice.changes.some(change => change.field === field);
   const item = has("rent") ? has("dueDay") ? c.applies.both : c.applies.rent : c.applies.dueDay;
-  const bills = notice.persona === "tenant" && (has("rent") || has("dueDay"))
+  const bill = notice.persona === "tenant" ? notice.bill : null;
+  const from = (item: string, month: string) => fill(c.from, { item, month: correctionMonth(month, thisYear, locale) });
+  const applies = notice.persona === "tenant" && !bill && (has("rent") || has("dueDay"))
     ? notice.applies === "first" ? fill(c.firstBill, { item })
-      : notice.applies === "from" && notice.month ? fill(c.from, { item, month: correctionMonth(notice.month, thisYear, locale) }) : null : null;
+      : notice.applies === "from" && notice.month ? from(item, notice.month) : null : null;
+  const bills = bill ? [...(has("rent") ? [from(c.applies.rent, bill.month)] : []), ...(bill.dueDayFrom ? [from(c.applies.dueDay, bill.dueDayFrom)] : [])]
+    : applies ? [applies] : [];
   return { title: c.title, lines: [
     fill(c.first, { company: notice.company, place: notice.place }),
     ...notice.changes.map(({ field, from, to }) => fill(c.change, { item: c.items[field], old: value(field, from), new: value(field, to) })),
-    ...(bills ? [bills] : []),
+    ...bills,
+    ...(bill ? [fill(c.reissued, { month: correctionMonth(bill.month, thisYear, locale), amount: moneyLabel(bill.totalMinor, notice.currency, locale), date: bill.dueOn })] : []),
     fill(notice.persona === "tenant" ? c.tenant : c.owner, { company: notice.company }),
   ] };
 }

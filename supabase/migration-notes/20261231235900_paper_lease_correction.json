@@ -1,0 +1,4 @@
+{
+  "addOnly": true,
+  "reason": "MGT-201-AC9/AC10 adds two service-only functions for reading the first bill and correcting an active paper lease. No existing object or data changes on apply. Undo removes only the functions and retains saved corrections, stops and postings."
+}

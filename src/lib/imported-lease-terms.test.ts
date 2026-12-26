@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { changedTerms, depositAfterStart, termsApplyFrom, termsProblems, type ImportedLeaseFacts, type ImportedTerms } from "./imported-lease-terms";
+import { changedTerms, depositAfterStart, replacedBill, termsApplyFrom, termsProblems, type ImportedLeaseFacts, type ImportedTerms, type PaperBill } from "./imported-lease-terms";
 
 const facts = (over: Partial<ImportedLeaseFacts> = {}): ImportedLeaseFacts => ({
   rentMinor: 1200000, depositMinor: 2400000, startDate: "2025-05-01", endDate: "2027-04-30", dueDay: 5, version: "v", currency: "TWD",
@@ -76,4 +76,46 @@ test("MGT-201-AC8: a new start date decides the deposit again, by the day of ent
 test("MGT-201: only real changes count", () => {
   assert.deepEqual(changedTerms(facts(), facts()), []);
   assert.deepEqual(changedTerms(facts(), facts({ endDate: null, dueDay: 6 })), ["endDate", "dueDay"]);
+});
+
+test("MGT-201-AC9: a paper lease's start date is locked even before a bill", () => {
+  const paperLease = { bill: null }, next = { startDate: "2025-06-01" };
+  assert.deepEqual(problems({ paperLease }, next), [{ field: "startDate", why: "paperLease" }]);
+  assert.deepEqual(problems({ ...billed, paperLease }, next), [{ field: "startDate", why: "billed" }]);
+  assert.deepEqual(problems({ paperLease }, { dueDay: 10 }), []);
+});
+
+const first: Extract<PaperBill, { state: "own" }> = {
+  state: "own", invoiceId: "first", month: "2027-01", totalMinor: 6600000, dueOn: "2027-01-12", depositPaidMinor: 0, basis: null,
+};
+const initial = { rentMinor: 2200000, depositMinor: 4400000 }, corrected = { rentMinor: 2000000, depositMinor: 4000000 };
+const replace = (paperLease: ImportedLeaseFacts["paperLease"], next: Partial<ImportedTerms>) => {
+  const old = facts({ ...initial, paperLease });
+  return replacedBill(old, { ...old, ...next });
+};
+
+test("MGT-201-AC10: reissues only the paper lease's own first bill when the total changes", () => {
+  assert.deepEqual(replace({ bill: first }, { ...corrected, dueDay: 10 }),
+    { invoiceId: "first", month: "2027-01", oldMinor: 6600000, newMinor: 6000000, dueOn: "2027-01-12" });
+  assert.equal(replace({ bill: first }, { endDate: "2027-01-30", dueDay: 10 }), null);
+  assert.equal(replace({ bill: first }, { rentMinor: 2000000, depositMinor: 4600000 }), null);
+  for (const paperLease of [undefined, { bill: null }, { bill: { state: "several" } }, { bill: { state: "kept", why: "paid", month: "2027-01" } }] as const) {
+    assert.equal(replace(paperLease, corrected), null);
+  }
+});
+
+test("MGT-201-AC10: the first bill uses only unpaid security deposit", () => {
+  const bill = { ...first, depositPaidMinor: 1000000, totalMinor: 5600000 };
+  assert.deepEqual(replace({ bill }, corrected),
+    { invoiceId: "first", month: "2027-01", oldMinor: 5600000, newMinor: 5000000, dueOn: "2027-01-12" });
+  assert.equal(replace({ bill: { ...bill, depositPaidMinor: 4400000, totalMinor: 2200000 } }, corrected)?.newMinor, 2000000);
+});
+
+test("MGT-201-AC10: a prorated first bill uses the original basis and the corrected end date", () => {
+  const bill = { ...first, totalMinor: 5573300, basis: { version: "monthly-30-v1", startDate: "2027-01-16", endDate: "2027-04-30",
+    currency: "TWD", monthlyRentMinor: 2200000, rentFrequency: "monthly", prorateFirstPeriod: true,
+    actor: "00000000-0000-4000-8000-000000000001", capturedAt: "2027-01-01T00:00:00Z" } };
+  assert.deepEqual(replace({ bill }, corrected),
+    { invoiceId: "first", month: "2027-01", oldMinor: 5573300, newMinor: 5066700, dueOn: "2027-01-12" });
+  assert.equal(replace({ bill }, { ...corrected, endDate: "2027-01-30" })?.newMinor, 5000000);
 });

@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, type ComponentProps } from "react";
 import { ManagementEmptyState } from "@/components/management-empty-state";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "@/components/link";
@@ -10,6 +10,8 @@ import { ErrorBanner, PageHeader } from "@/components/ui";
 import { actionPrepareUtility, actionVoidUtility } from "@/server/actions";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
 import { brandV3ReadForOrg } from "@/server/brand-v3";
+import { pageBrandV4 } from "@/server/brand-v4";
+import { UtilitiesV4 } from "@/components/v4/utilities";
 import { PendingSubmit, UtilityConfirmForm } from "@/components/utility-confirm";
 import { UtilityUnitSelect } from "@/components/utility-unit-select";
 import { signedMoney } from "@/server/format";
@@ -80,7 +82,7 @@ function readingValue(value: number | null | undefined) {
 export default async function UtilityPostingPage({
   searchParams,
 }: {
-  searchParams: Promise<{ unit?: string; run?: string; error?: string; saved?: string; page?: string; month?: string; bill?: string; kwh?: string; runPage?: string; historyUnit?: string; rate?: string; typed?: string | string[]; review?: string; again?: string; meters?: string; from?: string; to?: string; billFrom?: string; billTo?: string; billAmount?: string; held?: string }>;
+  searchParams: Promise<{ unit?: string; run?: string; error?: string; saved?: string; page?: string; month?: string; bill?: string; kwh?: string; runPage?: string; historyUnit?: string; rate?: string; typed?: string | string[]; review?: string; again?: string; meters?: string; from?: string; to?: string; billFrom?: string; billTo?: string; billAmount?: string; held?: string; open?: string }>;
 }) {
   await requireCurrentConsent(undefined, "page");
   await connection();
@@ -97,7 +99,7 @@ export default async function UtilityPostingPage({
   // 3.0: the unit the address names, on whichever page of the list it is. Never another one in its place.
   const asked = v3 ? opened?.run.unit_id ?? params.unit : undefined;
   const board = await listUtilityBoard(session, period.start, period.end, Number.isInteger(page) ? page : 1, undefined, Number.isInteger(runPage) ? runPage : 1, params.historyUnit, asked);
-  const canPost = can(session, "leases.edit");
+  const canPost = can(session, "leases.edit"), v4 = v3 && await pageBrandV4(session.orgId);
   const units = new Map<string, { id: string; propertyId: string; label: string; currency: string; rate: string; spaces: typeof board.spaces }>();
   for (const space of board.spaces) {
     const current = units.get(space.unit_id) ?? {
@@ -123,7 +125,7 @@ export default async function UtilityPostingPage({
       spaces: [],
     });
   }
-  const selected = (resultUnit ? units.get(resultUnit.unit_id) : undefined) ?? (params.unit ? units.get(params.unit) : undefined) ?? (asked ? undefined : [...units.values()][0]);
+  const selected = (resultUnit ? units.get(resultUnit.unit_id) : undefined) ?? (params.unit ? units.get(params.unit) : undefined) ?? (asked || v4 ? undefined : [...units.values()][0]);
   // MGT-220: a month that is registered shows its registration, however the page was opened.
   // MGT-198-AC4c: days that were refused stay in the form they were typed in, whatever is registered in that month.
   const refusedDays = v3 && params.error && !params.run && params.unit === selected?.id && params.from !== undefined && params.to !== undefined ? { start: params.from, end: params.to } : undefined;
@@ -179,9 +181,11 @@ export default async function UtilityPostingPage({
   const registeredBill = registered && registered.correctionBillMajor !== null ? toMinor(Number(registered.correctionBillMajor)) : null;
   const kind: SplitKind = formSpaces.every((space) => space.method === "even") ? "even" : formSpaces.every((space) => space.space_id === selected?.id) ? "whole" : "rooms";
   const kindKey = kind === "whole" ? "Whole" as const : kind === "rooms" ? "Rooms" as const : "Even" as const;
-  const typedFields: FieldValues = review && !params.error ? {
-    bill: readingValue(review.typed.billTotalMajor), total: readingValue(review.typed.totalKwh),
-    ...Object.fromEntries(review.typed.readings.flatMap((row) => [[`prev:${row.spaceId}`, readingValue(row.previousKwh)], [`curr:${row.spaceId}`, readingValue(row.currentKwh)]])),
+  // 4.0: 確認登記電費 was refused, so the address has no figures: the form keeps those of the 試算, never the registered ones it was to replace.
+  const reviewed = review && (!params.error || (v4 && params.bill === undefined && params.kwh === undefined && params.typed === undefined)) ? review : null;
+  const typedFields: FieldValues = reviewed ? {
+    bill: readingValue(reviewed.typed.billTotalMajor), total: readingValue(reviewed.typed.totalKwh),
+    ...Object.fromEntries(reviewed.typed.readings.flatMap((row) => [[`prev:${row.spaceId}`, readingValue(row.previousKwh)], [`curr:${row.spaceId}`, readingValue(row.currentKwh)]])),
   } : {
     ...(typedHere && params.bill !== undefined && { bill: params.bill }), ...(typedHere && params.kwh !== undefined && { total: params.kwh }),
     ...Object.fromEntries(Object.entries(reading?.typed ?? {}).flatMap(([id, row]) => [[`prev:${id}`, row.prev], [`curr:${id}`, row.curr]])),
@@ -196,11 +200,12 @@ export default async function UtilityPostingPage({
   // MGT-239, 3.0: one price counts for every room of the registration, so rooms with other saved prices are named.
   const pricesNote = (price?: number) => (v3 && selected ? roomPricesNote(session.locale, selected.spaces.filter((space) => formSpaces.some((row) => row.space_id === space.space_id)), price) : null);
   const prices = pricesNote();
+  const rate = reading?.rate ?? (v4 && reviewed?.detail.rateMajor != null ? String(reviewed.detail.rateMajor) : null) ?? (registration ? String(registration.rateMajor) : kept?.rateMajor != null ? String(kept.rateMajor) : selected?.rate ?? "");
   const head = selected ? <>
           <div className="row wrap" data-testid="utility-method" style={{ gap: 16, alignItems: "center", background: "#F6EEE6", borderRadius: 10, padding: "10px 14px" }}>
             <span>{t("i_split")}：<b>{methodLabel(t, formSpaces[0]?.method ?? null)}</b></span>
             <span className="row" style={{ gap: 16, alignItems: "center" }}><span style={{ whiteSpace: "nowrap" }}>{t("i_rate")}：<b>NT$</b></span>
-              <input className="inp" name="rate" data-testid="utility-rate" aria-describedby={prices ? "utility-prices" : undefined} inputMode="decimal" defaultValue={reading?.rate ?? (registration ? String(registration.rateMajor) : kept?.rateMajor != null ? String(kept.rateMajor) : selected.rate)} style={{ maxWidth: 120 }} /></span>
+              <input className="inp" name="rate" data-testid="utility-rate" aria-describedby={prices ? "utility-prices" : undefined} inputMode="decimal" defaultValue={rate} style={{ maxWidth: 120 }} /></span>
             <Link href={`/m/properties/${selected.propertyId}/edit`} style={{ marginLeft: "auto" }}>{t("i_utility_settings")}</Link>
           </div>
           {prices ? <p id="utility-prices" className="alert warn" data-testid="utility-prices" style={{ marginTop: 12 }}>{prices}</p> : null}
@@ -209,17 +214,79 @@ export default async function UtilityPostingPage({
             <p data-testid="taipower-answer">{tc.question} <b>{tc[taipower.payer]}</b></p>
           ) : <TaipowerChoice copy={tc} refused={unanswered} /> : null}
   </> : null;
+  // The form's figures, answers and words, for 3.0 and 4.0 alike.
+  const form: Omit<ComponentProps<typeof ElectricityFields>, "head"> | null = !v3 ? null : {
+    copy: ec, kind, support: <a href="mailto:service@condola.app">{rc.contact}</a>, again: again === "correct" || again === "second" ? again : null, refused: params.error === "errors.utilityAgain",
+    days: correctionDetail ? null : { from: formPeriod.start, to: formPeriod.end, fromLabel: tc.from, toLabel: tc.to, help: bdc.help, wrong: wrongDays },
+    labels: { bill: t("i_bill_total"), total: t("i_utility_total_kwh"), rooms: t("i_utility_section_rooms"), evenHelp: t("i_utility_even_help"), prev: t("i_utility_prev_kwh"), curr: t("i_utility_curr_kwh") },
+    registered: registered && fill(registeredBill === null ? ec.registeredNoBill : ec.registered, { month: readingMonth(periodValue, session.locale), bill: money(registeredBill ?? 0, registered.run.currency),
+      tenants: money(registered.lines.reduce((sum, line) => line.bearer === "tenant" ? sum + Number(line.amount) : sum, 0), registered.run.currency) }),
+    sums: reading?.sums ? fill(ec[`later${kindKey}`], { month: readingMonth(reading.sums, session.locale) }) : null,
+    one: typedHere && params.meters !== undefined ? params.meters !== "2" : review ? !review.typed.twoMeters : reading?.one === true,
+    values: { bill: (registered ? registered.correctionBillMajor : (registration ?? kept)?.typed?.billMajor) ?? "", total: readingValue(registered ? registered.correctionTotalKwh : (registration ?? kept)?.typed?.totalKwh),
+      ...Object.fromEntries(fields.flatMap(({ space, prev, curr }) => [[`prev:${space.space_id}`, prev], [`curr:${space.space_id}`, curr]])) },
+    typed: typedFields, empty, asks: { prev: rc.emptyPrev, curr: rc.emptyCurr },
+    spaces: fields.map(({ space, last, kwh }) => ({ id: space.space_id, name: space.space_label, label: `${space.space_label} · ${space.tenant || t("i_vacant")} · ${methodLabel(t, space.method)}`, kwh,
+      last: last ? { kwh: last.kwh, sums: last.sums === true, source: fill(rc.source, { month: readingMonth(last.month, session.locale), kwh: String(last.kwh) }),
+        filled: correctionDetail || last.blank ? null : last.sameTenant ? rc.filled : rc.filledOther, differs: rc.differs } : null })),
+  };
+  const formKey = v3 && selected ? `${selected.id} ${formPeriod.start} ${registration?.run.id ?? kept?.id ?? ""} ${review?.id ?? ""} ${params.saved ?? ""} ${params.error ?? ""}` : undefined;
+  const unconfirmed = canPost && detail && detail.run.status !== "void" && detail.run.status !== "posted" ? detail : null;
+  const checks = unconfirmed ? <>
+    {unconfirmed.lines.filter((line, index, all) => all.findIndex((other) => other.room_id === line.room_id) === index).map((line) => {
+      const id = line.room_id ?? unconfirmed.run.unit_id;
+      const last = reading?.last[id], overlaps = reading?.overlaps?.[id];
+      // Only a whole unit's own reading can be the sum of two meters.
+      const differs = (last && (line.room_id || !!last.sums === !!unconfirmed.twoMeters) && line.previousKwh !== null && line.previousKwh !== last.kwh) || reading?.below?.includes(id);
+      return <Fragment key={line.id}>
+        {differs ? <p className="alert warn" data-testid="reading-differs">{line.space_label}：{rc.differs}</p> : null}
+        {overlaps ? <ReadingOverlap locale={session.locale} label={line.space_label} months={overlaps} /> : null}
+      </Fragment>;
+    })}
+    {prices ? <p className="alert warn" data-testid="utility-prices-confirm"><span>{pricesNote(unconfirmed.rateMajor)}<a href="mailto:service@condola.app">{rc.pricesContact}</a>{rc.pricesEnd}</span></p> : null}
+  </> : null;
+  const said = noRate || empty || unanswered || wrongDays || billSentence || (v3 && (readingRefusal(params.error) || (registered && params.error === "errors.utilityAgain"))) ? undefined : params.error;
+  const refusal = v3 ? <ReadingRefusal locale={session.locale} error={params.error} billed={reading?.billed ?? null} order={reading?.order} unit={selected ?? null}
+    deposits={deposits} opensSettlements={can(session, "pay.record")}
+    rooms={formSpaces.filter((space) => space.space_id !== selected?.id && reading?.order?.spaces.includes(space.space_id)).map((space) => space.space_label)} /> : null;
+  const savedText = savedRun ? (goesTo ? j32Copy(session.locale).registered[goesTo] : t("i_utility_saved")) : null;
+  const correct = async () => (review || !detail || !taipower?.effect ? null : await correctBill(session, detail.run, taipower.effect));
+  const typedBill = params.error && params.billFrom !== undefined ? { amount: params.billAmount ?? "", from: params.billFrom, to: params.billTo ?? "" } : undefined;
+  if (v4) {
+    const editable = canPost && canPrepare && selected ? selected : null, effect = (review ?? taipower)?.effect ?? null;
+    // Why a reading was refused stands under its room, where it is changed. Without such a room it stays above.
+    const lower = params.error === "errors.utilityLower" ? typedRows.find(([, row]) => row.prev && row.curr && Number(row.curr) < Number(row.prev))?.[0] : undefined;
+    const refusedRoom = editable && kind !== "even" ? formSpaces.find((space) => space.space_id === lower || reading?.order?.spaces.includes(space.space_id))?.space_id : undefined;
+    const home = selected?.spaces[0] ?? resultUnit;
+    // One refusal about several rooms names them all; about one room, the row above names it.
+    const several = params.error === "errors.utilityOrder" && (reading?.order?.spaces.length ?? 0) > 1;
+    const here = (part?: "edit" | "void") => `${utilityHref({ run: params.run, unit: selected?.id, month: monthValue, review: review?.id, open: part })}${part === "edit" ? "#utility-edit" : ""}`;
+    const listed = (at: { page?: number; runPage?: number }) => utilityHref({ month, historyUnit: params.historyUnit, ...at });
+    return <UtilitiesV4 locale={session.locale} money={money} units={[...units.values()].map((unit) => ({ id: unit.id, label: unit.label }))} chosen={selected && home ? { id: selected.id, property: home.property_name, unit: home.unit_label } : null} month={monthValue} period={isDay(formPeriod.start) && isDay(formPeriod.end) && formPeriod.end >= formPeriod.start ? formPeriod : period} canPost={canPost}
+      pages={{ back: board.page > 1 ? listed({ page: board.page - 1 }) : null, next: board.hasMore ? listed({ page: board.page + 1 }) : null }}
+      runs={{ rows: board.runs, href: (run) => utilityHref({ run: run.id, unit: run.unit_id, month: run.period_start.slice(0, 7), historyUnit: params.historyUnit }),
+        back: board.runPage > 1 ? listed({ runPage: board.runPage - 1 }) : null, next: board.runHasMore ? listed({ runPage: board.runPage + 1 }) : null }}
+      empty={<ManagementEmptyState session={session} page="UTIL" />} billed={params.error === "errors.utilityBilled" && !deposits} archived={canPost && correctionDetail && !canPrepare ? archiveCopy(session.locale).unavailable : null}
+      answer={[params.run, params.review, params.saved, params.error].join(" ")}
+      notices={!billSentence && !said && (refusedRoom || !readingRefusal(params.error)) ? null : <>{billSentence ? <div className="alert bad" role="alert" data-testid="taipower-bill-taken">{billSentence}</div> : null}<ErrorBanner t={t} error={said} />{refusedRoom ? null : refusal}</>}
+      saved={savedText ?? (params.saved === "void" ? t("i_utility_voided") : null)} editing={params.open === "edit" || !!refusedRoom} voiding={!!unconfirmed && params.open === "void"} here={here}
+      form={editable && form ? { key: formKey!, action: actionPrepareUtility, method: methodLabel(t, formSpaces[0]?.method ?? null), prices, noRate, settings: `/m/properties/${editable.propertyId}/edit`,
+        hidden: { unitId: editable.id, ...(correctionDetail && { sourceRunId: correctionDetail.run.id, periodStart: formPeriod.start, periodEnd: formPeriod.end }) },
+        // 「5」, not the 「5.0000」 that is saved: the same number.
+        rate: /^\d+\.\d*$/.test(rate) ? rate.replace(/\.?0*$/, "") : rate,
+        payer: taipower && !correctionDetail ? taipower.payer ? <dl key="payer" className="b4-facts" data-testid="taipower-answer"><div><dt>{tc.question}</dt><dd>{tc[taipower.payer]}</dd></div></dl> : <TaipowerChoice key="payer" copy={tc} refused={unanswered} /> : null,
+        fields: { ...form, labels: { ...form.labels, rooms: form.labels.rooms.replace(/^\d\s+/, "") }, spaces: form.spaces.map((space, index) => ({ ...space, label: fields[index].space.tenant || t("i_vacant") })), refusal: refusedRoom ? { id: refusedRoom, says: several ? refusal : <div className="b4-power-own">{refusal}</div> } : null } } : null}
+      result={detail ? { detail, review, status: statusLabel, effect, correct: await correct(), typed: typedBill, record: actionRecordTaipowerBill, discard: actionVoidUtility, checks, sent: review?.id ?? detail.review, month: (detail.run.period_start || monthValue).slice(0, 7) } : null} />;
+  }
   return (
     <>
       <PageHeader title={t("i_utility_title")} crumb={<Link href="/m/rent">{t("i_rentroll_title")}</Link>} />
       {taipower || v3 ? <link rel="stylesheet" href="/brand/v3/taipower.css" /> : null}
       {noRate ? <div className="alert bad" role="alert" data-testid="utility-incomplete" style={{ marginBottom: 12 }}>{t("i_field_incomplete", { field: t("i_rate") })}</div> : null}
       {billSentence ? <div className="alert bad" role="alert" data-testid="taipower-bill-taken">{billSentence}</div> : null}
-      <ErrorBanner t={t} error={noRate || empty || unanswered || wrongDays || billSentence || (v3 && (readingRefusal(params.error) || (registered && params.error === "errors.utilityAgain"))) ? undefined : params.error} />
-      {v3 ? <ReadingRefusal locale={session.locale} error={params.error} billed={reading?.billed ?? null} order={reading?.order} unit={selected ?? null}
-        deposits={deposits} opensSettlements={can(session, "pay.record")}
-        rooms={formSpaces.filter((space) => space.space_id !== selected?.id && reading?.order?.spaces.includes(space.space_id)).map((space) => space.space_label)} /> : null}
-      {savedRun ? <div className="alert ok" data-testid="utility-saved">{goesTo ? j32Copy(session.locale).registered[goesTo] : t("i_utility_saved")}</div> : null}
+      <ErrorBanner t={t} error={said} />
+      {refusal}
+      {savedRun ? <div className="alert ok" data-testid="utility-saved">{savedText}</div> : null}
       {params.saved === "void" ? <div className="alert ok">{t("i_utility_voided")}</div> : null}
       <p className="small">{t("i_utility_hint")}</p>
       <form method="get" action="/m/rent/utilities" className="card pad" data-testid="utility-month-form" style={{ maxWidth: 760 }}>
@@ -256,24 +323,12 @@ export default async function UtilityPostingPage({
       ) : null}
       {canPost && correctionDetail && !canPrepare && <p role="status">{archiveCopy(session.locale).unavailable}</p>}
       {canPost && selected && canPrepare ? (
-        <form className="card pad" action={actionPrepareUtility} style={{ maxWidth: 760 }} data-testid="utility-form" key={v3 && selected ? `${selected.id} ${formPeriod.start} ${registration?.run.id ?? kept?.id ?? ""} ${review?.id ?? ""} ${params.saved ?? ""} ${params.error ?? ""}` : undefined}>
+        <form className="card pad" action={actionPrepareUtility} style={{ maxWidth: 760 }} data-testid="utility-form" key={formKey}>
           <input type="hidden" name="unitId" value={selected.id} />
           {correctionDetail && <input type="hidden" name="sourceRunId" value={correctionDetail.run.id} />}
           {v3 && !correctionDetail ? null : <><input type="hidden" name="periodStart" value={formPeriod.start} />
           <input type="hidden" name="periodEnd" value={formPeriod.end} /></>}
-          {v3 ? <ElectricityFields copy={ec} kind={kind} head={head} support={<a href="mailto:service@condola.app">{rc.contact}</a>} again={again === "correct" || again === "second" ? again : null} refused={params.error === "errors.utilityAgain"}
-            days={correctionDetail ? null : { from: formPeriod.start, to: formPeriod.end, fromLabel: tc.from, toLabel: tc.to, help: bdc.help, wrong: wrongDays }}
-            labels={{ bill: t("i_bill_total"), total: t("i_utility_total_kwh"), rooms: t("i_utility_section_rooms"), evenHelp: t("i_utility_even_help"), prev: t("i_utility_prev_kwh"), curr: t("i_utility_curr_kwh") }}
-            registered={registered && fill(registeredBill === null ? ec.registeredNoBill : ec.registered, { month: readingMonth(periodValue, session.locale), bill: money(registeredBill ?? 0, registered.run.currency),
-              tenants: money(registered.lines.reduce((sum, line) => line.bearer === "tenant" ? sum + Number(line.amount) : sum, 0), registered.run.currency) })}
-            sums={reading?.sums ? fill(ec[`later${kindKey}`], { month: readingMonth(reading.sums, session.locale) }) : null}
-            one={typedHere && params.meters !== undefined ? params.meters !== "2" : review ? !review.typed.twoMeters : reading?.one === true}
-            values={{ bill: (registered ? registered.correctionBillMajor : (registration ?? kept)?.typed?.billMajor) ?? "", total: readingValue(registered ? registered.correctionTotalKwh : (registration ?? kept)?.typed?.totalKwh),
-              ...Object.fromEntries(fields.flatMap(({ space, prev, curr }) => [[`prev:${space.space_id}`, prev], [`curr:${space.space_id}`, curr]])) }}
-            typed={typedFields} empty={empty} asks={{ prev: rc.emptyPrev, curr: rc.emptyCurr }}
-            spaces={fields.map(({ space, last, kwh }) => ({ id: space.space_id, name: space.space_label, label: `${space.space_label} · ${space.tenant || t("i_vacant")} · ${methodLabel(t, space.method)}`, kwh,
-              last: last ? { kwh: last.kwh, sums: last.sums === true, source: fill(rc.source, { month: readingMonth(last.month, session.locale), kwh: String(last.kwh) }),
-                filled: correctionDetail || last.blank ? null : last.sameTenant ? rc.filled : rc.filledOther, differs: rc.differs } : null }))} /> : <>
+          {form ? <ElectricityFields {...form} head={head} /> : <>
           {head}
           <div className="grid2">
             <div className="fg">
@@ -387,22 +442,12 @@ export default async function UtilityPostingPage({
           </table>
           {review && review.voided !== null ? <p className="alert warn" data-testid="electricity-voided">{fill(ec.voided, { amount: money(review.voided, detail.run.currency) })}</p> : null}
           {(review ?? taipower)?.effect ? (
-            <TaipowerPanel locale={session.locale} effect={(review ?? taipower)!.effect!} money={money} canPost={canPost && !review} unitId={detail.run.unit_id} runId={detail.run.id} record={actionRecordTaipowerBill} typed={params.error && params.billFrom !== undefined ? { amount: params.billAmount ?? "", from: params.billFrom, to: params.billTo ?? "" } : undefined}
-              correct={review || !taipower?.effect ? null : await correctBill(session, detail.run, taipower.effect)} />
+            <TaipowerPanel locale={session.locale} effect={(review ?? taipower)!.effect!} money={money} canPost={canPost && !review} unitId={detail.run.unit_id} runId={detail.run.id} record={actionRecordTaipowerBill} typed={typedBill}
+              correct={await correct()} />
           ) : null}
-          {canPost && detail.run.status !== "void" && detail.run.status !== "posted" ? (
+          {unconfirmed ? (
             <div className="bd">
-              {detail.lines.filter((line, index, all) => all.findIndex((other) => other.room_id === line.room_id) === index).map((line) => {
-                const id = line.room_id ?? detail.run.unit_id;
-                const last = reading?.last[id], overlaps = reading?.overlaps?.[id];
-                // Only a whole unit's own reading can be the sum of two meters.
-                const differs = (last && (line.room_id || !!last.sums === !!detail.twoMeters) && line.previousKwh !== null && line.previousKwh !== last.kwh) || reading?.below?.includes(id);
-                return <Fragment key={line.id}>
-                  {differs ? <p className="alert warn" data-testid="reading-differs">{line.space_label}：{rc.differs}</p> : null}
-                  {overlaps ? <ReadingOverlap locale={session.locale} label={line.space_label} months={overlaps} /> : null}
-                </Fragment>;
-              })}
-              {prices ? <p className="alert warn" data-testid="utility-prices-confirm"><span>{pricesNote(detail.rateMajor)}<a href="mailto:service@condola.app">{rc.pricesContact}</a>{rc.pricesEnd}</span></p> : null}
+              {checks}
               <UtilityConfirmForm
                 runId={detail.run.id}
                 review={review?.id ?? (v3 ? detail.review : undefined)}
