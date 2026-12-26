@@ -182,7 +182,8 @@ test("the panel's words: whole sentences, nothing said twice, and the linked lis
   assert.doesNotMatch(status(ready(), "renewal_ask")[1], /鄭俊宏/);
   const unshared = ready({ repairs: { state: "ready", counts: [{ holder: "manager", step: "dispatch", canAct: true, count: 1 }], yourTurn: 1, mine: [repair(31, "manager", "dispatch", { why: "unshared" })], others: [] } });
   const [detail, panel] = status(unshared, "repair-dispatch");
-  assert.equal(groups(unshared).groups.flatMap(group => group.rows).find(row => row.kind === "repair-dispatch")?.action, "確認分享內容", "not 「派工」 a second time");
+  const share = groups(unshared).groups.flatMap(group => group.rows).find(row => row.kind === "repair-dispatch");
+  assert.equal(share?.action, "確認分享內容", "not 「派工」 a second time"); assert.match(share?.href ?? "", /^\/m\/tickets\/[^?]+\?sheet=sharing$/, "the same form as from 維修");
   assert.match(detail, /^冷氣不冷，第\u00a02\u00a0天。[^，]+。$/); assert.match(panel, /^第\u00a02\u00a0天。[^，]+。$/);
   const cut = ready({ rentals: { state: "ready", counts: { vacant: 0, renewalAsk: 70, earlyVacancy: 0 }, mine: [rental(41, "renewal_ask"), rental(42, "renewal_ask")] }, snoozes: { state: "ready", today: "2026-12-22", matched: [{ key: rowKey({ type: "rental", row: rental(42, "renewal_ask") } as never), until: "2026-12-23" }] } });
   const leasing = groups(cut).groups.find(group => group.key === "leasing")!;

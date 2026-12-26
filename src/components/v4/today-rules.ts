@@ -59,8 +59,10 @@ export function todayLine(item: TodayRow, { session, roomUnits, today, year, wai
     // 「尚未把連結傳給廠商。請先確認分享內容。」 is two sentences of its own: it stands last, never inside the list.
     const ops = repairsOpsCopy(locale), state = why ? !/[。.]$/.test(why) && why : ({ dispatch: ops.dispatch, in_progress: ops.progress, confirm_cost: copy.checkCost, re_estimate: copy.reEstimate } as Record<string, string>)[row.step];
     const full = /[。.]$/.test(why), end = (text: string) => full ? `${text}${text ? locale === "en" ? ". " : "。" : ""}${why}` : text;
-    return { ...base, kind: `repair-${row.step}`, title, detail: end(say(row.title, mine ? state : !full && why, mine && day)),
-      ...(mine ? { action: row.why === "unshared" && row.step === "dispatch" ? vendorLinkCopy(locale).review : row.why === "declined" && row.step === "dispatch" ? copy.again : row.step === "in_progress" ? ops.actProgress : button(step), heading: row.title, facts: facts([copy.room, title], [copy.tenant, row.tenant ? displaySampleName(row.tenant) : ""], [copy.status, end(say(state, day))]) }
+    // The same word opens the same form as in 維修.
+    const share = row.why === "unshared" && row.step === "dispatch";
+    return { ...base, ...(mine && share ? { href: `${base.href}?sheet=sharing` } : {}), kind: `repair-${row.step}`, title, detail: end(say(row.title, mine ? state : !full && why, mine && day)),
+      ...(mine ? { action: share ? vendorLinkCopy(locale).review : row.why === "declined" && row.step === "dispatch" ? copy.again : row.step === "in_progress" ? ops.actProgress : button(step), heading: row.title, facts: facts([copy.room, title], [copy.tenant, row.tenant ? displaySampleName(row.tenant) : ""], [copy.status, end(say(state, day))]) }
         : { wait: say(translate(old, row.holder === "owner" ? "waitOwner" : row.holder === "vendor" ? "waitVendor" : "waitManager", { step }), day) }) };
   }
   if (item.type === "signing" || item.type === "leaseStep") {
