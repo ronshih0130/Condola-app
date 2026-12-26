@@ -123,6 +123,7 @@ test("MGT-201 form mounted: effects, field errors, dialog, refusals that keep wh
     const own = { state: "own", invoiceId: OTHER, month: "2027-01", totalMinor: 6600000, dueOn: "2027-01-12", depositPaidMinor: 0, basis: null } as const;
     page = await open({ form: form({ rentMinor: 2200000, depositMinor: 4400000, startDate: "2027-01-01", billed: true,
       billedMonth: "2027-01", rentMonths: ["2027-01"], paperLease: { bill: own } }, { paper: true }) });
+    const dialog = page.getByRole("dialog", { name: "確認修改租約條件" });
     await expect(page.locator("#mgt201-start")).toBeDisabled();
     await page.getByLabel("月租", { exact: true }).fill("20000");
     await page.locator("#mgt201-deposit").fill("40000");

@@ -143,7 +143,7 @@ export async function correctImportedLease(input: Session, change: CorrectImport
         if (!same) throw stale;
         return { state: "saved", depositWarn: replay.request_id.endsWith(":warn") };
       }
-      if (paper) await client.query("SELECT id FROM invoices WHERE org_id=$1 AND lease_id=$2 AND status<>'void' ORDER BY id FOR UPDATE", [orgId, leaseId]);
+      if (paper) await client.query("SELECT id FROM invoices WHERE org_id=$1 AND lease_id=$2 ORDER BY id FOR UPDATE", [orgId, leaseId]);
       // A fresh statement after every wait, so a bill or a signing committed meanwhile counts.
       const read = await readOn(client, orgId, leaseId);
       if (!read || !!read.facts.paperLease !== paper) throw stale;

@@ -54,7 +54,7 @@ const zh = {
   depositNote: "押金只列在第一期帳單。",
   roundNote: "金額四捨五入到元。",
   collapse: "收起", notMade: "{n} 份未產生", madeAndLeft: "合計 {n} 份",
-  reissued: "本月帳單已在更正租約時重新開立，請到「收款」查看。",
+  reissued: `本月帳單已在更正租約時重新開立，請到「${brandV3NavigationCopy("zh-TW").money}」查看。`,
   // MGT-170-AC8 (adopted 2026-12-24): 電費登記, a deduction of another amount than the registered one; the sentence after registering.
   deductedPart: "已用押金扣抵 {amount}",
   registered: { bill: "電費已登記，會列入租客的下一張帳單。", settlement: "電費已登記。租客已登記搬離，請在退租結算處理此筆電費。",
