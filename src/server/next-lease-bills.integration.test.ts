@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { payDay } from "../lib/pay-day";
 import { buildStoredConsent } from "./consent";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import { generateFullBills } from "./j32-full-bill-generate";
@@ -13,7 +12,8 @@ import { ORG_ID, USERS, scheduleHarness } from "./r34-handover-schedule-fixtures
 import type { Session } from "./types";
 
 const FILE = "20261231235905_next_lease_and_short_months.sql";
-const undoSql = readFileSync(`scripts/rollback/${FILE}`, "utf8"), applySql = readFileSync(`supabase/migrations/${FILE}`, "utf8");
+// Read inside the tests: on a checkout from before the rule they fail for what they check, not for a missing file.
+const undoSql = () => readFileSync(`scripts/rollback/${FILE}`, "utf8"), applySql = () => readFileSync(`supabase/migrations/${FILE}`, "utf8");
 const JAN = "2032-01-01", FEB = "2032-02-01", TODAY = "2031-12-20", RENT = 3000000;
 let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session;
 const many = async <T extends object>(sql: string, args: unknown[] = []) => (await h.db.query(sql, args)).rows as T[];
@@ -62,7 +62,7 @@ async function plan(id: string, month: string, today = TODAY): Promise<Plan> {
 /** What the planners said before this migration. */
 async function before<T>(read: () => Promise<T>): Promise<T> {
   await h.db.query("BEGIN");
-  try { await h.db.query(undoSql.replace(/^(BEGIN|COMMIT);$/gm, "")); return await read(); } finally { await h.db.query("ROLLBACK"); }
+  try { await h.db.query(undoSql().replace(/^(BEGIN|COMMIT);$/gm, "")); return await read(); } finally { await h.db.query("ROLLBACK"); }
 }
 const says = async (id: string, month: string) => { const p = await plan(id, month); return p && [p.state, p.reason]; };
 async function unchanged(id: string, months: string[], why: string) {
@@ -182,17 +182,19 @@ test("a recorded or announced move-out day keeps its own rules, and a bill that 
 
 test("payment day 28 to 31: the month's last day when it is shorter, in both plans and on the issued bill", async () => {
   const last: Record<string, number> = { "2033-02-01": 28, "2032-02-01": 29, "2032-04-01": 30, "2032-01-01": 31 };
-  for (const due of [28, 29, 30, 31]) {
+  for (const due of [30, 29, 28, 31]) {
     const id = await lease(await place("unit"), { due, start: "2030-01-01", end: "2039-12-31" });
     for (const [month, days] of Object.entries(last)) {
       const want = `${month.slice(0, 8)}${Math.min(due, days)}`, p = (await plan(id, month))!;
-      assert.deepEqual([p.state, p.reason, p.dueDate], ["ready", null, want], `${due}, ${month}`); assert.equal(payDay(month, due), want, "the one function in TypeScript");
+      assert.deepEqual([p.state, p.reason, p.dueDate], ["ready", null, want], `${due}, ${month}`);
       const old = (await before(() => plan(id, month)))!;
       if (due <= days || due === 31) assert.deepEqual(p, old, "as before"); else assert.deepEqual([old.state, old.reason], ["unsupported", "due_day_unavailable"], "no bill at all before");
       assert.equal((await issue(id, month)).outcome.status, "issued");
     }
     assert.deepEqual((await bills(id)).map(b => b.due), Object.entries(last).map(([month, days]) => `${month.slice(0, 8)}${Math.min(due, days)}`).sort(), String(due));
   }
+  const { payDay } = await import("../lib/pay-day");
+  for (const due of [28, 29, 30, 31]) for (const [month, days] of Object.entries(last)) assert.equal(payDay(month, due), `${month.slice(0, 8)}${Math.min(due, days)}`, "the one function in TypeScript");
   // Issued after that day: seven days from the issue day, as for any other payment day.
   const id = await lease(await place("unit"), { due: 30, end: "2039-12-31" });
   assert.equal((await plan(id, "2033-02-01", "2033-02-28"))!.dueDate, "2033-02-28"); assert.equal((await plan(id, "2033-02-01", "2033-03-01"))!.dueDate, "2033-03-08");
@@ -228,9 +230,9 @@ test("the undo brings the reviewed texts back; the migration applies again and c
   const texts = () => many<{ proname: string; body: string; rights: string }>(`SELECT proname, md5(prosrc) AS body, concat(proacl, prosecdef, provolatile, proconfig, proowner) AS rights FROM pg_proc
     WHERE pronamespace='app'::regnamespace AND proname IN ('j32_full_bill_plan','j32_full_bill_plans') ORDER BY proname`);
   const now = await texts(); assert.equal(now.length, 2);
-  await assert.rejects(h.db.query(applySql), /differs from the reviewed text/); await h.db.query("ROLLBACK");
-  await h.db.query(undoSql); const old = await texts();
+  await assert.rejects(h.db.query(applySql()), /differs from the reviewed text/); await h.db.query("ROLLBACK");
+  await h.db.query(undoSql()); const old = await texts();
   for (const [n, f] of old.entries()) { assert.notEqual(f.body, now[n].body, f.proname); assert.equal(f.rights, now[n].rights, f.proname); }
-  await assert.rejects(h.db.query(undoSql), /differs from the reviewed text/); await h.db.query("ROLLBACK");
-  await h.db.query(applySql); assert.deepEqual(await texts(), now);
+  await assert.rejects(h.db.query(undoSql()), /differs from the reviewed text/); await h.db.query("ROLLBACK");
+  await h.db.query(applySql()); assert.deepEqual(await texts(), now);
 });
