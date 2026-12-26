@@ -1015,7 +1015,14 @@ test("MGT-169 item 9: where 電費登記 sends the electricity of a lease that e
   assert.equal(await goes(), "unrecorded"); assert.equal((await plan(h.former, DEC))!.reason, "next_lease_unit", "the planner says the same");
   await query("UPDATE leases SET moved_out_on=start_date WHERE id=$1", [h.next]); assert.equal(await goes(), "bill", "a lease made by mistake");
   await query("UPDATE leases SET moved_out_on=NULL WHERE id=$1", [h.next]);
+  // An announced day keeps its own rules, as in the planner, and another room's next lease says nothing about this room.
+  await query(`WITH n AS (INSERT INTO app.lease_move_out_notices(org_id,lease_id,current_revision) VALUES($1,$2,1))
+    INSERT INTO app.lease_move_out_notice_versions(org_id,lease_id,revision,status,planned_move_out_on,source,notice_on,recorder_user_id) VALUES($1,$2,1,'active',$3,'staff','2026-11-01',$4)`, [ORG_ID, h.former, N[1], USERS.admin]);
+  assert.equal(await goes(), "bill", "announced"); assert.equal((await plan(h.former, DEC))!.reason, "move_out_unconfirmed", "the planner says the same");
   await query("UPDATE leases SET status='ended',moved_out_on=$2 WHERE id=$1", [h.former, N[1]]); assert.equal(await goes(), "settlement");
+  const f = await flat("2026-11-20"); await unrecorded(f.former, "2026-11-20"); const other = await registerFlat(f);
+  const next = await lease(f, "2026-12-01", null, f.empty); assert.equal(await registeredElectricityGoesTo(staff, other), "bill", "the next lease of another room");
+  await query("UPDATE leases SET target_room_id=$2 WHERE id=$1", [next, f.room]); assert.equal(await registeredElectricityGoesTo(staff, other), "someUnrecorded");
 });
 
 test("MGT-208-AC9 a former part on a voided bill counts as nothing charged, but 更正 stays refused", async () => {
