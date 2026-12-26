@@ -1,0 +1,125 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import test from "node:test";
+import React, { type ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import ts from "typescript";
+import * as four from "../components/v4/sent-settlement";
+import { OwnerSettlementList } from "../components/v3/topup/entry";
+import * as sent from "../components/v3/topup/sent";
+import { settlementPosition } from "../lib/deposit-settlement";
+import { leaseOpenHref } from "../lib/lease-open";
+import { sentSettlementOf, type SentSettlement } from "./sent-settlement";
+
+// Brand 4.0 退租結算 for the tenant and the owner (hub wave6 x-tset*, x-oset*): it says exactly what 3.0's page says.
+(globalThis as { React?: typeof React }).React = React;
+const LEASE = "10000000-0000-4000-8000-0000000000a1", ID = "10000000-0000-4000-8000-0000000000b1", FILE = "10000000-0000-4000-8000-0000000000f1", FIRM = "範例物業", PLACE = "信義路 2 樓";
+const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} };
+const render = (node: ReactElement) => renderToStaticMarkup(<AppRouterContext.Provider value={router}>{node}</AppRouterContext.Provider>);
+const words = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/&#x27;/g, "'").split("|").map(word => word.trim()).filter(Boolean);
+const amounts = (html: string) => [...new Set(words(html).join(" ").match(/NT\$[\d,.]+/g) ?? [])].sort();
+const line = (lineId: string, category: string, amountMinor: number, more: object = {}) => ({ lineId, category, amountMinor: String(amountMinor), note: null, copiedFromLineId: null, evidence: [], ...more });
+const file = { evidenceId: FILE, assetId: FILE };
+
+type Case = { deposit: number; total: number; refunds?: number[]; paid?: number[]; voided?: boolean; before?: { deposit: number; total: number } };
+/** The answer of the database for one settlement: the position is the server's own sum. */
+function viewOf({ deposit, total, refunds = [], paid = [], voided = false, before }: Case, place: string | null): SentSettlement {
+  const sum = (list: number[]) => String(list.reduce((a, b) => a + b, 0)), minors = { depositMinor: String(deposit), totalMinor: String(total) };
+  const version = (versionNo: number, d: number, t: number, copied: boolean) => ({ versionNo, sentAt: `2026-12-2${versionNo}T08:40:00Z`, depositMinor: String(d), totalMinor: String(t), removed: [], lines: !t ? []
+    : [line(`${versionNo}a`, "清潔", t - 50000, { note: "浴室清潔。", evidence: [file], copiedFromLineId: copied ? "1a" : null }), line(`${versionNo}b`, "電費", 50000, { copiedFromLineId: copied ? "1b" : null })] });
+  const versions = before ? [version(1, before.deposit, before.total, false), version(2, deposit, total, before.total > 0)] : [version(1, deposit, total, false)];
+  if (before?.total && !total) Object.assign(versions[1], { removed: [{ copiedFromLineId: "1a" }, { copiedFromLineId: "1b" }] });
+  return sentSettlementOf({ settlementId: ID, leaseId: LEASE, currency: "TWD", minorUnit: 2, versions, refunds: refunds.map((minor, i) => ({ amountMinor: String(minor), paidOn: `2026-12-${22 + i}` })),
+    topups: [...paid.map((minor, i) => ({ amountMinor: String(minor), receivedOn: `2026-12-${24 + i}` })), ...(voided ? [{ amountMinor: "7770000", receivedOn: "2026-12-26", voided: true }] : [])],
+    position: { versionNo: versions.length, ...minors, refundDueMinor: String(Math.max(0, deposit - total)), topupDueMinor: String(Math.max(0, total - deposit)), refundedMinor: sum(refunds), toppedUpMinor: sum(paid), ...settlementPosition(minors, sum(refunds), sum(paid)) } } as never, FIRM, place);
+}
+const CASES: Record<string, Case> = {
+  back: { deposit: 1900000, total: 220000 }, "back, part refunded": { deposit: 1900000, total: 220000, refunds: [1000000, 200000] }, refunded: { deposit: 1900000, total: 220000, refunds: [1680000] }, "refunded twice": { deposit: 1900000, total: 220000, refunds: [1000000, 680000] },
+  owed: { deposit: 1000000, total: 1300000 }, "owed, part paid": { deposit: 1000000, total: 1300000, paid: [100000] }, paid: { deposit: 1000000, total: 1300000, paid: [100000, 200000] }, "owed, an entry voided": { deposit: 1000000, total: 1300000, voided: true },
+  even: { deposit: 1000000, total: 1000000 }, all: { deposit: 1900000, total: 0 }, "all, refunded": { deposit: 1900000, total: 0, refunds: [1900000] }, nothing: { deposit: 0, total: 0 },
+  "paid too much": { deposit: 1000000, total: 1300000, paid: [350000] }, "corrected down after paying": { deposit: 1000000, total: 800000, paid: [300000], before: { deposit: 1000000, total: 1300000 } },
+  "all of that given back": { deposit: 1000000, total: 800000, paid: [300000], refunds: [500000], before: { deposit: 1000000, total: 1300000 } },
+  "corrected up after the refund": { deposit: 1000000, total: 300000, refunds: [1000000] }, "that partly paid": { deposit: 1000000, total: 300000, refunds: [1000000], paid: [100000] }, "that paid": { deposit: 1000000, total: 300000, refunds: [1000000], paid: [300000] },
+  "above the deposit after the refund": { deposit: 1000000, total: 1200000, refunds: [1000000], paid: [100000] }, "that nearly paid": { deposit: 1000000, total: 1200000, refunds: [1000000], paid: [1100000] },
+  "another deposit": { deposit: 900000, total: 250000, before: { deposit: 1000000, total: 350000 } }, "nothing deducted any more": { deposit: 1000000, total: 0, before: { deposit: 1000000, total: 350000 } },
+};
+const WAYS = [["tenant", "/t/messages"], ["tenant", undefined], ["owner", undefined]] as const;
+const way = (kind: "tenant" | "owner", locale: "zh-TW" | "en", messagesHref?: string): four.SettlementWay => ({ kind, locale, leaseId: LEASE, messagesHref, leaseHref: messagesHref && "/t/lease" });
+const both = (one: Case, kind: "tenant" | "owner", messagesHref?: string, locale: "zh-TW" | "en" = "zh-TW") => { const view = viewOf(one, kind === "owner" ? PLACE : null);
+  return [render(<sent.SentSettlementView view={view} kind={kind} locale={locale} messagesHref={messagesHref} />), render(<four.SentSettlementV4 view={view} way={way(kind, locale, messagesHref)} />)]; };
+const head = (html: string) => { const at = html.indexOf('data-testid="sent-head"'); return at < 0 ? [] : words(html.slice(at, html.indexOf("</div>", at))).slice(1); };
+
+test("every name, date, sentence and amount of 3.0's page is on the 4.0 page, and no other amount", () => {
+  let compared = 0;
+  for (const [name, one] of Object.entries(CASES)) for (const locale of ["zh-TW", "en"] as const) for (const [kind, messagesHref] of WAYS) {
+    const [old, now] = both(one, kind, messagesHref, locale), said = words(now), all = said.join("|"), refunded = head(now)[0] === (locale === "en" ? "Refunded" : "已退");
+    for (const word of words(old)) {
+      // The place has its own line; a refund's day and amount are a row; and nothing "will be" refunded once it was.
+      if (word.includes(PLACE)) { assert.ok(said.includes(PLACE)); continue; }
+      if (refunded && ["押金會全額退還", "The security deposit is refunded in full"].includes(word)) continue;
+      for (const part of word.split("・")) assert.ok(all.includes(part), `${name}, ${kind}, ${locale}: ${word} | ${all}`);
+    }
+    assert.deepEqual(amounts(now), amounts(old), `${name}, ${kind}, ${locale}`);
+    // The same files, the same way to the messages, and nothing to press or fill in.
+    const hrefs = (html: string) => [...html.matchAll(/href="([^"]*)"/g)].map(([, href]) => href).filter(href => !/^\/(o|t\/lease|t\/history\/.*)$/.test(href));
+    assert.deepEqual(hrefs(now), hrefs(old)); assert.doesNotMatch(now, /<button|<form|<input/); compared++;
+  }
+  assert.equal(compared, Object.keys(CASES).length * 6);
+});
+
+test("the large amount is what still has to happen, and afterwards what did", () => {
+  const said = (name: string) => head(both(CASES[name], "owner")[1]).slice(0, 2).join(" ");
+  assert.equal(said("back"), "應退給租客 NT$16,800"); assert.equal(said("back, part refunded"), "應退給租客 NT$16,800"); assert.equal(said("refunded"), "已退 NT$16,800");
+  assert.equal(said("owed"), "租客應補 NT$3,000"); assert.equal(said("owed, part paid"), "租客應補 NT$3,000"); assert.equal(said("paid"), "租客已補 NT$3,000"); assert.equal(said("owed, an entry voided"), "租客應補 NT$3,000");
+  assert.equal(said("all"), "押金會全額退還 NT$19,000"); assert.equal(said("all, refunded"), "已退 NT$19,000"); assert.equal(said("nothing"), ""); assert.equal(said("even"), "應退給租客 NT$0");
+  assert.equal(said("corrected down after paying"), "應退給租客 NT$5,000"); assert.equal(said("all of that given back"), "已退 NT$5,000");
+  // A deduction added after the refund: the tenant owes, whatever the settlement alone would give back.
+  assert.equal(said("corrected up after the refund"), "租客應補 NT$3,000"); assert.equal(said("that paid"), "已退 NT$10,000"); assert.equal(said("above the deposit after the refund"), "租客應補 NT$12,000");
+  assert.ok(both(CASES["corrected up after the refund"], "tenant")[1].includes("已退 NT$10,000・12/22"));
+});
+
+test("tenant and owner read the same version; the place, the way back and the last sentence are their own", () => {
+  const body = (html: string) => html.slice(html.indexOf('data-testid="sent-head"'), html.indexOf('<div class="b4-sent-ask"'));
+  for (const one of [CASES.back, CASES.paid, CASES.all]) assert.equal(body(both(one, "tenant", "/t/messages")[1]), body(both(one, "owner")[1]));
+  const [ended, owner] = [both(CASES.back, "tenant")[1], both(CASES.back, "owner")[1]];
+  assert.ok(ended.includes(`href="/t/history/${LEASE}"`)); assert.ok(both(CASES.back, "tenant", "/t/messages")[1].includes('href="/t/lease"')); assert.match(owner, /class="b4-back"[^>]*href="\/o"|href="\/o"[^>]*class="b4-back"/); assert.match(owner, /<\/svg>首頁<\/a>/);
+  assert.ok(owner.includes("此份結算僅供查看。")); assert.ok(ended.includes("如有疑問，請聯絡範例物業。")); assert.ok(!ended.includes(PLACE));
+});
+
+/** The page itself, with its answers replaced. */
+async function page(kind: "tenant" | "owner" | "staff", state: object, v4: boolean, { leaseId = LEASE as string | null, messagesHref }: { leaseId?: string | null; messagesHref?: string } = {}) {
+  const req = createRequire(import.meta.url), asked: string[] = [];
+  const code = ts.transpileModule(readFileSync("src/components/v3/topup/page.tsx", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React, esModuleInterop: true } }).outputText;
+  const mocks: Record<string, unknown> = { react: React, "next/navigation": { notFound: () => { throw new Error("404"); }, redirect: (to: string) => { throw new Error(to); } }, "../../../lib/lease-open": { leaseOpenHref },
+    "../../../server/brand-v4": { pageBrandV4: async () => { asked.push("v4"); return v4; } }, "../../../server/mf3-deposit-topup": { depositTopupView: async () => ({ state: "forbidden" }) }, "../../../server/sent-settlement": { sentSettlement: async () => state },
+    "../../v4/sent-settlement": four, "./sent": sent, "./topup": { TopupError: () => <i>3.0 error</i>, TopupStaffView: () => <i>staff</i> } };
+  const exports: { TopupPage?: (props: object) => Promise<ReactElement> } = {};
+  new Function("require", "exports", code)((name: string) => mocks[name] ?? req(name), exports);
+  try { return { html: render(await exports.TopupPage!({ session: { kind, orgId: ID, leaseId, locale: "zh-TW" }, leaseId: LEASE, retryHref: "/again", messagesHref })), asked }; } catch (error) { return { html: (error as Error).message, asked }; }
+}
+
+test("who may not read it gets 3.0's answer before 4.0 is asked for; with brand_v4 off every answer is 3.0's", async () => {
+  const ready = { state: "ready", view: viewOf(CASES.back, PLACE) };
+  for (const [kind, state, want] of [["tenant", { state: "none", firm: FIRM }, "404"], ["tenant", { state: "off" }, "404"], ["owner", { state: "forbidden" }, "404"], ["staff", ready, "/m/noperm?need=pay.record"]] as const) assert.deepEqual(await page(kind, state, true), { html: want, asked: [] });
+  assert.equal((await page("owner", ready, false)).html, render(<sent.SentSettlementView view={ready.view} kind="owner" locale="zh-TW" />));
+  assert.equal((await page("owner", { state: "none", firm: FIRM }, false)).html, render(<sent.SentSettlementNone firm={FIRM} locale="zh-TW" />)); assert.equal((await page("tenant", { state: "unavailable" }, false)).html, "<i>3.0 error</i>");
+  assert.match((await page("owner", ready, true)).html, /class="b4-sent"[^>]*data-testid="sent-settlement-owner"|data-testid="sent-settlement-owner"[^>]*class="b4-sent"/);
+  assert.deepEqual(words((await page("owner", { state: "none", firm: FIRM }, true)).html), ["首頁", "退租結算", "尚無退租結算。範例物業送出結算後，會顯示在此處。"]);
+  const failed = (await page("tenant", { state: "unavailable" }, true)).html; assert.deepEqual(amounts(failed), []); assert.ok(failed.includes('href="/again"'));
+  // Another running lease of this tenant is chosen: 我的租約 opens this one.
+  assert.ok((await page("tenant", ready, true, { messagesHref: "/x" })).html.includes('href="/t/lease"'));
+  assert.ok((await page("tenant", ready, true, { leaseId: ID, messagesHref: "/x" })).html.includes(leaseOpenHref(LEASE, "/t/lease").replace("&", "&amp;")));
+});
+
+test("the owner's way in: the same homes, days and addresses as 3.0's card, the older ones folded, and none without one", () => {
+  const rows = Array.from({ length: 7 }, (_, i) => ({ leaseId: `${LEASE.slice(0, -1)}${i}`, place: `信義路 ${i} 樓`, leftOn: `2026-12-0${i + 1}` }));
+  const old = render(<OwnerSettlementList rows={rows} session={{ locale: "zh-TW", calendar: "gregorian" }} />), now = render(<four.OwnerSettlementsV4 rows={rows} locale="zh-TW" calendar="gregorian" />);
+  const hrefs = (html: string) => [...html.matchAll(/href="([^"]*)"/g)].map(([, href]) => href);
+  assert.deepEqual(hrefs(now), hrefs(old)); assert.equal(now.split("<details")[0].split("<li").length - 2, 5);
+  assert.deepEqual(words(now).slice(0, 3), ["退租結算", "信義路 0 樓", "2026/12/1 搬離"]); assert.ok(now.includes("看全部"));
+  // The company's own calendar and English keep their own way to write a day.
+  for (const [locale, calendar] of [["zh-TW", "roc"], ["en", "gregorian"]] as const) { const day = words(render(<OwnerSettlementList rows={rows.slice(0, 1)} session={{ locale, calendar }} />))[2]; assert.equal(words(render(<four.OwnerSettlementsV4 rows={rows.slice(0, 1)} locale={locale} calendar={calendar} />))[2], day); }
+  assert.equal(render(<four.OwnerSettlementsV4 rows={[]} locale="zh-TW" calendar="gregorian" />), "");
+});

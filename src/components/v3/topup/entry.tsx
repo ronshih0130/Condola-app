@@ -6,6 +6,8 @@ import { formatDate } from "../../../server/format";
 import { displaySampleName } from "../../../server/sandbox-data";
 import { ownerSentSettlements, sentSettlement, type OwnerSettlementRow } from "../../../server/sent-settlement";
 import type { Session } from "../../../server/types";
+import { pageBrandV4 } from "../../../server/brand-v4";
+import { OwnerSettlementsV4 } from "../../v4/sent-settlement";
 
 /** The way to a sent settlement: a row on the tenant's own lease (running or ended), a card on the owner's 我的物件. */
 export const sentSettlementHref = (leaseId: string) => `/t/settlement?lease=${encodeURIComponent(leaseId)}`;
@@ -25,7 +27,9 @@ export function OwnerSettlementCard({ session }: { session: Session }) {
   return <Suspense fallback={null}><OwnerSettlementRead session={session} /></Suspense>;
 }
 async function OwnerSettlementRead({ session }: { session: Session }) {
-  return <OwnerSettlementList rows={await ownerSentSettlements(session)} session={session} />;
+  const rows = await ownerSentSettlements(session);
+  if (rows.length && await pageBrandV4(session.orgId)) return <OwnerSettlementsV4 rows={rows} locale={session.locale} calendar={session.calendar} />;
+  return <OwnerSettlementList rows={rows} session={session} />;
 }
 export function OwnerSettlementList({ rows, session: { locale, calendar } }: { rows: OwnerSettlementRow[]; session: Pick<Session, "locale" | "calendar"> & { locale: Locale } }) {
   const c = sentSettlementCopy(locale);

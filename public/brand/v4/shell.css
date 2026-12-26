@@ -848,6 +848,26 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-tenant-ways .b4-lease { min-height:62px; }
 .b4.b4.b4.b4 .b4-tenant-pick .b4-lease { grid-template-columns:minmax(0,1fr) auto auto; width:100%; min-height:62px; padding:8px 0; }
 .b4.b4.b4.b4 .b4-tenant-lease svg { flex:none; color:var(--c-text-2); }
+/* 退租結算 for the tenant and the owner (wave6 x-tset, x-oset) */
+.b4.b4.b4.b4 .b4-sent { display:grid; gap:24px; max-width:560px; min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-sent > * { min-width:0; }
+.b4.b4.b4.b4 .b4-sent p { margin:0; }
+.b4.b4.b4.b4 .b4-sent > .b4-back { justify-self:start; margin-bottom:-16px; }
+.b4.b4.b4.b4 .b4-sent > .b4-btn { justify-self:start; }
+.b4.b4.b4.b4 .b4-sent-head { display:grid; gap:6px; }
+.b4.b4.b4.b4 .b4-sent > section > .b4-h2 { margin:0 0 4px; }
+.b4.b4.b4.b4 .b4-sent-text { display:block; }
+.b4.b4.b4.b4 .b4-sent-files { gap:0 16px; }
+.b4.b4.b4.b4 .b4-sent-lines { margin-top:8px; }
+.b4.b4.b4.b4 .b4-sent-lines > li { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; padding:12px 0; }
+.b4.b4.b4.b4 .b4-sent-lines > li > div { min-width:0; }
+.b4.b4.b4.b4 .b4-sent-lines > li > .num { flex:none; }
+.b4.b4.b4.b4 .b4-sent-history > li { display:block; padding:12px 0; }
+.b4.b4.b4.b4 .b4-sent-history summary { list-style:none; cursor:pointer; }
+.b4.b4.b4.b4 .b4-sent-history summary::-webkit-details-marker { display:none; }
+.b4.b4.b4.b4 .b4-sent-fold,.b4.b4.b4.b4 .b4-sent-history [open] .b4-sent-view { display:none; }
+.b4.b4.b4.b4 .b4-sent-history [open] .b4-sent-fold { display:inline; }
+.b4.b4.b4.b4 .b4-sent-ask { display:grid; justify-items:start; gap:12px; }
 .b4.b4.b4.b4 .b4-tenant-pick .b4-lease > svg { grid-column:3; }
 .b4.b4.b4.b4 .b4-tenant-first > summary { min-height:44px; display:flex; align-items:center; font-weight:600; color:var(--c-primary); cursor:pointer; }
 .b4.b4.b4.b4 .b4-tenant-first > .b4-m { margin-top:10px; }
