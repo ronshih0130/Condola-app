@@ -32,6 +32,8 @@ const copy = {
     save: (n: number) => `記錄 ${n} 份押金`,
     confirmTitle: (n: number) => `記錄 ${n} 份押金？`,
     confirmSummary: zhSummary,
+    confirmDate: (date: string) => `收到日期：${date}`,
+    confirmStartDates: "收到日期：各份租約的起租日",
     keeperNote: "請先確認保管方正確。記錄後如需更換保管方，只能逐份作廢，再重新記錄。",
     confirm: "記錄",
     cancel: "取消",
@@ -50,6 +52,7 @@ const copy = {
     storageError: "瀏覽器不允許此網站儲存資料，因此尚未記錄任何押金。請在瀏覽器設定中允許後，再試一次。",
     reasons: {
       changed: "押金金額或保管方已變更，此份尚未記錄。請確認後重新勾選。",
+      startChanged: "起租日已變更，此份尚未記錄。請確認後重新勾選。",
       alreadyRecorded: "已有押金紀錄，請到租約確認。",
       onBill: "押金已列入帳單，請到租約確認。",
       amountLimit: "約定押金超過可記錄的金額上限，請到租約確認金額。",
@@ -82,6 +85,8 @@ const copy = {
     save: (n: number) => `Record ${n} security deposits`,
     confirmTitle: (n: number) => `Record ${n} security deposits?`,
     confirmSummary: enSummary,
+    confirmDate: (date: string) => `Date received: ${date}`,
+    confirmStartDates: "Date received: each lease's start date",
     keeperNote: "Please check who holds each security deposit. To change it later, you have to void each record and record it again.",
     confirm: "Record",
     cancel: "Cancel",
@@ -100,6 +105,7 @@ const copy = {
     storageError: "Your browser doesn't let this site store data, so no security deposit was recorded. Please allow it in the browser's settings and try again.",
     reasons: {
       changed: "The amount or holder has changed, so this security deposit wasn't recorded. Please check it and select it again.",
+      startChanged: "The lease start date has changed, so this security deposit wasn't recorded. Please check it and select it again.",
       alreadyRecorded: "A security deposit is already recorded. Please check the lease.",
       onBill: "The security deposit is already on a bill. Please check the lease.",
       amountLimit: "The agreed security deposit is above the amount that can be recorded. Please check the amount on the lease.",

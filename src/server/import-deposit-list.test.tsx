@@ -106,8 +106,8 @@ test("MGT-240-AC3 and AC6 the bar and confirmation show the right totals and kee
     assert.ok(summary.includes(c.save(2)));
     assert.doesNotMatch(summary, /disabled/);
     assert.ok(!summary.includes(c.keeperNote));
-    const confirmation = renderToStaticMarkup(<ImportDepositConfirmation locale={locale} picked={[one]} record={() => {}} />);
-    for (const word of [c.confirmTitle(1), c.confirmSummary("NT$100", 1, 0), c.keeperNote, c.confirm, c.cancel]) {
+    const confirmation = renderToStaticMarkup(<ImportDepositConfirmation locale={locale} picked={[one]} received={c.confirmStartDates} record={() => {}} />);
+    for (const word of [c.confirmTitle(1), `${c.confirmSummary("NT$100", 1, 0)}</p><p>${c.confirmStartDates}</p>`, c.keeperNote, c.confirm, c.cancel]) {
       assert.ok(confirmation.includes(word), word);
     }
     assert.ok(!confirmation.includes(c.owner));

@@ -31,15 +31,18 @@ const source = `
     if (answer === "reply lost") throw new TypeError("Failed to fetch");
     return new Response(JSON.stringify({ results }), { status: 200 }); };
   const root = createRoot(document.getElementById("root"));
-  const draw = () => root.render(<ImportDepositsV4 rows={[...all, later].filter(row => !window.records.some(r => r.leaseId === row.leaseId)).map(row => ({ ...row }))}
-    today="2028-03-01" orgId={id(200)} locale="zh-TW" calendar="gregorian" billPreview />);
+  // As in the app, the list behind the page is only replaced when the server's answer is there.
+  const Page = ({ ready, children }) => { if (ready) React.use(ready); return children; };
+  window.hold = () => { window.gate = new Promise(done => { window.release = () => { window.gate = null; done(); }; }); };
+  const draw = () => root.render(<Page ready={window.gate}><ImportDepositsV4 rows={[...all, later].filter(row => !window.records.some(r => r.leaseId === row.leaseId)).map(row => ({ ...row }))}
+    today="2028-03-01" orgId={id(200)} locale="zh-TW" calendar="gregorian" billPreview /></Page>);
   window.router = { refresh: () => { window.refreshed++; draw(); } };
   draw();
   const link = document.body.appendChild(document.createElement("div")), linkRoot = createRoot(link);
   window.offer = on => linkRoot.render(<ImportDepositOffer key={String(on)} on={on}><p>{String(on)}</p><ImportDepositLink className="link" /></ImportDepositOffer>);
 `;
 type Sent = { leaseId: string; requestId: string; receivedOn: string; fromStart: boolean };
-type W = { requests: Sent[][]; records: Sent[]; answers: unknown[]; refreshed: number; asked: number; offer: (on: boolean) => void; router: { refresh: () => void } };
+type W = { requests: Sent[][]; records: Sent[]; answers: unknown[]; refreshed: number; asked: number; offer: (on: boolean) => void; router: { refresh: () => void }; hold: () => void; release: () => void };
 
 test("MGT-240 groups go out one after the other, and a lost answer never makes a second record", { timeout: 120_000 }, async t => {
   if (!await mountedBrowserAvailable()) { t.skip("No local Chromium or Chrome"); return; }
@@ -58,10 +61,12 @@ test("MGT-240 groups go out one after the other, and a lost answer never makes a
     await page.locator("form").waitFor();
     const state = () => page.evaluate(() => { const w = window as unknown as W; return { requests: w.requests, records: w.records, refreshed: w.refreshed }; });
     const box = (n: number) => page.locator("tbody").getByRole("checkbox", { name: new RegExp(`^Home ${n} `) });
-    const record = async (n: number) => {
+    const record = async (n: number, received = c.confirmStartDates, listReady = true) => {
       await page.getByRole("button", { name: c.save(n), exact: true }).click();
+      assert.equal(await page.getByRole("dialog").getByText(received, { exact: true }).count(), 1, "the confirmation says the date");
       await page.getByRole("dialog").getByRole("button", { name: c.confirm, exact: true }).click();
       await page.locator('.b4-import-deposits-result:focus').waitFor();
+      if (listReady) await page.waitForFunction(() => !document.querySelector("fieldset:disabled"));
     };
     return { page, state, box, record, result: page.locator(".b4-import-deposits-result") };
   };
@@ -93,7 +98,7 @@ test("MGT-240 groups go out one after the other, and a lost answer never makes a
   await plain.box(3).check();
   await plain.page.getByRole("radio", { name: c.oneDate }).check();
   await plain.page.getByLabel(c.commonDate).fill("2028-02-20");
-  await plain.record(1);
+  await plain.record(1, c.confirmDate("2028/2/20"));
   now = await plain.state();
   assert.deepEqual([now.records.length, now.records[7].receivedOn, now.records[7].fromStart], [8, "2028-02-20", false]);
 
@@ -132,8 +137,27 @@ test("MGT-240 groups go out one after the other, and a lost answer never makes a
     assert.deepEqual(now.records.map(row => row.leaseId).sort(), Array.from({ length: 8 }, (_, i) => `00000000-0000-4000-8000-00000000000${i + 1}`), "each exactly once");
   }
 
+  // The new list takes a while: the result is there at once, and until then nothing can be ticked, sent or opened from an old row.
+  const slow = await open();
+  await slow.page.evaluate(() => (window as unknown as W).hold());
+  await slow.page.getByRole("radio", { name: c.startDates }).check();
+  await slow.box(1).check();
+  await slow.record(1, c.confirmStartDates, false);
+  assert.ok((await slow.result.innerText()).includes(c.result(1)));
+  assert.equal(await slow.box(1).count(), 0);
+  assert.equal(await slow.box(2).isDisabled(), true);
+  assert.equal(await slow.page.getByRole("button", { name: c.save(0), exact: true }).isDisabled(), true);
+  assert.equal(await slow.page.getByRole("link", { name: "預覽帳單" }).count(), 0);
+  await slow.page.evaluate(() => (window as unknown as W).release());
+  await slow.page.getByRole("link", { name: "預覽帳單" }).waitFor();
+  assert.equal(await slow.box(1).count(), 0);
+  await slow.box(2).check();
+  await slow.record(1);
+  assert.equal((await slow.state()).records.length, 2);
+
   // Changed meanwhile: that row stays, without its tick.
-  const changed = await open([{ "00000000-0000-4000-8000-000000000002": "changed" }]);
+  for (const why of ["changed", "startChanged"] as const) {
+  const changed = await open([{ "00000000-0000-4000-8000-000000000002": why }]);
   await changed.page.getByRole("radio", { name: c.startDates }).check();
   for (const n of [1, 2]) await changed.box(n).check();
   await changed.record(2);
@@ -141,7 +165,8 @@ test("MGT-240 groups go out one after the other, and a lost answer never makes a
   assert.equal(await changed.box(1).count(), 0);
   assert.equal(await changed.box(2).isChecked(), false);
   assert.equal(await changed.box(2).isEnabled(), true, "the refreshed row can be ticked again");
-  assert.equal(await changed.page.locator("tbody").getByText(c.reasons.changed).count(), 1);
+  assert.equal(await changed.page.locator("tbody").getByText(c.reasons[why]).count(), 1);
+  }
 
   // A browser that keeps nothing: nothing is sent, and the ticks stay.
   const blocked = await open([], true);

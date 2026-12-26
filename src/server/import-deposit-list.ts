@@ -244,7 +244,7 @@ async function recordDeposit(s: Session, row: DepositEntry, transaction: typeof 
           const keeper = facts && keeperOf(facts.custody);
           if (!facts?.eligible) refused = "notAllowed";
           else if (!depositDateAllowed(row.receivedOn, facts.today)) refused = "invalidDate";
-          else if (row.fromStart && row.receivedOn !== facts.start) refused = "invalidDate";
+          else if (row.fromStart && row.receivedOn !== facts.start) refused = "startChanged";
           else if (!keeper) refused = "noKeeper";
           else if (facts.onBill) refused = "onBill";
           else if (facts.earlier) refused = "earlierLease";

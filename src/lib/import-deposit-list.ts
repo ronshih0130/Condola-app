@@ -25,7 +25,7 @@ export type DepositEntry = {
   keeper: Keeper;
 };
 export const depositOutcomes = [
-  "saved", "alreadyRecorded", "changed", "onBill", "noKeeper", "earlierLease", "invalidDate", "notAllowed", "unavailable",
+  "saved", "alreadyRecorded", "changed", "startChanged", "onBill", "noKeeper", "earlierLease", "invalidDate", "notAllowed", "unavailable",
 ] as const;
 export type DepositOutcome = typeof depositOutcomes[number];
 export type DepositResult = { leaseId: string; status: DepositOutcome };

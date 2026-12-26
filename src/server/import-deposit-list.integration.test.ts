@@ -329,7 +329,7 @@ test("MGT-240-AC4 a repeated request with another agreed amount says changed whe
 test("MGT-185a-AC5 a start date or an agreed amount changed after the page was opened is not recorded", async () => {
   const home = await lease({ start: shift(-9) }), row = await displayed(home.id), request = { ...entry(row, row.start), fromStart: true };
   await h.db.query("UPDATE leases SET start_date=$2::date WHERE id=$1", [home.id, shift(-5)]);
-  assert.deepEqual(await save([request]), ["invalidDate"]);
+  assert.deepEqual(await save([request]), ["startChanged"]);
   await noWrite(request);
   await agree(home.id, "0");
   assert.deepEqual(await save([request]), ["changed"]);
