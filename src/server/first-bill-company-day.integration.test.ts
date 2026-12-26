@@ -40,13 +40,13 @@ test.before(async () => {
 });
 test.after(async () => { await h?.cleanup(); });
 
-/** A new lease from the real form, in a home where the company is. */
-async function newLease(zone: string, startDate: string) {
+/** A new lease from the real form. The home is where the company is, unless `home` says another zone. */
+async function newLease(zone: string, startDate: string, home = zone) {
   await q("UPDATE organizations SET timezone=$2 WHERE id=$1", [ORG_ID, zone]);
   const property = await createProperty(admin, { name: "Test " + randomUUID(), city: "台北市", district: "大安區", street: "測試路3號", currency: "TWD", ownerMode: "new",
     ownerName: "合成屋主", ownerPhone: phone(), ownerEmail: randomUUID() + "@example.invalid", canViewTenantPhone: false, unitLabel: "3F", floor: "3", rentalMode: "by_room",
     rooms: [{ label: "A", roomType: "suite", baseRentMajor: 10000 }] } as never);
-  await q("UPDATE properties p SET timezone=$2 FROM units u JOIN rooms r ON r.unit_id=u.id WHERE r.id=$1 AND p.id=u.property_id", [property.roomIds[0], zone]);
+  await q("UPDATE properties p SET timezone=$2 FROM units u JOIN rooms r ON r.unit_id=u.id WHERE r.id=$1 AND p.id=u.property_id", [property.roomIds[0], home]);
   const { leaseId } = await createLease(admin, { roomId: property.roomIds[0], tenantName: "林", tenantPhone: phone(), tenantEmail: randomUUID() + "@example.invalid", lineUserId: "",
     startDate, endDate: "2032-12-31", rentMajor: 10000, depositMonths: 2, depositReason: "", dueDay: 5, splitMethod: "even", periodStart: startDate,
     periodEnd: "2032-12-31", billTotalMajor: null, usageKwh: null, rateMajor: null, rateSource: "bill_average", overrideReason: "", subUsages: [] });
@@ -128,12 +128,20 @@ for (const [way, prepare] of Object.entries(ways)) test(`${way}, by the real clo
   }
 });
 
-const COMPANIES = [{ name: "Taiwan", zone: "Asia/Taipei", utc: "+08:00" }, { name: "west coast", zone: "America/Los_Angeles", utc: "-08:00" }];
-for (const { name, zone, utc } of COMPANIES) for (const day of ["2032-01-01", "2032-02-17"]) for (const [way, prepare] of Object.entries(ways))
+const TAIWAN = { name: "Taiwan", zone: "Asia/Taipei", utc: "+08:00" }, COAST = { name: "west coast", zone: "America/Los_Angeles", utc: "-08:00" };
+const CASES = [
+  // The first of a year, the last of a month and an ordinary day.
+  ...[TAIWAN, COAST].flatMap(company => ["2032-01-01", "2032-01-31", "2032-02-17"].map(day => ({ ...company, day, home: company.zone }))),
+  // The home is in the other zone: the company's day counts, not the home's.
+  { ...TAIWAN, name: "Taiwan with a home on the west coast", day: "2032-02-17", home: COAST.zone },
+  { ...COAST, name: "west coast with a home in Taiwan", day: "2032-02-17", home: TAIWAN.zone },
+];
+for (const { name, zone, utc, day, home } of CASES) for (const [way, prepare] of Object.entries(ways))
   test(`${name}, ${day}, ${way}: issued that day, due a week later, booked that day, at 00:00, 07:59, 08:00 and 23:59`, async t => {
     const got: Record<string, unknown> = {}, wanted: Record<string, unknown> = {};
     for (const time of ["00:00", "07:59", "08:00", "23:59"]) {
-      const lease = await newLease(zone, day), sign = await prepare(lease), tenant = await tenantOf(lease), at = `${day}T${time}:00${utc}`;
+      const at = `${day}T${time}:00${utc}`, start = new Intl.DateTimeFormat("en-CA", { timeZone: home }).format(new Date(at));
+      const lease = await newLease(zone, start, home), sign = await prepare(lease), tenant = await tenantOf(lease);
       await q("UPDATE test_clock.at SET at=$1", [at]);
       t.mock.timers.enable({ apis: ["Date"], now: new Date(at) });
       try {
@@ -144,7 +152,7 @@ for (const { name, zone, utc } of COMPANIES) for (const day of ["2032-01-01", "2
           assert.ok(view.state === "ready" && view.detail, "the tenant reads the bill");
           pages.push(view.detail.dueOn);
         }
-        const money = await inRequest(() => readMoneyPage(admin, { month: day.slice(0, 7), bill: lease }));
+        const money = await inRequest(() => readMoneyPage(admin, { month: start.slice(0, 7), bill: lease }));
         assert.ok(money.bills.state === "ready", "staff read 收款");
         pages.push(money.bills.rows.find(row => row.leaseId === lease)?.dueDate);
         await pay(lease);
