@@ -16,7 +16,7 @@ const NEW = "app.j32_full_bill_preview";
 const BATCH = "app.j32_full_bill_plans(uuid,uuid[],date,date)";
 const args = "$1,$2,$3,$4,$5";
 type PreviewRow = {
-  leaseId: string; state: string; reason: string | null; digest: string | null; totalMinor: string | null;
+  leaseId: string; state: string; reason: string | null; digest: string | null; totalMinor: string | null; dueDate?: string | null;
   parts: { kind: string; state: string; amountMinor: string | null; reasonCode: string | null;
     sourceId: string | null; calculation: Record<string, unknown> | null }[];
 };
@@ -388,8 +388,8 @@ test("A1 byte equivalence across occupancy, billing history, receipts, and charg
   await h.db.query("UPDATE properties SET currency='USD' WHERE org_id=$1 AND id=$2", [wrongPropertyCurrency.org, wrongPropertyCurrency.property]);
   const invalidRent = await fixture({ rent: "101" });
   const zeroRent = await fixture({ rent: "0" });
-  const noDue = await fixture();
-  await updateLease(noDue, "due_day=30");
+  const shortMonth = await fixture();
+  await updateLease(shortMonth, "due_day=30");
   const overflow = await fixture({ rent: "9223372036854775800", deposit: "100" });
   const noPayer = await fixture();
   await h.db.query("DELETE FROM lease_parties WHERE org_id=$1 AND lease_id=$2", [noPayer.org, noPayer.lease]);
@@ -463,10 +463,12 @@ test("A1 byte equivalence across occupancy, billing history, receipts, and charg
   assert.equal(part(row(p, precedence), "rent").amountMinor, "1500100");
   for (const [f, reason] of [[stale, "stale_basis"], [quarterly, "unsupported_frequency"], [usd, "unsupported_currency"],
     [wrongPropertyCurrency, "currency_mismatch"], [ambiguous, "payer_ambiguous"], [stopped, "voided_month"],
-    [invalidRent, "invalid_rent"], [zeroRent, "zero_rent"], [noDue, "due_day_unavailable"], [overflow, "amount_out_of_range"],
+    [invalidRent, "invalid_rent"], [zeroRent, "zero_rent"], [overflow, "amount_out_of_range"],
     [noPayer, "payer_missing"], [unusable, "payer_unusable"], [multi, "coverage_conflict"], [historical, "historical_period_unknown"],
     [wrongInvoiceCurrency, "currency_mismatch"]] as const) assert.equal(row(p, f).reason, reason);
   assert.deepEqual(row(p, stored).parts.map(x => x.kind), ["rent", "other", "electricity", "deposit"]);
+  // Spec-Change: CoS 2026-12-26, payment day 30 in February is its last day, as 31. Before: due_day_unavailable, no bill.
+  assert.deepEqual([row(p, shortMonth).state, row(p, shortMonth).dueDate], ["ready", "2032-02-29"]);
   assert.equal(row(p, moveIn).state, "generated");
   assert.equal(part(row(p, newDeposit), "deposit").amountMinor, "6000000");
   assert.equal(part(row(p, fullReceipt), "deposit").reasonCode, "deposit_received");

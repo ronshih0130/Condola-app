@@ -45,6 +45,8 @@ async function home(rooms = 0, method: "even" | "by_reading" = "even", payer: "o
   return { property, unit, owner, rooms: ids };
 }
 type Home = Awaited<ReturnType<typeof home>>;
+/** Spec-Change: MGT-169 item 9 changed both planners after this migration: undone first, applied last. */
+const scripts = (dir: string) => { const files = ["20261231235855_even_split_by_days.sql", "20261231235905_next_lease_and_short_months.sql"]; return (dir === "scripts/rollback" ? files.reverse() : files).map((f) => readFileSync(`${dir}/${f}`, "utf8")).join("\n"); };
 type Stay = { start: string; end?: string | null; moved?: string; status?: string; name?: string; room?: string; user?: boolean };
 async function lease(at: Home, l: Stay) {
   const id = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,target_room_id,status,esign_status,start_date,end_date,moved_out_on,currency,rent_amount_minor)
@@ -662,7 +664,7 @@ test("rows read for one lease don't grow with the company, for the planner and f
   await seed(600); const pages: Record<string, number[]> = { fresh: await page() }, fresh = await measure(c.next);
   await analyze(); pages.analyzed = await page(); const middle = await measure(whole);
   await elsewhere(3000); await analyze(); const large = await measure(c.next), largeWhole = await measure(whole);
-  const script = (dir: string) => h.db.query(readFileSync(`${dir}/20261231235855_even_split_by_days.sql`, "utf8"));
+  const script = (dir: string) => h.db.query(scripts(dir));
   await script("scripts/rollback"); let reviewed: Awaited<ReturnType<typeof measure>>;
   try { pages.before = await page(); reviewed = await measure(whole); } finally { await script("supabase/migrations"); }
   t.diagnostic(`pages ${JSON.stringify(pages)}`);
@@ -683,7 +685,7 @@ test("rows read for one lease don't grow with the company, for the planner and f
 
 test("rows read and time for a whole company of 60, 200, 600 and 1,200 leases, with and without this migration", async (t) => {
   await fullBill(true);
-  const undo = readFileSync("scripts/rollback/20261231235855_even_split_by_days.sql", "utf8").replace(/^(BEGIN|COMMIT);$/gm, "");
+  const undo = scripts("scripts/rollback").replace(/^(BEGIN|COMMIT);$/gm, "");
   const properties: string[] = []; let made = 0;
   for (const size of [60, 200, 600, 1200]) {
     properties.push(await seed(size - made)); made = size; await h.db.query("ANALYZE");
@@ -706,7 +708,7 @@ test("rows read and time for a whole company of 60, 200, 600 and 1,200 leases, w
 });
 
 test("the undo brings the reviewed functions back; the migration applies again and changes no right", async () => {
-  const sql = (dir: string) => readFileSync(`${dir}/20261231235855_even_split_by_days.sql`, "utf8");
+  const sql = scripts;
   const texts = () => many<{ proname: string; body: string; rights: string }>(`SELECT proname, md5(prosrc) AS body, concat(proacl, prosecdef, provolatile, proconfig, proowner) AS rights FROM pg_proc
     WHERE pronamespace='app'::regnamespace AND proname IN ('j32_electricity_sync','j32_registration_current','j32_full_bill_plan','j32_full_bill_plans','j32_full_bill_issue','j32_postlease_offerable','j32_other_share_settled','j32_postlease_rows') ORDER BY proname`, []);
   const now = await texts();

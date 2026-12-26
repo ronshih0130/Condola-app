@@ -596,6 +596,11 @@ test("MGT-203-AC1: a bill issued after its payment day tells the tenant why the 
   assert.equal(lateBillDay(issued({ dueOn: "2027-01-05" })), undefined, "another date than 7 days");
   assert.equal(lateBillDay(issued({ dueDay: 31, issuedOn: "2027-03-01", dueOn: "2027-03-08", periodStart: "2027-02-01" })), 31);
   assert.equal(lateBillDay(issued({ dueDay: 31, issuedOn: "2026-12-24", dueOn: "2026-12-31" })), undefined);
+  // 29 and 30 in February are its last day too: issued on the 28th it isn't late, a day after it is.
+  for (const dueDay of [29, 30]) {
+    assert.equal(lateBillDay(issued({ dueDay, issuedOn: "2027-03-01", dueOn: "2027-03-08", periodStart: "2027-02-01" })), dueDay);
+    assert.equal(lateBillDay(issued({ dueDay, issuedOn: "2027-02-28", dueOn: "2027-03-07", periodStart: "2027-02-01" })), undefined);
+  }
   for (const missing of [{ issuedOn: null }, { periodStart: null }, { dueDay: null }]) assert.equal(lateBillDay(issued(missing)), undefined);
   const f = tenantHomeFacts([issued()], "2026-12-31", 0);
   assert.deepEqual(f.nextDue, { month: "2026-12", dueOn: "2027-01-06", lateDay: 5 });

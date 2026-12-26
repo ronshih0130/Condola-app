@@ -1,3 +1,4 @@
+import { payDay } from "../lib/pay-day";
 import type { SignerLeaseBill } from "./tenant-lease-due";
 import type { BillState } from "./tenant-payment-history-rules";
 
@@ -40,13 +41,6 @@ const month = (i: HomeInvoice) => (i.periodStart ?? i.dueOn).slice(0, 7);
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const dayNumber = (d: string) => Date.parse(`${d}T00:00:00Z`) / 86_400_000;
 
-/** The payment day in the month of `date`; 31 is its last day. Nothing when the month has no such day. */
-function payDate(date: string, dueDay: number): string | undefined {
-  const [year, monthNo] = date.split("-").map(Number), last = new Date(Date.UTC(year, monthNo, 0)).getUTCDate();
-  const day = dueDay === 31 ? last : dueDay;
-  return day > last ? undefined : `${date.slice(0, 7)}-${String(day).padStart(2, "0")}`;
-}
-
 /**
  * MGT-203-AC1: a bill issued after its month's payment day is due 7 days after the issue day. MGT-195-AC5: so is every bill
  * issued at move-in, also before the lease starts, and it says so when that isn't the payment day. Returns the lease's payment
@@ -55,9 +49,8 @@ function payDate(date: string, dueDay: number): string | undefined {
 export function lateBillDay(i: HomeInvoice): number | undefined {
   if (!i.issuedOn || !DATE.test(i.issuedOn) || !DATE.test(i.dueOn) || !i.periodStart || !DATE.test(i.periodStart) || !i.dueDay) return;
   if (dayNumber(i.dueOn) - dayNumber(i.issuedOn) !== 7) return;
-  const planned = payDate(i.periodStart, i.dueDay);
-  const late = planned !== undefined && i.issuedOn > planned;
-  return late || (i.source === "move_in" && i.dueOn !== payDate(i.dueOn, i.dueDay)) ? i.dueDay : undefined;
+  const planned = payDay(i.periodStart, i.dueDay), late = planned !== null && i.issuedOn > planned;
+  return late || (i.source === "move_in" && i.dueOn !== payDay(i.dueOn, i.dueDay)) ? i.dueDay : undefined;
 }
 
 /** `today` is the property's local date (YYYY-MM-DD), as used for the bill's own overdue flag. */

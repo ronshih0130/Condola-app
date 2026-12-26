@@ -58,11 +58,17 @@ const zh = {
   // MGT-170-AC8 (adopted 2026-12-24): 電費登記, a deduction of another amount than the registered one; the sentence after registering.
   deductedPart: "已用押金扣抵 {amount}",
   registered: { bill: "電費已登記，會列入租客的下一張帳單。", settlement: "電費已登記。租客已登記搬離，請在退租結算處理此筆電費。",
-    both: "電費已登記。已登記搬離的租客，請在退租結算處理其電費；其他租客的電費會列入下一張帳單。" },
+    both: "電費已登記。已登記搬離的租客，請在退租結算處理其電費；其他租客的電費會列入下一張帳單。",
+    // MGT-169 item 9: the lease is over, the next one has started, and nobody recorded that the tenant left.
+    unrecorded: "電費已登記。租約已到期，下一份租約也已開始，因此不會列入帳單。請先登記租客的搬離日，再到退租結算處理此筆電費。如租客以新租約續住，請先聯絡租多啦。",
+    someUnrecorded: "電費已登記。已搬離的租客，請先確認已登記搬離日，再到退租結算處理其電費；其他租客的電費會列入下一張帳單。如有租客以新租約續住，其原租約的電費請先聯絡租多啦。" },
   // Planner refusals without an existing B-008 string (hub c6353784 MGT-169-AC6 amended items 1–8).
   reasons: {
     end_unknown: "租約已結束，但未填寫結束日期。請先在租約補上。",
     move_out_unconfirmed: "預定退租日已過，尚未確認退租。請先在租約確認。",
+    // MGT-169 item 9 where the end date isn't at hand; the list itself uses nextLeaseText.
+    next_lease_room: "此租約已到期，同一房間的下一份租約也已開始，因此不開立帳單。",
+    next_lease_unit: "此租約已到期，同一單位的下一份租約也已開始，因此不開立帳單。",
     deducted_from_deposit: "已用押金扣抵",
     electricity_after_lease_end: "租約已結束，尚有未列帳的電費，請在退租結算處理。",
     currency_mismatch: "此租約的幣別與既有帳單不同，無法一起產生。",
@@ -118,10 +124,14 @@ const en: typeof zh = {
   reissued: `This month's bill was issued again when the lease was corrected. You can see it under ${brandV3NavigationCopy("en").money}.`,
   deductedPart: "{amount} taken from the security deposit",
   registered: { bill: "Electricity recorded. It goes on the tenant's next bill.", settlement: "Electricity recorded. The tenant's move-out is recorded, so please handle this electricity in the move-out settlement.",
-    both: "Electricity recorded. For tenants whose move-out is recorded, please handle it in the move-out settlement. For all other tenants, it goes on their next bill." },
+    both: "Electricity recorded. For tenants whose move-out is recorded, please handle it in the move-out settlement. For all other tenants, it goes on their next bill.",
+    unrecorded: "Electricity recorded. The lease has ended and the next one has started, so it won't go on a bill. Please record the tenant's move-out date first, then handle this electricity in the move-out settlement. If the tenant is staying under a new lease, please contact Condola support first.",
+    someUnrecorded: "Electricity recorded. For tenants who have moved out, please check that the move-out date is recorded, then handle their electricity in the move-out settlement. For all other tenants, it goes on their next bill. If a tenant is staying under a new lease, please contact Condola support about the electricity of their earlier lease." },
   reasons: {
     end_unknown: "The lease has ended but has no end date. Add it on the lease first.",
     move_out_unconfirmed: "The planned move-out date has passed and the move-out isn't confirmed. Confirm it on the lease first.",
+    next_lease_room: "This lease has ended and the next lease for the same room has started, so no bill is made.",
+    next_lease_unit: "This lease has ended and the next lease for the same unit has started, so no bill is made.",
     deducted_from_deposit: "Deducted from security deposit",
     electricity_after_lease_end: "The lease has ended with electricity not yet billed. Handle it in the move-out settlement.",
     currency_mismatch: "This lease's currency differs from its existing bills, so they can't be generated together.",
