@@ -2,7 +2,7 @@ import { importErrorDetailsEnabled } from "./import-feature";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import test from "node:test";
-import { depositNote, firstMonthNote, noDepositNote, openingNote } from "../i18n/lanes/import-notes";
+import { depositNote, firstMonthNote, goneNote, noDepositNote, openingNote, stayNote } from "../i18n/lanes/import-notes";
 import { buildXlsx, csvDocument, decodeBytes, readSpreadsheet, SpreadsheetError } from "../lib/spreadsheet";
 import { exactDepositMonths } from "../lib/deposit-months";
 import { FlowError } from "./errors";
@@ -45,6 +45,7 @@ import {
   templateHeaders,
   validateImportRows,
   type ImportRequestRow,
+  type SameOwners,
 } from "./owner-import";
 import type { Session } from "./types";
 
@@ -961,4 +962,54 @@ test("real CSV and XLSX readers preserve source records through validation and e
   for (const row of ['r="-1"', 'r="bad"', 'r = ""']) {
     await assert.rejects(readSpreadsheet("invalid.xlsx", testXlsx(`<worksheet><row ${row}><c r="A1" t="inlineStr"><is><t>x</t></is></c></row></worksheet>`)), (error: unknown) => error instanceof SpreadsheetError && error.code === "xlsx");
   }
+});
+
+test("a lease past its end date is asked about where someone can answer: yes brings it in as it is, no leaves the row out", () => {
+  const today = "2026-12-26", none = { file: [], saved: [], other: [] };
+  const row = (over: Partial<ImportRequestRow> = {}): ImportRequestRow => ({ line: 2, propertyName: "河岸大樓", address: "台北市大安區河岸路1號", ownerName: "王大明", ownerEmail: "", rentalMode: "整層", unitLabel: "2F", roomLabel: "", roomType: "", area: "",
+    rent: "20000", tenantName: "合成租客", tenantPhone: "0912000331", tenantEmail: "", startDate: "2024-01-01", endDate: "2025-12-31", deposit: "0", dueDay: "5", electricity: "", rate: "", billKwh: "", billAmount: "", depositReason: "", rateReason: "", notes: "", ...over });
+  const errors = (over: Partial<ImportRequestRow>, answers?: SameOwners) => validateImportRows([row(over)], today, null, answers)[0].issues.filter((issue) => issue.severity === "error").map((issue) => issue.key);
+  // Nobody to ask: the grid, the dry run and a tab from before this change.
+  for (const answers of [undefined, none]) assert.deepEqual(errors({}, answers), ["im_e_ended"]);
+  assert.deepEqual(errors({}, { ...none, stay: [] }), ["im_e_ended_ask"]);
+  assert.deepEqual(errors({}, { ...none, stay: ["3"] }), ["im_e_ended_ask"], "the answer for another row");
+  assert.deepEqual(errors({}, { ...none, stay: ["2"] }), []);
+  assert.deepEqual(errors({}, { ...none, stay: [], gone: ["2"] }), ["im_e_ended"]);
+  assert.deepEqual(errors({ endDate: today }, { ...none, stay: [] }), [], "the last day itself hasn't passed");
+  assert.deepEqual(errors({ startDate: "2026-01-01" }, { ...none, stay: [] }), ["im_e_order", "im_e_ended"], "a mistake in the dates isn't a question");
+  assert.deepEqual(issueFields({ line: 2, severity: "error", key: "im_e_ended_ask" }), ["endDate"]);
+
+  const [stays] = validateImportRows([row()], today, null, { ...none, stay: ["2"] });
+  assert.deepEqual([stays.stays, stays.endDate], [true, "2025-12-31"]);
+  assert.equal("stays" in validateImportRows([row({ endDate: "2027-12-31" })], today, null, { ...none, stay: ["2"] })[0], false);
+
+  // Someone else has the room from a later day: both can't be true.
+  const later = (over: object = {}) => {
+    const index = emptyIndex();
+    index.properties.set("河岸大樓", { id: "prop-1", addressKey: stays.addressKey });
+    index.propertyNames.set("prop-1", "河岸大樓");
+    index.units.set(`${stays.addressKey}\n2F`, { id: "unit-1", propertyId: "prop-1", mode: "whole_unit" });
+    index.leases.push({ spaceKey: "unit:unit-1", start: "2026-03-01", end: "2027-02-28", phone: null, idHash: null, tenantId: "someone", rentMinor: 1, depositMinor: 0, dueDay: 5, ...over });
+    return planRows([{ ...stays, issues: [] }], index)[0];
+  };
+  assert.deepEqual(later().issues.filter((issue) => issue.severity === "error").map((issue) => issue.key), ["im_e_occupied"]);
+  assert.equal(later({ start: "2020-01-01", end: "2023-12-31" }).createLease, true, "a lease before it is not in the way");
+});
+
+test("the last look before the import names the leases past their end date and the rows left out with their rooms", () => {
+  assert.deepEqual([stayNote("zh-TW", [], false), goneNote("en", [], true)], ["", ""]);
+  assert.equal(stayNote("zh-TW", [3, 7], false), "2 份租約的到期日已過，租客仍住在這裡（檔案第 3、7 列）。會依檔案上的到期日匯入，租金照常出帳，直到登記搬離日。");
+  assert.match(stayNote("zh-TW", [3], true), /已依檔案上的到期日匯入/);
+  assert.equal(goneNote("zh-TW", [4], false), "1 列的租客已搬離（檔案第 4 列），不會匯入，也不會新增房間。");
+  assert.equal(goneNote("zh-TW", [4], true), "1 列的租客已搬離（檔案第 4 列），沒有匯入，也沒有新增房間。");
+  assert.match(goneNote("en", [4, 5], false), /^In 2 rows the tenant has moved out \(rows 4, 5 of the file\)\. They won't be imported, and no room is added for them\.$/);
+  assert.match(stayNote("en", [4], false), /^1 lease has passed its end date and its tenant still lives there \(row 4 of the file\)\. It will be imported/);
+  assert.match(goneNote("zh-TW", Array.from({ length: 12 }, (_, at) => at + 2), false), /^12 列的租客已搬離（檔案第 2、3、4、5、6、7、8、9、10、11 等列）/);
+});
+
+test("the request carries who still lives there, and never who has moved out", async () => {
+  const read = async (sameOwners: unknown) => (await readImportBody(new Request("http://localhost/api/import", { method: "POST", body: JSON.stringify({ mode: "commit", fileName: "a.csv", rows: [], sameOwners }) }))).sameOwners;
+  assert.deepEqual(await read({ file: [], saved: [], other: [], stay: ["2"], gone: ["3"] }), { file: [], saved: [], other: [], stay: ["2"] });
+  assert.deepEqual(await read({ file: [], saved: [], other: [] }), { file: [], saved: [], other: [] });
+  for (const stay of ["2", [2], null]) await assert.rejects(read({ file: [], saved: [], other: [], stay }), (error: { key?: string }) => error.key === "im_body");
 });

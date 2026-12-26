@@ -10,7 +10,7 @@ import { ResponsiveList } from "../v3/m/responsive-list";
 
 type Encoding = "auto" | "utf-8" | "big5";
 export type ImportRowV4 = { line: number; problem: boolean; /** Only the question above is open: no mistake in the file. */ ask: boolean; ok: boolean; status: string; /** It can be imported, but the lease goes to another property than the file says. */ notice: string; reasons: string[]; property: string; space: string; tenant: string; rent: string };
-export type ImportQuestionV4 = { id: string; name: string; text: string; note: string; other: boolean; yes: () => void; no: () => void };
+export type ImportQuestionV4 = { id: string; name: string; text: string; note: string; other: boolean; /** Of a question that isn't about an owner. */ labels?: { yes: string; no: string }; yes: () => void; no: () => void };
 /** What the wizard knows and does. It keeps every rule; this file only draws it. */
 export type ImportViewV4 = {
   step: number; fileName: string; rows: number; encoding: { choice: Encoding; found: string; choose: (choice: Encoding) => void };
@@ -79,9 +79,9 @@ export function ImportV4({ view: v }: { view: ImportViewV4 }) {
           <button type="button" className="b4-lk" data-testid="import-restart" onClick={() => v.go(1)}>{t("im_restart")}</button></p></header>
       {v.checkFailed && v.notice ? <p className="b4-note danger" role="alert" data-testid="import-notice">{v.notice === t("i_generic") ? brandV3OwnerStateCopy(locale).error : v.notice}</p> : null}
       {v.checkFailed ? <div><button type="button" className="b4-btn" data-testid="import-recheck" onClick={v.recheck}>{t("im_retry")}</button></div> : null}
-      {v.questions.map(question => <div key={question.id} className="b4-note b4-imp-ask" data-testid="import-owner-question" role="group" aria-label={question.name}><p><b>{question.text}</b></p>
-        <div className="b4-row"><button type="button" className="b4-btn" data-testid="import-owner-same" disabled={!v.checked && !v.checkFailed} onClick={question.yes}>{t("im_owner_q_yes")}</button>
-          {question.other ? <button type="button" className="b4-btn" data-testid="import-owner-other" disabled={!v.checked && !v.checkFailed} onClick={question.no}>{t("im_owner_q_other")}</button> : null}</div>
+      {v.questions.map(question => <div key={question.id} className="b4-note b4-imp-ask" data-testid={question.labels ? "import-stay-question" : "import-owner-question"} role="group" aria-label={question.name}><p><b>{question.text}</b></p>
+        <div className="b4-row"><button type="button" className="b4-btn" data-testid={question.labels ? "import-stay-yes" : "import-owner-same"} disabled={!v.checked && !v.checkFailed} onClick={question.yes}>{question.labels?.yes ?? t("im_owner_q_yes")}</button>
+          {question.other ? <button type="button" className="b4-btn" data-testid={question.labels ? "import-stay-no" : "import-owner-other"} disabled={!v.checked && !v.checkFailed} onClick={question.no}>{question.labels?.no ?? t("im_owner_q_other")}</button> : null}</div>
         <p className="b4-m">{question.note}</p></div>)}
       {notes}
       {groups.length ? <ResponsiveList className="b4-leases-list" enabled wide={<div className="v3-wide-only"><table className="b4-tb b4-imp-tb" data-testid="import-preview-table"><thead><tr>

@@ -36,3 +36,20 @@ export function firstMonthNote(locale: Locale, rows: number[], done: boolean): s
   return `${n === 1 ? "1 lease doesn't start on the 1st. Its first month is billed as a full month." : `${n} leases don't start on the 1st. Their first month is billed as a full month.`} ${done ? "This can't be changed to charging by day after the import."
     : `${n === 1 ? "Row" : "Rows"} ${list}${more ? " and others" : ""} of the file. To charge by day, please clear the tenant's details, start date, end date and security deposit in that row so that only the vacant room is imported. Then create the lease with "New lease" and tick "Calculate partial first-month rent by day". This can't be changed after the import.`}`;
 }
+
+/** Leases imported although their end date has passed: the tenant still lives there, and no reminder comes later. */
+export function stayNote(locale: Locale, rows: number[], done: boolean): string {
+  if (!rows.length) return "";
+  const n = rows.length, more = n > 10, zh = locale !== "en", list = rows.slice(0, 10).join(zh ? "、" : ", ");
+  if (zh) return `${n} 份租約的到期日已過，租客仍住在這裡（檔案第 ${list} ${more ? "等" : ""}列）。${done ? "已" : "會"}依檔案上的到期日匯入，租金照常出帳，直到登記搬離日。`;
+  return `${n === 1 ? `1 lease has passed its end date and its tenant still lives there (row ${list} of the file). It ${done ? "was" : "will be"}`
+    : `${n} leases have passed their end date and their tenants still live there (rows ${list}${more ? " and others" : ""} of the file). They ${done ? "were" : "will be"}`} imported with the end date in the file, and rent is billed until you record a move-out date.`;
+}
+
+/** Rows left out because the tenant has moved out. Their rooms aren't made either, which is easily found too late. */
+export function goneNote(locale: Locale, rows: number[], done: boolean): string {
+  if (!rows.length) return "";
+  const n = rows.length, more = n > 10, zh = locale !== "en", list = rows.slice(0, 10).join(zh ? "、" : ", ");
+  if (zh) return `${n} 列的租客已搬離（檔案第 ${list} ${more ? "等" : ""}列），${done ? "沒有" : "不會"}匯入，也${done ? "沒有" : "不會"}新增房間。`;
+  return `In ${n === 1 ? "1 row" : `${n} rows`} the tenant has moved out (${n === 1 ? "row" : "rows"} ${list}${more ? " and others" : ""} of the file). ${n === 1 ? "It" : "They"} ${done ? (n === 1 ? "wasn't" : "weren't") : "won't be"} imported, and no room ${done ? "was" : "is"} added for ${n === 1 ? "it" : "them"}.`;
+}

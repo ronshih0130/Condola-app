@@ -230,6 +230,38 @@ test("MGT-202-AC5b: the import follows the form for the old and the new tenant o
   }
 });
 
+test("import: a tenant who still lives there comes in with the real end date, and is billed until a move-out day is recorded", async () => {
+  const mark = randomUUID().slice(0, 8), end = days(`${today.slice(0, 7)}-01`, -40), none = { file: [], saved: [], other: [] };
+  const row = (over: Partial<ImportRequestRow> = {}): ImportRequestRow => ({ line: 2, propertyName: `合成續住${mark}`, address: `台北市大安區合成路${mark}號`, ownerName: `合成屋主${mark}`, ownerEmail: "", rentalMode: "整層", unitLabel: "5F", roomLabel: "", roomType: "", area: "",
+    rent: "30000", tenantName: "合成租客一", tenantPhone: "0912000341", tenantEmail: "", startDate: "2024-01-01", endDate: end, deposit: "60000", dueDay: "5", electricity: "", rate: "", billKwh: "", billAmount: "", depositReason: "", rateReason: "", notes: "", ...over });
+  const run = async (rows: ImportRequestRow[], stay?: string[]) => {
+    const saved = await commitImportBatch(admin, { fileName: `${mark}-${randomUUID().slice(0, 4)}.csv`, rows, sameOwners: stay ? { ...none, stay } : none });
+    return { errors: saved.errors.map(e => e.key), leases: saved.created.leases, units: saved.created.units };
+  };
+  // The server asks for itself: a request without the answer saves nothing.
+  assert.deepEqual(await run([row()]), { errors: ["im_e_ended"], leases: 0, units: 0 });
+  assert.deepEqual(await run([row()], []), { errors: ["im_e_ended_ask"], leases: 0, units: 0 });
+  assert.deepEqual(await run([row()], ["2"]), { errors: [], leases: 1, units: 1 });
+  const read = () => one("SELECT l.id, l.unit_id, l.status::text, l.end_date::text AS end_date, l.moved_out_on, l.deposit_amount_minor::int AS deposit FROM leases l JOIN properties p ON p.id=l.property_id WHERE p.name=$1", [`合成續住${mark}`]);
+  const lease = await read();
+  assert.deepEqual([lease.status, lease.end_date, lease.moved_out_on, lease.deposit], ["active", end, null, 6000000]);
+  await h.db.query("SELECT public.expire_formed_leases()");
+  assert.equal((await read()).status, "active", "the nightly run doesn't end it");
+  const c = await h.begin("admin");
+  try {
+    const { rows } = (await h.call(c, "j32_full_bill_preview", [`${today.slice(0, 7)}-01`])) as unknown as { rows: { leaseId: string; periodStart: string; periodEnd: string }[] };
+    const [bill] = rows.filter(r => r.leaseId === lease.id);
+    assert.ok(bill, "it is in the bill preview");
+    assert.deepEqual([bill.periodStart, bill.periodEnd], [`${today.slice(0, 7)}-01`, days(`${months(today.slice(0, 7), 1)}-01`, -1)], "the whole month");
+  } finally { await h.close(c); }
+  assert.deepEqual(await run([row()], ["2"]), { errors: [], leases: 0, units: 0 }, "the same file again makes nothing new");
+
+  // Another room, let again already from a later day: its first tenant can't still live there.
+  const next = row({ unitLabel: "6F", tenantName: "合成租客二", tenantPhone: "0912000342", startDate: days(end, 10), endDate: FAR });
+  assert.deepEqual(await run([next]), { errors: [], leases: 1, units: 1 });
+  assert.deepEqual(await run([row({ unitLabel: "6F", tenantName: "合成租客三", tenantPhone: "0912000343" })], ["2"]), { errors: ["im_e_occupied"], leases: 0, units: 0 });
+});
+
 test("MGT-202-AC5b: correcting an imported lease follows both move-out days", async () => {
   const at = await place(), day = days(today, -20), first = await lease(at, { day }), second = await lease(at, { start: days(day, 5) });
   const correct = async (id: string, over: { startDate?: string; endDate?: string }) => {

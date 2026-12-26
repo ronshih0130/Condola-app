@@ -13,7 +13,7 @@ const source = (look: string) => `
   import { ImportWizard } from "./src/components/import-wizard";
   createRoot(document.getElementById("root")).render(<LocaleProvider locale="zh-TW"><ImportWizard bills brandV3 ${look} /></LocaleProvider>);
 `;
-type Sent = { mode: string; rows: { line: number; ownerName: string }[]; sameOwners: { file: string[] } };
+type Sent = { mode: string; rows: { line: number; ownerName: string }[]; sameOwners: { file: string[]; stay?: string[] } };
 
 async function mounted(t: TestContext, answer: (body: Sent) => { json?: object; status?: number; body?: string }, look = 'look="v4"') {
   const { build } = await import("esbuild");
@@ -140,6 +140,37 @@ test("Brand 4.0 匯入：同一個檔案，現在的頁面有哪些提醒，新�
   const [now, next] = [told["3.0"], told['look="v4"']];
   assert.equal(now[0].length, 5, now[0].join("\n")); assert.match(now[0].join("\n"), /2 份租約的押金是空白或 0（檔案第 3、4 列）/);
   assert.deepEqual(next[0], now[0], "before the import"); assert.deepEqual(next[1], now[1], "after it"); assert.doesNotMatch(next[1].join("\n"), /押金是空白或 0/);
+});
+test("匯入：租約已到期的那幾列要先回答租客是否仍住在這裡，全部回答後才能匯入；匯入前說清楚哪些會進來、哪些不會", { timeout: 180000 }, async t => {
+  const past = (n: number) => line(n, { "租客姓名": `合成租客${n}`, "租客電話": `090000000${n}`, "起租日": "2020-01-01", "到期日": "2021-12-31", "押金": "0", "繳租日": "5" });
+  for (const look of ["", 'look="v4"']) {
+    const opened = await mounted(t, body => body.mode === "preview" ? { json: { issues: [] } } : saved(body.rows.length), look);
+    if (!opened) return;
+    const { page, expect, sent } = opened, questions = page.getByTestId("import-stay-question"), run = page.getByTestId("import-run");
+    await page.getByTestId("import-to-upload").click();
+    await page.getByTestId("import-file").setInputFiles(csv([line(1), past(2), past(3)]));
+    await expect(questions).toHaveCount(2);
+    await expect(questions.first()).toContainText("第 3 列：合成物件2 1F，合成租客2的租約已於 2021/12/31 到期。租客仍住在這裡嗎？");
+    await expect(page.locator("body")).toContainText("租約已到期，請先回答上方的問題");
+    // The one row that is ready waits as well.
+    if (look) await expect(run).toHaveCount(0); else await expect(run).toBeDisabled();
+    await questions.first().getByRole("button", { name: "仍住在這裡" }).click();
+    await expect(questions).toHaveCount(1);
+    await expect(questions.first()).toContainText("第 4 列");
+    if (look) await expect(run).toHaveCount(0); else await expect(run).toBeDisabled();
+    await questions.first().getByRole("button", { name: "已搬離，不匯入" }).click();
+    await expect(questions).toHaveCount(0);
+    await expect(run).toHaveText("匯入 2 筆"); await expect(run).toBeEnabled();
+    const note = page.getByTestId("import-lease-note");
+    await expect(note.filter({ hasText: "1 份租約的到期日已過，租客仍住在這裡（檔案第 3 列）。會依檔案上的到期日匯入" })).toHaveCount(1);
+    await expect(note.filter({ hasText: "1 列的租客已搬離（檔案第 4 列），不會匯入，也不會新增房間。" })).toHaveCount(1);
+    await expect(page.locator("body")).toContainText("租約已到期，只匯入有效租約");
+    await run.click();
+    await expect(note.filter({ hasText: "沒有匯入，也沒有新增房間。" })).toHaveCount(1);
+    const last = sent.at(-1)!;
+    assert.deepEqual([last.mode, last.rows.length, last.sameOwners.stay?.length], ["commit", 2, 1]);
+    assert.ok(last.rows.some(row => String(row.line) === last.sameOwners.stay![0]));
+  }
 });
 test("Brand 4.0 匯入：現在頁面的每一種提醒，在新頁面都有同一個編號", () => {
   const wizard = readFileSync("src/components/import-wizard.tsx", "utf8"), at = wizard.indexOf("  return (\n    <div data-testid=\"import-wizard\">"), old = wizard.slice(at), next = wizard.slice(wizard.indexOf("  if (look) {"), at) + readFileSync("src/components/v4/import.tsx", "utf8");
