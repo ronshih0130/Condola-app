@@ -240,7 +240,7 @@ test("two months on one bill: the days stand with the result where no line of th
 test("平均分攤 offers 總表度數 to check the bill, and says that the shares don't use it", async () => {
   const given = { params: REGISTERED, status: "posted", open: true, method: "even" };
   for (const view of [await page(given), await page({ ...given, total: null })]) {
-    assert.match(view, /總表度數（可空白）/); assert.match(view, /平均分攤只依帳單金額計算。填寫總表度數，可核對帳單。/); assert.doesNotMatch(view, /總表度數空白，則用各房加總/);
+    assert.match(view, /總表度數（可空白）/); assert.match(view, /平均分攤只依帳單金額計算。每度電價是實際電價時，可填寫總表度數核對帳單。/); assert.doesNotMatch(view, /總表度數空白，則用各房加總/);
     assert.equal(view.match(/name="totalKwh"/g)?.length, 1); assert.doesNotMatch(view, /type="hidden" name="totalKwh"/);
   }
   assert.match(await page({ ...given, method: undefined }), /總表度數空白，則用各房加總/);
