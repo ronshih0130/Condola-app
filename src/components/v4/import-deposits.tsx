@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useId, useRef, useState, type ReactNode } from "react";
+import React, { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Link from "@/components/link";
 import { dictionary, type Locale } from "@/i18n";
@@ -51,10 +51,11 @@ export function ImportDepositResult({ locale, results, visible = new Set<string>
   const c = importDepositCopy(locale);
   const saved = results.filter(item => item.status === "saved").length;
   const refused = results.filter(item => item.status !== "saved" && !depositAnswerUnknown(item.status)).length;
+  const unknown = results.some(item => depositAnswerUnknown(item.status));
   const details = results.filter(({ row, status }) => status !== "saved" && !visible.has(row.leaseId));
-  if (!saved && !refused && !details.length) return null;
   return <section className="b4-note">
     {refused > 0 ? <p><strong>{c.resultPartial(saved, refused)}</strong></p> : saved > 0 ? <p><strong>{c.result(saved)}</strong></p> : null}
+    {unknown && <p><strong>{c.unknown}</strong></p>}
     {details.length > 0 && <ul>{details.map(({ row, status }) => <li key={row.leaseId}>
       {nameOf(row)} · <RowReason row={row} status={status} locale={locale} canSetKeeper={canSetKeeper} />
     </li>)}</ul>}
@@ -130,8 +131,13 @@ export function ImportDepositsV4({ rows, today, orgId, locale, calendar, canSetK
   const [common, setCommon] = useState("");
   const [selected, setSelected] = useState(new Set<string>());
   const [results, setResults] = useState<ResultRow[]>([]);
+  const [round, setRound] = useState<ReadonlySet<string>>(new Set());
+  const outcome = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<"chooseLease" | "chooseDate" | "storageError" | null>(null);
+
+  // The button that was pressed is gone or disabled by now; the result is what comes next.
+  useEffect(() => { if (!busy && round.size) outcome.current?.focus(); }, [busy, round]);
 
   const byResult = new Map(results.map(item => [item.row.leaseId, item]));
   const remaining = rows.filter(row => byResult.get(row.leaseId)?.status !== "saved");
@@ -174,6 +180,7 @@ export function ImportDepositsV4({ rows, today, orgId, locale, calendar, canSetK
     dialog.current.close();
     setError(null);
     setBusy(true);
+    setRound(new Set(picked.map(row => row.leaseId)));
     const current = new Map(byResult);
     const byId = new Map(picked.map(row => [row.leaseId, row]));
     const publish = () => setResults([...current.values()]);
@@ -230,13 +237,13 @@ export function ImportDepositsV4({ rows, today, orgId, locale, calendar, canSetK
     const keeper = row.keeper ? c[row.keeper] : "—";
     const status = byResult.get(row.leaseId)?.status;
     const future = startsLater(row);
-    const reasonId = `${id}-${layout}-${row.leaseId}-reason`;
+    const reasonId = `${id}-${layout}-${row.leaseId}-reason`, detailsId = `${id}-${row.leaseId}-details`;
     const why = row.block || status || future ? <p id={reasonId}>
       <RowReason row={row} status={status} locale={locale} canSetKeeper={canSetKeeper} />
       {future && <span className="b4-line">{c.startsLater}</span>}
     </p> : null;
     const tick = <input type="checkbox" checked={canPick(row) && selected.has(row.leaseId)} disabled={busy || !canPick(row)}
-      aria-label={name} aria-describedby={why ? reasonId : undefined}
+      aria-label={name} aria-describedby={[layout === "phone" && detailsId, why && reasonId].filter(Boolean).join(" ") || undefined}
       onChange={event => {
         const checked = event.target.checked;
         setSelected(previous => {
@@ -252,8 +259,8 @@ export function ImportDepositsV4({ rows, today, orgId, locale, calendar, canSetK
       <td>{tick}</td><td>{home}{why}</td><td>{tenant}</td><td>{time}</td><td>{amount}</td><td>{keeper}</td>
     </tr> : <li key={row.leaseId}>
       <label className="b4-import-deposits-row">
-        {tick}<span><b>{home}</b><span className="b4-line">{tenant} · {time}</span>
-          <span className="b4-line">{amount} · {keeper}</span></span>
+        {tick}<span><b>{home}</b><span id={detailsId}><span className="b4-line">{tenant} · {time}</span>
+          <span className="b4-line">{amount} · {keeper}</span></span></span>
       </label>
       {why}
     </li>;
@@ -291,7 +298,8 @@ export function ImportDepositsV4({ rows, today, orgId, locale, calendar, canSetK
         </div>
         <ul className="b4-import-deposits-phone" aria-label={c.title}>{remaining.map(row => rowView(row, "phone"))}</ul>
       </> : !hasSaved && <p role="status">{c.empty}</p>}
-      <div aria-live="polite"><ImportDepositResult locale={locale} results={results} busy={busy}
+      <div ref={outcome} tabIndex={-1} className="b4-import-deposits-result"><ImportDepositResult locale={locale} busy={busy}
+        results={results.filter(item => round.has(item.row.leaseId))}
         visible={new Set(remaining.map(row => row.leaseId))} canSetKeeper={canSetKeeper} /></div>
       {!busy && hasSaved && billPreview && <Link className="b4-lk" href={BILLS_PATH}>{mgt169Copy(locale).previewLink}</Link>}
       {error && <p className="b4-err" role="alert">{c[error]}</p>}

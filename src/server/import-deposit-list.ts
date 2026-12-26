@@ -199,6 +199,7 @@ async function recordDeposit(s: Session, row: DepositEntry, transaction: typeof 
 
     let refused: DepositOutcome | undefined;
     let limitReason: DepositOutcome | undefined;
+    let replay: DepositOutcome | undefined;
     const result = await receiptAction(s, async () => ({
       action: "record",
       form: { leaseId: row.leaseId, requestId: row.requestId, receivedOn: row.receivedOn, amountMinor: before.amount, method: null },
@@ -215,8 +216,13 @@ async function recordDeposit(s: Session, row: DepositEntry, transaction: typeof 
           throw error;
         }
         if (!answer || typeof answer !== "object" || !("status" in answer)) throw new Error("Missing receipt result");
-        // Exact replay has already committed. New receipts still hold the writer's locks.
-        if (answer.status === "saved" && (!("replayed" in answer) || answer.replayed !== true)) {
+        // New receipts still hold the writer's locks and are taken back when a check fails.
+        if (answer.status === "saved" && "replayed" in answer && answer.replayed === true) {
+          // An earlier request committed. The list only calls it recorded while that amount still stands.
+          const facts = await writtenFacts(client, s, row.leaseId);
+          if (facts?.paid === "0") replay = "changed";
+          else if (facts && facts.paid !== facts.agreed) replay = "alreadyRecorded";
+        } else if (answer.status === "saved") {
           const facts = await writtenFacts(client, s, row.leaseId);
           const keeper = facts && keeperOf(facts.custody);
           if (!facts?.eligible) refused = "notAllowed";
@@ -243,7 +249,7 @@ async function recordDeposit(s: Session, row: DepositEntry, transaction: typeof 
     });
     if (refused) return refused;
     switch (result.status) {
-      case "saved": return "saved";
+      case "saved": return replay ?? "saved";
       case "conflict": return "alreadyRecorded";
       case "over_receipt":
       case "limit": return limitReason ?? "unavailable";

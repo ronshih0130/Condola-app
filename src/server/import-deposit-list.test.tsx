@@ -121,6 +121,9 @@ test("MGT-240 unknown results are distinct from named refusals", () => {
     const lost = renderToStaticMarkup(<ImportDepositResult locale={locale} results={[{ row: one, status: "unknown" }]} />);
     assert.ok(lost.includes(one.place));
     assert.ok(!lost.includes(c.resultPartial(0, 1)));
+    const seen = renderToStaticMarkup(<ImportDepositResult locale={locale} visible={new Set([one.leaseId])}
+      results={[{ row: one, status: "unknown" }]} />);
+    assert.ok(seen.includes(c.unknown), "a lost answer is said once in the result, also while its row is still listed");
     assert.deepEqual(depositOutcomes.filter(depositAnswerUnknown), ["unavailable"]);
     assert.doesNotMatch(JSON.stringify(c), /您|房東|收款/);
   }
@@ -133,7 +136,7 @@ test("MGT-185a-AC5/AC10 the displayed multi-lease total keeps its minor units", 
   assert.match(html, /USD \$400,000,000,000,000\.01/);
 });
 
-test("MGT-110 writes the server amount, rolls back stale values and skips post-write checks for replay", async () => {
+test("MGT-110 writes the server amount, rolls back stale values, and a replay is only recorded while its amount stands", async () => {
   const { saveImportDeposits } = await import("./import-deposit-list");
   const session = { kind: "staff", role: "admin", orgId: id(5), liveOrgId: id(5), userId: id(6), sessionId: id(7),
     environment: "live", locale: "en", calendar: "gregorian", leaseId: null, email: "", name: "Synthetic" } as const;
@@ -144,6 +147,8 @@ test("MGT-110 writes the server amount, rolls back stale values and skips post-w
     { amount: "10000", keeper: null, replayed: false, status: "noKeeper" },
     { amount: "10000", keeper: "company", replayed: false, status: "saved" },
     { amount: "10000", keeper: null, replayed: true, status: "saved" },
+    { amount: "10000", keeper: "company", replayed: true, paid: "0", status: "changed" },
+    { amount: "10000", keeper: "company", replayed: true, paid: "4000", status: "alreadyRecorded" },
     { amount: "10000", keeper: "company", replayed: false, earlier: true, status: "earlierLease" },
   ] as const) {
     const events: string[] = [];
@@ -167,7 +172,8 @@ test("MGT-110 writes the server amount, rolls back stale values and skips post-w
           assert.match(sql, /app\.mgt224_first_bill_deposit/);
           assert.match(sql, /app\.b135b_read_custodian/);
           events.push("check");
-          return { rows: [{ today, currency: "TWD", eligible: true, agreed: scenario.amount, paid: scenario.amount,
+          return { rows: [{ today, currency: "TWD", eligible: true, agreed: scenario.amount,
+            paid: "paid" in scenario ? scenario.paid : scenario.amount,
             earlier: "earlier" in scenario && scenario.earlier, onBill: false, custody: { status: "ok", resolved: scenario.keeper } }] };
         },
       } as unknown as import("pg").Client;
@@ -183,7 +189,7 @@ test("MGT-110 writes the server amount, rolls back stale values and skips post-w
     const group = [{ leaseId: one.leaseId, requestId: id(8), receivedOn: today, keeper: one.keeper, amountMinor: one.amountMinor }];
     assert.deepEqual(await saveImportDeposits(session, async () => group, transaction), [{ leaseId: one.leaseId, status: scenario.status }]);
     assert.deepEqual(events, [
-      "read", "write", ...(scenario.replayed ? [] : ["check"]), scenario.status === "saved" ? "commit" : "rollback",
+      "read", "write", "check", scenario.status === "saved" || scenario.replayed ? "commit" : "rollback",
     ]);
   }
 });

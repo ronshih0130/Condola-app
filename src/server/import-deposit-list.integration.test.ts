@@ -270,6 +270,20 @@ test("MGT-240-AC4 a lost commit reply leaves the request replayable", async () =
   assert.equal((await receipts(home.id)).length, 1);
 });
 
+test("MGT-240-AC4 the same request again after its record was voided says that nothing is recorded, and a new one records", async () => {
+  const home = await lease();
+  const request = entry(await displayed(home.id));
+  assert.deepEqual(await save([request]), ["saved"]);
+  const [first] = await receipts(home.id);
+  assert.equal((await receiptAction(admin, async () => ({
+    action: "void", form: { leaseId: home.id, receiptId: first.id, requestId: randomUUID(), expectedRevision: 1, reason: "Wrong holder" },
+  }))).status, "saved");
+  assert.deepEqual(await save([request]), ["changed"]);
+  assert.equal((await displayed(home.id)).paidMinor, "0");
+  assert.deepEqual(await save([entry(await displayed(home.id))]), ["saved"]);
+  assert.ok((await listed()).every(row => row.leaseId !== home.id));
+});
+
 test("MGT-185a-AC5 a deposit bill, prior lease and linked renewal are listed but refused", async () => {
   const billed = await lease({ start: today });
   assert.equal(await firstBill(billed), 1);
