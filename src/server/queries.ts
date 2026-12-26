@@ -1829,16 +1829,21 @@ export async function leasePdfSource(session: Session, id: string) {
               (l.target_room_id IS NOT NULL) AS partial,
               CASE WHEN l.target_room_id IS NOT NULL THEN r.electricity_method ELSE u.electricity_method END AS "electricityMethod",
               CASE WHEN l.target_room_id IS NOT NULL THEN r.rate_per_kwh::text ELSE u.rate_per_kwh::text END AS "ratePerKwh",
+              -- The account of this lease's bills: the one chosen for it, else the company's own. Never another one in its place.
               (
                 SELECT b.bank_name
                   FROM bank_accounts b
                  WHERE b.org_id = l.org_id
+                   AND b.id = coalesce(l.payee_bank_account_id, (
+                     SELECT d.id FROM bank_accounts d
+                      WHERE d.org_id = l.org_id AND d.is_default_payee AND d.owner_contact_id IS NULL
+                        AND d.archived_at IS NULL AND d.show_to_tenants
+                   ))
                    AND b.archived_at IS NULL
                    AND b.show_to_tenants
+                   AND b.holder_name IS NOT NULL
                    AND b.currency = l.currency
                    AND (b.property_id = l.property_id OR b.property_id IS NULL)
-                 ORDER BY (b.property_id = l.property_id) DESC, b.created_at
-                 LIMIT 1
               ) AS "bankName",
               coalesce((
                 SELECT string_agg(c.display_name, '、' ORDER BY lp.role, c.display_name)

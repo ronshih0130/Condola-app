@@ -157,10 +157,17 @@ const withReadersAsk = once("readers ask for their right", [
    "badge: { pending: can(session, \"pay.record\") ? Number(countsRow?.pending ?? 0) : 0, tickets: Number(countsRow?.tickets ?? 0) },"],
 ]);
 
+// Spec-Change: the lease form names the bank of the account that the lease's bills show, or none. Only leasePdfSource() changes.
+const withLeaseFormAccount = once("account of the lease form", [
+  ["              (\n                SELECT b.bank_name\n                  FROM bank_accounts b\n                 WHERE b.org_id = l.org_id\n                   AND b.archived_at IS NULL\n                   AND b.show_to_tenants\n",
+   "              -- The account of this lease's bills: the one chosen for it, else the company's own. Never another one in its place.\n              (\n                SELECT b.bank_name\n                  FROM bank_accounts b\n                 WHERE b.org_id = l.org_id\n                   AND b.id = coalesce(l.payee_bank_account_id, (\n                     SELECT d.id FROM bank_accounts d\n                      WHERE d.org_id = l.org_id AND d.is_default_payee AND d.owner_contact_id IS NULL\n                        AND d.archived_at IS NULL AND d.show_to_tenants\n                   ))\n                   AND b.archived_at IS NULL\n                   AND b.show_to_tenants\n                   AND b.holder_name IS NOT NULL\n"],
+  ["                 ORDER BY (b.property_id = l.property_id) DESC, b.created_at\n                 LIMIT 1\n              ) AS \"bankName\",", "              ) AS \"bankName\","],
+]);
+
 export const withQueriesEdits = (baseline: string) => [
   withB078QueriesEdits, withB124QueriesEdits, withB117QueriesEdits, withB079S0aQueriesEdits,
   withUx1207QueriesEdits, withCalc1bStatementQueriesEdits, withStatementVersionEdits,
-  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits, withFinishedRepairs, withRentRollOrder, withRentRollHome, withRoomFreeAfterMoveOut, withReadersAsk, withDepositSettledQueries,
+  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits, withFinishedRepairs, withRentRollOrder, withRentRollHome, withRoomFreeAfterMoveOut, withReadersAsk, withDepositSettledQueries, withLeaseFormAccount,
 ].reduce((text, apply) => apply(text), baseline);
 
 export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [[
