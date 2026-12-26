@@ -73,6 +73,7 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 DECLARE actor uuid := auth.uid(); request text := current_setting('app.request_id',true);
   v_reason text := current_setting('app.change_reason',true); paper jsonb; i public.invoices;
   stop_id uuid := gen_random_uuid(); marker text := 'MGT-201'; period date;
+  stop_reason text := left(btrim(v_reason),500);
 BEGIN
   IF p_org::text IS DISTINCT FROM current_setting('app.active_org_id',true) OR actor IS NULL
     OR coalesce(request,'') !~ '^mgt201:[0-9a-fA-F-]{36}:[0-9a-f]{64}(:warn)?$'
@@ -108,14 +109,15 @@ BEGIN
       RAISE EXCEPTION 'MGT-201: missing first bill posting';
     END IF;
     -- Remove the old bill before the deposit stamp inspects the corrected agreement.
-    -- The stop has its own command id and fixed reason. The private reason belongs only to the lease.
+    -- The stop has its own command id. Staff who may read stops see the administrator's reason there; the bill's audit row and
+    -- the reversal carry only the marker.
     PERFORM set_config('app.change_reason',marker,true);
     period := date_trunc('month',i.period_start::timestamp)::date;
     INSERT INTO app.b124_stop_commands(org_id,actor_id,request_id,lease_id,bill_month,kind,reason_digest,invoice_ids,outcome,result)
-      VALUES (p_org,actor,stop_id,p_lease,period,'void',encode(sha256(convert_to(marker,'UTF8')),'hex'),ARRAY[i.id],'stopped',
+      VALUES (p_org,actor,stop_id,p_lease,period,'void',encode(sha256(convert_to(stop_reason,'UTF8')),'hex'),ARRAY[i.id],'stopped',
         jsonb_build_object('status','stopped','kind','void','invoices',1,'amountMinor',i.balance_minor::text));
     INSERT INTO app.b124_invoice_stops(org_id,lease_id,invoice_id,bill_month,actor_id,request_id,kind,reason,amount_minor,currency,tx_id)
-      VALUES (p_org,p_lease,i.id,period,actor,stop_id,'void',marker,i.balance_minor,i.currency,txid_current());
+      VALUES (p_org,p_lease,i.id,period,actor,stop_id,'void',stop_reason,i.balance_minor,i.currency,txid_current());
     UPDATE public.invoices SET status='void', void_reason='b124:stopped', voided_at=clock_timestamp()
       WHERE org_id=p_org AND lease_id=p_lease AND id=i.id;
     PERFORM public.post_reversal(i.ledger_transaction_id,marker);

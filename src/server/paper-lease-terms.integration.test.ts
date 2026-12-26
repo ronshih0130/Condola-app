@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { nextMonth, replacedBill, type BillKept, type ImportedTerms } from "@/lib/imported-lease-terms";
+import { stopHistory } from "./b124-lease-end";
 import { incomeExpenseLines } from "./b3-income-report";
 import { buildStoredConsent } from "./consent";
 import { depositSettlementView, openSettlement } from "./deposit-settlement";
@@ -159,6 +160,10 @@ test("MGT-201-AC5/6/9/10: one save replaces the first bill and posting, retains 
   assert.deepEqual(await readReminderBill(h.db, ORG_ID, x.leaseId, x.invoiceId), { state: "due", month: x.month, balanceMinor: total, dueOn: due });
   assert.deepEqual((await h.db.query(`SELECT table_name FROM audit_log WHERE org_id=$1 AND request_id LIKE $2 AND reason=$3`,
     [ORG_ID, `mgt201:${input.idempotencyKey}:%`, input.reason])).rows, [{ table_name: "leases" }]);
+  // 看紀錄 on the money page: the administrator's own reason and the old total.
+  const history = await stopHistory(admin, x.leaseId, x.month, { enabled: async () => true });
+  assert.equal(history.state, "ready");
+  assert.deepEqual(history.lines.map(l => [l.kind, l.reason, l.amountMinor, l.month, l.charge]), [["void", input.reason, String(oldTotal), x.month, "bill"]]);
   assert.deepEqual(await paperContractView3(admin, x.leaseId), paper);
   const page = await readMgt180Lease(admin, x.leaseId);
   assert.equal(page.state, "ready");
