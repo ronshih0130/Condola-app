@@ -273,6 +273,10 @@ body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:var(--c-s
 .b4.b4.b4.b4 a.b4-c:hover .nm { color:var(--c-primary); }
 .b4.b4.b4.b4 .b4-c.dim { opacity:.28; }
 .b4.b4.b4.b4 .b4-c.dim:is(:hover,:focus-visible) { opacity:1; }
+/* Four rooms a floor between the phone and a wide screen: 「到期 …」 and 「月租 …」 don't fit beside each other. */
+@container b4 (min-width:760.02px) and (max-width:1060px) {
+  .b4.b4.b4.b4 :is(.b4-c:first-child:nth-last-child(4),.b4-c:first-child:nth-last-child(4) ~ .b4-c) > :is(.d,.a) { grid-column:1/-1; text-align:left; }
+}
 .b4.b4.b4.b4 .b4-tb .b4-unit { padding-top:16px; font-weight:600; color:var(--c-text); border-bottom-color:var(--c-border); }
 .b4.b4.b4.b4 .b4-tb .b4-st { overflow-wrap:anywhere; }
 .b4.b4.b4.b4 .b4-property section > .b4-h2 { margin-bottom:8px; }
@@ -1405,6 +1409,64 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="tru
 .b4.b4.b4.b4 .b4-move-out .b4-move-lks { gap:0 20px; }
 .b4.b4.b4.b4 .b4-move-out button.b4-lk { border:0; background:none; font:inherit; font-weight:600; cursor:pointer; }
 .b4.b4.b4.b4 .b4-lease-page #lease-terms > .b4-note { margin:4px 0 12px; }
+
+/* 退租結算 for staff (wave6 x-settle*): one amount and the next step, then what it comes from */
+.b4.b4.b4.b4 .b4-settle { display:grid; gap:28px; max-width:640px; min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-settle-cols { display:grid; gap:28px; min-width:0; }
+.b4.b4.b4.b4 :is(.b4-settle-money,.b4-settle-from,.b4-settle-end) { display:grid; align-content:start; gap:28px; min-width:0; }
+.b4.b4.b4.b4 :is(.b4-settle,.b4-settle-cols,.b4-settle-money,.b4-settle-from,.b4-settle-end) > * { min-width:0; }
+@media (min-width:64em) { .b4.b4.b4.b4 .b4-settle:has(> .b4-settle-cols) { max-width:1040px; } .b4.b4.b4.b4 .b4-settle-cols { grid-template:"from money" auto "from end" 1fr / minmax(0,1.35fr) minmax(0,1fr); column-gap:48px; } .b4.b4.b4.b4 .b4-settle-money { grid-area:money; } .b4.b4.b4.b4 .b4-settle-from { grid-area:from; } .b4.b4.b4.b4 .b4-settle-end { grid-area:end; } }
+.b4.b4.b4.b4 .b4-settle-money > :is(.b4-settle-toast,[data-testid="topup-dup"]):empty { display:none; }
+.b4.b4.b4.b4 .b4-settle-toast:focus { outline:none; }
+.b4.b4.b4.b4 .b4-settle-toast > .b4-note { display:grid; gap:4px; }
+.b4.b4.b4.b4 .b4-settle :is(.b4-settle-ask,.b4-settle-sum,.b4-settle-send,.b4-settle-evidence,.b4-settle-photos) { display:grid; gap:12px; min-width:0; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-head { display:grid; gap:6px; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-say { display:grid; justify-items:start; gap:8px; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-say > .b4-btn { background:var(--c-surface); }
+.b4.b4.b4.b4 .b4-settle .b4-settle-text { display:block; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-go { justify-self:start; }
+.b4.b4.b4.b4 .b4-settle a.b4-settle-go { margin-top:-16px; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-h { display:flex; justify-content:space-between; align-items:center; gap:12px; min-height:44px; }
+.b4.b4.b4.b4 .b4-settle section > .b4-h2 { margin-bottom:8px; }
+.b4.b4.b4.b4 .b4-settle section > .b4-m { margin-top:8px; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-under { margin-top:8px; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-lines > li { display:block; min-height:0; padding:0; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-lines > .b4-settle-coming { display:contents; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-line { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:14px; align-items:start; width:100%; min-height:62px; padding:12px 0; }
+.b4.b4.b4.b4 .b4-settle button.b4-settle-line { grid-template-columns:minmax(0,1fr) auto 18px; align-items:center; }
+.b4.b4.b4.b4 .b4-settle button.b4-settle-line:hover b:first-child { color:var(--c-primary); }
+.b4.b4.b4.b4 .b4-settle button.b4-settle-line:disabled { cursor:default; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-line > .num { white-space:nowrap; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-line > svg { color:var(--c-text-2); }
+.b4.b4.b4.b4 .b4-settle .b4-settle-lines > li > :is(p,.b4-note) { margin:0 0 12px; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-files { gap:0 16px; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-add { margin-top:16px; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-power > li { align-items:start; padding:12px 0; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-more { grid-column:1 / -1; display:grid; justify-items:start; gap:8px; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-choice { display:grid; gap:10px; min-width:0; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-choice > legend { margin-bottom:8px; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-saved:empty { margin-top:-12px; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-said:empty { margin-top:-16px; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-collect .btn { min-height:44px; padding:0 14px; border:1px solid var(--c-line-2); border-radius:var(--r-btn); background:var(--c-surface); color:var(--c-text); font-size:.9375rem; font-weight:600; box-shadow:none; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-collect > div { display:grid; justify-items:start; gap:12px; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-collect dialog .btn.pri { border:0; background:var(--c-primary); color:var(--c-surface); }
+.b4.b4.b4.b4 .b4-settle .b4-settle-collect dialog .btn.txt { border:0; background:none; color:var(--c-primary); }
+.b4.b4.b4.b4 .b4-settle .b4-settle-shots { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-shots > li { display:grid; align-content:start; justify-items:start; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-shots a { color:var(--c-primary); font-weight:600; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-shots img,.b4.b4.b4.b4 .b4-settle-new > img { display:block; width:100%; aspect-ratio:1; object-fit:cover; border-radius:var(--r-md); background:var(--c-surface-2); }
+.b4.b4.b4.b4 .b4-settle .b4-settle-shots .b4-lk { font-size:.875rem; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-new { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:4px 12px; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-new > img { grid-row:span 2; width:72px; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-photos > div:not(.b4-row) { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-photos button[aria-pressed] { padding:3px; border:2px solid transparent; border-radius:var(--r-md); }
+.b4.b4.b4.b4 .b4-settle .b4-settle-photos button[aria-pressed=true] { border-color:var(--c-primary); }
+.b4.b4.b4.b4 .b4-settle .b4-settle-photos img { display:block; width:100%; aspect-ratio:1; object-fit:cover; border-radius:var(--r-sm); }
+.b4.b4.b4.b4 .b4-settle .b4-settle-remove { justify-self:start; }
+.b4.b4.b4.b4 .b4-settle button.b4-lk:disabled { color:var(--c-text-2); cursor:default; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-versions > li { display:block; padding:12px 0; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-versions .b4-facts { margin-top:8px; border-top:0; }
+.b4.b4.b4.b4 .b4-settle .b4-settle-versions .b4-facts > div:last-child { border-bottom:0; }
 
 /* Team invitation (PLT-81) */
 .b4.b4.b4.b4 .b4-team-join { display:grid; gap:16px; min-width:0; overflow-wrap:anywhere; }

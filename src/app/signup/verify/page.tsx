@@ -24,7 +24,7 @@ export default async function VerifyPage({
 }) {
   const params = await searchParams;
   const withheld = testMailWithheld(params.email || "", "signup_verification");
-  if (params.lane === "v3") return <VerifyV3 withheld={withheld} email={params.email || ""} changed={params.changed === "1"} error={Boolean(params.error)} />;
+  if (params.lane === "v3") return <VerifyV3 withheld={withheld} email={params.email || ""} changed={params.changed === "1"} error={params.error} />;
   const prefs = await requestPrefs();
   const t = makeT(prefs.locale);
   const email = params.email || "";

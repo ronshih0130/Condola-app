@@ -3,6 +3,7 @@ import { brandV3TodayCopy } from "@/i18n/lanes/brand-v3";
 import { repairsOpsCopy } from "@/i18n/lanes/brand-v3-repairs-ops";
 import { ticketRelayCopy } from "@/i18n/lanes/brand-v3-ticket-relay";
 import { brandV4TodayCopy } from "@/i18n/lanes/brand-v4-today";
+import { vendorLinkCopy } from "@/i18n/lanes/vendor-link";
 import type { TodayRepairRow, TodayRepairs } from "@/server/b3-today-repairs";
 import type { RepairRow } from "@/server/b057-repairs";
 import { displaySampleName } from "@/server/sandbox-data";
@@ -40,8 +41,10 @@ export function staffRepairGroups(rows: RepairRow[], turns: TodayRepairs | null,
       if (mine(turn)) {
         const state = turn.why === "declined" ? today.declined : turn.why === "link" ? old.whyLink : { dispatch: row.bucket === "dispatch" ? ops.dispatch : repairChip(row, locale), in_progress: ops.progress, confirm_cost: today.checkCost, re_estimate: today.reEstimate }[turn.step as "dispatch"] ?? repairChip(row, locale);
         // 派工 opens the panel only where the panel can dispatch; everything else is decided on the repair's own page.
-        const target = turn.step === "dispatch" && row.bucket === "dispatch" ? panel("dispatch") : turn.step === "in_progress" && row.bucket === "progress" ? panel("progress") : href;
-        put("mine", { state: say(state, day), note, action: { label: turn.why === "declined" && turn.step === "dispatch" ? today.again : turn.step === "in_progress" ? ops.actProgress : upper(step), href: target } });
+        // MGT-184-AC4: sent to a vendor who can't see the job yet: the button names that step and opens its form, it isn't 「派工」 again.
+        const share = turn.why === "unshared" && turn.step === "dispatch" && row.bucket === "progress";
+        const target = share ? `${href}?sheet=sharing` : turn.step === "dispatch" && row.bucket === "dispatch" ? panel("dispatch") : turn.step === "in_progress" && row.bucket === "progress" ? panel("progress") : href;
+        put("mine", { state: say(state, day), note, action: { label: share ? vendorLinkCopy(locale).review : turn.why === "declined" && turn.step === "dispatch" ? today.again : turn.step === "in_progress" ? ops.actProgress : upper(step), href: target } });
       } else {
         const wait = translate(old, turn.holder === "owner" ? "waitOwner" : turn.holder === "vendor" ? "waitVendor" : "waitManager", { step });
         put("waiting", { state: say(turn.why === "link" && old.whyLink, wait, day), note });

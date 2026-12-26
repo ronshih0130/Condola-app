@@ -23,6 +23,8 @@ export const LINE_JOB_COOKIE = "condola_line_job";
 export const LINE_EXTERNAL_COOKIE = "condola_line_external";
 export const LINE_JOINED_COOKIE = "condola_line_joined";
 export const JOIN_CODE_COOKIE = "condola_join_code";
+export const SIGNUP_PROOF_COOKIE = "condola_signup_proof";
+export const SIGNUP_PASSWORD_COOKIE = "condola_signup_password";
 export const ESIGN_LINE_COOKIES = {
   handle: "condola_esign_line_flow", browser: "condola_esign_line_browser",
   csrf: "condola_esign_line_csrf", verifier: "condola_esign_line_pkce",
@@ -33,7 +35,7 @@ const scoped = new Set<string>([
   PORTAL_ROLE_COOKIE, LEASE_COOKIE, PERSONA_COOKIE, RESET_FLASH_COOKIE, NOTICE_COOKIE, UNIT_QR_COOKIE,
   LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE, LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE, LINE_TICKS_COOKIE,
   LINE_SUBJECT_COOKIE,
-  LINE_JOB_COOKIE, LINE_EXTERNAL_COOKIE, LINE_JOINED_COOKIE, JOIN_CODE_COOKIE, ...Object.values(ESIGN_LINE_COOKIES),
+  LINE_JOB_COOKIE, LINE_EXTERNAL_COOKIE, LINE_JOINED_COOKIE, JOIN_CODE_COOKIE, SIGNUP_PROOF_COOKIE, SIGNUP_PASSWORD_COOKIE, ...Object.values(ESIGN_LINE_COOKIES),
 ]);
 
 // OpenNext can load the module before the Worker has populated process.env.
