@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Client } from "pg";
-import { changedTerms, termsApplyFrom, termsProblems, type ImportedLeaseFacts, type ImportedLeaseForm, type ImportedTerms, type ReplacedBill, type TermsProblem } from "@/lib/imported-lease-terms";
+import { changedTerms, replacedBill, termsApplyFrom, termsProblems, type ImportedLeaseFacts, type ImportedLeaseForm, type ImportedTerms, type ReplacedBill, type TermsProblem } from "@/lib/imported-lease-terms";
 import { exactDepositMonths } from "../lib/deposit-months";
 import { asService } from "./b109b-run-split";
 import { EFFECTIVE_MOVE_OUT_NOTICE_SQL } from "./b089-effective-notice";
@@ -10,7 +10,10 @@ import { depositPolicyState, resolveDepositPolicy, type DepositPolicy } from "./
 import { FlowError, isDbTimeout } from "./errors";
 import { leaseLastDaySql } from "./lease-last-day";
 import { lockLeaseBrandOn, lockLeaseSigningOn } from "./lease-signing-void";
+import { issueMoveInInvoice } from "./move-in-invoice";
+import { lockLeaseReports } from "./one-transfer";
 import { requireOrgScope } from "./org-guard";
+import { lockOwnerMonths } from "./owner-open-month";
 import { SIGNING_OPEN_SQL } from "./portal-invite";
 import { admitLeaseArchiveAncestry } from "./record-archive-admission";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
@@ -18,9 +21,8 @@ import { isUuid } from "./repair-rules";
 import { assertStaff, type Session } from "./types";
 
 /**
- * MGT-201 (CoS, 2026-12-22): a company admin corrects what was imported wrongly on an active imported lease.
- * Everything is saved in one transaction or not at all. The lease's own audit row keeps who, when, old, new and the reason.
- * Nothing here makes, changes or voids a bill.
+ * MGT-201: a company admin corrects an imported or paper lease. The lease audit keeps the reason.
+ * Only a paper lease can replace its first bill, in the same transaction.
  */
 export type CorrectImportedTerms = ImportedTerms & {
   leaseId: string; version: string; reason: string; depositReason: string; idempotencyKey: string;
@@ -38,13 +40,13 @@ export type CorrectedTerms =
 
 const NOTICE_FIELD = { rentMinor: "rent", depositMinor: "deposit", startDate: "startDate", endDate: "endDate", dueDay: "dueDay" } as const;
 type Row = Omit<ImportedLeaseFacts, "rentMinor" | "depositMinor" | "blocked" | "plannedMoveOut" | "depositDecides" | "otherLease"> & {
-  rentMinor: string; depositMinor: string; propertyId: string; renewalId: string | null;
+  rentMinor: string; depositMinor: string; propertyId: string; renewalId: string | null; imported: boolean;
 };
 // billed counts every bill row, as app.mgt201_deposit_decides in the database does. entryDay is the day mgt185a_stamp compares with.
 const FACTS_SQL = `SELECT l.rent_amount_minor::text AS "rentMinor", l.deposit_amount_minor::text AS "depositMinor",
     l.start_date::text AS "startDate", l.end_date::text AS "endDate", l.due_day::int AS "dueDay", btrim(l.currency::text) AS currency,
     l.deposit_override_reason AS "depositReason", coalesce(l.moved_out_on, l.terminated_on)::text AS "leftOn", l.deposit_hold IS NOT NULL AS "depositHeld",
-    l.property_id::text AS "propertyId",
+    l.property_id::text AS "propertyId", l.esign_status='imported' AS imported,
     (statement_timestamp() AT TIME ZONE p.timezone)::date::text AS today,
     (l.created_at AT TIME ZONE o.timezone)::date::text AS "entryDay", to_char(l.created_at AT TIME ZONE o.timezone, 'YYYY-MM') AS "entryMonth",
     l.updated_at::text || '|' || md5(coalesce((SELECT string_agg(i.id::text || (i.status::text IN ('void','written_off','draft'))::text, ',' ORDER BY i.id)
@@ -59,21 +61,25 @@ const FACTS_SQL = `SELECT l.rent_amount_minor::text AS "rentMinor", l.deposit_am
       ORDER BY 1) AS "rentMonths",
     (SELECT n.id::text FROM leases n WHERE n.org_id=l.org_id AND n.previous_lease_id=l.id ORDER BY (n.status='cancelled'), n.created_at DESC, n.id LIMIT 1) AS "renewalId"
   FROM leases l JOIN properties p ON p.org_id=l.org_id AND p.id=l.property_id JOIN organizations o ON o.id=l.org_id
- WHERE l.org_id=$1 AND l.id=$2 AND l.status='active' AND l.esign_status='imported' AND l.rent_frequency='monthly' AND l.first_period_basis IS NULL`;
+ WHERE l.org_id=$1 AND l.id=$2 AND l.status='active' AND l.rent_frequency='monthly'
+   AND ((l.esign_status='imported' AND l.first_period_basis IS NULL) OR l.esign_status IN ('fully_signed','not_sent'))`;
 
 async function readOn(client: Client, orgId: string, leaseId: string) {
   const row = (await client.query<Row>(FACTS_SQL, [orgId, leaseId])).rows[0];
   if (!row) return null;
   const more = await asService(client, async () => (await client.query<{ open: boolean; signed: boolean; settled: boolean; planned: string | null; decides: boolean;
-    paper: boolean; fullBill: boolean; notices: boolean; otherLease: boolean; tenantJoined: boolean; ownerJoined: boolean }>(
+    paperLease: ImportedLeaseFacts["paperLease"] | null; paper: boolean; fullBill: boolean; notices: boolean; otherLease: boolean; tenantJoined: boolean; ownerJoined: boolean }>(
     `SELECT coalesce(s.open, false) AS open, coalesce(s.signed, false) AS signed,
+       CASE WHEN NOT $4::boolean THEN app.mgt201_paper_bill($1,$2) END AS "paperLease",
        (SELECT n.planned_on::text FROM ${EFFECTIVE_MOVE_OUT_NOTICE_SQL}($1,$2,$3::date) n) AS planned,
        m.settlement_sent AS settled, m.deposit_decides AS decides,
        m.paper, m.full_bill AS "fullBill", m.notices, m.other_lease AS "otherLease", m.tenant_joined AS "tenantJoined", m.owner_joined AS "ownerJoined"
        FROM app.mgt201_lease_facts($1,$2) m, (SELECT bool_or(${SIGNING_OPEN_SQL}) AS open, bool_or(v.status IN ('fully_signed','superseded') OR v.completed_at IS NOT NULL) AS signed
-         FROM esign_cases ec JOIN esign_versions v ON v.case_id=ec.id WHERE ec.org_id=$1 AND ec.lease_id=$2) s`, [orgId, leaseId, row.today])).rows[0]);
-  const { propertyId, renewalId, ...rest } = row;
+         FROM esign_cases ec JOIN esign_versions v ON v.case_id=ec.id WHERE ec.org_id=$1 AND ec.lease_id=$2) s`, [orgId, leaseId, row.today, row.imported])).rows[0]);
+  const { propertyId, renewalId, imported, ...rest } = row;
+  if (!imported && !more.paperLease) return null;
   const facts: ImportedLeaseFacts = { ...rest, rentMinor: Number(row.rentMinor), depositMinor: Number(row.depositMinor),
+    ...(more.paperLease && { paperLease: more.paperLease }),
     plannedMoveOut: more.planned, depositDecides: more.decides, otherLease: more.otherLease,
     blocked: more.open ? { by: "signing" } : more.signed ? { by: "signed" } : more.settled ? { by: "settlement" } : renewalId ? { by: "renewal", leaseId: renewalId } : null };
   return { facts, propertyId, paper: more.paper, fullBill: more.fullBill, notices: more.notices, joined: { tenant: more.tenantJoined, owner: more.ownerJoined } };
@@ -100,7 +106,12 @@ export async function correctImportedLease(input: Session, change: CorrectImport
     endDate: change.endDate, dueDay: change.dueDay };
   // The bill writers and the audit trail use the lowercase id; the lock key and the replay below must match them.
   const orgId = session.orgId, leaseId = change.leaseId.toLowerCase(), key = `mgt201:${change.idempotencyKey}:`;
-  const request = key + createHash("sha256").update(JSON.stringify([change.version, next, reason, depositReason])).digest("hex");
+  const announced = change.bill ?? null;
+  const payload: unknown[] = [change.version, next, reason, depositReason];
+  if (announced !== null) payload.push(announced.invoiceId, announced.month, announced.oldMinor, announced.newMinor, announced.dueOn);
+  const request = key + createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+  // Roll back the owner-month guard increment as well on a stale save.
+  const stale = new FlowError("errors.staleLease");
   try {
     return await tx(session.userId, async client => withEffectiveAuthority(client, session, "leases.edit", async (): Promise<CorrectedTerms> => {
       const authority = async () => {
@@ -110,11 +121,17 @@ export async function correctImportedLease(input: Session, change: CorrectImport
         await assertCurrentArchiveCaller(client, session);
       };
       await authority();
+      // Only choose locks here. Re-read eligibility and amounts after the waits.
+      const paper = await asService(client, async () => (await client.query<{ paper: boolean }>(
+        "SELECT app.mgt201_paper_bill($1,$2) IS NOT NULL AS paper", [orgId, leaseId])).rows[0].paper);
+      if (paper) await lockOwnerMonths(client, orgId);
       await lockLeaseBrandOn(client, orgId);
       // The key both bill writers take first. A bill being made finishes before this reads, or plans again after it saves.
       await client.query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))", [orgId, `monthly-rent:${leaseId}`]);
+      if (paper) await lockLeaseReports(client, orgId, leaseId);
       await admitLeaseArchiveAncestry(client, orgId, leaseId);
-      const lease = await client.query("SELECT 1 FROM leases WHERE org_id=$1 AND id=$2 FOR UPDATE", [orgId, leaseId]);
+      // A concurrent B-124 command can already hold a lease FK lock while waiting for b087.
+      const lease = await client.query(`SELECT 1 FROM leases WHERE org_id=$1 AND id=$2 FOR UPDATE${paper ? " NOWAIT" : ""}`, [orgId, leaseId]);
       if (!lease.rowCount) throw new FlowError("errors.notFound");
       await lockLeaseSigningOn(client, session, leaseId);
       await authority();
@@ -123,18 +140,23 @@ export async function correctImportedLease(input: Session, change: CorrectImport
           AND request_id LIKE $4 AND action='update' ORDER BY id DESC LIMIT 1`, [orgId, leaseId, session.userId, `${key}%`])).rows[0]);
       if (replay) {
         const same = replay.request_id === request || replay.request_id === `${request}:warn`;
-        return same ? { state: "saved", depositWarn: replay.request_id.endsWith(":warn") } : { state: "stale" };
+        if (!same) throw stale;
+        return { state: "saved", depositWarn: replay.request_id.endsWith(":warn") };
       }
+      if (paper) await client.query("SELECT id FROM invoices WHERE org_id=$1 AND lease_id=$2 AND status<>'void' ORDER BY id FOR UPDATE", [orgId, leaseId]);
       // A fresh statement after every wait, so a bill or a signing committed meanwhile counts.
       const read = await readOn(client, orgId, leaseId);
-      if (!read) return { state: "stale" };
+      if (!read || !!read.facts.paperLease !== paper) throw stale;
       const { facts } = read;
       if (facts.blocked) return facts.blocked.by === "renewal" ? { state: "renewal", leaseId: facts.blocked.leaseId } : { state: facts.blocked.by };
-      if (facts.version !== change.version) return { state: "stale" };
+      if (facts.version !== change.version) throw stale;
       const changed = changedTerms(facts, next);
-      if (!changed.length) throw new FlowError("errors.required");
       const problems = termsProblems(facts, next);
       if (problems.length) return { state: "fields", problems };
+      const bill = replacedBill(facts, next);
+      if (bill === null ? announced !== null : !announced || bill.invoiceId !== announced.invoiceId || bill.month !== announced.month
+        || bill.oldMinor !== announced.oldMinor || bill.newMinor !== announced.newMinor || bill.dueOn !== announced.dueOn) throw stale;
+      if (!changed.length) throw new FlowError("errors.required");
       if (changed.includes("startDate") || changed.includes("endDate")) {
         // MGT-202: up to the recorded move-out day, for this lease and the other one. Such a day also takes the days after the end date, and
         // those of a lease that has ended (app.mgt202_space_guard).
@@ -160,22 +182,41 @@ export async function correctImportedLease(input: Session, change: CorrectImport
       const override = basis && over === "reason";
       await client.query("SELECT set_config('app.change_reason',$1,true), set_config('app.request_id',$2,true)",
         [reason, over === "warn" ? `${request}:warn` : request]);
-      const saved = await client.query(
-        `UPDATE leases SET rent_amount_minor=$3, deposit_amount_minor=$4, deposit_months=$5, start_date=$6, end_date=$7, due_day=$8, updated_at=now(),
-            deposit_override_reason=CASE WHEN $9 THEN $10 ELSE deposit_override_reason END,
-            deposit_overridden_by=CASE WHEN $9 THEN $11::uuid ELSE deposit_overridden_by END,
-            deposit_overridden_at=CASE WHEN $9 THEN clock_timestamp() ELSE deposit_overridden_at END
-          WHERE org_id=$1 AND id=$2 AND status='active' AND esign_status='imported'`,
-        [orgId, leaseId, next.rentMinor, next.depositMinor, months, next.startDate, next.endDate, next.dueDay, override, depositReason, session.userId]);
-      if (saved.rowCount !== 1) return { state: "stale" };
+      if (paper) {
+        await asService(client, async () => {
+          const result = await client.query<{ saved: boolean }>("SELECT app.mgt201_correct_paper($1,$2,$3,$4,$5,$6,$7,$8,$9) AS saved",
+            [orgId, leaseId, next.rentMinor, next.depositMinor, months, next.endDate, next.dueDay, override ? depositReason : null, bill?.invoiceId ?? null]);
+          if (!result.rows[0].saved) throw stale;
+          if (bill) {
+            const id = await issueMoveInInvoice(client, leaseId, session.userId, facts.today);
+            if (!id || id === bill.invoiceId || !(await client.query(
+              `SELECT 1 FROM invoices WHERE org_id=$1 AND lease_id=$2 AND id=$3 AND source='move_in' AND status='open'
+                AND total_minor=$4 AND due_date=$5 AND to_char(period_start,'YYYY-MM')=$6`,
+              [orgId, leaseId, id, bill.newMinor, bill.dueOn, bill.month])).rowCount) throw new FlowError("errors.staleLease");
+          }
+        });
+      } else {
+        const saved = await client.query(
+          `UPDATE leases SET rent_amount_minor=$3, deposit_amount_minor=$4, deposit_months=$5, start_date=$6, end_date=$7, due_day=$8, updated_at=now(),
+              deposit_override_reason=CASE WHEN $9 THEN $10 ELSE deposit_override_reason END,
+              deposit_overridden_by=CASE WHEN $9 THEN $11::uuid ELSE deposit_overridden_by END,
+              deposit_overridden_at=CASE WHEN $9 THEN clock_timestamp() ELSE deposit_overridden_at END
+            WHERE org_id=$1 AND id=$2 AND status='active' AND esign_status='imported'`,
+          [orgId, leaseId, next.rentMinor, next.depositMinor, months, next.startDate, next.endDate, next.dueDay, override, depositReason, session.userId]);
+        if (saved.rowCount !== 1) throw stale;
+      }
       // AC6: the notice for whoever has joined is part of this save, never the reason.
-      const bills = changed.includes("rentMinor") || changed.includes("dueDay") ? termsApplyFrom(facts, next.startDate) : null;
+      const bills = changed.includes("rentMinor") || changed.includes("dueDay")
+        ? bill ? { applies: "from", month: bill.month } : termsApplyFrom(facts, next.startDate) : null;
+      const changes = changed.map(field => ({ field: NOTICE_FIELD[field], from: facts[field], to: next[field] }));
       await asService(client, () => client.query("SELECT app.mgt201_notify($1,$2,$3::jsonb,$4,$5)", [orgId, leaseId,
-        JSON.stringify(changed.map(field => ({ field: NOTICE_FIELD[field], from: facts[field], to: next[field] }))), bills?.applies ?? null, bills?.month ?? null]));
+        JSON.stringify(bill ? [...changes, { field: "bill", month: bill.month, totalMinor: bill.newMinor, dueOn: bill.dueOn }] : changes),
+        bills?.applies ?? null, bills?.month ?? null]));
       await authority();
       return { state: "saved", depositWarn: over === "warn" };
     }), requireOrgScope(session));
   } catch (error) {
+    if (error === stale) return { state: "stale" };
     const cause = error instanceof Error && error.cause !== undefined ? error.cause : error;
     if (isDbTimeout(error) || isDbTimeout(cause)) throw new FlowError("errors.busy");
     // Another lease took these dates after the check above. The transaction is gone; the page shows the new state.

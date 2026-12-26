@@ -229,12 +229,17 @@ async function moveOutCopy(c: Client, session: Session, rows: GatewayRowV3[]): P
 async function correctionCopy(c: Client, session: Session, rows: GatewayRowV3[]): Promise<GatewayRowV3[]> {
   const ids = rows.filter(r => r.kind === "lease_terms_corrected").map(r => r.recipient_id!);
   if (!ids.length) return rows;
-  const found = new Map((await c.query<CorrectionNotice & { recipient_id: string }>(
+  type Entry = CorrectionNotice["changes"][number] | ({ field: "bill" } & NonNullable<CorrectionNotice["bill"]>);
+  const found = new Map((await c.query<Omit<CorrectionNotice, "changes"> & { recipient_id: string; changes: Entry[] }>(
     "SELECT recipient_id::text,persona,company,place,currency,changes,applies,month FROM app.mgt201_notice_content($1,$2)", [session.orgId, ids])).rows
     .map(r => [r.recipient_id, r]));
   return rows.map(row => {
     const notice = found.get(row.recipient_id ?? "");
-    return notice ? { ...row, ...correctionNoticeText(notice, (row.occurred_at ?? "").slice(0, 4), session.locale) } : row;
+    if (!notice) return row;
+    const changes = notice.changes.filter(entry => entry.field !== "bill");
+    const entry = notice.changes.find(entry => entry.field === "bill");
+    const bill = entry && { month: entry.month, totalMinor: entry.totalMinor, dueOn: entry.dueOn };
+    return { ...row, ...correctionNoticeText({ ...notice, changes, bill }, (row.occurred_at ?? "").slice(0, 4), session.locale) };
   });
 }
 /** PLT-55: the owner's line about a reported payment. The database gives only this owner's own; without an answer the line isn't shown. */
