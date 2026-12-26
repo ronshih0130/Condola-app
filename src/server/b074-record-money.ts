@@ -31,6 +31,7 @@ export type RecordMoneyChoice = {
 export type OwnerRecordMoneyChoice = RecordMoneyChoice & {
   ownerContactId: string; ownerName: string; payeeBankAccountId: string;
   beforeDepositMinor: number | null; depositMinor: number; custodian: "owner" | "company" | null;
+  /** MGT-244: this lease already has a deposit entry, so the payment writes none. */ depositByHand: boolean;
   position: number;
 };
 export type RecordMoneyChoices = { state: "forbidden" | "unavailable" }
@@ -76,16 +77,17 @@ export const RECORD_MONEY_CHOICES_SQL = `${OPEN_LEASES_SQL}
 // MGT-244-AC1: number the whole list in the database's own collation before keeping just the owner rows.
 const OWNER_CHOICES_SQL = `SELECT b.*, o.owner_contact_id AS "ownerContactId", o.owner_name AS "ownerName",
   o.payee_bank_account_id AS "payeeBankAccountId", o.before_minor AS "beforeDepositMinor",
-  o.deposit_minor AS "depositMinor", o.custodian
+  o.deposit_minor AS "depositMinor", o.custodian, o.deposit_by_hand AS "depositByHand"
   FROM (
     SELECT a.*, (row_number() OVER (ORDER BY "propertyName","spaceLabel",ended,"leaseId"::uuid) - 1)::int AS position
     FROM (${OPEN_LEASES_SQL}) a
   ) b
+  JOIN leases own ON own.org_id = $1 AND own.id = b."leaseId"::uuid AND own.payee_bank_account_id IS NOT NULL
   CROSS JOIN LATERAL app.b074_record_owner($1,b."leaseId"::uuid) o
   ORDER BY b.position`;
 
 type ChoiceRow = Record<Exclude<keyof RecordMoneyChoice, "ended" | "reports">, string> & { ended: boolean };
-type OwnerRow = ChoiceRow & Pick<OwnerRecordMoneyChoice, "ownerName" | "ownerContactId" | "payeeBankAccountId" | "custodian" | "position">
+type OwnerRow = ChoiceRow & Pick<OwnerRecordMoneyChoice, "ownerName" | "ownerContactId" | "payeeBankAccountId" | "custodian" | "depositByHand" | "position">
   & { beforeDepositMinor: string | null; depositMinor: string | null };
 
 /** Only a same-site manager path may be the 「取消」/「返回」 target; anything else, and the form itself (no self-loop),
@@ -120,7 +122,7 @@ export async function recordMoneyChoices(input: Session, deps: Deps = {}): Promi
       ...choice(row), position: row.position, ownerName: displaySampleName(row.ownerName),
       ownerContactId: row.ownerContactId, payeeBankAccountId: row.payeeBankAccountId,
       beforeDepositMinor: row.beforeDepositMinor === null ? null : Number(row.beforeDepositMinor),
-      depositMinor: Number(row.depositMinor), custodian: row.custodian,
+      depositMinor: Number(row.depositMinor), custodian: row.custodian, depositByHand: row.depositByHand,
     })) };
   } catch (error) {
     if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "forbidden" };

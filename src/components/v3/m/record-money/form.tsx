@@ -235,7 +235,8 @@ export function useRecordMoney({ choices, topups = [], today, initialLeaseId, en
     recorded, asks, setMaybe, saving, pending, error, alertRef, done, setDone, reset, submit };
 }
 
-/** MGT-244-AC4: the last part of the first bill is the deposit. Nothing about the rent payee decides custody. */
+/** The dialog opens on its first button: an Enter key still held from the form must not confirm it unread.
+ * MGT-244-AC4: the last part of the first bill is the deposit. Nothing about the rent payee decides custody. */
 export function OwnerReview({ dialog, v4 = false }: { dialog: NonNullable<ReturnType<typeof useRecordMoney>["dialog"]>; v4?: boolean }) {
   const { lease, payload, saving, busy, error, alertRef, confirm, cancel, changed, retry } = dialog;
   const minor = Math.round(payload.amountMajor * 100);
@@ -253,13 +254,13 @@ export function OwnerReview({ dialog, v4 = false }: { dialog: NonNullable<Return
       return v4 ? <div key={label}>{pair}</div> : <React.Fragment key={label}>{pair}</React.Fragment>;
     })}</dl>
     {deposit > 0 && lease.custodian ? <div className={v4 ? "b4-note" : "v3-ops-note"}>
-      <p>{(lease.custodian === "owner" ? c.ownerDeposit : c.companyDeposit).replace("{amount}", money(deposit, lease.currency))}</p>
+      <p>{(lease.depositByHand ? c.depositByHand : lease.custodian === "owner" ? c.ownerDeposit : c.companyDeposit).replace("{amount}", money(deposit, lease.currency))}</p>
       {lease.custodian === "company" && <p>{c.recoverDeposit}</p>}
     </div> : null}
     <p>{c.check}</p>
     {error && <p role="alert" className={v4 ? "b4-note danger" : "v3-ops-fail"} ref={alertRef} tabIndex={-1}>{error}</p>}
     <div className={v4 ? "b4-record-end" : "v3-ops-drawer-foot"}>
-      <button type="button" className={v4 ? "b4-btn pri" : "btn pri"} disabled={saving || changed} onClick={confirm}>{retry ? c.retry : panel.proxyConfirm}</button>
+      <button type="button" className={v4 ? "b4-btn pri" : "btn pri"} disabled={saving || changed} onKeyDown={event => { if (event.repeat) event.preventDefault(); }} onClick={confirm}>{retry ? c.retry : panel.proxyConfirm}</button>
       <button type="button" className={v4 ? "b4-btn" : "btn txt"} disabled={busy} data-ops-close="" onClick={cancel}>{panel.cancel}</button>
     </div>
   </>;

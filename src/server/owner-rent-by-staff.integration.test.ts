@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
 import { stableStringify } from "@/idempotency";
@@ -253,6 +254,66 @@ for (const keeper of ["owner", "company"] as const) {
     await balance(x.invoice, "open", 6000000);
   });
 }
+
+// The dialog's sentence and the function that writes the entry each ask for themselves; here the real writer decides who is right.
+for (const before of ["none", "voided", "part", "whole", "recorded again"] as const) {
+  test(`MGT-244-AC4: the dialog says "by hand" exactly when no deposit entry is written: ${before}`, async () => {
+    const x = await home("company");
+    const entry = async (amountMinor: string) => {
+      const saved = await receiptAction(admin, async () => ({ action: "record", form: { requestId: randomUUID(), leaseId: x.lease, amountMinor, receivedOn: paidOn } }));
+      assert.equal(saved.status, "saved");
+      return String(saved.receiptId);
+    };
+    const takeBack = async (receiptId: string) => assert.equal((await receiptAction(admin, async () => ({ action: "void", form: {
+      requestId: randomUUID(), leaseId: x.lease, receiptId, expectedRevision: 1, reason: "Correction" } }))).status, "saved");
+    const written = async () => (await q("SELECT receipt_id FROM app.deposit_receipts WHERE lease_id=$1 AND source_invoice_id=$2 AND event_type='receipt'", [x.lease, x.invoice])).rows;
+    if (before === "voided") await takeBack(await entry("4000000"));
+    if (before === "part") await entry("1000000");
+    if (before === "whole") await entry("4000000");
+    if (before === "recorded again") {
+      const first = await recordPayment(admin, acknowledge(x, 60000));
+      await takeBack((await written())[0].receipt_id);
+      await reversePayment(admin, first.paymentId, "Wrong day");
+    }
+    const { direct } = await list(x), earlier = (await written()).length;
+    assert.ok(direct);
+    assert.equal(direct.depositMinor, 4000000);
+    await recordPayment(admin, acknowledge(x, 60000));
+    await balance(x.invoice, "paid", 0);
+    assert.equal(direct.depositByHand, (await written()).length === earlier);
+    assert.equal(direct.depositByHand, before !== "none");
+    await directRent(x);
+  });
+}
+
+test("MGT-244-AC1: with mgt176_payee_s1 off the three replaced functions answer as their earlier text", async () => {
+  const name = "20261231235915_owner_rent_by_staff.sql";
+  const facts = async (x: Fixture) => {
+    const { ordinary, direct } = await list(x);
+    const { paymentId } = await recordPayment(admin, payment(x));
+    await balance(x.invoice, "paid", 0);
+    const account = await insert("INSERT INTO bank_accounts(org_id,nickname,currency) VALUES($1,'Test company','TWD')", [org]);
+    const file = await importBankFile(admin, account, new TextEncoder().encode(`date,amount,last5,memo\n${paidOn},20000,12345,${randomUUID()}`), "utf-8", "iso");
+    assert.ok(file);
+    const bankId = (await q("SELECT id FROM bank_transactions WHERE import_id=$1", [file.importId])).rows[0].id;
+    await decideBankMatch(admin, { bankId, paymentId, decision: "match", reason: "other", requestId: randomUUID() });
+    const row = (await q(`SELECT status,source,bank_transaction_id=$2 AS linked,(SELECT count(*)::int FROM app.b010_payment_confirmations a WHERE a.payment_id=p.id) AS confirmations
+      FROM payments p WHERE id=$1`, [paymentId, bankId])).rows[0];
+    return { listed: !!ordinary, direct: !!direct, row, owner: await ownerPaymentRecords(x.person.session) };
+  };
+  const homes = [await home(), await home()];
+  for (const x of homes) await company(x);
+  await set(true, "notification_center_v2", "owner_proxy_confirm", "bank_matching"); await set(false, "mgt176_payee_s1");
+  try {
+    const now = await facts(homes[0]);
+    assert.deepEqual(now, { listed: true, direct: false, row: { status: "confirmed", source: "manager_entry", linked: true, confirmations: 0 }, owner: null });
+    // The three earlier texts, as the undo file brings them back; the two new functions stay, because this app's form asks them.
+    const undo = readFileSync(`scripts/rollback/${name}`, "utf8").split("\n").filter(line => !line.startsWith("DROP ")).join("\n");
+    await q(undo);
+    try { assert.deepEqual(await facts(homes[1]), now); }
+    finally { await q(readFileSync(`supabase/migrations/${name}`, "utf8").replaceAll("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION")); }
+  } finally { await set(false, "notification_center_v2", "owner_proxy_confirm", "bank_matching"); await set(true, "mgt176_payee_s1"); }
+});
 
 test("MGT-244-AC4: rent first, then the deposit", async () => {
   const x = await home("company");

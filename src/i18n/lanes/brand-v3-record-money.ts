@@ -17,6 +17,7 @@ export const recordMoneyCopy = {
   check: "請先向屋主確認已收到此筆款項，再按「代為確認」。",
   ownerDeposit: "此筆含押金 {amount}，將記為由屋主保管。",
   companyDeposit: "此筆含押金 {amount}，將記為由公司保管。",
+  depositByHand: "此筆含押金 {amount}，系統不會自動記錄。完成後，請到此份租約的「押金」查看，尚未記錄時，請按「記錄收到押金」。",
   recoverDeposit: "如押金也匯給屋主，請先只記錄租金，向屋主收回押金後，再記錄押金。",
   cancel: "取消",
   done: "已記下此筆款項。",

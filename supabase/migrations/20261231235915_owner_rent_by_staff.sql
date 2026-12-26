@@ -3,6 +3,21 @@ BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
 
+-- The three functions below are replaced only from the reviewed text.
+DO $check$
+DECLARE f record;
+BEGIN
+  FOR f IN SELECT * FROM (VALUES
+    ('app.b010_record_confirmation(uuid,boolean,text)'::regprocedure,'5713ece84cffa32a89a0942596009089'),
+    ('app.b062_payment_records(uuid,uuid,text,uuid)'::regprocedure,'6fe08f521e7ed81ff39800b4bda5454f'),
+    ('app.b009_direct_write_guard()'::regprocedure,'054ae74990bad1a1221ddeb070db6b95')) v(fn,want)
+  LOOP
+    IF (SELECT md5(prosrc) FROM pg_catalog.pg_proc WHERE oid=f.fn) IS DISTINCT FROM f.want THEN
+      RAISE EXCEPTION 'owner rent by staff: % differs from the reviewed text',f.fn;
+    END IF;
+  END LOOP;
+END $check$;
+
 CREATE FUNCTION app.b074_owner_rent_enabled(p_org uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  -- F1 checks the pinned org and environment, staff role, pay.record and payment_results_v2.
@@ -14,18 +29,21 @@ GRANT EXECUTE ON FUNCTION app.b074_owner_rent_enabled(uuid) TO authenticated;
 -- The form and the locked writer ask for the same current owner. The deposit
 -- is last in its bill; only the open part can be reached by this payment.
 CREATE FUNCTION app.b074_record_owner(p_org uuid,p_lease uuid)
-RETURNS TABLE(owner_contact_id uuid,owner_name text,payee_bank_account_id uuid,before_minor numeric,deposit_minor bigint,custodian text)
+RETURNS TABLE(owner_contact_id uuid,owner_name text,payee_bank_account_id uuid,before_minor numeric,deposit_minor bigint,custodian text,deposit_by_hand boolean)
 LANGUAGE plpgsql STABLE SECURITY DEFINER ROWS 1 SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
  IF app.b074_owner_rent_enabled(p_org) IS NOT TRUE THEN RETURN; END IF;
  RETURN QUERY
- SELECT c.id,c.display_name::text,l.payee_bank_account_id,d.before_minor,d.deposit_minor,r.custodian
+ SELECT c.id,c.display_name::text,l.payee_bank_account_id,d.before_minor,d.deposit_minor,r.custodian,
+   -- app.j32_decide_paid_deposits writes an entry only for a bill it has not decided and a lease without any entry, voided ones included.
+   d.invoice_id IS NOT NULL AND (EXISTS (SELECT 1 FROM app.j32_first_bill_deposit_decisions x WHERE x.org_id=l.org_id AND x.invoice_id=d.invoice_id)
+     OR EXISTS (SELECT 1 FROM app.deposit_receipts x WHERE x.org_id=l.org_id AND x.lease_id=l.id))
  FROM public.leases l
  JOIN LATERAL app.m176_lease_collector(l.org_id,l.id) lc ON lc.collector='owner'
  JOIN public.contacts c ON c.org_id=l.org_id AND c.id=lc.owner_contact_id
  LEFT JOIN LATERAL (
    -- ALLOCATION_BILLS_SQL: include every earlier bill, even with the same due date.
-   SELECT b.through_minor-least(b.balance_minor,q.amount_minor) AS before_minor,
+   SELECT b.id AS invoice_id,b.through_minor-least(b.balance_minor,q.amount_minor) AS before_minor,
           least(b.balance_minor,q.amount_minor) AS deposit_minor
    FROM (
      SELECT i.id,i.balance_minor,sum(i.balance_minor) OVER (ORDER BY i.due_date,i.period_start,i.created_at,i.id) AS through_minor

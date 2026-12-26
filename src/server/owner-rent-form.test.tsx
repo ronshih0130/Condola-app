@@ -13,7 +13,7 @@ import { payConfirmCopy } from "../i18n/lanes/brand-v3-pay-confirm";
 const id = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const ordinary: RecordMoneyChoice = { leaseId: id(1), tenant: "甲", spaceLabel: "1F", propertyName: "公寓", currency: "TWD", balanceMinor: 6000000, paidMinor: 0 };
 const direct: OwnerRecordMoneyChoice = { ...ordinary, leaseId: id(2), tenant: "乙", ownerName: "林先生", ownerContactId: id(3),
-  payeeBankAccountId: id(4), beforeDepositMinor: 2000000, depositMinor: 4000000, custodian: "company", position: 0 };
+  payeeBankAccountId: id(4), beforeDepositMinor: 2000000, depositMinor: 4000000, custodian: "company", depositByHand: false, position: 0 };
 const proxy = ownStatusCopy("zh-TW"), confirm = payConfirmCopy("zh-TW").proxyConfirm;
 const router = { refresh() {} };
 const html = (tree: React.ReactNode) => renderToStaticMarkup(<AppRouterContext.Provider value={router as never}>{tree}</AppRouterContext.Provider>);
@@ -146,6 +146,9 @@ for (const v4 of [false, true]) {
       assert.ok(view.includes(`>${text}</`), text);
     assert.match(view, /請先向屋主確認已收到此筆款項，再按「代為確認」。/);
     assert.doesNotMatch(view, /不通過/);
+    let stopped = 0;
+    for (const repeat of [true, false]) invoke(f.button(confirm), "onKeyDown", { repeat, preventDefault: () => { stopped++; } });
+    assert.equal(stopped, 1, "only a held key is stopped");
     await f.click("取消"); assert.equal(f.calls.length, 0);
     assert.doesNotMatch(f.show(), /role="dialog"|<dialog/);
     f.digits("01234"); await f.submit(); assert.match(f.show(), />01234</);
@@ -172,14 +175,16 @@ for (const v4 of [false, true]) {
   });
 
   test(`MGT-244-AC4 ${design}: only the part reaching a deposit, for either custodian`, async () => {
-    for (const custodian of ["company", "owner", null] as const) {
-      const f = form(v4, { ...direct, custodian, balanceMinor: 7000000 });
+    for (const depositByHand of [false, true]) for (const custodian of ["company", "owner", null] as const) {
+      const f = form(v4, { ...direct, custodian, depositByHand, balanceMinor: 7000000 });
       for (const [amount, part] of [["19999", ""], ["20000", ""], ["20001", "1"], ["60000", "40,000"], ["61000", "40,000"]]) {
         f.amount(amount); await f.submit();
         const view = f.show();
         if (!part || !custodian) assert.doesNotMatch(view, /押金/);
         else {
-          const line = `此筆含押金 NT$${part}，將記為由${custodian === "owner" ? "屋主" : "公司"}保管。`;
+          const line = `此筆含押金 NT$${part}，` + (depositByHand ? "系統不會自動記錄。完成後，請到此份租約的「押金」查看，尚未記錄時，請按「記錄收到押金」。"
+            : `將記為由${custodian === "owner" ? "屋主" : "公司"}保管。`);
+          assert.equal(view.includes("將記為由"), !depositByHand);
           assert.ok(view.includes(line) && view.indexOf(line) < view.indexOf("請先向屋主"));
           assert.equal(view.includes("如押金也匯給屋主，請先只記錄租金，向屋主收回押金後，再記錄押金。"), custodian === "company");
         }
