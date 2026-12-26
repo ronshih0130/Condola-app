@@ -180,11 +180,10 @@ export function ImportDepositsV4({ rows, today, orgId, locale, calendar, canSetK
     dialog.current.close();
     setError(null);
     setBusy(true);
-    setRound(new Set(picked.map(row => row.leaseId)));
     const current = new Map(byResult);
     const byId = new Map(picked.map(row => [row.leaseId, row]));
     const publish = () => setResults([...current.values()]);
-    let refresh = false;
+    let refresh = false, sent = false;
     try {
       const ids = readDepositIds(sessionStorage.getItem(storageKey));
       for (const row of picked) current.set(row.leaseId, { row, status: "unsent" });
@@ -199,6 +198,7 @@ export function ImportDepositsV4({ rows, today, orgId, locale, calendar, canSetK
         store(ids);
         const groupIds = group.map(row => row.leaseId);
         let reply: DepositResult[];
+        sent = true;
         try {
           const response = await fetch(IMPORT_DEPOSITS_API, {
             method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(group),
@@ -219,10 +219,14 @@ export function ImportDepositsV4({ rows, today, orgId, locale, calendar, canSetK
         store(ids);
       }
     } catch {
-      setError("storageError");
+      // Without a kept request number nothing is sent. Rows after a group that went out stay as not recorded.
+      if (!sent) setError("storageError");
     } finally {
-      setSelected(new Set());
-      publish();
+      if (sent) {
+        setSelected(new Set());
+        setRound(new Set(picked.map(row => row.leaseId)));
+        publish();
+      }
       if (refresh) router.refresh();
       sending.current = false;
       setBusy(false);
