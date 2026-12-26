@@ -57,6 +57,8 @@ async function cancelled(kind: Fixture["kind"] = "tenant") {
   assert.equal(done.inviteClosed, false);
   return f;
 }
+const unused = async (contact: string) => (await one("UPDATE contacts SET user_id=app.provision_portal_user($2,'Fixture',NULL) WHERE id=$1 RETURNING user_id::text",
+  [contact, `portal-${randomUUID()}@demo.condola.local`])).user_id as string;
 const waiting = async (kind: Fixture["kind"] = "tenant") => {
   const email = address();
   return { email, contact: (await one("INSERT INTO contacts(org_id,is_owner,is_tenant,display_name,email) VALUES($1,$2,$3,'Fixture',$4) RETURNING id::text",
@@ -84,7 +86,7 @@ for (const account of ["none", "unused"] as const)
   test(`PLT-77-AC4: a signing waits for the tenant's own Email, then sends one mail (account on the record: ${account})`, async () => {
     const f = await cancelled(), { lease } = await home([f.contact]);
     // A new lease gives its tenant an account before anybody joins.
-    if (account === "unused") await query("UPDATE contacts SET user_id=app.provision_portal_user($2,'Fixture',NULL) WHERE id=$1", [f.contact, `portal-${randomUUID()}@demo.condola.local`]);
+    if (account === "unused") await unused(f.contact);
     assert.equal((await joinCard(staff, f.contact))!.emailTaken, true, "the page says it");
     await assert.rejects(send(lease), refused("join_email_tenant"));
     assert.deepEqual([await open([f.contact]), await signings(lease), mailed], [0, 0, []]);
@@ -94,6 +96,33 @@ for (const account of ["none", "unused"] as const)
     await send(lease);
     assert.deepEqual([await open([f.contact]), await signings(lease), mailed], [1, 1, [email]]);
   });
+
+/** Joined by LINE on the unused login that a lease gave: that login never had the Email on the record. */
+async function cancelledLine() {
+  const f = await fixture(), login = await unused(f.contact);
+  await query("UPDATE invitations SET status='accepted',accepted_by=$2,accepted_at=now() WHERE contact_id=$1 AND status='pending'", [f.contact, login]);
+  const offer = (await joinCard(staff, f.contact))!.joined!.offer!;
+  await cancelJoin(staff, { contactId: f.contact, reason: "Fixture", idempotencyKey: randomUUID(), version: offer.version });
+  return f;
+}
+
+test("PLT-77-AC4: after a cancelled join by LINE the Email on the record is still the tenant's own", async () => {
+  const f = await cancelledLine(), { lease } = await home([f.contact]);
+  assert.equal((await joinCard(staff, f.contact))!.emailTaken, false);
+  await unused(f.contact);
+  assert.equal((await joinCard(staff, f.contact))!.emailTaken, false);
+  await send(lease);
+  assert.deepEqual(mailed, [f.email]);
+});
+
+test("PLT-77-AC4: the login itself counts, also when no accepted invitation tells its address", async () => {
+  const f = await cancelled(), { lease } = await home([f.contact]);
+  await query("UPDATE invitations SET email=NULL WHERE contact_id=$1", [f.contact]);
+  await unused(f.contact);
+  assert.equal((await joinCard(staff, f.contact))!.emailTaken, true);
+  await assert.rejects(send(lease), refused("join_email_tenant"));
+  assert.deepEqual(mailed, []);
+});
 
 test("PLT-77-AC4: the same for an owner, and the tenant of that signing isn't invited either", async () => {
   const owner = await cancelled("owner"), tenant = await waiting(), { lease } = await home([tenant.contact], owner.contact);
@@ -138,8 +167,8 @@ test("PLT-77-AC4: the invitation itself refuses when it is made for a signing", 
 });
 
 test("PLT-77-AC4: staff can still hand over a new link, and no mail takes it to the earlier address", async () => {
-  const f = await cancelled(), link = async () => {
-    const issued = await issuePortalInvite(staff, { kind: "tenant", contactId: f.contact, pageId: f.lease, leaseId: f.lease }, origin);
+  const f = await cancelled(), link = async (rotate = false) => {
+    const issued = await issuePortalInvite(staff, { kind: "tenant", contactId: f.contact, pageId: f.lease, leaseId: f.lease, rotate }, origin);
     assert.equal(issued.activated, false);
     const { id } = await one("SELECT id::text FROM invitations WHERE contact_id=$1 AND status='pending'", [f.contact]);
     return svc(null, async client => {
@@ -150,7 +179,7 @@ test("PLT-77-AC4: staff can still hand over a new link, and no mail takes it to 
   assert.deepEqual(await link(), { state: "unavailable" });
   const email = address();
   await query("UPDATE contacts SET email=$2 WHERE id=$1", [f.contact, email]);
-  const prepared = await link();
+  const prepared = await link(true);
   assert.equal(prepared.state === "ready" && prepared.message.to, email);
 });
 
