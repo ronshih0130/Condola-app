@@ -267,7 +267,9 @@ export function useSettlement({leaseId,initial,readSaved}:{leaseId:string;initia
       if(!send){
         setToast(c.draftSaved);
         // MGT-236-AC8: the months of what was just saved. The draft is safe already, so a failed read only leaves them out.
-        if(ownerReport||readSaved){const next=await read(leaseId).catch(()=>null);if(next?.state==='ready'&&next.view.revision===saved.revision){setView(next.view);setLines(editableLines(next.view));}}
+        if(ownerReport||readSaved){const next=await read(leaseId).catch(()=>null);if(next?.state==='ready'&&next.view.revision===saved.revision){setView(next.view);setLines(editableLines(next.view));}
+          // Without it, an electricity row would still count as open and hold the send back: 4.0 says so and offers to read again.
+          else if(readSaved&&next?.state!=='ready')setConflict(c.readFailed);}
         return true;
       }
       sendId.current ||= uid();
@@ -291,7 +293,8 @@ export function useSettlement({leaseId,initial,readSaved}:{leaseId:string;initia
       try {const latest=await read(leaseId);if(latest.state==='ready'){setView(latest.view);setLines(editableLines(latest.view));setSent(false);}else setError(true);}catch{setError(true);}finally{setLoading(false);}
     }catch{lastFailed.current={kind:'run',send};setSaveFailed(true);}finally{setBusy(false);lock.current=false;}
   }
-  async function latest(){
+  /** Answers true once the newer content stands here. */
+  async function latest():Promise<true|undefined>{
     if(lock.current||uploadsPending)return;lock.current=true;setBusy(true);
     // Explicit latest-content recovery abandons frozen retries in both parent and evidence fields.
     lastFailed.current=null;linkCommands.current.clear();attachCommands.current.clear();
@@ -308,8 +311,8 @@ export function useSettlement({leaseId,initial,readSaved}:{leaseId:string;initia
       if(!replaced&&twice.length)setRetainedEdits(ls=>[...ls,...twice]);
       if(replaced){setRetainedEdits(ls=>[...ls,...lines.filter(l=>l.dirty).map(l=>({...l,requestId:undefined}))]);setLines(editableLines(fresh.view));}
       else setLines(mergeLatest(fresh.view,lines.filter(l=>!twice.includes(l))).map(l=>({...l,requestId:undefined})));
-      setView(fresh.view);setSent(false);setConflict(null);setSaveFailed(false);setOwnerUnread(false);setError(false);setFields({});setConfirm(false);
-    }catch{setSaveFailed(true);}finally{setBusy(false);lock.current=false;}
+      setView(fresh.view);setSent(false);setConflict(null);setSaveFailed(false);setOwnerUnread(false);setError(false);setFields({});setConfirm(false);return true;
+    }catch{setSaveFailed(true);if(readSaved)setConflict(c.readFailed);}finally{setBusy(false);lock.current=false;}
   }
   async function evidenceBegin(clientId:string):Promise<EvidenceTarget|null>{
     if(lock.current||conflict||!view)return null;

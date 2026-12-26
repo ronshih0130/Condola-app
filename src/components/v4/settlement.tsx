@@ -77,6 +77,9 @@ function Settlement({ leaseId, address, tenant, owner, collect, topup, s, view }
   // 取消 after the panel's values were saved: what stood there before is saved again, once it is back in the list.
   const again = useRef(false);
   useEffect(() => { if (again.current && !busy) { again.current = false; void s.run(false); } });
+  // The button behind a new deduction was off while it was saved, so the browser can't give it the focus back.
+  const adder = useRef<HTMLButtonElement>(null), toAdder = useRef(false);
+  useEffect(() => { if (toAdder.current && !open && !stopped) { toAdder.current = false; adder.current?.focus(); } });
   const said = useRef<HTMLDivElement>(null), sent = !s.draftActive && !!view.sentVersion, top = toast !== "" && toast !== c.draftSaved;
   // The button that was pressed is gone after 送出 and 記錄已退, so the answer takes the focus.
   useEffect(() => { if (top) said.current?.focus(); }, [top]);
@@ -145,13 +148,13 @@ function Settlement({ leaseId, address, tenant, owner, collect, topup, s, view }
         {sent && view.canEditTerms ? <button type="button" className="b4-lk" disabled={busy} onClick={() => void s.correction("begin_correction")}>{c.correct}</button> : null}</div>
       {editable && !lines.length ? <p className="b4-m">{c.guidance}</p> : null}
       {editable ? lines.length ? <ul className="b4-list b4-settle-lines">{lines.map(line => <Line key={line.clientId} {...row} line={line} adding={open?.before === null && line === opened}
-          open={line === opened} hidden={open?.before === null && line === opened && !line.lineId} onOpen={() => setOpen({ clientId: line.clientId, lineId: line.lineId, before: line })} onClose={() => setOpen(null)} before={open?.before ?? null} saveAgain={() => { again.current = true; }} />)}</ul> : null
+          open={line === opened} hidden={open?.before === null && line === opened && !line.lineId} onOpen={() => setOpen({ clientId: line.clientId, lineId: line.lineId, before: line })} onClose={() => { toAdder.current = open?.before === null; setOpen(null); }} before={open?.before ?? null} saveAgain={() => { again.current = true; }} />)}</ul> : null
         : view.lines.length ? <ul className="b4-list b4-settle-lines">{view.lines.map(line => <li key={line.lineId} data-testid="r3mo-sent-line"><div className="b4-settle-line"><span><b>{line.category}</b>
             {line.note ? <span className="b4-m b4-settle-text">{line.note}</span> : null}<Files view={view} leaseId={leaseId} line={line} /><Counts s={s} lineId={line.lineId} /></span><b className="num">{less(line.amountMinor)}</b></div></li>)}</ul>
         : empty ? null : <p className="b4-m">{sentWords.noLines}</p>}
       {view.canEditTerms && s.retainedEdits.length ? <ul className="b4-list b4-settle-lines">{s.retainedEdits.map((line, n) => <li key={`${line.clientId}-${n}`} data-testid="r3mo-kept"><div className="b4-settle-line"><b>{line.category}</b><b className="num">{line.amount}</b></div>
           <p className="b4-err">{c.lineFailed}</p></li>)}</ul> : null}
-      {editable ? <button type="button" className="b4-btn b4-settle-add" disabled={stopped} onClick={() => start(s.addLine())}>{c.add}</button> : null}
+      {editable ? <button ref={adder} type="button" className="b4-btn b4-settle-add" disabled={stopped} onClick={() => start(s.addLine())}>{c.add}</button> : null}
     </section>
 
     </div>
@@ -174,7 +177,7 @@ function Settlement({ leaseId, address, tenant, owner, collect, topup, s, view }
     {s.refund ? <Refund leaseId={leaseId} view={view} context={`${address}，${tenant}`} position={comma(position)} close={() => s.setRefund(false)} saved={async text => { s.setRefund(false); s.setToast(text); await s.refresh(); }} /> : null}
     <Panel small open={editable && confirm} title={c.sendTitle} close={() => s.setConfirm(false)} data-testid="r3mo-confirm">
       <p className="b4-m">{address}，{tenant}</p>
-      {due ? <dl className="b4-facts"><Fact label={c.deposit}>{amount(deposit!)}</Fact><Fact label={c.total}>{less(total)}</Fact>{paid > zero && back > zero ? <Fact label={c.toppedUp}>{amount(String(paid))}</Fact> : null}<Fact label={due.label}><b>{amount(String(due.minor))}</b></Fact></dl> : null}
+      {due ? <dl className="b4-facts"><Fact label={c.deposit}>{amount(deposit!)}</Fact><Fact label={c.total}>{less(total)}</Fact>{paid > zero ? <Fact label={c.toppedUp}>{amount(String(paid))}</Fact> : null}<Fact label={due.label}><b>{amount(String(due.minor))}</b></Fact></dl> : null}
       {gone > zero ? <p>{comma(position)}</p> : null}
       {unrecorded ? <p>{c.unrecordedSend.replace("{零}", amount("0"))}</p> : null}
       {s.above.length ? <div className="b4-settle-ask"><div className="b4-note warn">{s.above.map(line => <p key={line.clientId}>{s.aboveText(line.registrationId)}</p>)}</div>
@@ -195,7 +198,7 @@ function Problems({ s, close }: { s: SettlementState; close?: () => void }) {
   const again = <button type="button" className="b4-btn" disabled={s.busy} onClick={s.retryFailed}>{c.retry}</button>;
   return <>
     {wrong ? <p className="b4-err" role="alert">{c.invalidFields}</p> : null}
-    {close && s.conflict ? <div className="b4-note warn b4-settle-say" role="alert"><p>{s.conflict}</p><button type="button" className="b4-btn" disabled={s.busy} onClick={() => void s.latest().then(close)}>{c.latest}</button></div> : null}
+    {close && s.conflict ? <div className="b4-note warn b4-settle-say" role="alert"><p>{s.conflict}</p><button type="button" className="b4-btn" disabled={s.busy} onClick={() => void s.latest().then(done => { if (done) close(); })}>{c.latest}</button></div> : null}
     {s.view?.canEditTerms && s.saveFailed && !s.conflict ? <div className="b4-note danger b4-settle-say" role="alert"><p>{c.saveFailed}</p>{inPanel ? null : again}</div> : null}
     {s.editable && s.ownerUnread && !s.conflict ? <div className="b4-note danger b4-settle-say" role="alert"><p>{ownerWords.unread}</p>{inPanel ? null : again}</div> : null}
   </>;

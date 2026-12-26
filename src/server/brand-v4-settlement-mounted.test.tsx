@@ -108,6 +108,21 @@ test("4.0 退租結算: electricity typed by hand is saved, and can be sent at o
   assert.deepEqual((await p.calls()).map(x => x.action), ["saveDraft", "send"]);
 });
 
+test("4.0 退租結算: the draft is saved but can't be read again: the page says so, and after 查看最新內容 it can be sent", { timeout: 120_000 }, async t => {
+  if (!need(t)) return; const p = await open(t, "4.0", { view: settled({ postLeaseElectricity: [power({ byHand: true, amountMinor: "120000" })] }) }), unread = () => p.page.evaluate(() => { (window as unknown as { unread: boolean }).unread = true; });
+  await p.page.getByRole("button", { name: new RegExp(`^${c.electricityAddByHand}`) }).first().click(); await p.panel.getByLabel(c.amount).fill("800"); await unread(); await p.done(); await p.page.getByText(c.readFailed).waitFor();
+  assert.equal(await p.rows.count(), 1); assert.equal(await p.page.getByRole("button", { name: c.sendAction, exact: true }).isDisabled(), true);
+  await unread(); await p.press(c.latest); await p.page.waitForFunction(() => !(window as unknown as { unread: boolean }).unread); await p.page.getByText(c.readFailed).waitFor(); await p.press(c.latest); await p.page.getByText(c.readFailed).waitFor({ state: "detached" }); await p.send();
+  assert.deepEqual((await p.calls()).map(x => x.action), ["saveDraft", "send"]);
+});
+
+test("4.0 退租結算: after a new deduction the focus is on 新增扣款, and the question before sending names what was paid", { timeout: 120_000 }, async t => {
+  if (!need(t)) return; const DOOR = line(4, "房門更換", 19000), p = await open(t, "4.0", { view: settled({ deposit: 17000, sent: [[DOOR]], draft: true, lines: [DOOR], paid: 3000 }) });
+  const focused = () => p.page.waitForFunction(name => document.activeElement?.textContent === name, c.add);
+  await p.press(c.add); await p.panel.getByRole("button", { name: c.cancel, exact: true }).click(); await focused(); await p.add("門鎖更換", "1000"); await focused();
+  await p.press(c.sendAction); assert.match((await p.panel.textContent())!, /租客已補NT\$3,000/);
+});
+
 test("4.0 記錄已退: while its answer is missing the panel stays, and the same request goes again", { timeout: 120_000 }, async t => {
   if (!need(t)) return; const p = await open(t, "4.0", { view: settled({ sent: [[CLEAN]] }) });
   await p.press(c.refund); assert.equal(await p.panel.getByLabel(c.amount).inputValue(), "17500"); await p.panel.getByLabel(c.amount).fill("17501"); await p.panel.getByRole("button", { name: c.refund, exact: true }).click(); assert.equal(await p.panel.getByLabel(c.amount).getAttribute("aria-invalid"), "true"); await p.panel.getByLabel(c.amount).fill("17500"); await p.page.evaluate(() => { (window as unknown as W).next.push("lost", "lost"); }); // The page tries twice by itself.
