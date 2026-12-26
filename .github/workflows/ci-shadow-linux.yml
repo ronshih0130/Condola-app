@@ -365,7 +365,8 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             exec > >(tee -p >(node scripts/ci-select-compare.mjs collect)) 2>&1
           fi
-          node scripts/ci-shard-rls.mjs --shard "${{ matrix.shard }}/6" --other-seconds 580,390,95,95,95,95 --run
+          # exec: a cancelled run signals only this step's own process. The script then stops its lists and shows their output.
+          exec node scripts/ci-shard-rls.mjs --shard "${{ matrix.shard }}/6" --other-seconds 580,390,95,95,95,95 --run
 
       - run: npm run cf:build
         if: matrix.shard == 2

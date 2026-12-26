@@ -1,6 +1,5 @@
 import { freshCopy, laneOf, laneSetting, runLanes, runSegment, SLOWER } from './ci-db-lanes.mjs';
 import { listSuite } from './run-test-lists.mjs';
-import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -203,29 +202,15 @@ if (mode === '--list') {
   }
 
   for (const segment of lanes.two ? [] : selected) {
-    const [executable, ...args] = segment.tokens;
-    let status = 1;
-
     console.log(`::group::segment ${segment.index}: ${segment.command}`);
-    try {
-      const result = spawnSync(executable, args, {
-        shell: false,
-        stdio: 'inherit',
-        env,
-      });
-      if (result.error) {
-        console.error(`ci-shard-rls: cannot start ${executable}: ${result.error.code}`);
-      }
-      status = result.error || result.signal ? 1 : (result.status ?? 1);
-    } catch {
-      status = 1;
-    } finally {
-      console.log('::endgroup::');
-    }
+    const { status, output } = await runSegment(segment, env, { live: true });
+    console.log(`${output}::endgroup::`);
 
     if (status !== 0) {
       console.error(`ci-shard-rls: segment ${segment.index} failed`);
-      process.exit(status);
+      // Not process.exit(), as above.
+      process.exitCode = status;
+      break;
     }
   }
 }
