@@ -5,6 +5,7 @@ import { svc } from "./db";
 import { logServerError } from "./errors";
 import { joinVersionOn, openSigningsOn } from "./join-cancel";
 import { joinStateOn } from "./join-records";
+import { cancelledEmailOn } from "./join-email";
 import { m176Admitted } from "./mgt176-payee";
 import { can } from "./perms";
 import { isUuid } from "./repair-rules";
@@ -56,8 +57,7 @@ export async function joinCard(session: Session, contactId: string): Promise<Joi
       "SELECT app.plt77_join_stays_refused($1,$2) AS refused", [session.orgId, contactId])).rows[0].refused;
     const payees = m176Admitted(session, false) ? (await client.query<{ payees: JoinCard["payees"] }>(
       "SELECT app.plt77_payees_to_choose($1,$2) AS payees", [session.orgId, contactId])).rows[0].payees : [];
-    const emailTaken = (await client.query<{ taken: boolean }>(
-      "SELECT app.plt77_email_taken($1,$2) AS taken", [session.orgId, contactId])).rows[0].taken;
+    const emailTaken = !state.joined && await cancelledEmailOn(client, session.orgId, contactId);
     return {
       payees,
       emailTaken,

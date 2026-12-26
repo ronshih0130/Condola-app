@@ -150,6 +150,7 @@ export const ERRORS: Record<string, string> = {
   "errors.portalRenew": "i_portal_renew",
   "errors.joinChanged": "i_join_changed", // PLT-77-AC8
   "errors.joinInviteClosed": "i_join_invite_closed", // PLT-77-AC9
+  "errors.joinEmailTakenTenant": "i_join_email_taken_tenant", "errors.joinEmailTakenOwner": "i_join_email_taken_owner", // PLT-77-AC4
   "errors.rateLimited": "i_uli_rate_limited",
 };
 
