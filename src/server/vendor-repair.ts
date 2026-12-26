@@ -125,6 +125,7 @@ type TicketRow = {
   property_id: string;
   unit_id: string | null;
   scheduled_on: string | null;
+  completed_on: string | null;
   currency: string | null;
   property_currency: string;
   expense_id: string | null;
@@ -377,7 +378,7 @@ async function loadTicket(client: Client, ticketId: string, orgId: string) {
   return maybe<TicketRow>(
     client,
     `SELECT t.id::text, t.status::text, t.title, t.property_id::text, t.unit_id::text,
-            t.scheduled_on::text, t.currency, p.currency AS property_currency, t.expense_id::text,
+            t.scheduled_on::text, t.completed_on::text, t.currency, p.currency AS property_currency, t.expense_id::text,
             t.assigned_vendor_contact_id::text, t.final_cost_minor::text, t.cost_bearer::text
        FROM maintenance_tickets t
        JOIN properties p ON p.id = t.property_id
@@ -1085,7 +1086,9 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
     const openAgain = openAgainAfterReport(ticket.status), nextStatus = openAgain ? ticket.status : "closed";
     if (openAgain) await assertEstimateLetsClose(client, session.orgId, ticket.id);
     const today = taipeiToday();
-    const incurredOn = vendorCompletedOn(ticket.scheduled_on, today);
+    // MGT-218-AC5: the cost keeps the day the repair was completed, which may lie ahead (vendorCompletedOn). The cost's never does.
+    const completed = ticket.completed_on ?? vendorCompletedOn(ticket.scheduled_on, today);
+    const incurredOn = completed > today ? today : completed;
     const currency = (ticket.currency || ticket.property_currency).trim();
     const posted = await insertPostedRepairExpense(client, session, {
       propertyId: ticket.property_id,
@@ -1110,7 +1113,7 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
               resolved_at = CASE WHEN $8 THEN resolved_at ELSE coalesce(resolved_at, now()) END,
               closed_at = CASE WHEN $8 THEN closed_at ELSE coalesce(closed_at, now()) END
         WHERE id = $1 AND org_id = $2`,
-      [ticket.id, session.orgId, posted.expenseId, amount, currency, nextStatus, posted.incurred, openAgain, choice.payer],
+      [ticket.id, session.orgId, posted.expenseId, amount, currency, nextStatus, completed, openAgain, choice.payer],
     );
     await client.query(
       `UPDATE repair_vendor_jobs

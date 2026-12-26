@@ -19,6 +19,7 @@ import {
   assertTicketStatus,
   cleanVendorName,
   completionDate,
+  draftExpenseDay,
   datesInOrder,
   expenseLinkPlan,
   liveExpenseId,
@@ -99,25 +100,13 @@ async function loadTicket(client: Client, ticketId: string, orgId: string) {
   );
 }
 
-async function openDay(client: Client, orgId: string) {
+async function lastClosedMonth(client: Client, orgId: string) {
   const closed = await maybe<{ m: string | null }>(
     client,
     `SELECT max(period_month)::text AS m FROM month_closes WHERE org_id = $1`,
     [orgId],
   );
-  const today = taipeiToday();
-  if (!closed?.m) return today;
-  const closedMonth = closed.m.slice(0, 7);
-  if (today.slice(0, 7) > closedMonth) return today;
-  const [year, month] = closedMonth.split("-").map(Number);
-  const nextYear = month === 12 ? year + 1 : year;
-  const nextMonth = month === 12 ? 1 : month + 1;
-  return `${nextYear}-${String(nextMonth).padStart(2, "0")}-01`;
-}
-
-function incurredOn(preferred: string | null, firstOpen: string) {
-  const day = preferred || firstOpen;
-  return day.slice(0, 7) < firstOpen.slice(0, 7) ? firstOpen : day;
+  return closed?.m?.slice(0, 7) ?? null;
 }
 
 async function insertTimeline(
@@ -327,7 +316,7 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
       return null;
     }
 
-    const day = incurredOn(completedOn || scheduledOn, await openDay(client, session.orgId));
+    const day = draftExpenseDay({ completedOn, scheduledOn, closedMonth: await lastClosedMonth(client, session.orgId), today: taipeiToday() });
     const expense = await one<{ id: string }>(
       client,
       `INSERT INTO expenses (
