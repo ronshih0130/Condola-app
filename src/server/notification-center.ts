@@ -238,7 +238,7 @@ async function correctionCopy(c: Client, session: Session, rows: GatewayRowV3[])
     if (!notice) return row;
     const changes = notice.changes.filter(entry => entry.field !== "bill");
     const entry = notice.changes.find(entry => entry.field === "bill");
-    const bill = entry && { month: entry.month, totalMinor: entry.totalMinor, dueOn: entry.dueOn };
+    const bill = entry && { month: entry.month, totalMinor: entry.totalMinor, dueOn: entry.dueOn, dueDayFrom: entry.dueDayFrom };
     return { ...row, ...correctionNoticeText({ ...notice, changes, bill }, (row.occurred_at ?? "").slice(0, 4), session.locale) };
   });
 }

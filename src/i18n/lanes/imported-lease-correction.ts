@@ -1,5 +1,4 @@
 import type { Locale } from "../index";
-import { nextMonth } from "../../lib/imported-lease-terms";
 import { moneyLabel } from "../../server/format";
 
 /** MGT-201-AC6: the in-app notice of a corrected imported lease (texts adopted by the CoS, 2026-12-22). */
@@ -7,8 +6,8 @@ export type CorrectionField = "rent" | "deposit" | "startDate" | "endDate" | "du
 export type CorrectionNotice = {
   persona: "tenant" | "owner"; company: string; place: string; currency: string;
   changes: { field: CorrectionField; from: string | number | null; to: string | number | null }[];
-  /** MGT-201-AC10, the tenant only: the bill of this month was issued again. */
-  bill?: { month: string; totalMinor: number; dueOn: string } | null;
+  /** MGT-201-AC10, the tenant only: the bill of this month was issued again. dueDayFrom: the first month of a new due day, if a bill follows. */
+  bill?: { month: string; totalMinor: number; dueOn: string; dueDayFrom: string | null } | null;
   applies: "first" | "from" | "none" | null; month: string | null;
 };
 
@@ -53,8 +52,7 @@ export function correctionNoticeText(notice: CorrectionNotice, thisYear: string,
   const applies = notice.persona === "tenant" && !bill && (has("rent") || has("dueDay"))
     ? notice.applies === "first" ? fill(c.firstBill, { item })
       : notice.applies === "from" && notice.month ? from(item, notice.month) : null : null;
-  // MGT-201-AC10: the bill made again has its own due date below, so a new due day counts from the month after it.
-  const bills = bill ? [...(has("rent") ? [from(c.applies.rent, bill.month)] : []), ...(has("dueDay") ? [from(c.applies.dueDay, nextMonth(bill.month))] : [])]
+  const bills = bill ? [...(has("rent") ? [from(c.applies.rent, bill.month)] : []), ...(bill.dueDayFrom ? [from(c.applies.dueDay, bill.dueDayFrom)] : [])]
     : applies ? [applies] : [];
   return { title: c.title, lines: [
     fill(c.first, { company: notice.company, place: notice.place }),

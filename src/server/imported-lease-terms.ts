@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Client } from "pg";
-import { changedTerms, replacedBill, termsApplyFrom, termsProblems, type ImportedLeaseFacts, type ImportedLeaseForm, type ImportedTerms, type ReplacedBill, type TermsProblem } from "@/lib/imported-lease-terms";
+import { changedTerms, dueDayFromMonth, replacedBill, termsApplyFrom, termsProblems, type ImportedLeaseFacts, type ImportedLeaseForm, type ImportedTerms, type ReplacedBill, type TermsProblem } from "@/lib/imported-lease-terms";
 import { exactDepositMonths } from "../lib/deposit-months";
 import { asService } from "./b109b-run-split";
 import { EFFECTIVE_MOVE_OUT_NOTICE_SQL } from "./b089-effective-notice";
@@ -210,7 +210,7 @@ export async function correctImportedLease(input: Session, change: CorrectImport
         ? bill ? { applies: "from", month: bill.month } : termsApplyFrom(facts, next.startDate) : null;
       const changes = changed.map(field => ({ field: NOTICE_FIELD[field], from: facts[field], to: next[field] }));
       await asService(client, () => client.query("SELECT app.mgt201_notify($1,$2,$3::jsonb,$4,$5)", [orgId, leaseId,
-        JSON.stringify(bill ? [...changes, { field: "bill", month: bill.month, totalMinor: bill.newMinor, dueOn: bill.dueOn }] : changes),
+        JSON.stringify(bill ? [...changes, { field: "bill", month: bill.month, totalMinor: bill.newMinor, dueOn: bill.dueOn, dueDayFrom: dueDayFromMonth(facts, next, bill) }] : changes),
         bills?.applies ?? null, bills?.month ?? null]));
       await authority();
       return { state: "saved", depositWarn: over === "warn" };

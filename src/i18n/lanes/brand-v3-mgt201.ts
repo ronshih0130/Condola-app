@@ -1,5 +1,5 @@
 import { exactDepositMonths, depositMonthsShown } from "../../lib/deposit-months";
-import { changedTerms, depositAfterStart, replacedBill, nextMonth, termsApplyFrom, toldOnSave, type BillKept, type ImportedLeaseFacts, type ImportedLeaseForm, type ImportedTerms, type TermsProblem } from "../../lib/imported-lease-terms";
+import { changedTerms, depositAfterStart, replacedBill, dueDayFromMonth, termsApplyFrom, toldOnSave, type BillKept, type ImportedLeaseFacts, type ImportedLeaseForm, type ImportedTerms, type TermsProblem } from "../../lib/imported-lease-terms";
 import { moneyLabel } from "../../server/format";
 import { mgt180Copy } from "./brand-v3-mgt180";
 import { mgt190 } from "./brand-v3-mgt190";
@@ -40,7 +40,7 @@ export function monthList(months: string[], thisYear: string): string {
 export function termsEffects(form: Pick<ImportedLeaseForm, "facts" | "fullBill">, next: ImportedTerms): string[] {
   const { facts } = form, changed = new Set(changedTerms(facts, next)), year = facts.today.slice(0, 4), lines: string[] = [];
   const month = (value: string) => correctionMonth(value, year, "zh-TW");
-  const paperBill = facts.paperLease?.bill, replacement = replacedBill(facts, next);
+  const paperBill = facts.paperLease?.bill, replacement = replacedBill(facts, next), dueDayFrom = replacement && dueDayFromMonth(facts, next, replacement);
   if (replacement) {
     const money = (minor: number) => moneyLabel(minor, facts.currency, "zh-TW");
     lines.push(`${month(replacement.month)} 月的帳單會作廢，並以新的金額重新開立：${money(replacement.oldMinor)} → ${money(replacement.newMinor)}，繳款期限為 ${replacement.dueOn}。`);
@@ -51,9 +51,8 @@ export function termsEffects(form: Pick<ImportedLeaseForm, "facts" | "fullBill">
   if (changed.has("rentMinor") || changed.has("dueDay")) {
     const item = !changed.has("dueDay") ? "新租金" : changed.has("rentMinor") ? "新租金和繳租日" : "新繳租日";
     const apply = termsApplyFrom(facts, next.startDate);
-    // The bill made again is due 7 days after it is issued, so a new due day counts from the month after it.
     if (replacement) lines.push(...(changed.has("rentMinor") ? [`新租金從 ${month(replacement.month)} 月的帳單開始適用。`] : []),
-      ...(changed.has("dueDay") ? [`新繳租日從 ${month(nextMonth(replacement.month))} 月的帳單開始適用。`] : []));
+      ...(dueDayFrom ? [`新繳租日從 ${month(dueDayFrom)} 月的帳單開始適用。`] : []));
     else if (apply.applies !== "none" || !apply.gaps.length) lines.push(apply.applies === "none" ? "這份租約之後不會再開立帳單，修改只會更新租約內容。"
       : apply.applies === "first" ? `${item}從第一張帳單開始適用。` : `${item}從 ${month(apply.month!)} 月的帳單開始適用。已開立的帳單不會更動。`);
     if (apply.gaps.length) lines.push(`${monthList(apply.gaps, year)} 月尚未在租多啦開立帳單，如有開立，也會適用。如租金已在其他地方收取，請勿開立。`);

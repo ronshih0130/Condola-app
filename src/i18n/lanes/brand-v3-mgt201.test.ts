@@ -97,6 +97,11 @@ test("MGT-201-AC10: the replacement takes effect in that bill's month and shows 
   const changed = { rentMinor: 2000000, depositMinor: 4000000 };
   const sentence = "2027 年 1 月的帳單會作廢，並以新的金額重新開立：NT$66,000 → NT$60,000，繳款期限為 2027-01-12。";
   assert.deepEqual(paper(own, { ...changed, dueDay: 10 }), [sentence, "新租金從 2027 年 1 月的帳單開始適用。", "新繳租日從 2027 年 2 月的帳單開始適用。"]);
+  // No bill follows when the lease ends, or the tenant leaves, by the end of that month.
+  for (const over of [{ endDate: "2027-01-31" }, { plannedMoveOut: "2027-01-20" }]) {
+    assert.deepEqual(paper(own, { ...changed, dueDay: 10 }, over), [sentence, "新租金從 2027 年 1 月的帳單開始適用。"]);
+  }
+  assert.ok(paper(own, { ...changed, dueDay: 10 }, { plannedMoveOut: "2027-02-01" }).includes("新繳租日從 2027 年 2 月的帳單開始適用。"));
   assert.deepEqual(paper(own, { depositMinor: 3800000 }), [sentence]);
   assert.deepEqual(paper(own, { rentMinor: 1600000 }, { leftOn: "2027-01-31" }), [sentence, "新租金從 2027 年 1 月的帳單開始適用。"]);
   assert.deepEqual(paper({ ...own, totalMinor: 5600000, depositPaidMinor: 1000000 }, changed), [

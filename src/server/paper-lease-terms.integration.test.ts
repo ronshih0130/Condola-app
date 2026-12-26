@@ -175,7 +175,7 @@ test("MGT-201-AC5/6/9/10: one save replaces the first bill and posting, retains 
     WHERE c.org_id=$1 AND c.lease_id=$2 AND e.kind='lease_terms_corrected'`, [ORG_ID, x.leaseId]);
   assert.deepEqual(notices.rows, [{ persona: "tenant", recipient: USERS.tenant, applies: "from", month: x.month, changes: [
     { field: "rent", from: oldRent, to: rent }, { field: "deposit", from: oldDeposit, to: deposit }, { field: "dueDay", from: 5, to: 12 },
-    { field: "bill", month: x.month, totalMinor: total, dueOn: due },
+    { field: "bill", month: x.month, totalMinor: total, dueOn: due, dueDayFrom: nextMonth(x.month) },
   ] }]);
 });
 

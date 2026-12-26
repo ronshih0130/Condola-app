@@ -129,6 +129,13 @@ export function replacedBill(facts: ImportedLeaseFacts, next: ImportedTerms): Re
     : { invoiceId: bill.invoiceId, month: bill.month, oldMinor: bill.totalMinor, newMinor: totalMinor, dueOn: bill.dueOn };
 }
 
+/** MGT-201-AC10: the bill made again is due 7 days after it is issued, so a new due day counts from the month after it. Null when no
+ * bill follows: the lease ends, or the tenant leaves, by the end of that month. */
+export function dueDayFromMonth(facts: ImportedLeaseFacts, next: ImportedTerms, bill: ReplacedBill): string | null {
+  if (next.dueDay === facts.dueDay) return null;
+  return [next.endDate, facts.leftOn, facts.plannedMoveOut].some(day => day !== null && day.slice(0, 7) <= bill.month) ? null : nextMonth(bill.month);
+}
+
 /** AC8: what a new start date does to the deposit. null when it changes nothing. The database decides again while saving. */
 export function depositAfterStart(facts: ImportedLeaseFacts, next: ImportedTerms): "held" | "billed" | null {
   if (!facts.depositDecides || next.startDate === facts.startDate || next.depositMinor === 0) return null;
