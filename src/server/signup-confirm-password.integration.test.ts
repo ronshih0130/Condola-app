@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { acceptInvite, createSession, inviteMember, requestPasswordReset, resetPassword, signIn } from "./auth";
+import { acceptInvite, completePasswordReset, createSession, inviteMember, requestPasswordReset, resetPassword, signIn } from "./auth";
 import { query } from "./db";
 import { ORG_ID, USERS } from "./ids";
 import { hashInviteToken } from "./portal-invite";
 import * as signup from "./signup";
 import { cloneTestDatabase } from "./test-database-clone";
 
-const { changeSignupEmail, confirmSignupToken, confirmSupabaseAccessToken, confirmSupabaseTokenHash, resendSignup, startSignup } = signup;
+const { changeSignupEmail, confirmSignupToken, createFirm, confirmSupabaseAccessToken, confirmSupabaseTokenHash, resendSignup, startSignup } = signup;
 const meta = { ip: "127.0.0.1", ua: "signup confirmation test" };
 const origin = "http://127.0.0.1:43123";
 const BEGUN = "Begun12345", OWN = "Own1234567", NEXT = "Next123456";
@@ -317,6 +317,80 @@ for (const v3 of [false, true]) for (const kind of ["reset of the address before
     assert.equal(await answer(last, OWN), "signed in");
   });
 }
+
+for (const v3 of [false, true]) for (const moved of [false, true]) {
+  test(`MGT-159 ${v3 ? "3.0" : "2.0"}: the provider's link of a reset before the confirmation ${moved ? "ends with a change of the address" : "sets the password once"}`, async t => {
+    await query("ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS recovery_sent_at timestamptz");
+    await query("INSERT INTO platform_settings(key, value) VALUES ('brand_v3_signup', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [JSON.stringify({ enabled: v3 })]);
+    const first = address(), last = address(), link = randomUUID();
+    const begun = await startSignup({ email: first, password: BEGUN, confirm: BEGUN, partnerCode: "", origin, meta, consent: true, ...(v3 ? { v3: true } : {}) });
+    assert.ok(begun.ok);
+    const id = await idOf(first), now = moved ? last : first;
+    await query("UPDATE auth.users SET recovery_token = $2, recovery_sent_at = now() WHERE id = $1", [id, link]);
+    provider();
+    process.env.CONDOLA_ENV = "production"; // Production has no address list. The provider is mocked.
+    process.env.SIGNUP_MAIL_VIA = "supabase";
+    process.env.SUPABASE_SERVICE_ROLE_KEY = randomUUID();
+    t.mock.method(globalThis, "fetch", async (input: unknown, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname, body = init?.body ? JSON.parse(String(init.body)) as { email?: string; password?: string } : {};
+      if (path.endsWith("/verify")) await query("UPDATE auth.users SET email_confirmed_at = now(), recovery_token = '' WHERE id = $1", [id]);
+      if (init?.method === "PUT" && body.password) return new Response("", { status: 503 }); // Then the row here is written.
+      if (init?.method === "PUT") await query("UPDATE auth.users SET email = $2 WHERE id = $1", [id, body.email]);
+      return Response.json({ id, email: (await query<{ email: string }>("SELECT email FROM auth.users WHERE id = $1", [id])).rows[0].email });
+    });
+    if (moved) assert.ok((await changeSignupEmail({ currentEmail: first, nextEmail: last, password: BEGUN, origin })).ok);
+    const set = await completePasswordReset({ tokenHash: link, type: "recovery", password: OWN, confirm: OWN });
+    local(); delete process.env.SIGNUP_MAIL_VIA; delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    assert.equal(set.ok, !moved);
+    assert.deepEqual([await answer(now, BEGUN), await answer(now, OWN)], moved ? ["unconfirmed", "invalid"] : ["invalid", "signed in"]);
+  });
+}
+
+test("MGT-159: a provider that confirms without a mail doesn't replace the mailbox", async t => {
+  await query("INSERT INTO platform_settings(key, value) VALUES ('brand_v3_signup', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [JSON.stringify({ enabled: true })]);
+  const email = address();
+  provider();
+  process.env.CONDOLA_ENV = "production"; // Production has no address list. The provider is mocked.
+  process.env.SIGNUP_MAIL_VIA = "supabase";
+  t.mock.method(globalThis, "fetch", async (input: unknown, init?: RequestInit) => {
+    if (new URL(String(input)).pathname !== "/auth/v1/signup") return Response.json({});
+    const id = randomUUID(), body = JSON.parse(String(init?.body)) as { email: string; password: string };
+    await query("INSERT INTO auth.users(id, email, encrypted_password, email_confirmed_at, role, aud) VALUES ($1, $2, crypt($3, gen_salt('bf')), now(), 'authenticated', 'authenticated')", [id, body.email, body.password]);
+    return Response.json({ user: { id, email: body.email, email_confirmed_at: new Date() } });
+  });
+  const begun = await startSignup({ email, password: BEGUN, confirm: BEGUN, partnerCode: "", origin, meta, consent: true, v3: true });
+  local(); delete process.env.SIGNUP_MAIL_VIA;
+  assert.ok(begun.ok && begun.status === "verify" && !("token" in begun));
+  const id = await idOf(email);
+  assert.deepEqual([await sessions(id), await answer(email, BEGUN)], [0, "unconfirmed"]);
+  assert.equal((await query("SELECT 1 FROM auth_password_resets WHERE user_id = $1", [id])).rows.length, 1);
+  assert.ok((await resetPassword((await requestPasswordReset(email)).token!, OWN, OWN)).ok);
+  assert.deepEqual([await answer(email, BEGUN), await answer(email, OWN)], ["invalid", "signed in"]);
+});
+
+test("MGT-159: a company created without the password of the sign-up doesn't take that password along", async () => {
+  await query("INSERT INTO platform_settings(key, value) VALUES ('brand_v3_signup', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [JSON.stringify({ enabled: true })]);
+  const firm = async (settled: boolean) => {
+    const email = address();
+    const begun = await startSignup({ email, password: BEGUN, confirm: BEGUN, partnerCode: "", origin, meta, consent: true, v3: true });
+    assert.ok(begun.ok && "proof" in begun && "devToken" in begun && begun.devToken);
+    const id = await idOf(email);
+    if (settled) assert.ok((await confirmSignupToken(begun.devToken, meta, begun.proof)).ok);
+    else {
+      await query("UPDATE auth.users SET email_confirmed_at = now() WHERE id = $1", [id]);
+      await createSession(id, true, meta); // As LINE signs somebody in.
+    }
+    const made = await createFirm({ userId: id, email, kind: "firm", name: `Synthetic ${randomUUID()}`, contactName: "Tester", phone: "0912345678", partnerCode: "", country: "TW", v3: true });
+    assert.ok(made.ok, JSON.stringify(made));
+    assert.equal(await sessions(id), 1);
+    return email;
+  };
+  assert.equal(await answer(await firm(true), BEGUN), "signed in");
+  const email = await firm(false);
+  assert.equal(await answer(email, BEGUN), "invalid");
+  assert.ok((await resetPassword((await requestPasswordReset(email)).token!, OWN, OWN)).ok);
+  assert.equal(await answer(email, OWN), "signed in");
+});
 
 test("MGT-159: the new password doesn't sign in when the address changes while it is saved", async t => {
   const first = address(), last = address();

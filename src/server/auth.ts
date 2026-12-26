@@ -10,7 +10,6 @@ import { isJoinGateRefusal } from "./join-records";
 import { teamInviteBlocked } from "./consent-gate";
 import { query, withClient } from "./db";
 import { insertLineSessionOn, insertMintContextOn, pickMintContextOn, type MintContext, type MintPick } from "./b041-session-context";
-import { recordFunnel } from "./funnel";
 import { holdMail, mailLimited, mailReady, SERVICE_EMAIL, sendMail, spendHeldSlot, type MailHold } from "./mail";
 import { accountMail } from "./b129-email-copy";
 import { accountBrandV3 } from "./b129-account-brand";
@@ -458,20 +457,6 @@ async function continueSignIn(userId: string, email: string, remember: boolean, 
   if (access === "disabled") return { ok: false, error: "disabled" };
   const vendor = state === "vendor_candidate" && await (await import("./vendor-accounts")).vendorAccountLoginAccess(userId);
   const firm = access === "none" && !vendor;
-  if (firm) {
-    const row = await query<{ email: string; email_confirmed_at: Date | null }>(
-      `SELECT email, email_confirmed_at FROM auth.users WHERE id = $1`,
-      [userId],
-    );
-    const account = row.rows[0];
-    if (!account?.email_confirmed_at) {
-      await query(
-        `UPDATE auth.users SET email_confirmed_at = now(), updated_at = now() WHERE id = $1 AND email_confirmed_at IS NULL`,
-        [userId],
-      );
-      await recordFunnel("email_confirmed", { userId, email: account?.email || email });
-    }
-  }
   const destination = firm ? { destination: "firm" as const } : vendor ? { destination: "vendor" as const } : {};
   const relied = { mark, member: true };
   try {
@@ -923,7 +908,7 @@ export async function completePasswordReset(input: {
 }) {
   if (input.password !== input.confirm) return { ok: false as const, error: "mismatch" as const };
   if (!passwordAcceptable(input.password)) return { ok: false as const, error: "weak" as const };
-  let token = (input.token ?? "").trim(), proves: string | null | undefined;
+  let token = (input.token ?? "").trim(), proves: string | null | undefined, mailed: string | null | undefined;
   if (!token) {
     if ((input.type ?? "").trim() !== "recovery" || !(input.tokenHash ?? "").trim()) {
       return { ok: false as const, error: "expired" as const };
@@ -931,13 +916,16 @@ export async function completePasswordReset(input: {
     // Before the provider spends the link: it would also count this as a sign-in.
     if ((await describeRecoveryHash(input.tokenHash ?? "", "recovery")) !== "ready") return { ok: false as const, error: "expired" as const };
     // Also before: the provider confirms the address when it takes the link.
-    proves = (await query<{ email: string }>(`SELECT lower(email::text) AS email FROM auth.users WHERE recovery_token = $1 AND ${MAIL_PROVES}`,
-      [(input.tokenHash ?? "").trim()])).rows[0]?.email ?? null;
+    const link = (await query<{ email: string; proves: boolean }>(`SELECT lower(email::text) AS email, ${MAIL_PROVES} AS proves FROM auth.users WHERE recovery_token = $1`,
+      [(input.tokenHash ?? "").trim()])).rows[0];
+    proves = link?.proves ? link.email : null;
+    // For a sign-up the first mail to the address is enough: a change of the address ends the links before it (dropResets).
+    mailed = link?.email ?? null;
     const verified = await verifyRecoveryTokenHash(input.tokenHash ?? "");
     if (!verified.ok) return { ok: false as const, error: "expired" as const };
     token = verified.token;
   }
-  return resetPassword(token, input.password, input.confirm, proves);
+  return resetPassword(token, input.password, input.confirm, proves, mailed);
 }
 
 /** PLT-81-AC11: whoever opens the link of a reset mail has that mailbox. Only for an account that had a password, and whose
@@ -961,15 +949,16 @@ async function openReset(token: string) {
   }
 }
 
-export async function resetPassword(token: string, password: string, confirm: string, provesBefore?: string | null) {
+export async function resetPassword(token: string, password: string, confirm: string, provesBefore?: string | null, mailedTo?: string | null) {
   if (password !== confirm) return { ok: false as const, error: "mismatch" as const };
   if (!passwordAcceptable(password)) return { ok: false as const, error: "weak" as const };
   const reset = await openReset(token);
   if (!reset) return { ok: false as const, error: "expired" as const };
   await setUserPassword(reset.user_id, password);
   const proved = provesBefore === undefined ? reset.proves : provesBefore;
+  const mailed = mailedTo ?? proved;
+  if (mailed) await withClient((client) => resetSettlesOn(client, reset.user_id, mailed));
   if (proved) {
-    await withClient((client) => resetSettlesOn(client, reset.user_id, proved));
     try { await withClient((client) => markEmailProvedOn(client, reset.user_id, proved)); }
     catch (error) { console.error("proved address", error instanceof Error ? error.name : "failed"); }
   }

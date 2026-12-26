@@ -73,9 +73,14 @@ export async function resetSettlesOn(client: Db, userId: string, email: string) 
     SELECT 'email_confirmed', u.id, $2, '{"via":"reset"}'::jsonb FROM auth.users u WHERE u.id = $1 AND ${SIGNED_UP} AND NOT ${SETTLED}`, [userId, email]);
 }
 
-/** A change of address asks first: links of a reset went to the address before. */
+/** A change of address asks first: links of a reset, ours and the provider's, went to the address before. */
 export async function dropResets(userId: string) {
   await query("UPDATE public.auth_password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL", [userId]);
+  await query(`UPDATE auth.users SET recovery_token = '' WHERE id = $1 AND recovery_token <> '' RETURNING ${HOLD_LIMIT}`, [userId]);
+  // The provider's own table of links, which older versions and the local stand-in don't have.
+  if ((await query<{ present: boolean }>("SELECT to_regclass('auth.one_time_tokens') IS NOT NULL AS present")).rows[0]?.present) {
+    await query("DELETE FROM auth.one_time_tokens WHERE user_id = $1 AND token_type::text = 'recovery_token'", [userId]);
+  }
 }
 
 /** The provider's answer to a change of address is missing: whatever the address before has opened, ends. */
@@ -100,10 +105,19 @@ export async function closeMovedOn(client: Db, userId: string) {
   if (!own) await closePasswordOn(client, userId);
 }
 
+/** Nobody knows the stored password any more. */
+const dropPasswordOn = (client: Db, userId: string) =>
+  client.query(`UPDATE auth.users SET encrypted_password = crypt($2, gen_salt('bf')), updated_at = now() WHERE id = $1 RETURNING ${HOLD_LIMIT}`,
+    [userId, randomBytes(32).toString("base64url")]);
+
+/** Before the account gets a company: whoever is signed in without that password, for one with LINE, doesn't take it along. */
+export async function dropOpenPasswordOn(client: Db, userId: string) {
+  if (await signupPasswordOpenOn(client, userId)) await dropPasswordOn(client, userId);
+}
+
 /** The stored password is gone, with every session, waiting step, second factor and open link of the account. */
 export async function closePasswordOn(client: Db, userId: string) {
-  await client.query(`UPDATE auth.users SET encrypted_password = crypt($2, gen_salt('bf')), updated_at = now() WHERE id = $1 RETURNING ${HOLD_LIMIT}`,
-    [userId, randomBytes(32).toString("base64url")]);
+  await dropPasswordOn(client, userId);
   await endSessionsOn(client, userId);
   await dropStepsOn(client, userId);
   await client.query("DELETE FROM public.user_mfa WHERE user_id = $1", [userId]);

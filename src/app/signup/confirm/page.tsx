@@ -84,7 +84,7 @@ export default async function ConfirmPage({
         ) : (
           <>
             <ConfirmHash />
-            <p data-testid="confirm-pending">{t("i_signup_confirming")}</p>
+            {expired ? null : <p data-testid="confirm-pending">{t("i_signup_confirming")}</p>}
             <h1>{t("i_signup_expired")}</h1>
             <div className="alert warn" data-testid="signup-expired">
               {t("i_signup_expired")}

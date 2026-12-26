@@ -23,7 +23,7 @@ import {
 } from "./partner-consent";
 import { signupConsentMetadata, signupRequestBody, type SignupConsentMetadata } from "./legal-versions";
 import { createSignupLink, deliverSignupMail, gateSignupMail, signupMailWaits } from "./signup-mail";
-import { changeUnknown, closeMovedOn, dropResets, settlePasswordOn, signupPasswordOpen, signupProof } from "./signup-proof";
+import { changeUnknown, closeMovedOn, dropOpenPasswordOn, dropResets, settlePasswordOn, signupPasswordOpen, signupProof } from "./signup-proof";
 import { holdMail, mailLimited, mailReady, mailRecipientAllowed, releaseMail, spendHeldAddress, testMailWithheld, type MailHold } from "./mail";
 import { gotrueEndpoint, gotrueVerifyBody, parseGotrueUserId, parseSupabaseSignup, signupConfirmUrl, signupMailVia } from "./signup-gotrue";
 
@@ -231,11 +231,11 @@ export async function supabaseResend(email: string, requestOrigin: string, send:
   }
 }
 
-/** `settle`: the browser that confirms, with what it kept from the sign-up. The answer is the ticket for a new password, or null.
+/** `proof`: what the browser that confirms kept from the sign-up. The answer is the ticket for a new password, or null.
  * Undefined: the account has another address by now, and nothing is written. */
-async function markConfirmed(userId: string, email: string, settle?: { proof?: string | null }) {
+async function markConfirmed(userId: string, email: string, proof: string | null | undefined) {
   return inTx(async (client) => {
-    const ticket = settle ? await settlePasswordOn(client, userId, email, settle.proof) : null;
+    const ticket = await settlePasswordOn(client, userId, email, proof);
     if (ticket === undefined) return undefined;
     const updated = await client.query(
       `UPDATE auth.users SET email_confirmed_at = now(), updated_at = now()
@@ -453,11 +453,9 @@ async function signUp(input: SignupInput, holds: MailHold[]): Promise<SignupResu
   if (!userId) return { ok: false, error: "required" };
   await writeConsent(userId, "signup", acceptedAt);
   if (confirmed) {
-    const mark = (await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id=$1`, [userId])).rows[0]?.mark;
-    await markConfirmed(userId, email);
-    const result = await verifiedSignup(userId, email, input.meta, mark);
-    if (!result.ok) return result;
-    return { ...result, status: "firm", ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
+    // The provider confirmed the address without a mail. The mailbox is asked here: this mail sets the password.
+    const asked = await requestPasswordReset(email, input.origin, { ip: input.meta.ip });
+    return { ok: true, status: "verify", email, devToken: null, ...("limited" in asked ? { mail: "wait" as const } : {}), ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
   }
   if (hashedToken) {
     const delivered = await deliverSignupMail(email, hashedToken, input.origin, userId, input.v3, held);
@@ -771,7 +769,7 @@ export async function confirmSupabaseAccessToken(accessToken: string, meta: Requ
   const email = normalizeEmail(body.email || "") || body.email || "";
   const current = await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL AND ${HAS_PASSWORD}`, [body.id,email]);
   if (!current.rows[0]) return {ok:false as const,error:"expired" as const};
-  const ticket = await markConfirmed(body.id, email, { proof });
+  const ticket = await markConfirmed(body.id, email, proof);
   if (ticket === undefined) return { ok: false as const, error: "expired" as const };
   if (ticket) return passwordFirst(ticket);
   return verifiedSignup(body.id, email, meta, current.rows[0].mark);
@@ -795,7 +793,7 @@ export async function confirmSupabaseTokenHash(tokenHash: string, type: "signup"
   const email = normalizeEmail(user.email) || user.email;
   const current = await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL AND ${HAS_PASSWORD}`, [user.id,email]);
   if (!current.rows[0]) return {ok:false as const,error:"expired" as const};
-  const ticket = await markConfirmed(user.id, email, { proof });
+  const ticket = await markConfirmed(user.id, email, proof);
   if (ticket === undefined) return { ok: false as const, error: "expired" as const };
   if (ticket) return passwordFirst(ticket);
   return verifiedSignup(user.id, email, meta, current.rows[0].mark);
@@ -889,6 +887,7 @@ export async function createFirm(input: {
       }
       const identity = await client.query("SELECT email FROM auth.users WHERE id=$1 AND email_confirmed_at IS NOT NULL", [input.userId]);
       if (input.v3 && (!identity.rows[0] || identity.rows[0].email.toLowerCase() !== input.email.toLowerCase())) throw new Error("confirmed identity required");
+      await dropOpenPasswordOn(client, input.userId);
       const preview = input.v3 ? await previewPartnerCodeLimited(input.partnerCode, input.ip ?? null, client).catch(() => ({state: "invalid" as const})) : null;
       const finalCode = input.v3 ? preview?.state === "valid" ? preview.code : null : usableCode;
       const dup = await client.query(

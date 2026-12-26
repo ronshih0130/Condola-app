@@ -374,8 +374,7 @@ test("B-026 account/job separation, V-12 and V-13", async t => {
             // company's rule) before the session INSERT.
             // Spec-Change: person-lock.ts adds nine: the password's mark, BEGIN, the lock wait, the person's row (twice: the
             // sign-in and the session), the access (two reads) and the second step read again, COMMIT.
-            // Spec-Change: signup-proof.ts adds one read after the password: whether a sign-up of this account is still open.
-            assert.equal(statements.length,23,statements.join("\n"));
+            assert.equal(statements.length,22,statements.join("\n"));
           } finally { spy.mock.restore(); }
         }
       } finally {

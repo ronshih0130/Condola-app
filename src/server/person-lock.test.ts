@@ -100,7 +100,6 @@ test("every statement that takes the person's row limits how long a silent conne
 /** An UPDATE of the row without the limit, and why it needs none. The pattern stands in the same function, before the UPDATE. */
 const UPDATES: Record<string, { before: RegExp; why: string }> = {
   "auth.ts#setUserPassword": { before: /await query\(\s*`$/, why: "one statement, no transaction" },
-  "auth.ts#continueSignIn": { before: /await query\(\s*`$/, why: "one statement, no transaction" },
   "auth.ts#provisionAcceptedLogin": { before: /SELECT app\.provision_portal_user\(/, why: "a new row of this transaction; nobody else can wait for it" },
   "auth.ts#acceptPortalInvite": { before: /\$\{HOLD_LIMIT\}\s+FROM auth\.users WHERE id = \$1 FOR UPDATE`/, why: "the row is held with the limit" },
   "line/login-link.ts#acceptLineLink": { before: /\$\{HOLD_LIMIT\} FROM auth\.users [^`]*FOR UPDATE`/, why: "the row is held with the limit" },
@@ -130,8 +129,8 @@ test("an UPDATE of the person's row has the limit too, or needs none", () => {
       assert.match(source.slice(start?.index ?? 0, hit.index), UPDATES[place].before, `${place}: ${UPDATES[place].why}`);
     }
   }
-  // Spec-Change: MGT-159, as above.
-  assert.equal(limited, 6);
+  // Spec-Change: MGT-159, the password that is dropped and the links that end before a change of the address.
+  assert.equal(limited, 7);
   assert.deepEqual([...without].sort(), Object.keys(UPDATES).sort());
   const all = appFiles().map(file => readFileSync(file, "utf8")).join("\n");
   assert.equal(all.match(/\breplaceWizardEmail\(/g)?.length, 2);
