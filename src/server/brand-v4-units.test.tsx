@@ -35,16 +35,15 @@ const ROWS = [LATE, PAID, SIGN, FREE, ASKED, JOINED, LEFT];
 /** One room's part of the page. */
 const part = (page: string, id: string) => page.split('class="b4-unit-row" role="row"').find(one => one.includes(`<b>${id}</b>`)) ?? assert.fail(`no ${id}`);
 
-test("MGT-175: the same rooms, sentence and counts as 3.0, on every tab and in a search; whoever waits for you first", () => {
+test("MGT-175: the same rooms, sentence and counts as 3.0 and in 3.0's order, on every tab and in a search", () => {
   for (const params of [{}, { tab: "mine" }, { tab: "waiting" }, { q: "70" }, { q: "70", tab: "mine" }, { q: "沒有" }] as ListParams[]) {
     const now = draw(list(ROWS), params), then = html(<Mgt175List kind="units" data={list(ROWS)} locale="zh-TW" params={params} />);
-    const ids = (page: string) => ROWS.map(one => one.id).filter(id => page.includes(`/m/units/room/${id}"`));
+    const ids = (page: string) => [...new Set([...page.matchAll(/href="\/m\/units\/room\/([^"]+)"/g)].map(match => match[1]))];
     assert.deepEqual(ids(now), ids(then), JSON.stringify(params));
     // Nothing found: 4.0 leaves the tabs out, each would say 0.
     for (const pattern of [/data-testid="mgt175-summary">([^<]+)</, ...(params.q === "沒有" ? [] : [/(\d+)<\/span><\/a><\/nav>/])]) assert.equal(pattern.exec(now)?.[1], pattern.exec(then)?.[1], `${JSON.stringify(params)} ${pattern}`);
   }
-  const turns = [...draw(list(ROWS)).matchAll(/data-turn="(\w+)"/g)].map(match => match[1]);
-  assert.deepEqual(turns, ["mine", "mine", "mine", "waiting", "waiting", "rest", "rest"]);
+  assert.deepEqual([...draw(list(ROWS)).matchAll(/data-turn="(\w+)"/g)].map(match => match[1]), ROWS.map(one => one.turn), "a room stands beside its neighbours, whoever's turn it is");
 });
 
 test("a let room: who, until when, the rent and this month; the lease and the tenant are links", () => {
@@ -60,7 +59,7 @@ test("MGT-172-AC1: a free room offers the lease and the invitation in the two fi
   assert.match(text(free), /\|待出租\|NT\$9,000\|建立租約\|邀請租客\|/); assert.match(free, /href="\/m\/leases\/new\?roomId=4B"/);
   assert.equal(page.match(/data-testid="mgt172-room-invite-open"/g)?.length, 2, "4B and 2A"); assert.equal(free.match(/<dialog/g)?.length, 1);
   // Somebody is invited: nothing to do for staff. Somebody has joined: the lease is next, with that person in it.
-  assert.match(text(part(page, "701")), /周雅婷\|已邀請・尚未加入/); assert.doesNotMatch(part(page, "701"), /建立租約|邀請租客/);
+  assert.match(text(part(page, "701")), /周雅婷\|已邀請・尚未加入/); assert.doesNotMatch(part(page, "701"), /建立租約|邀請租客/); assert.match(part(page, "701"), /<div class="ways"><div role="cell"><\/div><div role="cell"><\/div><\/div>/, "nothing to do: the two places stay empty");
   assert.match(part(page, "706"), /href="\/m\/leases\/new\?roomId=706&amp;tenantId=c-高志明|roomId=706&amp;tenantId=c-%E9%AB%98/); assert.match(part(page, "706"), /href="\/m\/tenants\/t6"/);
 });
 
@@ -82,7 +81,7 @@ test("a whole unit opens its own page; 50 rooms a page", () => {
   const many = list(Array.from({ length: 60 }, (_, n) => row(`R${n}`, n < 55 ? { leaseId: `l${n}`, leaseStatus: "active", personName: "示範" } : {})));
   const first = draw(many), second = draw(many, { page: "2" });
   assert.equal(first.match(/data-testid="mgt175-row"/g)?.length, 50); assert.equal(second.match(/data-testid="mgt175-row"/g)?.length, 10);
-  assert.match(first, /<b>R59<\/b>/, "a free room is on the first page"); assert.match(first, /page=2/); assert.doesNotMatch(second, /page=3/);
+  assert.match(second, /<b>R59<\/b>/); assert.match(draw(many, { tab: "mine" }), /<b>R59<\/b>/); assert.match(first, /page=2/); assert.doesNotMatch(second, /page=3/);
 });
 
 test("no permission, a failed read, no rooms, nothing found, an empty tab", () => {

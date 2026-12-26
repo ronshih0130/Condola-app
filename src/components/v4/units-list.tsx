@@ -16,18 +16,17 @@ import type { ListData, ListRow } from "@/server/mgt175-lists";
 import { displaySampleName } from "@/server/sandbox-data";
 import { managerStatusTone } from "../v3/status-tone";
 import { mgt175Href, searchRows, status, summary, type ListParams } from "../v3/m/lists/list";
-import { fill, listCounts, listTab, rowsForTab, type ListTab, type Turn } from "../v3/m/lists/rules";
+import { fill, listCounts, listTab, rowsForTab, type ListTab } from "../v3/m/lists/rules";
 import { mgt172RentTone, roomBills, roomDayWord } from "../v3/m/properties/room-row-rules";
 import { listDate } from "../v3/m/wide-list-format";
 import { RoomInviteButtonV4 } from "./room-invite-button";
 
-const TURNS: Turn[] = ["mine", "waiting", "rest"];
 const Frame = ({ children }: { children: ReactNode }) => <div className="b4"><div className="b4-region"><section className="b4-plist b4-units" data-testid="unit-list-v4">
   {/* The room's invitation is the 3.0 dialog. */}
   {/* eslint-disable-next-line @next/next/no-css-tags */}
   <link rel="stylesheet" href="/brand/v3/invite-card.css" />{children}</section></div></div>;
 
-/** Brand 4.0 單位與房間 (hub wave2 `units`): the rows, search, tabs, permissions and 50 a page of MGT-175, whoever waits for you first.
+/** Brand 4.0 單位與房間 (hub wave2 `units`): the rows, search, tabs, permissions and 50 a page of MGT-175.
  * One markup for both widths, so that every room has its invitation once. */
 export function UnitsListV4({ data, locale, params, empty }: { data: ListData; locale: Locale; params: ListParams; /** What to do while there are no rooms. */ empty?: EmptyCta }) {
   const c = mgt175Copy(locale), t = makeT(locale), p = propertyCopy(locale), ten = tenantsCopy(locale), m = moneyPageCopy(locale), today = brandV3TodayCopy(locale), zh = locale === "zh-TW", comma = zh ? "，" : ", ";
@@ -46,8 +45,8 @@ export function UnitsListV4({ data, locale, params, empty }: { data: ListData; l
     {empty?.links.length ? <div className="b4-row">{empty.links.map(link => <Link key={link.key} className="b4-lk" href={link.href}>{t(link.key)}</Link>)}</div> : null}</div></Frame>;
 
   const searched = searchRows("units", data.rows, q, data.accountant, data.phone), counts = listCounts(searched);
-  // Sorted by turn before the page is cut: otherwise page 2 could hold a room that waits for you.
-  const selected = tab === "all" ? TURNS.flatMap(turn => searched.filter(row => row.turn === turn)) : rowsForTab(searched, tab);
+  // 3.0's order, by property and room (Design, 2026-12-26): what waits for you has its own tab.
+  const selected = rowsForTab(searched, tab);
   const last = Math.max(1, Math.ceil(selected.length / 50)), at = Math.min(page, last), rows = selected.slice((at - 1) * 50, at * 50);
   const names: Record<ListTab, string> = { mine: m.yours, waiting: today.others.split(zh ? "・" : " · ")[0], all: m.all };
 
@@ -90,7 +89,7 @@ export function UnitsListV4({ data, locale, params, empty }: { data: ListData; l
           <div className="who" role="cell">{person(row) ?? none}</div>
           <div className="state" role="cell">{word(row)}</div>
           {data.money ? <div className="rent num" role="cell">{rent(row) ?? none}</div> : null}
-          {data.manage ? <div className="ways"><div role="cell">{lease(row) ?? none}</div><div role="cell">{tenant(row) ?? none}</div></div> : null}
+          {data.manage ? <div className="ways"><div role="cell">{lease(row)}</div><div role="cell">{tenant(row)}</div></div> : null}
         </div>)}
       </div> : <p className="b4-empty" role="status">{c.emptyTab}</p>}
       {last > 1 ? <nav className="b4-row" aria-label={t("im_page", { p: at, n: last })}>
