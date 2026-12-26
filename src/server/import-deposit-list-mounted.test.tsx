@@ -1,5 +1,6 @@
 // MGT-240 in a real browser: what is sent, when, and what the page says afterwards. The server is made up here; synthetic names only.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { Plugin } from "esbuild";
 import { importDepositCopy } from "@/i18n/lanes/import-deposit-list";
@@ -60,7 +61,7 @@ test("MGT-240 groups go out one after the other, and a lost answer never makes a
     await page.evaluate(value => { (window as unknown as W).answers = value; }, answers);
     await page.locator("form").waitFor();
     const state = () => page.evaluate(() => { const w = window as unknown as W; return { requests: w.requests, records: w.records, refreshed: w.refreshed }; });
-    const box = (n: number) => page.locator("tbody").getByRole("checkbox", { name: new RegExp(`^Home ${n} `) });
+    const box = (n: number) => page.locator("tbody").getByRole("checkbox", { name: new RegExp(`^Home ${n}，`) });
     const record = async (n: number, received = c.confirmStartDates, listReady = true) => {
       await page.getByRole("button", { name: c.save(n), exact: true }).click();
       assert.equal(await page.getByRole("dialog").getByText(received, { exact: true }).count(), 1, "the confirmation says the date");
@@ -91,7 +92,7 @@ test("MGT-240 groups go out one after the other, and a lost answer never makes a
   assert.ok(now.records.every(row => row.fromStart && row.receivedOn === `2028-02-0${Number(row.leaseId.slice(-1))}`));
   assert.equal(now.refreshed, 1);
   assert.match(await plain.result.innerText(), new RegExp(c.result(8)));
-  assert.equal(await plain.page.getByRole("link", { name: "預覽帳單" }).count(), 1);
+  assert.equal(await plain.page.getByRole("link", { name: "前往帳單預覽" }).count(), 1);
   assert.equal(await plain.page.evaluate(() => sessionStorage.length), 0, "no request number is kept after definite answers");
   // A record voided elsewhere: the server lists the lease again, and so does this page.
   await plain.page.evaluate(() => { const w = window as unknown as W; w.records = w.records.filter(row => !row.leaseId.endsWith("3")); w.router.refresh(); });
@@ -116,13 +117,16 @@ test("MGT-240 groups go out one after the other, and a lost answer never makes a
     await page.page.getByRole("checkbox", { name: c.selectAll(8) }).check();
     await page.record(8);
     assert.equal((await page.state()).requests.length, 1, "nothing follows an unclear answer by itself");
+    const first = await page.result.innerText();
+    assert.ok(first.startsWith(c.lost(5)) && first.includes(c.notRecorded(3)));
+    assert.doesNotMatch(first, /已記錄 \d+ 份/, "nobody knows how many were recorded");
     assert.equal(await page.page.locator("tbody").getByText(c.unknown).count(), 5);
     assert.equal(await page.page.locator("tbody").getByText(c.reasons.unsent).count(), 3);
     for (const n of [6, 7, 8]) await page.box(n).check();
     await page.record(3);
     const said = await page.result.innerText();
+    assert.ok(said.startsWith(c.lost(5)), "the first group is still unconfirmed, and that comes first");
     assert.ok(said.includes(c.result(3)), "only this round is counted");
-    assert.ok(said.includes(c.unknown), "the first group is still unconfirmed");
     now = await page.state();
     assert.equal(now.records.length, lost === "reply lost" ? 8 : 3);
     if (lost === "request lost") {
@@ -130,9 +134,9 @@ test("MGT-240 groups go out one after the other, and a lost answer never makes a
       await page.record(5);
       now = await page.state();
       assert.deepEqual(now.requests[2], now.requests[0], "the same request numbers go out again");
-      assert.ok(!(await page.result.innerText()).includes(c.unknown));
+      assert.doesNotMatch(await page.result.innerText(), /無法確認/);
     } else {
-      for (const n of [1, 2, 3, 4, 5]) assert.ok(said.includes(`Home ${n} `), "an unconfirmed lease that left the list is named");
+      for (const n of [1, 2, 3, 4, 5]) assert.ok(said.includes(`Home ${n}，`), "an unconfirmed lease that left the list is named");
     }
     assert.deepEqual(now.records.map(row => row.leaseId).sort(), Array.from({ length: 8 }, (_, i) => `00000000-0000-4000-8000-00000000000${i + 1}`), "each exactly once");
   }
@@ -147,9 +151,9 @@ test("MGT-240 groups go out one after the other, and a lost answer never makes a
   assert.equal(await slow.box(1).count(), 0);
   assert.equal(await slow.box(2).isDisabled(), true);
   assert.equal(await slow.page.getByRole("button", { name: c.save(0), exact: true }).isDisabled(), true);
-  assert.equal(await slow.page.getByRole("link", { name: "預覽帳單" }).count(), 0);
+  assert.equal(await slow.page.getByRole("link", { name: "前往帳單預覽" }).count(), 0);
   await slow.page.evaluate(() => (window as unknown as W).release());
-  await slow.page.getByRole("link", { name: "預覽帳單" }).waitFor();
+  await slow.page.getByRole("link", { name: "前往帳單預覽" }).waitFor();
   assert.equal(await slow.box(1).count(), 0);
   await slow.box(2).check();
   await slow.record(1);
@@ -177,4 +181,28 @@ test("MGT-240 groups go out one after the other, and a lost answer never makes a
   await blocked.page.getByText(c.storageError).waitFor();
   assert.deepEqual((await blocked.state()).requests, []);
   assert.equal(await blocked.box(1).isChecked(), true);
+
+  // With the page's own styles: what a press leads to is in view, not under the bar with the button.
+  const css = ["public/brand/v4/tokens.css", "public/brand/v4/components.css", "public/brand/v4/shell.css"].map(file => readFileSync(file, "utf8")).join("\n");
+  for (const width of [390, 1280]) {
+    const { page, box, record } = await open([{ "00000000-0000-4000-8000-000000000001": "changed" }, "request lost"]);
+    await page.setViewportSize({ width, height: 520 });
+    await page.addStyleTag({ content: `${css} .v3-shell { --m-bottom-nav-height:64px; padding-bottom:80px; }` });
+    await page.evaluate(() => { document.querySelector("#root")!.className = "v3-shell"; });
+    const seen = (selector: string) => page.locator(selector).evaluate(node => {
+      const { top, bottom, left } = node.getBoundingClientRect(), bar = document.querySelector(".b4-import-deposits-bar")!;
+      return top >= 0 && bottom <= (bar.contains(node) ? innerHeight - 64 : bar.getBoundingClientRect().top) && node.contains(document.elementFromPoint(left + 8, bottom - 8));
+    });
+    await page.getByRole("button", { name: c.save(0), exact: true }).click();
+    assert.equal(await seen('[role="alert"]'), true, `the refusal at ${width}`);
+    assert.equal(await page.getByRole("alert").innerText(), c.chooseLease);
+    await page.getByRole("radio", { name: c.startDates }).check();
+    if (width === 1280) for (const n of [1, 2, 3, 4, 5, 6]) await box(n).check();
+    else await page.getByRole("checkbox", { name: c.selectAll(8) }).check();
+    await record(width === 1280 ? 6 : 8);
+    await page.waitForFunction(() => !document.querySelector("fieldset:disabled"));
+    assert.equal(await seen(".b4-import-deposits-result"), true, `the result at ${width}`);
+    const words = await page.locator(".b4-import-deposits-result").innerText();
+    assert.ok(words.startsWith(c.lost(width === 1280 ? 1 : 3)) && words.includes(c.result(4)) && words.includes(c.notRecorded(1)));
+  }
 });

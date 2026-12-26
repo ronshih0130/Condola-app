@@ -1681,19 +1681,26 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="tru
 
 /* MGT-240 */
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content:has(.b4-import-deposits) .v3-quick-trigger { display:none; }
+.b4.b4.b4.b4 .b4-import-deposits > .b4-h1 + p { margin-top:8px; }
+.b4.b4.b4.b4 .b4-import-deposits > .b4-form { margin-top:24px; }
 .b4.b4.b4.b4 .b4-import-deposits .b4-import-deposits-modes { flex-wrap:wrap; gap:8px 20px; }
 .b4.b4.b4.b4 .b4-import-deposits .b4-import-deposits-wide { overflow-x:auto; }
+.b4.b4.b4.b4 .b4-import-deposits .b4-import-deposits-wide td { padding-block:8px; }
+.b4.b4.b4.b4 .b4-import-deposits .b4-import-deposits-wide .b4-lk { display:inline; min-height:0; }
 .b4.b4.b4.b4 .b4-import-deposits .b4-import-deposits-phone { display:none; list-style:none; margin:0; padding:0; }
 .b4.b4.b4.b4 .b4-import-deposits .b4-import-deposits-row { display:flex; align-items:flex-start; gap:12px; padding:12px 0; min-height:44px; cursor:pointer; }
 .b4.b4.b4.b4 .b4-import-deposits .b4-import-deposits-phone > li { border-bottom:1px solid var(--c-border); overflow-wrap:anywhere; }
-.b4.b4.b4.b4 .b4-import-deposits .b4-import-deposits-phone > li > p { padding:0 0 12px; }
+/* the note starts under the name: 20px box and 12px gap */
+.b4.b4.b4.b4 .b4-import-deposits .b4-import-deposits-row > input { flex:none; width:20px; height:20px; margin:2px 0 0; accent-color:var(--c-primary); }
+.b4.b4.b4.b4 .b4-import-deposits .b4-import-deposits-phone > li > p { padding:0 0 12px 32px; }
 .b4.b4.b4.b4 .b4-import-deposits .b4-import-deposits-bar {
   position:sticky; bottom:var(--m-bottom-nav-height,0px); z-index:2;
   display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px;
   padding:8px 0; border-top:1px solid var(--c-border); background:var(--c-surface);
 }
+.b4.b4.b4.b4 .b4-import-deposits .b4-import-deposits-bar > .b4-err { flex:0 0 100%; }
 /* what gets the focus never stops behind the bar */
-.b4.b4.b4.b4 .b4-import-deposits :is(.b4-import-deposits-result,.b4-import-deposits-phone input,.b4-import-deposits-phone a,.b4-import-deposits-wide input,.b4-import-deposits-wide a) { scroll-margin-block:72px 160px; }
+.b4.b4.b4.b4 .b4-import-deposits :is(.b4-import-deposits-result,.b4-import-deposits-phone input,.b4-import-deposits-phone a,.b4-import-deposits-wide input,.b4-import-deposits-wide a) { scroll-margin-block:72px calc(var(--m-bottom-nav-height,0px) + env(safe-area-inset-bottom,0px) + 116px); }
 .b4.b4.b4.b4 .b4-import-deposits .b4-import-deposits-result:focus { outline:none; }
 .b4.b4.b4.b4 .b4-import-deposits .b4-import-deposits-confirm { width:480px; height:fit-content; max-height:86dvh; margin:auto; border-radius:var(--r-lg); }
 @media (max-width:760px) {

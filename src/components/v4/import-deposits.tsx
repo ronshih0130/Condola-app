@@ -4,7 +4,6 @@ import React, { useEffect, useId, useRef, useState, useTransition, type ReactNod
 import { useRouter } from "next/navigation";
 import Link from "@/components/link";
 import { dictionary, type Locale } from "@/i18n";
-import { mgt169Copy } from "@/i18n/lanes/brand-v3-mgt169";
 import { slashDay } from "@/i18n/lanes/brand-v4-expenses";
 import { importDepositCopy } from "@/i18n/lanes/import-deposit-list";
 import {
@@ -21,7 +20,7 @@ type Mode = "" | "start" | "one";
 type ResultRow = { row: DepositRow; status: DepositResult["status"] | "unknown" | "unsent" };
 const dayOf = (day: string, locale: Locale, calendar: CalendarMode) => locale === "zh-TW" && calendar === "gregorian"
   ? slashDay(day) : formatDate(day, locale, calendar, dictionary(locale));
-const nameOf = (row: DepositRow) => [row.place, row.tenant].filter((part): part is string => !!part).map(displaySampleName).join(" · ");
+const nameOf = (row: DepositRow, locale: Locale) => [row.place, row.tenant].filter((part): part is string => !!part).map(displaySampleName).join(importDepositCopy(locale).comma);
 
 export function ImportDepositsFrame({ locale, children }: { locale: Locale; children: ReactNode }) {
   const c = importDepositCopy(locale);
@@ -35,7 +34,7 @@ function RowReason({ row, status, locale, canSetKeeper }: {
   row: DepositRow; status?: ResultRow["status"]; locale: Locale; canSetKeeper: boolean;
 }) {
   const c = importDepositCopy(locale);
-  const lease = <Link className="b4-lk" href={depositLeaseHref(row.leaseId)} aria-label={`${c.lease} · ${nameOf(row)}`}>{c.lease}</Link>;
+  const lease = <Link className="b4-lk" href={depositLeaseHref(row.leaseId)} aria-label={[c.lease, nameOf(row, locale)].join(c.comma)}>{c.lease}</Link>;
   if (status === "unknown" || status === "unavailable") return c.unknown;
   // Once the new list shows the row as blocked, the block's own sentence and link are what helps.
   if (!row.block && (status === "changed" || status === "startChanged")) return c.reasons[status];
@@ -55,13 +54,16 @@ export function ImportDepositResult({ locale, results, visible = new Set<string>
   const c = importDepositCopy(locale);
   const saved = results.filter(item => item.status === "saved").length;
   const refused = results.filter(item => item.status !== "saved" && !depositAnswerUnknown(item.status)).length;
-  const unknown = results.some(item => depositAnswerUnknown(item.status));
+  const lost = results.filter(item => depositAnswerUnknown(item.status)).length;
   const details = results.filter(({ row, status }) => status !== "saved" && !visible.has(row.leaseId));
   return <section className="b4-note">
-    {refused > 0 ? <p><strong>{c.resultPartial(saved, refused)}</strong></p> : saved > 0 ? <p><strong>{c.result(saved)}</strong></p> : null}
-    {unknown && <p><strong>{c.unknown}</strong></p>}
+    {lost > 0 && <p><strong>{c.lost(lost)}</strong></p>}
+    {!lost && saved > 0 && refused > 0 ? <p><strong>{c.resultPartial(saved, refused)}</strong></p> : <>
+      {saved > 0 && <p><strong>{c.result(saved)}</strong></p>}
+      {refused > 0 && <p><strong>{c.notRecorded(refused)}</strong></p>}
+    </>}
     {details.length > 0 && <ul>{details.map(({ row, status }) => <li key={row.leaseId}>
-      {nameOf(row)} · <RowReason row={row} status={status} locale={locale} canSetKeeper={canSetKeeper} />
+      {nameOf(row, locale)}{c.colon}<RowReason row={row} status={status} locale={locale} canSetKeeper={canSetKeeper} />
     </li>)}</ul>}
   </section>;
 }
@@ -94,12 +96,14 @@ function displayedSummary(picked: readonly DepositRow[], locale: Locale) {
   return { ...summary, amount: amount || "NT$0" };
 }
 
-export function ImportDepositSummary({ locale, picked, valid, busy }: {
-  locale: Locale; picked: readonly DepositRow[]; valid: boolean; busy: boolean;
+export function ImportDepositSummary({ locale, picked, valid, busy, error }: {
+  locale: Locale; picked: readonly DepositRow[]; valid: boolean; busy: boolean; error?: string;
 }) {
   const c = importDepositCopy(locale);
   const { count, amount } = displayedSummary(picked, locale);
+  // The bar is always in view, so what a press is refused for stands in it.
   return <div className="b4-import-deposits-bar">
+    {error && <p className="b4-err" role="alert">{error}</p>}
     <p aria-live="polite">{c.bar(count, amount)}</p>
     <button className="b4-btn pri" type="submit" disabled={busy || !valid}>{busy ? c.saving : c.save(count)}</button>
   </div>;
@@ -145,7 +149,9 @@ export function ImportDepositsV4({ rows, today, orgId, locale, calendar, canSetK
   const [error, setError] = useState<"chooseLease" | "chooseDate" | "storageError" | null>(null);
 
   // The button that was pressed is gone or disabled by now; the result is what comes next.
-  useEffect(() => { if (!busy && round.size) outcome.current?.focus(); }, [busy, round]);
+  useEffect(() => { if (!busy && round.size) outcome.current?.focus({ preventScroll: true }); }, [busy, round]);
+  // Once more when the new list is there: rows above it have gone or got a note.
+  useEffect(() => { if (!busy && round.size && document.activeElement === outcome.current) outcome.current?.scrollIntoView({ block: "nearest" }); }, [busy, refreshing, round]);
 
   const byResult = new Map(results.map(item => [item.row.leaseId, item]));
   // A recorded row goes at once. If the server lists it again afterwards, its record was voided and it's open again.
@@ -243,11 +249,11 @@ export function ImportDepositsV4({ rows, today, orgId, locale, calendar, canSetK
   }
 
   function rowView(row: DepositRow, layout: "wide" | "phone") {
-    const name = nameOf(row);
+    const name = nameOf(row, locale);
     const start = dayOf(row.start, locale, calendar);
     const time = <time dateTime={row.start}>{start}</time>;
     const amount = moneyLabel(row.amountMinor, row.currency, locale);
-    const keeper = row.keeper ? c[row.keeper] : "—";
+    const keeper = row.keeper && c[row.keeper];
     const status = byResult.get(row.leaseId)?.status;
     const future = startsLater(row);
     const reasonId = `${id}-${layout}-${row.leaseId}-reason`, detailsId = `${id}-${row.leaseId}-details`;
@@ -267,13 +273,13 @@ export function ImportDepositsV4({ rows, today, orgId, locale, calendar, canSetK
         });
         setError(null);
       }} />;
-    const home = displaySampleName(row.place), tenant = row.tenant ? displaySampleName(row.tenant) : "—";
+    const home = displaySampleName(row.place), tenant = row.tenant && displaySampleName(row.tenant);
     return layout === "wide" ? <tr key={row.leaseId}>
-      <td>{tick}</td><td>{home}{why}</td><td>{tenant}</td><td>{time}</td><td>{amount}</td><td>{keeper}</td>
+      <td>{tick}</td><td>{home}{why}</td><td>{tenant ?? "—"}</td><td>{time}</td><td>{amount}</td><td>{keeper ?? "—"}</td>
     </tr> : <li key={row.leaseId}>
       <label className="b4-import-deposits-row">
-        {tick}<span><b>{home}</b><span id={detailsId}><span className="b4-line">{tenant} · {time}</span>
-          <span className="b4-line">{amount} · {keeper}</span></span></span>
+        {tick}<span><b>{home}</b><span id={detailsId}><span className="b4-line">{tenant && tenant + c.comma}{c.starts[0]}{time}{c.starts[1]}</span>
+          <span className="b4-line">{amount}{keeper && c.comma + keeper}</span></span></span>
       </label>
       {why}
     </li>;
@@ -314,9 +320,8 @@ export function ImportDepositsV4({ rows, today, orgId, locale, calendar, canSetK
       <div ref={outcome} tabIndex={-1} className="b4-import-deposits-result"><ImportDepositResult locale={locale} busy={busy}
         results={results.filter(item => round.has(item.row.leaseId) || depositAnswerUnknown(item.status))}
         visible={new Set(remaining.map(row => row.leaseId))} canSetKeeper={canSetKeeper} /></div>
-      {!locked && hasSaved && billPreview && <Link className="b4-lk" href={BILLS_PATH}>{mgt169Copy(locale).previewLink}</Link>}
-      {error && <p className="b4-err" role="alert">{c[error]}</p>}
-      {(remaining.length > 0 || busy) && <ImportDepositSummary locale={locale} picked={picked} valid={remaining.length > 0 && !refreshing} busy={busy} />}
+      {!locked && hasSaved && billPreview && <Link className="b4-lk" href={BILLS_PATH}>{c.bills}</Link>}
+      {(remaining.length > 0 || busy) && <ImportDepositSummary locale={locale} picked={picked} valid={remaining.length > 0 && !refreshing} busy={busy} error={error ? c[error] : undefined} />}
     </form>
     <ImportDepositConfirmation locale={locale} picked={picked} dialog={dialog}
       received={mode === "start" ? c.confirmStartDates : c.confirmDate(dayOf(common, locale, calendar))} record={() => void save()} />

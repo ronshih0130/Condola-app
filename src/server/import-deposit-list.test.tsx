@@ -129,15 +129,18 @@ test("MGT-240 unknown results are distinct from named refusals", () => {
     const c = importDepositCopy(locale);
     const result = renderToStaticMarkup(<ImportDepositResult locale={locale}
       results={[{ row: one, status: "saved" }, { row: onBill, status: "onBill" }, { row: earlier, status: "unavailable" }]} />);
-    for (const word of [c.resultPartial(1, 1), c.reasons.onBill, c.unknown, onBill.place, earlier.place]) {
+    for (const word of [c.lost(1), c.result(1), c.notRecorded(1), c.reasons.onBill, c.unknown, onBill.place, earlier.place]) {
       assert.ok(result.includes(word), word);
     }
     const lost = renderToStaticMarkup(<ImportDepositResult locale={locale} results={[{ row: one, status: "unknown" }]} />);
     assert.ok(lost.includes(one.place));
-    assert.ok(!lost.includes(c.resultPartial(0, 1)));
+    assert.ok(!lost.includes(c.result(0)) && !lost.includes(c.notRecorded(0)), "a part that is 0 is left out");
+    const only = (statuses: ("saved" | "onBill")[]) => renderToStaticMarkup(<ImportDepositResult locale={locale} visible={new Set([one.leaseId])}
+      results={statuses.map(status => ({ row: one, status }))} />).replace(/<[^>]+>/g, "");
+    assert.deepEqual([only(["saved"]), only(["onBill"]), only(["saved", "onBill"])], [c.result(1), c.notRecorded(1), c.resultPartial(1, 1)]);
     const seen = renderToStaticMarkup(<ImportDepositResult locale={locale} visible={new Set([one.leaseId])}
       results={[{ row: one, status: "unknown" }]} />);
-    assert.ok(seen.includes(c.unknown), "a lost answer is said once in the result, also while its row is still listed");
+    assert.ok(seen.includes(c.lost(1)), "a lost answer is said once in the result, also while its row is still listed");
     assert.deepEqual(depositOutcomes.filter(depositAnswerUnknown), ["unavailable"]);
     assert.doesNotMatch(JSON.stringify(c), new RegExp(["您", "房" + "東", "收款"].join("|")));
   }
