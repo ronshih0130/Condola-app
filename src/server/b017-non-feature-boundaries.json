@@ -784,7 +784,7 @@
   },
   "src/app/signup/password/page.tsx#SignupPasswordPage": {
     "reason": "Public signup before staff membership exists; reviewed 2026-12-26: reads only whether the one-time ticket in this browser's own cookie is still open, shows no account or company data",
-    "sha256": "227ab954c6f7fdeed855fab6cac803c10725cacdedf732e130fc85885e8adb9f"
+    "sha256": "b6c6e6e870f369a658de3544760f901736a95105d7636de2763d8441477cff3a"
   },
   "src/app/signup/verify/page.tsx#generateMetadata": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
