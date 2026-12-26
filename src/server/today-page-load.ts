@@ -266,7 +266,8 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     const reports = read.payments?.status === "fulfilled" && read.payments.value.rows.length ? read.payments.value : null;
     const again = read.numbers!.status === "rejected" ? numbers.again() : {};
     // The month failed, perhaps by its two counts: once more without them, so the large number doesn't go with the sentence.
-    const failed = read.monthly?.status === "rejected" && !(read.monthly.reason instanceof FlowError) ? read.monthly : null;
+    // A refusal is not asked again: it is a FlowError without a cause, a failure of the database one with it (mapDbError).
+    const failed = read.monthly?.status === "rejected" && !(read.monthly.reason instanceof FlowError && !read.monthly.reason.cause) ? read.monthly : null;
     const more: Answers<{ bills: Map<string, ReportBill>; monthly: TodayMonthly } & Numbers> = await person.all({ ...(switches && reports ? { bills: bills(switches, reports) } : {}), ...again,
       ...(failed ? { monthly: month("NULL::jsonb", LIST) } : {}) });
     if (failed && more.monthly?.status === "fulfilled") logServerError("leases_without_bill", failed.reason);

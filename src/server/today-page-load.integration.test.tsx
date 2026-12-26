@@ -202,7 +202,7 @@ const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {},
 function shown(session: Session, load: Pick<TodayPageData, "turns" | "monthly" | "interim" | "failed" | "signings" | "leaseSteps">): Load {
   const { turns, monthly, interim, failed, signings, leaseSteps } = load;
   return { turns, interim, failed, signings, leaseSteps,
-    monthly: monthly && { month: monthly.month, currency: monthly.defaultCurrency, noBills: monthly.noBills, totals: monthlyBillTotals(monthly.rows, monthly.defaultCurrency),
+    monthly: monthly && { month: monthly.month, currency: monthly.defaultCurrency, counts: monthly.counts, noBills: monthly.noBills, totals: monthlyBillTotals(monthly.rows, monthly.defaultCurrency),
       bills: (monthly.rows as { lease_id?: string | null; currency: string; due: unknown; received: unknown }[]).filter(row => row.lease_id).map(row => [row.lease_id, row.currency, String(row.due), String(row.received)]) },
     html: renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayPage session={session} turns={withLeaseTurns(turns, signings as never, leaseSteps as never)} monthly={monthly} interim={interim} figuresFailed={failed} query={{}}
       setupFailed={signings.state === "unavailable" || leaseSteps.state === "unavailable"} /></AppRouterContext.Provider>) };
@@ -440,7 +440,7 @@ test("當月帳單的大數字慢，但在 5 秒內讀到：照常顯示", async
 });
 test("MGT-233：未產生帳單的份數讀不到或太慢，只少那一句，當月帳單和整頁照常", async () => {
   const healthy = await together(staff.admin.session);
-  const { counts, noBills: _said, ...figure } = healthy.monthly as TodayMonthly;
+  const { noBills: _said, ...rest } = healthy.monthly as TodayMonthly, { counts } = rest, figure = { ...rest, counts: undefined, noBills: undefined };
   assert.ok(counts, "the page reads both counts"); void _said;
   for (const on of [false, true]) {
     await pipeline(ORG_ID, on);
