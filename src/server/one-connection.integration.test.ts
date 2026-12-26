@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { PDFDocument } from "pdf-lib";
 import { Client } from "pg";
+import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
 import { decisionSession } from "./b062-owner-payments.test.fixture";
 import { buildStoredConsent } from "./consent";
 import { sqlStateForLog } from "./errors";
@@ -19,7 +20,7 @@ import { recordPaperContract3, stagePaperFile3 } from "./paper-contract-v3";
 import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures";
 import type { Session } from "./types";
 import { confirmElectricityReview, reviewElectricity } from "./utility-correction";
-import { currentUtilityPeriod, prepareUtilityRun, utilityRunDetail, type UtilityRunInput } from "./utility-posting";
+import { currentUtilityPeriod, prepareUtilityRun, utilityRunDetail, voidUtilityRun, type UtilityRunInput } from "./utility-posting";
 
 let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session;
 const paper = process.env.PAPER_CONTRACT_V3_ENABLED;
@@ -57,9 +58,8 @@ async function oneAtATime<T>(request: () => Promise<T>, limit = false) {
     open.add(this);
     return connect.apply(this, args);
   };
-  proto.end = async function (...args) {
-    try { return await end.apply(this, args); } finally { open.delete(this); }
-  };
+  // Given back when the request lets go of it; how long the socket then takes to close is not counted.
+  proto.end = function (...args) { open.delete(this); return end.apply(this, args); };
   try {
     const result = await request();
     assert.equal(peak, 1, "peak simultaneous request connections");
@@ -149,6 +149,27 @@ test("MGT-220-AC7 billed electricity keeps its refusal even when the sync query 
   } finally { await h.close(c); }
   await oneAtATime(() => assert.rejects(reviewElectricity(admin, input(unitId, 40), "correct"), { key: "errors.utilityBilled" }), true);
   assert.equal((await utilityRunDetail(admin, runId))?.lines[0].amount, "60000");
+});
+
+test("MGT-220 a full-bill switch that can't be read stops the correction and saves nothing", async () => {
+  const { unitId, runId } = await registeredHome();
+  const state = async () => (await h.db.query(`SELECT r.status::text, r.computed_at::text, r.inputs, (SELECT count(*)::int FROM app.utility_reviews v WHERE v.run_id=r.id) AS reviews,
+    (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM utility_allocation_lines l WHERE l.run_id=r.id) AS lines FROM utility_allocation_runs r WHERE r.id=$1`, [runId])).rows[0];
+  const before = await state(), proto = Client.prototype as unknown as { query: (this: unknown, ...args: unknown[]) => unknown }, { query } = proto;
+  let asked = 0;
+  proto.query = function (...args) {
+    if (args[0] !== DAILY_OPS_FLAG_SQL || (args[1] as unknown[])[1] !== "full_bill_v1") return query.apply(this, args);
+    asked++; return query.call(this, "SELECT 1/0");
+  };
+  try { await assert.rejects(reviewElectricity(admin, input(unitId, 40), "correct"), { key: "errors.generic" }); } finally { proto.query = query; }
+  assert.equal(asked, 1);
+  assert.deepEqual(await state(), before);
+});
+
+test("MGT-220 voiding a registration uses one connection at a time", async () => {
+  const { runId } = await registeredHome();
+  await oneAtATime(() => voidUtilityRun(admin, runId, "Synthetic reason"), true);
+  assert.equal((await h.db.query("SELECT status::text FROM utility_allocation_runs WHERE id=$1", [runId])).rows[0].status, "void");
 });
 
 async function sendForSigning(leaseId: string) {
