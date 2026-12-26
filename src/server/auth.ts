@@ -1814,7 +1814,7 @@ async function acceptInviteOnce(
   if (password !== confirm) return { ok: false as const, error: "mismatch" as const, kind: view.kind };
   if (!passwordAcceptable(password)) return { ok: false as const, error: "weak" as const, kind: view.kind };
   if (!name.trim()) return { ok: false as const, error: "required" as const, kind: "team_member" as const };
-  return withClient((client) => acceptTeamInvite(client, token, name, password, meta, sessionEmail, proof));
+  return acceptTeamInvite(null, token, name, password, meta, sessionEmail, proof);
 }
 
 async function saveProvedJoinOn(client: Client, userId: string, proof: JoinProof, source: "portal" | "invite") {
@@ -1856,13 +1856,28 @@ export async function joinTarget(token: string, emailRaw: string, sessionEmail: 
 
 /** Keep provisioning and invitation consumption in the same acceptance transaction. */
 export async function acceptTeamInvite(
-  client: Client,
+  client: Client | null,
   token: string,
   name: string,
   password: string,
   meta: RequestMeta,
   sessionEmail = "",
   proof: JoinProof | null = null,
+) {
+  // A request owns its client only through COMMIT. Callers supplying a client retain ownership.
+  const save = (c: Client) => saveTeamInviteOn(c, token, name, password, sessionEmail, proof);
+  const saved = client ? await save(client) : await withClient(save);
+  if (!saved.ok) return saved;
+  return finishTeamInvite(saved, meta, proof);
+}
+
+async function saveTeamInviteOn(
+  client: Client,
+  token: string,
+  name: string,
+  password: string,
+  sessionEmail: string,
+  proof: JoinProof | null,
 ) {
   const unavailable = {
     ok: false as const, error: "errors.teamInviteUnavailable" as const, kind: "team_member" as const,
@@ -1966,18 +1981,7 @@ export async function acceptTeamInvite(
     );
     if (proof) await saveProvedJoinOn(client, userId, proof, "invite");
     await client.query("COMMIT");
-    try {
-      if (!proof) await writeConsent(userId, "invite");
-    } catch (error) {
-      console.error("invite consent", error instanceof Error ? error.message : "failed");
-      return { ok: false as const, error: "consent" as const, kind: "team_member" as const };
-    }
-    await writeAudit(row.org_id, userId, "invite_accept", { role: row.role });
-    // B-041 S-a2.4: the accepted team invitation is the evidence for this session's staff context.
-    const challenge = await signInChallenge(userId, row.email, true, { invitationId: row.id, ...relied });
-    if (challenge) return { ...challenge, kind: "team_member" as const };
-    const sessionToken = await createSession(userId, true, meta, { hint: { role: "staff", orgId: row.org_id } }, relied);
-    return { ok: true as const, token: sessionToken, role: row.role, kind: "team_member" as const };
+    return { ok: true as const, row, userId, relied };
   } catch (error) {
     await client.query("ROLLBACK");
     if (error instanceof FlowError && error.key === "errors.seatLimit") {
@@ -1985,6 +1989,25 @@ export async function acceptTeamInvite(
     }
     throw error;
   }
+}
+
+async function finishTeamInvite(
+  { row, userId, relied }: Extract<Awaited<ReturnType<typeof saveTeamInviteOn>>, { ok: true }>,
+  meta: RequestMeta,
+  proof: JoinProof | null,
+) {
+  try {
+    if (!proof) await writeConsent(userId, "invite");
+  } catch (error) {
+    console.error("invite consent", error instanceof Error ? error.message : "failed");
+    return { ok: false as const, error: "consent" as const, kind: "team_member" as const };
+  }
+  await writeAudit(row.org_id, userId, "invite_accept", { role: row.role });
+  // B-041 S-a2.4: the accepted team invitation is the evidence for this session's staff context.
+  const challenge = await signInChallenge(userId, row.email, true, { invitationId: row.id, ...relied });
+  if (challenge) return { ...challenge, kind: "team_member" as const };
+  const sessionToken = await createSession(userId, true, meta, { hint: { role: "staff", orgId: row.org_id } }, relied);
+  return { ok: true as const, token: sessionToken, role: row.role, kind: "team_member" as const };
 }
 
 export async function listSessions(userId: string) {

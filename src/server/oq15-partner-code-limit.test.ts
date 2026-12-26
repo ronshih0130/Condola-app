@@ -56,7 +56,7 @@ for (const scenario of ["unknown", "expired", "inactive", "used", "format", "val
 test("OQ-15 shared counter reaches invite limit, expires, and isolates IP/prefix", async () => {
   const { previewPartnerCodeLimited, partnerCodeAttemptKey, PARTNER_CODE_ATTEMPT_LIMIT } = await import("./partner-code-limit");
   const { inviteAttemptLocked } = await import("./portal-invite");
-  const { LOCKOUT_MS } = await import("./lockout");
+  const { LOCKOUT_MS, lockActive, nextFailure } = await import("./lockout");
   const rows = new Map<string, { failed_count: number; locked_until: Date | null }>();
   let partnerReads = 0;
   mock.method(Client.prototype, "connect", async () => {});
@@ -64,7 +64,13 @@ test("OQ-15 shared counter reaches invite limit, expires, and isolates IP/prefix
   mock.method(Client.prototype, "query", async (sql: string, values: unknown[]) => {
     const key = String(values[0]);
     if (sql.includes("portal_invite_attempts")) {
-      if (sql.includes("INSERT")) rows.set(key, { failed_count: Number(values[1]), locked_until: values[2] as Date | null });
+      if (sql.includes("INSERT")) {
+        const prior = rows.get(key), now = new Date();
+        if (!lockActive(prior?.locked_until ?? null, now)) {
+          const next = nextFailure(prior?.locked_until ? 0 : prior?.failed_count ?? 0, now, Number(values[1]));
+          rows.set(key, { failed_count: next.failedCount, locked_until: next.lockedUntil });
+        }
+      }
       return { rows: rows.has(key) ? [rows.get(key)] : [] };
     }
     assert.ok(sql.includes("FROM partner_codes"));
