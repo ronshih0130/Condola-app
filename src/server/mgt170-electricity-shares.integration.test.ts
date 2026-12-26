@@ -25,7 +25,7 @@ import { calculateStatement } from "./statement-calculation";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
-import { confirmUtilityRun, prepareUtilityRun, utilityRunDetail, voidUtilityRun } from "./utility-posting";
+import { confirmUtilityRun, prepareUtilityRun, registeredElectricityGoesTo, utilityRunDetail, voidUtilityRun } from "./utility-posting";
 import { confirmElectricityReview, reviewElectricity } from "./utility-correction";
 import { utilityReconciliation } from "./utility-reconciliation";
 
@@ -981,7 +981,9 @@ test("MGT-208-AC9 the former part is on a bill: this share stays off every bill,
 });
 
 test("MGT-169 item 9: no bill for the former tenant once the next lease has started; the day recorded, their electricity comes out once, and the next tenant never gets it", async () => {
-  const h = await flat("2026-11-20"); await unrecorded(h.former, "2026-11-20"); await nextIn(h, "2026-11-21"); await registerFlat(h);
+  const h = await flat("2026-11-20"); await unrecorded(h.former, "2026-11-20"); await nextIn(h, "2026-11-21"); const run = await registerFlat(h);
+  // 電費登記 doesn't promise a bill that never comes; the other tenants of the registration get theirs.
+  assert.equal(await registeredElectricityGoesTo(staff, run), "someUnrecorded");
   assert.deepEqual(await divided(h), { former: 800, next: 400, others: 1500, owner: 500 });
   // December: no bill for the former tenant, and nothing of theirs on the next one's.
   const none = (await plan(h.former, DEC))!; assert.deepEqual([none.state, none.reason], ["unsupported", "next_lease_room"]);
@@ -994,6 +996,7 @@ test("MGT-169 item 9: no bill for the former tenant once the next lease has star
   assert.deepEqual([await billed(h.former), await billed(h.next), await deducted(h)], [0, 400, 0]);
   // The day is recorded: 800 are taken from the deposit, once.
   await leave(h, "2026-11-20"); assert.deepEqual(await row(h), [800, "take", "unbilled"]);
+  assert.equal(await registeredElectricityGoesTo(staff, run), "both");
   await settled(h); assert.equal(await deducted(h), 800); assert.ok(!(await press(h)).ok);
   assert.ok(!(await waits(JAN)).some(([, state]) => state === "pending_confirmation"), "nothing waits any more");
   for (const month of [DEC, JAN]) {
@@ -1001,6 +1004,18 @@ test("MGT-169 item 9: no bill for the former tenant once the next lease has star
     assert.ok(!(await sees(h.next, month)).some(([state]) => state === "ready"), month);
   }
   assert.deepEqual([await billed(h.former), await billed(h.next), await deducted(h)], [0, 400, 800], "800 and 400, as registered");
+});
+
+test("MGT-169 item 9: where 電費登記 sends the electricity of a lease that ends with the month, by what is known of the tenant", async () => {
+  const h = await home("by_reading"), goes = () => registeredElectricityGoesTo(staff, run); await unrecorded(h.former, N[1]);
+  const run = await register(h, N[0], N[1]);
+  assert.equal(await goes(), "bill", "nobody else yet: the tenant stays");
+  h.next = await lease(h, "2027-01-01", null); assert.equal(await goes(), "bill", "December is still the first one's month");
+  await query("UPDATE leases SET start_date='2026-12-31' WHERE id=$1", [h.next]);
+  assert.equal(await goes(), "unrecorded"); assert.equal((await plan(h.former, DEC))!.reason, "next_lease_unit", "the planner says the same");
+  await query("UPDATE leases SET moved_out_on=start_date WHERE id=$1", [h.next]); assert.equal(await goes(), "bill", "a lease made by mistake");
+  await query("UPDATE leases SET moved_out_on=NULL WHERE id=$1", [h.next]);
+  await query("UPDATE leases SET status='ended',moved_out_on=$2 WHERE id=$1", [h.former, N[1]]); assert.equal(await goes(), "settlement");
 });
 
 test("MGT-208-AC9 a former part on a voided bill counts as nothing charged, but 更正 stays refused", async () => {

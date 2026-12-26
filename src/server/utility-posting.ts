@@ -16,6 +16,7 @@ import { answerTaipowerPayer, assertTaipowerDaysFree, isTaipowerPayer, readTaipo
 import { brandV3ReadForOrg } from "./brand-v3";
 import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
 import { fullBillEnabledForOrg } from "./j32-full-bill-preview";
+import { NEXT_LEASE_STARTED_SQL } from "./leases-without-bill";
 import { isUuid } from "./repair-rules";
 import {
   allocateUtilityMinor,
@@ -311,17 +312,22 @@ async function partsWithoutMoveOut(client: Client, orgId: string, detail: NonNul
 }
 
 /** With complete bills on, where the electricity just registered goes: the tenant's next bill, or 退租結算 when every tenant of the
- * registration moved out in its period or before. both: only some of them did. Null: complete bills are off. */
-export async function registeredElectricityGoesTo(session: Session, runId: string): Promise<"bill" | "settlement" | "both" | null> {
+ * registration moved out in its period or before. both: only some of them did. MGT-169 item 9: unrecorded, a lease that is over gets no bill
+ * once the next one of its home has started, so its move-out day comes first; someUnrecorded: only some of them. Null: complete bills are off. */
+export async function registeredElectricityGoesTo(session: Session, runId: string): Promise<"bill" | "settlement" | "both" | "unrecorded" | "someUnrecorded" | null> {
   session = await guardEffectiveSession(session, "stmt.view");
   assertPerm(session, "stmt.view");
   if (!await fullBillEnabledForOrg(session.orgId)) return null;
-  const row = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.view", () => maybe<{ all: boolean | null; some: boolean | null }>(client,
-    `SELECT bool_and(coalesce(l.moved_out_on <= r.period_end, false)) AS all, bool_or(coalesce(l.moved_out_on <= r.period_end, false)) AS some
+  const row = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.view", () => maybe<{ all: boolean | null; some: boolean | null; none: boolean | null; any: boolean | null }>(client,
+    `SELECT bool_and(coalesce(l.moved_out_on <= r.period_end, false)) AS all, bool_or(coalesce(l.moved_out_on <= r.period_end, false)) AS some,
+            bool_and(relet.yes) AS none, bool_or(relet.yes) AS any
        FROM utility_allocation_runs r JOIN utility_allocation_lines al ON al.org_id=r.org_id AND al.run_id=r.id AND al.bearer='tenant'
        JOIN leases l ON l.org_id=al.org_id AND l.id=al.lease_id
+       CROSS JOIN LATERAL (SELECT (date_trunc('month', r.period_end) + interval '1 month')::date AS first, (date_trunc('month', r.period_end) + interval '2 months')::date AS next) m
+       CROSS JOIN LATERAL (SELECT coalesce(l.status = 'active' AND ${NEXT_LEASE_STARTED_SQL}
+         AND NOT EXISTS (SELECT 1 FROM app.b089_effective_move_out_notices($1, current_date) n WHERE n.lease_id = l.id AND n.planned_on >= l.start_date), false) AS yes) relet
       WHERE r.org_id=$1 AND r.id=$2`, [session.orgId, runId])), scope(session));
-  return row?.all ? "settlement" : row?.some ? "both" : "bill";
+  return row?.none ? "unrecorded" : row?.any ? "someUnrecorded" : row?.all ? "settlement" : row?.some ? "both" : "bill";
 }
 
 async function loadRun(client: Client, orgId: string, runId: string) {

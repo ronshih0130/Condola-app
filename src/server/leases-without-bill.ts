@@ -6,6 +6,15 @@ import { COMPANY_MONTH_SQL } from "./today-ended-bills";
 import type { MonthBills } from "../lib/b3-today";
 import type { Session } from "./types";
 
+/** MGT-169 item 9, the planners' own rule: l is over before the month m (first, next), no day is recorded, and the next lease of the same home
+ * has started. $1 org. An announced day is the caller's to ask. */
+export const NEXT_LEASE_STARTED_SQL = `l.moved_out_on IS NULL AND l.terminated_on IS NULL AND l.end_date < m.first AND EXISTS (SELECT 1 FROM leases n
+        WHERE n.org_id = $1 AND n.unit_id = l.unit_id AND n.id <> l.id
+          AND (n.target_room_id = l.target_room_id OR n.target_unit_id IS NOT NULL OR l.target_unit_id IS NOT NULL)
+          AND n.start_date > l.end_date AND n.start_date < m.next
+          AND (n.status IN ('active','ended','terminated') OR n.status = 'pending_signature' AND (n.signed_at IS NOT NULL OR n.esign_status = 'fully_signed'))
+          AND coalesce(n.moved_out_on, n.terminated_on, CASE WHEN n.status IN ('ended','terminated') THEN n.end_date END, 'infinity'::date) > n.start_date)`;
+
 /**
  * MGT-233-AC2: of the leases that owe rent this month, how many have their bill and how many have none. $1 org. The bill
  * preview's own rule for who gets one, without its planner: active, started by the month's last day, not over before its
@@ -24,12 +33,7 @@ const countSql = (first: string) => `WITH m AS (SELECT d AS first, (d + interval
   due AS MATERIALIZED (SELECT l.id, l.start_date, l.moved_out_on IS NULL AND l.terminated_on IS NULL AS staying, bill.id IS NOT NULL AS any_bill, coalesce(bill.stands, false) AS stands,
       l.rent_frequency = 'monthly' AND l.currency = 'TWD' AND l.rent_amount_minor <> 0
         AND NOT (l.esign_status = 'imported' AND (l.created_at AT TIME ZONE o.timezone)::date >= m.first) AS asks,
-      l.moved_out_on IS NULL AND l.terminated_on IS NULL AND l.end_date < m.first AND EXISTS (SELECT 1 FROM leases n
-        WHERE n.org_id = $1 AND n.unit_id = l.unit_id AND n.id <> l.id
-          AND (n.target_room_id = l.target_room_id OR n.target_unit_id IS NOT NULL OR l.target_unit_id IS NOT NULL)
-          AND n.start_date > l.end_date AND n.start_date < m.next
-          AND (n.status IN ('active','ended','terminated') OR n.status = 'pending_signature' AND (n.signed_at IS NOT NULL OR n.esign_status = 'fully_signed'))
-          AND coalesce(n.moved_out_on, n.terminated_on, CASE WHEN n.status IN ('ended','terminated') THEN n.end_date END, 'infinity'::date) > n.start_date) AS relet
+      ${NEXT_LEASE_STARTED_SQL} AS relet
     FROM m JOIN organizations o ON o.id = $1 JOIN leases l ON l.org_id = $1 AND l.status = 'active' AND l.start_date < m.next
     JOIN properties p ON p.id = l.property_id AND p.org_id = $1 AND p.archived_at IS NULL
     LEFT JOIN LATERAL (SELECT i.id, i.status IN ('open','partially_paid','paid') AS stands
