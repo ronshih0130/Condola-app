@@ -44,6 +44,8 @@ const looks = (v: Ready, locale: "zh-TW" | "en" = "zh-TW") => ({
   "3.0": html(<TenantPayState view={v} locale={locale} place="示範路 1 號" company={COMPANY} brand="租多啦" owner={owner} mode={mode} action={async () => {}} legacy={null} />),
   "4.0": html(<TenantPayV4 view={v} locale={locale} company={COMPANY} brand="租多啦" owner={owner} mode={mode} action={async () => {}} screenshots={false} />),
 });
+/** The sample is a lease that has ended: in 4.0 that page's heading is the place, above this part, so the sentence stands as text. */
+const nothingDue = { "3.0": /<h1[^>]*>目前沒有要繳的。<\/h1>/, "4.0": /<p data-testid="past-bill">目前沒有要繳的。<\/p>/ } as Record<string, RegExp>;
 const text = (markup: string) => markup.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 const line = (markup: string, kind: string) => markup.match(new RegExp(`data-testid="tenant-pay-stopped"[^>]*data-status="${kind}".*?</(?:p|li)>`, "s"))?.[0] ?? "";
 
@@ -61,7 +63,7 @@ test("TEN-59-AC2 the lines: what is no longer asked for, by month, newest first"
 test("TEN-59-AC2 nothing is due any more: the page says so, with each stopped bill struck through under its month", async () => {
   const v = await view([bill("2026-11", "written_off", 300_000), bill("2026-10", "void", 124_000), bill("2026-10", "paid", 1_850_000, 1_850_000)], ["2026-10"]);
   for (const [look, markup] of Object.entries(looks(v))) {
-    assert.match(markup, /<h1[^>]*>目前沒有要繳的。<\/h1>/, look);
+    assert.match(markup, nothingDue[look], look);
     assert.match(line(markup, "written_off"), /<s[^>]*>NT\$3,000<\/s>/, look); assert.match(text(line(markup, "written_off")), /示範物業已停止向你收取此筆款項/, look);
     assert.match(line(markup, "void"), /<s[^>]*>NT\$1,240<\/s>/, look); assert.match(text(line(markup, "void")), /已作廢/, look);
     assert.ok(markup.indexOf('data-status="written_off"') < markup.indexOf('data-status="void"'), `${look}: newest month first`);
@@ -69,6 +71,8 @@ test("TEN-59-AC2 nothing is due any more: the page says so, with each stopped bi
     assert.doesNotMatch(text(markup), /已繳清|繳款金額|回報已繳|呆帳|原因/, `${look}: not said to be paid, nothing to report, no reason`);
     assert.doesNotMatch(markup, /非數值|NaN/, look);
   }
+  // A running lease keeps the sentence as its heading in 4.0 as well.
+  assert.match(looks({ ...v, home: undefined })["4.0"], /<h1[^>]*>目前沒有要繳的。<\/h1>/);
 });
 
 test("TEN-59-AC2 another bill is still open: it is asked for as before, and the stopped one isn't counted", async () => {
@@ -95,11 +99,12 @@ test("MGT-157-AC9 a bill that the deposit settled: its own words under its month
 test("TEN-59-AC2 a bill with neither kind of stop changes nothing; one older than the listed payments still has its line", async () => {
   const paid = await view([bill("2026-10", "paid", 1_850_000, 1_850_000)], ["2026-10"]);
   assert.equal("stopped" in paid, false);
-  for (const [look, markup] of Object.entries(looks(paid))) assert.match(text(markup), /10 月.*已繳/, look);
+  for (const [look, markup] of Object.entries(looks(paid))) assert.match(text(markup), look === "3.0" ? /10 月.*已繳/ : /10 月 NT\$18,500 .*已確認/, look);
+  assert.match(text(looks({ ...paid, home: undefined })["4.0"]), /10 月.*已繳/);
   const long = await view([bill("2026-10", "void", 100), bill("2025-01", "void", 100)], ["2026-10"], { older: true });
   assert.deepEqual(long.stopped?.map(b => b.month), ["2026-10", "2025-01"]);
   const old = await view([bill("2026-10", "paid", 1_850_000, 1_850_000), bill("2025-01", "written_off", 300_000)], ["2026-10"], { older: true });
-  for (const [look, markup] of Object.entries(looks(old))) { assert.match(markup, /<h1[^>]*>目前沒有要繳的。<\/h1>/, look); assert.match(line(markup, "written_off"), /NT\$3,000/, look); assert.doesNotMatch(text(markup), /已繳清/, look); }
+  for (const [look, markup] of Object.entries(looks(old))) { assert.match(markup, nothingDue[look], look); assert.match(line(markup, "written_off"), /NT\$3,000/, look); assert.doesNotMatch(text(markup), /已繳清/, look); }
 });
 
 test("TEN-59-AC2 the English lines name the company too", async () => {

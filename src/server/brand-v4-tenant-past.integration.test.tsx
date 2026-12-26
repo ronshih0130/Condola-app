@@ -72,7 +72,7 @@ async function lease(at: Room, who: Tenant, from: string, to: string, rent: numb
   await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, id, who.contact]);
   const invoice = (await sql("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,'TWD',$5,$6,'open') RETURNING id::text",
     [ORG_ID, at.property, id, randomUUID(), due, `${due.slice(0, 7)}-01`])).rows[0].id;
-  await sql("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',$3,$3)", [ORG_ID, invoice, rent]);
+  await sql("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',$3::bigint,$3::bigint)", [ORG_ID, invoice, rent]);
   return id;
 }
 const reported = (id: string, who: Tenant, amount: number, on: string) => sql(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by)
