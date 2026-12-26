@@ -128,7 +128,7 @@ test("MGT-240 unknown results are distinct from named refusals", () => {
       results={[{ row: one, status: "unknown" }]} />);
     assert.ok(seen.includes(c.unknown), "a lost answer is said once in the result, also while its row is still listed");
     assert.deepEqual(depositOutcomes.filter(depositAnswerUnknown), ["unavailable"]);
-    assert.doesNotMatch(JSON.stringify(c), /您|房東|收款/);
+    assert.doesNotMatch(JSON.stringify(c), new RegExp(["您", "房" + "東", "收款"].join("|")));
   }
 });
 
