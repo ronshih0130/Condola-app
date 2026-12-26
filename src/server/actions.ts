@@ -904,7 +904,8 @@ function fieldAt(formData: FormData, name: string, index: number) {
   return typeof value === "string" ? value : null;
 }
 
-function utilityInput(formData: FormData) {
+/** `byRoom` (3.0): every row brings its own price. One that is missing is asked for, never replaced by another. */
+function utilityInput(formData: FormData, byRoom: boolean) {
   const spaceIds = formData.getAll("spaceId").map((value) => String(value));
   const total = optionalNum(formData.get("totalKwh"));
   const bill = optionalNum(formData.get("billTotal"));
@@ -931,7 +932,7 @@ function utilityInput(formData: FormData) {
         kwh: hasEnds ? meterUsageKwh(previousKwh ?? Number.NaN, currentKwh ?? Number.NaN) : (direct ?? Number.NaN),
         previousKwh: hasEnds ? previousKwh : null,
         currentKwh: hasEnds ? currentKwh : null,
-        ...(formData.has("roomRate") && { rateMajor: num(fieldAt(formData, "roomRate", index)) }),
+        ...(byRoom && { rateMajor: num(fieldAt(formData, "roomRate", index)) }),
       };
     }),
   };
@@ -969,7 +970,7 @@ export async function actionPrepareUtility(formData: FormData) {
   try {
     const session = await guardEffectiveSession(await getSession(), "leases.edit");
     keep = await brandV3ReadForOrg(session.orgId);
-    const result = keep ? await reviewElectricity(session, utilityInput(formData), text(formData.get("again"))) : { ...await prepareUtilityRun(session, utilityInput(formData)), review: null };
+    const result = keep ? await reviewElectricity(session, utilityInput(formData, true), text(formData.get("again"))) : { ...await prepareUtilityRun(session, utilityInput(formData, false)), review: null };
     redirect(`/m/rent/utilities?run=${result.runId}&unit=${encodeURIComponent(unitId)}&month=${encodeURIComponent(month)}${result.review ? `&review=${result.review}` : ""}`);
   } catch (error) {
     bounce(utilityBack(formData, keep), error);

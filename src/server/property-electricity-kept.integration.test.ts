@@ -50,6 +50,8 @@ async function register(unit: string, month: string, confirm = true) {
   const { runId: run } = await prepareUtilityRun(admin, { unitId: unit, periodStart: start, periodEnd: end, rateMajor: Number(board.find(space => space.rate)?.rate), totalKwh: null, billTotalMajor: null, overrideReason: "",
     readings: board.map(space => ({ spaceId: space.space_id, kwh: 100, previousKwh: from, currentKwh: from + 100 })) });
   if (confirm) await confirmUtilityRun(admin, run);
+  // Every registration before MGT-241 left its price on the meter, and those meters keep it.
+  await h.db.query("UPDATE meters SET rate_source='fixed_rate', rate_minor_per_unit=$2 WHERE unit_id=$1 AND rate_minor_per_unit IS NULL", [unit, Number(board.find(space => space.rate)?.rate) * 100]);
   return (await h.db.query("SELECT r.label, l.amount_minor::int / 100 AS amount FROM utility_allocation_lines l JOIN rooms r ON r.id=l.room_id WHERE l.run_id=$1 AND l.bearer='tenant' ORDER BY r.label", [run])).rows.map(row => `${row.label} ${row.amount}`);
 }
 
@@ -163,7 +165,11 @@ test("MGT-241-AC8: rooms with different prices: the field opens empty; left so, 
   await later({ split: "even" });
   assert.deepEqual((await spaces(p)).map(row => [row.at, row.method, row.rate]), before.map(row => [row.at, "even", row.rate]), "PRICES_CHANGED_WITH_THE_SPLIT");
   assert.deepEqual((await meters(p)).map(row => [row.split, row.source, row.rate]), [["even", meter.source, meter.rate]]);
-  await (await opened(p))({ split: "sub" });
+  // An even split writes its own price to the meter. It isn't the rooms', so the page doesn't offer it for them.
+  await h.db.query("UPDATE meters SET rate_source='fixed_rate', rate_minor_per_unit=500 WHERE property_id=$1", [p.id]);
+  const even = await opened(p);
+  assert.deepEqual([even.split, even.rate, even.mixed], ["even", "", true], "PRICES_HIDDEN_BY_THE_SPLIT");
+  await even({ split: "sub" });
   assert.deepEqual((await spaces(p)).map(row => [row.at, row.method, row.rate]), before.map(row => [row.at, "submeter", row.rate]));
   await (await opened(p))({ rate: "7" });
   assert.deepEqual([...new Set((await spaces(p)).map(row => row.rate))], [7], "one price for all, because it was typed");
@@ -171,4 +177,8 @@ test("MGT-241-AC8: rooms with different prices: the field opens empty; left so, 
   assert.deepEqual([same.rate, same.mixed], ["7", false]);
   await same({ split: "even" });
   assert.deepEqual([...new Set((await spaces(p)).map(row => `${row.method} ${row.rate}`))], ["even 7"]);
+  // Before anybody chose a 分攤方式, as after an import: the price counts for all, and each keeps how it is charged.
+  const fresh = await imported(), methods = (await spaces(fresh)).map(row => [row.at, row.method]);
+  await (await opened(fresh))({ rate: "7" });
+  assert.deepEqual((await spaces(fresh)).map(row => [row.at, row.method, row.rate]), methods.map(row => [...row, 7]), "PRICE_FOR_ALL_LOST");
 });

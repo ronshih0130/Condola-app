@@ -12,11 +12,13 @@ import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import { monthBounds } from "./money";
 import { addMonth } from "./owner-fee-rules";
 import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures";
+import { propertyEditor } from "./queries";
 import { calculateStatement } from "./statement-calculation";
 import { taipowerView } from "./taipower-bill";
 import type { Session } from "./types";
 import { confirmElectricityReview, reviewElectricity } from "./utility-correction";
 import { readingView } from "./utility-last-reading";
+import { utilityReconciliation } from "./utility-reconciliation";
 import { currentUtilityPeriod, listUtilityBoard, utilityRunDetail, type UtilityRunInput } from "./utility-posting";
 
 const FILE = "20261231235920_rate_per_room.sql";
@@ -138,6 +140,12 @@ test("公共用電: the price of the 戶別, or the rooms' when they have the sa
   const page = await shown(run);
   assert.deepEqual([page.lines, page.public, page.gap], [["A tenant 100×5=500", "B tenant 100×6=600"], [20, null], 0]);
   assert.deepEqual((await many("SELECT count(*)::int AS n FROM expenses WHERE property_id=$1 AND status<>'void'", [x.property]))[0], { n: 0 });
+  // The highest price makes the row that the database's limit needs. No page shows it as a bill, and 月結 misses nothing.
+  const [{ name, made }] = await many<{ name: string; made: number }>("SELECT p.name, b.total_amount_minor::int/100 AS made FROM utility_bills b JOIN meters m ON m.id=b.meter_id JOIN properties p ON p.id=m.property_id WHERE p.id=$1", [x.property]);
+  assert.equal(made, 1200);
+  assert.deepEqual([(await propertyEditor(admin, x.property))!.bill_minor, (await propertyEditor(admin, x.property))!.usage], [null, null], "MADE_UP_BILL_SHOWN");
+  const checked = (await utilityReconciliation(admin, M1))!.find(row => row.property === name)!.reconciliation!;
+  assert.deepEqual([checked.bill, checked.tenant, checked.difference], [110000, 110000, 0], "MADE_UP_BILL_COMPARED");
 });
 
 test("a correction changes only the room whose price is changed, and never needs a price for all", async () => {
@@ -157,6 +165,10 @@ test("a room already on a bill: another room can be corrected; its own price can
   assert.deepEqual((await shown(run)).lines, ["A tenant 100×5.5=550", "B tenant 100×6=600"]);
   await register(x, M1, { rates: [5, 6.001] }, "correct");
   assert.deepEqual((await shown(run)).lines, ["A tenant 100×5=500", "B tenant 100×6=600"], "600.1 is NT$600: what was charged stays as it was charged");
+  // 120 × 5 is NT$600 too, but the next month would start from 120 and 20 kWh would never be charged.
+  await assert.rejects(review(x, M1, { rates: [5, 5], kwh: [100, 120] }, "correct"), flow("errors.utilityBilled"));
+  assert.deepEqual((await input(x, M2)).readings.map(row => row.rateMajor), [5, 6]);
+  assert.equal((await readingView(admin, { unitId: x.unit, spaceIds: x.rooms, month: M2 }))!.last[x.rooms[1]].kwh, 100);
 });
 
 test("a room without a price, or with 0, is asked for one: nothing is registered, and the price typed for it stays in this registration", async () => {
@@ -220,7 +232,7 @@ test("a bill far below: nobody is asked for a reason, nothing stops, and the tex
 
 /** As a registration was stored before MGT-241: one price on the run, in every line's explanation, and none of the new notes. */
 async function older(runId: string) {
-  await h.db.query("UPDATE utility_allocation_runs SET inputs=(inputs - 'rates' - 'totalTyped') || jsonb_build_object('readings',(SELECT jsonb_agg(row - 'rate') FROM jsonb_array_elements(inputs->'readings') row)) WHERE id=$1", [runId]);
+  await h.db.query("UPDATE utility_allocation_runs SET inputs=(inputs - 'rates' - 'totalTyped' - 'billTyped') || jsonb_build_object('readings',(SELECT jsonb_agg(row - 'rate') FROM jsonb_array_elements(inputs->'readings') row)) WHERE id=$1", [runId]);
 }
 
 test("a registration from before: its amounts, its price in every row and its text stay; a correction starts from it", async () => {
@@ -228,6 +240,10 @@ test("a registration from before: its amounts, its price in every row and its te
   await h.db.query("UPDATE utility_allocation_runs SET cap_override_reason='帳單低於每度電價，差額記入屋主', cap_overridden_by=$2 WHERE id=$1", [run, admin.userId]);
   await older(run);
   await setRate(x.rooms[1], 6);
+  // NT$1,050 for 220 kWh was below the price, for the rooms' 200 kWh it isn't. Nothing changed, so its reason stays.
+  await register(x, M1, { rates: [5, 5], bill: 1050 }, "correct");
+  assert.equal((await raw(run)).reason, "帳單低於每度電價，差額記入屋主", "OLD_REASON_LOST");
+  await older(run);
   const before = [await shown(run), await raw(run)];
   assert.deepEqual((await utilityRunDetail(admin, run))!.correctionSpaces.map(space => Number(space.rate)), [5, 5]);
   await register(x, M1, { rates: [5, 5], bill: 900 }, "correct");
@@ -241,7 +257,7 @@ test("a registration from before: its amounts, its price in every row and its te
 test("the owner's report: Taipower's bill once, and the electricity the tenants paid, each at the room's price; without a bill no cost", async () => {
   const report = async (x: Home, month: string) => {
     const c = await tx(admin.userId, client => calculateStatement(client, ORG_ID, x.owner, month), { orgId: ORG_ID, environment: "live" });
-    return [Number(c.companyUtility) / 100, Number(c.expenseTotal) / 100];
+    return [Number(c.companyUtility) / 100, Number(c.grossExpenses) / 100];
   };
   for (const [cost, typed] of [[1300, {}], [0, { bill: null }]] as const) {
     const x = await home();

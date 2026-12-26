@@ -159,9 +159,12 @@ const withReadersAsk = once("readers ask for their right", [
 
 // Spec-Change: MGT-241-AC8 — 編輯物件 also reads the different prices per kWh of the property's homes and rooms. Only propertyEditor() changes.
 const withRoomRates = once("prices of the rooms", [
-  ["      rate_minor: string | null;\n      bill_minor: string | null;\n", "      rate_minor: string | null;\n      rates: number[] | null;\n      bill_minor: string | null;\n"],
+  ["      rate_minor: string | null;\n      bill_minor: string | null;\n", "      rate_minor: string | null;\n      rates: number[] | null;\n      kept: number[] | null;\n      bill_minor: string | null;\n"],
+  // The import, and a bill that a registration made up itself is not shown as 台電帳單金額.
+  ["import { requireOrgScope } from \"./org-guard\";\n", "import { REAL_BILL_SQL } from \"./property-electricity\";\nimport { requireOrgScope } from \"./org-guard\";\n"],
+  ["             FROM utility_bills\n            WHERE meter_id = m.id\n", "             FROM utility_bills b\n            WHERE meter_id = m.id AND ${REAL_BILL_SQL}\n"],
   ["              m.rate_minor_per_unit::text AS rate_minor,\n",
-   "              m.rate_minor_per_unit::text AS rate_minor,\n              (SELECT jsonb_agg(DISTINCT coalesce(r.rate_per_kwh, u.rate_per_kwh, 0)::float8) FROM units u\n                 LEFT JOIN rooms r ON r.unit_id = u.id AND r.archived_at IS NULL AND u.rental_mode = 'by_room'\n                WHERE u.property_id = p.id AND u.org_id = p.org_id AND u.archived_at IS NULL AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL)\n                  AND coalesce(r.electricity_method, u.electricity_method) IN ('submeter', 'by_reading')) AS rates,\n"],
+   "              m.rate_minor_per_unit::text AS rate_minor,\n              (SELECT jsonb_agg(DISTINCT coalesce(r.rate_per_kwh, u.rate_per_kwh, 0)::float8) FROM units u\n                 LEFT JOIN rooms r ON r.unit_id = u.id AND r.archived_at IS NULL AND u.rental_mode = 'by_room'\n                WHERE u.property_id = p.id AND u.org_id = p.org_id AND u.archived_at IS NULL AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL)\n                  AND coalesce(r.electricity_method, u.electricity_method) IN ('submeter', 'by_reading')) AS rates,\n              (SELECT jsonb_agg(DISTINCT r.rate_per_kwh::float8) FROM rooms r JOIN units u ON u.id = r.unit_id\n                WHERE u.property_id = p.id AND u.org_id = p.org_id AND u.archived_at IS NULL AND u.rental_mode = 'by_room' AND r.archived_at IS NULL AND r.rate_per_kwh > 0) AS kept,\n"],
 ]);
 
 export const withQueriesEdits = (baseline: string) => [

@@ -905,6 +905,8 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     // A lower bill is the owner credit 「電費（帳單差額）」, so record that reason and continue.
     // MGT-241-AC6: in 3.0 nobody is asked. Every bill whose average is below the highest price gets the app's own words, also without a total.
     const belowPrice = byRoom ? enteredBill != null && storedUsageMilli > 0 && chargedRateExceedsBill(storedUsageMilli, rateMajor, enteredBill || (zeroMonth ? billMinorCeil(storedUsageMilli, rateMajor) : 0))
+        // A reason from before this rule stays with the figures that it was recorded for.
+        || (prior !== null && !!existing?.reason && pureGap < 0)
       : pureGap < 0 || averageBelow;
     const capReason = belowPrice ? input.overrideReason.trim() || (prior && existing?.reason) || (v3 ? "系統自動記錄：帳單低於每度電價" : "帳單低於每度電價，差額記入屋主") : "";
 
@@ -934,6 +936,8 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     // S2b: unbilled complete-bill registrations of a corrected run are withdrawn so its lines can change; the next
     // 確認登記電費 registers the corrected amounts. Before the months are read below: it takes the unit's settlement lock.
     if (prior) await syncElectricityRegistrations(client, session, prior.id, "release");
+    const registered = prior && v3 ? await tenantParts(client, session.orgId, prior.id) : null;
+    if (prior && byRoom && registered) await keepCharged(client, session, prior.id, registered, shares, priorRate as string);
     const inputs = {
       version: "whole-ntd-v2",
       rate: rateMajor,
@@ -954,7 +958,8 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
         ...(byRoom ? { rate: share.rateMajor } : {}),
       })),
       // MGT-241: `rates` says that every line has a price of its own. `totalTyped`: 總表度數 was filled in, whatever came of it.
-      ...(publicUse ? { rates: { public: publicUse, used: publicRate }, totalTyped: input.totalKwh != null } : {}),
+      // `billTyped` false: the bill row is made up from the highest price, for the database's limit only. No page shows it as a bill.
+      ...(publicUse ? { rates: { public: publicUse, used: publicRate }, totalTyped: input.totalKwh != null, billTyped: enteredBill != null } : {}),
       ...(byDays ? { evenByDays: true } : {}),
       ...(sharedRecord ? { sharedMeter: sharedRecord } : {}),
       ...(taipowerPayer ? { taipower: { payer: taipowerPayer, billMinor: enteredBill } satisfies TaipowerRecord } : {}),
@@ -1024,9 +1029,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       );
     }
 
-    const registered = prior && v3 ? await tenantParts(client, session.orgId, runId) : null;
-    const fixed = byRoom && registered ? [...registered.flatMap((part) => (part.billed ? [part.id] : [])), ...await deductedParts(client, session, runId)] : [];
-    await writeShares(client, session.orgId, runId, shares, totalMinor, { ids: fixed, rate: priorRate || null });
+    await writeShares(client, session.orgId, runId, shares, totalMinor);
     if (registered) await client.query("SAVEPOINT correction_check");
     // S2b (Q13): a correction may not change 電費 a complete bill already billed; refuse it here, not at 確認登記電費.
     try {
@@ -1050,6 +1053,24 @@ const tenantParts = (client: Client, orgId: string, runId: string) => asService(
     CASE WHEN al.bearer = 'tenant' THEN concat_ws(':', al.lease_id, al.amount_minor) ELSE '' END AS share,
     al.posted_ledger_transaction_id IS NOT NULL OR EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = al.org_id AND il.allocation_line_id = al.id) AS billed
   FROM utility_allocation_lines al WHERE al.org_id = $1 AND al.run_id = $2`, [orgId, runId]));
+
+/** MGT-241-AC7: a part on a bill or taken from a deposit keeps the price and the kWh that were charged when it comes to the same amount.
+ *  Another price and other kWh together are another reading, which the next month would start from: refused like another amount. */
+async function keepCharged(client: Client, session: Session, runId: string, registered: TenantPart[], shares: Share[], runRate: string) {
+  const deducted = await deductedParts(client, session, runId), billed = registered.flatMap((part) => (part.billed ? [part.id] : []));
+  const charged = await many<{ id: string; lease: string | null; room: string | null; amount: string; kwh: string; rate: string }>(client,
+    `SELECT id::text, lease_id::text AS lease, room_id::text AS room, amount_minor::text AS amount, allocated_usage::text AS kwh, coalesce(explanation->>'rate_minor_per_unit', $3) AS rate
+       FROM utility_allocation_lines WHERE run_id = $1 AND id = ANY($2::uuid[]) AND bearer = 'tenant'`, [runId, [...billed, ...deducted], runRate]);
+  const other: string[] = [];
+  for (const part of charged) {
+    const share = shares.find((row) => row.leaseId === part.lease && row.roomId === part.room && row.bearer === "tenant" && row.amountMinor === Number(part.amount));
+    if (!share) continue;
+    const kwhMilli = usageMilliFromText(part.kwh), rateMajor = rateMajorFromStored(part.rate);
+    if (share.kwhMilli !== kwhMilli && share.rateMajor !== rateMajor) other.push(part.id);
+    else Object.assign(share, { kwhMilli, rateMajor });
+  }
+  if (other.length) throw new FlowError("errors.utilityBilled", other.some((id) => billed.includes(id)) ? undefined : { held: other.join(",") });
+}
 
 /** 3.0: a correction refused only because it changes parts that were taken from a deposit names them in `held`: staff can put that right themselves.
  *  A part on a bill that would change too can't be, so then the refusal stays as it is. Needs the savepoint from before the check. */
@@ -1751,9 +1772,6 @@ async function writeShares(
   runId: string,
   shares: Share[],
   totalMinor: number,
-  /** MGT-241-AC7: parts on a bill or taken from a deposit. With the same amount they keep the kWh and the price that were charged:
-   *  their own, or `rate`, the one of a registration that is older than the price per line. */
-  fixed: { ids: string[]; rate: string | null },
 ) {
   const byKey = new Map<string, Record<string, unknown>>();
   for (const share of shares) {
@@ -1789,18 +1807,16 @@ async function writeShares(
          lease_id uuid, room_id uuid, days integer, sub_meter_usage numeric,
          share_ratio numeric, allocated_usage numeric, amount_minor bigint, bearer text, explanation jsonb
        )`;
-  const same = "l.id = ANY($3::uuid[]) AND l.amount_minor = s.amount_minor AND l.bearer = s.bearer::utility_payer";
   await client.query(
     `UPDATE utility_allocation_lines AS l
         SET days_occupied = s.days, sub_meter_usage = s.sub_meter_usage, share_ratio = s.share_ratio,
-            allocated_usage = CASE WHEN ${same} THEN l.allocated_usage ELSE s.allocated_usage END, amount_minor = s.amount_minor, bearer = s.bearer::utility_payer,
-            explanation = CASE WHEN ${same} THEN s.explanation || jsonb_build_object('kwh', l.allocated_usage,
-              'rate_minor_per_unit', coalesce((l.explanation->>'rate_minor_per_unit')::numeric, $4::numeric)) ELSE s.explanation END
+            allocated_usage = s.allocated_usage, amount_minor = s.amount_minor, bearer = s.bearer::utility_payer,
+            explanation = s.explanation
        FROM ${shareRows}
       WHERE l.run_id = $1::uuid
         AND l.lease_id IS NOT DISTINCT FROM s.lease_id
         AND l.room_id IS NOT DISTINCT FROM s.room_id`,
-    [runId, payload, fixed.ids, fixed.rate],
+    [runId, payload],
   );
   await client.query(
     `INSERT INTO utility_allocation_lines (

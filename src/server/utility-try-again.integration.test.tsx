@@ -67,7 +67,8 @@ async function home(method = "by_reading") {
 type Fields = [name: string, value: string][];
 const router = { push() {}, replace() {}, refresh() {}, prefetch() {}, back() {}, forward() {} } as never;
 const open = (href: string) => inRequest(async () => {
-  const page = await UtilityPostingPage({ searchParams: Promise.resolve(Object.fromEntries(new URL(href, "http://127.0.0.1").searchParams)) });
+  const { searchParams: at } = new URL(href, "http://127.0.0.1"); // a name that stands there several times is a list, as in the app
+  const page = await UtilityPostingPage({ searchParams: Promise.resolve(Object.fromEntries([...new Set(at.keys())].map(key => [key, at.getAll(key).length > 1 ? at.getAll(key) : at.get(key)!]))) });
   const errors: unknown[] = [];
   const { prelude } = await prerenderToNodeStream(<AppRouterContext.Provider value={router}>{page}</AppRouterContext.Provider>, { onError: error => { errors.push(error); } });
   let html = "";
@@ -132,9 +133,9 @@ test("a bill that is really emptied is none: the tenant's part stays, nothing is
 test("a total equal to the rooms' sum, and 平均分攤 with and without a total", async () => {
   const equal = await home(), first = await tryIt(await open(equal.start), { ...READ, billTotal: "6000", totalKwh: "1000" });
   assert.deepEqual(has(await open(first)), { billTotal: "6000", totalKwh: "1000" }, "the bill is compared with it");
-  // Nothing in the run tells this total from a blank one. The next 試算 gives the same.
+  // MGT-241: the run says that this total was typed, so it comes back too. The next 試算 gives the same.
   const none = await home(), blank = await tryIt(await open(none.start), { ...READ, billTotal: "", totalKwh: "1000" }), before = await stored(blank), page = await open(blank);
-  assert.deepEqual(has(page), { billTotal: "", totalKwh: "" });
+  assert.deepEqual(has(page), { billTotal: "", totalKwh: "1000" });
   assert.deepEqual(await stored(await tryIt(page)), before);
   for (const totalKwh of ["", "1000"]) {
     const even = await home("even"), href = await tryIt(await open(even.start), { taipowerPayer: "company", billTotal: "6000", totalKwh });
@@ -328,6 +329,8 @@ test("MGT-241: every room opens with its own price and is worked out with it: ne
     assert.deepEqual(fields(refused).filter(([name]) => name === "currKwh").map(([, value]) => value), ["200", "300"]);
     const tried = await tryIt(refused, { taipowerPayer: "company", roomRate: ["5.5", "7.25"] });
     assert.deepEqual(await amounts(tried), ["A 550", "B 725"]);
+    // A request without the rooms' prices, as a page from before sends it: asked for, never counted at its one price.
+    assert.match(await send(form.replaceAll('name="roomRate"', 'name="rate"'), TWO), /error=/, "ONE_PRICE_FOR_ALL_ROOMS");
     assert.deepEqual((await query("SELECT rate_per_kwh::float8 AS rate FROM rooms WHERE unit_id=$1 ORDER BY label", [h.unit])).rows.map(row => row.rate), [5, none === "0" ? 0 : null], "房間資料 stays");
   }
 });
