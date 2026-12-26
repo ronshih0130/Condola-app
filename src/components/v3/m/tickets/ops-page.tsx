@@ -57,8 +57,11 @@ export async function RepairsV3Page({ session, params }: { session: Session; par
   } else if (data.state === "ready" && params.panel === "dispatched" && ticket && canManageRepairs(session)) {
     const dispatch = await loadVendorDispatch(session, ticket, await origin()).catch(() => null);
     const job = dispatch?.job;
+    // With vendor_link on, the vendor's page stays empty until staff press 「確認並分享」 on the repair's own page.
+    const review = job?.link && job.linkOpen && !job.unreachable && job.sharing && !job.sharing.approved
+      ? v4 ? `/m/tickets/${ticket}?sheet=sharing` : `/m/tickets/${ticket}#vendor-shared-description` : null;
     panel = <Dispatched locale={locale} closeHref={closeHref}
-      dispatched={job?.unreachable ? { vendor: job.vendorName, link: null } : job && job.linkOpen && job.link ? { vendor: job.vendorName, link: job.link, ...(job.lineMessage ? { lineMessage: job.lineMessage } : {}) } : null}
+      dispatched={job && review ? { vendor: job.vendorName, review } : job?.unreachable ? { vendor: job.vendorName, link: null } : job && job.linkOpen && job.link ? { vendor: job.vendorName, link: job.link, ...(job.lineMessage ? { lineMessage: job.lineMessage } : {}) } : null}
       noteRetry={params.note === "failed" ? { ticketId: ticket, filter: params.filter && ["cancelled", "dispatch", "progress"].includes(params.filter) ? params.filter : "", action: actionOpsDispatchNote } : null} />;
   }
   if (v4) return <StaffRepairsV4 data={data} turns={await turns} locale={locale} params={params} panel={panel} />;

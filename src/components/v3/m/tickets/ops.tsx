@@ -8,7 +8,7 @@ import { LinkedRows } from "@/components/row-links";
 import { makeT, type Locale } from "../../../../i18n";
 import { ticketRelayCopy } from "../../../../i18n/lanes/brand-v3-ticket-relay";
 import { repairsOpsCopy } from "../../../../i18n/lanes/brand-v3-repairs-ops";
-import { vendorUnreachable } from "../../../../i18n/lanes/vendor-link";
+import { vendorLinkCopy, vendorUnreachable } from "../../../../i18n/lanes/vendor-link";
 import type { RepairListResult, RepairPanel, RepairRow } from "../../../../server/b057-repairs";
 import type { ProgressTarget } from "../../../../server/b057-repair-rules";
 import { displaySampleName } from "../../../../server/sandbox-data";
@@ -25,7 +25,9 @@ export type RepairsParams = { filter?: string; panel?: string; ticket?: string; 
 export const NEW_REPAIR_HREF = "/m/tickets?new=1#new-ticket";
 export type VendorChoice = { id: string; name: string };
 /** link: null while the vendor can't open it (vendor_link is not in effect). */
-export type DispatchedLink = { vendor: string; link: string | null; lineMessage?: VendorLineMessage } | null;
+export type DispatchedLink = { vendor: string; link: string | null; lineMessage?: VendorLineMessage; review?: undefined }
+  /** The vendor sees nothing of the job until staff have confirmed what is shared: no link yet, only the step that opens it. */
+  | { vendor: string; link?: undefined; review: string } | null;
 
 const fill = (text: string, vars: Record<string, string | number>) =>
   Object.entries(vars).reduce((out, [key, value]) => out.replaceAll(`{${key}}`, String(value)), text);
@@ -184,7 +186,9 @@ export function DispatchedDrawer({ locale, closeHref, dispatched, noteRetry = nu
   return <OpsDrawer titleId="ops-drawer-title" closeHref={closeHref} testId="ops-dispatched">
     <DrawerHead id="ops-drawer-title" title={dispatched ? fill(c.dispatchedTitle, { 廠商: displaySampleName(dispatched.vendor) }) : c.dispatchTitle}
       closeHref={closeHref} label={c.close} />
-    {dispatched?.link === null ? <p data-testid="ops-vendor-unreachable">{vendorUnreachable(locale, displaySampleName(dispatched.vendor))}</p> : dispatched ? <>
+    {dispatched?.review !== undefined ? <><p role="status" data-testid="ops-vendor-unshared">{ticketRelayCopy(locale).why.blocked_unshared}</p>
+      <div className="v3-ops-drawer-foot"><Link className="btn pri" href={dispatched.review} data-testid="ops-review-sharing">{vendorLinkCopy(locale).review}</Link></div></>
+      : dispatched?.link === null ? <p data-testid="ops-vendor-unreachable">{vendorUnreachable(locale, displaySampleName(dispatched.vendor))}</p> : dispatched ? <>
       {dispatched.lineMessage ? <VendorLineMessageLines locale={locale} message={dispatched.lineMessage} vendor={displaySampleName(dispatched.vendor)} /> : <p>{c.linkHint}</p>}
       <DispatchLink quiet={dispatched.lineMessage === "sent" || dispatched.lineMessage === "sentFirst"} link={dispatched.link} shareLabel={c.shareLink} copyLabel={c.copyLink} copied={c.copied} failed={c.copyFailed} />
     </> : <div className="v3-ops-empty" role="alert"><p>{c.failed}</p></div>}
