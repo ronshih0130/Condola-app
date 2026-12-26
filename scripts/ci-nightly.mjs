@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
-import { failureLine, safePath } from './ci-select-compare.mjs';
+import { ansi, failureLine, safePath } from './ci-select-compare.mjs';
 
 export const perf = [
   'j32-full-bill-a1', 'j32-full-bill-a1-performance', 'mgt175-lists', 'b120-med2-discovery',
@@ -25,13 +25,48 @@ export function commands(suite) {
   ];
 }
 
+// The issue is public: it gets the file, the line and one of these kinds, never a test's name or an error's text.
+export const kinds = ['assertion', 'timeout', 'stopped before the first test', 'other'];
+
+// Reads the output of `node --test` (TAP) and of Playwright. The line is that of the failed check, else the test's own.
+export function reader(found) {
+  let test, placed;
+  return raw => {
+    const text = raw.replace(ansi, '');
+    const browser = /^\s*\d+\) \[[^\]]*\] › (\S+?):(\d+):\d+ › /.exec(text);
+    const footer = /^# test-file (\S+) exit=(?!0\b)/.exec(text);
+    const start = (file, line, kind = 'other') => { test = { file, line: Number(line), kind }; placed = false; found.push(test); };
+    if (browser) start(browser[1], browser[2]);
+    else if (footer) {
+      if (!found.some(f => f.file === footer[1])) start(footer[1], 0, kinds[2]);
+      test = undefined;
+    } else if (/^\s*(?:not )?ok \d+ - /.test(text)) test = undefined;
+    else if (/^\s*location: '/.test(text)) start(failureLine(text), /:(\d+):\d+'/.exec(text)?.[1]);
+    // The subtest has its own entry.
+    else if (test && /^\s*failureType: 'subtestsFailed'/.test(text)) { found.splice(found.indexOf(test), 1); test = undefined; }
+    // Not the lines of code that Playwright shows around the place.
+    else if (test && !/^\s*>?\s*\d+ \|/.test(text)) {
+      if (test.kind === 'other' && /\bexpect\(|ERR_ASSERTION|AssertionError/.test(text)) test.kind = 'assertion';
+      else if (test.kind === 'other' && /testTimeoutFailure|Test timeout|TimeoutError|timed out/i.test(text)) test.kind = 'timeout';
+      const at = !placed && text.split(test.file + ':')[1]?.match(/^\d+/);
+      if (at) { test.line = Number(at[0]); placed = true; }
+    }
+  };
+}
+
 const quiet = { stdio: 'ignore' };
-function prepareDatabase(env) {
+export const ownDatabases = [
+  ['bank-matching', 'condola_b009_nightly', 55432, 'B009_OWNED_DATABASE'],
+  ['payment-center-events', 'condola_b010_center_nightly', 55432, 'B010_OWNED_DATABASE'],
+  ['b015-archive-guard', 'condola_b015_archive_browser_0000000nightly', 55435, 'B015_OWNED_DATABASE'],
+  ['b015-archive-workflow', 'condola_b015_workflow_browser_0000000nightly', 55435, 'B015_WORKFLOW_OWNED_DATABASE', { TENANT_SIGNED_PDF_ENABLED: 'true' }],
+];
+function prepareDatabase(env, suite) {
   // Hosted, single-use runner. Bind only loopback and keep fixture material
   // inside child environments. Match Linux's auto-analyze-only settings.
   const password = randomBytes(32).toString('hex');
   execFileSync('docker', ['run', '-d', '--rm', '--name', 'nightly-pg',
-    '-p', '127.0.0.1:55432:5432', '-e', 'POSTGRES_USER=condola', '-e', 'POSTGRES_PASSWORD',
+    '-p', '127.0.0.1:55432:5432', '-p', '127.0.0.1:55435:5432', '-e', 'POSTGRES_USER=condola', '-e', 'POSTGRES_PASSWORD',
     'postgres:17', '-c', 'autovacuum_vacuum_threshold=2147483647',
     '-c', 'autovacuum_vacuum_scale_factor=100', '-c', 'autovacuum_vacuum_insert_threshold=-1'],
   { ...quiet, env: { ...env, POSTGRES_PASSWORD: password } });
@@ -44,6 +79,14 @@ function prepareDatabase(env) {
   }
   env.DATABASE_URL = `postgres://condola:${password}@127.0.0.1:55432/condola`;
   execFileSync('npm', ['run', 'db:reset'], { ...quiet, env });
+  if (suite !== 'e2e') return;
+  // Five journeys refuse the database that all others share. Four get a copy of the seeded one under the name they ask for.
+  const owned = { 'e2e/b002-retention-http.spec.ts': { CRON_SECRET: randomBytes(32).toString('hex') } };
+  for (const [file, name, port, variable, more] of ownDatabases) {
+    execFileSync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '-d', 'postgres', '-c', `CREATE DATABASE ${name} TEMPLATE condola`], client);
+    owned[`e2e/${file}.spec.ts`] = { DATABASE_URL: `postgres://condola:${password}@127.0.0.1:${port}/${name}`, [variable]: name, ...more };
+  }
+  env.E2E_OWNED = JSON.stringify(owned);
 }
 
 async function run(suite) {
@@ -52,15 +95,17 @@ async function run(suite) {
   for (const name of ['ID_DOC_ENCRYPTION_KEY', 'ID_DOC_HMAC_KEY', 'ID_DOC_SIGNING_SECRET']) {
     env[name] = randomBytes(32).toString('hex');
   }
-  const failures = new Set();
-  const save = () => writeFileSync(`nightly-${suite}.json`, JSON.stringify([...failures]));
+  const failures = new Set(), found = [];
+  const save = () => writeFileSync(`nightly-${suite}.json`, JSON.stringify([...failures, ...found]));
   save();
-  if (suite !== 'unit') prepareDatabase(env);
+  if (suite !== 'unit') prepareDatabase(env, suite);
   for (const [cmd, ...args] of commands(suite)) {
     const child = spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const read = reader(found);
     for (const input of [child.stdout, child.stderr]) {
       createInterface({ input }).on('line', line => {
         const file = failureLine(line);
+        read(line);
         if (file) {
           failures.add(file);
           save();
@@ -71,6 +116,7 @@ async function run(suite) {
       child.once('error', reject);
       child.once('close', resolve);
     });
+    save();
     if (status !== 0) {
       process.exitCode = 1;
       if (args.includes('test:worker')) failures.add('src/server/id-worker.integration.test.ts');
@@ -90,7 +136,8 @@ export function issue(jobs, files, date, issues) {
     && ['failure', 'timed_out', 'cancelled'].includes(job.conclusion)).map(job => job.name);
   const paths = [...new Set(files.filter(safePath))].sort();
   const body = [...failed.map(job => '- ' + job), '', 'Failing files (' + paths.length + ')',
-    ...paths.map(file => '- `' + file + '`')].join('\n');
+    ...paths.map(file => ['- `' + file + '`', files.filter(f => f?.file === file && kinds.includes(f.kind)).slice(0, 5)
+      .map(f => (Number(f.line) ? 'line ' + Number(f.line) + ', ' : '') + f.kind).join('; ')].filter(Boolean).join(': '))].join('\n');
   return existing ? { path: 'issues/' + existing.number + '/comments', data: { body } }
     : { path: 'issues', data: { title, body } };
 }

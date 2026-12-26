@@ -12,6 +12,9 @@ test('retain failure locations only, including file crashes, timeouts and browse
     `✖ ${unit}:14:1`]) assert.equal(failureLine(line), unit);
   assert.equal(failureLine('  1) [chromium] › e2e/a.spec.ts:1:2 › anything'), 'e2e/a.spec.ts');
   assert.equal(failureLine(`# test-file ${unit} exit=0 seconds=2`), undefined);
+  // The `line` reporter: a test that starts, and one that failed.
+  for (const start of ['[1/8] [chromium] › e2e/a.spec.ts:1:2 › anything', '[chromium] › e2e/a.spec.ts:1:2 › anything']) assert.equal(failureLine(start), undefined);
+  assert.equal(failureLine('# test-file e2e/a.spec.ts exit=1'), 'e2e/a.spec.ts');
   assert.equal(failureLine(`ok 1 - ${rls}`), undefined);
   for (const file of ['src/../a.test.ts', 'src/a.test.ts\n# x', '`x`', {}, null]) assert.equal(safePath(file), false);
 });
