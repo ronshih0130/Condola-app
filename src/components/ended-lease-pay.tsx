@@ -15,6 +15,8 @@ import { moneyLabel } from "@/server/format";
 import { tenantPaymentHistory } from "@/server/tenant-payment-history";
 import { endedLeaseHome } from "@/lib/tenant-pay-home";
 import type { Session } from "@/server/types";
+import { errorText } from "@/i18n/errors";
+import { OwnReportsV4 } from "@/components/v4/tenant-past";
 
 /**
  * TEN-59-AC1 on /t/history/[leaseId], while a bill of the ended lease is open: the approved label, then what 繳款 shows
@@ -53,14 +55,16 @@ export function EndedLeasePay({ session, leaseId, due, bill }: {
  * TEN-64: somebody who lived there without signing sees the reports of their own, and takes one back that still waits
  * (the gate of 修改／撤回 on 繳款). Nothing here reads or names the lease's bill.
  */
-export async function EndedLeaseOwnReports({ session, leaseId, data, cursor, selectedReport, withdraw, errorKey }: {
+export async function EndedLeaseOwnReports({ session, leaseId, data, cursor, selectedReport, withdraw, errorKey, v4 = false }: {
   session: Session; leaseId: string; data: Extract<Awaited<ReturnType<typeof tenantPaymentHistory>>, { state: "ready" }>; cursor?: string; selectedReport?: string;
-  withdraw: string | string[] | undefined; errorKey: string | undefined;
+  withdraw: string | string[] | undefined; errorKey: string | undefined; /** The company's look is Brand 4.0. */ v4?: boolean;
 }) {
   const page = endedLeaseHome(leaseId), can = await tenantReportEditEnabledForOrg(session.orgId), target = can ? text(withdraw) : undefined;
   // The reader finds a report of the caller's own only; any other id shows no question.
   const found = target ? await tenantPaymentHistory(session, leaseId, { view: "ended", reportId: target }) : null;
   const report = found?.state === "ready" ? found.reports.find(r => r.status === "submitted") : undefined;
+  if (v4) return <OwnReportsV4 data={data} leaseId={leaseId} locale={session.locale} calendar={session.calendar} later={Boolean(cursor || selectedReport)} withdraw={can} asked={report}
+    error={errorKey ? errorText(makeT(session.locale), errorKey) : undefined} renderId={globalThis.crypto.randomUUID()} action={actionWithdrawTenantReport} />;
   return <>
     {report ? <div className="v3-tenant-pay"><TenantWithdrawForm report={{ id: report.id, ...report.current }} locale={session.locale} errorKey={errorKey} renderId={globalThis.crypto.randomUUID()}
       action={actionWithdrawTenantReport} leaseId={leaseId} home={page} /></div> : <ErrorBanner t={makeT(session.locale)} error={errorKey} />}
