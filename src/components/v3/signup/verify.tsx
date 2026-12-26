@@ -4,14 +4,14 @@ import { signupV3Copy as c } from "@/i18n/lanes/brand-v3-signup";
 import { changeSignupEmailV3, resendSignupV3 } from "@/server/signup-v3";
 import { ImplicitSubmitSink, blockImplicitEnter } from "@/components/form-enter";
 import { SignupShell } from "./signup-shell";
-export function VerifyV3({email,withheld=false,changed=false,error=false}: {email:string;withheld?:boolean;changed?:boolean;error?:boolean}) {
+export function VerifyV3({email,withheld=false,changed=false,error}: {email:string;withheld?:boolean;changed?:boolean;error?:string}) {
   const [nextEmail,setNextEmail]=useState("");
   const [expanded,setExpanded]=useState(false);
   const [resent,resend,resending]=useActionState(resendSignupV3,"");
   const [failure,change,changing]=useActionState(changeSignupEmailV3,"");
   return <SignupShell step={2} title={withheld ? c.withheldTitle : c.verify}>
-    <p>{withheld ? c.withheld : resent === "ack" ? c.acknowledgement : c.verifyBody(email)}</p>
-    {changed && !withheld && <p role="status">{c.changed}</p>}{error && !withheld && <p role="alert">{c.saveFailed}</p>}
+    <p>{withheld ? c.withheld : resent === "ack" ? c.acknowledgement : error ? null : c.verifyBody(email)}</p>
+    {changed && !withheld && <p role="status">{c.changed}</p>}{error && !withheld && !resent && <p role="alert">{error === "wait" ? c.throttle : c.saveFailed}</p>}
     {resent === "load" && <p role="alert">{c.loadFailed}</p>}
     <form action={resend}><input type="hidden" name="email" value={email}/><button className="btn" disabled={resending}>{resent === "load" ? c.retry : c.resend}</button></form>
     <button type="button" className="btn" onClick={()=>setExpanded(true)} disabled={expanded}>{c.change}</button>

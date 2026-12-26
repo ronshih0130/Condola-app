@@ -378,18 +378,21 @@ test("PLT-81-AC11 the sign-up mail, a repeated one and one beside a reset mail c
     return new Response("{}", { status: 404 });
   });
   const tokenOf = async (email: string, column: "confirmation_token" | "recovery_token") => (await one(`SELECT ${column} AS token FROM auth.users WHERE email=$1`, [email])).token as string;
+  // What the browser of each sign-up keeps for its confirmation (MGT-159).
+  const kept = new Map<string, string | undefined>();
   const signUp = async () => {
     const email = address();
     process.env.MAIL_ALLOWED_RECIPIENTS = email;
     const answer = await startSignup({ email, password, confirm: password, partnerCode: "", origin, meta: { ip: null, ua: null }, consent: true });
     assert.ok(answer.ok && answer.status === "verify" && !("mail" in answer), JSON.stringify(answer));
+    kept.set(email, answer.proof);
     return email;
   };
-  const confirms = async (token: string) => (await confirmSupabaseTokenHash(token, "signup", meta)).ok;
+  const confirms = async (token: string, email: string) => (await confirmSupabaseTokenHash(token, "signup", meta, kept.get(email))).ok;
 
   const once = await signUp(), first = await tokenOf(once, "confirmation_token");
-  assert.equal(await confirms(first), true);
-  assert.equal(await confirms(first), false);
+  assert.equal(await confirms(first, once), true);
+  assert.equal(await confirms(first, once), false);
   // The address is registered now: no other link is made, and the resend sends nothing.
   assert.deepEqual(await startSignup({ email: once, password: NEXT, confirm: NEXT, partnerCode: "", origin, meta: { ip: null, ua: null }, consent: true }), { ok: false, error: "duplicate" });
   assert.deepEqual(await resendSignup(once, origin), { devToken: null });
@@ -404,8 +407,8 @@ test("PLT-81-AC11 the sign-up mail, a repeated one and one beside a reset mail c
   assert.notEqual(again, old);
   // A reset was asked for in between. Its token is for the reset, the one from the sign-up mail confirms.
   await ask(twice);
-  assert.equal(await confirms(await tokenOf(twice, "recovery_token")), false);
-  assert.deepEqual([await confirms(old), await confirms(again)], [false, true]);
+  assert.equal(await confirms(await tokenOf(twice, "recovery_token"), twice), false);
+  assert.deepEqual([await confirms(old, twice), await confirms(again, twice)], [false, true]);
 });
 
 test("PLT-81-AC11 the confirmation step of a company sign-up refuses a link that calls itself another kind, without asking the provider", async t => {

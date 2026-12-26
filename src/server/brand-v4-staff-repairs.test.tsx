@@ -129,3 +129,41 @@ test("route: 4.0 only with the switch on; the turns are read only then, only for
   assert.match(await draw(true, false, known), /冷氣不冷/); assert.deepEqual(calls, ["list"]);
   assert.match(await draw(true, true, known, true), /staff-repairs-v4.*你沒有查看此頁的權限/);
 });
+
+test("right after sending with vendor_link: until the sharing is confirmed no link, only the sentence and the step to it", async () => {
+  const file = "src/components/v3/m/tickets/ops-page.tsx", source = ts.transpileModule(readFileSync(file, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React, esModuleInterop: true } }).outputText;
+  const real = createRequire(`${process.cwd()}/${file}`), link = "https://example.com/v/x", says = "尚未把連結傳給廠商。請先確認分享內容。";
+  const draw = async (v4: boolean, job: object, note?: string) => {
+    const stubs: Record<string, object> = {
+      "next/headers": { headers: async () => new Headers() }, "../../../../server/b057-actions": { actionOpsDispatch: noop, actionOpsDispatchNote: noop, actionOpsProgress: noop },
+      "../../../../server/errors": { FlowError: class extends Error {}, logServerError: noop }, "../../../../server/brand-v4": { pageBrandV4: async () => v4 },
+      "../../../../server/vendor-repair": { loadVendorDispatch: async () => ({ job: { vendorName: "示範水電", linkOpen: true, link, ...job }, vendors: [] }) },
+      "../../../../server/b3-today-repairs": { todayRepairRows: async () => turns([]) },
+      "../../../../server/b057-repairs": { canManageRepairs: () => true, brandRepairPanel: async () => ready(), brandRepairList: async () => data([row(1, "冷氣不冷", "assigned", "progress")], { canDispatch: true }) },
+      "./ops": { DispatchDrawer, DispatchedDrawer, ProgressDrawer, RepairsForbidden, RepairsView, repairsHref: () => "/m/tickets" },
+      "../../../v4/staff-repairs": { DispatchPanelV4, DispatchedPanelV4, ProgressPanelV4, StaffRepairsForbiddenV4, StaffRepairsV4 },
+    };
+    const compiled = { exports: {} as { RepairsV3Page: (props: object) => Promise<React.ReactNode> } };
+    new Function("require", "exports", "module", source)((name: string) => stubs[name] ?? real(name), compiled.exports, compiled);
+    return text(await compiled.exports.RepairsV3Page({ session: { orgId: "o", locale: "zh-TW", role: "manager" }, params: { panel: "dispatched", ticket: id(1), note } }));
+  };
+  for (const v4 of [false, true]) {
+    const at = v4 ? "4.0" : "3.0", waits = await draw(v4, { sharing: { approved: false, photos: [] } });
+    assert.ok(waits.includes("已派給示範水電") && waits.includes(says), at);
+    assert.ok(!waits.includes(link) && !waits.includes("分享連結") && !waits.includes("複製連結") && !waits.includes("系統不會代你寄出連結。"), `${at}: nothing to copy or share`);
+    assert.ok(waits.includes(v4 ? `/m/tickets/${id(1)}?sheet=sharing` : `/m/tickets/${id(1)}#vendor-shared-description`) && waits.includes("確認分享內容"), `${at}: the step`);
+    assert.ok(!waits.includes("ops-note-retry"), at);
+    // A 備註 that was not saved is offered again here too, for this repair.
+    const failed = await draw(v4, { sharing: { approved: false, photos: [] } }, "failed");
+    assert.ok(failed.includes(says) && failed.includes("ops-note-retry") && failed.includes("儲存未完成，請再試一次。"), `${at}: the note`);
+    assert.match(failed, /name="note"[^>]*required|required[^>]*name="note"/); assert.ok(failed.includes(`name="ticketId" value="${id(1)}"`), at);
+    // Confirmed, and with vendor_link off (no sharing at all): the link, as before.
+    for (const job of [{ sharing: { approved: true, photos: [] } }, {}]) {
+      const open = await draw(v4, job);
+      assert.ok(open.includes(link) && open.includes("複製連結") && open.includes("系統不會代你寄出連結。") && !open.includes(says), at);
+    }
+    // No open link: the sentence about the vendor who can't be reached stays the only one.
+    const cut = await draw(v4, { unreachable: true, sharing: { approved: false, photos: [] } });
+    assert.ok(!cut.includes(says) && !cut.includes(link) && cut.includes("請直接聯絡"), at);
+  }
+});

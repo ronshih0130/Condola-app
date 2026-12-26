@@ -107,17 +107,44 @@ for (const brand of [true, false]) test(`MGT-184-AC8: staff are told that the ve
       assert.doesNotMatch(card, until[locale], at);
       assert.doesNotMatch(card, /vendor-sharing-form|\/v\/|vendor-dispatch-form/, at);
     }
-    // In effect: the link, its buttons and the sharing form, and nothing of the sentence.
+    // In effect: the sharing form, the link on the repair's page, and nothing of the sentence.
     await vendorLink(true, true);
     const job = await dispatched(brand);
     if (brand) {
       const panel = part(await open(job.address, locale), "ops-dispatched");
-      assert.ok(panel.includes(title[locale]) && panel.includes("ops-copy-link") && panel.includes(`/v/${job.token}`));
-      assert.match(panel, hint[locale]);
+      // The vendor sees nothing until staff confirm what is shared, so the panel gives the step to that and no link yet.
+      assert.ok(panel.includes(title[locale]) && panel.includes("ops-vendor-unshared") && panel.includes(`/m/tickets/${job.ticket}#vendor-shared-description`));
+      assert.doesNotMatch(panel, /ops-copy-link|\/v\//);
       assert.ok(!panel.includes(says[locale]));
     }
     const card = part(await open(`/m/tickets/${job.ticket}`, locale), "vendor-dispatch");
     assert.match(card, until[locale]);
     assert.ok(card.includes("vendor-sharing-form") && card.includes(`/v/${job.token}`) && !card.includes(says[locale]));
+  }
+});
+
+test("the step in the panel after sending leads to the sharing form, for 管理員 and 經理, in 3.0 and 4.0", async () => {
+  await vendorLink(true, true);
+  const consent = buildStoredConsent("signup"), before = jar.get("condola_session")!, manager = randomUUID();
+  await query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [randomUUID(), USERS.manager, createHash("sha256").update(manager).digest("hex")]);
+  await query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+    [USERS.manager, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
+  try {
+    for (const v4 of [false, true]) for (const [who, session] of [["admin", before], ["manager", manager]]) {
+      const at = `${v4 ? "4.0" : "3.0"}, ${who}`;
+      jar.set("condola_session", session);
+      await query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('brand_v2',true,'brand_v3',true,'brand_v4',$2::boolean) WHERE id=$1", [ORG_ID, v4]);
+      const job = await dispatched(true), panel = await open(job.address, "zh-TW");
+      assert.equal(panel.includes("staff-repairs-v4"), v4, at);
+      const step = /<a [^>]*data-testid="ops-review-sharing"[^>]*>/.exec(panel)?.[0], href = /href="([^"]+)"/.exec(step ?? "")?.[1];
+      assert.ok(href, `${at}: the step`); assert.ok(!panel.includes(job.token), `${at}: no link yet`);
+      const page = await open(href, "zh-TW"), anchor = new URL(href, "http://127.0.0.1").hash.slice(1);
+      const form = part(page, "vendor-sharing-form");
+      assert.ok(form.includes("確認並分享") && form.includes(`value="${job.ticket}"`), at);
+      if (anchor) assert.ok(form.includes(`id="${anchor}"`), `${at}: the place on the page`);
+    }
+  } finally {
+    jar.set("condola_session", before);
+    await query("UPDATE organizations SET feature_flags=feature_flags-'brand_v4' WHERE id=$1", [ORG_ID]);
   }
 });

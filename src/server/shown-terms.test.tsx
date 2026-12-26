@@ -162,7 +162,7 @@ test("guard: every form that accepts one of the two texts sends what it showed",
   const uses = sources.filter(({ text }) => /<(?:LegalConsentCheckbox|PartnerConsentFields)\b/.test(text));
   assert.deepEqual(uses.map(({ file }) => file).sort(), [
     "src/components/consent-check.tsx", "src/components/firm-steps.tsx", "src/components/partner-consent-form.tsx", "src/components/signup-form.tsx",
-    "src/components/team-join.tsx", "src/components/v3/invite/invite-accept.tsx", "src/components/v3/invite/join-by-email.tsx", "src/components/v3/signup/account.tsx", "src/components/v3/signup/firm.tsx",
+    "src/components/signup-password.tsx", "src/components/team-join.tsx", "src/components/v3/invite/invite-accept.tsx", "src/components/v3/invite/join-by-email.tsx", "src/components/v3/signup/account.tsx", "src/components/v3/signup/firm.tsx",
   ]);
   for (const { file, text } of uses) {
     // The Email part of the invitation card gets the hook of the card, and the staff form keeps its element too.
@@ -192,7 +192,7 @@ test("guard: every server entry that reads one of the two ticks compares the tex
       checked.push(name);
     });
   }
-  assert.deepEqual(checked.sort(), ["actionAcceptInviteV3", "actionAcceptPortalConsent", "actionAcceptReconsent", "actionCreateFirm", "actionStartSignup", "createFirmV3", "startSignupV3", "submitPartnerConsent"]);
+  assert.deepEqual(checked.sort(), ["actionAcceptInviteV3", "actionAcceptPortalConsent", "actionAcceptReconsent", "actionCreateFirm", "actionSetSignupPassword", "actionStartSignup", "createFirmV3", "startSignupV3", "submitPartnerConsent"]);
   assert.deepEqual(sources.filter(({ text }) => /\bacceptInviteV3Core\(formData/.test(text) && !/export async function acceptInviteV3Core/.test(text)).map(({ file }) => file), ["src/server/auth-actions.ts"]);
   assert.match(readFileSync("src/server/auth-actions.ts", "utf8"), /actionAcceptInviteV3\([^]*?refuseOtherTerms\([^]*?acceptInviteV3Core\(formData/);
 });
