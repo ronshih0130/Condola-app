@@ -4,6 +4,7 @@ import { Client } from "pg";
 import { ORG_ID } from "../src/server/ids";
 import { disposableDbUrl } from "../src/server/test-disposable-db";
 import { ACCOUNTS, signIn } from "./session";
+import { failedLine } from "./failed-line";
 
 const databaseUrl = disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE).href;
 if (process.env.DEMO_MODE !== "true" || process.env.IMPORT_ERROR_DETAILS_ENABLED !== "true" || process.env.B006_PRIVATE_HTTP_CONFIG !== "1" || process.env.PLAYWRIGHT_NO_COPY_PROMPT !== "1") throw new Error("Disposable regional import mode required");
@@ -50,7 +51,7 @@ async function post(page: Page, path: string, data: object) {
 }
 function safeFailure(phase: string, error: unknown) {
   const code = typeof error === "object" && error !== null && "code" in error ? (error as {code?:unknown}).code : null;
-  return `${phase}${typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? ` (${code})` : ""}`;
+  return `${phase}${typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? ` (${code})` : ""}${failedLine(error, __filename)}`;
 }
 async function restore(db: Client, original: Org) {
   await db.query("BEGIN");

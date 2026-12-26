@@ -3,6 +3,7 @@ import { Client } from "pg";
 import { ORG_ID, USERS } from "../src/server/ids";
 import { ACCOUNTS, signIn } from "./session";
 import { disposableDbUrl } from "../src/server/test-disposable-db";
+import { failedLine } from "./failed-line";
 
 // Validate before test registration and any HTTP/reset operation. The runner
 // may use any explicitly disposable local port; CI is not tied to this Mac.
@@ -25,7 +26,7 @@ function guard(info: TestInfo) {
 }
 function safeFailure(phase: string, error: unknown) {
   const code = typeof error === "object" && error !== null && "code" in error ? (error as {code?:unknown}).code : null;
-  return `${phase}${typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? ` (${code})` : ""}`;
+  return `${phase}${typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? ` (${code})` : ""}${failedLine(error, __filename)}`;
 }
 async function reset(page: Page) {
   await signIn(page, ACCOUNTS.admin);

@@ -3,6 +3,7 @@ import { Client } from "pg";
 import { ORG_ID, USERS } from "../src/server/ids";
 import { disposableDbUrl } from "../src/server/test-disposable-db";
 import { ACCOUNTS, signIn } from "./session";
+import { failedLine } from "./failed-line";
 
 const origin = "http://127.0.0.1:43135";
 const databaseUrl = disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE).href;
@@ -74,7 +75,7 @@ async function restore(saved: Awaited<ReturnType<typeof capture>>) {
     } catch (error) { try { await c.query("ROLLBACK"); } catch { /* retain failure */ } throw error; }
   });
 }
-function safeFailure(phase: string, error: unknown) { return `${phase}${error instanceof SafeDbError && error.sqlstate ? ` (${error.sqlstate})` : ""}`; }
+function safeFailure(phase: string, error: unknown) { return `${phase}${error instanceof SafeDbError && error.sqlstate ? ` (${error.sqlstate})` : ""}${failedLine(error, __filename)}`; }
 const pdf = (name: string, text: string) => ({ name, mimeType: "application/pdf", buffer: Buffer.from(`%PDF-1.4\n${text}\n%%EOF\n`) });
 
 test("paper history follows the selected live or sandbox organization", async ({ page }, testInfo) => {

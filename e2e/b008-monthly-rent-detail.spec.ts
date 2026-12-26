@@ -3,6 +3,7 @@ import { Client } from 'pg';
 import { ORG2_ID, ORG_ID } from '../src/server/ids';
 import { disposableDbUrl } from '../src/server/test-disposable-db';
 import { ACCOUNTS, signIn } from './session';
+import { failedLine } from './failed-line';
 
 const dbUrl = disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE).href;
 const origin = 'http://127.0.0.1:43139';
@@ -18,7 +19,7 @@ function guard(info: TestInfo) {
 }
 function safeFailure(phase: string, error: unknown) {
   const code = typeof error === 'object' && error !== null && 'code' in error ? (error as { code?: unknown }).code : null;
-  return `${phase}${typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? ` (${code})` : ''}`;
+  return `${phase}${typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? ` (${code})` : ''}${failedLine(error, __filename)}`;
 }
 async function reset(page: Page) {
   await signIn(page, ACCOUNTS.admin);
