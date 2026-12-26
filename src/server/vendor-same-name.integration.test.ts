@@ -139,10 +139,9 @@ async function costOfSecond() {
 test("修改支出 says which of two with the same name it is, and moves the cost only when staff choose the other one", async () => {
   const { name, first, second, expense } = await costOfSecond(), opened = await page(expense);
   assert.deepEqual(opened.vendors.filter(v => v.name === name), [{ id: first, name, label: `${name} …0111・水電` }, { id: second, name, label: `${name} …0222・水電` }]);
-  // As 派工 lists them; with different trades nothing about the phone is said.
+  // As 派工 lists them, with the digits after the name also when the trades differ.
   await h.db.query("UPDATE contacts SET vendor_trade='lock' WHERE id=$1", [first]);
-  const labels = (await page(expense)).vendors.filter(v => v.name === name).map(v => (v as { label?: string }).label);
-  assert.equal(new Set(labels).size, 2); assert.ok(labels.every(label => label && !label.includes("…")), labels.join());
+  assert.deepEqual((await page(expense)).vendors.filter(v => v.name === name).map(v => (v as { label?: string }).label), [`${name} …0111・門窗門鎖`, `${name} …0222・水電`]);
   // The month is this company's own last repair.
   await h.db.query("UPDATE maintenance_tickets SET assigned_vendor_contact_id=$1, scheduled_on='2026-11-03' WHERE id=$2", [first, await repair()]);
   assert.ok((await page(expense)).vendors.some(v => v.id === first && (v as { label?: string }).label?.endsWith("上次合作 2026年11月")));

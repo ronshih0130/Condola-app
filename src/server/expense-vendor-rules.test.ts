@@ -33,9 +33,9 @@ test("three with the same name: every line is another one", () => {
   assert.equal(new Set(found).size, 5); assert.ok(found.every(line => /^A(?: …\d{4,7})?(?: \(\d\))?$/.test(line!)), found.join());
 });
 
-test("the line itself tells two apart when it can: then nothing about the phone; of three, digits only for the two alike", () => {
-  assert.deepEqual(lines(["A", "+886912000111", "・water"], ["A", "+886912000222", "・lock"]).map(v => v.label), ["A・water", "A・lock"]);
-  assert.deepEqual(lines(["A", "+886912000111", "・water"], ["A", "+886912000222", "・lock"], ["A", "+886912000333", "・lock"], ["A", null, "・water"]).map(v => v.label), ["A …0111・water", "A …0222・lock", "A …0333・lock", "A・water"]);
+test("the digits always stand there, also when the trades differ; a number only when the whole line is alike", () => {
+  assert.deepEqual(lines(["A", "+886912000111", "・water"], ["A", "+886912000222", "・lock"], ["A", null, "・lock"], ["B", "+886912000333", "・lock"]).map(v => v.label), ["A …0111・water", "A …0222・lock", "A・lock", undefined]);
+  assert.deepEqual(lines(["A", "+886912000111", "・water"], ["A", "+886912000111", "・lock"]).map(v => v.label), ["A …0111・water", "A …0111・lock"]);
 });
 
 test("what tells two apart stands directly after the name, before the trade and the month", () => {
