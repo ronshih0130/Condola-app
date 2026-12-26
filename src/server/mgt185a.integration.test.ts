@@ -35,7 +35,7 @@ const migration = readFileSync("supabase/migrations/20261231234960_mgt185a_depos
 // MGT-203-AC1, MGT-170-AC8 and MGT-208 changed planners later (MGT-208 also the issuing), and MGT-157-AC9 functions of MGT-170-AC8, so they are undone before MGT-185a, the last one
 // first, and applied again after it. Spec-Change: so are the two of MGT-236, which changed functions of MGT-157-AC9.
 const LATER = ["20261231235310_mgt203_late_bill_due.sql", "20261231235845_settlement_electricity_by_hand.sql", "20261231235850_deposit_settles_bills.sql", "20261231235855_even_split_by_days.sql",
-  "20261231235860_deposit_in_owner_report.sql", "20261231235870_void_deposit_topup.sql"];
+  "20261231235860_deposit_in_owner_report.sql", "20261231235870_void_deposit_topup.sql", "20261231235890_deposit_share_after_correction.sql"];
 const sqlOf = (folder: string, files: string[]) => files.map(file => readFileSync(`${folder}/${file}`, "utf8")).join("\n");
 const lateBill = { undo: sqlOf("scripts/rollback", [...LATER].reverse()), apply: sqlOf("supabase/migrations", LATER) };
 const bothOn = () => enableFullBillForTest(h.db, ORG_ID, [ORG2_ID]);

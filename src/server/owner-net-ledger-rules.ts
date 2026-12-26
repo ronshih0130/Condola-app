@@ -63,7 +63,7 @@ export function buildSnapshot(input: OwnerNetInput, context: {
 // Same semantics as attributePayment / managementFeeMinor, but every amount is an
 // integer minor-unit bigint so values beyond 2^53 stay exact.
 export type BigChargeLine = { charge_type: string; amount_minor: bigint; description: string | null };
-const PAYMENT_ORDER_BIG = ["rent", "add_on", "late_fee", "one_off", "maintenance", "utility", "deposit", "adjustment", "credit"];
+export const PAYMENT_ORDER_BIG = ["rent", "add_on", "late_fee", "one_off", "maintenance", "utility", "deposit", "adjustment", "credit"];
 const isElectricityCredit = (l: BigChargeLine) => l.charge_type === "credit" && (l.description ?? "").startsWith("沖銷電費");
 
 function netElectricityCreditsBig(lines: BigChargeLine[]): BigChargeLine[] {

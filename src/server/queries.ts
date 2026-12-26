@@ -764,12 +764,13 @@ export async function leaseDetail(session: Session, id: string) {
       total: string;
       paid: string;
       settled: string;
+      has_sent_deduction: boolean;
       balance: string;
       currency: string;
       due_date: string;
     }>(
       client,
-      `SELECT id::text, status::text, total_minor::text AS total, paid_minor::text AS paid, deposit_settled_minor::text AS settled,
+      `SELECT id::text, status::text, total_minor::text AS total, paid_minor::text AS paid, deposit_settled_minor::text AS settled, has_sent_deduction,
               balance_minor::text AS balance, currency, due_date::text
          FROM invoices WHERE lease_id = $1 AND status NOT IN ('void','written_off') ORDER BY issue_date, created_at`,
       [id],
@@ -783,11 +784,16 @@ export async function leaseDetail(session: Session, id: string) {
         )
       : [];
     const open = invoices.filter((invoice) => invoice.status === "open" || invoice.status === "partially_paid");
+    const placed = open.some(i => i.has_sent_deduction)
+      ? await (await import("./bill-placement")).loadOpenBills(client, session.orgId, open, lines) : null;
     const dueMinor = open.reduce((sum, invoice) => {
+      const remaining = placed?.get(invoice.id);
+      if (remaining) return sum + remaining.reduce((n, l) =>
+        n + (l.chargeType === "rent" || l.chargeType === "utility" ? l.amountMinor : 0), 0);
       const invoiceLines = lines
         .filter((line) => line.invoice_id === invoice.id)
         .map((line) => ({ charge_type: line.charge_type, amount_minor: Number(line.amount), description: line.description }));
-      return sum + rentUtilityDueMinor(invoiceLines, Number(invoice.paid) + Number(invoice.settled));
+      return sum + rentUtilityDueMinor(invoiceLines, Number(invoice.paid));
     }, 0);
     const sumType = (type: string) =>
       lines.filter((line) => line.charge_type === type).reduce((sum, line) => sum + Number(line.amount), 0);
@@ -797,7 +803,8 @@ export async function leaseDetail(session: Session, id: string) {
     return {
       lease,
       signatures,
-      invoices,
+      invoices: invoices.map(({ id, status, total, paid, settled, balance, currency, due_date }) =>
+        ({ id, status, total, paid, settled, balance, currency, due_date })),
       lines,
       dueMinor,
       rentMinor: sumType("rent"),
@@ -1411,16 +1418,16 @@ export async function tenantLeaseMoney(session: Session, leaseId: string) {
     // The aggregate excludes mixed currencies, including invoices hidden by RLS.
     // Keep the admitted lease details available without presenting invalid invoice amounts.
     const due = await readTenantLeaseDueOrNull(client, session.orgId, leaseId);
-    const invoices = due ? await many<{ id: string; paid: string; settled: string; balance: string; status: string; currency: string }>(
+    const invoices = due ? await many<{ id: string; paid: string; settled: string; has_sent_deduction: boolean; balance: string; status: string; currency: string }>(
       client,
-      `SELECT id::text, paid_minor::text AS paid, deposit_settled_minor::text AS settled, balance_minor::text AS balance, status::text, currency
+      `SELECT id::text, paid_minor::text AS paid, deposit_settled_minor::text AS settled, has_sent_deduction, balance_minor::text AS balance, status::text, currency
          FROM invoices WHERE lease_id = $1 AND status IN ('open','partially_paid')`,
       [leaseId],
     ) : [];
     const lines = invoices.length
-      ? await many<{ invoice_id: string; charge_type: string; amount: string; description: string; period_start: string | null }>(
+      ? await many<{ invoice_id: string; charge_type: string; amount: string; description: string; period_start: string | null; line_no: number }>(
           client,
-          `SELECT il.invoice_id::text, il.charge_type::text, il.amount_minor::text AS amount, il.description,
+          `SELECT il.invoice_id::text, il.charge_type::text, il.amount_minor::text AS amount, il.description, il.line_no,
                   i.period_start::text AS period_start
              FROM invoice_lines il
              JOIN invoices i ON i.id = il.invoice_id
@@ -1428,7 +1435,11 @@ export async function tenantLeaseMoney(session: Session, leaseId: string) {
           [invoices.map((invoice) => invoice.id)],
         )
       : [];
+    const placed = invoices.some(i => i.has_sent_deduction)
+      ? await (await import("./bill-placement")).loadOpenBills(client, session.orgId, invoices, lines) : null;
     const billLines = invoices.flatMap((invoice) => {
+      const remaining = placed?.get(invoice.id);
+      if (remaining) return remaining;
       const invoiceLines = lines
         .filter((line) => line.invoice_id === invoice.id)
         .map((line) => ({
@@ -1437,7 +1448,7 @@ export async function tenantLeaseMoney(session: Session, leaseId: string) {
           description: line.description,
           period_start: line.period_start,
         }));
-      return tenantBillLines(invoiceLines, Number(invoice.paid) + Number(invoice.settled));
+      return tenantBillLines(invoiceLines, Number(invoice.paid));
     });
     const balance = due?.balanceMinor ?? 0;
     const dueMinor = balance;
