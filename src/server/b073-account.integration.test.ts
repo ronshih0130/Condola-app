@@ -127,3 +127,19 @@ test("MGT-137 the v3 page body against the database: own facts only, today's act
     assert.equal(/data-testid="notify-moved"/.test(html), role === "admin" || role === "manager", who);
   } } finally { runtime.React = previousReact; }
 });
+
+test("PLT-61 the set-up's time is over only for one that ran out: not for one still open, completed, ended or of another person", async () => {
+  const { sessions } = await makeOrg(); const me = sessions.accountant, other = sessions.maintenance;
+  const over = async () => { const read = await accountRead(me, { challengeId: randomUUID(), refused: true }); assert.equal(read.state, "ready"); return read.state === "ready" && read.setUpOver === true; };
+  const setUp = (userId: string, begun: string) => db.query(`INSERT INTO auth_challenges(user_id,purpose,remember,totp_secret,created_at,expires_at)
+    VALUES($1,'enroll',true,'SYNTHETIC',now()-$2::interval,now()-$2::interval+interval '10 minutes')`, [userId, begun]);
+  assert.equal(await over(), false, "none");
+  await setUp(other.userId, "11 minutes"); assert.equal(await over(), false, "another person's");
+  await setUp(me.userId, "9 minutes"); assert.equal(await over(), false, "still open");
+  await setUp(me.userId, "11 minutes"); assert.equal(await over(), true, "ran out");
+  const mfa = (at: string) => db.query(`INSERT INTO user_mfa(user_id,totp_secret,enabled,confirmed_at) VALUES($1,'SYNTHETIC',true,now()-$2::interval)
+    ON CONFLICT (user_id) DO UPDATE SET confirmed_at=EXCLUDED.confirmed_at`, [me.userId, at]);
+  await mfa("1 month"); assert.equal(await over(), true, "a new set-up of somebody who has the step on");
+  await mfa("1 minute"); assert.equal(await over(), false, "completed with a later one, in another tab");
+  await mfa("1 month"); await db.query("DELETE FROM auth_challenges WHERE user_id=$1", [me.userId]); assert.equal(await over(), false, "ended with a new password");
+});
