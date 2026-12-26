@@ -10,6 +10,7 @@ import { errorText } from "../i18n/errors";
 import { makeT } from "../i18n";
 import { ExpenseForm } from "./expense-form";
 import { LocaleProvider } from "./locale";
+import { ExpenseFormV4 } from "./v4/expense-form";
 
 Object.assign(globalThis, { React });
 const requireHere = createRequire(import.meta.url);
@@ -36,6 +37,24 @@ test("a locked amount is sent with the figures the page showed; a new expense ha
     defaults={{ propertyId: "p", unitId: "", category: "repair", amount: "1", incurredOn: "2026-11-12", vendorName: "", note: "" }} /></LocaleProvider>), /name="seen"/);
 });
 
+for (const [look, Form] of [["3.0", ExpenseForm], ["4.0", ExpenseFormV4]] as const) test(`${look}: a name that several vendors have is asked for, and who is saved is already chosen`, () => {
+  const vendors = [{ id: "v1", name: "A", label: "A …0111" }, { id: "v2", name: "A", label: "A …0222" }, { id: "v3", name: "B" }];
+  const html = (vendorName: string, own?: string, vendorTyped?: string) => renderToStaticMarkup(<LocaleProvider locale="zh-TW"><Form action={() => {}} properties={[]} units={[]} vendors={vendors} categories={[]} submitLabel="Save" locale="zh-TW" lockFinancial={false}
+    defaults={{ ...(own !== undefined && { id: "e", vendorId: own }), propertyId: "p", unitId: "", category: "repair", amount: "1", incurredOn: "2026-11-12", vendorName, vendorTyped, note: "" }} /></LocaleProvider>);
+  const which = (text: string) => /<select[^>]*name="vendorId"[^>]*>(.*?)<\/select>/.exec(text), hidden = (text: string, name: string) => new RegExp(`<input type="hidden" name="${name}" value="([^"]*)"`).exec(text)?.[1];
+  assert.match(which(html("A"))![0], / required=""/);
+  const id = /<select[^>]* id="([^"]+)"[^>]*name="vendorId"/.exec(html("A"))![1];
+  assert.ok(look === "4.0" ? /<label class="b4-f">請選擇廠商<select/.test(html("A")) : html("A").includes(`<label class="f" for="${id}">請選擇廠商</label>`)); assert.ok(!html("B").includes("請選擇廠商"));
+  assert.equal(which(html("A"))![1], '<option value="" selected="">請選擇</option><option value="v1">A …0111</option><option value="v2">A …0222</option>');
+  assert.match(which(html("A", "v2"))![1], /<option value="v2" selected="">A …0222<\/option>/);
+  // Asked again after a save without an answer: the typed name stands in the field, nobody is chosen, and who is stored is still said.
+  const again = html("B", "v3", "A"); assert.match(which(again)![1], /^<option value="" selected="">/); assert.match(again, /name="vendorName"[^>]* value="A"/); assert.equal(hidden(again, "vendorShown"), "B");
+  assert.deepEqual([hidden(html("A", "v2"), "vendorShown"), hidden(html("A", "v2"), "vendorShownId")], ["A", "v2"]);
+  assert.deepEqual([hidden(html("A"), "vendorFor"), hidden(html("B"), "vendorFor"), hidden(html("C"), "vendorFor")], ["A", "B", undefined]);
+  for (const [name, id] of [["B", "v3"], ["", undefined], ["C", undefined]] as const) assert.deepEqual([which(html(name)), hidden(html(name), "vendorId"), hidden(html(name), "vendorShown")], [null, id, undefined], name);
+  assert.deepEqual([...html("").matchAll(/<datalist[^>]*>(.*?)<\/datalist>/g)].map(m => m[1]), ['<option value="A"></option><option value="B"></option>'], "a name stands in the list once");
+});
+
 test("MGT-237-AC2: the expense of a moment ago is asked first, and without that answer the same Taipower bill still is", async () => {
   const code = ts.transpileModule(readFileSync(new URL("../server/taipower-action.ts", import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const ask = async (again: () => Promise<unknown>) => {
@@ -49,4 +68,11 @@ test("MGT-237-AC2: the expense of a moment ago is asked first, and without that 
   };
   const bill = await ask(async () => null), both = await ask(async () => ({ day: "2026-11-12", amountMinor: 234500, currency: "TWD" })), failed = await ask(async () => { throw "too slow"; });
     assert.ok(bill.text?.includes("台電帳單已記入 NT$2,345")); assert.ok(both.text?.startsWith("你剛才已記入一筆相同的支出：")); assert.deepEqual([failed.text, failed.logged], [bill.text, 1]);
+});
+
+test("修改支出 is another form when the page comes back with another stored vendor, so an untouched field never brings the old one back", () => {
+  const key = (vendorId: string, vendorName: string, id: string | undefined = "e") => ExpenseForm({ action: () => {}, properties: [], units: [], vendors: [], categories: [], submitLabel: "Save", locale: "zh-TW", lockFinancial: false,
+    defaults: { id, vendorId, vendorName, propertyId: "p", unitId: "", category: "repair", amount: "1", incurredOn: "2026-11-12", note: "" } }).key;
+  assert.equal(key("v1", "A"), key("v1", "A"));
+  assert.equal(new Set([key("v1", "A"), key("v2", "A"), key("v1", "A new"), key("", "")]).size, 4);
 });

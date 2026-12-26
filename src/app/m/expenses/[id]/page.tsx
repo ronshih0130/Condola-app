@@ -37,7 +37,7 @@ export default async function ExpenseDetailPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ error?: string; saved?: string; voided?: string; approved?: string; corrected?: string; edit?: string; void?: string }>;
+  searchParams: Promise<{ error?: string; saved?: string; voided?: string; approved?: string; corrected?: string; edit?: string; void?: string; vendor?: string }>;
 }) {
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
@@ -93,7 +93,9 @@ export default async function ExpenseDetailPage({
         category: row.category,
         amount: majorInput(row.amount_minor),
         incurredOn: row.incurred_on,
+        vendorId: row.vendor_id ?? "",
         vendorName: row.vendor_name ?? "",
+        vendorTyped: choices.vendors.find((vendor) => vendor.id === query.vendor)?.name,
         note: row.description,
       }}
     />

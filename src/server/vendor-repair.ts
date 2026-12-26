@@ -80,6 +80,7 @@ import {
   vendorLinkSafeView,
   type VendorLinkCapability,
 } from "./vendor-link-rules";
+import { VENDOR_LAST_ON_SQL } from "./vendor-line";
 import { resolveVendorIdentity } from "./vendor-identity";
 import { planVendorAttribution } from "./vendor-attribution";
 import { requireOrgScope } from "./org-guard";
@@ -735,15 +736,7 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
   const vendors = await tx(session.userId, (client) =>
     client.query<{ id: string; name: string; trade: string | null; phone: string | null; last_on: string | null }>(
       `SELECT c.id::text, c.display_name AS name, c.vendor_trade AS trade, c.phone_e164 AS phone,
-              (
-                SELECT to_char(
-                         max(coalesce(t.completed_on, t.scheduled_on, (t.updated_at AT TIME ZONE 'Asia/Taipei')::date)),
-                         'YYYY-MM-DD'
-                       )
-                  FROM maintenance_tickets t
-                 WHERE t.org_id = c.org_id
-                   AND t.assigned_vendor_contact_id = c.id
-              ) AS last_on
+              ${VENDOR_LAST_ON_SQL} AS last_on
          FROM contacts c
         WHERE c.org_id = $1 AND c.is_vendor AND c.archived_at IS NULL
         ORDER BY c.display_name`,
