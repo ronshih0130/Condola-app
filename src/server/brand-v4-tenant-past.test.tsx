@@ -10,6 +10,11 @@ import { tenantLeaseHistoryCopy } from "../i18n/tenant-lease-history";
 import { endedLeaseHome } from "../lib/tenant-pay-home";
 import type { TenantPayView } from "./b090-tenant-pay";
 import type { EndedLeaseBill, EndedLeaseBills } from "./ended-lease-bills-rules";
+import type { Client } from "pg";
+import { FlowError } from "./errors";
+import { signerFileUI3, type SignerReadDeps } from "./esign/signer-ui";
+import { paperContractRead3, type PaperContractView } from "./paper-contract-v3";
+import type { Session } from "./types";
 import type { TenantEndedLeaseDetail, TenantEndedLeaseSummary } from "./tenant-lease-history";
 
 // Brand 4.0, the leases that have ended (hub wave6 te-past-*): the look only. Reads and amounts are tested where they are made.
@@ -19,7 +24,7 @@ const html = (node: React.ReactElement) => renderToStaticMarkup(<AppRouterContex
 const text = (node: React.ReactElement | string) => (typeof node === "string" ? node : html(node)).replace(/<svg[^]*?<\/svg>/g, "").replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
 const links = (page: string) => [...page.matchAll(/<a\b[^>]*href="([^"]+)"/g)].map(m => m[1].replaceAll("&amp;", "&"));
 const bill = (over: Partial<EndedLeaseBill> = {}): EndedLeaseBill => ({ leaseId: A, place: "示範大樓 2F A", company: "示範物業", currency: "TWD", balanceMinor: 600_000, pendingMinor: 0, ...over });
-const lease = (over: Partial<TenantEndedLeaseSummary> = {}): TenantEndedLeaseSummary => ({ leaseId: A, status: "ended", startsOn: "2025-10-01", endsOn: "2027-09-30", propertyLabel: "示範大樓", unitLabel: "2F", roomLabel: "A",
+const lease = (over: Partial<TenantEndedLeaseSummary> = {}): TenantEndedLeaseSummary => ({ leaseId: A, status: "ended", startsOn: "2025-10-01", endsOn: "2027-09-30", movedOutOn: null, propertyLabel: "示範大樓", unitLabel: "2F", roomLabel: "A",
   archive: { property: false, unit: false, room: false }, ...over });
 
 test("TEN-64 in 4.0: the same rows, the same words and the same ways as 3.0, for every state", () => {
@@ -43,6 +48,8 @@ test("已結束合約: the list, its pages, empty and failed", () => {
   const two = page({ state: "ready", items: [lease(), lease({ leaseId: B, roomLabel: null, endsOn: null, archive: { property: false, unit: true, room: false } })], nextCursor: B });
   assert.equal(text(two), `|${t.title}|示範大樓 2F A|已結束，2025/10/1–2027/9/30|示範大樓 2F|已結束，2025/10/1–無固定結束日期，已封存|下一頁|`);
   assert.deepEqual(links(two), [`/t/history/${A}`, `/t/history/${B}`, `/t/history?after=${B}`]);
+  // The contract's own dates stay; the day somebody moved out is one more fact (Design, wave6 8).
+  assert.match(page({ state: "ready", items: [lease({ movedOutOn: "2026-12-10" })], nextCursor: null }), />已結束，2025\/10\/1–2027\/9\/30，2026\/12\/10\u00a0搬離</); assert.doesNotMatch(page({ state: "ready", items: [lease({ movedOutOn: "2027-09-30" })], nextCursor: null }), /搬離/); assert.match(page({ state: "ready", items: [lease({ movedOutOn: "2027-10-15" })], nextCursor: null }), /2027\/10\/15\u00a0搬離</);
   assert.equal(text(page({ state: "ready", items: [], nextCursor: null })), `|${t.empty}|`);
   assert.equal(text(page({ state: "ready", items: [], nextCursor: null }, true)), `|${t.title}|${t.emptyPage}|${t.first}|`);
   assert.equal(text(page({ state: "unavailable" })), `|${t.title}|${t.unavailable}|再試一次|`);
@@ -115,4 +122,42 @@ test("lived there without signing: only reports of their own, 撤回 where one w
   for (const word of ["等待確認", "已確認", "未通過", "已撤回", "未通過原因：金額不符", "原始回報：NT$4,000，2026/11/3"]) assert.ok(text(plain).includes(word), word); assert.doesNotMatch(plain, /9,999/);
   assert.doesNotMatch(page({ withdraw: false }), /tenant-report-withdraw/);
   const asked = page({ asked: data.reports[0], error: "錯誤" }); assert.match(asked, new RegExp(`name="paymentId" value="r1"[^]*name="requestId" value="${B}"[^]*name="endedLease" value="${A}"`)); assert.match(text(asked), /撤回此筆回報？[^]*再試一次/);
+});
+
+const paperView = { contract: { id: B, signedOn: "2025-09-20", uploadedAt: "2025-09-20T01:00:00Z", uploadedBy: { id: B, name: null }, files: [{ id: "f1", name: "租約.pdf", mime: "application/pdf", size: 1 }] }, legacy: [] } as PaperContractView;
+test("the signed contract: there = its link, read failed = said, gone or never there = no link and no error", () => {
+  const files = t.papers, none = t.noPapers, failed = t.papersUnavailable, copy = { id: B, current: true, uploadedAt: "2025-10-01T03:00:00.000000Z", sizeBytes: 1 };
+  const online = one({ contract: { state: "ready", online: { caseId: "c", versionId: "v" }, paper: null } });
+  assert.match(online, /<a class="b4-lease" href="\/api\/esign\/c\/v\?final=1" download=""[^>]*><b>下載已簽署的租約<\/b>/); assert.ok(!online.includes(files) && !online.includes(none), "it doesn't say that there is no file");
+  const paper = one({ contract: { state: "ready", online: null, paper: paperView } });
+  assert.match(paper, /已簽約（紙本）/); assert.ok(paper.includes(`/api/paper-contract/${A}/f1`)); assert.ok(!paper.includes(none));
+  // An older uploaded copy keeps its place beside either.
+  assert.ok(one({ contract: { state: "ready", online: { caseId: "c", versionId: "v" }, paper: null }, result: detail({ pdfs: [copy] }) }).includes(`/t/history/${A}/signed/${B}`));
+  const broken = one({ contract: { state: "failed" } });
+  assert.match(broken, new RegExp(`role="status">${failed}<`)); assert.ok(links(broken).includes(endedLeaseHome(A)), "a way to try again"); assert.ok(!broken.includes(none)); assert.doesNotMatch(broken, /api\/esign|api\/paper-contract/);
+  const half = one({ contract: { state: "failed" }, result: detail({ pdfs: [copy] }) }); assert.ok(half.includes(`/signed/${B}`) && half.includes(failed)); assert.equal(half.split(failed).length, 2);
+  // Nothing signed in the app, or a file deleted after its retention: the page as it was, and no promise about how long a file stays.
+  for (const contract of [{ state: "none" as const }, undefined]) { const page = one({ contract }); assert.ok(page.includes(none)); assert.doesNotMatch(page, /api\/esign|api\/paper-contract|再試一次/); }
+  for (const page of [online, paper, broken, half]) assert.doesNotMatch(page, /隨時|永久|一直|always/);
+  assert.match(one({ result: detail({ lease: lease({ movedOutOn: "2026-12-10" }) }) }), /<dt>合約期間<\/dt><dd>2025\/10\/1–2027\/9\/30<\/dd><\/div>\s*<div data-testid="past-moved-out"><dt>搬離日<\/dt><dd>2026\/12\/10</);
+  assert.doesNotMatch(one({}), /搬離日/);
+  // Somebody who stayed longer: the later day is said, the last bill may cover it. The contract's own last day is said once.
+  assert.match(one({ result: detail({ lease: lease({ movedOutOn: "2027-10-15" }) }) }), /<dt>搬離日<\/dt><dd>2027\/10\/15<\/dd>/);
+  assert.doesNotMatch(one({ result: detail({ lease: lease({ movedOutOn: "2027-09-30" }) }) }), /搬離/);
+});
+
+test("the reads behind it tell a missing file from a failed read", async t => {
+  t.mock.method(console, "error", () => {});
+  const who = { kind: "tenant", role: null, userId: A, sessionId: A, orgId: A, liveOrgId: A, environment: "live", locale: "zh-TW" } as unknown as Session;
+  const online = (over: { version?: object | null; status?: string; fails?: unknown; available?: boolean }) => signerFileUI3(who, B, { enabled: () => true, brand: async () => true, available: async () => over.available ?? true,
+    flow: { signerLeaseVersion: async () => { if (over.fails) throw over.fails; return over.version === undefined ? { caseId: "c", versionId: "v" } : over.version; }, signerView: async () => ({ caseId: "c", versionId: "v", versionStatus: over.status ?? "completed" }), tasks: async () => [] } as unknown as SignerReadDeps["flow"] });
+  assert.deepEqual(await online({}), { state: "ready", caseId: "c", versionId: "v" }); assert.equal((await online({ status: "superseded" })).state, "ready");
+  assert.equal((await online({ version: null })).state, "none", "the signing and its file were deleted after their retention");
+  for (const over of [{ status: "sent" }, { version: { caseId: "c", versionId: "v", voidedCompany: "示範物業" } }, { available: false }, { fails: new FlowError("errors.forbidden") }]) assert.equal((await online(over)).state, "none", JSON.stringify(over));
+  assert.equal((await online({ fails: new Error("synthetic") })).state, "failed");
+  const paper = (answer: () => unknown) => paperContractRead3(who, B, { transaction: async (_user, work) => work({ query: async (sql: string) => sql.startsWith("SET LOCAL") || sql.includes("set_config(") ? { rows: [] } : { rows: [{ result: answer(), upload: null }] } } as unknown as Client) });
+  assert.equal((await paper(() => ({ status: "ok", contract: null, legacy: [] }))).state, "ready");
+  for (const status of ["disabled", "not_found"]) assert.equal((await paper(() => ({ status }))).state, "none", status);
+  assert.equal((await paper(() => ({ status: "changed" }))).state, "failed");
+  assert.equal((await paper(() => { throw Object.assign(new Error("synthetic"), { code: "42501" }); })).state, "none"); assert.equal((await paper(() => { throw new Error("synthetic"); })).state, "failed");
 });
