@@ -24,7 +24,7 @@ import { can } from "./perms";
 // the task would stand. Before, a reported payment vanished and 「還有 1 件待補資料。」 stood alone, as if that were all.
 (globalThis as { React?: typeof React }).React = React;
 type Session = LegacyPropertyControls["session"];
-const say = centerCopy("zh-TW").unknown, task = "A 的租客已回報 12 月租金，待你確認。", gap = "還有 1 件待補資料。";
+const say = centerCopy("zh-TW").unknown, task = { v3: "A 的租客已回報 12 月租金，待你確認。", v4: "A 的租客已回報 12 月帳單，待你確認。" }, gap = "還有 1 件待補資料。";
 const session: Session = { userId: "user", sessionId: "session", email: "", name: "", kind: "staff", role: "admin", orgId: "org", liveOrgId: "org", environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
 const facts = { unitId: "u", kind: "room" as const, unitLabel: "3F", floor: "3", roomType: "suite" as const, addressReady: true, ownerReady: true, moneyReady: true, tenantReady: true, leaseStatus: "active" as const, endDate: "2028-10-01" };
 const rows = ["A", "B"].map(id => propertyRoomState({ ...facts, id, label: id }));
@@ -85,7 +85,7 @@ test("everything read: the reported payment stands there and the sentence does n
   assert.equal("moneyUnread" in all, false);
   assert.match(page.v4, /(?:，|>)NT\$4,000</, "what the tenant reported, not the rent of NT$12,000");
   for (const out of [...Object.values(page), ...Object.values(room)]) assert.doesNotMatch(out, new RegExp(say));
-  for (const out of Object.values(page)) { assert.match(out.replace(/<[^>]+>/g, ""), new RegExp(task)); assert.doesNotMatch(out, new RegExp(gap)); }
+  for (const look of ["v3", "v4"] as const) { const out = page[look]; assert.match(out.replace(/<[^>]+>/g, ""), new RegExp(task[look])); assert.doesNotMatch(out, new RegExp(gap)); }
 });
 
 for (const [name, broken] of [["the bills fail", "bills"], ["only the reports fail", "reports"], ["both fail", "both"], ["the rent list fails", "rentRoll"]] as const)
@@ -106,7 +106,7 @@ for (const [name, broken] of [["the bills fail", "bills"], ["only the reports fa
 
 test("more payments wait than one read holds: the task stands there without an amount, for a second one could be missing", async () => {
   const all = await read("more reports"), out = pages(all).v4; assert.equal(all.rows[0].rent?.waits, undefined);
-  assert.match(out.replace(/<[^>]+>/g, ""), new RegExp(task)); assert.doesNotMatch(out, /NT\$4,000/);
+  assert.match(out.replace(/<[^>]+>/g, ""), new RegExp(task.v4)); assert.doesNotMatch(out, /NT\$4,000/);
 });
 
 test("only the reports fail: a page where no payment is reported has everything and says nothing", async () => {

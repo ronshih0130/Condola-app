@@ -346,7 +346,7 @@ test("one home alone has the figures it had when the whole company was read: eac
         // A reported payment has the amount that the tenant reported.
         const waiting = old!.word === "overdue" ? old!.rest : old!.word === "reported" && old!.sent.length === 1 ? old!.sent[0] : undefined, line = now.todos.find((todo) => todo.roomId === room.id);
         const shown = line?.detail.match(/(?:^|，)(NT\$[\d,]+)$/)?.[1]; assert.equal(shown, waiting && moneyLabel(waiting, old!.currency!, "zh-TW"), `${said}: ${line?.text} ${line?.detail}`);
-        if (line && waiting) { assert.match(line.text, /的 12 月租金逾期未繳。$|回報/); waits.set(name, waiting); }
+        if (line && waiting) { assert.match(line.text, /的 12 月帳單逾期未繳。$|回報/); waits.set(name, waiting); }
         if (old!.word) words.add(old!.word); if (role === "admin") lines.push(`${name}${leaseEnd ? " (ended leases on)" : ""}: ${old!.word} ${old!.due} = ${room.rent?.status} ${room.rent?.dueDate}`);
       }
     }

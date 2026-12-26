@@ -189,9 +189,11 @@ test("the list: most urgent first with the one solid button, three shown, each t
   assert.match(out, /查看全部 <span class="num">4</);
   assert.equal((out.match(/b4-btn pri/g) ?? []).length, 1);
   const items = out.split('data-testid="b4-todo"').slice(1);
-  for (const [index, parts] of [["b4-st danger\">B 的 12 月租金逾期未繳。", "租客B，NT$6,900<", "href=\"/m/units/room/B\"", ">看房間<"], ["A 的租客已回報", "租客A，NT$4,000<", "href=\"/m/leases/lease-A\"", ">去確認<"],
+  for (const [index, parts] of [["b4-st danger\">B 的 12 月帳單逾期未繳。", "租客B，NT$6,900<", "href=\"/m/units/room/B\"", ">看房間<"], ["A 的租客已回報 12 月帳單，待你確認。", "租客A，NT$4,000<", "href=\"/m/leases/lease-A\"", ">去確認<"],
     ["href=\"/m/leases/new?roomId=D&amp;tenantId=t1\"", ">建立租約<"]].entries()) for (const part of parts) assert.ok(items[index].includes(part), part);
   assert.ok(items.every(item => !item.split("</li>")[0].includes("NT$12,000")), "never the monthly rent");
+  const english = html({ ...props(rows, rooms, { todos: list }), locale: "en" });
+  assert.match(english, /B(?:'|&#x27;)s December bill is overdue\./); assert.match(english, /A(?:'|&#x27;)s tenant reported a payment on the December bill, awaiting your confirmation\./);
   delete rooms.rows[1].rent!.waits; const unknown = html(props(rows, rooms, { todos: list.slice(3) })).split('data-testid="b4-todo"')[1];
   assert.match(unknown, /租客B<\/span>/, "an amount that isn't known is left out");
   assert.match(html(props(rows, rooms, { todos: list.slice(0, 1) })), /href="\/m\/leases\/lease-C\/renewal"[^>]*>記下意向</);
