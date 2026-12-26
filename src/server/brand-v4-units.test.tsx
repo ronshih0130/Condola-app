@@ -48,15 +48,15 @@ test("MGT-175: the same rooms, sentence and counts as 3.0 and in 3.0's order, on
 
 test("a let room: who, until when, the rent and this month; the lease and the tenant are links", () => {
   const page = draw(list(ROWS)), late = part(page, "3A");
-  assert.match(text(late), /\|3A\|示範大樓\|林家豪，\|到期 2027\/3\/14\|12 月逾期未繳\|NT\$9,500\|租約\|租客\|/); assert.match(late, /b4-st danger/);
+  assert.match(text(late), /\|3A\|示範大樓\|林家豪，\|到期 2027\/3\/14\|12 月逾期未繳\|月租 \|NT\$9,500\|租約\|租客\|/); assert.match(late, /b4-st danger/);
   assert.match(late, /href="\/m\/leases\/l1"/); assert.match(late, /href="\/m\/tenants\/t1"/); assert.doesNotMatch(late, /建立租約|邀請租客/);
   assert.match(text(part(page, "4A")), /12 月已繳/);
-  assert.match(text(part(page, "207")), /簡志豪，\|2027\/1\/1 起租\|待簽署\|NT\$9,000/);
+  assert.match(text(part(page, "207")), /簡志豪，\|2027\/1\/1 起租\|待簽署\|月租 \|NT\$9,000/);
 });
 
 test("MGT-172-AC1: a free room offers the lease and the invitation in the two fixed places, and its invitation stands on the page once", () => {
   const page = draw(list(ROWS)), free = part(page, "4B");
-  assert.match(text(free), /\|待出租\|NT\$9,000\|建立租約\|邀請租客\|/); assert.match(free, /href="\/m\/leases\/new\?roomId=4B"/);
+  assert.match(text(free), /\|待出租\|月租 \|NT\$9,000\|建立租約\|邀請租客\|/); assert.match(free, /href="\/m\/leases\/new\?roomId=4B"/);
   assert.equal(page.match(/data-testid="mgt172-room-invite-open"/g)?.length, 2, "4B and 2A"); assert.equal(free.match(/<dialog/g)?.length, 1);
   // Somebody is invited: nothing to do for staff. Somebody has joined: the lease is next, with that person in it.
   assert.match(text(part(page, "701")), /周雅婷\|已邀請・尚未加入/); assert.doesNotMatch(part(page, "701"), /建立租約|邀請租客/); assert.match(part(page, "701"), /<div class="ways"><div role="cell"><\/div><div role="cell"><\/div><\/div>/, "nothing to do: the two places stay empty");

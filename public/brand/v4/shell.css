@@ -1612,6 +1612,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="tru
   .b4.b4.b4.b4 .b4-unit-row > :is(.name,.who,.rent,.state),.b4.b4.b4.b4 [data-money=false] .b4-unit-row > .state,.b4.b4.b4.b4 .b4-unit-row:has(> .rent > .none) > .state { grid-column:auto; grid-row:auto; }
   .b4.b4.b4.b4 .b4-unit-row > :is(.who,.rent):has(> .none) { display:block; }
   .b4.b4.b4.b4 .b4-unit-row > .rent { text-align:right; }
+  .b4.b4.b4.b4 .b4-unit-row > .rent > .lab { display:none; }
   .b4.b4.b4.b4 .b4-unit-row > .ways,.b4.b4.b4.b4 .b4-unit-row > .ways:has(> div > :is(.b4-btn,.btn)) { display:contents; }
   .b4.b4.b4.b4 .b4-unit-row > .ways > div,.b4.b4.b4.b4 .b4-unit-row > .ways > div:empty { display:block; }
 }

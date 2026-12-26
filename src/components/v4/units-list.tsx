@@ -88,7 +88,7 @@ export function UnitsListV4({ data, locale, params, empty }: { data: ListData; l
           <div className="name" role="cell">{data.clickable ? <Link className="open" href={`/m/units/${row.roomKind === "room" ? "room" : "whole"}/${row.id}`}>{label(row)}</Link> : label(row)}</div>
           <div className="who" role="cell">{person(row) ?? none}</div>
           <div className="state" role="cell">{word(row)}</div>
-          {data.money ? <div className="rent num" role="cell">{rent(row) ?? none}</div> : null}
+          {data.money ? <div className="rent num" role="cell">{rent(row) ? <>{/* The phone has no column titles: beside 「12 月逾期未繳」 the bare rent would read as the sum owed. */}<span className="lab" aria-hidden="true">{c.rent} </span>{rent(row)}</> : none}</div> : null}
           {data.manage ? <div className="ways"><div role="cell">{lease(row)}</div><div role="cell">{tenant(row)}</div></div> : null}
         </div>)}
       </div> : <p className="b4-empty" role="status">{c.emptyTab}</p>}
