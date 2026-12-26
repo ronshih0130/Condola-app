@@ -3682,3 +3682,58 @@ test("HELPER_SHEET_RESULTS: no form for a person outside the group; a card that 
   assert.deepEqual(await helperSheetModules({}, what => { seen.push(what); return { state: "new", leaseId: UNIT }; }).action(form), { ticketId: "T" }); assert.deepEqual(seen, ["ticket", "read", "write"]);
   assert.deepEqual(await helperSheetModules({}, () => null).action(form), { error: "errors.notFound" });
 });
+
+const importDepositGatePaths = {
+  page: "src/app/m/leases/deposits/page.tsx",
+  route: "src/app/api/import-deposit-list/route.ts",
+};
+
+test("MGT-185a-AC5/AC10 bulk security deposit registry refuses OFF and failed lookups before input", async () => {
+  const real = await import("./import-deposit-list");
+  const session = { orgId: ORG, liveOrgId: ORG, userId: UNIT, sessionId: UNIT, environment: "live", kind: "staff", role: "admin" } as const;
+  assert.match(read("ops/flags.yaml"), /^  import_deposit_list:\n[^\n]*\n[^\n]*\n    default: false$/m);
+  for (const key of ["import_deposit_list", "deposit_settlement", "b135b_custodian_settings", "brand_v4"]) {
+    for (const failed of [false, true]) {
+      const off = () => { if (failed) throw new Error("lookup stopped"); return false; };
+      const transaction: typeof import("./db").svc = async (_user, operation) => operation({
+        query: async (sql: string) => {
+          const flag = ["import_deposit_list", "deposit_settlement", "b135b_custodian_settings"].find(name => sql.includes(name));
+          assert.ok(flag, "only flag configuration may be queried");
+          return { rows: [{ enabled: flag !== key || off() }] };
+        },
+      } as unknown as import("pg").Client);
+      const absent = () => assert.fail("Business or request input reached");
+      const notFound = () => { throw new Error("404"); };
+      const mocks = {
+        "next/navigation": { notFound },
+        "@/server/consent-gate": { requireCurrentConsent: async () => null },
+        "@/server/session": { getSession: async () => session, readSession: async () => session },
+        "@/server/errors": { FlowError, logServerError: () => {} },
+        "@/server/import-deposit-list": {
+          importDepositSwitches: () => real.importDepositSwitches(session as never, transaction, async () => key !== "brand_v4" || off()),
+          readImportDeposits: absent, saveImportDeposits: absent,
+        },
+        "@/components/v4/import-deposits": {},
+        "@/i18n/lanes/import-deposit-list": {},
+        "@/lib/import-deposit-list": {},
+        "@/server/read-capped-json": { readCappedJson: absent },
+      };
+      const page = compile(read(importDepositGatePaths.page), mocks).default as ((props: unknown) => Promise<unknown>) & { [FLAG_GATE]: string };
+      const post = compile(read(importDepositGatePaths.route), mocks).POST as ((request: Request) => Promise<Response>) & { [FLAG_GATE]: string };
+      assert.equal(page[FLAG_GATE], "import_deposit_list");
+      assert.equal(post[FLAG_GATE], "import_deposit_list");
+      await assert.rejects(page(new Proxy({}, { get: absent })), /404/);
+      const request = new Request(URL + "/api/import-deposit-list", { method: "POST", headers: { origin: URL }, body: "[]" });
+      const response = await post(request);
+      assert.equal(response.status, 404);
+      assert.equal(response.headers.get("cache-control"), "private, no-store");
+      assert.equal(request.bodyUsed, false);
+    }
+  }
+});
+
+test("MGT-185a-AC5/AC10 bulk security deposit registry covers every entry with the switch", () => {
+  const gated = walk("src/app").filter(path => /\/route\.ts$|\/page\.tsx$/.test(path) &&
+    /flagKey:\s*"import_deposit_list"/.test(read(path))).sort();
+  assert.deepEqual(gated, Object.values(importDepositGatePaths).sort());
+});
