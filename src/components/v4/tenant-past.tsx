@@ -22,7 +22,7 @@ import type { tenantPaymentHistory } from "@/server/tenant-payment-history";
 import type { CalendarMode } from "@/server/types";
 import { endedBillText } from "../v3/tenant/ended-bills";
 import { sentSettlementHref } from "../v3/topup/entry";
-import { colon, comma, dayOf, movedOutEarly, pastLine, pastPlace, period } from "./past-line";
+import { colon, comma, dayOf, movedOutOther, pastLine, pastPlace, period } from "./past-line";
 import { SheetV4 } from "./sheet";
 import { TenantPaperV4 } from "./tenant-lease";
 
@@ -111,7 +111,7 @@ export function PastLeaseV4({ result, contract, page, children, notice, owing, l
         {signed?.online ? <li><a className="b4-lease" href={`/api/esign/${signed.online.caseId}/${signed.online.versionId}?final=1`} download data-testid="past-signed"><b>{signerCopy3.download}</b><Go /></a></li> : null}
         {settled ? <li><Link className="b4-lease" href={sentSettlementHref(lease.leaseId)} data-testid="tenant-settlement-entry"><b>{sentSettlementCopy(locale).title}</b><Go /></Link></li> : null}</ul> : null}
       <section data-testid="past-dates"><h2 className="b4-h2">{t.ended}</h2><dl className="b4-facts"><div><dt>{t.dates}</dt><dd>{period(lease, locale, calendar)}</dd></div>
-        {movedOutEarly(lease) ? <div data-testid="past-moved-out"><dt>{brandV4TenantCopy(locale).movedOutOn}</dt><dd>{dayOf(movedOutEarly(lease)!, locale, calendar)}</dd></div> : null}</dl>
+        {movedOutOther(lease) ? <div data-testid="past-moved-out"><dt>{brandV4TenantCopy(locale).movedOutOn}</dt><dd>{dayOf(movedOutOther(lease)!, locale, calendar)}</dd></div> : null}</dl>
         {lease.archive.property || lease.archive.unit || lease.archive.room ? <p className="b4-m">{t.archived}</p> : null}</section>
       {signed?.paper ? <TenantPaperV4 view={signed.paper} leaseId={lease.leaseId} /> : null}
       {/* 「沒有檔案」 is only said when there is none: not beside a signed contract, and not when a read failed. */}
