@@ -23,6 +23,7 @@ const copy = {
     endedConfirmed: "已確認。如需更正，請聯絡{company}。",
     /** TEN-64-AC4 with the spaces of 4.0 (Design, 2026-12-26). */
     endedOne: "{place}的租約已結束，還有 {amount} 待繳。",
+    movedOut: "{date} 搬離", movedOutOn: "搬離日",
     editTitle: "修改回報",
     redo: "待你處理，重新回報",
     reason: "未通過原因：{reason}",
@@ -46,6 +47,7 @@ const copy = {
     withdrawn: "Transfer on {date}, withdrawn and not counted as paid.",
     endedConfirmed: "Confirmed. To correct it, please contact {company}.",
     endedOne: "Your lease at {place} has ended. {amount} is still due.",
+    movedOut: "moved out {date}", movedOutOn: "Moved out",
     editTitle: "Edit payment details",
     redo: "Your turn: submit payment details again",
     reason: "Reason: {reason}",

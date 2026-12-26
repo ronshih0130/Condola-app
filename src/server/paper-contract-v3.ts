@@ -338,9 +338,14 @@ function parseView(value: unknown): PaperContractView | null {
  */
 export const paperContractView3 = cache(readPaperContractView3);
 async function readPaperContractView3(input: Session, leaseId: string, deps: Deps = {}): Promise<PaperContractView | null> {
+  const read = await paperContractRead3(input, leaseId, deps);
+  return read.state === "ready" ? read.view : null;
+}
+/** The same read for a page that has to say when it failed (Brand 4.0, a lease that has ended). "none": off or not allowed. */
+export async function paperContractRead3(input: Session, leaseId: string, deps: Deps = {}): Promise<{ state: "ready"; view: PaperContractView } | { state: "none" | "failed" }> {
   const guard = guardEffectiveSession(input, "leases.edit");
   const r = reader(await guard.catch(denied));
-  if (!r || !isUuid(leaseId)) return null;
+  if (!r || !isUuid(leaseId)) return { state: "none" };
   try {
     const row = await (deps.transaction ?? svc)(r.session.userId, async (client) => {
       await pin(client, r.session);
@@ -364,16 +369,21 @@ async function readPaperContractView3(input: Session, leaseId: string, deps: Dep
     });
     const view = parseView(row?.result);
     const status = (row?.result as { status?: unknown } | null)?.status;
-    if (!view && status !== "disabled" && status !== "not_found") logServerError("b001s3b_view", new Error(`Unexpected paper view ${String(status)}`));
-    if (view && r.persona === "staff") {
+    if (!view) {
+      if (status === "disabled" || status === "not_found") return { state: "none" };
+      logServerError("b001s3b_view", new Error(`Unexpected paper view ${String(status)}`));
+      return { state: "failed" };
+    }
+    if (r.persona === "staff") {
       const upload = row.upload;
-      if (upload !== "allowed" && upload !== "open" && upload !== "signed" && upload !== "cancelled") return null;
+      if (upload !== "allowed" && upload !== "open" && upload !== "signed" && upload !== "cancelled") return { state: "failed" };
       view.upload = view.contract || view.legacy.length ? "signed" : upload;
     }
-    return view;
+    return { state: "ready", view };
   } catch (error) {
-    if (sqlCode(error) !== "42501") logServerError("b001s3b_view", error);
-    return null;
+    if (sqlCode(error) === "42501") return { state: "none" };
+    logServerError("b001s3b_view", error);
+    return { state: "failed" };
   }
 }
 

@@ -7,6 +7,7 @@ import { sentSettlementCopy } from "@/i18n/lanes/brand-v3-sent-settlement";
 import { signerCopy3 } from "@/i18n/lanes/brand-v3-signer";
 import { signerCopy4 } from "@/i18n/lanes/brand-v4-signer";
 import { slashDay } from "@/i18n/lanes/brand-v4-signer";
+import { brandV4TenantCopy } from "@/i18n/lanes/brand-v4-tenant";
 import { brandV4TenantLeaseCopy } from "@/i18n/lanes/brand-v4-tenant-lease";
 import { tenantSignedPdfStrings } from "@/i18n/tenant-signed-pdf";
 import type { SignerView3 } from "@/lib/esign-signer-v3";
@@ -65,19 +66,20 @@ export function TenantPaperV4({ view, leaseId }: { view: PaperContractView | nul
 }
 
 /** te-lease and te-lease-paper. The renewal question (te-lease-ask and what follows it) stays in 3.0. */
-export function TenantLeaseV4({ terms, place, locale, calendar, status, today = taipeiToday(), firm, photos, online, paper, draft, signedPdfs, firstPeriod, ways }: {
-  terms: TenantLeaseTerms; place: string; locale: Locale; calendar: CalendarMode; /** Only a lease in force "runs until" a day: not one that still waits for a signature, and not after its last day. */ status: string; today?: string; firm: string;
+export function TenantLeaseV4({ terms, place, locale, calendar, status, today = taipeiToday(), movedOutOn = null, firm, photos, online, paper, draft, signedPdfs, firstPeriod, ways }: {
+  terms: TenantLeaseTerms; place: string; locale: Locale; calendar: CalendarMode; /** Only a lease in force "runs until" a day: not one that still waits for a signature, and not after its last day. */ status: string; today?: string; /** The day of moving out that the company recorded. */ movedOutOn?: string | null; firm: string;
   /** Signed, with ID photos still to come. */ photos: boolean; online: SignerView3 | null; paper: ReactNode; /** The file this app would make, offered while no copy is signed. */ draft: string | null;
   signedPdfs: readonly SignedPdf[]; firstPeriod: unknown; ways: (files: ReactNode) => ReactNode;
 }) {
   const c = brandV3TenantLeaseRepairCopy(locale).lease, own = brandV4TenantLeaseCopy(locale), t = makeT(locale), copies = tenantSignedPdfStrings(locale), day = (value: string) => dayOf(value, locale, calendar);
   const file = online && ["completed", "superseded"].includes(online.versionStatus) ? <li><a className="b4-lease" href={`/api/esign/${online.caseId}/${online.versionId}?final=1`} download><b>{signerCopy3.download}</b><Go /></a></li> : null;
   return <Frame data-testid="tenant-lease-v4">
-    <h1 className="b4-h1">{status === "active" && terms.end >= today ? own.until(day(terms.end)) : c.title}</h1>
+    <h1 className="b4-h1">{status === "active" && terms.end >= today && !movedOutOn ? own.until(day(terms.end)) : c.title}</h1>
     {photos ? <div className="b4-note warn" data-testid="tenant-lease-photos"><p>{signerCopy3.done}</p><p>{signerCopy4.photosSigned}</p><a className="b4-lk" href="/t/id">{t("idv_start")}</a></div> : null}
     <dl className="b4-facts" data-testid="tenant-lease-terms">
       <div><dt>{c.place}</dt><dd>{place}</dd></div>
       <div><dt>{c.period}</dt><dd>{c.periodValue.replace("{start}", day(terms.start)).replace("{end}", day(terms.end))}</dd></div>
+      {movedOutOn ? <div data-testid="tenant-lease-moved-out"><dt>{brandV4TenantCopy(locale).movedOutOn}</dt><dd>{day(movedOutOn)}</dd></div> : null}
       <div data-minor={terms.rentMinor}><dt>{c.rent}</dt><dd>{c.rentValue.replace("{amount}", moneyLabel(terms.rentMinor, terms.currency, locale))}</dd></div>
       {terms.dueDay !== null ? <div><dt>{c.dueDay}</dt><dd>{c.dueDayValue.replace("{day}", String(terms.dueDay))}</dd></div> : null}
       <div data-minor={terms.depositMinor}><dt>{c.deposit}</dt><dd>{moneyLabel(terms.depositMinor, terms.currency, locale)}</dd></div>

@@ -11,6 +11,7 @@ import { displaySampleName } from "../../../server/sandbox-data";
 import { pageBrandV4 } from "../../../server/brand-v4";
 import { SignerRouteV4, SignerVoidedV4 } from "../../v4/signer-pages";
 import { LeaseWaysV4, TenantLeaseErrorV4, TenantLeaseV4, TenantNoLeaseV4, TenantPaperV4 } from "../../v4/tenant-lease";
+import { tenantMovedOutOn } from "../../../server/tenant-lease-history";
 import type { Session } from "../../../server/types";
 import { FirstPeriodSummary } from "../../first-period-summary";
 import { PdfDownloadButton } from "../../pdf-download-button";
@@ -60,7 +61,7 @@ async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Prop
   const signed = Boolean(signedOnline || paper || scanned);
   // The renewal question and its answers aren't drawn for 4.0 yet: that page stays the 3.0 one.
   if (v4 && (!intent || intent.noLease)) return <>{voided ? <SignerVoidedV4 view={voided} /> : null}<TenantLeaseV4 terms={view.terms} place={displaySampleName(money.lease.place)} locale={session.locale} calendar={session.calendar}
-    status={money.lease.status} firm={money.lease.firm} photos={Boolean(task?.needsIdPhotos)} online={signedOnline} paper={paper} draft={signed ? null : `/api/pdf/leases/${leaseId}`} signedPdfs={signedPdfs} firstPeriod={money.lease.first_period_basis}
+    status={money.lease.status} movedOutOn={await tenantMovedOutOn(session, leaseId)} firm={money.lease.firm} photos={Boolean(task?.needsIdPhotos)} online={signedOnline} paper={paper} draft={signed ? null : `/api/pdf/leases/${leaseId}`} signedPdfs={signedPdfs} firstPeriod={money.lease.first_period_basis}
     ways={files => <LeaseWaysV4 session={session} leaseId={leaseId}>{files}</LeaseWaysV4>} /></>;
   const lease = <TenantLeaseV3 terms={view.terms} place={displaySampleName(money.lease.place)} locale={session.locale} calendar={session.calendar}
     before={<>{intent?.noLease ? null : intent?.node}{task?.needsIdPhotos ? <SignerRoute3 view={task} party="t" /> : null}</>}

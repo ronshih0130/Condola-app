@@ -19,7 +19,7 @@ const html = (node: React.ReactElement) => renderToStaticMarkup(<AppRouterContex
 const text = (node: React.ReactElement | string) => (typeof node === "string" ? node : html(node)).replace(/<svg[^]*?<\/svg>/g, "").replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
 const links = (page: string) => [...page.matchAll(/<a\b[^>]*href="([^"]+)"/g)].map(m => m[1].replaceAll("&amp;", "&"));
 const bill = (over: Partial<EndedLeaseBill> = {}): EndedLeaseBill => ({ leaseId: A, place: "示範大樓 2F A", company: "示範物業", currency: "TWD", balanceMinor: 600_000, pendingMinor: 0, ...over });
-const lease = (over: Partial<TenantEndedLeaseSummary> = {}): TenantEndedLeaseSummary => ({ leaseId: A, status: "ended", startsOn: "2025-10-01", endsOn: "2027-09-30", propertyLabel: "示範大樓", unitLabel: "2F", roomLabel: "A",
+const lease = (over: Partial<TenantEndedLeaseSummary> = {}): TenantEndedLeaseSummary => ({ leaseId: A, status: "ended", startsOn: "2025-10-01", endsOn: "2027-09-30", movedOutOn: null, propertyLabel: "示範大樓", unitLabel: "2F", roomLabel: "A",
   archive: { property: false, unit: false, room: false }, ...over });
 
 test("TEN-64 in 4.0: the same rows, the same words and the same ways as 3.0, for every state", () => {
