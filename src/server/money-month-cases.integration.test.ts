@@ -9,8 +9,11 @@ import { B124_BILL_CURSOR_SQL_FOR_TEST, B124_BILLS_LIST_SQL_FOR_TEST, B124_BILLS
   BILL_CURSOR_SQL_FOR_TEST, BILLS_LIST_SQL_FOR_TEST, BILLS_SUMMARY_SQL_FOR_TEST, MONEY_MONTH_FILTER_STATUSES, type MoneyFilteredTotal, type MoneyMonthBill, moneyMonthBills, moneyMonthReports, moneyMonthStatus, REPORTS_LIST_SQL_FOR_TEST, REPORTS_SUMMARY_SQL_FOR_TEST } from "./b3-money-month";
 import { brandProperty } from "./b3-property";
 import { filteredMoneyTotal } from "../components/v3/m/money/wide-money";
+import { rowUrgencies } from "../components/v3/m/properties/overview-rules";
+import { roomCells, todoRows } from "../components/v4/property-rules";
 import { decisionSession } from "./b062-owner-payments.test.fixture";
 import { tx } from "./db";
+import { moneyLabel } from "./format";
 import { MONEY_MONTH_BEFORE, type MonthStatement } from "./fixtures/money-month-before";
 import { readMgt172RoomRows } from "./mgt172-room-rows";
 import { moneyBillMatchesTab, moneyReadStatus, readMoneyPage, type MoneyParams, type MoneyTab } from "./money-page";
@@ -282,20 +285,24 @@ test("the number on a tab is the number of its rows, on every tab, with and with
 
 /** The property page's figures as they were read until now: the whole company's rents and bills, page by page, and then this home's own. */
 async function fromTheWholeCompany(session: Session, home: string) {
-  const roll = (await rentRoll(session)).filter((row) => row.property_id === home), open = new Set(roll.flatMap((row) => row.lease_id ? [row.lease_id] : [])), words = new Map<string, [string, string, string]>();
+  const roll = (await rentRoll(session)).filter((row) => row.property_id === home), open = new Set(roll.flatMap((row) => row.lease_id ? [row.lease_id] : [])), words = new Map<string, [string, string, string]>(), sent = new Map<string, Set<string>>();
   let page = await readMoneyPage(session, {}, { bills: moneyMonthBills, fullBill: async () => false }), pages = 1, unread = false;
   while (page.bills.state === "ready") {
     unread ||= page.reports.state === "unavailable";
+    if (page.reports.state === "ready") for (const report of page.reports.attached) for (const target of report.billRows) if (target.month === page.month)
+      sent.set(target.leaseId, (sent.get(target.leaseId) ?? new Set()).add(`${report.id} ${report.amountMinor}`));
     for (const bill of page.bills.rows) if (open.delete(bill.leaseId) && (bill.status !== "reported" || page.reports.state === "ready"))
       words.set(bill.leaseId, [bill.status === "partial" ? moneyBillMatchesTab(bill, "future") ? "future" : "due_today" : bill.status, bill.dueDate, bill.remainingMinor]);
     if (!open.size || !page.bills.nextCursor) break;
     page = await readMoneyPage(session, { month: page.month, cursor: page.bills.nextCursor }, { bills: moneyMonthBills, fullBill: async () => false }); pages++;
   }
-  return { unread: unread || page.bills.state === "unavailable", pages, rows: roll.map((row) => ({ space: row.space_id, lease: row.lease_id, rent: row.rent, currency: row.currency, word: words.get(row.lease_id ?? "")?.[0] ?? null, due: words.get(row.lease_id ?? "")?.[1], rest: words.get(row.lease_id ?? "")?.[2] })) };
+  return { unread: unread || page.bills.state === "unavailable", pages, rows: roll.map((row) => ({ space: row.space_id, lease: row.lease_id, rent: row.rent, currency: row.currency, word: words.get(row.lease_id ?? "")?.[0] ?? null, due: words.get(row.lease_id ?? "")?.[1], rest: words.get(row.lease_id ?? "")?.[2], sent: [...sent.get(row.lease_id ?? "") ?? []].map((one) => one.split(" ")[1]) })) };
 }
 async function propertyPage(session: Session, home: string) {
   const data = await brandProperty(session, home); assert.ok(data.state === "ready");
-  const rows = await readMgt172RoomRows(session, data, (await propertyDetail(session, home, true))!, true); assert.ok(rows); return rows;
+  const rows = await readMgt172RoomRows(session, data, (await propertyDetail(session, home, true))!, true); assert.ok(rows);
+  const cells = roomCells(data.rows, rows, { locale: "zh-TW", today: AT.slice(0, 10) });
+  return { ...rows, todos: todoRows(rowUrgencies(rows), cells, rows, { confirm: "", record: "", create: "", room: "", lease: "" }, "zh-TW") };
 }
 const switched = async (key: string, on: boolean) => {
   await q("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text))) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, OURS]);
@@ -315,13 +322,15 @@ test("one home alone has the figures it had when the whole company was read: eac
   // Tomorrow by the database's own calendar, the one that says who has left, so that midnight during the test changes nothing.
   const [{ day }] = await q<{ day: string }>("SELECT ((now() AT TIME ZONE 'Asia/Taipei')::date + 1)::text AS day");
   const leaving = extra.home("leaving, settled whole", { lease: { moved_out_on: day } }); extra.bill(leaving, MONTH, 12, { status: "paid", deposit_settled_minor: 12 * 100_000 });
-  // Overdue: a part of the month is paid; and a month that also holds the deposit, with a part paid.
-  const latePart = extra.home("late, part paid"); extra.pay(latePart, 5, [[extra.bill(latePart, MONTH, 12, { due_date: "2026-12-05", status: "partially_paid", paid_minor: 5 * 100_000 }), 5]]);
-  const lateFirst = extra.home("late, with the deposit"); extra.pay(lateFirst, 10, [[extra.bill(lateFirst, MONTH, 36, { due_date: "2026-12-05", status: "partially_paid", paid_minor: 10 * 100_000 }), 10]]);
+  // Overdue: a part of the month is paid; a month that also holds the deposit, with a part paid; and two months. Reported: a part of the month.
+  const rent = { lease: { rent_amount_minor: 12 * 100_000 } }, latePart = extra.home("late, part paid", rent); extra.pay(latePart, 5, [[extra.bill(latePart, MONTH, 12, { due_date: "2026-12-05", status: "partially_paid", paid_minor: 5 * 100_000 }), 5]]);
+  const lateFirst = extra.home("late, with the deposit", rent); extra.pay(lateFirst, 10, [[extra.bill(lateFirst, MONTH, 36, { due_date: "2026-12-05", status: "partially_paid", paid_minor: 10 * 100_000 }), 10]]);
+  const lateTwice = extra.home("late, two months", rent); extra.bill(lateTwice, "2026-11-01", 12); extra.pay(lateTwice, 3, [[extra.bill(lateTwice, MONTH, 12, { due_date: "2026-12-05", status: "partially_paid", paid_minor: 3 * 100_000 }), 3]]);
+  const partSent = extra.home("a part reported", rent); extra.report(partSent, 4, [[extra.bill(partSent, MONTH, 12, { due_date: "2026-12-05" }), 4]]);
   // Reported by the tenant of one home, for the bill of another.
   const friend = extra.home("pays for another"), paidFor = extra.home("paid for by another"); extra.report(friend, 12, [[extra.bill(paidFor), 12]]); await write(extra.out);
   // 58 bills due earlier stand before these in the company's list: it takes a second page to find them.
-  const homes = { ...ours.h, pair, next, bare, leaving, paidFor, latePart, lateFirst }, lines: string[] = [], words = new Set<string>(), rests = new Map<string, string>(); let furthest = 0, compared = 0;
+  const homes = { ...ours.h, pair, next, bare, leaving, paidFor, latePart, lateFirst, lateTwice, partSent }, lines: string[] = [], words = new Set<string>(), waits = new Map<string, string>(); let furthest = 0, compared = 0;
   for (const leaseEnd of [false, true]) {
     await switched("lease_end_invoices", leaseEnd);
     for (const role of ["admin", "manager", "accountant"] as const) for (const [name, home] of Object.entries(homes)) {
@@ -334,14 +343,16 @@ test("one home alone has the figures it had when the whole company was read: eac
         if (!room.leaseId) { assert.ok(!old || old.word === null, said); continue; }
         assert.deepEqual([room.rent?.amount, room.rent?.currency, room.rent?.status, room.rent?.dueDate], [old!.rent, old!.currency, old!.word, old!.due], said);
         // 待你處理 in 4.0 names what waits: the open rest of an overdue bill as 收款 has it, never the rent.
-        const waits = room.rent?.waits; if (old!.word === "overdue") { rests.set(name, waits?.amount ?? "none"); assert.deepEqual(waits, { amount: old!.rest, currency: old!.currency }, said); } else if (old!.word !== "reported") assert.equal(waits, undefined, said);
-        if (name === "pair" && old!.word === "reported") assert.deepEqual(waits, { amount: String(12 * 100_000), currency: "TWD" }, said);
+        // A reported payment has the amount that the tenant reported.
+        const waiting = old!.word === "overdue" ? old!.rest : old!.word === "reported" && old!.sent.length === 1 ? old!.sent[0] : undefined, line = now.todos.find((todo) => todo.roomId === room.id);
+        const shown = line?.detail.match(/(?:^|，)(NT\$[\d,]+)$/)?.[1]; assert.equal(shown, waiting && moneyLabel(waiting, old!.currency!, "zh-TW"), `${said}: ${line?.text} ${line?.detail}`);
+        if (line && waiting) { assert.match(line.text, /的 12 月租金逾期未繳。$|回報/); waits.set(name, waiting); }
         if (old!.word) words.add(old!.word); if (role === "admin") lines.push(`${name}${leaseEnd ? " (ended leases on)" : ""}: ${old!.word} ${old!.due} = ${room.rent?.status} ${room.rent?.dueDate}`);
       }
     }
   }
   t.diagnostic(`${compared} rooms compared, the company's list up to page ${furthest}`); for (const line of lines) t.diagnostic(line);
-  assert.deepEqual([rests.get("latePart"), rests.get("lateFirst"), rests.get("next")], ["700000", "2600000", "1200000"], "less than the rent, more than the rent, nothing paid");
+  assert.deepEqual(["latePart", "lateFirst", "lateTwice", "partSent"].map((name) => waits.get(name)), ["700000", "2600000", "900000", "400000"], "less than the rent, more than it, December alone, the reported part");
   assert.ok(furthest > 1); for (const word of ["overdue", "reported", "due_today", "future", "paid", "stopped", "settled"]) assert.ok(words.has(word), `no home reads ${word}`);
   // The statements themselves, for one home and for all of them at once, more than one page: the same rows as in the company's list, in its order.
   const all = async (leaseEnd: boolean) => { const rows = []; let cursor: string | undefined; do { const page = await moneyMonthBills(sessions.admin, { month: "2026-12", cursor }, { leaseEnd: async () => leaseEnd }); assert.ok(page.state === "ready"); rows.push(...page.rows); cursor = page.nextCursor ?? undefined; } while (cursor); return rows; };

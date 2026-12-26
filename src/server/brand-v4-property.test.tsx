@@ -195,6 +195,7 @@ test("the list: most urgent first with the one solid button, three shown, each t
   delete rooms.rows[1].rent!.waits; const unknown = html(props(rows, rooms, { todos: list.slice(3) })).split('data-testid="b4-todo"')[1];
   assert.match(unknown, /租客B<\/span>/, "an amount that isn't known is left out");
   assert.match(html(props(rows, rooms, { todos: list.slice(0, 1) })), /href="\/m\/leases\/lease-C\/renewal"[^>]*>記下意向</);
+  assert.match(out, /class="a">月租 NT\$12,000</); assert.doesNotMatch(out, /class="a">NT\$/, "in the building the rent says what it is; the table has its column title");
   const accountant = html(props(rows, { ...rooms, manage: false }, { todos: list.slice(0, 2) }, "accountant"));
   assert.doesNotMatch(accountant, />記下意向<|>建立租約<|>看房間</);
 });

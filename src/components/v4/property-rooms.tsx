@@ -17,7 +17,7 @@ const matches = (cell: RoomCell, filter: Filter) => filter === "all" || (filter 
 /** The rooms a filter finds. Its number is how many these are. */
 export const roomsUnder = (cells: RoomCell[], filter: Filter) => cells.filter(cell => matches(cell, filter));
 
-function Cell({ cell, no, many, dim, ending, due, open }: { cell: RoomCell; no: string; many: boolean; dim: boolean; ending: boolean; due: string; open: Open }) {
+function Cell({ cell, no, many, dim, ending, due, rent, open }: { cell: RoomCell; no: string; many: boolean; dim: boolean; ending: boolean; due: string; rent: string; open: Open }) {
   const vacant = cell.kind === "vacant";
   const tone = many && cell.tone === "ok" ? "mute" : cell.tone;
   const className = `b4-c${cell.kind === "overdue" ? " late" : cell.kind === "reported" ? " wait" : vacant ? " vacant" : ""}${dim ? " dim" : ""}`;
@@ -25,12 +25,12 @@ function Cell({ cell, no, many, dim, ending, due, open }: { cell: RoomCell; no: 
     <span className="n"><span className="no">{no}</span> <span className="nm">{cell.name || (vacant && !many ? cell.word : "")}</span></span>
     <span className={`s b4-st ${tone}`}>{ending && cell.ending ? cell.day ?? `${due} ${cell.end.slice(5)}` : vacant && !many && !cell.name ? "" : cell.word}</span>
     <span className="d">{cell.day ?? (cell.end ? `${due} ${cell.end}` : "")}</span>
-    <span className="a">{vacant ? "" : cell.amount}</span>
+    <span className="a">{vacant || !cell.amount ? "" : `${rent} ${cell.amount}`}</span>
   </>;
   return cell.href ? <Link className={className} href={cell.href} onClick={event => open(event, cell.id)} data-testid="b4-room">{body}</Link> : <div className={className} data-testid="b4-room">{body}</div>;
 }
 
-function Building({ cells, floors, filter, due, open }: { cells: RoomCell[]; floors: Floor[]; filter: Filter; due: string; open: Open }) {
+function Building({ cells, floors, filter, due, rent, open }: { cells: RoomCell[]; floors: Floor[]; filter: Filter; due: string; rent: string; open: Open }) {
   const most = Math.max(...floors.map(floor => floor.ids.length)), many = most > MANY;
   return <div className={many ? "b4-many" : undefined} data-testid="b4-building">{floors.map(floor => <div className="b4-fl" key={floor.n}>
     <span className="f">{floor.label}</span>
@@ -39,7 +39,7 @@ function Building({ cells, floors, filter, due, open }: { cells: RoomCell[]; flo
         const cell = cells.find(item => item.id === id)!;
         // A floor that is one home is already named by its floor.
         const no = !many && floor.ids.length === 1 && cell.no.toUpperCase() === floor.label ? "" : cell.no;
-        return <Cell key={id} cell={cell} no={no} many={many} dim={!matches(cell, filter)} ending={filter === "ending"} due={due} open={open} />;
+        return <Cell key={id} cell={cell} no={no} many={many} dim={!matches(cell, filter)} ending={filter === "ending"} due={due} rent={rent} open={open} />;
       })}
     </div>
   </div>)}</div>;
@@ -80,7 +80,7 @@ export function PropertyRoomsV4({ cells, floors, words, money, units, summary, p
       {(["all", "overdue", "reported", "ending", "vacant"] as const).filter(key => key === "all" || count(key) > 0).map(key =>
         <button type="button" key={key} aria-pressed={key === filter} onClick={() => setPicked(key)}>{words[key]} <span className="num">{count(key)}</span></button>)}
     </div> : null}
-    {drawn ? <Building cells={cells} floors={drawn} filter={filter} due={words.due} open={open} />
+    {drawn ? <Building cells={cells} floors={drawn} filter={filter} due={words.due} rent={words.rent} open={open} />
       : <Table cells={roomsUnder(cells, filter)} words={words} money={money} units={units} open={open} />}
     <RoomPanelV4 panel={panels[shown]} close={words.close} locale={locale} onClose={() => setShown("")} />
   </section>;
