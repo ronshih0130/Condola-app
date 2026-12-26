@@ -23,6 +23,10 @@ test.before(async () => {
   h = await scheduleHarness();
   admin = { userId: USERS.admin, sessionId: h.sessions.admin, email: "admin@example.test", name: "Synthetic", kind: "staff", role: "admin", orgId: ORG_ID,
     liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent: buildStoredConsent("signup") };
+  for (const key of ["billing_previews", "monthly_rent_posting"]) {
+    await h.db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text)) WHERE key=$1", [key, ORG_ID]);
+    await h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
+  }
   await enableFullBillForTest(h.db, ORG_ID);
 });
 test.after(async () => { await h?.cleanup(); });
