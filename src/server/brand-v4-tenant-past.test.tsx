@@ -49,7 +49,7 @@ test("已結束合約: the list, its pages, empty and failed", () => {
   assert.equal(text(two), `|${t.title}|示範大樓 2F A|已結束，2025/10/1–2027/9/30|示範大樓 2F|已結束，2025/10/1–無固定結束日期，已封存|下一頁|`);
   assert.deepEqual(links(two), [`/t/history/${A}`, `/t/history/${B}`, `/t/history?after=${B}`]);
   // The contract's own dates stay; the day somebody moved out is one more fact (Design, wave6 8).
-  assert.match(page({ state: "ready", items: [lease({ movedOutOn: "2026-12-10" })], nextCursor: null }), />已結束，2025\/10\/1–2027\/9\/30，2026\/12\/10\u00a0搬離</);
+  assert.match(page({ state: "ready", items: [lease({ movedOutOn: "2026-12-10" })], nextCursor: null }), />已結束，2025\/10\/1–2027\/9\/30，2026\/12\/10\u00a0搬離</); assert.doesNotMatch(page({ state: "ready", items: [lease({ movedOutOn: "2027-09-30" })], nextCursor: null }), /搬離/);
   assert.equal(text(page({ state: "ready", items: [], nextCursor: null })), `|${t.empty}|`);
   assert.equal(text(page({ state: "ready", items: [], nextCursor: null }, true)), `|${t.title}|${t.emptyPage}|${t.first}|`);
   assert.equal(text(page({ state: "unavailable" })), `|${t.title}|${t.unavailable}|再試一次|`);
@@ -141,6 +141,8 @@ test("the signed contract: there = its link, read failed = said, gone or never t
   for (const page of [online, paper, broken, half]) assert.doesNotMatch(page, /隨時|永久|一直|always/);
   assert.match(one({ result: detail({ lease: lease({ movedOutOn: "2026-12-10" }) }) }), /<dt>合約期間<\/dt><dd>2025\/10\/1–2027\/9\/30<\/dd><\/div>\s*<div data-testid="past-moved-out"><dt>搬離日<\/dt><dd>2026\/12\/10</);
   assert.doesNotMatch(one({}), /搬離日/);
+  // The contract's own last day is said once.
+  assert.doesNotMatch(one({ result: detail({ lease: lease({ movedOutOn: "2027-09-30" }) }) }), /搬離/);
 });
 
 test("the reads behind it tell a missing file from a failed read", async t => {

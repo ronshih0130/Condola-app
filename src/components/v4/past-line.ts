@@ -13,10 +13,12 @@ export const pastPlace = (lease: TenantEndedLeaseSummary) => displaySampleName([
 export const period = (lease: TenantEndedLeaseSummary, locale: Locale, calendar: CalendarMode) => `${dayOf(lease.startsOn, locale, calendar)}–${lease.endsOn ? dayOf(lease.endsOn, locale, calendar) : tenantLeaseHistoryCopy(locale).noEnd}`;
 export const comma = (locale: Locale) => locale === "zh-TW" ? "，" : ", ";
 export const colon = (locale: Locale) => locale === "zh-TW" ? "：" : ": ";
+/** The recorded day of moving out, only where it says something: before the contract's last day, or where the contract has none. */
+export const movedOutEarly = ({ movedOutOn: day, endsOn }: TenantEndedLeaseSummary) => day && (!endsOn || day < endsOn.slice(0, 10)) ? day : null;
 /** 「已結束，2025/10/1–2027/9/30，2026/12/10 搬離」: the contract's own dates, then the day somebody moved out when the company recorded one.
  * No-break spaces, so that the day and 「搬離」 stay on one line. */
 export const pastLine = (lease: TenantEndedLeaseSummary, locale: Locale, calendar: CalendarMode) => [tenantLeaseHistoryCopy(locale).ended, period(lease, locale, calendar),
-  ...(lease.movedOutOn ? [brandV4TenantCopy(locale).movedOut.replace("{date}", dayOf(lease.movedOutOn, locale, calendar)).replace(/ /g, "\u00a0")] : [])].join(comma(locale));
+  ...(movedOutEarly(lease) ? [brandV4TenantCopy(locale).movedOut.replace("{date}", dayOf(movedOutEarly(lease)!, locale, calendar)).replace(/ /g, "\u00a0")] : [])].join(comma(locale));
 
 /** An address to call for the company's phone, which is free text: only when it is one number, without its extension. Null: show the text alone. */
 export function phoneHref(text: string): string | null {

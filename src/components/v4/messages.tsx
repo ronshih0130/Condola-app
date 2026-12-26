@@ -15,7 +15,7 @@ import { displaySampleName } from "@/server/sandbox-data";
 import { LinkedRows } from "@/components/row-links";
 import { ResponsiveList } from "../v3/m/responsive-list";
 import { MessageBoxV4 } from "./message-box";
-import { pastLine, pastPlace, phoneHref } from "./past-line";
+import { comma, pastLine, pastPlace, phoneHref } from "./past-line";
 
 type Action = (form: FormData) => void | Promise<void>;
 const Frame = ({ children, className = "", testId }: { children: ReactNode; className?: string; testId: string }) => <div className="b4"><div className="b4-region"><section className={`b4-lease-page b4-talks ${className}`} data-testid={testId}>{children}</section></div></div>;
@@ -52,7 +52,7 @@ export function MessagesEmptyV4({ setup, locale }: { setup: SetupProgress; local
 function Talk({ messages, locale, right }: { messages: ConversationMessage[]; locale: Locale; right: (message: ConversationMessage) => boolean }) {
   const copy = conversationCopy(locale);
   return <ul className="b4-chat">{messages.map(message => {
-    const { date, time } = visitWhen(message.at, message.timezone, locale), from = message.from ? `${displaySampleName(message.from)}${message.roommate ? copy.roommate : ""}${copy.dot}` : "";
+    const { date, time } = visitWhen(message.at, message.timezone, locale), from = message.from ? `${displaySampleName(message.from)}${message.roommate ? copy.roommate : ""}${comma(locale)}` : "";
     return <li key={message.id} data-testid="conversation-message" data-side={right(message) ? "right" : "left"}><span className="b4-m">{from}{date} {time}</span>{message.body ? <p>{message.body}</p> : null}</li>;
   })}</ul>;
 }

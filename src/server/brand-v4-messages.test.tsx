@@ -34,7 +34,7 @@ test("Brand 4.0 訊息：還沒有對話時，句子和按鈕的規則和現在�
 test("Brand 4.0 一則對話：租客在左、公司在右，同事寫的也在右；空白的錯誤寫在欄位下面，其他錯誤在上面", () => {
   const messages = [said("1", "可以請人來看嗎？", "2026-12-21T11:40:00Z", { from: "沈家瑜" }), said("2", "目前有漏水嗎？", "2026-12-21T11:52:00Z", { from: "陳安禾", company: true }), said("3", "明天過去。", "2026-12-21T12:52:00Z", { from: "黃雅婷", company: true, mine: true })];
   const one = (error?: string) => html(<ConversationV4 id="t" head={{ leaseId: "l", tenants: ["沈家瑜", "高子翔"], place: "松山民生社區三樓" }} messages={messages} locale="zh-TW" error={error} action={action} />);
-  assert.deepEqual(sides(one()), [["left", "沈家瑜・12/21（一） 19:40", "可以請人來看嗎？"], ["right", "陳安禾・12/21（一） 19:52", "目前有漏水嗎？"], ["right", "黃雅婷・12/21（一） 20:52", "明天過去。"]]);
+  assert.deepEqual(sides(one()), [["left", "沈家瑜，12/21（一） 19:40", "可以請人來看嗎？"], ["right", "陳安禾，12/21（一） 19:52", "目前有漏水嗎？"], ["right", "黃雅婷，12/21（一） 20:52", "明天過去。"]]);
   assert.match(one(), /<h1[^>]*>沈家瑜、高子翔<\/h1>/); assert.match(one(), /<a[^>]*href="\/m\/leases\/l"[^>]*>松山民生社區三樓/);
   assert.doesNotMatch(one(), /role="alert"/);
   assert.match(one("errors.required"), /aria-invalid="true"[^>]*><\/textarea><\/label><p class="b4-err" role="alert"/); assert.doesNotMatch(one("errors.required"), /error-banner/);
@@ -45,7 +45,7 @@ test("Brand 4.0 租客的訊息：自己在右只寫時間；室友的名字照�
   const shared = conversationCopy("zh-TW").shared, messages = [said("1", "燈不亮。", "2026-12-20T01:02:00Z", { from: "林○美", roommate: true }), said("2", "會派人。", "2026-12-20T01:30:00Z", { from: "安禾租賃管理" }), said("3", "謝謝。", "2026-12-20T04:15:00Z", { mine: true })];
   const base = { messages, locale: "zh-TW" as const, earlier: [], shared: true, lease: { company: "安禾租賃管理", place: "永和中正路公寓 2F" }, box: { action, fields: { threadId: "t", returnTo: "tenant" } } };
   const page = html(<TenantMessagesV4 {...base} />);
-  assert.deepEqual(sides(page), [["left", "林○美（室友）・12/20（日） 09:02", "燈不亮。"], ["left", "安禾租賃管理・12/20（日） 09:30", "會派人。"], ["right", "12/20（日） 12:15", "謝謝。"]]);
+  assert.deepEqual(sides(page), [["left", "林○美（室友），12/20（日） 09:02", "燈不亮。"], ["left", "安禾租賃管理，12/20（日） 09:30", "會派人。"], ["right", "12/20（日） 12:15", "謝謝。"]]);
   assert.match(page, new RegExp(`${shared}</p><form`)); assert.match(page, /name="returnTo" value="tenant"/);
   // No box, no line about roommates; no lease, only what is there to read.
   assert.doesNotMatch(html(<TenantMessagesV4 {...base} box={null} />), new RegExp(`${shared}|<textarea`));
