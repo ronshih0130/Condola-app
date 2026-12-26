@@ -83,6 +83,7 @@ const times = (text: string, part: string) => text.split(part).length - 1;
 test("everything read: the reported payment stands there and the sentence does not", async () => {
   const all = await read("ok"), page = pages(all), room = roomPages(all);
   assert.equal("moneyUnread" in all, false);
+  assert.match(page.v4, /(?:，|>)NT\$4,000</, "what the tenant reported, not the rent of NT$12,000");
   for (const out of [...Object.values(page), ...Object.values(room)]) assert.doesNotMatch(out, new RegExp(say));
   for (const out of Object.values(page)) { assert.match(out.replace(/<[^>]+>/g, ""), new RegExp(task)); assert.doesNotMatch(out, new RegExp(gap)); }
 });
@@ -107,6 +108,7 @@ test("only the reports fail: a page where no payment is reported has everything 
   const none = await quiet(() => read("reports, none waiting"));
   assert.equal("moneyUnread" in none, false);
   assert.deepEqual(none.rows.map(row => row.rent?.status), ["overdue", "paid"]);
+  assert.match(pages(none).v4, /(?:，|>)NT\$6,900</, "what is still open of the bill, not the rent");
   // The page of a room reads its own room only: B is paid, A's report is A's.
   for (const [id, unread] of [["A", true], ["B", undefined]] as const) assert.equal((await quiet(() => read("reports", session, { ...data, rows: rows.filter(row => row.id === id) }))).moneyUnread, unread, id);
 });
