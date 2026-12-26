@@ -1233,6 +1233,9 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-owner-sum .owner-summary-chevron { flex:none; width:18px; height:18px; color:var(--c-text-2); }
 .b4.b4.b4.b4 .b4-owner-sum:empty { display:none; }
 .b4.b4.b4.b4 .b4-owner-pay section > .b4-h2 { margin-top:4px; }
+/* 「物件」 may be long: a second line, never cut off. */
+.b4.b4.b4.b4 .b4-owner-pay .b4-facts > div { padding-block:8px; }
+.b4.b4.b4.b4 .b4-owner-pay .b4-facts dd { min-width:0; overflow-wrap:anywhere; text-align:end; }
 .b4.b4.b4.b4 .b4-owner-month { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:44px; border-bottom:1px solid var(--c-border); }
 .b4.b4.b4.b4 .b4-owner-month > b { flex:1; text-align:center; }
 .b4.b4.b4.b4 .b4-owner-month:not(:has(> :first-child.b4-owner-step))::before,.b4.b4.b4.b4 .b4-owner-month:not(:has(> :last-child.b4-owner-step))::after { content:""; width:44px; }

@@ -15,6 +15,9 @@ export function ownerActorLabel(role: string | null, name: string | null, locale
   return locale === "en" ? `${label} ${name ?? "—"}` : `${label}${name ?? "—"}`;
 }
 
+/** OWN-38-AC11: 「{物件} {單位}」, as 我的物件 writes it. Not for LINE, whose sentences name the property alone. */
+export const ownerPaymentPlace = (row: { property: string; space?: string }) => row.space ? `${row.property} ${row.space}` : row.property;
+
 // OWN-38 — PROPOSED hub #507 (EN); approved zh-TW.
 export function ownerPaymentCopy(locale: Locale) {
   const en = locale === "en";
@@ -27,6 +30,8 @@ export function ownerPaymentCopy(locale: Locale) {
     row: (property: string, month: string, amount: string) => en ? `${property} · ${month} rent · ${amount}` : `${property} ${month} 月租金 ${amount}`,
     lead: (month: string, amount: string) => en ? `${month} rent of ${amount}. Tap once you've received it.` : `${month} 月租金 ${amount}，收到款項後請點選確認。`,
     monthRent: (month: string) => en ? `${month} rent` : `${month} 月租金`,
+    property: en ? "Property" : "物件",
+    tenant: en ? "Tenant" : "租客",
     amount: en ? "Amount" : "金額",
     paidOn: en ? "Payment date" : "繳款日期",
     last5: en ? "Last five digits" : "帳號末五碼",

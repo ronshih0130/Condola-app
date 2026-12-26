@@ -44,6 +44,13 @@ test("the payment panel: what it settles, then confirm or reject; after a refusa
   assert.deepEqual(buttons(panel({ row: undefined, plan: [] })), ["重新整理"]);
   const reject = panel({ reject: true }); assert.deepEqual(buttons(reject), ["確認不通過", "取消"]); assert.match(reject, /租客會看到這段原因。/);
 });
+test("OWN-38-AC11: the unit in the row; unit and tenant first in the panel, also in 不通過 and in the question", () => {
+  const known = { ...row("p1"), property: "測試公寓", space: "4F 401", tenant: "測試甲" }, facts = /<dl class="b4-facts"><div><dt>物件<\/dt><dd>測試公寓 4F 401<\/dd><\/div><div><dt>租客<\/dt><dd>測試甲<\/dd><\/div><div><dt>/;
+  assert.match(home([known]), /<b>測試公寓 4F 401<\/b><span class="b4-m">12 月帳單/); assert.doesNotMatch(home([known]), /測試甲/);
+  for (const view of [{}, { reject: true }, { blocked: true, message: "x" }, { question: { company: "測試公司" } }, { question: { company: "測試公司" }, same: true }]) assert.match(panel({ row: known, ...view }), facts, JSON.stringify(view));
+  assert.doesNotMatch(panel({ row: { ...known, tenant: undefined } }), /租客<\/dt>/);
+  assert.match(panel({}), /<dt>物件<\/dt><dd>測試公寓 p1<\/dd>/); assert.match(panel({ reject: true, row: known }), /12 月帳單/);
+});
 test("a payment that may already be recorded is asked about first (MGT-226): no confirm button before the answer", () => {
   assert.deepEqual(buttons(panel({ question: { company: "測試公司" } })), ["是同一筆", "是另一筆", "不通過", "取消"]);
   const same = panel({ question: { company: "測試公司" }, same: true });

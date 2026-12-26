@@ -8,7 +8,7 @@ import { mgt226Copy } from "../../../i18n/lanes/brand-v3-mgt226";
 import { ownerConfirmPaymentAction, ownerRejectPaymentAction, ownerSamePaymentAction } from "../../../server/b062-owner-payment-actions";
 import type { ownerPendingPayments } from "../../../server/b062-owner-payments";
 import { moneyLabel } from "../../../server/format";
-import { ownerPaymentCopy, ownerPaymentMonth, ownerPaymentPeriod, ownerPaymentWords } from "../../../i18n/lanes/brand-v3-owner-payment";
+import { ownerPaymentCopy, ownerPaymentMonth, ownerPaymentPeriod, ownerPaymentPlace, ownerPaymentWords } from "../../../i18n/lanes/brand-v3-owner-payment";
 import type { Locale } from "../../../i18n";
 
 export type PaymentState = Awaited<ReturnType<typeof ownerPendingPayments>>;
@@ -21,7 +21,7 @@ export function paymentMonths(row: PaymentRow, locale: Locale = "zh-TW") {
 export function PaymentRows({ rows, locale = "zh-TW" }: { rows: PaymentRow[]; locale?: Locale }) {
   const copy = ownerPaymentCopy(locale);
   return <ul className="owner-estimates">{rows.map(row => <li key={row.id}>
-    <div><b>{ownerPaymentWords(locale, Boolean(row.moreThanRent)).row(row.property, paymentMonths(row, locale), amount(row, row.amountMinor, locale))}</b><div className="owner-badges"><span>{copy.pending}</span></div></div>
+    <div><b>{ownerPaymentWords(locale, Boolean(row.moreThanRent)).row(ownerPaymentPlace(row), paymentMonths(row, locale), amount(row, row.amountMinor, locale))}</b><div className="owner-badges"><span>{copy.pending}</span></div></div>
     <Link className="owner-action" href={paymentHref(row.id)}>{copy.confirm}</Link>
   </li>)}</ul>;
 }
@@ -99,12 +99,14 @@ export function PaymentDrawer({ row, onClose, onDone, locale = "zh-TW", draw }: 
     refresh: () => read(() => { setBlocked(false); setMessage(""); router.refresh(); }) });
   const cancel = <button className="owner-action owner-text" disabled={busy} onClick={() => { onClose(); router.refresh(); }}>{copy.cancel}</button>;
   const toReject = <button className="owner-action owner-text" disabled={busy || blocked} onClick={() => { setReject(true); setMessage(""); }}>{copy.reject}</button>;
+  // OWN-38-AC11: which unit it is, and whose rent, before anything is confirmed or refused.
+  const whose = row ? <><dt>{copy.property}</dt><dd>{ownerPaymentPlace(row)}</dd>{row.tenant ? <><dt>{copy.tenant}</dt><dd>{row.tenant}</dd></> : null}</> : null;
   return <dialog ref={dialog} className="owner-estimate-panel" aria-labelledby={title}
     onCancel={e => { e.preventDefault(); escape(); }}>
     <h2 id={title}>{reject ? copy.rejectTitle : question && same ? words.sameTitle : ownerPaymentWords(locale, Boolean(row?.moreThanRent)).title}</h2>
     {row && question && !reject ? <>
       {!same && <p data-testid="recorded-question">{words.question}</p>}
-      <dl><dt>{words.report}</dt><dd>{words.transferred(amount(row, row.amountMinor, locale), row.paidOn)}</dd></dl>
+      <dl>{whose}<dt>{words.report}</dt><dd>{words.transferred(amount(row, row.amountMinor, locale), row.paidOn)}</dd></dl>
       {same ? <>
         <p data-testid="recorded-note">{words.sameNote(words.tenant(question.company))}</p>
         {message && <p role="alert">{message}</p>}
@@ -117,7 +119,7 @@ export function PaymentDrawer({ row, onClose, onDone, locale = "zh-TW", draw }: 
       </>}
     </> : row ? <>
       {!reject && <p>{ownerPaymentWords(locale, Boolean(row.moreThanRent)).lead(paymentMonths(row, locale), amount(row, row.amountMinor, locale))}</p>}
-      <dl><dt>{copy.amount}</dt><dd>{amount(row, row.amountMinor, locale)}</dd><dt>{copy.paidOn}</dt><dd>{row.paidOn}</dd><dt>{copy.last5}</dt><dd>{row.last5 ?? "—"}</dd></dl>
+      <dl>{whose}<dt>{copy.amount}</dt><dd>{amount(row, row.amountMinor, locale)}</dd><dt>{copy.paidOn}</dt><dd>{row.paidOn}</dd><dt>{copy.last5}</dt><dd>{row.last5 ?? "—"}</dd></dl>
       {!reject && (plan.length > 1 || plan.some(p => p.status === "partially_paid")) && <section>
         <h3>{copy.allocation}</h3><dl>{plan.map(p => <React.Fragment key={p.invoiceId}>
           <dt>{ownerPaymentWords(locale, Boolean(row.moreThanRent?.includes(p.invoiceId))).monthRent(p.periodStart ? ownerPaymentMonth(Number(p.periodStart.slice(5, 7)), locale) : "—")}</dt>
