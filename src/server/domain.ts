@@ -2988,7 +2988,7 @@ export async function generateStatement(session: Session, input: { ownerContactI
     const rule = calculation.rule ? {
       kind: calculation.rule.kind, hybrid_mode: calculation.rule.hybrid_mode,
       percent_bp: calculation.rule.percent_bp, fixed_amount_minor: calculation.rule.fixed_amount_minor,
-      minimum_minor: calculation.rule.minimum_minor, name: calculation.rule.name,
+      minimum_minor: calculation.rule.minimum_minor, name: calculation.rule.name, rounding: calculation.rule.rounding,
     } : null;
     const statement = await one<{ id: string }>(
       client,
@@ -3013,7 +3013,7 @@ export async function generateStatement(session: Session, input: { ownerContactI
         expenseTotal.toString(),
         calculation.payouts.toString(),
         closing,
-        JSON.stringify({ ...(rule ?? { name: null }), calculation_policy: calculation.calculationPolicy }),
+        JSON.stringify({ ...(rule ?? { name: null, rounding: calculation.noRuleRounding }), calculation_policy: calculation.calculationPolicy }),
         session.locale,
         session.userId,
         calculation.directRent.toString(),

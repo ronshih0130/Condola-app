@@ -43,7 +43,8 @@ export function buildStatementDetail(statementId: string, calc: StatementCalcula
     snapshot, lines, receipts, deposits, deposit: String(deposit), transfers: calc.transfers,
     ...(calc.settled?.length ? { settled: calc.settled } : {}), ...(calc.settledOpen?.length ? { settledOpen: calc.settledOpen } : {}),
     ...(calc.settledTaken ? { settledTaken: calc.settledTaken } : {}), ...(calc.feeReturned ? { feeReturned: calc.feeReturned } : {}),
-    previous: calc.previous, fee_rule: calc.rule, owner_contact_id: calc.ownerContactId,
+    previous: calc.previous, owner_contact_id: calc.ownerContactId,
+    fee_rule: calc.rule ?? (calc.noRuleRounding === undefined ? null : { name: null, rounding: calc.noRuleRounding }),
     properties: [...new Set([...calc.propertyAmounts.map(p => p.propertyId),
       ...calc.transfers.flatMap(t => t.property_id ? [t.property_id] : [])])],
   };
