@@ -4,7 +4,7 @@ import type { PageTransaction } from "./page-connection";
 
 type Open<P> = { client: Client; prepared: P; startedAt: number; settings: ReadSettings; end: (error?: unknown) => void; done: Promise<void> };
 /** What a list's statement runs under: its time limit, and a planner hint one of them needs. */
-export type ReadSettings = { limit: "2s" | "5s"; seqscan: "on" | "off" };
+export type ReadSettings = { limit: "1s" | "2s" | "5s"; seqscan: "on" | "off" };
 /**
  * One list: one statement that returns exactly one row.
  * `ask` decides from the permission answers of the transaction it will run in. When it throws, nothing is sent.

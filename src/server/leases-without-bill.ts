@@ -43,7 +43,8 @@ export async function readLeasesWithoutBill(input: Session, month?: string): Pro
   const session = await guardEffectiveSession(input, "stmt.view");
   assertPerm(session, "stmt.view");
   return tx(session.userId, client => withEffectiveReadAuthority(client, session, "stmt.view", async () => {
-    await client.query("SET LOCAL statement_timeout = '5s'");
+    // The last statement of this transaction, so the limit holds for no other one.
+    await client.query("SET LOCAL statement_timeout = '1s'");
     return (await client.query<{ counts: MonthBills }>(month ? countSql("$2::date") : LEASES_WITHOUT_BILL_SQL, month ? [session.orgId, `${month}-01`] : [session.orgId])).rows[0].counts;
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }

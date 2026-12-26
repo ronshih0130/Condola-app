@@ -2,11 +2,13 @@
 // 今天 is read. A cloned disposable database, synthetic data only.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import test from "node:test";
+import test, { mock } from "node:test";
 import { Client } from "pg";
+import { MonthNote } from "../components/v3/m/money/month-note";
 import { decisionSession } from "./b062-owner-payments.test.fixture";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import { USERS } from "./ids";
+import { readMoneyPage } from "./money-page";
 import { readFullBillPreview } from "./j32-full-bill-preview";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -50,12 +52,12 @@ async function lease(extra: { org?: string; start?: string; status?: string; ren
   await q("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [org, id, contact]);
   return { id, property, contact };
 }
-async function bill(of: Lease, extra: { org?: string; charge?: string; month?: string; status?: string } = {}) {
+async function bill(of: Lease, extra: { org?: string; charge?: string; month?: string; status?: string; until?: string } = {}) {
   const org = extra.org ?? ORG, first = extra.month ?? days.first, charge = extra.charge ?? "rent";
   const id = (await q(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,period_end,status) VALUES($1,$2,$3,$4,'TWD',$5::date,$5::date,($5::date+interval '1 month - 1 day')::date,'open') RETURNING id::text`,
     [org, of.property, of.id, `T-${randomUUID().slice(0, 12)}`, first]))[0].id;
   await q(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor,service_period)
-    VALUES($1,$2,1,$3::charge_type,'Synthetic',1200000,1200000,CASE WHEN $3='rent' THEN daterange($4::date,($4::date+interval '1 month')::date,'[)') END)`, [org, id, charge, first]);
+    VALUES($1,$2,1,$3::charge_type,'Synthetic',1200000,1200000,CASE WHEN $3='rent' THEN daterange($4::date,coalesce($5::date,($4::date+interval '1 month')::date),'[)') END)`, [org, id, charge, first, extra.until ?? null]);
   // The real stop rows and the bill's status in one transaction: the guard on bills admits it. No guard is bypassed.
   if (extra.status) { const request = randomUUID(), kind = extra.status; await db.query("BEGIN");
     await q(`INSERT INTO app.b124_stop_commands(org_id,actor_id,request_id,lease_id,bill_month,kind,reason_digest,invoice_ids,outcome) VALUES($1,$2,$3,$4,$5,$6,$7,ARRAY[$8::uuid],'stopped')`, [org, USERS.admin, request, of.id, first, kind, "a".repeat(64), id]);
@@ -78,6 +80,8 @@ async function today(as: Session) {
   assert.deepEqual(alone.data.noBills, page.noBills);
   return page;
 }
+/** The preview makes no further bill beside one that covers a part of the month (`coverage_conflict`), so the lease has its bill. */
+const PART = "a rent bill for part of the month";
 const LEFT_OUT = ["voided_month", "unsupported_frequency", "unsupported_currency", "zero_rent"], OVER = ["moved out last month", "announced for last month"];
 
 test("one company with every kind of lease: 今天 counts what the preview would still bill or asks to put right", async () => {
@@ -94,6 +98,7 @@ test("one company with every kind of lease: 今天 counts what the preview would
     "written off": { counts: false, make: async () => { const l = await lease(); await bill(l, { status: "written_off" }); return l; } },
     "billed last month only": { counts: true, make: async () => { const l = await lease(); await bill(l, { month: `${days.before.slice(0, 7)}-01` }); return l; } },
     "a bill for electricity only": { counts: true, make: async () => { const l = await lease(); await bill(l, { charge: "utility" }); return l; } },
+    [PART]: { counts: false, make: async () => { const l = await lease(); await bill(l, { until: `${days.month}-11` }); return l; } },
     "paid every three months": { counts: false, make: () => lease({ frequency: "quarterly" }) },
     "rent 0": { counts: false, make: () => lease({ rent: 0 }) },
     "in another currency": { counts: false, make: () => lease({ currency: "USD" }) },
@@ -104,16 +109,19 @@ test("one company with every kind of lease: 今天 counts what the preview would
     "deposit still to confirm": { counts: true, make: async () => { const l = await lease({ deposit: 2_400_000 });
       assert.equal((await q<{ hold: string }>("SELECT deposit_hold AS hold FROM leases WHERE id=$1", [l.id]))[0].hold, "pending"); return l; } },
   };
-  const made = new Map<string, string>(), bills = new Map<string, number>([["billed", 1]]); let want = 0, billed = 0;
+  const made = new Map<string, string>(), bills = new Map<string, number>([["billed", 1], [PART, 1]]); let want = 0, billed = 0;
   const admin = await session();
   for (const [name, kind] of Object.entries(kinds)) {
+    assert.ok(!(kind.counts && bills.has(name)), "no lease stands in both numbers");
     made.set((await kind.make()).id, name); want += Number(kind.counts); billed += bills.get(name) ?? 0;
     assert.deepEqual((await today(admin)).counts, { billed, missing: want }, name);
   }
   const preview = await inRequest(() => readFullBillPreview(admin, days.month)); assert.ok(preview.state === "ready", preview.state);
-  const toBill = preview.rows.filter(row => row.state !== "generated" && !LEFT_OUT.includes(row.reason ?? "") && ![...OVER, "imported this month"].includes(made.get(row.leaseId) ?? ""));
+  const part = preview.rows.filter(row => made.get(row.leaseId) === PART);
+  assert.deepEqual(part.map(row => [row.state === "generated", row.state === "ready", row.reason]), [[false, false, "coverage_conflict"]], "the preview offers no further bill");
+  const toBill = preview.rows.filter(row => row.state !== "generated" && !part.includes(row) && !LEFT_OUT.includes(row.reason ?? "") && ![...OVER, "imported this month"].includes(made.get(row.leaseId) ?? ""));
   assert.deepEqual(toBill.map(row => made.get(row.leaseId)).sort(), Object.entries(kinds).filter(([, kind]) => kind.counts).map(([name]) => name).sort(), "the preview's own rows");
-  assert.deepEqual((await today(admin)).counts, { billed: preview.rows.filter(row => row.state === "generated" && !OVER.includes(made.get(row.leaseId) ?? "")).length, missing: toBill.length });
+  assert.deepEqual((await today(admin)).counts, { billed: preview.rows.filter(row => row.state === "generated" && !OVER.includes(made.get(row.leaseId) ?? "")).length + part.length, missing: toBill.length });
   assert.deepEqual((await today(admin)).noBills, { preview: true, counts: { billed, missing: want } });
   assert.deepEqual((await today(await session(ORG, "manager"))).noBills, { preview: false, counts: { billed, missing: want } }, "the manager reads it without the link");
   for (const on of [false, true]) { await flag("lease_end_invoices", on); assert.deepEqual((await today(admin)).counts, { billed, missing: want }, `lease_end_invoices ${on}`); }
@@ -139,4 +147,26 @@ test("60 older leases and 10 imported this month, one bill missing in each group
   // What the first day of the next month sees: the imported leases are then from the month before.
   await q("UPDATE leases SET created_at=created_at-interval '1 month' WHERE org_id=$1", [EMPTY]);
   for (const as of [admin, accountant]) assert.deepEqual((await today(as)).noBills, { preview: true, counts: { billed: 68, missing: 2 } }, String(as.role));
+});
+test("the count runs into its limit of one second: 收款 keeps its list and amounts and only the sentence is missing, with one line in the log", async () => {
+  const admin = await session(OTHER), show = () => inRequest(async () => {
+    const page = await readMoneyPage(admin, { month: days.month, tab: "all" });
+    return { bills: page.bills, note: await MonthNote({ session: admin, month: days.month, anyBill: true, instead: null }) };
+  });
+  await lease({ org: OTHER });
+  const healthy = await show();
+  assert.ok(healthy.bills.state === "ready" && healthy.bills.counts.all === 2);
+  assert.match(JSON.stringify(healthy.note), /"missing":1/);
+  const original = Client.prototype.query, lines: string[] = [];
+  const slow = mock.method(Client.prototype, "query", function (this: Client, ...args: unknown[]) {
+    return Reflect.apply(original, this, String(args[0]).includes("'missing'") ? ["SELECT pg_sleep(60)"] : args);
+  } as never), log = mock.method(console, "error", (...line: unknown[]) => { lines.push(JSON.stringify(line)); });
+  const started = Date.now();
+  try {
+    const late = await show();
+    assert.deepEqual(late.bills, healthy.bills); assert.doesNotMatch(JSON.stringify(late.note), /missing/);
+  } finally { slow.mock.restore(); log.mock.restore(); }
+  assert.ok(Date.now() - started < 4_000, `${Date.now() - started} ms`);
+  assert.equal(lines.filter(line => line.includes("leases_without_bill")).length, 1);
+  assert.doesNotMatch(lines.join(), /Synthetic|1200000/);
 });

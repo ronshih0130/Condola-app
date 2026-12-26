@@ -223,9 +223,10 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     from: (row: { bills: (BillRow & { lease_id: string })[]; ended?: EndedBill[] }, { period, currency }) => ({ rows: row.ended ? withEndedBills(row.bills, row.ended) : row.bills, month: Number(period!.slice(5)), defaultCurrency: currency! }) });
 
   /** MGT-233: how many leases have their bill of this month and how many have none. A statement of its own, behind the lists
-   * and in their snapshot, so that a slow or broken count takes nothing along; asked only with billing_previews. */
+   * and in their snapshot, so that a slow or broken count takes nothing along, with a shorter limit than theirs, because the page waits for it; the
+   * next statement sets its own again. Asked only with billing_previews. */
   const withoutBill = gate.state === "ready" && gate.switches.on.billing_previews === true;
-  const billCounts = (): Ask<Admission, MonthBills> => ({ ...LIST, by: figuresBy, ask: () => ({ sql: LEASES_WITHOUT_BILL_SQL, values: [org] }), from: (row: { counts: MonthBills }) => row.counts });
+  const billCounts = (): Ask<Admission, MonthBills> => ({ limit: "1s", seqscan: "on", by: figuresBy, ask: () => ({ sql: LEASES_WITHOUT_BILL_SQL, values: [org] }), from: (row: { counts: MonthBills }) => row.counts });
 
   /** The small numbers. Refused or switched off is decided here, exactly as each reader decides it.
    * `repairIds`: the repairs whose titles are still to be read, or null. */

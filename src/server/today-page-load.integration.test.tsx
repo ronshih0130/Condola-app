@@ -449,8 +449,11 @@ test("MGT-233：未產生帳單的份數讀不到或太慢，只少那一句，�
       const started = Date.now(), page = await broken(text => text.includes(LEASES_WITHOUT_BILL_SQL), instead, () => together(staff.admin.session)), took = Date.now() - started;
       assert.deepEqual(data(page), { ...data(healthy), monthly: figure }, `${instead}, ${on}`);
       assert.doesNotMatch(page.html, /today-missing-bills|帳單目前無法載入/);
-      assert.ok(took < 8_000, `${instead}, ${on}: ${took} ms`);
+      assert.ok(took < 4_000, `${instead}, ${on}: ${took} ms`);
     }
+    // Its limit is one second and stays on for nothing else: what comes after it may take longer than that.
+    const after = await broken(FAULTS.bills.match, text => `SELECT q.* FROM (SELECT pg_sleep(1.4)) s, LATERAL (${text}) q`, () => together(staff.admin.session));
+    assert.deepEqual(data(after), data(healthy), `after the count, ${on}`);
     // The amounts slow but in time, and the count too slow: the amounts stay.
     const slow = await broken(text => text.includes(LEASES_WITHOUT_BILL_SQL) || FAULTS.monthly.match(text, []),
       text => text.includes(LEASES_WITHOUT_BILL_SQL) ? "SELECT pg_sleep(60)" : `SELECT q.* FROM (SELECT pg_sleep(2.6)) s, LATERAL (${text}) q`, () => together(staff.admin.session));
