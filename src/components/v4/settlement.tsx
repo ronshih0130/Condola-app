@@ -11,7 +11,7 @@ import { countLines, openRentText } from "@/i18n/lanes/brand-v3-settled-staff";
 import { brandV3TopupCopy } from "@/i18n/lanes/brand-v3-topup";
 import { parseTopupAmount, refundedBeyond, TOPUP_NOTE_MAX, topupDay, topupMoney, topupOver } from "@/lib/deposit-topup";
 import { OWNER_PARTS, partProblem, typedByHand } from "@/lib/owner-report-part";
-import { removedInLaterVersion, validateLines, type EditableLine, type R3moRead, type R3moView } from "@/lib/r3mo-ui";
+import { decimal, removedInLaterVersion, validateLines, type EditableLine, type R3moRead, type R3moView } from "@/lib/r3mo-ui";
 import { R3MO_ENDPOINT } from "@/lib/r3mo-files";
 import { displaySampleName } from "@/sample-name";
 import type { TopupView } from "@/server/mf3-deposit-topup";
@@ -30,8 +30,13 @@ import { panelClosed } from "./panel-closed";
 const t = makeT("zh-TW"), sentWords = sentSettlementCopy("zh-TW"), topupWords = brandV3TopupCopy("zh-TW"), zero = BigInt(0);
 /** 「應退 {a}・已退 {b}」: 4.0 writes a comma between two facts. */
 const comma = (text: string) => text.replace(/\s?・\s?/g, "，");
+const c_need = `（${c.required}）`;
 const FILES = "image/jpeg,image/png,image/webp,application/pdf";
 const Chevron = () => <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>;
+/** 「1800.00」 from the server stands in a field as 「1800」. */
+const tidy = (amount: string) => amount.replace(/\.0+$/, "");
+/** 「必填」 is written one way on this page: 「金額（必填）」 becomes 「金額 必填」. */
+const Asked = ({ text }: { text: string }) => { const [name, need] = [text.replace(c_need, ""), text.includes(c_need)]; return <span>{name}{need ? <> <Need /></> : null}</span>; };
 const Need = () => <small className="b4-m">{c.required}</small>;
 
 /** A panel of this page. `held`: something is being sent, or its answer is still missing, so it can't be closed. */
@@ -51,7 +56,7 @@ type Page = { leaseId: string; address: string; tenant: string; owner: string | 
   /** 記錄已收 and 作廢 on this page: what the page of its own reads (MGT-151), while the settlement sent last owes or got something. */ topup?: TopupView | null };
 
 export function SettlementV4(props: Page) {
-  const s = useSettlement(props), { leaseId } = props;
+  const s = useSettlement({ leaseId: props.leaseId, initial: props.initial, readSaved: true }), { leaseId } = props;
   const body = s.start && !s.begun && !s.loading && !s.error ? <div className="b4-empty" data-testid="r3mo-start"><p className="b4-say">{c.noNotice}</p>
       {s.start.canStart ? <button type="button" className="b4-btn pri" onClick={() => s.setBegun(true)}>{c.start}</button> : null}
       {s.start.canStart && s.start.recordNotice ? <a className="b4-lk" href={`/m/handover/${leaseId}`}>{c.recordNotice}</a> : null}</div>
@@ -63,32 +68,43 @@ export function SettlementV4(props: Page) {
 }
 
 function Settlement({ leaseId, address, tenant, owner, collect, topup, s, view }: Page & { s: SettlementState; view: R3moView }) {
-  const { amount, editable, lines, busy, confirm, conflict, uploadsPending, ownerReport, deposit, net, back, paid, unrecorded, toast } = s;
+  const { amount, editable, lines, busy, confirm, conflict, uploadsPending, ownerReport, deposit, paid, unrecorded, toast } = s;
   const router = useRouter(), frozen = busy || confirm || uploadsPending, stopped = frozen || !!conflict;
   const [open, setOpen] = useState<{ clientId: string; lineId?: string; before: EditableLine | null } | null>(null);
   // Saving gives a line of the server its own id here; the panel over it stays open.
   const opened = open ? lines.find(l => l.clientId === open.clientId) ?? lines.find(l => !!l.lineId && l.lineId === open.lineId) : undefined;
-  useEffect(() => { if (open && opened?.lineId && opened.lineId !== open.lineId) setOpen({ ...open, lineId: opened.lineId }); }, [open, opened]);
+  useEffect(() => { const lineId = opened?.lineId; if (open && lineId && lineId !== open.lineId) setOpen(now => now && now.clientId === open.clientId ? { ...now, lineId } : now); }, [open, opened]);
+  // 取消 after the panel's values were saved: what stood there before is saved again, once it is back in the list.
+  const again = useRef(false);
+  useEffect(() => { if (again.current && !busy) { again.current = false; void s.run(false); } });
   const said = useRef<HTMLDivElement>(null), sent = !s.draftActive && !!view.sentVersion, top = toast !== "" && toast !== c.draftSaved;
   // The button that was pressed is gone after 送出 and 記錄已退, so the answer takes the focus.
   useEffect(() => { if (top) said.current?.focus(); }, [top]);
 
   const left = BigInt(view.totals.remainingRefundMinor ?? "0"), owes = BigInt(view.totals.remainingTopupMinor ?? "0"), gone = BigInt(view.totals.refundedMinor);
+  // While a panel is open, list and figures stay as they were: they follow once the deduction is added.
+  const of = (line?: EditableLine | null) => line ? BigInt(validateLines([line], Number(view.minorUnit)).total) : zero, typed = opened && open ? of(opened) - of(open.before) : zero;
+  const total = String(BigInt(s.total) - typed), net = s.net === null ? null : s.net + typed, back = s.back + typed;
+  // All that the tenant has to pay: the deductions above the deposit, and what had already gone back to them (TEN-48 shows them the same).
   const owed = net !== null && gone - net > zero ? gone - net : zero;
-  // The figures of 3.0's rows. While a draft is open they follow what is typed; once sent, what moved since counts as well.
-  const due = net === null ? null : paid > zero && back > zero ? { label: c.refundDue, minor: back } : net < zero ? { label: c.topupDue, minor: -net } : { label: c.refundDue, minor: net };
+  // The figures of 3.0's rows, and once money went back the whole sum that is owed; once sent, what moved since counts as well.
+  const due = net === null ? null : gone > zero && owed > paid ? { label: c.topupDue, minor: owed } : paid > zero && back > zero ? { label: c.refundDue, minor: back } : net < zero ? { label: c.topupDue, minor: -net } : { label: c.refundDue, minor: net };
   const head = !due ? null : !sent ? due : owes > zero ? { label: c.topupDue, minor: owed } : left > zero ? { label: c.refundDue, minor: back }
     : gone > zero && !(net! < zero && paid > zero) ? { label: sentWords.refunded, minor: gone } : paid > zero ? { label: c.toppedUp, minor: paid } : due;
-  const empty = deposit === "0" && paid === zero && (editable ? lines.length : view.lines.length) === 0;
+  const empty = deposit === "0" && paid === zero && gone === zero && (editable ? lines.length : view.lines.length) === 0;
   const position = c.refundPosition.replace("{a}", amount((back > zero ? back : zero).toString())).replace("{b}", amount(view.totals.refundedMinor));
+  // Who pays it back, unless that is asked below; 「實際退了多少，送出後另外記。」 only until it is sent.
+  const keeper = view.actualDeposit.state === "ready" && !(editable && ownerReport?.ask) ? view.actualDeposit.keeper : null, who = keeper === "owner" ? c.refundHint : keeper === "company" ? c.refundHintCompany : c.refundHintUnknown;
+  const hint = sent ? who.replace(c.refundHintUnknown, "") : who;
   const less = (minor: string) => BigInt(minor) > zero ? `−${amount(minor)}` : amount(minor);
-  const facts = <dl className="b4-facts"><Fact label={c.deposit}>{amount(deposit!)}</Fact><Fact label={c.total}>{less(s.total)}</Fact>
+  const facts = <dl className="b4-facts"><Fact label={c.deposit}>{amount(deposit!)}</Fact><Fact label={c.total}>{less(total)}</Fact>
     {paid > zero && head?.label !== c.toppedUp ? <Fact label={c.toppedUp}>{amount(String(paid))}</Fact> : null}</dl>;
   // What this page needs from the page of the top-ups follows what was sent here a moment ago.
-  const needsTopup = s.record || s.toEntries, asked = useRef("");
+  // Money that went back counts here: 3.0's own condition leaves it out, and so would leave staff without the button.
+  const wants = BigInt(view.publishedPosition?.remainingTopupMinor ?? "0") > zero && (sent || owed > paid), needsTopup = wants || BigInt(view.publishedPosition?.toppedUpMinor ?? "0") > zero, asked = useRef("");
   const key = `${view.settlementId}:${view.sentVersion}:${owed}`, behind = needsTopup && (topup === undefined || (sent && !!topup && topup.owedMinor !== String(owed)));
   useEffect(() => { if (behind && asked.current !== key) { asked.current = key; router.refresh(); } }, [behind, key, router]);
-  const entries = topup && topup.settlementId === view.settlementId ? topup : null, canRecord = s.record && !!entries?.canRecord;
+  const entries = topup && topup.settlementId === view.settlementId ? topup : null, canRecord = wants && !!entries?.canRecord;
   const start = (clientId: string | null) => { if (clientId) setOpen({ clientId, before: null }); };
   const row = { s, view, leaseId };
 
@@ -96,6 +112,7 @@ function Settlement({ leaseId, address, tenant, owner, collect, topup, s, view }
     {conflict ? <div className="b4-note warn b4-settle-say" role="alert"><p>{conflict}</p><button type="button" className="b4-btn" disabled={busy} onClick={() => void s.latest()}>{c.latest}</button></div> : null}
     {editable && view.sentVersion ? <div className="b4-note b4-settle-say" role="status"><p>{c.correcting.replaceAll("{N}", String(view.sentVersion)).replace("{N+1}", String(Number(view.sentVersion) + 1))}</p>
       <button type="button" className="b4-lk" disabled={busy || uploadsPending} onClick={() => void s.correction("cancel_correction")}>{c.cancelCorrection}</button></div> : null}
+    <div className="b4-settle-cols"><div className="b4-settle-money">
     <div className="b4-settle-toast" role="status" ref={said} tabIndex={-1}>{top ? <div className="b4-note"><p>{toast}</p>{toast === c.sent ? <p>{c.sentTell}</p> : null}</div> : null}</div>
 
     {unrecorded ? <div className="b4-settle-ask"><div className="b4-note warn b4-settle-say" data-testid="r3mo-unrecorded"><p>{c.unrecorded.replace("{金額}", amount(unrecorded))}</p>
@@ -105,17 +122,19 @@ function Settlement({ leaseId, address, tenant, owner, collect, topup, s, view }
       {s.askDeposit && !s.notReceived ? <p className="b4-err" role="alert" id="r3mo-ask-deposit">{c.unrecordedAsk}</p> : null}</div> : null}
     {unrecorded && !s.notReceived ? null : empty ? <p>{c.empty}</p> : head ? <div className="b4-settle-sum">
       <div className="b4-settle-head" data-testid="settlement-head"><p className="b4-say">{head.label}</p><p className="b4-amt num">{amount(String(head.minor))}</p>
-        {sent && owed > zero && (owes > zero || paid > zero) ? <p data-testid="topup-line">{comma(topupWords.line.replace("{owed}", amount(String(owed))).replace("{paid}", amount(String(paid))))}</p> : null}
-        {sent && (gone > zero || left > zero) ? <p data-testid="settlement-position">{comma(position)}</p> : null}</div>
+        {owed > zero && (sent ? owes > zero || paid > zero : gone > zero && paid > zero) ? <p data-testid="topup-line">{comma(topupWords.line.replace("{owed}", amount(String(owed))).replace("{paid}", amount(String(paid))))}</p> : null}
+        {gone > zero || (sent && left > zero) ? <p data-testid="settlement-position">{comma(position)}</p> : null}</div>
       {facts}
-      {back > zero && (!sent || left > zero) ? <p className="b4-m">{view.actualDeposit.state !== "ready" ? c.refundHintUnknown : view.actualDeposit.keeper === "owner" ? c.refundHint : view.actualDeposit.keeper === "company" ? c.refundHintCompany : c.refundHintUnknown}</p> : null}
+      {hint && back > zero && (!sent || left > zero) ? <p className="b4-m">{hint}</p> : null}
     </div> : null}
     {sent && left > zero ? <button type="button" className="b4-btn pri b4-settle-go" disabled={busy} onClick={() => s.setRefund(true)}>{c.refund}</button> : null}
     {entries ? <TopupSheet locale="zh-TW" leaseId={leaseId} settlementId={entries.settlementId} currency={entries.currency} minorUnit={entries.minorUnit} owedMinor={entries.owedMinor} paidMinor={entries.paidMinor} toOwner={entries.collector === "owner"}
-      onSaved={() => void s.moneyAgain()} draw={d => <Topup d={d} view={entries} shown={canRecord} solid={sent} disabled={busy} />} />
-      : needsTopup ? <a className="b4-lk b4-settle-go" data-testid={s.record ? "r3mo-record-topup" : "r3mo-see-topups"} href={`/m/leases/${leaseId}/settlement`}>{topupWords[s.record ? "record" : "seeEntries"]}</a> : null}
-    {entries?.entries.length ? <TopupEntries view={entries} locale="zh-TW" onSaved={() => void s.moneyAgain()} draw={d => <Entries d={d} view={entries} />} /> : null}
+      onSaved={() => void s.moneyAgain()} draw={d => <Topup d={d} view={entries} shown={canRecord} solid={sent} disabled={stopped} />} />
+      : needsTopup ? <a className="b4-lk b4-settle-go" data-testid={wants ? "r3mo-record-topup" : "r3mo-see-topups"} href={`/m/leases/${leaseId}/settlement`}>{topupWords[wants ? "record" : "seeEntries"]}</a> : null}
+    {entries?.entries.length ? <TopupEntries view={entries} locale="zh-TW" onSaved={() => void s.moneyAgain()} draw={d => <Entries d={d} view={entries} disabled={stopped} />} /> : null}
 
+    </div>
+    <div className="b4-settle-from">
     <OpenRent s={s} collect={collect} />
     <Bills s={s} view={view} stopped={stopped} />
     <Electricity s={s} view={view} stopped={stopped} start={start} />
@@ -126,22 +145,24 @@ function Settlement({ leaseId, address, tenant, owner, collect, topup, s, view }
         {sent && view.canEditTerms ? <button type="button" className="b4-lk" disabled={busy} onClick={() => void s.correction("begin_correction")}>{c.correct}</button> : null}</div>
       {editable && !lines.length ? <p className="b4-m">{c.guidance}</p> : null}
       {editable ? lines.length ? <ul className="b4-list b4-settle-lines">{lines.map(line => <Line key={line.clientId} {...row} line={line} adding={open?.before === null && line === opened}
-          open={line === opened} hidden={open?.before === null && line === opened && !line.lineId} onOpen={() => setOpen({ clientId: line.clientId, lineId: line.lineId, before: line })} onClose={() => setOpen(null)} before={open?.before ?? null} />)}</ul> : null
+          open={line === opened} hidden={open?.before === null && line === opened && !line.lineId} onOpen={() => setOpen({ clientId: line.clientId, lineId: line.lineId, before: line })} onClose={() => setOpen(null)} before={open?.before ?? null} saveAgain={() => { again.current = true; }} />)}</ul> : null
         : view.lines.length ? <ul className="b4-list b4-settle-lines">{view.lines.map(line => <li key={line.lineId} data-testid="r3mo-sent-line"><div className="b4-settle-line"><span><b>{line.category}</b>
             {line.note ? <span className="b4-m b4-settle-text">{line.note}</span> : null}<Files view={view} leaseId={leaseId} line={line} /><Counts s={s} lineId={line.lineId} /></span><b className="num">{less(line.amountMinor)}</b></div></li>)}</ul>
         : empty ? null : <p className="b4-m">{sentWords.noLines}</p>}
       {view.canEditTerms && s.retainedEdits.length ? <ul className="b4-list b4-settle-lines">{s.retainedEdits.map((line, n) => <li key={`${line.clientId}-${n}`} data-testid="r3mo-kept"><div className="b4-settle-line"><b>{line.category}</b><b className="num">{line.amount}</b></div>
           <p className="b4-err">{c.lineFailed}</p></li>)}</ul> : null}
-      {editable ? <button type="button" className="b4-btn b4-settle-add" disabled={frozen} onClick={() => start(s.addLine())}>{c.add}</button> : null}
+      {editable ? <button type="button" className="b4-btn b4-settle-add" disabled={stopped} onClick={() => start(s.addLine())}>{c.add}</button> : null}
     </section>
 
+    </div>
+    <div className="b4-settle-end">
     {editable ? <div className="b4-settle-send">
       <Problems s={s} />
       {s.askParts && ownerReport?.hasOwner === false && lines.length > 0 ? <p className="b4-note" role="status" data-testid="r3mo-no-owner">{ownerWords.noOwner}</p> : null}
       {s.askReplaced ? s.replaced.map(r => <p className="b4-err" role="alert" key={r.line.clientId}>{s.replacedText(r)}</p>) : null}
       {s.uploadBlocked && uploadsPending ? <p className="b4-err" role="alert">{c.uploading}</p> : null}
-      <div className="b4-acts"><button type="button" className="b4-btn pri wide" disabled={busy || confirm} onClick={s.askSend}>{c.sendAction}</button>
-        <button type="button" className="b4-lk" disabled={frozen} onClick={() => void s.run(false)}>{busy ? c.saving : c.draft}</button></div>
+      <div className="b4-acts"><button type="button" className="b4-btn pri wide" disabled={busy || confirm || !!conflict} onClick={s.askSend}>{c.sendAction}</button>
+        <button type="button" className="b4-lk" disabled={stopped} onClick={() => void s.run(false)}>{busy ? c.saving : c.draft}</button></div>
       <p className="b4-settle-saved" role="status">{toast === c.draftSaved ? toast : ""}</p>
     </div> : <Problems s={s} />}
 
@@ -149,10 +170,12 @@ function Settlement({ leaseId, address, tenant, owner, collect, topup, s, view }
       <p className="b4-m">{c.sharedHint}</p></section>
     <History view={view} amount={amount} shown={view.versions.length > 1 || (editable && view.versions.length > 0)} />
 
+    </div></div>
     {s.refund ? <Refund leaseId={leaseId} view={view} context={`${address}，${tenant}`} position={comma(position)} close={() => s.setRefund(false)} saved={async text => { s.setRefund(false); s.setToast(text); await s.refresh(); }} /> : null}
     <Panel small open={editable && confirm} title={c.sendTitle} close={() => s.setConfirm(false)} data-testid="r3mo-confirm">
       <p className="b4-m">{address}，{tenant}</p>
-      {due ? <dl className="b4-facts"><Fact label={c.deposit}>{amount(deposit!)}</Fact><Fact label={c.total}>{less(s.total)}</Fact>{paid > zero && back > zero ? <Fact label={c.toppedUp}>{amount(String(paid))}</Fact> : null}<Fact label={due.label}><b>{amount(String(due.minor))}</b></Fact></dl> : null}
+      {due ? <dl className="b4-facts"><Fact label={c.deposit}>{amount(deposit!)}</Fact><Fact label={c.total}>{less(total)}</Fact>{paid > zero && back > zero ? <Fact label={c.toppedUp}>{amount(String(paid))}</Fact> : null}<Fact label={due.label}><b>{amount(String(due.minor))}</b></Fact></dl> : null}
+      {gone > zero ? <p>{comma(position)}</p> : null}
       {unrecorded ? <p>{c.unrecordedSend.replace("{零}", amount("0"))}</p> : null}
       {s.above.length ? <div className="b4-settle-ask"><div className="b4-note warn">{s.above.map(line => <p key={line.clientId}>{s.aboveText(line.registrationId)}</p>)}</div>
         <label className="b4-ck"><input type="checkbox" checked={s.checked} onChange={event => s.setCheckedAbove(event.target.checked ? s.aboveKey : "")} /><span>{c.electricityChecked}</span></label></div> : null}
@@ -165,15 +188,16 @@ function Settlement({ leaseId, address, tenant, owner, collect, topup, s, view }
 const Fact = ({ label, children }: { label: ReactNode; children: ReactNode }) => <div><dt>{label}</dt><dd className="num">{children}</dd></div>;
 
 /** What kept the last save from being complete, with its 再試一次. On the page, and in the panel where a file was being added. */
-function Problems({ s, inPanel }: { s: SettlementState; inPanel?: boolean }) {
+function Problems({ s, close }: { s: SettlementState; close?: () => void }) {
+  const inPanel = !!close;
   // A field that was put right since the last save isn't wrong any more.
   const wrong = s.editable && s.lines.some(line => s.fields[line.clientId] && Object.keys(validateLines([line], Number(s.view?.minorUnit ?? 0)).fields).length);
-  const again = <button type="button" className="b4-btn" disabled={s.busy || !!s.conflict} onClick={s.retryFailed}>{c.retry}</button>;
+  const again = <button type="button" className="b4-btn" disabled={s.busy} onClick={s.retryFailed}>{c.retry}</button>;
   return <>
     {wrong ? <p className="b4-err" role="alert">{c.invalidFields}</p> : null}
-    {inPanel && s.conflict ? <p className="b4-note warn" role="alert">{s.conflict}</p> : null}
-    {s.view?.canEditTerms && s.saveFailed ? <div className="b4-note danger b4-settle-say" role="alert"><p>{c.saveFailed}</p>{inPanel ? null : again}</div> : null}
-    {s.editable && s.ownerUnread ? <div className="b4-note danger b4-settle-say" role="alert"><p>{ownerWords.unread}</p>{inPanel ? null : again}</div> : null}
+    {close && s.conflict ? <div className="b4-note warn b4-settle-say" role="alert"><p>{s.conflict}</p><button type="button" className="b4-btn" disabled={s.busy} onClick={() => void s.latest().then(close)}>{c.latest}</button></div> : null}
+    {s.view?.canEditTerms && s.saveFailed && !s.conflict ? <div className="b4-note danger b4-settle-say" role="alert"><p>{c.saveFailed}</p>{inPanel ? null : again}</div> : null}
+    {s.editable && s.ownerUnread && !s.conflict ? <div className="b4-note danger b4-settle-say" role="alert"><p>{ownerWords.unread}</p>{inPanel ? null : again}</div> : null}
   </>;
 }
 
@@ -200,14 +224,14 @@ function Choice<V extends string>({ legend, why = [], options, value, problem, d
     {problem ? <p className="b4-err" role="alert" id={`${id}-ask`}>{problem}</p> : null}</fieldset>;
 }
 
-type LineProps = { s: SettlementState; view: R3moView; leaseId: string; line: EditableLine; open: boolean; adding: boolean; hidden: boolean; before: EditableLine | null; onOpen: () => void; onClose: () => void };
+type LineProps = { s: SettlementState; view: R3moView; leaseId: string; line: EditableLine; open: boolean; adding: boolean; hidden: boolean; before: EditableLine | null; onOpen: () => void; onClose: () => void; saveAgain: () => void };
 /** One deduction: its row, and the panel with its fields. The panel stays on the page while it is closed, so a file that failed can still be sent again. */
-function Line({ s, view, leaseId, line, open, adding, hidden, before, onOpen, onClose }: LineProps) {
+function Line({ s, view, leaseId, line, open, adding, hidden, before, onOpen, onClose, saveAgain }: LineProps) {
   const { amount, busy, confirm, uploadsPending, conflict, ownerReport } = s, frozen = busy || confirm || uploadsPending, stopped = frozen || !!conflict, id = useId();
   const [tried, setTried] = useState(false), saved = useRef(false), first = useRef<HTMLInputElement>(null);
-  if (open && uploadsPending) saved.current = true;
+  if (open && (uploadsPending || busy)) saved.current = true;
   useEffect(() => { if (open) { saved.current = false; setTried(false); if (adding) first.current?.focus(); } }, [open, adding]);
-  const unit = Number(view.minorUnit), minor = s.minorOf(line.amount), own = tried || s.fields[line.clientId] ? validateLines([line], unit).fields[line.clientId] : undefined;
+  const unit = Number(view.minorUnit), minor = s.minorOf(line.amount), shown = open && before ? before : line, own = tried || s.fields[line.clientId] ? validateLines([line], unit).fields[line.clientId] : undefined;
   const files = view.lines.find(row => row.lineId === line.lineId)?.evidence ?? [], whole = s.wholeOf(line.registrationId), taken = s.replaced.find(r => r.line.clientId === line.clientId);
   const above = s.above.some(a => a.clientId === line.clientId), rest = !taken && whole && minor !== null && BigInt(minor) > zero ? BigInt(whole.amountMinor) - BigInt(minor) : zero;
   const problem = line.invoiceId ? view.unpaidBills?.find(bill => bill.invoiceId === line.invoiceId)?.problem : undefined, part = s.askParts && typedByHand(line), unanswered = part && s.askOwner ? partProblem(line, ownerReport!) : null;
@@ -218,22 +242,28 @@ function Line({ s, view, leaseId, line, open, adding, hidden, before, onOpen, on
     {rest > zero ? <p className="b4-m" role="status">{c.electricityRest.replace("{金額}", amount(String(rest)))}</p> : null}
     {problem ? <p className="b4-err" role="alert" data-testid="r3mo-bill-problem">{billProblem(problem)}</p> : null}
     {line.failed ? <p className="b4-err" role="alert">{c.lineFailed}</p> : null}</>;
-  /** 確定: only this deduction is looked at; it is saved with the draft, as in 3.0. */
-  const done = () => { setTried(true); if (!Object.keys(validateLines([line], unit).fields).length) onClose(); };
-  const cancel = () => { if (adding) { onClose(); void s.removeLine(line); } else { if (before && (before.category !== line.category || before.amount !== line.amount || before.note !== line.note || before.ownerPart !== line.ownerPart)) s.putBack({ ...before, clientId: line.clientId }, saved.current || line.lineId !== before.lineId); onClose(); } };
+  /** 新增扣款 and 確定 save the draft, so nothing is lost with the page. If that fails, the panel stays with what was typed. */
+  const done = async () => { setTried(true); if (Object.keys(validateLines([line], unit).fields).length) return; if (!line.dirty || await s.run(false)) onClose(); };
+  /** 取消: the list as it was before the panel opened, also where an upload or a failed save already stored something. */
+  const cancel = () => {
+    onClose();
+    if (adding) { if (line.lineId) void s.removeLine(line); else s.dropNew(line.clientId); return; }
+    if (!before || (!line.dirty && before.category === line.category && before.amount === line.amount && before.note === line.note && before.ownerPart === line.ownerPart)) return;
+    s.putBack({ ...before, clientId: line.clientId }, saved.current); if (saved.current) saveAgain();
+  };
   return <li className={hidden ? "b4-settle-coming" : undefined} data-testid="r3mo-line" data-failed={line.failed || undefined}>
-    {hidden ? null : <button type="button" className="b4-settle-line" disabled={frozen} aria-haspopup="dialog" onClick={onOpen}><span><b>{line.category || c.category}</b>{line.note ? <span className="b4-m b4-settle-text">{line.note}</span> : null}
+    {hidden ? null : <button type="button" className="b4-settle-line" disabled={frozen} aria-haspopup="dialog" onClick={onOpen}><span><b>{shown.category || c.category}</b>{shown.note ? <span className="b4-m b4-settle-text">{shown.note}</span> : null}
         <span className="b4-m b4-settle-text">{files.length ? `${c.evidence} ${files.length}` : sentWords.noFile}</span><Counts s={s} lineId={line.lineId} /></span>
-      <b className="num">{minor === null ? line.amount : `−${amount(minor)}`}</b><Chevron /></button>}
+      <b className="num">{s.minorOf(shown.amount) === null ? shown.amount : `−${amount(s.minorOf(shown.amount)!)}`}</b><Chevron /></button>}
     {open ? null : <>{hints}{own ? <p className="b4-err" role="alert">{[own.category, own.amount].filter(Boolean).join("")}</p> : null}
       {unanswered ? <p className="b4-err" role="alert">{unanswered === "part" ? ownerWords.choosePart : ownerWords.openBill}</p> : null}</>}
     <Panel open={open} title={adding ? line.registrationId ? c.electricityAddByHand : ADD : line.category || c.category} held={frozen} close={cancel} data-testid="r3mo-line-panel">
       {adding && !line.registrationId ? <p className="b4-m">{c.guidance}</p> : null}
       {whole?.byHand && !taken ? <p>{(whole.ownShare ? c.electricityOwnPart : c.electricityOnlyPart).replace("{金額}", s.wholeAmount(line.registrationId))}</p> : null}
-      <form className="b4-form" noValidate onSubmit={event => { event.preventDefault(); done(); }}>
+      <form className="b4-form" noValidate onSubmit={event => { event.preventDefault(); void done(); }}>
         <div><label className="b4-f"><span>{c.category} <Need /></span><input ref={first} className="b4-inp" value={line.category} disabled={frozen} aria-invalid={!!own?.category || undefined} aria-describedby={own?.category ? `${id}-category` : undefined} onChange={event => s.change(line.clientId, "category", event.target.value)} /></label>
           {own?.category ? <p className="b4-err" role="alert" id={`${id}-category`}>{own.category}</p> : null}</div>
-        <div><label className="b4-f"><span>{c.amount}（{s.currency === "TWD" ? "NT$" : s.currency}） <Need /></span><input className="b4-inp" inputMode="decimal" value={line.amount} disabled={frozen} aria-invalid={!!own?.amount || undefined} aria-describedby={own?.amount ? `${id}-amount` : undefined} onChange={event => s.change(line.clientId, "amount", event.target.value)} /></label>
+        <div><label className="b4-f"><span>{c.amount}（{s.currency === "TWD" ? "NT$" : s.currency}） <Need /></span><input className="b4-inp" inputMode="decimal" value={line.amount === before?.amount ? tidy(line.amount) : line.amount} disabled={frozen} aria-invalid={!!own?.amount || undefined} aria-describedby={own?.amount ? `${id}-amount` : undefined} onChange={event => s.change(line.clientId, "amount", event.target.value)} /></label>
           {own?.amount ? <p className="b4-err" role="alert" id={`${id}-amount`}>{own.amount}</p> : null}</div>
         {open ? hints : null}
         {/* MGT-168-AC13: only an electricity deduction has a description; every other one says what it is for in 類別. */}
@@ -241,8 +271,8 @@ function Line({ s, view, leaseId, line, open, adding, hidden, before, onOpen, on
         {part ? <Choice legend={ownerWords.belongs} value={line.ownerPart} disabled={frozen} testid="r3mo-part" why={ownerReport!.openBill ? [ownerWords.openBill] : []} problem={unanswered === "part" ? ownerWords.choosePart : null}
           options={OWNER_PARTS.map(value => ({ value, label: ownerWords[value], hint: ownerWords[`${value}Hint`], off: value === "rent" && ownerReport!.openRent === true }))} onChange={value => s.change(line.clientId, "ownerPart", value)} /> : null}
         <Evidence s={s} view={view} leaseId={leaseId} line={line} files={files} disabled={stopped} />
-        {open ? <Problems s={s} inPanel /> : null}
-        <div className="b4-acts"><button type="submit" className="b4-btn pri wide" disabled={frozen}>{adding ? line.registrationId ? c.electricityAddByHand : ADD : topupWords.confirm}</button>
+        {open ? <Problems s={s} close={onClose} /> : null}
+        <div className="b4-acts"><button type="submit" className="b4-btn pri wide" disabled={stopped}>{busy ? c.saving : adding ? line.registrationId ? c.electricityAddByHand : ADD : topupWords.confirm}</button>
           <button type="button" className="b4-lk" disabled={frozen} onClick={cancel}>{c.cancel}</button></div>
         {adding ? null : <button type="button" className="b4-btn del b4-settle-remove" disabled={stopped} onClick={() => { onClose(); void s.removeLine(line); }}>{c.removeItem}</button>}
       </form>
@@ -326,13 +356,19 @@ function History({ view, amount, shown }: { view: R3moView; amount: (minor: stri
       return <Fact key={line.lineId} label={removed ? <><s>{line.category}</s> <span className="b4-st mute">{c.deleted}</span></> : line.category}>{removed ? <s>{amount(line.amountMinor)}</s> : amount(line.amountMinor)}</Fact>; })}</dl> : <p className="b4-m">{sentWords.noLines}</p>}</li>)}</ul></section>;
 }
 
+/** What is still open, as 3.0 writes an amount in a field. */
+const editableAmount = (view: R3moView) => decimal(view.totals.remainingRefundMinor ?? "0", Number(view.minorUnit));
 /** 記錄已退 (`x-settle-refund*`). While an answer is missing it stays open: the same request has to be sent again. */
 function Refund({ leaseId, view, context, position, close, saved }: { leaseId: string; view: R3moView; context: string; position: string; close: () => void; saved: (toast: string) => Promise<void> }) {
-  const r = useRefund({ leaseId, view, saved }), id = useId();
+  const r = useRefund({ leaseId, view, saved, first: tidy(editableAmount(view)) }), id = useId();
+  // One sentence at a time: about the day, about sending, or else about the amount.
+  const at = !r.error ? null : r.error === c.invalidFields ? "date" : r.error === c.saveFailed ? "end" : "amount";
   return <Panel open title={c.refund} held={r.busy || !!r.attempt.current} close={close} data-testid="r3mo-refund"><div><p className="b4-m">{context}</p><p>{position}</p></div>
     <form className="b4-form" noValidate onSubmit={event => event.preventDefault()} onKeyDownCapture={blockImplicitEnter}><ImplicitSubmitSink />
-      <label className="b4-f"><span>{c.amount}（{r.currency === "TWD" ? "NT$" : r.currency}） <Need /></span><input className="b4-inp" inputMode="decimal" disabled={r.busy} value={r.amount} aria-describedby={r.error ? `${id}-error` : undefined} onChange={event => r.setAmount(event.target.value)} /></label>
-      <label className="b4-f"><span>{c.date} <Need /></span><input className="b4-inp" type="date" disabled={r.busy} value={r.date} onChange={event => r.setDate(event.target.value)} /></label>
+      <div><label className="b4-f"><span>{c.amount}（{r.currency === "TWD" ? "NT$" : r.currency}） <Need /></span><input className="b4-inp" inputMode="decimal" disabled={r.busy} value={r.amount} aria-invalid={at === "amount" || undefined} aria-describedby={at === "amount" ? `${id}-error` : undefined} onChange={event => r.setAmount(event.target.value)} /></label>
+        {at === "amount" ? <p className="b4-err" role="alert" id={`${id}-error`}>{r.error}</p> : null}</div>
+      <div><label className="b4-f"><span>{c.date} <Need /></span><input className="b4-inp" type="date" disabled={r.busy} value={r.date} aria-invalid={at === "date" || undefined} aria-describedby={at === "date" ? `${id}-error` : undefined} onChange={event => r.setDate(event.target.value)} /></label>
+        {at === "date" ? <p className="b4-err" role="alert" id={`${id}-error`}>{r.error}</p> : null}</div>
       <fieldset disabled={r.busy}><legend className="b4-f"><span>{c.method} <Need /></span></legend>{(["bank_transfer", "cash", "other"] as const).map((method, n) => <label key={method} className="b4-ra"><input type="radio" name={id} checked={r.method === method} onChange={() => r.setMethod(method)} />{[c.transfer, c.cash, c.other][n]}</label>)}</fieldset>
       <div className="b4-settle-evidence" role="group" aria-label={c.proof}><p className="b4-f">{c.proof}</p>
         <input hidden ref={r.picker} type="file" accept={FILES} aria-label={c.proof} onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) { r.uploadId.current = ""; void r.upload(file); } }} />
@@ -340,7 +376,7 @@ function Refund({ leaseId, view, context, position, close, saved }: { leaseId: s
         <div className="b4-row"><button type="button" className="b4-btn" disabled={r.busy || r.uploading} onClick={() => r.picker.current?.click()}>{c.upload}</button>
           {r.file && !r.proof && !r.uploading ? <button type="button" className="b4-btn" disabled={r.busy} onClick={() => void r.upload(r.file!)}>{c.retry}</button> : null}</div>
         {r.fileError ? <p className="b4-err" role="alert">{r.fileError}</p> : null}</div>
-      {r.error ? <p className="b4-err" role="alert" id={`${id}-error`}>{r.error}</p> : null}
+      {at === "end" ? <p className="b4-err" role="alert">{r.error}</p> : null}
       <div className="b4-acts"><button type="button" className="b4-btn pri wide" disabled={r.busy || r.uploading || (!!r.file && !r.proof)} onClick={() => void r.submit()}>{c.refund}</button>
         <button type="button" className="b4-lk" disabled={r.busy || !!r.attempt.current} onClick={close}>{c.cancel}</button></div>
     </form></Panel>;
@@ -354,13 +390,13 @@ function Topup({ d, view, shown, solid, disabled }: { d: TopupDrawing; view: Top
     {shown ? <button type="button" ref={d.opener} className={solid ? "b4-btn pri b4-settle-go" : "b4-btn b4-settle-go"} data-testid="topup-record" disabled={disabled} onClick={d.open}>{topupWords.record}</button> : null}
     <Panel open={state.open} title={topupWords.record} held={state.saving} close={d.hide} data-testid="topup-sheet"><p>{comma(topupWords.line.replace("{owed}", money(view.owedMinor)).replace("{paid}", money(view.paidMinor)))}</p>
       <form className="b4-form" onSubmit={d.save}>
-        <label className="b4-f">{topupWords.amount}<input ref={d.first} className="b4-inp" name="amount" type="number" inputMode="decimal" required min={step} step={step} value={state.amount} aria-invalid={(state.amount !== "" && !parsed) || undefined} data-testid="topup-amount" onChange={event => d.edit("amount")(event.target.value)} /></label>
-        <label className="b4-f">{topupWords.date}<input className="b4-inp" name="date" type="date" required min="2000-01-01" max={d.today} value={state.date} data-testid="topup-date" onChange={event => d.edit("date")(event.target.value)} /></label>
+        <label className="b4-f"><Asked text={topupWords.amount} /><input ref={d.first} className="b4-inp" name="amount" type="number" inputMode="decimal" required min={step} step={step} value={state.amount} aria-invalid={(state.amount !== "" && !parsed) || undefined} data-testid="topup-amount" onChange={event => d.edit("amount")(event.target.value)} /></label>
+        <label className="b4-f"><Asked text={topupWords.date} /><input className="b4-inp" name="date" type="date" required min="2000-01-01" max={d.today} value={state.date} data-testid="topup-date" onChange={event => d.edit("date")(event.target.value)} /></label>
         <label className="b4-f">{topupWords.note}<input className="b4-inp" name="note" type="text" maxLength={TOPUP_NOTE_MAX} value={state.note} data-testid="topup-note" onChange={event => d.edit("note")(event.target.value)} /></label>
         {view.collector === "owner" ? <p className="b4-note" data-testid="topup-to-owner">{ownStatusCopy("zh-TW").proxyNote}</p> : null}
         <div role="status" className="b4-settle-said" data-testid="topup-over">{over !== "0" ? <p className="b4-note warn">{topupWords.over.replace("{amount}", money(over))}</p> : null}</div>
         <div role="alert" className="b4-settle-said" data-testid="topup-failed">{state.failed ? <p className="b4-err">{topupWords.saveFailed}</p> : null}</div>
-        <div className="b4-acts"><button type="submit" className="b4-btn pri wide" disabled={state.saving} aria-busy={state.saving || undefined} data-testid="topup-confirm">{state.failed ? topupWords.retry : topupWords.confirm}</button>
+        <div className="b4-acts"><button type="submit" className="b4-btn pri wide" disabled={state.saving} aria-busy={state.saving || undefined} data-testid="topup-confirm">{state.failed ? topupWords.retry : topupWords.record}</button>
           <button type="button" className="b4-lk" disabled={state.saving} onClick={d.hide}>{topupWords.cancel}</button></div>
       </form></Panel>
     <div role="status" data-testid="topup-dup">{state.dupNotice ? <p className="b4-note">{topupWords.dup}</p> : null}</div>
@@ -368,7 +404,7 @@ function Topup({ d, view, shown, solid, disabled }: { d: TopupDrawing; view: Top
 }
 
 /** 收到的補款 with 作廢 (`x-settle-topvoid`, MGT-236-AC14). */
-function Entries({ d, view }: { d: VoidDrawing; view: TopupView }) {
+function Entries({ d, view, disabled }: { d: VoidDrawing; view: TopupView; disabled: boolean }) {
   const money = (minor: string) => topupMoney(minor, view.currency, view.minorUnit), id = useId(), entry = d.entry, beyond = entry ? refundedBeyond(view, entry.amountMinor) : "0";
   const which = (e: TopupView["entries"][number]) => topupWords.voidWhich.replace("{date}", topupDay(e.receivedOn)).replace("{amount}", money(e.amountMinor));
   return <section><h2 className="b4-h2">{topupWords.entries}</h2>
@@ -377,14 +413,14 @@ function Entries({ d, view }: { d: VoidDrawing; view: TopupView }) {
       return <li key={e.id} data-testid="topup-entry"><div><span className="num">{e.voided ? <><s>{money(e.amountMinor)}</s> <span className="b4-st mute">{topupWords.voided}</span></> : <b>{money(e.amountMinor)}</b>}</span>
           <time className="b4-m num b4-settle-text" dateTime={e.receivedOn}>{topupDay(e.receivedOn)}</time>
           {mark ? <span className="b4-m b4-settle-text">{topupWords.voidedWhy.replace(/\{(reason|name|date)\}/g, (_, key: "reason" | "name" | "date") => ({ reason: mark.reason, name: mark.by, date: topupDay(mark.on) })[key])}</span> : null}</div>
-        {!e.voided && view.canVoid ? <button type="button" className="b4-lk" aria-label={`${topupWords.voidIt} ${which(e)}`} data-testid="topup-void" onClick={event => d.start(e, event.currentTarget)}>{topupWords.voidIt}</button> : null}</li>; })}</ul>
+        {!e.voided && view.canVoid ? <button type="button" className="b4-lk" aria-label={`${topupWords.voidIt} ${which(e)}`} data-testid="topup-void" disabled={disabled} onClick={event => d.start(e, event.currentTarget)}>{topupWords.voidIt}</button> : null}</li>; })}</ul>
     {!view.canVoid && view.entries.some(e => !e.voided) ? <p className="b4-m b4-settle-under" data-testid="topup-void-others">{topupWords.voidByOthers}</p> : null}
     <Panel small open={!!entry} title={topupWords.voidAsk} held={d.saving} close={d.close} data-testid="topup-void-sheet">{entry ? <>
       <p className="num"><b>{which(entry)}</b></p><p>{topupWords.voidEffect}</p>
       {entry.counted ? <p data-testid="topup-void-counted">{topupWords.voidCounted}</p> : null}
       {beyond !== "0" ? <p className="b4-note warn" data-testid="topup-void-refunded">{topupWords.voidRefunded.replace("{amount}", money(beyond))}</p> : null}
       <form className="b4-form" noValidate onSubmit={d.save}>
-        <div><label className="b4-f">{topupWords.voidReason}<input ref={d.first} className="b4-inp" name="reason" required maxLength={TOPUP_NOTE_MAX} value={d.reason} readOnly={d.saving} aria-invalid={d.problem === "missing" || undefined} aria-describedby={d.problem ? `${id}-problem` : undefined} data-testid="topup-void-reason" onChange={event => d.setReason(event.target.value)} /></label>
+        <div><label className="b4-f"><Asked text={topupWords.voidReason} /><input ref={d.first} className="b4-inp" name="reason" required maxLength={TOPUP_NOTE_MAX} value={d.reason} readOnly={d.saving} aria-invalid={d.problem === "missing" || undefined} aria-describedby={d.problem ? `${id}-problem` : undefined} data-testid="topup-void-reason" onChange={event => d.setReason(event.target.value)} /></label>
           <div role="alert" id={`${id}-problem`} data-testid="topup-void-problem">{d.problem ? <p className="b4-err">{d.problem === "missing" ? topupWords.voidReasonMissing : topupWords.saveFailed}</p> : null}</div></div>
         <div className="b4-acts"><button type="submit" className="b4-btn del wide" disabled={d.saving} aria-busy={d.saving || undefined} data-testid="topup-void-confirm">{topupWords.voidIt}</button>
           <button type="button" className="b4-lk" disabled={d.saving} onClick={d.close}>{topupWords.cancel}</button></div>

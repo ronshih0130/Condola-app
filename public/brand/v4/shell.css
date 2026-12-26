@@ -1385,8 +1385,11 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="tru
 
 /* 退租結算 for staff (wave6 x-settle*): one amount and the next step, then what it comes from */
 .b4.b4.b4.b4 .b4-settle { display:grid; gap:28px; max-width:640px; min-width:0; overflow-wrap:anywhere; }
-.b4.b4.b4.b4 .b4-settle > * { min-width:0; }
-.b4.b4.b4.b4 .b4-settle > :is(.b4-settle-toast,[data-testid="topup-dup"]):empty { display:none; }
+.b4.b4.b4.b4 .b4-settle-cols { display:grid; gap:28px; min-width:0; }
+.b4.b4.b4.b4 :is(.b4-settle-money,.b4-settle-from,.b4-settle-end) { display:grid; align-content:start; gap:28px; min-width:0; }
+.b4.b4.b4.b4 :is(.b4-settle,.b4-settle-cols,.b4-settle-money,.b4-settle-from,.b4-settle-end) > * { min-width:0; }
+@media (min-width:64em) { .b4.b4.b4.b4 .b4-settle:has(> .b4-settle-cols) { max-width:1040px; } .b4.b4.b4.b4 .b4-settle-cols { grid-template:"from money" auto "from end" 1fr / minmax(0,1.35fr) minmax(0,1fr); column-gap:48px; } .b4.b4.b4.b4 .b4-settle-money { grid-area:money; } .b4.b4.b4.b4 .b4-settle-from { grid-area:from; } .b4.b4.b4.b4 .b4-settle-end { grid-area:end; } }
+.b4.b4.b4.b4 .b4-settle-money > :is(.b4-settle-toast,[data-testid="topup-dup"]):empty { display:none; }
 .b4.b4.b4.b4 .b4-settle-toast:focus { outline:none; }
 .b4.b4.b4.b4 .b4-settle-toast > .b4-note { display:grid; gap:4px; }
 .b4.b4.b4.b4 .b4-settle :is(.b4-settle-ask,.b4-settle-sum,.b4-settle-send,.b4-settle-evidence,.b4-settle-photos) { display:grid; gap:12px; min-width:0; }
@@ -1433,6 +1436,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="tru
 .b4.b4.b4.b4 .b4-settle .b4-settle-photos button[aria-pressed=true] { border-color:var(--c-primary); }
 .b4.b4.b4.b4 .b4-settle .b4-settle-photos img { display:block; width:100%; aspect-ratio:1; object-fit:cover; border-radius:var(--r-sm); }
 .b4.b4.b4.b4 .b4-settle .b4-settle-remove { justify-self:start; }
+.b4.b4.b4.b4 .b4-settle button.b4-lk:disabled { color:var(--c-text-2); cursor:default; }
 .b4.b4.b4.b4 .b4-settle .b4-settle-versions > li { display:block; padding:12px 0; }
 .b4.b4.b4.b4 .b4-settle .b4-settle-versions .b4-facts { margin-top:8px; border-top:0; }
 .b4.b4.b4.b4 .b4-settle .b4-settle-versions .b4-facts > div:last-child { border-bottom:0; }

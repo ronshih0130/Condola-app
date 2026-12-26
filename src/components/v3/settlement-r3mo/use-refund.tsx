@@ -10,9 +10,9 @@ import type {R3moCommand} from '../../../server/b011-r3mo';
 type Refund=Extract<R3moCommand,{action:'refund'}>;
 export function refundError(remaining:string,currency:string,unit:number){return c.overRefund.replace('NT${c}',topupMoney(remaining,currency,unit));}
 /** 記錄已退: what was typed, the proof and the request. The panels of 3.0 and 4.0 draw from it. */
-export function useRefund({leaseId,view,saved}:{leaseId:string;view:R3moView;saved:(toast:string)=>Promise<void>}){
+export function useRefund({leaseId,view,saved,first=''}:{leaseId:string;view:R3moView;saved:(toast:string)=>Promise<void>;/** What stands in 金額 at first. */first?:string}){
  const unit=Number(view.minorUnit),currency=String(view.currency),money=(n:string)=>topupMoney(n,currency,unit);
- const [amount,setAmount]=useState(''),[date,setDate]=useState(()=>{const now=new Date();return `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;}),[method,setMethod]=useState<'bank_transfer'|'cash'|'other'>('bank_transfer');
+ const [amount,setAmount]=useState(first),[date,setDate]=useState(()=>{const now=new Date();return `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;}),[method,setMethod]=useState<'bank_transfer'|'cash'|'other'>('bank_transfer');
  const [file,setFile]=useState<File|null>(null),[proof,setProof]=useState<string|null>(null),[uploading,setUploading]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[fileError,setFileError]=useState('');
  const picker=useRef<HTMLInputElement>(null),active=useRef<AbortController|null>(null),uploadId=useRef(''),lock=useRef(false),attempt=useRef<Refund|null>(null);
  useEffect(()=>()=>active.current?.abort(),[]);

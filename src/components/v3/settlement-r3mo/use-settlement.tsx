@@ -77,7 +77,7 @@ function exactRate(minor:string,unit:number) {
 export type ElectricityRow=NonNullable<R3moView['postLeaseElectricity']>[number];
 
 /** 退租結算 as staff fill it in: what was typed, every request and every figure. The pages of 3.0 and 4.0 draw from it, so there is one set of rules. */
-export function useSettlement({leaseId,initial}:{leaseId:string;initial:R3moRead}) {
+export function useSettlement({leaseId,initial,readSaved}:{leaseId:string;initial:R3moRead;/** Read the page again after every saved draft: 4.0 saves each deduction by itself, and the rows of electricity and bills have to know it. */readSaved?:boolean}) {
   const [view,setView]=useState<R3moView|null>(initial.state==='ready'?initial.view:null);
   const [lines,setLines]=useState<EditableLine[]>(initial.state==='ready'?editableLines(initial.view):[]);
   // MGT-193-AC4: nobody is leaving and nothing was entered. 「開始退租結算」 only shows the settlement; it saves nothing.
@@ -255,7 +255,8 @@ export function useSettlement({leaseId,initial}:{leaseId:string;initial:R3moRead
       try{const next=await read(leaseId);if(next.state!=='ready')throw Error('read failed');setView(next.view);setLines(editableLines(next.view));}catch{setError(true);}
     }catch{failed();}finally{setBusy(false);lock.current=false;}
   }
-  async function run(send:boolean,retry=false) {
+  /** Answers true once a draft is saved, for a panel that closes then. */
+  async function run(send:boolean,retry=false):Promise<true|undefined> {
     if(uploadsPending){setUploadBlocked(true);return;}
     if(lock.current||conflict||!view||unavailable||!editable||send&&unanswered()||!validate())return;
     if(send&&aboveKey&&!checked){setConfirm(true);return;}
@@ -266,8 +267,8 @@ export function useSettlement({leaseId,initial}:{leaseId:string;initial:R3moRead
       if(!send){
         setToast(c.draftSaved);
         // MGT-236-AC8: the months of what was just saved. The draft is safe already, so a failed read only leaves them out.
-        if(ownerReport){const next=await read(leaseId).catch(()=>null);if(next?.state==='ready'&&next.view.revision===saved.revision){setView(next.view);setLines(editableLines(next.view));}}
-        return;
+        if(ownerReport||readSaved){const next=await read(leaseId).catch(()=>null);if(next?.state==='ready'&&next.view.revision===saved.revision){setView(next.view);setLines(editableLines(next.view));}}
+        return true;
       }
       sendId.current ||= uid();
       const result=await post({action:'send',uploadsPending,...(unrecorded?{notReceived}:{}),...(aboveKey?{electricityChecked:above.map(a=>({lineId:saved.lines.find(l=>l.clientId===a.clientId)?.lineId??'',amountMinor:a.amountMinor!}))}:{}),form:{requestId:sendId.current,leaseId,settlementId:saved.settlementId,expectedRevision:saved.revision,expectedDepositMinor:deposit!,expectedTotalDeductionMinor:total,expectedLineCount:saved.lines.length,expectedReceiptSourceRevision:view.receiptSourceRevision==null?undefined:String(view.receiptSourceRevision)}});
@@ -373,18 +374,25 @@ export function useSettlement({leaseId,initial}:{leaseId:string;initial:R3moRead
   function addByHand(registrationId:string,note:string):string|null{if(replaced.some(r=>r.row?.registrationId===registrationId)){setAskReplaced(true);return null;}const clientId=uid();lastFailed.current=null;setSaveFailed(false);sendId.current='';setToast('');setLines(ls=>[...ls,{clientId,category:c.electricityCategory,amount:'',note,dirty:true,registrationId}]);return clientId;}
   /** Both answer with the new line, for a page that opens it. */
   function addLine():string{const clientId=uid();lastFailed.current=null;setSaveFailed(false);sendId.current='';setLines(ls=>[...ls,{clientId,category:'',amount:'',note:null,dirty:true}]);return clientId;}
+  /** 取消 in the panel of a new line that was never saved: it is only here, so it goes also while a colleague's change waits to be looked at. */
+  function dropNew(clientId:string){lastFailed.current=null;setSaveFailed(false);sendId.current='';setLines(ls=>ls.filter(l=>l.clientId!==clientId||!!l.lineId));setFields(fs=>Object.fromEntries(Object.entries(fs).filter(([id])=>id!==clientId)));}
   /** 取消 in a panel over one line: what stood there before. `saved`: the draft was saved meanwhile, so the older values are typed ones again. */
   function putBack(before:EditableLine,saved:boolean){lastFailed.current=null;setSaveFailed(false);sendId.current='';setFields(fs=>Object.fromEntries(Object.entries(fs).filter(([id])=>id!==before.clientId)));
     setLines(ls=>ls.map(l=>l.clientId!==before.clientId?l:saved?{...l,category:before.category,amount:before.amount,note:before.note,ownerPart:before.ownerPart,dirty:true,requestId:undefined}:before));}
   /** After a top-up was recorded or voided on this page. Voiding raises the settlement's revision: with something typed, the new one counts only
-   * while nobody changed the deductions meanwhile; otherwise the next save says so, as always. */
+   * while nobody changed the deductions or who holds the deposit meanwhile; otherwise the next save says so, as always. The page waits for it,
+   * so that nothing is typed or sent on what is about to be replaced. */
   async function moneyAgain(){
+    if(lock.current){setConflict(c.readFailed);return;}
+    lock.current=true;setBusy(true);
     try{const next=await read(leaseId);if(next.state!=='ready')throw Error('read failed');const fresh=next.view;
       if(!holderChanged&&!lines.some(l=>l.dirty)){setView(fresh);setLines(editableLines(fresh));return;}
       const {refundedMinor,toppedUpMinor,remainingRefundMinor,remainingTopupMinor}=fresh.totals;
-      setView(v=>{if(!v)return v;const same=v.draftVersion===fresh.draftVersion&&v.sentVersion===fresh.sentVersion&&JSON.stringify(v.lines)===JSON.stringify(fresh.lines);
+      setView(v=>{if(!v)return v;const same=v.draftVersion===fresh.draftVersion&&v.sentVersion===fresh.sentVersion&&JSON.stringify(v.lines)===JSON.stringify(fresh.lines)
+          &&v.ownerReport?.answer===fresh.ownerReport?.answer&&v.ownerReport?.keeper===fresh.ownerReport?.keeper;
         return {...v,revision:same?fresh.revision:v.revision,publishedPosition:fresh.publishedPosition,totals:{...v.totals,refundedMinor,toppedUpMinor,remainingRefundMinor,remainingTopupMinor}};});
-    }catch{setError(true);}
+    // What was typed stays: 「查看最新內容」 reads again and keeps it.
+    }catch{setConflict(c.readFailed);}finally{setBusy(false);lock.current=false;}
   }
   /** 「送出給租客與屋主」: what is still open is asked first, then the question before sending. */
   function askSend(){if(uploadsPending){setUploadBlocked(true);return;}if(unanswered())return;if(!conflict&&validate()){lastFailed.current=null;setSaveFailed(false);setCheckedAbove('');setConfirm(true);}}
@@ -415,6 +423,6 @@ export function useSettlement({leaseId,initial}:{leaseId:string;initial:R3moRead
   const owes=BigInt(view?.publishedPosition?.remainingTopupMinor??'0')>0, record=net!==null&&net<0&&owes;
   // MGT-236-AC14: with nothing to record, the same page is still the way to an entry that was a mistake. Voided entries aren't in the sum.
   const toEntries=!record&&BigInt(view?.publishedPosition?.toppedUpMinor??'0')>0;
-  return {view,lines,start,begun,setBegun,loading,noPermission,error,busy,saveFailed,conflict,fields,confirm,setConfirm,toast,setToast,uploadsPending,uploadBlocked,refund,setRefund,commandEpoch,retainedEdits,setCheckedAbove,notReceived,setNotReceived,askDeposit,setAskDeposit,askReplaced,notReceivedBox,askOwner,ownerUnread,refresh,currency,amount,draftActive,editable,minorOf,above,aboveKey,checked,wholeOf,electricity,replaced,deposit,unrecorded,total,net,ownerReport,holder,askParts,countsShown,paid,back,unavailable,toDeposit,change,chooseHolder,addElectricity,addBill,removeLine,run,latest,evidenceBegin,openRentAgain,evidenceFinish,evidenceAttach,evidenceLink,correction,retryFailed,addByHand,addLine,putBack,moneyAgain,askSend,wholeAmount,aboveText,shortDate,reasonOf,replacedText,periodText,byHandText,record,toEntries};
+  return {view,lines,start,begun,setBegun,loading,noPermission,error,busy,saveFailed,conflict,fields,confirm,setConfirm,toast,setToast,uploadsPending,uploadBlocked,refund,setRefund,commandEpoch,retainedEdits,setCheckedAbove,notReceived,setNotReceived,askDeposit,setAskDeposit,askReplaced,notReceivedBox,askOwner,ownerUnread,refresh,currency,amount,draftActive,editable,minorOf,above,aboveKey,checked,wholeOf,electricity,replaced,deposit,unrecorded,total,net,ownerReport,holder,askParts,countsShown,paid,back,unavailable,toDeposit,change,chooseHolder,addElectricity,addBill,removeLine,run,latest,evidenceBegin,openRentAgain,evidenceFinish,evidenceAttach,evidenceLink,correction,retryFailed,addByHand,addLine,putBack,dropNew,moneyAgain,askSend,wholeAmount,aboveText,shortDate,reasonOf,replacedText,periodText,byHandText,record,toEntries};
 }
 export type SettlementState=ReturnType<typeof useSettlement>;

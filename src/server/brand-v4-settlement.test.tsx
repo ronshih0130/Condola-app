@@ -23,11 +23,13 @@ const head = (html: string) => { const m = /data-testid="settlement-head"><p[^>]
 /** 3.0's last figure row before its hint or buttons: label and amount. */
 const row3 = (html: string) => { const all = [...html.slice(html.indexOf(`<h2>${c.settlement}</h2>`), html.indexOf("<aside")).matchAll(/class="r3mo-kv"><span>([^<]*)<\/span><b>([^<]*)<\/b>/g)].map(m => `${m[1]} ${m[2]}`); return all.at(-1) ?? null; };
 
-test("while a draft is open, the large amount is 3.0's figure for every mix of deposit, deductions, refunds and top-ups", () => {
+test("while a draft is open, the large amount is 3.0's figure for every mix, or the whole sum owed once money went back", () => {
   let seen = 0;
   for (const deposit of [0, 1000, 19000]) for (const taken of [0, 1000, 20000]) for (const refunded of [0, 500, 18000]) for (const paid of [0, 1000]) {
     const lines = taken ? [line(1, "清潔", taken)] : [], view = ready({ deposit, lines, refunded, paid, sent: [lines], draft: true });
-    const a = row3(v3(view)), b = head(v4(view)); assert.equal(b, a, JSON.stringify({ deposit, taken, refunded, paid })); if (a) seen++;
+    // Once money went back, the whole sum that is owed counts, as on the tenant's page.
+    const owed = refunded - deposit + taken, a = refunded && owed > paid ? `租客應補 NT$${owed.toLocaleString("en-US")}` : row3(v3(view)), html = v4(view), b = head(html); assert.equal(b, a, JSON.stringify({ deposit, taken, refunded, paid })); if (a) seen++;
+    if (a) assert.equal(text(html).includes(`，已退 NT$${refunded.toLocaleString("en-US")}`), refunded > 0, "what went back is said, also while correcting");
   }
   assert.ok(seen > 40);
 });
@@ -45,6 +47,28 @@ test("sent: what is still to do stands first, and only the button that fits it",
   assert.doesNotMatch(v4({ state: "ready", view: paid } as R3moRead, { topup: topups(paid, [{}], { canVoid: false }) }), /data-testid="topup-void"/);
 });
 
+test("the whole deposit went back, then deductions above it: the tenant owes all of it", () => {
+  const over = settled({ deposit: 10000, sent: [[], [line(31, "房門更換", 12000)]], refunded: 10000 }), html = v4({ state: "ready", view: over } as R3moRead, { topup: topups(over) });
+  assert.equal(head(html), "租客應補 NT$12,000"); assert.match(text(html), /應補 NT\$12,000，已補 NT\$0/); assert.match(text(html), /\|記錄已收\|/);
+  assert.match(html, /data-testid="topup-sheet"[\s\S]*?應補 NT\$12,000，已補 NT\$0/, "the panel counts against the same sum");
+});
+
+test("sent and the tenant owes: 記錄已收 is there in every position, also after money went back", () => {
+  let owing = 0;
+  for (const deposit of [0, 1000, 19000]) for (const taken of [0, 1500, 4500, 20000]) for (const refunded of [0, 500, 17500]) for (const paid of [0, 1000]) {
+    const view = settled({ deposit, sent: [taken ? [line(1, "清潔", taken)] : []], refunded, paid }), more = topups(view), owes = view.totals.remainingTopupMinor !== "0", at = JSON.stringify({ deposit, taken, refunded, paid });
+    const html = v4({ state: "ready", view } as R3moRead, { topup: more }), link = v4({ state: "ready", view } as R3moRead, { topup: null }), back = view.totals.remainingRefundMinor !== "0"; if (owes) owing++;
+    assert.equal(/data-testid="topup-record"/.test(html), owes, at); assert.equal(/data-testid="r3mo-record-topup"/.test(link), owes, at); assert.equal(text(html).includes("|記錄已退|"), back, at); assert.equal(/^租客應補/.test(head(html) ?? ""), owes, at);
+  }
+  assert.ok(owing > 20);
+});
+
+test("who pays the deposit back is said only when it is known, and 「送出後另外記」 only before sending", () => {
+  const lines = [line(1, "清潔", 1500)], ask = { hasOwner: true, keeper: null, ask: "different", answer: null, openBill: false, openRent: false, counts: [], open: [] };
+  assert.ok(text(v4(ready({ lines }))).includes(c.refundHintCompany)); const asked = text(v4(ready({ lines, ownerReport: ask }))); assert.ok(asked.includes(`|${c.refundHintUnknown}|`)); assert.ok(!asked.includes("押金由公司保管"));
+  const sent = text(v4(ready({ sent: [lines] }))); assert.ok(sent.includes("|押金由公司保管，退款由公司匯給租客。|")); assert.ok(!sent.includes("送出後另外記"));
+});
+
 test("every kind of line has its place", () => {
   const power = (more: object) => ({ registrationId: uuid(70), periodStart: "2026-12-01", periodEnd: "2026-12-20", amountMinor: "70000", currency: "TWD", kwh: "140", rateMinor: "500", shared: false, state: "unbilled", ...more });
   const bill = (n: number, state: string) => ({ invoiceId: uuid(n), month: "2026-12", charge: "rent", amountMinor: "900000", owed: true, state });
@@ -56,7 +80,7 @@ test("every kind of line has its place", () => {
   for (const state of states) {
     const both = [v3(ready(state)), v4(ready(state))].map(html => new Set(html.replace(/<[^>]+>/g, "|").replace(/・/g, "，").split("|").map(s => s.trim()).filter(s => s.length > 5 && !/NT\$|›|，謝詩涵$|^屋主：/.test(s))));
     // The panel says it for a new deduction; the page says it only while there is none.
-    for (const said of both[0]) if (said !== c.guidance) assert.ok(both[1].has(said), `missing in 4.0: ${said}`);
+    for (const said of both[0]) if (said !== c.guidance && !c.refundHintCompany.includes(said)) assert.ok(both[1].has(said), `missing in 4.0: ${said}`);
   }
 });
 

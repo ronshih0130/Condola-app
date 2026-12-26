@@ -40,7 +40,7 @@ window.mount = ({ view, initial, topup, collect, leaseId }) => {
   const answer = c => {
     if (c.action === "open") { delete view.unsaved; view.settlementId = "${SETTLEMENT}"; view.draftVersion = 1; return { ok: true }; }
     if (c.action === "saveDraft") { const rows = c.lines.map(l => { const lineId = l.form.lineId ?? id(), old = view.lines.find(x => x.lineId === lineId), said = { category: l.form.category, amountMinor: l.form.amountMinor, note: l.form.note, ...(l.form.ownerPart ? { ownerPart: l.form.ownerPart } : {}), ...(l.form.registrationId ? { sourceElectricityRegistrationId: l.form.registrationId } : {}) };
-        if (old) Object.assign(old, said); else view.lines.push({ lineId, evidence: [], evidenceCount: 0, copiedFromLineId: null, ...said }); return { clientId: l.clientId, result: { ok: true, lineId, revision: bump() } }; }); return { ok: true, revision: view.revision, rows }; }
+        if (old) Object.assign(old, said); else view.lines.push({ lineId, evidence: [], evidenceCount: 0, copiedFromLineId: null, ...said }); const period = view.postLeaseElectricity?.find(x => x.registrationId === l.form.registrationId); if (period) period.state = "added"; return { clientId: l.clientId, result: { ok: true, lineId, revision: bump() } }; }); return { ok: true, revision: view.revision, rows }; }
     if (c.action === "edit") { const f = c.form;
       if (f.op === "remove_line") view.lines = view.lines.filter(l => l.lineId !== f.lineId);
       if (f.op === "set_keeper") Object.assign(view.ownerReport, { keeper: f.keeper, answer: f.keeper });
