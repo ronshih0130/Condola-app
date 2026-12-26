@@ -138,7 +138,7 @@ export async function actionSignIn(formData: FormData) {
   const result = await signIn(text(formData.get("email")), text(formData.get("password")), formData.get("remember") === "on", await meta());
   const jar = await cookies();
   const accountNext = "destination" in result && result.destination === "vendor"
-    ? (next === "/vendor-account/notifications" ? next : "/vendor-account") : next;
+    ? (["/vendor-account/notifications", "/v/connect"].includes(next) ? next : "/vendor-account") : next;
   const nextQuery = accountNext ? `&next=${encodeURIComponent(accountNext)}` : "";
   if (result.ok) {
     const cookie = sessionCookie(result.token, result.remember);

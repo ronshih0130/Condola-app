@@ -36,7 +36,7 @@ test.before(async () => {
   for (const key of ["brand_v2", "brand_v3", "today_home", "today_dash", "lease_end_invoices", "billing_previews"]) await flag(key, true);
   await enableFullBillForTest(db, ORG, [OTHER, EMPTY]);
   days = (await q<typeof days>(`SELECT to_char(d,'YYYY-MM') AS month, d::text AS first, (d+interval '1 month - 1 day')::date::text AS last,
-    (d-1)::text AS before, (d+interval '1 month')::date::text AS next FROM (SELECT date_trunc('month',current_date)::date AS d) t`))[0];
+    (d-1)::text AS before, (d+interval '1 month')::date::text AS next FROM (SELECT date_trunc('month',(now() AT TIME ZONE 'Asia/Taipei')::date)::date AS d) t`))[0];
 });
 test.after(async () => { try { await db?.end(); } finally { await clone?.cleanup(); } });
 

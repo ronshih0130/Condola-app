@@ -24,10 +24,17 @@ export default async function UnitsPage({ searchParams }: { searchParams: Promis
   const session = await getSession();
   const raw = await searchParams;
   if (await brandV3EnabledForOrg(session.orgId)) {
+    const v4 = await (await import("@/server/brand-v4")).pageBrandV4(session.orgId);
+    // Brand 4.0 makes a unit on its property's page, not on /m/units/new (hub wave2/NOTES.md, 3).
+    async function UnitsV4Body() {
+      const [{ UnitsListV4 }, { EMPTY_ACTIONS, resolveEmptyCta }, { readSetupStep }] = await Promise.all([import("@/components/v4/units-list"), import("@/lib/empty-cta"), import("@/server/onboarding-progress")]);
+      const data = await readMgt175List(session, "units"), setup = data.state === "ready" && !data.rows.length && !raw.q ? await readSetupStep(session) : null;
+      return <UnitsListV4 data={data} locale={session.locale} params={raw} empty={setup ? resolveEmptyCta({ page: "UNIT", setup, can: key => setup.permissions.includes(key), pageAction: { ...EMPTY_ACTIONS.unit, href: "/m/properties" } }) : undefined} />;
+    }
     async function UnitsV3Body() {
       return <Mgt175List kind="units" data={await readMgt175List(session,"units")} locale={session.locale} params={raw} canCreate={can(session,"props.edit")} emptyContent={<ManagementEmptyState session={session} page="UNIT"/>}/>;
     }
-    return <><link rel="stylesheet" href="/brand/v3/mgt175.css" /><Suspense key={`${(raw as {tab?:string}).tab ?? "all"}:${raw.q ?? ""}:${raw.page ?? ""}`} fallback={<Mgt175ListLoading locale={session.locale}/>}><UnitsV3Body/></Suspense></>;
+    return <><link rel="stylesheet" href="/brand/v3/mgt175.css" /><Suspense key={`${(raw as {tab?:string}).tab ?? "all"}:${raw.q ?? ""}:${raw.page ?? ""}`} fallback={<Mgt175ListLoading locale={session.locale}/>}>{v4 ? <UnitsV4Body/> : <UnitsV3Body/>}</Suspense></>;
   }
   const t = makeT(session.locale);
   const result = await searchSpaces(session, raw);
