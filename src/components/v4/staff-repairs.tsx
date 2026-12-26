@@ -6,7 +6,7 @@ import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
 import { repairsOpsCopy } from "@/i18n/lanes/brand-v3-repairs-ops";
 import { ticketRelayCopy } from "@/i18n/lanes/brand-v3-ticket-relay";
 import { brandV4TodayCopy } from "@/i18n/lanes/brand-v4-today";
-import { vendorUnreachable } from "@/i18n/lanes/vendor-link";
+import { vendorLinkCopy, vendorUnreachable } from "@/i18n/lanes/vendor-link";
 import { VendorLineMessageLines } from "@/components/v3/m/vendor-line-message";
 import type { TodayRepairs } from "@/server/b3-today-repairs";
 import type { RepairListResult, RepairPanel } from "@/server/b057-repairs";
@@ -96,7 +96,9 @@ export function DispatchPanelV4({ panel, locale, params, closeHref, vendors, act
 export function DispatchedPanelV4({ locale, closeHref, dispatched, noteRetry = null }: { locale: Locale; closeHref: string; dispatched: DispatchedLink; noteRetry?: { ticketId: string; filter: string; action: Action } | null }) {
   const c = repairsOpsCopy(locale);
   return <SheetV4 title={dispatched ? c.dispatchedTitle.replace("{廠商}", () => displaySampleName(dispatched.vendor)) : c.dispatchTitle} close={c.close} back={closeHref}>
-    {dispatched?.link === null ? <p data-testid="ops-vendor-unreachable">{vendorUnreachable(locale, displaySampleName(dispatched.vendor))}</p>
+    {dispatched?.review !== undefined ? <div className="b4-share"><p role="status" data-testid="ops-vendor-unshared">{ticketRelayCopy(locale).why.blocked_unshared}</p>
+      <Link className="b4-btn pri wide" href={dispatched.review} data-testid="ops-review-sharing">{vendorLinkCopy(locale).review}</Link></div>
+      : dispatched?.link === null ? <p data-testid="ops-vendor-unreachable">{vendorUnreachable(locale, displaySampleName(dispatched.vendor))}</p>
       : dispatched ? <div className="b4-share">{dispatched.lineMessage ? <VendorLineMessageLines locale={locale} message={dispatched.lineMessage} vendor={displaySampleName(dispatched.vendor)} /> : <p>{c.linkHint}</p>}<DispatchLink quiet={dispatched.lineMessage === "sent" || dispatched.lineMessage === "sentFirst"} link={dispatched.link} shareLabel={c.shareLink} copyLabel={c.copyLink} copied={c.copied} failed={c.copyFailed} /></div>
       : <p className="b4-err" role="alert">{c.failed}</p>}
     {noteRetry ? <form action={noteRetry.action} className="b4-form" data-testid="ops-note-retry"><Hidden ticket={noteRetry.ticketId} filter={noteRetry.filter} />

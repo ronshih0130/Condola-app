@@ -107,13 +107,14 @@ for (const brand of [true, false]) test(`MGT-184-AC8: staff are told that the ve
       assert.doesNotMatch(card, until[locale], at);
       assert.doesNotMatch(card, /vendor-sharing-form|\/v\/|vendor-dispatch-form/, at);
     }
-    // In effect: the link, its buttons and the sharing form, and nothing of the sentence.
+    // In effect: the sharing form, the link on the repair's page, and nothing of the sentence.
     await vendorLink(true, true);
     const job = await dispatched(brand);
     if (brand) {
       const panel = part(await open(job.address, locale), "ops-dispatched");
-      assert.ok(panel.includes(title[locale]) && panel.includes("ops-copy-link") && panel.includes(`/v/${job.token}`));
-      assert.match(panel, hint[locale]);
+      // The vendor sees nothing until staff confirm what is shared, so the panel gives the step to that and no link yet.
+      assert.ok(panel.includes(title[locale]) && panel.includes("ops-vendor-unshared") && panel.includes(`/m/tickets/${job.ticket}#vendor-shared-description`));
+      assert.doesNotMatch(panel, /ops-copy-link|\/v\//);
       assert.ok(!panel.includes(says[locale]));
     }
     const card = part(await open(`/m/tickets/${job.ticket}`, locale), "vendor-dispatch");
