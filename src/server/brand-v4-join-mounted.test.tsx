@@ -209,7 +209,7 @@ test("PLT-81 team invitation uses the same fields and actions in both looks", { 
       await old.fill(OLD_PASSWORD);
       await next({ ok: false, error: "i_portal_password_wrong" });
       await at("join-signin").click();
-      await existing.getByRole("alert").waitFor();
+      await alert("密碼不正確。請再試一次。").waitFor();
       assert.equal(await old.inputValue(), OLD_PASSWORD);
       if (v4) assert.equal(await old.getAttribute("aria-invalid"), "true");
 

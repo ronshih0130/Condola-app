@@ -7,6 +7,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { makeT } from "../i18n";
+import { errorText } from "../i18n/errors";
 import { joinEmailCopy } from "../i18n/lanes/join-email-code";
 import { AuthBrand } from "../components/brand";
 import { JoinCodeCard } from "../components/join-code-card";
@@ -85,4 +86,10 @@ test("PLT-81 code card has one primary action and places the wrong-code error by
   assert.doesNotMatch(expired, /data-testid="join-code-(input|submit)"/);
   assert.match(expired, /class="b4-btn pri wide" type="button" data-testid="join-code-resend"/);
   for (const html of [waiting, wrong, expired]) assert.equal([...html.matchAll(/class="b4-btn pri wide"/g)].length, 1);
+});
+
+test("the joining form says its own sentence for a refused sign-in, in both languages", () => {
+  assert.equal(errorText(makeT("zh-TW"), "i_portal_password_wrong"), "密碼不正確。請再試一次。");
+  assert.equal(errorText(makeT("en"), "i_portal_password_wrong"), makeT("en")("i_portal_password_wrong"));
+  assert.notEqual(makeT("en")("i_portal_password_wrong"), makeT("en")("i_generic"));
 });
