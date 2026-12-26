@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { projectRenewal, type RenewalExtras, type RenewalState } from '../lib/b071-renewal-ui';
 import { launchListBrowser } from './b131-render-fixtures';
+import { appReact } from './mounted-browser';
 
 // Mounted actual RenewalScreen (real React, real CSS); only the server-action transport is stubbed. MGT-130-AC2/AC3/
 // AC5/AC6/AC9: field errors under each field with inputs kept, stale and save errors keep input, lost reply keeps the
@@ -45,7 +46,7 @@ const bundle = () => bundled ??= (async () => {
   const { build } = await import('esbuild');
   const result = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, platform: 'browser', jsx: 'automatic',
     define: { 'process.env.NODE_ENV': '"test"' }, banner: { js: 'var process={env:{NODE_ENV:"test"}};' },
-    plugins: [{ name: 'server-transport', setup(b) { b.onLoad({ filter: /b071-renewal(?:-ui)?-actions\.ts$/ }, () => ({ contents: transport, loader: 'ts' })); } }] });
+    plugins: [appReact, { name: 'server-transport', setup(b) { b.onLoad({ filter: /b071-renewal(?:-ui)?-actions\.ts$/ }, () => ({ contents: transport, loader: 'ts' })); } }] });
   return result.outputFiles[0].text;
 })();
 let browser: Awaited<ReturnType<typeof launchListBrowser>> | undefined;

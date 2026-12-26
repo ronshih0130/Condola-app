@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { expect } from "@playwright/test";
-import { launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 import type { SearchInput, SearchResult } from "../lib/global-search";
 
 // MGT-139, R6-SEARCH frames: mount the actual ManagerShellV3, shared shell and
@@ -53,7 +53,7 @@ const buildBundle = () => bundle ??= (async () => {
     stdin: { contents: source, loader: "tsx", resolveDir: process.cwd() },
     bundle: true, write: false, platform: "browser", jsx: "automatic",
     define: { "process.env.NODE_ENV": '"test"' },
-    plugins: [{ name: "shell-stubs", setup(b) {
+    plugins: [appReact, { name: "shell-stubs", setup(b) {
       b.onResolve({ filter: /^next\/(link|navigation)$/ }, args => ({ path: args.path, namespace: "stub" }));
       b.onResolve({ filter: /^\.\.\/\.\.\/chrome$/ }, () => ({ path: "chrome", namespace: "stub" }));
       b.onLoad({ filter: /^next\/navigation$/, namespace: "stub" }, () => ({ contents: 'export const usePathname = () => "/m"; export const useRouter = () => ({ push() {}, refresh() {} });' }));

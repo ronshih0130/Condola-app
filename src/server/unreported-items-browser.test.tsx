@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { launchMountedBrowser } from "@/server/mounted-browser";
+import { appReact, launchMountedBrowser } from "@/server/mounted-browser";
 import type { UnreportedItem } from "@/server/unreported-items";
 
 // MGT-200-AC8 mounted: the real list and its dialog in a local headless browser. Only the server action is stubbed.
@@ -23,7 +23,7 @@ test("MGT-200-AC8 mounted: what each item is, one question, one save, and a refu
   const { build } = await import("esbuild");
   const { chromium, expect } = await import("@playwright/test");
   if (!existsSync(chromium.executablePath()) && !existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")) { t.skip("No local Chromium or Chrome"); return; }
-  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic",
+  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic",
     define: { "process.env.NODE_ENV": '"test"' }, alias: { "@": `${process.cwd()}/src` } });
   assert.doesNotMatch(bundle.outputFiles[0].text, /unreported_owner_items|set_config/, "no server code in the browser bundle");
   const browser = await launchMountedBrowser();

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import type { MoveOutFacts } from "@/lib/move-out-date";
-import { launchMountedBrowser, mountedBrowserAvailable } from "@/server/mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "@/server/mounted-browser";
 
 // Brand 4.0 登記搬離日 (wave6 x-day*): the real panel around 3.0's real form state. Only the server action, the link and the router are stubbed.
 const LEASE = "00000000-0000-4000-8000-000000000202", KEY = "00000000-0000-4000-8000-000000000203", OTHER = "00000000-0000-4000-8000-000000000204";
@@ -30,7 +30,7 @@ test("4.0 登記搬離日: a panel that says what happens, keeps what was typed,
   const bundle = await build({
     stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' }, alias: { "@": `${process.cwd()}/src` },
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /components\/link$/ }, () => ({ path: "link", namespace: "stub" }));
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "router", namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ contents: stubs[args.path], loader: "js", resolveDir: process.cwd() }));

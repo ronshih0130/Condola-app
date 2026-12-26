@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { PDFDocument } from "pdf-lib";
 import { attachBrandV4, brandRoot } from "../lib/brand-root";
-import { launchMountedBrowser } from "./mounted-browser";
+import { appReact, launchMountedBrowser } from "./mounted-browser";
 
 // Brand 4.0 簽署 mounted: the tenant's four steps with the real component and the real styles, at phone and desktop width. Only the server actions,
 // the PDF response, the drawing of its pages (contract-pages-mounted.test.tsx has the real one) and the Next router are stubs; the stub "server" moves the persisted state, and router.refresh reads it again, as in the app.
@@ -36,7 +36,7 @@ test("4.0 簽署: four steps, and stopping takes a second press, at 390 px and o
   const bundle = await build({
     stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic",
     define: { "process.env.NODE_ENV": '"test"' },
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /^next\/(link|navigation)$/ }, args => ({ path: args.path, namespace: "stub" }));
       b.onResolve({ filter: /^\.\.\/\.\.\/chrome$/ }, () => ({ path: "chrome", namespace: "stub" }));
       b.onResolve({ filter: /lib\/contract-pages$/ }, () => ({ path: "drawing", namespace: "stub" }));

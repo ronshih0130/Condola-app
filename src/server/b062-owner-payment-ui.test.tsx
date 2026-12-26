@@ -11,6 +11,7 @@ import * as mgt226 from "../i18n/lanes/brand-v3-mgt226";
 import * as mgt169 from "../i18n/lanes/brand-v3-mgt169";
 import { PaymentRecords } from "../components/v3/owner/payment-records";
 import type { PaymentRow } from "../components/v3/owner/payment";
+import { appReact } from "./mounted-browser";
 
 const requireHere = createRequire(import.meta.url);
 const source = (file: string) => readFileSync(file, "utf8");
@@ -138,7 +139,7 @@ test("OWN-38-AC4 AC5 AC9 mounted owner drawer decisions and scope", async t => {
       window.mount = (enabled) => root.render(<div data-generation={++generation}><OwnerHomeV3 key={generation} name="林小姐" locale="zh-TW" state={{status:"ready",rows:[]}} payments={enabled ? {state:"ready",rows:[row]} : undefined} payment={row.id}/></div>);
       `,resolveDir:process.cwd(),loader:"tsx"},
     bundle:true,write:false,platform:"browser",jsx:"automatic",define:{"process.env.NODE_ENV":'"test"'},
-    plugins:[{name:"owner-payment-stubs",setup(b){
+    plugins:[appReact,{name:"owner-payment-stubs",setup(b){
       b.onResolve({filter:/^next\/(navigation|link)$/},args=>({path:args.path,namespace:"stub"}));
       b.onResolve({filter:/b062-owner-payment-actions$/},()=>({path:"actions",namespace:"stub"}));
       b.onResolve({filter:/b094-owner-renewal-actions$/},()=>({path:"renewal",namespace:"stub"}));

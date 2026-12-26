@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { makeT } from "../i18n";
-import { launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 
 const accountPath = "/m/account", local = "http://127.0.0.1", t = makeT("zh-TW");
 const entry = `
@@ -47,7 +47,7 @@ test("MGT-137 / PLT-61 account panels keep the original form submissions and fie
     stdin: { resolveDir: process.cwd(), loader: "tsx", contents: entry },
     bundle: true, write: false, platform: "browser", jsx: "automatic",
     define: { "process.env.NODE_ENV": '"test"', "process.env": "{}" }, alias: { "@": `${process.cwd()}/src` },
-    plugins: [{ name: "account-stubs", setup(b) {
+    plugins: [appReact, { name: "account-stubs", setup(b) {
       b.onResolve({ filter: /(?:^|\/)server\/(?:auth-actions|staff-profile-actions|auth|b073-account)$|^next\/(?:navigation|link|headers)$/ },
         ({ path }) => ({ path: path.split("/").at(-1)!, namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, ({ path }) => ({ loader: "tsx", resolveDir: process.cwd(), contents:

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 
 const SHOWN = `${"a".repeat(64)}.${"b".repeat(64)}`, EMAIL = "mei@example.test", TOKEN = "t".repeat(43);
 type Page = Window & { calls: Record<string, string>[]; answers: unknown[]; mount: (what: string, held?: unknown) => void; held: unknown };
@@ -22,7 +22,7 @@ test("PLT-81 the code card for tenants, owners and staff", { timeout: 120_000 },
           what === "team" ? <TeamJoin shown={card.shown} /> : <div className="b4"><InviteAcceptV3 {...card} look="v4" joinTitle="加入松信租賃" email="${EMAIL}" collectEmail={what === "choose"} held={held ?? undefined} line={what === "withLine" ? { orgId: "o", persona: "tenant" } : what === "ownerLine" ? { orgId: "o", persona: "owner" } : null} /></div>}</LocaleProvider>); };
     ` },
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"', "process.env": "{}" }, alias: { "@": `${process.cwd()}/src` },
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /^test-actions$|\/server\/auth-actions$|^next\/navigation$|line-invite-entry$/ }, ({ path }) => ({ path, namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, ({ path }) => ({ loader: "tsx", contents:
         path === "next/navigation" ? `export const useRouter = () => ({}); export const usePathname = () => "/"; export const unstable_isUnrecognizedActionError = () => false;`

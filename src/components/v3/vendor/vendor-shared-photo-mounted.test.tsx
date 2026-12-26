@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import test from "node:test";
 import { renderToString } from "react-dom/server";
 import React from "react";
-import { launchMountedBrowser } from "@/server/mounted-browser";
+import { appReact, launchMountedBrowser } from "@/server/mounted-browser";
 import { VendorSharedPhoto } from "./vendor-shared-photo";
 
 // MGT-184-AC2: a ticked photo opens in a tab of its own; one that can't be loaded is a grey tile with its name and no link,
@@ -21,7 +21,7 @@ test("MGT-184-AC2: a shared photo that can't be loaded is a tile with its name a
   const { build } = await import("esbuild");
   const { chromium, expect } = await import("@playwright/test");
   if (!existsSync(chromium.executablePath()) && !existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")) { t.skip("No local Chromium or Chrome"); return; }
-  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser",
+  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", plugins: [appReact],
     jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' }, alias: { "@": `${process.cwd()}/src` } });
   const html = (["good", "bad"] as const).map((id, index) =>
     `<div id="${id}">${renderToString(<VendorSharedPhoto src={`/${id}.png`} label={`照片 ${index + 1}`} />)}</div>`).join("");

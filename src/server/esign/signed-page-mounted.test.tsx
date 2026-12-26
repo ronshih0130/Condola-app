@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { signerCopy3 } from "../../i18n/lanes/brand-v3-signer";
-import { launchMountedBrowser, mountedBrowserAvailable } from "../mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "../mounted-browser";
 
 // TEN-60-AC3 and OWN-39-AC3 mounted: the real /t/lease body, the real page of the owner and the real signer card, on a phone. Only
 // the reads, the actions and the parts around the card are stubs. As on /t and /o in the app, the answer of every action brings the page back: `window.refresh` resolves the
@@ -59,7 +59,7 @@ test("TEN-60-AC3 and OWN-39-AC3 on a phone: after the last step the tenant and t
   if (!await mountedBrowserAvailable()) return t.skip("no browser");
   const { build } = await import("esbuild");
   const js = (await build({ stdin: { contents: entry, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, format: "iife", platform: "browser", target: "es2022", jsx: "automatic", tsconfig: "tsconfig.json",
-    define: { "process.env.NODE_ENV": '"production"' }, logLevel: "silent", plugins: [{ name: "stubs", setup(b) {
+    define: { "process.env.NODE_ENV": '"production"' }, logLevel: "silent", plugins: [appReact, { name: "stubs", setup(b) {
       stubs.forEach(([filter, contents], index) => {
         b.onResolve({ filter }, () => ({ path: String(index), namespace: "stub" }));
         b.onLoad({ filter: new RegExp(`^${index}$`), namespace: "stub" }, () => ({ contents, loader: "jsx", resolveDir: process.cwd() }));

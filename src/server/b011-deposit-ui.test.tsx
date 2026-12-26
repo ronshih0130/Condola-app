@@ -5,6 +5,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DepositView, receiptConflictMessage, receiptDateError, receiptHeads, type ReceiptRow, type ReceiptView } from "../components/v3/deposit/deposit";
 import { launchListBrowser } from "./b131-render-fixtures";
+import { appReact } from "./mounted-browser";
 
 const leaseId = "10000000-0000-4000-8000-000000000001";
 const row: ReceiptRow = {
@@ -78,7 +79,7 @@ const mount = () => shared ??= (async () => {
     stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic",
     define: { "process.env.NODE_ENV": '"test"' },
-    plugins: [{ name: "next-link-stub", setup(build) {
+    plugins: [appReact, { name: "next-link-stub", setup(build) {
       build.onResolve({ filter: /^next\/link$/ }, () => ({ path: "next/link", namespace: "stub" }));
       build.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
         contents: 'import React from "react"; export const useLinkStatus = () => ({ pending: false }); export default function Link(props) { return <a {...props} />; }',

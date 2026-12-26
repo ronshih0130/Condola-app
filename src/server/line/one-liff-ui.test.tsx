@@ -5,7 +5,7 @@ import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createRequire } from "node:module";
 import { LineSwitchRows } from "../../components/v3/shell/line-switch";
-import { launchMountedBrowser } from "../mounted-browser";
+import { appReact, launchMountedBrowser } from "../mounted-browser";
 const view = { autoOpen: true, csrf: "fixture", rows: [
  { ref: "staff", label: "經理・甲公司", current: false, staff: true },
  { ref: "tenant", label: "租客・乙公司", unit: "民生社區 5F", current: true, staff: false },
@@ -53,7 +53,7 @@ test("PLT-34-AC4 mounted first-open sheet, close-stays, context-line reopening a
  const bundle = await build({ stdin: { contents: `
   import React from 'react'; import {createRoot} from 'react-dom/client'; import {ShellV3} from './src/components/v3/shell/shared-shell';
   createRoot(document.getElementById('root')).render(<ShellV3 lineSwitchEnabled areas={[]} tabs={[]} path='/t' moreOn={false} locale='zh-TW' name='Test' party='t' brand='Brand' context='乙公司｜Test（租客）' company='乙公司' title='Home' menuContext='租客・乙公司'><p id='portal-content'>tenant portal</p></ShellV3>);
- `, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' }, plugins: [{ name: "shell-fixtures", setup(b) {
+ `, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' }, plugins: [appReact, { name: "shell-fixtures", setup(b) {
   b.onResolve({ filter: /^next\/link$/ }, () => ({ path: "link", namespace: "stub" }));
   b.onResolve({ filter: /\/chrome$/ }, () => ({ path: "chrome", namespace: "stub" }));
   b.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ loader: "tsx", resolveDir: process.cwd(), contents: args.path === "link" ? "import React from 'react';export default function Link(p){return <a {...p}/>;}" : "export const LocaleLinks=()=>null;export const SignOutButton=()=>null;" }));

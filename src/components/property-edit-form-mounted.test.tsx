@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { launchMountedBrowser, mountedBrowserAvailable } from "../server/mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "../server/mounted-browser";
 
 // MGT-223: a refused save on 編輯物件 names the field and keeps everything typed. The real form in a local headless browser.
 const source = `
@@ -20,7 +20,7 @@ test("MGT-223 a refused property save names the field and keeps the form", { tim
   if (!await mountedBrowserAvailable()) { t.skip("No local Chromium or Chrome"); return; }
   const { build } = await import("esbuild");
   const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false,
-    platform: "browser", jsx: "automatic", tsconfig: "tsconfig.json", define: { "process.env.NODE_ENV": '"test"' } });
+    platform: "browser", plugins: [appReact], jsx: "automatic", tsconfig: "tsconfig.json", define: { "process.env.NODE_ENV": '"test"' } });
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });

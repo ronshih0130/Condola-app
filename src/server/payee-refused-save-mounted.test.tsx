@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 
 // MGT-176: a refused payee save on /m/settings says why beside its button and keeps what was typed or chosen. The real
 // forms run in a local headless browser and the real server actions run here; only what the actions call is stubbed.
@@ -29,7 +29,7 @@ test("MGT-176 a refused payee save says why and keeps the form", { timeout: 180_
   if (!await mountedBrowserAvailable()) { t.skip("No local Chromium or Chrome for the mounted form test"); return; }
   const { build } = await import("esbuild");
   const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" },
-    bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' } });
+    bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' } });
   assert.doesNotMatch(bundle.outputFiles[0].text, /payee_gateway|SELECT /, "no server code in the browser bundle");
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());

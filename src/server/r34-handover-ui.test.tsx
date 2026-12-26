@@ -11,6 +11,7 @@ import { HandoverScheduleEditor } from '../components/v3/handover-schedule/edito
 import { scheduleState, scheduleDate, definitiveScheduleReply, scheduleNotFound, type ScheduleView } from '../lib/handover-schedule-ui';
 import { withoutR34HandoverEdits, R34_HANDOVER_EDITS } from './r34-handover-reviewed-edits';
 import { launchListBrowser } from './b131-render-fixtures';
+import { appReact } from './mounted-browser';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // LPQ-77: review screenshots go to a temp folder, never into the checkout (the old .r34ui-ref/ leftover).
@@ -104,7 +105,7 @@ let shared:Promise<{code:string;browser:Awaited<ReturnType<typeof launchListBrow
 let bundled:Promise<string>|undefined;
 const bundle=()=>bundled??=(async()=>{
  const {build}=await import('esbuild');
- const result=await build({stdin:{contents:source,resolveDir:process.cwd(),loader:'tsx'},bundle:true,write:false,platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"'},banner:{js:'var process={env:{NODE_ENV:"test"}};'},plugins:[{name:'server-transport',setup(b){b.onLoad({filter:/r34-handover-schedule-actions\.ts$/},()=>({contents:transport,loader:'ts'}));}}]});
+ const result=await build({stdin:{contents:source,resolveDir:process.cwd(),loader:'tsx'},bundle:true,write:false,platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"'},banner:{js:'var process={env:{NODE_ENV:"test"}};'},plugins:[appReact,{name:'server-transport',setup(b){b.onLoad({filter:/r34-handover-schedule-actions\.ts$/},()=>({contents:transport,loader:'ts'}));}}]});
  return result.outputFiles[0].text;
 })();
 const mount=()=>shared??=(async()=>({code:await bundle(),browser:await launchListBrowser()}))();

@@ -8,6 +8,7 @@ import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared
 import { VendorDocumentsPanel, type VendorDocumentsView } from './vendor-documents-panel';
 import { VendorDocumentInvites } from './vendor-document-invites';
 import { FixedDataForm, PaperScanForm, TradeItemsForm, documentAttachment } from './vendor-document-forms';
+import { appReact } from '../server/mounted-browser';
 import { vendorDocumentsCopy } from '@/i18n/vendor-documents';
 
 const profile = { kind: 'business' as const, display_name: 'Current name', business_name: 'Current business', representative_name: 'Representative', phone_e164: '+12025550125', address: 'Current address' };
@@ -242,7 +243,7 @@ test('issuance and fixed-data interaction regressions', { timeout: 120000 }, asy
         : <VendorDocumentsPanel initial={view} token="local-test-capability" locale="en" />);
       window.saved = [];
     `, resolveDir: process.cwd(), loader: 'tsx' },
-    bundle: true, write: false, platform: 'browser', jsx: 'automatic',
+    bundle: true, write: false, platform: 'browser', plugins: [appReact], jsx: 'automatic',
     define: { 'process.env.NODE_ENV': '"test"' },
   });
   // Clean CI runners install Chromium only after test:unit; skip (explicitly) rather than fail there.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
-import { launchMountedBrowser } from "@/server/mounted-browser";
+import { appReact, launchMountedBrowser } from "@/server/mounted-browser";
 
 // MGT-206-AC1: the refusal says that photos and note are kept, so a real browser proves the note, also after a reload.
 const PHOTO = "00000000-0000-4000-8000-000000000206", TOKEN = "t".repeat(43), NOTE = "已換墊片，試水兩次沒有再漏。";
@@ -17,7 +17,7 @@ test("RV-DONE refused for an estimate: the reason, the note and the photo stay, 
   const { build } = await import("esbuild");
   const { chromium, expect } = await import("@playwright/test");
   if (!existsSync(chromium.executablePath()) && !existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")) { t.skip("No local Chromium or Chrome"); return; }
-  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser",
+  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", plugins: [appReact],
     jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' }, alias: { "@": `${process.cwd()}/src` } });
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());

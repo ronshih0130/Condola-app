@@ -18,7 +18,7 @@ import type { StaffOverdueTurns } from "./b3-overdue-turns";
 import type { RepairMatter } from "./b3-repair-turns";
 import type { TodayRepairRow, TodayRepairs } from "./b3-today-repairs";
 import type { Session } from "./types";
-import { launchMountedBrowser } from "./mounted-browser";
+import { appReact, launchMountedBrowser } from "./mounted-browser";
 Object.assign(globalThis, { React });
 
 // B-077 / MGT-142-AC1…AC9 今天「稍後再說」 (design note r3.1). Synthetic fixtures only; no DB, nothing outbound.
@@ -392,7 +392,7 @@ test("MGT-142-AC4/AC7, AC9 Q48 mounted: 收起中… while saving, failure and r
       window.afterRefresh = () => { window.refreshes++; const name = window.next.shift(); if (name) window.show(name); };
     `, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' }, logLevel: "silent",
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /^next\/(navigation|link)$/ }, a => ({ path: a.path, namespace: "stub" }));
       b.onLoad({ filter: /^next\/navigation$/, namespace: "stub" }, () => ({ contents: "export const useRouter = () => ({ refresh: () => window.afterRefresh(), push() {} });", loader: "js" }));
       b.onLoad({ filter: /^next\/link$/, namespace: "stub" }, () => ({ contents: "import React from 'react'; export const useLinkStatus = () => ({ pending: false }); export default function Link({ href, children, ...p }) { return React.createElement('a', { href, ...p }, children); }", loader: "js", resolveDir: process.cwd() }));

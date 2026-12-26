@@ -162,7 +162,7 @@ if(command.action==='saveDraft'){if(scenario?.startsWith('mgt170')&&window.respo
 createRoot(document.getElementById('root')).render(<SettlementEditor leaseId={fixture.settlementId} address="信義路 2 樓" tenant="林小美" owner="張先生" initial={initial}/>);`;
 let shared:Promise<{code:string;browser:Awaited<ReturnType<typeof launchListBrowser>>}>|undefined;
 let bundled:Promise<string>|undefined;
-const bundle=()=>bundled??=(async()=>{const {build}=await import('esbuild');const result=await build({stdin:{contents:source,resolveDir:process.cwd(),loader:'tsx'},bundle:true,write:false,platform:'browser',jsx:'automatic',banner:{js:'var process = { env: { NODE_ENV: "test" } };'},define:{'process.env.NODE_ENV':'"test"'}});return result.outputFiles[0].text;})();
+const bundle=()=>bundled??=(async()=>{const {build}=await import('esbuild');const result=await build({stdin:{contents:source,resolveDir:process.cwd(),loader:'tsx'},bundle:true,write:false,platform:'browser',plugins:[appReact],jsx:'automatic',banner:{js:'var process = { env: { NODE_ENV: "test" } };'},define:{'process.env.NODE_ENV':'"test"'}});return result.outputFiles[0].text;})();
 const mount=()=>shared??=(async()=>({code:await bundle(),browser:await launchListBrowser()}))();
 test('MGT-168 mounted bundle compiles with shared stubs and browser banner',async()=>{assert.match(await bundle(),/NODE_ENV/);});
 
@@ -591,6 +591,7 @@ for(const scenario of ['correction','replaced','refund','link','restore-limit','
 });
 
 import { settleAttempt, DefinitiveReplyError } from '../lib/r3mo-attempt';
+import { appReact } from './mounted-browser';
 test('review r1 M1 stale then latest then correction retry uses fresh revision and request ID',async()=>{
  const attempt:{current:{requestId:string;revision:string}|null}={current:null};let revision='1',seq=0;
  const create=()=>({requestId:String(++seq),revision});

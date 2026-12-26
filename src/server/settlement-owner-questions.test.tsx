@@ -10,6 +10,7 @@ import { partProblem, partsAsked } from '../lib/owner-report-part';
 import type { R3moView } from '../lib/r3mo-ui';
 import { projectOwnerReport } from './b011-r3mo-projection';
 import { launchListBrowser } from './b131-render-fixtures';
+import { appReact } from './mounted-browser';
 
 // MGT-236 on 退租結算: what staff are asked before the settlement counts in the owner's report, and what they read about it.
 const id = '10000000-0000-4000-8000-000000000001', second = '10000000-0000-4000-8000-000000000002';
@@ -121,7 +122,7 @@ async function mounted(t: import('node:test').TestContext, first: R3moView) {
   const { chromium } = await import('playwright');
   if (!existsSync(chromium.executablePath()) && !existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')) { t.skip('No local Chromium or Chrome'); return null; }
   const { build } = await import('esbuild');
-  const code = (await build({ stdin: { contents: source(first), resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, platform: 'browser', jsx: 'automatic',
+  const code = (await build({ stdin: { contents: source(first), resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, platform: 'browser', plugins: [appReact], jsx: 'automatic',
     banner: { js: 'var process = { env: { NODE_ENV: "test" } };' }, define: { 'process.env.NODE_ENV': '"test"' } })).outputFiles[0].text;
   const page = await (await (browser ??= launchListBrowser())).newPage(); t.after(() => page.close());
   await page.route('**/*', route => route.request().resourceType() === 'document' ? route.fulfill({ contentType: 'text/html', body: '<html><body><div id="root"></div></body></html>' }) : route.abort());

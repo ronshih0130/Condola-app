@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { build } from "esbuild";
-import { launchMountedBrowser } from "./mounted-browser";
+import { appReact, launchMountedBrowser } from "./mounted-browser";
 import { reportDraftKey, writeDraft, REPORT_DRAFT_TTL_MS } from "../components/v3/tenant/pay-client";
 
 const owner = { userId: "tenant-a", orgId: "org-a", leaseId: "lease-a" };
@@ -38,7 +38,7 @@ test("F22 mounted lifecycle sweeps expired drafts, handles logout and current-se
     ` },
     bundle: true, write: false, platform: "browser", jsx: "automatic",
     define: { "process.env.NODE_ENV": '"test"' },
-    plugins: [{ name: "unused-link-stub", setup(b) {
+    plugins: [appReact, { name: "unused-link-stub", setup(b) {
       b.onResolve({ filter: /^next\/link$/ }, () => ({ path: "link", namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export default function Link() { return null; }" }));
     } }],

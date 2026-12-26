@@ -6,7 +6,7 @@ import { ImageField } from "./image-field";
 import { preparePhoto, PhotoPickError } from "../../../lib/prepare-photo";
 import { HeicSizeError } from "../../../lib/heic-browser";
 import { PHOTO_MAX_BYTES } from "../../../server/repair-rules";
-import { launchMountedBrowser } from "../../../server/mounted-browser";
+import { appReact, launchMountedBrowser } from "../../../server/mounted-browser";
 
 const props = { id: "photo", label: "照片", mark: "（必填）", file: null, onChange: () => {} };
 
@@ -62,7 +62,7 @@ test("§4.1: pick, replace, cancel, pick-time errors, retry lock and object URL 
       }
       window.unmountPhoto=()=>root.unmount(); root.render(<App/>);
     `, resolveDir: process.cwd(), loader: "tsx" },
-    bundle: true, write: false, platform: "browser", jsx: "automatic",
+    bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic",
   });
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());

@@ -4,7 +4,7 @@ import test from "node:test";
 import type { Locator } from "playwright";
 import { makeT } from "../i18n";
 import { joinEmailCopy } from "../i18n/lanes/join-email-code";
-import { launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 
 const SHOWN = `${"a".repeat(64)}.${"b".repeat(64)}`, NEWER = SHOWN.replace(/b/g, "c");
 const EMAIL = "join@example.test", TOKEN = "t".repeat(43), PASSWORD = "Synthetic1234", OLD_PASSWORD = "SyntheticOld1234", NAME = "Test Colleague";
@@ -31,7 +31,7 @@ test("PLT-81 team invitation uses the same fields and actions in both looks", { 
     ` },
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"', "process.env": "{}" },
     alias: { "@": `${process.cwd()}/src` },
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /\/server\/auth-actions$|^next\/navigation$/ }, ({ path }) => ({ path, namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, ({ path }) => ({ loader: "tsx", contents:
         path === "next/navigation" ? `export const useRouter = () => ({}); export const usePathname = () => "/join"; export const unstable_isUnrecognizedActionError = () => false;`
