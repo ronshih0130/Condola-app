@@ -24,9 +24,10 @@ const IMPORT_TABLES = ["properties", "units", "contacts", "leases", "lease_parti
   "payments", "payment_allocations", ...SETTLEMENT_TABLES.map(table => `app.${table}`)];
 const READ_TABLES = [...IMPORT_TABLES, ...ASKED_BY_EVERY_ROW, "expenses", "app.expense_corrections", "ledger_transactions"];
 // The settlement tables hold one row per marked bill here, so small that the database may read one whole for each bill. A
-// table with thousands of rows (bills, payments, bill lines) must be asked by key: without the function's own setting,
-// 30 bills read 77,310 rows more than none, and 60 bills 163,620.
+// table with thousands of rows (bills, payments, bill lines) must be asked by key.
 const maxSettlementRows = (marked: number) => marked * (4 * marked + 24);
+/** Grows with the homes and with the payments, never with their product. Before, one of these statements worked through 11 million rows. */
+const maxWork = (homes: number, payments: number) => 40 * homes + 80 * payments;
 const maxExtraRows = (marked: number) => marked * (5 * marked + 200);
 
 async function importRows(db: Client, work: () => Promise<void>) {
@@ -42,7 +43,7 @@ async function importRows(db: Client, work: () => Promise<void>) {
   }
 }
 
-async function seed(db: Client) {
+async function seed(db: Client, leases = LEASES, months = MONTHS, paying = leases) {
   const org = randomUUID(), admin = randomUUID();
   await db.query("INSERT INTO organizations(id,name,country_code,default_currency,timezone) VALUES($1,'Synthetic company','TW','TWD','UTC')", [org]);
   await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [admin, `${admin}@example.invalid`]);
@@ -53,9 +54,9 @@ async function seed(db: Client) {
   await importRows(db, async () => {
     await db.query(`CREATE TEMP TABLE report_homes AS SELECT n,gen_random_uuid() AS property,gen_random_uuid() AS unit,
       gen_random_uuid() AS lease,gen_random_uuid() AS tenant,gen_random_uuid() AS settlement
-      FROM generate_series(1,$1::int) n`, [LEASES]);
+      FROM generate_series(1,$1::int) n`, [leases]);
     await db.query(`CREATE TEMP TABLE report_bills AS SELECT h.*,m,gen_random_uuid() AS invoice,gen_random_uuid() AS payment,
-      gen_random_uuid() AS deduction,make_date(2025,m,1) AS month FROM report_homes h CROSS JOIN generate_series(1,$1::int) m`, [MONTHS]);
+      gen_random_uuid() AS deduction,make_date(2025,m,1) AS month FROM report_homes h CROSS JOIN generate_series(1,$1::int) m`, [months]);
     await db.query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone)
       SELECT property,$1,'Synthetic property '||n,'TW','TWD','UTC' FROM report_homes`, [org]);
     await db.query(`INSERT INTO units(id,org_id,property_id,label)
@@ -68,7 +69,7 @@ async function seed(db: Client) {
       SELECT $1,lease,tenant,'primary' FROM report_homes`, [org]);
     await db.query(`INSERT INTO invoices(id,org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,issue_date,due_date,period_start,period_end,status,source,total_minor,paid_minor)
       SELECT invoice,$1,property,lease,tenant,'Synthetic '||n||'-'||m,'TWD',month,month,month,
-        (month+interval '1 month - 1 day')::date,'paid','import',$2,$2 FROM report_bills`, [org, BILL]);
+        (month+interval '1 month - 1 day')::date,CASE WHEN n<=$3::int THEN 'paid' ELSE 'open' END::invoice_status,'import',$2,CASE WHEN n<=$3::int THEN $2::bigint ELSE 0 END FROM report_bills`, [org, BILL, paying]);
     await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor)
       SELECT $1,invoice,line_no,kind,description,amount,amount FROM report_bills CROSS JOIN
         (VALUES (1,'rent'::charge_type,'Rent',$2::bigint),(2,'utility'::charge_type,'Electricity',$3::bigint))
@@ -76,9 +77,9 @@ async function seed(db: Client) {
     await db.query(`INSERT INTO payments(id,org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,
         submitted_by,submitted_at,confirmed_by,confirmed_at)
       SELECT payment,$1,property,lease,tenant,'TWD',$3,month+25,'bank_transfer','confirmed','manager_entry',$2,month+25,$2,month+25
-      FROM report_bills`, [org, admin, BILL]);
+      FROM report_bills WHERE n<=$4::int`, [org, admin, BILL, paying]);
     await db.query(`INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor)
-      SELECT $1,payment,invoice,$2 FROM report_bills`, [org, BILL]);
+      SELECT $1,payment,invoice,$2 FROM report_bills WHERE n<=$3::int`, [org, BILL, paying]);
   });
   return session;
 }
@@ -108,7 +109,13 @@ async function markBills(db: Client, org: string, admin: string, previous: numbe
   });
 }
 
-type StatementSample = { statement: string; ms: number; rows?: Record<string, number> };
+/** How much one statement works, from its plan: every row a step returns or looks at and drops, times how often the step runs. This also sees
+ * rows compared inside the statement, which the table counters don't, and it doesn't depend on how fast the machine is. */
+type PlanNode = { Plans?: PlanNode[]; [key: string]: unknown };
+const workOf = (node: PlanNode): number => ["Actual Rows", "Rows Removed by Filter", "Rows Removed by Join Filter", "Rows Removed by Index Recheck"]
+  .reduce((sum, key) => sum + Number(node[key] ?? 0), 0) * Number(node["Actual Loops"] ?? 0) + (node.Plans ?? []).reduce((sum, child) => sum + workOf(child), 0);
+
+type StatementSample = { work?: number; statement: string; ms: number; rows?: Record<string, number> };
 type TextQuery = (sql: string, values?: unknown[]) => Promise<QueryResult>;
 
 async function rowsRead(query: TextQuery): Promise<Record<string, number>> {
@@ -126,9 +133,13 @@ function measuring(db: Client, analyzed: boolean, samples: StatementSample[]): I
       let sequence = 0;
       client.query = (async (sql: string, values?: unknown[]) => {
         const statement = sql === INCOME_REPORT_SUMMARY_SQL ? "totals" : sql === INCOME_REPORT_LIST_SQL ? "rows" : `reader SQL ${++sequence}`;
+        // The page's own limit is a time, and a busy machine would make this test red by chance. The work is limited below.
+        if (sql === "SET LOCAL statement_timeout = '2s'") sql = "SET LOCAL statement_timeout = '60s'";
+        const work = statement === "totals"
+          ? workOf((await query(`EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${sql}`, values)).rows[0]["QUERY PLAN"][0].Plan) : undefined;
         const from = statement === "totals" || statement === "rows" ? await rowsRead(query) : undefined;
         const start = performance.now();
-        const sample: StatementSample = { statement, ms: 0 };
+        const sample: StatementSample = { statement, work, ms: 0 };
         let result: QueryResult;
         try {
           result = await query(sql, values);
@@ -203,8 +214,7 @@ test("income report with 0, 30 and 60 bills marked by a sent security deposit de
               measured.set(reader, samples);
               const deps = measuring(db, analyzed, samples);
               try {
-                let result = await run(deps);
-                for (let i = 1; i < 3; i++) result = await run(deps);
+                const result = await run(deps);
                 return result;
               } finally {
                 for (const statement of ["totals", "rows"]) {
@@ -218,7 +228,7 @@ test("income report with 0, 30 and 60 bills marked by a sent security deposit de
                   const base = baselines.get(key);
                   const change = marked && base && read !== undefined
                     ? `, change from 0 marked ${(best.ms - base.ms).toFixed(1)} ms and ${read - base.rows} rows` : "";
-                  t.diagnostic(`${label}, ${reader} ${statement}: best of ${runs.length} ${best.ms.toFixed(1)} ms, ${read ?? "unknown"} rows, settlement records/versions/lines ${settlement ?? "unknown"}${change}`);
+                  t.diagnostic(`${label}, ${reader} ${statement}: ${best.ms.toFixed(1)} ms, work ${best.work ?? "not counted"}, ${read ?? "unknown"} rows, settlement records/versions/lines ${settlement ?? "unknown"}${change}`);
                 }
               }
             };
@@ -258,11 +268,11 @@ test("income report with 0, 30 and 60 bills marked by a sent security deposit de
               for (const statement of statements) {
                 const check = `${reader} ${statement}`;
                 const runs = samples.filter(sample => sample.statement === statement);
-                assert.equal(runs.length, 3, check);
-                // No limit of its own on the time: the reader stops each statement after two seconds and then isn't "ready".
+                assert.equal(runs.length, 1, check);
                 if (statement !== "totals" && statement !== "rows") continue;
                 const base = baselines.get(`${analyzed}/${months}/${reader}/${statement}`);
-                for (const { rows } of runs) {
+                for (const { rows, work } of runs) {
+                  if (statement === "totals") assert.ok(work && work < maxWork(LEASES, LEASES * MONTHS), `${check}: work ${work}`);
                   assert.ok(rows, `${check}: missing row counters`);
                   if (marked && base) {
                     const extra = totalRows(rows) - base.rows;
@@ -277,6 +287,36 @@ test("income report with 0, 30 and 60 bills marked by a sent security deposit de
             }
           });
         }
+      }
+    }
+  } finally {
+    try { await db.end(); } finally { await clone.cleanup(); }
+  }
+});
+
+test("many homes and few payments: the whole company, one property, one owner, and an owner of one home", async t => {
+  const homes = 600, paying = 65, clone = await cloneTestDatabase();
+  const db = new Client({ connectionString: clone.url });
+  try {
+    await db.connect();
+    for (const table of READ_TABLES) await db.query(`ALTER TABLE ${table} SET (autovacuum_enabled=false)`);
+    const session = await seed(db, homes, 1, paying);
+    const [many, single] = [randomUUID(), randomUUID()];
+    await db.query("INSERT INTO contacts(id,org_id,display_name,is_owner) VALUES($2,$1,'Synthetic owner',true),($3,$1,'Synthetic owner of one home',true)", [session.orgId, many, single]);
+    await db.query(`INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from)
+      SELECT $1,property,CASE WHEN n=2 THEN $3::uuid ELSE $2::uuid END,'2024-01-01' FROM report_homes`, [session.orgId, many, single]);
+    const property = (await db.query<{ id: string }>("SELECT property::text AS id FROM report_homes WHERE n=1")).rows[0].id;
+    for (const analyzed of [false, true]) {
+      if (analyzed) await db.query(`ANALYZE ${READ_TABLES.join(", ")}`);
+      for (const [name, filter, bills] of [["whole company", {}, paying], ["one property", { property }, 1], ["one owner", { owner: many }, paying - 1],
+        ["owner of one home", { owner: single }, 1]] as const) {
+        const samples: StatementSample[] = [];
+        const report = await incomeExpenseLines(session, { mode: "range", from: "2025-01-01", to: "2025-12-31", ...filter }, measuring(db, analyzed, samples));
+        assert.ok(report.state === "ready", name);
+        assert.deepEqual([report.count, report.totals[0].incomeMinor], [2 * bills, String(bills * BILL)], name);
+        const { work, ms } = samples.find(sample => sample.statement === "totals")!;
+        t.diagnostic(`${homes} homes, ${paying} payments, ${analyzed ? "after ANALYZE" : "without statistics"}, ${name}: work ${work}, ${ms.toFixed(1)} ms`);
+        assert.ok(work && work < maxWork(homes, bills), `${name}: work ${work}`);
       }
     }
   } finally {

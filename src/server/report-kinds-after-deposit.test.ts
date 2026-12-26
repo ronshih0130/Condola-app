@@ -101,7 +101,10 @@ function incomePortions(samples: Sample[]): string[][] {
   const sql = INCOME_REPORT_POPULATION_SQL;
   const ranges = sql.slice(sql.indexOf("bill_inputs AS "), sql.indexOf(", classified_portions AS ("))
     .replaceAll("app.b011_income_parts", "income_parts")
-    .replace(/::(uuid|text|numeric)/g, "");
+    .replace(/::(uuid|text|numeric)/g, "")
+    // Older SQLite has no FULL JOIN. The pairs it keeps here are those of a JOIN.
+    .replace("FULL JOIN line_ranges", "JOIN line_ranges").replace("WHERE num_nulls(a.allocation_id, il.line_id) = 0", "");
+  assert.doesNotMatch(ranges, /FULL JOIN|num_nulls/);
   const bills = samples.map(({ lines, payments, history, ordinaryStarts = {} }) => {
     const charges = lineRows(lines);
     const paid = history && placeBill(charges, history).byAllocation;
