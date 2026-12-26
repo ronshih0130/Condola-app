@@ -6,7 +6,7 @@ const copy = {
   "zh-TW": {
     title:"物件",lead:"{name}：{n} 間房，還有 {k} 件待補。",leadPartial:"{name}：{n} 間房。",
     occupancy:"出租 {occupied}／{rooms} 間",room:"房號",type:"房型",status:"狀態",pending:"待補",
-    invite:"邀請",settings:"物件設定",money:"金流設定",fees:"固定月費",advanced:"進階設定",address:"地址與樓層",
+    invite:"邀請",settings:"物件設定",money:"金流設定",fees:"固定月費",advanced:"進階設定",electricityAll:"更改分攤方式或每度電價，會套用到此物件的所有戶別和房間。",address:"地址與樓層",
     override:"覆寫部分設定",inherit:"全部恢復沿用屋主",bulkInvite:"一次邀請全部房間",
     permission:"請管理者完成設定。",failed:"資料載入失敗",retry:"再試一次",loading:"載入中",
     whole:"整戶",unspecified:"未設定",vacant:"待出租",draft:"租約草稿",pending_signature:"待簽約",active:"出租中",
@@ -20,7 +20,7 @@ const copy = {
   en: {
     title:"Property",lead:"{name}: {n} rooms, {k} items left to complete.",leadPartial:"{name}: {n} rooms.",
     occupancy:"Occupied {occupied}/{rooms} rooms",room:"Room",type:"Room type",status:"Status",pending:"To complete",
-    invite:"Invite",settings:"Property settings",money:"Money settings",fees:"Monthly fees",advanced:"Advanced settings",address:"Address and floor",
+    invite:"Invite",settings:"Property settings",money:"Money settings",fees:"Monthly fees",advanced:"Advanced settings",electricityAll:"Changing the split or the rate applies to every unit and room in this property.",address:"Address and floor",
     override:"Override selected settings",inherit:"Restore all owner settings",bulkInvite:"Invite all rooms",
     permission:"Ask an administrator to complete setup.",failed:"Could not load data",retry:"Try again",loading:"Loading",
     whole:"Whole home",unspecified:"Not set",vacant:"Available",draft:"Draft lease",pending_signature:"Awaiting signature",active:"Occupied",
