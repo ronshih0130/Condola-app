@@ -141,7 +141,7 @@
   },
   "src/app/v/[token]/time/page.tsx#VendorCaseTimePage": {
     "reason": "B-098 vendor bearer page RV-TIME (phone part): the same token gateways as /v/[token] plus the service-only app.b098_vendor_tenant_phone reader; 404 unless the assigned vendor's accepted open case; no staff role or session B095 R13: exact current visit reader and scoped proposal/phone controls behind existing B095 gates; phone-only OFF preserved. MGT-205-AC3: one more bearer reader (app.b088_vendor_recorded, a boolean only) so the page can name the company that wrote the tenant's times down; no staff or tenant name. VEN-29-AC6 (2026-12-22): the phone record also carries the opaque id of the latest reopen, from the same visit reader. While a reopened case waits for the tenant's new answer (app.b088_vendor_waits, the same bearer) the page shows only that, with no picker and no phone. Brand 4.0 (2026-12-24): with the company's own brand_v4 the page draws the same facts as one table of days, under the same conditions for picking a time and for the tenant's phone, after the same reads and the same 404; the switch comes with vendorTokenBrand. No new read by the page, no authority, no write.",
-    "sha256": "ae465a5138339cea3611a7f63f7352851d8ab83a9ccc3b8c634a9d071bdbc699"
+    "sha256": "6feab520ac996e3ee8a7b8b65060941060690e9ac98b17b9df08a6a29210c18f"
   },
   "src/app/api/vendor-jobs/case-decision/route.ts#POST": {
     "reason": "B-105 vendor bearer authority via the service-only app.b105_vendor_decide gateway (token-only admission, vendor_job_v3); no member session",

@@ -118,7 +118,7 @@ test("the phone record sends back the reopen its page was read with", async () =
 test("VEN-29-AC6: the vendor's time page offers no time and no phone while a reopened case waits for the tenant", async () => {
   const phone = { phone: "+886900000000" }, missing = new Error("not found");
   const visit = { choice: null, state: "none", start: null, slots: [], phoneAgreed: false, timezone: "Asia/Taipei", blocker: "no_choice" };
-  const show = async (waits: boolean | Error, value: object | null, tel: typeof phone | null = phone, locale: "zh-TW" | "en" = "zh-TW") => {
+  const show = async (waits: boolean | Error, value: object | null, tel: typeof phone | null = phone, locale: "zh-TW" | "en" = "zh-TW", brand: object = {}) => {
     const { default: Page } = compile("src/app/v/[token]/time/page.tsx", {
       "next/navigation": { notFound: () => { throw missing; } },
       "@/components/v3/vendor/line-match-entry": {}, "@/components/v3/vendor/vendor-case": { CaseStyles: () => null },
@@ -130,7 +130,7 @@ test("VEN-29-AC6: the vendor's time page offers no time and no phone while a reo
       "@/server/b095-vendor-visit": { loadVendorRecorded: async () => false, loadVendorVisit: async () => value, vendorVisitWaits: async () => { if (waits instanceof Error) throw waits; return waits; } },
       "@/server/b105-vendor-case": { loadVendorCase: async () => ({ state: "ready", value: {} }), vendorCaseStage: () => "open" },
       "@/server/b098-vendor-phone": { vendorTenantPhone: async () => tel }, "@/server/line/vendor-entry": { vendorLineEntryEnabled: async () => false },
-      "@/server/session": { requestPrefs: async () => ({ locale }) }, "@/server/vendor-token-brand": { vendorTokenBrand: async () => ({}) },
+      "@/server/session": { requestPrefs: async () => ({ locale }) }, "@/server/vendor-token-brand": { vendorTokenBrand: async () => brand },
       "@/server/vendor-repair": { loadVendorJob: async () => ({ vendorLink: { sharingApproved: true, capability: "write" } }) },
     }) as { default: (p: object) => Promise<React.ReactElement> };
     return renderToStaticMarkup(await Page({ params: Promise.resolve({ token: "t" }) }));
@@ -146,6 +146,11 @@ test("VEN-29-AC6: the vendor's time page offers no time and no phone while a reo
   assert.match(await show(false, visit), /<\/div><i>phone number<\/i>/);
   await assert.rejects(show(false, visit, null), e => e === missing);
   assert.match(await show(new Error("db"), visit, null), /role="alert"/);
+  // A failed read of the time leaves the number to call, which was read on its own, in 3.0 and in 4.0.
+  for (const brand of [{}, { brandV4: true, company: "安禾租賃管理" }]) {
+    assert.match(await show(new Error("db"), visit, phone, "zh-TW", brand), /role="alert"[^]*<i>phone number<\/i>/);
+    assert.doesNotMatch(await show(new Error("db"), visit, null, "zh-TW", brand), /phone number/);
+  }
 });
 
 const both = { leaseId: LEASE, tenants: [{ contactId: C1, name: "第一位租客" }, { contactId: C2, name: "第二位租客" }] };

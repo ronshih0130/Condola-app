@@ -46,5 +46,5 @@ export async function StaffRepairRouteV4({ session, query, canWrite, canPost, re
       {documents?.state === "ready" ? <TicketDocumentsV3 locale={locale} currency={documents.currency} documents={documents.documents} /> : null}
       <ApprovalPanel session={session} ticketId={ticket.id} estimatesV3={estimates !== null && estimates.state !== "off"} />
     </>}
-    progress={panel ? <ProgressPanelV4 panel={panel} locale={locale} params={{}} closeHref={`/m/tickets/${ticket.id}`} action={actionOpsProgress} /> : null} />;
+    progress={panel ? <ProgressPanelV4 panel={panel} locale={locale} params={{}} closeHref={`/m/tickets/${ticket.id}`} retryHref={`/m/tickets/${ticket.id}?sheet=progress`} action={actionOpsProgress} /> : null} />;
 }

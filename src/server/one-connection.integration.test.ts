@@ -14,6 +14,7 @@ import { sqlStateForLog } from "./errors";
 import { joinSigners } from "./esign/signing-party-fixture";
 import { EsignFlowV3 } from "./esign/v3";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
+import { oneAtATime } from "./fixtures/one-at-a-time";
 import { monthBounds } from "./money";
 import { addMonth } from "./owner-fee-rules";
 import { recordPaperContract3, stagePaperFile3 } from "./paper-contract-v3";
@@ -45,28 +46,6 @@ test.after(async () => {
   if (paper === undefined) delete process.env.PAPER_CONTRACT_V3_ENABLED; else process.env.PAPER_CONTRACT_V3_ENABLED = paper;
   await h?.cleanup();
 });
-
-/** Install only around the request. The fixture's client is already open and never counted. */
-async function oneAtATime<T>(request: () => Promise<T>, limit = false) {
-  const proto = Client.prototype as unknown as Record<"connect" | "end", (this: unknown, ...args: unknown[]) => unknown>;
-  const { connect, end } = proto;
-  const open = new Set<unknown>();
-  let peak = 0;
-  proto.connect = function (...args) {
-    peak = Math.max(peak, open.size + 1);
-    if (limit && open.size) throw new Error("No second connection available");
-    open.add(this);
-    return connect.apply(this, args);
-  };
-  // Given back when the request lets go of it; how long the socket then takes to close is not counted.
-  proto.end = function (...args) { open.delete(this); return end.apply(this, args); };
-  try {
-    const result = await request();
-    assert.equal(peak, 1, "peak simultaneous request connections");
-    assert.equal(open.size, 0);
-    return result;
-  } finally { Object.assign(proto, { connect, end }); }
-}
 
 async function joinedUser() {
   const id = randomUUID(), email = id + "@example.test";
