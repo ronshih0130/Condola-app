@@ -12,6 +12,7 @@ import type { TenantPayAccount, TenantPayView } from "@/server/b090-tenant-pay";
 import { groupedMajor, serverErrorField, type ReportField, type ReportProblem } from "@/server/b090-tenant-pay-form";
 import { onlyStopped, type OwnPendingReport, type PayReport } from "@/server/b090-tenant-pay-rules";
 import { tenantNotice } from "@/server/mgt176-copy";
+import { tenantHomeSentence } from "../v3/tenant/home";
 import { alreadyRecorded, PayFormLink, payMonthLabel, type ChangeActions, type TenantPayMode } from "../v3/tenant/pay";
 import { PayCopyButton, ReportDraftSweep, TenantReportForm, type DraftOwner, type ReportAction } from "../v3/tenant/pay-client";
 import { SheetV4 } from "./sheet";
@@ -111,7 +112,7 @@ function RecordsV4({ view, shown, company, anchorMonth, locale }: { view: Ready;
           <span className="b4-m">{copy.stopped[b.kind].replace("{company}", company)}</span></div>
       </li>)}</ul></div>)}
     {view.ownOnly ? <p className="b4-m b4-t" data-testid="tenant-pay-own-only">{copy.ownOnly}</p> : null}
-    {view.editEnabled && mineConfirmed ? <p className="b4-m b4-t">{copy.confirmedLine.replace("{company}", company)} <Link className="b4-lk" href="/t/messages">{copy.message}</Link></p> : null}
+    {view.editEnabled && mineConfirmed ? <p className="b4-m b4-t">{copy.confirmedLine.replace("{company}", company)}{view.home ? null : <> <Link className="b4-lk" href="/t/messages">{copy.message}</Link></>}</p> : null}
   </section>;
 }
 
@@ -171,13 +172,17 @@ export function TenantPayV4({ view, locale, company, brand, owner, mode, action,
           cancel: copy.cancel, retry: home.retry, errorItem: copy.errorItem }} />
     </div>;
   };
+  // The page of a lease that has ended, with nothing left to pay or to confirm: its heading is the place, which stands above. What the bill says besides
+  // 「已繳清」 (stopped, a credit) is a sentence under it.
+  const settled = Boolean(view.home) && !pay.pendingMinor && !own.length && (pay.headline.kind === "paid" || (pay.headline.kind === "none" && pay.headline.state !== "due" && pay.headline.state !== "partial"));
   const editing = sheet?.kind === "edit" || sheet?.kind === "report";
   return <div className="b4"><div className="b4-region"><section className="b4-tenant" data-testid="tenant-pay-v4" data-headline={pay.headline.kind}>
     {say ? <p className="b4-note" role="alert" data-testid="tenant-pay-notice">{say}</p> : null}
     {view.redo ? <div className="b4-note warn" role="status" data-testid="tenant-pay-redo"><b>{copy4.redo}</b><br />
       {view.redo.reason ? copy4.reason.replace("{reason}", view.redo.reason) : tenantPaymentHistoryCopy(locale).rejectionReasonUnavailable}</div> : null}
     {openFirst && place ? <p className="b4-m" data-testid="tenant-pay-place">{`${copy.place}${locale === "zh-TW" ? "：" : ": "}${place}`}</p> : null}
-    {onlyStopped(pay, view.stopped) ? <h1 className="b4-h1">{copy.stopped.nothingDue}</h1>
+    {settled ? (onlyStopped(pay, view.stopped) ? <p data-testid="past-bill">{copy.stopped.nothingDue}</p> : pay.headline.kind === "none" ? <p data-testid="past-bill">{tenantHomeSentence(pay.headline, currency, locale, "", "", detail)}</p> : null)
+      : onlyStopped(pay, view.stopped) ? <h1 className="b4-h1">{copy.stopped.nothingDue}</h1>
       : reported ? <ReportedLead words={reported} rest={Boolean(pay.waiting?.restMinor)} headline={pay.headline} detail={detail} locale={locale} />
       : <BillLead headline={pay.headline} detail={detail} currency={currency} locale={locale} company={party} preparing={company} />}
     <SignerNamedBill detail={detail} currency={currency} locale={locale} />

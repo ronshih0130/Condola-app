@@ -13,7 +13,8 @@ import { WaitMark } from "../wait-mark";
 
 /** TEN-64: the open bills of leases that have ended, for a Brand 3.0 company. Every row and line opens the lease's own page. */
 
-function rowText(bill: EndedLeaseBill, locale: Locale): string {
+/** What a row says, for both looks. */
+export function endedBillText(bill: EndedLeaseBill, locale: Locale): string {
   const own = tenantEndedBillsCopy(locale), pay = brandV3TenantPayCopy(locale), row = endedBillRow(bill);
   const money = (minor: number) => moneyLabel(minor, bill.currency, locale), party = bill.payee === "owner" ? pay.payeeOwner : bill.company;
   switch (row.kind) {
@@ -28,7 +29,7 @@ export function EndedBillList({ bills, locale }: { bills: EndedLeaseBill[]; loca
     <h1 className="t-pay-lead">{tenantEndedBillsCopy(locale).title}</h1>
     {bills.map(bill => <Link key={bill.leaseId} className="t-pay-card t-pay-ended" href={endedLeaseHome(bill.leaseId)} data-testid="ended-bill">
       <b>{displaySampleName(bill.place)}</b>
-      <span className="t-pay-ended-state">{endedBillRow(bill).kind === "due" ? null : <WaitMark />}<span>{rowText(bill, locale)}</span></span>
+      <span className="t-pay-ended-state">{endedBillRow(bill).kind === "due" ? null : <WaitMark />}<span>{endedBillText(bill, locale)}</span></span>
     </Link>)}
   </section>;
 }
