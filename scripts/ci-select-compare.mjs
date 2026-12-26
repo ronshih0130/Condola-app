@@ -12,12 +12,13 @@ export function safePath(file) {
     /^(?:src|scripts|e2e)\/[\w./[\]-]+\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file);
 }
 
-const ansi = new RegExp(String.fromCharCode(27) + '\\[[0-9;]*m', 'g');
+export const ansi = new RegExp(String.fromCharCode(27) + '\\[[0-9;]*m', 'g');
 export function failureLine(line) {
   const clean = line.replace(ansi, '');
   const footer = /^# test-file (\S+) (?:TIMEOUT|exit=(?!0\b))/.exec(clean);
   if (footer && safePath(footer[1])) return footer[1];
-  if (!/^\s*(?:location:|not ok |✖ |× |\d+\) |\[.*?\] › )/.test(clean)) return;
+  // Playwright's `line` reporter prints "[1/8] [chromium] › file" when a test starts, so that isn't a failure. A failure has its number: "1) [chromium] › file".
+  if (!/^\s*(?:location:|not ok |✖ |× |\d+\) )/.test(clean)) return;
   const file = clean.match(/(?:^|[\s/'"])((?:src|scripts|e2e)\/[\w./[\]-]+\.(?:test|spec)\.[cm]?[jt]sx?)(?=[:'"\s]|$)/)?.[1];
   if (safePath(file)) return file;
 }
