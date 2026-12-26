@@ -53,12 +53,12 @@ async function signup(handle?: string, email = `${randomUUID()}@example.invalid`
   const result = await startSignup({ email,password:"Fresh1234",confirm:"Fresh1234",partnerCode:"",origin,meta,consent:true,unitQrHandle:handle });
   assert.ok(result.ok && result.status === "verify" && result.devToken);
   const userId = (await query(`SELECT id FROM auth.users WHERE email=$1`,[email])).rows[0].id as string;
-  return { userId, email, verification: result.devToken };
+  return { userId, email, verification: result.devToken, proof: result.proof };
 }
 async function applicant() {
   const qr = await scanned();
   const user = await signup(qr.handle);
-  assert.equal((await confirmSignupToken(user.verification,meta)).ok,true);
+  assert.equal((await confirmSignupToken(user.verification,meta,user.proof)).ok,true);
   return { ...qr, ...user };
 }
 async function snapshot() {
@@ -157,7 +157,7 @@ test("unverified, abandoned, missing profile/phone and foreign account cannot as
   assert.equal(await completeUnitQr(user.userId,qr.id,"Applicant","+14155550123"),null);
   assert.equal(await completeUnitQr(USERS.tenant,qr.id,"Applicant","+14155550123"),null);
   assert.deepEqual(await snapshot(),before); await noAccess(user.userId);
-  await confirmSignupToken(user.verification,meta);
+  await confirmSignupToken(user.verification,meta,user.proof);
   for (const [name,phone] of [["","+14155550123"],["Applicant",""],["Applicant","123"],["Applicant","+abc"]]) {
     assert.equal(await completeUnitQr(user.userId,qr.id,name,phone),null);
   }
@@ -205,7 +205,7 @@ test("email-only contact requires reconciliation and never acquires a private ap
   const qr=await scanned(); const user=await signup(qr.handle);
   const existing=(await query(`SELECT c.id FROM contacts c JOIN lease_parties lp ON lp.contact_id=c.id WHERE c.org_id=$1 AND c.is_tenant LIMIT 1`,[ORG_ID])).rows[0].id;
   await query(`UPDATE contacts SET user_id=NULL,email=$2 WHERE id=$1`,[existing,user.email]);
-  await confirmSignupToken(user.verification,meta);
+  await confirmSignupToken(user.verification,meta,user.proof);
   const before=await snapshot();
   assert.ok(await completeUnitQr(user.userId,qr.id,"Applicant","+14155550123"));
   assert.notEqual((await query(`SELECT contact_id FROM app.b005_unit_qr_applicants WHERE user_id=$1`,[user.userId])).rows[0].contact_id,existing);
@@ -459,7 +459,7 @@ test("resume follows the explicitly bound application when issuance order is rev
   const other = (await query(`SELECT id FROM units WHERE org_id=$1 AND id<>$2 AND archived_at IS NULL LIMIT 1`,[ORG_ID,unit])).rows[0].id;
   const b = await scanned(session,other);
   const user = await signup(b.handle);
-  assert.equal((await confirmSignupToken(user.verification,meta)).ok,true);
+  assert.equal((await confirmSignupToken(user.verification,meta,user.proof)).ok,true);
   assert.ok(await completeUnitQr(user.userId,b.id,"Second issued first applied","+14155550123"));
   assert.equal((await readUnitQrContext(null,user.userId))?.id,b.id);
   const bound = await startSignup({email:user.email,password:"Fresh1234",confirm:"Fresh1234",partnerCode:"",origin,meta,consent:true,unitQrHandle:a.handle});

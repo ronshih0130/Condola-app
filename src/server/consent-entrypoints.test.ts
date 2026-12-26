@@ -36,7 +36,7 @@ const openActions: Record<string, Record<string, string>> = {
     actionPreviewCode: "Public signup", actionStartSignup: "Public signup",
     actionResendSignup: "Verify identity", actionChangeSignupEmail: "Verify identity",
     actionConfirmToken: "Verify identity", actionConfirmSupabaseHash: "Verify identity",
-    actionConfirmSupabase: "Verify identity", actionCreateFirm: "createFirm checks acceptance",
+    actionConfirmSupabase: "Verify identity", actionSetSignupPassword: "Verify identity", actionCreateFirm: "createFirm checks acceptance",
   },
   "server/signup-v3.ts": {
     previewSignupV3: "Public signup partner-code preview, acquisition flag and rate limit",

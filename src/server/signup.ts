@@ -5,15 +5,15 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Client } from "pg";
 import { cookies } from "next/headers";
 import { writeAudit } from "./audit";
-import { createSession, normalizeEmail, SESSION_COOKIE, signInChallenge, type RequestMeta, type SignInStep } from "./auth";
+import { createSession, describeReset, normalizeEmail, requestPasswordReset, resetPassword, SESSION_COOKIE, signInChallenge, type RequestMeta, type SignInStep } from "./auth";
 import { firmDisplayName, normalizePartnerCode } from "./billing";
 import { query, withClient } from "./db";
 import { recordFunnel } from "./funnel";
 import { redeemPartnerCode } from "./partners";
 import { countryByCode } from "@/countries";
 import { normalizePhone } from "./lease-rules";
-import { passwordAcceptable } from "./password";
-import { HAS_PASSWORD, HOLD_LIMIT, markOf, PERSON_MARK, tryAgain } from "./person-lock";
+import { passwordAcceptable, passwordIssues } from "./password";
+import { endSessionsOn, HAS_PASSWORD, HOLD_LIMIT, markOf, PERSON_MARK, tryAgain } from "./person-lock";
 import { seedSandboxForNewFirm } from "./sandbox";
 import { writeConsent, type ConsentRepository } from "./consent";
 import { passConsentGate } from "./consent-gate";
@@ -22,7 +22,8 @@ import {
   type PartnerRequestMeta, type PartnerRuntime,
 } from "./partner-consent";
 import { signupConsentMetadata, signupRequestBody, type SignupConsentMetadata } from "./legal-versions";
-import { createSignupLink, deliverSignupMail, gateSignupMail } from "./signup-mail";
+import { createSignupLink, deliverSignupMail, gateSignupMail, signupMailWaits } from "./signup-mail";
+import { closeMovedOn, dropOpenPasswordOn, dropResets, settlePasswordOn, signupPasswordOpen, signupProof } from "./signup-proof";
 import { holdMail, mailLimited, mailReady, mailRecipientAllowed, releaseMail, spendHeldAddress, testMailWithheld, type MailHold } from "./mail";
 import { gotrueEndpoint, gotrueVerifyBody, parseGotrueUserId, parseSupabaseSignup, signupConfirmUrl, signupMailVia } from "./signup-gotrue";
 
@@ -97,6 +98,12 @@ async function inTx<T>(fn: (client: Client) => Promise<T>): Promise<T> {
       throw error;
     }
   });
+}
+
+/** The provider's answer to a change of address is missing: whatever the address before has opened, ends. */
+async function changeUnknown(userId: string) {
+  await dropResets(userId);
+  await inTx((client) => endSessionsOn(client, userId));
 }
 
 async function findUser(client: Client, email: string) {
@@ -230,24 +237,62 @@ export async function supabaseResend(email: string, requestOrigin: string, send:
   }
 }
 
-async function markConfirmed(userId: string, email: string) {
-  await inTx(async (client) => {
+/** `proof`: what the browser that confirms kept from the sign-up. The answer is the ticket for a new password, or null.
+ * Undefined: the account has another address by now, and nothing is written. */
+async function markConfirmed(userId: string, email: string, proof: string | null | undefined) {
+  return inTx(async (client) => {
+    const ticket = await settlePasswordOn(client, userId, email, proof);
+    if (ticket === undefined) return undefined;
     const updated = await client.query(
       `UPDATE auth.users SET email_confirmed_at = now(), updated_at = now()
-        WHERE id = $1 AND email_confirmed_at IS NULL RETURNING ${HOLD_LIMIT}`,
-      [userId],
+        WHERE id = $1 AND email_confirmed_at IS NULL AND lower(email) = lower($2) RETURNING ${HOLD_LIMIT}`,
+      [userId, email],
     );
     if (updated.rowCount === 1) {
       await recordFunnel("email_confirmed", { userId, email }, client);
       await writeAudit(null, userId, "email_confirmed", { email }, client);
-      return;
+      return ticket;
     }
     const prior = await client.query(
-      `SELECT 1 FROM funnel_events WHERE event_type = 'email_confirmed' AND user_id = $1 LIMIT 1`,
-      [userId],
+      `SELECT 1 FROM funnel_events WHERE event_type = 'email_confirmed' AND user_id = $1 AND lower(email) = lower($2) LIMIT 1`,
+      [userId, email],
     );
     if (!prior.rows[0]) await recordFunnel("email_confirmed", { userId, email }, client);
+    return ticket;
   });
+}
+
+/** The address is confirmed, and this browser sets the password before it is signed in. */
+const passwordFirst = (ticket: string) => ({ ok: false as const, error: "password" as const, ticket });
+
+/** What is wrong with the form, read before the link of the mail is used. */
+export function signupPasswordRefusal(input: { password: string; confirm: string; consent: boolean }) {
+  if (!input.consent) return "consent" as const;
+  const issues = passwordIssues(input.password);
+  if (issues.length) return issues.every((issue) => issue === "common") ? "common" as const : "weak" as const;
+  return input.password === input.confirm ? null : "mismatch" as const;
+}
+
+/** The new password of a confirmed sign-up. The ticket works once and ends with SIGNUP_PASSWORD_MINUTES. */
+export async function setSignupPassword(input: { ticket: string; password: string; confirm: string; consent: boolean }, meta: RequestMeta) {
+  const refused = signupPasswordRefusal(input);
+  if (refused) return { ok: false as const, error: refused };
+  const acceptedAt = new Date();
+  const owner = (await query<{ id: string; email: string }>(
+    `SELECT u.id::text AS id, lower(u.email::text) AS email FROM auth_password_resets r JOIN auth.users u ON u.id = r.user_id WHERE r.token_hash = $1`,
+    [sha256(input.ticket.trim())])).rows[0];
+  if (!owner || await describeReset(input.ticket.trim()) !== "ready") return { ok: false as const, error: "expired" as const };
+  // Whoever sets the password agrees to the terms here; the tick of the sign-up came from another browser.
+  await writeConsent(owner.id, "signup", acceptedAt);
+  // Null: the confirmation has already noted the address, and the ticket says nothing about another one.
+  const reset = await resetPassword(input.ticket.trim(), input.password, input.confirm, null);
+  if (!reset.ok) return reset;
+  const mark = (await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id = $1`, [owner.id])).rows[0]?.mark;
+  const signedIn = await verifiedSignup(owner.id, owner.email, meta, mark);
+  // The address changed meanwhile: the confirmation was for the one before.
+  if (!await signupPasswordOpen(owner.id)) return signedIn;
+  await changeUnknown(owner.id);
+  return { ok: false as const, error: "expired" as const };
 }
 
 /** `mark`: the password that was checked, or the one the account had when it was confirmed (person-lock.ts). */
@@ -276,7 +321,7 @@ type SignupInput = {
   entryCheck?: typeof SIGNUP_ENTRY_CHECKED;
 };
 type SignupResult =
-  | { ok: true; status: "verify"; email: string; devToken: string | null; mail?: SignupMailFlag; unitQrBound?: true }
+  | { ok: true; status: "verify"; email: string; devToken: string | null; mail?: SignupMailFlag; unitQrBound?: true; proof?: string }
   | { ok: true; status: "firm"; token: string; unitQrBound?: true }
   | SignInStep
   | { ok: false; error: SignupError };
@@ -302,7 +347,7 @@ async function signUp(input: SignupInput, holds: MailHold[]): Promise<SignupResu
     const code = input.v3 ? await draftCode(client, input.partnerCode, input.meta.ip).catch(() => null) : await draftCode(client, input.partnerCode, input.meta.ip);
     if (!existing) return { kind: "new" as const, code };
     const matches = await passwordMatches(client, existing.id, input.password);
-    if (input.v3 && !matches) return { kind: "weak" as const };
+    if (input.v3 && !matches && (existing.email_confirmed_at || existing.has_firm)) return { kind: "weak" as const };
     return { kind: "existing" as const, existing, matches, code };
   });
   if (looked.kind === "email" || !email) return { ok: false, error: "email" };
@@ -312,7 +357,7 @@ async function signUp(input: SignupInput, holds: MailHold[]): Promise<SignupResu
   if (looked.kind === "existing") {
     const { existing, matches, code } = looked;
     if (existing.has_firm || existing.email_confirmed_at) {
-      if (existing.email_confirmed_at && matches && !existing.has_firm) {
+      if (existing.email_confirmed_at && matches && !existing.has_firm && !await signupPasswordOpen(existing.id)) {
         await inTx(async (client) => {
           await guardSignupUser(client, existing.id, input.v3 === true, true);
           if (input.unitQrHandle && !await bindUnitQrOn(client, input.unitQrHandle, existing.id)) throw new UnitQrContextUnavailableError();
@@ -329,22 +374,18 @@ async function signUp(input: SignupInput, holds: MailHold[]): Promise<SignupResu
       }
       return { ok: false, error: "duplicate" };
     }
+    if (!matches) return unfinishedSignup(existing.id, email, input, holds);
     // Leave auth.users alone. An admin password update clears confirmation_token and
     // confirmation_sent_at, which expires the link already in the inbox, and this path does not send a new email.
-    // Consent only after the password matches. A wrong password still returns the verify
-    // page, so knowing an unconfirmed email cannot stamp this account. That person's
-    // own first login hits the re-consent gate.
     const token = await inTx(async (client) => {
-      if (matches) await guardSignupUser(client, existing.id, input.v3 === true, true);
-      else if (await brandV3SignupEnabled(client)) throw new Error("signup lane unavailable");
-      if (matches && input.unitQrHandle && !await bindUnitQrOn(client, input.unitQrHandle, existing.id)) return null;
-      return finishUnconfirmed(client, existing.id, email, code, matches ? input.v3 === true : undefined);
+      await guardSignupUser(client, existing.id, input.v3 === true, true);
+      if (input.unitQrHandle && !await bindUnitQrOn(client, input.unitQrHandle, existing.id)) return null;
+      return finishUnconfirmed(client, existing.id, email, code, input.v3 === true);
     });
     if (token === null) return { ok: false, error: "required" };
-    if (matches) await writeConsent(existing.id, "signup", acceptedAt);
-    return { ok: true, status: "verify", email, devToken: signupLinksExposed() ? token : null, ...(matches && input.unitQrHandle ? { unitQrBound: true as const } : {}) };
+    await writeConsent(existing.id, "signup", acceptedAt);
+    return { ok: true, status: "verify", email, devToken: signupLinksExposed() ? token : null, proof: await signupProof(existing.id), ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
   }
-
 
   const auth = supabaseAuth();
   const appMail = Boolean(auth.url) && signupMailVia() !== "supabase";
@@ -418,28 +459,47 @@ async function signUp(input: SignupInput, holds: MailHold[]): Promise<SignupResu
   if (!userId) return { ok: false, error: "required" };
   await writeConsent(userId, "signup", acceptedAt);
   if (confirmed) {
-    const mark = (await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id=$1`, [userId])).rows[0]?.mark;
-    await markConfirmed(userId, email);
-    const result = await verifiedSignup(userId, email, input.meta, mark);
-    if (!result.ok) return result;
-    return { ...result, status: "firm", ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
+    // The provider confirmed the address without a mail. The mailbox is asked here: this mail sets the password.
+    const asked = await requestPasswordReset(email, input.origin, { ip: input.meta.ip });
+    return { ok: true, status: "verify", email, devToken: null, ...("limited" in asked ? { mail: "wait" as const } : {}), ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
   }
   if (hashedToken) {
     const delivered = await deliverSignupMail(email, hashedToken, input.origin, userId, input.v3, held);
     if (!delivered) mail = "failed";
   }
-  return { ok: true, status: "verify", email, devToken: signupLinksExposed() ? saved : null, ...(mail ? { mail } : {}), ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
+  return { ok: true, status: "verify", email, devToken: signupLinksExposed() ? saved : null, proof: await signupProof(userId), ...(mail ? { mail } : {}), ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
 }
 
-export async function resendSignup(emailRaw: string, origin: string, ip?: string | null) {
+/**
+ * The address has a sign-up that nobody confirmed, begun with another password. The answer is the page of a new address,
+ * and the mail goes out again, within the same limits: whoever opens it sets the password. Nothing of the account changes.
+ */
+async function unfinishedSignup(userId: string, email: string, input: SignupInput, holds: MailHold[]): Promise<SignupResult> {
+  // A value like the one of a new address, which fits no account.
+  const verify = { ok: true as const, status: "verify" as const, email, devToken: null, proof: newToken() };
+  if (testMailWithheld(email, "signup_verification")) return { ...verify, mail: "failed" };
+  if (supabaseAuth().url) {
+    // The day's limit comes first, as for a new address.
+    const slot = input.v3 ? await holdSignupMail(email, signupMailVia() !== "supabase", holds) : undefined;
+    if (slot === "limit") return { ok: false, error: "mail_limit" };
+    // A mail to this address has just gone out. That is said by a resend only, never here.
+    if (await signupMailWaits(userId)) return verify;
+    if (slot) return { ...verify, ...await resendSignup(email, input.origin, input.meta.ip, slot) };
+  }
+  return { ...verify, ...await resendSignup(email, input.origin, input.meta.ip) };
+}
+
+export async function resendSignup(emailRaw: string, origin: string, ip?: string | null, held?: MailHold): Promise<{ devToken: string | null; mail?: SignupMailFlag }> {
   const email = normalizeEmail(emailRaw);
   if (!email) return { devToken: null as string | null };
-  const userId = await inTx(async (client) => {
-    const existing = await findUser(client, email);
-    if (!existing || existing.email_confirmed_at || existing.has_firm) return null;
-    return existing.id;
-  });
-  if (!userId) return { devToken: null as string | null };
+  const existing = await inTx((client) => findUser(client, email));
+  if (!existing || existing.has_firm) return { devToken: null as string | null };
+  if (existing.email_confirmed_at) {
+    // Confirmed at the mail provider, but not finished here: no other confirmation can be sent, so the mail sets the password.
+    if (await signupPasswordOpen(existing.id)) await requestPasswordReset(email, origin, { ip });
+    return { devToken: null as string | null };
+  }
+  const userId = existing.id;
   const v3 = Boolean(await signupCohort(userId));
   const auth = supabaseAuth();
   const appMail = Boolean(auth.url) && signupMailVia() !== "supabase";
@@ -453,12 +513,12 @@ export async function resendSignup(emailRaw: string, origin: string, ip?: string
       return { devToken: null as string | null, mail: "failed" as const };
     }
     const token = await inTx((client) => rotateVerification(client, userId, email, v3));
-    const delivered = await deliverSignupMail(email, issued.hashedToken, origin, userId, v3);
+    const delivered = await deliverSignupMail(email, issued.hashedToken, origin, userId, v3, held);
     return { devToken: signupLinksExposed() ? token : null, ...(delivered ? {} : { mail: "failed" as const }) };
   }
   // A rejected or ambiguous remote request must not invalidate the local token.
   // The provider controls its own token and may already have rotated it on a timeout.
-  if (auth.url && !(await supabaseResend(email, origin, fetch, auth, v3))) {
+  if (auth.url && !(await supabaseResend(email, origin, fetch, auth, v3, held))) {
     return { devToken: null as string | null, mail: "failed" as const };
   }
   const token = await inTx((client) => rotateVerification(client, userId, email, v3));
@@ -520,12 +580,23 @@ async function changeEmail(input: ChangeSignupInput, holds: MailHold[]) {
   const held = url ? await holdSignupMail(next, appMail, holds) : undefined;
   if (held === "limit") return { ok: false as const, error: "mail_limit" as const };
   if (url && service) {
+    await dropResets(checked.id);
     const response = await fetch(`${url}/auth/v1/admin/users/${checked.id}`, {
       method: "PUT",
       headers: { apikey: service, Authorization: `Bearer ${service}`, "Content-Type": "application/json" },
       body: JSON.stringify({ email: next, email_confirm: false }),
-    });
+    }).catch(async (error: unknown) => { await changeUnknown(checked.id); throw error; });
+    if (!response.ok) await changeUnknown(checked.id);
     if (!response.ok) return { ok: false as const, error: "required" as const };
+    // The confirmation of the address before may have come through meanwhile. It says nothing about the new one.
+    const confirmed = await inTx(async (client) => {
+      const moved = await findUser(client, next);
+      if (moved?.id !== checked.id || !moved.email_confirmed_at) return false;
+      await closeMovedOn(client, checked.id);
+      await client.query("UPDATE profiles SET email = $2 WHERE id = $1", [checked.id, next]);
+      return true;
+    });
+    if (confirmed) return { ok: false as const, error: "required" as const };
   }
   let hashedToken: string | null = null;
   if (appMail) {
@@ -594,11 +665,14 @@ async function changeSignupEmailV3Core(input: ChangeSignupInput, holds: MailHold
       if(remote.id!==existing.id || remote.email_confirmed_at || ![current,next].includes(normalizeEmail(remote.email || "") || "")) return {ok:false as const,error:"required" as const};
       actual=normalizeEmail(remote.email || "")!;
       if(actual!==next) {
+        await dropResets(existing.id);
         try {
           const response=await fetch(`${url}/auth/v1/admin/users/${existing.id}`,{method:"PUT",headers:{apikey:service,Authorization:`Bearer ${service}`,"Content-Type":"application/json"},body:JSON.stringify({email:next,email_confirm:false})});
           // On an unknown outcome invalidate local links; no automatic mail retry.
-          if(!response.ok) return {ok:false as const,error:"required" as const};
+          if(!response.ok) {await changeUnknown(existing.id);return {ok:false as const,error:"required" as const};}
         } catch {
+          // On its own connection, so before this transaction holds a row that a confirmation may be waiting for.
+          await changeUnknown(existing.id);
           await client.query("UPDATE signup_verifications SET used_at=now() WHERE user_id=$1 AND used_at IS NULL",[existing.id]);
           return {ok:true as const,email:current,devToken:null,mail:"failed" as const};
         }
@@ -610,6 +684,7 @@ async function changeSignupEmailV3Core(input: ChangeSignupInput, holds: MailHold
     await client.query("UPDATE signup_verifications SET used_at=now() WHERE user_id=$1 AND used_at IS NULL",[existing.id]);
     // Provider confirmation can race the network request. Refuse local rotation if it won.
     const latest=await findUser(client,next);
+    if(latest?.id===existing.id && latest.email_confirmed_at) await closeMovedOn(client,existing.id);
     if(!latest || latest.id!==existing.id || latest.email_confirmed_at || latest.has_firm) return {ok:false as const,error:"required" as const};
     let hashedToken:string|null=null;
     if(appMail) {
@@ -629,7 +704,8 @@ async function changeSignupEmailV3Core(input: ChangeSignupInput, holds: MailHold
   });
 }
 
-export async function confirmSignupToken(token: string, meta: RequestMeta) {
+/** `proof`: what this browser kept from the sign-up (signup-proof.ts). Without it the confirmation asks for a new password. */
+export async function confirmSignupToken(token: string, meta: RequestMeta, proof?: string | null) {
   const raw=token.trim();
   if(!raw) return {ok:false as const,error:"expired" as const};
   const hit=await inTx(async client=>{
@@ -641,12 +717,14 @@ export async function confirmSignupToken(token: string, meta: RequestMeta) {
       AND EXISTS(SELECT 1 FROM auth.users u WHERE u.id=signup_verifications.user_id AND lower(u.email)=lower(signup_verifications.email))
       RETURNING user_id::text,email`,[sha256(raw)]);
     const row=used.rows[0]; if(!row)return null;
+    const ticket=await settlePasswordOn(client,row.user_id,row.email,proof);
     const mark=(await client.query<{mark:string}>(`UPDATE auth.users SET email_confirmed_at=coalesce(email_confirmed_at,now()),updated_at=now() WHERE id=$1 RETURNING ${PERSON_MARK} AS mark,${HOLD_LIMIT}`,[row.user_id])).rows[0]?.mark;
     await recordFunnel("email_confirmed",{userId:row.user_id,email:row.email},client);
     await writeAudit(null,row.user_id,"email_confirmed",{email:row.email},client);
-    return {...row,mark};
+    return {...row,mark,ticket};
   });
   if(!hit)return {ok:false as const,error:"expired" as const};
+  if(hit.ticket) return passwordFirst(hit.ticket);
   return verifiedSignup(hit.user_id, hit.email, meta, hit.mark);
 }
 
@@ -674,7 +752,7 @@ export async function releaseGotrueConfirmToken(accessToken: string) {
 
 /** Only a company sign-up ends in the two steps below, and its account always has a password. An account without one
  * (made by a lease, or joined with LINE) is not opened by a mail of the provider. */
-export async function confirmSupabaseAccessToken(accessToken: string, meta: RequestMeta) {
+export async function confirmSupabaseAccessToken(accessToken: string, meta: RequestMeta, proof?: string | null) {
   const raw = accessToken.trim();
   // GoTrue GET /auth/v1/user does not consume the JWT. Lifetime is checked
   // here against jwt_expiry (3600s). Reuse is rejected by gotrue_confirm_uses.
@@ -698,11 +776,13 @@ export async function confirmSupabaseAccessToken(accessToken: string, meta: Requ
   const email = normalizeEmail(body.email || "") || body.email || "";
   const current = await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL AND ${HAS_PASSWORD}`, [body.id,email]);
   if (!current.rows[0]) return {ok:false as const,error:"expired" as const};
-  await markConfirmed(body.id, email);
+  const ticket = await markConfirmed(body.id, email, proof);
+  if (ticket === undefined) return { ok: false as const, error: "expired" as const };
+  if (ticket) return passwordFirst(ticket);
   return verifiedSignup(body.id, email, meta, current.rows[0].mark);
 }
 
-export async function confirmSupabaseTokenHash(tokenHash: string, type: "signup" | "email", meta: RequestMeta) {
+export async function confirmSupabaseTokenHash(tokenHash: string, type: "signup" | "email", meta: RequestMeta, proof?: string | null) {
   const { url, anon } = supabaseAuth();
   const hash = tokenHash.trim();
   if (!url || !anon || !hash) return { ok: false as const, error: "expired" as const };
@@ -720,7 +800,9 @@ export async function confirmSupabaseTokenHash(tokenHash: string, type: "signup"
   const email = normalizeEmail(user.email) || user.email;
   const current = await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL AND ${HAS_PASSWORD}`, [user.id,email]);
   if (!current.rows[0]) return {ok:false as const,error:"expired" as const};
-  await markConfirmed(user.id, email);
+  const ticket = await markConfirmed(user.id, email, proof);
+  if (ticket === undefined) return { ok: false as const, error: "expired" as const };
+  if (ticket) return passwordFirst(ticket);
   return verifiedSignup(user.id, email, meta, current.rows[0].mark);
 }
 
@@ -812,6 +894,7 @@ export async function createFirm(input: {
       }
       const identity = await client.query("SELECT email FROM auth.users WHERE id=$1 AND email_confirmed_at IS NOT NULL", [input.userId]);
       if (input.v3 && (!identity.rows[0] || identity.rows[0].email.toLowerCase() !== input.email.toLowerCase())) throw new Error("confirmed identity required");
+      await dropOpenPasswordOn(client, input.userId);
       const preview = input.v3 ? await previewPartnerCodeLimited(input.partnerCode, input.ip ?? null, client).catch(() => ({state: "invalid" as const})) : null;
       const finalCode = input.v3 ? preview?.state === "valid" ? preview.code : null : usableCode;
       const dup = await client.query(

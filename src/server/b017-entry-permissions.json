@@ -381,6 +381,7 @@
   "src/server/signup-actions.ts#actionConfirmToken": null,
   "src/server/signup-actions.ts#actionConfirmSupabaseHash": null,
   "src/server/signup-actions.ts#actionConfirmSupabase": null,
+  "src/server/signup-actions.ts#actionSetSignupPassword": null,
   "src/server/signup-actions.ts#actionCreateFirm": null,
   "src/server/signup-actions.ts#actionRequestUpgrade": null,
   "src/server/b056-trial-actions.ts#actionStartTrial": "settings.edit",
