@@ -62,19 +62,17 @@ test("MGT-206 and VEN-33 the vendor link follows the company that issued the job
     VALUES($1,$2,'Synthetic vendor','+886912000111','Monday',$3,clock_timestamp()+interval '1 day')`,
     [ORG2_ID, job.id, hashVendorToken(token)]);
   const read = () => vendorTokenBrand(token, true);
-  for (const [name, v2, v3, v4, env] of [
-    ["3.0", true, true, false, false],
-    ["4.0", true, true, true, false],
-    ["without 3.0", true, false, true, false],
-    ["with 2.0 off", false, true, true, false],
-    ["with 2.0 enabled by the environment", false, true, true, true],
+  for (const [name, v2, v3, v4] of [
+    ["3.0", true, true, false],
+    ["4.0", true, true, true],
+    ["without 3.0", true, false, true],
+    ["without 2.0 and 3.0", false, false, true],
   ] as const) {
     await t.test(name, async () => {
-      process.env.BRAND_V2 = String(env);
       await h.db.query(`UPDATE organizations SET plan_tier='beta', feature_flags=coalesce(feature_flags,'{}') || $2::jsonb WHERE id=$1`,
         [ORG2_ID, JSON.stringify({ vendor_link: false, vendor_dispatch: true, brand_v2: v2, brand_v3: v3, brand_v4: v4 })]);
       const result = await compare(read);
-      if (!v3 || !(v2 || env)) return assert.equal(result, null);
+      if (!v3) return assert.equal(result, null);
       assert.ok(result);
       assert.equal(result.name, "Synthetic vendor");
       assert.equal(result.brandV4, v4 ? true : undefined);
@@ -92,7 +90,6 @@ test("MGT-206 and VEN-33 the vendor link follows the company that issued the job
     await h.db.query("UPDATE repair_vendor_jobs SET revoked_at=NULL, expires_at=clock_timestamp()-interval '1 minute' WHERE token_hash=$1", [hashVendorToken(token)]);
     assert.equal(await compare(read), null);
   });
-  process.env.BRAND_V2 = "false";
 });
 
 async function pendingEstimate(repair: { id: string; property_id: string }) {

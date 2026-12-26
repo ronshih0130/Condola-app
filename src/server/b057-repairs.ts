@@ -206,7 +206,7 @@ export async function brandRepairPanel(session: Session, ticketId: string, kind:
     }, requireOrgScope(admitted), READ);
     if (!panel) return { state: "not_found" };
     const { t, ticket, members } = panel;
-    // These separate reads only shape the panel. The writers check the current ticket and job
+    // These separate reads only shape the panel. The writers read the ticket and its job again
     // under lock, and b026_work_guard checks vendor estimate approval on the update.
     if (manages(admitted) && t.jobId && dispatchableTicket(ticket.status) &&
         (await readDeclines(admitted, [t.id], deps))?.get(t.id) === t.jobId) {
