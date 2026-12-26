@@ -46,6 +46,7 @@ import { brandV3AuditCopy } from "../../../../i18n/lanes/brand-v3-r5-audit";
 import { mgt202 } from "../../../../i18n/lanes/brand-v3-mgt202";
 import { actionSaveMoveOutDate } from "../../../../server/move-out-date-action";
 import { MoveOutForm } from "./move-out-form";
+import { MoveOutBlockedV4, MoveOutDayV4 } from "../../../v4/move-out-day";
 import { coTenantBlockText, mgt204Copy } from "../../../../i18n/lanes/brand-v3-mgt204";
 import { actionAddCoTenant, actionCoTenantOptions, actionRemoveCoTenant } from "../../../../server/cotenants-action";
 import { AddCoTenantDialog, RemoveCoTenantDialog } from "./cotenants";
@@ -369,7 +370,7 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
               rentFrequency: lease.rentFrequency, depositMinor: lease.depositMinor }}
             depositMonths={lease.depositMonths ?? ""} depositReason={lease.depositReason ?? ""} billingEnabled={billing}
             startDate={lease.startDate ?? ""} endDate={lease.endDate ?? ""} currency={lease.currency} updatedAt={editing.version} />
-        : lease.moveOut?.form ? <MoveOutForm key={lease.moveOut.form.version} leaseId={id} facts={lease.moveOut.form} settlementOn={settlementTab} idempotencyKey={randomUUID()} action={actionSaveMoveOutDate} />
+        : lease.moveOut?.form ? v4 ? undefined : <MoveOutForm key={lease.moveOut.form.version} leaseId={id} facts={lease.moveOut.form} settlementOn={settlementTab} idempotencyKey={randomUUID()} action={actionSaveMoveOutDate} />
         : query.saved === "moveout" && lease.moveOut?.act && lease.movedOutOn ? <LeaseTermsSaved text={mgt202.saved} />
         : query.saved === "moveout-removed" && lease.moveOut?.act && !lease.movedOutOn ? <LeaseTermsSaved text={mgt202.removed} />
         : query.edit === "terms" && lease.correction ? lease.correction.facts.blocked ? <ImportedLeaseTermsBlocked blocked={lease.correction.facts.blocked} />
@@ -377,6 +378,8 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
               changedMeanwhile={query.changed !== undefined} idempotencyKey={randomUUID()} action={actionCorrectImportedLease} />
         : query.saved === "terms" && lease.correction ? <LeaseTermsSaved text={t("i_saved")} />
         : query.saved === "rent" && leasesEdit ? <LeaseTermsSaved /> : undefined;
+  // 4.0: the day has a panel of its own instead of a form below the terms.
+  const dayForm = v4 && !askAdmin && !editing ? lease.moveOut?.form : undefined;
   const slot = signing && <div id={MGT180_SIGNING_ANCHOR} className="v3-lease-slot" data-slot="signing">{signing}</div>;
   const invites = manager && shownCards && shownCards.length > 0 && <section id="tenant-invite" data-lease-page={id} className="v3-invite-page v3-lease-slot" data-slot="invites">
       <InviteLanding />
@@ -395,7 +398,8 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
     {signingTop && (!invites && v4.inRow.length > 0 ? <div id="tenant-invite"><InviteLanding />{slot}</div> : slot)}
     {invites}
     {idv && <div className="b4-keep">{idv}</div>}
-    <LeaseTermsV4 id={id} lease={lease} lessor={lessor} room={room} edit={!!editable || !!lease.correction} locked={terms.locked} depositTab={depositTab} editing={editingForm} />
+    <LeaseTermsV4 id={id} lease={lease} lessor={lessor} room={room} edit={!!editable || !!lease.correction} locked={terms.locked} depositTab={depositTab} editing={editingForm} note={dayForm?.blocked ? <MoveOutBlockedV4 blocked={dayForm.blocked} /> : undefined} />
+    {dayForm && !dayForm.blocked && <MoveOutDayV4 key={dayForm.version} leaseId={id} facts={dayForm} settlementOn={settlementTab} idempotencyKey={randomUUID()} action={actionSaveMoveOutDate} />}
     <LeaseTenantsV4 tenants={tenants} joined={manager ? joined : null} phones={phones} change={change} />
     {successor && <LeaseSuccessorV4 leaseId={successor} />}
     {!signingTop && slot}

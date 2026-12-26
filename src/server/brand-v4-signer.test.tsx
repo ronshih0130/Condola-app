@@ -89,6 +89,7 @@ test("the tenant's home: signing leads with the solid button while there is no b
   const photos = (status: string) => html(<TenantSigningV4 view={{ ...base, status, needsIdPhotos: true } as never} lead locale="zh-TW" />);
   assert.match(photos("pending_consent"), /邀請你簽署租約.*<p>簽署前，請先拍攝身分證件。<\/p>.*href="\/t\/id">開始拍攝/);
   assert.match(photos("completed"), /你已完成簽署。.*<p>請拍攝身分證件。<\/p>.*href="\/t\/id">開始拍攝/);
+  assert.doesNotMatch(photos("completed"), /簽署期限|2027\/1\/21/, "signed: no deadline any more"); assert.match(photos("open"), /簽署期限/);
 });
 test("the pages are counted for the reading step only: without a count nothing can be read, or passed as read", () => {
   for (const party of ["t", "o", "m"] as const) {

@@ -82,17 +82,18 @@ export function LeaseTenantsV4({ tenants, joined, phones, change }: Parameters<t
   </section>;
 }
 
-export function LeaseTermsV4({ id, lease, lessor, room, edit, locked, depositTab, editing }: Parameters<typeof Mgt180TermsCard>[0]) {
+export function LeaseTermsV4({ id, lease, lessor, room, edit, locked, depositTab, editing, note }: Parameters<typeof Mgt180TermsCard>[0] & { /** Why the move-out day can't change. */ note?: ReactNode }) {
   const deposit = lease.depositMinor && moneyLabel(lease.depositMinor, lease.currency, L);
   const row = (label: string, value: ReactNode) => <div><dt>{label}</dt><dd>{value}</dd></div>;
   return <section id="lease-terms" data-testid="mgt180-terms" aria-labelledby="mgt180-terms-title">
     <div className="b4-lease-h"><h2 id="mgt180-terms-title" className="b4-h2">{mgt180Copy.terms}</h2>{edit ? <Link className="b4-lk" href={`${page(id)}?edit=terms#lease-terms`} data-testid="mgt180-terms-edit">{t("s_ab26193")}</Link> : null}</div>
+    {note}
     <dl className="b4-facts">
       {row(mgt180Copy.place, <Link href={room.href}>{room.label}</Link>)}
       {row(esignCopy(L).lessor, lessor)}
       {row(t("i_period"), <span className="num">{day(lease.startDate)} – {day(lease.endDate)}</span>)}
       {lease.moveOut ? row(mgt202.label, <span className="b4-lease-out">{lease.movedOutOn ? <span className="num">{day(lease.movedOutOn)}</span> : mgt202.none}
-        {lease.moveOut.act ? <Link className="b4-lk" href={mgt180MoveOutHref(id)} data-testid="mgt202-open">{lease.movedOutOn ? mgt202.correct : mgt202.record}</Link> : null}</span>) : null}
+        {lease.moveOut.act && !note ? <Link className="b4-lk" href={mgt180MoveOutHref(id)} data-testid="mgt202-open">{lease.movedOutOn ? mgt202.correct : mgt202.record}</Link> : null}</span>) : null}
       {lease.rentMinor ? row(t("i_rent_label"), <span className="num">{mgt180Rent(lease)}</span>) : null}
       {row(t("i_due_day_label"), lease.dueDay ? renewalV3Copy(L).dueDayValue.replace("{n}", String(lease.dueDay)) : "—")}
       {deposit ? row(t("i_deposit_label"), depositTab ? <Link className="num" href={`${page(id)}?tab=deposit`}>{deposit}</Link> : <span className="num">{deposit}</span>) : null}
