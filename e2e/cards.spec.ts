@@ -8,7 +8,7 @@ const locales = [
     code: "zh-TW" as const,
     owes: "本期淨額為負",
     reason: "本期支出與撥付高於已登記租金",
-    labels: ["物件", "代管費規則", "本月已繳租金", "應付屋主", "狀態"],
+    labels: ["物件", "代管費規則", "本月已繳租金", "應匯（期末）", "狀態"],
     rentLabels: ["租客", "月租", "本月應收", "已繳", "餘額", "狀態"],
     leaseLabels: ["物件／房間", "租期", "月租", "押金", "電費", "狀態"],
     dashLabels: ["物件／房間", "餘額"],
@@ -17,9 +17,9 @@ const locales = [
     code: "en" as const,
     owes: "Negative net this period",
     reason: "higher than recorded rent",
-    labels: ["Property", "Fee rule", "Rent received", "Net to owner", "Status"],
+    labels: ["Property", "Fee rule", "Rent received", "Amount to transfer (closing balance)", "Status"],
     rentLabels: ["Tenant", "Rent", "Due", "Received", "Balance", "Status"],
-    leaseLabels: ["Property / space", "Term", "Rent", "Deposit", "Electricity", "Status"],
+    leaseLabels: ["Property / space", "Term", "Rent", "Security deposit", "Electricity", "Status"],
     dashLabels: ["Property / space", "Balance"],
   },
 ];
@@ -34,6 +34,13 @@ test.use({
 test.beforeEach(async ({ page }) => {
   await resetDemo(page);
 });
+
+function seededStatementPath() {
+  const today = new Date();
+  // The seed issues the negative statement for the following month.
+  const month = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1)).toISOString().slice(0, 7);
+  return `/m/statements?month=${month}`;
+}
 
 async function assertNoOverflow(page: Page) {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -77,7 +84,7 @@ for (const locale of locales) {
   for (const width of widths) {
     test(`card lists ${locale.code} ${width}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
-      await page.goto(`/api/demo/locale?set=${locale.code}&next=/m/statements`);
+      await page.goto(`/api/demo/locale?set=${locale.code}&next=${encodeURIComponent(seededStatementPath())}`);
       await expect(page.getByTestId("owner-owes").first()).toContainText(locale.owes);
       await expect(page.getByTestId("owner-owes").first()).toContainText("2,800");
       await expect(page.getByTestId("statement-list").locator("td.r .btn").first()).toBeVisible();
@@ -107,7 +114,7 @@ for (const locale of locales) {
 
   test(`owner owes copy ${locale.code}`, async ({ page }) => {
     await page.setViewportSize({ width: 480, height: 900 });
-    await page.goto(`/api/demo/locale?set=${locale.code}&next=/m/statements`);
+    await page.goto(`/api/demo/locale?set=${locale.code}&next=${encodeURIComponent(seededStatementPath())}`);
     await page.getByTestId("owner-owes").first().locator("xpath=ancestor::tr").locator("a.btn").first().click();
     await expect(page.getByTestId("owner-owes")).toContainText(locale.owes);
     await expect(page.getByTestId("owner-owes")).toContainText("NT$2,800");
