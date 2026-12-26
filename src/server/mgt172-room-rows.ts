@@ -59,7 +59,7 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
   let moneyRows: Awaited<ReturnType<typeof rentRoll>> = [];
   let month: string | undefined;
   const statuses = new Map<string, MoneyMonthRowStatus>();
-  const dueDates = new Map<string, string>();
+  const dueDates = new Map<string, string>(), waits = new Map<string, {amount:string;currency:string}>();
   // A read that failed is not the same as no right to see money, and the page says so. A refusal stays silent.
   let moneyUnread = false;
   // The month's bills say on their own which of them has a report. Only such a bill stays without its word when the reports can't be read.
@@ -79,6 +79,10 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
         else {
           statuses.set(bill.leaseId,bill.status === "partial" ? (moneyBillMatchesTab(bill,"future") ? "future" : "due_today") : bill.status);
           if (includeOverviewFacts) dueDates.set(bill.leaseId,bill.dueDate);
+          if (includeOverviewFacts && bill.status === "overdue") waits.set(bill.leaseId,{amount:bill.remainingMinor,currency:bill.currency});
+          // Several payments that wait, or more than one read holds, have no single amount; 「去確認」 shows each.
+          const sent = includeOverviewFacts && bill.status === "reported" && page.reports.state === "ready" && !page.reports.nextCursor ? page.reports.attached.filter(report => report.billRows.some(target => target.leaseId === bill.leaseId && target.month === page.month)) : [];
+          if (sent.length === 1) waits.set(bill.leaseId,{amount:sent[0].amountMinor,currency:sent[0].currency});
         }
       }
       moneyUnread = page.bills.state === "unavailable";
@@ -122,7 +126,7 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
         ...(leaseId && row.startsOn ? {startsOn:row.startsOn} : {}),...(leaseId && row.leavesOn ? {leavesOn:row.leavesOn} : {})}),
       ...(former ? {owed:{leaseId:former.leaseId,amount:former.amount,currency:detail.property.currency,...(former.late ? {late:former.late} : {}),...(former.reported ? {reported:true as const} : {})}} : {}),callingCode:country?.callingCode,tenantHref,
       personName:former ? former.tenant ?? undefined : lease?.state==="ready" ? lease.tenant : undefined,invite,inviteAvailable,
-      ...(money && rent!==null ? {rent:{amount:rent,currency:(left ? undefined : roll?.currency ?? draft?.currency) ?? detail.property.currency,status, ...(includeOverviewFacts && billLease ? {dueDate:dueDates.get(billLease)} : {})}} : {})};
+      ...(money && rent!==null ? {rent:{amount:rent,currency:(left ? undefined : roll?.currency ?? draft?.currency) ?? detail.property.currency,status, ...(includeOverviewFacts && billLease ? {dueDate:dueDates.get(billLease),...(waits.has(billLease) ? {waits:waits.get(billLease)} : {})} : {})}} : {})};
   });
   // MGT-179-AC1: R41's 「新增房間」, for the live admin/manager role (the guard above) with props.edit, on a property with a
   // 分房 戶. Only 分房 戶 are offered, each with its active room names (prefill and the 30-room check); the writer
