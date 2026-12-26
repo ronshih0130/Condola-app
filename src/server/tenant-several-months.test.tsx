@@ -113,6 +113,8 @@ test("4.0 says how much of the total is late: what is left of the late months, a
   assert.deepEqual(both({ today: ONE_LATE, deposit: 3_600_000 }), ["NT$18,000", "NT$18,000"]);
   // Part of the late month is paid: only what is left of it, also without the list of months.
   assert.deepEqual(both({ today: ONE_LATE, paid: 600_000 }), ["NT$12,000", "NT$12,000"]);
+  // The heading above it then names the rest of all months, never of one.
+  { const p = pages({ today: ONE_LATE, paid: 600_000 }); for (const page of [p.home4, p.pay4]) assert.match(page, /^部分已繳・還差 NT\$30,000 其中 NT\$12,000 逾期未繳 /); }
   for (const page of [pages({ today: ONE_LATE }).home4, pages({ today: ONE_LATE }).pay4]) assert.match(page, /^應繳總額 NT\$36,000 其中 NT\$18,000 逾期未繳 12 月已逾期 18 天 /);
   // Nothing late, everything late, one month, a report waits, a credit is open, or only the total may be seen.
   for (const c of [{ today: SOON }, { today: BOTH_LATE }, { today: BOTH_LATE, paid: 600_000 }, { today: ONE_LATE, n: 1 as const }, { today: ONE_LATE, pending: 600_000 }, { today: ONE_LATE, pending: 3_600_000 },

@@ -203,10 +203,10 @@ test("PLT-51 / TEN-54-AC1: settled through the staff confirmation path; an older
   assert.deepEqual(read.state === "ready" && read.bill, { state: "paid", overdue: false, balanceMinor: 0, paidMinor: 0, currency: "TWD" });
 });
 
-test("the tenant reads the same late amount as staff on 收款: two late months, one partly paid, a deposit due later in one of them, and a month to come", async () => {
+test("the tenant reads the same late amount as staff on 收款: two late months, one partly paid, and a deposit in a month to come; none while a late month holds a bill not due yet", async () => {
   const o = await makeOrg(), t = await makeTenant(o.orgId), staff = await manager(o.orgId);
   const l = await makeLease(o, [t], { due: "2020-02-05", period: "2020-02-01", amount: 1_000_000 });
-  await addInvoice(l, "2020-03-05", "2020-03-01", 1_850_000); await addInvoice(l, "2090-03-20", "2020-03-01", 300_000); await addInvoice(l, "2090-04-05", "2090-04-01", 1_850_000);
+  await addInvoice(l, "2020-03-05", "2020-03-01", 1_850_000); await addInvoice(l, "2090-04-05", "2090-04-01", 1_850_000); await addInvoice(l, "2090-04-20", "2090-04-01", 300_000);
   const owed = async () => {
     let sum = 0;
     for (const month of ["2020-02", "2020-03", "2090-04"]) {
@@ -216,11 +216,14 @@ test("the tenant reads the same late amount as staff on 收款: two late months,
     return sum;
   };
   const line = async () => { const home = await tenantHomeView(t.s, l.lease), pay = await tenantPayView(t.s, l.lease); assert.ok(home.state === "ready" && pay.state === "ready"); return [home.detail?.lateMinor, pay.detail?.lateMinor]; };
-  assert.equal(await owed(), 3_150_000); assert.deepEqual(await line(), [3_150_000, 3_150_000]);
+  assert.equal(await owed(), 2_850_000); assert.deepEqual(await line(), [2_850_000, 2_850_000]);
   // February is partly paid and confirmed: both sides name what is left. While the report waits, the tenant's heading says what is missing instead.
   const part = await report(l, t, 400_000); assert.deepEqual(await line(), [undefined, undefined]);
   await confirmPayment(staff, part);
-  assert.equal(await owed(), 2_750_000); assert.deepEqual(await line(), [2_750_000, 2_750_000]);
+  assert.equal(await owed(), 2_450_000); assert.deepEqual(await line(), [2_450_000, 2_450_000]);
+  // The same deposit in a late month: staff count that month whole, the tenant is not told that money is overdue before its day.
+  await addInvoice(l, "2090-03-20", "2020-03-01", 300_000);
+  assert.equal(await owed(), 2_750_000); assert.deepEqual(await line(), [undefined, undefined]);
 });
 
 test("TEN-51-AC5: pay follows a changed payee; home names no party and writes no payee disclosure", async () => {
