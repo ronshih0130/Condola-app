@@ -247,12 +247,14 @@ test("TEN-53: a mail about another of the tenant's running leases: the form, 修
     await flags(true, true, [ORG_ID], v4);
     const t = await tenant(), one = await lease(t, "active", [200000]), two = await lease(t, "active", [300000]);
     const link = (html: string, name: string) => new RegExp(`<a(?=[^>]*data-testid="${name}")[^>]*href="([^"]+)"`).exec(html)?.[1].replaceAll("&amp;", "&") ?? assert.fail(`${v4 ? "4.0" : "3.0"}: no ${name}`);
+    /** What the form would send: the lease and the amount. */
+    const sent = (html: string) => ["leaseId", "amount"].map(name => new RegExp(`<input type="hidden" name="${name}" value="([^"]*)"`).exec(html)?.[1]);
     for (const chosen of [one, undefined]) {
       as(t); if (chosen) jar.set("condola_lease", chosen);
       const mail = await follow(`/t/pay?lease=${two}&via=n`);
       assert.match(mail.html, /NT\$3,000/); assert.equal(jar.get("condola_lease"), chosen, "reading a mail chooses nothing");
       const form = await follow(link(mail.html, "tenant-pay-report"));
-      assert.equal(form.at, "/t/pay?report=1"); assert.match(form.html, /<input(?=[^>]*name="amount")[^>]*value="3,000"/); assert.equal(jar.get("condola_lease"), two);
+      assert.equal(form.at, "/t/pay?report=1"); assert.deepEqual(sent(form.html), [two, "3000"], "the form's own lease and amount"); assert.equal(jar.get("condola_lease"), two);
     }
     // Sent by the tenant and still waiting: both links find the report.
     const report = (await sql(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by,payer_contact_id)
@@ -266,13 +268,13 @@ test("TEN-53: a mail about another of the tenant's running leases: the form, 修
     as(t); jar.set("condola_lease", one);
     const bill = (await sql("SELECT id::text FROM invoices WHERE lease_id=$1", [two])).rows[0].id as string;
     const line = await follow(rentReminderPath(two, bill)!), fromLine = await follow(link(line.html, "tenant-pay-report"));
-    assert.match(fromLine.html, /<input(?=[^>]*name="amount")[^>]*value="2,500"/, "what the report above leaves open"); assert.equal(jar.get("condola_lease"), two);
+    assert.deepEqual(sent(fromLine.html), [two, "2500"], "LINE: what the report above leaves open"); assert.equal(jar.get("condola_lease"), two);
     as(t); jar.set("condola_lease", one);
     assert.equal(link((await follow(`/t/pay?lease=${two}&payment=${report}`)).html, "tenant-pay-report"), "/t/pay?report=1"); assert.equal(jar.get("condola_lease"), two);
     as(t); jar.set("condola_lease", one);
     const bell = await sessionLanding({ kind: "tenant", leaseId: one } as never, { destination: { kind: "payment", lease: two, ref: report, month: "2025-03" }, item: { kind: "payment_rejected", occurred_at: "2025-07-03T01:00:00Z", org_timezone: "Asia/Taipei" } } as never, {} as never);
     assert.equal(bell.leaseCookie, two); jar.set("condola_lease", bell.leaseCookie!);
-    assert.match((await follow(link((await follow(bell.location)).html, "tenant-pay-report"))).html, /<input(?=[^>]*name="amount")[^>]*value="2,500"/, "the bell");
+    assert.deepEqual(sent((await follow(link((await follow(bell.location)).html, "tenant-pay-report"))).html), [two, "2500"], "the bell");
     // On the chosen lease the links stay as they were.
     as(t); jar.set("condola_lease", two);
     assert.equal(link((await follow(`/t/pay?lease=${two}&via=n`)).html, "tenant-pay-report"), "/t/pay?report=1");
