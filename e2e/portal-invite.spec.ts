@@ -430,11 +430,11 @@ test("a rejected clipboard keeps the link and the failure notice until it is dis
   await expect(notice).toHaveText("連結沒有複製成功，請按「複製」，或長按連結自己複製");
   await expect(page.getByTestId("portal-invite-link")).toHaveValue(/\/accept\//);
   await expect(page.getByTestId("portal-invite-manual-copy")).toHaveText("複製");
-  await expect(page.getByTestId("portal-invite-copy-hint")).toHaveCount(0);
+  await expect(page.getByText("長按連結自己複製")).toHaveCount(1);
   await expect(page.getByTestId("portal-invite-regenerate")).toHaveText("重新產生連結");
   await expect(page.getByTestId("portal-invite-copied")).toHaveCount(0);
   await expect(page.locator("body")).not.toContainText("已複製給");
-  await expect(page.locator("body")).not.toContainText("也可以長按連結自己複製");
+  await expect(page.getByTestId("portal-invite-url")).toHaveCount(0);
   await expect(page.locator("body")).not.toContainText("網路不穩，連結還沒產生");
   await page.waitForTimeout(4000);
   await expect(notice).toHaveText("連結沒有複製成功，請按「複製」，或長按連結自己複製");
