@@ -254,6 +254,7 @@ test("PLT-81 team invitation uses the same fields and actions in both looks", { 
       await layout(1);
       await open("dead");
       await at("invite-state").waitFor();
+      assert.equal(await page.locator('#root a[href="/login"]').count(), v4 ? 1 : 0);
       await layout(0);
       assert.deepEqual(failures, []);
       traces.push(trace);

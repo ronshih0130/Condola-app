@@ -176,8 +176,10 @@ export function TeamJoin({ shown, brandV2, look }: { shown: string; brandV2?: bo
           <button className={css.pri} type="submit">{t("i_portal_sign_out_continue")}</button>
         </form>
       </>
-    ) : unavailable ? (
+    ) : unavailable ? (<>
       <div className={look ? undefined : "alert bad"} data-testid="invite-state">{t("i_team_invite_unavailable")}</div>
+      {look ? <div className="b4-row b4-gate-lks"><a className="b4-lk" href="/login">{brandV4InviteCopy(locale).haveAccount}</a></div> : null}
+    </>
     ) : description?.ok ? (<>
       {look ? <p className="b4-m">{[description.inviter, description.firm, t(roleKeys[description.role])].join(brandV4InviteCopy(locale).roleSep)}</p>
         : <p>{description.inviter} · {description.firm} · {t(roleKeys[description.role])}</p>}
