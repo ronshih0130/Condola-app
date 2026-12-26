@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { query } from "./db";
+import { query, withClient } from "./db";
 import { generateStatement } from "./domain";
 import { bill, insert, issue, leave, one, pays, report, saved, settledHome, settlement, staff, startSettledOwner, type Months } from "./fixtures/settled-owner";
 import { feeCases } from "./fixtures/whole-dollar-fee";
@@ -22,11 +22,21 @@ test.before(async () => {
 test.after(async () => { await clone?.cleanup(); });
 
 const file = "20261231235895_whole_dollar_fee.sql";
+// Earlier files leave issued reports in this database. Only this disposable copy forgets how they were rounded.
+async function unmark() {
+  for (const [table, column, value] of [["public.owner_statements", "fee_rule_snapshot", "fee_rule_snapshot - 'rounding'"],
+    ["app.owner_statement_details", "detail", "detail #- '{fee_rule,rounding}'"]]) {
+    await query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+    await query(`UPDATE ${table} SET ${column} = ${value}`);
+    await query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
+  }
+}
 test("MGT-59-AC4: undo restores the prior body exactly and replay preserves the function contract", async () => {
   const definition = () => one<{ prosrc: string; definition: string }>(`SELECT prosrc,proowner,proacl,provolatile,prosecdef,proconfig,pg_get_functiondef(oid) AS definition
     FROM pg_proc WHERE oid='app.deposit_report_fee(jsonb,numeric)'::regprocedure`);
   const back = () => one("SELECT md5(prosrc) AS body, proowner, proacl, pg_get_functiondef(oid) AS definition FROM pg_proc WHERE oid='app.deposit_report_back(uuid,uuid,uuid)'::regprocedure");
   const applied = await definition(), appliedBack = await back() as { body: string };
+  await unmark();
   await query(readFileSync("scripts/rollback/" + file, "utf8"));
   assert.equal((await back() as { body: string }).body, "c653739ca1a48988f1646b6421f11411");
   const original = readFileSync("supabase/migrations/20261231235860_deposit_in_owner_report.sql", "utf8")
@@ -76,7 +86,11 @@ test("MGT-59-AC4: issue, stored amounts, offsets, visible detail, PDF and unchan
   assert.ok(pdf);
   const text = pdf.blocks.flatMap(b => b.kind === "rows" ? b.rows.map(r => r.value) : []);
   for (const amount of ["NT$12,500", "−NT$938", "NT$11,562"]) assert.ok(text.includes(amount), amount);
-  assert.deepEqual(await correct(statementId, preview.fingerprint), { unit: "100", fee: "93800", closing: "1156200" });
+  assert.deepEqual(await correct(statementId, (await report(x.owner, m.now)).fingerprint), { unit: "100", fee: "93800", closing: "1156200" });
+  // The app before this change can't work out this fee again, so the undo stops as long as such a report exists.
+  await assert.rejects(withClient(async client => {
+    try { await client.query(readFileSync("scripts/rollback/" + file, "utf8")); } finally { await client.query("ROLLBACK"); }
+  }), /a report already uses the new rounding/);
 });
 
 async function oldIssue(owner: string) {
