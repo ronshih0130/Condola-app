@@ -400,6 +400,18 @@ test("AC5: the repair page says what became of the message, and as before while 
   assert.deepEqual(await seen(manager), [first.job, true, "sentFirst"]);
   assert.deepEqual(await seen(accountant), [first.job, false, undefined]);
   assert.equal(await seen(foreign), null);
+  // Before staff confirm what is shared, nothing goes out, not even with the next run: the panel after sending has no message to tell of.
+  pushes = [];
+  const waiting = randomUUID();
+  await db.query(`INSERT INTO maintenance_tickets(id,org_id,property_id,ticket_number,category,title,status)
+    SELECT $1,$2,id,(SELECT coalesce(max(ticket_number),0)+1 FROM maintenance_tickets WHERE org_id=$2),'plumbing','廚房水龍頭漏水','open'
+    FROM properties WHERE org_id=$2 AND archived_at IS NULL ORDER BY id LIMIT 1`, [waiting, ORG_ID]);
+  const given = await dispatchVendor(admin, waiting, { vendorId: v.vendor, vendorName: "", vendorPhone: "0912111222", vendorTrade: "plumbing", contactWindow: "平日白天" }, origin);
+  await settled(); await runLineNow({ env: process.env });
+  const view = (await loadVendorDispatch(admin, waiting, origin))?.job;
+  assert.deepEqual([pushes.length, view?.sharing?.approved, view?.lineMessage, view?.link !== ""], [0, false, undefined, true]);
+  await approveVendorSharing(admin, waiting, given.jobId, { description: "廚房水龍頭漏水", attachmentIds: [] }); await settled();
+  assert.deepEqual([pushes.length, (await loadVendorDispatch(admin, waiting, origin))?.job?.lineMessage], [1, "sent"]);
 });
 
 test("AC6: a LINE account of another company's vendor is refused with nothing left behind, also when it happens meanwhile", async () => {
