@@ -35,6 +35,9 @@ test("MGT-232-AC2: a role of one's own needs the right of the address and the ri
   assert.deepEqual(await labels(custom(["stmt.view", "stmt.generate", "leases.edit"])), ["電費登記"]);
   assert.deepEqual(await labels(custom(["pay.record", "stmt.generate", "leases.edit"])), ["帳單預覽", "記錄收到的錢"]);
   assert.deepEqual(await labels(custom(["stmt.view"])), []);
+  // Take one right away, and exactly its own link goes.
+  assert.deepEqual(await labels(custom(["pay.record", "stmt.view", "leases.edit"])), ["電費登記", "記錄收到的錢"], "without stmt.generate");
+  assert.deepEqual(await labels(custom(["pay.record", "stmt.view", "stmt.generate"])), ["帳單預覽", "記錄收到的錢"], "without leases.edit");
 });
 
 test("MGT-232-AC2: a switch that can't be read is no link, and is asked only for people who may open the page", async () => {
