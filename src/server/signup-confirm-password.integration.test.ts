@@ -318,6 +318,25 @@ for (const v3 of [false, true]) for (const kind of ["reset of the address before
   });
 }
 
+test("MGT-159: the new password doesn't sign in when the address changes while it is saved", async t => {
+  const first = address(), last = address();
+  const begun = await startSignup({ email: first, password: BEGUN, confirm: BEGUN, partnerCode: "", origin, meta, consent: true, v3: true });
+  assert.ok(begun.ok && "devToken" in begun && begun.devToken);
+  const id = await idOf(first), confirmed = await confirmSignupToken(begun.devToken, meta);
+  assert.ok("ticket" in confirmed);
+  provider();
+  process.env.SUPABASE_SERVICE_ROLE_KEY = randomUUID();
+  t.mock.method(globalThis, "fetch", async () => {
+    await query("UPDATE auth.users SET email = $2 WHERE id = $1", [id, last]);
+    return new Response("", { status: 503 }); // Then the row here is written.
+  });
+  const set = await setSignupPassword({ ticket: confirmed.ticket as string, password: OWN, confirm: OWN }, meta);
+  local(); delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  assert.deepEqual([set.ok, "error" in set && set.error, await sessions(id), await answer(last, OWN)], [false, "expired", 0, "unconfirmed"]);
+  assert.ok((await resetPassword((await requestPasswordReset(last)).token!, NEXT, NEXT)).ok);
+  assert.equal(await answer(last, NEXT), "signed in");
+});
+
 test("MGT-159: the confirmation of an address the account no longer has does not count for the new one", async () => {
   const first = address(), last = address();
   const begun = await startSignup({ email: first, password: BEGUN, confirm: BEGUN, partnerCode: "", origin, meta, consent: true, v3: true });

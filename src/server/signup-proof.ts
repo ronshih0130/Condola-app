@@ -81,7 +81,16 @@ export async function dropResets(userId: string) {
 /** The provider's answer to a change of address is missing: whatever the address before has opened, ends. */
 export async function changeUnknown(userId: string) {
   await dropResets(userId);
-  await withClient((client) => endSessionsOn(client, userId));
+  await withClient(async (client) => {
+    await client.query("BEGIN");
+    try {
+      await endSessionsOn(client, userId);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    }
+  });
 }
 
 /** The provider says that the new address is confirmed. Unless its own confirmation came through here, that was about the

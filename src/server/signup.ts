@@ -282,7 +282,11 @@ export async function setSignupPassword(input: { ticket: string; password: strin
   const reset = await resetPassword(input.ticket.trim(), input.password, input.confirm, null);
   if (!reset.ok) return reset;
   const mark = (await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id = $1`, [owner.id])).rows[0]?.mark;
-  return verifiedSignup(owner.id, owner.email, meta, mark);
+  const signedIn = await verifiedSignup(owner.id, owner.email, meta, mark);
+  // The address changed meanwhile: the confirmation was for the one before.
+  if (!await signupPasswordOpen(owner.id)) return signedIn;
+  await changeUnknown(owner.id);
+  return { ok: false as const, error: "expired" as const };
 }
 
 /** `mark`: the password that was checked, or the one the account had when it was confirmed (person-lock.ts). */
