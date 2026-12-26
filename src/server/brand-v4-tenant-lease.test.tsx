@@ -29,6 +29,8 @@ test("the page says until when, then the same terms as today", () => {
   assert.match(text, /<h1[^>]*>你的租約到 2027\/8\/28。<\/h1>/); assert.match(text, /2026\/8\/29～2027\/8\/28/); assert.match(text, /NT\$9,500／月/); assert.match(text, /每月 5 日/); assert.match(text, /NT\$19,000/);
   assert.match(text, /測試管理公司 使用 .+ 管理此物件/); assert.doesNotMatch(text, /b4-btn pri/);
   assert.doesNotMatch(page({ terms: { ...terms, dueDay: null } }), /繳租日/); assert.doesNotMatch(text, /搬離日/);
+  // An older lease may have no last day: the page still opens.
+  const open = page({ terms: { ...terms, end: null as never } }); assert.match(open, /<h1[^>]*>我的租約<\/h1>/); assert.match(open, /2026\/8\/29～無固定結束日期/);
   // Once the company recorded the day of moving out, the contract's last day no longer leads.
   const leaving = page({ movedOutOn: "2026-12-31" }); assert.match(leaving, /<h1[^>]*>我的租約<\/h1>/); assert.match(leaving, /2026\/8\/29～2027\/8\/28<\/dd><\/div><div data-testid="tenant-lease-moved-out"><dt>搬離日<\/dt><dd>2026\/12\/31</);
   for (const [status, today] of [["pending_signature", "2027-08-28"], ["draft", "2027-08-28"], ["ended", "2027-08-28"], ["terminated", "2027-08-28"], ["active", "2027-08-29"]]) {

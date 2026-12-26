@@ -62,7 +62,7 @@ test("Brand 4.0 租約結束後的舊對話：沒有進行中的租約時直接�
   const base = { lease: null, messages: [], shared: false, box: null, earlier: [], locale: "zh-TW" as const }, page = html(<TenantMessagesV4 {...base} ended={ended} />);
   assert.match(page, /<h1[^>]*>訊息<\/h1><p class="b4-m">安禾租賃管理，永和中正路公寓 2F A<br\/>已結束，2025\/10\/1–2027\/9\/30，2026\/12\/10 搬離<\/p>/);
   assert.ok(page.indexOf("A 會派人。") < page.indexOf(over) && page.indexOf(over) < page.indexOf("<details"), "the latest one is open, then the way to the company, then the others");
-  assert.match(page, /href="tel:02-2345-6789"[^>]*>02-2345-6789/); assert.match(page, /href="mailto:hello@example.test"/); assert.equal(page.split("<details").length, 2); assert.match(page, /<details[^>]*><summary><span><b>永和中正路公寓 2F B<\/b>/);
+  assert.match(page, /href="tel:0223456789"[^>]*>02-2345-6789/); assert.match(page, /href="mailto:hello@example.test"/); assert.equal(page.split("<details").length, 2); assert.match(page, /<details[^>]*><summary><span><b>永和中正路公寓 2F B<\/b>/);
   assert.doesNotMatch(page, /<textarea|<form|name="threadId"/, "nobody writes there");
   const bare = html(<TenantMessagesV4 {...base} ended={{ ...ended, phone: null, email: null, threads: [old("a", "A")] }} />); assert.ok(bare.includes(over)); assert.doesNotMatch(bare, /<dl|tel:|mailto:|<details/);
   // Beside a running lease every old conversation is folded, and the box belongs to the running one.
