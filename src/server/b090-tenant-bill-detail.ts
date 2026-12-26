@@ -21,6 +21,8 @@ export type TenantBillDetail = {
   lateMonths?: string[];
   /** The month `overdueDays` counts from, with several unpaid months. */
   lateMonth?: string;
+  /** How much of `balanceMinor` those months still owe; only while that is a part of it and no report waits. Said by 4.0 only. */
+  lateMinor?: number;
   /** MGT-224-AC2: the deposit on this bill is only the rest. */
   depositRest?: DepositRest;
   /** TEN-68-AC1: with several months open, the one a rent reminder's link names: its charges come first and are not folded away. */
@@ -85,5 +87,6 @@ export function tenantBillDetail(bill: TenantHomeBill, facts: TenantHomeFacts, h
     balanceMinor: bill.balanceMinor, pendingMinor: facts.pendingMinor, totalMinor, rows,
     ...(late.length && { lateMonths: late }),
     ...(facts.overdue && late.includes(facts.overdue.month) && { lateMonth: facts.overdue.month }),
+    ...(late.length && facts.lateMinor && facts.lateMinor < bill.balanceMinor && facts.pendingMinor === 0 && { lateMinor: facts.lateMinor }),
   };
 }

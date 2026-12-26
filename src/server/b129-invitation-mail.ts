@@ -2,6 +2,7 @@ import type { Client } from 'pg';
 import { invitationMail, type InvitationMailRow } from './b129-email-copy';
 import { roomInviteTargetSql } from "./portal-tenant-gate";
 import { portalInviteUrl } from './portal-invite';
+import { cancelledEmailOn } from './join-email';
 
 /** Uses the admitted org and invitation source, never a request email/deadline.
  * Caller owns the delivery claim and S3a suppression check. Staff Q5 is template-only and cannot enter this delivery preparation. */
@@ -20,6 +21,10 @@ export async function prepareInvitationMail(client: Pick<Client, 'query'>, input
   if (row.kind === 'other') return { state: 'other' as const };
   if (!['owner','tenant'].includes(row.kind)) return { state: 'unavailable' as const };
   if (row.suppressed) return { state: 'suppressed' as const };
+  // PLT-77-AC4: the record still has the Email of a cancelled join. Staff can hand the link over themselves (PLT-59-AC10); no mail takes it there.
+  const invited = (await client.query<{ invited_contact: string }>(
+    'SELECT i.contact_id::text AS invited_contact FROM public.invitations i WHERE i.org_id=$1 AND i.id=$2', [input.orgId, row.invitation_id])).rows[0];
+  if (invited && await cancelledEmailOn(client, input.orgId, invited.invited_contact)) return { state: 'unavailable' as const };
   // PLT-57-AC5: the existing template needs a property label. For MGT-172
   // derive it from the scoped invitation target, never a caller-provided label.
   if (flags?.room_invitation === true) {

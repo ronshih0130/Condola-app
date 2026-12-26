@@ -8,6 +8,7 @@ import { signingDeadline3 } from "./deadline3";
 import { joinedContactSql } from "./create-signing-state";
 import { asService } from "../b109b-run-split";
 import { reinviteClosedOn } from "../join-records";
+import { cancelledEmailOn, joinEmailTakenKey } from "../join-email";
 import { pendingPortalInviteConflict } from "../portal-invite";
 import { roomInviteTargetSql } from "../portal-tenant-gate";
 
@@ -89,6 +90,8 @@ export async function validateWizardSigning(c: Connection, session: Session, inp
   // PLT-77-AC9: say so before the lease is written. The database refuses the invitation as well.
   for (const contact of unjoined) {
     if (await asService(c, () => reinviteClosedOn(c, session.orgId, contact))) throw new EsignDenied("Invitation unavailable: errors.joinInviteClosed");
+    if (await asService(c, () => cancelledEmailOn(c, session.orgId, contact)))
+      throw new EsignDenied("Invitation unavailable: " + joinEmailTakenKey(unjoinedTenants.includes(contact) ? "tenant" : "owner"));
   }
   // AC5: precisely the room/whole-unit target that handOverRoomInviteOn
   // will transfer. A different room of the same unit is not a match.

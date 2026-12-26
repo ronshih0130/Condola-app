@@ -76,7 +76,7 @@ export function TenantRepairListV4({ view, visits, locale, company, message, can
     <div className="b4-ttl"><h1 className="b4-h1">{copy.title}</h1>{empty ? null : add}</div>
     {message ? <p className="b4-note danger" role="alert" data-testid="error-banner">{message}</p> : null}
     {sent ? <p className="b4-note" role="status" data-testid="repair-sent">{t("i_repair_success_alone")}</p> : null}
-    {empty ? <div className="b4-empty" data-testid="repair-tenant-empty"><p className="b4-say">{t("i_repair_tenant_empty")}</p>
+    {empty ? <div className="b4-empty" data-testid="repair-tenant-empty"><p className="b4-say">{copy4.noRepairs}</p>
       {canReport ? <p className="b4-m">{t("i_repair_tenant_empty_hint")}</p> : null}{add}</div> : null}
     {part(copy4.openRepairs, false)}
     {part(copy4.earlierRepairs, true)}

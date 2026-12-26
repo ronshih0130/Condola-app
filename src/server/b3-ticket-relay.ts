@@ -21,7 +21,7 @@ export type TicketRelay =
 
 type PublicFacts = { tenant: string | null; vendor: string | null };
 type EstimateRead = PublicFacts & { status: RepairStatus; pendingCost: boolean; owner: string | null;
-  currentJobId?: string | null; currentJobCreatedAt?: string | null; currentUnshared?: boolean; anyJob?: boolean; latestRevoked?: boolean; jobReported?: boolean; jobConfirmed?: boolean;
+  currentJobId?: string | null; currentJobCreatedAt?: string | null; currentUnshared?: boolean; anyJob?: boolean; latestRevoked?: boolean; ownStaff?: boolean; jobReported?: boolean; jobConfirmed?: boolean;
   /** MGT-218-AC4: the cost that the current job reported is booked, by the button or by an approved draft. */ costBooked?: boolean };
 type Deps = {
   turns?: (session: Session, options: { ticketId: string }) => Promise<StaffRepairTurns>;
@@ -68,6 +68,7 @@ async function readEstimateFacts(input: Session, ticketId: string, decidedBy: st
          (SELECT value FROM platform_settings WHERE key = 'vendor_link') AS "vendorLink",
          lj.id IS NOT NULL AS "anyJob",
          coalesce(NOT lj.active OR lj.revoked_at IS NOT NULL, false) AS "latestRevoked",
+         t.assigned_member_id IS NOT NULL AS "ownStaff",
          coalesce(lj.reported_at IS NOT NULL, false) AS "jobReported",
          coalesce(lj.confirmed_at IS NOT NULL, false) AS "jobConfirmed",
          coalesce(j.id IS NOT NULL AND j.reported_at IS NOT NULL AND j.confirmed_at IS NULL, false) AS "pendingCost",
@@ -154,7 +155,7 @@ export async function loadTicketRelay(session: Session, ticketId: string, deps: 
         emergency: current.emergency_category !== null && current.emergency_category !== undefined,
         eventKind: current.appointment_event_kind ?? null, eventAt: current.appointment_occurred_at ?? null } : null,
       pendingCost: facts.pendingCost === true, costBooked: facts.costBooked === true,
-      jobs: { currentCreatedAt: facts.currentJobCreatedAt ?? null, currentUnshared: facts.currentUnshared === true, any: facts.anyJob === true, latestRevoked: facts.latestRevoked === true,
+      jobs: { currentCreatedAt: facts.currentJobCreatedAt ?? null, currentUnshared: facts.currentUnshared === true, any: facts.anyJob === true, latestRevoked: facts.latestRevoked === true, ...(typeof facts.ownStaff === "boolean" ? { ownStaff: facts.ownStaff } : {}),
         reported: facts.jobReported === true, confirmed: facts.jobConfirmed === true },
       names: { tenant: clean(facts.tenant), vendor: clean(facts.vendor), owner: clean(facts.owner ?? removed?.name) },
     }) };
