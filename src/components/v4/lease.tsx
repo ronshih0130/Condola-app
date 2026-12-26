@@ -103,6 +103,8 @@ export function LeaseTermsV4({ id, lease, lessor, room, edit, locked, depositTab
   </section>;
 }
 
+/** As a row of 今天: `bill` lets the money page start its list at a bill that stands after the first fifty. */
+const rowHref = (href: string, leaseId: string) => href.replace("#bill-", `&bill=${encodeURIComponent(leaseId)}#bill-`);
 /** 繳款: month, its state, what is due on the right. A line that explains something stays outside the row's link. */
 export function LeaseBillsV4({ id, bills, payRecord, signingComplete, signingLink, noReminder }: Parameters<typeof Mgt180BillsCard>[0]) {
   const m = moneyPageCopy(L), pay = brandV3TenantPayCopy(L), leftOut = rentReminderLines(noReminder, L);
@@ -114,7 +116,7 @@ export function LeaseBillsV4({ id, bills, payRecord, signingComplete, signingLin
         const amount = leaseEndAmount(bill) ?? (bill.status === "stopped" ? null : billShownMinor(bill)), received = leaseEndReceived(bill);
         const part = (bill.status === "overdue" || bill.status === "partial") && BigInt(bill.confirmedMinor) > BigInt(0) && BigInt(bill.remainingMinor) > BigInt(0);
         return <li id={`bill-${bill.month}`} key={bill.month} data-month={bill.month} data-status={bill.status}>
-          <Link className="b4-lease b4-lease-bill" href={mgt180BillHref(bill, payRecord)}><span><b>{pay.monthWithYear.replace("{year}", bill.month.slice(0, 4)).replace("{month}", String(Number(bill.month.slice(5, 7))))}</b>
+          <Link className="b4-lease b4-lease-bill" href={rowHref(mgt180BillHref(bill, payRecord), bill.leaseId)}><span><b>{pay.monthWithYear.replace("{year}", bill.month.slice(0, 4)).replace("{month}", String(Number(bill.month.slice(5, 7))))}</b>
             <span className="b4-line">{owned ?? (word ? <span className={`b4-st ${managerStatusTone(word) ?? "mute"}`}>{word}</span> : null)}<LeaseEndChip bill={bill} locale={L} /></span>
             {part ? <span className="b4-m b4-line num">{m.partialAmounts.replace("{paid}", moneyLabel(bill.confirmedMinor, bill.currency, L)).replace("{balance}", moneyLabel(bill.remainingMinor, bill.currency, L))}</span> : null}
             {received ? <span className="b4-m b4-line num" data-testid="money-received-amount">{m.paid} {moneyLabel(received, bill.currency, L)}</span> : null}</span>

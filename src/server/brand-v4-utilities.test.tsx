@@ -145,6 +145,7 @@ test("before 確認: 修改 and 作廢; the reason to void is asked in a panel o
   assert.doesNotMatch(html, /name="reason"/);
   const asked = await page({ params: { ...REGISTERED, open: "void" }, status: "draft" });
   assert.match(asked, new RegExp(`name="runId" value="${RUN}"[^]*name="reason"[^]*data-testid="utility-void"`));
+  assert.match(asked, /<input[^>]*name="reason"[^>]*required=""|<input[^>]*required=""[^>]*name="reason"/, "without a reason the server refuses, and the panel would be closed by then");
   assert.doesNotMatch(await page({ params: { ...REGISTERED, open: "void" }, status: "posted" }), /name="reason"/, "what is registered isn't voided here");
 });
 

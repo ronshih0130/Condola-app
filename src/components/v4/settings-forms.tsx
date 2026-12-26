@@ -21,7 +21,7 @@ export function PayeeFormV4({ country, account, owners, first }: { country: stri
   // An owner's account can't be the company's default: the server refuses it, so the tick isn't offered while an owner is chosen.
   // The company's default stays the company's: handing it to an owner would leave every lease that follows it without an account. Make another one the default first.
   const keeps = !!account?.is_default_payee;
-  const [picked, pick] = useState<string | null>(null), ofOwner = !!(picked ?? shown?.owner_contact_id);
+  const [picked, pick] = useState<string | null>(null), [ticked, tick] = useState<boolean | null>(null), ofOwner = !!(picked ?? shown?.owner_contact_id);
   const field = (name: string, label: string, value: string | null | undefined, required: boolean, number = false) => <label className="b4-f">{label}
     <input className="b4-inp" name={name} defaultValue={value ?? ""} required={required} inputMode={number ? "numeric" : undefined} aria-describedby={name === "branchCode" ? "set-branch-help" : undefined} /></label>;
   return <form className="b4-form" action={action} data-testid="payee-form">
@@ -34,7 +34,7 @@ export function PayeeFormV4({ country, account, owners, first }: { country: stri
         : <>{field("swift", s.swift, shown?.details.swift, false)}{field("routing", s.routing, shown?.details.routing, false)}</>}
       {field("accountNumber", s.number, shown?.account_number, true, taiwan)}
       {ofOwner ? <p className="b4-help" data-testid="payee-owner-no-default">{c.ownerNoDefault}</p>
-        : <div><label className="b4-ck"><input aria-describedby="set-default-help" type="checkbox" name="isDefault" defaultChecked={shown ? shown.is_default_payee : first} /><span>{s.defaultPayee}</span></label><p className="b4-help" id="set-default-help">{c.defaultMeans}</p></div>}
+        : <div><label className="b4-ck"><input aria-describedby="set-default-help" type="checkbox" name="isDefault" defaultChecked={ticked ?? (shown ? shown.is_default_payee : first)} onChange={event => tick(event.target.checked)} /><span>{s.defaultPayee}</span></label><p className="b4-help" id="set-default-help">{c.defaultMeans}</p></div>}
     </Fragment>
     {refused ? <p className="b4-err" role="alert" data-testid="payee-refused" key={`e${refused.attempt}`}>{refused.error === "invalid" ? s.saveRefused : t("i_generic")}</p> : null}
     <button className="b4-btn pri wide" type="submit" disabled={pending}>{s.save}</button>
