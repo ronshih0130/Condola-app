@@ -66,7 +66,7 @@ test("MGT-223 and MGT-238-AC1: the mounted property edit form keeps drafts and s
       if (name === "ownerContactId" || name === "split") await field(name).selectOption(value); else await field(name).fill(value);
     }
   };
-  const send = async (answer: Refusal | null, values = typed, initial = stored, rapid = false, editWhilePending?: () => Promise<typeof typed>) => {
+  const send = async (answer: Refusal | null, values = typed, initial = stored, rapid = false) => {
     sent += 1;
     if (rapid) {
       await save.evaluate(node => {
@@ -82,14 +82,13 @@ test("MGT-223 and MGT-238-AC1: the mounted property edit form keeps drafts and s
     const entries = await page.evaluate(n => (window as unknown as W).calls[n - 1].entries, sent);
     assert.deepEqual(entries, Object.entries({ propertyId: "p1", openedBill: initial.bill, openedUsage: initial.usage,
       openedSplit: initial.split, openedRate: initial.rate, ...values }));
-    const draft = editWhilePending ? await editWhilePending() : values;
     await page.evaluate(([n, value]) => {
       const call = (window as unknown as W).calls[n - 1];
       if (value) call.resolve(value); else call.reject(new TypeError("Failed to fetch"));
     }, [sent, answer] as const);
     await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('[data-testid="save-property"]')!.disabled);
     assert.equal(await page.evaluate(() => (window as unknown as W).calls.length), sent, "one send even with another submit before and during pending");
-    for (const [name, value] of Object.entries(draft)) assert.equal(await field(name).inputValue(), value, name);
+    for (const [name, value] of Object.entries(values)) assert.equal(await field(name).inputValue(), value, name);
     return entries;
   };
 
@@ -167,15 +166,13 @@ test("MGT-223 and MGT-238-AC1: the mounted property edit form keeps drafts and s
   assert.equal(await banner.count(), 1);
   assert.equal(page.url(), url);
 
-  await send({ error: "errors.amount", field: "bill" }, typed, stored, false, async () => {
-    const draft = { ...typed, name: "Another name", bill: "1300" };
-    await field("name").fill(draft.name);
-    await field("bill").fill(draft.bill);
+  // The same refusal twice: a field in the closed fold is shown each time.
+  for (let time = 0; time < 2; time += 1) {
     await toggle(false);
-    return draft;
-  });
-  await page.waitForFunction(() => document.activeElement?.getAttribute("name") === "bill");
-  assert.equal(await isOpen(), true);
+    await send({ error: "errors.amount", field: "bill" });
+    await page.waitForFunction(() => document.activeElement?.getAttribute("name") === "bill");
+    assert.equal(await isOpen(), true);
+  }
 
   for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: 844 });

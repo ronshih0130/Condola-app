@@ -32,9 +32,7 @@ export function PropertyEditForm({ propertyId, stored, owners, save, look }: {
       if (isNextRedirect(error)) throw error;
       return { error: "errors.generic" };
     });
-    // 4.0 only: what is typed while the save is on its way stays too.
-    const draft = v4 && form.current ? new FormData(form.current) : data;
-    const typed = Object.fromEntries(FIELDS.map((name) => [name, String(draft.get(name) ?? "")])) as Values;
+    const typed = Object.fromEntries(FIELDS.map((name) => [name, String(data.get(name) ?? "")])) as Values;
     return { ...result, typed, attempt: (previous?.attempt ?? 0) + 1 };
   }, null);
   const shown = refused ? refused.typed : stored;
