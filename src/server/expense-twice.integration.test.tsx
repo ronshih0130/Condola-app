@@ -113,6 +113,14 @@ test("the form says which vendor it showed: another note alone keeps a vendor wh
   assert.equal(await of(), vendor);
 });
 
+/** Random ids, and the eight random characters behind a made-up vendor name, can hold the digits of a phone number by chance. Nothing else is left out. */
+const PHONE = /\+?886\d|09\d{8}|phone/i, withoutIds = (text: string) => text.replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, "id").replace(/廠商 ?[0-9a-f]{8}(?![0-9a-z])/g, "廠商");
+
+test("the look for a phone number leaves out random ids and still finds a number", () => {
+  assert.doesNotMatch(withoutIds('[{"id":"f3879ed1-7c52-4a43-80f8-195b48865d7c","name":"示範廠商 88651ac9","label":"示範廠商 88651ac9 …45678"}]'), PHONE);
+  for (const found of ["示範廠商 0912345678", "示範廠商 +886912345678", "示範廠商 81b92ac9 0912345678", "示範廠商 81b92ac9 …886912345678", '"phone":""']) assert.match(withoutIds(found), PHONE);
+});
+
 test("what a manager and an accountant receive about two vendors with the same name: a few digits, never a phone number; the chosen one is saved", async () => {
   const name = `示範廠商 ${randomUUID().slice(0, 8)}`, ids: string[] = [];
   for (const phone of ["+886912345678", "+886912995678", "+886933000999"]) ids.push((await query<{ id: string }>("INSERT INTO contacts(org_id,is_vendor,display_name,phone_e164) VALUES($1,true,$2,$3) RETURNING id::text", [ORG_ID, phone.endsWith("999") ? `${name} B` : name, phone]))[0].id);
@@ -121,7 +129,7 @@ test("what a manager and an accountant receive about two vendors with the same n
     for (const id of [undefined, expenseId]) {
       const { vendors } = await expenseFormOptions(who, id), text = JSON.stringify(vendors);
       assert.deepEqual(vendors.filter(v => v.name.startsWith(name)), [{ id: ids[0], name, label: `${name} …45678` }, { id: ids[1], name, label: `${name} …95678` }, { id: ids[2], name: `${name} B` }]);
-      assert.doesNotMatch(text, /\+?886\d|09\d{8}|phone/i); assert.ok(!text.includes("000999"));
+      assert.doesNotMatch(withoutIds(text), PHONE); assert.ok(!withoutIds(text).includes("000999"));
     }
     const { vendors } = await expenseFormOptions(who, expenseId), row = (await getExpense(who, expenseId))!;
     const html = renderToStaticMarkup(<LocaleProvider locale="zh-TW"><ExpenseForm action={() => {}} properties={[]} units={[]} vendors={vendors} categories={[]} lockFinancial={false} submitLabel="儲存" locale="zh-TW"
