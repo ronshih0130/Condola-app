@@ -7,6 +7,7 @@ import { brandV3ReadForOrg } from "./brand-v3";
 import { maybe, one, svc, tx } from "./db";
 import { FlowError } from "./errors";
 import { taipeiToday } from "./money";
+import { lockOwnerMonths } from "./owner-open-month";
 import { can, canTicketPhotos, assertPerm } from "./perms";
 import { admitTicketArchiveAncestry } from "./record-archive-admission";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
@@ -146,6 +147,8 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
   if (input.postExpense && !can(session, "exp.add")) throw new FlowError("errors.forbidden");
 
   return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "tickets.update", async () => {
+    // Before any row: a month can't be closed between reading the last closed one and saving the expense.
+    if (input.postExpense) await lockOwnerMonths(client, session.orgId);
     const prior = await maybe<StoredFields>(client,
       `SELECT status::text, scheduled_on::text, vendor_name, estimated_cost_minor::text, final_cost_minor::text, cost_bearer::text, completed_on::text FROM maintenance_tickets WHERE id=$1 AND org_id=$2`,[ticketId,session.orgId]);
     if (!prior) throw new FlowError("errors.notFound");

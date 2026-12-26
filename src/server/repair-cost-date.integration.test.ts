@@ -10,6 +10,7 @@ import { query, tx } from "./db";
 import { generateStatement } from "./domain";
 import { approveExpense, createExpense } from "./expenses";
 import { ORG_ID, USERS } from "./ids";
+import { lockOwnerMonths } from "./owner-open-month";
 import { saveRepairRecord } from "./repairs";
 import { calculateStatement } from "./statement-calculation";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -119,6 +120,20 @@ test("draft: last month is closed: the first open day, as before", () => lastMon
   await approveExpense(staff, id, { seenPayer: "owner" });
   assert.deepEqual(await counts(f), [0, 180000, 0, 180000]);
 }));
+
+test("draft: a colleague closes last month at the same moment: the draft waits and takes the first open day", async () => {
+  const f = await repair(); let saved: Promise<unknown> | undefined;
+  try {
+    await tx(staff.userId, async client => {
+      await lockOwnerMonths(client, ORG_ID);
+      await client.query("INSERT INTO month_closes(org_id,period_month,closed_by) VALUES($1,$2,$3)", [ORG_ID, `${last}-01`, USERS.admin]);
+      saved = save(f, "owner", { completedOn: done });
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }, { orgId: ORG_ID, environment: "live" });
+    await saved;
+    assert.deepEqual((await dated(f)).on, [today, null]);
+  } finally { await query("DELETE FROM month_closes WHERE org_id=$1", [ORG_ID]); }
+});
 
 test("draft: last month's report is issued: it keeps its day and counts in this month's", async () => {
   const f = await repair();
