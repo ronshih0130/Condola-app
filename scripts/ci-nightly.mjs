@@ -25,42 +25,31 @@ export function commands(suite) {
   ];
 }
 
-// What a red test may say in the public issue: one line, no address, no long code (keys, passwords, ids), no Markdown.
-export function plain(text) {
-  return String(text).replace(ansi, '').replace(/\b[a-z][a-z+]*:\/\/\S+/gi, '(address)').replace(/\S+@\S+/g, '(address)')
-    .replace(/(?=[\w+/=-]*\d)[\w+/=-]{20,}/g, '(code)').replace(/[`\p{C}]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
-}
+// The issue is public: it gets the file, the line and one of these kinds, never a test's name or an error's text.
+export const kinds = ['assertion', 'timeout', 'stopped before the first test', 'other'];
 
-// Reads the output of `node --test` (TAP) and of Playwright: for each red test its file, line, name and the first line of its error.
+// Reads the output of `node --test` (TAP) and of Playwright. The line is that of the failed check, else the test's own.
 export function reader(found) {
-  let test, block, loose;
-  const error = text => {
-    const { file, line, name } = test;
-    // "1 subtest failed" says nothing that the subtest's own entry doesn't.
-    if (safePath(file) && !/^'?\d+ subtests? failed/.test(text)) found.push({ file, line, name: plain(name), error: plain(text) });
-    test = undefined;
-  };
+  let test, placed;
   return raw => {
     const text = raw.replace(ansi, '');
-    if (block && test) { block = false; error(text); return; }
-    const tap = /^\s*not ok \d+ - (.*)$/.exec(text);
-    const browser = /^\s*\d+\) \[[^\]]*\] › (\S+?):(\d+):\d+ › (.*?)[\s─]*$/.exec(text);
+    const browser = /^\s*\d+\) \[[^\]]*\] › (\S+?):(\d+):\d+ › /.exec(text);
     const footer = /^# test-file (\S+) exit=(?!0\b)/.exec(text);
-    if (tap) test = { name: tap[1] };
-    else if (browser) test = { file: browser[1], line: Number(browser[2]), name: browser[3] };
+    const start = (file, line, kind = 'other') => { test = { file, line: Number(line), kind }; placed = false; found.push(test); };
+    if (browser) start(browser[1], browser[2]);
     else if (footer) {
-      // Stopped before its first test: a server that didn't start, a setting that is missing.
-      if (loose && !found.some(f => f.file === footer[1])) { test = { file: footer[1], line: 0, name: 'before the first test' }; error(loose); }
-      test = loose = undefined;
-    } else if (test && !test.file) {
-      const place = /^\s*location: '.*?:(\d+):\d+'/.exec(text);
-      if (place) Object.assign(test, { file: failureLine(text), line: Number(place[1]) });
-    } else {
-      const said = /^\s*(?:error: (.*)|((?:\w*Error|Test timeout|Timed out)\b.*))$/.exec(text);
-      if (!said) return;
-      if (!test) loose ??= said[1] ?? said[2];
-      else if (/^[|>]-?$/.test(said[1] ?? '')) block = true;
-      else error(said[1] ?? said[2]);
+      if (!found.some(f => f.file === footer[1])) start(footer[1], 0, kinds[2]);
+      test = undefined;
+    } else if (/^\s*(?:not )?ok \d+ - /.test(text)) test = undefined;
+    else if (/^\s*location: '/.test(text)) start(failureLine(text), /:(\d+):\d+'/.exec(text)?.[1]);
+    // The subtest has its own entry.
+    else if (test && /^\s*failureType: 'subtestsFailed'/.test(text)) { found.splice(found.indexOf(test), 1); test = undefined; }
+    // Not the lines of code that Playwright shows around the place.
+    else if (test && !/^\s*>?\s*\d+ \|/.test(text)) {
+      if (test.kind === 'other' && /\bexpect\(|ERR_ASSERTION|AssertionError/.test(text)) test.kind = 'assertion';
+      else if (test.kind === 'other' && /testTimeoutFailure|Test timeout|TimeoutError|timed out/i.test(text)) test.kind = 'timeout';
+      const at = !placed && text.split(test.file + ':')[1]?.match(/^\d+/);
+      if (at) { test.line = Number(at[0]); placed = true; }
     }
   };
 }
@@ -115,10 +104,10 @@ async function run(suite) {
     const read = reader(found);
     for (const input of [child.stdout, child.stderr]) {
       createInterface({ input }).on('line', line => {
-        const file = failureLine(line), before = found.length;
+        const file = failureLine(line);
         read(line);
-        if (file || found.length > before) {
-          if (file) failures.add(file);
+        if (file) {
+          failures.add(file);
           save();
         }
       });
@@ -127,6 +116,7 @@ async function run(suite) {
       child.once('error', reject);
       child.once('close', resolve);
     });
+    save();
     if (status !== 0) {
       process.exitCode = 1;
       if (args.includes('test:worker')) failures.add('src/server/id-worker.integration.test.ts');
@@ -146,8 +136,8 @@ export function issue(jobs, files, date, issues) {
     && ['failure', 'timed_out', 'cancelled'].includes(job.conclusion)).map(job => job.name);
   const paths = [...new Set(files.filter(safePath))].sort();
   const body = [...failed.map(job => '- ' + job), '', 'Failing files (' + paths.length + ')',
-    ...paths.flatMap(file => ['- `' + file + '`', ...files.filter(f => f?.file === file).slice(0, 3)
-      .map(f => '  - `' + plain(`${Number(f.line) || 0} ${f.name}`) + '`: `' + plain(f.error) + '`')])].join('\n').slice(0, 60000);
+    ...paths.map(file => ['- `' + file + '`', files.filter(f => f?.file === file && kinds.includes(f.kind)).slice(0, 5)
+      .map(f => (Number(f.line) ? 'line ' + Number(f.line) + ', ' : '') + f.kind).join('; ')].filter(Boolean).join(': '))].join('\n');
   return existing ? { path: 'issues/' + existing.number + '/comments', data: { body } }
     : { path: 'issues', data: { title, body } };
 }
