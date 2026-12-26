@@ -53,6 +53,7 @@
  "im_e_ended": "Lease has ended; only active leases import",
  "im_e_exists": "Property \"{v}\" already exists in Condola; rename or skip",
  "im_e_mode": "This unit is already rented the other way; change the file or skip it",
+ "im_e_group": "The comma in \"{f}\" is in the wrong place. Check the number, for example 12,000",
  "im_e_num": "{f} must be a number",
  "im_e_occupied": "This space already has another lease in the same period",
  "im_e_archived": "This unit or room is archived in Condola. Please restore it first, or skip this row.",
