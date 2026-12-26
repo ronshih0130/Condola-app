@@ -230,6 +230,9 @@ async function readOn(client: Client, session: Session, input: IncomeReportInput
       || !/^[0-9a-f:-]{36,73}$/i.test(cursor.key)) throw new FlowError("errors.reportRange");
   }
   const args = [session.orgId, period.start, period.end, property, owner];
+  // PostgreSQL expects one row where all of the company's payments and bill lines meet, and would compare each with each: 200 leases with a
+  // year of bills took 5 to 10 seconds, against the 2 allowed. Without nested loops it joins them by key.
+  await client.query("SET LOCAL enable_nestloop = off");
   const summary = (await client.query<{ count: number; totals: IncomeReportTotal[] }>(INCOME_REPORT_SUMMARY_SQL, args)).rows[0];
   if (!summary) throw new Error("Missing report summary");
   const page = (await client.query<IncomeReportLine>(INCOME_REPORT_LIST_SQL,

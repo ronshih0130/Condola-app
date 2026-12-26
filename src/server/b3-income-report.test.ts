@@ -38,6 +38,7 @@ function mockTx(rows: IncomeReportLine[] = [row(7)], overrides: { role?: boolean
       if (sql === INCOME_REPORT_SUMMARY_SQL) return { rows: [overrides.summary ?? summary] };
       if (sql === INCOME_REPORT_LIST_SQL) return { rows };
       if (sql.startsWith("SELECT id::text")) return { rows: [] };
+      if (sql === "SET LOCAL enable_nestloop = off") return { rows: [] };
       throw new Error(`Unexpected SQL ${sql}`);
     } } as unknown as Client);
   };
