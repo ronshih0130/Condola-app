@@ -110,8 +110,11 @@ export function WhichVendor({ found, own, v4 }: { found: VendorOption[]; own?: s
   return v4 ? <>{named}<label className="b4-f">{t("i_vendor_choose")}{select}</label></> : <div className="fg">{named}<label className="f" htmlFor={id}>{t("i_vendor_choose")}</label>{select}</div>;
 }
 
-/** With other figures it is another form, so it never mixes what was typed on the old ones with the new ones. */
-export function ExpenseForm(props: ExpenseFormProps) { return <Fields key={shownFigures(props.defaults)} {...props} />; }
+/** With other figures or another stored vendor it is another form, so it never mixes what was typed on the old ones with the new ones. */
+export function ExpenseForm(props: ExpenseFormProps) {
+  const { id, vendorId = "", vendorName, vendorTyped = "" } = props.defaults;
+  return <Fields key={id ? [shownFigures(props.defaults), vendorId, vendorName, vendorTyped].join("|") : null} {...props} />;
+}
 function Fields(props: ExpenseFormProps) {
   const { action, properties, categories, defaults, lockFinancial, submitLabel, locale, check } = props;
   const t = useT();

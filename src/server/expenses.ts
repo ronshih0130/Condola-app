@@ -229,13 +229,17 @@ function vendorIdOf(input: ExpenseDraft) {
   return UUID.test(id) && (input.vendorFor === undefined || vendorText(input.vendorFor) === vendorText(input.vendorName)) ? id : "";
 }
 
+/** The vendor with this id, while it is one of this company's; `own` is who is stored on a saved expense. */
+const vendorById = (client: Client, orgId: string, id: string, own: string | null) => maybe<{ id: string }>(client,
+  "SELECT id::text FROM contacts WHERE org_id = $1 AND id = $2 AND (is_vendor OR id = $3::uuid)", [orgId, id, own]);
+
 /** The vendor a form means. The id decides, also when that vendor was renamed or archived meanwhile; `own` is who is stored on a saved expense. */
 async function chosenVendor(client: Client, orgId: string, input: ExpenseDraft, own: string | null = null) {
   const name = vendorText(input.vendorName), id = vendorIdOf(input), shown = input.vendorShown;
   // Untouched: whoever is stored stays, also under a new name, archived, or chosen by somebody else meanwhile.
   if (shown && vendorText(shown.name) === name && (!id || id === shown.id)) return own;
   if (!name) return null;
-  const chosen = id ? await maybe<{ id: string }>(client, "SELECT id::text FROM contacts WHERE org_id = $1 AND id = $2 AND (is_vendor OR id = $3::uuid)", [orgId, id, own]) : null;
+  const chosen = id ? await vendorById(client, orgId, id, own) : null;
   if (chosen) return chosen.id;
   const rows = await vendorRows(client, orgId, own, name), meant = rows.length > 1 ? rows.find((row) => row.id === own) : rows[0];
   if (meant) return meant.id;
@@ -439,7 +443,7 @@ export async function createExpense(session: Session, input: ExpenseDraft) {
     let id = request.value ?? randomUUID();
     if (request.value) {
       await client.query(`SELECT pg_advisory_xact_lock(hashtextextended('expense-create:' || $1 || ':' || $2, 0))`, [session.orgId, id]);
-      const prior = await priorPress(client, session, id, fields, vendorIdOf(input));
+      const chosen = vendorIdOf(input), prior = await priorPress(client, session, id, fields, chosen ? (await vendorById(client, session.orgId, chosen, null))?.id : undefined);
       if (prior?.same) return { expenseId: id, incurred: prior.incurred };
       if (prior) id = randomUUID();
     }

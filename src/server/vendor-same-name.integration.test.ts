@@ -213,6 +213,7 @@ test("a vendor is chosen and a colleague renames or archives it before the form 
 test("the vendor of another company is never taken by its id", async () => {
   const other = await insert("INSERT INTO organizations(name,country_code,default_currency) VALUES('Synthetic other',$1,'TWD')", ["TW"]), name = someone();
   const foreign = await insert("INSERT INTO contacts(org_id,is_vendor,display_name) VALUES($1,true,$2)", [other, name]);
-  const { expenseId } = await createExpense(admin, { propertyId: property, category: "repair", amountText: "2400", incurredOn: "2099-06-15", vendorName: name, vendorId: foreign, vendorFor: name, requestId: randomUUID() });
+  const input = { propertyId: property, category: "repair", amountText: "2400", incurredOn: "2099-06-15", vendorName: name, vendorId: foreign, vendorFor: name, requestId: randomUUID() };
+  const { expenseId } = await createExpense(admin, input); assert.equal((await createExpense(admin, input)).expenseId, expenseId, "the same press again");
   assert.equal(await payee(expenseId), (await saved(name))[0].id); assert.notEqual(await payee(expenseId), foreign);
 });

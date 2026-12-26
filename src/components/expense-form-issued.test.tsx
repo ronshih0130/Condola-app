@@ -69,3 +69,10 @@ test("MGT-237-AC2: the expense of a moment ago is asked first, and without that 
   const bill = await ask(async () => null), both = await ask(async () => ({ day: "2026-11-12", amountMinor: 234500, currency: "TWD" })), failed = await ask(async () => { throw "too slow"; });
     assert.ok(bill.text?.includes("台電帳單已記入 NT$2,345")); assert.ok(both.text?.startsWith("你剛才已記入一筆相同的支出：")); assert.deepEqual([failed.text, failed.logged], [bill.text, 1]);
 });
+
+test("修改支出 is another form when the page comes back with another stored vendor, so an untouched field never brings the old one back", () => {
+  const key = (vendorId: string, vendorName: string, id: string | undefined = "e") => ExpenseForm({ action: () => {}, properties: [], units: [], vendors: [], categories: [], submitLabel: "Save", locale: "zh-TW", lockFinancial: false,
+    defaults: { id, vendorId, vendorName, propertyId: "p", unitId: "", category: "repair", amount: "1", incurredOn: "2026-11-12", note: "" } }).key;
+  assert.equal(key("v1", "A"), key("v1", "A"));
+  assert.equal(new Set([key("v1", "A"), key("v2", "A"), key("v1", "A new"), key("", "")]).size, 4);
+});
