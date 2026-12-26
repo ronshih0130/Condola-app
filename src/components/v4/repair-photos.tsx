@@ -5,7 +5,7 @@ import type { UploadRecoveryView } from "@/lib/upload-recovery-types";
 import { TicketPhotoBatchUpload } from "../ticket-photo-batch";
 import { TicketPhotoUpload } from "../ticket-photos";
 
-type Photo = { id: string; name: string };
+type Photo = { id: string; name: string; /** Only staff see it. */ internal?: boolean };
 
 /** The repair's photos as squares; each opens the picture itself. The caller passes only what the reader may see. */
 export function RepairPhotosV4({ photos, t }: { photos: readonly Photo[]; t: T }): ReactNode {
@@ -14,6 +14,7 @@ export function RepairPhotosV4({ photos, t }: { photos: readonly Photo[]; t: T }
       {/* The browser follows a short-lived signed URL. The image optimizer would re-encode the file on the server. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={`/api/tickets/photos/${photo.id}`} alt={t("i_repair_photo_alt", { n: index + 1 })} data-testid="repair-photo-preview" />
+      {photo.internal ? <span className="b4-m">{t("i_repair_internal")}</span> : null}
     </a>)}
   </div> : null;
 }

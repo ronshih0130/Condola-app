@@ -232,3 +232,19 @@ test("the route draws 4.0 only behind the company's switch, after every check of
   const route = readFileSync("src/app/m/tickets/[id]/page.tsx", "utf8"), gate = route.indexOf("if (relay && await pageBrandV4(session.orgId)) return <StaffRepairRouteV4 ");
   assert.ok(gate > route.indexOf("loadProxyAcceptanceContext(session")); assert.equal(route.split("<StaffRepairRouteV4").length, 2);
 });
+
+test("after the end: an open link can still be withdrawn, another reported amount is said, and an internal photo says so", () => {
+  const closed = { relay: relay(null), detail: { ...detail("closed"), ticket: { ...detail("closed").ticket, final_cost: "0" } } as P["detail"] };
+  const open = page({ ...closed, dispatch: with_({ linkOpen: true }) });
+  assert.match(open, /data-testid="vendor-revoke"/); assert.doesNotMatch(open, /sheet=link|sheet=sharing/);
+  assert.doesNotMatch(page({ ...closed, dispatch: with_({ linkOpen: false }) }), /vendor-revoke/);
+  assert.doesNotMatch(page({ ...closed, dispatch: with_({ linkOpen: true }), can: { write: false, post: false, photos: true, progress: false } }), /vendor-revoke/);
+  // Closed with 0 although the vendor reported NT$1,800.
+  assert.match(page({ ...closed, dispatch: with_({ reported: true, reportedCost: "180000", linkOpen: false, cost: "done" }) }), /data-testid="vendor-reported">.*?NT\$1,800/);
+  const photo = { id: "f1", name: "secret-name.jpg", path: "", mime: null }, photos = (internal: boolean) => page({ detail: { ...detail(), photos: [{ ...photo, internal }] } as P["detail"] });
+  const mark = (view: string) => /<img[^>]*data-testid="repair-photo-preview"[^>]*\/><span class="b4-m">/.test(view);
+  assert.equal(mark(photos(true)), true); assert.equal(mark(photos(false)), false);
+  // 更新進度 of a declined job opens the list's panel, which is 派工 then.
+  const route = readFileSync("src/components/v4/staff-repair-route.tsx", "utf8");
+  assert.ok(route.includes('if (panel?.state === "ready" && panel.kind === "dispatch") redirect(`/m/tickets?panel=progress&ticket=${ticket.id}`);'));
+});

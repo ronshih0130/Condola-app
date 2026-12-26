@@ -142,6 +142,6 @@ function LeasesV4({ locale, payee, query }: { locale: Locale; payee: PayeeV4; qu
       : <p>{c.noMatch}</p>}
     {page < pages ? <p><Link className="b4-lk" href={here({ p: String(page + 1) })}>{c.next}</Link></p> : null}
     {chosen && name ? <SheetV4 title={name.home} close={t("i_close")} back={here()}>{name.from ? <p className="b4-m num">{name.from}</p> : null}
-      <LeaseAccountFormV4 key={chosen.id} leaseId={chosen.id} chosen={chosen.payee_bank_account_id} accounts={payee.accounts.map(account => ({ id: account.id, label: nameOf(account) }))} /></SheetV4> : null}
+      <LeaseAccountFormV4 key={chosen.id} leaseId={chosen.id} chosen={chosen.payee_bank_account_id} accounts={payee.accounts.map(account => ({ id: account.id, label: nameOf(account) }))} byDefault={byDefault} /></SheetV4> : null}
   </Frame>;
 }

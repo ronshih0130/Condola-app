@@ -71,6 +71,9 @@ test("MGT-212 Brand 4.0：找一份租約再換帳戶，一頁最多 20 份，�
   assert.match(change, /name="leaseId" value="l24"/); assert.match(change, /<option value="b" selected=""/);
   assert.match(change, /儲存後，租客會看到新的帳戶。尚未繳清的帳單也請匯到新帳戶。[^]*指定匯款帳戶/);
   assert.doesNotMatch(show({ leases: "1", lease: "nope" }), /name="leaseId"/);
+  // Following the company without a default leaves the tenant without an account: no new one is promised.
+  assert.doesNotMatch(show({ leases: "1", lease: "l0" }, { payee: { ...payee, accounts: [ownerAccount] } }), /租客會看到新的帳戶/);
+  assert.match(show({ leases: "1", lease: "l0" }, { payee: { ...payee, accounts: [account("a")] } }), /租客會看到新的帳戶/);
 });
 
 test("Brand 4.0 規則與資料：只數生效中的租約；其他狀態排在後面、寫出狀態，仍可換帳戶", () => {

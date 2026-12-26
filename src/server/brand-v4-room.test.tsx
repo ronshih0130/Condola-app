@@ -145,3 +145,10 @@ test("4.0: 「建立租約」 is filled for whoever has joined, unless the prese
   assert.deepEqual(filled(page([person("c1", "joined")], late("reported"))), ["去確認"]);
   assert.doesNotMatch(v3({ model: { next: { callingCode: "+886", people: [person("c1", "joined")] } } }).replace(/<dialog[\s\S]*?<\/dialog>/g, ""), /class="[^"]*\bpri\b/, "3.0 stays outlined");
 });
+
+test("MGT-202-AC5b: a recorded move-out day stands under the contract's last day, as in the 3.0 row", () => {
+  const over: Over = { row: { leavesOn: "2027-01-10" } };
+  assert.match(text(v4(over)), /租約到 2027\/9\/30。\|2027\/1\/10 搬離\|/); assert.match(text(v3(over)), /2027\/1\/10 搬離/);
+  assert.doesNotMatch(v4(), /b4-room-leaves/);
+  assert.doesNotMatch(v4({ row: { startsOn: "2027-01-01", leavesOn: "2027-01-10" } }), /b4-room-leaves/, "it hasn't started: 將住 says when");
+});

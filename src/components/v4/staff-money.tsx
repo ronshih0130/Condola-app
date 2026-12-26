@@ -84,12 +84,12 @@ export function StaffMoneyV4({ topups, session, month, tab, bills, reports, erro
     return words ? <><span className={`b4-st ${words.tone}`}>{words.text}</span>{days ? <span className="num">{locale === "zh-TW" ? ` ${wideListCopy.days.replace("{n}", String(days))}` : `, ${t("i_overdue_days", { days })}`}</span> : null}</> : <>—</>;
   };
   const edited = (report: MoneyMonthReport) => { const at = changes?.edited[report.id]; return at && zone ? translate(c, "editedLine", { date: short(at), time: clock(at) }) : null; };
-  // With one report for exactly what is left, the amount beside it already says how much.
-  const reportLine = (report: MoneyMonthReport, alone?: MoneyMonthBill) => `${alone && alone.remainingMinor === report.amountMinor && alone.currency === report.currency ? "" : `${money(report.amountMinor, report.currency)}・`}${edited(report) ?? `${c.tenantReport} ${short(report.submittedAt)}`}${report.bankTransactionId ? `・${c.bank}` : ""}`;
+  // With one report for exactly the amount beside it, that amount already says how much.
+  const reportLine = (report: MoneyMonthReport, beside?: { minor: string; currency: string }) => `${beside && beside.minor === report.amountMinor && beside.currency === report.currency ? "" : `${money(report.amountMinor, report.currency)}・`}${edited(report) ?? `${c.tenantReport} ${short(report.submittedAt)}`}${report.bankTransactionId ? `・${c.bank}` : ""}`;
   /** Where the status comes from, one line each: under the status on the computer, under the row's words on the phone. */
-  const lines = (bill: MoneyMonthBill, items: MoneyMonthReport[]): ReactNode[] => {
+  const lines = (bill: MoneyMonthBill, items: MoneyMonthReport[], shown = bill.remainingMinor): ReactNode[] => {
     const rejected = changes?.rejected?.[bill.leaseId], withdrawn = changes?.withdrawn[bill.leaseId];
-    return [items.length === 1 ? reportLine(items[0], bill) : null,
+    return [items.length === 1 ? reportLine(items[0], { minor: shown, currency: bill.currency }) : null,
       !items.length && rejected && zone ? <span data-testid="money-rejected">{fill(c169.rejectedLine, { date: short(rejected) })}</span> : null,
       withdrawn && zone ? <span data-testid="money-withdrawn">{translate(c, "withdrawnLine", { date: short(withdrawn), time: clock(withdrawn) })}</span> : null,
       ...(zone ? proxyAudit?.byLease[bill.leaseId] ?? [] : []).map(row => row.actor_role && row.actor_name ? <span key={row.payment_id} data-testid="proxy-audit">{payConfirmCopy(locale).proxyAudit.replace("{角色}", t(`i_role_${row.actor_role}`))
@@ -112,14 +112,15 @@ export function StaffMoneyV4({ topups, session, month, tab, bills, reports, erro
 
   const phoneRow = (bill: MoneyMonthBill) => {
     const items = forBill(bill), cell = billActionCell(bill, items.length > 0, !!reported, leaseEnd, !!billHistory?.links[bill.leaseId]);
+    const shown = leaseEnd?.ui.amount(bill) ?? billShownMinor(bill);
     const received = leaseEnd?.ui.received(bill), part = bill.status !== "stopped" && BigInt(bill.confirmedMinor) > BigInt(0) && BigInt(bill.remainingMinor) > BigInt(0);
-    return <li key={bill.leaseId} id={`bill-${bill.leaseId}`} {...marked(bill)} data-testid="money-bill" data-status={bill.status}>
+    return <li key={bill.leaseId} id={`bill-${bill.leaseId}`} {...marked(bill)} data-testid="money-bill" data-status={bill.status === "reported" && !reported ? undefined : bill.status}>
       <div><b>{displaySampleName(bill.place)}</b><span className="b4-m b4-line">{[who(bill.tenantName), translate(c, "dueDate", { date: listDate(bill.dueDate, bill.propertyToday) }), leaseEnd?.ui.subline(bill, locale)].filter(Boolean).join(comma)}</span>
         <span className="b4-line"><Status bill={bill} /></span>
         {part ? <span className="b4-m b4-line num" data-testid="money-partial-amounts">{translate(c, "partialAmounts", { paid: money(bill.confirmedMinor, bill.currency), balance: money(bill.remainingMinor, bill.currency) })}</span> : null}
         {received ? <span className="b4-m b4-line num" data-testid="money-received-amount">{c.paid} {money(received, bill.currency)}</span> : null}
-        <Lines of={lines(bill, items)} />{cell.narrowWaiting ? <span className="b4-m b4-line">{c.waiting}</span> : null}</div>
-      <div className="b4-due"><b className="num">{money(leaseEnd?.ui.amount(bill) ?? billShownMinor(bill), bill.currency)}</b>
+        <Lines of={lines(bill, items, shown)} />{cell.narrowWaiting ? <span className="b4-m b4-line">{c.waiting}</span> : null}</div>
+      <div className="b4-due"><b className="num">{money(shown, bill.currency)}</b>
         {items.length === 1 ? <Confirm report={items[0]} /> : null}<Acts bill={bill} one={false} />{cell.history ? billHistory?.links[bill.leaseId] : null}</div><Several items={items} /></li>;
   };
   const looseTitle = ({ report, other }: typeof loose[number]) => <><b>{other ? c.other : displaySampleName(report.place)}</b><span className="b4-m b4-line">{[other ? displaySampleName(report.place) : "", who(report.tenantName)].filter(Boolean).join(comma)}</span></>;
@@ -164,7 +165,7 @@ export function StaffMoneyV4({ topups, session, month, tab, bills, reports, erro
       {ways.map(way => <Link className="b4-lk" key={way.key} href={way.href} data-testid={`money-to-${way.key}`}>{way.label}</Link>)}</div> : null}
     <MoneyRejectReadResult locale={locale} rejectedToast={rejectedToast} retryHref={retryHref} />
     {bills.state === "forbidden" ? <p className="b4-say" role="status" data-testid="money-bills-forbidden">{t("i_forbidden")}</p> : failed ? <Failed /> : null}
-    {ready && reports.state !== "ready" && reports.state !== "forbidden" ? <Failed what={c.yours} /> : null}
+    {(ready || bills.state === "forbidden") && reports.state !== "ready" && reports.state !== "forbidden" ? <Failed what={c.yours} /> : null}
     {ready || reported ? <nav className="b4-flt" aria-label={c.status}>{MONEY_FILTERS_V4.filter(item => item.tab !== "yours" || reports.state !== "forbidden").map(item => <Link key={item.tab} href={href(month, item.tab)} aria-current={item.on.includes(tab) ? "page" : undefined} data-testid={`money-tab-${item.label}`}>{c[item.label]} <span className="num">{count(item.tab) ?? "—"}</span></Link>)}</nav> : null}
     {visible.length + loose.length ? <ResponsiveList className="b4-money-list" enabled={wide} wide={table}>
       <ul className={`b4-list${wide ? " v3-narrow-only" : ""}`}>{loose.map(line => <li key={line.report.id} data-testid={line.other ? "money-other" : "money-report-only"}><div>{looseTitle(line)}{looseStatus(line.report)}</div><div className="b4-due"><Confirm report={line.report} /></div></li>)}{visible.map(phoneRow)}</ul></ResponsiveList>
