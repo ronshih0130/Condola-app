@@ -85,11 +85,11 @@ async function withoutTriggers(table: string, write: () => Promise<unknown>) {
 test("one home, two leases: from the first whole month after the end the earlier lease gets no bill, on the page, in the plan and when issued", async () => {
   for (const kind of ["room", "unit"] as const) {
     const at = await place(kind), first = await lease(at), next = await lease(at, { start: "2032-01-01", end: "2032-12-31" });
-    assert.deepEqual(await before(() => says(first, JAN)), ["ready", null], "both leases were billed");
     for (const month of [JAN, FEB]) {
       const p = (await plan(first, month))!;
       assert.deepEqual([p.state, p.reason, p.pastEndDate, p.totalMinor, p.digest], ["unsupported", `next_lease_${kind}`, true, null, null]);
     }
+    assert.deepEqual(await before(() => says(first, JAN)), ["ready", null], "both leases were billed");
     await unchanged(next, [JAN, FEB], "the next lease");
     const { row, outcome } = await issue(first, JAN);
     assert.deepEqual([row?.state, row?.reason, row?.pastEndDate, row?.endDate], ["unsupported", `next_lease_${kind}`, true, "2031-12-31"], "the page has the day for its sentence");
