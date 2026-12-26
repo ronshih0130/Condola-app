@@ -5,7 +5,7 @@ import { sqlStateForLog } from "./errors";
 import { can } from "./perms";
 import { isUuid } from "./repair-rules";
 import { monetarySnapshot, resolveStatements, statementHistory, type StatementLine } from "./statement-current";
-import { calculateStatement, type FeeTerms } from "./statement-calculation";
+import { calculateStatement, type IssuedFee } from "./statement-calculation";
 import { appendStatementDetail, buildStatementDetail } from "./statement-version-detail";
 import { lockOwnerMonths } from "./owner-open-month";
 import { FlowError } from "./errors";
@@ -13,7 +13,7 @@ import { tooMuchText } from "./expense-correction-view";
 import { correctAfterVersion, tooMuchToken } from "./statement-corrections";
 import { currentOwnerTransferStaff } from "./owner-transfer-period-lock";
 import { produceNotificationEvent } from "./notification-event-producers";
-import { type OwnerNetSnapshot } from "./owner-net-ledger-rules";
+import type { BigFeeRule, OwnerNetSnapshot } from "./owner-net-ledger-rules";
 import { MockReportDeliveryAdapter, type ReportDeliveryInput, type ReportDeliveryResult } from "./report-delivery-adapter";
 import type { Session } from "./types";
 import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
@@ -101,13 +101,15 @@ export async function canRecoverStatement(session: Session, statementId: string)
 
 /** MGT-197-AC4: a correction charges what the issued report charged. Every report issued here names its rule, or null for none;
  * a row without either (imported or seeded) says nothing, so the rule in force counts as before. */
-async function issuedFee(client: Client, orgId: string, statementId: string): Promise<FeeTerms | null | undefined> {
-  const stored = (await client.query<{ fee: Partial<FeeTerms> | null }>(
+async function issuedFee(client: Client, orgId: string, statementId: string): Promise<IssuedFee> {
+  type Stored = Partial<BigFeeRule> & { name?: string | null };
+  const stored = (await client.query<{ fee: Stored | null }>(
     "SELECT fee_rule_snapshot AS fee FROM public.owner_statements WHERE org_id=$1 AND id=$2", [orgId, statementId])).rows[0]?.fee;
-  if (!stored) return undefined;
+  if (!stored) return "unrecorded";
+  const scale = stored.rounding === undefined ? {} : { rounding: stored.rounding };
   if (stored.kind) return { kind: stored.kind, hybrid_mode: stored.hybrid_mode ?? null, percent_bp: stored.percent_bp ?? null,
-    fixed_amount_minor: stored.fixed_amount_minor ?? null, minimum_minor: stored.minimum_minor ?? null, name: stored.name ?? "" };
-  return stored.name === null ? null : undefined;
+    fixed_amount_minor: stored.fixed_amount_minor ?? null, minimum_minor: stored.minimum_minor ?? null, name: stored.name ?? "", ...scale };
+  return stored.name === null ? { name: null, ...scale } : "unrecorded";
 }
 
 async function calculateSnapshot(client: Client, session: Pick<Session, "orgId">, statement: Statement) {

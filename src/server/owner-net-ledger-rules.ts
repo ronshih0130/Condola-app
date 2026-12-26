@@ -60,8 +60,7 @@ export function buildSnapshot(input: OwnerNetInput, context: {
 }
 
 // ---- BigInt ports of the statement attribution rules (src/server/money.ts) ----
-// Same semantics as attributePayment / managementFeeMinor, but every amount is an
-// integer minor-unit bigint so values beyond 2^53 stay exact.
+// Integer minor-unit amounts stay exact beyond 2^53.
 export type BigChargeLine = { charge_type: string; amount_minor: bigint; description: string | null };
 export const PAYMENT_ORDER_BIG = ["rent", "add_on", "late_fee", "one_off", "maintenance", "utility", "deposit", "adjustment", "credit"];
 const isElectricityCredit = (l: BigChargeLine) => l.charge_type === "credit" && (l.description ?? "").startsWith("沖銷電費");
@@ -121,15 +120,24 @@ function roundDiv(n: bigint, d: bigint): bigint {
   return num % den !== zero && num < zero ? q - BigInt(1) : q;
 }
 
-export type BigFeeRule = { kind: string; hybrid_mode: string | null; percent_bp: number | null; fixed_amount_minor: string | null; minimum_minor: string | null };
+export type BigFeeRule = {
+  kind: string; hybrid_mode: string | null; percent_bp: number | null; fixed_amount_minor: string | null; minimum_minor: string | null;
+  /** Minor units per displayed unit at issue. Absent on reports rounded to minor units. */
+  rounding?: number;
+};
+
+/** MGT-59-AC4. Keep the numerator exact through the choice or addition. Twin of app.deposit_report_fee. */
 export function managementFeeBig(rule: BigFeeRule, rentMinor: bigint): bigint {
-  const percent = roundDiv(rentMinor * BigInt(rule.percent_bp ?? 0), BigInt(10000));
-  const fixed = BigInt(rule.fixed_amount_minor ?? "0"), minimum = BigInt(rule.minimum_minor ?? "0");
-  const max = (a: bigint, b: bigint) => (a > b ? a : b);
+  const fixed = BigInt(rule.fixed_amount_minor ?? "0");
   if (rule.kind === "fixed") return fixed;
-  if (rule.kind === "percent") return percent;
-  if (rule.kind === "hybrid" && rule.hybrid_mode === "percent_with_minimum") return max(percent, minimum);
-  if (rule.kind === "hybrid" && rule.hybrid_mode === "greater_of") return max(percent, fixed);
-  if (rule.kind === "hybrid" && rule.hybrid_mode === "fixed_plus_percent") return fixed + percent;
-  return zero;
+  const scale = BigInt(10000), unit = BigInt(rule.rounding ?? 1);
+  let numerator = rentMinor * BigInt(rule.percent_bp ?? 0);
+  if (rule.kind === "hybrid") {
+    if (rule.hybrid_mode === "fixed_plus_percent") numerator += fixed * scale;
+    else if (rule.hybrid_mode === "percent_with_minimum" || rule.hybrid_mode === "greater_of") {
+      const floor = rule.hybrid_mode === "greater_of" ? fixed : BigInt(rule.minimum_minor ?? "0");
+      if (numerator <= floor * scale) return floor;
+    } else return zero;
+  } else if (rule.kind !== "percent") return zero;
+  return roundDiv(numerator, scale * unit) * unit;
 }
