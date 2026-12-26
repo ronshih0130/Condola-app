@@ -92,7 +92,7 @@ export function BillsV4({ view: initialView, locale, addLease = false, mayCorrec
   const who = (row: FullBillRow) => <><b>{displaySampleName(row.place)}</b>{row.tenant ? <span className="b4-m b4-line">{displaySampleName(row.tenant)}</span> : null}
     {isFailed(row) ? <span className="b4-line" data-testid="bills-reason"><span className="b4-st danger">{m.notGenerated}</span> {fullBillFailureMessage(view.failures[row.leaseId], locale)}</span> : null}
     {notes(row).map(note => <span key={note} className="b4-m b4-line" data-testid="bills-note">{note}</span>)}
-    {quiet(row) ? <span className="b4-m b4-line" data-testid="bills-reason">{reasonText(row.reason, locale)}</span> : null}</>;
+    {quiet(row) ? <span className="b4-m b4-line" data-testid="bills-reason">{reasonText(row, locale)}</span> : null}</>;
   const opens = (row: FullBillRow, children: ReactNode) => quiet(row) ? <div className="b4-bill">{children}</div> : <button type="button" className="b4-bill" aria-haspopup="dialog" data-testid="bills-open" onClick={event => { opener.current = event.currentTarget; setOpen(row.leaseId); }}>{children}</button>;
   const table = <div className="v3-wide-only"><table className="b4-tb b4-bills-tb" aria-label={m.billsTitle} data-testid="bills-table">
     <thead><tr><th scope="col">{m.property}</th>{kinds.map(kind => <th key={kind} scope="col" className="r">{head[kind]}</th>)}<th scope="col" className="r">{m.total}</th></tr></thead>
@@ -111,7 +111,7 @@ export function BillsV4({ view: initialView, locale, addLease = false, mayCorrec
         {pending ? null : view.mode === "preview" ? <p className="b4-m" data-testid="bills-hint">{first}</p> : failedAny ? <p className="b4-m" data-testid="bills-part-hint">{m.partHint}</p> : null}
         <p className="b4-m" role="status" data-testid="bills-making">{pending ? view.entries.length === 1 ? m.makingOne : fill(m.making, { n: view.entries.length }) : ""}</p></header>
       {refused.length || view.excluded.length || held ? <ul className="b4-list b4-bills-todo" data-testid="bills-todo">
-        {refused.map(row => <li key={row.leaseId} data-testid="bills-refused" data-lease={row.leaseId}><div>{who(row)}<span className="b4-st danger b4-line b4-bills-why" data-testid="bills-reason">{row.reason === "move_out_unconfirmed" && words ? words.unconfirmed : reasonText(row.reason, locale)}</span></div>
+        {refused.map(row => <li key={row.leaseId} data-testid="bills-refused" data-lease={row.leaseId}><div>{who(row)}<span className="b4-st danger b4-line b4-bills-why" data-testid="bills-reason">{row.reason === "move_out_unconfirmed" && words ? words.unconfirmed : reasonText(row, locale)}</span></div>
           {moveOutLink(row, "b4-btn") ?? <Link className="b4-lk" href={`/m/leases/${encodeURIComponent(row.leaseId)}`} aria-label={`${c.toLease} ${name(row)}`}>{c.toLease}</Link>}</li>)}
         {view.excluded.length ? <li data-testid="bills-excluded"><div><b>{fill(c.excludedLead, { n: view.excluded.length })}</b>
           {view.excluded.filter(e => !folds || !nextOnly.includes(e)).map(excludedLine)}
