@@ -160,7 +160,7 @@ const withReadersAsk = once("readers ask for their right", [
 // Spec-Change: OWN-33 (Ron 2026-12-26) — the owner's list shows the number of a tenant who lives there today only.
 const withPhoneOfToday = once("tenant phone of today", [
   ["import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql, RENTED_LEASE_SQL } from \"./property-occupancy\";", "import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql, RENTED_LEASE_SQL, TENANT_LIVES_THERE_SQL } from \"./property-occupancy\";"],
-  ["export async function ownerHome(session: Session) {\n", "/** Only the number of a tenant who lives there today: not of one who has left or hasn't moved in, and not of a guarantor. */\nconst PHONE_SHOWN_SQL = `(phone_visible AND tenant_role<>'guarantor' AND EXISTS (SELECT 1 FROM leases l WHERE l.id=lease_id AND ${TENANT_LIVES_THERE_SQL}))`;\n\nexport async function ownerHome(session: Session) {\n"],
+  ["export async function ownerHome(session: Session) {\n", "/** Only the number of a tenant who lives there today: not of one who has left or hasn't moved in, and not of a guarantor. */\nconst PHONE_SHOWN_SQL = `(phone_visible AND tenant_role<>'guarantor' AND EXISTS (SELECT 1 FROM leases l WHERE l.id=owner_lease_tenants.lease_id AND ${TENANT_LIVES_THERE_SQL}))`;\n\nexport async function ownerHome(session: Session) {\n"],
   ["      `SELECT lease_id::text, property_name, unit_label, room_label, tenant_name, tenant_phone,\n              phone_visible, currency,", "      `SELECT lease_id::text, property_name, unit_label, room_label, tenant_name, CASE WHEN ${PHONE_SHOWN_SQL} THEN tenant_phone END AS tenant_phone,\n              ${PHONE_SHOWN_SQL} AS phone_visible, currency,"],
 ]);
 

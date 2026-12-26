@@ -1491,7 +1491,7 @@ export async function ownerPropertyNames(session: Session) {
 }
 
 /** Only the number of a tenant who lives there today: not of one who has left or hasn't moved in, and not of a guarantor. */
-const PHONE_SHOWN_SQL = `(phone_visible AND tenant_role<>'guarantor' AND EXISTS (SELECT 1 FROM leases l WHERE l.id=lease_id AND ${TENANT_LIVES_THERE_SQL}))`;
+const PHONE_SHOWN_SQL = `(phone_visible AND tenant_role<>'guarantor' AND EXISTS (SELECT 1 FROM leases l WHERE l.id=owner_lease_tenants.lease_id AND ${TENANT_LIVES_THERE_SQL}))`;
 
 export async function ownerHome(session: Session) {
   if (session.kind !== "owner") throw new FlowError("errors.forbidden");
