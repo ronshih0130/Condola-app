@@ -8,7 +8,7 @@ import { buildStoredConsent } from "./consent";
 import { tx } from "./db";
 import { createTicket } from "./domain";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
-import { commitImportBatch, dryRunImport } from "./import-batch";
+import { commitImportBatch, dryRunImport, previewImport } from "./import-batch";
 import { correctImportedLease, importedLeaseFormOn } from "./imported-lease-terms";
 import { readMgt175List } from "./mgt175-lists";
 import { readMgt180Lease } from "./mgt180-lease-page";
@@ -241,6 +241,20 @@ test("import: a tenant who still lives there comes in with the real end date, an
   // The server asks for itself: a request without the answer saves nothing.
   assert.deepEqual(await run([row()]), { errors: ["im_e_ended"], leases: 0, units: 0 });
   assert.deepEqual(await run([row()], []), { errors: ["im_e_ended_ask"], leases: 0, units: 0 });
+  // Where complete bills are off nothing would end or bill such a lease, so the page doesn't ask, and the answer of a request doesn't count.
+  for (const key of ["full_bill_v1", "billing_previews"]) {
+    // Without the check of turning complete bills on: other tests' homes have nobody named who keeps their deposit.
+    const set = async (on: boolean) => {
+      await h.db.query("ALTER TABLE organizations DISABLE TRIGGER USER");
+      await h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,$3::boolean) WHERE id=$1", [ORG_ID, key, on]);
+      await h.db.query("ALTER TABLE organizations ENABLE TRIGGER USER");
+    };
+    await set(false);
+    try {
+      assert.deepEqual(await run([row()], ["2"]), { errors: ["im_e_ended"], leases: 0, units: 0 }, key);
+      assert.deepEqual((await previewImport(admin, { fileName: "synthetic.csv", rows: [row()], sameOwners: { ...none, stay: ["2"] } })).map(issue => issue.key), ["im_e_ended"], key);
+    } finally { await set(true); }
+  }
   assert.deepEqual(await run([row()], ["2"]), { errors: [], leases: 1, units: 1 });
   const read = () => one("SELECT l.id, l.unit_id, l.status::text, l.end_date::text AS end_date, l.moved_out_on, l.deposit_amount_minor::int AS deposit FROM leases l JOIN properties p ON p.id=l.property_id WHERE p.name=$1", [`合成續住${mark}`]);
   const lease = await read();
