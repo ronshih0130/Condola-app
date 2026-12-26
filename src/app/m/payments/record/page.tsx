@@ -39,15 +39,17 @@ export default withPageFlagGate({
     return <div className="v3-money" data-testid="record-money-v3" data-state={view.state}>{title}
       <p role="alert">{view.state === "forbidden" ? copy.errors["errors.forbidden"] : copy.unavailable}</p></div>;
   }
-  const lease = typeof query.lease === "string" && isUuid(query.lease) && [...view.choices, ...topups].some(c => c.leaseId === query.lease) ? query.lease : undefined;
+  const choices = [...view.choices];
+  for (const owner of view.ownerChoices ?? []) choices.splice(owner.position, 0, owner);
+  const lease = typeof query.lease === "string" && isUuid(query.lease) && [...choices, ...topups].some(c => c.leaseId === query.lease) ? query.lease : undefined;
   // MGT-151-AC7: when the settlements can't be read, nobody knows whether something is still owed. The form says so itself, so that a save stays confirmed.
   const unread = open.state === "unavailable" ? { retryHref: retry, line: <OpenTopupLine open={open} locale="zh-TW" retryHref={retry} linkClass={v4 ? "b4-lk" : "v3-record-link"} /> } : undefined;
-  const state = view.choices.length + topups.length ? "ready" : unread ? "unavailable" : "empty";
+  const state = choices.length + topups.length ? "ready" : unread ? "unavailable" : "empty";
   if (v4) return <RecordMoneyFrameV4 backHref={back} state={state}>
-    <RecordMoneyFormV4 choices={view.choices} topups={topups} unread={unread} today={await companyToday(session)} initialLeaseId={lease} cancelHref={back} endpoint="/api/flows/recordPayment" /></RecordMoneyFrameV4>;
+    <RecordMoneyFormV4 choices={choices} topups={topups} unread={unread} today={await companyToday(session)} initialLeaseId={lease} cancelHref={back} endpoint="/api/flows/recordPayment" /></RecordMoneyFrameV4>;
   // The form stays mounted even with no choices left: after a save that pays off the last owing lease, router.refresh()
   // empties the list, and the form keeps its 「已記下此筆款項。」 view and 「返回」 (it renders the empty line itself).
   return <div className="v3-money" data-testid="record-money-v3" data-state={state}>{title}
-    <RecordMoneyForm choices={view.choices} topups={topups} unread={unread} today={await companyToday(session)} initialLeaseId={lease} cancelHref={back} endpoint="/api/flows/recordPayment" />
+    <RecordMoneyForm choices={choices} topups={topups} unread={unread} today={await companyToday(session)} initialLeaseId={lease} cancelHref={back} endpoint="/api/flows/recordPayment" />
   </div>;
 });

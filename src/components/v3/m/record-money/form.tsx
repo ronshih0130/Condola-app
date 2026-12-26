@@ -5,6 +5,12 @@ import { useRouter } from "next/navigation";
 import { makeT } from "../../../../i18n";
 import { errorText } from "../../../../i18n/errors";
 import { recordMoneyCopy as c } from "../../../../i18n/lanes/brand-v3-record-money";
+import { ownStatusCopy } from "../../../../i18n/lanes/brand-v3-own-status";
+import { ownerPaymentCopy } from "../../../../i18n/lanes/brand-v3-owner-payment";
+import { payConfirmCopy } from "../../../../i18n/lanes/brand-v3-pay-confirm";
+import { tenantOverviewCopy } from "../../../../i18n/lanes/brand-v3-tenant-overview";
+import type { OwnerRecordMoneyChoice } from "../../../../server/b074-record-money";
+import { OpsDrawer } from "../ops-drawer";
 import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
 import { leaseEndCopy } from "../../../../i18n/lanes/b124-lease-end";
 import { lateMoneyText, type LateMoney } from "../../../../i18n/lanes/brand-v3-late-payment";
@@ -40,7 +46,10 @@ export function money(minor: number, currency: string) {
   });
 }
 
-type Payload = { leaseId: string; amountMajor: number; paidOn: string; method: "cash" | "bank_transfer"; last5: string; reference: string; requestId: string; reportsShown?: string[]; recordedShown?: string };
+type Payload = { leaseId: string; amountMajor: number; paidOn: string; method: "cash" | "bank_transfer"; last5: string; reference: string; requestId: string; reportsShown?: string[]; recordedShown?: string;
+  proxyOwnerConfirmed?: true; proxyOwnerContactId?: string; proxyPayeeBankAccountId?: string };
+type Review = { lease: OwnerRecordMoneyChoice; payload: Payload; changed?: true };
+const proxy = ownStatusCopy("zh-TW"), panel = payConfirmCopy("zh-TW");
 
 /**
  * Refusals that prove a request id never recorded money: errors.amount and errors.last5 depend only on the payload (the
@@ -76,7 +85,7 @@ function definiteRefusal(status: number, result: unknown): result is { ok: false
 
 export type RecordMoneyProps = {
   /** May become empty after a save refreshes the page (the last owing lease paid off); the done view stays. */
-  choices: readonly RecordMoneyChoice[];
+  choices: readonly (RecordMoneyChoice | OwnerRecordMoneyChoice)[];
   /** MGT-151-AC7: leases that still owe something after a sent 退租結算. That money is recorded there, never on a bill here. */
   topups?: readonly OpenTopup[];
   /** The open top-ups could not be read: the line that says so, and the way to try again. */
@@ -103,15 +112,16 @@ export function useRecordMoney({ choices, topups = [], today, initialLeaseId, en
   const inFlight = useRef(false);
   const [error, setError] = useState("");
   const [pending, setPending] = useState<Payload | null>(null);
-  const [done, setDone] = useState<{ who: string; remainder: number; paid: number; currency: string; late: LateMoney | null } | "same" | null>(null);
+  const [review, setReview] = useState<Review | null>(null);
+  const [done, setDone] = useState<{ message: string; who: string; remainder: number; paid: number; currency: string; late: LateMoney | null } | "same" | null>(null);
   const alertRef = useRef<HTMLParagraphElement>(null);
   // On a phone the line sits below the fold: bring it into view and announce it.
   useEffect(() => { if (error) { alertRef.current?.scrollIntoView?.({ block: "center" }); alertRef.current?.focus({ preventScroll: true }); } }, [error]);
   // A save refreshes the choices: a lease that was paid off disappears. Outside a pending attempt (whose payload is
   // frozen) the selection follows the refreshed list, so 「再記一筆」 never leaves 儲存 stuck on a vanished lease.
   useEffect(() => {
-    if (pending === null && !choices.some(choice => choice.leaseId === leaseId) && !topups.some(row => row.leaseId === leaseId)) setLeaseId(choices[0]?.leaseId ?? topups[0]?.leaseId ?? "");
-  }, [choices, topups, leaseId, pending]);
+    if (!review && pending === null && !choices.some(choice => choice.leaseId === leaseId) && !topups.some(row => row.leaseId === leaseId)) setLeaseId(choices[0]?.leaseId ?? topups[0]?.leaseId ?? "");
+  }, [choices, topups, leaseId, pending, review]);
   const lease = choices.find(choice => choice.leaseId === leaseId), topup = topups.find(row => row.leaseId === leaseId);
   // MGT-226: the reports of this lease that the person said are another payment. Null: the question still stands before the
   // fields. A report that arrives later is asked about in place of 儲存, so nothing typed is lost.
@@ -126,6 +136,7 @@ export function useRecordMoney({ choices, topups = [], today, initialLeaseId, en
   const typed = `${leaseId}|${Number(amount)}|${paidOn}`;
   const [maybe, setMaybe] = useState<{ typed: string; question: RecordingQuestion; other: boolean } | null>(null);
   const recorded = maybe?.typed === typed ? maybe : null, asks = pending === null && recorded !== null && !recorded.other;
+  const owner = lease && "ownerContactId" in lease ? lease : null;
   const needsLast5 = method === "bank_transfer" && lease?.currency === "TWD";
 
   function reset() {
@@ -139,8 +150,24 @@ export function useRecordMoney({ choices, topups = [], today, initialLeaseId, en
   // replay answers with the original payment if it landed. Only a definite answer for that same payload releases it.
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!lease || unseen || asks || inFlight.current) return;
+    if (!lease || unseen || asks || review || inFlight.current) return;
     const payload: Payload = pending ?? { leaseId, amountMajor: Number(amount), paidOn, method, last5: method === "cash" ? "" : last5.trim(), reference, requestId, ...(seen?.length ? { reportsShown: seen } : {}), ...(recorded?.other ? { recordedShown: recorded.question.shown } : {}) };
+    if (owner && !pending) {
+      if (!(payload.amountMajor > 0) || !paidOn) return setError(c.errors["errors.amount"]);
+      if (Math.round(payload.amountMajor * 100) > owner.balanceMinor) return setError(c.errors["errors.amountTooHigh"]);
+      if (paidOn > today) return setError(c.errors["errors.paidFuture"]);
+      if (payload.last5 && !/^\d{5}$/.test(payload.last5)) return setError(c.errors["errors.last5"]);
+      // MGT-244-AC2, AC7: the dialog keeps the exact choice and fields it showed, even across a refresh.
+      setError("");
+      setReview({ lease: owner, payload: { ...payload, proxyOwnerConfirmed: true, proxyOwnerContactId: owner.ownerContactId,
+        proxyPayeeBankAccountId: owner.payeeBankAccountId } });
+      return;
+    }
+    return save(payload, lease);
+  }
+
+  async function save(payload: Payload, chosen: RecordMoneyChoice | OwnerRecordMoneyChoice) {
+    if (inFlight.current) return;
     inFlight.current = true;
     setSaving(true); setError("");
     try {
@@ -170,15 +197,21 @@ export function useRecordMoney({ choices, topups = [], today, initialLeaseId, en
         if (!question) setError(unproven && !(result.error in c.errors) ? unknownResult : errorLine(result.error));
         if (unproven) return;
         setPending(null); setRequestId(crypto.randomUUID());
+        if (review && result.error === "errors.proxyCollectorChanged") {
+          setReview({ ...review, changed: true }); setError(ownerPaymentCopy("zh-TW").changed);
+          return;
+        }
+        setReview(null);
         if (result.error === "errors.paymentReportWaiting") router.refresh(); // Brings the report that arrived meanwhile.
         return;
       }
       setPending(null);
-      const chosen = choices.find(choice => choice.leaseId === payload.leaseId) ?? lease;
+      setReview(null);
       const minor = Math.round(payload.amountMajor * 100);
       // MGT-200-AC1: the month is fixed by the save, and can be a later one than the note under the date said.
       const { reportMonth: month, reportStart: start } = (result as { result?: { reportMonth?: unknown; reportStart?: unknown } }).result ?? {};
-      setDone({ who: optionLabel({ ...chosen, ended: undefined }), remainder: chosen.balanceMinor - minor, paid: chosen.paidMinor + minor, currency: chosen.currency,
+      const message = payload.proxyOwnerConfirmed && "ownerName" in chosen ? proxy.proxyDone.replace("{屋主}", () => chosen.ownerName) : c.done;
+      setDone({ message, who: optionLabel({ ...chosen, ended: undefined }), remainder: chosen.balanceMinor - minor, paid: chosen.paidMinor + minor, currency: chosen.currency,
         late: typeof month === "string" ? { day: payload.paidOn, month, start: typeof start === "string" ? start : null } : null });
       router.refresh();
     } finally {
@@ -191,13 +224,50 @@ export function useRecordMoney({ choices, topups = [], today, initialLeaseId, en
     setLeaseId(id); setRequestId(crypto.randomUUID()); setLast5(""); setError(""); setAnswered(null);
   }
 
-  return { known, settlementOnly, topup, lease, leaseId, choose, amount, setAmount, paidOn, setPaidOn, method, setMethod, last5, setLast5, needsLast5, reference, setReference, reports, seen, unseen, other,
+  const dialog = review && {
+    ...review, title: review.lease.tenant ? `${proxy.proxyTitle}．${review.lease.tenant}` : proxy.proxyTitle,
+    saving, retry: !!pending, busy: saving || !!pending, error, alertRef,
+    cancel: () => { if (!inFlight.current && !pending) { setReview(null); setError(""); } },
+    confirm: () => { if (!review.changed) return save(pending ?? review.payload, review.lease); },
+  };
+  const ownerLine = owner && c.direct.replace("{屋主}", () => owner.ownerName);
+  return { owner, ownerLine, dialog, known, settlementOnly, topup, lease, leaseId, choose, amount, setAmount, paidOn, setPaidOn, method, setMethod, last5, setLast5, needsLast5, reference, setReference, reports, seen, unseen, other,
     recorded, asks, setMaybe, saving, pending, error, alertRef, done, setDone, reset, submit };
+}
+
+/** MGT-244-AC4: the last part of the first bill is the deposit. Nothing about the rent payee decides custody. */
+export function OwnerReview({ dialog, v4 = false }: { dialog: NonNullable<ReturnType<typeof useRecordMoney>["dialog"]>; v4?: boolean }) {
+  const { lease, payload, saving, busy, error, alertRef, confirm, cancel, changed, retry } = dialog;
+  const minor = Math.round(payload.amountMajor * 100);
+  const deposit = lease.beforeDepositMinor === null ? 0 : Math.min(lease.depositMinor, minor - lease.beforeDepositMinor);
+  const rows = [
+    [makeT("zh-TW")("i_owner"), lease.ownerName], [panel.amount, money(minor, lease.currency)],
+    [c.receivedOn, payload.paidOn], [c.method, payload.method === "cash" ? c.cash : c.transfer],
+  ];
+  if (payload.method === "bank_transfer" && lease.currency === "TWD") rows.push([panel.last5, payload.last5 || tenantOverviewCopy.absent]);
+  if (payload.reference) rows.push([panel.note, payload.reference]);
+  return <>
+    <p className={v4 ? "b4-note" : "v3-ops-note v3-proxy-note"}>{proxy.proxyNote}</p>
+    <dl className={v4 ? "b4-facts" : "v3-ops-kv"}>{rows.map(([label, value]) => {
+      const pair = <><dt>{label}</dt><dd>{value}</dd></>;
+      return v4 ? <div key={label}>{pair}</div> : <React.Fragment key={label}>{pair}</React.Fragment>;
+    })}</dl>
+    {deposit > 0 && lease.custodian ? <div className={v4 ? "b4-note" : "v3-ops-note"}>
+      <p>{(lease.custodian === "owner" ? c.ownerDeposit : c.companyDeposit).replace("{amount}", money(deposit, lease.currency))}</p>
+      {lease.custodian === "company" && <p>{c.recoverDeposit}</p>}
+    </div> : null}
+    <p>{c.check}</p>
+    {error && <p role="alert" className={v4 ? "b4-note danger" : "v3-ops-fail"} ref={alertRef} tabIndex={-1}>{error}</p>}
+    <div className={v4 ? "b4-record-end" : "v3-ops-drawer-foot"}>
+      <button type="button" className={v4 ? "b4-btn pri" : "btn pri"} disabled={saving || changed} onClick={confirm}>{retry ? c.retry : panel.proxyConfirm}</button>
+      <button type="button" className={v4 ? "b4-btn" : "btn txt"} disabled={busy} data-ops-close="" onClick={cancel}>{panel.cancel}</button>
+    </div>
+  </>;
 }
 
 export function RecordMoneyForm({ cancelHref, unread, ...props }: RecordMoneyProps) {
   const { choices } = props, partial = moneyPageCopy("zh-TW"), owed = openTopupCopy("zh-TW");
-  const { known, settlementOnly, topup, lease, leaseId, choose, amount, setAmount, paidOn, setPaidOn, method, setMethod, last5, setLast5, needsLast5, reference, setReference, reports, seen, unseen, other,
+  const { owner, ownerLine, dialog, known, settlementOnly, topup, lease, leaseId, choose, amount, setAmount, paidOn, setPaidOn, method, setMethod, last5, setLast5, needsLast5, reference, setReference, reports, seen, unseen, other,
     recorded, asks, setMaybe, saving, pending, error, alertRef, done, setDone, reset, submit } = useRecordMoney(props);
 
   return <>
@@ -208,7 +278,7 @@ export function RecordMoneyForm({ cancelHref, unread, ...props }: RecordMoneyPro
       <a className="v3-record-link" href={cancelHref}>{c.back}</a>
     </section> : done ? <section className="v3-record-money" aria-live="polite">
       {/* The save is confirmed on both done states; a remainder adds 部分已繳 under it (CoS 12/05). */}
-      <p>{c.done}</p>
+      <p>{done.message}</p>
       {done.late ? <p data-testid="payment-month-saved">{lateMoneyText("zh-TW", "saved", done.late)}</p> : null}
       {done.remainder > 0 ? <>
         <div><ManagerStatusTag status={partial.partial}>{partial.partial}</ManagerStatusTag></div>
@@ -225,6 +295,7 @@ export function RecordMoneyForm({ cancelHref, unread, ...props }: RecordMoneyPro
             {settlementOnly.length ? <optgroup label={owed.list}>{settlementOnly.map(row => <option key={row.leaseId} value={row.leaseId}>{optionLabel(row)}</option>)}</optgroup> : null}
           </select>
         </label>
+        {ownerLine && <p>{ownerLine}</p>}
         {unread?.line}
         {topup ? <div data-testid="record-money-topup"><p>{(lease ? owed.withBills : owed.noBill).replace("{amount}", topupMoney(topup.amountMinor, topup.currency, topup.minorUnit))}</p>
           <a className="v3-record-link" href={`/m/leases/${topup.leaseId}?tab=settlement`}>{owed.go}</a></div> : null}
@@ -237,15 +308,20 @@ export function RecordMoneyForm({ cancelHref, unread, ...props }: RecordMoneyPro
           <label><input type="radio" name="method" checked={method === "cash"} onChange={() => setMethod("cash")} />{c.cash}</label>
           <label><input type="radio" name="method" checked={method === "bank_transfer"} onChange={() => setMethod("bank_transfer")} />{c.transfer}</label>
         </fieldset>
-        {needsLast5 && <label>{c.last5}<input required inputMode="numeric" maxLength={5} pattern="[0-9]{5}" value={last5} onChange={event => setLast5(event.target.value)} /></label>}
+        {needsLast5 && <label>{c.last5}<input required={!owner} inputMode="numeric" maxLength={5} pattern="[0-9]{5}" value={last5} onChange={event => setLast5(event.target.value)} /></label>}
         <label>{c.reference}<textarea value={reference} onChange={event => setReference(event.target.value)} /></label>
         {unseen ? <WaitingReports locale="zh-TW" reports={reports.filter(report => !seen.includes(report.id))} onOther={other} />
           : asks && recorded ? <MaybeRecorded key={recorded.question.shown} locale="zh-TW" question={recorded.question} onSame={() => setDone("same")} onOther={() => setMaybe({ ...recorded, other: true })} />
-          : <>{reports.length > 0 && <StillWaiting locale="zh-TW" />}<button className="btn pri" type="submit" disabled={saving || !lease}>{c.submit}</button></>}
+          : <>{reports.length > 0 && <StillWaiting locale="zh-TW" />}<button className="btn pri" type="submit" disabled={saving || !lease}>{owner ? c.next : c.submit}</button></>}
         </>}
       </fieldset>
-      {error && !unseen && !asks && <><p role="alert" ref={alertRef} tabIndex={-1}>{error}</p><button className="v3-record-link" type="submit" disabled={saving || !lease}>{c.retry}</button></>}
+      {!dialog && error && !unseen && !asks && <><p role="alert" ref={alertRef} tabIndex={-1}>{error}</p><button className="v3-record-link" type="submit" disabled={saving || !lease}>{c.retry}</button></>}
       <a className="v3-record-link" href={cancelHref}>{c.cancel}</a>
     </form>}
+    {dialog && <><link rel="stylesheet" href="/brand/v3/ops-drawer.css" />
+      <OpsDrawer titleId="record-owner-title" testId="record-owner">
+        <div className="v3-ops-drawer-head"><h2 id="record-owner-title">{dialog.title}</h2></div>
+        <OwnerReview dialog={dialog} />
+      </OpsDrawer></>}
   </>;
 }
