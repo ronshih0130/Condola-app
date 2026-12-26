@@ -199,7 +199,7 @@ for (const v4 of [false, true]) {
       for (const person of [occupant, guarantor]) await nothing(person, true);
       await nothing(stranger, false);
     }
-    as(roommate); assert.match(await home(), /已回報 NT\$1,000・等待[^<]+確認</);
+    as(roommate); assert.match(await home(), v4 ? /已回報 NT\$1,000，等待[^<]+確認</ : /已回報 NT\$1,000・等待[^<]+確認</);
     // The mail's link: the lease's own page, which has no bill for them (ended-lease-pay.integration.test.tsx).
     for (const person of [occupant, guarantor]) { as(person); assert.equal(await pay({ lease: old, via: "n" }), `${page(old)}?via=n`); }
     // A bill that can't be read is not their matter either.

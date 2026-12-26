@@ -1571,3 +1571,11 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="tru
   .b4.b4.b4.b4 .b4-power-reading .b4-f > span { display:none; }
   .b4.b4.b4.b4 .b4-power-try > .b4-btn { width:auto; min-width:120px; }
 }
+
+/* Leases that have ended, for the tenant (te-past-*) */
+.b4.b4.b4.b4 .b4-past { display:grid; gap:28px; min-width:0; }
+.b4.b4.b4.b4 .b4-past > * { min-width:0; }
+.b4.b4.b4.b4 .b4-past > .b4-tenant:first-child { gap:10px; }
+.b4.b4.b4.b4 .b4-past .b4-back { justify-self:start; }
+/* A row may take three lines on a phone. */
+.b4.b4.b4.b4 .b4-tenant-ways .b4-lease { padding-block:7px; }

@@ -253,7 +253,7 @@ function writeFailure(result: Result<unknown>) {
 const show = (rev: string, path: string) => execFileSync("git", ["show", `${rev}:${path}`], { encoding: "utf8" });
 type PayCase = { leases: unknown[]; leaseId: string | null; history: unknown; money: unknown };
 // B-117: the 修改／撤回 actions are passed to the v3 body only (recorded like the report action).
-const payV3Modules = ["@/components/v3/tenant/pay-route", "@/server/actions", "@/components/v3/notifications/tenant-landing", "@/server/b117-report-actions", "@/server/ended-lease-bills", "@/components/v3/tenant/ended-bills"]; // TEN-64: Brand 3.0 only; B-064: the notification landing (via=n) is v3-only
+const payV3Modules = ["@/components/v3/tenant/pay-route", "@/server/actions", "@/components/v3/notifications/tenant-landing", "@/server/b117-report-actions", "@/server/ended-lease-bills", "@/components/v3/tenant/ended-bills", "@/server/brand-v4", "@/components/v4/tenant-past"]; // TEN-64: Brand 3.0 only; B-064: the notification landing (via=n) is v3-only
 
 async function runPayPage(pageSource: string, libSource: string, c: PayCase, params: Record<string, unknown>) {
   const log: unknown[][] = [];

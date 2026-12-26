@@ -138,6 +138,10 @@ test("the step in the panel after sending leads to the sharing form, for 管理�
       assert.equal(panel.includes("staff-repairs-v4"), v4, at);
       const step = /<a [^>]*data-testid="ops-review-sharing"[^>]*>/.exec(panel)?.[0], href = /href="([^"]+)"/.exec(step ?? "")?.[1];
       assert.ok(href, `${at}: the step`); assert.ok(!panel.includes(job.token), `${at}: no link yet`);
+      if (v4) { // 4.0's list: the row's button leads to the same form, not to 「派工」 again.
+        const button = new RegExp(`<a (?=[^>]*class="b4-btn")[^>]*href="(/m/tickets/${job.ticket}[^"]*)"[^>]*>([^<]+)<`).exec(await open("/m/tickets", "zh-TW"));
+        assert.deepEqual(button?.slice(1), [href, "確認分享內容"], `${at}: the list's button`);
+      }
       const page = await open(href, "zh-TW"), anchor = new URL(href, "http://127.0.0.1").hash.slice(1);
       const form = part(page, "vendor-sharing-form");
       assert.ok(form.includes("確認並分享") && form.includes(`value="${job.ticket}"`), at);
