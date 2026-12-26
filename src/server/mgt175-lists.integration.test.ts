@@ -75,9 +75,12 @@ async function withFlagsOff(org:string,keys:string[],run:()=>Promise<void>){
 }
 test("MGT-175 seeded four-list parity, org scope, roles and bounded result",async t=>{
   const cleanup=await setup();
+  // Reseeding keeps platform_settings, and setup() puts back only its own four keys.
+  const switches=["daily_ops_panel","room_invite_v1","tenant_directory_edit"];
+  const before=(await query<{key:string;value:string}>("SELECT key,value::text FROM platform_settings WHERE key=ANY($1::text[])",[switches])).rows;
   try{
     const a=await actor(ORG_ID,USERS.admin,"admin"),b=await actor(ORG2_ID,USERS.coastAdmin,"admin");
-    for(const key of ["daily_ops_panel","room_invite_v1","tenant_directory_edit"]){
+    for(const key of switches){
       await query("INSERT INTO platform_settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",[key,{enabled:true,allowed_org_ids:[ORG_ID,ORG2_ID]}]);
       await query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=ANY($1::uuid[])",[[ORG_ID,ORG2_ID],key]);
     }
@@ -423,5 +426,9 @@ test("MGT-175 seeded four-list parity, org scope, roles and bounded result",asyn
         SELECT $1,$2,$3::text||n,'whole_unit','3' FROM generate_series(1,$4::int) n`,[ORG_ID,own.property,tag,n])).rowCount,n),
         ()=>query("DELETE FROM units WHERE org_id=$1 AND property_id=$2 AND label LIKE $3",[ORG_ID,own.property,tag+"%"]));
     });
-  }finally{cleanup();}
+  }finally{
+    await query("DELETE FROM platform_settings WHERE key=ANY($1::text[]) AND NOT key=ANY($2::text[])",[switches,before.map(row=>row.key)]);
+    for(const {key,value} of before) await query("UPDATE platform_settings SET value=$2::jsonb WHERE key=$1",[key,value]);
+    await cleanup();
+  }
 });
