@@ -1173,7 +1173,7 @@ function blank(value: string) {
 }
 
 function numberField(line: number, field: string, raw: string, issues: ImportIssue[], optional: boolean, max: number) {
-  const text = raw.normalize("NFKC").trim().replace(/[,\s\u00A0]/g, "");
+  const typed = raw.normalize("NFKC").replace(/[\s\u00A0]/g, ""), text = typed.replaceAll(",", "");
   if (text.length > IMPORT_FIELD_MAX) {
     issues.push({ line, severity: "error", key: "im_e_len", vars: { f: field, max: IMPORT_FIELD_MAX } });
     return null;
@@ -1185,6 +1185,11 @@ function numberField(line: number, field: string, raw: string, issues: ImportIss
   const value = Number(text);
   if (!Number.isFinite(value) || value < 0) {
     issues.push({ line, severity: "error", key: "im_e_num", vars: { f: field } });
+    return null;
+  }
+  // 12,00 could be 1,200 or 12,000: only the person who has the lease can say.
+  if (typed.includes(",") && !/^\+?\d{1,3}(?:,\d{3})+(?:\.\d*)?$/.test(typed)) {
+    issues.push({ line, severity: "error", key: "im_e_group", vars: { f: field } });
     return null;
   }
   if (value > max) {

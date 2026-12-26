@@ -6,6 +6,7 @@ import { depositNote, firstMonthNote, noDepositNote, openingNote } from "../i18n
 import { buildXlsx, csvDocument, decodeBytes, readSpreadsheet, SpreadsheetError } from "../lib/spreadsheet";
 import { exactDepositMonths } from "../lib/deposit-months";
 import { FlowError } from "./errors";
+import { makeT } from "../i18n";
 import { readdirSync, readFileSync } from "node:fs";
 import { HMAC_KEY_REF, hashIdNumber, parseIdHmacKey } from "./id-hash";
 import { ORG2_ID, ORG_ID } from "./ids";
@@ -491,6 +492,30 @@ test("over-long fields and out-of-range amounts are rejected", () => {
   const huge = validateImportRows([lease({ rent: String(IMPORT_MONEY_MAX + 1) })], "2026-10-21")[0];
   assert.ok(huge.issues.some((issue) => issue.key === "im_e_bound"));
   assert.equal(huge.issues.some((issue) => issue.key === "im_e_len"), false);
+});
+
+test("a comma in the wrong place is refused, never read as another number", () => {
+  const read = (field: "rent" | "deposit" | "area" | "rate" | "billKwh" | "billAmount", value: string) => {
+    const row = validateImportRows([lease({ rent: "12000", rateReason: "x", [field]: value })], "2026-10-21")[0];
+    return { row, issue: row.issues.find((issue) => ["im_e_num", "im_e_group"].includes(issue.key)) };
+  };
+  for (const wrong of ["12,00", "1,2000", "１２，００", "1,20,000", "12,000,", ",500", "0,5", "12,0 00.5,0", "1234,000", "1,000.5,00"]) {
+    const { row, issue } = read("rent", wrong);
+    assert.deepEqual([issue?.key, issue?.severity, issue?.vars, row.rentMinor], ["im_e_group", "error", { f: "月租" }, 0], wrong);
+    assert.equal(rowHasError(row), true, wrong);
+  }
+  for (const [right, value] of [["12000", 12000], ["12,000", 12000], ["１２，０００", 12000], ["12，000", 12000], ["12 000", 12000], [" 12, 000 ", 12000],
+    ["1,234,567", 1234567], ["12,000.00", 12000], ["12000.0", 12000], ["0", 0], ["1.2e4", 12000]] as const) {
+    const { row, issue } = read("rent", right);
+    assert.deepEqual([issue, row.rentMajor], [undefined, value], right);
+  }
+  for (const field of ["deposit", "area", "rate", "billKwh", "billAmount"] as const) {
+    assert.equal(read(field, "1,5").issue?.key, "im_e_group", field);
+    assert.equal(read(field, "1.5").issue, undefined, field);
+    assert.equal(read(field, "").issue, undefined, field);
+  }
+  assert.equal(read("rent", "約12,00元").issue?.key, "im_e_num");
+  assert.equal(makeT("zh-TW")("im_e_group", { f: "月租" }), "「月租」的逗號位置不正確，請確認數字，例如 12,000");
 });
 
 test("ID hashes match the uploader HMAC and fail closed without a key", () => {
