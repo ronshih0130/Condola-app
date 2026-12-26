@@ -13,7 +13,8 @@ import { rentRoll } from "./queries";
 import { readEndedBills, withEndedBills } from "./today-ended-bills";
 import type { Session } from "./types";
 import type { TodayMonthly, TodayTurns } from "../lib/b3-today";
-import { todayBillsNotice } from "./b169-bills";
+import { billPreviewEnabledForOrg, todayBillsNotice } from "./b169-bills";
+import { readLeasesWithoutBill } from "./leases-without-bill";
 import { remindersNotSentAllowed, remindersNotSentTurn } from "./reminders-not-sent";
 
 /** Forbidden is an absent source; an operational failure is never an empty list. */
@@ -59,9 +60,11 @@ type MonthlyDeps = { context: typeof monthlyContext; rows: typeof rentRoll;
   ended?: typeof readEndedBills;
   /** MGT-169-AC5 (R35-TODAY-NOBILL, billing_previews): only the default deps read it, so callers passing their own deps
    * get exactly today's result. */
-  bills?: typeof todayBillsNotice };
+  bills?: typeof todayBillsNotice;
+  /** MGT-233: only the default deps read it, for the same reason; a failure only drops the sentence. */
+  counts?: (session: Session) => Promise<Awaited<ReturnType<typeof readLeasesWithoutBill>> | undefined> };
 export type TodayFigure<T> = { state: "ready"; data: T } | { state: "off" } | { state: "unavailable" };
-const MONTHLY_READS: MonthlyDeps = { context: monthlyContext, rows: rentRoll, ended: readEndedBills, bills: todayBillsNotice };
+const MONTHLY_READS: MonthlyDeps = { context: monthlyContext, rows: rentRoll, ended: readEndedBills, bills: todayBillsNotice, counts: async session => await billPreviewEnabledForOrg(session.orgId) ? readLeasesWithoutBill(session) : undefined };
 export async function readTodayMonthly(session: Session, deps: MonthlyDeps = MONTHLY_READS): Promise<TodayMonthly | undefined> {
   const read = await readTodayMonthlyTurn(session, deps);
   return read.state === "ready" ? read.data : undefined;
@@ -73,9 +76,10 @@ export async function readTodayMonthlyTurn(session: Session, deps: MonthlyDeps =
     // Bracket the unchanged rentRoll call with the DB calendar; omit across month rollover.
     const before = await deps.context(session);
     const roll = await deps.rows(session), rows = deps.ended ? withEndedBills(roll, await deps.ended(session)) : roll;
+    const counts = deps.counts ? await deps.counts(session).catch(error => { logServerError("leases_without_bill", error); return undefined; }) : undefined;
     const after = await deps.context(session);
     if (before.period !== after.period || before.currency !== after.currency) return { state: "off" };
-    const monthly: TodayMonthly = { rows, month: Number(before.period.slice(5)), defaultCurrency: before.currency };
+    const monthly: TodayMonthly = { rows, month: Number(before.period.slice(5)), defaultCurrency: before.currency, ...(counts ? { counts } : {}) };
     // A failed flag lookup is OFF inside todayBillsNotice; any other failure only drops the sentence.
     const noBills = deps.bills ? await deps.bills(session, monthly).catch(() => undefined) : undefined;
     return { state: "ready", data: noBills ? { ...monthly, noBills } : monthly };

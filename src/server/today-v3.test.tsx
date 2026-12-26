@@ -104,6 +104,8 @@ function readers(log: (tag: string) => void = () => undefined) {
     // MGT-169-AC5 (harness only): like snoozes, only the default deps read the no-bill notice.
     // MGT-157-AC15 (harness only): so do the bills of leases that are over.
     "./today-ended-bills": { readEndedBills: unexpected, withEndedBills },
+    // MGT-233 (harness only): so are the leases that have no bill yet.
+    "./leases-without-bill": { readLeasesWithoutBill: unexpected },
     "./b169-bills": { todayBillsNotice: unexpected }, "./reminders-not-sent": { remindersNotSentAllowed, remindersNotSentTurn: unexpected },
   }) as typeof import("./today-v3");
 }
