@@ -22,7 +22,7 @@ const DEPOSIT = 2 * RENT;
 const SETTLEMENT_TABLES = ["deposit_settlement_records", "deposit_settlement_versions", "deposit_settlement_lines"] as const;
 const IMPORT_TABLES = ["properties", "units", "contacts", "leases", "lease_parties", "invoices", "invoice_lines",
   "payments", "payment_allocations", ...SETTLEMENT_TABLES.map(table => `app.${table}`)];
-const READ_TABLES = [...IMPORT_TABLES, ...ASKED_BY_EVERY_ROW, "expenses", "app.expense_corrections", "ledger_transactions"];
+const READ_TABLES = [...IMPORT_TABLES, "property_owners", ...ASKED_BY_EVERY_ROW, "expenses", "app.expense_corrections", "ledger_transactions"];
 // The settlement tables hold one row per marked bill here, so small that the database may read one whole for each bill. A
 // table with thousands of rows (bills, payments, bill lines) must be asked by key.
 const maxSettlementRows = (marked: number) => marked * (4 * marked + 24);
@@ -135,7 +135,7 @@ function measuring(db: Client, analyzed: boolean, samples: StatementSample[]): I
         const statement = sql === INCOME_REPORT_SUMMARY_SQL ? "totals" : sql === INCOME_REPORT_LIST_SQL ? "rows" : `reader SQL ${++sequence}`;
         // The page's own limit is a time, and a busy machine would make this test red by chance. The work is limited below.
         if (sql === "SET LOCAL statement_timeout = '2s'") sql = "SET LOCAL statement_timeout = '60s'";
-        const work = statement === "totals"
+        const work = statement === "totals" || statement === "rows"
           ? workOf((await query(`EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${sql}`, values)).rows[0]["QUERY PLAN"][0].Plan) : undefined;
         const from = statement === "totals" || statement === "rows" ? await rowsRead(query) : undefined;
         const start = performance.now();
@@ -272,7 +272,7 @@ test("income report with 0, 30 and 60 bills marked by a sent security deposit de
                 if (statement !== "totals" && statement !== "rows") continue;
                 const base = baselines.get(`${analyzed}/${months}/${reader}/${statement}`);
                 for (const { rows, work } of runs) {
-                  if (statement === "totals") assert.ok(work && work < maxWork(LEASES, LEASES * MONTHS), `${check}: work ${work}`);
+                  assert.ok(work && work < maxWork(LEASES, LEASES * MONTHS), `${check}: work ${work}`);
                   assert.ok(rows, `${check}: missing row counters`);
                   if (marked && base) {
                     const extra = totalRows(rows) - base.rows;
@@ -314,9 +314,12 @@ test("many homes and few payments: the whole company, one property, one owner, a
         const report = await incomeExpenseLines(session, { mode: "range", from: "2025-01-01", to: "2025-12-31", ...filter }, measuring(db, analyzed, samples));
         assert.ok(report.state === "ready", name);
         assert.deepEqual([report.count, report.totals[0].incomeMinor], [2 * bills, String(bills * BILL)], name);
-        const { work, ms } = samples.find(sample => sample.statement === "totals")!;
-        t.diagnostic(`${homes} homes, ${paying} payments, ${analyzed ? "after ANALYZE" : "without statistics"}, ${name}: work ${work}, ${ms.toFixed(1)} ms`);
-        assert.ok(work && work < maxWork(homes, bills), `${name}: work ${work}`);
+        const counted = samples.filter(({ statement }) => statement === "totals" || statement === "rows");
+        assert.equal(counted.length, 2, name);
+        for (const { statement, work, ms } of counted) {
+          t.diagnostic(`${homes} homes, ${paying} payments, ${analyzed ? "after ANALYZE" : "without statistics"}, ${name}, ${statement}: work ${work}, ${ms.toFixed(1)} ms`);
+          assert.ok(work && work < maxWork(homes, bills), `${name}, ${statement}: work ${work}`);
+        }
       }
     }
   } finally {
