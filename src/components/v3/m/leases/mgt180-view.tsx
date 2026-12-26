@@ -46,15 +46,15 @@ export function Mgt180LineOneText({ line, tenant, room, link }: { line: Mgt180Li
 }
 
 /** AC1 header and AC2 tab row. No page-level solid button: 「更多」 is outline and hidden when empty. */
-export function Mgt180Header({ id, crumb, title, line, lineLink, urgent, tenant, room, menu, tabs, current }: {
+export function Mgt180Header({ id, crumb, title, line, lineLink, urgent, tenant, room, menu, tabs, current, noList }: {
   id: string; crumb: string; title: string; line: Mgt180LineOne | null; lineLink?: { href: string; text: string }; urgent: Mgt180Urgent | null;
   tenant?: { name: string; href: string }; room: { label: string; href: string };
-  menu: React.ReactNode[]; tabs: Mgt180Tab[]; current: Mgt180Tab;
+  menu: React.ReactNode[]; tabs: Mgt180Tab[]; current: Mgt180Tab; /** The lease list would refuse this viewer: 「租約」 is only a word (lease-menu.ts). */ noList?: boolean;
 }) {
   const [, after] = crumb.split(" › ");
   const names: Record<Mgt180Tab, string> = { ...mgt180Copy.tabs, renewal: renewalV3Copy(L).entry };
   return <>
-    <nav className="v3-lease-crumb" aria-label={mgt180Copy.crumb.split(" › ")[0]}><Link href="/m/leases">{t("s_fba85ae")}</Link>{after ? <> › {after}</> : null}</nav>
+    <nav className="v3-lease-crumb" aria-label={mgt180Copy.crumb.split(" › ")[0]}>{noList ? t("s_fba85ae") : <Link href="/m/leases">{t("s_fba85ae")}</Link>}{after ? <> › {after}</> : null}</nav>
     <header className="v3-lease-head" data-testid="mgt180-head">
       <h1 id="mgt180-title">{title}</h1>
       {menu.length > 0 && <details className="v3-lease-more" data-testid="mgt180-more">

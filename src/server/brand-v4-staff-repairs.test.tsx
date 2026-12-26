@@ -110,6 +110,8 @@ test("the panel with the link: share or copy, a vendor who can't open it, a note
   }
   assert.match(text(<DispatchPanelV4 {...common} params={{}} panel={{ state: "forbidden" }} vendors={null} />), /你沒有查看此頁的權限.*此頁僅限管理員和經理查看。/);
   assert.match(text(<ProgressPanelV4 {...common} params={{ panel: "progress", ticket: id(1) }} panel={{ state: "unavailable" }} />), /資料載入失敗.*panel=progress/);
+  // On the repair's own page 再試一次 opens the same panel there, not the list.
+  assert.match(text(<ProgressPanelV4 {...common} params={{}} retryHref="/m/tickets/r?sheet=progress" panel={{ state: "unavailable" }} />), /資料載入失敗.*\/m\/tickets\/r\?sheet=progress/);
 });
 
 test("route: 4.0 only with the switch on; the turns are read only then, only for who can dispatch, and never cost the list", async () => {
