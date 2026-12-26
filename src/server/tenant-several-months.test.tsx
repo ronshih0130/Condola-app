@@ -107,6 +107,20 @@ test("a month whose credit cancels its bill owes nothing, so it isn't marked as 
   for (const page of each({ today: ONE_LATE, credit: RENT })) { assert.match(page, /1\/5 前繳/); assert.doesNotMatch(page, /逾期/); }
 });
 
+test("4.0 says how much of the total is late: what is left of the late months, and only while that is a part of it", () => {
+  const line = /其中 (NT\$[\d,]+) 逾期未繳/, both = (c: Case) => { const p = pages(c); assert.doesNotMatch(p.home3 + p.pay3, /其中/); return [p.home4, p.pay4].map(page => page.match(line)?.[1] ?? null); };
+  assert.deepEqual(both({ today: ONE_LATE }), ["NT$18,000", "NT$18,000"]);
+  assert.deepEqual(both({ today: ONE_LATE, deposit: 3_600_000 }), ["NT$18,000", "NT$18,000"]);
+  // Part of the late month is paid: only what is left of it, also without the list of months.
+  assert.deepEqual(both({ today: ONE_LATE, paid: 600_000 }), ["NT$12,000", "NT$12,000"]);
+  // The heading above it then names the rest of all months, never of one.
+  { const p = pages({ today: ONE_LATE, paid: 600_000 }); for (const page of [p.home4, p.pay4]) assert.match(page, /^部分已繳・還差 NT\$30,000 其中 NT\$12,000 逾期未繳 /); }
+  for (const page of [pages({ today: ONE_LATE }).home4, pages({ today: ONE_LATE }).pay4]) assert.match(page, /^應繳總額 NT\$36,000 其中 NT\$18,000 逾期未繳 12 月已逾期 18 天 /);
+  // Nothing late, everything late, one month, a report waits, a credit is open, or only the total may be seen.
+  for (const c of [{ today: SOON }, { today: BOTH_LATE }, { today: BOTH_LATE, paid: 600_000 }, { today: ONE_LATE, n: 1 as const }, { today: ONE_LATE, pending: 600_000 }, { today: ONE_LATE, pending: 3_600_000 },
+    { today: ONE_LATE, paid: 600_000, pending: 100_000 }, { today: ONE_LATE, credit: 500_000 }, { today: ONE_LATE, total: true }]) assert.deepEqual(both(c), [null, null], JSON.stringify(c));
+});
+
 test("somebody who sees only the lease's total reads no month, no charge and nothing on being late (F20)", () => {
   for (const today of [SOON, ONE_LATE, BOTH_LATE]) for (const c of [{}, { paid: 600_000 }, { pending: 600_000 }, { pending: 3_600_000 }, { deposit: 3_600_000 }]) {
     assert.equal(pages({ today, total: true, ...c }).detail, undefined);
@@ -116,7 +130,9 @@ test("somebody who sees only the lease's total reads no month, no charge and not
 
 test("one unpaid month keeps its sentences", () => {
   for (const page of each({ n: 1, today: SOON })) assert.match(page, /^12 月租金 NT\$18,000[， ]+12\/5 前繳。/);
-  for (const page of each({ n: 1, today: ONE_LATE })) assert.match(page, /^12 月租金尚未繳納，已逾期 18 天。/);
+  const late = pages({ n: 1, today: ONE_LATE });
+  for (const page of [late.home3, late.pay3]) assert.match(page, /^12 月租金尚未繳納，已逾期 18 天。/);
+  for (const page of [late.home4, late.pay4]) assert.match(page, /^12 月帳單尚未繳納，已逾期 18 天。/);
   for (const page of each({ n: 1, today: SOON, paid: 600_000 })) assert.match(page, /^12 月還差 NT\$12,000。/);
   const { home3, pay3 } = pages({ n: 1, today: SOON, pending: 600_000 });
   for (const page of [home3, pay3]) assert.match(page, /^12 月還差 NT\$12,000。/);
