@@ -86,7 +86,7 @@ export function TenantMessagesV4({ lease, messages, shared, box, earlier, ended 
   const past = ended.threads ?? [], open = lease ? null : past[0] ?? null;
   return <Frame testId="tenant-messages-v4">
     <header><h1 className="b4-h1">{lease || earlier.length || past.length || !ended.threads ? t("i_nav_msg") : t("i_empty")}</h1>{lease ? <p className="b4-m">{c.at.replace("{company}", () => lease.company).replace("{place}", () => displaySampleName(lease.place))}</p>
-      : open && ended.threads ? <p className="b4-m">{c.at.replace("{company}", () => ended.company).replace("{place}", () => pastPlace(open.lease))}<br />{pastLine(open.lease, locale, calendar)}</p> : null}</header>
+      : open && ended.threads ? <p className="b4-m b4-keep">{c.at.replace("{company}", () => ended.company).replace("{place}", () => pastPlace(open.lease))}<br />{pastLine(open.lease, locale, calendar)}</p> : null}</header>
     {said.page ? <p className="b4-note danger" role="alert" data-testid="error-banner">{errorText(t, said.page)}</p> : null}
     {messages.length ? <Talk messages={messages} locale={locale} right={own} /> : null}
     {lease ? <div className="b4-chat-end">{shared && box ? <p className="b4-m" data-testid="conversation-shared">{conversationCopy(locale).shared}</p> : null}
@@ -95,7 +95,7 @@ export function TenantMessagesV4({ lease, messages, shared, box, earlier, ended 
       {ended.phone || ended.email ? <dl className="b4-facts">{ended.phone ? <div><dt>{c.phone}</dt><dd><a className="b4-lk" href={`tel:${ended.phone.replace(/[^0-9+*#,;]/g, "")}`}>{ended.phone}</a></dd></div> : null}
         {ended.email ? <div><dt>Email</dt><dd><a className="b4-lk" href={`mailto:${ended.email}`}>{ended.email}</a></dd></div> : null}</dl> : null}</div></> : null}
     {!ended.threads ? <div role="alert" data-testid="ended-talks-failed"><p>{brandV3TenantHomeCopy(locale).readFailed}</p><Link className="b4-lk" href="/t/messages">{brandV3TenantHomeCopy(locale).retry}</Link></div> : null}
-    {past.filter(talk => talk !== open).map(talk => <details key={talk.id} className="b4-chat-old" data-testid="ended-talk"><summary><span><b>{pastPlace(talk.lease)}</b><br /><span className="b4-m">{pastLine(talk.lease, locale, calendar)}</span></span><Icon d="M6 9l6 6 6-6" /></summary><Talk messages={talk.messages} locale={locale} right={own} /></details>)}
+    {past.filter(talk => talk !== open).map(talk => <details key={talk.id} className="b4-chat-old" data-testid="ended-talk"><summary><span><b>{pastPlace(talk.lease)}</b><br /><span className="b4-m b4-keep">{pastLine(talk.lease, locale, calendar)}</span></span><Icon d="M6 9l6 6 6-6" /></summary><Talk messages={talk.messages} locale={locale} right={own} /></details>)}
     {earlier.map(talk => <details key={talk.id} className="b4-chat-old"><summary><b>{c.ended.replace("{company}", () => talk.company).replace("{date}", talk.start.replace(/-0?/g, "/"))}</b><Icon d="M6 9l6 6 6-6" /></summary><Talk messages={talk.messages} locale={locale} right={own} /></details>)}
   </Frame>;
 }

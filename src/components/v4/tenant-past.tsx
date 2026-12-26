@@ -73,7 +73,7 @@ export function PastLeasesV4({ result, later, locale, calendar }: { result: Tena
   if (!result.items.length && !later) return <Frame data-testid="tenant-history"><h1 className="b4-h1">{t.empty}</h1></Frame>;
   return <Frame data-testid="tenant-history"><h1 className="b4-h1">{t.title}</h1>
     {result.items.length ? <ul className="b4-list b4-tenant-ways">{result.items.map(lease => <li key={lease.leaseId}><Link className="b4-lease" href={`/t/history/${lease.leaseId}`}>
-      <span><b>{pastPlace(lease)}</b><br /><span className="b4-m">{[pastLine(lease, locale, calendar), ...(lease.archive.property || lease.archive.unit || lease.archive.room ? [t.archived] : [])].join(sep)}</span></span><Go /></Link></li>)}</ul>
+      <span><b>{pastPlace(lease)}</b><br /><span className="b4-m b4-keep">{[pastLine(lease, locale, calendar), ...(lease.archive.property || lease.archive.unit || lease.archive.room ? [t.archived] : [])].join(sep)}</span></span><Go /></Link></li>)}</ul>
       : <><p>{t.emptyPage}</p><p><Link className="b4-lk" href="/t/history">{t.first}</Link></p></>}
     {result.nextCursor ? <p><Link className="b4-lk" href={{ pathname: "/t/history", query: { after: result.nextCursor } }}>{t.next}</Link></p> : null}
   </Frame>;
