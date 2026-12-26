@@ -69,7 +69,7 @@ test("PLT-81 team invitation uses the same fields and actions in both looks", { 
       const form = at("team-join-form"), send = at("accept-submit"), tick = at("invite-consent"), name = at("accept-name");
       const code = at("join-code-input"), join = at("join-code-submit"), resend = at("join-code-resend");
       const password = form.getByTestId("new-password"), confirm = form.getByTestId("password-confirm");
-      const calls = () => page.evaluate(() => (window as Client).calls);
+      const calls = () => page.evaluate(() => (window as unknown as Client).calls);
       const next = (answer: unknown, pause = false) => page.evaluate(([reply, hold]) => {
         Object.assign(window, { answer: reply, pause: hold });
       }, [answer, pause] as const);
@@ -80,7 +80,7 @@ test("PLT-81 team invitation uses the same fields and actions in both looks", { 
         await page.addScriptTag({ content: bundle.outputFiles[0].text });
         await page.evaluate(([on, state, saved]) => {
           Object.assign(window, { description: state, held: saved });
-          (window as Client).mount(on);
+          (window as unknown as Client).mount(on);
         }, [v4, description, held] as const);
         await page.waitForURL("http://127.0.0.1/join");
       };
@@ -108,8 +108,8 @@ test("PLT-81 team invitation uses the same fields and actions in both looks", { 
       await open();
       await form.waitFor();
       const initial = await page.locator("#root").innerHTML();
-      if (v4) assert.match(initial, /class="b4-invite".*Test Inviter，Example Rentals，經理/s);
-      else { assert.doesNotMatch(initial, /class="b4/); assert.match(initial, /class="auth-wrap".*Test Inviter · Example Rentals · 經理/s); }
+      if (v4) assert.match(initial, /class="b4-invite"[\s\S]*Test Inviter，Example Rentals，經理/);
+      else { assert.doesNotMatch(initial, /class="b4/); assert.match(initial, /class="auth-wrap"[\s\S]*Test Inviter · Example Rentals · 經理/); }
       await record(form);
       await layout(1);
       if (v4) {
@@ -147,7 +147,7 @@ test("PLT-81 team invitation uses the same fields and actions in both looks", { 
       assert.equal(await send.innerText(), t("i_portal_working"));
       assert.equal(await send.isDisabled(), true);
       assert.equal((await calls()).length, 2);
-      await page.evaluate(() => (window as Client).release());
+      await page.evaluate(() => (window as unknown as Client).release());
       await code.waitFor();
       await at("join-code-wait").waitFor();
       assert.equal(await resend.count(), 0);
@@ -229,7 +229,7 @@ test("PLT-81 team invitation uses the same fields and actions in both looks", { 
       await enterCode("654321");
       assert.equal(await join.isDisabled(), true);
       trace.calls.push(await calls());
-      await page.evaluate(() => (window as Client).release());
+      await page.evaluate(() => (window as unknown as Client).release());
       await page.waitForURL("**/auth/continue");
 
       for (const [step, message] of [
