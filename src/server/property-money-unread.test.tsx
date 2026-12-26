@@ -35,12 +35,12 @@ const detail: LegacyPropertyControls["detail"] = { property: { id: "p", name: "ç
 type Broken = "ok" | "bills" | "reports" | "reports, none waiting" | "both" | "rentRoll" | "refused";
 /** The real room reader over the real money page; only the database reads are replaced. */
 async function read(broken: Broken, who: Session = session, of = data): Promise<Mgt172Rooms> {
-  const bill = (id: string, status: string) => ({ leaseId: `lease-${id}`, status, dueDate: "2026-12-05", propertyToday: "2026-12-24" });
+  const bill = (id: string, status: string) => ({ leaseId: `lease-${id}`, status, dueDate: "2026-12-05", propertyToday: "2026-12-24", remainingMinor: "690000", currency: "TWD" });
   const fail = () => { throw Object.assign(new Error("canceling statement due to statement timeout"), { code: "57014" }); };
   const bills = async () => broken === "bills" || broken === "both" ? fail()
     : { state: "ready", today: "2026-12-24", nextCursor: null, rows: [bill("A", broken === "reports, none waiting" ? "overdue" : "reported"), bill("B", "paid")] };
   const reports = async () => broken.startsWith("reports") || broken === "both" ? fail()
-    : { state: "ready", today: "2026-12-24", nextCursor: null, attached: [{ id: "r", billRows: [{ month: "2026-12", leaseId: "lease-A" }] }], other: [] };
+    : { state: "ready", today: "2026-12-24", nextCursor: null, attached: [{ id: "r", amountMinor: "400000", currency: "TWD", billRows: [{ month: "2026-12", leaseId: "lease-A" }] }], other: [] };
   const mocks: Record<string, unknown> = {
     "./b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => s, withEffectiveReadAuthority: async (_c: unknown, _s: unknown, _k: unknown, run: () => unknown) => run() },
     "./org-guard": { requireOrgScope: () => ({}) },
