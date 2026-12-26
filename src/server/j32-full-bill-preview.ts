@@ -121,6 +121,16 @@ export async function readFullBillPreview(input: Session, month: string | undefi
         [s.orgId, s.liveOrgId, s.environment, s.sessionId, `${selected}-01`])).rows[0]?.r;
       if (r?.status !== "ready" || !Array.isArray(r.rows)) return null;
       const rows = r.rows.map(parseFullBillRow);
+      const voided = rows.filter(row => row.state === "unsupported" && row.reason === "voided_month");
+      if (voided.length) {
+        const standing = new Set((await client.query<{ id: string }>(
+          `SELECT DISTINCT i.lease_id::text AS id FROM public.invoices i
+             JOIN public.invoice_lines l ON l.org_id=i.org_id AND l.invoice_id=i.id AND l.charge_type='rent'
+            WHERE i.org_id=$1 AND i.lease_id=ANY($2::uuid[]) AND i.status NOT IN ('void','written_off','draft')
+              AND i.period_start >= $3::date AND i.period_start < $3::date + interval '1 month'`,
+          [s.orgId, voided.map(row => row.leaseId), `${selected}-01`])).rows.map(r => r.id));
+        for (const row of voided) if (standing.has(row.leaseId)) row.reissued = true;
+      }
       const holdover = rows.filter(row => row.pastEndDate).map(row => row.leaseId);
       if (holdover.length) {
         const ends = new Map((await client.query<{ id: string; end: string | null }>(END_SQL, [s.orgId, holdover])).rows.map(e => [e.id, e.end]));
