@@ -303,7 +303,7 @@ export function ImportDepositsV4({ rows, today, orgId, locale, calendar, canSetK
         <ul className="b4-import-deposits-phone" aria-label={c.title}>{remaining.map(row => rowView(row, "phone"))}</ul>
       </> : !hasSaved && <p role="status">{c.empty}</p>}
       <div ref={outcome} tabIndex={-1} className="b4-import-deposits-result"><ImportDepositResult locale={locale} busy={busy}
-        results={results.filter(item => round.has(item.row.leaseId))}
+        results={results.filter(item => round.has(item.row.leaseId) || depositAnswerUnknown(item.status))}
         visible={new Set(remaining.map(row => row.leaseId))} canSetKeeper={canSetKeeper} /></div>
       {!busy && hasSaved && billPreview && <Link className="b4-lk" href={BILLS_PATH}>{mgt169Copy(locale).previewLink}</Link>}
       {error && <p className="b4-err" role="alert">{c[error]}</p>}

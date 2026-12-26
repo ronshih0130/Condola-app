@@ -270,6 +270,21 @@ test("MGT-240-AC4 a lost commit reply leaves the request replayable", async () =
   assert.equal((await receipts(home.id)).length, 1);
 });
 
+test("MGT-240-AC4 a lost first group, then the rest, then the first group again: each security deposit exists once", async () => {
+  const homes = [await lease(), await lease(), await lease()];
+  const [first, second, rest] = await Promise.all(homes.map(async home => entry(await displayed(home.id))));
+  const loseReply: typeof svc = async (user, operation, options) => {
+    const answer = await svc(user, operation, options);
+    if (!options?.readOnly) throw new Error("Synthetic lost commit reply");
+    return answer;
+  };
+  assert.deepEqual(await save([first, second], admin, loseReply), ["unavailable", "unavailable"]);
+  assert.deepEqual(await save([rest]), ["saved"]);
+  // The same numbers, and for one of them a new number, as after choosing another date.
+  assert.deepEqual(await save([first, { ...second, requestId: randomUUID() }]), ["saved", "alreadyRecorded"]);
+  for (const home of homes) assert.equal((await receipts(home.id)).length, 1);
+});
+
 test("MGT-240-AC4 the same request again after its record was voided says that nothing is recorded, and a new one records", async () => {
   const home = await lease();
   const request = entry(await displayed(home.id));

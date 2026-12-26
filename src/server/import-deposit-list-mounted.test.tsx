@@ -1,0 +1,136 @@
+// MGT-240 in a real browser: what is sent, when, and what the page says afterwards. The server is made up here; synthetic names only.
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { Plugin } from "esbuild";
+import { importDepositCopy } from "@/i18n/lanes/import-deposit-list";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
+
+const c = importDepositCopy("zh-TW");
+const stubs: Plugin = { name: "stubs", setup(build) {
+  build.onResolve({ filter: /^@\/components\/link$|^next\/navigation$/ }, args => ({ path: args.path, namespace: "stub" }));
+  build.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ loader: "jsx", resolveDir: process.cwd(), contents: args.path === "next/navigation"
+    ? "export const useRouter = () => window.router;" : 'import React from "react"; export default props => <a {...props} />;' }));
+} };
+const source = `
+  import React from "react";
+  import { createRoot } from "react-dom/client";
+  import { ImportDepositsV4 } from "./src/components/v4/import-deposits";
+  const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
+  const all = Array.from({ length: 8 }, (_, i) => ({ leaseId: id(i + 1), propertyId: id(100), place: "Home " + (i + 1), tenant: "Tenant " + (i + 1),
+    start: "2028-02-0" + (i + 1), amountMinor: "1000000", paidMinor: "0", currency: "TWD", keeper: "company", block: null }));
+  const later = { ...all[0], leaseId: id(9), place: "Home 9", tenant: "Tenant 9", start: "2028-04-01" };
+  window.requests = []; window.records = []; window.answers = []; window.refreshed = 0;
+  // As the real one: a repeated request number answers as the first time, and a full deposit takes no second record.
+  const record = row => { const same = window.records.find(r => r.requestId === row.requestId); if (same) return "saved";
+    if (window.records.some(r => r.leaseId === row.leaseId)) return "alreadyRecorded"; window.records.push(row); return "saved"; };
+  window.fetch = async (url, init) => { const group = JSON.parse(init.body), answer = window.answers.shift() || "ok"; window.requests.push(group);
+    if (answer === "request lost") throw new TypeError("Failed to fetch");
+    const results = group.map(row => ({ leaseId: row.leaseId, status: answer[row.leaseId] || record(row) }));
+    if (answer === "reply lost") throw new TypeError("Failed to fetch");
+    return new Response(JSON.stringify({ results }), { status: 200 }); };
+  const root = createRoot(document.getElementById("root"));
+  const draw = () => root.render(<ImportDepositsV4 rows={[...all, later].filter(row => !window.records.some(r => r.leaseId === row.leaseId)).map(row => ({ ...row }))}
+    today="2028-03-01" orgId={id(200)} locale="zh-TW" calendar="gregorian" billPreview />);
+  window.router = { refresh: () => { window.refreshed++; draw(); } };
+  draw();
+`;
+type Sent = { leaseId: string; requestId: string; receivedOn: string };
+type W = { requests: Sent[][]; records: Sent[]; answers: unknown[]; refreshed: number };
+
+test("MGT-240 groups go out one after the other, and a lost answer never makes a second record", { timeout: 120_000 }, async t => {
+  if (!await mountedBrowserAvailable()) { t.skip("No local Chromium or Chrome"); return; }
+  const { build } = await import("esbuild");
+  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser",
+    jsx: "automatic", logLevel: "silent", tsconfig: "tsconfig.json", plugins: [appReact, stubs], define: { "process.env.NODE_ENV": '"test"' } });
+  const browser = await launchMountedBrowser(); t.after(() => browser.close());
+
+  const open = async (answers: unknown[] = [], blocked = false) => {
+    const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
+    await page.route("**/*", route => route.fulfill({ contentType: "text/html", body: '<!doctype html><html lang="zh-TW"><style>.b4-import-deposits-phone{display:none}</style><div id="root"></div></html>' }));
+    await page.goto("http://127.0.0.1/m/leases/deposits");
+    if (blocked) await page.evaluate(() => { Storage.prototype.setItem = () => { throw new DOMException("blocked", "QuotaExceededError"); }; });
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    await page.evaluate(value => { (window as unknown as W).answers = value; }, answers);
+    await page.locator("form").waitFor();
+    const state = () => page.evaluate(() => { const w = window as unknown as W; return { requests: w.requests, records: w.records, refreshed: w.refreshed }; });
+    const box = (n: number) => page.locator("tbody").getByRole("checkbox", { name: new RegExp(`^Home ${n} `) });
+    const record = async (n: number) => {
+      await page.getByRole("button", { name: c.save(n), exact: true }).click();
+      await page.getByRole("dialog").getByRole("button", { name: c.confirm, exact: true }).click();
+      await page.locator('.b4-import-deposits-result:focus').waitFor();
+    };
+    return { page, state, box, record, result: page.locator(".b4-import-deposits-result") };
+  };
+
+  // Nothing is chosen for the person, and only 「記錄」 in the confirmation sends.
+  const plain = await open();
+  assert.equal(await plain.page.locator("input:checked").count(), 0);
+  await plain.page.getByRole("button", { name: c.save(0), exact: true }).click();
+  assert.equal(await plain.page.getByRole("alert").innerText(), c.chooseLease);
+  await plain.box(1).check();
+  await plain.page.getByRole("button", { name: c.save(1), exact: true }).click();
+  assert.equal(await plain.page.getByRole("alert").innerText(), c.chooseDate);
+  await plain.page.getByRole("radio", { name: c.startDates }).check();
+  assert.equal(await plain.box(9).isDisabled(), true, "a lease that starts later can't be ticked with its start date");
+  await plain.page.getByRole("checkbox", { name: c.selectAll(8) }).check();
+  await plain.page.getByRole("button", { name: c.save(8), exact: true }).click();
+  await plain.page.getByRole("dialog").getByRole("button", { name: c.cancel, exact: true }).click();
+  assert.deepEqual((await plain.state()).requests, []);
+  await plain.record(8);
+  let now = await plain.state();
+  assert.deepEqual(now.requests.map(group => group.length), [5, 3]);
+  assert.ok(now.records.every(row => row.receivedOn === `2028-02-0${Number(row.leaseId.slice(-1))}`));
+  assert.equal(now.refreshed, 1);
+  assert.match(await plain.result.innerText(), new RegExp(c.result(8)));
+  assert.equal(await plain.page.getByRole("link", { name: "預覽帳單" }).count(), 1);
+  assert.equal(await plain.page.evaluate(() => sessionStorage.length), 0, "no request number is kept after definite answers");
+
+  // The first group's answer is lost, whether or not it was saved. The rest is recorded without a reload.
+  for (const lost of ["reply lost", "request lost"]) {
+    const page = await open([lost]);
+    await page.page.getByRole("radio", { name: c.startDates }).check();
+    await page.page.getByRole("checkbox", { name: c.selectAll(8) }).check();
+    await page.record(8);
+    assert.equal((await page.state()).requests.length, 1, "nothing follows an unclear answer by itself");
+    assert.equal(await page.page.locator("tbody").getByText(c.unknown).count(), 5);
+    assert.equal(await page.page.locator("tbody").getByText(c.reasons.unsent).count(), 3);
+    for (const n of [6, 7, 8]) await page.box(n).check();
+    await page.record(3);
+    const said = await page.result.innerText();
+    assert.ok(said.includes(c.result(3)), "only this round is counted");
+    assert.ok(said.includes(c.unknown), "the first group is still unconfirmed");
+    now = await page.state();
+    assert.equal(now.records.length, lost === "reply lost" ? 8 : 3);
+    if (lost === "request lost") {
+      for (const n of [1, 2, 3, 4, 5]) await page.box(n).check();
+      await page.record(5);
+      now = await page.state();
+      assert.deepEqual(now.requests[2], now.requests[0], "the same request numbers go out again");
+      assert.ok(!(await page.result.innerText()).includes(c.unknown));
+    } else {
+      for (const n of [1, 2, 3, 4, 5]) assert.ok(said.includes(`Home ${n} `), "an unconfirmed lease that left the list is named");
+    }
+    assert.deepEqual(now.records.map(row => row.leaseId).sort(), Array.from({ length: 8 }, (_, i) => `00000000-0000-4000-8000-00000000000${i + 1}`), "each exactly once");
+  }
+
+  // Changed meanwhile: that row stays, without its tick.
+  const changed = await open([{ "00000000-0000-4000-8000-000000000002": "changed" }]);
+  await changed.page.getByRole("radio", { name: c.startDates }).check();
+  for (const n of [1, 2]) await changed.box(n).check();
+  await changed.record(2);
+  assert.ok((await changed.result.innerText()).includes(c.resultPartial(1, 1)));
+  assert.equal(await changed.box(1).count(), 0);
+  assert.equal(await changed.box(2).isChecked(), false);
+  assert.equal(await changed.box(2).isEnabled(), true, "the refreshed row can be ticked again");
+  assert.equal(await changed.page.locator("tbody").getByText(c.reasons.changed).count(), 1);
+
+  // A browser that keeps nothing: nothing is sent, and the ticks stay.
+  const blocked = await open([], true);
+  await blocked.page.getByRole("radio", { name: c.startDates }).check();
+  await blocked.box(1).check();
+  await blocked.page.getByRole("button", { name: c.save(1), exact: true }).click();
+  await blocked.page.getByRole("dialog").getByRole("button", { name: c.confirm, exact: true }).click();
+  await blocked.page.getByText(c.storageError).waitFor();
+  assert.deepEqual((await blocked.state()).requests, []);
+  assert.equal(await blocked.box(1).isChecked(), true);
+});
