@@ -100,7 +100,7 @@ test("a new month: who pays, the days, the bill, each room by its tenant, the pr
   // 平均分攤 asks for no price and no readings, and still sends the price the form needs.
   const even = await page({ params: HOME, method: "even" });
   assert.match(even, /<input type="hidden" name="rate" value="5"/);
-  assert.doesNotMatch(even, /本期度數|每度電價|公共用電/);
+  assert.doesNotMatch(even, /本期度數|每度電價（NT\$）|公共用電/);
 });
 
 test("the result: tenants with their sum, then what the owner carries; with a bill the two are always the whole bill", async () => {
@@ -145,6 +145,7 @@ test("before 確認: 修改 and 作廢; the reason to void is asked in a panel o
   assert.doesNotMatch(html, /name="reason"/);
   const asked = await page({ params: { ...REGISTERED, open: "void" }, status: "draft" });
   assert.match(asked, new RegExp(`name="runId" value="${RUN}"[^]*name="reason"[^]*data-testid="utility-void"`));
+  assert.match(asked, /<input[^>]*name="reason"[^>]*required=""|<input[^>]*required=""[^>]*name="reason"/, "without a reason the server refuses, and the panel would be closed by then");
   assert.doesNotMatch(await page({ params: { ...REGISTERED, open: "void" }, status: "posted" }), /name="reason"/, "what is registered isn't voided here");
 });
 
@@ -236,9 +237,11 @@ test("two months on one bill: the days stand with the result where no line of th
   assert.doesNotMatch(await page({ params: REGISTERED, status: "posted", bill: null }), /utility-days/, "one calendar month");
 });
 
-test("平均分攤 shows 總表度數 only where one was registered: the result can warn about it", async () => {
+test("平均分攤 offers 總表度數 to check the bill, and says that the shares don't use it", async () => {
   const given = { params: REGISTERED, status: "posted", open: true, method: "even" };
-  assert.match(await page(given), /總表度數（可空白）/);
-  const none = await page({ ...given, total: null });
-  assert.doesNotMatch(none, /總表度數（可空白）/); assert.match(none, /type="hidden" name="totalKwh" value=""/);
+  for (const view of [await page(given), await page({ ...given, total: null })]) {
+    assert.match(view, /總表度數（可空白）/); assert.match(view, /平均分攤只依帳單金額計算。每度電價是實際電價時，可填寫總表度數核對帳單。/); assert.doesNotMatch(view, /總表度數空白，則用各房加總/);
+    assert.equal(view.match(/name="totalKwh"/g)?.length, 1); assert.doesNotMatch(view, /type="hidden" name="totalKwh"/);
+  }
+  assert.match(await page({ ...given, method: undefined }), /總表度數空白，則用各房加總/);
 });

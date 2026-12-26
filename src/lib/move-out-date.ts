@@ -60,8 +60,7 @@ function coveredTo(facts: MoveOutFacts, month: string): string | null {
 }
 /** The planner can still make this month's bill. */
 function toCome(facts: MoveOutFacts, month: string): boolean {
-  const due = facts.dueDay === 31 || facts.dueDay <= Number(monthEnd(month).slice(8));
-  return facts.monthly && facts.fullBill && facts.billable && due && coveredTo(facts, month) === null && !neverBilled(facts).includes(month);
+  return facts.monthly && facts.fullBill && facts.billable && coveredTo(facts, month) === null && !neverBilled(facts).includes(month);
 }
 /** The month's bill is still to come and will run up to the day. */
 export const billRunsTo = (facts: MoveOutFacts, day: string): boolean => toCome(facts, monthOf(day));

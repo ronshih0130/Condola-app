@@ -36,7 +36,7 @@ export function OwnersListV4({ rows, editable, locale, empty }: { rows: OwnerRow
       <LinkedRows>{rows.map(row => <tr key={row.id} data-testid={`owner-row-${row.email ?? row.id}`} {...(editable ? { "data-clickable": "" } : {})}>
         <td>{open(row, who(row), true)}</td><td>{homes(row)}</td><td className="num">{phoneV4(row.phone)}</td><td>{row.email || "—"}</td>{editable ? <td className="r">{go}</td> : null}</tr>)}</LinkedRows>
     </table></div>}>
-      <ul className="b4-list v3-narrow-only">{rows.map(row => <li key={row.id}>{open(row, <><span>{who(row)}{row.properties ? <span className="b4-m b4-line">{homes(row)}</span> : null}{row.phone ? <span className="b4-m b4-line num">{phoneV4(row.phone)}</span> : null}</span>{editable ? go : null}</>)}</li>)}</ul>
+      <ul className="b4-list b4-owners-list v3-narrow-only">{rows.map(row => <li key={row.id}>{open(row, <><span>{who(row)}{row.properties ? <span className="b4-m b4-line">{homes(row)}</span> : null}{row.phone ? <span className="b4-m b4-line num">{phoneV4(row.phone)}</span> : null}{row.email ? <span className="b4-m b4-line">{row.email}</span> : null}</span>{editable ? go : null}</>)}</li>)}</ul>
     </ResponsiveList>
   </Frame>;
 }

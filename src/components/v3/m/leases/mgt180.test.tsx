@@ -49,6 +49,13 @@ test("MGT-180-AC2 tabs: fixed order, 概要 always, hidden when not applicable, 
   assert.deepEqual(mgt180Route(undefined, ["summary"]), { tab: "summary" }, "MGT180_AC2_DEFAULT");
 });
 
+test("3.0: whoever the lease list refuses reads 「租約」 above the lease, without a link", () => {
+  const crumb = (noList?: boolean) => renderToStaticMarkup(<Mgt180Header id={LEASE} crumb="租約 › 信義安和・陳怡君" title="信義安和 A 房" line={null} urgent={null}
+    room={{ label: "A 房", href: "/m/units/room/r" }} menu={[]} tabs={["summary"]} current="summary" noList={noList} />).match(/<nav class="v3-lease-crumb"[\s\S]*?<\/nav>/)![0].replaceAll("<!-- -->", "");
+  assert.match(crumb(), /<a href="\/m\/leases">租約<\/a> › 信義安和・陳怡君/); assert.equal(crumb(false), crumb());
+  assert.match(crumb(true), />租約 › 信義安和・陳怡君</); assert.doesNotMatch(crumb(true), /<a /);
+});
+
 test("MGT-180-AC2 tab row: one line, underline, current tab marked once, names from the approved card", () => {
   const html = renderToStaticMarkup(<Mgt180Header id={LEASE} crumb="租約 › 信義安和・陳怡君" title="信義安和 A 房" line={null} urgent={null}
     room={{ label: "A 房", href: "/m/units/room/r" }} menu={[]} tabs={mgt180Tabs({ pay: true, deposit: true, handover: true })} current="pay" />);

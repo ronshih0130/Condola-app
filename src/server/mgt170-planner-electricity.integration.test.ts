@@ -10,7 +10,8 @@ import { scheduleHarness, ORG_ID, USERS } from "./r34-handover-schedule-fixtures
 // script puts it back inside a transaction that is rolled back.
 const MONTH = "2032-02-01", TODAY = "2032-02-03";
 // Later migrations changed some of the same functions (MGT-157-AC9, MGT-208, Spec-Change: and MGT-236 with its later correction), so they are undone first.
-const before = ["20261231235890_deposit_share_after_correction.sql", "20261231235870_void_deposit_topup.sql", "20261231235860_deposit_in_owner_report.sql", "20261231235855_even_split_by_days.sql", "20261231235850_deposit_settles_bills.sql", "20261231235845_settlement_electricity_by_hand.sql"].map(name => readFileSync(`scripts/rollback/${name}`, "utf8")).join("\n").replace(/^(BEGIN|COMMIT);$/gm, "");
+// Spec-Change: MGT-169 item 9 changed both planners last, so it goes before all of them.
+const before = ["20261231235905_next_lease_and_short_months.sql", "20261231235890_deposit_share_after_correction.sql", "20261231235870_void_deposit_topup.sql", "20261231235860_deposit_in_owner_report.sql", "20261231235855_even_split_by_days.sql", "20261231235850_deposit_settles_bills.sql", "20261231235845_settlement_electricity_by_hand.sql"].map(name => readFileSync(`scripts/rollback/${name}`, "utf8")).join("\n").replace(/^(BEGIN|COMMIT);$/gm, "");
 let h: Awaited<ReturnType<typeof scheduleHarness>>;
 test.before(async () => { h = await scheduleHarness(); await enableFullBillForTest(h.db, ORG_ID, [ORG2_ID]); });
 test.after(async () => { await h?.cleanup(); });
