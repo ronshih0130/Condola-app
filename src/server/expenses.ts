@@ -16,6 +16,7 @@ import { expenseFigures } from "./expense-seen-rules";
 import { BOOKED_STATUSES, repairCostBooking } from "./repair-cost-rules";
 import { asService } from "./b109b-run-split";
 import { writeAudit } from "./audit";
+import { vendorListName } from "./vendor-repair-rules";
 
 export { MAX_EXPENSE_CENTS, parseAmountCents };
 
@@ -72,6 +73,8 @@ export type ExpenseDraft = {
   amountText?: string;
   incurredOn?: string;
   vendorName?: string;
+  /** Only for a change: what the vendor field said when the page was opened. The same text sent back means that nobody touched it. */
+  vendorShown?: string;
   description?: string;
   receiptName?: string;
   /** One id per press of the form's button. A repeat of the same press returns the expense already recorded. */
@@ -91,11 +94,13 @@ type NormalizedExpense = {
   receiptName: string;
 };
 
+const vendorText = (value: string | undefined) => (value ?? "").trim().slice(0, 200);
+
 export function normalizeExpense(input: ExpenseDraft, allowCategory?: string): NormalizedExpense {
   const propertyId = input.propertyId.trim();
   const unitId = (input.unitId ?? "").trim();
   const category = input.category.trim();
-  const vendorName = (input.vendorName ?? "").trim().slice(0, 200);
+  const vendorName = vendorText(input.vendorName);
   const description = (input.description ?? "").trim().slice(0, 2000);
   const receiptName = (input.receiptName ?? "").trim().slice(0, 180);
   if (!UUID.test(propertyId)) throw new FlowError("errors.required");
@@ -194,15 +199,30 @@ async function loadUnit(client: Client, orgId: string, propertyId: string, unitI
   return row.id;
 }
 
-async function vendorIdFor(client: Client, orgId: string, name: string) {
+/** The vendors a saved expense can have: the active ones and its own, also when that one is archived. Two with the same name say which is which. */
+async function vendorChoices(client: Client, orgId: string, own: string | null): Promise<ChoiceVendor[]> {
+  const rows = await many<ChoiceVendor & { phone: string | null }>(client,
+    `SELECT id::text, display_name AS name, phone_e164 AS phone FROM contacts
+      WHERE org_id = $1 AND ((is_vendor AND archived_at IS NULL) OR id = $2::uuid)
+      ORDER BY display_name, created_at, id`, [orgId, own]);
+  return rows.map((row) => ({ id: row.id, name: vendorListName(row, rows) }));
+}
+
+/** The vendor field was changed to `name`: one from the list, or the name alone. A name that several have stays with `own` when it is one of them. */
+async function changedVendor(client: Client, orgId: string, name: string, own: string | null) {
+  const listed = name ? (await vendorChoices(client, orgId, own)).filter((vendor) => vendor.name === name) : [];
+  return listed.length === 1 ? listed[0].id : vendorIdFor(client, orgId, name, own);
+}
+
+async function vendorIdFor(client: Client, orgId: string, name: string, own: string | null = null) {
   if (!name) return null;
   const existing = await maybe<{ id: string }>(
     client,
     `SELECT id::text FROM contacts
       WHERE org_id = $1 AND is_vendor AND archived_at IS NULL AND display_name = $2
-      ORDER BY created_at
+      ORDER BY id IS NOT DISTINCT FROM $3::uuid DESC, created_at
       LIMIT 1`,
-    [orgId, name],
+    [orgId, name, own],
   );
   if (existing) return existing.id;
   const created = await one<{ id: string }>(
@@ -310,8 +330,8 @@ export async function expenseFormOptions(session: Session, expenseId?: string) {
   assertPerm(session, "exp.add");
   if (expenseId !== undefined && !UUID.test(expenseId)) throw new FlowError("errors.notFound");
   return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "exp.add", async () => {
-    const stored = expenseId ? await maybe<{ property_id: string; unit_id: string | null }>(client,
-      `SELECT property_id::text, unit_id::text FROM expenses WHERE org_id = $1 AND id = $2`, [session.orgId, expenseId]) : null;
+    const stored = expenseId ? await maybe<{ property_id: string; unit_id: string | null; vendor_id: string | null }>(client,
+      `SELECT property_id::text, unit_id::text, vendor_contact_id::text AS vendor_id FROM expenses WHERE org_id = $1 AND id = $2`, [session.orgId, expenseId]) : null;
     if (expenseId && !stored) throw new FlowError("errors.notFound");
     const properties = await many<ChoiceProperty>(
       client,
@@ -328,14 +348,16 @@ export async function expenseFormOptions(session: Session, expenseId?: string) {
         ORDER BY p.name, u.label`,
       [session.orgId, stored?.unit_id ?? null, stored?.property_id ?? null],
     );
-    const vendors = await many<ChoiceVendor>(
+    const vendors = expenseId ? await vendorChoices(client, session.orgId, stored?.vendor_id ?? null) : await many<ChoiceVendor>(
       client,
       `SELECT id::text, display_name AS name FROM contacts
         WHERE org_id = $1 AND is_vendor AND archived_at IS NULL
         ORDER BY display_name`,
       [session.orgId],
     );
-    return { properties, units, vendors };
+    /** As the list says it: what the vendor field of this expense shows. */
+    const vendorName = vendors.find((vendor) => vendor.id === stored?.vendor_id)?.name ?? "";
+    return { properties, units, vendors, vendorName };
   }), requireOrgScope(session));
 }
 
@@ -465,6 +487,7 @@ type StoredExpense = {
   id: string;
   property_id: string;
   unit_id: string | null;
+  vendor_contact_id: string | null;
   status: string;
   amount_minor: string;
   incurred_on: string;
@@ -485,7 +508,7 @@ const countsIn = (row: { incurred_on: string; report_month?: string | null }) =>
 async function loadStored(client: Client, orgId: string, expenseId: string) {
   const row = await maybe<StoredExpense>(
     client,
-    `SELECT id::text, property_id::text, unit_id::text, status::text, amount_minor::text, incurred_on::text,
+    `SELECT id::text, property_id::text, unit_id::text, vendor_contact_id::text, status::text, amount_minor::text, incurred_on::text,
             ledger_transaction_id::text, category, bill_to::text, currency, description, ticket_id::text, report_month::text,
             period_start::text
        FROM expenses WHERE id = $1 AND org_id = $2
@@ -563,7 +586,9 @@ export async function updateExpense(session: Session, expenseId: string, input: 
     const corrected = repair && BOOKED_STATUSES.includes(current.status) && fields.amount !== Number(current.amount_minor) ? repair : null;
     const ownerPart = corrected?.payer === "split" && current.bill_to === "owner";
     if (ownerPart && corrected?.cost && fields.amount >= Number(corrected.cost)) throw new FlowError("errors.ownerPart");
-    const vendorId = await vendorIdFor(client, session.orgId, fields.vendorName);
+    // An untouched field keeps the vendor who is stored, whatever the name is by now.
+    const vendorId = input.vendorShown !== undefined && vendorText(input.vendorShown) === fields.vendorName ? current.vendor_contact_id
+      : await changedVendor(client, session.orgId, fields.vendorName, current.vendor_contact_id);
     const receiptId = fields.receiptName ? await insertReceipt(client, session, fields.receiptName) : null;
     const ownerLedger = current.bill_to === "owner" && (current.status === "posted" || Boolean(current.ledger_transaction_id));
     if (financial && ownerLedger && current.ledger_transaction_id) {

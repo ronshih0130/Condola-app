@@ -93,7 +93,7 @@ function Fields(props: ExpenseFormProps) {
   const { propertyId, unitId, setUnitId, incurredOn, setIncurredOn, visibleUnits, warning, said, submit, chooseProperty, changed, keep, showMonth } = useExpenseForm(props);
   return (
     <form className="card pad" action={action} onSubmit={submit} onChange={changed} data-testid="expense-form" style={{ maxWidth: 640 }}>
-      {defaults.id ? <><input type="hidden" name="expenseId" value={defaults.id} /><input type="hidden" name="seen" value={shownFigures(defaults)!} /></> : null}
+      {defaults.id ? <><input type="hidden" name="expenseId" value={defaults.id} /><input type="hidden" name="seen" value={shownFigures(defaults)!} /><input type="hidden" name="vendorShown" value={defaults.vendorName} /></> : null}
       <div className="fg">
         <label className="f">{t("i_col_property")}</label>
         {lockFinancial ? <input type="hidden" name="propertyId" value={propertyId} /> : null}

@@ -882,7 +882,7 @@ export async function actionUpdateExpense(formData: FormData) {
   const id = text(formData.get("expenseId"));
   try {
     const session = await guardEffectiveSession(await getSession(), "exp.add");
-    await updateExpense(session, id, { ...expenseFields(formData), seen: text(formData.get("seen")) });
+    await updateExpense(session, id, { ...expenseFields(formData), seen: text(formData.get("seen")), ...(formData.has("vendorShown") && { vendorShown: text(formData.get("vendorShown")) }) });
     redirect(`/m/expenses/${id}?saved=1`);
   } catch (error) {
     bounce(id ? `/m/expenses/${id}` : "/m/expenses", error);
