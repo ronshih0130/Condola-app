@@ -1035,7 +1035,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-chat p { max-width:86%; padding:10px 14px; border:1px solid var(--c-surface-2); border-radius:var(--r-md); background:var(--c-surface-2); white-space:pre-wrap; overflow-wrap:anywhere; }
 .b4.b4.b4.b4 .b4-chat li[data-side=right] p { border-color:var(--c-border); background:var(--c-surface); }
 /* 「2026/12/10 搬離」 goes to the next line as one piece. */
-.b4.b4.b4.b4 .b4-keep { word-break:keep-all; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-past-line { word-break:keep-all; overflow-wrap:anywhere; }
 .b4.b4.b4.b4 .b4-chat-end { display:grid; gap:16px; padding-top:20px; border-top:1px solid var(--c-border); }
 .b4.b4.b4.b4 .b4-chat-box { scroll-margin-bottom:96px; }
 .b4.b4.b4.b4 .b4-chat-box textarea { min-height:96px; padding:10px 12px; font:400 1rem/1.5 var(--font-sans); }

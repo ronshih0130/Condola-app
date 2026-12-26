@@ -160,7 +160,7 @@ test("signed online: after the end each signer still has the version they signed
   for (const who of p.signers) {
     as(who); const page = await past(old);
     assert.ok(page.includes(link), who.name); assert.ok(!page.includes(y.caseId) && !page.includes(y.versionId), "the renewed lease's contract isn't on this page");
-    assert.match(page, /data-testid="past-moved-out"/); assert.match(await list(), / 搬離</);
+    assert.match(page, /data-testid="past-moved-out"/); assert.match(await list(), /\u00a0搬離</);
     const file = await onlineFile(x); assert.deepEqual([file.status, file.pdf], [200, true]);
   }
   for (const [why, who] of Object.entries(p.nobody)) {
@@ -221,7 +221,7 @@ test("the old conversation: to read only, also what the company wrote the day af
     assert.match(page, /此租約已結束，無法在此傳送訊息。/); assert.match(page, /href="tel:0200001234"/); assert.match(page, /href="mailto:company@example\.invalid"/);
   }
   as(left); for (const [where, page] of Object.entries({ messages: await talk(), home: await home(), list: await list(), lease: await past(old) }))
-    for (const text of [LATE, AFTER, THEIRS]) assert.ok(!page.includes(text), `taken off, ${where}: ${text}`);
+    for (const text of [EARLY, REPLY, LATE, AFTER, THEIRS]) assert.ok(!page.includes(text), `taken off, ${where}: ${text}`);
   as(next); const theirs = await talk(); assert.ok(theirs.includes(THEIRS)); assert.match(theirs, /<textarea/);
   for (const text of [EARLY, REPLY, LATE, AFTER, first.name, second.name, left.name, old, thread]) assert.ok(!theirs.includes(text), `next tenant: ${text}`);
   // Without 4.0 the page is today's: an ended lease has no conversation there.

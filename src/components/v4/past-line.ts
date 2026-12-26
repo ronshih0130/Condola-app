@@ -13,6 +13,14 @@ export const pastPlace = (lease: TenantEndedLeaseSummary) => displaySampleName([
 export const period = (lease: TenantEndedLeaseSummary, locale: Locale, calendar: CalendarMode) => `${dayOf(lease.startsOn, locale, calendar)}–${lease.endsOn ? dayOf(lease.endsOn, locale, calendar) : tenantLeaseHistoryCopy(locale).noEnd}`;
 export const comma = (locale: Locale) => locale === "zh-TW" ? "，" : ", ";
 export const colon = (locale: Locale) => locale === "zh-TW" ? "：" : ": ";
-/** 「已結束，2025/10/1–2027/9/30，2026/12/10 搬離」: the contract's own dates, then the day somebody moved out when the company recorded one. */
+/** 「已結束，2025/10/1–2027/9/30，2026/12/10 搬離」: the contract's own dates, then the day somebody moved out when the company recorded one.
+ * No-break spaces, so that the day and 「搬離」 stay on one line. */
 export const pastLine = (lease: TenantEndedLeaseSummary, locale: Locale, calendar: CalendarMode) => [tenantLeaseHistoryCopy(locale).ended, period(lease, locale, calendar),
-  ...(lease.movedOutOn ? [brandV4TenantCopy(locale).movedOut.replace("{date}", dayOf(lease.movedOutOn, locale, calendar))] : [])].join(comma(locale));
+  ...(lease.movedOutOn ? [brandV4TenantCopy(locale).movedOut.replace("{date}", dayOf(lease.movedOutOn, locale, calendar)).replace(/ /g, "\u00a0")] : [])].join(comma(locale));
+
+/** An address to call for the company's phone, which is free text: only when it is one number, without its extension. Null: show the text alone. */
+export function phoneHref(text: string): string | null {
+  const one = text.trim().replace(/\s*(?:#|ext\.?|分機|轉)\s*\d+$/i, "").trim(), digits = one.replace(/\D/g, "");
+  const known = one.startsWith("+") ? digits.length >= 8 && digits.length <= 15 : digits.length >= 7 && digits.length <= 11;
+  return /^\+?[\d ()-]+$/.test(one) && !/^\+.*\(0\)/.test(one) && known ? `tel:${one.startsWith("+") ? "+" : ""}${digits}` : null;
+}
