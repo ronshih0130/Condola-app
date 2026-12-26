@@ -83,7 +83,16 @@ export const INCOME_REPORT_UNALLOCATED_SQL = `unallocated_payments AS (
  * Compute over ALL confirmed allocations before filtering dates; joining invoice lines
  * first would multiply each allocation in the running sum. Line order is unchanged.
  * Inputs are org/lease/currency scoped below; each invoice's lines appear only once. */
-export const INCOME_REPORT_WATERFALL_SQL = `allocation_ranges AS (
+// MGT-236. Only marked bills have a line map. Keep the original intersection
+// for all other bills. Both paths feed recognition before totals or paging.
+function waterfallSql(placements: boolean) {
+  const amount = (start: string) => `greatest(0, least(${start} + a.allocated_amount, il.line_start + greatest(il.line_amount, 0))
+      - greatest(${start}, il.line_start))`;
+  // An earlier income row used gross line ranges, including on a credited
+  // utility. Freeze its original start even if later cash is backdated.
+  const ordinary = amount("a.allocation_start");
+  const originalStart = "(il.placements -> 'starts' ->> a.allocation_id::text)::numeric";
+  return `allocation_ranges AS (
   SELECT a.*, coalesce(sum(allocated_amount) OVER (
     PARTITION BY invoice_id, currency ORDER BY turn, paid_on, confirmed_at ASC NULLS LAST, source_id, allocation_id
     ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS allocation_start
@@ -99,10 +108,14 @@ export const INCOME_REPORT_WATERFALL_SQL = `allocation_ranges AS (
   WHERE il.charge_type <> 'deposit_refund'
 ), portions AS (
   SELECT a.*, il.line_id, il.charge_type, il.item,
-    greatest(0, least(a.allocation_start + a.allocated_amount, il.line_start + greatest(il.line_amount, 0))
-      - greatest(a.allocation_start, il.line_start)) AS amount
+    ${placements ? `CASE WHEN il.placements IS NULL THEN ${ordinary}
+      WHEN ${originalStart} IS NOT NULL THEN ${amount(originalStart)}
+      ELSE coalesce((il.placements -> 'cash' -> il.line_id::text ->> a.allocation_id::text)::numeric, 0) END` : ordinary} AS amount
   FROM allocation_ranges a JOIN line_ranges il ON il.invoice_id = a.invoice_id
 )`;
+}
+
+export const INCOME_REPORT_WATERFALL_SQL = waterfallSql(false);
 
 /** Existing report property/owner overlap with a cumulative invoice waterfall. One income
  * row is one allocation x invoice-line portion; expenses are one row each. No repair-state filter.
@@ -134,15 +147,18 @@ export const INCOME_REPORT_POPULATION_SQL = `WITH props AS MATERIALIZED (
   WHERE pay.org_id = $1 AND pay.status = 'confirmed'
 ), allocation_inputs AS (
   SELECT pay.*, a.id AS allocation_id, i.id AS invoice_id, i.period_start AS service_month_start,
-    a.amount_minor AS allocated_amount
+    a.amount_minor AS allocated_amount, i.has_sent_deduction
   FROM payment_inputs pay
   JOIN payment_allocations a ON a.payment_id = pay.source_id AND a.org_id = $1
   JOIN invoices i ON i.id = a.invoice_id AND i.org_id = $1 AND i.lease_id = pay.lease_id AND btrim(i.currency) = pay.currency
+), bill_inputs AS MATERIALIZED (
+  SELECT b.invoice_id, CASE WHEN b.has_sent_deduction THEN app.b011_income_parts($1::uuid,b.invoice_id) END AS placements
+  FROM (SELECT DISTINCT invoice_id, has_sent_deduction FROM allocation_inputs) b
 ), line_inputs AS (
-  SELECT il.invoice_id, il.id AS line_id, il.charge_type, il.line_no, il.description AS item, il.amount_minor AS line_amount
-  FROM invoice_lines il JOIN (SELECT DISTINCT invoice_id FROM allocation_inputs) i ON i.invoice_id = il.invoice_id
+  SELECT il.invoice_id, il.id AS line_id, il.charge_type, il.line_no, il.description AS item, il.amount_minor AS line_amount, i.placements
+  FROM invoice_lines il JOIN bill_inputs i ON i.invoice_id = il.invoice_id
   WHERE il.org_id = $1
-), ${INCOME_REPORT_WATERFALL_SQL}, ${INCOME_REPORT_RECOGNITION_SQL}, ${INCOME_REPORT_UNALLOCATED_SQL}, corrections AS MATERIALIZED (
+), ${waterfallSql(true)}, ${INCOME_REPORT_RECOGNITION_SQL}, ${INCOME_REPORT_UNALLOCATED_SQL}, corrections AS MATERIALIZED (
   SELECT * FROM app.expense_corrections_booked($1, $2::date, $3::date)
 ), report_lines AS (
   SELECT allocation_id::text || ':' || line_id::text AS key,
