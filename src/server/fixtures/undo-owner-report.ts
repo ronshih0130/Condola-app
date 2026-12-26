@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import type { Client } from "pg";
 
-const NAME = "20261231235860_deposit_in_owner_report.sql", VOID = "20261231235870_void_deposit_topup.sql";
+const NAME = "20261231235860_deposit_in_owner_report.sql", VOID = "20261231235870_void_deposit_topup.sql",
+  SHARE = "20261231235890_deposit_share_after_correction.sql";
 const run = (db: Client, folder: string, name: string) => db.query(readFileSync(`${folder}/${name}`, "utf8"));
 /** Puts back the functions as they were before MGT-236, for a test of the undo of an earlier migration that changed the same ones. The scripts
  * refuse while anything has counted for an owner or an entry is voided (their own tests are in deposit-in-owner-report.integration.test.ts and
@@ -12,10 +13,12 @@ export async function undoOwnerReport(db: Client) {
     await db.query(`DELETE FROM app.${table}`);
     await db.query(`ALTER TABLE app.${table} ENABLE TRIGGER USER`);
   }
+  await run(db, "scripts/rollback", SHARE);
   await run(db, "scripts/rollback", VOID);
   await run(db, "scripts/rollback", NAME);
 }
 export async function redoOwnerReport(db: Client) {
   await run(db, "supabase/migrations", NAME);
   await run(db, "supabase/migrations", VOID);
+  await run(db, "supabase/migrations", SHARE);
 }

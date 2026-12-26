@@ -702,11 +702,13 @@ test("MGT-136-AC1: live mount uses only the single recurring invoice projection,
   const params = { month: "2026-11", tab: "paid" };
   let readerDeps: Parameters<typeof model.readMoneyPage>[2] = viewDeps;
   let leaseEndOn = false;
+  let ways: { key: string; href: string; label: string }[] = [];
+  const asked: unknown[][] = [];
   const page = compile(source("src/components/v3/m/money/page.tsx"), {
     "next/navigation": { redirect: () => assert.fail("no bill= link here") },
     "../../../../server/b086-screenshots": {}, "./screenshot": {}, "./money": { MoneyPage: view },
     "./open-topups": { OpenTopupLine: () => null }, "../../../../server/open-topups": { openTopups: async () => ({ state: "off" }) },
-    "../../../../server/money-ways": { moneyWays: async () => [] }, "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/staff-money": { moneyParamsV4: (params: unknown) => params, StaffMoneyV4: () => null },
+    "../../../../server/money-ways": { moneyWays: async (...given: unknown[]) => { asked.push(given); return ways; } }, "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/staff-money": { moneyParamsV4: (params: unknown) => params, StaffMoneyV4: () => null },
     "../../../../server/line/staff-note": { paymentLineNotes: async () => new Map() }, "../../../../server/mgt195-after-confirm": {}, "./confirmed-line": {},
     "./reject-feedback": { MoneyRejectFeedback },
     "../../../../server/money-page": { ...model, readMoneyPage: (s: Session, p: Model.MoneyParams) => model.readMoneyPage(s, p, readerDeps) },
@@ -729,6 +731,12 @@ test("MGT-136-AC1: live mount uses only the single recurring invoice projection,
   }).MoneyMonthPage as (props: { session: Session; params: Model.MoneyParams }) => Promise<React.ReactElement>;
   const html = renderToStaticMarkup(await page({ session, params }));
   assert.deepEqual(batch, [[id]]);
+  // MGT-232: the page hands its own month, and the way back to month and tab, to the links; and draws them, in each of its three forms.
+  ways = [{ key: "bills", href: "/m/payments/bills?month=2026-11", label: "帳單預覽" }];
+  const linked = renderToStaticMarkup(await page({ session, params })); ways = []; batch.length = 1;
+  assert.deepEqual(asked.at(-1), [session, "2026-11", "/m/payments?month=2026-11&tab=paid"]);
+  assert.match(linked, /<a[^>]*href="\/m\/payments\/bills\?month=2026-11"[^>]*>帳單預覽<\/a>/); assert.doesNotMatch(html, /money-to-bills/);
+  assert.equal(source("src/components/v3/m/money/page.tsx").split("{...(ways.length ? { ways } : {})}").length, 4);
   assert.equal((html.match(/data-testid="money-bill-history-link"/g) ?? []).length, 2);
   assert.equal((html.match(new RegExp("billLog=" + id, "g")) ?? []).length, 2);
   for (const key of ["multiple", "none"]) {
