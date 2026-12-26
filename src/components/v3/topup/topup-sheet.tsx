@@ -6,7 +6,7 @@ import type { Locale } from "../../../i18n";
 import { brandV3TopupCopy } from "../../../i18n/lanes/brand-v3-topup";
 import { ownStatusCopy } from "../../../i18n/lanes/brand-v3-own-status";
 import { checkTopupAmount, dateIn, parseTopupAmount, TOPUP_NOTE_MAX, topupDateAllowed, topupMoney, topupOver } from "../../../lib/deposit-topup";
-import { closedSheet, createTopupSender, topupSheetReducer, topupSignature } from "./topup-controller";
+import { closedSheet, createTopupSender, topupSheetReducer, topupSignature, type TopupSheetState } from "./topup-controller";
 import { recordDepositTopupAction } from "../../../server/mf3-deposit-topup-actions";
 import type { TopupInput, TopupResult } from "../../../server/mf3-deposit-topup";
 
@@ -85,11 +85,17 @@ export function trapTab(event: React.KeyboardEvent<HTMLElement>, root: HTMLEleme
   else if (!event.shiftKey && (active === last || !root.contains(active))) { event.preventDefault(); first.focus(); }
 }
 
+/** What a page of another look draws: the same state, request key and save. */
+export type TopupDrawing = { state: TopupSheetState; open: () => void; hide: () => void; edit: (field: "amount" | "date" | "note") => (value: string) => void;
+  save: (event: React.FormEvent<HTMLFormElement>) => void; opener: React.Ref<HTMLButtonElement>; first: React.Ref<HTMLInputElement>; today: string };
+
 /**
  * 「記錄已收」 and its sheet. State and request keys live in topup-controller (unit tested); this is wiring.
  * Focus stays in the sheet while it is open and returns to 「記錄已收」 when it closes (saved or not).
  */
-export function TopupSheet({ submit = recordDepositTopupAction, leaseId, settlementId, ...view }: Props) {
+export function TopupSheet({ submit = recordDepositTopupAction, leaseId, settlementId, draw, onSaved, ...view }: Props & {
+  draw?: (drawing: TopupDrawing) => React.ReactNode; /** A page that holds more figures reads them again. */ onSaved?: () => void;
+}) {
   const c = brandV3TopupCopy(view.locale);
   const router = useRouter();
   const titleId = useId();
@@ -126,7 +132,9 @@ export function TopupSheet({ submit = recordDepositTopupAction, leaseId, settlem
     // saved, or landed (conflict: an earlier attempt with this key was recorded): show it, sheet closed;
     // landed after an edit also shows the MO-TOPUP-DUP toast (state.dupNotice).
     if (outcome === "saved" || outcome === "landed") router.refresh();
+    if (outcome === "saved" || outcome === "landed") onSaved?.();
   }
+  if (draw) return draw({ state, open: () => dispatch({ type: "open", today: localToday(), key: newRequest() }), hide, edit, save: event => void save(event), opener, first, today: localToday() });
 
   return <>
     <button ref={opener} type="button" className="btn pri v3-topup-record" data-testid="topup-record"
