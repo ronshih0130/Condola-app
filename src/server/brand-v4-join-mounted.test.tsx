@@ -83,6 +83,7 @@ test("PLT-81 team invitation uses the same fields and actions in both looks", { 
           (window as unknown as Client).mount(on);
         }, [v4, description, held] as const);
         await page.waitForURL("http://127.0.0.1/join");
+        if (v4) await page.waitForFunction(() => { const sheets = [...document.querySelectorAll<HTMLLinkElement>('link[href^="/brand/v4/"]')]; return sheets.length === 3 && sheets.every(link => link.sheet); });
       };
       const alert = (message: string) => page.getByText(message, { exact: true });
       const passwordPair = (scope: Locator, id = "new-password") => Promise.all([
