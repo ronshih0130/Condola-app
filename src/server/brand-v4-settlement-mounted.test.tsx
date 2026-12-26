@@ -116,6 +116,14 @@ test("4.0 退租結算: the draft is saved but can't be read again: the page say
   assert.deepEqual((await p.calls()).map(x => x.action), ["saveDraft", "send"]);
 });
 
+test("4.0 退租結算: a colleague saves between our save and our reading again: the page offers the newer content, then it can be sent", { timeout: 120_000 }, async t => {
+  if (!need(t)) return; const p = await open(t, "4.0", { view: settled({ postLeaseElectricity: [power({ byHand: true, amountMinor: "120000" })] }) });
+  await p.page.evaluate(() => { const w = window as unknown as { fetch: typeof fetch; server: { revision: string } }, real = w.fetch; let once = true; w.fetch = (u, i) => { if (i?.method !== "POST" && once) { once = false; w.server.revision = String(Number(w.server.revision) + 1); } return real(u, i); }; });
+  await p.page.getByRole("button", { name: new RegExp(`^${c.electricityAddByHand}`) }).first().click(); await p.panel.getByLabel(c.amount).fill("800"); await p.done(); await p.page.getByText(c.readFailed).waitFor();
+  await p.press(c.latest); await p.page.getByText(c.readFailed).waitFor({ state: "detached" }); assert.equal(await p.rows.count(), 1); await p.send();
+  assert.deepEqual((await p.calls()).map(x => x.action), ["saveDraft", "send"]);
+});
+
 test("4.0 退租結算: after a new deduction the focus is on 新增扣款, and the question before sending names what was paid", { timeout: 120_000 }, async t => {
   if (!need(t)) return; const DOOR = line(4, "房門更換", 19000), p = await open(t, "4.0", { view: settled({ deposit: 17000, sent: [[DOOR]], draft: true, lines: [DOOR], paid: 3000 }) });
   const focused = () => p.page.waitForFunction(name => document.activeElement?.textContent === name, c.add);

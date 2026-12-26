@@ -269,7 +269,7 @@ export function useSettlement({leaseId,initial,readSaved}:{leaseId:string;initia
         // MGT-236-AC8: the months of what was just saved. The draft is safe already, so a failed read only leaves them out.
         if(ownerReport||readSaved){const next=await read(leaseId).catch(()=>null);if(next?.state==='ready'&&next.view.revision===saved.revision){setView(next.view);setLines(editableLines(next.view));}
           // Without it, an electricity row would still count as open and hold the send back: 4.0 says so and offers to read again.
-          else if(readSaved&&next?.state!=='ready')setConflict(c.readFailed);}
+          else if(readSaved)setConflict(c.readFailed);}
         return true;
       }
       sendId.current ||= uid();
