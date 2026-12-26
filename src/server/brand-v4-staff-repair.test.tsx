@@ -46,6 +46,12 @@ test("a dead link: the sentence once, 派工 is the button and 更新進度 a li
   }
   // Somebody who can't send it out again goes on as before.
   const other = staffRepairTurn(props({ ...stopped, dispatch: null })); assert.deepEqual([other.say, other.primary], ["待你處理：更新進度", "progress"]);
+  // A new link took the old one's place: the new job is what counts, shared or still to be shared.
+  const next = { relay: relay("v", "do_repair"), detail: detail("assigned") }, waiting = { ...next, relay: relay("v", "do_repair", false, "blocked_unshared") };
+  const again = staffRepairTurn(props({ ...next, dispatch: with_({}) })); assert.deepEqual([again.say, again.primary], ["等廠商到場維修", null]);
+  assert.equal(staffRepairTurn(props({ ...waiting, dispatch: with_({ sharing: unshared }) })).primary, "sharing");
+  // A vendor at work through an account of their own, with no link to show here: it stays the vendor's turn.
+  for (const over of [{ link: "", linkOpen: false }, { link: "", linkOpen: true }]) { const view = page({ ...next, dispatch: with_(over) }); assert.ok(!view.includes(DEAD)); assert.match(view, /等廠商到場維修/); }
   // Taken over by the company's own staff: the reader no longer says stopped, and the turn is theirs.
   const own = staffRepairTurn(props({ ...stopped, relay: relay("m", "in_progress", true) })); assert.deepEqual([own.say, own.primary], ["待你處理：更新進度", "progress"]);
 });
