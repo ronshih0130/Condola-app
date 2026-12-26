@@ -16,7 +16,7 @@ const NEW = "app.j32_full_bill_preview";
 const BATCH = "app.j32_full_bill_plans(uuid,uuid[],date,date)";
 const args = "$1,$2,$3,$4,$5";
 type PreviewRow = {
-  leaseId: string; state: string; reason: string | null; digest: string | null; totalMinor: string | null;
+  leaseId: string; state: string; reason: string | null; digest: string | null; totalMinor: string | null; dueDate?: string | null;
   parts: { kind: string; state: string; amountMinor: string | null; reasonCode: string | null;
     sourceId: string | null; calculation: Record<string, unknown> | null }[];
 };
