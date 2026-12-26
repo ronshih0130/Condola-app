@@ -26,6 +26,7 @@ import { MoneyRejectFeedback } from "./reject-feedback";
 import { confirmedPayment } from "../../../../server/mgt195-after-confirm";
 import { ConfirmedLine } from "./confirmed-line";
 import { paymentLineNotes } from "../../../../server/line/staff-note";
+import { moneyWays } from "../../../../server/money-ways";
 import { pageBrandV4 } from "../../../../server/brand-v4";
 import { moneyParamsV4, StaffMoneyV4 } from "../../../v4/staff-money";
 
@@ -165,12 +166,13 @@ async function MoneyMonthBody({ session, params: given, payConfirm }: { session:
   }
   const { markedInvoices: _markedInvoices, ...pageData } = data;
   void _markedInvoices;
+  const ways = await moneyWays(session, data.month, moneyHref(data.month, data.tab));
   const topups = open.state === "ready" && open.rows.length > 0 || open.state === "unavailable" ? <OpenTopupLine open={open} locale={session.locale} retryHref={moneyHref(data.month, data.tab, data.cursor)} linkClass={ops && v4 ? "b4-lk" : undefined} /> : undefined;
   const page = ops && v4
-    ? <StaffMoneyV4 {...(topups ? { topups } : {})} session={session} {...pageData} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} billLog={params.billLog} />
+    ? <StaffMoneyV4 {...(topups ? { topups } : {})} session={session} {...pageData} {...(ways.length ? { ways } : {})} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} billLog={params.billLog} />
     : ops
-    ? <MoneyPage {...(topups ? { topups } : {})} session={session} {...pageData} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
-    : <MoneyPage {...(topups ? { topups } : {})} session={session} {...pageData} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
+    ? <MoneyPage {...(topups ? { topups } : {})} session={session} {...pageData} {...(ways.length ? { ways } : {})} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
+    : <MoneyPage {...(topups ? { topups } : {})} session={session} {...pageData} {...(ways.length ? { ways } : {})} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
   // One top-level shape whether or not lease-end rows are present.
   // eslint-disable-next-line @next/next/no-css-tags
   return <>{leaseEnd ? <link rel="stylesheet" href="/brand/v3/lease-end.css" /> : null}{page}</>;

@@ -47,7 +47,7 @@ const Arrow = ({ d }: { d: string }) => <svg viewBox="0 0 24 24" width="18" heig
 const BACK = "m15 5-7 7 7 7", NEXT = "m9 5 7 7-7 7";
 
 /** Brand 4.0 money page (wave4 `r-*`): /m/rent and /m/payments, from the same reads as the 3.0 page. */
-export function StaffMoneyV4({ topups, session, month, tab, bills, reports, error, cursor, notice, highlight, changes, leaseEnd, panel, emptyMonth, confirmed, rejectedToast = false, rejectedRetryHref, rejectedHistory, billHistory, proxyAudit, close, billLog }: StaffMoneyPropsV4) {
+export function StaffMoneyV4({ topups, session, month, tab, bills, reports, error, cursor, notice, highlight, changes, leaseEnd, panel, emptyMonth, confirmed, rejectedToast = false, rejectedRetryHref, rejectedHistory, billHistory, proxyAudit, close, billLog, ways = [] }: StaffMoneyPropsV4) {
   const locale = session.locale, t = makeT(locale), c = moneyPageCopy(locale), summary = moneySummaryCopy(locale), c169 = mgt169Copy(locale), c226 = mgt226Copy(locale), end = leaseEndCopy(locale);
   const ready = bills.state === "ready" ? bills : null, reported = reports.state === "ready" ? reports : null, zone = ready?.timezone ?? reported?.timezone ?? null, today = ready?.today ?? reported?.today;
   const money = (minor: string, currency: string) => moneyLabel(minor, currency, locale), href = (at: string, view: MoneyTab, from?: string) => moneyHref(at, view, from, close);
@@ -160,6 +160,8 @@ export function StaffMoneyV4({ topups, session, month, tab, bills, reports, erro
         {lead ? <p className="b4-m num" data-testid="money-supporting">{lead}</p> : null}{late ? <p className="b4-st danger num" data-testid="money-late">{late}</p> : null}{topups}</header>
     </div>
     {close && can(session, "month.close") ? <Link className="b4-lk" href={`/m/close?month=${close}`} data-testid="money-to-close">{c.toClose}</Link> : null}
+    {confirms || ways.length ? <div className="b4-money-ways">{confirms ? <Link className="b4-lk" href="/m/payments/list">{t("i_nav_inbox")}</Link> : null}
+      {ways.map(way => <Link className="b4-lk" key={way.key} href={way.href} data-testid={`money-to-${way.key}`}>{way.label}</Link>)}</div> : null}
     <MoneyRejectReadResult locale={locale} rejectedToast={rejectedToast} retryHref={retryHref} />
     {bills.state === "forbidden" ? <p className="b4-say" role="status" data-testid="money-bills-forbidden">{t("i_forbidden")}</p> : failed ? <Failed /> : null}
     {ready && reports.state !== "ready" && reports.state !== "forbidden" ? <Failed what={c.yours} /> : null}
@@ -167,8 +169,7 @@ export function StaffMoneyV4({ topups, session, month, tab, bills, reports, erro
     {visible.length + loose.length ? <ResponsiveList className="b4-money-list" enabled={wide} wide={table}>
       <ul className={`b4-list${wide ? " v3-narrow-only" : ""}`}>{loose.map(line => <li key={line.report.id} data-testid={line.other ? "money-other" : "money-report-only"}><div>{looseTitle(line)}{looseStatus(line.report)}</div><div className="b4-due"><Confirm report={line.report} /></div></li>)}{visible.map(phoneRow)}</ul></ResponsiveList>
       : none ? <p data-testid="money-empty">{isMoneySummaryTab(tab) && summary ? summary.emptyMonth.replace("{month}", String(Number(month.slice(5)))) : emptyMonth && ready?.counts.all === 0 ? emptyMonth : t("i_empty")}</p> : null}
-    {cursor !== undefined || nextCursor || confirms ? <nav className="b4-money-end">{cursor === undefined ? null : <Link className="b4-lk" href={first}>{c.first}</Link>}{nextCursor ? <Link className="b4-lk" href={href(month, tab, nextCursor)}>{c.next}</Link> : null}
-      {confirms ? <Link className="b4-lk" href="/m/payments/list">{t("i_nav_inbox")}</Link> : null}</nav> : null}
+    {cursor !== undefined || nextCursor ? <nav className="b4-money-end">{cursor === undefined ? null : <Link className="b4-lk" href={first}>{c.first}</Link>}{nextCursor ? <Link className="b4-lk" href={href(month, tab, nextCursor)}>{c.next}</Link> : null}</nav> : null}
   </section></div>
     {log ? sheet(log.state !== "ready" ? <p role="alert" data-testid="money-rejected-history-failed">{c169.readFailed}</p> : <><p className="b4-m">{c169.historyLead}</p><ul className="b4-list b4-rlog" data-testid="money-rejected-history">{log.lines.map(line => <li key={line.id} data-report-id={line.id}><div>
       <b>{fill(c169.historyLine, { tenant: who(line.tenant), amount: money(line.amountMinor, line.currency) })}{line.screenshot ? c169.historyShot : ""}</b>
