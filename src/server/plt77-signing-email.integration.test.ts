@@ -17,8 +17,10 @@ import { sendSigning3 } from "./esign/send3";
 import { EsignFlowV3 } from "./esign/v3";
 import { ORG_ID } from "./ids";
 import { cancelJoin } from "./join-cancel";
+import { joinByCode } from "./join-by-code";
 import { joinCard } from "./join-card";
-import { issuePortalInvite } from "./portal-invite";
+import { askForCode } from "./join-code-test-helper";
+import { hashInviteToken, issuePortalInvite } from "./portal-invite";
 import { cloneTestDatabase } from "./test-database-clone";
 
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, cleanup: Awaited<ReturnType<typeof setup>>;
@@ -135,7 +137,7 @@ test("PLT-77-AC4: the invitation itself refuses when it is made for a signing", 
   assert.equal(await open([f.contact]), 0);
 });
 
-test("PLT-77-AC4, PLT-59-AC10: staff can still hand over a new link, and no mail takes it to the earlier address", async () => {
+test("PLT-77-AC4: staff can still hand over a new link, and no mail takes it to the earlier address", async () => {
   const f = await cancelled(), link = async () => {
     const issued = await issuePortalInvite(staff, { kind: "tenant", contactId: f.contact, pageId: f.lease, leaseId: f.lease }, origin);
     assert.equal(issued.activated, false);
@@ -171,4 +173,25 @@ test("PLT-77-AC4: staff read the sentence of the tenant's and of the owner's pag
   assert.equal(refusalSentence("join_email_tenant"), plt77.emailTaken.tenant);
   assert.equal(refusalSentence("join_email_owner"), plt77.emailTaken.owner);
   for (const key of ["i_join_email_taken_tenant", "i_join_email_taken_owner"]) assert.doesNotMatch(makeT("en")(key), /[一-鿿]|^i_/);
+});
+
+test("PLT-77-AC3: a link that was still open and the code mailed for it are dead after the cancel", async () => {
+  const f = await fixture();
+  assert.equal((await web(f)).ok, true);
+  // A second link for the same person, and its code already in the mailbox.
+  const token = randomUUID(), email = address(), link = randomUUID();
+  await query(`INSERT INTO invitations(id,org_id,kind,contact_id,lease_id,email,code_hash,expires_at,invited_by)
+    VALUES($1,$2,'tenant',$3,$4,$5,$6,now()+interval '1 day',$7)`, [link, ORG_ID, f.contact, f.lease, email, hashInviteToken(token), staff.userId]);
+  const asked = await askForCode(token, { email });
+  assert.ok(asked.hold && asked.code, JSON.stringify(asked.sent));
+  const state = () => one(`SELECT i.status::text AS link, c.voided_at IS NOT NULL AS void, c.consumed_at IS NOT NULL AS used
+    FROM invitations i JOIN app.plt59_email_codes c ON c.invitation_id=i.id WHERE i.id=$1`, [link]);
+  assert.deepEqual(await state(), { link: "pending", void: false, used: false });
+  const offer = (await joinCard(staff, f.contact))!.joined!.offer!;
+  await cancelJoin(staff, { contactId: f.contact, reason: "Fixture", idempotencyKey: randomUUID(), version: offer.version });
+  assert.deepEqual(await state(), { link: "revoked", void: true, used: false });
+  // The right code on the page that is still open, and the link opened again.
+  assert.deepEqual(await joinByCode({ ...asked.request, step: "join", code: asked.code }, { ...asked.context, held: asked.hold }), { closed: true });
+  assert.deepEqual((await askForCode(token, { email })).sent, { closed: true });
+  assert.equal((await one("SELECT user_id FROM contacts WHERE id=$1", [f.contact])).user_id, null);
 });
