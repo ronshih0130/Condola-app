@@ -1,13 +1,19 @@
 // Brand 4.0, an owner's 帳務設定 in a real browser: the solid button moves on, and a failed save is sent again as the same request.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import type { Plugin } from "esbuild";
 import { appReact, launchMountedBrowser } from "./mounted-browser";
 
 const stubs: Plugin = { name: "stubs", setup(build) {
   build.onResolve({ filter: /^next\/navigation$|components\/link$|owner-fee-actions$/ }, args => ({ path: args.path, namespace: "stub", pluginData: { resolveDir: process.cwd() } }));
   build.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ loader: "jsx", resolveDir: process.cwd(), contents: args.path === "next/navigation" ? 'export const useRouter = () => ({ refresh: () => window.moves.push("refresh"), push: to => window.moves.push(to) });'
-    : args.path.endsWith("owner-fee-actions") ? "export const actionSaveOwnerFee = input => { window.fees.push(input); return Promise.resolve(input.percent === \"0\" ? { ok: false, reason: \"percent\" } : { ok: true }); };"
+    : args.path.endsWith("owner-fee-actions") ? `import { parseOwnerFee } from "./src/server/owner-fee-rules";
+      export const actionSaveOwnerFee = async input => {
+        window.fees.push(input);
+        const parsed = parseOwnerFee(input, 2);
+        return parsed.ok ? { ok: true } : { ok: false, reason: parsed.problem, fields: parsed.fields };
+      };`
     : 'import React from "react"; export default function Link({ scroll, prefetch, ...props }) { return <a {...props} />; }' }));
 } };
 const source = `
@@ -42,4 +48,62 @@ test("the fee first, then who holds the deposit", { timeout: 120_000 }, async t 
   await save.click(); await holder.getByRole("alert").waitFor({ state: "detached" }); assert.equal(await save.innerText(), "儲存變更"); assert.equal(await save.isDisabled(), true); await solid([]);
   const sent = await page.evaluate("window.sent") as [string, { requestId: string; custodian: string }][]; assert.equal(sent.length, 2); assert.deepEqual(sent[0], sent[1], "the same request"); assert.equal(sent[0][0], "/api/custodian-settings"); assert.equal(sent[0][1].custodian, "company");
   await fee.getByLabel("比例（%）").fill("12"); await solid(["owner-fee"], "both stored: the one with a change");
+});
+
+test("MGT-197-AC2: both forms at 390px retain separate drafts and link each refusal", { timeout: 120_000 }, async t => {
+  const { build } = await import("esbuild");
+  const contents = `
+    import React from "react";
+    import { createRoot } from "react-dom/client";
+    import { OwnerBillingV4 } from "./src/components/v4/owner-billing";
+    import { OwnerFeeSection } from "./src/components/v3/m/owner-fee/section";
+    window.fees = []; window.moves = [];
+    const view = { name: "Synthetic", canEdit: true, currency: "TWD", setting: null, startsLater: null, months: null };
+    createRoot(document.getElementById("root")).render(document.documentElement.hasAttribute("data-brand-v4")
+      ? <OwnerBillingV4 locale="zh-TW" ownerId="o" fee={view} custody={null} />
+      : <OwnerFeeSection locale="zh-TW" ownerId="o" view={view} />);
+  `;
+  const bundle = await build({ stdin: { contents, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser",
+    jsx: "automatic", logLevel: "silent", plugins: [appReact, stubs], define: { "process.env.NODE_ENV": '"test"' } });
+  const browser = await launchMountedBrowser(); t.after(() => browser.close());
+  for (const v4 of [false, true]) {
+    const page = await browser.newPage({ viewport: { width: 390, height: 800 } });
+    const styles = ["src/app/globals.css", "public/brand/v2/theme.css", ...(v4 ? ["tokens", "components", "shell"].map(name => `public/brand/v4/${name}.css`) : [])];
+    const css = styles.map(file => readFileSync(file, "utf8")).join("\n");
+    await page.route("**/*", route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/brand/v3/custodian.css") return route.fulfill({ contentType: "text/css", body: readFileSync("public" + path, "utf8") });
+      if (path !== "/") return route.abort();
+      return route.fulfill({ contentType: "text/html", body: `<!doctype html><html lang="zh-TW" data-brand="v2" data-brand-v3 ${v4 ? "data-brand-v4" : ""}><head><style>${css}</style></head><body><div id="root"></div></body></html>` });
+    });
+    await page.goto("http://127.0.0.1/");
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    const fee = page.getByTestId("owner-fee"), pick = (kind: string) => fee.locator(`input[value="${kind}"]`).check();
+    const rate = fee.getByLabel("比例（%）"), amount = fee.getByLabel("每月金額"), save = fee.getByRole("button");
+    await pick("fixed"); await amount.fill("83.50");
+    await pick("percent"); await rate.fill("9");
+    await pick("both");
+    assert.deepEqual([await rate.inputValue(), await amount.inputValue()], ["", ""]);
+    assert.deepEqual(await fee.locator("input[required]").evaluateAll(nodes => nodes.map(node => node.getAttribute("name"))), ["percent", "amount"]);
+    await rate.fill("101"); await amount.fill("2.50"); await save.click();
+    await fee.locator('input[name="percent"]:focus').waitFor();
+    assert.deepEqual(await fee.getByRole("alert").allTextContents(), ["請填大於 0、最多 100 的比例，例如 10。", "請填大於 0 的整數金額，例如 500。"]);
+    for (const field of [rate, amount]) assert.ok(await field.evaluate(input => {
+      const error = (input.closest("label") ?? input).nextElementSibling;
+      return input.getAttribute("aria-invalid") === "true" && error?.getAttribute("role") === "alert" && input.getAttribute("aria-describedby") === error.id;
+    }));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.deepEqual([await rate.inputValue(), await amount.inputValue()], ["101", "2.50"]);
+    await rate.fill("7.5"); await save.click(); await fee.locator('input[name="amount"]:focus').waitFor();
+    assert.equal(await fee.getByRole("alert").count(), 1);
+    await amount.fill("1,500");
+    await pick("fixed"); assert.equal(await amount.inputValue(), "83.50"); await save.click();
+    await pick("percent"); assert.equal(await rate.inputValue(), "9"); await save.click();
+    await pick("none"); await save.click();
+    await pick("both"); assert.deepEqual([await rate.inputValue(), await amount.inputValue()], ["7.5", "1,500"]);
+    await save.click(); await fee.getByRole("status").waitFor();
+    assert.deepEqual(await page.evaluate("window.fees.slice(-4).map(f => [f.kind, f.percent, f.amount])"),
+      [["fixed", "", "83.50"], ["percent", "9", ""], ["none", "", ""], ["both", "7.5", "1,500"]]);
+    await page.close();
+  }
 });

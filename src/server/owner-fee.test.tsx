@@ -81,3 +81,27 @@ test("MGT-197-AC1: under 3.0 nothing gives an owner a rule by itself; one place 
     assert.match(source, /feeRuleInForceSql\(/); assert.doesNotMatch(source, /JOIN fee_rules/);
   }
 });
+
+test("MGT-197-AC2: both parts are required and validated independently", () => {
+  const parse = (percent: string, amount: string, unit = 2) => parseOwnerFee({ kind: "both", percent, amount }, unit);
+  assert.deepEqual(parse("7.5", "1,500"), { ok: true, value: { kind: "both", percentBp: 750, amountMinor: "150000" } });
+  assert.deepEqual(parse("100", "1", 0), { ok: true, value: { kind: "both", percentBp: 10000, amountMinor: "1" } });
+  for (const percent of ["", "0", "-1", "100.01", "7.501"])
+    assert.deepEqual(parse(percent, "1"), { ok: false, problem: "percent", fields: ["percent"] });
+  for (const amount of ["", "0", "-1", "0.01", "1,500.50", "1,50"])
+    assert.deepEqual(parse("0.01", amount), { ok: false, problem: "amount", fields: ["amount"] });
+  assert.deepEqual(parse("", "0"), { ok: false, problem: "percent", fields: ["percent", "amount"] });
+});
+
+test("MGT-197-AC1/AC2: both values and their refusals survive a fresh view", () => {
+  const input = { ownerId: "o", kind: "both", percent: "101", amount: "2.5", month: "" };
+  const form = renderToStaticMarkup(<OwnerFeeCard locale="en" ownerId="o" view={view} save={async () => ({ ok: true })}
+    last={{ input, reason: "percent", fields: ["percent", "amount"] }} />);
+  assert.deepEqual([...form.matchAll(/type="radio"[^>]*value="(\w+)"/g)].map(match => match[1]), ["percent", "fixed", "both", "none"]);
+  assert.match(form, /Percentage plus fixed amount/);
+  assert.match(form, /name="percent"[^>]*aria-invalid="true"[^>]*value="101"[^>]*><p[^>]*>Enter a rate/);
+  assert.match(form, /name="amount"[^>]*aria-invalid="true"[^>]*value="2.5"[^>]*><p[^>]*>Enter a whole amount above 0, such as 500\./);
+  const read = html({ canEdit: false, setting: { kind: "both", percent: "7.5", amount: "1,500", label: "Synthetic" } });
+  assert.match(read, /租金百分比 7\.5%，加固定金額 TWD 1,500/);
+  assert.doesNotMatch(read, /<input|<button/);
+});

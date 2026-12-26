@@ -6,6 +6,9 @@ import { createRequire } from "node:module";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { OwnerReportViewV4 } from "../components/v4/owner-report";
+import { StaffReportV4 } from "../components/v4/staff-report";
 import { Illustration } from "../components/v3/illustrations";
 import { StatementChangedChip } from "../components/statement-changed-chip";
 import ts from "typescript";
@@ -1578,4 +1581,67 @@ test("Design N5 / MGT-60: R1-STMT-ONE preview uses issued amount columns and pre
   assert.match(html, /<td class="num"><span class="amount-neg">−NT\$9,007,199,254,740,993<\/span>/);
   assert.doesNotMatch(html, /<dl>/);
   assert.match(await renderPreview(input, "zh-TW"), /<dl>/);
+});
+
+test("MGT-213-AC1/AC5: the preview, staff and owner reports and both PDFs show the same two terms and one deduction", async () => {
+  const { OwnerReportView } = ui();
+  const draw = (child: React.ReactNode) => renderToStaticMarkup(<AppRouterContext.Provider value={{ refresh() {} } as never}>{child}</AppRouterContext.Provider>);
+  const owner = "00000000-0000-4000-8000-000000000011";
+  const rule = { name: "Synthetic fee", kind: "hybrid", hybrid_mode: "fixed_plus_percent", percent_bp: 750, fixed_amount_minor: "150000", minimum_minor: null };
+  for (const locale of ["zh-TW", "en"] as const) for (const [rent, assessed, applied, value] of [
+    [1250000, 243800, 243800, "−NT$2,438"], [60000, 154500, 60000, "−NT$600"], [0, 150000, 0, "NT$0"],
+  ] as const) {
+    const t = i18n.makeT(locale), label = locale === "en" ? "7.5% of confirmed rent plus NT$1,500 a month" : "已確認租金的 7.5%，加每月固定 NT$1,500";
+    const note = assessed > applied ? ownerFee.ownerFeeCopy(locale).limited : null;
+    const calc = { ...calculated, currency: "TWD", calculationPolicy: "calc-s3-v1" as const, rule, fee: big(applied), expenses: [],
+      propertyAmounts: [{ ...calculated.propertyAmounts[1], rent: big(rent) }], feeOffset: { assessed: big(assessed), applied: big(applied), open: big(assessed - applied) } };
+    const terms = statementGroupsModule.calculatedTerms(calc), stored = statementGroupsModule.statementLines(calc);
+    const statement = { ...row, ...terms, currency: "TWD", opening: "0", rent: String(rent), directRent: "0", other: "0", fee: String(applied),
+      expenses: "0", payouts: "0", closing: String(rent - applied), prepayDraws: "0", deposit: "0" };
+    const session: Session = { ...actor, kind: "staff", role: "admin", locale };
+    const preview = renderToStaticMarkup(await compile<StatementPage>(source("src/app/m/statements/preview/page.tsx"), {
+      ...listMocks, "@/i18n/billing-preview": billingPreview, ...previewRows, "next/navigation": { redirect: () => assert.fail() },
+      "@/server/brand-v3": { brandV3EnabledForOrg: async () => true }, "@/server/session": { getSession: async () => session },
+      "@/server/perms": { can: () => true }, "@/components/dialogs": { PreviewGenerateForm: () => null },
+      "@/server/queries": { statementRoster: async () => [{ ...row, id: null, owner_id: owner, generated: false }] },
+      "@/server/statement-preview": { statementPreview: async () => ({ ...statement, ...calc, rent: big(rent), left: null, start: row.period_start,
+        end: row.period_end, expenseTotal: big(0), netInput: { prepayDraws: "0" }, payments: [] }) },
+    }).default({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
+    const data = await model({ statementDetail: async () => ({ statement, lines: stored }) }).loadOwnerReport({ ...actor, locale }, "2026-10");
+    const report = data.reports[0];
+    assert.ok(report && !("unavailable" in report));
+    const staff = draw(<StaffReportV4 id={row.id} session={session} row={report.row} lines={stored} properties="A" left={null} ledger={null} replies={null} />);
+    for (const html of [preview, staff, draw(<OwnerReportView data={data} locale={locale} />), draw(<OwnerReportViewV4 data={data} locale={locale} />)]) {
+      assert.equal(html.split(label).length, 2);
+      assert.ok(html.includes(value));
+      assert.equal(html.includes(ownerFee.ownerFeeCopy(locale).limited), !!note);
+      assert.doesNotMatch(html, /NT\$(?:1,545|945)\b/);
+    }
+    for (const audience of ["staff", "owner"] as const) {
+      const pdf = buildStatementPdf({ ...statement, orgId: "org", ownerName: "Owner", headings: true, audience, periodStart: row.period_start,
+        periodEnd: row.period_end, addresses: [], lines: stored.map(({ line_type, ...item }) => ({ lineType: line_type, ...item })) }, locale, "gregorian", t);
+      assert.deepEqual(pdf.blocks.flatMap(block => block.kind === "rows" && block.heading === t("i_fee") ? block.rows : []),
+        [{ label, value, ...(note ? { note } : {}) }]);
+      assert.doesNotMatch(JSON.stringify(pdf.blocks), /NT\$(?:1,545|945)\b/);
+    }
+  }
+});
+
+test("MGT-213-AC1: incomplete terms and other hybrid modes keep the stored name", () => {
+  const line = { line_type: "management_fee", description: "Synthetic name", amount: "10000" };
+  const terms = { feeKind: "hybrid", feePercentBp: "750", currency: "USD" };
+  for (const mode of [undefined, "percent_with_minimum", "greater_of", "fixed_plus_percent"]) {
+    const partial = { ...terms, feeHybridMode: mode, feeFixedMinor: mode && mode !== "fixed_plus_percent" ? "150000" : undefined };
+    assert.equal(statementGroupsModule.statementGroups([line], partial, "en")[0].rows[0].label, line.description);
+  }
+  const full = { ...terms, feeHybridMode: "fixed_plus_percent", feeFixedMinor: "150000" };
+  assert.equal(statementGroupsModule.statementGroups([line], full, "en")[0].rows[0].label, "7.5% of confirmed rent plus $1,500.00 a month");
+});
+
+test("MGT-243 / MGT-236-AC15: when part of a fee of two parts comes back, one row says both", () => {
+  const line = { line_type: "management_fee", description: "Synthetic name", amount: "76300" };
+  const terms = { feeKind: "hybrid", feeHybridMode: "fixed_plus_percent", feePercentBp: "500", feeFixedMinor: "50000", feeReturned: "30000", currency: "TWD" };
+  const row = (locale: "zh-TW" | "en") => statementGroupsModule.statementGroups([line], terms, locale)[0].rows[0];
+  assert.deepEqual([row("zh-TW").label, row("zh-TW").under], ["已確認租金的 5%，加每月固定 NT$500，減去退租結算更正後退回的 NT$300", undefined]);
+  assert.deepEqual([row("en").label, row("en").under], ["5% of confirmed rent plus NT$500 a month, less NT$300 returned after the move-out settlement was corrected", undefined]);
 });

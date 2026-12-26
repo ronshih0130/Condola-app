@@ -1,7 +1,7 @@
 import { chargeKey, expenseCategoryKey } from "@/components/ui";
 import { makeT, type Locale } from "@/i18n";
 import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
-import { feeReturnedName, feeReturnedText, settledName, type SettledLine } from "@/i18n/lanes/brand-v3-settled-report";
+import { feeReturnedAfter, feeReturnedName, feeReturnedText, settledName, type SettledLine } from "@/i18n/lanes/brand-v3-settled-report";
 import { correctionRow, withCorrectionRow, type CorrectionNote } from "./correction-notes";
 import { percentText } from "./owner-fee-rules";
 import type { StatementCalculation } from "./statement-calculation";
@@ -22,10 +22,23 @@ export type StatementRow = SettledLine & { line_type: string; description: strin
   /** MGT-198-AC8h: a correction of an earlier report. All of them become one row. */ correction?: CorrectionNote; due?: string;
   /** MGT-218-AC3: only the owner's part of a cost that is split. */ ownerPart?: boolean };
 /** How the report's own fee was set: as stored for an issued report, as calculated for a preview. */
-export type StatementTerms = { calculationPolicy?: string | null; feeKind?: string | null; feePercentBp?: string | null; currency?: string;
+export type StatementTerms = { calculationPolicy?: string | null; feeKind?: string | null; feePercentBp?: string | null;
+  feeHybridMode?: string | null; feeFixedMinor?: string | null; currency?: string;
   /** MGT-213-AC5: less than the full fee was deducted. Null when the report did not store it. */ feeLimited?: boolean | null;
   /** MGT-236-AC15: what came back of an earlier fee that had other terms. */ feeReturned?: string | null };
 type Calculated = Pick<StatementCalculation, "propertyAmounts" | "fee" | "rule" | "expenses" | "corrections" | "settled">;
+
+/** MGT-243: a percentage and a fixed amount added together. */
+export const hasFeeParts = (rule: Calculated["rule"]) => rule?.kind === "hybrid" && rule.hybrid_mode === "fixed_plus_percent";
+
+/** The fee's row with both parts, or null when the report doesn't have both. */
+export function combinedFeeLabel(terms: StatementTerms, locale: Locale) {
+  const both = terms.feeKind === "hybrid" && terms.feeHybridMode === "fixed_plus_percent"
+    && /^\d+$/.test(terms.feePercentBp ?? "") && /^\d+$/.test(terms.feeFixedMinor ?? "");
+  if (!both) return null;
+  return ownerFeeCopy(locale).bothRow.replace("{n}", percentText(Number(terms.feePercentBp)))
+    .replace("{amount}", () => statementSignedMoney(terms.feeFixedMinor!, terms.currency ?? "TWD", locale));
+}
 
 /** The rows a report is issued with. The preview takes them from here too, so staff check what the owner will see. */
 export function statementLines(calc: Calculated) {
@@ -67,6 +80,7 @@ export function statementLines(calc: Calculated) {
 export const calculatedTerms = (calc: Pick<StatementCalculation, "calculationPolicy" | "rule" | "feeOffset" | "currency" | "feeReturned">): StatementTerms => ({
   currency: calc.currency,
   calculationPolicy: calc.calculationPolicy, feeKind: calc.rule?.kind, feePercentBp: calc.rule?.percent_bp?.toString(),
+  ...(hasFeeParts(calc.rule) && { feeHybridMode: calc.rule?.hybrid_mode, feeFixedMinor: calc.rule?.fixed_amount_minor }),
   feeLimited: calc.feeOffset.applied < calc.feeOffset.assessed, feeReturned: calc.feeReturned,
 });
 
@@ -84,19 +98,21 @@ export function statementGroups(lines: readonly StatementRow[], terms: Statement
   // MGT-236-AC15. With a fixed fee of 0 there is no fee of this report's own: nothing but what comes back.
   const returned = BigInt(terms.feeReturned ?? "0"), back = returned ? statementSignedMoney(returned, terms.currency ?? "TWD", locale) : null;
   const onlyBack = (line: StatementRow) => back !== null && (!terms.feeKind || terms.feeKind === "fixed") && BigInt(line.amount) + returned === BigInt(0);
+  const both = combinedFeeLabel(terms, locale);
   const label = (line: StatementRow) => {
     const named = settledName(line, locale);
     if (named) return named;
     const { line_type, description } = line;
     const text = description?.trim() ?? "";
     if (line_type === "management_fee") {
+      if (both) return back ? feeReturnedAfter(both, back, locale) : both;
       if (terms.feeKind === "percent" && /^\d+$/.test(terms.feePercentBp ?? "")) {
         const percent = percentText(Number(terms.feePercentBp));
         return back ? feeReturnedText(back, percent, locale) : fee.ofRent.replace("{n}", percent);
       }
       if (onlyBack(line)) return feeReturnedName(locale);
       if (terms.feeKind === "fixed") return fee.fixed;
-      // A minimum or a mixed fee has no adopted words: it keeps the name of its rule.
+      // A minimum, the greater of two, or a report from before the two parts were named: it keeps the name of its rule.
       return text && text !== "fee" ? text : t("i_fee");
     }
     // A cost without a description was stored with its category.
@@ -112,11 +128,11 @@ export function statementGroups(lines: readonly StatementRow[], terms: Statement
   ] as const;
   // MGT-213-AC5: a fee of which nothing was deducted has no stored row. It still stands there, with the reason. MGT-236-AC15: so does one
   // that is 0 because as much comes back as is charged.
-  const all = (terms.feeLimited || back) && !lines.some(line => line.line_type === "management_fee")
+  const all = (both || terms.feeLimited || back) && !lines.some(line => line.line_type === "management_fee")
     ? [...lines, { line_type: "management_fee", description: null, amount: "0" }] : lines;
   const under = (line: StatementRow) => {
     if (line.under || line.line_type !== "management_fee") return line.under;
-    const less = back && terms.feeKind !== "percent" && !onlyBack(line) ? feeReturnedText(back, null, locale) : "";
+    const less = back && !both && terms.feeKind !== "percent" && !onlyBack(line) ? feeReturnedText(back, null, locale) : "";
     return [less, terms.feeLimited ? fee.limited : ""].filter(Boolean).join(locale === "en" ? ". " : "。") || undefined;
   };
   return groups.flatMap(([key, heading]) => {

@@ -67,6 +67,8 @@ export function StatementDocument({
     closing: string;
     feeKind?: string | null;
     feePercentBp?: string | null;
+    feeHybridMode?: string | null;
+    feeFixedMinor?: string | null;
     feeLimited?: boolean | null;
     feeReturned?: string | null;
     settledOpen?: Settled["settledOpen"];

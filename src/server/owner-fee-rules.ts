@@ -1,5 +1,5 @@
 // MGT-197: how an owner's management fee is charged. Pure rules, shared by the page and the server.
-export type OwnerFeeKind = "percent" | "fixed" | "none";
+export type OwnerFeeKind = "percent" | "fixed" | "both" | "none";
 export type OwnerFeeInput = { kind: unknown; percent?: unknown; amount?: unknown };
 export type OwnerFeeProblem = "choose" | "percent" | "amount";
 export type OwnerFeeValue = { kind: OwnerFeeKind; percentBp: number | null; amountMinor: string | null };
@@ -13,9 +13,19 @@ const decimal = (raw: unknown, places: number) => {
   return BigInt(whole + fraction.slice(0, places).padEnd(places, "0"));
 };
 
-/** A rate above 0 and up to 100 with at most two decimals, or an amount above 0 in the owner's currency. */
-export function parseOwnerFee(input: OwnerFeeInput, minorUnit: number): { ok: true; value: OwnerFeeValue } | { ok: false; problem: OwnerFeeProblem } {
+export type FeeField = "percent" | "amount";
+/** A rate above 0 and up to 100 with at most two decimals, or an amount above 0 in the owner's currency. Both together: the amount in whole
+ * units, and every wrong field is named. */
+export function parseOwnerFee(input: OwnerFeeInput, minorUnit: number): { ok: true; value: OwnerFeeValue } | { ok: false; problem: OwnerFeeProblem; fields?: FeeField[] } {
   if (input.kind === "none") return { ok: true, value: { kind: "none", percentBp: null, amountMinor: null } };
+  if (input.kind === "both") {
+    const fields: FeeField[] = [];
+    const bp = decimal(input.percent, 2), whole = decimal(input.amount, 0);
+    if (!bp || bp > BigInt(10000)) fields.push("percent");
+    if (!whole) fields.push("amount");
+    if (fields.length) return { ok: false, problem: fields[0], fields };
+    return { ok: true, value: { kind: "both", percentBp: Number(bp), amountMinor: whole!.toString() + "0".repeat(minorUnit) } };
+  }
   if (input.kind === "percent") {
     const bp = decimal(input.percent, 2);
     return bp === null || bp <= BigInt(0) || bp > BigInt(10000) ? { ok: false, problem: "percent" }

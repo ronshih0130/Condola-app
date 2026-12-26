@@ -11,8 +11,8 @@ export function OwnerFeeSection({ locale, ownerId, view, report, card: Card = Ow
   const router = useRouter(), [last, setLast] = useState<LastSave>();
   // The page comes back as a new view: the card starts again from it, with the last save and its month.
   return <Card key={JSON.stringify(view)} last={last} locale={locale} ownerId={ownerId} view={view} report={report} save={actionSaveOwnerFee}
-    onResult={(input, result) => {
-      setLast({ input, reason: result.ok ? null : result.reason });
+    onResult={(input, result, drafts) => {
+      setLast({ input, drafts, fields: "fields" in result ? result.fields : undefined, reason: result.ok ? null : result.reason });
       const next = afterSave(result, report);
       if (next === "report") router.push(`/m/statements/preview?owner=${encodeURIComponent(ownerId)}&month=${report}`); else if (next === "refresh") router.refresh();
     }} />;

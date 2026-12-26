@@ -18,8 +18,10 @@ export type Figures = Identity & {
   opening: string; rent: string; directRent: string | null; other: string; fee: string;
   expenses: string; payouts: string; closing: string; prepayDraws: string;
   deposit: string | null; calculationPolicy: string | null;
-  /** How the fee was set when this version was issued. Words only, never an amount. */
+  /** How the fee was set when this version was issued. The deduction is stored separately. */
   feeKind?: string | null; feePercentBp?: string | null;
+  feeHybridMode?: string | null;
+  feeFixedMinor?: string | null;
   /** MGT-213-AC5: less than the full fee was deducted from this version. Null when it did not store that. */
   feeLimited?: boolean | null;
   /** MGT-236-AC15: the part of the fee that comes back at other terms than this report's. Absent when there is none. */
