@@ -59,7 +59,7 @@ export function reportChargeRows(payments: readonly Payment[], homes: BillHomes 
       amount_minor: payment.is_deposit && line.charge_type !== "deposit" ? zero : amounts[n] }));
     const before = paidPerLineBig(charges, payment.is_deposit ? zero : prior), after = paidPerLineBig(charges, payment.is_deposit ? allocated : prior + allocated);
     return allocation.lines.flatMap((line, n) => {
-      const received = whole ? amounts[n] : after[n].paid - before[n].paid, text = named(line, home?.month, locale);
+      const received = whole ? amounts[n] : allocation.paidByLine?.[n] ?? after[n].paid - before[n].paid, text = named(line, home?.month, locale);
       return whole || received !== zero ? [{ at: { day: payment.paid_on, place: home?.place ?? "", month: home?.month ?? "", line: n, id: allocation.id }, row: {
         key: `${allocation.id}:${line.id}`, line, received, bill: whole || received === after[n].asked ? null : after[n].asked,
         name: home?.place ? `${home.place}${locale === "zh-TW" ? "・" : " · "}${text}` : text } }] : [];

@@ -7,10 +7,10 @@ import { SPLIT_COST_SQL, STATEMENT_EXPENSE_SQL, STATEMENT_EXPENSE_STATUS_SQL } f
 import { feeRuleInForceSql } from "./owner-fee-rules";
 import { monthBounds } from "./money";
 import { latePaymentOwnerSql, paymentTurnDaySql } from "./payment-report-month";
-import { attributePaymentBig, managementFeeBig, computeOwnerNet, type OwnerNetInput } from "./owner-net-ledger-rules";
+import { attributePaymentBig, paidPerLineBig, managementFeeBig, computeOwnerNet, type OwnerNetInput } from "./owner-net-ledger-rules";
 import { allocateReport, CALC_S3_POLICY, type AdvanceOffset, type Offset } from "./statement-offsets";
 import { countSettled, feeReturned, type SettledOpen, type SettledRow } from "./statement-settled";
-import { selectStatementAccountingFacts, type CorrectionFact, type PreviousStatementClosing } from "./statement-opening";
+import { selectStatementAccountingFacts, type BillReceipt, type CorrectionFact, type PreviousStatementClosing } from "./statement-opening";
 
 type Property = { property_id: string; ownership_id: string; effective_from: string; effective_to: string | null; currency: string; name: string; owner_version: string; property_version: string };
 type Payment = { id: string; property_id: string; property_name: string; version: string; status: string; paid_on: string; amount_minor: string; is_deposit: boolean };
@@ -18,6 +18,8 @@ type Allocation = {
   id: string; version: string; payment_id: string; paid_on: string; confirmed_at: string | null;
   amount_minor: string; invoice_id: string; invoice_version: string; invoice_status: string;
   prior_minor: string; history_hash: string | null; lines: Charge[];
+  /** Cash on each line when corrections leave gaps in the bill. */
+  paidByLine?: bigint[];
 };
 type Charge = { id: string; version: string; charge_type: string; amount_minor: string; description: string; service_period: string | null; quantity: string; unit_amount_minor: string };
 type Expense = { receipt_file_id: string | null; id: string; version: string; amount_minor: string; description: string | null; category: string; property_id: string; status: string; incurred_on: string; ticket_id: string | null; utility_run_id: string | null; correction_id?: string;
@@ -85,7 +87,8 @@ async function statementAllocations(client: Client, orgId: string, paymentIds: s
     SELECT r.allocation_id AS id, r.version, r.payment_id, r.paid_on::text,
            (r.confirmed_at AT TIME ZONE 'UTC')::text AS confirmed_at,
            r.amount_minor::text, r.invoice_id, r.invoice_version, r.invoice_status,
-           -- MGT-236-AC6: a payment confirmed after a settlement took part of the bill pays what comes after that part.
+           -- MGT-236-AC6: the cumulative amount still binds the preview. Where corrections
+           -- leave gaps, placeBillCash determines the lines from the individual shares.
            (r.prior_minor::bigint + app.deposit_settled_before($1::uuid, r.invoice_id, r.confirmed_at))::text AS prior_minor, h.history_hash,
            (SELECT coalesce(json_agg(line), '[]'::json) FROM (
               SELECT id, xmin::text AS version, charge_type::text, amount_minor::text,
@@ -104,6 +107,31 @@ async function statementAllocations(client: Client, orgId: string, paymentIds: s
   return byPayment;
 }
 
+// MGT-236-AC6. A smaller deduction keeps the first part of its original
+// share. Only cash stays used across confirmations. Reserve the share in
+// force for each payment afresh, then pay the remaining lines in bill order.
+function placeBillCash(charges: Charge[], history: BillReceipt[]) {
+  const zero = BigInt(0);
+  const lines = charges.map(l => ({ charge_type: l.charge_type, amount_minor: BigInt(l.amount_minor), description: l.description }));
+  const remaining = paidPerLineBig(lines, zero).map(l => l.asked);
+  const byAllocation = new Map<string, bigint[]>();
+  for (const receipt of history) {
+    const open = lines.map((l, i) => ({ ...l, amount_minor: remaining[i] }));
+    const amounts = { rent: zero, utility: zero, other: zero };
+    for (const part of receipt.share) amounts[part.kind] += BigInt(part.amount);
+    for (const kind of ["rent", "utility", "other"] as const) {
+      if (!amounts[kind]) continue;
+      const matching = open.filter(l => (l.charge_type === "rent" || l.charge_type === "utility" ? l.charge_type : "other") === kind);
+      const reserved = paidPerLineBig(matching, amounts[kind]);
+      matching.forEach((l, i) => { l.amount_minor -= reserved[i].paid; });
+    }
+    const paid = paidPerLineBig(open, BigInt(receipt.amount)).map(l => l.paid);
+    paid.forEach((amount, i) => { remaining[i] -= amount; });
+    byAllocation.set(receipt.id, paid);
+  }
+  return byAllocation;
+}
+
 function attributeAllocation(allocation: Allocation, allocated: bigint, isDeposit: boolean) {
   const lines = allocation.lines.map(line => ({
     charge_type: line.charge_type, amount_minor: BigInt(line.amount_minor), description: line.description,
@@ -112,6 +140,8 @@ function attributeAllocation(allocation: Allocation, allocated: bigint, isDeposi
     throw new Error("Unsupported positive deposit_refund in statement attribution");
   }
   if (isDeposit) return { rent: BigInt(0), utility: BigInt(0), deposit: allocated, other: BigInt(0) };
+  const paid = allocation.paidByLine;
+  if (paid) return attributePaymentBig(lines.map((line, i) => ({ ...line, amount_minor: paid[i] })), allocated);
   // Use the same credit netting and charge priority at both ends of [P, P+A).
   const prior = BigInt(allocation.prior_minor);
   const before = attributePaymentBig(lines, prior);
@@ -145,8 +175,9 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
   const heldIds = properties.filter((p) => !p.effective_to || p.effective_to > bounds.start).map((p) => p.property_id);
   const selected = await many<Payment>(client, `SELECT p.id::text,l.property_id::text,pr.name AS property_name,p.xmin::text AS version,p.status::text,p.paid_on::text,p.amount_minor::text,p.is_deposit FROM payments p JOIN leases l ON l.org_id=$1 AND l.id=p.lease_id JOIN properties pr ON pr.org_id=$1 AND pr.id=l.property_id WHERE p.org_id=$1 AND p.status='confirmed' AND p.currency=$2 AND ((p.report_month IS NULL AND p.paid_on BETWEEN $3 AND $4 AND l.property_id=ANY($7::uuid[])) OR (p.report_month=$3 AND $6::uuid IN (SELECT app.property_owners_on(p.org_id,p.property_id,p.paid_on)))) AND l.property_id=ANY($5::uuid[]) ORDER BY p.id`, [orgId,currency,bounds.start,bounds.end,propertyIds,ownerContactId,heldIds]);
   const paymentIds = selected.map(p => p.id);
-  const { previous, collectors, corrected, corrections, settled } = await selectStatementAccountingFacts(client,orgId,ownerContactId,currency,bounds.start,paymentIds);
+  const { previous, collectors, corrected, corrections, settled, bills } = await selectStatementAccountingFacts(client,orgId,ownerContactId,currency,bounds.start,paymentIds);
   const byPayment = await statementAllocations(client,orgId,paymentIds,currency,bounds.start);
+  const placed = new Map<string, Map<string, bigint[]>>();
   const zero = BigInt(0);
   const buckets = new Map(properties.map((p) => [p.property_id,{ propertyId:p.property_id,name:p.name,rent:zero,directRent:zero,utility:zero,other:zero }]));
   const payments: StatementCalculation["payments"] = [];
@@ -154,6 +185,13 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
     const allocations: StatementCalculation["payments"][number]["allocations"] = [];
     for (const allocation of byPayment.get(payment.id) ?? []) {
       const allocated = BigInt(allocation.amount_minor);
+      const bill = allocation.invoice_id;
+      if (!payment.is_deposit && bills[bill]) {
+        if (!placed.has(bill)) placed.set(bill, placeBillCash(allocation.lines, bills[bill]));
+        const paid = placed.get(bill)!.get(allocation.id);
+        if (!paid) throw new FlowError("errors.statementPreviewChanged");
+        allocation.paidByLine = paid;
+      }
       const attributed = attributeAllocation(allocation, allocated, payment.is_deposit);
       const bucket = buckets.get(payment.property_id)!;
       // CALC-1b / MGT-60-AC2/AC3: the owner already holds the whole receipt.

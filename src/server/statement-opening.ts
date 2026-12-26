@@ -1,7 +1,7 @@
 import type { Client } from "pg";
 import { one } from "./db";
 import { FlowError } from "./errors";
-import { paymentMonthDaySql } from "./payment-report-month";
+import { paymentMonthDaySql, paymentTurnDaySql } from "./payment-report-month";
 import type { SettledFacts } from "./statement-settled";
 
 /** MGT-198-AC8: what the expense should have been, for a report that was not issued before the correction. */
@@ -36,6 +36,8 @@ const RLS_BYPASS = `(SELECT bool_and(r.rolname=current_user OR me.rolsuper OR me
    WHERE c.oid IN ('public.owner_statements'::regclass,'app.b014_statement_versions'::regclass,
      'app.owner_statement_details'::regclass,
      'public.payments'::regclass,'public.leases'::regclass,'public.property_owners'::regclass,
+     'public.invoices'::regclass,'public.payment_allocations'::regclass,'app.deposit_settlement_records'::regclass,
+     'app.deposit_settlement_versions'::regclass,'app.deposit_settlement_lines'::regclass,
      'app.m176_payment_attributions'::regclass,'app.b010_payment_confirmations'::regclass,
      'app.b010_lease_collectors'::regclass,'app.expense_corrections'::regclass,'app.expense_correction_differences'::regclass,
      'app.expense_correction_offsets'::regclass,'app.expense_correction_settlements'::regclass))`;
@@ -109,6 +111,31 @@ export async function selectStatementOpening(client: Client, orgId: string, owne
 
 type Collector = "owner_direct" | "company";
 
+// MGT-236-AC4/AC6. The sent line's share is what deposit_report_entries
+// draws from (including when only part of the settlement is funded). Keep
+// the version at each confirmation, even after a line is removed altogether.
+export type BillReceipt = { id: string; amount: string; share: { kind: "rent" | "utility" | "other"; amount: string }[] };
+const BILL_RECEIPTS = `
+  LEFT JOIN LATERAL (
+    SELECT jsonb_object_agg(b.invoice_id, b.history) AS bills FROM (
+      SELECT i.id AS invoice_id, jsonb_agg(jsonb_build_object(
+        'id', a.id, 'amount', a.amount_minor::text, 'share', coalesce(app.b011_bill_share(x), '[]'::jsonb)
+      ) ORDER BY ${paymentTurnDaySql("p")}, p.paid_on, p.confirmed_at ASC NULLS LAST, p.id, a.id) AS history
+      FROM public.invoices i
+      JOIN app.deposit_settlement_records h ON h.org_id=i.org_id AND h.lease_id=i.lease_id AND h.sent_version>0
+      JOIN public.payment_allocations a ON a.org_id=i.org_id AND a.invoice_id=i.id
+      JOIN public.payments p ON p.org_id=a.org_id AND p.id=a.payment_id AND p.lease_id=i.lease_id
+        AND p.currency=i.currency AND p.status='confirmed' AND NOT p.is_deposit
+      LEFT JOIN app.deposit_settlement_lines x ON x.org_id=i.org_id AND x.source_invoice_id=i.id
+        AND x.settlement_id=h.id AND x.removed_at IS NULL AND x.version_no=(
+          SELECT v.version_no FROM app.deposit_settlement_versions v
+          WHERE v.org_id=i.org_id AND v.settlement_id=h.id AND v.sent_at<p.confirmed_at ORDER BY v.version_no DESC LIMIT 1)
+      WHERE guard.admitted AND guard.bypass AND i.org_id=$1 AND i.currency=$3 AND i.id IN (
+        SELECT s.invoice_id FROM public.payment_allocations s WHERE s.org_id=$1 AND s.payment_id=ANY($6::uuid[]))
+      GROUP BY i.id HAVING bool_or(x.id IS NOT NULL)
+    ) b
+  ) placed ON true`;
+
 /** CALC-1: read the collector of only the selected confirmed receipts, in the
  * same constrained accounting read as the opening. The B014 collector RPC is
  * gated by its UI flag and excludes manager previews, so cannot be the basis.
@@ -135,9 +162,9 @@ export async function selectStatementAccountingFacts(client: Client, orgId: stri
   let usable = false;
   try {
     const row = await one<{ admitted: boolean; bypass: boolean; previous: PreviousStatementClosing | null; collectors: Record<string, Collector>;
-      corrected?: Record<string, CorrectedExpense>; corrections?: CorrectionFact[]; settled?: SettledFacts | null }>(client,
+      corrected?: Record<string, CorrectedExpense>; corrections?: CorrectionFact[]; settled?: SettledFacts | null; bills?: Record<string, BillReceipt[]> }>(client,
       `SELECT guard.admitted, guard.bypass, to_jsonb(prior) AS previous,
-                coalesce(receipts.collectors,'{}'::jsonb) AS collectors,
+                coalesce(receipts.collectors,'{}'::jsonb) AS collectors, placed.bills,
                 coalesce(fixed.expenses,'{}'::jsonb) AS corrected, coalesce(earlier.lines,'[]'::jsonb) AS corrections,
                 CASE WHEN guard.admitted THEN app.deposit_report_facts($1::uuid,$2::uuid,$3::text,$4::date) END AS settled
          FROM (SELECT CASE WHEN $5::boolean THEN ${STAFF_SCOPE} ELSE true END AS admitted,
@@ -181,7 +208,7 @@ export async function selectStatementAccountingFacts(client: Client, orgId: stri
               AND EXISTS (SELECT 1 FROM public.property_owners po
                 WHERE po.org_id=p.org_id AND po.owner_contact_id=$2 AND po.property_id=l.property_id
                   AND (po.effective_to IS NULL OR po.effective_to >= $4::date OR p.report_month IS NOT NULL))
-         ) receipts ON true${CORRECTIONS}`,
+         ) receipts ON true${BILL_RECEIPTS}${CORRECTIONS}`,
       [orgId,ownerContactId,currency,periodStart,authority.authenticated,paymentIds]);
     usable = true;
     // A changed admission is a refusal, never a spurious first-period zero.
@@ -197,7 +224,7 @@ export async function selectStatementAccountingFacts(client: Client, orgId: stri
     if (paymentIds.some(id => row.collectors[id] !== "company" && row.collectors[id] !== "owner_direct")) {
       throw new FlowError("errors.statementPreviewChanged");
     }
-    return { previous: row.previous, collectors: row.collectors, corrected: row.corrected ?? {}, corrections: row.corrections ?? [], settled: row.settled ?? null };
+    return { previous: row.previous, collectors: row.collectors, corrected: row.corrected ?? {}, corrections: row.corrections ?? [], settled: row.settled ?? null, bills: row.bills ?? {} };
   } finally {
     // An SQL error aborts the transaction; its enclosing rollback restores
     // SET LOCAL ROLE. Never fall back to base on a failed history read.

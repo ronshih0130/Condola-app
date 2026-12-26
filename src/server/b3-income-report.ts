@@ -83,11 +83,16 @@ export const INCOME_REPORT_UNALLOCATED_SQL = `unallocated_payments AS (
  * Compute over ALL confirmed allocations before filtering dates; joining invoice lines
  * first would multiply each allocation in the running sum. Line order is unchanged.
  * Inputs are org/lease/currency scoped below; each invoice's lines appear only once. */
-export const INCOME_REPORT_WATERFALL_SQL = `allocation_ranges AS (
-  SELECT a.*, coalesce(sum(allocated_amount) OVER (
+function waterfallSql(settled: string) {
+  return `allocation_ranges AS (
+  SELECT a.*, ${settled} AS settled, coalesce(sum(allocated_amount) OVER (
     PARTITION BY invoice_id, currency ORDER BY turn, paid_on, confirmed_at ASC NULLS LAST, source_id, allocation_id
-    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS allocation_start
+    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS cash_start
   FROM allocation_inputs a
+), payments_in_order AS (
+  SELECT a.*, cash_start + settled AS allocation_start,
+    min(settled) OVER w <> max(settled) OVER w AS changed
+  FROM allocation_ranges a WINDOW w AS (PARTITION BY invoice_id, currency)
 ), line_ranges AS (
   SELECT il.*, coalesce(sum(greatest(line_amount, 0)) OVER (
     PARTITION BY invoice_id ORDER BY CASE charge_type
@@ -98,11 +103,35 @@ export const INCOME_REPORT_WATERFALL_SQL = `allocation_ranges AS (
   FROM line_inputs il
   WHERE il.charge_type <> 'deposit_refund'
 ), portions AS (
+  -- MGT-236-AC6. A correction can reopen rent behind a payment already
+  -- on electricity. For those bills only, track cash through each line end.
+  -- Each payment fills the space still free there, never moving earlier cash.
+  WITH RECURSIVE steps AS (
+    SELECT invoice_id, currency, allocation_id, cash_start, allocated_amount, il.line_id, il.line_start,
+      il.line_start + greatest(il.line_amount, 0) - a.settled AS available
+    FROM payments_in_order a JOIN line_ranges il USING (invoice_id) WHERE a.changed
+  ), paid AS (
+    SELECT s.*, least(allocated_amount, greatest(0, available)) AS through_end, cash_start AS prior
+    FROM steps s WHERE cash_start = 0
+    UNION ALL
+    SELECT s.*, p.through_end + least(s.allocated_amount, greatest(0, s.available - p.through_end)), p.through_end
+    FROM paid p JOIN steps s ON s.invoice_id = p.invoice_id AND s.currency = p.currency
+      AND s.line_id = p.line_id AND s.cash_start = p.cash_start + p.allocated_amount
+  ), split AS (
+    -- The difference between adjacent line ends belongs to this line alone.
+    SELECT allocation_id, line_id, through_end - prior - lag(through_end - prior, 1, 0)
+      OVER (PARTITION BY allocation_id ORDER BY line_start, available, line_id) AS amount
+    FROM paid
+  )
   SELECT a.*, il.line_id, il.charge_type, il.item,
-    greatest(0, least(a.allocation_start + a.allocated_amount, il.line_start + greatest(il.line_amount, 0))
-      - greatest(a.allocation_start, il.line_start)) AS amount
-  FROM allocation_ranges a JOIN line_ranges il ON il.invoice_id = a.invoice_id
+    CASE WHEN a.changed THEN p.amount
+      ELSE greatest(0, least(a.allocation_start + a.allocated_amount, il.line_start + greatest(il.line_amount, 0))
+        - greatest(a.allocation_start, il.line_start)) END AS amount
+  FROM payments_in_order a JOIN line_ranges il ON il.invoice_id = a.invoice_id
+  LEFT JOIN split p ON p.allocation_id = a.allocation_id AND p.line_id = il.line_id
 )`;
+}
+export const INCOME_REPORT_WATERFALL_SQL = waterfallSql("0");
 
 /** Existing report property/owner overlap with a cumulative invoice waterfall. One income
  * row is one allocation x invoice-line portion; expenses are one row each. No repair-state filter.
@@ -142,7 +171,7 @@ export const INCOME_REPORT_POPULATION_SQL = `WITH props AS MATERIALIZED (
   SELECT il.invoice_id, il.id AS line_id, il.charge_type, il.line_no, il.description AS item, il.amount_minor AS line_amount
   FROM invoice_lines il JOIN (SELECT DISTINCT invoice_id FROM allocation_inputs) i ON i.invoice_id = il.invoice_id
   WHERE il.org_id = $1
-), ${INCOME_REPORT_WATERFALL_SQL}, ${INCOME_REPORT_RECOGNITION_SQL}, ${INCOME_REPORT_UNALLOCATED_SQL}, corrections AS MATERIALIZED (
+), ${waterfallSql("app.deposit_settled_before($1::uuid, a.invoice_id, a.confirmed_at)")}, ${INCOME_REPORT_RECOGNITION_SQL}, ${INCOME_REPORT_UNALLOCATED_SQL}, corrections AS MATERIALIZED (
   SELECT * FROM app.expense_corrections_booked($1, $2::date, $3::date)
 ), report_lines AS (
   SELECT allocation_id::text || ':' || line_id::text AS key,
