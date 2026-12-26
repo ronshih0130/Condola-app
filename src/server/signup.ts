@@ -671,8 +671,9 @@ async function changeSignupEmailV3Core(input: ChangeSignupInput, holds: MailHold
           // On an unknown outcome invalidate local links; no automatic mail retry.
           if(!response.ok) {await changeUnknown(existing.id);return {ok:false as const,error:"required" as const};}
         } catch {
-          await client.query("UPDATE signup_verifications SET used_at=now() WHERE user_id=$1 AND used_at IS NULL",[existing.id]);
+          // On its own connection, so before this transaction holds a row that a confirmation may be waiting for.
           await changeUnknown(existing.id);
+          await client.query("UPDATE signup_verifications SET used_at=now() WHERE user_id=$1 AND used_at IS NULL",[existing.id]);
           return {ok:true as const,email:current,devToken:null,mail:"failed" as const};
         }
       }
