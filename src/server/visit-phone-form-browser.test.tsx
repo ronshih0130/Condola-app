@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { launchMountedBrowser } from "@/server/mounted-browser";
+import { appReact, launchMountedBrowser } from "@/server/mounted-browser";
 
 // MGT-205-AC13 mounted: the real form in a local headless browser. Only the server's answer is stubbed.
 const source = `
@@ -23,7 +23,7 @@ test("MGT-205-AC13 mounted: the form asks, saves once, and stays open with what 
   const { build } = await import("esbuild");
   const { chromium, expect } = await import("@playwright/test");
   if (!existsSync(chromium.executablePath()) && !existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")) { t.skip("No local Chromium or Chrome"); return; }
-  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic",
+  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic",
     define: { "process.env.NODE_ENV": '"test"' }, alias: { "@": `${process.cwd()}/src` } });
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());
@@ -83,7 +83,7 @@ test("Design 2026-12-24 mounted: the form for a tenant who has answered also sta
   const { build } = await import("esbuild");
   const { chromium, expect } = await import("@playwright/test");
   if (!existsSync(chromium.executablePath()) && !existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")) { t.skip("No local Chromium or Chrome"); return; }
-  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic",
+  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic",
     define: { "process.env.NODE_ENV": '"test"' }, alias: { "@": `${process.cwd()}/src` } });
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());

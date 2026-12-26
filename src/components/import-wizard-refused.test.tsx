@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test, { type TestContext } from "node:test";
 import { csvDocument } from "@/lib/spreadsheet";
-import { launchMountedBrowser } from "@/server/mounted-browser";
+import { appReact, launchMountedBrowser } from "@/server/mounted-browser";
 import { templateHeaders } from "@/server/owner-import";
 
 // The plain import page in a local headless browser, without error details (their setting is off). Only /api/import is answered here.
@@ -25,7 +25,7 @@ async function mounted(t: TestContext) {
   const bundle = await build({
     stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' }, alias: { "@": `${process.cwd()}/src` },
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /^next\/link$|components\/link$/ }, () => ({ path: "link", namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "import React from 'react'; export default ({ href, children, ...rest }) => React.createElement('a', { href, ...rest }, children);", loader: "js", resolveDir: process.cwd() }));
     } }],

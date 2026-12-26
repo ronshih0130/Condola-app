@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { launchMountedBrowser } from "./mounted-browser";
+import { appReact, launchMountedBrowser } from "./mounted-browser";
 
 // The real manager shell with its search and its quick actions. Only Next's router and the page itself are stand-ins.
 const source = `
@@ -17,7 +17,7 @@ test("Brand 4.0 on a phone: 「＋」 also works while search is open, and never
   const { build } = await import("esbuild");
   const stub = { filter: /.*/, namespace: "stub" };
   const code = (await build({ stdin: { contents: source, loader: "tsx", resolveDir: process.cwd() }, bundle: true, write: false, platform: "browser", jsx: "automatic", logLevel: "silent",
-    define: { "process.env.NODE_ENV": '"test"' }, plugins: [{ name: "stubs", setup(b) {
+    define: { "process.env.NODE_ENV": '"test"' }, plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /^next\/(link|navigation)$/ }, args => ({ path: args.path, namespace: "stub" }));
       b.onResolve({ filter: /^\.\.\/\.\.\/chrome$/ }, () => ({ path: "chrome", namespace: "stub" }));
       b.onLoad(stub, args => ({ loader: "jsx", resolveDir: process.cwd(), contents: args.path === "chrome" ? "export const LocaleLinks=()=>null, SignOutButton=()=>null, ResetButton=()=>null;"

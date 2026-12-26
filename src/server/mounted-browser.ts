@@ -1,5 +1,19 @@
 import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import type { Plugin } from "esbuild";
+
+// Use the React that Next ships with the app. npm's React 19.1 can lose a second submit on a slow page
+// with "Cannot read properties of null (reading 'queue')".
+export const appReact: Plugin = {
+  name: "app-react",
+  setup(build) {
+    const require = createRequire(import.meta.url);
+    build.onResolve({ filter: /^(react(\/jsx(-dev)?-runtime)?|react-dom(\/(client|server\.browser))?)$/ }, ({ path }) => ({
+      path: require.resolve(`next/dist/compiled/${path}`),
+    }));
+  },
+};
 
 /**
  * LPQ-77: the one browser launcher for the mounted (Playwright) unit tests.

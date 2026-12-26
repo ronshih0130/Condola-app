@@ -108,7 +108,7 @@ function shell(content: string, css: string) {
 // Mount the production client selector with server-rendered slots. No test-only width
 // selection: the actual ResizeObserver component must switch, including resize back.
 async function clientHarness() {
-  const result=await build({bundle:true,write:false,platform:"browser",format:"iife",define:{"process.env.NODE_ENV":'"production"'},stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`
+  const result=await build({bundle:true,write:false,platform:"browser",plugins:[appReact],format:"iife",define:{"process.env.NODE_ENV":'"production"'},stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`
     import React from "react";
     import { createRoot } from "react-dom/client";
     import { ResponsiveList } from "./src/components/v3/m/responsive-list";
@@ -227,7 +227,7 @@ test("MGT-166-AC7 PR-092 a: history action keeps the bill anchor", () => {
 });
 
 test("MGT-166-AC1/AC7 PR-092 a: real Chrome drawer focus on both lists at 1400 and 800", async () => {
-  const bundled = await build({bundle:true,write:false,platform:"browser",format:"iife",define:{"process.env.NODE_ENV":'"production"'},stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`
+  const bundled = await build({bundle:true,write:false,platform:"browser",plugins:[appReact],format:"iife",define:{"process.env.NODE_ENV":'"production"'},stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`
     import React, {useState} from 'react';
     import {createRoot} from 'react-dom/client';
     import {ResponsiveList} from './src/components/v3/m/responsive-list';
@@ -327,6 +327,7 @@ test("MGT-166-AC1 PR-092 a: real Chrome 8-digit totals scroll, short totals do n
 });
 
 import { drawerFocusKey, restoreListFocus } from "../components/v3/m/list-focus";
+import { appReact } from "./mounted-browser";
 test("MGT-166-AC7 PR-092 a: URL identity and disconnected opener fallback preserve row action", () => {
   assert.equal(drawerFocusKey('?confirm=report%3A1'), 'report:1:confirm');
   assert.equal(drawerFocusKey('?panel=dispatch&ticket=ticket-2'), 'ticket-2:dispatch');
@@ -371,7 +372,7 @@ test("MGT-166-AC7 unpark: saved opener requires a matching URL key and is consum
 });
 
 test("MGT-166-AC7 unpark: real Chrome stale capture, row-link and mouse openers", async () => {
-  const bundled = await build({bundle:true,write:false,platform:"browser",format:"iife",define:{"process.env.NODE_ENV":'"production"'},stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`
+  const bundled = await build({bundle:true,write:false,platform:"browser",plugins:[appReact],format:"iife",define:{"process.env.NODE_ENV":'"production"'},stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`
     import React,{useState} from 'react'; import {createRoot} from 'react-dom/client';
     import {ResponsiveList} from './src/components/v3/m/responsive-list';
     import {OpsDrawer} from './src/components/v3/m/ops-drawer';

@@ -13,7 +13,7 @@ import { acceptableFile, recoverUpload, sendHandoverFile, type IntentStatus, typ
 import { tenantHandoverScreen } from "../components/v3/tenant/handover-screen";
 import type { TenantHandoverDetail, TenantHandoverRead } from "./handover";
 import type { Session } from "./types";
-import { launchMountedBrowser } from "./mounted-browser";
+import { appReact, launchMountedBrowser } from "./mounted-browser";
 
 // B-114 (TEN-58: RT-HO-CARD, RT-HO, RT-HO-DIS, R10-HO-PHASES, R10-HO-CAP). Stories: hub 07-brand/brand-3.0-1113/stories.md
 // TEN-58-AC1…AC10; frames brand-3.0.html round 8 二、租客 and round 10 (Q23, Q29). Render, routing, page flow and the
@@ -280,7 +280,7 @@ test("HandoverControls mounted: required 說明, 2000 limit, failed sends keep t
         <HandoverControls leaseId="L" phase="move_out" shownVersionId="V" photoCount={photoCount} copy={brandV3TenantHandoverCopy("zh-TW")} transport={fake} />);
     `, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' },
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "next-navigation", namespace: "stub" }));
       b.onResolve({ filter: /b114-tenant-handover-actions$/ }, () => ({ path: "actions", namespace: "stub" }));
       b.onLoad({ filter: /^next-navigation$/, namespace: "stub" }, () => ({ contents: "export const useRouter = () => ({ refresh: () => { window.refreshed++; } });", loader: "js" }));
@@ -401,7 +401,7 @@ async function codeR1Harness() {
       window.unmount = () => root.unmount();
     `, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' },
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "next-navigation", namespace: "stub" }));
       b.onResolve({ filter: /b114-tenant-handover-actions$/ }, () => ({ path: "actions", namespace: "stub" }));
       b.onLoad({ filter: /^next-navigation$/, namespace: "stub" }, () => ({ contents: "export const useRouter = () => ({ refresh: () => { window.refreshed++; } });", loader: "js" }));

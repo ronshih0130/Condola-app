@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import test from "node:test";
-import { launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 
 // A browser closes a <dialog> without asking when Esc or Android's Back comes a second time. While something is being
 // sent, or has to be sent again, the panel must be there: its answer and its 再試一次 stand nowhere else.
@@ -18,7 +18,7 @@ test("a panel that may not close comes back after a second Esc; one that may clo
   const js = (await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic",
     define: { "process.env.NODE_ENV": '"production"' }, alias: { "@": `${process.cwd()}/src` },
     // Next's own link needs the app around it.
-    plugins: [{ name: "link", setup(b) { b.onResolve({ filter: /components\/link$|^next\/link$|^\.\.\/(\.\.\/)?link$/ }, () => ({ path: "link", namespace: "stub" }));
+    plugins: [appReact, { name: "link", setup(b) { b.onResolve({ filter: /components\/link$|^next\/link$|^\.\.\/(\.\.\/)?link$/ }, () => ({ path: "link", namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ loader: "jsx", resolveDir: process.cwd(), contents: "import React from 'react'; export const useLinkStatus = () => ({ pending: false }); export default ({ prefetch, ...rest }) => <a {...rest} />;" })); } }] })).outputFiles[0].text;
   const browser = await launchMountedBrowser(); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } }), sent: string[] = [], broken: string[] = [];
@@ -55,7 +55,7 @@ const correcting = `
 test("產生新版本: the panel stays while the version is being saved, and stays closed once it is saved, however long the page takes to be read again", { timeout: 180_000 }, async t => {
   if (!await mountedBrowserAvailable()) return t.skip("No local Chromium or Chrome");
   const js = (await build({ stdin: { contents: correcting, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"production"' }, alias: { "@": `${process.cwd()}/src` },
-    plugins: [{ name: "server", setup(b) { b.onResolve({ filter: /owner-net-ledger-actions$|^next\/navigation$/ }, args => ({ path: args.path, namespace: "stub" }));
+    plugins: [appReact, { name: "server", setup(b) { b.onResolve({ filter: /owner-net-ledger-actions$|^next\/navigation$/ }, args => ({ path: args.path, namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ loader: "js", contents: args.path === "next/navigation" ? "const router = { refresh() { window.refreshed(); } }; export const useRouter = () => router;"
         : 'export const recordStatementVersionAction = () => new Promise(done => { window.saved = () => done({ state: "recorded" }); }); export const recordReportDeliveryAction = async () => ({ state: "recorded" });' })); } }] })).outputFiles[0].text;
   const browser = await launchMountedBrowser(); t.after(() => browser.close());

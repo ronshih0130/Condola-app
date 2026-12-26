@@ -7,7 +7,7 @@ import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared
 import { ConversationV4, MessagesEmptyV4, MessagesV4, TenantMessagesV4 } from "@/components/v4/messages";
 import { conversationCopy } from "@/i18n/lanes/brand-v3-messages";
 import type { ConversationMessage } from "@/server/conversations";
-import { launchMountedBrowser, mountedBrowserAvailable } from "@/server/mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "@/server/mounted-browser";
 
 (globalThis as { React?: typeof React }).React = React;
 const router = { push() {}, replace() {}, refresh() {}, back() {}, forward() {}, prefetch() {} } as never, action = async () => undefined;
@@ -68,7 +68,7 @@ test("Brand 4.0 訊息：空白不送出，錯誤寫在欄位下面；長對話�
   const { build } = await import("esbuild"), { expect } = await import("playwright/test");
   const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import {MessageBoxV4} from '@/components/v4/message-box';
     window.sent=[]; createRoot(document.getElementById('root')).render(<><div style={{height:3000}}/><MessageBoxV4 action={form=>{window.sent.push(form.get('body')+form.get('threadId'))}} fields={{threadId:'t'}} count={9} label="訊息" send="回覆" sending="處理中…" required="請填寫" error={null}/></>);` },
-    bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"production"' }, tsconfig: "tsconfig.json" });
+    bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic", define: { "process.env.NODE_ENV": '"production"' }, tsconfig: "tsconfig.json" });
   const browser = await launchMountedBrowser(); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 700 } });
   await page.setContent('<div id="root"></div>'); await page.addScriptTag({ content: bundle.outputFiles[0].text });

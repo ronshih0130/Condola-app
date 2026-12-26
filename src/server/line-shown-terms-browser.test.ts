@@ -9,7 +9,7 @@ import en from "../i18n/en.json";
 import zh from "../i18n/zh-TW.json";
 import { inviteJoinPanel } from "./line/invite-join-panel";
 import { lineTermsRefusal } from "./line/line-terms";
-import { launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 import { shownTerms } from "./shown-terms";
 
 const origin = "https://app.condola.app", flow = "f".repeat(43), slot = "a".repeat(24), json = "application/json";
@@ -135,7 +135,7 @@ test("the card on the phone's invitation page: another text leads nowhere, only 
     import { createRoot } from "react-dom/client"; import { LocaleProvider } from "./src/components/locale"; import { InviteAcceptV3 } from "./src/components/v3/invite/invite-accept";
     window.mount = (shown, locale, look) => createRoot(document.querySelector("main")).render(<LocaleProvider locale={locale}><InviteAcceptV3 shown={shown} locale={locale} look={look} token="${"t".repeat(43)}"
       lead="Example" identity="" email="" collectEmail initialMode={null} error="" action={async () => {}} line={{ orgId: "org", persona: "tenant", handoff: true }} lineAgain lineReturn="line-${slot}" joinHere /></LocaleProvider>);` },
-    bundle: true, write: false, jsx: "automatic", platform: "browser", define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" } });
+    bundle: true, write: false, jsx: "automatic", platform: "browser", plugins: [appReact], define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" } });
   const told: Record<string, string>[] = [];
   let offline = false;
   await page.route("**/*", async route => {

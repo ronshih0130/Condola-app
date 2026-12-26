@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { existsSync } from "node:fs";
-import { launchMountedBrowser } from "./mounted-browser";
+import { appReact, launchMountedBrowser } from "./mounted-browser";
 // MGT-159 AC1/3/4/5; mounted real components, synthetic server actions, loopback only.
 test("S4a mounted signup: stale blur, password change/cancel, explicit confirm, company-only at 390/1280",{timeout:120000},async t=>{
   const {build}=await import("esbuild");const {chromium}=await import("@playwright/test");
@@ -18,7 +18,7 @@ test("S4a mounted signup: stale blur, password change/cancel, explicit confirm, 
     const root=createRoot(document.getElementById('root'));
     window.calls=[];window.previews=[];
     window.mount=kind=>root.render(kind==='account'?<AccountV3/>:kind==='verify'?<VerifyV3 email='test@example.test'/>:kind==='confirm'?<ConfirmV3/>:kind==='firm'?<FirmV3/>:<WaitingV3 name='Example' email='t***@example.test'/>);
-  `,resolveDir:process.cwd(),loader:"tsx"},bundle:true,write:false,platform:"browser",jsx:"automatic",define:{"process.env.NODE_ENV":'"test"'},plugins:[{name:"signup-fixtures",setup(b){
+  `,resolveDir:process.cwd(),loader:"tsx"},bundle:true,write:false,platform:"browser",jsx:"automatic",define:{"process.env.NODE_ENV":'"test"'},plugins:[appReact,{name:"signup-fixtures",setup(b){
     b.onResolve({filter:/^next\/navigation$/},()=>({path:"navigation",namespace:"stub"}));
     b.onResolve({filter:/server\/signup-(v3|actions)$/},()=>({path:"actions",namespace:"stub"}));
     b.onResolve({filter:/components\/locale$/},()=>({path:"locale",namespace:"stub"}));

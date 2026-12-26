@@ -8,7 +8,7 @@ import { LocaleProvider } from "@/components/locale";
 import { TeamSecurityRow } from "@/components/v3/m/settings/team-security-row";
 import { TeamFullV4, TeamPermissionsV4, TeamPersonV4, TeamV4 } from "@/components/v4/team";
 import { teamPermissionMatrix, teamRowActions, type TeamRowV3 } from "@/server/b073-team";
-import { launchMountedBrowser, mountedBrowserAvailable } from "@/server/mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "@/server/mounted-browser";
 
 (globalThis as { React?: typeof React }).React = React;
 const router = { push() {}, replace() {}, refresh() {}, back() {}, forward() {}, prefetch() {} } as never;
@@ -80,7 +80,7 @@ test("Brand 4.0 新增同事：欄位在回覆有問題時仍保留，連結要�
   if (!await mountedBrowserAvailable()) { t.skip("No local Chromium or Chrome"); return; }
   const { build } = await import("esbuild"), { expect } = await import("@playwright/test");
   const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic", tsconfig: "tsconfig.json", define: { "process.env.NODE_ENV": '"test"', "process.env": "{}" },
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       for (const [filter, path] of [[/server\/auth-actions$/, "actions"], [/^next\/navigation$/, "navigation"], [/components\/link$/, "link"]] as const) b.onResolve({ filter }, () => ({ path, namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ contents: stubs[args.path as keyof typeof stubs], loader: "jsx", resolveDir: process.cwd() }));
     } }] });

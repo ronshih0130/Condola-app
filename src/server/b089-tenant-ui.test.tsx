@@ -9,6 +9,7 @@ import { formatDate } from '../server/format';
 import { dictionary } from '../i18n';
 import { B089_COPY as c } from '../i18n/lanes/brand-v3-b089';
 import { launchListBrowser } from './b131-render-fixtures';
+import { appReact } from './mounted-browser';
 const leaseId = '10000000-0000-4000-8000-000000000001';
 const ready: TenantIntentView & {revision:number;fingerprint:string} = {
   status:'ready', revision:0, fingerprint:'a'.repeat(32), today:'2026-11-28', endDate:'2027-01-15', calendar:'gregorian',
@@ -111,7 +112,7 @@ window.mountIntent = (initial, home) => createRoot(document.getElementById('root
 let shared: Promise<{code:string;browser:Awaited<ReturnType<typeof launchListBrowser>>}>|undefined;
 const mount = () => shared ??= (async () => {
   const {build} = await import('esbuild');
-  const bundle = await build({stdin:{contents:source,resolveDir:process.cwd(),loader:'tsx'},bundle:true,write:false,platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"'}});
+  const bundle = await build({stdin:{contents:source,resolveDir:process.cwd(),loader:'tsx'},bundle:true,write:false,platform:'browser',plugins:[appReact],jsx:'automatic',define:{'process.env.NODE_ENV':'"test"'}});
   return {code:bundle.outputFiles[0].text,browser:await launchListBrowser()};
 })();
 after(async()=>{if(shared) await shared.then(({browser})=>browser.close(),()=>{});});

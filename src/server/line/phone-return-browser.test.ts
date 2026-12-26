@@ -8,7 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { build } from "esbuild";
 import { webkit } from "playwright";
-import { launchMountedBrowser, mountedBrowserAvailable } from "../mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "../mounted-browser";
 import { inviteJoinPanel } from "./invite-join-panel";
 import { randomProof } from "./login-link";
 import { phoneFixture } from "./phone-return-fixture";
@@ -31,7 +31,7 @@ test("PLT-75 AC7 / PLT-76 AC11 " + engine + " joins in a second cookie store wit
    lead="Example" line={{orgId:"fixture", persona:"tenant", handoff:true}} lineAgain={location.search==="?line=again"}
    lineReturn={location.pathname.split("/")[2]} lineIncomplete={location.search==="?line=incomplete"}
    joinHere={!!location.search}/>);
- `, loader: "tsx", resolveDir: process.cwd() }, bundle: true, write: false, jsx: "automatic", platform: "browser",
+ `, loader: "tsx", resolveDir: process.cwd() }, bundle: true, write: false, jsx: "automatic", platform: "browser", plugins: [appReact],
   define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" } });
  // Same ephemeral localhost TLS setup as the PLT-59 private runner. Keep Secure cookies intact.
  const dir = mkdtempSync(join(tmpdir(), "phone-return-"));

@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { launchMountedBrowser } from "@/server/mounted-browser";
+import { appReact, launchMountedBrowser } from "@/server/mounted-browser";
 import { RepairSeen } from "./repair-seen";
 
 Object.assign(globalThis, { React });
@@ -36,7 +36,7 @@ test("a repair that changes while its form is open: untouched fields follow, typ
   const { build } = await import("esbuild");
   const { chromium, expect } = await import("@playwright/test");
   if (!existsSync(chromium.executablePath()) && !existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")) { t.skip("No local Chromium or Chrome"); return; }
-  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic",
+  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic",
     define: { "process.env.NODE_ENV": '"test"' }, alias: { "@": `${process.cwd()}/src` } });
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());

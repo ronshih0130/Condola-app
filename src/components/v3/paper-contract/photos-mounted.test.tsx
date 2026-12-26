@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test";
 import type { Plugin } from "esbuild";
 import type { Page, Request, Route } from "playwright";
 import { brandRoot, attachBrandV4 } from "@/lib/brand-root";
-import { launchMountedBrowser, mountedBrowserAvailable } from "@/server/mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "@/server/mounted-browser";
 
 const LEASE = "00000000-0000-4000-8000-000000000001";
 const LIMITS = "可上傳 PDF、JPG、PNG、WebP，最多 20 個。每個檔案 8 MB 以內，合計 10 MB 以內。照片會自動縮小。";
@@ -40,7 +40,7 @@ async function soon<T>(what: string, work: Promise<T>): Promise<T> {
 async function open(t: TestContext, brand: "3" | "4" = "3", locale = "zh-TW") {
   const { build } = await import("esbuild");
   const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", logLevel: "silent",
-    jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' }, alias: { "@": `${process.cwd()}/src` }, plugins: [stubs] });
+    jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' }, alias: { "@": `${process.cwd()}/src` }, plugins: [appReact, stubs] });
   const browser = await launchMountedBrowser(); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   page.setDefaultTimeout(WAIT + 5000); // For clicks and the like; Playwright then names the element.

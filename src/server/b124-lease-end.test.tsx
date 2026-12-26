@@ -36,7 +36,7 @@ import type { Session } from "./types";
 import type { MoneyPage as View } from "../components/v3/m/money/money";
 import { MonthSwitch } from "../components/v3/month-switch";
 import { isMoneySummaryTab, moneyReadStatus } from "./money-page";
-import { launchMountedBrowser } from "./mounted-browser";
+import { appReact, launchMountedBrowser } from "./mounted-browser";
 
 // B-124 S2a (MGT-157-AC4/AC7/AC8; R11-PAY-LEASEEND, R11-STOP-COLLECT, R11-STOPPED-ROW). Unit level: the TS gates, the
 // SQL variants, the render, the approved strings and the void-only reader tripwire. Messages start with "B-124 S2:".
@@ -493,7 +493,7 @@ test("StopBillButton mounted: lost reply → receipt saved closes once; ineligib
           submit={input => window.submit(input)} receipt={id => window.receipt(id)} />);
     `, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' },
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "next-navigation", namespace: "stub" }));
       b.onResolve({ filter: /b124-actions$/ }, () => ({ path: "actions", namespace: "stub" }));
       b.onLoad({ filter: /^next-navigation$/, namespace: "stub" }, () => ({ contents: "export const useRouter = () => ({ refresh: () => { window.refreshed += 1; } });", loader: "js" }));
@@ -667,7 +667,7 @@ test("StopBillButton mounted: reopening after a single-bill success sends the re
           submit={input => window.submit(input)} receipt={id => window.receipt(id)} />); };
     `, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' },
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "next-navigation", namespace: "stub" }));
       b.onResolve({ filter: /b124-actions$/ }, () => ({ path: "actions", namespace: "stub" }));
       b.onLoad({ filter: /^next-navigation$/, namespace: "stub" }, () => ({ contents: "export const useRouter = () => ({ refresh: () => { window.refreshed += 1; } });", loader: "js" }));

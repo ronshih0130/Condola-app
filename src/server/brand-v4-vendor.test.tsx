@@ -9,7 +9,7 @@ import { VendorCasePhotos } from "@/components/v3/vendor/vendor-case-photos";
 import { VendorDoneForm } from "@/components/v3/vendor/vendor-done";
 import { VendorBackV4, VendorJobV4, VendorPageV4, vendorJobTitle } from "@/components/v4/vendor-job";
 import { withoutBrandV4HostEdits } from "@/server/brand-v4-reviewed-edits";
-import { launchMountedBrowser, mountedBrowserAvailable } from "@/server/mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "@/server/mounted-browser";
 
 (globalThis as { React?: typeof React }).React = React;
 const company = "安禾租賃管理", property = "永和中正路公寓", phone = "+886900000000";
@@ -119,7 +119,7 @@ test("Brand 4.0 約時間：按一下就選好日期和時間；其他時間要�
     window.sent=[]; window.fetch=async (url,init)=>{window.sent.push([url,JSON.parse(init.body)]); return new Response('{}',{status:503});};
     createRoot(document.getElementById('root')).render(<div className="b4"><VendorTimeV4 token="t" title="約時間" noPhone={false} phone="+886900000000" autoAgree nowIso={window.now}
       visit={{choice:'home',slots:['weekday_evening','weekend'],state:'none',start:null,phoneAgreed:false,timezone:'Asia/Taipei',blocker:null,reopenId:'r'}}/></div>);` },
-    bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" }, tsconfig: "tsconfig.json" });
+    bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic", define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" }, tsconfig: "tsconfig.json" });
   const browser = await launchMountedBrowser(); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await page.route("**/*", route => route.fulfill({ contentType: "text/html", body: '<!doctype html><div id="root"></div>' }));

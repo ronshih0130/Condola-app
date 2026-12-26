@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { launchMountedBrowser, mountedBrowserAvailable } from "../server/mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "../server/mounted-browser";
 
 // TEN-53: the real app-wide helper with the browser's own required check. Pressing send before choosing shows the
 // message; choosing any one option is enough to send afterwards.
@@ -22,7 +22,7 @@ test("a required choice can be sent after pressing send too early", { timeout: 1
   if (!await mountedBrowserAvailable()) { t.skip("No local Chromium or Chrome"); return; }
   const { build } = await import("esbuild");
   const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false,
-    platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' } });
+    platform: "browser", plugins: [appReact], jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' } });
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());
   const page = await browser.newPage();

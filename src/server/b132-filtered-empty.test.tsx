@@ -74,6 +74,7 @@ test("MGT-167-AC1: existing locale lane has the approved copy and an English equ
 import { build } from "esbuild";
 import { readFileSync } from "node:fs";
 import { brandRoot } from "../lib/brand-root";
+import { appReact } from "./mounted-browser";
 function cssStack() {
   return ["src/app/globals.css",...brandRoot({v2:true,v3:true}).stylesheets.map(href=>`public${href}`),"public/brand/v3/ops-list.css"]
     .map(file=>readFileSync(file,"utf8").replace(/@import url\("\.\/data-tokens\.css"\);/,readFileSync("public/brand/v3/data-tokens.css","utf8")))
@@ -83,7 +84,7 @@ function shell(content: string, css: string) {
   return `<!doctype html><html lang="zh-Hant-TW" data-brand="v2" data-brand-v3="1"><head><style>${css}</style></head><body><div data-v3-shell="" class="v3-shell"><header class="appbar navy"><div class="wm">Condola</div><div class="cap">Synthetic</div></header><aside class="sidebar"><div class="side-head"><div class="wm">Condola</div><div class="cap">Synthetic</div></div><nav class="snav"><a href="#" class="on">收款</a></nav></aside><div class="main shell-content"><div class="deskbar"><span class="page-title-desk">收款</span></div>${content}</div></div></body></html>`;
 }
 async function clientHarness() {
-  const result=await build({bundle:true,write:false,platform:"browser",format:"iife",define:{"process.env.NODE_ENV":'"production"'},stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`
+  const result=await build({bundle:true,write:false,platform:"browser",plugins:[appReact],format:"iife",define:{"process.env.NODE_ENV":'"production"'},stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`
     import React from "react";
     import { createRoot } from "react-dom/client";
     import { ResponsiveList } from "./src/components/v3/m/responsive-list";

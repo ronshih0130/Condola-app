@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { accountStampPresentation, generateAccountStamp, parseAccountStampRequest } from "./b065-account-stamp";
 import { stampSha256, type StampArtInput, type StampView, type StampWriteResult } from "./b065-stamp";
 import { AccountStamp, AccountStampControls, createAccountStampSaver } from "../components/v3/vendor/account-stamp";
+import { appReact } from "./mounted-browser";
 
 const requestId = "00000000-0000-4000-8000-000000000001";
 const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="1" y="1" width="98" height="98" fill="#B31B1B"/></svg>';
@@ -123,7 +124,7 @@ test("mounted account stamp: mobile/desktop current art, pending/failed retry, t
   const bundle = await build({ stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client';
     import {AccountStamp} from './src/components/v3/vendor/account-stamp';
     createRoot(document.getElementById('root')).render(<AccountStamp locale="zh-TW" view={${JSON.stringify(view)}}/>);`,
-    resolveDir: process.cwd(), loader: "tsx" }, bundle:true, write:false, platform:"browser", jsx:"automatic", logLevel:"silent",
+    resolveDir: process.cwd(), loader: "tsx" }, bundle:true, write:false, platform:"browser", plugins:[appReact], jsx:"automatic", logLevel:"silent",
     define:{"process.env.NODE_ENV": '"test"'} });
   const browser = await launchMountedBrowser(); t.after(() => browser.close());
   const page = await browser.newPage({ viewport:{width:390,height:800} });

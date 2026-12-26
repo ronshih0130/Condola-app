@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { attachBrandV4, brandRoot } from "../lib/brand-root";
 import type { TenantShellView } from "./b090-tenant-shell";
-import { launchMountedBrowser } from "./mounted-browser";
+import { appReact, launchMountedBrowser } from "./mounted-browser";
 
 const requireHere = createRequire(import.meta.url);
 type Lease = { lease_id: string; firm_name: string; property_name: string; unit_label: string; room_label: string | null; lease_status: string };
@@ -78,7 +78,7 @@ test("on a phone: 更多, 切換租約, the list, in 3.0 and 4.0", { timeout: 12
     import { TenantShellV3 } from "./src/components/v3/tenant/shell";
     createRoot(document.getElementById("root")).render(<TenantShellV3 locale="zh-TW" view={window.view}><div dangerouslySetInnerHTML={{ __html: window.body }} /></TenantShellV3>);`;
   const code = (await build({ stdin: { contents: source, loader: "tsx", resolveDir: process.cwd() }, bundle: true, write: false, platform: "browser", jsx: "automatic", logLevel: "silent",
-    define: { "process.env.NODE_ENV": '"test"' }, plugins: [{ name: "stubs", setup(b) {
+    define: { "process.env.NODE_ENV": '"test"' }, plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /^next\/(link|navigation)$/ }, args => ({ path: args.path, namespace: "stub" }));
       b.onResolve({ filter: /^\.\.\/\.\.\/chrome$/ }, () => ({ path: "chrome", namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ loader: "jsx", resolveDir: process.cwd(), contents: args.path === "chrome" ? "export const LocaleLinks=()=>null, SignOutButton=()=>null;"

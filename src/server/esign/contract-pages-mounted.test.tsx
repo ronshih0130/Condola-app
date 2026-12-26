@@ -11,7 +11,7 @@ import { webkit, type Browser, type Page } from "playwright";
 import * as licences from "../../../scripts/third-party-licenses.mjs";
 import { brandRoot } from "../../lib/brand-root";
 import { generateContractPdf } from "./stamp";
-import { launchMountedBrowser, mountedBrowserAvailable } from "../mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "../mounted-browser";
 
 // The reading step of signing (MGT-158-AC6, TEN-60, OWN-37) with the real component, the real pdf.js files as the build delivers
 // them, and real PDF pages, in a browser that has no PDF viewer. Only the server actions, the router and the page address are stand-ins.
@@ -134,7 +134,7 @@ before(async () => {
   const bundle = await build({
     stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic", format: "iife",
     define: { "process.env.NODE_ENV": '"test"' },
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "navigation", namespace: "stub" }));
       b.onResolve({ filter: /esign\/actions(-v3)?$/ }, () => ({ path: "actions", namespace: "stub" }));
       b.onLoad({ filter: /^navigation$/, namespace: "stub" }, () => ({ loader: "js", contents: "const router = { refresh() { window.refresh(); } }; export const useRouter = () => router;" }));

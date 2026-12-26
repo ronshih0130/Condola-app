@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Plugin } from "esbuild";
-import { launchMountedBrowser } from "./mounted-browser";
+import { appReact, launchMountedBrowser } from "./mounted-browser";
 
 /** The server actions and the router, made up: the panels and what they keep are the real ones. */
 const stubs: Plugin = { name: "stubs", setup(build) {
@@ -33,7 +33,7 @@ const source = `
 
 test("the panel opens once from the address, and errors stay with what was sent", { timeout: 120_000 }, async t => {
   const { build } = await import("esbuild");
-  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic", logLevel: "silent", plugins: [stubs], define: { "process.env.NODE_ENV": '"test"' } });
+  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic", logLevel: "silent", plugins: [appReact, stubs], define: { "process.env.NODE_ENV": '"test"' } });
   const browser = await launchMountedBrowser(); t.after(() => browser.close());
   const open = async (kind: string, path: string) => {
     const page = await browser.newPage({ viewport: { width: 390, height: 760 } });

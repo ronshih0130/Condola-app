@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 
 const stored = { name: "Old", city: "", district: "", street: "", ownerContactId: "", meterSerial: "", split: "sub", bill: "980.5", usage: "210.000", rate: "5" };
 const typed = { name: "New name", city: "台北市", district: "信義區", street: "", ownerContactId: "o1", meterSerial: "12-34",
@@ -32,7 +32,7 @@ test("MGT-223 and MGT-238-AC1: the mounted property edit form keeps drafts and s
   if (!await mountedBrowserAvailable()) { t.skip("No local Chromium or Chrome"); return; }
   const { build } = await import("esbuild");
   const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false,
-    platform: "browser", jsx: "automatic", tsconfig: "tsconfig.json", define: { "process.env.NODE_ENV": '"test"' } });
+    platform: "browser", plugins: [appReact], jsx: "automatic", tsconfig: "tsconfig.json", define: { "process.env.NODE_ENV": '"test"' } });
   const css = ["tokens", "components", "shell"].map(name => readFileSync(`public/brand/v4/${name}.css`, "utf8")).join("\n");
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());

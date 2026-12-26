@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { launchMountedBrowser } from "./mounted-browser";
+import { appReact, launchMountedBrowser } from "./mounted-browser";
 
 // MGT-226 mounted: the two forms for recording money, the staff panel and the owner's panel, in a local headless browser.
 // Only the server actions, the router and fetch are stubbed.
@@ -49,7 +49,7 @@ async function mounted(t: { after: (fn: () => unknown) => void }) {
   };
   const bundle = await build({
     stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' },
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       for (const [filter, path] of [[/^next\/navigation$/, "nav"], [/^next\/link$/, "link"], [/server\/actions$/, "actions"], [/b169-actions$/, "b169"], [/b062-owner-payment-actions$/, "owner"], [/recording-question-actions$/, "question"]] as const) b.onResolve({ filter }, () => ({ path, namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ contents: stubs[args.path], loader: "js", resolveDir: process.cwd() }));
     } }],

@@ -14,7 +14,7 @@ import {
 import type { TeamRowV3 } from "./b073-team";
 import { areasFor, navLabel, tabsFor } from "./nav-v3";
 import type { Session } from "./types";
-import { launchMountedBrowser } from "./mounted-browser";
+import { appReact, launchMountedBrowser } from "./mounted-browser";
 Object.assign(globalThis, { React });
 
 // MGT-118 (B-059 / DO-3) unit tests. Synthetic ids only; the database cases are in the integration test.
@@ -299,7 +299,7 @@ test("AssignForm mounted: deferred save — pending edits blocked, failure keeps
           submit={input => window.submit(input)} />);
     `, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' },
-    plugins: [{ name: "next-navigation-stub", setup(b) {
+    plugins: [appReact, { name: "next-navigation-stub", setup(b) {
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "next-navigation", namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export const useRouter = () => ({ push: h => window.pushed.push(h), refresh: () => {} });", loader: "js" }));
     } }],

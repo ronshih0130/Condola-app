@@ -2,7 +2,7 @@
 // server actions, no network, no database.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 
 const OLD = `${"a".repeat(64)}.${"b".repeat(64)}`, NEW = `${"a".repeat(64)}.${"c".repeat(64)}`;
 type Page = Window & { calls: Record<string, unknown>[]; answer: string; mount: (what: string, locale?: string, loaded?: boolean) => void; read: string[]; ticked: (what: string) => number };
@@ -45,7 +45,7 @@ test("after a refusal the tick is empty, what was typed stays, passwords don't, 
     ` },
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"', "process.env": "{}" },
     alias: { "@": `${process.cwd()}/src` },
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /^test-actions$|\/server\/(?:signup-actions|signup-v3|auth-actions)$|^next\/navigation$|components\/link$|line-invite-entry$/ }, ({ path }) => ({ path, namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, ({ path }) => ({ loader: "tsx", resolveDir: process.cwd(), contents:
         path === "next/navigation" ? `export const useRouter = () => ({}); export const usePathname = () => "/"; export const unstable_isUnrecognizedActionError = e => e?.name === "Unrecognized";`

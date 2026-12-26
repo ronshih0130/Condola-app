@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { PDFDocument } from "pdf-lib";
 import { brandRoot } from "../../lib/brand-root";
-import { launchMountedBrowser } from "../mounted-browser";
+import { appReact, launchMountedBrowser } from "../mounted-browser";
 
 // MGT-158-AC6 mounted: the real signer component as the staff page renders it (party "m"), in the real staff shell with the
 // real 3.0 styles, at phone and desktop width. Only the server actions, the PDF response, the drawing of its pages
@@ -43,7 +43,7 @@ test("the company signer completes the four steps at 390 px and on a desktop", {
   const bundle = await build({
     stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic",
     define: { "process.env.NODE_ENV": '"test"' },
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /^next\/(link|navigation)$/ }, args => ({ path: args.path, namespace: "stub" }));
       b.onResolve({ filter: /^\.\.\/\.\.\/chrome$/ }, () => ({ path: "chrome", namespace: "stub" }));
       b.onResolve({ filter: /esign\/actions(-v3)?$/ }, () => ({ path: "actions", namespace: "stub" }));
