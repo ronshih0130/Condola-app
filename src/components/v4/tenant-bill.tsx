@@ -15,6 +15,10 @@ const lateDays = (month: string, days: number, locale: Locale) => {
   return brandV4TenantCopy(locale).lateDays.replace("{month}", copy.month(month)).replace("{days}", copy.days(days));
 };
 
+/** How much of a total is late, above the days. Only where the server says so. */
+const LateAmount = ({ detail, currency, locale }: { detail: TenantBillDetail | undefined; currency: string; locale: Locale }) => detail?.lateMinor
+  ? <p className="b4-st danger" data-testid="tenant-late-amount">{brandV4TenantCopy(locale).lateAmount.replace("{amount}", moneyLabel(detail.lateMinor, currency, locale))}</p> : null;
+
 /**
  * When the rest is due, or how late it is, under a heading that does not say so. Fully reported and not late: nothing more
  * to do. The late month is named only where it is known: with several months all reported, no fact says which one it is.
@@ -33,8 +37,8 @@ function BillWhen({ headline, detail, open, saidLate, locale }: { headline: Tena
 }
 
 /** 「1 月帳單已回報」 or 「已回報…，還差…」, with when the rest is due. `saidLate`: the words already count the late days. */
-export function ReportedLead({ words, rest, headline, detail, saidLate = false, locale }: { words: string; rest: boolean; headline: TenantHomeHeadline; detail: TenantBillDetail | undefined; saidLate?: boolean; locale: Locale }) {
-  return <header><h1 className="b4-h1">{words}</h1><BillWhen headline={headline} detail={detail} open={rest} saidLate={saidLate} locale={locale} /></header>;
+export function ReportedLead({ words, rest, headline, detail, saidLate = false, locale, children }: { words: string; rest: boolean; headline: TenantHomeHeadline; detail: TenantBillDetail | undefined; saidLate?: boolean; locale: Locale; children?: ReactNode }) {
+  return <header><h1 className="b4-h1">{words}</h1>{children}<BillWhen headline={headline} detail={detail} open={rest} saidLate={saidLate} locale={locale} /></header>;
 }
 
 export function reportedRest(pendingMinor: number, restMinor: number, currency: string, locale: Locale) {
@@ -55,7 +59,7 @@ export function BillLead({ headline, detail, currency, locale, company, preparin
   }
   if (headline.kind === "partial" && detail) {
     return <ReportedLead rest headline={headline} detail={detail} saidLate={Boolean(detail.month) && detail.pendingMinor === 0} locale={locale} words={detail.pendingMinor > 0 ? reportedRest(detail.pendingMinor, headline.restMinor, currency, locale)
-      : tenantHomeSentence(headline, currency, locale, "", "", detail)} />;
+      : tenantHomeSentence(headline, currency, locale, "", "", detail)}><LateAmount detail={detail} currency={currency} locale={locale} /></ReportedLead>;
   }
   if (headline.kind === "paid") {
     return <h1 className="b4-done b4-h1"><svg viewBox="0 0 100 100" aria-hidden="true"><path className="h" d="M12 50 L50 18 L88 50 V84 H12 Z" /><path className="k" pathLength="1" d="M34 56 L46 68 L68 44" /></svg><span>{copy.paid.replace("{month}", copy.month(headline.month))}</span></h1>;
@@ -66,7 +70,7 @@ export function BillLead({ headline, detail, currency, locale, company, preparin
   if (headline.kind === "total_due") return <Lead words={`${copy4.total} {amount}`} amount={money(headline.amountMinor)}
     note={!detail || saysDate(detail) ? undefined : detail.overdueDays > 0 ? <span className="b4-st danger">{brandV3TenantPayCopy(locale).billOverdue}</span> : copy.dueBy.replace("{date}", copy.date(detail.dueOn))} />;
   if (detail && !detail.month && (headline.kind === "due" || late)) {
-    return <Lead words={`${copy4.total} {amount}`} amount={money(detail.balanceMinor)}
+    return <Lead words={`${copy4.total} {amount}`} amount={money(detail.balanceMinor)} first={<LateAmount detail={detail} currency={currency} locale={locale} />}
       note={late ? <span className="b4-st danger">{lateDays(headline.month, headline.days, locale)}</span> : copy.dueBy.replace("{date}", copy.date(detail.dueOn))} />;
   }
   if (detail?.month && (headline.kind === "due" || late)) {
@@ -79,11 +83,11 @@ export function BillLead({ headline, detail, currency, locale, company, preparin
 }
 
 /** An approved sentence around {amount}, read as one heading. */
-function Lead({ words, amount, note, late = false }: { words: string; amount: string; note?: ReactNode; late?: boolean }) {
+function Lead({ words, amount, first, note, late = false }: { words: string; amount: string; first?: ReactNode; note?: ReactNode; late?: boolean }) {
   const [before, after = ""] = words.split("{amount}"), rest = after.replace(/^[，,\s]+/, "");
   return <header>
     <h1><span className={`b4-say${late ? " b4-st danger" : ""}`}>{before.trim().replace(/[，,]$/, "")}</span> <span className="b4-amt num">{amount}</span>{rest ? <span className="b4-bill-by"> {rest}</span> : null}</h1>
-    {note ? <p className="b4-m">{note}</p> : null}
+    {first}{note ? <p className="b4-m">{note}</p> : null}
   </header>;
 }
 

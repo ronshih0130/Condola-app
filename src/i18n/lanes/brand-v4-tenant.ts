@@ -12,6 +12,8 @@ const copy = {
     month: "{month} 月",
     total: "應繳總額",
     lateDays: "{month} 月已逾期 {days} 天",
+    /** Under a total of several months of which only some are late (Design, approved by the CoS 2026-12-26). */
+    lateAmount: "其中 {amount} 逾期未繳",
     monthReported: "{month} 月帳單已回報",
     /** A bill of nothing but rent: said of the bill, as for any other (Design with the CoS, 2026-12-26). */
     overdue: "{month} 月帳單尚未繳納，已逾期 {days} 天。",
@@ -40,6 +42,7 @@ const copy = {
     month: "{month}",
     total: "Total due",
     lateDays: "{month} bill: {days} past due",
+    lateAmount: "{amount} of this is overdue",
     monthReported: "{month} bill: payment reported",
     overdue: "The {month} bill is unpaid and {days} past due.",
     reportedRest: "Reported {pending}, {rest} still to pay",
