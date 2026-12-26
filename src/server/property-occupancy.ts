@@ -27,6 +27,11 @@ const TENANT_LEFT_SQL = `CASE WHEN l.moved_out_on IS NULL AND l.terminated_on IS
 const STARTED_SQL = `CASE WHEN l.start_date < current_date-2 THEN true WHEN l.start_date > current_date+2 THEN false
  ELSE l.start_date <= (SELECT (now() AT TIME ZONE rp.timezone)::date FROM properties rp WHERE rp.id=l.property_id) END`;
 
+/** The tenant of lease `l` lives there today, whether the lease is signed or being signed: it has started, it wasn't ended early, and the move-out day is today,
+ * later, or not recorded. Past its end date without one they still live there. */
+export const TENANT_LIVES_THERE_SQL = `(l.status IN (${occupyingStatuses.map(status => `'${status}'`).join(",")}) AND ${STARTED_SQL} AND l.terminated_on IS NULL
+ AND (l.moved_out_on IS NULL OR l.moved_out_on >= (SELECT (now() AT TIME ZONE rp.timezone)::date FROM properties rp WHERE rp.id=l.property_id)))`;
+
 export function propertyTargetsSql(org: string, property: string) {
   return `SELECT r.id,r.unit_id,u.label AS unit_label,r.label,r.room_type::text AS room_type,'room' AS kind,u.floor
  FROM rooms r JOIN units u ON u.id=r.unit_id AND u.org_id=r.org_id

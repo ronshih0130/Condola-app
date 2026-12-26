@@ -37,7 +37,7 @@ export default async function ExpenseDetailPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ error?: string; saved?: string; voided?: string; approved?: string; corrected?: string; edit?: string; void?: string; vendor?: string }>;
+  searchParams: Promise<{ error?: string; saved?: string; again?: string; voided?: string; approved?: string; corrected?: string; edit?: string; void?: string; vendor?: string }>;
 }) {
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
@@ -72,6 +72,8 @@ export default async function ExpenseDetailPage({
   const errorSays = query.error === "errors.ownerPart" ? t("i_cost_part_wrong", { cost: money(booked && row.repair_cost ? row.repair_cost : row.amount_minor) })
     : query.error === "errors.repairCostDiffers" && differs ? <>{t("i_cost_differs", { draft: money(row.amount_minor), saved: money(differs) })}{" "}
       {row.ticket_id && row.ticket_number && can(session, "tickets.update") ? <Link href={`/m/tickets/${row.ticket_id}`} data-testid="expense-differs-ticket">{t("i_expense_ticket", { number: row.ticket_number })}</Link> : null}</> : undefined;
+  // Voided since, or, when a new expense was sent again (`again`), already corrected: the page says that, and not that it was saved.
+  const saved = query.saved === "1" && row.status !== "void" && !(query.again === "1" && last);
   // MGT-200: where it really counts, once it is saved or approved.
   const counted = row.report_month && (row.report_start || !row.period_start) ? <p data-testid="expense-month-saved">{lateMoneyText(session.locale, "saved", { day: row.incurred_on, month: row.report_month.slice(0, 7), start: row.report_start, item: "expense" })}</p> : null;
   const form = (longNote = false) => (
@@ -103,14 +105,14 @@ export default async function ExpenseDetailPage({
   if (v3 && await pageBrandV4(session.orgId)) return <ExpenseV4 session={session} row={row} view={query.edit === "1" ? "edit" : query.void === "1" ? "void" : null} left={left} said={said} reportedHeld={Boolean(overview?.reported.length)}
     ownerBears={ownerBears} changes={changes} reported={reported} canApprove={canApprove} payer={payer} differs={differs} form={form(true)}
     errorSays={errorSays} error={query.error === "errors.repairCostDiffers" ? undefined : query.error}
-    notices={[query.saved === "1" ? <><p>{t("i_expense_saved")}</p>{counted}</> : null, query.voided === "1" ? <p>{t("i_expense_voided")}</p> : null, query.approved === "1" ? <><p>{t("i_expense_approved")}</p>{counted}</> : null,
+    notices={[saved ? <><p>{t("i_expense_saved")}</p>{counted}</> : null, query.voided === "1" ? <p>{t("i_expense_voided")}</p> : null, query.approved === "1" ? <><p>{t("i_expense_approved")}</p>{counted}</> : null,
       query.corrected === "1" && last ? <p>{c.done}</p> : null].filter(Boolean)} />;
   return (
     <>
       <PageHeader title={categoryLabel} crumb={<Link href="/m/expenses">{t("i_nav_expenses")}</Link>} />
       {errorSays ? <div className="alert bad" data-testid="error-banner">{errorSays}</div>
         : <ErrorBanner t={t} error={query.error === "errors.repairCostDiffers" ? undefined : query.error} />}
-      {query.saved === "1" ? (
+      {saved ? (
         <div className="alert ok" data-testid="expense-saved">
           {t("i_expense_saved")}
           {counted}

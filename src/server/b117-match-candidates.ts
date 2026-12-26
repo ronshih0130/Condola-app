@@ -166,11 +166,17 @@ const withRoomRates = once("prices of the rooms", [
   ["              m.rate_minor_per_unit::text AS rate_minor,\n",
    "              m.rate_minor_per_unit::text AS rate_minor,\n              (SELECT jsonb_agg(DISTINCT coalesce(r.rate_per_kwh, u.rate_per_kwh, 0)::float8) FROM units u\n                 LEFT JOIN rooms r ON r.unit_id = u.id AND r.archived_at IS NULL AND u.rental_mode = 'by_room'\n                WHERE u.property_id = p.id AND u.org_id = p.org_id AND u.archived_at IS NULL AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL)\n                  AND coalesce(r.electricity_method, u.electricity_method) IN ('submeter', 'by_reading')) AS rates,\n              (SELECT jsonb_agg(DISTINCT r.rate_per_kwh::float8) FROM rooms r JOIN units u ON u.id = r.unit_id\n                WHERE u.property_id = p.id AND u.org_id = p.org_id AND u.archived_at IS NULL AND u.rental_mode = 'by_room' AND r.archived_at IS NULL AND r.rate_per_kwh > 0) AS kept,\n"],
 ]);
+// Spec-Change: OWN-33 (Ron 2026-12-26) — the owner's list shows the number of a tenant who lives there today only.
+const withPhoneOfToday = once("tenant phone of today", [
+  ["import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql, RENTED_LEASE_SQL } from \"./property-occupancy\";", "import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql, RENTED_LEASE_SQL, TENANT_LIVES_THERE_SQL } from \"./property-occupancy\";"],
+  ["export async function ownerHome(session: Session) {\n", "/** Only the number of a tenant who lives there today: not of one who has left or hasn't moved in, and not of a guarantor. */\nconst PHONE_SHOWN_SQL = `(phone_visible AND tenant_role<>'guarantor' AND EXISTS (SELECT 1 FROM leases l WHERE l.id=owner_lease_tenants.lease_id AND ${TENANT_LIVES_THERE_SQL}))`;\n\nexport async function ownerHome(session: Session) {\n"],
+  ["      `SELECT lease_id::text, property_name, unit_label, room_label, tenant_name, tenant_phone,\n              phone_visible, currency,", "      `SELECT lease_id::text, property_name, unit_label, room_label, tenant_name, CASE WHEN ${PHONE_SHOWN_SQL} THEN tenant_phone END AS tenant_phone,\n              ${PHONE_SHOWN_SQL} AS phone_visible, currency,"],
+]);
 
 export const withQueriesEdits = (baseline: string) => [
   withB078QueriesEdits, withB124QueriesEdits, withB117QueriesEdits, withB079S0aQueriesEdits,
   withUx1207QueriesEdits, withCalc1bStatementQueriesEdits, withStatementVersionEdits,
-  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits, withFinishedRepairs, withRentRollOrder, withRentRollHome, withRoomFreeAfterMoveOut, withReadersAsk, withDepositSettledQueries, withRoomRates,
+  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits, withFinishedRepairs, withRentRollOrder, withRentRollHome, withRoomFreeAfterMoveOut, withReadersAsk, withDepositSettledQueries, withRoomRates, withPhoneOfToday,
 ].reduce((text, apply) => apply(text), baseline);
 
 export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [[

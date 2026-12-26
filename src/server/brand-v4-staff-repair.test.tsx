@@ -17,7 +17,7 @@ const detail = (status = "open", extra: object = {}) => ({ ticket: { id, number:
   vendor_name: null, assigned_vendor_name: null, estimated_cost: null, final_cost: null, cost_bearer: "owner", scheduled_on: null, completed_on: null, expense_id: null, expense_status: null, ...extra },
   comments: [{ id: "1", author: "王小明", at: "2026-12-21 04:00:00+00", body: null, internal: false, status_from: null, status_to: "open" }, { id: "2", author: "陳安禾", at: "2026-12-21 05:00:00+00", body: "換過電容", internal: true, status_from: null, status_to: null }],
   photos: [{ id: "f1", name: "secret-name.jpg", path: "", mime: null, internal: false }], hiddenPhotoCount: 0 }) as unknown as P["detail"];
-const relay = (party: string | null, step = "", you = false, why: string | null = null, lead: object | null = null) => ({ state: "ready", view: "estimate", relay: { nodes: [], end: null, why, lead, hidden: [], now: party ? { party, step, you, name: null } : null } }) as unknown as P["relay"];
+const relay = (party: string | null, step = "", you = false, why: string | null = null, lead: object | null = null, stopped = false) => ({ state: "ready", view: "estimate", relay: { nodes: [], end: null, why, lead, hidden: [], now: party ? { party, step, you, name: null } : null, ...(stopped ? { stopped } : {}) } }) as unknown as P["relay"];
 const maintenance = { state: "ready", view: "maintenance", relay: {} } as unknown as P["relay"];
 const job = (extra: object = {}) => ({ jobId: "j1", vendorName: "示範水電", phone: "02-5550-0100", window: "平日晚上", expiresAt: "2027-01-05 01:00:00+00", link: "https://example.com/v/abc", linkOpen: true, reported: false, reportedCost: null, confirmed: false, revoked: false, expenseId: null,
   unreachable: false, notificationOff: false, sharing: { approved: true, photos: [] }, ...extra }) as unknown as NonNullable<NonNullable<P["dispatch"]>["job"]>;
@@ -33,6 +33,28 @@ const with_ = (value: object) => ({ job: job(value), vendors });
 const names = (view: string, form: string) => { const part = view.match(new RegExp(`<form(?=[^>]*data-testid="${form}")[^>]*>.*?</form>`))?.[0] ?? ""; return [...part.matchAll(/<(?:input|select|textarea)\b[^>]*?\bname="([^"]+)"/g)].map(m => m[1]); };
 const reported = { detail: detail("resolved"), relay: relay("m", "confirm_cost", true, "resolved_need_cost"), dispatch: with_({ reported: true, reportedCost: "180000", linkOpen: false, cost: "check", savedPayer: "undecided", savedCost: null }) };
 const declined = { detail: detail("assigned"), relay: relay("m", "dispatch", true, "blocked_declined", { kind: "declined", name: "示範水電" }), dispatch: with_({}), visit: visit("none") };
+const DEAD = "廠商的連結已失效，要重新分享或重新派工。";
+const stopped = { relay: relay("m", "in_progress", true, null, null, true), detail: detail("assigned"), dispatch: with_({ linkOpen: false, revoked: true, link: "" }) };
+
+test("a dead link: the sentence once, 派工 is the button and 更新進度 a link under it", () => {
+  for (const extra of [stopped, { ...stopped, relay: relay("m", "dispatch", true, "blocked_link"), dispatch: with_({ linkOpen: false, link: "" }) }]) {
+    const view = page(extra);
+    assert.equal(view.split(DEAD).length, 2); assert.doesNotMatch(view, /待你處理/);
+    assert.match(view, /class="b4-btn pri wide" href="[^"]*sheet=dispatch"[^>]*>派工<\/a>/);
+    assert.match(view, /class="b4-lk" href="[^"]*sheet=progress"[^>]*>更新進度<\/a>/);
+    assert.match(page({ ...extra, query: { sheet: "dispatch" } }), /<dialog/);
+  }
+  // Somebody who can't send it out again goes on as before.
+  const other = staffRepairTurn(props({ ...stopped, dispatch: null })); assert.deepEqual([other.say, other.primary], ["待你處理：更新進度", "progress"]);
+  // A new link took the old one's place: the new job is what counts, shared or still to be shared.
+  const next = { relay: relay("v", "do_repair"), detail: detail("assigned") }, waiting = { ...next, relay: relay("v", "do_repair", false, "blocked_unshared") };
+  const again = staffRepairTurn(props({ ...next, dispatch: with_({}) })); assert.deepEqual([again.say, again.primary], ["等廠商到場維修", null]);
+  assert.equal(staffRepairTurn(props({ ...waiting, dispatch: with_({ sharing: unshared }) })).primary, "sharing");
+  // A vendor at work through an account of their own, with no link to show here: it stays the vendor's turn.
+  for (const over of [{ link: "", linkOpen: false }, { link: "", linkOpen: true }]) { const view = page({ ...next, dispatch: with_(over) }); assert.ok(!view.includes(DEAD)); assert.match(view, /等廠商到場維修/); }
+  // Taken over by the company's own staff: the reader no longer says stopped, and the turn is theirs.
+  const own = staffRepairTurn(props({ ...stopped, relay: relay("m", "in_progress", true) })); assert.deepEqual([own.say, own.primary], ["待你處理：更新進度", "progress"]);
+});
 
 test("one sentence says whose turn it is, and at most one button is solid", () => {
   const rows: [string, Partial<P>, string, string | null, string | undefined][] = [
@@ -43,7 +65,10 @@ test("one sentence says whose turn it is, and at most one button is solid", () =
     ["time agreed", { relay: relay("v", "do_repair"), detail: detail("assigned"), dispatch: with_({}), visit: visit("agreed", { start: at }) }, "12/24 19:00 到場・已確認", null, "scheduled"],
     ["owner", { relay: relay("o", "approve_estimate"), detail: detail("assigned"), dispatch: with_({}) }, "等屋主核准估價", null, "dispatched"],
     ["declined", declined, "廠商示範水電未接單，請重新派工。", "panel", "reported"],
-    ["link over", { relay: relay("m", "dispatch", true, "blocked_link"), detail: detail("assigned"), dispatch: with_({ linkOpen: false }) }, "待你處理：派工", "dispatch", "dispatched"],
+    ["link over", { relay: relay("m", "dispatch", true, "blocked_link"), detail: detail("assigned"), dispatch: with_({ linkOpen: false }) }, DEAD, "dispatch", "dispatched"],
+    ["link stopped by staff", stopped, DEAD, "dispatch", "dispatched"],
+    // The link stands, only not for this job: what is shared with it is where staff go.
+    ["link not for this job", { ...stopped, relay: relay("m", "dispatch", true, "blocked_link"), dispatch: with_({}) }, DEAD, "sharing", "dispatched"],
     ["own staff", { relay: relay("m", "in_progress", true), detail: detail("in_progress") }, "待你處理：更新進度", "progress", "working"],
     ["cost", reported, "待你處理：核對費用", "confirm", "working"],
     ["done", { relay: relay(null), detail: detail("resolved"), dispatch: with_({ reported: true, confirmed: true, linkOpen: false }) }, "這件報修已經完成。", null, "done"],

@@ -39,12 +39,13 @@ test("MGT-201-AC2: the end date is not before the start, today, the newest bille
   for (const endDate of ["2027-02-30", "2027-2-1", "x"]) assert.deepEqual(problems({}, { endDate }), [{ field: "endDate", why: "date" }]);
 });
 
-test("MGT-201-AC2: amounts are whole dollars and the payment day is 1 to 28", () => {
+test("MGT-201-AC2: amounts are whole dollars and the payment day is 1 to 31", () => {
   for (const rentMinor of [0, -100, 1200050, NaN, Infinity]) assert.ok(problems({}, { rentMinor }).some(p => p.field === "rent"), String(rentMinor));
   assert.deepEqual(problems({ currency: "USD" }, { rentMinor: 120050 }), []);
   assert.deepEqual(problems({}, { depositMinor: 0 }), []);
   assert.deepEqual(problems({ rentMinor: 0, depositMinor: 0 }, { depositMinor: 100000 }), [{ field: "deposit", why: "amount" }]);
-  for (const dueDay of [0, 29, 1.5]) assert.deepEqual(problems({}, { dueDay }), [{ field: "dueDay", why: "day" }]);
+  for (const dueDay of [0, 32, 1.5]) assert.deepEqual(problems({}, { dueDay }), [{ field: "dueDay", why: "day" }]);
+  for (const dueDay of [28, 29, 30, 31]) assert.deepEqual(problems({}, { dueDay }), []);
   assert.deepEqual(problems({ dueDay: 31 }, { rentMinor: 1300000 }), []);
 });
 

@@ -873,15 +873,18 @@ export async function actionAddExpense(formData: FormData) {
   }
 }
 
-export async function actionCreateExpense(formData: FormData) {
+/** Saved: the expense opens. Refused: the form gets the reason and keeps what was typed. errors.generic doesn't say whether it was saved; the form then sends the same requestId with `again`, which gives that expense as it is by now, or saves it once. */
+export async function actionCreateExpense(formData: FormData): Promise<{ error: string }> {
   await requireCurrentConsent();
   try {
     const session = await guardEffectiveSession(await getSession(), "exp.add");
-    const created = await createExpense(session, { ...expenseFields(formData), requestId: text(formData.get("requestId")) });
-    redirect(`/m/expenses/${created.expenseId}?saved=1`);
+    const again = formData.get("again") === "1", created = await createExpense(session, { ...expenseFields(formData), requestId: text(formData.get("requestId")), again });
+    // Changed or voided since: the page shows it as it is, without saying that this was saved. After a retry it looks for 更正 too.
+    redirect(`/m/expenses/${created.expenseId}${created.changed ? "" : again ? "?saved=1&again=1" : "?saved=1"}`);
   } catch (error) {
+    if (isRedirect(error)) throw error;
     askWhichVendor("/m/expenses/new", error);
-    bounce("/m/expenses/new", error);
+    return { error: error instanceof FlowError ? error.key : "errors.generic" };
   }
 }
 

@@ -105,7 +105,7 @@ export function ImportedLeaseTermsForm({ leaseId, form, moveOutOn, changedMeanwh
         <div className="fg"><label className="f" htmlFor="mgt201-end">{copy.endDate}</label>
           <input {...invalid("endDate")} className="inp" type="date" id="mgt201-end" value={endDate} onChange={edit(setEndDate, "endDate")} />{said("endDate")}</div>
         <div className="fg"><label className="f" htmlFor="mgt201-due">{copy.dueDay}</label>
-          <input {...invalid("dueDay")} className="inp" type="number" min={1} max={28} step={1} inputMode="numeric" id="mgt201-due" value={dueDay} onChange={edit(setDueDay, "dueDay")} />{said("dueDay")}</div>
+          <input {...invalid("dueDay")} className="inp" type="number" min={1} max={31} step={1} inputMode="numeric" id="mgt201-due" value={dueDay} onChange={edit(setDueDay, "dueDay")} />{said("dueDay")}</div>
       </div>
       {basis && (limit === "warn" || limit === "block") && <p className="alert warn">{t(limit === "warn" ? "deposit_policy_warn" : "deposit_policy_block", { cap })}</p>}
       {askReason && <div className="alert warn" style={{ display: "block" }}>
