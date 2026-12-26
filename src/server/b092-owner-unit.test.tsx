@@ -148,6 +148,8 @@ async function runRoute(opts: { v3: boolean; result?: unknown; unitId?: string; 
     "next/navigation": { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } },
     "@/components/v3/paper-contract/owner-entry": { OwnerPaperEntry: () => null },
     "@/components/v3/owner/unit": unitView,
+    // Brand 4.0 has its own view and test (brand-v4-owner-unit.test.tsx).
+    "@/components/v4/owner-unit": {}, "@/server/brand-v4": { pageBrandV4: async () => false },
     // B001-S3: no 3.0 signing in these legacy unit renders.
     "@/components/esign-signer-v3-route": { OwnerLeaseFilesEntry3: () => null },
     "@/components/v3/owner/units": { ownerUnitHref: (row: { unitId: string; roomId: string | null }) => `/o/units/${row.unitId}${row.roomId ? `?room=${row.roomId}` : ""}` },

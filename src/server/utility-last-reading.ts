@@ -1,17 +1,19 @@
 import type { Client } from "pg";
+import { isPeriodKey, periodFrom, periodKey, periodOf, type BillPeriod } from "../lib/bill-period";
 import { typedReading } from "../lib/typed-readings";
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
 import { readRunSharedConfig } from "./b109b-run-split";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { many, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
-import { monthBounds } from "./money";
+import { addDays } from "./money";
 import { requireOrgScope } from "./org-guard";
-import { addMonth } from "./owner-fee-rules";
+import { assertPerm } from "./perms";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
 import { rateMajorFromStored } from "./utility-post";
 
+/** In this file a "month" is a period's word (lib/bill-period.ts): `2026-11`, or both days for any other period (MGT-198-AC4c). */
 /** The last registered 本期度數 of a room (or whole unit): its month, and whether the same tenant is there in the month being registered.
  *  blank: a review nobody confirmed yet may start from it too, or an earlier month was registered beyond it, so it is shown and
  *  compared but not filled in. */
@@ -119,9 +121,8 @@ export function secondMeterSince(own: MeterMonth, months: MeterMonth[]) {
   return !!last && metersOf(last.inputs) === 2 && metersOf(own.inputs) === 1 && orderOf(own.inputs)?.sums !== last.id;
 }
 
-/** Who is in each space during the month (null: a stay whose end nobody confirmed, so nobody can say), and whether a lease there runs to the end of it, as far as an end is known. */
-async function tenants(client: Client, orgId: string, unitId: string, month: string) {
-  const { start, end } = monthBounds(month);
+/** Who is in each space during the period (null: a stay whose end nobody confirmed, so nobody can say), and whether a lease there runs to the end of it, as far as an end is known. */
+async function tenants(client: Client, orgId: string, unitId: string, { start, end }: BillPeriod) {
   const rows = await many<{ space: string; contact: string; ask: string | null; until: string }>(client, `SELECT coalesce(s.room_id, s.unit_id)::text AS space, lp.contact_id::text AS contact, s.ask,
       coalesce(least(s.last_day, l.end_date), 'infinity')::text AS until
     FROM app.electricity_stays($1, ARRAY[$2::uuid], $3::date, $4::date) s JOIN leases l ON l.org_id = $1 AND l.id = s.lease_id
@@ -137,9 +138,8 @@ const readSpaces = async (client: Client, orgId: string, unitId: string) => new 
    WHERE u.org_id = $1 AND u.id = $2 AND u.archived_at IS NULL AND p.archived_at IS NULL AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL)
      AND coalesce(r.electricity_method, u.electricity_method) IN ('submeter', 'by_reading')`, [orgId, unitId])).map(row => row.space));
 
-/** Whether a shared meter would take part in the month's registration. Not being able to tell counts as yes: nothing is promised then. */
-async function sharedMeterIn(client: Client, session: Session, unitId: string, month: string) {
-  const { start, end } = monthBounds(month);
+/** Whether a shared meter would take part in the period's registration. Not being able to tell counts as yes: nothing is promised then. */
+async function sharedMeterIn(client: Client, session: Session, unitId: string, { start, end }: BillPeriod) {
   await client.query("SAVEPOINT shared_meter");
   try {
     await client.query("SET LOCAL lock_timeout = '1s'"); // the registration's own reader locks what it reads
@@ -159,23 +159,24 @@ const same = (a: Set<string> | null, b: Set<string> | null) => a !== null && b !
 export async function readingView(session: Session, request: Request): Promise<ReadingView | null> {
   if (!await brandV3ReadForOrg(session.orgId)) return null;
   session = await guardEffectiveSession(session, "stmt.view");
-  if (!isUuid(request.unitId) || !/^\d{4}-(0[1-9]|1[0-2])$/.test(request.month)) throw new FlowError("errors.notFound");
+  assertPerm(session, "stmt.view");
+  if (!isUuid(request.unitId) || !isPeriodKey(request.month)) throw new FlowError("errors.notFound");
   const typed = Object.fromEntries(request.spaceIds.flatMap(id => { const row = typedReading(request.typed, id); return row ? [[id, row]] : []; }));
   return tx(session.userId, async client => withEffectiveAuthority(client, session, "stmt.view", async () => {
     // The unit's meter in use: figures of a replaced main meter are never continued. A draft is not registered.
-    const all = await many<Run>(client, `SELECT r.id::text, r.status::text, to_char(r.period_start, 'YYYY-MM') AS month, r.rate_minor_per_unit::text AS rate, r.inputs,
+    const all = (await many<Omit<Run, "month"> & BillPeriod>(client, `SELECT r.id::text, r.status::text, r.period_start::text AS start, r.period_end::text AS "end", r.rate_minor_per_unit::text AS rate, r.inputs,
         (SELECT array_agg(coalesce(l.room_id, r.unit_id)::text) FROM utility_allocation_lines l WHERE l.run_id = r.id AND l.bearer = 'tenant'
           AND (l.posted_invoice_line_id IS NOT NULL OR l.posted_ledger_transaction_id IS NOT NULL)) AS billed
       FROM utility_allocation_runs r JOIN meters m ON m.org_id = r.org_id AND m.id = r.meter_id
       WHERE r.org_id = $1 AND r.unit_id = $2 AND m.unit_id = $2 AND m.utility = 'electricity' AND m.room_id IS NULL AND m.archived_at IS NULL
-        AND r.status IN ('draft', 'approved', 'posted', 'pending_repost') ORDER BY r.period_start DESC, r.computed_at DESC`, [session.orgId, request.unitId]);
+        AND r.status IN ('draft', 'approved', 'posted', 'pending_repost') ORDER BY r.period_start DESC, r.computed_at DESC`, [session.orgId, request.unitId])).map(({ start, end, ...run }): Run => ({ ...run, month: periodKey({ start, end }) }));
     const runs = all.filter(run => run.status !== "draft");
     const leases = [...new Set(all.flatMap(run => readings(run.inputs).flatMap(row => row.leaseId ?? [])))];
     const contact = new Map(leases.length ? (await many<{ lease: string; contact: string }>(client,
       "SELECT lease_id::text AS lease, contact_id::text AS contact FROM lease_parties WHERE org_id = $1 AND lease_id = ANY($2::uuid[]) AND role = 'primary'", [session.orgId, leases])).map(row => [row.lease, row.contact]) : []);
     const were = (run: Run, space: string) => new Set(readings(run.inputs).flatMap(row => row.spaceId === space && row.leaseId ? contact.get(row.leaseId) ?? row.leaseId : []));
 
-    const now = await tenants(client, session.orgId, request.unitId, request.month);
+    const now = await tenants(client, session.orgId, request.unitId, periodOf(request.month));
     const last: ReadingView["last"] = {};
     // Out of order: a later registered month already starts from a figure. Continuing from the same one would charge the same kWh twice.
     const later = runs.some(run => run.month > request.month), stored = all.find(run => run.month === request.month);
@@ -210,16 +211,18 @@ export async function readingView(session: Session, request: Request): Promise<R
       if (!run || (request.rate !== undefined && Number(request.rate) !== rateMajorFromStored(run.rate))) return contactUs; // A wrong price isn't made up by readings.
       const before = (id: string) => readings(run.inputs).find(row => row.spaceId === id);
       const changed = request.spaceIds.filter(id => run.billed?.includes(id) && typed[id] && (Number(typed[id].prev) !== before(id)?.previousKwh || Number(typed[id].curr) !== before(id)?.currentKwh));
-      const later = runs.filter(other => other.month > run.month), month = addMonth(run.month);
+      // The next registration starts the day after this one ends, with the days it has already or the ones the page fills in.
+      const first = addDays(periodOf(run.month).end, 1), month = all.find(other => periodOf(other.month).start === first)?.month ?? periodKey(periodFrom(first));
+      const later = runs.filter(other => other.month > run.month);
       // The month after next is registered or reviewed, or the next one is billed: another registration already continued from this figure.
       if (!changed.length || all.some(other => other.month > month) || later.some(other => other.billed?.some(id => changed.includes(id)))) return contactUs;
       // A shared meter's part moves between the rooms with every reading, so the next month doesn't restore it.
       if ([run, ...later].some(other => (other.inputs as { sharedMeter?: unknown }).sharedMeter)) return contactUs;
-      const then = await tenants(client, session.orgId, request.unitId, month), byReading = await readSpaces(client, session.orgId, request.unitId);
+      const then = await tenants(client, session.orgId, request.unitId, periodOf(month)), byReading = await readSpaces(client, session.orgId, request.unitId);
       // Only a wrong 本期度數 continues into the next month, only by readings (平均分攤 has none), and only for the tenant who paid for it and stays through that month.
       const continues = (id: string) => before(id)?.currentKwh != null && Number(typed[id].prev) === before(id)!.previousKwh && byReading.has(id)
         && were(run, id).size === 1 && same(were(run, id), then.who(id)) && then.stays(id);
-      return changed.every(continues) && !await sharedMeterIn(client, session, request.unitId, month) ? { kind: "next", month, runId: later[0]?.id ?? null } : contactUs;
+      return changed.every(continues) && !await sharedMeterIn(client, session, request.unitId, periodOf(month)) ? { kind: "next", month, runId: later[0]?.id ?? null } : contactUs;
     };
     /** Read again, not taken from the address: once the order is right, the notice is gone. */
     const order = async (): Promise<OrderHelp | null> => {
@@ -231,7 +234,7 @@ export async function readingView(session: Session, request: Request): Promise<R
         if (spaces.some(id => next.get(id)!.to < first.get(id)!.to)) return { ...found, kind: later ? "later" : "earlier", restart: true, ...(later && spaces.some(id => other.billed?.includes(id)) && { billed: true as const }) };
         if (!later) return { ...found, kind: "earlier" };
         if (!spaces.some(id => other.billed?.includes(id))) return { ...found, kind: "later" };
-        const then = await tenants(client, session.orgId, request.unitId, other.month);
+        const then = await tenants(client, session.orgId, request.unitId, periodOf(other.month));
         // Certain only when one lease has the whole share of the month, and the leases still say the same person.
         const one = (month: Run, at: typeof now, id: string) => { const [person, ...more] = were(month, id); return readings(month.inputs).filter(row => row.spaceId === id).length === 1 && !more.length && same(new Set([person]), at.who(id)) ? person : null; };
         const pairs = spaces.map(id => [one(run, now, id), one(other, then, id)]), certain = pairs.every(([a, b]) => a && b);

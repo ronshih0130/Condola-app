@@ -99,6 +99,7 @@ function withoutApprovedDepositCopy(source: string, rel: string) {
   for (const [exact, count] of [
     ['"更正收款紀錄"', 1], // Round 33 correction sheet title.
     ['"作廢此筆收款紀錄？"', 1], // Round 33 void confirmation.
+    ['"收款紀錄"', 1], // Brand 4.0: the heading above the payments (hub brand-4.0/wave6 x-dep*, x-desktop-deposit).
     [">收款證明</a>", 3], // MGT-110 R3-DEP proof links, including history.
     ['"收款證明"', 1], // MGT-110 R3-DEP proof filename fallback.
     ['>收款證明（選填）<', 1], // Round 33 frames (brand-3.0.html 「第三十三輪」, approved 2026-11-28): the optional proof field label.
@@ -542,7 +543,7 @@ test("B-125 R16-TONE: the stop-collection note exception is exact and v3-only", 
 // Round 33 / MGT-110 R3-DEP: exact copy only, with no file-wide or substring exemption.
 test("MGT-110: deposit copy exemptions preserve unapproved labels and other files", () => {
   const lane = "src/components/v3/deposit/deposit.tsx";
-  for (const exact of ['"更正收款紀錄"', '"作廢此筆收款紀錄？"', '"收款證明"', '>收款證明</a>'.repeat(3), '>收款證明（選填）<']) {
+  for (const exact of ['"更正收款紀錄"', '"作廢此筆收款紀錄？"', '"收款紀錄"', '"收款證明"', '>收款證明</a>'.repeat(3), '>收款證明（選填）<']) {
     assert.equal(withoutApprovedDepositCopy(exact, lane).includes("收款"), false);
     assert.equal(withoutApprovedDepositCopy(exact + exact, lane).includes("收款"), true);
     assert.equal(withoutApprovedDepositCopy(exact, "src/components/other.tsx"), exact);
@@ -916,7 +917,71 @@ test("C4: directly referenced 3.0 catalog keys obey the English glossary", () =>
 // MGT-107: Design Session 2026-12-07
 test("MGT-107 approved removal copy",async()=>{
  const {R3MO_COPY:c,R3MO_ELECTRICITY_EN:en}=await import("./lanes/brand-v3-r3mo");
- assert.equal(c.removeItem,"移除項目"); assert.equal(en.removeItem,"Remove item"); assert.deepEqual(Object.keys(en),["removeItem"]);
+ // Spec-Change: MGT-170-AC8 the English list also holds this story's sentences, tested below.
+ assert.equal(c.removeItem,"移除項目"); assert.equal(en.removeItem,"Remove item");
+});
+
+// MGT-170-AC8 (Design, adopted 2026-12-24)
+test("MGT-170-AC8 approved copy, both languages",async()=>{
+ const {R3MO_COPY:c,R3MO_ELECTRICITY_EN:en}=await import("./lanes/brand-v3-r3mo"),{j32Copy}=await import("./lanes/brand-v3-j32");
+ assert.deepEqual(en,{removeItem:"Remove item",
+  electricityWhole:"{金額} for the whole period",
+  electricityAddByHand:"Add electricity deduction",electricityByHandAdded:"Electricity deduction added, with an amount entered by hand.",
+  electricityOnlyPart:"Electricity for the whole period is {金額}. Please enter only this tenant's part.",
+  electricityRest:"The remaining {金額} won't be charged to any tenant automatically.",
+  electricityCorrect:"The move-out date or a lease changed after this electricity was registered, so it can't be filled in automatically. Please correct the registration. If the readings and amounts are right, leave them as they are, then calculate and confirm. The electricity is then worked out again by the days lived here.",
+  electricitySettledMeter:"The move-out date or a lease changed after this electricity was registered, but another tenant's part is already on a bill or taken from a security deposit, so the registration can't be corrected. Please add this tenant's electricity from the meter reading on the move-out day.",
+  electricitySettledDays:"The move-out date or a lease changed after this electricity was registered, but another tenant's part is already on a bill or taken from a security deposit, so the registration can't be corrected. Please add this tenant's electricity for the days they lived here.",
+  electricityAskMeter:"The move-out date or a lease changed after this electricity was registered, so it can't be filled in automatically. Please ask an administrator or property manager to correct the registration. If that isn't possible, add this tenant's electricity from the meter reading on the move-out day.",
+  electricityAskDays:"The move-out date or a lease changed after this electricity was registered, so it can't be filled in automatically. Please ask an administrator or property manager to correct the registration. If that isn't possible, add this tenant's electricity for the days they lived here.",
+  electricityOtherMeter:"The electricity registered doesn't match the days this tenant lived here, so it can't be filled in automatically. Please add this tenant's electricity from the meter reading on the move-out day.",
+  electricityOtherDays:"The electricity registered doesn't match the days this tenant lived here, so it can't be filled in automatically. Please add this tenant's electricity for the days they lived here.",
+  electricityRegistered:"{金額} registered",
+  electricityOwnPart:"{金額} is registered. Please enter this tenant's part.",
+  electricityAboveOwnPart:"This is more than the {金額} registered. Please check it.",
+  electricityReplacedLeft:"The electricity registration was corrected, but this settlement still has an electricity deduction entered by hand ({起}–{迄}, {金額}). Please remove it.",
+  electricityEarlier:"The electricity registration was corrected, but this settlement still has the earlier electricity deduction ({起}–{迄}, {金額}). Please remove it first, then deduct the corrected amount, {分攤金額}, from the security deposit.",
+  electricityEarlierByHand:"The electricity registration was corrected, but this settlement still has the earlier electricity deduction ({起}–{迄}, {金額}). Please remove it first, then choose “{按鈕}” and enter the amount again.",
+  electricityEarlierLeft:"The electricity registration was corrected, but this settlement still has the earlier electricity deduction ({起}–{迄}, {金額}). Please remove it.",
+  electricityChanged:"The move-out date or a lease changed after this electricity was registered, so the electricity deduction in this settlement ({起}–{迄}, {金額}) has to be worked out again. Please correct the registration first. If the readings and amounts are right, leave them as they are, then calculate and confirm.",
+  electricityChangedRemove:"The move-out date or a lease changed after this electricity was registered, so the electricity deduction in this settlement ({起}–{迄}, {金額}) has to be worked out again. Please remove it first, then choose “{按鈕}” and enter the amount.",
+  electricityUnsigned:"The lease for {房間} from {起租日} isn't signed by everybody yet, so this tenant's amount includes the electricity for {起租日} to {迄}. Have the lease signed and correct the electricity registration before you send this settlement, or add this tenant's electricity from the meter reading on the move-out day. After it is sent, the registration can't be corrected.",
+  electricityOwnerUntilSigned:"The lease for {房間} from {起租日} isn't signed by everybody yet, so the owner bears the electricity for {起租日} to {迄} for now. To charge it to that tenant, correct the electricity registration once the lease is signed.",
+  electricityCorrectLink:"Correct registration",
+  electricityReplaced:"The electricity registration was corrected, but this settlement still has an electricity deduction entered by hand ({起}–{迄}, {金額}). Please remove it first, then deduct this tenant's part, {分攤金額}, from the security deposit.",
+  electricityReplacedByHand:"The electricity registration was corrected, but this settlement still has an electricity deduction entered by hand ({起}–{迄}, {金額}). Please remove it first, then choose “{按鈕}” and enter the amount again.",
+  electricityAbove:"This is more than the {金額} registered for the whole period. Please check it.",electricityChecked:"I've checked the electricity deduction",
+  electricityUnspecified:"There is also an electricity deduction without a period. Please check whether it already covers the periods above.",
+  electricityPart:"{金額} taken from the security deposit"});
+ assert.deepEqual([c.electricityWhole,c.electricityAddByHand,c.electricityByHandAdded,c.electricityOnlyPart,c.electricityRest,c.electricityUnsigned,c.electricityCorrectLink,c.electricityReplaced,c.electricityReplacedByHand,c.electricityAbove,c.electricityChecked,c.electricityUnspecified,c.electricityPart],
+ ["整段期間 {金額}","新增電費扣款","已新增電費扣款，金額為人工填寫。",
+  "整段期間的電費為 {金額}，請只填寫這位租客的部分。","其餘 {金額} 不會自動向租客收取。",
+  "{房間}自 {起租日} 起的租約尚未完成簽署，因此這位租客的金額包含 {起租日} 至 {迄} 的電費。請先完成簽署並更正電費登記，再送出結算；或依搬離日的電表度數，新增這位租客的電費扣款。結算送出後，即無法更正。","更正電費登記",
+  "電費登記已更正，此份結算仍有人工填寫的電費扣款（{起}–{迄}，{金額}）。請先移除此筆扣款，再按「從押金扣」加入分攤後的 {分攤金額}。",
+  "電費登記已更正，此份結算仍有人工填寫的電費扣款（{起}–{迄}，{金額}）。請先移除此筆扣款，再按「{按鈕}」重新填寫金額。",
+  "此金額高於整段期間的電費 {金額}，請確認是否正確。","我已確認電費扣款金額","另有未指定期間的電費扣款，請確認是否已包含上列期間。","已用押金扣抵 {金額}"]);
+ // MGT-208 (Design, adopted 2026-12-24)
+ assert.equal(c.electricityOwnerUntilSigned,"{房間}自 {起租日} 起的租約尚未完成簽署，因此 {起租日} 至 {迄} 的電費暫由屋主負擔。如要向該租客收取，請於簽署完成後更正電費登記。");
+ for(const [key,text] of Object.entries({
+  electricityCorrect:"登記電費後，搬離日或租約有變更，因此無法自動帶入。請更正此筆電費登記：度數和金額正確時無需修改，按「試算」和「確認登記電費」後，系統會依入住天數重新計算。",
+  electricitySettledMeter:"登記電費後，搬離日或租約有變更，但另一位租客的電費已列入帳單或已用押金扣抵，因此無法更正。請依搬離日的電表度數，新增這位租客的電費扣款。",
+  electricitySettledDays:"登記電費後，搬離日或租約有變更，但另一位租客的電費已列入帳單或已用押金扣抵，因此無法更正。請依這位租客的入住天數，新增電費扣款。",
+  electricityAskMeter:"登記電費後，搬離日或租約有變更，因此無法自動帶入。請管理員或經理更正此筆電費登記；無法更正時，請依搬離日的電表度數，新增這位租客的電費扣款。",
+  electricityAskDays:"登記電費後，搬離日或租約有變更，因此無法自動帶入。請管理員或經理更正此筆電費登記；無法更正時，請依這位租客的入住天數，新增電費扣款。",
+  electricityOtherMeter:"已登記的電費與這位租客的入住天數不一致，因此無法自動帶入。請依搬離日的電表度數，新增這位租客的電費扣款。",
+  electricityOtherDays:"已登記的電費與這位租客的入住天數不一致，因此無法自動帶入。請依這位租客的入住天數，新增電費扣款。",
+  electricityRegistered:"已登記 {金額}",
+  electricityOwnPart:"已登記的電費為 {金額}，請填寫這位租客應付的部分。",
+  electricityAboveOwnPart:"此金額高於已登記的電費 {金額}，請確認是否正確。",
+  electricityReplacedLeft:"電費登記已更正，此份結算仍有人工填寫的電費扣款（{起}–{迄}，{金額}）。請移除此筆扣款。",
+  electricityEarlier:"電費登記已更正，此份結算仍有更正前的電費扣款（{起}–{迄}，{金額}）。請先移除此筆扣款，再按「從押金扣」加入更正後的 {分攤金額}。",
+  electricityEarlierByHand:"電費登記已更正，此份結算仍有更正前的電費扣款（{起}–{迄}，{金額}）。請先移除此筆扣款，再按「{按鈕}」重新填寫金額。",
+  electricityEarlierLeft:"電費登記已更正，此份結算仍有更正前的電費扣款（{起}–{迄}，{金額}）。請移除此筆扣款。",
+  electricityChanged:"登記電費後，搬離日或租約有變更，因此此份結算的電費扣款（{起}–{迄}，{金額}）需要重新計算。請先更正此筆電費登記：度數和金額正確時無需修改，按「試算」和「確認登記電費」即可。",
+  electricityChangedRemove:"登記電費後，搬離日或租約有變更，因此此份結算的電費扣款（{起}–{迄}，{金額}）需要重新計算。請先移除此筆扣款，再按「{按鈕}」填寫金額。",
+ }))assert.equal(c[key as keyof typeof c],text,key);
+ assert.deepEqual([j32Copy("zh-TW").deductedPart,j32Copy("zh-TW").registered.bill,j32Copy("zh-TW").registered.settlement],["已用押金扣抵 {amount}","電費已登記，會列入租客的下一張帳單。","電費已登記。租客已登記搬離，請在退租結算處理此筆電費。"]);
+ assert.deepEqual([j32Copy("en").deductedPart,j32Copy("en").registered.bill,j32Copy("en").registered.settlement],["{amount} taken from the security deposit","Electricity recorded. It goes on the tenant's next bill.","Electricity recorded. The tenant's move-out is recorded, so please handle this electricity in the move-out settlement."]);
 });
 
 // MGT-170 / Round 37 (Ron 2026-12-06)

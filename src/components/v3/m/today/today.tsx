@@ -245,7 +245,7 @@ export function NoBills({ month, preview, locale }: { month: number; preview: bo
 /** Brand 3.0 set-up: a company that already works keeps its rows; only a page without any shows the checklist alone. A lease
  * that waits for a signature stands above the checklist (MGT-210), so it isn't counted here. A source that couldn't be read
  * is not "no rows". */
-function workDuringSetup(loaded: ReturnType<typeof todayOverview>, turns: TodayTurns): boolean {
+export function workDuringSetup(loaded: ReturnType<typeof todayOverview>, turns: TodayTurns): boolean {
   if (loaded.state !== "ready") return loaded.state === "unavailable";
   const signings = todaySignings(turns);
   return loaded.missing.length > 0 || loaded.mineCount + loaded.othersCount + loaded.collapsed.length > signings.mine.length + signings.others.length;

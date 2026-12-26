@@ -1,6 +1,7 @@
 // The statements of the money page's month as they were written before they were read step by step, word for word: the rule in its plain
 // form. If the rule itself changes later, this copy has to change with it; the comparison then still shows that both forms say the same.
-// It has changed once, with lease_end_invoices on: money received stays in its month when the lease is over (MGT-157-AC15).
+// It has changed once, with lease_end_invoices on: money received stays in its month when the lease is over (MGT-157-AC15). And in both
+// forms since a bill can be settled from the deposit (MGT-157-AC9): that part isn't owed and isn't received.
 /** Rent roll, bills and pending reports. $1 organization, $2 first day of the month, $3 instant. */
 const POPULATION = `
 WITH calendar AS (
@@ -36,7 +37,7 @@ WITH calendar AS (
   -- Driven from the invoice (one row per invoice) joined to its eligible lease.
   SELECT i.id, e.lease_id, date_trunc('month', i.period_start)::date AS month,
          i.currency::text AS currency, i.due_date, i.total_minor,
-         coalesce(a.confirmed, 0) AS confirmed, e.place, e.property_today
+         coalesce(a.confirmed, 0) AS confirmed, i.deposit_settled_minor AS settled, e.place, e.property_today
     FROM invoices i
     JOIN eligible_leases e ON e.lease_id = i.lease_id
     LEFT JOIN confirmed_allocations a ON a.invoice_id = i.id
@@ -44,9 +45,9 @@ WITH calendar AS (
      AND i.status NOT IN ('draft','void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL
 ), bill_rows AS (
   SELECT lease_id, month, min(currency) AS currency, count(DISTINCT currency)::int AS currency_count,
-         min(place) AS place, sum(total_minor) AS total, sum(confirmed) AS confirmed,
-         greatest(sum(total_minor) - sum(confirmed), 0) AS remaining,
-         coalesce(min(due_date) FILTER (WHERE confirmed < total_minor), min(due_date)) AS due_date,
+         min(place) AS place, sum(total_minor) AS total, sum(confirmed) AS confirmed, sum(settled) AS settled,
+         greatest(sum(total_minor) - sum(confirmed) - sum(settled), 0) AS remaining,
+         coalesce(min(due_date) FILTER (WHERE confirmed + settled < total_minor), min(due_date)) AS due_date,
          property_today
     FROM eligible_invoices GROUP BY lease_id, month, property_today
 ), pending_reports AS (
@@ -62,7 +63,7 @@ WITH calendar AS (
     FROM pending_reports p
     CROSS JOIN LATERAL (
       SELECT b.lease_id, b.month FROM bill_rows b
-       WHERE b.lease_id = p.lease_id AND b.currency = p.currency AND b.confirmed < b.total
+       WHERE b.lease_id = p.lease_id AND b.currency = p.currency AND b.confirmed + b.settled < b.total
        ORDER BY b.due_date, b.month, b.lease_id LIMIT 1
     ) b
    WHERE NOT EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.payment_id = p.id)
@@ -72,6 +73,7 @@ WITH calendar AS (
 ), selected_bill_states AS (
   SELECT b.*, CASE
            WHEN b.confirmed >= b.total THEN 'paid'
+           WHEN b.confirmed + b.settled >= b.total THEN 'settled'
            WHEN b.has_pending_report THEN 'reported'
            WHEN b.due_date < b.property_today THEN 'overdue'
            WHEN b.confirmed > 0 AND b.confirmed < b.total THEN 'partial'
@@ -83,6 +85,8 @@ WITH calendar AS (
   -- (no dedicated due_today tab). Pending reports still belong to reported.
   SELECT b.*, CASE WHEN b.status = 'partial'
                   THEN CASE WHEN b.due_date = b.property_today THEN 'due_today' ELSE 'future' END
+                  -- MGT-157-AC9: a part was received and the deposit settled the rest: that part stays in the month, as paid. moneyBillMatchesTab has the same rule.
+                  WHEN b.status = 'settled' AND b.confirmed > 0 THEN 'paid'
                   ELSE b.status END AS filter_status
     FROM selected_bill_states b
 ), selected_reports AS (
@@ -131,7 +135,7 @@ WITH calendar AS (
   -- Driven from the invoice (one row per invoice) joined to its eligible lease.
   SELECT i.id, e.lease_id, date_trunc('month', i.period_start)::date AS month,
          i.currency::text AS currency, i.due_date, i.total_minor,
-         coalesce(a.confirmed, 0) AS confirmed, e.place, e.property_today
+         coalesce(a.confirmed, 0) AS confirmed, i.deposit_settled_minor AS settled, e.place, e.property_today
     FROM invoices i
     JOIN eligible_leases e ON e.lease_id = i.lease_id
     LEFT JOIN confirmed_allocations a ON a.invoice_id = i.id
@@ -139,12 +143,12 @@ WITH calendar AS (
      AND i.status NOT IN ('draft','void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL
      AND (e.lease_status IN ('pending_signature','active') OR EXISTS (SELECT 1 FROM invoices x WHERE x.org_id = $1 AND x.lease_id = i.lease_id
        AND x.period_start IS NOT NULL AND date_trunc('month', x.period_start) = date_trunc('month', i.period_start)
-       AND (x.status IN ('void','written_off') OR (x.status IN ('open','partially_paid') AND x.balance_minor > 0))) OR coalesce(a.confirmed, 0) > 0)
+       AND (x.status IN ('void','written_off') OR (x.status IN ('open','partially_paid') AND x.balance_minor > 0))) OR coalesce(a.confirmed, 0) + i.deposit_settled_minor > 0)
 ), bill_rows AS (
   SELECT lease_id, month, min(currency) AS currency, count(DISTINCT currency)::int AS currency_count,
-         min(place) AS place, sum(total_minor) AS total, sum(confirmed) AS confirmed,
-         greatest(sum(total_minor) - sum(confirmed), 0) AS remaining,
-         coalesce(min(due_date) FILTER (WHERE confirmed < total_minor), min(due_date)) AS due_date,
+         min(place) AS place, sum(total_minor) AS total, sum(confirmed) AS confirmed, sum(settled) AS settled,
+         greatest(sum(total_minor) - sum(confirmed) - sum(settled), 0) AS remaining,
+         coalesce(min(due_date) FILTER (WHERE confirmed + settled < total_minor), min(due_date)) AS due_date,
          property_today
     FROM eligible_invoices GROUP BY lease_id, month, property_today
 ), pending_reports AS (
@@ -160,7 +164,7 @@ WITH calendar AS (
     FROM pending_reports p
     CROSS JOIN LATERAL (
       SELECT b.lease_id, b.month FROM bill_rows b
-       WHERE b.lease_id = p.lease_id AND b.currency = p.currency AND b.confirmed < b.total
+       WHERE b.lease_id = p.lease_id AND b.currency = p.currency AND b.confirmed + b.settled < b.total
        ORDER BY b.due_date, b.month, b.lease_id LIMIT 1
     ) b
    WHERE NOT EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.payment_id = p.id)
@@ -170,6 +174,7 @@ WITH calendar AS (
 ), selected_bill_states AS (
   SELECT b.*, CASE
            WHEN b.confirmed >= b.total THEN 'paid'
+           WHEN b.confirmed + b.settled >= b.total THEN 'settled'
            WHEN b.has_pending_report THEN 'reported'
            WHEN b.due_date < b.property_today THEN 'overdue'
            WHEN b.confirmed > 0 AND b.confirmed < b.total THEN 'partial'
@@ -181,6 +186,8 @@ WITH calendar AS (
   -- (no dedicated due_today tab). Pending reports still belong to reported.
   SELECT b.*, CASE WHEN b.status = 'partial'
                   THEN CASE WHEN b.due_date = b.property_today THEN 'due_today' ELSE 'future' END
+                  -- MGT-157-AC9: a part was received and the deposit settled the rest: that part stays in the month, as paid. moneyBillMatchesTab has the same rule.
+                  WHEN b.status = 'settled' AND b.confirmed > 0 THEN 'paid'
                   ELSE b.status END AS filter_status
     FROM selected_bill_states b
 ), selected_reports AS (
@@ -191,14 +198,14 @@ WITH calendar AS (
 ), b124_stop_invoices AS (
   SELECT i.id, e.lease_id, date_trunc('month', i.period_start)::date AS month, i.currency::text AS currency, i.due_date,
          i.balance_minor, i.status::text AS status, i.updated_at, e.place, e.property_today,
-         CASE WHEN i.status = 'written_off' THEN coalesce(a.confirmed, 0) ELSE 0 END AS received
+         CASE WHEN i.status = 'written_off' THEN coalesce(a.confirmed, 0) ELSE 0 END AS received, i.deposit_settled_minor AS settled
     FROM invoices i JOIN eligible_leases e ON e.lease_id = i.lease_id
     LEFT JOIN confirmed_allocations a ON a.invoice_id = i.id
    WHERE i.org_id = $1 AND i.status IN ('void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL
      AND date_trunc('month', i.period_start)::date = $2::date
 ), b124_stop_parts AS (
   SELECT s.lease_id, s.month, min(s.currency) AS currency, count(DISTINCT s.currency)::int AS currency_count, min(s.place) AS place,
-         count(*)::int AS stop_count, sum(s.balance_minor) AS stop_amount, sum(s.received) AS received,
+         count(*)::int AS stop_count, sum(s.balance_minor) AS stop_amount, sum(s.received) AS received, sum(s.settled) AS settled,
          (array_agg(s.status ORDER BY s.updated_at DESC, s.id DESC))[1] AS stop_kind, min(s.due_date) AS due_date, s.property_today,
          -- R11-ROW-MIXED: 「{帳單} 已作廢／已轉呆帳」 per stopped bill, oldest due first.
          jsonb_agg(jsonb_build_object('charge', CASE WHEN NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = s.id AND il.charge_type <> 'rent') THEN 'rent'
@@ -206,40 +213,44 @@ WITH calendar AS (
     FROM b124_stop_invoices s GROUP BY s.lease_id, s.month, s.property_today
 ), b124_targets AS (
   SELECT i.lease_id, bool_or(i.einvoice_status IN ('issued','allowance_issued')) AS einvoice,
-         bool_or(i.paid_minor > 0 OR EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.invoice_id = i.id)) AS paid,
+         bool_or(i.paid_minor > 0 OR i.deposit_settled_minor > 0 OR EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.invoice_id = i.id)) AS paid,
          -- MGT-157-AC8 amended (Ron Q13 = A): the dialog's checkboxes, one per collectible bill, oldest due first.
          jsonb_agg(jsonb_build_object('id', i.id::text, 'charge', CASE WHEN NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = i.id AND il.charge_type <> 'rent') THEN 'rent'
               WHEN NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = i.id AND il.charge_type <> 'utility') THEN 'utility' ELSE 'bill' END,
            'amountMinor', i.balance_minor::text,
-           'paid', i.paid_minor > 0 OR EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.invoice_id = i.id))
+           'paid', i.paid_minor > 0 OR i.deposit_settled_minor > 0 OR EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.invoice_id = i.id))
            ORDER BY i.due_date, i.id) AS bills
     FROM invoices i JOIN eligible_leases e ON e.lease_id = i.lease_id
    WHERE i.org_id = $1 AND i.status IN ('open','partially_paid') AND i.balance_minor > 0 AND i.total_minor > 0
      AND i.period_start IS NOT NULL AND date_trunc('month', i.period_start)::date = $2::date
    GROUP BY i.lease_id
 ), b124_rows AS (
-  SELECT b.lease_id, b.month, b.currency, CASE WHEN s.received > 0 AND s.currency <> b.currency THEN 2 ELSE b.currency_count END AS currency_count, b.place,
-         b.total + coalesce(s.received, 0) AS total, b.confirmed + coalesce(s.received, 0) AS confirmed, b.remaining, b.due_date,
-         b.property_today, b.has_pending_report, b.filter_status, true AS counted, s.stop_count, s.stop_amount, s.stop_kind, s.stop_items
+  SELECT b.lease_id, b.month, b.currency, CASE WHEN s.received + s.settled > 0 AND s.currency <> b.currency THEN 2 ELSE b.currency_count END AS currency_count, b.place,
+         b.total + coalesce(s.received + s.settled, 0) AS total, b.confirmed + coalesce(s.received, 0) AS confirmed,
+         b.settled + coalesce(s.settled, 0) AS settled, b.remaining, b.due_date,
+         b.property_today, b.has_pending_report,
+         CASE WHEN b.filter_status = 'settled' AND s.received > 0 THEN 'paid' ELSE b.filter_status END AS filter_status, true AS counted, s.stop_count, s.stop_amount, s.stop_kind, s.stop_items
     FROM selected_bills b LEFT JOIN b124_stop_parts s ON s.lease_id = b.lease_id AND s.month = b.month
   UNION ALL
-  SELECT s.lease_id, s.month, s.currency, s.currency_count, s.place, s.received, s.received, 0, s.due_date,
-         s.property_today, false, CASE WHEN s.received > 0 THEN 'paid' ELSE 'stopped' END, false, s.stop_count, s.stop_amount, s.stop_kind, s.stop_items
+  SELECT s.lease_id, s.month, s.currency, s.currency_count, s.place, s.received + s.settled, s.received, s.settled, 0, s.due_date,
+         s.property_today, false, CASE WHEN s.received > 0 THEN 'paid' WHEN s.settled > 0 THEN 'settled' ELSE 'stopped' END, false, s.stop_count, s.stop_amount, s.stop_kind, s.stop_items
     FROM b124_stop_parts s
    WHERE NOT EXISTS (SELECT 1 FROM selected_bills b WHERE b.lease_id = s.lease_id AND b.month = s.month)
 ), b124_counted AS (
-  SELECT * FROM b124_rows WHERE filter_status <> 'stopped'
+  SELECT * FROM b124_rows WHERE counted OR filter_status = 'paid'
 )`;
-const SUMS = `
+const SUMS = `, counted_bills AS (
+  SELECT * FROM selected_bills WHERE filter_status <> 'settled'
+)
 SELECT c.today::text, c.timezone,
        (SELECT count(*)::int FROM selected_bills WHERE currency_count <> 1) AS invalid_currencies,
-       (SELECT count(*)::int FROM selected_bills) AS all_count,
+       (SELECT count(*)::int FROM counted_bills) AS all_count,
        (SELECT coalesce(jsonb_object_agg(status, n), '{}'::jsonb) FROM
-         (SELECT filter_status AS status, count(*)::int AS n FROM selected_bills GROUP BY filter_status) s) AS counts,
+         (SELECT filter_status AS status, count(*)::int AS n FROM counted_bills GROUP BY filter_status) s) AS counts,
        (SELECT coalesce(jsonb_agg(t ORDER BY t.currency), '[]'::jsonb) FROM (
-         SELECT currency, sum(total)::text AS "totalMinor", sum(confirmed)::text AS "confirmedMinor",
-                count(*)::int AS "billedRows", count(*) FILTER (WHERE status = 'paid')::int AS "paidRows"
-           FROM selected_bills GROUP BY currency) t) AS totals,
+         SELECT currency, sum(total - settled)::text AS "totalMinor", sum(confirmed)::text AS "confirmedMinor",
+                count(*)::int AS "billedRows", count(*) FILTER (WHERE filter_status = 'paid')::int AS "paidRows"
+           FROM counted_bills GROUP BY currency) t) AS totals,
        (SELECT coalesce(jsonb_agg(o ORDER BY o.currency), '[]'::jsonb) FROM (
          SELECT currency, sum(remaining)::text AS "amountMinor"
            FROM selected_bills WHERE filter_status = 'overdue' GROUP BY currency) o) AS overdue,
@@ -330,5 +341,5 @@ const statements = (population: string, list: string, rows: string, sums = SUMS)
   reportList: population + REPORT_LIST, place: population + PLACE.replaceAll("FROM selected_bills ", `FROM ${rows} `) });
 export type MonthStatement = keyof ReturnType<typeof statements>;
 /** With ended leases the sums leave out only the months in which every bill was stopped and nothing had been received. */
-const SUMS_WITH_ENDED = SUMS.replaceAll("FROM selected_bills", "FROM b124_counted").replace("FILTER (WHERE status = 'paid')", "FILTER (WHERE filter_status = 'paid')");
+const SUMS_WITH_ENDED = SUMS.replaceAll("FROM selected_bills", "FROM b124_counted").replace('sum(total)::text AS "totalMinor"', `sum(CASE WHEN counted THEN total ELSE confirmed END)::text AS "totalMinor"`);
 export const MONEY_MONTH_BEFORE = { off: statements(POPULATION, LIST, "selected_bills"), on: statements(WITH_ENDED, LIST_WITH_ENDED, "b124_rows", SUMS_WITH_ENDED) };

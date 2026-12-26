@@ -31,10 +31,14 @@ test("MGT-232-AC2: each role gets the links it can use, with each switch on and 
 });
 
 test("MGT-232-AC2: a role of one's own needs the right of the address and the right of the page", async () => {
-  assert.deepEqual(await labels(custom(["pay.record", "stmt.view", "stmt.generate", "leases.edit"])), ["帳單預覽", "電費登記", "記錄收到的錢"]);
-  assert.deepEqual(await labels(custom(["stmt.view", "stmt.generate", "leases.edit"])), ["電費登記"]);
-  assert.deepEqual(await labels(custom(["pay.record", "stmt.generate", "leases.edit"])), ["帳單預覽", "記錄收到的錢"]);
+  assert.deepEqual(await labels(custom(["props.view", "pay.record", "stmt.view", "stmt.generate", "leases.edit"])), ["帳單預覽", "電費登記", "記錄收到的錢"]);
+  assert.deepEqual(await labels(custom(["props.view", "stmt.view", "stmt.generate", "leases.edit"])), ["電費登記"]);
+  assert.deepEqual(await labels(custom(["props.view", "pay.record", "stmt.generate", "leases.edit"])), ["記錄收到的錢"], "without stmt.view the preview can't read its bills");
+  assert.deepEqual(await labels(custom(["pay.record", "stmt.view", "stmt.generate", "leases.edit"])), ["電費登記", "記錄收到的錢"], "nor without props.view");
   assert.deepEqual(await labels(custom(["stmt.view"])), []);
+  // Take one right away, and exactly its own link goes.
+  assert.deepEqual(await labels(custom(["props.view", "pay.record", "stmt.view", "leases.edit"])), ["電費登記", "記錄收到的錢"], "without stmt.generate");
+  assert.deepEqual(await labels(custom(["props.view", "pay.record", "stmt.view", "stmt.generate"])), ["帳單預覽", "記錄收到的錢"], "without leases.edit");
 });
 
 test("MGT-232-AC2: a switch that can't be read is no link, and is asked only for people who may open the page", async () => {
@@ -47,13 +51,13 @@ test("MGT-232-AC2: a switch that can't be read is no link, and is asked only for
   await moneyWays(custom(["stmt.view"]), "2026-12", BACK, switches); assert.deepEqual(asked, ["record"]);
 });
 
-test("MGT-232-AC3/AC4: the preview takes the current month or a later one along, never an earlier one; the electricity none; and 「返回」 leads back to 收款", async () => {
+test("MGT-232-AC3/AC4: the preview takes the current month or the next along, no other; the electricity none; and 「返回」 leads back to 收款", async () => {
   const of = async (month: string) => Object.fromEntries((await moneyWays(session("admin"), month, BACK, { bills: answer(true), record: answer(true) }, "2026-12")).map(way => [way.key, way.href]));
   const december = await of("2026-12");
   assert.deepEqual([december.bills, december.utilities], ["/m/payments/bills?month=2026-12", "/m/rent/utilities"]);
   assert.equal(recordMoneyBackHref(new URL(december.record, "https://example.invalid").searchParams.get("from")), BACK);
   assert.equal((await of("2027-01")).bills, "/m/payments/bills?month=2027-01");
-  for (const month of ["2026-11", "2025-12", "0001-01", "9999-12"]) assert.equal((await of(month)).bills, "/m/payments/bills", month);
+  for (const month of ["2026-11", "2025-12", "0001-01", "2027-02", "2027-12", "9999-12"]) assert.equal((await of(month)).bills, "/m/payments/bills", month);
   assert.equal((await of("2026-11")).utilities, "/m/rent/utilities");
 });
 

@@ -32,13 +32,15 @@ import { requireOrgScope } from "./org-guard";
 import { latePaymentOwnerSql, ownedInMonthSql, reportStartSql } from "./payment-report-month";
 import { readTenantLeaseDueOrNull } from "./tenant-lease-due";
 
-/** Layouts and pages render concurrently; every reader owns its admission. */
-async function admitCustomRead(session: Session, key: PermKey) {
+/** Layouts and pages render concurrently; every reader owns its admission.
+ * `shared`: a page that is also for staff without this right uses the reader. Repairs are for every staff role to read. */
+async function admitCustomRead(session: Session, key: PermKey, shared = false) {
   if (session.kind !== "staff") return;
   if (session.customRole || customRolesAdmitted(session.orgId)) {
     const current = customRolesAdmitted(session.orgId) ? await resolveCustomRoleSession(session) : session;
-    if (current.customRole) assertPerm(current, key);
+    if (current.customRole) return assertPerm(current, key);
   }
+  if (!shared && key !== "tickets.update") assertPerm(session, key);
 }
 
 export type Tryout = { property: boolean; lease: boolean; statement: boolean; repair: boolean };
@@ -104,7 +106,7 @@ export async function loadManagerChrome(session: Session) {
           name: row?.name ?? "",
           defaultLocale: (row?.default_locale === "en" ? "en" : "zh-TW") as "zh-TW" | "en",
         },
-        badge: { pending: Number(countsRow?.pending ?? 0), tickets: Number(countsRow?.tickets ?? 0) },
+        badge: { pending: can(session, "pay.record") ? Number(countsRow?.pending ?? 0) : 0, tickets: Number(countsRow?.tickets ?? 0) },
       };
     }), requireOrgScope(session), effectiveReadOptions(session));
   } catch {
@@ -486,7 +488,8 @@ export async function searchTenants(session: Session, raw?: { q?: string; page?:
   return { ...result, q: parsed.q, page: parsed.page };
 }
 
-export type RoomLeaseSpan = { start: string; end: string };
+/** end: the recorded move-out day once there is one (leaves, with the tenant's name), else the end date; a lease without an end has its first day. */
+export type RoomLeaseSpan = { start: string; end: string; leaves?: true; tenant?: string };
 
 export type RoomOption = {
   id: string;
@@ -545,10 +548,16 @@ export async function vacantRooms(session: Session): Promise<RoomOption[]> {
           target_unit_id: string | null;
           start_date: string;
           end_date: string;
+          leaves: boolean;
+          tenant: string | null;
         }>(
           client,
           `SELECT l.id::text, l.unit_id::text, l.target_room_id::text, l.target_unit_id::text,
-                  l.start_date::text AS start_date, coalesce(l.end_date, l.start_date)::text AS end_date
+                  l.start_date::text AS start_date,
+                  CASE WHEN l.moved_out_on IS NULL THEN coalesce(l.end_date, l.start_date) ELSE greatest(l.start_date, l.moved_out_on) END::text AS end_date,
+                  l.moved_out_on IS NOT NULL AS leaves,
+                  CASE WHEN l.moved_out_on IS NOT NULL THEN (SELECT c.display_name FROM lease_parties lp JOIN contacts c ON c.org_id = lp.org_id AND c.id = lp.contact_id
+                    WHERE lp.org_id = l.org_id AND lp.lease_id = l.id AND lp.role = 'primary' ORDER BY lp.created_at, lp.id LIMIT 1) END AS tenant
              FROM leases l
             WHERE l.org_id = $1
               AND l.status IN ('pending_signature','active')
@@ -593,7 +602,7 @@ export async function vacantRooms(session: Session): Promise<RoomOption[]> {
             ? lease.target_room_id === row.id || lease.target_unit_id === row.unit_id
             : lease.target_unit_id === row.id || (lease.unit_id === row.unit_id && lease.target_room_id !== null),
         )
-        .map((lease) => ({ start: lease.start_date, end: lease.end_date })),
+        .map((lease) => ({ start: lease.start_date, end: lease.end_date, ...(lease.leaves ? { leaves: true as const, ...(lease.tenant ? { tenant: lease.tenant } : {}) } : {}) })),
     }));
   }), { orgId: session.orgId, environment: session.environment }, effectiveReadOptions(session));
 }
@@ -669,7 +678,7 @@ async function queryLeases(session: Session, opts?: ListOpts) {
 
 export async function listLeases(session: Session) {
   session = await guardEffectiveSession(session, "props.view");
-  await admitCustomRead(session, "props.view");
+  await admitCustomRead(session, "props.view", true);
   return (await queryLeases(session)).rows;
 }
 
@@ -754,12 +763,14 @@ export async function leaseDetail(session: Session, id: string) {
       status: string;
       total: string;
       paid: string;
+      settled: string;
+      has_sent_deduction: boolean;
       balance: string;
       currency: string;
       due_date: string;
     }>(
       client,
-      `SELECT id::text, status::text, total_minor::text AS total, paid_minor::text AS paid,
+      `SELECT id::text, status::text, total_minor::text AS total, paid_minor::text AS paid, deposit_settled_minor::text AS settled, has_sent_deduction,
               balance_minor::text AS balance, currency, due_date::text
          FROM invoices WHERE lease_id = $1 AND status NOT IN ('void','written_off') ORDER BY issue_date, created_at`,
       [id],
@@ -773,7 +784,12 @@ export async function leaseDetail(session: Session, id: string) {
         )
       : [];
     const open = invoices.filter((invoice) => invoice.status === "open" || invoice.status === "partially_paid");
+    const placed = open.some(i => i.has_sent_deduction)
+      ? await (await import("./bill-placement")).loadOpenBills(client, session.orgId, open, lines) : null;
     const dueMinor = open.reduce((sum, invoice) => {
+      const remaining = placed?.get(invoice.id);
+      if (remaining) return sum + remaining.reduce((n, l) =>
+        n + (l.chargeType === "rent" || l.chargeType === "utility" ? l.amountMinor : 0), 0);
       const invoiceLines = lines
         .filter((line) => line.invoice_id === invoice.id)
         .map((line) => ({ charge_type: line.charge_type, amount_minor: Number(line.amount), description: line.description }));
@@ -787,7 +803,8 @@ export async function leaseDetail(session: Session, id: string) {
     return {
       lease,
       signatures,
-      invoices,
+      invoices: invoices.map(({ id, status, total, paid, settled, balance, currency, due_date }) =>
+        ({ id, status, total, paid, settled, balance, currency, due_date })),
       lines,
       dueMinor,
       rentMinor: sumType("rent"),
@@ -975,6 +992,7 @@ export async function rentRoll(session: Session, propertyId?: string) {
       rent: string | null;
       due: string;
       received: string;
+      settled: string;
       balance: string;
       due_date: string | null;
       reported: boolean;
@@ -985,7 +1003,7 @@ export async function rentRoll(session: Session, propertyId?: string) {
               coalesce(r.id::text, u.id::text) AS space_id,
               CASE WHEN r.id IS NULL THEN u.label ELSE u.label || '-' || r.label END AS space_label,
               l.id::text AS lease_id, c.display_name AS tenant, l.rent_amount_minor::text AS rent,
-              coalesce(inv.due, 0)::text AS due, coalesce(inv.received, 0)::text AS received,
+              coalesce(inv.due, 0)::text AS due, coalesce(inv.received, 0)::text AS received, coalesce(inv.settled, 0)::text AS settled,
               coalesce(inv.balance, 0)::text AS balance, inv.due_date::text AS due_date,
               coalesce(rep.reported, false) AS reported
          FROM properties p
@@ -1002,8 +1020,8 @@ export async function rentRoll(session: Session, propertyId?: string) {
          LEFT JOIN lease_parties lp ON lp.lease_id = l.id AND lp.role = 'primary'
          LEFT JOIN contacts c ON c.id = lp.contact_id
          LEFT JOIN LATERAL (
-           SELECT coalesce(sum(i.total_minor), 0) AS due,
-                  coalesce(sum(i.paid_minor), 0) AS received,
+           SELECT coalesce(sum(i.total_minor - i.deposit_settled_minor), 0) AS due,
+                  coalesce(sum(i.paid_minor), 0) AS received, coalesce(sum(i.deposit_settled_minor), 0) AS settled,
                   coalesce(sum(i.balance_minor) FILTER (WHERE i.status IN ('open','partially_paid')), 0) AS balance,
                   min(i.due_date) FILTER (WHERE i.status IN ('open','partially_paid') AND i.balance_minor > 0) AS due_date
              FROM invoices i
@@ -1248,7 +1266,7 @@ export async function ticketDetail(session: Session, ticketId: string, includeAs
     }>(
       client,
       `SELECT c.id::text, c.body, c.is_internal AS internal, c.status_from::text, c.status_to::text,
-              c.created_at::text AS at, coalesce(p.display_name, '') AS author
+              (c.created_at AT TIME ZONE coalesce((SELECT o.timezone FROM organizations o WHERE o.id = c.org_id), 'Asia/Taipei'))::text AS at, coalesce(p.display_name, '') AS author
          FROM ticket_comments c
          LEFT JOIN profiles p ON p.id = c.author_user_id
         WHERE c.ticket_id = $1
@@ -1282,7 +1300,7 @@ export async function ticketDetail(session: Session, ticketId: string, includeAs
 
 export async function threadMessages(session: Session, threadId: string) {
   session = await guardEffectiveSession(session, "messages.send");
-  await admitCustomRead(session, "messages.send");
+  await admitCustomRead(session, "messages.send", true);
   return tx(session.userId, async (client) =>
     withEffectiveReadAuthority(client, session, "messages.send", async () => many<{ id: string; body: string; at: string; mine: boolean }>(
       client,
@@ -1400,16 +1418,16 @@ export async function tenantLeaseMoney(session: Session, leaseId: string) {
     // The aggregate excludes mixed currencies, including invoices hidden by RLS.
     // Keep the admitted lease details available without presenting invalid invoice amounts.
     const due = await readTenantLeaseDueOrNull(client, session.orgId, leaseId);
-    const invoices = due ? await many<{ id: string; paid: string; balance: string; status: string; currency: string }>(
+    const invoices = due ? await many<{ id: string; paid: string; settled: string; has_sent_deduction: boolean; balance: string; status: string; currency: string }>(
       client,
-      `SELECT id::text, paid_minor::text AS paid, balance_minor::text AS balance, status::text, currency
+      `SELECT id::text, paid_minor::text AS paid, deposit_settled_minor::text AS settled, has_sent_deduction, balance_minor::text AS balance, status::text, currency
          FROM invoices WHERE lease_id = $1 AND status IN ('open','partially_paid')`,
       [leaseId],
     ) : [];
     const lines = invoices.length
-      ? await many<{ invoice_id: string; charge_type: string; amount: string; description: string; period_start: string | null }>(
+      ? await many<{ invoice_id: string; charge_type: string; amount: string; description: string; period_start: string | null; line_no: number }>(
           client,
-          `SELECT il.invoice_id::text, il.charge_type::text, il.amount_minor::text AS amount, il.description,
+          `SELECT il.invoice_id::text, il.charge_type::text, il.amount_minor::text AS amount, il.description, il.line_no,
                   i.period_start::text AS period_start
              FROM invoice_lines il
              JOIN invoices i ON i.id = il.invoice_id
@@ -1417,7 +1435,11 @@ export async function tenantLeaseMoney(session: Session, leaseId: string) {
           [invoices.map((invoice) => invoice.id)],
         )
       : [];
+    const placed = invoices.some(i => i.has_sent_deduction)
+      ? await (await import("./bill-placement")).loadOpenBills(client, session.orgId, invoices, lines) : null;
     const billLines = invoices.flatMap((invoice) => {
+      const remaining = placed?.get(invoice.id);
+      if (remaining) return remaining;
       const invoiceLines = lines
         .filter((line) => line.invoice_id === invoice.id)
         .map((line) => ({
@@ -1430,6 +1452,9 @@ export async function tenantLeaseMoney(session: Session, leaseId: string) {
     });
     const balance = due?.balanceMinor ?? 0;
     const dueMinor = balance;
+    // MGT-157-AC9: nothing is owed, but not because all of it was paid.
+    const depositSettled = dueMinor <= 0 && (await maybe<{ settled: boolean }>(client,
+      "SELECT EXISTS (SELECT 1 FROM invoices WHERE lease_id = $1 AND deposit_settled_minor > 0) AS settled", [leaseId]))?.settled === true;
     const paidMinor = invoices.reduce((sum, invoice) => sum + Number(invoice.paid), 0);
     // Rent and electricity are billed only after both parties sign. A pending_signature lease
     // is left out of the electricity split, so it has neither a rent row nor a new utility row.
@@ -1446,7 +1471,7 @@ export async function tenantLeaseMoney(session: Session, leaseId: string) {
     const otherLines = billLines
       .filter((line) => line.chargeType !== "rent" && line.chargeType !== "deposit" && line.chargeType !== "utility")
       .map(asRow);
-    return { lease, dueMinor, balance, paidMinor, currency: lease.currency, rentLines, depositLines, utilityLines, otherLines };
+    return { lease, dueMinor, balance, paidMinor, depositSettled, currency: lease.currency, rentLines, depositLines, utilityLines, otherLines };
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 

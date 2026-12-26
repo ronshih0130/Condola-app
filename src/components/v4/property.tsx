@@ -1,6 +1,7 @@
 import { Fragment, Suspense, type ComponentProps, type ReactNode } from "react";
 import Link from "@/components/link";
 import { makeT, type Locale } from "@/i18n";
+import { brandV3NotificationsCopy } from "@/i18n/lanes/brand-v3-notifications";
 import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
 import { renewalV3Copy } from "@/i18n/lanes/brand-v3-renewal";
 import { leasesCopy } from "@/i18n/lanes/brand-v3-leases";
@@ -69,7 +70,7 @@ export function PropertyV4({ data, locale, id, legacy, query = {}, auditHistory,
   const c = propertyCopy(locale), t = makeT(locale), c4 = brandV4PropertyCopy(locale), m = moneyPageCopy(locale);
   const base = `/m/properties/${encodeURIComponent(id)}`;
   if (data.state !== "ready" || !roomRows || !legacy) return <Frame><h1 className="b4-h1">{c.title}</h1>
-    {data.state === "forbidden" ? <p role="status">{c.permission}</p>
+    {data.state === "forbidden" ? <p role="status">{brandV3NotificationsCopy(locale).staffDenied}</p>
       : <div className="b4-empty" role="alert"><p>{c.failed}</p><Link className="b4-btn" href={base}>{c.retry}</Link></div>}</Frame>;
 
   const { session, detail } = legacy, zh = locale === "zh-TW", name = displaySampleName(data.name), month = roomRows.month ?? "";
@@ -86,7 +87,7 @@ export function PropertyV4({ data, locale, id, legacy, query = {}, auditHistory,
 
   const cells = roomCells(data.rows, roomRows, { locale, today: taipeiDate(now), hrefs: can(session, "props.edit") ? mgt178RoomHrefs(data.rows) : undefined });
   const waiting = todoRows(todos, cells, roomRows, { confirm: monthCloseCopy(locale).confirm, record: renewalV3Copy(locale).record, create: t("s_f426ede"), room: c4.room, lease: t("i_nav_leases") }, locale);
-  const panels = roomPanels(name, data.rows, cells, roomRows, waiting, { tenant: t("s_74f19b0"), rent: t("i_rent_label"), due: t("s_876b366"), empty: c4.empty, create: t("s_f426ede"), lease: t("im_go_leases"), room: c4.full }, locale);
+  const panels = roomPanels(name, data.rows, cells, roomRows, waiting, { tenant: t("s_74f19b0"), rent: t("i_rent_label"), due: t("s_876b366"), empty: c4.empty, create: t("s_f426ede"), lease: t("im_go_leases"), room: c4.full, leases: t("i_nav_leases") }, locale);
   const unitCount = new Set([...data.rows.map(row => row.unitId), ...detail.byRoomUnits.map(unit => unit.id)]).size;
   const emptyUnits = detail.byRoomUnits.filter(unit => !data.rows.some(row => row.unitId === unit.id));
 

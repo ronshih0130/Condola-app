@@ -3,11 +3,13 @@ import { ConfirmScreenshot } from "./screenshot";
 import React, { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { readMoneyPage, moneyHref as monthHref, validMoneyMonth, moneyTab, moneyBillMatchesTab, type MoneyParams } from "../../../../server/money-page";
-import { canReadStops, canStopBills, leaseEndEnabledForOrg, stopHistory } from "../../../../server/b124-lease-end";
+import { canReadStops, canStopBills, leaseEndReadForOrg, stopHistory } from "../../../../server/b124-lease-end";
 import { manualRemindersEnabled } from "../../../../server/manual-reminders";
 import { isUuid } from "../../../../server/repair-rules";
 import type { Session } from "../../../../server/types";
 import { MoneyPage } from "./money";
+import { OpenTopupLine } from "./open-topups";
+import { openTopups } from "../../../../server/open-topups";
 import { leaseEndUi } from "./lease-end";
 import { NotificationContextLine, NotificationStyles } from "../../notifications/notifications";
 import { fromNotification, readNotificationContext } from "../../../../lib/notification-context";
@@ -71,11 +73,15 @@ async function MoneyMonthBody({ session, params: given, payConfirm }: { session:
   // MGT-200-AC6: every link here keeps the month 月結 sent staff from.
   const close = params.close !== undefined && validMoneyMonth(params.close) ? params.close : undefined;
   const moneyHref = (month: string, tab: Parameters<typeof monthHref>[1], cursor?: string) => monthHref(month, tab, cursor, close);
-  // B-124 (lease_end_invoices): ONE flag decision per request (a failed lookup is OFF). Both readers and the renderer
+  // B-124 (lease_end_invoices): ONE flag decision per request. Both readers and the renderer
   // use it, so ON-shaped rows never meet an OFF renderer (payment review 2 SHOULD: an unlabeled NT$0 stopped row).
-  const flag = await leaseEndEnabledForOrg(session.orgId).catch(() => false) === true;
+  // OFF leaves out what ended leases still owe, so after a failed lookup neither list is read: both show their read failure.
+  let flag = false, unread: { bills: () => Promise<never>; reports: () => Promise<never> } | undefined;
+  try { flag = await leaseEndReadForOrg(session.orgId); }
+  catch (error) { const fail = () => Promise.reject(error); unread = { bills: fail, reports: fail }; }
   // MGT-169-AC3 (with daily_ops_pay_confirm): the 來源 line 「回報未通過・{日期}」 needs the rejected-report read.
-  const data = await readMoneyPage(session, params, payConfirm ? { leaseEnd: flag, rejected: true } : { leaseEnd: flag });
+  const [data, open] = await Promise.all([readMoneyPage(session, params, { leaseEnd: flag, ...(payConfirm ? { rejected: true } : {}), ...unread }),
+    openTopups(session)]);
   if (data.elsewhere) redirect(data.elsewhere);
   // B-064 PLT-43-AC8 (via=n only): the money-month parent of a staff payment or rent notification: the line and the
   // bill row (lease) highlighted. Without via=n nothing changes.
@@ -163,15 +169,16 @@ async function MoneyMonthBody({ session, params: given, payConfirm }: { session:
   const { markedInvoices: _markedInvoices, ...pageData } = data;
   void _markedInvoices;
   const ways = await moneyWays(session, data.month, moneyHref(data.month, data.tab));
+  const topups = open.state === "ready" && open.rows.length > 0 || open.state === "unavailable" ? <OpenTopupLine open={open} locale={session.locale} retryHref={moneyHref(data.month, data.tab, data.cursor)} linkClass={ops && v4 ? "b4-lk" : undefined} /> : undefined;
   // MGT-233-AC6: only the current month, and only with billing_previews. Apart from the list, so that the list never waits.
   const { bills } = data, noteOn = await companySwitchOn(session.orgId, "billing_previews").catch(() => false) && bills.state === "ready" && bills.today.slice(0, 7) === data.month;
   const note = noteOn ? { monthNote: (instead: React.ReactNode) => <Suspense fallback={instead}>
     <MonthNote session={session} month={data.month} anyBill={bills.counts.all > 0} instead={instead} link={ops && v4 ? "b4-lk" : undefined} /></Suspense> } : {};
   const page = ops && v4
-    ? <StaffMoneyV4 session={session} {...pageData} {...(ways.length ? { ways } : {})} {...note} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} billLog={params.billLog} />
+    ? <StaffMoneyV4 {...(topups ? { topups } : {})} session={session} {...pageData} {...(ways.length ? { ways } : {})} {...note} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} billLog={params.billLog} />
     : ops
-    ? <MoneyPage session={session} {...pageData} {...(ways.length ? { ways } : {})} {...note} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
-    : <MoneyPage session={session} {...pageData} {...(ways.length ? { ways } : {})} {...note} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
+    ? <MoneyPage {...(topups ? { topups } : {})} session={session} {...pageData} {...(ways.length ? { ways } : {})} {...note} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
+    : <MoneyPage {...(topups ? { topups } : {})} session={session} {...pageData} {...(ways.length ? { ways } : {})} {...note} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
   // One top-level shape whether or not lease-end rows are present.
   // eslint-disable-next-line @next/next/no-css-tags
   return <>{leaseEnd ? <link rel="stylesheet" href="/brand/v3/lease-end.css" /> : null}{page}</>;

@@ -9,6 +9,8 @@ import { monthBounds } from "./money";
 import { latePaymentOwnerSql, paymentTurnDaySql } from "./payment-report-month";
 import { attributePaymentBig, managementFeeBig, computeOwnerNet, type OwnerNetInput } from "./owner-net-ledger-rules";
 import { allocateReport, CALC_S3_POLICY, type AdvanceOffset, type Offset } from "./statement-offsets";
+import { countSettled, feeReturned, type SettledOpen, type SettledRow } from "./statement-settled";
+import { loadBillHistories, placeBill } from "./bill-placement";
 import { selectStatementAccountingFacts, type CorrectionFact, type PreviousStatementClosing } from "./statement-opening";
 
 type Property = { property_id: string; ownership_id: string; effective_from: string; effective_to: string | null; currency: string; name: string; owner_version: string; property_version: string };
@@ -17,6 +19,8 @@ type Allocation = {
   id: string; version: string; payment_id: string; paid_on: string; confirmed_at: string | null;
   amount_minor: string; invoice_id: string; invoice_version: string; invoice_status: string;
   prior_minor: string; history_hash: string | null; lines: Charge[];
+  /** Cash on each line when corrections leave gaps in the bill. */
+  paidByLine?: bigint[];
 };
 type Charge = { id: string; version: string; charge_type: string; amount_minor: string; description: string; service_period: string | null; quantity: string; unit_amount_minor: string };
 type Expense = { receipt_file_id: string | null; id: string; version: string; amount_minor: string; description: string | null; category: string; property_id: string; status: string; incurred_on: string; ticket_id: string | null; utility_run_id: string | null; correction_id?: string;
@@ -32,7 +36,10 @@ export type StatementCalculation = {
   calculationPolicy: typeof CALC_S3_POLICY; feeOffset: Offset; grossExpenses: bigint; netInput: OwnerNetInput;
   expenses: Array<Expense & AdvanceOffset>;
   /** MGT-198-AC8: wrong expenses of earlier reports, put right here. Part of `expenseTotal`. Absent when there are none. */
-  corrections?: Array<CorrectionFact & Offset>; rule: Rule | null; previous: PreviousStatementClosing | null;
+  corrections?: Array<CorrectionFact & Offset>;
+  /** MGT-236: what move-out settlements add, part of the amounts below, and the rent a later report still takes back. Absent when there is none. */
+  settled?: SettledRow[]; settledOpen?: SettledOpen[];
+  /** AC15: homes where all of a correction is taken back here, and the part of the fee that comes back at other terms. Only when there is one. */ settledTaken?: string[]; feeReturned?: string; rule: Rule | null; previous: PreviousStatementClosing | null;
   propertyAmounts: Array<{ propertyId: string; name: string; rent: bigint; directRent: bigint; utility: bigint; other: bigint }>;
   transfers: Array<{ transaction_id: string; source_id: string | null; reverses_transaction_id: string | null; kind: string; property_id: string | null; amount: string }>;
   rent: bigint; directRent: bigint; companyUtility: bigint; companyOther: bigint; other: bigint;
@@ -48,13 +55,13 @@ export type StatementCalculation = {
 async function statementAllocations(client: Client, orgId: string, paymentIds: string[], currency: string, start: string, turns?: Record<string, string>) {
   const byPayment = new Map<string, Allocation[]>();
   if (!paymentIds.length) return byPayment;
-  const rows = await many<Allocation>(client, `
+  const rows = await many<Allocation & { has_sent_deduction: boolean }>(client, `
     WITH selected_allocations AS (
       SELECT a.id, a.invoice_id FROM payment_allocations a
       WHERE a.org_id = $1 AND a.payment_id = ANY($2::uuid[])
     ), inputs AS (
       SELECT a.org_id, a.id AS allocation_id, a.xmin::text AS version, a.amount_minor,
-             a.invoice_id, i.xmin::text AS invoice_version, i.status::text AS invoice_status,
+             a.invoice_id, i.has_sent_deduction, i.xmin::text AS invoice_version, i.status::text AS invoice_status,
              a.payment_id, p.paid_on, ${turns ? `coalesce(($5::jsonb->>p.id::text)::date, ${paymentTurnDaySql("p")})` : paymentTurnDaySql("p")} AS month_day, p.confirmed_at, p.is_deposit, p.xmin::text AS payment_version
       FROM payment_allocations a
       JOIN invoices i ON i.org_id = $1 AND i.id = a.invoice_id
@@ -81,7 +88,7 @@ async function statementAllocations(client: Client, orgId: string, paymentIds: s
     SELECT r.allocation_id AS id, r.version, r.payment_id, r.paid_on::text,
            (r.confirmed_at AT TIME ZONE 'UTC')::text AS confirmed_at,
            r.amount_minor::text, r.invoice_id, r.invoice_version, r.invoice_status,
-           r.prior_minor, h.history_hash,
+           r.prior_minor, h.history_hash, r.has_sent_deduction AND NOT r.is_deposit AS has_sent_deduction,
            (SELECT coalesce(json_agg(line), '[]'::json) FROM (
               SELECT id, xmin::text AS version, charge_type::text, amount_minor::text,
                      description, service_period::text, quantity::text, unit_amount_minor::text
@@ -91,7 +98,18 @@ async function statementAllocations(client: Client, orgId: string, paymentIds: s
     FROM selected_ranges r
     LEFT JOIN history h ON h.org_id = $1 AND h.invoice_id = r.invoice_id
     ORDER BY r.payment_id, r.allocation_id`, [orgId, paymentIds, currency, start, ...(turns ? [JSON.stringify(turns)] : [])]);
-  for (const row of rows) {
+  const histories = await loadBillHistories(client, orgId, rows.map(r => ({ id: r.invoice_id, has_sent_deduction: r.has_sent_deduction })), turns);
+  const placed = new Map<string, ReturnType<typeof placeBill>>();
+  for (const { has_sent_deduction, ...row } of rows) {
+    // MGT-200-AC8 and the statement use the same per-allocation amounts.
+    // Keep the ordinary invoice marker out of the preview fingerprint.
+    if (has_sent_deduction) {
+      const bill = row.invoice_id;
+      if (!placed.has(bill)) placed.set(bill, placeBill(row.lines, histories.get(bill)!));
+      const paid = placed.get(bill)!.byAllocation.get(row.id);
+      if (!paid) throw new FlowError("errors.statementPreviewChanged");
+      row.paidByLine = paid;
+    }
     const group = byPayment.get(row.payment_id) ?? [];
     group.push(row);
     byPayment.set(row.payment_id, group);
@@ -107,6 +125,14 @@ function attributeAllocation(allocation: Allocation, allocated: bigint, isDeposi
     throw new Error("Unsupported positive deposit_refund in statement attribution");
   }
   if (isDeposit) return { rent: BigInt(0), utility: BigInt(0), deposit: allocated, other: BigInt(0) };
+  const paid = allocation.paidByLine;
+  if (paid) {
+    const totals = { rent: BigInt(0), utility: BigInt(0), deposit: BigInt(0), other: BigInt(0) };
+    lines.forEach(({ charge_type: t }, i) => {
+      totals[t === "rent" || t === "utility" || t === "deposit" ? t : "other"] += paid[i];
+    });
+    return totals;
+  }
   // Use the same credit netting and charge priority at both ends of [P, P+A).
   const prior = BigInt(allocation.prior_minor);
   const before = attributePaymentBig(lines, prior);
@@ -140,7 +166,7 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
   const heldIds = properties.filter((p) => !p.effective_to || p.effective_to > bounds.start).map((p) => p.property_id);
   const selected = await many<Payment>(client, `SELECT p.id::text,l.property_id::text,pr.name AS property_name,p.xmin::text AS version,p.status::text,p.paid_on::text,p.amount_minor::text,p.is_deposit FROM payments p JOIN leases l ON l.org_id=$1 AND l.id=p.lease_id JOIN properties pr ON pr.org_id=$1 AND pr.id=l.property_id WHERE p.org_id=$1 AND p.status='confirmed' AND p.currency=$2 AND ((p.report_month IS NULL AND p.paid_on BETWEEN $3 AND $4 AND l.property_id=ANY($7::uuid[])) OR (p.report_month=$3 AND $6::uuid IN (SELECT app.property_owners_on(p.org_id,p.property_id,p.paid_on)))) AND l.property_id=ANY($5::uuid[]) ORDER BY p.id`, [orgId,currency,bounds.start,bounds.end,propertyIds,ownerContactId,heldIds]);
   const paymentIds = selected.map(p => p.id);
-  const { previous, collectors, corrected, corrections } = await selectStatementAccountingFacts(client,orgId,ownerContactId,currency,bounds.start,paymentIds);
+  const { previous, collectors, corrected, corrections, settled } = await selectStatementAccountingFacts(client,orgId,ownerContactId,currency,bounds.start,paymentIds);
   const byPayment = await statementAllocations(client,orgId,paymentIds,currency,bounds.start);
   const zero = BigInt(0);
   const buckets = new Map(properties.map((p) => [p.property_id,{ propertyId:p.property_id,name:p.name,rent:zero,directRent:zero,utility:zero,other:zero }]));
@@ -165,6 +191,8 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
     }
     payments.push({ ...payment, collector:collectors[payment.id], allocations, unallocated: BigInt(payment.amount_minor) - allocations.reduce((sum, allocation) => sum + BigInt(allocation.amount_minor), zero) });
   }
+  // MGT-236. Taken back rent comes off after everything else of the month has been added.
+  const fromSettlements = settled && (settled.entries.length || settled.back.length) ? countSettled(buckets, settled) : null;
   const propertyAmounts = [...buckets.values()];
   const rent = propertyAmounts.reduce((s,p) => s+p.rent,zero);
   const directRent = propertyAmounts.reduce((s,p) => s+p.directRent,zero);
@@ -194,8 +222,9 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
   const rule = issuedFee === undefined || (issuedFee && inForce && sameTerms(issuedFee, inForce)) ? inForce : issuedFee;
   // Preserve B014's existing registered-rent fee basis and minor-unit rounding.
   // CALC-S2 is separate; direct rent is not cash held by the management company.
-  const assessedFee = rule ? managementFeeBig(rule, rent + directRent) : zero;
-  const { corrections: earlier, ...offsets } = allocateReport(rent, assessedFee, sources, companyUtility, corrections);
+  const assessedFee = (rule ? managementFeeBig(rule, rent + directRent + (fromSettlements?.feeBase ?? zero)) : zero) - (fromSettlements?.feeBack ?? zero);
+  const returned = fromSettlements && settled ? feeReturned(fromSettlements.rows, settled, rule) : null;
+  const { corrections: earlier, ...offsets } = allocateReport(rent, assessedFee, sources, companyUtility > zero ? companyUtility : zero, corrections, fromSettlements?.costs);
   offsets.expenseTotal += earlier.reduce((sum, c) => sum + c.applied, zero);
   const payoutTotal = await one<{ amount: string; transfers: StatementCalculation["transfers"] }>(
     client,
@@ -219,7 +248,7 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
   };
   const closing = computeOwnerNet(netInput).closing.toString();
   const data: Omit<StatementCalculation, "fingerprint"> = { orgId, ownerContactId, start:bounds.start, end:bounds.end, currency, properties, payments, rule, previous,
-    propertyAmounts, rent, directRent, companyUtility, companyOther, other, calculationPolicy: CALC_S3_POLICY, ...offsets, ...(earlier.length ? { corrections: earlier } : {}), transfers:payoutTotal.transfers, payouts, opening, closing, netInput };
+    propertyAmounts, rent, directRent, companyUtility, companyOther, other, calculationPolicy: CALC_S3_POLICY, ...offsets, ...(earlier.length ? { corrections: earlier } : {}), ...(fromSettlements ? { settled: fromSettlements.rows, settledOpen: fromSettlements.open } : {}), ...(fromSettlements?.taken.length ? { settledTaken: fromSettlements.taken } : {}), ...(returned ? { feeReturned: returned } : {}), transfers:payoutTotal.transfers, payouts, opening, closing, netInput };
   // Canonical decimal strings for JSON/fingerprint only, never floating point.
   const serializable = JSON.parse(JSON.stringify(data,(_,v)=>typeof v==="bigint" ? v.toString() : v));
   return { ...data, fingerprint:createHash("sha256").update(stableStringify(serializable)).digest("hex") };

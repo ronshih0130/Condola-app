@@ -105,7 +105,10 @@ test("one repair, sent: title, line, whose turn, what was sent, messages; it can
   assert.match(html, /回報時間<\/dt><dd>2026年12月21日.*問題類型<\/dt><dd>空調.*方便的時段<\/dt><dd>平日晚上、週末/);
   assert.match(html, /<b>示範物業<\/b>.*可以，約好時間會先告訴你。/); assert.doesNotMatch(html, /林租客/, "the filing itself is the reported date, not a message");
   assert.match(html, /<summary class="b4-btn wide">留言或加照片/); assert.match(html, /\/api\/tickets\/photos\/p1/);
-  assert.match(html, new RegExp(`id=${id}&cancel=1`)); assert.doesNotMatch(one(progress("assigned")), /repair-cancel/);
+  assert.match(html, new RegExp(`id=${id}&cancel=1`)); assert.doesNotMatch(html, /repair-cancel-locked/);
+  // Once somebody is on it, 3.0's sentence says why it can't be cancelled here; a job that is over has nothing to cancel.
+  for (const status of ["assigned", "in_progress", "on_hold"]) { const later = one(progress(status)); assert.match(later, /repair-cancel-locked">已安排廠商，如需取消請聯絡管理公司。</, status); assert.doesNotMatch(later, /cancel=1/); }
+  for (const status of ["closed", "cancelled"]) assert.doesNotMatch(one(progress(status)), /repair-cancel/, status);
 });
 
 test("a time outside the tenant's own is a question: 「可以」 is the one solid button, and the line stays at 已派工", () => {

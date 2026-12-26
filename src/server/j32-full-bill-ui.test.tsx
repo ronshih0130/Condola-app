@@ -168,7 +168,7 @@ test("full_bill_v1 lookup: ON only for a strict true; a failure or a missing org
   assert.equal(await fullBillEnabledForOrg(ORG, async () => { throw new Error("db down"); }), false);
   assert.equal(await fullBillEnabledForOrg(null, async () => true), false);
   const route = readFileSync("src/components/v3/m/money/bills-route.tsx", "utf8");
-  assert.ok(route.indexOf("fullBillEnabledForOrg(session.orgId)") < route.indexOf("readBillPreview(session, month)"), "the full page decides before the rent-only read");
+  assert.ok(route.indexOf("fullBillReadForOrg(session.orgId)") > -1 && route.indexOf("fullBillReadForOrg(session.orgId)") < route.indexOf("readBillPreview(session, month)"), "the full page decides before the rent-only read");
 });
 
 test("read: roles without stmt.generate are forbidden before any query; disabled or invalid gateway answers are a read failure", async () => {
@@ -474,4 +474,34 @@ test("MGT-203-AC1: only a bill planned after its payment day says so, with its o
   // A payment day that is 7 days away is not late.
   assert.equal((await read(rows, "2030-12-30", [])).rows.some(r => r.lateDue), false);
   assert.equal((await read(rows, undefined, [id(1)])).rows.some(r => r.lateDue), false);
+});
+
+test("MGT-208-AC9: electricity whose days changed after it was registered: why it is off the bill, who can correct it, and the registered share that stays on", () => {
+  const run = id(77), days = (reasonCode: string, amount: number | null = null) => part("electricity", amount === null ? "pending_confirmation" : "ready", amount,
+    { periodStart: "2030-11-01", periodEnd: "2030-11-30", reasonCode, calculation: amount === null ? { runId: run } : { kwh: 60, unitPriceMinor: "500", runId: run } });
+  const only = (p: RawPart, mayCorrect: boolean, locale: "zh-TW" | "en" = "zh-TW") => renderToStaticMarkup(<FullBillsPage view={view([raw(1, "A", "Tenant", [fullRent(20000), p, none("deposit"), none("other")])])} locale={locale} mayCorrect={mayCorrect} />);
+  const link = `href="/m/rent/utilities?run=${run}"`;
+  // 更正 is possible: the rent goes out, and one who may correct gets the way to this registration; not the way to a new one.
+  const staffPage = only(days("electricity_correct_first"), true);
+  assert.match(strip(staffPage), /A Tenant：電費（11\/1–11\/30）登記後，搬離日或租約有變更，更正電費登記後才會列入帳單。更正電費登記/);
+  assert.ok(staffPage.includes(link)); assert.doesNotMatch(staffPage, /前往電費登記|bills-as-registered/);
+  assert.match(staffPage, /data-testid="bills-row-total">NT\$20,000/); assert.match(staffPage, /data-kind="electricity" data-cell="pending"/);
+  const accounting = only(days("electricity_correct_first"), false);
+  assert.match(strip(accounting), /請管理員或經理更正電費登記，更正後才會列入帳單。/); assert.ok(!accounting.includes(link));
+  // 更正 is refused and the share stays off: no link for anybody.
+  for (const [code, words] of [["electricity_held_deducted", /此次未列入帳單。請先在另一位租客的退租結算按「更正」，.*全部完成前，請勿退還押金。/], ["electricity_held_billed", /另一位租客的電費已開立帳單，因此無法更正。這位租客退租時，可在退租結算按「新增電費扣款」加入。/]] as const) {
+    const html = only(days(code), true); assert.match(strip(html), words); assert.ok(!html.includes(link)); assert.doesNotMatch(html, /前往電費登記/);
+  }
+  // 更正 is refused and the registered share goes out: one sentence in the row, and the lease isn't in the block.
+  const kept = only(days("electricity_as_registered", 400), false);
+  assert.match(strip(kept), /電費（11\/1–11\/30）依原登記的 NT\$400 列入帳單。登記後搬離日或租約有變更，但已無法更正，此筆無需處理。/);
+  assert.doesNotMatch(kept, /bills-excluded/); assert.match(kept, /data-testid="bills-row-total">NT\$20,400/);
+  assert.match(only(days("electricity_as_registered", 400), false, "en"), /billed at the registered NT\$400\./);
+  // A new month that isn't registered yet is named beside it, with the way to register it.
+  const both = page([raw(1, "A", "Tenant", [fullRent(20000), { ...days("electricity_held_billed"), periodStart: "2030-10-01", periodEnd: "2030-10-31" }, part("electricity", "deferred", null, { reasonCode: "not_registered" })])]);
+  assert.match(strip(both), /A Tenant：電費（10\/1–10\/31）登記後.*加入；電費度數尚未登記，下期列入。/); assert.match(both, /前往電費登記/);
+  // Two such periods stand apart, each with its own way, and next to a changed registration the way to 電費登記 stays.
+  const two = page([raw(1, "A", "Tenant", [fullRent(20000), days("electricity_correct_first"), { ...days("electricity_correct_first"), periodStart: "2030-10-01", periodEnd: "2030-10-31" },
+    part("electricity", "pending_confirmation", null, { reasonCode: "electricity_changed" })])]);
+  assert.match(strip(two), /電費（11\/1–11\/30）.*；電費（10\/1–10\/31）.*；電費資料已更改，待確認。/); assert.match(two, /前往電費登記/);
 });

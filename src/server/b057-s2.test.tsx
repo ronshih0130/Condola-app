@@ -255,6 +255,8 @@ test("/m/tickets v2 flag OFF matches the base page; v3 uses the assigned contact
       "@/components/v3/m/tickets/ops": { RepairsLoading: () => <div data-loading /> },
       // MGT-205: with tenant_visit OFF the form is the one above; its ON path is in staff-visit-answer.test.tsx.
       "@/components/v3/m/tickets/new-repair-form": { StaffRepairForm: () => assert.fail("tenant_visit is OFF") },
+      // Brand 4.0's page is in brand-v4-repair-new.test.tsx.
+      "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/staff-repair-new": {},
       "@/server/staff-visit-actions": { actionStaffRepair: "/staff-repair" },
       "@/server/staff-visit-answer": { staffAnswerFormOn: async () => false, leaseTenants: async () => assert.fail("tenant_visit is OFF") },
     }).default as (p: unknown) => Promise<React.ReactElement>;

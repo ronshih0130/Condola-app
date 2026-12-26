@@ -1,3 +1,4 @@
+import { withoutBrandV4HostEdits } from "./brand-v4-reviewed-edits";
 import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
 import { withoutRepairVendorDisplayEdits } from "./repair-vendor-display-reviewed-edits";
 import assert from "node:assert/strict";
@@ -66,7 +67,7 @@ function respond(sql: string, db: Db) {
     return rows(db.lease ? [{ status: db.lease.status, currency: "TWD", timezone: "Asia/Taipei", flags: {}, global: {}, consent: stored }] : []);
   }
   if (sql.includes("FROM public.invoices WHERE")) {
-    return rows([{ id: INVOICE, status: "partially_paid", total: "1850000", paid: "350000", balance: "1500000", due_on: "2090-03-05", currency: "TWD" }]);
+    return rows([{ id: INVOICE, status: "partially_paid", total: "1850000", paid: "350000", settled: "0", balance: "1500000", due_on: "2090-03-05", currency: "TWD" }]);
   }
   if (sql.includes("FROM app.f20_lease_due(")) {
     return rows([{ balance: "1500000", pending: "350000", can_re_report: false }]);
@@ -368,7 +369,8 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     // Spec-Change: MGT-226 — minus exactly the lines about a payment that was already recorded.
-    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, withoutMgt226HostEdits(file, readFileSync(file, "utf8")))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
+    // Spec-Change: Brand 4.0 (A2) — minus exactly the named edits to the settings read; without `withStatus` its answer is what it was, and the tenant's read stays byte for byte.
+    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, withoutMgt226HostEdits(file, withoutBrandV4HostEdits(file, readFileSync(file, "utf8"))))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
   }
 });
 
@@ -689,6 +691,8 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
       : file === "src/server/actions.ts" ? show(S3_BASE, file)
         // Spec-Change: MGT-198-AC1 — 試算 also sends who pays the Taipower bill; nothing else in the shared action changes.
         .replace('    overrideReason: text(formData.get("overrideReason")),\n', '$&    taipowerPayer: text(formData.get("taipowerPayer")) || undefined,\n')
+        // Spec-Change: MGT-208 (Design 2026-12-24) — under 3.0 a refused 更正 also says which parts were taken from a deposit.
+        .replace('  params.set("error", key);\n', '$&  if (error instanceof FlowError && error.vars?.held) params.set("held", String(error.vars.held));\n')
         // Spec-Change: a billed electricity reading (CoS 2026-12-22) — under 3.0 a refused 試算 keeps the typed readings and price; without it the address is the same.
         .replace('import { meterUsageKwh } from "./utility-post";\n', '$&import { brandV3ReadForOrg } from "./brand-v3";\nimport { typedReadingParams } from "../lib/typed-readings";\n')
         .replace("function utilityBack(formData: FormData) {\n", "/** `keep` (3.0): the readings and the price too, so a refused registration isn't typed again. */\nfunction utilityBack(formData: FormData, keep = false) {\n")
@@ -708,6 +712,8 @@ $&`)
         .replace('import { brandV3ReadForOrg } from "./brand-v3";\n', '$&import { confirmElectricityReview, reviewElectricity } from "./utility-correction";\n')
         .replace('    taipowerPayer: text(formData.get("taipowerPayer")) || undefined,\n', '$&    twoMeters: text(formData.get("meters")) === "2",\n')
         .replace("  if (keep) {\n", `$&    for (const [key, field] of [["bill", "billTotal"], ["kwh", "totalKwh"], ["again", "again"], ["meters", "meters"]]) if (formData.has(field)) params.set(key, text(formData.get(field)).trim().slice(0, 16));\n`)
+        // Spec-Change: MGT-198-AC4c — the typed days of a refused registration stay as well.
+        .replace('    params.set("rate", text(formData.get("rate")).trim().slice(0, 16));\n', `    // MGT-198-AC4c: a new registration's days are typed. A correction keeps its own.\n    if (!sourceRunId) for (const [key, field] of [["from", "periodStart"], ["to", "periodEnd"]]) params.set(key, text(formData.get(field)).trim().slice(0, 10));\n$&`)
         .replace("    const result = await prepareUtilityRun(session, utilityInput(formData));\n", '    const result = keep ? await reviewElectricity(session, utilityInput(formData), text(formData.get("again"))) : { ...await prepareUtilityRun(session, utilityInput(formData)), review: null };\n')
         .replace("&month=${encodeURIComponent(month)}`);\n  } catch (error) {\n    bounce(utilityBack", () => '&month=${encodeURIComponent(month)}${result.review ? `&review=${result.review}` : ""}`);\n  } catch (error) {\n    bounce(utilityBack')
         .replace("    await confirmUtilityRun(session, runId);\n", '    const review = text(formData.get("review"));\n    if (review) next.set("review", review);\n    await (review ? confirmElectricityReview(session, runId, review) : confirmUtilityRun(session, runId));\n    next.delete("review");\n')
@@ -756,6 +762,8 @@ $&`)
         .replace("  const back = `/m/properties/${propertyId}/edit`;\n", "")
         // Spec-Change: 編輯物件 also sends the last bill as it was shown, so that an unchanged one isn't registered again for this month.
         .replace('        rate: text(formData.get("rate")),\n      },\n    });\n    redirect(`/m/properties/${propertyId}`);', '        rate: text(formData.get("rate")),\n        ...(formData.has("openedBill") ? { opened: { bill: text(formData.get("openedBill")), usage: text(formData.get("openedUsage")) } } : {}),\n      },\n    });\n    redirect(`/m/properties/${propertyId}`);')
+        // Spec-Change: MGT-238-AC1, and the split and the price, so that unchanged ones aren't written to every home and room.
+        .replace('usage: text(formData.get("openedUsage")) } } : {}),', 'usage: text(formData.get("openedUsage")),\n          ...(formData.has("openedSplit") ? { split: text(formData.get("openedSplit")), rate: text(formData.get("openedRate")) } : {}) } } : {}),')
         .replace("    redirect(`/m/properties/${propertyId}`);\n  } catch (error) {\n    bounce(back, error);\n", "    redirect(`/m/properties/${propertyId}`);\n  } catch (error) {\n    if (!(error instanceof FlowError) && !isRedirect(error)) console.error(\"action failed:\", error instanceof Error ? error.message : String(error));\n    return actionError(error);\n")
       : show(S3_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15

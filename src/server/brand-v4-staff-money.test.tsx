@@ -39,9 +39,32 @@ test("one row of six filters; the old addresses still open the right one", () =>
   assert.doesNotMatch(page({ reports: { state: "forbidden" } }), /待你處理/);
 });
 
+test("MGT-127-AC2 in both looks and languages: the balance of all months; a part that is 0 or unread goes with its separator", () => {
+  const V3 = MoneyPage as unknown as React.ComponentType<P>;
+  const line = (look: string, extra: Partial<P>, locale: "zh-TW" | "en") => { const props = { session: { ...session(), locale }, month: "2026-12", tab: "all", bills: bills([]), reports: reports([report("r1")]), payConfirm: true, ...extra } as P;
+    const html = renderToStaticMarkup(<AppRouterContext.Provider value={router}>{look === "3.0" ? <V3 {...props} /> : <StaffMoneyV4 {...props} />}</AppRouterContext.Provider>);
+    return /data-testid="money-supporting">([^<]*)</.exec(html)?.[1] ?? null; };
+  const owed = (leaseCount: number, amountMinor = "4780000") => bills([], { outstanding: { leaseCount, currencies: [{ currency: "TWD", amountMinor, leaseCount }] } });
+  for (const look of ["3.0", "4.0"]) {
+    for (const [extra, zh, en] of [
+      [{}, "1 筆待你核對・所有月份未結餘額 NT$47,800（3 份租約）", "1 awaiting your confirmation · Outstanding, all months: NT$47,800 (3 leases)"],
+      [{ bills: owed(1) }, "1 筆待你核對・所有月份未結餘額 NT$47,800（1 份租約）", "1 awaiting your confirmation · Outstanding, all months: NT$47,800 (1 lease)"],
+      [{ reports: reports([]) }, "所有月份未結餘額 NT$47,800（3 份租約）", "Outstanding, all months: NT$47,800 (3 leases)"],
+      [{ reports: { state: "unavailable" } }, "所有月份未結餘額 NT$47,800（3 份租約）", "Outstanding, all months: NT$47,800 (3 leases)"],
+      [{ bills: owed(0, "0") }, "1 筆待你核對", "1 awaiting your confirmation"],
+      [{ bills: { state: "unavailable" } }, "1 筆待你核對", "1 awaiting your confirmation"],
+      [{ bills: owed(0, "0"), reports: reports([]) }, null, null],
+    ] as [Partial<P>, string | null, string | null][]) assert.deepEqual([line(look, extra, "zh-TW"), line(look, extra, "en")], [zh, en], look);
+  }
+});
+
 test("the head says the month, what waits and what is late; nothing late, no red line", () => {
   const html = page();
-  assert.match(html, /12 月 6 筆應繳，2 筆已確認繳款。/); assert.match(html, /1 筆待你核對・未結餘額 NT\$47,800・3 位租客/); assert.match(html, /money-late">逾期未繳 NT\$18,000・2 筆/);
+  assert.match(html, /12 月 6 筆應繳，2 筆已確認繳款。/);
+  // Spec-Change: MGT-127-AC2 (Design, 2026-12-24): the open balance says that it counts all months, and leases.
+  assert.match(html, /money-supporting">1 筆待你核對・所有月份未結餘額 NT\$47,800（3 份租約）</);
+  // Spec-Change: MGT-127-AC2 (Design, 2026-12-24): the late amount names its month.
+  assert.match(html, /money-late">12 月逾期未繳 NT\$18,000・2 筆/);
   assert.doesNotMatch(page({ bills: bills([], { overdue: [], counts: { all: 0, paid: 0, reported: 0, overdue: 0, due_today: 0, future: 0 } }) }), /money-late/);
 });
 
@@ -51,6 +74,15 @@ test("the phone's row shows the whole bill, and below it what is paid and what i
   const english = { ...session(), locale: "en" } as Session, late = row(page({ session: english }), "overdue");
   assert.match(late, /, 17 days late</); assert.doesNotMatch(late, /17 天|days overdue/);
   assert.doesNotMatch(row(page(), "paid"), /還差|等租客繳款|確認已繳款/);
+});
+
+test("MGT-157-AC9/AC13: a bill that the deposit settled says so and is never 「已繳」; with a part taken, the row shows what is still open", () => {
+  const rows = [bill("settled", "all", { remainingMinor: "0" }), bill("overdue", "rest", { remainingMinor: "450000" })], html = page({ bills: bills(rows) }), all = row(html, "all"), rest = row(html, "rest");
+  assert.match(all, /<span class="b4-st mute">已用押金扣抵<\/span>/); assert.match(all, /<div class="b4-due"><b class="num">NT\$9,500<\/b>/); assert.doesNotMatch(all, /已繳|還差|等租客繳款|確認已繳款/);
+  assert.match(rest, /<div class="b4-due"><b class="num">NT\$4,500<\/b>/); assert.match(rest, /逾期未繳/); assert.match(rest, /等租客繳款/); assert.doesNotMatch(rest, /已繳/);
+  // On the computer: billed, nothing received, nothing open, and nobody's turn.
+  const wide = page({ bills: bills(rows, { filteredTotals: [] }) }), line = /<tr[^>]*id="bill-all".*?<\/tr>/.exec(wide)?.[0] ?? assert.fail("no line");
+  assert.deepEqual([...line.matchAll(/<td class="r num">([^<]*)/g)].map(match => match[1]), ["NT$9,500", "NT$0", "NT$0"]); assert.match(line, /已用押金扣抵/); assert.match(line, /<td class="r">—<\/td>/);
 });
 
 test("every report opens its own panel; the amount is written only when it isn't the whole rest", () => {

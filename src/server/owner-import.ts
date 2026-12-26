@@ -235,6 +235,9 @@ export function openingBalanceRows(table: string[][]): number {
 /** Leases a file adds that began before today and have a deposit: it stays unconfirmed and off every bill (MGT-186-AC8). */
 export const hasOpenDeposit = (row: ParsedImportRow, today: string) => row.lease && row.startDate !== null && row.startDate < today && row.depositMinor > 0;
 
+/** Leases a file adds without a deposit: an empty field is taken as 0, and nothing asks for the deposit later. */
+export const hasNoDeposit = (row: ParsedImportRow) => row.lease && row.depositMinor === 0;
+
 /** Leases that start in this month or later, on another day than the 1st: an import bills that month in full. */
 export const hasFullFirstMonth = (row: ParsedImportRow, today: string) =>
   row.lease && row.startDate !== null && row.startDate >= `${today.slice(0, 7)}-01` && !row.startDate.endsWith("-01") && row.rentMinor > 0;
@@ -720,6 +723,8 @@ export type IndexedLease = {
   spaceKey: string;
   start: string;
   end: string;
+  /** MGT-202-AC5b: the last day the room is taken, when a recorded move-out day comes before the end date. */
+  lastDay?: string;
   phone: string | null;
   idHash: string | null;
   tenantId: string;
@@ -927,10 +932,12 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
       if (!matched.startsWith("new-")) base.before.tenant = matched;
     } else base.createTenant = true;
     const spaceKey = roomSpaceKey(row, base.unitId);
-    const overlaps = index.leases.filter((lease) => lease.spaceKey === spaceKey && rangesOverlap(lease.start, lease.end, row.startDate, row.endDate));
-    if (overlaps.length === 1 && sameLeaseTerms(overlaps[0], row, base.tenantId)) {
+    const overlaps = index.leases.filter((lease) => lease.spaceKey === spaceKey && rangesOverlap(lease.start, lease.lastDay ?? lease.end, row.startDate, row.endDate));
+    // The row of a tenant who has moved out early still has the agreed end date. The next tenant's lease may already have those days.
+    const same = overlaps.find((lease) => (overlaps.length === 1 || lease.lastDay !== undefined) && sameLeaseTerms(lease, row, base.tenantId));
+    if (same) {
       base.reuseLease = true;
-      base.before.lease = !overlaps[0].inFile;
+      base.before.lease = !same.inFile;
     }
     else if (overlaps.length > 0) {
       const samePerson = Boolean(base.tenantId) && overlaps.some((lease) => lease.tenantId === base.tenantId);
@@ -1166,7 +1173,7 @@ function blank(value: string) {
 }
 
 function numberField(line: number, field: string, raw: string, issues: ImportIssue[], optional: boolean, max: number) {
-  const text = raw.normalize("NFKC").trim().replace(/[,\s\u00A0]/g, "");
+  const typed = raw.normalize("NFKC").replace(/[\s\u00A0]/g, ""), text = typed.replaceAll(",", "");
   if (text.length > IMPORT_FIELD_MAX) {
     issues.push({ line, severity: "error", key: "im_e_len", vars: { f: field, max: IMPORT_FIELD_MAX } });
     return null;
@@ -1178,6 +1185,11 @@ function numberField(line: number, field: string, raw: string, issues: ImportIss
   const value = Number(text);
   if (!Number.isFinite(value) || value < 0) {
     issues.push({ line, severity: "error", key: "im_e_num", vars: { f: field } });
+    return null;
+  }
+  // 12,00 could be 1,200 or 12,000: only the person who has the lease can say.
+  if (typed.includes(",") && !/^\+?\d{1,3}(?:,\d{3})+(?:\.\d*)?$/.test(typed)) {
+    issues.push({ line, severity: "error", key: "im_e_group", vars: { f: field } });
     return null;
   }
   if (value > max) {
@@ -1280,7 +1292,7 @@ function importPhone(raw: string) {
 }
 
 function dueField(line: number, raw: string, issues: ImportIssue[]) {
-  const text = raw.normalize("NFKC").trim().replace(/[,\s]/g, "");
+  const text = raw.normalize("NFKC").replace(/\s/g, ""); // A comma is no part of a day: 1,5 isn't the 15th.
   if (!text) {
     issues.push({ line, severity: "error", key: "im_e_due" });
     return null;

@@ -31,12 +31,16 @@ import { leftOverCopy } from "@/i18n/lanes/brand-v3-left-over";
 import { expenseCorrectStaffCopy } from "@/i18n/lanes/brand-v3-expense-correct-staff";
 import { ownerReportMarks } from "@/server/statement-corrections";
 import { displaySampleName } from "@/server/sandbox-data";
+import { settlementHref } from "@/components/v3/m/money/open-topups";
 import { readMonthLeft } from "@/server/report-left-over";
 import { monthMark } from "@/server/report-left-over-rules";
+import { REPORT_FILTERS_V4, StaffReportsFailedV4, StaffReportsV4 } from "@/components/v4/staff-reports";
+import { pageBrandV4 } from "@/server/brand-v4";
+import { emptyReportsCta } from "@/components/v4/staff-reports-empty";
 
 export const dynamic = "force-dynamic";
 
-export default async function StatementsPage({ searchParams }: { searchParams: Promise<{ error?: string; month?: string }> }) {
+export default async function StatementsPage({ searchParams }: { searchParams: Promise<{ error?: string; month?: string; show?: string }> }) {
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
   const v2 = await brandV2EnabledForOrg(session.orgId);
@@ -60,10 +64,13 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
     // MGT-228-AC5/AC11: what each report couldn't deduct.
     v3 ? readMonthLeft(session, month) : Promise.resolve([]),
   ]).catch(() => null);
-  if (!data) return <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
+  const v4 = v3 && await pageBrandV4(session.orgId);
+  if (!data) return v4 ? <StaffReportsFailedV4 session={session} month={month} /> : <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
   const [owners, statements, roster, properties, unreported, blocked, marks, left] = data;
   const marked = expenseCorrectStaffCopy(session.locale);
   const transferView = can(session, "month.close") ? await ownerTransferView(session) : null;
+  if (v4) return <StaffReportsV4 session={session} month={month} today={taipeiToday()} show={REPORT_FILTERS_V4.find(item => item === params.show) ?? "all"} rows={roster} blocked={blocked} left={left} marks={marks}
+    unreported={unreported.length} transfers={Boolean(transferView)} empty={roster.length ? undefined : await emptyReportsCta(session)} error={params.error} />;
   const canGenerate = can(session, "stmt.generate");
   const canExpense = can(session, "exp.add");
   const roleLabel: Record<string, string> = {
@@ -152,11 +159,16 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
         <div className="hd">
           <h3>{t("i_statement_list")}</h3>
         </div>
-        {marks === "unreadable" ? <p className="bd" role="alert">{brandV3OwnerStateCopy(session.locale).error}</p> : marks?.settle.length ? <ul className="bd" data-testid="statement-settle">
+        {marks === "unreadable" ? <p className="bd" role="alert">{brandV3OwnerStateCopy(session.locale).error}</p> : marks && marks.settle.length + (marks.rent?.length ?? 0) ? <ul className="bd" data-testid="statement-settle">
           {marks.settle.map((mark) => {
             const back = mark.amount.startsWith("-"), amount = moneyLabel(BigInt(back ? mark.amount.slice(1) : mark.amount), mark.currency, session.locale);
             const text = <>{mark.owner} · {displaySampleName(mark.property)} <span className="chip warn">{fill(back ? marked.toReturn : marked.toCollect, { amount })}</span></>;
             return <li key={`${mark.expenseId}-${mark.owner}`}>{canExpense ? <Link href={`/m/expenses/${mark.expenseId}`}>{text}</Link> : text}</li>;
+          })}
+          {/* MGT-236-AC12: rent of a corrected move-out settlement. */}
+          {marks.rent?.map((mark) => {
+            const text = <>{displaySampleName(mark.owner)} · {displaySampleName(mark.property)} <span className="chip warn">{fill(marked.toCollect, { amount: moneyLabel(BigInt(mark.netMinor), mark.currency, session.locale) })}</span></>;
+            return <li key={`${mark.settlementId}-${mark.ownerId}`} data-testid="statement-settle-rent">{can(session, "pay.record") ? <Link href={settlementHref(mark.leaseId, session.locale)}>{text}</Link> : text}</li>;
           })}
         </ul> : null}
         {roster.length === 0 ? (

@@ -56,6 +56,7 @@ import { testMailWithheld } from "./mail";
 import { closeMonth, reversePayment } from "./domain";
 import { addExpense, approveExpense, createExpense, updateExpense, voidExpense } from "./expenses";
 import { FlowError, isDbTimeout } from "./errors";
+import { losesPortal } from "./line/tenant-entry";
 import { portalPageTarget, sameId, tenantInvitePageMatches, ticketInvitePageMatches } from "@/lib/portal-page";
 import { can } from "./perms";
 import { issuePortalInvite, portalInviteOrigin } from "./portal-invite";
@@ -104,6 +105,11 @@ function bounce(path: string, error: unknown): never {
   const params = new URLSearchParams(query);
   params.set("error", key);
   redirect(`${pathname}?${params.toString()}`);
+}
+
+/** Several vendors have the typed name and nobody said which: the form opens again with that name, so the choice stands there. Only an id is in the address. */
+function askWhichVendor(path: string, error: unknown) {
+  if (error instanceof FlowError && error.key === "errors.vendorChoose" && error.vars?.vendor) bounce(`${path}${path.includes("?") ? "&" : "?"}vendor=${error.vars.vendor}`, error);
 }
 
 async function rememberBackup(codes: string[]) {
@@ -440,6 +446,8 @@ export async function actionDescribeTeamJoin(token: string) {
       role: invite.role,
       firm: invite.firm,
       inviter: invite.inviter,
+      // PLT-76-AC13: signed in as a tenant or an owner. Said at once; the join decides again.
+      portal: !!current && await losesPortal(current),
     };
   } catch {
     return { ok: false as const, error: "errors.teamInviteUnavailable" };
@@ -494,6 +502,7 @@ export async function actionAcceptTeamJoin(input: {
       const signedIn = await acceptInvite(input.token, held.name ?? "", string(input.password), string(input.password), context.meta, "", context.sessionEmail, true, true);
       if (!signedIn.ok && !("step" in signedIn)) {
         const known: Record<string, string> = { account: "account", "errors.seatLimit": "errors.seatLimit", failed: "errors.generic", consent: "errors.consentRequired" };
+        if (signedIn.error === "portal_account") return { step: signedIn.error, email: held.email } satisfies JoinAnswer;
         const wrong = ["auth", "code", "weak"].includes(signedIn.error);
         return { ok: false as const, error: wrong ? "i_portal_password_wrong" : known[signedIn.error] ?? "errors.teamInviteUnavailable" };
       }
@@ -841,6 +850,8 @@ function expenseFields(formData: FormData) {
     amountText: text(formData.get("amount")),
     incurredOn: text(formData.get("incurredOn")),
     vendorName: text(formData.get("vendorName")),
+    vendorId: text(formData.get("vendorId")),
+    ...(formData.has("vendorFor") && { vendorFor: text(formData.get("vendorFor")) }),
     description: text(formData.get("note")),
   };
 }
@@ -869,6 +880,7 @@ export async function actionCreateExpense(formData: FormData) {
     const created = await createExpense(session, { ...expenseFields(formData), requestId: text(formData.get("requestId")) });
     redirect(`/m/expenses/${created.expenseId}?saved=1`);
   } catch (error) {
+    askWhichVendor("/m/expenses/new", error);
     bounce("/m/expenses/new", error);
   }
 }
@@ -878,9 +890,11 @@ export async function actionUpdateExpense(formData: FormData) {
   const id = text(formData.get("expenseId"));
   try {
     const session = await guardEffectiveSession(await getSession(), "exp.add");
-    await updateExpense(session, id, expenseFields(formData));
+    await updateExpense(session, id, { ...expenseFields(formData), seen: text(formData.get("seen")),
+      ...(formData.has("vendorShown") && { vendorShown: { id: text(formData.get("vendorShownId")), name: text(formData.get("vendorShown")) } }) });
     redirect(`/m/expenses/${id}?saved=1`);
   } catch (error) {
+    if (id) askWhichVendor(`/m/expenses/${id}?edit=1`, error);
     bounce(id ? `/m/expenses/${id}` : "/m/expenses", error);
   }
 }

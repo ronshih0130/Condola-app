@@ -34,7 +34,7 @@ import { RepairCostCheck } from "../repair-cost-check";
 import { RepairPayerNote, RepairPostExpense } from "../repair-post-expense";
 import { RepairSeen } from "../repair-seen";
 import { statusKey } from "../ui";
-import { vendorOption } from "../vendor-dispatch";
+import { vendorLine } from "../../server/vendor-line";
 import { DispatchLink } from "../v3/m/ops-drawer";
 import { agreementStop, agreementWords, stopLine, visitStop } from "../v3/m/tickets/agreement-words";
 import { repairLead } from "../v3/tenant/repair";
@@ -52,7 +52,7 @@ export type StaffRepairPropsV4 = {
   /** MGT-205: the tenant's times with who wrote them down, inside the visit. */ answer: ReactNode;
   /** The 3.0 cards that ask the tenant for times (MGT-205), 重開, and what only some repairs have: documents, estimates, approvals. */
   asks: ReactNode; reopen: ReactNode; more: ReactNode;
-  can: { write: boolean; post: boolean; photos: boolean; /** 更新進度 is on for this company. */ progress: boolean };
+  can: { write: boolean; post: boolean; photos: boolean; /** 更新進度 is on for this company. */ progress: boolean; /** false: the home's own page isn't for this person. */ home?: boolean };
   uploadRecovery: UploadRecoveryView; savedExpense: string | null; /** MGT-218-AC5 */ booked: BookedRepairCost | null; query: { error?: string; vendor?: string; saved?: string; voided?: string; sheet?: string };
   /** 更新進度, already opened. */ progress: ReactNode; nowIso: string; locale: Locale; calendar: CalendarMode;
 };
@@ -149,7 +149,7 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
 
   return <div className="b4"><div className="b4-region"><section className="b4-repair b4-one-repair" data-testid="staff-repair-v4"><div className="b4-do">
     <Link className="b4-back" href="/m/tickets"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>{brandV3NavigationCopy(locale).maintenance}</Link>
-    <header><h1 className="b4-h1">{ticket.title}</h1><p className="b4-m"><Link href={`/m/properties/${ticket.property_id}`} data-testid="repair-property">{name(ticket.property_name)}</Link>{room ? ` ${room}` : ""}</p></header>
+    <header><h1 className="b4-h1">{ticket.title}</h1><p className="b4-m">{can.home === false ? name(ticket.property_name) : <Link href={`/m/properties/${ticket.property_id}`} data-testid="repair-property">{name(ticket.property_name)}</Link>}{room ? ` ${room}` : ""}</p></header>
     {sheet ? null : problem}
     {query.saved ? <p className="b4-note" role="status" data-testid="repair-saved">{props.savedExpense ? <>{t("i_repair_saved_expense", { amount: money(ticket.final_cost!) })} <Link className="b4-lk" href={`/m/expenses/${props.savedExpense}`} data-testid="repair-saved-expense">{t("i_repair_saved_view")}</Link></> : t("i_saved")}</p> : null}
     {query.voided === "1" ? <p className="b4-note" role="status" data-testid="expense-voided">{t("i_expense_voided")}</p> : null}
@@ -236,7 +236,7 @@ function VendorForms({ ticket, vendors, picked, window, t }: { ticket: string; v
     <button className={vendors.length ? "b4-btn wide" : "b4-btn pri wide"} type="submit">{t("i_vendor_add_title")}</button></form>;
   if (!vendors.length) return <div className="b4-form" data-testid="vendor-empty"><p>{t("i_vendor_none")}<br /><span className="b4-m">{t("i_vendor_none_hint")}</span></p>{add}</div>;
   return <div className="b4-form"><form action={actionDispatchVendor} className="b4-form" data-testid="vendor-dispatch-form"><Hidden ticket={ticket} />
-    <label className="b4-f">{t("i_vendor_pick")}<select className="b4-inp" name="vendorId" required defaultValue={vendors.some(v => v.id === picked) ? picked : ""}><option value="">{t("i_vendor_choose")}</option>{vendors.map(v => <option key={v.id} value={v.id}>{vendorOption(v, t)}</option>)}</select></label>
+    <label className="b4-f">{t("i_vendor_pick")}<select className="b4-inp" name="vendorId" required defaultValue={vendors.some(v => v.id === picked) ? picked : ""}><option value="">{t("i_vendor_choose")}</option>{vendors.map(v => <option key={v.id} value={v.id}>{vendorLine(v, t)}</option>)}</select></label>
     <label className="b4-f">{t("i_vendor_contact_hours")}<input className="b4-inp" name="contactWindow" required data-required-message={t("i_vendor_contact_hours_empty")} defaultValue={window} /></label>
     <p className="b4-m">{t("i_vendor_record_only")}<br />{t("i_vendor_notify_tenant")}<br />{t("i_vendor_notify_tenant_hint")}</p>
     <button className="b4-btn pri wide" type="submit">{t("i_vendor_dispatch_send")}</button></form>

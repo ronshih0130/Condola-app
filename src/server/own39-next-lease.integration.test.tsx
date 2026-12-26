@@ -223,7 +223,7 @@ test("OWN-39-AC5: another owner, a former and a future owner get nothing of it, 
 test("OWN-39-AC5: the read itself keeps the ownership dates, without the gateway before it", async () => {
   const at = await place(), tenant = await person("tenant", "陳承租"), sent = await send(await lease(at, await day(30), [tenant.contact]));
   const former = await person("owner", "前屋主"), future = await person("owner", "後屋主"), today = await day(0);
-  await owns(at.property, former.contact, "2000-01-01", today); await owns(at.property, future.contact, await day(1));
+  await owns(at.property, former.contact, "2000-01-01", today); await owns(at.property, future.contact, await day(5));
   const read = (s: Session) => svc(s.userId, async client => {
     await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [s.orgId, s.environment]);
     return (await nextLeases(client, s, at.unit)).size + (await nextLeases(client, s)).size;

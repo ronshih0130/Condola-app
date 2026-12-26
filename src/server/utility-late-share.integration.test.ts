@@ -11,8 +11,11 @@ import { addMonth } from "./owner-fee-rules";
 import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures";
 import { calculateStatement } from "./statement-calculation";
 import type { Session } from "./types";
-import { confirmElectricityReview, electricityReview, registeredMonth, reviewElectricity, type Again } from "./utility-correction";
+import { confirmElectricityReview, electricityReview, openElectricity, reviewElectricity, type Again } from "./utility-correction";
 import { confirmUtilityRun, currentUtilityPeriod, prepareUtilityRun, type UtilityRunInput } from "./utility-posting";
+
+/** The page's own reader, by the id it opens. */
+const registeredMonth = async (...[session, unit, month]: Parameters<typeof openElectricity>) => (await openElectricity(session, unit, month)).id;
 
 let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session;
 const flow = (key: string) => (e: unknown) => e instanceof FlowError && e.key === key;

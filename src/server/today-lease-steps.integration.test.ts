@@ -157,6 +157,43 @@ test("a room somebody has a lease for, and a tenant whose last lease ended after
   assert.deepEqual(await step({ person: second.id }), ["create", "另一位", false]);
 });
 
+test("a tenant who joined a room whose present tenant has a recorded move-out day needs a lease; whoever still lives there doesn't", async () => {
+  const at = await room(), living = await tenant("現住租客", true), coming = await tenant("下一位租客", true);
+  for (const person of [living, coming]) await invite(person, { room: at.id }, "accepted");
+  const id = await lease([living], "active", "fully_signed", "300 days", at);
+  assert.equal(await step({ person: coming.id }), null, "no day is recorded");
+  await query("UPDATE leases SET created_at=now()-interval '300 days',start_date='2025-01-01',moved_out_on='2032-06-30',end_date='2033-01-01' WHERE id=$1", [id]);
+  assert.deepEqual(await step({ person: coming.id }), ["create", "下一位租客", false], "the day is recorded");
+  assert.equal(await step({ person: living.id }), null);
+  await query("UPDATE leases SET moved_out_on=NULL WHERE id=$1", [id]);
+  assert.equal(await step({ person: coming.id }), null, "the day is removed again");
+});
+
+test("changing rooms inside one unit: a running lease for room A doesn't answer for room B, on 今天 and on the tenant's page", async () => {
+  const a = await room(), mover = await tenant("換房的租客", true), page = () => inRequest(() => tenantPageInviteV3(admin, mover.id)).then(read => read?.targetId ?? null);
+  const b = { ...a, id: await one("INSERT INTO rooms(org_id,unit_id,label) VALUES($1,$2,'B 室') RETURNING id::text", [ORG_ID, a.unit]) };
+  const old = await lease([mover], "active", "fully_signed", "300 days", a);
+  await query("UPDATE leases SET created_at=now()-interval '300 days',start_date='2025-01-01',end_date='2033-01-01' WHERE id=$1", [old]);
+  await invite(mover, { room: b.id }, "accepted");
+  for (const day of [null, "2032-06-30"]) {
+    await query("UPDATE leases SET moved_out_on=$2 WHERE id=$1", [old, day]);
+    const rows = await steps(); assert.ok(typeof rows !== "string");
+    assert.deepEqual(rows.filter(x => x.contactId === mover.id).map(x => [x.kind, x.targetId, x.room]), [["create", b.id, "B 室"]], `room B, move-out day of A: ${day}`);
+    assert.equal(await page(), b.id);
+  }
+  // The room they leave, and a whole unit they leave: whoever still has a lease there is not the next tenant.
+  await query("UPDATE invitations SET target_room_id=$2 WHERE contact_id=$1", [mover.id, a.id]);
+  assert.equal(await step({ person: mover.id }), null); assert.equal(await page(), null);
+  const whole = await one("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'3 樓','whole_unit') RETURNING id::text", [ORG_ID, a.property]);
+  const flat = await one(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,moved_out_on,currency,rent_amount_minor)
+    VALUES($1,$2,$3,$3,'active','imported','2025-01-01','2033-01-01','2032-06-30','TWD',0) RETURNING id::text`, [ORG_ID, a.property, whole]);
+  await query("UPDATE leases SET created_at=now()-interval '300 days' WHERE id=$1", [flat]);
+  await query("UPDATE invitations SET target_room_id=NULL,target_unit_id=$2 WHERE contact_id=$1", [mover.id, whole]);
+  assert.deepEqual([await step({ person: mover.id }), await page()], [["create", mover.name, false], whole], "somebody else leaves the unit");
+  await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, flat, mover.id]);
+  assert.equal(await step({ person: mover.id }), null); assert.equal(await page(), null);
+});
+
 test("whether a tenant joined after their last lease ended goes by the property's own calendar, on 今天 and on the tenant's page", async () => {
   // 20:00 UTC on 10 November: still the 10th in Los Angeles, already the 11th in Taipei. The last lease ended on the 10th.
   for (const [zone, again] of [["America/Los_Angeles", false], ["Asia/Taipei", true]] as const) {

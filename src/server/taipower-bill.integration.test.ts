@@ -10,6 +10,7 @@ import { insertTestAuthSession } from "./test-auth-session";
 import { cloneTestDatabase } from "./test-database-clone";
 import type { Session } from "./types";
 import { updateExpense, voidExpense } from "./expenses";
+import { sameTaipowerBill, type ExpenseAsked } from "./same-bill";
 import { calculateStatement } from "./statement-calculation";
 import { confirmUtilityRun, prepareUtilityRun, utilityRunDetail, voidUtilityRun } from "./utility-posting";
 
@@ -260,4 +261,22 @@ test("a registration made the old way can't put an owner share beside a bill for
   await query("UPDATE utility_allocation_runs SET inputs = inputs - 'taipower' WHERE id = $1", [draft]); // a draft from before MGT-198
   await assert.rejects(confirmUtilityRun(admin, draft), /errors\.taipowerBillExists/);
   assert.deepEqual(await expenses(h), before);
+});
+
+test("MGT-198-AC7: an expense that may be the same Taipower bill is named before it is saved, and nothing else is", async () => {
+  const h = await home(), ask = (over: Partial<ExpenseAsked> = {}, who = admin) => sameTaipowerBill(who, { propertyId: h.property, unitId: "", category: "utility", note: "", day: "2026-11-20", ...over });
+  assert.equal(await ask(), null, "no bill yet");
+  const run = await register(h, { taipowerPayer: "company" });
+  assert.equal(await ask(), null, "nothing registered yet");
+  await confirmUtilityRun(admin, run);
+  const bill = { days: { start: "2026-11-01", end: "2026-11-30" }, amountMinor: 600000, currency: "TWD" };
+  assert.deepEqual([await ask(), await ask({ unitId: h.unit }), await ask({ category: "other", note: "11 月電費" }), await ask({}, manager), await ask({}, accountant)], Array(5).fill(bill));
+  assert.deepEqual(await ask({ day: "2026-12-31" }), bill, "the month in which the bill arrives");
+  for (const over of [{ day: "2027-01-01" }, { note: "自來水費" }, { category: "repair", note: "修水管" }, { propertyId: randomUUID() }, { day: "" }]) assert.equal(await ask(over), null, JSON.stringify(over));
+  await assert.rejects(ask({}, { ...manager, userId: USERS.maintenance, role: "maintenance" }), /errors\.forbidden/);
+  await query("UPDATE expenses SET status='void' WHERE utility_run_id=$1", [run]);
+  assert.equal(await ask(), null, "a bill that was voided");
+  const own = await home();
+  await confirmUtilityRun(admin, await register(own, { taipowerPayer: "owner" }));
+  assert.equal(await ask({ propertyId: own.property }), "owner");
 });

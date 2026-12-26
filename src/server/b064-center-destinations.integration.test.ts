@@ -156,7 +156,8 @@ test("B-064 gateways: list parity, open = mark + destination, per-party reads, v
       const openedRent = await centerSessionOpen(tenant, tenantRent.recipient_id);
       assert.ok(openedRent?.item.read_at);
       assert.deepEqual(openedRent?.destination, { kind: "rent", ref: lease.invoice_id, lease: lease.lease_id, unit: null, room: null, property: lease.property_id, month: lease.month });
-      const repair = (await centerSessionPage(owner)).items.find(i => i.kind === "vendor_job_assigned")!;
+      // Spec-Change: PLT-43-AC9, the newest stands first, so the first of the two repairs is the last one.
+      const repair = (await centerSessionPage(owner)).items.findLast(i => i.kind === "vendor_job_assigned")!;
       const openedRepair = await centerSessionOpen(owner, repair.recipient_id);
       assert.deepEqual(openedRepair?.destination, { kind: "repair", ref: first.ticket, lease: lease.lease_id, unit: lease.unit_id, room: null, property: lease.property_id, month: null });
       // The same event's staff, tenant and vendor rows are still unread.

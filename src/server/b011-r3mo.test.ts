@@ -157,7 +157,9 @@ test('MGT-168-AC11 the server asks as well: an agreed deposit, nothing received 
  assert.equal(sends, 0);
  assert.equal((await r3moAction(s, async () => send('0', { notReceived: true }), d('24000'))).ok, true);
  for (const none of ['0', null]) assert.equal((await r3moAction(s, async () => send('0'), d(none))).ok, true);
- reads = 0; assert.equal((await r3moAction(s, async () => send('100'), d('24000'))).ok, true); assert.equal(reads, 0, 'a received deposit needs no answer');
+ reads = 0; assert.equal((await r3moAction(s, async () => send('100'), d('24000'))).ok, true);
+ // Spec-Change: MGT-170-AC8 every sending reads the draft once, for deductions above the registered electricity.
+ assert.equal(reads, 1, 'a received deposit needs no answer');
  assert.equal(sends, 4);
  const unread = await r3moAction(s, async () => send('0'), { ...deps, gateways: { send: async () => { sends++; return saved; }, view: async () => ({ state: 'unavailable' }) } });
  assert.equal(reason(unread), 'failed'); assert.equal(sends, 4, 'what cannot be checked is not sent');
@@ -228,7 +230,7 @@ test('MGT-168-AC3 UI upload state refuses send with uploading and zero writes', 
 // MGT-168-AC4: the adapter carries the verified gateway name through a partial draft save or a direct send.
 test('MGT-168-AC4 verified stale actor survives the R3mo response mapping', async () => {
  const stale={ok:false as const,reason:'stale' as const,revision:'2',lastEditorName:'王怡君'};
- const d:R3moDeps={...deps,gateways:{edit:async()=>stale,send:async()=>stale}};
+ const d:R3moDeps={...deps,gateways:{edit:async()=>stale,send:async()=>stale,view:async()=>({state:'ready',view:{settlementId:id,position:null}})}};
  const batch=await r3moAction(s,async()=>({action:'saveDraft',lines:[{clientId:'one',form}]}),d);
  assert.ok('rows' in batch&&batch.rows);assert.deepEqual(batch.rows[0].result,stale);
  const sent=await r3moAction(s,async()=>({action:'send',form:{...form,expectedDepositMinor:'100',expectedTotalDeductionMinor:'10',expectedLineCount:1},uploadsPending:false}),d);
@@ -244,6 +246,24 @@ test('MGT-170 AC5/6 dedicated action checks full bill before reading input and r
  assert.equal(reason(await r3moAction({...s,role:'accountant'},async()=>command,d,'addElectricity')),'forbidden');
  assert.equal(reason(await r3moAction({...s,role:'maintenance'},never,d,'addElectricity')),'forbidden');
  assert.equal((await r3moAction(s,async()=>command,d,'addElectricity')).ok,true);
+});
+
+test('MGT-157-AC9 a bill is added by the settlement\'s editors only, and a refused sending names the lines',async()=>{
+ const command:R3moCommand={action:'addBill',form:{requestId:id,leaseId:id,settlementId:id,invoiceId:id,expectedRevision:'1'}};
+ const refused={ok:false as const,reason:'bills' as const,lines:[{lineId:id,problem:'changed' as const}],revision:'1'};
+ const d:R3moDeps={...deps,gateways:{addBill:async(_,f)=>{assert.deepEqual(f,command.form);return saved;},send:async()=>refused,view:async()=>({state:'ready',view:{settlementId:id,position:null}})}};
+ for(const role of ['accountant','maintenance'] as const)assert.equal(reason(await r3moAction({...s,role},async()=>command,d)),'forbidden');
+ for(const kind of ['tenant','owner'] as const)assert.equal(reason(await r3moAction({...s,kind,role:null},async()=>command,d)),'forbidden');
+ assert.equal((await r3moAction(s,async()=>command,d)).ok,true);
+ assert.deepEqual(await r3moAction(s,async()=>({action:'send',form:{...form,expectedDepositMinor:'100',expectedTotalDeductionMinor:'10',expectedLineCount:1},uploadsPending:false}),d),refused);
+});
+test('MGT-157-AC9 projection of the unpaid bills is exact',async()=>{
+ const {projectUnpaidBills}=await import('./b011-r3mo-projection');
+ const row={invoiceId:id,month:'2026-10',dueOn:'2026-10-01',charge:'rent',amountMinor:'20000',owed:true,state:'added',problem:'changed'};
+ const shown={invoiceId:id,month:'2026-10',charge:'rent',amountMinor:'20000',owed:true,state:'added'};
+ assert.deepEqual(projectUnpaidBills([row]),[{...shown,problem:'changed'}]);assert.deepEqual(projectUnpaidBills([{...row,problem:null}]),[shown]);
+ for(const bad of [{amountMinor:1},{state:'paid'},{invoiceId:'x'},{month:'2026-13'},{charge:'deposit'},{problem:'other'},{state:'open'},{owed:null}])assert.throws(()=>projectUnpaidBills([{...row,...bad}]));
+ assert.throws(()=>projectUnpaidBills([row,row]));
 });
 
 test('MGT-170 projection requires precise money, dates, state and registration identity',async()=>{
@@ -268,6 +288,28 @@ test('MGT-170 C5 body-only add is disabled with full bill OFF; ordinary removal 
 });
 test('MGT-170 C10 unnamed send stale maps without invented editor',async()=>{
  const stale={ok:false as const,reason:'stale' as const,revision:'2'};
- const sent=await r3moAction(s,async()=>({action:'send',form:{...form,expectedDepositMinor:'100',expectedTotalDeductionMinor:'10',expectedLineCount:1},uploadsPending:false}),{...deps,gateways:{send:async()=>stale}});
+ const sent=await r3moAction(s,async()=>({action:'send',form:{...form,expectedDepositMinor:'100',expectedTotalDeductionMinor:'10',expectedLineCount:1},uploadsPending:false}),{...deps,gateways:{send:async()=>stale,view:async()=>({state:'ready',view:{settlementId:id,position:null}})}});
  assert.deepEqual(sent,stale);
+});
+
+test('MGT-170-AC8 a deduction added by hand goes to the electricity writer, with its amount and the draft\'s revision',async()=>{
+ const seen:unknown[]=[];
+ const d:R3moDeps={...deps,gateways:{edit:async(_,f)=>{seen.push(['edit',f.expectedRevision,'registrationId' in f]);return saved;},addElectricity:async(_,f)=>{seen.push(['electricity',f.expectedRevision,f.registrationId,f.byHand]);return saved;}}};
+ const line={...form,category:'電費',amountMinor:'420',note:'12/1–12/20'};
+ assert.equal((await r3moAction(s,async()=>({action:'saveDraft',lines:[{clientId:'a',form},{clientId:'b',form:{...line,registrationId:id}}]}),d)).ok,true);
+ assert.deepEqual(seen,[['edit','1',false],['electricity','2',id,{category:'電費',amountMinor:'420',note:'12/1–12/20'}]]);
+ seen.length=0;
+ assert.equal((await r3moAction(s,async()=>({action:'saveDraft',lines:[{clientId:'b',form:{...line,amountMinor:'',registrationId:id}}]}),d)).ok,false);
+ assert.deepEqual(seen,[],'an empty amount is refused as for every deduction');
+ assert.equal((await r3moAction({...s,role:'accountant'},async()=>({action:'saveDraft',lines:[{clientId:'b',form:{...line,registrationId:id}}]}),d)).ok,false);assert.deepEqual(seen,[]);
+});
+test('MGT-170-AC8 more than the registered electricity is sent only with the tick for exactly this line and amount',async()=>{
+ let sends=0;
+ const d=(amountMinor:string):R3moDeps=>({...deps,gateways:{send:async()=>{sends++;return saved;},view:async()=>({state:'ready',view:{settlementId:id,position:null,
+  draft:{versionNo:1,snapshot:{totals:{depositMinor:'1000',totalMinor:amountMinor},lines:[{lineId:id,category:'電費',amountMinor,note:null,evidence:[],sourceElectricityRegistrationId:id}]}},
+  postLeaseElectricity:[{registrationId:id,periodStart:'2026-12-01',periodEnd:'2026-12-20',amountMinor:'861',currency:'TWD',kwh:'210',rateMinor:'4.1',shared:false,state:'added',byHand:true,deductedMinor:null}]}})}});
+ const send=(amountMinor:string,electricityChecked?:unknown)=>r3moAction(s,async()=>({action:'send',uploadsPending:false,electricityChecked,form:{...form,expectedDepositMinor:'1000',expectedTotalDeductionMinor:amountMinor,expectedLineCount:1}}) as R3moCommand,d(amountMinor));
+ for(const none of [undefined,true,[],[null],[{lineId:id,amountMinor:'861'}],[{lineId:id}],[{lineId:'other',amountMinor:'862'}]])assert.equal(reason(await send('862',none)),'electricity_unchecked');
+ assert.equal(sends,0);
+ assert.equal((await send('862',[{lineId:id,amountMinor:'862'}])).ok,true);assert.equal((await send('861')).ok,true);assert.equal(sends,2);
 });

@@ -12,6 +12,7 @@ import {
   parseWriteAnswer,
   recordPayment,
 } from "./deposit-settlement";
+import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
 import { settlementPosition, settlementTotals } from "../lib/deposit-settlement";
 import { FlowError } from "./errors";
 import type { Session } from "./types";
@@ -217,6 +218,7 @@ test("stale edit/send resolve the last editor in the same scoped transaction; re
       const transaction = (async (_user: string, fn: (client: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) => Promise<unknown>) =>
         fn({ query: async (sql, params = []) => {
           if (sql.includes("app.b011_stale_editor(")) { lookups.push(params); return { rows: [{ name }] }; }
+          if (sql.includes("app.b011_view(")) return { rows: [{ same: true, result: { draft: { snapshot: { lines: [] } } } }] };
           return { rows: [{ result: { ...answer, lastEditorName: "unverified" } }] };
         } })) as never;
       const session = staff("manager");
@@ -231,9 +233,31 @@ test("stale edit/send resolve the last editor in the same scoped transaction; re
   }
 });
 
+test("switch closed: a draft whose lines can't be read isn't sent; without a draft the writer answers", async () => {
+  const send = async (row: object | undefined, on: boolean) => {
+    let sent = 0;
+    const transaction = (async (_user: string, fn: (client: { query: (sql: string) => Promise<unknown> }) => Promise<unknown>) => fn({ query: async sql => {
+      if (sql.includes("app.b011_view(")) return { rows: row ? [row] : [] };
+      if (sql === DAILY_OPS_FLAG_SQL) return { rows: [{ on }] };
+      if (sql.includes("app.b011_send(")) { sent++; return { rows: [{ result: { status: "state" } }] }; }
+      return { rows: [] };
+    } })) as never;
+    const result = await finalizeSettlement(staff("manager"), { ...target, expectedReceiptSourceRevision: "0", expectedDepositMinor: "0", expectedTotalDeductionMinor: "0", expectedLineCount: 0 }, { transaction });
+    return [!result.ok && result.reason, sent];
+  };
+  const lines = (value: unknown) => ({ same: true, result: { draft: { snapshot: { lines: value } } } });
+  for (const row of [undefined, { same: null, result: null }, { same: true, result: {} }, { same: true, result: { draft: {} } }, { same: true, result: { draft: { snapshot: null } } }, lines(undefined), lines("none"), lines({}),
+    { ...lines([]), same: false }]) {
+    assert.deepEqual(await send(row, false), ["disabled", 0], JSON.stringify(row));
+    assert.deepEqual(await send(row, true), ["state", 1], JSON.stringify(row));
+  }
+  for (const row of [lines([]), { same: true, result: { draft: null } }]) assert.deepEqual(await send(row, false), ["state", 1], JSON.stringify(row));
+});
+
 test("MGT-168-AC4 a failed optional name lookup retains stale status and figures", async () => {
   const transaction = (async (_user: string, fn: (client: { query: (sql: string) => Promise<unknown> }) => Promise<unknown>) => fn({ query: async sql => {
     if (sql.includes("app.b011_stale_editor(")) throw Error("Synthetic lookup unavailable");
+    if (sql.includes("app.b011_view(")) return { rows: [{ same: true, result: { draft: { snapshot: { lines: [] } } } }] };
     return { rows: [{ result: { status: "stale", revision: 2, depositMinor: "100", totalMinor: "20", lineCount: 1 } }] };
   } })) as never;
   const result = await finalizeSettlement(staff("manager"), { ...target, expectedReceiptSourceRevision: "0", expectedDepositMinor: "0", expectedTotalDeductionMinor: "0", expectedLineCount: 0 }, { transaction });

@@ -1,15 +1,22 @@
 import type { PropertyRoom } from "../../../../server/b3-property-rules";
-import type { Mgt172Rooms } from "./room-rows";
+import type { Mgt172Room, Mgt172Rooms } from "./room-rows";
 
 export const rentOrder = ["paid", "future", "due_today", "reported", "overdue"] as const;
 export type RentWord = typeof rentOrder[number];
+
+/** The word a room counts under, in both looks: the summary's number, the filter's number, the rows it finds and the things to do all ask here.
+ * A room whose former tenant owes counts by that alone (`owed`): 「已回報・待確認」 while a payment is reported, else 「逾期未繳」 once one of those bills is past
+ * its due day (MGT-231-AC4), before that under no word. */
+export function roomRentWord(row: Pick<Mgt172Room, "rent" | "owed"> | undefined) {
+  return row?.owed ? row.owed.reported ? "reported" as const : row.owed.late ? "overdue" as const : null : row?.rent?.status ?? null;
+}
 
 // MGT-173-AC1: the same one-target-per-row projection as MGT-172, not
 // propertyTotals' active OR pending_signature occupancy or a second rent roll.
 export function propertySummary(rows: PropertyRoom[], projection?: Mgt172Rooms) {
   const counts = rentOrder.map(status => ({
     status, count: projection?.money ? rows.filter(row =>
-      projection.rows.find(r => r.id === row.id)?.rent?.status === status).length : 0,
+      roomRentWord(projection.rows.find(r => r.id === row.id)) === status).length : 0,
   })).filter(item => item.count > 0);
   return { occupied: rows.filter(row => row.leaseStatus === "active" && row.occupied).length, total: rows.length, counts };
 }
@@ -17,6 +24,7 @@ export function propertySummary(rows: PropertyRoom[], projection?: Mgt172Rooms) 
 export type UrgencyKind = "overdue" | "reported" | "inviteFailed" | "joined" | "renewal" | "missing";
 export type RoomUrgency = {
   kind: Exclude<UrgencyKind, "missing">; roomId: string; date?: string; href?: string;
+  /** Of a tenant who has left: said as in the room's row, without a month. */ owed?: { amount: string; currency: string; reported?: true };
 };
 export type Urgency = RoomUrgency & { label: string; tone: "danger" | "warn" } | {
   kind: "missing"; count: number; href: string; tone: "warn";
@@ -34,12 +42,16 @@ export function urgentList(rows: {id:string;label:string}[], candidates: RoomUrg
 export function mostUrgent(rows: {id:string;label:string}[], candidates: RoomUrgency[]): Urgency | undefined {
   return urgentList(rows, candidates)[0];
 }
+/** The bills of a lease, in both looks. */
+export const owedHref = (leaseId: string) => `/m/leases/${encodeURIComponent(leaseId)}?tab=ledger`;
 /** What the room rows already say: overdue, reported, and joined without a lease. No read. */
 export function rowUrgencies(projection: Mgt172Rooms | undefined): RoomUrgency[] {
   const candidates: RoomUrgency[] = [];
   for (const row of projection?.rows ?? []) {
-    const status = projection?.money ? row.rent?.status : null;
-    if (status === "overdue" || status === "reported") candidates.push({
+    const status = projection?.money ? roomRentWord(row) : null;
+    if (row.owed) { if (status === "overdue" || status === "reported") candidates.push({kind:status,roomId:row.id,date:row.owed.late,href:owedHref(row.owed.leaseId),
+      owed:{amount:row.owed.amount,currency:row.owed.currency,...(row.owed.reported ? {reported:true as const} : {})}}); }
+    else if (status === "overdue" || status === "reported") candidates.push({
       kind: status, roomId: row.id, date: row.rent?.dueDate,
       href: row.leaseId ? `/m/leases/${encodeURIComponent(row.leaseId)}` : undefined,
     });

@@ -18,7 +18,7 @@ import { globalSearchShellOptions } from "./b074-search-authority";
 /** "maintAssign": B-059 設定 › 單位分派 (GS-46), native admin or manager, and only while maint_unit_assign is on. */
 type Visibility = PermKey | "any" | "admin" | "maintAssign";
 /** Facts the layout reads for this request; this model itself never reads the database. */
-export type NavV3Extra = { maintAssign?: boolean };
+export type NavV3Extra = { maintAssign?: boolean; /** Brand 4.0, while the company has no bank matching: 銀行對帳 is in no menu (bank-menu-v4.ts). */ bankOff?: boolean };
 export type NavV3Link = { key: string; href: string; perm: Visibility };
 export type ManagerAreaV3 = NavV3Link & {
   id: string; icon: "today" | "chat" | "box" | "doc" | "coin" | "tool" | "gear" | "more";
@@ -65,6 +65,9 @@ function permitted(session: Session, item: NavV3Link, extra: NavV3Extra = {}) {
   if (item.href === "/m/roles") return can(session, "team.manage") && can(session, "settings.edit");
   // 通知設定 (R5-NOTIFY, MGT-135-AC1): everyone with personal reminders (admin, manager); the layout admits them.
   if (item.href === "/m/notify") return hasPersonalReminders(session);
+  // MGT-159-AC7: no price in 3.0. The entry stays in the list for areaForPath; the page itself sends everybody to 設定.
+  if (item.href === "/m/upgrade") return false;
+  if (item.href === "/m/bank" && extra.bankOff === true) return false;
   if (item.perm === "admin") return session.role === "admin" && !noPermHref(item.href, session);
   if (item.perm === "any") return item.href !== "/m/tickets" || !noPermHref(item.href, session);
   return can(session, item.perm);

@@ -35,10 +35,11 @@ test("MGT-201: months of another year show their year", () => {
   assert.equal(monthList(["2026-11", "2026-12", "2027-01"], "2027"), "2026 年 11、12 月、1");
 });
 
-test("MGT-201-AC7: the settlement is only named when the company has it", () => {
+// Spec-Change: MGT-202-AC5b — 退租結算 doesn't free the room, so the sentence names the move-out date.
+test("MGT-201-AC7: the move-out date is only named when it can be recorded here", () => {
   const problem = { field: "endDate", why: "beforeToday" } as const;
   assert.equal(problemText(problem, facts, false, "", ""), "到期日不能早於今天。");
-  assert.equal(problemText(problem, facts, true, "", ""), "到期日不能早於今天。租客已搬離時，請使用「退租結算」。");
+  assert.equal(problemText(problem, facts, true, "", ""), "到期日不能早於今天。租客已搬離時，請登記搬離日。");
 });
 
 test("MGT-201-AC6: the owner is named only when their page shows the change", () => {

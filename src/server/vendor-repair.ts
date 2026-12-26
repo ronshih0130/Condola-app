@@ -9,7 +9,7 @@ import { assertIdentifiers } from "./repair-approval-rules";
 import { maybe, svc, tx } from "./db";
 import { insertPostedRepairExpense } from "./expenses";
 import { lockOwnerMonths } from "./owner-open-month";
-import { FlowError } from "./errors";
+import { FlowError, mapDbError } from "./errors";
 import { loadOrgCountry } from "./org-country";
 import { assertPerm, can, canTicketPhotos } from "./perms";
 import { admitTicketArchiveAncestry } from "./record-archive-admission";
@@ -52,6 +52,7 @@ import {
   cleanContactWindow,
   dispatchableTicket,
   displayVendorPhone,
+  vendorListName,
   hashVendorToken,
   newVendorToken,
   COST_CHECKED_SQL,
@@ -79,6 +80,7 @@ import {
   vendorLinkSafeView,
   type VendorLinkCapability,
 } from "./vendor-link-rules";
+import { VENDOR_LAST_ON_SQL } from "./vendor-line";
 import { resolveVendorIdentity } from "./vendor-identity";
 import { planVendorAttribution } from "./vendor-attribution";
 import { requireOrgScope } from "./org-guard";
@@ -196,16 +198,17 @@ export function vendorJobUrl(origin: string, token: string) {
   return `${portalInviteOrigin(origin)}${vendorJobPath(token)}`;
 }
 
-export async function orgVendorDispatchPolicy(orgId: string) {
-  const row = await svc(null, (client) =>
+/** `held`: the caller's open transaction. A second connection beside it can wait forever; a failed read is reported as `svc` reports it. */
+export async function orgVendorDispatchPolicy(orgId: string, held?: Client) {
+  const read = (client: Client) =>
     maybe<{ environment: string; plan_tier: string; feature_flags: unknown; vendor_link: unknown }>(
       client,
       `SELECT environment::text, plan_tier::text, feature_flags,
               (SELECT value FROM platform_settings WHERE key = 'vendor_link') AS vendor_link
          FROM organizations WHERE id = $1`,
       [orgId],
-    ),
-  );
+    );
+  const row = await (held ? read(held).catch((error) => { throw mapDbError(error); }) : svc(null, read));
   return {
     dispatch: Boolean(row && vendorDispatchEnabled({
       environment: row.environment, planTier: row.plan_tier, featureFlags: row.feature_flags,
@@ -214,8 +217,8 @@ export async function orgVendorDispatchPolicy(orgId: string) {
   };
 }
 
-export async function orgVendorDispatchEnabled(orgId: string) {
-  return (await orgVendorDispatchPolicy(orgId)).dispatch;
+export async function orgVendorDispatchEnabled(orgId: string, held?: Client) {
+  return (await orgVendorDispatchPolicy(orgId, held)).dispatch;
 }
 
 export async function currentRepairVersionId(client: Client, orgId: string, ticketId: string) {
@@ -384,14 +387,22 @@ async function loadTicket(client: Client, ticketId: string, orgId: string) {
   );
 }
 
+/** The same name with another phone is another vendor: only the name and the phone together find a saved one. The only vendor of that name,
+ * saved without a phone as an expense leaves it, never given a job and not connected to LINE, gets the phone. */
 async function vendorContact(client: Client, orgId: string, name: string, phone: string, trade: string) {
+  // Two at once: the second waits, and finds what the first one saved.
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`vendor-contact:${orgId}:${name}`]);
   const existing = await maybe<{ id: string }>(
     client,
     `SELECT id::text FROM contacts
       WHERE org_id = $1 AND is_vendor AND NOT is_tenant AND NOT is_owner AND archived_at IS NULL AND display_name = $2
+        AND (phone_e164 = $3 OR (phone_e164 IS NULL
+          AND NOT EXISTS (SELECT 1 FROM contacts o WHERE o.org_id = $1 AND o.is_vendor AND o.archived_at IS NULL AND o.display_name = $2 AND o.id <> contacts.id)
+          AND NOT EXISTS (SELECT 1 FROM repair_vendor_jobs j WHERE j.vendor_contact_id = contacts.id)
+          AND NOT EXISTS (SELECT 1 FROM line_account_links l WHERE l.contact_id = contacts.id)))
       ORDER BY created_at
       LIMIT 1 FOR NO KEY UPDATE`,
-    [orgId, name],
+    [orgId, name, phone],
   );
   if (existing) {
     await client.query(
@@ -725,15 +736,7 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
   const vendors = await tx(session.userId, (client) =>
     client.query<{ id: string; name: string; trade: string | null; phone: string | null; last_on: string | null }>(
       `SELECT c.id::text, c.display_name AS name, c.vendor_trade AS trade, c.phone_e164 AS phone,
-              (
-                SELECT to_char(
-                         max(coalesce(t.completed_on, t.scheduled_on, (t.updated_at AT TIME ZONE 'Asia/Taipei')::date)),
-                         'YYYY-MM-DD'
-                       )
-                  FROM maintenance_tickets t
-                 WHERE t.org_id = c.org_id
-                   AND t.assigned_vendor_contact_id = c.id
-              ) AS last_on
+              ${VENDOR_LAST_ON_SQL} AS last_on
          FROM contacts c
         WHERE c.org_id = $1 AND c.is_vendor AND c.archived_at IS NULL
         ORDER BY c.display_name`,
@@ -742,7 +745,7 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
   );
   const choices: VendorChoice[] = vendors.rows.map((row) => ({
     id: row.id,
-    name: row.name,
+    name: vendorListName(row, vendors.rows),
     trade: row.trade ?? "",
     phone: row.phone ? displayVendorPhone(row.phone) : "",
     lastOn: row.last_on,
@@ -969,7 +972,7 @@ export async function submitVendorReportOn(client: Client, opened: OpenJob, toke
     if (job.reported_at) return;
     const ticket = lockedTicket ?? await loadTicket(client, job.ticket_id, job.org_id);
     if (!ticket || !reportableTicket(ticket.status)) throw new FlowError("errors.notFound");
-    if (await orgVendorDispatchEnabled(job.org_id) && await repairApprovalsEnabled(job.org_id)) {
+    if (await orgVendorDispatchEnabled(job.org_id, client) && await repairApprovalsEnabled(job.org_id, client)) {
       const versionId = await currentRepairVersionId(client, job.org_id, job.ticket_id);
       if (!versionId || !(await repairDispatchAllowed(client, job.org_id, versionId))) {
         throw new FlowError("errors.forbidden");
@@ -1050,11 +1053,12 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
     const job = await maybe<{
       id: string;
       vendor_name: string;
+      vendor_contact_id: string | null;
       reported_cost: string | null;
       reported: boolean;
     }>(
       client,
-      `SELECT id::text, vendor_name, reported_cost_minor::text AS reported_cost, reported_at IS NOT NULL AS reported
+      `SELECT id::text, vendor_name, vendor_contact_id::text, reported_cost_minor::text AS reported_cost, reported_at IS NOT NULL AS reported
          FROM repair_vendor_jobs
         WHERE id = $1 AND ticket_id = $2 AND org_id = $3 AND active AND revoked_at IS NULL
         FOR UPDATE`,
@@ -1088,6 +1092,7 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
       unitId: ticket.unit_id,
       ticketId: ticket.id,
       vendorName: job.vendor_name,
+      vendorId: job.vendor_contact_id,
       description: ticket.title,
       currency,
       amountCents: booking.amount,

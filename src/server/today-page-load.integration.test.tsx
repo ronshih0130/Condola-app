@@ -293,6 +293,8 @@ test("每個角色看到的和各清單自己讀時完全一樣", async () => {
   assert.deepEqual([accountant.turns.rentals.state, accountant.turns.repairs?.state, accountant.turns.reply?.state, accountant.turns.payments.state], ["off", "off", "off", "ready"]);
   const maintenance = await same(staff.maintenance.session, "maintenance");
   assert.equal(maintenance.turns.payments.state, "off");
+  assert.deepEqual([maintenance.interim, maintenance.failed.interim], [undefined, false], "the page's numbers belong to 今天's own right");
+  assert.ok(admin.interim && accountant.interim);
 });
 
 const ROLES = ["admin", "manager", "accountant", "maintenance"] as const;

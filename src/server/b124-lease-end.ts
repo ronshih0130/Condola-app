@@ -1,5 +1,5 @@
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
-import { brandV3EnabledForOrg } from "./brand-v3";
+import { brandV3EnabledForOrg, brandV3ReadForOrg } from "./brand-v3";
 import { svc } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { can } from "./perms";
@@ -21,7 +21,8 @@ import type { Session } from "./types";
  *  - voidRequiresUnpaid (Q12): true. SQL app.b124_stop_bill (`MGT-157-AC11`); the dialog disables 作廢 with the
  *    approved line when a ticked bill has any money against it (R11-STOP-PARTPAID).
  *  - stopUnit (Q13): "bill". The ticked bills of one row (checkboxes, all ticked by default; p_invoices).
- *  - depositSettles (Q14): false until MF-3 (S2b is not built); nothing changes an invoice automatically (AC5).
+ *  - depositSettles (Q14): true. Staff add a bill to 退租結算 and sending it settles the bill (MGT-157-AC9, app.b011_settle_bills);
+ *    nothing changes an invoice automatically (AC5).
  *  - ownerWrittenOff (Q15): "exclude". The owner readers' counted patch in the migration (MGT-157-AC12).
  *  - paidPlusStopped (Q16): "chip". 「已繳」 with a small 「{帳單} 已作廢／已轉呆帳」 (R11-ROW-MIXED, moneyStopPresentation).
  */
@@ -29,7 +30,7 @@ export const B124_DEFAULTS = {
   ledgerPosting: "none",
   voidRequiresUnpaid: true,
   stopUnit: "bill",
-  depositSettles: false,
+  depositSettles: true,
   ownerWrittenOff: "exclude",
   paidPlusStopped: "chip",
 } as const;
@@ -63,6 +64,13 @@ export async function leaseEndEnabledForOrg(orgId: string | null | undefined, de
   } catch {
     return false;
   }
+}
+/** The same rule for readers whose amounts depend on it: a failed lookup THROWS, so the caller shows its read failure. */
+export async function leaseEndReadForOrg(orgId: string | null | undefined, deps: {
+  v3?: (orgId: string) => Promise<boolean>; item?: (orgId: string) => Promise<boolean>;
+} = {}): Promise<boolean> {
+  if (!orgId) return false;
+  return (await (deps.v3 ?? brandV3ReadForOrg)(orgId)) === true && (await (deps.item ?? leaseEndFlagOn)(orgId)) === true;
 }
 
 /** Native admin or manager with effective leases.edit (MGT-157-AC4). Display only; the gateway decides. */
@@ -244,7 +252,7 @@ export function moneyStopPresentation(status: string, leaseEnd: MoneyLeaseEnd | 
   if (!leaseEnd) return { status: "keep", chip: null, history: false };
   const stop = leaseEnd.stop?.kind ?? null;
   if (!leaseEnd.counted) return { status: "stop", chip: null, history: stop !== null };
-  const collectible = status !== "paid" && status !== "reported";
+  const collectible = status !== "paid" && status !== "settled" && status !== "reported";
   return { status: leaseEnd.ended && collectible ? "leaseEnd" : "keep", chip: stop, history: stop !== null };
 }
 

@@ -2,6 +2,7 @@ import type { Client } from "pg";
 import { one } from "./db";
 import { FlowError } from "./errors";
 import { paymentMonthDaySql } from "./payment-report-month";
+import type { SettledFacts } from "./statement-settled";
 
 /** MGT-198-AC8: what the expense should have been, for a report that was not issued before the correction. */
 export type CorrectedExpense = { id: string; amount_minor: string; bill_to: string };
@@ -134,10 +135,11 @@ export async function selectStatementAccountingFacts(client: Client, orgId: stri
   let usable = false;
   try {
     const row = await one<{ admitted: boolean; bypass: boolean; previous: PreviousStatementClosing | null; collectors: Record<string, Collector>;
-      corrected?: Record<string, CorrectedExpense>; corrections?: CorrectionFact[] }>(client,
+      corrected?: Record<string, CorrectedExpense>; corrections?: CorrectionFact[]; settled?: SettledFacts | null }>(client,
       `SELECT guard.admitted, guard.bypass, to_jsonb(prior) AS previous,
                 coalesce(receipts.collectors,'{}'::jsonb) AS collectors,
-                coalesce(fixed.expenses,'{}'::jsonb) AS corrected, coalesce(earlier.lines,'[]'::jsonb) AS corrections
+                coalesce(fixed.expenses,'{}'::jsonb) AS corrected, coalesce(earlier.lines,'[]'::jsonb) AS corrections,
+                CASE WHEN guard.admitted THEN app.deposit_report_facts($1::uuid,$2::uuid,$3::text,$4::date) END AS settled
          FROM (SELECT CASE WHEN $5::boolean THEN ${STAFF_SCOPE} ELSE true END AS admitted,
                       ${RLS_BYPASS} AS bypass) guard
          LEFT JOIN LATERAL (
@@ -195,7 +197,7 @@ export async function selectStatementAccountingFacts(client: Client, orgId: stri
     if (paymentIds.some(id => row.collectors[id] !== "company" && row.collectors[id] !== "owner_direct")) {
       throw new FlowError("errors.statementPreviewChanged");
     }
-    return { previous: row.previous, collectors: row.collectors, corrected: row.corrected ?? {}, corrections: row.corrections ?? [] };
+    return { previous: row.previous, collectors: row.collectors, corrected: row.corrected ?? {}, corrections: row.corrections ?? [], settled: row.settled ?? null };
   } finally {
     // An SQL error aborts the transaction; its enclosing rollback restores
     // SET LOCAL ROLE. Never fall back to base on a failed history read.

@@ -253,9 +253,10 @@ test("B-026 closed enhanced jobs are read-only and have no photos; legacy remain
       assert.deepEqual(paged.items.map(item => item.recipient_id), closedNotifications.items.map(item => item.recipient_id));
       // A live cursor at the last item's exact (occurred_at, recipient_id) boundary yields
       // an empty read-only page (sentinel row), no continuation, and no writes.
+      // PLT-43-AC9: the place says that it was made in the new order; one without it starts at the newest entry.
       const lastItem = closedNotifications.items.at(-1)!;
-      const boundaryCursor = (await withClient(client => client.query(`INSERT INTO app.b028_center_cursors(org_id,job_id,after_time,after_id)
-        VALUES($1,$2,$3::timestamptz,$4) RETURNING id::text`, [ORG_ID, job.jobId, lastItem.occurred_at, lastItem.recipient_id]))).rows[0].id;
+      const boundaryCursor = (await withClient(client => client.query(`INSERT INTO app.b028_center_cursors(org_id,job_id,after_time,after_id,newest_first)
+        VALUES($1,$2,$3::timestamptz,$4,true) RETURNING id::text`, [ORG_ID, job.jobId, lastItem.occurred_at, lastItem.recipient_id]))).rows[0].id;
       const boundaryBefore = await snapshot();
       const boundary = await centerVendorItems(job.token, null, boundaryCursor);
       assert.deepEqual(boundary, { items: [], continuation: null, readOnly: true });

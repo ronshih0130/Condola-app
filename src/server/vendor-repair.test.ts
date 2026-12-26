@@ -15,6 +15,7 @@ import {
   vendorLinkOpen,
   lastCooperationParts,
   vendorCategory,
+  vendorListName,
   vendorMenuLabel,
   vendorName,
   vendorPhone,
@@ -199,8 +200,10 @@ test("last cooperation is a month from past repair dates, not a stored column", 
   assert.equal(vendorCategory("water"), "water");
   assert.throws(() => vendorCategory("水電"), (error: unknown) => error instanceof FlowError);
   const source = readFileSync(new URL("./vendor-repair.ts", import.meta.url), "utf8");
-  assert.match(source, /assigned_vendor_contact_id = c\.id/);
-  assert.match(source, /coalesce\(t\.completed_on, t\.scheduled_on/);
+  const line = readFileSync(new URL("./vendor-line.ts", import.meta.url), "utf8");
+  assert.match(source, /\$\{VENDOR_LAST_ON_SQL\} AS last_on/);
+  assert.match(line, /assigned_vendor_contact_id = c\.id/);
+  assert.match(line, /coalesce\(t\.completed_on, t\.scheduled_on/);
   assert.doesNotMatch(source, /last_cooperation/);
   const page = readFileSync(new URL("../app/t/repair/page.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(page, /TODO\(pmk\)/);
@@ -209,7 +212,8 @@ test("last cooperation is a month from past repair dates, not a stored column", 
   assert.match(page, /i_repair_cancel_back/);
   const add = readFileSync(new URL("../components/vendor-dispatch.tsx", import.meta.url), "utf8");
   assert.match(add, /actionAddVendor/);
-  assert.match(add, /i_vendor_option_past/);
+  assert.match(add, /\{vendorLine\(vendor, t\)\}/);
+  assert.match(line, /i_vendor_option_past/);
   assert.match(add, /data-testid="vendor-add-form"/);
   const dispatchForm = add.split('data-testid="vendor-dispatch-form"')[1]?.split("</form>")[0] ?? "";
   assert.doesNotMatch(dispatchForm, /vendorName/);
@@ -225,4 +229,12 @@ test("cancelled status, the cancel toast, and back follow the copy supplement", 
     assert.equal(typeof en[key], "string", key);
     assert.equal(zh[key].includes("LINE"), false, key);
   }
+});
+
+test("vendors with the same name are told apart by the end of the phone, and by all of it when the end is the same", () => {
+  const of = (...phones: (string | null)[]) => { const all = phones.map((phone, n) => ({ id: String(n), name: "陳師傅", phone })); return all.map(vendor => vendorListName(vendor, [...all, { id: "x", name: "好家修繕", phone: "+886912000111" }])); };
+  assert.deepEqual(of("+886912000111"), ["陳師傅"]);
+  assert.deepEqual(of("+886912000111", "+886912000222"), ["陳師傅 …0111", "陳師傅 …0222"]);
+  assert.deepEqual(of("+886912000111", "+886987000111", "+886912000333"), ["陳師傅 0912000111", "陳師傅 0987000111", "陳師傅 …0333"]);
+  assert.deepEqual(of("+886912000111", null), ["陳師傅 …0111", "陳師傅"]);
 });

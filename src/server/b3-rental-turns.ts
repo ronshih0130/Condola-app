@@ -4,6 +4,7 @@ import { LEASE_RENEWAL_FLAG_SQL } from "./b071-renewal-lane";
 import { countsAndRows } from "./counts-and-rows";
 import { query, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
+import { leaseLastDaySql } from "./lease-last-day";
 import { isMoveOutNoticeGloballyEnabled, moveOutNoticeAdmitted } from "./move-out-notice";
 import { requireOrgScope } from "./org-guard";
 import { assertPerm } from "./perms";
@@ -120,13 +121,14 @@ WITH spaces AS (
       SELECT l.id, l.start_date, coalesce(l.moved_out_on, l.end_date, l.terminated_on) AS departure,
              l.rent_amount_minor
         FROM scoped_leases l
-       WHERE l.target_kind = s.target_kind AND l.target_id = s.target_id AND l.status IN ('ended','terminated')
+       WHERE l.target_kind = s.target_kind AND l.target_id = s.target_id AND (l.status IN ('ended','terminated') OR l.status = 'active' AND l.moved_out_on < $2::date)
        ORDER BY coalesce(l.moved_out_on, l.end_date, l.terminated_on) DESC NULLS LAST, l.start_date DESC, l.id DESC
        LIMIT 1
     ) h ON true
+   -- MGT-202-AC5b: once the tenant has moved out, an active lease no longer keeps the space. The move-out day itself still counts.
    WHERE $4::boolean AND NOT EXISTS (
      SELECT 1 FROM scoped_leases l WHERE l.target_kind = s.target_kind AND l.target_id = s.target_id
-       AND l.status IN ('active','pending_signature'))
+       AND (l.status = 'pending_signature' OR l.status = 'active' AND (l.moved_out_on IS NULL OR l.moved_out_on >= $2::date)))
 ), current_leases AS (
   SELECT s.*, l.id AS lease_id, l.end_date, l.moved_out_on, l.renewal_status,
          CASE WHEN notice.planned_on IS NOT NULL THEN notice.planned_on
@@ -139,7 +141,7 @@ WITH spaces AS (
      AND NOT EXISTS (
        SELECT 1 FROM scoped_leases next
         WHERE next.target_kind = l.target_kind AND next.target_id = l.target_id AND next.id <> l.id
-          AND next.status IN ('active','pending_signature') AND next.start_date > l.end_date)
+          AND next.status IN ('active','pending_signature') AND next.start_date > ${leaseLastDaySql("l")})
 ), early AS (
   SELECT DISTINCT ON (target_kind, target_id)
          target_kind, target_id, property_id, place, created_on, base_rent_minor, currency, lease_id, 'early_vacancy'::text AS kind, departure AS date,

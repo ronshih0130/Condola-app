@@ -19,6 +19,10 @@ export const mgt202 = {
   notice: (day: string) => `已有退租通知，預定 ${day} 搬離。請填寫實際搬離的日期。`,
   // The sentence of MGT-201 (brand-v3-mgt201.ts), which adopted it for the same refusal.
   overlap: (start: string, end: string | null) => `此房間在 ${start}–${end ?? ""} 已有租約。請調整日期。`, viewLease: "查看租約",
+  // AC5b and AC5d, adopted by Design 2026-12-24: the days that would be added belong to the lease that follows.
+  nextUnsigned: (start: string) => `下一份租約從 ${start} 開始，搬離日須早於這一天。如租客延後搬離，請先取消下一份租約，再以新的起租日重新建立。`,
+  nextSigned: (start: string) => `下一份租約已簽署，並從 ${start} 開始，因此搬離日須早於這一天。租客多住的天數，請自行與租客結清。`,
+  nextStays: (start: string) => `下一份租約從 ${start} 開始，因此不能移除搬離日。請先處理下一份租約。`, viewNext: "查看下一份租約",
   stale: "這份租約或帳單剛才有變動，因此尚未儲存。請確認目前的內容後，再重新修改。",
 };
 
@@ -29,6 +33,12 @@ export const moveOutBillWords = (locale: Locale) => locale === "zh-TW"
 
 export const recordMoveOutLabel = (locale: Locale) => locale === "zh-TW" ? mgt202.record : "Record move-out date";
 
+/** MGT-170-AC8 (Design, 2026-12-24): with 退租結算 on, staff take this electricity from the deposit there. bill: MoveOutLine. The form itself is zh-TW only. */
+export const moveOutElectricityWords = (locale: Locale) => locale === "zh-TW"
+  ? { bill: "{month} 月的電費不會列入這張帳單，請在退租結算處理。", noBill: "{month} 月的電費請在退租結算處理。" }
+  : { bill: "Electricity used in {month} won't be on this bill. Please add it to the move-out settlement.",
+      noBill: "Please handle electricity used in {month} in the move-out settlement." };
+
 /** 「11、12」, or 「2026 年 11、12 月、1」 when a month is in another year than today's. */
 export function monthList(months: string[], thisYear: string): string {
   const years = [...new Set(months.map(month => month.slice(0, 4)))];
@@ -36,11 +46,13 @@ export function monthList(months: string[], thisYear: string): string {
     + months.filter(month => month.startsWith(year)).map(month => Number(month.slice(5, 7))).join("、")).join(" 月、");
 }
 
-export function moveOutLineText(line: MoveOutLine, facts: Pick<MoveOutFacts, "today" | "place">): string {
+/** settlementOn: 退租結算 is on for this company and this person, as its own page checks it. */
+export function moveOutLineText(line: MoveOutLine, facts: Pick<MoveOutFacts, "today">, settlementOn = false): string {
   const list = (months: string[]) => monthList(months, facts.today.slice(0, 4)), month = (value: string) => list([value]);
   switch (line.key) {
     case "runs": return `${month(line.month)} 月的帳單會計算到 ${line.day}，之後不再開立帳單。`;
-    case "electricity": return line.bill ? `${list(line.months)} 月的電費不會列入這張帳單，目前也無法另外開立帳單。請自行與租客結清。`
+    case "electricity": return settlementOn ? moveOutElectricityWords("zh-TW")[line.bill ? "bill" : "noBill"].replace("{month}", list(line.months))
+      : line.bill ? `${list(line.months)} 月的電費不會列入這張帳單，目前也無法另外開立帳單。請自行與租客結清。`
       : `${list(line.months)} 月的電費目前無法在租多啦開立帳單，請直接與租客結清。`;
     case "skipped": return `${list(line.months)} 月尚未開立帳單，儲存後可在帳單預覽中產生。`;
     case "notMonthly": return "此租約並非按月繳租，請確認搬離日前後的帳單是否正確。";
@@ -50,10 +62,10 @@ export function moveOutLineText(line: MoveOutLine, facts: Pick<MoveOutFacts, "to
     case "earlierDay": return `${month(line.month)} 月的帳單已依原本的搬離日計算，不會更動。`;
     case "gap": return `${line.from} 至 ${line.to} 的租金不會另外開立帳單，請自行與租客結清。`;
     case "later": return `${list(line.months)} 月的帳單也已開立，不會自動取消。${line.stop ? `搬離日過後，可到「繳款」對這幾張帳單選「${leaseEndCopy("zh-TW").stop}」。` : ""}`;
-    case "unpaid": return `租客還有 ${line.count} 張帳單未繳。租約結束後，租客無法在租多啦回報繳款，請自行聯絡租客。${line.reminders ? "搬離日過後，系統不會再自動提醒。" : ""}`;
+    case "unpaid": return `租客還有 ${line.count} 張帳單未繳。租約結束後，已加入的租客仍可在租多啦回報繳款。${line.reminders ? "搬離日過後，系統不會再自動提醒，請自行提醒租客。" : ""}`;
     case "told": return "儲存後，已加入的租客會在租多啦收到通知。";
+    case "free": return `新租約最早可從 ${line.from} 起租。`;
     case "ends": return "儲存後，租約會在隔天結束。之後仍可更正日期，但不能移除。";
-    case "taken": return `這個${facts.place === "room" ? "房間" : "單位"}到 ${line.until} 為止仍算已出租，新租約的起租日須在這一天之後。`;
   }
 }
 

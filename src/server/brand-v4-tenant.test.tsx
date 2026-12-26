@@ -265,7 +265,7 @@ test("home and pay: a bill issued late says why its deadline differs (MGT-203-AC
 });
 
 test("the routes ask for the switch only after the data fits, and fall through to the 3.0 page", () => {
-  for (const [file, fits, old] of [["home-route", "tenantHomeFitsV4(view, [signing, intent, waitsForOthers, ...handover])", "return <TenantHomeState"], ["pay-route", 'view.state === "ready"', "<TenantPayState"]]) {
+  for (const [file, fits, old] of [["home-route", "tenantHomeFitsV4(view, [intent, ...handover])", "return <TenantHomeState"], ["pay-route", 'view.state === "ready"', "<TenantPayState"]]) {
     const source = readFileSync(`src/components/v3/tenant/${file}.tsx`, "utf8");
     const at = source.indexOf(`if (${fits} && await pageBrandV4(session.orgId)) return`);
     assert.ok(at > 0 && at < source.lastIndexOf(old), file);
@@ -277,4 +277,13 @@ test("TEN-64-AC4: the line about ended leases stands after the running lease's b
   assert.equal(count(html, "LINE"), 1);
   assert.ok(html.indexOf("NT$9,960") < html.indexOf("LINE") && html.indexOf("LINE") < html.indexOf("000000000000"));
   assert.equal(count(payHtml(pay()), "LINE"), 0);
+});
+
+test("繳款 opened by a rent mail for another home: it names the home, and its links open that lease first", () => {
+  const waiting = [{ id: "p1", amountMinor: 1000, currency: "TWD", paidOn: "2026-12-20", last5: "12345", reference: null }] as unknown as Pay["ownPending"];
+  const view = pay({ ownPending: waiting, editEnabled: true }), other = payHtml(view, mode, { place: "示範公寓 5A", openFirst: "l" }), same = payHtml(view, mode, { place: "示範公寓 5A" });
+  const links = (html: string) => [...html.matchAll(/<a[^>]*data-testid="tenant-(?:pay-report|report-edit|report-withdraw)"[^>]*>/g)].map(match => /href="([^"]*)"/.exec(match[0])![1].replaceAll("&amp;", "&")).sort();
+  assert.match(other, /data-testid="tenant-pay-place">物件：示範公寓 5A</); assert.doesNotMatch(same, /tenant-pay-place/);
+  assert.deepEqual(links(same), ["/t/pay?edit=p1", "/t/pay?report=1", "/t/pay?withdraw=p1"]);
+  assert.deepEqual(links(other), links(same).map(to => `/t/lease/open?${new URLSearchParams({ lease: "l", to })}`));
 });
