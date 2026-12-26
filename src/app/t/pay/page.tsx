@@ -56,6 +56,8 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
   if (!lease) return <p>{t("i_empty")}</p>;
   if (v3) openLeaseCompany(session, lease, "/t/pay");
   const endedLine = !showsEnded ? null : v4 ? <EndedBillsLineV4 result={ended} locale={session.locale} /> : <EndedBillsLine result={ended} locale={session.locale} />;
+  // The older body has no 4.0 frame of its own.
+  const legacyLine = v4 && endedLine ? <div className="b4"><div className="b4-region">{endedLine}</div></div> : endedLine;
   /** The existing 繳款 body (brand_v3 OFF, and brand_v3 ON while the payment-history gate is off), unchanged. */
   const legacyPay = async () => {
     const cursor = Array.isArray(params.cursor) ? '!' : params.cursor;
@@ -72,7 +74,7 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
         <TenantBillSummary data={history} locale={session.locale} showLines />
         {history.lease.legacyPayeeVisible && <TenantPayee session={session} leaseId={lease.lease_id} />}
         {history.lease.canReport && <div id="report-payment"><PayDialog leaseId={lease.lease_id} dueMinor={history.bill.balanceMinor} currency={history.bill.currency} label={t("i_report_pay")} returnTo="tenant" /></div>}
-        {endedLine}
+        {legacyLine}
         <TenantPaymentHistory v3={v3} data={history} locale={session.locale} pathname="/t/pay" cursor={cursor} selectedReport={reportId} />
         <p className="fn">{t("i_pay_direct", { brand: t("i_brand") })}</p>
       </div>;
@@ -137,7 +139,7 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
             )}
           </>
         )}
-        {endedLine}
+        {legacyLine}
         <p className="fn">{t("i_pay_direct", { brand: t("i_brand") })}</p>
       </div>
     );

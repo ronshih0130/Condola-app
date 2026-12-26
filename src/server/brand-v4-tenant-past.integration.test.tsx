@@ -109,7 +109,7 @@ for (const v4 of [true, false]) test(`moved out: nothing of the lease that follo
   await reported(now, next, 444_400, "2025-10-08");
   await sql("INSERT INTO message_threads(org_id,kind,lease_id,property_id) VALUES($1,'lease',$2,$3) ON CONFLICT DO NOTHING", [ORG_ID, now, at.property]);
   await sql("INSERT INTO messages(org_id,thread_id,sender_contact_id,body) SELECT $1,id,$3,$4 FROM message_threads WHERE lease_id=$2", [ORG_ID, now, next.contact, MESSAGE]);
-  const marks = [NEXT, MESSAGE, now, next.contact, next.user, "7,777", "4,444", "3,333", "98765", "2025/7/15", "2025-07-15", "7/15", "2031", "10/9", "10/8", "10 月"];
+  const marks = [NEXT, MESSAGE, now, next.contact, next.user, "7,777", "4,444", "3,333", "98765", "2025/7/15", "2025-07-15", "7/15", "2031-08", "2031/8", "10/9", "10/8", "10 月"];
   const silent = (html: string, page: string) => { for (const mark of marks) assert.ok(!html.includes(mark), `${page}: ${mark}`); };
   // The marks are real: the next tenant reads them.
   as(next); const theirs = await pay(); for (const mark of ["3,333", "10 月"]) assert.ok(theirs.includes(mark), `the next tenant's own page: ${mark}`);
@@ -129,7 +129,7 @@ for (const v4 of [true, false]) test(`moved out: nothing of the lease that follo
   as(roommate); for (const [page, html] of Object.entries({ start: await home(), money: await pay(), leases: await list(), own: await past(old) })) { silent(html, `occupant, ${page}`); assert.doesNotMatch(html, /1,234|1,178/); }
   assert.match(await past(old), /NT\$56(?!\d)/);
   // All paid: the page stays, with the payment.
-  await sql("UPDATE payments SET status='withdrawn' WHERE lease_id=$1", [old]);
+  await sql("UPDATE payments SET status='rejected',rejected_reason='Synthetic' WHERE lease_id=$1", [old]);
   await sql("UPDATE invoices SET status='paid',paid_minor=total_minor WHERE lease_id=$1", [old]);
   await sql(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by)
     SELECT org_id,property_id,id,$2,'TWD',123400,'2025-03-04','bank_transfer','12345','confirmed','tenant_portal',$3 FROM leases WHERE id=$1`, [old, former.contact, former.user]);

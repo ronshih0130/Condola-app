@@ -19,9 +19,9 @@ const copy = {
     last5: "{date} 匯款，末五碼 {last5}",
     mine: "{date} 匯款，你回報的",
     withdrawn: "{date} 匯款，已撤回，不計入已繳。",
-    /** TEN-64-AC4 with the spaces of 4.0 (Design, 2026-12-26). */
     /** TEN-64-AC8 (CoS, 2026-12-26): no conversation is open once the lease has ended. */
     endedConfirmed: "已確認。如需更正，請聯絡{company}。",
+    /** TEN-64-AC4 with the spaces of 4.0 (Design, 2026-12-26). */
     endedOne: "{place}的租約已結束，還有 {amount} 待繳。",
     editTitle: "修改回報",
     redo: "待你處理，重新回報",
