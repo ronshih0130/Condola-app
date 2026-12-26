@@ -1589,7 +1589,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="tru
 .b4.b4.b4.b4 .b4-unit-row > :is(.name,.who,.ways) { grid-column:1/-1; }
 .b4.b4.b4.b4 .b4-unit-row > .who:has(> .none) { display:none; }
 .b4.b4.b4.b4 .b4-unit-row > .who { grid-row:2; }
-.b4.b4.b4.b4 .b4-unit-row > .rent { grid-row:3; grid-column:1; }
+.b4.b4.b4.b4 .b4-unit-row > .rent { grid-row:3; grid-column:1; align-self:center; }
 .b4.b4.b4.b4 .b4-unit-row > .ways { grid-row:4; }
 .b4.b4.b4.b4 .b4-unit-row > .rent:has(> .none) { display:none; }
 .b4.b4.b4.b4 .b4-unit-row > .state { grid-row:3; grid-column:-2/-1; display:flex; flex-wrap:wrap; gap:0 12px; align-items:center; }
