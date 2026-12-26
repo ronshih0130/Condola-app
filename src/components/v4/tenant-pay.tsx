@@ -12,7 +12,7 @@ import type { TenantPayAccount, TenantPayView } from "@/server/b090-tenant-pay";
 import { groupedMajor, serverErrorField, type ReportField, type ReportProblem } from "@/server/b090-tenant-pay-form";
 import { onlyStopped, type OwnPendingReport, type PayReport } from "@/server/b090-tenant-pay-rules";
 import { tenantNotice } from "@/server/mgt176-copy";
-import { alreadyRecorded, payMonthLabel, type ChangeActions, type TenantPayMode } from "../v3/tenant/pay";
+import { alreadyRecorded, PayFormLink, payMonthLabel, type ChangeActions, type TenantPayMode } from "../v3/tenant/pay";
 import { PayCopyButton, ReportDraftSweep, TenantReportForm, type DraftOwner, type ReportAction } from "../v3/tenant/pay-client";
 import { SheetV4 } from "./sheet";
 import { BillFacts, BillLead, BillMonths, listsMonths, ReportedLead, reportedRest, SignerNamedBill } from "./tenant-bill";
@@ -53,7 +53,7 @@ function AccountV4({ account, locale, brand, page }: { account: TenantPayAccount
 }
 
 /** The caller's own reports still waiting, each with its own 「修改」 and 「撤回」 (only while the company allows it). */
-function PendingV4({ reports, today, editable, locale, page }: { reports: readonly OwnPendingReport[]; today: string; editable: boolean; locale: Locale; page: string }) {
+function PendingV4({ reports, today, editable, locale, page, openFirst }: { reports: readonly OwnPendingReport[]; today: string; editable: boolean; locale: Locale; page: string; openFirst?: string }) {
   const copy = brandV3TenantPayCopy(locale), copy4 = brandV4TenantCopy(locale);
   return <ul className="b4-list" data-testid="tenant-pay-pending">
     {reports.map(r => {
@@ -62,8 +62,8 @@ function PendingV4({ reports, today, editable, locale, page }: { reports: readon
         <div><b className="num">{moneyLabel(r.amountMinor, r.currency, locale)}</b><br />
           <span className="b4-m">{(r.last5 ? copy4.last5.replace("{last5}", r.last5) : copy4.transfer).replace("{date}", shortDate(r.paidOn, today))}</span></div>
         {editable ? <div className="b4-row" data-testid="tenant-report-actions">
-          <Link className="b4-lk" href={`${page}?edit=${id}`} aria-label={`${copy.edit} ${what}`} data-testid="tenant-report-edit">{copy.edit}</Link>
-          <Link className="b4-lk" href={`${page}?withdraw=${id}`} aria-label={`${copy.withdraw} ${what}`} data-testid="tenant-report-withdraw">{copy.withdraw}</Link>
+          <PayFormLink className="b4-lk" home={page} openFirst={openFirst} query={`?edit=${id}`} aria-label={`${copy.edit} ${what}`} data-testid="tenant-report-edit">{copy.edit}</PayFormLink>
+          <PayFormLink className="b4-lk" home={page} openFirst={openFirst} query={`?withdraw=${id}`} aria-label={`${copy.withdraw} ${what}`} data-testid="tenant-report-withdraw">{copy.withdraw}</PayFormLink>
         </div> : null}
       </li>;
     })}
@@ -129,7 +129,8 @@ function paySheet(view: Ready, mode: TenantPayMode, changeable: boolean) {
 }
 
 /** Brand 4.0 租客繳款 (wave1 pay-*): the amount or what waits, 「回報已繳」, where to pay, then the records. The forms are the 3.0 ones. */
-export function TenantPayV4({ view, locale, company, brand, owner, mode, action, change, screenshots, existingScreenshot = false, anchorMonth, endedLine }: {
+export function TenantPayV4({ view, locale, company, brand, owner, mode, action, change, screenshots, existingScreenshot = false, anchorMonth, endedLine, place, openFirst }: {
+  place?: string; /** The bill's own lease, while another of the tenant's leases is the chosen one: then the page names the home. */ openFirst?: string;
   /** TEN-64-AC4 */ endedLine?: ReactNode;
   view: Ready; locale: Locale; company: string; brand: string; owner: DraftOwner; mode: TenantPayMode; action: ReportAction; change?: ChangeActions; screenshots: boolean; existingScreenshot?: boolean; anchorMonth?: string;
 }) {
@@ -175,17 +176,18 @@ export function TenantPayV4({ view, locale, company, brand, owner, mode, action,
     {say ? <p className="b4-note" role="alert" data-testid="tenant-pay-notice">{say}</p> : null}
     {view.redo ? <div className="b4-note warn" role="status" data-testid="tenant-pay-redo"><b>{copy4.redo}</b><br />
       {view.redo.reason ? copy4.reason.replace("{reason}", view.redo.reason) : tenantPaymentHistoryCopy(locale).rejectionReasonUnavailable}</div> : null}
+    {openFirst && place ? <p className="b4-m" data-testid="tenant-pay-place">{`${copy.place}${locale === "zh-TW" ? "：" : ": "}${place}`}</p> : null}
     {onlyStopped(pay, view.stopped) ? <h1 className="b4-h1">{copy.stopped.nothingDue}</h1>
       : reported ? <ReportedLead words={reported} rest={Boolean(pay.waiting?.restMinor)} headline={pay.headline} detail={detail} locale={locale} />
       : <BillLead headline={pay.headline} detail={detail} currency={currency} locale={locale} company={party} preparing={company} />}
     <SignerNamedBill detail={detail} currency={currency} locale={locale} />
-    {own.length ? <PendingV4 reports={own} today={view.today} editable={view.editEnabled === true && Boolean(change)} locale={locale} page={page} /> : null}
+    {own.length ? <PendingV4 reports={own} today={view.today} editable={view.editEnabled === true && Boolean(change)} locale={locale} page={page} openFirst={openFirst} /> : null}
     {wait ? <p data-testid="tenant-pay-wait">{wait}</p> : null}
     {view.noticeMonth && account?.kind === "account" ? <p className="b4-note" data-testid="m176-tenant-notice">{tenantNotice(view.noticeMonth)}</p> : null}
     {!detail && pay.headline.kind === "overdue" && pay.owedMinor !== null ? <dl className="b4-facts"><div><dt>{copy.amount}</dt><dd className="num b4-st" data-testid="tenant-pay-amount">{money(pay.owedMinor)}</dd></div></dl> : null}
     {pay.waiting ? null : <BillMonths detail={detail} currency={currency} locale={locale} />}
     {view.lateDay ? <p className="b4-m b4-t" data-testid="tenant-bill-late">{home.lateBill(view.lateDay)}</p> : null}
-    {pay.canReport ? <Link className="b4-btn pri wide" href={`${page}?report=1`} data-testid="tenant-pay-report">{copy.report}</Link> : null}
+    {pay.canReport ? <PayFormLink className="b4-btn pri wide" home={page} openFirst={openFirst} query="?report=1" data-testid="tenant-pay-report">{copy.report}</PayFormLink> : null}
     {detail?.rows.length ? <details open={Boolean(detail.named) && !listsMonths(detail)}><summary className="b4-lk">{home.details}</summary><BillFacts detail={detail} currency={currency} locale={locale} /></details> : null}
     {endedLine}
     {account ? <AccountV4 account={account} locale={locale} brand={brand} page={page} /> : null}
