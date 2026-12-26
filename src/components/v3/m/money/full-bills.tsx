@@ -8,7 +8,7 @@ import type { Locale } from "../../../../i18n";
 import { brandV3NavigationCopy } from "../../../../i18n/lanes/brand-v3";
 import { fill, mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
 import { j32Copy, type J32Copy } from "../../../../i18n/lanes/brand-v3-j32";
-import { moveOutBillWords, recordMoveOutLabel } from "../../../../i18n/lanes/brand-v3-mgt202";
+import { moveOutBillWords, nextLeaseText, recordMoveOutLabel } from "../../../../i18n/lanes/brand-v3-mgt202";
 import { monthlyRentCopy } from "../../../../i18n/monthly-rent-preview";
 import { moneyLabel } from "../../../../server/format";
 import { applyFullBillResult, fullBillCell, fullBillTotals, fullBillRequest, type FullBillActionResult, type FullBillRequest, type ExcludedItem, type FullBillPart, type FullBillRow, type FullBillView, type PartKind } from "../../../../server/j32-full-bill-view";
@@ -30,6 +30,15 @@ export function reasonText({ reason, reissued }: Pick<FullBillRow, "reason" | "r
   const own = j32Copy(locale).reasons as Record<string, string>;
   const rent = monthlyRentCopy(locale).reasons as Record<string, string>;
   return Object.hasOwn(own, reason) ? own[reason] : Object.hasOwn(rent, reason) ? rent[reason] : rent.invalid_source;
+}
+
+/** MGT-169 item 9: refused because the next lease of the same home has started. */
+export const nextLeaseHome = (row: Pick<FullBillRow, "reason">) => row.reason === "next_lease_room" ? "room" : row.reason === "next_lease_unit" ? "unit" : null;
+/** Why a lease gets no bill, for 3.0 and 4.0. moveOut: move_out_notice is on; act: this person may record the day. */
+export function refusalText(row: FullBillRow, locale: Locale, moveOut?: { act: boolean } | null): string | null {
+  const home = nextLeaseHome(row);
+  if (home && row.endDate) return nextLeaseText(locale, home, md(row.endDate), moveOut?.act === true);
+  return row.reason === "move_out_unconfirmed" && moveOut ? moveOutBillWords(locale).unconfirmed : reasonText(row, locale);
 }
 
 export function excludedText(items: ExcludedItem[], c: J32Copy, mayCorrect: boolean): string {
@@ -210,11 +219,11 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, may
           const place = <>
             <strong>{displaySampleName(row.place)}</strong>{row.tenant && <span className="v3-money-sub">{displaySampleName(row.tenant)}</span>}
             {notes.map(n => <span key={n} className="v3-money-sub v3-j32-note" data-testid="bills-note">{n}</span>)}
-            {row.pastEndDate && row.endDate ? <span className="v3-money-sub v3-j32-note" data-testid="bills-past-end">{fill(words?.pastEnd ?? c.pastEnd, { date: md(row.endDate) })}</span> : null}
+            {row.pastEndDate && row.endDate && !nextLeaseHome(row) ? <span className="v3-money-sub v3-j32-note" data-testid="bills-past-end">{fill(words?.pastEnd ?? c.pastEnd, { date: md(row.endDate) })}</span> : null}
             {failed ? <span className="v3-r169-tag"><ManagerStatusTag status="未產生" data-testid="bills-not-generated">{m.notGenerated}</ManagerStatusTag></span> : null}
             {row.state === "ready" && row.lateDue ? <span className="v3-money-sub v3-j32-note" data-testid="bills-late-due">{fill(c.lateDue, { date: md(row.lateDue) })}</span> : null}
             {failed ? <span className="v3-money-sub" data-testid="bills-reason">{fullBillFailureMessage(view.failures[row.leaseId], locale)}</span> : null}
-            {refused ? <span className="v3-money-sub" data-testid="bills-reason">{row.reason === "move_out_unconfirmed" && words ? words.unconfirmed : reasonText(row, locale)}</span> : null}
+            {refused ? <span className="v3-money-sub" data-testid="bills-reason">{refusalText(row, locale, moveOut)}</span> : null}
             {moveOut?.act && ((row.pastEndDate && row.endDate) || (refused && row.reason === "move_out_unconfirmed"))
               ? <Link className="v3-j32-move-out" href={`/m/leases/${encodeURIComponent(row.leaseId)}?edit=moveout#lease-terms`} data-testid="bills-record-move-out">{recordMoveOutLabel(locale)}</Link> : null}
             {row.reason!=="deducted_from_deposit"&&row.parts.some(p=>p.state==="deducted_from_deposit")?<span className="v3-money-sub">{c.reasons.deducted_from_deposit}</span>:null}

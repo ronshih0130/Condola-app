@@ -31,6 +31,13 @@ export const moveOutBillWords = (locale: Locale) => locale === "zh-TW"
   ? { pastEnd: "{date} 到期・尚未登記搬離日", unconfirmed: "預定搬離日已過，尚未登記搬離日。請先在租約登記。" }
   : { pastEnd: "Ended {date} · Move-out date not recorded", unconfirmed: "The planned move-out date has passed and no move-out date is recorded. Please record it on the lease first." };
 
+/** MGT-169 item 9: no bill, because the next lease of the same home has started. `act`: this person may record the day, and the link stands beside it. */
+export function nextLeaseText(locale: Locale, home: "room" | "unit", date: string, act: boolean): string {
+  return locale === "zh-TW"
+    ? `此租約已於 ${date} 到期，${home === "room" ? "同一房間" : "同一單位"}的下一份租約也已開始，因此不開立帳單。${act ? "如租客已搬離，請登記搬離日。" : ""}`
+    : `This lease ended on ${date} and the next lease for the same ${home} has started, so no bill is made.${act ? " If the tenant has left, record the move-out date." : ""}`;
+}
+
 export const recordMoveOutLabel = (locale: Locale) => locale === "zh-TW" ? mgt202.record : "Record move-out date";
 
 /** MGT-170-AC8 (Design, 2026-12-24): with 退租結算 on, staff take this electricity from the deposit there. bill: MoveOutLine. The form itself is zh-TW only. */

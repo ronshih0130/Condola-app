@@ -40,11 +40,10 @@ const month = (i: HomeInvoice) => (i.periodStart ?? i.dueOn).slice(0, 7);
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const dayNumber = (d: string) => Date.parse(`${d}T00:00:00Z`) / 86_400_000;
 
-/** The payment day in the month of `date`; 31 is its last day. Nothing when the month has no such day. */
-function payDate(date: string, dueDay: number): string | undefined {
+/** The payment day in the month of `date`. A month without that day has its last day instead, as in the planners. */
+function payDate(date: string, dueDay: number): string {
   const [year, monthNo] = date.split("-").map(Number), last = new Date(Date.UTC(year, monthNo, 0)).getUTCDate();
-  const day = dueDay === 31 ? last : dueDay;
-  return day > last ? undefined : `${date.slice(0, 7)}-${String(day).padStart(2, "0")}`;
+  return `${date.slice(0, 7)}-${String(Math.min(dueDay, last)).padStart(2, "0")}`;
 }
 
 /**
@@ -55,8 +54,7 @@ function payDate(date: string, dueDay: number): string | undefined {
 export function lateBillDay(i: HomeInvoice): number | undefined {
   if (!i.issuedOn || !DATE.test(i.issuedOn) || !DATE.test(i.dueOn) || !i.periodStart || !DATE.test(i.periodStart) || !i.dueDay) return;
   if (dayNumber(i.dueOn) - dayNumber(i.issuedOn) !== 7) return;
-  const planned = payDate(i.periodStart, i.dueDay);
-  const late = planned !== undefined && i.issuedOn > planned;
+  const late = i.issuedOn > payDate(i.periodStart, i.dueDay);
   return late || (i.source === "move_in" && i.dueOn !== payDate(i.dueOn, i.dueDay)) ? i.dueDay : undefined;
 }
 

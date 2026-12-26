@@ -7,7 +7,8 @@ import { fullBillView, parseFullBillRow } from "../../../../server/j32-full-bill
 import type { Mgt180Lease } from "../../../../server/mgt180-lease-page";
 import type { CenterPageV3 } from "../../../../server/notification-center";
 import { NotificationListV3 } from "../../notifications/notifications";
-import { FullBillsPage } from "../money/full-bills";
+import { BillsV4 } from "../../../v4/bills";
+import { FullBillsPage, fullBillFailureMessage } from "../money/full-bills";
 import { mgt180LineOne, mgt180MoveOutHref } from "./mgt180-rules";
 import { Mgt180Header, Mgt180TermsCard } from "./mgt180-view";
 
@@ -61,6 +62,25 @@ test("MGT-202-AC1: the bill list says the move-out date isn't recorded and links
   assert.match(off, /12\/1 到期・尚未記錄退租/);
   assert.match(off, /預定退租日已過，尚未確認退租。請先在租約確認。/);
   assert.doesNotMatch(off, /搬離日/);
+});
+
+test("MGT-169 item 9: the next lease of the same home has started, so the row says why there is no bill; the last sentence and the link only for whoever may record the day", () => {
+  const view = (home: "room" | "unit") => {
+    const v = fullBillView({ state: "ready", month: "2027-01", rows: [parseFullBillRow({ leaseId: LEASE, place: "合成物件 A 房", tenant: "陳小姐", state: "unsupported", reason: `next_lease_${home}`, currency: "TWD", periodStart: "2027-01-01", periodEnd: "2027-01-31",
+      firstBill: false, moveInDate: null, moveOutDate: null, pastEndDate: true, parts: [], totalMinor: null, digest: null })] });
+    v.rows[0].endDate = "2026-12-31";
+    return v;
+  };
+  const say = { room: "此租約已於 12/31 到期，同一房間的下一份租約也已開始，因此不開立帳單。", unit: "此租約已於 12/31 到期，同一單位的下一份租約也已開始，因此不開立帳單。" }, last = "如租客已搬離，請登記搬離日。";
+  for (const home of ["room", "unit"] as const) for (const List of [FullBillsPage, BillsV4]) {
+    const show = (moveOut?: { act: boolean }, locale: "zh-TW" | "en" = "zh-TW") => renderToStaticMarkup(<List view={view(home)} locale={locale} moveOut={moveOut} />), act = show({ act: true });
+    assert.ok(strip(act).includes(say[home] + last), home); assert.ok(act.includes(`href="${open}"`));
+    assert.doesNotMatch(strip(act), /尚未登記搬離日/, "said once");
+    for (const without of [show({ act: false }), show()]) { assert.ok(strip(without).includes(say[home])); assert.ok(!strip(without).includes(last)); assert.doesNotMatch(without, /edit=moveout/); assert.doesNotMatch(strip(without), /尚未記錄退租/); }
+    assert.match(strip(show({ act: true }, "en")), new RegExp(`This lease ended on 12/31 and the next lease for the same ${home} has started, so no bill is made\\. If the tenant has left, record the move-out date\\.`));
+  }
+  // The plan changed under an open page: the failure line has no date at hand.
+  assert.equal(fullBillFailureMessage("next_lease_room", "zh-TW"), "此租約已到期，同一房間的下一份租約也已開始，因此不開立帳單。");
 });
 
 test("MGT-202-AC6: the tenant's list shows the day as the title and the sentence under it", () => {

@@ -26,7 +26,7 @@ export function validIsoDate(value:string):boolean { if(!/^[0-9]{4}-[0-9]{2}-[0-
 export function utilityReadiness(input:{postedValid:boolean; linkedValid:boolean; linkPresent:boolean; pointersPresent:boolean; runStatus:string}):{readiness:ComponentSource['readiness'];reason:string} { if((input.pointersPresent && !input.postedValid) || (input.linkPresent && !input.linkedValid)) return {readiness:'unresolved',reason:'utility_unclear'}; if(input.postedValid || input.linkedValid) return {readiness:'existing_posted',reason:'utility_linked'}; if(input.runStatus==='draft'||input.runStatus==='approved') return {readiness:'unposted',reason:'utility_unposted'};return {readiness:'unresolved',reason:'utility_unclear'}; }
 export function planMonthlyRow(lease:LeaseSource, sources:RentSource[], components:ComponentSource[], month:string):MonthlyRow {
   const {start,end}=monthlyBounds(month); const max=Number(end.slice(-2));
-  const day=lease.due_day===31 ? max : lease.due_day;
+  const day=Math.min(lease.due_day,max); // A month without the payment day: its last day.
   const dueDate=day>=1 && day<=max ? `${month}-${String(day).padStart(2,'0')}` : null;
   let reason:string|null=null, state:MonthlyRow['state']='unresolved';
   if (![lease.start_date,lease.end_date,lease.terminated_on,lease.moved_out_on].every(d=>d===null||validIsoDate(d))) reason='invalid_date';
