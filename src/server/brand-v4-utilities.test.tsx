@@ -120,14 +120,14 @@ test("the result: tenants with their sum, then what the owner carries; with a bi
   assert.match(owner(other), /公共用電\|[^|]*240[^|]*\|NT\$1,200\|帳單差額\|NT\$100/);
   // 總表度數 left empty: the server only knows the rooms, and the rest of the bill is still the owner's.
   const empty = await page({ params: REGISTERED, status: "draft", adjustments: { publicKwhMilli: 0, publicAmountMinor: 0 } });
-  assert.equal(total(empty, "owner"), "NT$1,500"); assert.match(owner(empty), /空房，4B\|60 度 × 5 元\|NT\$300\|帳單差額\|未填總表度數，含公共用電\|NT\$1,200/);
+  assert.equal(total(empty, "owner"), "NT$1,500"); assert.match(owner(empty), /空房，4B\|60 度 × 5 元\|NT\$300\|帳單差額\|未填總表度數，公共用電也計入此項\|NT\$1,200/);
   // The sentence about 總表度數 only where it can be true: not in a home let as a whole, nor when the bill was exactly the rooms and changed later.
   const whole = await page({ params: REGISTERED, status: "draft", lines: [{ ...line(A, "4F", "測試甲", 900), room_id: null }], adjustments: { publicKwhMilli: 0, publicAmountMinor: 0 } });
   assert.match(owner(whole), /帳單差額\|NT\$1,500/); assert.doesNotMatch(whole, /未填總表度數/);
   assert.doesNotMatch(await page({ params: REGISTERED, status: "posted", bill: 500000, registeredBill: "480000", adjustments: { publicKwhMilli: 0, publicAmountMinor: 0 } }), /未填總表度數/);
-  // The tenants pay more than the bill.
+  // The tenants pay more than the bill: no sum beside 屋主負擔, whose rows would contradict it; the panel below says what the owner gains.
   const less = await page({ params: REGISTERED, status: "draft", bill: 400000, adjustments: { publicKwhMilli: 0, publicAmountMinor: 0, billGapMinor: -80000 } });
-  assert.equal(total(less, "owner"), "NT$500"); assert.match(owner(less), /屋主多收\|NT\$500\|空房，4B\|60 度 × 5 元\|NT\$300\|帳單差額\|[−–-]NT\$800/);
+  assert.doesNotMatch(less, /data-testid="utility-owner-total"/); assert.match(text(less), /全部收到後，屋主多收\|NT\$500/); assert.match(owner(less), /屋主負擔\|空房，4B\|60 度 × 5 元\|NT\$300\|帳單差額\|[−–-]NT\$800/);
 });
 
 test("平均分攤 with a room that changed tenants: each part has its days, and the empty days are the owner's", async () => {
