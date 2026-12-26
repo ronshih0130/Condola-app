@@ -5,6 +5,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { EMPTY_ACTIONS } from "../lib/empty-cta";
 import { ExpensesV4, ExpenseV4 } from "../components/v4/expenses";
 import { monthCloseCopy } from "../i18n/lanes/brand-v3-close";
 import { brandV4ExpensesCopy } from "../i18n/lanes/brand-v4-expenses";
@@ -36,6 +37,10 @@ test("the filter: closed on the phone, says what is shown, keeps the choice and 
   const filter = { property: id(4), status: "draft" }, some = list({ filter, panel: true });
   assert.match(some, /測試套房，草稿/); assert.match(some, /href="\/m\/expenses"[^>]*>清除篩選/); assert.match(some, /<dialog/); assert.equal(count(some, `<option value="${id(4)}" selected="">`), 2);
   const none = list({ filter, rows: [] }); assert.match(none, /找不到符合的結果/); assert.doesNotMatch(none, /這段期間沒有支出/);
+  // A company without a property needs one before its first expense; whoever may do nothing is told who can.
+  const first = list({ rows: [], empty: { primary: EMPTY_ACTIONS.property, links: [EMPTY_ACTIONS.expense], showAdminHint: false } });
+  assert.match(first, /<a[^>]*b4-btn pri[^>]*href="\/m\/properties\/new"|<a[^>]*href="\/m\/properties\/new"[^>]*b4-btn pri/); assert.equal(first.match(/b4-btn pri/g)?.length, 1);
+  assert.doesNotMatch(list({ rows: [], empty: { primary: null, links: [], showAdminHint: true } }), /b4-btn pri/);
   const empty = list({ rows: [] }); assert.match(empty, /這段期間沒有支出/); assert.doesNotMatch(empty, /找不到|清除篩選/);
 });
 
