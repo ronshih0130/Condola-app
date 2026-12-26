@@ -25,13 +25,16 @@ const file = "20261231235895_whole_dollar_fee.sql";
 test("MGT-59-AC4: undo restores the prior body exactly and replay preserves the function contract", async () => {
   const definition = () => one<{ prosrc: string; definition: string }>(`SELECT prosrc,proowner,proacl,provolatile,prosecdef,proconfig,pg_get_functiondef(oid) AS definition
     FROM pg_proc WHERE oid='app.deposit_report_fee(jsonb,numeric)'::regprocedure`);
-  const applied = await definition();
+  const back = () => one("SELECT md5(prosrc) AS body, proowner, proacl, pg_get_functiondef(oid) AS definition FROM pg_proc WHERE oid='app.deposit_report_back(uuid,uuid,uuid)'::regprocedure");
+  const applied = await definition(), appliedBack = await back() as { body: string };
   await query(readFileSync("scripts/rollback/" + file, "utf8"));
+  assert.equal((await back() as { body: string }).body, "c653739ca1a48988f1646b6421f11411");
   const original = readFileSync("supabase/migrations/20261231235860_deposit_in_owner_report.sql", "utf8")
     .split("CREATE FUNCTION app.deposit_report_fee(")[1].split("AS $$")[1].split("$$;")[0];
   assert.deepEqual(await definition(), { ...applied, prosrc: original, definition: applied.definition.replace(applied.prosrc, original) });
   await query(readFileSync("supabase/migrations/" + file, "utf8"));
   assert.deepEqual(await definition(), applied);
+  assert.deepEqual(await back(), appliedBack);
 });
 
 test("MGT-59-AC4 / MGT-236-AC12: SQL and TypeScript agree on each hand-worked fee", async () => {
@@ -120,5 +123,29 @@ for (const [era, total, first, rest] of [["new", "93800", "100", "93700"], ["old
     assert.equal(partial.settled?.find(r => r.from_earlier)?.fee_back_minor, first);
     await issue(x.owner, m.next);
     assert.deepEqual(await open(), { rent: "1249900", fee: rest });
+  });
+}
+
+// The report holds the first lowering itself, so its rent and its fee are already without it. It must not be subtracted once more.
+for (const [era, deposit, total] of [["new", 20000, "93800"], ["new", 19990, "93800"], ["old", 20000, "93750"]] as const) {
+  test(`MGT-236-AC12: ${deposit} lowered to 12,500 before the ${era} report and withdrawn after it returns the whole fee`, async () => {
+    const x = await settledHome({ deposit, fee: { kind: "percent", percent: "7.5" } });
+    const rent = await bill(x, m.last, ["rent", 20000]);
+    await leave(x, m.today);
+    const s = await settlement(x);
+    await s.take(rent);
+    saved(await s.send());
+    await s.correct(() => s.change(rent, 12500));
+    if (era === "old") assert.equal((await correct(await oldIssue(x.owner))).fee, total);
+    else await issue(x.owner, m.now);
+    assert.equal((await report(x.owner, m.now)).rent, BigInt(1250000));
+    await s.correct(() => s.change(rent, null));
+    assert.deepEqual(await one(`SELECT sum(open_minor)::text AS rent, sum(fee_back_minor)::text AS fee, min(rent_from)::text AS "from"
+      FROM app.deposit_report_back($1,$2,NULL) WHERE property_id=$3`, [ORG_ID, x.owner, x.property]), { rent: "1250000", fee: total, from: "1250000" });
+    const next = await settledHome({ property: x.property, owner: x.owner, deposit: 0 });
+    await bill(next, m.now, ["rent", 20000]);
+    await pays(next, 20000, m.today);
+    const later = await report(x.owner, m.next);
+    assert.equal(later.settled?.filter(r => r.from_earlier).reduce((sum, r) => sum + BigInt(r.fee_back_minor), BigInt(0)), BigInt(total));
   });
 }

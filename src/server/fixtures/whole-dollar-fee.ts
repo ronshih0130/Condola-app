@@ -25,6 +25,9 @@ export const feeCases: [string, BigFeeRule, string, string][] = [
   ["combine before rounding 0.15 + 937.40025", { ...plus, fixed_amount_minor: "15" }, "1249867", "93800"],
   ["zero rent", twd, "0", "0"],
   ["large rent just below half", { ...twd, percent_bp: 1 }, "9000000000000499999", "900000000000000"],
+  // Rent is never below 0 in a report. Both implementations still round the same way, towards the lower number after adding half.
+  ["negative rent", twd, "-1250000", "-93700"],
+  ["negative rent, old terms", percent, "-750000", "-56250"],
   ["legacy percent", percent, "1250000", "93750"],
   ["legacy half cent", percent, "1250020", "93752"],
   ["legacy fixed", { ...percent, kind: "fixed", fixed_amount_minor: "150035" }, "1250000", "150035"],
