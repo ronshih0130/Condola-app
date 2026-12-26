@@ -28,8 +28,8 @@ const countSql = (first: string) => `WITH m AS (SELECT d AS first, (d + interval
         WHERE n.org_id = $1 AND n.unit_id = l.unit_id AND n.id <> l.id
           AND (n.target_room_id = l.target_room_id OR n.target_unit_id IS NOT NULL OR l.target_unit_id IS NOT NULL)
           AND n.start_date > l.end_date AND n.start_date < m.next
-          AND (n.status = 'active' OR n.status = 'pending_signature' AND (n.signed_at IS NOT NULL OR n.esign_status = 'fully_signed')
-            OR n.status IN ('ended','terminated') AND coalesce(n.moved_out_on, n.terminated_on, n.end_date) >= n.start_date)) AS relet
+          AND (n.status IN ('active','ended','terminated') OR n.status = 'pending_signature' AND (n.signed_at IS NOT NULL OR n.esign_status = 'fully_signed'))
+          AND coalesce(n.moved_out_on, n.terminated_on, CASE WHEN n.status IN ('ended','terminated') THEN n.end_date END, 'infinity'::date) > n.start_date) AS relet
     FROM m JOIN organizations o ON o.id = $1 JOIN leases l ON l.org_id = $1 AND l.status = 'active' AND l.start_date < m.next
     JOIN properties p ON p.id = l.property_id AND p.org_id = $1 AND p.archived_at IS NULL
     LEFT JOIN LATERAL (SELECT i.id, i.status IN ('open','partially_paid','paid') AS stands

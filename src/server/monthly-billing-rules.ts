@@ -1,3 +1,5 @@
+import { payDay } from "../lib/pay-day";
+
 export type CurrencyConfig = { minorUnit:number; displayDecimals:number };
 export function validCurrencyConfig(value:CurrencyConfig|null|undefined): value is CurrencyConfig {
   return !!value && Number.isInteger(value.minorUnit) && value.minorUnit>=0 && value.minorUnit<=4 && Number.isInteger(value.displayDecimals) && value.displayDecimals>=0 && value.displayDecimals<=4;
@@ -25,9 +27,8 @@ export function monthlyBounds(month:string) {
 export function validIsoDate(value:string):boolean { if(!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(value) || value.startsWith('0000-')) return false; const date=new Date(`${value}T00:00:00Z`);return Number.isFinite(date.valueOf()) && date.toISOString().slice(0,10)===value; }
 export function utilityReadiness(input:{postedValid:boolean; linkedValid:boolean; linkPresent:boolean; pointersPresent:boolean; runStatus:string}):{readiness:ComponentSource['readiness'];reason:string} { if((input.pointersPresent && !input.postedValid) || (input.linkPresent && !input.linkedValid)) return {readiness:'unresolved',reason:'utility_unclear'}; if(input.postedValid || input.linkedValid) return {readiness:'existing_posted',reason:'utility_linked'}; if(input.runStatus==='draft'||input.runStatus==='approved') return {readiness:'unposted',reason:'utility_unposted'};return {readiness:'unresolved',reason:'utility_unclear'}; }
 export function planMonthlyRow(lease:LeaseSource, sources:RentSource[], components:ComponentSource[], month:string):MonthlyRow {
-  const {start,end}=monthlyBounds(month); const max=Number(end.slice(-2));
-  const day=Math.min(lease.due_day,max); // A month without the payment day: its last day.
-  const dueDate=day>=1 && day<=max ? `${month}-${String(day).padStart(2,'0')}` : null;
+  const {start,end}=monthlyBounds(month);
+  const dueDate=payDay(month,lease.due_day);
   let reason:string|null=null, state:MonthlyRow['state']='unresolved';
   if (![lease.start_date,lease.end_date,lease.terminated_on,lease.moved_out_on].every(d=>d===null||validIsoDate(d))) reason='invalid_date';
   else if (lease.frequency!=='monthly') reason='unsupported_frequency';

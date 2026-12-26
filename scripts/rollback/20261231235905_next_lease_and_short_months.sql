@@ -8,9 +8,9 @@ DO $undo$
 DECLARE fn regprocedure := 'app.j32_full_bill_plan(uuid,uuid,date,date)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> 'f52862a6b54c003653ecabbaa693934d' THEN RAISE EXCEPTION 'next lease and due day: app.j32_full_bill_plan differs from the reviewed text'; END IF;
+  IF md5(body) <> '120cedfc144b09480d3a6a2453e2f2b6' THEN RAISE EXCEPTION 'next lease and due day: app.j32_full_bill_plan differs from the reviewed text'; END IF;
   amended := body;
-  amended := replace(amended, $old$  v_day := least(l.due_day, v_max);  -- a month without the payment day: its last day
+  amended := replace(amended, $old$  v_day := CASE WHEN l.due_day BETWEEN 1 AND 31 THEN least(l.due_day, v_max) END;  -- a month without the payment day: its last day
 $old$, $new$  v_day := CASE WHEN l.due_day = 31 THEN v_max ELSE l.due_day END;
 $new$);
   amended := replace(amended, $old$  v_past_end := l.status::text = 'active' AND v_end IS NULL AND l.end_date IS NOT NULL AND l.end_date < v_month_end;
@@ -19,8 +19,9 @@ $new$);
        WHERE n.org_id = l.org_id AND n.unit_id = l.unit_id AND n.id <> l.id
          AND (n.target_room_id = l.target_room_id OR n.target_unit_id IS NOT NULL OR l.target_unit_id IS NOT NULL)
          AND n.start_date > l.end_date AND n.start_date <= v_month_end
-         AND (n.status = 'active' OR n.status = 'pending_signature' AND (n.signed_at IS NOT NULL OR n.esign_status = 'fully_signed')
-           OR n.status IN ('ended', 'terminated') AND coalesce(n.moved_out_on, n.terminated_on, n.end_date) >= n.start_date)) THEN
+         AND (n.status IN ('active', 'ended', 'terminated') OR n.status = 'pending_signature' AND (n.signed_at IS NOT NULL OR n.esign_status = 'fully_signed'))
+         -- Left on its first day or before: nobody lived there. The way back for a lease made by mistake.
+         AND coalesce(n.moved_out_on, n.terminated_on, CASE WHEN n.status IN ('ended', 'terminated') THEN n.end_date END, 'infinity'::date) > n.start_date) THEN
     v_reason := CASE WHEN l.target_unit_id IS NULL THEN 'next_lease_room' ELSE 'next_lease_unit' END;
   END IF;
 $old$, $new$  v_past_end := l.status::text = 'active' AND v_end IS NULL AND l.end_date IS NOT NULL AND l.end_date < v_month_end;
@@ -33,7 +34,7 @@ DO $undo$
 DECLARE fn regprocedure := 'app.j32_full_bill_plans(uuid,uuid[],date,date)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> '471115e287d65699dcc74ef0fabc9db8' THEN RAISE EXCEPTION 'next lease and due day: app.j32_full_bill_plans differs from the reviewed text'; END IF;
+  IF md5(body) <> '1c7b369de66a59f89354b1c09dcdd88a' THEN RAISE EXCEPTION 'next lease and due day: app.j32_full_bill_plans differs from the reviewed text'; END IF;
   amended := body;
   amended := replace(amended, $old$         -- A month without the payment day: its last day.
          CASE WHEN l.due_day BETWEEN 1 AND 31 THEN least(l.last_day, p_month + (l.due_day - 1)) END AS due
@@ -51,8 +52,9 @@ $new$);
              WHERE n.org_id = l.org_id AND n.unit_id = l.unit_id AND n.id <> l.id
                AND (n.target_room_id = l.target_room_id OR n.target_unit_id IS NOT NULL OR l.target_unit_id IS NOT NULL)
                AND n.start_date > l.end_date AND n.start_date <= l.last_day
-               AND (n.status = 'active' OR n.status = 'pending_signature' AND (n.signed_at IS NOT NULL OR n.esign_status = 'fully_signed')
-                 OR n.status IN ('ended', 'terminated') AND coalesce(n.moved_out_on, n.terminated_on, n.end_date) >= n.start_date)) AS next_lease
+               AND (n.status IN ('active', 'ended', 'terminated') OR n.status = 'pending_signature' AND (n.signed_at IS NOT NULL OR n.esign_status = 'fully_signed'))
+               -- Left on its first day or before: nobody lived there. The way back for a lease made by mistake.
+               AND coalesce(n.moved_out_on, n.terminated_on, CASE WHEN n.status IN ('ended', 'terminated') THEN n.end_date END, 'infinity'::date) > n.start_date) AS next_lease
   FROM end_evidence l
 $old$, $new$           l.end_date IS NOT NULL AND l.end_date < l.last_day AS past_end
   FROM end_evidence l

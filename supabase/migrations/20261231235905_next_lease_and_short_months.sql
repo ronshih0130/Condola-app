@@ -1,7 +1,8 @@
 -- Two corrections in both planners, the one of all leases (preview) and the one of a single lease (issuing).
 -- 1. MGT-169 item 9: a lease that ended before the month, without a recorded or announced move-out day, gets no bill once the next lease
 --    of the same room, unit or the unit around it has started by the month's last day. The next lease is active, signed by everybody,
---    or over by now after days of its own. A draft, one that waits for signatures and a cancelled one change nothing. The month in
+--    or over by now after days of its own. A draft, one that waits for signatures, a cancelled one and one that was left on its first day
+--    (made by mistake) change nothing. The month in
 --    which the lease ends is billed as before, and a bill that is already made stays.
 -- 2. A payment day that a month doesn't have (29, 30, 31) is the month's last day, as 31 was already.
 -- Bills already issued keep their due date. No data changes.
@@ -24,8 +25,9 @@ $old$, $new$           l.end_date IS NOT NULL AND l.end_date < l.last_day AS pas
              WHERE n.org_id = l.org_id AND n.unit_id = l.unit_id AND n.id <> l.id
                AND (n.target_room_id = l.target_room_id OR n.target_unit_id IS NOT NULL OR l.target_unit_id IS NOT NULL)
                AND n.start_date > l.end_date AND n.start_date <= l.last_day
-               AND (n.status = 'active' OR n.status = 'pending_signature' AND (n.signed_at IS NOT NULL OR n.esign_status = 'fully_signed')
-                 OR n.status IN ('ended', 'terminated') AND coalesce(n.moved_out_on, n.terminated_on, n.end_date) >= n.start_date)) AS next_lease
+               AND (n.status IN ('active', 'ended', 'terminated') OR n.status = 'pending_signature' AND (n.signed_at IS NOT NULL OR n.esign_status = 'fully_signed'))
+               -- Left on its first day or before: nobody lived there. The way back for a lease made by mistake.
+               AND coalesce(n.moved_out_on, n.terminated_on, CASE WHEN n.status IN ('ended', 'terminated') THEN n.end_date END, 'infinity'::date) > n.start_date) AS next_lease
   FROM end_evidence l
 $new$);
   amended := replace(amended, $old$         coalesce(l.end_reason, CASE WHEN p.payer_count IS NULL THEN 'payer_missing'
@@ -37,7 +39,7 @@ $new$);
 $old$, $new$         -- A month without the payment day: its last day.
          CASE WHEN l.due_day BETWEEN 1 AND 31 THEN least(l.last_day, p_month + (l.due_day - 1)) END AS due
 $new$);
-  IF md5(amended) <> '471115e287d65699dcc74ef0fabc9db8' THEN RAISE EXCEPTION 'next lease and due day: app.j32_full_bill_plans was not changed as reviewed'; END IF;
+  IF md5(amended) <> '1c7b369de66a59f89354b1c09dcdd88a' THEN RAISE EXCEPTION 'next lease and due day: app.j32_full_bill_plans was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 
@@ -54,15 +56,16 @@ $old$, $new$  v_past_end := l.status::text = 'active' AND v_end IS NULL AND l.en
        WHERE n.org_id = l.org_id AND n.unit_id = l.unit_id AND n.id <> l.id
          AND (n.target_room_id = l.target_room_id OR n.target_unit_id IS NOT NULL OR l.target_unit_id IS NOT NULL)
          AND n.start_date > l.end_date AND n.start_date <= v_month_end
-         AND (n.status = 'active' OR n.status = 'pending_signature' AND (n.signed_at IS NOT NULL OR n.esign_status = 'fully_signed')
-           OR n.status IN ('ended', 'terminated') AND coalesce(n.moved_out_on, n.terminated_on, n.end_date) >= n.start_date)) THEN
+         AND (n.status IN ('active', 'ended', 'terminated') OR n.status = 'pending_signature' AND (n.signed_at IS NOT NULL OR n.esign_status = 'fully_signed'))
+         -- Left on its first day or before: nobody lived there. The way back for a lease made by mistake.
+         AND coalesce(n.moved_out_on, n.terminated_on, CASE WHEN n.status IN ('ended', 'terminated') THEN n.end_date END, 'infinity'::date) > n.start_date) THEN
     v_reason := CASE WHEN l.target_unit_id IS NULL THEN 'next_lease_room' ELSE 'next_lease_unit' END;
   END IF;
 $new$);
   amended := replace(amended, $old$  v_day := CASE WHEN l.due_day = 31 THEN v_max ELSE l.due_day END;
-$old$, $new$  v_day := least(l.due_day, v_max);  -- a month without the payment day: its last day
+$old$, $new$  v_day := CASE WHEN l.due_day BETWEEN 1 AND 31 THEN least(l.due_day, v_max) END;  -- a month without the payment day: its last day
 $new$);
-  IF md5(amended) <> 'f52862a6b54c003653ecabbaa693934d' THEN RAISE EXCEPTION 'next lease and due day: app.j32_full_bill_plan was not changed as reviewed'; END IF;
+  IF md5(amended) <> '120cedfc144b09480d3a6a2453e2f2b6' THEN RAISE EXCEPTION 'next lease and due day: app.j32_full_bill_plan was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 

@@ -980,6 +980,23 @@ test("MGT-208-AC9 the former part is on a bill: this share stays off every bill,
   assert.deepEqual((await card(own)).map(r => r[2]), ["deducted"]);
 });
 
+test("MGT-169 item 9: no bill for the former tenant once the next lease has started; the day recorded, their electricity comes out once, and the next tenant never gets it", async () => {
+  const h = await flat("2026-11-20"); await unrecorded(h.former, "2026-11-20"); await nextIn(h, "2026-11-21"); await registerFlat(h);
+  assert.deepEqual(await divided(h), { former: 800, next: 400, others: 1500, owner: 500 });
+  // December: no bill for the former tenant, and nothing of theirs on the next one's.
+  const none = (await plan(h.former, DEC))!; assert.deepEqual([none.state, none.reason], ["unsupported", "next_lease_room"]);
+  assert.equal(await bill(h.former), "failed"); assert.deepEqual(await sees(h.next), on(400)); assert.equal(await bill(h.next), "issued");
+  assert.deepEqual([await billed(h.former), await billed(h.next), await deducted(h)], [0, 400, 0]);
+  // The day is recorded: 800 are taken from the deposit, once.
+  await leave(h, "2026-11-20"); assert.deepEqual(await row(h), [800, "take", "unbilled"]);
+  await settled(h); assert.equal(await deducted(h), 800); assert.ok(!(await press(h)).ok);
+  for (const month of [DEC, JAN]) {
+    assert.ok(!((await plan(h.former, month))?.parts ?? []).some(p => p.state === "ready"), month); assert.equal(await bill(h.former, month), "failed");
+    assert.ok(!(await sees(h.next, month)).some(([state]) => state === "ready"), month);
+  }
+  assert.deepEqual([await billed(h.former), await billed(h.next), await deducted(h)], [0, 400, 800], "800 and 400, as registered");
+});
+
 test("MGT-208-AC9 a former part on a voided bill counts as nothing charged, but 更正 stays refused", async () => {
   const h = await flat("2026-11-20"); await unrecorded(h.former, "2026-11-20"); await nextIn(h, "2026-11-21"); await registerFlat(h); assert.equal(await earlier(() => bill(h.former)), "issued");
   // The page voids a bill only after the lease has ended; here only the voided bill itself matters.

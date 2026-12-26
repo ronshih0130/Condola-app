@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { payDay } from "../lib/pay-day";
 import { buildStoredConsent } from "./consent";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import { generateFullBills } from "./j32-full-bill-generate";
@@ -121,7 +122,9 @@ test("only a lease that is active, signed by everybody, or over after days of it
     [{ status: "draft", esign: "not_sent" }, false], [{ status: "pending_signature", esign: "sent" }, false], [{ status: "pending_signature", esign: "partially_signed" }, false],
     [{ status: "pending_signature", esign: "voided" }, false], [{ status: "cancelled", esign: "voided" }, false],
     [{ status: "pending_signature", esign: "fully_signed", signed: true }, true], [{ status: "active" }, true],
-    [{ status: "ended", moved: "2032-01-20" }, true], [{ status: "ended", moved: "2031-12-31" }, false],
+    [{ status: "active", moved: "2032-01-20" }, true], [{ status: "ended", moved: "2032-01-20" }, true],
+    // Left on its first day or before: nobody lived there.
+    [{ status: "active", moved: "2032-01-01" }, false], [{ status: "ended", moved: "2032-01-01" }, false], [{ status: "ended", moved: "2031-12-31" }, false],
   ] as const) {
     const at = await place("room"), first = await lease(at);
     await withoutTriggers("leases", async () => {
@@ -131,6 +134,16 @@ test("only a lease that is active, signed by everybody, or over after days of it
     });
     assert.deepEqual(await says(first, FEB), counts ? ["unsupported", "next_lease_room"] : ["ready", null], JSON.stringify(over));
     if (!counts) await unchanged(first, [JAN, FEB], JSON.stringify(over));
+  }
+});
+
+test("a second lease made by mistake: cancelled, or left on its first day once it is active, it brings the first one back into the plan", async () => {
+  for (const [over, undo] of [[{ status: "pending_signature", esign: "fully_signed", signed: true }, "status='cancelled',esign_status='voided'"], [{}, "moved_out_on=start_date"]] as const) {
+    const at = await place("room"), first = await lease(at), wrong = await lease(at, { start: "2032-01-01", end: "2032-12-31", ...over });
+    assert.deepEqual(await says(first, JAN), ["unsupported", "next_lease_room"]);
+    await withoutTriggers("leases", () => h.db.query(`UPDATE leases SET ${undo} WHERE id=$1`, [wrong]));
+    for (const month of [JAN, FEB]) assert.deepEqual(await says(first, month), ["ready", null], undo);
+    await unchanged(first, [JAN, FEB], undo); assert.equal((await issue(first, JAN)).outcome.status, "issued"); assert.equal((await bills(first)).length, 1);
   }
 });
 
@@ -164,12 +177,12 @@ test("a recorded or announced move-out day keeps its own rules, and a bill that 
 });
 
 test("payment day 28 to 31: the month's last day when it is shorter, in both plans and on the issued bill", async () => {
-  const last: Record<string, number> = { "2033-02-01": 28, "2032-02-01": 29, "2032-04-01": 30, "2032-05-01": 31 };
+  const last: Record<string, number> = { "2033-02-01": 28, "2032-02-01": 29, "2032-04-01": 30, "2032-01-01": 31 };
   for (const due of [28, 29, 30, 31]) {
-    const id = await lease(await place("unit"), { due, end: "2039-12-31" });
+    const id = await lease(await place("unit"), { due, start: "2030-01-01", end: "2039-12-31" });
     for (const [month, days] of Object.entries(last)) {
       const want = `${month.slice(0, 8)}${Math.min(due, days)}`, p = (await plan(id, month))!;
-      assert.deepEqual([p.state, p.reason, p.dueDate], ["ready", null, want], `${due}, ${month}`);
+      assert.deepEqual([p.state, p.reason, p.dueDate], ["ready", null, want], `${due}, ${month}`); assert.equal(payDay(month, due), want, "the one function in TypeScript");
       const old = (await before(() => plan(id, month)))!;
       if (due <= days || due === 31) assert.deepEqual(p, old, "as before"); else assert.deepEqual([old.state, old.reason], ["unsupported", "due_day_unavailable"], "no bill at all before");
       assert.equal((await issue(id, month)).outcome.status, "issued");
@@ -179,6 +192,16 @@ test("payment day 28 to 31: the month's last day when it is shorter, in both pla
   // Issued after that day: seven days from the issue day, as for any other payment day.
   const id = await lease(await place("unit"), { due: 30, end: "2039-12-31" });
   assert.equal((await plan(id, "2033-02-01", "2033-02-28"))!.dueDate, "2033-02-28"); assert.equal((await plan(id, "2033-02-01", "2033-03-01"))!.dueDate, "2033-03-08");
+  // A day that can't exist: the table refuses it, and without that rule both plans and the function say there is none.
+  await assert.rejects(h.db.query("UPDATE leases SET due_day=32 WHERE id=$1", [id]), { code: "23514" });
+  for (const wrong of [0, 32]) {
+    assert.equal(payDay("2033-02-01", wrong), null);
+    await h.db.query("BEGIN");
+    try {
+      await h.db.query("ALTER TABLE leases DROP CONSTRAINT leases_due_day_check"); await h.db.query("UPDATE leases SET due_day=$2 WHERE id=$1", [id, wrong]);
+      const p = (await plan(id, "2033-02-01"))!; assert.deepEqual([p.state, p.reason, p.dueDate], ["unsupported", "due_day_unavailable", null], String(wrong));
+    } finally { await h.db.query("ROLLBACK"); }
+  }
 });
 
 test("60 leases, 30 of them with a next one: hardly more rows are read than before, and no time to speak of", async t => {
