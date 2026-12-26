@@ -19,6 +19,8 @@ import { expenseCorrectStaffCopy } from "@/i18n/lanes/brand-v3-expense-correct-s
 import { readExpenseCorrections } from "@/server/statement-corrections";
 import { ExpenseIncluded } from "@/components/v3/m/expenses/included";
 import { readExpensesLeft } from "@/server/report-left-over";
+import { EMPTY_ACTIONS, resolveEmptyCta } from "@/lib/empty-cta";
+import { readSetupStep } from "@/server/onboarding-progress";
 
 export const dynamic = "force-dynamic";
 
@@ -52,7 +54,9 @@ export default async function ExpensesPage({
   };
   const dash = "—";
   const newHref = params.property ? `/m/expenses/new?property=${encodeURIComponent(params.property)}` : "/m/expenses/new";
-  if (corrections && await pageBrandV4(session.orgId)) return <ExpensesV4 session={session} rows={rows} choices={choices} filter={{ property: params.property, unit: params.unit, status: params.status }} panel={params.filter === "1"} newHref={newHref}
+  // The same offer as 3.0's empty list (ManagementEmptyState), read only when there is nothing to list.
+  const offer = async () => { const setup = await readSetupStep(session); return resolveEmptyCta({ page: "EXP", setup, can: key => setup.permissions.includes(key), pageAction: { ...EMPTY_ACTIONS.expense, href: newHref } }); };
+  if (corrections && await pageBrandV4(session.orgId)) return <ExpensesV4 empty={rows.length || params.property || params.unit || params.status ? null : await offer()} session={session} rows={rows} choices={choices} filter={{ property: params.property, unit: params.unit, status: params.status }} panel={params.filter === "1"} newHref={newHref}
     left={left} said={corrected} reported={(row) => Boolean(corrections.get(row.id)?.reported.length)} action={action} today={taipeiToday()} error={params.error} />;
   const categoryLabel = (category: string) => {
     const key = expenseCategoryKey(category);

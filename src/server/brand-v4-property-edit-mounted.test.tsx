@@ -13,8 +13,8 @@ const source = `
   import { PropertyEditForm } from "./src/components/property-edit-form";
   window.calls = [];
   const save = form => new Promise((resolve, reject) => window.calls.push({ entries: [...form], resolve, reject }));
-  window.mount = ({ locale, look, stored }) => {
-    const form = <PropertyEditForm propertyId="p1" look={look} stored={stored} owners={[{ id: "o1", name: "Owner" }]} save={save} />;
+  window.mount = ({ locale, look, stored, rates }) => {
+    const form = <PropertyEditForm propertyId="p1" look={look} stored={stored} rates={rates} owners={[{ id: "o1", name: "Owner" }]} save={save} />;
     createRoot(document.getElementById("root")).render(<LocaleProvider locale={locale}>
       {look ? <div className="b4"><div className="b4-region"><section className="b4-property-edit">{form}</section></div></div> : form}
     </LocaleProvider>);
@@ -24,7 +24,7 @@ type Entry = [string, string];
 type Refusal = { error: string; field?: string };
 type W = {
   calls: { entries: Entry[]; resolve: (value: Refusal) => void; reject: (error: unknown) => void }[];
-  mount: (options: { locale: string; look?: "v4"; stored: typeof stored }) => void;
+  mount: (options: { locale: string; look?: "v4"; stored: typeof stored; rates?: { mixed: boolean } }) => void;
 };
 const url = "http://127.0.0.1/m/properties/p1/edit";
 
@@ -44,12 +44,12 @@ test("MGT-223 and MGT-238-AC1: the mounted property edit form keeps drafts and s
   const isOpen = () => fold.evaluate(node => (node as HTMLDetailsElement).open);
   const toggle = async (open: boolean) => { if (await isOpen() !== open) await fold.locator("summary").click(); };
   let sent = 0;
-  const open = async (locale: string, look?: "v4", initial = stored) => {
+  const open = async (locale: string, look?: "v4", initial = stored, rates?: { mixed: boolean }) => {
     sent = 0;
     await page.goto(url);
     if (look) await page.addStyleTag({ content: css });
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
-    await page.evaluate(options => (window as unknown as W).mount(options), { locale, look, stored: initial });
+    await page.evaluate(options => (window as unknown as W).mount(options), { locale, look, stored: initial, rates });
     await form.waitFor();
     if (look) {
       assert.equal(await isOpen(), false);
@@ -141,6 +141,37 @@ test("MGT-223 and MGT-238-AC1: the mounted property edit form keeps drafts and s
       assert.equal(await input.evaluate(node => node === document.activeElement), true);
       assert.equal(await isOpen(), inside);
     }
+  }
+
+  // MGT-238-AC2: below 分攤方式, before anybody saves, and gone again when both are as they were.
+  for (const [locale, look, sentence] of [["zh-TW", undefined, "更改分攤方式或每度電價，會套用到此物件的所有戶別和房間。"], ["zh-TW", "v4", "更改分攤方式或每度電價，會套用到此物件的所有戶別和房間。"],
+    ["en", "v4", "Changing the split or the rate applies to every unit and room in this property."]] as const) {
+    await open(locale, look);
+    if (look) await toggle(true);
+    const all = page.getByTestId("property-electricity-all");
+    const said = async (text: string, when: string) => { await page.waitForFunction(text => document.querySelector('[data-testid="property-electricity-all"]')!.textContent === text, text, { timeout: 5_000 }).catch(() => assert.fail(when)); };
+    await said("", "nothing is said when the page opens");
+    await field("street").fill("範例路3號");
+    await said("", "another address says nothing");
+    await field("rate").fill("5.5");
+    await said(sentence, "another price");
+    assert.equal(await all.evaluate(node => node.previousElementSibling!.contains(document.querySelector('[name="split"]'))), true, "directly below the split");
+    await field("rate").fill("5.0");
+    await said("", "the same price again");
+    await field("split").selectOption("even");
+    await said(sentence, "another split");
+    await send({ error: "errors.notFound" }, { ...stored, street: "範例路3號", split: "even", rate: "5.0" });
+    await said(sentence, "a refused save keeps what was typed and the sentence");
+    await field("split").selectOption("sub");
+    await said("", "both as they were");
+    // MGT-241-AC8: rooms with different prices and no split chosen, as after an import. A price typed here still goes to all of them.
+    await open(locale, look, { ...stored, split: "", rate: "" }, { mixed: true });
+    if (look) await toggle(true);
+    await said("", "different prices, nothing changed");
+    await field("rate").fill("7");
+    await said(sentence, "one price for all, without a split");
+    await field("rate").fill("");
+    await said("", "empty again: every room keeps its own");
   }
 
   for (const [locale, sentence] of [["zh-TW", "最近一期台電帳單已有變更。請重新整理頁面，確認後再修改。"], ["en", "The latest Taipower bill has changed. Reload the page and check it before you edit."]] as const) {

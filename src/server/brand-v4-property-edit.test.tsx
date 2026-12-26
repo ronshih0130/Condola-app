@@ -9,6 +9,7 @@ import { LocaleProvider } from "../components/locale";
 import { PropertyEditForm } from "../components/property-edit-form";
 import { PageHeader } from "../components/ui";
 import { makeT, type Locale } from "../i18n";
+import { electricityGoesToAll } from "../lib/property-electricity-change";
 import { shownElectricity, shownRates } from "./property-electricity";
 
 Object.assign(globalThis, { React });
@@ -38,6 +39,19 @@ test("MGT-238-AC1: both looks render the same controls, options and original val
     assert.doesNotMatch(next, /role="alert"|<details[^>]*\bopen=/);
   }
   assert.match(render(form("v4"), "en"), /<summary class="b4-h2">Advanced settings/);
+});
+
+test("MGT-238-AC2: the sentence is due only when saving writes to every home and room", () => {
+  const opened = { split: "sub", rate: "5" };
+  for (const typed of [opened, { split: "sub", rate: "5.0" }, { split: "sub", rate: " 5 " }, { split: "", rate: "5" }, { split: "", rate: "6" }])
+    assert.equal(electricityGoesToAll(opened, typed), false, JSON.stringify(typed));
+  for (const typed of [{ split: "sub", rate: "5.5" }, { split: "sub", rate: "" }, { split: "even", rate: "5" }, { split: "owner", rate: "5" }])
+    assert.equal(electricityGoesToAll(opened, typed), true, JSON.stringify(typed));
+  assert.equal(electricityGoesToAll({ split: "", rate: "" }, { split: "", rate: "" }), false);
+  for (const look of [undefined, "v4"] as const) assert.doesNotMatch(render(form(look)), /會套用到此物件/, "nothing is said when the page opens");
+  // MGT-241-AC8: where the page shows the rooms' prices, a price for all is written also while no split is chosen.
+  assert.deepEqual([["", "7"], ["", ""], ["sub", ""], ["sub", "7"]].map(([split, rate]) => electricityGoesToAll({ split: "", rate: "" }, { split, rate }, true)), [true, false, true, true]);
+  assert.equal(electricityGoesToAll(opened, { split: "", rate: "5" }, true), false, "the split taken away, the price as it was: nothing is written");
 });
 
 const requireHere = createRequire(import.meta.url);
@@ -123,11 +137,11 @@ test("MGT-241-AC8: rooms with different prices leave 每度電價 empty and say 
     assert.deepEqual(["openedRate", "rate", "openedRates"].map(name => value(several, name)), ["", "", "rooms"]);
     assert.match(plain(several), /各房間的每度電價不同，請到房間資料修改。在此填寫，會套用到此物件的所有戶別和房間。/);
     assert.match(several, /<a[^>]*href="\/m\/properties\/p1"[^>]*>房間資料<\/a>/);
-    assert.match(plain(several), /更改分攤方式或每度電價，會套用到此物件的所有戶別和房間。/);
     const others = [await drawn([7.25]), await drawn([0]), await drawn(null)];
     assert.deepEqual(others.map(html => value(html, "rate")), ["7.25", "", "5"]);
-    for (const html of others) { assert.doesNotMatch(html, /property-rate-mixed/); assert.match(html, /property-split-all/); }
+    for (const html of others) { assert.doesNotMatch(html, /property-rate-mixed/); }
+    for (const html of [several, ...others]) assert.doesNotMatch(plain(html), /更改分攤方式或每度電價/, "MGT-238-AC2: said only once something is changed");
   }
   const old = render(await (await drawPage({ rates: [5, 6] })).page);
-  assert.equal(value(old, "rate"), "5"); assert.doesNotMatch(old, /openedRates|property-split-all|property-rate-mixed/);
+  assert.equal(value(old, "rate"), "5"); assert.doesNotMatch(old, /openedRates|property-rate-mixed/);
 });

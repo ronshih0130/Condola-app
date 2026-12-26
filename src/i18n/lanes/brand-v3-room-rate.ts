@@ -8,7 +8,6 @@ const zh = {
   missing: "請填寫每度電價。", last: "上次登記的電價是每度 NT${rate}，請確認。",
   gap: "各房間的每度電價不同，公共用電也計入此項。",
   mixed: "各房間的每度電價不同，請到<a>房間資料</a>修改。在此填寫，會套用到此物件的所有戶別和房間。",
-  /** MGT-238-AC2. */ all: "更改分攤方式或每度電價，會套用到此物件的所有戶別和房間。",
 };
 const en: typeof zh = {
   rate: "NT${rate} per kWh", edit: "Edit", field: "Rate per kWh (NT$)",
@@ -17,7 +16,6 @@ const en: typeof zh = {
   missing: "Please enter the rate per kWh.", last: "Last time the rate was NT${rate} per kWh. Please check it.",
   gap: "The rooms have different rates, so shared electricity is included here.",
   mixed: "The rooms have different rates. Change them in <a>each room's details</a>. A rate entered here applies to every unit and room in this property.",
-  all: "Changing the split or the rate applies to every unit and room in this property.",
 };
 export const roomRateCopy = (locale: Locale): typeof zh => locale === "en" ? en : zh;
 export const withRate = (text: string, rate: string) => text.replace("{rate}", rate);

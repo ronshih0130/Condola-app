@@ -1,6 +1,7 @@
 import { svc } from "./db";
+import type { BrandSwitches } from "./brand-switches";
 import { brandV3EnabledForOrg } from "./brand-v3";
-import { brandV4EnabledForOrg } from "./brand-v4";
+import { brandV4EnabledForOrg as checkBrandV4 } from "./brand-v4";
 import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
 
 export type VendorTokenBrand = { name: string; company: string; property: string; status: string;
@@ -22,7 +23,17 @@ export async function vendorTokenBrand(token: string, sharingApproved: boolean, 
         "SELECT job_id::text, org_id::text, ticket_id::text FROM app.open_vendor_job($1)", [hash],
       );
       const job = rows[0];
-      if (!job || !(await brandV3EnabledForOrg(job.org_id))) return null;
+      if (!job) return null;
+      // All three lookups share the admitted company's row on this client.
+      let row: Promise<BrandSwitches | undefined> | undefined;
+      const switches = () => row ??= import("./brand-switches")
+        .then(({ readBrandSwitchesOn }) => readBrandSwitchesOn(client, job.org_id));
+      const v3 = await brandV3EnabledForOrg(job.org_id, process.env, async () => (await switches())?.v3, async (id, env) => {
+        const { brandV2EnabledForOrg } = await import("./brand-v2");
+        return brandV2EnabledForOrg(id, env, async () => (await switches())?.v2);
+      });
+      if (!v3) return null;
+      const brandV4EnabledForOrg = (id: string) => checkBrandV4(id, async () => (await switches())?.v4, async () => v3);
       // Re-admit the bearer at the metadata read, pin all joins to this job and org, and
       // respect the loader's sharing decision. Never select another job or its history.
       const context = await client.query<VendorTokenBrand>(

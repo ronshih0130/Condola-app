@@ -1,9 +1,10 @@
 "use client";
 
-import React, { Fragment, useActionState, useEffect, useRef } from "react";
+import React, { Fragment, useActionState, useEffect, useRef, useState } from "react";
 import { errorText } from "@/i18n/errors";
 import { propertyCopy } from "@/i18n/lanes/brand-v3-property";
 import { roomRateCopy } from "@/i18n/lanes/brand-v3-room-rate";
+import { electricityGoesToAll } from "@/lib/property-electricity-change";
 import { useLocale, useT } from "./locale";
 import { LinkedText } from "./v3/m/utilities/room-rate";
 import { claimFormSubmit, isNextRedirect, releaseFormSubmit } from "./submit-once";
@@ -30,6 +31,7 @@ export function PropertyEditForm({ propertyId, stored, owners, save, rates, look
   const form = useRef<HTMLFormElement>(null);
   const advanced = useRef<HTMLDetailsElement>(null);
   const sent = useRef(false);
+  const [typedNow, setTypedNow] = useState({ split: stored.split, rate: stored.rate });
   const [refused, action, pending] = useActionState(async (previous: Refused, data: FormData): Promise<Refused> => {
     const result = await save(data).catch((error: unknown): { error: string; field?: string } => {
       if (isNextRedirect(error)) throw error;
@@ -39,6 +41,7 @@ export function PropertyEditForm({ propertyId, stored, owners, save, rates, look
     return { ...result, typed, attempt: (previous?.attempt ?? 0) + 1 };
   }, null);
   const shown = refused ? refused.typed : stored;
+  const toAll = electricityGoesToAll(stored, typedNow, !!rates);
   const wrong = FIELDS.find((name) => name === refused?.field);
   useEffect(() => {
     if (!refused) return;
@@ -57,7 +60,7 @@ export function PropertyEditForm({ propertyId, stored, owners, save, rates, look
   const marked = (name: Field) => wrong === name || (both && name === "usage");
   const message = <p className={v4 ? "b4-err" : "errmsg"} id="property-edit-error" role="alert" data-testid="property-edit-error">{reason}</p>;
   const inp = v4 ? "b4-inp" : "inp";
-  const described: Partial<Record<Field, string>> = rates ? { split: "property-split-all", ...(rates.mixed && { rate: "property-rate-mixed" }) } : {};
+  const described: Partial<Record<Field, string>> = rates?.mixed ? { rate: "property-rate-mixed" } : {};
   const props = (name: Field) => ({ id: `property-${name}`, name, defaultValue: shown[name],
     ...(marked(name) ? { "aria-invalid": true as const, "aria-describedby": "property-edit-error" } : described[name] ? { "aria-describedby": described[name] } : {}) });
   const help = (id: string, children: React.ReactNode) => <p id={id} className={v4 ? "b4-help" : "small"} data-testid={id}>{children}</p>;
@@ -84,12 +87,14 @@ export function PropertyEditForm({ propertyId, stored, owners, save, rates, look
       </select>
     ))}
   </>;
-  const rate = field("rate", <input className={inp} data-testid="property-rate" inputMode="decimal" {...props("rate")} />,
+  const rate = field("rate", <input className={inp} data-testid="property-rate" inputMode="decimal" {...props("rate")}
+    onChange={event => { const rate = event.currentTarget.value; setTypedNow(now => ({ ...now, rate })); }} />,
     rates?.mixed ? help("property-rate-mixed", <LinkedText text={roomRateCopy(locale).mixed} href={`/m/properties/${propertyId}`} />) : null);
   const electricity = <>
     {field("meterSerial", <input className={inp} data-testid="meter-serial" placeholder={t("i_ph_meter")} {...props("meterSerial")} />)}
     {field("split", (
-      <select className={inp} data-testid="property-split" {...props("split")}>
+      <select className={inp} data-testid="property-split" {...props("split")}
+        onChange={event => { const split = event.currentTarget.value; setTypedNow(now => ({ ...now, split })); }}>
         <option value="">{t("i_choose")}</option>
         <option value="even">{t("s_ecf0e25")}</option>
         <option value="sub">{t("s_9f8b19c")}</option>
@@ -97,7 +102,11 @@ export function PropertyEditForm({ propertyId, stored, owners, save, rates, look
         <option value="days">{t("s_c8e758d")}</option>
         <option value="owner">{t("s_aecc842")}</option>
       </select>
-    ), rates ? help("property-split-all", roomRateCopy(locale).all) : null)}
+    ))}
+    {/* MGT-238-AC2: said before anybody saves, and only when saving would write to every home and room. Empty, it takes no room between the fields. */}
+    <div role="status" data-testid="property-electricity-all" style={toAll ? undefined : { position: "absolute" }}>
+      {toAll ? <p className={v4 ? "b4-note warn" : "hint"}>{propertyCopy(locale).electricityAll}</p> : null}
+    </div>
     <div className={v4 ? "b4-cols" : "grid3"}>
       {field("bill", <input className={inp} data-testid="property-bill" inputMode="decimal" placeholder={t("i_ph_bill")} {...props("bill")} />)}
       {field("usage", <input className={inp} data-testid="property-usage" inputMode="decimal" placeholder={t("i_ph_kwh")} {...props("usage")} />)}

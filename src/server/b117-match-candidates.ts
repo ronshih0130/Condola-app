@@ -172,11 +172,18 @@ const withPhoneOfToday = once("tenant phone of today", [
   ["export async function ownerHome(session: Session) {\n", "/** Only the number of a tenant who lives there today: not of one who has left or hasn't moved in, and not of a guarantor. */\nconst PHONE_SHOWN_SQL = `(phone_visible AND tenant_role<>'guarantor' AND EXISTS (SELECT 1 FROM leases l WHERE l.id=owner_lease_tenants.lease_id AND ${TENANT_LIVES_THERE_SQL}))`;\n\nexport async function ownerHome(session: Session) {\n"],
   ["      `SELECT lease_id::text, property_name, unit_label, room_label, tenant_name, tenant_phone,\n              phone_visible, currency,", "      `SELECT lease_id::text, property_name, unit_label, room_label, tenant_name, CASE WHEN ${PHONE_SHOWN_SQL} THEN tenant_phone END AS tenant_phone,\n              ${PHONE_SHOWN_SQL} AS phone_visible, currency,"],
 ]);
+// Spec-Change: with the payment account settings the lease form names the bank of the account that the lease's bills show, or none.
+// Without them it reads what it read before. Only leasePdfSource() changes.
+const withLeaseFormAccount = once("account of the lease form", [
+  ["              (\n                SELECT b.bank_name\n                  FROM bank_accounts b\n",
+   "              -- With the payment account settings: the account of this lease's bills, the one chosen for it, else the company's own, or none.\n              CASE WHEN EXISTS (\n                SELECT 1 FROM organizations o JOIN platform_settings f ON f.key = 'payee_details'\n                 WHERE o.id = l.org_id AND o.feature_flags->'payee_details' = 'true'::jsonb\n                   AND f.value->'enabled' = 'true'::jsonb AND jsonb_typeof(f.value->'allowed_org_ids') = 'array'\n                   AND f.value->'allowed_org_ids' ? l.org_id::text\n              ) THEN (\n                SELECT b.bank_name\n                  FROM bank_accounts b\n                 WHERE b.org_id = l.org_id\n                   AND b.id = coalesce(l.payee_bank_account_id, (\n                     SELECT d.id FROM bank_accounts d\n                      WHERE d.org_id = l.org_id AND d.is_default_payee AND d.owner_contact_id IS NULL\n                        AND d.archived_at IS NULL AND d.show_to_tenants\n                   ))\n                   AND b.archived_at IS NULL\n                   AND b.show_to_tenants\n                   AND b.holder_name IS NOT NULL\n                   AND b.currency = l.currency\n                   AND (b.property_id = l.property_id OR b.property_id IS NULL)\n              ) ELSE (\n                SELECT b.bank_name\n                  FROM bank_accounts b\n"],
+  ["                 ORDER BY (b.property_id = l.property_id) DESC, b.created_at\n                 LIMIT 1\n              ) AS \"bankName\",", "                 ORDER BY (b.property_id = l.property_id) DESC, b.created_at\n                 LIMIT 1\n              ) END AS \"bankName\","],
+]);
 
 export const withQueriesEdits = (baseline: string) => [
   withB078QueriesEdits, withB124QueriesEdits, withB117QueriesEdits, withB079S0aQueriesEdits,
   withUx1207QueriesEdits, withCalc1bStatementQueriesEdits, withStatementVersionEdits,
-  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits, withFinishedRepairs, withRentRollOrder, withRentRollHome, withRoomFreeAfterMoveOut, withReadersAsk, withDepositSettledQueries, withRoomRates, withPhoneOfToday,
+  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withLatePaymentImport, withMgt207Edits, withRentedTodayEdits, withFinishedRepairs, withRentRollOrder, withRentRollHome, withRoomFreeAfterMoveOut, withReadersAsk, withDepositSettledQueries, withRoomRates, withPhoneOfToday, withLeaseFormAccount,
 ].reduce((text, apply) => apply(text), baseline);
 
 export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [[
