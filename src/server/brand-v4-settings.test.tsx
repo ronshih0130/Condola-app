@@ -47,6 +47,9 @@ test("Brand 4.0 規則與資料：表單的欄位名稱和現在送出的相同�
   const edit = show({ open: "bank-b" }); // An owner's account: no tick, and it says why.
   assert.doesNotMatch(edit, /name="isDefault"/); assert.match(edit, /屋主帳戶不能設為公司預設匯款帳戶。/); assert.doesNotMatch(add, /屋主帳戶不能設為/);
   assert.match(show({ open: "bank" }, { payee: { ...payee, accounts: [ownerAccount] } }), /name="isDefault" checked=""/, "the first company account is offered as the default");
+  assert.match(add, /租約未另外指定匯款帳戶時，使用這個帳戶。/); assert.doesNotMatch(edit, /租約未另外指定匯款帳戶時/, "the tick says what it does");
+  // Never a second one, also while the company has no default.
+  for (const is_default_payee of [true, false]) assert.match(show({ open: "bank" }, { payee: { ...payee, accounts: [account("a", { is_default_payee }), ownerAccount] } }), /name="isDefault"\/?>/);
   // The company's default account can't be handed to an owner by mistake; any other company account can.
   const second = { payee: { ...payee, accounts: [account("a"), account("c", { is_default_payee: false }), ownerAccount] } };
   const own = show({ open: "bank-a" }, second); assert.match(own, /name="id" value="a"/); assert.doesNotMatch(own, /name="ownerContactId"/); assert.match(own, /name="isDefault" checked=""/);
@@ -71,6 +74,9 @@ test("MGT-212 Brand 4.0：找一份租約再換帳戶，一頁最多 20 份，�
   assert.match(change, /name="leaseId" value="l24"/); assert.match(change, /<option value="b" selected=""/);
   assert.match(change, /儲存後，租客會看到新的帳戶。尚未繳清的帳單也請匯到新帳戶。[^]*指定匯款帳戶/);
   assert.doesNotMatch(show({ leases: "1", lease: "nope" }), /name="leaseId"/);
+  // Following the company without a default leaves the tenant without an account: no new one is promised.
+  assert.doesNotMatch(show({ leases: "1", lease: "l0" }, { payee: { ...payee, accounts: [ownerAccount] } }), /租客會看到新的帳戶/);
+  assert.match(show({ leases: "1", lease: "l0" }, { payee: { ...payee, accounts: [account("a")] } }), /租客會看到新的帳戶/);
 });
 
 test("Brand 4.0 規則與資料：只數生效中的租約；其他狀態排在後面、寫出狀態，仍可換帳戶", () => {

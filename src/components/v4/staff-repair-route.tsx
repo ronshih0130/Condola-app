@@ -1,3 +1,4 @@
+import { redirect } from "next/navigation";
 import { ApprovalPanel } from "@/app/m/tickets/[id]/approval-panel";
 import { actionOpsProgress } from "@/server/b057-actions";
 import { dailyOpsPanelEnabledForOrg } from "@/server/b057-daily-ops-flags";
@@ -32,6 +33,8 @@ export async function StaffRepairRouteV4({ session, query, canWrite, canPost, re
   const assigned = ticket.assigned_vendor_name ? displaySampleName(ticket.assigned_vendor_name) : null, vendor = dispatch?.job?.vendorName ?? assigned;
   const manages = canWrite && session.kind === "staff" && ["admin", "manager"].includes(session.role ?? ""), progress = canWrite && await dailyOpsPanelEnabledForOrg(session.orgId, { v3: async () => true });
   const panel = progress && query.sheet === "progress" ? await brandRepairPanel(session, ticket.id, "progress").catch((error: unknown) => { logServerError("b057_repair_panel", error); return { state: "unavailable" as const }; }) : null;
+  // The vendor declined: 更新進度 is 派工 then, and its panel stands on the list, as in 3.0.
+  if (panel?.state === "ready" && panel.kind === "dispatch") redirect(`/m/tickets?panel=progress&ticket=${ticket.id}`);
   return <StaffRepairV4 detail={detail} relay={read.relay} dispatch={dispatch} visit={visit} visitFailed={visitRead.failed} visitNotice={read.visitNotice} lineNote={read.lineNote} reopenedNotes={read.reopenedNotes}
     can={{ write: canWrite, post: canPost, photos: canTicketPhotos(session), progress, home: can(session, "props.view") }} uploadRecovery={read.uploadRecovery} savedExpense={read.savedExpense} booked={read.booked} query={query} nowIso={nowIso} locale={locale} calendar={session.calendar}
     answer={visit ? <VisitAnswer session={session} ticketId={ticket.id} visit={visit} phone={{ subject: ticket.title, vendor, nowIso }} /> : null}
@@ -43,5 +46,5 @@ export async function StaffRepairRouteV4({ session, query, canWrite, canPost, re
       {documents?.state === "ready" ? <TicketDocumentsV3 locale={locale} currency={documents.currency} documents={documents.documents} /> : null}
       <ApprovalPanel session={session} ticketId={ticket.id} estimatesV3={estimates !== null && estimates.state !== "off"} />
     </>}
-    progress={panel && (panel.state !== "ready" || panel.kind === "progress") ? <ProgressPanelV4 panel={panel} locale={locale} params={{}} closeHref={`/m/tickets/${ticket.id}`} action={actionOpsProgress} /> : null} />;
+    progress={panel ? <ProgressPanelV4 panel={panel} locale={locale} params={{}} closeHref={`/m/tickets/${ticket.id}`} action={actionOpsProgress} /> : null} />;
 }
