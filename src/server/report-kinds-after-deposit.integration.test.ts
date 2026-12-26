@@ -323,7 +323,10 @@ test("MGT-236: removal before the first payment leaves the add-on ahead of elect
   const x = await settledHome(), invoice = await bill(x, m.last, ["add_on", 500], ["utility", 1000]);
   await leave(x, m.today);
   const s = await settlement(x);
-  await s.take(invoice); saved(await s.send());
+  // Only a sent deduction marks a bill, and only its own bill: the lease's other bills and a draft change nothing.
+  const marked = async () => (await db.query("SELECT id::text FROM invoices WHERE has_sent_deduction AND lease_id=(SELECT lease_id FROM invoices WHERE id=$1)", [invoice])).rows.map(r => r.id);
+  await s.take(invoice); assert.deepEqual(await marked(), []);
+  saved(await s.send()); assert.deepEqual(await marked(), [invoice]);
   await s.correct(() => s.change(invoice, null));
   const first = await pays(x, 1000, m.today);
   await balance(invoice, 500);
