@@ -1413,3 +1413,16 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="tru
   .b4.b4.b4.b4 .b4-account-sections > section:nth-child(2) { grid-column:2; grid-row:1 / span 2; }
   .b4.b4.b4.b4 .b4-account-sections > p { grid-column:1; margin:0; }
 }
+
+/* Property edit (wave2 prop-edit and prop-adv). */
+.b4.b4.b4.b4 .b4-property-edit { display:grid; gap:20px; max-width:560px; min-width:0; }
+.b4.b4.b4.b4 .b4-property-edit .b4-h1 { margin:0; }
+.b4.b4.b4.b4 .b4-property-edit .b4-back { overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-property-edit :is(.b4-back,.b4-fold > summary) > svg { flex:none; }
+.b4.b4.b4.b4 .b4-property-edit .b4-cols { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.b4.b4.b4.b4 .b4-property-edit :is(.b4-f,.b4-inp) { min-width:0; }
+.b4.b4.b4.b4 .b4-property-edit .b4-err { margin:0; }
+.b4.b4.b4.b4 .b4-property-edit .b4-fold > summary { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.b4.b4.b4.b4 .b4-property-edit .b4-fold > summary::-webkit-details-marker { display:none; }
+.b4.b4.b4.b4 .b4-property-edit .b4-fold[open] > summary > svg { transform:rotate(90deg); }
+.b4.b4.b4.b4 .b4-property-edit .b4-fold > .b4-form { padding:4px 0 16px; }
