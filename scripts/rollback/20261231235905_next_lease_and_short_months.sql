@@ -8,8 +8,25 @@ DO $undo$
 DECLARE fn regprocedure := 'app.j32_full_bill_plan(uuid,uuid,date,date)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> '120cedfc144b09480d3a6a2453e2f2b6' THEN RAISE EXCEPTION 'next lease and due day: app.j32_full_bill_plan differs from the reviewed text'; END IF;
+  IF md5(body) <> 'e817f5c8773d0aa0de07fe9d4d5f7561' THEN RAISE EXCEPTION 'next lease and due day: app.j32_full_bill_plan differs from the reviewed text'; END IF;
   amended := body;
+  amended := replace(amended, $old$  IF p_today > v_due THEN v_due := p_today + 7; END IF;
+  IF v_reason IN ('next_lease_room', 'next_lease_unit') THEN
+    -- The next lease has started: this one gets no bill any more, so its row names the electricity that is on none.
+    SELECT coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('kind', 'electricity', 'state', CASE WHEN x.deducted THEN 'deducted_from_deposit' ELSE 'pending_confirmation' END, 'amountMinor', NULL,
+        'sourceId', x.id, 'periodStart', x.period_start, 'periodEnd', x.period_end,
+        'reasonCode', CASE WHEN x.deducted THEN 'deducted_from_deposit' ELSE 'electricity_after_lease_end' END, 'calculation', NULL) ORDER BY x.period_start, x.id), '[]'::jsonb)
+      INTO v_parts
+      FROM (SELECT g.id, g.period_start, g.period_end, app.j32_registration_unbilled(g) AS unbilled, app.j32_allocation_deducted(g.org_id, g.allocation_line_id) AS deducted
+              FROM app.j32_electricity_registrations g WHERE g.org_id = p_org AND g.lease_id = p_lease AND g.period_end < p_month) x
+     WHERE x.unbilled OR x.deducted;
+  END IF;
+  IF v_reason IS NOT NULL THEN
+    RETURN app.j32_plan_row(p_org, p_month, l.id, l.property_id, v_place, v_tenant, 'unsupported', v_reason, l.currency, v_start, v_pend,
+      v_first, CASE WHEN v_end IS NOT NULL AND v_end <= v_month_end THEN v_end END, NULL, v_parts, NULL$old$, $new$  IF p_today > v_due THEN v_due := p_today + 7; END IF;
+  IF v_reason IS NOT NULL THEN
+    RETURN app.j32_plan_row(p_org, p_month, l.id, l.property_id, v_place, v_tenant, 'unsupported', v_reason, l.currency, v_start, v_pend,
+      v_first, CASE WHEN v_end IS NOT NULL AND v_end <= v_month_end THEN v_end END, NULL, '[]'::jsonb, NULL$new$);
   amended := replace(amended, $old$  v_day := CASE WHEN l.due_day BETWEEN 1 AND 31 THEN least(l.due_day, v_max) END;  -- a month without the payment day: its last day
 $old$, $new$  v_day := CASE WHEN l.due_day = 31 THEN v_max ELSE l.due_day END;
 $new$);
@@ -34,8 +51,21 @@ DO $undo$
 DECLARE fn regprocedure := 'app.j32_full_bill_plans(uuid,uuid[],date,date)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> '1c7b369de66a59f89354b1c09dcdd88a' THEN RAISE EXCEPTION 'next lease and due day: app.j32_full_bill_plans differs from the reviewed text'; END IF;
+  IF md5(body) <> 'c7e09c19a48a35009f24a3a2e2b6edd8' THEN RAISE EXCEPTION 'next lease and due day: app.j32_full_bill_plans differs from the reviewed text'; END IF;
   amended := body;
+  amended := replace(amended, $old$         l.first_bill, l.move_out, NULL, coalesce(e.parts, '[]'::jsonb), NULL, NULL, l.past_end, l.payer, l.move_in, l.environment
+  FROM monthly_resolution l LEFT JOIN late_parts e ON e.org_id = l.org_id AND e.lease_id = l.id
+  WHERE NOT l.generated AND l.reason IS NOT NULL
+$old$, $new$         l.first_bill, l.move_out, NULL, '[]'::jsonb, NULL, NULL, l.past_end, l.payer, l.move_in, l.environment
+  FROM monthly_resolution l WHERE NOT l.generated AND l.reason IS NOT NULL
+$new$);
+  amended := replace(amended, $old$         effective_end, true, no_departure FROM occupancy WHERE late
+  UNION ALL
+  -- The next lease has started: this one gets no bill any more, so its row names the electricity that is on none.
+  SELECT org_id, id, currency, unit_id, target_room_id, target_unit_id, start_date,
+         NULL, true, false FROM monthly_resolution WHERE NOT generated AND reason IN ('next_lease_room', 'next_lease_unit')
+$old$, $new$         effective_end, true, no_departure FROM occupancy WHERE late
+$new$);
   amended := replace(amended, $old$         -- A month without the payment day: its last day.
          CASE WHEN l.due_day BETWEEN 1 AND 31 THEN least(l.last_day, p_month + (l.due_day - 1)) END AS due
 $old$, $new$         CASE WHEN l.due_day = 31 THEN l.last_day

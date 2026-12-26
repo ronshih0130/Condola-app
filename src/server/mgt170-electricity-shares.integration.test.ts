@@ -985,11 +985,15 @@ test("MGT-169 item 9: no bill for the former tenant once the next lease has star
   assert.deepEqual(await divided(h), { former: 800, next: 400, others: 1500, owner: 500 });
   // December: no bill for the former tenant, and nothing of theirs on the next one's.
   const none = (await plan(h.former, DEC))!; assert.deepEqual([none.state, none.reason], ["unsupported", "next_lease_room"]);
+  // The row names it, this month and every month until it is dealt with, and carries no amount.
+  const waits = async (month: string) => ((await plan(h.former, month))?.parts ?? []).map(p => { const q = p as typeof p & { periodStart: string; periodEnd: string }; return [q.kind, q.state, q.amountMinor, q.periodStart, q.periodEnd]; });
+  for (const month of [DEC, JAN]) assert.deepEqual(await waits(month), [["electricity", "pending_confirmation", null, "2026-11-01", "2026-11-20"]], month);
   assert.equal(await bill(h.former), "failed"); assert.deepEqual(await sees(h.next), on(400)); assert.equal(await bill(h.next), "issued");
   assert.deepEqual([await billed(h.former), await billed(h.next), await deducted(h)], [0, 400, 0]);
   // The day is recorded: 800 are taken from the deposit, once.
   await leave(h, "2026-11-20"); assert.deepEqual(await row(h), [800, "take", "unbilled"]);
   await settled(h); assert.equal(await deducted(h), 800); assert.ok(!(await press(h)).ok);
+  assert.ok(!(await waits(JAN)).some(([, state]) => state === "pending_confirmation"), "nothing waits any more");
   for (const month of [DEC, JAN]) {
     assert.ok(!((await plan(h.former, month))?.parts ?? []).some(p => p.state === "ready"), month); assert.equal(await bill(h.former, month), "failed");
     assert.ok(!(await sees(h.next, month)).some(([state]) => state === "ready"), month);

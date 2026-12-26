@@ -83,6 +83,22 @@ test("MGT-169 item 9: the next lease of the same home has started, so the row sa
   assert.equal(fullBillFailureMessage("next_lease_room", "zh-TW"), "此租約已到期，同一房間的下一份租約也已開始，因此不開立帳單。");
 });
 
+test("MGT-169 item 9: the row also names the electricity that is on no bill, months that join up as one span, and says nothing when there is none", () => {
+  const month = (start: string, end: string, state = "pending_confirmation") => ({ kind: "electricity", state, amountMinor: null, reasonCode: state === "pending_confirmation" ? "electricity_after_lease_end" : state, periodStart: start, periodEnd: end, calculation: null });
+  const show = (List: typeof FullBillsPage | typeof BillsV4, parts: unknown[], locale: "zh-TW" | "en" = "zh-TW") => {
+    const v = fullBillView({ state: "ready", month: "2027-02", rows: [parseFullBillRow({ leaseId: LEASE, place: "合成物件 A 房", tenant: "陳小姐", state: "unsupported", reason: "next_lease_room", currency: "TWD", periodStart: "2027-02-01", periodEnd: "2027-02-28",
+      firstBill: false, moveInDate: null, moveOutDate: null, pastEndDate: true, parts, totalMinor: null, digest: null })] });
+    v.rows[0].endDate = "2026-12-31"; return strip(renderToStaticMarkup(<List view={v} locale={locale} moveOut={{ act: true }} />));
+  };
+  for (const List of [FullBillsPage, BillsV4]) {
+    for (const [parts, days] of [[[month("2026-12-01", "2026-12-31")], "12/1–12/31"], [[month("2027-01-01", "2027-01-15"), month("2026-12-01", "2026-12-31")], "12/1–1/15"],
+      [[month("2026-10-01", "2026-10-31"), month("2026-12-01", "2026-12-31")], "10/1–10/31、12/1–12/31"]] as const)
+      assert.ok(show(List, [...parts]).includes(`如租客已搬離，請登記搬離日。尚有 ${days} 的電費未列帳，登記搬離日後請在退租結算處理。`), days);
+    for (const parts of [[], [month("2026-12-01", "2026-12-31", "deducted_from_deposit")]]) assert.doesNotMatch(show(List, parts), /未列帳/);
+    assert.ok(show(List, [month("2026-12-01", "2026-12-31")], "en").includes("Once the move-out date is recorded, handle it in the move-out settlement."));
+  }
+});
+
 test("MGT-202-AC6: the tenant's list shows the day as the title and the sentence under it", () => {
   const page: CenterPageV3 = { continuation: null, items: [{ recipient_id: LEASE, kind: "move_out_date_changed", occurred_at: "2026-12-22T01:00:00Z", read_at: null, place: "合成物件", unit_label: null, org_timezone: "Asia/Taipei",
     title: "搬離日：2026-12-10", lines: ["安和管理已登記你在合成物件的搬離日。如日期有誤，請聯絡安和管理。"] }] };

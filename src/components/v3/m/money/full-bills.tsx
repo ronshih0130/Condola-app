@@ -8,7 +8,7 @@ import type { Locale } from "../../../../i18n";
 import { brandV3NavigationCopy } from "../../../../i18n/lanes/brand-v3";
 import { fill, mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
 import { j32Copy, type J32Copy } from "../../../../i18n/lanes/brand-v3-j32";
-import { moveOutBillWords, nextLeaseText, recordMoveOutLabel } from "../../../../i18n/lanes/brand-v3-mgt202";
+import { moveOutBillWords, nextLeaseText, recordMoveOutLabel, waitingElectricityText } from "../../../../i18n/lanes/brand-v3-mgt202";
 import { monthlyRentCopy } from "../../../../i18n/monthly-rent-preview";
 import { moneyLabel } from "../../../../server/format";
 import { applyFullBillResult, fullBillCell, fullBillTotals, fullBillRequest, type FullBillActionResult, type FullBillRequest, type ExcludedItem, type FullBillPart, type FullBillRow, type FullBillView, type PartKind } from "../../../../server/j32-full-bill-view";
@@ -34,10 +34,24 @@ export function reasonText({ reason, reissued }: Pick<FullBillRow, "reason" | "r
 
 /** MGT-169 item 9: refused because the next lease of the same home has started. */
 export const nextLeaseHome = (row: Pick<FullBillRow, "reason">) => row.reason === "next_lease_room" ? "room" : row.reason === "next_lease_unit" ? "unit" : null;
+/** The days of a refused lease's electricity that is on no bill. Months that join up are one span. */
+function waitingElectricity(row: Pick<FullBillRow, "parts">, locale: Locale): string {
+  const spans: { start: string; end: string }[] = [];
+  for (const p of row.parts.filter(x => x.kind === "electricity" && x.state === "pending_confirmation").sort((a, b) => (a.periodStart ?? "") < (b.periodStart ?? "") ? -1 : 1)) {
+    if (!p.periodStart || !p.periodEnd) continue;
+    const last = spans.at(-1);
+    if (last && Date.parse(p.periodStart) <= Date.parse(last.end) + 86_400_000) { if (p.periodEnd > last.end) last.end = p.periodEnd; }
+    else spans.push({ start: p.periodStart, end: p.periodEnd });
+  }
+  return spans.map(x => `${md(x.start)}–${md(x.end)}`).join(locale === "zh-TW" ? "、" : ", ");
+}
 /** Why a lease gets no bill, for 3.0 and 4.0. moveOut: move_out_notice is on; act: this person may record the day. */
 export function refusalText(row: FullBillRow, locale: Locale, moveOut?: { act: boolean } | null): string | null {
   const home = nextLeaseHome(row);
-  if (home && row.endDate) return nextLeaseText(locale, home, md(row.endDate), moveOut?.act === true);
+  if (home) {
+    const why = row.endDate ? nextLeaseText(locale, home, md(row.endDate), moveOut?.act === true) : reasonText(row, locale), days = waitingElectricity(row, locale);
+    return days ? `${why}${locale === "zh-TW" ? "" : " "}${waitingElectricityText(locale, days)}` : why;
+  }
   return row.reason === "move_out_unconfirmed" && moveOut ? moveOutBillWords(locale).unconfirmed : reasonText(row, locale);
 }
 
