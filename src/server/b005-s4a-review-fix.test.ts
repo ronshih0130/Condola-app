@@ -46,7 +46,7 @@ test('MGT-159 AC1: legacy local confirmation audits once, never on replay',async
   const {confirmSignupToken}=compile('src/server/signup.ts',{
     'node:crypto':{createHash:()=>({update:()=>({digest:()=> 'hash'})})},
     './db':{withClient:async(fn:(c:unknown)=>unknown)=>fn(client)},
-    './signup-admission':{lockSignupUser:async()=>{}},
+    './signup-admission':{lockSignupUser:async()=>{}}, './signup-proof':{settlePasswordOn:async()=>null},
     './funnel':{recordFunnel:async()=>{}}, './audit':{writeAudit:async(...args:unknown[])=>audits.push(args)},
     './auth':{signInChallenge:async()=>null,createSession:async()=> 'session'},
   });

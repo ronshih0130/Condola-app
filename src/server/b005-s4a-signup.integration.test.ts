@@ -128,12 +128,15 @@ test("MGT-159 AC1/4: real core signup, wrong-password retry, 60m expiry, change-
     const user=(await db.query("SELECT id::text FROM auth.users WHERE email=$1",[email])).rows[0].id;
     const ttl=(await db.query("SELECT extract(epoch FROM (expires_at-created_at))::int AS seconds FROM signup_verifications WHERE user_id=$1 AND used_at IS NULL",[user])).rows[0].seconds;
     assert.equal(ttl,3600);
-    assert.equal((await startSignup({...input,password:'Wrong1234',confirm:'Wrong1234'})).ok,false);
+    // Another password for a sign-up nobody confirmed yet: the page of a new address, and nothing of the account changes.
+    const stored=async()=>(await db.query("SELECT encrypted_password FROM auth.users WHERE id=$1",[user])).rows[0].encrypted_password,before=await stored();
+    const other=await startSignup({...input,password:'Wrong1234',confirm:'Wrong1234'});assert.ok(other.ok&&other.status==='verify');
+    assert.equal(await stored(),before);
     assert.equal((await startSignup({...input,v3:false})).ok,false);
     const changed=await changeSignupEmail({currentEmail:email,nextEmail:next,password:'Fresh1234',origin:input.origin});assert.ok(changed.ok&&changed.devToken);if(!changed.ok||!changed.devToken)throw Error('changed token expected');
-    assert.equal((await confirmSignupToken(first.devToken,input.meta)).ok,false);
-    assert.equal((await confirmSignupToken(changed.devToken,input.meta)).ok,true);
-    assert.equal((await confirmSignupToken(changed.devToken,input.meta)).ok,false);
+    assert.equal((await confirmSignupToken(first.devToken,input.meta,first.proof)).ok,false);
+    assert.equal((await confirmSignupToken(changed.devToken,input.meta,first.proof)).ok,true);
+    assert.equal((await confirmSignupToken(changed.devToken,input.meta,first.proof)).ok,false);
     const firm={userId:user,email:next,kind:'firm',name:`S4 ${randomUUID()}`,contactName:'Tester',phone:'0912345678',partnerCode:'',country:'TW',v3:true};
     assert.equal((await createFirm({...firm,kind:'self'})).ok,false);
     const result=await createFirm(firm);assert.ok(result.ok);if(!result.ok)throw Error('firm expected');
