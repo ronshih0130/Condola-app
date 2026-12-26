@@ -625,6 +625,8 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] header.top .seg a:not(.on) {
 .b4.b4.b4.b4 .b4-money-tb tfoot :is(th,td) { font-size:inherit; font-weight:700; color:var(--c-text); border:0; height:44px; }
 .b4.b4.b4.b4 .b4-money-tb td[colspan] { padding-right:0; }
 .b4.b4.b4.b4 .b4-money-tb tr[data-clickable] { cursor:pointer; }
+.b4.b4.b4.b4 .b4-money-ways { display:flex; flex-wrap:wrap; gap:0 24px; }
+.b4.b4.b4.b4 .b4-money-ways .b4-lk { min-height:44px; }
 .b4.b4.b4.b4 .b4-money-end { display:flex; flex-wrap:wrap; gap:4px 24px; }
 .b4.b4.b4.b4 .b4-money .noti-highlight { background:var(--c-surface-2); box-shadow:-8px 0 0 var(--c-surface-2),8px 0 0 var(--c-surface-2); }
 .b4.b4.b4.b4 .v3-r169-toast { width:max-content; }
