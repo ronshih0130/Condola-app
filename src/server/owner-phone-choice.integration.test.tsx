@@ -136,3 +136,40 @@ test("the box taken out for one property hides the number there only; no other o
   assert.deepEqual((await reads(owner, b)).slice(0, 2), [false, false]);
   await company(true);
 });
+
+test("only the tenant who lives there today: not one who has left, not one who hasn't moved in; past the end date without a move-out day they still do", async () => {
+  await company(true);
+  const home = await imported(), owner = await person(home.owner), other = "+886900111222";
+  const { id: first } = await one("SELECT id::text FROM leases WHERE property_id=$1", [home.id]);
+  const day = async (offset: number) => (await one<{ day: string }>("SELECT ((now() AT TIME ZONE timezone)::date+$2::int)::text AS day FROM properties WHERE id=$1", [home.id, offset])).day;
+  const change = async (set: string, values: unknown[]) => withClient(async c => {
+    await c.query("BEGIN");
+    try {
+      await c.query("ALTER TABLE leases DISABLE TRIGGER USER");
+      await c.query(`UPDATE leases SET ${set} WHERE id=$1`, [first, ...values]);
+      await c.query("ALTER TABLE leases ENABLE TRIGGER USER");
+      await c.query("COMMIT");
+    } catch (error) { await c.query("ROLLBACK"); throw error; }
+  });
+  /** Which numbers the list outside 3.0 has for this home. */
+  const listed = async () => (await ownerHome(owner)).filter(row => row.property_name === home.row.propertyName).map(row => row.tenant_phone).filter(Boolean);
+  await change("end_date=$2::date", [await day(-10)]);
+  assert.deepEqual(await reads(owner, home), ALL, "still lives there");
+  for (const [offset, expected] of [[0, ALL], [5, ALL], [-1, NONE]] as const) {
+    await change("end_date='2090-12-31', moved_out_on=$2::date", [await day(offset)]);
+    assert.deepEqual(await reads(owner, home), expected, `PHONE_OF_A_FORMER_TENANT ${offset}`);
+  }
+  // The next tenant, from the day after tomorrow.
+  const next = await one("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,'active','imported',$4,'2090-12-31','TWD',3000000) RETURNING id::text", [ORG_ID, home.id, home.unit, await day(2)]);
+  const contact = await one("INSERT INTO contacts(org_id,is_tenant,display_name,phone_e164) VALUES($1,true,'合成租客二',$2) RETURNING id::text", [ORG_ID, other]);
+  await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, next.id, contact.id]);
+  assert.deepEqual([await listed(), (await reads(owner, home)).slice(0, 2)], [[], [false, false]], "PHONE_BEFORE_MOVING_IN");
+  // From the day they move in it is theirs.
+  await query("ALTER TABLE leases DISABLE TRIGGER USER");
+  await query("UPDATE leases SET start_date=$2::date WHERE id=$1", [next.id, await day(0)]);
+  await query("ALTER TABLE leases ENABLE TRIGGER USER");
+  assert.deepEqual(await listed(), [other]);
+  const guarantor = await one("INSERT INTO contacts(org_id,is_tenant,display_name,phone_e164) VALUES($1,true,'合成保證人','+886900111333') RETURNING id::text", [ORG_ID]);
+  await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'guarantor')", [ORG_ID, next.id, guarantor.id]);
+  assert.deepEqual(await listed(), [other], "a guarantor isn't the tenant");
+});

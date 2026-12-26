@@ -244,11 +244,7 @@ test("import: a tenant who still lives there comes in with the real end date, an
   // Where complete bills are off nothing would end or bill such a lease, so the page doesn't ask, and the answer of a request doesn't count.
   for (const key of ["full_bill_v1", "billing_previews"]) {
     // Without the check of turning complete bills on: other tests' homes have nobody named who keeps their deposit.
-    const set = async (on: boolean) => {
-      await h.db.query("ALTER TABLE organizations DISABLE TRIGGER USER");
-      await h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,$3::boolean) WHERE id=$1", [ORG_ID, key, on]);
-      await h.db.query("ALTER TABLE organizations ENABLE TRIGGER USER");
-    };
+    const set = (on: boolean) => withoutTriggers("organizations", () => h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,$3::boolean) WHERE id=$1", [ORG_ID, key, on]));
     await set(false);
     try {
       assert.deepEqual(await run([row()], ["2"]), { errors: ["im_e_ended"], leases: 0, units: 0 }, key);
