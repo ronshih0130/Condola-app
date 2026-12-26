@@ -484,7 +484,7 @@ test('six hosted Linux shards match the gate inventory and cover every real RLS 
   assert.equal(check.name, `check (shard ${fraction})`);
   const step = check.steps.find(s => s.run?.includes('scripts/ci-shard-rls.mjs'));
   assert.equal(step.name, `Run test:rls (shard ${fraction})`);
-  const other = /^node scripts\/ci-shard-rls\.mjs --shard "(.+)" --other-seconds ([\d,]+) --run$/m.exec(step.run);
+  const other = /^exec node scripts\/ci-shard-rls\.mjs --shard "(.+)" --other-seconds ([\d,]+) --run$/m.exec(step.run);
   assert.equal(other?.[1], fraction);
   assert.deepEqual(MATRIX, matrix.map(i => check.name.replace(shard, String(i))));
   assert.deepEqual(MATRIX, names.slice(1));

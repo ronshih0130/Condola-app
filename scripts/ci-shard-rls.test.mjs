@@ -126,6 +126,152 @@ test('a hanging list shows its output so far', async () => {
   assert.deepEqual(log, ['segment 9 is still running. Output so far:\nlast test\n']);
 });
 
+// Node skips a test run inside a test unless this is gone.
+const outside = { ...process.env };
+delete outside.NODE_TEST_CONTEXT;
+
+// The real script with one list. Its time limit is shortened in the copy.
+function oneList(t, limit, prefix, file, source, before = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'ci-limit-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'scripts'));
+  mkdirSync(join(root, 'node_modules/pg'), { recursive: true });
+  writeFileSync(join(root, 'node_modules/pg/index.js'), 'exports.Client = class { on() {} async connect() {} async query() {} async end() {} };');
+  copyFileSync(new URL('ci-shard-rls.mjs', import.meta.url), join(root, 'scripts/ci-shard-rls.mjs'));
+  const text = readFileSync(new URL('ci-db-lanes.mjs', import.meta.url), 'utf8');
+  assert.match(text, /export const LIMIT = 900_000;/);
+  writeFileSync(join(root, 'scripts/ci-db-lanes.mjs'), text.replace('LIMIT = 900_000', `LIMIT = ${limit}`));
+  const files = { ...before, [file]: source };
+  for (const name in files) writeFileSync(join(root, name), files[name]);
+  writeFileSync(join(root, 'scripts/run-test-lists.mjs'), `export const listSuite = () => ${JSON.stringify([{ prefix, files: Object.keys(files) }])};`);
+  return two => {
+    const child = spawn(process.execPath, ['scripts/ci-shard-rls.mjs', '--shard', '1/1', '--run'], { cwd: root, stdio: ['ignore', 'pipe', 'inherit'],
+      env: { ...outside, CI_DB_LANES: two, CI_LANE2_DATABASE_URL: 'postgres://x@127.0.0.1:1/x' } });
+    let output = '';
+    child.stdout.on('data', data => { output += data; });
+    return { child, ended: once(child, 'close').then(([status]) => ({ status, output })) };
+  };
+}
+async function until(done) {
+  for (let i = 0; i < 200 && !done(); i++) await wait(50);
+  assert.ok(done(), 'still not there after 10 seconds');
+}
+// The lists run with tsx, as in CI.
+const tsx = fileURLToPath(new URL('../node_modules/.bin/tsx', import.meta.url));
+const gone = pid => { try { process.kill(pid, 0); return false; } catch { return true; } };
+
+test('a hanging list fails at the limit with the name of its last test, and nothing of it keeps running', async t => {
+  // Node must have started the last test by then, also on a busy machine.
+  const limit = 15_000;
+  const start = oneList(t, limit, [tsx, '--test', '--test-concurrency=1'], 'a.test.ts', `
+    // cloneTestDatabase: a list for the second lane.
+    import test from 'node:test';
+    console.log('pid ' + process.pid);
+    test('ends', () => {});
+    test('waits', async t => { await t.test('inner ends', () => {}); await t.test('for a lock: 100%', () => new Promise(done => setTimeout(done, 60_000))); });
+    test('never starts', () => {});`, { '0.test.ts': "// cloneTestDatabase\nimport test from 'node:test'; test('the first file ends', () => {});" });
+  const ends = async two => {
+    const { status, output } = await start(two).ended;
+    assert.equal(status, 1, output);
+    assert.match(output, /^::error title=A database test hangs::Segment 1 took longer than 0\.25 minutes and was stopped\. Last test started: "for a lock: 100%25" in a\.test\.ts\.\n# test-file a\.test\.ts TIMEOUT$/m);
+    assert.match(output, /^ok 1 - the first file ends$/m);
+    assert.equal(output.includes('segment 1 starts in lane 2'), two === '2');
+    assert.match(output, /^# Subtest: ends$/m);
+    assert.match(output, /::endgroup::\n(ci-shard-rls: segment 1 failed\n)?$/);
+    await until(() => gone(Number(/pid (\d+)/.exec(output)[1])));
+  };
+  // A busy loop cannot report its name, but its file is known.
+  const spins = async () => {
+    const { status, output } = await oneList(t, limit, ['node', '--test'], 'b.test.mjs', "import test from 'node:test'; test('spins', () => { for (;;); });")('').ended;
+    assert.equal(status, 1, output);
+    assert.match(output, /It hung in b\.test\.mjs, outside a test with a name\.\n# test-file b\.test\.mjs TIMEOUT/);
+  };
+  await Promise.all([ends(''), ends('2'), spins()]);
+});
+
+test('a hanging list without tests ends too', async t => {
+  const { status, output } = await oneList(t, 1000, ['node'], 'c.mjs', 'setTimeout(() => {}, 60_000);')('').ended;
+  assert.equal(status, 1);
+  assert.match(output, /was stopped\. No test was running\.\n/);
+});
+
+test('a list that ends in time prints what it printed before, and its exit code is its own', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ci-same-')), file = join(dir, 'd.test.ts');
+  try {
+    const good = "import test from 'node:test'; test('good', async t => { await t.test('inner', () => {}); }); test('later', { skip: true });";
+    const same = text => text.replace(/duration_ms:? [\d.]+/g, 'duration');
+    for (const [source, code] of [[good, 0], [`${good} test('bad', () => { throw Error('why'); });`, 1]]) {
+      writeFileSync(file, source);
+      const tokens = [tsx, '--test', '--test-concurrency=1', file];
+      const plain = spawnSync(tokens[0], tokens.slice(1), { encoding: 'utf8', env: outside }), here = await runSegment({ index: 1, tokens }, outside);
+      assert.equal(same(here.output), same(plain.stdout));
+      assert.deepEqual([here.status, plain.status], [code, code]);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('stopping the script stops the lists of both lanes', async t => {
+  const { child, ended } = oneList(t, 60_000, ['node', '--test'], 'e.test.mjs', `
+    import test from 'node:test';
+    console.log('pid ' + process.pid);
+    test('ready', () => {});
+    test('long', () => new Promise(done => setTimeout(done, 60_000)));`)('');
+  let output = '';
+  child.stdout.on('data', data => { output += data; });
+  await until(() => /pid \d+/.test(output));
+  child.kill('SIGTERM');
+  assert.equal((await ended).status, 1);
+  await until(() => gone(Number(/pid (\d+)/.exec(output)[1])));
+  // Two at once: the first one's exit must leave time to stop the second.
+  const both = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { runSegment } from ${JSON.stringify(new URL('ci-db-lanes.mjs', import.meta.url).href)};
+    for (const index of [1, 2]) runSegment({ index, tokens: [process.execPath, '-e', 'console.log(process.pid); setTimeout(() => {}, 60_000)'] }, process.env, { live: true });`],
+  { stdio: ['ignore', 'pipe', 'inherit'] });
+  let pids = '';
+  both.stdout.on('data', data => { pids += data; });
+  await until(() => pids.trim().split('\n').length === 2);
+  both.kill('SIGTERM');
+  await once(both, 'exit');
+  await until(() => pids.trim().split('\n').every(pid => gone(Number(pid))));
+});
+
+test('a cancelled run shows what the lists of both lanes printed, to the end, and leaves nothing running', async () => {
+  // As in the workflow: a shell that hands over to node, and a second signal after the first. The lists ignore SIGINT.
+  const file = join(mkdtempSync(join(tmpdir(), 'ci-cancel-')), 'lists.mjs');
+  const cancelled = async sizes => {
+    const child = spawn('bash', ['-ec', 'exec "$0" "$@"', process.execPath, file, ...sizes.map(String)], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let output = '';
+    child.stdout.on('data', data => { output += data; });
+    await until(() => sizes.every((_, i) => new RegExp(`still running[^]*last line of ${i + 1}, pid \\d+\\n`).test(output)));
+    output = '';
+    // The log is read slowly, so the pipe fills.
+    child.stdout.pause();
+    child.kill('SIGINT');
+    await wait(300);
+    child.kill('SIGTERM');
+    await wait(300);
+    child.stdout.resume();
+    assert.equal((await once(child, 'close'))[0], 1);
+    for (const [i, size] of sizes.entries()) {
+      const shown = output.match(new RegExp(`^segment ${i + 1} was cancelled\\. Output so far:\\n(x+)\\nlast line of ${i + 1}, pid (\\d+)$`, 'gm'));
+      assert.equal(shown?.length, 1, `list ${i + 1} is shown once`);
+      const [, printed, pid] = /\n(x+)\n.*pid (\d+)$/.exec(shown[0]);
+      assert.equal(printed.length, size);
+      await until(() => gone(Number(pid)));
+    }
+    assert.doesNotMatch(output, /starts/);
+  };
+  try {
+    writeFileSync(file, `import { runSegment } from ${JSON.stringify(new URL('ci-db-lanes.mjs', import.meta.url).href)};
+      const list = (index, size) => runSegment({ index, tokens: [process.execPath, '-e',
+        "process.on('SIGINT', () => {}); console.log('x'.repeat(" + size + ") + '\\\\nlast line of " + index + ", pid ' + process.pid); setTimeout(() => {}, 60_000)"] }, process.env, { patience: 3_000 });
+      process.argv.slice(2).forEach((size, i) => list(i + 1, size).then(() => console.log('the next list starts')));
+      // The other lane may be about to start its next list just then.
+      process.once('SIGINT', () => runSegment({ index: 3, tokens: [process.execPath, '-e', 'console.log("a late list starts")'] }, process.env, { live: true }));`);
+    for (const sizes of [[200_000, 200_000], [100, 400_000], [400_000, 100]]) await cancelled(sizes);
+  } finally { rmSync(join(file, '..'), { recursive: true, force: true }); }
+});
+
 test('a slow log reader still gets the end of a long output', async t => {
   // The real script, with one failing list that prints 400 KB and its reason last.
   const root = mkdtempSync(join(tmpdir(), 'ci-lanes-'));
