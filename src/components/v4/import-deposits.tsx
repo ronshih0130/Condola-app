@@ -37,7 +37,8 @@ function RowReason({ row, status, locale, canSetKeeper }: {
   const c = importDepositCopy(locale);
   const lease = <Link className="b4-lk" href={depositLeaseHref(row.leaseId)} aria-label={`${c.lease} · ${nameOf(row)}`}>{c.lease}</Link>;
   if (status === "unknown" || status === "unavailable") return c.unknown;
-  if (status === "changed" || status === "startChanged") return c.reasons[status];
+  // Once the new list shows the row as blocked, the block's own sentence and link are what helps.
+  if (!row.block && (status === "changed" || status === "startChanged")) return c.reasons[status];
   if (row.block === "partRecorded") return <>{c.partRecorded(moneyLabel(row.paidMinor, row.currency, locale))} {lease}</>;
   if (status === "noKeeper" || row.block === "noKeeper") return canSetKeeper
     ? <>{c.custodianMissingAdmin} <Link className="b4-lk" href={depositBlockHref({ ...row, block: "noKeeper" })}>{c.custodianSettings}</Link></>

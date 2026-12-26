@@ -114,6 +114,16 @@ test("MGT-240-AC3 and AC6 the bar and confirmation show the right totals and kee
   }
 });
 
+test("MGT-240 a row that is blocked by now says why, not to tick it again", () => {
+  const c = importDepositCopy("zh-TW");
+  for (const status of ["changed", "startChanged"] as const) for (const block of [null, "earlierLease", "noKeeper"] as const) {
+    const html = renderToStaticMarkup(<ImportDepositResult locale="zh-TW" results={[{ row: { ...one, block }, status }]} />);
+    assert.equal(html.includes(c.reasons[status]), block === null);
+    assert.equal(html.includes(c.reasons.earlierLease), block === "earlierLease");
+    assert.equal(html.includes(c.custodianMissingStaff), block === "noKeeper");
+  }
+});
+
 test("MGT-240 unknown results are distinct from named refusals", () => {
   for (const locale of ["zh-TW", "en"] as const) {
     const c = importDepositCopy(locale);
