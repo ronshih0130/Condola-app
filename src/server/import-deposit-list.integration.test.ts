@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { mock } from "node:test";
+import React from "react";
 import nextHeaders from "next/headers";
 import { Client } from "pg";
 import { GET, POST } from "@/app/api/import-deposit-list/route";
@@ -18,6 +19,9 @@ import { readFullBillPreview } from "./j32-full-bill-preview";
 import { ORG_ID, scheduleHarness, USERS, type Who } from "./r34-handover-schedule-fixtures";
 import { sessionTokenHash } from "./session";
 import type { Session } from "./types";
+
+// The page is called directly; the app's build brings React along by itself.
+Object.assign(globalThis, { React });
 
 const AMOUNT = "1000000", ORIGIN = "http://localhost";
 let h: Awaited<ReturnType<typeof scheduleHarness>>, today: string, admin: Session;
@@ -450,6 +454,11 @@ test("MGT-185a-AC5 each switch OFF or a failed lookup refuses both entrypoints b
   try {
     await page({});
     assert.ok(business, "ON reaches the list through the real page");
+    // The database keeps deposits on while the full bill is on, so that one goes off first. The page doesn't need it.
+    await flags({ full_bill_v1: false });
+    business = 0;
+    await page({});
+    assert.ok(business, "ON without the full bill");
     business = 0;
     for (const key of ["import_deposit_list", "deposit_settlement", "b135b_custodian_settings", "brand_v4"]) {
       await flags({ [key]: false });
@@ -467,6 +476,7 @@ test("MGT-185a-AC5 each switch OFF or a failed lookup refuses both entrypoints b
     assert.equal(business, 0);
   } finally {
     watch.mock.restore();
+    await enableFullBillForTest(h.db, ORG_ID);
   }
   await noWrite(request);
 });
