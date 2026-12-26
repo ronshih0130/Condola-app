@@ -104,6 +104,13 @@ test("the signing card: the sentence once, and 「重新送出」 only from the 
   assert.match(draw(false), /<h3>/, "the heading says something else: the card keeps its sentence");
 });
 
+test("whoever the lease list refuses reads 「租約」 above the lease, without a link", () => {
+  for (const draw of [(noList?: boolean) => <LeaseHeaderV4 {...head({ noList })} />, (noList?: boolean) => <LeaseErrorV4 id="L" noList={noList} />, (noList?: boolean) => <LeaseLoadingV4 noList={noList} />]) {
+    assert.match(html(draw()), /<a class="b4-back" href="\/m\/leases">/);
+    assert.match(html(draw(true)), /<span class="b4-back">租約<\/span>/); assert.doesNotMatch(html(draw(true)), /href="\/m\/leases"/);
+  }
+});
+
 test("cancelled, loading and failed", () => {
   const gone = html(<LeaseCancelledV4 lease={{ cancellation: { actor: "陳安禾", at: "2026-12-22 14:05", reason: "不再承租。" } } as Mgt180Lease} copy={{ reason: "原因", manual: "系統不會通知租客，請自行告知。", create: "建立新租約" }} create="/m/leases/new?roomId=r" />);
   assert.match(gone, /陳安禾・2026\/12\/22 14:05[\s\S]*不再承租。[\s\S]*請自行告知[\s\S]*href="\/m\/leases\/new\?roomId=r"/);

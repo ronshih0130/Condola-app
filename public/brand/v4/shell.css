@@ -1580,3 +1580,5 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="tru
 .b4.b4.b4.b4 .b4-past .b4-back { justify-self:start; }
 /* A row may take three lines on a phone. */
 .b4.b4.b4.b4 .b4-tenant-ways .b4-lease { padding-block:7px; }
+/* The way back as a word only: no arrow to line up. */
+.b4.b4.b4.b4 span.b4-back { margin-left:0; }

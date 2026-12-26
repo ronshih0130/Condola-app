@@ -68,6 +68,7 @@ import { DepositView } from "../../deposit/deposit";
 import { SettlementEditor } from "../../settlement-r3mo/editor";
 import { AuditError, entryText } from "../settings/audit";
 import { pageBrandV4 } from "../../../../server/brand-v4";
+import { leaseListClosed } from "../../../../server/lease-menu";
 import { LeaseBillsV4, LeaseCancelledV4, LeaseErrorV4, LeaseFrameV4, LeaseHeaderV4, LeaseLoadingV4, LeaseSuccessorV4, LeaseTenantsV4, LeaseTermsV4 } from "../../../v4/lease";
 import { mgt180CanMessage, mgt180Crumb, mgt180EmptyBills, mgt180IsNavigation, mgt180LineOne, mgt180LineTwo, mgt180Room, mgt180Route, mgt180SigningAtTop,
   mgt180SigningLeadApplies, mgt180Tabs,
@@ -91,17 +92,17 @@ export async function mgt180LeasePage({ session, id, query }: { session: Session
   const read = await readMgt180Lease(session, id, { moveOutForm: query.edit === "moveout" });
   if (read.state === "forbidden") redirect("/m/noperm?need=props.view");
   if (read.state === "not_found") notFound();
-  const v4 = await pageBrandV4(session.orgId);
-  if (read.state !== "ready") return <><Mgt180Styles />{v4 ? <LeaseErrorV4 id={id} /> : <Mgt180Error id={id} />}</>;
+  const v4 = await pageBrandV4(session.orgId), noList = await leaseListClosed(session);
+  if (read.state !== "ready") return <><Mgt180Styles />{v4 ? <LeaseErrorV4 id={id} noList={noList} /> : <Mgt180Error id={id} />}</>;
   // Old ?tab= values that leave the page resolve before streaming, so they are real redirects: msg → this lease's
   // conversation; sign → 概要 at whichever 簽約 slot renders (both slots carry the same anchor).
   const early = mgt180Route(query.tab, ["summary"]);
   if (early.thread && read.lease.threadId && can(read.viewer, "messages.send")) redirect(`/m/messages/${encodeURIComponent(read.lease.threadId)}`);
   if (early.hash) redirect(`/m/leases/${encodeURIComponent(id)}#${early.hash}`);
-  return <><Mgt180Styles /><Suspense key={`${id}:${query.tab ?? ""}`} fallback={v4 ? <LeaseLoadingV4 /> : <Mgt180Loading />}><Mgt180Body id={id} query={query} read={read} v4={v4} /></Suspense></>;
+  return <><Mgt180Styles /><Suspense key={`${id}:${query.tab ?? ""}`} fallback={v4 ? <LeaseLoadingV4 noList={noList} /> : <Mgt180Loading />}><Mgt180Body id={id} query={query} read={read} v4={v4} noList={noList} /></Suspense></>;
 }
 
-async function Mgt180Body({ id, query, read, v4 }: { id: string; query: Mgt180Query; read: Extract<Mgt180LeaseRead, { state: "ready" }>; v4: boolean }) {
+async function Mgt180Body({ id, query, read, v4, noList }: { id: string; query: Mgt180Query; read: Extract<Mgt180LeaseRead, { state: "ready" }>; v4: boolean; noList: boolean }) {
   const { viewer, role, lease, tenants } = read;
   const manager = role === "admin" || role === "manager";
   const leasesEdit = manager && can(viewer, "leases.edit");
@@ -173,7 +174,7 @@ async function Mgt180Body({ id, query, read, v4 }: { id: string; query: Mgt180Qu
     {lease.archiveState !== "active" && <p className="b4-note">{archiveCopy("zh-TW")[lease.archiveState === "inherited" ? "inherited" : "archived"]}</p>}
     <LeaseHeaderV4 id={id} title={title} line={line} urgent={urgent} names={tenants.map(t => displaySampleName(t.name))}
       lineLink={line?.kind === "activePast" && lease.moveOut?.act && !lease.movedOutOn ? { href: mgt180MoveOutHref(id), text: mgt202.record } : undefined}
-      tenant={primary && name ? { name, href: `/m/tenants/${encodeURIComponent(primary.contactId)}` } : undefined} room={room} menu={menu} tabs={tabs} current={route.tab}>
+      tenant={primary && name ? { name, href: `/m/tenants/${encodeURIComponent(primary.contactId)}` } : undefined} room={room} menu={menu} tabs={tabs} current={route.tab} noList={noList}>
       {cancelled && <LeaseCancelledV4 lease={lease} copy={mgt190} create={leasesEdit && lease.archiveState === "active" ? `/m/leases/new?roomId=${encodeURIComponent(lease.roomId ?? lease.unitId)}` : undefined} />}
     </LeaseHeaderV4>
     {/* eslint-disable-next-line @next/next/no-css-tags -- the dialogs of 3.0, also without a signing card */}
@@ -187,7 +188,7 @@ async function Mgt180Body({ id, query, read, v4 }: { id: string; query: Mgt180Qu
     {lease.archiveState !== "active" && <p className="v3-lease-note">{archiveCopy("zh-TW")[lease.archiveState === "inherited" ? "inherited" : "archived"]}</p>}
     <Mgt180Header id={id} crumb={mgt180Crumb({ propertyName: displaySampleName(lease.propertyName) }, name)} title={title} line={line} urgent={urgent}
       lineLink={line?.kind === "activePast" && lease.moveOut?.act && !lease.movedOutOn ? { href: mgt180MoveOutHref(id), text: mgt202.record } : undefined}
-      tenant={primary && name ? { name, href: `/m/tenants/${encodeURIComponent(primary.contactId)}` } : undefined} room={room} menu={menu} tabs={tabs} current={route.tab} />
+      tenant={primary && name ? { name, href: `/m/tenants/${encodeURIComponent(primary.contactId)}` } : undefined} room={room} menu={menu} tabs={tabs} current={route.tab} noList={noList} />
     {(lease.cancel || lease.coTenants) && <>
       {/* eslint-disable-next-line @next/next/no-css-tags -- same dialog as signing, including leases without a signing card */}
       <link rel="stylesheet" href="/brand/v3/esign.css" />

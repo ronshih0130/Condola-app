@@ -41,4 +41,7 @@ test("it asks for the page's own right, not for a role, and reads only the switc
 
 test("the side bar, the bottom menu and 更多 get the same answer", () => {
   for (const file of ["src/app/m/layout.tsx", "src/app/m/more/page.tsx"]) assert.match(readFileSync(file, "utf8"), /const nav = \{[^;]*, leasesOff: await leaseListClosed\(session\), /, file);
+  // The word above one lease follows the same rule, in both versions.
+  const page = readFileSync("src/components/v3/m/leases/mgt180-page.tsx", "utf8");
+  assert.match(page, /noList = await leaseListClosed\(session\);/); assert.equal(page.match(/current=\{route\.tab\} noList=\{noList\}/g)?.length, 2);
 });
