@@ -1,6 +1,7 @@
 import {tenantNotice} from "../../../server/mgt176-copy";
-import React, { type ReactNode } from "react";
+import React, { type ComponentProps, type ReactNode } from "react";
 import Link from "@/components/link";
+import { leaseOpenHref } from "@/lib/lease-open";
 import { makeT, type Locale } from "../../../i18n";
 import { errorText } from "../../../i18n/errors";
 import { brandV3TenantHomeCopy } from "../../../i18n/lanes/brand-v3-tenant-home";
@@ -44,12 +45,18 @@ function badgeOf(badge: PayBadge, currency: string, locale: Locale): { tone: "wa
   }
 }
 
+/** A link from a bill to its form. `openFirst`: the page shows another lease than the chosen one, and the form is always the chosen one's. A plain
+ * link there: nothing may ask for the address that chooses a lease before it is pressed. */
+export function PayFormLink({ query, home = "/t/pay", openFirst, ...props }: Omit<ComponentProps<"a">, "href"> & { query: string; home?: string; openFirst?: string }) {
+  return openFirst ? <a {...props} href={leaseOpenHref(openFirst, `${home}${query}`)} /> : <Link {...props} href={`${home}${query}`} />;
+}
+
 /** B-117 RT-PAY-EDIT (TEN-53-AC8, Q36): 「修改」 and 「撤回」 text actions for one of the caller's own waiting reports. */
-export function ReportActions({ id, locale, home = "/t/pay" }: { id: string; locale: Locale; home?: string }) {
+export function ReportActions({ id, locale, home, openFirst }: { id: string; locale: Locale; home?: string; openFirst?: string }) {
   const copy = brandV3TenantPayCopy(locale);
   return <span className="t-pay-actions" data-testid="tenant-report-actions" data-report-id={id}>
-    <Link className="t-pay-text" href={`${home}?edit=${encodeURIComponent(id)}`} data-testid="tenant-report-edit">{copy.edit}</Link>
-    <Link className="t-pay-text" href={`${home}?withdraw=${encodeURIComponent(id)}`} data-testid="tenant-report-withdraw">{copy.withdraw}</Link>
+    <PayFormLink className="t-pay-text" home={home} openFirst={openFirst} query={`?edit=${encodeURIComponent(id)}`} data-testid="tenant-report-edit">{copy.edit}</PayFormLink>
+    <PayFormLink className="t-pay-text" home={home} openFirst={openFirst} query={`?withdraw=${encodeURIComponent(id)}`} data-testid="tenant-report-withdraw">{copy.withdraw}</PayFormLink>
   </span>;
 }
 
@@ -64,14 +71,14 @@ function waitingParty(view: Ready, locale: Locale, company: string) {
 }
 
 /** TEN-51-AC5 / TEN-53-AC4: the clock line follows the current payee. */
-export function TenantPayWaiting({ view, locale, company }: { view: Ready; locale: Locale; company: string }) {
+export function TenantPayWaiting({ view, locale, company, openFirst }: { view: Ready; locale: Locale; company: string; openFirst?: string }) {
   const w = view.pay.waiting;
   if (!w) return null;
   const copy = brandV3TenantPayCopy(locale);
   const text = (w.restMinor > 0 ? copy.waitingRest : copy.waiting).replace("{pending}", money(w.pendingMinor, view.currency, locale))
     .replace("{company}", waitingParty(view, locale, company)).replace("{rest}", money(w.restMinor, view.currency, locale));
   const single = singleOwnPending(view);
-  return <p className="t-pay-wait" data-testid="tenant-pay-wait"><WaitMark /><span>{text}</span>{single ? <ReportActions id={single.id} locale={locale} home={view.home} /> : null}</p>;
+  return <p className="t-pay-wait" data-testid="tenant-pay-wait"><WaitMark /><span>{text}</span>{single ? <ReportActions id={single.id} locale={locale} home={view.home} openFirst={openFirst} /> : null}</p>;
 }
 
 /** TEN-53-AC5 (TEN-51): the latest report was not accepted, so it is the tenant's turn again, with the reason. */
@@ -127,7 +134,7 @@ function HistoryBadge({ status, locale }: { status: PayHistoryStatus; locale: Lo
   return label === null ? null : <span className={`t-pay-badge t-pay-${historyTone[status]}`}>{status === "confirmed" ? <CompletionCheck /> : status === "submitted" ? <WaitMark /> : null}{label}</span>;
 }
 /** B-117 (TEN-53-AC8/AC9a, Q36/Q37): what the caller may do on a report line. Without the gate: nothing. */
-export type HistoryActions = { enabled: boolean; pending: ReadonlySet<string>; company: string; home?: string };
+export type HistoryActions = { enabled: boolean; pending: ReadonlySet<string>; company: string; home?: string; openFirst?: string };
 
 /** MGT-226 string 8, or 8b with the amount that the company recorded. */
 export const alreadyRecorded = (r: Pick<PayReport, "recordedMinor" | "currency">, company: string, locale: Locale) => r.recordedMinor === undefined
@@ -148,7 +155,7 @@ function HistoryReport({ r, locale, actions, showReason }: { r: PayReport; local
     {showReason && r.status === "rejected" ? <p className="t-pay-reason">{r.rejectionReason ? `${bill.rejectionReason}${locale === "zh-TW" ? "：" : ": "}${r.rejectionReason}` : bill.rejectionReasonUnavailable}</p> : null}
     {r.status === "recorded" && actions?.company ? <p className="t-pay-reason" data-testid="tenant-report-recorded">{alreadyRecorded(r, actions.company, locale)}</p> : null}
     {r.status === "withdrawn" ? <p className="t-pay-reason" data-testid="tenant-report-withdrawn">{copy.withdrawnLine}</p> : null}
-    {actions?.enabled && r.status === "submitted" && r.id && actions.pending.has(r.id) ? <ReportActions id={r.id} locale={locale} home={actions.home} /> : null}
+    {actions?.enabled && r.status === "submitted" && r.id && actions.pending.has(r.id) ? <ReportActions id={r.id} locale={locale} home={actions.home} openFirst={actions.openFirst} /> : null}
     {actions?.enabled && r.status === "confirmed" && (!r.by || r.by === "own") ? <p className="t-pay-reason" data-testid="tenant-report-confirmed-line">{copy.confirmedLine.replace("{company}", actions.company)}</p> : null}
   </li>;
 }
@@ -191,7 +198,7 @@ export function TenantPayHistory({ waiting, lines, today, locale, older = false,
  * RT-PAY 「繳款・這個月要繳」. The lead is RT-HOME's sentence without the greeting (待繳: 「{月} 月租金 NT${amount}，{date} 前繳。」).
  * 「回報已繳」 is the page's only solid button, hidden when nothing is owed or everything is already reported.
  */
-export function TenantPayV3({ view, locale, place, company, brand, notice, anchorMonth, endedLine }: { endedLine?: ReactNode; view: Ready; locale: Locale; place: string; company: string; brand: string; notice?: string; anchorMonth?: string }) {
+export function TenantPayV3({ view, locale, place, company, brand, notice, anchorMonth, endedLine, openFirst }: { openFirst?: string; endedLine?: ReactNode; view: Ready; locale: Locale; place: string; company: string; brand: string; notice?: string; anchorMonth?: string }) {
   const copy = brandV3TenantPayCopy(locale);
   const { pay } = view;
   const badge = badgeOf(pay.badge, view.currency, locale);
@@ -200,21 +207,21 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
   // The waiting line carries 修改／撤回 of a single report; once nothing is owed there is no such line and the list carries them.
   const single = pay.waiting ? singleOwnPending(view) : null, stopped = onlyStopped(pay, view.stopped);
   // CoS 12/21: a confirmed report is corrected through the company, which relays to an owner-direct payee.
-  const actions: HistoryActions = { enabled: view.editEnabled === true, company, home: view.home,
+  const actions: HistoryActions = { enabled: view.editEnabled === true, company, home: view.home, openFirst,
     pending: new Set((view.ownPending ?? []).filter(r => r.id !== single?.id).map(r => r.id)) };
   return <section className="v3-tenant-pay" data-testid="tenant-pay-v3" data-headline={pay.headline.kind}>
     {locale === "zh-TW" && pay.headline.kind === "none" && pay.headline.state === "unsigned" ? <UnsignedLease company={company} />
       : <header className="v3-lead"><h1 className="t-pay-lead">{stopped ? copy.stopped.nothingDue : tenantHomeSentence(pay.headline, view.currency, locale, "", waitingParty(view, locale, company), view.detail)}</h1></header>}
     {notice ? <p className="t-pay-alert" role="alert" data-testid="tenant-pay-notice">{notice}</p> : null}
     <TenantPayRedo view={view} locale={locale} />
-    {said ? null : <TenantPayWaiting view={view} locale={locale} company={company} />}
+    {said ? null : <TenantPayWaiting view={view} locale={locale} company={company} openFirst={openFirst} />}
     {stopped ? null : <div className="t-pay-card" data-testid="tenant-pay-bill">
       <p className="t-pay-kv"><span>{copy.place}</span><b>{place}</b></p>
       {pay.owedMinor !== null ? <p className="t-pay-kv"><span>{copy.amount}</span><b className="num" data-testid="tenant-pay-amount">{money(pay.owedMinor, view.currency, locale)}</b></p> : null}
       <div className="t-pay-kv"><span>{copy.status}</span><span className={`t-pay-badge t-pay-${badge.tone}`} data-testid="tenant-pay-status">{pay.badge.kind === "paid" ? <CompletionCheck /> : null}{badge.text}</span></div>
       {view.detail ? <TenantBillDetails detail={view.detail} currency={view.currency} locale={locale} /> : null}
       {view.lateDay ? <p className="t-bill-detail" data-testid="tenant-bill-late">{brandV3TenantHomeCopy(locale).lateBill(view.lateDay)}</p> : null}
-      {pay.canReport ? <Link className="t-pay-solid" href={`${view.home ?? "/t/pay"}?report=1`} data-testid="tenant-pay-report">{copy.report}</Link> : null}
+      {pay.canReport ? <PayFormLink className="t-pay-solid" home={view.home} openFirst={openFirst} query="?report=1" data-testid="tenant-pay-report">{copy.report}</PayFormLink> : null}
     </div>}
     {view.noticeMonth && view.account?.kind==="account" ? <p className="t-pay-card" data-testid="m176-tenant-notice">{tenantNotice(view.noticeMonth)}</p>:null}
     {view.account ? <TenantPayAccountCard account={view.account} locale={locale} brand={brand} home={view.home} /> : null}
@@ -333,9 +340,9 @@ export function TenantWithdrawForm({ report, locale, errorKey, renderId, action,
 }
 
 /** RT-REPORT opens on 「回報已繳」 (?report=1) or after a failed send (the action bounces back with ?error). */
-export function TenantPayState({ view, locale, place, company, brand, owner, mode, action, legacy, change, anchorMonth, endedLine, screenshots = false, existingScreenshot = false }: {
+export function TenantPayState({ view, locale, place, company, brand, owner, mode, action, legacy, change, anchorMonth, endedLine, openFirst, screenshots = false, existingScreenshot = false }: {
   view: TenantPayView; locale: Locale; place: string; company: string; brand: string; owner: DraftOwner; mode: TenantPayMode; action: ReportAction; legacy: ReactNode;
-  change?: ChangeActions; anchorMonth?: string; /** TEN-64-AC4 */ endedLine?: ReactNode; screenshots?: boolean; existingScreenshot?: boolean;
+  change?: ChangeActions; anchorMonth?: string; /** TEN-64-AC4 */ endedLine?: ReactNode; /** As in `PayFormLink`. */ openFirst?: string; screenshots?: boolean; existingScreenshot?: boolean;
 }) {
   if (view.state === "off") return <>{legacy}</>;
   if (view.state === "error") return <TenantPayError locale={locale} home={view.home} />;
@@ -355,5 +362,5 @@ export function TenantPayState({ view, locale, place, company, brand, owner, mod
   if ((mode.report || mode.errorKey) && (view.pay.canReport || mode.errorKey)) {
     return <TenantReportV3 screenshots={screenshots} view={view} locale={locale} company={company} owner={owner} errorKey={mode.errorKey} renderId={mode.renderId} action={action} />;
   }
-  return <TenantPayV3 view={view} locale={locale} place={place} company={company} brand={brand} anchorMonth={anchorMonth} endedLine={endedLine} />;
+  return <TenantPayV3 view={view} locale={locale} place={place} company={company} brand={brand} anchorMonth={anchorMonth} endedLine={endedLine} openFirst={openFirst} />;
 }

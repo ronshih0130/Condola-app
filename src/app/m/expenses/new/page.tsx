@@ -21,7 +21,7 @@ export const dynamic = "force-dynamic";
 export default async function NewExpensePage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string; property?: string }>;
+  searchParams: Promise<{ error?: string; property?: string; vendor?: string }>;
 }) {
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
@@ -47,7 +47,8 @@ export default async function NewExpensePage({
       category: "repair",
       amount: "",
       incurredOn: taipeiToday(),
-      vendorName: "",
+      // Several have this name: the choice stands below it.
+      vendorName: choices.vendors.find((vendor) => vendor.id === params.vendor)?.name ?? "",
       note: "",
     },
   };

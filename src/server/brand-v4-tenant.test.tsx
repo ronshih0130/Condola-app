@@ -278,3 +278,12 @@ test("TEN-64-AC4: the line about ended leases stands after the running lease's b
   assert.ok(html.indexOf("NT$9,960") < html.indexOf("LINE") && html.indexOf("LINE") < html.indexOf("000000000000"));
   assert.equal(count(payHtml(pay()), "LINE"), 0);
 });
+
+test("繳款 opened by a rent mail for another home: it names the home, and its links open that lease first", () => {
+  const waiting = [{ id: "p1", amountMinor: 1000, currency: "TWD", paidOn: "2026-12-20", last5: "12345", reference: null }] as unknown as Pay["ownPending"];
+  const view = pay({ ownPending: waiting, editEnabled: true }), other = payHtml(view, mode, { place: "示範公寓 5A", openFirst: "l" }), same = payHtml(view, mode, { place: "示範公寓 5A" });
+  const links = (html: string) => [...html.matchAll(/<a[^>]*data-testid="tenant-(?:pay-report|report-edit|report-withdraw)"[^>]*>/g)].map(match => /href="([^"]*)"/.exec(match[0])![1].replaceAll("&amp;", "&")).sort();
+  assert.match(other, /data-testid="tenant-pay-place">物件：示範公寓 5A</); assert.doesNotMatch(same, /tenant-pay-place/);
+  assert.deepEqual(links(same), ["/t/pay?edit=p1", "/t/pay?report=1", "/t/pay?withdraw=p1"]);
+  assert.deepEqual(links(other), links(same).map(to => `/t/lease/open?${new URLSearchParams({ lease: "l", to })}`));
+});

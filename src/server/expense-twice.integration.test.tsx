@@ -10,7 +10,7 @@ import { ExpenseForm } from "../components/expense-form";
 import { LocaleProvider } from "../components/locale";
 import { tx } from "./db";
 import { FlowError } from "./errors";
-import { createExpense, getExpense, updateExpense, voidExpense } from "./expenses";
+import { createExpense, expenseFormOptions, getExpense, updateExpense, voidExpense } from "./expenses";
 import { ORG_ID, USERS } from "./ids";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -49,10 +49,11 @@ function action(file: string, name: string, who: Session) {
 
 /** What the browser sends from 「修改」 as `who` sees it now. */
 async function open(who: Session, id: string) {
-  const row = (await getExpense(who, id))!, form = new FormData();
-  const html = renderToStaticMarkup(<LocaleProvider locale="zh-TW"><ExpenseForm action={() => {}} properties={[{ id: row.property_id, name: "A" }]} units={[]} vendors={[]} categories={[]} lockFinancial={row.on_issued} submitLabel="儲存" locale="zh-TW"
-    defaults={{ id: row.id, propertyId: row.property_id, unitId: row.unit_id ?? "", category: row.category, amount: String(Number(row.amount_minor) / 100), incurredOn: row.incurred_on, vendorName: row.vendor_name ?? "", note: row.description }} /></LocaleProvider>);
+  const row = (await getExpense(who, id))!, form = new FormData(), { vendors } = await expenseFormOptions(who, id);
+  const html = renderToStaticMarkup(<LocaleProvider locale="zh-TW"><ExpenseForm action={() => {}} properties={[{ id: row.property_id, name: "A" }]} units={[]} vendors={vendors} categories={[]} lockFinancial={row.on_issued} submitLabel="儲存" locale="zh-TW"
+    defaults={{ id: row.id, propertyId: row.property_id, unitId: row.unit_id ?? "", category: row.category, amount: String(Number(row.amount_minor) / 100), incurredOn: row.incurred_on, vendorId: row.vendor_id ?? "", vendorName: row.vendor_name ?? "", note: row.description }} /></LocaleProvider>);
   for (const [, name, value] of html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"/g)) form.set(name, value);
+  const which = /<select[^>]*name="vendorId"[^>]*>.*?<option value="([^"]*)" selected=""/.exec(html); if (which) form.set("vendorId", which[1]);
   for (const [name, value] of Object.entries({ propertyId: row.property_id, unitId: row.unit_id ?? "", category: row.category, amount: String(Number(row.amount_minor) / 100), incurredOn: row.incurred_on, vendorName: row.vendor_name ?? "", note: row.description })) form.set(name, value);
   return form;
 }
@@ -100,6 +101,52 @@ test("a change of the note alone is no clash, a second press of the same change 
   assert.equal(await save(ann, without), `/m/expenses/${expenseId}?saved=1`);
   await voidExpense(ann, expenseId, "示範");
   assert.equal(await save(ann, old), `/m/expenses/${expenseId}?error=errors.expenseVoid`);
+});
+
+test("the form says which vendor it showed: another note alone keeps a vendor who was archived meanwhile", async () => {
+  const { expenseId } = await createExpense(ann, draft({ vendorName: `示範廠商 ${randomUUID().slice(0, 8)}` })), of = async () => (await query<{ id: string }>("SELECT vendor_contact_id::text AS id FROM expenses WHERE id = $1", [expenseId]))[0].id;
+  const old = await open(ann, expenseId), vendor = await of();
+  await query("UPDATE contacts SET archived_at = now() WHERE id = $1", [vendor]);
+  old.set("note", "只改備註");
+  assert.equal(await save(ann, old), `/m/expenses/${expenseId}?saved=1`);
+  assert.equal(await of(), vendor);
+});
+
+test("what a manager and an accountant receive about two vendors with the same name: a few digits, never a phone number; the chosen one is saved", async () => {
+  const name = `示範廠商 ${randomUUID().slice(0, 8)}`, ids: string[] = [];
+  for (const phone of ["+886912345678", "+886912995678", "+886933000999"]) ids.push((await query<{ id: string }>("INSERT INTO contacts(org_id,is_vendor,display_name,phone_e164) VALUES($1,true,$2,$3) RETURNING id::text", [ORG_ID, phone.endsWith("999") ? `${name} B` : name, phone]))[0].id);
+  for (const who of [ann, ben]) {
+    const { expenseId } = await createExpense(who, draft({ vendorName: name, vendorId: ids[1] }));
+    for (const id of [undefined, expenseId]) {
+      const { vendors } = await expenseFormOptions(who, id), text = JSON.stringify(vendors);
+      assert.deepEqual(vendors.filter(v => v.name.startsWith(name)), [{ id: ids[0], name, label: `${name} …45678` }, { id: ids[1], name, label: `${name} …95678` }, { id: ids[2], name: `${name} B` }]);
+      assert.doesNotMatch(text, /\+?886\d|09\d{8}|phone/i); assert.ok(!text.includes("000999"));
+    }
+    const { vendors } = await expenseFormOptions(who, expenseId), row = (await getExpense(who, expenseId))!;
+    const html = renderToStaticMarkup(<LocaleProvider locale="zh-TW"><ExpenseForm action={() => {}} properties={[]} units={[]} vendors={vendors} categories={[]} lockFinancial={false} submitLabel="儲存" locale="zh-TW"
+      defaults={{ id: row.id, propertyId: row.property_id, unitId: "", category: row.category, amount: "1000", incurredOn: row.incurred_on, vendorId: row.vendor_id ?? "", vendorName: row.vendor_name ?? "", note: "" }} /></LocaleProvider>);
+    assert.match(html, new RegExp(`<option value="${ids[1]}" selected="">${name} …95678</option>`)); assert.doesNotMatch(html, /\+886|09\d{8}/);
+    const form = await open(who, expenseId); form.set("vendorId", ids[0]);
+    assert.equal(await save(who, form), `/m/expenses/${expenseId}?saved=1`);
+    assert.equal((await getExpense(who, expenseId))!.vendor_id, ids[0]);
+    // Nobody said which: nothing is saved, and the form opens again with that name, so the choice stands there. The address has an id, no name.
+    const { expenseId: plain } = await createExpense(who, draft()), unsaid = await open(who, plain); unsaid.set("vendorName", name);
+    unsaid.delete("vendorId"); unsaid.delete("vendorFor");
+    assert.equal(await save(who, unsaid), `/m/expenses/${plain}?edit=1&vendor=${ids[0]}&error=errors.vendorChoose`);
+    assert.equal((await getExpense(who, plain))!.vendor_id, null);
+    // The choice of an earlier text doesn't count: the page still holds the id, the field says another name.
+    const stale = await open(who, expenseId), other = `示範廠商 ${randomUUID().slice(0, 8)}`; assert.equal(stale.get("vendorFor"), name); assert.equal(stale.get("vendorId"), ids[0]);
+    stale.set("vendorName", other); assert.equal(await save(who, stale), `/m/expenses/${expenseId}?saved=1`);
+    assert.equal((await getExpense(who, expenseId))!.vendor_name, other);
+    // 「新增支出」 itself: asked, then answered.
+    const count = async () => (await query<{ n: number }>("SELECT count(*)::int AS n FROM expenses WHERE org_id = $1", [ORG_ID]))[0].n, before = await count();
+    const fresh = new FormData(); for (const [key, value] of Object.entries({ propertyId: home.property, unitId: home.unit, category: "repair", amount: "1000", incurredOn: DAY, vendorName: name, note: "示範", requestId: randomUUID() })) fresh.set(key, value);
+    const press = async () => { const { run, went } = action("./auth-actions.ts", "actionCreateExpense", who); await assert.rejects(run(fresh), /redirect/); return went.to; };
+    assert.equal(await press(), `/m/expenses/new?vendor=${ids[0]}&error=errors.vendorChoose`); assert.equal(await count(), before);
+    fresh.set("vendorId", ids[1]); fresh.set("vendorFor", name); const saved = await press();
+    assert.match(saved, /^\/m\/expenses\/[0-9a-f-]{36}\?saved=1$/); assert.equal(await press(), saved, "the same press again"); assert.equal(await count(), before + 1);
+    assert.equal((await getExpense(who, saved.slice(12, 48)))!.vendor_id, ids[1]);
+  }
 });
 
 const ask = async (who: Session, more: Record<string, string> = {}) => {
