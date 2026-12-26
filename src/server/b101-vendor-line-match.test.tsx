@@ -186,7 +186,7 @@ test("finding 3: the legacy-login block applies only while B-101 is enabled for 
 });
 
 // sessionFromFlowOn with a scripted client: no PostgreSQL. Unknown statements fail the test.
-function scripted(opts: { jobs?: number; managed?: boolean; vendorLink?: boolean }) {
+function scripted(opts: { jobs?: number; managed?: boolean; vendorLink?: boolean; own?: boolean }) {
  const calls: { sql: string; params?: unknown[] }[] = [];
  const client = { query: async (sql: string, params?: unknown[]) => {
   calls.push({ sql, params });
@@ -194,6 +194,9 @@ function scripted(opts: { jobs?: number; managed?: boolean; vendorLink?: boolean
   if (sql.includes("app.b101_review")) return { rows: [{ result: { jobs: params![2] === "list" ? Array.from({ length: opts.jobs ?? 0 }, (_, n) => ({ id: `job-${n}`, description: "d" })) : [],
    userId: "user-a", identityId: "identity-a", orgId: "org-a" } }] };
   if (sql.includes("AS vendor_link")) return { rows: [{ feature_flags: { vendor_link: opts.vendorLink ?? true }, vendor_link: { enabled: true, allowed_org_ids: ["org-a"] } }] };
+  // Spec-Change: the vendor's own account is read before the match, under the company's lock. It is connected by its signed-in holder only.
+  if (sql.startsWith("WITH own AS")) return { rows: opts.own ? [{ id: "user-a", taken: false }] : [] };
+  if (sql === "SELECT app.b101_lock($1,$2)" || /^(?:ROLLBACK TO )?SAVEPOINT vendor_match$/.test(sql)) return { rows: [] };
   if (sql.includes("FROM app.b035_vendor_flows")) return { rows: [] };
   // Spec-Change: B-041 S-a2.3 (DESIGN-r3 §3): ordinary sign-in takes the canonical provider/hash lock first.
   if (sql === "SELECT app.lock_line_owner('line',$1)") return { rows: [] };
@@ -230,6 +233,14 @@ test("round-2 finding 1: zero candidates skip V-LINK; the session is issued afte
  const reviews = calls.filter(c => c.sql.includes("app.b101_review")).map(c => c.params![2]);
  assert.deepEqual(reviews, ["list", "skip"]); assert.equal(issued(calls), 1);
  assert.ok(calls.findIndex(c => c.params?.[2] === "skip") < calls.findIndex(c => c.sql.includes("INSERT INTO auth_sessions")));
+});
+test("a vendor with an account signs in to it first: the match is undone, the visit ends, and no session is issued", async () => {
+ const { client, calls } = scripted({ jobs: 2, own: true });
+ assert.deepEqual(await sessionFromFlowOn(client, flowRow("/v/link"), metaRow, {}), { next: "/login?next=%2Fvendor-account" });
+ const at = (part: string) => calls.findIndex(c => c.sql.includes(part));
+ assert.ok(at("app.b101_lock") < at("WITH own AS") && at("WITH own AS") < at("app.b101_match") && at("app.b101_match") < at("ROLLBACK TO SAVEPOINT vendor_match")
+  && at("ROLLBACK TO SAVEPOINT vendor_match") < at("SET consumed_at"));
+ assert.equal(issued(calls), 0); assert.equal(at("app.b101_review"), -1);
 });
 test("VEN-01: without vendor_link a sign-in with open jobs goes to the account; the list is not asked for", async () => {
  const { client, calls } = scripted({ jobs: 2, vendorLink: false });
