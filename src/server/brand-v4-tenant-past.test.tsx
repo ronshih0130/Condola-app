@@ -28,10 +28,13 @@ test("TEN-64 in 4.0: the same rows, the same words and the same ways as 3.0, for
   for (const locale of ["zh-TW", "en"] as const) for (const result of results) {
     for (const [now, then] of [[html(<EndedBillsV4 result={result} locale={locale} href="/t" />), html(<EndedBills result={result} locale={locale} href="/t" />)],
       [html(<EndedBillsLineV4 result={result} locale={locale} />), html(<EndedBillsLine result={result} locale={locale} />)]]) {
-      assert.equal(text(now), text(then)); assert.deepEqual(links(now), links(then));
+      // 4.0 has a comma for the dot, and a space beside a number (Design, 2026-12-26).
+      assert.equal(text(now).replace(/，等待|, waiting/, m => m[0] === "，" ? "・等待" : " · waiting").replace(" 待繳。", "待繳。").replace(/([A-Z0-9]) 的租約/, "$1的租約"), text(then)); assert.deepEqual(links(now), links(then));
     }
   }
   assert.match(html(<EndedBillsV4 result={results[1]} locale="zh-TW" href="/t" />), /class="b4-st danger">待繳 NT\$6,000</);
+  assert.match(html(<EndedBillsV4 result={{ state: "ready", hasEnded: true, bills: [bill({ pendingMinor: 200_000 })] }} locale="zh-TW" href="/t" />), />已回報 NT\$2,000，等待示範物業確認；還差 NT\$4,000</);
+  assert.match(html(<EndedBillsLineV4 result={{ state: "ready", hasEnded: true, bills: [bill()] }} locale="zh-TW" />), />示範大樓 2F A 的租約已結束，還有 NT\$6,000 待繳。</);
   assert.equal(text(<NoBillsV4 locale="zh-TW" />), "|目前沒有資料。|查看已結束合約|");
 });
 
@@ -50,7 +53,7 @@ const pay = (over: Partial<Ready> = {}): Ready => ({ state: "ready", currency: "
   today: "2026-12-26", lastLast5: null, redo: null, account: null, olderMonths: false, home: endedLeaseHome(A), history: [{ month: "2026-11", reports: [{ id: "r1", status: "confirmed", by: "own", amountMinor: 600_000, currency: "TWD", paidOn: "2026-11-04" }] }] as unknown as Ready["history"], ...over });
 const body = (view: Ready) => <TenantPayV4 view={view} locale="zh-TW" company="示範物業" brand="Condola" owner={{ userId: "u", orgId: "o", leaseId: A }} mode={{ report: false, errorKey: undefined, renderId: B }} action={async () => {}} screenshots={false} place="示範大樓 2F A" />;
 const detail = (over: object = {}): TenantEndedLeaseDetail => ({ state: "ready", lease: lease(), pdfAvailability: "available", pdfs: [], ...over }) as TenantEndedLeaseDetail;
-const one = (props: Partial<Parameters<typeof PastLeaseV4>[0]>) => html(<PastLeaseV4 result={detail()} owing={false} lead={false} settled={false} locale="zh-TW" calendar="gregorian" {...props} />);
+const one = (props: Partial<Parameters<typeof PastLeaseV4>[0]>) => html(<PastLeaseV4 result={detail()} owing={false} lead={false} settled={false} page={endedLeaseHome(A)} locale="zh-TW" calendar="gregorian" {...props} />);
 
 test("one ended lease, all paid: the place is the only main heading, then the payments, the settlement, the dates and the files", () => {
   const page = one({ settled: true, children: body(pay()), result: detail({ pdfs: [{ id: B, current: true, uploadedAt: "2025-10-01T03:00:00.000000Z", sizeBytes: 1 }] }) });
@@ -77,13 +80,20 @@ test("nothing to pay: a stopped bill and a credit are still said, and the place 
   assert.match(text(one({ children: body(stopped) })), /已停止向你收取此筆款項/);
 });
 
+test("a file has its day, with the time only beside another file of that day, and a credit its amount", () => {
+  const file = (id: string, uploadedAt: string, current = false) => ({ id, current, uploadedAt, sizeBytes: 1 });
+  const page = text(one({ creditMinor: { amount: 50_000, currency: "TWD" }, result: detail({ pdfs: [file("a", "2025-10-01T17:05:00.000000Z", true), file("b", "2025-10-01T16:30:00.000000Z"), file("c", "2025-09-30T03:00:00.000000Z")] }) }));
+  for (const word of ["2025/10/2 01:05|", "2025/10/2 00:30|", "2025/9/30|", "目前抵扣餘額：NT$500|"]) assert.ok(page.includes(word), `${word}: ${page}`);
+  assert.doesNotMatch(page, /Asia|年/);
+});
+
 test("the running lease's 繳款 keeps its heading when all is paid", () => {
   assert.match(html(body(pay({ home: undefined }))), /<h1 class="b4-done b4-h1">[^]*已繳清/);
 });
 
 test("nothing readable: each failure says so in its place, and the rest of the page stays", () => {
-  assert.equal(text(one({ result: { state: "unavailable" } })), `|${t.back}|${t.title}|${t.unavailable}|`);
-  assert.match(text(one({ children: <PastPaymentsFailed locale="zh-TW" /> })), /目前無法取得付款回報與帳單資料，請稍後再試。[^]*合約期間/);
+  assert.equal(text(one({ result: { state: "unavailable" } })), `|${t.back}|${t.title}|${t.unavailable}|再試一次|`);
+  assert.match(text(one({ children: <PastPaymentsFailed locale="zh-TW" page={endedLeaseHome(A)} /> })), /目前無法取得付款回報與帳單資料，請稍後再試。\|再試一次[^]*合約期間/);
   assert.ok(text(one({ result: detail({ pdfAvailability: "unavailable" }) })).includes(t.papersUnavailable)); assert.ok(text(one({})).includes(t.noPapers));
 });
 

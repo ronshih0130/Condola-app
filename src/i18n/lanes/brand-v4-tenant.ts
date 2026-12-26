@@ -19,6 +19,8 @@ const copy = {
     last5: "{date} 匯款，末五碼 {last5}",
     mine: "{date} 匯款，你回報的",
     withdrawn: "{date} 匯款，已撤回，不計入已繳。",
+    /** TEN-64-AC4 with the spaces of 4.0 (Design, 2026-12-26). */
+    endedOne: "{place}的租約已結束，還有 {amount} 待繳。",
     editTitle: "修改回報",
     redo: "待你處理，重新回報",
     reason: "未通過原因：{reason}",
@@ -40,6 +42,7 @@ const copy = {
     last5: "Transfer on {date}, last five digits {last5}",
     mine: "Transfer on {date}, reported by you",
     withdrawn: "Transfer on {date}, withdrawn and not counted as paid.",
+    endedOne: "Your lease at {place} has ended. {amount} is still due.",
     editTitle: "Edit payment details",
     redo: "Your turn: submit payment details again",
     reason: "Reason: {reason}",

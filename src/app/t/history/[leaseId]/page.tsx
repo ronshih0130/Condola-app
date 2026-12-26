@@ -51,14 +51,15 @@ export default async function TenantHistoryDetail({ params, searchParams }: { pa
   const error = typeof query.error === 'string' ? query.error : undefined;
   const context = v3 ? readNotificationContext(query) : null;
   if (v4) {
-    const shared = { locale: session.locale, calendar: session.calendar }, message = error ? errorText(makeT(session.locale), error) : null;
+    const shared = { locale: session.locale, calendar: session.calendar, page: `/t/history/${encodeURIComponent(leaseId)}` }, message = error ? errorText(makeT(session.locale), error) : null;
     if (result.state === 'unavailable') return <PastLeaseV4 {...shared} result={result} owing={false} lead={false} settled={false} />;
     const settled = (await sentSettlement(session, leaseId)).state === 'ready';
     const failed = !hidden && (payments?.state === 'unavailable' || due?.state === 'unavailable'), body = !hidden && !failed && payments?.state === 'ready';
     return <PastLeaseV4 {...shared} result={result} owing={Boolean(open)} lead={body && Boolean(open || waiting)} settled={settled}
+      creditMinor={body && payments?.state === 'ready' && payments.bill.state === 'credit' ? { amount: Math.abs(payments.bill.balanceMinor), currency: payments.bill.currency } : undefined}
       notice={<>{context ? <><NotificationStyles /><NotificationContextLine context={context} locale={session.locale} now={new Date()} /></> : null}{message && !body && !ownReports ? <p className="b4-note danger" role="alert" data-testid="error-banner">{message}</p> : null}</>}>
       {ownReports ? <EndedLeaseOwnReports v4 session={session} leaseId={leaseId} data={ownReports} cursor={cursor} selectedReport={reportId} withdraw={query.withdraw} errorKey={error} />
-        : failed ? <PastPaymentsFailed locale={session.locale} />
+        : failed ? <PastPaymentsFailed locale={session.locale} page={shared.page} />
         : body ? <EndedLeasePayV3 session={session} leaseId={leaseId} company={(await ownerPrivacy(session.orgId)).name} params={query} place={pastPlace(result.lease)} />
         : open ? <div className="b4-tenant b4-keep"><EndedLeasePay session={session} leaseId={leaseId} due={open} bill={null} /></div> : null}
     </PastLeaseV4>;

@@ -117,11 +117,11 @@ for (const v4 of [true, false]) test(`moved out: nothing of the lease that follo
   as(former);
   const pages = async (owes: boolean) => {
     const start = await home(), money = await pay(), all = await pay({ ended: "1" }), leases = await list(), own = await past(old), form = await past(old, { report: "1" }), foreign = await past(now);
-    for (const [page, html] of Object.entries({ start, money, all, leases, own, form, foreign })) silent(html, page);
+    for (const [page, html] of Object.entries({ start, money, all, leases, own, form, foreign })) silent(page === "foreign" ? html.replaceAll(now, "") : html, page);
     if (owes) { assert.match(start, /1,234/); assert.equal(money, `redirect /t/history/${old}`); assert.match(form, /name="amount"/); }
     assert.ok(leases.includes(old)); assert.ok(own.includes("合成物件信義")); assert.equal(/1,234/.test(own), true, "their own bill or payment");
     // Another lease's address says the same as one that doesn't exist.
-    assert.equal(foreign, await past(randomUUID())); assert.ok(!foreign.includes("合成物件信義"));
+    const nobody = randomUUID(); assert.equal(foreign.replaceAll(now, ""), (await past(nobody)).replaceAll(nobody, "")); assert.ok(!foreign.includes("合成物件信義"));
     for (const html of [leases, own]) assert.equal(/class="b4-/.test(html), v4, "the look under test");
   };
   await pages(true);
