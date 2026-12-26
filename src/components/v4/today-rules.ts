@@ -1,4 +1,4 @@
-import { dictionary, translate } from "@/i18n";
+import { translate } from "@/i18n";
 import { brandV3NavigationCopy, brandV3TodayCopy } from "@/i18n/lanes/brand-v3";
 import { repairsOpsCopy } from "@/i18n/lanes/brand-v3-repairs-ops";
 import { vendorLinkCopy } from "@/i18n/lanes/vendor-link";
@@ -6,7 +6,8 @@ import { mgt172Copy } from "@/i18n/lanes/brand-v3-mgt172";
 import { remindersNotSentCopy, remindersNotSentLine } from "@/i18n/lanes/reminders-not-sent";
 import { brandV4TodayCopy } from "@/i18n/lanes/brand-v4-today";
 import { oldestFirst, rowKey, snoozeChoices, todayMineRows, todayOverview, todayRowHref, type SnoozeChoice, type TodayRow, type TodaySource, type TodayTurns } from "@/lib/b3-today";
-import { formatDate, moneyLabel } from "@/server/format";
+import { dayV4 } from "./day";
+import { moneyLabel } from "@/server/format";
 import { displaySampleName } from "@/server/sandbox-data";
 import { can } from "@/server/perms";
 import type { Session } from "@/server/types";
@@ -86,7 +87,7 @@ export function todayLine(item: TodayRow, { session, roomUnits, today, year, wai
     if (!can(session, "props.view")) return row;
     return { ...row, href: `/m/leases/${encodeURIComponent(item.row.leaseId)}`, action: copy.lease, facts: facts([copy.tenant, name], [copy.amount, amount]) };
   }
-  const row = item.row, date = row.date ? formatDate(row.date, locale, session.calendar, dictionary(locale)) : "";
+  const row = item.row, date = row.date ? dayV4(row.date, locale, session.calendar) : "";
   const days = row.kind === "vacant" && row.dayNumber !== null ? translate(old, "vacantDays", { days: row.dayNumber }) : "";
   const declined = row.kind === "early_vacancy" && row.reason === "declined" && name ? translate(old, "declined", { name }) : "";
   // The English 「空了 n 天」 says 「待出租」 already.

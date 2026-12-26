@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import Link from "@/components/link";
-import { dictionary, makeT, translate, type Locale, type T } from "@/i18n";
+import { makeT, translate, type Locale, type T } from "@/i18n";
 import { errorText } from "@/i18n/errors";
 import { brandV3NavigationCopy, brandV3TodayCopy } from "@/i18n/lanes/brand-v3";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
@@ -9,18 +9,18 @@ import { repairsOpsCopy } from "@/i18n/lanes/brand-v3-repairs-ops";
 import { staffVisitAnswerCopy } from "@/i18n/lanes/brand-v3-staff-visit-answer";
 import { ticketRelayCopy } from "@/i18n/lanes/brand-v3-ticket-relay";
 import { vendorVisitCopy } from "@/i18n/lanes/brand-v3-vendor-visit";
-import { brandV4RepairsCopy } from "@/i18n/lanes/brand-v4-repairs";
+import { brandV4RepairsCopy, repairTypeV4 } from "@/i18n/lanes/brand-v4-repairs";
 import { brandV4TodayCopy } from "@/i18n/lanes/brand-v4-today";
 import { contactNotificationCopy } from "@/i18n/lanes/notification-center";
 import { vendorLinkCopy, vendorUnreachable } from "@/i18n/lanes/vendor-link";
 import { MAINTENANCE_STATUS_WORD } from "@/lib/b3-ticket-relay";
 import { visitDisplay, visitSelection } from "@/lib/b095-visit-time";
-import { COST_BEARER_KEY, REPAIR_CAT_KEY, REPAIR_STATUSES } from "@/lib/repair-labels";
+import { COST_BEARER_KEY, REPAIR_STATUSES } from "@/lib/repair-labels";
 import { actionAddVendor, actionConfirmVendor, actionDispatchVendor, actionRevokeVendor, actionSaveRepair, actionTicketComment } from "@/server/actions";
 import type { TicketRelay } from "@/server/b3-ticket-relay";
 import { repairStage, repairSteps } from "@/server/b090-tenant-lease-repair";
 import type { StaffVisit } from "@/server/b095-vendor-visit";
-import { formatDate, moneyLabel } from "@/server/format";
+import { moneyLabel } from "@/server/format";
 import type { ticketDetail } from "@/server/queries";
 import { minorToInput } from "@/server/repair-rules";
 import { displaySampleName } from "@/server/sandbox-data";
@@ -41,6 +41,7 @@ import { repairLead } from "../v3/tenant/repair";
 import { VendorLineMessageLines } from "../v3/m/vendor-line-message";
 import { PhoneAgreementDialog } from "../v3/vendor/vendor-visit-phone";
 import { RepairPhotosV4, RepairUploadV4 } from "./repair-photos";
+import { dayV4 } from "./day";
 import { SheetV4 } from "./sheet";
 import { repairStepWords } from "./staff-repairs-rules";
 import { RepairStepsV4 } from "./tenant-repair";
@@ -82,10 +83,12 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
   // MGT-218-AC4: a reported cost waits until it is booked, whoever pays; again once that expense is voided.
   const hasExpense = !!detail.ticket.expense_id && detail.ticket.expense_status !== "void", checks = !!job && !job.revoked && !hasExpense && job.cost === "check";
   const awaiting = checks || !!job && job.reported && !job.confirmed && !job.revoked, stage = repairStage(status);
-  const ended = stage === "cancelled" || (stage === "done" && !now && !checks);
   // As in 3.0: a new dispatch only without a job, or with one that is over.
   const canDispatch = !!dispatch && can.write && (!job || job.revoked || (!job.linkOpen && !awaiting && !job.confirmed));
-  const hidden = !!job && !job.revoked && !!job.sharing && !job.sharing.approved && !job.reported, unshared = hidden && can.write && job.linkOpen && !job.unreachable;
+  const hidden = !!job && !job.revoked && !!job.sharing && !job.sharing.approved && !job.reported, unshared = hidden && stage !== "done" && can.write && job.linkOpen && !job.unreachable;
+  // Finished without the vendor: the cost is booked, the link was never sent, or it no longer works. The turn still names somebody, but nobody is waited for.
+  const alone = stage === "done" && !awaiting && (hasExpense && now?.party !== "o" || hidden || !!now?.you && now.step === "dispatch" && (why === "blocked_link" || why === "blocked_unshared"));
+  const ended = stage === "cancelled" || (stage === "done" && (!now || alone) && !checks);
   // The vendor's link ran out or staff stopped it: that is what is said first, and the job goes out again. Where it can't, but a link still stands, what is shared with it can be looked at.
   const dead = !!now?.you && (now.step === "dispatch" && why === "blocked_link" || plan?.stopped === true && canDispatch), shareable = can.write && !!job?.linkOpen && !job.unreachable && !!job.sharing;
   const primary = ended ? null : checks && can.write && can.post ? Number(job.savedCost ?? job.reportedCost) ? "confirm" as const : "record" as const : unshared ? "sharing" as const : dead && (canDispatch || shareable) ? canDispatch ? "dispatch" as const : "sharing" as const : now?.you && now.step === "dispatch" ? canDispatch ? "dispatch" as const : declined || can.progress ? "panel" as const : null
@@ -111,7 +114,7 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
     : word;
   // The line steps back when the vendor declined, and is not over while the cost still has to be checked.
   const at = declined && now?.step === "dispatch" ? "reported" as const : stage === "done" && !ended ? "working" as const : stage;
-  return { say, why: why && c.why[why] !== say && !(declined && plan?.lead) ? c.why[why] : null, primary, awaiting, checks, hasExpense, ended, canDispatch, declined, vendor, visitLine: visitLine === say || awaiting || ended || declined || hidden ? null : visitLine,
+  return { say, why: why && !alone && c.why[why] !== say && !(declined && plan?.lead) ? c.why[why] : null, primary, awaiting, checks, hasExpense, ended, canDispatch, declined, vendor, visitLine: visitLine === say || awaiting || ended || declined || hidden ? null : visitLine,
     // The vendor can't act on this link: declined, or its content isn't approved yet. No time can be agreed then (app.b095_staff_record_phone refuses it).
     idle: declined || hidden || stop?.reason === "unshared", stop,
     steps: at ? repairSteps(at, detail.ticket.completed_on, visit?.state) : [] };
@@ -119,10 +122,10 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
 
 /** Brand 4.0, one repair for staff (wave3 `m-new` … `m-done`): title, the line, whose turn, at most one solid button, the vendor and the visit, the request, the messages. Long forms open in a panel with an address (`?sheet=`). */
 export function StaffRepairV4(props: StaffRepairPropsV4) {
-  const { detail, relay, dispatch, visit, visitNotice, can, query, booked, locale, calendar } = props, { ticket } = detail, t = makeT(locale), dict = dictionary(locale), copy = brandV4RepairsCopy(locale), ops = repairsOpsCopy(locale), share = vendorLinkCopy(locale);
+  const { detail, relay, dispatch, visit, visitNotice, can, query, booked, locale, calendar } = props, { ticket } = detail, t = makeT(locale), copy = brandV4RepairsCopy(locale), ops = repairsOpsCopy(locale), share = vendorLinkCopy(locale);
   const turn = staffRepairTurn(props), job = dispatch?.job ?? null, vendors = dispatch?.vendors ?? [], currency = ticket.currency || ticket.property_currency, money = (minor: string) => moneyLabel(minor, currency, locale);
   const room = displaySampleName(ticket.place.replace(ticket.property_name, "")), running = !turn.ended && !turn.awaiting;
-  const page = `/m/tickets/${ticket.id}`, open = (sheet: string) => `${page}?sheet=${sheet}`, day = (at: string) => formatDate(at, locale, calendar, dict);
+  const page = `/m/tickets/${ticket.id}`, open = (sheet: string) => `${page}?sheet=${sheet}`, day = (at: string) => dayV4(at, locale, calendar);
   const name = (text: string | null | undefined) => text ? displaySampleName(text) : "", vendor = name(turn.vendor);
   const linked = !!job?.linkOpen && !!job.link && (!job.sharing || job.sharing.approved);
   // As in the 3.0 card: a visit block only with an answer from the tenant, a visit that stands, or a cancelled join.
@@ -196,7 +199,7 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
     <div className="b4-keep b4-asks">{props.asks}{props.reopen}</div>
     <div className="b4-keep b4-asks">{props.more}</div></div>
     <div className="b4-told"><section><h2 className="b4-h2">{copy.content}</h2>{ticket.description ? <p className="b4-words">{ticket.description}</p> : null}
-      <dl className="b4-facts">{fact(t("i_repair_col_number"), `#${ticket.number}`)}{fact(t("i_repair_type"), t(REPAIR_CAT_KEY[ticket.category] ?? "i_cat_other"))}{fact(t("i_repair_reported_at"), filed && day(filed.at))}</dl></section>
+      <dl className="b4-facts">{fact(t("i_repair_col_number"), `#${ticket.number}`)}{fact(t("i_repair_type"), repairTypeV4(ticket.category, locale))}{fact(t("i_repair_reported_at"), filed && day(filed.at))}</dl></section>
     {can.photos ? detail.photos.length ? <section><h2 className="b4-h2">{t("i_repair_photos")}</h2><RepairPhotosV4 photos={detail.photos} t={t} /></section> : null
       : detail.hiddenPhotoCount ? <section><h2 className="b4-h2">{t("i_repair_photos")}</h2><p className="b4-m">{t("i_repair_photo_noperm")}</p></section> : null}
     <section data-testid="staff-repair-thread"><h2 className="b4-h2">{t("i_repair_comment")}</h2>

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import Link from "@/components/link";
-import { dictionary, makeT, type Locale } from "@/i18n";
+import { makeT, type Locale } from "@/i18n";
 import { errorText } from "@/i18n/errors";
 import { brandV3NavigationCopy } from "@/i18n/lanes/brand-v3";
 import { againCopy } from "@/i18n/lanes/brand-v3-electricity-again";
@@ -12,7 +12,7 @@ import { actionApproveExpense, actionVoidExpense } from "@/server/auth-actions";
 import { actionSettleCorrection } from "@/server/expense-correction-action";
 import type { CorrectionText } from "@/server/expense-correction-view";
 import type { ExpenseDetail, ExpenseListRow } from "@/server/expenses";
-import { formatDate, moneyLabel } from "@/server/format";
+import { moneyLabel } from "@/server/format";
 import { taipeiToday } from "@/server/money";
 import { tabsFor } from "@/server/nav-v3";
 import { can } from "@/server/perms";
@@ -25,6 +25,7 @@ import { SettleCorrection } from "../v3/m/expenses/correct-form";
 import { ExpenseIncluded } from "../v3/m/expenses/included";
 import { ResponsiveList } from "../v3/m/responsive-list";
 import { listDate } from "../v3/m/wide-list-format";
+import { dayV4 } from "./day";
 import { SheetV4 } from "./sheet";
 
 export type ExpenseFilterV4 = { property?: string; unit?: string; status?: string };
@@ -113,7 +114,7 @@ export function ExpenseV4({ session, row, view, left, said, reportedHeld, ownerB
       {said.tell.map(text => <p key={text}>{text}</p>)}</section> : null}
     <dl className="b4-facts" data-testid="expense-summary">{facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
     {bill && row.period_start ? <p className="b4-m">{fill(tc.period, { from: day(row.period_start), to: day(row.period_end!) })}</p> : null}
-    {changes.map((item, n) => <p className="b4-m" key={n} data-testid="expense-electricity-again">{fill(againCopy(locale).changed, { amount: money(item.amountMinor), name: item.name, day: formatDate(item.day, locale, session.calendar, dictionary(locale)) })}</p>)}
+    {changes.map((item, n) => <p className="b4-m" key={n} data-testid="expense-electricity-again">{fill(againCopy(locale).changed, { amount: money(item.amountMinor), name: item.name, day: dayV4(item.day, locale, session.calendar) })}</p>)}
     {reported ? <section data-testid="expense-reported">{said.older ? <p data-testid="expense-older">{said.older}</p> : <><p>{said.reported}</p><Link className="b4-btn" href={`${here}/correct`} data-testid="expense-correct">{cc.correct}</Link></>}</section> : null}
     {said.settled.length ? <section data-testid="expense-settled-list">{said.settled.map(text => <p key={text} data-testid="expense-settled">{text}</p>)}</section> : null}
     {row.status !== "void" && row.month_closed && !reported ? <p className="b4-note" data-testid="expense-closed">{t("i_expense_closed_hint")}</p> : null}
