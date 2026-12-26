@@ -1,13 +1,21 @@
 // A payment is being recorded and its database session ends: nothing is lost and nothing is recorded twice. The real recordPayment
 // on a cloned disposable database, over a relay that stops at a chosen statement. This shows what the app and PostgreSQL do, not Hyperdrive.
+// Then the same through the route and the form of 「記錄收到的錢」: an answer that gets lost never leads to a second payment.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import nextHeaders from "next/headers";
 import { Client } from "pg";
+import { POST } from "@/app/api/flows/[action]/route";
+import { paymentRequestCopy } from "@/i18n/lanes/reminders";
+import { cookieName } from "@/lib/cookie-names";
+import { SESSION_COOKIE } from "./auth";
 import { decisionSession } from "./b062-owner-payments.test.fixture";
 import { recordPayment } from "./domain";
 import { USERS } from "./ids";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
+import { sessionTokenHash } from "./session";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -112,20 +120,25 @@ async function relay(url: string, stop?: Stop) {
     close: async () => { for (const socket of sockets) socket.destroy(); await within(10_000, "the relay closes", new Promise((resolve) => server.close(resolve))); } };
 }
 
-/** One press on 「儲存」 over such a line. */
-async function press(input: Input, stop?: Stop, idleMs?: number) {
+/** Work that reaches the database over such a line. */
+async function over<T>(work: () => Promise<T>, stop?: Stop, idleMs?: number) {
   const url = new URL(clone!.url);
   if (idleMs) url.searchParams.set("options", `-c idle_session_timeout=${idleMs}`);
   const line = await relay(url.href, stop);
   process.env.DATABASE_URL = line.url;
   try {
-    const answer = await within(60_000, "an answer to the save", recordPayment(staff, input).then((saved) => ({ saved, error: undefined }), (error: { key?: string }) => ({ saved: undefined, error: error.key ?? String(error) })));
+    const answer = await within(60_000, "an answer to the save", work());
     assert.deepEqual(line.trouble, []);
-    return { ...answer, seen: line.seen, stopped: line.stopped() };
+    return { answer, seen: line.seen, stopped: line.stopped() };
   } finally {
     process.env.DATABASE_URL = clone!.url;
     await line.close();
   }
+}
+/** One press on 「儲存」, answered by recordPayment itself. */
+async function press(input: Input, stop?: Stop, idleMs?: number) {
+  const { answer, ...line } = await over(() => recordPayment(staff, input).then(() => undefined, (error: { key?: string }) => error.key ?? String(error)), stop, idleMs);
+  return { error: answer, ...line };
 }
 /** The same request once more, over a sound line: recorded exactly once, whatever happened before. */
 async function again(input: Input, hint: string) {
@@ -144,19 +157,21 @@ async function endSession(port: number) {
   await gone(port, 20_000);
 }
 
+type Plan = { connection: number; statements: string[] };
 /** The connection that saves the payment, and its statements from BEGIN to COMMIT, as an undisturbed save sends them. */
-let plan: { connection: number; statements: string[] } | undefined;
-async function saving() {
-  if (plan) return plan;
+async function undisturbed(send: (input: Input) => Promise<unknown>): Promise<Plan> {
+  let plan: Plan | undefined;
   for (let n = 0; n < 2; n++) { // The second one: whatever is read only once per process has been read by then.
-    const input = await payment(), { seen, error } = await press(input);
-    assert.deepEqual([error, await kept(input)], [undefined, ONCE]);
-    const connection = seen.findIndex((texts) => texts.some((text) => text.startsWith("INSERT INTO payments (")));
+    const input = await payment(), { answer, seen } = await over(() => send(input));
+    assert.deepEqual(await kept(input), ONCE, JSON.stringify(answer));
+    const connection = seen.findIndex((texts) => texts.some(inserts));
     plan = { connection, statements: seen[connection] };
   }
   assert.deepEqual([plan!.statements[0], plan!.statements.at(-1)], ["BEGIN", "COMMIT"]);
   return plan!;
 }
+let direct: Plan | undefined;
+const saving = async () => direct ??= await undisturbed((input) => recordPayment(staff, input));
 const at = async (find: (text: string) => boolean) => { const { connection, statements } = await saving(); return { connection, statement: statements.findIndex(find) }; };
 const inserts = (text: string) => text.startsWith("INSERT INTO payments ("), commits = (text: string) => text === "COMMIT";
 
@@ -208,3 +223,89 @@ test(`${ROUNDS} saves, each ended at a random statement: saved exactly when COMM
   quiet.mock.restore();
   t.diagnostic(`${statements.length} statements; ${JSON.stringify(count)}`);
 });
+
+/** Somebody of this company who is signed in, as the route reads it from the cookie. */
+async function signedIn(t: TestContext) {
+  const user = randomUUID(), token = randomUUID();
+  await q("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [user, `${user}@example.invalid`]);
+  await q("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active')", [org, user]);
+  const { sessionId } = await decisionSession(db, user, "staff", "manager", org);
+  await q("UPDATE auth_sessions SET token_hash=$2 WHERE id=$1", [sessionId, sessionTokenHash(token)]);
+  const jar: Record<string, string> = { [cookieName(SESSION_COOKIE)]: token, condola_env: "live" };
+  t.mock.method(nextHeaders, "cookies", async () => ({ get: (name: string) => jar[name] ? { value: jar[name] } : undefined }));
+  t.mock.method(nextHeaders, "headers", async () => new Headers({ "x-pathname": "/m/payments/record" }));
+}
+/** The route's answer to what the form sends. */
+async function route(body: unknown) {
+  const response = await POST(new Request("https://app.example.invalid/api/flows/recordPayment", { method: "POST", body: JSON.stringify(body) }), { params: Promise.resolve({ action: "recordPayment" }) });
+  return { status: response.status, body: await response.json() as { ok: boolean; error?: string; result?: { paymentId: string } } };
+}
+const lostCommit = async (): Promise<Stop> => { const { connection, statements } = await undisturbed(route); return { connection, statement: statements.length - 1, when: "answered" }; };
+
+test("the route: a lost answer to COMMIT is the general error, never one of the refusals, and the same request is then answered with the saved payment", async (t) => {
+  await signedIn(t);
+  const input = await payment(), first = await over(() => route(input), await lostCommit());
+  assert.deepEqual([first.stopped, first.answer, await kept(input)], ["COMMIT", { status: 400, body: { ok: false, error: "errors.generic" } }, ONCE]);
+  const second = await route(input), [{ id }] = await q("SELECT id::text FROM payments WHERE lease_id=$1", [input.leaseId]);
+  assert.deepEqual([second.status, second.body.ok, second.body.result?.paymentId, await kept(input)], [200, true, id, ONCE]);
+});
+
+for (const [design, from, name] of [["3.0", "./src/components/v3/m/record-money/form", "RecordMoneyForm"], ["4.0", "./src/components/v4/record-money", "RecordMoneyFormV4"]]) {
+  test(`${design}, the form and the route: an answer that gets lost keeps the request and what was typed, and the second press records nothing twice`, { timeout: 240_000 }, async (t) => {
+    if (!await mountedBrowserAvailable()) return t.skip("no browser");
+    await signedIn(t);
+    const commit = await lostCommit(), { build } = await import("esbuild");
+    const js = (await build({ stdin: { contents: `import React from "react"; import { createRoot } from "react-dom/client"; import { ${name} as Form } from "${from}";
+      window.show = leaseId => createRoot(document.getElementById("root")).render(<Form choices={[{ leaseId, tenant: "甲", spaceLabel: "3F", propertyName: "示範公寓", currency: "TWD", balanceMinor: 100000, paidMinor: 0 }]} today="${today}" cancelHref="/m/payments" endpoint="/api/flows/recordPayment" />);`, resolveDir: process.cwd(), loader: "tsx" },
+    bundle: true, write: false, format: "iife", platform: "browser", jsx: "automatic", tsconfig: "tsconfig.json", define: { "process.env.NODE_ENV": '"production"' }, logLevel: "silent",
+    plugins: [appReact, { name: "stubs", setup(b) {
+      b.onResolve({ filter: /^next\/navigation$|recording-question-actions$|components\/link$/ }, ({ path }) => ({ path, namespace: "stub" }));
+      b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export const useRouter = () => ({ refresh() {} }), recordingQuestionAction = async () => null, sameAsRecordedAction = async () => ({ ok: true }); export default 'a';" }));
+    } }] })).outputFiles[0].text;
+    const browser = await launchMountedBrowser(); t.after(() => browser.close());
+
+    type Sent = { requestId: string; amountMajor: number };
+    /** The form on a lease of its own. `answers`: what happens to each press, in turn; the route is always the real one. */
+    const open = async (...answers: ((body: Sent) => Promise<{ status: number; body: unknown } | "lost">)[]) => {
+      const { leaseId } = await payment(), sent: Sent[] = [], page = await browser.newPage({ viewport: { width: 390, height: 800 } });
+      page.setDefaultTimeout(20_000);
+      await page.route("**/*", async (request) => {
+        const { pathname } = new URL(request.request().url());
+        if (pathname === "/") return request.fulfill({ contentType: "text/html", body: '<div id="root"></div>' });
+        if (pathname === "/api/payments/report-month") return request.fulfill({ json: { late: null } });
+        if (pathname !== "/api/flows/recordPayment") return request.fulfill({ contentType: "text/css", body: "" });
+        const body = request.request().postDataJSON() as Sent; sent.push(body);
+        const answer = await answers[sent.length - 1](body);
+        return answer === "lost" ? request.abort("connectionreset") : request.fulfill({ status: answer.status, json: answer.body });
+      });
+      await page.goto("http://127.0.0.1/"); await page.addScriptTag({ content: js });
+      await page.evaluate((id) => (window as unknown as { show: (id: string) => void }).show(id), leaseId);
+      const amount = page.getByLabel("金額（必填）");
+      await amount.fill("400"); await page.getByLabel("備註（選填）").fill("note");
+      return { sent, amount, page, save: page.getByRole("button", { name: "儲存" }), retry: page.getByRole("button", { name: "再試一次" }), done: page.getByText("已記下此筆款項。"),
+        unknown: page.getByText(paymentRequestCopy["zh-TW"].unknown), kept: () => kept({ leaseId, requestId: sent[0].requestId } as Input) };
+    };
+    const overLine = (stop: Stop) => async (body: Sent) => (await over(() => route(body), stop)).answer;
+    for (const [what, first, saved] of [
+      ["COMMIT is done, its answer gets lost", overLine(commit), ONCE],
+      ["the session is ended before COMMIT", overLine({ ...commit, when: "before", meanwhile: endSession }), NOTHING],
+      ["the phone never gets the answer", async (body: Sent) => { assert.equal((await route(body)).status, 200); return "lost" as const; }, ONCE],
+    ] as const) {
+      const form = await open(first, route);
+      await form.save.click(); await form.unknown.waitFor();
+      assert.deepEqual([await form.kept(), await form.amount.inputValue(), await form.amount.isDisabled(), await form.page.getByLabel("備註（選填）").inputValue()], [saved, "400", true, "note"], what);
+      await form.retry.click(); await form.done.waitFor();
+      assert.equal(form.sent.length, 2); assert.deepEqual(form.sent[1], form.sent[0], what);
+      assert.deepEqual(await form.kept(), ONCE, what);
+      assert.equal(await form.page.getByText("已繳 NT$400・還差 NT$600").count(), 1, what);
+      await form.page.close();
+    }
+    // A clear refusal: nothing is saved, the fields stay open, and the corrected try is a new request.
+    const form = await open(route, route);
+    await form.amount.fill("1001"); await form.save.click(); await form.page.getByText("金額超過待收金額。").waitFor();
+    assert.deepEqual([await form.kept(), await form.amount.isDisabled()], [NOTHING, false]);
+    await form.amount.fill("400"); await form.save.click(); await form.done.waitFor();
+    assert.notEqual(form.sent[1].requestId, form.sent[0].requestId);
+    assert.deepEqual((await form.kept()).n, [1, 1, 1, 2, 0], "recorded once, under the second request");
+  });
+}

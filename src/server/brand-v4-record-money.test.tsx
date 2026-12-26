@@ -5,6 +5,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { paymentRequestCopy } from "../i18n/lanes/reminders";
 import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 
 (globalThis as { React?: typeof React }).React = React;
@@ -61,7 +62,7 @@ test("both designs, the same steps: the same questions and the same requests", {
     await answers({ ok: false, error: "errors.amountTooHigh" }); await save.click(); await alert.waitFor(); assert.equal(await alert.textContent(), "金額超過待收金額。");
     await only4(async () => { assert.equal(await amount.getAttribute("aria-invalid"), "true"); assert.equal(await amount.evaluate(e => document.getElementById(e.getAttribute("aria-describedby")!)!.textContent), "金額超過待收金額。"); assert.equal(await alert.evaluate(e => document.activeElement === e), true); assert.equal(await retry.count(), 0, "one button that saves"); });
     // No answer at all: frozen, and 「再試一次」 sends exactly the same again.
-    await amount.fill("5000"); await answers("throw"); await save.click(); await page.getByText("沒有存成功，請再試一次。已填的內容都還在。").waitFor();
+    await amount.fill("5000"); await answers("throw"); await save.click(); await page.getByText(paymentRequestCopy["zh-TW"].unknown).waitFor();
     assert.deepEqual([await amount.isDisabled(), await lease.isDisabled(), await amount.inputValue(), await last5.inputValue()], [true, true, "5000", "12345"]);
     await only4(async () => { assert.equal(await save.count(), 0); assert.equal(await page.locator(".b4-btn.pri").count(), 1); });
     // A refusal that proves nothing about the first try: still frozen, said above the button, and the focus is on it.
@@ -69,7 +70,7 @@ test("both designs, the same steps: the same questions and the same requests", {
     await only4(async () => { assert.equal(await alert.count(), 1); assert.equal(await alert.evaluate(e => document.activeElement === e), true); });
     // One that proves the first try was never saved: the fields open again, the sentence stands at the field.
     await answers({ ok: false, error: "errors.amountTooHigh" }); await retry.click(); await page.getByText("金額超過待收金額。").waitFor(); assert.equal(await amount.isDisabled(), false); assert.equal(await alert.count(), 1);
-    await answers("throw"); await save.click(); await page.getByText("沒有存成功，請再試一次。已填的內容都還在。").waitFor();
+    await answers("throw"); await save.click(); await page.getByText(paymentRequestCopy["zh-TW"].unknown).waitFor();
     await answers({ ok: true, result: { reportMonth: "2027-01" } });
     await page.evaluate(() => { const button = [...document.querySelectorAll("button")].find(b => b.textContent === "再試一次")!; button.click(); button.click(); });
     await page.getByText("已記下此筆款項。").waitFor(); assert.equal(await page.getByText("已繳 NT$5,000・還差 NT$7,000").count(), 1); assert.equal(await page.getByTestId("payment-month-saved").count(), 1);
