@@ -165,6 +165,39 @@ test("MGT-137-AC1 / AC4 each staff role reads only its own account (user id from
   assert.deepEqual(enrolling.state === "ready" && enrolling.challenge, { secret: "S", otpauth: "O" });
 });
 
+test("PLT-61 a refused code asks whether the set-up's time is over only when no set-up is left; a failed answer takes nothing along", async () => {
+  const ask = async (options: { challengeId?: string; refused?: boolean }, left: boolean, answer: () => Promise<boolean>) => {
+    const calls: string[] = [];
+    const read = await accountRead(staff("manager"), options, deps(calls, { readSetUpOver: async (id: string) => { calls.push(`over:${id}`); return answer(); },
+      ...(left ? {} : { readChallenge: async () => null }) }));
+    assert.equal(read.state, "ready");
+    return [read.state === "ready" && read.setUpOver === true, calls.includes(`over:${IDS.manager}`)];
+  };
+  const yes = async () => true, id = "cookie";
+  assert.deepEqual(await ask({ challengeId: id, refused: true }, false, yes), [true, true]);
+  assert.deepEqual(await ask({ challengeId: id, refused: true }, false, async () => false), [false, true]);
+  assert.deepEqual(await ask({ challengeId: id, refused: true }, true, yes), [false, false], "in time: a wrong code");
+  assert.deepEqual(await ask({ challengeId: id }, false, yes), [false, false], "the page opened again without a refused code");
+  assert.deepEqual(await ask({ challengeId: id, refused: true }, false, async () => { throw new Error("db down"); }), [false, true]);
+});
+
+test("PLT-61 the v3 page says that the set-up's time is over, once, and keeps its other sentences", async () => {
+  const s = staff("manager"), sentence = brandV3AcctCopy("zh-TW").setUpOver, params = { enroll: "1", error: "errors.authInvalid" };
+  const shell = (mod: Awaited<ReturnType<typeof section>>["mod"], query: Record<string, string>) => renderToStaticMarkup(
+    <>{((mod.AccountV3Page({ session: s, params: query })).props as { children: React.ReactElement[] }).children.slice(0, 4)}</>);
+  const over = await section(s, ready({ setUpOver: true }), params);
+  assert.deepEqual(over.calls.options, { challengeId: "", refused: true });
+  assert.equal(over.html.split(sentence).length, 2); assert.doesNotMatch(over.html, /errors\.authInvalid/);
+  assert.match(over.html, new RegExp(`^<div data-test="in-view"><div class="alert bad"[^>]*>${sentence}</div></div>`), "first, and brought into view");
+  assert.match(over.html, /action="actionBeginMfa"/); assert.doesNotMatch(over.html, /actionConfirmMfa/);
+  assert.doesNotMatch(shell(over.mod, params), /authInvalid/, "not a second sentence above it");
+  for (const read_ of [ready({ challenge: { secret: "SECRETX", otpauth: "otpauth://x" } }), ready(), { state: "unavailable" } as const]) {
+    const html = (await section(s, read_, params)).html;
+    assert.match(html, /^<div data-test="in-view">/); assert.equal(html.split("errors.authInvalid").length, 2); assert.ok(!html.includes(sentence));
+  }
+  assert.match(shell(over.mod, { error: "errors.authInvalid" }), /authInvalid/, "a wrong current password");
+});
+
 test("MGT-137 accountRead: LINE omitted where the app has no staff LINE Login; never an unmasked phone; failures → unavailable", async () => {
   const off = await accountRead(staff("admin"), {}, deps([], { lineSupported: () => false }));
   assert.equal(off.state === "ready" && off.line, null);
@@ -205,6 +238,7 @@ function pageMocks(read: AccountRead, cookies: Record<string, string> = {}) {
     "../../../../server/backup": { BACKUP_COOKIE: "backup", backupDisplay: (value?: string) => ({ codes: value ? [value] : [], clearCookie: true }) },
     "../../../../server/perms": requireHere("./perms"),
     "./account": requireHere("../components/v3/m/settings/account"),
+    "./account-alert": { AccountAlert: ({ children }: { children: React.ReactNode }) => <div data-test="in-view">{children}</div> },
   };
   return { mocks, calls };
 }

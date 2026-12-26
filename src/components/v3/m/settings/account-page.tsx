@@ -24,6 +24,7 @@ import { CHALLENGE_COOKIE } from "../../../../server/auth";
 import { BACKUP_COOKIE, backupDisplay } from "../../../../server/backup";
 import { hasPersonalReminders } from "../../../../server/perms";
 import type { Session } from "../../../../server/types";
+import { AccountAlert } from "./account-alert";
 import { ACCOUNT_CSS_HREF, ACCOUNT_PAGE_HREF, AccountError, AccountLayout, AccountLoading } from "./account";
 
 /** The query today's account actions send back (`/m/account?…`); read the same way as today. */
@@ -31,13 +32,21 @@ export type AccountParams = { error?: string; saved?: string; enroll?: string; b
 type V4 = typeof import("../../../v4/account");
 const PROFILE_RESULTS = ["stale", "invalid", "unavailable"] as const;
 
+/** A refused code of the set-up. Its sentence depends on what is left of the set-up, so the read comes first. */
+const codeRefused = (params: AccountParams) => params.enroll === "1" && params.error === "errors.authInvalid";
+
 // MGT-137: both looks read the same account and post to the same actions.
 export async function AccountSection({ session, params, v4 }: { session: Session; params: AccountParams; v4?: V4 }) {
   const jar = await cookies();
-  const read = await accountRead(session, params.enroll === "1" ? { challengeId: jar.get(cookieName(CHALLENGE_COOKIE))?.value ?? "" } : {});
-  if (read.state !== "ready") return v4 ? <v4.AccountErrorV4 locale={session.locale} /> : <AccountError locale={session.locale} />;
+  const read = await accountRead(session, params.enroll === "1"
+    ? { challengeId: jar.get(cookieName(CHALLENGE_COOKIE))?.value ?? "", ...(codeRefused(params) ? { refused: true } : {}) } : {});
+  const banner = !v4 && codeRefused(params) ? <AccountAlert>{read.state === "ready" && read.setUpOver
+    ? <div className="alert bad" data-testid="error-banner" style={{ marginBottom: 12 }}>{brandV3AcctCopy(session.locale).setUpOver}</div>
+    : <ErrorBanner t={makeT(session.locale)} error={params.error} />}</AccountAlert> : null;
+  if (read.state !== "ready") return v4 ? <v4.AccountErrorV4 locale={session.locale} /> : <>{banner}<AccountError locale={session.locale} /></>;
   const backup = params.backup === "1" ? backupDisplay(jar.get(cookieName(BACKUP_COOKIE))?.value) : null;
-  return AccountContent({ session, params, read, backup, v4 });
+  const content = AccountContent({ session, params, read, backup, v4 });
+  return banner ? <>{banner}{content}</> : content;
 }
 
 export function AccountContent({ session, params, read, backup, v4 }: {
@@ -59,7 +68,7 @@ export function AccountContent({ session, params, read, backup, v4 }: {
     : params.panel === "password" || params.panel === "mfa" || params.panel === "devices" || (params.panel === "name" && named) ? params.panel : null;
   const inMfa = panel === "mfa" && (params.enroll === "1" || params.error === "errors.mfaRequired");
   // A wrong code isn't a wrong password: the sign-in page's own sentence for it.
-  const error = v4 && words && inMfa && params.error === "errors.authInvalid" ? words.twoStep.wrong
+  const error = v4 && words && inMfa && params.error === "errors.authInvalid" ? read.setUpOver ? copy.setUpOver : words.twoStep.wrong
     // Nobody types an Email here, so a wrong current password isn't the sign-in page's sentence either.
     : v4?.errorText(t, passwordKey === "current" ? "i_portal_password_wrong" : params.error) ?? "";
   const alert = error ? <p className="b4-err" role="alert" data-testid="error-banner">{error}</p> : null;
@@ -193,7 +202,7 @@ export function AccountV3Page({ session, params }: { session: Session; params: A
   return <>
     <link rel="stylesheet" href={ACCOUNT_CSS_HREF} />
     <PageHeader title={brandV3AcctCopy(session.locale).lead} />
-    <ErrorBanner t={t} error={params.error} />
+    <ErrorBanner t={t} error={codeRefused(params) ? undefined : params.error} />
     {params.saved === "1" ? <div className="alert ok">{t("i_saved")}</div>
       : params.saved === "devices" ? <div className="alert warn" role="status">{passwordOtherDevicesCopy(session.locale).account}</div> : null}
     <Suspense fallback={<AccountLoading locale={session.locale} />}><AccountSection session={session} params={params} /></Suspense>
