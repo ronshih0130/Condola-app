@@ -20,7 +20,7 @@ import { LeaseSwitchedToast, NotificationContextLine, NotificationDeniedV3, Noti
  */
 export type TenantLandingParams = Record<string, string | string[] | undefined>;
 type LeaseRow = Awaited<ReturnType<typeof tenantLeases>>[number];
-export type TenantLanding = { state: "ok"; leaseId: string; lease: LeaseRow | null; context: NotificationContext | null; params: TenantLandingParams }
+export type TenantLanding = { state: "ok"; leaseId: string; lease: LeaseRow | null; /** The tenant has more than one running lease. */ several: boolean; context: NotificationContext | null; params: TenantLandingParams }
   | { state: "denied"; page: React.ReactNode };
 
 const one = (params: TenantLandingParams, key: string) => { const v = params[key]; return typeof v === "string" ? v : undefined; };
@@ -29,12 +29,12 @@ export async function tenantLanding(session: Session, params: TenantLandingParam
   const requested = one(params, "lease");
   const wanted = requested && isUuid(requested) ? requested.toLowerCase() : leaseId;
   const guarded = await guardEffectiveSession(session, null);
-  const lease = (await tenantLeases(guarded)).find(row => row.lease_id === wanted) ?? null;
+  const leases = await tenantLeases(guarded), lease = leases.find(row => row.lease_id === wanted) ?? null;
   if (!lease) {
     return { state: "denied", page: <><NotificationStyles />
       <NotificationDeniedV3 locale={session.locale} party="t" company={(await ownerPrivacy(guarded.orgId)).name} homeHref="/t" /></> };
   }
-  return { state: "ok", leaseId: lease.lease_id, lease, context: readNotificationContext(params), params };
+  return { state: "ok", leaseId: lease.lease_id, lease, several: leases.length > 1, context: readNotificationContext(params), params };
 }
 
 /** TEN-50-AC6 toast and the PLT-43-AC8 line (only when `line`). */
