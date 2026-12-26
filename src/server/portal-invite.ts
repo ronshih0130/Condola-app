@@ -189,6 +189,7 @@ const takeClaim = `INSERT INTO portal_invite_attempts AS a (ip, failed_count, lo
   RETURNING ${claimMark} AS mark`;
 const dropClaim = `DELETE FROM portal_invite_attempts WHERE ip = $1 AND ${claimMark} = $2`;
 
+const CLAIM_WAIT_MS = 8000;
 function claimTimeout() {
   return Object.assign(new Error("Invitation claim timeout"), { code: "55P03" });
 }
@@ -196,7 +197,7 @@ function claimTimeout() {
 function remainingMs(deadline: number) {
   const ms = Math.ceil(deadline - performance.now());
   if (ms <= 0) throw claimTimeout();
-  return ms;
+  return Math.min(ms, CLAIM_WAIT_MS);
 }
 
 // Only the claim write or removal runs between the local timeouts and COMMIT.
@@ -230,7 +231,7 @@ async function claimStatement(sql: string, params: string[], deadline?: number) 
 
 async function waitForClaim(key: string) {
   // Only the retry budget uses elapsed time. PostgreSQL decides when the claim expires.
-  const deadline = performance.now() + 8000;
+  const deadline = performance.now() + CLAIM_WAIT_MS;
   for (;;) {
     const mark = await claimStatement(takeClaim, [key], deadline);
     if (mark) return mark;
