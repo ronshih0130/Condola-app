@@ -598,7 +598,7 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/server/conversations": { conversationMessages: () => assert.fail("no conversation to read"), sharesLease: async () => false },
     "@/components/line-join-notice": { LineJoinNotice: stub("line-join-notice") },
     "@/components/v3/illustrations": { Illustration: stub("illustration") },
-    "@/server/ended-lease-bills": recordingDependency("v3:@/server/ended-lease-bills", calls), "@/components/v3/tenant/ended-bills": {}, "@/lib/tenant-pay-home": {},
+    "@/server/ended-lease-bills": recordingDependency("v3:@/server/ended-lease-bills", calls), "@/components/v3/tenant/ended-bills": {}, "@/components/v4/tenant-past": {}, "@/lib/tenant-pay-home": {},
     "@/lib/lease-open": { openLeaseCompany: () => assert.fail("TEN-64-AC7 is Brand 3.0 only") },
     "@/components/pdf-download-button": { PdfDownloadButton: stub("pdf") },
     "@/components/first-period-summary": { FirstPeriodSummary: stub("first-period") },
@@ -3311,6 +3311,7 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
    "@/i18n/lanes/brand-v3-taipower":{taipowerCopy:()=>({})},"@/i18n/lanes/brand-v3-expense-correct-staff":{expenseCorrectStaffCopy:()=>({})},"@/server/statement-corrections":{},"@/server/expense-correction-view":{},"@/server/taipower-bill":{taipowerView:async()=>null},"@/server/taipower-action":{actionRecordTaipowerBill:noop},
    // 3.0 only too: the last registered reading.
    "@/server/brand-v3":{brandV3ReadForOrg:async()=>false},
+   "@/server/brand-v4":{pageBrandV4:async()=>false},"@/components/v4/utilities":{},
    "@/components/v3/m/utilities/electricity-fields":{ElectricityFields:noop},"@/i18n/lanes/brand-v3-electricity-again":{againCopy:()=>({})},"@/server/utility-correction":{openElectricity:async()=>null,typedElectricity:async()=>null,electricityReview:async()=>null},"@/server/utility-taken-days":{takenDays:async()=>null},"@/i18n/lanes/brand-v3-bill-days":{billDaysCopy:()=>({})},"@/lib/bill-period":billPeriod,
    "@/components/v3/m/utilities/reading-refusal":{ReadingRefusal:noop,readingRefusal:()=>false},
    "@/i18n/lanes/brand-v3-reading":{readingCopy:()=>({})},"@/server/utility-last-reading":{readingView:async()=>null},

@@ -848,6 +848,27 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-ops-skeleton { min-heigh
 .b4.b4.b4.b4 .b4-tenant-ways .b4-lease { min-height:62px; }
 .b4.b4.b4.b4 .b4-tenant-pick .b4-lease { grid-template-columns:minmax(0,1fr) auto auto; width:100%; min-height:62px; padding:8px 0; }
 .b4.b4.b4.b4 .b4-tenant-lease svg { flex:none; color:var(--c-text-2); }
+/* 退租結算 for the tenant and the owner (wave6 x-tset, x-oset) */
+.b4.b4.b4.b4 .b4-sent { display:grid; gap:24px; max-width:560px; min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-sent > * { min-width:0; }
+.b4.b4.b4.b4 .b4-sent p { margin:0; }
+.b4.b4.b4.b4 .b4-sent > .b4-back { justify-self:start; margin-bottom:-16px; }
+.b4.b4.b4.b4 .b4-sent > .b4-btn { justify-self:start; }
+.b4.b4.b4.b4 .b4-sent-head { display:grid; gap:6px; }
+.b4.b4.b4.b4 .b4-sent > section > .b4-h2 { margin:0 0 4px; }
+.b4.b4.b4.b4 .b4-sent-text { display:block; }
+.b4.b4.b4.b4 .b4-sent-files { gap:0 16px; }
+.b4.b4.b4.b4 .b4-sent .b4-facts > div:has(.b4-sent-text) { align-items:flex-start; padding-block:12px; }
+.b4.b4.b4.b4 .b4-sent-lines { margin-top:8px; }
+.b4.b4.b4.b4 .b4-sent-lines > li { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; padding:12px 0; }
+.b4.b4.b4.b4 .b4-sent-lines > li > div { min-width:0; }
+.b4.b4.b4.b4 .b4-sent-lines > li > .num { flex:none; }
+.b4.b4.b4.b4 .b4-sent-history > li { display:block; padding:12px 0; }
+.b4.b4.b4.b4 .b4-sent-history summary { list-style:none; cursor:pointer; }
+.b4.b4.b4.b4 .b4-sent-history summary::-webkit-details-marker { display:none; }
+.b4.b4.b4.b4 .b4-sent-fold,.b4.b4.b4.b4 .b4-sent-history [open] .b4-sent-view { display:none; }
+.b4.b4.b4.b4 .b4-sent-history [open] .b4-sent-fold { display:inline; }
+.b4.b4.b4.b4 .b4-sent-ask { display:grid; justify-items:start; gap:12px; }
 .b4.b4.b4.b4 .b4-tenant-pick .b4-lease > svg { grid-column:3; }
 .b4.b4.b4.b4 .b4-tenant-first > summary { min-height:44px; display:flex; align-items:center; font-weight:600; color:var(--c-primary); cursor:pointer; }
 .b4.b4.b4.b4 .b4-tenant-first > .b4-m { margin-top:10px; }
@@ -1431,3 +1452,130 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="tru
 .b4.b4.b4.b4 .b4-property-edit .b4-fold > summary::-webkit-details-marker { display:none; }
 .b4.b4.b4.b4 .b4-property-edit .b4-fold[open] > summary > svg { transform:rotate(90deg); }
 .b4.b4.b4.b4 .b4-property-edit .b4-fold > .b4-form { padding:4px 0 16px; }
+
+/* 電費登記 (wave6 po-*). 3.0's own parts (who pays Taipower, the owner's report, refusals, the button) keep their markup. */
+.b4.b4.b4.b4 .b4-power { display:grid; align-content:start; gap:20px; min-width:0; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-power [hidden] { display:none; }
+.b4.b4.b4.b4 .b4-power > .b4-back { justify-self:start; margin-bottom:-12px; }
+.b4.b4.b4.b4 .b4-power :is(.b4-cols,.b4-facts) { min-width:0; }
+.b4.b4.b4.b4 .b4-power :is(.b4-facts dd,.b4-f,.b4-inp) { min-width:0; }
+.b4.b4.b4.b4 .b4-power .b4-cols { grid-template-columns:repeat(2,minmax(0,1fr)); align-items:end; }
+.b4.b4.b4.b4 .b4-power .inp { width:100%; max-width:none; min-width:0; min-height:var(--h-control); margin:0; padding:0 12px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); color:var(--c-text); font:400 1rem/1.4 var(--font-sans); }
+.b4.b4.b4.b4 .b4-power-pick { display:grid; gap:16px; }
+.b4.b4.b4.b4 .b4-power-saved { font-weight:600; }
+/* Below the header that stays at the top. */
+.b4.b4.b4.b4 .b4-shown { scroll-margin-top:120px; outline-offset:4px; }
+.b4.b4.b4.b4 :is(.b4-power-cols,.b4-power-one,.b4-power-result) { display:grid; align-content:start; gap:32px; min-width:0; }
+.b4.b4.b4.b4 .b4-power-cols > * { min-width:0; }
+.b4.b4.b4.b4 .b4-power-result { gap:20px; }
+.b4.b4.b4.b4 .b4-power-form { display:grid; gap:24px; min-width:0; }
+.b4.b4.b4.b4 .b4-power-part { display:grid; justify-items:stretch; gap:12px; min-width:0; }
+.b4.b4.b4.b4 .b4-power-part > .b4-lk { justify-self:start; }
+.b4.b4.b4.b4 #utility-edit > .b4-h2 { margin-bottom:12px; }
+/* The gap of the form counts once for a heading and what follows it. */
+.b4.b4.b4.b4 .b4-power-form > .b4-h2 { margin-bottom:-12px; }
+.b4.b4.b4.b4 .b4-power-sum { padding:14px; border-radius:var(--r-md); background:var(--c-surface-2); }
+/* Stays in the page for a screen reader and takes no row. */
+.b4.b4.b4.b4 .b4-power-sum:empty { position:absolute; padding:0; background:none; }
+.b4.b4.b4.b4 .b4-power-ask { display:grid; gap:8px; min-width:0; }
+.b4.b4.b4.b4 .b4-power-ask legend { margin-bottom:8px; font-weight:600; font-size:.875rem; }
+.b4.b4.b4.b4 .b4-power-ask .b4-err:empty { display:none; }
+/* Before an answer 試算 has nothing to work out yet. Pressed, it says so. */
+.b4.b4.b4.b4 .b4-power-form:has(.b4-power-ask):not(:has([name="again"]:checked)) .b4-power-try > .b4-btn { border-color:var(--c-line-2); background:var(--c-surface); color:var(--c-text); }
+.b4.b4.b4.b4 .b4-power-support { margin-top:-16px; }
+.b4.b4.b4.b4 .b4-power-support a { display:inline-flex; align-items:center; min-height:44px; color:var(--c-primary); font-weight:600; text-decoration:none; }
+.b4.b4.b4.b4 .b4-power .b4-note > .b4-lk { margin-top:4px; }
+.b4.b4.b4.b4 .b4-power [data-testid="reading-filled"] { margin-top:8px; }
+.b4.b4.b4.b4 .b4-power [data-testid="reading-filled"]:empty { display:none; }
+.b4.b4.b4.b4 .b4-power-rooms { margin-top:12px; border-bottom:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-power-head { display:none; }
+.b4.b4.b4.b4 .b4-power-room { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 12px; padding:14px 0; border-top:1px solid var(--c-border); }
+.b4.b4.b4.b4 :is(.b4-power-who,.b4-power-last,.b4-power-why) { grid-column:1/-1; min-width:0; }
+.b4.b4.b4.b4 .b4-power-who i { font-style:normal; }
+.b4.b4.b4.b4 .b4-power-reading { display:grid; align-content:start; gap:6px; min-width:0; }
+.b4.b4.b4.b4 .b4-power-last p:empty { display:none; }
+/* The room, or the home, is named right above. */
+.b4.b4.b4.b4 :is(.b4-power-own .v3-reading-refusal,.b4-shown [data-testid^="reading-billed"],.b4-shown [data-testid="reading-lower"]) > p:first-child:has(> b) { display:none; }
+.b4.b4.b4.b4 .b4-power-try { display:grid; justify-items:start; gap:12px; }
+.b4.b4.b4.b4 .b4-power-try > .b4-btn { width:100%; min-height:48px; font-size:1rem; }
+.b4.b4.b4.b4 .b4-power-top,.b4.b4.b4.b4 .b4-power-sumline { display:flex; align-items:baseline; justify-content:space-between; gap:16px; }
+.b4.b4.b4.b4 .b4-power-sumline { padding-bottom:8px; }
+.b4.b4.b4.b4 .b4-power-sumline h3 { font-size:var(--fs-text); font-weight:700; }
+.b4.b4.b4.b4 .b4-power-sumline .num { font-size:1.375rem; letter-spacing:-.01em; white-space:nowrap; }
+.b4.b4.b4.b4 .b4-power-result .b4-list { border-top-color:var(--c-border); }
+.b4.b4.b4.b4 .b4-power-result .b4-list > li > div { min-width:0; }
+.b4.b4.b4.b4 .b4-power-result .num { white-space:nowrap; }
+.b4.b4.b4.b4 .b4-power-lks { gap:0 20px; }
+.b4.b4.b4.b4 .b4-power-runs { margin-top:8px; }
+.b4.b4.b4.b4 .b4-power-runs > li { grid-template-columns:minmax(0,1fr); padding:0; }
+.b4.b4.b4.b4 .b4-power-runs a { display:flex; align-items:center; justify-content:space-between; gap:14px; min-height:62px; padding:10px 0; color:var(--c-text); text-decoration:none; }
+.b4.b4.b4.b4 .b4-power-runs a > span { min-width:0; }
+.b4.b4.b4.b4 .b4-power-runs a > svg { flex:none; color:var(--c-text-2); }
+.b4.b4.b4.b4 .b4-power-fold > summary { list-style:none; cursor:pointer; }
+.b4.b4.b4.b4 .b4-power-fold > summary::-webkit-details-marker { display:none; }
+.b4.b4.b4.b4 .b4-power-fold[open] > summary { margin-bottom:12px; }
+.b4.b4.b4.b4 .b4-power .empty-state { display:grid; justify-items:start; gap:12px; max-width:560px; margin:0; padding:0; text-align:start; }
+.b4.b4.b4.b4 .b4-power .empty-state > :not(.es-primary) { margin:0; text-align:start; }
+.b4.b4.b4.b4 .b4-power .empty-state > svg { display:none; }
+.b4.b4.b4.b4 .b4-power .es-primary { position:static; width:100%; margin:4px 0 0; padding:0; border:0; background:none; }
+.b4.b4.b4.b4 .b4-power .alert { display:block; margin:0; padding:14px; border:0; border-radius:var(--r-md); background:var(--c-surface-2); color:var(--c-text); font-size:var(--fs-text); font-weight:400; }
+.b4.b4.b4.b4 .b4-power .alert.warn { background:var(--c-warning-soft); }
+.b4.b4.b4.b4 .b4-power .alert.bad { background:var(--c-danger-soft); }
+.b4.b4.b4.b4 .b4-power .alert p + p { margin-top:8px; }
+.b4.b4.b4.b4 .b4-power .alert a { display:inline-flex; align-items:center; min-height:44px; color:var(--c-primary); font-weight:600; text-decoration:none; }
+.b4.b4.b4.b4 .b4-power .v3-reading-refusal p > a { display:flex; width:fit-content; }
+.b4.b4.b4.b4 .b4-power [data-testid="utility-prices-confirm"] a { display:inline; }
+.b4.b4.b4.b4 .b4-power .v3-reading-refusal[data-testid="reading-billed"] p > a { justify-content:center; width:100%; padding:0 20px; min-height:48px; margin-top:4px; border-radius:var(--r-btn); background:var(--c-primary); color:var(--c-on-primary); }
+.b4.b4.b4.b4 .b4-power [data-testid="reading-billed"] > p { width:100%; }
+.b4.b4.b4.b4 .b4-power .btn { display:inline-flex; align-items:center; justify-content:center; width:auto; min-height:44px; margin:0; padding:0 14px; border:1px solid var(--c-line-2); border-radius:var(--r-btn); background:var(--c-surface); color:var(--c-text); font-size:.875rem; font-weight:600; box-shadow:none; text-decoration:none; cursor:pointer; }
+.b4.b4.b4.b4 .b4-power .btn.pri { width:100%; min-height:48px; border-color:var(--c-primary); background:var(--c-primary); color:var(--c-on-primary); font-size:1rem; }
+.b4.b4.b4.b4 .b4-power .btn.pri:disabled { border-color:var(--c-border); background:var(--c-surface-2); color:var(--c-text-2); }
+.b4.b4.b4.b4 .b4-power .v3-taipower-choice { display:grid; gap:8px; min-width:0; }
+.b4.b4.b4.b4 .b4-power .v3-taipower-choice legend { margin-bottom:8px; font-weight:600; font-size:.875rem; }
+.b4.b4.b4.b4 .b4-power .v3-taipower-choice label { display:flex; gap:12px; align-items:flex-start; padding:14px; border:1px solid var(--c-line-2); border-radius:var(--r-md); cursor:pointer; }
+.b4.b4.b4.b4 .b4-power .v3-taipower-choice input { flex:none; width:20px; height:20px; margin:0; accent-color:var(--c-primary); }
+.b4.b4.b4.b4 .b4-power .v3-taipower-choice label span span { display:block; color:var(--c-text-2); font-weight:400; }
+.b4.b4.b4.b4 .b4-power .v3-taipower-missing { color:var(--c-danger); font-size:.875rem; }
+.b4.b4.b4.b4 .b4-power .v3-taipower-missing:empty { display:none; }
+.b4.b4.b4.b4 .b4-power .v3-taipower-panel { display:grid; gap:10px; min-width:0; }
+.b4.b4.b4.b4 .b4-power .v3-taipower-panel h3 { font-size:var(--fs-h2); font-weight:700; }
+.b4.b4.b4.b4 .b4-power .v3-taipower-panel > p:not(.alert) { color:var(--c-text-2); font-size:.875rem; }
+.b4.b4.b4.b4 .b4-power .v3-taipower-panel dl { border-top:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-power .v3-taipower-panel dl > div { display:flex; align-items:center; justify-content:space-between; gap:16px; min-height:44px; border-bottom:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-power .v3-taipower-panel dt { color:var(--c-text-2); }
+.b4.b4.b4.b4 .b4-power .v3-taipower-panel dd .b4-lk { margin-right:16px; }
+.b4.b4.b4.b4 .b4-power .v3-taipower-panel dd { text-align:right; font-variant-numeric:tabular-nums; }
+.b4.b4.b4.b4 .b4-power .v3-taipower-bill > summary { list-style:none; }
+.b4.b4.b4.b4 .b4-power .v3-taipower-bill > summary::-webkit-details-marker { display:none; }
+.b4.b4.b4.b4 .b4-power .v3-taipower-bill[open] > summary { display:none; }
+.b4.b4.b4.b4 .b4-power .v3-taipower-bill form { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px 12px; margin-top:16px; }
+.b4.b4.b4.b4 .b4-power .v3-taipower-bill form > :is(label:last-of-type,.btn) { grid-column:1/-1; }
+.b4.b4.b4.b4 .b4-power .v3-taipower-bill label { display:grid; gap:6px; font-weight:600; font-size:.875rem; }
+@media (max-width:63.99em) { .b4.b4.b4.b4 .b4-power-wide { display:none; } }
+@media (min-width:64em) {
+  .b4.b4.b4.b4 .b4-power-pick { grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto; align-items:end; max-width:760px; }
+  .b4.b4.b4.b4 .b4-power > section { max-width:760px; }
+  .b4.b4.b4.b4 .b4-power-one { max-width:560px; }
+  .b4.b4.b4.b4 .b4-power .b4-phone { display:none; }
+  .b4.b4.b4.b4 .b4-power .v3-reading-refusal[data-testid="reading-billed"] p > a { width:fit-content; }
+  .b4.b4.b4.b4 .b4-power-cols { grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:48px; }
+  .b4.b4.b4.b4 .b4-power-head { display:grid; padding-bottom:8px; border-bottom:1px solid var(--c-text); font-size:.8125rem; }
+  .b4.b4.b4.b4 :is(.b4-power-head,.b4-power-room) { grid-template-columns:minmax(64px,.6fr) repeat(2,minmax(0,1fr)); gap:4px 10px; }
+  .b4.b4.b4.b4 .b4-power-head + .b4-power-room { border-top:0; }
+  .b4.b4.b4.b4 .b4-power-room { padding:10px 0; }
+  .b4.b4.b4.b4 .b4-power-who { grid-column:1; }
+  .b4.b4.b4.b4 .b4-power-who span { display:block; color:var(--c-text-2); }
+  .b4.b4.b4.b4 .b4-power-who i { display:none; }
+  .b4.b4.b4.b4 .b4-power-last { grid-column:2/-1; }
+  /* The table's head names the two columns; the field keeps its own name for a screen reader. */
+  .b4.b4.b4.b4 .b4-power-reading .b4-f > span { display:none; }
+  .b4.b4.b4.b4 .b4-power-try > .b4-btn { width:auto; min-width:120px; }
+}
+
+/* Leases that have ended, for the tenant (te-past-*) */
+.b4.b4.b4.b4 .b4-past { display:grid; gap:28px; min-width:0; }
+.b4.b4.b4.b4 .b4-past > * { min-width:0; }
+.b4.b4.b4.b4 .b4-past > .b4-tenant:first-child { gap:10px; }
+.b4.b4.b4.b4 .b4-past .b4-back { justify-self:start; }
+/* A row may take three lines on a phone. */
+.b4.b4.b4.b4 .b4-tenant-ways .b4-lease { padding-block:7px; }

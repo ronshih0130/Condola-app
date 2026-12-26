@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 
 // PLT-61 in a local headless browser at phone size: the return of a server action keeps the page where the button was pressed.
 const source = `
@@ -16,7 +16,7 @@ const source = `
 test("PLT-61: the answer to a refused code is brought into view from the button, each time it comes", { timeout: 120_000 }, async t => {
   if (!await mountedBrowserAvailable()) return t.skip("No installed browser");
   const { build } = await import("esbuild");
-  const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents: source }, bundle: true, write: false, platform: "browser",
+  const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents: source }, bundle: true, write: false, platform: "browser", plugins: [appReact],
     jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' }, alias: { "@": `${process.cwd()}/src` } });
   const browser = await launchMountedBrowser(); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });

@@ -17,6 +17,8 @@ import { tenantPaymentHistoryCopy } from "@/i18n/tenant-payment-history";
 import { tenantPaymentHistory } from "@/server/tenant-payment-history";
 import { tenantEndedLeaseBills } from "@/server/ended-lease-bills";
 import { EndedBills, EndedBillsLine, EndedLeasesLink } from "@/components/v3/tenant/ended-bills";
+import { EndedBillsLineV4, EndedBillsV4, NoBillsV4 } from "@/components/v4/tenant-past";
+import { pageBrandV4 } from "@/server/brand-v4";
 import { ENDED_BILLS_PATH, endedLeaseHome } from "@/lib/tenant-pay-home";
 import { redirect } from "next/navigation";
 import { openLeaseCompany } from "@/lib/lease-open";
@@ -38,7 +40,8 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
   // TEN-64 (Brand 3.0 only): the open bills of leases that have ended.
   const ended = v3 ? await tenantEndedLeaseBills(current) : null;
   const showsEnded = ended !== null && (ended.state !== "ready" || ended.bills.length > 0);
-  if (showsEnded && (await searchParams).ended === "1") return <EndedBills result={ended} locale={current.locale} href={ENDED_BILLS_PATH} />;
+  const v4 = ended !== null && await pageBrandV4(current.orgId);
+  if (showsEnded && (await searchParams).ended === "1") return v4 ? <EndedBillsV4 result={ended} locale={current.locale} href={ENDED_BILLS_PATH} /> : <EndedBills result={ended} locale={current.locale} href={ENDED_BILLS_PATH} />;
   const { session, lease } = scope?.state === "ok" ? { session: current, lease: scope.lease } : await selectedLease(current);
   const v2 = await brandV2EnabledForOrg(session.orgId);
   const t = makeT(session.locale);
@@ -47,12 +50,14 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
     // AC1: one lease, its page. A redirect while the page renders replaces the address, so "back" doesn't come here again.
     // AC6: no jump while another ended lease can't be read; the page says so beside the one that can.
     if (ended.state === "ready" && ended.bills.length === 1 && !ended.unreadable) redirect(endedLeaseHome(ended.bills[0].leaseId));
-    if (showsEnded) return <EndedBills result={ended} locale={session.locale} href="/t/pay" />;
-    if (ended.state === "ready" && ended.hasEnded) return <><p>{t("i_empty")}</p><EndedLeasesLink locale={session.locale} /></>;
+    if (showsEnded) return v4 ? <EndedBillsV4 result={ended} locale={session.locale} href="/t/pay" /> : <EndedBills result={ended} locale={session.locale} href="/t/pay" />;
+    if (ended.state === "ready" && ended.hasEnded) return v4 ? <NoBillsV4 locale={session.locale} /> : <><p>{t("i_empty")}</p><EndedLeasesLink locale={session.locale} /></>;
   }
   if (!lease) return <p>{t("i_empty")}</p>;
   if (v3) openLeaseCompany(session, lease, "/t/pay");
-  const endedLine = showsEnded ? <EndedBillsLine result={ended} locale={session.locale} /> : null;
+  const endedLine = !showsEnded ? null : v4 ? <EndedBillsLineV4 result={ended} locale={session.locale} /> : <EndedBillsLine result={ended} locale={session.locale} />;
+  // The older body has no 4.0 frame of its own.
+  const legacyLine = v4 && endedLine ? <div className="b4"><div className="b4-region">{endedLine}</div></div> : endedLine;
   /** The existing 繳款 body (brand_v3 OFF, and brand_v3 ON while the payment-history gate is off), unchanged. */
   const legacyPay = async () => {
     const cursor = Array.isArray(params.cursor) ? '!' : params.cursor;
@@ -69,7 +74,7 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
         <TenantBillSummary data={history} locale={session.locale} showLines />
         {history.lease.legacyPayeeVisible && <TenantPayee session={session} leaseId={lease.lease_id} />}
         {history.lease.canReport && <div id="report-payment"><PayDialog leaseId={lease.lease_id} dueMinor={history.bill.balanceMinor} currency={history.bill.currency} label={t("i_report_pay")} returnTo="tenant" /></div>}
-        {endedLine}
+        {legacyLine}
         <TenantPaymentHistory v3={v3} data={history} locale={session.locale} pathname="/t/pay" cursor={cursor} selectedReport={reportId} />
         <p className="fn">{t("i_pay_direct", { brand: t("i_brand") })}</p>
       </div>;
@@ -134,7 +139,7 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
             )}
           </>
         )}
-        {endedLine}
+        {legacyLine}
         <p className="fn">{t("i_pay_direct", { brand: t("i_brand") })}</p>
       </div>
     );
