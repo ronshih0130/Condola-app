@@ -79,7 +79,7 @@ test("MGT-197-AC2: both forms at 390px retain separate drafts and link each refu
     await page.goto("http://127.0.0.1/");
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
     const fee = page.getByTestId("owner-fee"), pick = (kind: string) => fee.locator(`input[value="${kind}"]`).check();
-    const rate = fee.getByLabel("比例（%）"), amount = fee.getByLabel("每月金額"), save = fee.getByRole("button");
+    const rate = fee.getByLabel("比例（%）"), amount = fee.getByRole("textbox", { name: "每月金額" }), save = fee.getByRole("button");
     await pick("fixed"); await amount.fill("83.50");
     await pick("percent"); await rate.fill("9");
     await pick("both");

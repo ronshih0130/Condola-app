@@ -85,3 +85,14 @@ test("MGT-218-AC3 with MGT-213-AC6: in the versions of a report the owner's part
       [[["Repair A", "\u2212NT$1,000"], ["Repair B", "\u2212NT$1,800"]], [[name, "\u2212NT$1,000"], ["Repair B", "\u2212NT$1,800"]]], "the first version was issued before and has no such fact");
   }
 });
+
+test("MGT-243: each version names both parts of its own fee and what came back; 2.0 keeps the stored name", () => {
+  const lines = [{ line_type: "management_fee", amount: "76300", description: "Synthetic name" }];
+  const feeTerms = { feeKind: "hybrid", feeHybridMode: "fixed_plus_percent", feePercentBp: "500", feeFixedMinor: "50000" };
+  const labels = (headings: boolean) => ledgerPanelView({ latest: null, versions: [{ id: "v2", version_no: 2, reason: "r", actor_user_id: "u", actor_role: null, actor_name: null, created_at: "t",
+    lines, feeTerms: { ...feeTerms, feeReturned: "30000" } }], canRecord: false, deliveries: null, currency: "TWD", minorUnit: 2, timezone: "Asia/Taipei",
+    original: { issuedAt: "t", issuedBy: null, issuedByRole: null, lines, feeTerms }, staff: false,
+  } as unknown as Parameters<typeof ledgerPanelView>[0], { statementId: "s", locale: "zh-TW", headings }).versions.map(version => version.items?.[0].label);
+  assert.deepEqual(labels(true), ["已確認租金的 5%，加每月固定 NT$500", "已確認租金的 5%，加每月固定 NT$500，減去退租結算更正後退回的 NT$300"]);
+  assert.deepEqual(labels(false), ["Synthetic name", "Synthetic name"]);
+});

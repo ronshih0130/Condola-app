@@ -31,13 +31,15 @@ type Calculated = Pick<StatementCalculation, "propertyAmounts" | "fee" | "rule" 
 /** MGT-243: a percentage and a fixed amount added together. */
 export const hasFeeParts = (rule: Calculated["rule"]) => rule?.kind === "hybrid" && rule.hybrid_mode === "fixed_plus_percent";
 
-/** The fee's row with both parts, or null when the report doesn't have both. */
+/** The fee's row with both parts, and what came back of an earlier fee (MGT-236-AC15). Null when the report doesn't have both parts. */
 export function combinedFeeLabel(terms: StatementTerms, locale: Locale) {
   const both = terms.feeKind === "hybrid" && terms.feeHybridMode === "fixed_plus_percent"
     && /^\d+$/.test(terms.feePercentBp ?? "") && /^\d+$/.test(terms.feeFixedMinor ?? "");
   if (!both) return null;
-  return ownerFeeCopy(locale).bothRow.replace("{n}", percentText(Number(terms.feePercentBp)))
-    .replace("{amount}", () => statementSignedMoney(terms.feeFixedMinor!, terms.currency ?? "TWD", locale));
+  const fee = ownerFeeCopy(locale), share = fee.ofRent.replace("{n}", percentText(Number(terms.feePercentBp)));
+  const money = (minor: string) => statementSignedMoney(minor, terms.currency ?? "TWD", locale);
+  const row = fee.bothRow.replace("{share}", share).replace("{amount}", () => money(terms.feeFixedMinor!));
+  return BigInt(terms.feeReturned ?? "0") ? feeReturnedAfter(row, money(terms.feeReturned!), locale) : row;
 }
 
 /** The rows a report is issued with. The preview takes them from here too, so staff check what the owner will see. */
@@ -105,7 +107,7 @@ export function statementGroups(lines: readonly StatementRow[], terms: Statement
     const { line_type, description } = line;
     const text = description?.trim() ?? "";
     if (line_type === "management_fee") {
-      if (both) return back ? feeReturnedAfter(both, back, locale) : both;
+      if (both) return both;
       if (terms.feeKind === "percent" && /^\d+$/.test(terms.feePercentBp ?? "")) {
         const percent = percentText(Number(terms.feePercentBp));
         return back ? feeReturnedText(back, percent, locale) : fee.ofRent.replace("{n}", percent);

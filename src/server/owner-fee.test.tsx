@@ -99,8 +99,8 @@ test("MGT-197-AC1/AC2: both values and their refusals survive a fresh view", () 
     last={{ input, reason: "percent", fields: ["percent", "amount"] }} />);
   assert.deepEqual([...form.matchAll(/type="radio"[^>]*value="(\w+)"/g)].map(match => match[1]), ["percent", "fixed", "both", "none"]);
   assert.match(form, /Percentage plus fixed amount/);
-  assert.match(form, /name="percent"[^>]*aria-invalid="true"[^>]*value="101"[^>]*><p[^>]*>Enter a rate/);
-  assert.match(form, /name="amount"[^>]*aria-invalid="true"[^>]*value="2.5"[^>]*><p[^>]*>Enter a whole amount above 0, such as 500\./);
+  assert.match(form, /aria-invalid="true"[^>]*name="percent"[^>]*value="101"[^>]*><p[^>]*>Enter a rate/);
+  assert.match(form, /aria-invalid="true"[^>]*name="amount"[^>]*value="2.5"[^>]*><p[^>]*>Enter a whole amount above 0, such as 500\./);
   const read = html({ canEdit: false, setting: { kind: "both", percent: "7.5", amount: "1,500", label: "Synthetic" } });
   assert.match(read, /租金百分比 7\.5%，加固定金額 TWD 1,500/);
   assert.doesNotMatch(read, /<input|<button/);

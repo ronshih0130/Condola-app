@@ -24,10 +24,10 @@ type Statement = { id: string; owner_contact_id: string; currency: string; perio
 type StatementActor = { version_no: number; actor_role: string | null; actor_name: string | null };
 type VersionSummary = { id: string; version_no: number; reason: string; actor_user_id: string; created_at: string; snapshot: OwnerNetSnapshot };
 type VersionItems = { lines?: StatementLine[]; deposit?: string | null;
-  feeTerms?: Pick<Figures, "feeKind" | "feePercentBp" | "feeHybridMode" | "feeFixedMinor"> };
+  feeTerms?: Pick<Figures, "feeKind" | "feePercentBp" | "feeHybridMode" | "feeFixedMinor" | "feeReturned"> };
 function versionItems(doc: Figures & { lines: StatementLine[] }): VersionItems {
-  const { lines, deposit, feeKind, feePercentBp, feeHybridMode, feeFixedMinor } = doc;
-  return { lines, deposit, ...(feeHybridMode && { feeTerms: { feeKind, feePercentBp, feeHybridMode, feeFixedMinor } }) };
+  const { lines, deposit, feeKind, feePercentBp, feeHybridMode, feeFixedMinor, feeReturned } = doc;
+  return { lines, deposit, ...(feeHybridMode && { feeTerms: { feeKind, feePercentBp, feeHybridMode, feeFixedMinor, feeReturned } }) };
 }
 export type VersionView = VersionSummary & StatementActor & VersionItems;
 export type DeliveryView = { id: string; version_id: string | null; channel: "email"; result: ReportDeliveryResult; adapter: "mock"; actor_user_id: string; created_at: string };
