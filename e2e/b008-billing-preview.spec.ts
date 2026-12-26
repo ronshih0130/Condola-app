@@ -103,7 +103,8 @@ test("statement and close preview",async ({page},info)=>{
   await signIn(page,ACCOUNTS.admin);
   await page.goto(`/api/demo/locale?set=en&next=${encodeURIComponent(path)}`);
   const preview=page.getByTestId("statement-amount-preview");
-  await expect(preview).toContainText("Expenses");
+  const advances=preview.getByText("Advances",{exact:true}).locator("..");
+  await expect(advances.getByText("NT$0",{exact:true})).toBeVisible();
   await expect(page.getByTestId("preview-generate")).toBeVisible();
   await top(page);
   await page.screenshot({path:info.outputPath(`statement-${width}.png`),fullPage:true});
@@ -114,8 +115,10 @@ test("statement and close preview",async ({page},info)=>{
   await page.getByTestId("preview-generate").click();
   await page.waitForURL(/\/m\/statements\/[0-9a-f-]{36}$/);
   const statementId=new URL(page.url()).pathname.split("/").at(-1)!;
-  const amount=await db(async(c)=>(await c.query(`SELECT expenses_minor::text AS value FROM owner_statements WHERE id=$1`,[statementId])).rows[0].value);
-  expect(Number(amount)).toBe(20000);
+  const amounts=await db(async(c)=>(await c.query(`SELECT s.expenses_minor::text AS applied, o.assessed_minor::text AS assessed
+    FROM owner_statements s JOIN app.owner_statement_offsets o ON o.statement_id=s.id AND o.org_id=s.org_id
+    WHERE s.id=$1 AND o.expense_id=$2`,[statementId,fixture.expense])).rows[0]);
+  expect(amounts).toEqual({applied:"0",assessed:"20000"});
   adminSessionId=await db(c=>insertTestAuthSession(c,USERS.admin));
   const run=await prepareUtilityRun({...admin,sessionId:adminSessionId},{unitId:fixture.unit,periodStart:"2099-07-01",periodEnd:"2099-07-31",rateMajor:4,totalKwh:null,billTotalMajor:100,overrideReason:"",readings:[]});
   await db((c)=>c.query(`UPDATE utility_allocation_lines SET amount_minor=amount_minor+100 WHERE id=(SELECT id FROM utility_allocation_lines WHERE run_id=$1 ORDER BY id LIMIT 1)`,[run.runId]));
