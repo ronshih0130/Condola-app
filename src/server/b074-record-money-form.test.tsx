@@ -247,7 +247,7 @@ test("MGT-200-AC7: before the owner's first report the note names that report, f
   assert.equal(await page.getByTestId("payment-month-saved").textContent(), "此屋主的報表從 12 月開始，此筆款項因此計入 12 月的報表。");
 });
 
-test("MGT-198-AC7: the same Taipower bill once more: the warning comes before saving, another one is saved once, and a failed check never stops it, in both designs", { timeout: 240000 }, async t => { for (const [file, form] of [["expense-form", "ExpenseForm"], ["v4/expense-form", "ExpenseFormV4"]]) {
+test("MGT-198-AC7: the same Taipower bill once more: the warning comes before saving, another one is saved once, and without an answer nothing is saved, in both designs", { timeout: 240000 }, async t => { for (const [file, form] of [["expense-form", "ExpenseForm"], ["v4/expense-form", "ExpenseFormV4"]]) {
   const open = () => mount(t, `import React from 'react'; import {createRoot} from 'react-dom/client';
     import {${form}} from './src/components/${file}';
     window.saved=[];window.checks=[];
@@ -271,10 +271,11 @@ test("MGT-198-AC7: the same Taipower bill once more: the warning comes before sa
   await slow.getByTestId("same-bill").waitFor(); assert.deepEqual([await saved(slow), await slow.evaluate(() => (window as unknown as { checks: string[] }).checks)], [[], ["慢", "台電"]]);
   assert.equal(await slow.evaluate(() => document.activeElement?.textContent), "WARNING");
   for (const note of ["清潔", "offline"]) {
-    const fresh = await open();
+    const fresh = await open(), answered = note === "清潔";
     await fresh.getByTestId("expense-amount").fill("6400"); await fresh.getByTestId("expense-note").fill(note); await fresh.getByTestId("expense-save").click();
-    await fresh.waitForFunction(() => (window as unknown as { saved: string[] }).saved.length > 0);
-    assert.deepEqual([await saved(fresh), await fresh.getByTestId("same-bill").count()], [[note], 0]);
+    const problem = fresh.getByTestId("expense-problem"); await problem.waitFor(); // Also after the saving: the action here gives no answer.
+    if (!answered) assert.equal(await problem.textContent(), makeT("zh-TW")("i_generic"));
+    assert.deepEqual([await saved(fresh), await fresh.getByTestId("same-bill").count(), await fresh.getByTestId("expense-note").inputValue()], [answered ? [note] : [], 0, note]);
   }
   if (form === "ExpenseForm") continue;
   // 4.0 says at the field what the server would refuse, before asking or saving, and nothing typed is lost.
