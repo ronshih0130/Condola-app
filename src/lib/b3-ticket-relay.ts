@@ -53,7 +53,7 @@ export type EstimateRelay = {
   /** For the aria label: who holds the current step. */
   now: { party: RelayParty; step: RelayStep; you: boolean; name: string | null } | null;
   hidden: RelayHidden[];
-  /** Staff stopped the vendor's link and nobody has taken over. The turn says 處理中 (R8), as if the vendor were still on it. Read by 4.0 only. */
+  /** Staff stopped the vendor's link and nobody has taken over, nor written any progress since it was sent out. The turn says 處理中 (R8), as if the vendor were still on it. Read by 4.0 only. */
   stopped?: true;
 };
 
@@ -187,7 +187,7 @@ export function estimateRelay(f: EstimateFacts): EstimateRelay {
     nodes = [T, M("in_progress", "now"), ...O(ownerState), V("next"), cost];
   } else { hidden.push("snapshot_mismatch"); return out(null, null, null); }
   if (!lead && !hidden.some(h => h.startsWith("lead_"))) hidden.push("lead_other");
-  const stopped = rule === "R8" && step === "in_progress" && canAct && !jobs.currentCreatedAt && jobs.any && jobs.latestRevoked && jobs.ownStaff === false;
+  const stopped = f.status === "assigned" && rule === "R8" && step === "in_progress" && canAct && !jobs.currentCreatedAt && jobs.any && jobs.latestRevoked && jobs.ownStaff === false;
   return { ...out(nodes, line, lead), ...(stopped ? { stopped } : {}) };
 }
 

@@ -242,6 +242,8 @@ test("TK-RELAY-BLOCKED real: the vendor's real rejection → 重新派工 lead a
 
 test("a link staff stopped, one that ran out, own staff and a new vendor, told apart by the real turn (Brand 4.0)", async () => {
   const f = await fixture(100), read = async () => { const { now, why, stopped } = estimate(await loadTicketRelay(admin, f.ticket)); return [now?.party, now?.step, why, stopped]; };
+  // As the dispatch of an open repair leaves it (dispatchVendor); stopping the link does not touch it.
+  await db.query("UPDATE public.maintenance_tickets SET status='assigned' WHERE id=$1", [f.ticket]);
   assert.deepEqual(await read(), ["v", "do_repair", null, undefined]);
   await db.query("UPDATE public.repair_vendor_jobs SET expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1", [f.job]);
   assert.deepEqual(await read(), ["m", "dispatch", "blocked_link", undefined]);
@@ -250,6 +252,10 @@ test("a link staff stopped, one that ran out, own staff and a new vendor, told a
   await db.query("UPDATE public.maintenance_tickets SET assigned_member_id=(SELECT id FROM public.org_members WHERE org_id=$2 AND user_id=$3) WHERE id=$1", [f.ticket, ORG_ID, USERS.maintenance]);
   assert.deepEqual(await read(), ["m", "in_progress", null, undefined]);
   await db.query("UPDATE public.maintenance_tickets SET assigned_member_id=NULL WHERE id=$1", [f.ticket]);
+  // The company goes on by itself and writes a progress: the old words are back.
+  await db.query("UPDATE public.maintenance_tickets SET status='in_progress' WHERE id=$1", [f.ticket]);
+  assert.deepEqual(await read(), ["m", "in_progress", null, undefined]);
+  await db.query("UPDATE public.maintenance_tickets SET status='assigned' WHERE id=$1", [f.ticket]);
   await db.query(`INSERT INTO public.repair_vendor_jobs(id,org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,created_by)
     VALUES($1,$2,$3,'陳師傅','+886900000000','Weekdays',$4,clock_timestamp()+interval '1 day',$5)`, [randomUUID(), ORG_ID, f.ticket, hashVendorToken(randomBytes(32).toString("base64url")), USERS.admin]);
   assert.deepEqual(await read(), ["v", "do_repair", null, undefined]);

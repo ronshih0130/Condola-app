@@ -100,11 +100,13 @@ test("MGT-150-AC1/AC3 approved emergency frame: 屋 still open, 廠 now, one why
 });
 
 test("a link stopped by staff is told apart from work that goes on (Brand 4.0)", () => {
-  const stop = (over: object = {}, turn: object = {}) => estimateRelay(facts({ rule: "R8", step: "in_progress", jobs: job({ currentCreatedAt: null, latestRevoked: true, ownStaff: false, ...over }), ...turn }));
+  const stop = (over: object = {}, turn: object = {}) => estimateRelay(facts({ status: "assigned", rule: "R8", step: "in_progress", jobs: job({ currentCreatedAt: null, latestRevoked: true, ownStaff: false, ...over }), ...turn }));
   assert.equal(stop().stopped, true);
   // Nobody was sent, somebody of the company has it, the next vendor has it, it wasn't read, or this person can't act.
   for (const over of [{ any: false, latestRevoked: false }, { ownStaff: true }, { currentCreatedAt: "2030-11-14T10:00:00Z" }, { ownStaff: undefined }]) assert.ok(!("stopped" in stop(over)), JSON.stringify(over));
   assert.ok(!("stopped" in stop({}, { canAct: false })));
+  // The company goes on by itself: once somebody has written a progress, the page asks for the next one again.
+  for (const status of ["in_progress", "on_hold"] as const) assert.ok(!("stopped" in stop({}, { status })), status);
   // Everything 3.0 draws stays as it was.
   const { stopped, ...rest } = stop(); assert.ok(stopped); assert.deepEqual(rest, stop({ ownStaff: true }));
 });
