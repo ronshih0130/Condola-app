@@ -612,7 +612,7 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
     // MGT-169 (harness only): read only for a submitted panel or ?rlog=, which this fixture never has.
     "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },
     "../../../../server/b169-history": { rejectedReportHistory: async () => assert.fail("only for ?rlog=") },
-    "../../../../server/money-ways": { moneyWays: async () => [] }, "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/staff-money": { moneyParamsV4: (params: unknown) => params, StaffMoneyV4: () => null },
+    "../../../../server/money-ways": { moneyWays: async () => [] }, "../../../../server/company-switches": { companySwitchOn: async () => false }, "./month-note": { MonthNote: () => null }, "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/staff-money": { moneyParamsV4: (params: unknown) => params, StaffMoneyV4: () => null },
     "../../../../server/line/staff-note": { paymentLineNotes: async () => new Map() }, "../../../../server/mgt195-after-confirm": { confirmedPayment: async () => assert.fail("OFF") }, "./confirmed-line": {},
     "../../../../server/errors": { FlowError }, "./confirm-panel": { moneyConfirmBannerError, MoneyLoading: () => null, PayConfirmDrawer: () => null },
     "../../../../i18n/lanes/brand-v3-pay-confirm": { payConfirmCopy: () => ({ title: "", emptyMonth: "" }) },

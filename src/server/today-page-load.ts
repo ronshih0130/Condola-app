@@ -1,4 +1,4 @@
-import type { BillRow, TodayMonthly, TodayTurns } from "../lib/b3-today";
+import type { BillRow, MonthBills, TodayMonthly, TodayTurns } from "../lib/b3-today";
 import { customRolesAdmitted, guardEffectiveSession } from "./b017-custom-role-governance";
 import { readTodaySnoozes, snoozeCandidates } from "./b077-today-snooze";
 import { todayBillsNotice } from "./b169-bills";
@@ -25,6 +25,7 @@ import { dashboard } from "./queries";
 import { remindersNamed } from "./reminders-not-sent";
 import { SharedRead, type Answers, type Ask, type ReadSettings } from "./shared-read";
 import { tenantThreadCreateOn } from "./tenant-thread";
+import { LEASES_WITHOUT_BILL_SQL } from "./leases-without-bill";
 import { ENDED_BILLS_SQL, withEndedBills, type EndedBill } from "./today-ended-bills";
 import { readTodayMonthlyTurn, readTodayTurn, readTodayTurns, TODAY_READS, todayAccess, type TodayFigure } from "./today-v3";
 import type { Session } from "./types";
@@ -155,8 +156,8 @@ const MONTH_BILLS_SQL = `SELECT coalesce(jsonb_agg(to_jsonb(b)), '[]'::jsonb) AS
    AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL OR NOT EXISTS (
      SELECT 1 FROM rooms rx WHERE rx.unit_id = u.id AND rx.archived_at IS NULL AND u.rental_mode = 'by_room'))
  ORDER BY p.name, u.label, r.label, l.id) b`;
-/** With lease_end_invoices: beside them what leases that are over add to the figure. */
-const MONTH_BILLS_WITH_ENDED_SQL = `SELECT m.bills, (SELECT coalesce(jsonb_agg(to_jsonb(e)), '[]'::jsonb) FROM (${ENDED_BILLS_SQL}) e) AS ended FROM (${MONTH_BILLS_SQL}) m`;
+/** With lease_end_invoices: also what leases that are over add to the figure. */
+const MONTH_WITH_ENDED_SQL = `SELECT m.bills, (SELECT coalesce(jsonb_agg(to_jsonb(e)), '[]'::jsonb) FROM (${ENDED_BILLS_SQL}) e) AS ended FROM (${MONTH_BILLS_SQL}) m`;
 
 const refused = () => new FlowError("errors.forbidden");
 const answer = async <T>(asked: PromiseSettledResult<T>): Promise<T> => { if (asked.status === "rejected") throw asked.reason; return asked.value; };
@@ -211,15 +212,21 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     sql: `SELECT coalesce(jsonb_agg(to_jsonb(b)), '[]'::jsonb) AS bills FROM (${reportBillsSql(leaseEndSwitchOn(on))}) b`,
     values: reportBillsParams(org, rows.map(row => ({ id: row.id, lease: row.lease_id })), new Date()) }), (row: { bills: ReportBillRow[] }) => reportBillsFrom(row.bills));
   /** The large number: readTodayMonthly, whose three transactions become one snapshot, so the month cannot turn in between. */
-  const month: Ask<Admission, TodayMonthly> = { ...FIGURE, by: figuresBy,
+  const month = (): Ask<Admission, TodayMonthly> => ({ ...FIGURE, by: figuresBy,
     ask: ({ period, currency }) => {
       if (!period || !currency) throw new Error("Missing monthly context");
       // Without the switches nobody knows whether ended leases belong in it: no number then, never a smaller one. (Whoever may see
       // the number may see one of the lists, so the switches have been asked.)
       if (gate.state !== "ready") throw new Error("Missing company switches");
-      return { sql: leaseEndSwitchOn(gate.switches) ? MONTH_BILLS_WITH_ENDED_SQL : MONTH_BILLS_SQL, values: [org] };
+      return { sql: leaseEndSwitchOn(gate.switches) ? MONTH_WITH_ENDED_SQL : MONTH_BILLS_SQL, values: [org] };
     },
-    from: (row: { bills: (BillRow & { lease_id: string })[]; ended?: EndedBill[] }, { period, currency }) => ({ rows: row.ended ? withEndedBills(row.bills, row.ended) : row.bills, month: Number(period!.slice(5)), defaultCurrency: currency! }) };
+    from: (row: { bills: (BillRow & { lease_id: string })[]; ended?: EndedBill[] }, { period, currency }) => ({ rows: row.ended ? withEndedBills(row.bills, row.ended) : row.bills, month: Number(period!.slice(5)), defaultCurrency: currency! }) });
+
+  /** MGT-233: how many leases have their bill of this month and how many have none. A statement of its own, behind the lists
+   * and in their snapshot, so that a slow or broken count takes nothing along, with a shorter limit than theirs, because the page waits for it; the
+   * next statement sets its own again. Asked only with billing_previews. */
+  const withoutBill = gate.state === "ready" && gate.switches.on.billing_previews === true;
+  const billCounts = (): Ask<Admission, MonthBills> => ({ limit: "1s", seqscan: "on", by: figuresBy, ask: () => ({ sql: LEASES_WITHOUT_BILL_SQL, values: [org] }), from: (row: { counts: MonthBills }) => row.counts });
 
   /** The small numbers. Refused or switched off is decided here, exactly as each reader decides it.
    * `repairIds`: the repairs whose titles are still to be read, or null. */
@@ -258,7 +265,7 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     const read = await person.all({
       ...(switches && access.paymentAllowed ? { payments: payments(), overdue: overdue() } : {}),
       ...(switches && access.rentalAllowed ? { rentals: rentals(switches) } : {}),
-      numbers: numbers.together, ...(monthly ? { monthly: month } : {}),
+      numbers: numbers.together, ...(monthly ? { monthly: month(), ...(withoutBill ? { billCounts: billCounts() } : {}) } : {}),
     }, paymentsFirst ? PAYMENT : undefined);
     const reports = read.payments?.status === "fulfilled" && read.payments.value.rows.length ? read.payments.value : null;
     const again = read.numbers!.status === "rejected" ? numbers.again() : {};
@@ -280,6 +287,8 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     };
     const small = <K extends "bank" | "monthClose" | "reply", R extends { state: string }>(key: K, allowed: boolean, to: (value: NonNullable<Numbers[K]>) => R) =>
       !switches || !allowed ? absent : readTodayTurn(async () => to(await number(key)), key === "monthClose" ? "month_close" : key);
+    if (read.billCounts?.status === "rejected") logServerError("leases_without_bill", read.billCounts.reason);
+    const counted = read.billCounts?.status === "fulfilled" ? { counts: read.billCounts.value } : {};
     const lent = await turn("rentals", read.rentals, value => ({ state: "ready" as const, ...value }));
     const [facts] = await Promise.allSettled([repairIds ? number("repairs").then(rows => repairFactsFrom(repairIds, rows)) : {}]);
     return {
@@ -291,7 +300,7 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
         reply: await small("reply", access.replyAllowed, ({ threads, oldest, onlyThread }) => ({ state: "ready" as const, threads, oldest, ...(onlyThread ? { onlyThread } : {}) })),
       },
       interim: await readTodayTurn(async () => ({ state: "ready" as const, data: await number("interim") }), "interim") as TodayFigure<NonNullable<Numbers["interim"]>>,
-      monthly: (monthly ? await readTodayTurn(async () => ({ state: "ready" as const, data: await answer(read.monthly!) }), "monthly") : off) as TodayFigure<TodayMonthly>,
+      monthly: (monthly ? await readTodayTurn(async () => ({ state: "ready" as const, data: { ...await answer(read.monthly!), ...counted } }), "monthly") : off) as TodayFigure<TodayMonthly>,
       facts,
     };
   }
