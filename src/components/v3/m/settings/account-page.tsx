@@ -24,7 +24,7 @@ import { CHALLENGE_COOKIE } from "../../../../server/auth";
 import { BACKUP_COOKIE, backupDisplay } from "../../../../server/backup";
 import { hasPersonalReminders } from "../../../../server/perms";
 import type { Session } from "../../../../server/types";
-import { ACCOUNT_CSS_HREF, AccountError, AccountLayout, AccountLoading } from "./account";
+import { ACCOUNT_CSS_HREF, ACCOUNT_PAGE_HREF, AccountError, AccountLayout, AccountLoading } from "./account";
 
 /** The query today's account actions send back (`/m/account?…`); read the same way as today. */
 export type AccountParams = { error?: string; saved?: string; enroll?: string; backup?: string; profile?: string; panel?: string };
@@ -57,9 +57,10 @@ export function AccountContent({ session, params, read, backup, v4 }: {
   const panel = !v4 ? null : params.backup === "1" ? "codes" : params.enroll === "1" || params.error === "errors.mfaRequired" ? "mfa"
     : profileMessage && named ? "name" : passwordKey ? "password"
     : params.panel === "password" || params.panel === "mfa" || params.panel === "devices" || (params.panel === "name" && named) ? params.panel : null;
-  const error = v4?.errorText(t, params.error) ?? "";
-  const alert = error ? <p className="b4-err" role="alert" data-testid="error-banner">{error}</p> : null;
   const inMfa = panel === "mfa" && (params.enroll === "1" || params.error === "errors.mfaRequired");
+  // A wrong code isn't a wrong password: the sign-in page's own sentence for it.
+  const error = v4 && words && inMfa && params.error === "errors.authInvalid" ? words.twoStep.wrong : v4?.errorText(t, params.error) ?? "";
+  const alert = error ? <p className="b4-err" role="alert" data-testid="error-banner">{error}</p> : null;
   const pending = t("i_portal_working");
   const signOutOthers = t("i_sign_out_others");
   const basicsNote = staff || profileMessage ? <div className={v4 ? "b4-m" : "v3-acct-note"}>
@@ -168,7 +169,7 @@ export function AccountContent({ session, params, read, backup, v4 }: {
       nameEdit={nameEdit} basicsNote={basicsNote} password={password} mfa={mfa} devices={devices}
       panel={panel} mfaTitle={challenge?.secret ? words.twoStep.setup : copy.mfa}
       codesTitle={words.codes.title}
-      codes={backup?.clearCookie ? <v4.BackupCodesV4 codes={backup.codes} words={words.codes} /> : null}
+      codes={backup?.clearCookie ? <v4.BackupCodesV4 codes={backup.codes} words={{ ...words.codes, say: t("i_backup_once") }} gone={`${ACCOUNT_PAGE_HREF}?panel=mfa`} /> : null}
       notice={<>
         {(panel === "password" && passwordKey) || inMfa ? null : alert}
         {params.saved === "1" ? <p className="b4-st ok" role="status">{t("i_saved")}</p> : warning}

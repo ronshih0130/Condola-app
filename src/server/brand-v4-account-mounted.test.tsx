@@ -51,7 +51,7 @@ test("MGT-137 / PLT-61 account panels keep the original form submissions and fie
       b.onResolve({ filter: /(?:^|\/)server\/(?:auth-actions|staff-profile-actions|auth|b073-account)$|^next\/(?:navigation|link|headers)$/ },
         ({ path }) => ({ path: path.split("/").at(-1)!, namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, ({ path }) => ({ loader: "tsx", contents:
-        path === "navigation" ? "const router = { push: url => window.accountNavigate(url) }; export const useRouter = () => router;"
+        path === "navigation" ? "const router = { push: url => window.accountNavigate(url), replace: url => window.accountNavigate(url) }; export const useRouter = () => router;"
           : path === "link" ? `import React from "react";
             export const useLinkStatus = () => ({ pending: false });
             export default ({ href, prefetch, scroll, ...props }) => <a {...props} href={href} onClick={event => {
@@ -88,7 +88,7 @@ test("MGT-137 / PLT-61 account panels keep the original form submissions and fie
           const call = request.postDataJSON() as Call;
           calls.push(call);
           if (hold) await new Promise<void>(done => { gate.release = done; });
-          return route.fulfill({ json: call.action === "clear" ? { next: `${accountPath}?backup=1`, setting: "cleared" } : { next, setting } });
+          return route.fulfill({ json: call.action === "clear" ? { next: `${accountPath}?backup=1${v4 ? "" : "&old=1"}`, setting: "cleared" } : { next, setting } });
         }
         return route.fulfill({ contentType: "text/html", body: `<!doctype html><html lang="zh-TW"><style>${css}</style><div id="root"></div></html>` });
       });
@@ -110,8 +110,9 @@ test("MGT-137 / PLT-61 account panels keep the original form submissions and fie
         hold = true;
         await save.dblclick();
         await page.getByRole("button", { name: t("i_portal_working") }).waitFor();
-        assert.equal(calls.length, 1);
+        for (let wait = 0; !gate.release && wait < 100; wait += 1) await page.waitForTimeout(20);
         assert.ok(gate.release);
+        assert.equal(calls.length, 1);
         hold = false; gate.release();
       } else await save.click();
       await page.waitForURL("**/*error=errors.authInvalid*");
@@ -180,6 +181,9 @@ test("MGT-137 / PLT-61 account panels keep the original form submissions and fie
       await cleared;
       if (v4) {
         assert.equal(await page.getByTestId("backup-codes").locator("li").count(), 6);
+        assert.ok((await dialog.innerText()).includes(t("i_backup_once")));
+        // One Enter too many must not close the panel: the codes can't be shown again.
+        assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("data-testid") !== "b4-sheet-close" && !!document.activeElement?.closest("dialog")), true);
         await page.getByTestId("b4-sheet-close").click();
         await page.getByTestId("backup-codes").waitFor({ state: "detached" });
       }
