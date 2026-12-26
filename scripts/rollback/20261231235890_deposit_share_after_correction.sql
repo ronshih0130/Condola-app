@@ -1,6 +1,4 @@
--- Undo MGT-236-AC6. The old offset cannot reconstruct a restored rent entry after cash filled electricity.
--- Both versions return owner_share verbatim once sent. No stored share, bill, report entry or offset
--- is recalculated or removed, so even that entry is safe to keep. New increases can be wrong again.
+-- Roll back the corresponding readers too. Sent shares and accounting entries stay as stored.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
@@ -8,22 +6,66 @@ SET LOCAL statement_timeout = '60s';
 DO $check$
 DECLARE fn regprocedure; body text;
 BEGIN
+  fn := 'app.b011_bill_part_guard()'::regprocedure;
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> 'f28643a85781d70083e311b584793ccc' THEN RAISE EXCEPTION 'deposit share: % differs from the reviewed text', fn; END IF;
+  fn := 'app.b011_bill_parts(uuid,uuid,bigint,bigint)'::regprocedure;
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> 'da82427ac264b117b56dc66728810cb6' THEN RAISE EXCEPTION 'deposit share: % differs from the reviewed text', fn; END IF;
   fn := 'app.b011_bill_share(app.deposit_settlement_lines)'::regprocedure;
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> '052fe5ad2b5ae4403d7c4f7347022c78' THEN RAISE EXCEPTION 'deposit share: % differs from the reviewed text', fn; END IF;
+  IF md5(body) <> 'a8524094127e42332bce46a27d3713ea' THEN RAISE EXCEPTION 'deposit share: % differs from the reviewed text', fn; END IF;
   fn := 'app.b011_open_rent(uuid,integer)'::regprocedure;
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> 'ac4dc7e508fc5f90e207fc548418313a' THEN RAISE EXCEPTION 'deposit share: % differs from the reviewed text', fn; END IF;
+  IF md5(body) <> '478b10f95ccfcf9559f08031e8c5158e' THEN RAISE EXCEPTION 'deposit share: % differs from the reviewed text', fn; END IF;
   fn := 'app.owner_report_unpaid_bills(uuid,uuid[],text,date)'::regprocedure;
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> '1992a6c859d5b438907ac628d7ad3924' THEN RAISE EXCEPTION 'deposit share: % differs from the reviewed text', fn; END IF;
-  fn := 'app.deposit_settled_before(uuid,uuid,timestamptz)'::regprocedure;
+  IF md5(body) <> '1eaf0c426370b05933bbd6a156da31fd' THEN RAISE EXCEPTION 'deposit share: % differs from the reviewed text', fn; END IF;
+  fn := 'app.b011_bill_lines(uuid,uuid)'::regprocedure;
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> '1cdf79a08ae1c92642ad751a5ae2a2b0' THEN RAISE EXCEPTION 'deposit share: % differs from the reviewed text', fn; END IF;
+  IF md5(body) <> '89623567fa0726321785de09da03292b' THEN RAISE EXCEPTION 'deposit share: % differs from the reviewed text', fn; END IF;
+  fn := 'app.b011_bill_history(uuid,uuid,timestamptz,jsonb)'::regprocedure;
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> 'd6a1b07b3e1aac83baad5e751a9b7c17' THEN RAISE EXCEPTION 'deposit share: % differs from the reviewed text', fn; END IF;
   fn := 'app.b011_bill_cash(uuid,uuid,timestamptz)'::regprocedure;
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> '59ade2ded746c6043b511d75aec914d8' THEN RAISE EXCEPTION 'deposit share: % differs from the reviewed text', fn; END IF;
+  IF md5(body) <> '21a5de97c9aefb053fd657617d94de9c' THEN RAISE EXCEPTION 'deposit share: % differs from the reviewed text', fn; END IF;
+  fn := 'app.b011_income_parts(uuid,uuid)'::regprocedure;
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> 'fe16261639179dab6162a18fca1377ef' THEN RAISE EXCEPTION 'deposit share: % differs from the reviewed text', fn; END IF;
 END $check$;
+
+DROP TRIGGER b011_history_insert ON public.invoices;
+DROP TRIGGER b011_history_update ON public.invoices;
+
+CREATE OR REPLACE FUNCTION app.b011_bill_part_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p WHERE p.oid='app.b011_open'::regproc AND pg_catalog.pg_get_userbyid(p.proowner)=current_user) THEN
+  RAISE EXCEPTION 'Deposit settlement write unavailable' USING ERRCODE='42501';
+ END IF;
+ RETURN NEW;
+END $$;
+
+CREATE OR REPLACE FUNCTION app.b011_bill_parts(p_org uuid,p_invoice uuid,p_from bigint,p_amount bigint) RETURNS TABLE(part int,kind text,amount_minor bigint)
+LANGUAGE sql STABLE SECURITY DEFINER ROWS 5 SET search_path=pg_catalog,pg_temp AS $$
+ WITH charges AS (
+  SELECT il.charge_type::text AS charge,il.amount_minor AS amount,il.line_no,il.id,
+   il.charge_type='credit' AND il.description LIKE '沖銷電費%' AS power_credit
+  FROM public.invoice_lines il WHERE il.org_id=p_org AND il.invoice_id=p_invoice
+ ), credit AS (SELECT greatest(coalesce(-sum(c.amount) FILTER (WHERE c.power_credit),0),0) AS total FROM charges c
+ ), netted AS (
+  SELECT c.charge,c.line_no,c.id,coalesce(array_position(ARRAY['rent','add_on','late_fee','one_off','maintenance','utility','deposit','adjustment','credit'],c.charge),0) AS turn,
+   greatest(c.amount,0)-CASE WHEN c.charge='utility' THEN least(greatest(c.amount,0),greatest(k.total-coalesce(sum(greatest(c.amount,0)) OVER (PARTITION BY c.charge
+     ORDER BY c.line_no,c.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0),0)) ELSE 0 END AS amount
+  FROM charges c CROSS JOIN credit k WHERE NOT c.power_credit
+ ), placed AS (
+  SELECT n.charge,n.amount,row_number() OVER w AS part,sum(n.amount) OVER w-n.amount AS before FROM netted n WINDOW w AS (ORDER BY n.turn,n.line_no,n.id)
+ )
+ SELECT p.part::int,CASE p.charge WHEN 'rent' THEN 'rent' WHEN 'utility' THEN 'utility' WHEN 'deposit' THEN 'none' ELSE 'other' END,
+  (least(p.before+p.amount,p_from::numeric+p_amount)-greatest(p.before,p_from))::bigint
+ FROM placed p WHERE least(p.before+p.amount,p_from::numeric+p_amount)>greatest(p.before,p_from) ORDER BY p.part
+$$;
 
 CREATE OR REPLACE FUNCTION app.b011_bill_share(l app.deposit_settlement_lines) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -76,21 +118,21 @@ BEGIN
       FROM open_bills i JOIN collected c ON c.lease_id = i.lease_id;
 END $$;
 
-CREATE OR REPLACE FUNCTION app.deposit_settled_before(p_org uuid,p_invoice uuid,p_at timestamptz) RETURNS bigint
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-BEGIN
- IF NOT app.deposit_report_reader(p_org) THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
- RETURN coalesce((SELECT x.amount_minor FROM public.invoices i JOIN app.deposit_settlement_records h ON h.org_id=i.org_id AND h.lease_id=i.lease_id AND h.sent_version>0
-   JOIN LATERAL (SELECT v.version_no FROM app.deposit_settlement_versions v WHERE v.settlement_id=h.id AND v.sent_at<p_at ORDER BY v.version_no DESC LIMIT 1) v ON true
-   JOIN app.deposit_settlement_lines x ON x.settlement_id=h.id AND x.version_no=v.version_no AND x.removed_at IS NULL AND x.source_invoice_id=i.id
-  WHERE i.org_id=p_org AND i.id=p_invoice),0);
-END $$;
-
+DROP FUNCTION app.b011_income_parts(uuid,uuid);
 DROP FUNCTION app.b011_bill_cash(uuid,uuid,timestamptz);
+DROP FUNCTION app.b011_bill_history(uuid,uuid,timestamptz,jsonb);
+DROP FUNCTION app.b011_bill_lines(uuid,uuid);
+ALTER TABLE public.invoices DROP COLUMN has_sent_deduction;
 
 DO $check$
 DECLARE fn regprocedure; body text;
 BEGIN
+  fn := 'app.b011_bill_part_guard()'::regprocedure;
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> '89308addebd00080a7f3b4e1142effa4' THEN RAISE EXCEPTION 'deposit share: % differs from the reviewed text', fn; END IF;
+  fn := 'app.b011_bill_parts(uuid,uuid,bigint,bigint)'::regprocedure;
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> 'b561670054775cce86de48ba32ac9dfb' THEN RAISE EXCEPTION 'deposit share: % differs from the reviewed text', fn; END IF;
   fn := 'app.b011_bill_share(app.deposit_settlement_lines)'::regprocedure;
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
   IF md5(body) <> 'bfd8390bbc757a9d404d74db0c80398c' THEN RAISE EXCEPTION 'deposit share: % differs from the reviewed text', fn; END IF;
@@ -100,8 +142,5 @@ BEGIN
   fn := 'app.owner_report_unpaid_bills(uuid,uuid[],text,date)'::regprocedure;
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
   IF md5(body) <> 'ce2abde1c2bf8f688ba890bf3aff63a9' THEN RAISE EXCEPTION 'deposit share: % differs from the reviewed text', fn; END IF;
-  fn := 'app.deposit_settled_before(uuid,uuid,timestamptz)'::regprocedure;
-  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> '2dbb83e9025cb19fcc7ae4e566fa0103' THEN RAISE EXCEPTION 'deposit share: % differs from the reviewed text', fn; END IF;
 END $check$;
 COMMIT;

@@ -60,7 +60,7 @@ export const PAY_CONFIRM_SQL = `SELECT p.id::text, p.status::text AS status, p.a
  LEFT JOIN contacts c ON c.id = p.payer_contact_id AND c.org_id = $1
  WHERE p.org_id = $1 AND p.id = $2 AND p.source = 'tenant_portal'`;
 
-const PLAN_INVOICES_SQL = `SELECT id::text,balance_minor::text,period_start::text FROM invoices
+const PLAN_INVOICES_SQL = `SELECT id::text,balance_minor::text,period_start::text,has_sent_deduction FROM invoices
  WHERE org_id=$1 AND lease_id=(SELECT lease_id FROM payments WHERE org_id=$1 AND id=$2) AND ${ALLOCATION_BILLS_SQL}`;
 
 /** P-ADM, P-MGR, P-ACC (pay.record, the same key actionConfirmPayment guards). P-MNT throws errors.forbidden

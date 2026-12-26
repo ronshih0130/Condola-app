@@ -53,13 +53,15 @@ export function reportChargeRows(payments: readonly Payment[], homes: BillHomes 
     const amounts = allocation.lines.map(line => BigInt(line.amount_minor)), home = homes?.[allocation.invoice_id];
     const allocated = BigInt(allocation.amount_minor), prior = BigInt(allocation.prior_minor);
     // A payment that covers the bill alone shows it as it was made, credits included.
-    const whole = !payment.is_deposit && prior === zero && allocated === amounts.reduce((sum, n) => sum + n, zero);
+    const whole = !allocation.paidByLine && !payment.is_deposit && prior === zero && allocated === amounts.reduce((sum, n) => sum + n, zero);
     const charges = allocation.lines.map((line, n) => ({ charge_type: line.charge_type, description: line.description,
       // A deposit's payment is for the deposit only, whatever else is on the bill.
       amount_minor: payment.is_deposit && line.charge_type !== "deposit" ? zero : amounts[n] }));
-    const before = paidPerLineBig(charges, payment.is_deposit ? zero : prior), after = paidPerLineBig(charges, payment.is_deposit ? allocated : prior + allocated);
+    const after = paidPerLineBig(charges, allocation.paidByLine ? zero : payment.is_deposit ? allocated : prior + allocated);
+    const receivedByLine = allocation.paidByLine ?? paidPerLineBig(charges, payment.is_deposit ? zero : prior)
+      .map((line, i) => after[i].paid - line.paid);
     return allocation.lines.flatMap((line, n) => {
-      const received = whole ? amounts[n] : allocation.paidByLine?.[n] ?? after[n].paid - before[n].paid, text = named(line, home?.month, locale);
+      const received = whole ? amounts[n] : receivedByLine[n], text = named(line, home?.month, locale);
       return whole || received !== zero ? [{ at: { day: payment.paid_on, place: home?.place ?? "", month: home?.month ?? "", line: n, id: allocation.id }, row: {
         key: `${allocation.id}:${line.id}`, line, received, bill: whole || received === after[n].asked ? null : after[n].asked,
         name: home?.place ? `${home.place}${locale === "zh-TW" ? "・" : " · "}${text}` : text } }] : [];

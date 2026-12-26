@@ -1,3 +1,4 @@
+import { loadBillHistories, placeBill } from "./bill-placement";
 import type { Client } from "pg";
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { brandV3ReadForOrg } from "./brand-v3";
@@ -70,13 +71,18 @@ export async function previewLeft(client: Client, calc: StatementCalculation): P
       date: expense.incurred_on, bill: place.bill, utility: expense.category === "utility", total: String(expense.assessed), deducted: String(expense.applied), left: String(expense.open) });
   }
   const held = calc.properties.filter(property => !property.effective_to || property.effective_to > calc.start).map(property => property.property_id);
-  const bills = await many<{ lines: Array<{ open_rent_minor?: string; charge_type: string; amount_minor: string; description: string | null }>; paid: string }>(client,
+  const bills = await many<{ lines: Array<{ sent_bill_id?: string; charge_type: string; amount_minor: string; description: string | null }>; paid: string }>(client,
     "SELECT lines, paid FROM app.owner_report_unpaid_bills($1,$2::uuid[],$3,$4::date)", [calc.orgId, held, calc.currency, calc.end]);
+  const histories = await loadBillHistories(client, calc.orgId, bills.flatMap(bill => {
+    const id = bill.lines[0]?.sent_bill_id;
+    return id ? [{ id, has_sent_deduction: true }] : [];
+  }));
   return { lines, rent: bills.reduce((sum, bill) => {
-    // MGT-236: cash on electricity can leave a hole in rent. The reader
-    // supplies the bill's open rent when it has a settlement history.
-    const openRent = bill.lines[0]?.open_rent_minor;
-    if (openRent !== undefined) return sum + BigInt(openRent);
-    return sum + unpaidRent(bill.lines.map(line => ({ ...line, amount_minor: BigInt(line.amount_minor) })), BigInt(bill.paid));
+    const history = histories.get(bill.lines[0]?.sent_bill_id ?? "");
+    if (!history) return sum + unpaidRent(bill.lines.map(line => ({ ...line, amount_minor: BigInt(line.amount_minor) })), BigInt(bill.paid));
+    const { open } = placeBill(bill.lines, history);
+    const rent = open.reduce((total, n, i) => total + (bill.lines[i].charge_type === "rent" ? n : zero), zero);
+    const balance = bill.lines.reduce((total, line) => total + BigInt(line.amount_minor), -BigInt(bill.paid));
+    return sum + (rent < balance ? rent : balance);
   }, zero) };
 }
