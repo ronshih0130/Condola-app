@@ -109,5 +109,6 @@ test("the edit route only asks for the organization switch after consent, archiv
   assert.deepEqual(calls, ["consent", "session", "archive", "property", "owners", "brand"]);
   assert.match(html, /class="b4".*class="b4-lk b4-back" href="\/m\/properties\/p1".*Sample property<\/a><h1 class="b4-h1">編輯物件<\/h1>/);
   assert.equal((html.match(/<a\b/g) ?? []).length, 1);
-  assert.ok(html.includes(render(form("v4"))));
+  // React puts its own script after the outermost element.
+  assert.ok(html.includes(render(form("v4")).replace(/<script>.*<\/script>$/s, "")));
 });

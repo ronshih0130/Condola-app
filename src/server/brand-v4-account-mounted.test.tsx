@@ -50,7 +50,7 @@ test("MGT-137 / PLT-61 account panels keep the original form submissions and fie
     plugins: [{ name: "account-stubs", setup(b) {
       b.onResolve({ filter: /(?:^|\/)server\/(?:auth-actions|staff-profile-actions|auth|b073-account)$|^next\/(?:navigation|link|headers)$/ },
         ({ path }) => ({ path: path.split("/").at(-1)!, namespace: "stub" }));
-      b.onLoad({ filter: /.*/, namespace: "stub" }, ({ path }) => ({ loader: "tsx", contents:
+      b.onLoad({ filter: /.*/, namespace: "stub" }, ({ path }) => ({ loader: "tsx", resolveDir: process.cwd(), contents:
         path === "navigation" ? "const router = { push: url => window.accountNavigate(url), replace: url => window.accountNavigate(url) }; export const useRouter = () => router;"
           : path === "link" ? `import React from "react";
             export const useLinkStatus = () => ({ pending: false });

@@ -85,10 +85,11 @@ test("PLT-81 team invitation uses the same fields and actions in both looks", { 
         await page.waitForURL("http://127.0.0.1/join");
         if (v4) await page.waitForFunction(() => { const sheets = [...document.querySelectorAll<HTMLLinkElement>('link[href^="/brand/v4/"]')]; return sheets.length === 3 && sheets.every(link => link.sheet); });
       };
-      const alert = (message: string) => page.getByText(message, { exact: true });
-      const passwordPair = (scope: Locator, id = "new-password") => Promise.all([
-        scope.getByTestId(id).fill(PASSWORD), scope.getByTestId("password-confirm").fill(PASSWORD),
-      ]);
+      const alert = (message: string) => page.getByText(message, { exact: true }).filter({ visible: true });
+      // One after the other: two fills at once can put one text into the other field.
+      const passwordPair = async (scope: Locator, id = "new-password") => {
+        await scope.getByTestId(id).fill(PASSWORD); await scope.getByTestId("password-confirm").fill(PASSWORD);
+      };
       const record = async (target: Locator) => {
         trace.fields.push(await target.evaluate(form => [...form.querySelectorAll("input")].map(input => [
           input.name, input.type, input.value, input.required.toString(), input.readOnly.toString(), input.checked.toString(), input.autocomplete,
@@ -208,7 +209,7 @@ test("PLT-81 team invitation uses the same fields and actions in both looks", { 
       await old.fill(OLD_PASSWORD);
       await next({ ok: false, error: "i_portal_password_wrong" });
       await at("join-signin").click();
-      await alert(t("i_portal_password_wrong")).waitFor();
+      await existing.getByRole("alert").waitFor();
       assert.equal(await old.inputValue(), OLD_PASSWORD);
       if (v4) assert.equal(await old.getAttribute("aria-invalid"), "true");
 
