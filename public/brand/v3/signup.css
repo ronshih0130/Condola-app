@@ -16,3 +16,6 @@
 .signup-v3 .signup-v3-field p { margin:0; font-size:13px; line-height:1.5; }
 .signup-v3 .signup-v3-field input { width:100%; }
 .signup-v3 .signup-v3-expired p { margin:0; }
+.signup-v3 form.col,.signup-v3 .signup-v3-expired { margin-top:16px; }
+.signup-v3 label.radio { flex-direction:row; align-items:flex-start; gap:10px; }
+.signup-v3 label.radio input { flex:none; min-height:0; margin-top:4px; }

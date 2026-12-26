@@ -89,15 +89,15 @@ export default async function ConfirmPage({
             <div className="alert warn" data-testid="signup-expired">
               {t("i_signup_expired")}
             </div>
-            <p data-testid="signup-expired-next">{t("i_signup_expired_next")}</p>
-            <form action={actionResendSignup} className="col">
+            <form action={actionResendSignup} className="col" style={{ marginTop: 16 }}>
+              <p data-testid="signup-expired-next">{t("i_signup_expired_next")}</p>
               <div className="fg">
                 <label className="f">{t("i_email_label")}</label>
                 <input className="inp" name="email" type="email" required data-testid="expired-email" />
               </div>
               <PendingSubmit className="btn pri" idle={t("i_signup_resend")} pending={t("i_signup_sending")} testId="signup-resend" />
+              <p className="small"><a href="/login">{t("i_sign_in")}</a></p>
             </form>
-            <p className="small"><a href="/login">{t("i_sign_in")}</a></p>
           </>
         )}
       </div>

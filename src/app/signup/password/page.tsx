@@ -33,7 +33,7 @@ export default async function SignupPasswordPage({ searchParams }: { searchParam
       <a className="btn pri block" href="/forgot">{t("i_reset_resend")}</a>
     </>
   );
-  if (v3) return <SignupShell step={2} title={t("i_reset_title")}><div className="col" style={{ marginTop: 16 }}>{body}</div></SignupShell>;
+  if (v3) return <SignupShell step={2} title={t("i_reset_title")}>{ready ? body : <div className="col" style={{ marginTop: 16 }}>{body}</div>}</SignupShell>;
   return (
     <div className="auth-wrap">
       <AuthBrand name={t("i_brand")} v2={brandV2Enabled()} />
