@@ -38,6 +38,7 @@ export function PropertyEditForm({ propertyId, stored, owners, save, look }: {
     return { ...result, typed, attempt: (previous?.attempt ?? 0) + 1 };
   }, null);
   const shown = refused ? refused.typed : stored;
+  const toAll = electricityGoesToAll(stored, typedNow);
   const wrong = FIELDS.find((name) => name === refused?.field);
   useEffect(() => {
     if (!refused) return;
@@ -95,9 +96,10 @@ export function PropertyEditForm({ propertyId, stored, owners, save, look }: {
         <option value="owner">{t("s_aecc842")}</option>
       </select>
     ))}
-    {/* MGT-238-AC2: said before anybody saves, and only when saving would write to every home and room. */}
-    <div role="status" data-testid="property-electricity-all">{electricityGoesToAll(stored, typedNow)
-      ? <p className={v4 ? "b4-note warn" : "hint"}>{propertyCopy(locale).electricityAll}</p> : null}</div>
+    {/* MGT-238-AC2: said before anybody saves, and only when saving would write to every home and room. Empty, it takes no room between the fields. */}
+    <div role="status" data-testid="property-electricity-all" style={toAll ? undefined : { position: "absolute" }}>
+      {toAll ? <p className={v4 ? "b4-note warn" : "hint"}>{propertyCopy(locale).electricityAll}</p> : null}
+    </div>
     <div className={v4 ? "b4-cols" : "grid3"}>
       {field("bill", <input className={inp} data-testid="property-bill" inputMode="decimal" placeholder={t("i_ph_bill")} {...props("bill")} />)}
       {field("usage", <input className={inp} data-testid="property-usage" inputMode="decimal" placeholder={t("i_ph_kwh")} {...props("usage")} />)}
