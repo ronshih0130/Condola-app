@@ -8,7 +8,7 @@ import { mgt226Copy } from "../../../i18n/lanes/brand-v3-mgt226";
 import { ownerConfirmPaymentAction, ownerRejectPaymentAction, ownerSamePaymentAction } from "../../../server/b062-owner-payment-actions";
 import type { ownerPendingPayments } from "../../../server/b062-owner-payments";
 import { moneyLabel } from "../../../server/format";
-import { ownerPaymentCopy, ownerPaymentMonth, ownerPaymentPeriod, ownerPaymentPlace, ownerPaymentWords } from "../../../i18n/lanes/brand-v3-owner-payment";
+import { ownerPaymentCopy, ownerPaymentLine, ownerPaymentMonth, ownerPaymentPeriod, ownerPaymentPlace, ownerPaymentWords } from "../../../i18n/lanes/brand-v3-owner-payment";
 import type { Locale } from "../../../i18n";
 
 export type PaymentState = Awaited<ReturnType<typeof ownerPendingPayments>>;
@@ -21,7 +21,7 @@ export function paymentMonths(row: PaymentRow, locale: Locale = "zh-TW") {
 export function PaymentRows({ rows, locale = "zh-TW" }: { rows: PaymentRow[]; locale?: Locale }) {
   const copy = ownerPaymentCopy(locale);
   return <ul className="owner-estimates">{rows.map(row => <li key={row.id}>
-    <div><b>{ownerPaymentWords(locale, Boolean(row.moreThanRent)).row(ownerPaymentPlace(row), paymentMonths(row, locale), amount(row, row.amountMinor, locale))}</b><div className="owner-badges"><span>{copy.pending}</span></div></div>
+    <div><b>{ownerPaymentLine(row, paymentMonths(row, locale), amount(row, row.amountMinor, locale), locale)}</b><div className="owner-badges"><span>{copy.pending}</span></div></div>
     <Link className="owner-action" href={paymentHref(row.id)}>{copy.confirm}</Link>
   </li>)}</ul>;
 }

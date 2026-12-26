@@ -58,14 +58,16 @@ test("OWN-38: a payment that also pays more than rent is called a bill, each par
 });
 test("OWN-38-AC11: the unit stands in the row, the drawer and the records; the tenant's name in the drawer alone", () => {
   const known = { ...row, space: "4F 401", tenant: "測試甲" }, rows = renderToStaticMarkup(<Rows rows={[known, { ...known, id: "22222222-2222-4222-8222-222222222222", moreThanRent: ["2"] }]}/>);
-  assert.match(rows, /<b>信義路公寓 4F 401 11–12 月租金 NT\$20,000<\/b>/); assert.match(rows, /<b>信義路公寓 4F 401 11–12 月帳單 NT\$20,000<\/b>/); assert.doesNotMatch(rows, /測試甲/);
-  assert.match(renderToStaticMarkup(<Rows locale="en" rows={[known]}/>), /<b>信義路公寓 4F 401 · November–December rent · NT\$20,000<\/b>/);
-  const facts = /<dl><dt>物件<\/dt><dd>信義路公寓 4F 401<\/dd><dt>租客<\/dt><dd>測試甲<\/dd><dt>/;
+  assert.match(rows, /<b>信義路公寓 4F\u00a0401，11–12\u00a0月租金 NT\$20,000<\/b>/); assert.match(rows, /<b>信義路公寓 4F\u00a0401，11–12\u00a0月帳單 NT\$20,000<\/b>/); assert.doesNotMatch(rows, /測試甲/);
+  assert.match(renderToStaticMarkup(<Rows locale="en" rows={[known]}/>), /<b>信義路公寓 4F\u00a0401 · November–December rent · NT\$20,000<\/b>/);
+  const facts = /<dl><dt>物件<\/dt><dd>信義路公寓 4F\u00a0401<\/dd><dt>租客<\/dt><dd>測試甲<\/dd><dt>/;
   assert.match(drawer(known), new RegExp(`${facts.source}金額`)); assert.match(drawer({ ...known, recorded: { shown: "a", company: "測試公司" } }), facts);
   // Without a name there is no 「租客」 row; without a unit the property stands alone, as before.
   assert.doesNotMatch(drawer({ ...row, space: "4F" }), /租客<\/dt>/); assert.match(drawer(row), /<dt>物件<\/dt><dd>信義路公寓<\/dd><dt>金額/);
+  assert.match(renderToStaticMarkup(<Rows rows={[row]}/>), /<b>信義路公寓 11–12 月租金 NT\$20,000<\/b>/, "a home without units keeps its line");
+  assert.match(renderToStaticMarkup(<Rows rows={[{ ...known, space: "Second floor front room" }]}/>), /Second floor front room，/, "a long name may break");
   const record = {id:row.id,property:row.property,space:"4F 401",amount_minor:row.amountMinor,currency:row.currency,months:["2026-12"],actor_role:"owner",actor_name:"Synthetic",confirmed_at:"2026-12-09 14:20"};
-  assert.match(renderToStaticMarkup(<PaymentRecords rows={[record]}/>), /<b>信義路公寓 4F 401 12 月租金 NT\$20,000<\/b>/);
+  assert.match(renderToStaticMarkup(<PaymentRecords rows={[record]}/>), /<b>信義路公寓 4F\u00a0401，12\u00a0月租金 NT\$20,000<\/b>/);
 });
 test("OWN-38: months of two years carry their years, on the page and in the records", () => {
   const plan = row.preview!.plan.map((part, at) => ({ ...part, periodStart: ["2026-12-01", "2027-01-01"][at] }));

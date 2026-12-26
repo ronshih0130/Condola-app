@@ -1,4 +1,5 @@
 import { makeT, type Locale } from "../index";
+import { displaySampleName } from "../../sample-name";
 import { mgt169Copy } from "./brand-v3-mgt169";
 import { centerCopy } from "./notification-center";
 import { moneyLabel } from "../../server/format";
@@ -15,8 +16,15 @@ export function ownerActorLabel(role: string | null, name: string | null, locale
   return locale === "en" ? `${label} ${name ?? "—"}` : `${label}${name ?? "—"}`;
 }
 
+/** 「4F 401」 and 「12 月租金」 stay on one line. A long name may still break at its spaces. */
+const together = (text: string) => text.length > 12 ? text : text.replaceAll(" ", "\u00a0");
 /** OWN-38-AC11: 「{物件} {單位}」, as 我的物件 writes it. Not for LINE, whose sentences name the property alone. */
-export const ownerPaymentPlace = (row: { property: string; space?: string }) => row.space ? `${row.property} ${row.space}` : row.property;
+export const ownerPaymentPlace = (row: { property: string; space?: string }) => row.space ? displaySampleName(`${row.property} ${together(displaySampleName(row.space))}`) : row.property;
+/** One payment in 3.0's 待你處理 and in 款項紀錄. After a unit stands a comma, so that its number and the month don't read as one. */
+export function ownerPaymentLine(row: { property: string; space?: string; moreThanRent?: unknown }, months: string, amount: string, locale: Locale) {
+  const words = ownerPaymentWords(locale, Boolean(row.moreThanRent)), place = ownerPaymentPlace(row);
+  return row.space && locale !== "en" ? `${place}，${together(words.monthRent(months))} ${amount}` : words.row(place, months, amount);
+}
 
 // OWN-38 — PROPOSED hub #507 (EN); approved zh-TW.
 export function ownerPaymentCopy(locale: Locale) {

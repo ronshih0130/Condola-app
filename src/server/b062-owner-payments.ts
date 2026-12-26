@@ -8,7 +8,7 @@ import { recordedQuestionOn } from "./one-transfer";
 import type { PaymentAllocation } from "./payment-allocation";
 import { onlyRentLines } from "./tenant-monthly-due-rules";
 import { ownerElevated } from "./payment-result-events";
-import { paymentSpacesOn, shownTenants, type PaymentSpace } from "./owner-report-space";
+import { paymentSpacesOn, shownTenant, type PaymentSpace } from "./owner-report-space";
 import { requireOrgScope } from "./org-guard";
 import { isUuid } from "./repair-rules";
 import { reasonLength, REJECT_REASON_MAX } from "./b169-paths";
@@ -44,7 +44,8 @@ async function moreThanRentOn(elevated: Client, orgId: string, invoiceIds: strin
   return new Set(bills.filter(bill => !onlyRentLines(bill.lines)).map(bill => bill.id));
 }
 
-export async function ownerPendingPayments(input: Session, paymentId: string | null = null) {
+/** `opened`: the payment whose drawer is open. Its row alone carries the tenant's name (OWN-38-AC11). */
+export async function ownerPendingPayments(input: Session, paymentId: string | null = null, opened: string | null = paymentId) {
   const s = await guardEffectiveSession(input,null);
   if (!isOwnerPaymentPersona(s) || !(await ownerPaymentsEnabled(s))) return {state:"forbidden"} as const;
   if (paymentId !== null && !isUuid(paymentId)) return {state:"forbidden"} as const;
@@ -82,11 +83,8 @@ export async function ownerPendingPayments(input: Session, paymentId: string | n
       });
       return rows;
     }, requireOrgScope(s),{isolation:"repeatable read",readOnly:true});
-    const tenants = await shownTenants(s,spaces);
-    return {state:"ready",rows: listed.map((row): typeof row & { /** For the drawer alone. */ tenant?: string } => {
-      const tenant = tenants.get(row.id);
-      return tenant ? {...row,tenant} : row;
-    })} as const;
+    const tenant = opened === null ? undefined : await shownTenant(s,spaces.get(opened));
+    return {state:"ready",rows: listed.map((row): typeof row & { tenant?: string } => tenant && row.id === opened ? {...row,tenant} : row)} as const;
   } catch { return {state:"unavailable"} as const; }
 }
 

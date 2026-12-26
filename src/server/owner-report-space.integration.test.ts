@@ -5,8 +5,11 @@ import test from "node:test";
 import { Client } from "pg";
 import { decideOwnerPayment, ownerPaymentRecords, ownerPendingPayments } from "./b062-owner-payments";
 import { decisionSession, selectOwnerAccount, setOwnerPaymentFlags, syntheticOwner } from "./b062-owner-payments.test.fixture";
+import { sessionLanding } from "./b064-notification-landing";
 import { ownerUnits } from "./b092-owner-units";
+import { recordPayment } from "./domain";
 import { ORG_ID, USERS } from "./ids";
+import { centerSessionOpen, centerSessionPage } from "./notification-center";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -14,14 +17,17 @@ import type { Session } from "./types";
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
 let db: Client;
+const oldBrand = process.env.BRAND_V2;
 test.before(async () => {
+  process.env.BRAND_V2 = "true";
   clone = await cloneTestDatabase();
   db = new Client({ connectionString: clone.url });
   await db.connect();
   await setOwnerPaymentFlags(db, true);
-  await setOwnerPaymentFlags(db, true, ["brand_v2", "brand_v3", "notification_events_v2"]);
+  await setOwnerPaymentFlags(db, true, ["brand_v2", "brand_v3", "notification_events_v2", "handoff_notifications_v3"]);
+  await setOwnerPaymentFlags(db, false, ["owner_payment_reminders", "line_owner_portal"]);
 });
-test.after(async () => { try { await db?.end(); } finally { await clone?.cleanup(); } });
+test.after(async () => { if (oldBrand === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = oldBrand; try { await db?.end(); } finally { await clone?.cleanup(); } });
 
 const one = async (sql: string, values: unknown[]) => (await db.query<{ id: string }>(sql, values)).rows[0].id;
 type Owner = Awaited<ReturnType<typeof syntheticOwner>>;
@@ -45,9 +51,18 @@ const report = async (property: string, lease: string) => one(`INSERT INTO payme
 const home = async (name: string) => one("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei') RETURNING id", [ORG_ID, name]);
 /** What the drawer says of each waiting report: property, unit, tenant. */
 async function told(session: Session) {
-  const read = await ownerPendingPayments(session);
-  assert.equal(read.state, "ready");
-  return new Map(read.state === "ready" ? read.rows.map(row => [row.id, [row.property, row.space, row.tenant]] as const) : []);
+  const list = await ownerPendingPayments(session);
+  assert.ok(list.state === "ready");
+  assert.doesNotMatch(JSON.stringify(list), /"tenant"/, "the list itself carries no tenant");
+  const all = new Map<string, unknown[]>();
+  for (const { id } of list.rows) {
+    const read = await ownerPendingPayments(session, null, id);
+    assert.ok(read.state === "ready");
+    assert.ok(read.rows.every(row => row.id === id || !("tenant" in row)), "only the open payment carries its tenant");
+    const row = read.rows.find(row => row.id === id)!;
+    all.set(id, [row.property, row.space, row.tenant]);
+  }
+  return all;
 }
 
 test("OWN-38-AC11: two units and a room of one property, each with its own name and tenant, as 我的物件 writes them", async t => {
@@ -74,6 +89,23 @@ test("OWN-38-AC11: two units and a room of one property, each with its own name 
     const next = await let_({ property, unit: split, room: b }, owner, ["測試戊"], ["2026-12-11", "2027-12-31"]), theirs = await report(property, next);
     const now = await told(owner.session);
     assert.deepEqual([now.get(other), now.get(theirs)], [["測試公寓", "4F 402", undefined], ["測試公寓", "4F 402", "測試戊"]]);
+  });
+  await t.test("a renewal beside the old lease, which is still active: the new lease's tenant for its own report, no name on the old one", async () => {
+    await db.query("UPDATE leases SET end_date='2026-12-10' WHERE id=$1", [leases[1]]);
+    const renewal = await let_({ property, unit: split, room: a }, owner, ["測試庚"], ["2026-12-11", "2027-12-31"]), theirs = await report(property, renewal);
+    const now = await told(owner.session);
+    assert.deepEqual([now.get(shared), now.get(theirs)], [["測試公寓", "4F 401", undefined], ["測試公寓", "4F 401", "測試庚"]]);
+    // A lease that has not begun changes nothing.
+    await let_({ property, unit: split, room: a }, owner, ["測試辛"], ["2028-01-01", "2028-12-31"]);
+    assert.deepEqual((await told(owner.session)).get(theirs), ["測試公寓", "4F 401", "測試庚"]);
+  });
+  await t.test("the day of moving out has passed, or the lease was terminated, and it is still active: no name; on the day itself the name stays", async () => {
+    const day = (offset: number) => db.query("UPDATE leases SET moved_out_on=(clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date+$2::int WHERE id=$1", [leases[0], offset]);
+    const seen: unknown[] = [];
+    for (const offset of [0, -1]) { await day(offset); seen.push((await told(owner.session)).get(whole)); }
+    await db.query("UPDATE leases SET moved_out_on=NULL,terminated_on='2027-01-31' WHERE id=$1", [leases[0]]); seen.push((await told(owner.session)).get(whole));
+    await db.query("UPDATE leases SET terminated_on=NULL WHERE id=$1", [leases[0]]); seen.push((await told(owner.session)).get(whole));
+    assert.deepEqual(seen, [["測試公寓", "3F", "測試甲"], ["測試公寓", "3F", undefined], ["測試公寓", "3F", undefined], ["測試公寓", "3F", "測試甲"]]);
   });
   await t.test("the versions of an open panel don't depend on the unit's name, and 款項紀錄 names it", async () => {
     const before = await ownerPendingPayments(owner.session, whole);
@@ -102,7 +134,37 @@ test("OWN-38-AC11: a co-owner who doesn't collect, a former, a later and another
   }
   const staff = await decisionSession(db, USERS.manager, "staff", "manager");
   assert.deepEqual(await ownerPendingPayments(staff, id), { state: "forbidden" });
+  const open = await ownerPendingPayments(owner.session, id);
+  assert.ok(open.state === "ready" && open.rows[0].preview);
+  assert.deepEqual(await decideOwnerPayment(owner.session, "confirm", { paymentId: id, version: open.rows[0].preview.version }), { ok: true });
+  assert.deepEqual((await ownerPaymentRecords(owner.session))?.map(row => [row.id, row.space]), [[id, "5F"]]);
+  for (const person_ of [beside, former, later, stranger]) assert.doesNotMatch(JSON.stringify(await ownerPaymentRecords(person_.session)), /5F|測試己/);
   // Once somebody else owns the home, the one who collected reads nothing of it any more.
   await db.query("UPDATE property_owners SET effective_to=current_date-1 WHERE property_id=$1 AND owner_contact_id=$2", [property, owner.contact]);
   assert.deepEqual(await ownerPendingPayments(owner.session, id), { state: "ready", rows: [] });
+  assert.doesNotMatch(JSON.stringify(await ownerPaymentRecords(owner.session)), /5F|測試己/);
+});
+
+test("OWN-38-AC11: two payments of the same amount in one property: each notice opens its own, and the drawer names the right unit", async () => {
+  const owner = await syntheticOwner(db, ORG_ID, "Synthetic owner of two"), property = await home("同名公寓");
+  await owns(property, owner, 10000, "2026-01-01");
+  const paid = new Map<string, unknown[]>();
+  for (const [label, user] of [["6F", USERS.tenant], ["7F", USERS.tenant2]] as const) {
+    const contact = await one("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant AND archived_at IS NULL LIMIT 1", [ORG_ID, user]);
+    const lease = await let_({ property, unit: await unit(property, label) }, owner, []);
+    await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, contact]);
+    const { paymentId } = await recordPayment(await decisionSession(db, user, "tenant"), { leaseId: lease, amountMajor: 15000, paidOn: "2026-12-04", last5: "12345", reference: "" });
+    paid.set(paymentId, ["同名公寓", label, (await db.query("SELECT display_name FROM contacts WHERE id=$1", [contact])).rows[0].display_name]);
+  }
+  const notices = (await centerSessionPage(owner.session)).items.filter(item => item.kind === "owner_payment_reported");
+  assert.deepEqual(notices.map(item => item.place), ["同名公寓", "同名公寓"], "the notice names the property alone (CoS 2026-12-26)");
+  const opened: string[] = [];
+  for (const notice of notices) {
+    const { location } = await sessionLanding(owner.session, await centerSessionOpen(owner.session, notice.recipient_id), { billCursor: async () => ({ found: false }) });
+    const id = new URL(location, "https://example.invalid").searchParams.get("payment")!, read = await ownerPendingPayments(owner.session, id);
+    assert.ok(read.state === "ready" && read.rows.length === 1);
+    assert.deepEqual([read.rows[0].property, read.rows[0].space, read.rows[0].tenant], paid.get(id));
+    opened.push(id);
+  }
+  assert.deepEqual(opened.sort(), [...paid.keys()].sort(), "both payments, each from its own notice");
 });
