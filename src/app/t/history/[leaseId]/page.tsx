@@ -17,13 +17,17 @@ import { readNotificationContext } from '@/lib/notification-context';
 import { ownerPrivacy } from '@/server/auth';
 import { brandV3EnabledForOrg } from '@/server/brand-v3';
 import { endedLeaseDue } from '@/server/ended-lease-pay';
+import { errorText } from '@/i18n/errors';
+import { pageBrandV4 } from '@/server/brand-v4';
+import { sentSettlement } from '@/server/sent-settlement';
+import { PastLeaseV4, pastPlace, PastPaymentsFailed } from '@/components/v4/tenant-past';
 
 export const dynamic = 'force-dynamic';
 export default async function TenantHistoryDetail({ params, searchParams }: { params: Promise<{ leaseId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   await requireCurrentConsent(undefined, 'page', '/t/history');
   const session = await getSession();
   if (session.kind !== 'tenant') redirect('/m');
-  const v3 = await brandV3EnabledForOrg(session.orgId);
+  const v3 = await brandV3EnabledForOrg(session.orgId), v4 = v3 && await pageBrandV4(session.orgId);
   const { leaseId } = await params;
   const t = tenantLeaseHistoryCopy(session.locale);
   const result = await tenantEndedLeaseDetail(session, leaseId);
@@ -46,6 +50,20 @@ export default async function TenantHistoryDetail({ params, searchParams }: { pa
   const bodyV3 = (open || waiting || stopped) && v3 && payments?.state === 'ready';
   const error = typeof query.error === 'string' ? query.error : undefined;
   const context = v3 ? readNotificationContext(query) : null;
+  if (v4) {
+    const shared = { locale: session.locale, calendar: session.calendar, page: `/t/history/${encodeURIComponent(leaseId)}` }, message = error ? errorText(makeT(session.locale), error) : null;
+    if (result.state === 'unavailable') return <PastLeaseV4 {...shared} result={result} owing={false} lead={false} settled={false} />;
+    const settled = (await sentSettlement(session, leaseId)).state === 'ready';
+    const failed = !hidden && (payments?.state === 'unavailable' || due?.state === 'unavailable'), body = !hidden && !failed && payments?.state === 'ready';
+    return <PastLeaseV4 {...shared} result={result} owing={Boolean(open)} lead={body && Boolean(open || waiting)} settled={settled}
+      creditMinor={body && payments?.state === 'ready' && payments.bill.state === 'credit' ? { amount: Math.abs(payments.bill.balanceMinor), currency: payments.bill.currency } : undefined}
+      notice={<>{context ? <><NotificationStyles /><NotificationContextLine context={context} locale={session.locale} now={new Date()} /></> : null}{message && !body && !ownReports ? <p className="b4-note danger" role="alert" data-testid="error-banner">{message}</p> : null}</>}>
+      {ownReports ? <EndedLeaseOwnReports v4 session={session} leaseId={leaseId} data={ownReports} cursor={cursor} selectedReport={reportId} withdraw={query.withdraw} errorKey={error} />
+        : failed ? <PastPaymentsFailed locale={session.locale} page={shared.page} />
+        : body ? <EndedLeasePayV3 session={session} leaseId={leaseId} company={(await ownerPrivacy(session.orgId)).name} params={query} place={pastPlace(result.lease)} />
+        : open ? <div className="b4-tenant b4-keep"><EndedLeasePay session={session} leaseId={leaseId} due={open} bill={null} /></div> : null}
+    </PastLeaseV4>;
+  }
   return <main data-testid="tenant-history-detail"><Link href="/t/history">{t.back}</Link><h1>{t.title}</h1>{result.state === 'unavailable' ? <p role="status">{t.unavailable}</p> : <>
     <h2>{result.lease.propertyLabel} / {result.lease.unitLabel}{result.lease.roomLabel ? ` / ${result.lease.roomLabel}` : ''}</h2>
     <p>{t.dates}{session.locale === "zh-TW" ? "：" : ": "}{result.lease.startsOn}–{result.lease.endsOn ?? t.noEnd} ({t.ended})</p>
