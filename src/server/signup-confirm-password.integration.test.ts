@@ -4,6 +4,7 @@ import test from "node:test";
 import { acceptInvite, completePasswordReset, createSession, inviteMember, requestPasswordReset, resetPassword, signIn } from "./auth";
 import { query } from "./db";
 import { ORG_ID, USERS } from "./ids";
+import { useEmailBinding } from "./mail";
 import { hashInviteToken } from "./portal-invite";
 import * as signup from "./signup";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -20,7 +21,7 @@ const provider = () => { process.env.SUPABASE_URL = "https://auth.invalid"; proc
 const local = () => { for (const key of ["SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_ANON_KEY", "CONDOLA_ENV"]) delete process.env[key]; };
 test.before(async () => { clone = await cloneTestDatabase(); });
 test.beforeEach(local);
-test.after(async () => { for (const key of ["SUPABASE_URL", "SUPABASE_ANON_KEY", "SIGNUP_MAIL_VIA", "NEXT_PUBLIC_SUPABASE_URL", "CONDOLA_ENV", "TEAM_INVITES_ORG_ALLOWLIST", "SUPABASE_SERVICE_ROLE_KEY"]) if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; await clone.cleanup(); });
+test.after(async () => { for (const key of ["SUPABASE_URL", "SUPABASE_ANON_KEY", "SIGNUP_MAIL_VIA", "NEXT_PUBLIC_SUPABASE_URL", "CONDOLA_ENV", "TEAM_INVITES_ORG_ALLOWLIST", "SUPABASE_SERVICE_ROLE_KEY", "MAIL_PROVIDER", "CONDOLA_SITE_URL"]) if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; await clone.cleanup(); });
 
 const address = () => `confirm.${randomUUID()}@example.test`;
 const idOf = async (email: string) => (await query<{ id: string }>("SELECT id::text AS id FROM auth.users WHERE email = $1", [email])).rows[0].id;
@@ -450,3 +451,72 @@ test("MGT-159: a second sign-up sends the mail again within the limit, and its a
   assert.deepEqual(await start(known), plain);
   assert.deepEqual(calls, ["/auth/v1/signup new", "/auth/v1/resend known"]);
 });
+
+for (const provided of ["done", "refused", "lost"] as const) {
+  test(`MGT-159 3.0: a mistyped address is corrected, the provider's answer is ${provided}`, { timeout: 30_000 }, async t => {
+    await query("INSERT INTO platform_settings(key, value) VALUES ('brand_v3_signup', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [JSON.stringify({ enabled: true })]);
+    // As at the provider: the local stand-in has neither.
+    await query("ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS recovery_sent_at timestamptz");
+    await query(`CREATE TABLE IF NOT EXISTS auth.one_time_tokens (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL,
+      token_type text NOT NULL, token_hash text NOT NULL, created_at timestamp NOT NULL DEFAULT now())`);
+    const first = address(), last = address(), signupHash = randomUUID(), resetHash = randomUUID();
+    const begun = await startSignup({ email: first, password: BEGUN, confirm: BEGUN, partnerCode: "", origin, meta, consent: true, v3: true });
+    assert.ok(begun.ok && "proof" in begun && "devToken" in begun && begun.devToken);
+    const id = await idOf(first), ours = (await requestPasswordReset(first)).token!;
+    await query("UPDATE auth.users SET recovery_token = $2, recovery_sent_at = now() WHERE id = $1", [id, resetHash]);
+    await query("INSERT INTO auth.one_time_tokens(user_id, token_type, token_hash) VALUES ($1, 'recovery_token', $2), ($1, 'confirmation_token', $3)", [id, resetHash, randomUUID()]);
+    await query("UPDATE signup_verifications SET created_at = now() - interval '10 minutes' WHERE user_id = $1", [id]); // The next mail needn't wait.
+    provider();
+    Object.assign(process.env, { CONDOLA_ENV: "production", SUPABASE_SERVICE_ROLE_KEY: randomUUID(), MAIL_PROVIDER: "cloudflare", CONDOLA_SITE_URL: "https://staging.condola.app" }); // Nothing leaves the test.
+    delete process.env.SIGNUP_MAIL_VIA;
+    const mails: { to: string; text: string }[] = [], asked: string[] = [];
+    useEmailBinding({ async send(message) { mails.push({ to: String(message.to), text: message.text || "" }); return { messageId: randomUUID() }; } });
+    t.mock.method(globalThis, "fetch", async (input: unknown, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname, method = init?.method ?? "GET";
+      asked.push(`${method} ${path.split("/")[4] ?? path.split("/")[3]}`);
+      if (method === "PUT" && provided === "refused") return new Response("{}", { status: 500 });
+      if (method === "PUT") await query("UPDATE auth.users SET email = $2 WHERE id = $1", [id, (JSON.parse(String(init?.body)) as { email: string }).email]);
+      if (method === "PUT" && provided === "lost") throw new Error("connection lost");
+      if (path.endsWith("/verify")) await query("UPDATE auth.users SET email_confirmed_at = now() WHERE id = $1", [id]);
+      const person = (await query<{ email: string; email_confirmed_at: Date | null }>("SELECT email, email_confirmed_at FROM auth.users WHERE id = $1", [id])).rows[0];
+      return Response.json(path.endsWith("/verify") ? { user: { id, ...person } } : { id, ...person, ...(path.endsWith("/generate_link") ? { hashed_token: signupHash } : {}) });
+    });
+    const correct = async () => {
+      const from = Date.now(), changed = await changeSignupEmail({ currentEmail: first, nextEmail: last, password: BEGUN, origin });
+      assert.ok(Date.now() - from < 5_000, "it waited for itself");
+      return changed;
+    };
+    try {
+      const changed = await correct();
+      assert.deepEqual(changed, provided === "refused" ? { ok: false, error: "required" }
+        : provided === "lost" ? { ok: true, email: first, devToken: null, mail: "failed" } : { ok: true, email: last, devToken: null });
+      // The links of a reset that went to the address before, ours and the provider's.
+      const before = asked.length;
+      assert.deepEqual(await resetPassword(ours, NEXT, NEXT), { ok: false, error: "expired" });
+      assert.deepEqual(await completePasswordReset({ tokenHash: resetHash, type: "recovery", password: NEXT, confirm: NEXT }), { ok: false, error: "expired" });
+      assert.equal(asked.length, before, "the provider isn't asked");
+      assert.deepEqual((await query<{ token_type: string }>("SELECT token_type FROM auth.one_time_tokens WHERE user_id = $1", [id])).rows, [{ token_type: "confirmation_token" }]);
+      if (provided === "refused") {
+        assert.equal(mails.length, 0);
+        const kept = await confirmSignupToken(begun.devToken, meta, begun.proof); // The address stays, and so does its mail.
+        assert.ok(kept.ok && kept.token);
+        local();
+        return assert.equal(await answer(first, BEGUN), "signed in");
+      }
+      if (provided === "lost") {
+        assert.equal(mails.length, 0);
+        assert.deepEqual(await correct(), { ok: true, email: last, devToken: null }); // The person tries again.
+      }
+      assert.deepEqual(mails.map(mail => mail.to), [last]);
+      const hash = /token_hash=([^&\s"]+)/.exec(mails[0].text)?.[1];
+      assert.equal(hash, signupHash);
+      const confirmed = await confirmSupabaseTokenHash(hash!, "signup", meta, begun.proof);
+      assert.ok(confirmed.ok && confirmed.token);
+      local();
+      assert.equal(await answer(last, BEGUN), "signed in");
+    } finally {
+      useEmailBinding(null);
+      for (const key of ["SUPABASE_SERVICE_ROLE_KEY", "MAIL_PROVIDER", "CONDOLA_SITE_URL"]) delete process.env[key];
+    }
+  });
+}
