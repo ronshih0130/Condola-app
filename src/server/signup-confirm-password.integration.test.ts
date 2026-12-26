@@ -6,7 +6,6 @@ import { query } from "./db";
 import { ORG_ID, USERS } from "./ids";
 import { hashInviteToken } from "./portal-invite";
 import * as signup from "./signup";
-import { signupLinkAsksPassword } from "./signup-proof";
 import { cloneTestDatabase } from "./test-database-clone";
 
 const { changeSignupEmail, confirmSignupToken, confirmSupabaseAccessToken, confirmSupabaseTokenHash, resendSignup, startSignup } = signup;
@@ -62,6 +61,7 @@ for (const v3 of [false, true]) {
   });
 
   test(`MGT-159 ${lane}: the page of the link asks for the password in another browser only, and opening it uses nothing`, async () => {
+    const { signupLinkAsksPassword } = await import("./signup-proof").catch(() => assert.fail("the page of the link asks for nothing"));
     const email = address(), begun = await begin(email, BEGUN), token = begun.devToken!;
     for (let opened = 0; opened < 2; opened += 1) {
       assert.deepEqual([await signupLinkAsksPassword({ token }, begun.proof), await signupLinkAsksPassword({ token }, undefined)], [false, true]);
