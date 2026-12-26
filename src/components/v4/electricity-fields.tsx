@@ -14,7 +14,7 @@ type Extra = {
 };
 const Bad = ({ id, testId, children }: { id: string; testId: string; children: ReactNode }) => <p id={id} role="alert" className="b4-err" data-testid={testId}>{children}</p>;
 
-function Drawn({ copy, labels, kind, spaces, registered, sums, typed, empty = null, asks, days = null, support, locale, title, payer, price, filled, refusal, children,
+function Drawn({ copy, labels, kind, spaces, registered, sums, typed, values, empty = null, asks, days = null, support, locale, title, payer, price, filled, refusal, children,
   again, choose, missing, miss, twoMeters, remind, single, kwh, value, type, asked, dates }: Fields & Extra & FieldParts) {
   const c = brandV4UtilitiesCopy(locale), id = useId(), question = useRef<HTMLFieldSetElement>(null), alert = useRef<HTMLParagraphElement>(null), refused = useRef<HTMLDivElement>(null), comma = locale === "zh-TW" ? "，" : ", ";
   // MGT-220-AC1: a registered month asks first. The fields are there from the start, so what was typed or filled in is always sent, and a refusal shows them again.
@@ -27,6 +27,8 @@ function Drawn({ copy, labels, kind, spaces, registered, sums, typed, empty = nu
     refused.current?.querySelector<HTMLInputElement>("input[name=currKwh]")?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the form is drawn
   }, []);
+  // 平均分攤 only uses the bill. A total registered with it goes along, and the result can warn about it, so it is on the page too.
+  const [withTotal] = useState(() => kind !== "even" || !!value("total") || !!values.total);
   const sum = again === "second" ? copy[kind === "whole" ? "sumWhole" : kind === "rooms" ? "sumRooms" : "sumEven"] : "";
   const bill = <label className="b4-f" htmlFor="utility-bill">{labels.bill}<input id="utility-bill" className="b4-inp" name="billTotal" data-testid="utility-bill" inputMode="decimal" autoComplete="off" value={value("bill")} onChange={event => type("bill")(event.target.value)} /></label>;
   /** A room's last registered figure. The whole unit's says nothing about sums, nor the last sum about one meter. */
@@ -47,7 +49,6 @@ function Drawn({ copy, labels, kind, spaces, registered, sums, typed, empty = nu
           onInvalid={event => { event.preventDefault(); miss(); alert.current?.scrollIntoView({ block: "center" }); }} onChange={() => choose(answer)} /><b>{copy[answer]}</b></label>)}
         <p ref={alert} id="electricity-again-missing" role="alert" className="b4-err">{missing ? copy.missing : ""}</p>
         <p className="b4-help">{copy.replaces}</p>
-        {support ? <p>{support}</p> : null}
       </fieldset></> : null}
     <input type="hidden" name="meters" value={twoMeters ? "2" : "1"} />
     {kind === "even" ? <div hidden={!shown}>{price}</div> : null}
@@ -63,11 +64,10 @@ function Drawn({ copy, labels, kind, spaces, registered, sums, typed, empty = nu
         {days.wrong ? <Bad id="bill-days-wrong" testId="bill-days-wrong">{days.wrong}</Bad> : null}
         <p id="bill-days-help" className="b4-help">{days.help}</p></div> : null}
       {remind ? <div className="b4-note" data-testid="electricity-sums"><p>{sums}</p><button type="button" className="b4-lk" data-testid="electricity-one-meter" onClick={single}>{copy.one}</button></div> : null}
-      {/* 平均分攤 only uses the bill. A total that was registered in 3.0 goes along unchanged. */}
-      {kind === "even" ? <div className="b4-power-part">{bill}<input type="hidden" name="totalKwh" value={value("total")} /><p className="b4-help">{c.even}</p></div>
+      {!withTotal ? <div className="b4-power-part">{bill}<input type="hidden" name="totalKwh" value={value("total")} /><p className="b4-help">{c.even}</p></div>
         : <div className="b4-power-part"><div className="b4-cols">{bill}
           <label className="b4-f" htmlFor="utility-total-kwh">{c.total}<input id="utility-total-kwh" className="b4-inp" name="totalKwh" data-testid="utility-total-kwh" inputMode="decimal" autoComplete="off" aria-describedby={`${id}-total`} value={value("total")} onChange={event => type("total")(event.target.value)} /></label></div>
-          <p id={`${id}-total`} className="b4-help">{c.totalHelp}</p></div>}
+          <p id={`${id}-total`} className="b4-help">{kind === "even" ? c.even : c.totalHelp}</p></div>}
       {kind === "even" ? null : <section>
         <h2 className="b4-h2">{labels.rooms}</h2>
         <p className="b4-help" role="status" data-testid="reading-filled">{spaces.some(space => same(space) && lastOf(space)?.filled === filled) ? filled : ""}</p>
@@ -83,6 +83,7 @@ function Drawn({ copy, labels, kind, spaces, registered, sums, typed, empty = nu
       {kind === "even" ? null : price}
     </div></div>
     {children}
+    {registered !== null && support ? <p className="b4-power-support">{support}</p> : null}
   </>;
 }
 

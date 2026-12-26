@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { ElectricityFields } from "../components/v3/m/utilities/electricity-fields";
 import { ElectricityFieldsV4 } from "../components/v4/electricity-fields";
+import { TaipowerPanel } from "../components/v3/m/utilities/taipower-panel";
 import { UtilitiesV4 } from "../components/v4/utilities";
 import { againCopy } from "../i18n/lanes/brand-v3-electricity-again";
 import { typedReading, typedReadingParams } from "../lib/typed-readings";
@@ -24,17 +25,17 @@ const text = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|"
 type Line = { id: string; room_id: string | null; space_label: string; bearer: string; tenant: string | null; description: string; amount: string; method: string; [more: string]: unknown };
 const line = (room: string, label: string, tenant: string | null, kwh: number, more: object = {}): Line => ({ id: `line-${label}-${tenant}`, room_id: room, space_label: label, bearer: tenant ? "tenant" : "owner", tenant, description: `電費 ${kwh} 度 × 5 元`, amount: String(kwh * 500), method: "submeter", previousKwh: 100, currentKwh: 100 + kwh, usage: String(kwh), ...more });
 const LINES = [line(A, "4A", "測試甲", 420), line(B, "4B", null, 60), line(C, "4C", "測試乙", 480)];
-type Given = { v4?: boolean; params?: Record<string, string | string[]>; staff?: "manager" | "accountant"; status?: string; lines?: Line[]; bill?: number | null; method?: string; open?: boolean; order?: ReadingView["order"]; adjustments?: object };
+type Given = { v4?: boolean; params?: Record<string, string | string[]>; staff?: "manager" | "accountant"; status?: string; lines?: Line[]; bill?: number | null; method?: string; open?: boolean; order?: ReadingView["order"]; adjustments?: object; locale?: "zh-TW" | "en"; /** A correction worked out and not confirmed: other readings and another price than the registration. */ review?: boolean; days?: [string, string]; total?: number | null };
 
-async function page({ v4 = true, params = {}, staff = "manager", status, lines = LINES, bill = 600000, method = "submeter", open = false, order, adjustments }: Given = {}) {
+async function page({ v4 = true, params = {}, staff = "manager", status, lines = LINES, bill = 600000, method = "submeter", open = false, order, adjustments, locale = "zh-TW", review = false, days = ["2026-12-01", "2026-12-31"], total = 1200 }: Given = {}) {
   const base = { unit_id: UNIT, property_id: UNIT, property_name: "測試公寓", unit_label: "4F", currency: "TWD", method, rate: "5.0000", lease_id: null };
   const spaces = [[A, "4A", "測試甲"], [B, "4B", null], [C, "4C", "測試乙"]].map(([space_id, space_label, tenant]) => ({ ...base, space_id, space_label, tenant }));
-  const run = { id: RUN, unit_id: UNIT, property_id: UNIT, property_name: "測試公寓", unit_label: "4F", currency: "TWD", status, period_start: "2026-12-01", period_end: "2026-12-31" };
-  const detail = status ? { run, rateMajor: 5, twoMeters: false, correctionSpaces: open ? spaces : [], correctionAvailable: open, correctionBillMajor: "6000", correctionTotalKwh: 1200, lines,
+  const run = { id: RUN, unit_id: UNIT, property_id: UNIT, property_name: "測試公寓", unit_label: "4F", currency: "TWD", status, period_start: days[0], period_end: days[1] };
+  const detail = status ? { run, rateMajor: 5, twoMeters: false, correctionSpaces: open ? spaces : [], correctionAvailable: open, correctionBillMajor: "6000", correctionTotalKwh: total, lines,
     adjustments: { publicKwhMilli: 240000, publicAmountMinor: 120000, billGapMinor: 0, billGapWarn: false, remainderMinor: 0, ...adjustments } } : null;
   const tenants = lines.filter(row => row.bearer === "tenant").reduce((sum, row) => sum + Number(row.amount), 0);
   const effect = status ? { payer: "company", billMinor: bill, tenantsMinor: tenants, currency: "TWD", billMonth: "2026-12", countsIn: bill === null ? null : "2026-12", recorded: null, earlierExpense: null, expenseId: null } : null;
-  const reading: ReadingView = { last: Object.fromEntries([A, B, C].map(room => [room, { kwh: 100, month: "2026-11", sameTenant: true }])), billed: null, typed: Object.fromEntries([A, B, C].flatMap(room => { const row = typedReading(params.typed, room); return row ? [[room, row]] : []; })), rate: null, ...(order && { order }) } as ReadingView;
+  const reading: ReadingView = { last: Object.fromEntries([A, B, C].map(room => [room, { kwh: 100, month: "2026-11", sameTenant: true }])), billed: params.error === "errors.utilityBilled" ? { kind: "next", month: "2027-01", runId: null } : null, typed: Object.fromEntries([A, B, C].flatMap(room => { const row = typedReading(params.typed, room); return row ? [[room, row]] : []; })), rate: null, ...(order && { order }) } as ReadingView;
   const mocks: Record<string, unknown> = {
     "next/server": { connection: async () => {} }, "@/components/management-empty-state": { ManagementEmptyState: ({ page: name }: { page: string }) => <i>empty {name}</i> }, "@/server/consent-gate": { requireCurrentConsent: async () => null },
     "@/components/ui": { ErrorBanner: ({ error }: { error?: string }) => error ? <b>banner {error}</b> : null, PageHeader: ({ title }: { title: string }) => <h1>{title}</h1> },
@@ -42,10 +43,10 @@ async function page({ v4 = true, params = {}, staff = "manager", status, lines =
     "@/components/utility-confirm": { PendingSubmit: ({ label, testId }: { label: string; testId: string }) => <button data-testid={testId}>{label}</button>, UtilityConfirmForm: ({ label }: { label: string }) => <button data-testid="confirm">{label}</button> },
     "@/server/actions": { actionPrepareUtility: "/prepare", actionVoidUtility: "/void" }, "@/server/taipower-action": { actionRecordTaipowerBill: "/record" },
     "@/server/brand-v2": { brandV2EnabledForOrg: async () => true }, "@/server/brand-v3": { brandV3ReadForOrg: async () => true }, "@/server/brand-v4": { pageBrandV4: async () => v4 },
-    "@/server/perms": { can: (_: unknown, key: string) => staff === "manager" || key === "pay.record" }, "@/server/session": { getSession: async () => ({ orgId: UNIT, locale: "zh-TW" }) },
+    "@/server/perms": { can: (_: unknown, key: string) => staff === "manager" || key === "pay.record" }, "@/server/session": { getSession: async () => ({ orgId: UNIT, locale }) },
     "@/server/statement-corrections": {}, "@/server/expense-correction-view": {}, "@/server/taipower-bill": { taipowerView: async () => ({ payer: "company", effect }) },
     "@/server/utility-posting": { listUtilityBoard: async () => ({ spaces, runs: [{ ...run, status: status ?? "posted" }], page: 1, runPage: 1, hasMore: false, runHasMore: false }), utilityRunDetail: async () => detail },
-    "@/server/utility-correction": { openElectricity: async (_: unknown, _unit: string, month: string) => ({ id: null, period: money.monthBounds(month) }), typedElectricity: async () => null, electricityReview: async () => null },
+    "@/server/utility-correction": { openElectricity: async (_: unknown, _unit: string, month: string, typed?: { start: string; end: string }) => ({ id: null, period: typed ?? money.monthBounds(month) }), typedElectricity: async () => null, electricityReview: async () => review ? { id: RUN, again: "correct", voided: null, inputs: {}, effect, detail: { ...detail, rateMajor: 6 }, typed: { billTotalMajor: 6500, totalKwh: 1300, twoMeters: false, readings: [A, B, C].map(spaceId => ({ spaceId, previousKwh: 111, currentKwh: 222 })) } } : null },
     "@/server/utility-taken-days": { takenDays: async () => null }, "@/server/utility-last-reading": { readingView: async () => reading },
   };
   const { outputText } = ts.transpileModule(readFileSync("src/app/m/rent/utilities/page.tsx", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } });
@@ -81,7 +82,7 @@ test("without a look 3.0's fields draw as before; the 4.0 look sends the same na
 test("opened from the menu it asks which home and month, with what was registered last", async () => {
   const html = await page();
   assert.match(html, /data-testid="utility-month-form"/);
-  assert.match(text(part(html, 'data-testid="utility-runs"')), /最近的分攤\|測試公寓 · 4F\|2026 年 12 月\|電費已登記/);
+  assert.match(text(part(html, 'data-testid="utility-runs"')), /最近的分攤\|測試公寓，4F\|2026 年 12 月\|電費已登記/);
   assert.ok(html.includes(`run=${RUN}`));
   assert.doesNotMatch(html, /utility-form"|utility-review|查無/);
   assert.match(part(html, "b4-back"), /href="\/m\/rent"/);
@@ -89,7 +90,7 @@ test("opened from the menu it asks which home and month, with what was registere
 
 test("a new month: who pays, the days, the bill, each room by its tenant, the price, and one 試算", async () => {
   const html = await page({ params: HOME }), said = text(html);
-  assert.match(said, /物件名稱\|測試公寓 · 4F\|帳單月份\|2026 年 12 月/);
+  assert.match(said, /物件名稱\|測試公寓，4F\|帳單月份\|2026 年 12 月/);
   const order = ["台電帳單由誰繳", "帳單起日", "帳單訖日", "台電帳單金額", "總表度數（可空白）", "各房度數", "4A", "測試甲", "上次登記：2026", "4B", "空房", "4C", "電價", "分攤方式", "每度電價（NT$）", "修改物件電費設定", "試算", "空房、公共用電和帳單差額不向租客收。"].map(words => said.indexOf(words, said.indexOf("台電帳單由誰繳")));
   assert.deepEqual(order, [...order].sort((a, b) => a - b), JSON.stringify(order)); assert.ok(order[0] >= 0);
   assert.equal(html.match(/已帶入上次登記的本期度數/g)?.length, 1, "once above the rooms");
@@ -102,7 +103,7 @@ test("a new month: who pays, the days, the bill, each room by its tenant, the pr
   assert.doesNotMatch(even, /本期度數|每度電價|公共用電/);
 });
 
-test("the result: tenants with their sum, then what the owner carries; the owner's sum only where both are the bill", async () => {
+test("the result: tenants with their sum, then what the owner carries; with a bill the two are always the whole bill", async () => {
   const html = await page({ params: REGISTERED, status: "draft" }), said = text(html);
   assert.equal(total(html, "tenants"), "NT$4,500"); assert.equal(total(html, "owner"), "NT$1,500");
   assert.match(said, /測試甲，4A\|420 度 × 5 元\|NT\$2,100/);
@@ -114,8 +115,15 @@ test("the result: tenants with their sum, then what the owner carries; the owner
   assert.equal(total(none, "tenants"), "NT$4,500"); assert.equal(total(none, "owner"), null);
   assert.doesNotMatch(none, /data-testid="utility-bill-total"/);
   const other = await page({ params: REGISTERED, status: "posted", bill: 610000 });
-  assert.equal(total(other, "owner"), null, "a bill whose cost was changed later is not the sum of the two");
-  assert.doesNotMatch(other, /data-testid="utility-bill-total"/);
+  const owner = (html: string) => text(part(html, 'data-testid="utility-owner"', 'data-testid="utility-bill-total"'));
+  assert.equal(total(other, "owner"), "NT$1,600", "the bill's cost was changed on 支出: the same sum as in the owner's report");
+  assert.match(owner(other), /公共用電\|[^|]*240[^|]*\|NT\$1,200\|帳單差額\|NT\$100/);
+  // 總表度數 left empty: the server only knows the rooms, and the rest of the bill is still the owner's.
+  const empty = await page({ params: REGISTERED, status: "draft", adjustments: { publicKwhMilli: 0, publicAmountMinor: 0 } });
+  assert.equal(total(empty, "owner"), "NT$1,500"); assert.match(owner(empty), /空房，4B\|60 度 × 5 元\|NT\$300\|帳單差額\|未填總表度數，含公共用電\|NT\$1,200/);
+  // The tenants pay more than the bill.
+  const less = await page({ params: REGISTERED, status: "draft", bill: 400000, adjustments: { publicKwhMilli: 0, publicAmountMinor: 0, billGapMinor: -80000 } });
+  assert.equal(total(less, "owner"), "NT$500"); assert.match(owner(less), /屋主多收\|NT\$500\|空房，4B\|60 度 × 5 元\|NT\$300\|帳單差額\|[−–-]NT\$800/);
 });
 
 test("平均分攤 with a room that changed tenants: each part has its days, and the empty days are the owner's", async () => {
@@ -165,4 +173,64 @@ test("a reading that was refused is explained under its room; one that names no 
   assert.equal(html.match(/本期度數低於上期度數/g)?.length, 1); assert.doesNotMatch(html, /banner/);
   const above = await page({ params: low });
   assert.ok(above.indexOf("本期度數低於上期度數") < above.indexOf('data-testid="utility-form"'));
+});
+
+test("a refusal about several rooms stands under the first and names them all", async () => {
+  const html = await page({ params: { ...REGISTERED, error: "errors.utilityOrder" }, status: "draft", order: { month: "2026-12", other: "2027-01", runId: RUN, spaces: [B, C], kind: "later" } });
+  assert.match(part(html, 'aria-label="4B 上期度數"', 'aria-label="4C 上期度數"'), /測試公寓 · 4F · 4B · 4C/);
+  assert.doesNotMatch(html, /b4-power-own/);
+  const one = await page({ params: { ...REGISTERED, error: "errors.utilityOrder" }, status: "draft", order: { month: "2026-12", other: "2027-01", runId: RUN, spaces: [C], kind: "later" } });
+  assert.match(part(one, 'aria-label="4C 上期度數"'), /b4-power-own/, "the row names it already");
+});
+
+test("a registration that is on a bill: the way to the next month, the result, and the form folded behind 修改 with what was typed", async () => {
+  const html = await page({ params: { ...REGISTERED, error: "errors.utilityBilled", again: "correct", bill: "7000" }, status: "posted", open: true });
+  const order = ["前往下個月的電費登記", 'data-testid="utility-review"', '<details class="b4-power-fold"', "這次要做什麼", 'value="7000"', 'data-testid="utility-preview"'].map(words => html.indexOf(words));
+  assert.deepEqual(order, [...order].sort((a, b) => a - b)); assert.ok(order[0] > 0);
+  assert.doesNotMatch(await page({ params: REGISTERED, status: "posted", open: true }), /b4-power-fold/);
+});
+
+test("屋主報表會怎麼變 without the 4.0 setting is 3.0's; with it 更正 stands in the row of the bill and the days come first, and the same is sent", () => {
+  const draw = (inRow: boolean | undefined, bill: number | null) => renderToStaticMarkup(<TaipowerPanel locale="zh-TW" money={minor => String(minor)} canPost unitId={UNIT} runId={RUN} record={"/record" as never} typed={bill === null ? { amount: "", from: "2026-12-01", to: "2026-12-31" } : undefined}
+    correct={bill === null ? null : { href: "/x", label: "更正" }} effect={{ payer: "company", billMinor: bill, tenantsMinor: 1, currency: "TWD", billMonth: "2026-12", countsIn: bill === null ? null : "2026-12", recorded: null, earlierExpense: null } as never} {...(inRow !== undefined && { inRow })} />);
+  const names = (html: string) => [...html.matchAll(/ name="([^"]*)"/g)].map(([, name]) => name);
+  assert.equal(draw(undefined, 6000), draw(false, 6000));
+  assert.match(draw(undefined, 6000), /<dt>扣除台電帳單<\/dt><dd>-6000<\/dd>[^]*<p><a class="btn" data-testid="taipower-correct" href="\/x">更正<\/a><\/p>/);
+  assert.match(draw(true, 6000), /<dt>扣除台電帳單<\/dt><dd><a class="b4-lk"[^>]*aria-label="更正 台電帳單"[^>]*>更正<\/a>-6000<\/dd>/);
+  assert.equal(draw(true, 6000).match(/taipower-correct/g)?.length, 1);
+  assert.deepEqual(names(draw(undefined, null)), ["unitId", "runId", "amount", "from", "to"]);
+  assert.deepEqual(names(draw(true, null)), ["unitId", "runId", "from", "to", "amount"]);
+});
+
+test("a correction refused at 確認 keeps the figures and the price of the 試算, not the registered ones", async () => {
+  const given = { params: { ...REGISTERED, review: RUN }, status: "posted", open: true, review: true };
+  const figures = (html: string) => ["prevKwh", "currKwh", "billTotal", "totalKwh", "rate"].map(name => [...new Set([...html.matchAll(new RegExp(`name="${name}" value="([^"]*)"`, "g"))].map(([, value]) => value))].join());
+  const tried = ["111", "222", "6500", "1300", "6"];
+  assert.deepEqual(figures(await page(given)), tried);
+  assert.deepEqual(figures(await page({ ...given, params: { ...given.params, error: "errors.utilityOrder" }, order: { month: "2026-12", other: "2027-01", runId: RUN, spaces: [C], kind: "later" } })), tried);
+  // 試算 was refused: what was typed for it stays.
+  assert.equal(figures(await page({ ...given, params: { ...given.params, error: "errors.amount", bill: "7000", kwh: "" } }))[2], "7000");
+});
+
+test("days that are no days leave the page standing, with the chosen month above the form", async () => {
+  for (const locale of ["zh-TW", "en"] as const) {
+    const html = await page({ locale, params: { ...HOME, error: "errors.date", from: "20261-12-01", to: "2026-12-31" } });
+    assert.match(part(html, 'data-testid="utility-period"', "</dd>"), locale === "en" ? /December 2026|Dec 2026/ : /2026 年 12 月/);
+    assert.match(html, /data-testid="bill-days-wrong"/); assert.match(html, /name="periodStart"[^>]*value="20261-12-01"|value="20261-12-01"[^>]*name="periodStart"/);
+  }
+});
+
+test("two months on one bill: the days stand with the result where no line of the bill names them", async () => {
+  const days: [string, string] = ["2026-11-01", "2026-12-31"];
+  const none = await page({ params: REGISTERED, status: "posted", staff: "accountant", bill: null, days });
+  assert.match(part(none, 'data-testid="utility-days"', "</p>"), /11\/1.*12\/31/);
+  assert.doesNotMatch(await page({ params: REGISTERED, status: "posted", days }), /utility-days/, "the line of the bill has them");
+  assert.doesNotMatch(await page({ params: REGISTERED, status: "posted", bill: null }), /utility-days/, "one calendar month");
+});
+
+test("平均分攤 shows 總表度數 only where one was registered: the result can warn about it", async () => {
+  const given = { params: REGISTERED, status: "posted", open: true, method: "even" };
+  assert.match(await page(given), /總表度數（可空白）/);
+  const none = await page({ ...given, total: null });
+  assert.doesNotMatch(none, /總表度數（可空白）/); assert.match(none, /type="hidden" name="totalKwh" value=""/);
 });

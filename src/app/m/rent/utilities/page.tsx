@@ -181,9 +181,11 @@ export default async function UtilityPostingPage({
   const registeredBill = registered && registered.correctionBillMajor !== null ? toMinor(Number(registered.correctionBillMajor)) : null;
   const kind: SplitKind = formSpaces.every((space) => space.method === "even") ? "even" : formSpaces.every((space) => space.space_id === selected?.id) ? "whole" : "rooms";
   const kindKey = kind === "whole" ? "Whole" as const : kind === "rooms" ? "Rooms" as const : "Even" as const;
-  const typedFields: FieldValues = review && !params.error ? {
-    bill: readingValue(review.typed.billTotalMajor), total: readingValue(review.typed.totalKwh),
-    ...Object.fromEntries(review.typed.readings.flatMap((row) => [[`prev:${row.spaceId}`, readingValue(row.previousKwh)], [`curr:${row.spaceId}`, readingValue(row.currentKwh)]])),
+  // 4.0: 確認登記電費 was refused, so the address has no figures: the form keeps those of the 試算, never the registered ones it was to replace.
+  const reviewed = review && (!params.error || (v4 && params.bill === undefined && params.kwh === undefined && params.typed === undefined)) ? review : null;
+  const typedFields: FieldValues = reviewed ? {
+    bill: readingValue(reviewed.typed.billTotalMajor), total: readingValue(reviewed.typed.totalKwh),
+    ...Object.fromEntries(reviewed.typed.readings.flatMap((row) => [[`prev:${row.spaceId}`, readingValue(row.previousKwh)], [`curr:${row.spaceId}`, readingValue(row.currentKwh)]])),
   } : {
     ...(typedHere && params.bill !== undefined && { bill: params.bill }), ...(typedHere && params.kwh !== undefined && { total: params.kwh }),
     ...Object.fromEntries(Object.entries(reading?.typed ?? {}).flatMap(([id, row]) => [[`prev:${id}`, row.prev], [`curr:${id}`, row.curr]])),
@@ -198,7 +200,7 @@ export default async function UtilityPostingPage({
   // MGT-239, 3.0: one price counts for every room of the registration, so rooms with other saved prices are named.
   const pricesNote = (price?: number) => (v3 && selected ? roomPricesNote(session.locale, selected.spaces.filter((space) => formSpaces.some((row) => row.space_id === space.space_id)), price) : null);
   const prices = pricesNote();
-  const rate = reading?.rate ?? (registration ? String(registration.rateMajor) : kept?.rateMajor != null ? String(kept.rateMajor) : selected?.rate ?? "");
+  const rate = reading?.rate ?? (v4 && reviewed?.detail.rateMajor != null ? String(reviewed.detail.rateMajor) : null) ?? (registration ? String(registration.rateMajor) : kept?.rateMajor != null ? String(kept.rateMajor) : selected?.rate ?? "");
   const head = selected ? <>
           <div className="row wrap" data-testid="utility-method" style={{ gap: 16, alignItems: "center", background: "#F6EEE6", borderRadius: 10, padding: "10px 14px" }}>
             <span>{t("i_split")}：<b>{methodLabel(t, formSpaces[0]?.method ?? null)}</b></span>
@@ -255,13 +257,16 @@ export default async function UtilityPostingPage({
     // Why a reading was refused stands under its room, where it is changed. Without such a room it stays above.
     const lower = params.error === "errors.utilityLower" ? typedRows.find(([, row]) => row.prev && row.curr && Number(row.curr) < Number(row.prev))?.[0] : undefined;
     const refusedRoom = editable && kind !== "even" ? formSpaces.find((space) => space.space_id === lower || reading?.order?.spaces.includes(space.space_id))?.space_id : undefined;
+    const home = selected?.spaces[0] ?? resultUnit;
+    // One refusal about several rooms names them all; about one room, the row above names it.
+    const several = params.error === "errors.utilityOrder" && (reading?.order?.spaces.length ?? 0) > 1;
     const here = (part?: "edit" | "void") => `${utilityHref({ run: params.run, unit: selected?.id, month: monthValue, review: review?.id, open: part })}${part === "edit" ? "#utility-edit" : ""}`;
     const listed = (at: { page?: number; runPage?: number }) => utilityHref({ month, historyUnit: params.historyUnit, ...at });
-    return <UtilitiesV4 locale={session.locale} money={money} units={[...units.values()].map((unit) => ({ id: unit.id, label: unit.label }))} chosen={selected ?? null} month={monthValue} period={formPeriod} canPost={canPost}
+    return <UtilitiesV4 locale={session.locale} money={money} units={[...units.values()].map((unit) => ({ id: unit.id, label: unit.label }))} chosen={selected && home ? { id: selected.id, property: home.property_name, unit: home.unit_label } : null} month={monthValue} period={isDay(formPeriod.start) && isDay(formPeriod.end) && formPeriod.end >= formPeriod.start ? formPeriod : period} canPost={canPost}
       pages={{ back: board.page > 1 ? listed({ page: board.page - 1 }) : null, next: board.hasMore ? listed({ page: board.page + 1 }) : null }}
       runs={{ rows: board.runs, href: (run) => utilityHref({ run: run.id, unit: run.unit_id, month: run.period_start.slice(0, 7), historyUnit: params.historyUnit }),
         back: board.runPage > 1 ? listed({ runPage: board.runPage - 1 }) : null, next: board.runHasMore ? listed({ runPage: board.runPage + 1 }) : null }}
-      empty={<ManagementEmptyState session={session} page="UTIL" />} archived={canPost && correctionDetail && !canPrepare ? archiveCopy(session.locale).unavailable : null}
+      empty={<ManagementEmptyState session={session} page="UTIL" />} billed={params.error === "errors.utilityBilled" && !deposits} archived={canPost && correctionDetail && !canPrepare ? archiveCopy(session.locale).unavailable : null}
       answer={[params.run, params.review, params.saved, params.error].join(" ")}
       notices={!billSentence && !said && (refusedRoom || !readingRefusal(params.error)) ? null : <>{billSentence ? <div className="alert bad" role="alert" data-testid="taipower-bill-taken">{billSentence}</div> : null}<ErrorBanner t={t} error={said} />{refusedRoom ? null : refusal}</>}
       saved={savedText ?? (params.saved === "void" ? t("i_utility_voided") : null)} editing={params.open === "edit" || !!refusedRoom} voiding={!!unconfirmed && params.open === "void"} here={here}
@@ -270,7 +275,7 @@ export default async function UtilityPostingPage({
         // 「5」, not the 「5.0000」 that is saved: the same number.
         rate: /^\d+\.\d*$/.test(rate) ? rate.replace(/\.?0*$/, "") : rate,
         payer: taipower && !correctionDetail ? taipower.payer ? <dl key="payer" className="b4-facts" data-testid="taipower-answer"><div><dt>{tc.question}</dt><dd>{tc[taipower.payer]}</dd></div></dl> : <TaipowerChoice key="payer" copy={tc} refused={unanswered} /> : null,
-        fields: { ...form, labels: { ...form.labels, rooms: form.labels.rooms.replace(/^\d\s+/, "") }, spaces: form.spaces.map((space, index) => ({ ...space, label: fields[index].space.tenant || t("i_vacant") })), refusal: refusedRoom ? { id: refusedRoom, says: refusal } : null } } : null}
+        fields: { ...form, labels: { ...form.labels, rooms: form.labels.rooms.replace(/^\d\s+/, "") }, spaces: form.spaces.map((space, index) => ({ ...space, label: fields[index].space.tenant || t("i_vacant") })), refusal: refusedRoom ? { id: refusedRoom, says: several ? refusal : <div className="b4-power-own">{refusal}</div> } : null } } : null}
       result={detail ? { detail, review, status: statusLabel, effect, correct: await correct(), typed: typedBill, record: actionRecordTaipowerBill, discard: actionVoidUtility, checks, sent: review?.id ?? detail.review, month: (detail.run.period_start || monthValue).slice(0, 7) } : null} />;
   }
   return (

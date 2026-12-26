@@ -24,10 +24,10 @@ type Run = { id: string; status: string; period_start: string; period_end: strin
 type Panel = ComponentProps<typeof TaipowerPanel>;
 export type UtilitiesV4Props = {
   locale: Locale; money: (minor: number, currency: string) => string;
-  units: { id: string; label: string }[]; /** The unit that the address names. Without one the page asks which. */ chosen: { id: string; propertyId: string; label: string } | null;
+  units: { id: string; label: string }[]; /** The unit that the address names. Without one the page asks which. */ chosen: { id: string; property: string; unit: string } | null;
   month: string; period: Period; /** More units than one page lists. */ pages: { back: string | null; next: string | null };
   runs: { rows: Run[]; href: (run: Run) => string; back: string | null; next: string | null }; /** No unit has a way to split electricity. */ empty: ReactNode;
-  /** What was refused, in 3.0's words. */ notices: ReactNode; saved: string | null; /** Another one with every answer of the server. */ answer: string; canPost: boolean; /** This registration can't be corrected here. */ archived: string | null;
+  /** What was refused, in 3.0's words. */ notices: ReactNode; saved: string | null; /** Another one with every answer of the server. */ answer: string; canPost: boolean; /** This registration can't be corrected here. */ archived: string | null; /** It is on a bill: only the next month puts it right. */ billed: boolean;
   form: { key: string; action: Send; hidden: Record<string, string>; /** Where the split and the price are set. */ settings: string; fields: Omit<ComponentProps<typeof ElectricityFieldsV4>, "locale" | "title" | "payer" | "price" | "filled" | "children">;
     payer: ReactNode; method: string; rate: string; noRate: boolean; prices: string | null } | null;
   result: { detail: UtilityRunDetail; review: ElectricityReview | null; status: string; effect: TaipowerEffect | null; correct: Panel["correct"]; typed: Panel["typed"]; record: Send; discard: Send;
@@ -40,24 +40,27 @@ const Arrow = ({ d }: { d: string }) => <svg viewBox="0 0 24 24" width="18" heig
 export const unnumbered = (title: string) => title.replace(/^\d\s+/, "");
 const tone = (status: string) => status === "posted" ? "ok" : status === "void" ? "mute" : "warn";
 const LIST = "/m/rent/utilities";
+const place = (property: string, unit: string, locale: Locale) => [property, unit].map(displaySampleName).join(locale === "zh-TW" ? "，" : ", ");
 
 /** 電費登記 (hub wave6 `po-*`): which home and month, the figures, then who pays how much. Every figure, rule and sentence is 3.0's. */
 export function UtilitiesV4(props: UtilitiesV4Props) {
-  const { locale, units, chosen, month, period, pages, empty, notices, saved, answer, canPost, archived, form, result, editing, voiding, here } = props;
+  const { locale, units, chosen, month, period, pages, empty, notices, saved, answer, canPost, archived, billed, form, result, editing, voiding, here } = props;
   const t = makeT(locale), c = brandV4UtilitiesCopy(locale), named = readingMonth(periodKey(period), locale);
   const status = result?.detail.run.status, waiting = !!result && (!!result.review || status === "draft"), months = [pages.back, pages.next];
   const pick = <form method="get" action={LIST} className={`b4-power-pick${chosen ? " b4-power-wide" : ""}`} data-testid="utility-month-form">
     <div className="b4-f"><label htmlFor="utility-unit">{t("i_property_name")}</label><UtilityUnitSelect units={units.map(unit => ({ ...unit, label: displaySampleName(unit.label) }))} selectedId={chosen?.id ?? units[0]?.id ?? ""} /></div>
     <div className="b4-f"><label htmlFor="utility-month">{t("i_utility_month")}</label><input id="utility-month" className="inp" type="month" name="month" data-testid="utility-month" key={month} defaultValue={month} /></div>
     <button className={`b4-btn${chosen ? "" : " pri"}`} type="submit">{t("i_utility_month_apply")}</button></form>;
-  const fields = form ? <section className={waiting && !editing ? "b4-power-wide" : undefined} id="utility-edit" data-testid="utility-edit">
+  const edit = form ? <section className={waiting && !editing ? "b4-power-wide" : undefined} id="utility-edit" data-testid="utility-edit">
     {status === "posted" || status === "pending_repost" ? result?.review ? null : <h2 className="b4-h2">{c.again}</h2> : null}
     <FormV4 {...{ locale, form }} first={!waiting} /></section> : null;
+  // What was typed stays in the folded form.
+  const fields = edit && billed ? <details className="b4-power-fold" data-testid="utility-fold"><summary className="b4-lk">{c.change}</summary>{edit}</details> : edit;
   const shares = result ? <ResultV4 {...props} result={result} waiting={waiting} saved={saved} /> : null;
   return <div className="b4"><div className="b4-region"><section className="b4-power" data-testid="utilities-v4">
     <Link className="b4-back" href={chosen ? LIST : "/m/rent"}><Arrow d="M15 6l-6 6 6 6" />{chosen ? t("i_utility_title") : t("i_rentroll_title")}</Link>
     <h1 className="b4-h1">{t("i_utility_title")}</h1>
-    {chosen ? <dl className="b4-facts b4-phone"><div><dt>{t("i_property_name")}</dt><dd>{displaySampleName(chosen.label)}</dd></div><div><dt>{t("i_utility_month")}</dt><dd data-testid="utility-period">{named}</dd></div></dl> : null}
+    {chosen ? <dl className="b4-facts b4-phone"><div><dt>{t("i_property_name")}</dt><dd>{place(chosen.property, chosen.unit, locale)}</dd></div><div><dt>{t("i_utility_month")}</dt><dd data-testid="utility-period">{named}</dd></div></dl> : null}
     {units.length ? pick : null}
     {months.some(Boolean) && !chosen ? <div className="b4-row">{pages.back ? <Link className="b4-lk" href={pages.back}>{t("i_utility_prev")}</Link> : null}{pages.next ? <Link className="b4-lk" href={pages.next}>{t("i_utility_next")}</Link> : null}</div> : null}
     {notices || saved ? <ShownV4 key={answer} className="b4-power-part">{notices}
@@ -109,30 +112,35 @@ function ResultV4({ locale, money, canPost, form, result, waiting, notices, save
   const share = (line: UtilityRunDetail["lines"][number]) => row(line.id, "utility-share", who(displaySampleName(line.tenant || t("i_vacant")), line), [
     line.part ? days(line.part) : null, usage(line), line.noMoveOut && line.part ? <span data-testid="utility-no-move-out">{t("i_utility_no_move_out", { day: day(line.part.to) })}</span> : null,
     line.deductedFromDeposit ? line.deductedMinor ? j32Copy(locale).deductedPart.replace("{amount}", amount(Number(line.deductedMinor))) : j32Copy(locale).reasons.deducted_from_deposit : null], Number(line.amount));
-  const owner: { minor: number; at: ReactNode }[] = [
+  const parts: { minor: number; at: ReactNode }[] = [
     ...others.flatMap(line => line.empty ? line.empty.map(gap => ({ minor: gap.amountMinor, at: row(`${line.id}-${gap.from}`, "utility-share-empty", who(t("i_vacant"), line), [days(gap)], gap.amountMinor) }))
       : [{ minor: Number(line.amount), at: row(line.id, "utility-share", who(t("i_vacant"), line), [line.part ? days(line.part) : null, usage(line)], Number(line.amount)) }]),
-    ...([["utility-public", c.publicUse, t("i_utility_public_help", { kwh: String(extra.publicKwhMilli / 1000) }), extra.publicAmountMinor], ["utility-gap", c.gap, null, extra.billGapMinor], ["utility-remainder", c.remainder, null, extra.remainderMinor]] as const)
+    ...([["utility-public", c.publicUse, t("i_utility_public_help", { kwh: String(extra.publicKwhMilli / 1000) }), extra.publicAmountMinor], ["utility-remainder", c.remainder, null, extra.remainderMinor]] as const)
       .filter(([, , , minor]) => minor !== 0).map(([id, name, help, minor]) => ({ minor, at: row(id, id, name, [help], minor) })),
   ];
-  const tenantsMinor = tenants.reduce((sum, line) => sum + Number(line.amount), 0), ownerMinor = owner.reduce((sum, line) => sum + line.minor, 0);
-  // The owner's sum only stands there when both sums are the bill: not without a bill, nor once its cost was changed on 支出.
-  const bill = effect?.billMinor ?? null, whole = bill !== null && tenantsMinor + ownerMinor === bill;
+  const tenantsMinor = tenants.reduce((sum, line) => sum + Number(line.amount), 0), known = parts.reduce((sum, line) => sum + line.minor, 0);
+  // With a bill the owner's part is what the tenants don't pay of it, as in the report. 帳單差額 is the rest of it: the server only
+  // works it out from 總表度數, and it changes with the bill's cost on 支出.
+  const bill = effect?.billMinor ?? null, whole = bill !== null, gap = whole ? bill - tenantsMinor - known : extra.billGapMinor, ownerMinor = known + gap;
+  const unmetered = whole && extra.billGapMinor === 0 && extra.publicKwhMilli === 0 && detail.lines.every(line => line.method !== "even");
+  const owner = gap === 0 ? parts : [...parts, { minor: gap, at: row("utility-gap", "utility-gap", c.gap, [unmetered ? c.gapHelp : null], gap) }];
   const top = <><h2 className="b4-h2">{unnumbered(t("i_utility_section_result"))}</h2><span className={`b4-st ${review ? "warn" : tone(run.status)}`} data-testid="utility-status">{result.status}</span></>;
   const open = canPost && run.status !== "void" && run.status !== "posted";
   return <section className="b4-power-result" data-testid="utility-review" key={`${run.id}-${run.status}-${saved ?? ""}-${review?.id ?? ""}`}>
     {review && form?.fields.registered ? <div className="b4-phone b4-power-part" hidden={editing}><p>{form.fields.registered}</p>
       <dl className="b4-facts"><div><dt>{ec.question}</dt><dd>{ec[review.again]}</dd></div></dl></div> : null}
     {waiting && !notices && !saved && !editing ? <ShownV4 key={answer} className="b4-power-top">{top}</ShownV4> : <div className="b4-power-top">{top}</div>}
+    {/* On a computer nothing above names the days of a bill that isn't one calendar month. */}
+    {periodKey(period).includes("/") && !whole ? <p className="b4-m b4-power-wide" data-testid="utility-days">{periodName(period, locale)}</p> : null}
     {review || saved ? null : run.status === "posted" ? <p className="b4-m" data-testid="utility-posted-lock">{t("i_utility_posted_locked")}</p> : run.status === "pending_repost" ? <p className="b4-m" data-testid="utility-repost">{t("i_utility_repost")}</p> : null}
     {extra.publicKwhMilli < 0 ? <p className="b4-note warn" data-testid="utility-public-warn">{t("i_utility_public_warn")}</p> : null}
     {extra.billGapWarn ? <p className="b4-note warn" data-testid="utility-gap-warn">{t("i_utility_gap_warn")}</p> : null}
     <div data-testid="utility-tenants"><div className="b4-power-sumline"><h3>{c.tenants}</h3><b className="num" data-testid="utility-tenants-total">{amount(tenantsMinor)}</b></div>
       {tenants.length ? <ul className="b4-list">{tenants.map(share)}</ul> : null}</div>
-    {owner.length ? <div data-testid="utility-owner"><div className="b4-power-sumline"><h3>{c.owner}</h3>{whole ? <b className="num" data-testid="utility-owner-total">{amount(ownerMinor)}</b> : null}</div><ul className="b4-list">{owner.map(line => line.at)}</ul></div> : null}
+    {owner.length ? <div data-testid="utility-owner"><div className="b4-power-sumline"><h3>{whole && ownerMinor < 0 ? c.gains : c.owner}</h3>{whole ? <b className="num" data-testid="utility-owner-total">{amount(Math.abs(ownerMinor))}</b> : null}</div><ul className="b4-list">{owner.map(line => line.at)}</ul></div> : null}
     {whole ? <dl className="b4-facts" data-testid="utility-bill-total"><div><dt>{taipowerCopy(locale).bill}{periodKey(period).includes("/") ? <span className="b4-line">{periodName(period, locale)}</span> : null}</dt><dd><b className="num">{amount(bill)}</b></dd></div></dl> : null}
     {review && review.voided !== null ? <p className="b4-note warn" data-testid="electricity-voided">{fill(ec.voided, { amount: amount(review.voided) })}</p> : null}
-    {effect ? <TaipowerPanel locale={locale} effect={effect} money={money} canPost={canPost && !review} unitId={run.unit_id} runId={run.id} record={result.record} typed={result.typed} correct={result.correct} /> : null}
+    {effect ? <TaipowerPanel locale={locale} effect={effect} money={money} canPost={canPost && !review} unitId={run.unit_id} runId={run.id} record={result.record} typed={result.typed} correct={result.correct} inRow /> : null}
     {open ? <div className="b4-power-part">
       {result.checks}
       {review ? <p className="b4-help">{ec.replaces}</p> : null}
@@ -146,7 +154,7 @@ function RunsV4({ locale, runs }: UtilitiesV4Props) {
   const t = makeT(locale), label = (status: string) => t(status === "posted" ? "i_utility_posted" : status === "pending_repost" ? "i_utility_pending" : status === "void" ? "i_utility_voided" : "i_utility_draft");
   if (!runs.rows.length && !runs.back) return null;
   return <section data-testid="utility-runs"><h2 className="b4-h2">{t("i_utility_runs")}</h2>
-    {runs.rows.length ? <ul className="b4-list b4-power-runs">{runs.rows.map(run => <li key={run.id}><Link href={runs.href(run)}><span><b>{displaySampleName(run.property_name)} · {displaySampleName(run.unit_label)}</b>
+    {runs.rows.length ? <ul className="b4-list b4-power-runs">{runs.rows.map(run => <li key={run.id}><Link href={runs.href(run)}><span><b>{place(run.property_name, run.unit_label, locale)}</b>
       <span className="b4-m b4-line">{readingMonth(periodKey({ start: run.period_start, end: run.period_end }), locale)}</span><span className={`b4-st ${tone(run.status)}`}>{label(run.status)}</span></span><Arrow d="M9 6l6 6-6 6" /></Link></li>)}</ul> : null}
     {runs.back || runs.next ? <div className="b4-row">{runs.back ? <Link className="b4-lk" href={runs.back}>{t("i_utility_prev")}</Link> : null}{runs.next ? <Link className="b4-lk" href={runs.next}>{t("i_utility_next")}</Link> : null}</div> : null}</section>;
 }
