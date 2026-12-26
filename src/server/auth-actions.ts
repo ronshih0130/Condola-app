@@ -845,6 +845,7 @@ function expenseFields(formData: FormData) {
     amountText: text(formData.get("amount")),
     incurredOn: text(formData.get("incurredOn")),
     vendorName: text(formData.get("vendorName")),
+    vendorId: text(formData.get("vendorId")),
     description: text(formData.get("note")),
   };
 }
@@ -882,7 +883,8 @@ export async function actionUpdateExpense(formData: FormData) {
   const id = text(formData.get("expenseId"));
   try {
     const session = await guardEffectiveSession(await getSession(), "exp.add");
-    await updateExpense(session, id, { ...expenseFields(formData), seen: text(formData.get("seen")), ...(formData.has("vendorShown") && { vendorShown: text(formData.get("vendorShown")) }) });
+    await updateExpense(session, id, { ...expenseFields(formData), seen: text(formData.get("seen")),
+      ...(formData.has("vendorShown") && { vendorShown: { id: text(formData.get("vendorShownId")), name: text(formData.get("vendorShown")) } }) });
     redirect(`/m/expenses/${id}?saved=1`);
   } catch (error) {
     bounce(id ? `/m/expenses/${id}` : "/m/expenses", error);

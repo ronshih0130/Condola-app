@@ -16,7 +16,7 @@ import { expenseFigures } from "./expense-seen-rules";
 import { BOOKED_STATUSES, repairCostBooking } from "./repair-cost-rules";
 import { asService } from "./b109b-run-split";
 import { writeAudit } from "./audit";
-import { vendorListName } from "./vendor-repair-rules";
+import { expenseVendors } from "./expense-vendor-rules";
 
 export { MAX_EXPENSE_CENTS, parseAmountCents };
 
@@ -73,8 +73,10 @@ export type ExpenseDraft = {
   amountText?: string;
   incurredOn?: string;
   vendorName?: string;
-  /** Only for a change: what the vendor field said when the page was opened. The same text sent back means that nobody touched it. */
-  vendorShown?: string;
+  /** Which vendor of that name the form means. */
+  vendorId?: string;
+  /** Only for a change: the vendor the page showed when it was opened. The same one sent back means that nobody touched the field. */
+  vendorShown?: { id: string; name: string };
   description?: string;
   receiptName?: string;
   /** One id per press of the form's button. A repeat of the same press returns the expense already recorded. */
@@ -134,6 +136,7 @@ export type ExpenseListRow = {
   status: string;
   bill_to: string;
   vendor_name: string | null;
+  vendor_id?: string | null;
   receipt_name: string | null;
   ticket_id: string | null;
   ticket_number: string | null;
@@ -158,7 +161,6 @@ export type ExpenseDetail = ExpenseListRow & {
 
 type ChoiceProperty = { id: string; name: string; archiveState: "active" | "archived" };
 type ChoiceUnit = { id: string; property_id: string; label: string; property_name: string; archiveState: "active" | "archived" | "inherited" };
-type ChoiceVendor = { id: string; name: string };
 
 function day(value: string) {
   return value.slice(0, 10);
@@ -199,30 +201,36 @@ async function loadUnit(client: Client, orgId: string, propertyId: string, unitI
   return row.id;
 }
 
-/** The vendors a saved expense can have: the active ones and its own, also when that one is archived. Two with the same name say which is which. */
-async function vendorChoices(client: Client, orgId: string, own: string | null): Promise<ChoiceVendor[]> {
-  const rows = await many<ChoiceVendor & { phone: string | null }>(client,
+/** The vendors a form offers: the active ones, and of a saved expense its own also when that one is archived. `name`: only those. */
+async function vendorRows(client: Client, orgId: string, own: string | null, name: string | null = null) {
+  return many<{ id: string; name: string; phone: string | null }>(client,
     `SELECT id::text, display_name AS name, phone_e164 AS phone FROM contacts
-      WHERE org_id = $1 AND ((is_vendor AND archived_at IS NULL) OR id = $2::uuid)
-      ORDER BY display_name, created_at, id`, [orgId, own]);
-  return rows.map((row) => ({ id: row.id, name: vendorListName(row, rows) }));
+      WHERE org_id = $1 AND ((is_vendor AND archived_at IS NULL) OR id = $2::uuid) AND ($3::text IS NULL OR display_name = $3)
+      ORDER BY display_name, created_at, id`, [orgId, own, name]);
 }
 
-/** The vendor field was changed to `name`: one from the list, or the name alone. A name that several have stays with `own` when it is one of them. */
-async function changedVendor(client: Client, orgId: string, name: string, own: string | null) {
-  const listed = name ? (await vendorChoices(client, orgId, own)).filter((vendor) => vendor.name === name) : [];
-  return listed.length === 1 ? listed[0].id : vendorIdFor(client, orgId, name, own);
+/** The vendor a form means. The id decides, and the name only while one vendor has it; `own` is who is stored on a saved expense. */
+async function chosenVendor(client: Client, orgId: string, input: ExpenseDraft, own: string | null = null) {
+  const name = vendorText(input.vendorName), id = (input.vendorId ?? "").trim(), shown = input.vendorShown;
+  // Untouched: whoever is stored stays, also under a new name, archived, or chosen by somebody else meanwhile.
+  if (shown && vendorText(shown.name) === name && (!id || id === shown.id)) return own;
+  if (!name) return null;
+  const rows = await vendorRows(client, orgId, own, name), meant = rows.find((row) => row.id === id) ?? (rows.length > 1 ? rows.find((row) => row.id === own) : rows[0]);
+  if (meant) return meant.id;
+  // Several have that name and nobody said which: the form asks, and here nobody guesses.
+  if (rows.length) throw new FlowError("errors.required");
+  return vendorIdFor(client, orgId, name);
 }
 
-async function vendorIdFor(client: Client, orgId: string, name: string, own: string | null = null) {
+async function vendorIdFor(client: Client, orgId: string, name: string) {
   if (!name) return null;
   const existing = await maybe<{ id: string }>(
     client,
     `SELECT id::text FROM contacts
       WHERE org_id = $1 AND is_vendor AND archived_at IS NULL AND display_name = $2
-      ORDER BY id IS NOT DISTINCT FROM $3::uuid DESC, created_at
+      ORDER BY created_at
       LIMIT 1`,
-    [orgId, name, own],
+    [orgId, name],
   );
   if (existing) return existing.id;
   const created = await one<{ id: string }>(
@@ -304,7 +312,7 @@ const LIST_SQL = `SELECT e.id::text, e.property_id::text, p.name AS property_nam
             e.category, coalesce(e.description, '') AS description,
             e.currency, e.amount_minor::text, e.incurred_on::text, e.report_month::text, e.period_start::text, e.period_end::text,
             CASE WHEN e.report_month IS NOT NULL THEN ${reportStartSql("e.org_id", "e.property_id", "e.currency", "e.incurred_on")} END AS report_start, e.status::text, e.bill_to::text,
-            c.display_name AS vendor_name, f.file_name AS receipt_name,
+            c.display_name AS vendor_name, c.id::text AS vendor_id, f.file_name AS receipt_name,
             e.ticket_id::text, t.ticket_number::text AS ticket_number,
             CASE WHEN ${EXPENSE_REPAIR_SQL} THEN t.cost_bearer::text END AS repair_payer,
             CASE WHEN ${EXPENSE_REPAIR_SQL} THEN t.final_cost_minor::text END AS repair_cost
@@ -348,16 +356,8 @@ export async function expenseFormOptions(session: Session, expenseId?: string) {
         ORDER BY p.name, u.label`,
       [session.orgId, stored?.unit_id ?? null, stored?.property_id ?? null],
     );
-    const vendors = expenseId ? await vendorChoices(client, session.orgId, stored?.vendor_id ?? null) : await many<ChoiceVendor>(
-      client,
-      `SELECT id::text, display_name AS name FROM contacts
-        WHERE org_id = $1 AND is_vendor AND archived_at IS NULL
-        ORDER BY display_name`,
-      [session.orgId],
-    );
-    /** As the list says it: what the vendor field of this expense shows. */
-    const vendorName = vendors.find((vendor) => vendor.id === stored?.vendor_id)?.name ?? "";
-    return { properties, units, vendors, vendorName };
+    const vendors = expenseVendors(await vendorRows(client, session.orgId, stored?.vendor_id ?? null));
+    return { properties, units, vendors };
   }), requireOrgScope(session));
 }
 
@@ -417,7 +417,7 @@ export async function createExpense(session: Session, input: ExpenseDraft) {
     let id = request.value ?? randomUUID();
     if (request.value) {
       await client.query(`SELECT pg_advisory_xact_lock(hashtextextended('expense-create:' || $1 || ':' || $2, 0))`, [session.orgId, id]);
-      const prior = await priorPress(client, session, id, fields);
+      const prior = await priorPress(client, session, id, fields, input.vendorId);
       if (prior?.same) return { expenseId: id, incurred: prior.incurred };
       if (prior) id = randomUUID();
     }
@@ -427,7 +427,7 @@ export async function createExpense(session: Session, input: ExpenseDraft) {
     const reportMonth = await placeLateCost(client, { orgId: session.orgId, propertyId: fields.propertyId, currency: property.currency, day: incurred });
     const closed = await closedThrough(client, session.orgId);
     if (monthIsClosed(reportMonth ?? incurred, closed)) throw new FlowError("errors.monthClosed");
-    const vendorId = await vendorIdFor(client, session.orgId, fields.vendorName);
+    const vendorId = await chosenVendor(client, session.orgId, input);
     const receiptId = fields.receiptName ? await insertReceipt(client, session, fields.receiptName) : null;
     const memo = fields.description || fields.category;
     const expense = await one<{ id: string }>(
@@ -467,19 +467,19 @@ export async function createExpense(session: Session, input: ExpenseDraft) {
 }
 
 /** The expense this press already recorded. `same` is false once it was voided or edited, or when the form says something else. */
-async function priorPress(client: Client, session: Session, id: string, fields: NormalizedExpense) {
+async function priorPress(client: Client, session: Session, id: string, fields: NormalizedExpense, vendorId = "") {
   return maybe<{ same: boolean; incurred: string }>(
     client,
     `SELECT e.incurred_on::text AS incurred,
             (e.status <> 'void' AND e.created_by = $3 AND e.property_id = $4 AND e.unit_id IS NOT DISTINCT FROM NULLIF($5, '')::uuid
              AND e.category = $6 AND e.amount_minor = $7 AND ($8::date IS NULL OR e.incurred_on = $8::date)
-             AND coalesce(e.description, '') = $9 AND coalesce(c.display_name, '') = $10 AND coalesce(f.file_name, '') = $11) AS same
+             AND coalesce(e.description, '') = $9 AND coalesce(c.display_name, '') = $10 AND ($12 = '' OR e.vendor_contact_id::text = $12) AND coalesce(f.file_name, '') = $11) AS same
        FROM expenses e
        LEFT JOIN contacts c ON c.id = e.vendor_contact_id
        LEFT JOIN files f ON f.id = e.receipt_file_id
       WHERE e.id = $1 AND e.org_id = $2`,
     [id, session.orgId, session.userId, fields.propertyId, fields.unitId, fields.category, fields.amount, fields.incurredOn,
-      fields.description, fields.vendorName, fields.receiptName],
+      fields.description, fields.vendorName, fields.receiptName, vendorId.trim()],
   );
 }
 
@@ -586,9 +586,7 @@ export async function updateExpense(session: Session, expenseId: string, input: 
     const corrected = repair && BOOKED_STATUSES.includes(current.status) && fields.amount !== Number(current.amount_minor) ? repair : null;
     const ownerPart = corrected?.payer === "split" && current.bill_to === "owner";
     if (ownerPart && corrected?.cost && fields.amount >= Number(corrected.cost)) throw new FlowError("errors.ownerPart");
-    // An untouched field keeps the vendor who is stored, whatever the name is by now.
-    const vendorId = input.vendorShown !== undefined && vendorText(input.vendorShown) === fields.vendorName ? current.vendor_contact_id
-      : await changedVendor(client, session.orgId, fields.vendorName, current.vendor_contact_id);
+    const vendorId = await chosenVendor(client, session.orgId, input, current.vendor_contact_id);
     const receiptId = fields.receiptName ? await insertReceipt(client, session, fields.receiptName) : null;
     const ownerLedger = current.bill_to === "owner" && (current.status === "posted" || Boolean(current.ledger_transaction_id));
     if (financial && ownerLedger && current.ledger_transaction_id) {

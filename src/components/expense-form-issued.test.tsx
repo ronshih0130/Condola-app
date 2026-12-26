@@ -10,6 +10,7 @@ import { errorText } from "../i18n/errors";
 import { makeT } from "../i18n";
 import { ExpenseForm } from "./expense-form";
 import { LocaleProvider } from "./locale";
+import { ExpenseFormV4 } from "./v4/expense-form";
 
 Object.assign(globalThis, { React });
 const requireHere = createRequire(import.meta.url);
@@ -36,11 +37,17 @@ test("a locked amount is sent with the figures the page showed; a new expense ha
     defaults={{ propertyId: "p", unitId: "", category: "repair", amount: "1", incurredOn: "2026-11-12", vendorName: "", note: "" }} /></LocaleProvider>), /name="seen"/);
 });
 
-test("修改支出 also sends what the vendor field showed; a new expense doesn't", () => {
-  const html = (id?: string) => renderToStaticMarkup(<LocaleProvider locale="zh-TW"><ExpenseForm action={() => {}} properties={[]} units={[]} vendors={[]} categories={[]} submitLabel="Save" locale="zh-TW" lockFinancial={false}
-    defaults={{ ...(id && { id }), propertyId: "p", unitId: "", category: "repair", amount: "1", incurredOn: "2026-11-12", vendorName: "A …0222", note: "" }} /></LocaleProvider>);
-  assert.match(html("e"), /<input type="hidden" name="vendorShown" value="A …0222"\/>/); assert.match(html("e"), /<input[^>]*name="vendorName"[^>]*value="A …0222"/);
-  assert.doesNotMatch(html(), /vendorShown/);
+for (const [look, Form] of [["3.0", ExpenseForm], ["4.0", ExpenseFormV4]] as const) test(`${look}: a name that several vendors have is asked for, and who is saved is already chosen`, () => {
+  const vendors = [{ id: "v1", name: "A", label: "A …0111" }, { id: "v2", name: "A", label: "A …0222" }, { id: "v3", name: "B" }];
+  const html = (vendorName: string, own?: string) => renderToStaticMarkup(<LocaleProvider locale="zh-TW"><Form action={() => {}} properties={[]} units={[]} vendors={vendors} categories={[]} submitLabel="Save" locale="zh-TW" lockFinancial={false}
+    defaults={{ ...(own !== undefined && { id: "e", vendorId: own }), propertyId: "p", unitId: "", category: "repair", amount: "1", incurredOn: "2026-11-12", vendorName, note: "" }} /></LocaleProvider>);
+  const which = (text: string) => /<select[^>]*name="vendorId"[^>]*>(.*?)<\/select>/.exec(text), hidden = (text: string, name: string) => new RegExp(`<input type="hidden" name="${name}" value="([^"]*)"`).exec(text)?.[1];
+  assert.match(which(html("A"))![0], / required=""/);
+  assert.equal(which(html("A"))![1], '<option value="" selected="">請選擇廠商</option><option value="v1">A …0111</option><option value="v2">A …0222</option>');
+  assert.match(which(html("A", "v2"))![1], /<option value="v2" selected="">A …0222<\/option>/);
+  assert.deepEqual([hidden(html("A", "v2"), "vendorShown"), hidden(html("A", "v2"), "vendorShownId")], ["A", "v2"]);
+  for (const [name, id] of [["B", "v3"], ["", undefined], ["C", undefined]] as const) assert.deepEqual([which(html(name)), hidden(html(name), "vendorId"), hidden(html(name), "vendorShown")], [null, id, undefined], name);
+  assert.deepEqual([...html("").matchAll(/<datalist[^>]*>(.*?)<\/datalist>/g)].map(m => m[1]), ['<option value="A"></option><option value="B"></option>'], "a name stands in the list once");
 });
 
 test("MGT-237-AC2: the expense of a moment ago is asked first, and without that answer the same Taipower bill still is", async () => {

@@ -93,7 +93,8 @@ export default async function ExpenseDetailPage({
         category: row.category,
         amount: majorInput(row.amount_minor),
         incurredOn: row.incurred_on,
-        vendorName: choices.vendorName,
+        vendorId: row.vendor_id ?? "",
+        vendorName: row.vendor_name ?? "",
         note: row.description,
       }}
     />

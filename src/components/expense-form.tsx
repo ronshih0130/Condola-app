@@ -10,6 +10,7 @@ import { sameBillCopy } from "../i18n/lanes/brand-v3-same-bill";
 import { OnceSubmit } from "./once-submit";
 
 type Option = { id: string; name: string };
+type VendorOption = Option & { /** Which of several with the same name. */ label?: string };
 type UnitOption = { id: string; propertyId: string; label: string };
 type CategoryOption = { value: string; label: string };
 
@@ -17,7 +18,7 @@ export type ExpenseFormProps = {
   action: (formData: FormData) => void | Promise<void>;
   properties: Option[];
   units: UnitOption[];
-  vendors: Option[];
+  vendors: VendorOption[];
   categories: CategoryOption[];
   defaults: {
     id?: string;
@@ -27,6 +28,8 @@ export type ExpenseFormProps = {
     amount: string;
     incurredOn: string;
     vendorName: string;
+    /** The vendor of a saved expense. */
+    vendorId?: string;
     note: string;
   };
   lockFinancial: boolean;
@@ -44,10 +47,11 @@ export type ExpenseFormProps = {
 export const shownFigures = ({ id, amount, incurredOn, ...rest }: ExpenseFormProps["defaults"]) => id ? expenseFigures({ ...rest, amount: parseAmountCents(amount), day: incurredOn }) : null;
 
 /** What both designs of the form share: the fields that depend on each other, and the question before saving. */
-export function useExpenseForm({ units, defaults, lockFinancial, monthNote = "always", check }: ExpenseFormProps) {
+export function useExpenseForm({ units, vendors, defaults, lockFinancial, monthNote = "always", check }: ExpenseFormProps) {
   const [propertyId, setPropertyId] = useState(defaults.propertyId);
   const [unitId, setUnitId] = useState(defaults.unitId);
   const [incurredOn, setIncurredOn] = useState(defaults.incurredOn);
+  const [vendorName, setVendorName] = useState(defaults.vendorName);
   const visibleUnits = units.filter((unit) => unit.propertyId === propertyId);
   const [warning, setWarning] = useState<string | null>(null);
   const checked = useRef(false), checking = useRef(false), touched = useRef(false), said = useRef<HTMLParagraphElement>(null);
@@ -75,6 +79,7 @@ export function useExpenseForm({ units, defaults, lockFinancial, monthNote = "al
   });
   return {
     propertyId, unitId: visibleUnits.some((unit) => unit.id === unitId) ? unitId : "", setUnitId, incurredOn, setIncurredOn, visibleUnits, warning, said, submit,
+    vendorName, setVendorName, vendorNames: [...new Set(vendors.map((vendor) => vendor.name))], sameName: vendors.filter((vendor) => vendor.name === vendorName.trim()),
     chooseProperty(next: string) {
       setPropertyId(next);
       if (!units.some((unit) => unit.propertyId === next && unit.id === unitId)) setUnitId("");
@@ -85,15 +90,30 @@ export function useExpenseForm({ units, defaults, lockFinancial, monthNote = "al
   };
 }
 
+/** Which vendor the page showed, so that saving knows whether somebody touched the field. */
+export function VendorShown({ defaults }: Pick<ExpenseFormProps, "defaults">) {
+  return <><input type="hidden" name="vendorShown" value={defaults.vendorName} /><input type="hidden" name="vendorShownId" value={defaults.vendorId ?? ""} /></>;
+}
+
+/** The vendor with the name in the field. When several have it, staff say which one; nobody is chosen for them, except who is already saved. */
+export function WhichVendor({ found, own, className }: { found: VendorOption[]; own?: string; className: string }) {
+  const t = useT();
+  if (found.length < 2) return found.length ? <input type="hidden" name="vendorId" value={found[0].id} /> : null;
+  return <select key={found[0].name} className={className} name="vendorId" data-testid="expense-vendor-which" aria-label={t("i_vendor_choose")} required defaultValue={found.some((vendor) => vendor.id === own) ? own : ""}>
+    <option value="">{t("i_vendor_choose")}</option>
+    {found.map((vendor) => <option key={vendor.id} value={vendor.id}>{vendor.label ?? vendor.name}</option>)}
+  </select>;
+}
+
 /** With other figures it is another form, so it never mixes what was typed on the old ones with the new ones. */
 export function ExpenseForm(props: ExpenseFormProps) { return <Fields key={shownFigures(props.defaults)} {...props} />; }
 function Fields(props: ExpenseFormProps) {
-  const { action, properties, vendors, categories, defaults, lockFinancial, submitLabel, locale, check } = props;
+  const { action, properties, categories, defaults, lockFinancial, submitLabel, locale, check } = props;
   const t = useT();
-  const { propertyId, unitId, setUnitId, incurredOn, setIncurredOn, visibleUnits, warning, said, submit, chooseProperty, changed, keep, showMonth } = useExpenseForm(props);
+  const { propertyId, unitId, setUnitId, incurredOn, setIncurredOn, visibleUnits, warning, said, submit, chooseProperty, changed, keep, showMonth, vendorName, setVendorName, vendorNames, sameName } = useExpenseForm(props);
   return (
     <form className="card pad" action={action} onSubmit={submit} onChange={changed} data-testid="expense-form" style={{ maxWidth: 640 }}>
-      {defaults.id ? <><input type="hidden" name="expenseId" value={defaults.id} /><input type="hidden" name="seen" value={shownFigures(defaults)!} /><input type="hidden" name="vendorShown" value={defaults.vendorName} /></> : null}
+      {defaults.id ? <><input type="hidden" name="expenseId" value={defaults.id} /><input type="hidden" name="seen" value={shownFigures(defaults)!} /><VendorShown defaults={defaults} /></> : null}
       <div className="fg">
         <label className="f">{t("i_col_property")}</label>
         {lockFinancial ? <input type="hidden" name="propertyId" value={propertyId} /> : null}
@@ -177,13 +197,11 @@ function Fields(props: ExpenseFormProps) {
           name="vendorName"
           data-testid="expense-vendor"
           list="expense-vendors"
-          defaultValue={defaults.vendorName}
+          value={vendorName}
+          onChange={(event) => setVendorName(event.target.value)}
         />
-        <datalist id="expense-vendors">
-          {vendors.map((vendor) => (
-            <option key={vendor.id} value={vendor.name} />
-          ))}
-        </datalist>
+        <datalist id="expense-vendors">{vendorNames.map((name) => <option key={name} value={name} />)}</datalist>
+        <WhichVendor found={sameName} own={defaults.vendorId} className="inp" />
       </div>
       <div className="fg">
         <label className="f">{t("i_note")}</label>
