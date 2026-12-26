@@ -9,10 +9,9 @@ import { query, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
 import { assertPerm, can } from "./perms";
-import { rentRoll } from "./queries";
-import { readEndedBills, withEndedBills } from "./today-ended-bills";
+import { readEndedBills, readMonthBills, withEndedBills } from "./today-ended-bills";
 import type { Session } from "./types";
-import type { TodayMonthly, TodayTurns } from "../lib/b3-today";
+import type { BillRow, TodayMonthly, TodayTurns } from "../lib/b3-today";
 import { billPreviewEnabledForOrg, todayBillsNotice } from "./b169-bills";
 import { readLeasesWithoutBill } from "./leases-without-bill";
 import { remindersNotSentAllowed, remindersNotSentTurn } from "./reminders-not-sent";
@@ -50,12 +49,12 @@ async function monthlyContext(session: Session) {
   return tx(session.userId, client => withEffectiveReadAuthority(client, session, "stmt.view", async () => {
     await client.query("SET LOCAL statement_timeout = '2s'");
     const row = (await client.query<{ period: string; currency: string }>(
-      "SELECT to_char(current_date, 'YYYY-MM') AS period, default_currency AS currency FROM organizations WHERE id=$1", [session.orgId])).rows[0];
+      "SELECT to_char((now() AT TIME ZONE timezone)::date, 'YYYY-MM') AS period, default_currency AS currency FROM organizations WHERE id=$1", [session.orgId])).rows[0];
     if (!row) throw new Error("Missing monthly context");
     return row;
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
-type MonthlyDeps = { context: typeof monthlyContext; rows: typeof rentRoll;
+type MonthlyDeps = { context: typeof monthlyContext; rows: (session: Session) => Promise<(BillRow & { lease_id: string | null })[]>;
   /** MGT-157-AC15: what leases that are over add to the rent roll; nothing without lease_end_invoices. */
   ended?: typeof readEndedBills;
   /** MGT-169-AC5 (R35-TODAY-NOBILL, billing_previews): only the default deps read it, so callers passing their own deps
@@ -64,7 +63,7 @@ type MonthlyDeps = { context: typeof monthlyContext; rows: typeof rentRoll;
   /** MGT-233: only the default deps read it, for the same reason; a failure only drops the sentence. */
   counts?: (session: Session) => Promise<Awaited<ReturnType<typeof readLeasesWithoutBill>> | undefined> };
 export type TodayFigure<T> = { state: "ready"; data: T } | { state: "off" } | { state: "unavailable" };
-const MONTHLY_READS: MonthlyDeps = { context: monthlyContext, rows: rentRoll, ended: readEndedBills, bills: todayBillsNotice, counts: async session => await billPreviewEnabledForOrg(session.orgId) ? readLeasesWithoutBill(session) : undefined };
+const MONTHLY_READS: MonthlyDeps = { context: monthlyContext, rows: readMonthBills, ended: readEndedBills, bills: todayBillsNotice, counts: async session => await billPreviewEnabledForOrg(session.orgId) ? readLeasesWithoutBill(session) : undefined };
 export async function readTodayMonthly(session: Session, deps: MonthlyDeps = MONTHLY_READS): Promise<TodayMonthly | undefined> {
   const read = await readTodayMonthlyTurn(session, deps);
   return read.state === "ready" ? read.data : undefined;
@@ -73,7 +72,7 @@ export async function readTodayMonthly(session: Session, deps: MonthlyDeps = MON
 export async function readTodayMonthlyTurn(session: Session, deps: MonthlyDeps = MONTHLY_READS): Promise<TodayFigure<TodayMonthly>> {
   if (!can(session, "stmt.view")) return { state: "off" };
   try {
-    // Bracket the unchanged rentRoll call with the DB calendar; omit across month rollover.
+    // Bracket the bills with the company's calendar; omit across month rollover.
     const before = await deps.context(session);
     const roll = await deps.rows(session), rows = deps.ended ? withEndedBills(roll, await deps.ended(session)) : roll;
     const counts = deps.counts ? await deps.counts(session).catch(error => { logServerError("leases_without_bill", error); return undefined; }) : undefined;
