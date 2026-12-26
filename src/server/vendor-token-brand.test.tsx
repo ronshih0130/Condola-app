@@ -1,5 +1,6 @@
 import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
 import assert from "node:assert/strict";
+import { VENDOR_LAST_ON_SQL } from "./vendor-line";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -416,7 +417,7 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    let actual = file === "src/server/vendor-repair.ts" ? withoutVen33(withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutCostAsSaved(withoutVendorLinkOff(withoutCostPayer(withoutSharedBefore(withoutSecondConnection(source(file))))))))))))) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutVendorLine(withoutVen33(withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutCostAsSaved(withoutVendorLinkOff(withoutCostPayer(withoutSharedBefore(withoutSecondConnection(source(file)))))))))))))) : source(file);
     actual = withoutPlt55Pr4(file, actual);
     actual = withoutPhotosOver(file, actual);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
@@ -432,6 +433,15 @@ function withoutPlt55Pr4(file: string, text: string) {
   ]) {
     assert.equal(text.split(addition).length, 2, addition);
     text = text.replace(addition, "");
+  }
+  return text;
+}
+
+// Spec-Change: CoS 2026-12-25, the month of the last job is read by the same SQL as on an expense (vendor-line.ts). It stands in for its name here.
+function withoutVendorLine(text: string) {
+  for (const [current, legacy] of [['import { VENDOR_LAST_ON_SQL } from "./vendor-line";\n', ""], ["${VENDOR_LAST_ON_SQL} AS last_on", `${VENDOR_LAST_ON_SQL} AS last_on`]] as const) {
+    assert.equal(text.split(current).length, 2, current);
+    text = text.replace(current, () => legacy);
   }
   return text;
 }

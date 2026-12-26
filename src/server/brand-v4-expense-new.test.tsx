@@ -79,4 +79,7 @@ test("the page: brand_v4 off is the page as it was, on is 4.0 with the same read
   assert.match(old.out, /OLD/); assert.doesNotMatch(old.out, /b4|V4/); assert.match(now.out, /^<div class="b4"><a href="\/m\/expenses">支出.*<h1>新增支出<\/h1><p>V4 儲存後會直接記帳/);
   assert.deepEqual([v2.asks, /OLD/.test(v2.out), v2.rest], [false, true, old.rest]);
   assert.match((await run(true, true, { error: "errors.expenseAmount" })).out, /class="b4-note danger" role="alert"[^>]*>請輸入大於 0/);
+  // Nobody said which of several vendors: the name stands there again. Only an id is in the address, and only one of this company's.
+  for (const v4 of [false, true]) for (const [vendor, name] of [["v", "示範水電行"], ["x", ""]]) assert.equal(JSON.parse((await run(true, v4, { error: "errors.vendorChoose", vendor })).rest).defaults.vendorName, name);
+  assert.match((await run(true, true, { error: "errors.vendorChoose", vendor: "v" })).out, /role="alert"[^>]*>請選擇廠商</);
 });

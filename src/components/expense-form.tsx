@@ -1,6 +1,6 @@
 "use client";
 
-import { startTransition, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { startTransition, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useT } from "./locale";
 import { PaymentMonthNote } from "./v3/m/money/payment-month-note";
 import type { Locale } from "../i18n";
@@ -10,6 +10,7 @@ import { sameBillCopy } from "../i18n/lanes/brand-v3-same-bill";
 import { OnceSubmit } from "./once-submit";
 
 type Option = { id: string; name: string };
+type VendorOption = Option & { /** Which of several with the same name. */ label?: string };
 type UnitOption = { id: string; propertyId: string; label: string };
 type CategoryOption = { value: string; label: string };
 
@@ -17,7 +18,7 @@ export type ExpenseFormProps = {
   action: (formData: FormData) => void | Promise<void>;
   properties: Option[];
   units: UnitOption[];
-  vendors: Option[];
+  vendors: VendorOption[];
   categories: CategoryOption[];
   defaults: {
     id?: string;
@@ -27,6 +28,10 @@ export type ExpenseFormProps = {
     amount: string;
     incurredOn: string;
     vendorName: string;
+    /** The vendor of a saved expense. */
+    vendorId?: string;
+    /** Instead of its name: what was typed, when several have that name and nobody said which. */
+    vendorTyped?: string;
     note: string;
   };
   lockFinancial: boolean;
@@ -44,10 +49,11 @@ export type ExpenseFormProps = {
 export const shownFigures = ({ id, amount, incurredOn, ...rest }: ExpenseFormProps["defaults"]) => id ? expenseFigures({ ...rest, amount: parseAmountCents(amount), day: incurredOn }) : null;
 
 /** What both designs of the form share: the fields that depend on each other, and the question before saving. */
-export function useExpenseForm({ units, defaults, lockFinancial, monthNote = "always", check }: ExpenseFormProps) {
+export function useExpenseForm({ units, vendors, defaults, lockFinancial, monthNote = "always", check }: ExpenseFormProps) {
   const [propertyId, setPropertyId] = useState(defaults.propertyId);
   const [unitId, setUnitId] = useState(defaults.unitId);
   const [incurredOn, setIncurredOn] = useState(defaults.incurredOn);
+  const [vendorName, setVendorName] = useState(defaults.vendorTyped ?? defaults.vendorName);
   const visibleUnits = units.filter((unit) => unit.propertyId === propertyId);
   const [warning, setWarning] = useState<string | null>(null);
   const checked = useRef(false), checking = useRef(false), touched = useRef(false), said = useRef<HTMLParagraphElement>(null);
@@ -75,6 +81,7 @@ export function useExpenseForm({ units, defaults, lockFinancial, monthNote = "al
   });
   return {
     propertyId, unitId: visibleUnits.some((unit) => unit.id === unitId) ? unitId : "", setUnitId, incurredOn, setIncurredOn, visibleUnits, warning, said, submit,
+    vendorName, setVendorName, vendorNames: [...new Set(vendors.map((vendor) => vendor.name))], sameName: vendors.filter((vendor) => vendor.name === vendorName.trim()),
     chooseProperty(next: string) {
       setPropertyId(next);
       if (!units.some((unit) => unit.propertyId === next && unit.id === unitId)) setUnitId("");
@@ -85,15 +92,36 @@ export function useExpenseForm({ units, defaults, lockFinancial, monthNote = "al
   };
 }
 
-/** With other figures it is another form, so it never mixes what was typed on the old ones with the new ones. */
-export function ExpenseForm(props: ExpenseFormProps) { return <Fields key={shownFigures(props.defaults)} {...props} />; }
+/** Which vendor the page showed, so that saving knows whether somebody touched the field. */
+export function VendorShown({ defaults }: Pick<ExpenseFormProps, "defaults">) {
+  return <><input type="hidden" name="vendorShown" value={defaults.vendorName} /><input type="hidden" name="vendorShownId" value={defaults.vendorId ?? ""} /></>;
+}
+
+/** The vendor with the name in the field. When several have it, staff say which one; nobody is chosen for them, except who is already saved. */
+export function WhichVendor({ found, own, v4 }: { found: VendorOption[]; own?: string; v4?: boolean }) {
+  const t = useT(), id = useId();
+  if (!found.length) return null;
+  const named = <input type="hidden" name="vendorFor" value={found[0].name} />;
+  if (found.length < 2) return <><input type="hidden" name="vendorId" value={found[0].id} />{named}</>;
+  const select = <select key={found[0].name} id={id} className={v4 ? "b4-inp" : "inp"} name="vendorId" data-testid="expense-vendor-which" required defaultValue={found.some((vendor) => vendor.id === own) ? own : ""}>
+    <option value="">{t("i_choose")}</option>
+    {found.map((vendor) => <option key={vendor.id} value={vendor.id}>{vendor.label ?? vendor.name}</option>)}
+  </select>;
+  return v4 ? <>{named}<label className="b4-f">{t("i_vendor_choose")}{select}</label></> : <div className="fg">{named}<label className="f" htmlFor={id}>{t("i_vendor_choose")}</label>{select}</div>;
+}
+
+/** With other figures or another stored vendor it is another form, so it never mixes what was typed on the old ones with the new ones. */
+export function ExpenseForm(props: ExpenseFormProps) {
+  const { id, vendorId = "", vendorName, vendorTyped = "" } = props.defaults;
+  return <Fields key={id ? [shownFigures(props.defaults), vendorId, vendorName, vendorTyped].join("|") : null} {...props} />;
+}
 function Fields(props: ExpenseFormProps) {
-  const { action, properties, vendors, categories, defaults, lockFinancial, submitLabel, locale, check } = props;
+  const { action, properties, categories, defaults, lockFinancial, submitLabel, locale, check } = props;
   const t = useT();
-  const { propertyId, unitId, setUnitId, incurredOn, setIncurredOn, visibleUnits, warning, said, submit, chooseProperty, changed, keep, showMonth } = useExpenseForm(props);
+  const { propertyId, unitId, setUnitId, incurredOn, setIncurredOn, visibleUnits, warning, said, submit, chooseProperty, changed, keep, showMonth, vendorName, setVendorName, vendorNames, sameName } = useExpenseForm(props);
   return (
     <form className="card pad" action={action} onSubmit={submit} onChange={changed} data-testid="expense-form" style={{ maxWidth: 640 }}>
-      {defaults.id ? <><input type="hidden" name="expenseId" value={defaults.id} /><input type="hidden" name="seen" value={shownFigures(defaults)!} /></> : null}
+      {defaults.id ? <><input type="hidden" name="expenseId" value={defaults.id} /><input type="hidden" name="seen" value={shownFigures(defaults)!} /><VendorShown defaults={defaults} /></> : null}
       <div className="fg">
         <label className="f">{t("i_col_property")}</label>
         {lockFinancial ? <input type="hidden" name="propertyId" value={propertyId} /> : null}
@@ -177,14 +205,12 @@ function Fields(props: ExpenseFormProps) {
           name="vendorName"
           data-testid="expense-vendor"
           list="expense-vendors"
-          defaultValue={defaults.vendorName}
+          value={vendorName}
+          onChange={(event) => setVendorName(event.target.value)}
         />
-        <datalist id="expense-vendors">
-          {vendors.map((vendor) => (
-            <option key={vendor.id} value={vendor.name} />
-          ))}
-        </datalist>
+        <datalist id="expense-vendors">{vendorNames.map((name) => <option key={name} value={name} />)}</datalist>
       </div>
+      <WhichVendor found={sameName} own={defaults.vendorId} />
       <div className="fg">
         <label className="f">{t("i_note")}</label>
         {props.longNote ? <textarea className="inp" rows={3} name="note" data-testid="expense-note" defaultValue={defaults.note} />
