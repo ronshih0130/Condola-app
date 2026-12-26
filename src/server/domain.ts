@@ -27,7 +27,7 @@ import { lockOwnerMonths } from "./owner-open-month";
 import { recordedForMatch } from "./bank-match-rows";
 import { assertOtherPayment, assertReportsShown, lockLeaseReports } from "./one-transfer";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
-import { assertPaidOn } from "./paid-date";
+import { assertPaidOn, companyDaySql } from "./paid-date";
 import { latePaymentOwnerSql, paymentMonthDaySql, paymentReportMonthSql, placeLateCost, reportStartSql } from "./payment-report-month";
 import { maybe, many, one, svc, tx } from "./db";
 import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
@@ -2169,10 +2169,11 @@ export async function allocateAndLedger(
     if (allocation.status === "paid") paidInvoiceIds.push(allocation.invoiceId);
   }
   const applied = BigInt(payment.amount_minor);
+  // Booked on the day it is where the company is, not the database's (UTC).
   const txn = await one<{ id: string }>(
     client,
     `INSERT INTO ledger_transactions (org_id, property_id, lease_id, kind, currency, effective_date, description, source_table, source_id, created_by)
-     VALUES ($1,$2,$3,'payment',$4,current_date,'payment','payments',$5,$6) RETURNING id`,
+     VALUES ($1,$2,$3,'payment',$4,(SELECT ${companyDaySql("now()")} FROM organizations WHERE id = $1),'payment','payments',$5,$6) RETURNING id`,
     [payment.org_id, payment.property_id, payment.lease_id, payment.currency, payment.id, userId],
   );
   await client.query(
