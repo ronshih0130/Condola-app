@@ -29,7 +29,7 @@ import { lockOwnerMonths } from "./owner-open-month";
 import { recordedForMatch } from "./bank-match-rows";
 import { assertOtherPayment, assertReportsShown, lockLeaseReports } from "./one-transfer";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
-import { assertPaidOn, companyDaySql } from "./paid-date";
+import { assertPaidOn, companyDaySql, companyTodaySql } from "./paid-date";
 import { latePaymentOwnerSql, paymentMonthDaySql, paymentReportMonthSql, placeLateCost, reportStartSql } from "./payment-report-month";
 import { maybe, many, one, svc, tx } from "./db";
 import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
@@ -502,8 +502,8 @@ export async function createProperty(session: Session, input: PropertyInput) {
     if (!ownerContactId) throw new FlowError("errors.required");
 
     await client.query(
-      `INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary, can_view_tenant_phone)
-       VALUES ($1,$2,$3,true,$4)`,
+      `INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary, can_view_tenant_phone, effective_from)
+       VALUES ($1,$2,$3,true,$4,${companyTodaySql("$1")})`,
       [session.orgId, property.id, ownerContactId, input.canViewTenantPhone],
     );
 
@@ -521,14 +521,14 @@ export async function createProperty(session: Session, input: PropertyInput) {
         `SELECT id FROM management_agreements
           WHERE org_id = $1 AND owner_contact_id = $2
             AND (property_id IS NULL OR property_id = $3)
-            AND (effective_to IS NULL OR effective_to > current_date)
+            AND (effective_to IS NULL OR effective_to > ${companyTodaySql("$1")})
           LIMIT 1`,
         [session.orgId, ownerContactId, property.id],
       );
       if (!agreement) {
         await client.query(
           `INSERT INTO management_agreements (org_id, owner_contact_id, property_id, fee_rule_id, effective_from)
-           VALUES ($1,$2,$3,$4,current_date)`,
+           VALUES ($1,$2,$3,$4,${companyTodaySql("$1")})`,
           [session.orgId, ownerContactId, property.id, rule.id],
         );
       }

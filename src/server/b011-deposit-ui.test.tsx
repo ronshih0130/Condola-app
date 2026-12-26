@@ -29,6 +29,16 @@ test("MGT-110-AC1/AC7/AC8: authoritative zero, empty, unavailable and lease curr
   assert.match(failed, /目前無法載入，請再試一次。/);
   assert.doesNotMatch(failed, /NT\$0|尚無收到押金的紀錄/);
 });
+test("MGT-110: revision history uses the company day, receivedOn stays a date", () => {
+  const corrected: ReceiptRow = { ...row, revision: 2, eventType: "correct", createdAt: "2027-01-31T16:30:00Z" };
+  const render = (companyZone: string) => renderToStaticMarkup(
+    <DepositView initial={{ ...ready, companyZone, receipts: [row, corrected] }} leaseId={leaseId} />);
+  const taiwan = render("Asia/Taipei"), west = render("America/Los_Angeles");
+  assert.match(taiwan, /2\/1 更正/);
+  assert.match(west, /1\/31 更正/);
+  for (const html of [taiwan, west]) assert.match(html, /11\/25 收到/);
+});
+
 test("MGT-110-AC9/10: real dates, latest lineage head and void on cancelled lease", () => {
   assert.equal(receiptDateError(""), "請填日期。");
   assert.equal(receiptDateError("2025-02-29"), "日期格式不正確，請再檢查一次。");

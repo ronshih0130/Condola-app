@@ -95,13 +95,14 @@ test('MGT-110-AC1/AC8/AC10 read metadata stays behind authorized gateway and bin
     calls.push({sql,args});
     if(sql.includes('app.b011_receipt_access')) return {rows:[{result:{status:'ready',currency:'USD',amountMinor:'100',agreedMinor:'200',sourceRevision:'1',receipts:[{createdBy:actor}]}}]};
     if(sql.includes('app.mgt224_deposit_state')) return {rows:[{recordedMinor:'100',unrecordedMinor:'0',openMinor:'100',rest:false}]};
-    if(sql.includes('public.leases l')) return {rows:[{address:'A',tenant:'T',start:'2026-11-28',state:'active',minorUnit:2}]};
+    if(sql.includes('public.leases l')) return {rows:[{companyZone:'Asia/Taipei',address:'A',tenant:'T',start:'2026-11-28',state:'active',minorUnit:2}]};
     if(sql.includes('public.profiles p')) return {rows:[{id:actor,name:'王怡君'}]};
     return {rows:[]};
    },
   })) as never;
   const result=await readReceipts({...s,role},async()=>lease,{enabled:async()=>true,transaction});
   assert.equal(result.status,'ready');
+  assert.equal(result.companyZone,'Asia/Taipei');
   assert.deepEqual(result.lease,{address:'A',tenant:'T',start:'2026-11-28',state:'active',minorUnit:2});
   assert.deepEqual(result.receipts,[{createdBy:actor,actorName:'王怡君'}]);
   assert.deepEqual(calls.find(c=>c.sql.includes('public.leases l'))?.args,[s.orgId,lease]);

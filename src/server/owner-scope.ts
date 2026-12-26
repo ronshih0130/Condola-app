@@ -1,3 +1,5 @@
+import { companyTodaySql } from "./paid-date";
+
 /** SQL fragments for existing owner readers. Values remain bound by each caller.
  * RLS can also admit staff/tenant rows for multi-role users, so intersect it with
  * the selected owner persona's current property_owners authority explicitly.
@@ -7,6 +9,6 @@ export function ownerPropertyScope(property: string) {
   JOIN contacts b036_c ON b036_c.id=b036_po.owner_contact_id AND b036_c.org_id=b036_po.org_id
   WHERE b036_po.property_id=${property} AND b036_c.user_id=auth.uid()
    AND b036_c.is_owner AND b036_c.archived_at IS NULL
-   AND b036_po.effective_from<=current_date
-   AND (b036_po.effective_to IS NULL OR b036_po.effective_to>current_date))`;
+   AND b036_po.effective_from<=${companyTodaySql("b036_po.org_id")}
+   AND (b036_po.effective_to IS NULL OR b036_po.effective_to>${companyTodaySql("b036_po.org_id")}))`;
 }
