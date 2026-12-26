@@ -138,7 +138,11 @@ async function costOfSecond() {
 
 test("修改支出 says which of two with the same name it is, and moves the cost only when staff choose the other one", async () => {
   const { name, first, second, expense } = await costOfSecond(), opened = await page(expense);
-  assert.deepEqual(opened.vendors.filter(v => v.name === name), [{ id: first, name, label: `${name} …0111` }, { id: second, name, label: `${name} …0222` }]);
+  assert.deepEqual(opened.vendors.filter(v => v.name === name), [{ id: first, name, label: `${name}・水電 …0111` }, { id: second, name, label: `${name}・水電 …0222` }]);
+  // As 派工 lists them; with different trades nothing about the phone is said.
+  await h.db.query("UPDATE contacts SET vendor_trade='lock' WHERE id=$1", [first]);
+  const labels = (await page(expense)).vendors.filter(v => v.name === name).map(v => (v as { label?: string }).label);
+  assert.equal(new Set(labels).size, 2); assert.ok(labels.every(label => label && !label.includes("…")), labels.join());
   await save(expense, opened, { vendorId: first });
   assert.equal(await payee(expense), first);
   await save(expense, await page(expense), { vendorId: second });
@@ -176,7 +180,7 @@ test("新增支出: each of two with the same name can be chosen, also with the 
   const add = async (vendorId: string, requestId = randomUUID()) => payee((await createExpense(admin, { propertyId: property, category: "repair", amountText: "2400", incurredOn: "2099-06-15", vendorName: name, vendorId, requestId })).expenseId);
   assert.equal(await add(second), second, "the one saved later"); assert.equal(await add(first), first, "the one saved first");
   await h.db.query("UPDATE contacts SET phone_e164=NULL WHERE id=ANY($1::uuid[])", [[first, second]]);
-  assert.deepEqual((await expenseFormOptions(admin)).vendors.filter(v => v.name === name).map(v => [v.id, v.label]), [[first, `${name} (1)`], [second, `${name} (2)`]]);
+  assert.deepEqual((await expenseFormOptions(admin)).vendors.filter(v => v.name === name).map(v => [v.id, (v as { label?: string }).label]), [[first, `${name}・水電 (1)`], [second, `${name}・水電 (2)`]]);
   assert.equal(await add(second), second);
   const count = async () => (await h.db.query("SELECT count(*)::int AS n FROM expenses WHERE vendor_contact_id=ANY($1::uuid[])", [[first, second]])).rows[0].n, before = await count();
   await assert.rejects(add(""), /errors.required/); assert.equal(await count(), before);

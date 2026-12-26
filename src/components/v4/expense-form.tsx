@@ -35,8 +35,8 @@ export function ExpenseFormV4({ says, ...props }: ExpenseFormProps & { says?: Re
       {wrong ? <p className="b4-err" role="alert" id={`${id}-amount`} data-testid="expense-amount-error">{t("i_expense_amount")}</p> : null}</div>
     <div className="b4-record-field"><label className="b4-f">{t("i_expense_date")}<input className="b4-inp" type="date" name={lockFinancial ? undefined : "incurredOn"} data-testid="expense-date" value={f.incurredOn} onChange={event => f.setIncurredOn(event.target.value)} required disabled={lockFinancial} /></label>
       {f.showMonth ? <PaymentMonthNote locale={locale} of={{ propertyId: f.propertyId }} day={f.incurredOn} /> : null}</div>
-    <div className="b4-record-field"><label className="b4-f">{t("i_expense_vendor")}<input className="b4-inp" name="vendorName" data-testid="expense-vendor" list={`${id}-vendors`} value={f.vendorName} onChange={event => f.setVendorName(event.target.value)} /></label>
-      <WhichVendor found={f.sameName} own={defaults.vendorId} className="b4-inp" /></div>
+    <label className="b4-f">{t("i_expense_vendor")}<input className="b4-inp" name="vendorName" data-testid="expense-vendor" list={`${id}-vendors`} value={f.vendorName} onChange={event => f.setVendorName(event.target.value)} /></label>
+    <WhichVendor v4 found={f.sameName} own={defaults.vendorId} />
     <datalist id={`${id}-vendors`}>{f.vendorNames.map(name => <option key={name} value={name} />)}</datalist>
     <label className="b4-f">{t("i_note")}<textarea className="b4-inp" rows={3} name="note" data-testid="expense-note" defaultValue={defaults.note} /></label>
     {check && f.warning ? <div className="b4-form" data-testid="same-bill"><p className="b4-note warn" role="alert" ref={f.said} tabIndex={-1}>{f.warning}</p>

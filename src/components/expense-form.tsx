@@ -1,6 +1,6 @@
 "use client";
 
-import { startTransition, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { startTransition, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useT } from "./locale";
 import { PaymentMonthNote } from "./v3/m/money/payment-month-note";
 import type { Locale } from "../i18n";
@@ -96,13 +96,14 @@ export function VendorShown({ defaults }: Pick<ExpenseFormProps, "defaults">) {
 }
 
 /** The vendor with the name in the field. When several have it, staff say which one; nobody is chosen for them, except who is already saved. */
-export function WhichVendor({ found, own, className }: { found: VendorOption[]; own?: string; className: string }) {
-  const t = useT();
+export function WhichVendor({ found, own, v4 }: { found: VendorOption[]; own?: string; v4?: boolean }) {
+  const t = useT(), id = useId();
   if (found.length < 2) return found.length ? <input type="hidden" name="vendorId" value={found[0].id} /> : null;
-  return <select key={found[0].name} className={className} name="vendorId" data-testid="expense-vendor-which" aria-label={t("i_vendor_choose")} required defaultValue={found.some((vendor) => vendor.id === own) ? own : ""}>
-    <option value="">{t("i_vendor_choose")}</option>
+  const select = <select key={found[0].name} id={id} className={v4 ? "b4-inp" : "inp"} name="vendorId" data-testid="expense-vendor-which" required defaultValue={found.some((vendor) => vendor.id === own) ? own : ""}>
+    <option value="">{t("i_choose")}</option>
     {found.map((vendor) => <option key={vendor.id} value={vendor.id}>{vendor.label ?? vendor.name}</option>)}
   </select>;
+  return v4 ? <label className="b4-f">{t("i_vendor_choose")}{select}</label> : <div className="fg"><label className="f" htmlFor={id}>{t("i_vendor_choose")}</label>{select}</div>;
 }
 
 /** With other figures it is another form, so it never mixes what was typed on the old ones with the new ones. */
@@ -201,8 +202,8 @@ function Fields(props: ExpenseFormProps) {
           onChange={(event) => setVendorName(event.target.value)}
         />
         <datalist id="expense-vendors">{vendorNames.map((name) => <option key={name} value={name} />)}</datalist>
-        <WhichVendor found={sameName} own={defaults.vendorId} className="inp" />
       </div>
+      <WhichVendor found={sameName} own={defaults.vendorId} />
       <div className="fg">
         <label className="f">{t("i_note")}</label>
         {props.longNote ? <textarea className="inp" rows={3} name="note" data-testid="expense-note" defaultValue={defaults.note} />

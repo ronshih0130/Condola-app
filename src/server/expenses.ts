@@ -17,6 +17,8 @@ import { BOOKED_STATUSES, repairCostBooking } from "./repair-cost-rules";
 import { asService } from "./b109b-run-split";
 import { writeAudit } from "./audit";
 import { expenseVendors } from "./expense-vendor-rules";
+import { vendorLine } from "./vendor-line";
+import { makeT } from "../i18n";
 
 export { MAX_EXPENSE_CENTS, parseAmountCents };
 
@@ -203,10 +205,24 @@ async function loadUnit(client: Client, orgId: string, propertyId: string, unitI
 
 /** The vendors a form offers: the active ones, and of a saved expense its own also when that one is archived. `name`: only those. */
 async function vendorRows(client: Client, orgId: string, own: string | null, name: string | null = null) {
-  return many<{ id: string; name: string; phone: string | null }>(client,
-    `SELECT id::text, display_name AS name, phone_e164 AS phone FROM contacts
+  return many<{ id: string; name: string; same: boolean }>(client,
+    `SELECT id::text, display_name AS name, count(*) OVER (PARTITION BY display_name) > 1 AS same FROM contacts
       WHERE org_id = $1 AND ((is_vendor AND archived_at IS NULL) OR id = $2::uuid) AND ($3::text IS NULL OR display_name = $3)
       ORDER BY display_name, created_at, id`, [orgId, own, name]);
+}
+
+/** The day of vendor `c`'s last repair, as 派工 reads it (loadVendorDispatch). */
+const VENDOR_LAST_ON_SQL = `(SELECT to_char(max(coalesce(t.completed_on, t.scheduled_on, (t.updated_at AT TIME ZONE 'Asia/Taipei')::date)), 'YYYY-MM-DD')
+       FROM maintenance_tickets t WHERE t.org_id = c.org_id AND t.assigned_vendor_contact_id = c.id)`;
+
+/** The same for the form, with a line for each of several with one name. Only for those are the trade, the last job and the phone read. */
+async function vendorChoices(client: Client, session: Session, own: string | null) {
+  const rows = await vendorRows(client, session.orgId, own), same = rows.filter((row) => row.same).map((row) => row.id), t = makeT(session.locale);
+  const more = new Map(same.length ? (await many<{ id: string; phone: string | null; trade: string | null; last_on: string | null }>(client,
+    `SELECT c.id::text, c.phone_e164 AS phone, c.vendor_trade AS trade, ${VENDOR_LAST_ON_SQL} AS last_on FROM contacts c WHERE c.org_id = $1 AND c.id = ANY($2::uuid[])`,
+    [session.orgId, same])).map((row) => [row.id, row]) : []);
+  return expenseVendors(rows.map((row) => ({ ...row, phone: more.get(row.id)?.phone ?? null })),
+    ({ id, name }) => vendorLine({ name, trade: more.get(id)?.trade ?? "", lastOn: more.get(id)?.last_on ?? null }, t));
 }
 
 /** The vendor a form means. The id decides, and the name only while one vendor has it; `own` is who is stored on a saved expense. */
@@ -356,7 +372,7 @@ export async function expenseFormOptions(session: Session, expenseId?: string) {
         ORDER BY p.name, u.label`,
       [session.orgId, stored?.unit_id ?? null, stored?.property_id ?? null],
     );
-    const vendors = expenseVendors(await vendorRows(client, session.orgId, stored?.vendor_id ?? null));
+    const vendors = await vendorChoices(client, session, stored?.vendor_id ?? null);
     return { properties, units, vendors };
   }), requireOrgScope(session));
 }

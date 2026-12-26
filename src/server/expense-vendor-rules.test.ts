@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { vendorOption } from "../components/vendor-dispatch";
+import { makeT } from "../i18n";
 import { expenseVendors } from "./expense-vendor-rules";
+import { vendorLine } from "./vendor-line";
 
-const lines = (...vendors: [string, string | null][]) => expenseVendors(vendors.map(([name, phone], n) => ({ id: `v${n}`, name, phone })));
+const lines = (...vendors: [name: string, phone: string | null, more?: string][]) => expenseVendors(vendors.map(([name, phone, more = ""], n) => ({ id: `v${n}`, name, phone, more })), row => `${row.name}${row.more}`);
 
 test("a name that one vendor has comes without anything about the phone", () => {
   assert.deepEqual(lines(["A", "+886912000111"], ["B", "+886912000111"], ["C", null]), [{ id: "v0", name: "A" }, { id: "v1", name: "B" }, { id: "v2", name: "C" }]);
@@ -28,4 +31,17 @@ test("two with the same name: the last four digits, or as many as it takes, neve
 test("three with the same name: every line is another one", () => {
   const found = lines(["A", "+886912000111"], ["A", null], ["A", "+886922000111"], ["A", "+886912000111"], ["A", null]).map(v => v.label);
   assert.equal(new Set(found).size, 5); assert.ok(found.every(line => /^A(?: …\d{4,7})?(?: \(\d\))?$/.test(line!)), found.join());
+});
+
+test("the line itself tells two apart when it can: then nothing about the phone; of three, digits only for the two alike", () => {
+  assert.deepEqual(lines(["A", "+886912000111", "・water"], ["A", "+886912000222", "・lock"]).map(v => v.label), ["A・water", "A・lock"]);
+  assert.deepEqual(lines(["A", "+886912000111", "・water"], ["A", "+886912000222", "・lock"], ["A", "+886912000333", "・lock"], ["A", null, "・water"]).map(v => v.label), ["A・water …0111", "A・lock …0222", "A・lock …0333", "A・water"]);
+});
+
+test("a vendor reads the same here and in 派工", () => {
+  for (const locale of ["zh-TW", "en"] as const) for (const trade of ["", "water", "other", "Typed by hand"]) for (const lastOn of [null, "2026-11-03"]) {
+    const vendor = { id: "v", name: "A", trade, phone: "", lastOn }, t = makeT(locale);
+    assert.equal(vendorLine(vendor, t), vendorOption(vendor, t));
+  }
+  assert.equal(vendorLine({ name: "A", trade: "water", lastOn: "2026-11-03" }, makeT("zh-TW")), "A・水電・上次合作 2026年11月");
 });

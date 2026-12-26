@@ -43,7 +43,9 @@ for (const [look, Form] of [["3.0", ExpenseForm], ["4.0", ExpenseFormV4]] as con
     defaults={{ ...(own !== undefined && { id: "e", vendorId: own }), propertyId: "p", unitId: "", category: "repair", amount: "1", incurredOn: "2026-11-12", vendorName, note: "" }} /></LocaleProvider>);
   const which = (text: string) => /<select[^>]*name="vendorId"[^>]*>(.*?)<\/select>/.exec(text), hidden = (text: string, name: string) => new RegExp(`<input type="hidden" name="${name}" value="([^"]*)"`).exec(text)?.[1];
   assert.match(which(html("A"))![0], / required=""/);
-  assert.equal(which(html("A"))![1], '<option value="" selected="">請選擇廠商</option><option value="v1">A …0111</option><option value="v2">A …0222</option>');
+  const id = /<select[^>]* id="([^"]+)"[^>]*name="vendorId"/.exec(html("A"))![1];
+  assert.ok(look === "4.0" ? /<label class="b4-f">請選擇廠商<select/.test(html("A")) : html("A").includes(`<label class="f" for="${id}">請選擇廠商</label>`)); assert.ok(!html("B").includes("請選擇廠商"));
+  assert.equal(which(html("A"))![1], '<option value="" selected="">請選擇</option><option value="v1">A …0111</option><option value="v2">A …0222</option>');
   assert.match(which(html("A", "v2"))![1], /<option value="v2" selected="">A …0222<\/option>/);
   assert.deepEqual([hidden(html("A", "v2"), "vendorShown"), hidden(html("A", "v2"), "vendorShownId")], ["A", "v2"]);
   for (const [name, id] of [["B", "v3"], ["", undefined], ["C", undefined]] as const) assert.deepEqual([which(html(name)), hidden(html(name), "vendorId"), hidden(html(name), "vendorShown")], [null, id, undefined], name);
