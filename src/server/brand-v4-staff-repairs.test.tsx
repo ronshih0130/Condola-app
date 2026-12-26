@@ -41,6 +41,12 @@ test("the panel to dispatch opens only where it can dispatch; an unshared link s
   assert.match(html, /等廠商到場維修<br\/>尚未把連結傳給廠商。請先確認分享內容。/);
 });
 
+test("MGT-184-AC4: with a vendor who can't see the job yet, the button is 「確認分享內容」 and opens that form, not 「派工」", () => {
+  const html = list(data([row(1, "漏水", "assigned", "progress", { handler: "示範水電" }), row(2, "門鎖", "open", "dispatch")]), turns([turn(1, "manager", "dispatch", { why: "unshared" }), turn(2, "manager", "dispatch")]));
+  assert.match(html, /漏水.*示範水電.*尚未把連結傳給廠商。請先確認分享內容。/);
+  assert.deepEqual(button(group(html, "mine")), [["確認分享內容", `/m/tickets/${id(1)}?sheet=sharing`], ["派工", `/m/tickets?panel=dispatch&ticket=${id(2)}`]]);
+});
+
 test("a repair whose turn is not known keeps the stage and the button of the 3.0 list; none is lost", () => {
   const rows = [row(1, "冷氣不冷", "open", "dispatch"), row(2, "熱水器不熱", "assigned", "progress"), row(3, "燈不亮", "closed", "done")];
   for (const seen of [null, { state: "unavailable" } as const, turns([])]) {

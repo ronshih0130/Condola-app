@@ -284,7 +284,7 @@ for (const [look, v3, v4] of [["4.0", true, true], ["3.0", true, false], ["befor
     };
     const withdraw = () => form({ paymentId: own, requestId: randomUUID(), endedLease: id });
     const page = await history(id), link = `${home}?withdraw=${own}`, SHEET = "tenant-withdraw-sheet";
-    only(page, "the page"); assert.match(page, /已回報，待管理方確認/);
+    only(page, "the page"); assert.match(page, v4 ? /等待確認/ : /已回報，待管理方確認/);
     // 撤回 is part of Brand 3.0, as on 繳款.
     assert.equal(page.includes(link), v3); assert.ok(!page.includes(SHEET));
     const asked = await history(id, { withdraw: own });
