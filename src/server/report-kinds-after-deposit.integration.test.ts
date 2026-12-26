@@ -12,7 +12,7 @@ import type { Session } from "./types";
 import { incomeExpenseExportData, incomeExpenseLines, incomeReportPeriod } from "./b3-income-report";
 import { incomeReportCsv } from "./b3-income-report-csv";
 import { query, tx, withClient } from "./db";
-import { confirmPayment, generateStatement, reversePayment } from "./domain";
+import { confirmPayment, dbCodeOf, generateStatement, reversePayment } from "./domain";
 import { bill, counted, type Home, issue, leave, type Months, one, pays, raw, report, saved, settledHome, settlement, staff, startSettledOwner } from "./fixtures/settled-owner";
 import { confirmPlanOn } from "./mgt195-confirm-plan";
 import { reportChargeRows } from "./report-charge-rows";
@@ -354,8 +354,8 @@ async function checkBill(invoice: string, expected: BillState, where: string) {
   const { rows } = await query<{ kind: string; capacity: string; paid: string; deducted: string;
     has_sent_deduction: boolean; deposit_settled_minor: string; paid_minor: string; balance_minor: string }>(`
     SELECT b.kind, b.capacity, b.paid, i.has_sent_deduction, i.deposit_settled_minor, i.paid_minor, i.balance_minor,
-      coalesce((SELECT sum((part->>'amount')::bigint) FROM jsonb_array_elements(x.owner_share) part
-                WHERE part->>'kind'=b.kind), 0) AS deducted
+      coalesce((SELECT sum((e.piece->>'amount')::bigint) FROM jsonb_array_elements(x.owner_share) AS e(piece)
+                WHERE e.piece->>'kind'=b.kind), 0) AS deducted
     FROM invoices i CROSS JOIN LATERAL app.b011_bill_cash(i.org_id,i.id,'infinity') b
     LEFT JOIN app.deposit_settlement_records h ON h.org_id=i.org_id AND h.lease_id=i.lease_id AND h.sent_version>0
     LEFT JOIN app.deposit_settlement_lines x ON x.org_id=i.org_id AND x.settlement_id=h.id
@@ -585,16 +585,16 @@ handCase("11", [
 ]);
 
 // MGT-236-AC5/AC6 (CoS 2026-12-25): the moment a payment is confirmed decides what it fills, not the date on the receipt.
-// The tenant's receipt is dated and reported before the settlement is sent, and staff confirm it afterwards.
+// The tenant paid before the settlement was sent and reports it afterwards. (While a reported payment waits, a deduction for its bill can't be sent.)
 async function reportedBefore(amount: number) {
   const x = await settledHome({ deposit: 22000 }), invoice = await bill(x, m.last, ["rent", 20000], ["utility", 1200]);
+  await leave(x, m.today);
+  const s = await settlement(x);
+  await s.take(invoice); await s.change(invoice, 20000); saved(await s.send());
   const reported = (await query<{ id: string }>(`
     INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source,submitted_by)
     VALUES($1,$2,$3,'TWD',$4,$5::date-2,'bank_transfer','submitted','tenant_portal',$6) RETURNING id::text`,
   [staff.orgId, x.property, x.lease, amount * 100, m.today, staff.userId])).rows[0].id;
-  await leave(x, m.today);
-  const s = await settlement(x);
-  await s.take(invoice); await s.change(invoice, 20000); saved(await s.send());
   await checkBill(invoice, [[20000, 0], [0, 0], [0, 1200]], "sent, the receipt isn't confirmed yet");
   return { x, invoice, reported };
 }
@@ -710,7 +710,7 @@ test("MGT-236-AC6 3: the 1000 reopened on the tenant and lease pages is rent", a
   await checkPages(x, tenant, [[19000, 0], [0, 1200], [1000, 0]], "lowered");
   for (const expression of ["app.b011_income_parts($1,$2)", "app.b011_bill_history($1,$2,'infinity','{}')"]) {
     await assert.rejects(tx(tenant.userId, client => client.query(`SELECT ${expression}`, [tenant.orgId, invoice]),
-      { orgId: tenant.orgId, environment: tenant.environment }), { code: "42501" });
+      { orgId: tenant.orgId, environment: tenant.environment }), error => dbCodeOf(error) === "42501");
   }
 });
 
