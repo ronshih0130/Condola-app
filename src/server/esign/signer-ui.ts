@@ -76,6 +76,15 @@ export async function signerCompletedUI3(session: Session, leaseId: string, deps
   return view && "versionId" in view && ["completed", "superseded"].includes(view.versionStatus) ? view : null;
 }
 const refused = (error: unknown) => error instanceof FlowError && ["errors.forbidden", "errors.notFound"].includes(error.key);
+/** Brand 4.0, a lease that has ended: the signed file, no file (also once it was deleted after its retention), or a read that failed.
+ * The same reads and checks as signerCompletedUI3, which can't tell the last two apart. */
+export async function signerFileUI3(session: Session, leaseId: string, deps: SignerReadDeps = defaults): Promise<{ state: "ready"; caseId: string; versionId: string } | { state: "none" | "failed" }> {
+  try {
+    if (!(await admission(session, deps))) return { state: "none" };
+    const view = await signerVersion3(session, leaseId, { ...deps, link: undefined });
+    return view && "versionId" in view && ["completed", "superseded"].includes(view.versionStatus) ? { state: "ready", caseId: view.caseId, versionId: view.versionId } : { state: "none" };
+  } catch (error) { if (refused(error)) return { state: "none" }; logServerError("esign.signer.file", error); return { state: "failed" }; }
+}
 /** MGT-158-AC6: admission for the staff page and 今天. Refused or off is false; a failed read is an error, or the named
  * signer would meet a 404 and 今天 could say everything is done. */
 export async function companySigningAvailable3(session: Session, deps: Omit<SignerReadDeps, "flow"> = defaults) {

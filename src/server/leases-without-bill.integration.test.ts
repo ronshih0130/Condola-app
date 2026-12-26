@@ -41,12 +41,13 @@ test.before(async () => {
 test.after(async () => { try { await db?.end(); } finally { await clone?.cleanup(); } });
 
 type Lease = { id: string; property: string; contact: string | null };
-async function lease(extra: { org?: string; start?: string; status?: string; rent?: number; frequency?: string; currency?: string; payer?: boolean; deposit?: number; imported?: string } = {}): Promise<Lease> {
+/** `after`: the next lease of that lease's home. */
+async function lease(extra: { after?: Lease; end?: string; org?: string; start?: string; status?: string; rent?: number; frequency?: string; currency?: string; payer?: boolean; deposit?: number; imported?: string } = {}): Promise<Lease> {
   const org = extra.org ?? ORG, currency = extra.currency ?? "TWD";
-  const property = (await q("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW',$3,'Asia/Taipei') RETURNING id::text", [org, `Synthetic ${randomUUID().slice(0, 8)}`, currency]))[0].id;
-  const unit = (await q("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'3F','whole_unit') RETURNING id::text", [org, property]))[0].id;
+  const property = extra.after?.property ?? (await q("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW',$3,'Asia/Taipei') RETURNING id::text", [org, `Synthetic ${randomUUID().slice(0, 8)}`, currency]))[0].id;
+  const unit = extra.after ? (await q("SELECT unit_id::text AS id FROM leases WHERE id=$1", [extra.after.id]))[0].id : (await q("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'3F','whole_unit') RETURNING id::text", [org, property]))[0].id;
   const id = (await q(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor,rent_frequency,deposit_amount_minor,created_at)
-    VALUES($1,$2,$3,$3,$4,'imported',$5,'2099-12-31',$6,$7,$8,$9,$10) RETURNING id::text`, [org, property, unit, extra.status ?? "active", extra.start ?? "2025-01-01", currency, extra.rent ?? 1_200_000, extra.frequency ?? "monthly", extra.deposit ?? 0, extra.imported ?? "2025-01-01T00:00:00+08:00"]))[0].id;
+    VALUES($1,$2,$3,$3,$4,'imported',$5,$11,$6,$7,$8,$9,$10) RETURNING id::text`, [org, property, unit, extra.status ?? "active", extra.start ?? "2025-01-01", currency, extra.rent ?? 1_200_000, extra.frequency ?? "monthly", extra.deposit ?? 0, extra.imported ?? "2025-01-01T00:00:00+08:00", extra.end ?? "2099-12-31"]))[0].id;
   if (extra.payer === false) return { id, property, contact: null };
   const contact = (await q("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic tenant',true) RETURNING id::text", [org]))[0].id;
   await q("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [org, id, contact]);
@@ -82,7 +83,7 @@ async function today(as: Session) {
 }
 /** The preview makes no further bill beside one that covers a part of the month (`coverage_conflict`), so the lease has its bill. */
 const PART = "a rent bill for part of the month";
-const LEFT_OUT = ["voided_month", "unsupported_frequency", "unsupported_currency", "zero_rent"], OVER = ["moved out last month", "announced for last month"];
+const LEFT_OUT = ["next_lease_room", "next_lease_unit", "voided_month", "unsupported_frequency", "unsupported_currency", "zero_rent"], OVER = ["moved out last month", "announced for last month"];
 
 test("one company with every kind of lease: 今天 counts what the preview would still bill or asks to put right", async () => {
   const kinds: Record<string, { counts: boolean; make: () => Promise<Lease> }> = {
@@ -104,6 +105,13 @@ test("one company with every kind of lease: 今天 counts what the preview would
     "in another currency": { counts: false, make: () => lease({ currency: "USD" }) },
     "imported this month": { counts: false, make: () => lease({ imported: `${days.first}T00:00:00+08:00` }) },
     "imported on the last evening before": { counts: true, make: () => lease({ imported: `${days.before}T23:59:59+08:00` }) },
+    // MGT-169 item 9. The next lease asks for no rent here, so only the first one can count.
+    "over, and the next lease has started": { counts: false, make: async () => { const l = await lease({ end: days.before }); await lease({ after: l, start: days.last, rent: 0 }); return l; } },
+    "over, and nobody came after": { counts: true, make: () => lease({ end: days.before }) },
+    "over, and the next lease starts next month": { counts: true, make: async () => { const l = await lease({ end: days.before }); await lease({ after: l, start: days.next, rent: 0 }); return l; } },
+    "over, and the next lease waits for signatures": { counts: true, make: async () => { const l = await lease({ end: days.before }); await lease({ after: l, start: days.first, rent: 0, status: "pending_signature" }); return l; } },
+    "ends this month, and the next lease has started": { counts: true, make: async () => { const l = await lease({ end: days.first }); await lease({ after: l, start: days.last, rent: 0 }); return l; } },
+    "over, moves out this month, and the next lease has started": { counts: true, make: async () => { const l = await lease({ end: days.before }); await notice(l, days.last); await lease({ after: l, start: days.last, rent: 0 }); return l; } },
     "nobody to bill": { counts: true, make: () => lease({ payer: false }) },
     "rent with cents": { counts: true, make: () => lease({ rent: 1_200_050 }) },
     "deposit still to confirm": { counts: true, make: async () => { const l = await lease({ deposit: 2_400_000 });

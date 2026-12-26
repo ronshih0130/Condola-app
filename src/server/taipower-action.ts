@@ -10,6 +10,7 @@ import { formatDate, moneyLabel } from "./format";
 import { sameExpenseJustNow, sameTaipowerBill } from "./same-bill";
 import { getSession } from "./session";
 import { changeTaipowerPayer, recordTaipowerBill } from "./taipower-bill";
+import type { Session } from "./types";
 
 const field = (form: FormData, name: string) => String(form.get(name) ?? "").trim();
 function errorKey(error: unknown) {
@@ -46,15 +47,23 @@ export async function actionRecordTaipowerBill(form: FormData) {
   redirect(`/m/rent/utilities?${back.toString()}`);
 }
 
-/** What to read before this new expense is saved, or null: the same one recorded a moment ago, else the Taipower bill it may be (MGT-198-AC7). It writes nothing. */
-export async function actionSameTaipowerBill(form: FormData): Promise<string | null> {
+/**
+ * What to read before this new expense is saved, or null: the same one recorded a moment ago, else the Taipower bill it may be (MGT-198-AC7). It writes nothing.
+ * `failed`: nobody knows whether it was recorded a moment ago, so the form saves nothing. Without the answer about the bill it is saved as before.
+ */
+export async function actionSameTaipowerBill(form: FormData): Promise<string | null | { failed: true }> {
   await requireCurrentConsent();
+  const asked = { propertyId: field(form, "propertyId"), unitId: field(form, "unitId"), category: field(form, "category"), note: field(form, "note"), day: field(form, "incurredOn") };
+  let session: Session;
   try {
-    const session = await guardEffectiveSession(await getSession(), "exp.add");
-    const asked = { propertyId: field(form, "propertyId"), unitId: field(form, "unitId"), category: field(form, "category"), note: field(form, "note"), day: field(form, "incurredOn") };
-    // Without this answer the other question is still asked.
-    const again = await sameExpenseJustNow(session, { ...asked, amount: field(form, "amount") }).catch(error => { errorKey(error); return null; });
+    session = await guardEffectiveSession(await getSession(), "exp.add");
+    const again = await sameExpenseJustNow(session, { ...asked, amount: field(form, "amount") });
     if (again) return sameExpenseText(session.locale, { date: formatDate(again.day, session.locale, session.calendar, dictionary(session.locale)), amount: moneyLabel(again.amountMinor, again.currency, session.locale) });
+  } catch (error) {
+    // Who may not record expenses is told so by the saving.
+    return errorKey(error) === "errors.forbidden" ? null : { failed: true };
+  }
+  try {
     const bill = await sameTaipowerBill(session, asked);
     return bill && sameBillText(session.locale, bill === "owner" ? bill : { days: bill.days, amount: moneyLabel(bill.amountMinor, bill.currency, session.locale) });
   } catch (error) { errorKey(error); return null; }

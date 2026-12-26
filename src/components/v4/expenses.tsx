@@ -1,18 +1,19 @@
 import type { ReactNode } from "react";
 import Link from "@/components/link";
-import { dictionary, makeT, type Locale } from "@/i18n";
+import { makeT, type Locale } from "@/i18n";
 import { errorText } from "@/i18n/errors";
 import { brandV3NavigationCopy } from "@/i18n/lanes/brand-v3";
 import { againCopy } from "@/i18n/lanes/brand-v3-electricity-again";
 import { expenseCorrectStaffCopy } from "@/i18n/lanes/brand-v3-expense-correct-staff";
 import { fill, taipowerCopy } from "@/i18n/lanes/brand-v3-taipower";
 import { brandV4ExpensesCopy, slashDay } from "@/i18n/lanes/brand-v4-expenses";
+import type { EmptyCta } from "@/lib/empty-cta";
 import { COST_BEARER_KEY } from "@/lib/repair-labels";
 import { actionApproveExpense, actionVoidExpense } from "@/server/auth-actions";
 import { actionSettleCorrection } from "@/server/expense-correction-action";
 import type { CorrectionText } from "@/server/expense-correction-view";
 import type { ExpenseDetail, ExpenseListRow } from "@/server/expenses";
-import { formatDate, moneyLabel } from "@/server/format";
+import { moneyLabel } from "@/server/format";
 import { taipeiToday } from "@/server/money";
 import { tabsFor } from "@/server/nav-v3";
 import { can } from "@/server/perms";
@@ -25,6 +26,7 @@ import { SettleCorrection } from "../v3/m/expenses/correct-form";
 import { ExpenseIncluded } from "../v3/m/expenses/included";
 import { ResponsiveList } from "../v3/m/responsive-list";
 import { listDate } from "../v3/m/wide-list-format";
+import { dayV4 } from "./day";
 import { SheetV4 } from "./sheet";
 
 export type ExpenseFilterV4 = { property?: string; unit?: string; status?: string };
@@ -38,10 +40,10 @@ const nameOf = (row: ExpenseListRow, locale: Locale) => row.description || categ
 const placeOf = (row: ExpenseListRow, locale: Locale) => [row.property_name, row.unit_label].filter((part): part is string => Boolean(part)).map(displaySampleName).join(locale === "zh-TW" ? "，" : ", ");
 
 /** 支出紀錄 (wave6 `po-exp*`, `po-desktop-exp`): the rows, filters and corrections of the 3.0 list. */
-export function ExpensesV4({ session, rows, choices, filter, panel, newHref, left, said, reported, action, today, error }: {
+export function ExpensesV4({ session, rows, choices, filter, panel, newHref, left, said, reported, action, today, error, empty }: {
   session: Session; rows: readonly ExpenseListRow[]; choices: { properties: readonly { id: string; name: string }[]; units: readonly { id: string; label: string; property_name: string }[] };
   filter: ExpenseFilterV4; /** The filter panel of the phone is open. */ panel: boolean; newHref: string; left: Left; /** The latest correction, in short. */ said: (row: ExpenseListRow) => string | null | undefined;
-  reported: (row: ExpenseListRow) => boolean; action: (row: ExpenseListRow) => string; today: string; error?: string;
+  reported: (row: ExpenseListRow) => boolean; action: (row: ExpenseListRow) => string; today: string; error?: string; /** What to do while there is nothing: a company without a property needs one first. */ empty?: EmptyCta | null;
 }) {
   const locale = session.locale, t = makeT(locale), c = brandV4ExpensesCopy(locale), comma = locale === "zh-TW" ? "，" : ", ", more = brandV3NavigationCopy(locale).more;
   const query = new URLSearchParams(Object.entries(filter).filter((pair): pair is [string, string] => Boolean(pair[1]))), filtered = query.size > 0, here = filtered ? `${LIST}?${query}` : LIST, open = `${LIST}?${new URLSearchParams([...query, ["filter", "1"]])}`;
@@ -61,7 +63,9 @@ export function ExpensesV4({ session, rows, choices, filter, panel, newHref, lef
   return <div className="b4"><div className="b4-region"><section className="b4-exp" data-testid="expenses-v4">
     {tabsFor(session).some(area => area.id === "money") ? null : <Back href="/m/more" label={more} phone />}
     {error ? <div className="b4-note danger" role="alert"><p>{errorText(t, error)}</p></div> : null}
-    {rows.length === 0 && !filtered ? <div className="b4-empty" data-testid="expenses-empty"><h1 className="b4-h1">{t("es_EXP_title")}</h1><p>{t("es_EXP_reason")}</p>{add}</div> : <>
+    {rows.length === 0 && !filtered ? <div className="b4-empty" data-testid="expenses-empty"><h1 className="b4-h1">{t("es_EXP_title")}</h1><p>{t("es_EXP_reason")}</p>{!empty ? add : <>
+      {empty.showAdminHint ? <p>{t("es_common_admin_hint")}</p> : null}{empty.primary ? <Link className="b4-btn pri" href={empty.primary.href}>{t(empty.primary.key)}</Link> : null}
+      {empty.links.length ? <div className="b4-row">{empty.links.map(link => <Link key={link.key} className="b4-lk" href={link.href}>{t(link.key)}</Link>)}</div> : null}</>}</div> : <>
       <header className="b4-exp-top"><h1 className="b4-h1">{waiting ? c.waiting(waiting) : t("i_nav_expenses")}</h1>{add}</header>
       <form className="b4-exp-pick" method="get" data-testid="expense-filters">{Fields({ at: "wide" })}<button className="b4-btn" type="submit">{t("i_filter_apply")}</button></form>
       {filtered ? <p>{shown} <span className="b4-row"><Link className="b4-lk b4-phone" href={open}>{c.changeFilter}</Link><Link className="b4-lk" href={LIST} data-testid="expense-filter-clear">{c.clearFilter}</Link></span></p>
@@ -113,7 +117,7 @@ export function ExpenseV4({ session, row, view, left, said, reportedHeld, ownerB
       {said.tell.map(text => <p key={text}>{text}</p>)}</section> : null}
     <dl className="b4-facts" data-testid="expense-summary">{facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
     {bill && row.period_start ? <p className="b4-m">{fill(tc.period, { from: day(row.period_start), to: day(row.period_end!) })}</p> : null}
-    {changes.map((item, n) => <p className="b4-m" key={n} data-testid="expense-electricity-again">{fill(againCopy(locale).changed, { amount: money(item.amountMinor), name: item.name, day: formatDate(item.day, locale, session.calendar, dictionary(locale)) })}</p>)}
+    {changes.map((item, n) => <p className="b4-m" key={n} data-testid="expense-electricity-again">{fill(againCopy(locale).changed, { amount: money(item.amountMinor), name: item.name, day: dayV4(item.day, locale, session.calendar) })}</p>)}
     {reported ? <section data-testid="expense-reported">{said.older ? <p data-testid="expense-older">{said.older}</p> : <><p>{said.reported}</p><Link className="b4-btn" href={`${here}/correct`} data-testid="expense-correct">{cc.correct}</Link></>}</section> : null}
     {said.settled.length ? <section data-testid="expense-settled-list">{said.settled.map(text => <p key={text} data-testid="expense-settled">{text}</p>)}</section> : null}
     {row.status !== "void" && row.month_closed && !reported ? <p className="b4-note" data-testid="expense-closed">{t("i_expense_closed_hint")}</p> : null}
