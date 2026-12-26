@@ -986,8 +986,10 @@ test("MGT-169 item 9: no bill for the former tenant once the next lease has star
   // December: no bill for the former tenant, and nothing of theirs on the next one's.
   const none = (await plan(h.former, DEC))!; assert.deepEqual([none.state, none.reason], ["unsupported", "next_lease_room"]);
   // The row names it, this month and every month until it is dealt with, and carries no amount.
-  const waits = async (month: string) => ((await plan(h.former, month))?.parts ?? []).map(p => { const q = p as typeof p & { periodStart: string; periodEnd: string }; return [q.kind, q.state, q.amountMinor, q.periodStart, q.periodEnd]; });
-  for (const month of [DEC, JAN]) assert.deepEqual(await waits(month), [["electricity", "pending_confirmation", null, "2026-11-01", "2026-11-20"]], month);
+  const waits = async (month: string) => ((await plan(h.former, month))?.parts ?? []).map(p => { const q = p as typeof p & { periodStart: string; periodEnd: string }; return [q.kind, q.state, q.amountMinor, q.periodStart, q.periodEnd, q.reasonCode]; });
+  for (const month of [DEC, JAN]) assert.deepEqual(await waits(month), [["electricity", "pending_confirmation", null, "2026-11-01", "2026-11-20", "electricity_after_lease_end"]], month);
+  // What 退租結算 wouldn't list, because the room is no longer metered: it still waits, and the page doesn't send anybody there.
+  await query("UPDATE rooms SET electricity_method='tenant_direct' WHERE id=$1", [h.room]); assert.equal((await waits(DEC))[0][5], "electricity_changed"); await query("UPDATE rooms SET electricity_method='submeter' WHERE id=$1", [h.room]);
   assert.equal(await bill(h.former), "failed"); assert.deepEqual(await sees(h.next), on(400)); assert.equal(await bill(h.next), "issued");
   assert.deepEqual([await billed(h.former), await billed(h.next), await deducted(h)], [0, 400, 0]);
   // The day is recorded: 800 are taken from the deposit, once.

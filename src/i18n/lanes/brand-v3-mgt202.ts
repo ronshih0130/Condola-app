@@ -38,10 +38,11 @@ export function nextLeaseText(locale: Locale, home: "room" | "unit", date: strin
     : `This lease ended on ${date} and the next lease for the same ${home} has started, so no bill is made.${act ? " If the tenant has left, record the move-out date." : ""}`;
 }
 
-/** The same lease's registered electricity that is on no bill; `days`: 「10/1–12/31」, or several spans. */
-export const waitingElectricityText = (locale: Locale, days: string) => locale === "zh-TW"
-  ? `尚有 ${days} 的電費未列帳，登記搬離日後請在退租結算處理。`
-  : `Electricity for ${days} isn't on any bill yet. Once the move-out date is recorded, handle it in the move-out settlement.`;
+/** The same lease's registered electricity that is on no bill; `days`: 「10/1–12/31」, or several spans. `settle`: this person may record
+ * the day, and 退租結算 lists the electricity once it is recorded. */
+export const waitingElectricityText = (locale: Locale, days: string, settle: boolean) => locale === "zh-TW"
+  ? `尚有 ${days} 的電費未列帳。${settle ? "登記搬離日後，請在退租結算處理。" : ""}`
+  : `Electricity for ${days} isn't on any bill yet.${settle ? " Once the move-out date is recorded, handle it in the move-out settlement." : ""}`;
 
 export const recordMoveOutLabel = (locale: Locale) => locale === "zh-TW" ? mgt202.record : "Record move-out date";
 

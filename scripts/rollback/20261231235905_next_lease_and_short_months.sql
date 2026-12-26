@@ -8,17 +8,18 @@ DO $undo$
 DECLARE fn regprocedure := 'app.j32_full_bill_plan(uuid,uuid,date,date)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> 'e817f5c8773d0aa0de07fe9d4d5f7561' THEN RAISE EXCEPTION 'next lease and due day: app.j32_full_bill_plan differs from the reviewed text'; END IF;
+  IF md5(body) <> '2856c83f1437b51ea55527842d0f8d54' THEN RAISE EXCEPTION 'next lease and due day: app.j32_full_bill_plan differs from the reviewed text'; END IF;
   amended := body;
   amended := replace(amended, $old$  IF p_today > v_due THEN v_due := p_today + 7; END IF;
   IF v_reason IN ('next_lease_room', 'next_lease_unit') THEN
     -- The next lease has started: this one gets no bill any more, so its row names the electricity that is on none.
     SELECT coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('kind', 'electricity', 'state', CASE WHEN x.deducted THEN 'deducted_from_deposit' ELSE 'pending_confirmation' END, 'amountMinor', NULL,
         'sourceId', x.id, 'periodStart', x.period_start, 'periodEnd', x.period_end,
-        'reasonCode', CASE WHEN x.deducted THEN 'deducted_from_deposit' ELSE 'electricity_after_lease_end' END, 'calculation', NULL) ORDER BY x.period_start, x.id), '[]'::jsonb)
+        'reasonCode', CASE WHEN x.deducted THEN 'deducted_from_deposit' WHEN x.offered THEN 'electricity_after_lease_end' ELSE 'electricity_changed' END, 'calculation', NULL) ORDER BY x.period_start, x.id), '[]'::jsonb)
       INTO v_parts
-      FROM (SELECT g.id, g.period_start, g.period_end, app.j32_registration_unbilled(g) AS unbilled, app.j32_allocation_deducted(g.org_id, g.allocation_line_id) AS deducted
-              FROM app.j32_electricity_registrations g WHERE g.org_id = p_org AND g.lease_id = p_lease AND g.period_end < p_month) x
+      FROM (SELECT g.id, g.period_start, g.period_end, app.j32_registration_unbilled(g) AS unbilled, app.j32_allocation_deducted(g.org_id, g.allocation_line_id) AS deducted,
+                   app.j32_registration_current(g) AND pg_catalog.btrim(g.currency) = pg_catalog.btrim(l.currency) AS offered  -- by 退租結算, once there is a move-out day
+              FROM app.j32_electricity_registrations g WHERE g.org_id = p_org AND g.lease_id = p_lease AND g.period_end < p_month AND g.amount_minor > 0) x
      WHERE x.unbilled OR x.deducted;
   END IF;
   IF v_reason IS NOT NULL THEN
@@ -51,13 +52,19 @@ DO $undo$
 DECLARE fn regprocedure := 'app.j32_full_bill_plans(uuid,uuid[],date,date)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> 'c7e09c19a48a35009f24a3a2e2b6edd8' THEN RAISE EXCEPTION 'next lease and due day: app.j32_full_bill_plans differs from the reviewed text'; END IF;
+  IF md5(body) <> 'e76ed7e044de47242bdf068869b5869d' THEN RAISE EXCEPTION 'next lease and due day: app.j32_full_bill_plans differs from the reviewed text'; END IF;
   amended := body;
   amended := replace(amended, $old$         l.first_bill, l.move_out, NULL, coalesce(e.parts, '[]'::jsonb), NULL, NULL, l.past_end, l.payer, l.move_in, l.environment
   FROM monthly_resolution l LEFT JOIN late_parts e ON e.org_id = l.org_id AND e.lease_id = l.id
   WHERE NOT l.generated AND l.reason IS NOT NULL
 $old$, $new$         l.first_bill, l.move_out, NULL, '[]'::jsonb, NULL, NULL, l.past_end, l.payer, l.move_in, l.environment
   FROM monthly_resolution l WHERE NOT l.generated AND l.reason IS NOT NULL
+$new$);
+  amended := replace(amended, $old$  WHERE g.late AND (g.effective_end IS NOT NULL OR g.amount_minor > 0) AND CASE WHEN g.no_departure THEN$old$, $new$  WHERE g.late AND CASE WHEN g.no_departure THEN$new$);
+  amended := replace(amended, $old$           'reasonCode', CASE WHEN g.deducted THEN 'deducted_from_deposit' WHEN g.no_departure THEN 'move_out_unconfirmed'
+                              -- No move-out day yet (the next lease has started): what 退租結算 wouldn't list once there is one.
+                              WHEN g.effective_end IS NULL AND NOT (g.current_registration AND btrim(g.currency) = btrim(g.lease_currency)) THEN 'electricity_changed'
+$old$, $new$           'reasonCode', CASE WHEN g.deducted THEN 'deducted_from_deposit' WHEN g.no_departure THEN 'move_out_unconfirmed'
 $new$);
   amended := replace(amended, $old$         effective_end, true, no_departure FROM occupancy WHERE late
   UNION ALL
