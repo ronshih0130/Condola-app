@@ -5,6 +5,7 @@ import { centerCopy } from "@/i18n/lanes/notification-center";
 import { propertyCopy } from "@/i18n/lanes/brand-v3-property";
 import { mgt172Copy } from "@/i18n/lanes/brand-v3-mgt172";
 import { mgt173Copy } from "@/i18n/lanes/brand-v3-mgt173";
+import { brandV4PropertyCopy } from "@/i18n/lanes/brand-v4-property";
 import { moneyLabel } from "@/server/format";
 import type { PropertyRoom } from "@/server/b3-property-rules";
 import { displaySampleName } from "@/server/sandbox-data";
@@ -71,11 +72,12 @@ export function floorPlan(cells: RoomCell[]): Floor[] | null {
 }
 
 export type TodoWords = Record<"confirm" | "record" | "create" | "room" | "lease", string>;
-/** The same sentences and order as the 3.0 line (MGT-173), all of them, each with the one place to deal with it. */
+/** The sentences and order of the 3.0 line (MGT-173), all of them, a bill named as a bill, each with the one place to deal with it. */
 export function todoRows(todos: RoomUrgency[], cells: RoomCell[], rooms: Mgt172Rooms, words: TodoWords, locale: Locale): TodoRow[] {
-  const sentences = mgt173Copy(locale);
+  const own = brandV4PropertyCopy(locale), sentences = mgt173Copy(locale);
+  const month = !rooms.month ? "—" : locale === "en" ? new Date(Date.UTC(2026, Number(rooms.month) - 1)).toLocaleString("en-US", { month: "long", timeZone: "UTC" }) : rooms.month;
   return urgentList(cells.map(cell => ({ id: cell.id, label: cell.no })), todos).map(item => {
-    const cell = cells.find(entry => entry.id === item.roomId)!, known = rooms.rows.find(row => row.id === item.roomId), invite = known?.invite;
+    const cell = cells.find(entry => entry.id === item.roomId)!, known = rooms.rows.find(row => row.id === item.roomId), invite = known?.invite, waits = known?.rent?.waits;
     const money = item.kind === "overdue" || item.kind === "reported";
     const room = cell.href ? { label: words.room, href: cell.href } : undefined;
     const action = item.kind === "reported" && item.href ? { label: words.confirm, href: item.href }
@@ -84,9 +86,11 @@ export function todoRows(todos: RoomUrgency[], cells: RoomCell[], rooms: Mgt172R
       : (item.owed ? undefined : room) ?? (item.href ? { label: words.lease, href: item.href } : undefined);
     return {
       key: `${item.kind}-${item.roomId}`, roomId: item.roomId, tone: item.tone,
-      text: item.owed ? `${cell.no} ${owedWords(item.owed, locale)}` : sentences[item.kind].replace("{月}", rooms.month ?? "—").replace("{date}", item.date ?? "").replace("{房間}", () => cell.no),
+      text: item.owed ? `${cell.no} ${owedWords(item.owed, locale)}` : item.kind === "overdue" || item.kind === "reported" ? own[item.kind].replace("{month}", month).replace("{room}", () => cell.no)
+        : sentences[item.kind].replace("{date}", item.date ?? "").replace("{房間}", () => cell.no),
+      // The amount is what waits, not the monthly rent; unknown, it is left out.
       // Money still owed names who owes it, also after the tenant has left and when the next one is already invited.
-      detail: [(!(money && cell.owed) && cell.name) || displaySampleName(known?.personName ?? ""), money && !item.owed ? cell.amount : ""].filter(Boolean).join(locale === "en" ? ", " : "，"),
+      detail: [(!(money && cell.owed) && cell.name) || displaySampleName(known?.personName ?? ""), money && !item.owed && waits ? moneyLabel(waits.amount, waits.currency, locale) : ""].filter(Boolean).join(locale === "en" ? ", " : "，"),
       action: action && { ...action, about: `${action.label}${locale === "en" ? ", " : "，"}${cell.no}` },
     };
   });

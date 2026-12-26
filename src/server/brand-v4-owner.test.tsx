@@ -60,6 +60,9 @@ test("我的物件: every home is there, the paid ones fold into one row, and a 
     unit("7F", "vacant", { next: { current: false, waitingFor: { who: "tenant", name: "瑪麗亞・桑托斯" }, tenant: "瑪麗亞・桑托斯", startDate: "2027-01-11", endDate: "2028-01-10", rentMinor: "900000", currency: "TWD" } as never })] }} />);
   assert.match(other, /等待瑪麗亞・桑托斯簽署/, "a name keeps its dot");
   assert.match(other, /部分已繳，還差 NT\$3,500/); assert.match(other, /已簽約，2027\/1\/11 起租/);
+  // The rent says that it is the rent, also of the next lease; what is still open stays in the words.
+  assert.equal(count(list, "月租\u00a0NT$9,800<"), 3); assert.equal(count(list, "NT$"), 3); assert.equal(count(other, "月租\u00a0NT$9,000<"), 2);
+  assert.match(html(<OwnerUnitsV4 locale="en" result={{ state: "ready", rows: [unit("5F", "overdue")] }} />), /Rent\u00a0NT\$9,800</);
   assert.match(html(<OwnerUnitsV4 locale="zh-TW" result={{ state: "unavailable" }} />), /role="alert"/);
   assert.equal(html(<OwnerUnitsV4 locale="zh-TW" result={{ state: "forbidden" }} />), "");
 });

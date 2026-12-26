@@ -111,8 +111,8 @@ async function matched(token?:string,subject=sub) {
  return f;
 }
 // Any sign-in with nothing to review skips V-LINK; the session is issued without any job link or confirm event.
-async function signedIn(f:{flow:string},subject=sub) {
- const r=await oauth(f,subject);assert.equal(r.status,303,await r.clone().text());
+async function signedIn(f:{flow:string},subject=sub,opts:Parameters<typeof oauth>[2]={}) {
+ const r=await oauth(f,subject,opts);assert.equal(r.status,303,await r.clone().text());
  assert.ok([origin+"/vendor-account",origin+"/consent?next=%2Fvendor-account"].includes(r.headers.get("location")!),r.headers.get("location")!);
  const token=cookieValue(r,"condola_session");assert.ok(token);return token!;
 }
@@ -372,13 +372,17 @@ for(const state of ["unlinked","linked"] as const)test(`round-2 finding 2: an ol
 });
 test("round-2 finding 3: an invitation account that used LINE once keeps B-026 auto-link with vendor_line_match off and on",async()=>{
  const j=await issue(),user=randomUUID();
- await db.query("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES($1,$2,now())",[user,`b101-invited-${user}@example.test`]);
+ await db.query("INSERT INTO auth.users(id,email,email_confirmed_at,encrypted_password) VALUES($1,$2,now(),'set')",[user,`b101-invited-${user}@example.test`]);
  const invitation=await inviteVendorAccount(admin,j.contact,user);assert.equal(invitation.status,"invited");
  const credential=await createSession(user,false,meta);
  assert.equal((await claimVendorAccount(credential,invitation.invitation!)).status,"claimed");
  // The claim already linked the open job through B-026, so this LINE sign-in has nothing to review:
  // it skips V-LINK and goes straight to consent, writing no job link or confirm event.
- const f=await flow(j.token),r=await oauth(f,sub);
+ // Spec-Change: the account has a password, and its holder is signed in when LINE is connected. Without that nothing is connected, and the sign-in comes first.
+ const before=await snapshot(),asked=await oauth(await flow(j.token),sub);
+ assert.deepEqual([asked.status,asked.headers.get("location"),cookieValue(asked,"condola_session")],[303,origin+"/login?next=%2Fvendor-account",undefined]);
+ assert.deepEqual(await snapshot(),before);
+ const f=await flow(j.token),r=await oauth(f,sub,{session:await createSession(user,false,meta)});
  assert.equal(r.status,303);assert.equal(r.headers.get("location"),origin+"/consent?next=%2Fvendor-account");
  const a=(await db.query("SELECT user_id,invite_id,line_identity_id FROM app.b026_vendor_accounts WHERE contact_id=$1",[j.contact])).rows[0];
  assert.equal(a.user_id,user);assert.ok(a.invite_id);assert.ok(a.line_identity_id);
@@ -400,7 +404,7 @@ test("round-2 finding 4: a pending staff invitation blocks LINE first binding wi
 });
 test("review r1 finding 1: the invitee's own LINE cannot pre-empt a live invitation even with a matching contacts.user_id; after the email claim LINE binds",async()=>{
  const j=await issue(),user=randomUUID();
- await db.query("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES($1,$2,now())",[user,`b101-own-invite-${user}@example.test`]);
+ await db.query("INSERT INTO auth.users(id,email,email_confirmed_at,encrypted_password) VALUES($1,$2,now(),'set')",[user,`b101-own-invite-${user}@example.test`]);
  const invitation=await inviteVendorAccount(admin,j.contact,user);assert.equal(invitation.status,"invited");
  await db.query("UPDATE contacts SET user_id=$2 WHERE id=$1",[j.contact,user]);
  // Denied with no rows written (rejected() compares every account/identity/link/session/confirmation table).
@@ -412,7 +416,8 @@ test("review r1 finding 1: the invitee's own LINE cannot pre-empt a live invitat
  // The invitee claims by email first; a later LINE sign-in then binds to that claimed account.
  const credential=await createSession(user,false,meta);
  assert.equal((await claimVendorAccount(credential,invitation.invitation!)).status,"claimed");
- await signedIn(await flow(j.token));
+ // Spec-Change: the account has a password; signed in to it.
+ await signedIn(await flow(j.token),sub,{session:await createSession(user,false,meta)});
  const a=(await db.query("SELECT a.user_id,a.invite_id,i.user_id identity_user FROM app.b026_vendor_accounts a JOIN app.b033_line_identities i ON i.id=a.line_identity_id WHERE a.contact_id=$1",[j.contact])).rows;
  assert.equal(a.length,1);assert.equal(a[0].user_id,user);assert.equal(a[0].identity_user,user);assert.ok(a[0].invite_id);
 });

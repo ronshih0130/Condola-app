@@ -22,7 +22,8 @@ import { leaseInviteCardsV3, type TenantInviteCard } from "../../../../server/in
 import { readCreateSigningBannerState } from "../../../../server/esign/create-signing-state";
 import { realEmailLaneEnabled } from "../../../../server/real-email-lane";
 import { receiptsEnabled, readReceipts } from "../../../../server/b011-receipts";
-import { loadR3mo, r3moEnabled } from "../../../../server/b011-r3mo";
+import { loadR3mo, r3moEnabled, type R3moRead } from "../../../../server/b011-r3mo";
+import { depositTopupView } from "../../../../server/mf3-deposit-topup";
 import { readHandover } from "../../../../server/handover";
 import { tenantsWithoutRentReminder } from "../../../../server/rent-reminder-left-out";
 import { mgt180RenewalFacts } from "../../../../server/mgt180-old-routes";
@@ -47,6 +48,7 @@ import { mgt202 } from "../../../../i18n/lanes/brand-v3-mgt202";
 import { actionSaveMoveOutDate } from "../../../../server/move-out-date-action";
 import { MoveOutForm } from "./move-out-form";
 import { MoveOutBlockedV4, MoveOutDayV4 } from "../../../v4/move-out-day";
+import { SettlementV4 } from "../../../v4/settlement";
 import { coTenantBlockText, mgt204Copy } from "../../../../i18n/lanes/brand-v3-mgt204";
 import { actionAddCoTenant, actionCoTenantOptions, actionRemoveCoTenant } from "../../../../server/cotenants-action";
 import { AddCoTenantDialog, RemoveCoTenantDialog } from "./cotenants";
@@ -163,7 +165,7 @@ async function Mgt180Body({ id, query, read, v4, noList }: { id: string; query: 
   const otherTab = () => route.tab === "fees" ? <Fees viewer={viewer} id={id} lease={lease} leasesEdit={leasesEdit} />
       : route.tab === "deposit" ? <Deposit viewer={viewer} id={id} apart={v4} />
       : route.tab === "handover" ? ("element" in handover ? handover.element : <Mgt180Error id={id} />)
-      : route.tab === "settlement" ? <Settlement viewer={viewer} id={id} lease={lease} tenant={name ?? ""} />
+      : route.tab === "settlement" ? <Settlement viewer={viewer} id={id} lease={lease} tenant={name ?? ""} v4={v4} />
       : route.tab === "pay" ? <Mgt180Error id={id} />
       : <RenewalPageV3 session={viewer} params={Promise.resolve({ id })} />;
   const noReminder = route.tab === "pay" && bills.state === "ready" ? await tenantsWithoutRentReminder(viewer, id) : undefined;
@@ -182,7 +184,7 @@ async function Mgt180Body({ id, query, read, v4, noList }: { id: string; query: 
     {historyOn && query.history === "1" && <LeaseHistory viewer={viewer} id={id} title={title} after={query.after} tab={route.tab} />}
     {summary ?? (route.tab === "pay" && bills.state === "ready"
       ? <LeaseBillsV4 id={id} bills={bills.months} payRecord={payRecord} signingComplete={mgt180EmptyBills(lease) === "none"} signingLink={signingCard} noReminder={noReminder} />
-      : <div className="b4-keep v3-lease-panel" data-tab={route.tab}>{otherTab()}</div>)}
+      : route.tab === "settlement" ? otherTab() : <div className="b4-keep v3-lease-panel" data-tab={route.tab}>{otherTab()}</div>)}
   </LeaseFrameV4>;
   return <section className="v3-lease" data-testid="mgt180-lease" data-tab={route.tab}>
     {lease.archiveState !== "active" && <p className="v3-lease-note">{archiveCopy("zh-TW")[lease.archiveState === "inherited" ? "inherited" : "archived"]}</p>}
@@ -262,16 +264,27 @@ async function Deposit({ viewer, id, apart }: { viewer: Session; id: string; apa
   return <><link rel="stylesheet" href="/brand/v3/topup.css" /><link rel="stylesheet" href="/brand/v3/deposit.css" /><DepositView initial={result} leaseId={id} apart={apart} /></>;
 }
 
+/** undefined: nothing to read. null: it can't be read now, and the page links to the one that can say so. */
+async function settlementTopups(viewer: Session, id: string, initial: R3moRead) {
+  const sent = initial.state === "ready" ? initial.view.publishedPosition : null;
+  if (!sent || (sent.remainingTopupMinor === "0" && sent.toppedUpMinor === "0")) return undefined;
+  const read = await depositTopupView(viewer, id);
+  return read.state === "ready" ? read.view : null;
+}
+
 /** 退租結算 tab: the R3-MO page's own reader and editor (MGT-168), its title row dropped by the panel. */
-async function Settlement({ viewer, id, lease, tenant }: { viewer: Session; id: string; lease: Mgt180Lease; tenant: string }) {
+async function Settlement({ viewer, id, lease, tenant, v4 }: { viewer: Session; id: string; lease: Mgt180Lease; tenant: string; v4: boolean }) {
   const initial = await loadR3mo(viewer, async () => id);
   if (initial.state === "off" || initial.state === "invalid") notFound();
   if (initial.state === "forbidden") redirect("/m/noperm?need=pay.record");
+  const page = { leaseId: id, address: displaySampleName(`${lease.propertyName} ${lease.unitLabel}${lease.roomLabel ? ` ${lease.roomLabel}` : ""}`),
+    tenant, owner: lease.owners[0] ? displaySampleName(lease.owners[0]) : null, initial,
+    collect: can(viewer, "stmt.generate") ? { today: taipeiToday(), action: actionCollectSettledRent } : undefined };
+  // 4.0 records and voids top-ups on this page, so it reads what 3.0 links to (/m/leases/[id]/settlement), and only when 3.0 has that link.
   // eslint-disable-next-line @next/next/no-css-tags
-  return <><link rel="stylesheet" href="/brand/v3/settlement-r3mo.css" /><link rel="stylesheet" href="/brand/v3/taipower.css" /><link rel="stylesheet" href="/brand/v3/esign.css" />
-    <SettlementEditor leaseId={id} address={displaySampleName(`${lease.propertyName} ${lease.unitLabel}${lease.roomLabel ? ` ${lease.roomLabel}` : ""}`)}
-      tenant={tenant} owner={lease.owners[0] ? displaySampleName(lease.owners[0]) : null} initial={initial}
-      collect={can(viewer, "stmt.generate") ? { today: taipeiToday(), action: actionCollectSettledRent } : undefined} /></>;
+  if (v4) return <><link rel="stylesheet" href="/brand/v3/taipower.css" /><link rel="stylesheet" href="/brand/v3/esign.css" /><SettlementV4 {...page} topup={await settlementTopups(viewer, id, initial)} /></>;
+  // eslint-disable-next-line @next/next/no-css-tags
+  return <><link rel="stylesheet" href="/brand/v3/settlement-r3mo.css" /><link rel="stylesheet" href="/brand/v3/taipower.css" /><link rel="stylesheet" href="/brand/v3/esign.css" /><SettlementEditor {...page} /></>;
 }
 
 /** 「更多 › 看紀錄」 (MGT-136-AC1/AC3): this lease's history from the B-076 reader, P-ADM and P-MGR only. */

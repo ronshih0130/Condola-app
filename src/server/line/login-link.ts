@@ -7,7 +7,7 @@ import { openPhoneAttempt, phoneSlot, phoneTicksSeconds, sealPhoneAttempt, sealP
 import { lineAuthorizationUrl } from "./oauth-authorize";
 import { brandV2Enabled } from "../brand-v2";
 import { inviteBrandV3 } from "../invite-brand";
-import { finishVendorFlowOn, vendorScopeOn } from "./vendor-scope";
+import { finishVendorFlowOn, vendorOwnAccountOn, vendorScopeOn } from "./vendor-scope";
 import { vendorLinkEnabledOn } from "../vendor-repair";
 import { hashVendorToken, vendorTokenAcceptable } from "../vendor-repair-rules";
 import { randomBytes } from "node:crypto";
@@ -464,11 +464,19 @@ export async function sessionFromFlowOn(c: Client, f: LineFlow, meta: RequestMet
  if (f.kind === "esign_identity") rejectLine(404, "not_found");
  if (f.return_path === "/v/link") {
   // B101 only accepts the existing OAuth state/nonce/PKCE path; no bare LIFF ID-token binding.
+  const own = await vendorOwnAccountOn(c, f, true);
+  await c.query("SAVEPOINT vendor_match");
   const result = (await c.query<{ result: { userId: string; identityId: string } }>(
    `SELECT ${HOLD_LIMIT}, app.b101_match($1,$2) result`, [f.id, brandV2Enabled()])).rows[0].result;
+  // The vendor has an account: they sign in to it first. Nothing is connected, and this visit to LINE is over.
+  if (own && !(await sessionOn(c, auth.sessionToken, false, false))) {
+   await c.query("ROLLBACK TO SAVEPOINT vendor_match");
+   await c.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE id=$1", [f.id]);
+   return { next: "/login?next=%2Fvendor-account" };
+  }
   await credentialsOn(c, result.userId, auth, false);
   const existing = await sessionOn(c, auth.sessionToken);
-  if (existing && existing.user_id !== result.userId) rejectLine(409, "account_mismatch");
+  if (own ? existing?.user_id !== result.userId : existing && existing.user_id !== result.userId) rejectLine(409, "account_mismatch");
   const review = async (action: "list" | "skip") => (await c.query<{ result: { jobs: unknown[]; userId: string; identityId: string; orgId: string } }>(
    `SELECT ${HOLD_LIMIT}, app.b101_review($1,$2,$3,NULL) result`, [f.id, brandV2Enabled(), action])).rows[0].result;
   const signedIn = async (who: { userId: string; identityId: string; orgId: string }) => {

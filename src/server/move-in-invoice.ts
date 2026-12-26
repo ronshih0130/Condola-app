@@ -3,6 +3,7 @@ import { depositHoldEnabled, maybe, many, one } from "./db";
 import { asService } from "./b109b-run-split";
 import { readMoveInPlan } from "./move-in-plan";
 import { nextInvoiceNumber } from "./invoice-number";
+import { companyDaySql } from "./paid-date";
 
 export { validateFirstPeriodSource, type FirstPeriodLeaseSource } from "./move-in-plan";
 
@@ -82,12 +83,14 @@ export async function issueMoveInInvoice(client: Client, leaseId: string, actual
     actualActor ?? approver?.user_id ??
     (await one<{ id: string }>(client, `SELECT auth.uid() AS id`)).id;
   const number = await nextInvoiceNumber(client, lease.org_id);
+  // The day it is where the company is, not the database's (UTC): a bill made in Taiwan before 08:00 would be dated the day before.
+  const today = `(SELECT ${companyDaySql("now()")} FROM organizations WHERE id = $1)`;
   const invoice = await one<{ id: string }>(
     client,
     `INSERT INTO invoices (
        org_id, property_id, lease_id, bill_to_contact_id, invoice_number, currency, issue_date, due_date,
        period_start, period_end, status, source, created_by, einvoice_status
-     ) VALUES ($1,$2,$3,$4,$5,$6,coalesce($10::date,current_date), coalesce($10::date,current_date) + 7, $7, $8, 'open', 'move_in', $9, 'not_applicable')
+     ) VALUES ($1,$2,$3,$4,$5,$6,coalesce($10::date,${today}), coalesce($10::date,${today}) + 7, $7, $8, 'open', 'move_in', $9, 'not_applicable')
      RETURNING id`,
     [lease.org_id, lease.property_id, leaseId, party.contact_id, number, lease.currency,
       plan.calculation?.periodStart ?? lease.start_date, plan.calculation?.periodEnd ?? lease.end_date, actor, reissue?.on ?? null],
@@ -111,7 +114,7 @@ export async function issueMoveInInvoice(client: Client, leaseId: string, actual
   const txn = await one<{ id: string }>(
     client,
     `INSERT INTO ledger_transactions (org_id, property_id, lease_id, kind, currency, effective_date, description, source_table, source_id, created_by)
-     VALUES ($1,$2,$3,'invoice',$4,coalesce($8::date,current_date),$5,'invoices',$6,$7) RETURNING id`,
+     VALUES ($1,$2,$3,'invoice',$4,coalesce($8::date,${today}),$5,'invoices',$6,$7) RETURNING id`,
     [lease.org_id, lease.property_id, leaseId, lease.currency, number, invoice.id, actor, reissue?.on ?? null],
   );
   await client.query(
