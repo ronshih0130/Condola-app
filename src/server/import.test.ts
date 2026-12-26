@@ -514,7 +514,11 @@ test("a comma in the wrong place is refused, never read as another number", () =
     assert.equal(read(field, "1.5").issue, undefined, field);
     assert.equal(read(field, "").issue, undefined, field);
   }
+  assert.deepEqual([read("area", "1,234.50").row.area, read("billKwh", "1,234").issue], [1234.5, undefined]);
   assert.equal(read("rent", "約12,00元").issue?.key, "im_e_num");
+  const due = (dueDay: string) => { const [row] = validateImportRows([lease({ dueDay })], "2026-10-21"); return [row.dueDay, row.issues.some((issue) => issue.key === "im_e_due")]; };
+  for (const wrong of ["1,5", "1，5", "1,15", "5,"]) assert.deepEqual(due(wrong), [null, true], `${wrong} is no day, never the 15th`);
+  for (const right of ["5", "５", " 5 ", "05"]) assert.deepEqual(due(right), [5, false], right);
   assert.equal(makeT("zh-TW")("im_e_group", { f: "月租" }), "「月租」的逗號位置不正確，請確認數字，例如 12,000");
 });
 

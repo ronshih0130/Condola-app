@@ -1292,7 +1292,7 @@ function importPhone(raw: string) {
 }
 
 function dueField(line: number, raw: string, issues: ImportIssue[]) {
-  const text = raw.normalize("NFKC").trim().replace(/[,\s]/g, "");
+  const text = raw.normalize("NFKC").replace(/\s/g, ""); // A comma is no part of a day: 1,5 isn't the 15th.
   if (!text) {
     issues.push({ line, severity: "error", key: "im_e_due" });
     return null;
