@@ -25,7 +25,7 @@ test('unsupported inputs have no operation digest',()=>{
   [{...source,parties:[{...source.parties[0],isTenant:false}]},'payer_unusable'],
   [{...source,lease:{...source.lease,property_currency:'TWD'}},'invalid_source'],[{...source,lease:{...source.lease,rent:'0'}},'zero_rent'],[{...source,lease:{...source.lease,start_date:'2028-02-02'}},'partial_or_moveout'],
   [{...source,lease:{...source.lease,moved_out_on:'2028-02-20'}},'partial_or_moveout'],[{...source,lease:{...source.lease,frequency:'quarterly'}},'unsupported_frequency'],
-  [{...source,lease:{...source.lease,due_day:30}},'due_day_unavailable'],[{...source,lease:{...source.lease,currency_config:{minorUnit:8,displayDecimals:2}}},'invalid_currency_config'],
+  [{...source,lease:{...source.lease,due_day:32}},'due_day_unavailable'],[{...source,lease:{...source.lease,currency_config:{minorUnit:8,displayDecimals:2}}},'invalid_currency_config'],
   [{...source,rent:[unknown]},'historical_period_unknown'],[{...source,rent:[{...unknown,period:'empty'}]},'historical_period_unknown'],[{...source,rent:[{...unknown,period:'[2028-02-01,2028-03-01)',overlaps:true,exact:true,status:'void'}]},'coverage_conflict'],
   [{...source,rent:[{...unknown,period:'[2028-02-01,2028-03-01)',overlaps:true,exact:true}]},'existing_rent'],
   [{...source,month:'9999-12'},'period_out_of_range'],[{...source,capped:true},'source_cap'],[{...source,lease:{...source.lease,status:'ended'}},'inactive_lease'],

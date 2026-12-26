@@ -13,7 +13,7 @@ import { adjacentBillMonth, billsHref } from "@/server/b169-paths";
 import type { FullBillRow, FullBillView } from "@/server/j32-full-bill-view";
 import { HeldDepositListLink } from "../v3/m/money/held-leases";
 import { ResponsiveList } from "../v3/m/responsive-list";
-import { breakdownLines, excludedText, fullBillFailureMessage, fullBillRowAmounts, fullBillsPendingDeposits, fullBillsSummary, fullBillsWithoutElectricity, md, reasonText, submitFullBillView, type FullBillsPage } from "../v3/m/money/full-bills";
+import { breakdownLines, excludedText, fullBillFailureMessage, fullBillRowAmounts, fullBillsPendingDeposits, fullBillsSummary, fullBillsWithoutElectricity, md, nextLeaseHome, reasonText, refusalText, submitFullBillView, type FullBillsPage } from "../v3/m/money/full-bills";
 
 const Arrow = ({ d }: { d: string }) => <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 const BACK = "M15 6l-6 6 6 6", NEXT = "M9 6l6 6-6 6";
@@ -76,7 +76,7 @@ export function BillsV4({ view: initialView, locale, addLease = false, mayCorrec
     row.firstBill && row.moveInDate ? fill(c.firstBill, { date: md(row.moveInDate) }) : null,
     row.moveOutDate ? fill(c.moveOut, { date: md(row.moveOutDate) }) : null,
     // A lease refused for this very reason already says so.
-    row.pastEndDate && row.endDate && row.reason !== "move_out_unconfirmed" ? fill(words?.pastEnd ?? c.pastEnd, { date: md(row.endDate) }) : null,
+    row.pastEndDate && row.endDate && row.reason !== "move_out_unconfirmed" && !nextLeaseHome(row) ? fill(words?.pastEnd ?? c.pastEnd, { date: md(row.endDate) }) : null,
     row.state === "ready" && row.lateDue ? fill(c.lateDue, { date: md(row.lateDue) }) : null,
     row.reason !== "deducted_from_deposit" && row.parts.some(p => p.state === "deducted_from_deposit") ? c.reasons.deducted_from_deposit : null,
     ...row.parts.map(p => p.reasonCode === "electricity_as_registered" && p.amountMinor !== null ? fill(c.daysAsRegistered, { start: md(p.periodStart), end: md(p.periodEnd), amount: money(p.amountMinor, row.currency) }) : null),
@@ -113,7 +113,7 @@ export function BillsV4({ view: initialView, locale, addLease = false, mayCorrec
         {pending ? null : view.mode === "preview" ? <p className="b4-m" data-testid="bills-hint">{first}</p> : failedAny ? <p className="b4-m" data-testid="bills-part-hint">{m.partHint}</p> : null}
         <p className="b4-m" role="status" data-testid="bills-making">{pending ? view.entries.length === 1 ? m.makingOne : fill(m.making, { n: view.entries.length }) : ""}</p></header>
       {refused.length || view.excluded.length || held ? <ul className="b4-list b4-bills-todo" data-testid="bills-todo">
-        {refused.map(row => <li key={row.leaseId} data-testid="bills-refused" data-lease={row.leaseId}><div>{who(row)}<span className="b4-st danger b4-line b4-bills-why" data-testid="bills-reason">{row.reason === "move_out_unconfirmed" && words ? words.unconfirmed : reasonText(row, locale)}</span></div>
+        {refused.map(row => <li key={row.leaseId} data-testid="bills-refused" data-lease={row.leaseId}><div>{who(row)}<span className="b4-st danger b4-line b4-bills-why" data-testid="bills-reason">{refusalText(row, locale, moveOut)}</span></div>
           {moveOutLink(row, "b4-btn") ?? <Link className="b4-lk" href={`/m/leases/${encodeURIComponent(row.leaseId)}`} aria-label={`${c.toLease} ${name(row)}`}>{c.toLease}</Link>}</li>)}
         {view.excluded.length ? <li data-testid="bills-excluded"><div><b>{fill(c.excludedLead, { n: view.excluded.length })}</b>
           {view.excluded.filter(e => !folds || !nextOnly.includes(e)).map(excludedLine)}
