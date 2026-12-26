@@ -3,6 +3,9 @@ import { Client } from "pg";
 import { ORG_ID, USERS } from "../src/server/ids";
 import { disposableDbUrl } from "../src/server/test-disposable-db";
 import { ACCOUNTS, resetDemo, signIn } from "./session";
+import { keepSwitches } from "./switches";
+
+keepSwitches("payment_results_v2");
 
 const url=disposableDbUrl(process.env.DATABASE_URL,process.env.CONDOLA_RLS_DISPOSABLE).href;
 if (process.env.DEMO_MODE !== "true") throw new Error("B010 requires disposable demo mode");

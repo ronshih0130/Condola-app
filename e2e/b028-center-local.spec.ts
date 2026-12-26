@@ -6,6 +6,9 @@ import { ORG_ID, USERS } from "../src/server/ids";
 import { disposableDbUrl } from "../src/server/test-disposable-db";
 import { hashVendorToken, newVendorToken } from "../src/server/vendor-repair-rules";
 import { ACCOUNTS, resetDemo, signIn } from "./session";
+import { keepSwitches } from "./switches";
+
+keepSwitches("notification_center_v2", "rent_reminders_v2", "payment_results_v2", "vendor_link");
 
 test.use({trace:"off"}); // A job bearer must not be retained in a trace.
 // No local browser: skip cleanly. The same 4-portal x 6-control OFF matrix also runs
