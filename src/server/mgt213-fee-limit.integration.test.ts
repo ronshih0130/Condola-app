@@ -223,7 +223,7 @@ test("MGT-213-AC1: undo and replay preserve other documents byte for byte and th
   const others: string[] = [];
   for (const fee of [{ percent: 750 }, { fixed: 150000 }, { fixed: 0 }]) others.push((await issue(await home(month, fee))).id);
   for (const mode of ["greater_of", "percent_with_minimum"]) {
-    const f = await home(month, { fixed: 0 });
+    const f = await home(month, { fixed: 0 }, 1250000);
     const rule = await insert(`INSERT INTO fee_rules(org_id,name,purpose,kind,hybrid_mode,currency,percent_bp,fixed_amount_minor,minimum_minor)
       VALUES($1,'Synthetic mode','management_fee','hybrid',$2,'TWD',750,150000,100000)`, [ORG_ID, mode]);
     await query("UPDATE management_agreements SET fee_rule_id=$2 WHERE id=$1", [f.agreement, rule]);
