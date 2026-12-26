@@ -2,6 +2,7 @@ import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom
 import { tx } from "./db";
 import { requireOrgScope } from "./org-guard";
 import { assertPerm } from "./perms";
+import { COMPANY_MONTH_SQL } from "./today-ended-bills";
 import type { MonthBills } from "../lib/b3-today";
 import type { Session } from "./types";
 
@@ -35,7 +36,7 @@ const countSql = (first: string) => `WITH m AS (SELECT d AS first, (d + interval
 SELECT jsonb_build_object('billed', count(*) FILTER (WHERE d.stands), 'missing', count(*) FILTER (WHERE NOT d.any_bill AND d.asks)) AS counts
   FROM due d WHERE NOT EXISTS (SELECT 1 FROM gone g WHERE g.lease_id = d.id)`;
 /** For 今天, by the calendar of its own month figure. */
-export const LEASES_WITHOUT_BILL_SQL = countSql("date_trunc('month', current_date)::date");
+export const LEASES_WITHOUT_BILL_SQL = countSql(COMPANY_MONTH_SQL);
 
 /** The same counts on their own: for the money page, which names its month (YYYY-MM), and for 今天 of a company with custom
  * roles, whose readers ask one by one. */
