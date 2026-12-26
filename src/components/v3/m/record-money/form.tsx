@@ -10,6 +10,8 @@ import { leaseEndCopy } from "../../../../i18n/lanes/b124-lease-end";
 import { lateMoneyText, type LateMoney } from "../../../../i18n/lanes/brand-v3-late-payment";
 import { PaymentMonthNote } from "../money/payment-month-note";
 import { mgt226Copy } from "../../../../i18n/lanes/brand-v3-mgt226";
+import { paymentRequestCopy } from "../../../../i18n/lanes/reminders";
+import { namedRefusal } from "../../../../lib/named-refusal";
 import { MaybeRecorded, StillWaiting, WaitingReports } from "../../../waiting-reports";
 import type { RecordingQuestion } from "../../../../server/recording-question";
 import { recordingQuestionAction } from "../../../../server/recording-question-actions";
@@ -62,11 +64,14 @@ export function optionLabel(choice: Pick<RecordMoneyChoice, "tenant" | "spaceLab
   return (choice.tenant ? text : text.replace(/^・/, "")) + (choice.ended ? `・${leaseEndCopy("zh-TW").leaseEnded}` : "");
 }
 
-/** A definite refusal from the flows route: 400/401/403 with `{ ok: false, error: "<key>" }`. Anything else (a 5xx, a
- * proxy page, a body of another shape) says nothing about whether the save committed, so it is treated as uncertain. */
+/** Not known whether the save is there, and the same request can be sent again: the words of 「登錄繳款」 for the same state. */
+const unknownResult = paymentRequestCopy["zh-TW"].unknown;
+
+/** A definite refusal from the flows route: 400/401/403 with `{ ok: false, error }` and an error with a name of ours (namedRefusal). Anything
+ * else (a 5xx, a proxy page, a body of another shape) says nothing about whether the save committed, so it is treated as uncertain. */
 function definiteRefusal(status: number, result: unknown): result is { ok: false; error: string } {
   return [400, 401, 403].includes(status) && typeof result === "object" && result !== null
-    && (result as { ok?: unknown }).ok === false && typeof (result as { error?: unknown }).error === "string";
+    && (result as { ok?: unknown }).ok === false && namedRefusal((result as { error?: unknown }).error);
 }
 
 export type RecordMoneyProps = {
@@ -151,7 +156,7 @@ export function useRecordMoney({ choices, topups = [], today, initialLeaseId, en
       if (!saved) {
         if (!definiteRefusal(status, result)) {
           // No readable answer: the save may have committed. Keep this exact attempt pending (frozen) for 「再試一次」.
-          setPending(payload); setError(c.fallback);
+          setPending(payload); setError(unknownResult);
           return;
         }
         // A first try that is refused rolled back (with payment_results_v2 ON nothing runs after the commit), so a
@@ -161,8 +166,9 @@ export function useRecordMoney({ choices, topups = [], today, initialLeaseId, en
         const question = result.error !== "errors.paymentMaybeRecorded" ? null
           : await recordingQuestionAction({ leaseId: payload.leaseId, amountMajor: payload.amountMajor, paidOn: payload.paidOn }).catch(() => null);
         if (question) setMaybe({ typed: `${payload.leaseId}|${payload.amountMajor}|${payload.paidOn}`, question, other: false });
-        else setError(errorLine(result.error));
-        if (pending && !PROVES_NOT_RECORDED.has(String(result.error))) { setPending(payload); return; }
+        const unproven = pending !== null && !PROVES_NOT_RECORDED.has(result.error);
+        if (!question) setError(unproven && !(result.error in c.errors) ? unknownResult : errorLine(result.error));
+        if (unproven) return;
         setPending(null); setRequestId(crypto.randomUUID());
         if (result.error === "errors.paymentReportWaiting") router.refresh(); // Brings the report that arrived meanwhile.
         return;

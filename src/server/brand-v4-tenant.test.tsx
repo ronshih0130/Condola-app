@@ -46,7 +46,7 @@ test("home: a rent-only bill has no breakdown and keeps its approved sentence; l
   const rent = homeHtml(home({ detail: undefined }));
   assert.match(rent, /1 月租金<\/span> <span class="b4-amt num">NT\$9,960<\/span><span class="b4-bill-by"> 1\/5 前繳。/);
   assert.doesNotMatch(rent, /tenant-bill-facts/);
-  assert.match(homeHtml(home({ detail: undefined, headline: { kind: "overdue", month: "2026-12", days: 4 } })), /b4-st danger">12 月租金尚未繳納，已逾期 4 天。/);
+  assert.match(homeHtml(home({ detail: undefined, headline: { kind: "overdue", month: "2026-12", days: 4 } })), /b4-st danger">12 月帳單尚未繳納，已逾期 4 天。/);
   assert.match(homeHtml(home({ headline: { kind: "overdue", month: "2027-01", days: 3 } })), /b4-say b4-st danger">1 月帳單已逾期 3 天，應繳<\/span> <span class="b4-amt num">NT\$9,960/);
   const sent = homeHtml(home({ headline: { kind: "reported", amountMinor: 996000 }, waiting: true }));
   assert.match(sent, /已回報 NT\$9,960，等待確認。/);
