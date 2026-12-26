@@ -1627,6 +1627,12 @@ test("MGT-213-AC1/AC5: the preview, staff and owner reports and both PDFs show t
   }
 });
 
+test("MGT-243: in both reports a long name wraps and its amount stays whole", () => {
+  const css = source("public/brand/v3/theme.css"), rule = (tail: string) => css.includes(`html[data-brand="v2"][data-brand-v3] [data-testid="statement-document"] ${tail}`);
+  assert.ok(rule("table.t { width: 100%; }") && rule("td:first-child { overflow-wrap: anywhere; }") && rule("td.num { white-space: nowrap; }"));
+  assert.match(source("public/brand/v4/shell.css"), /\.b4-owner-lines dt \{ flex:0 1 auto; min-width:0; overflow-wrap:anywhere; \}/, "and in 4.0");
+});
+
 test("MGT-213-AC1: incomplete terms and other hybrid modes keep the stored name", () => {
   const line = { line_type: "management_fee", description: "Synthetic name", amount: "10000" };
   const terms = { feeKind: "hybrid", feePercentBp: "750", currency: "USD" };
