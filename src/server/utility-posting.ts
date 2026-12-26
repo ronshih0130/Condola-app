@@ -14,6 +14,7 @@ import { REREGISTERED_REASON, syncVacantOwnerExpense } from "./utility-expense";
 import { BILL_GAP_DESCRIPTION, PUBLIC_ELECTRICITY_DESCRIPTION, TAIPOWER_BILL_DESCRIPTION } from "./utility-expense";
 import { answerTaipowerPayer, assertTaipowerDaysFree, isTaipowerPayer, readTaipowerPayer, registeredBill, taipowerRecord, taipowerReportMonth, type TaipowerPayer, type TaipowerRecord } from "./taipower-bill";
 import { brandV3ReadForOrg } from "./brand-v3";
+import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
 import { fullBillEnabledForOrg } from "./j32-full-bill-preview";
 import { isUuid } from "./repair-rules";
 import {
@@ -111,7 +112,17 @@ export type UtilityRunInput = {
 };
 
 /** MGT-220: the correction of a registration is worked out and confirmed in one transaction, the caller's (utility-correction.ts). */
-export type WithinCorrection = { client?: Client; /** The 試算 that is made or confirmed (3.0), and what it had shown of the other months. */ review?: string; shown?: Pick<ReviewOrder, "seen" | "sums"> };
+export type CorrectionTransaction = { client: Client; v3: boolean };
+export type WithinCorrection = (CorrectionTransaction | { client?: never; v3?: never }) & {
+  /** The 試算 that is made or confirmed (3.0), and what it had shown of the other months. */
+  review?: string; shown?: Pick<ReviewOrder, "seen" | "sums">;
+};
+
+// A decision about charges needs the current switch after lock waits, on the transaction's connection.
+// A company that can't be read is an error, never "off": off would leave the check out.
+const v3On = (client: Client, orgId: string) => brandV3ReadForOrg(orgId, undefined, id => asService(client, () =>
+  one<{ v2: unknown; v3: unknown }>(client, "SELECT feature_flags->'brand_v2' AS v2, feature_flags->'brand_v3' AS v3 FROM public.organizations WHERE id=$1", [id])));
+
 /** The work in the caller's transaction, or in one of its own. */
 const work = <T>(session: Session, within: WithinCorrection | undefined, run: (client: Client) => Promise<T>): Promise<T> =>
   within?.client ? run(within.client) : tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", () => run(client)), scope(session));
@@ -443,7 +454,8 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
   if (!input.unitId || rateMajor == null) throw new FlowError("errors.amount", { field: "i_rate" });
   if (input.readings.length > MAX_READINGS) throw new FlowError("errors.amount", { field: "i_usage" });
   // 3.0 says why a reading is refused and how to go on (utility-last-reading.ts). Outside it the refusals stay as they were.
-  const v3 = await brandV3ReadForOrg(session.orgId);
+  const v3 = within?.client ? within.v3 : await brandV3ReadForOrg(session.orgId);
+  const syncElectricityRegistrations = electricitySyncFor(v3);
   const readingBySpace = new Map<string, { kwh: number; previousKwh: number | null; currentKwh: number | null }>();
   for (const reading of input.readings) {
     if (v3 && reading.previousKwh != null && reading.currentKwh != null && reading.currentKwh < reading.previousKwh) throw new FlowError("errors.utilityLower");
@@ -528,7 +540,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     // one made before MGT-198 keeps its three owner expenses.
     const taipowerPayer = prior
       ? taipowerRecord(await runInputs(client, prior.id))?.payer ?? null
-      : await requireTaipowerPayer(client, session, unit.property_id, input.taipowerPayer);
+      : await requireTaipowerPayer(client, session, unit.property_id, input.taipowerPayer, v3);
     const evenMode = postable.every((row) => row.space.method === "even");
     // MGT-208-AC6: an even split that was registered before it went by days keeps its split when it is corrected.
     const keepsOldSplit = prior !== null && await maybe(client, "SELECT 1 FROM utility_allocation_runs WHERE org_id = $1 AND id = $2 AND split_method = 'even' AND inputs->'evenByDays' IS NULL", [session.orgId, prior.id]) !== null;
@@ -967,7 +979,10 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       throw registered ? await namingDeducted(client, session, runId, registered, error) : error;
     }
     if (registered) await client.query("RELEASE SAVEPOINT correction_check");
-    if (prior && v3 && await fullBillEnabledForOrg(session.orgId)) await assertPostedElectricityKept(client, runId);
+    if (prior && await v3On(client, session.orgId)) {
+      const flag = await asService(client, () => one<{ on: boolean }>(client, DAILY_OPS_FLAG_SQL, [session.orgId, "full_bill_v1"]));
+      if (flag.on === true) await assertPostedElectricityKept(client, runId);
+    }
     await assertCurrentArchiveCaller(client, session);
     return { runId };
   });
@@ -1047,8 +1062,8 @@ type ElectricitySync = { status: "off" | "registered" | "release" | "void" | "ch
  * a void. check: after a correction rewrote the lines, refuse it if billed 電費 changed (Q13). A failure aborts the
  * transaction, so a failed flag lookup never falls back to invoice posting.
  */
-async function syncElectricityRegistrations(client: Client, session: Session, runId: string,
-  mode: "confirm" | "release" | "void" | "check"): Promise<ElectricitySync> {
+const electricitySyncFor = (v3: boolean) => async (client: Client, session: Session, runId: string,
+  mode: "confirm" | "release" | "void" | "check"): Promise<ElectricitySync> => {
   let result: ElectricitySync | undefined;
   try {
     result = await asService(client, async () => (await client.query<{ r: ElectricitySync }>(
@@ -1059,7 +1074,7 @@ async function syncElectricityRegistrations(client: Client, session: Session, ru
     if (e.code === "42501") throw new FlowError("errors.forbidden");
     if (e.code === "P0001" && e.message === "errors.utilityState") {
       // Every caller has refused a void run already, so this is 電費 that a bill or a deposit settlement holds. 3.0 says so.
-      throw new FlowError(await brandV3ReadForOrg(session.orgId) ? "errors.utilityBilled" : "errors.utilityState");
+      throw new FlowError(v3 ? "errors.utilityBilled" : "errors.utilityState");
     }
     if (e.code === "P0002") throw new FlowError("errors.notFound");
     throw error;
@@ -1070,7 +1085,7 @@ async function syncElectricityRegistrations(client: Client, session: Session, ru
     throw new FlowError("errors.generic");
   }
   return result;
-}
+};
 
 const meterMonths = (client: Client, orgId: string, meterId: string) => many<MeterMonth>(client, `SELECT id::text, status::text, period_start::text AS month, inputs
   FROM utility_allocation_runs WHERE org_id = $1 AND meter_id = $2 AND status IN ('approved', 'posted', 'pending_repost') ORDER BY period_start DESC`, [orgId, meterId]);
@@ -1091,7 +1106,8 @@ export async function confirmUtilityRun(session: Session, runId: string, within?
   session = await guardEffectiveSession(session, "leases.edit");
   assertStaff(session, ["admin", "manager"], "leases.edit");
   if (!runId) throw new FlowError("errors.required");
-  const v3 = await brandV3ReadForOrg(session.orgId);
+  const v3 = within?.client ? within.v3 : await brandV3ReadForOrg(session.orgId);
+  const syncElectricityRegistrations = electricitySyncFor(v3);
   const posted = await work(session, within, async (client) => {
     // First of all, as in voidUtilityRun and recordTaipowerBill. Also when nothing is left for the owner: the cost written before is voided then.
     await lockOwnerMonths(client, session.orgId);
@@ -1123,7 +1139,7 @@ export async function confirmUtilityRun(session: Session, runId: string, within?
     // Sync holds the unit settlement lock through posting; these lines produce zero additional charges.
     const frozen = new Set(fullBill.status === "off" ? fullBill.frozen : []);
     // Pressed twice, or a correction that registered nothing new: nothing is charged here.
-    if (v3 && priorStatus !== "posted" && !(priorStatus === "pending_repost" && fullBill.status === "registered" && !fullBill.registered)) {
+    if (priorStatus !== "posted" && !(priorStatus === "pending_repost" && fullBill.status === "registered" && !fullBill.registered) && await v3On(client, session.orgId)) {
       await assertNotChargedTwice(client, session.orgId, runId);
     }
     await client.query(`SELECT set_config('app.change_reason', '確認登記電費', true)`);
@@ -1281,6 +1297,7 @@ export async function voidUtilityRun(session: Session, runId: string, reason: st
     if (!run) throw new FlowError("errors.notFound");
     if (run.status === "void") return { runId, reversed: 0 };
     // Unbilled complete-bill registrations are withdrawn; a billed one refuses the void (no credit in this release).
+    const syncElectricityRegistrations = electricitySyncFor(await v3On(client, session.orgId));
     await syncElectricityRegistrations(client, session, runId, "void");
     await client.query(`SELECT set_config('app.change_reason', '作廢電費登記', true)`);
     const lines = await many<PostedLine>(
@@ -1358,8 +1375,8 @@ async function placeTaipowerBill(client: Client, session: Session, runId: string
 }
 
 /** Null outside 3.0, where registrations stay as they were. */
-async function requireTaipowerPayer(client: Client, session: Session, propertyId: string, answer: string | undefined): Promise<TaipowerPayer | null> {
-  if (!await brandV3ReadForOrg(session.orgId)) return null;
+async function requireTaipowerPayer(client: Client, session: Session, propertyId: string, answer: string | undefined, v3: boolean): Promise<TaipowerPayer | null> {
+  if (!v3) return null;
   const known = await readTaipowerPayer(client, session.orgId, propertyId);
   if (known) return known;
   if (!isTaipowerPayer(answer)) throw new FlowError("errors.taipowerPayer");

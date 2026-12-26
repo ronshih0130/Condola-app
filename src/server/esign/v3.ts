@@ -125,6 +125,15 @@ export const OPEN_SIGNINGS_SQL = `SELECT ec.lease_id::text AS "leaseId", v.id::t
             AND (company.id IS NOT NULL OR jsonb_array_length(others.missing)>0)
           ORDER BY mine DESC, v.sign_by, v.id LIMIT 200`;
 
+// Finish the independent read first, but surface a failure only after the original access checks.
+async function tenantNameSetting(session: Session) {
+  if (session.kind !== "owner") return () => false;
+  try {
+    const { showName } = await ownerPrivacy(session.orgId);
+    return () => showName;
+  } catch (error) { return () => { throw error; }; }
+}
+
 export class EsignFlowV3 {
   private run: TransactionRunner;
   constructor(private deps: Dependencies = {}) {
@@ -722,7 +731,7 @@ export class EsignFlowV3 {
   /** MGT-158-AC1/AC17/AC19: the send form's parties, owner option and eligible company signers. */
   async sendForm(session: Session, leaseId: string) {
     requireEsign(session, this.enabled());
-    return this.run(session.userId, async (c) => {
+    const form = await this.run(session.userId, async (c) => {
       await this.staffRead(c, session, leaseId);
       const tenants = await this.parties(c, session.orgId, leaseId, "tenant");
       const owners = await this.parties(c, session.orgId, leaseId, "owner");
@@ -733,19 +742,19 @@ export class EsignFlowV3 {
           OR EXISTS (SELECT 1 FROM lease_signed_pdfs p WHERE p.org_id=l.org_id AND p.lease_id=l.id)) AS blocked, l.deposit_hold IS NOT NULL AS held, ${SIGNING_TERMS_SQL} AS terms
          FROM leases l WHERE l.org_id=$1 AND l.id=$2`, [session.orgId, leaseId])).rows[0];
       ensure(recorded);
-      let onlineSendBlocked = recorded.blocked === true;
-      if (!onlineSendBlocked && await paperContractAvailableFor(session)) {
-        // Private S3b tables are gateway-only. A denied/unavailable paper read contributes
-        // no UI block; the database guards still decide whether a real send is allowed.
-        const paper = await paperContractView3(session, leaseId).catch(() => null);
-        onlineSendBlocked = !!paper?.contract;
-      }
+      const onlineSendBlocked = recorded.blocked === true;
       const shape = (p: Party) => ({ contactId: p.contactId, name: p.name, joined: !!p.userId });
       return {
         ...company, onlineSendBlocked, ...(recorded.held && await depositHoldEnabled(session.orgId, c) ? { depositHeld: true } : {}), preparedTerms: recorded.terms,
         tenants: tenants.map(shape), owners: owners.map(shape), ownerOption: owners.length > 0,
       };
     });
+    if (!form.onlineSendBlocked && await paperContractAvailableFor(session)) {
+      // The paper gateway only informs the form. The database guards the actual version insert.
+      const paper = await paperContractView3(session, leaseId).catch(() => null);
+      form.onlineSendBlocked = !!paper?.contract;
+    }
+    return form;
   }
 
   /** MGT-158-AC4/AC16: 簽署紀錄 per signer (no hash on screen). */
@@ -864,6 +873,7 @@ export class EsignFlowV3 {
    * step that shows them, reading, and is null at every other: only counting needs the file. */
   async signerView(session: Session, caseId: string, versionId: string) {
     requireEsign(session, this.enabled());
+    const showNames = await tenantNameSetting(session);
     return this.run(session.userId, async (c) => {
       const loaded = await this.load(c, session, caseId, versionId, false, false, true);
       if (session.kind === "staff") await this.staff(c, session);
@@ -883,7 +893,7 @@ export class EsignFlowV3 {
       if (emailAvailable) {
         try { await this.signerEmail(c, session, versionId, s!); } catch { emailAvailable = false; }
       }
-      const showTenantNames = session.kind === "owner" && (await ownerPrivacy(session.orgId)).showName;
+      const showTenantNames = showNames();
       const context = (await c.query<{ cancelled?: boolean; company: string; timezone: string; place: string; tenantName: string | null }>(
         `SELECT o.name AS company, o.timezone, l.status='cancelled' AS cancelled,
                 concat_ws(' ', p.name, u.label, r.label) AS place,
@@ -934,11 +944,12 @@ export class EsignFlowV3 {
   async ownerLeaseFiles(session: Session, target: { leaseId: string } | { unitId: string; roomId: string | null }) {
     requireEsign(session, this.enabled());
     ensure(session.kind === "owner");
+    const showNames = await tenantNameSetting(session);
     return this.run(session.userId, async (c) => {
       await requireEsignOrganization(c, session, false, this.enabled());
       await this.liveSession(c, session);
       await this.v3Org(c, session);
-      const showTenantNames = (await ownerPrivacy(session.orgId)).showName;
+      const showTenantNames = showNames();
       const byLease = "leaseId" in target;
       const row = (await c.query<{ lease_id: string; case_id: string | null; version_id: string | null; completed: boolean; v3: boolean; tenant_names: string | null;
         start_date: string; end_date: string; signed_date: string | null; signed_on: string | null; place: string; final_pdf_bytes: Buffer | null; waiting: boolean }>(
