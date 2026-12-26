@@ -56,8 +56,8 @@
     "sha256": "153114826eaeaec3ffd40389dfd8ae03597d61555a6243cc3a9bedfe8bfdfb6e"
   },
   "src/server/auth-actions.ts#actionSignIn": {
-    "reason": "Establish identity through signIn; PLT-55-AC13 preserves only the exact vendor notifications destination after authenticated vendor login, with consent and account admission at the destination.; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
-    "sha256": "060ef7166fcd8194c62bd85bf66c07a38912371a7f7f3f9c0b34af2a6e201769"
+    "reason": "Establish identity through signIn; PLT-55-AC13 preserves only two exact vendor destinations after authenticated vendor login, the notifications and the open LINE visit (/v/connect), with consent and account admission at the destination.; re-reviewed 2026-12-26: only hands over to the standard sign-in step or its fixed destination, no new authority",
+    "sha256": "81de7b57b9129cbfae0f98cacac4c43fdeb743f7f7fcdfc30ea7fe3cddc27a83"
   },
   "src/server/auth-actions.ts#actionLineLogin": {
     "reason": "Establish identity",
