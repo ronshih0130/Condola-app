@@ -13,16 +13,17 @@ import { PaymentMonthNote } from "../v3/m/money/payment-month-note";
  * `says` stands above the button: what saving does. An amount the server would refuse is said at its field, so nothing typed is lost.
  */
 export function ExpenseFormV4({ says, ...props }: ExpenseFormProps & { says?: ReactNode }) {
-  const { action, properties, categories, defaults, lockFinancial, submitLabel, locale, check } = props;
+  const { properties, categories, defaults, lockFinancial, submitLabel, locale, check } = props;
   const t = useT(), id = useId(), amount = useRef<HTMLInputElement>(null), [wrong, setWrong] = useState(false);
   const f = useExpenseForm(props);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     if (!lockFinancial && !Number.isInteger(parseAmountCents(amount.current?.value ?? ""))) { event.preventDefault(); setWrong(true); amount.current?.focus(); return; }
     f.submit?.(event);
   };
-  return <form className="b4-form" action={action} onSubmit={submit} onChange={f.changed} data-testid="expense-form">
+  return <form className="b4-form" action={f.direct} onSubmit={submit} onChange={f.changed} data-testid="expense-form">
     {defaults.id ? <><input type="hidden" name="expenseId" value={defaults.id} /><input type="hidden" name="seen" value={shownFigures(defaults)!} /><VendorShown defaults={defaults} /></> : null}
     {lockFinancial ? <><input type="hidden" name="propertyId" value={f.propertyId} /><input type="hidden" name="amount" value={defaults.amount} /><input type="hidden" name="incurredOn" value={defaults.incurredOn} /></> : null}
+    <fieldset className="b4-lock" disabled={f.locked}>
     <label className="b4-f">{t("i_col_property")}<select className="b4-inp" name={lockFinancial ? undefined : "propertyId"} data-testid="expense-property" value={f.propertyId} disabled={lockFinancial} required onChange={event => f.chooseProperty(event.target.value)}>
       <option value="">{t("i_choose")}</option>{properties.map(property => <option key={property.id} value={property.id}>{property.name}</option>)}</select></label>
     <label className="b4-f">{t("i_expense_unit")}<select className="b4-inp" name="unitId" data-testid="expense-unit" value={f.unitId} onChange={event => f.setUnitId(event.target.value)}>
@@ -39,8 +40,10 @@ export function ExpenseFormV4({ says, ...props }: ExpenseFormProps & { says?: Re
     <WhichVendor v4 found={f.sameName} own={defaults.vendorId} />
     <datalist id={`${id}-vendors`}>{f.vendorNames.map(name => <option key={name} value={name} />)}</datalist>
     <label className="b4-f">{t("i_note")}<textarea className="b4-inp" rows={3} name="note" data-testid="expense-note" defaultValue={defaults.note} /></label>
+    </fieldset>
     {check && f.warning ? <div className="b4-form" data-testid="same-bill"><p className="b4-note warn" role="alert" ref={f.said} tabIndex={-1}>{f.warning}</p>
       <div className="b4-record-end">{check.leave}<button className="b4-lk" type="button" data-testid="same-bill-keep" onClick={event => f.keep(event.currentTarget.form)}>{sameBillCopy(locale).keep}</button></div></div> : null}
+    {f.problem ? <p className="b4-note danger" role="alert" ref={f.said} tabIndex={-1} data-testid="expense-problem">{f.problem}</p> : null}
     {/* Hidden, not gone: the form is still sent with this button's request id. */}
     <div className={f.warning ? undefined : "b4-form"} hidden={Boolean(f.warning)}>{says ? <p className="b4-m">{says}</p> : null}<div className="b4-record-end"><OnceSubmit className="b4-btn pri" testId="expense-save" label={submitLabel} /></div></div>
   </form>;

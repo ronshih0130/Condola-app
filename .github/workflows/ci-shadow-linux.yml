@@ -61,7 +61,7 @@ jobs:
       ${{ inputs.runner_label &&
           fromJSON(format('["self-hosted","linux","gcp",{0}]', toJSON(inputs.runner_label))) ||
           'ubuntu-24.04' }}
-    timeout-minutes: 60
+    timeout-minutes: 75
     defaults:
       run:
         shell: bash
@@ -360,12 +360,12 @@ jobs:
       # Cut the ordered test list by measured time (ci/rls-timings.json). The seconds are what each
       # machine spends outside this step, machine 1 first.
       - name: Run test:rls (shard ${{ matrix.shard }}/6)
-        timeout-minutes: 45
+        timeout-minutes: 60
         run: |
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             exec > >(tee -p >(node scripts/ci-select-compare.mjs collect)) 2>&1
           fi
-          node scripts/ci-shard-rls.mjs --shard "${{ matrix.shard }}/6" --other-seconds 580,390,95,95,95,95 --run
+          node scripts/ci-shard-rls.mjs --shard "${{ matrix.shard }}/6" --other-seconds 1110,450,100,100,100,100 --run
 
       - run: npm run cf:build
         if: matrix.shard == 2

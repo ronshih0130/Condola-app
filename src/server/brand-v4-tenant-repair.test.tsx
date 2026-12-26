@@ -66,7 +66,7 @@ test("list: another tenant's repair shows its category, stage and agreed time, a
 
 test("list: empty says so with the way forward; without the right to report there is no button; a failed read can be tried again", () => {
   const empty = list({});
-  assert.match(empty, /還沒有報修紀錄.*家裡有東西壞了/); assert.equal(solids(empty), 1);
+  assert.match(empty, /尚無報修紀錄.*家裡有東西壞了/); assert.equal(solids(empty), 1);
   const closed = list({}, { canReport: false, message: "找不到" });
   assert.equal(solids(closed), 0); assert.match(closed, /role="alert"[^>]*>找不到/); assert.doesNotMatch(closed, /新增報修/);
   assert.match(text(<TenantRepairErrorV4 locale="zh-TW" retryHref="/t/repair?id=x" />), /目前無法載入，請再試一次。.*href="\/t\/repair\?id=x"[^>]*>再試一次/);

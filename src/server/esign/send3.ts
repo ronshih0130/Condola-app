@@ -9,6 +9,7 @@ import { depositHoldEnabled, svc } from "../db";
 import { checkSigningTerms, signingTermsOn } from "./lease-terms";
 import { FlowError } from "../errors";
 import { reinviteClosedOn } from "../join-records";
+import { cancelledEmailOn, joinEmailTakenKey } from "../join-email";
 import { issuePortalInvite } from "../portal-invite";
 import type { Session } from "../types";
 import { EsignDenied, esignEnabled, requireEsign, requireManagement } from "./access";
@@ -95,6 +96,7 @@ export async function sendSigning3(
     // anyone else. The database refuses that invitation as well.
     for (const party of rows.rows) {
       if (await reinviteClosedOn(c, session.orgId, party.contact_id)) throw new EsignDenied("Invitation unavailable: errors.joinInviteClosed");
+      if (await cancelledEmailOn(c, session.orgId, party.contact_id)) throw new EsignDenied("Invitation unavailable: " + joinEmailTakenKey(party.role));
     }
     // MGT-172 option 1: main's signing-invite trigger refuses a live owner
     // invitation already bound to another version. Refuse a known conflict

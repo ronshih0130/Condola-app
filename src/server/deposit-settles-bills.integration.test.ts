@@ -843,7 +843,7 @@ test("MGT-157-AC9 with MGT-208-AC9: a bill with 平均分攤 electricity, settle
   const billed = async () => {
     const x = await home(), { unit } = await one<{ unit: string }>("UPDATE units SET electricity_method='even',rate_per_kwh=5 WHERE id=(SELECT unit_id FROM leases WHERE id=$1) RETURNING id::text AS unit", [x.lease]);
     await query("INSERT INTO app.property_taipower_payers(org_id,property_id,payer,set_by) VALUES($1,$2,'company',$3)", [ORG_ID, x.property, USERS.admin]);
-    // The lease was to end on the 20th and nobody recorded that the tenant left, so this month's bill still goes to them: 20,000 rent and the 2,000.
+    // The lease was to end on the 20th and nobody recorded that the tenant left, so this month's bill still went to them: 20,000 rent and the 2,000.
     await query("UPDATE leases SET end_date=$2::date WHERE id=$1", [x.lease, on(20)]);
     const contact = await insert("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic next tenant',true)", [ORG_ID]);
     const next = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor,deposit_amount_minor)
@@ -851,7 +851,10 @@ test("MGT-157-AC9 with MGT-208-AC9: a bill with 平均分攤 electricity, settle
     await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, next, contact]);
     const form = { unitId: unit, periodStart: `${last}-01`, periodEnd: end, rateMajor: 5, totalKwh: null, billTotalMajor: days * 100, overrideReason: "", readings: [], taipowerPayer: "company" as const };
     const { runId } = await prepareUtilityRun(staff, form); await confirmUtilityRun(staff, runId);
-    assert.equal(await issue(x.lease), "issued");
+    // Spec-Change: MGT-169 item 9, today the first lease gets no such bill: this one is from before.
+    const nextLease = "20261231235905_next_lease_and_short_months.sql";
+    await db.query(readFileSync(`scripts/rollback/${nextLease}`, "utf8"));
+    try { assert.equal(await issue(x.lease), "issued"); } finally { await db.query(readFileSync(`supabase/migrations/${nextLease}`, "utf8")); }
     const { id } = await one<{ id: string }>("SELECT id::text FROM invoices WHERE lease_id=$1", [x.lease]);
     assert.deepEqual(await stored(id), { status: "open", paid: "0", settled: "0", balance: "2200000" }); assert.deepEqual(await electricity(x.lease), [{ invoice: id, amount: "200000" }]);
     await leave(x, on(20));
