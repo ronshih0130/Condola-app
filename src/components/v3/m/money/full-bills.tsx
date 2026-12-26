@@ -23,8 +23,9 @@ export const md = (iso: string | null) => iso ? `${Number(iso.slice(5, 7))}/${Nu
 const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && /^\d+(\.\d+)?$/.test(v) ? Number(v) : null;
 const minor = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? String(v) : typeof v === "string" && /^(?:0|[1-9]\d*)$/.test(v) ? v : null;
 
-export function reasonText(reason: string | null, locale: Locale): string | null {
+export function reasonText({ reason, reissued }: Pick<FullBillRow, "reason" | "reissued">, locale: Locale): string | null {
   if (!reason) return null;
+  if (reason === "voided_month" && reissued === true) return j32Copy(locale).reissued;
   if (reason === "electricity_changed") return j32Copy(locale).electricityChanged;
   const own = j32Copy(locale).reasons as Record<string, string>;
   const rent = monthlyRentCopy(locale).reasons as Record<string, string>;
@@ -213,7 +214,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, may
             {failed ? <span className="v3-r169-tag"><ManagerStatusTag status="未產生" data-testid="bills-not-generated">{m.notGenerated}</ManagerStatusTag></span> : null}
             {row.state === "ready" && row.lateDue ? <span className="v3-money-sub v3-j32-note" data-testid="bills-late-due">{fill(c.lateDue, { date: md(row.lateDue) })}</span> : null}
             {failed ? <span className="v3-money-sub" data-testid="bills-reason">{fullBillFailureMessage(view.failures[row.leaseId], locale)}</span> : null}
-            {refused ? <span className="v3-money-sub" data-testid="bills-reason">{row.reason === "move_out_unconfirmed" && words ? words.unconfirmed : reasonText(row.reason, locale)}</span> : null}
+            {refused ? <span className="v3-money-sub" data-testid="bills-reason">{row.reason === "move_out_unconfirmed" && words ? words.unconfirmed : reasonText(row, locale)}</span> : null}
             {moveOut?.act && ((row.pastEndDate && row.endDate) || (refused && row.reason === "move_out_unconfirmed"))
               ? <Link className="v3-j32-move-out" href={`/m/leases/${encodeURIComponent(row.leaseId)}?edit=moveout#lease-terms`} data-testid="bills-record-move-out">{recordMoveOutLabel(locale)}</Link> : null}
             {row.reason!=="deducted_from_deposit"&&row.parts.some(p=>p.state==="deducted_from_deposit")?<span className="v3-money-sub">{c.reasons.deducted_from_deposit}</span>:null}
