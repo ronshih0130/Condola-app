@@ -90,14 +90,14 @@ async function rental(name: string, start: string, end: string, status = "active
 }
 async function bill(at: { org: string; property: string; lease: string }, due: string, monthsAgo = 0) {
   const id = (await query<{ id: string }>(`INSERT INTO invoices (org_id, property_id, lease_id, invoice_number, currency, issue_date, due_date, period_start, status)
-    VALUES ($1, $2, $3, $4, 'TWD', current_date, ${due}, (date_trunc('month', current_date) - make_interval(months => ${monthsAgo}))::date, 'open') RETURNING id::text`, [at.org, at.property, at.lease, randomUUID()])).rows[0].id;
+    VALUES ($1, $2, $3, $4, 'TWD', current_date, ${due}, (date_trunc('month', (now() AT TIME ZONE 'Asia/Taipei')::date) - make_interval(months => ${monthsAgo}))::date, 'open') RETURNING id::text`, [at.org, at.property, at.lease, randomUUID()])).rows[0].id;
   await query(`INSERT INTO invoice_lines (org_id, invoice_id, line_no, charge_type, description, quantity, unit_amount_minor, amount_minor)
     VALUES ($1, $2, 1, 'rent', 'Synthetic rent', 1, 1200000, 1200000)`, [at.org, id]);
 }
 /** A tenant's report that waits for the company. */
 const report = (at: { org: string; property: string; lease: string; contact: string }) => query(`INSERT INTO payments (org_id, property_id, lease_id, payer_contact_id, currency, amount_minor, method, paid_on, source, status, submitted_at)
   VALUES ($1, $2, $3, $4, 'TWD', 1200000, 'bank_transfer', current_date, 'tenant_portal', 'submitted', now())`, [at.org, at.property, at.lease, at.contact]);
-const monthAgo = async (months: number) => (await query<{ month: string }>("SELECT to_char(date_trunc('month', current_date) - make_interval(months => $1), 'YYYY-MM') AS month", [months])).rows[0].month;
+const monthAgo = async (months: number) => (await query<{ month: string }>("SELECT to_char(date_trunc('month', (now() AT TIME ZONE 'Asia/Taipei')::date) - make_interval(months => $1), 'YYYY-MM') AS month", [months])).rows[0].month;
 /** Every list of 今天 has rows: bills late, payment reports, rentals ending, repairs, a message, bank lines, month close,
  * a signing for the administrator and a failed signing invitation. */
 async function fill() {
