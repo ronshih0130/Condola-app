@@ -6,7 +6,7 @@ import { makeT } from "../../../../i18n";
 import { errorText } from "../../../../i18n/errors";
 import { depositMonthsOf, mgt201 as copy, problemText, termsChanges, termsEffects, toldText } from "../../../../i18n/lanes/brand-v3-mgt201";
 import { renewalV3Copy } from "../../../../i18n/lanes/brand-v3-renewal";
-import { changedTerms, termsProblems, type ImportedLeaseForm, type ImportedTerms, type TermsProblem } from "../../../../lib/imported-lease-terms";
+import { changedTerms, replacedBill, termsProblems, type ImportedLeaseForm, type ImportedTerms, type TermsProblem } from "../../../../lib/imported-lease-terms";
 import { depositPolicyCap, depositPolicyState } from "../../../../server/deposit-rules";
 import type { actionCorrectImportedLease } from "../../../../server/imported-lease-terms-action";
 import { toMinor } from "../../../../server/money";
@@ -21,7 +21,7 @@ export function blockedRefusal(blocked: NonNullable<ImportedLeaseForm["facts"]["
   return blocked.by === "renewal" ? { text: copy.renewal, href: `/m/leases/${encodeURIComponent(blocked.leaseId)}`, link: copy.viewRenewal } : { text: copy[blocked.by] };
 }
 
-/** MGT-201: the correction of an imported lease, inside 租約條件. The server checks everything again. */
+/** MGT-201: the correction of an imported or paper lease, inside 租約條件. The server checks everything again. */
 export function ImportedLeaseTermsForm({ leaseId, form, moveOutOn, changedMeanwhile = false, idempotencyKey, action }: Props) {
   const t = makeT("zh-TW"), { facts } = form;
   const [policy, setPolicy] = useState(form.policy);
@@ -47,6 +47,7 @@ export function ImportedLeaseTermsForm({ leaseId, form, moveOutOn, changedMeanwh
   const limit = months ? depositPolicyState(policy, months.ratio) : "none", cap = (months && depositPolicyCap(policy, months.ratio)) ?? 0;
   const askReason = basis && limit === "reason";
   const effects = live.length ? [] : termsEffects(form, next);
+  const startLocked = facts.billed ? copy.locked : facts.paperLease ? copy.paperLocked : null;
   const problem = (field: TermsProblem["field"]) => problems.find(item => item.field === field);
   const said = (field: TermsProblem["field"]) => {
     const found = problem(field);
@@ -66,7 +67,7 @@ export function ImportedLeaseTermsForm({ leaseId, form, moveOutOn, changedMeanwh
     if (!live.length && changed && !(askReason && !depositReason.trim()) && limit !== "block") setConfirming(true);
   }
   async function confirm(reason: string): Promise<string> {
-    const result = await action({ ...next, leaseId, version: facts.version, reason, depositReason: askReason ? depositReason : "", idempotencyKey });
+    const result = await action({ ...next, leaseId, version: facts.version, reason, depositReason: askReason ? depositReason : "", idempotencyKey, bill: replacedBill(facts, next) });
     const page = "/m/leases/" + encodeURIComponent(leaseId);
     if (result.state === "saved") { window.location.replace(page + "?saved=terms"); return ""; }
     if (result.state === "stale") {
@@ -98,9 +99,9 @@ export function ImportedLeaseTermsForm({ leaseId, form, moveOutOn, changedMeanwh
         <div className="fg"><label className="f" htmlFor="mgt201-deposit">{copy.deposit}{months && next.depositMinor > 0 && <> <span className="hint">{copy.months(months.shown)}</span></>}</label>
           <input {...amount} {...invalid("deposit")} id="mgt201-deposit" value={deposit} onChange={edit(setDeposit, "deposit")} />{said("deposit")}</div>
         <div className="fg"><label className="f" htmlFor="mgt201-start">{copy.startDate}</label>
-          <input {...invalid("startDate")} className="inp" type="date" id="mgt201-start" value={startDate} disabled={facts.billed} onChange={edit(setStartDate, "startDate")}
-            {...(facts.billed && { "aria-describedby": "mgt201-start-locked" })} />
-          {facts.billed ? <p className="hint" id="mgt201-start-locked">{copy.locked}</p> : said("startDate")}</div>
+          <input {...invalid("startDate")} className="inp" type="date" id="mgt201-start" value={startDate} disabled={!!startLocked} onChange={edit(setStartDate, "startDate")}
+            {...(startLocked && { "aria-describedby": "mgt201-start-locked" })} />
+          {startLocked ? <p className="hint" id="mgt201-start-locked">{startLocked}</p> : said("startDate")}</div>
         <div className="fg"><label className="f" htmlFor="mgt201-end">{copy.endDate}</label>
           <input {...invalid("endDate")} className="inp" type="date" id="mgt201-end" value={endDate} onChange={edit(setEndDate, "endDate")} />{said("endDate")}</div>
         <div className="fg"><label className="f" htmlFor="mgt201-due">{copy.dueDay}</label>
@@ -117,7 +118,7 @@ export function ImportedLeaseTermsForm({ leaseId, form, moveOutOn, changedMeanwh
         disabled={!changed || (basis && limit === "block") || (askReason && !depositReason.trim())}>{t("i_save")}</button>
     </form>
     {confirming && <VoidEditDialog invited={false} changes={termsChanges(facts, next)}
-      text={{ title: copy.title, after: [...effects, toldText(form, next)], reason: copy.reason, confirm: copy.confirm }}
+      text={{ title: copy.title, after: [...(facts.paperLease && form.paper ? [copy.paper] : []), ...effects, toldText(form, next)], reason: copy.reason, confirm: copy.confirm }}
       onClose={() => { setConfirming(false); save.current?.focus(); }} onConfirm={confirm} />}
   </>;
 }
