@@ -158,7 +158,7 @@ export function StaffMoneyV4({ topups, session, month, tab, bills, reports, erro
       {confirmed ? <div className="b4-confirmed">{confirmed}</div> : null}
       {error ? <div className="b4-note danger" role="alert"><p>{errorText(t, error)}</p>{error === "errors.firstBillCustodianMissing" || error === "errors.firstBillDepositReversalRefused" ? null : <Link className="b4-lk" href={first}>{c169.retry}</Link>}</div> : null}
       <header><h1 className="b4-h1">{ready ? translate(c, "headline", { month: Number(month.slice(5)), total: ready.counts.all, paid: ready.counts.paid }) : brandV3NavigationCopy(locale).money}</h1>
-        {lead ? <p className="b4-m num" data-testid="money-supporting">{lead}</p> : null}{late ? <p className="b4-st danger num" data-testid="money-late">{late}</p> : null}{ready?.counts.all ? monthNote?.(null) : null}{topups}</header>
+        {lead ? <p className="b4-m num" data-testid="money-supporting">{lead}</p> : null}{late ? <p className="b4-st danger num" data-testid="money-late">{late}</p> : null}{ready && (ready.counts.all || !none) ? monthNote?.(null) : null}{topups}</header>
     </div>
     {close && can(session, "month.close") ? <Link className="b4-lk" href={`/m/close?month=${close}`} data-testid="money-to-close">{c.toClose}</Link> : null}
     {confirms || ways.length ? <div className="b4-money-ways">{confirms ? <Link className="b4-lk" href="/m/payments/list">{t("i_nav_inbox")}</Link> : null}

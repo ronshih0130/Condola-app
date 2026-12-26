@@ -13,7 +13,7 @@ import { rentRoll } from "./queries";
 import { readEndedBills, withEndedBills } from "./today-ended-bills";
 import type { Session } from "./types";
 import type { TodayMonthly, TodayTurns } from "../lib/b3-today";
-import { todayBillsNotice } from "./b169-bills";
+import { billPreviewEnabledForOrg, todayBillsNotice } from "./b169-bills";
 import { readLeasesWithoutBill } from "./leases-without-bill";
 import { remindersNotSentAllowed, remindersNotSentTurn } from "./reminders-not-sent";
 
@@ -62,9 +62,9 @@ type MonthlyDeps = { context: typeof monthlyContext; rows: typeof rentRoll;
    * get exactly today's result. */
   bills?: typeof todayBillsNotice;
   /** MGT-233: only the default deps read it, for the same reason; a failure only drops the sentence. */
-  counts?: (session: Session) => ReturnType<typeof readLeasesWithoutBill> };
+  counts?: (session: Session) => Promise<Awaited<ReturnType<typeof readLeasesWithoutBill>> | undefined> };
 export type TodayFigure<T> = { state: "ready"; data: T } | { state: "off" } | { state: "unavailable" };
-const MONTHLY_READS: MonthlyDeps = { context: monthlyContext, rows: rentRoll, ended: readEndedBills, bills: todayBillsNotice, counts: session => readLeasesWithoutBill(session) };
+const MONTHLY_READS: MonthlyDeps = { context: monthlyContext, rows: rentRoll, ended: readEndedBills, bills: todayBillsNotice, counts: async session => await billPreviewEnabledForOrg(session.orgId) ? readLeasesWithoutBill(session) : undefined };
 export async function readTodayMonthly(session: Session, deps: MonthlyDeps = MONTHLY_READS): Promise<TodayMonthly | undefined> {
   const read = await readTodayMonthlyTurn(session, deps);
   return read.state === "ready" ? read.data : undefined;

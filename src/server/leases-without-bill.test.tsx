@@ -66,10 +66,10 @@ test("the reader of a company with custom roles: the number goes along; a failur
 const month = (all: number) => ({ state: "ready", month: "2026-12", today: "2026-12-22", timezone: "Asia/Taipei", population: "rent_roll_active_unarchived", counts: { all, paid: 0, reported: 0, overdue: 0, due_today: 0, future: all },
   filteredCount: 0, totals: [], overdue: [], outstanding: { leaseCount: 0, currencies: [] }, rows: [], nextCursor: null }) as never;
 /** The page with the sentence already streamed in: renderToStaticMarkup does not wait for an async component. */
-async function money(View: typeof MoneyPage, all: number, counts: typeof some | Error, who = staff("admin"), tab: "all" | "needs_overdue" = "all") {
+async function money(View: typeof MoneyPage, all: number, counts: typeof some | Error, who = staff("admin"), tab: "all" | "needs_overdue" | "yours" = "all", other: unknown[] = []) {
   const note = async (instead: React.ReactNode) => MonthNote({ session: who, month: "2026-12", anyBill: all > 0, instead, read: async () => { if (counts instanceof Error) throw counts; return counts; } });
   const EMPTY = "12 月沒有應繳的帳單。", said = { none: await note(null), empty: await note(EMPTY) };
-  const show = (extra: object) => renderToStaticMarkup(<AppRouterContext.Provider value={router}><View session={who} month="2026-12" tab={tab} bills={month(all)} reports={{ state: "ready", attached: [], other: [], yourTurn: 0 } as never}
+  const show = (extra: object) => renderToStaticMarkup(<AppRouterContext.Provider value={router}><View session={who} month="2026-12" tab={tab} bills={month(all)} reports={{ state: "ready", attached: [], other, yourTurn: other.length } as never}
     payConfirm emptyMonth={EMPTY} {...extra} /></AppRouterContext.Provider>).replaceAll("<!-- -->", "");
   return { on: show({ monthNote: (instead: React.ReactNode) => { assert.ok(instead === null || instead === EMPTY, String(instead)); return instead ? said.empty : said.none; } }), off: show({}) };
 }
@@ -84,6 +84,13 @@ for (const [look, View] of [["3.0", MoneyPage], ["4.0", StaffMoneyV4 as typeof M
     assert.equal(text(line(none.on)).replace(/\s+/g, ""), "12月帳單尚未產生預覽帳單", tab); assert.doesNotMatch(none.on, /沒有應繳的帳單/); assert.match(none.off, /12 月沒有應繳的帳單。/);
   }
   assert.doesNotMatch(line((await money(View, 1, some, staff("manager"))).on), /<a /, "the manager reads it without the link");
+});
+for (const [look, View] of [["3.0", MoneyPage], ["4.0", StaffMoneyV4 as typeof MoneyPage]] as const) test(`${look} money page: no bill yet but a reported payment: the row and the sentence both stand`, async () => {
+  const report = { id: "r1", otherMonth: true, leaseId: "l9", place: "Example place", tenantName: "Synthetic tenant", amountMinor: "100", currency: "TWD", paidOn: "2026-12-01", submittedAt: "2026-12-01T00:00:00Z", bankLast5: null, note: null, method: "transfer", screenshot: null, month: "2026-12" };
+  const { on } = await money(View, 0, some, staff("admin"), "yours", [report]);
+  assert.match(on, /money-other|money-report-only/);
+  assert.equal(text(line(on)).replace(/\s+/g, ""), "12月帳單尚未產生預覽帳單");
+  assert.equal(on.split("12 月帳單尚未產生").length, 2, "said once");
 });
 for (const [look, View] of [["3.0", MoneyPage], ["4.0", StaffMoneyV4 as typeof MoneyPage]] as const) test(`${look} money page: nothing missing, or the count failed: the page reads as before`, async () => {
   const log = console.error; console.error = () => {};

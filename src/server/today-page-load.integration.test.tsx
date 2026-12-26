@@ -194,7 +194,8 @@ async function open(as: Actor, trip = 0) {
   }), trip);
 }
 
-const LIMIT = 40, AT_ONCE = 4, CONNECTIONS = 6;
+/** With billing_previews one more: the count of MGT-233, which must fail for itself alone. */
+const LIMIT = 41, AT_ONCE = 4, CONNECTIONS = 6;
 type Turns = TodayPageData["turns"];
 type Load = { turns: Turns; interim: TodayPageData["interim"]; signings: unknown; leaseSteps: unknown; monthly: unknown; failed: TodayPageData["failed"]; html: string };
 const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} } as never;
@@ -236,7 +237,7 @@ async function same(session: Session, label: string) {
 }
 const states = (load: Load) => Object.fromEntries(Object.entries(load.turns).filter(([key]) => key !== "roomUnits").map(([key, value]) => [key, (value as { state: string }).state]));
 
-test("一次開頁：40 句以內、同時最多 4 句，每張清單都有資料", async () => {
+test("一次開頁：41 句以內、同時最多 4 句，每張清單都有資料", async () => {
   for (const role of ["admin", "manager", "accountant"] as const) {
     const load = await open(staff[role]);
     console.log(role, `${load.statements.length} statements, ${load.peak} at once, ${load.connections} connections, db ${Math.round(load.dbMs)} ms, wall ${Math.round(load.wallMs)} ms`);
@@ -450,7 +451,21 @@ test("MGT-233：未產生帳單的份數讀不到或太慢，只少那一句，�
       assert.doesNotMatch(page.html, /today-missing-bills|帳單目前無法載入/);
       assert.ok(took < 8_000, `${instead}, ${on}: ${took} ms`);
     }
+    // The amounts slow but in time, and the count too slow: the amounts stay.
+    const slow = await broken(text => text.includes(LEASES_WITHOUT_BILL_SQL) || FAULTS.monthly.match(text, []),
+      text => text.includes(LEASES_WITHOUT_BILL_SQL) ? "SELECT pg_sleep(60)" : `SELECT q.* FROM (SELECT pg_sleep(2.6)) s, LATERAL (${text}) q`, () => together(staff.admin.session));
+    assert.deepEqual(data(slow), { ...data(healthy), monthly: figure }, `slow amounts, ${on}`);
   }
+});
+test("MGT-233：billing_previews 關著，不數，也不多送一句", async () => {
+  await query("UPDATE organizations SET feature_flags = feature_flags || '{\"billing_previews\":false}' WHERE id = $1", [ORG_ID]);
+  try {
+    const load = await open(staff.admin);
+    assert.equal(load.statements.filter(text => text.includes("'missing'")).length, 0);
+    assert.ok(load.statements.length < LIMIT, `${load.statements.length} statements`);
+    const page = await same(staff.admin.session, "billing_previews off");
+    assert.ok(page.monthly); assert.equal((page.monthly as unknown as TodayMonthly).counts, undefined);
+  } finally { await query("UPDATE organizations SET feature_flags = feature_flags || '{\"billing_previews\":true}' WHERE id = $1", [ORG_ID]); }
 });
 test("維修、數字、當月帳單都慢但讀到了，超過 10 秒：最後讀的簽約和稍後再說照常顯示", async () => {
   const healthy = await together(staff.admin.session);
