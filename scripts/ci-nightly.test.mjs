@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
-import { commands, issue, perf } from './ci-nightly.mjs';
+import { commands, issue, ownDatabases, perf, plain, reader } from './ci-nightly.mjs';
 
 const workflow = name => parse(readFileSync('.github/workflows/' + name + '.yml', 'utf8'));
 
@@ -35,6 +35,35 @@ test('issue deduplicates paths and comments only on the matching open issue', ()
   assert.equal(created.data.body, '- nightly (rls-2)\n\nFailing files (1)\n- `' + perf[1] + '`');
   const comment = issue(jobs, files, date, [{ title, state: 'open', number: 7 }]);
   assert.deepEqual(comment, { path: 'issues/7/comments', data: { body: created.data.body } });
+});
+
+test('a red test keeps its line, its name and the first line of its error', () => {
+  const read = lines => { const found = []; lines.split('\n').forEach(reader(found)); return found; };
+  const file = 'src/server/a.integration.test.ts';
+  assert.deepEqual(read(`# Subtest: prompt\n    not ok 1 - inner\n      ---\n      location: '/w/${file}:12:3'\n      error: |-\n        took 1204ms\n        more\n      ...
+not ok 1 - prompt\n  ---\n  location: '/w/${file}:10:1'\n  failureType: 'subtestsFailed'\n  error: '1 subtest failed'\n  ...`), [{ file, line: 12, name: 'inner', error: 'took 1204ms' }]);
+  const browser = 'e2e/a.spec.ts';
+  assert.deepEqual(read(`[1/2] [chromium] › ${browser}:3:1 › starts\n  1) [chromium] › ${browser}:9:1 › pays › twice ─────\n\n    Error: expect(locator).toHaveText(expected) failed\n    Error: second\n# test-file ${browser} exit=1`),
+    [{ file: browser, line: 9, name: 'pays › twice', error: 'Error: expect(locator).toHaveText(expected) failed' }]);
+  assert.deepEqual(read(`Error: Owned database required\n# test-file ${browser} exit=1`), [{ file: browser, line: 0, name: 'before the first test', error: 'Error: Owned database required' }]);
+  assert.deepEqual(read(`[1/2] [chromium] › ${browser}:3:1 › starts\n  1 passed`), []);
+});
+
+test('the public line has no address, key or Markdown', () => {
+  assert.equal(plain('Error: postgres://u:pw@127.0.0.1:5/x `a`\u0007 a.b@example.test ' + 'ab12'.repeat(16)), 'Error: (address) a (address) (code)');
+  assert.equal(plain('x'.repeat(900)).length, 200);
+  const body = issue([], ['e2e/a.spec.ts', { file: 'e2e/a.spec.ts', line: 9, name: 'a`b', error: 'c' }, { file: '../x', line: 1, name: 'n', error: 'e' }], '2026-12-20', []).data.body;
+  assert.equal(body, '\nFailing files (1)\n- `e2e/a.spec.ts`\n  - `9 a b`: `c`');
+});
+
+test('the journeys that want a database of their own get the name they ask for', () => {
+  assert.equal(ownDatabases.length, 4);
+  for (const [file, name, port, variable] of ownDatabases) {
+    const source = readFileSync(`e2e/${file}.spec.ts`, 'utf8');
+    const pattern = new RegExp(/\/(\^(?:\\\/)?condola_b0[^/]*\$)\//.exec(source)[1].replace('\\/', ''));
+    assert.match(name, pattern); assert.ok(source.includes(variable));
+    if (file.startsWith('b015')) assert.ok(source.includes(`'${port}'`) || source.includes(`"${port}"`));
+  }
 });
 
 test('shadow and comparison have read-only permissions and no gate dependencies', () => {
