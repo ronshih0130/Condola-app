@@ -72,7 +72,7 @@ export const INCOME_REPORT_RECOGNITION_SQL = `classified_portions AS (
  * future bill is not unallocated, even when it is outside the selected report period. */
 export const INCOME_REPORT_UNALLOCATED_SQL = `unallocated_payments AS (
   SELECT pay.*, greatest(0, source_amount - coalesce((SELECT sum(a.amount_minor)
-    FROM payment_allocations a WHERE a.payment_id = pay.source_id AND a.org_id = $1), 0)) AS amount
+    FROM payment_allocations a WHERE a.payment_id = pay.source_id AND (a.org_id = $1) IS TRUE), 0)) AS amount
   FROM payment_inputs pay WHERE ${INCOME_REPORT_CASH_DATE_SQL}
 )`;
 
@@ -111,12 +111,18 @@ function waterfallSql(placements: boolean) {
     ${placements ? `CASE WHEN il.placements IS NULL THEN ${ordinary}
       WHEN ${originalStart} IS NOT NULL THEN ${amount(originalStart)}
       ELSE coalesce((il.placements -> 'cash' -> il.line_id::text ->> a.allocation_id::text)::numeric, 0) END` : ordinary} AS amount
-  FROM allocation_ranges a JOIN line_ranges il ON il.invoice_id = a.invoice_id
+  FROM allocation_ranges a ${placements ? `FULL JOIN line_ranges il ON il.invoice_id = a.invoice_id
+  WHERE num_nulls(a.allocation_id, il.line_id) = 0` : "JOIN line_ranges il ON il.invoice_id = a.invoice_id"}
 )`;
 }
 
 export const INCOME_REPORT_WATERFALL_SQL = waterfallSql(false);
 
+/* How the joins below are written. PostgreSQL can't tell how many rows the access rules and the parts of a WITH leave. It expects one, and
+ * then compares every row of one side with every row of the other: 2,400 payments took 5 to 10 seconds, against the 2 allowed.
+ * - A FULL JOIN on one key is never done that way. num_nulls keeps only the pairs, so the result is that of a JOIN.
+ * - LATERAL (... OFFSET 0) keeps the order: from a lease to its payments, from a payment to its bills, each by its own key. The company is
+ *   compared as (org_id = $1) IS TRUE, so that its index isn't taken instead of that key. */
 /** Existing report property/owner overlap with a cumulative invoice waterfall. One income
  * row is one allocation x invoice-line portion; expenses are one row each. No repair-state filter.
  * Existing cost_bearer `manager` is company liability (not the paid_by actor).
@@ -126,7 +132,7 @@ export const INCOME_REPORT_POPULATION_SQL = `WITH props AS MATERIALIZED (
     FROM properties p
     LEFT JOIN LATERAL (
       SELECT c.id, c.display_name AS name FROM property_owners po
-      JOIN contacts c ON c.id = po.owner_contact_id AND c.org_id = $1
+      JOIN contacts c ON c.id = po.owner_contact_id AND (c.org_id = $1) IS TRUE
       WHERE po.org_id = $1 AND po.property_id = p.id
         AND po.effective_from <= $3::date AND (po.effective_to IS NULL OR po.effective_to >= $2::date)
       ORDER BY po.is_primary DESC, po.effective_from DESC, po.id LIMIT 1
@@ -141,23 +147,24 @@ export const INCOME_REPORT_POPULATION_SQL = `WITH props AS MATERIALIZED (
     p.id AS property_id, p.name AS property, p.owner_id, p.owner_name AS owner,
     l.id AS lease_id, pay.confirmed_at,
     (date_trunc('month', ${paymentMonthDaySql("pay")}) + interval '1 month - 1 day')::date AS payment_month_end
-  FROM payments pay
-  JOIN leases l ON l.id = pay.lease_id AND l.org_id = $1
-  JOIN props p ON p.id = l.property_id
-  WHERE pay.org_id = $1 AND pay.status = 'confirmed'
+  FROM props p
+  FULL JOIN (SELECT id, property_id FROM leases WHERE org_id = $1 AND ($4::uuid IS NULL OR property_id = $4)) l ON l.property_id = p.id
+  CROSS JOIN LATERAL (SELECT * FROM payments WHERE lease_id = l.id AND (org_id = $1) IS TRUE OFFSET 0) pay
+  WHERE num_nulls(p.id, l.id) = 0 AND pay.status = 'confirmed'
 ), allocation_inputs AS (
   SELECT pay.*, a.id AS allocation_id, i.id AS invoice_id, i.period_start AS service_month_start,
     a.amount_minor AS allocated_amount, i.has_sent_deduction
   FROM payment_inputs pay
-  JOIN payment_allocations a ON a.payment_id = pay.source_id AND a.org_id = $1
-  JOIN invoices i ON i.id = a.invoice_id AND i.org_id = $1 AND i.lease_id = pay.lease_id AND btrim(i.currency) = pay.currency
+  CROSS JOIN LATERAL (SELECT id, invoice_id, amount_minor FROM payment_allocations WHERE payment_id = pay.source_id AND (org_id = $1) IS TRUE OFFSET 0) a
+  CROSS JOIN LATERAL (SELECT id, lease_id, currency, period_start, has_sent_deduction FROM invoices WHERE id = a.invoice_id AND (org_id = $1) IS TRUE OFFSET 0) i
+  WHERE i.lease_id = pay.lease_id AND btrim(i.currency) = pay.currency
 ), bill_inputs AS MATERIALIZED (
   SELECT b.invoice_id, CASE WHEN b.has_sent_deduction THEN app.b011_income_parts($1::uuid,b.invoice_id) END AS placements
   FROM (SELECT DISTINCT invoice_id, has_sent_deduction FROM allocation_inputs) b
 ), line_inputs AS (
   SELECT il.invoice_id, il.id AS line_id, il.charge_type, il.line_no, il.description AS item, il.amount_minor AS line_amount, i.placements
   FROM invoice_lines il JOIN bill_inputs i ON i.invoice_id = il.invoice_id
-  WHERE il.org_id = $1
+  WHERE (il.org_id = $1) IS TRUE
 ), ${waterfallSql(true)}, ${INCOME_REPORT_RECOGNITION_SQL}, ${INCOME_REPORT_UNALLOCATED_SQL}, corrections AS MATERIALIZED (
   SELECT * FROM app.expense_corrections_booked($1, $2::date, $3::date)
 ), report_lines AS (

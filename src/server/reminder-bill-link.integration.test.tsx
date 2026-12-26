@@ -20,6 +20,9 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { pushText } from "./test-line-text";
 import { disposableDbUrl } from "./test-disposable-db";
 
+/** The pages are searched for amounts, and a random name may contain one. */
+const noDigits = (text: string) => text.replace(/\d/g, (digit) => "ghijkmnpqr"[Number(digit)]);
+
 // TEN-68-AC1, AC3: the link of each rent reminder, as it is really sent by LINE and by Email, followed to the page. The real
 // sender, page and database functions on a cloned disposable database; synthetic data, nothing leaves the test.
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -81,7 +84,7 @@ async function tenant(): Promise<Tenant> {
 const as = (t: Pick<Tenant, "token">) => { jar.clear(); jar.set("condola_session", t.token); jar.set("condola_org", ORG_ID); jar.set("condola_portal_role", "tenant"); };
 const day = (n: number) => new Date(Date.now() + 8 * 3_600_000 + n * 86_400_000).toISOString().slice(0, 10);
 async function lease(contact: string, org = ORG_ID) {
-  const property = await one("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei') RETURNING id::text AS v", [org, `TEN68 ${randomUUID().slice(0, 8)}`]);
+  const property = await one("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei') RETURNING id::text AS v", [org, `TEN68 ${noDigits(randomUUID().slice(0, 8))}`]);
   const unit = await one("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'2F','by_room') RETURNING id::text AS v", [org, property]);
   const room = await one("INSERT INTO rooms(org_id,unit_id,label) VALUES($1,$2,'A') RETURNING id::text AS v", [org, unit]);
   const id = await one(`INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
