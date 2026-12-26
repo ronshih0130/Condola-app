@@ -5,6 +5,7 @@ import { query } from "./db";
 import { PRIVACY_VERSION, TERMS_VERSION } from "./legal-versions";
 import { CLOUDFLARE_FROM, useEmailBinding } from "./mail";
 import { confirmSupabaseTokenHash, resendSignup, startSignup } from "./signup";
+import { signupProof } from "./signup-proof";
 
 const meta = { ua: "signup-gotrue", ip: "203.0.113.77" };
 
@@ -313,7 +314,7 @@ test("token_hash confirmation and recovery verify only run when POSTed", async (
   };
   try {
     assert.equal(calls.length, 0);
-    const confirmed = await confirmSupabaseTokenHash("signup-hash", "email", meta);
+    const confirmed = await confirmSupabaseTokenHash("signup-hash", "email", meta, await signupProof(userId));
     assert.equal(confirmed.ok, true);
     assert.equal(calls.length, 1);
     assert.match(calls[0].url, /\/auth\/v1\/verify$/);

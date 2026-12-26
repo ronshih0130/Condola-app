@@ -108,6 +108,7 @@ function signupProbe() {
     "next/headers": {cookies:async()=>cookieJar,headers:async()=>new Headers({host:"localhost"})},
     "next/navigation": {redirect},
     "./unit-qr-cookie": {clearUnitQrCookie,invalidateUnitQrCookie},
+    "./signup-browser": {keepSignupProof:()=>{}},
     "./signup": {startSignup:async(input:Record<string,unknown>)=>{
       calls.push("signup-write"); signupInputs.push(input);
       return {ok:true,status:"verify",email:"synthetic@example.invalid",devToken:null};

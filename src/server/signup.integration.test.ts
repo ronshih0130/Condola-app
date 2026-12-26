@@ -77,9 +77,9 @@ test("self-serve signup confirms email, seeds test mode, and prices ANJU2026", {
     assert.equal(again.ok, true);
     if (!again.ok || again.status !== "verify" || !again.devToken) throw new Error("expected a rotated confirm link");
     assert.notEqual(again.devToken, first.devToken);
-    const stale = await confirmSignupToken(first.devToken, meta);
+    const stale = await confirmSignupToken(first.devToken, meta, first.proof);
     assert.equal(stale.ok, false);
-    const confirmed = await confirmSignupToken(again.devToken, meta);
+    const confirmed = await confirmSignupToken(again.devToken, meta, again.proof);
     assert.equal(confirmed.ok, true);
 
     const wrong = await startSignup({
@@ -212,7 +212,7 @@ test("self-serve signup confirms email, seeds test mode, and prices ANJU2026", {
       consent: true,
     });
     if (!secondStart.ok || secondStart.status !== "verify" || !secondStart.devToken) throw new Error("second verify");
-    await confirmSignupToken(secondStart.devToken, meta);
+    await confirmSignupToken(secondStart.devToken, meta, secondStart.proof);
     const secondId = (await query<{ id: string }>(`SELECT id::text AS id FROM auth.users WHERE lower(email) = lower($1)`, [other])).rows[0].id;
     users.push(secondId);
     const dupFirm = await createFirm({
@@ -282,7 +282,7 @@ test("an expired unused signup verification cannot confirm", { timeout: 180_000 
     );
     assert.equal(expired.rowCount, 1);
 
-    const confirmed = await confirmSignupToken(started.devToken, meta);
+    const confirmed = await confirmSignupToken(started.devToken, meta, started.proof);
     assert.equal(confirmed.ok, false);
     if (confirmed.ok) throw new Error("expected an expired confirmation");
     assert.equal(confirmed.error, "expired");
