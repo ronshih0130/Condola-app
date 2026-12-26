@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Client } from "pg";
 import { cookies } from "next/headers";
 import { writeAudit } from "./audit";
-import { createSession, normalizeEmail, resetPassword, SESSION_COOKIE, signInChallenge, type RequestMeta, type SignInStep } from "./auth";
+import { createSession, normalizeEmail, requestPasswordReset, resetPassword, SESSION_COOKIE, signInChallenge, type RequestMeta, type SignInStep } from "./auth";
 import { firmDisplayName, normalizePartnerCode } from "./billing";
 import { query, withClient } from "./db";
 import { recordFunnel } from "./funnel";
@@ -469,12 +469,14 @@ async function unfinishedSignup(userId: string, email: string, input: SignupInpu
 export async function resendSignup(emailRaw: string, origin: string, ip?: string | null, held?: MailHold): Promise<{ devToken: string | null; mail?: SignupMailFlag }> {
   const email = normalizeEmail(emailRaw);
   if (!email) return { devToken: null as string | null };
-  const userId = await inTx(async (client) => {
-    const existing = await findUser(client, email);
-    if (!existing || existing.email_confirmed_at || existing.has_firm) return null;
-    return existing.id;
-  });
-  if (!userId) return { devToken: null as string | null };
+  const existing = await inTx((client) => findUser(client, email));
+  if (!existing || existing.has_firm) return { devToken: null as string | null };
+  if (existing.email_confirmed_at) {
+    // Confirmed at the mail provider, but not finished here: no other confirmation can be sent, so the mail sets the password.
+    if (await signupPasswordOpen(existing.id)) await requestPasswordReset(email, origin, { ip });
+    return { devToken: null as string | null };
+  }
+  const userId = existing.id;
   const v3 = Boolean(await signupCohort(userId));
   const auth = supabaseAuth();
   const appMail = Boolean(auth.url) && signupMailVia() !== "supabase";

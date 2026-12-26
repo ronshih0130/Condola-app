@@ -28,9 +28,13 @@ function proofFits(proof: string | null | undefined, userId: string, encrypted: 
   return given.length === kept.length && timingSafeEqual(given, kept);
 }
 
-/** Whoever confirmed the address, or set a new password from a mail to it, has settled the password (`u`: auth.users). */
+/** Whoever confirmed the address, or set a new password from a mail to it, has settled the password (`u`: auth.users).
+ * A reset counts once the address is confirmed. An account that already works in a company has settled it too: earlier, a
+ * confirmation at the provider alone wasn't noted here. */
 const SETTLED = `(EXISTS (SELECT 1 FROM public.funnel_events f WHERE f.user_id = u.id AND f.event_type = 'email_confirmed')
-  OR EXISTS (SELECT 1 FROM public.audit_log a WHERE a.actor_user_id = u.id AND a.event_type = 'password_reset'))`;
+  OR (u.email_confirmed_at IS NOT NULL
+    AND (EXISTS (SELECT 1 FROM public.audit_log a WHERE a.actor_user_id = u.id AND a.event_type = 'password_reset')
+      OR EXISTS (SELECT 1 FROM public.org_members m WHERE m.user_id = u.id AND m.status = 'active'))))`;
 const SIGNED_UP = `EXISTS (SELECT 1 FROM public.funnel_events f WHERE f.user_id = u.id AND f.event_type = 'signup_started')`;
 /** An account that nobody has used here: no company, home, work, second factor or session. */
 const UNUSED = `NOT (EXISTS (SELECT 1 FROM public.org_members m WHERE m.user_id = u.id)
