@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import React, { useState } from "react";
 import { passwordIssues } from "@/server/password";
 import { useT } from "./locale";
 

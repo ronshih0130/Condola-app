@@ -15,7 +15,7 @@ import type { Locale } from "@/i18n";
 import { OwnerViewSwitches } from "../v3/m/settings/owner-view-switches";
 
 /** One account. The fields and the save are today's; a refused save keeps what was typed. */
-export function PayeeFormV4({ country, account, owners, first }: { country: string; account: PayeeAccount | null; owners: { id: string; display_name: string }[]; /** The company has no default yet. */ first: boolean }) {
+export function PayeeFormV4({ country, account, owners, first }: { country: string; account: PayeeAccount | null; owners: { id: string; display_name: string }[]; /** The company has no account of its own yet. */ first: boolean }) {
   const locale = useLocale(), t = useT(), s = payeeStrings(locale), c = brandV4SettingsCopy(locale);
   const [refused, action, pending] = useKeptForm(actionSavePayee), shown = refused ? typedAccount(refused.typed, account) : account, taiwan = country === "TW";
   // An owner's account can't be the company's default: the server refuses it, so the tick isn't offered while an owner is chosen.
@@ -34,7 +34,7 @@ export function PayeeFormV4({ country, account, owners, first }: { country: stri
         : <>{field("swift", s.swift, shown?.details.swift, false)}{field("routing", s.routing, shown?.details.routing, false)}</>}
       {field("accountNumber", s.number, shown?.account_number, true, taiwan)}
       {ofOwner ? <p className="b4-help" data-testid="payee-owner-no-default">{c.ownerNoDefault}</p>
-        : <label className="b4-ck"><input type="checkbox" name="isDefault" defaultChecked={shown ? shown.is_default_payee : first} /><span>{s.defaultPayee}</span></label>}
+        : <div><label className="b4-ck"><input aria-describedby="set-default-help" type="checkbox" name="isDefault" defaultChecked={shown ? shown.is_default_payee : first} /><span>{s.defaultPayee}</span></label><p className="b4-help" id="set-default-help">{c.defaultMeans}</p></div>}
     </Fragment>
     {refused ? <p className="b4-err" role="alert" data-testid="payee-refused" key={`e${refused.attempt}`}>{refused.error === "invalid" ? s.saveRefused : t("i_generic")}</p> : null}
     <button className="b4-btn pri wide" type="submit" disabled={pending}>{s.save}</button>
@@ -42,12 +42,14 @@ export function PayeeFormV4({ country, account, owners, first }: { country: stri
 }
 
 /** MGT-212-AC4: what the tenant will see is said before saving. */
-export function LeaseAccountFormV4({ leaseId, chosen, accounts }: { leaseId: string; chosen: string | null; accounts: { id: string; label: string }[] }) {
+export function LeaseAccountFormV4({ leaseId, chosen, accounts, byDefault }: { leaseId: string; chosen: string | null; accounts: { id: string; label: string }[]; /** The company has a default account. */ byDefault: boolean }) {
   const locale = useLocale(), t = useT(), s = payeeStrings(locale), c = brandV4SettingsCopy(locale);
   const [refused, action, pending] = useKeptForm(actionSetLeasePayee), typed = refused?.typed.get("accountId"), shown = typeof typed === "string" ? typed : chosen ?? "";
+  // Without a default, 「使用公司預設帳戶」 leaves the tenant without an account: then no new one is promised.
+  const [picked, pick] = useState<string | null>(null), account = picked ?? shown;
   return <form className="b4-form" action={action} data-testid="lease-account-form"><input type="hidden" name="leaseId" value={leaseId} />
-    <label className="b4-f">{c.account}<select className="b4-inp" key={refused?.attempt ?? 0} name="accountId" defaultValue={shown}><option value="">{s.inherit}</option>{accounts.map(account => <option key={account.id} value={account.id}>{account.label}</option>)}</select></label>
-    <p className="b4-note">{c.before}</p>
+    <label className="b4-f">{c.account}<select className="b4-inp" key={refused?.attempt ?? 0} name="accountId" defaultValue={shown} onChange={event => pick(event.target.value)}><option value="">{s.inherit}</option>{accounts.map(account => <option key={account.id} value={account.id}>{account.label}</option>)}</select></label>
+    {account || byDefault ? <p className="b4-note">{c.before}</p> : null}
     {refused ? <p className="b4-err" role="alert" data-testid="payee-refused" key={`e${refused.attempt}`}>{refused.error === "invalid" ? s.assignRefused : t("i_generic")}</p> : null}
     <button className="b4-btn pri wide" type="submit" disabled={pending}>{s.assign}</button>
   </form>;

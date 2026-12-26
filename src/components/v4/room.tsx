@@ -15,7 +15,7 @@ import type { Urgency } from "../v3/m/properties/overview-rules";
 import { Mgt178RoomFacts } from "../v3/m/properties/room-facts";
 import { mgt178Parts, mgt178Row, type Mgt178Model, type Mgt178RoomView } from "../v3/m/properties/room-page";
 import { NextTenantCard, RoomLeaseLines } from "../v3/m/properties/next-tenant";
-import { mgt172RentTone, mgt172RoomPlace, mgt172RoomStatus, owedWords } from "../v3/m/properties/room-row-rules";
+import { mgt172RentTone, mgt172RoomPlace, mgt172RoomStatus, owedWords, roomDayWord } from "../v3/m/properties/room-row-rules";
 import { MoneyUnreadLine, UrgentLine } from "../v3/m/properties/urgent-line";
 import { listDate } from "../v3/m/wide-list-format";
 import { MenuV4 } from "./menu";
@@ -94,6 +94,8 @@ export function RoomV4({ model, locale, query = {}, archiveEntry, auditHistory, 
     <div className="b4-room-two">
       <div className="b4-room-now">
         {line1 ? <p className="b4-say" data-testid="mgt178-line1">{day(line1)}</p> : null}
+        {/* MGT-202-AC5b: the contract's last day above isn't the day the tenant leaves. */}
+        {row?.leavesOn && !row.startsOn ? <p className="b4-m" data-testid="b4-room-leaves">{roomDayWord(row, locale)}</p> : null}
         {rows?.moneyUnread ? <div className="b4-urgent"><MoneyUnreadLine locale={locale} /></div> : null}
         {/* Whoever sees no buttons keeps the 3.0 link on the room's name. */}
         {late ? rows?.manage || !late.href ? <p className={`b4-st ${late.tone}`} data-testid="b4-room-late">{before}{displaySampleName(late.label)}{after}</p>

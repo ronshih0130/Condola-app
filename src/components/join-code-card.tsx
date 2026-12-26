@@ -5,7 +5,7 @@ import type { JoinEmailCopy } from "../i18n/lanes/join-email-code";
 import type { JoinAnswer, JoinError } from "../lib/join-code";
 
 /** PLT-81: the card for the code from the mail, for tenants, owners and staff. The page around it keeps what was typed. */
-export type JoinCodeLook = { title: string; Title: "h1" | "h2"; pri: string; txt: string; field: string; inp: string; error: string; note: string };
+export type JoinCodeLook = { title: string; Title: "h1" | "h2"; pri: string; txt: string; field: string; inp: string; error: string; note: string; actionsAfterSubmit?: boolean };
 
 /** Seconds left, counted from when the answer came. */
 export function useSecondsLeft(answer: JoinAnswer | null): number {
@@ -46,11 +46,12 @@ export function JoinCodeCard({ look, copy, answer, identity, code, onCode, passw
   error: string; limit: string; busy: boolean; working: string; focus: boolean;
   onResend: () => void; out: { label: string; onClick: () => void };
 }) {
-  const left = useSecondsLeft(answer), { Title } = look;
+  const left = useSecondsLeft(answer), { Title, actionsAfterSubmit } = look;
   const over = answer.state === "code_locked" || answer.state === "code_expired";
-  const resend = limit ? <p className={look.note} data-testid="join-code-limit">{limit}</p>
+  const resend = limit ? <p className={actionsAfterSubmit ? look.error : look.note} role={actionsAfterSubmit ? "alert" : undefined} data-testid="join-code-limit">{limit}</p>
     : left ? <p className={look.note} data-testid="join-code-wait">{copy.waiting.replace("{n}", String(left))}</p>
       : <button className={over ? look.pri : look.txt} type="button" disabled={busy} onClick={onResend} data-testid="join-code-resend">{over && busy ? working : copy.resend}</button>;
+  const exit = <button className={look.txt} type="button" onClick={out.onClick} data-testid="join-code-out">{out.label}</button>;
   return <>
     <Title className={look.title} data-testid="join-code-title">{copy.title}</Title>
     <p style={{ margin: 0 }}>{copy.sentTo}<b style={{ overflowWrap: "anywhere" }} data-testid="join-code-email">{answer.email}</b>{copy.sentFor}</p>
@@ -66,12 +67,15 @@ export function JoinCodeCard({ look, copy, answer, identity, code, onCode, passw
           value={code} onChange={(event) => onCode(event.target.value)} aria-invalid={answer.state === "code_wrong" || undefined} data-testid="join-code-input" />
       </label>
       {answer.state === "code_wrong" ? <p className={look.error} role="alert" data-testid="join-code-error">{copy.code_wrong}</p> : null}
-      <p className={look.note}>{copy.spam}</p>
-      {resend}
+      {!actionsAfterSubmit || answer.state !== "code_wrong" ? <p className={look.note}>{copy.spam}</p> : null}
+      {actionsAfterSubmit ? null : resend}
       {passwords}
       {error ? <p className={look.error} role="alert" data-testid="join-code-problem">{error}</p> : null}
       <button className={look.pri} type="submit" disabled={busy} aria-busy={busy || undefined} data-testid="join-code-submit">{busy ? working : copy.confirm}</button>
     </>}
-    <button className={look.txt} type="button" onClick={out.onClick} data-testid="join-code-out">{out.label}</button>
+    {actionsAfterSubmit ? <>
+      {!over && (limit || left) ? resend : null}
+      <div className="b4-row b4-gate-lks">{!over && !limit && !left ? resend : null}{exit}</div>
+    </> : exit}
   </>;
 }

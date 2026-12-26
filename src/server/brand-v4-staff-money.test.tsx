@@ -160,3 +160,17 @@ test("the switch: 4.0 needs brand_v4 and the panel's own switch, and reads what 
   assert.match(source, /const v4 = payConfirm && await pageBrandV4\(session\.orgId\);\n  const params = v4 \? moneyParamsV4\(given\) : given;/); assert.match(source, /const page = ops && v4\n    \? <StaffMoneyV4 /);
   assert.equal(source.match(/readMoneyPage\(session/g)?.length, 1);
 });
+
+test("the phone's row names a report's amount unless the amount beside it is the same", () => {
+  const part = bill("reported", "reported", { confirmedMinor: "500000", remainingMinor: "450000" });
+  const phone = (one: MoneyMonthBill, amountMinor: string) => row(page({ bills: bills([one]), reports: reports([report("r1", { amountMinor })]) }), "reported");
+  assert.match(phone(part, "450000"), /<b class="num">NT\$9,500<\/b>/); assert.match(phone(part, "450000"), /NT\$4,500・租客回報 12\/21/);
+  assert.match(phone(bill("reported"), "950000"), />租客回報 12\/21/); assert.doesNotMatch(phone(bill("reported"), "950000"), /NT\$9,500・/);
+});
+
+test("without the right to see reports nothing in the row says that one came in; bills one may not see don't hide a failed read", () => {
+  assert.match(row(page(), "reported"), /data-status="reported"/);
+  assert.doesNotMatch(row(page({ reports: { state: "forbidden" } }), "reported"), /data-status=/); assert.match(row(page({ reports: { state: "forbidden" } }), "paid"), /data-status="paid"/);
+  const html = page({ bills: { state: "forbidden" }, reports: { state: "unavailable" } });
+  assert.match(html, /money-bills-forbidden/); assert.match(html, /data-testid="money-reports-unavailable"/);
+});

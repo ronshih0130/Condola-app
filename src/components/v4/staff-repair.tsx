@@ -163,8 +163,8 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
       <dl className="b4-facts">{fact(ops.vendor, vendor ? job && !job.revoked && job.vendorHref ? <Link className="b4-lk" href={job.vendorHref} data-testid="vendor-page">{vendor}</Link> : vendor : visitNotice ? plt77.noVendor : "")}{fact(plt77.arrival, arrival)}
         {fact(copy.cost, job?.reported && job.reportedCost && !turn.ended ? money(job.reportedCost) : null, "vendor-reported")}
         {turn.ended && ticket.completed_on ? fact(t("i_repair_completed"), day(ticket.completed_on)) : null}
-        {/* The vendor reported after staff had booked: another amount than the booked one is still said. */}
-        {turn.ended && booked && job?.reported && job.reportedCost !== booked.cost ? fact(copy.cost, money(job.reportedCost!), "vendor-reported") : null}
+        {/* The vendor reported another amount than the one booked, or than staff closed the repair with: it is still said. */}
+        {turn.ended && job?.reported && job.reportedCost && job.reportedCost !== (booked ? booked.cost : ticket.final_cost) ? fact(copy.cost, money(job.reportedCost), "vendor-reported") : null}
         {turn.ended && !booked && relay?.state === "ready" && relay.view === "estimate" && ticket.final_cost ? <>{fact(t("i_repair_final"), money(ticket.final_cost))}{fact(t("i_repair_bearer"), t(COST_BEARER_KEY[ticket.cost_bearer as keyof typeof COST_BEARER_KEY]))}</> : null}
         {job && !job.revoked ? <>{fact(t("i_vendor_phone"), job.phone)}{fact(ops.window, job.window)}</> : null}</dl>
       {jobLine && running ? <p className="b4-m" data-testid="vendor-job-status">{jobLine}</p> : null}
@@ -183,9 +183,10 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
         {canPhone ? <PhoneAgreementDialog words={words} scope={{ type: "staff", ticketId: ticket.id, reopenId: visit.reopenId }} timezone={visit.timezone} slots={visit.currentSlots} nowIso={props.nowIso}
           subject={`${ticket.title}・${vendor}`} prefill={visitNotice ? null : visitSelection(visit.start ?? visit.priorStart, visit.timezone)} /> : null}
       </div> : null}
-      {job && !turn.ended && (linked || (job.linkOpen && writes)) ? <div className="b4-row b4-ways">
-        {linked && !turn.declined ? <Link className="b4-lk" href={open("link")} scroll={false}>{ops.shareLink}</Link> : null}
-        {writes && job.linkOpen && !job.unreachable && job.sharing?.approved && !turn.declined ? <Link className="b4-lk" href={open("sharing")} scroll={false}>{share.review}</Link> : null}
+      {/* A closed repair's link can still be open: then it can be withdrawn, and nothing else. */}
+      {job && (!turn.ended && linked || job.linkOpen && writes) ? <div className="b4-row b4-ways">
+        {linked && !turn.ended && !turn.declined ? <Link className="b4-lk" href={open("link")} scroll={false}>{ops.shareLink}</Link> : null}
+        {writes && !turn.ended && job.linkOpen && !job.unreachable && job.sharing?.approved && !turn.declined ? <Link className="b4-lk" href={open("sharing")} scroll={false}>{share.review}</Link> : null}
         {writes && job.linkOpen && !job.confirmed ? <form action={actionRevokeVendor}><Hidden ticket={ticket.id} job={job.jobId} /><button className="b4-lk" type="submit" data-testid="vendor-revoke">{t("i_vendor_revoke")}</button></form> : null}
       </div> : null}
     </section> : null}
