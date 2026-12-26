@@ -88,7 +88,7 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
   const hidden = !!job && !job.revoked && !!job.sharing && !job.sharing.approved && !job.reported, unshared = hidden && stage !== "done" && can.write && job.linkOpen && !job.unreachable;
   // Finished without the vendor: the cost is booked (not only a draft), the link was never sent, or nobody has the job any more. The turn still names
   // somebody, but nobody is waited for; the gateway lets no one act on it (can_act of R6 and R8-blocked). An owner who still has to approve is
-  // waited for, and so is an estimate that staff can still send again (R5).
+  // waited for, and so is an estimate that staff can still send again (R5), until the cost is booked.
   const booked = !!detail.ticket.expense_id && ["approved", "posted"].includes(detail.ticket.expense_status ?? "");
   const alone = stage === "done" && !awaiting && now?.party !== "o" && (booked || !now?.you && (hidden || now?.party === "m" && now.step === "dispatch"));
   const ended = stage === "cancelled" || (stage === "done" && (!now || alone) && !checks);
