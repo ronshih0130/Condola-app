@@ -35,7 +35,7 @@ test.beforeAll(async () => {
     define: { "process.env.NODE_ENV": '"production"' },
     plugins: [{ name: "next-link", setup(b) {
       b.onResolve({ filter: /^next\/link$/ }, () => ({ path: "next-link", namespace: "stub" }));
-      b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ loader: "tsx", resolveDir: root, contents: `import React from "react"; export default function Link({ href, children, ...rest }) { return React.createElement("a", { href, ...rest }, children); }` }));
+      b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ loader: "tsx", resolveDir: root, contents: `import React from "react"; export const useLinkStatus = () => ({ pending: false }); export default function Link({ href, children, ...rest }) { return React.createElement("a", { href, ...rest }, children); }` }));
     } }],
   });
   bundle = out.outputFiles[0].text;
