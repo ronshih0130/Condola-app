@@ -1,7 +1,7 @@
 import type { Client } from "pg";
 import { one } from "./db";
 import { FlowError } from "./errors";
-import { paymentMonthDaySql, paymentTurnDaySql } from "./payment-report-month";
+import { paymentMonthDaySql } from "./payment-report-month";
 import type { SettledFacts } from "./statement-settled";
 
 /** MGT-198-AC8: what the expense should have been, for a report that was not issued before the correction. */
@@ -120,7 +120,7 @@ const BILL_RECEIPTS = `
     SELECT jsonb_object_agg(b.invoice_id, b.history) AS bills FROM (
       SELECT i.id AS invoice_id, jsonb_agg(jsonb_build_object(
         'id', a.id, 'amount', a.amount_minor::text, 'share', coalesce(app.b011_bill_share(x), '[]'::jsonb)
-      ) ORDER BY ${paymentTurnDaySql("p")}, p.paid_on, p.confirmed_at ASC NULLS LAST, p.id, a.id) AS history
+      ) ORDER BY p.confirmed_at ASC NULLS LAST, p.id, a.id) AS history
       FROM public.invoices i
       JOIN app.deposit_settlement_records h ON h.org_id=i.org_id AND h.lease_id=i.lease_id AND h.sent_version>0
       JOIN public.payment_allocations a ON a.org_id=i.org_id AND a.invoice_id=i.id
@@ -132,7 +132,7 @@ const BILL_RECEIPTS = `
           WHERE v.org_id=i.org_id AND v.settlement_id=h.id AND v.sent_at<p.confirmed_at ORDER BY v.version_no DESC LIMIT 1)
       WHERE guard.admitted AND guard.bypass AND i.org_id=$1 AND i.currency=$3 AND i.id IN (
         SELECT s.invoice_id FROM public.payment_allocations s WHERE s.org_id=$1 AND s.payment_id=ANY($6::uuid[]))
-      GROUP BY i.id HAVING bool_or(x.id IS NOT NULL)
+      GROUP BY i.id HAVING bool_or(x.id IS NOT NULL) OR app.deposit_settled_before($1::uuid,i.id,NULL)>0
     ) b
   ) placed ON true`;
 

@@ -78,30 +78,49 @@ export const INCOME_REPORT_UNALLOCATED_SQL = `unallocated_payments AS (
 
 /** Both ranges use integer minor units (PostgreSQL sum(bigint) is exact numeric).
  * MGT-200: a late payment is placed in the month it counts in (date), and keeps its real date (paid_on).
- * Order allocations by turn (the same as in the owner reports), paid_on, confirmed_at ASC NULLS LAST, payment id, allocation id:
- * cash chronology first, confirmation order for same-day receipts, stable unique ties last.
- * Compute over ALL confirmed allocations before filtering dates; joining invoice lines
- * first would multiply each allocation in the running sum. Line order is unchanged.
- * Inputs are org/lease/currency scoped below; each invoice's lines appear only once. */
-function waterfallSql(settled: string) {
+ * A bill with a sent deduction uses confirmation order, as in b011_bill_cash
+ * and statement-opening. A backdated payment cannot precede the correction that freed its rent.
+ * Otherwise keep the ordinary report turn. Allocate before filtering report dates. */
+function waterfallSql(settled: string, lastInclusion: string) {
   return `allocation_ranges AS (
-  SELECT a.*, ${settled} AS settled, coalesce(sum(allocated_amount) OVER (
-    PARTITION BY invoice_id, currency ORDER BY turn, paid_on, confirmed_at ASC NULLS LAST, source_id, allocation_id
-    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS cash_start
-  FROM allocation_inputs a
-), payments_in_order AS (
-  SELECT a.*, cash_start + settled AS allocation_start,
+  SELECT a.*, ${settled} AS settled FROM allocation_inputs a
+), settlement_bills AS (
+  -- A removed deduction still decides the order, even if no payment saw it.
+  SELECT b.invoice_id FROM (SELECT DISTINCT invoice_id FROM allocation_ranges) b WHERE ${lastInclusion} > 0
+), settlement_history AS (
+  SELECT a.*, invoice_id IN (SELECT invoice_id FROM settlement_bills) OR max(settled) OVER w > 0 AS has_share,
     min(settled) OVER w <> max(settled) OVER w AS changed
   FROM allocation_ranges a WINDOW w AS (PARTITION BY invoice_id, currency)
-), line_ranges AS (
-  SELECT il.*, coalesce(sum(greatest(line_amount, 0)) OVER (
-    PARTITION BY invoice_id ORDER BY CASE charge_type
-      WHEN 'rent' THEN 1 WHEN 'add_on' THEN 2 WHEN 'late_fee' THEN 3 WHEN 'one_off' THEN 4
-      WHEN 'maintenance' THEN 5 WHEN 'utility' THEN 6 WHEN 'deposit' THEN 7
-      WHEN 'adjustment' THEN 8 WHEN 'credit' THEN 9 ELSE 0 END, line_no
-    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS line_start
+), cash_ranges AS (
+  SELECT a.*, coalesce(sum(allocated_amount) OVER (
+    PARTITION BY invoice_id, currency ORDER BY CASE WHEN NOT has_share THEN turn END,
+      CASE WHEN NOT has_share THEN paid_on END, confirmed_at ASC NULLS LAST, source_id, allocation_id
+    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS cash_start
+  FROM settlement_history a
+), payments_in_order AS (
+  SELECT a.*, cash_start + settled AS allocation_start FROM cash_ranges a
+), credits AS (
+  SELECT il.*, invoice_id IN (SELECT invoice_id FROM settlement_history WHERE has_share) AS has_share,
+    sum(CASE WHEN charge_type = 'credit' AND item LIKE '沖銷電費%' THEN -line_amount ELSE 0 END)
+      OVER (PARTITION BY invoice_id) AS power_credit,
+    coalesce(sum(greatest(line_amount, 0)) OVER (PARTITION BY invoice_id, charge_type
+      ORDER BY line_no, line_id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS earlier
   FROM line_inputs il
   WHERE il.charge_type <> 'deposit_refund'
+), netted AS (
+  SELECT invoice_id, line_id, charge_type, line_no, item, has_share,
+    CASE WHEN has_share AND charge_type = 'utility' THEN greatest(0, line_amount - greatest(0, power_credit - earlier))
+      ELSE greatest(line_amount, 0) END AS line_amount
+  FROM credits
+  WHERE NOT (has_share AND charge_type = 'credit' AND coalesce(item, '') LIKE '沖銷電費%')
+), line_ranges AS (
+  SELECT il.*, coalesce(sum(line_amount) OVER (
+    PARTITION BY invoice_id ORDER BY CASE charge_type
+      WHEN 'rent' THEN 1 WHEN 'utility' THEN CASE WHEN has_share THEN 2 ELSE 7 END
+      WHEN 'add_on' THEN 3 WHEN 'late_fee' THEN 4 WHEN 'one_off' THEN 5
+      WHEN 'maintenance' THEN 6 WHEN 'deposit' THEN 8 WHEN 'adjustment' THEN 9 WHEN 'credit' THEN 10 ELSE 11 END,
+      line_no, line_id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS line_start
+  FROM netted il
 ), portions AS (
   -- MGT-236-AC6. A correction can reopen rent behind a payment already
   -- on electricity. For those bills only, track cash through each line end.
@@ -131,7 +150,7 @@ function waterfallSql(settled: string) {
   LEFT JOIN split p ON p.allocation_id = a.allocation_id AND p.line_id = il.line_id
 )`;
 }
-export const INCOME_REPORT_WATERFALL_SQL = waterfallSql("0");
+export const INCOME_REPORT_WATERFALL_SQL = waterfallSql("0", "0");
 
 /** Existing report property/owner overlap with a cumulative invoice waterfall. One income
  * row is one allocation x invoice-line portion; expenses are one row each. No repair-state filter.
@@ -171,7 +190,7 @@ export const INCOME_REPORT_POPULATION_SQL = `WITH props AS MATERIALIZED (
   SELECT il.invoice_id, il.id AS line_id, il.charge_type, il.line_no, il.description AS item, il.amount_minor AS line_amount
   FROM invoice_lines il JOIN (SELECT DISTINCT invoice_id FROM allocation_inputs) i ON i.invoice_id = il.invoice_id
   WHERE il.org_id = $1
-), ${waterfallSql("app.deposit_settled_before($1::uuid, a.invoice_id, a.confirmed_at)")}, ${INCOME_REPORT_RECOGNITION_SQL}, ${INCOME_REPORT_UNALLOCATED_SQL}, corrections AS MATERIALIZED (
+), ${waterfallSql("app.deposit_settled_before($1::uuid, a.invoice_id, a.confirmed_at)", "app.deposit_settled_before($1::uuid, b.invoice_id, NULL)")}, ${INCOME_REPORT_RECOGNITION_SQL}, ${INCOME_REPORT_UNALLOCATED_SQL}, corrections AS MATERIALIZED (
   SELECT * FROM app.expense_corrections_booked($1, $2::date, $3::date)
 ), report_lines AS (
   SELECT allocation_id::text || ':' || line_id::text AS key,

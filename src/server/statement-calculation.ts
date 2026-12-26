@@ -116,17 +116,23 @@ function placeBillCash(charges: Charge[], history: BillReceipt[]) {
   const remaining = paidPerLineBig(lines, zero).map(l => l.asked);
   const byAllocation = new Map<string, bigint[]>();
   for (const receipt of history) {
-    const open = lines.map((l, i) => ({ ...l, amount_minor: remaining[i] }));
+    const open = lines.map((l, i) => ({ ...l, at: i, amount_minor: remaining[i] }));
+    const paid = lines.map(() => zero);
+    let cash = BigInt(receipt.amount);
     const amounts = { rent: zero, utility: zero, other: zero };
     for (const part of receipt.share) amounts[part.kind] += BigInt(part.amount);
     for (const kind of ["rent", "utility", "other"] as const) {
-      if (!amounts[kind]) continue;
+      // Same order as b011_bill_cash, including when cash preceded the first deduction.
       const matching = open.filter(l => (l.charge_type === "rent" || l.charge_type === "utility" ? l.charge_type : "other") === kind);
       const reserved = paidPerLineBig(matching, amounts[kind]);
       matching.forEach((l, i) => { l.amount_minor -= reserved[i].paid; });
+      const placed = paidPerLineBig(matching, cash);
+      matching.forEach((l, i) => {
+        paid[l.at] = placed[i].paid;
+        remaining[l.at] -= placed[i].paid;
+        cash -= placed[i].paid;
+      });
     }
-    const paid = paidPerLineBig(open, BigInt(receipt.amount)).map(l => l.paid);
-    paid.forEach((amount, i) => { remaining[i] -= amount; });
     byAllocation.set(receipt.id, paid);
   }
   return byAllocation;

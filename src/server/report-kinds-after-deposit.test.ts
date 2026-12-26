@@ -49,7 +49,7 @@ db = sqlite3.connect(':memory:')
 db.create_function('greatest', -1, max)
 db.create_function('least', -1, min)
 settled = {'down': [2000000, 1900000], 'up': [1800000, 1950000], 'steady': [2000000], 'none': [0]}
-db.create_function('deposit_settled_before', 3, lambda org, bill, at: settled[bill][at-1])
+db.create_function('deposit_settled_before', 3, lambda org, bill, at: settled[bill][at-1] if at else max(settled[bill]))
 db.executescript("""
 CREATE TABLE allocation_inputs AS
  SELECT 'down' invoice_id, 'TWD' currency, 1 turn, 1 paid_on, 1 confirmed_at, 'z' source_id, 'z' allocation_id, 120000 allocated_amount
@@ -69,5 +69,40 @@ for row in db.execute('WITH ' + sys.stdin.read() +
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(run.stdout.trim().split("\n"), [
     "a rent 100000", "b utility 120000", "c rent 120000", "d rent 100000", "e utility 70000", "z utility 120000",
+  ]);
+});
+
+test("MGT-236-AC6: a backdated receipt follows the correction and electricity precedes an add-on", () => {
+  const sql = INCOME_REPORT_POPULATION_SQL;
+  const ranges = sql.slice(sql.indexOf("allocation_ranges AS ("), sql.indexOf(", classified_portions AS ("))
+    .replaceAll("app.deposit_settled_before", "deposit_settled_before").replaceAll("::uuid", "");
+  const run = spawnSync("python3", ["-c", `
+import sqlite3, sys
+db = sqlite3.connect(':memory:')
+db.create_function('greatest', -1, max)
+db.create_function('least', -1, min)
+db.create_function('deposit_settled_before', 3, lambda org, bill, at: 20000 if at is None else 0 if bill == 'removed' else [20000,19000,19200][at-1])
+db.executescript("""
+CREATE TABLE allocation_inputs AS
+ SELECT 'bill' invoice_id, 'TWD' currency, 3 turn, 3 paid_on, 1 confirmed_at, 'z' source_id, 'z' allocation_id, 800 allocated_amount
+ UNION ALL SELECT 'bill','TWD',2,2,2,'a','a',1400
+ UNION ALL SELECT 'bill','TWD',1,1,3,'b','b',300
+ UNION ALL SELECT 'removed','TWD',2,2,1,'x','x',1000
+ UNION ALL SELECT 'removed','TWD',1,1,2,'y','y',500;
+CREATE TABLE line_inputs AS
+ SELECT 'bill' invoice_id, 'rent' line_id, 'rent' charge_type, 1 line_no, 'rent' item, 20000 line_amount
+ UNION ALL SELECT 'bill','addon','add_on',2,'parking',500
+ UNION ALL SELECT 'bill','utility','utility',3,'power',1400
+ UNION ALL SELECT 'bill','credit','credit',4,'沖銷電費',-200
+ UNION ALL SELECT 'removed','extra','add_on',1,'parking',500
+ UNION ALL SELECT 'removed','power','utility',2,'power',1000;
+""")
+for row in db.execute('WITH ' + sys.stdin.read() +
+    ' SELECT source_id, charge_type, amount FROM portions WHERE amount > 0 ORDER BY source_id, charge_type', {'1':'org'}):
+    print(*row)
+`], { input: ranges, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(run.stdout.trim().split("\n"), [
+    "a rent 1000", "a utility 400", "b add_on 300", "x utility 1000", "y add_on 500", "z utility 800",
   ]);
 });

@@ -70,7 +70,13 @@ export async function previewLeft(client: Client, calc: StatementCalculation): P
       date: expense.incurred_on, bill: place.bill, utility: expense.category === "utility", total: String(expense.assessed), deducted: String(expense.applied), left: String(expense.open) });
   }
   const held = calc.properties.filter(property => !property.effective_to || property.effective_to > calc.start).map(property => property.property_id);
-  const bills = await many<{ lines: Array<{ charge_type: string; amount_minor: string; description: string | null }>; paid: string }>(client,
+  const bills = await many<{ lines: Array<{ open_rent_minor?: string; charge_type: string; amount_minor: string; description: string | null }>; paid: string }>(client,
     "SELECT lines, paid FROM app.owner_report_unpaid_bills($1,$2::uuid[],$3,$4::date)", [calc.orgId, held, calc.currency, calc.end]);
-  return { lines, rent: bills.reduce((sum, bill) => sum + unpaidRent(bill.lines.map(line => ({ ...line, amount_minor: BigInt(line.amount_minor) })), BigInt(bill.paid)), zero) };
+  return { lines, rent: bills.reduce((sum, bill) => {
+    // MGT-236: cash on electricity can leave a hole in rent. The reader
+    // supplies the bill's open rent when it has a settlement history.
+    const openRent = bill.lines[0]?.open_rent_minor;
+    if (openRent !== undefined) return sum + BigInt(openRent);
+    return sum + unpaidRent(bill.lines.map(line => ({ ...line, amount_minor: BigInt(line.amount_minor) })), BigInt(bill.paid));
+  }, zero) };
 }
