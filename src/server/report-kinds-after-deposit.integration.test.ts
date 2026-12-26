@@ -4,13 +4,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { incomeExpenseExportData, incomeExpenseLines } from "./b3-income-report";
+import { incomeExpenseExportData, incomeExpenseLines, incomeReportPeriod } from "./b3-income-report";
 import { incomeReportCsv } from "./b3-income-report-csv";
-import { tx, withClient } from "./db";
-import { reversePayment } from "./domain";
+import { query, tx, withClient } from "./db";
+import { confirmPayment, generateStatement, reversePayment } from "./domain";
 import { bill, counted, type Home, issue, leave, type Months, one, pays, raw, report, saved, settledHome, settlement, staff, startSettledOwner } from "./fixtures/settled-owner";
+import { confirmPlanOn } from "./mgt195-confirm-plan";
 import { reportChargeRows } from "./report-charge-rows";
 import { previewLeft } from "./report-left-over";
+import type { buildStatementDetail } from "./statement-version-detail";
 import { cloneTestDatabase } from "./test-database-clone";
 
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined, m: Months;
@@ -305,4 +307,287 @@ test("MGT-236: removal before the first payment still leaves electricity ahead o
   assert.deepEqual(await counted(x), { other: 500 });
   await balance(invoice, 0);
   await cash(x, [[first.paymentId, "utility", 1000]]);
+});
+
+// MGT-236-AC4/AC5/AC6/AC12. Whole NT$, company-held deposit, 10% of rent.
+type Pair = [rent: number, electricity: number];
+type BillState = [deduction: Pair, paid: Pair, open: Pair];
+type OwnerAmounts = [rent: number, electricity: number, fee: number, net: number];
+type Recovery = [rentCounted: number, takenBack: number, stillDue: number, feeReturned: number];
+type Step =
+  | [action: "deduct" | "receive" | "lower to" | "raise to" | "other tenant pays" | "void" | "deduct again", amount: number, ...BillState]
+  | ["issue", owner: OwnerAmounts, income: Pair, recovery?: Recovery];
+
+// Read the sent pieces and the database's placement of cash independently.
+// The invoice stores only totals, so also reconcile each pair to its column.
+async function checkBill(invoice: string, expected: BillState, where: string) {
+  const { rows } = await query<{ kind: string; capacity: string; paid: string; deducted: string;
+    deposit_settled_minor: string; paid_minor: string; balance_minor: string }>(`
+    SELECT b.kind, b.capacity, b.paid, i.deposit_settled_minor, i.paid_minor, i.balance_minor,
+      coalesce((SELECT sum((part->>'amount')::bigint) FROM jsonb_array_elements(x.owner_share) part
+                WHERE part->>'kind'=b.kind), 0) AS deducted
+    FROM invoices i CROSS JOIN LATERAL app.b011_bill_cash(i.org_id,i.id,'infinity') b
+    LEFT JOIN app.deposit_settlement_records h ON h.org_id=i.org_id AND h.lease_id=i.lease_id AND h.sent_version>0
+    LEFT JOIN app.deposit_settlement_lines x ON x.org_id=i.org_id AND x.settlement_id=h.id
+      AND x.version_no=h.sent_version AND x.source_invoice_id=i.id AND x.removed_at IS NULL
+    WHERE i.org_id=$1 AND i.id=$2 AND b.kind IN ('rent','utility') ORDER BY b.kind`, [staff.orgId, invoice]);
+  assert.deepEqual(rows.map(r => r.kind), ["rent", "utility"], where);
+  const deducted = rows.map(r => Number(r.deducted) / 100), paid = rows.map(r => Number(r.paid) / 100);
+  const open = rows.map((r, i) => Number(r.capacity) / 100 - deducted[i] - paid[i]);
+  assert.deepEqual([deducted, paid, open], expected, where);
+  const { deposit_settled_minor, paid_minor, balance_minor } = rows[0];
+  assert.deepEqual([deposit_settled_minor, paid_minor, balance_minor].map(n => Number(n) / 100),
+    expected.map(([rent, electricity]) => rent + electricity), where);
+  // MGT-195-AC1: the confirmation panel lists everything the bill still asks for.
+  // Preview a payment of the balance without actually recording a receipt.
+  if (Number(balance_minor) > 0) {
+    const plan = await tx(staff.userId, client => confirmPlanOn(client, staff.orgId,
+      { id: invoice, amount_minor: balance_minor }, [{ id: invoice, balance_minor }]),
+      { orgId: staff.orgId, environment: staff.environment });
+    assert.ok(plan, where);
+    assert.deepEqual(["rent", "utility"].map(kind => plan.bills[0].items.reduce((sum, item) =>
+      sum + (item.chargeType === kind ? item.amountMinor / 100 : 0), 0)), expected[2], `${where} confirmation preview`);
+  }
+}
+
+async function checkIncome(x: Home, first: string, last: string, expected: Pair) {
+  const data = await incomeExpenseLines(staff, { mode: "range", property: x.property,
+    from: `${first}-01`, to: incomeReportPeriod({ month: last }, m.today).end });
+  assert.ok(data.state === "ready");
+  assert.equal(data.nextCursor, null);
+  assert.ok(data.rows.every(r => r.kind === "income" && (r.itemType === "rent" || r.itemType === "utility")));
+  assert.equal(Number(data.totals[0]?.incomeMinor ?? 0) / 100, expected[0] + expected[1]);
+  assert.deepEqual(["rent", "utility"].map(kind => data.rows.reduce((sum, r) =>
+    sum + (r.itemType === kind ? Number(r.amountMinor) / 100 : 0), 0)), expected, `income ${first} to ${last}`);
+}
+
+// Read the actual period net (the change in the owner's balance) and the
+// immutable detail, which distinguishes electricity from other income.
+type IssuedReport = { id: string; month: string; rent: string; other: string; fee: string; net: string;
+  detail: ReturnType<typeof buildStatementDetail> };
+async function issuedReports(x: Home) {
+  return (await query<IssuedReport>(`
+    SELECT s.id, to_char(s.period_start,'YYYY-MM') AS month, s.rent_received_minor AS rent,
+      s.other_income_minor AS other, s.management_fee_minor AS fee,
+      s.closing_balance_minor - s.opening_balance_minor AS net, d.detail
+    FROM owner_statements s JOIN app.owner_statement_details d
+      ON d.org_id=s.org_id AND d.statement_id=s.id AND d.version_id IS NULL
+    WHERE s.org_id=$1 AND s.owner_contact_id=$2 AND s.status='issued' ORDER BY s.period_start`,
+  [staff.orgId, x.owner])).rows;
+}
+
+function ownerAmounts(row: IssuedReport): OwnerAmounts {
+  const { rent, other, fee, net, detail } = row;
+  const electricity = detail.receipts.reduce((sum, r) => sum + Number(r.utility), 0)
+    + (detail.settled ?? []).reduce((sum, r) => sum + (r.kind === "utility" ? Number(r.amount_minor) : 0), 0);
+  assert.equal(Number(other), electricity, row.month);
+  return [Number(rent) / 100, electricity / 100, Number(fee) / 100, Number(net) / 100];
+}
+
+function recoveryAmounts({ detail }: IssuedReport): Recovery {
+  const back = (detail.settled ?? []).filter(r => r.from_earlier);
+  const gross = detail.lines.reduce((sum, line) => sum + (line.line_type === "rent" ? Math.max(0, Number(line.amount)) : 0), 0);
+  const taken = back.reduce((sum, r) => sum - Number(r.amount_minor), 0);
+  const fee = back.reduce((sum, r) => sum + Number(r.fee_back_minor), 0);
+  const due = (detail.settledOpen ?? []).reduce((sum, r) => sum + Number(r.rent), 0);
+  return [gross / 100, taken / 100, due / 100, fee / 100];
+}
+
+function handCase(name: string, steps: Step[], total?: [OwnerAmounts, Pair]) {
+  test(`MGT-236-AC4/AC5/AC6/AC12 by hand ${name}`, async () => {
+    const x = await settledHome({ deposit: 22000 }), invoice = await bill(x, m.last, ["rent", 20000], ["utility", 1200]);
+    await leave(x, m.today);
+    const s = await settlement(x);
+    let state: BillState = [[0, 0], [0, 0], [20000, 1200]];
+    let issued: IssuedReport[] = [];
+    await checkBill(invoice, state, "initial bill");
+    for (const [i, step] of steps.entries()) {
+      const where = `case ${name}, step ${i + 1} (${step[0]})`;
+      if (step[0] === "issue") {
+        const [, owner, income, recovery] = step, month = [m.now, m.next, m.third][issued.length];
+        const { statementId } = await generateStatement(staff, { ownerContactId: x.owner, month });
+        const reports = await issuedReports(x), row = reports.at(-1)!;
+        assert.deepEqual(reports.slice(0, -1), issued, where);
+        assert.deepEqual([row.id, row.month], [statementId, month], where);
+        assert.deepEqual(ownerAmounts(row), owner, where);
+        if (recovery) assert.deepEqual(recoveryAmounts(row), recovery, where);
+        await checkIncome(x, month, month, income);
+        issued = reports;
+      } else {
+        const [action, amount, deduction, paid, open] = step;
+        state = [deduction, paid, open];
+        if (action === "receive") {
+          // An already issued month stays closed even when the receipt is dated its first day.
+          const payment = await pays(x, amount, issued.length ? `${m.now}-01` : m.today);
+          if (issued.length) {
+            assert.ok("reportMonth" in payment, where);
+            assert.equal(payment.reportMonth, [m.next, m.third][issued.length - 1], where);
+          }
+        } else if (action === "other tenant pays") {
+          const other = await settledHome({ owner: x.owner, property: x.property, deposit: 0 });
+          await bill(other, m.now, ["rent", amount]);
+          await pays(other, amount, m.today);
+        } else if (action === "deduct" || action === "deduct again") {
+          const add = async () => { await s.take(invoice); await s.change(invoice, amount); };
+          if (action === "deduct again") await s.correct(add);
+          else { await add(); saved(await s.send()); }
+        } else {
+          // A void sends a version without the bill. Re-adding it creates a fresh line.
+          await s.correct(() => s.change(invoice, action === "void" ? null : amount));
+        }
+        if (issued.length) assert.deepEqual(await issuedReports(x), issued, where);
+      }
+      await checkBill(invoice, state, where);
+    }
+    if (total) {
+      const amounts = issued.map(ownerAmounts);
+      assert.deepEqual(total[0].map((_, i) => amounts.reduce((sum, row) => sum + row[i], 0)), total[0]);
+      await checkIncome(x, m.now, issued.at(-1)!.month, total[1]);
+    }
+  });
+}
+
+// Movement rows give the action, amount, deduction, cash and open balance.
+// Issue rows give [rent, electricity, fee, net], income and, for AC12,
+// [rent before recovery, rent taken back, rent still due, fee returned].
+handCase("1", [
+  ["deduct", 20000, [20000, 0], [0, 0], [0, 1200]],
+  ["receive", 1200, [20000, 0], [0, 1200], [0, 0]],
+  ["issue", [20000, 1200, 2000, 19200], [0, 1200]],
+]);
+
+handCase("2", [
+  ["deduct", 20000, [20000, 0], [0, 0], [0, 1200]],
+  ["receive", 1200, [20000, 0], [0, 1200], [0, 0]],
+  ["lower to", 19000, [19000, 0], [0, 1200], [1000, 0]],
+  ["receive", 1000, [19000, 0], [1000, 1200], [0, 0]],
+  ["issue", [20000, 1200, 2000, 19200], [1000, 1200]],
+]);
+
+handCase("3", [
+  ["deduct", 10000, [10000, 0], [0, 0], [10000, 1200]],
+  ["receive", 5000, [10000, 0], [5000, 0], [5000, 1200]],
+  ["raise to", 16200, [15000, 1200], [5000, 0], [0, 0]],
+  ["issue", [20000, 1200, 2000, 19200], [5000, 0]],
+]);
+
+handCase("4", [
+  ["deduct", 20000, [20000, 0], [0, 0], [0, 1200]],
+  ["receive", 1200, [20000, 0], [0, 1200], [0, 0]],
+  ["lower to", 19000, [19000, 0], [0, 1200], [1000, 0]],
+  ["raise to", 20000, [20000, 0], [0, 1200], [0, 0]],
+  ["issue", [20000, 1200, 2000, 19200], [0, 1200]],
+]);
+
+handCase("5", [
+  ["deduct", 20000, [20000, 0], [0, 0], [0, 1200]],
+  ["receive", 700, [20000, 0], [0, 700], [0, 500]],
+  ["lower to", 15000, [15000, 0], [0, 700], [5000, 500]],
+  ["receive", 2000, [15000, 0], [2000, 700], [3000, 500]],
+  ["raise to", 18500, [18000, 500], [2000, 700], [0, 0]],
+  ["issue", [20000, 1200, 2000, 19200], [2000, 700]],
+]);
+
+handCase("6", [
+  ["receive", 6000, [0, 0], [6000, 0], [14000, 1200]],
+  ["deduct", 15200, [14000, 1200], [6000, 0], [0, 0]],
+  ["issue", [20000, 1200, 2000, 19200], [6000, 0]],
+]);
+
+handCase("7", [
+  ["deduct", 20000, [20000, 0], [0, 0], [0, 1200]],
+  ["receive", 1200, [20000, 0], [0, 1200], [0, 0]],
+  ["void", 0, [0, 0], [0, 1200], [20000, 0]],
+  ["receive", 5000, [0, 0], [5000, 1200], [15000, 0]],
+  ["deduct again", 15000, [15000, 0], [5000, 1200], [0, 0]],
+  ["issue", [20000, 1200, 2000, 19200], [5000, 1200]],
+]);
+
+handCase("8", [
+  ["deduct", 20000, [20000, 0], [0, 0], [0, 1200]],
+  ["receive", 1200, [20000, 0], [0, 1200], [0, 0]],
+  ["issue", [20000, 1200, 2000, 19200], [0, 1200]],
+  ["lower to", 19000, [19000, 0], [0, 1200], [1000, 0]],
+  ["receive", 1000, [19000, 0], [1000, 1200], [0, 0]],
+  ["issue", [0, 0, 0, 0], [1000, 0], [1000, 1000, 0, 100]],
+], [[20000, 1200, 2000, 19200], [1000, 1200]]);
+
+handCase("9a", [
+  ["deduct", 20000, [20000, 0], [0, 0], [0, 1200]],
+  ["receive", 1200, [20000, 0], [0, 1200], [0, 0]],
+  ["issue", [20000, 1200, 2000, 19200], [0, 1200], [20000, 0, 0, 0]],
+  ["lower to", 19000, [19000, 0], [0, 1200], [1000, 0]],
+  ["issue", [0, 0, 0, 0], [0, 0], [0, 0, 1000, 0]],
+  ["receive", 1000, [19000, 0], [1000, 1200], [0, 0]],
+  ["issue", [0, 0, 0, 0], [1000, 0], [1000, 1000, 0, 100]],
+], [[20000, 1200, 2000, 19200], [1000, 1200]]);
+
+handCase("9b", [
+  ["deduct", 20000, [20000, 0], [0, 0], [0, 1200]],
+  ["receive", 1200, [20000, 0], [0, 1200], [0, 0]],
+  ["issue", [20000, 1200, 2000, 19200], [0, 1200], [20000, 0, 0, 0]],
+  ["lower to", 19000, [19000, 0], [0, 1200], [1000, 0]],
+  ["other tenant pays", 5000, [19000, 0], [0, 1200], [1000, 0]],
+  ["issue", [4000, 0, 400, 3600], [5000, 0], [5000, 1000, 0, 100]],
+  ["receive", 1000, [19000, 0], [1000, 1200], [0, 0]],
+  ["issue", [1000, 0, 100, 900], [1000, 0], [1000, 0, 0, 0]],
+], [[25000, 1200, 2500, 23700], [6000, 1200]]);
+
+handCase("10", [
+  ["deduct", 21200, [20000, 1200], [0, 0], [0, 0]],
+  ["lower to", 19500, [19500, 0], [0, 0], [500, 1200]],
+  ["receive", 1000, [19500, 0], [500, 500], [0, 700]],
+  ["raise to", 20200, [19500, 700], [500, 500], [0, 0]],
+  ["issue", [20000, 1200, 2000, 19200], [500, 500]],
+]);
+
+handCase("11", [
+  ["deduct", 8000, [8000, 0], [0, 0], [12000, 1200]],
+  ["receive", 6000, [8000, 0], [6000, 0], [6000, 1200]],
+  ["raise to", 14500, [14000, 500], [6000, 0], [0, 700]],
+  ["raise to", 15200, [14000, 1200], [6000, 0], [0, 0]],
+  ["lower to", 13000, [13000, 0], [6000, 0], [1000, 1200]],
+  ["receive", 2200, [13000, 0], [7000, 1200], [0, 0]],
+  ["issue", [20000, 1200, 2000, 19200], [7000, 1200]],
+]);
+
+// MGT-236-AC5/AC6 (CoS 2026-12-25): the moment a payment is confirmed decides what it fills, not the date on the receipt.
+// The tenant's receipt is dated and reported before the settlement is sent, and staff confirm it afterwards.
+async function reportedBefore(amount: number) {
+  const x = await settledHome({ deposit: 22000 }), invoice = await bill(x, m.last, ["rent", 20000], ["utility", 1200]);
+  const reported = (await query<{ id: string }>(`
+    INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source,submitted_by)
+    VALUES($1,$2,$3,'TWD',$4,$5::date-2,'bank_transfer','submitted','tenant_portal',$6) RETURNING id::text`,
+  [staff.orgId, x.property, x.lease, amount * 100, m.today, staff.userId])).rows[0].id;
+  await leave(x, m.today);
+  const s = await settlement(x);
+  await s.take(invoice); await s.change(invoice, 20000); saved(await s.send());
+  await checkBill(invoice, [[20000, 0], [0, 0], [0, 1200]], "sent, the receipt isn't confirmed yet");
+  return { x, invoice, reported };
+}
+const received = async (x: Home, expected: [string, string, number][]) => {
+  const data = await incomeExpenseLines(staff, { mode: "range", from: `${m.last}-01`, to: `${m.next}-28`, property: x.property });
+  assert.ok(data.state === "ready");
+  assert.deepEqual(data.rows.map(r => [r.sourceId, r.itemType, Number(r.amountMinor) / 100]), expected);
+};
+
+test("MGT-236-AC6: a receipt dated before the settlement and confirmed after it fills what the deduction left open", async () => {
+  const { x, invoice, reported } = await reportedBefore(700);
+  await confirmPayment(staff, reported);
+  await checkBill(invoice, [[20000, 0], [0, 700], [0, 500]], "confirmed");
+  assert.deepEqual(await counted(x), { rent: 20000 });
+  await received(x, [[reported, "utility", 700]]);
+});
+
+test("MGT-236-AC6: such a receipt above what is open is refused like any other payment that is too high, and changes nothing", async () => {
+  const { x, invoice, reported } = await reportedBefore(2000);
+  await assert.rejects(confirmPayment(staff, reported), { message: "errors.amountTooHigh" });
+  await checkBill(invoice, [[20000, 0], [0, 0], [0, 1200]], "refused");
+  assert.equal((await query<{ status: string }>("SELECT status::text FROM payments WHERE id=$1", [reported])).rows[0].status, "submitted");
+  assert.deepEqual(await counted(x), { rent: 20000 });
+  await received(x, []);
+  // The same answer without any settlement: a bill of 1,200 and a payment of 2,000.
+  const plain = await settledHome({ deposit: 0 });
+  await bill(plain, m.last, ["utility", 1200]);
+  await assert.rejects(pays(plain, 2000, m.today), { message: "errors.amountTooHigh" });
 });

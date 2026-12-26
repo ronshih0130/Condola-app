@@ -3,8 +3,27 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 import type { Client } from "pg";
 import { INCOME_REPORT_POPULATION_SQL } from "./b3-income-report";
+import { confirmPlanOn } from "./mgt195-confirm-plan";
 import { calculateStatement } from "./statement-calculation";
 import { reportChargeRows } from "./report-charge-rows";
+
+// MGT-236-AC6 / MGT-195-AC1. A reduction can leave rent open behind cash
+// already on electricity. The confirmation preview must show those holes.
+test("the open charges in the payment preview follow the sent deduction at each receipt", async () => {
+  const preview = async (balance: number, settled: number, receipts: [number, number][]) => {
+    const cents = (amount: number) => String(amount * 100);
+    const history = receipts.map(([amount, reserved]) => ({ amount: cents(amount), settled: cents(reserved) }));
+    const rows = ["rent", "utility"].map((charge_type, i) => ({ invoice: "bill", charge_type,
+      amount: cents(i ? 1200 : 20000), description: charge_type, settled: cents(settled), history }));
+    const client = { query: async () => ({ rows }) } as unknown as Client;
+    const plan = await confirmPlanOn(client, "org", { id: "payment", amount_minor: cents(balance) },
+      [{ id: "bill", balance_minor: cents(balance) }]);
+    return plan?.bills[0].items.map(item => [item.chargeType, item.amountMinor / 100]);
+  };
+  assert.deepEqual(await preview(1000, 19000, [[1200, 20000]]), [["rent", 1000]]);
+  assert.deepEqual(await preview(3500, 15000, [[700, 20000], [2000, 15000]]), [["rent", 3000], ["utility", 500]]);
+  assert.deepEqual(await preview(15000, 0, [[1200, 20000], [5000, 0]]), [["rent", 15000]]);
+});
 
 // MGT-236-AC4/AC6. As in calc1-statement.test.ts, supply the SQL offsets in
 // minor units. The selected rows arrive in id order, opposite to bill order.
