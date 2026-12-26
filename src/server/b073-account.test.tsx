@@ -188,11 +188,12 @@ test("PLT-61 the v3 page says that the set-up's time is over, once, and keeps it
   const over = await section(s, ready({ setUpOver: true }), params);
   assert.deepEqual(over.calls.options, { challengeId: "", refused: true });
   assert.equal(over.html.split(sentence).length, 2); assert.doesNotMatch(over.html, /errors\.authInvalid/);
+  assert.match(over.html, new RegExp(`^<div data-test="in-view"><div class="alert bad"[^>]*>${sentence}</div></div>`), "first, and brought into view");
   assert.match(over.html, /action="actionBeginMfa"/); assert.doesNotMatch(over.html, /actionConfirmMfa/);
   assert.doesNotMatch(shell(over.mod, params), /authInvalid/, "not a second sentence above it");
   for (const read_ of [ready({ challenge: { secret: "SECRETX", otpauth: "otpauth://x" } }), ready(), { state: "unavailable" } as const]) {
     const html = (await section(s, read_, params)).html;
-    assert.equal(html.split("errors.authInvalid").length, 2); assert.ok(!html.includes(sentence));
+    assert.match(html, /^<div data-test="in-view">/); assert.equal(html.split("errors.authInvalid").length, 2); assert.ok(!html.includes(sentence));
   }
   assert.match(shell(over.mod, { error: "errors.authInvalid" }), /authInvalid/, "a wrong current password");
 });
@@ -237,6 +238,7 @@ function pageMocks(read: AccountRead, cookies: Record<string, string> = {}) {
     "../../../../server/backup": { BACKUP_COOKIE: "backup", backupDisplay: (value?: string) => ({ codes: value ? [value] : [], clearCookie: true }) },
     "../../../../server/perms": requireHere("./perms"),
     "./account": requireHere("../components/v3/m/settings/account"),
+    "./account-alert": { AccountAlert: ({ children }: { children: React.ReactNode }) => <div data-test="in-view">{children}</div> },
   };
   return { mocks, calls };
 }

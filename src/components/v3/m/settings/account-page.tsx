@@ -24,6 +24,7 @@ import { CHALLENGE_COOKIE } from "../../../../server/auth";
 import { BACKUP_COOKIE, backupDisplay } from "../../../../server/backup";
 import { hasPersonalReminders } from "../../../../server/perms";
 import type { Session } from "../../../../server/types";
+import { AccountAlert } from "./account-alert";
 import { ACCOUNT_CSS_HREF, ACCOUNT_PAGE_HREF, AccountError, AccountLayout, AccountLoading } from "./account";
 
 /** The query today's account actions send back (`/m/account?…`); read the same way as today. */
@@ -39,11 +40,13 @@ export async function AccountSection({ session, params, v4 }: { session: Session
   const jar = await cookies();
   const read = await accountRead(session, params.enroll === "1"
     ? { challengeId: jar.get(cookieName(CHALLENGE_COOKIE))?.value ?? "", ...(codeRefused(params) ? { refused: true } : {}) } : {});
-  const banner = !v4 && codeRefused(params) ? <ErrorBanner t={makeT(session.locale)} error={params.error} /> : null;
+  const banner = !v4 && codeRefused(params) ? <AccountAlert>{read.state === "ready" && read.setUpOver
+    ? <div className="alert bad" data-testid="error-banner" style={{ marginBottom: 12 }}>{brandV3AcctCopy(session.locale).setUpOver}</div>
+    : <ErrorBanner t={makeT(session.locale)} error={params.error} />}</AccountAlert> : null;
   if (read.state !== "ready") return v4 ? <v4.AccountErrorV4 locale={session.locale} /> : <>{banner}<AccountError locale={session.locale} /></>;
   const backup = params.backup === "1" ? backupDisplay(jar.get(cookieName(BACKUP_COOKIE))?.value) : null;
   const content = AccountContent({ session, params, read, backup, v4 });
-  return banner ? <>{read.setUpOver ? <div className="alert bad" data-testid="error-banner" style={{ marginBottom: 12 }}>{brandV3AcctCopy(session.locale).setUpOver}</div> : banner}{content}</> : content;
+  return banner ? <>{banner}{content}</> : content;
 }
 
 export function AccountContent({ session, params, read, backup, v4 }: {

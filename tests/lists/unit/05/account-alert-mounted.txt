@@ -1,0 +1,2 @@
+node --import tsx --test --test-concurrency=1 --test-force-exit
+src/server/account-alert-mounted.test.tsx
