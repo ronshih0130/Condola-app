@@ -294,7 +294,7 @@ test("private photo lifecycle and OFF/dry-run scheduler are non-destructive", as
       await page.goto("/m/settings");
       await expect(page.getByTestId("idv-retain-days")).toContainText("90");
       await expect(page.locator('input[name="id_doc_retention_days"]')).toHaveCount(0);
-      await page.screenshot({ path: info.outputPath(`settings-${width}.png`), fullPage: true });
+      await page.screenshot({ caret: "initial", path: info.outputPath(`settings-${width}.png`), fullPage: true });
       expect(await page.evaluate(() => window.document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     }
     await signIn(page, ACCOUNTS.manager);

@@ -125,7 +125,7 @@ for(const width of [390,1280]) test(`actual CSV correction and resubmission at $
     expect(await relationalCounts(db,[first.whole,first.rooms,first.fixed])).toEqual({properties:3,units:3,rooms:2,leases:4});
     const created=await records(db,[first.fixed]); expect(created).toHaveLength(1); expect(created[0].rent).toBe("900000"); expect(created[0].deposit).toBe("1800000"); expect(created[0].start_date).toBe("2027-01-01"); expect(created[0].end_date).toBe("2028-01-01");
     const commits=watch.requests.filter(r=>r.mode==="commit"); expect(commits).toHaveLength(2); expect(commits[0].rows.map(r=>r.line)).toEqual([3,4,6]); expect(commits[1].rows.map(r=>r.line)).toEqual([8]); expect(watch.requests.filter(r=>r.mode==="preview").length).toBeGreaterThanOrEqual(2);
-    await page.screenshot({path:`../B006-real-evidence/import-${width}.png`,fullPage:true}); expect(watch.errors).toEqual([]);
+    await page.screenshot({caret:"initial",path:`../B006-real-evidence/import-${width}.png`,fullPage:true}); expect(watch.errors).toEqual([]);
     writeFileSync(`../B006-real-evidence/import-${width}.json`,JSON.stringify({width,previewAndCommitReal:true,http5xx:0,consoleErrors:0,pageErrors:0},null,2));
   } finally { await db.query(`UPDATE organizations SET feature_flags=CASE WHEN $2::boolean THEN jsonb_set(feature_flags,'{import_error_details}',$3::jsonb,true) ELSE feature_flags-'import_error_details' END WHERE id=$1`,[ORG_ID,original.present,JSON.stringify(original.value)]); await db.end(); }
 });

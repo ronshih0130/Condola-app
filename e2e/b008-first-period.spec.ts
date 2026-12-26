@@ -100,7 +100,7 @@ test("first period preview and saved edit",async ({page},info)=>{
   await expect(page.getByTestId("first-period-preview")).toContainText("160.00");
   await expect(page.getByTestId("first-period-preview")).toContainText("16 days");
   await top(page);
-  await page.screenshot({path:info.outputPath(`first-period-wizard-${width}.png`),fullPage:true});
+  await page.screenshot({caret:"initial",path:info.outputPath(`first-period-wizard-${width}.png`),fullPage:true});
   for(let step=0;step<5;step++) await page.getByTestId("wizard-next").click();
   await page.getByTestId("submit-lease").click();
   await page.waitForURL(/\/m\/leases\/[0-9a-f-]{36}\?created=1/);
@@ -114,11 +114,11 @@ test("first period preview and saved edit",async ({page},info)=>{
   await expect(combined.locator("tr").filter({has:page.getByText("Total",{exact:true})}).locator("td.num")).toHaveText("$760.00");
   await expect(combined).toContainText("Rent service period: Dec 16, 2035 – Dec 31, 2035");
   await expect(combined).toContainText("Monthly rent ÷ 30 × days (16 days)");
-  await combined.screenshot({path:info.outputPath(`combined-before-${width}.png`)});
+  await combined.screenshot({caret:"initial",path:info.outputPath(`combined-before-${width}.png`)});
   await page.locator("#first-period-choice").selectOption("false");
   await expect(page.getByTestId("edit-first-period-preview")).toContainText("300.00");
   await top(page);
-  await page.screenshot({path:info.outputPath(`first-period-edit-${width}.png`),fullPage:true});
+  await page.screenshot({caret:"initial",path:info.outputPath(`first-period-edit-${width}.png`),fullPage:true});
   await page.getByTestId("save-lease-terms").click();
   await expect.poll(async()=>db(async c=>(await c.query<{basis:{prorateFirstPeriod:boolean}}>(`SELECT first_period_basis AS basis FROM leases WHERE id=$1`,[id])).rows[0].basis.prorateFirstPeriod)).toBe(false);
   await expect(page.getByTestId("first-period-summary")).toContainText("300.00");
@@ -127,7 +127,7 @@ test("first period preview and saved edit",async ({page},info)=>{
   await expect(combined.locator("tr").filter({has:page.getByText("Total",{exact:true})}).locator("td.num")).toHaveText("$900.00");
   await expect(combined).toContainText("Rent service period: Dec 16, 2035 – Dec 31, 2035");
   await expect(combined).toContainText("Full rent");
-  await combined.screenshot({path:info.outputPath(`combined-after-${width}.png`)});
+  await combined.screenshot({caret:"initial",path:info.outputPath(`combined-after-${width}.png`)});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1)).toBe(true);
   expect(errors).toEqual([]);
   } catch (error) { primary=safeFailure("preview journey",error); }

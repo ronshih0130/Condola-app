@@ -126,7 +126,7 @@ test("live onboarding resumes and respects real acceptance", async ({ page, brow
     await expect(card.locator("ol")).toBeHidden();
     await summary.click(); await expect(marks).toHaveText(["✓", "✓", "✓", "✓"]);
     expect((await client.query(`SELECT 1 FROM audit_log WHERE org_id=$1 AND actor_user_id=$2 AND event_type='onboarding_setup_completed'`,[ORG_ID,USERS.admin])).rowCount).toBe(1);
-    await page.screenshot({path:info.outputPath("onboarding.png"),fullPage:true});
+    await page.screenshot({caret:"initial",path:info.outputPath("onboarding.png"),fullPage:true});
     await signIn(page,ACCOUNTS.manager); await expect(card).toBeVisible();
     await summary.click();
     await expect(labels).toHaveText(["建立單位", "邀請租客", "租客加入"]);

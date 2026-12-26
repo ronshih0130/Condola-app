@@ -115,7 +115,7 @@ test("statement and close preview",async ({page},info)=>{
   await expect(advances.getByText("−NT$100",{exact:true})).toBeVisible();
   await expect(page.getByTestId("preview-generate")).toBeVisible();
   await top(page);
-  await page.screenshot({path:info.outputPath(`statement-${width}.png`),fullPage:true});
+  await page.screenshot({caret:"initial",path:info.outputPath(`statement-${width}.png`),fullPage:true});
   await db((c)=>c.query(`UPDATE expenses SET amount_minor=20000 WHERE id=$1`,[fixture.expense]));
   await page.getByTestId("preview-generate").click();
   await expect(page.getByText("The sources changed. Review the refreshed preview before generating.")).toBeVisible();
@@ -134,7 +134,7 @@ test("statement and close preview",async ({page},info)=>{
   await expect(page.getByTestId("utility-reconciliation")).toContainText("−NT$1");
   await expect(page.getByTestId("close-month")).toHaveValue("2099-07");
   await top(page);
-  await page.screenshot({path:info.outputPath(`close-${width}.png`),fullPage:true});
+  await page.screenshot({caret:"initial",path:info.outputPath(`close-${width}.png`),fullPage:true});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth <= document.documentElement.clientWidth+1)).toBe(true);
   expect(errors).toEqual([]);
   } catch (error) { primary=safeFailure("preview journey",error); }

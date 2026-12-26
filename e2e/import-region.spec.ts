@@ -132,11 +132,11 @@ test("regional import through manager UI and API",async({page},testInfo)=>{
       expect(box!.x).toBeGreaterThanOrEqual(card!.x);
       expect(box!.x+box!.width).toBeLessThanOrEqual(card!.x+card!.width);
     }
-    await page.screenshot({path:testInfo.outputPath("regional-import.png"),fullPage:true});
+    await page.screenshot({caret:"initial",path:testInfo.outputPath("regional-import.png"),fullPage:true});
     await db.query(`UPDATE organizations SET country_code='US',jurisdiction_id=$2,default_currency='USD' WHERE id=$1`,[ORG_ID,ca]);
     await page.goto("/m/import"); await expect(page.getByTestId("import-region-unavailable")).toBeVisible();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
-    await page.screenshot({path:testInfo.outputPath("unsupported-region.png"),fullPage:true});
+    await page.screenshot({caret:"initial",path:testInfo.outputPath("unsupported-region.png"),fullPage:true});
     const blocked={mode:"preview",fileName:"blocked.csv",rows:[{line:2,propertyName:`Blocked ${id}`,address:`台北測試路${id}號`,
       ownerName:"Synthetic owner",ownerEmail:"",rentalMode:"整層",unitLabel:"1F",roomLabel:"",roomType:"",area:"",rent:"6000",
       tenantName:"Synthetic tenant",tenantPhone:phone(4),tenantEmail:"",startDate:"2027-01-01",endDate:"2028-01-01",

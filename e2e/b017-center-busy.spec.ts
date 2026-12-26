@@ -43,7 +43,7 @@ test("busy admission and mark retry preserve unread state at both widths",async(
    await page.setViewportSize({width,height:850});await c.query(`DELETE FROM app.b028_center_reads WHERE org_id=$1 AND recipient_id=$2`,[ORG_ID,recipient.id]);
    await lock.query('BEGIN');await lock.query(`SELECT 1 FROM organizations WHERE id=$1 FOR UPDATE`,[ORG_ID]);
    await page.goto('/m/notifications');await expect(page.getByTestId('notification-busy')).toBeVisible();
-   await page.screenshot({path:info.outputPath(`manager-${width}-busy.png`),fullPage:true});
+   await page.screenshot({caret:'initial',path:info.outputPath(`manager-${width}-busy.png`),fullPage:true});
    await lock.query('ROLLBACK');
    const reload=page.waitForResponse(r=>{const u=new URL(r.url());return u.pathname==='/m/notifications' && r.request().method()==='GET' && r.status()===200;});
    await page.getByTestId('notification-busy').getByRole('link').click();await reload;
@@ -51,7 +51,7 @@ test("busy admission and mark retry preserve unread state at both widths",async(
    await expect(page.getByTestId('notification-read-state')).toContainText(/未讀|Unread/);
    await lock.query('BEGIN');await lock.query(`SELECT 1 FROM organizations WHERE id=$1 FOR UPDATE`,[ORG_ID]);
    await page.getByTestId('notification-mark').click();await expect(page.getByTestId('notification-mark-busy')).toBeVisible();
-   await page.screenshot({path:info.outputPath(`manager-${width}-mark-busy.png`),fullPage:true});
+   await page.screenshot({caret:'initial',path:info.outputPath(`manager-${width}-mark-busy.png`),fullPage:true});
    await expect(page.getByTestId('notification-read-state')).toContainText(/未讀|Unread/);
    expect((await c.query(`SELECT 1 FROM app.b028_center_reads WHERE org_id=$1 AND recipient_id=$2`,[ORG_ID,recipient.id])).rowCount).toBe(0);
    await lock.query('ROLLBACK');await page.getByTestId('notification-mark').click();

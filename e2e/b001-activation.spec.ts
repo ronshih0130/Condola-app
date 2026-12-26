@@ -150,7 +150,7 @@ for(const width of [390,1280]) for(const zero of [false,true]) test(`real e-sign
     await signIn(page,ACCOUNTS.manager);await page.goto(`/m/leases/${lease}`);
     await expect(page.getByTestId("esign-flow")).toBeVisible();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
-    await page.screenshot({path:testInfo.outputPath("manager-completed.png"),fullPage:true});
+    await page.screenshot({caret:"initial",path:testInfo.outputPath("manager-completed.png"),fullPage:true});
     await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"esign":false}'::jsonb WHERE id=$1`,[ORG_ID]);
     await page.reload();await expect(page.getByTestId("esign-flow")).toHaveCount(0);
     await expect(page.getByText("Synthetic signing",{exact:false}).first()).toBeVisible();
