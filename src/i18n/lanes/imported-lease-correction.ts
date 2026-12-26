@@ -1,4 +1,5 @@
 import type { Locale } from "../index";
+import { nextMonth } from "../../lib/imported-lease-terms";
 import { moneyLabel } from "../../server/format";
 
 /** MGT-201-AC6: the in-app notice of a corrected imported lease (texts adopted by the CoS, 2026-12-22). */
@@ -47,14 +48,18 @@ export function correctionNoticeText(notice: CorrectionNotice, thisYear: string,
       : field === "dueDay" ? fill(c.day, { n: String(raw) }) : String(raw);
   const has = (field: CorrectionField) => notice.changes.some(change => change.field === field);
   const item = has("rent") ? has("dueDay") ? c.applies.both : c.applies.rent : c.applies.dueDay;
-  const bills = notice.persona === "tenant" && (has("rent") || has("dueDay"))
-    ? notice.applies === "first" ? fill(c.firstBill, { item })
-      : notice.applies === "from" && notice.month ? fill(c.from, { item, month: correctionMonth(notice.month, thisYear, locale) }) : null : null;
   const bill = notice.persona === "tenant" ? notice.bill : null;
+  const from = (item: string, month: string) => fill(c.from, { item, month: correctionMonth(month, thisYear, locale) });
+  const applies = notice.persona === "tenant" && !bill && (has("rent") || has("dueDay"))
+    ? notice.applies === "first" ? fill(c.firstBill, { item })
+      : notice.applies === "from" && notice.month ? from(item, notice.month) : null : null;
+  // MGT-201-AC10: the bill made again has its own due date below, so a new due day counts from the month after it.
+  const bills = bill ? [...(has("rent") ? [from(c.applies.rent, bill.month)] : []), ...(has("dueDay") ? [from(c.applies.dueDay, nextMonth(bill.month))] : [])]
+    : applies ? [applies] : [];
   return { title: c.title, lines: [
     fill(c.first, { company: notice.company, place: notice.place }),
     ...notice.changes.map(({ field, from, to }) => fill(c.change, { item: c.items[field], old: value(field, from), new: value(field, to) })),
-    ...(bills ? [bills] : []),
+    ...bills,
     ...(bill ? [fill(c.reissued, { month: correctionMonth(bill.month, thisYear, locale), amount: moneyLabel(bill.totalMinor, notice.currency, locale), date: bill.dueOn })] : []),
     fill(notice.persona === "tenant" ? c.tenant : c.owner, { company: notice.company }),
   ] };

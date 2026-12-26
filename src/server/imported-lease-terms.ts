@@ -188,7 +188,7 @@ export async function correctImportedLease(input: Session, change: CorrectImport
             [orgId, leaseId, next.rentMinor, next.depositMinor, months, next.endDate, next.dueDay, override ? depositReason : null, bill?.invoiceId ?? null]);
           if (!result.rows[0].saved) throw stale;
           if (bill) {
-            const id = await issueMoveInInvoice(client, leaseId, session.userId, facts.today);
+            const id = await issueMoveInInvoice(client, leaseId, session.userId, { on: facts.today });
             if (!id || id === bill.invoiceId || !(await client.query(
               `SELECT 1 FROM invoices WHERE org_id=$1 AND lease_id=$2 AND id=$3 AND source='move_in' AND status='open'
                 AND total_minor=$4 AND due_date=$5 AND to_char(period_start,'YYYY-MM')=$6`,

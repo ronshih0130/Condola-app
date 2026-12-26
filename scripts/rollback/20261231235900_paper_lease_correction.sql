@@ -1,4 +1,5 @@
--- Undo with the application rollback. Saved corrections and their accounting remain.
+-- Undo only AFTER the application went back: the newer application reads mgt201_paper_bill for every lease correction.
+-- Saved corrections and their accounting remain.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';

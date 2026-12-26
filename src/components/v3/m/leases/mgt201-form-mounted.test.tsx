@@ -128,12 +128,12 @@ test("MGT-201 form mounted: effects, field errors, dialog, refusals that keep wh
     await page.locator("#mgt201-deposit").fill("40000");
     await page.getByLabel("每月繳租日").fill("10");
     const replacement = "2027 年 1 月的帳單會作廢，並以新的金額重新開立：NT$66,000 → NT$60,000，繳款期限為 2027-01-12。";
-    const applies = "新租金和繳租日從 2027 年 1 月的帳單開始適用。";
-    await expect(effects()).toHaveText([replacement, applies]);
+    const applies = ["新租金從 2027 年 1 月的帳單開始適用。", "新繳租日從 2027 年 2 月的帳單開始適用。"];
+    await expect(effects()).toHaveText([replacement, ...applies]);
     await save().click();
     await expect(dialog.getByText("請確認修改後的內容與已上傳的租約檔案一致。")).toBeVisible();
     await expect(dialog.getByText(replacement)).toBeVisible();
-    await expect(dialog.getByText(applies)).toBeVisible();
+    for (const line of applies) await expect(dialog.getByText(line)).toBeVisible();
     await expect(dialog.getByText(/已開立的帳單不會更動|修改押金不會產生或更動帳單/)).toHaveCount(0);
     await dialog.getByLabel("修改原因（必填）").fill("更正填錯的資料");
     await dialog.getByRole("button", { name: "確認修改" }).click();

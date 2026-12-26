@@ -26,13 +26,15 @@ test("MGT-201-AC6: the owner's notice has no line about bills", () => {
 test("MGT-201-AC10: only the tenant sees the replacement amount and deadline, after the bill timing", () => {
   const bill = { month: "2027-01", totalMinor: 6000000, dueOn: "2027-01-12" };
   const tenant = notice({ bill });
-  assert.deepEqual(correctionNoticeText(tenant, "2026", "zh-TW").lines.slice(-3), [
-    "新租金和繳租日從 2027 年 1 月的帳單開始適用。",
+  assert.deepEqual(correctionNoticeText(tenant, "2026", "zh-TW").lines.slice(-4), [
+    "新租金從 2027 年 1 月的帳單開始適用。",
+    "新繳租日從 2027 年 2 月的帳單開始適用。",
     "2027 年 1 月的帳單已重新開立，應繳 NT$60,000，請在 2027-01-12 前繳款。原本的帳單已作廢。",
     "如與你簽署的租約不同，請聯絡好房$&代管。",
   ]);
-  assert.deepEqual(correctionNoticeText(tenant, "2026", "en").lines.slice(-3), [
-    "The new rent and due day applies from the January 2027 bill.",
+  assert.deepEqual(correctionNoticeText(tenant, "2026", "en").lines.slice(-4), [
+    "The new rent applies from the January 2027 bill.",
+    "The new due day applies from the February 2027 bill.",
     "Your January 2027 bill was issued again: NT$60,000, due 2027-01-12. The earlier bill was voided.",
     "If this differs from the lease you signed, please contact 好房$&代管.",
   ]);

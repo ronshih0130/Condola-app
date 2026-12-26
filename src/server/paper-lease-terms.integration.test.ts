@@ -337,6 +337,42 @@ test("MGT-201-AC10: the replacement takes the same recorded deposit off once", a
     [ORG_ID, x.leaseId])).rows, [{ taken: 1_000_000 }]);
 });
 
+/** NT$500 of electricity for the bill's month, registered and waiting for the next bill. */
+async function electricity(x: Paper) {
+  const unit = (await h.db.query<{ id: string }>("SELECT unit_id AS id FROM leases WHERE org_id=$1 AND id=$2", [ORG_ID, x.leaseId])).rows[0].id;
+  await h.db.query("UPDATE units SET electricity_method='by_reading' WHERE org_id=$1 AND id=$2", [ORG_ID, unit]);
+  const meter = (await h.db.query<{ id: string }>(`INSERT INTO meters(org_id,property_id,unit_id,utility,payer,split_method,rate_source,rate_minor_per_unit)
+    VALUES($1,$2,$3,'electricity','tenant','none','fixed_rate',500) RETURNING id`, [ORG_ID, x.property, unit])).rows[0].id;
+  const bill = (await h.db.query<{ id: string }>(`INSERT INTO utility_bills(org_id,meter_id,period_start,period_end,currency,total_usage,total_amount_minor)
+    VALUES($1,$2,$3,$4,'TWD',100,50000) RETURNING id`, [ORG_ID, meter, x.start, x.end])).rows[0].id;
+  const run = (await h.db.query<{ id: string }>(`INSERT INTO utility_allocation_runs(org_id,meter_id,unit_id,utility_bill_id,period_start,period_end,
+      split_method,rate_source,currency,total_usage,rate_minor_per_unit,total_amount_minor,status,approved_by,approved_at)
+    VALUES($1,$2,$3,$4,$5,$6,'none','fixed_rate','TWD',100,500,50000,'approved',$7,now()) RETURNING id`,
+  [ORG_ID, meter, unit, bill, x.start, x.end, USERS.admin])).rows[0].id;
+  const line = (await h.db.query<{ id: string }>(`INSERT INTO utility_allocation_lines(org_id,run_id,lease_id,share_ratio,allocated_usage,amount_minor,bearer)
+    VALUES($1,$2,$3,1,100,50000,'tenant') RETURNING id`, [ORG_ID, run, x.leaseId])).rows[0].id;
+  await h.db.query(`INSERT INTO app.j32_electricity_registrations(org_id,lease_id,run_id,allocation_line_id,period_start,period_end,amount_minor,currency,calculation,registered_by)
+    VALUES($1,$2,$3,$4,$5,$6,50000,'TWD','{"kwh":"100","method":"by_reading"}',$7)`, [ORG_ID, x.leaseId, run, line, x.start, x.end, USERS.admin]);
+  return { run, line };
+}
+
+test("MGT-201-AC10: electricity waiting for a bill doesn't stop the replacement and goes on the next month's bill once", async () => {
+  const x = await paperLease(), { run, line } = await electricity(x);
+  await correct(x);
+  const [old, made] = await bills(x.leaseId);
+  assert.deepEqual([old.status, made.status, made.total, made.lines], ["void", "open", total, [["rent", rent, x.start, x.end], ["deposit", deposit, null, null]]]);
+  assert.deepEqual((await h.db.query(`SELECT r.status::text, (SELECT count(*)::int FROM invoice_lines il WHERE il.org_id=r.org_id AND il.allocation_line_id=$3) AS billed
+    FROM utility_allocation_runs r WHERE r.org_id=$1 AND r.id=$2`, [ORG_ID, run, line])).rows, [{ status: "approved", billed: 0 }]);
+  const month = nextMonth(x.month), preview = await readFullBillPreview(admin, month);
+  assert.equal(preview.state, "ready");
+  const row = preview.rows.find(r => r.leaseId === x.leaseId);
+  assert.ok(row && row.state === "ready" && row.digest, row?.reason ?? row?.state);
+  // NT$20,000 rent + NT$500 electricity.
+  assert.equal(Number(row.totalMinor), 2_050_000);
+  assert.deepEqual((await generateFullBills(admin, { month, rows: [{ leaseId: x.leaseId, digest: row.digest }] })).outcomes, [{ leaseId: x.leaseId, status: "issued" }]);
+  assert.deepEqual((await bills(x.leaseId)).map(b => [b.status, b.total]), [["void", oldTotal], ["open", total], ["open", 2_050_000]]);
+});
+
 test("MGT-201-AC10: prorate the rent again for the same 15 days", async () => {
   const x = await paperLease("half");
   await correct(x);

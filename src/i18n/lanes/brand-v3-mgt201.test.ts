@@ -96,7 +96,7 @@ test("MGT-201-AC9: both forms use the new intro, and a paper lease always locks 
 test("MGT-201-AC10: the replacement takes effect in that bill's month and shows the amount and deadline", () => {
   const changed = { rentMinor: 2000000, depositMinor: 4000000 };
   const sentence = "2027 年 1 月的帳單會作廢，並以新的金額重新開立：NT$66,000 → NT$60,000，繳款期限為 2027-01-12。";
-  assert.deepEqual(paper(own, { ...changed, dueDay: 10 }), [sentence, "新租金和繳租日從 2027 年 1 月的帳單開始適用。"]);
+  assert.deepEqual(paper(own, { ...changed, dueDay: 10 }), [sentence, "新租金從 2027 年 1 月的帳單開始適用。", "新繳租日從 2027 年 2 月的帳單開始適用。"]);
   assert.deepEqual(paper(own, { depositMinor: 3800000 }), [sentence]);
   assert.deepEqual(paper(own, { rentMinor: 1600000 }, { leftOn: "2027-01-31" }), [sentence, "新租金從 2027 年 1 月的帳單開始適用。"]);
   assert.deepEqual(paper({ ...own, totalMinor: 5600000, depositPaidMinor: 1000000 }, changed), [
