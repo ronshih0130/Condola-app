@@ -232,7 +232,7 @@ test("a cancelled join, a failed read and a missed LINE message each say what to
 });
 
 test("a message only the company sees is marked, and the first report stands in the history", () => {
-  assert.match(page(), /<b>陳安禾<\/b>[^/]*，僅管理公司可見<\/span>.*換過電容/); assert.match(page({ query: { sheet: "history" } }), /<dialog.*王小明.*已送出報修/);
+  assert.match(page(), /<b>陳安禾<\/b>[^<]*(?:<[^>]*>)?[^<]*2026\/12\/21[^<]*，僅管理公司可見<\/span>.*換過電容/); assert.match(page({ query: { sheet: "history" } }), /<dialog.*王小明.*已送出報修/);
 });
 
 test("the panels send the fields of the 3.0 page", () => {

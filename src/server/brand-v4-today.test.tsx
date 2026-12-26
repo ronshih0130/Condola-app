@@ -57,7 +57,7 @@ test("the page: the date, one headline, three rows a group, one solid button, an
   const page = html(ready());
   assert.match(page, /12 月 22 日，星期二<\/p><h1[^>]*>今天有 11 件事待你處理</);
   assert.equal(count(page, "b4-btn pri"), 1);
-  assert.match(page, /<b>永和中正路公寓 3A-21<\/b><br\/><span class="b4-m">林家豪，NT\$9,500，<span class="b4-st danger">逾期 17 天/);
+  assert.match(page, /<b>永和中正路公寓 3A-21<\/b><br\/><span class="b4-m">林家豪，12 月帳單 NT\$9,500，<span class="b4-st danger">逾期 17 天/);
   assert.equal(count(page.split('data-testid="b4-today-repairs"')[0], "data-turn-kind"), 3);
   assert.match(page, />再看 2 件</);
   assert.match(page, /等待他人 <span class="b4-m num">2 件/);

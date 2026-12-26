@@ -6,7 +6,7 @@ import { areaForPath, areasFor, tabsFor, type NavV3Extra } from "./nav-v3";
 import { can } from "./perms";
 import type { Session } from "./types";
 
-const staff = (role: string, more: object = {}) => ({ kind: "staff", role, orgId: "org", liveOrgId: "org", locale: "zh-TW", environment: "live", ...more }) as unknown as Session;
+const staff = (role: string, more: object = {}) => ({ kind: "staff", role, orgId: "org", liveOrgId: "org", userId: "user", sessionId: "session", locale: "zh-TW", environment: "live", ...more }) as unknown as Session;
 const ids = (session: Session, extra?: NavV3Extra) => areasFor(session, extra).map(area => area.id);
 
 test("租約 leaves both menus of whoever the lease list refuses; nothing else moves, and one lease still belongs to 租約", () => {
