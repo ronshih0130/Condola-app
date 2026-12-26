@@ -217,8 +217,10 @@ test("row checks cover deposit cap, ended leases, duplicates, due day, and phone
   const ended = validateImportRows([lease({ startDate: "2024-01-01", endDate: "2025-01-01", unitLabel: "6F" })], today)[0];
   assert.ok(ended.issues.some((issue) => issue.key === "im_e_ended"));
 
-  const due = validateImportRows([lease({ dueDay: "31", unitLabel: "7F" })], today)[0];
-  assert.ok(due.issues.some((issue) => issue.key === "im_e_due"));
+  for (const dueDay of ["0", "32"]) {
+    const due = validateImportRows([lease({ dueDay, unitLabel: "7F" })], today)[0];
+    assert.ok(due.issues.some((issue) => issue.key === "im_e_due"), dueDay);
+  }
 
   const phone = validateImportRows([lease({ tenantPhone: "123", unitLabel: "8F" })], today)[0];
   assert.ok(phone.issues.some((issue) => issue.key === "im_e_phone"));
@@ -520,6 +522,8 @@ test("a comma in the wrong place is refused, never read as another number", () =
   const due = (dueDay: string) => { const [row] = validateImportRows([lease({ dueDay })], "2026-10-21"); return [row.dueDay, row.issues.some((issue) => issue.key === "im_e_due")]; };
   for (const wrong of ["1,5", "1，5", "1,15", "5,"]) assert.deepEqual(due(wrong), [null, true], `${wrong} is no day, never the 15th`);
   for (const right of ["5", "５", " 5 ", "05"]) assert.deepEqual(due(right), [5, false], right);
+  // MGT-169: 29, 30 and 31 are the last day of a shorter month, so a lease may have them.
+  for (const day of [1, 28, 29, 30, 31]) assert.deepEqual(due(String(day)), [day, false], String(day));
   assert.equal(makeT("zh-TW")("im_e_group", { f: "月租" }), "「月租」的逗號位置不正確，請確認數字，例如 12,000");
 });
 

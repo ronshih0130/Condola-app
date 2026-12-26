@@ -1,5 +1,6 @@
 import type { Locale } from "@/i18n";
 import { depositMonthsShown } from "../lib/deposit-months";
+import { payDayExists } from "../lib/pay-day";
 import { FlowError } from "./errors";
 import { DEPOSIT_CAP_MONTHS, depositExceedsCap, depositReasonOk, normalizePhone } from "./lease-rules";
 import { taipeiToday, toMinor } from "./money";
@@ -1321,7 +1322,7 @@ function dueField(line: number, raw: string, issues: ImportIssue[]) {
     return null;
   }
   const value = Number(text);
-  if (!Number.isInteger(value) || value < 1 || value > 28) {
+  if (!payDayExists(value)) {
     issues.push({ line, severity: "error", key: "im_e_due" });
     return null;
   }
