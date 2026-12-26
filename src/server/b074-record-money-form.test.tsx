@@ -319,11 +319,16 @@ for (const [design, from, name] of [["3.0", "./src/components/v3/m/record-money/
     const calls = () => page.evaluate(() => (window as unknown as Harness).calls);
     await amount.fill("24000"); await save.click(); await alert.waitFor();
     assert.equal(await alert.textContent(), makeT("zh-TW")("i_first_bill_custodian_missing"));
-    assert.deepEqual([await amount.inputValue(), await amount.isDisabled(), await save.count()], ["24000", false, 1], "nothing was saved: no 「再試一次」 for an unknown result");
+    assert.deepEqual([await amount.inputValue(), await amount.isDisabled(), await save.count()], ["24000", false, 1]);
+    // No answer, then this refusal for exactly the same request: nothing was recorded, so the fields open again.
+    const answer = (value: unknown) => page.evaluate(v => { (window as unknown as Harness).result = v; }, value);
+    await answer("throw"); await save.click(); await page.getByText("沒有存成功，請再試一次。已填的內容都還在。").waitFor(); assert.equal(await amount.isDisabled(), true);
+    await answer({ ok: false, error: "errors.firstBillCustodianMissing" }); await page.getByRole("button", { name: "再試一次" }).click();
+    await page.getByText(makeT("zh-TW")("i_first_bill_custodian_missing")).waitFor(); assert.equal(await amount.isDisabled(), false);
     // After an admin has set it: the same amount, as a new request.
-    await page.evaluate(() => { (window as unknown as Harness).result = { ok: true }; });
-    await save.click(); await page.getByText("已記下此筆款項。").waitFor();
-    const [refused, saved] = await calls();
-    assert.equal(saved.body.amountMajor, 24000); assert.notEqual(saved.body.requestId, refused.body.requestId);
+    await answer({ ok: true }); await save.click(); await page.getByText("已記下此筆款項。").waitFor();
+    const [refused, lost, again, saved] = await calls();
+    assert.deepEqual(again.body, lost.body); assert.equal(saved.body.amountMajor, 24000);
+    assert.equal(new Set([refused, lost, saved].map(call => call.body.requestId)).size, 3);
   });
 }
