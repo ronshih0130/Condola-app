@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { joinEmailTakenKey } from "./join-email";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -255,6 +256,7 @@ test("Rule A checks known invitation conflicts and allows a hand-over before any
   const exports:Record<string,unknown>={};
   let available=true, orgAvailable=true;
   const closed=new Set<string>();
+  const earlier=new Set<string>();
   new Function("require","exports",code)((name:string)=>{
     if(name==="./access")return {EsignDenied,EsignUnavailable,esignEnabled:()=>available,requireEsign:()=>{},requireManagement:()=>{},
       requireEsignOrganization:async()=>{if(!orgAvailable)throw new EsignUnavailable("E-sign unavailable");}};
@@ -267,6 +269,8 @@ test("Rule A checks known invitation conflicts and allows a hand-over before any
     if(name==="../b109b-run-split")return {asService:async(_:unknown,fn:()=>Promise<unknown>)=>fn()};
     // PLT-77-AC9: a cancelled join that left something closes inviting that contact.
     if(name==="../join-records")return {reinviteClosedOn:async(_:unknown,o:string,contact:string)=>{assert.equal(o,org);return closed.has(contact);}};
+    // PLT-77-AC4: the record still has the Email of a cancelled join.
+    if(name==="../join-email")return {joinEmailTakenKey,cancelledEmailOn:async(_:unknown,_org:string,contact:string)=>earlier.has(contact)};
     assert.fail("unexpected preflight dependency");
   },exports);
   const validate=exports.validateWizardSigning as typeof import("./esign/send-preflight").validateWizardSigning;
@@ -309,6 +313,14 @@ test("Rule A checks known invitation conflicts and allows a hand-over before any
     }),session,input,target),{reason:"Invitation unavailable: errors.joinInviteClosed"});
   }
   closed.clear();
+  for(const [contact,reason] of [[id,"errors.joinEmailTakenTenant"],[owner,"errors.joinEmailTakenOwner"]]){
+    earlier.clear(); earlier.add(contact);
+    await assert.rejects(validate(client(sql=>{
+      assert.doesNotMatch(sql,/\b(INSERT|UPDATE|DELETE)\b|FROM invitations i/i);
+      return {rows:sql.includes("org_brand_v3_effective")?[{v3:true}]:[{id:sql.includes("FROM property_owners")?owner:id,unjoined:true}],rowCount:0};
+    }),session,input,target),{reason:"Invitation unavailable: "+reason});
+  }
+  earlier.clear();
   orgAvailable=false;
   await validate(client(()=>assert.fail("org availability OFF must return before reads")),session,input,target);
   available=false;

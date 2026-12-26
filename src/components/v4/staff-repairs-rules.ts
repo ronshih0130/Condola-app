@@ -33,7 +33,7 @@ export function staffRepairGroups(rows: RepairRow[], turns: TodayRepairs | null,
     // A cancelled repair is over, whatever an older turn says.
     const turn = row.bucket === "cancelled" ? undefined : known[rank.get(row.id) ?? -1], href = `/m/tickets/${row.id}`;
     const panel = (name: string) => repairsHref({ filter, panel: name, ticket: row.id });
-    const line = { id: row.id, title: row.title, place: say(displaySampleName(row.place), row.handler && displaySampleName(row.handler)), href };
+    const line = { id: row.id, title: row.title, place: `#${row.number} ${say(displaySampleName(row.place), row.handler && displaySampleName(row.handler))}`, href };
     const put = (key: StaffRepairGroup, extra: Pick<StaffRepairLine, "state" | "note" | "action">) => { groups.set(key, [...groups.get(key) ?? [], { ...line, ...extra }]); };
     if (turn) {
       const step = steps[turn.step];
