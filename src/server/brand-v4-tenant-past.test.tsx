@@ -87,6 +87,15 @@ test("a file has its day, with the time only beside another file of that day, an
   assert.doesNotMatch(page, /Asia|年/);
 });
 
+test("TEN-64-AC8: an ended lease asks nobody to send a message; a running one does, with the link", () => {
+  const draw = (home: string | undefined, withdraw?: string) => html(<TenantPayV4 view={pay({ home, editEnabled: true, account: { kind: "none" } })} locale="zh-TW" company="示範物業" brand="Condola" owner={{ userId: "u", orgId: "o", leaseId: A }}
+    mode={{ report: false, errorKey: undefined, renderId: B, withdraw }} action={async () => {}} change={{ edit: async () => {}, withdraw: async () => {} }} screenshots={false} place="示範大樓 2F A" />);
+  const ended = draw(endedLeaseHome(A), "r1"), running = draw(undefined, "r1");
+  assert.equal(ended.split("已確認。如需更正，請聯絡示範物業。").length, 3, "under the payments, and as the notice"); assert.doesNotMatch(ended, /訊息|\/t\/messages/);
+  assert.equal(running.split("已確認。如需更正，請傳訊息給示範物業。").length, 3); assert.doesNotMatch(running, /請聯絡/); assert.equal(links(running).filter(href => href === "/t/messages").length, 2);
+  for (const page of [ended, running]) assert.match(page, /管理方尚未提供匯款帳戶，請直接向管理方確認。/);
+});
+
 test("the running lease's 繳款 keeps its heading when all is paid", () => {
   assert.match(html(body(pay({ home: undefined }))), /<h1 class="b4-done b4-h1">[^]*已繳清/);
 });
