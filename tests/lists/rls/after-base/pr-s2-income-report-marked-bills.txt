@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/income-report-marked-bills.integration.test.ts

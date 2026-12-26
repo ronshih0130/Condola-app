@@ -7,7 +7,7 @@ import { hasMonthlyFigure, monthlyBillTotals, todayOverview, type TodayMonthly, 
 import { moneyLabel } from "@/server/format";
 import type { SetupProgress } from "@/server/onboarding-progress";
 import type { Session } from "@/server/types";
-import { NoBills, setupOnlyRemaining, snoozedRows, waitLabel, workDuringSetup } from "../v3/m/today/today";
+import { MissingBills, NoBills, setupOnlyRemaining, snoozedRows, waitLabel, workDuringSetup } from "../v3/m/today/today";
 import { SignupNotice } from "../v3/m/today/signup-notice";
 import { SnoozedList, SnoozeProvider } from "../v3/m/today/snooze";
 import { TodayGroupV4 } from "./today-group";
@@ -59,9 +59,10 @@ export function TodayV4({ session, turns, monthly, setup, query, monthlyFailed =
 
   const strip = setup && stage === "running" ? <SetupV4 setup={setup} locale={locale} strip /> : null;
   const noBills = monthly?.noBills ? { month: monthly.month, preview: monthly.noBills.preview } : null;
-  const month = hasMonthlyFigure(monthly) ? monthlyBillTotals(monthly.rows, monthly.defaultCurrency).map(([currency, sum]) => <Link key={currency} className="b4-month" href="/m/rent" data-testid="confirmed-bills" data-currency={currency}>
+  const month = hasMonthlyFigure(monthly) ? <>{monthlyBillTotals(monthly.rows, monthly.defaultCurrency).map(([currency, sum]) => <Link key={currency} className="b4-month" href="/m/rent" data-testid="confirmed-bills" data-currency={currency}>
         <span>{translate(copy, "confirmed", { month: monthly.month })} {sum.received === BigInt(0) ? old.noConfirmed : <b className="num">{moneyLabel(sum.received.toString(), currency, locale)}</b>}</span>
-        <span className="b4-m num">{translate(copy, "due", { amount: moneyLabel(sum.due.toString(), currency, locale) })}</span></Link>)
+        <span className="b4-m num">{translate(copy, "due", { amount: moneyLabel(sum.due.toString(), currency, locale) })}</span></Link>)}
+        <MissingBills month={monthly.month} notice={monthly.noBills?.counts && monthly.noBills} locale={locale} link="b4-lk" /></>
       : noBills ? <div className="b4-keep"><NoBills month={noBills.month} preview={noBills.preview} locale={locale} /></div>
       : monthlyFailed ? <Retry source="monthly" text={translate(old, "sourceFailed", { item: t("i_invoice") })} label={old.retry} /> : null;
   const done = setup && stage === "done" ? <SetupDoneV4 setup={setup} locale={locale} /> : null;

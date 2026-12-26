@@ -439,9 +439,9 @@ function pause() {
 const sending = (form: Parameters<typeof finalizeSettlement>[1], at?: ReturnType<typeof pause>) => side<Sent>(seen =>
   finalizeSettlement(staff, form, { transaction: (user, work, options) => svc(user, async c => { const r = await work(c); await at?.stop(); return r; }, options).catch(seen) }));
 const formOf = async (s: Awaited<ReturnType<typeof settlement>>) => ({ ...await s.target(), ...await s.figures() });
-async function holding<T>(sql: string, values: unknown[], work: (release: () => Promise<unknown>) => Promise<T>) {
+async function holding<T>(sql: string, values: unknown[], work: (release: () => Promise<unknown>, holder: Client) => Promise<T>) {
   const other = new Client({ connectionString: clone!.url }); await other.connect();
-  try { await other.query("BEGIN"); await other.query(sql, values); return await work(() => other.query("COMMIT")); } finally { await other.end(); }
+  try { await other.query("BEGIN"); await other.query(sql, values); return await work(() => other.query("COMMIT"), other); } finally { await other.end(); }
 }
 const KEY = "SELECT pg_advisory_xact_lock(hashtextextended($1,0))";
 /** Everyone who waits right now, and for whom. `locked`: leases and bills, where it has locked rows; a row is only locked under a stronger lock on its
@@ -670,18 +670,41 @@ test("lock order: voiding a registration that was billed before full bills were 
     const again = await finalizeSettlement(staff, form); assert.equal((again as { reason?: string }).reason, "bills", "pressed again: the bill isn't what it was");
     saved(await s.edit({ op: "remove_line", lineId: (await s.line(old)).lineId })); saved(await s.send());
   });
-  await t.test("without the reports first: PostgreSQL ends one of the two whole, and pressing again works", () => without([REPORTS_FIRST], async () => {
+  await t.test("without the reports first: PostgreSQL ends one of the two whole, and pressing again works", t => without([REPORTS_FIRST], async () => {
     const ended = new Set<string>();
-    // PostgreSQL looks for a circle once a side has waited for a second: whoever looks after the circle has closed is the one that ends.
-    for (const late of [false, true]) {
-      const { x, run, old, s, form, electric, settled, before, voiding } = await ready();
+    const round = async (late: boolean) => {
+      const home = await ready();
+      const { x, form, voiding } = home;
       // The sending has the bill and waits for the settlement; the voiding has the home's electricity and waits for the bill. Then the sending wants the electricity.
-      const [sent, voided, codes] = await holding(KEY, [`b011/lease/${ORG_ID}/${x.lease}`], async release => {
+      return holding(KEY, [`b011/lease/${ORG_ID}/${x.lease}`], async (release, holder) => {
         const a = sending(form); assert.equal(await waiting(a.end), true, "the sending waits for the settlement");
         const b = voiding(); assert.equal(await waiting(Promise.race([a.end, b.end]), 2), true, "the voiding waits for the bill");
-        if (late) while (!(await one<{ looked: boolean }>("SELECT coalesce(bool_and(waitstart < clock_timestamp()-interval '1.3 seconds'),true) AS looked FROM pg_locks WHERE NOT granted AND pid IN (SELECT pid FROM pg_stat_activity WHERE datname=current_database())")).looked) await new Promise(resolve => setTimeout(resolve, 50));
-        await release(); return [await a.end, await b.end, [...a.codes, ...b.codes]] as const;
+        let waitMs: number | null = null;
+        if (late) {
+          while (!(await one<{ looked: boolean }>("SELECT coalesce(bool_and(waitstart < clock_timestamp()-interval '1.3 seconds'),true) AS looked FROM pg_locks WHERE NOT granted AND pid IN (SELECT pid FROM pg_stat_activity WHERE datname=current_database())")).looked) await new Promise(resolve => setTimeout(resolve, 50));
+          await release();
+        } else {
+          // Follow holder <- sending <- voiding. Sample and commit in one round trip so a paused test runner can't delay the release between them.
+          const released = await holder.query<{ wait_ms: number | null }>(`SELECT max(extract(epoch FROM clock_timestamp()-v.waitstart)*1000)::float8 AS wait_ms
+            FROM pg_locks v JOIN pg_locks s ON s.pid=ANY(pg_blocking_pids(v.pid)) AND NOT s.granted
+            WHERE NOT v.granted AND pg_backend_pid()=ANY(pg_blocking_pids(s.pid)); COMMIT`);
+          waitMs = (Array.isArray(released) ? released[0] : released).rows[0].wait_ms;
+        }
+        const sent = await a.end, voided = await b.end;
+        return { ...home, sent, voided, codes: [...a.codes, ...b.codes], waitMs };
       });
+    };
+    const earlyRound = async () => {
+      for (let attempt = 1; attempt <= 5; attempt++) {
+        const result = await round(false);
+        if (result.waitMs !== null && result.waitMs < 800) return result;
+        t.diagnostic(`Early round ${attempt}: voiding wait at release was ${result.waitMs ?? "unobserved"} ms`);
+      }
+      assert.fail("could not release the settlement lock before the voiding's first deadlock check");
+    };
+    // The early round closes the circle before the voiding checks. The late round lets it check before the circle exists.
+    for (const late of [false, true]) {
+      const { run, old, s, form, electric, settled, before, sent, voided, codes } = await (late ? round(true) : earlyRound());
       assert.ok(codes.includes(DEADLOCK), String(codes));
       if (voided.error) {
         // The person at the electricity gets the general message; the settlement is sent.

@@ -102,7 +102,10 @@ test("MGT-170-AC8 companies without a deduction: rent, deposit, dates and totals
 });
 
 test("MGT-170-AC8 work: fewer rows are read than before, for one lease and for a company of 600 leases in one call without statistics", async t => {
-  await h.db.query("ALTER TABLE app.j32_electricity_registrations SET (autovacuum_enabled=false)");
+  // Both readings of a pair have to know the same about every table, or the database may pick a costlier plan for one of them.
+  for (const { t: table } of (await h.db.query<{ t: string }>("SELECT c.oid::regclass::text t FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='r' AND n.nspname IN ('app','public')")).rows) {
+    await h.db.query(`ALTER TABLE ${table} SET (autovacuum_enabled=false)`);
+  }
   const place = (n: number): Place => ({ org: ORG_ID, kind: n % 2 ? "split" : "whole", rent: 3000000, deposit: 0, amount: 100000, share: 20000, billed: n % 4 === 1 });
   const read = async (org: string, ids: string[], old: boolean) => {
     const run = async () => {

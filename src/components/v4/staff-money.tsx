@@ -47,7 +47,7 @@ const Arrow = ({ d }: { d: string }) => <svg viewBox="0 0 24 24" width="18" heig
 const BACK = "m15 5-7 7 7 7", NEXT = "m9 5 7 7-7 7";
 
 /** Brand 4.0 money page (wave4 `r-*`): /m/rent and /m/payments, from the same reads as the 3.0 page. */
-export function StaffMoneyV4({ topups, session, month, tab, bills, reports, error, cursor, notice, highlight, changes, leaseEnd, panel, emptyMonth, confirmed, rejectedToast = false, rejectedRetryHref, rejectedHistory, billHistory, proxyAudit, close, billLog, ways = [] }: StaffMoneyPropsV4) {
+export function StaffMoneyV4({ topups, session, month, tab, bills, reports, error, cursor, notice, highlight, changes, leaseEnd, panel, emptyMonth, confirmed, rejectedToast = false, rejectedRetryHref, rejectedHistory, billHistory, proxyAudit, close, billLog, ways = [], monthNote }: StaffMoneyPropsV4) {
   const locale = session.locale, t = makeT(locale), c = moneyPageCopy(locale), summary = moneySummaryCopy(locale), c169 = mgt169Copy(locale), c226 = mgt226Copy(locale), end = leaseEndCopy(locale);
   const ready = bills.state === "ready" ? bills : null, reported = reports.state === "ready" ? reports : null, zone = ready?.timezone ?? reported?.timezone ?? null, today = ready?.today ?? reported?.today;
   const money = (minor: string, currency: string) => moneyLabel(minor, currency, locale), href = (at: string, view: MoneyTab, from?: string) => moneyHref(at, view, from, close);
@@ -144,6 +144,7 @@ export function StaffMoneyV4({ topups, session, month, tab, bills, reports, erro
 
   const failed = bills.state !== "ready" && bills.state !== "forbidden", retryHref = failed || (reports.state !== "ready" && reports.state !== "forbidden") ? rejectedToast ? rejectedRetryHref ?? here : undefined : undefined;
   const Failed = ({ what }: { what?: string }) => retryHref ? null : <div className="b4-empty" role="alert" data-testid={what ? "money-reports-unavailable" : "money-bills-unavailable"}><p className="b4-say">{what ? `${what}：` : ""}{c169.readFailed}</p><Link className="b4-btn" href={here}>{c169.retry}</Link></div>;
+  const nothing = isMoneySummaryTab(tab) && summary ? summary.emptyMonth.replace("{month}", String(Number(month.slice(5)))) : emptyMonth && ready?.counts.all === 0 ? emptyMonth : t("i_empty");
   const none = visible.length + loose.length === 0 && count(tab) === 0;
   const log = rejectedHistory && visible.some(bill => bill.leaseId === rejectedHistory.leaseId) && changes?.rejectedLog?.includes(rejectedHistory.leaseId) ? rejectedHistory.data : null;
   const stopped = leaseEnd?.history && visible.some(bill => bill.leaseId === leaseEnd.history?.leaseId) ? leaseEnd.history.data : null, logged = billLog ? visible.find(bill => bill.billInvoiceId === billLog.toLowerCase()) : undefined;
@@ -158,7 +159,7 @@ export function StaffMoneyV4({ topups, session, month, tab, bills, reports, erro
       {confirmed ? <div className="b4-confirmed">{confirmed}</div> : null}
       {error ? <div className="b4-note danger" role="alert"><p>{errorText(t, error)}</p>{error === "errors.firstBillCustodianMissing" || error === "errors.firstBillDepositReversalRefused" ? null : <Link className="b4-lk" href={first}>{c169.retry}</Link>}</div> : null}
       <header><h1 className="b4-h1">{ready ? translate(c, "headline", { month: Number(month.slice(5)), total: ready.counts.all, paid: ready.counts.paid }) : brandV3NavigationCopy(locale).money}</h1>
-        {lead ? <p className="b4-m num" data-testid="money-supporting">{lead}</p> : null}{late ? <p className="b4-st danger num" data-testid="money-late">{late}</p> : null}{topups}</header>
+        {lead ? <p className="b4-m num" data-testid="money-supporting">{lead}</p> : null}{late ? <p className="b4-st danger num" data-testid="money-late">{late}</p> : null}{ready && (ready.counts.all || !none) ? monthNote?.(null) : null}{topups}</header>
     </div>
     {close && can(session, "month.close") ? <Link className="b4-lk" href={`/m/close?month=${close}`} data-testid="money-to-close">{c.toClose}</Link> : null}
     {confirms || ways.length ? <div className="b4-money-ways">{confirms ? <Link className="b4-lk" href="/m/payments/list">{t("i_nav_inbox")}</Link> : null}
@@ -169,7 +170,7 @@ export function StaffMoneyV4({ topups, session, month, tab, bills, reports, erro
     {ready || reported ? <nav className="b4-flt" aria-label={c.status}>{MONEY_FILTERS_V4.filter(item => item.tab !== "yours" || reports.state !== "forbidden").map(item => <Link key={item.tab} href={href(month, item.tab)} aria-current={item.on.includes(tab) ? "page" : undefined} data-testid={`money-tab-${item.label}`}>{c[item.label]} <span className="num">{count(item.tab) ?? "—"}</span></Link>)}</nav> : null}
     {visible.length + loose.length ? <ResponsiveList className="b4-money-list" enabled={wide} wide={table}>
       <ul className={`b4-list${wide ? " v3-narrow-only" : ""}`}>{loose.map(line => <li key={line.report.id} data-testid={line.other ? "money-other" : "money-report-only"}><div>{looseTitle(line)}{looseStatus(line.report)}</div><div className="b4-due"><Confirm report={line.report} /></div></li>)}{visible.map(phoneRow)}</ul></ResponsiveList>
-      : none ? <p data-testid="money-empty">{isMoneySummaryTab(tab) && summary ? summary.emptyMonth.replace("{month}", String(Number(month.slice(5)))) : emptyMonth && ready?.counts.all === 0 ? emptyMonth : t("i_empty")}</p> : null}
+      : none ? monthNote && ready?.counts.all === 0 ? <div data-testid="money-empty">{monthNote(nothing)}</div> : <p data-testid="money-empty">{nothing}</p> : null}
     {cursor !== undefined || nextCursor ? <nav className="b4-money-end">{cursor === undefined ? null : <Link className="b4-lk" href={first}>{c.first}</Link>}{nextCursor ? <Link className="b4-lk" href={href(month, tab, nextCursor)}>{c.next}</Link> : null}</nav> : null}
   </section></div>
     {log ? sheet(log.state !== "ready" ? <p role="alert" data-testid="money-rejected-history-failed">{c169.readFailed}</p> : <><p className="b4-m">{c169.historyLead}</p><ul className="b4-list b4-rlog" data-testid="money-rejected-history">{log.lines.map(line => <li key={line.id} data-report-id={line.id}><div>

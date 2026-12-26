@@ -321,6 +321,7 @@ body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:var(--c-s
 .b4.b4.b4.b4 .b4-today .b4-fold > :last-child:is(.b4-list,.b4-setup) { margin-bottom:0; }
 .b4.b4.b4.b4 .b4-today .b4-fold > :last-child:is(.b4-list,.b4-setup) > li:last-child { border-bottom:0; }
 .b4.b4.b4.b4 .b4-today a.b4-month { color:inherit; text-decoration:none; }
+.b4.b4.b4.b4 .b4-today .v3-month-note { margin-top:-16px; }
 .b4.b4.b4.b4 .b4-today .v3-today-snoozed { padding:0; border-top:0; }
 .b4.b4.b4.b4 .b4-today .b4-more { margin-right:20px; }
 .b4.b4.b4.b4 .b4-today > .b4-keep:empty { display:none; }
