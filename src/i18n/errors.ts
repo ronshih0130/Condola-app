@@ -31,6 +31,7 @@ export const ERRORS: Record<string, string> = {
   "errors.amount": "i_amount",
   "errors.depositStep": "i_deposit_half_step",
   "errors.expenseAmount": "i_expense_amount",
+  "errors.vendorChoose": "i_vendor_choose",
   "errors.monthClosed": "i_month_locked",
   "errors.monthCloseRetry": "i_month_close_retry",
   "errors.monthClosePending": "i_month_close_pending",

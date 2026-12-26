@@ -34,7 +34,7 @@ import { RepairCostCheck } from "../repair-cost-check";
 import { RepairPayerNote, RepairPostExpense } from "../repair-post-expense";
 import { RepairSeen } from "../repair-seen";
 import { statusKey } from "../ui";
-import { vendorOption } from "../vendor-dispatch";
+import { vendorLine } from "../../server/vendor-line";
 import { DispatchLink } from "../v3/m/ops-drawer";
 import { agreementStop, agreementWords, stopLine, visitStop } from "../v3/m/tickets/agreement-words";
 import { repairLead } from "../v3/tenant/repair";
@@ -237,7 +237,7 @@ function VendorForms({ ticket, vendors, picked, window, t }: { ticket: string; v
     <button className={vendors.length ? "b4-btn wide" : "b4-btn pri wide"} type="submit">{t("i_vendor_add_title")}</button></form>;
   if (!vendors.length) return <div className="b4-form" data-testid="vendor-empty"><p>{t("i_vendor_none")}<br /><span className="b4-m">{t("i_vendor_none_hint")}</span></p>{add}</div>;
   return <div className="b4-form"><form action={actionDispatchVendor} className="b4-form" data-testid="vendor-dispatch-form"><Hidden ticket={ticket} />
-    <label className="b4-f">{t("i_vendor_pick")}<select className="b4-inp" name="vendorId" required defaultValue={vendors.some(v => v.id === picked) ? picked : ""}><option value="">{t("i_vendor_choose")}</option>{vendors.map(v => <option key={v.id} value={v.id}>{vendorOption(v, t)}</option>)}</select></label>
+    <label className="b4-f">{t("i_vendor_pick")}<select className="b4-inp" name="vendorId" required defaultValue={vendors.some(v => v.id === picked) ? picked : ""}><option value="">{t("i_vendor_choose")}</option>{vendors.map(v => <option key={v.id} value={v.id}>{vendorLine(v, t)}</option>)}</select></label>
     <label className="b4-f">{t("i_vendor_contact_hours")}<input className="b4-inp" name="contactWindow" required data-required-message={t("i_vendor_contact_hours_empty")} defaultValue={window} /></label>
     <p className="b4-m">{t("i_vendor_record_only")}<br />{t("i_vendor_notify_tenant")}<br />{t("i_vendor_notify_tenant_hint")}</p>
     <button className="b4-btn pri wide" type="submit">{t("i_vendor_dispatch_send")}</button></form>
