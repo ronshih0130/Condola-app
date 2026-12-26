@@ -1386,7 +1386,8 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="tru
 .b4.b4.b4.b4 .b4-team-join .b4-lk { justify-self:start; min-height:44px; }
 .b4.b4.b4.b4 .b4-team-join button.b4-lk { border:0; padding:0; background:none; }
 .b4.b4.b4.b4 .b4-team-join .b4-inp { min-width:0; min-height:44px; }
-.b4.b4.b4.b4 .b4-team-join .b4-ck a { display:inline-flex; align-items:center; min-height:44px; }
+/* A link inside a sentence wraps with it; the padding is for the finger and moves no line. */
+.b4.b4.b4.b4 .b4-team-join .b4-ck a { padding-block:6px; }
 
 /* My account (MGT-137, PLT-61). */
 .b4.b4.b4.b4 .b4-account { display:grid; gap:16px; min-width:0; max-width:900px; overflow-wrap:anywhere; }
@@ -1401,6 +1402,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="tru
 .b4.b4.b4.b4 .b4-account-sections .b4-list > li > .b4-lk:only-child { grid-column:1/-1; justify-content:space-between; gap:8px; }
 .b4.b4.b4.b4 .b4-account-sections [aria-current=true] { color:var(--c-text); }
 .b4.b4.b4.b4 .b4-account :is(.b4-btn,.b4-lk,.b4-inp) { min-height:44px; }
+.b4.b4.b4.b4 .b4-account p .b4-lk { display:inline; min-height:0; padding-block:12px; }
 .b4.b4.b4.b4 .b4-account button.b4-lk { border:0; padding:0; background:none; }
 .b4.b4.b4.b4 .b4-account .b4-pn .b4-list .b4-lk { justify-content:center; min-width:44px; }
 .b4.b4.b4.b4 .b4-account .b4-pn .b4-form > * { min-width:0; margin:0; }

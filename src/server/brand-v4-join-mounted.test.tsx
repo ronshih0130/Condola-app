@@ -101,8 +101,12 @@ test("PLT-81 team invitation uses the same fields and actions in both looks", { 
         if (!v4) return;
         assert.equal(await page.locator(".b4-btn.pri:visible").count(), primary);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-        for (const target of await page.locator(".b4-lk:visible, .b4-inp:visible, .b4-btn:visible, .b4-ck a:visible").all()) {
+        for (const target of await page.locator(".b4-lk:visible, .b4-inp:visible, .b4-btn:visible").all()) {
           assert.ok((await target.boundingBox())!.height >= 44);
+        }
+        // The two links run inside their sentence: no taller line, and the tick stands on the first one.
+        for (const link of await page.locator(".b4-ck a:visible").all()) {
+          assert.equal(await link.evaluate(node => getComputedStyle(node).display), "inline");
         }
       };
       const enterCode = async (value = "123456") => { await code.fill(value); await join.click(); };

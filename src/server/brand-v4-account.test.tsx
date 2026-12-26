@@ -160,6 +160,7 @@ test("MGT-137 returns use the relevant sheet, field and existing status copy", a
   assert.match(await draw({ error: "errors.mismatch" }), /<dialog[^>]*>[\s\S]*<input(?=[^>]*name="confirm")(?=[^>]*aria-invalid="true")[^>]*>[\s\S]*role="alert"/);
   assert.match(await draw({ error: "errors.weakPassword" }), /<dialog[^>]*>[\s\S]*<input(?=[^>]*name="password")(?=[^>]*aria-invalid="true")[^>]*>[\s\S]*role="alert"/);
   assert.match(await draw({ error: "errors.authInvalid" }), /<dialog[^>]*>[\s\S]*<input(?=[^>]*name="current")(?=[^>]*aria-invalid="true")[^>]*>[\s\S]*role="alert"/);
+  assert.match(await draw({ error: "errors.authInvalid" }), /name="current"[^>]*>[^<]*<p class="b4-err" role="alert"[^>]*>密碼不正確。請再試一次。<\/p>/);
   assert.match(await draw({ error: "errors.generic" }), /class="b4-err" role="alert"/);
   assert.doesNotMatch(await draw({ error: "errors.generic" }), /<dialog/);
   assert.ok((await draw({ saved: "1" })).includes(t("i_saved")));
@@ -177,4 +178,17 @@ test("MGT-137 devices use the existing browser families and fall back to the ori
   assert.equal(v4.accountDeviceLabel("Custom/1.0", unknown), "Custom/1.0");
   assert.equal(v4.accountDeviceLabel("", unknown), unknown);
   assert.equal(v4.accountDeviceLabel(null, unknown), unknown);
+});
+
+test("MGT-137 in 4.0 the sentence about the name stands only beside its field, and the new password is called so", async () => {
+  const { page } = pageMock();
+  const draw = async (params: AccountParams, look: typeof v4 | undefined = v4) => render(await page.AccountSection({ session, params, v4: look }));
+  const scope = "此名稱適用於你的整個帳號，Email 不會變更。";
+  assert.equal((await draw({})).includes(scope), false);
+  assert.equal((await draw({ panel: "name" })).split(scope).length, 2);
+  const password = await draw({ panel: "password" });
+  assert.match(password, /目前密碼[\s\S]*>新密碼<input/);
+  const old = render(await page.AccountSection({ session, params: {} }));
+  assert.equal(old.split(scope).length, 2);
+  assert.doesNotMatch(old, /新密碼/);
 });

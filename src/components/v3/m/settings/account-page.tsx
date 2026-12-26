@@ -59,14 +59,18 @@ export function AccountContent({ session, params, read, backup, v4 }: {
     : params.panel === "password" || params.panel === "mfa" || params.panel === "devices" || (params.panel === "name" && named) ? params.panel : null;
   const inMfa = panel === "mfa" && (params.enroll === "1" || params.error === "errors.mfaRequired");
   // A wrong code isn't a wrong password: the sign-in page's own sentence for it.
-  const error = v4 && words && inMfa && params.error === "errors.authInvalid" ? words.twoStep.wrong : v4?.errorText(t, params.error) ?? "";
+  const error = v4 && words && inMfa && params.error === "errors.authInvalid" ? words.twoStep.wrong
+    // Nobody types an Email here, so a wrong current password isn't the sign-in page's sentence either.
+    : v4?.errorText(t, passwordKey === "current" ? "i_portal_password_wrong" : params.error) ?? "";
   const alert = error ? <p className="b4-err" role="alert" data-testid="error-banner">{error}</p> : null;
   const pending = t("i_portal_working");
   const signOutOthers = t("i_sign_out_others");
-  const basicsNote = staff || profileMessage ? <div className={v4 ? "b4-m" : "v3-acct-note"}>
-    {staff ? <p>{profileCopy.scope}</p> : null}
+  // 4.0 says what the name is for beside the field, in the sheet where it is changed.
+  const sandbox = staff && session.environment === "sandbox";
+  const basicsNote = (v4 ? sandbox || (profileMessage && !named) : staff || profileMessage) ? <div className={v4 ? "b4-m" : "v3-acct-note"}>
+    {staff && !v4 ? <p>{profileCopy.scope}</p> : null}
     {profileMessage && (!v4 || !named) ? v4 ? <p className="b4-err" role="alert">{profileMessage}</p> : <p role="status">{profileMessage}</p> : null}
-    {staff && session.environment === "sandbox" ? <p>{profileCopy.sandbox} <a className={v4 ? "b4-lk" : undefined} href="/api/env?set=live&next=%2Fm%2Faccount">{profileCopy.live}</a></p> : null}
+    {sandbox ? <p>{profileCopy.sandbox} <a className={v4 ? "b4-lk" : undefined} href="/api/env?set=live&next=%2Fm%2Faccount">{profileCopy.live}</a></p> : null}
   </div> : null;
   const nameEdit = read.profile.state === "ready" ? <form action={actionSaveStaffDisplayName} className={v4 ? "b4-form" : undefined}>
     <label className={v4 ? "b4-f" : "f"} htmlFor="staff-display-name">{profileCopy.label}</label>
@@ -85,7 +89,7 @@ export function AccountContent({ session, params, read, backup, v4 }: {
         <v4.AccountFieldV4 className="b4-inp" name="current" type="password" autoComplete="current-password" aria-invalid={passwordKey === "current" || undefined} />
         {passwordKey === "current" ? alert : null}
       </label>
-      <v4.PasswordFieldsV4 label={t("i_password")} help={words.passwordHelp} error={passwordKey === "password" ? error : ""}
+      <v4.PasswordFieldsV4 label={words.newPassword} help={words.passwordHelp} error={passwordKey === "password" ? error : ""}
         invalidConfirm={passwordKey === "confirm"} accountErrors />
       <PendingSubmit className="b4-btn pri wide" idle={t("i_save_password")} pending={pending} />
     </> : <>
