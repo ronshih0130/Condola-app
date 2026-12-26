@@ -102,7 +102,7 @@ test("one repair, sent: title, line, whose turn, what was sent, messages; it can
   const html = one(progress("open"));
   assert.match(html, /<h1 class="b4-h1">冷氣不冷<\/h1><ol class="b4-steps".*已回報，等示範物業派師傅。/);
   assert.equal(now(html), "已回報"); assert.equal(solids(html), 0);
-  assert.match(html, /回報時間<\/dt><dd>2026年12月21日.*問題類型<\/dt><dd>空調.*方便的時段<\/dt><dd>平日晚上、週末/);
+  assert.match(html, /回報時間<\/dt><dd>2026\/12\/21.*問題類型<\/dt><dd>冷氣.*方便的時段<\/dt><dd>平日晚上、週末/);
   assert.match(html, /<b>示範物業<\/b>.*可以，約好時間會先告訴你。/); assert.doesNotMatch(html, /林租客/, "the filing itself is the reported date, not a message");
   assert.match(html, /<summary class="b4-btn wide">留言或加照片/); assert.match(html, /\/api\/tickets\/photos\/p1/);
   assert.match(html, new RegExp(`id=${id}&cancel=1`)); assert.doesNotMatch(html, /repair-cancel-locked/);
@@ -146,7 +146,7 @@ test("the company's note, a reopened repair and 授權進入 keep their own ways
 
 test("done and cancelled lead to a new repair; a cancelled one draws no line and takes no more messages", () => {
   const done = one(progress("closed"));
-  assert.match(done, /這件報修已經完成。.*href="\/t\/repair\?new=1"[^>]*>新增報修/); assert.equal(now(done), "已完成"); assert.match(done, />已完成・2026年12月24日</);
+  assert.match(done, /這件報修已經完成。.*href="\/t\/repair\?new=1"[^>]*>新增報修/); assert.equal(now(done), "已完成"); assert.match(done, />已完成・2026\/12\/24</);
   const off = one(progress("cancelled"));
   assert.match(off, /這件報修已取消。/); assert.doesNotMatch(off, /b4-steps|留言或加照片|cancel=1/); assert.match(off, /可以，約好時間會先告訴你。/);
 });
