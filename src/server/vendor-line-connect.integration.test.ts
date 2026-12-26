@@ -2,12 +2,14 @@ import "next/dist/server/node-environment-baseline";
 import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
-import test from "node:test";
+import test, { mock } from "node:test";
+import nextHeaders from "next/headers";
 import { Client } from "pg";
 import { GET as openJob } from "../app/vendor-account/jobs/[jobId]/route";
 import { GET as page, POST as agreeRoute } from "../app/(line)/v/connect/route";
 import { cookieName, SESSION_COOKIE } from "../lib/cookie-names";
 import { createSession } from "./auth";
+import { actionSignIn } from "./auth-actions";
 import { svc } from "./db";
 import { sessionLanding } from "./b064-notification-landing";
 import { ORG_COOKIE } from "./org-scope";
@@ -16,7 +18,7 @@ import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { PRIVACY_VERSION, TERMS_VERSION } from "./legal-versions";
 import { randomProof } from "./line/login-link";
 import { vendorMatchGET, vendorMatchPOST } from "./line/vendor-match-routes";
-import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
+import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE } from "./line/login-routes";
 import { runLineNow } from "./line/line-now";
 import { runLinePushes } from "./line/push-runner";
 import { vendorJobLine } from "./line/vendor-connect";
@@ -168,6 +170,27 @@ async function connected() {
   await allow(j.vendor);
   return { ...j, sub, jar, session: jar.get(cookieName(SESSION_COOKIE)) };
 }
+/** An account the vendor claimed with an Email invitation, before any LINE. */
+async function account(vendor: string, org = ORG_ID, user = randomUUID()) {
+  const email = `${user}@vendor.example.test`, password = "LocalFixturePassword42!";
+  await db.query("INSERT INTO auth.users(id,email,role,aud,email_confirmed_at,encrypted_password) VALUES($1,$2,'authenticated','authenticated',now(),crypt($3,gen_salt('bf'))) ON CONFLICT(id) DO NOTHING", [user, email, password]);
+  const invite = (await db.query(`INSERT INTO app.b026_vendor_account_invites(org_id,contact_id,user_id,token_hash,created_by,expires_at,claimed_at)
+    VALUES($1,$2,$3,$4,$5,now()+interval '1 day',now()) RETURNING id`, [org, vendor, user, sha(randomUUID()), org === ORG_ID ? USERS.admin : USERS.coastAdmin])).rows[0].id;
+  await db.query("INSERT INTO app.b026_vendor_accounts(org_id,contact_id,user_id,invite_id) VALUES($1,$2,$3,$4)", [org, vendor, user, invite]);
+  return { user, email, password };
+}
+/** The sign-in form as the page posts it, in the same browser. Answers with the next address. */
+async function signIn(jar: Jar, who: { email: string; password: string }, next: string) {
+  const cookies = mock.method(nextHeaders, "cookies", async () => ({ get: (name: string) => jar.has(name) ? { name, value: jar.get(name)! } : undefined,
+    set: (name: string, value: string) => { if (value) jar.set(name, value); else jar.delete(name); }, delete: (name: string) => { jar.delete(name); } }));
+  const headers = mock.method(nextHeaders, "headers", async () => new Headers({ "x-pathname": "/login" }));
+  const form = new FormData();
+  for (const [name, value] of Object.entries({ email: who.email, password: who.password, next })) form.set(name, value);
+  try { await actionSignIn(form); return assert.fail("the action ends in a redirect"); }
+  catch (error) { return String((error as { digest?: string }).digest).split(";")[2]; }
+  finally { cookies.mock.restore(); headers.mock.restore(); }
+}
+const holds = (jar: Jar, session?: string) => { if (session) jar.set(cookieName(SESSION_COOKIE), session); return jar; };
 /** The job page as this browser gets it: what is drawn, and what is sent to its client components. */
 async function jobPage(token: string, jar: Jar, line: string) {
   const [React, { workAsyncStorage }, { workUnitAsyncStorage }, { RequestCookies }, { RequestCookiesAdapter }, { AppRouterContext }, { renderToReadableStream }, { default: Page }] = await Promise.all([
@@ -232,7 +255,8 @@ test("AC2: nothing is written before 「同意並開啟」: closing the page, go
   assert.deepEqual([(await shown(jar)).status, (await shown(jar)).next], [303, `/v/${j.token}?line=error`]);
   assert.deepEqual(await written(), before, "an expired return");
   // Another browser can't use this visit, and pressing cancel in LINE changes nothing either.
-  assert.equal((await shown(jarOf())).status, 404);
+  // Spec-Change: it is led to the vendor's own page, where a bare error text stood before.
+  assert.deepEqual([(await shown(jarOf())).status, (await shown(jarOf())).next], [303, "/vendor-account"]);
   assert.equal((await visit(j.token, person(), "connect", jarOf(), true)).next, `/v/${j.token}`);
   assert.deepEqual(await written(), before);
 });
@@ -301,6 +325,124 @@ test("AC2: where somebody else is signed in, the vendor is connected all the sam
     await stays(await jobPage(first.token, jar, "connected"), "the job page after the list");
   }
   assert.deepEqual((await links(other.vendor)).map(l => [l.status, l.notification_opt_in]), [["linked", true]]);
+});
+
+test("AC2: a vendor with an account signs in to it before LINE is connected, and comes back to the same job", async () => {
+  const j = await job(), who = await account(j.vendor), sub = person(), { jar, next } = await visit(j.token, sub);
+  assert.equal(next, "/v/connect");
+  const before = await written(true), asked = await shown(jar);
+  assert.equal(asked.status, 200);
+  assert.match(asked.html, /此廠商已有帳號，請先登入，再連結 LINE。不登入也可以回到本案繼續處理。/);
+  assert.match(asked.html, /<a class="v-token-primary" href="\/login\?next=%2Fv%2Fconnect">登入<\/a>/);
+  assert.ok(asked.html.includes(`href="/v/${j.token}"`), "the way back to the job");
+  assert.doesNotMatch(asked.html, /connect-form|connect-data|<script/, "nothing to agree to yet");
+  assert.ok(!asked.html.includes(who.email), "the page names no address");
+  assert.deepEqual(await written(true), before, "nothing is written before signing in");
+
+  assert.equal(await signIn(jar, who, "/v/connect"), "/auth/enter?next=%2Fv%2Fconnect");
+  const session = jar.get(cookieName(SESSION_COOKIE))!, page = await shown(jar);
+  assert.match(page.html, /<p>日後的派工和到場時間會傳到這個 LINE。<\/p>/);
+  assert.doesNotMatch(page.html, /會為你建立廠商帳號/, "they have one");
+  assert.deepEqual(await agree(jar), { status: 200, next: `/v/${j.token}?line=connected` });
+  await settled(); await allow(j.vendor);
+  assert.deepEqual((await db.query("SELECT a.user_id,i.provider_user_hash AS hash FROM app.b026_vendor_accounts a JOIN app.b033_line_identities i ON i.id=a.line_identity_id WHERE a.contact_id=$1", [j.vendor])).rows,
+    [{ user_id: who.user, hash: identityHash(sub) }], "the same account, with this LINE");
+  assert.equal((await line(j, jar.get(cookieName(SESSION_COOKIE))) as { signedIn: boolean }).signedIn, true);
+  assert.ok(session);
+  // The next job goes to this LINE.
+  await job({ vendor: j.vendor, accepted: false });
+  assert.deepEqual(pushes.map(push => push.to), [sub]);
+});
+
+test("AC2: a vendor with an account: whoever isn't signed in to it gets no connection, no sign-in and no message", async () => {
+  const other = await connected();
+  for (const [label, session] of [["nobody is signed in", undefined], ["another vendor is", other.session], ["an administrator is", await createSession(USERS.admin, false, { ua: "local", ip: null })]] as const) {
+    const j = await job(), who = await account(j.vendor), sub = person(), jar = holds(jarOf(), session);
+    pushes = [];
+    // The page as an account's own holder would have it, then sent without their sign-in.
+    const own = await createSession(who.user, false, { ua: "local", ip: null });
+    assert.equal((await visit(j.token, sub, "connect", jar)).next, "/v/connect", label);
+    const theirs = await shown(holds(new Map(jar), own)), { flow, shownTerms } = JSON.parse(/id="connect-data">([^<]+)</.exec(theirs.html)![1]);
+    const before = await written(true), page = await shown(jar);
+    assert.match(page.html, session ? /請改用廠商帳號登入.*你目前登入的不是此廠商的帳號。請先登出，再用廠商帳號登入。/ : /請先登入廠商帳號/, label);
+    assert.doesNotMatch(page.html, session ? /connect-form|<script|\/login/ : /connect-form|<script/, label);
+    assert.ok(!page.html.includes(who.email) && !page.html.includes(who.user), `${label}: the page says nothing more about the account`);
+    const sent = await agreeRoute(request("/v/connect", jar, { flow, terms: "true", line: "true", shownTerms }));
+    assert.equal(sent.status, 409, label);
+    assert.ok(!sent.headers.getSetCookie().some(value => value.startsWith(`${cookieName(SESSION_COOKIE)}=`)), label);
+    assert.equal(jar.get(cookieName(SESSION_COOKIE)), session, label);
+    assert.deepEqual(await written(true), before, `${label}: nothing is written`);
+    assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_line_identities WHERE provider_user_hash=$1", [identityHash(sub)])).rows[0].n, 0, label);
+    await allow(j.vendor); await job({ vendor: j.vendor, accepted: false });
+    assert.deepEqual(pushes, [], `${label}: no later message`);
+  }
+});
+
+test("AC2: a sign-out while the page is open leads back to the sign-in, and the visit goes on after it", async () => {
+  const j = await job(), who = await account(j.vendor), { jar } = await visit(j.token, person());
+  await signIn(jar, who, "/v/connect");
+  const { flow, shownTerms } = JSON.parse(/id="connect-data">([^<]+)</.exec((await shown(jar)).html)![1]);
+  await db.query("UPDATE auth_sessions SET revoked_at=now() WHERE user_id=$1", [who.user]);
+  assert.equal((await agreeRoute(request("/v/connect", jar, { flow, terms: "true", line: "true", shownTerms }))).status, 409);
+  assert.match((await shown(jar)).html, /請先登入/);
+  await signIn(jar, who, "/v/connect");
+  assert.deepEqual(await agree(jar), { status: 200, next: `/v/${j.token}?line=connected` });
+});
+
+test("AC2: a vendor who took LINE off their account signs in before it is connected again; one who only has LINE needs no sign-in", async () => {
+  const j = await job(), who = await account(j.vendor), sub = person(), first = await visit(j.token, sub, "connect", holds(jarOf(), await createSession(who.user, false, { ua: "local", ip: null })));
+  assert.equal((await agree(first.jar)).status, 200);
+  const only = await connected();
+  for (const vendor of [j.vendor, only.vendor]) await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now(),notification_opt_in=false WHERE contact_id=$1", [vendor]);
+  const before = await written(true), back = await visit(j.token, sub);
+  assert.match((await shown(back.jar)).html, /請先登入廠商帳號/);
+  assert.deepEqual(await written(true), before);
+  const again = await visit(only.token, only.sub);
+  assert.deepEqual(await agree(again.jar), { status: 200, next: `/v/${only.token}?line=connected` });
+});
+
+test("AC2: an account without a password is connected as before, with no extra sign-in", async () => {
+  // LINE made the account; the vendor has another phone and another LINE account by now.
+  const v = await connected(), linkId = (await vendorPage(admin, v.vendor))!.line!.cancel!;
+  assert.equal(await cancelVendorLine(admin, { contactId: v.vendor, linkId }), true);
+  const later = await job({ vendor: v.vendor }), sub = person(), again = await visit(later.token, sub);
+  assert.equal(again.next, "/v/connect");
+  assert.doesNotMatch((await shown(again.jar)).html, /\/login/);
+  assert.equal((await agree(again.jar)).status, 200);
+  assert.deepEqual((await links(v.vendor)).map(l => l.status), ["unlinked", "linked"]);
+  assert.equal((await db.query("SELECT i.provider_user_hash h FROM app.b026_vendor_accounts a JOIN app.b033_line_identities i ON i.id=a.line_identity_id WHERE a.contact_id=$1", [v.vendor])).rows[0].h, identityHash(sub));
+  // An address without a password, which can't set one either.
+  const j = await job(), who = await account(j.vendor);
+  await db.query("UPDATE auth.users SET encrypted_password=NULL WHERE id=$1", [who.user]);
+  assert.deepEqual(await agree((await visit(j.token, person())).jar), { status: 200, next: `/v/${j.token}?line=connected` });
+});
+
+test("AC2: signing in takes longer than LINE's answer counts: back on the job, which offers LINE again", async () => {
+  const j = await job(), who = await account(j.vendor), { jar } = await visit(j.token, person());
+  const card = await page(request("/v/connect", jar)), kept = card.headers.getSetCookie();
+  for (const name of [LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE]) assert.ok(kept.some(value => value.startsWith(`${cookieName(name)}=${jar.get(cookieName(name))};`) && /Max-Age=3600/.test(value)), name);
+  await db.query("UPDATE app.b033_line_flows SET expires_at=now()-interval '1 second' WHERE verified_hash IS NOT NULL AND consumed_at IS NULL");
+  assert.equal(await signIn(jar, who, "/v/connect"), "/auth/enter?next=%2Fv%2Fconnect");
+  assert.deepEqual([(await shown(jar)).status, (await shown(jar)).next], [303, `/v/${j.token}`]);
+  assert.deepEqual(await line(j, jar.get(cookieName(SESSION_COOKIE))), { state: "offer" });
+});
+
+test("AC2: without a visit the address leads to the vendor's own page", async () => {
+  for (const jar of [new Map() as Jar, holds(jarOf(), (await connected()).session)]) assert.deepEqual([(await shown(jar)).status, (await shown(jar)).next], [303, "/vendor-account"]);
+});
+
+test("AC2 and AC6: an account of two companies, and one with another LINE already, are refused as before, signed in or not", async () => {
+  const here = await job(), there = await job({ by: foreign }), who = await account(here.vendor);
+  await account(there.vendor, ORG2_ID, who.user);
+  const taken = await connected();
+  for (const [label, j, user] of [["two companies", here, who.user], ["two companies, from the other", there, who.user],
+    ["another LINE", taken, (await db.query("SELECT user_id FROM app.b026_vendor_accounts WHERE contact_id=$1", [taken.vendor])).rows[0].user_id as string]] as const) {
+    for (const session of [undefined, await createSession(user, false, { ua: "local", ip: null })]) {
+      const before = await written(true), { next } = await visit(j.token, person(), "connect", holds(jarOf(), session));
+      assert.equal(next, `/v/${j.token}?line=refused`, `${label}, ${session ? "signed in" : "not signed in"}`);
+      assert.deepEqual(await written(true), before, label);
+    }
+  }
 });
 
 test("AC3: not a friend, not known and later a friend, with LINE's events alone too", async t => {
@@ -550,19 +692,25 @@ test("AC7: cancelling ends the connection, the account it made, its sessions, it
 });
 
 test("AC7: cancelling leaves what belongs to somebody else: another vendor's connection and an account from before", async () => {
-  const other = await connected(), j = await job(), user = randomUUID(), sub = person();
-  await db.query("INSERT INTO auth.users(id,email,role,aud,email_confirmed_at) VALUES($1,$2,'authenticated','authenticated',now())", [user, `${user}@example.invalid`]);
-  const invite = (await db.query(`INSERT INTO app.b026_vendor_account_invites(org_id,contact_id,user_id,token_hash,created_by,expires_at,claimed_at)
-    VALUES($1,$2,$3,$4,$5,now()+interval '1 day',now()) RETURNING id`, [ORG_ID, j.vendor, user, sha(randomUUID()), USERS.admin])).rows[0].id;
-  await db.query("INSERT INTO app.b026_vendor_accounts(org_id,contact_id,user_id,invite_id) VALUES($1,$2,$3,$4)", [ORG_ID, j.vendor, user, invite]);
-  const { jar, next } = await visit(j.token, sub);
-  if (next === "/v/connect") {
-    assert.equal((await agree(jar)).status, 200);
-    const linkId = (await vendorPage(admin, j.vendor))!.line!.cancel!;
-    assert.equal(await cancelVendorLine(admin, { contactId: j.vendor, linkId }), true);
-  } else assert.equal(next, `/v/${j.token}?line=refused`);
+  const other = await connected(), j = await job(), { user } = await account(j.vendor), sub = person();
+  // Spec-Change: an account from before is connected by its holder, signed in.
+  const { jar, next } = await visit(j.token, sub, "connect", holds(jarOf(), await createSession(user, false, { ua: "local", ip: null })));
+  assert.equal(next, "/v/connect");
+  assert.equal((await agree(jar)).status, 200);
+  const linkId = (await vendorPage(admin, j.vendor))!.line!.cancel!;
+  assert.equal(await cancelVendorLine(admin, { contactId: j.vendor, linkId }), true);
   assert.equal((await db.query("SELECT count(*)::int n FROM app.b026_vendor_accounts WHERE contact_id=$1 AND user_id=$2", [j.vendor, user])).rows[0].n, 1);
   assert.equal((await db.query("SELECT count(*)::int n FROM auth.users WHERE id=$1", [user])).rows[0].n, 1);
   assert.deepEqual((await links(other.vendor)).map(l => [l.status, l.notification_opt_in]), [["linked", true]]);
   assert.equal((await vendorNotificationAccess(other.session, ORG_ID)).state, "on");
+  // The account stays its holder's: the LINE from before asks for the sign-in like any other, and another LINE can be connected.
+  const later = await job({ vendor: j.vendor }), before = await written(true);
+  const former = await visit(later.token, sub), asked = await shown(former.jar);
+  assert.deepEqual([former.next, asked.status], ["/v/connect", 200]);
+  assert.match(asked.html, /請先登入廠商帳號/);
+  assert.doesNotMatch(asked.html, /connect-form/);
+  assert.deepEqual(await written(true), before);
+  const another = await visit(later.token, person(), "connect", holds(jarOf(), await createSession(user, false, { ua: "local", ip: null })));
+  assert.deepEqual(await agree(another.jar), { status: 200, next: "/v/link" }, "connected; their other open repair is listed first, as for everybody");
+  assert.deepEqual((await links(j.vendor)).map(l => l.status), ["unlinked", "linked"]);
 });
