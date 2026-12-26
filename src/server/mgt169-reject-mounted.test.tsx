@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
-import { launchMountedBrowser } from "./mounted-browser";
+import { appReact, launchMountedBrowser } from "./mounted-browser";
 
 // MGT-169-AC1…AC4 mounted: the real OpsDrawer + PayConfirmChoice (React state, focus, Escape) in a local headless
 // browser; only the server action and the Next router are stubbed. R35-REJ-ENTRY → R35-REJ-REASON → R35-REJ-ERR:
@@ -69,7 +69,7 @@ test("MGT-169 reject panel mounted: entry, validation and focus, cancel, failure
   const bundle = await build({
     stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' },
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "next-navigation", namespace: "stub" }));
       b.onResolve({ filter: /^next\/link$/ }, () => ({ path: "next-link", namespace: "stub" }));
       b.onResolve({ filter: /b169-actions$/ }, () => ({ path: "actions", namespace: "stub" }));

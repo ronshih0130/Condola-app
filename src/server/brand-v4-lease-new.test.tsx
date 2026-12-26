@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { launchMountedBrowser, mountedBrowserAvailable } from "@/server/mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "@/server/mounted-browser";
 
 /* The real wizard and the real 4.0 pages in a browser; only the three server calls are replaced. */
 const setup = `
@@ -24,7 +24,7 @@ async function open(t: { after: (fn: () => Promise<void>) => void }, over: objec
     "next/navigation": "export const useRouter=()=>({push(){},replace(){},refresh(){}});export const usePathname=()=>'/m/leases/new';export const useSearchParams=()=>new URLSearchParams();",
   };
   const bundle = await build({ stdin: { contents: setup, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" }, tsconfig: "tsconfig.json",
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /.*/ }, args => args.path in stubs ? { path: args.path, namespace: "stub" } : undefined);
       b.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ contents: stubs[args.path], loader: "js" }));
     } }] });

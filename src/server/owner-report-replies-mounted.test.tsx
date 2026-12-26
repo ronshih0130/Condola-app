@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { RecordReportReplyInput } from "./owner-finance-replies";
-import { launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 
 const statementId = "statement";
 const question = "這筆維修費有單據嗎？";
@@ -90,7 +90,7 @@ test("OWN-03 / J7.6: mounted replies unlock when the write settles during suspen
     stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic",
     define: { "process.env.NODE_ENV": '"production"' },
-    plugins: [{ name: "mock-owner-reply-action", setup(b) {
+    plugins: [appReact, { name: "mock-owner-reply-action", setup(b) {
       b.onResolve({ filter: /^@\/server\/owner-finance-replies-actions$/ }, () => ({ path: "action", namespace: "stub" }));
       b.onLoad({ filter: /^action$/, namespace: "stub" }, () => ({
         contents: "export const recordReportReplyAction = input => window.fixture.recordAction(input);",

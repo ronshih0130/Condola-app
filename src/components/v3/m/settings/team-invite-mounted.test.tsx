@@ -4,7 +4,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { TeamRowV3 } from "../../../../server/b073-team";
-import { launchMountedBrowser, mountedBrowserAvailable } from "../../../../server/mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "../../../../server/mounted-browser";
 import { TeamView } from "./team";
 
 // MGT-133-AC2a and the list on a phone. The real form and the real list in a local headless browser; nothing leaves it.
@@ -36,7 +36,7 @@ test("the team list fits a phone, and an Email invited twice leads to its row", 
   const { build } = await import("esbuild");
   const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false,
     platform: "browser", jsx: "automatic", tsconfig: "tsconfig.json", define: { "process.env.NODE_ENV": '"test"', "process.env": "{}" },
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /server\/auth-actions$/ }, () => ({ path: "actions", namespace: "stub" }));
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "navigation", namespace: "stub" }));
       b.onResolve({ filter: /components\/link$/ }, () => ({ path: "link", namespace: "stub" }));

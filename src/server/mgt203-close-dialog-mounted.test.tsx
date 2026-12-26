@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 
 type Harness = { saves: Record<string, string>[]; finish: () => void };
 
@@ -19,7 +19,7 @@ test("MGT-203-AC3 mounted: 月結 asks once, by mouse and keyboard, and saves on
       createRoot(document.getElementById("root")).render(<MonthCloseChecklist month="2025-01" today="2026-12" locale="zh-TW" checks={checks} action={action} />);
     `, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic", tsconfig: "tsconfig.json", define: { "process.env.NODE_ENV": '"test"' },
-    plugins: [{ name: "close-stubs", setup(b) {
+    plugins: [appReact, { name: "close-stubs", setup(b) {
       b.onResolve({ filter: /^next\/link$/ }, () => ({ path: "link", namespace: "stub" }));
       b.onResolve({ filter: /b3-month-close$/ }, () => ({ path: "rules", namespace: "stub" }));
       b.onResolve({ filter: /server\/money-page$/ }, () => ({ path: "money", namespace: "stub" }));

@@ -11,6 +11,7 @@ import { b086Copy as c } from "../i18n/lanes/brand-v3-b086";
 import { TenantReportForm } from "../components/v3/tenant/pay-client";
 import * as rules from "./b090-tenant-pay-form";
 import { launchListBrowser } from "./b131-render-fixtures";
+import { appReact } from "./mounted-browser";
 
 const here = createRequire(import.meta.url);
 const uid = "10000000-0000-4000-8000-000000000001";
@@ -197,7 +198,7 @@ const sharedMount = () => shared ??= (async () => {
   const { build } = await import("esbuild");
   const bundle = await build({
     stdin: { contents: mountedSource, resolveDir: process.cwd(), loader: "tsx" },
-    bundle: true, write: false, platform: "browser", jsx: "automatic",
+    bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic",
     define: { "process.env.NODE_ENV": '"test"' },
     // Bundled modules read process.env beyond NODE_ENV; the page has no Node globals.
     banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },

@@ -11,7 +11,7 @@ import { MoneyLoading, PayConfirmDrawer, moneyConfirmBannerError } from "../comp
 import { MoneyRejectFeedback } from "../components/v3/m/money/reject-feedback";
 import { dictionary } from "../i18n";
 import { formatDate } from "./format";
-import { launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 import type { Session } from "./types";
 
 // B-057 S4 (MGT-114-AC1/AC2/AC4/AC5/AC7, MGT-126-AC6; Round 10 Q14, batch 4 Q54/Q55; design note D2 = A, D3 = A).
@@ -290,7 +290,7 @@ test("MGT-169-AC3: rejected history links and toast flags render on the money mo
     if (!(await mountedBrowserAvailable())) return t.skip("No local Chromium or Chrome for the mounted money history test");
     const { build } = await import("esbuild");
     const { expect } = await import("@playwright/test");
-    const bundle = await build({ bundle: true, write: false, platform: "browser", jsx: "automatic",
+    const bundle = await build({ bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic",
       stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
         import React from "react";
         import { createRoot } from "react-dom/client";

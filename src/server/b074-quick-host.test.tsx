@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { launchMountedBrowser } from "./mounted-browser";
+import { appReact, launchMountedBrowser } from "./mounted-browser";
 
 test("MGT-143 quick host routes each action (A3 adds 拍照建立報修) and never back onto the open form", { timeout: 120000 }, async t => {
   const { build } = await import("esbuild");
@@ -11,7 +11,7 @@ test("MGT-143 quick host routes each action (A3 adds 拍照建立報修) and nev
       const root=createRoot(document.getElementById('root'));
       window.rerender=()=>root.render(<QuickActionsHost locale="zh-TW" available={['photo-repair','record-money','expense']}/>);window.rerender();`, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic",
-    plugins: [{ name: "router", setup(b) {
+    plugins: [appReact, { name: "router", setup(b) {
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "nav", namespace: "stub" }));
       b.onLoad({ filter: /^nav$/, namespace: "stub" }, () => ({ contents: "export const usePathname=()=>window.path;export const useRouter=()=>({push:href=>window.pushed.push(href)});" }));
     } }],

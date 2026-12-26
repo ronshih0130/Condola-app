@@ -4,6 +4,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { notificationSwitchCopy } from "../../../i18n/lanes/brand-v3-notification-switch";
 import { PreferenceCard, NotificationPreferencesPanel, savePreference, type Channels } from "./preferences";
+import { appReact } from "../../../server/mounted-browser";
 
 const copy = notificationSwitchCopy("zh-TW");
 const prefs = { handoffAction: false, handoffResult: true };
@@ -83,7 +84,7 @@ test("PLT-55 retry re-reads failed data and PATCH rollback works with failed cha
       import {NotificationPreferencesPanel} from './src/components/v3/notifications/preferences';
       createRoot(document.getElementById('root')).render(<NotificationPreferencesPanel locale="zh-TW" persona="owner" orgId="synthetic" />);
     `, resolveDir: process.cwd(), loader: "tsx" },
-    bundle: true, write: false, platform: "browser", jsx: "automatic",
+    bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic",
   });
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());

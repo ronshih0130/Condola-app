@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import type { ImportedLeaseFacts, ImportedLeaseForm } from "@/lib/imported-lease-terms";
-import { launchMountedBrowser } from "@/server/mounted-browser";
+import { appReact, launchMountedBrowser } from "@/server/mounted-browser";
 
 // MGT-201 mounted: the real form and dialog in a local headless browser. Only the server action and the link are stubbed.
 const LEASE = "00000000-0000-4000-8000-000000000201", KEY = "00000000-0000-4000-8000-000000000202", OTHER = "00000000-0000-4000-8000-000000000203";
@@ -30,7 +30,7 @@ test("MGT-201 form mounted: effects, field errors, dialog, refusals that keep wh
   const bundle = await build({
     stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' }, alias: { "@": `${process.cwd()}/src` },
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /components\/link$/ }, () => ({ path: "link", namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "import React from 'react'; export default ({ href, children }) => React.createElement('a', { href }, children);", loader: "js", resolveDir: process.cwd() }));
     } }],

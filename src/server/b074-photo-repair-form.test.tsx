@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { launchMountedBrowser } from "./mounted-browser";
+import { appReact, launchMountedBrowser } from "./mounted-browser";
 
 type Call = { url: string; method: string; body: Record<string, unknown> | string };
 type Harness = { calls: Call[]; create: unknown; uploadOk: boolean; confirm: unknown; pushes: string[] };
@@ -33,7 +33,7 @@ async function mount(t: { after: (fn: () => unknown) => void }, initialUnitId?: 
       createRoot(document.getElementById('root')).render(<PhotoRepairForm units={units} initialUnitId={${JSON.stringify(initialUnitId)}} cancelHref="/m/units/a"/>);
     `, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic",
-    plugins: [{ name: "router", setup(b) {
+    plugins: [appReact, { name: "router", setup(b) {
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "nav", namespace: "stub" }));
       b.onLoad({ filter: /^nav$/, namespace: "stub" }, () => ({ contents: "export const useRouter=()=>({push:href=>window.pushes.push(href)});" }));
     } }],

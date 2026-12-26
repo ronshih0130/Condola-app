@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { launchMountedBrowser, mountedBrowserAvailable } from "../server/mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "../server/mounted-browser";
 
 // MGT-220 mounted: what the answer and the link do to the fields before anything is sent.
 const source = `
@@ -19,7 +19,7 @@ const source = `
 test("MGT-220: the question is asked before 試算, each answer has its own figures, and 現在只有一個電表 changes only this form", { timeout: 120000 }, async t => {
   if (!await mountedBrowserAvailable()) { t.skip("No local Chromium or Chrome"); return; }
   const { build } = await import("esbuild");
-  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' } });
+  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' } });
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());
   const page = await browser.newPage();

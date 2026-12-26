@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 
 type Harness = { asked: unknown[]; answer: (result: "saved" | "stale" | "failed") => void };
 
@@ -20,7 +20,7 @@ test("VEN-33-AC7 mounted: 「取消 LINE 連結」 asks first, by mouse and keyb
     `, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic", tsconfig: "tsconfig.json", define: { "process.env.NODE_ENV": '"test"' },
     // The server action has its own tests in vendor-line-connect.integration.test.ts.
-    plugins: [{ name: "action-stub", setup(b) {
+    plugins: [appReact, { name: "action-stub", setup(b) {
       b.onResolve({ filter: /vendor-cancel-action$/ }, () => ({ path: "action", namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ loader: "js", contents: "export const actionCancelVendorLine = () => { throw new Error('not stubbed'); };" }));
     } }],

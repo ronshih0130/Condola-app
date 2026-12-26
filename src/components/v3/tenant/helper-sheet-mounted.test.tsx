@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { launchMountedBrowser, mountedBrowserAvailable } from "@/server/mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "@/server/mounted-browser";
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 const entry = `import React from "react"; import { createRoot } from "react-dom/client"; import { HelperSheet } from "./src/components/v3/tenant/helper-sheet";
@@ -12,7 +12,7 @@ createRoot(document.getElementById("root")).render(<HelperSheet locale="zh-TW" g
 test("PLT-78-AC4 in a browser: two quick taps send once, an error keeps the words, and a photo that fails can be sent again without a second repair", { timeout: 120_000 }, async t => {
   if (!await mountedBrowserAvailable()) return t.skip("no browser");
   const { build } = await import("esbuild");
-  const js = (await build({ stdin: { contents: entry, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, format: "iife", platform: "browser", jsx: "automatic", tsconfig: "tsconfig.json",
+  const js = (await build({ stdin: { contents: entry, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, format: "iife", platform: "browser", plugins: [appReact], jsx: "automatic", tsconfig: "tsconfig.json",
     define: { "process.env.NODE_ENV": '"production"' }, logLevel: "silent" })).outputFiles[0].text;
   const browser = await launchMountedBrowser(); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 500 } }), uploads: string[] = [];

@@ -24,6 +24,7 @@ import { TeamSecurityRow } from "../components/v3/m/settings/team-security-row";
 import { afterSecuritySave, initialTeamSecurity, postTeamSecurity, startSecurityToggle, syncTeamSecurity } from "../components/v3/m/settings/team-security-state";
 import { focusTeamOnLoad, TEAM_ADD_ID, TEAM_CLOSE_HREF, TEAM_PANEL_ID, teamInviteRowHref } from "../components/v3/m/settings/team-focus-state";
 import type { OrgRole, Session } from "./types";
+import { appReact } from "./mounted-browser";
 
 // B-073 / R5-TEAM + R5-FULL (設定 › 團隊, MGT-133 AC1, AC3–AC8). Synthetic data only; nothing outbound.
 const requireHere = createRequire(import.meta.url);
@@ -690,7 +691,7 @@ test("MGT-134 R5-OFF mounted: choose exactly one recipient, cancel does not subm
         handover={{ label: "指派", prompt: "請選擇", summary: "未結案 2", targets }}/>);
     `, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' },
-    plugins: [{ name: "auth-actions-stub", setup(b) {
+    plugins: [appReact, { name: "auth-actions-stub", setup(b) {
       b.onResolve({ filter: /^@\/server\/auth-actions$/ }, () => ({ path: "auth-actions", namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export const actionMemberActive = data => window.calls.push(Object.fromEntries(data));", loader: "js" }));
     } }],

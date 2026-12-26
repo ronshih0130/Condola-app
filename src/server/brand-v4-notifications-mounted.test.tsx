@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { launchMountedBrowser, mountedBrowserAvailable } from "@/server/mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "@/server/mounted-browser";
 
 const entry = `import React from "react"; import { createRoot } from "react-dom/client"; import { NotificationSettingsV4 } from "./src/components/v4/notification-settings";
 createRoot(document.getElementById("root")).render(<div className="b4"><div className="b4-region"><section className="b4-notifications"><NotificationSettingsV4 locale="zh-TW" persona="owner" orgId="O" lineHref="/line" close="關閉" /></section></div></div>);`;
@@ -9,7 +9,7 @@ createRoot(document.getElementById("root")).render(<div className="b4"><div clas
 test("LINE／Email 通知 in 4.0, in a browser: the row says whether LINE is connected, a choice is saved once, a failed save goes back", { timeout: 120_000 }, async t => {
   if (!await mountedBrowserAvailable()) return t.skip("no browser");
   const { build } = await import("esbuild");
-  const js = (await build({ stdin: { contents: entry, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, format: "iife", platform: "browser", jsx: "automatic", tsconfig: "tsconfig.json",
+  const js = (await build({ stdin: { contents: entry, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, format: "iife", platform: "browser", plugins: [appReact], jsx: "automatic", tsconfig: "tsconfig.json",
     define: { "process.env.NODE_ENV": '"production"' }, logLevel: "silent" })).outputFiles[0].text;
   const css = ["tokens", "components", "shell"].map(name => readFileSync(`public/brand/v4/${name}.css`, "utf8")).join("\n");
   const browser = await launchMountedBrowser(); t.after(() => browser.close());

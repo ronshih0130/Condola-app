@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 
 type Harness = { saves: Record<string, string>[]; finish: () => void; ticks: unknown[] };
 
@@ -18,7 +18,7 @@ test("MGT-203-AC3 in 4.0, mounted: 月結 asks once in a panel, by mouse and key
       const action = form => new Promise(resolve => { window.saves.push(Object.fromEntries(form)); window.finish = resolve; });
       createRoot(document.getElementById("root")).render(<div className="b4"><form className="b4-close-end" action={action}><input type="hidden" name="month" value="2026-11" /><MonthCloseEnd ticks={window.ticks ?? []} enabled words={words} /></form></div>);
     `, resolveDir: process.cwd(), loader: "tsx" },
-    bundle: true, write: false, platform: "browser", jsx: "automatic", tsconfig: "tsconfig.json", define: { "process.env.NODE_ENV": '"test"' },
+    bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic", tsconfig: "tsconfig.json", define: { "process.env.NODE_ENV": '"test"' },
   });
   const css = ["public/brand/v4/tokens.css", "public/brand/v4/components.css", "public/brand/v4/shell.css"].map(file => readFileSync(file, "utf8")).join("\n");
   const browser = await launchMountedBrowser();

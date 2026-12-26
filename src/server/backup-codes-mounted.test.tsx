@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 
 type Harness = { cleared: number; draw: (codes: string[]) => void };
 
@@ -20,7 +20,7 @@ test("backup codes stay on screen after their cookie is cleared, and new codes r
       window.clear = async () => { window.cleared += 1; window.draw([]); };
     `, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", jsx: "automatic", tsconfig: "tsconfig.json", define: { "process.env.NODE_ENV": '"test"' },
-    plugins: [{ name: "actions-stub", setup(b) {
+    plugins: [appReact, { name: "actions-stub", setup(b) {
       b.onResolve({ filter: /server\/auth-actions$/ }, () => ({ path: "actions", namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ loader: "js", contents: "export const actionClearBackup = () => window.clear();" }));
     } }],

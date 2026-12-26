@@ -11,7 +11,7 @@ import v2 from "../brand/v2/tokens.json";
 import v3 from "../brand/v3/tokens.json";
 import { execFileSync } from "node:child_process";
 import { KIT_GALLERY_ROUTE, KIT_LAYOUT_ANCHOR, KIT_LAYOUT_BASE, KIT_LAYOUT_EDIT, KIT_LAYOUT_PATH, withoutKitGalleryLayoutEdit } from "./kit-gallery-reviewed-edits";
-import { launchMountedBrowser } from "./mounted-browser";
+import { appReact, launchMountedBrowser } from "./mounted-browser";
 import { B169_BILLS_ROUTE, B169_LAYOUT_ANCHOR, B169_LAYOUT_EDIT, withoutB169LayoutEdit } from "./b169-reviewed-edits";
 import { withoutB074LayoutEdit } from "./b074-reviewed-edits";
 import { withoutMgt193LayoutEdit } from "./mgt193-reviewed-edits";
@@ -229,7 +229,7 @@ function Mounted() { React.useEffect(() => { window.mounted = true; }, []); retu
 let bundled: Promise<string> | undefined;
 const bundle = () => bundled ??= (async () => {
   const { build } = await import("esbuild");
-  const result = await build({ stdin: { contents: entry, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser",
+  const result = await build({ stdin: { contents: entry, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", plugins: [appReact],
     jsx: "automatic", logLevel: "silent", define: { "process.env.NODE_ENV": '"production"' } });
   return result.outputFiles[0].text;
 })();

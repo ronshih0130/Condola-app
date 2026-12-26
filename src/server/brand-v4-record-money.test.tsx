@@ -5,7 +5,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
-import { launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 
 (globalThis as { React?: typeof React }).React = React;
 // Made-up data only. The two forms share useRecordMoney; here both are driven through the same steps in a browser and must send the same.
@@ -29,7 +29,7 @@ test("both designs, the same steps: the same questions and the same requests", {
   if (!await mountedBrowserAvailable()) return t.skip("no browser");
   const { build } = await import("esbuild");
   const js = (await build({ stdin: { contents: entry, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, format: "iife", platform: "browser", jsx: "automatic", tsconfig: "tsconfig.json", define: { "process.env.NODE_ENV": '"production"' }, logLevel: "silent",
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "nav", namespace: "stub" })); b.onResolve({ filter: /recording-question-actions$/ }, () => ({ path: "question", namespace: "stub" })); b.onResolve({ filter: /components\/link$/ }, () => ({ path: "link", namespace: "stub" }));
       b.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ resolveDir: process.cwd(), contents: args.path === "nav" ? "export const useRouter = () => ({ refresh: () => window.onRefresh() });"
         : args.path === "link" ? "export default 'a';" : 'export const recordingQuestionAction = input => window.server("question", input), sameAsRecordedAction = input => window.server("same", input);' }));

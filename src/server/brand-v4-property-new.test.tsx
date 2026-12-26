@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { PropertyNewForm } from "../components/v3/m/properties/new-flow";
 import { PropertyNewV4 } from "../components/v4/property-new";
-import { launchMountedBrowser } from "./mounted-browser";
+import { appReact, launchMountedBrowser } from "./mounted-browser";
 
 (globalThis as { React?: typeof React }).React = React;
 const html = (node: ReactElement) => renderToStaticMarkup(node).replaceAll("<!-- -->", "");
@@ -51,7 +51,7 @@ test("mounted: duplicate room numbers are named; after a failure the one button 
   const { build } = await import("esbuild"), { chromium } = await import("@playwright/test");
   if (!existsSync(chromium.executablePath()) && !existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")) { t.skip("No local Chromium or Chrome"); return; }
   const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' },
-    plugins: [{ name: "stubs", setup(b) {
+    plugins: [appReact, { name: "stubs", setup(b) {
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "next-navigation", namespace: "stub" }));
       b.onLoad({ filter: /^next-navigation$/, namespace: "stub" }, () => ({ contents: "export const useRouter = () => ({ push: href => { window.pushed.push(href); } });", loader: "js" }));
     } }] });

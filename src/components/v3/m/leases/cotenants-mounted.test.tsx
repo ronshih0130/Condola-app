@@ -4,7 +4,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { coTenantBlockText, mgt204Copy } from "@/i18n/lanes/brand-v3-mgt204";
-import { launchMountedBrowser, mountedBrowserAvailable } from "@/server/mounted-browser";
+import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "@/server/mounted-browser";
 import { Mgt180TenantsCard } from "./mgt180-view";
 
 // MGT-204-AC3, AC4, AC5, AC10. The real dialogs in a local headless browser; only the server actions are stubbed.
@@ -53,7 +53,7 @@ test("MGT-204 dialogs mounted: both ways to add, what is said first, refusals ke
   if (!await mountedBrowserAvailable()) { t.skip("No local Chromium or Chrome for the mounted test"); return; }
   const { build } = await import("esbuild");
   const { expect } = await import("@playwright/test");
-  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic",
+  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic",
     define: { "process.env.NODE_ENV": '"test"' }, alias: { "@": `${process.cwd()}/src` } });
   assert.doesNotMatch(bundle.outputFiles[0].text, /lease_parties|pg_advisory/, "no server code in the browser bundle");
   const browser = await launchMountedBrowser();

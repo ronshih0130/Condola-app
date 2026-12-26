@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
-import { launchMountedBrowser } from "./mounted-browser";
+import { appReact, launchMountedBrowser } from "./mounted-browser";
 
 // MGT-195-AC1 mounted: 「此筆已有變動，請重新整理後查看。」 leaves the address when it is shown, so a reload doesn't say it again.
 const PANEL = "/m/payments?month=2027-01&tab=yours&confirm=00000000-0000-4000-8000-000000000195";
@@ -17,7 +17,7 @@ test("MGT-195-AC1: the notice of a changed plan is taken out of the address, eac
   const { build } = await import("esbuild");
   const { chromium } = await import("@playwright/test");
   if (!existsSync(chromium.executablePath()) && !existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")) { t.skip("No local Chromium or Chrome"); return; }
-  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' } });
+  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' } });
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());
   const page = await browser.newPage();
