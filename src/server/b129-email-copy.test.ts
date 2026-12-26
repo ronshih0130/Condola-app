@@ -291,7 +291,7 @@ test('PLT-57 staff context localizes every persisted org_role using existing lab
 });
 
 test("MGT-172 PLT-57 room delivery never falls through to the legacy adapter on flag/target refusal",async()=>{
- for(const mode of ["brand-off","flag-off","target-on"] as const){
+ for(const mode of ["brand-off","flag-off","target-on","earlier-email"] as const){
   const calls:string[]=[];
   const c={query:async(sql:string,args:unknown[])=>{
    calls.push(sql);
@@ -300,6 +300,8 @@ test("MGT-172 PLT-57 room delivery never falls through to the legacy adapter on 
     return {rows:[{v2:true,v3:mode!=="brand-off",room_invitation:true}]};
    }
    if(sql.includes("b129_invitation_labels"))return {rows:[{...base,property:null,invitation_id:"invite",kind:"tenant",locale:"zh-TW",email:"synthetic@example.invalid",status:"pending",suppressed:false}]};
+   if(sql.includes("AS invited_contact"))return {rows:[{invited_contact:"contact"}]}; // PLT-77-AC4
+   if(sql.includes("plt77_email_taken"))return {rows:[{taken:mode==="earlier-email",unused:false}]};
    if(sql.includes("target_room_id"))return {rows:[{property:"Fixture property",enabled:mode==="target-on"}]};
    if(sql.includes("portal_invite_secrets"))return {rows:[{token:"synthetic"}]};
    assert.fail("Unexpected query");
