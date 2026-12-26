@@ -2143,12 +2143,12 @@ function pgMinor(amount: string | bigint): number | string {
   const n=Number(integer);
   return Number.isSafeInteger(n) ? n : integer.toString();
 }
-export async function lockAllocationInvoices(client: Client, orgId: string, leaseId: string, includePeriodStart = false): Promise<LockedInvoice[]> {
+export async function lockAllocationInvoices(client: Client, orgId: string, leaseId: string, includePeriodStart = false, forConfirmation = false): Promise<LockedInvoice[]> {
   const locked = await many<{id:string}>(client, `SELECT id::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND status IN ('open','partially_paid') ORDER BY id FOR UPDATE`, [orgId,leaseId]);
   if (!locked.length) return [];
   // MGT-143-AC4: legacy writers keep the exact two-column query; only the
   // OWN-38 preview witness also needs the locked invoice's billing period.
-  return many<LockedInvoice>(client, `SELECT id::text,balance_minor::text${includePeriodStart ? ",period_start::text" : ""} FROM invoices WHERE org_id=$1 AND lease_id=$2 AND id=ANY($3::uuid[]) AND ${ALLOCATION_BILLS_SQL}`, [orgId,leaseId,locked.map((row) => row.id)]);
+  return many<LockedInvoice>(client, `SELECT id::text,balance_minor::text${includePeriodStart ? ",period_start::text" : ""}${forConfirmation ? ",has_sent_deduction" : ""} FROM invoices WHERE org_id=$1 AND lease_id=$2 AND id=ANY($3::uuid[]) AND ${ALLOCATION_BILLS_SQL}`, [orgId,leaseId,locked.map((row) => row.id)]);
 }
 
 export async function allocateAndLedger(
@@ -2440,7 +2440,7 @@ export async function confirmPayment(session: Session, paymentId: string, option
     if (tenantChanged(payment.status)) throw new FlowError("errors.paymentChangedByTenant");
     if (payment.status !== "submitted") throw new FlowError(ownerPreview !== undefined ? "errors.paymentChangedByTenant" : "errors.paymentState");
     if (ownerPreview !== undefined && !center) throw new FlowError("errors.paymentChangedByTenant");
-    const invoices=await lockAllocationInvoices(c,session.orgId,payment.lease_id,ownerPreview !== undefined || options.confirmPlan !== undefined);
+    const invoices=await lockAllocationInvoices(c,session.orgId,payment.lease_id,ownerPreview !== undefined || options.confirmPlan !== undefined, options.confirmPlan !== undefined);
     if (enabled && !await lockContext(c,session,payment.lease_id)) throw new FlowError("errors.generic");
     let decision: ReturnType<typeof decideConfirmation> | null = null;
     if (enabled) {
