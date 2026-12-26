@@ -137,12 +137,11 @@ test("B-026 account/job separation, V-12 and V-13", async t => {
       for (const forbidden of [closed.jobId, cancelled.jobId, unassigned.jobId, foreign.jobId, "PRIVATE", job.token]) assert.ok(!JSON.stringify(view).includes(forbidden));
       // The staff page says that a link staff stopped, or one that ran out, no longer works. An account is no way round it: it loses the job at the same moment.
       for (const over of ["active=false,revoked_at=clock_timestamp()", "expires_at=clock_timestamp()-interval '1 second'"]) {
-        const { expires } = (await sql("SELECT expires_at::text AS expires FROM repair_vendor_jobs WHERE id=$1", [job.jobId])).rows[0];
-        await sql(`UPDATE repair_vendor_jobs SET ${over} WHERE id=$1`, [job.jobId]);
-        assert.deepEqual((await vendorAccountHistory(credential)).jobs, [], over);
-        await sql("UPDATE repair_vendor_jobs SET active=true,revoked_at=NULL,expires_at=$2 WHERE id=$1", [job.jobId, expires]);
+        const ending = await issue(job.contact), seen = async () => (await vendorAccountHistory(credential)).jobs.some(j => j.jobId === ending.jobId);
+        assert.deepEqual(await syncVendorAccount(credential), { linked: 1 }); assert.equal(await seen(), true);
+        await sql(`UPDATE repair_vendor_jobs SET ${over} WHERE id=$1`, [ending.jobId]);
+        assert.equal(await seen(), false, over);
       }
-      assert.deepEqual((await vendorAccountHistory(credential)).jobs.map(j => j.jobId), [job.jobId]);
       const before = await snapshot();
       await claimVendorAccount(credential, invitation.invitation!);
       assert.deepEqual(await syncVendorAccount(credential), { linked: 0 });

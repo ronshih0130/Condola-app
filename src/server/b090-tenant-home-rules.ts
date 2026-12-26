@@ -33,8 +33,9 @@ export type TenantHomeFacts = {
   /** Billing months with an open balance past its due date, oldest first; only while the open bills span several months. */
   lateMonths?: string[];
   /**
-   * What is left of those months together, as staff read it on 收款. Absent where no single amount is right for both: a credit is open (收款 leaves
-   * it out, the tenant's total takes it off), or one of those months also holds a bill that is not due yet (收款 counts the month whole).
+   * What is left of those months together, as staff read it on their page of the month's rent. Absent where no single amount is right for
+   * both: a credit is open (their page leaves it out, the tenant's total takes it off), or one of those months also holds a bill that is not due yet (their page
+   * counts the month whole).
    */
   lateMinor?: number;
   /** Billing month of the latest fully paid invoice (staff-confirmed), if any. */
