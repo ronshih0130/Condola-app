@@ -8,7 +8,9 @@ import { prerenderToNodeStream } from "react-dom/static";
 import TenantHomePage from "../app/t/page";
 import TenantPayPage from "../app/t/pay/page";
 import { makeT } from "../i18n";
+import { rentReminderPath } from "../lib/pay-link";
 import { buildStoredConsent } from "./consent";
+import { sessionLanding } from "./b064-notification-landing";
 import { withClient } from "./db";
 import { ORG_ID } from "./ids";
 import { resetAndSeed } from "./seed";
@@ -238,6 +240,43 @@ test("TEN-64-AC7: a link that names a lease opens that lease, ended or one of se
   assert.match(await pay({ lease: two, via: "n" }), /tenant-pay-amount"[^>]*>NT\$3,000/);
   assert.equal(await pay({ lease: old, via: "n" }), `${page(old)}?via=n`);
   assert.equal(await pay(), "redirect /t", "several running leases: the choice is on 首頁");
+});
+
+test("TEN-53: a mail about another of the tenant's running leases: the form, 修改 and 撤回 are that lease's, in both looks", async () => {
+  for (const v4 of [false, true]) {
+    await flags(true, true, [ORG_ID], v4);
+    const t = await tenant(), one = await lease(t, "active", [200000]), two = await lease(t, "active", [300000]);
+    const link = (html: string, name: string) => new RegExp(`<a(?=[^>]*data-testid="${name}")[^>]*href="([^"]+)"`).exec(html)?.[1].replaceAll("&amp;", "&") ?? assert.fail(`${v4 ? "4.0" : "3.0"}: no ${name}`);
+    for (const chosen of [one, undefined]) {
+      as(t); if (chosen) jar.set("condola_lease", chosen);
+      const mail = await follow(`/t/pay?lease=${two}&via=n`);
+      assert.match(mail.html, /NT\$3,000/); assert.equal(jar.get("condola_lease"), chosen, "reading a mail chooses nothing");
+      const form = await follow(link(mail.html, "tenant-pay-report"));
+      assert.equal(form.at, "/t/pay?report=1"); assert.match(form.html, /<input(?=[^>]*name="amount")[^>]*value="3,000"/); assert.equal(jar.get("condola_lease"), two);
+    }
+    // Sent by the tenant and still waiting: both links find the report.
+    const report = (await sql(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by,payer_contact_id)
+      SELECT org_id,property_id,id,'TWD',50000,'2025-07-02','bank_transfer','12345','submitted','tenant_portal',$2,$3 FROM leases WHERE id=$1 RETURNING id::text`, [two, t.user, t.contact])).rows[0].id as string;
+    for (const [name, part] of [["tenant-report-edit", "edit"], ["tenant-report-withdraw", "withdraw"]]) {
+      as(t); jar.set("condola_lease", one);
+      const opened = await follow(link((await follow(`/t/pay?lease=${two}&via=n`)).html, name));
+      assert.equal(opened.at, `/t/pay?${part}=${report}`); assert.ok(opened.html.includes(`value="${report}"`), `${name}: the report's own form`);
+    }
+    // The rent reminder in LINE has the mail's address. LINE's messages about a payment name the lease only, and the bell chooses it: there the lease is open before the page.
+    as(t); jar.set("condola_lease", one);
+    const bill = (await sql("SELECT id::text FROM invoices WHERE lease_id=$1", [two])).rows[0].id as string;
+    const line = await follow(rentReminderPath(two, bill)!), fromLine = await follow(link(line.html, "tenant-pay-report"));
+    assert.match(fromLine.html, /<input(?=[^>]*name="amount")[^>]*value="2,500"/, "what the report above leaves open"); assert.equal(jar.get("condola_lease"), two);
+    as(t); jar.set("condola_lease", one);
+    assert.equal(link((await follow(`/t/pay?lease=${two}&payment=${report}`)).html, "tenant-pay-report"), "/t/pay?report=1"); assert.equal(jar.get("condola_lease"), two);
+    as(t); jar.set("condola_lease", one);
+    const bell = await sessionLanding({ kind: "tenant", leaseId: one } as never, { destination: { kind: "payment", lease: two, ref: report, month: "2025-03" }, item: { kind: "payment_rejected", occurred_at: "2025-07-03T01:00:00Z", org_timezone: "Asia/Taipei" } } as never, {} as never);
+    assert.equal(bell.leaseCookie, two); jar.set("condola_lease", bell.leaseCookie!);
+    assert.match((await follow(link((await follow(bell.location)).html, "tenant-pay-report"))).html, /<input(?=[^>]*name="amount")[^>]*value="2,500"/, "the bell");
+    // On the chosen lease the links stay as they were.
+    as(t); jar.set("condola_lease", two);
+    assert.equal(link((await follow(`/t/pay?lease=${two}&via=n`)).html, "tenant-pay-report"), "/t/pay?report=1");
+  }
 });
 
 test("TEN-64-AC7: a link to a running lease of another company opens that company, and says the lease is another one", async () => {
