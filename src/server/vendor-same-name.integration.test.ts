@@ -5,6 +5,7 @@ import test from "node:test";
 import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures";
 import type { Session } from "./types";
 import { confirmCost } from "./confirm-cost-fixture";
+import { expenseFormOptions, getExpense, updateExpense } from "./expenses";
 import { addVendor, dispatchVendor, loadVendorDispatch } from "./vendor-repair";
 
 let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session, property = "";
@@ -111,4 +112,62 @@ test("the second of two with the same name, chosen from the list: the job keeps 
   assert.deepEqual(booked, [{ vendor: second, amount: 240000 }]);
   assert.notEqual(booked[0].vendor, first);
   assert.deepEqual((await saved(name)).map(row => row.display_name), [name, name]);
+  // 修改支出 afterwards, with only another note.
+  const expense = (await h.db.query("SELECT id::text FROM expenses WHERE ticket_id=$1", [ticket])).rows[0].id as string;
+  await save(expense, await page(expense), { description: "another note" });
+  assert.equal(await payee(expense), second, "a new note leaves the cost with the vendor who did the job");
+});
+
+/** What the page of an expense sends back when nothing on it was changed. */
+async function page(expense: string) {
+  const row = (await getExpense(admin, expense))!, choices = await expenseFormOptions(admin, expense) as Awaited<ReturnType<typeof expenseFormOptions>> & { vendorName?: string };
+  const vendor = choices.vendorName ?? row.vendor_name ?? "";
+  return { vendors: choices.vendors.map(v => v.name), sent: { propertyId: row.property_id, unitId: row.unit_id ?? "", category: row.category, amountText: String(Number(row.amount_minor) / 100), incurredOn: row.incurred_on,
+    description: row.description, vendorName: vendor, vendorShown: vendor as string | undefined } };
+}
+const save = (expense: string, opened: Awaited<ReturnType<typeof page>>, change: Partial<typeof opened.sent>) => updateExpense(admin, expense, { ...opened.sent, ...change });
+const payee = async (expense: string) => (await h.db.query("SELECT vendor_contact_id::text AS id FROM expenses WHERE id=$1", [expense])).rows[0].id as string | null;
+/** Two vendors with one name; the cost belongs to the one saved later. */
+async function costOfSecond() {
+  const name = someone(), ticket = await repair(), first = await addVendor(admin, ticket, { name, phone: "0912000111", trade: "water" }), second = await addVendor(admin, ticket, { name, phone: "0912000222", trade: "water" });
+  const expense = await insert(`INSERT INTO expenses(org_id,property_id,vendor_contact_id,category,description,currency,amount_minor,incurred_on,paid_by,bill_to,status)
+    VALUES($1,$2,$3,'repair','Synthetic','TWD',240000,'2099-06-15','manager_firm','owner','draft')`, [ORG_ID, property, second]);
+  return { name, first, second, expense };
+}
+
+test("修改支出 shows which of two with the same name it is, and moves the cost only when staff choose the other one", async () => {
+  const { name, first, second, expense } = await costOfSecond(), opened = await page(expense);
+  assert.equal(opened.sent.vendorName, `${name} …0222`);
+  assert.deepEqual(opened.vendors.filter(v => v.startsWith(name)).sort(), [`${name} …0111`, `${name} …0222`]);
+  await save(expense, opened, { vendorName: `${name} …0111` });
+  assert.equal(await payee(expense), first);
+  await save(expense, await page(expense), { vendorName: `${name} …0222` });
+  assert.equal(await payee(expense), second);
+  // The name alone says nothing new, also from a page that was open before this release.
+  await save(expense, await page(expense), { vendorName: name });
+  await save(expense, await page(expense), { vendorName: name, vendorShown: undefined });
+  assert.equal(await payee(expense), second);
+  assert.equal((await saved(name)).length, 2, "nobody was added");
+  await save(expense, await page(expense), { vendorName: "" });
+  assert.equal(await payee(expense), null, "an emptied field takes the vendor away");
+  const other = someone();
+  await save(expense, await page(expense), { vendorName: other });
+  assert.equal(await payee(expense), (await saved(other))[0].id, "a new name is a new vendor, as before");
+});
+
+test("修改支出 with only another note keeps a vendor who was renamed or archived, before the page was opened or while it was open", async () => {
+  for (const change of ["display_name=display_name||' new'", "archived_at=now()"]) for (const open of [false, true]) {
+    const { name, second, expense } = await costOfSecond(), before = await page(expense), other = (await saved(name)).length;
+    await h.db.query(`UPDATE contacts SET ${change} WHERE id=$1`, [second]);
+    await save(expense, open ? before : await page(expense), { description: "another note" });
+    assert.equal(await payee(expense), second, `${change}, page open: ${open}`);
+    assert.equal((await h.db.query("SELECT count(*)::int AS n FROM contacts WHERE org_id=$1 AND display_name LIKE $2||'%'", [ORG_ID, name])).rows[0].n, other, "nobody was added");
+  }
+});
+
+test("somebody else gave the cost to the other vendor meanwhile: a page left open with only another note doesn't take that back", async () => {
+  const { first, expense } = await costOfSecond(), before = await page(expense);
+  await h.db.query("UPDATE expenses SET vendor_contact_id=$2 WHERE id=$1", [expense, first]);
+  await save(expense, before, { description: "another note" });
+  assert.equal(await payee(expense), first);
 });

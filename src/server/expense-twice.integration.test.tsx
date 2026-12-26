@@ -102,6 +102,15 @@ test("a change of the note alone is no clash, a second press of the same change 
   assert.equal(await save(ann, old), `/m/expenses/${expenseId}?error=errors.expenseVoid`);
 });
 
+test("the form says what its vendor field showed: another note alone keeps a vendor who was archived meanwhile", async () => {
+  const { expenseId } = await createExpense(ann, draft({ vendorName: `示範廠商 ${randomUUID().slice(0, 8)}` })), of = async () => (await query<{ id: string }>("SELECT vendor_contact_id::text AS id FROM expenses WHERE id = $1", [expenseId]))[0].id;
+  const old = await open(ann, expenseId), vendor = await of();
+  await query("UPDATE contacts SET archived_at = now() WHERE id = $1", [vendor]);
+  old.set("note", "只改備註");
+  assert.equal(await save(ann, old), `/m/expenses/${expenseId}?saved=1`);
+  assert.equal(await of(), vendor);
+});
+
 const ask = async (who: Session, more: Record<string, string> = {}) => {
   const form = new FormData();
   for (const [name, value] of Object.entries({ propertyId: home.property, unitId: home.unit, category: "repair", amount: "2,345", incurredOn: DAY, vendorName: "", note: "", ...more })) form.set(name, value);

@@ -36,6 +36,13 @@ test("a locked amount is sent with the figures the page showed; a new expense ha
     defaults={{ propertyId: "p", unitId: "", category: "repair", amount: "1", incurredOn: "2026-11-12", vendorName: "", note: "" }} /></LocaleProvider>), /name="seen"/);
 });
 
+test("修改支出 also sends what the vendor field showed; a new expense doesn't", () => {
+  const html = (id?: string) => renderToStaticMarkup(<LocaleProvider locale="zh-TW"><ExpenseForm action={() => {}} properties={[]} units={[]} vendors={[]} categories={[]} submitLabel="Save" locale="zh-TW" lockFinancial={false}
+    defaults={{ ...(id && { id }), propertyId: "p", unitId: "", category: "repair", amount: "1", incurredOn: "2026-11-12", vendorName: "A …0222", note: "" }} /></LocaleProvider>);
+  assert.match(html("e"), /<input type="hidden" name="vendorShown" value="A …0222"\/>/); assert.match(html("e"), /<input[^>]*name="vendorName"[^>]*value="A …0222"/);
+  assert.doesNotMatch(html(), /vendorShown/);
+});
+
 test("MGT-237-AC2: the expense of a moment ago is asked first, and without that answer the same Taipower bill still is", async () => {
   const code = ts.transpileModule(readFileSync(new URL("../server/taipower-action.ts", import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const ask = async (again: () => Promise<unknown>) => {
