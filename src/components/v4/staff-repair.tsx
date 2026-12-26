@@ -86,8 +86,10 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
   // As in 3.0: a new dispatch only without a job, or with one that is over.
   const canDispatch = !!dispatch && can.write && (!job || job.revoked || (!job.linkOpen && !awaiting && !job.confirmed));
   const hidden = !!job && !job.revoked && !!job.sharing && !job.sharing.approved && !job.reported, unshared = hidden && stage !== "done" && can.write && job.linkOpen && !job.unreachable;
-  // Finished without the vendor: the cost is booked, the link was never sent, or it no longer works. The turn still names somebody, but nobody is waited for.
-  const alone = stage === "done" && !awaiting && (hasExpense && now?.party !== "o" || hidden || !!now?.you && now.step === "dispatch" && (why === "blocked_link" || why === "blocked_unshared"));
+  // Finished without the vendor: the cost is booked (not only a draft), the link was never sent, or nobody has the job any more. The turn still names
+  // somebody, but nobody is waited for; the gateway lets no one act on it (can_act of R8-blocked). An owner who still has to approve is waited for.
+  const booked = !!detail.ticket.expense_id && ["approved", "posted"].includes(detail.ticket.expense_status ?? "");
+  const alone = stage === "done" && !awaiting && now?.party !== "o" && (booked || hidden || now?.party === "m" && now.step === "dispatch" && !declined);
   const ended = stage === "cancelled" || (stage === "done" && (!now || alone) && !checks);
   // The vendor's link ran out or staff stopped it: that is what is said first, and the job goes out again. Where it can't, but a link still stands, what is shared with it can be looked at.
   const dead = !!now?.you && (now.step === "dispatch" && why === "blocked_link" || plan?.stopped === true && canDispatch), shareable = can.write && !!job?.linkOpen && !job.unreachable && !!job.sharing;

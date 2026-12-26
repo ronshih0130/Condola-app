@@ -3,9 +3,9 @@ import { slashDay } from "@/i18n/lanes/brand-v4-signer";
 import { formatDate } from "@/server/format";
 import type { CalendarMode } from "@/server/types";
 
-/** A moment as the database writes it, 「2026-12-20 17:00:00+00」, on the day it was in Taiwan; a plain day stays what it is. */
+/** A moment with its zone, 「2026-12-20 17:00:00+00」, on the day it was in Taiwan. A plain day stays what it is, and so does a time without a zone: ticketDetail has already put a message on the company's own clock. */
 export function taipeiDay(value: string): string {
-  if (value.length <= 10) return value;
+  if (!/(?:Z|[+-]\d{2}(?::?\d{2})?)$/.test(value.slice(10))) return value.slice(0, 10);
   const at = Date.parse(value.replace(" ", "T").replace(/([+-]\d{2})$/, "$1:00"));
   return Number.isNaN(at) ? value.slice(0, 10) : new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
 }
