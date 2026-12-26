@@ -294,7 +294,7 @@ export function issueFields(issue: ImportIssue): ImportField[] {
   const byKey: Record<string, ImportField[]> = {
     im_e_type: ["rentalMode"], im_e_whole_room: ["rentalMode", "roomLabel"],
     im_e_due: ["dueDay"], im_e_elec: ["electricity"], im_e_order: ["startDate", "endDate"],
-    im_e_ended: ["endDate"], im_e_ended_ask: ["endDate"], im_e_phone: ["tenantPhone"], im_e_phone_dup: ["tenantPhone"],
+    im_e_ended: ["endDate"], im_e_ended_ask: ["endDate"], im_e_ended_gone: ["endDate"], im_e_phone: ["tenantPhone"], im_e_phone_dup: ["tenantPhone"],
     im_e_phone_name: ["tenantPhone", "tenantName"], im_e_dep: ["deposit", "depositReason"],
     im_e_cap: ["rate", "billKwh", "billAmount", "rateReason"],
     im_e_dup: ["unitLabel", "roomLabel"], im_e_mode: ["rentalMode", "unitLabel"],
@@ -542,11 +542,14 @@ export function validateImportRows(
       if (!startDate && !raw.startDate.trim()) issues.push(req(raw.line, ZH_HEADERS.startDate));
       if (!endDate && !raw.endDate.trim()) issues.push(req(raw.line, ZH_HEADERS.endDate));
       if (startDate && endDate && endDate < startDate) issues.push({ line: raw.line, severity: "error", key: "im_e_order" });
-      if (endDate && endDate < today) {
+      const line = String(raw.line);
+      // An answer stands also when the other side, a page left open over midnight, says it is still the day before.
+      if (endDate && (endDate < today || staying.has(line) || gone.has(line))) {
+        const key = sameOwners?.stay === undefined ? "im_e_ended" : gone.has(line) ? "im_e_ended_gone" : "im_e_ended_ask";
         // An end date before the start is a mistake in the file, so nothing is asked about it.
-        const asked = sameOwners?.stay !== undefined && !gone.has(String(raw.line)) && !(startDate && endDate < startDate);
-        stays = asked && staying.has(String(raw.line));
-        if (!stays) issues.push({ line: raw.line, severity: "error", key: asked ? "im_e_ended_ask" : "im_e_ended" });
+        const mistake = key !== "im_e_ended" && Boolean(startDate && endDate < startDate);
+        stays = key === "im_e_ended_ask" && !mistake && staying.has(line);
+        if (!stays && !mistake) issues.push({ line: raw.line, severity: "error", key });
       }
       dueDay = dueField(raw.line, raw.dueDay, issues);
       depositMonths = rentMinor > 0 ? depositMonthsShown(depositMinor, rentMinor) : 0;
@@ -576,7 +579,12 @@ export function validateImportRows(
     const key = propertyName && address && unitLabel ? `${unitKey(address, unitLabel)}\n${kind === "room" ? roomLabel : ""}` : "";
     if (key) {
       const first = seenSpace.get(key);
-      if (first) issues.push({ line: raw.line, severity: "error", key: "im_e_dup", vars: { n: first } });
+      if (first) {
+        // The second row of a room is refused whatever the answer is, so it isn't asked about.
+        const asked = issues.findIndex((issue) => issue.key === "im_e_ended_ask");
+        if (asked >= 0) issues.splice(asked, 1);
+        issues.push({ line: raw.line, severity: "error", key: "im_e_dup", vars: { n: first } });
+      }
       else seenSpace.set(key, raw.line);
     }
     if (propertyName && address) {

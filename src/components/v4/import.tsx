@@ -13,7 +13,7 @@ export type ImportRowV4 = { line: number; problem: boolean; /** Only the questio
 export type ImportQuestionV4 = { id: string; name: string; text: string; note: string; other: boolean; /** Of a question that isn't about an owner. */ labels?: { yes: string; no: string }; yes: () => void; no: () => void };
 /** What the wizard knows and does. It keeps every rule; this file only draws it. */
 export type ImportViewV4 = {
-  step: number; fileName: string; rows: number; encoding: { choice: Encoding; found: string; choose: (choice: Encoding) => void };
+  step: number; /** A lease past its end date is asked about, not refused. */ asksEnded: boolean; fileName: string; rows: number; encoding: { choice: Encoding; found: string; choose: (choice: Encoding) => void };
   notice: string; missing: string[]; template: (kind: "csv" | "xlsx" | "en") => void; pick: (file: File) => void; go: (step: number) => void;
   checked: boolean; checkFailed: boolean; /** Ask the server again. */ recheck: () => void; busy: boolean; failed: boolean; retry: boolean; canRun: boolean; run: () => void; progress: string;
   ready: number; problems: number; refused: boolean; list: ImportRowV4[]; questions: ImportQuestionV4[]; notes: { id: string; text: string; warn: boolean }[]; download: () => void;
@@ -40,7 +40,7 @@ export function ImportV4({ view: v }: { view: ImportViewV4 }) {
         <button type="button" className="b4-lk" data-testid="import-template-en" onClick={() => v.template("en")}>{t("im_tpl_en")}</button></div>
       {v.notice ? <p className="b4-m" role="status" data-testid="import-notice">{v.notice}</p> : null}</div>
     <section aria-labelledby="b4-imp-take"><h2 id="b4-imp-take" className="b4-h2">{c.take}</h2>
-      <ul className="b4-list">{[t("im_tpl_r1"), t("im_tpl_r2"), t("im_tpl_r3"), t("im_tpl_r4", { cap: 2 }), t("im_tpl_r5")].map(rule => <li key={rule}>{rule}</li>)}</ul></section>
+      <ul className="b4-list">{[t("im_tpl_r1"), t("im_tpl_r2"), t(v.asksEnded ? "im_tpl_r3_ask" : "im_tpl_r3"), t("im_tpl_r4", { cap: 2 }), t("im_tpl_r5")].map(rule => <li key={rule}>{rule}</li>)}</ul></section>
     <button type="button" className="b4-btn pri wide" data-testid="import-to-upload" onClick={() => v.go(1)}>{t("im_next_upload")}</button>
   </>);
 

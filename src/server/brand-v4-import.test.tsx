@@ -151,7 +151,7 @@ test("匯入：租約已到期的那幾列要先回答租客是否仍住在這�
     await page.getByTestId("import-file").setInputFiles(csv([line(1), past(2), past(3)]));
     await expect(questions).toHaveCount(2);
     await expect(questions.first()).toContainText("第 3 列：合成物件2 1F，合成租客2的租約已於 2021/12/31 到期。租客仍住在這裡嗎？");
-    await expect(page.locator("body")).toContainText("租約已到期，請先回答上方的問題");
+    await expect(page.locator("body")).toContainText("租約已到期，請先確認租客是否仍住在這裡");
     // The one row that is ready waits as well.
     if (look) await expect(run).toHaveCount(0); else await expect(run).toBeDisabled();
     await questions.first().getByRole("button", { name: "仍住在這裡" }).click();
@@ -162,14 +162,29 @@ test("匯入：租約已到期的那幾列要先回答租客是否仍住在這�
     await expect(questions).toHaveCount(0);
     await expect(run).toHaveText("匯入 2 筆"); await expect(run).toBeEnabled();
     const note = page.getByTestId("import-lease-note");
-    await expect(note.filter({ hasText: "1 份租約的到期日已過，租客仍住在這裡（檔案第 3 列）。會依檔案上的到期日匯入" })).toHaveCount(1);
-    await expect(note.filter({ hasText: "1 列的租客已搬離（檔案第 4 列），不會匯入，也不會新增房間。" })).toHaveCount(1);
-    await expect(page.locator("body")).toContainText("租約已到期，只匯入有效租約");
+    await expect(note.filter({ hasText: "1 份租約的到期日已過，租客仍住在這裡（在檔案的第 3 列）。會依檔案中的到期日匯入" })).toHaveCount(1);
+    await expect(note.filter({ hasText: "1 列的租客已搬離（在檔案的第 4 列），不會匯入，也不會新增房間。" })).toHaveCount(1);
+    await expect(page.locator("body")).toContainText("租客已搬離，不匯入此列");
     await run.click();
     await expect(note.filter({ hasText: "沒有匯入，也沒有新增房間。" })).toHaveCount(1);
     const last = sent.at(-1)!;
     assert.deepEqual([last.mode, last.rows.length, last.sameOwners.stay?.length], ["commit", 2, 1]);
     assert.ok(last.rows.some(row => String(row.line) === last.sameOwners.stay![0]));
+  }
+});
+test("匯入：沒有完整帳單的公司不會被問，已到期的租約和現在一樣不匯入", { timeout: 180000 }, async t => {
+  const ended = line(2, { "租客姓名": "合成租客2", "租客電話": "0900000002", "起租日": "2020-01-01", "到期日": "2021-12-31", "押金": "0", "繳租日": "5" });
+  for (const look of ["bills={false}", 'bills={false} look="v4"']) {
+    const opened = await mounted(t, body => body.mode === "preview" ? { json: { issues: [] } } : saved(body.rows.length), look);
+    if (!opened) return;
+    const { page, expect, sent } = opened;
+    await expect(page.locator("body")).toContainText("只匯入尚未到期的租約。");
+    await page.getByTestId("import-to-upload").click();
+    await page.getByTestId("import-file").setInputFiles(csv([line(1), ended]));
+    await expect(page.getByTestId("import-run")).toHaveText("匯入 1 筆"); await expect(page.getByTestId("import-run")).toBeEnabled();
+    await expect(page.getByTestId("import-stay-question")).toHaveCount(0);
+    await expect(page.locator("body")).toContainText("租約已到期，只匯入有效租約");
+    assert.deepEqual(sent.map(body => [body.rows.length, "stay" in body.sameOwners]), [[1, false]]);
   }
 });
 test("Brand 4.0 匯入：現在頁面的每一種提醒，在新頁面都有同一個編號", () => {

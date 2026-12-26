@@ -45,7 +45,9 @@ import { ImportV4, type ImportQuestionV4, type ImportRowV4 } from "./v4/import";
 
 const PREVIEW_ROWS = 5;
 
-const NO_ANSWERS: SameOwners = { file: [], saved: [], other: [], stay: [], gone: [] };
+const NO_ANSWERS: SameOwners = { file: [], saved: [], other: [] };
+/** A lease past its end date goes on being billed only by the complete bill. Without it such a row is refused, not asked about. */
+const noAnswers = (bills: boolean): SameOwners => bills ? { ...NO_ANSWERS, stay: [], gone: [] } : NO_ANSWERS;
 /** Answered on this page: a row with nothing else has no mistake in the file. */
 const QUESTIONS = new Set(["im_e_owner_ask", "im_e_owner_saved", "im_e_ended_ask"]);
 
@@ -80,7 +82,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
   const [done, setDone] = useState<ImportResult>(EMPTY);
   const [serverIssues, setServerIssues] = useState<ImportIssue[]>([]);
   const [serverErrors, setServerErrors] = useState<ImportIssue[]>([]);
-  const [sameOwners, setSameOwners] = useState<SameOwners>(NO_ANSWERS);
+  const [sameOwners, setSameOwners] = useState<SameOwners>(() => noAnswers(bills));
   const submitGuard = useRef(false);
   const tRef = useRef(t);
   tRef.current = t;
@@ -184,7 +186,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
     setProgress("");
     setServerIssues([]);
     setServerErrors([]);
-    setSameOwners(NO_ANSWERS);
+    setSameOwners(noAnswers(bills));
     const buffer = new Uint8Array(await file.arrayBuffer());
     setBytes(buffer);
     setFileName(file.name);
@@ -353,7 +355,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
     });
     const created = Object.values(done.created).some((n) => n > 0), result = step === 3;
     return <ImportV4 view={{
-      step, fileName, rows: Math.max(0, table.length - 1), notice, missing: table.length ? missing.map((field) => fieldLabel(field, locale)) : [],
+      step, asksEnded: bills, fileName, rows: Math.max(0, table.length - 1), notice, missing: table.length ? missing.map((field) => fieldLabel(field, locale)) : [],
       encoding: { choice: encodingChoice, found: detected, choose: (choice) => {
         setEncodingChoice(choice);
         if (bytes && fileName && !fileName.toLowerCase().endsWith(".xlsx")) void loadFile(new File([copyBytes(bytes)], fileName), choice);
@@ -423,7 +425,7 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
           <ul className="small">
             <li>{t("im_tpl_r1")}</li>
             <li>{t("im_tpl_r2")}</li>
-            <li>{t("im_tpl_r3")}</li>
+            <li>{t(bills ? "im_tpl_r3_ask" : "im_tpl_r3")}</li>
             <li>{t("im_tpl_r4", { cap: 2 })}</li>
             <li>{t("im_tpl_r5")}</li>
           </ul>

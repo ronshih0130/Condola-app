@@ -344,7 +344,7 @@
  "im_tpl_done": "Template downloaded",
  "im_tpl_en": "English template",
  "im_tpl_h": "Download a template",
- "im_tpl_r1": "Whole unit: leave Room blank. Rooms: one row per room.",
+ "im_tpl_r1": "Whole unit: one row, leave Room blank. Rooms: one row per room. Each unit or room can have only one row; if someone lives there now, enter that tenant.",
  "im_tpl_r2": "Vacant spaces import too; leave the tenant columns blank.",
  "im_tpl_r3": "Dates as 2026-03-01; only leases that have not ended are imported.",
  "im_tpl_r4": "A security deposit above {cap} months' rent needs a reason.",

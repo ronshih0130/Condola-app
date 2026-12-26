@@ -974,14 +974,20 @@ test("a lease past its end date is asked about where someone can answer: yes bri
   assert.deepEqual(errors({}, { ...none, stay: [] }), ["im_e_ended_ask"]);
   assert.deepEqual(errors({}, { ...none, stay: ["3"] }), ["im_e_ended_ask"], "the answer for another row");
   assert.deepEqual(errors({}, { ...none, stay: ["2"] }), []);
-  assert.deepEqual(errors({}, { ...none, stay: [], gone: ["2"] }), ["im_e_ended"]);
+  assert.deepEqual(errors({}, { ...none, stay: [], gone: ["2"] }), ["im_e_ended_gone"]);
   assert.deepEqual(errors({ endDate: today }, { ...none, stay: [] }), [], "the last day itself hasn't passed");
-  assert.deepEqual(errors({ startDate: "2026-01-01" }, { ...none, stay: [] }), ["im_e_order", "im_e_ended"], "a mistake in the dates isn't a question");
+  assert.deepEqual(errors({ startDate: "2026-01-01" }, { ...none, stay: [] }), ["im_e_order"], "a mistake in the dates isn't a question");
   assert.deepEqual(issueFields({ line: 2, severity: "error", key: "im_e_ended_ask" }), ["endDate"]);
 
   const [stays] = validateImportRows([row()], today, null, { ...none, stay: ["2"] });
   assert.deepEqual([stays.stays, stays.endDate], [true, "2025-12-31"]);
-  assert.equal("stays" in validateImportRows([row({ endDate: "2027-12-31" })], today, null, { ...none, stay: ["2"] })[0], false);
+  assert.equal("stays" in validateImportRows([row({ endDate: "2027-12-31" })], today, null, { ...none, stay: [] })[0], false);
+  // A page left open over midnight was asked by the server: the answer holds although its own day is behind.
+  assert.deepEqual(errors({ endDate: today }, { ...none, stay: [], gone: ["2"] }), ["im_e_ended_gone"]);
+  assert.equal(validateImportRows([row({ endDate: today })], today, null, { ...none, stay: ["2"] })[0].stays, true);
+  // The next tenant first, the former one second: the second row is refused either way, so nothing is asked.
+  const two = validateImportRows([row({ endDate: "2027-12-31" }), row({ line: 3 })], today, null, { ...none, stay: [] });
+  assert.deepEqual(two.map((item) => item.issues.filter((issue) => issue.severity === "error").map((issue) => issue.key)), [[], ["im_e_dup"]]);
 
   // Someone else has the room from a later day: both can't be true.
   const later = (over: object = {}) => {
@@ -998,13 +1004,13 @@ test("a lease past its end date is asked about where someone can answer: yes bri
 
 test("the last look before the import names the leases past their end date and the rows left out with their rooms", () => {
   assert.deepEqual([stayNote("zh-TW", [], false), goneNote("en", [], true)], ["", ""]);
-  assert.equal(stayNote("zh-TW", [3, 7], false), "2 份租約的到期日已過，租客仍住在這裡（檔案第 3、7 列）。會依檔案上的到期日匯入，租金照常出帳，直到登記搬離日。");
-  assert.match(stayNote("zh-TW", [3], true), /已依檔案上的到期日匯入/);
-  assert.equal(goneNote("zh-TW", [4], false), "1 列的租客已搬離（檔案第 4 列），不會匯入，也不會新增房間。");
-  assert.equal(goneNote("zh-TW", [4], true), "1 列的租客已搬離（檔案第 4 列），沒有匯入，也沒有新增房間。");
+  assert.equal(stayNote("zh-TW", [3, 7], false), "2 份租約的到期日已過，租客仍住在這裡（在檔案的第 3、7 列）。會依檔案中的到期日匯入，並繼續產生房租帳單，直到登記搬離日。");
+  assert.match(stayNote("zh-TW", [3], true), /已依檔案中的到期日匯入，會繼續產生房租帳單，直到登記搬離日。$/);
+  assert.equal(goneNote("zh-TW", [4], false), "1 列的租客已搬離（在檔案的第 4 列），不會匯入，也不會新增房間。");
+  assert.equal(goneNote("zh-TW", [4], true), "1 列的租客已搬離（在檔案的第 4 列），沒有匯入，也沒有新增房間。");
   assert.match(goneNote("en", [4, 5], false), /^In 2 rows the tenant has moved out \(rows 4, 5 of the file\)\. They won't be imported, and no room is added for them\.$/);
   assert.match(stayNote("en", [4], false), /^1 lease has passed its end date and its tenant still lives there \(row 4 of the file\)\. It will be imported/);
-  assert.match(goneNote("zh-TW", Array.from({ length: 12 }, (_, at) => at + 2), false), /^12 列的租客已搬離（檔案第 2、3、4、5、6、7、8、9、10、11 等列）/);
+  assert.match(goneNote("zh-TW", Array.from({ length: 12 }, (_, at) => at + 2), false), /^12 列的租客已搬離（在檔案的第 2、3、4、5、6、7、8、9、10、11 等列）/);
 });
 
 test("the request carries who still lives there, and never who has moved out", async () => {

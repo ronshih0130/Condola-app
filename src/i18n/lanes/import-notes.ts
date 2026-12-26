@@ -41,7 +41,7 @@ export function firstMonthNote(locale: Locale, rows: number[], done: boolean): s
 export function stayNote(locale: Locale, rows: number[], done: boolean): string {
   if (!rows.length) return "";
   const n = rows.length, more = n > 10, zh = locale !== "en", list = rows.slice(0, 10).join(zh ? "、" : ", ");
-  if (zh) return `${n} 份租約的到期日已過，租客仍住在這裡（檔案第 ${list} ${more ? "等" : ""}列）。${done ? "已" : "會"}依檔案上的到期日匯入，租金照常出帳，直到登記搬離日。`;
+  if (zh) return `${n} 份租約的到期日已過，租客仍住在這裡（在檔案的第 ${list} ${more ? "等" : ""}列）。${done ? "已依檔案中的到期日匯入，會" : "會依檔案中的到期日匯入，並"}繼續產生房租帳單，直到登記搬離日。`;
   return `${n === 1 ? `1 lease has passed its end date and its tenant still lives there (row ${list} of the file). It ${done ? "was" : "will be"}`
     : `${n} leases have passed their end date and their tenants still live there (rows ${list}${more ? " and others" : ""} of the file). They ${done ? "were" : "will be"}`} imported with the end date in the file, and rent is billed until you record a move-out date.`;
 }
@@ -50,6 +50,6 @@ export function stayNote(locale: Locale, rows: number[], done: boolean): string 
 export function goneNote(locale: Locale, rows: number[], done: boolean): string {
   if (!rows.length) return "";
   const n = rows.length, more = n > 10, zh = locale !== "en", list = rows.slice(0, 10).join(zh ? "、" : ", ");
-  if (zh) return `${n} 列的租客已搬離（檔案第 ${list} ${more ? "等" : ""}列），${done ? "沒有" : "不會"}匯入，也${done ? "沒有" : "不會"}新增房間。`;
+  if (zh) return `${n} 列的租客已搬離（在檔案的第 ${list} ${more ? "等" : ""}列），${done ? "沒有" : "不會"}匯入，也${done ? "沒有" : "不會"}新增房間。`;
   return `In ${n === 1 ? "1 row" : `${n} rows`} the tenant has moved out (${n === 1 ? "row" : "rows"} ${list}${more ? " and others" : ""} of the file). ${n === 1 ? "It" : "They"} ${done ? (n === 1 ? "wasn't" : "weren't") : "won't be"} imported, and no room ${done ? "was" : "is"} added for ${n === 1 ? "it" : "them"}.`;
 }
