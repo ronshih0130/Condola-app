@@ -19,6 +19,7 @@ import type { PaperContractView } from "@/server/paper-contract-v3";
 import { taipeiToday } from "@/server/money";
 import { signedPdfUploadedAt } from "@/server/paper-lease-history-time";
 import { sentSettlement } from "@/server/sent-settlement";
+import { tenantMovedOutOn } from "@/server/tenant-lease-history";
 import type { CalendarMode, Session } from "@/server/types";
 import { PdfDownloadButton } from "@/components/pdf-download-button";
 import { handoverHref } from "@/components/v3/tenant/handover-card";
@@ -93,6 +94,11 @@ export function TenantLeaseV4({ terms, place, locale, calendar, status, today = 
     <FirstMonth basis={firstPeriod} locale={locale} />
     <p className="b4-m">{t("i_firm_uses", { firm, brand: t("i_brand") })}</p>
   </Frame>;
+}
+
+/** The page with the day of moving out, when the company recorded one: read here, so that 3.0's page asks nothing more. */
+export async function TenantLeaseV4Page({ session, leaseId, ...page }: Omit<React.ComponentProps<typeof TenantLeaseV4>, "movedOutOn"> & { session: Session; leaseId: string }) {
+  return <TenantLeaseV4 {...page} movedOutOn={await tenantMovedOutOn(session, leaseId)} />;
 }
 
 /** te-lease-none: only the handover and the settlement are left. */

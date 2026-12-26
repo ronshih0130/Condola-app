@@ -15,7 +15,7 @@ import { displaySampleName } from "@/server/sandbox-data";
 import { LinkedRows } from "@/components/row-links";
 import { ResponsiveList } from "../v3/m/responsive-list";
 import { MessageBoxV4 } from "./message-box";
-import { pastLine, pastPlace } from "./tenant-past";
+import { pastLine, pastPlace } from "./past-line";
 
 type Action = (form: FormData) => void | Promise<void>;
 const Frame = ({ children, className = "", testId }: { children: ReactNode; className?: string; testId: string }) => <div className="b4"><div className="b4-region"><section className={`b4-lease-page b4-talks ${className}`} data-testid={testId}>{children}</section></div></div>;

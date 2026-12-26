@@ -1,12 +1,11 @@
 import type { ReactNode } from "react";
 import Link from "@/components/link";
-import { dictionary, makeT, type Locale } from "@/i18n";
+import { makeT, type Locale } from "@/i18n";
 import { leaseEndCopy } from "@/i18n/lanes/b124-lease-end";
 import { sentSettlementCopy } from "@/i18n/lanes/brand-v3-sent-settlement";
 import { brandV3TenantHomeCopy } from "@/i18n/lanes/brand-v3-tenant-home";
 import { brandV3TenantPayCopy } from "@/i18n/lanes/brand-v3-tenant-pay";
 import { signerCopy3 } from "@/i18n/lanes/brand-v3-signer";
-import { slashDay } from "@/i18n/lanes/brand-v4-signer";
 import { brandV4TenantCopy } from "@/i18n/lanes/brand-v4-tenant";
 import { mgt226Copy } from "@/i18n/lanes/brand-v3-mgt226";
 import { tenantEndedBillsCopy } from "@/i18n/lanes/tenant-ended-bills";
@@ -14,15 +13,16 @@ import { tenantLeaseHistoryCopy } from "@/i18n/tenant-lease-history";
 import { tenantPaymentHistoryCopy } from "@/i18n/tenant-payment-history";
 import { ENDED_BILLS_PATH, endedLeaseHome } from "@/lib/tenant-pay-home";
 import { endedBillRow, endedBillsToPay, type EndedLeaseBill, type EndedLeaseBills } from "@/server/ended-lease-bills-rules";
-import { formatDate, moneyLabel } from "@/server/format";
+import { moneyLabel } from "@/server/format";
 import { SIGNED_PDF_UPLOAD_ZONE, signedPdfUploadedAt } from "@/server/paper-lease-history-time";
 import { displaySampleName } from "@/server/sandbox-data";
 import type { PastLeaseContract } from "@/server/past-lease-contract";
-import type { TenantEndedLeaseDetail, TenantEndedLeaseList, TenantEndedLeaseSummary } from "@/server/tenant-lease-history";
+import type { TenantEndedLeaseDetail, TenantEndedLeaseList } from "@/server/tenant-lease-history";
 import type { tenantPaymentHistory } from "@/server/tenant-payment-history";
 import type { CalendarMode } from "@/server/types";
 import { endedBillText } from "../v3/tenant/ended-bills";
 import { sentSettlementHref } from "../v3/topup/entry";
+import { colon, comma, dayOf, pastLine, pastPlace, period } from "./past-line";
 import { SheetV4 } from "./sheet";
 import { TenantPaperV4 } from "./tenant-lease";
 
@@ -31,13 +31,6 @@ import { TenantPaperV4 } from "./tenant-lease";
 const Icon = ({ d }: { d: string }) => <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 const Go = () => <Icon d="M9 6l6 6-6 6" />;
 const Frame = ({ children, ...rest }: { children: ReactNode; "data-testid": string }) => <div className="b4"><div className="b4-region"><section {...rest} className="b4-tenant">{children}</section></div></div>;
-const dayOf = (day: string, locale: Locale, calendar: CalendarMode) => locale === "zh-TW" && calendar === "gregorian" ? slashDay(day.slice(0, 10)) : formatDate(day, locale, calendar, dictionary(locale));
-export const pastPlace = (lease: TenantEndedLeaseSummary) => displaySampleName([lease.propertyLabel, lease.unitLabel, lease.roomLabel].filter(Boolean).join(" "));
-const period = (lease: TenantEndedLeaseSummary, locale: Locale, calendar: CalendarMode) => `${dayOf(lease.startsOn, locale, calendar)}–${lease.endsOn ? dayOf(lease.endsOn, locale, calendar) : tenantLeaseHistoryCopy(locale).noEnd}`;
-/** 「已結束，2025/10/1–2027/9/30，2026/12/10 搬離」: the contract's own dates, then the day somebody moved out when the company recorded one. */
-export const pastLine = (lease: TenantEndedLeaseSummary, locale: Locale, calendar: CalendarMode) => [tenantLeaseHistoryCopy(locale).ended, period(lease, locale, calendar),
-  ...(lease.movedOutOn ? [brandV4TenantCopy(locale).movedOut.replace("{date}", dayOf(lease.movedOutOn, locale, calendar))] : [])].join(comma(locale));
-const comma = (locale: Locale) => locale === "zh-TW" ? "，" : ", ", colon = (locale: Locale) => locale === "zh-TW" ? "：" : ": ";
 
 // ---------- Open bills of ended leases: 首頁 and 繳款 (TEN-64) ----------
 

@@ -28,7 +28,9 @@ test("the page says until when, then the same terms as today", () => {
   const text = page();
   assert.match(text, /<h1[^>]*>你的租約到 2027\/8\/28。<\/h1>/); assert.match(text, /2026\/8\/29～2027\/8\/28/); assert.match(text, /NT\$9,500／月/); assert.match(text, /每月 5 日/); assert.match(text, /NT\$19,000/);
   assert.match(text, /測試管理公司 使用 .+ 管理此物件/); assert.doesNotMatch(text, /b4-btn pri/);
-  assert.doesNotMatch(page({ terms: { ...terms, dueDay: null } }), /繳租日/);
+  assert.doesNotMatch(page({ terms: { ...terms, dueDay: null } }), /繳租日/); assert.doesNotMatch(text, /搬離日/);
+  // Once the company recorded the day of moving out, the contract's last day no longer leads.
+  const leaving = page({ movedOutOn: "2026-12-31" }); assert.match(leaving, /<h1[^>]*>我的租約<\/h1>/); assert.match(leaving, /2026\/8\/29～2027\/8\/28<\/dd><\/div><div data-testid="tenant-lease-moved-out"><dt>搬離日<\/dt><dd>2026\/12\/31</);
   for (const [status, today] of [["pending_signature", "2027-08-28"], ["draft", "2027-08-28"], ["ended", "2027-08-28"], ["terminated", "2027-08-28"], ["active", "2027-08-29"]]) {
     const other = page({ status, today }); assert.match(other, /<h1[^>]*>我的租約<\/h1>/, `${status} on ${today}`); assert.doesNotMatch(other, /你的租約到/); assert.match(other, /2026\/8\/29～2027\/8\/28/);
   }
@@ -55,7 +57,7 @@ test("the page itself, with 4.0 on: the title by the lease's status, a voided si
     const mocks: Record<string, unknown> = { "../../../server/brand-v4": { pageBrandV4: async () => true }, "../../../server/esign/signer-ui": { signerLeaseUI3: async () => waiting, signerVoidedUI3: async () => o.voided ?? null, signerCompletedUI3: async () => o.signed ?? null },
       "../../esign-signer-v3-route": { SignerPaper3: none, signerPaperOpen3: none, SignerRoute3: never, TenantSignedFile3: never, SignerVoidedNotice3: never }, "../../esign-signer-v3": { SignerPage3: ({ children }: { children: React.ReactNode }) => children },
       "../../../server/b090-tenant-lease-repair": { tenantLeaseView: async () => ({ state: "ready", terms: { ...terms, end: o.end ?? "2099-08-28" }, signedPdfs: [], money: { lease: { status: o.status ?? "active", start_date: terms.start, place: "測試公寓 4B", firm: "測試管理公司", first_period_basis: null } } }) },
-      "../../v4/tenant-lease": { ...v4, LeaseWaysV4: ({ children }: { children?: React.ReactNode }) => <LeaseWayRows locale={L} handover={null} settlement={null}>{children}</LeaseWayRows> }, "../../v4/signer-pages": signerPages,
+      "../../v4/tenant-lease": { ...v4, TenantLeaseV4Page: (props: React.ComponentProps<typeof TenantLeaseV4>) => <TenantLeaseV4 {...props} />, LeaseWaysV4: ({ children }: { children?: React.ReactNode }) => <LeaseWayRows locale={L} handover={null} settlement={null}>{children}</LeaseWayRows> }, "../../v4/signer-pages": signerPages,
       "../../../i18n": i18n, "../../../i18n/tenant-signed-pdf": signedPdfWords, "../../../server/sandbox-data": sample, "../../../i18n/lanes/brand-v3-b089": { B089_COPY: {} },
       "./lease": { TenantLeaseV3: never, TenantLeaseError: never, TenantLeaseLoading: () => null }, "./intent-entry": { tenantIntentEntry: () => assert.fail("no renewal question here") } };
     new Function("require", "exports", js)((name: string) => name in mocks ? mocks[name] : /^react(\/|$)/.test(name) ? here(name) : new Proxy({}, { get: (_, key) => key === "__esModule" ? undefined : never }), exports);

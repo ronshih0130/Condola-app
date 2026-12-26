@@ -55,6 +55,23 @@ test("Brand 4.0 租客的訊息：自己在右只寫時間；室友的名字照�
   assert.match(old, /<h1[^>]*>訊息<\/h1>/); assert.match(old, /<b>安禾租賃管理，2026\/7\/1 起租，此租約已取消。<\/b>/); assert.doesNotMatch(old, /<textarea/);
 });
 
+test("Brand 4.0 租約結束後的舊對話：沒有進行中的租約時直接打開，輸入框的位置放電話和 Email；其他的收合；讀不到要說", () => {
+  const old = (id: string, room: string, movedOutOn: string | null = null) => ({ id, lease: { leaseId: id, status: "ended" as const, startsOn: "2025-10-01", endsOn: "2027-09-30", movedOutOn, propertyLabel: "永和中正路公寓", unitLabel: "2F", roomLabel: room, archive: { property: false, unit: false, room: false } },
+    messages: [said(`${id}1`, `${room} 的燈不亮。`, "2026-11-20T01:02:00Z", { mine: true }), said(`${id}2`, `${room} 會派人。`, "2026-11-20T01:30:00Z", { from: "安禾租賃管理" })] });
+  const ended = { company: "安禾租賃管理", phone: "02-2345-6789", email: "hello@example.test", threads: [old("a", "A", "2026-12-10"), old("b", "B")] }, over = "此租約已結束，無法在此傳送訊息。如有需要，請聯絡安禾租賃管理。";
+  const base = { lease: null, messages: [], shared: false, box: null, earlier: [], locale: "zh-TW" as const }, page = html(<TenantMessagesV4 {...base} ended={ended} />);
+  assert.match(page, /<h1[^>]*>訊息<\/h1><p class="b4-m">安禾租賃管理，永和中正路公寓 2F A<br\/>已結束，2025\/10\/1–2027\/9\/30，2026\/12\/10 搬離<\/p>/);
+  assert.ok(page.indexOf("A 會派人。") < page.indexOf(over) && page.indexOf(over) < page.indexOf("<details"), "the latest one is open, then the way to the company, then the others");
+  assert.match(page, /href="tel:02-2345-6789"[^>]*>02-2345-6789/); assert.match(page, /href="mailto:hello@example.test"/); assert.equal(page.split("<details").length, 2); assert.match(page, /<details[^>]*><summary><span><b>永和中正路公寓 2F B<\/b>/);
+  assert.doesNotMatch(page, /<textarea|<form|name="threadId"/, "nobody writes there");
+  const bare = html(<TenantMessagesV4 {...base} ended={{ ...ended, phone: null, email: null, threads: [old("a", "A")] }} />); assert.ok(bare.includes(over)); assert.doesNotMatch(bare, /<dl|tel:|mailto:|<details/);
+  // Beside a running lease every old conversation is folded, and the box belongs to the running one.
+  const both = html(<TenantMessagesV4 {...base} ended={ended} lease={{ company: "安禾租賃管理", place: "新家 3F" }} messages={[said("n", "新的訊息", "2026-12-20T01:02:00Z", { mine: true })]} box={{ action, fields: { threadId: "new", returnTo: "tenant" } }} />);
+  assert.equal(both.split("<details").length, 3); assert.ok(both.indexOf("<textarea") < both.indexOf("<details")); assert.ok(!both.includes(over)); assert.match(both, /name="threadId" value="new"/);
+  const failed = html(<TenantMessagesV4 {...base} ended={{ threads: null }} />); assert.match(failed, /<h1[^>]*>訊息<\/h1>/); assert.match(failed, /role="alert"[^>]*><p>目前無法載入，請再試一次。<\/p><a[^>]*href="\/t\/messages"/);
+  assert.match(html(<TenantMessagesV4 {...base} ended={{ ...ended, threads: [] }} />), /<h1[^>]*>目前沒有資料。<\/h1>/);
+});
+
 test("Brand 4.0 訊息：開關在讀到登入和對話之後才問；公司的人由伺服器判斷", () => {
   for (const [file, read] of [["src/app/m/messages/page.tsx", "listConversations(session)"], ["src/app/m/messages/[id]/page.tsx", "if (!head) notFound()"], ["src/app/t/messages/page.tsx", "openLeaseCompany(session"]]) {
     const source = readFileSync(file, "utf8"); assert.ok(source.indexOf(read) > 0 && source.indexOf(read) < source.indexOf("await pageBrandV4(session.orgId)"), file);

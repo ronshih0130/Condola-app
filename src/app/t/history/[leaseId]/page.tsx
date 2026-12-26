@@ -21,7 +21,8 @@ import { errorText } from '@/i18n/errors';
 import { pageBrandV4 } from '@/server/brand-v4';
 import { pastLeaseContract } from '@/server/past-lease-contract';
 import { sentSettlement } from '@/server/sent-settlement';
-import { PastLeaseV4, pastPlace, PastPaymentsFailed } from '@/components/v4/tenant-past';
+import { pastPlace } from '@/components/v4/past-line';
+import { PastLeaseV4, PastPaymentsFailed } from '@/components/v4/tenant-past';
 
 export const dynamic = 'force-dynamic';
 export default async function TenantHistoryDetail({ params, searchParams }: { params: Promise<{ leaseId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
