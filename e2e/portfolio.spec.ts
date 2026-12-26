@@ -38,7 +38,8 @@ test("admin and manager keep buildings, spaces, and 屋主 inside the firm", asy
   await page.getByTestId("submit-property").click();
   await expect(page.getByRole("heading", { name: home, exact: true })).toBeVisible();
 
-  // The wizard requires an owner. Unlink this unused home before testing assignment.
+  // The wizard requires an owner. This one may be taken off again only because the home has no lease and no money yet:
+  // the owner of a home in use can't be changed (see the refusal above).
   await page.goto("/m/owners");
   await ownerRow.getByRole("link", { name: "編輯" }).click();
   const unownedHome = page.getByRole("checkbox", { name: home, exact: true });
