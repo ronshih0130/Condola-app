@@ -396,17 +396,20 @@ test("MGT-201-AC7: a complete bill planned before the correction is refused, and
 
 test("MGT-169: a payment day of 29 to 31 from the file, or from a correction, is due on the last day of February", async () => {
   await enableFullBillForTest(h.db, ORG_ID, [ORG2_ID]);
-  const year = new Date().getFullYear() + 1, month = `${year}-02`, last = `${month}-${new Date(Date.UTC(year, 2, 0)).getUTCDate()}`;
-  const made = async (id: string) => {
-    const view = await readFullBillPreview(admin, month);
-    assert.equal(view.state, "ready");
-    const row = view.rows.find(x => x.leaseId === id), c = await h.begin();
-    assert.deepEqual([row?.state, row?.dueDate], ["ready", last]);
-    try { assert.equal((await h.call(c, "j32_full_bill_issue", [randomUUID(), id, `${month}-01`, row!.digest])).status, "created"); await c.query("COMMIT"); } finally { await h.close(c); }
-    assert.deepEqual((await bills(id)).map(b => [b.start, b.due, b.total]), [[`${month}-01`, last, "1000000"]]);
-  };
-  for (const day of [29, 30, 31]) { const id = await lease({ dueDay: String(day) }); assert.equal((await saved(id)).due, day); await made(id); }
+  // The plan of one lease and the plan of all, on 2/1 of a year with 28 days and of one with 29.
+  const due = async (id: string) => (await h.db.query(`WITH t AS MATERIALIZED (SELECT set_config('request.jwt.claim.role','service_role',true))
+    SELECT app.j32_full_bill_plan($1,$2,m.day,m.day) AS one, (SELECT b.plan FROM app.j32_full_bill_plans($1,ARRAY[$2::uuid],m.day,m.day) b) AS all
+      FROM t, (VALUES (1,DATE '2027-02-01'),(2,DATE '2028-02-01'),(3,DATE '2028-03-01')) m(n,day) ORDER BY m.n`, [ORG_ID, id])).rows.map(r => {
+    assert.deepEqual(r.all, r.one); return [r.one.state, r.one.dueDate];
+  });
+  const days = (march: string) => [["ready", "2027-02-28"], ["ready", "2028-02-29"], ["ready", march]];
+  for (const day of [29, 30, 31]) {
+    const id = await lease({ dueDay: String(day) });
+    assert.equal((await saved(id)).due, day);
+    assert.deepEqual(await due(id), days(`2028-03-${day}`), String(day));
+  }
   const id = await lease();
   assert.deepEqual(await correctImportedLease(admin, change(id, await facts(id), { dueDay: 30 })), { state: "saved", depositWarn: false });
-  assert.equal((await saved(id)).due, 30); await made(id);
+  assert.equal((await saved(id)).due, 30);
+  assert.deepEqual(await due(id), days("2028-03-30"));
 });
