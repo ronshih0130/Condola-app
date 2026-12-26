@@ -200,8 +200,10 @@ test("last cooperation is a month from past repair dates, not a stored column", 
   assert.equal(vendorCategory("water"), "water");
   assert.throws(() => vendorCategory("水電"), (error: unknown) => error instanceof FlowError);
   const source = readFileSync(new URL("./vendor-repair.ts", import.meta.url), "utf8");
-  assert.match(source, /assigned_vendor_contact_id = c\.id/);
-  assert.match(source, /coalesce\(t\.completed_on, t\.scheduled_on/);
+  const line = readFileSync(new URL("./vendor-line.ts", import.meta.url), "utf8");
+  assert.match(source, /\$\{VENDOR_LAST_ON_SQL\} AS last_on/);
+  assert.match(line, /assigned_vendor_contact_id = c\.id/);
+  assert.match(line, /coalesce\(t\.completed_on, t\.scheduled_on/);
   assert.doesNotMatch(source, /last_cooperation/);
   const page = readFileSync(new URL("../app/t/repair/page.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(page, /TODO\(pmk\)/);
@@ -210,7 +212,8 @@ test("last cooperation is a month from past repair dates, not a stored column", 
   assert.match(page, /i_repair_cancel_back/);
   const add = readFileSync(new URL("../components/vendor-dispatch.tsx", import.meta.url), "utf8");
   assert.match(add, /actionAddVendor/);
-  assert.match(add, /i_vendor_option_past/);
+  assert.match(add, /\{vendorLine\(vendor, t\)\}/);
+  assert.match(line, /i_vendor_option_past/);
   assert.match(add, /data-testid="vendor-add-form"/);
   const dispatchForm = add.split('data-testid="vendor-dispatch-form"')[1]?.split("</form>")[0] ?? "";
   assert.doesNotMatch(dispatchForm, /vendorName/);

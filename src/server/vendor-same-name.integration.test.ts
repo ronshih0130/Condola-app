@@ -143,6 +143,9 @@ test("修改支出 says which of two with the same name it is, and moves the cos
   await h.db.query("UPDATE contacts SET vendor_trade='lock' WHERE id=$1", [first]);
   const labels = (await page(expense)).vendors.filter(v => v.name === name).map(v => (v as { label?: string }).label);
   assert.equal(new Set(labels).size, 2); assert.ok(labels.every(label => label && !label.includes("…")), labels.join());
+  // The month is this company's own last repair.
+  await h.db.query("UPDATE maintenance_tickets SET assigned_vendor_contact_id=$1, scheduled_on='2026-11-03' WHERE id=$2", [first, await repair()]);
+  assert.ok((await page(expense)).vendors.some(v => v.id === first && (v as { label?: string }).label?.endsWith("上次合作 2026年11月")));
   await save(expense, opened, { vendorId: first });
   assert.equal(await payee(expense), first);
   await save(expense, await page(expense), { vendorId: second });

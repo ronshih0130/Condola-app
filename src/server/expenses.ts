@@ -17,7 +17,7 @@ import { BOOKED_STATUSES, repairCostBooking } from "./repair-cost-rules";
 import { asService } from "./b109b-run-split";
 import { writeAudit } from "./audit";
 import { expenseVendors } from "./expense-vendor-rules";
-import { vendorLine } from "./vendor-line";
+import { VENDOR_LAST_ON_SQL, vendorLine } from "./vendor-line";
 import { makeT } from "../i18n";
 
 export { MAX_EXPENSE_CENTS, parseAmountCents };
@@ -210,10 +210,6 @@ async function vendorRows(client: Client, orgId: string, own: string | null, nam
       WHERE org_id = $1 AND ((is_vendor AND archived_at IS NULL) OR id = $2::uuid) AND ($3::text IS NULL OR display_name = $3)
       ORDER BY display_name, created_at, id`, [orgId, own, name]);
 }
-
-/** The day of vendor `c`'s last repair, as 派工 reads it (loadVendorDispatch). */
-const VENDOR_LAST_ON_SQL = `(SELECT to_char(max(coalesce(t.completed_on, t.scheduled_on, (t.updated_at AT TIME ZONE 'Asia/Taipei')::date)), 'YYYY-MM-DD')
-       FROM maintenance_tickets t WHERE t.org_id = c.org_id AND t.assigned_vendor_contact_id = c.id)`;
 
 /** The same for the form, with a line for each of several with one name. Only for those are the trade, the last job and the phone read. */
 async function vendorChoices(client: Client, session: Session, own: string | null) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { vendorOption } from "../components/vendor-dispatch";
 import { makeT } from "../i18n";
 import { expenseVendors } from "./expense-vendor-rules";
 import { vendorLine } from "./vendor-line";
@@ -38,10 +38,8 @@ test("the line itself tells two apart when it can: then nothing about the phone;
   assert.deepEqual(lines(["A", "+886912000111", "・water"], ["A", "+886912000222", "・lock"], ["A", "+886912000333", "・lock"], ["A", null, "・water"]).map(v => v.label), ["A・water …0111", "A・lock …0222", "A・lock …0333", "A・water"]);
 });
 
-test("a vendor reads the same here and in 派工", () => {
-  for (const locale of ["zh-TW", "en"] as const) for (const trade of ["", "water", "other", "Typed by hand"]) for (const lastOn of [null, "2026-11-03"]) {
-    const vendor = { id: "v", name: "A", trade, phone: "", lastOn }, t = makeT(locale);
-    assert.equal(vendorLine(vendor, t), vendorOption(vendor, t));
-  }
+test("both forms of 派工 and the expense take a vendor's line from one place", () => {
+  for (const file of ["../components/vendor-dispatch.tsx", "../components/v4/staff-repair.tsx", "./expenses.ts"]) assert.match(readFileSync(new URL(file, import.meta.url), "utf8"), /import \{[^}]*\bvendorLine\b[^}]*\} from "[^"]*server\/vendor-line"|import \{[^}]*\bvendorLine\b[^}]*\} from "\.\/vendor-line"/, file);
   assert.equal(vendorLine({ name: "A", trade: "water", lastOn: "2026-11-03" }, makeT("zh-TW")), "A・水電・上次合作 2026年11月");
+  assert.equal(vendorLine({ name: "A", trade: "", lastOn: null }, makeT("zh-TW")), "A");
 });
