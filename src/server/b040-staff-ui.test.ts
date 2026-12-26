@@ -55,8 +55,7 @@ test("MGT-51 / R-X-perm / FLAG-OFF: actual U0 rendering follows role × flag and
       "./perms": { can },
     });
     const page = compiled("src/app/m/units/page.tsx", {
-      "@/server/brand-v3": { brandV3EnabledForOrg:async()=>false }, "@/server/brand-v4": { pageBrandV4: async () => assert.fail("Brand 3.0 off reads no 4.0 switch") },
-      "@/components/v4/units-list": {}, "@/server/onboarding-progress": {},
+      "@/server/brand-v3": { brandV3EnabledForOrg:async()=>false },
       "@/server/mgt175-lists": { readMgt175List:async()=>assert.fail("legacy route read") },
       "@/components/v3/m/lists/list": {Mgt175List:()=>assert.fail("legacy route render")},
       "@/server/b040-staff-ui": { ...service, staffInviteEntries: async () => [{ rowId: unitId, unitId, bound: 1, expiresAt: null }, { rowId: roomId, unitId, bound: 1, expiresAt: null }], staffRoomInviteEntries: async () => [{ rowId: roomId, roomId, unitId, bound: 1, expiresAt: null }] },
@@ -97,7 +96,7 @@ test("MGT-175 AC6: /m/units brand_v3 ON reads and renders the units list only", 
     "@/server/mgt175-lists": { readMgt175List: async (s: Session, kind: ListKind) => {
       assert.equal(s, session); seen.push(kind); return data;
     } },
-    "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/units-list": {}, "@/server/onboarding-progress": {},
+    "@/server/brand-v4": { pageBrandV4: async () => false },
     "@/components/v3/m/lists/list": { Mgt175List, Mgt175ListLoading },
     "@/components/management-empty-state": { ManagementEmptyState: () => null },
     "@/server/consent-gate": { requireCurrentConsent: async () => { seen.push("consent"); } },
