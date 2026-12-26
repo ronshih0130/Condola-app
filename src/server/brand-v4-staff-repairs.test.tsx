@@ -32,6 +32,8 @@ test("the list stands in the order of whose turn it is, with the button 今天 h
   assert.deepEqual(button(group(html, "mine")), [["核對費用", `/m/tickets/${id(3)}`], ["派工", `/m/tickets?panel=dispatch&ticket=${id(1)}`], ["重新派工", `/m/tickets?panel=dispatch&ticket=${id(4)}`], ["更新進度", `/m/tickets?panel=progress&ticket=${id(6)}`]]);
   assert.deepEqual(button(group(html, "waiting")), []); assert.match(group(html, "waiting"), new RegExp(`href="/m/tickets/${id(2)}"`));
   assert.doesNotMatch(html, /b4-btn pri|師傅/);
+  // The number everybody calls a repair by opens the grey line, in every group.
+  assert.deepEqual([...html.matchAll(/class="b4-m">(#\d+ [^<]*)<br/g)].map(m => m[1]), ["#3 示範公寓 4A", "#1 示範公寓 4A", "#4 示範公寓 4A", "#6 示範公寓 4A，王小明", "#2 示範公寓 4A，示範水電", "#5 示範公寓 4A"]);
 });
 
 test("the panel to dispatch opens only where it can dispatch; an unshared link says so in its own line", () => {
