@@ -21,6 +21,8 @@ test("the list keeps every owner; only who may edit gets 「新增屋主」 and 
   for (const page of [may, not]) for (const text of ["陳美玲", "永和中正路公寓", "0900-000-011", "chen@example.com", "許淑惠"]) assert.ok(page.includes(text), text);
   assert.match(may, /href="\/m\/owners\/new"/); assert.match(may, /href="\/m\/owners\/1"/);
   assert.doesNotMatch(not, /href="\/m\/owners/);
+  // The phone's list has the address too: who may not edit can't open the owner to find it. Without one there is no line.
+  for (const page of [may, not]) { const phone = page.slice(page.indexOf("v3-narrow-only")); assert.match(phone, /<span class="b4-m b4-line">chen@example\.com<\/span>/); assert.equal(phone.match(/@/g)?.length, 1); }
 });
 test("no owner yet: today's empty state, and no second button for the same step", () => {
   const page = html(<OwnersListV4 rows={[]} editable locale="zh-TW" empty={<p>尚無屋主</p>} />);

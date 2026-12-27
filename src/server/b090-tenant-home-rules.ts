@@ -1,3 +1,4 @@
+import { payDay } from "../lib/pay-day";
 import type { SignerLeaseBill } from "./tenant-lease-due";
 import type { BillState } from "./tenant-payment-history-rules";
 
@@ -32,6 +33,12 @@ export type TenantHomeFacts = {
   overdue: { month: string; days: number } | null;
   /** Billing months with an open balance past its due date, oldest first; only while the open bills span several months. */
   lateMonths?: string[];
+  /**
+   * What is left of those months together, as staff read it on their page of the month's rent. Absent where no single amount is right for
+   * both: a credit is open (their page leaves it out, the tenant's total takes it off), or one of those months also holds a bill that is not due yet (their page
+   * counts the month whole).
+   */
+  lateMinor?: number;
   /** Billing month of the latest fully paid invoice (staff-confirmed), if any. */
   paidMonth: string | null;
 };
@@ -39,13 +46,6 @@ export type TenantHomeFacts = {
 const month = (i: HomeInvoice) => (i.periodStart ?? i.dueOn).slice(0, 7);
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const dayNumber = (d: string) => Date.parse(`${d}T00:00:00Z`) / 86_400_000;
-
-/** The payment day in the month of `date`; 31 is its last day. Nothing when the month has no such day. */
-function payDate(date: string, dueDay: number): string | undefined {
-  const [year, monthNo] = date.split("-").map(Number), last = new Date(Date.UTC(year, monthNo, 0)).getUTCDate();
-  const day = dueDay === 31 ? last : dueDay;
-  return day > last ? undefined : `${date.slice(0, 7)}-${String(day).padStart(2, "0")}`;
-}
 
 /**
  * MGT-203-AC1: a bill issued after its month's payment day is due 7 days after the issue day. MGT-195-AC5: so is every bill
@@ -55,9 +55,8 @@ function payDate(date: string, dueDay: number): string | undefined {
 export function lateBillDay(i: HomeInvoice): number | undefined {
   if (!i.issuedOn || !DATE.test(i.issuedOn) || !DATE.test(i.dueOn) || !i.periodStart || !DATE.test(i.periodStart) || !i.dueDay) return;
   if (dayNumber(i.dueOn) - dayNumber(i.issuedOn) !== 7) return;
-  const planned = payDate(i.periodStart, i.dueDay);
-  const late = planned !== undefined && i.issuedOn > planned;
-  return late || (i.source === "move_in" && i.dueOn !== payDate(i.dueOn, i.dueDay)) ? i.dueDay : undefined;
+  const planned = payDay(i.periodStart, i.dueDay), late = planned !== null && i.issuedOn > planned;
+  return late || (i.source === "move_in" && i.dueOn !== payDay(i.dueOn, i.dueDay)) ? i.dueDay : undefined;
 }
 
 /** `today` is the property's local date (YYYY-MM-DD), as used for the bill's own overdue flag. */
@@ -71,12 +70,13 @@ export function tenantHomeFacts(invoices: HomeInvoice[], today: string, pendingM
   const late = open.find(i => i.dueOn < today);
   const lateDay = open[0] && lateBillDay(open[0]);
   const lateMonths = new Set(open.map(month)).size > 1 ? [...new Set(open.filter(i => i.dueOn < today).map(month))].sort() : [];
+  const lateMinor = unpaid.some(i => i.balance < 0) || open.some(i => i.dueOn >= today && lateMonths.includes(month(i))) ? 0 : open.reduce((sum, i) => lateMonths.includes(month(i)) ? sum + i.balance : sum, 0);
   const paid = invoices.filter(i => i.status === "paid").sort((a, b) => month(b).localeCompare(month(a)) || b.dueOn.localeCompare(a.dueOn))[0];
   return {
     pendingMinor,
     nextDue: open[0] ? { month: month(open[0]), dueOn: open[0].dueOn, ...(lateDay && { lateDay }) } : null,
     overdue: late ? { month: month(late), days: dayNumber(today) - dayNumber(late.dueOn) } : null,
-    ...(lateMonths.length && { lateMonths }),
+    ...(lateMonths.length && { lateMonths }), ...(lateMinor > 0 && { lateMinor }),
     paidMonth: paid ? month(paid) : null,
   };
 }

@@ -1,16 +1,15 @@
 import type { ReactNode } from "react";
 import Link from "@/components/link";
-import { dictionary, makeT, type Locale } from "@/i18n";
+import { makeT, type Locale } from "@/i18n";
 import { errorText } from "@/i18n/errors";
 import { staffVisitAnswerCopy } from "@/i18n/lanes/brand-v3-staff-visit-answer";
 import { brandV3TenantLeaseRepairCopy } from "@/i18n/lanes/brand-v3-tenant-lease-repair";
 import { brandV3TenantVisitCopy, fill } from "@/i18n/lanes/brand-v3-tenant-visit";
+import { repairTypeV4 } from "@/i18n/lanes/brand-v4-repairs";
 import { brandV4TenantCopy } from "@/i18n/lanes/brand-v4-tenant";
-import { REPAIR_CAT_KEY } from "@/lib/repair-labels";
 import { actionTicketComment } from "@/server/actions";
 import { SLOT_KINDS, type RepairCreateState, type RepairDraft, type SlotKind, type TenantVisit } from "@/server/b088-visit-rules";
 import { repairVisit, type RepairStage, type RepairStep, type TenantRepairProgress, type TenantRepairRow, type TenantRepairView, type TenantSharedRepairRow } from "@/server/b090-tenant-lease-repair";
-import { formatDate } from "@/server/format";
 import type { CalendarMode } from "@/server/types";
 import { repairLead, repairStageLabel, visitLead, type VisitControls } from "../v3/tenant/repair";
 import type { NewRepairLabels } from "../v3/tenant/repair-new-visit";
@@ -18,6 +17,7 @@ import { NewRepairFormV4, NewRepairVisitFormV4 } from "./repair-new";
 import { helperSheetCopy } from "@/i18n/lanes/line-helper";
 import { uploadRecoveryCopy } from "@/i18n/upload-recovery";
 import { RepairPhotosV4, RepairUploadV4 } from "./repair-photos";
+import { dayV4 } from "./day";
 import { SheetV4 } from "./sheet";
 
 type FormAction = (formData: FormData) => void | Promise<void>;
@@ -62,7 +62,7 @@ export function TenantRepairListV4({ view, visits, locale, company, message, can
   const shared = view.shared ?? [], empty = !view.repairs.length && !shared.length;
   const add = canReport ? <Link className="b4-btn pri" id="new-repair" href={newHref(group)} data-testid="tenant-repair-new">{copy.newRepair}</Link> : null;
   const sharedRow = (r: TenantSharedRepairRow, i: number) => <li key={`shared-${i}`} data-testid="tenant-shared-repair"><div>
-    <b>{r.repairCategory ?? t(REPAIR_CAT_KEY[r.category] ?? "i_cat_other")}</b>
+    <b>{r.repairCategory ?? repairTypeV4(r.category, locale)}</b>
     {r.stage || r.when ? <><br /><span className="b4-m">{r.when && !ended(r.stage) ? fill(brandV3TenantVisitCopy(locale).agreed, r.when) : r.stage ? repairStageLabel(r.stage, locale) : null}</span></> : null}</div></li>;
   const part = (title: string, over: boolean) => {
     const own = view.repairs.filter(r => ended(r.stage) === over), others = shared.filter(r => ended(r.stage) === over);
@@ -76,7 +76,7 @@ export function TenantRepairListV4({ view, visits, locale, company, message, can
     <div className="b4-ttl"><h1 className="b4-h1">{copy.title}</h1>{empty ? null : add}</div>
     {message ? <p className="b4-note danger" role="alert" data-testid="error-banner">{message}</p> : null}
     {sent ? <p className="b4-note" role="status" data-testid="repair-sent">{t("i_repair_success_alone")}</p> : null}
-    {empty ? <div className="b4-empty" data-testid="repair-tenant-empty"><p className="b4-say">{t("i_repair_tenant_empty")}</p>
+    {empty ? <div className="b4-empty" data-testid="repair-tenant-empty"><p className="b4-say">{copy4.noRepairs}</p>
       {canReport ? <p className="b4-m">{t("i_repair_tenant_empty_hint")}</p> : null}{add}</div> : null}
     {part(copy4.openRepairs, false)}
     {part(copy4.earlierRepairs, true)}
@@ -127,7 +127,7 @@ export function TenantRepairProgressV4({ view, kept, locale, calendar, company, 
   locale: Locale; calendar: CalendarMode; company: string; group: boolean; controls?: VisitControls; cancelling: boolean; failed: boolean; message: string | null; cancel: FormAction;
 }) {
   const { repair } = view, t = makeT(locale), copy = brandV3TenantLeaseRepairCopy(locale).repair, copy4 = brandV4TenantCopy(locale), v = brandV3TenantVisitCopy(locale), staff = staffVisitAnswerCopy(locale);
-  const day = (at: string) => formatDate(at, locale, calendar, dictionary(locale)), doneOn = repair.steps.find(s => s.date)?.date;
+  const day = (at: string) => dayV4(at, locale, calendar), doneOn = repair.steps.find(s => s.date)?.date;
   const over = ended(repair.stage), visit = repair.visit, ticked = kept.visit?.currentSlots ?? [];
   const page = `/t/repair?id=${encodeURIComponent(repair.id)}`, back = `${page}${controls?.keep ?? ""}`, open = (sheet: string) => `${page}&${sheet}=1${controls?.keep ?? ""}`;
   const lead = visitLead(visit, locale), reopened = !over && repair.reopened;
@@ -195,7 +195,7 @@ export function TenantRepairProgressV4({ view, kept, locale, calendar, company, 
       {repair.description ? <p className="b4-words">{repair.description}</p> : null}
       <dl className="b4-facts">
         {fact(t("i_repair_reported_at"), filed && day(filed.at))}
-        {fact(t("i_repair_type"), t(REPAIR_CAT_KEY[repair.category] ?? "i_cat_other"))}
+        {fact(t("i_repair_type"), repairTypeV4(repair.category, locale))}
         {visit?.choice && !recorded ? visit.choice === "home" && visit.currentSlots.length ? fact(copy4.times, times(visit.currentSlots), "tenant-visit-choice")
           : fact(v.visitLabel, visit.choice === "home" ? v.sentHome : v.entry, "tenant-visit-choice") : null}
       </dl></section>

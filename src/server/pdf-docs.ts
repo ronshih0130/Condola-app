@@ -65,6 +65,8 @@ export type StatementPdfSource<T = number> = {
   calculationPolicy?: string | null;
   feeKind?: string | null;
   feePercentBp?: string | null;
+  feeHybridMode?: string | null;
+  feeFixedMinor?: string | null;
   feeLimited?: boolean | null;
   /** MGT-236-AC12 and AC15: what came back of an earlier fee, and what the sentences below the rows say. */
   feeReturned?: string | null; settledOpen?: SettledNotes["settledOpen"]; settledTaken?: SettledNotes["settledTaken"];

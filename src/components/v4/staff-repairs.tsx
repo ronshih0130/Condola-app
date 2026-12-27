@@ -59,13 +59,13 @@ export function StaffRepairsV4({ data, turns, locale, params, panel }: { data: R
   </Frame>;
 }
 
-type PanelProps = { panel: RepairPanel; locale: Locale; params: RepairsParams; closeHref: string };
+type PanelProps = { panel: RepairPanel; locale: Locale; params: RepairsParams; closeHref: string; /** Where 再試一次 leads, when the panel doesn't stand on the list. */ retryHref?: string };
 /** 403, a repair that is gone, a failed read: as in 3.0. */
-function PanelState({ panel, locale, params, closeHref, title }: PanelProps & { title: string }) {
+function PanelState({ panel, locale, params, closeHref, retryHref, title }: PanelProps & { title: string }) {
   const c = repairsOpsCopy(locale);
   return <SheetV4 title={title} close={c.close} back={closeHref}>{panel.state === "forbidden"
     ? <div role="status"><p className="b4-say">{c.noPerm}</p><p className="b4-m">{c.noPermDispatch}</p></div>
-    : <div className="b4-empty" role="alert"><p>{c.failed}</p><Link className="b4-btn" href={repairsHref(params)} scroll={false}>{c.retry}</Link></div>}</SheetV4>;
+    : <div className="b4-empty" role="alert"><p>{c.failed}</p><Link className="b4-btn" href={retryHref ?? repairsHref(params)} scroll={false}>{c.retry}</Link></div>}</SheetV4>;
 }
 const Hidden = ({ ticket, filter = "" }: { ticket: string; filter?: string }) => <><input type="hidden" name="ticketId" value={ticket} /><input type="hidden" name="filter" value={["cancelled", "dispatch", "progress"].includes(filter) ? filter : ""} /></>;
 const Ticket = ({ panel }: { panel: Extract<RepairPanel, { state: "ready" }> }) => <p>{panel.ticket.title}<br /><span className="b4-m">{displaySampleName(panel.ticket.place)}</span></p>;
@@ -109,9 +109,9 @@ export function DispatchedPanelV4({ locale, closeHref, dispatched, noteRetry = n
 }
 
 /** 更新進度 (`m-progress`): only the steps the server accepts. */
-export function ProgressPanelV4({ panel, locale, params, closeHref, action }: PanelProps & { action: Action }) {
+export function ProgressPanelV4({ panel, locale, params, closeHref, retryHref, action }: PanelProps & { action: Action }) {
   const c = repairsOpsCopy(locale);
-  if (panel.state !== "ready") return <PanelState panel={panel} locale={locale} params={params} closeHref={closeHref} title={c.actProgress} />;
+  if (panel.state !== "ready") return <PanelState panel={panel} locale={locale} params={params} closeHref={closeHref} retryHref={retryHref} title={c.actProgress} />;
   const editable = panel.options.length > 1 || panel.canReassign;
   return <SheetV4 title={c.actProgress} close={c.close} back={closeHref}>
     <Ticket panel={panel} />

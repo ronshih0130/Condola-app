@@ -64,11 +64,13 @@ test("the bills: the same months, words, amounts and links as 3.0; an explanatio
     noReminder: { months: ["2026-12"], notJoined: [], turnedOff: [], noEmail: ["林家豪"], fillHref: "/m/tenants/c1" } as unknown as Parameters<typeof LeaseBillsV4>[0]["noReminder"] };
   const out = html(<LeaseBillsV4 {...props} noReminder={undefined} />), old = html(<Mgt180BillsCard {...props} noReminder={undefined} />);
   const links = (s: string) => [...s.matchAll(/href="([^"]+)"/g)].map(m => m[1]);
-  assert.deepEqual(links(out), links(old));
+  // `bill` lets the money page start its list at a bill that stands after the first fifty, as a row of 今天 does; a report's own panel needs none.
+  const found = (s: string) => links(s).map(link => link.replace("#bill-", "&amp;bill=L#bill-"));
+  assert.deepEqual(links(out), found(old)); assert.ok(links(out).includes("/m/payments?month=2026-12&amp;tab=all&amp;bill=L#bill-L")); assert.equal(links(out).filter(link => link.includes("&amp;bill=")).length, 2);
   assert.deepEqual(words(out).split("|").sort(), words(old).split("|").sort());
   assert.match(out, /已繳 NT\$4,000・還差 NT\$5,500/);
   const told = html(<LeaseBillsV4 {...props} />);
-  assert.deepEqual(links(told), links(html(<Mgt180BillsCard {...props} />)));
+  assert.deepEqual(links(told), found(html(<Mgt180BillsCard {...props} />)));
   assert.equal(told.match(/林家豪沒有 Email，不會收到繳款提醒。/g)?.length, 1, "only the month that would have been reminded");
   assert.doesNotMatch(told, /<a (?:(?!<\/a>)[\s\S])*bill-no-reminder/, "never inside the month's link");
   for (const complete of [true, false]) assert.equal(words(html(<LeaseBillsV4 {...props} bills={[]} signingComplete={complete} />)), words(html(<Mgt180BillsCard {...props} bills={[]} signingComplete={complete} />)));
@@ -100,6 +102,13 @@ test("the signing card: the sentence once, and 「重新送出」 only from the 
   assert.match(draw(), /<h3>/); assert.match(draw(), /重新送出/);
   assert.doesNotMatch(draw(true), /<h3>|重新送出/);
   assert.match(draw(false), /<h3>/, "the heading says something else: the card keeps its sentence");
+});
+
+test("whoever the lease list refuses reads 「租約」 above the lease, without a link", () => {
+  for (const draw of [(noList?: boolean) => <LeaseHeaderV4 {...head({ noList })} />, (noList?: boolean) => <LeaseErrorV4 id="L" noList={noList} />, (noList?: boolean) => <LeaseLoadingV4 noList={noList} />]) {
+    assert.match(html(draw()), /<a class="b4-back" href="\/m\/leases">/);
+    assert.match(html(draw(true)), /<span class="b4-back">租約<\/span>/); assert.doesNotMatch(html(draw(true)), /href="\/m\/leases"/);
+  }
 });
 
 test("cancelled, loading and failed", () => {

@@ -55,19 +55,21 @@ for (const [look, Form] of [["3.0", ExpenseForm], ["4.0", ExpenseFormV4]] as con
   assert.deepEqual([...html("").matchAll(/<datalist[^>]*>(.*?)<\/datalist>/g)].map(m => m[1]), ['<option value="A"></option><option value="B"></option>'], "a name stands in the list once");
 });
 
-test("MGT-237-AC2: the expense of a moment ago is asked first, and without that answer the same Taipower bill still is", async () => {
+test("MGT-237-AC2: the expense of a moment ago is asked first; without that answer the form is told so and saves nothing, without the one about the Taipower bill it saves as before", async () => {
   const code = ts.transpileModule(readFileSync(new URL("../server/taipower-action.ts", import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  const ask = async (again: () => Promise<unknown>) => {
+  const found = async (): Promise<unknown> => ({ days: { start: "2026-10-01", end: "2026-10-31" }, amountMinor: 234500, currency: "TWD" });
+  const ask = async (again: () => Promise<unknown>, sameTaipowerBill = found) => {
     const exports: Record<string, unknown> = {}, logged: unknown[] = [], session = { locale: "zh-TW", calendar: "gregorian" };
     const mocks: Record<string, unknown> = {
       "next/navigation": {}, "./session": { getSession: async () => session }, "./consent-gate": { requireCurrentConsent: async () => {} }, "./b017-custom-role-governance": { guardEffectiveSession: async () => session }, "./taipower-bill": {},
-      "./errors": { FlowError: Error, logServerError: (_: string, error: unknown) => logged.push(error) }, "./same-bill": { sameExpenseJustNow: again, sameTaipowerBill: async () => ({ days: { start: "2026-10-01", end: "2026-10-31" }, amountMinor: 234500, currency: "TWD" }) },
+      "./errors": { FlowError: Error, logServerError: (_: string, error: unknown) => logged.push(error) }, "./same-bill": { sameExpenseJustNow: again, sameTaipowerBill },
     };
     new Function("require", "exports", code)((id: string) => mocks[id] ?? requireHere(id.startsWith("@/") ? id.replace("@/", "../") : id.replace("./", "../server/")), exports);
-    return { text: await (exports.actionSameTaipowerBill as (form: FormData) => Promise<string | null>)(new FormData()), logged: logged.length };
+    return { text: await (exports.actionSameTaipowerBill as (form: FormData) => Promise<string | null | { failed: true }>)(new FormData()), logged: logged.length };
   };
-  const bill = await ask(async () => null), both = await ask(async () => ({ day: "2026-11-12", amountMinor: 234500, currency: "TWD" })), failed = await ask(async () => { throw "too slow"; });
-    assert.ok(bill.text?.includes("台電帳單已記入 NT$2,345")); assert.ok(both.text?.startsWith("你剛才已記入一筆相同的支出：")); assert.deepEqual([failed.text, failed.logged], [bill.text, 1]);
+  const bill = await ask(async () => null), both = await ask(async () => ({ day: "2026-11-12", amountMinor: 234500, currency: "TWD" })), slow = async () => { throw "too slow"; }, failed = await ask(slow), noBill = await ask(async () => null, slow);
+  assert.match(String(bill.text), /台電帳單已記入 NT\$2,345/); assert.match(String(both.text), /^你剛才已記入一筆相同的支出：/);
+  assert.deepEqual([failed, noBill], [{ text: { failed: true }, logged: 1 }, { text: null, logged: 1 }]);
 });
 
 test("修改支出 is another form when the page comes back with another stored vendor, so an untouched field never brings the old one back", () => {

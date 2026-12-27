@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { makeT } from "../i18n";
+import { paymentRequestCopy } from "../i18n/lanes/reminders";
 import { appReact, launchMountedBrowser } from "./mounted-browser";
 
+/** The approved words for a save whose result isn't known. */
+const UNKNOWN = paymentRequestCopy["zh-TW"].unknown;
 type Harness = { calls: { url: string; method: string; headers: Record<string, string>; body: Record<string, unknown> }[]; result: unknown; httpStatus?: number; next?: unknown[]; refreshes: number; uuidCount: number };
 
 // The flows route answers 200 {ok:true,result}, 400/403 {ok:false,error}; window.httpStatus overrides (a 5xx, a proxy).
@@ -23,7 +26,7 @@ async function mount(t: { after: (fn: () => unknown) => void }, contents: string
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "nav", namespace: "stub" }));
       b.onResolve({ filter: /recording-question-actions$/ }, () => ({ path: "question", namespace: "stub" })); // MGT-226-AC10: a server action, asked only after a refusal.
       b.onResolve({ filter: /components\/link$/ }, () => ({ path: "link", namespace: "stub" }));
-      b.onLoad({ filter: /^link$/, namespace: "stub" }, () => ({ contents: "export default 'a';" }));
+      b.onLoad({ filter: /^link$/, namespace: "stub" }, () => ({ resolveDir: process.cwd(), contents: "import {createElement} from 'react'; export default props=>createElement('a',{...props,'data-client-link':''});" }));
       b.onLoad({ filter: /^question$/, namespace: "stub" }, () => ({ contents: "export const recordingQuestionAction=async()=>null,sameAsRecordedAction=async()=>({ok:true});" }));
       b.onLoad({ filter: /^nav$/, namespace: "stub" }, () => ({ contents: "export const useRouter=()=>({refresh:()=>{window.refreshes++;window.onRefresh?.()}});" }));
     } }],
@@ -74,8 +77,8 @@ test("MGT-143 mounted record money: methods, idempotency, retry, partial/full su
     [{ ok: false, error: "errors.last5" }, "請輸入五位數的帳號末五碼。"],
     [{ ok: false, error: "errors.amount" }, "請輸入金額和收到日期。"],
     [{ ok: false, error: "errors.forbidden" }, "你沒有權限記錄收到的錢。"],
-    [{ ok: false, error: "unknown" }, "沒有存成功，請再試一次。已填的內容都還在。"],
-    ["throw", "沒有存成功，請再試一次。已填的內容都還在。"],
+    [{ ok: false, error: "errors.proxyOwnerConfirmRequired" }, "沒有存成功，請再試一次。已填的內容都還在。"],
+    ["throw", UNKNOWN],
   ] as const) {
     const before = (await calls()).at(-1)!.body.requestId;
     await result(value); await retry.click(); await alert.waitFor();
@@ -244,7 +247,7 @@ test("MGT-200-AC7: before the owner's first report the note names that report, f
   assert.equal(await page.getByTestId("payment-month-saved").textContent(), "此屋主的報表從 12 月開始，此筆款項因此計入 12 月的報表。");
 });
 
-test("MGT-198-AC7: the same Taipower bill once more: the warning comes before saving, another one is saved once, and a failed check never stops it, in both designs", { timeout: 240000 }, async t => { for (const [file, form] of [["expense-form", "ExpenseForm"], ["v4/expense-form", "ExpenseFormV4"]]) {
+test("MGT-198-AC7: the same Taipower bill once more: the warning comes before saving, another one is saved once, and without an answer nothing is saved, in both designs", { timeout: 240000 }, async t => { for (const [file, form] of [["expense-form", "ExpenseForm"], ["v4/expense-form", "ExpenseFormV4"]]) {
   const open = () => mount(t, `import React from 'react'; import {createRoot} from 'react-dom/client';
     import {${form}} from './src/components/${file}';
     window.saved=[];window.checks=[];
@@ -268,10 +271,11 @@ test("MGT-198-AC7: the same Taipower bill once more: the warning comes before sa
   await slow.getByTestId("same-bill").waitFor(); assert.deepEqual([await saved(slow), await slow.evaluate(() => (window as unknown as { checks: string[] }).checks)], [[], ["慢", "台電"]]);
   assert.equal(await slow.evaluate(() => document.activeElement?.textContent), "WARNING");
   for (const note of ["清潔", "offline"]) {
-    const fresh = await open();
+    const fresh = await open(), answered = note === "清潔";
     await fresh.getByTestId("expense-amount").fill("6400"); await fresh.getByTestId("expense-note").fill(note); await fresh.getByTestId("expense-save").click();
-    await fresh.waitForFunction(() => (window as unknown as { saved: string[] }).saved.length > 0);
-    assert.deepEqual([await saved(fresh), await fresh.getByTestId("same-bill").count()], [[note], 0]);
+    const problem = fresh.getByTestId("expense-problem"); await problem.waitFor(); // Also after the saving: the action here gives no answer.
+    if (!answered) assert.equal(await problem.textContent(), makeT("zh-TW")("i_generic"));
+    assert.deepEqual([await saved(fresh), await fresh.getByTestId("same-bill").count(), await fresh.getByTestId("expense-note").inputValue()], [answered ? [note] : [], 0, note]);
   }
   if (form === "ExpenseForm") continue;
   // 4.0 says at the field what the server would refuse, before asking or saving, and nothing typed is lost.
@@ -319,7 +323,7 @@ for (const [design, from, name] of [["3.0", "./src/components/v3/m/record-money/
     assert.deepEqual([await amount.inputValue(), await amount.isDisabled(), await save.count()], ["24000", false, 1]);
     // No answer, then this refusal for exactly the same request: nothing was recorded, so the fields open again.
     const answer = (value: unknown) => page.evaluate(v => { (window as unknown as Harness).result = v; }, value);
-    await answer("throw"); await save.click(); await page.getByText("沒有存成功，請再試一次。已填的內容都還在。").waitFor(); assert.equal(await amount.isDisabled(), true);
+    await answer("throw"); await save.click(); await page.getByText(UNKNOWN).waitFor(); assert.equal(await amount.isDisabled(), true);
     await answer({ ok: false, error: "errors.firstBillCustodianMissing" }); await page.getByRole("button", { name: "再試一次" }).click();
     await page.getByText(makeT("zh-TW")("i_first_bill_custodian_missing")).waitFor(); assert.equal(await amount.isDisabled(), false);
     // After an admin has set it: the same amount, as a new request.
@@ -327,5 +331,53 @@ for (const [design, from, name] of [["3.0", "./src/components/v3/m/record-money/
     const [refused, lost, again, saved] = await calls();
     assert.deepEqual(again.body, lost.body); assert.equal(saved.body.amountMajor, 24000);
     assert.equal(new Set([refused, lost, saved].map(call => call.body.requestId)).size, 3);
+  });
+}
+
+for (const [design, from, name] of [["3.0", "./src/components/v3/m/record-money/form", "RecordMoneyForm"], ["4.0", "./src/components/v4/record-money", "RecordMoneyFormV4"]]) {
+  test(`${design}: while it isn't known whether the payment was saved, the same request is sent again, what was typed stays, and the page says so`, { timeout: 120000 }, async t => {
+    const page = await mount(t, `import React from 'react'; import {createRoot} from 'react-dom/client';
+      import {${name} as Form} from '${from}';
+      window.calls=[];window.refreshes=0;
+      ${FETCH_STUB}
+      createRoot(document.getElementById('root')).render(<Form choices={[{leaseId:'a',tenant:'甲',spaceLabel:'101',propertyName:'測試物件',currency:'TWD',balanceMinor:9000000,paidMinor:0}]} today="2026-12-05" initialLeaseId="a" cancelHref="/m" endpoint="/api/flows/recordPayment"/>);`);
+    const amount = page.getByLabel("金額（必填）"), day = page.locator("input[type=date]"), note = page.getByLabel("備註（選填）"), save = page.getByRole("button", { name: "儲存" }), retry = page.getByRole("button", { name: "再試一次" });
+    const calls = () => page.evaluate(() => (window as unknown as Harness).calls);
+    const press = async (button: typeof save, status: number | undefined, value: unknown) => {
+      const before = (await calls()).length;
+      await page.evaluate(([s, r]) => { const w = window as unknown as Harness; w.httpStatus = s as number | undefined; w.result = r; }, [status, value]);
+      await button.click(); await page.waitForFunction(n => (window as unknown as Harness).calls.length === n + 1, before);
+      return (await calls()).at(-1)!.body;
+    };
+    const generic = { ok: false, error: "errors.generic" };
+    let last: unknown;
+    // The first answer: the route's general error (also when COMMIT was done and its answer got lost), a 5xx, none, another shape, a key that isn't ours.
+    for (const [status, value] of [[400, generic], [502, generic], [undefined, "throw"], [400, null], [400, "badjson"], [400, { error: "errors.amount" }], [400, { ok: false, error: "unknown" }], [422, { ok: false, error: "errors.amount" }]] as const) {
+      const hint = JSON.stringify([status, value]);
+      await amount.fill("300"); await day.fill("2026-12-03"); await note.fill("note");
+      const first = await press(save, status, value); await page.getByText(UNKNOWN).waitFor();
+      assert.notEqual(first.requestId, last, hint); last = first.requestId;
+      // Which payment it was: its amount and its date, as typed, to be read and not to be changed.
+      assert.deepEqual([await amount.inputValue(), await day.inputValue(), await note.inputValue()], ["300", "2026-12-03", "note"], hint);
+      for (const field of [amount, day]) assert.deepEqual([await field.isVisible(), await field.isDisabled()], [true, true], hint);
+      assert.equal(await page.getByRole("alert").count(), 1, hint);
+      // Again without knowing, then a refusal that says nothing about the first try and has no sentence of its own here.
+      for (const more of [generic, { ok: false, error: "errors.monthClosed" }]) {
+        assert.deepEqual(await press(retry, 400, more), first, hint); await page.getByText(UNKNOWN).waitFor(); await retry.waitFor();
+        assert.equal(await amount.isDisabled(), true, hint);
+      }
+      // The answer comes: this one payment is there.
+      assert.deepEqual(await press(retry, undefined, { ok: true }), first, hint);
+      await page.getByText("已記下此筆款項。").waitFor(); await page.getByRole("button", { name: "再記一筆" }).click();
+    }
+    // A clear refusal: nothing was saved, the fields stay open with what was typed, and the corrected try is a new request.
+    await amount.fill("99999"); const refused = await press(save, 400, { ok: false, error: "errors.amountTooHigh" }); await page.getByText("金額超過待收金額。").waitFor();
+    assert.deepEqual([await amount.inputValue(), await amount.isDisabled()], ["99999", false]);
+    await amount.fill("300"); assert.notEqual((await press(save, undefined, { ok: true })).requestId, refused.requestId); await page.getByText("已記下此筆款項。").waitFor();
+    // 「取消」 instead of another try: the page it came from is loaded from the server, not shown as the browser kept it, so a payment that was saved after all is in its list.
+    await page.getByRole("button", { name: "再記一筆" }).click(); await amount.fill("300"); await press(save, 400, generic); await page.getByText(UNKNOWN).waitFor();
+    const cancel = page.getByRole("link", { name: "取消" }); assert.equal(await cancel.getAttribute("data-client-link"), null);
+    const [asked] = await Promise.all([page.waitForRequest("http://127.0.0.1/m", { timeout: 10_000 }), cancel.click()]);
+    assert.deepEqual([asked.isNavigationRequest(), asked.resourceType()], [true, "document"]);
   });
 }

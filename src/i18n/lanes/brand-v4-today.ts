@@ -16,6 +16,7 @@ const zh = {
   /** Where a repair stands, beside how long it has waited. 「待派工」 and 「處理中」 are the repair list's own words. */
   checkCost: "費用待核對", reEstimate: "待重新估價", declined: "廠商未接此案",
   confirmed: "{month} 月帳單已確認繳款", due: "應繳 {amount}",
+  /** One late bill of one month. It can hold more than the rent. */ bill: "{month} 月帳單 {amount}",
 };
 const en: typeof zh = {
   headline: "{count} items need you today",
@@ -25,6 +26,7 @@ const en: typeof zh = {
   intent: "Record intention", find: "Find a tenant", again: "Dispatch again", invite: "View invitation",
   checkCost: "Cost to check", reEstimate: "Needs a new estimate", declined: "The vendor declined",
   confirmed: "Bills for month {month}: payments confirmed", due: "Due {amount}",
+  bill: "Bill for month {month}, {amount}",
 };
 export function brandV4TodayCopy(locale: Locale) { return locale === "en" ? en : zh; }
 

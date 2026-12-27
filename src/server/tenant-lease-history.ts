@@ -9,7 +9,7 @@ import { tenantSignedPdfGloballyEnabled } from './tenant-signed-pdf-rules';
 import type { Session } from './types';
 
 export type TenantEndedLeaseSummary = {
-  leaseId:string; status:'ended'; startsOn:string; endsOn:string|null;
+  leaseId:string; status:'ended'; startsOn:string; endsOn:string|null; /** The day the company recorded. */ movedOutOn:string|null;
   propertyLabel:string; unitLabel:string; roomLabel:string|null;
   archive:{property:boolean;unit:boolean;room:boolean};
 };
@@ -17,7 +17,7 @@ export type TenantEndedLeaseList = {state:'ready';items:TenantEndedLeaseSummary[
 export type TenantEndedLeaseDetail = {state:'ready';lease:TenantEndedLeaseSummary;pdfAvailability:'available'|'unavailable';pdfs:Array<{id:string;current:boolean;uploadedAt:string;sizeBytes:number}>}|{state:'unavailable'};
 export type TenantEndedSignedPdf = {id:string;content:Uint8Array;size_bytes:number;file_name:string};
 
-type SummaryRow = {lease_id:string;starts_on:string;ends_on:string|null;property_label:string;unit_label:string;room_label:string|null;property_archived:boolean;unit_archived:boolean;room_archived:boolean};
+type SummaryRow = {lease_id:string;starts_on:string;ends_on:string|null;moved_out_on:string|null;property_label:string;unit_label:string;room_label:string|null;property_archived:boolean;unit_archived:boolean;room_archived:boolean};
 const unavailable={state:'unavailable' as const};
 const valid=(s:Session)=>s.kind==='tenant'&&s.role===null&&!s.needsSandbox&&consentCoversCurrent(s.consent??null)&&[s.userId,s.sessionId,s.orgId,s.liveOrgId].every(isUuid)&&(s.environment==='live'||s.environment==='sandbox');
 const args=(s:Session)=>[s.orgId,s.userId,s.sessionId,s.liveOrgId,s.environment];
@@ -28,9 +28,9 @@ const context=`o.id=$1::uuid AND o.environment::text=$5 AND ((o.environment='liv
  AND NOT EXISTS (SELECT 1 FROM public.org_members sm LEFT JOIN public.organizations so ON so.id=sm.org_id WHERE sm.user_id=$2::uuid AND sm.status='active' AND (so.id IS NULL OR so.environment='live'))`;
 const eligibleLease=`l.org_id=o.id AND l.status='ended' AND app.is_lease_tenant(l.id)
  AND EXISTS (SELECT 1 FROM public.lease_parties lp JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id WHERE lp.org_id=l.org_id AND lp.lease_id=l.id AND c.user_id=$2::uuid AND c.is_tenant AND c.archived_at IS NULL)`;
-const summarySelect=`l.id::text lease_id,l.start_date::text starts_on,l.end_date::text ends_on,p.name property_label,u.label unit_label,r.label room_label,p.archived_at IS NOT NULL property_archived,u.archived_at IS NOT NULL unit_archived,coalesce(r.archived_at IS NOT NULL,false) room_archived`;
+const summarySelect=`l.id::text lease_id,l.start_date::text starts_on,l.end_date::text ends_on,l.moved_out_on::text moved_out_on,p.name property_label,u.label unit_label,r.label room_label,p.archived_at IS NOT NULL property_archived,u.archived_at IS NOT NULL unit_archived,coalesce(r.archived_at IS NOT NULL,false) room_archived`;
 const summaryJoins=`FROM public.leases l JOIN public.organizations o ON o.id=l.org_id JOIN public.properties p ON p.org_id=l.org_id AND p.id=l.property_id JOIN public.units u ON u.org_id=l.org_id AND u.id=l.unit_id LEFT JOIN public.rooms r ON r.org_id=l.org_id AND r.id=l.target_room_id`;
-function summary(row:SummaryRow):TenantEndedLeaseSummary {return {leaseId:row.lease_id,status:'ended',startsOn:row.starts_on,endsOn:row.ends_on,propertyLabel:row.property_label,unitLabel:row.unit_label,roomLabel:row.room_label,archive:{property:row.property_archived,unit:row.unit_archived,room:row.room_archived}};}
+function summary(row:SummaryRow):TenantEndedLeaseSummary {return {leaseId:row.lease_id,status:'ended',startsOn:row.starts_on,endsOn:row.ends_on,movedOutOn:row.moved_out_on,propertyLabel:row.property_label,unitLabel:row.unit_label,roomLabel:row.room_label,archive:{property:row.property_archived,unit:row.unit_archived,room:row.room_archived}};}
 async function currentContext(c:Client,s:Session){const q=await c.query(`SELECT 1 FROM public.organizations o WHERE ${context}`,args(s));return q.rowCount===1;}
 
 /** Read-only current context, with a keyset over the actual authorized ended leases. */
@@ -140,4 +140,41 @@ export async function tenantCancelledThreads(s: Session) {
        GROUP BY t.id,o.name,l.start_date ORDER BY l.start_date DESC,t.id`, args(s));
     return result.rows;
   }), { orgId: s.orgId, environment: s.environment }, { readOnly: true });
+}
+
+export type TenantEndedThread = { id: string; lease: TenantEndedLeaseSummary };
+export type TenantEndedThreads = { state: "ready"; threads: TenantEndedThread[]; company: string; phone: string | null; email: string | null } | { state: "unavailable" };
+
+/** Brand 4.0 (CoS, 2026-12-26): the conversations of the leases that have ended, to read only, the latest first. The leases are those of
+ * tenantEndedLeaseList; a conversation only for somebody who is still in it, and only when it has a message they may read (message RLS).
+ * With the company's phone and Email, which stand where a running lease has the box. */
+export async function tenantEndedThreads(s: Session): Promise<TenantEndedThreads> {
+  try {
+    s = await guardEffectiveSession(s, "messages.send");
+    if (!valid(s)) return unavailable;
+    return await tx(s.userId, c => withEffectiveAuthority(c, s, "messages.send", async () => {
+      const company = (await c.query<{ company: string; phone: string | null; email: string | null }>(
+        `SELECT o.name AS company,nullif(btrim(o.contact_phone),'') AS phone,nullif(btrim(o.contact_email::text),'') AS email FROM public.organizations o WHERE ${context}`, args(s))).rows[0];
+      if (!company) return unavailable;
+      const result = await c.query<SummaryRow & { thread_id: string }>(
+        `SELECT t.id::text AS thread_id,${summarySelect} ${summaryJoins}
+         JOIN public.message_threads t ON t.org_id=l.org_id AND t.lease_id=l.id AND t.kind='lease'
+         WHERE ${context} AND ${eligibleLease} AND app.in_thread(t.id)
+           AND EXISTS (SELECT 1 FROM public.messages m WHERE m.org_id=t.org_id AND m.thread_id=t.id AND m.deleted_at IS NULL)
+         ORDER BY coalesce(l.moved_out_on,l.end_date) DESC NULLS LAST,l.id DESC`, args(s));
+      return { state: "ready" as const, ...company, threads: result.rows.map(row => ({ id: row.thread_id, lease: summary(row) })) };
+    }), { orgId: s.orgId, environment: s.environment }, { readOnly: true });
+  } catch (error) { logServerError("tenant_ended_threads", error); return unavailable; }
+}
+
+/** Brand 4.0, 我的租約: the day of moving out that the company recorded for a lease of this tenant. A failed read leaves the line out. */
+export async function tenantMovedOutOn(s: Session, leaseId: string): Promise<string | null> {
+  try {
+    s = await guardEffectiveSession(s, null);
+    if (!valid(s) || !isUuid(leaseId)) return null;
+    return await tx(s.userId, c => withEffectiveAuthority(c, s, null, async () => (await c.query<{ day: string | null }>(
+      `SELECT l.moved_out_on::text AS day FROM public.leases l JOIN public.organizations o ON o.id=l.org_id
+       WHERE ${context} AND l.id=$6::uuid AND app.is_lease_tenant(l.id)`, [...args(s), leaseId])).rows[0]?.day ?? null),
+    { orgId: s.orgId, environment: s.environment }, { readOnly: true });
+  } catch (error) { logServerError("tenant_moved_out_on", error); return null; }
 }

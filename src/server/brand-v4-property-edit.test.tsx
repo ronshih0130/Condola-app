@@ -9,6 +9,7 @@ import { LocaleProvider } from "../components/locale";
 import { PropertyEditForm } from "../components/property-edit-form";
 import { PageHeader } from "../components/ui";
 import { makeT, type Locale } from "../i18n";
+import { electricityGoesToAll } from "../lib/property-electricity-change";
 import { shownElectricity } from "./property-electricity";
 
 Object.assign(globalThis, { React });
@@ -38,6 +39,16 @@ test("MGT-238-AC1: both looks render the same controls, options and original val
     assert.doesNotMatch(next, /role="alert"|<details[^>]*\bopen=/);
   }
   assert.match(render(form("v4"), "en"), /<summary class="b4-h2">Advanced settings/);
+});
+
+test("MGT-238-AC2: the sentence is due only when saving writes to every home and room", () => {
+  const opened = { split: "sub", rate: "5" };
+  for (const typed of [opened, { split: "sub", rate: "5.0" }, { split: "sub", rate: " 5 " }, { split: "", rate: "5" }, { split: "", rate: "6" }])
+    assert.equal(electricityGoesToAll(opened, typed), false, JSON.stringify(typed));
+  for (const typed of [{ split: "sub", rate: "5.5" }, { split: "sub", rate: "" }, { split: "even", rate: "5" }, { split: "owner", rate: "5" }])
+    assert.equal(electricityGoesToAll(opened, typed), true, JSON.stringify(typed));
+  assert.equal(electricityGoesToAll({ split: "", rate: "" }, { split: "", rate: "" }), false);
+  for (const look of [undefined, "v4"] as const) assert.doesNotMatch(render(form(look)), /會套用到此物件/, "nothing is said when the page opens");
 });
 
 const requireHere = createRequire(import.meta.url);

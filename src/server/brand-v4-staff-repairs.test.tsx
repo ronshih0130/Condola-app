@@ -32,6 +32,8 @@ test("the list stands in the order of whose turn it is, with the button 今天 h
   assert.deepEqual(button(group(html, "mine")), [["核對費用", `/m/tickets/${id(3)}`], ["派工", `/m/tickets?panel=dispatch&ticket=${id(1)}`], ["重新派工", `/m/tickets?panel=dispatch&ticket=${id(4)}`], ["更新進度", `/m/tickets?panel=progress&ticket=${id(6)}`]]);
   assert.deepEqual(button(group(html, "waiting")), []); assert.match(group(html, "waiting"), new RegExp(`href="/m/tickets/${id(2)}"`));
   assert.doesNotMatch(html, /b4-btn pri|師傅/);
+  // The number everybody calls a repair by opens the grey line, in every group.
+  assert.deepEqual([...html.matchAll(/class="b4-m">(#\d+ [^<]*)<br/g)].map(m => m[1]), ["#3 示範公寓 4A", "#1 示範公寓 4A", "#4 示範公寓 4A", "#6 示範公寓 4A，王小明", "#2 示範公寓 4A，示範水電", "#5 示範公寓 4A"]);
 });
 
 test("the panel to dispatch opens only where it can dispatch; an unshared link says so in its own line", () => {
@@ -108,6 +110,8 @@ test("the panel with the link: share or copy, a vendor who can't open it, a note
   }
   assert.match(text(<DispatchPanelV4 {...common} params={{}} panel={{ state: "forbidden" }} vendors={null} />), /你沒有查看此頁的權限.*此頁僅限管理員和經理查看。/);
   assert.match(text(<ProgressPanelV4 {...common} params={{ panel: "progress", ticket: id(1) }} panel={{ state: "unavailable" }} />), /資料載入失敗.*panel=progress/);
+  // On the repair's own page 再試一次 opens the same panel there, not the list.
+  assert.match(text(<ProgressPanelV4 {...common} params={{}} retryHref="/m/tickets/r?sheet=progress" panel={{ state: "unavailable" }} />), /資料載入失敗.*\/m\/tickets\/r\?sheet=progress/);
 });
 
 test("route: 4.0 only with the switch on; the turns are read only then, only for who can dispatch, and never cost the list", async () => {

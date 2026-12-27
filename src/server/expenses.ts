@@ -85,6 +85,8 @@ export type ExpenseDraft = {
   receiptName?: string;
   /** One id per press of the form's button. A repeat of the same press returns the expense already recorded. */
   requestId?: string;
+  /** The same press once more, because its answer got lost: an expense this person already recorded with this requestId is the answer, whatever it says by now. */
+  again?: boolean;
   /** Only for a change: the figures the page showed when it was opened (expenseFigures). */
   seen?: string;
 };
@@ -432,7 +434,8 @@ export async function getExpense(session: Session, expenseId: string): Promise<E
   }), requireOrgScope(session));
 }
 
-export async function createExpense(session: Session, input: ExpenseDraft) {
+/** `changed`: the retried press had recorded this expense, and it was changed or voided since. */
+export async function createExpense(session: Session, input: ExpenseDraft): Promise<{ expenseId: string; incurred: string; changed?: boolean }> {
   session = await guardEffectiveSession(session, "exp.add");
   assertPerm(session, "exp.add");
   const fields = normalizeExpense(input);
@@ -444,6 +447,7 @@ export async function createExpense(session: Session, input: ExpenseDraft) {
     if (request.value) {
       await client.query(`SELECT pg_advisory_xact_lock(hashtextextended('expense-create:' || $1 || ':' || $2, 0))`, [session.orgId, id]);
       const chosen = vendorIdOf(input), prior = await priorPress(client, session, id, fields, chosen ? (await vendorById(client, session.orgId, chosen, null))?.id : undefined);
+      if (prior?.own && input.again) return { expenseId: id, incurred: prior.incurred, changed: !prior.same };
       if (prior?.same) return { expenseId: id, incurred: prior.incurred };
       if (prior) id = randomUUID();
     }
@@ -492,11 +496,11 @@ export async function createExpense(session: Session, input: ExpenseDraft) {
   }), requireOrgScope(session));
 }
 
-/** The expense this press already recorded. `same` is false once it was voided or edited, or when the form says something else. */
+/** The expense this press already recorded. `same` is false once it was voided or edited, or when the form says something else. `own`: this person recorded it. */
 async function priorPress(client: Client, session: Session, id: string, fields: NormalizedExpense, vendorId = "") {
-  return maybe<{ same: boolean; incurred: string }>(
+  return maybe<{ same: boolean; own: boolean; incurred: string }>(
     client,
-    `SELECT e.incurred_on::text AS incurred,
+    `SELECT e.incurred_on::text AS incurred, coalesce(e.created_by = $3, false) AS own,
             (e.status <> 'void' AND e.created_by = $3 AND e.property_id = $4 AND e.unit_id IS NOT DISTINCT FROM NULLIF($5, '')::uuid
              AND e.category = $6 AND e.amount_minor = $7 AND ($8::date IS NULL OR e.incurred_on = $8::date)
              AND coalesce(e.description, '') = $9 AND CASE WHEN $12 = '' THEN coalesce(c.display_name, '') = $10 ELSE e.vendor_contact_id::text = $12 END AND coalesce(f.file_name, '') = $11) AS same

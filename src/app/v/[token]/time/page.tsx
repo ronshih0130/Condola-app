@@ -65,7 +65,7 @@ export default async function VendorCaseTimePage({ params }: { params: Promise<{
     const shared = given ? { token, visit: given, nowIso: new Date().toISOString(), phone: phone?.phone ?? null, locale: prefs.locale } : null;
     const plain = <h1 className="b4-h1">{vendorCloseCopy(prefs.locale).timeTitle}</h1>;
     return <VendorPageV4><VendorBackV4 locale={prefs.locale} token={token} />
-      {visitRead.failed ? <>{plain}<div className="b4-note danger" role="alert"><p>{vendorVisitCopy.unavailable}</p><a className="b4-btn" href={`/v/${encodeURIComponent(token)}/time`}>{vendorVisitCopy.retry}</a></div></>
+      {visitRead.failed ? <>{plain}<div className="b4-note danger" role="alert"><p>{vendorVisitCopy.unavailable}</p><a className="b4-btn" href={`/v/${encodeURIComponent(token)}/time`}>{vendorVisitCopy.retry}</a></div>{phone ? <VendorTimeCard locale={prefs.locale} phone={phone.phone} /> : null}</>
         : visitRead.waits ? <>{plain}<p className="b4-note" role="status" data-testid="b095-visit-waits">{visitAgainCopy(prefs.locale).vendor}</p></>
         : canPick && shared ? <VendorTimeV4 {...shared} title={title} noPhone={phone !== null && !phone.phone} autoAgree={visit?.autoAgreementSupported === true} />
         : canPhone && shared ? <VendorPhoneTimeV4 {...shared} />

@@ -19,8 +19,10 @@ import { brandV3EnabledForOrg } from '@/server/brand-v3';
 import { endedLeaseDue } from '@/server/ended-lease-pay';
 import { errorText } from '@/i18n/errors';
 import { pageBrandV4 } from '@/server/brand-v4';
+import { pastLeaseContract } from '@/server/past-lease-contract';
 import { sentSettlement } from '@/server/sent-settlement';
-import { PastLeaseV4, pastPlace, PastPaymentsFailed } from '@/components/v4/tenant-past';
+import { pastPlace } from '@/components/v4/past-line';
+import { PastLeaseV4, PastPaymentsFailed } from '@/components/v4/tenant-past';
 
 export const dynamic = 'force-dynamic';
 export default async function TenantHistoryDetail({ params, searchParams }: { params: Promise<{ leaseId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
@@ -54,8 +56,9 @@ export default async function TenantHistoryDetail({ params, searchParams }: { pa
     const shared = { locale: session.locale, calendar: session.calendar, page: `/t/history/${encodeURIComponent(leaseId)}` }, message = error ? errorText(makeT(session.locale), error) : null;
     if (result.state === 'unavailable') return <PastLeaseV4 {...shared} result={result} owing={false} lead={false} settled={false} />;
     const settled = (await sentSettlement(session, leaseId)).state === 'ready';
+    const contract = hidden ? undefined : await pastLeaseContract(session, leaseId);
     const failed = !hidden && (payments?.state === 'unavailable' || due?.state === 'unavailable'), body = !hidden && !failed && payments?.state === 'ready';
-    return <PastLeaseV4 {...shared} result={result} owing={Boolean(open)} lead={body && Boolean(open || waiting)} settled={settled}
+    return <PastLeaseV4 {...shared} result={result} contract={contract} owing={Boolean(open)} lead={body && Boolean(open || waiting)} settled={settled}
       creditMinor={body && payments?.state === 'ready' && payments.bill.state === 'credit' ? { amount: Math.abs(payments.bill.balanceMinor), currency: payments.bill.currency } : undefined}
       notice={<>{context ? <><NotificationStyles /><NotificationContextLine context={context} locale={session.locale} now={new Date()} /></> : null}{message && !body && !ownReports ? <p className="b4-note danger" role="alert" data-testid="error-banner">{message}</p> : null}</>}>
       {ownReports ? <EndedLeaseOwnReports v4 session={session} leaseId={leaseId} data={ownReports} cursor={cursor} selectedReport={reportId} withdraw={query.withdraw} errorKey={error} />
