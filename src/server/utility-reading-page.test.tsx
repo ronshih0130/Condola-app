@@ -11,6 +11,7 @@ import { makeT } from "../i18n";
 import * as again from "../i18n/lanes/brand-v3-electricity-again";
 import * as days from "../i18n/lanes/brand-v3-bill-days";
 import * as copy from "../i18n/lanes/brand-v3-reading";
+import * as roomRate from "../i18n/lanes/brand-v3-room-rate";
 import * as billPeriod from "../lib/bill-period";
 import { typedReading, typedReadingParams } from "../lib/typed-readings";
 import { FlowError } from "./errors";
@@ -31,7 +32,7 @@ async function page(reading: ReadingView | null, params: Record<string, string> 
   const spaces = (asked?: string) => [...Array.from({ length: others }, (_, n) => ({ ...space, unit_id: `other-${n}`, unit_label: `other ${n}`, rate: "3" })), space].filter((row, n) => n < 48 || row.unit_id === asked).flatMap(row => row === space && savedPrices ? savedPrices.map(room => ({ ...space, ...room })) : [row]);
   const detail = run && { run: { id: RUN, unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", status: run.status, period_start: "2026-12-01", period_end: "2026-12-31" }, rateMajor: 4, twoMeters: run.twoMeters === true, ...(run.review && { review: run.review }), ...(run.typed && { typed: run.typed }),
     correctionSpaces: run.open ? (savedPrices ?? [{}]).map(room => ({ ...space, ...room, ...(savedPrices && { rate: null }) })) : [], correctionAvailable: !!run.open, correctionBillMajor: run.bill ?? null, adjustments: { publicKwhMilli: 0, billGapWarn: false, publicAmountMinor: 0, billGapMinor: 0, remainderMinor: 0 },
-    lines: run.lines ?? [1, 2].map(n => ({ id: `line${n}`, room_id: ROOM, space_label: "A", bearer: "tenant", tenant: "Synthetic", description: "電費", amount: "100", usage: "1", previousKwh: run.previousKwh, currentKwh: 1170 })) };
+    lines: run.lines ?? [1, 2].map(n => ({ id: `line${n}`, room_id: ROOM, space_label: "A", bearer: "tenant", tenant: "Synthetic", description: "電費", amount: "100", usage: "1", rateMajor: 4, previousKwh: run.previousKwh, currentKwh: 1170 })) };
   const mocks: Record<string, unknown> = {
     "next/server": { connection: async () => {} }, "@/components/link": { default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a> },
     "@/components/management-empty-state": { ManagementEmptyState: ({ page }: { page: string }) => <i>empty {page}</i> }, "@/server/consent-gate": { requireCurrentConsent: async () => null },
@@ -43,7 +44,7 @@ async function page(reading: ReadingView | null, params: Record<string, string> 
     "@/server/taipower-bill": { taipowerView: async () => null }, "@/server/taipower-action": {},
     "@/server/utility-posting": { listUtilityBoard: async (...args: unknown[]) => ({ spaces: spaces(args[7] as string | undefined), runs: [], page: 1, runPage: 1, hasMore: false, runHasMore: false }), utilityRunDetail: async () => detail },
     "@/components/v3/m/utilities/electricity-fields": { ElectricityFields }, "@/i18n/lanes/brand-v3-electricity-again": again, "@/server/utility-correction": { openElectricity: async (_: unknown, _unit: string, month: string, typed?: BillPeriod) => ({ id: null, period: typed ?? billDays.open ?? money.monthBounds(month) }), typedElectricity: async () => null, electricityReview: async (_: unknown, runId: string, id?: string) => review && runId === RUN && id === "review" ? { ...review, detail: { ...detail, run: { ...detail!.run, status: "pending_repost" } } } : null },
-    "@/components/v3/m/utilities/reading-refusal": { ReadingOverlap, ReadingRefusal, readingRefusal }, "@/i18n/lanes/brand-v3-reading": copy, "@/server/brand-v3": { brandV3ReadForOrg: async () => !!reading }, "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/utilities": {},
+    "@/components/v3/m/utilities/reading-refusal": { ReadingOverlap, ReadingRefusal, readingRefusal }, "@/i18n/lanes/brand-v3-reading": copy, "@/i18n/lanes/brand-v3-room-rate": roomRate, "@/server/brand-v3": { brandV3ReadForOrg: async () => !!reading }, "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/utilities": {},
     "@/server/utility-taken-days": { takenDays: async () => billDays.taken }, "@/i18n/lanes/brand-v3-bill-days": days, "@/lib/bill-period": billPeriod,
     "@/server/utility-last-reading": { readingView: async (_: unknown, request: { typed?: string; rate?: string; error?: string }) => { asked.push(request); return reading && { ...reading, rate: reading.rate ?? (request.error ? request.rate ?? null : null) }; } },
   };
@@ -100,7 +101,7 @@ test("a billed registration: next month where that is true, support where it isn
   assert.match(text(next), /此筆電費已列入帳單，不能再修改。請在下個月的電費登記更正：上期度數沿用本次登記的本期度數，多收或少收的電費會在下期帳單補正。\|前往下個月的電費登記\|/);
   assert.ok(next.includes(`href="/m/rent/utilities?unit=${UNIT}&amp;month=2027-01"`));
   assert.doesNotMatch(next, /banner|作廢，不能/);
-  assert.equal(field(next, "utility-rate"), "5");
+  assert.match(next, /name="roomRate" value="4"/, "MGT-241: the room's own price");
   assert.match(renderToStaticMarkup(<ReadingRefusal locale="zh-TW" error="errors.utilityBilled" billed={{ kind: "next", month: "2027-01", runId: RUN }} unit={{ id: UNIT, label: "1F" }} />), new RegExp(`run=${RUN}`));
   for (const billed of [{ kind: "contact" }, null] as const) {
     const html = await page(view({ billed }), { error: "errors.utilityBilled" });
@@ -246,10 +247,12 @@ test("an empty field is named, never 「請輸入金額」", async () => {
   assert.match(await asks({ prev: "", curr: "1170" }, "4"), /請填寫上期度數。/);
   assert.match(await asks({ prev: "1100", curr: "" }, "4"), /請填寫本期度數。/);
   assert.match(await asks({ prev: "", curr: "" }, "4"), /請填寫上期度數。/);
-  assert.match(await asks({ prev: "1100", curr: "1170" }, ""), /每度電價未完成/);
   assert.match(await asks({ prev: "1100", curr: "1170" }, "4"), /banner errors.amount/, "nothing is empty: what is wrong isn't known here");
   const html = await page(view({ typed: { [ROOM]: { prev: "", curr: "1170" } } }), { error: "errors.amount", unit: UNIT, rate: "4" });
   assert.ok(html.indexOf('data-testid="kwh-prev-A"') < html.indexOf('data-testid="utility-empty"') && html.indexOf('data-testid="utility-empty"') < html.indexOf('data-testid="kwh-curr-A"'), "right below the field that is empty");
+  // MGT-241-AC2: a room without a price is asked for it in its own row.
+  const unpriced = await page(view({ typed: { [ROOM]: { prev: "1100", curr: "1170", rate: "" } } }), { error: "errors.amount", unit: UNIT });
+  assert.match(unpriced, /data-testid="rate-missing"[^>]*>請填寫每度電價。</); assert.doesNotMatch(unpriced, /banner|utility-empty/);
 });
 
 test("outside 3.0 the page is as before", async () => {
@@ -278,7 +281,7 @@ test("the 49th unit: its own form, named in the refusal, or no form at all; neve
   const refusal = await page(view(), { ...typed, unit: UNIT }, null, 48);
   assert.equal(form(refusal), UNIT);
   assert.match(text(refusal), /^\|Synthetic · 1F\|本期度數低於上期度數。/);
-  assert.deepEqual(["utility-rate", "utility-bill", "utility-total-kwh"].map(id => field(refusal, id)), ["9", "777", "55"]);
+  assert.deepEqual(["utility-bill", "utility-total-kwh"].map(id => field(refusal, id)), ["777", "55"]);
   assert.equal(asked.at(-1)!.typed, "x_1_2");
 
   const gone = await page(view(), { ...typed, unit: "00000000-0000-4000-8000-0000000000ff" }, null, 48);
@@ -292,7 +295,8 @@ test("typed values go back only into the form of the same unit and month", async
   const typed = { rate: "9", bill: "777", kwh: "55", typed: "x_1_2", error: "errors.utilityLower" };
   for (const params of [{ month: "2026-12" }, { unit: UNIT, month: "2026-11", run: RUN }] as Record<string, string>[]) {
     const html = await page(view(), { ...typed, ...params }, params.run ? { status: "draft", previousKwh: 1100 } : null);
-    assert.deepEqual(["utility-rate", "utility-bill", "utility-total-kwh"].map(id => field(html, id)), ["4", "", ""]);
+    assert.deepEqual(["utility-bill", "utility-total-kwh"].map(id => field(html, id)), ["", ""]);
+    assert.match(html, /name="roomRate" value="4"/);
     assert.deepEqual([asked.at(-1)!.typed, asked.at(-1)!.rate], [undefined, undefined]);
   }
 });
@@ -407,38 +411,34 @@ test("MGT-208-AC3: 分攤結果 of a room split by days names each part's days, 
   assert.equal((await rows(line("1", { bearer: "owner", tenant: null })))[0][0], makeT("zh-TW")("i_utility_owner_vacant"));
 });
 
-test("MGT-239: rooms with different saved prices: named beside the price and again before 確認登記電費, in a correction too; nothing where all rooms have one price", async () => {
+test("MGT-241: each room has its own price in its row, its own field without one, and nothing speaks of one price for all", async () => {
   const room = (label: string, rate: string | null, method = "submeter") => ({ space_id: `00000000-0000-4000-8000-0000000000a${label.charCodeAt(0) - 64}`, space_label: label, method, rate });
-  const note = (html: string, id: string) => html.match(new RegExp(`data-testid="${id}"[^>]*>(.*?)</p>`))?.[1].replace(/<[^>]+>/g, "") ?? null;
-  const draft = { status: "draft", previousKwh: 1100 };
+  const row = (html: string, label: string) => { const at = html.indexOf(`data-testid="room-rate-${label}"`); assert.ok(at > 0, label); const end = html.indexOf('data-testid="room-rate-', at + 20); return html.slice(at, end < 0 ? undefined : end); };
+  const plain = (html: string) => html.replace(/<[^>]+>/g, "");
+  const sent = (html: string) => [...html.matchAll(/<input[^>]*name="roomRate"[^>]*>/g)].map(([tag]) => tag.match(/ value="([^"]*)"/)?.[1] ?? "");
   try {
-    savedPrices = [room("A", "4.0000"), room("B", "6.0000"), room("C", null)];
-    const form = await page(view());
-    assert.equal(note(form, "utility-prices"), "此戶別各房間的每度電價設定不同：A（NT$4）、B（NT$6）、C（尚未設定）。登記時，所有依度數計費的房間都以上方的電價計算。");
-    assert.match(form, /<input[^>]*data-testid="utility-rate"[^>]*aria-describedby="utility-prices"/);
-    assert.equal(field(form, "utility-rate"), "4.0000", "the price itself stays what it was");
-    assert.equal(note(form, "utility-prices-confirm"), null, "nothing to confirm yet");
-    const review = await page(view(), {}, draft);
-    assert.equal(note(review, "utility-prices-confirm"), "所有依度數計費的房間都以每度 NT$4 計算。以下房間的設定不同：B（NT$6）、C（尚未設定）。如果和租客約定的電價不同，請先不要登記，並聯絡租多啦。");
-    assert.ok(review.indexOf("utility-prices-confirm") < review.indexOf("<i>confirm"));
-    assert.match(review, /請先不要登記，並<a href="mailto:service@condola\.app">聯絡租多啦<\/a>。/);
-    assert.equal(copy.roomPricesNote("en", savedPrices), "The rooms in this unit have different rates per kWh: A (NT$4), B (NT$6), C (not set). This registration charges every metered room at the rate above.");
-    assert.equal(copy.roomPricesNote("en", savedPrices, 4), "Every metered room is charged at NT$4 per kWh. These rooms are set differently: B (NT$6), C (not set). If you agreed on different rates with your tenants, don't register yet. Please ");
-    // 「修改」 sets the way of each room, so 依分表度數 and 依電表度數 can stand in one 戶別. Both are charged the one price.
-    assert.match(copy.roomPricesNote("zh-TW", [room("A", "4"), room("B", "6", "by_reading")]) ?? "", /A（NT\$4）、B（NT\$6）/);
-    // A registered month: its own readings have no saved price, the rooms do.
-    const registered = await page(view(), {}, { ...draft, status: "posted", open: true });
-    assert.match(note(registered, "utility-prices") ?? "", /A（NT\$4）、B（NT\$6）、C（尚未設定）/);
-    assert.equal(note(registered, "utility-prices-confirm"), null);
-    const correction = await page(view(), { review: "review" }, { ...draft, status: "posted", open: true }, 0,
-      { id: "review", again: "correct", effect: null, voided: null, inputs: {}, typed: { billTotalMajor: null, totalKwh: null, readings: [] } });
-    assert.match(note(correction, "utility-prices-confirm") ?? "", /以每度 NT\$4 計算。以下房間的設定不同：B（NT\$6）、C（尚未設定）。/);
-    for (const same of [[room("A", "4.0000"), room("B", "4")], [room("A", null), room("B", null)], [room("A", "4", "even"), room("B", "6", "even")]]) {
-      savedPrices = same;
-      for (const html of [await page(view()), await page(view(), {}, draft)]) assert.doesNotMatch(html, /utility-prices/);
+    const rooms = savedPrices = [room("A", "5.5000"), room("B", "6.0000"), room("C", null), room("D", "0")];
+    const html = await page(view());
+    assert.deepEqual(sent(html), ["5.5", "6", "", ""], "0 is no price");
+    assert.doesNotMatch(html, /name="rate"|utility-prices/);
+    assert.match(text(row(html, "A")), /每度 NT\$5\.5\|修改/); assert.match(text(row(html, "B")), /每度 NT\$6\|修改/);
+    for (const { space_label: label, space_id: id } of rooms.slice(2)) {
+      assert.match(row(html, label), new RegExp(`data-testid="rate-${label}"`), "the field is open");
+      assert.match(plain(row(html, label)), /此房間尚未設定每度電價。此處填寫的只用於此次登記；請到房間資料設定，之後會自動帶入。/);
+      assert.ok(row(html, label).includes(`href="/m/units/room/${id}"`));
     }
+    // Another price than the newest registration: said in the row of that room, and never in the way.
+    const last = await page(view({ lastRates: { [rooms[0].space_id]: 5.5, [rooms[1].space_id]: 5 } }));
+    assert.match(row(last, "A"), /data-testid="rate-last"><\/p>/); assert.match(plain(row(last, "B")), /上次登記的電價是每度 NT\$5，請確認。/);
+    // Refused: every row still has what was typed, and each room without a price is named.
+    const typed = Object.fromEntries(rooms.map((item, n) => [item.space_id, { prev: "1", curr: "2", rate: ["7.25", "6", "", "3"][n] }]));
+    const refused = await page(view({ typed }), { error: "errors.amount", unit: UNIT });
+    assert.deepEqual(sent(refused), ["7.25", "6", "", "3"]);
+    assert.equal(refused.match(/請填寫每度電價。/g)?.length, 1); assert.match(row(refused, "C"), /請填寫每度電價。/);
+    // 平均分攤 has one price for the unit, as before. So has 2.0.
+    savedPrices = [room("A", "4", "even"), room("B", "4", "even")];
+    assert.equal(field(await page(view()), "utility-rate"), "4"); assert.doesNotMatch(await page(view()), /room-rate-/);
     savedPrices = [room("A", "4"), room("B", "6")];
-    assert.doesNotMatch(await page(null, {}, draft), /utility-prices/, "2.0 stays as it is");
+    const old = await page(null); assert.equal(field(old, "utility-rate"), "4"); assert.doesNotMatch(old, /room-rate-|roomRate/);
   } finally { savedPrices = null; }
-  assert.doesNotMatch(await page(view(), {}, draft), /utility-prices/, "a unit let as a whole has one price");
 });

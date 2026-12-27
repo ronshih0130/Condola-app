@@ -2,15 +2,18 @@
 
 import React, { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { AgainCopy } from "../../../../i18n/lanes/brand-v3-electricity-again";
+import type { Locale } from "../../../../i18n";
 import { PrevReading, type LastFigure } from "./prev-reading";
+import { RoomRate, type RoomRateOf } from "./room-rate";
 
 export type AgainAnswer = "correct" | "second";
 /** whole: one meter for the unit, by readings. rooms: a reading per room. even: 平均分攤, no readings. */
 export type SplitKind = "whole" | "rooms" | "even";
-/** bill, total and per space prev:<id> and curr:<id>. */
+/** bill, total and per space prev:<id>, curr:<id> and rate:<id>. */
 export type FieldValues = Record<string, string>;
-export type Space = { id: string; name: string; label: string; /** Used when a registration has no readings. */ kwh: string; last: LastFigure | null };
+export type Space = { id: string; name: string; label: string; /** Used when a registration has no readings. */ kwh: string; last: LastFigure | null; rate: RoomRateOf };
 type Props = {
+  locale: Locale;
   copy: AgainCopy; labels: { bill: string; total: string; rooms: string; evenHelp: string; prev: string; curr: string };
   kind: SplitKind; spaces: Space[];
   /** The registration of this month in one sentence, or null when there is none. */ registered: string | null;
@@ -28,11 +31,11 @@ type Props = {
 export type FieldParts = {
   again: AgainAnswer | null; choose: (answer: AgainAnswer) => void; missing: boolean; miss: () => void; twoMeters: boolean;
   /** 「…登記的是兩個電表的合計」 has to be said. */ remind: boolean; single: () => void; /** The value of the hidden `kwh`. */ kwh: (space: Space) => string;
-  value: (field: string) => string; type: (field: string) => (value: string) => void; asked: RefObject<HTMLDivElement | null>; dates: RefObject<HTMLDivElement | null>;
+  value: (field: string) => string; type: (field: string) => (value: string) => void; /** The price in a room's row. */ rate: (space: Space, look: "v3" | "v4") => ReactNode; asked: RefObject<HTMLDivElement | null>; dates: RefObject<HTMLDivElement | null>;
 };
 
 /** The fields of 電費登記 in 3.0. MGT-220: for a registered month, first whether this corrects it or adds the unit's other meter. */
-export function ElectricityFields({ copy, labels, kind, spaces, registered, sums, values, head, children, support, empty = null, asks, days = null, look, ...start }: Props) {
+export function ElectricityFields({ locale, copy, labels, kind, spaces, registered, sums, values, head, children, support, empty = null, asks, days = null, look, ...start }: Props) {
   const [again, setAgain] = useState(start.again), [one, setOne] = useState(start.one), [missing, setMissing] = useState(start.refused);
   const alert = useRef<HTMLParagraphElement>(null), asked = useRef<HTMLDivElement>(null), dates = useRef<HTMLDivElement>(null), wrongDays = !!days?.wrong;
   // The page starts at its top after a refusal; the field can be far below.
@@ -40,6 +43,8 @@ export function ElectricityFields({ copy, labels, kind, spaces, registered, sums
   useEffect(() => { if (wrongDays) dates.current?.querySelector<HTMLInputElement>("input")?.focus(); }, [wrongDays]);
   /** The registration's figures, or the last ones. The second meter's sums and a meter that is alone again start empty: those figures belong to something else. */
   const filled = (field: string, answer: AgainAnswer | null, alone: boolean) => {
+    // The price belongs to the room, whichever meter is read.
+    if (field.startsWith("rate:")) return values[field] ?? "";
     const reading = field !== "bill" && field !== "total", prev = field.startsWith("prev:");
     return (answer === "second" && (!reading || kind === "whole")) || (alone && kind === "whole" && prev) ? "" : values[field] ?? "";
   };
@@ -60,7 +65,9 @@ export function ElectricityFields({ copy, labels, kind, spaces, registered, sums
   </div> : null;
   const twoMeters = again === "second" || (sums !== null && !one), kwh = (space: Space) => kind === "whole" && (again === "second" || one) ? "" : space.kwh;
   const choose = (answer: AgainAnswer) => { setMissing(false); setAgain(answer); };
-  if (look) return look({ again, choose, missing, miss: () => setMissing(true), twoMeters, remind, single, kwh, value, type, asked, dates });
+  const unpriced = empty ? undefined : spaces.find(space => space.rate.missing)?.id;
+  const rate = (space: Space, look: "v3" | "v4") => <RoomRate name={space.name} rate={space.rate} given={values[`rate:${space.id}`] ?? ""} value={value(`rate:${space.id}`)} onChange={type(`rate:${space.id}`)} locale={locale} look={look} focus={unpriced === space.id} />;
+  if (look) return look({ again, choose, missing, miss: () => setMissing(true), twoMeters, remind, single, kwh, value, type, rate, asked, dates });
   return <>
     {registered !== null && <p data-testid="electricity-registered"><b>{registered}</b></p>}
     {registered !== null && <fieldset className="v3-taipower-choice" data-testid="electricity-again" aria-describedby={missing ? "electricity-again-missing" : undefined}>
@@ -101,12 +108,13 @@ export function ElectricityFields({ copy, labels, kind, spaces, registered, sums
         <label className="f">{space.label}</label>
         <input type="hidden" name="spaceId" value={space.id} />
         <input type="hidden" name="kwh" value={kwh(space)} />
-        <div className="grid2">
+        <div className="v3-room-readings">
           {/* The whole unit's last registered figure says nothing about sums, nor the last sum about one meter. A room's is its own. */}
           <PrevReading testId={`kwh-prev-${space.name}`} label={`${space.name} ${labels.prev}`} placeholder={labels.prev} value={value(`prev:${space.id}`)} onChange={type(`prev:${space.id}`)}
             last={kind !== "whole" || space.last?.sums === twoMeters ? space.last : null}>{ask("prev", space.id)}</PrevReading>
           <div><input className="inp" name="currKwh" data-testid={`kwh-curr-${space.name}`} inputMode="decimal" value={value(`curr:${space.id}`)} onChange={event => type(`curr:${space.id}`)(event.target.value)}
             placeholder={labels.curr} aria-label={`${space.name} ${labels.curr}`} />{ask("curr", space.id)}</div>
+          {rate(space, "v3")}
         </div>
       </div>)}
     </>}

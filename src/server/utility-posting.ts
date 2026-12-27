@@ -18,11 +18,13 @@ import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
 import { fullBillEnabledForOrg } from "./j32-full-bill-preview";
 import { NEXT_LEASE_STARTED_SQL } from "./leases-without-bill";
 import { isUuid } from "./repair-rules";
+import { RATE_NOTE } from "../lib/rate-note";
 import {
   allocateUtilityMinor,
   billGapExceedsWarning,
   billGapMinor,
   billMinorCeil,
+  chargedRateExceedsBill,
   billAverageBelowRate,
   evenBillUsageMilli,
   evenDaysDescription,
@@ -89,6 +91,8 @@ type Share = {
   currentKwh: number | null;
   /** B-109b: the shared-meter kWh included in kwhMilli (absent when none). */
   sharedMilli?: number;
+  /** MGT-241: the price this line was counted with. */
+  rateMajor: number;
   /** MGT-208: a part of an even split by days: the tenant's own days, or the owner's empty ones. */
   stay?: { from: string; to: string };
   empty?: EmptyDays[];
@@ -103,7 +107,8 @@ export type UtilityRunInput = {
   periodEnd: string;
   rateMajor: number;
   totalKwh: number | null;
-  readings: { spaceId: string; kwh: number; previousKwh?: number | null; currentKwh?: number | null }[];
+  /** MGT-241, 3.0: `rateMajor` is the room's own price in this registration. Without one the registration's price counts. */
+  readings: { spaceId: string; kwh: number; previousKwh?: number | null; currentKwh?: number | null; rateMajor?: number | null }[];
   billTotalMajor: number | null;
   overrideReason: string;
   /** MGT-198-AC1: the answer given with this registration, when the property had none. */
@@ -330,6 +335,16 @@ export async function registeredElectricityGoesTo(session: Session, runId: strin
   return row?.none ? "unrecorded" : row?.any ? "someUnrecorded" : row?.all ? "settlement" : row?.some ? "both" : "bill";
 }
 
+/** MGT-241: the price a line was counted with. A registration from before has one price, on the run. */
+const LINE_RATE_SQL = "coalesce(l.explanation->>'rate_minor_per_unit', r.rate_minor_per_unit::text)";
+/** What 公共用電 is counted with: the unit's saved price or the rooms' common one, whichever comes first. */
+type PublicPrice = { first: "unit" | "rooms"; rateMajor: number | null };
+const pricesOf = (inputs: unknown) => (inputs as { rates?: { public?: PublicPrice; used?: number | null } } | null)?.rates;
+function publicPrice(inputs: unknown): PublicPrice | null {
+  const saved = pricesOf(inputs)?.public;
+  return saved && (saved.first === "unit" || saved.first === "rooms") && (saved.rateMajor === null || typeof saved.rateMajor === "number") ? { first: saved.first, rateMajor: saved.rateMajor } : null;
+}
+
 async function loadRun(client: Client, orgId: string, runId: string) {
   const found = await maybe<{
     id: string;
@@ -377,6 +392,7 @@ async function loadRun(client: Client, orgId: string, runId: string) {
     bearer: string;
     previous_kwh: string | null;
     current_kwh: string | null;
+    rate: string;
     days: number | null;
     from: string | null;
     to: string | null;
@@ -389,7 +405,7 @@ async function loadRun(client: Client, orgId: string, runId: string) {
             coalesce(room.electricity_method, u.electricity_method) AS method,
             l.bearer::text AS bearer,
             l.explanation->>'previousKwh' AS previous_kwh,
-            l.explanation->>'currentKwh' AS current_kwh,
+            l.explanation->>'currentKwh' AS current_kwh, ${LINE_RATE_SQL} AS rate,
             l.days_occupied AS days, coalesce(l.explanation->>'from', l.explanation->'lived'->>'from') AS from,
             coalesce(l.explanation->>'to', l.explanation->'lived'->>'to') AS to, l.explanation->'empty' AS empty
        FROM utility_allocation_lines l
@@ -419,13 +435,13 @@ async function loadRun(client: Client, orgId: string, runId: string) {
     const own=lines.filter(l=>(l.room_id??run.unit_id)===spaceId);
     // Of a room split by days, the tenant who moved in last, as on the page's list.
     const line=own.filter(l=>l.from).at(-1)??own[0];if(!line||line.method!==method){correctionAvailable=false;break;}
-    correctionSpaces.push({unit_id:run.unit_id,property_id:run.property_id,property_name:run.property_name,unit_label:run.unit_label,currency:run.currency,space_id:spaceId,space_label:line.space_label,method:String(method),rate:null,lease_id:line.lease_id,tenant:line.tenant,kwh:kwh as number,previousKwh:previous as number|null,currentKwh:current as number|null});
+    correctionSpaces.push({unit_id:run.unit_id,property_id:run.property_id,property_name:run.property_name,unit_label:run.unit_label,currency:run.currency,space_id:spaceId,space_label:line.space_label,method:String(method),rate:String(rateMajorFromStored(line.rate)),lease_id:line.lease_id,tenant:line.tenant,kwh:kwh as number,previousKwh:previous as number|null,currentKwh:current as number|null});
   }
   const total=stored?.totalKwh;
   if(total!==null && total!==undefined && (typeof total!=='number'||!Number.isFinite(total)||total<0||total>1000000))correctionAvailable=false;
   // MGT-198-AC4b: without a bill the stored amount is kWh × price. A correction must never offer that as the Taipower bill.
   const taipower = taipowerRecord(run.inputs);
-  const billMinor = !taipower ? run.bill_amount_minor
+  const billMinor = !taipower ? (stored?.billTyped === false ? null : run.bill_amount_minor)
     : taipower.payer === "company" && run.status === "posted" ? (await registeredBill(client, orgId, runId))?.amountMinor ?? null : taipower.billMinor;
   return {
     run,
@@ -437,15 +453,16 @@ async function loadRun(client: Client, orgId: string, runId: string) {
     correctionAvailable,
     correctionSpaces:correctionAvailable?correctionSpaces:[],
     correctionBillMajor:billMinor===null?null:String(Number(billMinor)/100),
-    correctionTotalKwh:typeof total==='number'?total:null,
+    correctionTotalKwh:typeof total==='number'&&stored?.totalTyped!==false?total:null,
     // A 試算 that isn't registered: what was typed for it (3.0).
     ...(run.status === "draft" && taipower && { typed: { billMajor: taipower.billMinor === null ? null : String(taipower.billMinor / 100), totalKwh: typedTotal(stored, belowPrice) } }),
-    lines: lines.map(({ from, to, days, empty, ...line }) => ({
+    lines: lines.map(({ from, to, days, empty, rate, ...line }) => ({
       ...line,
+      rateMajor: rateMajorFromStored(rate),
       // MGT-208-AC3: a part of the bill's days. A tenant of the whole bill reads as before.
       ...(from && to && days && (from > run.period_start || to < run.period_end) ? { part: { from, to, days } } : {}),
       ...(empty?.length ? { empty } : {}),
-      description: line.method === "even" ? "電費（平均分攤）" : utilityLineDescription(usageMilliFromText(line.usage), rateMajor),
+      description: line.method === "even" ? "電費（平均分攤）" : utilityLineDescription(usageMilliFromText(line.usage), rateMajorFromStored(rate)),
       previousKwh: readingNumber(line.previous_kwh),
       currentKwh: readingNumber(line.current_kwh),
     })),
@@ -456,13 +473,14 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
   session = await guardEffectiveSession(session, "leases.edit");
   assertStaff(session, ["admin", "manager"], "leases.edit");
   assertPeriod(input.periodStart, input.periodEnd);
-  const rateMajor = normalizeRateMajor(input.rateMajor);
-  if (!input.unitId || rateMajor == null) throw new FlowError("errors.amount", { field: "i_rate" });
-  if (input.readings.length > MAX_READINGS) throw new FlowError("errors.amount", { field: "i_usage" });
+  const oneRate = normalizeRateMajor(input.rateMajor);
   // 3.0 says why a reading is refused and how to go on (utility-last-reading.ts). Outside it the refusals stay as they were.
   const v3 = within?.client ? within.v3 : await brandV3ReadForOrg(session.orgId);
+  // MGT-241: in 3.0 every room that is read has its own price, asked below once the rooms are known.
+  if (!input.unitId || (oneRate == null && !v3)) throw new FlowError("errors.amount", { field: "i_rate" });
+  if (input.readings.length > MAX_READINGS) throw new FlowError("errors.amount", { field: "i_usage" });
   const syncElectricityRegistrations = electricitySyncFor(v3);
-  const readingBySpace = new Map<string, { kwh: number; previousKwh: number | null; currentKwh: number | null }>();
+  const readingBySpace = new Map<string, { kwh: number; previousKwh: number | null; currentKwh: number | null; rateMajor: number | null }>();
   for (const reading of input.readings) {
     if (v3 && reading.previousKwh != null && reading.currentKwh != null && reading.currentKwh < reading.previousKwh) throw new FlowError("errors.utilityLower");
     if (!Number.isFinite(reading.kwh) || reading.kwh < 0 || reading.kwh > 1_000_000) {
@@ -472,6 +490,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       kwh: reading.kwh,
       previousKwh: reading.previousKwh ?? null,
       currentKwh: reading.currentKwh ?? null,
+      rateMajor: normalizeRateMajor(reading.rateMajor ?? input.rateMajor),
     });
   }
   if (input.totalKwh != null && (!Number.isFinite(input.totalKwh) || input.totalKwh < 0 || input.totalKwh > 1_000_000)) {
@@ -498,9 +517,10 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       rental_mode: string;
       method: string | null;
       currency: string;
+      rate: string | null;
     }>(
       client,
-      `SELECT u.id::text, u.property_id::text, u.label, u.rental_mode::text, u.electricity_method AS method, p.currency
+      `SELECT u.id::text, u.property_id::text, u.label, u.rental_mode::text, u.electricity_method AS method, p.currency, u.rate_per_kwh::text AS rate
          FROM units u JOIN properties p ON p.id = u.property_id
         WHERE u.id = $1 AND u.org_id = $2 AND (u.archived_at IS NULL OR $3::boolean)`,
       [input.unitId, session.orgId, Boolean(prior)],
@@ -544,8 +564,10 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     if (postable.length === 0) throw new FlowError("errors.utilityMethod");
     // MGT-198 (3.0): a new registration keeps the property's answer; a correction keeps what its registration used, and
     // one made before MGT-198 keeps its three owner expenses.
+    const priorInputs = prior && await runInputs(client, prior.id);
+    const priorRate = prior && (await one<{ rate: string }>(client, "SELECT rate_minor_per_unit::text AS rate FROM utility_allocation_runs WHERE id = $1", [prior.id])).rate;
     const taipowerPayer = prior
-      ? taipowerRecord(await runInputs(client, prior.id))?.payer ?? null
+      ? taipowerRecord(priorInputs)?.payer ?? null
       : await requireTaipowerPayer(client, session, unit.property_id, input.taipowerPayer, v3);
     const evenMode = postable.every((row) => row.space.method === "even");
     // MGT-208-AC6: an even split that was registered before it went by days keeps its split when it is corrected.
@@ -555,6 +577,19 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     if (!evenMode && meterRows.some((row) => !readingBySpace.has(row.space.space_id))) {
       throw new FlowError("errors.amount", { field: "i_usage" });
     }
+
+    // MGT-241: each room is counted with its own price. `rateMajor`, the registration's, is the highest of them: only the database's limit
+    // and the bill that is made up without a real one use it. No page shows it.
+    const byRoom = v3 && !evenMode;
+    const rates = new Map(meterRows.map(({ space }) => [space.space_id, byRoom ? readingBySpace.get(space.space_id)?.rateMajor ?? null : oneRate]));
+    const rateMajor = byRoom ? Math.max(...[...rates.values()].map((rate) => rate ?? Number.NaN)) : oneRate;
+    if (rateMajor == null || Number.isNaN(rateMajor)) throw new FlowError("errors.amount", { field: "i_rate" });
+    const commonRate = new Set(rates.values()).size === 1 ? rateMajor : null;
+    // 公共用電: the price saved for the unit, or the rooms' when they all have the same. A correction keeps what its registration had; one
+    // from before MGT-241, and a unit let as a whole, go with the price of the readings first.
+    const publicUse: PublicPrice | null = !byRoom ? null : prior ? publicPrice(priorInputs) ?? { first: "rooms", rateMajor: rateMajorFromStored(priorRate as string) }
+      : { first: unit.rental_mode === "by_room" ? "unit" : "rooms", rateMajor: unit.rate === null ? null : normalizeRateMajor(Number(unit.rate)) };
+    const publicRate = !publicUse ? rateMajor : publicUse.first === "unit" ? publicUse.rateMajor ?? commonRate : commonRate ?? publicUse.rateMajor;
 
     const submeter = postable.filter((row) => row.space.method === "submeter");
     const byReading = postable.filter((row) => row.space.method === "by_reading");
@@ -735,12 +770,14 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       }
     }
 
-    const priced = allocateUtilityMinor({
+    const rateOf = (space: SpaceRow) => rates.get(space.space_id) ?? rateMajor;
+    // Each line is rounded by itself, so each can have its own price.
+    const priced = expanded.filter((row) => row.method !== "even").flatMap((row) => allocateUtilityMinor({
       currency: unit.currency,
-      rateMajor,
+      rateMajor: rateOf(row.space),
       mode: "each",
-      parts: expanded.filter((row) => row.method !== "even").map((row) => ({ key: row.key, kwhMilli: row.kwhMilli })),
-    });
+      parts: [{ key: row.key, kwhMilli: row.kwhMilli }],
+    }));
     const priceByKey = new Map(priced.map((row) => [row.key, row.amountMinor]));
     const evenShare = evenMode ? evenSplitMinor(unit.currency, toMinor(input.billTotalMajor ?? 0), postable.length) : null;
     const shares: Share[] = expanded.map((row) => ({
@@ -755,6 +792,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       amountMinor: row.amountMinor ?? (row.method === "even" ? (evenShare?.shareMinor ?? 0) : (priceByKey.get(row.key) ?? 0)),
       days: row.days,
       bearer: row.bearer,
+      rateMajor: rateOf(row.space),
       previousKwh: row.previousKwh,
       currentKwh: row.currentKwh,
       ...(row.sharedMilli ? { sharedMilli: row.sharedMilli } : {}),
@@ -766,7 +804,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     // the room meters plus the shared kWh given to rooms. Without it (distributedMilli 0) this is unchanged.
     const usageMilli = evenMode ? totalMilli : roomSum + distributedMilli;
     const ownerPublicMilli = publicMilli - distributedMilli;
-    const publicAmountMinor = evenMode ? 0 : signedUsageAmountMinor(unit.currency, rateMajor, ownerPublicMilli);
+    const publicAmountMinor = evenMode || publicRate === null ? 0 : signedUsageAmountMinor(unit.currency, publicRate, ownerPublicMilli);
     if (
       shares.some((share) => !Number.isSafeInteger(share.amountMinor) || !Number.isSafeInteger(share.kwhMilli)) ||
       (unit.currency === "TWD" && shares.some((share) => share.amountMinor % 100 !== 0))
@@ -784,6 +822,8 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     const meterSplit = evenMode ? "even" : submeter.length ? "sub_meter" : "none";
     if (!Number.isSafeInteger(publicAmountMinor)) throw new FlowError("errors.amount");
     const ratePerUnit = rateMinorText(rateMajor);
+    // MGT-241-AC2: a price typed for this registration stays in it. The meter, where 編輯物件 reads the price, keeps the one that is saved.
+    const saved = byRoom ? (unit.rate === null ? null : normalizeRateMajor(Number(unit.rate))) : rateMajor;
     let meter = await maybe<{ id: string }>(
       client,
       `SELECT id::text FROM meters
@@ -796,14 +836,15 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
         client,
         `INSERT INTO meters (
            org_id, property_id, unit_id, utility, usage_unit, label, payer, split_method, rate_source, rate_minor_per_unit
-         ) VALUES ($1,$2,$3,'electricity','kWh','main','tenant',$4::split_method,'fixed_rate',$5)
+         ) VALUES ($1,$2,$3,'electricity','kWh','main','tenant',$4::split_method,$6::rate_source,$5)
          ON CONFLICT (unit_id) WHERE utility = 'electricity' AND room_id IS NULL AND archived_at IS NULL
-         DO UPDATE SET split_method = EXCLUDED.split_method, rate_source = 'fixed_rate', rate_minor_per_unit = EXCLUDED.rate_minor_per_unit
+         DO UPDATE SET split_method = EXCLUDED.split_method, rate_source = EXCLUDED.rate_source, rate_minor_per_unit = EXCLUDED.rate_minor_per_unit
          RETURNING id::text`,
-        [session.orgId, unit.property_id, unit.id, meterSplit, ratePerUnit],
+        [session.orgId, unit.property_id, unit.id, meterSplit, saved === null ? null : rateMinorText(saved), saved === null ? "bill_average" : "fixed_rate"],
       );
     } else {
-      await client.query(
+      if (byRoom) await client.query("UPDATE meters SET split_method = $2::split_method WHERE id = $1", [meter.id, meterSplit]);
+      else await client.query(
         `UPDATE meters SET split_method = $2::split_method, rate_source = 'fixed_rate', rate_minor_per_unit = $3 WHERE id = $1`,
         [meter.id, meterSplit, ratePerUnit],
       );
@@ -811,9 +852,9 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
 
     if (v3 && !prior) await voidOtherDrafts(client, session, unit.id, meter.id, input.periodStart, input.periodEnd);
     await assertPeriodFree(client, session.orgId, unit.id, meter.id, input.periodStart, input.periodEnd);
-    const existing = await maybe<{ id: string; status: string; utility_bill_id: string | null; inputs: unknown }>(
+    const existing = await maybe<{ id: string; status: string; utility_bill_id: string | null; inputs: unknown; reason: string | null }>(
       client,
-      `SELECT id::text, status::text, utility_bill_id::text, inputs
+      `SELECT id::text, status::text, utility_bill_id::text, inputs, cap_override_reason AS reason
          FROM utility_allocation_runs
         WHERE meter_id = $1 AND period_start = $2::date AND period_end = $3::date AND status <> 'void'
         ORDER BY computed_at DESC
@@ -841,7 +882,10 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     let gapMinor = 0;
     let gapWarn = false;
     let pureGap = 0;
-    if (!evenMode && enteredBill != null && typedTotalKwh != null) {
+    if (byRoom && enteredBill != null && typedTotalKwh != null && (commonRate === null || (ownerPublicMilli !== 0 && publicRate !== commonRate))) {
+      // MGT-241-AC5: with several prices there is none to hold against the bill, so nothing is said about the difference.
+      gapMinor = enteredBill - (roomTotal + publicAmountMinor);
+    } else if (!evenMode && enteredBill != null && typedTotalKwh != null) {
       pureGap = billGapMinor(unit.currency, rateMajor, totalMilli, enteredBill);
       gapMinor = enteredBill - (roomTotal + publicAmountMinor);
       gapWarn = billGapExceedsWarning(enteredBill, pureGap);
@@ -860,7 +904,12 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       billAverageBelowRate(enteredBill, storedUsageMilli, rateMajor);
     // The rate-cap trigger still blocks a line when the rate is above the bill average.
     // A lower bill is the owner credit 「電費（帳單差額）」, so record that reason and continue.
-    const capReason = pureGap < 0 || averageBelow ? input.overrideReason.trim() || "帳單低於每度電價，差額記入屋主" : "";
+    // MGT-241-AC6: in 3.0 nobody is asked. Every bill whose average is below the highest price gets the app's own words, also without a total.
+    const belowPrice = byRoom ? enteredBill != null && storedUsageMilli > 0 && chargedRateExceedsBill(storedUsageMilli, rateMajor, enteredBill || (zeroMonth ? billMinorCeil(storedUsageMilli, rateMajor) : 0))
+        // A reason from before this rule stays with the figures that it was recorded for.
+        || (prior !== null && !!existing?.reason && pureGap < 0)
+      : pureGap < 0 || averageBelow;
+    const capReason = belowPrice ? input.overrideReason.trim() || (prior && existing?.reason) || (v3 ? RATE_NOTE : "帳單低於每度電價，差額記入屋主") : "";
 
     let billId = existing?.utility_bill_id ?? null;
     const exceeds = capReason !== "";
@@ -888,6 +937,8 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     // S2b: unbilled complete-bill registrations of a corrected run are withdrawn so its lines can change; the next
     // 確認登記電費 registers the corrected amounts. Before the months are read below: it takes the unit's settlement lock.
     if (prior) await syncElectricityRegistrations(client, session, prior.id, "release");
+    const registered = prior && v3 ? await tenantParts(client, session.orgId, prior.id) : null;
+    if (prior && byRoom && registered) await keepCharged(client, session, prior.id, registered, shares, priorRate as string);
     const inputs = {
       version: "whole-ntd-v2",
       rate: rateMajor,
@@ -905,7 +956,11 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
         days: share.days,
         previousKwh: share.previousKwh,
         currentKwh: share.currentKwh,
+        ...(byRoom ? { rate: share.rateMajor } : {}),
       })),
+      // MGT-241: `rates` says that every line has a price of its own. `totalTyped`: 總表度數 was filled in, whatever came of it.
+      // `billTyped` false: the bill row is made up from the highest price, for the database's limit only. No page shows it as a bill.
+      ...(publicUse ? { rates: { public: publicUse, used: publicRate }, totalTyped: input.totalKwh != null, billTyped: enteredBill != null } : {}),
       ...(byDays ? { evenByDays: true } : {}),
       ...(sharedRecord ? { sharedMeter: sharedRecord } : {}),
       ...(taipowerPayer ? { taipower: { payer: taipowerPayer, billMinor: enteredBill } satisfies TaipowerRecord } : {}),
@@ -975,8 +1030,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       );
     }
 
-    const registered = prior && v3 ? await tenantParts(client, session.orgId, runId) : null;
-    await writeShares(client, session.orgId, runId, shares, ratePerUnit, totalMinor);
+    await writeShares(client, session.orgId, runId, shares, totalMinor);
     if (registered) await client.query("SAVEPOINT correction_check");
     // S2b (Q13): a correction may not change 電費 a complete bill already billed; refuse it here, not at 確認登記電費.
     try {
@@ -1000,6 +1054,24 @@ const tenantParts = (client: Client, orgId: string, runId: string) => asService(
     CASE WHEN al.bearer = 'tenant' THEN concat_ws(':', al.lease_id, al.amount_minor) ELSE '' END AS share,
     al.posted_ledger_transaction_id IS NOT NULL OR EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = al.org_id AND il.allocation_line_id = al.id) AS billed
   FROM utility_allocation_lines al WHERE al.org_id = $1 AND al.run_id = $2`, [orgId, runId]));
+
+/** MGT-241-AC7: a part on a bill or taken from a deposit keeps the price and the kWh that were charged when it comes to the same amount.
+ *  Another price and other kWh together are another reading, which the next month would start from: refused like another amount. */
+async function keepCharged(client: Client, session: Session, runId: string, registered: TenantPart[], shares: Share[], runRate: string) {
+  const deducted = await deductedParts(client, session, runId), billed = registered.flatMap((part) => (part.billed ? [part.id] : []));
+  const charged = await many<{ id: string; lease: string | null; room: string | null; amount: string; kwh: string; rate: string }>(client,
+    `SELECT id::text, lease_id::text AS lease, room_id::text AS room, amount_minor::text AS amount, allocated_usage::text AS kwh, coalesce(explanation->>'rate_minor_per_unit', $3) AS rate
+       FROM utility_allocation_lines WHERE run_id = $1 AND id = ANY($2::uuid[]) AND bearer = 'tenant'`, [runId, [...billed, ...deducted], runRate]);
+  const other: string[] = [];
+  for (const part of charged) {
+    const share = shares.find((row) => row.leaseId === part.lease && row.roomId === part.room && row.bearer === "tenant" && row.amountMinor === Number(part.amount));
+    if (!share) continue;
+    const kwhMilli = usageMilliFromText(part.kwh), rateMajor = rateMajorFromStored(part.rate);
+    if (share.kwhMilli !== kwhMilli && share.rateMajor !== rateMajor) other.push(part.id);
+    else Object.assign(share, { kwhMilli, rateMajor });
+  }
+  if (other.length) throw new FlowError("errors.utilityBilled", other.some((id) => billed.includes(id)) ? undefined : { held: other.join(",") });
+}
 
 /** 3.0: a correction refused only because it changes parts that were taken from a deposit names them in `held`: staff can put that right themselves.
  *  A part on a bill that would change too can't be, so then the refusal stays as it is. Needs the savepoint from before the check. */
@@ -1048,7 +1120,7 @@ const POSTED_LINE_SQL = `SELECT l.id::text, l.lease_id::text, l.amount_minor::te
             l.posted_ledger_transaction_id::text, l.posted_description,
             coalesce(room.electricity_method, u.electricity_method) AS method,
             ls.currency, ls.property_id::text, lp.contact_id::text,
-            r.period_start::text, r.period_end::text, r.rate_minor_per_unit::text AS rate,
+            r.period_start::text, r.period_end::text, ${LINE_RATE_SQL} AS rate,
             l.days_occupied AS days, l.explanation->>'from' AS from, l.explanation->>'to' AS to
        FROM utility_allocation_lines l
        JOIN utility_allocation_runs r ON r.id = l.run_id
@@ -1403,6 +1475,7 @@ async function runInputs(client: Client, runId: string) {
  */
 function typedTotal(inputs: Record<string, unknown> | null, belowPrice: boolean): number | null {
   if (typeof inputs?.totalKwh !== "number") return null;
+  if (typeof inputs.totalTyped === "boolean") return inputs.totalTyped ? inputs.totalKwh : null;
   const even = Array.isArray(inputs.readings) && inputs.readings.every((row) => (row as { method?: unknown })?.method === "even");
   const shared = parseSharedRecord(inputs.sharedMeter), { publicKwhMilli, billGapMinor: gap, billGapWarn } = ownerAdjustments(inputs);
   return even || (shared ? shared.seededTotalMilli === null : publicKwhMilli !== 0 || gap !== 0 || billGapWarn || belowPrice) ? inputs.totalKwh : null;
@@ -1420,6 +1493,8 @@ function ownerAdjustments(inputs: unknown) {
     billGapMinor: num("billGapMinor"),
     remainderMinor: num("remainderMinor"),
     billGapWarn: record.billGapWarn === true,
+    // MGT-241-AC5: 公共用電 has kWh and no price, so its cost is in 帳單差額 or not known yet.
+    ...(num("publicKwhMilli") !== 0 && pricesOf(inputs)?.used === null && { publicUnpriced: true as const }),
   };
 }
 
@@ -1697,7 +1772,6 @@ async function writeShares(
   orgId: string,
   runId: string,
   shares: Share[],
-  ratePerUnit: string,
   totalMinor: number,
 ) {
   const byKey = new Map<string, Record<string, unknown>>();
@@ -1714,7 +1788,7 @@ async function writeShares(
       bearer: share.bearer,
       explanation: {
         kwh: share.kwhMilli / 1000,
-        rate_minor_per_unit: Number(ratePerUnit),
+        rate_minor_per_unit: Number(rateMinorText(share.rateMajor)),
         method: share.method,
         room: share.label,
         days: share.days,

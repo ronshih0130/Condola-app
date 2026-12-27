@@ -32,6 +32,8 @@ import {
   type SameOwners,
   type SpaceKind,
 } from "./owner-import";
+import { countedAnswers } from "./import-stay";
+import { ownerPhoneChoiceSql } from "./owner-phone";
 import { assertPerm } from "./perms";
 import { admitArchiveBatch } from "./record-archive-admission";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
@@ -100,11 +102,11 @@ export async function readImportBody(request: Request): Promise<{ mode: "dry" | 
 }
 
 function readSameOwners(value: unknown): SameOwners {
-  const { file, saved, other } = (value ?? {}) as Record<string, unknown>;
+  const { file, saved, other, stay } = (value ?? {}) as Record<string, unknown>;
   const texts = (list: unknown): list is string[] => Array.isArray(list) && list.length <= IMPORT_MAX_ROWS
     && list.every((item) => typeof item === "string" && item.length <= IMPORT_FIELD_MAX * 2);
-  if (!texts(file) || !texts(saved) || !texts(other)) throw new FlowError("im_body");
-  return { file, saved, other };
+  if (!texts(file) || !texts(saved) || !texts(other) || !(stay === undefined || texts(stay))) throw new FlowError("im_body");
+  return { file, saved, other, ...(stay === undefined ? {} : { stay }) };
 }
 
 /** Validated JSON only. File bytes stay in the browser. */
@@ -144,13 +146,14 @@ export async function previewImport(session: Session, input: { fileName: string;
     const rows = coerceImportRows(input.rows, IMPORT_PREVIEW_BATCH);
     counted = rows.length;
     if (!rows.length) return [];
+    const sameOwners = await countedAnswers(session, input.sameOwners);
     return await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "props.edit", async () => {
       const region = await loadImportRegion(client, session.orgId);
-      const parsed = validateImportRows(rows, undefined, region, input.sameOwners);
+      const parsed = validateImportRows(rows, undefined, region, sameOwners);
       await relaxStatementTimeout(client);
       const index = await loadIndex(client, session.orgId, parsed);
       await checkTargetRegions(client, session.orgId, parsed, index, region);
-      return previewIssues(planRows(parsed, index, input.sameOwners));
+      return previewIssues(planRows(parsed, index, sameOwners));
     }), scope(session));
   } finally {
     logImportTiming("preview", counted, started);
@@ -186,6 +189,7 @@ export async function commitImportBatch(
     counted = rows.length;
     const fileName = cleanName(input.fileName);
     if (!rows.length) return totalsFromPlans([], fileName, false);
+    const sameOwners = await countedAnswers(session, input.sameOwners);
     let reported = 0;
     const progress: ImportProgress = (done, total) => {
       if (done <= reported) return;
@@ -194,22 +198,22 @@ export async function commitImportBatch(
     };
     const write = async () => await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "props.edit", async () => {
       const region = await loadImportRegion(client, session.orgId);
-      const parsed = validateImportRows(rows, undefined, region, input.sameOwners);
+      const parsed = validateImportRows(rows, undefined, region, sameOwners);
       if (!parsed.length) return { totals: totalsFromPlans([], fileName, false), saved: false };
       if (parsed.length > 0) progress(1, parsed.length);
       await relaxStatementTimeout(client);
       await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`import:${session.orgId}`]);
       const before = await loadIndex(client, session.orgId, parsed, progress);
-      const refs = reusedArchiveRefs(planRows(parsed, before, input.sameOwners));
+      const refs = reusedArchiveRefs(planRows(parsed, before, sameOwners));
       await admitArchiveBatch(client, session.orgId, refs);
       await assertCurrentArchiveCaller(client,session);
       const index = await loadIndex(client, session.orgId, parsed);
       const checkIndex = await loadIndex(client, session.orgId, parsed);
-      const rechecked = reusedArchiveRefs(planRows(parsed, checkIndex, input.sameOwners));
+      const rechecked = reusedArchiveRefs(planRows(parsed, checkIndex, sameOwners));
       if (JSON.stringify(refs) !== JSON.stringify(rechecked)) throw new FlowError("errors.notFound");
       await checkTargetRegions(client, session.orgId, parsed, index, region);
       const jurisdiction = region ? { id: region.jurisdictionId } : await one<{ id: string }>(client, `SELECT id::text FROM jurisdictions WHERE code = 'TW'`);
-      const plans = await persistPlans(client, session, parsed, index, jurisdiction.id, progress, region, input.sameOwners);
+      const plans = await persistPlans(client, session, parsed, index, jurisdiction.id, progress, region, sameOwners);
       await assertCurrentArchiveCaller(client,session);
       const totals = totalsFromPlans(plans, fileName, false);
       const rejected = plans.some((plan) => plan.blocked);
@@ -744,12 +748,12 @@ async function insertPropertyOwners(client: Client, session: Session, plans: Row
        SELECT po.property_id, po.owner_contact_id FROM property_owners po JOIN organizations o ON o.id = po.org_id
         WHERE po.org_id = $1 AND (po.effective_to IS NULL OR po.effective_to > (now() AT TIME ZONE o.timezone)::date)
      )
-     INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary)
+     INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary, can_view_tenant_phone)
      SELECT $1, r.property_id, r.owner_id,
-            r.n = 1 AND NOT EXISTS (SELECT 1 FROM current c WHERE c.property_id = r.property_id)
+            r.n = 1 AND NOT EXISTS (SELECT 1 FROM current c WHERE c.property_id = r.property_id), ${ownerPhoneChoiceSql("$1")}
        FROM ranked r
       WHERE NOT EXISTS (SELECT 1 FROM current c WHERE c.property_id = r.property_id AND c.owner_contact_id = r.owner_id)
-     -- Ended on the day it began, and the same owner again that day: the same ownership goes on.
+     -- Ended on the day it began, and the same owner again that day: the same ownership goes on, with its own phone choice.
      ON CONFLICT (property_id, owner_contact_id, effective_from) DO UPDATE SET effective_to = NULL, is_primary = EXCLUDED.is_primary`,
     [session.orgId, links.map((plan) => plan.propertyId), links.map((plan) => plan.ownerId)],
   );

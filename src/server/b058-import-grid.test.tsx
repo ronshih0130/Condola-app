@@ -489,7 +489,7 @@ function compile(source: string, resolve: (name: string) => unknown) {
   }, exports);
   return exports;
 }
-type PageCase = { env: "on" | "off"; region: "ok" | "throws"; allowed: boolean; v3: boolean | "throw"; flag: boolean | "throw"; bills?: boolean };
+type PageCase = { env: "on" | "off"; region: "ok" | "throws"; allowed: boolean; v3: boolean | "throw"; flag: boolean | "throw"; bills?: boolean; deposits?: boolean };
 async function renderPage(source: string, scenario: PageCase) {
   const calls: string[] = [];
   const touched: string[] = [];
@@ -499,6 +499,8 @@ async function renderPage(source: string, scenario: PageCase) {
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async (value: unknown, key: string) => { calls.push(`guard:${key}`); return value; } },
     "@/server/consent-gate": { requireCurrentConsent: async (...args: unknown[]) => { calls.push(`consent:${JSON.stringify(args)}`); return null; } },
     "@/i18n": { makeT },
+    "@/components/import-deposit-link": { ImportDepositOffer: ({ on, children }: { on: boolean; children: React.ReactNode }) => on ? <div data-deposits="on">{children}</div> : <>{children}</> },
+    "@/server/import-deposit-list": { importDepositSwitches: async () => scenario.deposits === true },
     "@/components/import-wizard": { ImportWizard: (props: unknown) => <div data-wizard={JSON.stringify(props)} /> },
     "@/components/ui": { PageHeader: (props: { title: string; crumb: string }) => <h1 data-crumb={props.crumb}>{props.title}</h1> },
     "@/server/perms": { can: (_s: unknown, key: string) => { calls.push(`can:${key}`); return scenario.allowed; } },
@@ -558,6 +560,13 @@ test("MGT-186-AC8: the import speaks of bills only in a company that has the ful
   for (const bills of [true, false]) {
     const { html } = await renderPage(read(PAGE), { env: "off", region: "ok", allowed: true, v3: false, flag: false, bills });
     assert.equal(html.includes("&quot;bills&quot;:true"), bills);
+  }
+});
+
+test("MGT-240-AC7: the import asks for the deposit list only where its switch is on, never before 3.0", async () => {
+  for (const [v3, flag, deposits] of [[true, false, true], [true, true, true], [true, false, false], [false, false, true]] as const) {
+    const { html } = await renderPage(read(PAGE), { env: "off", region: "ok", allowed: true, v3, flag, deposits });
+    assert.equal(html.includes('data-deposits="on"'), v3 && deposits, JSON.stringify([v3, flag, deposits]));
   }
 });
 

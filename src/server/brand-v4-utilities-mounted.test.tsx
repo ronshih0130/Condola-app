@@ -10,12 +10,12 @@ const source = `
   import { renderToString } from "react-dom/server.browser";
   import { ElectricityFieldsV4 } from "./src/components/v4/electricity-fields";
   import { againCopy } from "./src/i18n/lanes/brand-v3-electricity-again";
-  const last = (id, kwh) => ({ id, name: id, label: "tenant", kwh: "", last: { kwh, sums: false, source: "source", filled: null, differs: "differs" } });
+  const last = (id, kwh) => ({ id, name: id, label: "tenant", kwh: "", last: { kwh, sums: false, source: "source", filled: null, differs: "differs" }, rate: { href: "/m/units/room/" + id, unset: false, last: "5", missing: false } });
   let n = 0, root;
   const form = over => <form key={n++} onSubmit={event => { event.preventDefault(); window.sent = (window.sent ?? 0) + 1; }}>
-      <ElectricityFieldsV4 locale="zh-TW" title="台電帳單" payer={null} price={<input name="rate" defaultValue="5" />} filled="filled" refusal={null}
+      <ElectricityFieldsV4 locale="zh-TW" title="台電帳單" payer={null} price={null} filled="filled" refusal={null}
         copy={againCopy("zh-TW")} labels={{ bill: "bill", total: "total", rooms: "rooms", evenHelp: "", prev: "prev", curr: "curr" }} kind="rooms" spaces={[last("a", 100), last("b", 200)]} registered="registered" sums={null} one={false} again={null} refused={false}
-        values={{ bill: "6000", total: "900", "prev:a": "100", "curr:a": "520", "prev:b": "200", "curr:b": "680" }} typed={{}} {...over}><button>go</button></ElectricityFieldsV4></form>;
+        values={{ bill: "6000", total: "900", "prev:a": "100", "curr:a": "520", "prev:b": "200", "curr:b": "680", "rate:a": "5", "rate:b": "6" }} typed={{}} {...over}><button>go</button></ElectricityFieldsV4></form>;
   window.show = (over = {}) => { root?.unmount(); const box = document.getElementById("root"); box.innerHTML = ""; root = createRoot(box); flushSync(() => root.render(form(over))); };
   // The server's page is there and an answer is given; only then does the page come alive.
   window.early = answer => { root?.unmount(); const box = document.getElementById("root"), node = form({}); box.innerHTML = renderToString(node);
@@ -24,14 +24,14 @@ const source = `
 test("電費登記: the fields wait for an answer without leaving the form, and what was typed never hides", { timeout: 120_000 }, async t => {
   if (!await mountedBrowserAvailable()) return t.skip("No installed browser");
   const { build } = await import("esbuild");
-  const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents: source }, bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' }, alias: { "@": `${process.cwd()}/src` } });
+  const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents: source }, bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic", define: { "process.env.NODE_ENV": '"test"', "process.env": "{}" }, alias: { "@": `${process.cwd()}/src` } });
   const browser = await launchMountedBrowser(); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await page.setContent('<!doctype html><div id="root"></div>'); await page.addScriptTag({ content: bundle.outputFiles[0].text });
   const show = async (over: object = {}) => { await page.evaluate(props => (window as unknown as { show(props: object): void }).show(props), over); await page.waitForTimeout(100); };
   const fields = () => page.evaluate(() => { const all: Record<string, string[]> = {}; for (const [name, value] of new FormData(document.querySelector("form")!)) (all[name] ??= []).push(String(value)); return all; });
   const seen = () => page.locator('[name="billTotal"]').isVisible();
-  const both = { billTotal: ["6000"], totalKwh: ["900"], spaceId: ["a", "b"], kwh: ["", ""], prevKwh: ["100", "200"], currKwh: ["520", "680"], rate: ["5"] };
+  const both = { billTotal: ["6000"], totalKwh: ["900"], spaceId: ["a", "b"], kwh: ["", ""], prevKwh: ["100", "200"], currKwh: ["520", "680"], roomRate: ["5", "6"] };
 
   await show();
   assert.equal(await seen(), false);
@@ -68,6 +68,18 @@ test("電費登記: the fields wait for an answer without leaving the form, and 
   await page.locator('[name="billTotal"]').waitFor({ state: "visible" });
   assert.deepEqual([(await fields()).again, (await fields()).billTotal, (await fields()).currKwh], [["second"], [""], ["520", "680"]]);
 
+  // MGT-241-AC2/AC3: 修改 opens the price in its own row, for this registration only; the other room keeps its own.
+  await show({ registered: null });
+  const hint = page.getByTestId("rate-last");
+  assert.deepEqual([await page.locator('input[name="roomRate"]:visible').count(), await hint.allTextContents()], [0, ["", "上次登記的電價是每度 NT$5，請確認。"]]);
+  await page.getByTestId("rate-edit-a").click();
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("data-testid")), "rate-a");
+  await page.getByTestId("rate-a").fill("5.25");
+  assert.deepEqual((await fields()).roomRate, ["5.25", "6"]);
+  assert.equal((await hint.allTextContents())[0], "上次登記的電價是每度 NT$5，請確認。");
+  assert.equal(await page.getByTestId("rate-help").textContent(), "此處的修改只用於此次登記。之後也要使用新的電價時，請到房間資料修改。");
+  assert.equal(await page.getByRole("link", { name: "房間資料" }).getAttribute("href"), "/m/units/room/a");
+
   await show({ registered: null });
   assert.equal(await seen(), true, "nothing registered, nothing to ask");
   assert.equal(await page.locator("[name=again]").count(), 0);
@@ -83,7 +95,7 @@ test("the answer of the server is brought into view when it is out of sight, onc
   const { build } = await import("esbuild");
   const contents = `import React from "react"; import { createRoot } from "react-dom/client"; import { flushSync } from "react-dom"; import { ShownV4 } from "./src/components/v4/shown";
     const root = createRoot(document.getElementById("root")); window.show = answer => flushSync(() => root.render(<><div style={{ height: 300 }} />{answer ? <ShownV4 key={answer}><p>{answer}</p></ShownV4> : null}<div style={{ height: 2000 }} /></>)); window.show("");`;
-  const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents }, bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' } });
+  const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents }, bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic", define: { "process.env.NODE_ENV": '"test"', "process.env": "{}" } });
   const browser = await launchMountedBrowser(); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await page.setContent('<!doctype html><style>.b4-shown{scroll-margin-top:120px}</style><div id="root"></div>'); await page.addScriptTag({ content: bundle.outputFiles[0].text });

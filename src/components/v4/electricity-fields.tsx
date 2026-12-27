@@ -6,16 +6,16 @@ import type { Locale } from "../../i18n";
 import { displaySampleName } from "../../sample-name";
 import { ElectricityFields, type FieldParts } from "../v3/m/utilities/electricity-fields";
 
-type Fields = Omit<ComponentProps<typeof ElectricityFields>, "look" | "head" | "children">;
+type Fields = Omit<ComponentProps<typeof ElectricityFields>, "look" | "head" | "children" | "locale">;
 type Extra = {
-  locale: Locale; /** 台電帳單. */ title: string; /** 台電帳單由誰繳, or its question. */ payer: ReactNode; /** 分攤方式, the price and the way to both. */ price: ReactNode;
+  locale: Locale; /** 台電帳單. */ title: string; /** 台電帳單由誰繳, or its question. */ payer: ReactNode; /** 分攤方式 and the way to it; for 平均分攤 the price as well when it has none. */ price: ReactNode;
   /** 「已帶入上次登記的本期度數…」 stands once above the rooms, not in every room. */ filled: string;
   /** Why a reading was refused, under the room it is about. */ refusal: { id: string; says: ReactNode } | null; /** 試算. */ children: ReactNode;
 };
 const Bad = ({ id, testId, children }: { id: string; testId: string; children: ReactNode }) => <p id={id} role="alert" className="b4-err" data-testid={testId}>{children}</p>;
 
 function Drawn({ copy, labels, kind, spaces, registered, sums, typed, empty = null, asks, days = null, support, locale, title, payer, price, filled, refusal, children,
-  again, choose, missing, miss, twoMeters, remind, single, kwh, value, type, asked, dates }: Fields & Extra & FieldParts) {
+  again, choose, missing, miss, twoMeters, remind, single, kwh, value, type, rate, asked, dates }: Fields & Extra & FieldParts) {
   const c = brandV4UtilitiesCopy(locale), id = useId(), question = useRef<HTMLFieldSetElement>(null), alert = useRef<HTMLParagraphElement>(null), refused = useRef<HTMLDivElement>(null), comma = locale === "zh-TW" ? "，" : ", ";
   // MGT-220-AC1: a registered month asks first. The fields are there from the start, so what was typed or filled in is always sent, and a refusal shows them again.
   const [open] = useState(registered === null || Object.keys(typed).length > 0 || refusal !== null || empty !== null), shown = open || again !== null;
@@ -69,12 +69,12 @@ function Drawn({ copy, labels, kind, spaces, registered, sums, typed, empty = nu
       {kind === "even" ? null : <section>
         <h2 className="b4-h2">{labels.rooms}</h2>
         <p className="b4-help" role="status" data-testid="reading-filled">{spaces.some(space => same(space) && lastOf(space)?.filled === filled) ? filled : ""}</p>
-        <div className="b4-power-rooms"><div className="b4-power-head b4-m" aria-hidden="true"><span>{c.room}</span><span>{labels.prev}</span><span>{labels.curr}</span></div>
+        <div className="b4-power-rooms"><div className="b4-power-head b4-m" aria-hidden="true"><span>{c.room}</span><span>{labels.prev}</span><span>{labels.curr}</span><span>{c.price}</span></div>
           {spaces.map(space => { const last = lastOf(space), hint = last ? `${id}-${space.id}` : undefined, own = same(space) ? last?.filled === filled ? null : last?.filled : last && value(`prev:${space.id}`).trim() ? last.differs : null;
             return <div key={space.id} className="b4-power-room" data-testid="electricity-room" ref={empty?.endsWith(`:${space.id}`) ? asked : refusal?.id === space.id ? refused : undefined}>
               <p className="b4-power-who"><b>{displaySampleName(space.name)}</b><span><i>{comma}</i>{displaySampleName(space.label)}</span></p>
               <input type="hidden" name="spaceId" value={space.id} /><input type="hidden" name="kwh" value={kwh(space)} />
-              {reading("prev", space, hint)}{reading("curr", space)}
+              {reading("prev", space, hint)}{reading("curr", space)}{rate(space, "v4")}
               {last ? <div id={hint} className="b4-power-last b4-help"><p data-testid="reading-source">{last.source}</p><p role="status" data-testid="reading-hint">{own}</p></div> : null}
               {refusal?.id === space.id ? <div className="b4-power-why">{refusal.says}</div> : null}
             </div>; })}</div></section>}
@@ -87,5 +87,5 @@ function Drawn({ copy, labels, kind, spaces, registered, sums, typed, empty = nu
 
 /** The fields of 電費登記 in 4.0 (hub wave6 `po-read`, `po-again`, `po-second`): 3.0's component keeps every figure, answer and rule; only the markup is new. */
 export function ElectricityFieldsV4({ locale, title, payer, price, filled, refusal, children, ...fields }: Fields & Extra) {
-  return <ElectricityFields {...fields} head={null} look={parts => <Drawn {...fields} {...{ locale, title, payer, price, filled, refusal, children }} {...parts} />} />;
+  return <ElectricityFields {...fields} locale={locale} head={null} look={parts => <Drawn {...fields} {...{ locale, title, payer, price, filled, refusal, children }} {...parts} />} />;
 }

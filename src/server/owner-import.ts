@@ -1,5 +1,7 @@
 import type { Locale } from "@/i18n";
 import { depositMonthsShown } from "../lib/deposit-months";
+import { payDayExists } from "../lib/pay-day";
+import { RATE_NOTE } from "../lib/rate-note";
 import { FlowError } from "./errors";
 import { DEPOSIT_CAP_MONTHS, depositExceedsCap, depositReasonOk, normalizePhone } from "./lease-rules";
 import { taipeiToday, toMinor } from "./money";
@@ -294,9 +296,8 @@ export function issueFields(issue: ImportIssue): ImportField[] {
   const byKey: Record<string, ImportField[]> = {
     im_e_type: ["rentalMode"], im_e_whole_room: ["rentalMode", "roomLabel"],
     im_e_due: ["dueDay"], im_e_elec: ["electricity"], im_e_order: ["startDate", "endDate"],
-    im_e_ended: ["endDate"], im_e_phone: ["tenantPhone"], im_e_phone_dup: ["tenantPhone"],
+    im_e_ended: ["endDate"], im_e_ended_ask: ["endDate"], im_e_ended_gone: ["endDate"], im_e_phone: ["tenantPhone"], im_e_phone_dup: ["tenantPhone"],
     im_e_phone_name: ["tenantPhone", "tenantName"], im_e_dep: ["deposit", "depositReason"],
-    im_e_cap: ["rate", "billKwh", "billAmount", "rateReason"],
     im_e_dup: ["unitLabel", "roomLabel"], im_e_mode: ["rentalMode", "unitLabel"],
     im_e_exists: ["propertyName", "address"], im_e_occupied: ["unitLabel", "roomLabel", "startDate", "endDate"],
     im_e_property_which: ["propertyName", "address"], im_e_other_property: ["propertyName", "address"], im_e_other_property_new: ["propertyName", "address"], im_e_archived: ["unitLabel", "roomLabel"], im_e_tenant_email: ["tenantEmail"], im_e_tenant_email_no_phone: ["tenantEmail"], im_e_saved: ["propertyName", "unitLabel", "roomLabel"],
@@ -379,6 +380,8 @@ export type ParsedImportRow = {
   rateReason: string | null;
   notes: string | null;
   lease: boolean;
+  /** The lease has ended and its tenant still lives there: nobody else can have the room from then on. */
+  stays?: true;
   issues: ImportIssue[];
 };
 
@@ -405,8 +408,10 @@ export function unitLabelKey(propertyId: string, label: string) {
 /**
  * What the person importing said about owners who share a name. `file`: rows of this file with this name are one person.
  * `saved` and `other` (savedAnswer): the row's owner is, or is not, this contact already in Condola. Nothing is assumed.
+ * `stay` and `gone`: lines whose lease has ended, and whose tenant still lives there or has moved out. Without `stay` nobody can
+ * be asked (the grid, the dry run), and a lease that has ended is refused.
  */
-export type SameOwners = { file: string[]; saved: string[]; other: string[] };
+export type SameOwners = { file: string[]; saved: string[]; other: string[]; stay?: string[]; gone?: string[] };
 
 /** An answer holds for one saved owner and the Email the file gives, so a second Email with that name is asked again. */
 export function savedAnswer(id: string, email: string | null) {
@@ -485,6 +490,7 @@ export function validateImportRows(
   const parsed: ParsedImportRow[] = [];
   const seenSpace = new Map<string, number>();
   const seenName = new Map<string, string>();
+  const staying = new Set(sameOwners?.stay), gone = new Set(sameOwners?.gone);
   for (const raw of rows) {
     const issues: ImportIssue[] = [];
     const propertyName = boundedText(raw.line, ZH_HEADERS.propertyName, raw.propertyName, issues);
@@ -524,6 +530,7 @@ export function validateImportRows(
     let dueDay: number | null = null;
     let phoneE164: string | null = null;
     let depositMonths = 0;
+    let stays = false;
     const rentMinor = rent === null ? 0 : toMinor(rent);
     const depositMinor = deposit === null ? 0 : toMinor(deposit);
     if (lease) {
@@ -536,7 +543,15 @@ export function validateImportRows(
       if (!startDate && !raw.startDate.trim()) issues.push(req(raw.line, ZH_HEADERS.startDate));
       if (!endDate && !raw.endDate.trim()) issues.push(req(raw.line, ZH_HEADERS.endDate));
       if (startDate && endDate && endDate < startDate) issues.push({ line: raw.line, severity: "error", key: "im_e_order" });
-      if (endDate && endDate < today) issues.push({ line: raw.line, severity: "error", key: "im_e_ended" });
+      const line = String(raw.line);
+      // An answer stands also when the other side, a page left open over midnight, says it is still the day before.
+      if (endDate && (endDate < today || staying.has(line) || gone.has(line))) {
+        const key = sameOwners?.stay === undefined ? "im_e_ended" : gone.has(line) ? "im_e_ended_gone" : "im_e_ended_ask";
+        // An end date before the start is a mistake in the file, so nothing is asked about it.
+        const mistake = key !== "im_e_ended" && Boolean(startDate && endDate < startDate);
+        stays = key === "im_e_ended_ask" && !mistake && staying.has(line);
+        if (!stays && !mistake) issues.push({ line: raw.line, severity: "error", key });
+      }
       dueDay = dueField(raw.line, raw.dueDay, issues);
       depositMonths = rentMinor > 0 ? depositMonthsShown(depositMinor, rentMinor) : 0;
       // The database refuses a deposit without rent, and Taiwan dollars have no cents. Say so here, or the whole file fails.
@@ -552,20 +567,17 @@ export function validateImportRows(
         issues.push({ line: raw.line, severity: "warn", key: "im_w_dep", vars: { v: depositMonths, cap: DEPOSIT_CAP_MONTHS } });
       }
     }
-    if (rate !== null && billKwh !== null && billAmount !== null && billKwh > 0) {
-      const average = Math.round((billAmount / billKwh) * 100) / 100;
-      if (rate > average + 1e-9) {
-        const reason = raw.rateReason.trim();
-        if (!reason) issues.push({ line: raw.line, severity: "error", key: "im_e_cap", vars: { rate, a: average } });
-        else issues.push({ line: raw.line, severity: "warn", key: "im_w_cap", vars: { rate, a: average } });
-      }
-    } else if (rate !== null) {
-      issues.push({ line: raw.line, severity: "warn", key: "im_w_nobill" });
-    }
+    // MGT-241-AC6: a price above the average of the Taipower bill is taken as it is. Nobody is asked or told; the app keeps its own note.
+    const aboveAverage = rate !== null && billKwh !== null && billAmount !== null && billKwh > 0 && rate > Math.round((billAmount / billKwh) * 100) / 100 + 1e-9;
     const key = propertyName && address && unitLabel ? `${unitKey(address, unitLabel)}\n${kind === "room" ? roomLabel : ""}` : "";
     if (key) {
       const first = seenSpace.get(key);
-      if (first) issues.push({ line: raw.line, severity: "error", key: "im_e_dup", vars: { n: first } });
+      if (first) {
+        // The second row of a room is refused whatever the answer is, so it isn't asked about.
+        const asked = issues.findIndex((issue) => issue.key === "im_e_ended_ask");
+        if (asked >= 0) issues.splice(asked, 1);
+        issues.push({ line: raw.line, severity: "error", key: "im_e_dup", vars: { n: first } });
+      }
       else seenSpace.set(key, raw.line);
     }
     if (propertyName && address) {
@@ -603,9 +615,10 @@ export function validateImportRows(
       billKwh,
       billAmountMinor: billAmount === null ? null : toMinor(billAmount),
       depositReason: blank(boundedText(raw.line, ZH_HEADERS.depositReason, raw.depositReason, issues)),
-      rateReason: blank(boundedText(raw.line, ZH_HEADERS.rateReason, raw.rateReason, issues)),
+      rateReason: blank(boundedText(raw.line, ZH_HEADERS.rateReason, raw.rateReason, issues)) ?? (aboveAverage ? RATE_NOTE : null),
       notes: blank(boundedText(raw.line, ZH_HEADERS.notes, raw.notes, issues)),
       lease,
+      ...(stays ? { stays } : {}),
       issues,
     });
   }
@@ -935,17 +948,20 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
     const overlaps = index.leases.filter((lease) => lease.spaceKey === spaceKey && rangesOverlap(lease.start, lease.lastDay ?? lease.end, row.startDate, row.endDate));
     // The row of a tenant who has moved out early still has the agreed end date. The next tenant's lease may already have those days.
     const same = overlaps.find((lease) => (overlaps.length === 1 || lease.lastDay !== undefined) && sameLeaseTerms(lease, row, base.tenantId));
+    // A tenant who stays has the room without an end, so a lease that begins later is in the way as well.
+    const until = row.stays ? "9999-12-31" : row.endDate;
+    const others = row.stays ? index.leases.filter((lease) => lease.spaceKey === spaceKey && rangesOverlap(lease.start, lease.lastDay ?? lease.end, row.startDate, until)) : overlaps;
     if (same) {
       base.reuseLease = true;
       base.before.lease = !same.inFile;
     }
-    else if (overlaps.length > 0) {
-      const samePerson = Boolean(base.tenantId) && overlaps.some((lease) => lease.tenantId === base.tenantId);
+    else if (others.length > 0) {
+      const samePerson = Boolean(base.tenantId) && others.some((lease) => lease.tenantId === base.tenantId);
       issues.push({ line: row.line, severity: "error", key: samePerson ? "im_e_terms" : "im_e_occupied" });
       base.blocked = true;
       return base;
     } else if (index.taken.some((days) => days.unitId === base.unitId && (row.kind !== "room" || days.roomLabel === null || days.roomLabel === row.roomLabel)
-      && rangesOverlap(days.from, days.to, row.startDate, row.endDate))) {
+      && rangesOverlap(days.from, days.to, row.startDate, until))) {
       issues.push({ line: row.line, severity: "error", key: "im_e_occupied" });
       base.blocked = true;
       return base;
@@ -1298,7 +1314,7 @@ function dueField(line: number, raw: string, issues: ImportIssue[]) {
     return null;
   }
   const value = Number(text);
-  if (!Number.isInteger(value) || value < 1 || value > 28) {
+  if (!payDayExists(value)) {
     issues.push({ line, severity: "error", key: "im_e_due" });
     return null;
   }

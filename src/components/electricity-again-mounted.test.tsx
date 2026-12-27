@@ -13,13 +13,13 @@ const source = `
   const last = { kwh: 1660, sums: true, source: "source", filled: null, differs: "differs" };
   window.sent = 0;
   window.show = (registered, sums, values) => flushSync(() => root.render(<form key={registered + sums} onSubmit={event => { event.preventDefault(); window.sent++; }}>
-    <ElectricityFields copy={againCopy("zh-TW")} labels={{ bill: "bill", total: "total", rooms: "rooms", evenHelp: "", prev: "prev", curr: "curr" }} kind="whole" spaces={[{ id: "s", name: "1F", label: "1F", kwh: "", last }]}
+    <ElectricityFields locale="zh-TW" copy={againCopy("zh-TW")} labels={{ bill: "bill", total: "total", rooms: "rooms", evenHelp: "", prev: "prev", curr: "curr" }} kind="whole" spaces={[{ id: "s", name: "1F", label: "1F", kwh: "", last, rate: { href: "/m/units/whole/s", unset: false, last: null, missing: false } }]}
       registered={registered} sums={sums} one={false} again={null} refused={false} values={values} typed={{}} head={null} /><button>go</button></form>));
 `;
 test("MGT-220: the question is asked before 試算, each answer has its own figures, and 現在只有一個電表 changes only this form", { timeout: 120000 }, async t => {
   if (!await mountedBrowserAvailable()) { t.skip("No local Chromium or Chrome"); return; }
   const { build } = await import("esbuild");
-  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic", define: { "process.env.NODE_ENV": '"test"' } });
+  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", plugins: [appReact], jsx: "automatic", define: { "process.env.NODE_ENV": '"test"', "process.env": "{}" } });
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -27,7 +27,7 @@ test("MGT-220: the question is asked before 試算, each answer has its own figu
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   const show = (registered: string | null, sums: string | null, values: Record<string, string>) => page.evaluate(([a, b, c]) => (window as unknown as { show: (...args: unknown[]) => void }).show(a, b, c), [registered, sums, values] as const);
   const sent = () => page.evaluate(() => (window as unknown as { sent: number }).sent);
-  const fields = () => page.evaluate(() => Object.fromEntries([...new FormData(document.querySelector("form")!)].filter(([name]) => name !== "spaceId" && name !== "kwh")));
+  const fields = () => page.evaluate(() => Object.fromEntries([...new FormData(document.querySelector("form")!)].filter(([name]) => name !== "spaceId" && name !== "kwh" && name !== "roomRate")));
 
   await show("registered", null, { bill: "1000", "prev:s": "1000", "curr:s": "1120" });
   await page.fill('[name="billTotal"]', "600");

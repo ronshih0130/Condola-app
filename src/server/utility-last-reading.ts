@@ -29,10 +29,11 @@ export type OrderHelp = { month: string; other: string; runId: string; spaces: s
 /** below: a later month is registered, and the month reviewed here starts below the last registered 本期度數 in these spaces.
  *  overlaps (MGT-219-AC5): per space, every other month that has some of the kWh reviewed here, except one that 確認登記電費 refuses anyway. */
 export type ReadingView = { last: Record<string, LastReading>; /** MGT-220-AC6: the month whose registration was one of two meters: this one, or else the last one before it. */ sums?: string; /** The draft of this month says that there is one meter now. */ one?: true;
-  below?: string[]; overlaps?: Record<string, string[]>; billed: BilledHelp | null; order?: OrderHelp | null; typed: Record<string, { prev: string; curr: string }>; rate: string | null };
+  below?: string[]; overlaps?: Record<string, string[]>; billed: BilledHelp | null; order?: OrderHelp | null; typed: Record<string, { prev: string; curr: string; rate?: string }>; rate: string | null;
+  /** MGT-241-AC3: per space the price in its newest confirmed registration, of any meter. 平均分攤 has none. */ lastRates?: Record<string, number> };
 type Request = { unitId: string; spaceIds: string[]; month: string; error?: string; typed?: string | string[]; rate?: string; /** MGT-220: the figures of a 試算 of a registered month, which aren't registered. */ reviewed?: unknown };
 
-type Reading = { spaceId: string; leaseId: string | null; previousKwh: number | null; currentKwh: number | null; kwh: number | null };
+type Reading = { spaceId: string; leaseId: string | null; previousKwh: number | null; currentKwh: number | null; kwh: number | null; /** Before MGT-241 only the registration has one. */ rate: number | null };
 type Run = MeterMonth & { rate: string; billed: string[] | null };
 
 function readings(inputs: unknown): Reading[] {
@@ -40,7 +41,7 @@ function readings(inputs: unknown): Reading[] {
   if (!Array.isArray(rows)) return [];
   const kwh = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value : null;
   return rows.flatMap(row => row && typeof row === "object" && typeof row.spaceId === "string"
-    ? [{ spaceId: row.spaceId, leaseId: typeof row.leaseId === "string" ? row.leaseId : null, previousKwh: kwh(row.previousKwh), currentKwh: kwh(row.currentKwh), kwh: kwh(row.kwh) }] : []);
+    ? [{ spaceId: row.spaceId, leaseId: typeof row.leaseId === "string" ? row.leaseId : null, previousKwh: kwh(row.previousKwh), currentKwh: kwh(row.currentKwh), kwh: kwh(row.kwh), rate: kwh(row.rate) }] : []);
 }
 
 /** A meter's registered months, the newest first: every one that isn't a draft or void. One being corrected counts with what is typed now. */
@@ -176,6 +177,10 @@ export async function readingView(session: Session, request: Request): Promise<R
       "SELECT lease_id::text AS lease, contact_id::text AS contact FROM lease_parties WHERE org_id = $1 AND lease_id = ANY($2::uuid[]) AND role = 'primary'", [session.orgId, leases])).map(row => [row.lease, row.contact]) : []);
     const were = (run: Run, space: string) => new Set(readings(run.inputs).flatMap(row => row.spaceId === space && row.leaseId ? contact.get(row.leaseId) ?? row.leaseId : []));
 
+    const lastRates = Object.fromEntries((await many<{ space: string; rate: string }>(client, `SELECT DISTINCT ON (1) coalesce(l.room_id, r.unit_id)::text AS space, coalesce(l.explanation->>'rate_minor_per_unit', r.rate_minor_per_unit::text) AS rate
+      FROM utility_allocation_runs r JOIN meters m ON m.org_id = r.org_id AND m.id = r.meter_id AND m.utility = 'electricity' JOIN utility_allocation_lines l ON l.org_id = r.org_id AND l.run_id = r.id
+     WHERE r.org_id = $1 AND r.unit_id = $2 AND r.status IN ('approved', 'posted') AND coalesce(l.explanation->>'method', '') <> 'even'
+     ORDER BY 1, r.period_end DESC, r.computed_at DESC, l.id`, [session.orgId, request.unitId])).map(({ space, rate }) => [space, rateMajorFromStored(rate)]));
     const now = await tenants(client, session.orgId, request.unitId, periodOf(request.month));
     const last: ReadingView["last"] = {};
     // Out of order: a later registered month already starts from a figure. Continuing from the same one would charge the same kWh twice.
@@ -208,8 +213,11 @@ export async function readingView(session: Session, request: Request): Promise<R
 
     const help = async (): Promise<BilledHelp> => {
       const contactUs = { kind: "contact" } as const, run = runs.find(run => run.month === request.month && run.status === "posted");
-      if (!run || (request.rate !== undefined && Number(request.rate) !== rateMajorFromStored(run.rate))) return contactUs; // A wrong price isn't made up by readings.
+      if (!run) return contactUs;
       const before = (id: string) => readings(run.inputs).find(row => row.spaceId === id);
+      // A wrong price isn't made up by readings.
+      const price = (id: string) => typed[id]?.rate ?? request.rate;
+      if (request.spaceIds.some(id => run.billed?.includes(id) && price(id) !== undefined && Number(price(id)) !== (before(id)?.rate ?? rateMajorFromStored(run.rate)))) return contactUs;
       const changed = request.spaceIds.filter(id => run.billed?.includes(id) && typed[id] && (Number(typed[id].prev) !== before(id)?.previousKwh || Number(typed[id].curr) !== before(id)?.currentKwh));
       // The next registration starts the day after this one ends, with the days it has already or the ones the page fills in.
       const first = addDays(periodOf(run.month).end, 1), month = all.find(other => periodOf(other.month).start === first)?.month ?? periodKey(periodFrom(first));
@@ -243,6 +251,6 @@ export async function readingView(session: Session, request: Request): Promise<R
       return null;
     };
     const one = stored?.status === "draft" && metersOf(stored.inputs) === 1 && !!lastRun && orderOf(stored.inputs)?.sums === lastRun.id;
-    return { last, ...(sums && { sums }), ...(sums && one && { one: true as const }), ...(below.length && { below }), ...(Object.keys(overlaps).length && { overlaps }), billed: request.error === "errors.utilityBilled" ? await help() : null, ...(request.error === "errors.utilityOrder" ? { order: await order() } : {}), typed, rate: request.error && request.rate !== undefined ? request.rate : null };
+    return { last, lastRates, ...(sums && { sums }), ...(sums && one && { one: true as const }), ...(below.length && { below }), ...(Object.keys(overlaps).length && { overlaps }), billed: request.error === "errors.utilityBilled" ? await help() : null, ...(request.error === "errors.utilityOrder" ? { order: await order() } : {}), typed, rate: request.error && request.rate !== undefined ? request.rate : null };
   }), requireOrgScope(session));
 }

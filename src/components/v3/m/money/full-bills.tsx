@@ -23,6 +23,13 @@ export const md = (iso: string | null) => iso ? `${Number(iso.slice(5, 7))}/${Nu
 const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && /^\d+(\.\d+)?$/.test(v) ? Number(v) : null;
 const minor = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? String(v) : typeof v === "string" && /^(?:0|[1-9]\d*)$/.test(v) ? v : null;
 
+/** MGT-241-AC4: the price per kWh with its decimals, NT$5.5. An amount is shown in whole dollars, a price never is. */
+const unitPrice = (v: unknown, currency: string, money: (minor: string) => string) => {
+  if (currency !== "TWD") return minor(v) && money(minor(v)!);
+  const price = minor(v) === null ? typeof v === "string" && /^\d+\.\d+$/.test(v) ? Number(v) : null : Number(v);
+  return price === null ? null : `${money(String(Math.floor(price / 100) * 100))}${String(Math.round((price % 100) * 100) / 10_000).slice(1)}`;
+};
+
 export function reasonText({ reason, reissued }: Pick<FullBillRow, "reason" | "reissued">, locale: Locale): string | null {
   if (!reason) return null;
   if (reason === "voided_month" && reissued === true) return j32Copy(locale).reissued;
@@ -83,8 +90,8 @@ export function breakdownLines(row: FullBillRow, locale: Locale): { lines: Line[
           detail: fill(c.rentFormula, { monthly: money(monthly), n: days }), amount: value });
       } else lines.push({ label: fill(c.rentFull, { start: md(p.periodStart), end: md(p.periodEnd) }), amount: value });
     } else if (p.kind === "electricity" && (p.state === "ready" || p.state === "already_issued") && p.periodStart && p.periodEnd) {
-      const kwh = num(p.calculation?.kwh), unit = minor(p.calculation?.unitPriceMinor);
-      const detail = kwh !== null && unit !== null ? fill(c.electricityFormula, { amount: value, kwh, unit: money(unit) })
+      const kwh = num(p.calculation?.kwh), unit = unitPrice(p.calculation?.unitPriceMinor, row.currency, money);
+      const detail = kwh !== null && unit !== null ? fill(c.electricityFormula, { amount: value, kwh, unit })
         : p.calculation?.method === "even" || p.calculation?.shared === true ? c.shared : undefined;
       lines.push({ label: fill(c.electricityPeriod, { start: md(p.periodStart), end: md(p.periodEnd) }), detail, amount: value });
     } else if (p.kind === "electricity" && p.reasonCode === "moved_in_this_month" && row.moveInDate) {
@@ -168,7 +175,8 @@ export function fullBillRowAmounts(row: FullBillRow, view: FullBillView, locale:
   return { refused, failed, cells, total: refused || failed || noReady ? "—" : money(row.totalMinor, row.currency) };
 }
 
-export function FullBillsPage({ view: initialView, locale, addLease = false, mayCorrect = false, moveOut = null, action, current }: {
+export function FullBillsPage({ view: initialView, locale, addLease = false, mayCorrect = false, moveOut = null, action, current, importDeposits }: {
+  importDeposits?: boolean;
   view: FullBillView; locale: Locale; addLease?: boolean; /** MGT-208-AC9: this viewer may correct an electricity registration. */ mayCorrect?: boolean; /** This month, for the arrows (BillsMonth). */ current?: string; /** MGT-202-AC1: null while a move-out date can't be recorded on the lease page; act: this viewer may record it. */ moveOut?: { act: boolean } | null;
   action?: (input: FullBillRequest) => Promise<FullBillActionResult>;
 }) {
@@ -186,7 +194,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, may
   </div>;
   if (view.mode === "empty") return <div className="v3-money v3-r169-bills v3-j32-bills" data-testid="bills-v3" data-full="true" data-mode="empty" data-month={view.month}>
     {title}
-    <HeldLeases held={view.held} count={view.heldCount} locale={locale} />
+    <HeldLeases held={view.held} count={view.heldCount} locale={locale} importDeposits={importDeposits} />
     <section className="card v3-r169-empty" data-testid="bills-empty">
       <EmptyIllustration name="doc" />
       <h1>{fill(m.emptyTitle, { month })}</h1>
@@ -209,7 +217,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, may
           <button type="submit" className="btn pri" disabled={pending} aria-busy={pending || undefined} data-testid="bills-generate">{pending ? m.working : hasFailures ? m.retry : fill(m.generate, { month })}</button>
         </form> : null}
     </header>
-    <HeldLeases held={view.held} count={view.heldCount} locale={locale} />
+    <HeldLeases held={view.held} count={view.heldCount} locale={locale} importDeposits={importDeposits} />
     {view.excluded.length > 0 ? <section className="card v3-j32-excluded" data-testid="bills-excluded">
       <p><strong>{fill(c.excludedLead, { n: view.excluded.length })}</strong></p>
       <ul>{view.excluded.map(e => <li key={e.leaseId} data-testid="bills-excluded-line">{fill(c.excludedLine, { lease: name(e), items: excludedText(e.items, c, mayCorrect) })}{mayCorrect && e.items.map(item => item.type === "electricity_days" && item.why === "correct" && item.runId
