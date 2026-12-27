@@ -168,6 +168,13 @@ test("what the page may not say: a credit, a first month that isn't whole, a lea
   const old = await home(), cent = await bill(old, month(-1)); await q("UPDATE invoice_lines SET unit_amount_minor=1,amount_minor=1 WHERE invoice_id=$1", [cent]);
   assert.deepEqual(await check(await form(old, 1, 10_000)), { ok: false, error: "flow", key: "errors.amount" }, "NT$0.01 would be left, and read as nothing");
   assert.deepEqual(await check(await form(old, 1, 10_000.01)), { ok: true, step: "check", bills: 1, rests: [] });
+  // Two old bills of NT$0.50 that are due after the new one: 10,000 leaves both. A whole amount was typed, so that isn't the reason given.
+  const halves = await home();
+  for (const of of [month(-2), month(-1)]) {
+    const id = await bill(halves, of); await q("UPDATE invoice_lines SET unit_amount_minor=50,amount_minor=50 WHERE invoice_id=$1", [id]);
+    await q("UPDATE invoices SET due_date=due_date+365 WHERE id=$1", [id]);
+  }
+  assert.deepEqual(await check(await form(halves, 1, 10_000)), { ok: false, error: "flow", key: "errors.amount" });
   const part = await home({ start: `${now}-16` }); assert.deepEqual(await why(part), { state: "no", leaseId: part.lease, why: "between", month: now });
   // The same lease until the last day of its only month: no whole month at all.
   const [{ last }] = await q<{ last: string }>("SELECT (($1::date+interval '1 month')::date-1)::text AS last", [`${now}-01`]), only = await home({ start: `${now}-16`, end: last });

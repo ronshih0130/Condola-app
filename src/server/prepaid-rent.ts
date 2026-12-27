@@ -236,7 +236,7 @@ async function writeOn(client: Client, session: Session, input: PrepaidInput & {
   // NT$ is shown in whole dollars, so a rest of some cents would read as nothing. Bills that hold cents themselves can only be paid to the cent.
   const cents = (minor: string) => BigInt(minor) % BigInt(100) !== BigInt(0);
   if (prepared.form.currency === "TWD" && restsOf(split).some(rest => cents(rest.restMinor))) {
-    if (!cents(split.totalMinor)) return refuse("whole");
+    if (cents(String(input.amount)) && !cents(split.totalMinor)) return refuse("whole");
     throw new FlowError("errors.amount");
   }
   // AC5: the payment's writer asks for the deposit's keeper only when its bill is paid in full. Here it's asked for in any case.
