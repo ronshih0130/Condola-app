@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { expect, test, type APIResponse, type Page } from "@playwright/test";
 import { Client } from "pg";
 import { TEAM_INVITES_ENABLED } from "../src/server/team-invites";
-import { ACCOUNTS, resetDemo, signIn } from "./session";
+import { ACCOUNTS, resetDemo, signIn, waitPastConsent } from "./session";
 
 const DATABASE_URL = process.env.DATABASE_URL || "postgres://condola:condola@127.0.0.1:5432/condola";
 
@@ -183,21 +183,45 @@ test(`a ${kind} invitation can still be accepted`, async ({ page, browser }) => 
        RETURNING id::text`,
       [ORG_ID, email, kind === "owner", kind === "tenant"],
     );
+    let leaseId: string | null = null;
+    if (kind === "tenant") {
+      const lease = await client.query<{ id: string }>(
+        `WITH unit AS (
+           INSERT INTO units (org_id, property_id, label, rental_mode)
+           SELECT org_id, id, 'Portal invite fixture', 'whole_unit' FROM properties
+            WHERE org_id = $1 AND currency = 'TWD'
+            ORDER BY id LIMIT 1
+           RETURNING id, org_id, property_id
+         )
+         INSERT INTO leases (org_id, property_id, unit_id, target_unit_id, status, esign_status,
+                             start_date, end_date, currency, rent_amount_minor)
+         SELECT org_id, property_id, id, id, 'active', 'fully_signed',
+                current_date - 1, current_date + 365, 'TWD', 0 FROM unit
+         RETURNING id::text`,
+        [ORG_ID],
+      );
+      leaseId = lease.rows[0].id;
+      await client.query(
+        `INSERT INTO lease_parties (org_id, lease_id, contact_id, role) VALUES ($1, $2, $3, 'primary')`,
+        [ORG_ID, leaseId, contact.rows[0].id],
+      );
+    }
     await client.query(
-      `INSERT INTO invitations (org_id, kind, contact_id, email, code_hash, status, expires_at, invited_by)
-       VALUES ($1, $6::invitation_kind, $2, $3, $4, 'pending', now() + interval '7 days', $5)`,
-      [ORG_ID, contact.rows[0].id, email, codeHash, ADMIN_ID, kind],
+      `INSERT INTO invitations (org_id, kind, contact_id, email, code_hash, status, expires_at, invited_by, lease_id)
+       VALUES ($1, $6::invitation_kind, $2, $3, $4, 'pending', now() + interval '7 days', $5, $7)`,
+      [ORG_ID, contact.rows[0].id, email, codeHash, ADMIN_ID, kind, leaseId],
     );
   });
 
   const guest = await browser.newContext();
   const guestPage = await guest.newPage();
   await guestPage.goto(`/accept/${token}`);
-  await expect(guestPage.getByTestId("team-accept-soon")).toHaveCount(0);
+  await expect(guestPage.getByTestId("invite-state")).toHaveCount(0);
   await expect(guestPage.getByTestId("portal-email")).toHaveValue(email);
   await expect(guestPage.getByTestId("portal-password-title")).toHaveText("請設定或輸入密碼");
   await guestPage.getByTestId("new-password").fill("Owner1234");
   await guestPage.getByTestId("portal-submit").click();
+  await waitPastConsent(guestPage, kind === "tenant" ? "liff-frame" : "owner-sign-out");
   await guestPage.waitForURL(kind === "tenant" ? /\/t\/?$/ : /\/o\/statements\/?$/);
   await guest.close();
   const bound = await withDb(async (client) => {

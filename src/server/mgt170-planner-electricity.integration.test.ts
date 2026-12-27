@@ -13,7 +13,14 @@ const MONTH = "2032-02-01", TODAY = "2032-02-03";
 // Spec-Change: MGT-169 item 9 changed both planners, and MGT-241 two other functions last, so they go before all of them.
 const before = ["20261231235920_rate_per_room.sql", "20261231235910_report_fee_parts.sql", "20261231235905_next_lease_and_short_months.sql", "20261231235890_deposit_share_after_correction.sql", "20261231235870_void_deposit_topup.sql", "20261231235860_deposit_in_owner_report.sql", "20261231235855_even_split_by_days.sql", "20261231235850_deposit_settles_bills.sql", "20261231235845_settlement_electricity_by_hand.sql"].map(name => readFileSync(`scripts/rollback/${name}`, "utf8")).join("\n").replace(/^(BEGIN|COMMIT);$/gm, "");
 let h: Awaited<ReturnType<typeof scheduleHarness>>;
-test.before(async () => { h = await scheduleHarness(); await enableFullBillForTest(h.db, ORG_ID, [ORG2_ID]); });
+test.before(async () => {
+  h = await scheduleHarness();
+  // Before the first row of any test: statistics the database takes by itself in between change its plans, and with them the rows it reads for one lease.
+  for (const { t: table } of (await h.db.query<{ t: string }>("SELECT c.oid::regclass::text t FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='r' AND n.nspname IN ('app','public')")).rows) {
+    await h.db.query(`ALTER TABLE ${table} SET (autovacuum_enabled=false)`);
+  }
+  await enableFullBillForTest(h.db, ORG_ID, [ORG2_ID]);
+});
 test.after(async () => { await h?.cleanup(); });
 
 type Kind = "none" | "split" | "whole" | "stays";
@@ -103,10 +110,6 @@ test("MGT-170-AC8 companies without a deduction: rent, deposit, dates and totals
 });
 
 test("MGT-170-AC8 work: fewer rows are read than before, for one lease and for a company of 600 leases in one call without statistics", async t => {
-  // Both readings of a pair have to know the same about every table, or the database may pick a costlier plan for one of them.
-  for (const { t: table } of (await h.db.query<{ t: string }>("SELECT c.oid::regclass::text t FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='r' AND n.nspname IN ('app','public')")).rows) {
-    await h.db.query(`ALTER TABLE ${table} SET (autovacuum_enabled=false)`);
-  }
   const place = (n: number): Place => ({ org: ORG_ID, kind: n % 2 ? "split" : "whole", rent: 3000000, deposit: 0, amount: 100000, share: 20000, billed: n % 4 === 1 });
   const read = async (org: string, ids: string[], old: boolean) => {
     const run = async () => {
