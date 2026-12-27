@@ -59,8 +59,11 @@ test("Brand 4.0 建立租約：四頁走完，送出的欄位和現在的八步�
   await page.getByTestId("wizard-next").click();
   await expect(page.getByTestId("deposit-error")).toBeVisible(); await expect(page.getByTestId("due-error")).toBeVisible();
   await page.getByTestId("deposit-months").fill("2"); await page.getByTestId("due-day").fill("5");
+  // Spec-Change: B-008 (Ron, 2026-12-26): the 11th starts with the first month by day, so the whole month is shown after unticking.
+  const byDay = page.getByRole("checkbox", { name: "首月未滿月時按日計算租金" });
+  await expect(byDay).toBeChecked(); await byDay.uncheck();
   await expect(page.getByTestId("lease-first-bill")).toContainText(/首月租金2099\/1\/11 至 2099\/1\/31NT\$9,000[^]*NT\$27,000/);
-  await page.getByRole("checkbox", { name: "首月未滿月時按日計算租金" }).check();
+  await byDay.check();
   await expect(page.getByTestId("lease-first-bill")).toContainText(/2099\/1\/11 至 2099\/1\/31[^]*NT\$9,000 ÷ 30 × 21 天[^]*NT\$6,300[^]*NT\$18,000[^]*NT\$24,300/);
   await page.getByTestId("wizard-next").click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(/第一張帳單 NT\$24,300/);
@@ -119,4 +122,41 @@ test("Brand 4.0 建立租約：沒有開關就是現在的畫面；讀到權限�
   assert.ok(page.indexOf("i_forbidden") < page.indexOf("await pageBrandV4(session.orgId)"));
   assert.match(page, /<LeaseWizard\n/);
   assert.equal(page.match(/LeaseNewV4 /g)?.length, 2);
+});
+
+for (const old of [false, true]) test(`B-008 ${old ? "3.0" : "4.0"} 建立租約：不是 1 日起租就先勾選按日計算，動過以後改日期不再更動`, { timeout: 120_000 }, async t => {
+  if (!await mountedBrowserAvailable()) return t.skip("no browser");
+  const { expect } = await import("playwright/test");
+  const terms = async (over: object = {}) => {
+    const page = await open(t, { old, over: { initialRoomId: "r1", roomFixed: true, ...over } });
+    await page.getByTestId("tenant-name").fill("周子涵"); await page.getByTestId("tenant-phone").fill("0900000041"); await page.getByTestId("tenant-email").fill("chou@example.com"); await page.getByTestId("wizard-next").click();
+    await page.getByTestId("term-months").fill("12"); await page.getByTestId("rent").fill("12000");
+    const box = page.getByRole("checkbox", { name: "首月未滿月時按日計算租金" }), hidden = page.locator('input[name="firstPeriodProrate"]');
+    const start = async (day: string, on: boolean, amount: string) => {
+      await page.getByTestId("start-date").fill(day);
+      await expect(box).toBeChecked({ checked: on });
+      await expect(hidden).toHaveValue(String(on));
+      await expect(page.getByTestId(old ? "first-period-preview" : "lease-first-bill")).toContainText(amount);
+    };
+    return { page, box, hidden, start };
+  };
+  const { box, start } = await terms();
+  await expect(box).not.toBeChecked();
+  await start("2099-01-10", true, "NT$8,800");
+  await start("2099-01-01", false, "NT$12,000");
+  await start("2099-01-31", true, "NT$400");
+  await start("2099-02-10", true, "NT$7,600");
+  await start("2099-02-01", false, "NT$12,000");
+  await start("2099-01-10", true, "NT$8,800");
+  // Touched: the date doesn't change it any more, in either direction.
+  await box.uncheck();
+  await start("2099-01-10", false, "NT$12,000");
+  await start("2099-01-20", false, "NT$12,000");
+  await box.check();
+  await start("2099-01-01", true, "NT$12,000");
+  await start("2099-01-20", true, "NT$4,800");
+  // Without full bills there is no box and nothing is sent.
+  const off = await terms({ billingEnabled: false });
+  await off.page.getByTestId("start-date").fill("2099-01-10");
+  await expect(off.box).toHaveCount(0); await expect(off.hidden).toHaveCount(0);
 });

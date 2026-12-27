@@ -665,6 +665,8 @@ test('UX 12/07: confirmation displays the agreed dates, term, due day and langua
   const renewal = { handoffId: STAFF, roomId: 'room-1', tenantContactId: 'contact-1', tenantName: 'Synthetic', start: '2026-12-16', months: '12',
     rent: '12000', dueDay: '5', depositMonths: '2', depositReason: '', action: async () => ({ error: '' }), messages: {} };
   const out = renderToStaticMarkup(<Wizard rooms={rooms} tenants={[]} firmLocale="zh-TW" renewal={renewal} />);
+  // B-008 (Ron, 2026-12-26): only a new lease starts with the first month by day; a renewal from the 16th doesn't.
+  assert.match(renderToStaticMarkup(<Wizard rooms={rooms} tenants={[]} firmLocale="zh-TW" billingEnabled renewal={renewal} />), /name="firstPeriodProrate" value="false"/);
   for (const [label, value] of [['起租日', '2026年12月16日'], ['到期日', '2027年12月15日'], ['租期（月）', '12'], ['每月繳租日', '5'], ['合約範本語言', '繁體中文']]) {
     assert.ok(out.includes(`<td>${label}</td><td>${value}</td>`), label);
   }
