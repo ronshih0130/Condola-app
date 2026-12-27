@@ -1,5 +1,6 @@
 import { svc } from "./db";
 import { FlowError, logServerError } from "./errors";
+import { TENANT_LIVES_THERE_SQL } from "./property-occupancy";
 import { isUuid } from "./repair-rules";
 import { nextLeases, spaceKey, type NextLease } from "./own39-next-lease";
 import { admit, sqlDenied, type Deps } from "./b092-owner-units";
@@ -10,7 +11,7 @@ import type { Session } from "./types";
  * space: the gateway repeats B-013 owner admission and the PR-015 org-local current-owner rule and refuses a space
  * the owner is not authorised for (42501 → forbidden). brand_v3 gates the presentation. The tenant name is null when
  * the company hides names (MGT-138); the phone is null unless the company phone switch AND the owner's own
- * property_owners row both allow it (the legacy owner page rule). Never an email.
+ * property_owners row both allow it (the legacy owner page rule) and the tenant lives there today. Never an email.
  */
 export const MONTH_STATUSES = ["paid", "settled", "partial", "overdue", "none"] as const;
 export type MonthStatus = (typeof MONTH_STATUSES)[number];
@@ -76,6 +77,10 @@ export async function ownerUnit(input: Session, unitId: unknown, roomId: unknown
         "SELECT app.b092_owner_unit($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid) AS result",
         [session.orgId, session.liveOrgId, session.environment, session.sessionId, unitId, roomId])).rows[0];
       const unit = parseOwnerUnit(row?.result);
+      // A lease stands here until the next one starts. The number is that of a tenant who lives there today.
+      if (unit.phone !== null && !(await client.query<{ here: boolean }>(`SELECT ${TENANT_LIVES_THERE_SQL} AS here FROM leases l
+        WHERE l.org_id=$1 AND l.unit_id=$2 AND ($3::uuid IS NULL AND l.target_room_id IS NULL OR l.target_room_id=$3::uuid)
+          AND l.status IN ('active','pending_signature') AND l.start_date=$4::date ORDER BY l.id LIMIT 1`, [session.orgId, unitId, roomId, unit.startDate])).rows[0]?.here) unit.phone = null;
       const next = (await nextLeases(client, session, unitId)).get(spaceKey(unitId.toLowerCase(), roomId?.toLowerCase() ?? null));
       return { state: "ready" as const, unit: next ? { ...unit, next } : unit };
     }, { isolation: "repeatable read" });

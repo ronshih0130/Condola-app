@@ -7,6 +7,7 @@ import { normalizeContactPhone, contactEmailChanged, contactReplaced } from "../
 import { correctWizardLoginOn, lockContactInvitesOn, withdrawContactInvitesOn } from "./portal-invite";
 import { toMinor } from "./money";
 import { addressKey } from "./owner-import";
+import { ownerPhoneChoiceSql } from "./owner-phone";
 import { assertPerm } from "./perms";
 import { shownElectricity } from "./property-electricity";
 import { admitActiveArchiveAncestry, admitRoomMove, lockArchiveAncestry } from "./record-archive-admission";
@@ -364,7 +365,7 @@ export async function ensureOwner(client: Client, orgId: string, propertyId: str
   // Any primary mark left belongs to an archived or ended owner; the property page would show no owner at all.
   await client.query(`UPDATE property_owners SET is_primary = false WHERE org_id = $1 AND property_id = $2 AND is_primary`, [orgId, propertyId]);
   await client.query(
-    `INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary) VALUES ($1, $2, $3, true)`,
+    `INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary, can_view_tenant_phone) VALUES ($1, $2, $3, true, ${ownerPhoneChoiceSql("$1")})`,
     [orgId, propertyId, ownerContactId],
   );
 }
