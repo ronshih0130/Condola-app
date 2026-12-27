@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { chooseBoundContext, createUnifiedLiffHandlers, lineEntryPanel, type BoundContext, type EntryAdmission } from "./entry";
-import { handoffReturnPath } from "./handoff-return";
+import { handoffReturnPath, TENANT_PAGES } from "./handoff-return";
+import { parseLiffSelectors } from "./liff-url";
 import type { LinePersona } from "./login-token";
 import { phoneCookieNames } from "./phone-return";
 import { switchReference, switchReferenceMatches, sortSwitchContexts } from "./switch";
@@ -172,7 +173,7 @@ test("PLT-55-AC1 a payment without one month: the browser and the server accept 
  const both = (persona: LinePersona, value: string) => [handoffReturnPath(persona, value), runInNewContext(`handoffReturnPath(${JSON.stringify(persona)},${JSON.stringify(value)})`, sandbox) as string | null];
  assert.deepEqual(both("tenant", path), [path, path]);
  for (const persona of ["owner", "vendor"] as const) assert.deepEqual(both(persona, path), [null, null], persona);
- for (const bad of ["/t/pay", `/t/pay?lease=${id}`, `/t/pay?payment=${id}`, `/t/pay?lease=${id}&payment=1`, `/t/pay?lease=1&payment=${id}`, `/t/pay?lease=${id}&payment=`, `${path}&payment=${id}`, `${path}&lease=${id}`,
+ for (const bad of [`/t/pay?lease=${id}`, `/t/pay?payment=${id}`, `/t/pay?lease=${id}&payment=1`, `/t/pay?lease=1&payment=${id}`, `/t/pay?lease=${id}&payment=`, `${path}&payment=${id}`, `${path}&lease=${id}`,
   `${path}&month=`, `${path}&month=2026-13`, `${path}&x=1`, `${path}&next=/m`, `${path}#x`, `${path}?`, `/t/pay?Lease=${id}&payment=${id}`, `/t/payment?lease=${id}&payment=${id}`, `/t/pay/x?lease=${id}&payment=${id}`, `/${path}`, ` ${path}`, `${path}\n`, path.replace("e", "%65")])
   assert.deepEqual(both("tenant", bad), [null, null], bad);
  // New terms come in between: the page may lead over the terms to this address, and to no changed one.
@@ -213,19 +214,21 @@ test("PLT-34-AC4 consent wrappers remain single-layer and persona-specific, incl
   assert.equal(runInNewContext(`lineLandingAllowed(${JSON.stringify(persona)},${JSON.stringify(path)})`, sandbox), allowed);
  }
 });
-test("PLT-60 the browser and the server accept exactly the same return addresses, and a signed-in tenant is taken to each helper page", async () => {
+test("PLT-60 the browser and the server accept exactly the same return addresses, and a signed-in tenant is taken to each of the fixed pages", async () => {
  const script = readFileSync("public/line-bootstrap.js", "utf8"), id = "11111111-1111-4111-8111-111111111111";
  const loaded = () => { const sandbox = { URL, URLSearchParams, document: { getElementById: () => null, querySelectorAll: () => [] }, window: {} }; runInNewContext(script, sandbox); return sandbox; };
  const browser = (persona: string, value: string) => runInNewContext(`handoffReturnPath(${JSON.stringify(persona)},${JSON.stringify(value)})`, loaded()) as string | null;
- const helper = ["/t/helper", "/t/repair?new=helper", "/t/repair?view=list", `/t/repair/new?group=${id}`, `/t/repair/new?group=${id}&card=${id}`];
+ const helper = [...TENANT_PAGES, "/t/helper", "/t/repair?new=helper", "/t/repair?view=list", `/t/repair/new?group=${id}`, `/t/repair/new?group=${id}&card=${id}`];
+ assert.equal(browser("tenant", "/t/repair?new=1"), "/t/repair?new=1");
+ assert.equal(browser("tenant", "/t/repair?new=1&view=list"), null);
  const good: [LinePersona, string][] = [...helper.map((path): [LinePersona, string] => ["tenant", path]), ["tenant", `/t/repair?id=${id}`], ["tenant", `/t/pay?lease=${id}&payment=${id}&month=2026-12`], ["tenant", `/t/pay?lease=${id}&via=n&invoice=${id}`],
   ["tenant", `/t/handover/${id}?phase=move_in&version=${id}`], ["owner", `/o?property=${id}&ticket=${id}&version=${id}`], ["owner", `/o?payment=${id}`]];
  const bad = ["", "/", "/t", "/t/helper/", "/t/helper/x", "/t/helperx", "/T/helper", "/t/repair", "/t/repair?new=", "/t/repair?new=other", "/t/repair?view=", "/t/repair?view=all", "/t/repair?new=helper&view=list",
-  "/t/repair?id=1", "/t/repair/new", `/t/repair/new?card=${id}`, "/t/repair/new?group=1", `/t/repair/new?group=${id}&card=1`, `/t/repair/new?group=${id}&group=${id}`, `/t/repair/new?group=${id}&card=${id}&card=${id}`, "/t/pay", "/o", "/m", "/login", "https://evil.test/t/helper", "javascript:alert(1)"];
+  "/t/repair?id=1", "/t/repair/new", `/t/repair/new?card=${id}`, "/t/repair/new?group=1", `/t/repair/new?group=${id}&card=1`, `/t/repair/new?group=${id}&group=${id}`, `/t/repair/new?group=${id}&card=${id}&card=${id}`, "/t/pay/", "/t/pay?report=0", "/T/pay", "/t/messages/1", "/t/messages?error=x", "/o", "/m", "/login", "https://evil.test/t/helper", "javascript:alert(1)"];
  // TEN-68-AC1 a rent reminder's bill: exactly these three keys, once each, both ids, no other `via`.
  bad.push(`/t/pay?lease=${id}&via=n`, `/t/pay?lease=${id}&invoice=${id}`, `/t/pay?via=n&invoice=${id}`, `/t/pay?lease=${id}&via=x&invoice=${id}`, `/t/pay?lease=${id}&via=N&invoice=${id}`, `/t/pay?lease=${id}&via=&invoice=${id}`, `/t/pay?lease=1&via=n&invoice=${id}`,
   `/t/pay?lease=${id}&via=n&invoice=1`, `/t/pay?lease=${id}&via=n&invoice=${id}&invoice=${id}`, `/t/pay?lease=${id}&via=n&invoice=${id}&report=1`, `/t/pay?lease=${id}&via=n&invoice=${id}&payment=${id}&month=2026-12`, `/t/pay/x?lease=${id}&via=n&invoice=${id}`);
- const changed = (path: string) => [`${path}${path.includes("?") ? "&" : "?"}x=1`, `${path}#x`, `${path}?`, `${path}&id=${id}`, `/${path}`, ` ${path}`, `${path} `, `${path}\n`, path.replace("/t/", "/t/../m/"), path.replace("e", "%65"), path.replace("/", "\\"), path + "x".repeat(500)];
+ const changed = (path: string) => [`${path}${path.includes("?") ? "&" : "?"}x=1`, `${path}#x`, `${path}?`, `${path}&id=${id}`, `/${path}`, ` ${path}`, `${path} `, `${path}\n`, path.replace("/t/", "/t/../m/"), path.replace(/[ey]/, sign => `%${sign.charCodeAt(0).toString(16)}`), path.replace("/", "\\"), path + "x".repeat(500)];
  for (const [persona, path] of good) { assert.equal(handoffReturnPath(persona, path), path); assert.equal(browser(persona, path), path); }
  // One list for both. An address that only one side knows fails here, whichever side it is.
  for (const persona of ["tenant", "owner", "vendor"] as const) for (const value of [...good.map(one => one[1]), ...bad, ...good.flatMap(one => changed(one[1]))])
@@ -389,6 +392,96 @@ test("PLT-59 persona-only discovery restricts bound context preference and prese
  assert.equal(chooseBoundContext(rows, ctx("owner", otherOrg), 0, "tenant")?.context.persona, "tenant");
  assert.equal(chooseBoundContext(rows, undefined, 0, "vendor"), null);
  assert.equal(chooseBoundContext([ctx("tenant"), { ...ctx("owner"), user_id: "foreign" }], undefined, 0, "tenant"), null);
+});
+
+test("fixed tenant pages carry the selected company and verified identity into the login flow", async () => {
+ const ts = await import("typescript"), { createRequire } = await import("node:module");
+ const requireHere = createRequire(import.meta.url), exports: Record<string, unknown> = {};
+ const code = ts.transpileModule(readFileSync("src/server/line/entry.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+ const tenant = { ...ctx("tenant"), company: "A Company" }, second = { ...ctx("tenant", otherOrg), company: "B Company" };
+ const owner = ctx("owner"), vendor = ctx("vendor");
+ const scope = { ...admission, scopes: [tenant, second, owner, vendor] };
+ const flow = "a".repeat(43), idToken = "fixture-token";
+ let rows: BoundContext[] = [], last: BoundContext | undefined, browserUser: string | undefined;
+ let identities = 0, staffReads = 0, staffOnly = false;
+ const flows: unknown[] = [], captured: unknown[] = [];
+ new Function("require", "exports", code)((name: string) => {
+  if (name === "./login-token") return { ...requireHere(name), verifyLoginToken: async (token: string) => { assert.equal(token, idToken); identities++; return "fixture-subject"; } };
+  if (name === "./recipient") return { rememberVerifiedRecipientOn: async (_c: unknown, context: { orgId: string; persona: string }) => { captured.push([context.orgId, context.persona]); } };
+  if (name !== "./login-link") return requireHere(name);
+  return { ...requireHere(name),
+   lineTransaction: async (fn: (c: unknown) => Promise<unknown>) => fn({ query: async (sql: string, args: unknown[]) => {
+    if (sql.includes("app.b033_liff_bound")) { assert.equal(args[0], scope.channel.id); return { rows }; }
+    if (sql.includes("app.b033_liff_preference")) return { rows: last ? [last] : [] };
+    if (sql.includes("FROM org_members")) { staffReads++; return { rows: staffOnly ? [{ org_id: org, persona: "manager" }] : [] }; }
+    if (sql.startsWith("WITH company")) return { rows: [{ name: "A Company" }] };
+    if (sql.includes("app.b101_enabled")) return { rows: [{ enabled: false }] };
+    throw new Error(`unexpected query: ${sql}`);
+   } }),
+   sessionOn: async (_c: unknown, token?: string) => { assert.equal(token, "fixture-session"); return browserUser ? { user_id: browserUser } : null; },
+   channelOn: async () => ({ ...scope.channel, mode: "unified" }),
+   createLineFlow: async (...args: unknown[]) => { flows.push(args); return { flow }; },
+  };
+ }, exports);
+ const resolve = exports.resolveLiffEntry as typeof import("./entry").resolveLiffEntry;
+ const open = (params: Record<string, string>, admitted = scope) => resolve({ selectors: parseLiffSelectors("?" + new URLSearchParams(params)),
+  admission: admitted, proof, idToken, sessionToken: "fixture-session" }, async () => ({ secret: "fixture", identityPepper: "fixture", destination: "fixture" }));
+ const discovered = (next: string) => open({ portal: "tenant", next });
+ for (const next of TENANT_PAGES) {
+  const explicit = await open({ portal: "tenant", org, next });
+  assert.equal(explicit.kind, "portal");
+  assert.equal(explicit.config.returnPath, next);
+  assert.equal(explicit.config.flow, null);
+  rows = [tenant]; browserUser = tenant.user_id;
+  const named = await discovered(next);
+  assert.equal(named.kind, "portal");
+  assert.deepEqual([named.config.persona, named.config.orgId, named.config.returnPath, named.config.flow], ["tenant", org, next, flow]);
+  assert.deepEqual(flows.pop(), [{ purpose: "login", orgId: org, persona: "tenant", returnPath: next }, proof, { identityId: tenant.identity_id, showSwitch: false }]);
+ }
+ const next = "/t/pay?report=1";
+ rows = [second, tenant];
+ for (const preferred of [undefined, second]) {
+  last = preferred;
+  const company = preferred ?? tenant, result = await discovered(next);
+  assert.equal(result.kind, "portal");
+  assert.equal(result.config.orgId, company.org_id);
+  assert.deepEqual(flows.pop(), [{ purpose: "login", orgId: company.org_id, persona: "tenant", returnPath: next }, proof,
+   { identityId: company.identity_id, showSwitch: !preferred }]);
+ }
+ rows = [owner, tenant]; last = owner;
+ const both = await discovered(next);
+ assert.equal(both.kind, "portal");
+ assert.equal(both.config.persona, "tenant");
+ assert.deepEqual(flows.pop(), [{ purpose: "login", orgId: org, persona: "tenant", returnPath: next }, proof, { identityId: tenant.identity_id, showSwitch: false }]);
+ assert.equal(staffReads, 0);
+ for (const context of [owner, vendor]) {
+  rows = [context]; last = undefined;
+  const verified = identities, result = await discovered(next);
+  assert.equal(identities, verified + 1);
+  assert.equal(result.kind, "portal");
+  assert.equal(result.config.persona, context.persona);
+  assert.equal(result.config.returnPath, undefined);
+  assert.deepEqual(flows.pop(), [{ purpose: "login", orgId: org, persona: context.persona }, proof, { identityId: context.identity_id, showSwitch: false }]);
+  assert.deepEqual(result, await open({}));
+  flows.pop();
+ }
+ rows = []; last = undefined;
+ staffOnly = true;
+ const beforeStaff = staffReads;
+ assert.deepEqual(await discovered(next), await open({}));
+ assert.deepEqual(await discovered(next), { kind: "unavailable" });
+ assert.equal(staffReads, beforeStaff);
+ staffOnly = false; browserUser = undefined;
+ assert.deepEqual(await discovered(next), await open({ portal: "tenant" }));
+ assert.deepEqual(await discovered(next), { kind: "unavailable" });
+ rows = [tenant]; browserUser = "other-user";
+ const before = captured.length;
+ await assert.rejects(discovered(next), /account_mismatch/);
+ assert.equal(captured.length, before);
+ browserUser = undefined;
+ await assert.rejects(open({ portal: "tenant", next }, { ...scope, scopes: [owner] }), /not_found/);
+ assert.equal(captured.length, before);
+ assert.deepEqual(flows, []);
 });
 
 test("PLT-59 stale SDK entry retries logout/login once, expires guard and clears on success", async () => {

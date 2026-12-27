@@ -1061,6 +1061,15 @@ flags:
     org_override: "none; it concerns only the shared LINE account in groups that belong to no company"
     activation: "PLT-60: the shared LINE account leaves a group right after it was added, when no company set it up and no code is waiting. Leaving can't be undone by us: switch on only with Ron's agreement. Order for people: make the code first, then add the account; a group whose tie ended needs a new code before the account is added again"
 
+  assistant_one_to_one:
+    owner: Ron
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.assistant_one_to_one requires enabled=true, and the LINE identity in allowed_identity_ids and every connected company in allowed_org_ids. No row is seeded. CONDOLA_ENV must be exactly staging"
+    org_override: "organizations.feature_flags.assistant_one_to_one must be boolean true for every connected company"
+    activation: "PLT-60: one sentence and a button to a signed-in page, replies only, no push, nothing saved. AI at most US$0.20 of the shared US$1. Test accounts and made-up messages only. Never ON for production before the policy text names it"
+
   consent_retention:
     owner: Ron
     expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"

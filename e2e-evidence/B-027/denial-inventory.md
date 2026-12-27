@@ -45,10 +45,10 @@ All seven tables are in `public`. Each checks effective table and every column p
 | public.payee_account_numbers | unmasked payee bank account data | none; anon none | Admin policies exist but client ACL revoked; gateway only | false |
 | public.audit_log | company activity and sensitive row snapshots | SELECT; anon none | Admin SELECT only + B-017 RESTRICTIVE b017_company_audit_floor | false |
 | public.consents | user legal consent evidence | SELECT; anon none | own-user SELECT; no client mutation | false |
-| public.platform_settings | global control plane and rollout settings | SELECT; anon none | authenticated SELECT intentionally global; no client mutation | false |
+| public.platform_settings | global control plane and rollout settings | SELECT; anon none | authenticated SELECT except the assistant's two switches; no client mutation | false |
 | public.files | private object paths and filenames | SELECT, INSERT, UPDATE, DELETE; anon none | member CRUD (ticket-photo bucket SELECT only for tickets.update roles) + portal own/attached-photo policies; GAP-01 fixed; + B-017 RESTRICTIVE b017_file_photo_floor + PLT-77 RESTRICTIVE plt77_files_detached (no file of a contact whose join was cancelled) + VEN-29 RESTRICTIVE b097_unsent_photo (no photo of finished work before its report is sent) | false |
 
-These seven existing migrations enable RLS but do not FORCE it. The test pins that fact rather than claiming owner isolation. Supplemental `vendor_document_pdf_bytes` asserts ENABLE + FORCE and no client grants, exercising the forced expectation where the migration requires it. Service roles and table owners remain trusted. `platform_settings` reads are intentionally global; they are not an org-denial surface. Files' Accountant ticket-photo metadata exposure (GAP-01) is closed by 20261106232000.
+These seven existing migrations enable RLS but do not FORCE it. The test pins that fact rather than claiming owner isolation. Supplemental `vendor_document_pdf_bytes` asserts ENABLE + FORCE and no client grants, exercising the forced expectation where the migration requires it. Service roles and table owners remain trusted. Shared settings are global except the assistant's two switches, which name accounts. Files' Accountant ticket-photo metadata exposure (GAP-01) is closed by 20261106232000.
 
 ## Route enumeration and scope
 
