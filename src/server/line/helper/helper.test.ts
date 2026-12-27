@@ -210,7 +210,7 @@ test("PLT-60 no path from the helper to push, multicast, a direct message, Email
     for (const [, type, from] of source.matchAll(/^import (type )?.*? from "([^"]+)";$/gm))
       assert.ok(type || from.startsWith("./") || allowed.has(from), `${file} imports ${from}`);
     // Two ways out, each with one fixed address: LINE's reply endpoint, and the model (tested in ai.test.ts).
-    if (file === "ai-extract.ts") {
+    if (file === "ai-call.ts") {
       assert.deepEqual(source.match(/https?:\/\/[^"]*/g), ["https://api.anthropic.com"]); assert.doesNotMatch(source, /transport|line\.me/);
     } else if (file !== "reply-transport.ts") assert.doesNotMatch(source, /\bfetch\b|transport\.reply|["'`]https?:\/\//, file);
   }

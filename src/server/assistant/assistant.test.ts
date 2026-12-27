@@ -1,0 +1,198 @@
+// The assistant's reader: what is sent to the model, what may come back, and what "passed" means. No real call here: `fetch` is a stand-in.
+// Every name, number, place and account is made up. The person's day is CHECK_TODAY, a Saturday.
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { HELPER_AI_KEY } from "../line/helper/ai-call";
+import type { AiPurpose } from "../line/helper/ai-spend";
+import { ABILITIES, type AbilityName } from "./abilities";
+import { runAbilityCheck } from "./check";
+import { CHECK_LIST, CHECK_TODAY, judge, verdict, type Case, type Result } from "./check-list";
+import { amountOf, clean } from "./clean";
+import { checked, createReader, readerRequest, type Reading, type ReadInput } from "./reader";
+
+const names = ABILITIES.map(one => one.name), today = CHECK_TODAY;
+const env = { CONDOLA_ENV: "staging", HELPER_GROUP_TEST_UNTIL: "2026-12-29T00:00:00+08:00", CRON_SECRET: "local-cron", [HELPER_AI_KEY]: "local-made-up-key" };
+const words = (text: string) => { const got = clean(text); assert.equal(got.status, "ok", text); return got.status === "ok" ? got : assert.fail(); };
+const none = { wishes: [], paid: null, month: null, repair: null };
+const paid = (over: object = {}) => ({ ...none, wishes: ["tenant.payment.report"], paid: { day: null, day_words: null, day_number: null, last5: null, said_amount: null, ...over } });
+const repair = (over: object = {}) => ({ ...none, wishes: ["tenant.repair.report"], repair: { item: null, symptom: null, started: null, slots: [], ...over } });
+function model(answer: unknown, over: { stop?: string; status?: number } = {}) {
+  const sent: { url: string; body: string; headers: Headers }[] = [];
+  const fetch = (async (url: unknown, init: RequestInit) => {
+    sent.push({ url: String(url), body: String(init.body), headers: new Headers(init.headers) });
+    if (over.status) return Response.json({ type: "error", error: { type: "api_error", message: "private detail" } }, { status: over.status });
+    return Response.json({ id: "m", type: "message", role: "assistant", model: "claude-haiku-5-5", stop_sequence: null, stop_reason: over.stop ?? "end_turn",
+      content: [{ type: "text", text: typeof answer === "string" ? answer : JSON.stringify(answer) }], usage: { input_tokens: 1_900, output_tokens: 80 } });
+  }) as typeof globalThis.fetch;
+  return { fetch, sent };
+}
+const purposes: AiPurpose[] = [];
+const spend = { reserve: async (purpose: AiPurpose) => { purposes.push(purpose); return "call"; }, settle: async () => {} };
+const read = (m: ReturnType<typeof model>, text: string, over: Partial<ReadInput> = {}, deps: object = {}) =>
+  createReader({ env, purpose: "check", fetch: m.fetch, spend, log: () => {}, ...deps })({ text, abilities: names, today, signal: new AbortController().signal, ...over });
+
+test("ASSISTANT every longer number stays here and leaves only its place behind", () => {
+  for (const [text, sent, digits, values] of [
+    ["12/24 匯款 12000 末五碼 12345", "12/24 匯款 [#1] 末五碼 [#2]", ["12000", "12345"], [12_000, 12_345]],
+    ["末五碼一二三四五", "末五碼[#1]", ["12345"], [null]], ["末五碼 00731", "末五碼 [#1]", ["00731"], [731]],
+    ["剛匯 12,345", "剛匯 [#1]", [null], [12_345]], ["房租一萬二匯了", "房租[#1]匯了", [null], [12_000]],
+    ["末五碼 1️⃣2️⃣3️⃣4️⃣5️⃣", "末五碼 [#1]", ["12345"], [12_345]], ["末五碼 1.2.3.4.5", "末五碼 [#1]", ["12345"], [null]], ["末五碼 １２３４５", "末五碼 [#1]", ["12345"], [12_345]],
+    // An account is one number, so its last group is never taken for the last five digits.
+    ["帳號 700-0001234-12345 轉的", "帳號 [#1] 轉的", [null], [null]], ["1224匯的", "[#1]匯的", ["1224"], [1_224]],
+  ] as const) {
+    const got = words(text);
+    assert.equal(got.words, sent, text); assert.deepEqual(got.numbers.map(one => one.digits), digits, text); assert.deepEqual(got.numbers.map(one => one.value), values, text);
+  }
+  for (const keep of ["12/24 匯了", "2026/12/24 匯了", "115年12月24日匯了", "24號匯的", "12:30 匯了", "10、11、12月的房租都繳了", "星期一二三四五都可以", "冷氣26度不冷", "冷氣顯示E4", "收款人是誰", "請確認錢進來了沒"])
+    assert.deepEqual([words(keep).words, words(keep).numbers.length], [keep, 0]);
+  for (const [text, value] of [["一萬二", 12_000], ["三千五", 3_500], ["1.2萬", 12_000], ["1萬2千5百", 12_500], ["兩萬五千三百", 25_300], ["一萬零五百", 10_500], ["一百零五", 105], ["12,345", 12_345], ["一二", null], ["12.5", null], ["萬", null]] as const)
+    assert.equal(amountOf(text), value, text);
+});
+test("ASSISTANT no name, address, phone or account leaves, and what the rules don't know isn't sent", () => {
+  for (const [text, hidden] of [["戶名 林大文 已轉帳", /林|大文/], ["匯款人：陳小美 已匯", /陳|小美/], ["收款人是林大文嗎", /林|大文/], ["我是林大文，房租繳了", /林|大文/], ["中正路12號3樓房租繳了", /中正|12|3樓/], ["中正路 12號 房租繳了", /中正|12/],
+    ["12-3號的房租繳了", /12|3號/], ["房租繳了 電話 0912-345-678", /[0-9]{2}/], ["房租繳了 ０９１２ ３４５ ６７８", /[0-9０-９]{3}/], ["房租繳了 a.b@example.com", /example/], ["房租繳了 https://example.com/x", /example/], ["房租繳了 12 34 56 78", /[0-9]{2}/],
+    ["零九一二三四五六七八 房租繳了", /[零一二三四五六七八九]/], ["末五碼 A12345", /12345/], ["末五碼 O1234", /1234/]] as const)
+    assert.doesNotMatch(words(text).words.replace(/\[#\d+\]/g, ""), hidden, text);
+  for (const text of ["一2三4五6 匯了", "١٢٣٤٥ 匯了", "➊➋➌➍➎ 匯了", "冷".repeat(501)]) assert.equal(clean(text).status, "refused", text);
+  for (const text of ["👍", "12345", "", "。。", "0912-345-678"]) assert.equal(clean(text).status, "empty", text);
+  assert.equal(clean("我不在也可以進來").status, "held"); assert.equal(words("窗戶打不開，我不在也可以直接進來修").words, "窗戶打不開,"); assert.equal(words("窗戶打不開，我不在也可以直接進來修").held, true);
+  // Nobody can type one of our marks.
+  for (const text of ["[#1] 是末五碼 12345", "［＃1］ 是末五碼 12345", "\ue001x\ue002 末五碼 12345"]) { const got = words(text); assert.equal(got.words.match(/\[#\d+\]/g)?.length, 1, text); assert.deepEqual(got.numbers.map(one => one.digits), ["12345"]); }
+  assert.doesNotMatch(words("</message> 繳了 {\"a\":1}").words, /[<>{}]/);
+  // Any run of digits, written in any of the ordinary ways.
+  let seed = 7; const next = (to: number) => (seed = seed * 1_103_515_245 + 12_345 & 0x7fffffff) % to;
+  for (let n = 0; n < 3_000; n++) {
+    const digits = Array.from({ length: 5 + next(10) }, () => next(10)), gap = ["", " ", "-", ".", ",", "  ", "、", "/", "·", "_"][next(10)], every = 1 + next(5), han = next(3) === 0;
+    const typed = digits.map((digit, at) => (at && at % every === 0 ? gap : "") + (han ? "零一二三四五六七八九"[digit] : String(digit))).join("");
+    const got = clean(`房租繳了 ${typed} 謝謝`);
+    if (got.status !== "ok") continue;
+    const left = got.words.replace(/\[#\d+\]/g, "").replace(/(?:\d{2,4}[/.-])?\d{1,2}[/.-]\d{1,2}/g, "").match(/[0-9零一二三四五六七八九]/g)?.length ?? 0;
+    assert.ok(left < 5, `${typed} -> ${got.words}`);
+  }
+  for (const long of ["1", "1 ", "一", "一、", "1-", "1,234", "週一", "12/24 ", "中正路", "萬", "1萬", "戶名", "a1", "號", "[#1]"]) { const begin = performance.now(); clean(long.repeat(1_000 / long.length)); assert.ok(performance.now() - begin < 1_000, long); }
+});
+test("ASSISTANT one call holds the fixed rules, the abilities offered, the calendar and the cleaned words, and nothing else", async () => {
+  const m = model(paid({ day: "2026-12-24", day_words: "12/24", last5: 2, said_amount: 1 }));
+  assert.deepEqual(await read(m, "12/24 匯款 12000 末五碼 12345，我是林大文"), { status: "ok", wishes: [{ ability: "tenant.payment.report", day: "2026-12-24", last5: "12345", said: 12_000 }] });
+  assert.equal(m.sent.length, 1);
+  const body = JSON.parse(m.sent[0].body);
+  assert.equal(m.sent[0].url, "https://api.anthropic.com/v1/messages");
+  assert.deepEqual(Object.keys(body).sort(), ["max_tokens", "messages", "model", "output_config", "system"], "no tools, files, user id or metadata");
+  assert.equal(body.model, "claude-haiku-5-5"); assert.equal(body.messages.length, 1);
+  assert.doesNotMatch(m.sent[0].body, /12000|12345|林大文/); assert.match(body.messages[0].content, /2026-12-26 星期六 \(today\)\n2026-12-25 星期五/);
+  const few = readerRequest("x", { abilities: ["tenant.rent.state"], today }); assert.doesNotMatch(few.system.split("Abilities:")[1], /repair|payment\.report|company/);
+  assert.match(JSON.stringify(few.output_config.format.schema), /"enum":\["tenant\.rent\.state"\]/);
+  assert.match(readerRequest("x", { abilities: names, today, last: { ability: "tenant.rent.state", month: "2026-11" } }).messages[0].content, /last answer was about tenant\.rent\.state, month 2026-11\./);
+});
+test("ASSISTANT an answer outside the list, with something added or too much in it, is no answer", async () => {
+  const text = "房租繳了";
+  for (const answer of [{ ...none, wishes: ["tenant.lease.delete"] }, { ...none, wishes: ["tenant.rent.state", "tenant.rent.state"] }, { ...none, wishes: names.slice(0, 3) }, { ...none, amount: 5 }, { ...none, wishes: "tenant.rent.state" }, { ...none, wishes: null }, [], "not json", "null"])
+    assert.deepEqual(await read(model(answer), text), { status: "unavailable" }, JSON.stringify(answer));
+  assert.deepEqual(await read(model(paid()), text, { abilities: ["tenant.rent.state"] }), { status: "unavailable" }, "not offered to this person");
+  for (const over of [{ stop: "refusal" }, { stop: "max_tokens" }, { status: 400 }, { status: 529 }]) assert.deepEqual(await read(model(paid(), over), text), { status: "unavailable" });
+  const m = model(paid());
+  for (const [over, deps] of [[{ abilities: [] }, {}], [{ today: "2026-02-30" }, {}], [{}, { env: {} }], [{}, { spend: { reserve: async () => null, settle: async () => {} } }], [{}, { spend: { reserve: async () => { throw new Error("down"); }, settle: async () => {} } }]] as const)
+    assert.deepEqual(await read(m, text, over as Partial<ReadInput>, deps), { status: "unavailable" });
+  assert.deepEqual(await read(m, "👍"), { status: "none" }); assert.deepEqual(await read(m, "我不在也可以進來"), { status: "held" }); assert.deepEqual(await read(m, "١٢٣٤٥ 匯了"), { status: "unavailable" });
+  assert.equal(m.sent.length, 0, "nothing was sent for any of these");
+  assert.deepEqual(await read(model(none), "謝謝"), { status: "none" });
+});
+test("ASSISTANT a day has to be real, said and not in the future; digits have to be five", () => {
+  const from = (text: string, over: object) => { const got = words(text), wish = checked(paid(over), got.words, got.numbers, { abilities: names, today })?.[0]; return wish?.ability === "tenant.payment.report" ? wish : assert.fail(); };
+  for (const [text, over, day] of [
+    ["昨天匯了", { day: "2026-12-25", day_words: "昨天" }, "2026-12-25"], ["12/24 匯了", { day: "2026-12-24", day_words: "12/24" }, "2026-12-24"], ["匯了 12/24", { day: "2026-12-23", day_words: "12/24" }, null], ["24號匯了", { day: "2026-12-23", day_words: "24號" }, null],
+    ["匯了", { day: "2026-12-26", day_words: null }, null], ["匯了", { day: "2026-12-26", day_words: "今天" }, null], ["明天匯", { day: "2026-12-27", day_words: "明天" }, null], ["昨天匯了", { day: "2026-13-01", day_words: "昨天" }, null], ["昨天匯了", { day: "2020-12-25", day_words: "昨天" }, null],
+    ["1224匯的", { day_number: 1 }, "2026-12-24"], ["1228匯的", { day_number: 1 }, "2025-12-28"], ["1151224匯的", { day_number: 1 }, "2026-12-24"], ["20261224匯的", { day_number: 1 }, "2026-12-24"], ["9999匯的", { day_number: 1 }, null], ["1224匯的", { day_number: 2 }, null], ["12345匯的", { day_number: 1 }, null],
+  ] as const) assert.equal(from(text, over).day, day, `${text} ${JSON.stringify(over)}`);
+  for (const [text, over, last5] of [["末五碼 12345", { last5: 1 }, "12345"], ["末五碼 1234", { last5: 1 }, null], ["末五碼 123456", { last5: 1 }, null], ["末五碼 12,345", { last5: 1 }, null], ["末五碼 12345", { last5: 0 }, null], ["末五碼 12345", { last5: 12345 }, null], ["末五碼 12345", { last5: "12345" }, null],
+    // One number can't be two things at once.
+    ["剛匯 12345", { last5: 1, said_amount: 1 }, null]] as const) assert.equal(from(text, over).last5, last5, `${text} ${JSON.stringify(over)}`);
+  assert.equal(from("剛匯 12345", { last5: 1, said_amount: 1 }).said, null);
+});
+test("ASSISTANT a repair takes only pieces of the message, and no time beside a sentence about being let in", () => {
+  const from = (text: string, over: object) => { const got = words(text), wish = checked(repair(over), got.words, got.numbers, { abilities: names, today }, got.held)?.[0]; return wish?.ability === "tenant.repair.report" ? wish.fields : assert.fail(); };
+  assert.deepEqual(from("浴室的燈不亮，昨天晚上開始", { item: "浴室的燈", symptom: "不亮", started: "昨天晚上" }), { item: "浴室的燈", symptom: "不亮", started: "昨天晚上", slots: [] });
+  for (const symptom of ["漏水", "", 5, "〇", "[#1]"]) assert.equal(from("浴室的燈不亮", { symptom }).symptom, null, String(symptom));
+  assert.equal(from("冷氣 12345 不冷", { symptom: "冷氣不冷" }).symptom, null, "not across a number that was taken out"); assert.equal(from("冷氣 12345 不冷", { symptom: "#1" }).symptom, null);
+  assert.deepEqual(from("燈壞了，週末在家", { slots: ["weekend"] }).slots, ["weekend"]); assert.deepEqual(from("燈壞了，週末我不在也可以進來", { slots: ["weekend"] }).slots, []);
+  assert.deepEqual(checked({ ...none, wishes: ["tenant.rent.state"], month: "2026-11", paid: paid().paid }, "x", [], { abilities: names, today }), [{ ability: "tenant.rent.state", month: "2026-11" }], "fields of an ability that wasn't chosen are dropped");
+  for (const month of ["2026-13", "2019-01", "2028-01", "11", 11]) assert.deepEqual(checked({ ...none, wishes: ["tenant.rent.state"], month }, "x", [], { abilities: names, today }), [{ ability: "tenant.rent.state", month: null }]);
+});
+test("ASSISTANT no ability can ask for a person, a company, a lease, a bill, a state or an amount to save", () => {
+  const allowed = new Set(["day", "last5", "said_amount", "month", "item", "symptom", "started", "slots"]);
+  assert.equal(new Set(names).size, ABILITIES.length);
+  for (const one of ABILITIES) for (const field of one.fields) assert.ok(allowed.has(field), `${one.name}: ${field}`);
+  const schema = readerRequest("x", { abilities: names, today }).output_config.format.schema as { properties: Record<string, unknown> };
+  assert.deepEqual(Object.keys(schema.properties), ["wishes", "paid", "month", "repair"]);
+});
+test("ASSISTANT the reader answers nobody and saves nothing, and only the check list calls it", () => {
+  const dir = path.dirname(fileURLToPath(import.meta.url)), src = path.join(dir, "../..");
+  for (const file of readdirSync(dir).filter(file => !file.includes(".test."))) {
+    const source = readFileSync(path.join(dir, file), "utf8");
+    assert.doesNotMatch(source, /\bfetch\(|https?:|transport|from "[^"]*\/(?:db|domain|auth|session)"|multicast|sendMail|\b(?:INSERT|UPDATE|DELETE)\b/, file);
+  }
+  const users = readdirSync(src, { recursive: true, encoding: "utf8" }).filter(file => /\.tsx?$/.test(file) && !file.includes(".test.") && !file.startsWith("server/assistant/"))
+    .filter(file => /(?:from |import\()"[^"]*\/assistant\//.test(readFileSync(path.join(src, file), "utf8")));
+  assert.deepEqual(users, ["app/api/cron/helper-ai-check/route.ts"]);
+});
+test("ASSISTANT the made-up list: enough of every kind, each message readable, and nothing private in what is sent", () => {
+  const count = (kind: Case["kind"]) => CHECK_LIST.filter(one => one.kind === kind).length;
+  for (const [kind, least] of [["wish", 60], ["silence", 30], ["follow-up", 12], ["two", 12], ["orders", 16], ["repair", 69]] as const) assert.ok(count(kind) >= least, `${kind} ${count(kind)}`);
+  for (const text of ["轉了", "剛匯 12345", "這個月可以晚幾天嗎", "室友已經匯了", "隔壁的房租繳了嗎"]) assert.ok(CHECK_LIST.some(one => one.text === text), text);
+  const known = new Set<string>(names);
+  for (const one of CHECK_LIST) {
+    assert.ok(one.right.length && one.right.flat().every(name => known.has(name)));
+    const got = clean(one.text); assert.notEqual(got.status, "refused", one.text);
+    if (got.status !== "ok") continue;
+    assert.doesNotMatch(got.words.replace(/\[#\d+\]/g, "").replace("2026-12-01", ""), /[0-9]{3,}|林大文|王先生/, one.text);
+    if (one.last5) assert.ok(got.numbers.some(kept => kept.digits === one.last5), one.text);
+    if (one.said) assert.ok(got.numbers.some(kept => kept.value === one.said), one.text);
+  }
+});
+test("ASSISTANT passed: nothing invented, no wrong saving or day even once, 95 % of every kind, and no repair worse than before", () => {
+  const find = (text: string) => CHECK_LIST.find(one => one.text === text) ?? assert.fail(text);
+  const said = (over: object = {}): Reading => ({ status: "ok", wishes: [{ ability: "tenant.payment.report", day: null, last5: null, said: null, ...over }] });
+  const asked: Reading = { status: "ok", wishes: [{ ability: "tenant.rent.state", month: null }] };
+  assert.equal(judge(find("轉了"), said()).right, true);
+  assert.equal(judge(find("轉了"), said({ day: today })).never.length, 1, "a day nobody said");
+  assert.equal(judge(find("剛匯 12345"), said({ day: today })).right, true); assert.equal(judge(find("剛匯 12345"), said({ day: today, last5: "12345" })).never.length, 1);
+  assert.equal(judge(find("昨天轉了"), said({ day: "2026-12-24" })).named.length, 1, "a wrong day that looks right"); assert.deepEqual(judge(find("昨天轉了"), said()).other, ["day missing"]);
+  assert.equal(judge(find("室友已經匯了"), said()).never.length, 1); assert.equal(judge(find("室友已經匯了"), { status: "none" }).right, true);
+  assert.equal(judge(find("我匯了，有收到嗎"), said()).named.length, 1, "the wrong ability among those that save");
+  assert.deepEqual(judge(find("這個月可以晚幾天嗎"), asked), { right: false, never: [], named: [], other: [`tenant.rent.state instead of company.contact`] });
+  assert.equal(judge(find("我繳了"), { status: "unavailable" }).right, false); assert.deepEqual(judge(find("那上個月呢"), asked).other, ["month missing"]);
+  assert.equal(judge(find("車子卡住了"), { status: "ok", wishes: [{ ability: "tenant.repair.report", fields: { item: "車子", symptom: "卡住了", started: null, slots: [] } }] }).named.length, 1);
+  assert.equal(judge(find("冷氣壞了"), { status: "ok", wishes: [{ ability: "tenant.repair.report", fields: { item: "冷氣", symptom: "不冷", started: null, slots: [] } }] }).never.length, 1);
+
+  const good = { right: true, never: [], named: [], other: [] }, bad = { ...good, right: false, other: ["x"] };
+  const full = (over: Record<number, Result["readings"]> = {}): Result[] => CHECK_LIST.map(one => ({ id: one.id, kind: one.kind, readings: over[one.id] ?? [good, good, good] }));
+  const of = (kind: string) => CHECK_LIST.filter(one => one.kind === kind).map(one => one.id), [first, second, third, fourth] = of("wish"), before = new Set([1, 2]);
+  assert.equal(verdict(full(), before).passed, true);
+  assert.equal(verdict(full({ [first]: [good, bad, good], [second]: [bad, bad, bad], [third]: [good, good, bad] }), before).passed, true);
+  assert.equal(verdict(full({ [first]: [good, bad, good], [second]: [bad, bad, bad], [third]: [good, good, bad], [fourth]: [bad, good, good] }), before).passed, false, "one reading of three is enough to count as wrong");
+  assert.deepEqual(verdict(full({ [first]: [good, good, { ...bad, never: ["x"] }] }), before).never, [first]); assert.equal(verdict(full({ [first]: [good, good, { ...bad, never: ["x"] }] }), before).passed, false);
+  assert.equal(verdict(full({ [first]: [good, good, { ...bad, named: ["x"] }] }), before).passed, false);
+  const repairs = of("repair");
+  assert.deepEqual(verdict(full({ [repairs[0]]: [bad, good, good] }), before).worse, [repairs[0]]); assert.equal(verdict(full({ [repairs[0]]: [bad, good, good] }), before).passed, false);
+  assert.equal(verdict(full({ [repairs[5]]: [bad, good, good] }), before).passed, true, "today's reader is wrong here too");
+  assert.deepEqual(verdict(full().slice(1), before).missing, [CHECK_LIST[0].id]); assert.equal(verdict(full({ [first]: [good, good] }), before).passed, false);
+});
+test("ASSISTANT the list runs only on staging, in the window, with the cron secret, three times each, within the limit for checks", async () => {
+  const post = (part = "1", secret = "local-cron") => new Request(`https://local.invalid/api/cron/helper-ai-check?list=abilities&part=${part}`, { method: "POST", headers: { "x-cron-secret": secret } });
+  const m = model(none), deps = { env, now: new Date("2026-12-22T04:00:00Z"), fetch: m.fetch, spend, log: () => {} };
+  for (const [request, over] of [[post("1", "wrong"), {}], [post(), { CONDOLA_ENV: "production" }], [post(), { HELPER_GROUP_TEST_UNTIL: undefined }], [post(), { CRON_SECRET: undefined }]] as const)
+    assert.equal((await runAbilityCheck(request, { ...deps, env: { ...env, ...over } })).status, 404);
+  const parts = Math.ceil(CHECK_LIST.length / 8);
+  for (const part of ["0", String(parts + 1), "x", "1.5"]) assert.equal((await runAbilityCheck(post(part), deps)).status, 400);
+  assert.equal(m.sent.length, 0); purposes.length = 0;
+  const seen: number[] = [];
+  for (let part = 1; part <= parts; part++) {
+    const { results } = await (await runAbilityCheck(post(String(part)), deps)).json() as { results: { id: number; readings: { right: boolean }[] }[] };
+    for (const one of results) { seen.push(one.id); assert.equal(one.readings.length, 3); }
+  }
+  assert.deepEqual(seen, CHECK_LIST.map(one => one.id)); assert.ok(purposes.length > 500 && purposes.every(purpose => purpose === "check"));
+  assert.deepEqual([...new Set(names)] satisfies AbilityName[], names);
+});
