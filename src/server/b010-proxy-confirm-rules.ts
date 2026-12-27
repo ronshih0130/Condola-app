@@ -38,13 +38,13 @@ export function decideConfirmation(input: {
   ownerContactId: string | null;
   actor: ConfirmActor;
   proxyOwnerConfirmed: boolean;
-  paymentStatus: string;
-}): ConfirmDecision {
-  if (input.paymentStatus === "confirmed") {
+} & ({ paymentStatus: string } | { newEntry: true })): ConfirmDecision {
+  if ("paymentStatus" in input && input.paymentStatus === "confirmed") {
     return { ok: false, code: "already_confirmed" };
   }
 
-  if (input.paymentStatus !== "submitted") {
+  if ("paymentStatus" in input ? input.paymentStatus !== "submitted"
+    : input.newEntry !== true || input.actor.kind !== "staff" || input.collector !== "owner" || !input.ownerContactId) {
     return { ok: false, code: "not_submitted" };
   }
 
