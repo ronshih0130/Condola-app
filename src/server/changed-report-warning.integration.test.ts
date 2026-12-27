@@ -169,9 +169,9 @@ test("January can no longer be calculated, but February is still TWD only", asyn
   assert.equal((await o.amounts(feb)).currency, "TWD");
   assert.deepEqual((await monthCloseReadiness(c.accountant, feb))?.reportProblems?.map(p => [p.month, p.by, p.why]), [[jan, "nobody", "amounts"]]);
   assert.deepEqual(await o.note(feb), { month: jan, currency: "TWD", correctionId: null, why: "amounts" });
-  // As in 月結: a later report that can be corrected is named instead.
+  // As in 月結, which puts it first: a later report that can be corrected is named instead.
   const later = await o.pay(25000, `${feb}-05`), second = await o.issue(feb);
   await reversePayment(c.accountant, later.paymentId, "Synthetic reversal");
-  assert.deepEqual((await monthCloseReadiness(c.accountant, mar))?.reportProblems?.map(p => [p.month, p.by]), [[jan, "nobody"], [feb, "me"]]);
+  assert.deepEqual((await monthCloseReadiness(c.accountant, mar))?.reportProblems?.map(p => [p.month, p.by]), [[feb, "me"], [jan, "nobody"]]);
   assert.deepEqual(await o.note(mar), { month: feb, currency: "TWD", correctionId: second });
 });
