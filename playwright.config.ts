@@ -35,6 +35,8 @@ export default defineConfig({
         DATABASE_URL: process.env.DATABASE_URL || "postgres://condola:condola@127.0.0.1:5432/condola",
         DEMO_MODE: process.env.DEMO_MODE || "true",
         ESIGN_EMAIL_SECRET: process.env.ESIGN_EMAIL_SECRET || E2E_JOIN_SECRET,
+        // The server's own LINE switch. In the database LINE stays off until a test turns it on for its company.
+        LINE_PLATFORM_ENABLED: "true",
         ID_DOC_ENCRYPTION_KEY: process.env.ID_DOC_ENCRYPTION_KEY || "11".repeat(32),
         SUPABASE_URL: "http://127.0.0.1:4599",
         SUPABASE_ANON_KEY: "e2e-anon-key",
