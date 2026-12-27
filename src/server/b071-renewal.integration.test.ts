@@ -281,17 +281,19 @@ test('MGT-130 AC6 L2 successful create replays after two hours, conflicting payl
   assert.equal((await h.db.query("SELECT count(*)::int n FROM app.lease_intent_staff_actions WHERE lease_id=$1 AND kind='renewal_drafted'",[f.lease])).rows[0].n,1);
  }finally{if(previous===undefined)delete process.env.DEMO_MODE;else process.env.DEMO_MODE=previous;}
 });
-test('MGT-130 AC2/7 L4 Asia/Taipei 00:01 uses property day for notice and owner effective dates',async()=>{
+test('MGT-130 AC2/7 L4 Asia/Taipei 00:01 uses property day for notice and company day for ownership',async()=>{
  const f=await ownerFixture(),noticeLease=await h.fixture('Asia/Taipei'),c=await h.begin();
  try {
   await c.query('RESET ROLE');await c.query("SET LOCAL TIME ZONE 'UTC'");
-  // Transaction-only clock seam: replace clock_timestamp calls in the exact installed bodies,
+  // Freeze both clocks in the installed bodies within this transaction.
   // then ROLLBACK restores them. No production clock override or wall-clock-dependent skip.
   const day=(await c.query("SELECT ((clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date+1)::text d")).rows[0].d as string;
   for(const name of ['b071_read_renewal','b071_owner_renewal_context','b071_intent_core']) {
    const def=(await c.query("SELECT pg_get_functiondef(p.oid) body FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname=$1",[name])).rows[0].body as string;
-   assert.ok(def.includes('clock_timestamp()'),'tested body must consume the clock');
-   await c.query(def.replaceAll('clock_timestamp()',`TIMESTAMPTZ '${day} 00:01:00+08'`));
+   if(name!=='b071_owner_renewal_context') assert.ok(def.includes('clock_timestamp()'),'property clock');
+   if(name!=='b071_read_renewal') assert.ok(def.includes('now() AT TIME ZONE o.timezone'),'company clock');
+   const instant=`TIMESTAMPTZ '${day} 00:01:00+08'`;
+   await c.query(def.replaceAll('clock_timestamp()',instant).replaceAll('now()',instant));
   }
   await c.query('UPDATE property_owners SET effective_from=$2::date,effective_to=$2::date WHERE id=$1',[f.binding.id,day]);
   await c.query('UPDATE leases SET moved_out_on=$2::date WHERE id=$1',[noticeLease,day]);
@@ -302,7 +304,7 @@ test('MGT-130 AC2/7 L4 Asia/Taipei 00:01 uses property day for notice and owner 
   assert.equal((notice.notice as {planned_on:unknown}).planned_on,null,'legacy notice for Taipei today is no longer future');
   const own=await intentOn(c,f.lease,f.owner,view);assert.equal(own.status,'saved');
   const savedView=await h.call(c,'b071_read_renewal',[f.lease,null,null,false]);
-  // Same property day: a binding which ended yesterday must be absent and unwritable.
+  // On that company day a binding which ended yesterday is absent and unwritable.
   await c.query('RESET ROLE');await c.query('UPDATE property_owners SET effective_from=$2::date-2,effective_to=$2::date-1 WHERE id=$1',[f.binding.id,day]);await c.query('SET LOCAL ROLE service_role');
   const ended=await h.call(c,'b071_read_renewal',[f.lease,null,null,false]);
   assert.equal((ended.owners as {contactId:string}[]).some(o=>o.contactId===f.owner),false);

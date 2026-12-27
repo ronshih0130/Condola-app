@@ -199,7 +199,15 @@ export function DepositView({ initial, leaseId, apart }: Props) {
   const groups = view ? receiptHeads(view.receipts) : [];
   const difference = view ? BigInt(view.agreedMinor) - BigInt(view.amountMinor) : BigInt(0);
   // Only the history contains instants. The lease and receipt already carry calendar dates.
-  const historyDay = (at: string) => view?.companyZone ? topupDay(dateIn(view.companyZone, new Date(at))) : "";
+  function historyDay(at: string) {
+    // An older response or an unsupported browser zone must still show the original instant.
+    if (!view?.companyZone) return at;
+    try { return topupDay(dateIn(view.companyZone, new Date(at))) || at; }
+    catch (error) {
+      if (error instanceof RangeError) return at;
+      throw error;
+    }
+  }
   const revisions = (group: ReceiptRow[]) => group.map(row => <p key={row.revision}>{historyDay(row.createdAt)}・{actor(row)}・{money(row.amountMinor)} {row.eventType === "void" ? "作廢" : row.eventType === "correct" ? "更正" : "記錄"} {row.proofId && <a href={query + "&action=proof&intentId=" + encodeURIComponent(row.proofId)}>收款證明</a>}</p>);
   const parts = (due: ReactNode, kept: ReactNode) => apart ? <><div>{due}</div><section aria-labelledby="deposit-payments"><h2 id="deposit-payments">{"收款紀錄"}</h2>{kept}</section></> : <>{due}{kept}</>;
   const banner = conflict && <div className="v3-topup-warn" role="alert">{receiptConflictMessage(conflict.receipts)} <button type="button" className="btn sec" onClick={acceptLatest}>查看最新內容</button></div>;

@@ -332,7 +332,7 @@ export async function currentCloseMonth(session: Session): Promise<string> {
   assertPerm(s, "month.close");
   const { month } = await tx(s.userId, client => withEffectiveReadAuthority(client, s, "month.close", () =>
     one<{ month: string | null }>(client, `SELECT to_char(${COMPANY_MONTH_SQL}, 'YYYY-MM') AS month`, [s.orgId])),
-    requireOrgScope(s), { readOnly: true });
+    requireOrgScope(s), { isolation: "repeatable read", readOnly: true });
   if (!month) throw new FlowError("errors.generic");
   return month;
 }

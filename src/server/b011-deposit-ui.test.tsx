@@ -39,6 +39,20 @@ test("MGT-110: revision history uses the company day, receivedOn stays a date", 
   for (const html of [taiwan, west]) assert.match(html, /11\/25 收到/);
 });
 
+test("MGT-110: void history on both layouts keeps the received date and survives an older response", () => {
+  const at = "2027-02-01T02:00:00Z";
+  const voided: ReceiptRow = { ...row, revision: 2, eventType: "void", voidReason: "test", createdAt: at };
+  for (const apart of [true, false]) {
+    const render = (companyZone?: string) => renderToStaticMarkup(
+      <DepositView apart={apart} initial={{ ...ready, companyZone, receipts: [row, voided] }} leaseId={leaseId} />);
+    assert.match(render("Asia/Taipei"), /2\/1 作廢/);
+    assert.match(render("America/Los_Angeles"), /1\/31 作廢/);
+    assert.match(render("America/Los_Angeles"), /11\/25 收到/);
+    assert.ok(render().includes(at));
+    assert.ok(render("Invalid/Zone").includes(at));
+  }
+});
+
 test("MGT-110-AC9/10: real dates, latest lineage head and void on cancelled lease", () => {
   assert.equal(receiptDateError(""), "請填日期。");
   assert.equal(receiptDateError("2025-02-29"), "日期格式不正確，請再檢查一次。");

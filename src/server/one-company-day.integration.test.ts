@@ -194,7 +194,7 @@ test("B-042b the selected owner sees the new home immediately and another owner 
 
 // A company-day-only write can fail the access test above in the east. The current UTC write
 // can fail the company-calendar approval check in the west. Keep the desired pair explicit.
-test("B-042b the first day of ownership is the company's day", { todo: "Align owner access and historical report eligibility together" }, async () => {
+test("B-042b the first day of ownership is the company's day", async () => {
   for (const zone of zones) {
     const { session, property } = await linkOwner(zone);
     assert.equal(await approvalActorAdmitted(session), true, zone);

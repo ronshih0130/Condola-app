@@ -126,14 +126,14 @@ for (const [reason, options] of [
   });
 }
 
-test("O_PHONE_CURRENT_OWNER staff see phones and retain the legacy ownership join and session date", async () => {
+test("O_PHONE_CURRENT_OWNER staff see phones and retain the legacy ownership join on the company date", async () => {
   const f = await lease();
   assert.deepEqual(await read(USERS.admin, f.leaseId), []);
   await ownership(f, await login(), { to: -5 });
   assert.deepEqual(await read(USERS.admin, f.leaseId), []);
-  // Ended on the org's date, still unexpired on the session date. No phone grant.
+  // The final link ends on the company date. Staff see no row until another link qualifies.
   await ownership(f, await login(), { archived: true, to: 0 });
-  assert.deepEqual(await read(USERS.admin, f.leaseId), visible);
+  assert.deepEqual(await read(USERS.admin, f.leaseId), []);
   const future = await lease();
   await ownership(future, await login(), { from: 7 });
   assert.deepEqual(await read(USERS.admin, future.leaseId), visible);
