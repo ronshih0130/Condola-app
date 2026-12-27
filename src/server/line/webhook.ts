@@ -20,7 +20,7 @@ export function verifyLineSignature(raw: Uint8Array, signature: string | null, s
 export type WebhookSecrets = { secret: string; identityPepper: string; destination: string };
 export type SecretResolver = (messagingChannelSecretRef: string) => Promise<WebhookSecrets | null>;
 type Event = { webhookEventId: string; type: string; timestamp: number; source?: { type?: string; userId?: string }; replyToken?: string };
-export type WebhookEvent = Event;
+export type WebhookEvent = Event & { deliveryContext?: { isRedelivery?: boolean }; message?: { type?: string; text?: unknown } };
 function parseEvents(value: unknown, destination: string): Event[] | null {
   if (!value || typeof value !== "object") return null;
   const body = value as { destination?: unknown; events?: unknown };
@@ -51,23 +51,28 @@ type Answering = {
   replyMessages?: (eventType: "message" | "postback") => readonly LineMessage[];
   /** Group events only. It returns messages; it cannot send. */
   helper?: HelperResponder;
+  direct?: { responder: HelperResponder; transport: Pick<LineTransport, "reply"> };
 };
 /** Workers gives the work after a response about 30 seconds. Reading by all events of one delivery together stops at half of that. */
 const DELIVERY_READ_MS = 15_000;
 /** Answers the events of one delivery, each at most once. Unsends go before everything else. */
-export async function answerEvents(recorded: readonly Recorded[], channel: HelperChannel, deps: Answering): Promise<void> {
+export async function answerEvents(recorded: readonly Recorded[], channel: HelperChannel, options: Answering): Promise<void> {
   const readBy = performance.now() + DELIVERY_READ_MS;
   const answer = async ({ e, fresh }: Recorded): Promise<void> => {
     let messages: readonly LineReplyMessage[] = [], accepted: (() => Promise<void>) | undefined;
-    if (shared(e)) {
+    const group = shared(e), deps = !group && options.direct ? options.direct : options;
+    if (group) {
       // An event LINE sends twice is never answered twice.
       try {
-        const said = await deps.helper?.answer(e, channel, fresh, readBy);
+        const said = await options.helper?.answer(e, channel, fresh, readBy);
         if (said) ({ messages, accepted } = said);
       } catch { console.warn("helper_group", "event_failed"); } // Coded only.
+    } else if (options.direct) {
+      try { ({ messages } = await options.direct.responder.answer(e, channel, fresh, readBy)); }
+      catch { console.warn("assistant_direct", "event_failed"); return; }
     } else if (fresh && (e.type === "message" || e.type === "postback")) {
       // B-039 AC16: fresh user-initiated replies are independent of push policy.
-      messages = deps.replyMessages?.(e.type) ?? [];
+      messages = options.replyMessages?.(e.type) ?? [];
     }
     if (!fresh || !e.replyToken || !messages.length) return;
     // Expired/used tokens or unknown outcomes terminate here. No push capability in this call chain.
@@ -79,7 +84,8 @@ export async function answerEvents(recorded: readonly Recorded[], channel: Helpe
   // LINE reports an unsend once, so it does not wait behind slow answers. The helper remembers it, whichever is handled first.
   const unsent = ({ e }: Recorded) => shared(e) && e.type === "unsend";
   await Promise.all(recorded.filter(unsent).map(answer));
-  for (const one of recorded) if (!unsent(one)) await answer(one);
+  // Groups before one-to-one: both read against the same end, and a slow answer to one person must not cost a group its own.
+  for (const group of [true, false]) for (const one of recorded) if (!unsent(one) && shared(one.e) === group) await answer(one);
 }
 /** Server-owned channel/org URL configuration; never trust the body's destination to select a secret. */
 export function createWebhookPost(deps: Answering & { resolveSecret: SecretResolver; env?: LineEnv }) {

@@ -219,6 +219,8 @@ test("PLT-60 the browser and the server accept exactly the same return addresses
  const loaded = () => { const sandbox = { URL, URLSearchParams, document: { getElementById: () => null, querySelectorAll: () => [] }, window: {} }; runInNewContext(script, sandbox); return sandbox; };
  const browser = (persona: string, value: string) => runInNewContext(`handoffReturnPath(${JSON.stringify(persona)},${JSON.stringify(value)})`, loaded()) as string | null;
  const helper = [...TENANT_PAGES, "/t/helper", "/t/repair?new=helper", "/t/repair?view=list", `/t/repair/new?group=${id}`, `/t/repair/new?group=${id}&card=${id}`];
+ assert.equal(browser("tenant", "/t/repair?new=1"), "/t/repair?new=1");
+ assert.equal(browser("tenant", "/t/repair?new=1&view=list"), null);
  const good: [LinePersona, string][] = [...helper.map((path): [LinePersona, string] => ["tenant", path]), ["tenant", `/t/repair?id=${id}`], ["tenant", `/t/pay?lease=${id}&payment=${id}&month=2026-12`], ["tenant", `/t/pay?lease=${id}&via=n&invoice=${id}`],
   ["tenant", `/t/handover/${id}?phase=move_in&version=${id}`], ["owner", `/o?property=${id}&ticket=${id}&version=${id}`], ["owner", `/o?payment=${id}`]];
  const bad = ["", "/", "/t", "/t/helper/", "/t/helper/x", "/t/helperx", "/T/helper", "/t/repair", "/t/repair?new=", "/t/repair?new=other", "/t/repair?view=", "/t/repair?view=all", "/t/repair?new=helper&view=list",

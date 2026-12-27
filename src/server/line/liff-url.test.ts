@@ -76,7 +76,7 @@ test("PLT-59 persona-only entry is distinct from explicit org and flow selectors
  }
 });
 
-const fixedTenantPages = ["/t/pay", "/t/pay?report=1", "/t/messages"];
+const fixedTenantPages = ["/t/pay", "/t/pay?report=1", "/t/messages", "/t/repair?new=1"];
 test("fixed tenant pages round-trip with or without a company", () => {
  for (const next of fixedTenantPages) {
   const explicit = new URL(buildLiffUrl({ liffId: id, portal: "tenant", orgId: org, next }));
@@ -93,7 +93,7 @@ test("fixed tenant pages round-trip with or without a company", () => {
 test("fixed tenant pages accept only exact destinations and the tenant persona", () => {
  const nearMisses = ["/t/pay/", "/T/pay", "/t/pay?report=0", "/t/pay?report=1&x=1", "/t/pay?x=1&report=1", "/t/pay?report=1#a",
   "/t/pay?", "//t/pay", "/t/pay%3Freport=1", "/t/pay?report=%31", "/t/pay?Report=1", "/t/pay?report=1&report=1", "/t/messages?error=x",
-  "/t/messages/1", "/t/repairs", "https://local.test/t/pay", "/t/pay\n"];
+  "/t/messages/1", "/t/repairs", "/t/repair?new=0", "/t/repair?new=1&view=list", "/t/repair?new=1&new=1", "https://local.test/t/pay", "/t/pay\n"];
  for (const orgId of [org, undefined]) {
   for (const [portal, paths] of [["tenant", nearMisses], ["owner", fixedTenantPages], ["vendor", fixedTenantPages]] as const) {
    for (const next of paths) {

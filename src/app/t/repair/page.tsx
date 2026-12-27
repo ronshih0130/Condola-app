@@ -41,13 +41,14 @@ export default async function RepairPage({
   const helper = asked.new === "helper" || asked.view === "list" || asked.id ? await helperLink(current, asked) : null;
   if (scope?.state === "none" && !helper) await openRepairLease(current, asked.id);
   const { session, lease } = scope?.state === "ok" ? { session: current, lease: scope.lease }
-    : helper?.lease ? { session: current, lease: helper.lease } : await selectedLease(current);
+    : helper?.lease ? { session: current, lease: helper.lease } : await selectedLease(current, v3 && asked.new === "1" ? "/t/repair?new=1" : undefined);
   const t = makeT(session.locale);
   const params = await searchParams;
   if (!lease) return <p>{t("i_empty")}</p>;
   // B-090 slice 3, RT-REPAIR read part (TEN-56-AC4/AC5): under brand_v3 the list cards or the own repair's progress,
   // with today's 新增報修 form, cancel control and thread. brand_v3 OFF: the page below, unchanged.
   if (v3) {
+    if (!helper?.lease && asked.new === "1") openLeaseCompany(session, lease, "/t/repair?new=1");
     if (!helper?.lease) openLeaseCompany(session, lease, "/t/repair");
     return <TenantRepairV3Route session={session} leaseId={lease.lease_id} company={lease.firm_name} params={params} {...(helper ? { helper } : {})}
       actions={{ ticket: actionTicket, cancel: actionCancelRepair }} />;

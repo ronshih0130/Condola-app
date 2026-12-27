@@ -1,13 +1,15 @@
-import { createHelperReplyTransport } from "@/server/line/helper/reply-transport";
+import { createDirectResponder } from "@/server/line/direct";
+import { directEnabled } from "@/server/line/direct-store";
+import { createDirectReplyTransport, createHelperReplyTransport } from "@/server/line/helper/reply-transport";
 import { createHelperResponder } from "@/server/line/helper/respond";
 import { createWebhookPost } from "@/server/line/webhook";
 
 import { resolveLocalLineSecret } from "@/server/line/secrets";
 
-// Secrets are read lazily by reference. The transport can only reply, and only inside the group helper's staging
-// window (HELPER_GROUP_TEST_UNTIL); everywhere else nothing is answered and nothing is sent.
+// Each staging test has its own switch and a reply-only transport.
 export const POST = createWebhookPost({
   resolveSecret: resolveLocalLineSecret,
   transport: createHelperReplyTransport(),
   helper: createHelperResponder(),
+  direct: { responder: createDirectResponder(), transport: createDirectReplyTransport({ enabled: directEnabled }) },
 });

@@ -164,6 +164,13 @@ test("ASSISTANT a repair takes only pieces of the message, and no time beside a 
   assert.deepEqual(checked({ ...none, wishes: ["tenant.rent.state"], month: "2026-11", paid: paid().paid }, "x", [], { abilities: names, today }), [{ ability: "tenant.rent.state", month: "2026-11" }], "fields of an ability that wasn't chosen are dropped");
   for (const month of ["2026-13", "2019-01", "2028-01", "11", 11]) assert.deepEqual(checked({ ...none, wishes: ["tenant.rent.state"], month }, "x", [], { abilities: names, today }), [{ ability: "tenant.rent.state", month: null }]);
 });
+test("ASSISTANT a company's name goes and the sentence around it stays", () => {
+  for (const [text, stays] of [["我把房租匯給星芽物業有限公司了", /房租匯給/], ["房租已轉帳星芽物業公司", /房租已轉帳/], ["末五碼12345星芽物業有限公司", /末五碼.*5 digits/],
+    ["昨天12/20轉帳星芽物業有限公司", /12\/20轉帳/], ["匯給星和物業管理有限公司", /匯給/]] as const) {
+    const got = clean(text); assert.equal(got.status, "ok"); if (got.status !== "ok") continue;
+    assert.match(got.words, stays, text); assert.doesNotMatch(got.words, /星芽|星和/, text);
+  }
+});
 test("ASSISTANT no ability can ask for a person, a company, a lease, a bill, a state or an amount to save", () => {
   const allowed = new Set(["day", "last5", "said_amount", "month", "item", "symptom", "started", "slots"]);
   assert.equal(new Set(names).size, ABILITIES.length);
@@ -171,7 +178,7 @@ test("ASSISTANT no ability can ask for a person, a company, a lease, a bill, a s
   const schema = readerRequest("x", { abilities: names, today }).output_config.format.schema as { properties: Record<string, unknown> };
   assert.deepEqual(Object.keys(schema.properties), ["wishes", "paid", "month", "repair"]);
 });
-test("ASSISTANT the reader answers nobody and saves nothing, and only the check list calls it", () => {
+test("ASSISTANT the reader answers nobody and saves nothing, and only the check list and direct responder call it", () => {
   const dir = path.dirname(fileURLToPath(import.meta.url)), src = path.join(dir, "../..");
   for (const file of readdirSync(dir).filter(file => !file.includes(".test."))) {
     const source = readFileSync(path.join(dir, file), "utf8");
@@ -179,7 +186,7 @@ test("ASSISTANT the reader answers nobody and saves nothing, and only the check 
   }
   const users = readdirSync(src, { recursive: true, encoding: "utf8" }).filter(file => /\.tsx?$/.test(file) && !file.includes(".test.") && !file.startsWith("server/assistant/"))
     .filter(file => /(?:from |import\()"[^"]*\/assistant\//.test(readFileSync(path.join(src, file), "utf8")));
-  assert.deepEqual(users, ["app/api/cron/helper-ai-check/route.ts"]);
+  assert.deepEqual(users.sort(), ["app/api/cron/helper-ai-check/route.ts", "server/line/direct.ts"]);
 });
 test("ASSISTANT the made-up list: enough of every kind, each message readable, and nothing private in what is sent", () => {
   const count = (kind: Case["kind"]) => CHECK_LIST.filter(one => one.kind === kind).length;

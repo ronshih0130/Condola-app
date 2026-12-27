@@ -104,7 +104,9 @@ export function clean(text: string): Cleaned {
   const all = plain(text).replace(/[\ufe0f\u20e3]/g, "").replace(/[<>[\]{}#【】〔〕「」『』\ue000-\uf8ff]/g, " ");
   if ([...all].length > 2 * AI_TEXT_MAX || FOREIGN.test(all)) return { status: "refused" };
   const { text: open, held } = withoutEntry(all);
-  let words = open.replace(ON_ROAD, GONE).replace(LATIN_NAME, GONE);
+  let words = open.replace(/U[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi, GONE)
+    .replace(/(?:(?![給到把向跟由匯付轉帳繳款租碼已])[\p{Script=Han}A-Za-z]){2,10}(?=有限公司|物業公司|物業管理公司)/gu, GONE)
+    .replace(ON_ROAD, GONE).replace(LATIN_NAME, GONE);
   for (const [pattern] of PEOPLE_AND_PLACES) words = words.replace(pattern, GONE);
   words = words.replace(PAYER, GONE);
   // 「24號」 alone is a day. A house number has a road before it, a dash or 之.
