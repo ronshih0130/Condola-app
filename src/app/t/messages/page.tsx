@@ -4,7 +4,7 @@ import { ErrorBanner } from "@/components/ui";
 import { actionMessage, actionStartTenantThread } from "@/server/actions";
 import { randomUUID } from "node:crypto";
 import { tenantThreadCreateEnabled } from "@/server/tenant-thread";
-import { tenantCancelledThreads } from "@/server/tenant-lease-history";
+import { tenantCancelledThreads, tenantEndedThreads } from "@/server/tenant-lease-history";
 import { logServerError } from "@/server/errors";
 import { mgt190, mgt190English } from "@/i18n/lanes/brand-v3-mgt190";
 import { ConversationMessages } from "@/components/conversation";
@@ -16,9 +16,24 @@ import { openLeaseCompany } from "@/lib/lease-open";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { getSession } from "@/server/session";
 import { pageBrandV4 } from "@/server/brand-v4";
-import { TenantMessagesV4 } from "@/components/v4/messages";
+import { TenantMessagesV4, type EndedTalks } from "@/components/v4/messages";
+import type { Session } from "@/server/types";
 
 export const dynamic = "force-dynamic";
+
+/** Brand 4.0: the conversations of ended leases, to read only. One after the other, so the page never holds more than one connection for them. */
+async function endedTalks(session: Session): Promise<EndedTalks> {
+  try {
+    const ended = await tenantEndedThreads(session);
+    if (ended.state !== "ready") return { threads: null };
+    const threads = [];
+    for (const thread of ended.threads) {
+      const messages = await conversationMessages(session, thread.id);
+      if (messages.length) threads.push({ ...thread, messages });
+    }
+    return { company: ended.company, phone: ended.phone, email: ended.email, threads };
+  } catch (error) { logServerError("tenant_ended_talks", error); return { threads: null }; }
+}
 
 export default async function TenantMessagesPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
   await requireCurrentConsent(undefined, "page");
@@ -33,7 +48,7 @@ export default async function TenantMessagesPage({ searchParams }: { searchParam
   const history = await tenantCancelledThreads(session)
     .then(threads => Promise.all(threads.map(async thread => ({ ...thread, messages: await conversationMessages(session, thread.id) }))))
     .catch(error => { logServerError("tenant_cancelled_threads", error); return []; });
-  const v4 = await pageBrandV4(session.orgId), old = { earlier: history, locale: session.locale, error: params.error };
+  const v4 = await pageBrandV4(session.orgId), old = { earlier: history, locale: session.locale, calendar: session.calendar, error: params.error, ended: v4 ? await endedTalks(session) : undefined };
   if (v4 && !lease) return <TenantMessagesV4 {...old} lease={null} messages={[]} shared={false} box={null} />;
   const earlier = history.map(thread => <details key={thread.id} className="card pad">
     <summary>{thread.company} · {thread.start} · {(session.locale === "en" ? mgt190English : mgt190).cancelled}</summary>

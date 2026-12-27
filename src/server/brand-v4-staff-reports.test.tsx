@@ -8,7 +8,7 @@ import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared
 import { OwnerTransfersV4 } from "../components/v4/owner-transfers";
 import { StaffReportUnreadV4, StaffReportV4 } from "../components/v4/staff-report";
 import type { LedgerPanelView } from "./owner-net-ledger-presentation";
-import { can } from "./perms";
+import { can, permForPath } from "./perms";
 import type { Session } from "./types";
 
 (globalThis as { React?: typeof React }).React = React;
@@ -49,7 +49,7 @@ test("a report that can't be read says so; only whoever may correct it gets the 
 test("what the report couldn't deduct links only where the reader may go", () => {
   const note = { sum: "尚有 NT\$600 未扣", why: "因為收到的錢不夠。", unpaid: null, lines: [{ before: "先看", link: "管理費", after: "。", expenseId: null }, { before: "先看", link: "水龍頭", after: "。", expenseId: id(30) }] }, left = { note, ownerId: id(4) };
   for (const role of ["admin", "manager", "accountant", "maintenance"] as const) { const as = { ...session, role } as Session, text = page({ session: as, left });
-    assert.equal(text.includes("/billing#management-fee"), can(as, "props.view"), role); assert.equal(text.includes(`/m/expenses/${id(30)}`), can(as, "exp.add"), role); assert.match(text, /尚有 NT\$600 未扣/); }
+    assert.equal(text.includes("/billing#management-fee"), permForPath(`/m/owners/${id(4)}/billing`) === "props.edit" && can(as, "props.edit"), role); assert.equal(text.includes(`/m/expenses/${id(30)}`), can(as, "exp.add"), role); assert.match(text, /尚有 NT\$600 未扣/); }
   assert.match(page({ left: { says: "目前無法顯示未扣的金額，請稍後再試一次。" } }), /statement-left-over"><p>目前無法顯示未扣/);
 });
 test("transfers and the owner's answer: the question is in plain sight, and only 月結 roles get the link to the records", () => {
