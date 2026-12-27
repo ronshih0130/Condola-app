@@ -42,7 +42,7 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
   const showsEnded = ended !== null && (ended.state !== "ready" || ended.bills.length > 0);
   const v4 = ended !== null && await pageBrandV4(current.orgId);
   if (showsEnded && (await searchParams).ended === "1") return v4 ? <EndedBillsV4 result={ended} locale={current.locale} href={ENDED_BILLS_PATH} /> : <EndedBills result={ended} locale={current.locale} href={ENDED_BILLS_PATH} />;
-  const { session, lease } = scope?.state === "ok" ? { session: current, lease: scope.lease } : await selectedLease(current);
+  const { session, lease } = scope?.state === "ok" ? { session: current, lease: scope.lease } : await selectedLease(current, v3 ? (await searchParams).report === "1" ? "/t/pay?report=1" : "/t/pay" : undefined);
   const v2 = await brandV2EnabledForOrg(session.orgId);
   const t = makeT(session.locale);
   const params = await searchParams;
@@ -54,6 +54,7 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
     if (ended.state === "ready" && ended.hasEnded) return v4 ? <NoBillsV4 locale={session.locale} /> : <><p>{t("i_empty")}</p><EndedLeasesLink locale={session.locale} /></>;
   }
   if (!lease) return <p>{t("i_empty")}</p>;
+  if (v3 && params.report === "1") openLeaseCompany(session, lease, "/t/pay?report=1");
   if (v3) openLeaseCompany(session, lease, "/t/pay");
   const endedLine = !showsEnded ? null : v4 ? <EndedBillsLineV4 result={ended} locale={session.locale} /> : <EndedBillsLine result={ended} locale={session.locale} />;
   // The older body has no 4.0 frame of its own.

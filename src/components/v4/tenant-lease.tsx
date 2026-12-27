@@ -12,6 +12,7 @@ import { tenantLeaseHistoryCopy } from "@/i18n/tenant-lease-history";
 import { brandV4TenantLeaseCopy } from "@/i18n/lanes/brand-v4-tenant-lease";
 import { tenantSignedPdfStrings } from "@/i18n/tenant-signed-pdf";
 import type { SignerView3 } from "@/lib/esign-signer-v3";
+import { LEASE_OPEN_PATH } from "@/lib/lease-open";
 import type { TenantLeaseTerms } from "@/server/b090-tenant-lease-repair";
 import { firstInvoicePlan } from "@/server/first-invoice-plan";
 import { formatDate, moneyLabel } from "@/server/format";
@@ -112,10 +113,10 @@ export function TenantLeaseErrorV4({ locale }: { locale: Locale }) {
 }
 
 /** te-lease-two: the room first, then the company, as two rooms of one company would read the same otherwise. */
-export function LeasePickerV4({ leases, toSign, pick, locale }: { leases: readonly { lease_id: string; firm_name: string; place: string }[]; toSign: readonly string[]; pick: (form: FormData) => void | Promise<void>; locale: Locale }) {
+export function LeasePickerV4({ leases, toSign, pick, to, locale }: { leases: readonly { lease_id: string; firm_name: string; place: string }[]; toSign: readonly string[]; pick: (form: FormData) => void | Promise<void>; to?: string; locale: Locale }) {
   const t = makeT(locale);
   return <Frame data-testid="lease-picker"><h1 className="b4-h1">{t("i_select_lease")}</h1><p>{t("i_pick_hint")}</p>
-    <ul className="b4-list">{leases.map(lease => <li key={lease.lease_id} className="b4-tenant-pick"><form action={pick}><input type="hidden" name="leaseId" value={lease.lease_id} />
+    <ul className="b4-list">{leases.map(lease => <li key={lease.lease_id} className="b4-tenant-pick"><form action={to ? LEASE_OPEN_PATH : pick}>{to ? <><input type="hidden" name="lease" value={lease.lease_id} /><input type="hidden" name="to" value={to} /></> : <input type="hidden" name="leaseId" value={lease.lease_id} />}
       <button type="submit" className="b4-lease"><span><b>{lease.place}</b><br /><span className="b4-m">{lease.firm_name}</span></span>
         {toSign.includes(lease.lease_id) ? <span className="b4-st warn" data-testid="lease-to-sign">{t("i_pick_to_sign")}</span> : null}<Go /></button></form></li>)}</ul></Frame>;
 }

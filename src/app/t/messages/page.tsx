@@ -40,7 +40,7 @@ export default async function TenantMessagesPage({ searchParams }: { searchParam
   // The flag is read right after consent and session, before any data read (REVIEW-CHECKLIST 13).
   const current = await getSession();
   const v3 = await brandV3EnabledForOrg(current.orgId);
-  const { session, lease } = await selectedLease(current);
+  const { session, lease } = await selectedLease(current, v3 ? "/t/messages" : undefined);
   if (v3 && lease) openLeaseCompany(session, lease, "/t/messages");
   const t = makeT(session.locale);
   const params = await searchParams;

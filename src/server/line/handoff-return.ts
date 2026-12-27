@@ -1,5 +1,7 @@
 import type { LinePersona } from "./login-token";
 const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+/** 繳款, its report form and 訊息, for a message to a tenant. The only pages a link may name without a company. `public/line-bootstrap.js` has the same list. */
+export const TENANT_PAGES: readonly string[] = ["/t/pay", "/t/pay?report=1", "/t/messages"];
 /** Syntax allowlist only. Portal readers still authorize the logged-in org, party, source and version. */
 export function handoffReturnPath(persona: LinePersona, value: string | undefined): string | null {
  if (!value || value.length > 500 || /[%\\#\r\n]/.test(value) || !value.startsWith("/") || value.startsWith("//")) return null;
@@ -16,6 +18,7 @@ export function handoffReturnPath(persona: LinePersona, value: string | undefine
  if (persona === "tenant" && path === "/t/pay" && exact(["lease", "via", "invoice"]) && id("lease") && id("invoice") && params.get("via") === "n") return value;
  if (persona === "tenant" && new RegExp(`^/t/handover/${uuid}$`, "i").test(path) && exact(["phase", "version"]) && id("version") && ["move_in", "move_out"].includes(params.get("phase")!)) return value;
  if (persona === "tenant" && path === "/t/repair" && exact(["id"]) && id("id")) return value;
+ if (persona === "tenant" && TENANT_PAGES.includes(value)) return value;
  // PLT-60/PLT-69: the group helper's three buttons. Fixed paths that name nobody.
  if (persona === "tenant" && ["/t/helper", "/t/repair?new=helper", "/t/repair?view=list"].includes(value)) return value;
  // PLT-78-AC4: the helper's sheet names one group and, for a card, one repair. The page asks the database who may see them.
