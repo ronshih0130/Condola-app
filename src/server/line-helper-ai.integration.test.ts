@@ -18,7 +18,7 @@ const one = async (sql: string, params: unknown[] = []) => (await db.query(sql, 
 const setup = async (linked: boolean) => {
   await db.query("DELETE FROM app.helper_group_setups");
   await db.query(`INSERT INTO app.helper_group_setups(org_id,lease_id,line_channel_id,line_identity_id,phrase_hash,expires_at,used_at,group_hash)
-    VALUES($1,$2,$3,$4,$5,now()+interval '1 day',$6,$7)`, [ORG_ID, lease, channel, identity, "a".repeat(64), linked ? new Date() : null, linked ? "b".repeat(64) : null]);
+    VALUES($1,$2,$3,$4,$5,now()+interval '1 day',$6,$7)`, [ORG_ID, lease, channel, identity, randomUUID().replaceAll("-", "").repeat(2), linked ? new Date() : null, linked ? "b".repeat(64) : null]);
 };
 test.before(async () => {
   clone = await cloneTestDatabase();
@@ -58,6 +58,7 @@ test("the booking counts until the real cost is known, once; an unknown cost kee
   const rows = (await db.query("SELECT cost_nano::int cost,reserved_nano::int booked,input_tokens,output_tokens,ms,result FROM app.helper_ai_calls ORDER BY created_at")).rows;
   assert.deepEqual(rows, [{ cost: 450_000, booked: 1_500_000, input_tokens: 3000, output_tokens: 300, ms: 900, result: "ok" },
     { cost: null, booked: 1_500_000, input_tokens: null, output_tokens: null, ms: 5000, result: "timeout" }]);
+  assert.ok(await aiSpend.reserve("group", OTHERS - 450_000 - 1_500_000)); assert.equal(await aiSpend.reserve("group", 1), null, "both count: the known cost, and the full booking of the unknown one");
 });
 test("US$0.90 is the end for everything but the owners' groups, also for calls at the same moment and after a new phrase", async () => {
   await db.query("INSERT INTO app.helper_ai_calls(purpose,reserved_nano) VALUES('group',$1)", [OTHERS - 3_000_000]);

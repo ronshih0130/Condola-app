@@ -164,9 +164,14 @@ test("ASSISTANT direct has US$0.20 inside US$1 and needs no group window", async
   assert.equal(await book("group"), null);
   assert.ok(await book("check", 300_000_000)); assert.equal(await book("check"), null);
   await db.query("UPDATE app.helper_group_setups SET used_at=now(),group_hash=$1", ["c".repeat(64)]);
-  assert.ok(await book("group", 500_000_000)); assert.equal(await book("group"), null);
+  assert.ok(await book("group", 400_000_000)); assert.equal(await book("group"), null, "US$0.10 of the US$1 is for the owners' groups");
   await db.query("SELECT app.helper_ai_settle($1,0,0,1,'ok')", [first]);
   assert.equal(await book("direct"), null);
+});
+
+test("ASSISTANT the report form doesn't need the switch of the one-to-one answers", async () => {
+  await db.query("INSERT INTO platform_settings(key,value) VALUES('assistant_form','{\"enabled\":true}') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
+  assert.ok(await book("form")); assert.equal(await book("direct"), null);
 });
 
 test("ASSISTANT the report form has its own switch and its own US$0.20", async () => {

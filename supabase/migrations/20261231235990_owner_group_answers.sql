@@ -172,7 +172,7 @@ BEGIN
  IF (SELECT coalesce(sum(coalesce(c.cost_nano,c.reserved_nano)),0) FROM app.helper_ai_calls c)+p_nano>1000000000 THEN RETURN NULL; END IF;
  -- Groups of owners have US$0.10 of it to themselves: they never get more, and nobody else gets theirs.
  IF (SELECT coalesce(sum(coalesce(c.cost_nano,c.reserved_nano)),0) FROM app.helper_ai_calls c WHERE (c.purpose='owner_group')=(p_purpose='owner_group'))+p_nano
-  >CASE WHEN p_purpose='owner_group' THEN 100000000 ELSE 900000000 END THEN RETURN NULL; END IF;
+  >(CASE WHEN p_purpose='owner_group' THEN 100000000 ELSE 900000000 END) THEN RETURN NULL; END IF;
  IF p_purpose='owner_group' AND NOT EXISTS (SELECT 1 FROM app.owner_groups g WHERE g.confirmed_at IS NOT NULL AND g.ended_at IS NULL AND app.owner_group_on(g.org_id)) THEN RETURN NULL; END IF;
  -- The made-up list may use at most US$0.30 of it, so it cannot take the group's money.
  IF p_purpose='check' AND (SELECT coalesce(sum(coalesce(c.cost_nano,c.reserved_nano)),0) FROM app.helper_ai_calls c WHERE c.purpose='check')+p_nano>300000000 THEN RETURN NULL; END IF;
