@@ -6,7 +6,7 @@ import { tenantPayee } from "./payee";
 import { tenantPayeeDisplay, type PayeeAccount } from "./payee-rules";
 import { tenantPaymentHistory } from "./tenant-payment-history";
 import { tenantPayRead } from "./b090-tenant-pay-reader";
-import { lateBillNote, tenantReportRedo } from "./b090-tenant-home-rules";
+import { lateBillNote, tenantReportRedo, withPaidAhead } from "./b090-tenant-home-rules";
 import { tenantReportEditEnabledForOrg } from "./b117-report-change";
 import { OWN_PENDING_LIMIT, payHistoryLines, tenantPayState, type OwnPendingReport, type PayHistoryLine, type StoppedBill, type TenantPayState } from "./b090-tenant-pay-rules";
 import { endedLeaseHome } from "../lib/tenant-pay-home";
@@ -81,7 +81,8 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
     const open = ended && facts.bill.balanceMinor > 0;
     const plain = await withDepositRest(tenantBillDetail(facts.bill, facts.facts, history, leaseId), session, leaseId, deps.depositRest);
     const detail = withNamedBill(await withElectricityDays(plain, session, leaseId, deps.electricity), facts.named, facts.pay.today);
-    const pay = tenantPayState(facts.bill, facts.facts, history.lease.canReport || open);
+    const state = tenantPayState(facts.bill, facts.facts, history.lease.canReport || open);
+    const pay = { ...state, headline: withPaidAhead(state.headline, facts.pay.today) }; // MGT-245-AC11: the same words as on the first page.
     const lateDay = lateBillNote(pay.headline, facts.facts);
     // TEN-52-AC5: a failed payee read shows the error in that card only, never a wrong account.
     let account: TenantPayAccount | null = null;

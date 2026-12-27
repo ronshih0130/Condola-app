@@ -8,10 +8,15 @@ import ts from "typescript";
 import { paidThrough, prepaidCopy } from "../i18n/lanes/brand-v3-prepaid-rent";
 import { Mgt180BillsCard } from "../components/v3/m/leases/mgt180-view";
 import { LeaseBillsV4 } from "../components/v4/lease";
-import { tenantHomeSentence } from "../components/v3/tenant/home";
-import { withPaidAhead } from "./b090-tenant-home-rules";
+import { TenantHomeV3, tenantHomeSentence } from "../components/v3/tenant/home";
+import { TenantPayV3 } from "../components/v3/tenant/pay";
+import { tenantHomeView } from "./b090-tenant-home";
+import { tenantHomeFacts, withPaidAhead } from "./b090-tenant-home-rules";
+import { tenantPayView } from "./b090-tenant-pay";
 import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 import { prepaidBackHref, prepaidHref } from "./prepaid-rent-access";
+import type { TenantPaymentHistory } from "./tenant-payment-history";
+import type { Session } from "./types";
 
 (globalThis as { React?: typeof React }).React = React;
 // MGT-245, made-up data only. Both designs are one form; both are driven through the same steps and must send the same.
@@ -129,6 +134,21 @@ test("AC11: only a month later than the next one names its year, in both designs
   assert.equal(paid("2027-12", "2026-12-28"), "帳單已繳清至 2027 年 12 月。"); assert.equal(paid("2027-02", "2026-12-28"), "帳單已繳清至 2027 年 2 月。"); assert.equal(paid("2026-12", "2026-12-28"), "12 月已繳清。");
   assert.equal(paidThrough("en", "2027-06"), "Your bills are paid through June 2027.");
   const due = { kind: "due", month: "2027-06", amountMinor: 1, dueOn: "2027-06-05" } as const; assert.equal(withPaidAhead(due, "2027-01-03"), due);
+});
+
+test("AC11: the tenant's first page and 「繳款」 say the same about a month paid ahead", async () => {
+  const session = { kind: "tenant", locale: "zh-TW" } as Session, common = { locale: "zh-TW" as const, company: "A" };
+  for (const [month, words] of [["2027-06", "帳單已繳清至 2027 年 6 月。"], ["2027-02", "2 月已繳清。"]]) {
+    const today = "2027-01-03", bill = { state: "paid", currency: "TWD", paidMinor: 1_000_000, balanceMinor: 0, overdue: false } as const;
+    const facts = tenantHomeFacts([{ status: "paid", balance: 0, dueOn: `${month}-05`, periodStart: `${month}-01` }], today, 0);
+    const read = async () => ({ state: "ready" as const, bill, facts, redo: false, pay: { today, lastLast5: null, months: [], olderMonths: false, ownPending: [], billMonths: [] } });
+    const history = async (): Promise<TenantPaymentHistory> => ({ state: "ready", lease: { id: "l", status: "active", currency: "TWD", canReport: true, legacyPayeeVisible: false },
+      bill: { ...bill, pending: false, lines: [] }, monthlyDue: [], reports: [], nextCursor: null, turn: { waiting: null, reReport: false } });
+    const deps = { read, history, repairs: async () => [], editEnabled: async () => false };
+    const home = await tenantHomeView(session, "l", { ...deps, today: () => today }), pay = await tenantPayView(session, "l", deps);
+    assert.ok(home.state === "ready" && pay.state === "ready"); assert.deepEqual(pay.pay.headline, home.headline);
+    for (const html of [renderToStaticMarkup(<TenantHomeV3 {...common} view={home} name="T" />), renderToStaticMarkup(<TenantPayV3 {...common} view={pay} place="B" brand="C" />)]) assert.ok(html.includes(words), html);
+  }
 });
 
 test("the way back: only inside the manager's pages, and to 「記錄收到的錢」, never to the page itself", () => {
