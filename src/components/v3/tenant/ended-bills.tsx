@@ -16,7 +16,7 @@ import { WaitMark } from "../wait-mark";
 /** What a row says, for both looks; 4.0 has a comma where 3.0 has a dot. */
 export function endedBillText(bill: EndedLeaseBill, locale: Locale, comma = false): string {
   const own = tenantEndedBillsCopy(locale), pay = brandV3TenantPayCopy(locale), row = endedBillRow(bill);
-  const money = (minor: number) => moneyLabel(minor, bill.currency, locale), party = bill.payee === "owner" ? pay.payeeOwner : bill.company;
+  const money = (minor: number) => moneyLabel(minor, bill.currency, locale), party = bill.confirmer === "owner" ? pay.payeeOwner : bill.company;
   switch (row.kind) {
     case "due": return own.due.replace("{amount}", () => money(row.amountMinor));
     case "reported": return (row.restMinor > 0 ? pay.waitingRest : pay.waiting).replace(/・| · /, dot => !comma ? dot : dot === "・" ? "，" : ", ").replace("{pending}", () => money(row.pendingMinor)).replace("{company}", () => party).replace("{rest}", () => money(row.restMinor));
