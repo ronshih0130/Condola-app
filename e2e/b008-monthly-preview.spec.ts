@@ -3,6 +3,7 @@ import { Client } from "pg";
 import { ORG_ID } from "../src/server/ids";
 import { disposableDbUrl } from "../src/server/test-disposable-db";
 import { ACCOUNTS, signIn } from "./session";
+import { failedLine } from "./failed-line";
 
 const url = disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE).href;
 if (process.env.DEMO_MODE !== "true" || process.env.B008_PRIVATE_HTTP_CONFIG !== "1" || process.env.PLAYWRIGHT_NO_COPY_PROMPT !== "1") throw new Error("B008 requires disposable demo mode");
@@ -15,7 +16,7 @@ function guard(info: TestInfo) {
 }
 function safeFailure(phase: string, error: unknown) {
   const code = typeof error === "object" && error !== null && "code" in error ? (error as {code?:unknown}).code : null;
-  return `${phase}${typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? ` (${code})` : ""}`;
+  return `${phase}${typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? ` (${code})` : ""}${failedLine(error, __filename)}`;
 }
 async function reset(page: Page) {
   await signIn(page, ACCOUNTS.admin);
@@ -91,7 +92,7 @@ test("monthly rent preview preserves source distinctions",async ({page},info)=>{
     await page.goto(path);
     await expect(page.getByText("Preview unavailable.",{exact:true})).toBeVisible();
     await expect(page.getByTestId("monthly-preview")).toHaveCount(0);
-    await top(page); await page.screenshot({path:info.outputPath(`monthly-off-${width}.png`),fullPage:true});
+    await top(page); await page.screenshot({caret:"initial",path:info.outputPath(`monthly-off-${width}.png`),fullPage:true});
     phase="fixtures"; const fixtures=await db(async c=>{
       await c.query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='billing_previews'`,[ORG_ID]);
       await c.query(`UPDATE organizations SET feature_flags=feature_flags || '{"billing_previews":true}'::jsonb WHERE id=$1`,[ORG_ID]);
@@ -129,7 +130,7 @@ test("monthly rent preview preserves source distinctions",async ({page},info)=>{
     }
     const field=geometry.field!, action=geometry.button!;
     expect(field.right <= action.left || action.right <= field.left || field.bottom <= action.top || action.bottom <= field.top).toBe(true);
-    await top(page); await page.screenshot({path:info.outputPath(`monthly-choose-${width}.png`),fullPage:true});
+    await top(page); await page.screenshot({caret:"initial",path:info.outputPath(`monthly-choose-${width}.png`),fullPage:true});
     phase="selection"; await page.locator('input[name="month"]').fill("2035-02");
     await page.getByRole("button",{name:"Review",exact:true}).click();
     await expect(page).toHaveURL(/month=2035-02/);
@@ -148,7 +149,7 @@ test("monthly rent preview preserves source distinctions",async ({page},info)=>{
     await expect(subtotals.locator("li").filter({hasText:"USD:"})).toHaveText("USD: 123.45 (1)");
     await expect(page.getByRole("button",{name:/generate|issue|post/i})).toHaveCount(0);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1)).toBe(true);
-    await top(page); await page.screenshot({path:info.outputPath(`monthly-on-${width}.png`),fullPage:true});
+    await top(page); await page.screenshot({caret:"initial",path:info.outputPath(`monthly-on-${width}.png`),fullPage:true});
     phase="refresh"; await db(c=>c.query(`UPDATE leases SET rent_amount_minor=23456 WHERE id=$1 AND org_id=$2`,[fixtures.usd.lease,ORG_ID]));
     await page.reload(); await expect(row("USD").locator('td[data-label="Rent"] .v')).toHaveText("234.56");
     await expect(subtotals.locator("li").filter({hasText:"TWD:"})).toHaveText("TWD: 1000 (2)");
@@ -158,12 +159,12 @@ test("monthly rent preview preserves source distinctions",async ({page},info)=>{
     await expect(row("Partial")).toContainText("部分期間或搬離需核對");
     await expect(row("Quarterly")).toContainText("租金週期尚未支援");
     await expect(row("Missing period")).toContainText("歷史租金期間未記錄");
-    await top(page); await page.screenshot({path:info.outputPath(`monthly-zh-${width}.png`),fullPage:true});
+    await top(page); await page.screenshot({caret:"initial",path:info.outputPath(`monthly-zh-${width}.png`),fullPage:true});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1)).toBe(true);
     phase="invalid"; await page.goto(`/api/demo/locale?set=en&next=${encodeURIComponent("/m/rent/monthly-preview?month=invalid")}`);
     await expect(page.getByText("Preview unavailable.",{exact:true})).toBeVisible();
     await expect(page.getByTestId("monthly-preview")).toHaveCount(0);
-    await top(page); await page.screenshot({path:info.outputPath(`monthly-invalid-${width}.png`),fullPage:true});
+    await top(page); await page.screenshot({caret:"initial",path:info.outputPath(`monthly-invalid-${width}.png`),fullPage:true});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1)).toBe(true);
     expect(errors).toEqual([]);
   } catch(error) { primary=safeFailure(`monthly preview journey:${phase}`,error); }

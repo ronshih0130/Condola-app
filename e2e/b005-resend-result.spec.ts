@@ -26,7 +26,7 @@ for (const locale of ["en", "zh-TW"] as const) test(`synthetic result presentati
   for (let i = 0; i < expected.length; i++) await expect(results.nth(i)).toContainText(expected[i]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
   expect(requests).toBe(0);
-  await page.screenshot({ path: info.outputPath(`resend-simulation-${locale}.png`), fullPage: true });
+  await page.screenshot({ caret: "initial", path: info.outputPath(`resend-simulation-${locale}.png`), fullPage: true });
   expect(requests).toBe(0);
   expect(errors).toEqual([]);
 });
