@@ -1,12 +1,19 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
 import { paidThrough, prepaidCopy } from "../i18n/lanes/brand-v3-prepaid-rent";
+import { Mgt180BillsCard } from "../components/v3/m/leases/mgt180-view";
+import { LeaseBillsV4 } from "../components/v4/lease";
 import { tenantHomeSentence } from "../components/v3/tenant/home";
 import { withPaidAhead } from "./b090-tenant-home-rules";
 import { appReact, launchMountedBrowser, mountedBrowserAvailable } from "./mounted-browser";
 import { prepaidBackHref, prepaidHref } from "./prepaid-rent-access";
 
+(globalThis as { React?: typeof React }).React = React;
 // MGT-245, made-up data only. Both designs are one form; both are driven through the same steps and must send the same.
 const entry = `import React, { useState } from "react"; import { createRoot } from "react-dom/client"; import { PrepaidRent } from "./src/components/prepaid-rent";
   const q = new URLSearchParams(location.search); let n = 0; crypto.randomUUID = () => "request-" + ++n; window.calls = []; window.answers = []; window.fetch = async () => ({ ok: true, json: async () => ({ late: null }) });
@@ -118,4 +125,38 @@ test("the way back: only inside the manager's pages, and to 「記錄收到的�
   assert.equal(prepaidBackHref("/m/payments/record?from=%2Fm%2Frent"), "/m/payments/record?from=%2Fm%2Frent"); assert.equal(prepaidBackHref("/m/leases/x?tab=pay"), "/m/leases/x?tab=pay");
   for (const bad of ["https://example.com", "//example.com", "/m/payments/prepaid?lease=x", "/m\\x", "/m/payments/record?x=\\y", undefined, ["a"]]) assert.equal(prepaidBackHref(bad), "/m/payments", String(bad));
   assert.equal(prepaidHref({ lease: "l", from: "/m/leases/l?tab=pay" }), "/m/payments/prepaid?lease=l&from=%2Fm%2Fleases%2Fl%3Ftab%3Dpay");
+});
+
+test("the lease's 「繳款」: the link where it leads somewhere, also without a bill", () => {
+  for (const Card of [Mgt180BillsCard, LeaseBillsV4]) {
+    const html = (prepaid?: string | null) => renderToStaticMarkup(<Card id="l" bills={[]} payRecord signingComplete signingLink={false} prepaid={prepaid} />);
+    assert.match(html("/m/payments/prepaid?lease=l"), /href="\/m\/payments\/prepaid\?lease=l"[^>]*>記錄預繳租金<\/a>/); assert.doesNotMatch(html(null), /prepaid/); assert.doesNotMatch(html(), /prepaid/);
+  }
+});
+
+test("the page: every state in both designs; without the right it leaves, and a failed read can be tried again", async () => {
+  const file = "src/app/m/payments/prepaid/page.tsx", real = createRequire(`${process.cwd()}/${file}`), lease = "00000000-0000-4000-8000-000000000001";
+  const source = ts.transpileModule(readFileSync(file, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React, esModuleInterop: true } }).outputText;
+  const run = async (v4: boolean, list: object, read: object, query: object = { lease, from: "/m/rent" }) => {
+    const reads: string[] = [], at = (name: string) => real("../../../../" + name);
+    const stubs: Record<string, unknown> = { "next/navigation": { redirect: (to: string) => { throw Error("to " + to); } }, "@/components/prepaid-rent": { PrepaidRent: (props: object) => <p>{"FORM" + JSON.stringify(props)}</p> }, "@/components/v4/record-money": at("components/v4/record-money"),
+      "@/i18n/lanes/brand-v3": at("i18n/lanes/brand-v3"), "@/i18n/lanes/brand-v3-prepaid-rent": at("i18n/lanes/brand-v3-prepaid-rent"), "@/server/brand-v4": { pageBrandV4: async () => v4 }, "@/server/page-flag-gate": { withPageFlagGate: (_: object, page: unknown) => page },
+      "@/server/payment-panel-links": { reportPanelOn: async () => true }, "@/server/prepaid-rent": { prepaidLeases: async () => list, readPrepaid: async (_: object, id: string) => { reads.push(id); return read; } },
+      "@/server/prepaid-rent-access": { prepaidBackHref, prepaidHref }, "@/server/repair-rules": { isUuid: (value: string) => /^[0-9a-f-]{36}$/i.test(value) } };
+    const compiled = { exports: {} as { default: (props: object, session: object) => Promise<React.ReactNode> } };
+    new Function("require", "exports", "module", "React", source)((name: string) => name === "react" ? React : stubs[name] ?? assert.fail(name), compiled.exports, compiled, React);
+    return { out: renderToStaticMarkup(<>{await compiled.exports.default({ searchParams: Promise.resolve(query) }, { locale: "zh-TW", orgId: "o" })}</>).replaceAll("&quot;", '"').replaceAll("&amp;", "&"), reads };
+  };
+  const list = { state: "ready", leases: [] }, back = "%2Fm%2Frent";
+  for (const v4 of [false, true]) {
+    const frame = (state: string) => `data-testid="prepaid-v${v4 ? 4 : 3}" data-state="${state}"`;
+    for (const [read, state] of [[{ state: "ready" }, "ready"], [{ state: "no", why: "owner" }, "owner"]] as const) {
+      const { out } = await run(v4, list, read); assert.ok(out.includes(frame(state)), out); assert.ok(out.includes("記錄預繳租金") && out.includes(prepaidCopy("zh-TW").lead)); assert.ok(out.includes('"cancelHref":"/m/rent"') && out.includes(`"from":"/m/payments/prepaid?from=${back}"`));
+    }
+    for (const query of [{}, { lease: "x" }, { lease: [lease] }]) { const { out, reads } = await run(v4, list, {}, query); assert.ok(out.includes(frame("choose"))); assert.deepEqual(reads, [], "no lease is planned before one is chosen"); }
+    for (const [a, b] of [[{ state: "unavailable" }, { state: "ready" }], [list, { state: "unavailable" }]]) {
+      const { out } = await run(v4, a, b); assert.ok(out.includes(frame("unavailable")) && !out.includes("FORM")); assert.ok(out.includes(`href="/m/payments/prepaid?lease=${lease}&from=${back}"`));
+    }
+    for (const [a, b] of [[{ state: "forbidden" }, { state: "ready" }], [list, { state: "forbidden" }]]) await assert.rejects(run(v4, a, b), /to \/m\/noperm\?need=stmt\.generate/);
+  }
 });
