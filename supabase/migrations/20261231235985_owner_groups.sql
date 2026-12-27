@@ -54,14 +54,23 @@ CREATE UNIQUE INDEX owner_group_owners_listed ON app.owner_group_owners(group_id
 CREATE INDEX owner_group_owners_group ON app.owner_group_owners(group_id,org_id);
 CREATE INDEX owner_group_owners_contact ON app.owner_group_owners(org_id,contact_id);
 
--- People connected to this company in LINE who were in the group. Both times are LINE's own, so the order in which we handle them doesn't matter.
+-- People connected to this company in LINE who were in the group: one row for each LINE account and contact. Who that was is kept from the moment
+-- they were seen, so cancelling a connection later doesn't make the group speak while they still read along. An empty contact = deleted since.
+-- Both times are LINE's own, so the order in which we handle them doesn't matter.
 CREATE TABLE app.owner_group_people (
- group_id uuid NOT NULL REFERENCES app.owner_groups(id) ON DELETE CASCADE,
- identity_id uuid NOT NULL REFERENCES app.b033_line_identities(id) ON DELETE CASCADE,
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ group_id uuid NOT NULL,
+ org_id uuid NOT NULL,
+ contact_id uuid,
+ identity_id uuid REFERENCES app.b033_line_identities(id) ON DELETE SET NULL,
  seen_at timestamptz NOT NULL DEFAULT '-infinity',
  left_at timestamptz NOT NULL DEFAULT '-infinity',
- PRIMARY KEY (group_id,identity_id)
+ UNIQUE (group_id,identity_id,contact_id),
+ FOREIGN KEY (group_id,org_id) REFERENCES app.owner_groups(id,org_id) ON DELETE CASCADE,
+ FOREIGN KEY (org_id,contact_id) REFERENCES public.contacts(org_id,id) ON DELETE SET NULL (contact_id)
 );
+CREATE INDEX owner_group_people_group ON app.owner_group_people(group_id,org_id);
+CREATE INDEX owner_group_people_contact ON app.owner_group_people(org_id,contact_id);
 CREATE INDEX owner_group_people_identity ON app.owner_group_people(identity_id);
 
 -- Staff say on the page that a person has left. Needed when LINE's own event was missed, and for people LINE can't name to us.
@@ -109,15 +118,26 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  FROM (SELECT max(x.added_at) AS added FROM app.owner_group_owners x WHERE x.group_id=p_group AND x.contact_id=p_contact) o
   -- Somebody with two LINE accounts has left when both have.
   CROSS JOIN LATERAL (SELECT max(x.seen_at) AS seen,bool_and(x.left_at>x.seen_at AND (o.added IS NULL OR x.left_at>o.added)) AS all_left FROM app.owner_group_people x
-   JOIN app.b033_line_identities i ON i.id=x.identity_id JOIN public.contacts c ON c.id=p_contact AND c.user_id=i.user_id WHERE x.group_id=p_group) p
+   LEFT JOIN app.b033_line_identities i ON i.id=x.identity_id WHERE x.group_id=p_group AND (x.contact_id=p_contact OR i.user_id=(SELECT c.user_id FROM public.contacts c WHERE c.id=p_contact))) p
   LEFT JOIN app.owner_group_departures d ON d.group_id=p_group AND d.contact_id=p_contact
 $$;
 
--- Private. Staff of this company, by their account or by their own LINE connection.
-CREATE FUNCTION app.owner_group_is_staff(p_org uuid,p_contact uuid) RETURNS boolean
+-- Private. Staff of this company, by their account or by their own LINE connection. p_user = the account behind a contact or a LINE account.
+CREATE FUNCTION app.owner_group_is_staff(p_org uuid,p_user uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT EXISTS (SELECT 1 FROM public.contacts c JOIN public.org_members m ON m.org_id=c.org_id AND m.user_id=c.user_id AND m.status::text='active' WHERE c.org_id=p_org AND c.id=p_contact)
-  OR EXISTS (SELECT 1 FROM public.contacts c JOIN app.b033_line_identities i ON i.user_id=c.user_id AND app.helper_is_staff(p_org,i.provider_user_hash) WHERE c.org_id=p_org AND c.id=p_contact)
+ SELECT EXISTS (SELECT 1 FROM public.org_members m WHERE m.org_id=p_org AND m.user_id=p_user AND m.status::text='active')
+  OR EXISTS (SELECT 1 FROM app.b033_line_identities i WHERE i.user_id=p_user AND app.helper_is_staff(p_org,i.provider_user_hash))
+$$;
+
+-- Private. Who was seen in the group and is neither one of its owners nor staff, and hasn't left: they silence it. NULL = a contact deleted since.
+-- One person can be two contacts, for example owner and vendor with one account: whoever is an owner of this group is one, whichever contact was seen.
+CREATE FUNCTION app.owner_group_others(p_group uuid) RETURNS SETOF uuid
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT DISTINCT p.contact_id FROM app.owner_group_people p LEFT JOIN app.b033_line_identities i ON i.id=p.identity_id LEFT JOIN public.contacts c ON c.org_id=p.org_id AND c.id=p.contact_id
+ WHERE p.group_id=p_group AND CASE WHEN p.contact_id IS NULL THEN p.left_at<=p.seen_at ELSE app.owner_group_present(p.group_id,p.contact_id) END
+  AND NOT EXISTS (SELECT 1 FROM app.owner_group_owners o LEFT JOIN public.contacts oc ON oc.org_id=o.org_id AND oc.id=o.contact_id
+   WHERE o.group_id=p.group_id AND (o.contact_id=p.contact_id OR oc.user_id IN (i.user_id,c.user_id)))
+  AND NOT app.owner_group_is_staff(p.org_id,i.user_id) AND NOT app.owner_group_is_staff(p.org_id,c.user_id)
 $$;
 
 -- Private. Why the helper says nothing in this group; NULL = it may speak. Asked again every time, nothing is remembered.
@@ -132,11 +152,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
   WHEN EXISTS (SELECT 1 FROM app.owner_group_owners o WHERE o.group_id=g.id AND o.contact_id IS NULL) THEN 'deleted_person'
   -- Taken off the list, archived, or without a home by now, and still in the group.
   WHEN EXISTS (SELECT 1 FROM (SELECT o.contact_id,bool_or(o.removed_at IS NULL) AS listed FROM app.owner_group_owners o WHERE o.group_id=g.id GROUP BY o.contact_id) x
-    WHERE NOT (x.listed AND app.owner_group_owner_now(g.org_id,x.contact_id)) AND NOT (NOT x.listed AND app.owner_group_is_staff(g.org_id,x.contact_id))
+    WHERE NOT (x.listed AND app.owner_group_owner_now(g.org_id,x.contact_id)) AND NOT (NOT x.listed AND app.owner_group_is_staff(g.org_id,(SELECT c.user_id FROM public.contacts c WHERE c.org_id=g.org_id AND c.id=x.contact_id)))
      AND app.owner_group_present(g.id,x.contact_id)) THEN 'former_owner'
-  WHEN EXISTS (SELECT 1 FROM app.owner_group_people p JOIN app.b033_line_identities i ON i.id=p.identity_id JOIN public.contacts c ON c.org_id=g.org_id AND c.user_id=i.user_id
-    WHERE p.group_id=g.id AND NOT EXISTS (SELECT 1 FROM app.owner_group_owners o WHERE o.group_id=g.id AND o.contact_id=c.id)
-     AND NOT app.owner_group_is_staff(g.org_id,c.id) AND app.owner_group_present(g.id,c.id)) THEN 'other_person'
+  WHEN EXISTS (SELECT 1 FROM app.owner_group_others(g.id)) THEN 'other_person'
   WHEN NOT EXISTS (SELECT 1 FROM app.owner_group_owners o WHERE o.group_id=g.id AND o.removed_at IS NULL AND app.owner_group_present(g.id,o.contact_id)) THEN 'no_owner'
  END FROM app.owner_groups g WHERE g.id=p_group
 $$;
@@ -162,20 +180,31 @@ END $$;
 
 -- Private. Somebody connected to this company in LINE was in the group, or left it. Nobody else is noted.
 CREATE FUNCTION app.owner_group_note(p_group uuid,p_identity_hash text,p_left boolean,p_at timestamptz) RETURNS void
-LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- INSERT INTO app.owner_group_people AS o (group_id,identity_id,seen_at,left_at)
-  SELECT g.id,i.id,CASE WHEN p_left THEN '-infinity'::timestamptz ELSE p_at END,CASE WHEN p_left THEN p_at ELSE '-infinity'::timestamptz END
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE v_seen timestamptz:=CASE WHEN p_left THEN '-infinity'::timestamptz ELSE p_at END; v_left timestamptz:=CASE WHEN p_left THEN p_at ELSE '-infinity'::timestamptz END;
+BEGIN
+ -- Known here already, also when the connection has been cancelled or the contact deleted since. The caller holds the group's row.
+ UPDATE app.owner_group_people x SET seen_at=greatest(x.seen_at,v_seen),left_at=greatest(x.left_at,v_left)
   FROM app.owner_groups g JOIN app.b033_line_identities i ON i.line_channel_id=g.line_channel_id AND i.provider_user_hash=p_identity_hash
-   JOIN public.contacts c ON c.org_id=g.org_id AND c.user_id=i.user_id
-  WHERE g.id=p_group AND g.ended_at IS NULL AND (
-   EXISTS (SELECT 1 FROM app.owner_group_people x WHERE x.group_id=g.id AND x.identity_id=i.id)
-   OR (i.status='linked' AND i.unlinked_at IS NULL AND EXISTS (SELECT 1 FROM public.line_account_links k WHERE k.org_id=g.org_id AND k.contact_id=c.id
-     AND k.login_identity_id=i.id AND k.status::text='linked' AND k.unlinked_at IS NULL)))
- ON CONFLICT (group_id,identity_id) DO UPDATE SET seen_at=greatest(o.seen_at,excluded.seen_at),left_at=greatest(o.left_at,excluded.left_at)
-$$;
+  WHERE g.id=p_group AND x.group_id=g.id AND x.identity_id=i.id;
+ INSERT INTO app.owner_group_people(group_id,org_id,contact_id,identity_id,seen_at,left_at)
+  SELECT g.id,g.org_id,k.contact_id,i.id,v_seen,v_left
+  FROM app.owner_groups g JOIN app.b033_line_identities i ON i.line_channel_id=g.line_channel_id AND i.provider_user_hash=p_identity_hash AND i.status='linked' AND i.unlinked_at IS NULL
+   JOIN public.line_account_links k ON k.org_id=g.org_id AND k.login_identity_id=i.id AND k.status::text='linked' AND k.unlinked_at IS NULL
+  WHERE g.id=p_group AND g.ended_at IS NULL ON CONFLICT (group_id,identity_id,contact_id) DO NOTHING;
+END $$;
 
--- The code was posted in a group at p_at, by LINE's clock. NULL = not a code of an owners' group; the caller goes on with the tenants' phrase. Whoever posts it, only the code counts.
-CREATE FUNCTION app.owner_group_tie(p_channel uuid,p_group_hash text,p_code_hash text,p_at timestamptz) RETURNS text
+-- Private. A tie nobody confirmed within a day is over, also when nobody wrote since: it must not keep a new code out.
+CREATE FUNCTION app.owner_group_lapse(p_channel uuid,p_group_hash text) RETURNS void
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE r record;
+BEGIN
+ FOR r IN SELECT g.id FROM app.owner_groups g WHERE g.line_channel_id=p_channel AND g.group_hash=p_group_hash AND g.ended_at IS NULL AND g.confirmed_at IS NULL
+  AND g.tied_at<=clock_timestamp()-interval '24 hours' FOR UPDATE LOOP PERFORM app.owner_group_finish(r.id,'unanswered'); END LOOP;
+END $$;
+
+-- The code was posted in a group at p_at, by LINE's clock. NULL = not a code of an owners' group; the caller goes on with the tenants' phrase. Whoever posts it, only the code counts; they are noted like anybody who writes.
+CREATE FUNCTION app.owner_group_tie(p_channel uuid,p_group_hash text,p_identity_hash text,p_code_hash text,p_at timestamptz) RETURNS text
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE g app.owner_groups;
 BEGIN
@@ -188,9 +217,11 @@ BEGIN
  IF g.tied_at IS NOT NULL THEN RETURN 'used'; END IF;
  IF g.code_expires_at<=clock_timestamp() THEN RETURN 'expired'; END IF;
  IF NOT app.owner_group_on(g.org_id) OR app.b137_channel_active(g.org_id,p_channel) IS NOT TRUE THEN RETURN 'off'; END IF;
+ PERFORM app.owner_group_lapse(p_channel,p_group_hash);
  IF EXISTS (SELECT 1 FROM app.owner_groups x WHERE x.line_channel_id=p_channel AND x.group_hash=p_group_hash AND x.ended_at IS NULL)
   OR EXISTS (SELECT 1 FROM app.helper_group_setups s WHERE s.line_channel_id=p_channel AND s.group_hash=p_group_hash AND s.ended_at IS NULL AND s.expires_at>clock_timestamp()) THEN RETURN 'already'; END IF;
  UPDATE app.owner_groups x SET group_hash=p_group_hash,tied_at=least(clock_timestamp(),p_at) WHERE x.id=g.id;
+ PERFORM app.owner_group_note(g.id,p_identity_hash,false,p_at);
  INSERT INTO public.audit_log(org_id,actor_role,table_name,row_id,action,event_type) VALUES(g.org_id,'app','owner_groups',g.id::text,'update','owner_group_tied');
  RETURN 'tied';
 END $$;
@@ -200,6 +231,7 @@ CREATE FUNCTION app.owner_group_not_twice() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
  PERFORM pg_advisory_xact_lock(hashtextextended('condola:line-group-tie:' || NEW.group_hash,0));
+ PERFORM app.owner_group_lapse(NEW.line_channel_id,NEW.group_hash);
  IF EXISTS (SELECT 1 FROM app.owner_groups g WHERE g.line_channel_id=NEW.line_channel_id AND g.group_hash=NEW.group_hash AND g.ended_at IS NULL) THEN
   RAISE EXCEPTION 'owner_group' USING ERRCODE='23505'; END IF;
  RETURN NEW;
@@ -230,9 +262,9 @@ BEGIN
  -- LINE's clock and ours are two clocks. Nothing written before the notice is read, however late LINE delivers it.
  IF p_at<g.told_at+interval '2 seconds' THEN RETURN '{"do":"silent"}'; END IF;
  SELECT c.id,c.user_id INTO v_contact,v_user FROM app.b033_line_identities i JOIN public.contacts c ON c.org_id=g.org_id AND c.user_id=i.user_id
-  JOIN public.line_account_links k ON k.org_id=c.org_id AND k.contact_id=c.id AND k.login_identity_id=i.id AND k.status::text='linked' AND k.unlinked_at IS NULL AND k.identity_verified_at IS NOT NULL
+  JOIN public.line_account_links k ON k.org_id=c.org_id AND k.contact_id=c.id AND k.login_identity_id=i.id AND k.status::text='linked' AND k.unlinked_at IS NULL AND k.identity_verified_at IS NOT NULL AND k.persona='owner'
   JOIN app.owner_group_owners o ON o.group_id=g.id AND o.contact_id=c.id AND o.removed_at IS NULL
-  WHERE i.line_channel_id=p_channel AND i.provider_user_hash=p_identity_hash AND i.persona='owner' AND i.status='linked' AND i.unlinked_at IS NULL LIMIT 1;
+  WHERE i.line_channel_id=p_channel AND i.provider_user_hash=p_identity_hash AND i.status='linked' AND i.unlinked_at IS NULL LIMIT 1;
  IF v_contact IS NULL OR NOT app.owner_group_owner_now(g.org_id,v_contact) THEN RETURN '{"do":"silent"}'; END IF;
  -- Their newest acceptance has to be of a policy that names groups and the AI.
  IF (SELECT s.privacy_version=ANY(p_policies) FROM public.consents s WHERE s.user_id=v_user ORDER BY s.recorded_at DESC,s.id DESC LIMIT 1) IS NOT TRUE THEN RETURN '{"do":"silent"}'; END IF;
@@ -343,7 +375,7 @@ BEGIN
   IF NOT FOUND THEN RETURN 'already'; END IF;
  ELSIF p_act='left' THEN
   IF NOT EXISTS (SELECT 1 FROM app.owner_group_owners o WHERE o.group_id=g.id AND o.contact_id=p_contact) AND NOT EXISTS (SELECT 1 FROM app.owner_group_people p
-    JOIN app.b033_line_identities i ON i.id=p.identity_id JOIN public.contacts c ON c.org_id=p_org AND c.user_id=i.user_id AND c.id=p_contact WHERE p.group_id=g.id) THEN RETURN 'missing'; END IF;
+    WHERE p.group_id=g.id AND p.contact_id=p_contact) THEN RETURN 'missing'; END IF;
   INSERT INTO app.owner_group_departures AS d (group_id,org_id,contact_id) VALUES(g.id,p_org,p_contact) ON CONFLICT (group_id,contact_id) DO UPDATE SET said_at=excluded.said_at;
  ELSE RETURN 'missing'; END IF;
  INSERT INTO public.audit_log(org_id,actor_user_id,actor_role,table_name,row_id,action,event_type,new_row)
@@ -370,14 +402,15 @@ BEGIN
  RETURN coalesce((SELECT jsonb_agg(jsonb_build_object('id',g.id,'createdAt',g.created_at,'codeUntil',CASE WHEN g.tied_at IS NULL THEN g.code_expires_at END,'tiedAt',g.tied_at,
    'confirmedAt',g.confirmed_at,'name',g.shown_name,'members',g.shown_members,'told',g.told_at IS NOT NULL,'silent',CASE WHEN g.tied_at IS NOT NULL THEN app.owner_group_silent(g.id) END,
    'owners',(SELECT coalesce(jsonb_agg(jsonb_build_object('contactId',c.id,'name',c.display_name,'listed',x.listed,'ownerNow',app.owner_group_owner_now(p_org,c.id),
-      'present',app.owner_group_present(g.id,c.id),'connected',EXISTS (SELECT 1 FROM public.line_account_links k WHERE k.org_id=p_org AND k.contact_id=c.id
-       AND k.line_channel_id=g.line_channel_id AND k.status::text='linked' AND k.unlinked_at IS NULL AND k.login_identity_id IS NOT NULL)) ORDER BY x.listed DESC,c.display_name,c.id),'[]'::jsonb)
+      'present',app.owner_group_present(g.id,c.id),'connected',EXISTS (SELECT 1 FROM public.line_account_links k JOIN app.b033_line_identities i ON i.id=k.login_identity_id AND i.line_channel_id=g.line_channel_id AND i.status='linked' AND i.unlinked_at IS NULL
+       WHERE k.org_id=p_org AND k.contact_id=c.id AND k.persona='owner' AND k.status::text='linked' AND k.unlinked_at IS NULL AND k.identity_verified_at IS NOT NULL)) ORDER BY x.listed DESC,c.display_name,c.id),'[]'::jsonb)
      FROM (SELECT o.contact_id,bool_or(o.removed_at IS NULL) AS listed FROM app.owner_group_owners o WHERE o.group_id=g.id AND o.contact_id IS NOT NULL GROUP BY o.contact_id) x
       JOIN public.contacts c ON c.org_id=p_org AND c.id=x.contact_id),
    'others',(SELECT coalesce(jsonb_agg(jsonb_build_object('contactId',c.id,'name',c.display_name) ORDER BY c.display_name,c.id),'[]'::jsonb)
-     FROM public.contacts c WHERE c.org_id=p_org AND EXISTS (SELECT 1 FROM app.owner_group_people p JOIN app.b033_line_identities i ON i.id=p.identity_id WHERE p.group_id=g.id AND i.user_id=c.user_id)
-      AND NOT EXISTS (SELECT 1 FROM app.owner_group_owners o WHERE o.group_id=g.id AND o.contact_id=c.id) AND NOT app.owner_group_is_staff(p_org,c.id) AND app.owner_group_present(g.id,c.id)))
-   ORDER BY g.created_at DESC,g.id) FROM app.owner_groups g WHERE g.org_id=p_org AND g.ended_at IS NULL AND (g.tied_at IS NOT NULL OR g.code_expires_at>clock_timestamp())),'[]'::jsonb);
+     FROM app.owner_group_others(g.id) x JOIN public.contacts c ON c.org_id=p_org AND c.id=x),
+   'deletedOthers',EXISTS (SELECT 1 FROM app.owner_group_others(g.id) x WHERE x IS NULL))
+   ORDER BY g.created_at DESC,g.id) FROM app.owner_groups g WHERE g.org_id=p_org AND g.ended_at IS NULL
+    AND CASE WHEN g.confirmed_at IS NOT NULL THEN true WHEN g.tied_at IS NOT NULL THEN g.tied_at>clock_timestamp()-interval '24 hours' ELSE g.code_expires_at>clock_timestamp() END),'[]'::jsonb);
 END $$;
 
 -- An owners' group, and a waiting code for one, keep the account in the group too.
@@ -396,7 +429,7 @@ BEGIN
   EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC,anon,authenticated,service_role',f);
  END LOOP;
 END $rights$;
-GRANT EXECUTE ON FUNCTION app.owner_group_tie(uuid,text,text,timestamptz), app.owner_group_shown(uuid,text,text,integer), app.owner_group_heard(uuid,text,text,timestamptz,text,text[]),
+GRANT EXECUTE ON FUNCTION app.owner_group_tie(uuid,text,text,text,timestamptz), app.owner_group_shown(uuid,text,text,integer), app.owner_group_heard(uuid,text,text,timestamptz,text,text[]),
  app.owner_group_moved(uuid,text,text[],boolean,timestamptz), app.owner_group_told(uuid,text,text,integer), app.owner_group_removed(uuid,text,timestamptz), app.owner_group_purge() TO service_role;
 GRANT EXECUTE ON FUNCTION app.owner_group_code(uuid,uuid[],text), app.owner_group_decide(uuid,uuid,boolean), app.owner_group_change(uuid,uuid,uuid,text), app.owner_group_end(uuid,uuid),
  app.owner_group_list(uuid) TO authenticated;

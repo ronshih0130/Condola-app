@@ -19,6 +19,13 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
   keep: <T>(run: () => Promise<T>, code: string) => Promise<T | null> }): OwnerGroupResponder {
   const store = deps.store ?? ownerGroupStore, look = deps.look ?? createGroupLook();
 
+  /** For every message of every group: twice at once, without the long waits, so a failure here doesn't hold up the tenants' helper behind it. */
+  const quick = async <T>(run: () => Promise<T>, code: string): Promise<T | null> => {
+    for (let n = 0; n < 2; n++) try { return await run(); } catch { /* Tried again. */ }
+    deps.log(code);
+    return null;
+  };
+
   return async (event, at, fresh) => {
     const { channelId, group } = at;
     const show = async () => {
@@ -36,10 +43,10 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
     if (event.kind === "joined") return act(await deps.keep(() => store.moved(channelId, group, at.people, false, event.at), "owner_group_joined_not_saved"));
     const code = event.kind === "message" ? normalizePhrase(event.text) : null;
     if (code) {
-      const tied = await store.tie(channelId, group, phraseHash(code), event.at);
+      const tied = await quick(() => store.tie(channelId, group, at.person, phraseHash(code), event.at), "owner_group_tie_failed");
       if (tied === "tied") return show();
       if (tied) { deps.log(`owner_group_code_${tied}`); return SILENT; }
     }
-    return act(await deps.keep(() => store.heard(channelId, group, at.person, event.at), "owner_group_heard_not_saved"));
+    return act(await quick(() => store.heard(channelId, group, at.person, event.at), "owner_group_heard_not_saved"));
   };
 }

@@ -16,7 +16,7 @@ type Raw = Record<string, unknown>;
 const event = (type: string, body: Raw = {}) => ({ webhookEventId: `event-${++serial}`, type, timestamp: now.getTime(), replyToken: "token", source: { type: "group", groupId, userId: person }, ...body }) as unknown as WebhookEvent;
 const say = (text: string) => event("message", { message: { id: "m1", type: "text", text } });
 
-function setup(over: Partial<OwnerGroupStore> = {}, name: { name: string; members: number } | null = { name: "範例群組", members: 4 }) {
+function setup(over: Partial<OwnerGroupStore> = {}, name: { name: string; members: number } | null = { name: "範例群組", members: 4 }, where: Record<string, string> = env) {
   const calls: unknown[][] = [], tenants: string[] = [], logs: string[] = [];
   const record = <A extends unknown[], R>(what: string, run: (...args: A) => Promise<R>) => (...args: A) => { calls.push([what, ...args]); return run(...args); };
   const store: OwnerGroupStore = {
@@ -27,7 +27,7 @@ function setup(over: Partial<OwnerGroupStore> = {}, name: { name: string; member
   const helper = new Proxy({}, { get: (_, key: string) => async () => { tenants.push(key); return null; } }) as unknown as HelperStore;
   const log = (one: string) => logs.push(one);
   const keep = async <T>(run: () => Promise<T>, what: string) => { try { return await run(); } catch { log(what); return null; } };
-  const respond = createHelperResponder({ env, now: () => now, store: helper, log, owners: createOwnerGroup({ store, look: async (...at) => { calls.push(["look", ...at]); return name; }, log, keep }) });
+  const respond = createHelperResponder({ env: where, now: () => now, store: helper, log, owners: createOwnerGroup({ store, look: async (...at) => { calls.push(["look", ...at]); return name; }, log, keep }) });
   return { calls, tenants, logs, answer: (raw: WebhookEvent, fresh = true) => respond.answer(raw, channel, fresh) };
 }
 const step = (one: OwnerGroupStep) => async () => one;
@@ -41,7 +41,7 @@ test("PLT-60 owners: another group goes to the tenants' helper as before", async
 test("PLT-60 owners: the code ties the group in silence, and staff get to see its name", async () => {
   const s = setup({ tie: async () => "tied" });
   assert.deepEqual(await s.answer(say(` ${code.toUpperCase()} `)), { messages: [] });
-  assert.deepEqual(s.calls.map(call => call[0]), ["tie", "look", "shown"]); assert.equal(s.calls[0][3], phraseHash(code)); assert.deepEqual(s.calls[0][4], now); assert.deepEqual(s.calls[2].slice(3), ["範例群組", 4]);
+  assert.deepEqual(s.calls.map(call => call[0]), ["tie", "look", "shown"]); assert.equal(s.calls[0][4], phraseHash(code)); assert.deepEqual(s.calls[0][5], now); assert.deepEqual(s.calls[2].slice(3), ["範例群組", 4]);
   assert.doesNotMatch(JSON.stringify(s.calls.filter(call => call[0] !== "look")), new RegExp(`${code}|${person}|${groupId}`), "only hashes reach the database"); assert.deepEqual(s.tenants, []);
   for (const why of ["ended", "used", "expired", "off", "already"]) {
     const no = setup({ tie: async () => why }); assert.deepEqual(await no.answer(say(code)), { messages: [] }); assert.deepEqual([no.logs, no.tenants, no.calls.length], [[`owner_group_code_${why}`], [], 1]);
@@ -79,4 +79,15 @@ test("PLT-60 the group's name: two reads at LINE, only its name and the number o
   assert.deepEqual(seen.sort(), [`GET https://api.line.me/v2/bot/group/${groupId}/members/count`, `GET https://api.line.me/v2/bot/group/${groupId}/summary`]);
   for (const odd of [look({ summary: {} }), look({ summary: null }), look({ "members/count": { count: "4" } }), look({}, null), look({}, "bad token\n"), look({}, "local-token", 404)]) assert.equal(await odd("channel", groupId), null);
   const before = seen.length; assert.equal(await look()("channel", "../../other"), null); assert.equal(seen.length, before);
+});
+test("PLT-60 owners: a failure here is tried once more, then the tenants' helper goes on, also with its own phrase", async () => {
+  const broken = async () => { throw new Error("no database"); }, s = setup({ heard: broken, tie: broken });
+  await s.answer(say("冷氣不冷")); assert.deepEqual([s.calls.map(call => call[0]), s.logs, s.tenants.includes("speaker")], [["heard", "heard"], ["owner_group_heard_not_saved"], true]);
+  s.calls.length = s.logs.length = 0; await s.answer(say(code)); assert.deepEqual(s.calls.map(call => call[0]), ["tie", "tie", "heard", "heard"]); assert.ok(s.tenants.includes("redeem"));
+});
+test("PLT-60 owners: after the test window who joined or left is still noted, and nothing is said", async () => {
+  const s = setup({ moved: step({ do: "tell", round: 1 }), heard: step({ do: "tell", round: 1 }) }, undefined, { ...env, HELPER_GROUP_TEST_UNTIL: "2026-12-26T00:00:00+08:00" });
+  for (const type of ["memberJoined", "memberLeft"]) assert.deepEqual(await s.answer(event(type, { [type === "memberJoined" ? "joined" : "left"]: { members: [{ userId: person }] } })), { messages: [] });
+  assert.deepEqual(await s.answer(say("大家好")), { messages: [] }); assert.deepEqual(s.calls.map(call => [call[0], call[4]]), [["moved", false], ["moved", true]]);
+  const other = setup({}, undefined, { ...env, HELPER_GROUP_TEST_UNTIL: "2026-12-26T00:00:00+08:00" }); await other.answer(event("memberJoined", { joined: { members: [{ userId: person }] } })); assert.deepEqual(other.tenants, [], "a tenants' group as before");
 });
