@@ -196,7 +196,20 @@ test("PLT-60 owners: an owner who is also a vendor, or whose LINE was first conn
   const second = await one("INSERT INTO contacts(org_id,is_vendor,display_name,phone_e164,vendor_trade,locale) VALUES($1,true,'Synthetic vendor','+886900000096','plumbing','zh-TW') RETURNING id::text", [ORG_ID]);
   const invite = await one("INSERT INTO app.b026_vendor_account_invites(org_id,contact_id,user_id,token_hash,created_by,expires_at,claimed_at) VALUES($1,$2,$3,$4,$5,now()+interval '1 day',now()) RETURNING id::text", [ORG_ID, second, a.user, phraseHash(randomUUID()), USERS.admin]);
   await q("INSERT INTO app.b026_vendor_accounts(org_id,contact_id,user_id,invite_id) VALUES($1,$2,$3,$4)", [ORG_ID, second, a.user, invite]);
-  await connect({ contact: second, user: a.user }, "vendor"); assert.equal((await heard(g.where, a.line))!.do, "read"); assert.equal(await silent(g.id), null);
+  // One LINE account, two roles: exactly this account writes in the group.
+  await q(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,login_identity_id,identity_verified_at,persona)
+    SELECT $1,$2,$3,'linked',now(),i.id,now(),'vendor' FROM app.b033_line_identities i WHERE i.user_id=$4`, [ORG_ID, second, channel, a.user]);
+  assert.equal((await heard(g.where, a.line))!.do, "read"); assert.equal(await silent(g.id), null);
+  assert.equal(await one<number>("SELECT count(*)::int FROM app.owner_group_people WHERE group_id=$1", [g.id]), 2, "both roles are noted");
+});
+test("PLT-60 owners: with two LINE accounts a person has left only when both have, and staff who were on the list don't silence it", async () => {
+  const a = await owner(), g = await ready(a), tenant = await person("tenant"), first = await connect(tenant, "tenant"); await accept(a.user); await heard(g.where, first);
+  await q("DELETE FROM line_account_links WHERE contact_id=$1", [tenant.contact]); await q("UPDATE app.b033_line_identities SET status='unlinked',unlinked_at=now() WHERE user_id=$1", [tenant.user]);
+  const second = await connect(tenant, "tenant"); await heard(g.where, second); assert.equal(await one<number>("SELECT count(*)::int FROM app.owner_group_people WHERE group_id=$1 AND contact_id=$2", [g.id, tenant.contact]), 2);
+  await send(moves("memberLeft", first, g.where, { timestamp: Date.now() + 5000 })); assert.equal(await silent(g.id), "other_person", "the other account is still there");
+  await send(moves("memberLeft", second, g.where, { timestamp: Date.now() + 5000 })); assert.equal(await silent(g.id), null);
+  const b = await owner(), h = await ready(a, b); await change(h.id, b.contact, "remove"); assert.equal(await silent(h.id), "former_owner");
+  await q("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active')", [ORG_ID, b.user]); assert.equal(await silent(h.id), null, "staff of this company");
 });
 test("PLT-60 owners: who posts the code is noted, and a tie nobody confirmed keeps no new code out", async () => {
   const a = await owner(), where = newGroup(), tenant = await person("tenant"), line = await connect(tenant, "tenant"), first = await makeCode([a.contact]); await send(says(line, first.code, where));
