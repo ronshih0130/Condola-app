@@ -298,8 +298,9 @@ test("the connection breaks in the middle, after the bills were made: nothing is
       () => act(body), async waiting => {
         const [{ made }] = await q<{ made: boolean }>("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=$1 AND locktype='relation' AND relation='app.j32_full_bill_occurrences'::regclass AND mode='RowExclusiveLock') AS made", [waiting]);
         assert.equal(made, true, "the bills were already made in that transaction"); await q("SELECT pg_terminate_backend($1)", [waiting]);
-      }) as { ok: boolean };
-    assert.equal(answer.ok, false); assert.deepEqual(await everything(), before); assert.ok((await save(body)).ok);
+      }) as { ok: boolean; error?: string };
+    // While saving nobody can know it, so the page says that and sends the same request again.
+    assert.deepEqual([answer.ok, answer.error], [false, act === check ? "failed" : "unknown"]); assert.deepEqual(await everything(), before); assert.ok((await save(body)).ok);
   }
 });
 

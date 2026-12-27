@@ -126,15 +126,16 @@ function Prepaid({ locale, v4, leases, read, leaseId, cancelHref, from, panel }:
   };
 
   const btn = v4 ? "b4-btn" : "btn", quiet = v4 ? "b4-lk" : "v3-record-link", note = v4 ? "b4-note" : undefined, say = v4 ? "b4-say" : undefined;
-  const Box = ({ children }: { children: ReactNode }) => <div className={v4 ? "b4-form" : "v3-record-money"} aria-live="polite">{children}</div>;
-  if (done) return Box({ children: <>
+  const end = (label: string, button?: ReactNode) => v4 ? <div className="b4-record-end">{button}<a className={quiet} href={cancelHref}>{label}</a></div> : <>{button}<a className={quiet} href={cancelHref}>{label}</a></>;
+  const box = (children: ReactNode) => <div className={v4 ? "b4-form" : "v3-record-money"} aria-live="polite">{children}</div>;
+  if (done) return box(<>
     <p className={say} data-testid="prepaid-done">{done === "same" ? mgt226Copy(locale).notAgain : fill(c.done, { n: done.bills, amount: done.amount })}</p>
     {done !== "same" && done.late ? <p data-testid="payment-month-saved">{lateMoneyText(locale, "saved", done.late)}</p> : null}
-    <div className={v4 ? "b4-record-end" : undefined}><a className={quiet} href={cancelHref}>{c.back}</a></div></> });
+    {end(c.back)}</>);
 
-  const why = no ?? (read?.state === "no" ? read : null), end = (label: string, button?: ReactNode) => <div className={v4 ? "b4-record-end" : undefined}>{button}<a className={quiet} href={cancelHref}>{label}</a></div>;
+  const why = no ?? (read?.state === "no" ? read : null);
   // Rent that goes to the owner: the lease isn't in the list, so there is nothing to choose either.
-  if (why?.why === "owner") return Box({ children: <><WhyNot no={why} leaseId={leaseId} panel={panel} locale={locale} v4={v4} />{end(c.back)}</> });
+  if (why?.why === "owner") return box(<><WhyNot no={why} leaseId={leaseId} panel={panel} locale={locale} v4={v4} />{end(c.back)}</>);
   const line = (field: Field) => problem?.at === field ? <span className={v4 ? "b4-err" : undefined} role="alert" id={`${id}-${field}`} ref={alertRef} tabIndex={-1}>{problem.text}</span> : null;
   const told = (field: Field) => problem?.at === field ? { "aria-invalid": true, "aria-describedby": `${id}-${field}` } as const : {};
   const field = (label: string, input: ReactNode, below?: ReactNode) => <div className={v4 ? "b4-record-field" : "v3-record-fields"}><label className={v4 ? "b4-f" : undefined}>{label}{input}</label>{below}</div>;

@@ -44,7 +44,7 @@ const copy = {
     failed: "No bills were created and the payment wasn't recorded. Please try again.",
     unknown: "We couldn't confirm the result. Select \"Try again\"; nothing will be recorded twice.", retry: "Try again",
     moveOut: "A move-out date or notice is recorded for this lease, so bills can't be created in advance.",
-    report: "A payment report for this lease is waiting. Please handle it first.", viewReport: "View report",
+    report: "A reported payment on this lease isn't confirmed yet. Please handle it first.", viewReport: "View report",
     month: "The {month} bill can't be created right now.",
     between: "There is no bill for {month}. Please handle that month before recording rent paid in advance.",
     owner: "This page is only for rent paid to the company. Rent for this lease goes straight to the owner. Record each month's rent after that month's bill has been created.", back: "Back",

@@ -201,7 +201,6 @@ const provesUndone = (error: unknown) => error instanceof FlowError
 /** Every lock that others wait for is taken in their order: the owners' months, the lease's bills (paper lease correction, move-out
  * day, 帳單預覽), the lease's reports; then what the two writers take. */
 async function writeOn(client: Client, session: Session, input: PrepaidInput & { amount: number }, locale: Locale, step: "check" | "save" | "same") {
-  await client.query("SET LOCAL statement_timeout='15s'");
   await lockOwnerMonths(client, session.orgId);
   await client.query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))", [session.orgId, `monthly-rent:${input.leaseId.toLowerCase()}`]);
   await lockLeaseReports(client, session.orgId, input.leaseId);
