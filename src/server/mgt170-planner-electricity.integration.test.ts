@@ -10,8 +10,9 @@ import { scheduleHarness, ORG_ID, USERS } from "./r34-handover-schedule-fixtures
 // script puts it back inside a transaction that is rolled back.
 const MONTH = "2032-02-01", TODAY = "2032-02-03";
 // Later migrations changed some of the same functions (MGT-157-AC9, MGT-208, Spec-Change: and MGT-236 with its later correction), so they are undone first.
+// Spec-Change: B-014 moved a condition out of a function MGT-236 also changed, so it goes before all of them.
 // Spec-Change: MGT-169 item 9 changed both planners, and MGT-241 two other functions last, so they go before all of them.
-const before = ["20261231235960_ownership_company_day.sql", "20261231235920_rate_per_room.sql", "20261231235910_report_fee_parts.sql", "20261231235905_next_lease_and_short_months.sql", "20261231235890_deposit_share_after_correction.sql", "20261231235870_void_deposit_topup.sql", "20261231235860_deposit_in_owner_report.sql", "20261231235855_even_split_by_days.sql", "20261231235850_deposit_settles_bills.sql", "20261231235845_settlement_electricity_by_hand.sql"].map(name => readFileSync(`scripts/rollback/${name}`, "utf8")).join("\n").replace(/^(BEGIN|COMMIT);$/gm, "");
+const before = ["20261231235980_one_report_reader.sql", "20261231235960_ownership_company_day.sql", "20261231235920_rate_per_room.sql", "20261231235910_report_fee_parts.sql", "20261231235905_next_lease_and_short_months.sql", "20261231235890_deposit_share_after_correction.sql", "20261231235870_void_deposit_topup.sql", "20261231235860_deposit_in_owner_report.sql", "20261231235855_even_split_by_days.sql", "20261231235850_deposit_settles_bills.sql", "20261231235845_settlement_electricity_by_hand.sql"].map(name => readFileSync(`scripts/rollback/${name}`, "utf8")).join("\n").replace(/^(BEGIN|COMMIT);$/gm, "");
 let h: Awaited<ReturnType<typeof scheduleHarness>>;
 test.before(async () => {
   h = await scheduleHarness();

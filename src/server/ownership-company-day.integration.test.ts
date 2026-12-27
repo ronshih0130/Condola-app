@@ -436,7 +436,7 @@ describe("MGT-236 move-out settlement", () => {
   }
 });
 
-const migration = "20261231235960_ownership_company_day";
+const migration = "20261231235960_ownership_company_day", later = "20261231235980_one_report_reader"; // Spec-Change: `later` changed one of the same functions, so it goes first
 const functions = [
   "m176_new_lease", "m176_gateway_internal", "plt77_payees_to_choose", "statement_document",
   "b071_intent_core", "b071_owner_renewal_context", "b011_count_for_owner", "b011_owner_view",
@@ -450,6 +450,8 @@ const definitions = () => q<{ name: string; prosrc: string; anon: boolean; provo
 test("OWN-33 rollback and reapply: no earlier home, no extension for a former owner, identical catalog except bodies", async () => {
   const notes = JSON.parse(readFileSync(`supabase/migration-notes/${migration}.json`, "utf8"));
   assert.equal(notes.addOnly, false);
+  const newest = await definitions();
+  await db.query(readFileSync(`scripts/rollback/${later}.sql`, "utf8"));
   assert.match(notes.reason, /ownership/i);
   const head = await definitions();
   assert.deepEqual(head.map(r => r.name).sort(), [...functions].sort());
@@ -482,6 +484,8 @@ test("OWN-33 rollback and reapply: no earlier home, no extension for a former ow
     await db.query(readFileSync(`supabase/migrations/${migration}.sql`, "utf8"));
   }
   assert.deepEqual(await definitions(), head);
+  await db.query(readFileSync(`supabase/migrations/${later}.sql`, "utf8"));
+  assert.deepEqual(await definitions(), newest);
   for (const { h, session, expected, label } of samples) {
     assert.deepEqual(await rights(h, session), visible(expected.current), label);
   }
