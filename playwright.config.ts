@@ -1,6 +1,9 @@
 import { defineConfig, devices } from "@playwright/test";
 import { E2E_JOIN_SECRET } from "./e2e/join-secret";
 
+// Team invitations are on for the demo company only, for the tests and for their server. Without it three tests of them are skipped.
+process.env.TEAM_INVITES_ORG_ALLOWLIST ||= "10000000-0000-4000-8000-000000000001";
+
 export default defineConfig({
   testDir: "./e2e",
   testIgnore: "**/plt59-line-join-webkit.spec.ts",
