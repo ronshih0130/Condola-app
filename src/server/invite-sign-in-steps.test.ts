@@ -159,6 +159,23 @@ test("PLT-34 staff join opens enrolment before staff entry", async () => {
     name: "", password: "", confirm: "", consent: true, shown: await terms.shownTerms() }));
 });
 
+test("PLT-56 a colleague whose link is busy is asked to try again; a used link says so", async t => {
+  const saved = process.env.ESIGN_EMAIL_SECRET;
+  t.after(() => { if (saved === undefined) delete process.env.ESIGN_EMAIL_SECRET; else process.env.ESIGN_EMAIL_SECRET = saved; });
+  process.env.ESIGN_EMAIL_SECRET = crypto.randomBytes(32).toString("hex");
+  const { actions, mocks, jar } = request("team_member");
+  const token = crypto.randomBytes(32).toString("base64url"), shownNow = await terms.shownTerms();
+  const held = { id: crypto.randomUUID(), email: "colleague@example.test", shown: shownNow, agreedAt: Date.now(), token, name: "Synthetic" };
+  const slot = joinCode.joinCodeCookie(joinCode.STAFF_SLOT);
+  jar.set(slot, joinCode.sealJoinCode(joinCode.STAFF_SLOT, held));
+  for (const [answer, error] of [["timeout", "errors.portalTimeout"], ["used", "errors.teamInviteUnavailable"], ["auth", "i_portal_password_wrong"]] as const) {
+    Object.assign(mocks["./auth"], { acceptInvite: async () => ({ ok: false, error: answer, kind: "team_member" }) });
+    assert.deepEqual(await actions.actionAcceptTeamJoin({ step: "signin", token, name: "", password: "Synthetic-1234", confirm: "", consent: true, shown: shownNow }),
+      { ok: false, error });
+    assert.ok(jar.has(slot), "the code stays for the next try");
+  }
+});
+
 test("MGT-159 signup and confirmation actions return to firm setup after the second step", async () => {
   const { mocks, actions, expectStep } = request();
   const legacy = load<typeof import("./signup-actions")>("./signup-actions.ts", mocks);

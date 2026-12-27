@@ -104,11 +104,16 @@ export function resolveConnectionString(
 /**
  * A connection the caller ends itself. `pipeline`: pg sends each statement at once instead of waiting for the answer to
  * the one before; the server still runs them one by one, in order.
+ * A caller with a shorter remaining budget may shorten the connection timeout.
  */
-export async function openClient(options?: { pipeline?: boolean }): Promise<{ client: Client; end: () => Promise<void> }> {
+export async function openClient(options?: { pipeline?: boolean; connectTimeoutMs?: number }): Promise<{ client: Client; end: () => Promise<void> }> {
+  const connectionTimeoutMillis = options?.connectTimeoutMs ?? 8000;
+  if (!Number.isInteger(connectionTimeoutMillis) || connectionTimeoutMillis < 1 || connectionTimeoutMillis > 8000) {
+    throw new RangeError("Connection timeout out of range");
+  }
   const client = new Client({
     connectionString: resolveConnectionString(),
-    connectionTimeoutMillis: 8000,
+    connectionTimeoutMillis,
     ...(options?.pipeline ? { pipeline: true } : {}),
   });
   const ended = { current: false };

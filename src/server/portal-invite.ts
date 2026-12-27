@@ -6,8 +6,8 @@ import { joinStateOn } from "./join-records";
 import { cancelledEmailOn, joinEmailTakenKey } from "./join-email";
 import { authEmailTaken, mintedLoginEmail, mintPortalLoginEmail, portalLoginEmail } from "./portal-login";
 import { writeAudit } from "./audit";
-import { maybe, one, query, tx, withClient } from "./db";
-import { FlowError, isDbTimeout } from "./errors";
+import { maybe, one, openClient, query, tx } from "./db";
+import { FlowError, isDbTimeout, logServerError } from "./errors";
 import { sameId } from "@/lib/portal-page";
 import { attemptKey, attemptLocked, noteAttempt } from "./invite-attempts";
 import { produceNotificationEvent } from "./notification-event-producers";
@@ -165,9 +165,8 @@ export async function noteTokenInviteAttempt(token: string) {
   await noteAttempt(tokenAttemptKey(token), PORTAL_TOKEN_ATTEMPT_LIMIT);
 }
 
-// S2B-LOCK (MGT-160 / PLT-56): separate two-int key spaces from each other
-// and from PostgreSQL's one-bigint advisory keys. No existing two-int users
-// reserve these namespaces. UUID casting makes casing irrelevant.
+// S2B-LOCK (MGT-160 / PLT-56). The former token namespace stays reserved.
+// The contact lock still uses the canonical UUID.
 export const INVITE_TOKEN_LOCK_NS = 50051;
 export const INVITE_CONTACT_LOCK_NS = 50052;
 const contactLockKey = "$1::integer, hashtext('portal-invite:' || $2::uuid::text)";
@@ -176,31 +175,84 @@ export async function lockPortalContact(client: Client, contactId: string) {
     [INVITE_CONTACT_LOCK_NS, contactId]);
 }
 
-/**
- * One accept at a time for a token. The lock lives in this transaction, so a
- * transaction pooler cannot keep it after the request. Waiters give up in 8s
- * instead of sitting on a session lock until the socket times out.
- */
-export async function withInviteLock<T>(token: string, fn: () => Promise<T>): Promise<T> {
-  const key = hashInviteToken(token);
-  return withClient(async (client) => {
-    await client.query(`BEGIN`);
-    try {
-      await client.query(`SET LOCAL lock_timeout = '8s'`);
-      await client.query(`SET LOCAL statement_timeout = '8s'`);
-      await client.query(`SELECT pg_advisory_xact_lock($1::integer, hashtext($2))`, [INVITE_TOKEN_LOCK_NS, key]);
-      const result = await fn();
-      await client.query(`COMMIT`);
-      return result;
-    } catch (error) {
-      try {
-        await client.query(`ROLLBACK`);
-      } catch {
-        // The connection is already closing.
-      }
-      throw error;
-    }
+export function inviteClaimKey(token: string) {
+  return `accept:${hashInviteToken(token)}`;
+}
+
+// UTC and all six fractional digits keep the mark identical across connections,
+// independent of TimeZone and DateStyle. It stays text through the round trip.
+const claimMark = "to_char(locked_until AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISSUS')";
+const takeClaim = `INSERT INTO portal_invite_attempts AS a (ip, failed_count, locked_until, updated_at)
+  VALUES ($1, 0, clock_timestamp() + interval '20 seconds', clock_timestamp())
+  ON CONFLICT (ip) DO UPDATE SET
+    locked_until = clock_timestamp() + interval '20 seconds', updated_at = clock_timestamp()
+  WHERE a.locked_until IS NULL OR a.locked_until <= clock_timestamp()
+  RETURNING ${claimMark} AS mark`;
+const dropClaim = `DELETE FROM portal_invite_attempts WHERE ip = $1 AND ${claimMark} = $2`;
+
+const CLAIM_WAIT_MS = 8000;
+function claimTimeout() {
+  return Object.assign(new Error("Invitation claim timeout"), { code: "55P03" });
+}
+
+function remainingMs(deadline: number) {
+  const ms = Math.ceil(deadline - performance.now());
+  if (ms <= 0) throw claimTimeout();
+  return Math.min(ms, CLAIM_WAIT_MS);
+}
+
+// Only the claim write or removal runs between the local timeouts and COMMIT.
+async function claimStatement(sql: string, params: string[], deadline?: number) {
+  const options = deadline === undefined ? undefined : { connectTimeoutMs: remainingMs(deadline) };
+  const { client, end } = await openClient(options).catch(error => {
+    if (deadline !== undefined && (performance.now() >= deadline ||
+        (error instanceof Error && /connection timeout|timeout expired/i.test(error.message)))) throw claimTimeout();
+    throw error;
   });
+  try {
+    await client.query("BEGIN");
+    if (deadline === undefined) {
+      await client.query("SET LOCAL lock_timeout = '8s'");
+      await client.query("SET LOCAL statement_timeout = '8s'");
+    } else {
+      await client.query(`SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)`,
+        [`${remainingMs(deadline)}ms`]);
+    }
+    const result = await client.query<{ mark: string }>(sql, params);
+    if (deadline !== undefined) remainingMs(deadline);
+    await client.query("COMMIT");
+    return result.rows[0]?.mark;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    await end();
+  }
+}
+
+async function waitForClaim(key: string) {
+  // Only the retry budget uses elapsed time. PostgreSQL decides when the claim expires.
+  const deadline = performance.now() + CLAIM_WAIT_MS;
+  for (;;) {
+    const mark = await claimStatement(takeClaim, [key], deadline);
+    if (mark) return mark;
+    const wait = Math.min(250, remainingMs(deadline));
+    await new Promise(resolve => setTimeout(resolve, wait));
+  }
+}
+
+export async function withInviteLock<T>(token: string, fn: () => Promise<T>): Promise<T> {
+  const key = inviteClaimKey(token);
+  const mark = await waitForClaim(key);
+  try {
+    return await fn();
+  } finally {
+    try {
+      await claimStatement(dropClaim, [key, mark]);
+    } catch (error) {
+      logServerError("invite.claim-release", error);
+    }
+  }
 }
 
 export async function portalLoginReady(userId: string | null) {

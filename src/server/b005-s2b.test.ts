@@ -17,7 +17,8 @@ test("MGT-160 PLT-56 S2B-LOCK distinct namespaces and canonical UUID payload",as
   const c={query:async(sql:string,args:unknown[])=>{calls.push({sql,args});return {rows:[]};}} as unknown as Client;
   await lockPortalContact(c,"AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE");
   assert.deepEqual(calls,[{sql:"SELECT pg_advisory_xact_lock($1::integer, hashtext('portal-invite:' || $2::uuid::text))",args:[INVITE_CONTACT_LOCK_NS,"AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"]}]);
-  assert.match(issuer,/pg_advisory_xact_lock\(\$1::integer, hashtext\(\$2\)\)/);
+  const { inviteClaimKey, hashInviteToken } = await import("./portal-invite");
+  assert.equal(inviteClaimKey("link"), "accept:" + hashInviteToken("link"));
   assert.match(read("./domain.ts"),/await lockPortalContact\(client, ownerContactId\)/);
 });
 test("MGT-160 PLT-56 S2B-LOCK shared prefix and retained LINE flow ordering",()=>{
