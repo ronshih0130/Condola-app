@@ -9,7 +9,7 @@ import { failedLine } from "./failed-line";
 const db = disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 if (process.env.DEMO_MODE !== "true" || process.env.B005_PRIVATE_HTTP_CONFIG !== "1" || process.env.PLAYWRIGHT_NO_COPY_PROMPT !== "1") throw new Error("Local synthetic demo mode required");
 
-const origin = "http://127.0.0.1:43136";
+const origin = "http://127.0.0.1:23136";
 type Control = { value: unknown; description: string | null; updated_at: string };
 type Org = { id: string; feature_flags: unknown; settings: unknown; contact_phone: string | null };
 function guard(info: TestInfo) {

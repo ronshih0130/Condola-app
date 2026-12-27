@@ -6,7 +6,7 @@ import { disposableDbUrl } from "../src/server/test-disposable-db";
 import { ORG_ID, USERS } from "../src/server/ids";
 import { ACCOUNTS, signIn } from "./session";
 
-const origin = "http://127.0.0.1:43134";
+const origin = "http://127.0.0.1:23134";
 const databaseUrl = disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE).href;
 // Only synthetic local values. Never include them in errors or audit output.
 const companyNumber = ["12345", "09876"].join("");
