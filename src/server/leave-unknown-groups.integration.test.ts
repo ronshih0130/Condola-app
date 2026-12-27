@@ -80,7 +80,7 @@ test("PLT-60 off unless the setting says exactly true, and only the server may a
   for (const value of [{}, { enabled: false }, { enabled: "true" }, { enabled: 1 }, null, [true]]) { await setting(value); assert.equal(await toLeave(group), false, JSON.stringify(value)); }
   assert.deepEqual(await harness()(event("join")), nothing);
   await setting({ enabled: true }); assert.equal(await toLeave(group), true);
-  for (const role of ["anon", "authenticated"] as const) for (const call of ["line_group_to_leave($1,$2)", "line_group_set_up($1,$2)", "helper_group_left($1,$2,now())"])
+  for (const role of ["anon", "authenticated"] as const) for (const call of ["line_group_to_leave($1,$2)", "line_group_set_up($1,$2)", "helper_group_left($1,$2,now())", "helper_group_redeem($1,$2,$2,$2,now())", "line_group_leave_on()"])
     await assert.rejects(as(role, c => c.query(`SELECT app.${call}`, [channel, hash(group)])), { code: "42501" }, `${role} ${call}`);
   await assert.rejects(as("service_role", c => c.query("SELECT app.line_group_set_up($1,$2)", [channel, hash(group)])), { code: "42501" });
   for (const odd of [null, "", "short", groupHash("p", group, "x").toUpperCase()])
@@ -125,6 +125,16 @@ test("PLT-60 a repeated or late \"removed\" event doesn't end a newer tie", asyn
   await db.query("UPDATE app.helper_group_setups SET used_at=now()+interval '1 minute' WHERE ended_at IS NULL");
   await send(removed); await send({ ...removed, webhookEventId: "e-late" }); assert.deepEqual(await live(), [hash(group)], "the old event again, and one with another number");
   await send(event("leave", group, { timestamp: Date.now() + 2 * 60_000 })); assert.deepEqual(await live(), [], "a removal after the tie ends it");
+});
+test("PLT-60 LINE delivers the code and the removal late: the removal still ends the tie", async () => {
+  const send = harness(), first = code(), at = Date.now() - 100_000; await prepare(first);
+  await send({ ...say(first), timestamp: at }); assert.deepEqual(await live(), [hash(group)]);
+  await send(event("leave", group, { timestamp: at + 20_000 })); assert.deepEqual(await live(), []);
+});
+test("PLT-60 a group greeted before the setting went on gets no second message while the code waits", async () => {
+  const send = harness(), joined = () => event("memberJoined", group, { joined: { members: [{ type: "user", userId: "U" + "b".repeat(32) }] } });
+  await prepare(code()); assert.equal((await send(event("join"))).replies, 1); assert.equal((await send(joined())).replies, 1);
+  await setting({ enabled: true }); assert.deepEqual(await send(joined()), nothing);
 });
 test("PLT-60 without the setting the joining message goes out as before", async () => {
   const send = harness(); await prepare(code());

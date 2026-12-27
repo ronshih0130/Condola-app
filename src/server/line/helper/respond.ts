@@ -72,7 +72,7 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     if (event.kind === "message") {
       const phrase = normalizePhrase(event.text);
       if (phrase) {
-        const code = person ? await store.redeem(channel.channelId, group, person, phraseHash(phrase)) : "no_user_id";
+        const code = person ? await store.redeem(channel.channelId, group, person, phraseHash(phrase), event.at) : "no_user_id";
         if (code === "linked") return report.linked(at);
         log(`phrase_${code}`);
         return [];

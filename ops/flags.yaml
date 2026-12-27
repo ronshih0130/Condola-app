@@ -1050,7 +1050,7 @@ flags:
     ring: internal
     global_kill: "platform_settings.line_group_leave enabled must be boolean true; missing or malformed is OFF. No row is seeded"
     org_override: "none; it concerns only the shared LINE account in groups that belong to no company"
-    activation: "PLT-60: the shared LINE account leaves a group right after it was added, when no company set it up and no code is waiting. Leaving can't be undone by us: switch on only with Ron's agreement"
+    activation: "PLT-60: the shared LINE account leaves a group right after it was added, when no company set it up and no code is waiting. Leaving can't be undone by us: switch on only with Ron's agreement. Order for people: make the code first, then add the account; a group whose tie ended needs a new code before the account is added again"
 
   consent_retention:
     owner: Ron

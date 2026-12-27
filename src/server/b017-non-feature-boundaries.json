@@ -647,7 +647,7 @@
   },
   "src/app/api/line/webhook/route.ts#POST": {
     "classification": "webhook",
-    "reason": "LINE Messaging webhook authenticated by channel signature; no member session. PLT-60 (2026-12-22): group events go to the staging-only helper, which reads and writes through service gateways that check the company flag, channel, lease and end date; the transport can only reply. Right after being added, the account may leave a group nobody set up (own switch, off); that reads one yes or no.",
+    "reason": "LINE Messaging webhook authenticated by channel signature; no member session. PLT-60 (2026-12-22): group events go to the staging-only helper, which reads and writes through service gateways that check the company flag, channel, lease and end date; the transport can only reply. Right after being added, our shared account may leave a group nobody set up (own switch, off; not limited to staging): it asks the database twice for a yes or no and sends LINE one request to leave.",
     "sha256": "8e8c502626ba86fe184f2498aaa5df4de175c20d3f29f8f6058a085535090675"
   },
   "src/server/upload-recovery.ts#uploadRecoveryEnabled": {

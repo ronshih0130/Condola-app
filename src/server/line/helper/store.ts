@@ -28,7 +28,8 @@ export interface HelperStore {
   parted(channelId: string, group: string, people: string[], at: Date): Promise<void>;
   /** Who wrote, if not a tenant of the lease. null = not a linked group. */
   speaker(channelId: string, group: string, identity: string | null, at: Date): Promise<"unknown" | "staff" | "outsider" | "paused" | null>;
-  redeem(channelId: string, group: string, identity: string, phrase: string): Promise<string>;
+  /** `at` = LINE's time of the message. */
+  redeem(channelId: string, group: string, identity: string, phrase: string, at: Date): Promise<string>;
   context(channelId: string, group: string, identity: string | null): Promise<HelperContext | null>;
   /** `at` = LINE's time. A tie made after it stays: LINE may repeat an old event. */
   left(channelId: string, group: string, at: Date): Promise<void>;
@@ -66,7 +67,7 @@ export const helperStore: HelperStore = {
   joined: (channel, group, people, at) => value("SELECT app.helper_group_joined($1,$2,$3,$4) AS value", [channel, group, people, at]),
   parted: async (channel, group, people, at) => { await value("SELECT app.helper_group_parted($1,$2,$3,$4) AS value", [channel, group, people, at]); },
   speaker: (channel, group, identity, at) => value("SELECT app.helper_speaker($1,$2,$3,$4) AS value", [channel, group, identity, at]),
-  redeem: (channel, group, identity, phrase) => value("SELECT app.helper_group_redeem($1,$2,$3,$4) AS value", [channel, group, identity, phrase]),
+  redeem: (channel, group, identity, phrase, at) => value("SELECT app.helper_group_redeem($1,$2,$3,$4,$5) AS value", [channel, group, identity, phrase, at]),
   context: (channel, group, identity) => value("SELECT app.helper_group_context($1,$2,$3) AS value", [channel, group, identity]),
   left: async (channel, group, at) => { await value("SELECT app.helper_group_left($1,$2,$3) AS value", [channel, group, at]); },
   noticeRound: (channel, group) => value("SELECT app.helper_notice_round($1,$2) AS value", [channel, group]),
