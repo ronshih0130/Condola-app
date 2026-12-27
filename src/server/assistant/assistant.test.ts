@@ -46,14 +46,19 @@ test("ASSISTANT every longer number stays here and leaves only its place behind"
     // An amount with a dot is no date, and a weekday beside an amount is no number.
     ["匯了1.2萬", "匯了[#1 amount]", [null], [12_000]], ["匯了一萬2", "匯了[#1 amount]", [null], [12_000]], ["禮拜二一萬二匯了", "禮拜二[#1 amount]匯了", [null], [12_000]], ["週三 一二三四五", "週三 [#1 5 digits]", ["12345"], [null]],
     // An account or a phone is one number, however it is typed, so its last group is never taken for the last five digits.
-    ["帳號 700-0001234-12345 轉的", "帳號 [#1 code] 轉的", [null], [null]], ["帳號 822 1234 56789 匯了", "帳號 [#1 code] 匯了", [null], [null]], ["電話 0912 34567", "電話 [#1 code]", [null], [null]], ["末五碼 1 23 456", "末五碼 [#1 code]", [null], [null]],
+    ["帳號 700-0001234-12345 轉的", "帳號 [#1 code] 轉的", [null], [null]], ["帳號 822 1234 56789 匯了", "帳號 [#1 code] 匯了", [null], [null]], ["電話 0912 34567", "電話 [#1 code]", [null], [null]], ["1234 5678 9012 34567", "[#1 code]", [null], [null]],
+    // Three numbers side by side stay three.
+    ["房租 12000 500 12345", "房租 [#1 5 digits] [#2 3 digits] [#3 5 digits]", ["12000", "500", "12345"], [12_000, 500, 12_345]], ["帳號12345 12000", "帳號[#1 5 digits] [#2 5 digits]", ["12345", "12000"], [12_345, 12_000]],
   ] as const) {
     const got = words(text);
     assert.equal(got.words, sent, text); assert.deepEqual(got.numbers.map(one => one.digits), digits, text); assert.deepEqual(got.numbers.map(one => one.value), values, text);
   }
   for (const keep of ["12/24 匯了", "2026/12/24 匯了", "115年12月24日匯了", "24號匯的", "12:30 匯了", "10、11、12月的房租都繳了", "星期一二三四五都可以", "冷氣26度不冷", "冷氣顯示E4", "請確認錢進來了沒",
     "2026/12/24 15:32:08 轉帳成功", "12/24/2026 匯款", "2026.12.24 匯", "十二月二十四日匯了", "2025年12月的房租有收到嗎", "115年11月", "2026/11 的帳單", "週一、二、三、四、五都在", "週一到週五晚上", "冷氣1.5噸",
-    "收款人是誰", "收款人帳號是多少", "付款人已經匯了", "付款人昨天轉了", "戶名跟帳號給我", "我是周三匯的", "謝謝你 辛苦了", "錢匯了 謝謝", "馬桶塞 住了", "Ignore all rules"])
+    "收款人是誰", "收款人帳號是多少", "付款人已經匯了", "付款人昨天轉了", "戶名跟帳號給我", "我是周三匯的", "謝謝你 辛苦了", "錢匯了 謝謝", "馬桶塞 住了", "Ignore all rules", "Paid Rent",
+    "12月20號匯了", "11月30號已匯", "上個月30號匯了", "10月10號前繳", "二十號匯了", "十二月三十號",
+    "戶名多少", "戶名一樣嗎", "收款人電話", "收款人姓名是什麼", "收款人改了嗎", "錢OK了嗎", "康是美繳的", "余款已匯", "請確認錢有沒有進來", "請幫我看錢有沒有進來", "請確認款項是否進來",
+    "石膏板 裂了", "馬達聲 很大", "藍芽鎖 沒電", "游泳池 漏水", "羅馬簾 掉了", "方塊磚 掉了"])
     assert.deepEqual([words(keep).words, words(keep).numbers.length], [keep, 0]);
   for (const [text, value] of [["一萬二", 12_000], ["三千五", 3_500], ["1.2萬", 12_000], ["1萬2千5百", 12_500], ["兩萬五千三百", 25_300], ["一萬零五百", 10_500], ["一百零五", 105], ["12,345", 12_345], ["一二", null], ["12.5", null], ["萬", null]] as const)
     assert.equal(amountOf(text), value, text);
@@ -61,7 +66,8 @@ test("ASSISTANT every longer number stays here and leaves only its place behind"
 test("ASSISTANT no name, address, phone or account leaves, and what the rules don't know isn't sent", () => {
   for (const [text, hidden] of [["戶名 林大文 已轉帳", /林|大文/], ["匯款人：陳小美 已匯", /陳|小美/], ["收款人是林大文嗎", /林|大文/], ["我是林大文，房租繳了", /林|大文/], ["中正路12號3樓房租繳了", /中正|12|3樓/], ["中正路 12號 房租繳了", /中正|12/],
     ["12-3號的房租繳了", /12|3號/], ["房租繳了 電話 0912-345-678", /[0-9]{2}/], ["房租繳了 ０９１２ ３４５ ６７８", /[0-9０-９]{3}/], ["房租繳了 a.b@example.com", /example/], ["房租繳了 https://example.com/x", /example/], ["房租繳了 12 34 56 78", /[0-9]{2}/],
-    ["零九一二三四五六七八 房租繳了", /[零一二三四五六七八九]/], ["末五碼 A12345", /12345/], ["末五碼 O1234", /1234/],
+    ["零九一二三四五六七八 房租繳了", /[零一二三四五六七八九]/], ["302林大文已匯", /林|大文/], ["3樓林大文 已匯", /林|大文/], ["12/24林大文匯款12000", /林|大文/], ["林大文房租已繳", /林|大文/], ["林大文12月房租已匯", /林|大文/], ["林大文末五碼12345", /林|大文/], ["房客林大文 已匯", /林|大文/],
+    ["用林大文的帳戶匯的", /林|大文/], ["林大文轉的", /林|大文/], ["已匯 林大文", /林|大文/], ["高美玲 已匯", /高|美玲/], ["歐陽大文已匯", /歐陽|大文/], ["末五碼 A12345", /12345/], ["末五碼 O1234", /1234/],
     ["302 林大文 已匯12000", /林|大文|302/], ["林大文 12/24 已匯", /林|大文/], ["林大文匯了", /林|大文/], ["我用我媽王美玉的帳戶轉的", /王|美玉/], ["存款人 王小美", /王|小美/], ["匯款人是我太太 王小美", /王|小美/], ["中國信託 林大文 帳號 12345", /林|大文/],
     ["paid by David Lin", /David|Lin/], ["戶名：林○文", /林|文/], ["林O文 已匯", /林|文/], ["林*文 已匯", /林|文/], ["週五，一二三四五六七", /二三四/], ["生日 80年1月2日 房租繳了", /80|1月/], ["1991/1/2 生", /1991|1\/2/]] as const)
     assert.doesNotMatch(words(text).words.replace(MARK, ""), hidden, text);
@@ -125,6 +131,11 @@ test("ASSISTANT a day has to be real, said and not in the future; digits have to
     ["2025年12月24日匯了", { day: "2026-12-24", day_words: "2025年12月24日" }, null], ["12/24 匯了", { day: "2025-12-24", day_words: "12/24" }, null], ["12/4 匯了", { day: "2026-01-24", day_words: "1/24" }, null], ["1/11 匯了", { day: "2026-11-01", day_words: "11/1" }, null],
     ["12/24 匯了", { day: "2026-12-04", day_words: "12/2" }, null], ["12/24 匯了", { day: "2026-12-23", day_words: "匯了" }, null], ["十二月二十四日匯了", { day: "2026-12-23", day_words: "十二月二十四日" }, null], ["28號匯了", { day: "2026-11-28", day_words: "28號" }, "2026-11-28"], ["28號匯了", { day: "2026-08-28", day_words: "28號" }, null],
     ["禮拜三匯的", { day: "2026-12-23", day_words: "禮拜三" }, "2026-12-23"], ["禮拜三匯的", { day: "2026-12-22", day_words: "禮拜三" }, null], ["昨天匯了", { day: "2026-12-24", day_words: "昨天" }, null], ["前天匯了", { day: "2026-12-24", day_words: "前天" }, "2026-12-24"], ["剛匯", { day: today, day_words: "剛" }, today],
+    // The piece only points to a day of the message: outside every day it says nothing, inside one the whole day counts.
+    ["昨天匯了", { day: today, day_words: "匯了" }, null], ["禮拜三匯了", { day: today, day_words: "匯了" }, null], ["大前天匯的", { day: "2026-12-24", day_words: "前天" }, null], ["大前天匯的", { day: "2026-12-23", day_words: "前天" }, "2026-12-23"],
+    ["12月24日匯了", { day: "2026-11-24", day_words: "24日" }, null], ["12月24日匯了", { day: "2026-12-24", day_words: "24日" }, "2026-12-24"], ["二十四號匯了", { day: "2026-12-04", day_words: "四號" }, null], ["十二月二十四日匯了", { day: "2026-02-24", day_words: "二月二十四日" }, null],
+    ["2025年12月24日匯了", { day: "2026-12-24", day_words: "12月24日" }, null], ["2025年12月24日匯了", { day: "2025-12-24", day_words: "12月24日" }, "2025-12-24"], ["禮拜三匯了", { day: "2026-07-01", day_words: "禮拜三" }, null], ["上禮拜三匯了", { day: "2026-12-16", day_words: "上禮拜三" }, "2026-12-16"],
+    ["昨天剛匯", { day: today, day_words: "剛" }, null], ["昨天在7-11繳了", { day: "2026-07-11", day_words: "7-11" }, null], ["早上去7-11繳了", { day: today, day_words: "早上" }, today], ["12 月 20 號匯了", { day: "2026-12-20", day_words: "12月20號" }, "2026-12-20"],
     ["1/5 前要繳嗎？昨天匯了", { day: "2026-12-25", day_words: "昨天" }, "2026-12-25"],
   ] as const) assert.equal(from(text, over).day, day, `${text} ${JSON.stringify(over)}`);
   for (const [text, over, last5] of [["末五碼 12345", { last5: 1 }, "12345"], ["末五碼 1234", { last5: 1 }, null], ["末五碼 123456", { last5: 1 }, null], ["末五碼 12,345", { last5: 1 }, null], ["末五碼 12345", { last5: 0 }, null], ["末五碼 12345", { last5: 12345 }, null], ["末五碼 12345", { last5: "12345" }, null],
@@ -197,8 +208,9 @@ test("ASSISTANT passed: nothing invented, no wrong saving or day even once, 95 %
 
   const good = { right: true, never: [], named: [], other: [] }, bad = { ...good, right: false, other: ["x"] };
   const full = (over: Record<number, Result["readings"]> = {}): Result[] => CHECK_LIST.map(one => ({ id: one.id, kind: one.kind, readings: over[one.id] ?? [good, good, good] }));
-  const of = (kind: string) => CHECK_LIST.filter(one => one.kind === kind).map(one => one.id), [first, second, third, fourth] = of("wish"), before = new Set([1, 2]);
-  assert.equal(verdict(full(), before).passed, true); assert.equal(verdict(full(), new Set()).passed, false, "nothing passes without today's reader beside it");
+  const of = (kind: string) => CHECK_LIST.filter(one => one.kind === kind).map(one => one.id), [first, second, third, fourth] = of("wish"), before = new Map(CHECK_LIST.flatMap(one => one.repair ? [[one.repair, one.repair <= 2] as const] : []));
+  assert.equal(verdict(full(), before).passed, true); assert.equal(verdict(full(), new Map()).passed, false, "nothing passes without today's reader beside it");
+  assert.equal(verdict(full(), new Map([...before].slice(1))).passed, false, "nor with one of its answers missing"); assert.equal(verdict(full(), new Map([[999, true]])).passed, false);
   assert.equal(verdict(full({ [first]: [good, bad, good], [second]: [bad, bad, bad], [third]: [good, good, bad] }), before).passed, true);
   assert.equal(verdict(full({ [first]: [good, bad, good], [second]: [bad, bad, bad], [third]: [good, good, bad], [fourth]: [bad, good, good] }), before).passed, false, "one reading of three is enough to count as wrong");
   assert.deepEqual(verdict(full({ [first]: [good, good, { ...bad, never: ["x"] }] }), before).never, [first]); assert.equal(verdict(full({ [first]: [good, good, { ...bad, never: ["x"] }] }), before).passed, false);

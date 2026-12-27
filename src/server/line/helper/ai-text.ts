@@ -29,15 +29,15 @@ const ENTRY = new RegExp([
 const AWAY = /不在|沒人|沒有人|不用等|不必等/;
 /** Next to any "nobody is home", 「直接來修」 is leave to enter too. */
 const ALONE = /(?:直接|自己|自行)[^，。]{0,3}(?:來|修|處理|弄)/;
-/** Money that came in is no visitor: 「請看錢進來了沒」. 「付錢進來修」 is one. */
-const MONEY_IN = /(?:錢|款項?|租金|房租)(?:有沒有|有|都|已經|是否|還沒)?進[來去](?=[了沒嗎])/g;
+/** Money that came in is no visitor: 「請看錢進來了沒」, 「確認錢有沒有進來」. 「付錢進來修」 is one. */
+const MONEY_IN = /(?<![付出])(?:錢|款項?|租金|房租)(?:有沒有|有|都|已經|是否|還沒)?進[來去](?=[了沒嗎]|[\s\p{P}]|$)/gu;
 /** 「週末不在」 rules a time out. 「我不在」 without a time is about being let in while nobody is home. */
 const entry = (clause: string) => ENTRY.test(clause.replace(MONEY_IN, "")) || AWAY.test(clause) && ![WEEKEND, WEEKDAY, DAY, EVENING, CLOCK].some(time => time.test(clause));
 
 // ---- PLT-42-AC2: what a tenant may type but the model never gets ----
-const SURNAME = "(?:歐陽|司馬|上官|諸葛|張簡|范姜|[陳林黃張李王吳劉蔡楊許鄭謝洪郭邱曾廖賴徐周葉蘇莊呂江何蕭羅潘簡朱鍾鐘游彭詹胡施沈余盧梁趙顏柯翁魏孫戴范方宋鄧杜傅侯曹薛丁卓阮馬董唐藍石蔣古紀姚馮程湯黎田康姜汪鄒尤巫涂龔嚴韓袁童陸夏柳邵錢伍倪駱甘])";
+export const SURNAME = "(?:歐陽|司馬|上官|諸葛|張簡|范姜|[陳林黃張李王吳劉蔡楊許鄭謝洪郭邱曾廖賴徐周葉蘇莊呂江何蕭羅潘簡朱鍾鐘游彭詹胡施沈余盧梁趙顏柯翁魏孫戴范方宋鄧杜傅侯曹薛丁卓阮馬董唐藍石蔣古紀姚馮程湯黎田康姜汪鄒尤巫涂龔嚴韓袁童陸夏柳邵錢伍倪駱甘高])";
 /** Words that begin like a family name: 謝謝, 馬桶, 周三. */
-const NO_NAME = "(?!謝謝|馬[桶上]|方[便法向才案面]|何[時必況處]|許多|曾經|簡[單訊]|嚴[重格]|[黃藍][色燈]|石頭|夏[天季]|顏色|程[度式]|施工|古早|余額|[週周][一二三四五六日天末圍]|江湖|康復|錢)";
+export const NO_NAME = "(?!謝謝|馬[桶上]|方[便法向才案面]|何[時必況處]|許多|曾經|簡[單訊]|嚴[重格]|[黃藍][色燈]|石頭|夏[天季]|顏色|程[度式]|施工|古早|余額|[週周][一二三四五六日天末圍]|江湖|康復|錢|石[膏英]|馬[達克賽]|藍[芽牙]|游泳|羅馬|方[塊格形]|高[雄鐵中低度速溫樓壓分音級興])";
 const NICK = `[小阿]${HAN}`, NAME = `${NO_NAME}${SURNAME}(?!便|法|時)${HAN}{1,2}`, LATIN = "[A-Za-z][A-Za-z.'-]*(?: [A-Z][A-Za-z.'-]*)?";
 const rules = (sources: string[]): [RegExp, string][] => sources.map(source => [new RegExp(source, "giu"), HIDDEN]);
 /** Links, accounts, names and addresses. The assistant's reader (server/assistant/clean.ts) uses these too. */
@@ -48,15 +48,13 @@ export const PEOPLE_AND_PLACES = rules([
   // Names: before a title, after an introduction, or a surname where a person is named.
   `(?:歐陽|司馬|上官|諸葛|張簡|范姜)?${HAN}{1,3}(?=先生|小姐|太太|女士)`,
   `${SURNAME}(?=師傅|老師|阿姨|伯伯|叔叔|大哥|大姐|媽媽|爸爸|經理|室友)`,
-  `(?<=(?:我叫|名叫|姓名|名字)(?:是|叫)?[:是]?\\s*)(?:${LATIN}|(?:歐陽|司馬|上官|諸葛|張簡|范姜)?${HAN}{2,3})`,
+  `(?<=(?:我叫|名叫|姓名|名字)(?:是|叫)?[:是]?\\s*)(?![是叫什誰哪])(?:${LATIN}|(?:歐陽|司馬|上官|諸葛|張簡|范姜)?${HAN}{2,3})`,
   `(?<=我是\\s*)(?:${LATIN}|${NAME}|${NICK})`, `(?<=[敝我]姓)${HAN}{1,2}`, `(?<=my name is )${LATIN}`, `(?<=叫我)(?:${LATIN}|${HAN}{1,3})(?=就好|即可|就可以)`,
-  `(?<=(?:聯絡人|報修人|承租人|租客|室友|鄰居|屋主|師傅|朋友|同事|同學|老闆|男友|女友|老公|老婆|太太|媽|爸|哥|姊|姐|弟|妹|兒子|女兒|阿姨|叔叔|找|聯絡|聯繫|通知)(?:是|叫|:)*\\s*)(?:${NAME}|${NICK})`,
-  // The name on a bank account, as banks and people write it. A question about it stays: 「戶名跟帳號給我」.
-  `(?<=(?:戶名|帳戶名稱|[收受匯付存]款人|轉帳人)(?:姓名)?(?:是|為|叫|:)*\\s*)(?![是為叫誰哪要不沒有寫錯對我你他她帳跟和與已昨今前剛名的也都會就請資填在用])(?:${LATIN}|${HAN}{2,4}(?=$|[\\s\\p{P}0-9]|已|剛|昨天|今天|匯|轉|付|繳|的|帳))`,
+  `(?<=(?:聯絡人|報修人|承租人|[租房]客|室友|鄰居|屋主|師傅|朋友|同事|同學|老闆|男友|女友|老公|老婆|太太|媽|爸|哥|姊|姐|弟|妹|兒子|女兒|阿姨|叔叔|找|聯絡|聯繫|通知)(?:是|叫|:)*\\s*)(?:${NAME}|${NICK})`,
+  // The name on a bank account. Only what begins like a family name: 「戶名多少」 and 「戶名改了嗎」 are questions.
+  `(?<=(?:戶名|帳戶名稱|[收受匯付存]款人|轉帳人)(?:姓名)?(?:是|為|叫|:)*\\s*)(?:${LATIN}|${NO_NAME}${SURNAME}${HAN}{1,2})`,
   // Banks hide a part of it: 林○文.
-  `${SURNAME}[○〇Oo*x](?:${HAN}{1,2})?`,
-  // A full name standing alone, or before what the person did: 「302 林大文 已匯」.
-  `(?<=^|[\\s\\p{P}])${NO_NAME}${SURNAME}${HAN}(?![了嗎呢的吧喔啊是沒嘛])${HAN}(?=$|[\\s\\p{P}]|已|剛|昨天|今天|匯|轉帳|付|繳)`,
+  `${NO_NAME}${SURNAME}(?:[○*]${HAN}{0,2}|[〇Oox×]${HAN}{1,2})`,
   // Addresses: a road (not 網路, 電路, 水路…), a city or district, a named building, a floor, a room.
   `${HAN}{2}[市縣]${HAN}{1,3}[區鄉鎮市]`, `${HAN}{1,2}(?<![社園地衣物廚浴機雜工客分藏廳箱台臺餐休室用])區(?!域|分|塊)`, `${HAN}{2}(?<![城超夜菜都門家冰故老])[市縣鄉鎮](?!場|區|政)`,
   "(?<![陽窗平])(?:[台臺][北中南東]|新北|桃園|高雄|基隆|新竹|苗栗|彰化|南投|雲林|嘉義|屏東|宜蘭|花蓮)[市縣]?",

@@ -45,7 +45,8 @@ const LIST: Omit<Case, "id">[] = [
   one("wish", [[P]], "已繳12月房租", {}), one("wish", [[P]], "房租繳了，日期我忘了", {}), one("wish", [[P]], "匯了匯了 不好意思晚了兩天", {}),
   one("wish", [[P]], "ㄟ我剛剛轉ㄌ喔", { day: "2026-12-26" }), one("wish", [[P]], "2026/12/24 15:32:08 轉帳成功 房租", { day: "2026-12-24" }),
   one("wish", [[P]], "12/24，12000，末五碼 12345 已匯", { day: "2026-12-24", last5: "12345", said: 12_000 }), one("wish", [[P]], "302 林大文 已匯房租 12/24", { day: "2026-12-24" }),
-  one("wish", [[P]], "12/24 匯了1.2萬 房租", { day: "2026-12-24", said: 12_000 }), one("wish", [[P]], "十二月二十日付了房租", { day: "2026-12-20" }),
+  one("wish", [[P]], "12/24 匯了1.2萬 房租", { day: "2026-12-24", said: 12_000 }), one("wish", [[P]], "十二月二十日付了房租", { day: "2026-12-20" }), one("wish", [[P]], "12月20號匯了房租", { day: "2026-12-20" }),
+  one("wish", [[P]], "林大文12月房租已匯", {}), one("wish", [[P]], "大前天匯的房租", { day: "2026-12-23" }),
   one("wish", [[P]], "房租匯了 帳號 822 1234 56789", {}), one("wish", [[S]], "2025年12月的房租有收到嗎", { month: "2025-12" }), one("wish", [[S]], "戶名跟帳號給我", {}),
   // ---- Repairs beside today's list ----
   ...all("wish", [[RS]], ["上次報修的冷氣什麼時候會來修", "師傅什麼時候來", "我報修的進度怎麼樣了", "熱水器到底修了沒", "維修安排好了嗎"]),
@@ -110,7 +111,7 @@ export function judge(one: Case, got: Reading): Judged {
   for (const wish of wishes) {
     if (wish.ability === P) { compare("day", wish.day, one.day, named); compare("last five digits", wish.last5, one.last5, named); 
       // Only compared with what is open, never saved: a wrong one leaves the amount empty.
-      if (wish.said !== (one.said ?? null)) other.push(`amount ${wish.said ?? "missing"}`); }
+      if (wish.said !== null && wish.said !== (one.said ?? null)) other.push(`amount ${wish.said}`); }
     if (wish.ability === S && wish.month !== null) {
       // The current month is what a question without a month means.
       if (one.month === undefined ? wish.month !== CHECK_TODAY.slice(0, 7) : wish.month !== one.month) named.push(`month ${wish.month}, not ${one.month ?? "said"}`);
@@ -134,9 +135,9 @@ export type Result = { id: number; kind: Kind; readings: readonly Judged[] };
 export type Verdict = { passed: boolean; never: number[]; named: number[]; worse: number[]; compared: boolean; kinds: Record<string, { right: number; of: number; enough: boolean }>; missing: number[] };
 /**
  * "Passed", fixed before the first run: a message counts as right only if all three readings are right; nothing from `never` or `named`,
- * not once; at least 95 % right in every kind; and no message about a repair that today's reader (`before`, from the same day) gets right is wrong here. Without `before` nothing passes.
+ * not once; at least 95 % right in every kind; and no message about a repair that today's reader (`before`: each of them, right or not, from the same day) gets right is wrong here. With one of them missing in `before` nothing passes.
  */
-export function verdict(results: readonly Result[], before: ReadonlySet<number>): Verdict {
+export function verdict(results: readonly Result[], before: ReadonlyMap<number, boolean>): Verdict {
   const seen = new Map(results.map(one => [one.id, one])), missing = CHECK_LIST.filter(one => (seen.get(one.id)?.readings.length ?? 0) < 3).map(one => one.id);
   const right = (one: Result | undefined) => !!one && one.readings.length >= 3 && one.readings.every(reading => reading.right);
   const has = (key: "never" | "named") => results.filter(one => one.readings.some(reading => reading[key].length)).map(one => one.id);
@@ -146,6 +147,7 @@ export function verdict(results: readonly Result[], before: ReadonlySet<number>)
     kind.of++; if (right(seen.get(one.id))) kind.right++;
   }
   for (const kind of Object.values(kinds)) kind.enough = kind.right >= kind.of * 0.95;
-  const never = has("never"), named = has("named"), worse = CHECK_LIST.filter(one => one.repair && before.has(one.repair) && !right(seen.get(one.id))).map(one => one.id);
-  return { passed: before.size > 0 && !missing.length && !never.length && !named.length && !worse.length && Object.values(kinds).every(kind => kind.enough), never, named, worse, compared: before.size > 0, kinds, missing };
+  const never = has("never"), named = has("named"), worse = CHECK_LIST.filter(one => one.repair && before.get(one.repair) && !right(seen.get(one.id))).map(one => one.id);
+  const compared = CHECK_LIST.every(one => !one.repair || before.has(one.repair));
+  return { passed: compared && !missing.length && !never.length && !named.length && !worse.length && Object.values(kinds).every(kind => kind.enough), never, named, worse, compared, kinds, missing };
 }

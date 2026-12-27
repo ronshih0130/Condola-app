@@ -84,15 +84,16 @@ export function readerRequest(words: string, { abilities, today, last }: Pick<Re
 }
 
 // ---- Only the form of an answer is checked here. What it means is the model's part, and the person sees it on the card before anything is saved. ----
-const squeezed = (text: string) => plain(text).replace(/\s/g, "");
+const spoken = (words: string) => plain(words.replace(MARK, "〇"));
 /** One piece of the message, letter for letter, without a mark in it. A number in it has to be the whole number of the message. */
-function stands(piece: unknown, words: string): string | null {
-  if (typeof piece !== "string") return null;
-  const said = squeezed(piece).replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, "");
-  if (!said || /[〇[\]#]/.test(said)) return null;
-  const literal = said.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-  const whole = new RegExp(`${/^\d/.test(said) ? "(?<!\\d|\\d[/.-])" : ""}${literal}${/\d$/.test(said) ? "(?!\\d|[/.-]\\d)" : ""}`, "iu");
-  return words.replace(MARK, "〇").split("〇").some(part => whole.test(squeezed(part))) ? plain(piece).trim().replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, "") : null;
+function stands(value: unknown, words: string): { piece: string; places: [from: number, to: number][] } | null {
+  if (typeof value !== "string") return null;
+  const piece = plain(value).trim().replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, "");
+  if (!piece || piece.length > words.length || /[〇[\]#]/.test(piece)) return null;
+  const literal = [...piece.replace(/\s/g, "")].map(sign => sign.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")).join("\\s*");
+  const whole = new RegExp(`${/^\d/.test(piece) ? "(?<!\\d|\\d[/.-])" : ""}${literal}${/\d$/.test(piece) ? "(?!\\d|[/.-]\\d)" : ""}`, "giu");
+  const places = [...spoken(words).matchAll(whole)].map((found): [number, number] => [found.index, found.index + found[0].length]);
+  return places.length ? { piece, places } : null;
 }
 const real = (day: string) => /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(at(day)) && new Date(at(day)).toISOString().slice(0, 10) === day;
 const OLDEST_DAYS = 400;
@@ -105,35 +106,43 @@ function dayBehind(kept: Kept | undefined, today: string): string | null {
   if (parts[1]) return paidOn(of(Number(parts[1]) + (parts[1].length === 3 ? 1911 : 0)), today);
   return paidOn(of(now), today) ?? paidOn(of(now - 1), today);
 }
-type Written = { year?: number; month?: number; day: number };
-const HAN_NUMBER = "[一二三四五六七八九十]{1,3}";
-/** The days a text names with numbers: 2026/12/24, 115年12月24日, 12/24/2026, 12/24, 12.24, 24號, 十二月二十四日. */
-function written(text: string): Written[] {
-  const year = (value: string | undefined) => value ? { year: Number(value) + (value.length === 3 ? 1911 : 0) } : {}, found: Written[] = [];
-  let rest = text.replace(/(?<![0-9/])(\d{1,2})\/(\d{1,2})\/(20\d{2})(?!\d)/g, (_, month, day, of) => { found.push({ ...year(of), month: Number(month), day: Number(day) }); return "|"; });
-  rest = rest.replace(/(?<![0-9/.-])(?:(20\d{2}|1[0-2]\d)\s*[年/.-]\s*)?(\d{1,2})\s*[月/.-]\s*(\d{1,2})(?![0-9])/g, (_, of, month, day) => { found.push({ ...year(of), month: Number(month), day: Number(day) }); return "|"; });
-  rest = rest.replace(new RegExp(`(${HAN_NUMBER})月(${HAN_NUMBER})`, "g"), (_, month, day) => { found.push({ month: amountOf(month) ?? 0, day: amountOf(day) ?? 0 }); return "|"; });
-  for (const [, day] of rest.matchAll(new RegExp(`(\\d{1,2}|${HAN_NUMBER})\\s*[日號]`, "g"))) found.push({ day: /^\d/.test(day) ? Number(day) : amountOf(day) ?? 0 });
-  return found;
-}
-/** Without a year: the most recent one that isn't in the future. Without a month: one of the last two. */
-function fits({ year, month, day }: Written, answer: string, today: string): boolean {
-  if (day !== Number(answer.slice(8))) return false;
-  if (month === undefined) return answer >= back(today, 62);
-  if (month !== Number(answer.slice(5, 7))) return false;
-  return year !== undefined ? year === Number(answer.slice(0, 4)) : !(`${Number(answer.slice(0, 4)) + 1}${answer.slice(4)}` <= today);
+type DayWord = { from: number; to: number; fits: (answer: string) => boolean };
+const HAN_NUMBER = "[一二三四五六七八九十]{1,3}", COUNT = `(?:[0-9]{1,2}|${HAN_NUMBER})`;
+const DAY_WORDS = new RegExp([
+  "(?<![0-9/])(?<m1>[0-9]{1,2})/(?<d1>[0-9]{1,2})/(?<y1>20[0-9]{2})(?![0-9])",
+  // 「7-11」 is the shop.
+  `(?<![0-9/.-])(?!7-11(?![0-9]))(?:(?<y2>20[0-9]{2}|1[0-2][0-9])\\s*[年/.-]\\s*)?(?:(?<m2>${COUNT})\\s*月\\s*(?<d2>${COUNT})|(?<m3>[0-9]{1,2})\\s*[/.-]\\s*(?<d3>[0-9]{1,2}))(?![0-9])`,
+  `(?<![0-9一二三四五六七八九十])(?<d4>${COUNT})\\s*[日號](?!前)`,
+  "(?:[週周]|星期|禮拜|拜)(?<week>[一二三四五六日天])", "(?<ago>大前天|前天|昨|今[天日早晚]|剛)",
+].join("|"), "gu");
+/** The days a message names: 2026/12/24, 115年12月24日, 12/24, 24號, 十二月二十四日, 禮拜三, 昨天; and which answers each of them allows. */
+function dayWords(text: string, today: string): DayWord[] {
+  const count = (value: string) => /^\d/.test(value) ? Number(value) : amountOf(value) ?? 0;
+  const found = [...text.matchAll(DAY_WORDS)].map((match): DayWord & { just: boolean } => {
+    const g = match.groups!, day = g.d1 ?? g.d2 ?? g.d3 ?? g.d4, month = g.m1 ?? g.m2 ?? g.m3, year = g.y1 ?? g.y2;
+    const fits = (answer: string) => {
+      if (g.ago) return answer === back(today, g.ago === "大前天" ? 3 : g.ago === "前天" ? 2 : g.ago === "昨" ? 1 : 0);
+      if (g.week) return answer >= back(today, 14) && new Date(at(answer)).getUTCDay() === WEEKDAYS.indexOf(g.week === "天" ? "日" : g.week);
+      if (count(day) !== Number(answer.slice(8))) return false;
+      // Without a month: one of the last two. Without a year: the most recent one that isn't in the future.
+      if (month === undefined) return answer >= back(today, 62);
+      if (count(month) !== Number(answer.slice(5, 7))) return false;
+      return year !== undefined ? Number(year) + (year.length === 3 ? 1911 : 0) === Number(answer.slice(0, 4)) : `${Number(answer.slice(0, 4)) + 1}${answer.slice(4)}` > today;
+    };
+    return { from: match.index, to: match.index + match[0].length, fits, just: g.ago === "剛" };
+  });
+  // 「昨天剛匯」: 剛 says today only when no other day is named.
+  return found.some(one => !one.just) ? found.filter(one => !one.just) : found;
 }
 /**
- * The model works out the day; this only refuses one that contradicts what is written. 「12/24」 can't become the 23rd, 「禮拜三」 no Tuesday,
- * and 「昨天」 is one day ago. Beside a written date, a piece that says nothing of the kind isn't enough.
+ * The model works out the day; this only refuses one that contradicts what is written. The days are read from the whole message, and the
+ * model's piece may only point to one of them: 「前天」 out of 「大前天」 is still three days ago. Where the message names no day this way
+ * (「上週」), the form can't tell, and the check list has to.
  */
-function agrees(day: string, piece: string, words: string, today: string): boolean {
-  const said = plain(piece), dates = written(said);
-  if (dates.length) return dates.some(date => fits(date, day, today));
-  const weekday = said.match(/(?:[週周]|星期|禮拜|拜)([一二三四五六日天])/)?.[1];
-  if (weekday) return new Date(at(day)).getUTCDay() === "日一二三四五六".indexOf(weekday === "天" ? "日" : weekday);
-  const ago = /大前天/.test(said) ? 3 : /前天/.test(said) ? 2 : /昨/.test(said) ? 1 : /今天|今早|剛/.test(said) ? 0 : null;
-  return ago !== null ? day === back(today, ago) : !written(plain(words)).length;
+function agrees(day: string, { piece, places }: { piece: string; places: [number, number][] }, words: string, today: string): boolean {
+  if (/7-11(?!\d)/.test(piece)) return false;
+  const named = dayWords(spoken(words), today);
+  return !named.length || named.some(one => one.fits(day) && places.some(([from, to]) => from < one.to && one.from < to));
 }
 const monthNumber = (month: string) => Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7));
 function monthOf(value: unknown, today: string): string | null {
@@ -152,7 +161,7 @@ export function checked(answer: unknown, words: string, numbers: readonly Kept[]
   if (Object.keys(more).length || !only(paid, PAID) || !only(repair, REPAIR) || !Array.isArray(wishes) || wishes.length > 2 || new Set(wishes).size < wishes.length) return null;
   if (!wishes.every((one): one is AbilityName => abilities.includes(one as AbilityName))) return null;
   const repairs = () => {
-    const from = row(repair), piece = (key: string) => stands(from[key], words);
+    const from = row(repair), piece = (key: string) => stands(from[key], words)?.piece ?? null;
     // No times next to a sentence about being let in: together they could read as leave to enter.
     return checkedFields({ item: piece("item"), symptom: piece("symptom"), started: piece("started"), slots: held ? [] : from.slots });
   };
