@@ -4,7 +4,7 @@ import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { asApiRole } from "./esign/line-source-guard.test";
-import { ORG_ID, USERS } from "./ids";
+import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { createGroupLeave } from "./line/group-leave";
 import { groupHash, phraseHash } from "./line/helper/hashes";
 import { createHelperResponder } from "./line/helper/respond";
@@ -61,7 +61,7 @@ test.beforeEach(async () => {
     if (demo === undefined) delete process.env.DEMO_MODE; else process.env.DEMO_MODE = demo;
     if (key === undefined) delete process.env.ID_DOC_ENCRYPTION_KEY; else process.env.ID_DOC_ENCRYPTION_KEY = key;
   }
-  await db.query("DELETE FROM app.helper_group_setups"); await db.query("DELETE FROM platform_settings WHERE key='line_group_leave'");
+  await db.query("DELETE FROM app.helper_group_setups"); await db.query("DELETE FROM app.owner_groups"); await db.query("DELETE FROM platform_settings WHERE key=ANY('{line_group_leave,owner_group}')");
   await db.query("INSERT INTO platform_settings(key,value) VALUES('line_platform',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
   await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"line_platform":true,"helper_group_test":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   channel = (await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
@@ -147,4 +147,50 @@ test("PLT-60 a group greeted before the setting went on gets no second message w
 test("PLT-60 without the setting the joining message goes out as before", async () => {
   const send = harness(); await prepare(code());
   assert.deepEqual(await send(event("join")), { replies: 1, left: [] });
+});
+
+// Leaving can't be taken back by us: what follows is every way in which a group somebody set up could look like one nobody knows.
+const talk = (): Raw[] => [say("大家好"), event("memberJoined", group, { joined: { members: [{ type: "user", userId: "U" + "b".repeat(32) }] } }), event("memberLeft", group, { left: { members: [{ type: "user", userId: "U" + "b".repeat(32) }] } }), event("postback"), event("join")];
+/** Each kind of event by itself, with the tenants' helper open and closed. */
+async function stays(why: string) { for (const open of [true, false]) for (const one of talk()) assert.deepEqual((await harness(open)(one)).left, [], `${why}: ${one.type}, helper ${open ? "open" : "closed"}`); }
+async function ownerGroup(state: "waiting" | "tied" | "confirmed", org = ORG_ID) {
+  await db.query("INSERT INTO platform_settings(key,value) VALUES('owner_group',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID, ORG2_ID] })]);
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"line_platform":true,"owner_group":true}'::jsonb WHERE id=$1`, [org]);
+  const id = (await db.query(`INSERT INTO app.owner_groups(org_id,line_channel_id,code_hash,code_expires_at,group_hash,tied_at,confirmed_at) VALUES($1,$2,$3,now()+interval '15 minutes',$4,CASE WHEN $4::text IS NOT NULL THEN now() END,CASE WHEN $5 THEN now() END) RETURNING id::text`,
+    [org, channel, randomBytes(32).toString("hex"), state === "waiting" ? null : hash(group), state === "confirmed"])).rows[0].id as string;
+  const contact = (await db.query("SELECT id::text FROM contacts WHERE org_id=$1 ORDER BY id LIMIT 1", [org])).rows[0].id;
+  await db.query("INSERT INTO app.owner_group_owners(group_id,org_id,contact_id) VALUES($1,$2,$3)", [id, org, contact]); return id;
+}
+const silent = async (id: string) => (await db.query("SELECT app.owner_group_silent($1) v", [id])).rows[0].v as string | null;
+
+test("PLT-60 a tenants' group stays while its tie lives, whatever is off, over or paused; a week after its date and the clean-up nobody knows it any more", async () => {
+  await setting({ enabled: true }); const first = code(); await prepare(first); await harness()(say(first)); assert.deepEqual(await live(), [hash(group)]);
+  await stays("in use");
+  for (const [why, change] of [["the company's switch is off", `UPDATE organizations SET feature_flags=feature_flags-'helper_group_test' WHERE id='${ORG_ID}'`], ["the lease has ended", `UPDATE leases SET status='terminated' WHERE id='${lease}'`],
+    ["the date is over", "UPDATE app.helper_group_setups SET created_at=now()-interval '3 days',expires_at=now()-interval '1 day'"]]) { await db.query(change); await stays(why); }
+  const clean = () => as("service_role", c => c.query("SELECT app.helper_purge()"));
+  await clean(); await stays("cleaned up within the week");
+  await db.query("UPDATE app.helper_group_setups SET created_at=now()-interval '20 days',expires_at=now()-interval '8 days'"); await stays("a week later, before the clean-up");
+  await clean(); assert.deepEqual((await harness()(say("大家好"))).left, [`group/${group}/leave`], "renew the date in time, or the account has to be invited again");
+});
+test("PLT-60 a group of owners stays while its tie lives: not confirmed yet, paused, or switched off", async () => {
+  await setting({ enabled: true }); const waits = await ownerGroup("tied"); assert.equal(await silent(waits), "unconfirmed"); await stays("staff haven't confirmed it yet");
+  await db.query("DELETE FROM app.owner_groups"); const id = await ownerGroup("confirmed"); assert.ok(!["off", "channel", "not_tied", null].includes(await silent(id)), "paused"); await stays("paused");
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"owner_group":false}'::jsonb WHERE id=$1`, [ORG_ID]); assert.equal(await silent(id), "off"); await stays("off for the company");
+  await db.query("DELETE FROM platform_settings WHERE key='owner_group'"); await stays("off for everybody");
+  await db.query("UPDATE app.owner_groups SET ended_at=now(),ended_why='staff'"); assert.deepEqual((await harness()(say("大家好"))).left, [`group/${group}/leave`], "stopped by staff");
+});
+test("PLT-60 while a code waits anywhere on this account, no group is left", async () => {
+  await setting({ enabled: true }); await prepare(code()); await stays("a code for tenants");
+  await db.query("UPDATE app.helper_group_setups SET ended_at=now()"); await ownerGroup("waiting", ORG2_ID); await stays("another company's code for owners");
+  await db.query("UPDATE app.owner_groups SET created_at=now()-interval '1 hour',code_expires_at=now()-interval '1 second'"); assert.deepEqual((await harness()(say("大家好"))).left, [`group/${group}/leave`], "it ran out");
+});
+test("PLT-60 a database that doesn't answer, or answers with an error, keeps the account in the group", async () => {
+  await setting({ enabled: true });
+  await db.query("ALTER FUNCTION app.line_group_to_leave(uuid,text) RENAME TO line_group_to_leave_away"); try { await stays("the question fails"); } finally { await db.query("ALTER FUNCTION app.line_group_to_leave_away(uuid,text) RENAME TO line_group_to_leave"); }
+  const calls: string[] = [], logs: string[] = [], known = { channelId: channel, providerId: provider, identityPepper: pepper, destination };
+  const leave = createGroupLeave({ env: { LINE_PLATFORM_ENABLED: "true", CONDOLA_ENV: "staging" }, log: line => logs.push(line), resolveAccessToken: async () => "local-token", fetchImpl: (async (url: unknown) => { calls.push(String(url)); return new Response("{}"); }) as typeof fetch });
+  await db.query("BEGIN"); try { await db.query("LOCK TABLE app.owner_groups IN ACCESS EXCLUSIVE MODE"); await leave(say("大家好") as never, known, true); } finally { await db.query("ROLLBACK"); }
+  assert.deepEqual([calls, logs], [[], ["leave_failed"]], "somebody holds the table");
+  await leave(say("大家好") as never, known, true); assert.equal(calls.length, 1, "asked again at the next event");
 });
