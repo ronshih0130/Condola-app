@@ -19,7 +19,7 @@ export interface OwnerGroupStore {
   /** LINE accepted a reply with the notice. */
   told(channelId: string, group: string, round: number): Promise<void>;
   removed(channelId: string, group: string, at: Date): Promise<void>;
-  /** One more message is about to be read by the AI. False = this group's day is full. */
+  /** One more message is about to be read by the AI. False = this group's day is full, or it was paused, ended or switched off since it was heard. */
   mayRead(groupId: string): Promise<boolean>;
   /** Checks everything again and says what may be said now. Null = nothing. `month` = YYYY-MM as the message names it. */
   answer(channelId: string, group: string, person: string | null, at: Date, question: OwnerQuestion, month: string | null): Promise<OwnerGroupSaid | null>;
