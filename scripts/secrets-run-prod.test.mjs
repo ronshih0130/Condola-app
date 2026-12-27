@@ -624,7 +624,9 @@ test("wr-prod rollback takes one full version ID and --yes, nothing else, and Wr
     ["rollback"], ["rollback", "--yes"], ["rollback", v1], ["rollback", "", "--yes"],
     // Not one full ID.
     ["rollback", v1, v2, "--yes"], ["rollback", v1, v2], ["rollback", v1.slice(0, 8), "--yes"], ["rollback", v1.toUpperCase(), "--yes"], ["rollback", `${v1}@100%`, "--yes"],
-    ["rollback", ` ${v1}`, "--yes"], ["rollback", `${v1}\n${v2}`, "--yes"], ["rollback", "latest", "--yes"], ["rollback", `--version-id=${v1}`, "--yes"],
+    ["rollback", ` ${v1}`, "--yes"], ["rollback", `${v1}\n${v2}`, "--yes"], ["rollback", `${v1}\n`, "--yes"], ["rollback", "latest", "--yes"], ["rollback", `--version-id=${v1}`, "--yes"],
+    // Letters outside a-f that some languages sort between them.
+    ...["á", "é", "Ａ", "ａ", "B", "F"].map(letter => ["rollback", letter + v1.slice(1), "--yes"]),
     // Two words in the first argument.
     ["rollback extra", v1, "--yes"], ["rollback ", v1, "--yes"], ["rollback --name=x", v1, "--yes"], [`rollback ${v2}`, v1, "--yes"],
     // Another order or another spelling of yes.
@@ -632,7 +634,7 @@ test("wr-prod rollback takes one full version ID and --yes, nothing else, and Wr
     // Any other option, a message among them.
     ["rollback", v1, "--yes", "--yes"], ["rollback", v1, "--yes", "--message", "text"], ["rollback", v1, "--yes", "--message=text"], ["rollback", v1, "--yes", "-m", "text"],
     ["rollback", v1, "--yes", "--name", "condola"], ["rollback", v1, "--yes", "--env", "production"], ["rollback", v1, "--yes", "--config", "x"], ["rollback", v1, "--yes", "--cwd", "/tmp"],
-    ["rollback", v1, "--yes", "--profile", "x"], ["rollback", v1, "--yes", "--experimental-durable-objects-code-update-mode", "x"], ["rollback", v1, "--yes", "--dry-run"], ["rollback", v1, "--yes", "--"], ["rollback", v1, "--yes", ""],
+    ["rollback", v1, "--yes", "--profile", "x"], ["rollback", v1, "--yes", "--durable-objects-code-update-mode", "immediate"], ["rollback", v1, "--yes", "--dry-run"], ["rollback", v1, "--yes", "--"], ["rollback", v1, "--yes", ""],
   ]) refused(runWrapper(args), shape);
   refused(runWrapper(["rollback", "condola-staging", "--yes"]), /mentions staging/);
   refused(runWrapper(["versions", "rollback", v1, "--yes"]), /subcommand not on the allowlist/);
