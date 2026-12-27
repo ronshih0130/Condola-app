@@ -1002,7 +1002,7 @@
     "sha256": "7b6ef71dc1c151684a2f16cb141e98b61eab79e00de510b382af26717b184b49"
   },
   "src/server/prepaid-rent-plan.ts#planMonths": {
-    "reason": "Internal: MGT-245, read only. The bill plan of one lease of session.orgId inside its caller's transaction, after both rights (pay.record, stmt.generate) are checked there; the statement itself asks app.j32_issue_authority again before it plans, and refuses without it. Request callers remain scanned through this body. PROPOSED to the CoS with the exact head.",
+    "reason": "Internal: MGT-245, read only. The bill plan of one lease of session.orgId inside its caller's transaction, after both rights (pay.record, stmt.generate) are checked there; the statement itself asks app.j32_issue_authority again before it plans, and refuses without it. Request callers remain scanned through this body. CoS 2026-12-26.",
     "sha256": "da96a5c54be862604f3e24075e0933fcf4ec968457ce5a0b7e0c5f7752fb81b2"
   }
 }

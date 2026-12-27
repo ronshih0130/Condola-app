@@ -30,6 +30,14 @@ test("S3ALINE-AUTH-5-SOURCE-GUARD: src and scripts restrict writer capabilities"
     });
   assert.deepEqual(violations,[]);
 });
+// MGT-245: neither the entry below nor the one in b017-non-feature-boundaries.json covers the text of this statement, which runs as the
+// connection's owner. So its exact text is pinned here. A change to it goes to the CoS first, with the new fingerprint (CoS 2026-12-26).
+test("MGT-245: the one statement of prepaid-rent-plan.ts that runs as the connection's owner is the one that was read",()=>{
+  const found=[...readFileSync("src/server/prepaid-rent-plan.ts","utf8").matchAll(/const PLAN_SQL = `([^`]*)`;/g)];
+  assert.equal(found.length,1);
+  assert.doesNotMatch(found[0][1],/\$\{/,"nothing is put into the text");
+  assert.equal(createHash("sha256").update(found[0][1]).digest("hex"),"d2b161f49e33d4d55008eb918998ed88398bfb8e93f53bb816f7f74978dd469f");
+});
 test("S3ALINE-AUTH-5-SOURCE-GUARD catches all SQL call forms and role/marker bypasses",()=>{
   for(const sql of ['SET ROLE postgres','SET LOCAL ROLE service_role','SET SESSION AUTHORIZATION postgres',"SELECT set_config('role','postgres',true)",'app.b001s3line_ctx'])
     assert.equal(prohibitedLineWriter(sql,false),true,sql);
