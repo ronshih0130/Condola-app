@@ -1,13 +1,13 @@
 import React, { type ReactNode } from "react";
 import Link from "@/components/link";
-import { makeT, translate } from "@/i18n";
+import { makeT, translate, type T } from "@/i18n";
 import { billingPreviewCopy, billingPreviewExceptions } from "@/i18n/billing-preview";
 import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
 import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
 import { openRentText } from "@/i18n/lanes/brand-v3-settled-staff";
 import { brandV4StaffReportsCopy } from "@/i18n/lanes/brand-v4-staff-reports";
-import type { previewEarlierReport } from "@/server/owner-report-check";
+import type { EarlierReport } from "@/server/owner-report-check";
 import { can, rolesFor } from "@/server/perms";
 import type { RosterRow } from "@/server/queries";
 import { reportChargeRows } from "@/server/report-charge-rows";
@@ -25,6 +25,8 @@ import { FoldMark } from "./today-setup";
 type Preview = NonNullable<Awaited<ReturnType<typeof statementPreview>>>;
 const ZERO = BigInt(0);
 
+export const reportRoles = (t: T) => t("pm_need", { roles: rolesFor("stmt.generate").map(role => t(`i_role_${role}`)).join(t("i_list_sep")) });
+
 /** The preview can't be read: no amount, no button. */
 export function ReportPreviewFailedV4({ session, href }: { session: Session; href: string }) {
   const c = brandV3OwnerStateCopy(session.locale);
@@ -33,8 +35,8 @@ export function ReportPreviewFailedV4({ session, href }: { session: Session; hre
 
 /** One report before it is made (hub wave5 `o-staff-preview`): the rows the owner will see, then what only the staff check, then the button. What has to be done first stands at the top instead.
  * Amounts, refusals and their order are those of the 3.0 page; `generate` is its form. */
-export function ReportPreviewV4({ session, row, month, today, preview, left, earlier, unset, changed, generate }: {
-  session: Session; row: Exclude<RosterRow, { unavailable: true }>; month: string; today: string; preview: Preview | null; left: LeftNote | null; earlier: Awaited<ReturnType<typeof previewEarlierReport>>;
+export function ReportPreviewV4({ session, row, month, today, preview, left, earlier, warning, rolesSaid, unset, changed, generate }: {
+  session: Session; row: Exclude<RosterRow, { unavailable: true }>; month: string; today: string; preview: Preview | null; left: LeftNote | null; earlier: EarlierReport | null; warning?: ReactNode; /** The warning already names who may make a report. */ rolesSaid?: boolean;
   /** No fee is set, so the server refuses. */ unset: boolean; /** The records changed since this preview was read. */ changed: boolean; generate: ReactNode;
 }) {
   const locale = session.locale, t = makeT(locale), c = brandV4StaffReportsCopy(locale), copy = billingPreviewCopy(locale), close = monthCloseCopy(locale), fee = ownerFeeCopy(locale), colon = locale === "zh-TW" ? "：" : ": ";
@@ -50,7 +52,7 @@ export function ReportPreviewV4({ session, row, month, today, preview, left, ear
   // No sum is said while a fee or an earlier report still changes it, nor what couldn't be deducted.
   const open = unset || earlier ? { fee: unset, earlier: Boolean(earlier) } : null;
   // The way to the earlier report is for who may make one; everyone else reads whose turn it is.
-  const may = can(session, "stmt.generate"), needs = t("pm_need", { roles: rolesFor("stmt.generate").map(role => t(`i_role_${role}`)).join(t("i_list_sep")) });
+  const may = can(session, "stmt.generate"), needs = reportRoles(t);
   const first = before && earlier?.unreadable ? <div className="b4-note warn" role="status" data-testid="earlier-report-unreadable"><p>{earlier.unreadable.fixable ? translate(close, "unreadCorrect", before) : translate(close, "blocked", { before: before.month, month: monthLabel(month, today, locale) })}</p>
       {!earlier.unreadable.fixable ? null : may ? <Link className="b4-btn pri" href={`/m/statements/${earlier.unreadable.statementId}#correct`}>{close.correct}</Link> : <p>{needs}</p>}</div>
     : before ? <div className="b4-note warn" role="status" data-testid="earlier-report-missing"><p>{translate(close, "earlierReport", before)}</p>{may ? <Link className="b4-btn pri" href={`/m/statements/preview?owner=${encodeURIComponent(row.owner_id)}&month=${earlier!.month}`}>{translate(close, "goReport", before)}</Link> : <p>{needs}</p>}</div>
@@ -58,6 +60,7 @@ export function ReportPreviewV4({ session, row, month, today, preview, left, ear
       {session.role === "admin" && session.customRole?.assigned !== true ? <Link className="b4-btn pri" href={`/m/owners/${encodeURIComponent(row.owner_id)}/billing?report=${month}#management-fee`}>{fee.link}</Link> : <p>{fee.askAdmin}</p>}</div>
     : null;
   return <ReportFrameV4 locale={locale} data-testid="report-preview" data-month={month}>
+    {!earlier && warning}
     <header><h1 className="b4-say">{preview && !open ? c.lead(owner, at) : c.plain(owner, at)}</h1>{preview && !open ? <p className="b4-amt" data-testid="report-amount">{money(preview.closing)}</p> : null}<p className="b4-m">{c.notYet}</p></header>
     {first}
     {changed ? <p className="b4-note danger" role="alert">{copy.changed}</p> : null}
@@ -74,6 +77,6 @@ export function ReportPreviewV4({ session, row, month, today, preview, left, ear
     {preview?.settledOpen?.map(open => <p key={open.property} className="b4-note warn" role="status" data-testid="settled-open-staff">{openRentText({ property: displaySampleName(open.property), owner, fee: open.fee, rent: money(BigInt(open.rent)), net: money(BigInt(open.net)) }, locale)}</p>)}
     {left && !open ? <LeftNoteV4 note={left} ownerId={row.owner_id} session={session} /> : null}
     {first ? null : may ? <div className="b4-report-make">{generate}<p className="b4-m">{c.after}</p></div>
-      : <p className="b4-m" data-testid="report-make-needs">{needs}</p>}
+      : rolesSaid ? null : <p className="b4-m" data-testid="report-make-needs">{needs}</p>}
   </ReportFrameV4>;
 }
