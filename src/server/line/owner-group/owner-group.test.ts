@@ -8,6 +8,7 @@ import { HELPER_AI_KEY, type AiDeps } from "../helper/ai-call";
 import { answerEvents } from "../webhook";
 import { judgeOwner, OWNER_CHECK_LIST, ownerVerdict } from "./check-list";
 import { createGroupLook } from "./look";
+import { runOwnerCheck } from "../../assistant/check";
 import { createOwnerReader, ownerChecked, ownerRequest, type OwnerReader } from "./read";
 import { createOwnerGroup, ownerAnswer } from "./respond";
 import type { OwnerGroupSaid, OwnerGroupStep, OwnerGroupStore } from "./store";
@@ -165,4 +166,11 @@ test("PLT-60 owners: after the test window who joined or left is still noted, an
   for (const type of ["memberJoined", "memberLeft"]) assert.deepEqual(await s.answer(event(type, { [type === "memberJoined" ? "joined" : "left"]: { members: [{ userId: person }] } })), { messages: [] });
   assert.deepEqual(await s.answer(say("大家好")), { messages: [] }); assert.deepEqual(s.calls.map(call => [call[0], call[4]]), [["moved", false], ["moved", true]]);
   const other = setup({}, undefined, undefined, { ...env, HELPER_GROUP_TEST_UNTIL: "2026-12-26T00:00:00+08:00" }); await other.answer(event("memberJoined", { joined: { members: [{ userId: person }] } })); assert.deepEqual(other.tenants, [], "a tenants' group as before");
+});
+test("PLT-60 the owners' list runs only with the cron secret, three times each, within the limit for checks", async () => {
+  const m = model({ wish: "none", month: null }), post = (part: string, secret = "local-cron") => new Request(`https://local.invalid/api/cron/helper-ai-check?list=owners&part=${part}`, { method: "POST", headers: { "x-cron-secret": secret } });
+  const deps = { ...m.deps, env: { ...m.deps.env, CRON_SECRET: "local-cron" }, now };
+  assert.equal((await runOwnerCheck(post("1", "wrong"), deps)).status, 404); assert.equal((await runOwnerCheck(post("20"), deps)).status, 400); assert.equal(m.sent.length, 0);
+  const { parts, results } = await (await runOwnerCheck(post("19"), deps)).json() as { parts: number; results: { id: number; readings: object[] }[] };
+  assert.deepEqual([parts, results.length, results.every(one => one.readings.length === 3), new Set(m.booked)], [19, 6, true, new Set(["check"])]);
 });

@@ -18,7 +18,7 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
-const originalUrl = process.env.DATABASE_URL!, NAME = "20261231235985_owner_groups";
+const originalUrl = process.env.DATABASE_URL!, NAME = "20261231235985_owner_groups", LATER = "20261231235990_owner_group_answers";
 const secret = "local-test-secret", pepper = "local-test-pepper", destination = "U" + "f".repeat(32), provider = "provider-demo", day = 86_400_000;
 const lineId = () => "U" + randomBytes(16).toString("hex"), newGroup = () => "C" + randomBytes(16).toString("hex"), hash = (id: string) => groupHash(provider, id, pepper);
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined, db: Client, channel: string, today: string, serial = 0;
@@ -51,7 +51,7 @@ let logs: string[] = [], name: string | null = "範例屋主群組";
 async function send(...events: Raw[]) {
   const env = { LINE_PLATFORM_ENABLED: "true", CONDOLA_ENV: "staging", HELPER_GROUP_TEST_UNTIL: new Date(Date.now() + 7 * day).toISOString() };
   const transport = createCapturedLineTransport({ mode: "accepted" }), log = (code: string) => { logs.push(code); };
-  const owners = createOwnerGroup({ log, look: async () => name ? { name, members: 4 } : null, keep: async (run, code) => { try { return await run(); } catch (error) { log(`${code}: ${(error as Error).message}`); return null; } } });
+  const owners = createOwnerGroup({ log, read: async () => null, look: async () => name ? { name, members: 4 } : null, keep: async (run, code) => { try { return await run(); } catch (error) { log(`${code}: ${(error as Error).message}`); return null; } } });
   const post = createWebhookPost({ env, transport, helper: createHelperResponder({ env, log, owners, forgetWaitsMs: [0] }), resolveSecret: async () => ({ secret, identityPepper: pepper, destination }) });
   const raw = JSON.stringify({ destination, events });
   const response = await post(new Request(`http://localhost/api/line/webhook?org=${ORG_ID}&channel=${channel}`, { method: "POST", headers: { "x-line-signature": createHmac("sha256", secret).update(raw).digest("base64") }, body: raw }));
@@ -254,8 +254,9 @@ test("PLT-60 owners: only admin and manager of this live company may set up or s
   for (const table of ["owner_groups", "owner_group_owners", "owner_group_people", "owner_group_departures"]) for (const who of [admin, "anon", "service_role"] as const) await assert.rejects(as(who, `SELECT 1 v FROM app.${table}`), { code: "42501" }, table);
 });
 test("PLT-60 owners: the undo takes everything away and the migration can come back", async () => {
-  await db.query(readFileSync(`scripts/rollback/${NAME}.sql`, "utf8"));
+  // The answers (20261231235990) stand on these tables, so they go first and come back last.
+  await db.query(readFileSync(`scripts/rollback/${LATER}.sql`, "utf8")); await db.query(readFileSync(`scripts/rollback/${NAME}.sql`, "utf8"));
   assert.equal(await one<number>("SELECT count(*)::int FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'owner_group\\_%'"), 0); assert.equal(await one("SELECT to_regclass('app.owner_groups')::text"), null);
   assert.equal(await one("SELECT app.line_group_set_up($1,$2)", [channel, hash(newGroup())]), false);
-  await db.query(readFileSync(`supabase/migrations/${NAME}.sql`, "utf8")); assert.deepEqual(await list(), []);
+  await db.query(readFileSync(`supabase/migrations/${NAME}.sql`, "utf8")); await db.query(readFileSync(`supabase/migrations/${LATER}.sql`, "utf8")); assert.deepEqual(await list(), []);
 });

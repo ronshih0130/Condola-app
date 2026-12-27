@@ -178,7 +178,7 @@ test("ASSISTANT no ability can ask for a person, a company, a lease, a bill, a s
   const schema = readerRequest("x", { abilities: names, today }).output_config.format.schema as { properties: Record<string, unknown> };
   assert.deepEqual(Object.keys(schema.properties), ["wishes", "paid", "month", "repair"]);
 });
-test("ASSISTANT the reader answers nobody and saves nothing, and only the check list and direct responder call it", () => {
+test("ASSISTANT the reader answers nobody and saves nothing, and only the check list, the direct responder and the owners' groups call it", () => {
   const dir = path.dirname(fileURLToPath(import.meta.url)), src = path.join(dir, "../..");
   for (const file of readdirSync(dir).filter(file => !file.includes(".test."))) {
     const source = readFileSync(path.join(dir, file), "utf8");
@@ -186,7 +186,7 @@ test("ASSISTANT the reader answers nobody and saves nothing, and only the check 
   }
   const users = readdirSync(src, { recursive: true, encoding: "utf8" }).filter(file => /\.tsx?$/.test(file) && !file.includes(".test.") && !file.startsWith("server/assistant/"))
     .filter(file => /(?:from |import\()"[^"]*\/assistant\//.test(readFileSync(path.join(src, file), "utf8")));
-  assert.deepEqual(users.sort(), ["app/api/cron/helper-ai-check/route.ts", "server/line/direct.ts"]);
+  assert.deepEqual(users.sort(), ["app/api/cron/helper-ai-check/route.ts", "server/line/direct.ts", "server/line/owner-group/read.ts"]);
 });
 test("ASSISTANT the made-up list: enough of every kind, each message readable, and nothing private in what is sent", () => {
   const count = (kind: Case["kind"]) => CHECK_LIST.filter(one => one.kind === kind).length;

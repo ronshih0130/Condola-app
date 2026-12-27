@@ -869,3 +869,12 @@ test("PLT-34-AC4 when LINE's keys can't be read the answer is the general one, a
  const refused = await answer(token({ iat: at - 7200, exp: at - 3600 }), keys); assert.deepEqual(refused.slice(0, 2), [401, '{"error":"invalid_line_token"}']);
  for (const other of [token({ aud: "another" }), token().slice(0, -4) + "AAAA", "not.a.proof", ""]) assert.deepEqual(await answer(other, keys), refused);
 });
+
+test("PLT-60 the two pages for a group of owners: the start page and the reports of one month, for an owner only, on both sides", () => {
+ const sandbox = { document: { getElementById: () => null }, window: {}, URLSearchParams };
+ runInNewContext(readFileSync("public/line-bootstrap.js", "utf8"), sandbox);
+ const both = (persona: LinePersona, value: string) => [handoffReturnPath(persona, value), runInNewContext(`handoffReturnPath(${JSON.stringify(persona)},${JSON.stringify(value)})`, sandbox)];
+ for (const path of ["/o", "/o/statements?month=2026-11"]) { assert.deepEqual(both("owner", path), [path, path]); for (const persona of ["tenant", "vendor"] as const) assert.deepEqual(both(persona, path), [null, null], `${persona} ${path}`); }
+ for (const value of ["/o?", "/o/", "/o#x", "/o?x=1", "/o/statements?month=", "/o/statements?month=2026-13", "/o/statements?month=2026-1", "/o/statements?month=2026-11&month=2026-12", "/o/statements?month=2026-11&x=1", "/o/statements?month=2026-11#x", "/o/statements?month=2026-11\n",
+  "/o/statements/x?month=2026-11", "/m?month=2026-11", "//evil.test/o", "https://evil.test/o"]) assert.deepEqual(both("owner", value), [null, null], value);
+});
