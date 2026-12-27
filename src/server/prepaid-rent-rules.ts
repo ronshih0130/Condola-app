@@ -25,20 +25,33 @@ export function lastWholeMonth(endDate: string | null): string | null {
   return endDate === lastDay(month) ? month : addMonths(month, -1);
 }
 
-/** AC2: the first new bill is the month after the last one; without any bill, the current month. */
-export const firstNewMonth = (billed: readonly string[], currentMonth: string): string =>
-  billed.length ? addMonths([...billed].sort().at(-1)!, 1) : currentMonth;
+/** The months of a lease that have a bill, and those whose bill was voided or written off with none in its place. */
+export type BilledMonths = { billed: readonly string[]; voided: readonly string[] };
+/** AC2: somebody decided a voided month, and the app never bills it again. From the current month on it's among the new bills, and the planner refuses it. */
+const decided = ({ billed, voided }: BilledMonths, currentMonth: string) =>
+  [...new Set(voided)].filter(month => month < currentMonth && !billed.includes(month)).sort();
 
-/** AC7: the first month without a bill between two that have one. */
-export function monthInBetween(billed: readonly string[]): string | null {
-  const months = [...new Set(billed)].sort();
-  for (let i = 1; i < months.length; i++) if (addMonths(months[i - 1], 1) !== months[i]) return addMonths(months[i - 1], 1);
+/** AC2: the first new bill is the month after the last one, voided or not; without any bill, the current month. */
+export function firstNewMonth(months: BilledMonths, currentMonth: string): string {
+  return months.billed.length ? addMonths([...months.billed, ...decided(months, currentMonth)].sort().at(-1)!, 1) : currentMonth;
+}
+
+/** AC7: the first month after the first bill and before the last one that was never billed. */
+export function monthInBetween(months: BilledMonths, currentMonth: string): string | null {
+  const first = [...months.billed].sort()[0];
+  const all = [...new Set([...months.billed, ...decided(months, currentMonth)])].filter(month => month >= first).sort();
+  for (let i = 1; i < all.length; i++) if (addMonths(all[i - 1], 1) !== all[i]) return addMonths(all[i - 1], 1);
   return null;
 }
 
-/** AC2: the months that can be chosen, at most twelve new bills. Empty: the lease has no whole month left to bill. */
-export function monthsToChoose(first: string, endDate: string | null): { months: string[]; leaseIsLimit: boolean } {
-  const last = lastWholeMonth(endDate), all = Array.from({ length: PREPAID_MONTHS_MAX }, (_, i) => addMonths(first, i));
+/** AC2, sentence 21: the voided months of the last twelve that the page leaves out. */
+export const voidedToName = (months: BilledMonths, currentMonth: string): string[] =>
+  decided(months, currentMonth).filter(month => month >= addMonths(currentMonth, -12));
+
+/** AC2: the months that can be chosen, at most twelve new bills. Empty: the lease has no whole month left to bill. A tenant who
+ * stays after the last day goes on month by month, so that day sets no limit any more. */
+export function monthsToChoose(first: string, endDate: string | null, today: string): { months: string[]; leaseIsLimit: boolean } {
+  const last = endDate !== null && endDate < today ? null : lastWholeMonth(endDate), all = Array.from({ length: PREPAID_MONTHS_MAX }, (_, i) => addMonths(first, i));
   const months = last === null ? all : all.filter(month => month <= last);
   return { months, leaseIsLimit: months.length < all.length };
 }

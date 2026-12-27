@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addMonths, firstNewMonth, lastWholeMonth, monthInBetween, monthsToChoose, newBills, restsOf, splitPayment, totalOf,
+import { addMonths, firstNewMonth, lastWholeMonth, monthInBetween, monthsToChoose, newBills, restsOf, splitPayment, totalOf, voidedToName,
   type OpenBill, type PlannedMonth, type PlannedPart } from "./prepaid-rent-rules";
 
 const nt = (amount: number) => String(amount * 100);
@@ -32,29 +32,50 @@ test("AC2: only months that lie wholly within the lease (case G)", () => {
   assert.equal(lastWholeMonth("2028-02-29"), "2028-02");
   assert.equal(lastWholeMonth("2027-01-15"), "2026-12");
   assert.equal(lastWholeMonth(null), null);
-  assert.deepEqual(monthsToChoose("2027-01", "2027-03-20"), { months: ["2027-01", "2027-02"], leaseIsLimit: true });
+  assert.deepEqual(monthsToChoose("2027-01", "2027-03-20", "2027-01-03"), { months: ["2027-01", "2027-02"], leaseIsLimit: true });
 });
 
 test("AC2: at most twelve new bills; a lease that leaves no whole month offers none", () => {
-  const year = monthsToChoose("2027-01", "2028-12-31");
+  const day = "2027-01-03", year = monthsToChoose("2027-01", "2028-12-31", day);
   assert.equal(year.months.length, 12);
   assert.deepEqual([year.months[0], year.months[11], year.leaseIsLimit], ["2027-01", "2027-12", false]);
-  assert.deepEqual(monthsToChoose("2027-01", "2027-12-31").leaseIsLimit, false, "exactly twelve: the lease isn't what stops it");
-  assert.deepEqual(monthsToChoose("2027-01", "2027-01-20"), { months: [], leaseIsLimit: true });
-  assert.deepEqual(monthsToChoose("2027-01", "2026-11-30"), { months: [], leaseIsLimit: true }, "a tenant who stayed after the end date");
-  assert.equal(monthsToChoose("2027-01", null).months.length, 12);
+  assert.equal(monthsToChoose("2027-01", "2027-12-31", day).leaseIsLimit, false, "exactly twelve: the lease isn't what stops it");
+  assert.deepEqual(monthsToChoose("2027-01", "2027-01-20", day), { months: [], leaseIsLimit: true });
+  assert.deepEqual(monthsToChoose("2027-01", "2027-01-20", "2027-01-20"), { months: [], leaseIsLimit: true }, "the last day itself still counts");
+  assert.equal(monthsToChoose("2027-01", null, day).months.length, 12);
+});
+
+test("case L: the tenant stays after the last day, so it sets no limit", () => {
+  const stays = monthsToChoose("2027-01", "2026-11-30", "2027-01-03");
+  assert.deepEqual([stays.months.length, stays.months[5], stays.leaseIsLimit], [12, "2027-06", false]);
+  assert.equal(monthsToChoose("2027-02", "2027-01-20", "2027-01-21").months.length, 12, "from the day after");
 });
 
 test("AC2: the first new bill follows the last one; without any bill it's the current month", () => {
-  assert.equal(firstNewMonth([], "2027-01"), "2027-01");
-  assert.equal(firstNewMonth(["2026-12", "2027-01", "2026-11"], "2026-12"), "2027-02");
+  assert.equal(firstNewMonth({ billed: [], voided: [] }, "2027-01"), "2027-01");
+  assert.equal(firstNewMonth({ billed: [], voided: ["2026-08"] }, "2027-01"), "2027-01", "only a voided one: as without any");
+  assert.equal(firstNewMonth({ billed: ["2026-12", "2027-01", "2026-11"], voided: [] }, "2026-12"), "2027-02");
 });
 
-test("AC7: a month in between without a bill is found, whatever the order; before the first bill nothing is missing", () => {
-  assert.equal(monthInBetween(["2027-01", "2026-10", "2026-12"]), "2026-11");
-  assert.equal(monthInBetween(["2026-12", "2027-01", "2027-01"]), null, "two bills for one month are no gap");
-  assert.equal(monthInBetween(["2026-12"]), null);
-  assert.equal(monthInBetween([]), null);
+test("AC7: a month in between that was never billed is found, whatever the order; before the first bill nothing is missing", () => {
+  const between = (billed: string[], voided: string[] = []) => monthInBetween({ billed, voided }, "2027-01");
+  assert.equal(between(["2027-01", "2026-10", "2026-12"]), "2026-11");
+  assert.equal(between(["2026-12", "2027-01", "2027-01"]), null, "two bills for one month are no gap");
+  assert.equal(between(["2026-12"]), null);
+  assert.equal(between([]), null);
+  assert.equal(between(["2026-12"], ["2026-08"]), null, "a voided month before the first bill opens no gap");
+  assert.equal(between(["2026-10", "2027-01"], ["2026-12"]), "2026-11", "beside a voided one");
+});
+
+test("case M and AC2: a voided month doesn't stop the page; it is named, once, for twelve months", () => {
+  const m = { billed: ["2026-10", "2026-12"], voided: ["2026-11"] };
+  assert.deepEqual([monthInBetween(m, "2027-01"), firstNewMonth(m, "2027-01"), voidedToName(m, "2027-01")], [null, "2027-01", ["2026-11"]]);
+  const last = { billed: ["2026-11"], voided: ["2026-12"] };
+  assert.deepEqual([monthInBetween(last, "2027-01"), firstNewMonth(last, "2027-01"), voidedToName(last, "2027-01")], [null, "2027-01", ["2026-12"]], "the last month before the new ones");
+  assert.deepEqual(voidedToName({ billed: ["2026-10", "2026-11"], voided: ["2026-11", "2026-10"] }, "2027-01"), [], "voided and made again");
+  assert.deepEqual(voidedToName({ billed: ["2025-11"], voided: ["2025-12", "2026-01", "2026-03", "2026-02"] }, "2027-01"), ["2026-01", "2026-02", "2026-03"]);
+  const now = { billed: ["2026-12"], voided: ["2027-01"] };
+  assert.deepEqual([firstNewMonth(now, "2027-01"), voidedToName(now, "2027-01")], ["2027-01", []], "the current month is among the new ones, where the planner refuses it");
 });
 
 test("case A: 60,000 until June is six bills of 10,000, all paid", () => {
