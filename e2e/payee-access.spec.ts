@@ -140,7 +140,7 @@ for (const width of [390, 1280]) test(`payee OFF, missing and isolated audited a
     await expect(page.getByText(`帳號末碼 ${shown}`, { exact: true })).toBeVisible();
     await expect(page.locator("body")).not.toContainText(legacyLast5!);
     expect(noNumbers(await page.locator("body").innerText()) && noNumbers(await page.content())).toBe(true);
-    await page.screenshot({ path: info.outputPath(`off-${width}.png`), fullPage: true });
+    await page.screenshot({ caret: "initial", path: info.outputPath(`off-${width}.png`), fullPage: true });
     phase = "enabled missing account";
     await signIn(page, ACCOUNTS.admin);
     await db(async client => {
@@ -162,12 +162,12 @@ for (const width of [390, 1280]) test(`payee OFF, missing and isolated audited a
     expect(missingBody.ok === true && missingBody.data?.enabled === true && missingBody.data?.last5 === null && missingBody.data?.account === null).toBe(true);
     const missingAudit = await auditAfter(missingCursor, "tenant");
     expect(missingAudit.length === 1 && missingAudit[0].actor_id === USERS.tenant && missingAudit[0].org_id === ORG_ID && missingAudit[0].target_id === liveLease && missingAudit[0].outcome === "missing" && missingAudit[0].reason === "ok" && noNumbers(missingAudit[0].body)).toBe(true);
-    await page.screenshot({ path: info.outputPath(`missing-${width}.png`), fullPage: true });
+    await page.screenshot({ caret: "initial", path: info.outputPath(`missing-${width}.png`), fullPage: true });
     phase = "company default and owner assignment";
     await signIn(page, ACCOUNTS.admin);
     await page.goto("/m/settings");
     await saveAccount(page, "合成公司戶名", companyNumber, true, ORG_ID);
-    await page.screenshot({ path: info.outputPath(`settings-${width}.png`), fullPage: true });
+    await page.screenshot({ caret: "initial", path: info.outputPath(`settings-${width}.png`), fullPage: true });
     await chooseLease(page, ACCOUNTS.tenant, liveLease);
     await expect(page.getByTestId("tenant-payee")).toContainText(companyNumber);
     await expect(page.getByTestId("tenant-payee")).toContainText("合成公司戶名");
@@ -220,7 +220,7 @@ for (const width of [390, 1280]) test(`payee OFF, missing and isolated audited a
     expect(ownerBody.data.account.account_number === ownerNumber && ownerBody.data.account.holder_name === "合成屋主戶名" && ownerBody.data.account.bank_name === "合成測試銀行").toBe(true);
     const ownerAudit = await auditAfter(ownerCursor, "tenant");
     expect(ownerAudit.length === 1 && ownerAudit[0].actor_id === USERS.tenant && ownerAudit[0].org_id === ORG_ID && ownerAudit[0].target_id === liveLease && ownerAudit[0].outcome === "allowed" && ownerAudit[0].reason === "ok" && noNumbers(ownerAudit[0].body)).toBe(true);
-    await page.screenshot({ path: info.outputPath(`owner-${width}.png`), fullPage: true });
+    await page.screenshot({ caret: "initial", path: info.outputPath(`owner-${width}.png`), fullPage: true });
     phase = "other tenant denial";
     await chooseLease(page, ACCOUNTS.tenant2, otherLease, USERS.tenant2);
     await expect(page.getByTestId("tenant-payee")).toContainText(companyNumber);
@@ -273,7 +273,7 @@ for (const width of [390, 1280]) test(`payee OFF, missing and isolated audited a
     expect(crossBody.ok === false && Object.keys(crossBody).length === 1 && noNumbers(JSON.stringify(crossBody))).toBe(true);
     const crossAudit = await auditAfter(crossCursor, "tenant");
     expect(crossAudit.length === 1 && crossAudit[0].actor_id === USERS.tenant && crossAudit[0].org_id === sandboxId && crossAudit[0].environment === "sandbox" && crossAudit[0].target_id === liveLease && crossAudit[0].outcome === "denied" && crossAudit[0].reason === "forbidden" && noNumbers(crossAudit[0].body)).toBe(true);
-    await page.screenshot({ path: info.outputPath(`sandbox-${width}.png`), fullPage: true });
+    await page.screenshot({ caret: "initial", path: info.outputPath(`sandbox-${width}.png`), fullPage: true });
     await chooseLease(page, ACCOUNTS.tenant, liveLease);
     await expect(page.getByTestId("tenant-payee")).toContainText(ownerNumber);
     await expect(page.getByTestId("tenant-payee")).not.toContainText(sandboxNumber);

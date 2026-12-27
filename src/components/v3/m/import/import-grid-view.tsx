@@ -98,7 +98,7 @@ export function ImportErrorView({ locale, fileName, notice, picker, onRetry }: {
 }
 
 /** imp-done (AC14). */
-export function ImportDoneView({ locale, imported, skipped, notice, notes = [], onDownload }: { locale: Locale; imported: number; skipped: number; notice?: string; notes?: string[]; onDownload?: () => void }) {
+export function ImportDoneView({ locale, imported, skipped, notice, notes = [], onDownload, depositLink }: { locale: Locale; imported: number; skipped: number; notice?: string; notes?: string[]; onDownload?: () => void; depositLink?: React.ReactNode }) {
   const c = brandV3ImportGridCopy(locale);
   return <section className="v3-imp" data-testid="imp-done">
     <ImportSteps locale={locale} at={4} />
@@ -107,6 +107,7 @@ export function ImportDoneView({ locale, imported, skipped, notice, notes = [], 
     {notes.map(note => <p className="v3-imp-alert" key={note} data-testid="imp-lease-note">{note}</p>)}
     <div className="v3-imp-actions">
       {skipped > 0 ? <button className="btn" type="button" data-testid="imp-done-download" onClick={onDownload}>{c.downloadSkipped}</button> : null}
+      {depositLink}
       <a className="btn pri" href={IMPORT_DONE_HREF} data-testid="imp-finish">{c.finish}</a>
     </div>
   </section>;

@@ -223,6 +223,6 @@ test("Brand 4.0 匯入：開關關閉、權限不足、地區設定讀不到或�
   const page = readFileSync("src/app/m/import/page.tsx", "utf8");
   assert.ok(page.indexOf("pageBrandV4(session.orgId)") > page.indexOf('data-testid="forbidden"'));
   assert.match(page, /const v3 = !regionUnavailable && await brandV3EnabledForOrg/);
-  assert.match(page, /if \(v3 && !grid && await pageBrandV4\(session\.orgId\)\) return <ImportWizard [^\n]*look="v4" \/>;/);
+  assert.match(page, /if \(v3 && !grid && await pageBrandV4\(session\.orgId\)\) return <ImportDepositOffer on=\{deposits\}><ImportWizard [^\n]*look="v4" \/><\/ImportDepositOffer>;/);
   assert.match(page, /: <ImportWizard detailsEnabled=\{Boolean\(region\)\} region=\{region\} bills=\{bills \|\| undefined\} brandV3=\{v3 \|\| undefined\} \/>\}/);
 });

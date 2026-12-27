@@ -757,6 +757,8 @@ $&`)
         .replace('      ...(panel ? { confirmPanel: true, ', '      ...(confirmPlan === undefined ? {} : { confirmPlan }),\n$&')
         .replace('redirect(panel && result.proxied ? `${returnTo}&proxyDone=${encodeURIComponent(id)}` : returnTo);', 'redirect(panel ? await confirmedHref(session, returnTo, id, result.proxied === true) : returnTo);')
         .replace('key === "errors.firstBillCustodianMissing" || proxy &&', 'key === "errors.firstBillCustodianMissing" || key === "errors.paymentPlanChanged" || proxy &&')
+        // Spec-Change: MGT-120-AC13 (Design 2026-12-26) — the dialog for the owner also sends what it said about a deposit in the report.
+        .replace('...(proxy && proxyOwnerContactId ? { proxyOwnerContactId } : {}) } : {}),\n', '...(proxy && proxyOwnerContactId ? { proxyOwnerContactId } : {}),\n        ...(proxy && formData.has("depositShown") ? { depositShown: text(formData.get("depositShown")) } : {}) } : {}),\n')
         // Spec-Change: MGT-223-AC3 — a refused 編輯物件 answers the open form, which keeps what was typed, instead of leaving the page.
         .replace("export async function actionUpdateProperty(formData: FormData) {", "/** A refusal goes back to the open form, which keeps what was typed; a finished save leaves by redirect. */\nexport async function actionUpdateProperty(formData: FormData): Promise<ActionState> {")
         .replace("  const back = `/m/properties/${propertyId}/edit`;\n", "")
@@ -764,6 +766,15 @@ $&`)
         .replace('        rate: text(formData.get("rate")),\n      },\n    });\n    redirect(`/m/properties/${propertyId}`);', '        rate: text(formData.get("rate")),\n        ...(formData.has("openedBill") ? { opened: { bill: text(formData.get("openedBill")), usage: text(formData.get("openedUsage")) } } : {}),\n      },\n    });\n    redirect(`/m/properties/${propertyId}`);')
         // Spec-Change: MGT-238-AC1, and the split and the price, so that unchanged ones aren't written to every home and room.
         .replace('usage: text(formData.get("openedUsage")) } } : {}),', 'usage: text(formData.get("openedUsage")),\n          ...(formData.has("openedSplit") ? { split: text(formData.get("openedSplit")), rate: text(formData.get("openedRate")) } : {}) } } : {}),')
+        // Spec-Change: MGT-241-AC8, and that it showed the price of the rooms: opened and left empty, no price changes.
+        .replace('rate: text(formData.get("openedRate")) } : {}) } } : {}),', 'rate: text(formData.get("openedRate")) } : {}),\n          ...(formData.has("openedRates") ? { rooms: true } : {}) } } : {}),')
+        // Spec-Change: MGT-241-AC1/AC2 — under 3.0 each room sends its own price per kWh, a missing one is asked for, and a refusal keeps every one of them. Outside it nothing changes.
+        .replace('        currentKwh: hasEnds ? currentKwh : null,\n', '$&        ...(byRoom && { rateMajor: num(fieldAt(formData, "roomRate", index)) }),\n')
+        .replace("function utilityInput(formData: FormData) {", "/** `byRoom` (3.0): every row brings its own price. One that is missing is asked for, never replaced by another. */\nfunction utilityInput(formData: FormData, byRoom: boolean) {")
+        .replace("reviewElectricity(session, utilityInput(formData), ", "reviewElectricity(session, utilityInput(formData, true), ")
+        .replace("prepareUtilityRun(session, utilityInput(formData))", "prepareUtilityRun(session, utilityInput(formData, false))")
+        .replace('    params.set("rate", text(formData.get("rate"))', '    if (formData.has("rate")) params.set("rate", text(formData.get("rate"))')
+        .replace('curr: fieldAt(formData, "currKwh", index) ?? "" }))))', 'curr: fieldAt(formData, "currKwh", index) ?? "", ...(formData.has("roomRate") && { rate: fieldAt(formData, "roomRate", index) ?? "" }) }))))')
         .replace("    redirect(`/m/properties/${propertyId}`);\n  } catch (error) {\n    bounce(back, error);\n", "    redirect(`/m/properties/${propertyId}`);\n  } catch (error) {\n    if (!(error instanceof FlowError) && !isRedirect(error)) console.error(\"action failed:\", error instanceof Error ? error.message : String(error));\n    return actionError(error);\n")
       : show(S3_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15

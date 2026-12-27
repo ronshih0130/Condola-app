@@ -45,8 +45,8 @@ async function shownNow(within: CorrectionTransaction, session: Session, runId: 
 }
 
 /** What a person decided on: who pays how much for what, and what the owner bears. */
-const figures = ({ detail, effect }: Shown) => JSON.stringify([detail.run.total, detail.rateMajor, detail.adjustments.publicAmountMinor, detail.adjustments.billGapMinor, detail.adjustments.remainderMinor, effect?.payer, effect?.billMinor, effect?.countsIn,
-  detail.lines.map(line => [line.room_id, line.lease_id, line.bearer, line.amount, line.usage, line.previousKwh, line.currentKwh].join("|")).sort()]);
+const figures = ({ detail, effect }: Shown) => JSON.stringify([detail.run.total, detail.rateMajor, detail.adjustments.publicAmountMinor, detail.adjustments.publicUnpriced, detail.adjustments.billGapMinor, detail.adjustments.remainderMinor, effect?.payer, effect?.billMinor, effect?.countsIn,
+  detail.lines.map(line => [line.room_id, line.lease_id, line.bearer, line.amount, line.usage, line.previousKwh, line.currentKwh, line.rateMajor].join("|")).sort()]);
 
 /**
  * 試算 in 3.0. A month without a registration gets a draft, as before. For a registered one the whole correction is worked out, also up
@@ -157,8 +157,8 @@ export async function openElectricity(session: Session, unitId: string, month: s
 
 /**
  * The 試算 of these days that isn't registered, for the fields of its form only, with the days it was made for: the person presses 試算 again, so nothing that changed since (price,
- * split, rooms, tenants, who pays Taipower) is registered as it was. `rateMajor` is null once a price or the rooms of the unit changed after it:
- * then today's price counts. A room that has left the unit is found by the run's own lines. As long as they didn't, it is the price that was typed for this bill.
+ * split, rooms, tenants, who pays Taipower) is registered as it was. `priced` is false once a price or the rooms of the unit changed after it:
+ * then today's prices count. A room that has left the unit is found by the run's own lines. As long as they didn't, each line has the price that was typed for this bill.
  */
 export async function typedElectricity(session: Session, unitId: string, { start, end }: BillPeriod) {
   if (!isUuid(unitId) || !await brandV3ReadForOrg(session.orgId)) return null;
@@ -173,7 +173,7 @@ export async function typedElectricity(session: Session, unitId: string, { start
       AND NOT EXISTS (SELECT 1 FROM utility_allocation_runs o WHERE o.org_id = r.org_id AND o.unit_id = r.unit_id AND o.status IN ('approved', 'posted', 'pending_repost') AND o.period_start <= r.period_end AND o.period_end >= r.period_start)
     ORDER BY r.computed_at DESC LIMIT 1`, [session.orgId, unitId, start, end]))), requireOrgScope(session));
   const detail = draft && await utilityRunDetail(session, draft.id);
-  return detail && { id: detail.run.id, period: { start: detail.run.period_start, end: detail.run.period_end }, rateMajor: draft.changed ? null : detail.rateMajor, typed: detail.typed,
+  return detail && { id: detail.run.id, period: { start: detail.run.period_start, end: detail.run.period_end }, priced: !draft.changed, typed: detail.typed,
     readings: new Map(detail.lines.map(line => [line.room_id ?? detail.run.unit_id, line])) };
 }
 

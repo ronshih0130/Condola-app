@@ -1,6 +1,7 @@
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { makeT } from "@/i18n";
+import { ImportDepositOffer } from "@/components/import-deposit-link";
 import { ImportWizard } from "@/components/import-wizard";
 import { PageHeader } from "@/components/ui";
 import { can } from "@/server/perms";
@@ -12,6 +13,7 @@ import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { pageBrandV4 } from "@/server/brand-v4";
 import { billingPreviewsEnabled } from "@/server/billing-preview-rules";
 import { fullBillEnabledForOrg } from "@/server/j32-full-bill-preview";
+import { importDepositSwitches } from "@/server/import-deposit-list";
 import { importGridEnabledForOrg } from "@/server/b058-import-grid";
 import { ImportGridGate } from "@/components/v3/m/import/import-grid";
 
@@ -46,9 +48,10 @@ export default async function ImportPage() {
   // What the import says about bills (MGT-185a-AC5, MGT-186-AC8) holds only where bills are made from the full preview.
   const bills = !regionUnavailable && await fullBillEnabledForOrg(session.orgId) && await tx(session.userId, client => billingPreviewsEnabled(client, session.orgId),
     { orgId: session.orgId, environment: session.environment }, { readOnly: true }).then(Boolean, () => false);
-  if (v3 && !grid && await pageBrandV4(session.orgId)) return <ImportWizard detailsEnabled={Boolean(region)} region={region} bills={bills || undefined} brandV3 look="v4" />;
+  const deposits = v3 && await importDepositSwitches(session);
+  if (v3 && !grid && await pageBrandV4(session.orgId)) return <ImportDepositOffer on={deposits}><ImportWizard detailsEnabled={Boolean(region)} region={region} bills={bills || undefined} brandV3 look="v4" /></ImportDepositOffer>;
   return (
-    <>
+    <ImportDepositOffer on={deposits}>
       <PageHeader title={t("im_title")} crumb={t("s_e03a6ec")} />
       {regionUnavailable ? <div className="alert bad" data-testid="import-region-unavailable">{t("im_region_unavailable")}</div>
         : grid ? <>
@@ -57,6 +60,6 @@ export default async function ImportPage() {
           <ImportGridGate detailsEnabled={Boolean(region)} region={region} bills={bills || undefined} />
         </>
         : <ImportWizard detailsEnabled={Boolean(region)} region={region} bills={bills || undefined} brandV3={v3 || undefined} />}
-    </>
+    </ImportDepositOffer>
   );
 }

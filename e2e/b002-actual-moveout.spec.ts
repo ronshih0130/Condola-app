@@ -36,14 +36,14 @@ for (const width of [390,1280]) test(`actual move-out ${enabled ? "ON" : "OFF"} 
     await expect(card).toHaveCount(0);
     const row = await db(async (client) => (await client.query<{ date: string | null }>(`SELECT moved_out_on::text AS date FROM leases WHERE id=$1`, [leaseId])).rows[0]);
     expect(row.date).toBeNull();
-    await page.screenshot({ path: testInfo.outputPath(`moveout-off-${width}.png`), fullPage: true });
+    await page.screenshot({ caret: "initial", path: testInfo.outputPath(`moveout-off-${width}.png`), fullPage: true });
   } else {
     await expect(card).toBeVisible();
     await expect(card).toContainText("contract end date");
     await expect(page.getByTestId("actual-moveout-current")).toContainText("No actual move-out date recorded");
     await page.getByTestId("actual-moveout-date").fill("2026-04-10");
     await page.getByTestId("actual-moveout-reason").fill("Initial verified date");
-    await page.screenshot({ path: testInfo.outputPath(`moveout-before-${width}.png`), fullPage: true });
+    await page.screenshot({ caret: "initial", path: testInfo.outputPath(`moveout-before-${width}.png`), fullPage: true });
     await page.getByTestId("actual-moveout-submit").click();
     await expect(page.getByTestId("actual-moveout-message")).toContainText("saved");
     await expect(page.getByTestId("actual-moveout-current")).toContainText("2026-04-10");
@@ -62,7 +62,7 @@ for (const width of [390,1280]) test(`actual move-out ${enabled ? "ON" : "OFF"} 
     });
     expect(state.lease).toEqual({ date:"2026-04-20", end_date:null, due:"2026-07-19" });
     expect(state.audit).toEqual([{ actor:USERS.admin, reason:"Initial verified date", old_date:null, new_date:"2026-04-10" }, { actor:USERS.manager, reason:"Corrected recorded date", old_date:"2026-04-10", new_date:"2026-04-20" }]);
-    await page.screenshot({ path: testInfo.outputPath(`moveout-corrected-${width}.png`), fullPage: true });
+    await page.screenshot({ caret: "initial", path: testInfo.outputPath(`moveout-corrected-${width}.png`), fullPage: true });
     await signIn(page, ACCOUNTS.accountant);
     await page.goto(path);
     await expect(card).toHaveCount(0);

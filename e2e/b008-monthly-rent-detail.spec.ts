@@ -3,6 +3,7 @@ import { Client } from 'pg';
 import { ORG2_ID, ORG_ID } from '../src/server/ids';
 import { disposableDbUrl } from '../src/server/test-disposable-db';
 import { ACCOUNTS, signIn } from './session';
+import { failedLine } from './failed-line';
 
 const dbUrl = disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE).href;
 const origin = 'http://127.0.0.1:43139';
@@ -18,7 +19,7 @@ function guard(info: TestInfo) {
 }
 function safeFailure(phase: string, error: unknown) {
   const code = typeof error === 'object' && error !== null && 'code' in error ? (error as { code?: unknown }).code : null;
-  return `${phase}${typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? ` (${code})` : ''}`;
+  return `${phase}${typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? ` (${code})` : ''}${failedLine(error, __filename)}`;
 }
 async function reset(page: Page) {
   await signIn(page, ACCOUNTS.admin);
@@ -91,7 +92,7 @@ test('monthly rent detail stays scoped, read-only, and source-specific', async (
     await expect(page.getByText('B008 rent detail', { exact: false })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
     await top(page);
-    await page.screenshot({ path: info.outputPath(`rent-detail-off-${width}.png`), fullPage: true });
+    await page.screenshot({ caret: 'initial', path: info.outputPath(`rent-detail-off-${width}.png`), fullPage: true });
 
     const fixtures = await db(async client => {
       await client.query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='billing_previews'`, [ORG_ID]);
@@ -138,7 +139,7 @@ test('monthly rent detail stays scoped, read-only, and source-specific', async (
     await expect(page.getByRole('button', { name: /generate|issue|post/i })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
     await top(page);
-    await page.screenshot({ path: info.outputPath(`rent-detail-en-${width}.png`), fullPage: true });
+    await page.screenshot({ caret: 'initial', path: info.outputPath(`rent-detail-en-${width}.png`), fullPage: true });
 
     await db(client => client.query(`UPDATE leases SET rent_amount_minor='24680' WHERE id=$1 AND org_id=$2`, [fixtures.twd.lease, ORG_ID]));
     await page.reload();
@@ -174,12 +175,12 @@ test('monthly rent detail stays scoped, read-only, and source-specific', async (
     await expect(page.getByTestId('monthly-rent-detail')).toContainText('不包含押金、水電及其他費用。');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
     await top(page);
-    await page.screenshot({ path: info.outputPath(`rent-detail-zh-${width}.png`), fullPage: true });
+    await page.screenshot({ caret: 'initial', path: info.outputPath(`rent-detail-zh-${width}.png`), fullPage: true });
     await page.goto(`/api/demo/locale?set=en&next=${encodeURIComponent(`/m/rent/monthly-preview/${fixtures.missing.lease}?month=${month}`)}`);
     await expect(page.getByTestId('monthly-rent-unsupported')).toContainText('No bill-to contact is assigned');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
     await top(page);
-    await page.screenshot({ path: info.outputPath(`rent-detail-unsupported-${width}.png`), fullPage: true });
+    await page.screenshot({ caret: 'initial', path: info.outputPath(`rent-detail-unsupported-${width}.png`), fullPage: true });
     expect(errors).toEqual([]);
   } catch (error) { primary = safeFailure('monthly rent detail journey', error); }
   if (saved) try { await restore(saved); } catch (error) { restoration = safeFailure('control restoration', error); }

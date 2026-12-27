@@ -6,6 +6,8 @@ import { requireOrgScope } from "./org-guard";
 import { reportPanelOn } from "./payment-panel-links";
 import { can } from "./perms";
 import { displaySampleName } from "@/sample-name";
+import type { Client } from "pg";
+import type { OwnerDepositFacts } from "../lib/owner-deposit-part";
 import type { Session } from "./types";
 import { waitingReportRow, type WaitingReportRow } from "./waiting-report-rows";
 
@@ -28,10 +30,8 @@ export type RecordMoneyChoice = {
   /** MGT-226-AC1: reports of this lease that still wait. Absent: none. */
   reports?: WaitingReportRow[];
 };
-export type OwnerRecordMoneyChoice = RecordMoneyChoice & {
+export type OwnerRecordMoneyChoice = RecordMoneyChoice & OwnerDepositFacts & {
   ownerContactId: string; ownerName: string; payeeBankAccountId: string;
-  beforeDepositMinor: number | null; depositMinor: number; custodian: "owner" | "company" | null;
-  /** MGT-244: this lease already has a deposit entry, so the payment writes none. */ depositByHand: boolean;
   position: number;
 };
 export type RecordMoneyChoices = { state: "forbidden" | "unavailable" }
@@ -74,10 +74,24 @@ export const RECORD_MONEY_CHOICES_SQL = `${OPEN_LEASES_SQL}
    AND app.b074_can_record_money(l.org_id, l.id)
  ORDER BY p.name, 3, l.status <> 'active', l.id`;
 
+const OWNER_DEPOSIT_COLUMNS = `o.before_minor AS "beforeDepositMinor",
+  o.deposit_minor AS "depositMinor", o.custodian, o.deposit_by_hand AS "depositByHand"`;
+type DepositRow = Pick<OwnerDepositFacts, "custodian" | "depositByHand"> & { beforeDepositMinor: string | null; depositMinor: string | null };
+const depositFacts = (row: DepositRow): OwnerDepositFacts => ({
+  beforeDepositMinor: row.beforeDepositMinor === null ? null : Number(row.beforeDepositMinor),
+  depositMinor: Number(row.depositMinor), custodian: row.custodian, depositByHand: row.depositByHand,
+});
+
+/** The same facts for the lease of one tenant's report, which staff confirm for the owner (MGT-120). Undefined: the rent doesn't go to an owner. */
+export async function reportDepositOn(client: Client, orgId: string, paymentId: string): Promise<OwnerDepositFacts | undefined> {
+  const row = (await client.query<DepositRow>(`SELECT ${OWNER_DEPOSIT_COLUMNS} FROM payments p
+    CROSS JOIN LATERAL app.b074_record_owner(p.org_id, p.lease_id) o WHERE p.org_id = $1 AND p.id = $2`, [orgId, paymentId])).rows[0];
+  return row && depositFacts(row);
+}
+
 // MGT-244-AC1: number the whole list in the database's own collation before keeping just the owner rows.
 const OWNER_CHOICES_SQL = `SELECT b.*, o.owner_contact_id AS "ownerContactId", o.owner_name AS "ownerName",
-  o.payee_bank_account_id AS "payeeBankAccountId", o.before_minor AS "beforeDepositMinor",
-  o.deposit_minor AS "depositMinor", o.custodian, o.deposit_by_hand AS "depositByHand"
+  o.payee_bank_account_id AS "payeeBankAccountId", ${OWNER_DEPOSIT_COLUMNS}
   FROM (
     SELECT a.*, (row_number() OVER (ORDER BY "propertyName","spaceLabel",ended,"leaseId"::uuid) - 1)::int AS position
     FROM (${OPEN_LEASES_SQL}) a
@@ -87,8 +101,7 @@ const OWNER_CHOICES_SQL = `SELECT b.*, o.owner_contact_id AS "ownerContactId", o
   ORDER BY b.position`;
 
 type ChoiceRow = Record<Exclude<keyof RecordMoneyChoice, "ended" | "reports">, string> & { ended: boolean };
-type OwnerRow = ChoiceRow & Pick<OwnerRecordMoneyChoice, "ownerName" | "ownerContactId" | "payeeBankAccountId" | "custodian" | "depositByHand" | "position">
-  & { beforeDepositMinor: string | null; depositMinor: string | null };
+type OwnerRow = ChoiceRow & DepositRow & Pick<OwnerRecordMoneyChoice, "ownerName" | "ownerContactId" | "payeeBankAccountId" | "position">;
 
 /** Only a same-site manager path may be the 「取消」/「返回」 target; anything else, and the form itself (no self-loop),
  * falls back to /m/payments. */
@@ -121,8 +134,7 @@ export async function recordMoneyChoices(input: Session, deps: Deps = {}): Promi
     return { state: "ready", choices: rows.choices.map(choice), ownerChoices: rows.ownerChoices.map(row => ({
       ...choice(row), position: row.position, ownerName: displaySampleName(row.ownerName),
       ownerContactId: row.ownerContactId, payeeBankAccountId: row.payeeBankAccountId,
-      beforeDepositMinor: row.beforeDepositMinor === null ? null : Number(row.beforeDepositMinor),
-      depositMinor: Number(row.depositMinor), custodian: row.custodian, depositByHand: row.depositByHand,
+      ...depositFacts(row),
     })) };
   } catch (error) {
     if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "forbidden" };

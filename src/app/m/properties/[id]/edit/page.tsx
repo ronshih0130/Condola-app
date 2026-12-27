@@ -9,8 +9,9 @@ import { actionUpdateProperty } from "@/server/actions";
 import { listOwners, propertyEditor } from "@/server/queries";
 import { displaySampleName } from "@/server/sandbox-data";
 import { archiveView } from "@/server/record-archive";
+import { brandV3ReadForOrg } from "@/server/brand-v3";
 import { pageBrandV4 } from "@/server/brand-v4";
-import { shownElectricity } from "@/server/property-electricity";
+import { shownElectricity, shownRates } from "@/server/property-electricity";
 import { getSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -30,6 +31,8 @@ export default async function EditPropertyPage({
   const [property, owners] = await Promise.all([propertyEditor(session, id), listOwners(session, id)]);
   if (!property) notFound();
   const look = await pageBrandV4(session.orgId) ? "v4" : undefined;
+  // MGT-241-AC8. Outside 3.0 the page shows the meter's price, as before.
+  const rates = look || await brandV3ReadForOrg(session.orgId) ? shownRates(property) : undefined;
   const address = property.address ?? {};
   const street = address.street || address.line || "";
   const major = (minor: string | null) => {
@@ -43,9 +46,10 @@ export default async function EditPropertyPage({
       propertyId={property.id}
       owners={owners.map((owner) => ({ id: owner.id, name: owner.name }))}
       save={actionUpdateProperty}
+      rates={rates && { mixed: rates.mixed }}
       stored={{
         name: property.name, city: address.city ?? "", district: address.district ?? "", street,
-        ownerContactId: property.owner_contact_id ?? "", meterSerial: property.meter_serial ?? "", ...shownElectricity(property),
+        ownerContactId: property.owner_contact_id ?? "", meterSerial: property.meter_serial ?? "", ...(rates ? { split: rates.split, rate: rates.rate } : shownElectricity(property)),
         bill: major(property.bill_minor), usage: property.usage ?? "",
       }}
     />

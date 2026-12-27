@@ -9,6 +9,7 @@ import { BILLS_PATH, billsHref, validBillMonth } from "../../../../server/b169-p
 import { taipeiToday } from "../../../../server/money";
 import { can } from "../../../../server/perms";
 import { logServerError } from "../../../../server/errors";
+import { importDepositLinkOffered } from "../../../../server/import-deposit-list";
 import { pageBrandV4 } from "../../../../server/brand-v4";
 import { BillsFailedV4, BillsLoadingV4, BillsV4 } from "../../../v4/bills";
 import type { Session } from "../../../../server/types";
@@ -49,7 +50,8 @@ export async function BillsBody({ session, month, v4 = false }: { session: Sessi
   // R1-BILL empty frame: 「補上租約」 for admins only (Ron 2026-11-30).
   const addLease = session.kind === "staff" && (session.customRole?.nativeRole ?? session.role) === "admin" && can(session, "leases.edit");
   // #332: a fresh visit starts from the authoritative preview, never a prior redirect query.
-  const page = <BillsPage key={`${session.orgId}:${preview.month}`} view={billsView(preview, false)} locale={session.locale} posting={posting} action={generateBillsAction} addLease={addLease} current={taipeiToday().slice(0, 7)} />;
+  const importDeposits = !!(preview.held?.length || preview.heldCount) && await importDepositLinkOffered(session);
+  const page = <BillsPage key={`${session.orgId}:${preview.month}`} view={billsView(preview, false)} locale={session.locale} importDeposits={importDeposits} posting={posting} action={generateBillsAction} addLease={addLease} current={taipeiToday().slice(0, 7)} />;
   // A company without the full bill keeps the rent-only page's 3.0 drawing.
   // eslint-disable-next-line @next/next/no-css-tags
   return v4 ? <><link rel="stylesheet" href="/brand/v3/mgt169.css" />{page}</> : page;
@@ -63,5 +65,6 @@ async function FullBillsBody({ session, month, v4 }: { session: Session; month?:
   const addLease = session.kind === "staff" && (session.customRole?.nativeRole ?? session.role) === "admin" && can(session, "leases.edit");
   const moveOut = await moveOutDateOffered(session);
   const posting = await billPostingEnabledForOrg(session.orgId);
-  return <Page key={`${session.orgId}:${preview.month}`} view={fullBillView(preview)} locale={session.locale} addLease={addLease} mayCorrect={can(session, "leases.edit")} current={taipeiToday().slice(0, 7)} moveOut={moveOut} action={posting ? generateFullBillsAction : undefined} />;
+  const importDeposits = !!(preview.held?.length || preview.heldCount) && await importDepositLinkOffered(session);
+  return <Page key={`${session.orgId}:${preview.month}`} view={fullBillView(preview)} locale={session.locale} importDeposits={importDeposits} addLease={addLease} mayCorrect={can(session, "leases.edit")} current={taipeiToday().slice(0, 7)} moveOut={moveOut} action={posting ? generateFullBillsAction : undefined} />;
 }

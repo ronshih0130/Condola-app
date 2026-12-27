@@ -4,6 +4,7 @@ import { Client } from "pg";
 import { disposableDbUrl } from "../src/server/test-disposable-db";
 import { ORG_ID, USERS } from "../src/server/ids";
 import { ACCOUNTS, signIn, waitPastConsent } from "./session";
+import { failedLine } from "./failed-line";
 
 const db = disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 if (process.env.DEMO_MODE !== "true" || process.env.B005_PRIVATE_HTTP_CONFIG !== "1" || process.env.PLAYWRIGHT_NO_COPY_PROMPT !== "1") throw new Error("Local synthetic demo mode required");
@@ -35,7 +36,7 @@ async function reset(page: Page) {
 }
 function safeFailure(phase: string, error: unknown) {
   const code = typeof error === "object" && error !== null && "code" in error ? (error as { code?: unknown }).code : null;
-  return `${phase}${typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? ` (${code})` : ""}`;
+  return `${phase}${typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? ` (${code})` : ""}${failedLine(error, __filename)}`;
 }
 async function restore(client: Client, control: Control | undefined, orgs: Org[]) {
   await client.query("BEGIN");
@@ -125,7 +126,7 @@ test("live onboarding resumes and respects real acceptance", async ({ page, brow
     await expect(card.locator("ol")).toBeHidden();
     await summary.click(); await expect(marks).toHaveText(["✓", "✓", "✓", "✓"]);
     expect((await client.query(`SELECT 1 FROM audit_log WHERE org_id=$1 AND actor_user_id=$2 AND event_type='onboarding_setup_completed'`,[ORG_ID,USERS.admin])).rowCount).toBe(1);
-    await page.screenshot({path:info.outputPath("onboarding.png"),fullPage:true});
+    await page.screenshot({caret:"initial",path:info.outputPath("onboarding.png"),fullPage:true});
     await signIn(page,ACCOUNTS.manager); await expect(card).toBeVisible();
     await summary.click();
     await expect(labels).toHaveText(["建立單位", "邀請租客", "租客加入"]);

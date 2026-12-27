@@ -10,7 +10,10 @@ import { monthBounds } from "./money";
 import { addMonth } from "./owner-fee-rules";
 import { matchColumns, tableToRows } from "./owner-import";
 import { updateProperty } from "./portfolio";
+import { shownRates } from "./property-electricity";
 import { propertyEditor } from "./queries";
+import { RATE_NOTE } from "../lib/rate-note";
+import { readMgt178Space, saveMgt178Space } from "./mgt178-room";
 import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures";
 import type { Session } from "./types";
 import { confirmUtilityRun, currentUtilityPeriod, listUtilityBoard, prepareUtilityRun } from "./utility-posting";
@@ -49,6 +52,8 @@ async function register(unit: string, month: string, confirm = true) {
   const { runId: run } = await prepareUtilityRun(admin, { unitId: unit, periodStart: start, periodEnd: end, rateMajor: Number(board.find(space => space.rate)?.rate), totalKwh: null, billTotalMajor: null, overrideReason: "",
     readings: board.map(space => ({ spaceId: space.space_id, kwh: 100, previousKwh: from, currentKwh: from + 100 })) });
   if (confirm) await confirmUtilityRun(admin, run);
+  // Every registration before MGT-241 left its price on the meter, and those meters keep it.
+  await h.db.query("UPDATE meters SET rate_source='fixed_rate', rate_minor_per_unit=$2 WHERE unit_id=$1 AND rate_minor_per_unit IS NULL", [unit, Number(board.find(space => space.rate)?.rate) * 100]);
   return (await h.db.query("SELECT r.label, l.amount_minor::int / 100 AS amount FROM utility_allocation_lines l JOIN rooms r ON r.id=l.room_id WHERE l.run_id=$1 AND l.bearer='tenant' ORDER BY r.label", [run])).rows.map(row => `${row.label} ${row.amount}`);
 }
 
@@ -140,4 +145,71 @@ test("平均分攤 chosen after the import, while both fields are still empty: e
     assert.deepEqual((await spaces(p)).map(row => [row.method, row.rate]), Array.from({ length: 6 }, () => ["even", rate]));
     assert.deepEqual((await meters(p)).map(row => [row.split, row.rate]), [["even", rate === null ? null : rate * 100]]);
   }
+});
+
+/** 編輯物件 in 3.0 and 4.0: the price shown is that of the homes and rooms, not the meter's. */
+async function opened(p: Property) {
+  const shown = (await propertyEditor(admin, p.id))!, { split, rate, mixed } = shownRates(shown);
+  const send = (typed: { street?: string; split?: string; rate?: string } = {}) => updateProperty(admin, p.id, { name: p.name, city: "台北市", district: "信義區", street: typed.street ?? "範例路6號", ownerContactId: shown.owner_contact_id ?? "",
+    electricity: { serial: shown.meter_serial ?? "", split: typed.split ?? split, bill: "", usage: "", rate: typed.rate ?? rate, opened: { bill: "", usage: "", split, rate, rooms: true } } });
+  return Object.assign(send, { split, rate, mixed });
+}
+
+test("MGT-241-AC8: rooms with different prices: the field opens empty; left so, no price changes, also with another 分攤方式; filled in, it counts for all", async () => {
+  const p = await imported(), before = await spaces(p), page = await opened(p);
+  assert.deepEqual([page.split, page.rate, page.mixed], ["", "", true], "imported at 5 and 6");
+  await page({ street: "範例路7號" });
+  assert.deepEqual([await street(p), await spaces(p), await meters(p)], ["範例路7號", before, []]);
+  // After a registration the meter has a price of its own; the page still shows the rooms'.
+  assert.deepEqual(await register(p.second, FIRST), ["A 500"]);
+  const [meter] = await meters(p), later = await opened(p);
+  assert.deepEqual([later.split, later.rate, later.mixed], ["sub", "", true]);
+  await later({ split: "even" });
+  assert.deepEqual((await spaces(p)).map(row => [row.at, row.method, row.rate]), before.map(row => [row.at, "even", row.rate]), "PRICES_CHANGED_WITH_THE_SPLIT");
+  assert.deepEqual((await meters(p)).map(row => [row.split, row.source, row.rate]), [["even", meter.source, meter.rate]]);
+  // An even split writes its own price to the meter. It isn't the rooms', so the page doesn't offer it for them.
+  await h.db.query("UPDATE meters SET rate_source='fixed_rate', rate_minor_per_unit=500 WHERE property_id=$1", [p.id]);
+  const even = await opened(p);
+  assert.deepEqual([even.split, even.rate, even.mixed], ["even", "", true], "PRICES_HIDDEN_BY_THE_SPLIT");
+  await even({ split: "sub" });
+  assert.deepEqual((await spaces(p)).map(row => [row.at, row.method, row.rate]), before.map(row => [row.at, "submeter", row.rate]));
+  await (await opened(p))({ rate: "7" });
+  assert.deepEqual([...new Set((await spaces(p)).map(row => row.rate))], [7], "one price for all, because it was typed");
+  const same = await opened(p);
+  assert.deepEqual([same.rate, same.mixed], ["7", false]);
+  await same({ split: "even" });
+  assert.deepEqual([...new Set((await spaces(p)).map(row => `${row.method} ${row.rate}`))], ["even 7"]);
+  // Before anybody chose a 分攤方式, as after an import: the price counts for all, and each keeps how it is charged.
+  const fresh = await imported(), methods = (await spaces(fresh)).map(row => [row.at, row.method]);
+  await (await opened(fresh))({ rate: "7" });
+  assert.deepEqual((await spaces(fresh)).map(row => [row.at, row.method, row.rate]), methods.map(row => [...row, 7]), "PRICE_FOR_ALL_LOST");
+});
+
+test("MGT-241-AC8: a room without a price of its own has the 戶別's; that is also a different price while 平均分攤 is on", async () => {
+  const p = await imported();
+  await h.db.query("UPDATE rooms SET rate_per_kwh=CASE label WHEN 'A' THEN 5 END WHERE unit_id=ANY($1::uuid[])", [[p.second, p.third]]);
+  await h.db.query("UPDATE units SET rate_per_kwh=6 WHERE property_id=$1", [p.id]);
+  await h.db.query("UPDATE rooms SET electricity_method='submeter', electricity_included=false WHERE unit_id=ANY($1::uuid[])", [[p.second, p.third]]);
+  await register(p.second, FIRST);
+  await (await opened(p))({ split: "even" });
+  await h.db.query("UPDATE meters SET rate_source='fixed_rate', rate_minor_per_unit=600 WHERE property_id=$1", [p.id]);
+  const before = (await spaces(p)).map(row => [row.at, row.rate]), even = await opened(p);
+  assert.deepEqual([even.split, even.rate, even.mixed], ["even", "", true], "INHERITED_PRICE_HIDDEN");
+  await even({ split: "sub" });
+  assert.deepEqual((await spaces(p)).map(row => [row.at, row.rate]), before, "PRICE_OVERWRITTEN");
+});
+
+test("MGT-241-AC6: a file with a price above the average of its Taipower bill comes in; 房間資料 saved as it opens keeps the app's note", async () => {
+  const name = `Synthetic ${randomUUID().slice(0, 8)}`, table = [["物件名稱", "地址", "屋主姓名", "出租型態", "戶別／樓層", "房號", "月租", "電費方式", "每度電價", "台電帳單度數", "台電帳單金額", "電價超過上限原因"],
+    ...[["A", "6", "200", "1000", ""], ["B", "6", "200", "1000", "屋主同意"], ["C", "5", "200", "1000", ""], ["D", "6", "", "", ""]].map(([room, ...rest]) => [name, `${name} 測試路 1 號`, `Owner ${name}`, "分租", "2F", room, "8000", "分表", ...rest])];
+  const done = await commitImportBatch(admin, { fileName: `${name}.csv`, rows: tableToRows(table, matchColumns(table[0])) });
+  assert.deepEqual(done.errors, [], "ROW_REFUSED");
+  const rooms = async () => (await h.db.query("SELECT r.id::text, r.label, r.rate_per_kwh::float8 AS rate, r.rate_cap_reason AS reason FROM rooms r JOIN units u ON u.id=r.unit_id JOIN properties p ON p.id=u.property_id WHERE p.name=$1 ORDER BY r.label", [name])).rows as { id: string; label: string; rate: number; reason: string | null }[];
+  const saved = await rooms();
+  assert.deepEqual(saved.map(room => [room.label, room.rate, room.reason]), [["A", 6, RATE_NOTE], ["B", 6, "屋主同意"], ["C", 5, null], ["D", 6, null]]);
+  // As room-page.tsx fills the form.
+  const space = (await readMgt178Space(admin, "room", saved[0].id))!;
+  assert.deepEqual(await saveMgt178Space(admin, "room", space.id, { label: space.label, roomType: space.roomType ?? "", area: space.area ? String(Number(space.area)) : "", rent: String(BigInt(space.rentMinor!) / BigInt(100)),
+    electricity: space.electricity ?? "", notes: space.notes ?? "", rate: String(Number(space.rate)), rateReason: space.rateReason ?? "" }), { state: "saved" });
+  assert.deepEqual(await rooms(), saved);
 });

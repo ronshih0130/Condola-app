@@ -3,6 +3,7 @@ import { Client } from "pg";
 import { ORG_ID, USERS } from "../src/server/ids";
 import { ACCOUNTS, signIn } from "./session";
 import { disposableDbUrl } from "../src/server/test-disposable-db";
+import { failedLine } from "./failed-line";
 
 // Validate before test registration and any HTTP/reset operation. The runner
 // may use any explicitly disposable local port; CI is not tied to this Mac.
@@ -25,7 +26,7 @@ function guard(info: TestInfo) {
 }
 function safeFailure(phase: string, error: unknown) {
   const code = typeof error === "object" && error !== null && "code" in error ? (error as {code?:unknown}).code : null;
-  return `${phase}${typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? ` (${code})` : ""}`;
+  return `${phase}${typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? ` (${code})` : ""}${failedLine(error, __filename)}`;
 }
 async function reset(page: Page) {
   await signIn(page, ACCOUNTS.admin);
@@ -142,7 +143,7 @@ for (const scenario of scenarios) {
         else await expect(page.getByText("這個地區尚未設定押金上限。")).toBeVisible();
       }
       await expect(page.getByTestId("wizard-next")).toBeEnabled();
-      await page.screenshot({ path: testInfo.outputPath(`wizard-${scenario.name}-${width}.png`), fullPage: true });
+      await page.screenshot({ caret: "initial", path: testInfo.outputPath(`wizard-${scenario.name}-${width}.png`), fullPage: true });
       await page.getByTestId("wizard-next").click();
       await page.getByTestId("wizard-next").click();
       await page.getByTestId("wizard-next").click();
@@ -164,7 +165,7 @@ for (const scenario of scenarios) {
         await expect(page.getByTestId("deposit-alert")).toHaveCount(0);
       }
       await expect(page.getByTestId("save-lease-terms")).toBeEnabled();
-      await page.screenshot({ path: testInfo.outputPath(`edit-${scenario.name}-${width}.png`), fullPage: true });
+      await page.screenshot({ caret: "initial", path: testInfo.outputPath(`edit-${scenario.name}-${width}.png`), fullPage: true });
       await page.getByTestId("save-lease-terms").click();
       await expect(page.getByTestId("save-lease-terms")).toBeEnabled();
         const rows = await db.query<{ months: string; reason: string | null; actor: string | null; recorded: boolean; currency: string; start_date: string; property_id: string }>(`SELECT deposit_months::text AS months,deposit_override_reason AS reason,deposit_overridden_by::text AS actor,deposit_overridden_at IS NOT NULL AS recorded,currency,start_date::text,property_id::text FROM leases WHERE id=$1 AND org_id=$2`, [leaseId, ORG_ID]);

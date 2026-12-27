@@ -13,8 +13,8 @@ const source = `
   import { PropertyEditForm } from "./src/components/property-edit-form";
   window.calls = [];
   const save = form => new Promise((resolve, reject) => window.calls.push({ entries: [...form], resolve, reject }));
-  window.mount = ({ locale, look, stored }) => {
-    const form = <PropertyEditForm propertyId="p1" look={look} stored={stored} owners={[{ id: "o1", name: "Owner" }]} save={save} />;
+  window.mount = ({ locale, look, stored, rates }) => {
+    const form = <PropertyEditForm propertyId="p1" look={look} stored={stored} rates={rates} owners={[{ id: "o1", name: "Owner" }]} save={save} />;
     createRoot(document.getElementById("root")).render(<LocaleProvider locale={locale}>
       {look ? <div className="b4"><div className="b4-region"><section className="b4-property-edit">{form}</section></div></div> : form}
     </LocaleProvider>);
@@ -24,7 +24,7 @@ type Entry = [string, string];
 type Refusal = { error: string; field?: string };
 type W = {
   calls: { entries: Entry[]; resolve: (value: Refusal) => void; reject: (error: unknown) => void }[];
-  mount: (options: { locale: string; look?: "v4"; stored: typeof stored }) => void;
+  mount: (options: { locale: string; look?: "v4"; stored: typeof stored; rates?: { mixed: boolean } }) => void;
 };
 const url = "http://127.0.0.1/m/properties/p1/edit";
 
@@ -32,7 +32,7 @@ test("MGT-223 and MGT-238-AC1: the mounted property edit form keeps drafts and s
   if (!await mountedBrowserAvailable()) { t.skip("No local Chromium or Chrome"); return; }
   const { build } = await import("esbuild");
   const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false,
-    platform: "browser", plugins: [appReact], jsx: "automatic", tsconfig: "tsconfig.json", define: { "process.env.NODE_ENV": '"test"' } });
+    platform: "browser", plugins: [appReact], jsx: "automatic", tsconfig: "tsconfig.json", define: { "process.env.NODE_ENV": '"test"', "process.env": "{}" } });
   const css = ["tokens", "components", "shell"].map(name => readFileSync(`public/brand/v4/${name}.css`, "utf8")).join("\n");
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());
@@ -44,12 +44,12 @@ test("MGT-223 and MGT-238-AC1: the mounted property edit form keeps drafts and s
   const isOpen = () => fold.evaluate(node => (node as HTMLDetailsElement).open);
   const toggle = async (open: boolean) => { if (await isOpen() !== open) await fold.locator("summary").click(); };
   let sent = 0;
-  const open = async (locale: string, look?: "v4", initial = stored) => {
+  const open = async (locale: string, look?: "v4", initial = stored, rates?: { mixed: boolean }) => {
     sent = 0;
     await page.goto(url);
     if (look) await page.addStyleTag({ content: css });
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
-    await page.evaluate(options => (window as unknown as W).mount(options), { locale, look, stored: initial });
+    await page.evaluate(options => (window as unknown as W).mount(options), { locale, look, stored: initial, rates });
     await form.waitFor();
     if (look) {
       assert.equal(await isOpen(), false);
@@ -164,6 +164,14 @@ test("MGT-223 and MGT-238-AC1: the mounted property edit form keeps drafts and s
     await said(sentence, "a refused save keeps what was typed and the sentence");
     await field("split").selectOption("sub");
     await said("", "both as they were");
+    // MGT-241-AC8: rooms with different prices and no split chosen, as after an import. A price typed here still goes to all of them.
+    await open(locale, look, { ...stored, split: "", rate: "" }, { mixed: true });
+    if (look) await toggle(true);
+    await said("", "different prices, nothing changed");
+    await field("rate").fill("7");
+    await said(sentence, "one price for all, without a split");
+    await field("rate").fill("");
+    await said("", "empty again: every room keeps its own");
   }
 
   for (const [locale, sentence] of [["zh-TW", "最近一期台電帳單已有變更。請重新整理頁面，確認後再修改。"], ["en", "The latest Taipower bill has changed. Reload the page and check it before you edit."]] as const) {

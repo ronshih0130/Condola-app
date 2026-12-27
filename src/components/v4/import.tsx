@@ -2,6 +2,7 @@
 
 import React, { type ReactNode } from "react";
 import Link from "@/components/link";
+import { ImportDepositLink } from "@/components/import-deposit-link";
 import { useLocale, useT } from "@/components/locale";
 import { brandV3NavigationCopy, brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { brandV4ImportCopy } from "@/i18n/lanes/brand-v4-import";
@@ -40,7 +41,7 @@ export function ImportV4({ view: v }: { view: ImportViewV4 }) {
         <button type="button" className="b4-lk" data-testid="import-template-en" onClick={() => v.template("en")}>{t("im_tpl_en")}</button></div>
       {v.notice ? <p className="b4-m" role="status" data-testid="import-notice">{v.notice}</p> : null}</div>
     <section aria-labelledby="b4-imp-take"><h2 id="b4-imp-take" className="b4-h2">{c.take}</h2>
-      <ul className="b4-list">{[t("im_tpl_r1"), t("im_tpl_r2"), t(v.asksEnded ? "im_tpl_r3_ask" : "im_tpl_r3"), t("im_tpl_r4", { cap: 2 }), t("im_tpl_r5")].map(rule => <li key={rule}>{rule}</li>)}</ul></section>
+      <ul className="b4-list">{[t("im_tpl_r1"), t("im_tpl_r2"), t(v.asksEnded ? "im_tpl_r3_ask" : "im_tpl_r3"), t("im_tpl_r4", { cap: 2 })].map(rule => <li key={rule}>{rule}</li>)}</ul></section>
     <button type="button" className="b4-btn pri wide" data-testid="import-to-upload" onClick={() => v.go(1)}>{t("im_next_upload")}</button>
   </>);
 
@@ -106,7 +107,7 @@ export function ImportV4({ view: v }: { view: ImportViewV4 }) {
       {v.already ? <p data-testid="import-duplicate-notice">{v.already}</p> : null}</header>
     <p>{v.next}</p>
     <div data-testid="import-result-actions"><Link className="b4-btn pri wide" href="/m/owners" data-testid="import-go-owners">{c.owners}</Link>
-      <div className="b4-row"><Link className="b4-lk" href="/m/properties" data-testid="import-go-props">{t("im_go_props")}</Link><Link className="b4-lk" href="/m/leases">{t("im_go_leases")}</Link>{download()}
+      <div className="b4-row"><Link className="b4-lk" href="/m/properties" data-testid="import-go-props">{t("im_go_props")}</Link><Link className="b4-lk" href="/m/leases">{t("im_go_leases")}</Link><ImportDepositLink className="b4-lk" />{download()}
         <button type="button" className="b4-lk" data-testid="import-again" onClick={v.again}>{t("im_again")}</button></div></div>
     {notes}
     <section aria-labelledby="b4-imp-made" data-testid="import-summary"><h2 id="b4-imp-made" className="b4-h2">{t("im_done_chip")}</h2><dl className="b4-facts">
