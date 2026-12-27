@@ -7,6 +7,7 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { ORG_ID, USERS } from "./ids";
 import { createLease, createProperty, signLease, updateLease, uploadSignedLeasePdf } from "./domain";
 import { query, svc, withClient } from "./db";
+import { createLeaseFromForm } from "./lease-form";
 import { insertTestAuthSession } from "./test-auth-session";
 import { EsignRepo, type TransactionRunner } from "./esign/repo";
 import { joinSigners } from "./esign/signing-party-fixture";
@@ -155,7 +156,9 @@ test("B-008: a lease of 12,000 from the 10th: the first bill has 22 days, 8,800;
   try {
     const property = await createProperty(staff, { name: "B008 by day", city: "台北市", district: "信義區", street: "範例路1號", currency: "TWD", ownerMode: "new", ownerName: "Fixture owner two", ownerPhone: "0912000555", ownerEmail: "b008-day@example.com", canViewTenantPhone: false, unitLabel: "A", floor: "1", rentalMode: "by_room", rooms: [{ label: "A", roomType: "suite", baseRentMajor: 12000 }, { label: "B", roomType: "suite", baseRentMajor: 12000 }] });
     for (const [n, firstPeriodProrate, amount] of [[0, true, "880000"], [1, false, "1200000"]] as const) {
-      const lease = await createLease(staff, { roomId: property.roomIds[n], tenantName: `By day ${n}`, tenantPhone: `091200066${n}`, tenantEmail: `by-day-${n}@example.com`, lineUserId: "", startDate: "2032-12-10", endDate: "2033-12-09", rentMajor: 12000, depositMonths: 2, depositReason: "", dueDay: 5, splitMethod: "even", periodStart: "2032-12-01", periodEnd: "2032-12-31", billTotalMajor: null, usageKwh: null, rateMajor: null, rateSource: "bill_average", overrideReason: "", subUsages: [], firstPeriodProrate });
+      const form = new FormData();
+      for (const [key, value] of Object.entries({ roomId: property.roomIds[n], tenantMode: "new", tenantName: `By day ${n}`, tenantPhone: `091200066${n}`, tenantEmail: `by-day-${n}@example.com`, startDate: "2032-12-10", months: "12", rent: "12000", depositMonths: "2", dueDay: "5", firstPeriodProrate: String(firstPeriodProrate) })) form.set(key, value);
+      const lease = await createLeaseFromForm(staff, form);
       await identityReady(lease.leaseId);
       const { invoiceId } = await uploadSignedLeasePdf(staff, lease.leaseId, { bytes: Buffer.from("%PDF-1.4\nfixture\n%%EOF\n"), fileName: "signed.pdf" });
       const rent = await query<{ amount: string }>("SELECT amount_minor::text AS amount FROM invoice_lines WHERE invoice_id=$1 AND charge_type='rent'", [invoiceId]);

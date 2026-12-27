@@ -136,7 +136,8 @@ for (const old of [false, true]) test(`B-008 ${old ? "3.0" : "4.0"} 建立租約
       await page.getByTestId("start-date").fill(day);
       await expect(box).toBeChecked({ checked: on });
       await expect(hidden).toHaveValue(String(on));
-      await expect(page.getByTestId(old ? "first-period-preview" : "lease-first-bill")).toContainText(amount);
+      if (old) await expect(page.getByTestId("first-period-preview")).toContainText(`${amount} ·`);
+      else await expect(page.getByTestId("lease-confirm-first-rent")).toHaveText(amount);
     };
     return { page, box, hidden, start };
   };
@@ -155,6 +156,22 @@ for (const old of [false, true]) test(`B-008 ${old ? "3.0" : "4.0"} 建立租約
   await box.check();
   await start("2099-01-01", true, "NT$12,000");
   await start("2099-01-20", true, "NT$4,800");
+  // A lease that has begun shows no first bill, so 4.0's last page says how the first month is counted.
+  if (!old) {
+    const begun = await terms();
+    await begun.page.getByTestId("deposit-months").fill("2"); await begun.page.getByTestId("due-day").fill("5");
+    const review = async (day: string, text: string) => {
+      await begun.page.getByTestId("start-date").fill(day);
+      await expect(begun.page.getByTestId("lease-first-bill")).toHaveCount(0);
+      await begun.page.getByTestId("wizard-next").click();
+      await expect(begun.page.getByTestId("lease-confirm-rent")).toHaveText(text);
+      await begun.page.getByRole("button", { name: "上一步" }).click();
+    };
+    await review("2020-01-10", "NT$12,000首月未滿月時按日計算租金");
+    await review("2020-01-01", "NT$12,000");
+    await begun.page.getByTestId("start-date").fill("2020-01-10"); await begun.box.uncheck();
+    await review("2020-01-10", "NT$12,000");
+  }
   // Without full bills there is no box and nothing is sent.
   const off = await terms({ billingEnabled: false });
   await off.page.getByTestId("start-date").fill("2099-01-10");
