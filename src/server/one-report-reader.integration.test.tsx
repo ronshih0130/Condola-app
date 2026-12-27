@@ -83,7 +83,7 @@ test("B-014 every person gets the same answer before and after, in the function,
   await owns(former.contact, one, -30, 0); await owns(leaving.contact, one, -30, 1); await owns(coming.contact, one, 1); await owns(stranger.contact, third);
   await owns(archived.contact, one); await owns(notOwner.contact, one); await owns(foreign.contact, abroad, -30, null, ORG2_ID);
   const keeper = await make(), seller = await make(), kept = await home(), sold = await home();
-  await owns(keeper.contact, kept); await owns(seller.contact, sold); await owns(seller.contact, third);
+  await owns(keeper.contact, kept); await owns(seller.contact, sold);
   const reports: Record<string, string> = {
     "both homes": await report(owner.contact, [one, two]), "no home": await report(owner.contact, []), "a home of somebody else": await report(owner.contact, [one, third]),
     draft: await report(owner.contact, [one], "draft"), void: await report(owner.contact, [one], "void"),
@@ -91,10 +91,9 @@ test("B-014 every person gets the same answer before and after, in the function,
     "co-owner, also the other's home": await report(coOwner.contact, [one, two]), archived: await report(archived.contact, [one]), "not an owner": await report(notOwner.contact, [one]),
     details: await issued(keeper.contact), "another company": await report(foreign.contact, [abroad], "issued", ORG2_ID),
   };
-  // Sold after the report went out; the seller still has another home.
-  await q("UPDATE property_owners SET effective_to=$2::date WHERE owner_contact_id=$1 AND property_id=$3", [seller.contact, today, third]);
+  // Sold after the report went out; the seller has another home since.
   reports["details, sold since"] = await issued(seller.contact);
-  await q("UPDATE property_owners SET effective_to=CASE WHEN property_id=$3 THEN $2::date END WHERE owner_contact_id=$1", [seller.contact, today, sold]);
+  await q("UPDATE property_owners SET effective_to=$2::date WHERE owner_contact_id=$1", [seller.contact, today]); await owns(seller.contact, third);
   await q("UPDATE contacts SET archived_at=now() WHERE id=$1", [archived.contact]); await q("UPDATE contacts SET is_owner=false WHERE id=$1", [notOwner.contact]);
   const seeded = await q<{ id: string }>("SELECT id::text FROM owner_statements WHERE org_id=ANY($1::uuid[]) AND NOT id=ANY($2::uuid[])", [[ORG_ID, ORG2_ID], Object.values(reports)]);
   for (const [n, row] of seeded.entries()) reports[`seed ${n}`] = row.id;
