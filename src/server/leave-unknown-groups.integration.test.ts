@@ -36,11 +36,12 @@ type Raw = Record<string, unknown>;
 const event = (type: string, where = group, over: Raw = {}): Raw => ({ webhookEventId: `e-${++serial}`, type, timestamp: Date.now(), replyToken: `t-${serial}`,
   source: where[0] === "R" ? { type: "room", roomId: where } : { type: "group", groupId: where }, ...over });
 const say = (text: string, where = group): Raw => event("message", where, { source: { type: "group", groupId: where, userId: person }, message: { id: `m-${serial}`, type: "text", text } });
-/** worker: as on Cloudflare, where answering and leaving go on after the response. inPause: what happens between the two questions. */
-function harness(helperOpen = true, { worker = false, inPause = async () => {} }: { worker?: boolean; inPause?: () => Promise<unknown> } = {}) {
+/** worker: as on Cloudflare, where answering and leaving go on after the response. inPause: what happens between the two questions. answering: the answer waits for it. */
+function harness(helperOpen = true, { worker = false, inPause = async () => {}, answering = async () => {} }: { worker?: boolean; inPause?: () => Promise<unknown>; answering?: () => Promise<unknown> } = {}) {
   const env = { LINE_PLATFORM_ENABLED: "true", CONDOLA_ENV: "staging", ...(helperOpen ? { HELPER_GROUP_TEST_UNTIL: new Date(Date.now() + 7 * day).toISOString() } : {}) };
   const transport = createCapturedLineTransport({ mode: "accepted" }), left: string[] = [];
-  const post = createWebhookPost({ env, transport, helper: createHelperResponder({ env, log: () => {} }), resolveSecret: async () => ({ secret, identityPepper: pepper, destination }),
+  const helper = createHelperResponder({ env, log: () => {} });
+  const post = createWebhookPost({ env, transport, helper: { answer: async (...given: Parameters<typeof helper.answer>) => { await answering(); return helper.answer(...given); } }, resolveSecret: async () => ({ secret, identityPepper: pepper, destination }),
     leave: createGroupLeave({ env, log: () => {}, pause: async () => { await inPause(); }, resolveAccessToken: async () => "local-token",
       fetchImpl: (async (url: unknown) => { left.push(String(url).replace("https://api.line.me/v2/bot/", "")); return new Response("{}"); }) as typeof fetch }) });
   const send = async (...events: Raw[]) => {
@@ -209,10 +210,13 @@ test("PLT-60 every kind of event leads to leaving by itself, and an unsend or an
   for (const one of talk()) assert.deepEqual((await harness()(one)).left, [`group/${group}/leave`], String(one.type));
   for (const one of [event("unsend", group, { unsend: { messageId: "m-1" } }), event("messageEdited"), event("leave")]) assert.deepEqual((await harness()(one)).left, [], String(one.type));
 });
-test("PLT-60 as on the server: the code is read before the question, also when it is used in the last moment", async () => {
+test("PLT-60 as on the server: the question waits for the answers, and a tie made in the last moment counts", async () => {
   await setting({ enabled: true }); const first = code(); await prepare(first);
   assert.deepEqual(await harness(true, { worker: true })(event("join"), say("大家好"), say(first)), { replies: 1, left: [] }); assert.deepEqual(await live(), [hash(group)]);
   assert.deepEqual(await harness(true, { worker: true })(say("大家好", other)), { replies: 0, left: [`group/${other}/leave`] });
+  let release = () => {}, reached = () => {}, asked = false; const held = new Promise<void>(done => { release = done; }), begun = new Promise<void>(done => { reached = done; });
+  const slow = harness(true, { worker: true, answering: () => { reached(); return held; }, inPause: async () => { asked = true; } })(say("大家好", other));
+  await begun; await new Promise(done => setTimeout(done, 500)); assert.equal(asked, false, "still answering"); release(); assert.deepEqual((await slow).left, [`group/${other}/leave`]); assert.equal(asked, true);
   await db.query("DELETE FROM app.helper_group_setups"); let paused = 0;
   assert.deepEqual((await harness(true, { inPause: async () => { paused++; await ownerGroup("tied"); } })(say("大家好"))).left, [], "tied by another delivery between the two questions"); assert.equal(paused, 1);
 });
