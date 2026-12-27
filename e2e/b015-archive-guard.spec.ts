@@ -32,7 +32,7 @@ for(const locale of ["en","zh-TW"] as const) for(const width of [390,1280]) {
       await page.goto(`/api/demo/locale?set=${locale}&next=/m/leases/new`);
       const select=page.getByTestId("lease-room"); await expect(select.locator(`option[value="${f.room}"]`)).toHaveCount(1);
       await select.selectOption(f.room); await expect(select).toHaveValue(f.room); await expect(select.locator(`option[value="${f.room}"]`)).toContainText(tag);
-      await page.screenshot({path:info.outputPath(`active-${locale}-${width}.png`),fullPage:true});
+      await page.screenshot({caret:"initial",path:info.outputPath(`active-${locale}-${width}.png`),fullPage:true});
       await page.getByTestId("wizard-next").click();
       await page.getByTestId("tenant-name").fill(tag); await page.getByTestId("tenant-phone").fill("0912345678"); await page.getByTestId("wizard-next").click();
       await page.getByTestId("start-date").fill("2094-01-01"); await page.getByTestId("term-months").fill("12"); await page.getByTestId("rent").fill("10000"); await page.getByTestId("wizard-next").click();
@@ -44,11 +44,11 @@ for(const locale of ["en","zh-TW"] as const) for(const width of [390,1280]) {
       const count=()=>db(async c=>(await c.query(`SELECT (SELECT count(*)::int FROM leases WHERE property_id=$1) leases,(SELECT count(*)::int FROM contacts WHERE org_id=$2 AND display_name=$3) contacts,(SELECT count(*)::int FROM auth.users) users,(SELECT count(*)::int FROM lease_signatures s JOIN leases l ON l.id=s.lease_id WHERE l.property_id=$1) signatures,(SELECT count(*)::int FROM invoices WHERE property_id=$1) invoices`,[f.property,ORG_ID,tag])).rows[0]);
       const before=await count();
       await page.getByTestId("submit-lease").click(); await expect(page.getByTestId("lease-error")).toHaveText(locale==="en" ? "We couldn't find that record. Please go back to the list and open it again." : "找不到這筆資料。請回到列表再打開一次。");
-      expect(await count()).toEqual(before); await page.screenshot({path:info.outputPath(`stale-${locale}-${width}.png`),fullPage:true});
+      expect(await count()).toEqual(before); await page.screenshot({caret:"initial",path:info.outputPath(`stale-${locale}-${width}.png`),fullPage:true});
       const api=await page.request.post("/api/flows/createLease",{data:{roomId:f.room,tenantName:tag,tenantPhone:"0912345678",tenantEmail:"",lineUserId:"",startDate:"2094-01-01",endDate:"2094-12-31",rentMajor:10000,depositMonths:2,depositReason:"",dueDay:5,splitMethod:"even",periodStart:"2094-01-01",periodEnd:"2094-01-31",billTotalMajor:null,usageKwh:null,rateMajor:null,rateSource:"bill_average",overrideReason:"",subUsages:[],idempotencyKey:randomUUID()}});
       expect(api.status()).toBe(400); expect(await api.json()).toEqual({ok:false,error:"errors.notFound"}); expect(await count()).toEqual(before);
       await page.goto("/m/leases/new"); await expect(page.getByTestId("lease-room")).toBeVisible(); await expect(page.getByTestId("lease-room")).toBeEnabled(); await expect(page.getByTestId("lease-room").locator("option").first()).toBeAttached(); await expect(page.getByTestId("lease-room").locator(`option[value="${f.room}"]`)).toHaveCount(0);
-      await page.screenshot({path:info.outputPath(`filtered-${locale}-${width}.png`),fullPage:true}); expect(errors).toEqual([]);
+      await page.screenshot({caret:"initial",path:info.outputPath(`filtered-${locale}-${width}.png`),fullPage:true}); expect(errors).toEqual([]);
     }finally{await db(c=>c.query(`UPDATE properties SET archived_at=NULL WHERE id=$1`,[f.property]));}
   });
 }

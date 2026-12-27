@@ -49,7 +49,7 @@ test("manager and tenant preserve independently replied handover evidence",async
   const protectedFile = await page.request.get(`/api/handover/${lease}/${attachment}`);
   expect(protectedFile.status()).toBe(200); expect(protectedFile.headers()["cache-control"]).toBe("private, no-store"); expect(await protectedFile.body()).toEqual(png);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({path:testInfo.outputPath("tenant-handover.png"),fullPage:true});
+  await page.screenshot({caret:"initial",path:testInfo.outputPath("tenant-handover.png"),fullPage:true});
   await signIn(page,ACCOUNTS.admin); await page.goto(`/api/demo/locale?set=en&next=/m/handover/${lease}`);
   const moveOut=page.getByRole("region").filter({has:page.getByRole("heading",{name:"Move-out"})});
   await moveOut.getByLabel("Condition and notes").fill("Move-out condition");
@@ -62,7 +62,7 @@ test("manager and tenant preserve independently replied handover evidence",async
   await expect(page.getByText("Original move-in condition").first()).toBeVisible();
   await expect(page.getByRole("link", { name: "synthetic-condition.png", exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({path:testInfo.outputPath("manager-handover.png"),fullPage:true});
+  await page.screenshot({caret:"initial",path:testInfo.outputPath("manager-handover.png"),fullPage:true});
   const state=await db(async client => (await client.query(`SELECT (SELECT count(*)::int FROM app.handover_records WHERE lease_id=$1) AS records,(SELECT count(*)::int FROM app.handover_replies WHERE lease_id=$1 AND actor_id=$2) AS tenant_replies,(SELECT count(*)::int FROM app.handover_replies WHERE lease_id=$1 AND actor_id=$3) AS staff_replies`,[lease,USERS.tenant,USERS.admin])).rows[0]);
   expect(state).toEqual({records:2,tenant_replies:1,staff_replies:0});
   await signIn(page,ACCOUNTS.tenant2); await page.context().addCookies([{name:"condola_lease",value:lease,url:"http://127.0.0.1:43123"}]);

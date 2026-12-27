@@ -55,14 +55,14 @@ for (const width of [390, 1280]) test(`simulation is limited to the selected san
   expect(await denied.json()).toMatchObject({ ok: false, error: "errors.forbidden" });
   expect(await db(async client => (await client.query(`SELECT status::text, (SELECT count(*)::int FROM lease_signature_events e JOIN lease_signatures s ON s.id=e.signature_id WHERE s.lease_id=l.id) AS events, (SELECT count(*)::int FROM invoices i WHERE i.lease_id=l.id) AS invoices FROM leases l WHERE id=$1`, [liveLease])).rows[0])).toEqual(before);
   expect(await db(async client => (await client.query<{ n: number }>(`SELECT count(*)::int AS n FROM audit_log WHERE org_id=$1 AND actor_user_id=$2 AND event_type='tenant_signature_simulation_denied'`, [ORG_ID, USERS.admin])).rows[0].n)).toBe(auditBefore + 1);
-  await page.screenshot({ path: testInfo.outputPath("formal-sign.png"), fullPage: true });
+  await page.screenshot({ caret: "initial", path: testInfo.outputPath("formal-sign.png"), fullPage: true });
   await page.goto("/api/env?set=sandbox&next=/m");
   await expect(page.getByTestId("env-banner")).toBeVisible();
   const sandboxLease = await createSyntheticLease(page, "sandbox");
   expect((await page.request.post("/api/demo/id-sample", { data: { leaseId: sandboxLease } })).ok()).toBe(true);
   await page.goto(`/m/leases/${sandboxLease}?tab=sign`);
   await expect(page.getByTestId("simulate-tenant-sign")).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath("sandbox-sign.png"), fullPage: true });
+  await page.screenshot({ caret: "initial", path: testInfo.outputPath("sandbox-sign.png"), fullPage: true });
   await page.getByTestId("simulate-tenant-sign").click();
   await expect(page.getByTestId("simulate-tenant-sign")).toHaveCount(0);
   const event = await db(async client => (await client.query(`SELECT e.actor_user_id::text AS actor,e.details->>'origin' AS origin,s.consent_text_key AS consent FROM lease_signature_events e JOIN lease_signatures s ON s.id=e.signature_id WHERE s.lease_id=$1 AND e.event='signed' ORDER BY e.id`, [sandboxLease])).rows);

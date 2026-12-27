@@ -4,6 +4,7 @@ import { Client } from "pg";
 import { ORG_ID } from "../src/server/ids";
 import { disposableDbUrl } from "../src/server/test-disposable-db";
 import { ACCOUNTS, signIn } from "./session";
+import { failedLine } from "./failed-line";
 
 const databaseUrl = disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE).href;
 if (process.env.DEMO_MODE !== "true" || process.env.IMPORT_ERROR_DETAILS_ENABLED !== "true" || process.env.B006_PRIVATE_HTTP_CONFIG !== "1" || process.env.PLAYWRIGHT_NO_COPY_PROMPT !== "1") throw new Error("Disposable regional import mode required");
@@ -50,7 +51,7 @@ async function post(page: Page, path: string, data: object) {
 }
 function safeFailure(phase: string, error: unknown) {
   const code = typeof error === "object" && error !== null && "code" in error ? (error as {code?:unknown}).code : null;
-  return `${phase}${typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? ` (${code})` : ""}`;
+  return `${phase}${typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? ` (${code})` : ""}${failedLine(error, __filename)}`;
 }
 async function restore(db: Client, original: Org) {
   await db.query("BEGIN");
@@ -131,11 +132,11 @@ test("regional import through manager UI and API",async({page},testInfo)=>{
       expect(box!.x).toBeGreaterThanOrEqual(card!.x);
       expect(box!.x+box!.width).toBeLessThanOrEqual(card!.x+card!.width);
     }
-    await page.screenshot({path:testInfo.outputPath("regional-import.png"),fullPage:true});
+    await page.screenshot({caret:"initial",path:testInfo.outputPath("regional-import.png"),fullPage:true});
     await db.query(`UPDATE organizations SET country_code='US',jurisdiction_id=$2,default_currency='USD' WHERE id=$1`,[ORG_ID,ca]);
     await page.goto("/m/import"); await expect(page.getByTestId("import-region-unavailable")).toBeVisible();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
-    await page.screenshot({path:testInfo.outputPath("unsupported-region.png"),fullPage:true});
+    await page.screenshot({caret:"initial",path:testInfo.outputPath("unsupported-region.png"),fullPage:true});
     const blocked={mode:"preview",fileName:"blocked.csv",rows:[{line:2,propertyName:`Blocked ${id}`,address:`台北測試路${id}號`,
       ownerName:"Synthetic owner",ownerEmail:"",rentalMode:"整層",unitLabel:"1F",roomLabel:"",roomType:"",area:"",rent:"6000",
       tenantName:"Synthetic tenant",tenantPhone:phone(4),tenantEmail:"",startDate:"2027-01-01",endDate:"2028-01-01",
