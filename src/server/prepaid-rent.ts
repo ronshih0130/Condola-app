@@ -8,7 +8,7 @@ import { asService } from "./b109b-run-split";
 import { guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { maybe, one, tx } from "./db";
 import { recordStaffPaymentOn } from "./domain";
-import { FlowError, logServerError } from "./errors";
+import { FlowError, logServerError, sqlStateForLog } from "./errors";
 import { fullBillRequestId } from "./j32-full-bill-generate";
 import { scheduleLineSend } from "./line/send-now";
 import { toMinor } from "./money";
@@ -194,9 +194,9 @@ async function run(input: Session, raw: unknown, locale: Locale, step: "check" |
   }
 }
 
-/** Refused by a rule of ours, or by the database with a code that isn't about the connection or a shutdown: PostgreSQL then undid it all. */
-const provesUndone = (error: unknown) => error instanceof FlowError
-  || /^(?!08|57P)[0-9A-Z]{5}$/.test(String((error as { code?: unknown } | null)?.code ?? ""));
+/** Refused by a rule of ours, or by the database with a code that isn't about the connection or a shutdown: PostgreSQL then undid it all.
+ * tx() wraps what the database or the connection says in a FlowError with a cause; a rule of ours has none. */
+const provesUndone = (error: unknown) => (error instanceof FlowError && error.cause === undefined) || /^(?!08|57P)[0-9A-Z]{5}$/.test(sqlStateForLog(error) ?? "");
 
 /** Every lock that others wait for is taken in their order: the owners' months, the lease's bills (paper lease correction, move-out
  * day, 帳單預覽), the lease's reports; then what the two writers take. */
@@ -219,8 +219,9 @@ async function writeOn(client: Client, session: Session, input: PrepaidInput & {
   const bills = prepared.bills.slice(0, at + 1), split = splitPayment(String(input.amount), prepared.open, bills);
   if (split === "high" || split === "low") return refuse(split);
 
+  await lockElectricityOn(client, session, input.leaseId);
   const ids: string[] = [];
-  for (const bill of bills) ids.push(await issueOn(client, session, input.leaseId, bill, prepared.form.today));
+  for (const bill of bills) ids.push(await issueOn(client, session, input, bill, prepared.form.today));
   const question = await questionOn(client, session, { leaseId: input.leaseId, amountMajor: input.amountMajor, paidOn: input.paidOn }, locale);
   if (step === "same") throw new TakenBack(question && question.shown === input.recordedShown ? { ok: true, step: "same" } : { ok: false, error: "changed" });
   if (question && question.shown !== input.recordedShown) throw new TakenBack({ ok: false, error: "question", question });
@@ -234,14 +235,25 @@ async function writeOn(client: Client, session: Session, input: PrepaidInput & {
   return { bills: bills.length, paymentId: saved.paymentId, reportMonth: saved.reportMonth, reportStart: saved.reportStart };
 }
 
-/** AC6: planned again after the bill before it exists. It must be exactly the one that was shown. */
-async function issueOn(client: Client, session: Session, leaseId: string, bill: NewBill, today: string): Promise<string> {
+/** The writer locks for each bill the home, then its electricity, then the company's row of bill numbers. From the second bill on we
+ * hold that row already, so the home and all electricity of the lease are locked before the first one, in the same order: a neighbour's
+ * bill from the same meter then never waits for us while we wait for it. Nothing can be registered meanwhile, since that needs the
+ * owners' months. */
+async function lockElectricityOn(client: Client, session: Session, leaseId: string) {
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended('mgt185a:'||unit_id::text,0)) FROM leases WHERE org_id=$1 AND id=$2", [session.orgId, leaseId]);
+  await client.query(`SELECT pg_advisory_xact_lock(hashtext('utility-post:'||r.run_id::text)) FROM (SELECT DISTINCT run_id FROM utility_allocation_lines
+    WHERE org_id=$1 AND lease_id=$2 AND posted_invoice_line_id IS NULL ORDER BY run_id OFFSET 0) r`, [session.orgId, leaseId]);
+}
+
+/** AC6: planned again after the bill before it exists. It must be exactly the one that was shown.
+ * The request's name holds this press's own: 「產生」 in 帳單預覽 locks its request before the lease, and we hold the lease already. */
+async function issueOn(client: Client, session: Session, { leaseId, requestId }: PrepaidInput, bill: NewBill, today: string): Promise<string> {
   const [plan] = await planMonths(client, session, leaseId, [bill.month], today);
   if (!plan.ready || plan.ready.totalMinor !== bill.totalMinor || plan.ready.dueDate !== bill.dueDate) return refuse("changed");
   const { digest } = plan.ready;
   const reply = await asService(client, async () => (await client.query<{ r: { status?: string; replay?: boolean; invoiceId?: string } }>(
     "SELECT app.j32_full_bill_issue($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::date,$8::text) AS r",
-    [session.orgId, session.liveOrgId, session.environment, session.sessionId, fullBillRequestId(session.orgId, bill.month, leaseId, digest), leaseId, `${bill.month}-01`, digest])).rows[0]?.r);
+    [session.orgId, session.liveOrgId, session.environment, session.sessionId, fullBillRequestId(session.orgId, bill.month, leaseId, `${requestId}:${digest}`), leaseId, `${bill.month}-01`, digest])).rows[0]?.r);
   if (reply?.status !== "created" || reply.replay || !reply.invoiceId) return refuse("changed");
   return reply.invoiceId;
 }

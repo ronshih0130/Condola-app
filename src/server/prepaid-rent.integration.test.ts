@@ -10,7 +10,7 @@ import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import { generateFullBills } from "./j32-full-bill-generate";
 import { readFullBillPreview } from "./j32-full-bill-preview";
 import { tx } from "./db";
-import { FlowError } from "./errors";
+import { FlowError, sqlStateForLog } from "./errors";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { requireOrgScope } from "./org-guard";
 import { planMonths } from "./prepaid-rent-plan";
@@ -52,7 +52,9 @@ async function home(over: Over = {}): Promise<Home> {
   if (over.keeper !== false) await q("INSERT INTO app.b135_property_custodian_versions(org_id,property_id,custodian,recorded_by,request_id) VALUES($1,$2,'company',$3,$4)", [org, property, USERS.admin, randomUUID()]);
   const unit = await insert("INSERT INTO units(org_id,property_id,label,rental_mode,electricity_method) VALUES($1,$2,'5F','whole_unit',$3)", [org, property, over.method ?? "by_reading"]);
   const lease = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor,due_day)
-    VALUES($1,$2,$3,$3,'active','imported',$4,$5,'TWD',$6,$7,28)`, [org, property, unit, over.start ?? "2024-01-01", over.end ?? null, nt(RENT), nt(over.deposit ?? 0)]);
+    VALUES($1,$2,$3,$3,'active','imported',$4,$5,'TWD',$6,$7,28)`, [org, property, unit, over.deposit ? today : over.start ?? "2024-01-01", over.end ?? null, nt(RENT), nt(over.deposit ?? 0)]);
+  // A lease entered after its first day has its deposit 待確認 (MGT-185). This one was entered in time and has run since 2024, so the stamp from its entry stays.
+  if (over.deposit) await q("ALTER TABLE leases DISABLE TRIGGER zz_mgt185a_stamp; UPDATE leases SET start_date='2024-01-01' WHERE org_id='" + org + "' AND id='" + lease + "'; ALTER TABLE leases ENABLE TRIGGER zz_mgt185a_stamp");
   const tenant = await insert("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic tenant',true)", [org]);
   await q("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [org, lease, tenant]);
   return { property, unit, lease, tenant };
@@ -61,7 +63,7 @@ async function bill(x: Home, of: string, status: "open" | "void" = "open") {
   const id = await insert(`INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,period_start,period_end,status,source,void_reason)
     VALUES($1,$2,$3,$4,$5,'TWD',$6::date+27,$6::date,($6::date+interval '1 month')::date-1,$7,'recurring',$8)`, [org, x.property, x.lease, x.tenant, `PRE-${randomUUID()}`, `${of}-01`, status, status === "void" ? "synthetic" : null]);
   await q(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor,service_period)
-    VALUES($1,$2,1,'rent','Synthetic',$3,$3,daterange($4::date,($4::date+interval '1 month')::date))`, [org, id, nt(RENT), `${of}-01`]);
+    VALUES($1,$2,1,'rent','Synthetic',$3::bigint,$3::bigint,daterange($4::date,($4::date+interval '1 month')::date))`, [org, id, nt(RENT), `${of}-01`]);
   return id;
 }
 async function electricity(x: Home, amount: number, of: string) {
@@ -122,7 +124,8 @@ test("the plan: only this company's lease, only with both the right and the swit
   }, requireOrgScope(session));
   const own = await ask(admin, mine.lease); assert.equal(own.plan.ready?.totalMinor, nt(RENT)); assert.equal(own.role, "authenticated");
   assert.deepEqual(await ask(admin, theirs.id), { plan: { month: now, ready: null, reason: "unsupported" }, role: "authenticated" });
-  const refused = (error: unknown) => error instanceof FlowError && error.key === "errors.forbidden";
+  // By our own rule, or by the database's (42501).
+  const refused = (error: unknown) => (error instanceof FlowError && error.key === "errors.forbidden") || sqlStateForLog(error) === "42501";
   await assert.rejects(ask(manager, mine.lease), refused); await assert.rejects(ask({ ...admin, orgId: ORG2_ID, liveOrgId: ORG2_ID }, theirs.id), refused);
   await assert.rejects(ask({ ...admin, sessionId: randomUUID() }, mine.lease), refused);
   await q("UPDATE organizations SET feature_flags=feature_flags||'{\"monthly_rent_posting\":false}' WHERE id=$1", [org]);
@@ -151,7 +154,7 @@ test("cases F and H: electricity, the deposit and a one-time charge stand once, 
 
 test("case J: a deposit without a keeper is refused, no bill and no payment", async () => {
   const x = await home({ deposit: 20_000, keeper: false });
-  await untouched(x, async () => { for (const act of [check, save]) { const answer = await act(await form(x, 2, 40_000)); assert.equal(answer.ok, false, JSON.stringify(answer)); } });
+  await untouched(x, async () => { for (const act of [check, save]) { assert.deepEqual(await act(await form(x, 2, 40_000)), { ok: false, error: "flow", key: "errors.firstBillCustodianMissing" }); } });
 });
 
 test("AC4: an open bill is paid first, and the page counts what is left on it", async () => {
@@ -238,11 +241,20 @@ test("locks: a month being closed, 帳單預覽's own bill and a tenant's report
     SELECT $1::uuid,$2::uuid,$3::uuid,$4::uuid,'TWD',1000000,$5::date,'bank_transfer','12345','submitted','tenant_portal',$6::uuid FROM held`, [org, z.property, z.lease, z.tenant, today, USERS.tenant], () => save(late))
     .then(answer => (answer as { ok: boolean; no?: { why: string } }).no?.why), "report");
   assert.equal((await bills(z)).length, 0);
+  // Electricity of the lease, also what only a later bill takes: waited for before the row of bill numbers is held, as every other bill does it.
+  const e = await home(), metered = await form(e, 2, 20_000); await electricity(e, 800, now);
+  const [{ run }] = await q<{ run: string }>("SELECT run_id::text AS run FROM utility_allocation_lines WHERE lease_id=$1", [e.lease]), shown = await form(e, 2, 20_800); assert.notEqual(shown.shown, metered.shown);
+  assert.ok((await whileHeld("SELECT pg_advisory_xact_lock(hashtext('utility-post:'||$1::text))", [run], () => save(shown), async () =>
+    assert.deepEqual(await q("SELECT pg_try_advisory_xact_lock(hashtext('invoice-seq'),hashtext($1::text)) AS free", [org]), [{ free: true }])) as { ok: boolean }).ok);
+  // And the home before its electricity: a neighbour's bill has the home and waits for the meter, so we may not have the meter and wait for the home.
+  const n = await home(); await electricity(n, 800, now); const [{ run: meter }] = await q<{ run: string }>("SELECT run_id::text AS run FROM utility_allocation_lines WHERE lease_id=$1", [n.lease]), near = await form(n, 2, 20_800);
+  assert.ok((await whileHeld("SELECT pg_advisory_xact_lock(hashtextextended('mgt185a:'||$1::text,0))", [n.unit], () => save(near), async () =>
+    assert.deepEqual(await q("SELECT pg_try_advisory_xact_lock(hashtext('utility-post:'||$1::text)) AS free", [meter]), [{ free: true }])) as { ok: boolean }).ok);
   // Both at the same moment, ten times: one of the two makes this month's bill, never both, and nobody is refused for a deadlock.
   for (let i = 0; i < 10; i++) {
     const both = await home(), form2 = await form(both, 2, 20_000), [saved, made] = await Promise.all([save(form2), generate(both)]);
     const rows = await bills(both); assert.equal(rows.filter(row => row.month === now).length, 1);
-    if (saved.ok) { assert.equal(rows.length, 2); assert.ok(["already_issued", "failed"].includes(made), made); } else { assert.deepEqual([saved.error, made, rows.length], ["changed", "issued", 1]); }
+    if (saved.ok) { assert.equal(rows.length, 2); assert.equal(made, "already_issued"); } else { assert.deepEqual([saved.error, made, rows.length], ["changed", "issued", 1]); }
   }
 });
 
@@ -292,9 +304,8 @@ test("bill numbers have no gap after 「下一步」", async () => {
 test("the connection breaks in the middle, after the bills were made: nothing is saved, and the next press works", async () => {
   for (const act of [check, save]) {
     const x = await home(), body = await form(x, 3, 30_000), before = await everything();
-    // The lock of this request is only waited for when the payment is written, after the three bills. (Saving takes it before them too, so there another one is held.)
-    const lock = act === check ? ["b010:payment:" + org + ":" + USERS.admin + ":" + body.requestId, 0] : null;
-    const answer = await whileHeld(lock ? "SELECT pg_advisory_xact_lock(hashtextextended($1,$2))" : "SELECT 1 FROM lease_parties WHERE lease_id=$1 FOR UPDATE", lock ?? [x.lease],
+    // Reading payments goes on, writing one waits: that comes after the three bills.
+    const answer = await whileHeld("LOCK TABLE payments IN SHARE MODE", [],
       () => act(body), async waiting => {
         const [{ made }] = await q<{ made: boolean }>("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=$1 AND locktype='relation' AND relation='app.j32_full_bill_occurrences'::regclass AND mode='RowExclusiveLock') AS made", [waiting]);
         assert.equal(made, true, "the bills were already made in that transaction"); await q("SELECT pg_terminate_backend($1)", [waiting]);
