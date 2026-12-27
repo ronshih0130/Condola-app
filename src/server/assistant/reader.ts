@@ -111,28 +111,39 @@ const HAN_NUMBER = "[一二三四五六七八九十]{1,3}", COUNT = `(?:[0-9]{1,
 const DAY_WORDS = new RegExp([
   "(?<![0-9/])(?<m1>[0-9]{1,2})/(?<d1>[0-9]{1,2})/(?<y1>20[0-9]{2})(?![0-9])",
   // 「7-11」 is the shop.
-  `(?<![0-9/.-])(?!7-11(?![0-9]))(?:(?<y2>20[0-9]{2}|1[0-2][0-9])\\s*[年/.-]\\s*)?(?:(?<m2>${COUNT})\\s*月\\s*(?<d2>${COUNT})|(?<m3>[0-9]{1,2})\\s*[/.-]\\s*(?<d3>[0-9]{1,2}))(?![0-9])`,
-  `(?<![0-9一二三四五六七八九十])(?<d4>${COUNT})\\s*[日號](?!前)`,
-  "(?:[週周]|星期|禮拜|拜)(?<week>[一二三四五六日天])", "(?<ago>大前天|前天|昨|今[天日早晚]|剛)",
+  `(?<![0-9/.-])(?!7-11(?![0-9]))(?:(?<y2>20[0-9]{2}|1[0-2][0-9])\\s*[年/.-]\\s*|(?<year>[去今前]年)\\s*)?(?:(?<m2>${COUNT})\\s*月\\s*(?<d2>${COUNT})|(?<m3>[0-9]{1,2})\\s*[/.-]\\s*(?<d3>[0-9]{1,2}))(?![0-9一二三四五六七八九十]|\\s*[月點])`,
+  `(?<days>${COUNT}|兩)\\s*[天日](?:以|之)?前`,
+  `(?:(?<month>上上|上|這|本)個?月(?:的)?\\s*|(?<![0-9一二三四五六七八九十]))(?<d4>${COUNT})\\s*[日號]`,
+  "(?<which>上上|上|這|本)?個?(?:[週周]|星期|禮拜|拜)(?<week>[一二三四五六日天])", "(?<ago>大前天|前天|昨[天日晚]?|今[天日早晚]|剛)(?:早上|上午|中午|下午|晚上)?",
+  // A month alone, 「11月12月房租」, is no day.
+  `(?<alone>${COUNT})\\s*月`,
 ].join("|"), "gu");
 /** The days a message names: 2026/12/24, 115年12月24日, 12/24, 24號, 十二月二十四日, 禮拜三, 昨天; and which answers each of them allows. */
 function dayWords(text: string, today: string): DayWord[] {
+  const monday = back(today, (new Date(at(today)).getUTCDay() + 6) % 7);
   const count = (value: string) => /^\d/.test(value) ? Number(value) : amountOf(value) ?? 0;
-  const found = [...text.matchAll(DAY_WORDS)].map((match): DayWord & { just: boolean } => {
+  const found = [...text.matchAll(DAY_WORDS)].map((match): DayWord & { just: boolean; alone: boolean } => {
     const g = match.groups!, day = g.d1 ?? g.d2 ?? g.d3 ?? g.d4, month = g.m1 ?? g.m2 ?? g.m3, year = g.y1 ?? g.y2;
     const fits = (answer: string) => {
-      if (g.ago) return answer === back(today, g.ago === "大前天" ? 3 : g.ago === "前天" ? 2 : g.ago === "昨" ? 1 : 0);
-      if (g.week) return answer >= back(today, 14) && new Date(at(answer)).getUTCDay() === WEEKDAYS.indexOf(g.week === "天" ? "日" : g.week);
+      if (g.alone) return false;
+      if (g.ago) return answer === back(today, g.ago === "大前天" ? 3 : g.ago === "前天" ? 2 : g.ago.startsWith("昨") ? 1 : 0);
+      if (g.days) return answer === back(today, g.days === "兩" ? 2 : count(g.days));
+      // Weeks begin on Monday. 「上週五」 is a day of the week before this one, never yesterday.
+      if (g.week) return answer >= (g.which ? back(monday, g.which === "上上" ? 14 : g.which === "上" ? 7 : 0) : back(today, 14))
+        && (g.which !== "上" && g.which !== "上上" || answer < back(monday, g.which === "上" ? 0 : 7)) && new Date(at(answer)).getUTCDay() === WEEKDAYS.indexOf(g.week === "天" ? "日" : g.week);
       if (count(day) !== Number(answer.slice(8))) return false;
-      // Without a month: one of the last two. Without a year: the most recent one that isn't in the future.
-      if (month === undefined) return answer >= back(today, 62);
+      // Without a month or a year: the most recent one that isn't in the future.
+      const [ofYear, ofMonth] = [Number(answer.slice(0, 4)), Number(answer.slice(5, 7))], months = Number(today.slice(0, 4)) * 12 + Number(today.slice(5, 7)) - ofYear * 12 - ofMonth;
+      if (g.month) return months === (g.month === "上上" ? 2 : g.month === "上" ? 1 : 0);
+      if (month === undefined) return `${ofMonth === 12 ? ofYear + 1 : ofYear}-${String(ofMonth % 12 + 1).padStart(2, "0")}${answer.slice(7)}` > today;
       if (count(month) !== Number(answer.slice(5, 7))) return false;
+      if (g.year) return ofYear === Number(today.slice(0, 4)) - (g.year === "前年" ? 2 : g.year === "去年" ? 1 : 0);
       return year !== undefined ? Number(year) + (year.length === 3 ? 1911 : 0) === Number(answer.slice(0, 4)) : `${Number(answer.slice(0, 4)) + 1}${answer.slice(4)}` > today;
     };
-    return { from: match.index, to: match.index + match[0].length, fits, just: g.ago === "剛" };
+    return { from: match.index, to: match.index + match[0].length, fits, just: match[0].startsWith("剛"), alone: g.alone !== undefined };
   });
-  // 「昨天剛匯」: 剛 says today only when no other day is named.
-  return found.some(one => !one.just) ? found.filter(one => !one.just) : found;
+  // 「昨天剛匯」 was yesterday; in 「冷氣昨天壞了，剛匯房租」 it is today.
+  return found.filter(one => !one.just || !found.some(day => !day.just && !day.alone && day.to <= one.from && !/\p{P}/u.test(text.slice(day.to, one.from))));
 }
 /**
  * The model works out the day; this only refuses one that contradicts what is written. The days are read from the whole message, and the

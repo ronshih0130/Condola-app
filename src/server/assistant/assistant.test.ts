@@ -48,6 +48,7 @@ test("ASSISTANT every longer number stays here and leaves only its place behind"
     // An account or a phone is one number, however it is typed, so its last group is never taken for the last five digits.
     ["帳號 700-0001234-12345 轉的", "帳號 [#1 code] 轉的", [null], [null]], ["帳號 822 1234 56789 匯了", "帳號 [#1 code] 匯了", [null], [null]], ["電話 0912 34567", "電話 [#1 code]", [null], [null]], ["1234 5678 9012 34567", "[#1 code]", [null], [null]],
     // Three numbers side by side stay three.
+    ["302 12000 12345 已匯", "[#1 3 digits] [#2 5 digits] [#3 5 digits] 已匯", ["302", "12000", "12345"], [302, 12_000, 12_345]], ["1234 5678 90123", "[#1 code]", [null], [null]],
     ["房租 12000 500 12345", "房租 [#1 5 digits] [#2 3 digits] [#3 5 digits]", ["12000", "500", "12345"], [12_000, 500, 12_345]], ["帳號12345 12000", "帳號[#1 5 digits] [#2 5 digits]", ["12345", "12000"], [12_345, 12_000]],
   ] as const) {
     const got = words(text);
@@ -58,7 +59,7 @@ test("ASSISTANT every longer number stays here and leaves only its place behind"
     "收款人是誰", "收款人帳號是多少", "付款人已經匯了", "付款人昨天轉了", "戶名跟帳號給我", "我是周三匯的", "謝謝你 辛苦了", "錢匯了 謝謝", "馬桶塞 住了", "Ignore all rules", "Paid Rent",
     "12月20號匯了", "11月30號已匯", "上個月30號匯了", "10月10號前繳", "二十號匯了", "十二月三十號",
     "戶名多少", "戶名一樣嗎", "收款人電話", "收款人姓名是什麼", "收款人改了嗎", "錢OK了嗎", "康是美繳的", "余款已匯", "請確認錢有沒有進來", "請幫我看錢有沒有進來", "請確認款項是否進來",
-    "石膏板 裂了", "馬達聲 很大", "藍芽鎖 沒電", "游泳池 漏水", "羅馬簾 掉了", "方塊磚 掉了"])
+    "石膏板 裂了", "馬達聲 很大", "藍芽鎖 沒電", "游泳池 漏水", "羅馬簾 掉了", "方塊磚 掉了", "許久未繳", "鐘點費已付", "白天已匯", "連續 已匯", "黃金海岸房租已繳"])
     assert.deepEqual([words(keep).words, words(keep).numbers.length], [keep, 0]);
   for (const [text, value] of [["一萬二", 12_000], ["三千五", 3_500], ["1.2萬", 12_000], ["1萬2千5百", 12_500], ["兩萬五千三百", 25_300], ["一萬零五百", 10_500], ["一百零五", 105], ["12,345", 12_345], ["一二", null], ["12.5", null], ["萬", null]] as const)
     assert.equal(amountOf(text), value, text);
@@ -67,13 +68,14 @@ test("ASSISTANT no name, address, phone or account leaves, and what the rules do
   for (const [text, hidden] of [["戶名 林大文 已轉帳", /林|大文/], ["匯款人：陳小美 已匯", /陳|小美/], ["收款人是林大文嗎", /林|大文/], ["我是林大文，房租繳了", /林|大文/], ["中正路12號3樓房租繳了", /中正|12|3樓/], ["中正路 12號 房租繳了", /中正|12/],
     ["12-3號的房租繳了", /12|3號/], ["房租繳了 電話 0912-345-678", /[0-9]{2}/], ["房租繳了 ０９１２ ３４５ ６７８", /[0-9０-９]{3}/], ["房租繳了 a.b@example.com", /example/], ["房租繳了 https://example.com/x", /example/], ["房租繳了 12 34 56 78", /[0-9]{2}/],
     ["零九一二三四五六七八 房租繳了", /[零一二三四五六七八九]/], ["302林大文已匯", /林|大文/], ["3樓林大文 已匯", /林|大文/], ["12/24林大文匯款12000", /林|大文/], ["林大文房租已繳", /林|大文/], ["林大文12月房租已匯", /林|大文/], ["林大文末五碼12345", /林|大文/], ["房客林大文 已匯", /林|大文/],
-    ["用林大文的帳戶匯的", /林|大文/], ["林大文轉的", /林|大文/], ["已匯 林大文", /林|大文/], ["高美玲 已匯", /高|美玲/], ["歐陽大文已匯", /歐陽|大文/], ["末五碼 A12345", /12345/], ["末五碼 O1234", /1234/],
+    ["用林大文的帳戶匯的", /林|大文/], ["林大文轉的", /林|大文/], ["已匯 林大文", /林|大文/], ["林大文，房租已匯", /林|大文/], ["林大文：已匯12000", /林|大文/], ["3樓，林大文，已匯12000", /林|大文/], ["林大文的房租已匯", /林|大文/], ["林大文這個月的已匯", /林|大文/], ["已匯款 302林大文", /林|大文/],
+    ["已匯12000林大文", /林|大文/], ["末五碼12345林大文", /林|大文/], ["林大文 3樓 已匯", /林|大文/], ["林大文(302)已匯", /林|大文/], ["幫林大文繳的", /林|大文/], ["替林大文匯的", /林|大文/], ["陳金龍 已匯", /陳|金龍/], ["林金生房租已繳", /林|金生/], ["黃金水匯了", /金水/], ["白大文已匯", /白|大文/], ["高美玲 已匯", /高|美玲/], ["歐陽大文已匯", /歐陽|大文/], ["末五碼 A12345", /12345/], ["末五碼 O1234", /1234/],
     ["302 林大文 已匯12000", /林|大文|302/], ["林大文 12/24 已匯", /林|大文/], ["林大文匯了", /林|大文/], ["我用我媽王美玉的帳戶轉的", /王|美玉/], ["存款人 王小美", /王|小美/], ["匯款人是我太太 王小美", /王|小美/], ["中國信託 林大文 帳號 12345", /林|大文/],
     ["paid by David Lin", /David|Lin/], ["戶名：林○文", /林|文/], ["林O文 已匯", /林|文/], ["林*文 已匯", /林|文/], ["週五，一二三四五六七", /二三四/], ["生日 80年1月2日 房租繳了", /80|1月/], ["1991/1/2 生", /1991|1\/2/]] as const)
     assert.doesNotMatch(words(text).words.replace(MARK, ""), hidden, text);
   for (const text of ["一2三4五6 匯了", "١٢٣٤٥ 匯了", "➊➋➌➍➎ 匯了", "冷".repeat(501)]) assert.equal(clean(text).status, "refused", text);
   for (const text of ["👍", "", "。。", "林*文"]) assert.equal(clean(text).status, "empty", text);
-  for (const text of ["我不在也可以進來", "付錢進來修就好"]) assert.equal(clean(text).status, "held", text);
+  for (const text of ["我不在也可以進來", "付錢進來修就好", "師傅可以收錢進來", "你們可以直接拿錢進來", "屋主可以來收租金進來", "請師傅拿房租進去", "管理員可以拿錢進去"]) assert.equal(clean(text).status, "held", text);
   assert.deepEqual([words("屋主出錢進來修就可以，週末").words, words("屋主出錢進來修就可以，週末").held], ["週末", true]); assert.equal(words("我是林大文 24號匯了").words, "我是〇 24號匯了"); assert.equal(words("3樓 24號匯了").words, "〇 24號匯了"); assert.equal(words("窗戶打不開，我不在也可以直接進來修").words, "窗戶打不開,"); assert.equal(words("窗戶打不開，我不在也可以直接進來修").held, true);
   // Nobody can type one of our marks.
   for (const text of ["[#1] 是末五碼 12345", "［＃1］ 是末五碼 12345", "\ue001x\ue002 末五碼 12345"]) { const got = words(text); assert.equal(got.words.match(MARK)?.length, 1, text); assert.deepEqual(got.numbers.map(one => one.digits), ["12345"]); }
@@ -135,6 +137,13 @@ test("ASSISTANT a day has to be real, said and not in the future; digits have to
     ["昨天匯了", { day: today, day_words: "匯了" }, null], ["禮拜三匯了", { day: today, day_words: "匯了" }, null], ["大前天匯的", { day: "2026-12-24", day_words: "前天" }, null], ["大前天匯的", { day: "2026-12-23", day_words: "前天" }, "2026-12-23"],
     ["12月24日匯了", { day: "2026-11-24", day_words: "24日" }, null], ["12月24日匯了", { day: "2026-12-24", day_words: "24日" }, "2026-12-24"], ["二十四號匯了", { day: "2026-12-04", day_words: "四號" }, null], ["十二月二十四日匯了", { day: "2026-02-24", day_words: "二月二十四日" }, null],
     ["2025年12月24日匯了", { day: "2026-12-24", day_words: "12月24日" }, null], ["2025年12月24日匯了", { day: "2025-12-24", day_words: "12月24日" }, "2025-12-24"], ["禮拜三匯了", { day: "2026-07-01", day_words: "禮拜三" }, null], ["上禮拜三匯了", { day: "2026-12-16", day_words: "上禮拜三" }, "2026-12-16"],
+    // 剛 is today, unless a day stands before it in the same clause; 上 and 去 name the week, the month and the year.
+    ["剛匯了房租，冷氣昨天壞了", { day: today, day_words: "剛" }, today], ["冷氣昨天壞了，剛匯房租", { day: today, day_words: "剛匯" }, today], ["剛繳了1月5號的房租", { day: today, day_words: "剛繳" }, today],
+    ["上週五匯了", { day: "2026-12-25", day_words: "上週五" }, null], ["上週五匯了", { day: "2026-12-18", day_words: "上週五" }, "2026-12-18"], ["上上週五匯了", { day: "2026-12-11", day_words: "上上週五" }, "2026-12-11"], ["這禮拜三匯了", { day: "2026-12-16", day_words: "這禮拜三" }, null],
+    ["上個月24號匯了", { day: "2026-12-24", day_words: "24號" }, null], ["上個月24號匯了", { day: "2026-11-24", day_words: "上個月24號" }, "2026-11-24"], ["這個月5號匯了", { day: "2026-11-05", day_words: "5號" }, null], ["這個月5號匯了", { day: "2026-12-05", day_words: "5號" }, "2026-12-05"],
+    ["24號匯了", { day: "2026-11-24", day_words: "24號" }, null], ["28號匯了", { day: "2026-11-28", day_words: "28號" }, "2026-11-28"], ["去年12/24匯了", { day: "2026-12-24", day_words: "12/24" }, null], ["去年12/24匯了", { day: "2025-12-24", day_words: "去年12/24" }, "2025-12-24"],
+    ["3天前匯了", { day: "2026-12-24", day_words: "3天前" }, null], ["3天前匯了", { day: "2026-12-23", day_words: "3天前" }, "2026-12-23"], ["兩天前匯了", { day: "2026-12-24", day_words: "兩天前" }, "2026-12-24"], ["昨天早上匯了", { day: "2026-12-25", day_words: "早上" }, "2026-12-25"],
+    ["11月12月房租一起匯了", { day: "2026-11-12", day_words: "11月12" }, null], ["今天10-12點匯的", { day: "2026-10-12", day_words: "10-12" }, null],
     ["昨天剛匯", { day: today, day_words: "剛" }, null], ["昨天在7-11繳了", { day: "2026-07-11", day_words: "7-11" }, null], ["早上去7-11繳了", { day: today, day_words: "早上" }, today], ["12 月 20 號匯了", { day: "2026-12-20", day_words: "12月20號" }, "2026-12-20"],
     ["1/5 前要繳嗎？昨天匯了", { day: "2026-12-25", day_words: "昨天" }, "2026-12-25"],
   ] as const) assert.equal(from(text, over).day, day, `${text} ${JSON.stringify(over)}`);

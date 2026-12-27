@@ -42,8 +42,8 @@ const NUMBER = new RegExp([
   `|(?<week>${WEEK}(?=[一二三四五六日天])一?二?三?四?五?六?[日天]?(?!${HAN_UNIT})(?:[、到至和跟]${WEEK}?[一二三四五六日天](?![零一二三四五六七八九十百千萬]))*)`,
   `|(?<amount>[0-9][0-9,.]*\\s*[萬千百]${TAIL}|[一二三四五六七八九兩十][一二三四五六七八九兩十零]*[百千萬]${TAIL}|[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]+)?(?![0-9]))`,
   // An account or a phone typed in groups is one number, so its last group is never taken for the last five digits.
-  // 「12000 500 12345」 are three numbers: an account begins with a bank's three digits or a zero, stands after its word, or has four groups.
-  "|(?<account>(?<![0-9])(?:[0-9]+(?:[ -]+[0-9]+){3,}|[0-9]{3}(?:[ -]+[0-9]+){2,}|0[0-9]{1,3}(?:[ -]+[0-9]+)+|(?<=(?:帳號|帳戶|電話|手機|卡號)[:是\\s]*)(?![0-9]{5} )[0-9]+(?:[ -]+[0-9]+)+)(?![0-9/:]|\\s*[月號日點]))",
+  // 「12000 500 12345」 are three numbers: an account begins like a bank's number (0, 7, 8), stands after its word, is written in fours, or has four groups.
+  "|(?<account>(?<![0-9])(?:[0-9]+(?:[ -]+[0-9]+){3,}|[078][0-9]{2}(?:[ -]+[0-9]+){2,}|[0-9]{4}[ -]+[0-9]{4}[ -]+[0-9]{4,}|0[0-9]{1,3}(?:[ -]+[0-9]+)+|(?<=(?:帳號|帳戶|電話|手機|卡號)[:是\\s]*)(?![0-9]{5} )[0-9]+(?:[ -]+[0-9]+)+)(?![0-9/:]|\\s*[月號日點]))",
   // Three digits or more in one word: a number, a code, an account with its dashes.
   "|(?<code>(?=(?:[A-Za-z-]*[0-9]){3})[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)",
   // Short groups in a row: 1.2.3.4.5. Not 「3、4、5號」.
@@ -66,10 +66,10 @@ const LATIN_NAME = /(?<![A-Za-z])(?!(?:Paid|Rent|Please|Hello|Hi|Thanks?|Good|Wh
  * A full name in a message about paying, where nobody writes 「我叫」: 「302林大文已匯」, 「用林大文的帳戶匯的」, 「已匯 林大文」. Runs after the shared
  * rules and only here: about a repair the same shape is a thing, 「石膏板 裂了」.
  */
-const FULL_NAME = `(?!康是美|[伍陸][十百千萬])${NO_NAME}(?:(?:歐陽|司馬|上官|諸葛|張簡|范姜)\\p{Script=Han}{1,2}|${SURNAME}(?![款錢金租])\\p{Script=Han}(?![了嗎呢的吧喔啊是沒嘛匯轉付繳已剛昨今前末後房租款錢])\\p{Script=Han})`;
+const FULL_NAME = `(?!康是美|[伍陸][十百千萬])${NO_NAME}(?:(?:歐陽|司馬|上官|諸葛|張簡|范姜)\\p{Script=Han}{1,2}|${SURNAME}(?![款錢租])\\p{Script=Han}(?![了嗎呢的吧喔啊是沒嘛匯轉付繳已剛昨今前末後房租款錢])\\p{Script=Han})`;
 const PAYER = new RegExp([
-  `(?<=^|[\\s\\p{P}0-9${GONE}客是用我])${FULL_NAME}(?=\\s*(?:已|剛|昨|今天|前天|匯|轉|付|繳|房租|租金|[0-9]|末|後五|帳|的(?:帳|戶頭|名義)))`,
-  `(?<=[匯轉付繳款帳租][了款]?[\\s\\p{P}]+|[0-9]\\s+)${FULL_NAME}(?=$|[\\s\\p{P}])`,
+  `(?<=^|[\\s\\p{P}0-9${GONE}客是用我幫替])${FULL_NAME}(?=[\\s\\p{P}${GONE}]*(?:已|剛|昨|今天|前天|匯|轉|付|繳|房租|租金|[0-9]|末|後五|帳|的?(?:這|上)個月|的(?:帳|戶頭|名義|房租|租金)))`,
+  `(?<=[匯轉付繳款帳租][了款]?[\\s\\p{P}]+|[0-9]\\s*)${FULL_NAME}(?=$|[\\s\\p{P}])`,
 ].join("|"), "gu");
 
 /** 一萬二 = 12,000, 三千五 = 3,500, 1萬2 = 12,000, 1.2萬 = 12,000, 12,345. Null when it isn't one plain amount. */

@@ -30,14 +30,14 @@ const AWAY = /不在|沒人|沒有人|不用等|不必等/;
 /** Next to any "nobody is home", 「直接來修」 is leave to enter too. */
 const ALONE = /(?:直接|自己|自行)[^，。]{0,3}(?:來|修|處理|弄)/;
 /** Money that came in is no visitor: 「請看錢進來了沒」, 「確認錢有沒有進來」. 「付錢進來修」 is one. */
-const MONEY_IN = /(?<![付出])(?:錢|款項?|租金|房租)(?:有沒有|有|都|已經|是否|還沒)?進[來去](?=[了沒嗎]|[\s\p{P}]|$)/gu;
+const MONEY_IN = /(?<=^|[\s\p{P}]|確認|[看查問]|道|月|我的|一下|匯的|轉的)(?:錢|款項?|租金|房租)(?:有沒有|有|都|已經|是否|還沒)?進[來去](?=[了沒嗎]|[\s\p{P}]|$)/gu;
 /** 「週末不在」 rules a time out. 「我不在」 without a time is about being let in while nobody is home. */
 const entry = (clause: string) => ENTRY.test(clause.replace(MONEY_IN, "")) || AWAY.test(clause) && ![WEEKEND, WEEKDAY, DAY, EVENING, CLOCK].some(time => time.test(clause));
 
 // ---- PLT-42-AC2: what a tenant may type but the model never gets ----
-export const SURNAME = "(?:歐陽|司馬|上官|諸葛|張簡|范姜|[陳林黃張李王吳劉蔡楊許鄭謝洪郭邱曾廖賴徐周葉蘇莊呂江何蕭羅潘簡朱鍾鐘游彭詹胡施沈余盧梁趙顏柯翁魏孫戴范方宋鄧杜傅侯曹薛丁卓阮馬董唐藍石蔣古紀姚馮程湯黎田康姜汪鄒尤巫涂龔嚴韓袁童陸夏柳邵錢伍倪駱甘高])";
+export const SURNAME = "(?:歐陽|司馬|上官|諸葛|張簡|范姜|[陳林黃張李王吳劉蔡楊許鄭謝洪郭邱曾廖賴徐周葉蘇莊呂江何蕭羅潘簡朱鍾鐘游彭詹胡施沈余盧梁趙顏柯翁魏孫戴范方宋鄧杜傅侯曹薛丁卓阮馬董唐藍石蔣古紀姚馮程湯黎田康姜汪鄒尤巫涂龔嚴韓袁童陸夏柳邵錢伍倪駱甘高溫白連])";
 /** Words that begin like a family name: 謝謝, 馬桶, 周三. */
-export const NO_NAME = "(?!謝謝|馬[桶上]|方[便法向才案面]|何[時必況處]|許多|曾經|簡[單訊]|嚴[重格]|[黃藍][色燈]|石頭|夏[天季]|顏色|程[度式]|施工|古早|余額|[週周][一二三四五六日天末圍]|江湖|康復|錢|石[膏英]|馬[達克賽]|藍[芽牙]|游泳|羅馬|方[塊格形]|高[雄鐵中低度速溫樓壓分音級興])";
+export const NO_NAME = "(?!謝謝|馬[桶上]|方[便法向才案面]|何[時必況處]|許[多久]|曾經|簡[單訊]|嚴[重格]|[黃藍][色燈]|石頭|夏[天季]|顏色|程[度式]|施工|古早|余額|[週周][一二三四五六日天末圍]|江湖|康復|錢|石[膏英]|馬[達克賽]|藍[芽牙]|游泳|羅馬|方[塊格形]|高[雄鐵中低度速溫樓壓分音級興]|張[桌椅床收單紙]|鐘點|余下|溫[度水泉控差熱]|白[色天蟻鐵板線燈牆膠紙光]|連[續假絡結接線同帶我也這一])";
 const NICK = `[小阿]${HAN}`, NAME = `${NO_NAME}${SURNAME}(?!便|法|時)${HAN}{1,2}`, LATIN = "[A-Za-z][A-Za-z.'-]*(?: [A-Z][A-Za-z.'-]*)?";
 const rules = (sources: string[]): [RegExp, string][] => sources.map(source => [new RegExp(source, "giu"), HIDDEN]);
 /** Links, accounts, names and addresses. The assistant's reader (server/assistant/clean.ts) uses these too. */
