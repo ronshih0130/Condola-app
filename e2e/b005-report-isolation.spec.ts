@@ -166,13 +166,13 @@ test("live and owned sandbox reports keep positive income and expense isolated",
     await expect(page.getByTestId("env-banner")).toHaveCount(0);
     await expect(page.getByTestId("org-switch")).toContainText(FIRM_NAME);
     await verify(liveMarker, sandboxMarker, ["10,000", "2,800", "7,200"], ["10000.00", "2800.00", "7200.00"]);
-    await page.screenshot({ path: info.outputPath("b005-live-report.png"), fullPage: true });
+    await page.screenshot({ caret: "initial", path: info.outputPath("b005-live-report.png"), fullPage: true });
     phase = "sandbox report";
     await page.goto("/api/env?set=sandbox&next=/m");
     await expect(page.getByTestId("env-banner")).toBeVisible();
     await expect(page.getByTestId("org-switch")).toContainText("範例公司");
     await verify(sandboxMarker, liveMarker, ["4,321", "1,234", "3,087"], ["4321.00", "1234.00", "3087.00"]);
-    await page.screenshot({ path: info.outputPath("b005-sandbox-report.png"), fullPage: true });
+    await page.screenshot({ caret: "initial", path: info.outputPath("b005-sandbox-report.png"), fullPage: true });
     phase = "return live";
     await page.goto("/api/env?set=live&next=/m");
     await expect(page.getByTestId("env-banner")).toHaveCount(0);
