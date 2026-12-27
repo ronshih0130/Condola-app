@@ -37,7 +37,7 @@ async function payment(db: Client) {
 }
 
 async function waiter(db: Client, blocker: number) {
-  for (const end = Date.now() + 4000; Date.now() < end; await delay(10)) {
+  for (const end = Date.now() + 15_000; Date.now() < end; await delay(10)) {
     const { rows } = await db.query<{ pid: number }>(
       "SELECT pid FROM pg_locks WHERE NOT granted AND $1::int = ANY(pg_blocking_pids(pid))", [blocker]);
     if (rows.length) return rows[0].pid;

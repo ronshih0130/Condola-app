@@ -138,7 +138,8 @@ test("MGT-120 A payment has twenty seconds for its full answer", { timeout: 120_
           assert.equal(await dialog.getByRole("button", { name: c.cancel }).isDisabled(), true);
           assert.deepEqual([first.proxyOwnerConfirmed, first.proxyOwnerContactId, first.proxyPayeeBankAccountId], [true, "甲方", "bank-甲方"]);
         }
-        const retry = button(c.retry);
+        // With the confirmation open, 4.0 draws the same word on the form behind it.
+        const retry = proxy ? page.getByRole("dialog").getByRole("button", { name: c.retry, exact: true }) : button(c.retry);
         assert.equal(await retry.isEnabled(), true);
         await retry.click();
         assert.deepEqual(await calls(), [first, first]);
