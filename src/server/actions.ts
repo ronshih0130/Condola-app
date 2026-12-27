@@ -409,7 +409,8 @@ export async function actionConfirmPayment(formData: FormData) {
       source: "staff_ui",
       ...(confirmPlan === undefined ? {} : { confirmPlan }),
       ...(formData.has("recordedShown") ? { recordedShown: text(formData.get("recordedShown")) } : {}),
-      ...(panel ? { confirmPanel: true, ...(proxy && proxyOwnerContactId ? { proxyOwnerContactId } : {}) } : {}),
+      ...(panel ? { confirmPanel: true, ...(proxy && proxyOwnerContactId ? { proxyOwnerContactId } : {}),
+        ...(proxy && formData.has("depositShown") ? { depositShown: text(formData.get("depositShown")) } : {}) } : {}),
     });
     redirect(panel ? await confirmedHref(session, returnTo, id, result.proxied === true) : returnTo);
   } catch (error) {

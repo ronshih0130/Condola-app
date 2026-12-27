@@ -30,7 +30,7 @@ const rejectedInDocument = new Set<string>();
  * above, and the confirmation says which payments were seen. 「是同一筆」 shows what follows, and 「確認是同一筆」 saves it.
  */
 export function PayConfirmChoice({ locale, title, details, paymentId, returnTo, closeHref, doneHref, raceLine, confirmLabel, cancelLabel,
-  confirmAction, confirmPlan, proxy = false, proxyOwnerContactId, submit = rejectReportAction, recorded, submitSame = samePaymentAction }: {
+  confirmAction, confirmPlan, confirmNote, proxy = false, proxyOwnerContactId, depositShown, submit = rejectReportAction, recorded, submitSame = samePaymentAction }: {
   locale: Locale; title: string; details: React.ReactNode; paymentId: string; returnTo: string; closeHref: string;
   /** Absent: no 「不通過」 here. */
   doneHref?: string;
@@ -38,8 +38,12 @@ export function PayConfirmChoice({ locale, title, details, paymentId, returnTo, 
   raceLine: string; confirmLabel: string; cancelLabel: string;
   /** MGT-195-AC1: which bills `details` shows, or that it shows none (confirmPlanValue). */
   confirmPlan: string;
+  /** What confirming brings with it. It isn't true for 「不通過」, so it stands in confirm mode only. */
+  confirmNote?: React.ReactNode;
   proxy?: boolean;
   proxyOwnerContactId?: string;
+  /** What `confirmNote` said about the deposit (depositShownValue). */
+  depositShown?: string;
   confirmAction: (formData: FormData) => void | Promise<void>;
   submit?: (input: unknown) => Promise<RejectReportResult>;
   recorded?: { texts: RecordedTexts; alerts?: React.ReactNode; doneHref: string };
@@ -124,6 +128,7 @@ export function PayConfirmChoice({ locale, title, details, paymentId, returnTo, 
   </> : mode === "confirm" ? <>
     <div className="v3-ops-drawer-head"><h2 id="ops-drawer-title" ref={heading} tabIndex={-1}>{title}</h2></div>
     {details}
+    {confirmNote}
     <form action={confirmAction} className="v3-ops-drawer-foot v3-r169-foot">
       <input type="hidden" name="paymentId" value={paymentId} />
       <input type="hidden" name="confirmPanel" value="1" />
@@ -131,7 +136,8 @@ export function PayConfirmChoice({ locale, title, details, paymentId, returnTo, 
       <input type="hidden" name="confirmPlan" value={confirmPlan} />
       {recorded && <input type="hidden" name="recordedShown" value={recorded.texts.shown} />}
       {proxy && <><input type="hidden" name="proxyOwnerConfirmed" value="true" />
-        <input type="hidden" name="proxyOwnerContactId" value={proxyOwnerContactId} /></>}
+        <input type="hidden" name="proxyOwnerContactId" value={proxyOwnerContactId} />
+        <input type="hidden" name="depositShown" value={depositShown} /></>}
       {rejectButton}
       <span className="v3-r169-end">
         {cancel}

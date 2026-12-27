@@ -15,6 +15,7 @@ import { displaySampleName } from "../../../../server/sandbox-data";
 import { can } from "../../../../server/perms";
 import type { Session } from "../../../../server/types";
 import { confirmPlanValue } from "../../../../lib/confirm-plan";
+import { depositShownValue } from "../../../../lib/owner-deposit-part";
 import { chargeKey } from "../../../ui";
 import { OpsDrawer } from "../ops-drawer";
 import { PayConfirmChoice } from "./reject-panel";
@@ -70,6 +71,13 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
   const proxyCopy = ownStatusCopy(locale);
   const failed = proxy && error === "errors.proxySaveFailed";
   const label = proxy ? failed ? c.retry : c.proxyConfirm : c.confirm;
+  const deposit = panel.state === "ready" && panel.status === "submitted" && proxy ? panel.proxyDeposit : undefined;
+  const depositText = deposit && (deposit.byHand ? c.depositByHand : deposit.paysBill ? deposit.custodian === "owner" ? c.ownerDeposit : c.companyDeposit
+    : deposit.custodian === "owner" ? c.ownerDepositLater : c.companyDepositLater);
+  const depositNote = deposit && depositText && panel.state === "ready" ? <div className="v3-ops-note v3-deposit-note" data-testid="proxy-deposit">
+    <p>{depositText.replace("{amount}", moneyLabel(deposit.amountMinor, panel.currency, locale))}</p>
+    {deposit.custodian === "company" && <p>{c.depositBack}</p>}
+  </div> : null;
   // MGT-200-AC1: under the date. Before confirming it is a note; on a confirmed payment, the month it really counts in.
   const late = panel.state === "ready" && panel.reportMonth && (panel.status === "submitted" || panel.status === "confirmed")
     ? <p className="v3-ops-note" data-testid="payment-month-note">{lateMoneyText(locale, panel.status === "submitted" ? "note" : "saved", { day: panel.paidOn, month: panel.reportMonth, start: panel.reportStart })}</p> : null;
@@ -80,7 +88,7 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
     <PayConfirmChoice key={panel.recorded?.shown} locale={locale} title={title} paymentId={panel.id} returnTo={returnTo} closeHref={closeHref} doneHref={reject?.doneHref}
       recorded={panel.recorded && { texts: recordedTexts(panel.recorded, panel, session), doneHref: sameHref ?? closeHref,
         alerts: <>{refusal}{error === "errors.paymentChangedByTenant" && <p role="alert">{makeT(locale)("i_pay_changed_by_tenant")}</p>}{failed && <p className="v3-ops-fail" role="alert">{mgt169Copy(locale).saveFailed}</p>}</> }}
-      raceLine={makeT(locale)("i_pay_changed_by_tenant")} proxy={proxy} proxyOwnerContactId={panel.proxyOwnerContactId} confirmLabel={label} cancelLabel={c.cancel} confirmAction={action} confirmPlan={confirmPlanValue(panel.plan)}
+      raceLine={makeT(locale)("i_pay_changed_by_tenant")} proxy={proxy} proxyOwnerContactId={panel.proxyOwnerContactId} depositShown={depositShownValue(deposit)} confirmLabel={label} cancelLabel={c.cancel} confirmAction={action} confirmPlan={confirmPlanValue(panel.plan)} confirmNote={depositNote}
       details={<>{refusal}{error === "errors.paymentChangedByTenant" && <p role="alert">{makeT(locale)("i_pay_changed_by_tenant")}</p>}{proxy && <p className="v3-ops-note v3-proxy-note">{proxyCopy.proxyNote}</p>}<p className="v3-ops-note">{[displaySampleName(panel.place), panel.tenant ? displaySampleName(panel.tenant) : ""].filter(Boolean).join("・")}</p>
         {screenshot}
         <dl className="v3-ops-kv" data-testid="pay-confirm-rows">
@@ -109,6 +117,7 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
         <dt>{c.last5}</dt><dd>{panel.last5 ?? "—"}</dd>
         <dt>{c.note}</dt><dd>{panel.note ?? "—"}</dd>
       </dl>
+      {depositNote}
       {failed && panel.status === "submitted" && <p className="v3-ops-fail" role="alert">{mgt169Copy(locale).saveFailed}</p>}
       {panel.status === "confirmed" && <p className={proxy ? "v3-proxy-confirmed" : undefined} role="status" data-testid="pay-confirmed">{proxy || error === "errors.proxyAlreadyConfirmed" ? c.proxyAlready : c.confirmed}</p>}
       {lineNote && (panel.status === "confirmed" || panel.status === "rejected") && <p data-testid="pay-line-note">{lineNote}</p>}
@@ -120,7 +129,8 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
         <input type="hidden" name="returnTo" value={returnTo} />
         <input type="hidden" name="confirmPlan" value={confirmPlanValue(panel.plan)} />
         {proxy && <><input type="hidden" name="proxyOwnerConfirmed" value="true" />
-          <input type="hidden" name="proxyOwnerContactId" value={panel.proxyOwnerContactId} /></>}
+          <input type="hidden" name="proxyOwnerContactId" value={panel.proxyOwnerContactId} />
+          <input type="hidden" name="depositShown" value={depositShownValue(deposit)} /></>}
         <button type="submit" className="btn pri" data-testid="confirm-payment">{label}</button>
         <Link className="btn txt" href={closeHref} scroll={false} data-ops-close="">{c.cancel}</Link>
       </form>}

@@ -3,6 +3,8 @@ import { tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { confirmPlanOn, type ConfirmPlan } from "./mgt195-confirm-plan";
 import { asService } from "./b109b-run-split";
+import { reportDepositOn } from "./b074-record-money";
+import { ownerDepositPart, type OwnerDepositPart } from "../lib/owner-deposit-part";
 import { matchedReportsOn, recordedQuestionOn, type RecordedQuestion } from "./one-transfer";
 import { requireOrgScope } from "./org-guard";
 import { ALLOCATION_BILLS_SQL, type AllocationInvoice } from "./payment-allocation";
@@ -36,6 +38,8 @@ export type PayConfirmPanel = { state: "unavailable" | "not_found" | "forbidden"
   reportStart?: string | null;
   proxyOwner?: string;
   proxyOwnerContactId?: string;
+  /** The deposit in a waiting report that staff confirm for the owner, as 「記錄收到的錢」 shows it (MGT-244-AC4). */
+  proxyDeposit?: OwnerDepositPart;
 };
 type Deps = { transaction?: typeof tx };
 /** submitted is the only confirmable state and confirmed the only one that says 已確認繳款. Every other state, including
@@ -81,6 +85,8 @@ export async function brandPayConfirm(session: Session, paymentId: string, deps:
           "SELECT to_regprocedure('app.b010_f1_panel_owner(uuid,text,uuid)') IS NOT NULL AS present")).rows[0]?.present;
         const owner = available ? (await client.query<{ owner_name: string; owner_contact_id: string }>(
           "SELECT owner_name,owner_contact_id::text FROM app.b010_f1_panel_owner($1,$2,$3)", [admitted.orgId, admitted.environment, paymentId])).rows[0] : undefined;
+        const facts = owner && row.status === "submitted" ? await reportDepositOn(client, admitted.orgId, paymentId) : undefined;
+        const proxyDeposit = facts && ownerDepositPart(facts, Number(row.amountMinor));
         const report = { id: row.id, amount_minor: row.amountMinor };
         const invoices = row.status === "submitted" ? (await client.query<AllocationInvoice>(PLAN_INVOICES_SQL, [admitted.orgId, paymentId])).rows : null;
         const plan = invoices && await confirmPlanOn(client, admitted.orgId, report, invoices);
@@ -89,7 +95,7 @@ export async function brandPayConfirm(session: Session, paymentId: string, deps:
         const matched = recorded && await asService(client, () => matchedReportsOn(client, admitted.orgId, row.id, recorded.payments.map(payment => payment.id)));
         if (recorded && matched?.size) recorded.payments = recorded.payments.map(payment => matched.has(payment.id) ? { ...payment, matched: matched.get(payment.id) } : payment);
         const same = row.status === "rejected" && (await client.query<{ same: boolean }>("SELECT app.staff_report_same($1::uuid,$2::uuid) AS same", [admitted.orgId, paymentId])).rows[0]?.same === true;
-        return { state: "ready" as const, ...row, ...(plan ? { plan } : {}), ...(recorded ? { recorded } : {}), ...(same && { same }), ...(owner ? { proxyOwner: owner.owner_name, proxyOwnerContactId: owner.owner_contact_id } : {}), status: (STATUSES.includes(row.status) ? row.status : "other") as PaymentStatus };
+        return { state: "ready" as const, ...row, ...(plan ? { plan } : {}), ...(recorded ? { recorded } : {}), ...(same && { same }), ...(owner ? { proxyOwner: owner.owner_name, proxyOwnerContactId: owner.owner_contact_id } : {}), ...(proxyDeposit ? { proxyDeposit } : {}), status: (STATUSES.includes(row.status) ? row.status : "other") as PaymentStatus };
       });
     }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
   } catch (error) {

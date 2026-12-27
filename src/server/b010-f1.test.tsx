@@ -69,7 +69,7 @@ test("F1 AC11: replaced report uses Q39 text with no submission", () => {
 });
 
 /** Run the actual form adapter with just I/O stubbed, so the redirect and form parsing are exercised. */
-async function submit(proxyFlag: boolean, result: unknown, fail = false, ownerContactId?: string) {
+async function submit(proxyFlag: boolean, result: unknown, fail = false, ownerContactId?: string, extra: Record<string, string> = {}) {
   const code = ts.transpileModule(readFileSync("src/server/actions.ts", "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -93,6 +93,7 @@ async function submit(proxyFlag: boolean, result: unknown, fail = false, ownerCo
   const form = new FormData(); form.set("paymentId", id); form.set("returnTo", back); form.set("confirmPanel", "1");
   if (proxyFlag) form.set("proxyOwnerConfirmed", "true");
   if (ownerContactId) form.set("proxyOwnerContactId", ownerContactId);
+  for (const [name, value] of Object.entries(extra)) form.set(name, value);
   await assert.rejects((exports.actionConfirmPayment as (data: FormData) => Promise<void>)(form), { message: "redirect" });
   return { path, options, logs };
 }
@@ -102,6 +103,13 @@ test("F1 AC10: action passes panel marker and proxy acknowledgement; success red
   assert.equal(result.path, back + "&proxyDone=" + id, "F1 proxy success toast redirect");
   // Spec-Change: MGT-195-AC2 (CoS 2026-12-22) — the list now says which payment was confirmed.
   assert.equal((await submit(false, { status: "confirmed" })).path, back + "&confirmed=" + id, "standard success names the payment");
+});
+test("MGT-120-AC13: the action passes on what the owner's dialog said about the deposit, and a refusal reopens the dialog with its reason", async () => {
+  const shown = { depositShown: "4000000:paid:company:new" };
+  const sent = await submit(true, { status: "confirmed", proxied: true }, false, id, shown);
+  assert.deepEqual(sent.options, { proxyOwnerConfirmed: true, source: "staff_ui", confirmPanel: true, proxyOwnerContactId: id, ...shown });
+  assert.deepEqual((await submit(false, { status: "confirmed" }, false, undefined, shown)).options, { proxyOwnerConfirmed: false, source: "staff_ui", confirmPanel: true });
+  assert.equal((await submit(true, new FlowError("errors.paymentPlanChanged"), true, id, shown)).path, back + "&confirm=" + id + "&error=errors.paymentPlanChanged");
 });
 test("F1 AC11: both collector flips reopen the panel silently", async () => {
   for (const [proxyFlag, key] of [[false, "errors.proxyOwnerConfirmRequired"], [true, "errors.proxyCollectorChanged"]] as const) {
