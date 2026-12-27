@@ -130,6 +130,16 @@ test("MGT-236 rule 2: a fixed fee brings nothing back, a minimum only what is ab
   assert.equal((await report({ rent: 20000, settled: { back: [back(2000, 0, null, { before_release: true })] } })).fee, n(180000));
 });
 
+test("MGT-243 / MGT-236 rule 2: of a percentage and a fixed amount only the percentage comes back, also when the rent limited the fee", async () => {
+  const both = { kind: "hybrid", hybrid_mode: "fixed_plus_percent", percent_bp: 1000, fixed_amount_minor: cents(500), name: "fee" };
+  // 10% of 300 plus 500 is 530, and the rent of 300 is all that can be deducted.
+  assert.deepEqual(sums(await report({ rent: 300, rule: both })), [300, 0, 300, 0, 0]);
+  // That rent is taken back in a month with 1,000 of rent and no fee: 30 comes back, 270 stays charged.
+  assert.deepEqual(sums(await report({ rent: 1000, rule: { kind: "fixed", fixed_amount_minor: "0", name: "fee" }, settled: { back: [back(300, 300, both)] } })), [700, 0, -30, 0, 730]);
+  // In a month with the same fee: 10% of 10,000 plus 500, less 30.
+  assert.deepEqual(sums(await report({ rent: 10000, rule: both, settled: { back: [back(300, 300, both)] } })), [9700, 0, 1470, 0, 8230]);
+});
+
 test("MGT-236 rule 1: rent of another home of the same owner pays nothing back", async () => {
   const calc = await report({ second: 30000, settled: { back: [back(15000, 15000, percent(1000))] } });
   assert.deepEqual(sums(calc), [30000, 0, 3000, 0, 27000]);

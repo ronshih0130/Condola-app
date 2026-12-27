@@ -4,11 +4,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { makeT } from "@/i18n";
 import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
-import { query } from "./db";
+import { query, withClient } from "./db";
 import { generateStatement, recordPayment, reversePayment } from "./domain";
 import { ORG_ID, USERS } from "./ids";
+import { saveOwnerFee } from "./owner-fee";
 import { recordStatementVersion } from "./owner-net-ledger";
 import { loadOwnerReport } from "./owner-report-v3";
 import { statementPdfForSession } from "./pdf-download";
@@ -40,8 +42,8 @@ test.after(async () => { try { await clone?.cleanup(); } finally { process.env.D
 type Fee = { percent: number } | { fixed: number };
 const feeRule = (fee: Fee) => insert("INSERT INTO fee_rules(org_id,name,purpose,kind,currency,percent_bp,fixed_amount_minor) VALUES($1,'Synthetic rule','management_fee',$2,'TWD',$3,$4)",
   [ORG_ID, "percent" in fee ? "percent" : "fixed", "percent" in fee ? fee.percent : null, "fixed" in fee ? fee.fixed : null]);
-/** One home with a tenant, a rent bill of NT$10,000 for the month, and an owner who can sign in. */
-async function home(month: string, fee: Fee) {
+/** One home with a tenant, a monthly rent bill, and an owner who can sign in. */
+async function home(month: string, fee: Fee, rentMinor = 1000000) {
   await query("DELETE FROM month_closes WHERE org_id=$1", [ORG_ID]);
   const session: Session = { ...staff, userId: randomUUID(), sessionId: randomUUID(), kind: "owner", role: null };
   await query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [session.userId, `${session.userId}@example.invalid`]);
@@ -52,11 +54,11 @@ async function home(month: string, fee: Fee) {
   await query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2020-01-01')", [ORG_ID, property, owner]);
   const unit = await insert("INSERT INTO units(org_id,property_id,label) VALUES($1,$2,'1F')", [ORG_ID, property]);
   const lease = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor)
-    VALUES($1,$2,$3,$3,'active','imported','2020-01-01','TWD',1000000)`, [ORG_ID, property, unit]);
+    VALUES($1,$2,$3,$3,'active','imported','2020-01-01','TWD',$4)`, [ORG_ID, property, unit, rentMinor]);
   const tenant = await insert("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic tenant',true)", [ORG_ID]);
   await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, tenant]);
   const invoice = await insert(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,'TWD',$5::date,$5::date,'open')`, [ORG_ID, property, lease, randomUUID(), `${month}-01`]);
-  await query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','rent',1,1000000,1000000)", [ORG_ID, invoice]);
+  await query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','rent',1,$3::numeric,$3::bigint)", [ORG_ID, invoice, rentMinor]);
   return { month, owner, session, agreement, lease };
 }
 type Home = Awaited<ReturnType<typeof home>>;
@@ -156,4 +158,121 @@ test("a report that did not store the full fee says nothing", async () => {
 test("the sentence is the adopted one in both languages", () => {
   assert.equal(ownerFeeCopy("zh-TW").limited, LIMITED);
   assert.equal(ownerFeeCopy("en").limited, "The management fee is limited to the rent the company received in this report, so less was deducted.");
+});
+
+const combined = async () => {
+  const f = await home(await monthsBack(3), { fixed: 0 }, 1250000);
+  assert.deepEqual(await saveOwnerFee(staff, { ownerId: f.owner, kind: "both", percent: "7.5", amount: "1500" }), { ok: true });
+  return f;
+};
+const combinedLabel = "已確認租金的 7.5%，加每月固定 NT$1,500";
+const combinedEnglish = "7.5% of confirmed rent plus NT$1,500 a month";
+
+test("MGT-213-AC1/AC5: the staff and owner read one combined fee, including at zero and on correction", async () => {
+  for (const [paid, minor, printed] of [[12500, "243800", "−NT$2,438"], [600, "60000", "−NT$600"], [0, "0", "NT$0"]] as const) {
+    const f = await combined();
+    const payment = paid ? await pay(f.lease, paid, `${f.month}-05`) : null;
+    const { id, row } = await issue(f);
+    assert.deepEqual(row, [[combinedLabel, minor, paid === 12500 ? null : LIMITED]]);
+    for (const locale of ["zh-TW", "en"] as const) {
+      const label = locale === "en" ? combinedEnglish : combinedLabel;
+      const note = paid === 12500 ? null : ownerFeeCopy(locale).limited;
+      for (const person of [staff, f.session]) {
+        const session = { ...person, locale };
+        const detail = await statementDetail(session, id), pdf = await statementPdfForSession(session, id);
+        assert.ok(detail && pdf);
+        assert.deepEqual(feeRow(grouping.statementGroups(detail.lines, detail.statement, locale)), [[label, minor, note]]);
+        const rows = pdf.blocks.flatMap(block => block.kind === "rows" && block.heading === makeT(locale)("i_fee") ? block.rows : []);
+        assert.deepEqual(rows, [{ label, value: printed, ...(note ? { note } : {}) }]);
+        if (paid === 600) {
+          // The fee is 1,545 and 945 remains open.
+          for (const answer of [detail, pdf]) assert.doesNotMatch(JSON.stringify(answer), /NT\$(?:1,545|945)\b|"(?:154500|94500)"/);
+        }
+      }
+    }
+    const tenant: Session = { ...staff, role: null, kind: "tenant", leaseId: f.lease, userId: randomUUID(), sessionId: randomUUID() };
+    assert.equal(await statementDetail(tenant, id), null);
+    assert.equal(await statementPdfForSession(tenant, id), null);
+    assert.deepEqual(await saveOwnerFee(staff, { ownerId: f.owner, month: await monthsBack(2), kind: "both", percent: "9", amount: "300" }), { ok: true });
+    assert.deepEqual(await shown(f, id), row);
+    if (paid === 12500 && payment) {
+      await reversePayment(staff, payment, "Synthetic reversal");
+      assert.equal((await recordStatementVersion(staff, { statementId: id, requestId: randomUUID(), reason: "Synthetic correction" })).state, "recorded");
+      assert.deepEqual(await shown(f, id), [[combinedLabel, "0", LIMITED]]);
+      const page = await loadOwnerReport({ ...f.session, locale: "en" }, f.month);
+      const report = page.reports.find(item => item.id === id);
+      assert.ok(report && !("unavailable" in report) && report.ledger);
+      assert.deepEqual(report.ledger.versions.map(version => version.items?.filter(item => item.label === combinedEnglish)),
+        [[{ label: combinedEnglish, amount: "−NT$2,438" }], []]);
+    }
+  }
+});
+
+test("MGT-213-AC5: direct rent affects the assessment but cannot fund the deduction", async () => {
+  const f = await combined();
+  await query("INSERT INTO app.b010_lease_collectors(org_id,lease_id,collector,owner_contact_id) VALUES($1,$2,'owner',$3)", [ORG_ID, f.lease, f.owner]);
+  await pay(f.lease, 12500, `${f.month}-05`);
+  const preview = await statementPreview(staff, f.owner, f.month);
+  assert.ok(preview);
+  assert.deepEqual(preview.feeOffset, { assessed: BigInt(243800), applied: BigInt(0), open: BigInt(243800) });
+  assert.deepEqual((await issue(f)).row, [[combinedLabel, "0", LIMITED]]);
+});
+
+test("MGT-213-AC1: undo and replay preserve other documents byte for byte and the reader contract", async () => {
+  const file = "20261231235910_report_fee_parts.sql", month = await monthsBack(3);
+  const others: string[] = [];
+  for (const fee of [{ percent: 750 }, { fixed: 150000 }, { fixed: 0 }]) others.push((await issue(await home(month, fee))).id);
+  for (const mode of ["greater_of", "percent_with_minimum"]) {
+    const f = await home(month, { fixed: 0 }, 1250000);
+    const rule = await insert(`INSERT INTO fee_rules(org_id,name,purpose,kind,hybrid_mode,currency,percent_bp,fixed_amount_minor,minimum_minor)
+      VALUES($1,'Synthetic mode','management_fee','hybrid',$2,'TWD',750,150000,100000)`, [ORG_ID, mode]);
+    await query("UPDATE management_agreements SET fee_rule_id=$2 WHERE id=$1", [f.agreement, rule]);
+    await pay(f.lease, 12500, `${month}-05`);
+    const { id, row } = await issue(f);
+    assert.equal(row[0][0], "Synthetic mode");
+    others.push(id);
+  }
+  const legacy = await home(month, { fixed: 0 });
+  const old = await insert(`INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,
+    rent_received_minor,management_fee_minor,closing_balance_minor,fee_rule_snapshot,issued_by,issued_at)
+    VALUES ($1,$2,'TWD',$3::date,($3::date + interval '1 month - 1 day')::date,'issued',1250000,243750,1006250,$4::jsonb,$5,now())`,
+    [ORG_ID, legacy.owner, month + "-01", JSON.stringify({ name: "Synthetic original", kind: "hybrid", hybrid_mode: "fixed_plus_percent",
+      percent_bp: 750, fixed_amount_minor: "150000" }), staff.userId]);
+  await query(`INSERT INTO owner_statement_lines(org_id,statement_id,line_type,description,amount_minor)
+    VALUES($1,$2,'rent','Synthetic home',1250000),($1,$2,'management_fee','Synthetic original',243750)`, [ORG_ID, old]);
+  others.push(old);
+  const originalDetail = await statementDetail(staff, old);
+  assert.ok(originalDetail);
+  assert.deepEqual(feeRow(grouping.statementGroups(originalDetail.lines, originalDetail.statement, "en")), [["Synthetic original", "243750", null]]);
+  const both = await combined();
+  await pay(both.lease, 12500, `${both.month}-05`);
+  const { id } = await issue(both);
+  const definition = async () => (await query(`SELECT pg_get_functiondef(oid) AS body, proowner, proacl, proconfig, prosecdef, provolatile
+    FROM pg_proc WHERE oid='app.statement_document(uuid,text,uuid,text,uuid)'::regprocedure`)).rows[0];
+  const documents = () => withClient(async db => {
+    await db.query("BEGIN");
+    try {
+      await db.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [staff.userId, ORG_ID]);
+      return (await db.query<{ doc: string }>(`SELECT app.statement_document(id,'staff',$2,mode)::text AS doc
+        FROM unnest($1::uuid[]) id CROSS JOIN unnest(ARRAY['list','detail','history','roster']) mode ORDER BY id,mode`, [others, staff.sessionId])).rows;
+    } finally { await db.query("ROLLBACK"); }
+  });
+  const before = await documents(), original = await definition();
+  assert.equal(before.length, others.length * 4);
+  for (const { doc } of before) {
+    assert.ok(doc && doc.includes('"feeKind"'));
+    assert.doesNotMatch(doc, /feeHybridMode|feeFixedMinor/);
+  }
+  await query(readFileSync("scripts/rollback/" + file, "utf8"));
+  try {
+    assert.deepEqual(await documents(), before);
+    assert.deepEqual(await shown(both, id), [["租金百分比 7.5%，加固定金額 TWD 1,500", "243800", null]]);
+  } finally { await query(readFileSync("supabase/migrations/" + file, "utf8")); }
+  assert.deepEqual(await definition(), original);
+  await assert.rejects(withClient(async db => {
+    try { await db.query(readFileSync("supabase/migrations/" + file, "utf8")); }
+    finally { await db.query("ROLLBACK"); }
+  }), /Expected one matching fee projection/);
+  assert.deepEqual(await definition(), original);
+  assert.deepEqual(await shown(both, id), [[combinedLabel, "243800", null]]);
 });

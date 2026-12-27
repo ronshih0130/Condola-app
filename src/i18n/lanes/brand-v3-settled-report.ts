@@ -11,7 +11,7 @@ const zh = {
   takenOpen: "{property}的退租結算已更正，此份報表已扣回先前多計入的部分金額。租金尚有 {amount} 未扣回，將從之後的月報扣除，管理費也會一併調整。",
   takenOpenNoFee: "{property}的退租結算已更正，此份報表已扣回先前多計入的部分金額。租金尚有 {amount} 未扣回，將從之後的月報扣除。",
   feeReturned: "管理費退回",
-  feePercent: "已確認租金的 {n}%，減去退租結算更正後退回的 {amount}", feeLess: "已減去退租結算更正後退回的 {amount}",
+  feePercent: "已確認租金的 {n}%，減去退租結算更正後退回的 {amount}", feeLess: "已減去退租結算更正後退回的 {amount}", feeAfter: "{fee}，減去退租結算更正後退回的 {amount}",
 };
 const en: typeof zh = {
   rent: "{month} rent (move-out settlement)", utility: "Electricity (move-out settlement)", other: "Other charges (move-out settlement)",
@@ -21,7 +21,7 @@ const en: typeof zh = {
   takenOpen: "The move-out settlement for {property} was corrected. This report takes back part of the amount that was counted in excess. {amount} of rent is still to be taken back and will be deducted from later reports, with the management fee adjusted to match.",
   takenOpenNoFee: "The move-out settlement for {property} was corrected. This report takes back part of the amount that was counted in excess. {amount} of rent is still to be taken back and will be deducted from later reports.",
   feeReturned: "Management fee returned",
-  feePercent: "{n}% of confirmed rent, less {amount} returned after the move-out settlement was corrected", feeLess: "Less {amount} returned after the move-out settlement was corrected",
+  feePercent: "{n}% of confirmed rent, less {amount} returned after the move-out settlement was corrected", feeLess: "Less {amount} returned after the move-out settlement was corrected", feeAfter: "{fee}, less {amount} returned after the move-out settlement was corrected",
 };
 const copy = { "zh-TW": zh, en };
 
@@ -42,3 +42,5 @@ export const feeReturnedName = (locale: Locale) => copy[locale].feeReturned;
 /** AC15: how the fee came about when part of it comes back at other terms. `percent`: this report's own rate. */
 export const feeReturnedText = (amount: string, percent: string | null, locale: Locale) =>
   copy[locale][percent === null ? "feeLess" : "feePercent"].replace("{n}", () => percent ?? "").replace("{amount}", () => amount);
+/** The same for a fee of two parts (MGT-243): `fee` is its row. */
+export const feeReturnedAfter = (fee: string, amount: string, locale: Locale) => copy[locale].feeAfter.replace("{fee}", () => fee).replace("{amount}", () => amount);

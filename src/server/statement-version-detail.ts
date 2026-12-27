@@ -2,7 +2,7 @@ import type { Client } from "pg";
 import { FlowError } from "./errors";
 import { buildSnapshot, reconcileSnapshot } from "./owner-net-ledger-rules";
 import type { StatementCalculation } from "./statement-calculation";
-import { statementLines } from "./statement-groups";
+import { hasFeeParts, statementLines } from "./statement-groups";
 import { appendStatementOffsets } from "./statement-offset-history";
 
 // MGT-27 / MGT-60. The compatibility rows and immutable detail come from
@@ -44,6 +44,8 @@ export function buildStatementDetail(statementId: string, calc: StatementCalcula
     ...(calc.settled?.length ? { settled: calc.settled } : {}), ...(calc.settledOpen?.length ? { settledOpen: calc.settledOpen } : {}),
     ...(calc.settledTaken ? { settledTaken: calc.settledTaken } : {}), ...(calc.feeReturned ? { feeReturned: calc.feeReturned } : {}),
     previous: calc.previous, owner_contact_id: calc.ownerContactId,
+    // MGT-243: this report names both parts of its fee. One issued before that keeps the name it was issued with.
+    ...(hasFeeParts(calc.rule) && { feeParts: true }),
     fee_rule: calc.rule ?? (calc.noRuleRounding === undefined ? null : { name: null, rounding: calc.noRuleRounding }),
     properties: [...new Set([...calc.propertyAmounts.map(p => p.propertyId),
       ...calc.transfers.flatMap(t => t.property_id ? [t.property_id] : [])])],

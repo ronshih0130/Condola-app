@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { Client } from "pg";
 
+const PARTS = "20261231235910_report_fee_parts.sql";
 const NAME = "20261231235860_deposit_in_owner_report.sql", VOID = "20261231235870_void_deposit_topup.sql",
   SHARE = "20261231235890_deposit_share_after_correction.sql", FEE = "20261231235895_whole_dollar_fee.sql";
 const run = (db: Client, folder: string, name: string) => db.query(readFileSync(`${folder}/${name}`, "utf8"));
@@ -13,6 +14,7 @@ export async function undoOwnerReport(db: Client) {
     await db.query(`DELETE FROM app.${table}`);
     await db.query(`ALTER TABLE app.${table} ENABLE TRIGGER USER`);
   }
+  await run(db, "scripts/rollback", PARTS);
   await run(db, "scripts/rollback", SHARE);
   await run(db, "scripts/rollback", VOID);
   await run(db, "scripts/rollback", NAME);
@@ -22,4 +24,5 @@ export async function redoOwnerReport(db: Client) {
   await run(db, "supabase/migrations", VOID);
   await run(db, "supabase/migrations", SHARE);
   await run(db, "supabase/migrations", FEE); // its two functions went with NAME, so there was nothing to undo of it
+  await run(db, "supabase/migrations", PARTS);
 }

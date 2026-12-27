@@ -8,6 +8,7 @@ import { generateStatement } from "./domain";
 import { bill, insert, issue, leave, one, pays, report, saved, settledHome, settlement, staff, startSettledOwner, type Months } from "./fixtures/settled-owner";
 import { feeCases } from "./fixtures/whole-dollar-fee";
 import { ORG_ID } from "./ids";
+import { saveOwnerFee } from "./owner-fee";
 import { recordStatementVersion } from "./owner-net-ledger";
 import { managementFeeBig } from "./owner-net-ledger-rules";
 import { statementPdfForSession } from "./pdf-download";
@@ -163,3 +164,19 @@ for (const [era, deposit, total] of [["new", 20000, "93800"], ["new", 19990, "93
     assert.equal(later.settled?.filter(r => r.from_earlier).reduce((sum, r) => sum + BigInt(r.fee_back_minor), BigInt(0)), BigInt(total));
   });
 }
+
+test("MGT-59-AC4 / MGT-197-AC4: 7.5% of 12,500 plus 1,500 rounds once from 2,437.5 to 2,438", async () => {
+  const x = await home();
+  assert.deepEqual(await saveOwnerFee(staff, { ownerId: x.owner, kind: "both", percent: "7.5", amount: "1500" }), { ok: true });
+  const preview = await report(x.owner, m.now);
+  assert.equal(preview.rent, BigInt(1250000));
+  assert.equal(preview.fee, BigInt(243800));
+  const { statementId } = await generateStatement(staff, { ownerContactId: x.owner, month: m.now, previewFingerprint: preview.fingerprint });
+  const stored = await one(`SELECT management_fee_minor::text AS fee, app.deposit_report_fee(fee_rule_snapshot, rent_received_minor)::text AS computed
+    FROM owner_statements WHERE org_id=$1 AND id=$2`, [ORG_ID, statementId]);
+  assert.deepEqual(stored, { fee: "243800", computed: "243800" });
+  const visible = (await statementDetail(staff, statementId))!.statement;
+  assert.deepEqual([visible.feeKind, visible.feeHybridMode, visible.feePercentBp, visible.feeFixedMinor, visible.fee],
+    ["hybrid", "fixed_plus_percent", "750", "150000", "243800"]);
+  assert.deepEqual(await correct(statementId), { unit: "100", fee: "243800", closing: "1006200" });
+});
