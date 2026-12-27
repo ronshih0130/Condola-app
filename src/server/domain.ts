@@ -2299,7 +2299,7 @@ export async function recordPayment(
 }
 
 /** What recordPayment does for staff, inside the caller's transaction. The caller has checked the person and the amount. */
-async function recordStaffPaymentOn(client: Client, session: Session, input: RecordPaymentInput,
+export async function recordStaffPaymentOn(client: Client, session: Session, input: RecordPaymentInput,
   { amount, method, proxy }: { amount: number; method: RecordMethod | undefined; proxy: boolean }) {
   await assertCustomAuthorityOn(client, session, "pay.record");
   // MGT-200: before any payment or invoice row is locked, so that no report or closing misses this payment.
