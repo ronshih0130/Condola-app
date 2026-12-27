@@ -3,6 +3,10 @@ import { Client } from "pg";
 import { ORG_ID, USERS } from "../src/server/ids";
 import { disposableDbUrl } from "../src/server/test-disposable-db";
 import { ACCOUNTS, resetDemo, signIn } from "./session";
+import { keepSwitches } from "./switches";
+
+keepSwitches("handover_records");
+
 const target = disposableDbUrl(process.env.DATABASE_URL,process.env.CONDOLA_RLS_DISPOSABLE);
 if (process.env.DEMO_MODE !== "true") throw new Error("Disposable demo mode is required");
 if (process.env.B011_WIDTH === "390" || process.env.B011_WIDTH === "1280") test.use({ viewport: { width:Number(process.env.B011_WIDTH),height:900 } });

@@ -3,6 +3,9 @@ import { Client } from "pg";
 import { ORG_ID } from "../src/server/ids";
 import { disposableDbUrl } from "../src/server/test-disposable-db";
 import { ACCOUNTS, resetDemo, signIn } from "./session";
+import { keepSwitches } from "./switches";
+
+keepSwitches("vendor_link");
 
 /** VEN-01: a vendor reads what staff shared through vendor_link, so the company has it on. */
 async function vendorLinkOn() {

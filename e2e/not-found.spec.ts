@@ -37,21 +37,42 @@ test("missing lease and owner ids show the manager not-found page", async ({ pag
   await expect(page).toHaveURL(/\/m$/);
 });
 
-async function expectManagerHome(page: Page) {
+async function expectManagerHome(page: Page, sandbox: boolean, seedDay: number) {
   const received = page.getByTestId("dash-received");
   const outstanding = page.getByTestId("dash-outstanding");
-  await expect(received).toHaveText(/^NT\$[\d,]+$/);
-  await expect(outstanding).toHaveText(/^NT\$[\d,]+$/);
-  await expect(page.locator("a.kpi").filter({ has: received })).toContainText("已繳");
-  await expect(page.locator("a.kpi").filter({ has: outstanding })).toContainText("未結餘額");
-  await expect(page.locator(".grid5")).not.toContainText("已收");
   const rows = page.getByTestId("dash-property-amounts");
-  await expect(rows.first()).toBeVisible();
-  const count = await rows.count();
-  expect(count).toBeGreaterThan(0);
-  for (let index = 0; index < count; index += 1) {
-    await expect(rows.nth(index)).toHaveText(/^NT\$[\d,]+ \/ NT\$[\d,]+$/);
+  const kpis = page.locator(".grid5");
+  await expect(kpis).toBeVisible();
+  // The live seed dates payments nine days back and invoices ten. Practice seeds neither.
+  if (!sandbox && seedDay > 9) {
+    await expect(received).toHaveText("NT$10,000");
+    await expect(page.locator("a.kpi").filter({ has: received }).locator(".lbl")).toHaveText("已繳");
+  } else {
+    await expect(received).toHaveCount(0);
+    await expect(kpis.getByText("已繳", { exact: true })).toHaveCount(0);
   }
+  if (sandbox) {
+    await expect(outstanding).toHaveCount(0);
+    await expect(kpis.getByText("未結餘額", { exact: true })).toHaveCount(0);
+  } else {
+    await expect(outstanding).toHaveText(/^NT\$[\d,]+$/);
+    await expect(page.locator("a.kpi").filter({ has: outstanding }).locator(".lbl")).toHaveText("未結餘額");
+  }
+  const amountsFor = (property: string) => page.locator(".row.small")
+    .filter({ has: page.getByText(property, { exact: true }) }).getByTestId("dash-property-amounts");
+  if (!sandbox && seedDay > 9) await expect(amountsFor("信義松仁")).toBeVisible();
+  if (sandbox || seedDay <= 9) {
+    await expect(rows).toHaveCount(0);
+  } else if (seedDay === 10) {
+    await expect(rows).toHaveCount(1);
+    await expect(amountsFor("信義松仁")).toHaveText("NT$10,000 / —");
+  } else {
+    await expect(rows).toHaveCount(3);
+    await expect(amountsFor("信義松仁")).toHaveText("NT$10,000 / NT$22,000");
+    await expect(amountsFor("大安和平")).toHaveText("— / NT$28,000");
+    await expect(amountsFor("Oakland 12th")).toHaveText(/^— \/ \S*1,800$/);
+  }
+  await expect(kpis).not.toContainText("已收");
   const body = await page.locator("body").innerText();
   expect(body.replaceAll("已收到", "")).not.toContain("已收");
   expect(body.replaceAll("NT$", "").replaceAll("US$", "")).not.toMatch(/\$\d/);
@@ -59,10 +80,12 @@ async function expectManagerHome(page: Page) {
 
 test("the manager home shows NT$ amounts and 已繳", async ({ page }) => {
   await resetDemo(page);
+  const seedDay = new Date().getUTCDate();
   await page.goto("/api/demo/locale?set=zh-TW&next=/m");
-  await expectManagerHome(page);
+  await expectManagerHome(page, false, seedDay);
   await page.goto("/api/env?set=sandbox&next=/m");
-  await expectManagerHome(page);
+  await expect(page.getByTestId("env-banner")).toBeVisible();
+  await expectManagerHome(page, true, seedDay);
 });
 
 test("manager money pages and the lease list use NT$", async ({ page }) => {

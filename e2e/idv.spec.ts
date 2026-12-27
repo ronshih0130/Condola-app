@@ -15,7 +15,7 @@ const NOTICE_VARS = {
 };
 const NOTICE = displayedShortNotice(NOTICE_VARS);
 const AGREE = checkboxLabel();
-const PHOTO_TYPE = "只接受 JPG 或 PNG 格式";
+const PHOTO_TYPE = "可上傳 JPG 或 PNG，每張 800 KB 以內。";
 const GIF = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
 
 const WHITE_PNG = Buffer.from(

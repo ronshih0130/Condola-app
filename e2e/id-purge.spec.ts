@@ -45,10 +45,9 @@ async function insertDoc(
   );
   const document = await client.query<{ id: string; delete_after: string }>(
     `INSERT INTO identity_documents (
-       org_id, contact_id, lease_id, doc_type, number_masked, storage_path, encryption_key_ref, created_at
+       org_id, contact_id, lease_id, doc_type, number_masked, storage_path, encryption_key_ref
      ) VALUES (
-       $1, $2, $3, 'passport', 'A******789', $4, 'env:ID_DOC_ENCRYPTION_KEY',
-       now() - make_interval(days => $5::int)
+       $1, $2, $3, 'passport', 'A******789', $4, 'env:ID_DOC_ENCRYPTION_KEY'
      )
      RETURNING id::text, delete_after::text`,
     [
@@ -56,12 +55,22 @@ async function insertDoc(
       contact.rows[0].id,
       input.leaseId,
       `${input.orgId}/qa-pr9-e2e/${input.label}/${randomUUID()}/doc`,
-      input.uploadedDaysAgo,
     ],
   );
   const documentId = document.rows[0].id;
+  let deleteAfter = document.rows[0].delete_after;
+  if (input.uploadedDaysAgo > 0) {
+    const aged = await client.query<{ delete_after: string }>(
+      `UPDATE identity_documents
+          SET accepted_upload_at = accepted_upload_at - make_interval(days => $2::int)
+        WHERE id = $1
+        RETURNING delete_after::text`,
+      [documentId, input.uploadedDaysAgo],
+    );
+    deleteAfter = aged.rows[0].delete_after;
+  }
   const path = await seedPhoto(client, input.orgId, documentId);
-  return { contactId: contact.rows[0].id, documentId, path, leaseId: input.leaseId, deleteAfter: document.rows[0].delete_after };
+  return { contactId: contact.rows[0].id, documentId, path, leaseId: input.leaseId, deleteAfter };
 }
 
 async function insertEndedLease(client: Client, orgId: string, endOffset: number) {
@@ -144,8 +153,8 @@ test("preview purge drops expired lease-end and upload-date QA-PR9 photos and ke
     });
     const uploadDue = await client.query<{ id: string; due: boolean; expected: string }>(
       `SELECT id::text,
-              delete_after <= current_date AS due,
-              ((created_at AT TIME ZONE 'Asia/Taipei')::date + id_document_keep_days())::text AS expected
+              delete_after <= (now() AT TIME ZONE 'Asia/Taipei')::date AS due,
+              ((accepted_upload_at AT TIME ZONE 'Asia/Taipei')::date + id_document_keep_days())::text AS expected
          FROM identity_documents
         WHERE id = ANY($1::uuid[])`,
       [[uploadExpired.documentId, uploadKept.documentId]],

@@ -135,7 +135,10 @@ for (const width of [390, 1280]) test(`payee OFF, missing and isolated audited a
     await expect(page.getByTestId("tenant-payee")).toHaveCount(0);
     const legacyLast5 = await db(async client => (await client.query<{ last5: string | null }>(`SELECT b.account_last5::text AS last5 FROM leases l JOIN bank_accounts b ON b.org_id=l.org_id AND b.archived_at IS NULL AND b.show_to_tenants AND (b.property_id IS NULL OR b.property_id=l.property_id) WHERE l.id=$1 ORDER BY b.created_at,b.id LIMIT 1`, [liveLease])).rows[0]?.last5);
     expect(Boolean(legacyLast5)).toBe(true);
-    await expect(page.getByText(`匯入帳戶末五碼 ${legacyLast5}`, { exact: true })).toBeVisible();
+    // F21: no more than half of the digits that the company saved.
+    const shown = legacyLast5!.slice(-Math.floor(legacyLast5!.length / 2));
+    await expect(page.getByText(`帳號末碼 ${shown}`, { exact: true })).toBeVisible();
+    await expect(page.locator("body")).not.toContainText(legacyLast5!);
     expect(noNumbers(await page.locator("body").innerText()) && noNumbers(await page.content())).toBe(true);
     await page.screenshot({ path: info.outputPath(`off-${width}.png`), fullPage: true });
     phase = "enabled missing account";
@@ -148,7 +151,7 @@ for (const width of [390, 1280]) test(`payee OFF, missing and isolated audited a
     });
     await chooseLease(page, ACCOUNTS.tenant, liveLease);
     await expect(page.getByText("匯款資訊尚未設定，請聯絡管理公司", { exact: true })).toBeVisible();
-    await expect(page.getByText(`匯入帳戶末五碼 ${legacyLast5}`, { exact: true })).toHaveCount(0);
+    await expect(page.getByText(/^帳號末碼/)).toHaveCount(0);
     await expect(page.getByTestId("tenant-payee")).toHaveCount(0);
     await expect(page.locator(".fn")).toContainText("不經手任何款項");
     expect(noNumbers(await page.locator("body").innerText()) && noNumbers(await page.content())).toBe(true);
@@ -196,7 +199,7 @@ for (const width of [390, 1280]) test(`payee OFF, missing and isolated audited a
     await saveAccount(page, "合成屋主戶名", ownerNumber, false, ORG_ID, ownerId);
     const assignment = page.locator("form").filter({ has: page.locator(`input[name="leaseId"][value="${liveLease}"]`) });
     await expect(assignment).toHaveCount(1);
-    const selected = await assignment.locator('select[name="accountId"]').selectOption({ label: "屋主帳戶: 合成屋主戶名" });
+    const selected = await assignment.locator('select[name="accountId"]').selectOption({ label: "屋主帳戶：合成屋主戶名" });
     expect(selected.length).toBe(1);
     const assignCursor = await auditCursor();
     await assignment.getByRole("button", { name: "指定匯款帳戶", exact: true }).click();
