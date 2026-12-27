@@ -22,6 +22,13 @@
 #   versions upload [--message <text>] [--tag <text>] [--dry-run]
 #   versions deploy <version-uuid>@<0-100>%... [--message <text>] [--yes|-y] [--dry-run]
 #   triggers deploy
+#   rollback <version-uuid> --yes
+#
+# "rollback" takes exactly that: one full version ID, then --yes. It puts that version at 100% at once, also when a
+# secret has changed since, which "versions deploy" refuses (Cloudflare error 10220). Without a terminal Wrangler
+# answers its own warning about changed secrets with yes, so nothing in here protects against a wrong secret: the check
+# comes before the command, and every run needs Ron's yes at that moment. Its input is closed, so that it asks nothing
+# and takes no message text; Cloudflare's own list of deployments keeps who, when and which version.
 #
 # "triggers deploy" takes no option at all. versions upload and versions deploy leave the
 # Worker's schedule times as they are, so a new time in wrangler.jsonc needs this command.
@@ -97,7 +104,7 @@ git_bin=$(trusted_tool git)
 # PLT-06: inspect data only, before any deploy can reach Wrangler. Only an
 # explicit false clears the hold. Bare deploy remains outside the allowlist.
 case "${1:-} ${2:-}" in
-  "deploy "*|"versions upload"|"versions deploy"|"triggers deploy")
+  "deploy "*|"versions upload"|"versions deploy"|"triggers deploy"|"rollback "*)
     if ! "$python_bin" -I -c '
 import json, os, stat, sys
 root = os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1])))
@@ -133,6 +140,9 @@ case "${1:-} ${2:-}" in
   "versions upload") words=2 flags="--dry-run" values="--message --tag" positional=none ;;
   "versions deploy") words=2 flags="--yes -y --dry-run" values="--message" positional=spec ;;
   "triggers deploy") words=2 flags="" values="" positional=none ;;
+  "rollback "*)
+    [ "$#" -eq 3 ] && [[ "$2" =~ $uuid_re ]] && [ "$3" = --yes ] || die "rollback takes exactly one version UUID and then --yes."
+    words=3 flags="" values="" positional=none ;;
   *) die "Refusing subcommand not on the allowlist (contents withheld)." ;;
 esac
 refuse() { die "Refusing argument $1: not on the allowlist (contents withheld)."; }
@@ -433,6 +443,7 @@ if not clean:
 say("Done: the times are the ones in wrangler.jsonc of this commit. Domains, workers.dev and previews are as before.")
 ' "$git_bin" "$root" "$node_bin" "$wrangler_js" "$cloudflare_api" "$triggers_seconds"
 fi
+if [ "${args[0]}" = rollback ]; then exec </dev/null; fi
 # --config pins this repo's wrangler.jsonc (no --cwd, script-dir or redirect discovery).
 # --env-file /dev/null stops wrangler loading .env, .env.local or .env.production*
 # from the repo into its own environment.

@@ -79,6 +79,8 @@ Export `CLOUDFLARE_API_TOKEN` for the deploy. Export `CLOUDFLARE_ACCOUNT_ID` onl
 
 `wrangler versions upload` and `versions deploy` leave the Worker's cron times as they are. When a release changes them in `wrangler.jsonc`, `scripts/wr-prod.sh triggers deploy` (under `secrets-run-prod.sh`, from the release's own checkout, no options) sets them after the 100% rollout. It stops if anything but the times would change, and reads them back.
 
+Way back to an older version: `scripts/wr-prod.sh versions deploy <version-id>@100% --yes`. If a secret has changed since that version, Cloudflare refuses it (error 10220). `scripts/wr-prod.sh rollback <version-id> --yes` goes past that refusal and asks nothing, so check first which secrets have changed. Every run on production needs Ron's yes at that moment. Which value of a changed secret the older version then runs with isn't proven yet.
+
 ## ID_PURGE_ENABLED (global destructive Class B kill switch)
 
 Owner: PE. Retain as a long-lived kill switch; review quarterly under PRINCIPLES section 5.

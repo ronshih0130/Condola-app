@@ -96,7 +96,7 @@ test("PLT-06 production refuses provisional writes and preserves main's invocati
   const current = readFileSync(join(repo, wrapper), "utf8");
   install(wrapper, current);
   const blocked = { status: 1, stdout: "", stderr: refusal, invocation: null };
-  for (const args of [["deploy"], ["versions", "upload"], ["versions", "deploy"], upload, deploy]) {
+  for (const args of [["deploy"], ["versions", "upload"], ["versions", "deploy"], upload, deploy, ["rollback", id, "--yes"]]) {
     assert.deepEqual(run(args), blocked);
   }
   for (const args of reads) assert.equal(run(args).status, 17);
