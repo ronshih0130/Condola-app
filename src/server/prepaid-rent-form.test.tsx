@@ -36,7 +36,7 @@ test("both designs, the same steps: rows, refusals, the question, the confirmati
     const page = await browser.newPage({ viewport: { width: 390, height: 800 } });
     await page.route("**/*", route => { const { pathname } = new URL(route.request().url());
       return route.fulfill(pathname === "/" ? { contentType: "text/html", body: `<html data-brand="v2" data-brand-v3 ${query.includes("v4") ? "data-brand-v4" : ""}><style>${css}</style><body><div id="root"></div><script src="/app.js"></script></body></html>` }
-        : pathname === "/app.js" ? { contentType: "text/javascript; charset=utf-8", body: js } : { contentType: "text/css", body: "" }); });
+        : pathname === "/app.js" ? { contentType: "text/javascript; charset=utf-8", body: js } : { contentType: "text/css", body: pathname.startsWith("/brand/v3/") ? readFileSync(`public${pathname}`, "utf8") : "" }); });
     await page.goto(`http://127.0.0.1/?${query}`); await page.getByTestId("prepaid-form").waitFor(); return page;
   };
   const drive = async (v4: boolean) => {
@@ -63,6 +63,8 @@ test("both designs, the same steps: rows, refusals, the question, the confirmati
     await amount.fill("20000"); assert.equal(await page.getByText("QUESTION").count(), 0); await amount.fill("21000"); await page.getByTestId("recorded-other").click();
     await answers({ ok: true, step: "check", bills: 2, rests: [{ month: "2027-02", restMinor: "100000" }] }); await next.click(); await dialog.waitFor(); const said = await dialog.innerText();
     for (const line of ["記錄預繳租金？", "將產生 2 份帳單，並記錄收到 NT$21,000。收到日期：2027/1/3。", "2027 年 2 月帳單還差 NT$1,000。", "記錄後，這些帳單無法作廢。租客提前搬離、需要退還租金時，請聯絡租多啦。", "尚未列入帳單的電費，會在登記後列入 2027 年 3 月或之後的帳單。租客搬離時，請在退租結算處理。"]) assert.ok(said.includes(line), line);
+    // AC10: on a phone both buttons stand in view as the sheet opens.
+    for (const button of await dialog.getByRole("button").all()) { const at = await button.boundingBox(); assert.ok(at && at.y >= 0 && at.y + at.height <= 800, JSON.stringify(at)); }
     await wide("confirmation"); await dialog.getByRole("button", { name: "取消" }).click(); await dialog.waitFor({ state: "detached" }); assert.equal(await amount.inputValue(), "21000");
     await answers({ ok: true, step: "check", bills: 2, rests: [] }); await next.click(); await dialog.waitFor(); assert.equal(await page.getByTestId("prepaid-rest").count(), 0);
     // No answer: nobody knows, so nothing can be left or changed, and the same request is sent again until something proves it.
