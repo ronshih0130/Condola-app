@@ -11,7 +11,7 @@ import { keepSwitches } from "./switches";
 let db: Client;
 
 test.use({ viewport: { width: 390, height: 900 } });
-keepSwitches("line_platform", "line_tenant_portal", "line_owner_portal");
+keepSwitches("line_platform", "line_tenant_portal", "line_owner_portal", "plt59_line_join");
 test.beforeAll(async () => { db = new Client({ connectionString: process.env.DATABASE_URL }); await db.connect(); });
 test.afterAll(async () => { await db.end(); });
 

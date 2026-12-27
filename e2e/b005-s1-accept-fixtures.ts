@@ -23,8 +23,11 @@ export async function seedInvites() {
   for (const key of ["line_platform", "line_tenant_portal", "line_owner_portal"]) {
     await query(`UPDATE platform_settings SET value = jsonb_build_object('enabled', true, 'allowed_org_ids', jsonb_build_array($2::text)) WHERE key = $1`, [key, ORG_ID]);
   }
+  // Since PLT-59-AC10 a tenant's invitation shows LINE only where joining with LINE alone is on.
+  await query(`INSERT INTO platform_settings(key, value) VALUES('plt59_line_join', jsonb_build_object('enabled', true, 'allowed_org_ids', jsonb_build_array($1::text), 'expires_at', to_char(now() + interval '1 day', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')))
+    ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value`, [ORG_ID]);
   await query(`UPDATE organizations SET feature_flags = coalesce(feature_flags, '{}'::jsonb)
-    || '{"line_platform": true, "line_tenant_portal": true, "line_owner_portal": true}'::jsonb - 'brand_v3' - 'brand_v2' WHERE id = $1`, [ORG_ID]);
+    || '{"line_platform": true, "line_tenant_portal": true, "line_owner_portal": true, "plt59_line_join": true}'::jsonb - 'brand_v3' - 'brand_v2' WHERE id = $1`, [ORG_ID]);
   await query(`DELETE FROM portal_invite_attempts`);
   const lease = (await query<{ lease_id: string; contact_id: string }>(
     `SELECT l.id::text AS lease_id, c.id::text AS contact_id FROM contacts c
