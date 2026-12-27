@@ -200,18 +200,26 @@ test("PLT-60 the helper can only reply: one endpoint, one method, gated at the m
   }
 });
 test("PLT-60 no path from the helper to push, multicast, a direct message, Email or another sender", () => {
-  const dir = path.dirname(fileURLToPath(import.meta.url));
-  const files = readdirSync(dir).filter(file => file.endsWith(".ts") && !file.includes(".test."));
-  assert.ok(files.length >= 8);
-  const allowed = new Set(["node:crypto", "@/i18n/lanes/line-helper", "../../db", "../../errors", "../../b088-visit-rules", "../../cron-auth", "../liff-url", "../config", "../identity-hash", "../secrets"]);
-  for (const file of files) {
-    const source = readFileSync(path.join(dir, file), "utf8");
+  const dir = path.dirname(fileURLToPath(import.meta.url)), owners = path.join(dir, "../owner-group");
+  const filesOf = (folder: string) => readdirSync(folder).filter(file => file.endsWith(".ts") && !file.includes(".test."));
+  assert.ok(filesOf(dir).length >= 8); assert.ok(filesOf(owners).length >= 3);
+  const helper = ["node:crypto", "@/i18n/lanes/line-helper", "../../db", "../../errors", "../../b088-visit-rules", "../../cron-auth", "../liff-url", "../config", "../identity-hash", "../secrets"];
+  // The owners' part is reached from one file, and is held to the same rules as the helper itself.
+  const allowed = (folder: string, file: string) => new Set(folder === owners
+    ? ["@/i18n/lanes/line-owner-group", "../../db", "../secrets", "../helper/hashes", "../helper/messages"]
+    : file === "respond.ts" ? [...helper, "../owner-group/respond"] : helper);
+  for (const folder of [dir, owners]) for (const file of filesOf(folder)) {
+    const source = readFileSync(path.join(folder, file), "utf8");
     assert.doesNotMatch(source.replace(/\b(?:cuts|items|kept|calls|results|invented|missed|wrong|extra)\.push\(/g, ""), /\bpush\b|multicast|narrowcast|broadcast|preparePush|dispatchLinePush|sendMail|resend/i, file);
     for (const [, type, from] of source.matchAll(/^import (type )?.*? from "([^"]+)";$/gm))
-      assert.ok(type || from.startsWith("./") || allowed.has(from), `${file} imports ${from}`);
+      assert.ok(type || from.startsWith("./") || allowed(folder, file).has(from), `${file} imports ${from}`);
     // Two ways out, each with one fixed address: LINE's reply endpoint, and the model (tested in ai.test.ts).
-    if (file === "ai-extract.ts") {
+    if (folder === dir && file === "ai-extract.ts") {
       assert.deepEqual(source.match(/https?:\/\/[^"]*/g), ["https://api.anthropic.com"]); assert.doesNotMatch(source, /transport|line\.me/);
+    // One more address that is only read: what LINE calls a group, and how many people are in it.
+    } else if (folder === owners && file === "look.ts") {
+      assert.deepEqual(source.match(/https?:\/\/[^`]*/g), ["https://api.line.me/v2/bot/group/${groupId}/${what}"]);
+      assert.deepEqual(source.match(/method: "[A-Z]+"/g), ['method: "GET"']); assert.doesNotMatch(source, /\bbody\b|transport/);
     } else if (file !== "reply-transport.ts") assert.doesNotMatch(source, /\bfetch\b|transport\.reply|["'`]https?:\/\//, file);
   }
   const route = readFileSync(path.join(dir, "../../../app/api/line/webhook/route.ts"), "utf8");
