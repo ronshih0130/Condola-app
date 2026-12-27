@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
-import { commands, issue, perf } from './ci-nightly.mjs';
+import { commands, issue, ownDatabases, perf, reader } from './ci-nightly.mjs';
 
 const workflow = name => parse(readFileSync('.github/workflows/' + name + '.yml', 'utf8'));
 
@@ -35,6 +35,36 @@ test('issue deduplicates paths and comments only on the matching open issue', ()
   assert.equal(created.data.body, '- nightly (rls-2)\n\nFailing files (1)\n- `' + perf[1] + '`');
   const comment = issue(jobs, files, date, [{ title, state: 'open', number: 7 }]);
   assert.deepEqual(comment, { path: 'issues/7/comments', data: { body: created.data.body } });
+});
+
+test('a red test keeps the line of the failed check and its kind, nothing of its text', () => {
+  const read = lines => { const found = []; lines.split('\n').forEach(reader(found)); return found; };
+  const file = 'src/server/a.integration.test.ts', browser = 'e2e/a.spec.ts';
+  assert.deepEqual(read(`# Subtest: prompt\n    not ok 1 - inner\n      ---\n      location: '/w/${file}:12:3'\n      failureType: 'testCodeFailure'\n      error: |-\n        took 1204ms\n      code: 'ERR_ASSERTION'\n      stack: |-
+        check (file:///w/${file}:31:12)\n        again (file:///w/${file}:40:12)\n      ...\nnot ok 1 - prompt\n  ---\n  location: '/w/${file}:10:1'\n  failureType: 'subtestsFailed'\n  error: '1 subtest failed'\n  code: 'ERR_TEST_FAILURE'\n  ...`),
+  [{ file, line: 31, kind: 'assertion' }]);
+  assert.deepEqual(read(`ok 1 - fine\n  ---\n  duration_ms: 1\n  ...\nnot ok 2 - slow\n  ---\n  location: '/w/${file}:50:1'\n  failureType: 'testTimeoutFailure'\n  ...`), [{ file, line: 50, kind: 'timeout' }]);
+  assert.deepEqual(read(`[1/2] [chromium] › ${browser}:3:1 › starts\n  1) [chromium] › ${browser}:9:1 › pays › twice ─────\n\n    Error: expect(locator).toHaveText(expected) failed\n\n      20 |   await open();\n    > 21 |   await expect(row).toHaveText('5');\n        at /w/${browser}:21:22\n  2) [chromium] › ${browser}:30:1 › leaves ─────\n\n    Test timeout of 180000ms exceeded.\n  3) [chromium] › ${browser}:40:1 › breaks ─────\n\n    Error: no such row\n\n    > 41 |   expect(row);\n        at /w/${browser}:41:9\n# test-file ${browser} exit=1`),
+    [{ file: browser, line: 21, kind: 'assertion' }, { file: browser, line: 30, kind: 'timeout' }, { file: browser, line: 41, kind: 'other' }]);
+  assert.deepEqual(read(`Error: Owned database required\n# test-file ${browser} exit=1`), [{ file: browser, line: 0, kind: 'stopped before the first test' }]);
+  assert.deepEqual(read(`[1/2] [chromium] › ${browser}:3:1 › starts\n  1 passed`), []);
+});
+
+test('the public issue shows file, line and kind only', () => {
+  const file = 'e2e/a.spec.ts';
+  const body = issue([], [file, { file, line: 9, kind: 'assertion', name: 'secret', error: 'secret' }, { file, line: 0, kind: 'stopped before the first test' },
+    { file, line: 3, kind: 'secret' }, { file: '../x', line: 1, kind: 'other' }], '2026-12-20', []).data.body;
+  assert.equal(body, '\nFailing files (1)\n- `' + file + '`: line 9, assertion; stopped before the first test');
+});
+
+test('the journeys that want a database of their own get the name they ask for', () => {
+  assert.equal(ownDatabases.length, 4);
+  for (const [file, name, port, variable] of ownDatabases) {
+    const source = readFileSync(`e2e/${file}.spec.ts`, 'utf8');
+    const pattern = new RegExp(/\/(\^(?:\\\/)?condola_b0[^/]*\$)\//.exec(source)[1].replace('\\/', ''));
+    assert.match(name, pattern); assert.ok(source.includes(variable));
+    if (file.startsWith('b015')) assert.ok(source.includes(`'${port}'`) || source.includes(`"${port}"`));
+  }
 });
 
 test('shadow and comparison have read-only permissions and no gate dependencies', () => {

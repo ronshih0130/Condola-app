@@ -16,7 +16,7 @@ import { fromNotification, readNotificationContext } from "../../../../lib/notif
 import { actionConfirmPayment } from "../../../../server/actions";
 import { brandPayConfirm, type PayConfirmPanel } from "../../../../server/b057-pay-confirm";
 import { dailyOpsPayConfirmEnabledForOrg } from "../../../../server/b057-daily-ops-flags";
-import { proxyMoneyAudit, type ProxyMoneyAudit } from "../../../../server/b010-f1-audit";
+import { proxyMoneyAudit } from "../../../../server/b010-f1-audit";
 import { FlowError } from "../../../../server/errors";
 import { MoneyLoading, PayConfirmDrawer, moneyConfirmBannerError } from "./confirm-panel";
 import { payConfirmCopy } from "../../../../i18n/lanes/brand-v3-pay-confirm";
@@ -98,10 +98,15 @@ async function MoneyMonthBody({ session, params: given, payConfirm }: { session:
     ui: leaseEndUi, canStop: canStopBills(session), canRead: canReadStops(session), remind: await manualRemindersEnabled(session).catch(() => false),
     history: log ? { leaseId: log, data: await stopHistory(session, log, data.month) } : null,
   } : undefined;
+  // MGT-244-AC5: the bill shows who recorded the payment even without the tenant-report panel.
+  const proxyDone = payConfirm && params.proxyDone && isUuid(params.proxyDone) ? params.proxyDone : undefined;
+  const leases = data.bills.state === "ready" ? data.bills.rows.map(row => row.leaseId) : [];
+  const proxyAudit = (leases.length || proxyDone) && (payConfirm || await companySwitchOn(session.orgId, "payment_results_v2").catch(() => false))
+    ? await proxyMoneyAudit(session, leases, data.month, proxyDone) : undefined;
   // B-057 S4 (daily_ops_pay_confirm ON only): the 確認已繳款 panel for ?confirm=, and the empty-month line.
   let bannerError = moneyConfirmBannerError(session, undefined, params.error);
   let ops: { payConfirm: true; panel: React.ReactNode; emptyMonth: string; confirmed?: React.ReactNode; rejectedToast: boolean | "same"; rejectedRetryHref?: string;
-    rejectedHistory: { leaseId: string; data: RejectedHistory } | null; proxyAudit?: ProxyMoneyAudit } | null = null;
+    rejectedHistory: { leaseId: string; data: RejectedHistory } | null } | null = null;
   if (payConfirm) {
     let panel: React.ReactNode = null;
     if (params.confirm && isUuid(params.confirm)) {
@@ -122,14 +127,11 @@ async function MoneyMonthBody({ session, params: given, payConfirm }: { session:
         retryHref={`${closeHref}&confirm=${encodeURIComponent(params.confirm)}`} returnTo={moneyHref(data.month, data.tab)} action={actionConfirmPayment}
         reject={rejectable ? { doneHref: `${closeHref}&done=rejected` } : undefined} sameHref={`${closeHref}&done=same`} />;
     }
-    const proxyDone = params.proxyDone && isUuid(params.proxyDone) ? params.proxyDone : undefined;
-    const leases = data.bills.state === "ready" ? data.bills.rows.map(row => row.leaseId) : [];
-    const proxyAudit = leases.length || proxyDone ? await proxyMoneyAudit(session, leases, data.month, proxyDone) : undefined;
     // MGT-195-AC2/AC3: the payment this person has just confirmed.
     const confirmedId = params.confirmed ?? proxyDone;
     const confirmed = confirmedId ? await confirmedPayment(session, confirmedId) : null;
     const confirmedNote = confirmed && confirmedId ? (await paymentLineNotes(session, [confirmedId])).get(confirmedId.toLowerCase()) : undefined;
-    ops = { ...(proxyAudit ? { proxyAudit } : {}), payConfirm: true, panel,
+    ops = { payConfirm: true, panel,
       ...(confirmed ? { confirmed: <ConfirmedLine payment={confirmed} locale={session.locale} lineNote={confirmedNote} proxied={params.confirmed === undefined} /> } : {}), emptyMonth: payConfirmCopy(session.locale).emptyMonth.replace("{月}", String(Number(data.month.slice(5)))),
       rejectedToast: params.done === "same" ? "same" : params.done === "rejected",
       // An unavailable reports read can fall back to the all tab. Retry the requested view instead.
@@ -166,7 +168,7 @@ async function MoneyMonthBody({ session, params: given, payConfirm }: { session:
     }
     billHistory = { links, panel: historyPanel };
   }
-  const { markedInvoices: _markedInvoices, ...pageData } = data;
+  const { markedInvoices: _markedInvoices, ...pageData } = proxyAudit ? { ...data, proxyAudit } : data;
   void _markedInvoices;
   const ways = await moneyWays(session, data.month, moneyHref(data.month, data.tab));
   const topups = open.state === "ready" && open.rows.length > 0 || open.state === "unavailable" ? <OpenTopupLine open={open} locale={session.locale} retryHref={moneyHref(data.month, data.tab, data.cursor)} linkClass={ops && v4 ? "b4-lk" : undefined} /> : undefined;

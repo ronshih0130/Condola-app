@@ -1,9 +1,10 @@
 import type { Client } from "pg";
+import { ownerFeeCopy, ownerFeeSetting } from "../i18n/lanes/brand-v3-owner-fee";
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
 import { brandV3EnabledForOrg } from "./brand-v3";
 import { maybe, one, tx } from "./db";
 import { FlowError } from "./errors";
-import { addMonth, amountText, feeMonths, feeRuleInForceSql, parseOwnerFee, percentText, type OwnerFeeInput, type OwnerFeeKind, type OwnerFeeProblem } from "./owner-fee-rules";
+import { addMonth, amountText, feeMonths, feeRuleInForceSql, parseOwnerFee, percentText, type FeeField, type OwnerFeeInput, type OwnerFeeKind, type OwnerFeeProblem } from "./owner-fee-rules";
 import { lockOwnerMonths } from "./owner-open-month";
 import { assertPerm } from "./perms";
 import { isUuid } from "./repair-rules";
@@ -21,7 +22,7 @@ export type OwnerFeeView = {
   lastMonth?: Record<string, string>;
 };
 export type OwnerFeeRead = { state: "ready"; view: OwnerFeeView } | { state: "missing" };
-export type OwnerFeeSaved = { ok: true } | { ok: false; reason: OwnerFeeProblem | "month" };
+export type OwnerFeeSaved = { ok: true } | { ok: false; reason: OwnerFeeProblem | "month"; fields?: FeeField[] };
 
 const nativeAdmin = (session: Session) => session.kind === "staff" && session.role === "admin" && session.customRole?.assigned !== true;
 
@@ -67,9 +68,9 @@ async function startMonths(client: Client, orgId: string, ownerId: string, row: 
   return { gaps, lastMonth, months: [...gaps.map(gap => gap.month), ...feeMonths(row.last_issued, row.this_month)] };
 }
 
-type InForce = { agreement: string; from: string; kind: string; percent_bp: number | null; fixed: string | null; name: string };
+type InForce = { agreement: string; from: string; kind: string; hybrid_mode: string | null; percent_bp: number | null; fixed: string | null; name: string };
 const inForce = (client: Client, orgId: string, ownerId: string, month: string, currency: string) => maybe<InForce>(client,
-  `SELECT ma.id::text AS agreement, to_char(ma.effective_from,'YYYY-MM') AS "from", fr.kind::text, fr.percent_bp, fr.fixed_amount_minor::text AS fixed, fr.name
+  `SELECT ma.id::text AS agreement, to_char(ma.effective_from,'YYYY-MM') AS "from", fr.kind::text, fr.hybrid_mode::text, fr.percent_bp, fr.fixed_amount_minor::text AS fixed, fr.name
    ${feeRuleInForceSql("$1", "$2", "(($3||'-01')::date + interval '1 month - 1 day')::date", "$4")}`, [orgId, ownerId, month, currency]);
 
 export async function readOwnerFee(session: Session, ownerId: string): Promise<OwnerFeeRead> {
@@ -82,11 +83,13 @@ export async function readOwnerFee(session: Session, ownerId: string): Promise<O
     const start = await startMonths(client, session.orgId, ownerId, row);
     const now = await inForce(client, session.orgId, ownerId, row.this_month, row.currency);
     const next = await inForce(client, session.orgId, ownerId, addMonth(row.this_month), row.currency);
-    const kind = next?.kind === "percent" ? "percent" as const : next?.kind === "fixed" ? (next.fixed === "0" ? "none" as const : "fixed" as const) : null;
+    const kind: OwnerFeeKind | null = next?.kind === "percent" ? "percent"
+      : next?.kind === "fixed" ? (next.fixed === "0" ? "none" : "fixed")
+      : next?.kind === "hybrid" && next.hybrid_mode === "fixed_plus_percent" ? "both" : null;
     return { state: "ready" as const, view: {
       name: row.name, canEdit: nativeAdmin(session), currency: row.currency, months: start?.months ?? null, lastMonth: start?.lastMonth,
       setting: next && { kind, label: next.name,
-        percent: kind === "percent" ? percentText(next.percent_bp ?? 0) : "", amount: kind === "fixed" ? amountText(next.fixed ?? "0", row.minor_unit) : "" },
+        percent: kind === "percent" || kind === "both" ? percentText(next.percent_bp ?? 0) : "", amount: kind === "fixed" || kind === "both" ? amountText(next.fixed ?? "0", row.minor_unit) : "" },
       startsLater: next && next.agreement !== now?.agreement ? next.from : null,
     } };
   }), { orgId: session.orgId, environment: session.environment }, { isolation: "repeatable read", readOnly: true });
@@ -107,12 +110,15 @@ export async function saveOwnerFee(session: Session, input: OwnerFeeInput & { ow
     const row = await facts(client, session, input.ownerId);
     if (!row) throw new FlowError("errors.notFound");
     const parsed = parseOwnerFee(input, row.minor_unit);
-    if (!parsed.ok) return { ok: false as const, reason: parsed.problem };
+    if (!parsed.ok) return { ok: false as const, reason: parsed.problem, ...(parsed.fields && { fields: parsed.fields }) };
     const allowed = await startMonths(client, session.orgId, input.ownerId, row);
     if (allowed && !allowed.months.includes(input.month ?? "")) return { ok: false as const, reason: "month" as const };
     const gap = allowed?.gaps.find(({ month }) => month === input.month);
     const from = allowed ? `${input.month}-01` : "2000-01-01", { kind, percentBp, amountMinor } = parsed.value;
-    const label = kind === "none" ? "不收管理費" : kind === "percent" ? `租金百分比 ${percentText(percentBp!)}%` : `固定金額 ${row.currency} ${amountText(amountMinor!, row.minor_unit)}`;
+    const copy = ownerFeeCopy("zh-TW");
+    const amount = amountMinor === null ? "" : `${row.currency} ${amountText(amountMinor, row.minor_unit)}`;
+    const label = kind === "none" ? copy.none : kind === "percent" ? `${copy.percent} ${percentText(percentBp!)}%`
+      : kind === "both" ? ownerFeeSetting("zh-TW", percentText(percentBp!), amount) : `${copy.fixed} ${amount}`;
     // For an earlier month only the unused row it corrects; otherwise everything from that month on.
     const scope = gap ? [gap.replaces] : null;
     await client.query(`DELETE FROM management_agreements WHERE org_id=$1 AND owner_contact_id=$2 AND ($3::boolean OR effective_from >= $4::date)
@@ -120,9 +126,10 @@ export async function saveOwnerFee(session: Session, input: OwnerFeeInput & { ow
     await client.query(`UPDATE management_agreements SET effective_to=$3::date WHERE org_id=$1 AND owner_contact_id=$2
       AND (effective_to IS NULL OR effective_to > $3::date) AND ($4::uuid[] IS NULL OR id=ANY($4::uuid[]))`, [session.orgId, input.ownerId, from, scope]);
     // Archived from the start: it belongs to this owner's agreement and is never one of the company's rules, which 2.0 links to new owners.
-    const rule = await one<{ id: string }>(client, `INSERT INTO fee_rules(org_id,name,purpose,kind,basis,currency,percent_bp,fixed_amount_minor,archived_at)
-      VALUES($1,$2,'management_fee',$3::fee_rule_kind,$4::fee_basis,$5,$6,$7,now()) RETURNING id::text`,
-      [session.orgId, label, kind === "percent" ? "percent" : "fixed", kind === "percent" ? "collected_rent" : "flat", row.currency, percentBp, kind === "none" ? "0" : amountMinor]);
+    const rule = await one<{ id: string }>(client, `INSERT INTO fee_rules(org_id,name,purpose,kind,basis,currency,percent_bp,fixed_amount_minor,hybrid_mode,archived_at)
+      VALUES($1,$2,'management_fee',$3::fee_rule_kind,$4::fee_basis,$5,$6,$7,$8::hybrid_mode,now()) RETURNING id::text`,
+      [session.orgId, label, kind === "both" ? "hybrid" : kind === "percent" ? "percent" : "fixed", percentBp === null ? "flat" : "collected_rent",
+        row.currency, percentBp, kind === "none" ? "0" : amountMinor, kind === "both" ? "fixed_plus_percent" : null]);
     await client.query("INSERT INTO management_agreements(org_id,owner_contact_id,fee_rule_id,effective_from,effective_to) VALUES($1,$2,$3,$4::date,$5::date)",
       [session.orgId, input.ownerId, rule.id, from, gap ? `${gap.until}-01` : null]);
     return { ok: true as const };

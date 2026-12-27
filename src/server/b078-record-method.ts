@@ -42,14 +42,17 @@ export function assertRecordLast5(currency: string, method: RecordMethod | undef
  * differs from the legacy default (that is, only for cash), so every stored command digest stays valid.
  */
 export function recordDigestPayload(
-  input: { leaseId: string; paidOn: string; last5: string; reference: string },
+  input: { leaseId: string; paidOn: string; last5: string; reference: string; proxyOwnerConfirmed?: boolean; proxyOwnerContactId?: string; proxyPayeeBankAccountId?: string },
   amount: number,
   currency: string,
   method: RecordMethod | undefined,
 ): Record<string, unknown> {
-  const legacy = { leaseId: input.leaseId, amount, paidOn: input.paidOn, last5: input.last5, reference: input.reference };
+  const payload = { leaseId: input.leaseId, amount, paidOn: input.paidOn, last5: input.last5, reference: input.reference,
+    ...(input.proxyOwnerConfirmed !== undefined ? { proxyOwnerConfirmed: input.proxyOwnerConfirmed } : {}),
+    ...(input.proxyOwnerContactId !== undefined ? { proxyOwnerContactId: input.proxyOwnerContactId } : {}),
+    ...(input.proxyPayeeBankAccountId !== undefined ? { proxyPayeeBankAccountId: input.proxyPayeeBankAccountId } : {}) };
   const stored = resolveRecordMethod(currency, method);
-  return stored === legacyRecordMethod(currency) ? legacy : { ...legacy, method: stored };
+  return stored === legacyRecordMethod(currency) ? payload : { ...payload, method: stored };
 }
 
 /**

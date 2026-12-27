@@ -8,7 +8,7 @@ import { ownerFeeCopy, ownerFeeMonth } from "@/i18n/lanes/brand-v3-owner-fee";
 import { displaySampleName } from "@/sample-name";
 import type { OwnerCustodianView } from "@/server/b135b-custodian";
 import type { OwnerFeeView } from "@/server/owner-fee";
-import { ownerFeeWords, useOwnerFee, type OwnerFeeProps } from "../v3/m/owner-fee/card";
+import { feeChoices, ownerFeeWords, useOwnerFee, type OwnerFeeProps } from "../v3/m/owner-fee/card";
 import { OwnerFeeSection } from "../v3/m/owner-fee/section";
 import { useOwnerCustodian } from "../v3/m/custodian/owner-custodian";
 
@@ -32,18 +32,20 @@ const Choice = ({ name, value, checked, onChange, title, note }: { name: string;
 
 function FeeV4(props: OwnerFeeProps) {
   const { locale, view } = props, c = ownerFeeCopy(locale), id = useId(), v = useOwnerFee(props), words = ownerFeeWords(locale, view, v.month), [firstMonth] = useState(v.month);
-  const changed = v.kind !== (view.setting?.kind ?? "") || (v.kind === "percent" && v.percent !== view.setting?.percent) || (v.kind === "fixed" && v.amount !== view.setting?.amount) || v.month !== firstMonth;
+  const changed = v.kind !== (view.setting?.kind ?? "") || v.month !== firstMonth
+    || v.percent !== (view.setting?.percent ?? "") || v.amount !== (view.setting?.amount ?? "");
   const button = useTurn("fee", view.setting !== null || v.saved, !v.saved && (changed || Boolean(v.problem && v.problem !== "choose")));
   const field = (name: "percent" | "amount", label: string, value: string, set: (value: string) => void, wrong: string) => <div className="b4-billing-field">
     <label className="b4-f"><span>{label}</span><input className="b4-inp num" name={name} inputMode="decimal" autoComplete="off" value={value} disabled={v.busy}
-      aria-invalid={v.problem === name || undefined} aria-describedby={v.problem === name ? `${id}-error` : undefined} onChange={event => set(event.target.value)} /></label>
-    {v.problem === name ? <p className="b4-err" id={`${id}-error`} role="alert">{wrong}</p> : null}</div>;
+      required={v.kind === "both"} aria-invalid={v.invalid(name) || undefined} aria-describedby={v.invalid(name) ? `${id}-${name}-error` : undefined} onChange={event => set(event.target.value)} /></label>
+    {v.invalid(name) ? <p className="b4-err" id={`${id}-${name}-error`} role="alert">{wrong}</p> : null}</div>;
   return <section id="management-fee" className="b4-billing-part" aria-labelledby={`${id}-title`} data-testid="owner-fee"><h2 className="b4-h2" id={`${id}-title`}>{c.title}</h2>
     {words.current === null ? null : <p>{words.current}</p>}{words.later ? <p className="b4-m">{words.later}</p> : null}
-    {!view.canEdit ? <p className="b4-m">{c.readOnly}</p> : <form onSubmit={v.submit} noValidate>
-      <fieldset aria-label={c.title} disabled={v.busy}>{(["percent", "fixed", "none"] as const).map(option => <React.Fragment key={option}>
+    {!view.canEdit ? <p className="b4-m">{c.readOnly}</p> : <form ref={v.form} onSubmit={v.submit} noValidate>
+      <fieldset aria-label={c.title} disabled={v.busy}>{feeChoices.map(option => <React.Fragment key={option}>
         <Choice name={`${id}-kind`} value={option} checked={v.kind === option} onChange={() => v.setKind(option)} title={c[option]} note={c[`${option}Note`]} />
-        {v.kind !== option ? null : option === "percent" ? field("percent", c.percentField, v.percent, v.setPercent, c.percentError) : option === "fixed" ? field("amount", c.fixedField, v.amount, v.setAmount, c.amountError) : null}
+        {v.kind === option && (option === "percent" || option === "both") && field("percent", c.percentField, v.percent, v.setPercent, c.percentError)}
+        {v.kind === option && (option === "fixed" || option === "both") && field("amount", c.fixedField, v.amount, v.setAmount, option === "both" ? c.wholeError : c.amountError)}
       </React.Fragment>)}</fieldset>
       {view.months ? <label className="b4-f"><span>{c.monthField}</span><select className="b4-inp" name="month" value={v.month} disabled={v.busy} onChange={event => v.setMonth(event.target.value)}>
         {view.months.map(value => <option key={value} value={value}>{ownerFeeMonth(locale, c.monthOption, value)}</option>)}</select></label> : null}
