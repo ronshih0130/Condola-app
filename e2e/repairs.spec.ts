@@ -65,7 +65,17 @@ test("a tenant files a repair and staff records the repair history", async ({ pa
   await page.getByTestId("repair-note").fill("已更換龍頭");
   await page.getByTestId("repair-post-expense").check();
   await page.getByTestId("repair-save").click();
-  await expect(page.getByTestId("repair-expense-linked")).toHaveText("已連結支出");
+  const linkedExpense = page.getByTestId("repair-expense-linked");
+  await expect(linkedExpense).toHaveText("已連結支出 查看支出");
+  const expenseLink = linkedExpense.getByRole("link", { name: "查看支出", exact: true });
+  const ticketPath = new URL(page.url()).pathname;
+  const expenseId = new URL(page.url()).searchParams.get("expense");
+  expect(expenseId).toMatch(/^[a-f0-9-]{36}$/);
+  await expect(expenseLink).toHaveAttribute("href", `/m/expenses/${expenseId}`);
+  await expenseLink.click();
+  await expect(page).toHaveURL(`/m/expenses/${expenseId}`);
+  await expect(page.getByTestId("expense-ticket")).toHaveAttribute("href", ticketPath);
+  await page.goBack();
   await expect(page.getByTestId("repair-vendor")).toHaveValue("老張水電");
   await expect(page.getByTestId("repair-photo-preview")).toBeVisible();
   const staffSrc = await page.getByTestId("repair-photo-preview").getAttribute("src");

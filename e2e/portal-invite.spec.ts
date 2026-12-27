@@ -153,6 +153,7 @@ test("manager copies a tenant invite, the tenant sets a password, and used or ex
   await expect(ownerPage.locator(".alert.bad")).toHaveText("密碼不正確。請再試一次。");
   await expect(ownerPage.getByTestId("portal-forgot")).toHaveAttribute("href", "/forgot");
   await expect(ownerPage.locator("body")).not.toContainText("已經用過");
+  await expect(ownerPage.locator("body")).not.toContainText(INVALID);
   const freshEmail = `invite.${Date.now().toString(36)}@example.com`;
   await ownerPage.getByTestId("portal-email").fill(freshEmail);
   await ownerPage.getByTestId("new-password").fill("Owner1234");
@@ -354,9 +355,9 @@ test("a signed-in account cannot accept an invite for a different email", async 
   const url = await page.getByTestId("portal-invite-copied").getAttribute("data-url");
   expect(url).toMatch(/\/accept\//);
   await page.goto(url || "/");
-  await expect(page.getByTestId("portal-email")).toHaveValue("morgan.lee@owner.demo");
+  await expect(page.getByTestId("portal-email")).toHaveValue("m***@owner.demo");
   await expect(page.getByTestId("portal-other-account")).toHaveText(
-    "您目前登入的是 yating.lin@songxin.demo，這份邀請是給 morgan.lee@owner.demo。",
+    "你目前登入的是 yating.lin@songxin.demo，這份邀請是給 m***@owner.demo。",
   );
   await expect(page.getByTestId("portal-submit")).toHaveCount(0);
   await expect(page.getByTestId("new-password")).toHaveCount(0);
@@ -429,11 +430,11 @@ test("a rejected clipboard keeps the link and the failure notice until it is dis
   await expect(notice).toHaveText("連結沒有複製成功，請按「複製」，或長按連結自己複製");
   await expect(page.getByTestId("portal-invite-link")).toHaveValue(/\/accept\//);
   await expect(page.getByTestId("portal-invite-manual-copy")).toHaveText("複製");
-  await expect(page.getByTestId("portal-invite-copy-hint")).toHaveCount(0);
+  await expect(page.getByText("長按連結自己複製")).toHaveCount(1);
   await expect(page.getByTestId("portal-invite-regenerate")).toHaveText("重新產生連結");
   await expect(page.getByTestId("portal-invite-copied")).toHaveCount(0);
   await expect(page.locator("body")).not.toContainText("已複製給");
-  await expect(page.locator("body")).not.toContainText("也可以長按連結自己複製");
+  await expect(page.getByTestId("portal-invite-url")).toHaveCount(0);
   await expect(page.locator("body")).not.toContainText("網路不穩，連結還沒產生");
   await page.waitForTimeout(4000);
   await expect(notice).toHaveText("連結沒有複製成功，請按「複製」，或長按連結自己複製");

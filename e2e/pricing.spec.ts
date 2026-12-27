@@ -21,7 +21,7 @@ test("pricing and upgrade list only implemented plan terms", async ({ page }) =>
   await expect(page.getByTestId("price-result")).toContainText("NT$23,205");
   await page.getByTestId("cycle-year").click();
   await expect(page.getByTestId("price-year")).toHaveText("年繳 NT$255,255（送 1 個月）");
-  for (const banned of ["品牌報表", "LINE 官方", "優先支援", "進階報表", "即將推出", "Excel", "房東", "房客", "CSV/ZIP", "超過 500", "NT$25", "2 個月"]) {
+  for (const banned of ["品牌報表", "LINE 官方", "優先支援", "進階報表", "即將推出", "Excel", "房東", "房客", "CSV/ZIP", "超過 500", /NT\$25(?![\d,])/, "2 個月"]) {
     await expect(pricing).not.toContainText(banned);
   }
 
