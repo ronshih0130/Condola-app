@@ -61,7 +61,7 @@ export type PrepaidResult =
   | { ok: true; step: "saved"; bills: number; paymentId: string; reportMonth: string | null; reportStart: string | null }
   | { ok: true; step: "same" }
   /** unknown: the connection broke while saving, so nobody knows yet (13b). The same press again tells. */
-  | { ok: false; error: "high" | "low" | "changed" | "failed" | "unknown" }
+  | { ok: false; error: "high" | "low" | "whole" | "changed" | "failed" | "unknown" }
   | { ok: false; error: "no"; no: PrepaidWhy }
   | { ok: false; error: "question"; question: RecordingQuestion }
   | { ok: false; error: "flow"; key: string };
@@ -172,7 +172,7 @@ function unread(label: string, error: unknown): { state: "forbidden" | "unavaila
 class TakenBack extends FlowError {
   constructor(readonly answer: PrepaidResult) { super("errors.generic"); }
 }
-const refuse = (error: "high" | "low" | "changed" | "failed"): never => { throw new TakenBack({ ok: false, error }); };
+const refuse = (error: "high" | "low" | "whole" | "changed" | "failed"): never => { throw new TakenBack({ ok: false, error }); };
 
 /** 「下一步」: all of it, then taken back. */
 export const checkPrepaid = (input: Session, body: unknown, locale: Locale) => run(input, body, locale, "check");
@@ -233,8 +233,12 @@ async function writeOn(client: Client, session: Session, input: PrepaidInput & {
   if (at < 0 || prepared.form.months[at].shown !== input.shown) refuse("changed");
   const bills = prepared.bills.slice(0, at + 1), split = splitPayment(String(input.amount), prepared.open, bills);
   if (split === "high" || split === "low") return refuse(split);
-  // Every page shows whole dollars, so a rest of some cents would read as nothing.
-  if (restsOf(split).some(rest => BigInt(rest.restMinor) % BigInt(100) !== BigInt(0))) throw new FlowError("errors.amount");
+  // NT$ is shown in whole dollars, so a rest of some cents would read as nothing. Bills that hold cents themselves can only be paid to the cent.
+  const cents = (minor: string) => BigInt(minor) % BigInt(100) !== BigInt(0);
+  if (prepared.form.currency === "TWD" && restsOf(split).some(rest => cents(rest.restMinor))) {
+    if (!cents(split.totalMinor)) return refuse("whole");
+    throw new FlowError("errors.amount");
+  }
   // AC5: the payment's writer asks for the deposit's keeper only when its bill is paid in full. Here it's asked for in any case.
   if (bills[0].parts.some(part => part.kind === "deposit") && !prepared.keeper) throw new FlowError("errors.firstBillCustodianMissing");
 

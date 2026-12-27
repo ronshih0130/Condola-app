@@ -73,7 +73,7 @@ function Prepaid({ locale, v4, leases, read, leaseId, cancelHref, from, panel }:
 
   const at = form ? form.months.findIndex(month => month.month === until) : -1, chosen = at < 0 ? null : form!.months[at];
   const money = (minor: string) => moneyLabel(minor, form?.currency ?? "TWD", locale), monthOf = (month: string) => prepaidMonth(locale, month);
-  const cents = Number(chosen?.dueMinor ?? 0) % 100 !== 0; // Whole dollars, unless the bills themselves have cents.
+  const whole = form?.currency === "TWD" && Number(chosen?.dueMinor ?? 0) % 100 === 0; // Whole NT$, unless the bills themselves have cents.
   const needsLast5 = method === "bank_transfer" && form?.currency === "TWD";
   // MGT-226-AC10: another month, amount or date is another payment, so the question and its answer go.
   const typed = `${until}|${Number(amount)}|${paidOn}`;
@@ -96,12 +96,13 @@ function Prepaid({ locale, v4, leases, read, leaseId, cancelHref, from, panel }:
     if (result.error === "flow") return setProblem({ text: refusal(locale, result.key), at: FIELD[result.key] });
     if (result.error === "changed") { router.refresh(); return setProblem({ text: c.changed, at: "bills" }); }
     if (result.error === "high") return setProblem({ text: fill(c.high, { month: monthOf(input.until), total: money(chosen?.dueMinor ?? "0") }), at: "amount" });
-    if (result.error === "low") return setProblem({ text: c.low, at: "amount" });
+    if (result.error === "low" || result.error === "whole") return setProblem({ text: c[result.error], at: "amount" });
     setProblem({ text: c.failed });
   }
   async function next(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!chosen || asks || review) return;
+    if (whole && !Number.isInteger(Number(amount))) return setProblem({ text: c.whole, at: "amount" });
     const input = payload(), result = await ask(checkPrepaidAction, input);
     if (!result) return;
     if (!result.ok) return refused(result, input);
@@ -161,7 +162,7 @@ function Prepaid({ locale, v4, leases, read, leaseId, cancelHref, from, panel }:
               {form.open.map((bill, i) => <div key={`open-${i}`} data-row="open"><dt>{fill(c.bill, { month: monthOf(bill.month) })}</dt><dd>{fill(c.left, { amount: money(bill.balanceMinor) })}</dd></div>)}
               {rows.map(month => <div key={month.month} data-row="new"><dt>{fill(c.bill, { month: monthOf(month.month) })} <span className={v4 ? "b4-m" : undefined}>{c.willMake}</span></dt><dd>{money(month.totalMinor)}</dd></div>)}
               <div data-row="total"><dt>{c.total}</dt><dd><b>{money(chosen.dueMinor)}</b></dd></div></dl></div> : null}
-          {field(l.amount, <input className={inp} required type="number" inputMode={cents ? "decimal" : "numeric"} min={cents ? "0.01" : "1"} step={cents ? "0.01" : "1"} value={amount} {...told("amount")} onChange={event => setAmount(event.target.value)} />, line("amount"))}
+          {field(l.amount, <input className={inp} required type="number" inputMode={whole ? "numeric" : "decimal"} min="0.01" step="0.01" value={amount} {...told("amount")} onChange={event => setAmount(event.target.value)} />, line("amount"))}
           {field(l.date, <input className={inp} required type="date" max={form.today} value={paidOn} {...told("date")} onChange={event => setPaidOn(event.target.value)} />,
             <>{line("date")}<PaymentMonthNote locale={locale} of={{ leaseId }} day={paidOn} /></>)}
           {field(l.method, <select className={inp} value={method} onChange={event => setMethod(event.target.value === "cash" ? "cash" : "bank_transfer")}><option value="bank_transfer">{l.transfer}</option><option value="cash">{l.cash}</option></select>)}

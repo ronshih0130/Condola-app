@@ -63,6 +63,10 @@ test("both designs, the same steps: rows, refusals, the question, the confirmati
       await answers(answer); await next.click(); await page.getByText(line).waitFor(); assert.equal(await page.getByRole("alert").count(), 1); assert.equal(await amount.inputValue(), "30000");
       assert.equal(await page.locator("[aria-invalid]").count(), field ? 1 : 0); if (field) assert.equal(await field.getAttribute("aria-invalid"), "true");
     }
+    // Cents never leave the page: the sentence stands under the field, not in the browser's own words.
+    const before = await page.evaluate(() => (window as unknown as W).calls.length);
+    await amount.fill("21999.5"); await next.click(); await page.getByText("請輸入整數金額。").waitFor(); assert.equal(await amount.getAttribute("aria-invalid"), "true");
+    assert.equal(await page.evaluate(() => (window as unknown as W).calls.length), before); await amount.fill("30000");
     await answers({ ok: false, error: "changed" }); await next.click(); await page.getByText("帳單內容已更新。請核對後，再按「下一步」。").waitFor(); assert.equal(await page.evaluate(() => document.activeElement?.textContent), "帳單內容已更新。請核對後，再按「下一步」。"); assert.deepEqual([await until.inputValue(), await amount.inputValue(), await last5.inputValue()], ["2027-02", "30000", "12345"]);
     // It stands directly above the bills it speaks of, and they are in view with it.
     assert.equal(await page.getByTestId("prepaid-changed").evaluate(el => el.nextElementSibling?.getAttribute("data-testid")), "prepaid-rows"); assert.equal(await page.getByRole("alert").count(), 1);
@@ -91,7 +95,7 @@ test("both designs, the same steps: rows, refusals, the question, the confirmati
       [{ why: "between", month: "2026-11" }, "2026 年 11 月沒有帳單，請先處理該月份，再記錄預繳租金。", null], [{ why: "noMonth", endDate: "2027-01-20" }, "此份租約到 2027/1/20 為止，沒有可以預繳的完整月份。租客續住時，請先更新租約。", "/m/leases/b"],
       [{ why: "month", month: "2027-01", reason: "voided_month" }, "2027 年 1 月帳單目前無法產生。本月帳單已作廢或轉呆帳，此次不會重新產生。", null], [{ why: "month", month: "2027-01", reason: "check_deposit", item: { type: "deposit_pending" } }, "2027 年 1 月帳單目前無法產生。押金待確認。", null],
       [{ why: "month", month: "2027-01", reason: "check_other", item: { type: "other_pending", label: "停車費" } }, "2027 年 1 月帳單目前無法產生。停車費金額待確認。", null],
-      [{ why: "credit", amountMinor: "80000", currency: "TWD" }, "此份租約有 NT$800 的退款尚未抵用，無法在此記錄預繳租金。請聯絡租多啦。", null],
+      [{ why: "credit", amountMinor: "80000", currency: "TWD" }, "此份租約有 NT$800 的抵扣尚未使用，無法在此記錄預繳租金。請聯絡租多啦。", null],
       [{ why: "month", month: "2027-01", reason: "check_electricity", item: { type: "electricity_pending" } }, "2027 年 1 月帳單目前無法產生。電費資料已更改，待確認。", null], [{ why: "month", month: "2027-01", reason: "check_other", item: { type: "other_pending", label: null } }, "2027 年 1 月帳單目前無法產生。其他費用金額待確認。", null],
       [{ why: "owner" }, "此頁只用於匯給公司的租金。此份租約的租金直接匯給屋主，請在每個月的帳單產生後，再到「記錄收到的錢」記錄該月租金。", null]] as const) {
       await show({ state: "no", leaseId: "b", ...no }, "b"); const box = page.getByTestId("prepaid-not"); await page.getByText(line, { exact: true }).waitFor(); assert.equal(await box.getAttribute("data-why"), no.why);

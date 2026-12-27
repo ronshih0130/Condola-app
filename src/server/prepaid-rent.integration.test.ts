@@ -174,7 +174,7 @@ test("what the page may not say: a credit, a first month that isn't whole, a lea
   assert.deepEqual(await why(only), { state: "no", leaseId: only.lease, why: "noMonth", endDate: last });
   const left = await home(); await q("UPDATE leases SET status='terminated',terminated_on=$2 WHERE id=$1", [left.lease, today]); assert.equal((await why(left)).why, "moveOut");
   const x = await home({ end: `${month(5)}-28` });
-  await untouched(x, async () => { for (const act of [check, save]) assert.deepEqual(await act(await form(x, 2, 19_999.99)), { ok: false, error: "flow", key: "errors.amount" }); });
+  await untouched(x, async () => { for (const act of [check, save]) assert.deepEqual(await act(await form(x, 2, 19_999.99)), { ok: false, error: "whole" }); });
   const body = await form(x, 2, 20_000); await q("UPDATE leases SET end_date=$2 WHERE id=$1", [x.lease, `${month(9)}-28`]);
   await untouched(x, async () => assert.deepEqual(await save(body), { ok: false, error: "changed" }, "what the confirmation says about electricity depends on the last day"));
 });
