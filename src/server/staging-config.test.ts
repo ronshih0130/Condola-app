@@ -134,8 +134,9 @@ test("the production wrangler env serves app.condola.app and keeps demo mode off
     "CRON_SECRET",
     "ESIGN_EMAIL_SECRET",
   ]);
-  // Every plain setting of staging is named here too, so a feature cannot be left out by accident. Production waits for these two.
-  const staging = parseJsonc(read("wrangler.jsonc")).env?.staging, waits = ["HYPERDRIVE_ENABLED", "BRAND_V4_PUBLIC"];
+  // Every plain setting of staging is named here too, so a feature cannot be left out by accident. Production waits for these.
+  // Spec-Change: import error details are on staging only, until one import has been tried there.
+  const staging = parseJsonc(read("wrangler.jsonc")).env?.staging, waits = ["HYPERDRIVE_ENABLED", "BRAND_V4_PUBLIC", "IMPORT_ERROR_DETAILS_ENABLED"];
   assert.deepEqual(Object.keys(staging?.vars ?? {}).filter(name => production.vars?.[name] === undefined).sort(), waits.sort());
   assert.deepEqual(production.triggers?.crons, ["0 1 * * *", "0 19 * * *", "7,22,37,52 * * * *"]);
   assert.equal(production.services?.[0]?.service, "condola-prod");
