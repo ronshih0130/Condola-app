@@ -58,8 +58,8 @@ export async function setup() {
     // Leave the disposable LINE channel configuration to resetAndSeed, which recreates the channel; the enablement flags are restored above.
   };
 }
-export async function fixture(kind: Fixture["kind"] = "tenant"): Promise<Fixture> {
-  const token=randomProof(), email=`s2b-${randomUUID()}@local.test`;
+export async function fixture(kind: Fixture["kind"] = "tenant", email = `s2b-${randomUUID()}@local.test`): Promise<Fixture> {
+  const token=randomProof();
   const lease=(await query(`SELECT lp.lease_id FROM lease_parties lp JOIN contacts c ON c.id=lp.contact_id WHERE c.org_id=$1 AND c.user_id=$2 AND lp.role='primary' LIMIT 1`,[ORG_ID,USERS.tenant])).rows[0].lease_id;
   const contact=(await query(`INSERT INTO contacts(org_id,is_owner,is_tenant,display_name,email) VALUES($1,$2,$3,'S2b',$4) RETURNING id`,[ORG_ID,kind==="owner",kind==="tenant",email])).rows[0].id;
   if(kind==="tenant") await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')",[ORG_ID,lease,contact]);

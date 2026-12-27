@@ -501,7 +501,9 @@ export async function actionAcceptTeamJoin(input: {
       if (refused) return refused;
       const signedIn = await acceptInvite(input.token, held.name ?? "", string(input.password), string(input.password), context.meta, "", context.sessionEmail, true, true);
       if (!signedIn.ok && !("step" in signedIn)) {
-        const known: Record<string, string> = { account: "account", "errors.seatLimit": "errors.seatLimit", failed: "errors.generic", consent: "errors.consentRequired" };
+        const known: Record<string, string> = { account: "account", "errors.seatLimit": "errors.seatLimit", failed: "errors.generic", consent: "errors.consentRequired",
+          // Somebody is joining with this link right now: it may still be good.
+          timeout: "errors.portalTimeout" };
         if (signedIn.error === "portal_account") return { step: signedIn.error, email: held.email } satisfies JoinAnswer;
         const wrong = ["auth", "code", "weak"].includes(signedIn.error);
         return { ok: false as const, error: wrong ? "i_portal_password_wrong" : known[signedIn.error] ?? "errors.teamInviteUnavailable" };

@@ -12,6 +12,7 @@ import { claimIdempotentSubmit, idempotencyLockKey, stableStringify } from "@/id
 import { normalizePhone } from "./lease-rules";
 import { loadOrgCountry } from "./org-country";
 import { requireOrgScope } from "./org-guard";
+import { ownerPhoneChoiceSql } from "./owner-phone";
 import { ensureOwner } from "./portfolio";
 import { hashInviteToken, lockPortalContact, newInviteToken, PORTAL_INVITE_DAYS, savePortalInviteSecret } from "./portal-invite";
 import { admitActiveArchiveAncestry } from "./record-archive-admission";
@@ -154,8 +155,8 @@ async function makePrimaryOwner(client: Client, orgId: string, propertyId: strin
   if (current.rowCount) return;
   // The only link to this owner has ended (or starts later): add a link that starts today.
   await client.query(
-    `INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary)
-     VALUES ($1, $2, $3, true)
+    `INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary, can_view_tenant_phone)
+     VALUES ($1, $2, $3, true, ${ownerPhoneChoiceSql("$1")})
      ON CONFLICT (property_id, owner_contact_id, effective_from) DO UPDATE SET is_primary = true, effective_to = NULL`,
     [orgId, propertyId, ownerId],
   );
