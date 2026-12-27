@@ -4,6 +4,7 @@ import { makeT, type Locale } from "@/i18n";
 import { againCopy } from "@/i18n/lanes/brand-v3-electricity-again";
 import { j32Copy } from "@/i18n/lanes/brand-v3-j32";
 import { fill, readingCopy, readingMonth } from "@/i18n/lanes/brand-v3-reading";
+import { roomRateCopy } from "@/i18n/lanes/brand-v3-room-rate";
 import { taipowerCopy } from "@/i18n/lanes/brand-v3-taipower";
 import { brandV4UtilitiesCopy } from "@/i18n/lanes/brand-v4-utilities";
 import { periodKey, periodName } from "@/lib/bill-period";
@@ -29,7 +30,7 @@ export type UtilitiesV4Props = {
   runs: { rows: Run[]; href: (run: Run) => string; back: string | null; next: string | null }; /** No unit has a way to split electricity. */ empty: ReactNode;
   /** What was refused, in 3.0's words. */ notices: ReactNode; saved: string | null; /** Another one with every answer of the server. */ answer: string; canPost: boolean; /** This registration can't be corrected here. */ archived: string | null; /** It is on a bill: only the next month puts it right. */ billed: boolean;
   form: { key: string; action: Send; hidden: Record<string, string>; /** Where the split and the price are set. */ settings: string; fields: Omit<ComponentProps<typeof ElectricityFieldsV4>, "locale" | "title" | "payer" | "price" | "filled" | "children">;
-    payer: ReactNode; method: string; rate: string; noRate: boolean; prices: string | null } | null;
+    payer: ReactNode; method: string; rate: string; noRate: boolean } | null;
   result: { detail: UtilityRunDetail; review: ElectricityReview | null; status: string; effect: TaipowerEffect | null; correct: Panel["correct"]; typed: Panel["typed"]; record: Send; discard: Send;
     /** Readings to look at before 確認登記電費. */ checks: ReactNode; sent: string | undefined; month: string } | null;
   /** The form of a 試算 is open on the phone. */ editing: boolean; /** 作廢這次分攤 is open. */ voiding: boolean; /** This page, and with another part open. */ here: (open?: "edit" | "void") => string;
@@ -81,14 +82,13 @@ export function UtilitiesV4(props: UtilitiesV4Props) {
 
 function FormV4({ locale, form, first }: { locale: Locale; form: NonNullable<UtilitiesV4Props["form"]>; /** Nothing on the page is more important than 試算. */ first: boolean }) {
   const t = makeT(locale), c = brandV4UtilitiesCopy(locale), even = form.fields.kind === "even";
-  // 平均分攤 has no price, but the form is refused without one: then the field is there.
-  const asksRate = !even || form.noRate || !(Number(form.rate) > 0);
+  // Each room that is read has its price in its own row. 平均分攤 has none, but the form is refused without one: then the field is there.
+  const asksRate = form.noRate || !(Number(form.rate) > 0);
   const price = <section key="price" className="b4-power-part">{even ? null : <h2 className="b4-h2">{c.price}</h2>}
     <dl className="b4-facts" data-testid="utility-method"><div><dt>{t("i_split")}</dt><dd>{form.method}</dd></div></dl>
-    {asksRate ? <label className="b4-f" htmlFor="utility-rate">{c.rate}<input id="utility-rate" className="b4-inp" name="rate" data-testid="utility-rate" inputMode="decimal" autoComplete="off" defaultValue={form.rate} autoFocus={form.noRate} aria-invalid={form.noRate || undefined}
-      aria-describedby={[form.noRate && "utility-incomplete", form.prices && "utility-prices"].filter(Boolean).join(" ") || undefined} /></label> : <input type="hidden" name="rate" value={form.rate} />}
+    {!even ? null : asksRate ? <label className="b4-f" htmlFor="utility-rate">{c.rate}<input id="utility-rate" className="b4-inp" name="rate" data-testid="utility-rate" inputMode="decimal" autoComplete="off" defaultValue={form.rate} autoFocus={form.noRate} aria-invalid={form.noRate || undefined}
+      aria-describedby={form.noRate ? "utility-incomplete" : undefined} /></label> : <input type="hidden" name="rate" value={form.rate} />}
     {form.noRate ? <p id="utility-incomplete" className="b4-err" role="alert" data-testid="utility-incomplete">{t("i_field_incomplete", { field: t("i_rate") })}</p> : null}
-    {form.prices ? <p id="utility-prices" className="b4-note warn" data-testid="utility-prices">{form.prices}</p> : null}
     <Link className="b4-lk" href={form.settings}>{t("i_utility_settings")}</Link></section>;
   return <form key={form.key} className="b4-power-form" action={form.action} data-testid="utility-form">
     {Object.entries(form.hidden).map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />)}
@@ -107,7 +107,7 @@ function ResultV4({ locale, money, canPost, billed, form, result, waiting, notic
   const usage = (line: UtilityRunDetail["lines"][number]) => line.method === "even" ? t("s_ecf0e25") : line.description.replace(/^電費 /, "");
   // One home let as a whole has no room to name.
   const who = (name: string, line: UtilityRunDetail["lines"][number]) => line.room_id ? `${name}${comma}${displaySampleName(line.space_label)}` : name;
-  const row = (key: string, testId: string, name: string, says: ReactNode[], minor: number) => <li key={key} data-testid={testId}><div><b>{name}</b>{says.filter(Boolean).map((text, index) => <span key={index} className="b4-m b4-line">{text}</span>)}</div><span className="num">{amount(minor)}</span></li>;
+  const row = (key: string, testId: string, name: string, says: ReactNode[], minor: number | null) => <li key={key} data-testid={testId}><div><b>{name}</b>{says.filter(Boolean).map((text, index) => <span key={index} className="b4-m b4-line">{text}</span>)}</div>{minor === null ? null : <span className="num">{amount(minor)}</span>}</li>;
   const tenants = detail.lines.filter(line => line.bearer === "tenant"), others = detail.lines.filter(line => line.bearer !== "tenant");
   const share = (line: UtilityRunDetail["lines"][number]) => row(line.id, "utility-share", who(displaySampleName(line.tenant || t("i_vacant")), line), [
     line.part ? days(line.part) : null, usage(line), line.noMoveOut && line.part ? <span data-testid="utility-no-move-out">{t("i_utility_no_move_out", { day: day(line.part.to) })}</span> : null,
@@ -117,6 +117,8 @@ function ResultV4({ locale, money, canPost, billed, form, result, waiting, notic
       : [{ minor: Number(line.amount), at: row(line.id, "utility-share", who(t("i_vacant"), line), [line.part ? days(line.part) : null, usage(line)], Number(line.amount)) }]),
     ...([["utility-public", c.publicUse, t("i_utility_public_help", { kwh: String(extra.publicKwhMilli / 1000) }), extra.publicAmountMinor], ["utility-remainder", c.remainder, null, extra.remainderMinor]] as const)
       .filter(([, , , minor]) => minor !== 0).map(([id, name, help, minor]) => ({ minor, at: row(id, id, name, [help], minor) })),
+    // MGT-241-AC5: no single price for it. With a bill its cost is in 帳單差額, without one nobody knows it yet.
+    ...(extra.publicUnpriced ? [{ minor: 0, at: row("utility-public", "utility-public", c.publicUse, [t("i_utility_public_help", { kwh: String(extra.publicKwhMilli / 1000) })], null) }] : []),
   ];
   const tenantsMinor = tenants.reduce((sum, line) => sum + Number(line.amount), 0), known = parts.reduce((sum, line) => sum + line.minor, 0);
   // With a bill the owner's part is what the tenants don't pay of it, as in the report. 帳單差額 is the rest of it: the server only
@@ -124,7 +126,7 @@ function ResultV4({ locale, money, canPost, billed, form, result, waiting, notic
   const bill = effect?.billMinor ?? null, whole = bill !== null, gap = whole ? bill - tenantsMinor - known : extra.billGapMinor, ownerMinor = known + gap;
   // Without 總表度數, a home let by the room; not when the bill was exactly the rooms and only its cost changed later.
   const unmetered = whole && extra.billGapMinor === 0 && extra.publicKwhMilli === 0 && Number(run.bill_amount_minor) !== tenantsMinor + known && detail.lines.some(line => line.room_id) && detail.lines.every(line => line.method !== "even");
-  const owner = gap === 0 ? parts : [...parts, { minor: gap, at: row("utility-gap", "utility-gap", c.gap, [unmetered ? c.gapHelp : null], gap) }];
+  const unpriced = whole && !!extra.publicUnpriced, owner = gap === 0 && !unpriced ? parts : [...parts, { minor: gap, at: row("utility-gap", "utility-gap", c.gap, [unpriced ? roomRateCopy(locale).gap : unmetered ? c.gapHelp : null], gap) }];
   const top = <><h2 className="b4-h2">{unnumbered(t("i_utility_section_result"))}</h2><span className={`b4-st ${review ? "warn" : tone(run.status)}`} data-testid="utility-status">{result.status}</span></>;
   const open = canPost && run.status !== "void" && run.status !== "posted";
   return <section className="b4-power-result" data-testid="utility-review" key={`${run.id}-${run.status}-${saved ?? ""}-${review?.id ?? ""}`}>

@@ -433,7 +433,6 @@ export function ImportWizard({ detailsEnabled = false, region = null, bills = fa
             <li>{t("im_tpl_r2")}</li>
             <li>{t(bills ? "im_tpl_r3_ask" : "im_tpl_r3")}</li>
             <li>{t("im_tpl_r4", { cap: 2 })}</li>
-            <li>{t("im_tpl_r5")}</li>
           </ul>
           <div className="import-foot">
             <span />

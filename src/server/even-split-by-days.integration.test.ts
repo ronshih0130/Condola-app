@@ -45,8 +45,8 @@ async function home(rooms = 0, method: "even" | "by_reading" = "even", payer: "o
   return { property, unit, owner, rooms: ids };
 }
 type Home = Awaited<ReturnType<typeof home>>;
-/** Spec-Change: MGT-169 item 9 changed both planners after this migration: undone first, applied last. */
-const scripts = (dir: string) => { const files = ["20261231235855_even_split_by_days.sql", "20261231235905_next_lease_and_short_months.sql"]; return (dir === "scripts/rollback" ? files.reverse() : files).map((f) => readFileSync(`${dir}/${f}`, "utf8")).join("\n"); };
+/** Spec-Change: MGT-169 item 9 changed both planners after this migration, and MGT-241 two of its functions: undone first, applied last. */
+const scripts = (dir: string) => { const files = ["20261231235855_even_split_by_days.sql", "20261231235905_next_lease_and_short_months.sql", "20261231235920_rate_per_room.sql"]; return (dir === "scripts/rollback" ? files.reverse() : files).map((f) => readFileSync(`${dir}/${f}`, "utf8")).join("\n"); };
 type Stay = { start: string; end?: string | null; moved?: string; status?: string; name?: string; room?: string; user?: boolean };
 async function lease(at: Home, l: Stay) {
   const id = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,target_room_id,status,esign_status,start_date,end_date,moved_out_on,currency,rent_amount_minor)

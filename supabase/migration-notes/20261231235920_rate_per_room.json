@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "MGT-241: the registration of a tenant's electricity and the move-out settlement read the price from the allocation line instead of the run. Replaces the text of two functions, checked before and after. No table, right or stored row changes. The earlier app writes the same price into every line, so its registrations stay the same. Undo restores both texts."
+}

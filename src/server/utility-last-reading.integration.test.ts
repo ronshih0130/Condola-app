@@ -112,9 +112,9 @@ const reports = (x: Home, months: string[]) => withClient(async c => {
 for (const payer of ["owner", "company"] as const) for (const [name, wrong, bills] of [["too high", 1100, [400, 280]], ["too low", 1060, [240, 440]]] as const)
   test(`a billed reading that was ${name} is made up by the filled-in 上期度數: NT$680 over two months (${payer} pays Taipower)`, async () => {
     const x = await home(payer);
-    if (wrong === 1100) await assert.rejects(prepare(x, M1, [[1000, wrong]], 320), flow("errors.capReason"), "the price check catches this mistake when the Taipower amount is typed");
-    const run = await register(x, M1, [[1000, wrong]]);
-    if (payer === "company") await taipowerBill(x, M1, 320);
+    // MGT-241-AC6: Taipower's NT$320 for 100 kWh is below NT$4 each. Nobody is stopped, and the tenant is billed NT$400 for a reading that is wrong.
+    const run = await register(x, M1, [[1000, wrong]], wrong === 1100 ? 320 : null);
+    if (payer === "company" && wrong === 1060) await taipowerBill(x, M1, 320);
     const first = await bill(x, M2);
     // The correction itself is refused, nothing changes, and the page names the way on.
     await assert.rejects(prepare(x, M1, [[1000, 1080]], null, { sourceRunId: run }), flow("errors.utilityBilled"));
@@ -124,9 +124,8 @@ for (const payer of ["owner", "company"] as const) for (const [name, wrong, bill
 
     const last = (await page(x, M2))!.last[x.unit];
     assert.deepEqual(last, { kwh: wrong, month: M1, sameTenant: true });
-    if (wrong === 1060) await assert.rejects(prepare(x, M2, [[last.kwh, 1170]], 360), flow("errors.capReason"), "a catch-up with the Taipower amount typed");
-    await register(x, M2, [[last.kwh, 1170]], payer === "company" && wrong === 1100 ? 360 : null);
-    if (payer === "company" && wrong === 1060) await taipowerBill(x, M2, 360);
+    // The same for the catch-up of 110 kWh against NT$360: it goes through, and the tenant pays NT$440.
+    await register(x, M2, [[last.kwh, 1170]], payer === "company" || wrong === 1060 ? 360 : null);
     assert.deepEqual([first, await bill(x, M3)], bills);
     assert.deepEqual(await reports(x, [M1, M2, M3]), { received: 680, deducted: payer === "owner" ? 0 : 680 });
   });

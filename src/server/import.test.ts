@@ -5,6 +5,7 @@ import test from "node:test";
 import { depositNote, firstMonthNote, goneNote, noDepositNote, openingNote, stayNote } from "../i18n/lanes/import-notes";
 import { buildXlsx, csvDocument, decodeBytes, readSpreadsheet, SpreadsheetError } from "../lib/spreadsheet";
 import { exactDepositMonths } from "../lib/deposit-months";
+import { RATE_NOTE } from "../lib/rate-note";
 import { FlowError } from "./errors";
 import { makeT } from "../i18n";
 import { readdirSync, readFileSync } from "node:fs";
@@ -189,6 +190,15 @@ test("a deposit that is not a clean number of months keeps its amount and stores
   assert.equal(exactDepositMonths(208, 100, "USD"), 2.08);
   assert.equal(exactDepositMonths(1000000, 10000, "TWD"), null, "the months column ends at 99.99");
   assert.equal(exactDepositMonths(100001, 120000, "USD"), null);
+});
+
+test("MGT-241-AC6: a price above the average of the Taipower bill is taken without a word; the app keeps its own note, and a reason that was typed stays", () => {
+  const read = (over: Partial<ImportRequestRow>) => { const [row] = validateImportRows([lease(over)], "2026-10-21"); return [row.rateReason, row.issues.map((issue) => issue.key)]; };
+  const typed = { rate: "6", billKwh: "200", billAmount: "1000" };
+  assert.deepEqual(read(typed), [RATE_NOTE, []], "RATE_ASKED_OR_REFUSED");
+  assert.deepEqual(read({ ...typed, rateReason: "屋主同意" }), ["屋主同意", []]);
+  assert.deepEqual(read({ ...typed, rate: "5" }), [null, []], "the average itself is not above it");
+  assert.deepEqual(read({ rate: "6" }), [null, []], "BILL_ASKED_FOR");
 });
 
 test("row checks cover deposit cap, ended leases, duplicates, due day, and phone", () => {

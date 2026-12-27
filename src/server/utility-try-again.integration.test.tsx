@@ -67,7 +67,8 @@ async function home(method = "by_reading") {
 type Fields = [name: string, value: string][];
 const router = { push() {}, replace() {}, refresh() {}, prefetch() {}, back() {}, forward() {} } as never;
 const open = (href: string) => inRequest(async () => {
-  const page = await UtilityPostingPage({ searchParams: Promise.resolve(Object.fromEntries(new URL(href, "http://127.0.0.1").searchParams)) });
+  const { searchParams: at } = new URL(href, "http://127.0.0.1"); // a name that stands there several times is a list, as in the app
+  const page = await UtilityPostingPage({ searchParams: Promise.resolve(Object.fromEntries([...new Set(at.keys())].map(key => [key, at.getAll(key).length > 1 ? at.getAll(key) : at.get(key)!]))) });
   const errors: unknown[] = [];
   const { prelude } = await prerenderToNodeStream(<AppRouterContext.Provider value={router}>{page}</AppRouterContext.Provider>, { onError: error => { errors.push(error); } });
   let html = "";
@@ -86,6 +87,11 @@ function fields(html: string): Fields {
 const has = (html: string) => Object.fromEntries(fields(html).filter(([name]) => name === "billTotal" || name === "totalKwh"));
 /** 「試算」 with the form as it stands, and `typed` over it (in order, for the rooms' fields). Gives the page's next address. */
 async function tryIt(html: string, typed: Record<string, string | string[]> = {}) {
+  const to = await send(html, typed);
+  assert.doesNotMatch(to, /error=/);
+  return to;
+}
+async function send(html: string, typed: Record<string, string | string[]>) {
   const form = new FormData(), seen: Record<string, number> = {};
   for (const [name, value] of fields(html)) {
     const over = typed[name], at = seen[name] = (seen[name] ?? -1) + 1;
@@ -93,9 +99,7 @@ async function tryIt(html: string, typed: Record<string, string | string[]> = {}
   }
   for (const answer of ["taipowerPayer", "again"]) if (typeof typed[answer] === "string" && !form.has(answer)) form.append(answer, typed[answer]);
   const thrown = await inRequest(() => actionPrepareUtility(form)).then(() => assert.fail("no redirect"), (error: { digest?: string }) => error);
-  const to = thrown.digest?.match(/^NEXT_REDIRECT;\w+;(.*);\d+;$/)?.[1] ?? assert.fail(String(thrown));
-  assert.doesNotMatch(to, /error=/);
-  return to;
+  return thrown.digest?.match(/^NEXT_REDIRECT;\w+;(.*);\d+;$/)?.[1] ?? assert.fail(String(thrown));
 }
 async function confirm(href: string) {
   const at = new URL(href, "http://127.0.0.1").searchParams, review = (await query<{ id: string }>("SELECT inputs->>'review' AS id FROM utility_allocation_runs WHERE id=$1", [at.get("run")])).rows[0].id;
@@ -129,9 +133,9 @@ test("a bill that is really emptied is none: the tenant's part stays, nothing is
 test("a total equal to the rooms' sum, and 平均分攤 with and without a total", async () => {
   const equal = await home(), first = await tryIt(await open(equal.start), { ...READ, billTotal: "6000", totalKwh: "1000" });
   assert.deepEqual(has(await open(first)), { billTotal: "6000", totalKwh: "1000" }, "the bill is compared with it");
-  // Nothing in the run tells this total from a blank one. The next 試算 gives the same.
+  // MGT-241: the run says that this total was typed, so it comes back too. The next 試算 gives the same.
   const none = await home(), blank = await tryIt(await open(none.start), { ...READ, billTotal: "", totalKwh: "1000" }), before = await stored(blank), page = await open(blank);
-  assert.deepEqual(has(page), { billTotal: "", totalKwh: "" });
+  assert.deepEqual(has(page), { billTotal: "", totalKwh: "1000" });
   assert.deepEqual(await stored(await tryIt(page)), before);
   for (const totalKwh of ["", "1000"]) {
     const even = await home("even"), href = await tryIt(await open(even.start), { taipowerPayer: "company", billTotal: "6000", totalKwh });
@@ -141,7 +145,7 @@ test("a total equal to the rooms' sum, and 平均分攤 with and without a total
 
 test("a bill below the price by a rounding only: the second 「試算」, unchanged, isn't refused", async () => {
   // 202 kWh × 4.3 is NT$869, the two rooms are NT$434 each: no difference is left, but the bill is below the price of the total.
-  const h = await home(), first = await tryIt(await open(h.start), { taipowerPayer: "company", rate: "4.3", prevKwh: ["0", "0"], currKwh: ["101", "101"], billTotal: "868", totalKwh: "202" });
+  const h = await home(), first = await tryIt(await open(h.start), { taipowerPayer: "company", roomRate: "4.3", prevKwh: ["0", "0"], currKwh: ["101", "101"], billTotal: "868", totalKwh: "202" });
   const page = await open(first), before = await stored(first);
   assert.deepEqual(await stored(await tryIt(page)), before);
   assert.deepEqual(has(page), { billTotal: "868", totalKwh: "202" });
@@ -152,7 +156,7 @@ test("「尚未設定電費」 isn't said of a unit with a split", async () => {
   assert.doesNotMatch(await open(`${h.start}&historyUnit=${h.unit}`), /尚未設定電費|最近的分攤/);
 });
 
-const CONFIRM = /data-testid="utility-confirm"/, BILLED = { ...READ, rate: "6", billTotal: "6000", totalKwh: "1050" };
+const CONFIRM = /data-testid="utility-confirm"/, BILLED = { ...READ, roomRate: "6", billTotal: "6000", totalKwh: "1050" };
 
 test("the month chosen again after 「試算」 opens with it; the readings typed once more register the bill too", async () => {
   const h = await home(), first = await tryIt(await open(h.start), BILLED), before = await stored(first), tried = await open(first), again = await open(h.start);
@@ -209,7 +213,7 @@ test("an emptied bill stays empty when the month is chosen again, and after a re
 /** 「修改物件電費設定」, with nothing else changed but the name. */
 const settings = (h: Awaited<ReturnType<typeof home>>, rate: string, split = "reading") => updateProperty(manager, h.property, { name: `Synthetic ${randomUUID()}`, city: "台北市", district: "信義區", street: "範例路1號",
   ownerContactId: h.owner, electricity: { serial: "", split, bill: "", usage: "", rate, opened: { bill: "", usage: "", split: "", rate: "" } } });
-const price = (html: string) => Number(fields(html).find(([name]) => name === "rate")?.[1] || NaN);
+const price = (html: string) => Number(fields(html).find(([name]) => name === "roomRate")?.[1] || NaN);
 const tenants = async (href: string) => (await query("SELECT room_id::text AS room, amount_minor::int AS amount FROM utility_allocation_lines WHERE run_id=$1 AND bearer='tenant' ORDER BY amount_minor DESC", [new URL(href, "http://127.0.0.1").searchParams.get("run")])).rows;
 
 test("the unit's price was changed after 「試算」: the month chosen again has today's price, and everything else as typed", async () => {
@@ -287,40 +291,46 @@ test("only administrators and managers get what was typed, also when the server 
   await assert.rejects(typedMonth(await as("accountant"), h.unit, MONTH), /errors\.forbidden/);
 });
 
-test("MGT-239: rooms with different saved prices: the page says which price counts for all, before 「試算」, before 確認登記電費 and in 更正, and no amount changes", async () => {
-  const note = (html: string, id: string) => html.match(new RegExp(`data-testid="${id}"[^>]*>(.*?)</p>`))?.[1].replace(/<[^>]+>/g, "") ?? null;
-  const amounts = async (href: string) => (await query("SELECT coalesce(r.label,'-') AS room, l.bearer, l.amount_minor::int AS amount FROM utility_allocation_lines l LEFT JOIN rooms r ON r.id=l.room_id WHERE l.run_id=$1 ORDER BY 1,2",
-    [new URL(href, "http://127.0.0.1").searchParams.get("run")])).rows;
-  /** Room A at 5, room B as given: new, tried, registered and corrected, for one month and for a bill over two. */
-  const walk = async (b: string, days: Record<string, string> = {}) => {
+test("MGT-241: every room opens with its own price and is worked out with it: new, over two months, and in 更正 with the price it was registered at", async () => {
+  const amounts = async (href: string) => (await query("SELECT coalesce(r.label,'-') AS room, l.amount_minor::int / 100 AS amount FROM utility_allocation_lines l LEFT JOIN rooms r ON r.id=l.room_id WHERE l.run_id=$1 ORDER BY 1,2",
+    [new URL(href, "http://127.0.0.1").searchParams.get("run")])).rows.map(({ room, amount }) => `${room} ${amount}`);
+  const rates = (html: string) => fields(html).filter(([name]) => name === "roomRate").map(([, value]) => value);
+  /** Room A at 5, room B as given. As an import leaves it: method and price stand in the rooms, and the unit has none. */
+  const flat = async (b: string) => {
     const h = await home("submeter");
-    // As an import leaves it: method and price stand in the rooms, and the unit has none that an empty room would fall back to.
     await query("UPDATE units SET electricity_method=NULL, rate_per_kwh=NULL WHERE id=$1", [h.unit]);
     await query(`UPDATE rooms SET ${b} WHERE id=$1`, [h.rooms[1]]);
-    const both = await query("SELECT 1 FROM rooms WHERE unit_id=$1 AND electricity_method IN ('submeter','by_reading')", [h.unit]).then(({ rows }) => rows.length === 2);
-    const read = { prevKwh: both ? ["100", "200"] : ["100"], currKwh: both ? ["200", "300"] : ["200"], taipowerPayer: "company", ...days };
-    const form = await open(h.start), tried = await tryIt(form, read), review = await open(tried), first = await amounts(tried);
+    return h;
+  };
+  const TWO = { prevKwh: ["100", "200"], currKwh: ["200", "300"], taipowerPayer: "company" }, ONE = { ...TWO, prevKwh: ["100"], currKwh: ["200"] };
+  for (const [b, days] of [["rate_per_kwh=6", {}], ["rate_per_kwh=6", { periodStart: "2026-10-01", periodEnd: "2026-11-30" }], ["electricity_method='by_reading', rate_per_kwh=6", {}]] as const) {
+    const h = await flat(b), form = await open(h.start), tried = await tryIt(form, { ...TWO, ...days }), review = await open(tried);
+    assert.deepEqual([rates(form), rates(review), await amounts(tried)], [["5", "6"], ["5", "6"], ["A 500", "B 600"]], b);
+    for (const html of [form, review]) assert.doesNotMatch(html, /都以上方的電價計算|都以每度|name="rate"/, "MGT-239's sentences and the one field are gone");
     await confirm(tried);
-    const registered = await open(tried), again = await tryIt(registered, { again: "correct", currKwh: both ? ["210", "300"] : ["210"] }), correction = await open(again);
+    await query("UPDATE rooms SET rate_per_kwh=9 WHERE id=$1", [h.rooms[1]]);
+    const registered = await open(tried), again = await tryIt(registered, { again: "correct", currKwh: ["210", "300"] }), correction = await open(again);
+    assert.deepEqual([rates(registered), rates(correction)], [["5", "6"], ["5", "6"]], "not the room's price of today");
     const run = new URL(again, "http://127.0.0.1").searchParams.get("run")!, [{ id }] = (await query<{ id: string }>("SELECT id::text FROM app.utility_reviews WHERE run_id=$1", [run])).rows;
     await confirmElectricityReview(manager, run, id);
-    return { notes: [note(form, "utility-prices"), note(review, "utility-prices"), note(review, "utility-prices-confirm"), note(registered, "utility-prices"), note(registered, "utility-prices-confirm"), note(correction, "utility-prices-confirm")], first, corrected: await amounts(again) };
-  };
-  const field = (b: string) => `此戶別各房間的每度電價設定不同：A（NT$5）、${b}。登記時，所有依度數計費的房間都以上方的電價計算。`,
-    before = (b: string) => `所有依度數計費的房間都以每度 NT$5 計算。以下房間的設定不同：${b}。如果和租客約定的電價不同，請先不要登記，並聯絡租多啦。`;
-  const said = (b: string) => [field(b), field(b), before(b), field(b), null, before(b)];
-  const same = await walk("rate_per_kwh=5"), six = await walk("rate_per_kwh=6"), long = { periodStart: "2026-10-01", periodEnd: "2026-11-30" };
-  assert.deepEqual(same.notes, Array(6).fill(null));
-  assert.deepEqual(six.notes, said("B（NT$6）"));
-  assert.deepEqual([six.first, six.corrected], [same.first, same.corrected], "the note changes no amount");
-  assert.deepEqual([six.first, six.corrected].map(rows => rows.map(row => row.amount)), [[50000, 50000], [55000, 50000]]);
-  const over = [await walk("rate_per_kwh=5", long), await walk("rate_per_kwh=6", long)];
-  assert.deepEqual([over[0].notes, over[1].notes], [Array(6).fill(null), said("B（NT$6）")]);
-  assert.deepEqual([over[1].first, over[1].corrected], [over[0].first, over[0].corrected]);
-  const empty = await walk("rate_per_kwh=NULL"), read = await walk("electricity_method='by_reading', rate_per_kwh=6");
-  assert.deepEqual([empty.notes, empty.first], [said("B（尚未設定）"), same.first], "a missing price is another one");
-  assert.deepEqual([read.notes, read.first], [said("B（NT$6）"), same.first], "依電表度數 beside 依分表度數: charged the same price, so counted");
-  for (const other of ["electricity_included=true", "electricity_included=false"]) // 包含, and no 電費方式 at all
-    assert.deepEqual((await walk(`electricity_method=NULL, rate_per_kwh=NULL, ${other}`)).notes, Array(6).fill(null), "not registered, so not counted");
-  assert.deepEqual((await walk("electricity_method='tenant_direct', rate_per_kwh=NULL")).notes, Array(6).fill(null), "租客自繳");
+    assert.deepEqual(await amounts(again), ["A 550", "B 600"]);
+  }
+  // 包含, 租客自繳, or no 電費方式 at all: not registered, so no price is asked.
+  for (const b of ["electricity_method=NULL, rate_per_kwh=NULL, electricity_included=true", "electricity_method=NULL, rate_per_kwh=NULL, electricity_included=false", "electricity_method='tenant_direct', rate_per_kwh=NULL"]) {
+    const h = await flat(b), form = await open(h.start), tried = await tryIt(form, ONE);
+    assert.deepEqual([rates(form), await amounts(tried)], [["5"], ["A 500"]], b);
+  }
+  // Without a price: refused at that room, with everything still there as typed. The price typed then stays in this registration.
+  for (const none of ["NULL", "0"]) {
+    const h = await flat(`rate_per_kwh=${none}`), form = await open(h.start), to = await send(form, { ...TWO, roomRate: ["5.5", ""], billTotal: "3000", totalKwh: "210" }), refused = await open(to);
+    assert.deepEqual([rates(form), rates(refused), has(refused)], [["5", ""], ["5.5", ""], { billTotal: "3000", totalKwh: "210" }]);
+    assert.equal(refused.match(/data-testid="rate-missing"/g)?.length, 1);
+    assert.match(refused.slice(refused.indexOf('data-testid="room-rate-B"')), /請填寫每度電價。/);
+    assert.deepEqual(fields(refused).filter(([name]) => name === "currKwh").map(([, value]) => value), ["200", "300"]);
+    const tried = await tryIt(refused, { taipowerPayer: "company", roomRate: ["5.5", "7.25"] });
+    assert.deepEqual(await amounts(tried), ["A 550", "B 725"]);
+    // A request without the rooms' prices, as a page from before sends it: asked for, never counted at its one price.
+    assert.match(await send(form.replaceAll('name="roomRate"', 'name="rate"'), TWO), /error=/, "ONE_PRICE_FOR_ALL_ROOMS");
+    assert.deepEqual((await query("SELECT rate_per_kwh::float8 AS rate FROM rooms WHERE unit_id=$1 ORDER BY label", [h.unit])).rows.map(row => row.rate), [5, none === "0" ? 0 : null], "房間資料 stays");
+  }
 });

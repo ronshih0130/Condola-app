@@ -119,7 +119,7 @@ async function send(h: Home, ticked = false) {
   return r3moAction(staff, async () => ({ action: "send", uploadsPending: false, notReceived: true, electricityChecked: ticked ? v.lines!.map(l => ({ lineId: l.lineId, amountMinor: l.amountMinor })) : [], form: { leaseId: h.former, settlementId: v.settlementId, requestId: randomUUID(), expectedReceiptSourceRevision: String(v.receiptSourceRevision),
     expectedRevision: String(v.revision), expectedDepositMinor: v.totals?.depositMinor ?? "0", expectedTotalDeductionMinor: String(total), expectedLineCount: v.lines!.length } }) as never);
 }
-const NEXT_LEASE = "20261231235905_next_lease_and_short_months.sql";
+const NEXT_LEASE = "20261231235905_next_lease_and_short_months.sql", RATE_PER_ROOM = "20261231235920_rate_per_room.sql";
 type Plan = { state: string; reason: string | null; totalMinor: string | null; digest: string | null; parts: { kind: string; state: string; amountMinor: string | null; reasonCode?: string | null; calculation?: Record<string, unknown> | null }[] } | null;
 /** The next bill of a lease. The planner behind the page and the one that issuing asks give the same answer, to the byte. */
 async function plan(id: string, month = BILL): Promise<Plan> {
@@ -333,7 +333,8 @@ test("MGT-170-AC8 更正 in 電費登記 gives each tenant their days, own meter
 
 test("MGT-170-AC8 before and after this migration: page and issuing agree or nothing is written, and what was sent or issued stays", async () => {
   // MGT-208 changed the planner later: undone first, applied last. MGT-157-AC9 adds a column to the bills compared here, so it is undone before all and applied after all.
-  const names = ["20261231235845_settlement_electricity_by_hand.sql", "20261231235855_even_split_by_days.sql", NEXT_LEASE], depositBills = ["20261231235850_deposit_settles_bills.sql"];
+  // Spec-Change: MGT-241 changed two of these functions last.
+  const names = ["20261231235845_settlement_electricity_by_hand.sql", "20261231235855_even_split_by_days.sql", NEXT_LEASE, RATE_PER_ROOM], depositBills = ["20261231235850_deposit_settles_bills.sql"];
   const sql = (dir: string, files = names) => (dir === "scripts/rollback" ? [...files].reverse() : files).map(name => readFileSync(`${dir}/${name}`, "utf8")).join("\n");
   const { h, run } = await start("by_reading", "split"), other = await start("by_reading", "split");
   // Spec-Change: MGT-236 came after them, and its undo needs the records of this database gone.
@@ -1037,8 +1038,8 @@ test("MGT-208-AC9 every other lease gets the bill it had, row by row: only share
   const leases = (await query<{ id: string; days: boolean }>(`SELECT l.id::text,EXISTS (SELECT 1 FROM app.j32_electricity_registrations g WHERE g.lease_id=l.id AND g.calculation ? 'days') AS days FROM leases l WHERE l.org_id=$1 ORDER BY l.id`, [ORG_ID])).rows;
   const all = async () => new Map((await Promise.all([DEC, JAN].map(async month => (await db.query<{ id: string; plan: Plan }>(`WITH t AS MATERIALIZED (SELECT set_config('request.jwt.claim.role','service_role',true))
     SELECT $3||b.lease_id::text AS id,b.plan FROM t, app.j32_full_bill_plans($1,$2::uuid[],$3::text::date,'2026-12-24'::date) b`, [ORG_ID, leases.map(l => l.id), month])).rows))).flat().map(r => [r.id, r.plan]));
-  // Spec-Change: MGT-169 item 9 changed both planners after this migration, so it is undone first and applied again at the end.
-  const last = (dir: string) => db.query(readFileSync(`${dir}/${NEXT_LEASE}`, "utf8")); await last("scripts/rollback");
+  // Spec-Change: MGT-169 item 9 changed both planners after this migration, and MGT-241 two other functions, so they are undone first and applied again at the end.
+  const last = (dir: string) => db.query((dir === "scripts/rollback" ? [RATE_PER_ROOM, NEXT_LEASE] : [NEXT_LEASE, RATE_PER_ROOM]).map(name => readFileSync(`${dir}/${name}`, "utf8")).join("\n")); await last("scripts/rollback");
   const script = (dir: string) => db.query(readFileSync(`${dir}/20261231235855_even_split_by_days.sql`, "utf8")), now = await all();
   // Without this migration; and, for 平均分攤 by days, which it doesn't know, with the migration but without the comparison.
   await script("scripts/rollback"); const before = await all(); await script("supabase/migrations");

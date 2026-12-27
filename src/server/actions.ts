@@ -792,7 +792,8 @@ export async function actionUpdateProperty(formData: FormData): Promise<ActionSt
         usage: text(formData.get("usage")),
         rate: text(formData.get("rate")),
         ...(formData.has("openedBill") ? { opened: { bill: text(formData.get("openedBill")), usage: text(formData.get("openedUsage")),
-          ...(formData.has("openedSplit") ? { split: text(formData.get("openedSplit")), rate: text(formData.get("openedRate")) } : {}) } } : {}),
+          ...(formData.has("openedSplit") ? { split: text(formData.get("openedSplit")), rate: text(formData.get("openedRate")) } : {}),
+          ...(formData.has("openedRates") ? { rooms: true } : {}) } } : {}),
       },
     });
     redirect(`/m/properties/${propertyId}`);
@@ -903,7 +904,8 @@ function fieldAt(formData: FormData, name: string, index: number) {
   return typeof value === "string" ? value : null;
 }
 
-function utilityInput(formData: FormData) {
+/** `byRoom` (3.0): every row brings its own price. One that is missing is asked for, never replaced by another. */
+function utilityInput(formData: FormData, byRoom: boolean) {
   const spaceIds = formData.getAll("spaceId").map((value) => String(value));
   const total = optionalNum(formData.get("totalKwh"));
   const bill = optionalNum(formData.get("billTotal"));
@@ -930,6 +932,7 @@ function utilityInput(formData: FormData) {
         kwh: hasEnds ? meterUsageKwh(previousKwh ?? Number.NaN, currentKwh ?? Number.NaN) : (direct ?? Number.NaN),
         previousKwh: hasEnds ? previousKwh : null,
         currentKwh: hasEnds ? currentKwh : null,
+        ...(byRoom && { rateMajor: num(fieldAt(formData, "roomRate", index)) }),
       };
     }),
   };
@@ -952,8 +955,8 @@ function utilityBack(formData: FormData, keep = false) {
     for (const [key, field] of [["bill", "billTotal"], ["kwh", "totalKwh"], ["again", "again"], ["meters", "meters"]]) if (formData.has(field)) params.set(key, text(formData.get(field)).trim().slice(0, 16));
     // MGT-198-AC4c: a new registration's days are typed. A correction keeps its own.
     if (!sourceRunId) for (const [key, field] of [["from", "periodStart"], ["to", "periodEnd"]]) params.set(key, text(formData.get(field)).trim().slice(0, 10));
-    params.set("rate", text(formData.get("rate")).trim().slice(0, 16));
-    for (const row of typedReadingParams(formData.getAll("spaceId").map((space, index) => ({ space: String(space), prev: fieldAt(formData, "prevKwh", index) ?? "", curr: fieldAt(formData, "currKwh", index) ?? "" })))) params.append("typed", row);
+    if (formData.has("rate")) params.set("rate", text(formData.get("rate")).trim().slice(0, 16));
+    for (const row of typedReadingParams(formData.getAll("spaceId").map((space, index) => ({ space: String(space), prev: fieldAt(formData, "prevKwh", index) ?? "", curr: fieldAt(formData, "currKwh", index) ?? "", ...(formData.has("roomRate") && { rate: fieldAt(formData, "roomRate", index) ?? "" }) })))) params.append("typed", row);
   }
   const query = params.toString();
   return query ? `/m/rent/utilities?${query}` : "/m/rent/utilities";
@@ -967,7 +970,7 @@ export async function actionPrepareUtility(formData: FormData) {
   try {
     const session = await guardEffectiveSession(await getSession(), "leases.edit");
     keep = await brandV3ReadForOrg(session.orgId);
-    const result = keep ? await reviewElectricity(session, utilityInput(formData), text(formData.get("again"))) : { ...await prepareUtilityRun(session, utilityInput(formData)), review: null };
+    const result = keep ? await reviewElectricity(session, utilityInput(formData, true), text(formData.get("again"))) : { ...await prepareUtilityRun(session, utilityInput(formData, false)), review: null };
     redirect(`/m/rent/utilities?run=${result.runId}&unit=${encodeURIComponent(unitId)}&month=${encodeURIComponent(month)}${result.review ? `&review=${result.review}` : ""}`);
   } catch (error) {
     bounce(utilityBack(formData, keep), error);

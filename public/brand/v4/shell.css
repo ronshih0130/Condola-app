@@ -1569,6 +1569,13 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="tru
 .b4.b4.b4.b4 .b4-power-who i { font-style:normal; }
 .b4.b4.b4.b4 .b4-power-reading { display:grid; align-content:start; gap:6px; min-width:0; }
 .b4.b4.b4.b4 .b4-power-last p:empty { display:none; }
+/* MGT-241: each room's price, a line in its row. What it says stands below the whole row. */
+.b4.b4.b4.b4 .room-rate { display:contents; }
+.b4.b4.b4.b4 .room-rate > * { grid-column:1/-1; min-width:0; }
+.b4.b4.b4.b4 .room-rate-line { display:flex; flex-wrap:wrap; align-items:center; gap:0 12px; min-height:44px; }
+.b4.b4.b4.b4 .room-rate-line .b4-lk { padding:0; border:0; background:none; font:inherit; font-weight:600; cursor:pointer; }
+.b4.b4.b4.b4 .room-rate-last { color:var(--c-warning); font-size:.875rem; }
+.b4.b4.b4.b4 .room-rate-last:empty { display:none; }
 /* The room, or the home, is named right above. */
 .b4.b4.b4.b4 :is(.b4-power-own .v3-reading-refusal,.b4-shown [data-testid^="reading-billed"],.b4-shown [data-testid="reading-lower"]) > p:first-child:has(> b) { display:none; }
 .b4.b4.b4.b4 .b4-power-try { display:grid; justify-items:start; gap:12px; }
@@ -1635,7 +1642,10 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-custodian[aria-busy="tru
   .b4.b4.b4.b4 .b4-power .v3-reading-refusal[data-testid="reading-billed"] p > a { width:fit-content; }
   .b4.b4.b4.b4 .b4-power-cols { grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:48px; }
   .b4.b4.b4.b4 .b4-power-head { display:grid; padding-bottom:8px; border-bottom:1px solid var(--c-text); font-size:.8125rem; }
-  .b4.b4.b4.b4 :is(.b4-power-head,.b4-power-room) { grid-template-columns:minmax(64px,.6fr) repeat(2,minmax(0,1fr)); gap:4px 10px; }
+  .b4.b4.b4.b4 :is(.b4-power-head,.b4-power-room) { grid-template-columns:minmax(56px,.6fr) repeat(2,minmax(0,1fr)) minmax(96px,1.1fr); gap:4px 10px; }
+  .b4.b4.b4.b4 .room-rate > :is(.room-rate-line,label) { grid-column:4; grid-row:1; }
+  .b4.b4.b4.b4 .room-rate > label > span { display:none; }
+  .b4.b4.b4.b4 .room-rate > :is(p:not(.room-rate-line)) { grid-column:2/-1; }
   .b4.b4.b4.b4 .b4-power-head + .b4-power-room { border-top:0; }
   .b4.b4.b4.b4 .b4-power-room { padding:10px 0; }
   .b4.b4.b4.b4 .b4-power-who { grid-column:1; }
