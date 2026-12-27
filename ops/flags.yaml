@@ -1043,6 +1043,15 @@ flags:
     org_override: "organizations.feature_flags.helper_group_test must be boolean true; missing, malformed or lookup error is OFF"
     activation: "PLT-60 / PLT-65 (Ron 2026-12-22): one LINE test group on staging; replies only, no push, no Email. Needs a row prepared by scripts/helper-group-prepare.mjs. AI reading (PLT-42) also needs the Worker secret HELPER_ANTHROPIC_API_KEY; without it the approved buttons are used. US$1 cap in the database. Never ON for production; remove after the test"
 
+  owner_group:
+    owner: Ron
+    expires_at: "2027-06-30T23:59:59-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.owner_group enabled must be boolean true and allowed_org_ids must name the company; missing or malformed is OFF. No row is seeded. Until a later change also CONDOLA_ENV exactly staging and HELPER_GROUP_TEST_UNTIL"
+    org_override: "organizations.feature_flags.owner_group must be boolean true; missing or malformed is OFF"
+    activation: "PLT-60: a LINE group of owners. Staff set it up; the helper says its notice there and answers nothing yet. Made-up homes and Ron's test group only; a real group needs Ron's agreement on the day, his approved policy text and everybody's knowledge"
+
   line_group_leave:
     owner: Ron
     expires_at: "2027-06-30T23:59:59-07:00 PT (America/Los_Angeles)"

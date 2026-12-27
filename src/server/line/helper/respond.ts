@@ -1,6 +1,7 @@
 import type { LineEnv } from "../config";
 import { providerUserHash } from "../identity-hash";
 import type { LineReplyMessage } from "../transport";
+import { createOwnerGroup, type OwnerGroupResponder } from "../owner-group/respond";
 import type { WebhookEvent } from "../webhook";
 import { helperWindow } from "./config";
 import { createAiExtract } from "./ai-extract";
@@ -23,6 +24,8 @@ export type HelperResponder = {
 };
 export type HelperDeps = {
   env?: LineEnv; now?: () => Date; store?: HelperStore;
+  /** Asked first: a group of owners is never a group of tenants. */
+  owners?: OwnerGroupResponder;
   /** Reads a tenant's words into the four fields. The built-in one asks the model, and answers "unavailable" without a key. */
   extract?: ExtractRepair; extractWaitMs?: number; forgetWaitsMs?: readonly number[];
   log?: (code: string) => void;
@@ -52,14 +55,18 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     if (await keepTrying(() => store.speaker(channel.channelId, group, person, when), "speaker_not_saved") === "outsider") log("paused");
   };
 
-  async function answer(event: HelperEvent, channel: HelperChannel, fresh: boolean, readBy: number | undefined, onAccepted: Where["onAccepted"]): Promise<LineReplyMessage[]> {
+  const owners = deps.owners ?? createOwnerGroup({ log, keep: keepTrying });
+
+  async function answer(event: HelperEvent, channel: HelperChannel, fresh: boolean, readBy: number | undefined, onAccepted: Where["onAccepted"]): Promise<readonly LineReplyMessage[]> {
     const group = groupHash(channel.providerId, event.groupId, channel.identityPepper);
     const person = event.userId ? providerUserHash(channel.providerId, event.userId, channel.identityPepper) : null;
     const at: Where = { channelId: channel.channelId, pepper: channel.identityPepper, group, person, readBy, onAccepted };
+    const people = event.kind === "joined" || event.kind === "parted" ? event.people.map(one => providerUserHash(channel.providerId, one, channel.identityPepper)) : [];
+    const owned = await owners(event, { channelId: channel.channelId, group, person, people }, fresh);
+    if (owned) { if (owned.accepted) onAccepted(owned.accepted); return owned.messages; }
     if (event.kind === "leave") { await store.left(channel.channelId, group, event.at); return []; }
     // LINE gives no reply to an unsend. Our copy goes even when LINE repeats the event.
     if (event.kind === "unsend") { await forget(event.messageId, false, at); return []; }
-    const people = event.kind === "joined" || event.kind === "parted" ? event.people.map(one => providerUserHash(channel.providerId, one, channel.identityPepper)) : [];
     if (event.kind === "parted") { await keepTrying(() => store.parted(channel.channelId, group, people, event.at), "parted_not_saved"); return []; }
     if (!fresh) return [];
     if (event.kind === "seen") { if (person) await seen(channel, group, person, event.at); return []; }

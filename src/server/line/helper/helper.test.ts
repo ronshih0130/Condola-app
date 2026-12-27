@@ -48,7 +48,7 @@ function setup(over: Partial<HelperStore> = {}, deps: Partial<HelperDeps> = {}) 
     confirm: record("confirm", over.confirm ?? (async () => null)),
     entry: record("entry", over.entry ?? (async () => ({ mode: "unified" as const, liffId: "1234567890-local" }))),
   };
-  const respond = createHelperResponder({ env, now: () => now, store, log: code => logs.push(code), ...deps });
+  const respond = createHelperResponder({ env, now: () => now, store, owners: async () => null, log: code => logs.push(code), ...deps });
   return { calls, logs, respond, run: async (raw: WebhookEvent, fresh = true) => (await respond.answer(raw, channel, fresh)).messages };
 }
 const NOTICE = "我會讀取此群組的訊息，並把看起來像報修的訊息和後續回覆交給外部 AI 服務整理，資料可能傳到美國。僅保存處理事項所需的內容。";
