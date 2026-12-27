@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { disposableDbUrl } from "../src/server/test-disposable-db";
 
@@ -14,6 +15,8 @@ const cli = resolve("node_modules/@playwright/test/cli.js");
 if (!existsSync(cli)) throw new Error("Install the pinned browser-test dependencies first");
 mkdirSync(resolve("../e2e-artifacts"), { recursive: true, mode: 0o700 });
 
+const restarts = join(mkdtempSync(join(tmpdir(), "e2e-restarts-")), "times");
+
 // Only the opted-in local test process enables these global controls. Each
 // journey still controls its own org opt-in and verifies the OFF branch.
 const childEnv = {
@@ -23,6 +26,8 @@ const childEnv = {
   PAPER_LEASE_VERSIONS_ENABLED: "true",
   WRANGLER_SEND_METRICS: "false",
   NEXT_TELEMETRY_DISABLED: "1",
+  NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${resolve("e2e/restart-note.mjs")}`.trim(),
+  E2E_RESTARTS: restarts,
 };
 function run(args: string[], scopedEnv: Record<string, string> = {}): number {
   const result = spawnSync(process.execPath, [cli, "test", ...args], { stdio: "inherit", env: { ...childEnv, ...scopedEnv } });
@@ -47,6 +52,8 @@ function specs(directory: string): string[] {
 // brand-v3-visual compares with stored pictures, and none exist yet, so it can only fail. Take it back in with its pictures.
 const left = ["e2e/plt59-line-join-webkit.spec.ts", "e2e/brand-v3-visual.spec.ts"];
 const files = specs("e2e").filter(file => !left.includes(file));
+// These two fill the server's memory within one file, so each part gets a fresh server. Every test still runs once, in the same order and database.
+const parts: Record<string, number> = { "e2e/b015-archive-workflow.spec.ts": 4, "e2e/tryout.spec.ts": 2 };
 if (!files.length) throw new Error("No browser specifications found");
 let failed = 0;
 for (const file of files) {
@@ -83,8 +90,16 @@ for (const file of files) {
     : file === "e2e/b015-directory-local.spec.ts" ? ["--config", "e2e/tenant-directory-compat-playwright.config.ts"]
     : file === "e2e/b028-center-local.spec.ts" ? ["--config", "e2e/b028-off-private-playwright.config.ts"]
     : centerSpecs.has(file) ? ["--config", "playwright.b017-localhost.config.ts"] : [];
-  const status = run([...config, file, "--output", output], { ...scopedEnv, ...owned[file] });
-  if (status === 130 || status === 143) process.exit(status);
+  const count = parts[file] ?? 1;
+  let status = 0;
+  writeFileSync(restarts, "");
+  for (let part = 1; part <= count; part++) {
+    const split = count > 1 ? ["--fully-parallel", `--shard=${part}/${count}`] : [];
+    const result = run([...config, file, "--output", count > 1 ? `${output}_${part}` : output, ...split], { ...scopedEnv, ...owned[file] });
+    if (result === 130 || result === 143) process.exit(result);
+    status ||= result;
+  }
+  for (const time of readFileSync(restarts, "utf8").split("\n").filter(Boolean)) process.stdout.write(`\n# server-restart ${file} ${time}\n`);
   if (status !== 0) {
     failed++;
     // Names a file that stopped before its first test too; the nightly reads this line.
