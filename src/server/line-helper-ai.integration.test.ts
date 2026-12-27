@@ -12,7 +12,8 @@ import { disposableDbUrl } from "./test-disposable-db";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, db: Client, identity: string, channel: string, lease: string;
-const CAP = 1_000_000_000;
+/** Of the US$1, US$0.10 is for groups of owners only. */
+const OTHERS = 900_000_000;
 const one = async (sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows[0];
 const setup = async (linked: boolean) => {
   await db.query("DELETE FROM app.helper_group_setups");
@@ -58,11 +59,11 @@ test("the booking counts until the real cost is known, once; an unknown cost kee
   assert.deepEqual(rows, [{ cost: 450_000, booked: 1_500_000, input_tokens: 3000, output_tokens: 300, ms: 900, result: "ok" },
     { cost: null, booked: 1_500_000, input_tokens: null, output_tokens: null, ms: 5000, result: "timeout" }]);
 });
-test("US$1 is the end, also for calls at the same moment and after a new phrase", async () => {
-  await db.query("INSERT INTO app.helper_ai_calls(purpose,reserved_nano) VALUES('group',$1)", [CAP - 3_000_000]);
+test("US$0.90 is the end for everything but the owners' groups, also for calls at the same moment and after a new phrase", async () => {
+  await db.query("INSERT INTO app.helper_ai_calls(purpose,reserved_nano) VALUES('group',$1)", [OTHERS - 3_000_000]);
   const booked = await Promise.all(Array.from({ length: 6 }, () => aiSpend.reserve("group", 1_000_000)));
   assert.equal(booked.filter(Boolean).length, 3);
-  assert.equal((await one("SELECT sum(reserved_nano)::bigint=1000000000 full FROM app.helper_ai_calls")).full, true);
+  assert.equal((await one("SELECT sum(reserved_nano)::bigint=900000000 full FROM app.helper_ai_calls")).full, true);
   await setup(true); await svc(null, c => c.query("SELECT app.helper_purge()"));
   assert.equal(await aiSpend.reserve("group", 1), null); assert.equal(await aiSpend.reserve("check", 1), null, "the made-up list has no money of its own");
   for (const [purpose, nano] of [["other", 1], ["group", 0], ["group", -1]] as const) await assert.rejects(aiSpend.reserve(purpose as "group", nano), /errors\.generic/, "refused, and the caller sees no database text");

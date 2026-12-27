@@ -91,14 +91,18 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  FROM app.owner_groups g WHERE g.id=p_group
 $$;
 
--- One more message is going to the AI today. False = the day is full. The group's row is held first, so two messages at once can't both take the last place.
+-- One more message is going to the AI today. False = the day is full, or the group has been switched off, ended or paused since it was heard. The group's row is held first, so two messages at once can't both take the last place.
 CREATE FUNCTION app.owner_group_read(p_group uuid) RETURNS boolean
-LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
- WITH g AS MATERIALIZED (SELECT x.id,x.org_id FROM app.owner_groups x WHERE x.id=p_group AND x.ended_at IS NULL FOR UPDATE),
- u AS (INSERT INTO app.owner_group_days AS d (group_id,day,read_count) SELECT g.id,(now() AT TIME ZONE o.timezone)::date,1 FROM g JOIN public.organizations o ON o.id=g.org_id
-  ON CONFLICT (group_id,day) DO UPDATE SET read_count=d.read_count+1 WHERE d.read_count<150 RETURNING 1)
- SELECT EXISTS (SELECT 1 FROM u)
-$$;
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
+DECLARE v_org uuid;
+BEGIN
+ SELECT g.org_id INTO v_org FROM app.owner_groups g WHERE g.id=p_group AND g.ended_at IS NULL FOR UPDATE;
+ -- Asked only now: whatever was being changed while this waited for the row counts.
+ IF v_org IS NULL OR app.owner_group_silent(p_group) IS NOT NULL THEN RETURN false; END IF;
+ INSERT INTO app.owner_group_days AS d (group_id,day,read_count) SELECT p_group,(now() AT TIME ZONE o.timezone)::date,1 FROM public.organizations o WHERE o.id=v_org
+  ON CONFLICT (group_id,day) DO UPDATE SET read_count=d.read_count+1 WHERE d.read_count<150;
+ RETURN FOUND;
+END $$;
 
 -- What to say. The person and the group are checked again from the start: time has passed since the message was read. NULL = say nothing.
 -- p_month is the month the message names, or NULL. A month nobody can mean gives the button without a month.

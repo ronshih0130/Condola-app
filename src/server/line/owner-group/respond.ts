@@ -37,7 +37,7 @@ export function createOwnerGroup(deps: { store?: OwnerGroupStore; look?: GroupLo
   /** One message of an owner whose words may be read. */
   async function reply(text: string, groupId: string, { channelId, group, person, readBy }: At, when: Date): Promise<HelperAnswer> {
     const today = (deps.today ?? taipeiToday)();
-    const wish = await deps.read({ text, today, readBy, mayRead: async () => { const free = await store.mayRead(groupId); if (!free) deps.log("owner_group_day_full"); return free; } });
+    const wish = await deps.read({ text, today, readBy, mayRead: async () => { const free = await store.mayRead(groupId); if (!free) deps.log("owner_group_not_read"); return free; } });
     if (!wish) return SILENT;
     const got = await store.answer(channelId, group, person, when, wish.question, wish.month);
     if (!got) return SILENT;

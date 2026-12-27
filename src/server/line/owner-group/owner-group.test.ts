@@ -106,7 +106,7 @@ test("PLT-60 owners: every sentence, and none holds an amount", () => {
   assert.ok(!all[2].includes("uri"), "nothing to open yet"); for (const one of [5, 6]) assert.match(all[one], /example\.invalid\/o"/); for (const one of all) assert.doesNotMatch(one, /元|\$|TWD|\{/);
 });
 test("PLT-60 owners: silence when the day is full, nothing may be said, no page can be opened, or the message isn't text", async () => {
-  for (const [over, log] of [[{ ...said("ready"), mayRead: async () => false }, ["owner_group_day_full"]], [{ ...said("ready"), answer: async () => null }, []], [{ ...said("ready"), entry: async () => null }, ["owner_group_no_link"]]] as const) {
+  for (const [over, log] of [[{ ...said("ready"), mayRead: async () => false }, ["owner_group_not_read"]], [{ ...said("ready"), answer: async () => null }, []], [{ ...said("ready"), entry: async () => null }, ["owner_group_no_link"]]] as const) {
     const s = setup(over, undefined, reads("report")); assert.deepEqual(await s.answer(say("月報好了嗎")), { messages: [] }); assert.deepEqual(s.logs, log);
   }
   let read = 0; const s = setup(said("ready"), undefined, async () => { read++; return null; });

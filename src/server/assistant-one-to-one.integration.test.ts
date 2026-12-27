@@ -178,6 +178,6 @@ test("ASSISTANT the report form has its own switch and its own US$0.20", async (
 
 test("ASSISTANT group spend also limits a first direct call", async () => {
   await enable();
-  await db.query("INSERT INTO app.helper_ai_calls(purpose,reserved_nano) VALUES('group',999999999)");
+  await db.query("INSERT INTO app.helper_ai_calls(purpose,reserved_nano) VALUES('group',899999999)");
   assert.equal(await book("direct", 2), null); assert.ok(await book("direct")); assert.equal(await book("direct"), null);
 });

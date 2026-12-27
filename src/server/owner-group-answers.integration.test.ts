@@ -23,7 +23,7 @@ const one = async <T = string>(sql: string, values: unknown[] = []) => Object.va
 const hex = () => randomBytes(32).toString("hex");
 async function as<T>(role: "service_role" | "anon" | "authenticated", sql: string, values: unknown[] = []): Promise<T> {
   const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect();
-  try { await asApiRole(c, role); return (await c.query(sql, values)).rows[0]?.v as T; } finally { await c.end(); }
+  try { await c.query("BEGIN"); await asApiRole(c, role); const value = (await c.query(sql, values)).rows[0]?.v as T; await c.query("COMMIT"); return value; } finally { await c.end(); }
 }
 
 type Person = { contact: string; user: string; session: Session; line: string; home: string };
@@ -157,7 +157,9 @@ test("PLT-60 150 messages and 30 answers a day, and two at once can't both take 
   await q("UPDATE app.owner_group_days SET read_count=149,answer_count=29 WHERE group_id=$1", [g.id]);
   assert.deepEqual((await Promise.all([read(), read()])).sort(), [false, true]); assert.equal(await read(), false);
   assert.equal((await Promise.all([ask(g, a.line, "paid"), ask(g, a.line, "repair")])).filter(Boolean).length, 1); assert.deepEqual(await day(), { r: 150, a: 30 }); assert.equal(await one<number>("SELECT count(*)::int FROM app.owner_group_answers WHERE group_id=$1", [g.id]), 1);
-  const next = await group(a); assert.equal(await as("service_role", "SELECT app.owner_group_read($1) v", [next.id]), true, "each group has its own"); assert.equal(await as("service_role", "SELECT app.owner_group_read($1) v", [randomUUID()]), false);
+  const next = await group(a); assert.equal(await as("service_role", "SELECT app.owner_group_read($1) v", [next.id]), true, "each group has its own"); await q("UPDATE app.owner_group_owners SET removed_at=clock_timestamp() WHERE group_id=$1", [next.id]); assert.equal(await as("service_role", "SELECT app.owner_group_read($1) v", [next.id]), false, "taken off since it was heard");
+  await q(`UPDATE organizations SET feature_flags=feature_flags||'{"owner_group":false}'::jsonb WHERE id=$1`, [ORG_ID]); try { await q("DELETE FROM app.owner_group_days"); assert.equal(await read(), false, "switched off since"); } finally { await q(`UPDATE organizations SET feature_flags=feature_flags||'{"owner_group":true}'::jsonb WHERE id=$1`, [ORG_ID]); }
+  assert.equal(await as("service_role", "SELECT app.owner_group_read($1) v", [randomUUID()]), false);
 });
 test("PLT-60 the owners' groups can't use up what the others need, nor the other way round", async () => {
   const book = (purpose: string, nano: number) => as<string | null>("service_role", "SELECT app.helper_ai_reserve($1,$2) v", [purpose, nano]), spent = (purpose: string, nano: number) => q("INSERT INTO app.helper_ai_calls(purpose,reserved_nano) VALUES($1,$2)", [purpose, nano]);
