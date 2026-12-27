@@ -4,7 +4,7 @@ import type { AiPurpose } from "../line/helper/ai-spend";
 import { plain } from "../line/helper/ai-text";
 import { checkedFields, type RepairFields } from "../line/helper/extract";
 import { ABILITIES, type AbilityName } from "./abilities";
-import { clean, type Kept } from "./clean";
+import { amountOf, clean, MARK, type Kept } from "./clean";
 
 /** What the assistant's last answer was about. No words of anybody. */
 export type Last = { ability: AbilityName; month?: string; asked?: "symptom" | "time" };
@@ -41,7 +41,7 @@ wishes: what the tenant wants, chosen only from the list of abilities below. Usu
 paid: only with tenant.payment.report, otherwise null.
 - day: the day the tenant paid, as YYYY-MM-DD, worked out with the calendar that comes with the message. A date without a year is the most recent one that is not in the future. null when the message gives no day. 剛, 剛剛 and 今天 are today. 繳了 or 轉了 alone gives no day. Never choose today only because no day was given.
 - day_words: the piece of the message the day comes from, copied exactly. null when day is null.
-- day_number, last5, said_amount: numbers were taken out of the message and replaced by [#1], [#2] and so on. Answer with the number of the mark, for example 2 for [#2], or null. day_number: the mark that is the day of payment, for example [#1]匯的. last5: the mark that is the last five digits of the account the tenant paid from (末五碼, 後五碼). said_amount: the mark that is the amount paid. When the message does not make clear which of these a mark is, use null for all of them. Never use one mark twice.
+- day_number, last5, said_amount: longer numbers were taken out of the message and replaced by marks such as [#1 5 digits], [#2 amount] or [#3 code]. Answer with the number of the mark, for example 2 for [#2 amount], or null. day_number: the mark that is the day of payment, for example [#1 4 digits]匯的. last5: the mark that is the last five digits of the account the tenant paid from (末五碼, 後五碼). said_amount: the mark that is the amount paid; a mark that says amount is one. A mark of 5 digits without any word beside it that tells which it is may be the amount or the last five digits: use null for both. Never use one mark twice.
 
 month: only with tenant.rent.state, and only when the message or the last answer makes clear which month is meant, as YYYY-MM. 上個月 is the month before the current month; after an answer about another month, 那上個月呢 is the month before that one. Otherwise null.
 
@@ -84,13 +84,15 @@ export function readerRequest(words: string, { abilities, today, last }: Pick<Re
 }
 
 // ---- Only the form of an answer is checked here. What it means is the model's part, and the person sees it on the card before anything is saved. ----
-const bare = (text: string) => plain(text).replace(/[\s\p{P}\p{S}]/gu, "").toLowerCase();
-/** One piece of the message as it was sent, without a mark in it. */
-function stands(piece: unknown, words: string): piece is string {
-  if (typeof piece !== "string" || /[〇[\]#]/.test(piece)) return false;
-  const said = bare(piece);
-  // A mark becomes a sign that no answer can hold, so a piece never reaches across one.
-  return !!said && words.replace(/\[#\d+\]|〇/g, "\u0001").split("\u0001").some(part => bare(part).includes(said));
+const squeezed = (text: string) => plain(text).replace(/\s/g, "");
+/** One piece of the message, letter for letter, without a mark in it. A number in it has to be the whole number of the message. */
+function stands(piece: unknown, words: string): string | null {
+  if (typeof piece !== "string") return null;
+  const said = squeezed(piece).replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, "");
+  if (!said || /[〇[\]#]/.test(said)) return null;
+  const literal = said.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  const whole = new RegExp(`${/^\d/.test(said) ? "(?<!\\d|\\d[/.-])" : ""}${literal}${/\d$/.test(said) ? "(?!\\d|[/.-]\\d)" : ""}`, "iu");
+  return words.replace(MARK, "〇").split("〇").some(part => whole.test(squeezed(part))) ? plain(piece).trim().replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, "") : null;
 }
 const real = (day: string) => /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(at(day)) && new Date(at(day)).toISOString().slice(0, 10) === day;
 const OLDEST_DAYS = 400;
@@ -103,12 +105,35 @@ function dayBehind(kept: Kept | undefined, today: string): string | null {
   if (parts[1]) return paidOn(of(Number(parts[1]) + (parts[1].length === 3 ? 1911 : 0)), today);
   return paidOn(of(now), today) ?? paidOn(of(now - 1), today);
 }
-/** A date written with digits has to be the date in the answer: 「12/24」 can't become the 23rd. */
-function sameDate(day: string, words: string): boolean {
-  const both = words.match(/(\d{1,2})\s*[/.月-]\s*(\d{1,2})(?!\d)/g)?.at(-1)?.match(/\d+/g);
-  if (both) return Number(both[0]) === Number(day.slice(5, 7)) && Number(both[1]) === Number(day.slice(8));
-  const one = words.match(/(\d{1,2})\s*[日號]/);
-  return !one || Number(one[1]) === Number(day.slice(8));
+type Written = { year?: number; month?: number; day: number };
+const HAN_NUMBER = "[一二三四五六七八九十]{1,3}";
+/** The days a text names with numbers: 2026/12/24, 115年12月24日, 12/24/2026, 12/24, 12.24, 24號, 十二月二十四日. */
+function written(text: string): Written[] {
+  const year = (value: string | undefined) => value ? { year: Number(value) + (value.length === 3 ? 1911 : 0) } : {}, found: Written[] = [];
+  let rest = text.replace(/(?<![0-9/])(\d{1,2})\/(\d{1,2})\/(20\d{2})(?!\d)/g, (_, month, day, of) => { found.push({ ...year(of), month: Number(month), day: Number(day) }); return "|"; });
+  rest = rest.replace(/(?<![0-9/.-])(?:(20\d{2}|1[0-2]\d)\s*[年/.-]\s*)?(\d{1,2})\s*[月/.-]\s*(\d{1,2})(?![0-9])/g, (_, of, month, day) => { found.push({ ...year(of), month: Number(month), day: Number(day) }); return "|"; });
+  rest = rest.replace(new RegExp(`(${HAN_NUMBER})月(${HAN_NUMBER})`, "g"), (_, month, day) => { found.push({ month: amountOf(month) ?? 0, day: amountOf(day) ?? 0 }); return "|"; });
+  for (const [, day] of rest.matchAll(new RegExp(`(\\d{1,2}|${HAN_NUMBER})\\s*[日號]`, "g"))) found.push({ day: /^\d/.test(day) ? Number(day) : amountOf(day) ?? 0 });
+  return found;
+}
+/** Without a year: the most recent one that isn't in the future. Without a month: one of the last two. */
+function fits({ year, month, day }: Written, answer: string, today: string): boolean {
+  if (day !== Number(answer.slice(8))) return false;
+  if (month === undefined) return answer >= back(today, 62);
+  if (month !== Number(answer.slice(5, 7))) return false;
+  return year !== undefined ? year === Number(answer.slice(0, 4)) : !(`${Number(answer.slice(0, 4)) + 1}${answer.slice(4)}` <= today);
+}
+/**
+ * The model works out the day; this only refuses one that contradicts what is written. 「12/24」 can't become the 23rd, 「禮拜三」 no Tuesday,
+ * and 「昨天」 is one day ago. Beside a written date, a piece that says nothing of the kind isn't enough.
+ */
+function agrees(day: string, piece: string, words: string, today: string): boolean {
+  const said = plain(piece), dates = written(said);
+  if (dates.length) return dates.some(date => fits(date, day, today));
+  const weekday = said.match(/(?:[週周]|星期|禮拜|拜)([一二三四五六日天])/)?.[1];
+  if (weekday) return new Date(at(day)).getUTCDay() === "日一二三四五六".indexOf(weekday === "天" ? "日" : weekday);
+  const ago = /大前天/.test(said) ? 3 : /前天/.test(said) ? 2 : /昨/.test(said) ? 1 : /今天|今早|剛/.test(said) ? 0 : null;
+  return ago !== null ? day === back(today, ago) : !written(plain(words)).length;
 }
 const monthNumber = (month: string) => Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7));
 function monthOf(value: unknown, today: string): string | null {
@@ -118,14 +143,16 @@ function monthOf(value: unknown, today: string): string | null {
 }
 type Row = Record<string, unknown>;
 const row = (value: unknown): Row => value && typeof value === "object" && !Array.isArray(value) ? value as Row : {};
+const only = (value: unknown, keys: readonly string[]) => value === null || value === undefined || typeof value === "object" && !Array.isArray(value) && Object.keys(value).every(key => keys.includes(key));
+const PAID = ["day", "day_words", "day_number", "last5", "said_amount"], REPAIR = ["item", "symptom", "started", "slots"];
 
 /** What may be kept of an answer. Null = it isn't one of ours: an ability that wasn't offered, more than two, or another form. */
 export function checked(answer: unknown, words: string, numbers: readonly Kept[], { abilities, today }: Pick<ReadInput, "abilities" | "today">, held = false): Wish[] | null {
   const { wishes, paid, month, repair, ...more } = row(answer);
-  if (Object.keys(more).length || !Array.isArray(wishes) || wishes.length > 2 || new Set(wishes).size < wishes.length) return null;
+  if (Object.keys(more).length || !only(paid, PAID) || !only(repair, REPAIR) || !Array.isArray(wishes) || wishes.length > 2 || new Set(wishes).size < wishes.length) return null;
   if (!wishes.every((one): one is AbilityName => abilities.includes(one as AbilityName))) return null;
   const repairs = () => {
-    const from = row(repair), piece = (key: string) => stands(from[key], words) ? from[key] : null;
+    const from = row(repair), piece = (key: string) => stands(from[key], words);
     // No times next to a sentence about being let in: together they could read as leave to enter.
     return checkedFields({ item: piece("item"), symptom: piece("symptom"), started: piece("started"), slots: held ? [] : from.slots });
   };
@@ -136,9 +163,9 @@ export function checked(answer: unknown, words: string, numbers: readonly Kept[]
         const from = row(paid), marks = [from.day_number, from.last5, from.said_amount].filter(mark => mark !== null && mark !== undefined);
         const once = new Set(marks).size === marks.length;
         const behind = (mark: unknown) => once && Number.isInteger(mark) ? numbers[(mark as number) - 1] : undefined;
-        const digits = behind(from.last5)?.digits, written = behind(from.day_number);
-        const day = written ? dayBehind(written, today)
-          : typeof from.day === "string" && stands(from.day_words, words) && sameDate(from.day, plain(from.day_words)) ? paidOn(from.day, today) : null;
+        const digits = behind(from.last5)?.digits, typed = behind(from.day_number);
+        const said = typeof from.day === "string" ? paidOn(from.day, today) : null, piece = stands(from.day_words, words);
+        const day = typed ? dayBehind(typed, today) : said && piece && agrees(said, piece, words, today) ? said : null;
         return { ability, day, last5: digits && /^\d{5}$/.test(digits) ? digits : null, said: behind(from.said_amount)?.value ?? null };
       }
       case "tenant.repair.report": return { ability, fields: repairs() };

@@ -23,6 +23,6 @@ export const ABILITIES = [
   { name: "tenant.repair.time", who: "tenant", fields: ["slots"], saves: true,
     tell: "The tenant says when they are at home for the visit of a repair that was already reported, or wants to choose or change that time." },
   { name: "company.contact", who: "tenant", fields: [], saves: false,
-    tell: "The message needs an answer or a decision from a person at the management company: paying later or in parts, a wrong or missing payment, the deposit, the contract, moving out, a change of rent, a complaint, a permission, or they ask for a person." },
+    tell: "The message needs an answer or a decision from a person at the management company: asking to pay later or in parts, a wrong or missing payment, the deposit, the contract, moving out, a change of rent, a complaint, a permission, or they ask for a person." },
 ] as const satisfies readonly Ability[];
 export type AbilityName = typeof ABILITIES[number]["name"];

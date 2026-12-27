@@ -18,16 +18,18 @@ export async function runAbilityCheck(request: Request, deps: AiDeps & { now?: D
   if (!Number.isInteger(part) || part < 1 || part > parts) return new Response(null, { status: 400 });
   const cases = CHECK_LIST.slice((part - 1) * PART, part * PART);
   const results = cases.map(one => ({ id: one.id, kind: one.kind, text: one.text, readings: [] as (Judged & { status: string; model: unknown; ms: number[]; usd: number })[] }));
+  // Why something was unavailable: "cap_or_closed" is our limit, not the model.
+  const codes = new Set<string>();
   const waiting = cases.flatMap((one, index) => Array.from({ length: READINGS }, () => ({ one, index })));
   const work = async () => {
     for (let next = waiting.shift(); next; next = waiting.shift()) {
       const { one, index } = next, calls: AiCall[] = []; let model: unknown = null;
-      const read = createReader({ ...deps, env, purpose: "check", onCall: call => { calls.push(call); }, onAnswer: answer => { model = answer; } });
+      const read = createReader({ ...deps, env, purpose: "check", log: code => { codes.add(code); }, onCall: call => { calls.push(call); }, onAnswer: answer => { model = answer; } });
       const got = await read({ text: one.text, abilities: ABILITIES.map(ability => ability.name), today: CHECK_TODAY, last: one.last, signal: AbortSignal.timeout(WAIT_MS) });
       const nano = calls.reduce((sum, { usage }) => sum + (usage ? usage.input * NANO_PER_INPUT_TOKEN + usage.output * NANO_PER_OUTPUT_TOKEN : 0), 0);
       results[index].readings.push({ ...judge(one, got), status: got.status, model, ms: calls.map(call => call.ms), usd: nano / 1e9 });
     }
   };
   await Promise.all(Array.from({ length: AT_ONCE }, work));
-  return Response.json({ model: HELPER_AI_MODEL, part, parts, results }, { headers: { "cache-control": "no-store" } });
+  return Response.json({ model: HELPER_AI_MODEL, part, parts, codes: [...codes], results }, { headers: { "cache-control": "no-store" } });
 }
